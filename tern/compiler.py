@@ -67,6 +67,7 @@ from . import parallel
 from . import ffi
 from . import parser as P
 from .kernels import MATVEC_KERNEL
+from .modules import Linker
 from .runtime import INT_MAX, TernError
 
 RUNTIME_C = Path(__file__).with_name("rt.c")
@@ -2020,8 +2021,10 @@ class CodeGen:
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
 
 
-def compile_source(src):
-    prog = P.parse(src)
+def compile_source(src, path=None):
+    """Assembly for source text; path (the file it came from) locates its imports, which are
+    linked into one program (tern/modules.py: module members get `<module>.<name>` symbols)."""
+    prog = Linker().link(P.parse(src), path)
     checker = Checker()
     checker.program(prog)
     return CodeGen(checker).program(prog)
@@ -2062,8 +2065,8 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
-def build(src, out):
-    asm = compile_source(src)
+def build(src, out, path=None):
+    asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
@@ -2084,12 +2087,12 @@ def main():
     try:
         src = Path(args.file).read_text()
         if args.S:
-            print(compile_source(src), end="")
+            print(compile_source(src, args.file), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
-        build(src, out)
-    except TernError as e:
-        sys.exit(f"{args.file}:{e}")
+        build(src, out, args.file)
+    except TernError as e:  # errors in imported modules already name their file
+        sys.exit(str(e) if e.file else f"{args.file}:{e}")
     if args.run:
         sys.exit(subprocess.run([str(out.resolve())]).returncode)
 

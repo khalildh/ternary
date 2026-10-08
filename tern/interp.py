@@ -12,6 +12,7 @@ from . import parser as P
 from . import tensors
 from . import trainops
 from . import tvec
+from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -169,10 +170,12 @@ class Interpreter:
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.in_parallel = 0
+        self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
 
-    def run(self, src):
+    def run(self, src, path=None):
+        """Run source text; path (the file it came from) locates its imports."""
         result = None
-        stmts = P.parse(src).stmts
+        stmts = self.linker.link(P.parse(src), path).stmts
         for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
             if isinstance(stmt, P.Extern):
                 for decl in stmt.fns:
@@ -180,6 +183,9 @@ class Interpreter:
         for stmt in stmts:
             result = self.exec(stmt, self.globals)
         return result
+
+    def run_file(self, path):
+        return self.run(open(path).read(), path)
 
     # -- statements
     def exec(self, node, env):
