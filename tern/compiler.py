@@ -676,7 +676,7 @@ def build(src, out):
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C)], check=True)
+        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), "-framework", "Accelerate"], check=True)
     return asm
 
 
