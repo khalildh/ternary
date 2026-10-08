@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .runtime import TernError, parse_ternary
 
-KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "true", "false", "unknown"}
+KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown"}
 OPERATORS = ["<=>", "=>", "==", "!=", "<=", ">=", "<<", ">>",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_"]
 

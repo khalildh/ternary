@@ -26,6 +26,19 @@
 //
 // Env vars: TERN_GC_STRESS=1 collects on every allocation (testing); TERN_GC_STATS=1
 // prints a summary to stderr at exit.
+//
+// Threads (tasks, tern/rt_conc.c): stop-the-world at safepoints. Every mutator thread has a
+// record in `threads`; all heap state is guarded by gc_lock once a second thread exists
+// (`multi`; a single-threaded program never locks). A thread is "safe" while it promises not
+// to touch heap pointers: its callee-saved registers are spilled into its record (setjmp) and
+// its stack below `sp` is dead to the collector. Threads become safe when they block: waiting
+// for gc_lock in an allocation, waiting on a channel / join / the print lock (rt_gc_enter_safe /
+// rt_gc_leave_safe), or polling rt_gc_stop at a loop back-edge (rt_gc_safepoint). A collection
+// runs with gc_lock held: it raises rt_gc_stop, waits until every other thread is safe, and then
+// scans each thread's stack range [sp, stack top), its spilled registers, and its root (the task
+// object of a thread that is starting or running). Leaving a safe state takes gc_lock, so no
+// thread resumes during a collection. Allocation itself is serialized by gc_lock (no per-thread
+// buffers yet).
 
 #include <pthread.h>
 #include <setjmp.h>
@@ -33,7 +46,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 void rt_error(const char *msg);
 
@@ -66,8 +81,23 @@ static void *freelist[NCLASSES][2];  // [class][atomic]
 static size_t live_bytes, since_gc, target = GC_MIN_HEAP;
 static int stress, stats;
 static size_t n_collections, total_allocated, max_heap_pages;
-static uintptr_t stack_top;
 static int64_t *globals_lo, *globals_hi;
+
+// ---- threads
+typedef struct thread_rec {
+    struct thread_rec *next;
+    uintptr_t stack_hi;  // top of the thread's stack; 0 until the thread starts running
+    uintptr_t sp;        // while safe: the stack is scanned from here up
+    void *root;          // kept alive while the thread starts and runs (its task)
+    jmp_buf regs;        // callee-saved registers, spilled while safe
+    int safe;  // (accessed with __atomic builtins)
+} thread_rec;
+
+static thread_rec main_rec, *threads;
+static __thread thread_rec *self_rec;
+static int multi;  // set (by the only thread) before the second thread starts
+static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
+_Atomic int rt_gc_stop;  // a collection wants every thread at a safepoint (compiled loops poll it)
 
 // free page runs: bucket i < 64 holds runs of exactly i+1 pages; bucket 64 holds longer ones
 #define NBUCKETS 65
@@ -89,7 +119,8 @@ static void init(void) {
     if (heap == MAP_FAILED || pages == MAP_FAILED) rt_error("gc: cannot reserve the heap");
     for (int c = NCLASSES - 1; c >= 0; c--)
         for (uint32_t s = 0; s <= class_size[c] / 16; s++) size_to_class[s] = (uint8_t)c;
-    stack_top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    main_rec.stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    threads = self_rec = &main_rec;
     const char *e = getenv("TERN_GC_STRESS");
     stress = e && *e && *e != '0';
     e = getenv("TERN_GC_STATS");
@@ -239,17 +270,35 @@ static void sweep(void) {
 
 static void __attribute__((noinline)) collect_from(void *sp) {
     live_bytes = 0;
-    mark_range(sp, (void *)stack_top);
+    if (multi) {  // stop the world: every other thread must be safe (they cannot leave: we hold gc_lock)
+        rt_gc_stop = 1;
+        for (thread_rec *t = threads; t; t = t->next)
+            for (int spins = 0; t != self_rec && !__atomic_load_n(&t->safe, __ATOMIC_ACQUIRE); spins++)
+                if (spins > 100) usleep(50);
+                else sched_yield();
+        for (thread_rec *t = threads; t; t = t->next) {
+            mark_word((uintptr_t)t->root);
+            if (t == self_rec || !t->stack_hi) continue;
+            mark_range(&t->regs, (char *)&t->regs + sizeof t->regs);
+            mark_range((void *)t->sp, (void *)t->stack_hi);
+        }
+    }
+    mark_range(sp, (void *)self_rec->stack_hi);
     if (globals_lo) mark_range(globals_lo, globals_hi);
     drain();
     sweep();
     since_gc = 0;
     target = 2 * live_bytes > GC_MIN_HEAP ? 2 * live_bytes : GC_MIN_HEAP;
     n_collections++;
+    rt_gc_stop = 0;
 }
 
-void __attribute__((noinline)) rt_gc_collect(void) {
-    if (!heap) init();
+static void lock_heap(void);
+static void unlock_heap(void) {
+    if (multi) pthread_mutex_unlock(&gc_lock);
+}
+
+static void __attribute__((noinline)) collect(void) {
     jmp_buf regs;  // spills callee-saved registers (x19-x28, d8-d15) into this frame
     __builtin_unwind_init();
     setjmp(regs);
@@ -257,12 +306,116 @@ void __attribute__((noinline)) rt_gc_collect(void) {
     __asm__ volatile("" ::"r"(&regs) : "memory");
 }
 
+void rt_gc_collect(void) {
+    if (!heap) init();
+    lock_heap();
+    collect();
+    unlock_heap();
+}
+
+// ---- safe states (blocking) and thread registration
+
+static thread_rec *me(void) {
+    if (!self_rec) {  // a thread rt_conc.c did not start (e.g. a C worker): adopt it, for good
+        thread_rec *t = calloc(1, sizeof *t);
+        t->stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+        self_rec = t;
+        pthread_mutex_lock(&gc_lock);  // (not yet in `threads`, so no collection waits for us)
+        t->next = threads, threads = t;
+        pthread_mutex_unlock(&gc_lock);
+    }
+    return self_rec;
+}
+
+// Spill the caller's registers and publish the stack bound; then the thread may block.
+void __attribute__((noinline)) rt_gc_enter_safe(void) {
+    thread_rec *t = me();
+    setjmp(t->regs);
+    t->sp = (uintptr_t)__builtin_frame_address(0);
+    __atomic_store_n(&t->safe, 1, __ATOMIC_RELEASE);
+}
+
+// Back to running: waits while a collection is in progress.
+void rt_gc_leave_safe(void) {
+    thread_rec *t = me();
+    pthread_mutex_lock(&gc_lock);
+    __atomic_store_n(&t->safe, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&gc_lock);
+}
+
+static void __attribute__((noinline)) lock_heap(void) {
+    if (!multi) return;
+    if (pthread_mutex_trylock(&gc_lock) == 0) return;
+    rt_gc_enter_safe();  // we may wait for a whole collection: be scannable meanwhile
+    pthread_mutex_lock(&gc_lock);
+    __atomic_store_n(&self_rec->safe, 0, __ATOMIC_RELEASE);
+}
+
+// Compiled loops call this when rt_gc_stop is set.
+void rt_gc_safepoint(void) {
+    if (!multi) return;
+    lock_heap();
+    unlock_heap();
+}
+
+// The spawning thread registers the new thread (root: its task) before it starts.
+void *rt_gc_thread_new(void *root) {
+    if (!heap) init();
+    thread_rec *t = calloc(1, sizeof *t);
+    if (!t) rt_error("out of memory");
+    t->root = root;
+    t->safe = 1;  // not running yet: nothing to scan but the root
+    if (!multi) {
+        me();
+        multi = 1;
+    }
+    lock_heap();
+    t->next = threads, threads = t;
+    unlock_heap();
+    return t;
+}
+
+// First thing a new thread does.
+void rt_gc_thread_start(void *rec) {
+    thread_rec *t = rec;
+    self_rec = t;
+    pthread_mutex_lock(&gc_lock);
+    t->stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    __atomic_store_n(&t->safe, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&gc_lock);
+}
+
+// Last thing a thread does.
+void rt_gc_thread_exit(void) {
+    thread_rec *t = self_rec;
+    lock_heap();
+    for (thread_rec **p = &threads; *p; p = &(*p)->next)
+        if (*p == t) {
+            *p = t->next;
+            break;
+        }
+    unlock_heap();
+    self_rec = NULL;
+    free(t);
+}
+
 // ---- allocation
+
+static void *alloc_locked(size_t n, int atomic, int zero);
 
 static void *alloc(size_t n, int atomic, int zero) {
     if (!heap) init();
+    if (!multi) return alloc_locked(n, atomic, zero);
+    if (!self_rec) me();
+    lock_heap();
+    void *p = alloc_locked(n, atomic, zero);
+    unlock_heap();
+    return p;
+}
+
+static void *alloc_locked(size_t n, int atomic, int zero) {
     n += 1;  // spare byte: a one-past-the-end pointer stays inside the object
-    if (stress || live_bytes + since_gc >= target) rt_gc_collect();
+    if (stress || live_bytes + since_gc >= target) collect();
     if (n <= SMALL_MAX) {
         int c = size_to_class[(n + 15) / 16];
         uint32_t size = class_size[c];
