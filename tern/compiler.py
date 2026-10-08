@@ -64,6 +64,7 @@ RUNTIME_C = Path(__file__).with_name("rt.c")
 RUNTIME_TVEC_C = Path(__file__).with_name("rt_tvec.c")  # packed trit vectors (NEON)
 RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rational / decimal (bignum)
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
+RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -92,6 +93,14 @@ RECORDS = {
               ("o", "bitlinear"), ("attn_subln", FVEC), ("mlp_norm", FVEC), ("gate", "bitlinear"),
               ("up", "bitlinear"), ("down", "bitlinear"), ("mlp_subln", FVEC)],
     "model": [("embed", FMAT), ("norm", FVEC), ("n_heads", INT), ("layers", ListT("layer"))],
+    # integer-only forward pass (tern/rt_int.c); "i8mat" is the opaque int8 embedding / head
+    "iquant": [("ints", INTS), ("scale", INT)],
+    "ibitlinear": [("w", TRITS), ("scale", INT), ("shift", INT), ("bits", INT)],
+    "ilayer": [("attn_norm", INTS), ("q", "ibitlinear"), ("k", "ibitlinear"), ("v", "ibitlinear"),
+               ("o", "ibitlinear"), ("attn_subln", INTS), ("mlp_norm", INTS), ("gate", "ibitlinear"),
+               ("up", "ibitlinear"), ("down", "ibitlinear"), ("mlp_subln", INTS)],
+    "imodel": [("n_heads", INT), ("layers", ListT("ilayer")), ("norm", INTS), ("rope", INTS), ("silu", INTS),
+               ("embed", "i8mat")],
 }
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
@@ -187,6 +196,12 @@ class Checker:
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_any": ([TVEC], LOGIC),
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
+        # integer-only forward pass (tern/rt_int.c); each lowers to `bl _rt_<name>`
+        "load_imodel": ([STR], "imodel"), "iembed": (["imodel", INT], INTS), "inorm": ([INTS, INTS], "iquant"),
+        "irescale": ([INTS, INT, INT, INT], INTS), "irope": ([INTS, INT, INT, INTS], INTS),
+        "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
+        "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
+        "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
@@ -1597,6 +1612,7 @@ class CodeGen:
                 "max": ["cmp x0, x1", "csel x0, x0, x1, gt"],
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
+                "save_int_rows": ["bl _rt_save_int_rows", "mov x0, #0"],
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
@@ -1664,7 +1680,7 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C]
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_INT_C]
 CFLAGS = ["-O2"]
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
