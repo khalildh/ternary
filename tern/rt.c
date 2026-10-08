@@ -11,6 +11,12 @@
 
 typedef __int128 i128;
 
+// Allocation goes through the garbage collector (tern/rt_gc.c); malloc'd memory is not
+// scanned, so it may hold collected objects only if something else keeps them alive.
+void *rt_alloc(size_t n);                // zeroed, scanned for pointers
+void *rt_alloc_atomic(size_t n);         // not zeroed, never scanned (pointer-free data)
+void *rt_alloc_atomic_zeroed(size_t n);  // zeroed, never scanned
+
 #define TRITS 40
 static const i128 MODULUS = (i128)12157665459056928801ULL;  // 3^40
 static const int64_t INT_MAX_T = 6078832729528464400LL;      // (3^40 - 1) / 2
@@ -104,7 +110,7 @@ int64_t rt_trot(int64_t a) {
 const char *rt_tern(int64_t x) {
     uint64_t p, n;
     to_planes(x, &p, &n);
-    char *s = malloc(TRITS + 3), *c = s;
+    char *s = rt_alloc_atomic(TRITS + 3), *c = s;
     *c++ = '0';
     *c++ = 't';
     int top = TRITS - 1;
@@ -152,7 +158,7 @@ static void *load_npy(const char *path, int *itemsize, int64_t shape[2], int *nd
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     rewind(f);
-    unsigned char *buf = malloc(size + 1);
+    unsigned char *buf = rt_alloc_atomic(size + 1);
     if (fread(buf, 1, size, f) != (size_t)size) fail("cannot read %s", path, 0, 0, 0);
     fclose(f);
     buf[size] = 0;
@@ -191,14 +197,17 @@ static int64_t item(const void *data, int itemsize, int64_t i) {
 }
 
 // Pack a rows x cols array of -1/0/+1 (any integer itemsize) into the kernel layout.
-static trits_t *trits_from(const void *data, int itemsize, int64_t rows, int64_t cols, const char *what) {
-    trits_t *w = malloc(sizeof *w);
+// permanent: the index table is malloc'd and never freed (model weights, loaded once), so it
+// does not count towards the collector's live bytes; otherwise it is a collected object.
+static trits_t *trits_from(const void *data, int itemsize, int64_t rows, int64_t cols, const char *what,
+                           int permanent) {
+    trits_t *w = rt_alloc(sizeof *w);
     w->rows = rows;
     w->cols = cols;
     w->blocks = (w->rows + 63) / 64;
     w->groups = (w->cols + 11) / 12 * 4;
     size_t size = (size_t)(w->blocks * w->groups * 64);
-    w->idx = malloc(size ? size : 1);
+    w->idx = permanent ? malloc(size ? size : 1) : rt_alloc_atomic(size ? size : 1);
     memset(w->idx, 13, size);
     for (int64_t r = 0; r < w->rows; r++)
         for (int64_t c = 0; c < w->cols; c++) {
@@ -215,16 +224,17 @@ trits_t *rt_load_trits(const char *path) {
     int64_t shape[2];
     const void *data = load_npy(path, &itemsize, shape, &ndim);
     if (ndim != 2) fail("%s: expected a 2-D array of -1/0/+1", path, 0, 0, 0);
-    return trits_from(data, itemsize, shape[0], shape[1], path);
+    return trits_from(data, itemsize, shape[0], shape[1], path, 0);
 }
 
 ints_t *rt_load_ints(const char *path) {
     int itemsize, ndim;
     int64_t shape[2] = {0, 1};
     const void *data = load_npy(path, &itemsize, shape, &ndim);
-    ints_t *x = malloc(sizeof *x);
-    x->len = ndim == 0 ? 1 : ndim == 1 ? shape[0] : shape[0] * shape[1];
-    x->v = malloc(sizeof(int64_t) * (x->len ? x->len : 1));
+    int64_t len = ndim == 0 ? 1 : ndim == 1 ? shape[0] : shape[0] * shape[1];
+    ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (len ? len : 1));  // header and data
+    x->len = len;
+    x->v = (int64_t *)(x + 1);
     for (int64_t i = 0; i < x->len; i++) x->v[i] = item(data, itemsize, i);
     return x;
 }
@@ -315,9 +325,9 @@ ints_t *rt_matvec(const trits_t *w, const ints_t *x) {
             vst4q_s16((int16_t *)(lh + 8 * (g + 8 * half)), r);
         }
     }
-    ints_t *y = malloc(sizeof *y);
+    ints_t *y = rt_alloc_atomic_zeroed(sizeof *y + sizeof(int64_t) * (w->blocks * 64 + 1));  // header and data
     y->len = w->rows;
-    y->v = calloc(w->blocks * 64 + 1, sizeof(int64_t));
+    y->v = (int64_t *)(y + 1);
     if (w->blocks && w->groups) {
         matvec_luts(lh, w->groups, luts);
         tern_matvec_kernel(w->idx, luts, w->blocks, w->groups, y->v);
@@ -368,14 +378,14 @@ static double bits_to_f(int64_t b) { double d; memcpy(&d, &b, 8); return d; }
 
 // Header and data in one allocation (the data is 16-byte aligned after the 16-byte header).
 static fvec_t *fvec_alloc(int64_t len) {  // uninitialized
-    fvec_t *x = malloc(sizeof *x + sizeof(double) * (len ? len : 1));
+    fvec_t *x = rt_alloc_atomic(sizeof *x + sizeof(double) * (len ? len : 1));
     x->len = len;
     x->v = (double *)(x + 1);
     return x;
 }
 
 static fvec_t *fvec_new(int64_t len) {  // zeroed
-    fvec_t *x = calloc(1, sizeof *x + sizeof(double) * (len ? len : 1));
+    fvec_t *x = rt_alloc_atomic_zeroed(sizeof *x + sizeof(double) * (len ? len : 1));
     x->len = len;
     x->v = (double *)(x + 1);
     return x;
@@ -383,12 +393,14 @@ static fvec_t *fvec_new(int64_t len) {  // zeroed
 
 // -- lists (8-byte slots)
 
-list_t *rt_list_new(void) { return calloc(1, sizeof(list_t)); }
+list_t *rt_list_new(void) { return rt_alloc(sizeof(list_t)); }
 
 void rt_list_push(list_t *l, int64_t v) {
     if (l->len == l->cap) {
         l->cap = l->cap ? 2 * l->cap : 8;
-        l->items = realloc(l->items, l->cap * sizeof(int64_t));
+        int64_t *items = rt_alloc(l->cap * sizeof(int64_t));  // the old array becomes garbage
+        if (l->len) memcpy(items, l->items, l->len * sizeof(int64_t));
+        l->items = items;
     }
     l->items[l->len++] = v;
 }
@@ -585,7 +597,7 @@ quant_t *rt_quantize(const fvec_t *x) {
     double mx = 0;
     for (int64_t i = 0; i < n; i++) mx = fmax(mx, fabs(xv[i]));
     // One allocation for the record, the ints header and its data.
-    quant_t *q = malloc(sizeof(quant_t) + sizeof(ints_t) + sizeof(int64_t) * (n ? n : 1));
+    quant_t *q = rt_alloc_atomic(sizeof(quant_t) + sizeof(ints_t) + sizeof(int64_t) * (n ? n : 1));
     q->ints = (ints_t *)(q + 1);
     q->ints->len = n;
     q->ints->v = (int64_t *)(q->ints + 1);
@@ -765,8 +777,8 @@ static bitlinear_t *npz_bitlinear(const char *prefix) {
     snprintf(name, sizeof name, "%s.codes", prefix);
     const unsigned char *codes = npz_array(name, &kind, &itemsize, shape, &ndim);
     if (kind != 'i' || itemsize != 1 || ndim != 2) fail("%s: expected int8 trit codes", name, 0, 0, 0);
-    bitlinear_t *b = malloc(sizeof *b);
-    b->w = trits_from(codes, 1, shape[0], shape[1], name);
+    bitlinear_t *b = rt_alloc(sizeof *b);
+    b->w = trits_from(codes, 1, shape[0], shape[1], name, 1);
     snprintf(name, sizeof name, "%s.scale", prefix);
     b->scale = npz_scalar(name);
     return b;
@@ -806,10 +818,10 @@ model_t *rt_load_model(const char *path) {
         npz_count++;
         off += 30 + nlen + xlen + csize;
     }
-    model_t *m = malloc(sizeof *m);
+    model_t *m = rt_alloc(sizeof *m);
     char kind; int itemsize, ndim; int64_t shape[2];
     const unsigned char *e = npz_array("embed.weight", &kind, &itemsize, shape, &ndim);
-    m->embed = malloc(sizeof *m->embed);
+    m->embed = rt_alloc(sizeof *m->embed);  // the f32/f64 weights below stay malloc'd
     m->embed->rows = shape[0];
     m->embed->cols = shape[1];
     m->embed->v = NULL;
@@ -827,7 +839,7 @@ model_t *rt_load_model(const char *path) {
     int64_t n_layers = (int64_t)npz_scalar("n_layers");
     for (int64_t i = 0; i < n_layers; i++) {
         char p[160], q[160];
-        layer_t *L = malloc(sizeof *L);
+        layer_t *L = rt_alloc(sizeof *L);
 #define VEC(field, suffix) (snprintf(q, sizeof q, "layers.%lld.%s", (long long)i, suffix), L->field = npz_fvec(q))
 #define BIT(field, suffix) (snprintf(p, sizeof p, "layers.%lld.%s", (long long)i, suffix), L->field = npz_bitlinear(p))
         VEC(attn_norm, "attn_norm.weight");
@@ -840,5 +852,9 @@ model_t *rt_load_model(const char *path) {
 #undef BIT
         rt_list_push(m->layers, (int64_t)L);
     }
+    free(npz);  // everything was copied out of the file buffer
+    npz = NULL;
+    npz_count = 0;
+    free(buf);
     return m;
 }
