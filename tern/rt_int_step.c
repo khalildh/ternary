@@ -268,3 +268,39 @@ int64_t rt_save_imodel(const char *path, const imodel_t *M) {
     free(z);
     return n;
 }
+
+// ---------------------------------------------------------------- int8 errors for the weight gradient
+
+static inline int64_t bitlen64(uint64_t a) { return a ? 64 - __builtin_clzll(a) : 0; }
+
+// as tern/intref_bwd.py iqerr8w: u = e a (token weight folded in), shifted to 30 bits, int8
+// stochastic rounding against one global max
+ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) {
+    int64_t T = a->len;
+    if (T <= 0 || e->len % T) FAIL("iqerr8w: length %lld is not a multiple of %lld tokens", (long long)e->len, (long long)T);
+    int64_t n = e->len / T, M = 0;
+    for (int64_t t = 0; t < T; t++)
+        if (a->v[t] < 0 || a->v[t] >= (1LL << 31)) rt_error("iqerr8w: units out of range");
+    for (int64_t i = 0; i < e->len; i++) {
+        if (iabs(e->v[i]) >= (1LL << 31)) rt_error("iqerr8w: errors must fit int32");
+        int64_t u = iabs(e->v[i] * a->v[i / n]);
+        M = u > M ? u : M;
+    }
+    int64_t k = bitlen64((uint64_t)M) - 30, m = 0;
+    if (k < 0) k = 0;
+    ints_t *q = rt_alloc_atomic(sizeof *q + sizeof(int64_t) * (e->len ? e->len : 1));
+    q->len = e->len;
+    q->v = (int64_t *)(q + 1);
+    for (int64_t i = 0; i < e->len; i++) {
+        q->v[i] = rshr(e->v[i] * a->v[i / n], k);
+        m = iabs(q->v[i]) > m ? iabs(q->v[i]) : m;
+    }
+    if (!m) m = 1;
+    uint32_t key = prng_key(seed, ctr);
+    for (int64_t i = 0; i < e->len; i++) {
+        int64_t v = iabs(q->v[i]) * 127, q0 = v / m, rem = v - q0 * m;
+        int64_t r = lowbias32((uint32_t)i + key);
+        q->v[i] = sgn(q->v[i]) * (q0 + (r * m < (rem << 32)));
+    }
+    return q;
+}

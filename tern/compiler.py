@@ -295,6 +295,7 @@ class Checker:
         "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
         "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
         "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
+        "iqerr8w": ([INTS, INTS, INT, INT], INTS),
         # C FFI (tern/ffi.py): opaque pointers
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)

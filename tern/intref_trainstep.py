@@ -64,6 +64,10 @@ class HP:
     lr_scale: int = 1678        # weight scales: Q24 units per update (1e-4)
     eval_every: int = 100       # 0: no evaluation during training
     eval_windows: int = 32      # validation windows of T tokens (a multiple of B)
+    err_dw: int = 0             # weight-gradient errors: 0 int8 (iqerr8w + outer_acc8), 1 ternary (iqerr3 + outer_acc)
+
+
+ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
 
 
 HP_KEYS = [f.name for f in fields(HP)]
@@ -169,11 +173,14 @@ class Trainer:
             W = M[p + ".codes"]
             qe, m = B.iqerr8(dy, se, ctr + 1)
             dxl = B.ierr_rescale(B._mm(qe, W), m, int(M[p + ".scale"]))
-            tau, s, _ = B.iqerr3(dy, a, se, ctr)
-            V = s[:, None] * q8
-            if V.size and int(np.abs(V).max()) * N >= 1 << 31:
-                raise ValueError("trit update: gradient may overflow int32")
-            G = B._mm(tau.T, V)  # = outer_acc(tau, s, q8)
+            if hp.err_dw == ERR_DW_INT8:  # int8 x int8 weight gradient (outer_acc8), then trit_update
+                G = B._mm(B.iqerr8w(dy, a, se, ctr).T, q8)
+            else:  # ternary errors, multiplication-free (outer_acc / trit_update_fused)
+                tau, s, _ = B.iqerr3(dy, a, se, ctr)
+                V = s[:, None] * q8
+                if V.size and int(np.abs(V).max()) * N >= 1 << 31:
+                    raise ValueError("trit update: gradient may overflow int32")
+                G = B._mm(tau.T, V)  # = outer_acc(tau, s, q8)
             flips += TO.apply_update(W, self.states[i, k], G, eta, gamma)
             return dxl
 

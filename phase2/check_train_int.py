@@ -81,12 +81,14 @@ def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None):
     else:
         exe = exe or build(Path(out) / "train_int")
         cmd = [str(exe), *args]
-    r = subprocess.run(["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd], capture_output=True, text=True,
-                       cwd=ROOT, env=env)
+    log = Path(out) / f"log_{mode}.txt"
+    with open(log, "w") as f:  # streamed, so long runs can be followed
+        r = subprocess.run(["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd], stdout=f, stderr=subprocess.PIPE,
+                           text=True, cwd=ROOT, env=env)
+    text = log.read_text()
     if r.returncode:
-        raise RuntimeError(f"{mode} run failed ({r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-4000:]}")
-    (Path(out) / f"log_{mode}.txt").write_text(r.stdout)
-    return r.stdout
+        raise RuntimeError(f"{mode} run failed ({r.returncode}):\n{text[-2000:]}\n{r.stderr[-4000:]}")
+    return text
 
 
 def run_reference(out, m, hp, train, valid):
@@ -134,7 +136,7 @@ def micro(vocab, seed):
 
 def cmd_exact(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=2, eval_every=a.steps, eval_windows=a.batch,
-              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000)
+              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000, err_dw=a.err_dw)
     m = micro(a.vocab, a.seed)
     out = prepare(RUNS / a.name, m, hp)
     train, valid = a.train or DATA / "train.bin", a.valid or DATA / "valid.bin"
@@ -182,7 +184,8 @@ def cmd_train(a):
     c = I.PRESETS[a.preset]
     m = I.init_model(a.vocab, c["dim"], c["n_layers"], c["n_heads"], c["ffn_dim"], a.seed)
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
-              eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale)
+              eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
+              err_dw=a.err_dw)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
     t0 = time.time()
@@ -269,6 +272,7 @@ def main():
     e.add_argument("--train")
     e.add_argument("--valid")
     e.add_argument("--name", default="int-exact")
+    e.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     for name in ("train", "mlx"):
         q = sub.add_parser(name)
         q.add_argument("--preset", default="smoke", choices=I.PRESETS)
@@ -286,6 +290,7 @@ def main():
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)
     t.add_argument("--timeout", type=int, default=10800)
+    t.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     x = sub.choices["mlx"]
     x.add_argument("--gamma", type=float, default=3e-3)
     x.add_argument("--lr", type=float, default=1.5e-3)

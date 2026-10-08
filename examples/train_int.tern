@@ -1,8 +1,9 @@
 # Float-free training of the integer ternary transformer (docs/integer_trainer.md): every value
 # is an integer at run time. One step = batched integer forward with the activation tape and
 # loss, the integer backward (head, norms, SwiGLU, attention, RoPE, residuals), for every
-# BitLinear stochastic int8 errors for dx (iqerr8 -> matvec_t -> ierr_rescale) and ternary
-# errors for the fused integer trit update (iqerr3 -> trit_update_fused), then the PLACEHOLDER
+# BitLinear stochastic int8 errors for dx (iqerr8 -> matvec_t -> ierr_rescale) and for the
+# weight gradient (iqerr8w -> outer_acc8 -> trit_update; or, with err_dw = 1, ternary errors
+# iqerr3 -> trit_update_fused, multiplication-free), then the PLACEHOLDER
 # sign-SGD rule for embedding / gains / weight scales (tern/intref_params.py).
 # The spec is tern/intref_trainstep.py; this program reproduces it bit for bit.
 # Driver: uv run python -m phase2.check_train_int (writes the init model, config and tables).
@@ -37,6 +38,7 @@ let LR_GAIN = cfg[9]
 let LR_SCALE = cfg[10]
 let EVAL_EVERY = cfg[11]
 let EVAL_WINDOWS = cfg[12]
+let ERR_DW = cfg[13]                     # weight-gradient errors: 0 int8 (default), 1 ternary
 
 let H = M.n_heads
 let D = len(M.norm)
@@ -172,8 +174,15 @@ fn lin(i, j, dy, h, t, eta, gamma) {
     let ctr = STRIDE * t + 2 * site
     let Q = iqerr8(dy, N, SEED_ERR, ctr + 1)
     let dxl = ierr_rescale(matvec_t(L.w, Q.a), Q.b, L.scale)
-    let E = iqerr3(dy, h.a, SEED_ERR, ctr)
-    flips = flips + trit_update_fused(L.w, states[site], E.e, E.s, h.q, eta, gamma)
+    if ERR_DW == 0 {
+        # int8 errors, one scale per call: G = sum_t q_t (x) h_t (int8 x int8, SDOT), then the update
+        let G = outer_acc8(iqerr8w(dy, h.a, SEED_ERR, ctr), h.q, len(dy) / N)
+        flips = flips + trit_update(L.w, states[site], G, eta, gamma)
+    } else {
+        # ternary errors + per-token scales: multiplication-free, fused with the update
+        let E = iqerr3(dy, h.a, SEED_ERR, ctr)
+        flips = flips + trit_update_fused(L.w, states[site], E.e, E.s, h.q, eta, gamma)
+    }
     return dxl
 }
 

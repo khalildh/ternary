@@ -10,6 +10,7 @@ version, bit for bit.
     iupd_gain(g, dg, step)              placeholder gain update (in place on the ints); changed gains
     iupd_scale(L, dot, step)            placeholder BitLinear scale update (in place); the new scale
     save_imodel(path, M)                the model as a load_imodel .npz; returns the number of arrays
+    iqerr8w(e, a, seed, ctr)            int8 errors for the int8 x int8 weight gradient (intref_bwd.iqerr8w)
 """
 
 import os
@@ -17,6 +18,7 @@ import os
 import numpy as np
 
 from . import intref as R
+from . import intref_bwd as IB
 from . import intref_params as PU
 from .intops import Int8Matrix, _call, _embed, arr, need_int
 from .runtime import TernError
@@ -112,5 +114,19 @@ def save_imodel(path, M):
     return len(m)
 
 
-BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel)}
+def iqerr8w(e, a, seed, ctr):
+    need_int("iqerr8w", seed)
+    need_int("iqerr8w", ctr)
+    av, ev = arr("iqerr8w", a), arr("iqerr8w", e)
+    if not av.size or ev.size % av.size:
+        raise TernError(f"iqerr8w: length {ev.size} is not a multiple of {av.size} tokens")
+    if av.min() < 0 or av.max() >= 1 << 31:
+        raise TernError("iqerr8w: units out of range")
+    if np.abs(ev).max(initial=0) >= 1 << 31:
+        raise TernError("iqerr8w: errors must fit int32")
+    return _ints(IB.iqerr8w(ev.reshape(av.size, -1), av, seed, ctr))
+
+
+BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel,
+                                    iqerr8w)}
 __all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]
