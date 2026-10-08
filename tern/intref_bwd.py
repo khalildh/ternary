@@ -29,9 +29,8 @@ from .intref import I64, rshr, sat, bitlen, isqrt
 
 F_D = 24       # gradients (activations): int32 Q24
 F_DSILU = 14   # SiLU'(x) table: int16 Q14 over the Q11 int16 index
-F_P30 = 30     # softmax probabilities in the loss backward
 S_MAX = 258    # largest per-token scale for ternary errors: 258 * 127 <= 32767 (outer_acc's int16 path)
-GRAD_FORMATS = dict(F_D=F_D, F_DSILU=F_DSILU, F_P30=F_P30, S_MAX=S_MAX)
+GRAD_FORMATS = dict(F_D=F_D, F_DSILU=F_DSILU, S_MAX=S_MAX)
 
 SAT = {"n": 0}  # saturation counter: elements clipped by satc since the last sat_count()
 
@@ -92,16 +91,18 @@ def rnd32(idx, key):
 
 
 def ice_bwd(logits, targets, shift=0):
-    """Softmax cross-entropy backward. logits (T, V) Q16, targets (T,) -> dlogits (T, V) Q24 int32
-    = (softmax - onehot) / 2^shift. Softmax with the forward's integer exp (Q30), probabilities
-    p = round(e * 2^30 / sum e) in Q30, then rshr to Q24 (shift = log2 N gives the mean loss)."""
+    """Softmax cross-entropy backward. logits (..., V) Q16, targets (...) -> dlogits (..., V) Q24 int32
+    = (softmax - onehot) / 2^shift, shift in 0..16 (shift = log2 N gives the mean loss). With the
+    forward's integer exp (Q30): S = sum e, p = ((e << 24) + (S << shift) / 2) // (S << shift), one
+    rounding; p[target] -= 2^(24 - shift). With shift = 0 this is bit for bit the `dlogits` of the
+    training tape (tern/intref_train.py `loss`, docs/integer_training.md)."""
     L = np.asarray(logits, dtype=I64)
     e = R.iexp(L - L.max(axis=-1, keepdims=True))  # Q30, <= 2^30
-    S = e.sum(axis=-1, keepdims=True)  # >= 2^30
-    p = ((e << F_P30) + (S >> 1)) // S
+    S = e.sum(axis=-1, keepdims=True) << shift  # < 2^43 * 2^16
+    p = ((e << F_D) + (S >> 1)) // S
     t = np.asarray(targets, dtype=I64)
-    p[np.arange(L.shape[0]), t] -= 1 << F_P30
-    return satc(rshr(p, F_P30 - F_D + shift))
+    p -= (np.arange(L.shape[-1]) == t[..., None]).astype(I64) << (F_D - shift)
+    return satc(p)
 
 
 def ihead_bwd(E8, Escale, q, a, dlogits):
@@ -204,7 +205,7 @@ def irope_bwd(dy, pos, n_heads, table):
 
 
 def iattn_bwd(Q, K, V, dO, n_heads):
-    """Backward of intref.iattend_seq. Q, K (after RoPE), V: (T, D) Q11; dO (T, D) Q24.
+    """Backward of intref.iattend_seq. Q, K (after RoPE), V: (T, D) Q11, or (B, T, D); dO likewise, Q24.
     P is recomputed exactly as the forward (Q15). Returns dQ, dK, dV (T, D) Q24 int32:
         dV  = sat32(rshr(P^T dO, 15))
         dP  = sat32(rshr(dO V^T, 11))                         Q24
@@ -213,6 +214,10 @@ def iattn_bwd(Q, K, V, dO, n_heads):
         dS' = rshr(dS * isq, 15)                              wrt q.k (isq = 2^15 / sqrt(hd))
         dQ  = sat32(rshr(dS' K, 11)),  dK = sat32(rshr(dS'^T Q, 11))"""
     Q, K, V, dO = (np.asarray(a, dtype=I64) for a in (Q, K, V, dO))
+    if Q.ndim > 2:  # a batch (..., T, D) of independent sequences
+        outs = [iattn_bwd(*(a.reshape(-1, *Q.shape[-2:])[b] for a in (Q, K, V, dO)), n_heads)
+                for b in range(int(np.prod(Q.shape[:-2])))]
+        return tuple(np.stack([o[j] for o in outs]).reshape(Q.shape) for j in range(3))
     T, D = Q.shape
     hd = D // n_heads
     qh, kh, vh, dh = (a.reshape(T, n_heads, hd).transpose(1, 0, 2) for a in (Q, K, V, dO))

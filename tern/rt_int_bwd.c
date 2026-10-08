@@ -28,7 +28,7 @@ typedef struct { trits_t *e; ints_t *s; int64_t scale; } iterr_t;
 
 // Formats (tern/intref.py, tern/intref_bwd.py)
 enum { F_X = 16, F_G = 16, F_H = 11, F_ROPE = 14, F_S = 16, F_P = 15, F_ISQ = 15, LN2_S = 45426,
-       NORM_BITS = 24, RSQ_FRAC = 7, F_D = 24, F_DSILU = 14, F_P30 = 30, S_MAX = 258 };
+       NORM_BITS = 24, RSQ_FRAC = 7, F_D = 24, F_DSILU = 14, S_MAX = 258 };
 static const int64_t EPS2 = 42950;
 static const int64_t EXP_COEFFS[4] = {127494503, 515997870, 1070942615, 1073682383};
 
@@ -116,7 +116,7 @@ static int big(int64_t n) { return n >= (1 << 16); }  // worth spreading over co
 
 ints_t *rt_ice_bwd(const ints_t *logits, const ints_t *targets, int64_t shift) {
     int64_t T = targets->len, V = tokens("ice_bwd", logits, T);
-    if (shift < 0 || shift > 32) rt_error("ice_bwd: shift must be in 0..32");
+    if (shift < 0 || shift > 16) rt_error("ice_bwd: shift must be in 0..16");
     for (int64_t t = 0; t < T; t++)
         if (targets->v[t] < 0 || targets->v[t] >= V) rt_error("ice_bwd: target out of range");
     ints_t *y = ints_new(logits->len);
@@ -126,10 +126,11 @@ ints_t *rt_ice_bwd(const ints_t *logits, const ints_t *targets, int64_t shift) {
         int64_t *o = y->v + t * V, mx = INT64_MIN, S = 0;
         for (int64_t i = 0; i < V; i++) mx = l[i] > mx ? l[i] : mx;
         for (int64_t i = 0; i < V; i++) S += (o[i] = iexp(l[i] - mx));
+        S <<= shift;
         for (int64_t i = 0; i < V; i++) {
-            int64_t p = ((o[i] << F_P30) + (S >> 1)) / S;
-            if (i == targets->v[t]) p -= 1LL << F_P30;
-            o[i] = satc(rshr(p, F_P30 - F_D + shift), &n);
+            int64_t p = ((o[i] << F_D) + (S >> 1)) / S;
+            if (i == targets->v[t]) p -= 1LL << (F_D - shift);
+            o[i] = satc(p, &n);
         }
     }
     sat_count += n;
@@ -307,15 +308,22 @@ int64_t rt_isat_count(void) {
 
 // ---------------------------------------------------------------- RoPE: rotate by -theta
 
-ints_t *rt_irope_bwd(const ints_t *dy, int64_t pos0, int64_t T, int64_t n_heads, const ints_t *table) {
-    int64_t D = tokens("irope_bwd", dy, T);
+static int64_t seq_rows(const char *what, const ints_t *x, int64_t D, int64_t T) {
+    if (D <= 0 || T <= 0 || x->len % (D * T))
+        FAIL("%s: length %lld is not a multiple of D * T = %lld * %lld", what, (long long)x->len, (long long)D, (long long)T);
+    return x->len / D;
+}
+
+// rows of width D; row r is at position r mod T (N = B * T rows, as the training forward)
+ints_t *rt_irope_bwd(const ints_t *dy, int64_t D, int64_t T, int64_t n_heads, const ints_t *table) {
+    int64_t N = seq_rows("irope_bwd", dy, D, T);
     if (n_heads <= 0 || D % n_heads || (D / n_heads) % 2) rt_error("irope_bwd: heads must split the width into even head dims");
     int64_t hd = D / n_heads, half = hd / 2;
-    if (pos0 < 0 || (pos0 + T) * half * 2 > table->len) rt_error("irope_bwd: position beyond the table");
+    if (T * half * 2 > table->len) rt_error("irope_bwd: position beyond the table");
     ints_t *y = ints_new(dy->len);
     int64_t n = 0;
-    for (int64_t t = 0; t < T; t++) {
-        const int64_t *tb = table->v + (pos0 + t) * half * 2;
+    for (int64_t t = 0; t < N; t++) {
+        const int64_t *tb = table->v + (t % T) * half * 2;
         for (int64_t h = 0; h < n_heads; h++) {
             const int64_t *v = dy->v + t * D + h * hd;
             int64_t *o = y->v + t * D + h * hd;
@@ -334,12 +342,12 @@ ints_t *rt_irope_bwd(const ints_t *dy, int64_t pos0, int64_t T, int64_t n_heads,
 
 typedef struct {
     const int64_t *Q, *K, *V, *dO;
-    int64_t T, D, hd, isq, *dQ, *dK, *dV, nsat;
+    int64_t T, D, hd, H, isq, *dQ, *dK, *dV, nsat;
 } attn_job;
 
-static void attn_head(void *ctx, size_t h) {
+static void attn_head(void *ctx, size_t job) {  // job = sequence * H + head
     attn_job *j = ctx;
-    int64_t T = j->T, D = j->D, hd = j->hd, off = (int64_t)h * hd, n = 0;
+    int64_t T = j->T, D = j->D, hd = j->hd, off = ((int64_t)job % j->H) * hd + ((int64_t)job / j->H) * T * D, n = 0;
     // P (Q15, as the forward) and then dS, row t over u <= t; lower triangle stored densely
     int64_t *P = xmalloc(sizeof(int64_t) * T * T), *dS = xmalloc(sizeof(int64_t) * T * T);
     int64_t *acc = xmalloc(sizeof(int64_t) * hd);
@@ -371,13 +379,13 @@ static void attn_head(void *ctx, size_t h) {
             int64_t p = P[t * T + u];
             for (int64_t d = 0; d < hd; d++) acc[d] += p * AT(dO, t, d);
         }
-        for (int64_t d = 0; d < hd; d++) j->dV[u * D + off + d] = satc(rshr(acc[d], F_P), &n);
+        for (int64_t d = 0; d < hd; d++) j->dV[off + u * D + d] = satc(rshr(acc[d], F_P), &n);
         memset(acc, 0, sizeof(int64_t) * hd);
         for (int64_t t = u; t < T; t++) {
             int64_t s = dS[t * T + u];
             for (int64_t d = 0; d < hd; d++) acc[d] += s * AT(Q, t, d);
         }
-        for (int64_t d = 0; d < hd; d++) j->dK[u * D + off + d] = satc(rshr(acc[d], F_H), &n);
+        for (int64_t d = 0; d < hd; d++) j->dK[off + u * D + d] = satc(rshr(acc[d], F_H), &n);
     }
     for (int64_t t = 0; t < T; t++) {  // dQ[t] = dS[t] K
         memset(acc, 0, sizeof(int64_t) * hd);
@@ -385,29 +393,26 @@ static void attn_head(void *ctx, size_t h) {
             int64_t s = dS[t * T + u];
             for (int64_t d = 0; d < hd; d++) acc[d] += s * AT(K, u, d);
         }
-        for (int64_t d = 0; d < hd; d++) j->dQ[t * D + off + d] = satc(rshr(acc[d], F_H), &n);
+        for (int64_t d = 0; d < hd; d++) j->dQ[off + t * D + d] = satc(rshr(acc[d], F_H), &n);
     }
 #undef AT
     free(P), free(dS), free(acc);
     __atomic_fetch_add(&j->nsat, n, __ATOMIC_RELAXED);
 }
 
-igrads_t *rt_iattn_bwd(const ints_t *Q, const ints_t *K, const ints_t *V, const ints_t *dO, int64_t T, int64_t n_heads) {
-    int64_t D = tokens("iattn_bwd", Q, T);
+igrads_t *rt_iattn_bwd(const ints_t *Q, const ints_t *K, const ints_t *V, const ints_t *dO, int64_t D, int64_t T,
+                       int64_t n_heads) {
+    int64_t N = seq_rows("iattn_bwd", Q, D, T);
     if (K->len != Q->len || V->len != Q->len || dO->len != Q->len || n_heads <= 0 || D % n_heads)
         rt_error("iattn_bwd: shape mismatch");
-    int64_t hd = D / n_heads;
+    int64_t hd = D / n_heads, jobs = N / T * n_heads;
     igrads_t *g = grads_new(Q->len, Q->len, Q->len);
-    attn_job j = {Q->v, K->v, V->v, dO->v, T, D, hd, hd ? isqrt64((1LL << (2 * F_ISQ)) / hd) : 0,
+    attn_job j = {Q->v, K->v, V->v, dO->v, T, D, hd, n_heads, isqrt64((1LL << (2 * F_ISQ)) / hd),
                   g->a->v, g->b->v, g->c->v, 0};
-    if (hd == 0) {
-        memset(g->a->v, 0, sizeof(int64_t) * Q->len);
-        memset(g->b->v, 0, sizeof(int64_t) * Q->len);
-        memset(g->c->v, 0, sizeof(int64_t) * Q->len);
-    } else if (big(T * T * D) && n_heads > 1)
-        dispatch_apply_f((size_t)n_heads, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, attn_head);
+    if (big(N * T * D) && jobs > 1)
+        dispatch_apply_f((size_t)jobs, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, attn_head);
     else
-        for (int64_t h = 0; h < n_heads; h++) attn_head(&j, (size_t)h);
+        for (int64_t h = 0; h < jobs; h++) attn_head(&j, (size_t)h);
     sat_count += j.nsat;
     return g;
 }

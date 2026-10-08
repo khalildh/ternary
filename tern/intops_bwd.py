@@ -2,7 +2,8 @@
 
 Each builtin converts tern values to numpy int64 arrays and calls the reference, so the
 interpreter is the spec by construction; tern/rt_int_bwd.c is the compiled version. Sequences
-of T vectors are flat ints, back to back. Several results come back in an `igrads` record
+of vectors are flat ints, back to back; sequence ops take the row width D and the sequence
+length T like the training forward (docs/integer_training.md: N = B * T rows, position = row mod T). Several results come back in an `igrads` record
 {a, b, c} (unused fields are empty ints); the ternary error quantizer returns an `iterr`
 record {e: trits (T x n), s: ints (T), scale: int}.
 
@@ -12,8 +13,8 @@ record {e: trits (T x n), s: ints (T), scale: int}.
     inorm_bwd(x, g, dy)                      {a: dx, b: dg}
     isilu_bwd(x, dy, dtable)                 dx
     imul_bwd(a, b, dy, fa, fb)               {a: da, b: db}
-    irope_bwd(dy, pos0, T, n_heads, table)   dx (positions pos0 .. pos0 + T - 1)
-    iattn_bwd(Q, K, V, dO, T, n_heads)       {a: dQ, b: dK, c: dV}
+    irope_bwd(dy, D, T, n_heads, table)      dx; rows of width D, row r at position r mod T
+    iattn_bwd(Q, K, V, dO, D, T, n_heads)    {a: dQ, b: dK, c: dV}; causal per sequence of T rows
     iaddc(a, b)                              sat32(a + b), counted
     isat_count()                             saturations since the last call
     iqerr8(e, T, seed, ctr)                  {a: q int8 (T*n), b: m (T)}
@@ -60,8 +61,8 @@ def ice_bwd(logits, targets, shift):
     t = arr("ice_bwd", targets)
     need_int("ice_bwd", shift)
     L = rows("ice_bwd", logits, len(t))
-    if shift < 0 or shift > 32:
-        raise TernError("ice_bwd: shift must be in 0..32")
+    if shift < 0 or shift > 16:
+        raise TernError("ice_bwd: shift must be in 0..16")
     if t.min() < 0 or t.max() >= L.shape[1]:
         raise TernError("ice_bwd: target out of range")
     return ints(B.ice_bwd(L, t, shift))
@@ -116,24 +117,30 @@ def imul_bwd(a, b, dy, fa, fb):
     return grads(*B.imul_bwd(av, bv, dv, fa, fb))
 
 
-def irope_bwd(dy, pos0, T, n_heads, table):
-    for v in (pos0, T, n_heads):
+def _seq(name, x, D, T):
+    a = arr(name, x)
+    if D <= 0 or T <= 0 or len(a) % (D * T):
+        raise TernError(f"{name}: length {len(a)} is not a multiple of D * T = {D} * {T}")
+    return a.reshape(-1, T, D)
+
+
+def irope_bwd(dy, D, T, n_heads, table):
+    for v in (D, T, n_heads):
         need_int("irope_bwd", v)
-    d = rows("irope_bwd", dy, T)
+    d = _seq("irope_bwd", dy, D, T)
     t = arr("irope_bwd", table)
-    if n_heads <= 0 or d.shape[1] % n_heads or (d.shape[1] // n_heads) % 2:
+    if n_heads <= 0 or D % n_heads or (D // n_heads) % 2:
         raise TernError("irope_bwd: heads must split the width into even head dims")
-    half = d.shape[1] // n_heads // 2
-    if pos0 < 0 or (pos0 + T) * half * 2 > len(t):
+    if T * (D // n_heads) > len(t):
         raise TernError("irope_bwd: position beyond the table")
-    return ints(B.irope_bwd(d, np.arange(pos0, pos0 + T), n_heads, t))
+    return ints(B.irope_bwd(d, np.arange(T)[None, :], n_heads, t))
 
 
-def iattn_bwd(Q, K, V, dO, T, n_heads):
-    need_int("iattn_bwd", T)
-    need_int("iattn_bwd", n_heads)
-    a = [rows("iattn_bwd", v, T) for v in (Q, K, V, dO)]
-    if len({x.shape for x in a}) != 1 or n_heads <= 0 or a[0].shape[1] % n_heads:
+def iattn_bwd(Q, K, V, dO, D, T, n_heads):
+    for v in (D, T, n_heads):
+        need_int("iattn_bwd", v)
+    a = [_seq("iattn_bwd", v, D, T) for v in (Q, K, V, dO)]
+    if len({x.shape for x in a}) != 1 or n_heads <= 0 or D % n_heads:
         raise TernError("iattn_bwd: shape mismatch")
     return grads(*B.iattn_bwd(*a, n_heads))
 

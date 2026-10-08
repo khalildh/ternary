@@ -20,7 +20,6 @@ every product bounded below 2^63. One extra rounding helper:
 | gradient of any activation (`dlogits`, `dh`, `dx`, `dQ`, …) | **Q24** (`F_D = 24`) | int32, saturating, counted |
 | embedding gradient `dE`, norm-gain gradients `dg` (summed over tokens) | Q24 | int64, not saturated |
 | SiLU′ table | Q14 over the Q11 int16 index (65536 entries) | int16 |
-| softmax probabilities in the loss backward | Q30 | int64 |
 | int8 errors for dx (`iqerr8`) | q ∈ [−127, 127] + per-token max `m` (Q24): value = q·m/127 | int8 + int |
 | ternary errors for dW (`iqerr3`) | trits τ + per-token integer scale s ∈ [0, 258] + per-call `P` | trits + int |
 
@@ -42,10 +41,13 @@ global counter, read and reset by `isat_count()` (`intref_bwd.sat_count()`).
 ## Operations
 
 ### `ice_bwd(logits, targets, shift)` — softmax cross-entropy
-Logits (T, V) Q16. `e = iexp(l − max l)` (the forward's integer exp, Q30, ≤ 2^30), `S = Σ e`,
-`p = ((e << 30) + S/2) // S` (Q30; e·2^30 < 2^61), `p[target] −= 2^30`,
-`dlogit = sat32(rshr(p, 30 − 24 + shift))`. Error vs float: ≤ 1.2e−4 absolute (the integer exp's
-1e−4 relative error), test `test_ice_bwd_vs_float`.
+Logits (N, V) Q16, shift ∈ 0..16. `e = iexp(l − max l)` (the forward's integer exp, Q30, ≤ 2^30),
+`S = Σ e << shift` (< 2^59), `dlogit = ((e << 24) + S/2) // S − [j = target]·2^(24 − shift)` (one
+rounding; never saturates). **With shift = 0 this is bit for bit the `dlogits` of the training
+tape** (`intref_train.loss`, docs/integer_training.md "Integer loss"), so the tape's field can be
+fed to `ihead_bwd` directly and `ice_bwd` is only needed when the tape drops it (it is marked
+"recompute") or for another shift. Error vs float: ≤ 1.2e−4 absolute (the integer exp's 1e−4
+relative error), test `test_ice_bwd_vs_float` (which also checks the tape identity).
 
 ### `ihead_bwd(M, q, a, dlogits)` — tied int8 head; `iembed_bwd(dE, tokens, dx)`
 Forward: logits = E h with h = q·a/2^24 (the final `inorm`), E = E8·e/2^32 (int8 rows, per-row
@@ -88,13 +90,15 @@ Product y = a·b with a in Q_fa, b in Q_fb (any output format): `da = sat32(rshr
 `db = sat32(rshr(dy·a, fa))`; SwiGLU uses fa = fb = 11. Error: ≤ 4e−5 relative (the forward
 SiLU table's rounding dominates).
 
-### `irope_bwd(dy, pos0, T, n_heads, table)` — RoPE
-Rotation by −θ with the forward's Q14 table, positions pos0 … pos0 + T − 1:
+### `irope_bwd(dy, D, T, n_heads, table)` — RoPE
+Rows of width D, row r at position r mod T (N = B·T rows, as `irope_seq`). Rotation by −θ with
+the forward's Q14 table:
 `dx1 = rshr(dy1·c + dy2·s, 14)`, `dx2 = rshr(dy2·c − dy1·s, 14)`, sat32. Error 3e−5 (table).
 
-### `iattn_bwd(Q, K, V, dO, T, n_heads)` — causal attention
-Q, K after RoPE and V (Q11), dO (Q24). P is **recomputed** exactly as the forward
-(`iscores` + `isoftmax`, Q15) instead of being stored. Per head:
+### `iattn_bwd(Q, K, V, dO, D, T, n_heads)` — causal attention
+N = B·T rows of width D, causal within each sequence of T rows (as `iattend_seq`). Q, K after
+RoPE and V (Q11), dO (Q24). P is **recomputed** exactly as the forward (`iscores` + `isoftmax`,
+Q15) instead of being stored; it equals `iattn_probs` of the training tape. Per (sequence, head):
 
     dV  = sat32(rshr(Pᵀ dO, 15))                       Σ_t P·|dO| < T·2^46
     dP  = sat32(rshr(dO Vᵀ, 11))                       Q24, causal entries only (saturations counted)
@@ -145,6 +149,64 @@ float product of the dequantized errors: < 1e−4.
 
 Tests: `test_iqerr8_unbiased`, `test_iqerr3_unbiased` (4000 draws, mean within 5 standard
 errors of the exact value; the dW estimate within 5%).
+
+## Consuming the training tape (docs/integer_training.md)
+
+The training forward (`tern/intref_train.py`, builtins `*_seq`) stores the tape below; every
+backward op takes exactly those fields (N = B·T rows, flat `ints` in tern). Per layer, top down,
+with `dx` the residual-stream gradient (Q24 int32) coming from the layer above (or from the final
+norm):
+
+| backward step | op | tape fields consumed |
+|---|---|---|
+| loss | (tape `dlogits`, or `ice_bwd(logits, targets, 0)`) | `dlogits` / `logits` |
+| tied head | `ihead_bwd(M, h, a, dlogits)` | `h_head.q`, `h_head.a` |
+| final norm | `inorm_bwd(x, norm, dh)` | final `x` |
+| down BitLinear | errors from `dx` (see below) | `h_down.q`, `h_down.a` |
+| mlp_subln | `inorm_bwd(g, mlp_subln, dh_down)` | `g` (recompute: `imul(isilu(gate), up, 6)`) |
+| SwiGLU | `imul_bwd(isilu(gate), up, dg, 11, 11)`, `isilu_bwd(gate, dsg, dtable)` | `gate`, `up` |
+| gate, up BitLinears | errors from `dgate`, `dup`; `iaddc` of their dh | `h_mlp.q`, `h_mlp.a` |
+| mlp_norm | `inorm_bwd(x_mlp, mlp_norm, dh_mlp)`, then `dx = iaddc(dx, ·)` | `x_mlp` |
+| o BitLinear | errors from `dx` | `h_o.q`, `h_o.a` |
+| attn_subln | `inorm_bwd(att, attn_subln, dh_o)` | `att` |
+| attention | `iattn_bwd(q, k, v, datt, D, T, H)` | `q`, `k` (after RoPE), `v` |
+| RoPE | `irope_bwd(dq, D, T, H, rope)`, same for dk | — |
+| q, k, v BitLinears | errors from dq, dk, dv; `iaddc` of the three dh | `h_attn.q`, `h_attn.a` |
+| attn_norm | `inorm_bwd(x, attn_norm, dh_attn)`, then `dx = iaddc(dx, ·)` | `x` |
+| embedding | `iembed_bwd(dE_head, tokens, dx)` | tokens |
+
+Notes: `inorm_bwd` recomputes the RMS from its input x (exactly as `inorm`); it does not need the
+tape's `*.rms` (= r << s of the same computation), which a leaner tape could drop. `iattn_bwd`
+recomputes P from q, k (the same integers as `iattn_probs`, which uses the stored `att.mx` /
+`att.sum`); it does not need those statistics. The `*.q` int8 fields are needed by the BitLinear
+weight gradients (`outer_acc`), so a tape that drops them must recompute them (`inorm_seq`).
+The minimal test tape below (`forward_tape`) holds the same values under other names.
+
+## Error conversion for the BitLinear backward kernels
+
+Every BitLinear y = W h (W = trits · w, w = `L.scale` Q24; h = q · a / 2^24 from `inorm`) receives
+its output gradient dy as int32 Q24 (N × out): `dx` of the residual for o / down, `dq`, `dk`,
+`dv`, `dgate`, `dup` from the ops above. The kernels of `tern/rt_train.c` take other forms;
+this conversion is owned here:
+
+    weight gradient (trit update):
+      E = iqerr3(dy, a, seed, ctr)            {e: trits N × out, s: ints N in 0..258, scale: P}
+      G = outer_acc(E.e, E.s, h.q)            int32 out × in  (or trit_update_fused(W, S, E.e, E.s, h.q, eta, gamma))
+      dW_real ≈ G · P / (258 · 2^32)          unbiased; the trit update needs only G (scale-invariant)
+    input gradient:
+      Q = iqerr8(dy, N, seed, ctr')           {a: int8 N × out, b: per-token max m (Q24)}
+      acc = matvec_t(W, Q.a)                  int, N × in
+      dh = ierr_rescale(acc, Q.b, L.scale)    Q24 int32 N × in, the input of the next inorm_bwd
+
+- `a` is the BitLinear input's unit (`h_*.a` on the tape), `h.q` its int8 values: the token
+  weight m_t · a_t enters the integer scale s_t, so `outer_acc` sees exactly Σ_t (m_t a_t) τ_t ⊗ q_t.
+- `ctr`, `ctr'`: distinct per call within a step (e.g. `ctr = 64·step + 2·site`, `ctr' = ctr + 1`,
+  with a site number per BitLinear per layer).
+- **dlogits** need no conversion: the tied head is int8 (not ternary) and `ihead_bwd` consumes the
+  int32 Q24 dlogits exactly. If the head backward is later made cheaper with int8 dlogits, the
+  same `iqerr8` applies (per-token max of the Q24 row) and `ihead_bwd` would take (q, m) instead.
+- Ranges: `iqerr*` require |dy| < 2^31 (any int32 Q24 gradient), `ierr_rescale` requires
+  w < 2^24 and |acc| < 2^22 (|acc| ≤ 127 · out, so out < 33000).
 
 ## Whole model: minimal tape and agreement with float autodiff
 

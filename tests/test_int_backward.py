@@ -57,6 +57,11 @@ def test_ice_bwd_vs_float():
     assert np.abs(d.sum(-1)).max() <= 301  # rows of p - onehot sum to ~0
     d5 = B.ice_bwd(L, t, 5)  # mean over 32 "tokens": a shift
     assert np.abs(d5 - R.rshr(B.ice_bwd(L, t), 5)).max() <= 1
+    # shift 0 is the training tape's dlogits (tern/intref_train.py loss), bit for bit
+    e = R.iexp(L - L.max(-1, keepdims=True))
+    S = e.sum(-1, keepdims=True)
+    tape = ((e << 24) + (S >> 1)) // S - ((np.arange(301) == t[:, None]).astype(np.int64) << 24)
+    assert np.array_equal(d, tape)
 
 
 def _head(rng, T=9, V=53, D=40):
@@ -250,7 +255,7 @@ def _ops_case(d, seed):
     m = _model(rng)
     np.savez(d / "m.npz", **m)
     M = R.IntModel(m)
-    T, V, D, H, n, Ta = 5, 13, 18, 3, 37, 7
+    T, V, D, H, n, Ta = 5, 13, 18, 3, 37, 7  # attention / RoPE: 2 sequences of Ta tokens
     big = lambda shape, f, sd: q(rng.normal(0, sd, shape), f)  # noqa: E731
     inp = {
         "L": big((T, V), 16, 4.0), "tg": rng.integers(0, V, T),
@@ -259,8 +264,8 @@ def _ops_case(d, seed):
         "dy": big((T, n), 24, 0.2), "gate": rng.integers(-40000, 40000, T * n),
         "sg": rng.integers(-32768, 32768, T * n), "up": rng.integers(-32768, 32768, T * n),
         "dyf": np.concatenate([big(T * n - 2, 24, 0.5), [2**31 - 1, -2**31]]).reshape(T, n),
-        "Q": R.sat(big((Ta, D), 11, 2.0), 16), "K": R.sat(big((Ta, D), 11, 2.0), 16),
-        "V": R.sat(big((Ta, D), 11, 2.0), 16), "dO": big((Ta, D), 24, 0.3),
+        "Q": R.sat(big((2, Ta, D), 11, 2.0), 16), "K": R.sat(big((2, Ta, D), 11, 2.0), 16),
+        "V": R.sat(big((2, Ta, D), 11, 2.0), 16), "dO": big((2, Ta, D), 24, 0.3),
         "e": np.concatenate([big((T - 1, n), 24, 0.05), np.zeros((1, n), np.int64)]),
         "acc": rng.integers(-(1 << 21), 1 << 21, (T, n)), "dt": B.dsilu_table(),
     }
@@ -275,19 +280,19 @@ def _ops_case(d, seed):
     ref += [dh, dE, B.iembed_bwd(dE, inp["tg"], inp["dx"]), *B.inorm_bwd(inp["x"], inp["g"], inp["dy"]),
             B.isilu_bwd(inp["gate"], inp["dyf"].reshape(-1), inp["dt"]),
             *B.imul_bwd(inp["sg"], inp["up"], inp["dyf"].reshape(-1), 11, 6),
-            B.irope_bwd(inp["dO"], np.arange(2, 2 + Ta), H, M["rope"]),
+            B.irope_bwd(inp["dO"], np.arange(Ta)[None], H, M["rope"]),
             *B.iattn_bwd(inp["Q"], inp["K"], inp["V"], inp["dO"], H),
             B.iaddc(inp["x"], inp["dyf"])]
     q8, m8 = B.iqerr8(inp["e"], 12345, 7)
     tau, s3, P = B.iqerr3(inp["e"], ha, -98765, 9)
     ref += [q8, m8, B.ierr_rescale(inp["acc"], m8, 200000), tau, s3, np.array([P, B.sat_count()])]
     exprs = ["ice_bwd(L, tg, 0)", "ice_bwd(L, tg, 3)", "hb.a", "hb.b", "iembed_bwd(hb.b, tg, dx)", "nb.a", "nb.b",
-             "isilu_bwd(gate, dyf, dt)", "mb.a", "mb.b", "irope_bwd(dO, 2, 7, 3, M.rope)", "ab.a", "ab.b", "ab.c",
+             "isilu_bwd(gate, dyf, dt)", "mb.a", "mb.b", "irope_bwd(dO, 18, 7, 3, M.rope)", "ab.a", "ab.b", "ab.c",
              "iaddc(x, dyf)", "q8.a", "q8.b", "ierr_rescale(acc, q8.b, 200000)", "trits_ints(q3.e)", "q3.s"]
     src = [f'let {k} = load_ints("{d}/{k}.npy")' for k in inp]
     src += [f'let M = load_imodel("{d}/m.npz")', "let hb = ihead_bwd(M, hq, ha, ice_bwd(L, tg, 0))",
             "let nb = inorm_bwd(x, g, dy)", "let mb = imul_bwd(sg, up, dyf, 11, 6)",
-            "let ab = iattn_bwd(Q, K, V, dO, 7, 3)", "let q8 = iqerr8(e, 5, 12345, 7)",
+            "let ab = iattn_bwd(Q, K, V, dO, 18, 7, 3)", "let q8 = iqerr8(e, 5, 12345, 7)",
             "let q3 = iqerr3(e, ha, -98765, 9)"]
     src += [f'save_ints("{d}/o{i}.npy", {ex})' for i, ex in enumerate(exprs)]
     src += ["let last = [q3.scale, isat_count()]", f'save_ints("{d}/o{len(exprs)}.npy", last)']
