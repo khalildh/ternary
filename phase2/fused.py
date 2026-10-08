@@ -1,0 +1,223 @@
+"""Phase 2, fused: consume each BitLinear's weight gradient inside the backward pass.
+
+phase2/train.py keeps trits as int8 and the accumulator quantized, but every step
+it still materializes, for all BitLinears at once, a float copy of the trits and a
+full weight-shaped gradient (mx.value_and_grad over all of them), and only then
+runs the trit update. Here every BitLinear's matmul is an mx.custom_function:
+
+    forward  float weights are made from the int8 trits on the fly (transient, per layer)
+    vjp      recompute this layer's forward under mx.vjp (the exact same ops as the
+             unfused path, so dx, dW and dscale are bit-identical), run the LatentFree
+             update on dW right there, stash the new trit / accumulator / running RMS,
+             and return dx and dscale. The trit gets a zero cotangent, which nothing
+             reads, so no weight-shaped gradient leaves the layer.
+
+The vjp's side effect is just Python: it records lazy arrays in a dict while the
+backward graph is being built (inside mx.compile too, since that happens at trace
+time), and the trainer writes them back into the model as compiled outputs.
+mx.depends(dx, new_state) makes the backward continue to the layer below only
+after this layer's update has run, so MLX's evaluation order cannot pile up every
+layer's dW before consuming them: at most one layer's dW and float weights are
+alive at any time.
+
+The update math is phase2/train.py's trit_update verbatim (see `trit_update`).
+With the fp32 accumulator (no stochastic rounding) fused and unfused training
+agree to the bit; with quantized accumulators they differ only because the
+random draws for stochastic rounding happen in a different order.
+"""
+
+import mlx.core as mx
+import mlx.optimizers as mlx_optim
+from mlx.utils import tree_flatten, tree_unflatten
+
+from phase0 import optim
+from phase0.model import Linear, Transformer, loss_fn, quantize_activations
+
+FORMATS = {"fp32": None, "int8": (127, 63), "int4": (7, 3), "trit2": (4, 2), "trit1": (1, 0.5)}
+
+
+def trit_update(t, trit, a_state, r2, g, gam, fmt, tau, beta):
+    """phase2/train.py's trit_update (identical math, hyperparameters as arguments)."""
+    g = g.astype(mx.float32)
+    r2 = beta * r2 + (1 - beta) * mx.mean(mx.square(g))
+    g_n = g / (mx.sqrt(r2 / (1 - beta ** t)) + 1e-12)
+    if fmt is None:
+        a = (1 - gam) * a_state + gam * g_n
+    else:
+        L, T = fmt
+        q = tau / T
+        a = (1 - gam) * a_state.astype(mx.float32) * q + gam * g_n
+    tf = trit.astype(mx.float32)
+    new = mx.clip(tf - mx.where(mx.abs(a) > tau, mx.sign(a), 0), -1, 1)
+    a = mx.where(new != tf, 0.0, a)  # reset where the trit moved
+    if fmt is not None:  # stochastic rounding back to the quantized levels
+        a = mx.clip(mx.floor(a / q + mx.random.uniform(shape=a.shape)), -L, L).astype(mx.int8)
+    return new.astype(mx.int8), a, r2
+
+
+def _bitlinear(x, scale, w, dtype):
+    """Linear.__call__ for latent_free, with `w` the trits already cast to the compute dtype
+    (phase2/train.py substitutes exactly this float copy for the int8 weight)."""
+    x = quantize_activations(x.astype(mx.float32))
+    return x.astype(dtype) @ (w * scale).astype(dtype).T
+
+
+def _bitlinear_vjp(x, scale, w, cot, dtype):
+    """Hand-written vjp of _bitlinear, matching what mx.vjp computes, but with dW as a single
+    2-D matmul over all tokens (mx.vjp's version keeps more per-layer temporaries alive)."""
+    xq = quantize_activations(x.astype(mx.float32)).astype(dtype)
+    w_eff = (w * scale).astype(dtype)
+    dx = (cot @ w_eff).astype(mx.float32).astype(x.dtype)  # through astype, STE, astype
+    out_dim, in_dim = w.shape
+    g = (cot.reshape(-1, out_dim).T @ xq.reshape(-1, in_dim)).astype(mx.float32)  # dL/dw_eff
+    dw = (g * scale).astype(w.dtype)
+    dscale = mx.sum(g * w.astype(mx.float32), axis=(0, 1)).reshape(scale.shape)
+    return dx, dscale, dw
+
+
+class LatentFreeState:
+    """Per-BitLinear LatentFree state (accumulator, running mean of g^2) and hyperparameters."""
+
+    def __init__(self, model, acc="int8", gamma=None, tau=0.05, beta=0.99):
+        self.fmt = FORMATS[acc]
+        self.gamma, self.tau, self.beta = gamma, tau, beta
+        self.layers = model.bitlinears()  # module path -> Linear
+        self.names = sorted(self.layers)
+        adt = mx.float32 if self.fmt is None else mx.int8
+        self.acc = {n: mx.zeros(self.layers[n].weight.shape, adt) for n in self.names}
+        self.g2 = {n: mx.zeros((), mx.float32) for n in self.names}
+
+    def update(self, name, trit, g, t, gam):
+        return trit_update(t, trit, self.acc[name], self.g2[name], g, gam, self.fmt, self.tau, self.beta)
+
+
+class FusedLinear(Linear):
+    """A latent-free Linear whose backward pass updates its own trits (see module docstring)."""
+
+    def _fused(self):
+        fn = self.__dict__.get("_fused_fn")
+        if fn is not None:
+            return fn
+        dtype = self.dtype
+
+        @mx.custom_function
+        def f(x, scale, trit):
+            if self._ctx.get("order", True):  # make the float weights only once x exists
+                (trit,) = mx.depends([trit], [x])
+            return _bitlinear(x, scale, trit.astype(dtype), dtype)
+
+        @f.vjp
+        def f_vjp(primals, cotangents, outputs):
+            x, scale, trit = primals
+            ctx = self._ctx
+            cot = [cotangents] if isinstance(cotangents, mx.array) else list(cotangents)
+            w = trit
+            if ctx.get("order", True):  # not before the backward pass reaches this layer
+                (w,) = mx.depends([trit], cot)
+            w = w.astype(dtype)  # transient float copy, this layer only
+            if ctx.get("manual", True):
+                dx, dscale, dw = _bitlinear_vjp(x, scale, w, cot[0], dtype)
+            else:
+                _, (dx, dscale, dw) = mx.vjp(lambda a, s, b: _bitlinear(a, s, b, dtype), [x, scale, w], cot)
+            new = ctx["lf"].update(self._name, trit, dw, ctx["t"], ctx["gam"])
+            ctx["new"][self._name] = new
+            if ctx.get("order", True):
+                dx = mx.depends(dx, [*new, dscale])  # dscale reads dW too: compute it now
+            return dx, dscale, mx.zeros_like(trit)
+
+        object.__setattr__(self, "_fused_fn", f)
+        return f
+
+    def __call__(self, x):
+        return self._fused()(x, self.scale, self.weight)
+
+
+def fuse(model, lf):
+    """Turn every latent-free BitLinear of `model` into a FusedLinear sharing one context."""
+    ctx = {"lf": lf, "new": {}}
+    for name, m in model.bitlinears().items():
+        assert m.ternary == "latent_free", name
+        m.__class__ = FusedLinear
+        object.__setattr__(m, "_name", name)
+        object.__setattr__(m, "_ctx", ctx)
+    return ctx
+
+
+def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, fused=True, order=True,
+          compile=True):
+    """Build a latent-free Phase 2 training step for `model` (already int8 trits).
+
+    gamma, lr: schedules (callables of the step) for the trit accumulator and the AdamW float params.
+    Returns (train_step(x, y, t) -> loss, state list to mx.eval, LatentFreeState, AdamW).
+    """
+    lf = LatentFreeState(model, acc, gamma, tau, beta)
+    trit_paths = [f"{n}.weight" for n in lf.names]
+    trit_set = set(trit_paths)
+
+    def float_params():
+        return tree_unflatten([(k, v) for k, v in tree_flatten(model.trainable_parameters()) if k not in trit_set])
+
+    opt = optim.AdamW(learning_rate=lr, weight_decay=wd)
+    opt.init(float_params())
+    state = [model.state, opt.state, lf.acc, lf.g2, mx.random.state]
+
+    if fused:
+        ctx = fuse(model, lf)
+        ctx["order"] = order
+
+        def loss_f(fparams, x, y):
+            model.update(fparams)
+            return loss_fn(model, x, y)
+
+        grad_fn = mx.value_and_grad(loss_f)
+
+        def step(x, y, t):
+            ctx["t"], ctx["gam"], ctx["new"] = t, gamma(t - 1), {}
+            loss, gf = grad_fn(float_params(), x, y)
+            gf, _ = mlx_optim.clip_grad_norm(gf, 1.0)
+            model.update(opt.apply_gradients(gf, float_params()))
+            new_trits = []
+            for n in lf.names:  # produced during the backward pass above
+                trit, lf.acc[n], lf.g2[n] = ctx["new"][n]
+                new_trits.append((f"{n}.weight", trit))
+            model.update(tree_unflatten(new_trits))
+            return loss
+    else:  # phase2/train.py's train_step
+        cdtype = next(iter(lf.layers.values())).dtype
+
+        def loss_with(fparams, w, x, y):
+            model.update(fparams)
+            model.update(w)
+            return loss_fn(model, x, y)
+
+        grad_fn = mx.value_and_grad(loss_with, argnums=(0, 1))
+
+        def step(x, y, t):
+            trits = {k: model.ternary_weights()[k] for k in trit_paths}
+            w = tree_unflatten([(k, trits[k].astype(cdtype)) for k in trit_paths])  # transient floats
+            loss, (gf, gw) = grad_fn(float_params(), w, x, y)
+            gf, _ = mlx_optim.clip_grad_norm(gf, 1.0)
+            model.update(opt.apply_gradients(gf, float_params()))
+            gw = dict(tree_flatten(gw))
+            gam = gamma(t - 1)
+            new_trits = []
+            for n, k in zip(lf.names, trit_paths):
+                new, lf.acc[n], lf.g2[n] = lf.update(n, trits[k], gw[k], t, gam)
+                new_trits.append((k, new))
+            model.update(tree_unflatten(new_trits))  # back to int8: floats are freed
+            return loss
+
+    if compile:
+        from functools import partial
+
+        step = partial(mx.compile, inputs=state, outputs=state)(step)
+    return step, state, lf, opt
+
+
+def make_model(cfg, seed=0):
+    """phase2/train.py's model: same init as Phase 1, trits stored as int8."""
+    mx.random.seed(seed)
+    model = Transformer(cfg)
+    model.update(tree_unflatten([(k, w.astype(mx.int8)) for k, w in model.ternary_weights().items()]))
+    mx.eval(model.parameters())
+    return model
