@@ -838,3 +838,61 @@ int64_t rt_train_bench(int64_t op, int64_t out, int64_t in, int64_t T, int64_t i
     return best;
 #undef RND
 }
+
+// ---------------------------------------------------------------- hooks for tern/rt_dp.c
+// Data parallelism (bitlinear_backward_dp) runs these from worker threads: each is
+// single-threaded, allocates only with malloc (never the collector) and never fails (the
+// caller validates everything first). Call rt_train_dp_init() on the calling thread before
+// starting workers (lazy tables).
+
+void rt_train_dp_init(void) {
+    init_dig();
+    build_luts(NULL, 0, NULL);
+}
+
+int8_t *rt_train_dense(const trits_t *w) { return trits_dense(w); }  // malloc'd rows x cols
+
+void rt_train_matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t *dx) { matvec_t_raw(w, e8, T, dx); }
+
+void *rt_train_outer_new(const int8_t *E, const int64_t *s, const int8_t *x, int64_t T, int64_t out, int64_t in) {
+    outer_t *o = xmalloc(sizeof *o);
+    outer_prepare(o, E, s, x, T, out, in, "outer");
+    return o;
+}
+
+void rt_train_outer_free(void *o) { outer_free(o), free(o); }
+
+// dWt[(c - c0) * R + r] (int32, R = 64 * row blocks) for columns c0 <= c < c1
+void rt_train_outer_cols(const void *op, int64_t c0, int64_t c1, int32_t *dwt) {
+    const outer_t *o = op;
+    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
+    for (int64_t c = c0; c < c1; c++) {
+        outer_tables(o, c, tab);
+        for (int64_t b = 0; b < o->blocks; b++) outer_tile(o, tab, b, dwt + (c - c0) * o->blocks * 64 + b * 64);
+    }
+    free(tab);
+}
+
+_Static_assert(sizeof(upd_t) <= 128, "rt_dp.c reserves 128 bytes for upd_t");
+int64_t rt_train_step_begin(tstate_t *st) { return ++st->t; }
+void rt_train_ema(tstate_t *st, u128 sumsq) { ema_update(st, sumsq); }
+void rt_train_params(tstate_t *st, int64_t eta, int64_t gamma, void *u) { upd_params(st, eta, gamma, u); }
+void rt_train_step_end(tstate_t *st, u128 sumsq, int64_t flips) {
+    if (st->t >= 2) ema_update(st, sumsq);
+    st->flips += flips;
+}
+u128 rt_train_sumsq(const int32_t *g, int64_t rows) {  // exact sum of squares of one gradient column
+    u128 s = 0;
+    for (int64_t b = 0; b * 64 < rows; b++) s += sumsq64(g + b * 64, (int)(rows - b * 64 < 64 ? rows - b * 64 : 64));
+    return s;
+}
+// update column c (all row blocks) from its gradient g[R]; returns flips. Columns 3k..3k+2
+// share index bytes: concurrent callers must own whole groups of 3 columns.
+int64_t rt_train_update_col(trits_t *w, tstate_t *st, const void *u, int64_t c, const int32_t *g) {
+    int64_t flips = 0;
+    for (int64_t b = 0; b < w->blocks; b++) {
+        int n = (int)(w->rows - b * 64 < 64 ? w->rows - b * 64 : 64);
+        flips += n == 64 ? update_col64(st, w, u, b, c, g + b * 64) : update_col(st, w, u, b, c, g + b * 64, n);
+    }
+    return flips;
+}

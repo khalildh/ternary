@@ -11,6 +11,7 @@ from . import parallel
 from . import parser as P
 from . import tensors
 from . import trainops
+from . import dp
 from . import tvec
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
@@ -153,6 +154,7 @@ def builtins(out):
                                    tensors.argmax)},
         **tvec.BUILTINS,
         **trainops.BUILTINS,
+        **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
     }
