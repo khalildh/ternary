@@ -18,6 +18,11 @@ from .runtime import Logic, TernError, Trit, show
 # ground type names usable in annotations (the compiler's names for them)
 GROUND = {"int", "float", "str", "trit", "logic", "unit", "tvec", "ints", "trits", "floats", "fmatrix", "tstate",
           "tfloat", "rational", "decimal"}
+# built-in type constructors with one type argument: list[T], chan[T], task[T]
+CONTAINERS = ("list", "chan", "task")
+# FFI-only type names (tern/ffi.py): valid in extern declarations, not in annotations
+C_TYPES = {"int64": "int", "int32": "int", "uint8": "int", "double": "float", "float32": "float", "bool": "logic",
+           "cstr": "str", "ptr": None}
 
 PRELUDE = """
 type Option[a] = Some(a) | None
@@ -67,12 +72,12 @@ class TypeEnv:
         for d in decls:
             if not short(d.name)[:1].isupper():
                 raise TernError(f"type name {d.name!r} must start with an uppercase letter", d.pos)
-            if d.name in self.decls or d.name in GROUND or d.name == "list":
+            if d.name in self.decls or d.name in GROUND or d.name in CONTAINERS:
                 raise TernError(f"type {d.name!r} is already defined", d.pos)
             if len(set(d.params)) != len(d.params):
                 raise TernError(f"type {d.name}: repeated type parameter", d.pos)
             for p in d.params:
-                if p in GROUND or p == "list" or p[:1].isupper():
+                if p in GROUND or p in CONTAINERS or p[:1].isupper():
                     raise TernError(f"type parameter {p!r} must be a lowercase name that is not a type", d.pos)
             self.decls[d.name] = d
             if d.fields is not None:
@@ -92,20 +97,29 @@ class TypeEnv:
             for t in ([t for _, t in d.fields] if d.fields is not None else [t for _, ts in d.variants for t in ts]):
                 self.check_type(t, d.params)
 
-    def check_type(self, t, params):
+    def check_type(self, t, params, annotation=False):
+        """Check that a type expression names known types with the right number of arguments.
+        params: the type parameters in scope; annotation: in a `let` / `fn` annotation (where `_`
+        stands for an inferred type) rather than a type declaration."""
         match t:
             case P.TyTuple(items=items):
                 for i in items:
-                    self.check_type(i, params)
+                    self.check_type(i, params, annotation)
             case P.TyFn(params=ps, ret=ret):
                 for i in [*ps, ret]:
-                    self.check_type(i, params)
+                    self.check_type(i, params, annotation)
             case P.TyName(name=name, args=args, pos=pos):
                 for a in args:
-                    self.check_type(a, params)
-                want = (0 if name in params or name in GROUND else 1 if name == "list"
+                    self.check_type(a, params, annotation)
+                want = (0 if name in params or name in GROUND or (annotation and name == "_")
+                        else 1 if name in CONTAINERS
                         else len(self.decls[name].params) if name in self.decls else None)
+                if want is None and name in C_TYPES:
+                    use = f"; use {C_TYPES[name]}" if C_TYPES[name] else ""
+                    raise TernError(f"{name!r} is a C type, only valid in extern declarations{use}", pos)
                 if want is None:
+                    if annotation and name[:1].islower() and "." not in name:
+                        raise TernError(f"unknown type {name!r} (declare a type parameter as fn f[{name}](...))", pos)
                     raise TernError(f"unknown type {name!r}", pos)
                 if len(args) != want:
                     raise TernError(f"type {name} takes {want} type arguments, got {len(args)}", pos)
@@ -144,6 +158,7 @@ def pattern_vars(pat):
 def check_program(prog, env):
     """Register prog's type declarations in env and check its patterns (see the module doc)."""
     env.declare_all([s for s in prog.stmts if isinstance(s, P.TypeDecl)])
+    check_annotations(prog, env)
     for n in nodes(prog):
         if isinstance(n, (P.Let, P.Func)):
             not_ctor(env, n.name, n.pos)
@@ -163,6 +178,32 @@ def check_program(prog, env):
             witness = missing(env, [[normalize(env, n.pattern)]], 1, n.pos)
             if witness is not None:
                 raise TernError(f"refutable pattern in let: missing {witness[0]}", n.pos)
+
+
+def check_annotations(node, env, params=()):
+    """Check the type annotations of `let` / `fn` (tern/parser.py) in node: known type names,
+    arities, and type parameters, which are in scope in the function's body (nested functions
+    included) and must not be re-declared there."""
+    for n in children(node):
+        if isinstance(n, P.Func):
+            for p in n.tparams:
+                if p in GROUND or p in CONTAINERS or p == "_" or not p[:1].islower():
+                    raise TernError(f"type parameter {p!r} must be a lowercase name that is not a type", n.pos)
+                if p in params:
+                    raise TernError(f"type parameter {p!r} is already declared by an enclosing function", n.pos)
+                if p in env.decls:
+                    raise TernError(f"type parameter {p!r} is the name of a type", n.pos)
+            if len(set(n.tparams)) != len(n.tparams):
+                raise TernError(f"fn {n.name}: repeated type parameter", n.pos)
+            inner = (*params, *n.tparams)
+            for a in [*(n.anns or []), n.ret_ann]:
+                if a is not None:
+                    env.check_type(a, inner, annotation=True)
+            check_annotations(n, env, inner)
+            continue
+        if isinstance(n, (P.Let, P.LetPat)) and n.ann is not None:
+            env.check_type(n.ann, params, annotation=True)
+        check_annotations(n, env, params)
 
 
 def not_ctor(env, name, pos):

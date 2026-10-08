@@ -101,6 +101,19 @@ def _condition(m, *_):
     return f"`if`/`while` need a logic value (true/false), got {got}; write a comparison."
 
 
+TYPE_PARAM = re.compile(r"^[a-z]\w*$")
+KNOWN_TYPES = {"int", "trit", "logic", "float", "tfloat", "rational", "decimal", "str", "unit", "tvec", "trits",
+               "ints", "floats", "fmatrix", "tstate"}
+
+
+def _annotation_hint(want, got, tail):
+    params = [t for t in (want, got) if TYPE_PARAM.match(t) and t not in KNOWN_TYPES]
+    if params:
+        return (f"{params[0]} is a type parameter: it stands for whatever type the caller passes, so the function "
+                f"can only pass such values on, not treat them as a particular type. {tail}")
+    return f"{_mismatch_hint(want, got)} {tail}"
+
+
 def _type_mismatch(m, *_):
     return _mismatch_hint(m.group(1).strip(), m.group(2).strip())
 
@@ -208,6 +221,28 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    # type annotations (docs/LANGUAGE.md "Type annotations")
+    (r"type parameter (\w+) stands for any type", lambda m, *_: (
+        f"a function declared generic in {m.group(1)} must work for every type: it can only pass {m.group(1)} "
+        f"values around (and use operators every caller's type supports). Drop [{m.group(1)}] and annotate the "
+        "concrete type, or remove the annotation and let inference decide.")),
+    (r"is not generic: the body ties it", "the function stores or reads a value of the type parameter through an "
+                                          "outer variable, which has one type; pass the value as a parameter "
+                                          "instead, or annotate the concrete type."),
+    (r"is annotated (.+?) but (?:its value|the argument) is (.+)", lambda m, *_: _annotation_hint(
+        m.group(1), m.group(2), "The annotation is checked against the inferred type: fix the value, or the "
+        "annotation if it is the one that is wrong.")),
+    (r"is annotated to return (.+?) but returns (.+)", lambda m, *_: _annotation_hint(
+        m.group(1), m.group(2), "Every `return` must give the annotated type.")),
+    (r"is annotated to return .* has no `return value`", "a function returns only through `return expr` (the "
+                                                         "last expression is not returned); add `return`, or "
+                                                         "remove the `-> type` annotation."),
+    (r"is a C type, only valid in extern", "int32 / uint8 / float32 / ptr ... describe C values at an extern "
+                                           "boundary; in tern code write int, float, logic or str."),
+    (r"unknown type '([a-z]\w*)' \(declare", lambda m, *_: (
+        f"type names: int trit logic float tfloat rational decimal str unit tvec trits ints floats, list[T] "
+        f"chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
+        f"declared: fn f[{m.group(1)}](x: {m.group(1)}).")),
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
     (r"(.+?) is not defined on (.+)", _not_defined),

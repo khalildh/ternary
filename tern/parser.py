@@ -105,6 +105,7 @@ class Block(Node):
 class Let(Node):
     name: str
     value: Node
+    ann: Node | None = None  # `let x: T = ...`: a type annotation (TyName / TyTuple / TyFn)
 
 
 @dataclass
@@ -118,6 +119,14 @@ class Func(Node):
     name: str
     params: list
     body: Block
+    # optional annotations: fn name[a, b](x: T, y) -> R { ... }
+    tparams: list = field(default_factory=list)  # declared type parameter names
+    anns: list | None = None  # per parameter: a type annotation or None (None: no parameter is annotated)
+    ret_ann: Node | None = None  # the declared return type
+
+    @property
+    def annotated(self):
+        return self.anns is not None or self.ret_ann is not None
 
 
 @dataclass
@@ -209,6 +218,19 @@ class LetPat(Node):
     """`let (a, b) = t`, `let Point { x, y } = p`: an irrefutable pattern."""
     pattern: Node
     value: Node
+    ann: Node | None = None  # `let (a, b): (int, str) = t`
+
+
+def show_ty(t):
+    """A type annotation as written (for messages)."""
+    match t:
+        case TyTuple(items=items):
+            return f"({', '.join(show_ty(i) for i in items)})"
+        case TyFn(params=ps, ret=ret):
+            return f"fn({', '.join(show_ty(p) for p in ps)}) -> {show_ty(ret)}"
+        case TyName(name=name, args=args):
+            return name + (f"[{', '.join(show_ty(a) for a in args)}]" if args else "")
+    return "?"
 
 
 @dataclass
@@ -408,18 +430,34 @@ class Parser:
             self.advance()
             self.expect("op", "(")
             params = self.comma_list(")", self.type_expr)
-            if self.at_op("->"):
-                self.advance()
-            else:
-                self.expect("op", "-")
-                self.expect("op", ">")
+            self.arrow()
             return TyFn(t.pos, params, self.type_expr())
+        if self.at_op("_"):  # a placeholder: inferred
+            self.advance()
+            return TyName(t.pos, "_", [])
         name = self.expect("name").value
+        while self.at_op(".") and self.toks[self.i + 1].kind == "name":  # module.Type
+            self.advance()
+            name += "." + self.advance().value
         args = []
         if self.at_op("["):
             self.advance()
             args = self.comma_list("]", self.type_expr)
         return TyName(t.pos, name, args)
+
+    def arrow(self):
+        if self.at_op("->"):
+            self.advance()
+        else:
+            self.expect("op", "-")
+            self.expect("op", ">")
+
+    def opt_ann(self):
+        """`: T` (an optional type annotation), or None."""
+        if not self.at_op(":"):
+            return None
+        self.advance()
+        return self.type_expr()
 
     def at_record_lit(self):
         """`Name {` followed by `field:` or `..`: a record literal (an `if X {` block never starts so)."""
@@ -482,27 +520,21 @@ class Parser:
             return self.import_statement()
         if self.at_type_decl():
             raise TernError("type declarations are only allowed at top level", t.pos)
-        if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name" and self.toks[self.i + 2].value == "="):
+        if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name"
+                                              and self.toks[self.i + 2].kind == "op" and self.toks[self.i + 2].value in ("=", ":")):
             self.advance()
             pat = self.pattern(general=True)
+            ann = self.opt_ann()
             self.expect("op", "=")
-            return LetPat(t.pos, pat, self.expression())
+            return LetPat(t.pos, pat, self.expression(), ann)
         if self.at("keyword", "let"):
             self.advance()
             name = self.expect("name").value
+            ann = self.opt_ann()
             self.expect("op", "=")
-            return Let(t.pos, name, self.expression())
+            return Let(t.pos, name, self.expression(), ann)
         if self.at("keyword", "fn"):
-            self.advance()
-            name = self.expect("name").value
-            self.expect("op", "(")
-            params = []
-            while not self.at_op(")"):
-                params.append(self.expect("name").value)
-                if not self.at_op(")"):
-                    self.expect("op", ",")
-            self.advance()
-            return Func(t.pos, name, params, self.block())
+            return self.func()
         if self.at("keyword", "extern"):
             return self.extern()
         if self.at("keyword", "return"):
@@ -527,6 +559,28 @@ class Parser:
             self.advance()
             return SetIndex(expr.pos, expr.obj, expr.index, self.expression())
         return expr
+
+    def func(self):
+        """fn name[a, b](x: T, y) -> R { body }: the type parameters and annotations are optional."""
+        pos = self.advance().pos
+        name = self.expect("name").value
+        tparams = []
+        if self.at_op("["):
+            self.advance()
+            tparams = self.comma_list("]", lambda: self.expect("name").value)
+            if not tparams:
+                raise TernError(f"fn {name}[]: list the type parameters, or leave out the brackets", pos)
+        self.expect("op", "(")
+
+        def param():
+            return self.expect("name").value, self.opt_ann()
+        ps = self.comma_list(")", param)
+        params, anns = [p for p, _ in ps], [a for _, a in ps]
+        ret = None
+        if self.at_op("->") or (self.at_op("-") and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == ">"):
+            self.arrow()
+            ret = self.type_expr()
+        return Func(pos, name, params, self.block(), tparams, anns if any(a is not None for a in anns) else None, ret)
 
     def at_word(self, word, ahead):
         """`parallel`, `gpu`, `for` and `in` are ordinary names except in this statement form."""
@@ -593,15 +647,20 @@ class Parser:
             if not self.at_op(":"):
                 raise TernError(f"extern {name}(): parameter {p!r} needs a type (p: int)", self.tok.pos)
             self.advance()
-            params.append((p, self.expect("name").value))
+            params.append((p, self.ffi_type()))
             if not self.at_op(")"):
                 self.expect("op", ",")
         self.advance()
         ret = None
         if self.at_op("->"):
             self.advance()
-            ret = self.expect("name").value
+            ret = self.ffi_type()
         return ExternFn(pos, name, params, ret)
+
+    def ffi_type(self):
+        """An extern declaration's type: the annotation syntax, restricted (by tern/ffi.py) to the
+        scalar FFI type names; kept as its written form."""
+        return show_ty(self.type_expr())
 
     def import_statement(self):
         t = self.advance()
