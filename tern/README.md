@@ -113,4 +113,4 @@ Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40
 
 ## Not yet
 
-Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering.
+Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. Compiled closures are monomorphic (one type per function), cannot call a sibling nested function defined later in the same block (mutual recursion), and their heap cells are never freed.
