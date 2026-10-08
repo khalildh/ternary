@@ -60,8 +60,8 @@ CONVERT = {
                                 "trit literals are '-', '0', '+'.",
     frozenset({"int", "logic"}): "logic is not a number: use `match b { true => 1, false => 0, unknown => 0 }`; "
                                  "there is no truthiness, write `n != 0` for a condition.",
-    frozenset({"int", "str"}): "strings can't be combined with numbers (no concatenation or formatting): "
-                               "pass separate arguments, `print(\"n =\", n)`.",
+    frozenset({"int", "str"}): "strings and numbers don't mix: convert with `str(n)` (`\"n = \" + str(n)`), use "
+                               "`format(\"n = {}\", n)`, or `parse_int(s)` the other way; `s[i]` is a byte (an int).",
     frozenset({"int", "unit"}): "a function without `return expr` returns () — the last expression is not returned; "
                                 "add `return`.",
 }
@@ -115,11 +115,8 @@ def _between(m, *_):
 
 
 def _not_defined_str(op):
-    if op == "+":
-        return "strings can't be concatenated: print the parts as separate arguments, `print(a, b)`."
-    if op in ("==", "!="):
-        return "strings can't be compared: represent choices as ints, trits or logic values instead."
-    return f"'{op}' is not defined on strings; strings are only for printing and file paths."
+    return (f"'{op}' is not defined on strings: they support `+` (concatenation) and comparisons; use "
+            "str(x), format(), substr(), split(), replace() and friends (docs/LANGUAGE.md §11).")
 
 
 def _not_defined(m, *_):
@@ -132,8 +129,10 @@ def _not_defined(m, *_):
         if typ == "unit":
             return "this value is () — the function has no `return value` (the last expression is not returned)."
         return f"print can't show {typ} in compiled code."
-    if what == "len()" and typ == "str":
-        return "len() on strings works only in the interpreter; strings are opaque in compiled code."
+    if what in ("str()", "format()") and typ.startswith("list"):
+        return "compiled code can't turn a list into text: build the string from the elements, `out = out + str(l[i])`."
+    if typ == "ptr":
+        return "a ptr is opaque: only pass it back to C, or use ptr_is_null(p) / ptr_str(p)."
     if typ == "logic" and what in ("'<'", "'<='", "'>'", "'>='", "'<=>'"):
         return "logic values have no order; use `==` / `!=` or match on true/false/unknown."
     if typ == "logic" and what == "int()":
@@ -141,7 +140,7 @@ def _not_defined(m, *_):
     if typ == "trit" and what in ("'+'", "'-'", "'*'", "'/'", "'%'"):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
-        return "float supports only + - * / and comparisons; convert with int(x) first."
+        return "float supports + - * / and comparisons (plus sqrt, floor, pow, ...); convert with int(x) first."
     if typ.startswith("list") and what in ("'=='", "'!='"):
         return "lists can't be compared with ==; compare lengths and elements in a loop."
     return None
@@ -153,7 +152,8 @@ def _undefined(m, src, *_):
         "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
         "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
         "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
-        "for": "there is no `for` loop: use `let i = 0; while i < n { ...; i = i + 1 }`.",
+        "for": "there is no plain `for` loop: use `let i = 0; while i < n { ...; i = i + 1 }` "
+               "(`parallel for i in a..b { }` is only for independent iterations).",
         "break": "there is no `break`: put the loop in a function and `return` from it.",
         "continue": "there is no `continue`: wrap the rest of the loop body in an `if`.",
         "null": "there is no null/None; use a sentinel value such as -1.",
@@ -161,13 +161,16 @@ def _undefined(m, src, *_):
         "nil": "there is no null/None; use a sentinel value such as -1.",
         "True": "logic literals are lowercase: `true`, `false`, `unknown`.",
         "False": "logic literals are lowercase: `true`, `false`, `unknown`.",
-        "sqrt": "there is no sqrt: write Newton's method (see the idioms in docs/LANGUAGE.md).",
-        "pow": "there is no pow: multiply in a loop.",
         "append": "lists grow with `push(l, v)`.",
-        "str": "there is no str(): print values as separate arguments, `print(\"n =\", n)`.",
-        "range": "there is no range: use a while loop with an index.",
-        "floor": "there is no floor: `int(x)` rounds to nearest; for ints see floordiv in docs/LANGUAGE.md.",
-        "round": "use `int(x)`, which rounds to nearest (ties to even).",
+        "range": "there is no range: use a while loop with an index (or `parallel for i in a..b` for independent "
+                 "iterations).",
+        "dict": "there are no maps / dicts yet: use parallel lists of keys and values (docs/LANGUAGE.md §24).",
+        "map": "there are no maps / dicts or a builtin map(): write a while loop (docs/LANGUAGE.md §9 has map / fold).",
+        "printf": "use print(a, b) or print(format(\"{} {}\", a, b)).",
+        "to_string": "use str(x).",
+        "length": "use len(x).",
+        "strlen": "use len(s) (bytes).",
+        "atoi": "use parse_int(s).",
         "lambda": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
         "fn": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
     }
@@ -205,8 +208,10 @@ HINTS = [
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
     (r"(.+?) is not defined on (.+)", _not_defined),
-    (r"(abs|min|max)\(\) got float", "abs/min/max work on ints only; for floats write "
-                                     "`if x < 0.0 { x = 0.0 - x }` or compare with `<`."),
+    (r"^(\w+)\(\) got (int|float)\b", lambda m, *_: f"{m.group(1)}() got the wrong number type and nothing converts "
+                                                    f"implicitly: `float(n)` / `int(x)` (math builtins such as sqrt "
+                                                    f"take floats: `sqrt(4.0)`)."),
+    (r"^(\w+)\(\) got ", "this builtin doesn't take that type; see its line in docs/LANGUAGE.md §14."),
     (r"logic\(\) needs a trit, got (\S+)", "logic() converts a trit; for a number compare instead (`n > 0`) "
                                           "or use `logic(sign(n))`."),
     (r"trit\(\) needs a logic value", "trit() converts logic; for an int use `sign(n)`."),
@@ -228,14 +233,67 @@ HINTS = [
     (r"return outside a function", "`return` is only allowed inside `fn`; at the top level just stop."),
     (r"is already defined", "`print` and `INT_MAX` can't be redefined, and top-level function names must be unique."),
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
-    (r"at most 8 arguments", "pass at most 8 arguments to nested functions / function values: group them in a list."),
-    (r"unterminated string", "strings end at the next `\"` on any line and have no escapes."),
+    (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
+    (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
+    (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),
     (r"trit literal must be", "trit literals are exactly '-', '0' or '+'; strings use double quotes."),
     (r"balanced literal needs digits", "`0t` literals use the digits + - 0, most significant first: 0t+-0+ is 19."),
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
-    (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
+    (r"has no field", "check the field name: a record has only the fields its builtin (or definition) gives it."),
     (r"negative shift", "shift counts must be >= 0."),
-    (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
+    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings and tvecs are "
+                      "immutable (no `s[i] = v`)."),
+    (r"(strings|tvec values) are immutable", "build a new value instead: `substr` / `+` / `replace` for strings, "
+                                             "`tvec(list)` from a changed list of trits for tvecs."),
+    (r"recv result's \.ok may be unknown", "`r.ok` is true / unknown (no message yet) / false (closed): use it only "
+                                          "as `match r.ok { true => r.value, unknown => ..., false => ... }`."),
+    (r"\.value of a recv result", "read `r.value` only inside the `true` arm of `match r.ok { ... }`, with r a "
+                                 "variable that the arm doesn't reassign."),
+    (r"recv result has no value", "match on `r.ok` first; `r.value` exists only when `r.ok` is true."),
+    (r"the task would share", "tasks share nothing mutable: pass the value as a spawn argument (lists are copied) or "
+                              "send it on a channel; only never-assigned scalars, strings, channels and tasks can be "
+                              "captured."),
+    (r"spawn needs a function named", "spawn a function defined with `fn name(...)`, not a function value: "
+                                      "`spawn worker(args)`."),
+    (r"deadlock: every task is blocked", "every task waits in recv / join with nothing left to wake it: send before "
+                                         "receiving, close finished channels, or use recv_timeout / try_recv."),
+    (r"(send|recv) on a closed channel|close of a closed channel", "a closed channel takes no sends and closes "
+                                                                   "once; try_recv / recv_timeout report a closed "
+                                                                   "channel as `r.ok == false` without an error."),
+    (r"join\(\) needs a task", "join(t) waits for a task; to join strings pass a separator: `join(list, sep)`."),
+    (r"join\(\) needs a list of str", "join(list, sep) needs a list of str: convert elements with str(x) first."),
+    (r"extern function .* can only be called", "extern functions can't be stored or passed: wrap the call in a "
+                                               "`fn` and pass that."),
+    (r"needs a type \(p: int\)", "extern declarations type every parameter and the result: "
+                                "`extern fn f(x: int, s: str) -> float` (int int64 int32 uint8 float double float32 "
+                                "bool logic str cstr ptr)."),
+    (r"cannot find C function", "the symbol isn't in libSystem or the named library: check the spelling, or name the "
+                                "library: `extern \"m\" fn ...`, `extern \"/path/libx.dylib\" { ... }`."),
+    (r"out of range for (int32|uint8)", "the value doesn't fit the declared C type; check the extern declaration."),
+    (r"is private to module", "names starting with `_` are private to their module: rename it, or call a public "
+                              "function of the module that uses it."),
+    (r"import cycle", "modules can't import each other in a cycle: move the shared definitions into a third module."),
+    (r"cannot assign to imported name", "a module's globals can only be assigned inside that module: call a "
+                                        "function of the module that sets it."),
+    (r"is already imported in this file", "a file can't import a name and also define it: rename one, or use "
+                                          "`import m` and `m.name`."),
+    (r"is only allowed at the top level", "imports go at the top level of a file, not inside blocks or functions."),
+    (r"also read at another index", "an array written as a[i] in a parallel body may only be read as a[i] (other "
+                                    "iterations write the other elements): read from a separate array, or use a "
+                                    "while loop."),
+    (r"declared outside the loop", "parallel iterations can't update a shared variable: accumulate with a "
+                                   "reduction, `let s = parallel sum i in a..b { ... }`, or write `a[i]`."),
+    (r"may only be written at the loop index", "each iteration may write only its own element `a[i]` (i the loop "
+                                               "variable)."),
+    (r"cannot print in the body", "store values in an array (`out[i] = v`) and print after the loop."),
+    (r"are the same array", "the array written in the body is also used under another name: copy it first or use "
+                            "one name."),
+    (r"float values are not supported on the GPU", "Metal has no f64: use `parallel for` (CPU) for float bodies, or "
+                                                   "scaled ints on the GPU."),
+    (r"not on a UTF-8 character boundary", "substr offsets are bytes and must not split a multi-byte character; "
+                                           "get offsets from find() or skip bytes >= 128 together."),
+    (r"format\(\): ", "format() needs exactly one argument per `{}`; write literal braces as {{ and }}."),
+    (r"cannot parse", "parse_int / parse_float accept only a number (no spaces): trim(s) first, or check the input."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",
         ":": "there are no type annotations or `:` syntax; blocks use { }.",

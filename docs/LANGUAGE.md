@@ -2,22 +2,30 @@
 
 tern is a small, statically checkable, ternary-native language: integers are 40-trit
 **balanced ternary**, single digits (`trit`) and three-valued truth (`logic`: true / unknown /
-false) are first-class, and there are packed trit vectors and ternary-weight model kernels.
-There are two implementations with the same semantics:
+false) are first-class, with strings, files, float math, modules, a C FFI, tasks and channels,
+data-parallel loops (CPU cores and Apple GPU), packed trit vectors and ternary-weight model
+kernels. Two implementations have the same semantics:
 
 ```sh
-uv run python -m tern prog.tern                     # tree-walking interpreter (dynamic checks)
-uv run python -m tern.compiler prog.tern --run      # ARM64 native compiler (static types, Apple Silicon)
-uv run python -m tern.check prog.tern               # parse + type-check only, with fix hints
-uv run python -m tern.check prog.tern --json        # same, as JSON for tools / agents
+uv run python -m tern prog.tern [args]                     # tree-walking interpreter (dynamic checks)
+uv run python -m tern.compiler prog.tern --run [-- args]   # ARM64 native compiler (static types, Apple Silicon)
+uv run python -m tern.check prog.tern [--json]             # parse + type-check only, with fix hints
 ```
 
-Write programs that run in **both**: the compiler is stricter (static types) and the interpreter
-gives better runtime error positions. `tern.check` runs the compiler's type checker without
-building anything and prints each error with the source line, a caret and a fix hint.
+Write programs that run in **both**: the compiler is stricter (static types, whole program,
+before anything runs) and the interpreter gives positioned runtime errors. Implementation
+notes (encodings, GC, kernels, benchmarks): `tern/README.md`.
 
-This file is executable documentation: every ` ```tern ` block is run by `tests/test_docs.py`
-in the interpreter and compiled, and `# expect: ...` comments are the exact output lines.
+This file is executable documentation: every ` ```tern ` block runs in `tests/test_docs.py`, in
+the interpreter and compiled; `# expect: ...` comments are the exact output lines, `error`
+blocks must fail with the `# error:` text, `interp` / `compiled` tags restrict a block to one
+implementation.
+
+Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types · 6 Operators ·
+7 Statements · 8 match · 9 Functions · 10 Lists · 11 Strings · 12 Numbers · 13 tvec ·
+14 Builtins · 15 Modules · 16 C FFI · 17 Tasks and channels · 18 Parallel loops ·
+19 Model and training builtins · 20 User-defined types · 21 Interpreter vs compiler ·
+22 Environment variables · 23 Error messages · 24 Idioms
 
 ---------------------------------------------------------------------------------------------
 
@@ -28,8 +36,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 1. **Comments are `#`**, not `//` (`//` is two division operators: "unexpected '/'").
 2. **One statement per line, and no line continuation.** An expression, argument list or list
    literal cannot span lines: `f(1,⏎ 2)` and `let x = 1 +⏎ 2` are errors ("unexpected
-   'newline'"). Only `{ }` blocks and `match` arms span lines. `;` separates statements on one
-   line. `else` must be on the same line as the closing `}`: `} else {`.
+   'newline'"). Only `{ }` blocks, `match` arms and `from m import ( ... )` span lines. `;`
+   separates statements on one line. `else` goes on the line of the closing `}`: `} else {`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
    error; handle it with `match`.
@@ -38,45 +46,41 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 5. **Logic operators are `&` `|` `-`** (AND / OR / NOT). There is no `&&`, `||`, `!`, `not`,
    `and`, `or`. `&` and `|` **do not short-circuit**: both sides are always evaluated, so
    `i < len(l) & l[i] > 0` fails when `i == len(l)`. Nest `if`s instead.
-6. **Integer `/` rounds to nearest** (ties toward zero), not toward zero or down: `7 / 2 == 3`,
-   `8 / 3 == 3`, `-7 / 2 == -3`, `5 / 3 == 2`. **`%` is balanced**: the remainder can be
-   negative, `|a % b| <= |b|/2`: `8 % 3 == -1`, `5 % 2 == 1`, `7 % 4 == -1`. Test divisibility
-   with `a % b == 0` (always correct); never test `a % 2 == 1` (odd numbers give `1` or `-1`;
-   write `a % 2 != 0`). See the idioms for floor division / non-negative modulo.
-7. **Ints are 40 trits and wrap silently**: range ±6078832729528464400 (`INT_MAX`), about
-   ±6.08e18 (a bit below i64). `INT_MAX + 1 == -INT_MAX`. Factorials overflow at 21!.
-   Don't write literals larger than `INT_MAX`.
-8. **No implicit numeric conversion.** `1 + 1.5`, `1 == 1.0`, `rational(1, 2) + 1` are type
-   errors. Convert explicitly: `float(n)`, `int(x)` (rounds to nearest, ties to even),
+6. **Integer `/` rounds to nearest** (ties toward zero): `7 / 2 == 3`, `8 / 3 == 3`,
+   `-7 / 2 == -3`, `5 / 3 == 2`. **`%` is balanced**: `|a % b| <= |b|/2`, so `8 % 3 == -1`,
+   `7 % 4 == -1`. Test divisibility with `a % b == 0`; test odd with `a % 2 != 0`, never
+   `== 1` (odd numbers give `1` or `-1`). Floor division / non-negative modulo: §24.
+7. **Ints are 40 trits and wrap silently**: range ±6078832729528464400 (`INT_MAX`), a bit
+   below i64. `INT_MAX + 1 == -INT_MAX`. Don't write literals larger than `INT_MAX`.
+8. **No implicit numeric conversion.** `1 + 1.5`, `1 == 1.0`, `sqrt(4)`, `rational(1, 2) + 1`
+   are type errors. Convert: `float(n)`, `int(x)` (rounds to nearest, ties to even),
    `rational(n)`, `decimal(n)`, `tfloat(n)`. Float literals need digits on both sides of the
-   dot (`1.0`, `0.5`, not `1.` or `.5`) and **have no exponent**: `1e5` / `1.5e-3` are errors;
-   write `100000.0` or `1.5 / 1000.0`.
-9. **No `+=`.** `x += 1` doesn't exist; write `x = x + 1`. Element assignment `a[i] = v` works
-   on lists, `ints` and `floats` vectors (bounds-checked like reads), not on tvecs or strings.
-10. **Strings are bytes.** `+` concatenates and `==` / `<` compare, but `len(s)` and `s[i]` count
-    UTF-8 **bytes** (`s[i]` is an int 0..255), and `substr` offsets must fall on character
-    boundaries. Escapes are `\n \t \r \\ \"`. `str(x)` gives the text `print` would write;
-    `format("{} = {}", a, b)` formats. See tern/README.md "Standard library".
-11. **The compiler cannot `print` a list** (or a function, or `()`): loop and print elements.
-    `print(len(l), l[0])` is fine.
-12. **No `for`, `break`, `continue`, lambdas, tuples, records you define, or string/float
-    `match` patterns.** Use `while` with an index, early `return` from a function to stop a
-    loop, nested `fn` for closures.
-13. **A function returns only via `return expr`.** The last expression is *not* returned
-    (`fn f(x) { x * 2 }` returns `()`), and `return` followed by a newline returns nothing.
-14. **Define top-level functions before the code that calls them runs** (the interpreter binds
-    a function when its `fn` statement executes; the compiler is more lenient). Functions may
-    call functions defined later in the file as long as the call happens after both `fn`s ran.
-15. **`match` must be exhaustive**: on trits cover `'-' '0' '+'`, on logic cover `true false
-    unknown`, on ints always add `_`. Patterns are trit / logic / integer literals and `_`.
-16. **Lists are homogeneous** in compiled code (`[1, "a"]` is a type error) and are shared
-    references: `let b = a; push(b, 4)` also changes `a`.
-17. **Variables are block scoped**: a `let` inside `{ }` is gone after the `}`. Declare before
-    the `if` / `while` and assign inside.
-18. **Every variable has one type** in compiled code (`let x = 1` then `x = 1.5` is an error;
-    a new `let x = 1.5` shadowing it is fine).
-19. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
-    args, random numbers and time are in the standard library (tern/README.md).
+   dot and **have no exponent**: `1e5` is an error; write `100000.0`.
+9. **No `+=`, no plain `for`, no `break` / `continue`.** Write `x = x + 1`; loop with `while`
+   and an index; leave a loop early by `return`ing from a function. (`parallel for` exists,
+   but only for independent iterations, §18.)
+10. **Strings are UTF-8 bytes.** `len(s)` and `s[i]` count **bytes** (`s[i]` is an int
+    0..255); `substr` offsets must fall on character boundaries. Build text with `+`, `str(x)`
+    and `format("{} = {}", a, b)`. Escapes: `\n \t \r \\ \"` only.
+11. **The compiler cannot `print` (or `str`) a list, a function or `()`**: print elements in a
+    loop. `print(len(l), l[0])` is fine.
+12. **A function returns only via `return expr`.** The last expression is *not* returned
+    (`fn f(x) { x * 2 }` returns `()`); `return` before a newline returns nothing.
+13. **Define functions before the code that calls them runs** (the interpreter binds a function
+    when its `fn` statement executes; the compiler is lenient). Mutual recursion works as long
+    as the calls run after both `fn`s.
+14. **`match` must be exhaustive**: trits cover `'-' '0' '+'`, logic covers `true false
+    unknown`, ints always need `_`. Patterns are trit / logic / integer literals and `_` (no
+    strings, floats or bindings).
+15. **Lists are homogeneous** in compiled code (`[1, "a"]` is a type error) and are shared
+    references: `let b = a; push(b, 4)` also changes `a`. No maps / dicts, no tuples.
+16. **Variables are block scoped and keep one type** (compiled): `let` inside `{ }` ends at
+    the `}`; `let x = 1` then `x = 1.5` is an error (a new `let x = 1.5` shadowing it is fine).
+17. **No anonymous functions**: define a nested `fn` and pass its name. In compiled code a call
+    passes at most 8 arguments.
+18. **Channel receives return a three-way result**: `try_recv` / `recv_timeout` give `r` with
+    `r.ok` ∈ {true, unknown (no message yet), false (closed)}; the compiler requires
+    `match r.ok { ... }` and `r.value` only in its `true` arm (§17).
 
 ---------------------------------------------------------------------------------------------
 
@@ -102,40 +106,49 @@ while i <= 10 {
     if i % 2 == 0 { total = total + i }
     i = i + 1
 }
-print("sum of evens:", total)     # expect: sum of evens: 30
-print(7 / 2, 8 % 3, true & unknown)   # expect: 3 -1 unknown
+print(format("sum of evens: {}", total))   # expect: sum of evens: 30
+print(7 / 2, 8 % 3, true & unknown)        # expect: 3 -1 unknown
+let words = split("ternary is balanced", " ")
+print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced 1.4142135623730951
 ```
 
 ## 3. Lexical syntax
 
-- **Comments**: `#` to end of line.
-- **Newlines end statements**; `;` also separates statements. Blank lines are fine.
+- **Comments**: `#` to end of line. **Newlines end statements**; `;` also separates them.
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
-  wildcard pattern.
-- **Keywords**: `let fn return if else while match rot true false unknown`.
-- **Int literals**: decimal digits `42`, or balanced ternary `0t` followed by `+ - 0`, most
-  significant first: `0t+-0+` = 19, `0t-` = -1, `0t0` = 0. There are no negative literals; `-5`
-  is unary minus applied to `5`. No hex, no `_` separators.
-- **Float literals**: `digits.digits` only (`3.0`, `0.25`). No exponent, no leading/trailing dot.
-- **Trit literals**: `'-'`, `'0'`, `'+'` (single quotes, exactly one of these characters).
-- **Logic literals**: `true`, `unknown`, `false`.
-- **String literals**: `"..."` with no escapes; cannot contain `"`.
-- **Operators**: `<=> => == != <= >= << >> + - * / % & | < > = ( ) { } [ ] , ; . _`.
+  wildcard pattern. Names starting with `_` are private to their module.
+- **Keywords**: `let fn return if else while match rot spawn extern true false unknown`.
+  Contextual words, ordinary names elsewhere: `import from as` (at the start of a top-level
+  statement), `parallel gpu for in sum min max all any` (in parallel loops), `framework`
+  (after `extern`).
+- **Int literals**: decimal `42`, or balanced ternary `0t` + digits `+ - 0`, most significant
+  first: `0t+-0+` = 19, `0t-` = -1. No negative literals (`-5` is unary minus), hex or `_`.
+- **Float literals**: `digits.digits` only (`3.0`, `0.25`). No exponent, no bare dot.
+- **Trit literals**: `'-'`, `'0'`, `'+'`. **Logic literals**: `true`, `unknown`, `false`.
+- **String literals**: `"..."`, escapes `\n \t \r \\ \"` (any other `\x` is "unknown escape").
+- **Operators / punctuation**: `<=> => == != <= >= << >> -> .. + - * / % & | < > = ( ) { } [ ] , ; . : _`.
 
 ## 4. Grammar
 
 ```text
 program    = { statement (NEWLINE | ";") } ;
 statement  = "let" NAME "=" expr
-           | NAME "=" expr                      (assign an existing variable)
+           | NAME "=" expr                         (assign an existing variable)
+           | postfix "[" expr "]" "=" expr         (element assignment: list / ints / floats)
            | "fn" NAME "(" [ NAME { "," NAME } ] ")" block
            | "return" [ expr ]
            | if
            | "while" expr block
            | ["gpu"] "parallel" "for" NAME "in" expr ".." expr block
-           | expr ;                              (e.g. a call)
+           | import | extern
+           | expr ;                                 (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
 block      = "{" { statement (NEWLINE | ";") } "}" ;
+import     = "import" path [ "as" NAME ]           (top level only)
+           | "from" path "import" ( names | "(" names [","] ")" ) ;   (parenthesized: may span lines)
+path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
+extern     = "extern" [ ["framework"] STRING ] ( xfn | "{" { xfn NEWLINE } "}" ) ;
+xfn        = "fn" NAME "(" [ NAME ":" TYPE { "," NAME ":" TYPE } ] ")" [ "->" TYPE ] ;
 expr       = or ;
 or         = and { "|" and } ;
 and        = cmp { "&" cmp } ;
@@ -143,45 +156,45 @@ cmp        = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") sum ] ;   (no
 sum        = prod { ("+" | "-") prod } ;
 prod       = shift { ("*" | "/" | "%") shift } ;
 shift      = unary { ("<<" | ">>") unary } ;
-unary      = ("-" | "rot") unary | postfix ;
+unary      = ("-" | "rot") unary | "spawn" postfix | postfix ;     (spawn needs a call)
 postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
            | "(" expr ")" | "[" [ args ] "]" | match | reduction ;
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
-args       = expr { "," expr } ;                (all on one line)
+args       = expr { "," expr } ;                    (all on one line)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
 arm        = pattern "=>" ( expr | block ) ;
 pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_" ;
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
-`rot`, then call / index / field. So `a < b & c < d` means `(a < b) & (c < d)`, and
-`x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize.
-
-`if` / `while` are statements, not expressions (`let y = if ...` is an error); `match` is an
-expression and a `{ }` block used as a match arm evaluates to its last statement.
+`rot` / `spawn`, then call / index / field. So `a < b & c < d` means `(a < b) & (c < d)`, and
+`x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize. `if` / `while` are statements,
+not expressions (`let y = if ...` is an error); `match` and reductions are expressions, and a
+`{ }` block used as a match arm or reduction body evaluates to its last statement.
 
 ## 5. Types
+
+There are no type annotations (except in `extern` declarations): the compiler infers types,
+the interpreter checks them at run time.
 
 | type | literals / constructors | printed as | notes |
 |---|---|---|---|
 | `int` | `42`, `0t+-0+` | `42` | 40-trit balanced, wraps symmetrically at ±`INT_MAX` |
-| `trit` | `'-'` `'0'` `'+'` | `'+'` (with quotes) | a balanced digit or an ordering; from `sign`, `<=>`, `v[i]` |
+| `trit` | `'-'` `'0'` `'+'` | `'+'` (with quotes) | a digit or an ordering: `sign`, `<=>`, `v[i]` |
 | `logic` | `true` `unknown` `false` | `true` | Kleene truth; comparisons return it, `if`/`while` take it |
-| `float` | `1.5` | `1.5`, `1e+20` | IEEE f64, printed like Python `repr` |
-| `tfloat` | `tfloat(x)` | `0t0.+ (~0.333333333333)` | 40-trit ternary mantissa × 3^e |
-| `rational` | `rational(a, b)`, `rational(x)` | `-3/2` | exact, always reduced |
-| `decimal` | `decimal(x)` | `3.305` | 28 significant digits, round-half-even |
-| `str` | `"text"` | `text` | opaque: print / paths only |
-| `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable by `push`, reference semantics |
-| `fn` | `fn name(...) { }` | — | first-class closures, generic |
-| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector |
-| `trits`, `ints`, `floats` | from model builtins | — | packed trit matrix, int vector, float vector |
-| records | `load_model`, `quantize`, ... | — | fields with `.name`; only builtins create them |
-| `()` (unit) | a call to a function with no `return` value | `()` | can't be printed in compiled code |
-
-There are no type annotations: types are inferred (compiler) or checked at run time
-(interpreter).
+| `float` | `1.5` | `1.5`, `1e+20`, `inf` | IEEE f64, printed like Python `repr` |
+| `tfloat` `rational` `decimal` | `tfloat(x)`, `rational(a, b)`, `decimal(x)` | `0t0.+ (~0.333333333333)`, `-3/2`, `3.305` | software numbers, §12 |
+| `str` | `"text"` | `text` | immutable UTF-8, byte-indexed, §11 |
+| `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable (`push`, `l[i] = v`), reference semantics |
+| `fn` | `fn name(...) { }` | `<fn name>` (interpreter only) | first-class closures, generic |
+| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector, §13 |
+| `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len` |
+| `trits` | `load_trits`, `ints_trits` | — | packed trit matrix (model weights), §19 |
+| `chan[T]`, `task[T]` | `chan()`, `spawn f(x)` | — | §17 |
+| `ptr` | from `extern` functions | — | opaque C pointer, §16 |
+| records | builtin results (`load_model`, `quantize`, recv results, ...) | — | fields read with `.name` |
+| `()` (unit) | a call of a function with no `return` value | `()` (interpreter only) | |
 
 ### trit vs logic
 
@@ -201,22 +214,25 @@ if t == '+' { print("greater") }           # expect: greater
 
 ## 6. Operators
 
-| operator | int | float | trit | logic | tfloat / rational / decimal | tvec |
-|---|---|---|---|---|---|---|
-| `+ - *` | wrap to 40 trits | IEEE | error | error | correctly rounded (rational exact) | error |
-| `/` | round to nearest, ties toward 0 | IEEE | error | error | correctly rounded | error |
-| `%` | balanced remainder `a - b*(a/b)` | error | error | error | error | error |
-| `<< k`, `>> k` | ×3^k (wraps); ÷3^k rounded to nearest | error | error | error | error | error |
-| unary `-` | negate | negate | negate | NOT | negate | negate each |
-| `rot` | each trit `-`→`0`→`+`→`-` | error | rotate | error | error | each |
-| `&` / `\|` | min / max of each of the 40 trits | error | min / max | AND / OR | error | each |
-| `< <= > >=` | logic | logic | logic (`'-' < '0' < '+'`) | **error** | logic | error |
-| `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic (same length) |
-| `<=>` | trit | trit | trit | **error** | trit | error |
+| operator | int | float | trit | logic | str | tfloat / rational / decimal | tvec |
+|---|---|---|---|---|---|---|---|
+| `+` | wraps to 40 trits | IEEE | error | error | concatenate | correctly rounded (rational exact) | error |
+| `- *` | wraps | IEEE | error | error | error | correctly rounded | error |
+| `/` | round to nearest, ties toward 0 | IEEE | error | error | error | correctly rounded | error |
+| `%` | balanced remainder `a - b*(a/b)` | error | error | error | error | error | error |
+| `<< k`, `>> k` | ×3^k (wraps); ÷3^k rounded to nearest | error | error | error | error | error | error |
+| unary `-` | negate | negate | negate | NOT | error | negate | negate each |
+| `rot` | each trit `-`→`0`→`+`→`-` | error | rotate | error | error | error | each |
+| `&` / `\|` | min / max of each of the 40 trits | error | min / max | AND / OR | error | error | each |
+| `< <= > >=` | logic | logic | logic (`'-' < '0' < '+'`) | **error** | bytewise | logic | error |
+| `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic | logic (same length) |
+| `<=>` | trit | trit | trit | **error** | trit | trit | error |
 
-Both operands must have the same type (no int/float mixing). Division by zero is a runtime
-error for every type in the interpreter; in compiled code float division by zero gives `inf`.
-Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps true/false.
+Both operands must have the same type. Lists can't be compared (`==` on lists is an error).
+`floats` vectors support elementwise `+ - * /` with each other. Integer division by zero is a
+runtime error; float division by zero is an error in the interpreter and `inf` / `nan` in
+compiled code. Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps
+true/false.
 
 ```tern
 print(7 / 2, -7 / 2, 8 / 3, 5 / 2, 10 / 4)   # expect: 3 -3 3 2 2
@@ -224,7 +240,7 @@ print(7 % 3, 8 % 3, 7 % 4, -7 % 2, 5 % -3)   # expect: 1 -1 -1 -1 -1
 print(100 >> 2, 104 >> 2, 1 << 3)            # expect: 11 12 27
 print(5 & 3, 5 | 3, rot '-', rot '+')        # expect: -4 12 '0' '-'
 print(true & unknown, false | unknown, -unknown, -true)   # expect: unknown unknown unknown false
-print(INT_MAX + 1 == -INT_MAX)               # expect: true
+print(INT_MAX + 1 == -INT_MAX, "ab" + "c", "a" < "b", "b" <=> "a")   # expect: true abc true '+'
 print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.3333333333333333 3.5
 ```
 
@@ -233,10 +249,14 @@ print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.333
 - `let name = expr` binds a new variable in the current block (shadowing is allowed).
 - `name = expr` assigns to the nearest existing binding (globals included, also from inside
   functions); assigning an undeclared name is "undefined name".
+- `a[i] = v` sets an element of a list, `ints` (v an int) or `floats` (v a float),
+  bounds-checked like reads (`index 5 out of range for length 3`); `a`, `i`, `v` are evaluated
+  in that order. `tvec` and `str` values are immutable. There is no field assignment.
 - `if cond { } else if cond { } else { }` — `cond` must be logic `true`/`false`.
-- `while cond { }` — no `break`/`continue`; put the loop in a function and `return` to exit early.
+- `while cond { }` — no `break`/`continue`.
 - `return expr` / `return` — only inside a function.
-- An expression statement (usually a call) is evaluated and discarded.
+- `parallel for` / reductions: §18. `import`: §15. `extern`: §16.
+- An expression statement (usually a call) is evaluated and its value discarded.
 
 ```tern
 fn first_negative(l) {
@@ -256,45 +276,12 @@ while n != 1 {
     steps = steps + 1
 }
 print(steps)   # expect: 111
-```
 
-### Data-parallel loops and reductions
-
-`parallel for i in lo..hi { body }` (statement) and `parallel OP i in lo..hi { body }` with OP
-one of `sum min max all any` (expression) mean exactly the sequential loop over lo <= i < hi;
-compiled code runs them on all CPU cores, and with a `gpu` prefix on the Apple GPU. The body
-may read outside variables, declare scalar locals, write outside arrays only as `a[i] = v` (not
-in a reduction), and call pure builtins and *parallel-safe* top-level functions: ones that use
-only their parameters and locals, write nothing outside, don't print / push / build lists, and
-call only such functions (recursion: CPU only). A reduction's body ends with the iteration's
-value; a reduction may be nested inside a parallel body (it runs sequentially there).
-
-- `sum`: ints or trits → int, wrapping like `+` (exact in any order, so parallel = sequential).
-  Empty range: 0. `min` / `max`: ints or trits; empty range is an error. `all` / `any`: logic,
-  Kleene and / or of every iteration (no short circuit); empty: true / false. No floats.
-- `parallel`, `gpu`, `for`, `in` and the op names stay ordinary names elsewhere.
-  Full rules: `tern/README.md` ("Data-parallel loops"), `tern/parallel.py`.
-
-```tern
-fn dot(w, x, r) { return parallel sum j in 0..len(x) { w[r * len(x) + j] * x[j] } }
-let w = [1, 0, -1, 2, 2, 2]
-let x = [3, 4, 5]
-let y = ints_zeros(2)
-parallel for i in 0..2 { y[i] = dot(w, x, i) }
-print(y[0], y[1])                                          # expect: -2 24
-let sq = parallel sum i in 0..2 {
-    let d = y[i] - 10
-    d * d
-}
-print(sq, parallel max i in 0..3 { x[i] }, parallel all i in 0..3 { x[i] > 2 })   # expect: 340 5 true
-print(parallel sum i in 0..2 { INT_MAX })                  # expect: -1
-```
-
-```tern error
-let k = 2
-fn f(x) { return x + k }
-print(parallel sum i in 0..3 { f(i) })
-# error: f() reads 'k' from outside it
+let grid = [[1, 2], [3, 4]]
+let v = ints_zeros(3)
+grid[1][0] = 7
+v[2] = grid[1][0] * 2
+print(grid[1][0], v[2], len(v))   # expect: 7 14 3
 ```
 
 ## 8. match
@@ -325,13 +312,14 @@ print(abs3)   # expect: 3
 
 `fn name(params) { body }` defines a function. Functions are values (pass them, store them in
 lists, return them) and close over variables by reference. There are no anonymous functions:
-define a nested `fn` and use its name. Calls must pass exactly the declared number of arguments
-(the compiler allows at most 8 for nested functions and function values).
+define a nested `fn` and use its name. Calls pass exactly the declared number of arguments (no
+defaults or varargs); compiled code passes at most 8.
 
-The compiler infers a type for every function and **generalizes** it, so one function can be
-used at several types (`fn id(x) { return x }` works on ints and strings in one program); each
-use is compiled to specialized code. A function parameter itself is monomorphic: inside
-`fn f(g) { ... }`, `g` has one type.
+The compiler infers a type for every function and **generalizes** it (let-polymorphism), so one
+function can be used at several types (`fn id(x) { return x }` on ints and strings in one
+program); each use is compiled to specialized code. A function *parameter* is monomorphic:
+inside `fn f(g) { ... }`, `g` has one type. Nested functions in one block may call each other
+in any order (mutual recursion), as long as the calls run after their `fn` statements.
 
 ```tern
 fn make_counter() {
@@ -371,41 +359,60 @@ let sq = map([1, 2, 3, 4], square)
 print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expect: 30 false 2.25
 ```
 
-Recursion and mutual recursion work (`fn is_even(n)` calling `is_odd` defined after it), as
-long as the calls run after both `fn` statements.
+## 10. Lists
 
-## 10. Lists and strings
-
-- `[a, b, c]` — elements must share one type (compiled). `[]` gets its type from later use.
+- `[a, b, c]` — elements share one type (compiled). `[]` gets its type from later use.
 - `l[i]` — `0 <= i < len(l)`; negative or out-of-range indices are a runtime error.
-- `len(l)`, `push(l, v)` (appends in place, returns `()`). That is the whole list API.
+  `l[i] = v` replaces an element. `len(l)`, `push(l, v)` (appends in place, returns `()`),
+  `shuffle(l)` (in place). Nested lists work: `m[i][j]`.
 - Lists are references: passing a list to a function and `push`ing there changes the caller's
-  list. Nested lists work: `m[i][j]`.
-- Strings: literals only; `print` them, or pass them as file paths. `len` of a string works only
-  in the interpreter.
+  list (but lists crossing a task boundary are deep-copied, §17).
+
+## 11. Strings
+
+Immutable UTF-8; lengths, indices and offsets count **bytes** (`len("é") == 2`). Compiled
+strings are NUL-terminated, so they cannot contain NUL bytes.
+
+- `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
+- `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);
+  `substr(s, start, end)` is bytes `[start, end)`, both offsets on character boundaries.
+- `str(x)` — the text `print` writes, for every printable type (not lists / fns / `()` in
+  compiled code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
+  `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors.
+- `split(s, sep)` (Python's `s.split(sep)`; empty sep is an error), `join(list_of_str, sep)`,
+  `trim(s)` (ASCII whitespace), `starts_with`, `ends_with`, `contains` (logic),
+  `find(s, sub)` (byte offset or -1), `replace(s, old, new)` (all, non-overlapping).
+- `parse_int(s)` — optional sign, then decimal or `0t` digits, no spaces; must fit 40 trits.
+  `parse_float(s)` — `[+-]digits[.digits][e[+-]digits]`, `inf`, `nan`; correctly rounded.
+  Both raise "cannot parse" on bad input.
+- `chr(code)` (Unicode scalar 1..0x10FFFF → one-character str), `ord(s)` (one character →
+  code point).
 
 ```tern
-let grid = [[1, 2], [3, 4]]
-let l = [10, 20, 30]
-l[1] = 99                  # element assignment (lists, ints, floats; bounds-checked)
-grid[1][0] = 7
-print(l[0], l[1], l[2], grid[1][0], len(grid))   # expect: 10 99 30 7 2
+let s = "héllo"
+print(len(s), s[0], s[1], substr(s, 0, 3), ord("é"), chr(97))   # expect: 6 104 195 hé 233 a
+let parts = split("a,b,,c", ",")
+print(len(parts), join(parts, "-"), trim("  x \n") + "|")    # expect: 4 a-b--c x|
+print(find("hello", "l"), replace("aaa", "a", "bb"), contains("hello", "ell"))   # expect: 2 bbbbbb true
+print(format("{} + {} = {} {{ok}}", 1, 2.5, "x"), str('+') + str(unknown))   # expect: 1 + 2.5 = x {ok} '+'unknown
+print(parse_int("-0t+-") + parse_int("40"), parse_float("1.5e3"))   # expect: 38 1500.0
+print("q:\" bs:\\", len("\t\n"))   # expect: q:" bs:\ 2
 ```
 
-## 11. Numbers
+## 12. Numbers
 
 **int**: 40-trit balanced ternary (all arithmetic wraps modulo 3^40 into ±`INT_MAX`).
-`tern(n)` gives its `0t` text; `sign` works on ints; `abs`, `min`, `max` on ints or floats.
+`tern(n)` gives its `0t` text; `sign` gives a trit; `abs`, `min`, `max` work on ints or floats.
 
-**float**: IEEE double. Only `+ - * /`, comparisons, unary `-`. `float(n)` converts an int,
-`int(x)` rounds to nearest (ties to even: `int(2.5) == 2`, `int(3.5) == 4`) and wraps. No math
-library: write Newton iterations etc. yourself.
+**float**: IEEE double: `+ - * /`, comparisons, unary `-`, and the math builtins (§14).
+`float(n)` converts an int, `int(x)` rounds to nearest (ties to even: `int(2.5) == 2`) and
+wraps. Math domain errors give IEEE results (`sqrt(-1.0)` is nan, `log(0.0)` is -inf).
 
 **tfloat / rational / decimal**: software numbers built only by constructors. Each `+ - * /`
-is exact then rounded once. `%`, `&`, `|`, shifts are errors. Constructors accept an int,
-float, any of these types, or a string (`"0t+.-"`, `"-1.25"`, `"3e5"`, `"1/3"`; strings are
-the only place exponents are allowed). `rational(a, b)` takes two ints. `int(x)` rounds
-(ties to even), `float(x)` is the nearest double.
+is exact then rounded once (tfloat: 40-trit mantissa; decimal: 28 significant digits,
+round-half-even; rational: exact, reduced). `%`, `&`, `|`, shifts are errors. Constructors take
+an int, float, any of these types, or a string (`"0t+.-"`, `"-1.25"`, `"3e5"`, `"1/3"`; strings
+are the only place exponents are allowed). `rational(a, b)` takes two ints.
 
 ```tern
 print(int(2.5), int(3.5), int(-2.5), float(3))             # expect: 2 4 -2 3.0
@@ -414,12 +421,13 @@ print(decimal("0.1") + decimal("0.2") == decimal("0.3"))   # expect: true
 print(decimal(1) / decimal(3))                              # expect: 0.3333333333333333333333333333
 print(tfloat(1) / tfloat(3), int(rational(7, 2)))          # expect: 0t0.+ (~0.333333333333) 4
 print(rational(7, 2) <=> rational(10, 3), float(rational(1, 4)))   # expect: '+' 0.25
+print(floor(-1.5), round(2.5), pow(2.0, 10.0), min(0.0, -0.0), abs(-2.5))   # expect: -2.0 2.0 1024.0 0.0 2.5
 ```
 
-## 12. Trit vectors (`tvec`)
+## 13. Trit vectors (`tvec`)
 
-Fixed-length, immutable vectors of trits in the (p, n) bit-plane encoding (NEON-accelerated
-when compiled). Element 0 is printed first.
+Fixed-length, immutable vectors of trits (NEON-accelerated when compiled). Element 0 is printed
+first; more than 64 trits print as the first 64 and `...`.
 
 | builtin / op | result |
 |---|---|
@@ -430,7 +438,7 @@ when compiled). Element 0 is printed first.
 | `len(v)`, `tvec_len(v)` | length |
 | `tvec_list(v)` / `tvec_int(v)` | list of trits / int (trit i weighs 3^i) |
 | `tvec_count(v, t)` | number of trits equal to t |
-| `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic |
+| `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic (empty: true / false) |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
 
@@ -440,64 +448,340 @@ print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
 ```
 
-## 13. Builtins
+## 14. Builtins
 
-Core (interpreter and compiler):
+All builtins work in both implementations unless noted. Constants `INT_MAX`, `PI`, `E` can be
+shadowed. Model / training builtins are in §19.
 
-| builtin | signature | semantics |
+**Core**
+
+| builtin | semantics |
+|---|---|
+| `print(a, ...)` | values joined by one space, newline. Compiled: no lists / fns / `()`; one `print` is one whole line even across tasks |
+| `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
+| `sign(n)` | int → trit |
+| `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
+| `int(x)` | trit → -1/0/1; float / tfloat / rational / decimal → nearest int (ties even), wrapped |
+| `float(x)` | int / tfloat / rational / decimal → nearest double |
+| `logic(t)`, `trit(l)` | trit ↔ logic (`'+'`↔true, `'0'`↔unknown, `'-'`↔false) |
+| `tfloat(x)`, `decimal(x)`, `rational(x)`, `rational(a, b)` | §12 |
+| `len(x)` | list / str (bytes) / tvec / ints / floats → int |
+| `push(l, v)` | append to a list in place |
+| `ints_zeros(n)`, `floats_zeros(n)` | int / float vector of n zeros |
+| `str(x)`, `format(t, ...)`, string functions | §11 |
+| `tvec*` | §13 |
+
+**Program arguments, environment, exit**
+
+| builtin | semantics |
+|---|---|
+| `args()` | list of str: the arguments after the program (`python -m tern prog.tern a b`, `./prog a b`, `--run -- a b`) |
+| `env(name)` | the variable's value, `""` if unset; `has_env(name)` (logic) tells unset from empty |
+| `exit(code)` | flush stdout, end the program with status `code` (mod 256) |
+
+**Files** (paths are str; text is checked to be UTF-8 without NUL; errors name the path)
+
+| builtin | semantics |
+|---|---|
+| `read_file(p)` | whole file as str |
+| `write_file(p, s)`, `append_file(p, s)` | create / truncate, or create / append |
+| `read_lines(p)` | list of lines without `\n` (and a trailing `\r`); a final `\n` adds no empty line; empty file → `[]` |
+| `file_exists(p)` | logic (true for directories too) |
+| `read_bytes(p)`, `write_bytes(p, v)` | binary: bytes as an `ints` of 0..255 (other values are an error) |
+
+**Float math** (float → float): `sqrt exp log sin cos tan floor ceil round` (`round`: ties to
+even, returns a float), `atan2(y, x)`, `pow(x, y)`, constants `PI`, `E`. Compiled code uses the
+same libm as the interpreter on macOS, so results are bit-identical.
+
+**Random** (xoshiro256**, identical sequences in both; the state starts as `rand_seed(0)`):
+`rand_seed(n)`, `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (`lo > hi` is an error),
+`rand_float()` in [0, 1), `shuffle(list)` in place.
+
+**Time**: `clock_ns()` (monotonic ns, for timing), `now_unix()` (seconds since 1970),
+`sleep_ms(n)`.
+
+**Concurrency**: `chan send recv try_recv recv_timeout close join` (§17). `join` dispatches on
+its arity: `join(task)` waits for a task, `join(list, sep)` joins strings.
+
+**FFI pointers**: `ptr_null()`, `ptr_is_null(p)`, `ptr_str(p)` (§16).
+
+```tern
+rand_seed(7)
+let a = rand_int(1, 6)
+rand_seed(7)
+print(a == rand_int(1, 6), rand_float() < 1.0, len(args()), has_env("TERN_SURELY_UNSET"))   # expect: true true 0 false
+extern fn remove(path: str) -> int32
+let path = format("/tmp/tern_doc_{}.txt", clock_ns())
+write_file(path, "one\ntwo\r\n")
+append_file(path, "three\n")
+let lines = read_lines(path)
+print(len(lines), lines[1], file_exists(path), len(read_bytes(path)))   # expect: 3 two true 15
+print(remove(path), file_exists(path))   # expect: 0 false
+```
+
+## 15. Modules and imports
+
+```text
+import geometry                  # geometry.tern; members as geometry.area(3), geometry.scale
+import shapes.circle             # shapes/circle.tern, bound to the last component: circle.r()
+import shapes.circle as c        # alias: c.r()
+from geometry import area, scale as k
+from geometry import (
+    area,
+    setscale,
+)
+```
+
+- **Files.** `import a.b.c` loads `a/b/c.tern`, looked up next to the importing file, then
+  next to the main file, then in each directory of `TERN_PATH` (`:`-separated). Both CLIs
+  resolve imports this way; a program given as a string (no path) looks in the current
+  directory.
+- **Top level only**: an import inside a block is an error. Imports are not re-exported:
+  `import a` does not give access to what `a` imports.
+- **Members** are a module's top-level `let` and `fn` (and `extern`) definitions. Names
+  starting with `_` are private (`m._helper` is "'_helper' is private to module 'm'"). A
+  module global can be assigned only inside its module (its functions may change it, and
+  importers see the new value); `from m import x; x = 1` is an error.
+- **Initialization**: each module's top-level statements run exactly once, depth first in
+  import order, every module after the ones it imports, all before the main file's first
+  statement (wherever its imports are). `main` importing `a` then `b`, both importing `c`:
+  `c`, `a`, `b`, `main`. Same order in both implementations.
+- **Cycles** are an error at the import that closes them: `import cycle: a.tern -> b.tern ->
+  a.tern`. A name can't be both imported and defined at top level in one file ("'f' is
+  already imported in this file"); locals shadow imports.
+- Errors inside a module are reported as `path/to/mod.tern:line:col: message`.
+- Not yet: `import *`, relative imports (`..`), re-exports.
+
+## 16. C FFI: `extern` (unsafe)
+
+```tern
+extern fn labs(x: int) -> int                       # libSystem (libc + libm) by default
+extern "m" fn hypot(x: float, y: float) -> float    # a library name (-lm) or an absolute .dylib path
+extern {
+    fn strlen(s: str) -> int
+    fn getenv(name: str) -> ptr
+    fn isalpha(c: int32) -> bool
+}
+print(labs(-5), hypot(3.0, 4.0), strlen("héllo"), isalpha(65))   # expect: 5 5.0 6 true
+let home = getenv("HOME")
+print(ptr_is_null(home), ptr_is_null(getenv("TERN_SURELY_UNSET")), len(ptr_str(home)) > 0)   # expect: false true true
+```
+
+`extern framework "CoreFoundation" fn ...` links a framework. Every parameter and the result
+need a type (no `->`: returns `()`). Compiled code calls the C function directly (AAPCS64
+registers); the interpreter calls it through ctypes with the same conversions and checks.
+
+| FFI type | tern type | C type | at the boundary |
+|---|---|---|---|
+| `int`, `int64` | int | int64_t | a result outside the 40-trit range is an error (not wrapped) |
+| `int32`, `uint8` | int | int32_t, uint8_t | an argument out of range is an error |
+| `float`, `double` / `float32` | float | double / float | float32 rounds on the way in |
+| `bool`, `logic` | logic | bool | `unknown` as an argument is an error |
+| `str`, `cstr` | str | const char * | in: valid only during the call; out: copied, NULL is an error |
+| `ptr` | ptr | void * | opaque: only `ptr_null()`, `ptr_is_null(p)`, `ptr_str(p)`; can't be printed (compiled) or compared |
+
+**Safety**: nothing is checked against the C prototype; a wrong declaration, a varargs function
+(`printf`), or C keeping a passed string is undefined behaviour in both implementations.
+Declarations are top-level, may shadow builtins, take at most 8 arguments, and can be called
+but not used as values. Not supported: structs by value, callbacks, writable buffers. A missing
+symbol is an error when the interpreter binds the `extern` (before the program runs) and a link
+error when compiling (only if the function is called).
+
+## 17. Tasks and channels
+
+```tern
+fn partial(lo, hi, out) {
+    let s = 0
+    let i = lo
+    while i < hi {
+        s = s + i
+        i = i + 1
+    }
+    send(out, s)
+    return hi - lo
+}
+let results = chan()                       # chan[int], inferred from the send
+let t1 = spawn partial(0, 50, results)     # task[int]
+let t2 = spawn partial(50, 100, results)
+print(recv(results) + recv(results), join(t1) + join(t2))   # expect: 4950 100
+let r = try_recv(results)                  # nothing queued: r.ok is unknown
+print(match r.ok { true => r.value, unknown => -1, false => -2 })   # expect: -1
+close(results)
+let r2 = recv_timeout(results, 50)
+print(match r2.ok { true => r2.value, unknown => -1, false => -2 })   # expect: -2
+```
+
+| | |
+|---|---|
+| `spawn f(args)` | run `f(args)` as a new task → `task[T]`. `f` must be named by a `fn` statement; the arguments are evaluated by the spawner |
+| `join(t)` | wait for the task and return its result (again on every later join) |
+| `chan()` | a new unbounded FIFO `chan[T]` (T inferred) |
+| `send(c, v)` | append; never blocks; error on a closed channel |
+| `recv(c)` | wait for the next message; error on a closed, drained channel |
+| `try_recv(c)`, `recv_timeout(c, ms)` | result `r` with `r.ok`: `true` (message in `r.value`), `unknown` (none yet), `false` (closed and drained). `try_recv` never waits |
+| `close(c)` | no more sends (closing twice is an error); queued messages can still be received |
+
+- **`.ok` must be matched.** The compiler allows `r.ok` only as a `match` subject covering
+  `true`, `unknown`, `false` (or `_`), and `r.value` only inside the `true` arm, for a variable
+  `r` the arm does not reassign. `if r.ok`, `let ok = r.ok` are compile errors; the
+  interpreter has no static types and only fails when it reaches an unknown or missing value.
+- **Race rule: tasks share nothing mutable.** Values cross a task boundary only as spawn
+  arguments, messages and join results; lists among them are deep-copied. The compiler rejects
+  a spawned function that (directly or through functions it calls) reads a captured variable
+  that is ever assigned, or that holds a list or function; function values in arguments /
+  messages / results; and spawning a function value. Read-only captured scalars, strings,
+  channels and task handles are fine.
+- Messages from one sender arrive in order; different senders interleave arbitrarily.
+- The interpreter runs tasks as deterministic green threads (virtual time: `recv_timeout`
+  times out only when nothing else can run) and reports "deadlock: every task is blocked".
+  Compiled tasks are real threads; a deadlock hangs, and the process exits when the main
+  program ends, whatever tasks are still running.
+
+## 18. Data-parallel loops and reductions
+
+`parallel for i in lo..hi { body }` (statement) and `parallel OP i in lo..hi { body }`
+(expression; OP is `sum min max all any`) **mean exactly the sequential loop** over
+lo <= i < hi (half-open, ends evaluated once); the interpreter runs them that way. Compiled,
+they run on all CPU cores; with a `gpu` prefix on the Apple GPU (Metal), falling back to the
+CPU without a device.
+
+Body rules (checked statically, the same in both implementations):
+
+- Read any outside variable; declare and assign scalar locals (int, float, trit, logic).
+- Write outside state only as `a[i] = v` with `a` an outside list / ints / floats and the index
+  exactly the loop variable; such an array may only be read as `a[i]`. Using the same array
+  under two names is a run-time error.
+- Not allowed: assigning outside variables, `print`, `push`, building lists, `return`, defining
+  functions, nested `parallel for`, calling closures / function values, values that allocate
+  (strings, software numbers, tvec operations).
+- Calls: pure builtins (`abs min max sign int float logic trit len tvec_get tvec_len tvec_count
+  tvec_all tvec_any`) and *parallel-safe* top-level functions — ones using only their
+  parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
+  not printing / allocating, and calling only parallel-safe functions. Recursion: CPU only.
+- A reduction's body writes no arrays and ends with an expression, the iteration's value.
+  Reductions may be nested in a parallel body (they run sequentially there).
+- `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
+  (compile error; Metal has no f64). Results are bit-identical to the CPU, wrap included.
+
+| op | values | result | empty range |
+|---|---|---|---|
+| `sum` | int or trit | int, wrapped like `+` (wrapping `+` is associative, so any grouping = sequential) | 0 |
+| `min` / `max` | int or trit | same type | error "parallel min over an empty range (lo..hi)" |
+| `all` / `any` | logic | Kleene AND / OR; every iteration is evaluated | true / false |
+
+Floats can't be reduced (float `+` is not associative): sum scaled ints or use `while`. If an
+iteration fails, the program stops with that error (the interpreter and GPU report the lowest
+failing i). `parallel`, `gpu`, `for`, `in` and the op names stay ordinary names elsewhere.
+`TERN_PARALLEL=seq` / `cpu` force sequential / CPU execution. Full rules and implementation:
+`tern/README.md` "Data-parallel loops".
+
+```tern
+fn dot(w, x, r) { return parallel sum j in 0..len(x) { w[r * len(x) + j] * x[j] } }
+let w = [1, 0, -1, 2, 2, 2]
+let x = [3, 4, 5]
+let y = ints_zeros(2)
+parallel for i in 0..2 { y[i] = dot(w, x, i) }
+print(y[0], y[1])                                          # expect: -2 24
+let sq = parallel sum i in 0..2 {
+    let d = y[i] - 10
+    d * d
+}
+print(sq, parallel max i in 0..3 { x[i] }, parallel all i in 0..3 { x[i] > 2 })   # expect: 340 5 true
+print(parallel sum i in 0..2 { INT_MAX }, parallel sum i in 0..3 { '+' })        # expect: -1 3
+let out = [0, 0, 0, 0]
+gpu parallel for i in 0..4 { out[i] = (x[i / 2] * 7) >> 1 }   # i / 2 rounds: 0 0 1 1
+let f = floats_zeros(3)
+parallel for i in 0..3 { f[i] = float(i) * 0.5 }
+print(out[0], out[3], f[1])                                # expect: 7 9 0.5
+```
+
+```tern error
+let k = 2
+fn f(x) { return x + k }
+print(parallel sum i in 0..3 { f(i) })
+# error: f() reads 'k' from outside it
+```
+
+```tern error
+let a = ints_zeros(4)
+parallel for i in 0..3 { a[i] = a[i + 1] }
+# error: also read at another index
+```
+
+## 19. Model, integer and training builtins
+
+Ternary-weight LLM kernels, bit-exact between the interpreter (numpy references) and compiled
+code (C / NEON / Metal). Value types: `trits` (packed −1/0/+1 matrix), `ints`, `floats`, and
+records with fields. Grouped; the linked docs give signatures, formats and error bounds.
+
+| group | builtins | docs |
 |---|---|---|
-| `print(a, ...)` | any printable → `()` | values joined by one space, newline. Compiled: no lists / fns / `()` |
-| `tern(n)` | int → str | balanced-ternary text, `tern(19) == "0t+-0+"` (as text) |
-| `sign(n)` | int → trit | `'-'`, `'0'` or `'+'` |
-| `abs(n)`, `min(a, b)`, `max(a, b)` | int or float | same type in, same type out |
-| `int(x)` | trit / float / tfloat / rational / decimal → int | trit → -1/0/1; others round to nearest (ties even), wrap |
-| `float(x)` | int / float / tfloat / rational / decimal → float | nearest double |
-| `logic(t)` | trit → logic | `'+'`→true, `'0'`→unknown, `'-'`→false |
-| `trit(l)` | logic → trit | inverse of `logic` |
-| `tfloat(x)`, `decimal(x)`, `rational(x)` | number or str → that type | see §11 |
-| `rational(a, b)` | int, int → rational | a/b reduced; b = 0 is an error |
-| `len(x)` | list / tvec / ints / floats → int | (str too, interpreter only) |
-| `push(l, v)` | list[T], T → `()` | append in place |
-| `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
-| `clock_ns()` | → int | monotonic nanoseconds (for timing) |
-| `tvec*` | | see §12 |
+| packed weights | `load_trits(path)` (`.npy` or `.t5`, `"f.t5#name"`), `save_trits(path, W[, scale])`, `load_ints`, `save_ints(path, ints or list[int])`, `ints_trits(v, cols)` (−1/0/1 ints → trits), `trits_ints(W)` | `tern/README.md` |
+| BitLinear products | `matvec(W, x)` (multiplication-free), `matmul(W, X)` / `matmul_t(W, E)` for T vectors back to back, `_cpu` / `_gpu` variants | `tern/README.md` "Batched products" |
+| float forward | `load_model` (`.embed .norm .n_heads .layers`, layer `.q .k ...` as `{w, scale}`), `row`, `fmatvec`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `rescale`, `rope`, `attend`, `silu`, `argmax`, `save_floats`; `floats` support elementwise `+ - * /` | `examples/forward.tern` |
+| integer decode | `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows` | `docs/integer_spec.md` |
+| batched training forward + tape | `iembed_seq`, `inorm_seq` (→ `{q, a, rms}`), `ibitlinear_seq`, `irope_seq`, `iattend_seq` (→ `{out, mx, sum}`), `iattn_probs`, `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `save_ragged` | `docs/integer_training.md` |
+| integer backward | `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd` (gradients as `{a, b, c}`), `iaddc`, `isat_count`, `iqerr8`, `ierr_rescale`, `iqerr3` (→ `{e, s, scale}`) | `docs/integer_backward.md` |
+| BitLinear backward + trit update | `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state(W, seed)`, `trit_update`, `trit_update_fused` (mutate W, return flips), `acc_ints`, `train_stats`, `train_bench` | `docs/integer_update.md` |
+| data-parallel step | `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` → dX (= `matvec_t` before + `trit_update_fused`, bit-identical for any worker count), `bitlinear_backward_dp_gpu` (GPU as one more worker) | `docs/data_parallel.md` |
 
-Model / tensor builtins (ternary-weight LLM kernels; see `tern/README.md` and
-`docs/integer_spec.md` for details): `load_trits(path)` → trits, `save_trits(path, W[, scale])`,
-`load_ints(path)` → ints, `save_ints(path, ints or list[int])`, `matvec(W, x)` → ints (no
-multiplies), `load_model(path)` → model record (`.embed .norm .n_heads .layers`, layers with
-`.q .k .v .o .gate .up .down` bitlinear records `{w, scale}` and norm vectors), `row(m, i)`,
-`fmatvec`, `rmsnorm`, `quantize(x)` → `{ints, scale}`, `rescale(ints, scale)`, `rope`,
-`attend`, `silu`, `argmax`, `save_floats`; float vectors support elementwise `+ - * /`.
-Integer-only forward pass: `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`,
-`isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows`. Training kernels:
-`matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state`,
-`trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`; `ints_trits(v, cols)` (inverse of
-`trits_ints`); data-parallel step `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` →
-dX and its `_gpu` variant (bit-identical for any worker count, `docs/data_parallel.md`).
+- **Devices.** `matmul` / `matmul_t` (and `matvec`) follow `TERN_DEVICE`: `cpu` (default),
+  `gpu`, or `auto` (GPU when rows × cols × T ≥ 2²⁵). All variants return the same integers.
+- **Threads.** The integer / training kernels split work across `TERN_THREADS` CPU threads
+  (default: performance cores; `1` = single-threaded) with results bit-identical for every
+  thread count; small calls (< `TERN_PAR_MIN` ns of estimated work) stay single-threaded.
+- Model kernels are not thread-safe: don't call them from several tasks at once.
 
-## 14. Interpreter vs compiler
+```tern
+let wv = ints_zeros(6)
+wv[0] = 1
+wv[2] = -1
+wv[3] = 1
+wv[4] = 1
+wv[5] = 1
+let W = ints_trits(wv, 3)                # rows [1, 0, -1] and [1, 1, 1]
+let x = ints_zeros(3)
+x[0] = 3
+x[1] = 4
+x[2] = 5
+let y = matvec(W, x)
+print(y[0], y[1], len(matmul(W, x)), matvec_t(W, y)[2])   # expect: -2 12 2 14
+```
 
-Same semantics and output for valid programs (the test suite checks this differentially).
+## 20. User-defined types
+
+TODO (user-types agent): records, sum types, match patterns, Option / Result. Until this
+section is written, only builtins create records.
+
+## 21. Interpreter vs compiler
+
+Same semantics and output for valid programs (checked differentially by the test suite).
 Differences:
 
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print a list / fn / `()` | yes (`[1, 2]`, `()`) | compile error "print is not defined on list[int]" |
-| `len("str")` | yes | error |
+| print / `str` / `format` a list, fn or `()` | yes (`[1, 2]`, `<fn f>`, `()`) | compile error "print is not defined on list[int]" |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
 | float division by zero | "division by zero" error | `inf` / `nan` |
 | runtime error report | `file:line:col: message` | `error: message` on stderr, exit 1, no position |
-| int literal > `INT_MAX` | kept as written | wrapped (don't do this) |
-| nested fn / fn-value calls | any arity | at most 8 arguments |
+| calls with more than 8 arguments | allowed | compile error |
+| `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
+| spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
+| floats in a `gpu parallel for` | runs | compile error |
+| `floats * float` (vector by scalar) | allowed | type error (use two `floats`) |
+| tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
+| missing C symbol in `extern` | error before the program runs | link error, only if called |
 
 Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
-the interpreter for positioned runtime errors, and confirm with the compiler.
+the interpreter for positioned runtime errors, and confirm with the compiler. `tern.check`
+runs only the type checker: code-generation errors (more than 8 arguments, floats in a `gpu`
+loop) appear only when compiling.
 
 ```tern interp
-print([1, 2], ['+'], len("abc"))   # expect: [1, 2] ['+'] 3
+fn f(x) { return x }
+print([1, 2], ['+'], str([3]), f)   # expect: [1, 2] ['+'] [3] <fn f>
 ```
 
 ```tern error compiled
@@ -505,9 +789,46 @@ print([1, 2])
 # error: print is not defined on list[int]
 ```
 
-## 15. Error messages
+## 22. Environment variables
 
-Errors are `line:col: message`. Common ones and what they mean:
+| variable | effect |
+|---|---|
+| `TERN_PATH` | extra module directories, `:`-separated |
+| `TERN_THREADS` | worker threads for integer / training kernels (default: performance cores) |
+| `TERN_PAR_MIN` | ns of estimated work below which a kernel stays single-threaded (default 50000) |
+| `TERN_DEVICE` | `cpu` / `gpu` / `auto` for `matmul`, `matmul_t`, `matvec` |
+| `TERN_PARALLEL` | `seq`: parallel loops run sequentially; `cpu`: `gpu` loops run on the CPU |
+| `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
+| `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
+
+## 23. Error messages
+
+Errors are `line:col: message` (interpreter, compiler and `tern.check`; compiled programs print
+`error: message` without a position). `tern.check` adds the source line, a caret and a hint;
+`--json` gives `[{"file", "line", "col", "message", "hint", "severity"}]`.
+
+| message (excerpt) | meaning / fix |
+|---|---|
+| `condition must be logic, got int` | no truthiness: `n != 0`; for a trit compare or `match` |
+| `condition is unknown; use match` | `match c { true => .., false => .., unknown => .. }` |
+| `type mismatch: int vs float`, `'+' between int and float` | convert: `float(n)`, `int(x)` |
+| `unexpected '/'` | comments are `#` |
+| `unexpected 'newline'` | no line continuation; split with `let` |
+| `expected ',', got 'e3'` | no float exponents |
+| `unexpected '='` | no `+=`: `x = x + 1` |
+| `comparisons don't chain` | `a < b & b < c` |
+| `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
+| `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
+| `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
+| `print is not defined on list[int]` / `on unit` | print elements; add `return` |
+| `the compiler passes at most 8 arguments` | group arguments in a list |
+| `unknown escape '\q' in string` | only `\n \t \r \\ \"` |
+| `a recv result's .ok may be unknown` | `match r.ok { true => r.value, unknown => .., false => .. }` |
+| `the task would share the mutable variable 'n'` | pass it as a spawn argument or send it |
+| `parallel for: cannot assign to 's'` / `also read at another index` | use a reduction / write only `a[i]` |
+| `f() reads 'k' from outside it` | pass `k` as a parameter |
+| `is private to module`, `import cycle`, `cannot assign to imported name` | §15 |
+| `extern f(): parameter 'x' needs a type` | `x: int` |
 
 ```tern error
 let n = 3
@@ -575,11 +896,35 @@ print(lenght([1]))
 # error: undefined name 'lenght'
 ```
 
-`uv run python -m tern.check prog.tern` prints the same errors with the source line, a caret
-and a hint (e.g. "did you mean 'len'?"); `--json` gives
-`[{"line", "col", "message", "hint", "severity"}]`.
+```tern error
+print("a\qb")
+# error: unknown escape
+```
 
-## 16. Idioms
+```tern error compiled
+let c = chan()
+send(c, 1)
+let r = try_recv(c)
+if r.ok { print(r.value) }
+# error: a recv result's .ok may be unknown
+```
+
+```tern error compiled
+let n = 0
+fn report(c) { send(c, n) }
+n = 1
+let c = chan()
+let t = spawn report(c)
+# error: the task would share the mutable variable 'n'
+```
+
+```tern error
+let s = 0
+parallel for i in 0..3 { s = s + i }
+# error: cannot assign to 's', which is declared outside the loop
+```
+
+## 24. Idioms
 
 Floor division and non-negative modulo (Python-style `//` and `%`):
 
@@ -622,7 +967,7 @@ print(is_even(-3), is_even(10), digit_sum(1987), is_prime(97), is_prime(91))
 # expect: false true 25 true false
 ```
 
-Logic → int, and three-way branching on a comparison:
+Logic → int, and the same count as a parallel reduction:
 
 ```tern
 fn to_int(b) { return match b { true => 1, false => 0, unknown => 0 } }
@@ -635,56 +980,134 @@ fn count_pos(l) {
     }
     return c
 }
-print(count_pos([3, -1, 0, 8]))   # expect: 2
+let l = [3, -1, 0, 8]
+print(count_pos(l), parallel sum i in 0..len(l) { match l[i] > 0 { true => 1, _ => 0 } })   # expect: 2 2
 ```
 
-Sorting (insertion sort that builds a new list) and printing a list in compiled code:
+Sorting in place (insertion sort with element assignment) and showing a list as a string,
+which also works in compiled code:
 
 ```tern
-fn insert_sorted(l, v) {
-    let out = []
-    let i = 0
-    let placed = false
+fn sort(l) {
+    let i = 1
     while i < len(l) {
-        if placed == false {
-            if v < l[i] {
-                push(out, v)
-                placed = true
+        let v = l[i]
+        let j = i - 1
+        let moving = true
+        while moving {
+            if j < 0 {
+                moving = false
+            } else if l[j] > v {
+                l[j + 1] = l[j]
+                j = j - 1
+            } else {
+                moving = false
             }
         }
-        push(out, l[i])
+        l[j + 1] = v
         i = i + 1
     }
-    if placed == false { push(out, v) }
-    return out
 }
-fn sort(l) {
-    let out = []
+fn show(l) {
+    let out = ""
     let i = 0
     while i < len(l) {
-        out = insert_sorted(out, l[i])
+        if i > 0 { out = out + ", " }
+        out = out + str(l[i])
         i = i + 1
     }
-    return out
+    return "[" + out + "]"
 }
-fn print_list(l) {
-    let i = 0
-    while i < len(l) {
-        print(l[i])
-        i = i + 1
-    }
-}
-print_list(sort([5, -2, 9, 0]))
-# expect: -2
-# expect: 0
-# expect: 5
-# expect: 9
+let xs = [5, -2, 9, 0]
+sort(xs)
+print(show(xs))   # expect: [-2, 0, 5, 9]
 ```
 
-Square root by Newton's method (floats), and an integer square root:
+Word counting (strings, `split`, parallel lists of keys and counts in place of a map):
 
 ```tern
-fn sqrt(x) {
+let words = split("the cat and the hat and the bat", " ")
+let keys = []
+let counts = []
+let i = 0
+while i < len(words) {
+    let j = 0
+    let found = -1
+    while j < len(keys) {
+        if keys[j] == words[i] { found = j }
+        j = j + 1
+    }
+    if found < 0 {
+        push(keys, words[i])
+        push(counts, 1)
+    } else {
+        counts[found] = counts[found] + 1
+    }
+    i = i + 1
+}
+i = 0
+while i < len(keys) {
+    if counts[i] > 1 { print(format("{}: {}", keys[i], counts[i])) }
+    i = i + 1
+}
+# expect: the: 3
+# expect: and: 2
+```
+
+Command-line arguments with a default (`./prog 5` or `python -m tern prog.tern 5`):
+
+```tern
+let a = args()
+let n = 10
+if len(a) > 0 { n = parse_int(a[0]) }
+print(format("n = {}", n))   # expect: n = 10
+```
+
+Worker pool: workers drain a closed job channel and send results back:
+
+```tern
+fn square_worker(jobs, results) {
+    let going = true
+    let done = 0
+    while going {
+        let r = try_recv(jobs)
+        let got = match r.ok {
+            true => {
+                send(results, r.value * r.value)
+                1
+            }
+            unknown => 0
+            false => 0
+        }
+        if got == 0 { going = false } else { done = done + 1 }
+    }
+    return done
+}
+let jobs = chan()
+let results = chan()
+let k = 1
+while k <= 5 {
+    send(jobs, k)
+    k = k + 1
+}
+close(jobs)
+let w1 = spawn square_worker(jobs, results)
+let w2 = spawn square_worker(jobs, results)
+let handled = join(w1) + join(w2)
+let total = 0
+let n = 0
+while n < handled {
+    total = total + recv(results)
+    n = n + 1
+}
+print(handled, total)   # expect: 5 55
+```
+
+Newton iteration on floats (there is a `sqrt` builtin; this shows a float loop) and an integer
+square root:
+
+```tern
+fn newton_sqrt(x) {
     let g = x
     if g < 1.0 { g = 1.0 }
     let i = 0
@@ -699,28 +1122,7 @@ fn isqrt(n) {
     while (r + 1) * (r + 1) <= n { r = r + 1 }
     return r
 }
-print(sqrt(2.0), isqrt(99), int(sqrt(float(10000))))   # expect: 1.414213562373095 9 100
-```
-
-FizzBuzz-style output (strings compare with `==`, so a label function would also work; this
-version branches on an int code):
-
-```tern
-fn kind(n) {
-    if n % 15 == 0 { return 3 }
-    if n % 3 == 0 { return 1 }
-    if n % 5 == 0 { return 2 }
-    return 0
-}
-let i = 9
-while i <= 11 {
-    let k = kind(i)
-    if k == 0 { print(i) } else if k == 1 { print("Fizz") } else if k == 2 { print("Buzz") } else { print("FizzBuzz") }
-    i = i + 1
-}
-# expect: Fizz
-# expect: Buzz
-# expect: 11
+print(newton_sqrt(2.0), isqrt(99), int(sqrt(float(10000))))   # expect: 1.414213562373095 9 100
 ```
 
 Balanced-ternary digits of a number:

@@ -7,15 +7,17 @@ description: Write, read, debug, run or compile programs in the tern language (.
 
 tern is a ternary-native language with **no training data**: don't guess syntax from Python /
 Rust / C. The complete reference, with tested examples, is `docs/LANGUAGE.md` — read its
-Pitfalls section (§1) before writing tern code, and look up builtins in §13.
+Pitfalls section (§1) before writing tern code, and look up builtins in §14 (strings §11,
+modules §15, C FFI §16, tasks/channels §17, parallel loops §18, model kernels §19, error
+messages §23, runnable idioms §24).
 
 ## Commands
 
 ```sh
-uv run python -m tern prog.tern                  # interpreter (positioned runtime errors + hints)
+uv run python -m tern prog.tern [args]          # interpreter (positioned runtime errors + hints)
 uv run python -m tern.check prog.tern            # type-check only (compiler's checker), fix hints
 uv run python -m tern.check prog.tern --json     # [{file, line, col, message, hint, severity}]
-uv run python -m tern.compiler prog.tern --run   # native ARM64 build + run (prog next to the file)
+uv run python -m tern.compiler prog.tern --run [-- args]   # native ARM64 build + run (prog next to the file)
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap a compiled program's run time
 uv run pytest -q tests                           # all tests (parallel); -n0 to debug one
 TERN_GC_STRESS=1 uv run pytest -q tests          # collect on every allocation in compiled code
@@ -23,6 +25,8 @@ TERN_GC_STRESS=1 uv run pytest -q tests          # collect on every allocation i
 
 Loop for writing a program: write → `tern.check` (fix every error; read the hint) → run in the
 interpreter → run compiled → compare outputs. A program must behave the same in both.
+(`tern.check` runs only the type checker: a few code-generation errors, such as more than 8
+call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 
 ## Pitfalls (the ones that bite most)
 
@@ -37,10 +41,16 @@ interpreter → run compiled → compare outputs. A program must behave the same
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).
 - No implicit numeric conversion (`1 + 1.5` is an error): `float(n)`, `int(x)` (rounds).
   No exponent float literals (`1e5` is an error).
-- `a[i] = v` works on lists/ints/floats; no `+=`, no plain `for` (only `parallel for`), no `break`/`continue`, no lambdas. Strings: `+`, `==`,
-  byte indexing, `str`/`format`; math, files, args, random, time are builtins (README "Standard library").
-- Compiled code can't `print` a list (print elements). Functions return only via `return expr`.
-- `match` must be exhaustive (`_` for ints).
+- `a[i] = v` works on lists / ints / floats; no `+=`, no plain `for` (only `parallel for` with
+  independent iterations), no `break`/`continue`, no lambdas, no maps.
+- Strings are UTF-8 **bytes**: `+`, comparisons, `len`/`s[i]` (an int byte), `substr`, `str(x)`,
+  `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
+- Compiled code can't `print`/`str` a list (print elements). Functions return only via
+  `return expr`; compiled calls take at most 8 arguments.
+- `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
+  `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
+  capture mutable variables or lists (pass them as arguments).
+- User-defined types: see docs/LANGUAGE.md §20 once it lands; until then only builtins make records.
 
 ## Working on the implementation
 
