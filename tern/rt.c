@@ -124,15 +124,19 @@ void rt_print_newline(void) { putchar('\n'); }
 
 // ---- packed trit matrices and int vectors (matvec kernel is emitted by the compiler)
 
+#include <arm_neon.h>
 #include <string.h>
 #include <time.h>
 
-typedef struct { int64_t rows, cols, rowbytes; uint8_t *p, *n; } trits_t;
+// Trits are stored for the table-lookup matvec kernel (tern/kernels.py): columns in groups
+// of 3, rows in blocks of 64; idx[(block * groups + g) * 64 + row % 64] is the group's
+// pattern e = (t0+1) + 3(t1+1) + 9(t2+1). Padding uses 13 (all zero). groups is a multiple of 4.
+typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;
 typedef struct { int64_t len; int64_t *v; } ints_t;
 
-// p rows, n rows, 8 activation bit-planes, rows, bytes per row (multiple of 16), out
-extern void tern_matvec_kernel(const uint8_t *p, const uint8_t *n, const uint8_t *planes,
-                               int64_t rows, int64_t rowbytes, int64_t *out);
+// indices, per-group lo/hi tables, row blocks, groups, out (64 * blocks int64s, zeroed)
+extern void tern_matvec_kernel(const uint8_t *idx, const int8_t *luts, int64_t blocks,
+                               int64_t groups, int64_t *out);
 
 static char errbuf[512];
 
@@ -194,16 +198,17 @@ trits_t *rt_load_trits(const char *path) {
     trits_t *w = malloc(sizeof *w);
     w->rows = shape[0];
     w->cols = shape[1];
-    w->rowbytes = (w->cols + 127) / 128 * 16;
-    w->p = calloc(w->rows, w->rowbytes);
-    w->n = calloc(w->rows, w->rowbytes);
+    w->blocks = (w->rows + 63) / 64;
+    w->groups = (w->cols + 11) / 12 * 4;
+    size_t size = (size_t)(w->blocks * w->groups * 64);
+    w->idx = malloc(size ? size : 1);
+    memset(w->idx, 13, size);
     for (int64_t r = 0; r < w->rows; r++)
         for (int64_t c = 0; c < w->cols; c++) {
             int64_t t = item(data, itemsize, r * w->cols + c);
             if (t < -1 || t > 1) fail("%s: expected a 2-D array of -1/0/+1", path, 0, 0, 0);
-            uint8_t bit = 1 << (c & 7);
-            if (t == 1) w->p[r * w->rowbytes + (c >> 3)] |= bit;
-            if (t == -1) w->n[r * w->rowbytes + (c >> 3)] |= bit;
+            static const int pow3[3] = {1, 3, 9};
+            w->idx[((r / 64) * w->groups + c / 3) * 64 + r % 64] += (int)t * pow3[c % 3];
         }
     return w;
 }
@@ -236,21 +241,82 @@ void rt_save_ints(const char *path, const ints_t *x) {
     fclose(f);
 }
 
+// For each group of 3 activations, build the kernel's two 32-entry int8 tables:
+// lo[e] = t0*l0 + t1*l1 + t2*l2 and hi[e] likewise with h, where x = 16h + l,
+// l in [-8, 7], h in [-8, 8], and (t0, t1, t2) is pattern e (entries 27..31 are 0).
+// Each table entry is a sum of TBL picks from {l, h, 0, -l, -h}: no multiplies.
+static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
+    static uint8x16_t pick[2][2][3];  // [lo/hi][entries 0-15/16-31][term]
+    static int ready;
+    if (!ready) {
+        for (int e = 0; e < 32; e++)
+            for (int k = 0; k < 3; k++) {
+                int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
+                for (int s = 0; s < 2; s++)  // lanes 0-2 l, 3-5 h, 6-7 zero, 8-15 negated
+                    pick[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
+            }
+        ready = 1;
+    }
+    const uint8x16_t p00 = pick[0][0][0], p01 = pick[0][0][1], p02 = pick[0][0][2];
+    const uint8x16_t p10 = pick[0][1][0], p11 = pick[0][1][1], p12 = pick[0][1][2];
+    const uint8x16_t q00 = pick[1][0][0], q01 = pick[1][0][1], q02 = pick[1][0][2];
+    const uint8x16_t q10 = pick[1][1][0], q11 = pick[1][1][1], q12 = pick[1][1][2];
+    for (int64_t g = 0; g < groups; g++, lh += 8, luts += 64) {
+        int8x8_t d = vld1_s8(lh);
+        int8x16_t v = vcombine_s8(d, vneg_s8(d));
+        vst1q_s8(luts, vaddq_s8(vaddq_s8(vqtbl1q_s8(v, p00), vqtbl1q_s8(v, p01)), vqtbl1q_s8(v, p02)));
+        vst1q_s8(luts + 16, vaddq_s8(vaddq_s8(vqtbl1q_s8(v, p10), vqtbl1q_s8(v, p11)), vqtbl1q_s8(v, p12)));
+        vst1q_s8(luts + 32, vaddq_s8(vaddq_s8(vqtbl1q_s8(v, q00), vqtbl1q_s8(v, q01)), vqtbl1q_s8(v, q02)));
+        vst1q_s8(luts + 48, vaddq_s8(vaddq_s8(vqtbl1q_s8(v, q10), vqtbl1q_s8(v, q11)), vqtbl1q_s8(v, q12)));
+    }
+}
+
 ints_t *rt_matvec(const trits_t *w, const ints_t *x) {
     if (x->len != w->cols)
         fail("matvec: (%s%lld, %lld) matrix with length-%lld vector", "", w->rows, w->cols, x->len);
-    uint8_t *planes = calloc(8, w->rowbytes);
+    // scratch: x8 (activations as int8, 48 per 16 groups), lh, then the tables; reused
+    // across calls (grow-only)
+    static int8_t *scratch;
+    static int64_t scratch_groups = -1;
+    int64_t g16 = (w->groups + 15) / 16 * 16;
+    if (g16 > scratch_groups) {
+        free(scratch);
+        scratch = malloc(g16 * 75);
+        scratch_groups = g16;
+    }
+    int8_t *x8 = scratch, *lh = scratch + g16 * 3, *luts = scratch + g16 * 11;
+    int64_t bad = 0;
     for (int64_t c = 0; c < x->len; c++) {
-        if (x->v[c] < -128 || x->v[c] > 127) rt_error("matvec: activations must be int8");
-        uint8_t byte = (uint8_t)(int8_t)x->v[c];
-        for (int b = 0; b < 8; b++)
-            if (byte >> b & 1) planes[b * w->rowbytes + (c >> 3)] |= 1 << (c & 7);
+        int64_t v = x->v[c];
+        bad |= (v + 128) >> 8;  // nonzero unless -128 <= v <= 127
+        x8[c] = (int8_t)v;
+    }
+    if (bad) rt_error("matvec: activations must be int8");
+    memset(x8 + x->len, 0, g16 * 3 - x->len);
+    // lh[8g .. 8g+7] = l0 l1 l2 h0 h1 h2 0 0 for group g, with x = 16h + l, l in [-8, 7]
+    for (int64_t g = 0; g < g16; g += 16) {
+        int8x16x3_t t = vld3q_s8(x8 + 3 * g);
+        int8x16_t l[3], h[3];
+        for (int k = 0; k < 3; k++) {
+            l[k] = vsubq_s8(vandq_s8(vaddq_s8(t.val[k], vdupq_n_s8(8)), vdupq_n_s8(15)), vdupq_n_s8(8));
+            int8x16_t carry = vshrq_n_s8(vaddq_s8(vandq_s8(t.val[k], vdupq_n_s8(15)), vdupq_n_s8(8)), 4);
+            h[k] = vaddq_s8(vshrq_n_s8(t.val[k], 4), carry);  // (x - l) / 16 without overflow
+        }
+        int8x16_t z = vdupq_n_s8(0);
+        int8x16x2_t a = vzipq_s8(l[0], l[1]), b = vzipq_s8(l[2], h[0]), c = vzipq_s8(h[1], h[2]);
+        for (int half = 0; half < 2; half++) {
+            int16x8x4_t r = {{vreinterpretq_s16_s8(a.val[half]), vreinterpretq_s16_s8(b.val[half]),
+                              vreinterpretq_s16_s8(c.val[half]), vreinterpretq_s16_s8(z)}};
+            vst4q_s16((int16_t *)(lh + 8 * (g + 8 * half)), r);
+        }
     }
     ints_t *y = malloc(sizeof *y);
     y->len = w->rows;
-    y->v = malloc(sizeof(int64_t) * (w->rows ? w->rows : 1));
-    tern_matvec_kernel(w->p, w->n, planes, w->rows, w->rowbytes, y->v);
-    free(planes);
+    y->v = calloc(w->blocks * 64 + 1, sizeof(int64_t));
+    if (w->blocks && w->groups) {
+        matvec_luts(lh, w->groups, luts);
+        tern_matvec_kernel(w->idx, luts, w->blocks, w->groups, y->v);
+    }
     return y;
 }
 
