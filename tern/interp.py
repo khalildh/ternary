@@ -7,6 +7,7 @@ import time
 from . import numbers
 from . import parser as P
 from . import tensors
+from . import trainops
 from . import tvec
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
@@ -41,6 +42,7 @@ class Env:
 TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
+              trainops.TrainState: "tstate",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -130,6 +132,7 @@ def builtins(out):
                                    tensors.rescale, tensors.rope, tensors.attend, tensors.silu,
                                    tensors.argmax)},
         **tvec.BUILTINS,
+        **trainops.BUILTINS,
     }
 
 

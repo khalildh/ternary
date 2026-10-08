@@ -134,6 +134,41 @@ Runtime code (rt.c, rt_tvec.c, and new runtimes such as number types) allocates 
 
 Memory from `malloc` is not scanned: a malloc'd block must never be the only reference to a collected object. Pointer-free runtime caches (matvec scratch, RoPE tables) and model weights (`load_model`'s trit tables and embedding, loaded once) stay malloc'd. `TERN_GC_STRESS=1` collects on every allocation (for testing); `TERN_GC_STATS=1` prints collection counts and the heap high-water mark at exit. The interpreter relies on Python's memory management.
 
+## Training kernels: the BitLinear backward pass and the integer trit update
+
+Builtins for float-free training of y = W x (W: out × in trits, x: int8 per token, T tokens), in `tern/rt_train.c` (NEON intrinsics) and `tern/trainops.py` (numpy reference, bit-exact; `tests/test_train_kernels.py`). Token batches are flat `ints`, token-major.
+
+| builtin | result |
+|---|---|
+| `matvec_batch(W, X)` | Y[t] = W X[t] for T tokens (the forward kernel once per token) |
+| `transpose_trits(W)` | Wᵀ as a new trits value (×2 weight memory) |
+| `matvec_t(W, E)` | dX[t] = Wᵀ e[t], int8 e, walking W's forward layout transposed (no copy) |
+| `outer_acc(E, s, X)` | dW = Σ_t s_t e_t ⊗ x_t (out × in, row-major), E: trits T × out, s: int per token, X: int8 |
+| `outer_acc8(E, X, out)` | the same with int8 errors (no scale), via SDOT: **uses multiplies**, a comparison point |
+| `train_state(W, seed)` | 2-trit accumulators (int8 levels −4..4) + running normalizer + PRNG seed |
+| `trit_update(W, S, G, eta, gamma)` | one integer update step from a materialized gradient; mutates W in place; returns flips |
+| `trit_update_fused(W, S, E, s, X, eta, gamma)` | the same step with G = outer_acc(E, s, X) computed tile by tile, never materialized |
+| `acc_ints(S)`, `trits_ints(W)`, `train_stats(S)` | inspection: accumulators / trits row-major; [t, flips, rms Q8, K, S] |
+
+**dx = Wᵀ e.** Two routes: a transposed copy in the lookup layout fed to the forward kernel (same speed as the forward pass), or `matvec_t`, which decodes each index byte into ± masks with TBL and accumulates (e & plus) − (e & minus): the reduction runs across bytes, so no table trick, and it is ~5× slower. Keep the copy if 2 bits/weight more memory is acceptable.
+
+**dW = Σ s_t e_t ⊗ x_t.** For input column c, dW[:, c] = Eᵀ(out × T, ternary) · v_c with v_c[t] = s_t x_t[c]: Eᵀ is packed like a forward weight matrix (3 tokens per index byte, rows in blocks of 64), v_c is split into balanced base-16 digits (2 when all s·x fit int8, 4 for int16) and each column is the forward kernel over T/3 groups, with int32 output tiles of 64 rows. The fused update consumes those tiles directly (`docs/integer_update.md`).
+
+`uv run python -m tern.bench_train` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
+
+| kernel | 768×768 T=1 | T=16 | T=512 | 2048×768 T=512 | 768×2048 T=512 |
+|---|---:|---:|---:|---:|---:|
+| forward W x | 4.8 µs (245) | 75 µs (251) | 2.48 ms (244) | 5.88 ms (274) | 6.31 ms (255) |
+| dx: Wᵀ copy + forward kernel | 4.8 µs (247) | 79 µs (240) | 2.41 ms (251) | 6.72 ms (240) | 5.65 ms (285) |
+| dx: `matvec_t` (walk) | 26 µs (45) | 359 µs (53) | 11.4 ms (53) | 31.6 ms (51) | 26.8 ms (60) |
+| dW: `outer_acc` (int8 x) | 180 µs (6.6) | 198 µs (95) | 2.16 ms (280) | 6.07 ms (265) | 5.73 ms (281) |
+| dW: `outer_acc`, int16 s·x | 283 µs (4.2) | 315 µs (60) | 4.31 ms (140) | 11.5 ms (141) | 11.3 ms (142) |
+| dW: `outer_acc8` (SDOT) | 95 µs (12.5) | 93 µs (202) | 1.52 ms (396) | 4.55 ms (354) | 4.18 ms (385) |
+| fused gradient + update | 593 µs (2.0) | 610 µs (31) | 2.54 ms (238) | 6.76 ms (238) | 6.83 ms (236) |
+| unfused: `outer_acc` → ints → `trit_update` | 1.57 ms | 1.78 ms | 4.02 ms | 11.9 ms | 10.9 ms |
+
+At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
+
 ## Not yet
 
 Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.

@@ -1,0 +1,118 @@
+# Integer latent-free trit update
+
+The float rule in `phase2/train.py` (`trit_update`, accumulator format `trit2`: levels −4..4,
+threshold at level 2), restated with integers only. It is implemented twice, bit-exactly:
+`tern/trainops.py` (numpy / Python ints, the interpreter's builtins) and `tern/rt_train.c`
+(compiled: `trit_update` from a materialized gradient, `trit_update_fused` straight from the
+gradient kernel's output tiles). `tests/test_train_kernels.py` checks both against a third,
+scalar Python transcription of this page.
+
+## The float rule being replaced
+
+Per tensor, with gradient g, step t, accumulator level A, trit w, q = τ/T, T = 2, L = 4:
+
+    r2 ← β r2 + (1 − β) mean(g²)
+    ĝ  = g / sqrt(r2 / (1 − βᵗ))
+    a  = (1 − γ) A q + γ ĝ                      in level units: u = a/q = (1 − γ) A + (γ T/τ) ĝ
+    w' = clip(w − sign(u), −1, 1)  if |u| > T,  else w
+    u  = 0 where w' ≠ w                          (reset after a step)
+    A' = clip(floor(u + U), −L, L),  U ~ uniform[0, 1)
+
+## Integer state (per tensor)
+
+| field | type | meaning |
+|---|---|---|
+| `acc` | int8 per weight, −4..4 | the 2-trit accumulator (9 levels; could pack 2 per byte, 81 ≤ 256) |
+| `t` | int64 | steps taken |
+| `r2` | u128, Q8 | running mean square of the gradient, EMA without bias correction |
+| `c` | u64, Q32 | the same EMA applied to the constant 1 (bias-correction weight, `1 − βᵗ` in Q32) |
+| `seed` | u64 | PRNG seed |
+
+Inputs per step: the integer gradient G (int32 per weight: `Σ_t s_t e_t[o] x_t[c]`), and two
+integer hyper-parameters:
+
+- `gamma` ∈ [0, 65536]: γ in Q16 (accumulator decay rate).
+- `eta` ∈ [0, 2³¹): the pressure gain γ·T/τ in Q16 (e.g. γ = 3e-3, τ = 0.05, T = 2: η = 0.12 → 7864).
+  The caller passes both, so schedules (cosine γ) stay outside the kernel.
+
+Constants: `ONE = 2^16` (level units are Q16), `TH = 2·ONE` (threshold at level 2), `L = 4`,
+β = 1 − 2⁻⁷ (0.9921875, close to the float default 0.99; `BETA_SHIFT = 7`).
+
+## One step
+
+All divisions are floor divisions of non-negative integers; `>>` on signed values is an
+arithmetic shift (floor); `sat32(v)` clamps to [−2³¹, 2³¹ − 1].
+
+1. **Mean square of this step** (exact): `S2 = Σ G²` (u128), `msq = (S2 << 8) / N` (Q8, N = rows·cols).
+
+2. `t ← t + 1`. **Normalizer lag.** The fused kernel never holds the whole gradient, so it cannot
+   know this step's mean square before updating. The integer rule therefore normalizes step t
+   with the running estimate through step t − 1, and folds step t's `msq` in afterwards. At t = 1
+   there is no estimate: step 1 folds its own `msq` in *first* (the fused kernel runs the gradient
+   kernel twice on step 1 only: a statistics pass, then the update pass). The EMA update is
+
+       r2 ← r2 − (r2 >> 7) + (msq >> 7)
+       c  ← c  − (c  >> 7) + (2^32 >> 7)
+
+3. **Normalizer → multiplier and shift** (once per tensor per step):
+
+       r̂2  = (r2 << 32) / c                (bias-corrected mean square, Q8; 0 if c = 0)
+       rms = isqrt(r̂2 << 8)                (root mean square, Q8)
+       if rms = 0 or eta = 0:  K = 0, S = 0
+       else: S = the largest s in 62..0 with (eta << (s + 8)) / rms < 2³¹;  K = (eta << (S + 8)) / rms
+
+   so that `(G·K) >> S ≈ eta·G/rms`: the normalized pressure γ(T/τ)ĝ in Q16 level units. The
+   normalization is a power-of-two shift S plus a 31-bit multiplier K that carries the mantissa
+   of 1/rms and the gain; no per-weight division.
+
+4. **PRNG key** for the step: `key = lowbias32(seed_lo32 ^ lowbias32(t_lo32)) ^ seed_hi32`, with
+   lowbias32 (C. Wellons) on uint32:
+
+       x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16
+
+5. **Per weight** (o, c), flat index i = o·cols + c, accumulator A, trit w:
+
+       Δ   = sat32((G·K) >> S)                 (G·K < 2⁶² fits int64)
+       u   = sat32(A·(ONE − gamma) + Δ)        decayed accumulator plus pressure, Q16 levels
+       d   = [u > TH] − [u < −TH]
+       w'  = clip(w − d, −1, 1)
+       if w' ≠ w:  u = 0                        (reset only when the trit actually moved)
+       r   = lowbias32((i + key) mod 2³²) >> 16            uniform in [0, 2¹⁶)
+       A'  = clip(floor((u + r) / 2¹⁶), −4, 4)             stochastic rounding
+
+   `floor((u + r)/2¹⁶)` is computed as `(u >> 16) + (((u & 0xFFFF) + r) >> 16)` so it cannot
+   overflow. The random number depends only on (seed, t, i): the result is independent of the
+   order the kernel visits weights, which is what makes the fused, unfused and interpreted
+   versions bit-identical.
+
+6. After the per-weight pass (t ≥ 2 only): fold `msq` into `r2`, `c` as in step 2.
+
+`trit_update*` return the number of trits that moved; `train_stats(S)` returns
+`[t, total flips, rms (Q8), K, S]` of the last step.
+
+## Where it differs from the float rule
+
+- **Normalizer lag** (step 2): step t uses the mean square through t − 1. With β ≈ 0.992 the
+  EMA moves < 1% per step, so this is a small effect, but a sudden gradient spike is not
+  damped on the step it happens. It is what makes a one-pass fused kernel possible.
+- **β = 1 − 2⁻⁷** instead of 0.99, so the EMA is shift-and-subtract.
+- **Truncations**: Δ is floored at 2⁻¹⁶ of a level (bias < 2⁻¹⁶ level per step); `msq` and the
+  EMA terms are floored in Q8 (the gradient is an integer ≫ 1 in practice, so relative error is
+  tiny); rms is floored in Q8.
+- **Saturation**: Δ and u saturate at int32 (≈ ±32768 levels, far beyond the clip at ±4, so
+  the visible result is unchanged).
+- **PRNG**: a counter-based hash instead of MLX's generator; deterministic given the seed.
+
+`test_integer_update_tracks_float_math` checks that with the same normalizer the integer step
+makes the float rule's decisions except within 10⁻³ of a level of the threshold, and that the
+rounded accumulator is unbiased.
+
+## Cost
+
+Per weight per step: one 32×32→64 multiply (G·K), one small multiply (A·(ONE − γ), |A| ≤ 4,
+could be a 9-entry table), a hash with two 32-bit multiplies, and compares / adds. All of it is
+O(out·in) per step, independent of the token count T; the O(out·in·T) gradient itself is
+multiplication-free (table lookups, see `tern/rt_train.c`). In the NEON version
+(`update_col64`) 16 weights of one column are updated per iteration: trits are decoded from
+and re-encoded into the forward layout's index bytes in place (TBL, then ±1/±3/±9 per digit),
+so the forward kernel sees the new weights with no repacking.

@@ -64,12 +64,14 @@ RUNTIME_C = Path(__file__).with_name("rt.c")
 RUNTIME_TVEC_C = Path(__file__).with_name("rt_tvec.c")  # packed trit vectors (NEON)
 RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rational / decimal (bignum)
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
+RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
 TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.c
+TSTATE = "tstate"  # trit-update training state: pointer to a tstate_t in tern/rt_train.c
 TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num_t in tern/rt_numbers.c
 NUMS = (TFLOAT, RATIONAL, DECIMAL)
 NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
@@ -187,6 +189,14 @@ class Checker:
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_any": ([TVEC], LOGIC),
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
+        # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
+        "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
+        "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
+        "outer_acc8": ([INTS, INTS, INT], INTS), "train_state": ([TRITS, INT], TSTATE),
+        "trit_update": ([TRITS, TSTATE, INTS, INT, INT], INT),
+        "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
+        "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
+        "train_bench": ([INT, INT, INT, INT, INT], INT),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
@@ -654,7 +664,7 @@ class Checker:
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS), a.pos, "print")
+                    self.allow(self.expr(a), (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS), a.pos, "print")
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
@@ -1664,7 +1674,7 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C]
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C]
 CFLAGS = ["-O2"]
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
