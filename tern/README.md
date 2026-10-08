@@ -52,7 +52,7 @@ Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` 
 
 ## Software numbers: tfloat, rational, decimal
 
-Interpreter-only for now (`tern/numbers.py`); there are no literals, so values come from constructor builtins.
+Interpreted by `tern/numbers.py` and compiled to calls into `tern/rt_numbers.c`; there are no literals, so values come from constructor builtins.
 
 | type | value | precision | rounding | shown as |
 |---|---|---|---|---|
@@ -66,6 +66,8 @@ Interpreter-only for now (`tern/numbers.py`); there are no literals, so values c
 - Mixing any two numeric types in one operator is an error, as for int/float; convert explicitly.
 
 Conversions: `tfloat(x)`, `decimal(x)`, `rational(x)` accept an int, float, tfloat, rational or decimal (rounded into the target type; `rational` is exact) or a string (`"0t+.-"`, `"-1.25"`, `"3e5"`, `"1/3"`). `decimal(float)` uses the float's shortest round-trip text, so `decimal(0.1)` is exactly 0.1; `tfloat(float)` and `rational(float)` use the float's exact binary value. `rational(a, b)` takes two ints. `int(x)` rounds to nearest with ties to even (like `int(float)`) and wraps to 40 trits; `float(x)` is the nearest f64.
+
+Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-bit limbs, schoolbook multiply, Knuth division; no GMP). As in the interpreter, each operator forms the exact fraction and rounds it once, and printing reproduces `numbers.py` text exactly; `tests/test_compile_numbers.py` checks this differentially, with randomized programs for every type and operator. Known gaps: string arguments with non-ASCII whitespace or digits, and exponents beyond 1e±100000000 in strings, are "cannot parse" errors in compiled code.
 
 ## Packed trits and BitLinear
 
@@ -112,4 +114,4 @@ Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40
 
 ## Not yet
 
-Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.
+Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.

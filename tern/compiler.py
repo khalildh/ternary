@@ -24,7 +24,8 @@ Encodings chosen per value:
 Supported: int, trit, str, float, list, the model's records, trits, ints and
 float vectors; let / assignment; top-level functions (no closures); return,
 if / else, while, match; and the builtins used by examples/forward.tern. Not yet:
-tfloat / rational / decimal, float-vector-by-scalar ops, closures.
+float-vector-by-scalar ops, closures. tfloat / rational / decimal are pointers to num_t
+structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
 """
 
 import argparse
@@ -40,11 +41,15 @@ from .runtime import INT_MAX, TernError
 
 RUNTIME_C = Path(__file__).with_name("rt.c")
 RUNTIME_TVEC_C = Path(__file__).with_name("rt_tvec.c")  # packed trit vectors (NEON)
+RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rational / decimal (bignum)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
 TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.c
+TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num_t in tern/rt_numbers.c
+NUMS = (TFLOAT, RATIONAL, DECIMAL)
+NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
 
 
 def ListT(elem):
@@ -97,7 +102,7 @@ class Checker:
         "tern": ([INT], STR), "sign": ([INT], TRIT),
         "abs": ([INT], INT), "min": ([INT, INT], INT), "max": ([INT, INT], INT),
         "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
-        "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT), "float": ([INT], FLOAT),
+        "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
         "load_model": ([STR], "model"), "row": ([FMAT, INT], FVEC), "fmatvec": ([FMAT, FVEC], FVEC),
         "rmsnorm": ([FVEC, FVEC], FVEC), "quantize": ([FVEC], "quant"), "rescale": ([INTS, FLOAT], FVEC),
         "rope": ([FVEC, INT, INT], FVEC), "silu": ([FVEC], FVEC), "argmax": ([FVEC], INT),
@@ -108,7 +113,7 @@ class Checker:
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], TRIT),
         "tvec_any": ([TVEC], TRIT),
     }
-    POLYMORPHIC = {"int", "len", "push", "save_ints"}  # checked and lowered per argument type
+    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
@@ -266,24 +271,24 @@ class Checker:
                 return self.lookup(name, pos)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.deferred.append((t, (INT, TRIT, FLOAT, TVEC) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'"))
+                self.deferred.append((t, (INT, TRIT, FLOAT, TVEC, *NUMS) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'"))
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.deferred.append((lt, (INT, TRIT, FLOAT), pos, f"'{op}'"))
+                    self.deferred.append((lt, (INT, TRIT, FLOAT, *NUMS), pos, f"'{op}'"))
                     return TRIT
                 if op in ("&", "|"):
                     self.deferred.append((lt, (INT, TRIT, TVEC), pos, f"'{op}'"))
                 elif op in ("+", "-", "*", "/"):
-                    self.deferred.append((lt, (INT, FLOAT, FVEC), pos, f"'{op}'"))
+                    self.deferred.append((lt, (INT, FLOAT, FVEC, *NUMS), pos, f"'{op}'"))
                 else:
                     self.unify(lt, INT, pos)
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC), a.pos, "print"))
+                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS), a.pos, "print"))
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
@@ -307,12 +312,14 @@ class Checker:
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def polymorphic(self, name, args, pos):
+        if name in ("float", *NUMS):
+            return self.number_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "int":
-            self.deferred.append((ts[0], (TRIT, FLOAT), pos, "int()"))
+            self.deferred.append((ts[0], (TRIT, FLOAT, *NUMS), pos, "int()"))
             return INT
         if name == "len":
             self.deferred.append((ts[0], ("list", INTS, FVEC, TVEC), pos, "len()"))
@@ -329,6 +336,18 @@ class Checker:
                 raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
         self.when_known(ts[1], ints_like, pos, "save_ints()")
         return UNIT
+
+    def number_call(self, name, args, pos):
+        """float(x), and the tfloat / rational / decimal constructors (tern/rt_numbers.c)."""
+        if name == "rational" and len(args) == 2:
+            for a in args:
+                self.unify(self.expr(a), INT, a.pos)
+            return RATIONAL
+        if len(args) != 1:
+            raise TernError(f"{name}() takes 1 argument, got {len(args)}", pos)
+        t = self.expr(args[0])
+        self.deferred.append((t, (INT, FLOAT, *NUMS) + ((STR,) if name in NUMS else ()), pos, f"{name}()"))
+        return FLOAT if name == "float" else name
 
 
 def walk(node):
@@ -733,6 +752,8 @@ class CodeGen:
                     self.emit("fmov d0, x0", "fneg d0, d0", "fmov x0, d0")
                 elif self.type(operand) == TVEC:
                     self.emit("bl _rt_tvec_neg")
+                elif self.type(operand) in NUMS:
+                    self.emit("bl _rt_num_neg")
                 else:
                     self.emit("neg x0, x0")  # the range is symmetric, so this never overflows
             case P.Unary(op="rot", operand=operand):
@@ -755,7 +776,7 @@ class CodeGen:
                     self.normalize(a, b, rc)
                     self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
-                staged = len(args) > 1 and any(self.mutates(a) for a in args[1:])
+                staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) for a in args[1:])
                 if staged:  # evaluate every argument before printing anything
                     for a in args:
                         self.expr(a)
@@ -791,6 +812,14 @@ class CodeGen:
                 self.emit("fcmp d0, d1", "cset x2, gt", "csetm x3, mi", "orr x0, x2, x3")
             else:
                 self.emit("fcmp d0, d1", f"cset x0, {FLOAT_CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
+            return
+        if t in NUMS:  # tern/rt_numbers.c; comparisons get -1 / 0 / +1 back
+            if op in ("+", "-", "*", "/"):
+                self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", "bl _rt_num_binop")
+            elif op == "<=>":
+                self.emit("bl _rt_num_cmp")
+            else:
+                self.emit("bl _rt_num_cmp", "cmp x0, #0", f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
             return
         if t == FVEC:  # rt_fvec_binop(op, a, b)
             self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", "bl _rt_fvec_binop")
@@ -950,6 +979,8 @@ class CodeGen:
     def call(self, name, args):
         if name in self.ck.funcs:
             return self.user_call(name, args)
+        if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
+            return self.number_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
@@ -974,6 +1005,23 @@ class CodeGen:
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def num_may_fail(self, node):
+        """Could node raise a tfloat / rational / decimal error (division by zero, parse, overflow)?"""
+        nodes = list(walk(node))
+        return (any(isinstance(n, (P.Call, P.Binary)) for n in nodes)
+                and any(id(n) in self.ck.types and self.type(n) in NUMS for n in nodes))
+
+    def number_call(self, name, args):
+        self.load_args(args)
+        t = self.type(args[0])
+        if name == "rational" and len(args) == 2:
+            self.emit("bl _rt_rational2")
+        elif name in ("int", "float"):
+            self.emit(*{INT: ["scvtf d0, x0", "fmov x0, d0"], FLOAT: []}.get(t, [f"bl _rt_num_to_{name}"]))
+        else:  # constructor: rt_num_from_<arg type>(kind, x)
+            src = {INT: "int", FLOAT: "float", STR: "str"}.get(t, "num")
+            self.emit("mov x1, x0", f"mov x0, #{NUM_KIND[name]}", f"bl _rt_num_from_{src}")
 
     def user_call(self, name, args):
         if len(args) > 8:
@@ -1013,7 +1061,7 @@ def build(src, out):
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), str(RUNTIME_TVEC_C),
+        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), str(RUNTIME_TVEC_C), str(RUNTIME_NUMBERS_C),
                         "-framework", "Accelerate"], check=True)
     return asm
 
