@@ -45,6 +45,9 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
 """
 
 import argparse
+import functools
+import hashlib
+import os
 import struct
 import subprocess
 import sys
@@ -1651,14 +1654,39 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C]
+CFLAGS = ["-O2"]
+RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
+
+
+def runtime_object(src):
+    """The runtime compiled to an object file, cached by a hash of its source, flags and clang.
+
+    Every compiled program links the same C runtime; building it once instead of per program
+    is most of the per-build time. Safe under parallel builds: objects are written to a
+    temporary name and renamed into place."""
+    key = hashlib.sha256(src.read_bytes() + " ".join(CFLAGS).encode() + _clang_version().encode()).hexdigest()[:16]
+    obj = RUNTIME_CACHE / f"{src.stem}-{key}.o"
+    if not obj.exists():
+        RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
+        subprocess.run(["clang", *CFLAGS, "-c", "-o", str(tmp), str(src)], check=True)
+        os.replace(tmp, obj)
+    return obj
+
+
+@functools.cache
+def _clang_version():
+    return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
+
+
 def build(src, out):
     asm = compile_source(src)
+    objs = [str(runtime_object(r)) for r in RUNTIMES]
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), str(RUNTIME_TVEC_C), str(RUNTIME_NUMBERS_C),
-                        str(RUNTIME_GC_C),
-                        "-framework", "Accelerate"], check=True)
+        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs, "-framework", "Accelerate"], check=True)
     return asm
 
 
