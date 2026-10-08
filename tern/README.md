@@ -82,6 +82,42 @@ Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-
 
 `uv run python -m phase0.check_tern` runs `examples/bitlinear.tern` on layer 0's q_proj from the trained `ternary-bitnet` run and checks that the integer outputs match MLX exactly.
 
+## Batched products on the GPU (Metal)
+
+`matmul(W, X)` is `Y = W X` for T vectors at once: `X` is an `ints` holding T int8 activation vectors back to back (token t at `[t*cols, (t+1)*cols)`), the result holds T output vectors the same way (length T × rows). `matmul_t(W, E)` is the transposed product `Wᵀ E` (training's backward pass): `E` holds T vectors of length rows, the result T vectors of length cols. T is `len / cols` (resp. `len / rows`); a length that is not a multiple is an error, as is a value outside int8.
+
+| builtin | device |
+|---|---|
+| `matmul`, `matmul_t` | chosen by `TERN_DEVICE`: `cpu` (default), `gpu`, or `auto` (GPU when rows × cols × T ≥ 2²⁵, roughly T ≥ 57 at 768 × 768) |
+| `matmul_cpu`, `matmul_t_cpu` | the NEON matvec kernel once per token (`matmul_t_cpu` first transposes W on the CPU, every call) |
+| `matmul_gpu`, `matmul_t_gpu` | the GPU; an error if there is no Metal device |
+| `matvec` | NEON, or the GPU (as T = 1) under `TERN_DEVICE=gpu` |
+
+All variants return the same integers, bit for bit (they are exact sums); the interpreter computes them with numpy for every variant. `tests/test_metal.py` checks GPU == CPU == numpy on awkward shapes, int8 extremes and every kernel instance.
+
+How it works (`tern/rt_metal.m`, kernels in `tern/metal/matmul.metal`):
+
+- **Lazy.** Every program links `rt_metal.o` with `-framework Metal -framework Foundation` (Accelerate already loads both at launch, so linking them costs nothing extra). At load time the runtime only installs the matvec hook; the device, queue, kernel library and pipelines are created at the first GPU call (~25 ms with the system's shader cache warm; ~0.7 s the very first time the source is compiled on a machine; the first dispatch then takes a few ms more). `TERN_METAL_LOG=1` prints initialization and per-call times (total, encode, GPU) to stderr.
+- **Zero-copy.** The GPU reads the weights in their CPU layout (`trits_t.idx`, see `kernels.py`), reads the activations as the `ints`' int64 data and writes the int64 result straight into a fresh `ints`: no staging copies, no repacking, no weight cache. Buffers are `newBufferWithBytesNoCopy` views of the whole 16 KB pages around an object (pointer rounded down, end rounded up, the object's offset passed as the buffer offset), so objects need no special alignment; the memory is the collector's heap (one mmap, never unmapped) or never-freed malloc blocks (model weights), so those pages stay mapped. The GPU touches only the object's bytes and the CPU waits for the command buffer, so neighbours on a shared page are unaffected. Views are made per call (making them and encoding the dispatch takes ~20-30 µs) and not cached, because a collected object's memory is reused.
+- **Multiplication-free.** As on the CPU (T-MAC style): for each group of 3 columns and each token, a threadgroup builds the 27-entry table `t0·x0 + t1·x1 + t2·x2` in threadgroup memory with adds and negations, then each weight byte costs one lookup + one add per token; int32 accumulators (so cols ≤ 2²³), int8 range checked on the GPU. Kernel instances differ in tokens per thread, rows per threadgroup and a K split inside the threadgroup (summed through threadgroup memory); the host picks one by T (`TERN_METAL_CONFIG=i` overrides, for tuning).
+- **Transposed.** `matmul_t_gpu` first rebuilds the idx layout of Wᵀ on the GPU (one thread per output byte, into a grow-only private scratch buffer), then runs the same kernel, in one command buffer.
+
+`uv run python -m tern.bench_metal` times all four against each other. M4 Pro (20 GPU cores), µs per call including dispatch and synchronization, fastest single call / mean, best of 5 runs, **with an MLX training run using the GPU at the same time** (contention inflates the GPU means by 1.5-3×; the fastest calls are closer to an idle GPU):
+
+| W shape (rows × cols) | T | W X: CPU NEON | W X: GPU | speedup | Wᵀ E: CPU | Wᵀ E: GPU | speedup |
+|---|---|---|---|---|---|---|---|
+| 768 × 768 | 1 | 5 / 7 | 134 / 326 | 0.04× | 265 / 277 | 133 / 409 | 2.0× |
+| 768 × 768 | 16 | 92 / 98 | 197 / 503 | 0.47× | 341 / 356 | 200 / 338 | 1.7× |
+| 768 × 768 | 512 | 2591 / 2742 | 955 / 1239 | 2.7× | 2808 / 2982 | 851 / 1281 | 3.3× |
+| 2048 × 768 | 1 | 11 / 15 | 154 / 377 | 0.07× | 679 / 716 | 219 / 620 | 3.1× |
+| 2048 × 768 | 16 | 263 / 310 | 404 / 1091 | 0.65× | 1146 / 1278 | 408 / 547 | 2.8× |
+| 2048 × 768 | 512 | 9589 / 9822 | 1540 / 1894 | 6.2× | 10480 / 11145 | 1137 / 1366 | 9.2× |
+| 768 × 2048 | 1 | 13 / 15 | 144 / 436 | 0.09× | 732 / 932 | 176 / 546 | 4.2× |
+| 768 × 2048 | 16 | 221 / 229 | 283 / 511 | 0.78× | 879 / 1057 | 254 / 615 | 3.5× |
+| 768 × 2048 | 512 | 6618 / 6731 | 2020 / 2461 | 3.3× | 7547 / 7856 | 1280 / 1692 | 5.9× |
+
+Where each wins: one GPU round trip costs ~130 µs before any work (commit, schedule, wait; more under contention), so for a single token (`matvec`, autoregressive decoding) the single-core NEON kernel is 10-25× faster and `TERN_DEVICE=gpu` makes decoding slower. At T = 16 the CPU still wins. At T = 512 (prefill, training batches) the GPU wins 2.7-6×; the CPU numbers are one core, so a multi-core CPU matmul would narrow that. The Wᵀ E speedups at small T flatter the GPU: the CPU path re-transposes W on every call (~0.25-0.7 ms), which a cached transpose or a dedicated backward kernel (tern/rt_train.c) avoids.
+
 ## Running the whole model
 
 `examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache. The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:

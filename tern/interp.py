@@ -126,6 +126,9 @@ def builtins(out):
         "load_ints": lambda path: tensors.load_ints(need("load_ints", path, str)),
         "save_ints": lambda path, v: tensors.save_ints(need("save_ints", path, str), v),
         "matvec": tensors.matvec,
+        # the device variants compute the same integers (see tern/rt_metal.m)
+        **{f"matmul{s}": tensors.matmul for s in ("", "_cpu", "_gpu")},
+        **{f"matmul_t{s}": tensors.matmul_t for s in ("", "_cpu", "_gpu")},
         "clock_ns": time.perf_counter_ns,
         "load_model": lambda path: tensors.load_model(need("load_model", path, str)),
         "save_floats": lambda path, vs: tensors.save_floats(need("save_floats", path, str), vs),

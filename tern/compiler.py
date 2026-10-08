@@ -66,6 +66,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
+RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -188,6 +189,8 @@ class Checker:
         "abs": ([INT], INT), "min": ([INT, INT], INT), "max": ([INT, INT], INT),
         "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
         "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
+        # batched products on CPU or GPU (tern/rt_metal.m): ints hold T vectors back to back
+        **{f"matmul{s}": ([TRITS, INTS], INTS) for s in ("", "_cpu", "_gpu", "_t", "_t_cpu", "_t_gpu")},
         "load_model": ([STR], "model"), "row": ([FMAT, INT], FVEC), "fmatvec": ([FMAT, FVEC], FVEC),
         "rmsnorm": ([FVEC, FVEC], FVEC), "quantize": ([FVEC], "quant"), "rescale": ([INTS, FLOAT], FVEC),
         "rope": ([FVEC, INT, INT], FVEC), "silu": ([FVEC], FVEC), "argmax": ([FVEC], INT),
@@ -1690,8 +1693,12 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C]
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M]
 CFLAGS = ["-O2"]
+OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
+FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
+# files a runtime pulls in with #embed / #include, hashed into its cache key
+RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal"))}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
@@ -1701,12 +1708,14 @@ def runtime_object(src):
     Every compiled program links the same C runtime; building it once instead of per program
     is most of the per-build time. Safe under parallel builds: objects are written to a
     temporary name and renamed into place."""
-    key = hashlib.sha256(src.read_bytes() + " ".join(CFLAGS).encode() + _clang_version().encode()).hexdigest()[:16]
+    flags = CFLAGS + (OBJCFLAGS if src.suffix == ".m" else [])
+    deps = b"".join(d.read_bytes() for d in RUNTIME_DEPS.get(src, []))
+    key = hashlib.sha256(src.read_bytes() + deps + " ".join(flags).encode() + _clang_version().encode()).hexdigest()[:16]
     obj = RUNTIME_CACHE / f"{src.stem}-{key}.o"
     if not obj.exists():
         RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
         tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
-        subprocess.run(["clang", *CFLAGS, "-c", "-o", str(tmp), str(src)], check=True)
+        subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(src)], check=True)
         os.replace(tmp, obj)
     return obj
 
@@ -1722,7 +1731,8 @@ def build(src, out):
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs, "-framework", "Accelerate"], check=True)
+        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
+                        *(a for f in FRAMEWORKS for a in ("-framework", f))], check=True)
     return asm
 
 
