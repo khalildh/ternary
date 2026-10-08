@@ -20,8 +20,13 @@ SYMBOLS = {-1: "-", 0: "0", 1: "+"}
 
 
 class TernError(Exception):
+    """pos: (line, col) in the main file, or (line, col, file) in an imported module, shown as
+    "file:line:col: msg" (self.file is set then, so the CLIs don't prefix the main file's name)."""
+
     def __init__(self, msg, pos=None):
-        super().__init__(f"{pos[0]}:{pos[1]}: {msg}" if pos else msg)
+        self.file = pos[2] if pos and len(pos) > 2 else None
+        where = f"{pos[2]}:{pos[0]}:{pos[1]}: " if self.file else f"{pos[0]}:{pos[1]}: " if pos else ""
+        super().__init__(where + msg)
 
 
 class Trit:

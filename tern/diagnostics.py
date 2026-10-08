@@ -1,0 +1,370 @@
+"""Turn TernErrors into actionable diagnostics: source line, caret, and a fix hint.
+
+A TernError's text is "line:col: message" (or just "message" for errors without a position,
+e.g. compiled-program runtime errors). `diagnose(error, src)` returns a Diagnostic with a hint
+picked from a table of known messages, plus hints from the offending source line itself (C /
+Python habits such as `//` comments, `&&`, `+=`, `a[i] = v`). Undefined names get near-miss
+suggestions from the names in the program and the builtins.
+
+`lint(src)` adds warnings for valid code that probably doesn't do what was meant (balanced `%`
+compared with 1, non-short-circuit `&` guarding an index).
+
+Only reads compiler / interpreter tables; it never changes them.
+"""
+
+import difflib
+import re
+from pathlib import Path
+from dataclasses import asdict, dataclass
+
+from .runtime import TernError
+
+POS = re.compile(r"^(\d+):(\d+): (.*)$", re.S)
+
+
+@dataclass
+class Diagnostic:
+    line: int | None
+    col: int | None
+    message: str
+    hint: str | None = None
+    severity: str = "error"  # "error" or "warning"
+    file: str | None = None  # set when the error is in an imported module, not the checked file
+
+    def to_json(self):
+        return asdict(self)
+
+
+def split_message(err):
+    """(line, col, message) from a TernError or its text."""
+    text = str(err)
+    file = getattr(err, "file", None)
+    if file and text.startswith(f"{file}:"):  # "file:line:col: msg" from an imported module
+        text = text[len(file) + 1:]
+    m = POS.match(text)
+    if m:
+        return int(m.group(1)), int(m.group(2)), m.group(3)
+    return None, None, text
+
+
+# ------------------------------------------------------------------ hints
+
+NUM_TYPES = ("int", "float", "tfloat", "rational", "decimal")
+
+CONVERT = {
+    frozenset({"int", "float"}): "ints and floats never mix: convert one side, `float(n)` (int -> float) or "
+                                 "`int(x)` (float -> int, rounds to nearest); write float literals as `2.0`, not `2`.",
+    frozenset({"trit", "logic"}): "trit and logic are different types: `logic(t)` turns a trit into logic, "
+                                  "`trit(b)` the reverse; comparisons (`<`, `==`) give logic, `<=>` and `sign` give trits.",
+    frozenset({"int", "trit"}): "int and trit are different types: `int(t)` gives -1/0/1, `sign(n)` gives a trit; "
+                                "trit literals are '-', '0', '+'.",
+    frozenset({"int", "logic"}): "logic is not a number: use `match b { true => 1, false => 0, unknown => 0 }`; "
+                                 "there is no truthiness, write `n != 0` for a condition.",
+    frozenset({"int", "str"}): "strings can't be combined with numbers (no concatenation or formatting): "
+                               "pass separate arguments, `print(\"n =\", n)`.",
+    frozenset({"int", "unit"}): "a function without `return expr` returns () — the last expression is not returned; "
+                                "add `return`.",
+}
+
+
+def _mismatch_hint(a, b):
+    key = frozenset({a, b})
+    if key in CONVERT:
+        return CONVERT[key]
+    if a in NUM_TYPES and b in NUM_TYPES:
+        target = next(t for t in (a, b) if t != "int" and t != "float") if {a, b} - {"int", "float"} else "float"
+        return (f"numeric types never mix implicitly: convert with `{target}(x)` "
+                f"(constructors: float(), int(), tfloat(), rational(), decimal()).")
+    if "unit" in (a, b):
+        return "a function without `return expr` returns (); add `return value` on every path."
+    if a.startswith("list") or b.startswith("list"):
+        return ("lists are homogeneous (one element type) and a variable keeps one type; "
+                "check list element types and what the function returns.")
+    if a.startswith("fn") or b.startswith("fn"):
+        return "a function is used with the wrong number or types of arguments, or a function parameter is used at two types."
+    return "each variable, list and function parameter has one type in compiled code; convert explicitly or use a new `let`."
+
+
+# (regex on the message, hint or function(match, src, line, col) -> hint)
+def _condition(m, *_):
+    got = m.group(1)
+    if got == "trit":
+        return ("`if`/`while` need logic, but this is a trit (e.g. from `a <=> b` or `sign(n)`). Compare instead: "
+                "`a < b`, `a == b`, `t == '+'`, or branch three ways with "
+                "`match a <=> b { '-' => ..., '0' => ..., '+' => ... }`; `logic(t)` converts a trit.")
+    if got == "int":
+        return "no truthiness: write a comparison such as `n != 0` or `n > 0`."
+    if got.startswith("list"):
+        return "no truthiness: write `len(l) > 0`."
+    if got == "unit":
+        return "the condition calls a function that returns nothing; add `return true` / `return false`."
+    return f"`if`/`while` need a logic value (true/false), got {got}; write a comparison."
+
+
+def _type_mismatch(m, *_):
+    return _mismatch_hint(m.group(1).strip(), m.group(2).strip())
+
+
+def _between(m, *_):
+    op, a, b = m.group(1), m.group(2), m.group(3)
+    if a == b == "str":
+        return _not_defined_str(op)
+    if a != b:
+        return _mismatch_hint(a, b)
+    return None
+
+
+def _not_defined_str(op):
+    if op == "+":
+        return "strings can't be concatenated: print the parts as separate arguments, `print(a, b)`."
+    if op in ("==", "!="):
+        return "strings can't be compared: represent choices as ints, trits or logic values instead."
+    return f"'{op}' is not defined on strings; strings are only for printing and file paths."
+
+
+def _not_defined(m, *_):
+    what, typ = m.group(1), m.group(2)
+    if typ == "str" and what.startswith("'"):
+        return _not_defined_str(what.strip("'"))
+    if what == "print":
+        if typ.startswith("list"):
+            return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
+        if typ == "unit":
+            return "this value is () — the function has no `return value` (the last expression is not returned)."
+        return f"print can't show {typ} in compiled code."
+    if what == "len()" and typ == "str":
+        return "len() on strings works only in the interpreter; strings are opaque in compiled code."
+    if typ == "logic" and what in ("'<'", "'<='", "'>'", "'>='", "'<=>'"):
+        return "logic values have no order; use `==` / `!=` or match on true/false/unknown."
+    if typ == "logic" and what == "int()":
+        return "int() is not defined on logic: `match b { true => 1, false => 0, unknown => 0 }` or `int(trit(b))`."
+    if typ == "trit" and what in ("'+'", "'-'", "'*'", "'/'", "'%'"):
+        return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
+    if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
+        return "float supports only + - * / and comparisons; convert with int(x) first."
+    if typ.startswith("list") and what in ("'=='", "'!='"):
+        return "lists can't be compared with ==; compare lengths and elements in a loop."
+    return None
+
+
+def _undefined(m, src, *_):
+    name = m.group(1)
+    special = {
+        "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
+        "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
+        "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
+        "for": "there is no `for` loop: use `let i = 0; while i < n { ...; i = i + 1 }`.",
+        "break": "there is no `break`: put the loop in a function and `return` from it.",
+        "continue": "there is no `continue`: wrap the rest of the loop body in an `if`.",
+        "null": "there is no null/None; use a sentinel value such as -1.",
+        "None": "there is no null/None; use a sentinel value such as -1.",
+        "nil": "there is no null/None; use a sentinel value such as -1.",
+        "True": "logic literals are lowercase: `true`, `false`, `unknown`.",
+        "False": "logic literals are lowercase: `true`, `false`, `unknown`.",
+        "sqrt": "there is no sqrt: write Newton's method (see the idioms in docs/LANGUAGE.md).",
+        "pow": "there is no pow: multiply in a loop.",
+        "append": "lists grow with `push(l, v)`.",
+        "str": "there is no str(): print values as separate arguments, `print(\"n =\", n)`.",
+        "range": "there is no range: use a while loop with an index.",
+        "floor": "there is no floor: `int(x)` rounds to nearest; for ints see floordiv in docs/LANGUAGE.md.",
+        "round": "use `int(x)`, which rounds to nearest (ties to even).",
+        "lambda": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
+        "fn": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
+    }
+    if name in special:
+        return special[name]
+    pool = sorted(set(names_in(src)) | builtin_names())
+    close = [c for c in difflib.get_close_matches(name, pool, n=3, cutoff=0.6) if c != name]
+    if close:
+        return f"did you mean {' or '.join(repr(c) for c in close)}?"
+    return ("variables are block scoped (a `let` inside { } ends at the `}`), and in the interpreter "
+            "a function exists only after its `fn` statement has run.")
+
+
+HINTS = [
+    (r"condition must be logic, got (.+)", _condition),
+    (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
+                              "`match c { true => ..., false => ..., unknown => ... }`."),
+    (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
+    (r"'(.+?)' between (\S+) and (\S+)", _between),
+    (r"(.+?) is not defined on (.+)", _not_defined),
+    (r"(abs|min|max)\(\) got float", "abs/min/max work on ints only; for floats write "
+                                     "`if x < 0.0 { x = 0.0 - x }` or compare with `<`."),
+    (r"logic\(\) needs a trit, got (\S+)", "logic() converts a trit; for a number compare instead (`n > 0`) "
+                                          "or use `logic(sign(n))`."),
+    (r"trit\(\) needs a logic value", "trit() converts logic; for an int use `sign(n)`."),
+    (r"undefined name '(.+?)'", _undefined),
+    (r"non-exhaustive match on integers", "integer matches need a `_ => ...` arm."),
+    (r"non-exhaustive match: missing (.+)", lambda m, *_: f"add arms for {m.group(1)}, or a `_ => ...` arm."),
+    (r"match patterns mix", "a match's patterns must all have the subject's type (trits, logic, ints, one "
+                            "sum type, tuples of one length); convert a trit / logic subject with `logic(t)` / "
+                            "`trit(b)` / `int(t)`."),
+    (r"match pattern must be", "patterns are literals (trit, true/false/unknown, integer), `_`, names, "
+                               "constructors `Some(x)`, tuples `(a, b)` and records `P { x, .. }`; no strings, "
+                               "floats or ranges."),
+    (r"refutable pattern in let", "`let` only takes patterns that always match (names, tuples, records); "
+                                  "use `match` for constructors and literals."),
+    (r"is a constructor and cannot be bound", "uppercase constructor names are reserved; use a lowercase name."),
+    (r"is bound twice in one pattern", "use different names, and compare them in a guard: `(a, b) if a == b =>`."),
+    (r"unknown constructor '(.+?)'", "declare it with `type T = ... | Name(...)`, or import it from its module."),
+    (r"record pattern .* is missing", "name every field, or end the pattern with `..` to ignore the rest."),
+    (r"literal is missing", "give every field, or copy the rest from another value: `T { f: v, ..other }`."),
+    (r"type declarations are only allowed at top level", "move the `type` declaration to the top level of the file."),
+    (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
+    (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
+                                    "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
+    (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"(\S+)\(\) takes (\d+) arguments?, got (\d+)", "pass exactly the declared number of arguments; there are no "
+                                                     "default or variadic parameters."),
+    (r"cannot infer the type", "the compiler couldn't infer a type, often an empty list `[]` that is never "
+                               "pushed to or an unused parameter; give it a use or start the list with an element."),
+    (r"return outside a function", "`return` is only allowed inside `fn`; at the top level just stop."),
+    (r"is already defined", "`print` and `INT_MAX` can't be redefined, and top-level function names must be unique."),
+    (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
+    (r"at most 8 arguments", "pass at most 8 arguments to nested functions / function values: group them in a list."),
+    (r"unterminated string", "strings end at the next `\"` on any line and have no escapes."),
+    (r"trit literal must be", "trit literals are exactly '-', '0' or '+'; strings use double quotes."),
+    (r"balanced literal needs digits", "`0t` literals use the digits + - 0, most significant first: 0t+-0+ is 19."),
+    (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
+    (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
+    (r"negative shift", "shift counts must be >= 0."),
+    (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
+    (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
+        "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",
+        ":": "there are no type annotations or `:` syntax; blocks use { }.",
+        "?": "there is no ternary `?:`; use `match` (an expression) or if/else.",
+    }.get(m.group(1), "this character is not part of tern's syntax.")),
+    (r"unexpected 'newline'", "expressions, argument lists and list literals must fit on one line: "
+                              "there is no line continuation (only { } blocks and match arms span lines). "
+                              "Split long expressions with intermediate `let`s."),
+    (r"expected ',', got 'e-?\d*'", "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
+    (r"expected end of statement, got '='", "only a variable or an element `a[i]` can be assigned; there is "
+                                            "no `+=` or field assignment: write `x = x + 1`."),
+    (r"unexpected 'else'", "`else` must be on the same line as the closing `}`: `} else {`."),
+    (r"unexpected 'if'", "`if` is a statement, not an expression: use `match` for a value, "
+                         "e.g. `let y = match c { true => 1, _ => 2 }`."),
+    (r"unexpected 'fn'", "there are no anonymous functions: define `fn name(...) { ... }` first and use `name`."),
+    (r"unexpected '/'", "comments start with `#`, not `//`."),
+    (r"unexpected '&'", "logic AND is a single `&` (there is no `&&`)."),
+    (r"unexpected '\|'", "logic OR is a single `|` (there is no `||`)."),
+    (r"unexpected '='", "there are no compound assignments: write `x = x + 1`, not `x += 1`."),
+]
+HINTS = [(re.compile(p), h) for p, h in HINTS]
+
+# Source-line patterns that explain a syntax error when the message alone is ambiguous.
+LINE_HINTS = [
+    (re.compile(r"//"), "comments start with `#`, not `//`."),
+    (re.compile(r"&&"), "logic AND is `&`, not `&&`."),
+    (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
+    (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
+    (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
+    (re.compile(r"\b(for|break|continue)\b"), "there is no plain for loop (only `parallel for i in a..b` with independent iterations) and no break / continue: use while, and return from a function to stop early."),
+    (re.compile(r"\d\.?\d*[eE][+-]?\d"), "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
+    (re.compile(r"\belse\b"), "`else` must be on the same line as the `}` before it."),
+]
+
+
+def hint_for(message, src="", line=None, col=None):
+    for pat, h in HINTS:
+        m = pat.search(message)
+        if m and h is not None:
+            out = h(m, src, line, col) if callable(h) else h
+            if out:
+                return out
+    if line and src and ("unexpected" in message or "expected" in message):
+        text = source_line(src, line)
+        for pat, h in LINE_HINTS:
+            if pat.search(text):
+                return h
+    return None
+
+
+# ------------------------------------------------------------------ names, lint
+
+
+def names_in(src):
+    """Identifiers in the source (best effort: works on code that doesn't tokenize too)."""
+    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r'"[^"\n]*"|#[^\n]*', " ", src)))
+
+
+_BUILTINS = None
+
+
+def builtin_names():
+    global _BUILTINS
+    if _BUILTINS is None:
+        from .compiler import Checker
+        from .interp import builtins
+        _BUILTINS = set(builtins(lambda *_: None)) | set(Checker.BUILTINS) | set(Checker.POLYMORPHIC) | {"print", "INT_MAX"}
+    return _BUILTINS
+
+
+LINTS = [
+    (re.compile(r"%\s*\w+\s*==\s*1\b"), "balanced remainder compared with 1", "balanced `%` returns -1, 0 or 1 for `% 2` (and can be negative in general), so "
+                                       "`n % 2 == 1` is false for negative odd n; use `n % 2 != 0`."),
+    (re.compile(r"(\w+)\s*<\s*len\((\w+)\)\s*&.*\b\2\["), "bounds check combined with `&` does not guard the index", "`&` does not short-circuit: the index on the right is "
+                                                         "evaluated even when the bound check is false; nest the ifs."),
+]
+
+
+def lint(src):
+    out = []
+    for i, text in enumerate(src.splitlines(), 1):
+        code = re.sub(r'"[^"\n]*"|#.*', "", text)
+        for pat, msg, hint in LINTS:
+            m = pat.search(code)
+            if m:
+                out.append(Diagnostic(i, m.start() + 1, msg, hint, "warning"))
+    return out
+
+
+# ------------------------------------------------------------------ formatting
+
+
+def source_line(src, line):
+    lines = src.splitlines()
+    return lines[line - 1] if line and 0 < line <= len(lines) else ""
+
+
+def diagnose(err, src="", severity="error"):
+    line, col, message = split_message(err)
+    return Diagnostic(line, col, message, hint_for(message, src, line, col), severity)
+
+
+def render(d, src="", filename="<input>"):
+    """Compiler-style text: `file:line:col: error: message`, the source line, a caret, the hint."""
+    where = f"{filename}:{d.line}:{d.col}" if d.line else filename
+    out = [f"{where}: {d.severity}: {d.message}"]
+    text = source_line(src, d.line)
+    if text:
+        out.append(f"  {d.line:>4} | {text}")
+        out.append(f"       | {' ' * (max(d.col or 1, 1) - 1)}^")
+    if d.hint:
+        out.append(f"  hint: {d.hint}")
+    return "\n".join(out)
+
+
+def check_source(src, path=None):
+    """Parse, link imports (relative to path) and type-check with the compiler's Checker (no code
+    generation): a list of Diagnostics, errors first. The checker stops at the first error, so
+    there is at most one. An error inside an imported module has .file set (and is diagnosed
+    against that file's source)."""
+    from .compiler import Checker, load_program
+    diags = []
+    try:
+        Checker().program(load_program(src, path))
+    except TernError as e:
+        if e.file:
+            d = diagnose(e, Path(e.file).read_text())
+            d.file = e.file
+        else:
+            d = diagnose(e, src)
+        diags.append(d)
+    except RecursionError:
+        diags.append(Diagnostic(None, None, "program nests too deeply to check", None))
+    return diags + lint(src)
+
+
+def explain(err, src, filename="<input>"):
+    """Shortcut: the rendered diagnostic for a TernError raised while running src."""
+    return render(diagnose(err, src), src, filename)

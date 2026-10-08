@@ -8,6 +8,8 @@ uv run python -m tern                      # REPL
 uv run pytest tests                        # tests
 ```
 
+The user-facing language reference (syntax, every builtin, pitfalls, idioms; its examples are tests) is `docs/LANGUAGE.md`. `uv run python -m tern.check file.tern [--json]` type-checks without building and prints each error with the source line, a caret and a fix hint (`tern/diagnostics.py`); interpreter errors get the same treatment.
+
 ## Values
 
 | type | literals | notes |
@@ -17,7 +19,8 @@ uv run pytest tests                        # tests
 | logic | `true`, `unknown`, `false` | Kleene truth value: comparisons return it, `if` / `while` take it. Printed as `true` / `unknown` / `false` |
 | float | `1.5` | hardware f64; mixing with int in an operator is an error, so use `float(n)` / `int(x)` (rounds to nearest) |
 | list | `[1, 2]`, `a[i]`, `push(a, v)`, `len(a)` | |
-| str | `"..."` | only for `print` and file paths |
+| str | `"..."`, escapes `\n \t \r \\ \"` | immutable UTF-8 text; lengths and indices in bytes (see [Standard library](#standard-library)) |
+| chan, task | `chan()`, `spawn f(x)` | a typed channel `chan[T]` and a task handle `task[T]`; see "Tasks and channels" |
 
 ### logic vs trit
 
@@ -55,7 +58,132 @@ let seen = match tvec_any(tvec(['0', '-'])) { true => "yes", false => "no", unkn
 - `if` and `while` take a logic value. `unknown` is a runtime error ("condition is unknown; use match to handle it"), so unknown values must go through `match`. A trit (e.g. `if a <=> b`) or any other type is an error: at run time in the interpreter, at compile time in the compiler ("condition must be logic, got trit").
 - Functions are first-class closures. Blocks are lexically scoped.
 
-Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`.
+Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max` (int or float), `INT_MAX`, `ints_zeros(n)` / `floats_zeros(n)` (an int / float vector of n zeros); and the [standard library](#standard-library) below.
+
+Element assignment `a[i] = v` works on lists, int vectors (`ints`, v must be an int) and float vectors (`floats`, v must be a float), with the same index rules and message as reading (`index 5 out of range for length 3`). The array, the index and the value are evaluated in that order, then the index is checked. tvec values stay immutable (`t[i] = ...` is an error). Compiled code calls `rt_list_set` / `rt_ints_set` / `rt_fvec_set` in `tern/rt_par.c`; float vectors can also be indexed in compiled code now.
+
+## Data-parallel loops: `parallel for`
+
+```
+let steps = ints_zeros(n)
+parallel for i in 0..n {          # all CPU cores (compiled)
+    let c = i + 1
+    let s = 0
+    while c != 1 { if c % 2 == 0 { c = c / 2 } else { c = 3 * c + 1 }; s = s + 1 }
+    steps[i] = s
+}
+gpu parallel for i in 0..len(x) { out[i] = (x[i] & y[i]) | rot (x[i] * y[i]) }   # Apple GPU (Metal)
+```
+
+`lo..hi` is half-open (no iterations when hi <= lo); both ends are ints evaluated once, lo first. **The meaning is exactly the sequential loop** over i = lo, lo+1, ..., hi-1; the interpreter runs it that way. `parallel`, `gpu`, `for` and `in` are not reserved words: they are names everywhere except at the start of this statement.
+
+Running iterations at the same time is only correct when they are independent, so the body is checked statically (`tern/parallel.py`, shared by interpreter and compiler; the compiler adds the type rules):
+
+- It may read any variable from outside the loop, and declare and assign its own locals (`let`), which must hold an int, float, trit or logic.
+- It may write outside state only as `a[i] = v`: `a` an outside list / ints / floats and the index exactly the loop variable. An array written that way may itself be read only as `a[i]`; reading it at another index is rejected ("also read at another index"), since that would race.
+- It may not assign outside variables or the loop variable, nest another parallel loop, define functions, `return`, `print`, `push`, build lists, use fields, index anything but a variable (`a[j][k]`), or call anything except the pure builtins `abs min max sign int float logic trit len tvec_get tvec_len tvec_count tvec_all tvec_any` (no user functions or closures yet). The compiler also rejects any value that is not an int / float / trit / logic apart from outside arrays used directly by indexing / `len` / `tvec_*` (so `tfloat` arithmetic or `v & w` on tvecs, which allocate, are errors). Together these mean **a body never allocates**.
+- Aliasing is checked when the loop starts: if an array written in the body is the same object as another array variable the body uses (`let b = a`, then write `a[i]` and read `b[...]`), it is a run-time error, identical in the interpreter and compiled code.
+
+If an iteration fails (index out of range, division by zero, an unknown condition), the program stops with that error. The interpreter (and the GPU path, see below) reports the lowest failing i; on the CPU path, when several iterations fail, which message is printed is unspecified.
+
+### CPU: `parallel for`
+
+The compiler outlines the body as a function `body(ctx, i)`, snapshots the outside variables it reads into a context array (they cannot change during the loop: the body cannot assign them, and array contents are only written element-wise at `i`), and calls `rt_par_for` (`tern/rt_par.c`), which splits the range into ~8 contiguous chunks per core and runs them with GCD `dispatch_apply`. Because the body never allocates, worker threads never enter the garbage collector, and the calling thread is blocked in `dispatch_apply` (running chunks itself), so nothing allocates during the loop: CPU threading is safe with today's single-threaded GC, and stays safe with a thread-safe one.
+
+### GPU: `gpu parallel for`
+
+The compiler also translates the body to a Metal Shading Language kernel (`tern/msl.py`), one thread per iteration, embedded in the executable as source; `tern/rt_gpu_lang.m` compiles it at first use (cached per process by a hash of the source; the first loop pays ~30-100 ms of Metal compile), wraps the arrays as `MTLBuffer`s and dispatches n threads, then waits.
+
+- Supported on the GPU: int, trit and logic values (all held as `long`, -1 / 0 / +1 for trits and logic, as on the CPU), arrays `ints`, lists of int / trit / logic (read and write), `tvec` (read), the operators on those types, `if`, `while`, `match`, and `abs min max sign int(trit) logic trit len tvec_get tvec_len`. Anything else is a compile error naming the construct.
+- **Ints are bit-identical to the CPU**, including the symmetric 40-trit wrap, which the kernel implements exactly in 64-bit arithmetic (Metal has no 128-bit integers): `+` / `-` detect leaving the ±INT_MAX range and add or subtract 3^40 modulo 2^64 (exact, since the wrapped result fits); `*` splits both operands around 3^20 (`a = a1·3^20 + a0`, balanced), drops the `a1·b1·3^40` term, reduces the cross term modulo 3^20 and adds `a0·b0`, with every intermediate below 2^63; `/` `%` round to nearest (ties toward zero) as on the CPU; `<<` `>>` are `*` `/` by 3^k; `&` `|` `rot` go digit by digit. `tests/test_parallel.py` checks every operator on random and extreme operands against the interpreter.
+- **Floats are not allowed in GPU loops** (compile error): Metal has no f64, and f32 would silently change results. Use `parallel for` (CPU, exact f64) for float bodies.
+- Memory: unified memory lets the GPU read a tern array where it is. The page-aligned range around its data is wrapped with `newBufferWithBytesNoCopy` (the GC heap is mmap'd in 16 KB pages, the VM page size) and the kernel gets the data's offset, so nothing is copied. If Metal refuses a range (or `TERN_GPU_COPY=1`), the data is copied into a shared buffer and copied back after the dispatch if the body writes it.
+- Errors: a failing thread records its iteration (atomic min) and returns without committing; writes to `a[i]` are buffered in a thread-local and stored only when the iteration finishes. The host then re-runs the lowest failing iteration on the CPU with the outlined body, which stops the program with exactly the interpreter's message (the replay sees the pre-loop element values, since nothing from the failed iteration was committed and other iterations' writes are invisible to it).
+- Fallback: without a Metal device, with more than 2^32 - 1 iterations, or with `TERN_PARALLEL=cpu`, a GPU loop runs on the CPU path.
+
+Environment: `TERN_PARALLEL=seq` runs every parallel loop sequentially on one thread (timing, debugging); `TERN_PARALLEL=cpu` sends GPU loops to the CPU path; `TERN_GPU_COPY=1` forces copy-in / copy-out; `TERN_GPU_LOG=1` prints the device and one line per GPU loop (threads, buffers, copies) to stderr.
+
+`examples/parallel.tern` times both kinds of loop against a sequential `while`. Apple M4 Pro (14 cores), best of 3, while another job was training on the GPU:
+
+| work (n = 1,000,000) | sequential | `parallel for` (CPU) | `gpu parallel for` | GPU first call (incl. Metal compile) |
+|---|---|---|---|---|
+| Collatz steps of 1..n | 379 ms | 37 ms | 35 ms | 69 ms |
+| `((x & y) \| rot (x*y)) - (x >> 3)` on 40-trit ints | 6157 ms | 756 ms | 107 ms | 112 ms |
+
+(The second row is slow sequentially because trit-wise `&` `|` `rot` on ints go through a per-call plane conversion in `rt.c`; the GPU kernel does the same digit loop inline.)
+
+## Modules and imports
+
+```
+import geometry                  # geometry.tern; members as geometry.area(3), geometry.scale
+import shapes.circle             # shapes/circle.tern, bound to the last component: circle.area(1)
+import shapes.circle as c        # alias: c.area(1)
+from geometry import area, scale as k
+from geometry import (
+    area,
+    id,
+)
+```
+
+- **Files.** `import a.b.c` loads `a/b/c.tern`, looked up next to the importing file, then next to the main file, then in each directory of `TERN_PATH` (separated by `:`). Both CLIs (`uv run python -m tern main.tern`, `uv run python -m tern.compiler main.tern --run`) resolve imports this way; `Interpreter.run(src, path)` / `run_file(path)` and `compile_source(src, path)` / `build(src, out, path)` take the main file's path (without one, imports are looked up in the current directory).
+- **Syntax.** Imports are statements at the top level of a file (anywhere there, conventionally first; inside a block they are an error). `import`, `from` and `as` are contextual: they remain ordinary names elsewhere (`let from = 1`).
+- **Members and visibility.** A module's members are its own top-level `let` and `fn` definitions. Names starting with `_` are private to the module (`m._helper` and `from m import _helper` are errors); everything else is public. Imports are not re-exported: `import a` does not give access to what `a` imports. Members are read through `m.name` or a `from` import; a module global can only be assigned inside its module (`from m import x; x = 1` is an error), but functions of the module may change it and importers see the new value.
+- **Initialization order.** Each module is loaded and its top-level statements run exactly once, depth first in the order of the import statements, every module after the modules it imports, and all of them before the main file's first statement (wherever the imports appear in it). For `main` importing `a` then `b`, both importing `c`: `c`, `a`, `b`, `main`. Interpreter and compiler run the same order.
+- **Cycles** are an error that shows the chain, at the import that closes it: `b.tern:2:1: import cycle: a.tern -> b.tern -> a.tern` (importing the main file from a module is one, too).
+- **Names.** Lookup is lexical. A name is a local (parameter, `let` earlier in an enclosing block, `fn` anywhere in an enclosing block), else one of the file's own top-level definitions or imported names / module aliases, else a builtin. So locals shadow imports and module aliases, a module may define `len` without affecting other files, and a file can't both import a name and define it at top level (error: "'f' is already imported in this file"); importing two different things under one name is an error too. A module can't see the main file's or other modules' globals unless it imports them: an undefined name in an imported module is an error when the program is loaded (in the main file it stays the error it was).
+- **Errors** in an imported module carry its path: `lib/util.tern:2:14: '*' between int and str`. Errors in the main file keep the `line:col: ` format (the CLIs prefix the main file's name, as before).
+
+How it works (`tern/modules.py`): imports are resolved before anything runs. Every top-level definition of an imported module is renamed `<module>.<name>` (its dotted path relative to the main file's directory or its `TERN_PATH` entry, e.g. `shapes.circle.area`), and every reference to it rewritten; identifiers can't contain `.`, so these never collide with user names. The result is one ordinary program, the modules' statements in initialization order followed by the main file's, which the interpreter runs and the compiler compiles as a whole: one executable, with symbols `_f_shapes.circle.area` (generic instances `_f_geometry.id_N`) and global slots `_g_geometry.scale_N`. Type inference sees all modules at once, so generic functions from another module are generalized (by call-graph SCC, as before) and monomorphized at each use site. A program without imports is not touched.
+
+Not yet: assigning another module's global from outside it, re-exports, `import *`, relative imports (`..`). Run-time and type errors name a member by its mangled name (`undefined name 'geometry.area'`). New kinds of top-level definitions (e.g. type declarations) become members by adding their node to `modules.DEFINITIONS` (and renaming their uses in `Resolver`).
+
+## Standard library
+
+Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path).
+
+**Program arguments, environment, exit.**
+
+| builtin | result |
+|---|---|
+| `args()` | list of str: the program's arguments, without the program / file name. `uv run python -m tern prog.tern a b c` or `uv run python -m tern.compiler prog.tern --run -- a b c` (or `./prog a b c`) gives `["a", "b", "c"]` |
+| `env(name)` | the variable's value, `""` if unset. **Will become `Option[str]`** once sum types land; until then `has_env(name)` (logic) tells unset from empty |
+| `exit(code)` | flushes stdout and ends the program with exit status `code` (mod 256, as the OS takes it) |
+
+**Strings** are immutable UTF-8 (compiled: NUL-terminated `char *`, so they cannot hold NUL bytes). Lengths, indices and offsets count **bytes**, not code points: `len("é")` is 2, `s[i]` is the byte value (an int 0..255), and `substr` offsets must fall on character boundaries (else an error), so a slice is always valid UTF-8.
+
+| builtin / op | result |
+|---|---|
+| `a + b` | concatenation (`-` `*` ... are errors) |
+| `== != < <= > >=`, `<=>` | logic / trit; bytewise order, which for UTF-8 is code point order |
+| `len(s)`, `s[i]` | length in bytes; byte at i (`0 <= i < len`, else an error) |
+| `substr(s, start, end)` | bytes `[start, end)`; `0 <= start <= end <= len`, both on character boundaries |
+| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal) |
+| `format(template, args...)` | each `{}` is replaced by the next argument's `str()` text; `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors |
+| `split(s, sep)` | list of str, like Python's `s.split(sep)` (`split("", ",")` is `[""]`); an empty sep is an error |
+| `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
+| `starts_with(s, p)`, `ends_with(s, p)`, `contains(s, sub)` | logic |
+| `find(s, sub)`, `replace(s, old, new)` | byte offset of the first match or -1; every non-overlapping match replaced (an empty `old` is an error) |
+| `parse_int(s)` | optional sign, then ASCII digits or `0t` balanced digits (`"-0t+-"` is -2); no spaces or `_`; must fit the 40-trit range |
+| `parse_float(s)` | `[+-]digits[.digits][e[+-]digits]` (digits on at least one side of the point), or `inf` / `infinity` / `nan` in any case; correctly rounded. No spaces, hex or `_` |
+| `chr(code)`, `ord(s)` | one-character str of a Unicode scalar value (1..0x10FFFF, no surrogates); code point of a one-character str |
+
+**Files.** Paths are str; text read is checked to be valid UTF-8 without NUL bytes.
+
+| builtin | result |
+|---|---|
+| `read_file(path)` | the whole file as str |
+| `write_file(path, s)`, `append_file(path, s)` | create / truncate, or create / append |
+| `read_lines(path)` | list of str split at `\n`, each without its `\n` and a trailing `\r`; a final `\n` adds no empty line; an empty file is `[]` |
+| `file_exists(path)` | logic (follows symlinks; true for directories too) |
+| `read_bytes(path)`, `write_bytes(path, v)` | binary-safe: the bytes as an `ints` (0..255 each); writing a value outside 0..255 is an error |
+
+**Float math.** `sqrt exp log sin cos tan floor ceil round` (float → float), `atan2(y, x)`, `pow(x, y)`, `abs` / `min` / `max` on floats, constants `PI` and `E` (shadowable, like `INT_MAX`). Domain and range errors give the IEEE result instead of raising: `sqrt(-1.0)` and `log(-1.0)` are nan, `log(0.0)` is -inf, `exp(1000.0)` is inf. `round` rounds ties to even (Python's `round`) and returns a float, like `floor` / `ceil`; `int(x)` converts. `min(a, b)` / `max(a, b)` return b only if it is strictly smaller / larger (Python's rule: `min(0.0, -0.0)` is `0.0`). `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` are single instructions in compiled code, hence exact. The others call macOS libm in compiled code; the interpreter uses Python's `math`, which on macOS calls the same libm functions (checked bit for bit in `tests/test_stdlib.py`), and where `math` would raise it calls libm through ctypes. On another platform the transcendental functions could differ in the last ulp.
+
+**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical. The state starts as `rand_seed(0)`. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). One generator per program (per `Interpreter` instance).
+
+**Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
+
+Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). String operations scan with `strlen`, so `s[i]` in a loop over a long string is quadratic.
 
 ## Software numbers: tfloat, rational, decimal
 
@@ -120,7 +248,7 @@ Where each wins: one GPU round trip costs ~130 µs before any work (commit, sche
 
 ## Running the whole model
 
-`examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache. The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:
+`examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache (paths come from optional arguments: model, prompt, tokens out, logits out; defaults under `data/check/forward/`). The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:
 
 `load_model` (records with `.field` access), `row`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `matvec` + `rescale` (the BitLinear), `fmatvec` (tied output head), `rope`, `attend`, `silu`, `argmax`, `save_floats`. Float vectors support elementwise `+ - * /`, with each other or with a float.
 
@@ -211,9 +339,79 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 
 At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
 
+## Calling C: `extern` (unsafe)
+
+```
+extern fn cos(x: float) -> float                     # libSystem: libc + libm
+extern "m" fn pow(x: float, y: float) -> float       # -lm, ctypes find_library("m")
+extern "/abs/path/libfoo.dylib" {                     # a path: linked directly, loaded by that path
+    fn mix(a: int, b: float, c: int, d: float) -> float
+    fn box_new(v: int) -> ptr
+    fn box_free(p: ptr)                               # no `->`: void, returns unit
+}
+extern framework "CoreFoundation" fn CFAbsoluteTimeGetCurrent() -> double
+```
+
+The one place types are written: every parameter and the result need one. The compiler emits `bl _name` with AAPCS64 registers (integers and pointers in x0..x7, doubles in d0..d7, numbered independently, so `mix(long, double, long, double)` takes x0 d0 x1 d1) and adds `-l` / the path / `-framework` to the link; the interpreter calls the same function through ctypes with the same conversions and checks.
+
+| FFI type | tern type | C | boundary |
+|---|---|---|---|
+| `int`, `int64` | int | int64_t | argument passed as is; a result outside the 40-trit range is an error (not wrapped) |
+| `int32`, `uint8` | int | int32_t, uint8_t | argument out of range is an error; result sign / zero extended |
+| `float`, `double` | float | double | |
+| `float32` | float | float | rounded to f32 on the way in, exact on the way out |
+| `bool`, `logic` | logic | bool | `unknown` as an argument is an error; a result is true / false |
+| `str`, `cstr` | str | const char * | in: the tern string, NUL-terminated, valid only during the call (C must not keep it; the collector never runs during a C call). Out: copied into a tern string; NULL is an error |
+| `ptr` | ptr | void * | opaque handle: only passed back to C. `ptr_null()`, `ptr_is_null(p)` (logic) and `ptr_str(p)` (copy a C string; error on NULL) are the only operations; it cannot be printed or compared |
+
+Declarations are top-level only, may shadow builtins (`extern fn abs(x: int32) -> int32`), and take at most 8 arguments (registers only). Extern functions can be called but not used as values. Not supported: varargs functions (`printf`: Apple passes variadic arguments on the stack, so declaring one is undefined behaviour), structs by value, callbacks, writable buffers. Nothing is checked against the C prototype: a wrong declaration is undefined behaviour in both implementations. A missing symbol is a link error when compiling and an error at declaration in the interpreter (which binds every `extern` before the program runs, as the compiler does).
+
+## Tasks and channels
+
+Lightweight tasks that share nothing mutable and talk through typed channels. `examples/concurrency.tern` is a quorum vote in which some voters never answer.
+
+```
+fn partial(lo, hi, out) { ... send(out, s) }
+let results = chan()                       # chan[int], inferred from the send
+let t = spawn partial(1, 1000, results)    # task[unit]
+let s = recv(results)                      # blocks until a message arrives
+let r = recv_timeout(results, 200)         # opt[int]
+let n = match r.ok { true => r.value, unknown => 0, false => -1 }
+join(t)                                    # the task function's return value
+```
+
+| | |
+|---|---|
+| `spawn f(args)` | runs `f(args)` as a new task; the value is a `task[T]` handle (`T`: `f`'s return type). `f` must be a function named by a `fn` statement (top-level or nested); arguments are evaluated (callee first) by the spawner |
+| `join(t)` | waits for the task, returns its result; joining again returns it again |
+| `chan()` | a new unbounded FIFO channel `chan[T]`; `T` comes from inference like a list's element type |
+| `send(c, v)` | appends; never blocks. An error on a closed channel |
+| `recv(c)` | waits for the next message. An error on a closed, drained channel |
+| `try_recv(c)`, `recv_timeout(c, ms)` | an `opt[T]` result `r`, see below; `try_recv` never waits, `recv_timeout` waits up to `ms` milliseconds |
+| `close(c)` | no more sends (closing twice is an error); queued messages can still be received |
+
+Messages from one sender arrive in the order sent; messages from different senders interleave in any order.
+
+**"No message yet" is `unknown`.** `r.ok` is a logic value: `true` (a message, in `r.value`), `unknown` (nothing arrived yet: it may still come) or `false` (the channel is closed and drained: nothing will ever come). The compiler makes the program handle the unknown case: `r.ok` may only be the subject of a `match` (which must cover `true`, `unknown` and `false`, or use `_`), so `if r.ok { ... }` and `let ok = r.ok` are compile errors; and `r.value` is only available inside the `true` arm of `match r.ok`, for a variable `r` that the arm does not reassign. The interpreter has no static types, so there these are run-time errors (`if` on unknown, `.value` without a value).
+
+**Tasks share nothing mutable** (checked by the compiler). Values cross a task boundary only as spawn arguments, messages and join results, and lists among them are copied (deeply), so no two tasks ever hold the same list; everything else is immutable (ints, trits, logic, floats, strings, tvecs, numbers), or is a channel or task handle (thread-safe). The compiler rejects:
+- a spawned function that, directly or through the named functions it calls, captures or reads a variable that is assigned anywhere (`n = n + 1`) or re-bound, or that holds a list or a function value (pass it as an argument: it is copied; or send it);
+- function values in spawn arguments, messages or task results (closures could carry shared boxes), and recv results in messages;
+- spawning a function value (`let h = mk(); spawn h()`): the callee must be a named `fn`, so its captures can be checked.
+
+Captured variables that are never assigned and hold scalars, strings, channels or task handles are fine, as are nested functions (checked transitively). So data races on tern variables cannot happen; the only shared mutable state is inside channels and tasks, behind their locks.
+
+**Deterministic interpretation.** The interpreter runs every task as a green thread (a Python thread holding a baton: exactly one runs at a time, see `tern/tasks.py`). By default the schedule is fixed (FIFO, switching only when a task blocks), so runs are reproducible. `Interpreter(seed=n)` picks a random task at every switch and preempts at random at loop iterations, calls and channel operations; `tern.tasks.run_schedules(src, seeds)` runs a program under many seeds and returns `{output: seeds}`, so a test can assert that its output does not depend on the schedule (`tests/test_concurrency.py` does this for every program). Time is virtual: `recv_timeout` only times out when no task can run any more (the clock then jumps to the earliest deadline), so "this worker never answers" is deterministic. When every task is blocked with no timeout pending, the interpreter stops with "deadlock: every task is blocked"; tasks still blocked when the main program ends are abandoned. A runtime error in any task ends the program with that error.
+
+**Compiled** (`tern/rt_conc.c`): one detached pthread (16 MB stack) per task; a task object holds the closure, the arguments, a mutex + condition variable and the result. A channel is a mutex + condition variable and a linked list of heap nodes. `recv_timeout` is `pthread_cond_timedwait` (real milliseconds, so a slow worker can miss a short timeout; tests use generous ones). `print` takes a process-wide lock after evaluating its arguments, so one `print` is one whole line. Returning from the main program exits the process, whatever tasks are still running or blocked. Deadlocks are not detected: the program hangs (the tests run it under an alarm).
+
+**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, allocation takes a global heap lock (single-threaded programs never lock). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
+
+Not yet: deadlock detection in compiled code; per-thread allocation buffers (allocation is serialized, so allocation-heavy tasks scale poorly); a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint.
+
 ## Not yet
 
-Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
+Strings indexed by code point and slicing syntax (`substr` instead); `Option` / `Result` returns for `env`, `parse_int`, `parse_float` and the file builtins (they return `""` or raise until sum types land). Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
 
 ## Compiled functions are generic
 
@@ -252,7 +450,7 @@ fn area(s) {
 - `match` patterns: literals (`'+'`, `true`, `3`, `-1`), `_`, a lowercase name (binds), constructors `Some(p)`, tuples `(p, q)`, records `P { x, y: p, .. }` (`x` alone binds field x; without `..` every field must be named), nested to any depth, and `pat if cond =>` guards. Arms are tried in order; bindings are scoped to the arm (closures may capture them).
 - **Exhaustiveness** is checked statically, before the program runs or compiles, by the same code for both (`tern/datatypes.py`, Maranget's usefulness algorithm with a witness): `non-exhaustive match: missing Some(None)`. Guarded arms do not count toward coverage. Trit / logic columns need all three values or a catch-all; integer columns need a catch-all. `let` patterns must be irrefutable (`refutable pattern in let: missing None`). Other static errors: unknown constructors, wrong arity, unknown record fields, a name bound twice in one pattern, patterns of different types in one column (`match patterns mix Option and Result`). The literal-only matches of before keep their parser checks and their code. Because guards are excluded, a match can never fall through at run time; the compiled code still has an error path ("no match arm").
 - A guard is a condition like `if`'s: it must be logic, and `unknown` is the run-time error "condition is unknown; use match to handle it" in both implementations.
-- `==` / `!=` are structural on records, sum values and tuples of the same type, and allowed when every component type supports `==` (int, trit, logic, float, tvec, tfloat / rational / decimal, other user types and tuples): so not with str, list or fn fields (a compile error; a run-time error in the interpreter). `<`, `<=>` ... are not defined on them.
+- `==` / `!=` are structural on records, sum values and tuples of the same type, and allowed when every component type supports `==` (int, trit, logic, float, str, tvec, tfloat / rational / decimal, other user types and tuples): so not with list or fn fields (a compile error; a run-time error in the interpreter). `<`, `<=>` ... are not defined on them.
 - `print` shows `Point { x: 1, y: 2 }`, `Some(Rect(1.0, 2.0))`, `None`, `(1, "s", '+')`: strings inside a value are quoted. The compiler rejects printing values that contain lists or functions (as for lists themselves).
 
 **Prelude** (in `tern/datatypes.py`, available to every program; a user definition of the same name wins): `type Option[a] = Some(a) | None`, `type Result[a, e] = Ok(a) | Err(e)`, and `unwrap_or(o, d)`, `is_some`, `is_none`, `map_option(o, f)`, `and_then(o, f)`, `ok_or(o, e)`, `is_ok`, `is_err`, `result_or(r, d)`, `map_result(r, f)`, `map_err(r, f)`, `and_then_result(r, f)`, `ok(r)` (→ Option). A missing value is `None`; `unknown` stays the logic value.
@@ -260,5 +458,9 @@ fn area(s) {
 **Types in the compiler.** Hindley-Milner as for the rest: `Option[a]` is a type constructor, constructors are instantiated afresh at each use, field access and `.0` wait until the operand's type is known, and generic functions over user types are monomorphized as usual. The interpreter is dynamically typed and does not check field annotations (a program that compiles behaves identically in both; `P { x: 1.5 }` for `x: int` is a compile error but runs in the interpreter).
 
 **Compiled representation.** Values are 8-byte slots. A record is an `rt_alloc` object with its fields in declaration order; a tuple likewise; a sum value is `{tag, fields...}` with tag = the constructor's index; a constructor without fields is a static `{tag}` object in the data section (outside the collector's heap, so ignored by it). A match evaluates the subject once, keeps it on the stack while each arm is tested (tag and literal compares along the pattern's path), binds the arm's variables like `let`s (heap boxes when captured), evaluates the guard, then runs the arm. `print` and `==` call helpers generated per ground type (`_tprintN`, `_teqN`); a constructor used as a function value is a static closure of a generated `_tk_Type_Ctor`.
+
+**Modules.** Type and constructor names are module members like functions (`modules.DEFINITIONS`): mangled to `shapes.Circle` internally, printed as declared (`Circle(1)`). Import them with `from shapes import Shape, Circle`; `shapes.Circle(1)` works in expressions, but record literals and patterns need the imported (unqualified) names. Pattern variables are locals of their arm; a top-level `let` pattern defines module members. Prelude names are visible in every module.
+
+**Standard library.** `get_env(name)` (prelude) is the `Option[str]` form of `env` / `has_env`. `parse_int` / `parse_float` still fail with a run-time error; Result-returning variants need a non-failing entry point in tern/rt_std.c and tern/stdlib.py (not done). Values crossing a task boundary (`spawn`, `send`) are checked for lists / functions only through a user type's type arguments, not its declared field types.
 
 Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, type annotations outside `type` declarations, traits / type classes (so no `==` or `print` overloading per type), and a `?` operator for `Result`.

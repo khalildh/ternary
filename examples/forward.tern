@@ -1,9 +1,22 @@
 # Greedy generation with the trained ternary model, one token at a time with a KV cache.
 # Every projection is a BitLinear: int8 activations times packed trits, no multiplies.
 # Files are written by `uv run python -m phase0.check_forward`.
+# Arguments (each optional, defaults below): model prompt tokens_out logits_out, e.g.
+#   uv run python -m tern examples/forward.tern data/check/forward/model.npz
+#   uv run python -m tern.compiler examples/forward.tern --run -- model.npz prompt.npy t.npy l.npy
 
-let M = load_model("data/check/forward/model.npz")
-let prompt = load_ints("data/check/forward/prompt.npy")
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let model_path = arg(0, "data/check/forward/model.npz")
+let prompt_path = arg(1, "data/check/forward/prompt.npy")
+let tokens_path = arg(2, "data/check/forward/tern_tokens.npy")
+let logits_path = arg(3, "data/check/forward/tern_logits.npy")
+
+let M = load_model(model_path)
+let prompt = load_ints(prompt_path)
 let n_new = 20
 
 fn bitlinear(L, x) {
@@ -58,5 +71,5 @@ while len(out) < n_new {
         pos = pos + 1
     }
 }
-save_ints("data/check/forward/tern_tokens.npy", out)
-save_floats("data/check/forward/tern_logits.npy", seen)
+save_ints(tokens_path, out)
+save_floats(logits_path, seen)

@@ -84,6 +84,12 @@ def test_prelude():
     """) == ["3 7 Some(2) None", 'false true Ok(1) Err("e") 9', "Ok(2) Err(2) Some(2) None true false"]
 
 
+def test_get_env(monkeypatch):
+    monkeypatch.setenv("TERN_UT_SET", "v")
+    monkeypatch.delenv("TERN_UT_UNSET", raising=False)
+    assert run('print(get_env("TERN_UT_SET"), get_env("TERN_UT_UNSET"))') == ['Some("v") None']
+
+
 def test_user_functions_shadow_prelude():
     assert run("""
         fn unwrap_or(o, d) { return 42 }
@@ -181,6 +187,7 @@ PROGRAMS = {
         let o = Some(Some(3))
         print(o, match o { Some(Some(x)) if x > 2 => x, Some(_) => 0, None => -1 })
         print(Some(1) == Some(1), None == Some(1), Ok(2) == Ok(2), Err(2) == Ok(1))
+        print(is_some(get_env("HOME")), get_env("TERN_UT_NEVER_SET_X"))
     """,
     "nested_patterns": """
         type Expr = Num(int) | Add(Expr, Expr) | Mul(Expr, Expr) | Neg(Expr)
@@ -326,6 +333,7 @@ PROGRAMS = {
         let a = V { t: tvec(['+', '-']), d: decimal(0.1) + decimal(0.2), f: 0.5 }
         let b = V { t: tvec(['+', '-']), d: decimal(0.3), f: 0.5 }
         print(a == b, a == V { f: 1.0, ..b }, (Some(a), 1) == (Some(b), 1))
+        print(Some("x") == Some("x"), ("a", 1) == ("b", 1), Ok("s") != Err("s"))
     """,
     "guard_unknown_runtime_error": """
         print("a")
@@ -495,7 +503,7 @@ TYPE_ERRORS = [
     ("type P = { x: int }\nprint(P { x: 1 }.y)", "P has no field 'y'", True),
     ("print((1, 2).2)", "tuple index 2 out of range for length 2", True),
     ("type P = { xs: list[int] }\nprint(P { xs: [] })", "print is not defined on list[int] (in P)", False),
-    ("print(Some(\"a\") == None)", "'==' is not defined on str (in Option[str])", False),
+    ("fn f(x) { return x }\nprint(Some(f) == None)", "'==' is not defined on fn(", False),
     ("print(Some(1) < Some(2))", "'<' is not defined on Option[int]", True),
     ("print(Some(1, 2))", "Some() takes 1 arguments, got 2", True),
     ("print(match Some(1) { Some(x) => x, None => \"no\" })", "type mismatch", False),

@@ -4,8 +4,20 @@
 #   q, k, v, gate, up: int16 Q11   o, down: int32 Q16          logits: int32 Q16
 # Files are written by `uv run python -m phase0.check_forward_int`.
 
-let M = load_imodel("data/check/forward_int/model_int.npz")
-let prompt = load_ints("data/check/forward_int/prompt.npy")
+# Arguments (each optional, defaults below): model prompt tokens_out logits_out.
+
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let model_path = arg(0, "data/check/forward_int/model_int.npz")
+let prompt_path = arg(1, "data/check/forward_int/prompt.npy")
+let tokens_path = arg(2, "data/check/forward_int/tern_tokens.npy")
+let logits_path = arg(3, "data/check/forward_int/tern_logits.npy")
+
+let M = load_imodel(model_path)
+let prompt = load_ints(prompt_path)
 let n_new = 20
 
 # int8 x trits -> int32, then one integer multiplier (weight scale * activation unit) and a shift.
@@ -62,5 +74,5 @@ while len(out) < n_new {
     }
 }
 print("decode_ns", clock_ns() - t0)
-save_ints("data/check/forward_int/tern_tokens.npy", out)
-save_int_rows("data/check/forward_int/tern_logits.npy", seen)
+save_ints(tokens_path, out)
+save_int_rows(logits_path, seen)

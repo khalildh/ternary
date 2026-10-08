@@ -35,7 +35,23 @@ fn map_result(r, f) { return match r { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
 fn map_err(r, f) { return match r { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
 fn and_then_result(r, f) { return match r { Ok(x) => f(x), Err(e) => Err(e) } }
 fn ok(r) { return match r { Ok(x) => Some(x), Err(_) => None } }
+fn get_env(name) { if has_env(name) { return Some(env(name)) }; return None }
 """
+
+
+def short(name):
+    """A type / constructor name as declared: without the module prefix tern/modules.py adds."""
+    return name.rsplit(".", 1)[-1]
+
+
+def prelude_names():
+    """Names the prelude defines (types, constructors, functions): visible in every module."""
+    out = set()
+    for s in P.parse(PRELUDE).stmts:
+        out.add(s.name)
+        if isinstance(s, P.TypeDecl):
+            out.update(c for c, _ in s.variants or [])
+    return out
 
 
 class TypeEnv:
@@ -49,7 +65,7 @@ class TypeEnv:
 
     def declare_all(self, decls):
         for d in decls:
-            if not d.name[:1].isupper():
+            if not short(d.name)[:1].isupper():
                 raise TernError(f"type name {d.name!r} must start with an uppercase letter", d.pos)
             if d.name in self.decls or d.name in GROUND or d.name == "list":
                 raise TernError(f"type {d.name!r} is already defined", d.pos)
@@ -67,7 +83,7 @@ class TypeEnv:
                     raise TernError(f"record type {d.name}: repeated field", d.pos)
             else:
                 for tag, (c, args) in enumerate(d.variants):
-                    if not c[:1].isupper():
+                    if not short(c)[:1].isupper():
                         raise TernError(f"constructor name {c!r} must start with an uppercase letter", d.pos)
                     if c in self.ctors:
                         raise TernError(f"constructor {c!r} is already defined", d.pos)
@@ -234,8 +250,8 @@ def show_ctor(env, c, subs):
         return f"({', '.join(subs)})"
     if kind == "rec":
         fields = [f for f, _ in env.decls[c[1]].fields]
-        return f"{c[1]} {{ {', '.join(f'{f}: {s}' for f, s in zip(fields, subs))} }}"
-    name = env.decls[c[1]].variants[c[2]][0]
+        return f"{short(c[1])} {{ {', '.join(f'{f}: {s}' for f, s in zip(fields, subs))} }}"
+    name = short(env.decls[c[1]].variants[c[2]][0])
     return f"{name}({', '.join(subs)})" if subs else name
 
 
@@ -316,7 +332,7 @@ class Variant:
         self.tname, self.ctor, self.tag, self.args = tname, ctor, tag, args
 
     def __str__(self):
-        return f"{self.ctor}({', '.join(show_inner(a) for a in self.args)})" if self.args else self.ctor
+        return f"{short(self.ctor)}({', '.join(show_inner(a) for a in self.args)})" if self.args else short(self.ctor)
 
     __repr__ = __str__
 
@@ -328,7 +344,7 @@ class RecordVal:
         self.tname, self.fields = tname, fields
 
     def __str__(self):
-        return f"{self.tname} {{ {', '.join(f'{k}: {show_inner(v)}' for k, v in self.fields.items())} }}"
+        return f"{short(self.tname)} {{ {', '.join(f'{k}: {show_inner(v)}' for k, v in self.fields.items())} }}"
 
     __repr__ = __str__
 
