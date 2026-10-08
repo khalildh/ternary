@@ -185,7 +185,7 @@ def attn_probs(Q, K, mx, S, n_heads, exact=False):
 
 
 def iln(S):
-    """ln(S / 2^30) in Q16 for integers 0 < S < 2^62 (sums of Q30 exps; iexp(0) is 2^30 - 59393,
+    """ln(S / 2^30) in Q16 for integers 0 < S < 2^62 (sums of Q30 exps; iexp(0) is 2^30 - 59441,
     so a row sum can be just below 2^30): S = f 2^(k-30) with k = bitlen(S) - 1 and the mantissa
     f in [2^30, 2^31) (S >> (k - 30), floor, or S << (30 - k), exact), ln = (k - 30) ln2 +
     poly(f / 2^30 - 1), Q30 inside."""

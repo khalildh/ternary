@@ -132,6 +132,10 @@ Where each wins: one GPU round trip costs ~130 µs before any work (commit, sche
 
 The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.py`) call it, the compiled ones are `tern/rt_int.c`, and all three give bit-identical logits. Formats, ranges, overflow bounds and approximation errors: `docs/integer_spec.md`. `uv run python -m phase0.check_forward_int` exports the integer model to `data/check/forward_int/`, checks intref == interpreter == compiled, and reports tokens and validation loss against the float model (20 / 20 tokens, loss gap < 1e-4 nats).
 
+### Batched, for training
+
+`examples/train_forward_int.tern` runs B sequences of T tokens through the model at once (sequence tensors are flat `ints` of B·T rows) and keeps the activation tape for the backward pass, then the integer cross-entropy and its gradient p − onehot: `iembed_seq`, `inorm_seq` (→ `{q, a, rms}` per row), `ibitlinear_seq` (multi-core), `irope_seq`, `iattend_seq` (causal, → `{out, mx, sum}`), `iattn_probs` (recomputes the probabilities from the tape), `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `save_ragged`. Spec `tern/intref_train.py`, interpreter `tern/intops_train.py`, compiled `tern/rt_int_train.c`; tape layout, formats and memory: `docs/integer_training.md`. `uv run python -m phase0.check_train_forward_int` checks intref_train == interpreter == compiled on the 91M model, batched == token-by-token decode logits, and times batch shapes.
+
 ## Storage: 5 trits per byte (`.t5`)
 
 Trit tensors on disk use the brief's storage encoding (`tern/storage.py`): five trits per byte, 3^5 = 243 of 256 states, 1.6 bits per trit. Trits are flattened row-major and grouped by five; a group is a little-endian base-3 number with digit = trit + 1, so `byte = Σ (tᵢ+1)·3ⁱ` (first trit least significant; `byte − 121` is the balanced value). The tail is padded with 0-trits; bytes 243–255 are invalid.

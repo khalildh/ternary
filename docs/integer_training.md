@@ -19,8 +19,8 @@ token-by-token decode logits exactly.
 
 A batch is B sequences of T tokens. In tern every sequence tensor is one flat `ints`, row-major
 over N = B·T token rows (row `b·T + t` is token t of sequence b; position = t), each row a
-vector of the per-token width (D, F, H or V). Attention and RoPE take T to recover positions
-and sequence boundaries. The reference uses arrays shaped `(B, T, ...)` with the same memory
+vector of the per-token width (D, F, H or V). Attention and RoPE take the row width D and T to
+recover positions and sequence boundaries (a flat length alone cannot tell B from D). The reference uses arrays shaped `(B, T, ...)` with the same memory
 order, so `tape.flat()` is exactly what the tern demo saves.
 
 ## Forward tape
@@ -117,14 +117,16 @@ attention softmax's exponential (`intref.iexp`, Q30):
 ```
 lmx   = max_j l_j                                  Q16
 e_j   = iexp(l_j − lmx)                            Q30, (0, 2^30]
-lsum  = Σ_j e_j                                    Q30, in [2^30, 2^30·V]  (< 2^43)
+lsum  = Σ_j e_j                                    Q30, in [iexp(0), 2^30·V]  (< 2^43)
 p_j   = ((e_j << 24) + lsum/2) // lsum             Q24 probabilities (Σ p ≈ 2^24)
 dlogits_j = p_j − [j = target] · 2^24              Q24 int32, |·| ≤ 2^24
 loss  = iln(lsum) − (l_target − lmx)               Q16 nats  (= −log p_target)
 ```
 
-- `iln(S)` = ln(S / 2^30) in Q16 for S ≥ 2^30: S = f·2^(k−30) with k = bitlen(S) − 1 and the
-  mantissa f = S >> (k − 30) ∈ [2^30, 2^31) (floor), ln = (k − 30)·LN2_30 + poly(u), u = f − 2^30
+- `iln(S)` = ln(S / 2^30) in Q16 for 0 < S < 2^62: S = f·2^(k−30) with k = bitlen(S) − 1 and the
+  mantissa f ∈ [2^30, 2^31) (`S >> (k − 30)`, floor, or `S << (30 − k)` when k < 30: the cubic's
+  iexp(0) = 1073682383 is 59441 below 2^30, so a row dominated by one logit sums to just under 2^30
+  and its loss can be −5.6e-5 nats instead of 0), ln = (k − 30)·LN2_30 + poly(u), u = f − 2^30
   (Q30), a degree-6 polynomial for ln(1 + u) on [0, 1) (least squares on Chebyshev nodes, Q30
   coefficients pinned in `LN_COEFFS` = `[-18698223, 88789040, -204391413, 339031100, -534050424,
   1073578290, 1581]`, Horner `y ← rshr(y·u, 30) + c`, |y·u| < 2^61), LN2_30 = 744261118, result
@@ -150,11 +152,56 @@ types (`RECORDS` in `tern/compiler.py`).
 | `iembed_seq(M, tokens)` | ints N·D (Q16) | `iembed` per token |
 | `inorm_seq(x, g)` | `inseq {q: ints N·n, a: ints N, rms: ints N}` | `inorm` per row, plus rms |
 | `ibitlinear_seq(L, h)` | ints N·out | `irescale(matvec(L.w, q_t), L.scale·a_t, L.shift, L.bits)` per row; multi-core |
-| `irope_seq(x, T, n_heads, table)` | ints | `irope` of row r at position r mod T |
-| `iattend_seq(Q, K, V, T, n_heads)` | `iattn {out: ints N·D, mx: ints N·H, sum: ints N·H}` | causal attention, per sequence; multi-core |
-| `iattn_probs(Q, K, A, T, n_heads)` | ints B·H·T·T (Q15) | recomputed probabilities from the tape (A = the `iattn`), 0 above the diagonal; layout (b, h, t, t') |
+| `irope_seq(x, D, T, n_heads, table)` | ints | `irope` of row r (width D) at position r mod T |
+| `iattend_seq(Q, K, V, D, T, n_heads)` | `iattn {out: ints N·D, mx: ints N·H, sum: ints N·H}` | causal attention, per sequence; multi-core |
+| `iattn_probs(Q, K, A, D, T, n_heads)` | ints B·H·T·T (Q15) | recomputed probabilities from the tape (A = the `iattn`), 0 above the diagonal; layout (b, h, t, t') |
 | `ihead_seq(M, h)` | ints N·V (Q16) | tied head per row; multi-core |
 | `iloss_seq(logits, targets)` | `iloss {loss: ints N, lmx: ints N, lsum: ints N, dlogits: ints N·V}` | integer cross-entropy |
 | `save_ragged(path, list of ints)` | unit | 1-D int64 `.npy`: [n, len_0 … len_{n−1}, data…] (`intops_train.load_ragged`) |
 
 `isilu`, `imul`, `iadd` of the decode path are elementwise and work on whole sequences as is.
+
+`TERN_PROF_INT_TRAIN=1` prints the time spent in each of these builtins (compiled programs) at exit.
+
+## Consistency and speed
+
+`uv run python -m phase0.check_train_forward_int` (91M model, B = 2, T = 48 from valid.bin):
+
+- intref_train == interpreter == compiled, bit for bit, on all 225 saved tape tensors (stored
+  layer fields, final fields, logits, loss, dlogits);
+- the batched logits of every position equal the token-by-token `intref.Decoder` logits (so the
+  last position's do too); the recomputable tape fields equal `intref_train.recompute`;
+- integer loss 4.68553 vs float cross-entropy of the same integer logits 4.68555 (−2e-5 nats),
+  float model 4.68505.
+
+Speed of the compiled batched forward (tape kept, loss excluded), M4 Pro, 10 P + 4 E cores.
+**Measured on a heavily shared machine** (load average 25–70 from other agents' builds and tests
+and an MLX training run), so wall-clock numbers varied up to 10× between runs; best observed:
+
+| B × T | tokens/s (wall, best of 2) | forward |
+|---|---|---|
+| 1 × 128 | 1700 | 75 ms |
+| 1 × 512 | 1560 | 328 ms |
+| 2 × 256 | 1720 | 297 ms |
+| 2 × 512 | 1320 | 777 ms |
+| 4 × 256 | 1160 | 885 ms |
+| 4 × 512 | 430 – 270 (memory-bound under load) | 4.8 s |
+
+For scale, the single-core decode path (`forward_int.tern`) ran at 300–350 tokens/s at the same
+time (590 on an idle machine). Profile at 4 × 512 (`TERN_PROF_INT_TRAIN=1`): BitLinear 1.7 s,
+attention 1.0 s, head 0.4 s, norms 0.4 s, RoPE 0.2 s, elementwise iadd/imul/isilu
+(single-threaded, rt_int.c) and GC ≈ 0.9 s; user 8.3 s + sys 2.4 s CPU, i.e. under 2 cores
+were available on average. Every intermediate is an int64 `ints` (8 bytes per element), so
+2048 tokens allocate ≈ 3 GB per forward; the system time is mostly first-touch page faults.
+
+## Open problems
+
+- **Error quantization for the BitLinear backward kernels.** `outer_acc` / `trit_update_fused` /
+  `matvec_t` (tern/rt_train.c) take ternary or int8 errors with an integer scale per token;
+  `dlogits` (int32 Q24) and the backpropagated errors need a per-token quantization step
+  (absmax int8 or stochastic ternary + scale) that does not exist yet.
+- **Speed.** The BitLinear runs the single-token table-lookup kernel per token on all cores; a
+  multi-token kernel (reuse each weight byte for several tokens) or the Metal `matmul` (exact,
+  same integers) would help at large B·T. iadd / imul / isilu are single-threaded.
+- **Memory.** int64 storage of every tensor; a compact typed tape (int8 / int16 / int32 per the
+  table above) would cut it ≈ 4×.

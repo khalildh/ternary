@@ -17,6 +17,7 @@ float model, then times the compiled forward for several batch shapes. From the 
 """
 
 import argparse
+import resource
 import subprocess
 import time
 from pathlib import Path
@@ -52,10 +53,15 @@ def parse(out):
 
 
 def run_compiled(exe):
+    """Parsed output, plus cpu_s: user + system CPU seconds of the whole run (all threads)."""
+    ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe)], capture_output=True, text=True, cwd=ROOT)
+    ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
     if r.returncode:
         raise SystemExit(f"compiled program failed: {r.stderr}")
-    return parse(r.stdout)
+    out = parse(r.stdout)
+    out["cpu_s"] = ru1.ru_utime - ru0.ru_utime + ru1.ru_stime - ru0.ru_stime
+    return out
 
 
 def main():
@@ -128,13 +134,15 @@ def main():
         print("compiled loss sum DIFFERS")
 
     if not args.no_bench:
-        print("compiled batch forward (tape kept, loss excluded; best of 2):")
+        print("compiled batch forward (tape kept, loss excluded; best of 2). The machine is shared, so also\n"
+              "tokens per CPU-second of the whole run (model load and loss included; all threads):")
         for B, T in BENCH:
             tk, tg = batch(B, T, offset=100_000)
             write_inputs(tk, tg, False)
             best = min((run_compiled(exe) for _ in range(2)), key=lambda d: d["forward_ns"])
             print(f"  B={B} T={T:3d}: {B * T / (best['forward_ns'] / 1e9):7.0f} tokens/s "
-                  f"(forward {best['forward_ns'] / 1e6:7.1f} ms, loss {best['loss_ns'] / 1e6:6.1f} ms)")
+                  f"(forward {best['forward_ns'] / 1e6:7.1f} ms, loss {best['loss_ns'] / 1e6:6.1f} ms); "
+                  f"{B * T / best['cpu_s']:6.0f} tokens per CPU-second")
     print("RESULT:", "PASS" if ok else "FAIL")
     raise SystemExit(0 if ok else 1)
 

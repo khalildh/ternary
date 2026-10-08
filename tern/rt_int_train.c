@@ -166,10 +166,10 @@ ints_t *rt_iembed_seq(const imodel_t *M, const ints_t *tokens) {
 
 // ---------------------------------------------------------------- RMSNorm + int8 quantization per row
 
-typedef struct { const int64_t *x, *g; int64_t n, *q, *a, *rms; } norm_job;
+typedef struct { const int64_t *x, *g; int64_t n, *q, *a, *rms, N; } norm_job;
+enum { ROWS = 16 };  // rows per worker item for the cheap row-wise builtins
 
-static void norm_row(void *ctx, size_t row) {
-    const norm_job *j = ctx;
+static void norm_row(const norm_job *j, int64_t row) {
     int64_t n = j->n;
     const int64_t *x = j->x + row * n;
     int64_t *q = j->q + row * n;  // holds v = x * g first
@@ -203,6 +203,11 @@ static void norm_row(void *ctx, size_t row) {
     }
 }
 
+static void norm_rows(void *ctx, size_t ci) {
+    const norm_job *j = ctx;
+    for (int64_t r = (int64_t)ci * ROWS; r < j->N && r < ((int64_t)ci + 1) * ROWS; r++) norm_row(j, r);
+}
+
 inseq_t *rt_inorm_seq(const ints_t *x, const ints_t *g) {
     int64_t prof_t0 = prof_start();
     int64_t n = g->len, N = rows_of("inorm_seq", x->len, n);
@@ -210,8 +215,8 @@ inseq_t *rt_inorm_seq(const ints_t *x, const ints_t *g) {
     r->q = ints_alloc(N * n);
     r->a = ints_alloc(N);
     r->rms = ints_alloc(N);
-    norm_job j = {x->v, g->v, n, r->q->v, r->a->v, r->rms->v};
-    parallel((size_t)N, &j, norm_row);
+    norm_job j = {x->v, g->v, n, r->q->v, r->a->v, r->rms->v, N};
+    parallel((size_t)((N + ROWS - 1) / ROWS), &j, norm_rows);
     prof_end(P_NORM, prof_t0);
     return r;
 }
@@ -316,17 +321,16 @@ static int64_t seq_shape(const char *what, int64_t len, int64_t D, int64_t T, in
     return len / (D * T);
 }
 
-ints_t *rt_irope_seq(const ints_t *x, int64_t D, int64_t T, int64_t n_heads, const ints_t *table) {
-    int64_t prof_t0 = prof_start();
-    int64_t N = seq_shape("irope_seq", x->len, D, T, n_heads) * T, hd = D / n_heads, half = hd / 2;
-    if (T * half * 2 > table->len) rt_error("irope: position beyond the table");
-    ints_t *y = ints_alloc(x->len);
-    memcpy(y->v, x->v, sizeof(int64_t) * x->len);
-    for (int64_t n = 0; n < N; n++) {
-        const int64_t *t = table->v + (n % T) * half * 2;
-        for (int64_t h = 0; h < n_heads; h++) {
-            const int64_t *v = x->v + n * D + h * hd;
-            int64_t *o = y->v + n * D + h * hd;
+typedef struct { const int64_t *x, *table; int64_t *y, N, D, T, H; } rope_job;
+
+static void rope_rows(void *ctx, size_t ci) {
+    const rope_job *j = ctx;
+    int64_t hd = j->D / j->H, half = hd / 2;
+    for (int64_t n = (int64_t)ci * ROWS; n < j->N && n < ((int64_t)ci + 1) * ROWS; n++) {
+        const int64_t *t = j->table + (n % j->T) * half * 2;
+        for (int64_t h = 0; h < j->H; h++) {
+            const int64_t *v = j->x + n * j->D + h * hd;
+            int64_t *o = j->y + n * j->D + h * hd;
             for (int64_t i = 0; i < half; i++) {
                 int64_t c = t[2 * i], s = t[2 * i + 1], x1 = v[i], x2 = v[i + half];
                 o[i] = sat(rshr(x1 * c - x2 * s, F_ROPE), 16);
@@ -334,6 +338,16 @@ ints_t *rt_irope_seq(const ints_t *x, int64_t D, int64_t T, int64_t n_heads, con
             }
         }
     }
+}
+
+ints_t *rt_irope_seq(const ints_t *x, int64_t D, int64_t T, int64_t n_heads, const ints_t *table) {
+    int64_t prof_t0 = prof_start();
+    int64_t N = seq_shape("irope_seq", x->len, D, T, n_heads) * T, half = D / n_heads / 2;
+    if (T * half * 2 > table->len) rt_error("irope: position beyond the table");
+    ints_t *y = ints_alloc(x->len);
+    memcpy(y->v, x->v, sizeof(int64_t) * x->len);  // ragged head tail (if any) unchanged
+    rope_job j = {x->v, table->v, y->v, N, D, T, n_heads};
+    parallel((size_t)((N + ROWS - 1) / ROWS), &j, rope_rows);
     prof_end(P_ROPE, prof_t0);
     return y;
 }
