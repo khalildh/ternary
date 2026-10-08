@@ -4,6 +4,7 @@ import numpy as np
 
 import time
 
+from . import numbers
 from . import parser as P
 from . import tensors
 from .runtime import (INT_MAX, NEG, POS, ZERO, Trit, TernError, bdivmod, rotate, show, to_ternary,
@@ -38,7 +39,8 @@ class Env:
 
 TYPE_NAMES = {Trit: "trit", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
-              tensors.FloatMatrix: "float matrix", tensors.Record: "record"}
+              tensors.FloatMatrix: "float matrix", tensors.Record: "record",
+              **{t: t.NAME for t in numbers.TYPES}}
 
 
 def type_name(v):
@@ -86,8 +88,11 @@ def builtins(out):
         "print": lambda *args: out(" ".join(show(a) for a in args)),
         "tern": lambda x: to_ternary(need("tern", x, int)),
         "sign": lambda x: trit((need("sign", x, int) > 0) - (x < 0)),
-        "int": to_int,
-        "float": to_float,
+        "int": lambda x: numbers.to_int(x) if isinstance(x, numbers.Number) else to_int(x),
+        "float": lambda x: numbers.to_float(x) if isinstance(x, numbers.Number) else to_float(x),
+        "tfloat": numbers.tfloat,
+        "rational": numbers.rational,
+        "decimal": numbers.decimal,
         "len": length,
         "push": push,
         "abs": lambda x: abs(need("abs", x, int)),
@@ -204,6 +209,8 @@ class Interpreter:
     def unary(self, op, v, pos):
         if op == "-" and isinstance(v, (float, tensors.FloatVector)):
             return tensors.FloatVector(-v.data) if isinstance(v, tensors.FloatVector) else -v
+        if op == "-" and isinstance(v, numbers.Number):
+            return numbers.negate(v)
         if not isinstance(v, (int, Trit)):
             raise TernError(f"'{op}' needs an int or trit, got {type_name(v)}", pos)
         if op == "-":
@@ -217,8 +224,19 @@ class Interpreter:
                 return tensors.vector_op(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
-        if ta is not tb or ta not in (int, Trit, float):
+        if ta is not tb or ta not in (int, Trit, float, *numbers.TYPES):
             raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
+        if ta in numbers.TYPES:
+            try:
+                c = numbers.binary(op, a, b, P.COMPARISONS)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+            if op not in P.COMPARISONS:
+                return c
+            if op == "<=>":
+                return trit(c)
+            truth = {"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op]
+            return POS if truth else NEG
         if op in ("&", "|"):
             if ta is float:
                 raise TernError(f"'{op}' is not defined on floats", pos)
