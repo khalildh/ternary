@@ -738,7 +738,7 @@ class Checker:
                 self.unify(vt, INT, index.pos)
                 self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
             case P.ParFor(var=var, lo=lo, hi=hi, body=body):
-                self.par_infos[id(s)] = parallel.analyze(s)  # syntactic rules; types are checked in codegen
+                self.par_infos[id(s)] = self.par_analyze(s)  # syntactic rules; types are checked in codegen
                 self.unify(self.expr(lo), INT, lo.pos)
                 self.unify(self.expr(hi), INT, hi.pos)
                 self.scopes.append({var: INT})
@@ -751,6 +751,32 @@ class Checker:
             case _:
                 return self.expr(s)
         return UNIT
+
+    def par_analyze(self, s):
+        """tern/parallel.py's rules; called names resolve to top-level functions unless bound here."""
+        def resolve(name):
+            if self.bound(name):
+                return parallel.NOT_A_FUNCTION
+            return self.funcs[name][2] if name in self.funcs else None
+        return parallel.analyze(s, resolve, lambda name: self.funcs[name][2] if name in self.funcs else None)
+
+    def par_reduce(self, node):
+        """`parallel <op> i in lo..hi { body }`: sum gives an int (of int or trit values), min / max
+        the values' type (int or trit), all / any logic."""
+        self.par_infos[id(node)] = self.par_analyze(node)
+        self.unify(self.expr(node.lo), INT, node.lo.pos)
+        self.unify(self.expr(node.hi), INT, node.hi.pos)
+        self.scopes.append({node.var: INT})
+        self.defs.append({node.var: id(node)})
+        t = self.expr(node.body)
+        self.scopes.pop()
+        self.defs.pop()
+        what = f"parallel {node.op} (ints or trits; floats are not associative)"
+        if node.op in ("all", "any"):
+            self.unify(t, LOGIC, node.body.pos)
+            return LOGIC
+        self.allow(t, (INT, TRIT), node.pos, what)
+        return INT if node.op == "sum" else t
 
     def condition(self, node):
         t = find(self.expr(node))
@@ -849,6 +875,8 @@ class Checker:
                 return result
             case P.Block():
                 return self.block(node)
+            case P.ParReduce():
+                return self.par_reduce(node)
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def value_call(self, func, args, pos):
@@ -1237,22 +1265,31 @@ class CodeGen:
         scheme = self.ck.schemes.get(id(fnode))
         return scheme.qvars if scheme else []
 
-    def instance(self, fnode, m):
-        """Symbol of fnode's code specialized for a use in the code being generated; m maps
-        fnode's qvars to types there (None: a recursive use, so the same instance)."""
+    def inst_values(self, fnode, m):
         outer, p = [], self.ck.parent[id(fnode)]
         while p is not None:
             outer = self.qvars(p) + outer
             p = self.ck.parent[id(p)]
         own = self.qvars(fnode)
         values = tuple(self.ground(q) for q in outer) + tuple(self.ground(q if m is None else m[q]) for q in own)
+        return outer + own, values
+
+    def inst_subst(self, fnode, m):
+        """The type substitution in effect inside fnode's instance for a use with m (see instance)."""
+        qs, values = self.inst_values(fnode, m)
+        return dict(zip(qs, values))
+
+    def instance(self, fnode, m):
+        """Symbol of fnode's code specialized for a use in the code being generated; m maps
+        fnode's qvars to types there (None: a recursive use, so the same instance)."""
+        qs, values = self.inst_values(fnode, m)
         key = (id(fnode), values)
         if key not in self.instances:
             top = fnode.name in self.ck.funcs and self.ck.funcs[fnode.name][2] is fnode
             n = len(self.instances)
             symbol = (f"_f_{fnode.name}_{n}" if values else f"_f_{fnode.name}") if top else f"_cl{n}_{fnode.name}"
             self.instances[key] = symbol
-            self.queue.append((symbol, fnode, dict(zip(outer + own, values)), not top))
+            self.queue.append((symbol, fnode, dict(zip(qs, values)), not top))
         return self.instances[key]
 
     def generic_ref(self, node):
@@ -1571,6 +1608,8 @@ class CodeGen:
                 self.match(node)
             case P.Block():
                 self.block(node)
+            case P.ParReduce():
+                self.par_reduce(node)
 
     def binary(self, op, t):
         """Operands in x0, x1 (floats, float vectors, trit vectors)."""
@@ -1924,6 +1963,15 @@ class CodeGen:
         rt_par_for(desc, ctx, body, lo, hi) or rt_gpu_par_for(..., msl). The body is outlined as
         body(ctx, i) (par_body) and run on GCD worker threads (or, for a GPU loop, used to fall
         back to the CPU and to reproduce a GPU iteration's error message)."""
+        self.par_launch(s, "_rt_gpu_par_for" if s.target == "gpu" else "_rt_par_for", [])
+
+    def par_reduce(self, s):
+        """rt_par_reduce(desc, ctx, body, lo, hi, op) (or rt_gpu_par_reduce(..., op, msl)): body(ctx, i)
+        returns the iteration's value, the runtime combines them (tern/rt_par.c). Result in x0."""
+        op = REDUCE_OPS[s.op]
+        self.par_launch(s, "_rt_gpu_par_reduce" if s.target == "gpu" else "_rt_par_reduce", [f"mov x5, #{op}"])
+
+    def par_launch(self, s, fn, extra):
         info = self.ck.par_infos[id(s)]
         free = [n for n in info.free if self.resolve(n) is not None]
         slots = self.par_check(s, info, free)
@@ -1943,16 +1991,16 @@ class CodeGen:
             self.emit(f"str x0, [sp, #{8 * k}]")
         self.string(desc, "x0")
         self.emit("mov x1, sp", f"adrp x2, {symbol}@PAGE", f"add x2, x2, {symbol}@PAGEOFF",
-                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]")
+                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]", *extra)
         if s.target == "gpu":
-            self.string(msl.kernel(s, slots, self.type, self.const), "x5")
-            self.emit("bl _rt_gpu_par_for")
-        else:
-            self.emit("bl _rt_par_for")
+            src = msl.kernel(s, slots, self.type, self.const, self.msl_callee)
+            self.string(src, "x6" if isinstance(s, P.ParReduce) else "x5")
+        self.emit(f"bl {fn}")
         self.emit(f"add sp, sp, #{size + 32}")
 
     def par_body(self, globals_, symbol, s, subst, free):
-        """The outlined body: symbol(ctx, i), the snapshot copied into locals first."""
+        """The outlined body: symbol(ctx, i), the snapshot copied into locals first. A reduction's
+        body returns the iteration's value."""
         self.subst = subst
         self.scopes = [globals_, {}]
 
@@ -1962,44 +2010,36 @@ class CodeGen:
                 self.load(ctx, "x10")
                 self.emit(f"ldr x0, [x10, #{8 * k}]")
                 self.store(self.declare(name))
-        self.function(symbol, ["%ctx", s.var], [s.body], f"Lret{symbol}", prologue=prologue)
+        stmts = [P.Return(s.pos, s.body)] if isinstance(s, P.ParReduce) else [s.body]
+        self.function(symbol, ["%ctx", s.var], stmts, f"Lret{symbol}", prologue=prologue)
+
+    def msl_callee(self, name_node):
+        """For tern/msl.py: (Func node, a key naming its instance, a function that runs a callback
+        with that instance's types in effect) for a call of a top-level function."""
+        fnode, m = self.ck.insts[id(name_node)]
+        qs, values = self.inst_values(fnode, m)
+        subst, key = dict(zip(qs, values)), (id(fnode), values)
+
+        def within(fn):
+            saved, self.subst = self.subst, subst
+            try:
+                return fn()
+            finally:
+                self.subst = saved
+        return fnode, key, within
 
     def par_check(self, s, info, free):
         """Type rules for a parallel body (the syntactic ones are in tern/parallel.py): every value is
         an int, float, trit or logic, except outside arrays used directly by indexing, element
-        assignment, len() or the tvec_* builtins. So the body never allocates. On the GPU also no
-        floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
+        assignment, len() or the tvec_* builtins, or passed to a function. The same holds in every
+        function the body calls, for the instance it calls. So the body never allocates. On the GPU
+        also no floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
         gpu = s.target == "gpu"
+        prefix = ("gpu " if gpu else "") + parallel.label(s)
 
         def fail(msg, pos):
-            raise TernError(f"{'gpu ' if gpu else ''}parallel for: {msg}", pos)
-        nodes = list(walk(s.body))
-        array_uses = set()
-        for n in nodes:
-            if isinstance(n, (P.Index, P.SetIndex)):
-                array_uses.add(id(n.obj))
-            if isinstance(n, P.Call):
-                name = n.func.name
-                if name in self.ck.funcs or self.resolve(name) is not None:
-                    fail(f"cannot call {name}() in the body; only pure builtins are allowed", n.pos)
-                if gpu and name not in msl.BUILTINS:
-                    fail(f"{name}() is not supported on the GPU", n.pos)
-                if name in ARRAY_BUILTINS and n.args:
-                    array_uses.add(id(n.args[0]))
-        for n in nodes:
-            if id(n) not in self.ck.types:
-                continue
-            t = self.type(n)
-            if id(n) in array_uses:
-                continue  # (the checker allowed it to be indexed / passed)
-            if t == UNIT and isinstance(n, (P.Match, P.Block)):
-                continue
-            if t not in (INT, FLOAT, TRIT, LOGIC):
-                fail(f"values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
-                     f"logic, and outside arrays read or written by index)", n.pos)
-            if gpu and t == FLOAT:
-                fail("float values are not supported on the GPU (Metal has no f64); "
-                     "use `parallel for` (CPU, exact f64)", n.pos)
+            raise TernError(f"{prefix}: {msg}", pos)
+        self.par_check_nodes(list(walk(s.body)), gpu, fail, set())
         slots = []
         for name in free:
             node = info.first_use[name]
@@ -2016,7 +2056,55 @@ class CodeGen:
             slots.append((name, kind_, "w" if name in info.written else "r"))
         return slots
 
+    def par_check_nodes(self, nodes, gpu, fail, seen, chain=()):
+        """Check the types of nodes (a body, or a called function's body under self.subst) and of
+        the functions they call."""
+        def where(n):
+            return f"in {' -> '.join(f'{c}()' for c in chain)} (line {n.pos[0]}): " if chain else ""
+        array_uses, calls, fn_names = set(), [], set()
+        for n in nodes:
+            if isinstance(n, (P.Index, P.SetIndex)):
+                array_uses.add(id(n.obj))
+            if isinstance(n, P.Call):
+                name = n.func.name
+                fn_names.add(id(n.func))
+                if id(n.func) in self.ck.insts and self.ck.insts[id(n.func)][0].name == name:
+                    calls.append(n)
+                    array_uses.update(id(a) for a in n.args)
+                    continue
+                if gpu and name not in msl.BUILTINS:
+                    fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
+                if name in ARRAY_BUILTINS and n.args:
+                    array_uses.add(id(n.args[0]))
+        for n in nodes:
+            if id(n) not in self.ck.types or id(n) in fn_names:
+                continue
+            t = self.type(n)
+            if id(n) in array_uses and (t in (INTS, FVEC, TVEC) or kind(t) == "list"):
+                if gpu and t == FVEC:
+                    fail(f"{where(n)}float values are not supported on the GPU (Metal has no f64); "
+                         "use `parallel for` (CPU, exact f64)", n.pos)
+                if gpu and kind(t) == "list" and t[1] not in (INT, TRIT, LOGIC):
+                    fail(f"{where(n)}{show_type(t)} values are not supported on the GPU (only arrays of "
+                         f"int, trit and logic)", n.pos)
+                continue
+            if t == UNIT and isinstance(n, (P.Match, P.Block)):
+                continue
+            if t not in (INT, FLOAT, TRIT, LOGIC):
+                fail(f"{where(n)}values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
+                     f"logic, and outside arrays read or written by index)", n.pos)
+            if gpu and t == FLOAT:
+                fail(f"{where(n)}float values are not supported on the GPU (Metal has no f64); "
+                     "use `parallel for` (CPU, exact f64)", n.pos)
+        for n in calls:
+            fnode, key, within = self.msl_callee(n.func)
+            if key in seen:
+                continue
+            seen.add(key)
+            within(lambda: self.par_check_nodes(list(walk(fnode.body)), gpu, fail, seen, chain + (fnode.name,)))
 
+
+REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
 
 

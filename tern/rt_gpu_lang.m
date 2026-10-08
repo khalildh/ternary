@@ -39,6 +39,11 @@ void rt_error(const char *msg);
 void rt_par_check_alias(const char *desc, const int64_t *ctx);
 void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi);
 int rt_par_mode(void);
+int rt_par_nested(void);
+typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
+int64_t rt_par_combine(int64_t op, int64_t a, int64_t b);
+int64_t rt_par_reduce_empty(int64_t op, int64_t lo, int64_t hi);
+int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, int64_t op);
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -115,98 +120,155 @@ static wrapped wrap(void *ptr, size_t bytes) {
     return w;
 }
 
+
+// Run the kernel for n iterations starting at lo. part: for a reduction, a buffer for one partial
+// result per threadgroup of tg threads (dispatched as whole threadgroups); nil for a loop.
+// Returns the lowest failing iteration (relative to lo), or 0xFFFFFFFF.
+static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t n, id<MTLComputePipelineState> pipe,
+                           id<MTLBuffer> part, NSUInteger tg) {
+    uint32_t failed;
+    // slots from desc: "<kind><access>:<name>;..."
+    int nslots = 0;
+    char kinds[256], access[256];
+    for (const char *p = desc; *p && nslots < 256;) {
+        kinds[nslots] = p[0];
+        access[nslots++] = p[1];
+        p = strchr(p, ';');
+        if (!p) break;
+        p++;
+    }
+    int64_t *u = calloc(2 + nslots, sizeof(int64_t));
+    u[0] = lo;
+    u[1] = (int64_t)n;
+    wrapped bufs[512];
+    int nbufs = 0, written[512];
+    for (int k = 0; k < nslots; k++) {
+        switch (kinds[k]) {
+        case 'I': {
+            ints_t *x = (ints_t *)ctx[k];
+            u[2 + k] = x->len;
+            written[nbufs] = access[k] == 'w';
+            bufs[nbufs++] = wrap(x->v, x->len * sizeof(int64_t));
+            break;
+        }
+        case 'L': {
+            list_t *x = (list_t *)ctx[k];
+            u[2 + k] = x->len;
+            written[nbufs] = access[k] == 'w';
+            bufs[nbufs++] = wrap(x->items, x->len * sizeof(int64_t));
+            break;
+        }
+        case 'T': {
+            tvec_t *x = (tvec_t *)ctx[k];
+            u[2 + k] = x->len;
+            size_t words = 2 * ((x->len + 127) / 128 ? (x->len + 127) / 128 : 1);
+            written[nbufs] = 0;
+            bufs[nbufs++] = wrap(x->p, words * sizeof(uint64_t));
+            written[nbufs] = 0;
+            bufs[nbufs++] = wrap(x->n, words * sizeof(uint64_t));
+            break;
+        }
+        case 's':
+            u[2 + k] = ctx[k];
+            break;
+        default:
+            rt_error("gpu parallel for: unsupported variable kind (compiler bug)");
+        }
+    }
+    id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:(2 + nslots) * sizeof(int64_t)
+                                            options:MTLResourceStorageModeShared];
+    free(u);
+    id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    *(uint32_t *)ebuf.contents = 0xFFFFFFFFu;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:ubuf offset:0 atIndex:0];
+    [enc setBuffer:ebuf offset:0 atIndex:1];
+    for (int b = 0; b < nbufs; b++) [enc setBuffer:bufs[b].buf offset:bufs[b].offset atIndex:2 + b];
+    if (part) {
+        [enc setBuffer:part offset:0 atIndex:2 + nbufs];
+        [enc dispatchThreadgroups:MTLSizeMake((n + tg - 1) / tg, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+    } else {
+        NSUInteger t = pipe.maxTotalThreadsPerThreadgroup < 256 ? pipe.maxTotalThreadsPerThreadgroup : 256;
+        [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
+    }
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+        char buf[512];
+        snprintf(buf, sizeof buf, "gpu parallel for: the GPU command failed: %s",
+                 cb.error ? cb.error.localizedDescription.UTF8String : "unknown error");
+        rt_error(buf);
+    }
+    for (int b = 0; b < nbufs; b++)
+        if (bufs[b].copied && written[b]) memcpy(bufs[b].host, bufs[b].buf.contents, bufs[b].bytes);
+    failed = *(uint32_t *)ebuf.contents;
+    if (gpu_log) {
+        int copies = 0;
+        for (int b = 0; b < nbufs; b++) copies += bufs[b].copied;
+        fprintf(stderr, "gpu: %llu threads, %d buffers, %d copied%s\n", (unsigned long long)n, nbufs, copies,
+                part ? ", reduction" : "");
+    }
+    return failed;
+}
+
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     rt_par_check_alias(desc, ctx);
     if (hi <= lo) return;
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
-    if (rt_par_mode() != 0 || n >= 0xFFFFFFFFULL || !gpu_init()) {
+    if (rt_par_mode() != 0 || rt_par_nested() || n >= 0xFFFFFFFFULL || !gpu_init()) {
         rt_par_run_cpu(fn, ctx, lo, hi);
         return;
     }
     uint32_t failed;
     @autoreleasepool {
-        id<MTLComputePipelineState> pipe = pipeline_for(msl);
-        // slots from desc: "<kind><access>:<name>;..."
-        int nslots = 0;
-        char kinds[256], access[256];
-        for (const char *p = desc; *p && nslots < 256;) {
-            kinds[nslots] = p[0];
-            access[nslots++] = p[1];
-            p = strchr(p, ';');
-            if (!p) break;
-            p++;
-        }
-        int64_t *u = calloc(2 + nslots, sizeof(int64_t));
-        u[0] = lo;
-        u[1] = (int64_t)n;
-        wrapped bufs[512];
-        int nbufs = 0, written[512];
-        for (int k = 0; k < nslots; k++) {
-            switch (kinds[k]) {
-            case 'I': {
-                ints_t *x = (ints_t *)ctx[k];
-                u[2 + k] = x->len;
-                written[nbufs] = access[k] == 'w';
-                bufs[nbufs++] = wrap(x->v, x->len * sizeof(int64_t));
-                break;
-            }
-            case 'L': {
-                list_t *x = (list_t *)ctx[k];
-                u[2 + k] = x->len;
-                written[nbufs] = access[k] == 'w';
-                bufs[nbufs++] = wrap(x->items, x->len * sizeof(int64_t));
-                break;
-            }
-            case 'T': {
-                tvec_t *x = (tvec_t *)ctx[k];
-                u[2 + k] = x->len;
-                size_t words = 2 * ((x->len + 127) / 128 ? (x->len + 127) / 128 : 1);
-                written[nbufs] = 0;
-                bufs[nbufs++] = wrap(x->p, words * sizeof(uint64_t));
-                written[nbufs] = 0;
-                bufs[nbufs++] = wrap(x->n, words * sizeof(uint64_t));
-                break;
-            }
-            case 's':
-                u[2 + k] = ctx[k];
-                break;
-            default:
-                rt_error("gpu parallel for: unsupported variable kind (compiler bug)");
-            }
-        }
-        id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:(2 + nslots) * sizeof(int64_t)
-                                                options:MTLResourceStorageModeShared];
-        free(u);
-        id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        *(uint32_t *)ebuf.contents = 0xFFFFFFFFu;
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:pipe];
-        [enc setBuffer:ubuf offset:0 atIndex:0];
-        [enc setBuffer:ebuf offset:0 atIndex:1];
-        for (int b = 0; b < nbufs; b++) [enc setBuffer:bufs[b].buf offset:bufs[b].offset atIndex:2 + b];
-        NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup < 256 ? pipe.maxTotalThreadsPerThreadgroup : 256;
-        [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted) {
-            char buf[512];
-            snprintf(buf, sizeof buf, "gpu parallel for: the GPU command failed: %s",
-                     cb.error ? cb.error.localizedDescription.UTF8String : "unknown error");
-            rt_error(buf);
-        }
-        for (int b = 0; b < nbufs; b++)
-            if (bufs[b].copied && written[b]) memcpy(bufs[b].host, bufs[b].buf.contents, bufs[b].bytes);
-        failed = *(uint32_t *)ebuf.contents;
-        if (gpu_log) {
-            int copies = 0;
-            for (int b = 0; b < nbufs; b++) copies += bufs[b].copied;
-            fprintf(stderr, "gpu: %llu threads, %d buffers, %d copied\n", (unsigned long long)n, nbufs, copies);
-        }
+        failed = run_kernel(desc, ctx, lo, n, pipeline_for(msl), nil, 0);
     }
     if (failed != 0xFFFFFFFFu) {
         fn(ctx, lo + (int64_t)failed);  // reports the error and exits
         rt_error("gpu parallel for: an iteration failed on the GPU but not on the CPU (compiler bug)");
     }
+}
+
+// A reduction: each threadgroup of REDUCE_TG threads (a power of two, = msl.REDUCE_TG) combines
+// its values in a tree in threadgroup memory and writes one partial; the host combines the
+// partials in order with rt_par_combine. Ints wrap exactly (t_add), so the grouping does not
+// change the result.
+#define REDUCE_TG 256
+
+int64_t rt_gpu_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t lo, int64_t hi, int64_t op,
+                          const char *msl) {
+    rt_par_check_alias(desc, ctx);
+    if (hi <= lo) return rt_par_reduce_empty(op, lo, hi);
+    uint64_t n = (uint64_t)hi - (uint64_t)lo;
+    if (rt_par_mode() != 0 || rt_par_nested() || n >= 0xFFFFFFFFULL || !gpu_init())
+        return rt_par_reduce_cpu(fn, ctx, lo, hi, op);
+    uint32_t failed;
+    int64_t acc = 0;
+    int cpu = 0;
+    @autoreleasepool {
+        id<MTLComputePipelineState> pipe = pipeline_for(msl);
+        if (pipe.maxTotalThreadsPerThreadgroup < REDUCE_TG) {
+            cpu = 1;
+            failed = 0xFFFFFFFFu;
+        } else {
+            uint64_t groups = (n + REDUCE_TG - 1) / REDUCE_TG;
+            id<MTLBuffer> part = [device newBufferWithLength:groups * sizeof(int64_t)
+                                                     options:MTLResourceStorageModeShared];
+            failed = run_kernel(desc, ctx, lo, n, pipe, part, REDUCE_TG);
+            if (failed == 0xFFFFFFFFu) {
+                const int64_t *p = part.contents;
+                acc = p[0];
+                for (uint64_t g = 1; g < groups; g++) acc = rt_par_combine(op, acc, p[g]);
+            }
+        }
+    }
+    if (cpu) return rt_par_reduce_cpu(fn, ctx, lo, hi, op);
+    if (failed != 0xFFFFFFFFu) {
+        fn(ctx, lo + (int64_t)failed);  // reports the error and exits
+        rt_error("gpu parallel reduction: an iteration failed on the GPU but not on the CPU (compiler bug)");
+    }
+    return acc;
 }

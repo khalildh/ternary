@@ -166,6 +166,22 @@ class ParFor(Node):
     target: str
 
 
+REDUCTIONS = ("sum", "min", "max", "all", "any")
+
+
+@dataclass
+class ParReduce(Node):
+    """`parallel sum i in lo..hi { body }` (and min / max / all / any; `gpu parallel ...` on the GPU):
+    an expression. The body's value (its last statement, an expression) is computed for every i and
+    the values are combined; see tern/parallel.py for the rules and the exact semantics."""
+    op: str
+    var: str
+    lo: Node
+    hi: Node
+    body: Block
+    target: str
+
+
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
@@ -297,6 +313,25 @@ class Parser:
         hi = self.expression()
         return ParFor(pos, var, lo, hi, self.block(), target)
 
+    def at_reduce(self):
+        """`[gpu] parallel <op> name in`: a reduction expression (parallel / gpu / ops stay ordinary names)."""
+        k = 1 if self.at_word("gpu", 0) else 0
+        return (self.at_word("parallel", k) and any(self.at_word(op, k + 1) for op in REDUCTIONS)
+                and self.toks[min(self.i + k + 2, len(self.toks) - 1)].kind == "name" and self.at_word("in", k + 3))
+
+    def par_reduce(self):
+        target = "gpu" if self.at_word("gpu", 0) else "cpu"
+        if target == "gpu":
+            self.advance()
+        pos = self.advance().pos  # parallel
+        op = self.advance().value
+        var = self.expect("name").value
+        self.advance()  # in
+        lo = self.expression()
+        self.expect("op", "..")
+        hi = self.expression()
+        return ParReduce(pos, op, var, lo, hi, self.block(), target)
+
     def extern(self):
         pos = self.advance().pos
         framework = self.at("name", "framework")
@@ -399,6 +434,8 @@ class Parser:
         if t.kind == "keyword" and t.value in LOGIC_WORDS:
             self.advance()
             return LogicLit(t.pos, LOGIC_WORDS[t.value])
+        if t.kind == "name" and self.at_reduce():
+            return self.par_reduce()
         if t.kind == "name":
             self.advance()
             return Name(t.pos, t.value)

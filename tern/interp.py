@@ -217,15 +217,42 @@ class Interpreter:
                 return self.eval(node, env)
         return None
 
-    def par_for(self, node, env):
-        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+    def resolve_fn(self, env):
+        """resolve() for tern/parallel.py: the Func a called name denotes, if a top-level function."""
+        def resolve(name):
+            scope = env
+            while scope is not None and name not in scope.vars:
+                scope = scope.parent
+            if scope is None:
+                return None
+            f = scope.vars[name]
+            if isinstance(f, Function):
+                if f.env is self.globals and self.globals.vars.get(f.node.name) is f:
+                    return f.node
+                return parallel.NOT_A_FUNCTION
+            return None
+        return resolve
+
+    def par_analyze(self, node, env):
+        """parallel.analyze, cached per loop while the names it calls denote the same functions."""
+        resolve = self.resolve_fn(env)
         info = self.par_info.get(id(node))
-        if info is None:
-            info = self.par_info[id(node)] = parallel.analyze(node)
+        if info is None or any(resolve(n) is not f and not (f is None and not isinstance(resolve(n), P.Func))
+                               for n, f in info.site_calls.items()):
+            info = self.par_info[id(node)] = parallel.analyze(node, resolve, self.resolve_fn(self.globals))
+        return info
+
+    def par_range(self, node, env):
         lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
         for v, what in ((lo, "start"), (hi, "end")):
             if type(v) is not int:
-                raise TernError(f"parallel for: range {what} must be an int, got {type_name(v)}", node.pos)
+                raise TernError(f"{parallel.label(node)}: range {what} must be an int, got {type_name(v)}", node.pos)
+        return lo, hi
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
         values = {}
         for name in info.free:
             scope = env
@@ -248,6 +275,50 @@ class Interpreter:
                 self.block(node.body, inner)
         finally:
             self.in_parallel -= 1
+
+    def par_reduce(self, node, env):
+        """`parallel sum / min / max / all / any`: sequential, left to right (tern/parallel.py gives the
+        exact semantics; every grouping of the values gives the same result)."""
+        self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
+        op, what = node.op, parallel.label(node)
+        allowed = (Logic,) if op in ("all", "any") else (int, Trit)
+        acc, kind = None, None
+        self.in_parallel += 1
+        try:
+            for i in range(lo, hi):
+                inner = Env(env)
+                inner.vars[node.var] = i
+                v = self.block(node.body, inner)
+                if type(v) not in allowed:
+                    if type(v) is float:
+                        raise TernError(f"{what}: float values are not supported (float + is not associative, "
+                                        f"so a parallel result would depend on the grouping); use ints", node.pos)
+                    want = "logic" if op in ("all", "any") else "int or trit"
+                    raise TernError(f"{what}: the body's value must be {want}, got {type_name(v)}", node.pos)
+                if kind is None:
+                    kind = type(v)
+                elif type(v) is not kind:
+                    raise TernError(f"{what}: the body's values must all have one type "
+                                    f"({TYPE_NAMES[kind]} then {type_name(v)})", node.pos)
+                x = v if type(v) is int else v.v
+                if acc is None:
+                    acc = x
+                elif op == "sum":
+                    acc = acc + x
+                elif op in ("min", "all"):
+                    acc = min(acc, x)
+                else:
+                    acc = max(acc, x)
+        finally:
+            self.in_parallel -= 1
+        if op == "sum":
+            return wrap(acc or 0)
+        if op in ("all", "any"):
+            return logic((1 if op == "all" else -1) if acc is None else acc)
+        if acc is None:
+            raise TernError(f"{what} over an empty range ({lo}..{hi})", node.pos)
+        return acc if kind is int else trit(acc)
 
     def set_index(self, obj, i, v, pos):
         """a[i] = v: same index rules as reading; the element type must match the container."""
@@ -315,6 +386,8 @@ class Interpreter:
                 return self.match(node, env)
             case P.Block():
                 return self.block(node, env)
+            case P.ParReduce():
+                return self.par_reduce(node, env)
         raise TernError(f"cannot evaluate {type(node).__name__}", node.pos)
 
     def index(self, obj, i, pos):
@@ -424,8 +497,6 @@ class Interpreter:
         return bdivmod(a, 3**b)[0]  # >>: truncating trits rounds to nearest
 
     def call(self, f, args, pos):
-        if self.in_parallel and id(f) not in self.builtin_values:
-            raise TernError("parallel for: cannot call a user function in the body", pos)
         if callable(f):
             try:
                 return f(*args)
