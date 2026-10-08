@@ -40,8 +40,8 @@ fn step(token, pos) {
     return fmatvec(M.embed, rmsnorm(x, M.norm))           # tied output head
 }
 
-let pos = 0
-let logits = 0.0
+let logits = step(prompt[0], 0)
+let pos = 1
 while pos < len(prompt) {
     logits = step(prompt[pos], pos)
     pos = pos + 1

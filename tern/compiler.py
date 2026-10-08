@@ -13,18 +13,22 @@ Encodings chosen per value:
         the (p, n) bit planes in the runtime.
 - str:  a pointer to a C string (literals, and the result of tern()).
 
+- float: an f64 carried as raw bits in the same 64-bit slot; arithmetic moves it
+        into d registers (fadd / fmul / fcmp ...).
+- lists, float vectors / matrices and records: pointers to runtime structs;
+        a field access is one load at a fixed offset (RECORDS below).
 - trits / ints: pointers to a packed (p, n) trit matrix and an int64 vector in
         the runtime. matvec runs a NEON kernel the compiler emits (see
         tern/kernels.py): AND + CNT over 128 trits per instruction, no multiplies.
 
-Supported: int, trit, str, trits and ints values; let / assignment; top-level
-functions (no closures); return, if / else, while, match; the builtins print,
-tern, sign, int (trit -> int), abs, min, max, INT_MAX, load_trits, load_ints,
-save_ints, matvec, clock_ns. Floats, lists, records and the rest of the model
-builtins are interpreter-only for now.
+Supported: int, trit, str, float, list, the model's records, trits, ints and
+float vectors; let / assignment; top-level functions (no closures); return,
+if / else, while, match; and the builtins used by examples/forward.tern. Not yet:
+tfloat / rational / decimal, float-vector-by-scalar ops, closures.
 """
 
 import argparse
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,6 +42,22 @@ RUNTIME_C = Path(__file__).with_name("rt.c")
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
+FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
+
+
+def ListT(elem):
+    return ("list", elem)
+
+
+# Record types produced by builtins. Field order must match the C structs in tern/rt.c.
+RECORDS = {
+    "bitlinear": [("w", TRITS), ("scale", FLOAT)],
+    "quant": [("ints", INTS), ("scale", FLOAT)],
+    "layer": [("attn_norm", FVEC), ("q", "bitlinear"), ("k", "bitlinear"), ("v", "bitlinear"),
+              ("o", "bitlinear"), ("attn_subln", FVEC), ("mlp_norm", FVEC), ("gate", "bitlinear"),
+              ("up", "bitlinear"), ("down", "bitlinear"), ("mlp_subln", FVEC)],
+    "model": [("embed", FMAT), ("norm", FVEC), ("n_heads", INT), ("layers", ListT("layer"))],
+}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -55,20 +75,39 @@ def find(t):
     return t
 
 
+def kind(t):
+    """'list' for list types, else the ground type (or a TVar if unresolved)."""
+    t = find(t)
+    return t[0] if isinstance(t, tuple) else t
+
+
+def show_type(t):
+    t = find(t)
+    if isinstance(t, TVar):
+        return "?"
+    return f"list[{show_type(t[1])}]" if isinstance(t, tuple) else t
+
+
 class Checker:
     """Unification-based inference over the four ground types."""
 
     BUILTINS = {
-        "tern": ([INT], STR), "sign": ([INT], TRIT), "int": ([TRIT], INT),
+        "tern": ([INT], STR), "sign": ([INT], TRIT),
         "abs": ([INT], INT), "min": ([INT, INT], INT), "max": ([INT, INT], INT),
-        "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS), "save_ints": ([STR, INTS], UNIT),
-        "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
+        "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
+        "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT), "float": ([INT], FLOAT),
+        "load_model": ([STR], "model"), "row": ([FMAT, INT], FVEC), "fmatvec": ([FMAT, FVEC], FVEC),
+        "rmsnorm": ([FVEC, FVEC], FVEC), "quantize": ([FVEC], "quant"), "rescale": ([INTS, FLOAT], FVEC),
+        "rope": ([FVEC, INT, INT], FVEC), "silu": ([FVEC], FVEC), "argmax": ([FVEC], INT),
+        "attend": ([FVEC, ListT(FVEC), ListT(FVEC), INT], FVEC), "save_floats": ([STR, ListT(FVEC)], UNIT),
     }
+    POLYMORPHIC = {"int", "len", "push", "save_ints"}  # checked and lowered per argument type
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
         self.funcs = {}  # name -> (params, ret, node)
-        self.deferred = []  # (type, allowed, pos, what)
+        self.deferred = []  # (type, allowed kinds, pos, what)
+        self.pending = []  # constraints waiting for a type to resolve: (fn() -> done?, pos, what)
         self.ret = None
         self.scopes = []
 
@@ -80,17 +119,31 @@ class Checker:
             a.ref = b
         elif isinstance(b, TVar):
             b.ref = a
+        elif isinstance(a, tuple) and isinstance(b, tuple):
+            self.unify(a[1], b[1], pos)
         elif a != b:
-            raise TernError(f"type mismatch: {a} vs {b}", pos)
+            raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
 
     def resolve(self, node):
         t = find(self.types[id(node)])
+        if isinstance(t, tuple):
+            return ListT(INT if isinstance(find(t[1]), TVar) else find(t[1]))
         return INT if isinstance(t, TVar) else t  # unconstrained values default to int
+
+    def when_known(self, t, fn, pos, what):
+        """Run fn(resolved type) now if t is known, else once it becomes known."""
+        def attempt():
+            if isinstance(find(t), TVar):
+                return False
+            fn(find(t))
+            return True
+        if not attempt():
+            self.pending.append((attempt, pos, what))
 
     def program(self, prog):
         for s in prog.stmts:
             if isinstance(s, P.Func):
-                if s.name in self.funcs or s.name in self.BUILTINS or s.name in ("print", "INT_MAX"):
+                if s.name in self.funcs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
         self.scopes = [{}]
@@ -103,10 +156,16 @@ class Checker:
             self.block(node.body)
             if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in walk(node.body)):
                 self.unify(ret, UNIT, node.pos)
+        while self.pending:
+            remaining = [c for c in self.pending if not c[0]()]
+            if len(remaining) == len(self.pending):
+                _, pos, what = remaining[0]
+                raise TernError(f"cannot infer the type for {what}", pos)
+            self.pending = remaining
         for t, allowed, pos, what in self.deferred:
-            t = find(t)
-            if not isinstance(t, TVar) and t not in allowed:
-                raise TernError(f"{what} is not defined on {t}", pos)
+            k = kind(t)
+            if not isinstance(k, TVar) and k not in allowed:
+                raise TernError(f"{what} is not defined on {show_type(t)}", pos)
 
     def lookup(self, name, pos):
         for scope in reversed(self.scopes):
@@ -161,9 +220,37 @@ class Checker:
     def _expr(self, node):
         match node:
             case P.Literal(value=v, pos=pos):
-                if isinstance(v, bool) or not isinstance(v, (int, str)):
+                if isinstance(v, bool) or not isinstance(v, (int, float, str)):
                     raise TernError(f"the compiler does not support {type(v).__name__} values yet", pos)
-                return INT if isinstance(v, int) else STR
+                return {int: INT, float: FLOAT, str: STR}[type(v)]
+            case P.ListLit(items=items, pos=pos):
+                elem = TVar()
+                for item in items:
+                    self.unify(elem, self.expr(item), item.pos)
+                return ListT(elem)
+            case P.Index(obj=obj, index=index, pos=pos):
+                ot, result = self.expr(obj), TVar()
+                self.unify(self.expr(index), INT, index.pos)
+
+                def index_type(t):
+                    if isinstance(t, tuple):
+                        self.unify(result, t[1], pos)
+                    elif t == INTS:
+                        self.unify(result, INT, pos)
+                    else:
+                        raise TernError(f"cannot index {show_type(t)}", pos)
+                self.when_known(ot, index_type, pos, "this index")
+                return result
+            case P.Field(obj=obj, name=name, pos=pos):
+                ot, result = self.expr(obj), TVar()
+
+                def field_type(t):
+                    fields = dict(RECORDS.get(t, []))
+                    if name not in fields:
+                        raise TernError(f"{show_type(t)} has no field {name!r}", pos)
+                    self.unify(result, fields[name], pos)
+                self.when_known(ot, field_type, pos, f"field {name!r}")
+                return result
             case P.TritLit():
                 return TRIT
             case P.Name(name=name, pos=pos):
@@ -172,22 +259,29 @@ class Checker:
                 return self.lookup(name, pos)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.deferred.append((t, (INT, TRIT), pos, f"'{op}'"))
+                self.deferred.append((t, (INT, TRIT, FLOAT) if op == "-" else (INT, TRIT), pos, f"'{op}'"))
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
-                if op in ("&", "|") or op in P.COMPARISONS:
+                if op in P.COMPARISONS:
+                    self.deferred.append((lt, (INT, TRIT, FLOAT), pos, f"'{op}'"))
+                    return TRIT
+                if op in ("&", "|"):
                     self.deferred.append((lt, (INT, TRIT), pos, f"'{op}'"))
-                    return TRIT if op in P.COMPARISONS else lt
-                self.unify(lt, INT, pos)
-                return INT
+                elif op in ("+", "-", "*", "/"):
+                    self.deferred.append((lt, (INT, FLOAT, FVEC), pos, f"'{op}'"))
+                else:
+                    self.unify(lt, INT, pos)
+                return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS), a.pos, "print"))
+                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT), a.pos, "print"))
                 return UNIT
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
+                return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
-                params, ret = self.BUILTINS[name] if name in self.BUILTINS else self.funcs[name][:2]
+                params, ret = self.funcs[name][:2] if name in self.funcs else self.BUILTINS[name]
                 if len(args) != len(params):
                     raise TernError(f"{name}() takes {len(params)} arguments, got {len(args)}", pos)
                 for a, p in zip(args, params):
@@ -204,6 +298,30 @@ class Checker:
             case P.Block():
                 return self.block(node)
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
+
+    def polymorphic(self, name, args, pos):
+        arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        if name == "int":
+            self.deferred.append((ts[0], (TRIT, FLOAT), pos, "int()"))
+            return INT
+        if name == "len":
+            self.deferred.append((ts[0], ("list", INTS, FVEC), pos, "len()"))
+            return INT
+        if name == "push":
+            self.unify(ts[0], ListT(ts[1]), pos)
+            return UNIT
+        self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
+
+        def ints_like(t):
+            if isinstance(t, tuple):
+                self.unify(t[1], INT, pos)
+            elif t != INTS:
+                raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
+        self.when_known(ts[1], ints_like, pos, "save_ints()")
+        return UNIT
 
 
 def walk(node):
@@ -382,7 +500,27 @@ class CodeGen:
     def expr(self, node):
         match node:
             case P.Literal(value=v):
-                self.string(v) if isinstance(v, str) else self.emit(*mov_imm("x0", v))
+                if isinstance(v, str):
+                    self.string(v)
+                else:
+                    self.emit(*mov_imm("x0", struct.unpack("<q", struct.pack("<d", v))[0] if isinstance(v, float) else v))
+            case P.ListLit(items=items):
+                self.emit("bl _rt_list_new")
+                self.push()
+                for item in items:
+                    self.expr(item)
+                    self.emit("mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push")
+                self.emit("ldr x0, [sp], #16")
+            case P.Index(obj=obj, index=index):
+                self.expr(obj)
+                self.push()
+                self.expr(index)
+                self.emit("mov x1, x0", "ldr x0, [sp], #16")
+                self.emit("bl _rt_ints_get" if self.type(obj) == INTS else "bl _rt_list_get")
+            case P.Field(obj=obj, name=name):
+                self.expr(obj)
+                index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
+                self.emit(f"ldr x0, [x0, #{8 * index}]")
             case P.TritLit(value=v):
                 self.emit(*mov_imm("x0", v))
             case P.Name(name=name):
@@ -390,7 +528,10 @@ class CodeGen:
                 self.load(where) if where else self.emit(*mov_imm("x0", INT_MAX))
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
-                self.emit("neg x0, x0")  # the range is symmetric, so this never overflows
+                if self.type(operand) == FLOAT:
+                    self.emit("fmov d0, x0", "fneg d0, d0", "fmov x0, d0")
+                else:
+                    self.emit("neg x0, x0")  # the range is symmetric, so this never overflows
             case P.Unary(op="rot", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == TRIT:  # - -> 0 -> + -> -
@@ -418,6 +559,19 @@ class CodeGen:
                 self.block(node)
 
     def binary(self, op, t):
+        if t == FLOAT:
+            self.emit("fmov d0, x0", "fmov d1, x1")
+            if op in ("+", "-", "*", "/"):
+                self.emit(f"{ {'+': 'fadd', '-': 'fsub', '*': 'fmul', '/': 'fdiv'}[op] } d0, d0, d1", "fmov x0, d0")
+            elif op == "<=>":
+                self.emit("fcmp d0, d1", "cset x2, gt", "csetm x3, mi", "orr x0, x2, x3")
+            else:
+                cond = {"<": "mi", "<=": "ls", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}[op]
+                self.emit("fcmp d0, d1", f"cset x0, {cond}", "lsl x0, x0, #1", "sub x0, x0, #1")
+            return
+        if t == FVEC:  # rt_fvec_binop(op, a, b)
+            self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", "bl _rt_fvec_binop")
+            return
         if op in ("&", "|"):
             if t == TRIT:
                 self.emit("cmp x0, x1", f"csel x0, x0, x1, {'lt' if op == '&' else 'gt'}")
@@ -447,6 +601,23 @@ class CodeGen:
         self.label(done)
 
     def call(self, name, args):
+        if name in self.ck.funcs:
+            return self.user_call(name, args)
+        if name in Checker.POLYMORPHIC:
+            t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
+            lowered = {
+                "int": [] if t == TRIT else ["bl _rt_float_to_int"],
+                "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len"}.get(t, "bl _rt_list_len")],
+                "push": ["bl _rt_list_push", "mov x0, #0"],
+                "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
+            }[name]
+            for a in args:
+                self.expr(a)
+                self.push()
+            for i in reversed(range(len(args))):
+                self.emit(f"ldr x{i}, [sp], #16")
+            self.emit(*lowered)
+            return
         if name in Checker.BUILTINS:
             for a in args:
                 self.expr(a)
@@ -456,15 +627,16 @@ class CodeGen:
             self.emit(*{
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
-                "int": [],  # trits are already -1 / 0 / +1
                 "abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                 "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                 "max": ["cmp x0, x1", "csel x0, x0, x1, gt"],
-                "load_trits": ["bl _rt_load_trits"], "load_ints": ["bl _rt_load_ints"],
-                "save_ints": ["bl _rt_save_ints", "mov x0, #0"], "matvec": ["bl _rt_matvec"],
-                "clock_ns": ["bl _rt_clock_ns"],
-            }[name])
+                "float": ["scvtf d0, x0", "fmov x0, d0"],
+                "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
+            }.get(name, [f"bl _rt_{name}"]))
             return
+        raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def user_call(self, name, args):
         if len(args) > 8:
             raise TernError(f"{name}(): the compiler passes at most 8 arguments", args[8].pos)
         for a in args:

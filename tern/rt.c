@@ -267,3 +267,396 @@ void rt_print_ints(const ints_t *x) {
     for (int64_t i = 0; i < x->len && i < 4; i++) printf("%s%lld", i ? ", " : "", (long long)x->v[i]);
     printf("%s] len %lld>", x->len > 4 ? ", ..." : "", (long long)x->len);
 }
+
+// ---- floats, float vectors, lists, records and the model loader (for forward.tern)
+//
+// Values are 64-bit slots: floats travel as raw IEEE bits; everything else here is
+// a pointer. Float math is f64 like the interpreter's numpy-backed builtins.
+
+#include <math.h>
+
+typedef struct { int64_t len; double *v; } fvec_t;
+typedef struct { int64_t rows, cols; double *v; } fmat_t;
+typedef struct { int64_t len, cap; int64_t *items; } list_t;
+typedef struct { trits_t *w; double scale; } bitlinear_t;
+typedef struct { ints_t *ints; double scale; } quant_t;
+// Field order must match RECORDS in tern/compiler.py.
+typedef struct {
+    fvec_t *attn_norm;
+    bitlinear_t *q, *k, *v, *o;
+    fvec_t *attn_subln, *mlp_norm;
+    bitlinear_t *gate, *up, *down;
+    fvec_t *mlp_subln;
+} layer_t;
+typedef struct { fmat_t *embed; fvec_t *norm; int64_t n_heads; list_t *layers; } model_t;
+
+static double bits_to_f(int64_t b) { double d; memcpy(&d, &b, 8); return d; }
+
+static fvec_t *fvec_new(int64_t len) {
+    fvec_t *x = malloc(sizeof *x);
+    x->len = len;
+    x->v = calloc(len ? len : 1, sizeof(double));
+    return x;
+}
+
+// -- lists (8-byte slots)
+
+list_t *rt_list_new(void) { return calloc(1, sizeof(list_t)); }
+
+void rt_list_push(list_t *l, int64_t v) {
+    if (l->len == l->cap) {
+        l->cap = l->cap ? 2 * l->cap : 8;
+        l->items = realloc(l->items, l->cap * sizeof(int64_t));
+    }
+    l->items[l->len++] = v;
+}
+
+static void check_index(int64_t i, int64_t len) {
+    if (i < 0 || i >= len) {
+        snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)len);
+        rt_error(errbuf);
+    }
+}
+
+int64_t rt_list_get(const list_t *l, int64_t i) { check_index(i, l->len); return l->items[i]; }
+int64_t rt_list_len(const list_t *l) { return l->len; }
+int64_t rt_ints_get(const ints_t *x, int64_t i) { check_index(i, x->len); return x->v[i]; }
+int64_t rt_ints_len(const ints_t *x) { return x->len; }
+int64_t rt_fvec_len(const fvec_t *x) { return x->len; }
+
+// -- scalar floats
+
+int64_t rt_float_to_int(int64_t bits) {
+    double d = nearbyint(bits_to_f(bits));  // round half to even, like Python's round()
+    if (!isfinite(d)) rt_error("cannot convert a non-finite float to int");
+    return wrap((i128)d);
+}
+
+// Python's repr(float): shortest round-trip digits, fixed notation for 1e-4 <= |x| < 1e16.
+void rt_print_float(int64_t bits) {
+    double x = bits_to_f(bits);
+    if (isnan(x)) { fputs("nan", stdout); return; }
+    if (isinf(x)) { fputs(x < 0 ? "-inf" : "inf", stdout); return; }
+    char buf[64];
+    int p;
+    for (p = 1; p <= 17; p++) {
+        snprintf(buf, sizeof buf, "%.*e", p - 1, x);
+        if (strtod(buf, NULL) == x) break;
+    }
+    char digits[32], *d = digits;
+    const char *s = buf;
+    int neg = *s == '-';
+    if (neg) s++;
+    for (; *s && *s != 'e'; s++)
+        if (*s != '.') *d++ = *s;
+    *d = 0;
+    int exp = atoi(s + 1), n = (int)strlen(digits);
+    if (neg) putchar('-');
+    if (exp >= -4 && exp < 16) {  // the range where Python's repr uses fixed notation
+        if (exp < 0) {
+            fputs("0.", stdout);
+            for (int i = 0; i < -exp - 1; i++) putchar('0');
+            fputs(digits, stdout);
+        } else {
+            for (int i = 0; i <= exp; i++) putchar(i < n ? digits[i] : '0');
+            putchar('.');
+            if (n > exp + 1) fputs(digits + exp + 1, stdout);
+            else putchar('0');
+        }
+        return;
+    }
+    putchar(digits[0]);
+    if (n > 1) printf(".%s", digits + 1);
+    printf("e%c%02d", exp < 0 ? '-' : '+', exp < 0 ? -exp : exp);
+}
+
+void rt_print_floats(const fvec_t *x) {
+    printf("<floats [");
+    for (int64_t i = 0; i < x->len && i < 4; i++) printf("%s%.4g", i ? ", " : "", x->v[i]);
+    printf("%s] len %lld>", x->len > 4 ? ", ..." : "", (long long)x->len);
+}
+
+void rt_print_fmatrix(const fmat_t *m) { printf("<floats %lldx%lld>", (long long)m->rows, (long long)m->cols); }
+
+// -- float vector builtins (same formulas as tern/tensors.py)
+
+fvec_t *rt_fvec_binop(int64_t op, const fvec_t *a, const fvec_t *b) {
+    if (a->len != b->len) {
+        snprintf(errbuf, sizeof errbuf, "'%c' on vectors of length %lld and %lld", (int)op,
+                 (long long)a->len, (long long)b->len);
+        rt_error(errbuf);
+    }
+    fvec_t *y = fvec_new(a->len);
+    for (int64_t i = 0; i < a->len; i++)
+        y->v[i] = op == '+' ? a->v[i] + b->v[i] : op == '-' ? a->v[i] - b->v[i]
+                : op == '*' ? a->v[i] * b->v[i] : a->v[i] / b->v[i];
+    return y;
+}
+
+fvec_t *rt_row(const fmat_t *m, int64_t i) {
+    check_index(i, m->rows);
+    fvec_t *y = fvec_new(m->cols);
+    memcpy(y->v, m->v + i * m->cols, m->cols * sizeof(double));
+    return y;
+}
+
+fvec_t *rt_fmatvec(const fmat_t *m, const fvec_t *x) {
+    if (x->len != m->cols) rt_error("fmatvec: shape mismatch");
+    fvec_t *y = fvec_new(m->rows);
+    for (int64_t r = 0; r < m->rows; r++) {
+        const double *row = m->v + r * m->cols;
+        double s = 0;
+        for (int64_t c = 0; c < m->cols; c++) s += row[c] * x->v[c];
+        y->v[r] = s;
+    }
+    return y;
+}
+
+fvec_t *rt_rmsnorm(const fvec_t *x, const fvec_t *w) {
+    double ss = 0;
+    for (int64_t i = 0; i < x->len; i++) ss += x->v[i] * x->v[i];
+    double inv = 1.0 / sqrt(ss / x->len + 1e-5);
+    fvec_t *y = fvec_new(x->len);
+    for (int64_t i = 0; i < x->len; i++) y->v[i] = x->v[i] * inv * w->v[i];
+    return y;
+}
+
+quant_t *rt_quantize(const fvec_t *x) {
+    double mx = 0;
+    for (int64_t i = 0; i < x->len; i++) mx = fmax(mx, fabs(x->v[i]));
+    quant_t *q = malloc(sizeof *q);
+    q->scale = 127.0 / fmax(mx, 1e-5);
+    q->ints = malloc(sizeof *q->ints);
+    q->ints->len = x->len;
+    q->ints->v = malloc(sizeof(int64_t) * (x->len ? x->len : 1));
+    for (int64_t i = 0; i < x->len; i++) q->ints->v[i] = (int64_t)fmin(fmax(nearbyint(x->v[i] * q->scale), -128), 127);
+    return q;
+}
+
+fvec_t *rt_rescale(const ints_t *x, int64_t s_bits) {
+    double s = bits_to_f(s_bits);
+    fvec_t *y = fvec_new(x->len);
+    for (int64_t i = 0; i < x->len; i++) y->v[i] = (double)x->v[i] * s;
+    return y;
+}
+
+fvec_t *rt_rope(const fvec_t *x, int64_t pos, int64_t n_heads) {
+    int64_t hd = x->len / n_heads, half = hd / 2;
+    fvec_t *y = fvec_new(x->len);
+    for (int64_t h = 0; h < n_heads; h++) {
+        const double *v = x->v + h * hd;
+        double *o = y->v + h * hd;
+        for (int64_t i = 0; i < half; i++) {
+            double theta = pos * pow(10000.0, -(double)i * 2.0 / hd);
+            double c = cos(theta), s = sin(theta);
+            o[i] = v[i] * c - v[i + half] * s;
+            o[i + half] = v[i] * s + v[i + half] * c;
+        }
+    }
+    return y;
+}
+
+fvec_t *rt_attend(const fvec_t *q, const list_t *keys, const list_t *values, int64_t n_heads) {
+    int64_t T = keys->len, hd = q->len / n_heads;
+    fvec_t *y = fvec_new(q->len);
+    double *w = malloc(sizeof(double) * (T ? T : 1));
+    for (int64_t h = 0; h < n_heads; h++) {
+        double mx = -INFINITY, sum = 0;
+        for (int64_t t = 0; t < T; t++) {
+            const fvec_t *k = (const fvec_t *)keys->items[t];
+            double s = 0;
+            for (int64_t d = 0; d < hd; d++) s += q->v[h * hd + d] * k->v[h * hd + d];
+            w[t] = s / sqrt((double)hd);
+            mx = fmax(mx, w[t]);
+        }
+        for (int64_t t = 0; t < T; t++) sum += (w[t] = exp(w[t] - mx));
+        for (int64_t t = 0; t < T; t++) {
+            const fvec_t *v = (const fvec_t *)values->items[t];
+            for (int64_t d = 0; d < hd; d++) y->v[h * hd + d] += w[t] / sum * v->v[h * hd + d];
+        }
+    }
+    free(w);
+    return y;
+}
+
+fvec_t *rt_silu(const fvec_t *x) {
+    fvec_t *y = fvec_new(x->len);
+    for (int64_t i = 0; i < x->len; i++) y->v[i] = x->v[i] / (1 + exp(-x->v[i]));
+    return y;
+}
+
+int64_t rt_argmax(const fvec_t *x) {
+    int64_t best = 0;
+    for (int64_t i = 1; i < x->len; i++)
+        if (x->v[i] > x->v[best]) best = i;
+    return best;
+}
+
+void rt_save_int_list(const char *path, const list_t *l) {
+    ints_t x = {l->len, l->items};
+    rt_save_ints(path, &x);
+}
+
+void rt_save_floats(const char *path, const list_t *rows) {
+    int64_t n = rows->len, d = n ? ((const fvec_t *)rows->items[0])->len : 0;
+    char header[128];
+    int len = snprintf(header, sizeof header, "{'descr': '<f8', 'fortran_order': False, 'shape': (%lld, %lld), }",
+                       (long long)n, (long long)d);
+    int total = (10 + len + 1 + 63) / 64 * 64;
+    memset(header + len, ' ', total - 10 - len - 1);
+    header[total - 10 - 1] = '\n';
+    FILE *f = fopen(path, "wb");
+    if (!f) fail("cannot write %s", path, 0, 0, 0);
+    unsigned short hl = total - 10;
+    fwrite("\x93NUMPY\x01\x00", 1, 8, f);
+    fwrite(&hl, 2, 1, f);
+    fwrite(header, 1, hl, f);
+    for (int64_t i = 0; i < n; i++) fwrite(((const fvec_t *)rows->items[i])->v, sizeof(double), d, f);
+    fclose(f);
+}
+
+// -- model loader: an uncompressed .npz (np.savez) written by phase0/check_forward.py
+
+typedef struct { char name[128]; const unsigned char *data; long size; } npz_entry;
+static npz_entry *npz;
+static int npz_count;
+
+static const unsigned char *npz_array(const char *name, char *kind, int *itemsize, int64_t shape[2], int *ndim) {
+    for (int i = 0; i < npz_count; i++) {
+        if (strcmp(npz[i].name, name)) continue;
+        const unsigned char *b = npz[i].data;
+        long hl = b[6] == 1 ? b[8] | b[9] << 8 : b[8] | b[9] << 8 | b[10] << 16 | (long)b[11] << 24;
+        long off = b[6] == 1 ? 10 : 12;
+        char header[1024] = {0};
+        memcpy(header, b + off, hl < 1023 ? hl : 1023);
+        char *d = strstr(header, "'descr': '") + 10;
+        *kind = d[1];
+        *itemsize = d[2] - '0';
+        char *s = strstr(header, "'shape': (") + 10;
+        *ndim = 0;
+        shape[0] = shape[1] = 1;
+        while (*s && *s != ')') {
+            char *end;
+            long long v = strtoll(s, &end, 10);
+            if (end == s) { s++; continue; }
+            if (*ndim < 2) shape[*ndim] = v;
+            (*ndim)++;
+            s = end;
+        }
+        return b + off + hl;
+    }
+    fail("model file has no array %s", name, 0, 0, 0);
+    return NULL;
+}
+
+static double npz_float_at(const unsigned char *data, char kind, int itemsize, int64_t i) {
+    if (kind == 'f') return itemsize == 4 ? ((const float *)data)[i] : ((const double *)data)[i];
+    return (double)item(data, itemsize, i);
+}
+
+static fvec_t *npz_fvec(const char *name) {
+    char kind; int itemsize, ndim; int64_t shape[2];
+    const unsigned char *data = npz_array(name, &kind, &itemsize, shape, &ndim);
+    fvec_t *x = fvec_new(shape[0]);
+    for (int64_t i = 0; i < x->len; i++) x->v[i] = npz_float_at(data, kind, itemsize, i);
+    return x;
+}
+
+static double npz_scalar(const char *name) {
+    char kind; int itemsize, ndim; int64_t shape[2];
+    const unsigned char *data = npz_array(name, &kind, &itemsize, shape, &ndim);
+    return npz_float_at(data, kind, itemsize, 0);
+}
+
+// Same layout as rt_load_trits. TODO: share one packer once the kernel layout settles.
+static trits_t *pack_codes(const int8_t *codes, int64_t rows, int64_t cols) {
+    trits_t *w = malloc(sizeof *w);
+    w->rows = rows;
+    w->cols = cols;
+    w->rowbytes = (cols + 127) / 128 * 16;
+    w->p = calloc(rows, w->rowbytes);
+    w->n = calloc(rows, w->rowbytes);
+    for (int64_t r = 0; r < rows; r++)
+        for (int64_t c = 0; c < cols; c++) {
+            uint8_t bit = 1 << (c & 7);
+            if (codes[r * cols + c] == 1) w->p[r * w->rowbytes + (c >> 3)] |= bit;
+            if (codes[r * cols + c] == -1) w->n[r * w->rowbytes + (c >> 3)] |= bit;
+        }
+    return w;
+}
+
+static bitlinear_t *npz_bitlinear(const char *prefix) {
+    char name[160], kind; int itemsize, ndim; int64_t shape[2];
+    snprintf(name, sizeof name, "%s.codes", prefix);
+    const unsigned char *codes = npz_array(name, &kind, &itemsize, shape, &ndim);
+    if (kind != 'i' || itemsize != 1 || ndim != 2) fail("%s: expected int8 trit codes", name, 0, 0, 0);
+    bitlinear_t *b = malloc(sizeof *b);
+    b->w = pack_codes((const int8_t *)codes, shape[0], shape[1]);
+    snprintf(name, sizeof name, "%s.scale", prefix);
+    b->scale = npz_scalar(name);
+    return b;
+}
+
+model_t *rt_load_model(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) fail("cannot open %s", path, 0, 0, 0);
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    rewind(f);
+    unsigned char *buf = malloc(size);
+    if (fread(buf, 1, size, f) != (size_t)size) fail("cannot read %s", path, 0, 0, 0);
+    fclose(f);
+    npz_count = 0;
+    npz = NULL;
+    for (long off = 0; off + 30 <= size && !memcmp(buf + off, "PK\x03\x04", 4);) {
+        const unsigned char *h = buf + off;
+        int method = h[8] | h[9] << 8, nlen = h[26] | h[27] << 8, xlen = h[28] | h[29] << 8;
+        long csize = h[18] | h[19] << 8 | h[20] << 16 | (long)h[21] << 24;
+        long usize = h[22] | h[23] << 8 | h[24] << 16 | (long)h[25] << 24;
+        if (method != 0) fail("%s: compressed .npz is not supported", path, 0, 0, 0);
+        if (csize == 0xFFFFFFFFL) {  // zip64 (numpy uses it): real sizes are in extra field 0x0001
+            const unsigned char *x = h + 30 + nlen, *end = x + xlen;
+            while (x + 4 <= end && (x[0] | x[1] << 8) != 1) x += 4 + (x[2] | x[3] << 8);
+            if (x + 4 > end) fail("%s: zip64 entry without sizes", path, 0, 0, 0);
+            x += 4;
+            if (usize == 0xFFFFFFFFL) x += 8;  // the uncompressed size comes first
+            memcpy(&csize, x, 8);
+        }
+        npz = realloc(npz, (npz_count + 1) * sizeof *npz);
+        int keep = nlen - 4 < 127 ? nlen - 4 : 127;  // drop ".npy"
+        memcpy(npz[npz_count].name, h + 30, keep);
+        npz[npz_count].name[keep] = 0;
+        npz[npz_count].data = h + 30 + nlen + xlen;
+        npz[npz_count].size = csize;
+        npz_count++;
+        off += 30 + nlen + xlen + csize;
+    }
+    model_t *m = malloc(sizeof *m);
+    char kind; int itemsize, ndim; int64_t shape[2];
+    const unsigned char *e = npz_array("embed.weight", &kind, &itemsize, shape, &ndim);
+    m->embed = malloc(sizeof *m->embed);
+    m->embed->rows = shape[0];
+    m->embed->cols = shape[1];
+    m->embed->v = malloc(sizeof(double) * shape[0] * shape[1]);
+    for (int64_t i = 0; i < shape[0] * shape[1]; i++) m->embed->v[i] = npz_float_at(e, kind, itemsize, i);
+    m->norm = npz_fvec("norm.weight");
+    m->n_heads = (int64_t)npz_scalar("n_heads");
+    m->layers = rt_list_new();
+    int64_t n_layers = (int64_t)npz_scalar("n_layers");
+    for (int64_t i = 0; i < n_layers; i++) {
+        char p[160], q[160];
+        layer_t *L = malloc(sizeof *L);
+#define VEC(field, suffix) (snprintf(q, sizeof q, "layers.%lld.%s", (long long)i, suffix), L->field = npz_fvec(q))
+#define BIT(field, suffix) (snprintf(p, sizeof p, "layers.%lld.%s", (long long)i, suffix), L->field = npz_bitlinear(p))
+        VEC(attn_norm, "attn_norm.weight");
+        BIT(q, "attn.q_proj"); BIT(k, "attn.k_proj"); BIT(v, "attn.v_proj"); BIT(o, "attn.o_proj");
+        VEC(attn_subln, "attn.subln.weight");
+        VEC(mlp_norm, "mlp_norm.weight");
+        BIT(gate, "mlp.gate_proj"); BIT(up, "mlp.up_proj"); BIT(down, "mlp.down_proj");
+        VEC(mlp_subln, "mlp.subln.weight");
+#undef VEC
+#undef BIT
+        rt_list_push(m->layers, (int64_t)L);
+    }
+    return m;
+}
