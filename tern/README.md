@@ -19,7 +19,7 @@ The user-facing language reference (syntax, every builtin, pitfalls, idioms; its
 | logic | `true`, `unknown`, `false` | Kleene truth value: comparisons return it, `if` / `while` take it. Printed as `true` / `unknown` / `false` |
 | float | `1.5` | hardware f64; mixing with int in an operator is an error, so use `float(n)` / `int(x)` (rounds to nearest) |
 | list | `[1, 2]`, `a[i]`, `push(a, v)`, `len(a)` | |
-| str | `"..."` | only for `print` and file paths |
+| str | `"..."`, escapes `\n \t \r \\ \"` | immutable UTF-8 text; lengths and indices in bytes (see [Standard library](#standard-library)) |
 | chan, task | `chan()`, `spawn f(x)` | a typed channel `chan[T]` and a task handle `task[T]`; see "Tasks and channels" |
 
 ### logic vs trit
@@ -58,7 +58,7 @@ let seen = match tvec_any(tvec(['0', '-'])) { true => "yes", false => "no", unkn
 - `if` and `while` take a logic value. `unknown` is a runtime error ("condition is unknown; use match to handle it"), so unknown values must go through `match`. A trit (e.g. `if a <=> b`) or any other type is an error: at run time in the interpreter, at compile time in the compiler ("condition must be logic, got trit").
 - Functions are first-class closures. Blocks are lexically scoped.
 
-Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`, `ints_zeros(n)` / `floats_zeros(n)` (an int / float vector of n zeros).
+Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max` (int or float), `INT_MAX`, `ints_zeros(n)` / `floats_zeros(n)` (an int / float vector of n zeros); and the [standard library](#standard-library) below.
 
 Element assignment `a[i] = v` works on lists, int vectors (`ints`, v must be an int) and float vectors (`floats`, v must be a float), with the same index rules and message as reading (`index 5 out of range for length 3`). The array, the index and the value are evaluated in that order, then the index is checked. tvec values stay immutable (`t[i] = ...` is an error). Compiled code calls `rt_list_set` / `rt_ints_set` / `rt_fvec_set` in `tern/rt_par.c`; float vectors can also be indexed in compiled code now.
 
@@ -137,6 +137,54 @@ How it works (`tern/modules.py`): imports are resolved before anything runs. Eve
 
 Not yet: assigning another module's global from outside it, re-exports, `import *`, relative imports (`..`). Run-time and type errors name a member by its mangled name (`undefined name 'geometry.area'`). New kinds of top-level definitions (e.g. type declarations) become members by adding their node to `modules.DEFINITIONS` (and renaming their uses in `Resolver`).
 
+## Standard library
+
+Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path).
+
+**Program arguments, environment, exit.**
+
+| builtin | result |
+|---|---|
+| `args()` | list of str: the program's arguments, without the program / file name. `uv run python -m tern prog.tern a b c` or `uv run python -m tern.compiler prog.tern --run -- a b c` (or `./prog a b c`) gives `["a", "b", "c"]` |
+| `env(name)` | the variable's value, `""` if unset. **Will become `Option[str]`** once sum types land; until then `has_env(name)` (logic) tells unset from empty |
+| `exit(code)` | flushes stdout and ends the program with exit status `code` (mod 256, as the OS takes it) |
+
+**Strings** are immutable UTF-8 (compiled: NUL-terminated `char *`, so they cannot hold NUL bytes). Lengths, indices and offsets count **bytes**, not code points: `len("é")` is 2, `s[i]` is the byte value (an int 0..255), and `substr` offsets must fall on character boundaries (else an error), so a slice is always valid UTF-8.
+
+| builtin / op | result |
+|---|---|
+| `a + b` | concatenation (`-` `*` ... are errors) |
+| `== != < <= > >=`, `<=>` | logic / trit; bytewise order, which for UTF-8 is code point order |
+| `len(s)`, `s[i]` | length in bytes; byte at i (`0 <= i < len`, else an error) |
+| `substr(s, start, end)` | bytes `[start, end)`; `0 <= start <= end <= len`, both on character boundaries |
+| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal) |
+| `format(template, args...)` | each `{}` is replaced by the next argument's `str()` text; `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors |
+| `split(s, sep)` | list of str, like Python's `s.split(sep)` (`split("", ",")` is `[""]`); an empty sep is an error |
+| `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
+| `starts_with(s, p)`, `ends_with(s, p)`, `contains(s, sub)` | logic |
+| `find(s, sub)`, `replace(s, old, new)` | byte offset of the first match or -1; every non-overlapping match replaced (an empty `old` is an error) |
+| `parse_int(s)` | optional sign, then ASCII digits or `0t` balanced digits (`"-0t+-"` is -2); no spaces or `_`; must fit the 40-trit range |
+| `parse_float(s)` | `[+-]digits[.digits][e[+-]digits]` (digits on at least one side of the point), or `inf` / `infinity` / `nan` in any case; correctly rounded. No spaces, hex or `_` |
+| `chr(code)`, `ord(s)` | one-character str of a Unicode scalar value (1..0x10FFFF, no surrogates); code point of a one-character str |
+
+**Files.** Paths are str; text read is checked to be valid UTF-8 without NUL bytes.
+
+| builtin | result |
+|---|---|
+| `read_file(path)` | the whole file as str |
+| `write_file(path, s)`, `append_file(path, s)` | create / truncate, or create / append |
+| `read_lines(path)` | list of str split at `\n`, each without its `\n` and a trailing `\r`; a final `\n` adds no empty line; an empty file is `[]` |
+| `file_exists(path)` | logic (follows symlinks; true for directories too) |
+| `read_bytes(path)`, `write_bytes(path, v)` | binary-safe: the bytes as an `ints` (0..255 each); writing a value outside 0..255 is an error |
+
+**Float math.** `sqrt exp log sin cos tan floor ceil round` (float → float), `atan2(y, x)`, `pow(x, y)`, `abs` / `min` / `max` on floats, constants `PI` and `E` (shadowable, like `INT_MAX`). Domain and range errors give the IEEE result instead of raising: `sqrt(-1.0)` and `log(-1.0)` are nan, `log(0.0)` is -inf, `exp(1000.0)` is inf. `round` rounds ties to even (Python's `round`) and returns a float, like `floor` / `ceil`; `int(x)` converts. `min(a, b)` / `max(a, b)` return b only if it is strictly smaller / larger (Python's rule: `min(0.0, -0.0)` is `0.0`). `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` are single instructions in compiled code, hence exact. The others call macOS libm in compiled code; the interpreter uses Python's `math`, which on macOS calls the same libm functions (checked bit for bit in `tests/test_stdlib.py`), and where `math` would raise it calls libm through ctypes. On another platform the transcendental functions could differ in the last ulp.
+
+**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical. The state starts as `rand_seed(0)`. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). One generator per program (per `Interpreter` instance).
+
+**Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
+
+Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). String operations scan with `strlen`, so `s[i]` in a loop over a long string is quadratic.
+
 ## Software numbers: tfloat, rational, decimal
 
 Interpreted by `tern/numbers.py` and compiled to calls into `tern/rt_numbers.c`; there are no literals, so values come from constructor builtins.
@@ -200,7 +248,7 @@ Where each wins: one GPU round trip costs ~130 µs before any work (commit, sche
 
 ## Running the whole model
 
-`examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache. The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:
+`examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache (paths come from optional arguments: model, prompt, tokens out, logits out; defaults under `data/check/forward/`). The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:
 
 `load_model` (records with `.field` access), `row`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `matvec` + `rescale` (the BitLinear), `fmatvec` (tied output head), `rope`, `attend`, `silu`, `argmax`, `save_floats`. Float vectors support elementwise `+ - * /`, with each other or with a float.
 
@@ -363,7 +411,7 @@ Not yet: deadlock detection in compiled code; per-thread allocation buffers (all
 
 ## Not yet
 
-Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
+Strings indexed by code point and slicing syntax (`substr` instead); `Option` / `Result` returns for `env`, `parse_int`, `parse_float` and the file builtins (they return `""` or raise until sum types land). Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
 
 ## Compiled functions are generic
 

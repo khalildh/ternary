@@ -7,6 +7,7 @@ from .runtime import TernError, parse_ternary
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown", "extern"}
 OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":"]
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
 
 
 @dataclass
@@ -61,10 +62,20 @@ def tokenize(src, file=None):
                 raise TernError("trit literal must be '-', '0' or '+'", where())
             add("trit", {"-": -1, "0": 0, "+": 1}[src[i + 1]], 3)
         elif c == '"':
-            j = src.find('"', i + 1)
-            if j < 0:
+            j, chars = i + 1, []  # escapes: \n \t \r \\ \"
+            while j < len(src) and src[j] != '"':
+                if src[j] == "\\":
+                    esc = ESCAPES.get(src[j + 1 : j + 2])
+                    if esc is None:
+                        raise TernError(f"unknown escape {src[j : j + 2]!r} in string", where())
+                    chars.append(esc)
+                    j += 2
+                else:
+                    chars.append(src[j])
+                    j += 1
+            if j >= len(src):
                 raise TernError("unterminated string", where())
-            add("str", src[i + 1 : j], j - i + 1)
+            add("str", "".join(chars), j - i + 1)
         elif c.isalpha() or (c == "_" and src[i + 1 : i + 2].isalnum()):
             j = i
             while j < len(src) and (src[j].isalnum() or src[j] == "_"):
