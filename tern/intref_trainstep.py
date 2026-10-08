@@ -59,9 +59,9 @@ class HP:
     data_seed: int = 12345      # LCG state for the batch starts, in [1, 2^31 - 2]
     gamma: int = 197            # trit accumulator decay, Q16 (3e-3)
     eta: int = 7864             # pressure gain gamma * T / tau, Q16 (3e-3 * 2 / 0.05 = 0.12)
-    lr_embed: int = 16384       # embedding: int8 steps per update, Q16 (0.25)
-    lr_gain: int = 66           # gains: Q16 units per update (1e-3)
-    lr_scale: int = 1678        # weight scales: Q24 units per update (1e-4)
+    lr_embed: int = 131072      # embedding: int8 steps per update, Q16 (2)
+    lr_gain: int = 200          # gains: Q16 units per update (3e-3)
+    lr_scale: int = 8000        # weight scales: Q24 units per update (4.8e-4)
     eval_every: int = 100       # 0: no evaluation during training
     eval_windows: int = 32      # validation windows of T tokens (a multiple of B)
     err_dw: int = 0             # weight-gradient errors: 0 int8 (iqerr8w + outer_acc8), 1 ternary (iqerr3 + outer_acc)

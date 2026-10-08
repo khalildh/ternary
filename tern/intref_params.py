@@ -34,12 +34,12 @@ DOT_MAX = 1 << 62  # within tern's int range (40 trits, ~2^62.4)
 
 
 def idot(a, b, shift):
-    """sum_i rshr(a_i b_i, shift), exact, clamped to +-2^62. |a_i|, |b_i| < 2^31."""
+    """sum_i rshr(a_i b_i, shift), exact, clamped to +-2^62. |a_i|, |b_i| <= 2^31 (saturated int32)."""
     a, b = np.asarray(a, dtype=I64), np.asarray(b, dtype=I64)
     if a.shape != b.shape:
         raise ValueError("idot: lengths differ")
-    if a.size and (np.abs(a).max() >= 1 << 31 or np.abs(b).max() >= 1 << 31):
-        raise ValueError("idot: values must fit int32")
+    if a.size and (np.abs(a).max() > 1 << 31 or np.abs(b).max() > 1 << 31):
+        raise ValueError("idot: values must be within +-2^31")
     if not 0 <= shift <= 62:
         raise ValueError("idot: shift must be in 0..62")
     s = int(rshr(a * b, shift).astype(object).sum()) if a.size else 0

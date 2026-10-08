@@ -95,7 +95,7 @@ int64_t rt_idot(const ints_t *a, const ints_t *b, int64_t shift) {
     if (shift < 0 || shift > 62) rt_error("idot: shift must be in 0..62");
     __int128 s = 0;
     for (int64_t i = 0; i < a->len; i++) {
-        if (iabs(a->v[i]) >= (1LL << 31) || iabs(b->v[i]) >= (1LL << 31)) rt_error("idot: values must fit int32");
+        if (iabs(a->v[i]) > (1LL << 31) || iabs(b->v[i]) > (1LL << 31)) rt_error("idot: values must be within +-2^31");
         s += rshr(a->v[i] * b->v[i], shift);
     }
     return s > DOT_MAX ? DOT_MAX : s < -DOT_MAX ? -DOT_MAX : (int64_t)s;
