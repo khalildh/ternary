@@ -5,4 +5,5 @@ runs/
 .DS_Store
 build/
 .pytest_cache/
-.claude/
+.claude/*
+!.claude/skills/
