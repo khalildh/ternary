@@ -1,0 +1,150 @@
+"""Packed trit vectors (`tvec`) in the (p, n) bit-pair encoding.
+
+Trit i of a vector of length `n` is bit i of two bit planes: p (set where the
+trit is +) and n (set where it is -); 0 is (0, 0). The (1, 1) state is never
+produced. The planes are Python ints used as bitsets, so every op is a few
+whole-vector bit operations:
+
+    a & b (Kleene AND, min):  p = a.p & b.p,  n = a.n | b.n
+    a | b (Kleene OR,  max):  p = a.p | b.p,  n = a.n & b.n
+    -a    (negate):           swap p and n
+    rot a (- -> 0 -> + -> -): p = ~(a.p | a.n) & mask,  n = a.p
+
+tern/rt_tvec.c implements the same ops with NEON over 128-trit chunks; show()
+here must match its printing exactly.
+"""
+
+from .runtime import NEG, POS, ZERO, TRITS, Trit, TernError, digits, trit, wrap
+
+SHOW_CAP = 64  # trits printed before "..."
+
+
+class TVec:
+    __slots__ = ("len", "p", "n")
+
+    def __init__(self, length, p, n):
+        self.len, self.p, self.n = length, p, n
+
+    def mask(self):
+        return (1 << self.len) - 1
+
+    def get(self, i):
+        return ((self.p >> i) & 1) - ((self.n >> i) & 1)
+
+    def __str__(self):
+        shown = min(self.len, SHOW_CAP)
+        s = "".join({1: "+", -1: "-", 0: "0"}[self.get(i)] for i in range(shown))
+        return f"<tvec {self.len}:{s}{'...' if self.len > shown else ''}>"
+
+
+def _need(name, v):
+    if not isinstance(v, TVec):
+        from .interp import type_name  # local import: interp imports this module
+        raise TernError(f"{name}() needs a tvec, got {type_name(v)}")
+    return v
+
+
+def _need_int(name, v):
+    if type(v) is not int:
+        from .interp import type_name
+        raise TernError(f"{name}() needs an int, got {type_name(v)}")
+    return v
+
+
+def from_list(items):
+    """tvec([t0, t1, ...]): element i becomes trit i."""
+    if not isinstance(items, list):
+        raise TernError("tvec() needs a list of trits")
+    p = n = 0
+    for i, t in enumerate(items):
+        if not isinstance(t, Trit):
+            raise TernError("tvec() needs a list of trits")
+        if t.v == 1:
+            p |= 1 << i
+        elif t.v == -1:
+            n |= 1 << i
+    return TVec(len(items), p, n)
+
+
+def of_int(x):
+    """tvec_of(x): the 40 balanced digits of x, least significant first."""
+    p = n = 0
+    for i, d in enumerate(digits(_need_int("tvec_of", x))):
+        if d == 1:
+            p |= 1 << i
+        elif d == -1:
+            n |= 1 << i
+    return TVec(TRITS, p, n)
+
+
+def zeros(length):
+    if _need_int("tvec_zeros", length) < 0:
+        raise TernError(f"tvec_zeros() got a negative length {length}")
+    return TVec(length, 0, 0)
+
+
+def get(v, i):
+    _need("tvec_get", v)
+    _need_int("tvec_get", i)
+    if not 0 <= i < v.len:
+        raise TernError(f"index {i} out of range for length {v.len}")
+    return trit(v.get(i))
+
+
+def to_list(v):
+    _need("tvec_list", v)
+    return [trit(v.get(i)) for i in range(v.len)]
+
+
+def to_int(v):
+    """Trit i has weight 3^i; trits past the 40th are dropped (symmetric wrap)."""
+    _need("tvec_int", v)
+    return wrap(sum(v.get(i) * 3**i for i in range(min(v.len, TRITS))))
+
+
+def count(v, t):
+    _need("tvec_count", v)
+    if not isinstance(t, Trit):
+        raise TernError("tvec_count() needs a trit")
+    if t.v == 1:
+        return v.p.bit_count()
+    if t.v == -1:
+        return v.n.bit_count()
+    return v.len - (v.p | v.n).bit_count()
+
+
+def all_(v):
+    """Kleene AND (min) over the vector; '+' when empty."""
+    _need("tvec_all", v)
+    return NEG if v.n else POS if v.p.bit_count() == v.len else ZERO
+
+
+def any_(v):
+    """Kleene OR (max) over the vector; '-' when empty."""
+    _need("tvec_any", v)
+    return POS if v.p else NEG if v.n.bit_count() == v.len else ZERO
+
+
+def binary(op, a, b):
+    if a.len != b.len:
+        raise TernError(f"'{op}' on tvecs of lengths {a.len} and {b.len}")
+    if op == "&":
+        return TVec(a.len, a.p & b.p, a.n | b.n)
+    if op == "|":
+        return TVec(a.len, a.p | b.p, a.n & b.n)
+    raise TernError(f"'{op}' is not defined on tvecs")
+
+
+def negate(v):
+    return TVec(v.len, v.n, v.p)
+
+
+def rotate(v):
+    return TVec(v.len, ~(v.p | v.n) & v.mask(), v.p)
+
+
+BUILTINS = {
+    "tvec": from_list, "tvec_of": of_int, "tvec_zeros": zeros, "tvec_get": get,
+    "tvec_len": lambda v: _need("tvec_len", v).len, "tvec_list": to_list, "tvec_int": to_int,
+    "tvec_count": count, "tvec_all": all_, "tvec_any": any_,
+}

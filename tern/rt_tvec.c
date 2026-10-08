@@ -1,0 +1,184 @@
+// Packed trit vectors (tvec) for compiled tern programs; linked next to rt.c.
+//
+// (p, n) bit-pair encoding: bit i of p is set where trit i is +, of n where it
+// is -; 0 is (0, 0) and (1, 1) is never produced. Planes are allocated in whole
+// 128-bit chunks so every op is a NEON loop over 128 trits at a time:
+//   a & b (min): p = a.p & b.p, n = a.n | b.n
+//   a | b (max): p = a.p | b.p, n = a.n & b.n
+//   -a:          swap the plane pointers (values are immutable, so planes are shared)
+//   rot a:       p = ~(a.p | a.n) (tail bits cleared), n = a.p
+// Padding bits past len are always zero. Semantics and printing must match
+// tern/tvec.py; tests/test_tvec.py checks that differentially.
+
+#include <arm_neon.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct { int64_t len; uint64_t *p, *n; } tvec_t;
+typedef struct { int64_t len, cap; int64_t *items; } list_t;  // must match rt.c
+
+void rt_error(const char *msg);
+list_t *rt_list_new(void);
+void rt_list_push(list_t *l, int64_t v);
+
+static char errbuf[160];
+
+static int64_t chunks(int64_t len) { return (len + 127) / 128; }
+
+static tvec_t *tvec_new(int64_t len) {
+    tvec_t *v = malloc(sizeof *v);
+    int64_t words = 2 * (chunks(len) ? chunks(len) : 1);
+    v->len = len;
+    v->p = calloc(words, sizeof(uint64_t));
+    v->n = calloc(words, sizeof(uint64_t));
+    return v;
+}
+
+static void set_trit(tvec_t *v, int64_t i, int64_t t) {
+    if (t > 0) v->p[i >> 6] |= 1ULL << (i & 63);
+    if (t < 0) v->n[i >> 6] |= 1ULL << (i & 63);
+}
+
+static int64_t get_trit(const tvec_t *v, int64_t i) {
+    return (int64_t)((v->p[i >> 6] >> (i & 63)) & 1) - (int64_t)((v->n[i >> 6] >> (i & 63)) & 1);
+}
+
+tvec_t *rt_tvec(const list_t *l) {
+    tvec_t *v = tvec_new(l->len);
+    for (int64_t i = 0; i < l->len; i++) set_trit(v, i, l->items[i]);
+    return v;
+}
+
+tvec_t *rt_tvec_of(int64_t x) {  // 40 balanced digits, least significant first
+    tvec_t *v = tvec_new(40);
+    __int128 a = x;
+    for (int i = 0; i < 40; i++) {
+        int r = (int)(((a % 3) + 3) % 3);
+        if (r == 2) r = -1;
+        set_trit(v, i, r);
+        a = (a - r) / 3;
+    }
+    return v;
+}
+
+tvec_t *rt_tvec_zeros(int64_t len) {
+    if (len < 0) {
+        snprintf(errbuf, sizeof errbuf, "tvec_zeros() got a negative length %lld", (long long)len);
+        rt_error(errbuf);
+    }
+    return tvec_new(len);
+}
+
+int64_t rt_tvec_len(const tvec_t *v) { return v->len; }
+
+int64_t rt_tvec_get(const tvec_t *v, int64_t i) {
+    if (i < 0 || i >= v->len) {
+        snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)v->len);
+        rt_error(errbuf);
+    }
+    return get_trit(v, i);
+}
+
+list_t *rt_tvec_list(const tvec_t *v) {
+    list_t *l = rt_list_new();
+    for (int64_t i = 0; i < v->len; i++) rt_list_push(l, get_trit(v, i));
+    return l;
+}
+
+int64_t rt_tvec_int(const tvec_t *v) {  // trit i has weight 3^i; trits past the 40th are dropped
+    int64_t top = v->len < 40 ? v->len : 40;
+    __int128 x = 0;
+    for (int64_t i = top - 1; i >= 0; i--) x = x * 3 + get_trit(v, i);
+    return (int64_t)x;
+}
+
+// ---- trit-wise logic, 128 trits per NEON op
+
+static void same_len(const char *op, const tvec_t *a, const tvec_t *b) {
+    if (a->len != b->len) {
+        snprintf(errbuf, sizeof errbuf, "'%s' on tvecs of lengths %lld and %lld", op, (long long)a->len,
+                 (long long)b->len);
+        rt_error(errbuf);
+    }
+}
+
+tvec_t *rt_tvec_and(const tvec_t *a, const tvec_t *b) {  // Kleene AND = min
+    same_len("&", a, b);
+    tvec_t *r = tvec_new(a->len);
+    for (int64_t c = 0; c < chunks(a->len); c++) {
+        vst1q_u64(r->p + 2 * c, vandq_u64(vld1q_u64(a->p + 2 * c), vld1q_u64(b->p + 2 * c)));
+        vst1q_u64(r->n + 2 * c, vorrq_u64(vld1q_u64(a->n + 2 * c), vld1q_u64(b->n + 2 * c)));
+    }
+    return r;
+}
+
+tvec_t *rt_tvec_or(const tvec_t *a, const tvec_t *b) {  // Kleene OR = max
+    same_len("|", a, b);
+    tvec_t *r = tvec_new(a->len);
+    for (int64_t c = 0; c < chunks(a->len); c++) {
+        vst1q_u64(r->p + 2 * c, vorrq_u64(vld1q_u64(a->p + 2 * c), vld1q_u64(b->p + 2 * c)));
+        vst1q_u64(r->n + 2 * c, vandq_u64(vld1q_u64(a->n + 2 * c), vld1q_u64(b->n + 2 * c)));
+    }
+    return r;
+}
+
+tvec_t *rt_tvec_neg(const tvec_t *a) {  // swap planes: no per-trit work at all
+    tvec_t *r = malloc(sizeof *r);
+    r->len = a->len, r->p = a->n, r->n = a->p;
+    return r;
+}
+
+tvec_t *rt_tvec_rot(const tvec_t *a) {  // - -> 0 -> + -> -: new + = old 0, new - = old +
+    tvec_t *r = tvec_new(a->len);
+    int64_t nc = chunks(a->len);
+    for (int64_t c = 0; c < nc; c++) {
+        uint64x2_t p = vld1q_u64(a->p + 2 * c), n = vld1q_u64(a->n + 2 * c);
+        uint64x2_t mask = vdupq_n_u64(~0ULL);
+        if (c == nc - 1 && a->len % 128) {  // clear padding bits in the last chunk
+            int64_t bits = a->len % 128;
+            uint64_t lo = bits >= 64 ? ~0ULL : (1ULL << bits) - 1;
+            uint64_t hi = bits > 64 ? (1ULL << (bits - 64)) - 1 : 0;
+            mask = vcombine_u64(vcreate_u64(lo), vcreate_u64(hi));
+        }
+        vst1q_u64(r->p + 2 * c, vbicq_u64(mask, vorrq_u64(p, n)));
+        vst1q_u64(r->n + 2 * c, p);
+    }
+    return r;
+}
+
+// ---- reductions
+
+static int64_t popcount(const uint64_t *plane, int64_t len) {
+    int64_t total = 0;
+    for (int64_t c = 0; c < chunks(len); c++)
+        total += vaddvq_u8(vcntq_u8(vreinterpretq_u8_u64(vld1q_u64(plane + 2 * c))));
+    return total;
+}
+
+int64_t rt_tvec_count(const tvec_t *v, int64_t t) {
+    int64_t pos = popcount(v->p, v->len), neg = popcount(v->n, v->len);
+    return t > 0 ? pos : t < 0 ? neg : v->len - pos - neg;
+}
+
+int64_t rt_tvec_all(const tvec_t *v) {  // Kleene AND over the vector; '+' when empty
+    if (popcount(v->n, v->len)) return -1;
+    return popcount(v->p, v->len) == v->len ? 1 : 0;
+}
+
+int64_t rt_tvec_any(const tvec_t *v) {  // Kleene OR over the vector; '-' when empty
+    if (popcount(v->p, v->len)) return 1;
+    return popcount(v->n, v->len) == v->len ? -1 : 0;
+}
+
+// ---- printing: <tvec LEN:digits> with index 0 first, capped at 64 digits then "..."
+
+void rt_print_tvec(const tvec_t *v) {
+    int64_t shown = v->len < 64 ? v->len : 64;
+    printf("<tvec %lld:", (long long)v->len);
+    for (int64_t i = 0; i < shown; i++) {
+        int64_t t = get_trit(v, i);
+        putchar(t > 0 ? '+' : t < 0 ? '-' : '0');
+    }
+    printf("%s>", v->len > shown ? "..." : "");
+}
