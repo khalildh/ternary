@@ -37,7 +37,7 @@ interpreter → run compiled → compare outputs. A program must behave the same
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).
 - No implicit numeric conversion (`1 + 1.5` is an error): `float(n)`, `int(x)` (rounds).
   No exponent float literals (`1e5` is an error).
-- No `a[i] = v`, no `+=`, no `for`/`break`/`continue`, no lambdas, no string ops (no `+`, `==`,
+- `a[i] = v` works on lists/ints/floats; no `+=`, no plain `for` (only `parallel for`), no `break`/`continue`, no lambdas, no string ops (no `+`, `==`,
   indexing), no `sqrt`. Lists: `[..]`, `l[i]`, `len`, `push` only.
 - Compiled code can't `print` a list (print elements). Functions return only via `return expr`.
 - `match` must be exhaustive (`_` for ints).

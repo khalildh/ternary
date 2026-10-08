@@ -41,7 +41,6 @@ def interp_error(src):
     ("print(not true)", "expected ','", None),
     ("let s = 1 // comment", "unexpected '/'", "#"),
     ("print(1.5e3)", "expected ',', got 'e3'", "exponent"),
-    ("let a = [1]\na[0] = 2", "expected end of statement, got '='", "element assignment"),
     ("let x = 1\nx += 1", "unexpected '='", "x = x + 1"),
     ("print(1 == 1 && 2 == 2)", "unexpected '&'", "single `&`"),
     ("let x = 1 +\n  2", "unexpected 'newline'", "one line"),

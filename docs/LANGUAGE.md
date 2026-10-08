@@ -51,8 +51,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    `rational(n)`, `decimal(n)`, `tfloat(n)`. Float literals need digits on both sides of the
    dot (`1.0`, `0.5`, not `1.` or `.5`) and **have no exponent**: `1e5` / `1.5e-3` are errors;
    write `100000.0` or `1.5 / 1000.0`.
-9. **No element assignment, no `+=`.** `a[i] = v` and `x += 1` don't exist. Lists grow with
-   `push(l, v)` only; to "change" an element build a new list (see idioms). Write `x = x + 1`.
+9. **No `+=`.** `x += 1` doesn't exist; write `x = x + 1`. Element assignment `a[i] = v` works
+   on lists, `ints` and `floats` vectors (bounds-checked like reads), not on tvecs or strings.
 10. **Strings are opaque**: only literals, `print` and file paths. No concatenation (`"a" +
     "b"`), no `==`, no indexing, no escapes (`"\n"` is a backslash and an n). Print several
     values with `print(a, b, c)` (joined by single spaces).
@@ -343,18 +343,11 @@ long as the calls run after both `fn` statements.
   in the interpreter.
 
 ```tern
-fn set(l, i, v) {          # "assign" l[i] = v by copying (no element assignment)
-    let out = []
-    let j = 0
-    while j < len(l) {
-        if j == i { push(out, v) } else { push(out, l[j]) }
-        j = j + 1
-    }
-    return out
-}
 let grid = [[1, 2], [3, 4]]
-let l = set([10, 20, 30], 1, 99)
-print(l[0], l[1], l[2], grid[1][0], len(grid))   # expect: 10 99 30 3 2
+let l = [10, 20, 30]
+l[1] = 99                  # element assignment (lists, ints, floats; bounds-checked)
+grid[1][0] = 7
+print(l[0], l[1], l[2], grid[1][0], len(grid))   # expect: 10 99 30 7 2
 ```
 
 ## 11. Numbers
@@ -503,12 +496,6 @@ print(s // 2)
 ```tern error
 print(1.5e3)
 # error: expected ',', got 'e3'
-```
-
-```tern error
-let a = [1, 2, 3]
-a[0] = 5
-# error: expected end of statement, got '='
 ```
 
 ```tern error

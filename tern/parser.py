@@ -131,6 +131,25 @@ class While(Node):
     body: Block
 
 
+@dataclass
+class SetIndex(Node):
+    """Element assignment `obj[index] = value` (lists, ints and float vectors)."""
+    obj: Node
+    index: Node
+    value: Node
+
+
+@dataclass
+class ParFor(Node):
+    """`parallel for var in lo..hi { body }` (target "cpu") or `gpu parallel for ...` ("gpu").
+    Means the sequential loop over lo <= var < hi; see tern/parallel.py for what the body may do."""
+    var: str
+    lo: Node
+    hi: Node
+    body: Block
+    target: str
+
+
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
@@ -232,7 +251,33 @@ class Parser:
         if t.kind == "name" and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "=":
             self.i += 2
             return Assign(t.pos, t.value, self.expression())
-        return self.expression()
+        if self.at_word("parallel", 0) and self.at_word("for", 1):
+            return self.par_for("cpu")
+        if self.at_word("gpu", 0) and self.at_word("parallel", 1) and self.at_word("for", 2):
+            self.advance()
+            return self.par_for("gpu")
+        expr = self.expression()
+        if isinstance(expr, Index) and self.at_op("="):
+            self.advance()
+            return SetIndex(expr.pos, expr.obj, expr.index, self.expression())
+        return expr
+
+    def at_word(self, word, ahead):
+        """`parallel`, `gpu`, `for` and `in` are ordinary names except in this statement form."""
+        t = self.toks[min(self.i + ahead, len(self.toks) - 1)]
+        return t.kind == "name" and t.value == word
+
+    def par_for(self, target):
+        pos = self.advance().pos  # parallel
+        self.advance()  # for
+        var = self.expect("name").value
+        if not self.at_word("in", 0):
+            raise TernError(f"expected 'in', got {self.tok.value!r}", self.tok.pos)
+        self.advance()
+        lo = self.expression()
+        self.expect("op", "..")
+        hi = self.expression()
+        return ParFor(pos, var, lo, hi, self.block(), target)
 
     def if_statement(self):
         pos = self.expect("keyword", "if").pos

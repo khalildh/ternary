@@ -223,8 +223,8 @@ HINTS = [
                               "there is no line continuation (only { } blocks and match arms span lines). "
                               "Split long expressions with intermediate `let`s."),
     (r"expected ',', got 'e-?\d*'", "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
-    (r"expected end of statement, got '='", "there is no element assignment `a[i] = v`: build a new list "
-                                            "(see `set` in docs/LANGUAGE.md) or keep values in separate variables."),
+    (r"expected end of statement, got '='", "only a variable or an element `a[i]` can be assigned; there is "
+                                            "no `+=` or field assignment: write `x = x + 1`."),
     (r"unexpected 'else'", "`else` must be on the same line as the closing `}`: `} else {`."),
     (r"unexpected 'if'", "`if` is a statement, not an expression: use `match` for a value, "
                          "e.g. `let y = match c { true => 1, _ => 2 }`."),
@@ -242,9 +242,8 @@ LINE_HINTS = [
     (re.compile(r"&&"), "logic AND is `&`, not `&&`."),
     (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
     (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
-    (re.compile(r"\w\]\s*=[^=]"), "there is no element assignment `a[i] = v`: build a new list instead."),
     (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
-    (re.compile(r"\b(for|break|continue)\b"), "there is no for / break / continue: use while, and return from a function to stop early."),
+    (re.compile(r"\b(for|break|continue)\b"), "there is no plain for loop (only `parallel for i in a..b` with independent iterations) and no break / continue: use while, and return from a function to stop early."),
     (re.compile(r"\d\.?\d*[eE][+-]?\d"), "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
     (re.compile(r"\belse\b"), "`else` must be on the same line as the `}` before it."),
 ]
