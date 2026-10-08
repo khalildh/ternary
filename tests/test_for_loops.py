@@ -312,6 +312,27 @@ fn sq(break) {
 }
 print(sq(5))
 """, ["6 2 1 4", "1.5", "7", "25"]),
+    "tuple_patterns": ("""
+let pairs = [(1, "a"), (2, "b"), (3, "c")]
+for (n, s) in pairs {
+    if n == 2 {
+        continue
+    }
+    print(n, s)
+}
+let fs = []
+for (n, _) in pairs {
+    fn get() {
+        return n * 100
+    }
+    push(fs, get)
+}
+print(fs[0](), fs[2]())
+fn for(x) {
+    return x + 1
+}
+print(for(1))
+""", ["1 a", "3 c", "100 300", "2"]),
     "runtime_error_in_loop": ("""
 let xs = [1, 2, 0, 4]
 for x in xs {

@@ -230,10 +230,20 @@ HINTS = [
     (r"undefined name '(.+?)'", _undefined),
     (r"non-exhaustive match on integers", "integer matches need a `_ => ...` arm."),
     (r"non-exhaustive match: missing (.+)", lambda m, *_: f"add arms for {m.group(1)}, or a `_ => ...` arm."),
-    (r"match patterns mix", "a match's patterns must all be trits, all logic or all ints (plus `_`); "
-                            "convert the subject with `logic(t)` / `trit(b)` / `int(t)`."),
-    (r"match pattern must be", "patterns are trit literals, true/false/unknown, integer literals or `_`; "
-                               "no strings, floats, ranges or bindings."),
+    (r"match patterns mix", "a match's patterns must all have the subject's type (trits, logic, ints, one "
+                            "sum type, tuples of one length); convert a trit / logic subject with `logic(t)` / "
+                            "`trit(b)` / `int(t)`."),
+    (r"match pattern must be", "patterns are literals (trit, true/false/unknown, integer), `_`, names, "
+                               "constructors `Some(x)`, tuples `(a, b)` and records `P { x, .. }`; no strings, "
+                               "floats or ranges."),
+    (r"refutable pattern in let", "`let` only takes patterns that always match (names, tuples, records); "
+                                  "use `match` for constructors and literals."),
+    (r"is a constructor and cannot be bound", "uppercase constructor names are reserved; use a lowercase name."),
+    (r"is bound twice in one pattern", "use different names, and compare them in a guard: `(a, b) if a == b =>`."),
+    (r"unknown constructor '(.+?)'", "declare it with `type T = ... | Name(...)`, or import it from its module."),
+    (r"record pattern .* is missing", "name every field, or end the pattern with `..` to ignore the rest."),
+    (r"literal is missing", "give every field, or copy the rest from another value: `T { f: v, ..other }`."),
+    (r"type declarations are only allowed at top level", "move the `type` declaration to the top level of the file."),
     (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
@@ -374,12 +384,10 @@ def check_source(src, path=None):
     generation): a list of Diagnostics, errors first. The checker stops at the first error, so
     there is at most one. An error inside an imported module has .file set (and is diagnosed
     against that file's source)."""
-    from . import parser as P
-    from .compiler import Checker
-    from .modules import Linker
+    from .compiler import Checker, load_program
     diags = []
     try:
-        Checker().program(Linker().link(P.parse(src), path))
+        Checker().program(load_program(src, path))
     except TernError as e:
         if e.file:
             d = diagnose(e, Path(e.file).read_text())
