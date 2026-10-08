@@ -199,6 +199,12 @@ HINTS = [
                                      "e.g. `let d = x[i] - m` on one line, then `d * d` on the last."),
     (r"a reduction body cannot write arrays", "reductions only compute values; write arrays in a separate "
                                               "`parallel for` before or after."),
+    (r"cannot hold a function \(", "values crossing a task boundary (spawn arguments, messages, task results) "
+     "may not contain functions, also inside records, sum values or tuples: send data (e.g. a sum type naming "
+     "the operation) and call the function in the receiving task"),
+    (r"the task would share the (list|mutable vector|function value) '(.+?)'",
+     lambda m, *_: f"pass {m.group(2)} to the spawned function as an argument (it is deep-copied, including lists "
+     "and int / float vectors inside records, sum values and tuples), or send it on a channel"),
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
@@ -362,14 +368,17 @@ def render(d, src="", filename="<input>"):
 
 
 def check_source(src, path=None):
-    """Parse, link imports (relative to path) and type-check with the compiler's Checker (no code
-    generation): a list of Diagnostics, errors first. The checker stops at the first error, so
+    """Parse, link imports (relative to path), type-check with the compiler's Checker and generate
+    the assembly (not assembled: code generation checks each instance of generic code): a list of Diagnostics, errors first. The checker stops at the first error, so
     there is at most one. An error inside an imported module has .file set (and is diagnosed
     against that file's source)."""
-    from .compiler import Checker, load_program
+    from .compiler import Checker, CodeGen, load_program
     diags = []
     try:
-        Checker().program(load_program(src, path))
+        prog = load_program(src, path)
+        checker = Checker()
+        checker.program(prog)
+        CodeGen(checker).program(prog)  # per-instance checks of generic code (e.g. task boundaries)
     except TernError as e:
         if e.file:
             d = diagnose(e, Path(e.file).read_text())

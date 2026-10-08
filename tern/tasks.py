@@ -14,14 +14,17 @@ pending, the program has deadlocked: that is a runtime error. When the main prog
 remaining tasks are abandoned (as when a compiled program returns from main).
 
 Values crossing a task boundary (spawn arguments, sent messages, join results) are copied if
-they are lists (deeply), so tasks never share a mutable list; everything else is immutable.
+they are mutable (lists, int / float vectors, and records / sum values / tuples holding them,
+deeply: copy_value), so tasks never share mutable state; everything else is immutable.
 """
 
 import random
 import threading
 from collections import deque
 
+from . import datatypes as D
 from .runtime import FALSE, TRUE, UNKNOWN, Logic, TernError
+from .tensors import FloatVector, IntVector
 
 YIELD_PROBABILITY = 0.25  # seeded runs: chance of a preemption at each yield point
 
@@ -40,6 +43,7 @@ class TaskError(TernError):
 
     def __init__(self, err):
         Exception.__init__(self, str(err))
+        self.file = getattr(err, "file", None)
 
 
 class Channel:
@@ -79,10 +83,23 @@ class Task:
 
 
 def copy_value(v):
-    """Lists are copied (deeply) when they cross a task boundary; other values are immutable."""
-    if isinstance(v, list):
+    """Mutable values are copied (deeply) when they cross a task boundary: lists, int / float
+    vectors, and the records, sum values and tuples that hold them, at any depth (as the compiled
+    code does from the static type). Everything else is immutable, or a channel / task handle."""
+    t = type(v)
+    if t is list:
         return [copy_value(x) for x in v]
-    if isinstance(v, Recv):
+    if t is tuple:
+        return tuple(copy_value(x) for x in v)
+    if t is D.Variant:
+        return D.Variant(v.tname, v.ctor, v.tag, tuple(copy_value(x) for x in v.args)) if v.args else v
+    if t is D.RecordVal:
+        return D.RecordVal(v.tname, {k: copy_value(x) for k, x in v.fields.items()})
+    if t is IntVector:
+        return IntVector(v.values)
+    if t is FloatVector:
+        return FloatVector(v.data.copy())
+    if t is Recv:
         return Recv(v.ok, copy_value(v.value))
     return v
 
