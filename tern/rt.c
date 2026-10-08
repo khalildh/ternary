@@ -345,9 +345,12 @@ void rt_print_ints(const ints_t *x) {
 // a pointer. Float math is f64 like the interpreter's numpy-backed builtins.
 
 #include <math.h>
+#include <arm_neon.h>
+#include <dispatch/dispatch.h>
+#include <Accelerate/Accelerate.h>
 
 typedef struct { int64_t len; double *v; } fvec_t;
-typedef struct { int64_t rows, cols; double *v; } fmat_t;
+typedef struct { int64_t rows, cols; double *v; float *f; } fmat_t;  // f: f32 storage (v NULL) when the file is f32
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
 typedef struct { trits_t *w; double scale; } bitlinear_t;
 typedef struct { ints_t *ints; double scale; } quant_t;
@@ -363,10 +366,18 @@ typedef struct { fmat_t *embed; fvec_t *norm; int64_t n_heads; list_t *layers; }
 
 static double bits_to_f(int64_t b) { double d; memcpy(&d, &b, 8); return d; }
 
-static fvec_t *fvec_new(int64_t len) {
-    fvec_t *x = malloc(sizeof *x);
+// Header and data in one allocation (the data is 16-byte aligned after the 16-byte header).
+static fvec_t *fvec_alloc(int64_t len) {  // uninitialized
+    fvec_t *x = malloc(sizeof *x + sizeof(double) * (len ? len : 1));
     x->len = len;
-    x->v = calloc(len ? len : 1, sizeof(double));
+    x->v = (double *)(x + 1);
+    return x;
+}
+
+static fvec_t *fvec_new(int64_t len) {  // zeroed
+    fvec_t *x = calloc(1, sizeof *x + sizeof(double) * (len ? len : 1));
+    x->len = len;
+    x->v = (double *)(x + 1);
     return x;
 }
 
@@ -450,6 +461,11 @@ void rt_print_floats(const fvec_t *x) {
 void rt_print_fmatrix(const fmat_t *m) { printf("<floats %lldx%lld>", (long long)m->rows, (long long)m->cols); }
 
 // -- float vector builtins (same formulas as tern/tensors.py)
+//
+// Hot path of a decoder step. Loops are written with restrict pointers and several
+// accumulators (or NEON) so they vectorize; the tied output head (fmatvec) reads the
+// embedding as stored (f32), accumulates in f64 and runs on all cores via GCD. Summation order differs from numpy, so results agree
+// to rounding (~1e-12), not bit for bit.
 
 fvec_t *rt_fvec_binop(int64_t op, const fvec_t *a, const fvec_t *b) {
     if (a->len != b->len) {
@@ -457,102 +473,207 @@ fvec_t *rt_fvec_binop(int64_t op, const fvec_t *a, const fvec_t *b) {
                  (long long)a->len, (long long)b->len);
         rt_error(errbuf);
     }
-    fvec_t *y = fvec_new(a->len);
-    for (int64_t i = 0; i < a->len; i++)
-        y->v[i] = op == '+' ? a->v[i] + b->v[i] : op == '-' ? a->v[i] - b->v[i]
-                : op == '*' ? a->v[i] * b->v[i] : a->v[i] / b->v[i];
+    fvec_t *y = fvec_alloc(a->len);
+    const double *restrict x0 = a->v, *restrict x1 = b->v;
+    double *restrict o = y->v;
+    int64_t n = a->len;
+    switch (op) {
+    case '+': for (int64_t i = 0; i < n; i++) o[i] = x0[i] + x1[i]; break;
+    case '-': for (int64_t i = 0; i < n; i++) o[i] = x0[i] - x1[i]; break;
+    case '*': for (int64_t i = 0; i < n; i++) o[i] = x0[i] * x1[i]; break;
+    default: for (int64_t i = 0; i < n; i++) o[i] = x0[i] / x1[i]; break;
+    }
     return y;
 }
 
 fvec_t *rt_row(const fmat_t *m, int64_t i) {
     check_index(i, m->rows);
-    fvec_t *y = fvec_new(m->cols);
-    memcpy(y->v, m->v + i * m->cols, m->cols * sizeof(double));
+    fvec_t *y = fvec_alloc(m->cols);
+    if (m->f)
+        for (int64_t c = 0; c < m->cols; c++) y->v[c] = m->f[i * m->cols + c];
+    else
+        memcpy(y->v, m->v + i * m->cols, m->cols * sizeof(double));
     return y;
+}
+
+// Dot products of `n` consecutive rows with x, f64 accumulation. 8 independent chains.
+static void dot_rows_f32(const float *restrict w, int64_t cols, const double *restrict x, double *restrict y,
+                         int64_t n) {
+    for (int64_t r = 0; r < n; r++, w += cols) {
+        float64x2_t a0 = vdupq_n_f64(0), a1 = a0, a2 = a0, a3 = a0;
+        int64_t c = 0;
+        for (; c + 8 <= cols; c += 8) {
+            float32x4_t w0 = vld1q_f32(w + c), w1 = vld1q_f32(w + c + 4);
+            a0 = vfmaq_f64(a0, vcvt_f64_f32(vget_low_f32(w0)), vld1q_f64(x + c));
+            a1 = vfmaq_f64(a1, vcvt_high_f64_f32(w0), vld1q_f64(x + c + 2));
+            a2 = vfmaq_f64(a2, vcvt_f64_f32(vget_low_f32(w1)), vld1q_f64(x + c + 4));
+            a3 = vfmaq_f64(a3, vcvt_high_f64_f32(w1), vld1q_f64(x + c + 6));
+        }
+        double s = vaddvq_f64(vaddq_f64(vaddq_f64(a0, a1), vaddq_f64(a2, a3)));
+        for (; c < cols; c++) s += (double)w[c] * x[c];
+        y[r] = s;
+    }
+}
+
+static void dot_rows_f64(const double *restrict w, int64_t cols, const double *restrict x, double *restrict y,
+                         int64_t n) {
+    for (int64_t r = 0; r < n; r++, w += cols) {
+        float64x2_t a0 = vdupq_n_f64(0), a1 = a0, a2 = a0, a3 = a0;
+        int64_t c = 0;
+        for (; c + 8 <= cols; c += 8) {
+            a0 = vfmaq_f64(a0, vld1q_f64(w + c), vld1q_f64(x + c));
+            a1 = vfmaq_f64(a1, vld1q_f64(w + c + 2), vld1q_f64(x + c + 2));
+            a2 = vfmaq_f64(a2, vld1q_f64(w + c + 4), vld1q_f64(x + c + 4));
+            a3 = vfmaq_f64(a3, vld1q_f64(w + c + 6), vld1q_f64(x + c + 6));
+        }
+        double s = vaddvq_f64(vaddq_f64(vaddq_f64(a0, a1), vaddq_f64(a2, a3)));
+        for (; c < cols; c++) s += w[c] * x[c];
+        y[r] = s;
+    }
+}
+
+typedef struct { const fmat_t *m; const double *x; double *y; int64_t chunk; } fmatvec_job;
+
+static void fmatvec_chunk(void *ctx, size_t i) {
+    const fmatvec_job *j = ctx;
+    int64_t r0 = (int64_t)i * j->chunk, n = j->m->rows - r0 < j->chunk ? j->m->rows - r0 : j->chunk;
+    if (j->m->f) dot_rows_f32(j->m->f + r0 * j->m->cols, j->m->cols, j->x, j->y + r0, n);
+    else dot_rows_f64(j->m->v + r0 * j->m->cols, j->m->cols, j->x, j->y + r0, n);
 }
 
 fvec_t *rt_fmatvec(const fmat_t *m, const fvec_t *x) {
     if (x->len != m->cols) rt_error("fmatvec: shape mismatch");
-    fvec_t *y = fvec_new(m->rows);
-    for (int64_t r = 0; r < m->rows; r++) {
-        const double *row = m->v + r * m->cols;
-        double s = 0;
-        for (int64_t c = 0; c < m->cols; c++) s += row[c] * x->v[c];
-        y->v[r] = s;
+    fvec_t *y = fvec_alloc(m->rows);
+    fmatvec_job j = {m, x->v, y->v, 256};
+    size_t chunks = (size_t)((m->rows + j.chunk - 1) / j.chunk);
+    if (m->rows * m->cols < (1 << 16)) {  // small: threads cost more than they save
+        for (size_t i = 0; i < chunks; i++) fmatvec_chunk(&j, i);
+    } else {
+        dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, fmatvec_chunk);
     }
     return y;
 }
 
+static double dot(const double *restrict a, const double *restrict b, int64_t n);
+
+static double dot(const double *restrict a, const double *restrict b, int64_t n) {
+    float64x2_t a0 = vdupq_n_f64(0), a1 = a0, a2 = a0, a3 = a0;
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        a0 = vfmaq_f64(a0, vld1q_f64(a + i), vld1q_f64(b + i));
+        a1 = vfmaq_f64(a1, vld1q_f64(a + i + 2), vld1q_f64(b + i + 2));
+        a2 = vfmaq_f64(a2, vld1q_f64(a + i + 4), vld1q_f64(b + i + 4));
+        a3 = vfmaq_f64(a3, vld1q_f64(a + i + 6), vld1q_f64(b + i + 6));
+    }
+    double s = vaddvq_f64(vaddq_f64(vaddq_f64(a0, a1), vaddq_f64(a2, a3)));
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
 fvec_t *rt_rmsnorm(const fvec_t *x, const fvec_t *w) {
-    double ss = 0;
-    for (int64_t i = 0; i < x->len; i++) ss += x->v[i] * x->v[i];
-    double inv = 1.0 / sqrt(ss / x->len + 1e-5);
-    fvec_t *y = fvec_new(x->len);
-    for (int64_t i = 0; i < x->len; i++) y->v[i] = x->v[i] * inv * w->v[i];
+    double inv = 1.0 / sqrt(dot(x->v, x->v, x->len) / x->len + 1e-5);
+    fvec_t *y = fvec_alloc(x->len);
+    const double *restrict xv = x->v, *restrict wv = w->v;
+    double *restrict o = y->v;
+    for (int64_t i = 0; i < x->len; i++) o[i] = xv[i] * inv * wv[i];
     return y;
 }
 
 quant_t *rt_quantize(const fvec_t *x) {
+    int64_t n = x->len;
+    const double *restrict xv = x->v;
     double mx = 0;
-    for (int64_t i = 0; i < x->len; i++) mx = fmax(mx, fabs(x->v[i]));
-    quant_t *q = malloc(sizeof *q);
-    q->scale = 127.0 / fmax(mx, 1e-5);
-    q->ints = malloc(sizeof *q->ints);
-    q->ints->len = x->len;
-    q->ints->v = malloc(sizeof(int64_t) * (x->len ? x->len : 1));
-    for (int64_t i = 0; i < x->len; i++) q->ints->v[i] = (int64_t)fmin(fmax(nearbyint(x->v[i] * q->scale), -128), 127);
+    for (int64_t i = 0; i < n; i++) mx = fmax(mx, fabs(xv[i]));
+    // One allocation for the record, the ints header and its data.
+    quant_t *q = malloc(sizeof(quant_t) + sizeof(ints_t) + sizeof(int64_t) * (n ? n : 1));
+    q->ints = (ints_t *)(q + 1);
+    q->ints->len = n;
+    q->ints->v = (int64_t *)(q->ints + 1);
+    double s = q->scale = 127.0 / fmax(mx, 1e-5);
+    int64_t *restrict o = q->ints->v;
+    for (int64_t i = 0; i < n; i++) o[i] = (int64_t)fmin(fmax(nearbyint(xv[i] * s), -128), 127);
     return q;
 }
 
 fvec_t *rt_rescale(const ints_t *x, int64_t s_bits) {
     double s = bits_to_f(s_bits);
-    fvec_t *y = fvec_new(x->len);
-    for (int64_t i = 0; i < x->len; i++) y->v[i] = (double)x->v[i] * s;
+    fvec_t *y = fvec_alloc(x->len);
+    const int64_t *restrict xv = x->v;
+    double *restrict o = y->v;
+    for (int64_t i = 0; i < x->len; i++) o[i] = (double)xv[i] * s;
     return y;
 }
+
+// cos/sin of pos * 10000^(-2i/hd), cached for the last (pos, hd): q and k share it.
+static double *rope_cos, *rope_sin;
+static int64_t rope_pos = -1, rope_hd = -1;
 
 fvec_t *rt_rope(const fvec_t *x, int64_t pos, int64_t n_heads) {
     int64_t hd = x->len / n_heads, half = hd / 2;
-    fvec_t *y = fvec_new(x->len);
-    for (int64_t h = 0; h < n_heads; h++) {
-        const double *v = x->v + h * hd;
-        double *o = y->v + h * hd;
+    if (pos != rope_pos || hd != rope_hd) {
+        rope_cos = realloc(rope_cos, sizeof(double) * (half ? half : 1));
+        rope_sin = realloc(rope_sin, sizeof(double) * (half ? half : 1));
         for (int64_t i = 0; i < half; i++) {
             double theta = pos * pow(10000.0, -(double)i * 2.0 / hd);
-            double c = cos(theta), s = sin(theta);
-            o[i] = v[i] * c - v[i + half] * s;
-            o[i + half] = v[i] * s + v[i + half] * c;
+            rope_cos[i] = cos(theta);
+            rope_sin[i] = sin(theta);
         }
+        rope_pos = pos;
+        rope_hd = hd;
+    }
+    fvec_t *y = fvec_alloc(x->len);
+    if (y->len > n_heads * hd) memset(y->v, 0, sizeof(double) * y->len);  // ragged tail stays 0
+    const double *restrict cs = rope_cos, *restrict sn = rope_sin;
+    for (int64_t h = 0; h < n_heads; h++) {
+        const double *restrict v = x->v + h * hd;
+        double *restrict o = y->v + h * hd;
+        for (int64_t i = 0; i < half; i++) {
+            o[i] = v[i] * cs[i] - v[i + half] * sn[i];
+            o[i + half] = v[i] * sn[i] + v[i + half] * cs[i];
+        }
+        if (hd & 1) o[hd - 1] = 0;
     }
     return y;
 }
 
+// Loops run over positions on the outside so each cached key/value vector is read
+// front to back once (it is prefetch-friendly); the arithmetic per element is unchanged.
 fvec_t *rt_attend(const fvec_t *q, const list_t *keys, const list_t *values, int64_t n_heads) {
     int64_t T = keys->len, hd = q->len / n_heads;
     fvec_t *y = fvec_new(q->len);
-    double *w = malloc(sizeof(double) * (T ? T : 1));
+    double w_stack[4096], *w = n_heads * (T + 1) <= 4096 ? w_stack : malloc(sizeof(double) * n_heads * (T + 1));
+    double *sum = w + n_heads * T, sq = sqrt((double)hd);
+    for (int64_t t = 0; t < T; t++) {
+        const double *k = ((const fvec_t *)keys->items[t])->v;
+        for (int64_t h = 0; h < n_heads; h++) w[h * T + t] = dot(q->v + h * hd, k + h * hd, hd) / sq;
+    }
     for (int64_t h = 0; h < n_heads; h++) {
-        double mx = -INFINITY, sum = 0;
-        for (int64_t t = 0; t < T; t++) {
-            const fvec_t *k = (const fvec_t *)keys->items[t];
-            double s = 0;
-            for (int64_t d = 0; d < hd; d++) s += q->v[h * hd + d] * k->v[h * hd + d];
-            w[t] = s / sqrt((double)hd);
-            mx = fmax(mx, w[t]);
-        }
-        for (int64_t t = 0; t < T; t++) sum += (w[t] = exp(w[t] - mx));
-        for (int64_t t = 0; t < T; t++) {
-            const fvec_t *v = (const fvec_t *)values->items[t];
-            for (int64_t d = 0; d < hd; d++) y->v[h * hd + d] += w[t] / sum * v->v[h * hd + d];
+        double *wh = w + h * T, mx = -INFINITY, s = 0;
+        for (int64_t t = 0; t < T; t++) mx = fmax(mx, wh[t]);
+        for (int64_t t = 0; t < T; t++) s += (wh[t] = exp(wh[t] - mx));
+        sum[h] = s;
+    }
+    for (int64_t t = 0; t < T; t++) {
+        const double *v = ((const fvec_t *)values->items[t])->v;
+        for (int64_t h = 0; h < n_heads; h++) {
+            const double *restrict vh = v + h * hd;
+            double *restrict yh = y->v + h * hd;
+            double c = w[h * T + t] / sum[h];
+            for (int64_t d = 0; d < hd; d++) yh[d] += c * vh[d];
         }
     }
-    free(w);
+    if (w != w_stack) free(w);
     return y;
 }
 
 fvec_t *rt_silu(const fvec_t *x) {
-    fvec_t *y = fvec_new(x->len);
-    for (int64_t i = 0; i < x->len; i++) y->v[i] = x->v[i] / (1 + exp(-x->v[i]));
+    fvec_t *y = fvec_alloc(x->len);
+    int n = (int)x->len;
+    const double *restrict xv = x->v;
+    double *restrict o = y->v;
+    for (int i = 0; i < n; i++) o[i] = -xv[i];
+    vvexp(o, o, &n);  // Accelerate's vectorized exp
+    for (int i = 0; i < n; i++) o[i] = xv[i] / (1 + o[i]);
     return y;
 }
 
@@ -691,8 +812,15 @@ model_t *rt_load_model(const char *path) {
     m->embed = malloc(sizeof *m->embed);
     m->embed->rows = shape[0];
     m->embed->cols = shape[1];
-    m->embed->v = malloc(sizeof(double) * shape[0] * shape[1]);
-    for (int64_t i = 0; i < shape[0] * shape[1]; i++) m->embed->v[i] = npz_float_at(e, kind, itemsize, i);
+    m->embed->v = NULL;
+    m->embed->f = NULL;
+    if (kind == 'f' && itemsize == 4) {  // keep f32 as f32: exact, and half the bytes for the output head
+        m->embed->f = malloc(sizeof(float) * shape[0] * shape[1]);
+        memcpy(m->embed->f, e, sizeof(float) * shape[0] * shape[1]);
+    } else {
+        m->embed->v = malloc(sizeof(double) * shape[0] * shape[1]);
+        for (int64_t i = 0; i < shape[0] * shape[1]; i++) m->embed->v[i] = npz_float_at(e, kind, itemsize, i);
+    }
     m->norm = npz_fvec("norm.weight");
     m->n_heads = (int64_t)npz_scalar("n_heads");
     m->layers = rt_list_new();
