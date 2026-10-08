@@ -5,6 +5,7 @@ step differs: each BitLinear's weight gradient is consumed by the trit update in
 the backward pass, so at most one layer's float weights and dW exist at a time.
 
     uv run python -m phase2.train_fused --acc int8 --tokens 1e6 --name p2f-int8
+    uv run python -m phase2.train_fused --acc trit2 --err-dw ternary --err-dx int8 --name p2f-tern
     uv run python -m phase2.train_fused --bench 10 --batch-size 4           # peak memory, fused
     uv run python -m phase2.train_fused --bench 10 --batch-size 4 --mode unfused
 """
@@ -34,6 +35,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--mode", default="fused", choices=MODES)
     p.add_argument("--acc", default="int8", choices=FORMATS)
+    p.add_argument("--err-dw", default="float", choices=["float", "int8", "ternary"],
+                   help="stochastic per-token quantization of the output error for dW (fused only)")
+    p.add_argument("--err-dx", default="float", choices=["float", "int8"],
+                   help="stochastic per-token quantization of the output error for dx (fused only)")
     p.add_argument("--gamma", type=float, default=3e-3)
     p.add_argument("--tau", type=float, default=0.05)
     p.add_argument("--beta", type=float, default=0.99)
@@ -66,7 +71,8 @@ def main():
     warmup = min(args.warmup, total // 10 or 1)
     train_step, state, lf, opt = setup(
         model, acc=args.acc, gamma=optim.cosine(args.gamma, total, warmup), tau=args.tau, beta=args.beta,
-        lr=optim.cosine(args.lr, total, warmup), wd=args.wd, **MODES[args.mode])
+        lr=optim.cosine(args.lr, total, warmup), wd=args.wd, err_dw=args.err_dw, err_dx=args.err_dx,
+        **MODES[args.mode])
     mx.eval(state)
     step_count = mx.zeros((), mx.float32)
     rng = np.random.default_rng(args.seed)
@@ -97,7 +103,7 @@ def main():
     log = open(out / "log.jsonl", "w")
     flips = FlipTracker(model)
     print(f"{args.name}: {n_params / 1e6:.1f}M params ({n_ternary / 1e6:.1f}M ternary), acc={args.acc}, "
-          f"mode={args.mode}, {total} steps")
+          f"mode={args.mode}, err_dw={args.err_dw}, err_dx={args.err_dx}, {total} steps")
 
     train_time, tokens = 0.0, 0
 
@@ -135,7 +141,7 @@ def main():
     n_float = n_params - n_ternary
     ideal_ternary = n_ternary * (TRIT_BITS + BITS[args.acc]) / 8
     summary = dict(
-        run=args.name, mode=args.mode, acc=args.acc, n_params=n_params, n_ternary_params=n_ternary, steps=step,
+        run=args.name, mode=args.mode, acc=args.acc, err_dw=args.err_dw, err_dx=args.err_dx, n_params=n_params, n_ternary_params=n_ternary, steps=step,
         tokens=tokens, final_val_loss=final_val, final_val_ppl=math.exp(final_val), train_time_h=train_time / 3600,
         tokens_per_s=tokens / train_time, peak_mem_gb=peak_memory_gb(),
         bytes_per_param=dict(
