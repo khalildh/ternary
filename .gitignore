@@ -5,3 +5,4 @@ runs/
 .DS_Store
 build/
 .pytest_cache/
+.claude/

@@ -93,4 +93,4 @@ A `.t5` file is a container of named tensors: magic `TRT5`, u16 version (1), u16
 
 ## Not yet
 
-Static types, the `tfloat` / `decimal` / `rational` types, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.
+Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.
