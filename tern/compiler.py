@@ -67,6 +67,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
+RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer update of non-ternary params
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
@@ -216,6 +217,8 @@ class Checker:
         "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
         "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
         "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
+        # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
+        "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
@@ -1785,6 +1788,7 @@ def compile_source(src):
 
 
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M]
+RUNTIMES.append(RUNTIME_INT_PARAMS_C)
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
