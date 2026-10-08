@@ -34,10 +34,12 @@ def repl():
 def main():
     if len(sys.argv) < 2:
         return repl()
+    src = open(sys.argv[1]).read()
     try:
-        Interpreter().run(open(sys.argv[1]).read())
+        Interpreter().run(src)
     except TernError as e:
-        sys.exit(f"{sys.argv[1]}:{e}")
+        from .diagnostics import explain
+        sys.exit(explain(e, src, sys.argv[1]))
 
 
 if __name__ == "__main__":

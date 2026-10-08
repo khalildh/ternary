@@ -8,6 +8,8 @@ uv run python -m tern                      # REPL
 uv run pytest tests                        # tests
 ```
 
+The user-facing language reference (syntax, every builtin, pitfalls, idioms; its examples are tests) is `docs/LANGUAGE.md`. `uv run python -m tern.check file.tern [--json]` type-checks without building and prints each error with the source line, a caret and a fix hint (`tern/diagnostics.py`); interpreter errors get the same treatment.
+
 ## Values
 
 | type | literals | notes |
