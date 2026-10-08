@@ -243,7 +243,7 @@ Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-
 | builtin | device |
 |---|---|
 | `matmul`, `matmul_t` | chosen by `TERN_DEVICE`: `cpu` (default), `gpu`, or `auto` (GPU when rows × cols × T ≥ 2²⁵, roughly T ≥ 57 at 768 × 768) |
-| `matmul_cpu`, `matmul_t_cpu` | the NEON matvec kernel once per token (`matmul_t_cpu` first transposes W on the CPU, every call) |
+| `matmul_cpu`, `matmul_t_cpu` | the NEON kernel per token, as `matvec_batch` (multicore, see below; `matmul_t_cpu` first transposes W on the CPU, every call) |
 | `matmul_gpu`, `matmul_t_gpu` | the GPU; an error if there is no Metal device |
 | `matvec` | NEON, or the GPU (as T = 1) under `TERN_DEVICE=gpu` |
 
@@ -354,7 +354,7 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 
 **dW = Σ s_t e_t ⊗ x_t.** For input column c, dW[:, c] = Eᵀ(out × T, ternary) · v_c with v_c[t] = s_t x_t[c]: Eᵀ is packed like a forward weight matrix (3 tokens per index byte, rows in blocks of 64), v_c is split into balanced base-16 digits (2 when all s·x fit int8, 4 for int16) and each column is the forward kernel over T/3 groups, with int32 output tiles of 64 rows. The fused update consumes those tiles directly (`docs/integer_update.md`).
 
-`uv run python -m tern.bench_train` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
+`uv run python -m tern.bench_train --threads 1` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
 
 | kernel | 768×768 T=1 | T=16 | T=512 | 2048×768 T=512 | 768×2048 T=512 |
 |---|---:|---:|---:|---:|---:|
@@ -368,6 +368,37 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 | unfused: `outer_acc` → ints → `trit_update` | 1.57 ms | 1.78 ms | 4.02 ms | 11.9 ms | 10.9 ms |
 
 At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
+
+### Multicore kernels (`TERN_THREADS`)
+
+The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` in `tern/rt.c`), and the results are **bit-identical to the single-threaded run for every thread count**: items are independent (disjoint outputs, private scratch), and every statistic is an exact integer sum kept per item and added in item order over item boundaries fixed by the shape (at most 64 chunks), never by the thread count. No reduction saturates (sums of squares are u128, flip counts int64). What is split:
+
+| kernel | items |
+|---|---|
+| `matvec` (and `matmul_cpu`) | ranges of 64-row blocks (the lookup tables are built once, then shared) |
+| `matvec_batch` | token ranges (T ≥ 4 × threads, private tables), else (token, row-block range) pairs |
+| `matvec_t` | ranges of 3-column groups of dX |
+| `outer_acc`, `outer_acc8` | input-column ranges / 4-row output ranges |
+| `trit_update`, `trit_update_fused` | ranges of whole 3-column groups (the 3 columns share each index byte, so a group never straddles two threads); the PRNG is a hash of (seed, step, weight index), so the visiting order is irrelevant; the running mean square is reduced over ≤ 64 fixed chunks |
+| `ihead`, `fmatvec` (output heads) | 256-row ranges |
+| `iattend` | heads (only with many cached keys) |
+
+- `TERN_THREADS=n`: worker threads (default: the number of performance cores, `hw.perflevel0.physicalcpu`); `TERN_THREADS=1` is exactly the old single-threaded code path.
+- A call runs on one thread when its estimated single-thread time is below `TERN_PAR_MIN` ns (default 50000): waking GCD workers costs ~5-20 µs, more on a loaded machine, so decode-time `matvec` (T = 1, ≤ 33 µs) stays single-threaded, and mid-sized calls use about one worker per 25 µs of work. `TERN_PAR_MIN=0` parallelizes every call (`tests/test_multicore.py` runs every kernel at 1, 2, 3, 4 and 8 threads that way and compares all outputs byte for byte).
+- Worker threads never allocate from the GC heap or touch GC state (the calling thread keeps the objects alive and, like during any serial kernel, is not at a safepoint until the call returns). A kernel called inside another kernel's item, or on a thread that called `rt_kernel_serial(1)` (data-parallel training workers), runs inline on that thread.
+
+`uv run python -m tern.bench_train --threads 1,10 --runs 3` (best of 3; M4 Pro, 10 performance cores, measured on a **heavily shared machine**: load average 56-69 on 14 cores, so single-call figures vary ±30% between runs; calls under the 50 µs threshold, marked serial, run single-threaded at any setting). ns per call, 1 thread → 10 threads (speedup):
+
+| kernel | 768×768 T=1 | T=16 | T=512 | 2048×768 T=512 | 768×2048 T=512 |
+|---|---:|---:|---:|---:|---:|
+| forward W x (`matvec_batch`) | 11 µs (serial) | 168 → 103 µs (1.6×) | 5.46 → 0.67 ms (8.2×) | 10.7 → 1.57 ms (6.8×) | 10.8 → 2.09 ms (5.2×) |
+| dx: `matvec_t` (walk) | 58 µs (serial) | 787 → 139 µs (5.7×) | 25.1 → 2.50 ms (10×) | 58.0 → 8.71 ms (6.7×) | 56.6 → 8.36 ms (6.8×) |
+| dW: `outer_acc` (int8 x) | 400 → 79 µs (5.1×) | 431 → 93 µs (4.6×) | 4.74 → 0.63 ms (7.6×) | 11.9 → 2.49 ms (4.8×) | 11.2 → 3.34 ms (3.3×) |
+| dW: `outer_acc8` (SDOT) | 210 → 64 µs (3.3×) | 210 → 57 µs (3.7×) | 3.55 → 0.51 ms (7.0×) | 9.24 → 2.30 ms (4.0×) | 8.15 → 2.19 ms (3.7×) |
+| fused gradient + update | 1.29 → 0.24 ms (5.5×) | 1.39 → 0.22 ms (6.4×) | 5.86 → 0.74 ms (7.9×) | 14.4 → 2.66 ms (5.4×) | 11.9 → 1.63 ms (7.3×) |
+| unfused (`outer_acc` → ints → `trit_update`) | 3.2 → 1.0 ms (3.3×) | 3.5 → 1.1 ms (3.2×) | 7.0 → 1.26 ms (5.6×) | 17.6 → 7.0 ms (2.5×) | 17.8 → 6.3 ms (2.8×) |
+
+The unfused figure includes the benchmark's own serial dW^T → row-major copy into the gradient `ints`. Decoding (one token at a time) is dominated by T = 1 matvecs of 5-30 µs, which stay single-threaded; only the output heads (`fmatvec`, `ihead`, parallel before this change too) and long-context `iattend` split. Same machine and load, best of 8 runs: `examples/forward.tern` 326 tokens/s at `TERN_THREADS=1`, 523 at 10; `examples/forward_int.tern` 450 → 535 tokens/s.
 
 ## Calling C: `extern` (unsafe)
 

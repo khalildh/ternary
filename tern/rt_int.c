@@ -17,6 +17,8 @@ void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
 void *rt_alloc_atomic_zeroed(size_t n);
 void rt_error(const char *msg);
+// multicore helper (tern/rt.c): runs fn(ctx, i), 0 <= i < n, on TERN_THREADS workers when `work` (est. ns) is large
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));
 
 // Layouts shared with tern/rt.c.
 typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;
@@ -195,34 +197,42 @@ static int64_t iexp(int64_t d) {  // exp(d / 2^16) in Q30, d <= 0
     return z > 40 ? 0 : rshr(y, z);
 }
 
+typedef struct { const int64_t *q; const list_t *keys, *values; int64_t T, hd, isq, *y; } iattn_job;
+
+static void iattend_head(void *p, int64_t h) {  // one head: its own scores and output slice
+    const iattn_job *j = p;
+    int64_t T = j->T, hd = j->hd;
+    int64_t buf[2048], *s = T <= 2048 ? buf : malloc(sizeof(int64_t) * T);
+    const int64_t *qh = j->q + h * hd;
+    int64_t mx = INT64_MIN;
+    for (int64_t t = 0; t < T; t++) {
+        const int64_t *k = ((const ints_t *)j->keys->items[t])->v + h * hd;
+        int64_t dot = 0;
+        for (int64_t d = 0; d < hd; d++) dot += qh[d] * k[d];
+        s[t] = rshr(dot * j->isq, 2 * F_H + F_ISQ - F_S);
+        if (s[t] > mx) mx = s[t];
+    }
+    int64_t S = 0;
+    for (int64_t t = 0; t < T; t++) S += (s[t] = iexp(s[t] - mx));
+    int64_t *yh = j->y + h * hd;
+    for (int64_t t = 0; t < T; t++) {
+        int64_t p = ((s[t] << F_P) + (S >> 1)) / S;
+        const int64_t *v = ((const ints_t *)j->values->items[t])->v + h * hd;
+        for (int64_t d = 0; d < hd; d++) yh[d] += p * v[d];
+    }
+    for (int64_t d = 0; d < hd; d++) yh[d] = sat(rshr(yh[d], F_P + F_H - F_X), 32);
+    if (s != buf) free(s);
+}
+
 ints_t *rt_iattend(const ints_t *q, const list_t *keys, const list_t *values, int64_t n_heads) {
     int64_t T = keys->len, D = q->len, hd = D / n_heads;
     if (values->len != T || T == 0) rt_error("iattend: need as many values as keys (at least one)");
     int64_t isq = isqrt64((1LL << (2 * F_ISQ)) / hd);
     ints_t *y = ints_alloc(D);
     memset(y->v, 0, sizeof(int64_t) * D);
-    int64_t buf[2048], *s = T <= 2048 ? buf : malloc(sizeof(int64_t) * T);
-    for (int64_t h = 0; h < n_heads; h++) {
-        const int64_t *qh = q->v + h * hd;
-        int64_t mx = INT64_MIN;
-        for (int64_t t = 0; t < T; t++) {
-            const int64_t *k = ((const ints_t *)keys->items[t])->v + h * hd;
-            int64_t dot = 0;
-            for (int64_t d = 0; d < hd; d++) dot += qh[d] * k[d];
-            s[t] = rshr(dot * isq, 2 * F_H + F_ISQ - F_S);
-            if (s[t] > mx) mx = s[t];
-        }
-        int64_t S = 0;
-        for (int64_t t = 0; t < T; t++) S += (s[t] = iexp(s[t] - mx));
-        int64_t *yh = y->v + h * hd;
-        for (int64_t t = 0; t < T; t++) {
-            int64_t p = ((s[t] << F_P) + (S >> 1)) / S;
-            const int64_t *v = ((const ints_t *)values->items[t])->v + h * hd;
-            for (int64_t d = 0; d < hd; d++) yh[d] += p * v[d];
-        }
-        for (int64_t d = 0; d < hd; d++) yh[d] = sat(rshr(yh[d], F_P + F_H - F_X), 32);
-    }
-    if (s != buf) free(s);
+    // heads are independent and each is computed exactly as before: bit-identical for any split
+    iattn_job j = {q->v, keys, values, T, hd, isq, y->v};
+    rt_kernel_par(n_heads, T * n_heads * hd, &j, iattend_head);
     return y;
 }
 
@@ -240,7 +250,7 @@ ints_t *rt_iembed(const imodel_t *M, int64_t token) {
 
 typedef struct { const i8mat_t *E; const int8_t *q; int64_t a; int64_t *out; int64_t chunk; } head_job;
 
-static void head_chunk(void *ctx, size_t ci) {
+static void head_chunk(void *ctx, int64_t ci) {
     const head_job *j = ctx;
     int64_t r0 = (int64_t)ci * j->chunk, r1 = r0 + j->chunk < j->E->rows ? r0 + j->chunk : j->E->rows;
     int64_t cols = j->E->cols;
@@ -275,11 +285,8 @@ ints_t *rt_ihead(const imodel_t *M, const iquant_t *x) {
     }
     ints_t *y = ints_alloc(E->rows);
     head_job j = {E, q, x->scale, y->v, 256};
-    size_t chunks = (size_t)((E->rows + j.chunk - 1) / j.chunk);
-    if (E->rows * E->cols < (1 << 16))
-        for (size_t i = 0; i < chunks; i++) head_chunk(&j, i);
-    else
-        dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, head_chunk);
+    // rows are independent (exact int dot products): any split is bit-identical
+    rt_kernel_par((E->rows + j.chunk - 1) / j.chunk, E->rows * E->cols / 16, &j, head_chunk);
     if (q != qbuf) free(q);
     return y;
 }
