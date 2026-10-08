@@ -1,0 +1,19 @@
+[project]
+name = "ternary"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.11"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "mlx>=0.32.3",
+    "numpy>=2.4.6",
+    "tokenizers>=0.23.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

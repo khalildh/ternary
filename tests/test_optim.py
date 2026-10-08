@@ -1,0 +1,50 @@
+import mlx.core as mx
+
+from phase0.optim import LatentFree
+
+
+def step(opt, g, p, state):
+    opt.state["step"] = opt.step + 1
+    return opt.apply_single(g, p, state)
+
+
+def fresh(opt, p):
+    state = {}
+    opt.init_single(p, state)
+    return state
+
+
+def test_steps_against_pressure_and_clips():
+    opt = LatentFree(gamma=1.0, tau=0.5)  # gamma=1: accumulator equals the normalized gradient
+    p = mx.array([1.0, 0.0, -1.0, 1.0, -1.0, 0.0])
+    g = mx.array([1.0, 1.0, 1.0, -1.0, -1.0, 0.1])  # positive gradient pushes the trit down
+    new = step(opt, g, p, fresh(opt, p))
+    assert new.tolist() == [0.0, -1.0, -1.0, 1.0, 0.0, 0.0]
+
+
+def test_reset_only_where_trit_moved():
+    opt = LatentFree(gamma=1.0, tau=0.5, reset="zero")
+    p = mx.array([1.0, -1.0])
+    state = fresh(opt, p)
+    step(opt, mx.array([1.0, 1.0]), p, state)  # first moves down; second is already at -1
+    a = state["a"].tolist()
+    assert a[0] == 0.0 and a[1] > 0.5
+
+
+def test_gradient_scale_does_not_matter():
+    p = mx.array([0.0, 0.0, 0.0, 0.0])
+    g = mx.array([1.0, -1.0, 0.2, -0.2])
+    results = []
+    for scale in (1e-6, 1.0, 1e6):
+        opt = LatentFree(gamma=1.0, tau=0.5)
+        results.append(step(opt, g * scale, p, fresh(opt, p)).tolist())
+    assert results[0] == results[1] == results[2] == [-1.0, 1.0, 0.0, 0.0]
+
+
+def test_soft_flips_never_below_tau_always_above_two_tau():
+    opt = LatentFree(gamma=1.0, tau=0.4, flip="soft")
+    p = mx.zeros((1000,))
+    g = mx.concatenate([mx.full((500,), 0.3), mx.full((500,), 1.2)])
+    # normalized: rms = sqrt((0.09 + 1.44) / 2) ~= 0.875 -> 0.34 (< tau) and 1.37 (> 2 tau)
+    new = step(opt, g, p, fresh(opt, p))
+    assert mx.all(new[:500] == 0).item() and mx.all(new[500:] == -1).item()
