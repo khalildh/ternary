@@ -35,9 +35,9 @@ def main():
     if len(sys.argv) < 2:
         return repl()
     try:
-        Interpreter().run(open(sys.argv[1]).read())
-    except TernError as e:
-        sys.exit(f"{sys.argv[1]}:{e}")
+        Interpreter().run_file(sys.argv[1])
+    except TernError as e:  # errors in imported modules already name their file
+        sys.exit(str(e) if e.file else f"{sys.argv[1]}:{e}")
 
 
 if __name__ == "__main__":

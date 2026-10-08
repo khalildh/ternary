@@ -131,6 +131,16 @@ class While(Node):
     body: Block
 
 
+@dataclass
+class Import(Node):
+    """`import a.b [as x]` (names None: binds x, default the last component, to the module) or
+    `from a.b import f, g as h` (names: [(member, local name, pos)]). Top level only; resolved
+    statically by tern/modules.py, which removes these nodes before the program runs."""
+    path: list
+    alias: str | None
+    names: list | None
+
+
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
@@ -138,9 +148,10 @@ LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%"}, {"<<", ">>"}]
 
 
 class Parser:
-    def __init__(self, src):
-        self.toks = tokenize(src)
+    def __init__(self, src, file=None):
+        self.toks = tokenize(src, file)
         self.i = 0
+        self.depth = 0  # block nesting; imports only at depth 0
 
     # -- helpers
     @property
@@ -194,16 +205,21 @@ class Parser:
         pos = self.expect("op", "{").pos
         stmts = []
         self.skip_newlines()
+        self.depth += 1
         while not self.at_op("}"):
             if self.at("eof"):
                 raise TernError("unclosed '{'", pos)
             stmts.append(self.statement())
             self.end_statement()
+        self.depth -= 1
         self.advance()
         return Block(pos, stmts)
 
     def statement(self):
         t = self.tok
+        # `import` / `from` are contextual: keywords only when a name follows
+        if t.kind == "name" and t.value in ("import", "from") and self.toks[self.i + 1].kind == "name":
+            return self.import_statement()
         if self.at("keyword", "let"):
             self.advance()
             name = self.expect("name").value
@@ -233,6 +249,48 @@ class Parser:
             self.i += 2
             return Assign(t.pos, t.value, self.expression())
         return self.expression()
+
+    def import_statement(self):
+        t = self.advance()
+        if self.depth:
+            raise TernError(f"'{t.value}' is only allowed at the top level of a file", t.pos)
+        path = [self.expect("name").value]
+        while self.at_op("."):
+            self.advance()
+            path.append(self.expect("name").value)
+        if t.value == "import":
+            alias = None
+            if self.at("name", "as"):
+                self.advance()
+                alias = self.expect("name").value
+            return Import(t.pos, path, alias, None)
+        if not self.at("name", "import"):
+            raise TernError(f"expected 'import', got {self.tok.value!r}", self.tok.pos)
+        self.advance()
+        paren = self.at_op("(")
+        if paren:
+            self.advance()
+            self.skip_inline_newlines()
+        names = []
+        while True:
+            n = self.expect("name")
+            local = n.value
+            if self.at("name", "as"):
+                self.advance()
+                local = self.expect("name").value
+            names.append((n.value, local, n.pos))
+            if paren:
+                self.skip_inline_newlines()
+            if not self.at_op(","):
+                break
+            self.advance()
+            if paren:
+                self.skip_inline_newlines()
+                if self.at_op(")"):
+                    break
+        if paren:
+            self.expect("op", ")")
+        return Import(t.pos, path, None, names)
 
     def if_statement(self):
         pos = self.expect("keyword", "if").pos
@@ -376,5 +434,5 @@ def check_exhaustive(arms, pos):
         raise TernError("non-exhaustive match on integers: add a _ arm", pos)
 
 
-def parse(src):
-    return Parser(src).program()
+def parse(src, file=None):
+    return Parser(src, file).program()

@@ -57,6 +57,31 @@ let seen = match tvec_any(tvec(['0', '-'])) { true => "yes", false => "no", unkn
 
 Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`.
 
+## Modules and imports
+
+```
+import geometry                  # geometry.tern; members as geometry.area(3), geometry.scale
+import shapes.circle             # shapes/circle.tern, bound to the last component: circle.area(1)
+import shapes.circle as c        # alias: c.area(1)
+from geometry import area, scale as k
+from geometry import (
+    area,
+    id,
+)
+```
+
+- **Files.** `import a.b.c` loads `a/b/c.tern`, looked up next to the importing file, then next to the main file, then in each directory of `TERN_PATH` (separated by `:`). Both CLIs (`uv run python -m tern main.tern`, `uv run python -m tern.compiler main.tern --run`) resolve imports this way; `Interpreter.run(src, path)` / `run_file(path)` and `compile_source(src, path)` / `build(src, out, path)` take the main file's path (without one, imports are looked up in the current directory).
+- **Syntax.** Imports are statements at the top level of a file (anywhere there, conventionally first; inside a block they are an error). `import`, `from` and `as` are contextual: they remain ordinary names elsewhere (`let from = 1`).
+- **Members and visibility.** A module's members are its own top-level `let` and `fn` definitions. Names starting with `_` are private to the module (`m._helper` and `from m import _helper` are errors); everything else is public. Imports are not re-exported: `import a` does not give access to what `a` imports. Members are read through `m.name` or a `from` import; a module global can only be assigned inside its module (`from m import x; x = 1` is an error), but functions of the module may change it and importers see the new value.
+- **Initialization order.** Each module is loaded and its top-level statements run exactly once, depth first in the order of the import statements, every module after the modules it imports, and all of them before the main file's first statement (wherever the imports appear in it). For `main` importing `a` then `b`, both importing `c`: `c`, `a`, `b`, `main`. Interpreter and compiler run the same order.
+- **Cycles** are an error that shows the chain, at the import that closes it: `b.tern:2:1: import cycle: a.tern -> b.tern -> a.tern` (importing the main file from a module is one, too).
+- **Names.** Lookup is lexical. A name is a local (parameter, `let` earlier in an enclosing block, `fn` anywhere in an enclosing block), else one of the file's own top-level definitions or imported names / module aliases, else a builtin. So locals shadow imports and module aliases, a module may define `len` without affecting other files, and a file can't both import a name and define it at top level (error: "'f' is already imported in this file"); importing two different things under one name is an error too. A module can't see the main file's or other modules' globals unless it imports them: an undefined name in an imported module is an error when the program is loaded (in the main file it stays the error it was).
+- **Errors** in an imported module carry its path: `lib/util.tern:2:14: '*' between int and str`. Errors in the main file keep the `line:col: ` format (the CLIs prefix the main file's name, as before).
+
+How it works (`tern/modules.py`): imports are resolved before anything runs. Every top-level definition of an imported module is renamed `<module>.<name>` (its dotted path relative to the main file's directory or its `TERN_PATH` entry, e.g. `shapes.circle.area`), and every reference to it rewritten; identifiers can't contain `.`, so these never collide with user names. The result is one ordinary program, the modules' statements in initialization order followed by the main file's, which the interpreter runs and the compiler compiles as a whole: one executable, with symbols `_f_shapes.circle.area` (generic instances `_f_geometry.id_N`) and global slots `_g_geometry.scale_N`. Type inference sees all modules at once, so generic functions from another module are generalized (by call-graph SCC, as before) and monomorphized at each use site. A program without imports is not touched.
+
+Not yet: assigning another module's global from outside it, re-exports, `import *`, relative imports (`..`). Run-time and type errors name a member by its mangled name (`undefined name 'geometry.area'`). New kinds of top-level definitions (e.g. type declarations) become members by adding their node to `modules.DEFINITIONS` (and renaming their uses in `Resolver`).
+
 ## Software numbers: tfloat, rational, decimal
 
 Interpreted by `tern/numbers.py` and compiled to calls into `tern/rt_numbers.c`; there are no literals, so values come from constructor builtins.

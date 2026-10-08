@@ -10,6 +10,7 @@ from . import parser as P
 from . import tensors
 from . import trainops
 from . import tvec
+from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -145,12 +146,17 @@ class Interpreter:
     def __init__(self, out=print):
         self.globals = Env()
         self.globals.vars.update(builtins(out))
+        self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
 
-    def run(self, src):
+    def run(self, src, path=None):
+        """Run source text; path (the file it came from) locates its imports."""
         result = None
-        for stmt in P.parse(src).stmts:
+        for stmt in self.linker.link(P.parse(src), path).stmts:
             result = self.exec(stmt, self.globals)
         return result
+
+    def run_file(self, path):
+        return self.run(open(path).read(), path)
 
     # -- statements
     def exec(self, node, env):
