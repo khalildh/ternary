@@ -1,0 +1,141 @@
+// Element access and `parallel for` on the CPU, for compiled tern programs.
+//
+// rt_par_for runs an outlined loop body fn(ctx, i) for lo <= i < hi on all cores with GCD
+// (dispatch_apply over contiguous chunks). ctx is a snapshot of the outside variables the
+// body reads (one 8-byte slot each, described by `desc`, see tern/compiler.py).
+//
+// Thread safety: the compiler only accepts bodies that never allocate (no lists, closures,
+// tvec / number / vector results, no push or print), so worker threads never enter the
+// garbage collector and never touch its state; they only read the snapshot, read arrays and
+// write element i of written arrays. The calling thread is blocked in dispatch_apply (and
+// runs chunks itself), so nothing else allocates while the loop runs. A future thread-safe
+// GC does not change this. If an iteration fails (index out of range, division by zero...)
+// rt_error ends the program; when several iterations fail, which message is printed is
+// unspecified (the sequential interpreter reports the lowest i).
+//
+// TERN_PARALLEL=seq runs every parallel loop sequentially on the calling thread (for timing
+// and debugging); TERN_PARALLEL=cpu makes `gpu parallel for` loops use this CPU path.
+
+#include <dispatch/dispatch.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct { int64_t len; int64_t *v; } ints_t;            // must match rt.c
+typedef struct { int64_t len; double *v; } fvec_t;             // must match rt.c
+typedef struct { int64_t len, cap; int64_t *items; } list_t;   // must match rt.c
+
+void rt_error(const char *msg);
+void *rt_alloc_atomic_zeroed(size_t n);
+
+static char errbuf[256];
+
+static void check_index(int64_t i, int64_t len) {
+    if (i < 0 || i >= len) {
+        snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)len);
+        rt_error(errbuf);
+    }
+}
+
+// -- element assignment (a[i] = v) and float-vector indexing
+
+void rt_list_set(list_t *l, int64_t i, int64_t v) { check_index(i, l->len); l->items[i] = v; }
+void rt_ints_set(ints_t *x, int64_t i, int64_t v) { check_index(i, x->len); x->v[i] = v; }
+void rt_fvec_set(fvec_t *x, int64_t i, int64_t bits) { check_index(i, x->len); memcpy(&x->v[i], &bits, 8); }
+int64_t rt_fvec_get(const fvec_t *x, int64_t i) {
+    check_index(i, x->len);
+    int64_t bits;
+    memcpy(&bits, &x->v[i], 8);
+    return bits;
+}
+
+static void check_len(const char *name, int64_t n) {
+    if (n < 0) {
+        snprintf(errbuf, sizeof errbuf, "%s() needs a non-negative int, got %lld", name, (long long)n);
+        rt_error(errbuf);
+    }
+}
+
+// Header and data in one allocation, like rt.c's vectors (data 16-byte aligned after the header).
+ints_t *rt_ints_zeros(int64_t n) {
+    check_len("ints_zeros", n);
+    ints_t *x = rt_alloc_atomic_zeroed(sizeof *x + sizeof(int64_t) * (n ? n : 1));
+    x->len = n;
+    x->v = (int64_t *)(x + 1);
+    return x;
+}
+
+fvec_t *rt_floats_zeros(int64_t n) {
+    check_len("floats_zeros", n);
+    fvec_t *x = rt_alloc_atomic_zeroed(sizeof *x + sizeof(double) * (n ? n : 1));
+    x->len = n;
+    x->v = (double *)(x + 1);
+    return x;
+}
+
+// -- parallel for
+
+typedef void (*par_body)(int64_t *ctx, int64_t i);
+
+// desc: one entry per ctx slot, ';'-separated: kind, access, ':', name. kind: s scalar,
+// I ints, F floats, L list, T tvec; access: w written in the body, r read, a passed whole
+// (len, tvec_*). A written array must not be the same object as any other array slot.
+void rt_par_check_alias(const char *desc, const int64_t *ctx) {
+    char kinds[64], acc[64];
+    const char *names[64];
+    int k = 0;
+    for (const char *p = desc; *p && k < 64; k++) {
+        kinds[k] = p[0];
+        acc[k] = p[1];
+        names[k] = p + 3;
+        p = strchr(p, ';');
+        if (!p) { k++; break; }
+        p++;
+    }
+    for (int w = 0; w < k; w++) {
+        if (acc[w] != 'w') continue;
+        for (int o = 0; o < k; o++) {
+            if (o == w || kinds[o] == 's' || ctx[o] != ctx[w]) continue;
+            int lw = (int)strcspn(names[w], ";"), lo = (int)strcspn(names[o], ";");
+            snprintf(errbuf, sizeof errbuf,
+                     "parallel for: '%.*s' and '%.*s' are the same array; an array written in the body "
+                     "cannot also be used under another name", lw, names[w], lo, names[o]);
+            rt_error(errbuf);
+        }
+    }
+}
+
+int rt_par_mode(void) {  // 0 default, 1 seq, 2 cpu
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("TERN_PARALLEL");
+        mode = e && !strcmp(e, "seq") ? 1 : e && !strcmp(e, "cpu") ? 2 : 0;
+    }
+    return mode;
+}
+
+void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
+    if (hi <= lo) return;
+    uint64_t n = (uint64_t)hi - (uint64_t)lo;
+    if (n == 1 || rt_par_mode() == 1) {
+        for (int64_t i = lo; i < hi; i++) fn(ctx, i);
+        return;
+    }
+    static long ncpu;
+    if (!ncpu) ncpu = sysconf(_SC_NPROCESSORS_ONLN) > 0 ? sysconf(_SC_NPROCESSORS_ONLN) : 1;
+    uint64_t chunks = (uint64_t)ncpu * 8;  // a few chunks per core balances uneven iterations
+    if (chunks > n) chunks = n;
+    uint64_t size = n / chunks, extra = n % chunks;
+    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+        uint64_t start = c * size + (c < extra ? c : extra);
+        uint64_t end = start + size + (c < extra);
+        for (uint64_t j = start; j < end; j++) fn(ctx, lo + (int64_t)j);
+    });
+}
+
+void rt_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi) {
+    rt_par_check_alias(desc, ctx);
+    rt_par_run_cpu(fn, ctx, lo, hi);
+}

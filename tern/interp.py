@@ -4,13 +4,18 @@ import numpy as np
 
 import time
 
+from . import ffi
 from . import intops
 from . import intops_train
 from . import numbers
+from . import parallel
 from . import parser as P
+from . import tasks
+from . import stdlib
 from . import tensors
 from . import trainops
 from . import tvec
+from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -44,7 +49,8 @@ class Env:
 TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
-              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix",
+              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix", ffi.Ptr: "ptr",
+              tasks.Channel: "chan", tasks.Task: "task", tasks.Recv: "recv result",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -82,7 +88,9 @@ def to_float(x):
 
 
 def length(x):
-    if isinstance(x, (list, str)):
+    if isinstance(x, str):
+        return stdlib.str_len(x)  # UTF-8 bytes
+    if isinstance(x, list):
         return len(x)
     if isinstance(x, tensors.IntVector):
         return len(x.values)
@@ -99,7 +107,19 @@ def push(lst, v):
     lst.append(v)
 
 
-def builtins(out):
+def ints_zeros(n):
+    if type(n) is not int or n < 0:
+        raise TernError(f"ints_zeros() needs a non-negative int, got {show(n) if type(n) is int else type_name(n)}")
+    return tensors.IntVector([0] * n)
+
+
+def floats_zeros(n):
+    if type(n) is not int or n < 0:
+        raise TernError(f"floats_zeros() needs a non-negative int, got {show(n) if type(n) is int else type_name(n)}")
+    return tensors.FloatVector(np.zeros(n))
+
+
+def builtins(out, argv=()):
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -118,6 +138,8 @@ def builtins(out):
         "decimal": numbers.decimal,
         "len": length,
         "push": push,
+        "ints_zeros": ints_zeros,
+        "floats_zeros": floats_zeros,
         "abs": lambda x: abs(need("abs", x, int)),
         "min": lambda a, b: min(need("min", a, int), need("min", b, int)),
         "max": lambda a, b: max(need("max", a, int), need("max", b, int)),
@@ -140,29 +162,83 @@ def builtins(out):
         **trainops.BUILTINS,
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
+        **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
+        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
-class Interpreter:
-    def __init__(self, out=print):
-        self.globals = Env()
-        self.globals.vars.update(builtins(out))
+ARRAYS = (list, tensors.IntVector, tensors.FloatVector, tvec.TVec)
+SCALARS = (int, float, Trit, Logic)
 
-    def run(self, src):
+
+# Task/channel builtins: bound per interpreter (they need its scheduler), not in builtins().
+TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "join")
+
+class Interpreter:
+    """seed: None runs tasks in a fixed FIFO order; an int picks a reproducible random schedule
+    (see tern/tasks.py). argv: what args() returns."""
+
+    def __init__(self, out=print, seed=None, argv=()):
+        self.globals = Env()
+        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
+        self.builtin_values = {id(v) for v in self.globals.vars.values()}
+        self.par_info = {}  # id(ParFor) -> parallel.ParInfo
+        self.in_parallel = 0
+        self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
+        self.seed, self.sched = seed, None
+        self.globals.vars.update({
+            name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
+            for name in TASK_BUILTINS})
+        string_join = stdlib.join
+        task_join = self.globals.vars["join"]
+        # join(task) joins a task; join(parts, sep) is the standard library's string join
+        self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
+
+    def scheduler(self):
+        if self.sched is None:
+            self.sched = tasks.Scheduler(self, self.seed)
+        return self.sched
+
+    def run(self, src, path=None):
+        """Run source text; path (the file it came from) locates its imports."""
         result = None
-        for stmt in P.parse(src).stmts:
-            result = self.exec(stmt, self.globals)
+        try:
+            stmts = self.linker.link(P.parse(src), path).stmts
+            for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
+                if isinstance(stmt, P.Extern):
+                    for decl in stmt.fns:
+                        self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
+            for stmt in stmts:
+                result = self.exec(stmt, self.globals)
+        finally:
+            if self.sched is not None:
+                self.sched.shutdown()
+                self.sched = None
         return result
+
+    def run_file(self, path):
+        return self.run(open(path).read(), path)
 
     # -- statements
     def exec(self, node, env):
         match node:
-            case P.Let(name=name, value=value):
-                env.vars[name] = self.eval(value, env)
+            case P.Let(name=name, value=value, pos=pos):
+                v = self.eval(value, env)
+                if self.in_parallel and not isinstance(v, SCALARS):
+                    raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
+                                    f"got {type_name(v)}", pos)
+                env.vars[name] = v
+            case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
+                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+            case P.ParFor():
+                self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
                 env.lookup(name, pos).vars[name] = self.eval(value, env)
             case P.Func(name=name):
                 env.vars[name] = Function(node, env)
+            case P.Extern(pos=pos):
+                if env is not self.globals:
+                    raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value):
                 raise _Return(None if value is None else self.eval(value, env))
             case P.If(cond=cond, then=then, orelse=orelse):
@@ -173,11 +249,67 @@ class Interpreter:
             case P.While(cond=cond, body=body):
                 while self.condition(cond, env):
                     self.block(body, env)
+                    if self.sched is not None:
+                        self.sched.maybe_yield()
             case P.Block():
                 return self.block(node, env)
             case _:
                 return self.eval(node, env)
         return None
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_info.get(id(node))
+        if info is None:
+            info = self.par_info[id(node)] = parallel.analyze(node)
+        lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
+        for v, what in ((lo, "start"), (hi, "end")):
+            if type(v) is not int:
+                raise TernError(f"parallel for: range {what} must be an int, got {type_name(v)}", node.pos)
+        values = {}
+        for name in info.free:
+            scope = env
+            while scope is not None and name not in scope.vars:
+                scope = scope.parent
+            if scope is not None:
+                values[name] = scope.vars[name]
+        for name in info.written:
+            if name in values and not isinstance(values[name], (list, tensors.IntVector, tensors.FloatVector)):
+                raise TernError(f"parallel for: {name!r} is {type_name(values[name])}, not a list or vector "
+                                f"that can be written", node.pos)
+        msg = parallel.alias_error(info, values, lambda v: isinstance(v, ARRAYS))
+        if msg:
+            raise TernError(msg, node.pos)
+        self.in_parallel += 1
+        try:
+            for i in range(lo, hi):
+                inner = Env(env)
+                inner.vars[node.var] = i
+                self.block(node.body, inner)
+        finally:
+            self.in_parallel -= 1
+
+    def set_index(self, obj, i, v, pos):
+        """a[i] = v: same index rules as reading; the element type must match the container."""
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if isinstance(obj, tensors.IntVector):
+            if type(v) is not int:
+                raise TernError(f"cannot store {type_name(v)} in ints", pos)
+            items = obj.values
+        elif isinstance(obj, tensors.FloatVector):
+            if type(v) is not float:
+                raise TernError(f"cannot store {type_name(v)} in floats", pos)
+            items = obj.data
+        elif isinstance(obj, list):
+            items = obj
+        elif isinstance(obj, tvec.TVec):
+            raise TernError("tvec values are immutable; element assignment is not supported", pos)
+        else:
+            raise TernError(f"cannot index {type_name(obj)}", pos)
+        if not 0 <= i < len(items):
+            raise TernError(f"index {i} out of range for length {len(items)}", pos)
+        items[i] = v
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -214,8 +346,15 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
+                f = self.eval(func, env)
+                if not isinstance(f, Function):
+                    raise TernError(f"spawn needs a tern function, got {type_name(f)}", pos)
+                return self.scheduler().spawn(f, [self.eval(a, env) for a in args], pos)
             case P.Field(obj=obj, name=name, pos=pos):
                 rec = self.eval(obj, env)
+                if isinstance(rec, tasks.Recv):
+                    return tasks.field(rec, name, pos)
                 if not isinstance(rec, tensors.Record) or name not in rec.fields:
                     raise TernError(f"{type_name(rec)} has no field {name!r}", pos)
                 return rec.fields[name]
@@ -231,6 +370,11 @@ class Interpreter:
         if isinstance(obj, tvec.TVec):
             try:
                 return tvec.get(obj, i)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+        if isinstance(obj, str):  # the UTF-8 byte at i
+            try:
+                return stdlib.str_index(obj, i)
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if isinstance(obj, tensors.IntVector):
@@ -269,6 +413,11 @@ class Interpreter:
         if ta is tvec.TVec and tb is tvec.TVec:
             try:
                 return tvec.binary(op, a, b)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+        if ta is str and tb is str:  # + concatenates, comparisons are bytewise
+            try:
+                return stdlib.str_binary(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if ta is not tb or ta not in (int, Trit, Logic, float, *numbers.TYPES):
@@ -332,11 +481,15 @@ class Interpreter:
         return bdivmod(a, 3**b)[0]  # >>: truncating trits rounds to nearest
 
     def call(self, f, args, pos):
+        if self.in_parallel and id(f) not in self.builtin_values:
+            raise TernError("parallel for: cannot call a user function in the body", pos)
         if callable(f):
             try:
                 return f(*args)
             except TypeError as e:
                 raise TernError(str(e), pos) from None
+            except tasks.TaskError:
+                raise
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if not isinstance(f, Function):
@@ -344,6 +497,8 @@ class Interpreter:
         params = f.node.params
         if len(args) != len(params):
             raise TernError(f"{f.node.name}() takes {len(params)} arguments, got {len(args)}", pos)
+        if self.sched is not None:
+            self.sched.maybe_yield()
         env = Env(f.env)
         env.vars.update(zip(params, args))
         try:
