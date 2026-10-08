@@ -2,6 +2,7 @@
 
     uv run python -m tern.compiler examples/demo.tern --run
     uv run python -m tern.compiler prog.tern -S        # print the assembly
+    uv run python -m tern.compiler prog.tern --run -- a b c   # args() == ["a", "b", "c"]
 
 Encodings chosen per value:
 - int:  one 64-bit register holding the 40-trit balanced value. + - * are inlined
@@ -13,7 +14,7 @@ Encodings chosen per value:
 - logic: the same -1 / 0 / +1 register as a trit (false / unknown / true); the two are
         distinct only to the type checker. Comparisons produce logic, `if` / `while` need it. Trit-wise logic on whole ints goes through
         the (p, n) bit planes in the runtime.
-- str:  a pointer to a C string (literals, and the result of tern()).
+- str:  a pointer to a NUL-terminated UTF-8 C string (literals, tern(), the stdlib in tern/rt_std.c).
 
 - float: an f64 carried as raw bits in the same 64-bit slot; arithmetic moves it
         into d registers (fadd / fmul / fcmp ...).
@@ -67,6 +68,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
+RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
@@ -105,6 +107,25 @@ RECORDS = {
                ("up", "ibitlinear"), ("down", "ibitlinear"), ("mlp_subln", INTS)],
     "imodel": [("n_heads", INT), ("layers", ListT("ilayer")), ("norm", INTS), ("rope", INTS), ("silu", INTS),
                ("embed", "i8mat")],
+}
+FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
+# stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
+STD_POLY = {"str", "format", "shuffle", "abs", "min", "max"}
+PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
+# stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
+STD_BUILTINS = {
+    "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
+    "substr": ([STR, INT, INT], STR), "split": ([STR, STR], ListT(STR)), "join": ([ListT(STR), STR], STR),
+    "trim": ([STR], STR), "starts_with": ([STR, STR], LOGIC), "ends_with": ([STR, STR], LOGIC),
+    "contains": ([STR, STR], LOGIC), "find": ([STR, STR], INT), "replace": ([STR, STR, STR], STR),
+    "parse_int": ([STR], INT), "parse_float": ([STR], FLOAT), "chr": ([INT], STR), "ord": ([STR], INT),
+    "read_file": ([STR], STR), "write_file": ([STR, STR], UNIT), "append_file": ([STR, STR], UNIT),
+    "read_lines": ([STR], ListT(STR)), "file_exists": ([STR], LOGIC),
+    "read_bytes": ([STR], INTS), "write_bytes": ([STR, INTS], UNIT),
+    **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
+    "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
+    "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
+    "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
@@ -187,7 +208,6 @@ class Checker:
 
     BUILTINS = {
         "tern": ([INT], STR), "sign": ([INT], TRIT),
-        "abs": ([INT], INT), "min": ([INT, INT], INT), "max": ([INT, INT], INT),
         "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
         "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
         # batched products on CPU or GPU (tern/rt_metal.m): ints hold T vectors back to back
@@ -216,8 +236,9 @@ class Checker:
         "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
         "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
         "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
+        **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
     }
-    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
+    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY}  # checked and lowered per argument type
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
@@ -300,6 +321,8 @@ class Checker:
                 self.unify(ts[1], INT, pos)
             elif t == TVEC:
                 self.unify(ts[1], TRIT, pos)
+            elif t == STR:  # the UTF-8 byte at i
+                self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
         elif kind_ == "field":
@@ -511,6 +534,8 @@ class Checker:
                 return t
         if name == "INT_MAX":
             return INT
+        if name in FLOAT_CONSTS:
+            return FLOAT
         raise TernError(f"undefined name {name!r}", pos)
 
     def block(self, node):
@@ -760,18 +785,18 @@ class Checker:
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS) if op in ("==", "!=") else (INT, TRIT, FLOAT, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS) if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
                     self.allow(lt, (INT, TRIT, LOGIC, TVEC), pos, f"'{op}'")
                 elif op in ("+", "-", "*", "/"):
-                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS) + ((STR,) if op == "+" else ()), pos, f"'{op}'")
                 else:
                     self.unify(lt, INT, pos)
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS), a.pos, "print")
+                    self.allow(self.expr(a), PRINTABLE, a.pos, "print")
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
@@ -821,6 +846,8 @@ class Checker:
     def polymorphic(self, name, args, pos):
         if name in ("float", *NUMS):
             return self.number_call(name, args, pos)
+        if name in STD_POLY:
+            return self.std_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
@@ -829,7 +856,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -837,6 +864,30 @@ class Checker:
         self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
         self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
+
+    def std_call(self, name, args, pos):
+        """str / format / shuffle, and abs / min / max on int or float (tern/rt_std.c)."""
+        if name == "format":
+            if not args:
+                raise TernError("format() needs a template string", pos)
+            self.unify(self.expr(args[0]), STR, args[0].pos)
+            for a in args[1:]:
+                self.allow(self.expr(a), PRINTABLE, a.pos, "format()")
+            return STR
+        arity = 2 if name in ("min", "max") else 1
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        if name == "str":
+            self.allow(ts[0], PRINTABLE, pos, f"{name}()")
+            return STR
+        if name == "shuffle":
+            self.unify(ts[0], ListT(TVar()), pos)
+            return UNIT
+        if arity == 2:
+            self.unify(ts[0], ts[1], pos)
+        self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
+        return ts[0]
 
     def number_call(self, name, args, pos):
         """float(x), and the tfloat / rational / decimal constructors (tern/rt_numbers.c)."""
@@ -1091,7 +1142,8 @@ class CodeGen:
             self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         if uses_max:
             self.emit(*mov_imm("x28", INT_MAX))
-        if symbol == "_main":  # start the collector with the global slots as roots
+        if symbol == "_main":  # save argc / argv for args(), then start the collector with the global slots as roots
+            self.emit("bl _rt_args_init")
             self.emit("adrp x0, _tern_globals_start@PAGE", "add x0, x0, _tern_globals_start@PAGEOFF",
                       "adrp x1, _tern_globals_end@PAGE", "add x1, x1, _tern_globals_end@PAGEOFF", "bl _rt_gc_init")
         self.lines += body
@@ -1350,6 +1402,9 @@ class CodeGen:
                 self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", node.value))[0]))
             return scratch
         where = self.resolve(node.name)
+        if where is None and node.name in FLOAT_CONSTS and node.name not in self.ck.funcs:  # PI, E
+            self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", FLOAT_CONSTS[node.name]))[0]))
+            return scratch
         if where is None:  # a top-level function as a value
             self.static_closure(self.top_symbol(node), scratch)
             return scratch
@@ -1440,14 +1495,16 @@ class CodeGen:
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
-                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get"}.get(self.type(obj), "bl _rt_list_get"))
+                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", STR: "bl _rt_str_get"}.get(self.type(obj), "bl _rt_list_get"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
             case P.Name(name=name):
                 where, gen = self.resolve(name), self.generic_ref(node)
-                if where is None:
+                if where is None and name in FLOAT_CONSTS and name not in self.ck.funcs:  # PI, E
+                    self.emit(*mov_imm("x0", struct.unpack("<q", struct.pack("<d", FLOAT_CONSTS[name]))[0]))
+                elif where is None:
                     self.static_closure(self.top_symbol(node), "x0")
                 elif gen:
                     self.load(where)
@@ -1486,7 +1543,7 @@ class CodeGen:
                     self.normalize(a, b, rc)
                     self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
-                staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) for a in args[1:])
+                staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) or self.std_may_fail(a) for a in args[1:])
                 if staged:  # evaluate every argument before printing anything
                     for a in args:
                         self.expr(a)
@@ -1524,6 +1581,14 @@ class CodeGen:
                 self.emit("fcmp d0, d1", "cset x2, gt", "csetm x3, mi", "orr x0, x2, x3")
             else:
                 self.emit("fcmp d0, d1", f"cset x0, {FLOAT_CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
+            return
+        if t == STR:  # tern/rt_std.c: + concatenates, comparisons are bytewise (-1 / 0 / +1)
+            if op == "+":
+                self.emit("bl _rt_str_cat")
+            elif op == "<=>":
+                self.emit("bl _rt_str_cmp")
+            else:
+                self.emit("bl _rt_str_cmp", "cmp x0, #0", f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
             return
         if t in NUMS:  # tern/rt_numbers.c; comparisons get -1 / 0 / +1 back
             if op in ("+", "-", "*", "/"):
@@ -1693,11 +1758,14 @@ class CodeGen:
             return self.user_call(name, args, fname)
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
+        if name in STD_POLY:
+            return self.std_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
-                "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len"}.get(t, "bl _rt_list_len")],
+                "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
+                         STR: "bl _rt_str_len"}.get(t, "bl _rt_list_len")],
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
@@ -1710,15 +1778,62 @@ class CodeGen:
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
                 "logic": [], "trit": [],
-                "abs": ["cmp x0, #0", "cneg x0, x0, lt"],
-                "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
-                "max": ["cmp x0, x1", "csel x0, x0, x1, gt"],
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
+                **self.INLINE,
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
                 "save_int_rows": ["bl _rt_save_int_rows", "mov x0, #0"],
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    # stdlib builtins inlined instead of `bl _rt_<name>`; unit results are 0
+    INLINE = {
+        "sqrt": ["fmov d0, x0", "fsqrt d0, d0", "fmov x0, d0"],
+        "floor": ["fmov d0, x0", "frintm d0, d0", "fmov x0, d0"],
+        "ceil": ["fmov d0, x0", "frintp d0, d0", "fmov x0, d0"],
+        "round": ["fmov d0, x0", "frintn d0, d0", "fmov x0, d0"],  # ties to even, like Python's round
+        **{f: [f"bl _rt_{f}", "mov x0, #0"] for f, (_, ret) in STD_BUILTINS.items() if ret == UNIT},
+    }
+
+    def std_call(self, name, args):
+        """str / format / shuffle / abs / min / max (see Checker.std_call)."""
+        if name == "format":  # template, then a list of the arguments' show() texts
+            self.expr(args[0])
+            self.push()
+            self.emit("bl _rt_list_new")
+            self.push()
+            for a in args[1:]:
+                self.expr(a)
+                self.show(self.type(a))
+                self.emit("mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push")
+            self.emit("ldr x1, [sp], #16", "ldr x0, [sp], #16", "bl _rt_str_format")
+            return
+        self.load_args(args)
+        t = self.type(args[0])
+        if name == "str":
+            self.show(t)
+        elif name == "shuffle":
+            self.emit("bl _rt_shuffle", "mov x0, #0")
+        elif t == FLOAT:  # Python's min / max: the second only if strictly smaller / larger
+            self.emit(*{"abs": ["fmov d0, x0", "fabs d0, d0", "fmov x0, d0"],
+                        "min": ["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, mi"],
+                        "max": ["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, gt"]}[name])
+        else:
+            self.emit(*{"abs": ["cmp x0, #0", "cneg x0, x0, lt"],
+                        "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
+                        "max": ["cmp x0, x1", "csel x0, x0, x1, gt"]}[name])
+
+    def show(self, t):
+        """x0 = the print text of the t value in x0, as a str."""
+        if t in (INT, TRIT, LOGIC, FLOAT):
+            self.emit(f"bl _rt_show_{t}")
+        elif t != STR:  # rt_print_<t> into a memory stream
+            self.emit("mov x1, x0", f"adrp x0, _rt_print_{t}@PAGE", f"add x0, x0, _rt_print_{t}@PAGEOFF", "bl _rt_show_via")
+
+    def std_may_fail(self, node):
+        """Could node raise a stdlib error (a call to a stdlib builtin, a str index)?"""
+        return any((isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name in (*STD_BUILTINS, *STD_POLY))
+                   or (isinstance(n, P.Index) and self.type(n.obj) == STR) for n in walk(node))
 
     def num_may_fail(self, node):
         """Could node raise a tfloat / rational / decimal error (division by zero, parse, overflow)?"""
@@ -1784,7 +1899,8 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M]
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M,
+            RUNTIME_STD_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -1833,7 +1949,9 @@ def main():
     p.add_argument("-o", "--output", help="executable path (default: file name without .tern)")
     p.add_argument("-S", action="store_true", help="print the assembly instead of building")
     p.add_argument("--run", action="store_true", help="run the executable after building")
-    args = p.parse_args()
+    argv = sys.argv[1:]  # after `--`: the program's arguments for --run (what args() returns)
+    prog_args = argv[argv.index("--") + 1:] if "--" in argv else []
+    args = p.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
     try:
         src = Path(args.file).read_text()
         if args.S:
@@ -1844,7 +1962,7 @@ def main():
     except TernError as e:
         sys.exit(f"{args.file}:{e}")
     if args.run:
-        sys.exit(subprocess.run([str(out.resolve())]).returncode)
+        sys.exit(subprocess.run([str(out.resolve()), *prog_args]).returncode)
 
 
 if __name__ == "__main__":

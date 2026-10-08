@@ -1,6 +1,7 @@
 """Run a .tern file, or start a REPL with no arguments.
 
     uv run python -m tern examples/demo.tern
+    uv run python -m tern prog.tern a b c     # args() == ["a", "b", "c"]
 """
 
 import sys
@@ -35,7 +36,7 @@ def main():
     if len(sys.argv) < 2:
         return repl()
     try:
-        Interpreter().run(open(sys.argv[1]).read())
+        Interpreter(argv=sys.argv[2:]).run(open(sys.argv[1]).read())
     except TernError as e:
         sys.exit(f"{sys.argv[1]}:{e}")
 

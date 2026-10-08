@@ -7,6 +7,7 @@ import time
 from . import intops
 from . import numbers
 from . import parser as P
+from . import stdlib
 from . import tensors
 from . import trainops
 from . import tvec
@@ -81,7 +82,9 @@ def to_float(x):
 
 
 def length(x):
-    if isinstance(x, (list, str)):
+    if isinstance(x, str):
+        return stdlib.str_len(x)  # UTF-8 bytes
+    if isinstance(x, list):
         return len(x)
     if isinstance(x, tensors.IntVector):
         return len(x.values)
@@ -98,7 +101,7 @@ def push(lst, v):
     lst.append(v)
 
 
-def builtins(out):
+def builtins(out, argv=()):
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -138,13 +141,14 @@ def builtins(out):
         **tvec.BUILTINS,
         **trainops.BUILTINS,
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
+        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
 class Interpreter:
-    def __init__(self, out=print):
+    def __init__(self, out=print, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out))
+        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
 
     def run(self, src):
         result = None
@@ -231,6 +235,11 @@ class Interpreter:
                 return tvec.get(obj, i)
             except TernError as e:
                 raise TernError(str(e), pos) from None
+        if isinstance(obj, str):  # the UTF-8 byte at i
+            try:
+                return stdlib.str_index(obj, i)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
         if isinstance(obj, tensors.IntVector):
             obj = obj.values
         elif isinstance(obj, tensors.FloatVector):
@@ -267,6 +276,11 @@ class Interpreter:
         if ta is tvec.TVec and tb is tvec.TVec:
             try:
                 return tvec.binary(op, a, b)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+        if ta is str and tb is str:  # + concatenates, comparisons are bytewise
+            try:
+                return stdlib.str_binary(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if ta is not tb or ta not in (int, Trit, Logic, float, *numbers.TYPES):
