@@ -6,13 +6,13 @@ import pytest
 
 from phase0 import optim
 from phase0.model import PRESETS, ModelConfig
-from phase2.fused import make_model, setup
+from phase2.fused import make_model, setup, stochastic_int8, stochastic_ternary
 
 
-def run(cfg, fused, acc="fp32", steps=4, compile=True, batch=(4, 64)):
+def run(cfg, fused, acc="fp32", steps=4, compile=True, batch=(4, 64), **kw):
     model = make_model(cfg, seed=0)
     step, state, lf, _ = setup(model, acc=acc, gamma=lambda s: mx.array(0.05),  # large: many trits move
-                               lr=optim.cosine(1.5e-3, 100, 2), fused=fused, compile=compile)
+                               lr=optim.cosine(1.5e-3, 100, 2), fused=fused, compile=compile, **kw)
     mx.random.seed(1)
     rng = np.random.default_rng(0)
     t = mx.zeros(())
@@ -84,3 +84,46 @@ def test_fused_needs_less_transient_memory():
         del model, step, state
     print({k: v / 1e6 for k, v in out.items()})
     assert out[True] < out[False] / 2
+
+
+@pytest.mark.parametrize("quant", [stochastic_int8, stochastic_ternary])
+def test_error_quantizers_are_unbiased(quant):
+    """Mean over many stochastic draws matches the input (per-token scales, heavy-tailed input)."""
+    mx.random.seed(0)
+    e = mx.random.normal((4, 96)) * mx.exp(mx.random.normal((4, 96)))  # heavy tails
+    n = 20000
+    c, s = quant(mx.broadcast_to(e, (n, *e.shape)))
+    levels = 127 if quant is stochastic_int8 else 1
+    assert mx.all(mx.abs(c) <= levels).item() and mx.all(c == mx.round(c)).item()
+    mean = mx.mean(c * s, axis=0)
+    smax = mx.max(mx.abs(e), axis=-1, keepdims=True) / levels
+    se = smax / (2 * n ** 0.5)  # std of a draw is at most s / 2
+    err = mx.abs(mean - e) / se
+    print(quant.__name__, "max |mean - e| in standard errors:", mx.max(err).item())
+    assert mx.max(err).item() < 6
+    assert abs(mx.mean(mean - e).item()) < 0.01 * mx.mean(smax).item()  # no systematic offset
+
+
+# fused trit2 losses on the smoke model before the error-quantization flags existed (MLX 0.32.3)
+GOLDEN_TRIT2 = [6.698753833770752, 6.670854091644287, 6.690264701843262, 6.663992881774902, 6.622553825378418]
+
+
+def test_default_error_flags_reproduce_fused():
+    cfg = smoke()
+    wa, aa, _, la = run(cfg, fused=True, acc="trit2", steps=5)
+    wb, ab, _, lb = run(cfg, fused=True, acc="trit2", steps=5, err_dw="float", err_dx="float")
+    assert la == lb
+    assert all(mx.array_equal(wa[k], wb[k]).item() for k in wa)
+    assert all(mx.array_equal(aa[k], ab[k]).item() for k in aa)
+    if mx.__version__ == "0.32.3":
+        assert la == GOLDEN_TRIT2
+
+
+@pytest.mark.parametrize("err", [("int8", "float"), ("ternary", "float"), ("ternary", "int8")])
+def test_quantized_errors_train(err):
+    """Smoke check only (tiny model, 6 steps, large gamma): it runs, stays int8 and the loss falls."""
+    t0 = make_model(smoke()).ternary_weights()
+    tq, _, _, lq = run(smoke(), fused=True, acc="trit2", steps=6, err_dw=err[0], err_dx=err[1])
+    assert all(t.dtype == mx.int8 for t in tq.values())
+    assert any((tq[k] != t0[k]).any().item() for k in tq)
+    assert np.isfinite(lq).all() and lq[-1] < lq[0] - 0.1

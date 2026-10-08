@@ -62,14 +62,63 @@ def _bitlinear(x, scale, w, dtype):
     return x.astype(dtype) @ (w * scale).astype(dtype).T
 
 
-def _bitlinear_vjp(x, scale, w, cot, dtype):
+def stochastic_int8(e):
+    """Per-token (last axis) absmax int8 quantization with unbiased stochastic rounding.
+
+    s = absmax / 127, code = floor(e / s + u) with u ~ U[0, 1), so E[code * s] = e exactly
+    and codes stay in [-127, 127]. Returns (codes as float32, s with a trailing axis of 1)."""
+    s = mx.maximum(mx.max(mx.abs(e), axis=-1, keepdims=True), 1e-30) / 127.0
+    u = mx.random.uniform(shape=e.shape)
+    return mx.clip(mx.floor(e / s + u), -127, 127), s
+
+
+def stochastic_ternary(e):
+    """Per-token (last axis) ternarization to {-s, 0, +s} with s = absmax, unbiased.
+
+    Each entry becomes sign(e) * s with probability |e| / s (<= 1 because s is the absmax)
+    and 0 otherwise, so E = e. (A mean-abs scale would need P = |e| / s > 1 for the large
+    entries, i.e. clipping, which is biased; absmax is the unbiased choice.)
+    Returns (codes in {-1, 0, +1} as float32, s with a trailing axis of 1)."""
+    a = mx.abs(e)
+    s = mx.maximum(mx.max(a, axis=-1, keepdims=True), 1e-30)
+    u = mx.random.uniform(shape=e.shape)
+    return mx.where(u < a / s, mx.sign(e), 0.0), s
+
+
+ERR_QUANT = {"int8": stochastic_int8, "ternary": stochastic_ternary}
+
+
+def quantize_error(e, kind):
+    """Dequantized stochastic quantization of the error `e` (float32 out), or `e` if kind == "float".
+
+    Simulated in floats. In integer hardware dW = sum_t s_t c_t (x) xq_t would pre-scale each
+    token's int8 activation row by s_t (one multiply per input element per token) and then only
+    add/subtract rows selected by the codes: with ternary codes the O(T*in*out) part is pure
+    add/subtract/skip. Here the dequantized c * s is rounded to the compute dtype (bf16), the
+    same precision the float path's error already has."""
+    if kind == "float":
+        return e
+    c, s = ERR_QUANT[kind](e.astype(mx.float32))
+    return c * s
+
+
+def _bitlinear_vjp(x, scale, w, cot, dtype, err_dw="float", err_dx="float"):
     """Hand-written vjp of _bitlinear, matching what mx.vjp computes, but with dW as a single
-    2-D matmul over all tokens (mx.vjp's version keeps more per-layer temporaries alive)."""
+    2-D matmul over all tokens (mx.vjp's version keeps more per-layer temporaries alive).
+
+    err_dw / err_dx: "float" (default, exact), "int8" or "ternary" (dW only): the output
+    error is stochastically quantized per token (independent draws for dx and dW) before
+    the dW = err^T x and dx = err W products. dscale is computed from the same g as dW."""
     xq = quantize_activations(x.astype(mx.float32)).astype(dtype)
     w_eff = (w * scale).astype(dtype)
-    dx = (cot @ w_eff).astype(mx.float32).astype(x.dtype)  # through astype, STE, astype
+    if err_dx == "float":
+        dx = (cot @ w_eff).astype(mx.float32).astype(x.dtype)  # through astype, STE, astype
+    else:  # codes @ trits (integer sums, rounded to the compute dtype like the float path), one scale per token
+        c, s = ERR_QUANT[err_dx](cot.astype(mx.float32))
+        dx = ((c.astype(dtype) @ w).astype(mx.float32) * (s * scale)).astype(x.dtype)
     out_dim, in_dim = w.shape
-    g = (cot.reshape(-1, out_dim).T @ xq.reshape(-1, in_dim)).astype(mx.float32)  # dL/dw_eff
+    cot_dw = cot if err_dw == "float" else quantize_error(cot, err_dw).astype(cot.dtype)
+    g = (cot_dw.reshape(-1, out_dim).T @ xq.reshape(-1, in_dim)).astype(mx.float32)  # dL/dw_eff
     dw = (g * scale).astype(w.dtype)
     dscale = mx.sum(g * w.astype(mx.float32), axis=(0, 1)).reshape(scale.shape)
     return dx, dscale, dw
@@ -116,8 +165,10 @@ class FusedLinear(Linear):
                 (w,) = mx.depends([trit], cot)
             w = w.astype(dtype)  # transient float copy, this layer only
             if ctx.get("manual", True):
-                dx, dscale, dw = _bitlinear_vjp(x, scale, w, cot[0], dtype)
+                dx, dscale, dw = _bitlinear_vjp(x, scale, w, cot[0], dtype, ctx.get("err_dw", "float"),
+                                                ctx.get("err_dx", "float"))
             else:
+                assert ctx.get("err_dw", "float") == ctx.get("err_dx", "float") == "float"
                 _, (dx, dscale, dw) = mx.vjp(lambda a, s, b: _bitlinear(a, s, b, dtype), [x, scale, w], cot)
             new = ctx["lf"].update(self._name, trit, dw, ctx["t"], ctx["gam"])
             ctx["new"][self._name] = new
@@ -144,10 +195,12 @@ def fuse(model, lf):
 
 
 def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, fused=True, order=True,
-          compile=True):
+          compile=True, err_dw="float", err_dx="float"):
     """Build a latent-free Phase 2 training step for `model` (already int8 trits).
 
     gamma, lr: schedules (callables of the step) for the trit accumulator and the AdamW float params.
+    err_dw, err_dx: quantization of each BitLinear's output error for dW ("float", "int8",
+    "ternary") and for dx ("float", "int8"); fused mode only (see _bitlinear_vjp).
     Returns (train_step(x, y, t) -> loss, state list to mx.eval, LatentFreeState, AdamW).
     """
     lf = LatentFreeState(model, acc, gamma, tau, beta)
@@ -164,6 +217,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
     if fused:
         ctx = fuse(model, lf)
         ctx["order"] = order
+        ctx["err_dw"], ctx["err_dx"] = err_dw, err_dx
 
         def loss_f(fparams, x, y):
             model.update(fparams)
@@ -183,6 +237,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
             model.update(tree_unflatten(new_trits))
             return loss
     else:  # phase2/train.py's train_step
+        assert err_dw == err_dx == "float", "error quantization needs the fused step"
         cdtype = next(iter(lf.layers.values())).dtype
 
         def loss_with(fparams, w, x, y):
