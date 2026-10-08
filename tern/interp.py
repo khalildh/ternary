@@ -5,6 +5,7 @@ import numpy as np
 import time
 
 from . import numbers
+from . import parallel
 from . import parser as P
 from . import tensors
 from . import tvec
@@ -95,6 +96,18 @@ def push(lst, v):
     lst.append(v)
 
 
+def ints_zeros(n):
+    if type(n) is not int or n < 0:
+        raise TernError(f"ints_zeros() needs a non-negative int, got {show(n) if type(n) is int else type_name(n)}")
+    return tensors.IntVector([0] * n)
+
+
+def floats_zeros(n):
+    if type(n) is not int or n < 0:
+        raise TernError(f"floats_zeros() needs a non-negative int, got {show(n) if type(n) is int else type_name(n)}")
+    return tensors.FloatVector(np.zeros(n))
+
+
 def builtins(out):
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
@@ -114,6 +127,8 @@ def builtins(out):
         "decimal": numbers.decimal,
         "len": length,
         "push": push,
+        "ints_zeros": ints_zeros,
+        "floats_zeros": floats_zeros,
         "abs": lambda x: abs(need("abs", x, int)),
         "min": lambda a, b: min(need("min", a, int), need("min", b, int)),
         "max": lambda a, b: max(need("max", a, int), need("max", b, int)),
@@ -133,10 +148,17 @@ def builtins(out):
     }
 
 
+ARRAYS = (list, tensors.IntVector, tensors.FloatVector, tvec.TVec)
+SCALARS = (int, float, Trit, Logic)
+
+
 class Interpreter:
     def __init__(self, out=print):
         self.globals = Env()
         self.globals.vars.update(builtins(out))
+        self.builtin_values = {id(v) for v in self.globals.vars.values()}
+        self.par_info = {}  # id(ParFor) -> parallel.ParInfo
+        self.in_parallel = 0
 
     def run(self, src):
         result = None
@@ -147,8 +169,16 @@ class Interpreter:
     # -- statements
     def exec(self, node, env):
         match node:
-            case P.Let(name=name, value=value):
-                env.vars[name] = self.eval(value, env)
+            case P.Let(name=name, value=value, pos=pos):
+                v = self.eval(value, env)
+                if self.in_parallel and not isinstance(v, SCALARS):
+                    raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
+                                    f"got {type_name(v)}", pos)
+                env.vars[name] = v
+            case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
+                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+            case P.ParFor():
+                self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
                 env.lookup(name, pos).vars[name] = self.eval(value, env)
             case P.Func(name=name):
@@ -168,6 +198,60 @@ class Interpreter:
             case _:
                 return self.eval(node, env)
         return None
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_info.get(id(node))
+        if info is None:
+            info = self.par_info[id(node)] = parallel.analyze(node)
+        lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
+        for v, what in ((lo, "start"), (hi, "end")):
+            if type(v) is not int:
+                raise TernError(f"parallel for: range {what} must be an int, got {type_name(v)}", node.pos)
+        values = {}
+        for name in info.free:
+            scope = env
+            while scope is not None and name not in scope.vars:
+                scope = scope.parent
+            if scope is not None:
+                values[name] = scope.vars[name]
+        for name in info.written:
+            if name in values and not isinstance(values[name], (list, tensors.IntVector, tensors.FloatVector)):
+                raise TernError(f"parallel for: {name!r} is {type_name(values[name])}, not a list or vector "
+                                f"that can be written", node.pos)
+        msg = parallel.alias_error(info, values, lambda v: isinstance(v, ARRAYS))
+        if msg:
+            raise TernError(msg, node.pos)
+        self.in_parallel += 1
+        try:
+            for i in range(lo, hi):
+                inner = Env(env)
+                inner.vars[node.var] = i
+                self.block(node.body, inner)
+        finally:
+            self.in_parallel -= 1
+
+    def set_index(self, obj, i, v, pos):
+        """a[i] = v: same index rules as reading; the element type must match the container."""
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if isinstance(obj, tensors.IntVector):
+            if type(v) is not int:
+                raise TernError(f"cannot store {type_name(v)} in ints", pos)
+            items = obj.values
+        elif isinstance(obj, tensors.FloatVector):
+            if type(v) is not float:
+                raise TernError(f"cannot store {type_name(v)} in floats", pos)
+            items = obj.data
+        elif isinstance(obj, list):
+            items = obj
+        elif isinstance(obj, tvec.TVec):
+            raise TernError("tvec values are immutable; element assignment is not supported", pos)
+        else:
+            raise TernError(f"cannot index {type_name(obj)}", pos)
+        if not 0 <= i < len(items):
+            raise TernError(f"index {i} out of range for length {len(items)}", pos)
+        items[i] = v
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -322,6 +406,8 @@ class Interpreter:
         return bdivmod(a, 3**b)[0]  # >>: truncating trits rounds to nearest
 
     def call(self, f, args, pos):
+        if self.in_parallel and id(f) not in self.builtin_values:
+            raise TernError("parallel for: cannot call a user function in the body", pos)
         if callable(f):
             try:
                 return f(*args)

@@ -23,6 +23,11 @@ Encodings chosen per value:
         the runtime. matvec runs a NEON kernel the compiler emits (see
         tern/kernels.py): AND + CNT over 128 trits per instruction, no multiplies.
 
+- parallel for: the body is outlined as body(ctx, i) over a snapshot of the outside variables
+        it reads and run by rt_par_for (tern/rt_par.c, GCD); `gpu parallel for` also embeds
+        a Metal kernel translated by tern/msl.py, run by tern/rt_gpu_lang.m. See par_for and
+        the README ("Data-parallel loops").
+
 Supported: int, trit, str, float, list, the model's records, trits, ints and
 float vectors; let / assignment; functions and closures; return,
 if / else, while, match; and the builtins used by examples/forward.tern. Not yet:
@@ -56,6 +61,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import msl
+from . import parallel
 from . import parser as P
 from .kernels import MATVEC_KERNEL
 from .runtime import INT_MAX, TernError
@@ -186,6 +193,7 @@ class Checker:
         "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_any": ([TVEC], LOGIC),
+        "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
@@ -225,6 +233,7 @@ class Checker:
         self.forward_refs = {}  # id(Name node) -> name: may run before the `fn`, so checked at run time
         self.global_vars = {}  # top-level `let` names -> one type, shared by functions and main
         self.used_globals = set()
+        self.par_infos = {}  # id(ParFor) -> parallel.ParInfo
 
     # -- types
     def unify(self, a, b, pos):
@@ -267,7 +276,11 @@ class Checker:
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
             elif t == TVEC:
+                if extra == "set":
+                    raise TernError("tvec values are immutable; element assignment is not supported", pos)
                 self.unify(ts[1], TRIT, pos)
+            elif t == FVEC:
+                self.unify(ts[1], FLOAT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
         elif kind_ == "field":
@@ -589,6 +602,19 @@ class Checker:
             case P.While(cond=cond, body=body):
                 self.condition(cond)
                 self.block(body)
+            case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
+                ot, vt = self.expr(obj), self.expr(index)
+                self.unify(vt, INT, index.pos)
+                self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+            case P.ParFor(var=var, lo=lo, hi=hi, body=body):
+                self.par_infos[id(s)] = parallel.analyze(s)  # syntactic rules; types are checked in codegen
+                self.unify(self.expr(lo), INT, lo.pos)
+                self.unify(self.expr(hi), INT, hi.pos)
+                self.scopes.append({var: INT})
+                self.defs.append({var: id(s)})
+                self.block(body)
+                self.scopes.pop()
+                self.defs.pop()
             case P.Block():
                 return self.block(s)
             case _:
@@ -815,6 +841,8 @@ class CodeGen:
         self.static_closures = {}  # label -> code symbol: functions used as values without captures
         self.env_where = None  # where the current closure's environment pointer lives
         self.subst = {}  # qvar -> ground type, for the function instance being generated
+        self.par_symbols = []
+        self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -919,7 +947,10 @@ class CodeGen:
         for _, _, node in self.ck.funcs.values():  # every non-generic function, used or not
             if not self.qvars(node):
                 self.instance(node, None)
-        while self.queue:  # generic instances and nested functions; generating one may queue more
+        while self.queue or self.par_queue:  # generic instances and nested functions; generating one may queue more
+            if self.par_queue:  # outlined `parallel for` bodies (from any function)
+                self.par_body(globals_, *self.par_queue.pop(0))
+                continue
             symbol, node, self.subst, closure = self.queue.pop(0)
             if closure:
                 caps = self.ck.captures[id(node)]
@@ -936,7 +967,7 @@ class CodeGen:
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         return "\n".join(out) + "\n"
 
-    def function(self, symbol, params, stmts, epilogue, node=None, closure=False):
+    def function(self, symbol, params, stmts, epilogue, node=None, closure=False, prologue=None):
         """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
         self.frame_slots, self.epilogue = 0, epilogue
@@ -959,6 +990,8 @@ class CodeGen:
                 self.emit("str x1, [x0]")
                 self.store(inner)
                 self.scopes[-1][p] = ("box", inner)
+        if prologue:
+            prologue()
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -1121,7 +1154,7 @@ class CodeGen:
 
     @staticmethod
     def is_expr(s):
-        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While))
+        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor))
 
     def stmt(self, s):
         match s:
@@ -1153,6 +1186,10 @@ class CodeGen:
                 self.block(body, value=False)
                 self.label(test)
                 self.condition(cond, top, True)
+            case P.SetIndex(obj=obj, index=index, value=value):
+                self.set_index(obj, index, value)
+            case P.ParFor():
+                self.par_for(s)
             case P.Block():
                 self.block(s)
             case _:
@@ -1323,7 +1360,7 @@ class CodeGen:
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
-                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get"}.get(self.type(obj), "bl _rt_list_get"))
+                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get"}.get(self.type(obj), "bl _rt_list_get"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
@@ -1657,6 +1694,128 @@ class CodeGen:
         self.label(end)
 
 
+    # -- element assignment and parallel loops
+
+    def set_index(self, obj, index, value):
+        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c)."""
+        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set"}.get(self.type(obj), "_rt_list_set")
+        if self.simple(obj) and self.simple(index) and not self.mutates(value):
+            self.expr(value)
+            self.emit("mov x2, x0")
+            for node, reg in ((index, "x1"), (obj, "x0")):
+                r = self.operand(node, reg, allow_zr=False)
+                if r != reg:
+                    self.emit(f"mov {reg}, {r}")
+        else:
+            self.expr(obj)
+            self.push()
+            self.expr(index)
+            self.push()
+            self.expr(value)
+            self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
+        self.emit(f"bl {fn}")
+
+    def par_for(self, s):
+        """Snapshot the outside variables the body reads into a context array on the stack, then
+        rt_par_for(desc, ctx, body, lo, hi) or rt_gpu_par_for(..., msl). The body is outlined as
+        body(ctx, i) (par_body) and run on GCD worker threads (or, for a GPU loop, used to fall
+        back to the CPU and to reproduce a GPU iteration's error message)."""
+        info = self.ck.par_infos[id(s)]
+        free = [n for n in info.free if self.resolve(n) is not None]
+        slots = self.par_check(s, info, free)
+        symbol = f"_tern_par{len(self.par_symbols)}"
+        self.par_symbols.append(symbol)
+        self.par_queue.append((symbol, s, dict(self.subst), free))
+        desc = ";".join(f"{kind_}{acc}:{name}" for name, kind_, acc in slots)
+        self.expr(s.lo)
+        self.push()
+        self.expr(s.hi)
+        self.push()
+        size = (8 * len(free) + 15) // 16 * 16
+        if size:
+            self.emit(f"sub sp, sp, #{size}")
+        for k, name in enumerate(free):
+            self.load(self.resolve(name), "x0")
+            self.emit(f"str x0, [sp, #{8 * k}]")
+        self.string(desc, "x0")
+        self.emit("mov x1, sp", f"adrp x2, {symbol}@PAGE", f"add x2, x2, {symbol}@PAGEOFF",
+                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]")
+        if s.target == "gpu":
+            self.string(msl.kernel(s, slots, self.type, self.const), "x5")
+            self.emit("bl _rt_gpu_par_for")
+        else:
+            self.emit("bl _rt_par_for")
+        self.emit(f"add sp, sp, #{size + 32}")
+
+    def par_body(self, globals_, symbol, s, subst, free):
+        """The outlined body: symbol(ctx, i), the snapshot copied into locals first."""
+        self.subst = subst
+        self.scopes = [globals_, {}]
+
+        def prologue():
+            ctx = self.resolve("%ctx")
+            for k, name in enumerate(free):
+                self.load(ctx, "x10")
+                self.emit(f"ldr x0, [x10, #{8 * k}]")
+                self.store(self.declare(name))
+        self.function(symbol, ["%ctx", s.var], [s.body], f"Lret{symbol}", prologue=prologue)
+
+    def par_check(self, s, info, free):
+        """Type rules for a parallel body (the syntactic ones are in tern/parallel.py): every value is
+        an int, float, trit or logic, except outside arrays used directly by indexing, element
+        assignment, len() or the tvec_* builtins. So the body never allocates. On the GPU also no
+        floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
+        gpu = s.target == "gpu"
+
+        def fail(msg, pos):
+            raise TernError(f"{'gpu ' if gpu else ''}parallel for: {msg}", pos)
+        nodes = list(walk(s.body))
+        array_uses = set()
+        for n in nodes:
+            if isinstance(n, (P.Index, P.SetIndex)):
+                array_uses.add(id(n.obj))
+            if isinstance(n, P.Call):
+                name = n.func.name
+                if name in self.ck.funcs or self.resolve(name) is not None:
+                    fail(f"cannot call {name}() in the body; only pure builtins are allowed", n.pos)
+                if gpu and name not in msl.BUILTINS:
+                    fail(f"{name}() is not supported on the GPU", n.pos)
+                if name in ARRAY_BUILTINS and n.args:
+                    array_uses.add(id(n.args[0]))
+        for n in nodes:
+            if id(n) not in self.ck.types:
+                continue
+            t = self.type(n)
+            if id(n) in array_uses:
+                continue  # (the checker allowed it to be indexed / passed)
+            if t == UNIT and isinstance(n, (P.Match, P.Block)):
+                continue
+            if t not in (INT, FLOAT, TRIT, LOGIC):
+                fail(f"values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
+                     f"logic, and outside arrays read or written by index)", n.pos)
+            if gpu and t == FLOAT:
+                fail("float values are not supported on the GPU (Metal has no f64); "
+                     "use `parallel for` (CPU, exact f64)", n.pos)
+        slots = []
+        for name in free:
+            node = info.first_use[name]
+            t = self.type(node)
+            if t in (INT, FLOAT, TRIT, LOGIC):
+                kind_ = "s"
+            elif t in (INTS, FVEC, TVEC) or kind(t) == "list":
+                kind_ = {INTS: "I", FVEC: "F", TVEC: "T"}.get(t, "L")
+            else:
+                fail(f"cannot use {name!r} ({show_type(t)}) in the body", node.pos)
+            if gpu and (kind_ == "F" or (kind_ == "L" and t[1] not in (INT, TRIT, LOGIC))):
+                fail(f"{name!r} is {show_type(t)}; the GPU supports arrays of int, trit and logic "
+                     f"(ints, lists, tvec)", node.pos)
+            slots.append((name, kind_, "w" if name in info.written else "r"))
+        return slots
+
+
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+
+
 def compile_source(src):
     prog = P.parse(src)
     checker = Checker()
@@ -1664,8 +1823,14 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C]
+RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
+RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_PAR_C, RUNTIME_GPU_M]
 CFLAGS = ["-O2"]
+
+
+def _flags(src):
+    return CFLAGS + (["-fobjc-arc"] if src.suffix == ".m" else [])
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
@@ -1675,12 +1840,12 @@ def runtime_object(src):
     Every compiled program links the same C runtime; building it once instead of per program
     is most of the per-build time. Safe under parallel builds: objects are written to a
     temporary name and renamed into place."""
-    key = hashlib.sha256(src.read_bytes() + " ".join(CFLAGS).encode() + _clang_version().encode()).hexdigest()[:16]
+    key = hashlib.sha256(src.read_bytes() + " ".join(_flags(src)).encode() + _clang_version().encode()).hexdigest()[:16]
     obj = RUNTIME_CACHE / f"{src.stem}-{key}.o"
     if not obj.exists():
         RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
         tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
-        subprocess.run(["clang", *CFLAGS, "-c", "-o", str(tmp), str(src)], check=True)
+        subprocess.run(["clang", *_flags(src), "-c", "-o", str(tmp), str(src)], check=True)
         os.replace(tmp, obj)
     return obj
 
@@ -1696,7 +1861,8 @@ def build(src, out):
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs, "-framework", "Accelerate"], check=True)
+        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs, "-framework", "Accelerate",
+                        "-framework", "Metal", "-framework", "Foundation"], check=True)
     return asm
 
 
