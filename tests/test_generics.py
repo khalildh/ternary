@@ -266,6 +266,115 @@ PROGRAMS = {
         }
         run()
     """,
+    "forward_generic_helper": """
+        fn run() {
+            fn caller() { show("s"); show('+'); return [show(1), show(2)] }
+            fn show(x) { print(x); return x }
+            let r = caller()
+            print(len(r))
+            fn pairs() { print(twice(bang, "a")); return [twice(inc, 3)] }
+            fn twice(f, x) { return f(f(x)) }
+            fn inc(x) { return x + 1 }
+            fn bang(s) { return s }
+            print(pairs()[0], twice(inc, 10))
+            print(wrap(5)[0], wrap("w")[0], len(wrap([1, 2])[0]))
+        }
+        fn wrap(x) { return [x] }
+        run()
+    """,
+    "forward_generic_mutual_recursion": """
+        fn run() {
+            fn take_a(xs, i, acc) {
+                if i >= len(xs) { return acc }
+                push(acc, xs[i])
+                return take_b(xs, i + 1, acc)
+            }
+            fn take_b(xs, i, acc) { if i >= len(xs) { return acc }; return take_a(xs, i + 1, acc) }
+            let ints = take_a([1, 2, 3, 4, 5], 0, [])
+            let strs = take_b(["p", "q", "r", "s"], 0, [])
+            print(len(ints), ints[0], ints[1], ints[2], len(strs), strs[0], strs[1])
+            fn ping(x, n) { if n == 0 { return x }; return pong(x, n - 1) }
+            fn pong(x, n) { if n == 0 { return x }; return ping(x, n - 1) }
+            print(ping(7, 5), pong("z", 4), ping('+', 3), pong(2.5, 1))
+        }
+        run()
+    """,
+    "forward_generic_captures_mutable": """
+        fn run(base) {
+            let count = 0
+            let log = []
+            let last = 0
+            fn both(x, y) { return [tag(x), tag(y)] }
+            fn summary() { return [[tag("s")], [tag("t")]] }
+            fn tag(v) {
+                count = count + 1
+                push(log, count * base)
+                last = len(log)
+                return v
+            }
+            let a = both(1, 2)
+            let b = summary()
+            let c = both("x", "y")
+            print(a[0], a[1], b[0][0], b[1][0], c[0], c[1], tag(0t-+), count, len(log), log[6], last)
+        }
+        run(10)
+        fn counter() {
+            let n = 0
+            fn bump_all() { step(1); step("s"); step(0t+); return n }
+            fn step(x) { n = n + 1; return x }
+            return bump_all
+        }
+        let f = counter()
+        print(f(), f())
+    """,
+    "forward_generic_as_value": """
+        fn run() {
+            fn use() {
+                let f = ident
+                let g = ident
+                let fs = [ident, ident]
+                print(f(1), g("s"), fs[1](3))
+                return apply(ident, 0t-+)
+            }
+            fn apply(h, x) { return h(x) }
+            fn ident(x) { return x }
+            print(use())
+            let k = 5
+            fn get_adder() { return adder }
+            fn adder(x) { return x + k }
+            print(get_adder()(1), get_adder()(-3))
+        }
+        run()
+    """,
+    "forward_generic_in_generic_outer": """
+        fn outer(v) {
+            fn a(n) { if n == 0 { return [b(v)] }; print(b(n)); return c(n - 1) }
+            fn c(n) { return a(n) }
+            fn b(x) { return x }
+            print(b("b"))
+            return a(2)
+        }
+        print(outer(1)[0], outer("s")[0], outer('-')[0])
+    """,
+    "forward_generic_called_too_early": """
+        fn run() {
+            fn a() { print(b(1)); return b("s") }
+            print("start")
+            print(a())
+            fn b(x) { return x }
+            print(a())
+        }
+        run()
+    """,
+    "forward_generic_value_too_early": """
+        fn run() {
+            fn a() { return b }
+            let f = a()
+            fn b(x) { return x }
+            print(f(1), b("s"))
+        }
+        run()
+    """,
     "shadowed_names_keep_outer_binding": """
         fn double(x) { return x * 2 }
         fn run() {
@@ -313,8 +422,16 @@ def test_one_copy_per_instance():
     ("fn mk() { let r = []; fn id(x) { return x }; push(r, id(1)); push(r, id(\"s\")) }", "type mismatch"),
     ("fn run() { fn a() { return b() }; fn b() { return \"s\" }; return a() + 1 }\nprint(run())",
      "type mismatch: str vs int"),
-    # a function used before its `fn` runs is monomorphic
-    ("fn run() { fn a() { return b(1) }; fn b(x) { return x }; print(b(\"s\")) }", "type mismatch"),
+    # forward-referenced nested functions are generalized, but captured variables are not
+    ("fn run() { let acc = []; fn a() { b(1); b(\"s\") }; fn b(x) { push(acc, x) }; a() }", "type mismatch"),
+    ("fn run(y) { fn a() { return [b(1), b(\"s\")] }; fn b(x) { y = x; return x }; a() }", "type mismatch"),
+    ("fn run() { let v = 0; fn a() { return b(\"s\") }; fn b(x) { v = x; return v } }", "type mismatch"),
+    # uses inside a definition group are monomorphic
+    ("fn run() { fn a(x) { return b(x) }; fn b(x) { if 1 > 0 { return a(\"s\") }; return x }; print(a(1)) }",
+     "type mismatch"),
+    # a nested function used by a statement before its definition group is complete is monomorphic
+    ("fn run() { fn a() { return b(1) }; print(b(\"s\")); fn b(x) { return x } }", "type mismatch"),
+    ("fn run() { fn a() { return b(1) }; fn b(x) { return \"s\" + x } }", "'\\+' is not defined on|type mismatch"),
     # a function binding that is assigned is a plain (monomorphic) variable
     ("fn run() { fn id(x) { return x }; print(id(1), id(\"s\")); id = id }", "type mismatch"),
     ("fn run() { fn a() { return 1 }; return c() }", "undefined name 'c'"),

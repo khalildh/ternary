@@ -36,7 +36,8 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
         directly; used as values they are static closures.
         Functions are generic (let-polymorphism): a function's type is generalized once its
         definition group is solved (top level: a strongly connected component of the call
-        graph; nested: the function alone) and instantiated at each use. Code is monomorphized:
+        graph; nested: an SCC of the block's nested functions, checked once all of its `fn`s and
+        callees are) and instantiated at each use. Code is monomorphized:
         one copy per distinct instance (_f_name_N / _clN_name), since print, +, indexing ...
         lower per type. A generic nested function's closure holds only its boxes; a call names
         the instance directly (bl, closure in x15) and a use as a value copies the closure with
@@ -168,8 +169,8 @@ class Scheme:
 
 class Checker:
     """Unification-based inference with let-polymorphism: a function's type is generalized once
-    its definition group (top level: a strongly connected component of the call graph; nested:
-    the function alone) is solved, and instantiated afresh at every use. The code generator
+    its definition group (a strongly connected component of the call graph of the top-level
+    functions, or of a block's nested functions) is solved, and instantiated afresh at every use. The code generator
     emits one specialized copy per distinct instance."""
 
     BUILTINS = {
@@ -223,6 +224,9 @@ class Checker:
         self.undefined = set()  # ids of Funcs pre-declared at block entry whose `fn` has not run yet
         self.forward_decl = set()  # ids of those Funcs referenced before their `fn` (codegen pre-binds them)
         self.forward_refs = {}  # id(Name node) -> name: may run before the `fn`, so checked at run time
+        self.unchecked = set()  # ids of pre-declared Funcs whose definition group is not checked yet
+        self.group = set()  # ids of the Funcs of the definition group being checked
+        self.premature = set()  # ids of pre-declared Funcs used before their group was checked (monomorphic)
         self.global_vars = {}  # top-level `let` names -> one type, shared by functions and main
         self.used_globals = set()
 
@@ -307,7 +311,7 @@ class Checker:
         acc = {}
         for scope in self.scopes:
             for name, t in scope.items():
-                if exclude == (id(scope), name):
+                if exclude and (id(scope), name) in exclude:
                     continue
                 if isinstance(t, Scheme):
                     acc.update((v, None) for v in ftv(t.type, {}) if v not in t.qvars)
@@ -466,6 +470,8 @@ class Checker:
                     self.used_globals.add(name)
                 t = self.scopes[j][name]
                 key = self.defs[j].get(name) if j < len(self.defs) else None
+                if key in self.unchecked and key not in self.group:  # used before its group is checked
+                    self.premature.add(key)
                 if node is not None and key in self.undefined:  # a sibling whose `fn` may not have run
                     self.forward_refs[id(node)] = name
                     self.forward_decl.add(key)
@@ -490,7 +496,8 @@ class Checker:
                 if isinstance(n, P.Assign):
                     assigned.add(n.name)
         self.blocks.append(({n for n, c in counts.items() if c > 1}, assigned))
-        for s in node.stmts:  # a function may call a sibling defined later in the block
+        decl = {}  # id(Func) -> its index, for the nested functions declared at block entry
+        for i, s in enumerate(node.stmts):  # a function may call a sibling defined later in the block
             if (isinstance(s, P.Func) and counts[s.name] == 1 and s.name not in assigned
                     and not self.bound(s.name) and s.name not in self.funcs and s.name not in self.BUILTINS
                     and s.name not in self.POLYMORPHIC and s.name not in ("print", "INT_MAX")):
@@ -498,13 +505,97 @@ class Checker:
                 self.scopes[-1][s.name] = FnT([TVar() for _ in s.params], TVar())
                 self.defs[-1][s.name] = id(s)
                 self.undefined.add(id(s))
+                self.unchecked.add(id(s))
+                decl[id(s)] = i
+        ready = self.block_groups(node.stmts, decl)
+        snapshots = {}
         t = UNIT
-        for s in node.stmts:
-            t = self.stmt(s)
+        for i, s in enumerate(node.stmts):
+            if id(s) in decl:  # its body is checked with its definition group, once that is complete
+                self.undefined.discard(id(s))
+                snapshots[id(s)] = dict(self.scopes[-1]), dict(self.defs[-1])
+                t = UNIT
+            else:
+                t = self.stmt(s)
+            for group in ready.get(i, []):
+                self.func_group(group, decl, snapshots)
         self.blocks.pop()
         self.scopes.pop()
         self.defs.pop()
         return t
+
+    def block_groups(self, stmts, decl):
+        """The block's pre-declared nested functions as strongly connected components of their
+        call graph, callees first, keyed by the index of the statement after which the group and
+        everything it uses are defined (where it is checked and generalized)."""
+        funcs = [s for s in stmts if id(s) in decl]
+        by_name = {s.name: s for s in funcs}
+        deps = {id(f): [by_name[n.name] for n in walk(f.body) if isinstance(n, P.Name) and n.name in by_name]
+                for f in funcs}
+        index, low, stack, on, comp, ready = {}, {}, [], set(), {}, {}
+
+        def visit(f):  # Tarjan
+            index[id(f)] = low[id(f)] = len(index)
+            stack.append(f)
+            on.add(id(f))
+            for g in deps[id(f)]:
+                if id(g) not in index:
+                    visit(g)
+                    low[id(f)] = min(low[id(f)], low[id(g)])
+                elif id(g) in on:
+                    low[id(f)] = min(low[id(f)], index[id(g)])
+            if low[id(f)] == index[id(f)]:
+                group = []
+                while True:
+                    g = stack.pop()
+                    on.discard(id(g))
+                    group.append(g)
+                    if g is f:
+                        break
+                group = sorted(group, key=lambda g: decl[id(g)])
+                at = max(decl[id(g)] for g in group)
+                for g in group:  # (callees' groups are already numbered)
+                    at = max([at] + [comp[id(d)] for d in deps[id(g)] if id(d) in comp])
+                for g in group:
+                    comp[id(g)] = at
+                ready.setdefault(at, []).append(group)
+        for f in funcs:
+            if id(f) not in index:
+                visit(f)
+        return ready
+
+    def func_group(self, group, decl, snapshots):
+        """Check the bodies of a definition group of pre-declared nested functions, each in the
+        scope of its `fn` statement, then generalize them together. Uses inside the group are
+        monomorphic; a group used before it is checked (by a statement between the `fn`s) is too."""
+        generic = not any(id(s) in self.premature for s in group)
+        if generic:
+            for s in group:
+                self.fn_bindings[id(s)] = s
+        fts = [self.scopes[-1][s.name] for s in group]
+        mark = self.mark()
+        saved_group, self.group = self.group, {id(s) for s in group}
+        for s, ft in zip(group, fts):
+            scope, defs = self.scopes[-1], self.defs[-1]
+            old, olddefs = snapshots[id(s)]
+            self.scopes[-1] = {**old, **{n: scope[n] for n, k in olddefs.items() if k in decl}}
+            self.defs[-1] = olddefs
+            later = {k for k, i in decl.items() if i > decl[id(s)]}  # siblings whose `fn` has not run there
+            saved_undefined, self.undefined = self.undefined, self.undefined | later
+            self.func_body(s, ft)
+            self.undefined = saved_undefined
+            self.scopes[-1], self.defs[-1] = scope, defs
+        self.group = saved_group
+        for s in group:
+            self.unchecked.discard(id(s))
+        if generic:
+            scope = self.scopes[-1]
+            if self.generalize(group, fts, mark, exclude={(id(scope), s.name) for s in group}):
+                for s in group:
+                    scope[s.name] = self.schemes[id(s)]
+            else:
+                for s in group:
+                    del self.schemes[id(s)]
 
     def bound(self, name):
         return any(name in scope for scope in self.scopes)
@@ -526,26 +617,29 @@ class Checker:
         self.defs[-1][name] = key
 
     def nested_func(self, s):
+        """A nested function not pre-declared at block entry: checked (and generalized alone) here."""
+        multi, assigned = self.blocks[-1] if self.blocks else (set(), set())
+        ft = FnT([TVar() for _ in s.params], TVar())
+        self.define(s.name, ft, s)  # before the body, so the function can call itself
+        # generic unless the binding can change (re-bound or assigned)
+        generic = self.blocks and s.name not in multi and s.name not in assigned and id(s) not in self.alias
+        if generic:
+            self.fn_bindings[self.defs[-1][s.name]] = s
+        mark = self.mark()
+        self.func_body(s, ft)
+        if generic:
+            if self.generalize([s], [ft], mark, exclude={(id(self.scopes[-1]), s.name)}):
+                self.scopes[-1][s.name] = self.schemes[id(s)]
+            else:
+                del self.schemes[id(s)]
+
+    def func_body(self, s, ft):
         if s.name in ("print", "INT_MAX"):
             raise TernError(f"{s.name!r} is already defined", s.pos)
         if len(s.params) > 8:
             raise TernError(f"{s.name}(): the compiler passes at most 8 arguments", s.pos)
-        multi, assigned = self.blocks[-1] if self.blocks else (set(), set())
-        forward = id(s) in self.undefined
-        if forward:  # pre-declared at block entry
-            self.undefined.discard(id(s))
-            ft = self.scopes[-1][s.name]
-        else:
-            ft = FnT([TVar() for _ in s.params], TVar())
-            self.define(s.name, ft, s)  # before the body, so the function can call itself
-        # generic unless the binding can change (re-bound or assigned) or was used before its `fn`
-        generic = (self.blocks and s.name not in multi and s.name not in assigned
-                   and id(s) not in self.alias and id(s) not in self.forward_decl)
-        if generic:
-            self.fn_bindings[self.defs[-1][s.name]] = s
         self.nested.append(s)
         self.parent[id(s)] = self.fstack[-1] if self.fstack else None
-        mark = self.mark()
         caps, saved = {}, self.ret
         self.frames.append((len(self.scopes), caps))
         self.scopes.append(dict(zip(s.params, ft[1])))
@@ -563,11 +657,6 @@ class Checker:
         self.frames.pop()
         self.ret = saved
         self.captures[id(s)] = list(caps)
-        if generic and id(s) not in self.forward_decl:  # (a later sibling may still reference it: fine)
-            if self.generalize([s], [ft], mark, exclude=(id(self.scopes[-1]), s.name)):
-                self.scopes[-1][s.name] = self.schemes[id(s)]
-            else:
-                del self.schemes[id(s)]
 
     def stmt(self, s):
         match s:
@@ -1334,6 +1423,7 @@ class CodeGen:
                     self.static_closure(self.top_symbol(node), "x0")
                 elif gen:
                     self.load(where)
+                    self.check_defined(node, "x0")
                     self.fn_value(*gen)
                 else:
                     self.load(where)
@@ -1631,6 +1721,7 @@ class CodeGen:
         gen = self.generic_ref(func)
         if gen:
             self.load(self.resolve(func.name))
+            self.check_defined(func, "x0")
         else:
             self.expr(func)
         self.push()
