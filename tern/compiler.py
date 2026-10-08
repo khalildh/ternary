@@ -348,6 +348,33 @@ def asm_string(s):
     return '"' + "".join(c if c.isprintable() and c not in '"\\' else f"\\{ord(c):03o}" for c in s) + '"'
 
 
+CALLEE_SAVED = [f"x{i}" for i in range(19, 28)]  # locals; x28 holds INT_MAX for range checks
+INV_COND = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq",
+            "mi": "pl", "pl": "mi", "ls": "hi", "hi": "ls"}
+FLOAT_CONDS = {"<": "mi", "<=": "ls", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
+SWAPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+SAVE_AREA = 80  # bytes below x29 reserved for x19..x28
+
+
+def fold(op, a, b):
+    """Compile-time value of an int operator on constants, or None (errors stay at run time)."""
+    from .runtime import bdivmod, wrap
+    if op == "+":
+        return wrap(a + b)
+    if op == "-":
+        return wrap(a - b)
+    if op == "*":
+        return wrap(a * b)
+    if op in ("/", "%"):
+        if b == 0:
+            return None
+        q, r = bdivmod(a, b)
+        return wrap(q) if op == "/" else r
+    if op in ("<<", ">>") and 0 <= b <= 200:
+        return wrap(a * 3**b) if op == "<<" else bdivmod(a, 3**b)[0]
+    return None
+
+
 class CodeGen:
     def __init__(self, checker):
         self.ck = checker
@@ -356,6 +383,12 @@ class CodeGen:
         self.scopes = []
         self.frame_slots = 0
         self.epilogue = None
+        # main-level variables that no function mentions can live in registers
+        self.fn_names = set()
+        for _, _, node in checker.funcs.values():
+            for n in walk(node.body):
+                if isinstance(n, (P.Name, P.Assign, P.Let)):
+                    self.fn_names.add(n.name)
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -369,14 +402,26 @@ class CodeGen:
 
     # -- storage
     def declare(self, name):
-        if self.epilogue == "Lmain_ret":  # main-level variables are globals so functions can see them
+        if self.epilogue == "Lmain_ret" and name in self.fn_names:  # globals so functions can see them
             label = f"_g_{name}_{len(self.data)}"
             self.data.append(label)
-            self.scopes[-1][name] = ("global", label)
+            where = ("global", label)
+        elif self.free_regs:
+            reg = self.free_regs.pop(0)
+            self.used_regs.add(reg)
+            where = ("reg", reg)
         else:
             self.frame_slots += 1
-            self.scopes[-1][name] = ("local", 8 * self.frame_slots)
-        return self.scopes[-1][name]
+            where = ("local", SAVE_AREA + 8 * self.frame_slots)
+        self.scopes[-1][name] = where
+        return where
+
+    def push_scope(self):
+        self.scopes.append({})
+
+    def pop_scope(self):
+        regs = [loc for kind, loc in self.scopes.pop().values() if kind == "reg"]
+        self.free_regs = sorted(self.free_regs + regs, key=lambda r: int(r[1:]))
 
     def resolve(self, name):
         for scope in reversed(self.scopes):
@@ -391,22 +436,33 @@ class CodeGen:
         else:
             self.emit(f"sub x9, x29, #{loc}")
 
-    def load(self, where):
-        self.address(where)
-        self.emit("ldr x0, [x9]")
+    def load(self, where, reg="x0"):
+        if where[0] == "reg":
+            if where[1] != reg:
+                self.emit(f"mov {reg}, {where[1]}")
+        elif where[0] == "global":
+            self.emit(f"adrp x9, {where[1]}@PAGE", f"ldr {reg}, [x9, {where[1]}@PAGEOFF]")
+        else:
+            self.address(where)
+            self.emit(f"ldr {reg}, [x9]")
 
     def store(self, where):
-        self.address(where)
-        self.emit("str x0, [x9]")
+        if where[0] == "reg":
+            self.emit(f"mov {where[1]}, x0")
+        elif where[0] == "global":
+            self.emit(f"adrp x9, {where[1]}@PAGE", f"str x0, [x9, {where[1]}@PAGEOFF]")
+        else:
+            self.address(where)
+            self.emit("str x0, [x9]")
 
     def push(self):
         self.emit("str x0, [sp, #-16]!")
 
-    def string(self, s):
+    def string(self, s, reg="x0"):
         if s not in self.strings:
             self.strings[s] = f"l_str{len(self.strings)}"
         label = self.strings[s]
-        self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF")
+        self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
 
     # -- program
     def program(self, prog):
@@ -427,31 +483,44 @@ class CodeGen:
     def function(self, symbol, params, stmts, epilogue):
         body_start = len(self.lines)
         self.frame_slots, self.epilogue = 0, epilogue
+        self.free_regs, self.used_regs, self.cold = list(CALLEE_SAVED), set(), []
         for i, p in enumerate(params):
             where = self.declare(p)
-            self.emit(f"stur x{i}, [x29, #-{where[1]}]")
+            if where[0] == "reg":
+                self.emit(f"mov {where[1]}, x{i}")
+            else:
+                self.emit(f"sub x9, x29, #{where[1]}", f"str x{i}, [x9]")
         for s in stmts:
             self.stmt(s)
         self.emit("mov x0, #0")
         body = self.lines[body_start:]
-        frame = (8 * self.frame_slots + 15) // 16 * 16
+        uses_max = any("x28" in line for line in body)
+        saved = sorted(self.used_regs | ({"x28"} if uses_max else set()), key=lambda r: int(r[1:]))
+        pairs = sorted({(int(r[1:]) - 19) // 2 for r in saved})
+        frame = (SAVE_AREA + 8 * self.frame_slots + 15) // 16 * 16
         self.lines[body_start:] = [f"{symbol}:"]
-        self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp")
-        if frame:
-            self.emit(f"sub sp, sp, #{frame}")
+        self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp", f"sub sp, sp, #{frame}")
+        for k in pairs:
+            self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
+        if uses_max:
+            self.emit(*mov_imm("x28", INT_MAX))
         self.lines += body
         self.label(epilogue)
+        for k in pairs:
+            self.emit(f"ldp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
+        self.lines += self.cold  # out-of-line slow paths
 
     # -- statements
-    def block(self, node):
-        self.scopes.append({})
-        self.emit("mov x0, #0")
+    def block(self, node, value=True):
+        self.push_scope()
+        if value:
+            self.emit("mov x0, #0")
         for s in node.stmts:
             self.stmt(s)
-            if not self.is_expr(s):
+            if value and not self.is_expr(s):
                 self.emit("mov x0, #0")
-        self.scopes.pop()
+        self.pop_scope()
 
     @staticmethod
     def is_expr(s):
@@ -470,34 +539,164 @@ class CodeGen:
                 self.emit(f"b {self.epilogue}")
             case P.If(cond=cond, then=then, orelse=orelse):
                 other, end = self.new_label("else"), self.new_label("endif")
-                self.condition(cond, other)
-                self.block(then)
-                self.emit(f"b {end}")
+                self.condition(cond, other, False)
+                self.block(then, value=False)
+                if orelse is not None:
+                    self.emit(f"b {end}")
                 self.label(other)
                 if orelse is not None:
-                    self.stmt(orelse) if isinstance(orelse, P.If) else self.block(orelse)
+                    self.stmt(orelse) if isinstance(orelse, P.If) else self.block(orelse, value=False)
                 self.label(end)
-            case P.While(cond=cond, body=body):
-                top, end = self.new_label("while"), self.new_label("endwhile")
+            case P.While(cond=cond, body=body):  # rotated: test at the bottom
+                top, test = self.new_label("while"), self.new_label("test")
+                self.emit(f"b {test}")
                 self.label(top)
-                self.condition(cond, end)
-                self.block(body)
-                self.emit(f"b {top}")
-                self.label(end)
+                self.block(body, value=False)
+                self.label(test)
+                self.condition(cond, top, True)
             case P.Block():
                 self.block(s)
             case _:
                 self.expr(s)
 
-    def condition(self, node, false_label):
+    def condition(self, node, target, jump_if):
+        """Branch to target when the condition is '+' (jump_if) or '-' (not jump_if); '0' is an error."""
+        if isinstance(node, P.Binary) and node.op in CONDS and self.type(node.left) in (INT, TRIT, FLOAT):
+            if self.type(node.left) == FLOAT:
+                a, b, rc = self.operands(node.left, node.right)
+                self.normalize(a, b, rc)
+                self.emit("fmov d0, x0", "fmov d1, x1", "fcmp d0, d1")
+                cc = FLOAT_CONDS[node.op]
+            else:
+                op, left, right = node.op, node.left, node.right
+                if self.const(left) is not None and self.const(right) is None:
+                    op, left, right = SWAPPED[op], right, left
+                a, b, rc = self.operands(left, right)
+                self.compare(a, b, rc)
+                cc = CONDS[op]
+            self.emit(f"b.{cc if jump_if else INV_COND[cc]} {target}")
+            return
         self.expr(node)
-        self.emit("cbz x0, Lerr_unknown", "cmp x0, #0", f"b.lt {false_label}")
+        self.emit("cbz x0, Lerr_unknown", "cmp x0, #0", f"b.{'gt' if jump_if else 'lt'} {target}")
 
     # -- expressions (result in x0)
     def type(self, node):
         return self.ck.resolve(node)
 
+    def const(self, node):
+        """The value of an int/trit expression known at compile time, or None."""
+        match node:
+            case P.Literal(value=v) if isinstance(v, int) and not isinstance(v, bool):
+                return v
+            case P.TritLit(value=v):
+                return v
+            case P.Name(name="INT_MAX") if self.resolve("INT_MAX") is None:
+                return INT_MAX
+            case P.Unary(op="-", operand=operand) if self.type(operand) == INT:
+                v = self.const(operand)
+                return None if v is None else -v
+            case P.Binary(op=op, left=left, right=right) if self.type(left) == INT and op in ("+", "-", "*", "/", "%", "<<", ">>"):
+                a, b = self.const(left), self.const(right)
+                if a is not None and b is not None:
+                    return fold(op, a, b)
+        return None
+
+    def reg_of(self, node):
+        if isinstance(node, P.Name):
+            where = self.resolve(node.name)
+            if where and where[0] == "reg":
+                return where[1]
+        return None
+
+    def simple(self, node):
+        """Loadable into a register without side effects and without clobbering x0..x8 (except the target)."""
+        return (self.const(node) is not None or isinstance(node, P.Name)
+                or (isinstance(node, P.Literal) and isinstance(node.value, (float, str))))
+
+    def mutates(self, node):
+        """Could evaluating node change a variable's value?"""
+        return any(isinstance(n, P.Assign) or (isinstance(n, P.Call) and isinstance(n.func, P.Name)
+                                               and n.func.name in self.ck.funcs) for n in walk(node))
+
+    def operand(self, node, scratch, allow_zr=True):
+        """Register holding a simple node's value (loading into scratch if needed)."""
+        c = self.const(node)
+        if c is not None:
+            if c == 0 and allow_zr:
+                return "xzr"
+            self.emit(*mov_imm(scratch, c))
+            return scratch
+        if isinstance(node, P.Literal):
+            if isinstance(node.value, str):
+                self.string(node.value, scratch)
+            else:
+                self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", node.value))[0]))
+            return scratch
+        where = self.resolve(node.name)
+        if where[0] == "reg":
+            return where[1]
+        self.load(where, scratch)
+        return scratch
+
+    def operands(self, left, right):
+        """Evaluate left then right; return (a, b, rc): registers for each, or rc = the constant
+        right operand (b is None then). a is never x1/x2/x3/xzr; b is never x2/x3."""
+        rc = self.const(right)
+        ra = self.reg_of(left)
+        if rc is not None:
+            if ra:
+                return ra, None, rc
+            self.expr(left)
+            return "x0", None, rc
+        if ra:
+            if self.simple(right):
+                return ra, self.operand(right, "x1"), None
+            if not any(isinstance(n, P.Assign) and n.name == left.name for n in walk(right)):
+                self.expr(right)
+                return ra, "x0", None
+        elif self.simple(right):
+            self.expr(left)
+            return "x0", self.operand(right, "x1"), None
+        elif self.simple(left) and (self.const(left) is not None or not self.mutates(right)):
+            self.expr(right)
+            self.emit("mov x1, x0")
+            return self.operand(left, "x0", allow_zr=False), "x1", None
+        self.expr(left)
+        self.push()
+        self.expr(right)
+        self.emit("mov x1, x0", "ldr x0, [sp], #16")
+        return "x0", "x1", None
+
+    def rhs(self, b, rc, reg="x1"):
+        if b is None:
+            if rc == 0:
+                return "xzr"
+            self.emit(*mov_imm(reg, rc))
+            return reg
+        return b
+
+    def normalize(self, a, b, rc):
+        """Move operands into x0, x1."""
+        if b is None:
+            self.emit(*mov_imm("x1", rc))
+        elif b != "x1":
+            self.emit(f"mov x1, {b}")
+        if a != "x0":
+            self.emit(f"mov x0, {a}")
+
+    def compare(self, a, b, rc):
+        if b is None and 0 <= rc < 4096:
+            self.emit(f"cmp {a}, #{rc}")
+        elif b is None and -4096 < rc < 0:
+            self.emit(f"cmn {a}, #{-rc}")
+        else:
+            self.emit(f"cmp {a}, {self.rhs(b, rc)}")
+
     def expr(self, node):
+        c = self.const(node)
+        if c is not None:
+            self.emit(*mov_imm("x0", c))
+            return
         match node:
             case P.Literal(value=v):
                 if isinstance(v, str):
@@ -512,20 +711,15 @@ class CodeGen:
                     self.emit("mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push")
                 self.emit("ldr x0, [sp], #16")
             case P.Index(obj=obj, index=index):
-                self.expr(obj)
-                self.push()
-                self.expr(index)
-                self.emit("mov x1, x0", "ldr x0, [sp], #16")
+                a, b, rc = self.operands(obj, index)
+                self.normalize(a, b, rc)
                 self.emit("bl _rt_ints_get" if self.type(obj) == INTS else "bl _rt_list_get")
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
-            case P.TritLit(value=v):
-                self.emit(*mov_imm("x0", v))
             case P.Name(name=name):
-                where = self.resolve(name)
-                self.load(where) if where else self.emit(*mov_imm("x0", INT_MAX))
+                self.load(self.resolve(name))
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -539,17 +733,32 @@ class CodeGen:
                 else:
                     self.emit("bl _rt_trot")
             case P.Binary(op=op, left=left, right=right):
-                self.expr(left)
-                self.push()
-                self.expr(right)
-                self.emit("mov x1, x0", "ldr x0, [sp], #16")
-                self.binary(op, self.type(left))
+                t = self.type(left)
+                if t in (INT, TRIT):
+                    if op in ("+", "*", "&", "|") and self.const(left) is not None:
+                        left, right = right, left  # constants have no side effects, so order is free
+                    a, b, rc = self.operands(left, right)
+                    self.int_binary(op, t, a, b, rc)
+                else:
+                    a, b, rc = self.operands(left, right)
+                    self.normalize(a, b, rc)
+                    self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
+                staged = len(args) > 1 and any(self.mutates(a) for a in args[1:])
+                if staged:  # evaluate every argument before printing anything
+                    for a in args:
+                        self.expr(a)
+                        self.push()
                 for i, a in enumerate(args):
                     if i:
                         self.emit("bl _rt_print_space")
-                    self.expr(a)
+                    if staged:
+                        self.emit(f"ldr x0, [sp, #{16 * (len(args) - 1 - i)}]")
+                    else:
+                        self.expr(a)
                     self.emit(f"bl _rt_print_{self.type(a)}")
+                if staged:
+                    self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", "mov x0, #0")
             case P.Call(func=P.Name(name=name), args=args):
                 self.call(name, args)
@@ -559,6 +768,7 @@ class CodeGen:
                 self.block(node)
 
     def binary(self, op, t):
+        """Operands in x0, x1 (floats, float vectors)."""
         if t == FLOAT:
             self.emit("fmov d0, x0", "fmov d1, x1")
             if op in ("+", "-", "*", "/"):
@@ -566,39 +776,162 @@ class CodeGen:
             elif op == "<=>":
                 self.emit("fcmp d0, d1", "cset x2, gt", "csetm x3, mi", "orr x0, x2, x3")
             else:
-                cond = {"<": "mi", "<=": "ls", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}[op]
-                self.emit("fcmp d0, d1", f"cset x0, {cond}", "lsl x0, x0, #1", "sub x0, x0, #1")
+                self.emit("fcmp d0, d1", f"cset x0, {FLOAT_CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
             return
         if t == FVEC:  # rt_fvec_binop(op, a, b)
             self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", "bl _rt_fvec_binop")
             return
+        raise TernError(f"unsupported operator {op!r} on {t}")
+
+    def int_binary(self, op, t, a, b, rc):
+        """Int / trit operator on registers a, b (or constant rc); result in x0."""
         if op in ("&", "|"):
             if t == TRIT:
-                self.emit("cmp x0, x1", f"csel x0, x0, x1, {'lt' if op == '&' else 'gt'}")
+                r = self.rhs(b, rc)
+                self.emit(f"cmp {a}, {r}", f"csel x0, {a}, {r}, {'lt' if op == '&' else 'gt'}")
             else:
+                self.normalize(a, b, rc)
                 self.emit(f"bl _rt_{'tmin' if op == '&' else 'tmax'}")
         elif op == "<=>":
-            self.emit("cmp x0, x1", "cset x2, gt", "csetm x3, lt", "orr x0, x2, x3")
+            self.compare(a, b, rc)
+            self.emit("cset x2, gt", "csetm x3, lt", "orr x0, x2, x3")
         elif op in CONDS:
-            self.emit("cmp x0, x1", f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
-        elif op == "+":
-            self.checked(["adds x2, x0, x1"], "b.vs", "_rt_add")
-        elif op == "-":
-            self.checked(["subs x2, x0, x1"], "b.vs", "_rt_sub")
+            self.compare(a, b, rc)
+            self.emit(f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
+        elif op in ("+", "-"):
+            if b is None and op == "-":
+                op, rc = "+", -rc
+            if b is None and abs(rc) < 4096:  # cannot overflow 64 bits; only one side of the range
+                if rc == 0:
+                    self.emit(f"mov x0, {a}")
+                    return
+                self.checked([f"{'add' if rc > 0 else 'sub'} x2, {a}, #{abs(rc)}"], None, "_rt_add",
+                             a, b, rc, upper=rc > 0, lower=rc < 0)
+            else:
+                self.checked([f"{'adds' if op == '+' else 'subs'} x2, {a}, {self.rhs(b, rc)}"], "b.vs",
+                             "_rt_add" if op == "+" else "_rt_sub", a, b, rc)
         elif op == "*":
-            self.checked(["mul x2, x0, x1", "smulh x3, x0, x1", "cmp x3, x2, asr #63"], "b.ne", "_rt_mul")
+            if b is None and rc in (0, 1, -1):
+                self.emit({0: "mov x0, #0", 1: f"mov x0, {a}", -1: f"neg x0, {a}"}[rc])
+                return
+            r = self.rhs(b, rc)
+            self.checked([f"mul x2, {a}, {r}", f"smulh x3, {a}, {r}", "cmp x3, x2, asr #63"], "b.ne",
+                         "_rt_mul", a, "x1" if b is None else b, None)
+        elif b is None and op in ("/", "%") and rc != 0:
+            self.div_const(a, rc, op == "/")
+        elif b is None and op == ">>" and rc >= 0:
+            if rc >= 40:
+                self.emit("mov x0, #0")
+            else:
+                self.div_const(a, 3**rc, True)
+        elif b is None and op == "<<" and rc >= 0:
+            if rc >= 40:
+                self.emit("mov x0, #0")  # a multiple of 3^40 wraps to 0
+            else:
+                self.int_binary("*", INT, a, None, 3**rc)
+        elif op in ("/", "%") and b is not None:
+            self.div_var(a, b, op == "/")
         else:
+            self.normalize(a, b, rc)
             self.emit(f"bl _rt_{ {'/': 'div', '%': 'mod', '<<': 'shl', '>>': 'shr'}[op] }")
 
-    def checked(self, compute, overflow_branch, slow):
-        """Inline fast path; call the runtime only when the result leaves the 40-trit range."""
+    def checked(self, compute, overflow_branch, slow, a, b, rc, upper=True, lower=True):
+        """Inline fast path into x2; the runtime wraps only results that leave the 40-trit range."""
         slow_label, done = self.new_label("slow"), self.new_label("done")
-        self.emit(*compute, f"{overflow_branch} {slow_label}", *mov_imm("x9", INT_MAX),
-                  "cmp x2, x9", f"b.gt {slow_label}", "cmn x2, x9", f"b.lt {slow_label}",
-                  "mov x0, x2", f"b {done}")
-        self.label(slow_label)
-        self.emit(f"bl {slow}")
+        self.emit(*compute)
+        if overflow_branch:
+            self.emit(f"{overflow_branch} {slow_label}")
+        if upper and lower:
+            self.emit("cmp x2, x28", "ccmn x2, x28, #8, le", f"b.lt {slow_label}")
+        elif upper:
+            self.emit("cmp x2, x28", f"b.gt {slow_label}")
+        else:
+            self.emit("cmn x2, x28", f"b.lt {slow_label}")
+        self.emit("mov x0, x2")
         self.label(done)
+        lines, self.lines = self.lines, []
+        self.label(slow_label)
+        self.normalize(a, b, rc)
+        self.emit(f"bl {slow}", f"b {done}")
+        self.cold += self.lines
+        self.lines = lines
+
+    def div_const(self, a, c, quotient):
+        """Balanced a / c or a % c for a nonzero constant c: quotient rounded to nearest, ties toward
+        zero. |q| <= |a|, so no wrap is needed. Result in x0."""
+        m = abs(c)
+        if m == 1:
+            self.emit((f"mov x0, {a}" if c == 1 else f"neg x0, {a}") if quotient else "mov x0, #0")
+            return
+        k = m.bit_length() - 1
+        if m == 1 << k:  # truncating division by a power of two
+            if k == 1:
+                self.emit(f"add x2, {a}, {a}, lsr #63")
+            else:
+                self.emit(f"asr x3, {a}, #63", f"add x2, {a}, x3, lsr #{64 - k}")
+            self.emit(f"asr x2, x2, #{k}", f"sub x3, {a}, x2, lsl #{k}")
+        else:
+            self.emit(*mov_imm("x9", m), f"sdiv x2, {a}, x9", f"msub x3, x2, x9, {a}")
+        if m > 2:  # round: |r| > m/2, i.e. |r| >= h, moves q one step away from zero
+            h = m // 2 + 1
+            if h < 4096:
+                up, down = f"cmp x3, #{h}", f"cmn x3, #{h}"
+            else:
+                self.emit(*mov_imm("x10", h))
+                up, down = "cmp x3, x10", "cmn x3, x10"
+            if quotient:
+                self.emit(up, "cinc x2, x2, ge", down, "sub x4, x2, #1", "csel x2, x4, x2, le")
+            else:
+                if m >= 4096:
+                    self.emit(*mov_imm("x9", m))
+                sub = f"#{m}" if m < 4096 else "x9"
+                self.emit(up, f"sub x4, x3, {sub}", "csel x3, x4, x3, ge",
+                          down, f"add x4, x3, {sub}", "csel x3, x4, x3, le")
+        if quotient:
+            self.emit("neg x0, x2" if c < 0 else "mov x0, x2")
+        else:
+            self.emit("mov x0, x3")
+
+    def div_var(self, a, b, quotient):
+        """Balanced a / b or a % b with b in a register; b == 0 goes to the runtime (error)."""
+        err = self.new_label("divz")
+        self.emit(f"cbz {b}, {err}", f"sdiv x2, {a}, {b}", f"msub x3, x2, {b}, {a}",
+                  # |r| > |b| - |r|  <=>  2|r| > |b|  (no overflow): step q toward sign(r) * sign(b)
+                  "cmp x3, #0", "cneg x4, x3, lt", f"cmp {b}, #0", f"cneg x5, {b}, lt",
+                  "sub x5, x5, x4", "cmp x4, x5", "b.le " + (done := self.new_label("ddone")),
+                  f"eor x6, x3, {b}", "asr x6, x6, #63", "orr x6, x6, #1")  # +1 if same sign, else -1
+        if quotient:
+            self.emit("add x2, x2, x6")
+        else:
+            self.emit(f"msub x3, x6, {b}, x3")
+        self.label(done)
+        self.emit(f"mov x0, {'x2' if quotient else 'x3'}")
+        lines, self.lines = self.lines, []
+        self.label(err)
+        self.normalize(a, b, None)
+        self.emit("bl _rt_div")  # reports division by zero
+        self.cold += self.lines
+        self.lines = lines
+
+    def load_args(self, args):
+        """Evaluate args left to right into x0..x(n-1)."""
+        complex_ = [i for i, a in enumerate(args)
+                    if not (self.simple(a) and (self.const(a) is not None
+                                                or not any(self.mutates(l) for l in args[i + 1:])))]
+        for i in complex_:
+            self.expr(args[i])
+            if i == complex_[-1]:
+                if i:
+                    self.emit(f"mov x{i}, x0")
+            else:
+                self.push()
+        for i in reversed(complex_[:-1]):
+            self.emit(f"ldr x{i}, [sp], #16")
+        for i, a in enumerate(args):
+            if i not in complex_:
+                r = self.operand(a, f"x{i}", allow_zr=False)
+                if r != f"x{i}":
+                    self.emit(f"mov x{i}, {r}")
 
     def call(self, name, args):
         if name in self.ck.funcs:
@@ -611,19 +944,11 @@ class CodeGen:
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
-            for a in args:
-                self.expr(a)
-                self.push()
-            for i in reversed(range(len(args))):
-                self.emit(f"ldr x{i}, [sp], #16")
+            self.load_args(args)
             self.emit(*lowered)
             return
         if name in Checker.BUILTINS:
-            for a in args:
-                self.expr(a)
-                self.push()
-            for i in reversed(range(len(args))):
-                self.emit(f"ldr x{i}, [sp], #16")
+            self.load_args(args)
             self.emit(*{
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
@@ -639,11 +964,7 @@ class CodeGen:
     def user_call(self, name, args):
         if len(args) > 8:
             raise TernError(f"{name}(): the compiler passes at most 8 arguments", args[8].pos)
-        for a in args:
-            self.expr(a)
-            self.push()
-        for i in reversed(range(len(args))):
-            self.emit(f"ldr x{i}, [sp], #16")
+        self.load_args(args)
         self.emit(f"bl _f_{name}")
 
     def match(self, node):
@@ -654,13 +975,15 @@ class CodeGen:
             if arm.pattern[0] == "wild":
                 self.emit(f"b {label}")
                 break
-            self.emit(*mov_imm("x9", arm.pattern[1]), "cmp x0, x9", f"b.eq {label}")
+            self.compare("x0", None, arm.pattern[1])
+            self.emit(f"b.eq {label}")
         else:
             self.emit("brk #1")  # unreachable: the parser checked exhaustiveness
-        for arm, label in zip(node.arms, arms):
+        for i, (arm, label) in enumerate(zip(node.arms, arms)):
             self.label(label)
             self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
-            self.emit(f"b {end}")
+            if i < len(arms) - 1:
+                self.emit(f"b {end}")
         self.label(end)
 
 
