@@ -1,0 +1,66 @@
+# Greedy generation with the trained ternary model using integers only: no floating point
+# at run time (I-BERT style). Same structure as forward.tern; formats (docs/integer_spec.md):
+#   residual x: int32 Q16          inorm(x, g): int8 activations + their unit (Q24)
+#   q, k, v, gate, up: int16 Q11   o, down: int32 Q16          logits: int32 Q16
+# Files are written by `uv run python -m phase0.check_forward_int`.
+
+let M = load_imodel("data/check/forward_int/model_int.npz")
+let prompt = load_ints("data/check/forward_int/prompt.npy")
+let n_new = 20
+
+# int8 x trits -> int32, then one integer multiplier (weight scale * activation unit) and a shift.
+fn bitlinear(L, a) {
+    return irescale(matvec(L.w, a.ints), L.scale * a.scale, L.shift, L.bits)
+}
+
+let K = []
+let V = []
+let l = 0
+while l < len(M.layers) {
+    push(K, [])
+    push(V, [])
+    l = l + 1
+}
+
+# One decoder step: returns the integer logits (Q16) for the next token.
+fn step(token, pos) {
+    let x = iembed(M, token)
+    let l = 0
+    while l < len(M.layers) {
+        let L = M.layers[l]
+        let h = inorm(x, L.attn_norm)
+        push(K[l], irope(bitlinear(L.k, h), pos, M.n_heads, M.rope))
+        push(V[l], bitlinear(L.v, h))
+        let a = iattend(irope(bitlinear(L.q, h), pos, M.n_heads, M.rope), K[l], V[l], M.n_heads)
+        x = iadd(x, bitlinear(L.o, inorm(a, L.attn_subln)))
+
+        h = inorm(x, L.mlp_norm)
+        let g = imul(isilu(bitlinear(L.gate, h), M.silu), bitlinear(L.up, h), 6)   # Q11 * Q11 -> Q16
+        x = iadd(x, bitlinear(L.down, inorm(g, L.mlp_subln)))
+        l = l + 1
+    }
+    return ihead(M, inorm(x, M.norm))                     # tied int8 head
+}
+
+let t0 = clock_ns()
+let logits = step(prompt[0], 0)
+let pos = 1
+while pos < len(prompt) {
+    logits = step(prompt[pos], pos)
+    pos = pos + 1
+}
+
+let out = []
+let seen = []
+while len(out) < n_new {
+    push(seen, logits)
+    let t = iargmax(logits)
+    push(out, t)
+    if len(out) < n_new {
+        logits = step(t, pos)
+        pos = pos + 1
+    }
+}
+print("decode_ns", clock_ns() - t0)
+save_ints("data/check/forward_int/tern_tokens.npy", out)
+save_int_rows("data/check/forward_int/tern_logits.npy", seen)

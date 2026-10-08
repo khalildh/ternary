@@ -4,6 +4,7 @@ import numpy as np
 
 import time
 
+from . import intops
 from . import numbers
 from . import parser as P
 from . import tensors
@@ -42,7 +43,7 @@ class Env:
 TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
-              trainops.TrainState: "tstate",
+              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -133,6 +134,7 @@ def builtins(out):
                                    tensors.argmax)},
         **tvec.BUILTINS,
         **trainops.BUILTINS,
+        **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
     }
 
 

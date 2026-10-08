@@ -90,6 +90,12 @@ Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-
 
 `uv run python -m phase0.check_forward` exports the checkpoint to `data/check/forward/`, runs the program, and compares against MLX in float32: generated tokens position by position, and logits per step.
 
+## Integer-only forward pass
+
+`examples/forward_int.tern` runs the same model with no floating point at run time (I-BERT style): int32 Q16 residual stream, fused RMSNorm + absmax int8 quantization (`inorm`: integer sum of squares, exact integer square root, one division per vector), BitLinear as `matvec` + one integer multiplier and a rounding shift (`irescale`), int16 Q11 q/k/v with a Q14 cos/sin table (`irope`), integer softmax with an exp by shifts + cubic polynomial (`iattend`), a 65536-entry SiLU table (`isilu`), saturating `iadd` / `imul`, and an int8 tied head with per-row scales (`ihead` → int32 Q16 logits, `iargmax`). `load_imodel` reads the integer model; `save_int_rows` saves a list of int vectors.
+
+The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.py`) call it, the compiled ones are `tern/rt_int.c`, and all three give bit-identical logits. Formats, ranges, overflow bounds and approximation errors: `docs/integer_spec.md`. `uv run python -m phase0.check_forward_int` exports the integer model to `data/check/forward_int/`, checks intref == interpreter == compiled, and reports tokens and validation loss against the float model (20 / 20 tokens, loss gap < 1e-4 nats).
+
 ## Storage: 5 trits per byte (`.t5`)
 
 Trit tensors on disk use the brief's storage encoding (`tern/storage.py`): five trits per byte, 3^5 = 243 of 256 states, 1.6 bits per trit. Trits are flattened row-major and grouped by five; a group is a little-endian base-3 number with digit = trit + 1, so `byte = Σ (tᵢ+1)·3ⁱ` (first trit least significant; `byte − 121` is the balanced value). The tail is padded with 0-trits; bytes 243–255 are invalid.
@@ -171,7 +177,7 @@ At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's
 
 ## Not yet
 
-Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.
+Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.
 
 ## Compiled functions are generic
 
