@@ -90,6 +90,7 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
+RUNTIME_MAP_C = Path(__file__).with_name("rt_map.c")  # maps and sets (insertion-ordered hash map)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -109,7 +110,20 @@ def ListT(elem):
 
 # concurrency (tern/rt_conc.c): chan[T] a channel, task[T] a task handle, opt[T] the result of
 # try_recv / recv_timeout ({ok: logic, value: T}). Like list[T], one element type.
-CONTAINERS = ("list", "chan", "task", "opt")
+CONTAINERS = ("list", "chan", "task", "opt", "set")
+
+
+def MapT(key, val):
+    """map[k, v] and set[k] (tern/rt_map.c): pointers to an insertion-ordered hash map."""
+    return ("map", key, val)
+
+
+MAPPY = ("map", "set")
+# map / set builtins (Checker.map_call, CodeGen.map_call; the interpreter's are in tern/maps.py)
+MAP_ARITY = {"map_new": 0, "set_new": 0, "map_of": 1, "set_of": 1, "map_set": 3, "map_get": 2, "map_get_or": 3,
+             "map_has": 2, "map_remove": 2, "map_keys": 1, "map_values": 1, "map_items": 1,
+             "set_add": 2, "set_has": 2, "set_remove": 2, "set_items": 1}
+HASHABLE = ("int", "trit", "logic", "str", "adt", "tup")  # key types (Checker.check_hashable)
 
 
 def ChanT(elem):
@@ -194,6 +208,8 @@ def comps(t):
         return [t[1]]
     if t[0] == "fn":
         return [*t[1], t[2]]
+    if t[0] == "map":
+        return [t[1], t[2]]
     return list(t[-1])
 
 
@@ -202,6 +218,8 @@ def remake(t, cs):
         return (t[0], cs[0])
     if t[0] == "fn":
         return FnT(cs[:-1], cs[-1])
+    if t[0] == "map":
+        return MapT(cs[0], cs[1])
     if t[0] == "adt":
         return ("adt", t[1], tuple(cs))
     return ("tup", tuple(cs))
@@ -217,6 +235,8 @@ def show_type(t):
         return f"({', '.join(show_type(a) for a in t[1])})"
     if isinstance(t, tuple) and t[0] == "fn":
         return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
+    if isinstance(t, tuple) and t[0] == "map":
+        return f"map[{show_type(t[1])}, {show_type(t[2])}]"
     return f"{t[0]}[{show_type(t[1])}]" if isinstance(t, tuple) else t
 
 
@@ -320,7 +340,7 @@ class Checker:
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY}  # checked and lowered per argument type
     CONC = {"chan": "_rt_chan_new", "send": "_rt_chan_send", "recv": "_rt_chan_recv", "try_recv": "_rt_chan_try_recv",
             "recv_timeout": "_rt_chan_recv_timeout", "close": "_rt_chan_close", "join": "_rt_task_join"}
-    POLYMORPHIC |= set(CONC)
+    POLYMORPHIC |= set(CONC) | set(MAP_ARITY)
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
@@ -396,6 +416,9 @@ class Checker:
                 raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
             for x, y in zip(a[1], b[1]):
                 self.unify(x, y, pos)
+            self.unify(a[2], b[2], pos)
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "map":
+            self.unify(a[1], b[1], pos)
             self.unify(a[2], b[2], pos)
         elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("adt", "tup"):
             if a[0] == "adt" and a[1] != b[1] or len(a[-1]) != len(b[-1]):
@@ -559,7 +582,7 @@ class Checker:
         self.insts[id(node)] = (fnode, m)
         for kind_, ts, extra, pos, what in scheme.constraints:
             c = (kind_, tuple(subst(t, m) for t in ts), extra, pos, what)
-            if kind_ == "allow":
+            if kind_ in ("allow", "hash"):
                 self.deferred.append(c)
             elif not self.attempt(c):
                 self.pending.append(c)
@@ -621,7 +644,10 @@ class Checker:
         self.solve()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
-        for _, (t,), allowed, pos, what in self.deferred:
+        for kind_, (t,), allowed, pos, what in self.deferred:
+            if kind_ == "hash":
+                self.check_hashable(t, pos, what, None, set())
+                continue
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
@@ -646,6 +672,8 @@ class Checker:
                 return "the mutable variable"
             if t is not None and contains(t, "list"):
                 return "the list"
+            if t is not None and (contains(t, "map") or contains(t, "set")):
+                return "the map" if contains(t, "map") else "the set"
             if t is not None and contains(t, "fn"):
                 return "the function value"
             return None
@@ -1337,6 +1365,8 @@ class Checker:
         return want[2]
 
     def polymorphic(self, name, args, pos):
+        if name in MAP_ARITY:
+            return self.map_call(name, args, pos)
         if name in self.CONC:
             return self.conc_call(name, args, pos)
         if name in ("float", *NUMS):
@@ -1351,7 +1381,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -1359,6 +1389,50 @@ class Checker:
         self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
         self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
+
+    def map_call(self, name, args, pos):
+        """Maps and sets (tern/maps.py, tern/rt_map.c): map[k, v] / set[k], k hashable."""
+        arity = MAP_ARITY[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        k, v = TVar(), TVar()
+        m = ("set", k) if name.startswith("set_") else MapT(k, v)
+        if name in ("map_new", "set_new", "map_of", "set_of"):  # every map is made here: its key type must hash
+            self.deferred.append(("hash", (k,), None, pos, "set element" if m[0] == "set" else "map key"))
+            if name == "map_of":
+                self.unify(ts[0], ListT(("tup", (k, v))), args[0].pos)
+            elif name == "set_of":
+                self.unify(ts[0], ListT(k), args[0].pos)
+            return m
+        self.unify(ts[0], m, args[0].pos)
+        if arity > 1:
+            self.unify(ts[1], k, args[1].pos)
+        if arity > 2:
+            self.unify(ts[2], v, args[2].pos)
+        if name in ("map_set", "set_add"):
+            return UNIT
+        if name in ("map_has", "map_remove", "set_has", "set_remove"):
+            return LOGIC
+        if name == "map_get":
+            return ("adt", "Option", (v,))
+        return {"map_get_or": v, "map_keys": ListT(k), "set_items": ListT(k), "map_values": ListT(v),
+                "map_items": ListT(("tup", (k, v)))}[name]
+
+    def check_hashable(self, t, pos, what, outer, seen):
+        """Map keys / set elements: int, trit, logic, str, and tuples / user types of those."""
+        t = find(t)
+        k = kind(t)
+        if isinstance(k, TVar):
+            return
+        if k not in HASHABLE:
+            where = f" (in {show_type(outer)})" if outer is not None else ""
+            raise TernError(f"{what}: {show_type(t)} is not hashable{where} (keys are int, trit, logic, str, "
+                            f"or tuples / user types of those)", pos)
+        if k in ("adt", "tup") and show_type(t) not in seen:
+            seen.add(show_type(t))
+            for c in self.components(t):
+                self.check_hashable(c, pos, what, t if outer is None else outer, seen)
 
     def std_call(self, name, args, pos):
         """str / format / shuffle, and abs / min / max on int or float (tern/rt_std.c)."""
@@ -1435,13 +1509,27 @@ def walk(node):
 # ----------------------------------------------------------- codegen
 
 
+def copied_map(t):
+    """Does a value of type t carry a map or set that would be copied (not behind a chan / task)?"""
+    t = find(t)
+    if not isinstance(t, tuple) or t[0] in ("chan", "task", "fn"):
+        return False
+    return t[0] in MAPPY or any(copied_map(c) for c in comps(t))
+
+
 def copy_depth(t, pos):
-    """How many levels of list a value crossing a task boundary has (each is copied)."""
-    d = 0
+    """How many levels of list a value crossing a task boundary has (each is copied); 15 for a map or
+    set (copied by rt_map_copy: its keys and values must be immutable)."""
+    d, top = 0, t
     while isinstance(t, tuple) and t[0] == "list":
         d, t = d + 1, t[1]
-    if d > 15:
-        raise TernError("lists nested more than 15 deep cannot cross a task boundary", pos)
+    if d > 14:
+        raise TernError("lists nested more than 14 deep cannot cross a task boundary", pos)
+    if copied_map(top):
+        if d or kind(t) not in MAPPY or any(contains(c, k) for c in comps(t) for k in ("list", *MAPPY)):
+            raise TernError(f"{show_type(top)} cannot cross a task boundary: only a map or set of immutable "
+                            "keys and values is copied (send map_items(m) and rebuild it)", pos)
+        return 15
     return d
 
 
@@ -1622,7 +1710,7 @@ class DataGen:
             kind_, t = key = self.helper_queue.pop(0)
             self.lines.append(f"{self.helpers[key]}:")
             self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
-            (self.print_helper if kind_ == "print" else self.eq_helper)(t)
+            {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
             self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
         for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
             self.lines.append(f"{symbol}:")
@@ -1673,6 +1761,31 @@ class DataGen:
                 self.print_str(")")
             self.emit(f"b {done}")
         self.label(done)
+
+    def hash_helper(self, t):
+        """x0 = the hash of the map key in x19 (tuple / user type): the tag, then each field's hash
+        mixed in with rt_hash_mix (tern/rt_map.c). Consistent with eq_helper; callable from C."""
+        shapes = self.layout(t)
+        done = self.new_label("hdone")
+        labels = [self.new_label("hctor") for _ in shapes]
+        if shapes[0][0] is not None:
+            self.emit("ldr x20, [x19]")
+            for tag, label in enumerate(labels):
+                self.emit(f"cmp x20, #{tag}", f"b.eq {label}")
+        else:
+            self.emit("mov x20, #0")
+        for (_, fields), label in zip(shapes, labels):
+            self.label(label)
+            for off, _, ft in fields:
+                self.emit(f"ldr x0, [x19, #{off}]")
+                if isinstance(ft, tuple):
+                    self.emit(f"bl {self.helper('hash', ft)}")
+                else:
+                    self.emit("bl _rt_hash_str" if ft == STR else "bl _rt_hash_word")
+                self.emit("mov x1, x0", "mov x0, x20", "bl _rt_hash_mix", "mov x20, x0")
+            self.emit(f"b {done}")
+        self.label(done)
+        self.emit("mov x0, x20")
 
     def eq_helper(self, t):
         """x0 = true (1) if the values in x19, x20 are structurally equal, else false (-1)."""
@@ -2375,7 +2488,7 @@ class CodeGen(DataGen):
             case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
                 self.value_call(func, args)
             case P.Call(func=P.Name(name=name) as fname, args=args):
-                self.call(name, args, fname)
+                self.call(name, args, fname, node)
             case P.Match(general=True):
                 self.general_match(node)
             case P.Match():
@@ -2573,7 +2686,7 @@ class CodeGen(DataGen):
                 if r != f"x{i}":
                     self.emit(f"mov x{i}, {r}")
 
-    def call(self, name, args, fname=None):
+    def call(self, name, args, fname=None, node=None):
         if name in self.ck.ctor_info:
             tag = self.ck.ctor_info[name][1]
             return self.alloc_fields(args, 8, tag)
@@ -2597,6 +2710,8 @@ class CodeGen(DataGen):
             return
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
+        if name in MAP_ARITY:
+            return self.map_call(name, args, node)
         if name in STD_POLY:
             return self.std_call(name, args)
         if name in Checker.POLYMORPHIC:
@@ -2604,7 +2719,7 @@ class CodeGen(DataGen):
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
-                         STR: "bl _rt_str_len"}.get(t, "bl _rt_list_len")],
+                         STR: "bl _rt_str_len"}.get(t, "bl _rt_map_len" if kind(t) in MAPPY else "bl _rt_list_len")],
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
@@ -2691,6 +2806,38 @@ class CodeGen(DataGen):
         "round": ["fmov d0, x0", "frintn d0, d0", "fmov x0, d0"],  # ties to even, like Python's round
         **{f: [f"bl _rt_{f}", "mov x0, #0"] for f, (_, ret) in STD_BUILTINS.items() if ret == UNIT},
     }
+
+    def key_fns(self, k, hreg, ereg):
+        """hreg, ereg = the hash and equality functions for map keys of ground type k (tern/rt_map.c)."""
+        if k == STR:
+            h, e = "_rt_hash_str", "_rt_eq_str"
+        elif isinstance(k, tuple):
+            h, e = self.helper("hash", k), self.helper("eq", k)
+        else:  # int, trit, logic: the word itself
+            h, e = "_rt_hash_word", "_rt_eq_word"
+        self.emit(f"adrp {hreg}, {h}@PAGE", f"add {hreg}, {hreg}, {h}@PAGEOFF",
+                  f"adrp {ereg}, {e}@PAGE", f"add {ereg}, {ereg}, {e}@PAGEOFF")
+
+    def map_call(self, name, args, node):
+        """Maps and sets: calls into tern/rt_map.c (a set is a map with unused values)."""
+        if name in ("map_new", "set_new"):
+            self.key_fns(self.type(node)[1], "x0", "x1")
+            self.emit("bl _rt_map_new")
+            return
+        self.load_args(args)
+        if name in ("map_of", "set_of"):
+            elem = self.type(args[0])[1]
+            self.key_fns(elem[1][0] if name == "map_of" else elem, "x1", "x2")
+            self.emit(f"mov x3, #{int(name == 'set_of')}", "bl _rt_map_of")
+        elif name == "map_get":
+            self.ctor_value("None", "x2")
+            self.emit("bl _rt_map_get")
+        elif name in ("map_set", "set_add"):
+            self.emit(*(["mov x2, #0"] if name == "set_add" else []), "bl _rt_map_set", "mov x0, #0")
+        elif name in ("map_keys", "map_values", "map_items", "set_items"):
+            self.emit(f"mov x1, #{ {'map_values': 1, 'map_items': 2}.get(name, 0) }", "bl _rt_map_list")
+        else:  # map_get_or, map_has, map_remove, set_has, set_remove
+            self.emit(f"bl _rt_map_{name[4:]}")
 
     def std_call(self, name, args):
         """str / format / shuffle / abs / min / max (see Checker.std_call)."""
@@ -2981,7 +3128,7 @@ RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU 
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C]
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]

@@ -21,6 +21,7 @@ import random
 import threading
 from collections import deque
 
+from . import maps
 from .runtime import FALSE, TRUE, UNKNOWN, Logic, TernError
 
 YIELD_PROBABILITY = 0.25  # seeded runs: chance of a preemption at each yield point
@@ -84,6 +85,8 @@ def copy_value(v):
         return [copy_value(x) for x in v]
     if isinstance(v, Recv):
         return Recv(v.ok, copy_value(v.value))
+    if isinstance(v, maps.TMap):
+        return maps.copy(v, copy_value)
     return v
 
 
