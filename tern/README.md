@@ -265,6 +265,33 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 
 At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
 
+## Calling C: `extern` (unsafe)
+
+```
+extern fn cos(x: float) -> float                     # libSystem: libc + libm
+extern "m" fn pow(x: float, y: float) -> float       # -lm, ctypes find_library("m")
+extern "/abs/path/libfoo.dylib" {                     # a path: linked directly, loaded by that path
+    fn mix(a: int, b: float, c: int, d: float) -> float
+    fn box_new(v: int) -> ptr
+    fn box_free(p: ptr)                               # no `->`: void, returns unit
+}
+extern framework "CoreFoundation" fn CFAbsoluteTimeGetCurrent() -> double
+```
+
+The one place types are written: every parameter and the result need one. The compiler emits `bl _name` with AAPCS64 registers (integers and pointers in x0..x7, doubles in d0..d7, numbered independently, so `mix(long, double, long, double)` takes x0 d0 x1 d1) and adds `-l` / the path / `-framework` to the link; the interpreter calls the same function through ctypes with the same conversions and checks.
+
+| FFI type | tern type | C | boundary |
+|---|---|---|---|
+| `int`, `int64` | int | int64_t | argument passed as is; a result outside the 40-trit range is an error (not wrapped) |
+| `int32`, `uint8` | int | int32_t, uint8_t | argument out of range is an error; result sign / zero extended |
+| `float`, `double` | float | double | |
+| `float32` | float | float | rounded to f32 on the way in, exact on the way out |
+| `bool`, `logic` | logic | bool | `unknown` as an argument is an error; a result is true / false |
+| `str`, `cstr` | str | const char * | in: the tern string, NUL-terminated, valid only during the call (C must not keep it; the collector never runs during a C call). Out: copied into a tern string; NULL is an error |
+| `ptr` | ptr | void * | opaque handle: only passed back to C. `ptr_null()`, `ptr_is_null(p)` (logic) and `ptr_str(p)` (copy a C string; error on NULL) are the only operations; it cannot be printed or compared |
+
+Declarations are top-level only, may shadow builtins (`extern fn abs(x: int32) -> int32`), and take at most 8 arguments (registers only). Extern functions can be called but not used as values. Not supported: varargs functions (`printf`: Apple passes variadic arguments on the stack, so declaring one is undefined behaviour), structs by value, callbacks, writable buffers. Nothing is checked against the C prototype: a wrong declaration is undefined behaviour in both implementations. A missing symbol is a link error when compiling and an error at declaration in the interpreter (which binds every `extern` before the program runs, as the compiler does).
+
 ## Not yet
 
 Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.

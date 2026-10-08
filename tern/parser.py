@@ -114,6 +114,22 @@ class Func(Node):
 
 
 @dataclass
+class ExternFn(Node):
+    """A C function declaration: params are (name, FFI type name); ret is None for void."""
+    name: str
+    params: list
+    ret: str | None
+
+
+@dataclass
+class Extern(Node):
+    """extern ["lib"] fn ... | extern framework "Name" { fn ... }: see tern/ffi.py."""
+    lib: str | None
+    framework: bool
+    fns: list
+
+
+@dataclass
 class Return(Node):
     value: Node | None
 
@@ -239,6 +255,8 @@ class Parser:
                     self.expect("op", ",")
             self.advance()
             return Func(t.pos, name, params, self.block())
+        if self.at("keyword", "extern"):
+            return self.extern()
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()
@@ -278,6 +296,45 @@ class Parser:
         self.expect("op", "..")
         hi = self.expression()
         return ParFor(pos, var, lo, hi, self.block(), target)
+
+    def extern(self):
+        pos = self.advance().pos
+        framework = self.at("name", "framework")
+        if framework:
+            self.advance()
+        lib = self.expect("str").value if (framework or self.at("str")) else None
+        if not self.at_op("{"):
+            return Extern(pos, lib, framework, [self.extern_fn()])
+        self.advance()
+        fns = []
+        self.skip_newlines()
+        while not self.at_op("}"):
+            if self.at("eof"):
+                raise TernError("unclosed '{'", pos)
+            fns.append(self.extern_fn())
+            self.end_statement()
+        self.advance()
+        return Extern(pos, lib, framework, fns)
+
+    def extern_fn(self):
+        pos = self.expect("keyword", "fn").pos
+        name = self.expect("name").value
+        self.expect("op", "(")
+        params = []
+        while not self.at_op(")"):
+            p = self.expect("name").value
+            if not self.at_op(":"):
+                raise TernError(f"extern {name}(): parameter {p!r} needs a type (p: int)", self.tok.pos)
+            self.advance()
+            params.append((p, self.expect("name").value))
+            if not self.at_op(")"):
+                self.expect("op", ",")
+        self.advance()
+        ret = None
+        if self.at_op("->"):
+            self.advance()
+            ret = self.expect("name").value
+        return ExternFn(pos, name, params, ret)
 
     def if_statement(self):
         pos = self.expect("keyword", "if").pos

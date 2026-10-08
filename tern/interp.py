@@ -4,6 +4,7 @@ import numpy as np
 
 import time
 
+from . import ffi
 from . import intops
 from . import numbers
 from . import parallel
@@ -44,7 +45,7 @@ class Env:
 TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
-              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix",
+              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix", ffi.Ptr: "ptr",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -153,6 +154,7 @@ def builtins(out):
         **tvec.BUILTINS,
         **trainops.BUILTINS,
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
+        **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
     }
 
 
@@ -170,7 +172,12 @@ class Interpreter:
 
     def run(self, src):
         result = None
-        for stmt in P.parse(src).stmts:
+        stmts = P.parse(src).stmts
+        for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
+            if isinstance(stmt, P.Extern):
+                for decl in stmt.fns:
+                    self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
+        for stmt in stmts:
             result = self.exec(stmt, self.globals)
         return result
 
@@ -191,6 +198,9 @@ class Interpreter:
                 env.lookup(name, pos).vars[name] = self.eval(value, env)
             case P.Func(name=name):
                 env.vars[name] = Function(node, env)
+            case P.Extern(pos=pos):
+                if env is not self.globals:
+                    raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value):
                 raise _Return(None if value is None else self.eval(value, env))
             case P.If(cond=cond, then=then, orelse=orelse):
