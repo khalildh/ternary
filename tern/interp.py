@@ -57,7 +57,19 @@ TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "st
               **{t: t.NAME for t in numbers.TYPES}}
 
 
+def ann_type_name(v):
+    """type_name(v), with a tuple's item types: what an annotation mismatch reports."""
+    if isinstance(v, tuple):
+        return f"({', '.join(ann_type_name(x) for x in v)})"
+    return type_name(v)
+
+
+ANN_NAMES = {"fmatrix": "float matrix"}  # annotation name -> type_name() where they differ
+
+
 def type_name(v):
+    if v is None:
+        return "unit"
     if isinstance(v, (D.Variant, D.RecordVal)):
         return v.tname
     if isinstance(v, D.Constructor):
@@ -238,6 +250,9 @@ class Interpreter:
         match node:
             case P.Let(name=name, value=value, pos=pos):
                 v = self.eval(value, env)
+                if node.ann is not None and not self.fits(node.ann, v):
+                    raise TernError(f"{D.short(name)} is annotated {P.show_ty(node.ann)} but its value is "
+                                    f"{ann_type_name(v)}", node.ann.pos)
                 if self.in_parallel and not isinstance(v, SCALARS):
                     raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
                                     f"got {type_name(v)}", pos)
@@ -271,6 +286,9 @@ class Interpreter:
                 pass  # registered before the program runs
             case P.LetPat(pattern=pattern, value=value, pos=pos):
                 v, binds = self.eval(value, env), {}
+                if node.ann is not None and not self.fits(node.ann, v):
+                    raise TernError(f"the pattern is annotated {P.show_ty(node.ann)} but its value is "
+                                    f"{ann_type_name(v)}", node.ann.pos)
                 if not D.match_pattern(pattern, v, binds):
                     raise TernError(f"pattern does not match {D.show_inner(v)}", pos)
                 env.vars.update(binds)
@@ -651,11 +669,40 @@ class Interpreter:
             self.sched.maybe_yield()
         env = Env(f.env)
         env.vars.update(zip(params, args))
+        node = f.node
+        if node.anns is not None:
+            for i, (a, v) in enumerate(zip(node.anns, args)):
+                if a is not None and not self.fits(a, v):
+                    raise TernError(f"{D.short(node.name)}(): parameter {params[i]} is annotated {P.show_ty(a)} but "
+                                    f"the argument is {ann_type_name(v)}", pos)
         try:
-            self.block(f.node.body, env)
+            self.block(node.body, env)
+            value = None
         except _Return as r:
-            return r.value
-        return None
+            value = r.value
+        if node.ret_ann is not None and not self.fits(node.ret_ann, value):
+            raise TernError(f"{D.short(node.name)} is annotated to return {P.show_ty(node.ret_ann)} but returns "
+                            f"{ann_type_name(value)}", pos)
+        return value
+
+    def fits(self, t, v):
+        """Does value v have the outermost shape of annotation t? Annotations are checked when a
+        `let` binds, a function is called and returns, but only as deep as is cheap: tuples
+        completely, a list's elements and a function's signature not at all; type parameters
+        and `_` match anything. The compiler's checker checks them fully, before running."""
+        match t:
+            case P.TyTuple(items=items):
+                return isinstance(v, tuple) and len(v) == len(items) and all(self.fits(i, x) for i, x in zip(items, v))
+            case P.TyFn():
+                return isinstance(v, Function) or callable(v)
+            case P.TyName(name=name):
+                if name in self.types.decls:
+                    return isinstance(v, (D.Variant, D.RecordVal)) and v.tname == name
+                if name == "unit":
+                    return v is None
+                if name in D.GROUND or name in D.CONTAINERS:
+                    return type_name(v) == ANN_NAMES.get(name, name)
+        return True  # a type parameter or _
 
     def match(self, node, env):
         v = self.eval(node.subject, env)

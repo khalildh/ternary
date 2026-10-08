@@ -545,7 +545,7 @@ def builtins(argv=()):
         "file_exists": s1("file_exists", lambda p: truth(os.path.exists(p))),
         "read_bytes": read_bytes, "write_bytes": write_bytes,
         "try_read_file": try_read_file, "try_read_lines": try_read_lines, "try_read_bytes": try_read_bytes,
-        # recoverable errors (Option / Result, docs/LANGUAGE.md section 18)
+        # recoverable errors (Option / Result, docs/LANGUAGE.md section 19)
         "try_get": try_get, "unwrap": unwrap, "expect": expect, "panic": panic,
         # float math
         **{n: _float1(n) for n in ("sqrt", "exp", "log", "sin", "cos", "tan")},

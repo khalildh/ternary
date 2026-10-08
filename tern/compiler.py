@@ -188,8 +188,16 @@ CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
 class TVar:
-    def __init__(self):
+    """A type variable. A rigid one (rigid: its name) is a declared type parameter of an annotated
+    function (fn f[a](x: a) -> a) while that function's body is checked: it unifies only with
+    unbound flexible variables, so the body cannot fix it to a particular type."""
+    rigid = None  # the type parameter's name while rigid
+    name = None  # the type parameter's name, for messages
+
+    def __init__(self, rigid=None):
         self.ref = None
+        if rigid is not None:
+            self.rigid = self.name = rigid
 
 
 def find(t):
@@ -227,7 +235,7 @@ def remake(t, cs):
 def show_type(t):
     t = find(t)
     if isinstance(t, TVar):
-        return "?"
+        return t.name or "?"
     if isinstance(t, tuple) and t[0] == "adt":
         return t[1] + (f"[{', '.join(show_type(a) for a in t[2])}]" if t[2] else "")
     if isinstance(t, tuple) and t[0] == "tup":
@@ -397,6 +405,9 @@ class Checker:
         self.sendable_checks = []  # (type, pos, what): values that cross a task boundary
         self.ok_subjects = set()  # ids of `r.ok` Field nodes that are a match subject
         self.proven = []  # names r inside the true arm of `match r.ok`
+        # annotations: the type parameters in scope (name -> TVar, rigid while their function is checked)
+        self.tyvars = {}
+        self.fn_tyvars = {}  # id(annotated Func) -> its type parameters (and its enclosing functions')
 
     # -- types
     def unify(self, a, b, pos):
@@ -405,6 +416,12 @@ class Checker:
             return
         if isinstance(a, TVar) or isinstance(b, TVar):
             v, t = (a, b) if isinstance(a, TVar) else (b, a)
+            if v.rigid and isinstance(t, TVar) and not t.rigid:
+                v, t = t, v
+            if v.rigid:
+                other = f"type parameter {t.rigid}" if isinstance(t, TVar) else show_type(t)
+                raise TernError(f"type mismatch: {v.rigid} vs {show_type(t)} (type parameter {v.rigid} stands for "
+                                f"any type the caller chooses, so it cannot be {other})", pos)
             if occurs(v, t):
                 raise TernError(f"recursive type: {show_type(t)}", pos)
             v.ref = t
@@ -643,7 +660,8 @@ class Checker:
             if isinstance(s, P.Func):
                 if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
-                self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
+                ft = self.fn_type(s)
+                self.funcs[s.name] = (list(ft[1]), ft[2], s)
                 self.parent[id(s)] = None
         for s in prog.stmts:  # globals functions may read: one type per name
             if isinstance(s, P.Let) and s.name not in self.global_vars:
@@ -656,11 +674,13 @@ class Checker:
                 self.defs = [{}, {p: (id(node), i) for i, p in enumerate(node.params)}]
                 self.key_types.update({(id(node), i): t for i, t in enumerate(params)})
                 self.frames, self.fstack = [(1, None)], [node]
+                self.tyvars = self.fn_tyvars.get(id(node), {})
                 self.block(node.body)
-                if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
-                    self.unify(ret, UNIT, node.pos)
+                self.no_return(node, ret)
+                self.tyvars = {}
             self.scopes, self.ret, self.rets, self.fstack = [self.global_vars], None, [], []
             self.generalize(group, [FnT(*self.funcs[n.name][:2]) for n in group], mark)
+            self.release(group)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
             if not isinstance(s, (P.Func, P.Extern)):
@@ -779,7 +799,9 @@ class Checker:
 
     # -- user-defined types
     def conv(self, te, pm):
-        """A type annotation (P.TyName / TyTuple / TyFn) as a type term; pm: param name -> TVar."""
+        """A type expression (P.TyName / TyTuple / TyFn, from a type declaration or an annotation,
+        checked by D.TypeEnv.check_type) as a type term; pm: type parameter name -> TVar.
+        `_` is a fresh type variable each time."""
         match te:
             case P.TyTuple(items=items):
                 return ("tup", tuple(self.conv(i, pm) for i in items))
@@ -788,11 +810,57 @@ class Checker:
             case P.TyName(name=name, args=args):
                 if name in pm:
                     return pm[name]
-                if name == "list":
-                    return ListT(self.conv(args[0], pm))
+                if name == "_":
+                    return TVar()
+                if name in D.CONTAINERS:
+                    return (name, self.conv(args[0], pm))
                 if name in D.GROUND:
                     return name
                 return ("adt", name, tuple(self.conv(a, pm) for a in args))
+
+    # -- annotations: constraints unified with the inferred types
+    def annotation(self, te):
+        """An annotation's type, with the type parameters of the enclosing annotated functions."""
+        return self.conv(te, self.tyvars)
+
+    def fn_type(self, s):
+        """A fresh function type for Func s, constrained by its annotations. Its declared type
+        parameters become rigid type variables (recorded for its body, see func_tyvars)."""
+        params, ret = [TVar() for _ in s.params], TVar()
+        if s.tparams or s.annotated:
+            pm = {**self.tyvars, **{a: TVar(rigid=a) for a in s.tparams}}
+            self.fn_tyvars[id(s)] = pm
+            for i, a in enumerate(s.anns or []):
+                if a is not None:
+                    params[i] = self.conv(a, pm)
+            if s.ret_ann is not None:
+                ret = self.conv(s.ret_ann, pm)
+        return FnT(params, ret)
+
+    def release(self, group):
+        """After a group of functions is checked and generalized: their type parameters stop being
+        rigid. If the group was generalized (generic), each type parameter in a signature must have
+        become generic, not fixed by a variable outside the function."""
+        for s in group:
+            pm = self.fn_tyvars.get(id(s), {})
+            scheme = self.schemes.get(id(s))
+            sig = ftv(scheme.type, {}) if scheme is not None else {}
+            for a in s.tparams:
+                v = pm[a]
+                if scheme is not None and v in sig and v not in scheme.qvars:
+                    raise TernError(f"{D.short(s.name)}: type parameter {a} is not generic: the body ties it to a "
+                                    "variable outside the function", s.pos)
+                v.rigid = None
+
+    def annotated(self, te, t, pos, what):
+        """Unify the inferred type t with annotation te; a mismatch names both."""
+        at = self.annotation(te)
+        want, got = show_type(at), show_type(t)
+        try:
+            self.unify(at, t, pos)
+        except TernError:
+            raise TernError(f"{what} is annotated {want} but its value is {got}", te.pos) from None
+        return at
 
     def declare_types(self, decls):
         for d in decls:
@@ -992,7 +1060,7 @@ class Checker:
                     and not self.bound(s.name) and s.name not in self.funcs and s.name not in self.BUILTINS
                     and s.name not in self.POLYMORPHIC and s.name not in ("print", "INT_MAX")):
                 # (an outer binding of the name would be the one used before the `fn` runs)
-                self.scopes[-1][s.name] = FnT([TVar() for _ in s.params], TVar())
+                self.scopes[-1][s.name] = self.fn_type(s)
                 self.defs[-1][s.name] = id(s)
                 self.undefined.add(id(s))
                 self.unchecked.add(id(s))
@@ -1083,9 +1151,13 @@ class Checker:
             if self.generalize(group, fts, mark, exclude={(id(scope), s.name) for s in group}):
                 for s in group:
                     scope[s.name] = self.schemes[id(s)]
+                self.release(group)
             else:
+                self.release(group)
                 for s in group:
                     del self.schemes[id(s)]
+        else:
+            self.release(group)
 
     def bound(self, name):
         return any(name in scope for scope in self.scopes)
@@ -1113,7 +1185,7 @@ class Checker:
     def nested_func(self, s):
         """A nested function not pre-declared at block entry: checked (and generalized alone) here."""
         multi, assigned = self.blocks[-1] if self.blocks else (set(), set())
-        ft = FnT([TVar() for _ in s.params], TVar())
+        ft = self.fn_type(s)
         self.define(s.name, ft, s)  # before the body, so the function can call itself
         # generic unless the binding can change (re-bound or assigned)
         generic = self.blocks and s.name not in multi and s.name not in assigned and id(s) not in self.alias
@@ -1124,8 +1196,12 @@ class Checker:
         if generic:
             if self.generalize([s], [ft], mark, exclude={(id(self.scopes[-1]), s.name)}):
                 self.scopes[-1][s.name] = self.schemes[id(s)]
+                self.release([s])
             else:
+                self.release([s])
                 del self.schemes[id(s)]
+        else:
+            self.release([s])
 
     def func_body(self, s, ft):
         if s.name in ("print", "INT_MAX"):
@@ -1145,9 +1221,10 @@ class Checker:
         self.ret = ft[2]
         self.rets.append(ft[2])
         self.fstack.append(s)
+        saved_tyvars, self.tyvars = self.tyvars, self.fn_tyvars.get(id(s), self.tyvars)
         self.block(s.body)
-        if isinstance(find(ft[2]), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
-            self.unify(ft[2], UNIT, s.pos)
+        self.no_return(s, ft[2])
+        self.tyvars = saved_tyvars
         self.fstack.pop()
         self.rets.pop()
         self.scopes.pop()
@@ -1157,10 +1234,58 @@ class Checker:
         self.captures[id(s)] = list(caps)
         self.cap_keys[id(s)] = dict(caps)
 
+    def no_return(self, s, ret):
+        """A function without `return` statements returns unit."""
+        if isinstance(find(ret), TVar) and not find(ret).rigid and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
+            self.unify(ret, UNIT, s.pos)
+        elif s.ret_ann is not None and not any(isinstance(n, P.Return) and n.value is not None for n in own_nodes(s.body)):
+            if find(ret) != UNIT:
+                raise TernError(f"{D.short(s.name)} is annotated to return {show_type(ret)} but has no "
+                                "`return value` statement", s.ret_ann.pos)
+
+    def returned(self, value, pos):
+        """`return value`: unify with the function's return type (annotated: name both on a mismatch)."""
+        t = UNIT if value is None else self.expr(value)
+        s = self.fstack[-1] if self.fstack else None
+        if s is None or s.ret_ann is None:
+            ret = find(self.ret)
+            try:
+                self.unify(self.ret, t, pos)
+            except TernError:  # the return type came from a `?`: say so
+                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                        and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
+                    raise
+                raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
+                                f"return gives {show_type(t)}", pos) from None
+            return
+        want, got = show_type(self.ret), show_type(t)
+        try:
+            self.unify(self.ret, t, pos)
+        except TernError:
+            raise TernError(f"{D.short(s.name)} is annotated to return {want} but returns {got}",
+                            pos if value is None else value.pos) from None
+
+    def argument(self, a, p, fnode, i):
+        """Unify argument a (the i-th) of a call with parameter type p of Func fnode (or None)."""
+        t = self.expr(a)
+        ann = fnode.anns[i] if fnode is not None and fnode.anns and i < len(fnode.anns) else None
+        if ann is None:
+            self.unify(t, p, a.pos)
+            return
+        want, got = show_type(p), show_type(t)
+        try:
+            self.unify(t, p, a.pos)
+        except TernError:
+            raise TernError(f"{D.short(fnode.name)}(): parameter {fnode.params[i]} is annotated {want} but the "
+                            f"argument is {got}", a.pos) from None
+
     def stmt(self, s):
         match s:
-            case P.Let(name=name, value=value):
-                self.define(name, self.expr(value), s)
+            case P.Let(name=name, value=value, ann=ann, pos=pos):
+                t = self.expr(value)
+                if ann is not None:
+                    t = self.annotated(ann, t, pos, D.short(name))
+                self.define(name, t, s)
             case P.Assign(name=name, value=value, pos=pos):
                 self.unify(self.lookup(name, pos), self.expr(value), pos)
                 j = next((j for j in range(len(self.scopes) - 1, -1, -1) if name in self.scopes[j]), 0)
@@ -1172,23 +1297,17 @@ class Checker:
                 self.nested_func(s)
             case P.TypeDecl():
                 pass
-            case P.LetPat(pattern=pattern, value=value):
-                self.pattern(pattern, self.expr(value))
+            case P.LetPat(pattern=pattern, value=value, ann=ann, pos=pos):
+                t = self.expr(value)
+                if ann is not None:
+                    t = self.annotated(ann, t, pos, "the pattern")
+                self.pattern(pattern, t)
             case P.Extern(pos=pos):
                 raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value, pos=pos):
                 if self.ret is None:
                     raise TernError("return outside a function", pos)
-                vt = UNIT if value is None else self.expr(value)
-                ret = find(self.ret)
-                try:
-                    self.unify(self.ret, vt, pos)
-                except TernError:
-                    if not (self.fstack and isinstance(ret, tuple) and ret[0] == "adt"
-                            and any(isinstance(n, P.Try) for n in own_nodes(self.fstack[-1].body))):
-                        raise
-                    raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
-                                    f"return gives {show_type(vt)}", pos) from None
+                self.returned(value, pos)
             case P.If(cond=cond, then=then, orelse=orelse):
                 self.condition(cond)
                 self.block(then)
@@ -1347,8 +1466,9 @@ class Checker:
                     params, ret = self.BUILTINS[name]
                 if len(args) != len(params):
                     raise TernError(f"{name}() takes {len(params)} arguments, got {len(args)}", pos)
-                for a, p in zip(args, params):
-                    self.unify(self.expr(a), p, a.pos)
+                fnode = self.funcs[name][2] if name in self.funcs else None
+                for i, (a, p) in enumerate(zip(args, params)):
+                    self.argument(a, p, fnode, i)
                 return ret
             case P.Call(func=P.Name(name=name), pos=pos):
                 raise TernError(f"undefined name {name!r}", pos)
@@ -1397,8 +1517,9 @@ class Checker:
             raise TernError(f"function takes {len(t[1])} arguments, got {len(args)}", pos)
         want = FnT([TVar() for _ in args], TVar())
         self.unify(ft, want, pos)
-        for a, p in zip(args, want[1]):
-            self.unify(self.expr(a), p, a.pos)
+        fnode = self.insts[id(func)][0] if isinstance(func, P.Name) and id(func) in self.insts else None
+        for i, (a, p) in enumerate(zip(args, want[1])):
+            self.argument(a, p, fnode, i)
         return want[2]
 
     def polymorphic(self, name, args, pos):

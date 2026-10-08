@@ -87,7 +87,7 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     (`Ok(n)` / `Err(message)`), and `x?` passes an `Err` / `None` up to the caller. `?` works only
     inside a function whose `return`s give the same kind (a `Result` with the **same error
     type**, or an `Option`); there is no automatic error conversion: write `map_err(r, f)?`, and
-    `ok_or(o, err)?` to use an Option in a Result function. Section 18.
+    `ok_or(o, err)?` to use an Option in a Result function. Section 19.
 
 ---------------------------------------------------------------------------------------------
 
@@ -138,9 +138,9 @@ print(7 / 2, 8 % 3, true & unknown)   # expect: 3 -1 unknown
 
 ```text
 program    = { statement (NEWLINE | ";") } ;
-statement  = "let" NAME "=" expr
+statement  = "let" NAME [ ":" ty ] "=" expr
            | NAME "=" expr                      (assign an existing variable)
-           | "fn" NAME "(" [ NAME { "," NAME } ] ")" block
+           | "fn" NAME [ "[" NAME { "," NAME } "]" ] "(" [ param { "," param } ] ")" [ "->" ty ] block
            | "return" [ expr ]
            | if
            | "while" expr block
@@ -172,9 +172,11 @@ field_pat  = NAME [ ":" pattern ] ;
 typedecl   = "type" TYPE [ "[" NAME { "," NAME } "]" ] "="
              ( "{" NAME ":" ty { "," NAME ":" ty } "}" | [ "|" ] variant { "|" variant } ) ;
 variant    = CTOR [ "(" ty { "," ty } ")" ] ;
-ty         = NAME [ "[" ty { "," ty } "]" ] | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+ty         = NAME [ "." NAME ] [ "[" ty { "," ty } "]" ] | "_"
+           | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+param      = NAME [ ":" ty ] ;                  (annotations: section 18)
 
-Also: "let" pattern "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
+Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
 (record literal), "(" expr "," expr { "," expr } ")" (tuple), postfix "." INT (tuple index).
 ```
 
@@ -204,8 +206,8 @@ expression and a `{ }` block used as a match arm evaluates to its last statement
 | records | `load_model`, `quantize`, ... | — | fields with `.name`; only builtins create them |
 | `()` (unit) | a call to a function with no `return` value | `()` | can't be printed in compiled code |
 
-There are no type annotations: types are inferred (compiler) or checked at run time
-(interpreter).
+Types are inferred (compiler) or checked at run time (interpreter); optional annotations
+(`let x: int = ...`, `fn f(xs: list[str]) -> int`) document them and sharpen errors (section 18).
 
 ### trit vs logic
 
@@ -397,7 +399,8 @@ print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expe
 ```
 
 Recursion and mutual recursion work (`fn is_even(n)` calling `is_odd` defined after it), as
-long as the calls run after both `fn` statements.
+long as the calls run after both `fn` statements. Parameters and results can be annotated
+(`fn f[a](x: a, n: int) -> list[a]`, section 18); inference does the work either way.
 
 ## 10. Lists and strings
 
@@ -485,7 +488,7 @@ Core (interpreter and compiler):
 | `push(l, v)` | list[T], T → `()` | append in place |
 | `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
 | `clock_ns()` | → int | monotonic nanoseconds (for timing) |
-| `unwrap(x)`, `expect(x, msg)` | Option[a] / Result[a, e] → a | the `Some` / `Ok` value; else a runtime error (section 18) |
+| `unwrap(x)`, `expect(x, msg)` | Option[a] / Result[a, e] → a | the `Some` / `Ok` value; else a runtime error (section 19) |
 | `panic(msg)` | str → any type | runtime error with message `msg` |
 | `try_get(l, i)` | list[T], int → Option[T] | `Some(l[i])` or `None` (never fails) |
 | `try_parse_int(s)`, `try_parse_float(s)` | str → Result[int / float, str] | `Err(message)` instead of a runtime error |
@@ -525,6 +528,7 @@ Differences:
 | nested fn / fn-value calls | any arity | at most 8 arguments |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |
+| `let` / `fn` annotations (section 18) | outermost shape, when reached | fully, before running |
 
 Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
 the interpreter for positioned runtime errors, and confirm with the compiler.
@@ -863,7 +867,7 @@ let Some(x) = Some(1)
 # error: refutable pattern in let: missing None
 ```
 
-Section 18 covers `?`, `unwrap` / `expect` and the standard library's `try_` builtins.
+Section 19 covers `?`, `unwrap` / `expect` and the standard library's `try_` builtins.
 
 `==` / `!=` compare records, sum values and tuples structurally (not when a component is a list
 or function); `<` and `<=>` are not defined on them. `print` writes them as in source, with
@@ -871,7 +875,89 @@ strings inside quoted. Types defined in a module are imported like functions
 (`from shapes import Shape, Circle`); see tern/README.md "User-defined types" for the
 representation in compiled code.
 
-## 18. Recoverable errors: Result, Option and `?`
+## 18. Type annotations
+
+Annotations are optional: they document a type and turn a confusing inference error far away
+into a clear one where the annotation is. Inference still does the work, and an annotation is
+just a constraint unified with the inferred type, so a program means the same with or without
+its annotations.
+
+```tern
+fn mean(xs: list[float]) -> float {
+    let total: float = 0.0
+    let i = 0
+    while i < len(xs) {
+        total = total + xs[i]
+        i = i + 1
+    }
+    return total / float(len(xs))
+}
+fn apply_twice(f: fn(int) -> int, x: int) -> int { return f(f(x)) }
+fn inc(n) { return n + 1 }
+let pair: (str, float) = ("mean", mean([1.0, 2.0, 4.5]))
+let empty: list[str] = []          # the annotation alone gives [] its element type
+print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
+```
+
+Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` `tvec`
+`trits` `ints` `floats`, `list[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
+`fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
+module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
+this part" (`list[_]`). Any parameter, the result, and any `let` (also a pattern
+`let (a, b): (int, str) = ...`) may be annotated; unannotated parts stay inferred. The C types
+of `extern` declarations (`int32`, `float32`, `ptr`, ...) are only valid there.
+
+**Generic functions** declare their type parameters in brackets, like `type Pair[a, b]`:
+`fn first[a](xs: list[a], default: a) -> a`. The parameters are in scope in the body (and in
+nested functions), and they are *rigid*: the function must work for every type, so a body
+that treats an `a` as an int, or returns a `b` where an `a` is promised, is an error. Operators
+on a type parameter (`x + y` with `x: a`) are checked at each use, as for unannotated generic
+functions.
+
+```tern
+fn first[a](xs: list[a], default: a) -> a {
+    if len(xs) > 0 { return xs[0] }
+    return default
+}
+fn swap[a, b](p: (a, b)) -> (b, a) {
+    let (x, y) = p
+    return (y, x)
+}
+fn wrap_all[a](xs: list[a]) -> list[Option[a]] {
+    let out: list[Option[a]] = []
+    let i = 0
+    while i < len(xs) {
+        push(out, Some(xs[i]))
+        i = i + 1
+    }
+    return out
+}
+print(first([3, 4], 0), first([], "none"), swap((1, "x")).0, wrap_all([7])[0])   # expect: 3 none x Some(7)
+```
+
+Mismatches name the annotation and the inferred type: "x is annotated int but its value is
+str" (at the annotation), "f(): parameter n is annotated int but the argument is float" (at the
+argument), "f is annotated to return a but returns int" (at the returned value). `tern.check`
+reports them with hints.
+
+```tern error
+let n: int = "five"
+# error: n is annotated int but its value is str
+```
+
+```tern error compiled
+fn id[a](x: a) -> a { return 0 }
+# error: id is annotated to return a but returns int
+```
+
+The checker (compiler, `tern.check`) verifies annotations completely, before anything runs.
+The interpreter checks the cheap part when a `let` binds, a function is called and when it
+returns: the outermost shape of the value (an `int` is an int, a `list[int]` is a list, a
+tuple's items, a user type's name), not list elements, function signatures or type
+parameters. So `let xs: list[int] = ["a"]` is a checker error but runs in the interpreter;
+use `tern.check` to see every annotation error.
+
+## 19. Recoverable errors: Result, Option and `?`
 
 A runtime error (a bad index, `parse_int("x")`, a missing file) stops the program: it cannot be
 caught. A failure the program should handle is a **value** instead: a `Result[a, e]` (`Ok(value)`
