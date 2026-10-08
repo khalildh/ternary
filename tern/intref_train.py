@@ -89,6 +89,7 @@ LOSS_TAPE = [
     ("dlogits",      "N,V",       "int32", "Q24",         False),  # p - onehot(target); input of the backward
 ]
 LAYER_NAMES = [f[0] for f in LAYER_TAPE]
+LAYER_STORED = [f[0] for f in LAYER_TAPE if f[4]]
 FINAL_NAMES = [f[0] for f in FINAL_TAPE]
 LOSS_NAMES = [f[0] for f in LOSS_TAPE]
 WIDTH = {"int8": 1, "int16": 2, "int32": 4, "int64": 8}
@@ -117,11 +118,13 @@ class Tape:
     layers: list = field(default_factory=list)  # list of dicts name -> array (B, T, ...)
     final: dict = field(default_factory=dict)
 
-    def flat(self):
-        """Every tape tensor flattened, in the order the tern demo saves them (save_ragged)."""
+    def flat(self, stored_only=False):
+        """The tape tensors flattened, in LAYER_TAPE order per layer, then FINAL_TAPE and LOSS_TAPE
+        (all of them). stored_only drops the layers' recomputable fields: what the tern demo
+        keeps and saves (save_ragged)."""
         out = []
         for L in self.layers:
-            out += [L[n].reshape(-1) for n in LAYER_NAMES]
+            out += [L[n].reshape(-1) for n in (LAYER_STORED if stored_only else LAYER_NAMES)]
         out += [self.final[n].reshape(-1) for n in FINAL_NAMES]
         out += [self.final[n].reshape(-1) for n in LOSS_NAMES if n in self.final]
         return out
@@ -182,13 +185,16 @@ def attn_probs(Q, K, mx, S, n_heads, exact=False):
 
 
 def iln(S):
-    """ln(S / 2^30) in Q16 for integers S >= 2^30 (sums of Q30 exps): S = f 2^(k-30) with the
-    mantissa f in [2^30, 2^31) (floor), ln = (k - 30) ln2 + poly(f / 2^30 - 1), Q30 inside."""
+    """ln(S / 2^30) in Q16 for integers 0 < S < 2^62 (sums of Q30 exps; iexp(0) is 2^30 - 59393,
+    so a row sum can be just below 2^30): S = f 2^(k-30) with k = bitlen(S) - 1 and the mantissa
+    f in [2^30, 2^31) (S >> (k - 30), floor, or S << (30 - k), exact), ln = (k - 30) ln2 +
+    poly(f / 2^30 - 1), Q30 inside."""
     S = np.asarray(S, dtype=I64)
+    if np.any(S <= 0):
+        raise ValueError("iln: argument must be positive")
     k = R.bitlen(S) - 1
-    if np.any(k < F_LN):
-        raise ValueError("iln: argument below 2^30")
-    u = (S >> (k - F_LN)) - (I64(1) << F_LN)
+    f = np.where(k >= F_LN, S >> np.maximum(k - F_LN, 0), S << np.maximum(F_LN - k, 0))
+    u = f - (I64(1) << F_LN)
     y = np.full(S.shape, LN_COEFFS[0], dtype=I64)
     for c in LN_COEFFS[1:]:
         y = R.rshr(y * u, F_LN) + c
@@ -203,7 +209,7 @@ def loss(logits, targets):
     t = np.asarray(targets, dtype=I64)
     lmx = lg.max(axis=-1, keepdims=True)
     e = R.iexp(lg - lmx)
-    S = e.sum(axis=-1, keepdims=True)  # in [2^30, 2^30 V]
+    S = e.sum(axis=-1, keepdims=True)  # in [iexp(0), 2^30 V]
     p = ((e << F_PL) + (S >> 1)) // S
     tgt = np.take_along_axis(lg, t[..., None], axis=-1)[..., 0]
     lv = iln(S[..., 0]) - (tgt - lmx[..., 0])
