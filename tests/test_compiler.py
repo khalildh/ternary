@@ -59,8 +59,8 @@ def test_demo_example(tmp_path):
     """,
     # mutual recursion and many arguments
     """
-    fn is_even(n) { if n == 0 { return '+' } else { return is_odd(n - 1) } }
-    fn is_odd(n) { if n == 0 { return '-' } else { return is_even(n - 1) } }
+    fn is_even(n) { if n == 0 { return true } else { return is_odd(n - 1) } }
+    fn is_odd(n) { if n == 0 { return false } else { return is_even(n - 1) } }
     fn sum8(a, b, c, d, e, f, g, h) { return a + b + c + d + e + f + g + h }
     print(is_even(10), is_odd(7), is_even(3), sum8(1, 2, 3, 4, 5, 6, 7, 8))
     """,
@@ -94,7 +94,8 @@ def test_demo_example(tmp_path):
     print(tern(0), tern(INT_MAX), tern(-INT_MAX), tern(0t+-0+ & 0t0+-+), tern(rot 0))
     """,
     # runtime errors exit with status 1 after printing earlier output
-    "print(1)\nif '0' { print(2) }",
+    "print(1)\nif unknown { print(2) }",
+    "print(1)\nif logic(sign(0)) { print(2) }",
     "print(1)\nprint(5 / 0)",
     "print(7 % 0)",
     "print(1 << -1)",
@@ -316,7 +317,7 @@ def test_fuzz_variable_operands(tmp_path):
     }
     print(f(2), f(-1))
     """,
-    # fused conditions: ints, trits, floats, constants on the left, and the '0' error
+    # fused conditions: ints, trits, floats, constants on the left, and the unknown error
     """
     fn c(a, b) {
         if a < b { print("lt") } else { print("ge") }
@@ -325,7 +326,7 @@ def test_fuzz_variable_operands(tmp_path):
         while a >= b { a = a - 2 }
         print(a)
     }
-    fn t(x, y) { if x <= y { print("le") } else { print("gt") }; if x { print("x") } }
+    fn t(x, y) { if x <= y { print("le") } else { print("gt") }; if logic(x) { print("x") } }
     c(1, 2); c(5, 2); c(-3, -3); c(INT_MAX, INT_MAX - 5)
     let h = 0.5
     if h < 1.0 { print("h<") } else { print("not h<") }

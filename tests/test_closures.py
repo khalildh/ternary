@@ -350,8 +350,8 @@ PROGRAMS = {
     """,
     "unknown_condition_in_closure": """
         fn check(t) { fn go() { if t { print("yes") } }; return go }
-        check('+')()
-        check('0')()
+        check(true)()
+        check(unknown)()
     """,
 }
 

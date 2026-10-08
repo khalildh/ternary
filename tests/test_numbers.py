@@ -5,7 +5,7 @@ import pytest
 
 from tern.interp import Interpreter
 from tern.numbers import DECIMAL_DIGITS, TFLOAT_TRITS, Decimal, Rational, TFloat
-from tern.runtime import NEG, POS, ZERO, TernError, show
+from tern.runtime import FALSE, NEG, POS, TRUE, ZERO, TernError, show
 
 
 def run(src):
@@ -24,8 +24,8 @@ def ev(src):
 def test_tfloat_thirds_are_exact():
     third = ev("tfloat(1) / tfloat(3)")
     assert (third.m, third.e) == (1, -1) and third.exact() == Fraction(1, 3)
-    assert ev("tfloat(1) / tfloat(3) * tfloat(3) == tfloat(1)") is POS
-    assert ev("tfloat(1) / tfloat(3) + tfloat(1) / tfloat(3) + tfloat(1) / tfloat(3) == tfloat(1)") is POS
+    assert ev("tfloat(1) / tfloat(3) * tfloat(3) == tfloat(1)") is TRUE
+    assert ev("tfloat(1) / tfloat(3) + tfloat(1) / tfloat(3) + tfloat(1) / tfloat(3) == tfloat(1)") is TRUE
     assert ev("tfloat(2) / tfloat(27)").exact() == Fraction(2, 27)
     assert show(third) == "0t0.+ (~0.333333333333)"
 
@@ -36,7 +36,7 @@ def test_tfloat_half_is_rounded():
     # 1/2 = 0.+++... in balanced ternary; the tie goes toward zero, i.e. the 40-trit truncation
     assert half.exact() == Fraction((3**TFLOAT_TRITS - 1) // 2, 3**TFLOAT_TRITS)
     assert abs(half.exact() - Fraction(1, 2)) < Fraction(1, 3**TFLOAT_TRITS)
-    assert ev("rational(tfloat(1) / tfloat(2)) == rational(1, 2)") is NEG
+    assert ev("rational(tfloat(1) / tfloat(2)) == rational(1, 2)") is FALSE
     assert show(half).startswith("0t0." + "+" * 40)
 
 
@@ -76,7 +76,7 @@ def test_rational_normalized_and_exact():
     assert (r.f.numerator, r.f.denominator) == (-3, 2) and show(r) == "-3/2"
     assert show(ev("rational(1, 3) + rational(1, 6)")) == "1/2"
     assert show(ev("rational(1, 2) / rational(1, 4)")) == "2/1"
-    assert ev("rational(1, 3) * rational(3, 1) == rational(1, 1)") is POS
+    assert ev("rational(1, 3) * rational(3, 1) == rational(1, 1)") is TRUE
     assert show(ev('rational(decimal("0.1"))')) == "1/10"
     assert show(ev("rational(0.5)")) == "1/2"
     assert show(ev('rational("2/6")')) == "1/3"
@@ -86,7 +86,7 @@ def test_rational_normalized_and_exact():
 
 
 def test_decimal_exact_tenths():
-    assert ev("decimal(0.1) + decimal(0.2) == decimal(0.3)") is POS
+    assert ev("decimal(0.1) + decimal(0.2) == decimal(0.3)") is TRUE
     assert show(ev('decimal("1.10") + decimal("2.205")')) == "3.305"
     assert show(ev("decimal(1) / decimal(3)")) == "0." + "3" * DECIMAL_DIGITS
     assert show(ev("decimal(2) / decimal(3)")) == "0." + "6" * (DECIMAL_DIGITS - 1) + "7"
@@ -113,7 +113,7 @@ def test_comparisons(t):
     assert ev(f"{t}(2) <=> {t}(3)") is NEG
     assert ev(f"{t}(3) <=> {t}(3)") is ZERO
     assert ev(f"{t}(4) <=> {t}(3)") is POS
-    for op, want in (("<", POS), ("<=", POS), (">", NEG), (">=", NEG), ("==", NEG), ("!=", POS)):
+    for op, want in (("<", TRUE), ("<=", TRUE), (">", FALSE), (">=", FALSE), ("==", FALSE), ("!=", TRUE)):
         assert ev(f"{t}(-1) {op} {t}(1)") is want
     assert ev(f"if {t}(1) < {t}(2) {{ 1 }} else {{ 0 }}") == 1
 

@@ -29,6 +29,14 @@ class TritLit(Node):
 
 
 @dataclass
+class LogicLit(Node):
+    value: int  # -1 false, 0 unknown, +1 true
+
+
+LOGIC_WORDS = {"false": -1, "unknown": 0, "true": 1}
+
+
+@dataclass
 class Name(Node):
     name: str
 
@@ -71,7 +79,7 @@ class Field(Node):
 
 @dataclass
 class Arm:
-    pattern: object  # ("trit", v) | ("int", v) | ("wild",)
+    pattern: object  # ("trit", v) | ("logic", v) | ("int", v) | ("wild",)
     body: Node
 
 
@@ -286,6 +294,9 @@ class Parser:
         if t.kind == "trit":
             self.advance()
             return TritLit(t.pos, t.value)
+        if t.kind == "keyword" and t.value in LOGIC_WORDS:
+            self.advance()
+            return LogicLit(t.pos, LOGIC_WORDS[t.value])
         if t.kind == "name":
             self.advance()
             return Name(t.pos, t.value)
@@ -328,6 +339,9 @@ class Parser:
         if t.kind == "trit":
             self.advance()
             return ("trit", t.value)
+        if t.kind == "keyword" and t.value in LOGIC_WORDS:
+            self.advance()
+            return ("logic", LOGIC_WORDS[t.value])
         if self.at_op("_"):
             self.advance()
             return ("wild",)
@@ -337,12 +351,20 @@ class Parser:
         if self.at("int"):
             v = self.advance().value
             return ("int", -v if neg else v)
-        raise TernError("match pattern must be a trit, an integer or _", t.pos)
+        raise TernError("match pattern must be a trit, true / false / unknown, an integer or _", t.pos)
 
 
 def check_exhaustive(arms, pos):
     kinds = {a.pattern[0] for a in arms}
+    if len(kinds - {"wild"}) > 1:
+        raise TernError(f"match patterns mix {' and '.join(sorted(kinds - {'wild'}))}", pos)
     if "wild" in kinds:
+        return
+    if kinds == {"logic"}:
+        missing = {-1, 0, 1} - {a.pattern[1] for a in arms}
+        if missing:
+            names = ", ".join({-1: "false", 0: "unknown", 1: "true"}[m] for m in sorted(missing))
+            raise TernError(f"non-exhaustive match: missing {names}", pos)
         return
     if kinds == {"trit"}:
         missing = {-1, 0, 1} - {a.pattern[1] for a in arms}

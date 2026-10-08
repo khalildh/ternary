@@ -8,8 +8,8 @@ from . import numbers
 from . import parser as P
 from . import tensors
 from . import tvec
-from .runtime import (INT_MAX, NEG, POS, ZERO, Trit, TernError, bdivmod, rotate, show, to_ternary,
-                      trit, tritwise, wrap)
+from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
+                      to_ternary, trit, tritwise, truth, wrap)
 
 
 class Function:
@@ -38,7 +38,7 @@ class Env:
         raise TernError(f"undefined name {name!r}", pos)
 
 
-TYPE_NAMES = {Trit: "trit", int: "int", float: "float", str: "str", list: "list", Function: "fn",
+TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
               **{t: t.NAME for t in numbers.TYPES}}
@@ -55,6 +55,20 @@ def to_int(x):
     if type(x) is float:
         return wrap(round(x))
     raise TernError(f"int() got {type_name(x)}")
+
+
+def to_logic(t):
+    """logic(t): '+' -> true, '0' -> unknown, '-' -> false."""
+    if not isinstance(t, Trit):
+        raise TernError(f"logic() needs a trit, got {type_name(t)}")
+    return logic(t.v)
+
+
+def to_trit(b):
+    """trit(l): true -> '+', unknown -> '0', false -> '-'."""
+    if not isinstance(b, Logic):
+        raise TernError(f"trit() needs a logic value, got {type_name(b)}")
+    return trit(b.v)
 
 
 def to_float(x):
@@ -93,6 +107,8 @@ def builtins(out):
         "sign": lambda x: trit((need("sign", x, int) > 0) - (x < 0)),
         "int": lambda x: numbers.to_int(x) if isinstance(x, numbers.Number) else to_int(x),
         "float": lambda x: numbers.to_float(x) if isinstance(x, numbers.Number) else to_float(x),
+        "logic": to_logic,
+        "trit": to_trit,
         "tfloat": numbers.tfloat,
         "rational": numbers.rational,
         "decimal": numbers.decimal,
@@ -161,11 +177,11 @@ class Interpreter:
 
     def condition(self, node, env):
         v = self.eval(node, env)
-        if not isinstance(v, Trit):
-            raise TernError(f"condition must be a trit, got {type_name(v)}", node.pos)
-        if v is ZERO:
-            raise TernError("condition is '0' (unknown); use match to handle it", node.pos)
-        return v is POS
+        if not isinstance(v, Logic):
+            raise TernError(f"condition must be logic, got {type_name(v)}", node.pos)
+        if v is UNKNOWN:
+            raise TernError("condition is unknown; use match to handle it", node.pos)
+        return v is TRUE
 
     # -- expressions
     def eval(self, node, env):
@@ -174,6 +190,8 @@ class Interpreter:
                 return v
             case P.TritLit(value=v):
                 return trit(v)
+            case P.LogicLit(value=v):
+                return logic(v)
             case P.Name(name=name, pos=pos):
                 return env.lookup(name, pos).vars[name]
             case P.Unary(op=op, operand=operand, pos=pos):
@@ -223,6 +241,8 @@ class Interpreter:
             return numbers.negate(v)
         if isinstance(v, tvec.TVec):
             return tvec.negate(v) if op == "-" else tvec.rotate(v)
+        if isinstance(v, Logic) and op == "-":
+            return logic(-v.v)  # Kleene NOT
         if not isinstance(v, (int, Trit)):
             raise TernError(f"'{op}' needs an int or trit, got {type_name(v)}", pos)
         if op == "-":
@@ -241,7 +261,7 @@ class Interpreter:
                 return tvec.binary(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
-        if ta is not tb or ta not in (int, Trit, float, *numbers.TYPES):
+        if ta is not tb or ta not in (int, Trit, Logic, float, *numbers.TYPES):
             raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
         if ta in numbers.TYPES:
             try:
@@ -252,8 +272,13 @@ class Interpreter:
                 return c
             if op == "<=>":
                 return trit(c)
-            truth = {"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op]
-            return POS if truth else NEG
+            return truth({"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op])
+        if ta is Logic:
+            if op in ("&", "|"):  # Kleene AND / OR
+                return logic(min(a.v, b.v) if op == "&" else max(a.v, b.v))
+            if op in ("==", "!="):  # value equality: unknown == unknown is true
+                return truth((a.v == b.v) == (op == "=="))
+            raise TernError(f"'{op}' is not defined on logic", pos)
         if op in ("&", "|"):
             if ta is float:
                 raise TernError(f"'{op}' is not defined on floats", pos)
@@ -263,8 +288,7 @@ class Interpreter:
             c = (x > y) - (x < y)
             if op == "<=>":
                 return trit(c)
-            truth = {"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op]
-            return POS if truth else NEG
+            return truth({"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op])
         if ta is Trit:
             raise TernError(f"'{op}' is not defined on trits", pos)
         if ta is float:
@@ -324,6 +348,7 @@ class Interpreter:
             kind = arm.pattern[0]
             if (kind == "wild"
                     or (kind == "trit" and isinstance(v, Trit) and v.v == arm.pattern[1])
+                    or (kind == "logic" and isinstance(v, Logic) and v.v == arm.pattern[1])
                     or (kind == "int" and type(v) is int and v == arm.pattern[1])):
                 return self.eval(arm.body, env)
         raise TernError(f"no match arm for {show(v)}", node.pos)

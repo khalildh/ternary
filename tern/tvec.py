@@ -14,7 +14,7 @@ tern/rt_tvec.c implements the same ops with NEON over 128-trit chunks; show()
 here must match its printing exactly.
 """
 
-from .runtime import NEG, POS, ZERO, TRITS, Trit, TernError, digits, trit, wrap
+from .runtime import FALSE, TRUE, UNKNOWN, TRITS, Trit, TernError, digits, trit, truth, wrap
 
 SHOW_CAP = 64  # trits printed before "..."
 
@@ -115,19 +115,19 @@ def count(v, t):
 
 
 def all_(v):
-    """Kleene AND (min) over the vector; '+' when empty."""
+    """Kleene AND (min) over the vector, as logic; true when empty."""
     _need("tvec_all", v)
-    return NEG if v.n else POS if v.p.bit_count() == v.len else ZERO
+    return FALSE if v.n else TRUE if v.p.bit_count() == v.len else UNKNOWN
 
 
 def any_(v):
-    """Kleene OR (max) over the vector; '-' when empty."""
+    """Kleene OR (max) over the vector, as logic; false when empty."""
     _need("tvec_any", v)
-    return POS if v.p else NEG if v.n.bit_count() == v.len else ZERO
+    return TRUE if v.p else FALSE if v.n.bit_count() == v.len else UNKNOWN
 
 
 def binary(op, a, b):
-    """& | trit-wise; == != compare whole vectors ('+' / '-'). Lengths must match for all four:
+    """& | trit-wise; == != compare whole vectors (logic true / false). Lengths must match for all four:
     tvecs of different lengths are different shapes, an error like & on them (not just '-').
     <=> and the orderings are not defined: there is no natural order on trit vectors."""
     if op not in ("&", "|", "==", "!="):
@@ -138,7 +138,7 @@ def binary(op, a, b):
         return TVec(a.len, a.p & b.p, a.n | b.n)
     if op == "|":
         return TVec(a.len, a.p | b.p, a.n & b.n)
-    return POS if (a.p == b.p and a.n == b.n) == (op == "==") else NEG
+    return truth((a.p == b.p and a.n == b.n) == (op == "=="))
 
 
 def negate(v):

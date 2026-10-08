@@ -2,8 +2,10 @@
 
 `int` is a 40-trit balanced integer held in a Python int; every result is
 wrapped back into range, which is exactly what dropping the high trits does
-(symmetric overflow). A `Trit` is a single digit in {-1, 0, +1}; 0 doubles as
-Kleene "unknown", so min/max are Kleene AND/OR.
+(symmetric overflow). A `Trit` is a single digit in {-1, 0, +1}: a number (or an
+ordering, from <=>). A `Logic` is a Kleene truth value (false < unknown < true),
+the result of comparisons and the only thing `if` / `while` accept; it has the
+same -1/0/+1 encoding, so & | - are min / max / negate on both.
 """
 
 import sys
@@ -39,6 +41,37 @@ class Trit:
 
 
 NEG, ZERO, POS = Trit(-1), Trit(0), Trit(1)
+
+
+LOGIC_NAMES = {-1: "false", 0: "unknown", 1: "true"}
+
+
+class Logic:
+    """Kleene truth value: -1 false, 0 unknown, +1 true (distinct from a Trit)."""
+    __slots__ = ("v",)
+
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, other):
+        return isinstance(other, Logic) and other.v == self.v
+
+    def __hash__(self):
+        return hash(("logic", self.v))
+
+    def __repr__(self):
+        return LOGIC_NAMES[self.v]
+
+
+FALSE, UNKNOWN, TRUE = Logic(-1), Logic(0), Logic(1)
+
+
+def logic(v):
+    return (FALSE, UNKNOWN, TRUE)[v + 1]
+
+
+def truth(b):
+    return TRUE if b else FALSE
 
 
 def trit(v):
@@ -112,6 +145,6 @@ def bdivmod(a, b):
 def show(v):
     if isinstance(v, bool) or v is None:
         return "()" if v is None else str(v)
-    if isinstance(v, Trit):
+    if isinstance(v, (Trit, Logic)):
         return repr(v)
     return str(v)

@@ -3,7 +3,7 @@ let x = 0t+-0+
 print("x =", x, "=", tern(x))
 print("negate flips every digit:", tern(-x))
 
-# Comparisons return trits; <=> is three-way.
+# Comparisons return logic (true / false); <=> is three-way and returns a trit.
 fn describe(a, b) {
     return match a <=> b {
         '-' => "less",
@@ -13,9 +13,13 @@ fn describe(a, b) {
 }
 print(describe(3, 5), describe(5, 5), describe(7, 5))
 
-# Kleene logic: '0' is unknown. min is AND, max is OR, - is NOT.
-print("'+' & '0' =", '+' & '0', "  '-' & '0' =", '-' & '0')
-print("'+' | '0' =", '+' | '0', "  -'0' =", -'0')
+# Kleene logic: true / unknown / false. & is AND (min), | is OR (max), - is NOT.
+print("true & unknown =", true & unknown, "  false & unknown =", false & unknown)
+print("true | unknown =", true | unknown, "  -unknown =", -unknown)
+print("3 < 5 =", 3 < 5, "  logic('0') =", logic('0'), "  trit(true) =", trit(true))
+
+# On trits the same operators are digit-wise min / max / negate.
+print("'+' & '0' =", '+' & '0', "  '+' | '-' =", '+' | '-', "  -'+' =", -'+')
 
 # rot cycles - -> 0 -> + -> -, digit by digit on ints too.
 print("rot:", rot '-', rot '0', rot '+', "  rot", tern(x), "=", tern(rot x))

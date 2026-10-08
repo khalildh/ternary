@@ -13,25 +13,31 @@ uv run pytest tests                        # tests
 | type | literals | notes |
 |---|---|---|
 | `int` | `42`, `0t+-0+` (= 19) | 40-trit balanced integer, range ±6,078,832,729,528,464,400 |
-| trit | `'-'`, `'0'`, `'+'` | `'0'` doubles as Kleene "unknown"; `'+'` / `'-'` are true / false |
+| trit | `'-'`, `'0'`, `'+'` | a balanced digit: a number (`sign(x)`, `v[i]`) or an ordering (`a <=> b`) |
+| logic | `true`, `unknown`, `false` | Kleene truth value: comparisons return it, `if` / `while` take it. Printed as `true` / `unknown` / `false` |
 | float | `1.5` | hardware f64; mixing with int in an operator is an error, so use `float(n)` / `int(x)` (rounds to nearest) |
 | list | `[1, 2]`, `a[i]`, `push(a, v)`, `len(a)` | |
 | str | `"..."` | only for `print` and file paths |
 
+### logic vs trit
+
+The digit `'0'` used to mean "unknown" in logic, "equal" from `<=>`, "zero" from `sign()` and a skipped weight, so `if a <=> b { ... }` failed exactly when `a` equalled `b`. Truth values are therefore their own type, `logic`: comparisons return `true` / `false`, `if` / `while` accept only logic, and `<=>` keeps returning a trit (an ordering, to `match` on). Both use the same -1 / 0 / +1 encoding (false / unknown / true), so `&` `|` `-` are the same min / max / negate on both, and compiled code is identical: the split is type-level only. Mixing them in one operator is an error (like int / float); convert with `logic(t)` (`'+'` → true, `'0'` → unknown, `'-'` → false) and `trit(l)`. Belnap's fourth value ("both") is out of scope, but the unused (1,1) state of the (p, n) encoding could carry it later.
+
 ## Operators
 
-| op | on trits | on ints |
-|---|---|---|
-| `a & b`, `a \| b` | min / max (Kleene AND / OR) | applied to each of the 40 trits |
-| `-a` | negate (Kleene NOT) | negate (flips every trit) |
-| `rot a` | `-` → `0` → `+` → `-` | applied to each of the 40 trits |
-| `<` `<=` `>` `>=` `==` `!=` | `'+'` or `'-'` (order `- < 0 < +`) | `'+'` or `'-'` |
-| `a <=> b` | `'-'`, `'0'` or `'+'` | `'-'`, `'0'` or `'+'` |
+| op | on logic | on trits | on ints |
+|---|---|---|---|
+| `a & b`, `a \| b` | Kleene AND / OR (min / max, false < unknown < true) | min / max | applied to each of the 40 trits |
+| `-a` | Kleene NOT | negate | negate (flips every trit) |
+| `rot a` | error | `-` → `0` → `+` → `-` | applied to each of the 40 trits |
+| `<` `<=` `>` `>=` | error | logic `true` / `false` (order `- < 0 < +`) | logic `true` / `false` |
+| `==` `!=` | logic; value equality (`unknown == unknown` is `true`) | logic | logic |
+| `a <=> b` | error | trit `'-'`, `'0'` or `'+'` | trit `'-'`, `'0'` or `'+'` |
 | `+ - *` | — | wrap symmetrically (keep the low 40 trits) |
 | `a / b`, `a % b` | — | quotient rounded to nearest (ties toward zero); balanced remainder, \|r\| ≤ \|b\|/2 |
 | `a << k`, `a >> k` | — | trit shifts; `>>` truncates, which in balanced ternary is round-to-nearest |
 
-Binding from loosest to tightest: `|`, `&`, comparisons (they don't chain), `+ -`, `* / %`, `<< >>`, then unary `-` and `rot`. Mixing ints and trits in one operator is an error.
+Binding from loosest to tightest: `|`, `&`, comparisons (they don't chain), `+ -`, `* / %`, `<< >>`, then unary `-` and `rot`. Mixing ints, trits and logic in one operator is an error.
 
 ## Control flow
 
@@ -41,14 +47,15 @@ fn sign_word(n) {
     return match n <=> 0 { '-' => "negative", '0' => "zero", '+' => "positive" }
 }
 if x > 10 { print("big") } else { print("small") }
-while x > 0 { x = x - 1 }
+while x > 0 & x != 7 { x = x - 1 }
+let seen = match tvec_any(tvec(['0', '-'])) { true => "yes", false => "no", unknown => "maybe" }
 ```
 
-- `match` is an expression. A match over trits must cover all three values or include `_`. A match over ints must include `_`.
-- `if` and `while` take a trit. A condition of `'0'` (unknown) is a runtime error, so unknown values must go through `match`.
+- `match` is an expression. A match over trits must cover `'-'` `'0'` `'+'` or include `_`; a match over logic must cover `true` `false` `unknown` or include `_`; a match over ints must include `_`. Arms mixing trit and logic patterns are an error.
+- `if` and `while` take a logic value. `unknown` is a runtime error ("condition is unknown; use match to handle it"), so unknown values must go through `match`. A trit (e.g. `if a <=> b`) or any other type is an error: at run time in the interpreter, at compile time in the compiler ("condition must be logic, got trit").
 - Functions are first-class closures. Blocks are lexically scoped.
 
-Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`.
+Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`.
 
 ## Software numbers: tfloat, rational, decimal
 
@@ -61,8 +68,8 @@ Interpreted by `tern/numbers.py` and compiled to calls into `tern/rt_numbers.c`;
 | `decimal` | m × 10^e | 28 significant digits, unbounded exponent | round-half-even | `3.305`, `1e+40`, `-1.2e-13` |
 
 - Each `+ - * /` computes the exact result and rounds it once, so results are correctly rounded. Values are canonical (no trailing zero digits), so `==` is plain value equality.
-- `1/3` is exact as a tfloat (`0t0.+`); `1/2` is not (it is `0.+++...` truncated to 40 trits). `decimal(0.1) + decimal(0.2) == decimal(0.3)` is `'+'`.
-- Comparisons return trits and `<=>` is three-way, as for ints. `-x` negates. `%`, `&`, `|`, `<<`, `>>` are errors.
+- `1/3` is exact as a tfloat (`0t0.+`); `1/2` is not (it is `0.+++...` truncated to 40 trits). `decimal(0.1) + decimal(0.2) == decimal(0.3)` is `true`.
+- Comparisons return logic and `<=>` is a three-way trit, as for ints. `-x` negates. `%`, `&`, `|`, `<<`, `>>` are errors.
 - Mixing any two numeric types in one operator is an error, as for int/float; convert explicitly.
 
 Conversions: `tfloat(x)`, `decimal(x)`, `rational(x)` accept an int, float, tfloat, rational or decimal (rounded into the target type; `rational` is exact) or a string (`"0t+.-"`, `"-1.25"`, `"3e5"`, `"1/3"`). `decimal(float)` uses the float's shortest round-trip text, so `decimal(0.1)` is exactly 0.1; `tfloat(float)` and `rational(float)` use the float's exact binary value. `rational(a, b)` takes two ints. `int(x)` rounds to nearest with ties to even (like `int(float)`) and wraps to 40 trits; `float(x)` is the nearest f64.
@@ -106,10 +113,10 @@ A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 
 | `tvec_list(v)`, `tvec_int(v)` | back to a list of trits; to an int (trit i weighs 3^i, trits past the 40th dropped) |
 | `a & b`, `a \| b` | trit-wise min / max (Kleene AND / OR); lengths must match: `p = a.p & b.p, n = a.n \| b.n` and dually |
 | `-v` | trit-wise negate: swaps the planes (the compiled version just swaps two pointers) |
-| `a == b`, `a != b` | whole-vector equality, a `'+'` / `'-'` trit. Lengths must match (different lengths are an error, as for `&` / `\|`, rather than `'-'`). Compiled: NEON XOR of both planes, 128 trits per step, padding masked off, stops at the first differing chunk. `<=>`, `<`, `<=`, `>`, `>=` are errors: trit vectors have no natural order |
+| `a == b`, `a != b` | whole-vector equality, logic `true` / `false`. Lengths must match (different lengths are an error, as for `&` / `\|`, rather than `'-'`). Compiled: NEON XOR of both planes, 128 trits per step, padding masked off, stops at the first differing chunk. `<=>`, `<`, `<=`, `>`, `>=` are errors: trit vectors have no natural order |
 | `rot v` | trit-wise `-` → `0` → `+` → `-`: `p = ~(p \| n), n = p` |
 | `tvec_count(v, t)` | how many trits equal t (popcounts) |
-| `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector, a trit (`'+'` / `'-'` for an empty vector) |
+| `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector as logic (they are truth reductions; `true` / `false` for an empty vector). Elements stay trits: `v[i]`, `tvec_get`, `tvec_list`, `tvec_count(v, t)` and `tvec([...])` use trits |
 
 Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40:+0-+000...0>`; more than 64 trits print the first 64 followed by `...`.
 
@@ -129,10 +136,10 @@ Memory from `malloc` is not scanned: a malloc'd block must never be the only ref
 
 ## Not yet
 
-Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.
+Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.
 
 ## Compiled functions are generic
 
-The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
+The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`). As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".

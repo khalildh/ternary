@@ -181,8 +181,8 @@ PROGRAMS = {
     """,
     "nested_mutual_recursion": """
         fn parity(n) {
-            fn is_even(k) { if k == 0 { return '+' }; return is_odd(k - 1) }
-            fn is_odd(k) { if k == 0 { return '-' }; return is_even(k - 1) }
+            fn is_even(k) { if k == 0 { return true }; return is_odd(k - 1) }
+            fn is_odd(k) { if k == 0 { return false }; return is_even(k - 1) }
             return [is_even(n), is_odd(n)]
         }
         let p = parity(10)

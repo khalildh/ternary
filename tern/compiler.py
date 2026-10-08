@@ -9,7 +9,9 @@ Encodings chosen per value:
         call the C runtime (tern/rt.c) to wrap. Negation never overflows (the
         range is symmetric), so it is a single `neg`.
 - trit: a register holding -1 / 0 / +1. min/max are cmp + csel, negate is neg,
-        comparisons are cmp + cset. Trit-wise logic on whole ints goes through
+        comparisons are cmp + cset.
+- logic: the same -1 / 0 / +1 register as a trit (false / unknown / true); the two are
+        distinct only to the type checker. Comparisons produce logic, `if` / `while` need it. Trit-wise logic on whole ints goes through
         the (p, n) bit planes in the runtime.
 - str:  a pointer to a C string (literals, and the result of tern()).
 
@@ -64,6 +66,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
+LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
 TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.c
@@ -181,8 +184,9 @@ class Checker:
         # tvec (tern/rt_tvec.c); each lowers to `bl _rt_<name>`
         "tvec": ([ListT(TRIT)], TVEC), "tvec_of": ([INT], TVEC), "tvec_zeros": ([INT], TVEC),
         "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
-        "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], TRIT),
-        "tvec_any": ([TVEC], TRIT),
+        "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
+        "tvec_any": ([TVEC], LOGIC),
+        "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
@@ -592,7 +596,10 @@ class Checker:
         return UNIT
 
     def condition(self, node):
-        self.unify(self.expr(node), TRIT, node.pos)
+        t = find(self.expr(node))
+        if not isinstance(t, TVar) and t != LOGIC:
+            raise TernError(f"condition must be logic, got {show_type(t)}", node.pos)
+        self.unify(t, LOGIC, node.pos)
 
     def expr(self, node):
         t = self._expr(node)
@@ -622,22 +629,24 @@ class Checker:
                 return result
             case P.TritLit():
                 return TRIT
+            case P.LogicLit():
+                return LOGIC
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
                     return self.top_ref(name, node)  # a top-level function as a value
                 return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.allow(t, (INT, TRIT, FLOAT, TVEC, *NUMS) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'")
+                self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'")
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, FLOAT, TVEC, *NUMS) if op in ("==", "!=") else (INT, TRIT, FLOAT, *NUMS), pos, f"'{op}'")
-                    return TRIT
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS) if op in ("==", "!=") else (INT, TRIT, FLOAT, *NUMS), pos, f"'{op}'")
+                    return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
-                    self.allow(lt, (INT, TRIT, TVEC), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, TVEC), pos, f"'{op}'")
                 elif op in ("+", "-", "*", "/"):
                     self.allow(lt, (INT, FLOAT, FVEC, *NUMS), pos, f"'{op}'")
                 else:
@@ -645,7 +654,7 @@ class Checker:
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS), a.pos, "print")
+                    self.allow(self.expr(a), (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS), a.pos, "print")
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
@@ -668,7 +677,7 @@ class Checker:
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
                     if arm.pattern[0] != "wild":
-                        self.unify(st, TRIT if arm.pattern[0] == "trit" else INT, pos)
+                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT}[arm.pattern[0]], pos)
                     body = self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
                     self.unify(result, body, arm.body.pos)
                 return result
@@ -920,7 +929,7 @@ class CodeGen:
             self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=closure)
         out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
-        out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is \'0\' (unknown); use match to handle it"']
+        out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is unknown; use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
         # global slots sit between the two labels: the collector scans them as roots
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
@@ -1150,8 +1159,8 @@ class CodeGen:
                 self.expr(s)
 
     def condition(self, node, target, jump_if):
-        """Branch to target when the condition is '+' (jump_if) or '-' (not jump_if); '0' is an error."""
-        if isinstance(node, P.Binary) and node.op in CONDS and self.type(node.left) in (INT, TRIT, FLOAT):
+        """Branch to target when the condition is true (jump_if) or false (not jump_if); unknown is an error."""
+        if isinstance(node, P.Binary) and node.op in CONDS and self.type(node.left) in (INT, TRIT, LOGIC, FLOAT):
             if self.type(node.left) == FLOAT:
                 a, b, rc = self.operands(node.left, node.right)
                 self.normalize(a, b, rc)
@@ -1178,7 +1187,7 @@ class CodeGen:
         match node:
             case P.Literal(value=v) if isinstance(v, int) and not isinstance(v, bool):
                 return v
-            case P.TritLit(value=v):
+            case P.TritLit(value=v) | P.LogicLit(value=v):
                 return v
             case P.Name(name="INT_MAX") if self.resolve("INT_MAX") is None:
                 return INT_MAX
@@ -1349,7 +1358,7 @@ class CodeGen:
                     self.emit("bl _rt_trot")
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
-                if t in (INT, TRIT):
+                if t in (INT, TRIT, LOGIC):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
@@ -1414,7 +1423,7 @@ class CodeGen:
     def int_binary(self, op, t, a, b, rc):
         """Int / trit operator on registers a, b (or constant rc); result in x0."""
         if op in ("&", "|"):
-            if t == TRIT:
+            if t in (TRIT, LOGIC):
                 r = self.rhs(b, rc)
                 self.emit(f"cmp {a}, {r}", f"csel x0, {a}, {r}, {'lt' if op == '&' else 'gt'}")
             else:
@@ -1582,6 +1591,7 @@ class CodeGen:
             self.emit(*{
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
+                "logic": [], "trit": [],
                 "abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                 "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                 "max": ["cmp x0, x1", "csel x0, x0, x1, gt"],

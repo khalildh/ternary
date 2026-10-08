@@ -7,7 +7,7 @@
 //   a | b (max): p = a.p | b.p, n = a.n & b.n
 //   -a:          swap the plane pointers (values are immutable, so planes are shared)
 //   rot a:       p = ~(a.p | a.n) (tail bits cleared), n = a.p
-//   a == b:      '+' iff (a.p ^ b.p) | (a.n ^ b.n) is zero over the live bits
+//   a == b:      true (+1) iff (a.p ^ b.p) | (a.n ^ b.n) is zero over the live bits
 // Padding bits past len are always zero. Semantics and printing must match
 // tern/tvec.py; tests/test_tvec.py checks that differentially.
 

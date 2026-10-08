@@ -124,6 +124,7 @@ const char *rt_tern(int64_t x) {
 
 void rt_print_int(int64_t x) { printf("%lld", (long long)x); }
 void rt_print_trit(int64_t t) { printf("'%c'", t > 0 ? '+' : t < 0 ? '-' : '0'); }
+void rt_print_logic(int64_t t) { fputs(t > 0 ? "true" : t < 0 ? "false" : "unknown", stdout); }
 void rt_print_str(const char *s) { fputs(s, stdout); }
 void rt_print_space(void) { putchar(' '); }
 void rt_print_newline(void) { putchar('\n'); }

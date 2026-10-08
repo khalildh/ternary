@@ -3,7 +3,7 @@ import random
 import pytest
 
 from tern.interp import Interpreter
-from tern.runtime import INT_MAX, NEG, POS, ZERO, TernError, bdivmod, digits, from_digits, to_ternary
+from tern.runtime import FALSE, INT_MAX, NEG, POS, TRUE, ZERO, TernError, bdivmod, digits, from_digits, to_ternary
 
 
 def run(src):
@@ -76,10 +76,10 @@ def test_tritwise_ints_match_digitwise():
     assert ev("tern(0t+-0+ | 0t0+-+)") == "0t++0+"
 
 
-def test_comparisons_return_trits():
-    assert ev("3 < 5") == POS and ev("3 == 5") == NEG
+def test_comparisons_return_logic():
+    assert ev("3 < 5") == TRUE and ev("3 == 5") == FALSE
     assert [ev(f"{a} <=> 5") for a in (3, 5, 7)] == [NEG, ZERO, POS]
-    assert ev("1 < 2 & 3 > 4") == NEG
+    assert ev("1 < 2 & 3 > 4") == FALSE
 
 
 # ------------------------------------------------------- control flow
@@ -107,8 +107,9 @@ def test_closures_and_recursion():
 @pytest.mark.parametrize("src, msg", [
     ("match 1 <=> 2 { '-' => 1, '+' => 2 }", "missing '0'"),
     ("match 3 { 1 => 1 }", "add a _ arm"),
-    ("if '0' { 1 }", "unknown"),
-    ("if 1 { 1 }", "must be a trit"),
+    ("if unknown { 1 }", "unknown"),
+    ("if '+' { 1 }", "must be logic, got trit"),
+    ("if 1 { 1 }", "must be logic, got int"),
     ("1 + '+'", "between int and trit"),
     ("'+' + '+'", "not defined on trits"),
     ("1 / 0", "division by zero"),
@@ -146,7 +147,7 @@ def test_bitplane_matvec_matches_numpy(tmp_path):
 
 def test_float_semantics():
     assert ev("1.5 + 2.25") == 3.75 and ev("7.0 / 2.0") == 3.5 and ev("-1.5") == -1.5
-    assert ev("1.5 < 2.0") == POS and ev("2.0 <=> 2.0") == ZERO
+    assert ev("1.5 < 2.0") == TRUE and ev("2.0 <=> 2.0") == ZERO
     assert ev("int(2.5)") == 2 and ev("int(3.5)") == 4 and ev("int(-0.6)") == -1
     assert ev("float(7)") == 7.0
 

@@ -10,7 +10,7 @@ import pytest
 from tern import tvec as T
 from tern.compiler import build
 from tern.interp import Interpreter
-from tern.runtime import INT_MAX, NEG, POS, ZERO, TernError, rotate, trit
+from tern.runtime import FALSE, INT_MAX, NEG, POS, TRUE, ZERO, TernError, logic, rotate, trit
 
 SIZES = [0, 1, 127, 128, 129, 1000]
 needs_arm64 = pytest.mark.skipif(
@@ -73,8 +73,8 @@ def test_sizes_against_reference(n):
         assert v.len == n and T.to_list(v) == want
     for t in (NEG, ZERO, POS):
         assert T.count(a, t) == xs.count(t)
-    assert T.all_(a) == trit(min((x.v for x in xs), default=1))
-    assert T.any_(a) == trit(max((x.v for x in xs), default=-1))
+    assert T.all_(a) == logic(min((x.v for x in xs), default=1))
+    assert T.any_(a) == logic(max((x.v for x in xs), default=-1))
     for i in (0, n // 2, n - 1):
         if 0 <= i < n:
             assert T.get(a, i) == xs[i]
@@ -101,7 +101,7 @@ def test_show_and_language_ops():
     assert out == [
         "<tvec 3:+0-> <tvec 3:-0+> <tvec 3:-+0> <tvec 3:-0-> <tvec 3:++0> 3 3 '-'",
         "<tvec 0:> <tvec 65:" + "0" * 64 + "...> <tvec 40:+0-+" + "0" * 36 + "> 19",
-        "1 '-' '+' '+' '-'",
+        "1 false true true false",
         "['+', '0', '-']",
     ]
 
@@ -156,10 +156,10 @@ fn counts(v) { print(len(v), tvec_count(v, '-'), tvec_count(v, '0'), tvec_count(
 fn same(a, b) {
     let i = 0
     while i < len(a) {
-        if tvec_get(a, i) != tvec_get(b, i) { return '-' }
+        if tvec_get(a, i) != tvec_get(b, i) { return false }
         i = i + 1
     }
-    return '+'
+    return true
 }
 """
 
@@ -241,15 +241,15 @@ def test_index_and_equality_interpreted():
     print(a == tvec(['+', '0', '-']), a == tvec(['+', '0', '0']), rot rot rot a == a)
     if a != rot a { print("ne") }
     """)
-    assert out == ["'+' '0' '-' '-' '0' '+'", "'+' '-' '-' '+' '+' '-'", "'+' '-' '+'", "ne"]
+    assert out == ["'+' '0' '-' '-' '0' '+'", "true false false true true false", "true false true", "ne"]
 
 
 @pytest.mark.parametrize("n", SIZES)
 def test_equality_sizes(n):
     xs = rand_trits(n, 7 * n + 3)
     a = T.from_list(xs)
-    assert T.binary("==", a, T.from_list(list(xs))) is POS
-    assert T.binary("!=", a, T.from_list(list(xs))) is NEG
+    assert T.binary("==", a, T.from_list(list(xs))) is TRUE
+    assert T.binary("!=", a, T.from_list(list(xs))) is FALSE
     for k in {0, 62, 63, 64, 65, 126, 127, 128, n - 1} - {-1}:
         if k >= n:
             continue
@@ -257,7 +257,7 @@ def test_equality_sizes(n):
             ys = list(xs)
             ys[k] = trit(rotate(rotate(ys[k].v)) if d == 2 else rotate(ys[k].v))
             b = T.from_list(ys)
-            assert T.binary("==", a, b) is NEG and T.binary("!=", a, b) is POS
+            assert T.binary("==", a, b) is FALSE and T.binary("!=", a, b) is TRUE
     interp = Interpreter()
     assert [interp.index(a, i, None) for i in range(n)] == xs
 
