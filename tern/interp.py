@@ -6,6 +6,7 @@ import time
 
 from . import ffi
 from . import intops
+from . import intops_train
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -162,6 +163,7 @@ def builtins(out, argv=()):
         **trainops.BUILTINS,
         **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
+        **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }

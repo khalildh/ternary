@@ -82,6 +82,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
+RUNTIME_INT_TRAIN_C = Path(__file__).with_name("rt_int_train.c")  # batched integer forward for training
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
@@ -134,6 +135,10 @@ RECORDS = {
                ("up", "ibitlinear"), ("down", "ibitlinear"), ("mlp_subln", INTS)],
     "imodel": [("n_heads", INT), ("layers", ListT("ilayer")), ("norm", INTS), ("rope", INTS), ("silu", INTS),
                ("embed", "i8mat")],
+    # batched integer forward for training (tern/rt_int_train.c, docs/integer_training.md)
+    "inseq": [("q", INTS), ("a", INTS), ("rms", INTS)],
+    "iattn": [("out", INTS), ("mx", INTS), ("sum", INTS)],
+    "iloss": [("loss", INTS), ("lmx", INTS), ("lsum", INTS), ("dlogits", INTS)],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -267,6 +272,13 @@ class Checker:
         "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
         "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
         "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
+        # batched integer forward for training (tern/rt_int_train.c); each lowers to `bl _rt_<name>`
+        "iembed_seq": (["imodel", INTS], INTS), "inorm_seq": ([INTS, INTS], "inseq"),
+        "ibitlinear_seq": (["ibitlinear", "inseq"], INTS), "irope_seq": ([INTS, INT, INT, INT, INTS], INTS),
+        "iattend_seq": ([INTS, INTS, INTS, INT, INT, INT], "iattn"),
+        "iattn_probs": ([INTS, INTS, "iattn", INT, INT, INT], INTS),
+        "ihead_seq": (["imodel", "inseq"], INTS), "iloss_seq": ([INTS, INTS], "iloss"),
+        "save_ragged": ([STR, ListT(INTS)], UNIT),
         # C FFI (tern/ffi.py): opaque pointers
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
@@ -2390,7 +2402,7 @@ def compile_source(src, path=None):
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C]
 CFLAGS = ["-O2"]
