@@ -228,3 +228,116 @@ def test_sizes_differential(n, tmp_path):
     out = native(src, tmp_path)
     assert out == interpret(src)
     assert out[1] == 0
+
+
+# ------------------------------------------- indexing and equality
+
+
+def test_index_and_equality_interpreted():
+    out = run("""
+    let a = tvec(['+', '0', '-'])
+    print(a[0], a[1], a[2], (-a)[0], (rot a)[2], tvec_of(19)[3])
+    print(a == a, a != a, a == -a, a != -a, tvec_zeros(0) == tvec_zeros(0), tvec_zeros(0) != tvec_zeros(0))
+    print(a == tvec(['+', '0', '-']), a == tvec(['+', '0', '0']), rot rot rot a == a)
+    if a != rot a { print("ne") }
+    """)
+    assert out == ["'+' '0' '-' '-' '0' '+'", "'+' '-' '-' '+' '+' '-'", "'+' '-' '+'", "ne"]
+
+
+@pytest.mark.parametrize("n", SIZES)
+def test_equality_sizes(n):
+    xs = rand_trits(n, 7 * n + 3)
+    a = T.from_list(xs)
+    assert T.binary("==", a, T.from_list(list(xs))) is POS
+    assert T.binary("!=", a, T.from_list(list(xs))) is NEG
+    for k in {0, 62, 63, 64, 65, 126, 127, 128, n - 1} - {-1}:
+        if k >= n:
+            continue
+        for d in (1, 2):  # every other trit value at position k
+            ys = list(xs)
+            ys[k] = trit(rotate(rotate(ys[k].v)) if d == 2 else rotate(ys[k].v))
+            b = T.from_list(ys)
+            assert T.binary("==", a, b) is NEG and T.binary("!=", a, b) is POS
+    interp = Interpreter()
+    assert [interp.index(a, i, None) for i in range(n)] == xs
+
+
+@pytest.mark.parametrize("src, msg", [
+    ("tvec_zeros(3)[3]", "index 3 out of range for length 3"),
+    ("tvec_zeros(3)[0 - 1]", "index -1 out of range"),
+    ("tvec_zeros(0)[0]", "out of range for length 0"),
+    ("tvec_zeros(3)['+']", "index must be an int"),
+    ("[1, 2][0 - 1]", "index -1 out of range"),  # lists have no negative indices either
+    ("tvec_zeros(3) == tvec_zeros(4)", "'==' on tvecs of lengths 3 and 4"),
+    ("tvec_zeros(0) != tvec_zeros(1)", "'!=' on tvecs of lengths 0 and 1"),
+    ("tvec_zeros(3) <=> tvec_zeros(3)", "'<=>' is not defined on tvecs"),
+    ("tvec_zeros(3) < tvec_zeros(4)", "'<' is not defined on tvecs"),
+    ("tvec_zeros(3) == '0'", "between tvec and trit"),
+])
+def test_index_equality_errors(src, msg):
+    with pytest.raises(TernError, match=msg):
+        run(src)
+
+
+@pytest.mark.parametrize("src", ["print(tvec_zeros(3) <=> tvec_zeros(3))", "print(tvec_zeros(3) < tvec_zeros(3))",
+                                 "print(tvec_zeros(3) == '0')"])
+def test_compiler_rejects(src, tmp_path):
+    with pytest.raises(TernError):
+        build(src, tmp_path / "prog")
+
+
+EQ_PRELUDE = """
+fn flip(v, k, steps) {
+    let xs = []
+    let i = 0
+    while i < len(v) {
+        let t = v[i]
+        if i == k { t = rot t }
+        if i == k { if steps == 2 { t = rot t } }
+        push(xs, t)
+        i = i + 1
+    }
+    return tvec(xs)
+}
+fn eqs(a, b) { print(a == b, a != b, b == a, b != a) }
+"""
+
+
+@needs_arm64
+@pytest.mark.parametrize("n", SIZES)
+def test_index_equality_differential(n, tmp_path):
+    ks = sorted(k for k in {0, 1, 62, 63, 64, 65, 126, 127, 128, n // 2, n - 2, n - 1} if 0 <= k < n)
+    flips = "\n".join(f"eqs(a, flip(a, {k}, 1)); eqs(a, flip(a, {k}, 2)); print(flip(a, {k}, 1)[{k}])" for k in ks)
+    src = PRELUDE + EQ_PRELUDE + f"""
+    let a = rand_tvec({n})
+    let b = flip(a, 0 - 1, 1)
+    eqs(a, a); eqs(a, b); eqs(a, -(-a)); eqs(a, rot rot rot a); eqs(rot a, a); eqs(a & b, a | b)
+    eqs(tvec_zeros({n}), -tvec_zeros({n})); eqs(rot tvec_zeros({n}), -(rot rot tvec_zeros({n})))
+    if a == b {{ print("same") }} else {{ print("diff") }}
+    if a != rot a {{ print("rot differs") }}
+    let i = 0
+    let s = 0
+    while i < len(a) {{
+        s = s + int(a[i]) * (i % 7 + 1)
+        if a[i] != tvec_get(a, i) {{ print("bad", i) }}
+        i = i + 1
+    }}
+    print(s)
+    {flips}
+    """
+    out = native(src, tmp_path)
+    assert out == interpret(src)
+    assert out[1] == 0
+
+
+@needs_arm64
+@pytest.mark.parametrize("src", [
+    "print(1)\nprint(tvec_zeros(5)[5])",
+    "print(tvec_zeros(5)[0 - 1])",
+    "print(tvec_zeros(0)[0])",
+    "print(tvec_zeros(1000)[1000])",
+    "print(1)\nprint(tvec_zeros(3) == tvec_zeros(4))",
+    "print(tvec_zeros(128) != tvec_zeros(129))",
+])
+def test_index_equality_errors_differential(src, tmp_path):
+    assert native(src, tmp_path) == interpret(src)

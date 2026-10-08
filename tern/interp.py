@@ -200,6 +200,11 @@ class Interpreter:
     def index(self, obj, i, pos):
         if type(i) is not int:
             raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if isinstance(obj, tvec.TVec):
+            try:
+                return tvec.get(obj, i)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
         if isinstance(obj, tensors.IntVector):
             obj = obj.values
         elif isinstance(obj, tensors.FloatVector):
