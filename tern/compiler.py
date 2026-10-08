@@ -39,10 +39,12 @@ from .kernels import MATVEC_KERNEL
 from .runtime import INT_MAX, TernError
 
 RUNTIME_C = Path(__file__).with_name("rt.c")
+RUNTIME_TVEC_C = Path(__file__).with_name("rt_tvec.c")  # packed trit vectors (NEON)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
+TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.c
 
 
 def ListT(elem):
@@ -100,6 +102,11 @@ class Checker:
         "rmsnorm": ([FVEC, FVEC], FVEC), "quantize": ([FVEC], "quant"), "rescale": ([INTS, FLOAT], FVEC),
         "rope": ([FVEC, INT, INT], FVEC), "silu": ([FVEC], FVEC), "argmax": ([FVEC], INT),
         "attend": ([FVEC, ListT(FVEC), ListT(FVEC), INT], FVEC), "save_floats": ([STR, ListT(FVEC)], UNIT),
+        # tvec (tern/rt_tvec.c); each lowers to `bl _rt_<name>`
+        "tvec": ([ListT(TRIT)], TVEC), "tvec_of": ([INT], TVEC), "tvec_zeros": ([INT], TVEC),
+        "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
+        "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], TRIT),
+        "tvec_any": ([TVEC], TRIT),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints"}  # checked and lowered per argument type
 
@@ -259,7 +266,7 @@ class Checker:
                 return self.lookup(name, pos)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.deferred.append((t, (INT, TRIT, FLOAT) if op == "-" else (INT, TRIT), pos, f"'{op}'"))
+                self.deferred.append((t, (INT, TRIT, FLOAT, TVEC) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'"))
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
@@ -268,7 +275,7 @@ class Checker:
                     self.deferred.append((lt, (INT, TRIT, FLOAT), pos, f"'{op}'"))
                     return TRIT
                 if op in ("&", "|"):
-                    self.deferred.append((lt, (INT, TRIT), pos, f"'{op}'"))
+                    self.deferred.append((lt, (INT, TRIT, TVEC), pos, f"'{op}'"))
                 elif op in ("+", "-", "*", "/"):
                     self.deferred.append((lt, (INT, FLOAT, FVEC), pos, f"'{op}'"))
                 else:
@@ -276,7 +283,7 @@ class Checker:
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT), a.pos, "print"))
+                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC), a.pos, "print"))
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
@@ -308,7 +315,7 @@ class Checker:
             self.deferred.append((ts[0], (TRIT, FLOAT), pos, "int()"))
             return INT
         if name == "len":
-            self.deferred.append((ts[0], ("list", INTS, FVEC), pos, "len()"))
+            self.deferred.append((ts[0], ("list", INTS, FVEC, TVEC), pos, "len()"))
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -530,12 +537,16 @@ class CodeGen:
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
                     self.emit("fmov d0, x0", "fneg d0, d0", "fmov x0, d0")
+                elif self.type(operand) == TVEC:
+                    self.emit("bl _rt_tvec_neg")
                 else:
                     self.emit("neg x0, x0")  # the range is symmetric, so this never overflows
             case P.Unary(op="rot", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == TRIT:  # - -> 0 -> + -> -
                     self.emit("add x1, x0, #1", "mov x2, #-1", "cmp x0, #1", "csel x0, x2, x1, eq")
+                elif self.type(operand) == TVEC:
+                    self.emit("bl _rt_tvec_rot")
                 else:
                     self.emit("bl _rt_trot")
             case P.Binary(op=op, left=left, right=right):
@@ -559,6 +570,9 @@ class CodeGen:
                 self.block(node)
 
     def binary(self, op, t):
+        if t == TVEC:  # & | only (checked); lengths are checked in the runtime
+            self.emit(f"bl _rt_tvec_{'and' if op == '&' else 'or'}")
+            return
         if t == FLOAT:
             self.emit("fmov d0, x0", "fmov d1, x1")
             if op in ("+", "-", "*", "/"):
@@ -607,7 +621,7 @@ class CodeGen:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
-                "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len"}.get(t, "bl _rt_list_len")],
+                "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len"}.get(t, "bl _rt_list_len")],
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
@@ -676,7 +690,7 @@ def build(src, out):
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
-        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C)], check=True)
+        subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), str(RUNTIME_TVEC_C)], check=True)
     return asm
 
 

@@ -91,6 +91,25 @@ A `.t5` file is a container of named tensors: magic `TRT5`, u16 version (1), u16
 
 `uv run python -m phase0.export_t5` writes all 84 BitLinear layers of `ternary-bitnet` (codes and scales from `ternary_codes`, checked exactly on read-back) to `build/ternary-bitnet.t5`: 16.2 MiB, versus 324 MiB for the same weights in fp32 (20×) and 348 MiB for the whole fp32 safetensors.
 
+## Packed trit vectors: `tvec`
+
+A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 (+ = (1,0), 0 = (0,0), − = (0,1); (1,1) is never produced). Interpreted (`tern/tvec.py`, planes are Python-int bitsets) and compiled (`tern/rt_tvec.c`, NEON over 128 trits per instruction). Values are immutable.
+
+| builtin / op | result |
+|---|---|
+| `tvec([t0, t1, ...])` | from a list of trits; element i is trit i |
+| `tvec_of(n)` | the 40 balanced digits of an int, least significant first |
+| `tvec_zeros(n)` | n `'0'` trits |
+| `tvec_get(v, i)`, `tvec_len(v)` / `len(v)` | trit at index i (range-checked), length |
+| `tvec_list(v)`, `tvec_int(v)` | back to a list of trits; to an int (trit i weighs 3^i, trits past the 40th dropped) |
+| `a & b`, `a \| b` | trit-wise min / max (Kleene AND / OR); lengths must match: `p = a.p & b.p, n = a.n \| b.n` and dually |
+| `-v` | trit-wise negate: swaps the planes (the compiled version just swaps two pointers) |
+| `rot v` | trit-wise `-` → `0` → `+` → `-`: `p = ~(p \| n), n = p` |
+| `tvec_count(v, t)` | how many trits equal t (popcounts) |
+| `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector, a trit (`'+'` / `'-'` for an empty vector) |
+
+Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40:+0-+000...0>`; more than 64 trits print the first 64 followed by `...`.
+
 ## Not yet
 
 Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.

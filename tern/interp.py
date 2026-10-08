@@ -7,6 +7,7 @@ import time
 from . import numbers
 from . import parser as P
 from . import tensors
+from . import tvec
 from .runtime import (INT_MAX, NEG, POS, ZERO, Trit, TernError, bdivmod, rotate, show, to_ternary,
                       trit, tritwise, wrap)
 
@@ -39,7 +40,7 @@ class Env:
 
 TYPE_NAMES = {Trit: "trit", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
-              tensors.FloatMatrix: "float matrix", tensors.Record: "record",
+              tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -69,6 +70,8 @@ def length(x):
         return len(x.values)
     if isinstance(x, tensors.FloatVector):
         return len(x.data)
+    if isinstance(x, tvec.TVec):
+        return x.len
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -110,6 +113,7 @@ def builtins(out):
         **{f.__name__: f for f in (tensors.row, tensors.fmatvec, tensors.rmsnorm, tensors.quantize,
                                    tensors.rescale, tensors.rope, tensors.attend, tensors.silu,
                                    tensors.argmax)},
+        **tvec.BUILTINS,
     }
 
 
@@ -212,6 +216,8 @@ class Interpreter:
             return tensors.FloatVector(-v.data) if isinstance(v, tensors.FloatVector) else -v
         if op == "-" and isinstance(v, numbers.Number):
             return numbers.negate(v)
+        if isinstance(v, tvec.TVec):
+            return tvec.negate(v) if op == "-" else tvec.rotate(v)
         if not isinstance(v, (int, Trit)):
             raise TernError(f"'{op}' needs an int or trit, got {type_name(v)}", pos)
         if op == "-":
@@ -223,6 +229,11 @@ class Interpreter:
         if tensors.FloatVector in (ta, tb):
             try:
                 return tensors.vector_op(op, a, b)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+        if ta is tvec.TVec and tb is tvec.TVec:
+            try:
+                return tvec.binary(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if ta is not tb or ta not in (int, Trit, float, *numbers.TYPES):
