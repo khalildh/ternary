@@ -244,6 +244,8 @@ class Checker:
                         self.unify(result, t[1], pos)
                     elif t == INTS:
                         self.unify(result, INT, pos)
+                    elif t == TVEC:
+                        self.unify(result, TRIT, pos)
                     else:
                         raise TernError(f"cannot index {show_type(t)}", pos)
                 self.when_known(ot, index_type, pos, "this index")
@@ -272,7 +274,7 @@ class Checker:
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.deferred.append((lt, (INT, TRIT, FLOAT), pos, f"'{op}'"))
+                    self.deferred.append((lt, (INT, TRIT, FLOAT, TVEC) if op in ("==", "!=") else (INT, TRIT, FLOAT), pos, f"'{op}'"))
                     return TRIT
                 if op in ("&", "|"):
                     self.deferred.append((lt, (INT, TRIT, TVEC), pos, f"'{op}'"))
@@ -720,7 +722,7 @@ class CodeGen:
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
-                self.emit("bl _rt_ints_get" if self.type(obj) == INTS else "bl _rt_list_get")
+                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get"}.get(self.type(obj), "bl _rt_list_get"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
@@ -780,8 +782,8 @@ class CodeGen:
 
     def binary(self, op, t):
         """Operands in x0, x1 (floats, float vectors, trit vectors)."""
-        if t == TVEC:  # & | only (checked); lengths are checked in the runtime
-            self.emit(f"bl _rt_tvec_{'and' if op == '&' else 'or'}")
+        if t == TVEC:  # & | == != only (checked); lengths are checked in the runtime
+            self.emit(f"bl _rt_tvec_{ {'&': 'and', '|': 'or', '==': 'eq', '!=': 'ne'}[op] }")
             return
         if t == FLOAT:
             self.emit("fmov d0, x0", "fmov d1, x1")

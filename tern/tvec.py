@@ -84,6 +84,7 @@ def zeros(length):
 
 
 def get(v, i):
+    """tvec_get(v, i) and v[i]: like list indexing, 0 <= i < len (no negative indices)."""
     _need("tvec_get", v)
     _need_int("tvec_get", i)
     if not 0 <= i < v.len:
@@ -126,13 +127,18 @@ def any_(v):
 
 
 def binary(op, a, b):
+    """& | trit-wise; == != compare whole vectors ('+' / '-'). Lengths must match for all four:
+    tvecs of different lengths are different shapes, an error like & on them (not just '-').
+    <=> and the orderings are not defined: there is no natural order on trit vectors."""
+    if op not in ("&", "|", "==", "!="):
+        raise TernError(f"'{op}' is not defined on tvecs")
     if a.len != b.len:
         raise TernError(f"'{op}' on tvecs of lengths {a.len} and {b.len}")
     if op == "&":
         return TVec(a.len, a.p & b.p, a.n | b.n)
     if op == "|":
         return TVec(a.len, a.p | b.p, a.n & b.n)
-    raise TernError(f"'{op}' is not defined on tvecs")
+    return POS if (a.p == b.p and a.n == b.n) == (op == "==") else NEG
 
 
 def negate(v):

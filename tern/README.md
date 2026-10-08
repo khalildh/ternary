@@ -100,10 +100,11 @@ A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 
 | `tvec([t0, t1, ...])` | from a list of trits; element i is trit i |
 | `tvec_of(n)` | the 40 balanced digits of an int, least significant first |
 | `tvec_zeros(n)` | n `'0'` trits |
-| `tvec_get(v, i)`, `tvec_len(v)` / `len(v)` | trit at index i (range-checked), length |
+| `v[i]`, `tvec_get(v, i)`, `tvec_len(v)` / `len(v)` | trit at index i, length. Like lists: `0 <= i < len`, no negative indices, out of range is an error |
 | `tvec_list(v)`, `tvec_int(v)` | back to a list of trits; to an int (trit i weighs 3^i, trits past the 40th dropped) |
 | `a & b`, `a \| b` | trit-wise min / max (Kleene AND / OR); lengths must match: `p = a.p & b.p, n = a.n \| b.n` and dually |
 | `-v` | trit-wise negate: swaps the planes (the compiled version just swaps two pointers) |
+| `a == b`, `a != b` | whole-vector equality, a `'+'` / `'-'` trit. Lengths must match (different lengths are an error, as for `&` / `\|`, rather than `'-'`). Compiled: NEON XOR of both planes, 128 trits per step, padding masked off, stops at the first differing chunk. `<=>`, `<`, `<=`, `>`, `>=` are errors: trit vectors have no natural order |
 | `rot v` | trit-wise `-` → `0` → `+` → `-`: `p = ~(p \| n), n = p` |
 | `tvec_count(v, t)` | how many trits equal t (popcounts) |
 | `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector, a trit (`'+'` / `'-'` for an empty vector) |
@@ -112,4 +113,4 @@ Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40
 
 ## Not yet
 
-Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.
+Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering.

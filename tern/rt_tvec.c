@@ -7,6 +7,7 @@
 //   a | b (max): p = a.p | b.p, n = a.n & b.n
 //   -a:          swap the plane pointers (values are immutable, so planes are shared)
 //   rot a:       p = ~(a.p | a.n) (tail bits cleared), n = a.p
+//   a == b:      '+' iff (a.p ^ b.p) | (a.n ^ b.n) is zero over the live bits
 // Padding bits past len are always zero. Semantics and printing must match
 // tern/tvec.py; tests/test_tvec.py checks that differentially.
 
@@ -129,22 +130,47 @@ tvec_t *rt_tvec_neg(const tvec_t *a) {  // swap planes: no per-trit work at all
     return r;
 }
 
+static uint64x2_t chunk_mask(int64_t len, int64_t c) {  // live bits of chunk c (clears the last chunk's padding)
+    if (c != chunks(len) - 1 || len % 128 == 0) return vdupq_n_u64(~0ULL);
+    int64_t bits = len % 128;
+    uint64_t lo = bits >= 64 ? ~0ULL : (1ULL << bits) - 1;
+    uint64_t hi = bits > 64 ? (1ULL << (bits - 64)) - 1 : 0;
+    return vcombine_u64(vcreate_u64(lo), vcreate_u64(hi));
+}
+
 tvec_t *rt_tvec_rot(const tvec_t *a) {  // - -> 0 -> + -> -: new + = old 0, new - = old +
     tvec_t *r = tvec_new(a->len);
-    int64_t nc = chunks(a->len);
-    for (int64_t c = 0; c < nc; c++) {
+    for (int64_t c = 0; c < chunks(a->len); c++) {
         uint64x2_t p = vld1q_u64(a->p + 2 * c), n = vld1q_u64(a->n + 2 * c);
-        uint64x2_t mask = vdupq_n_u64(~0ULL);
-        if (c == nc - 1 && a->len % 128) {  // clear padding bits in the last chunk
-            int64_t bits = a->len % 128;
-            uint64_t lo = bits >= 64 ? ~0ULL : (1ULL << bits) - 1;
-            uint64_t hi = bits > 64 ? (1ULL << (bits - 64)) - 1 : 0;
-            mask = vcombine_u64(vcreate_u64(lo), vcreate_u64(hi));
-        }
+        uint64x2_t mask = chunk_mask(a->len, c);
         vst1q_u64(r->p + 2 * c, vbicq_u64(mask, vorrq_u64(p, n)));
         vst1q_u64(r->n + 2 * c, p);
     }
     return r;
+}
+
+// ---- whole-vector equality: '+' iff both planes match; lengths must match (as for & |)
+
+static int planes_equal(const tvec_t *a, const tvec_t *b) {
+    // Per chunk: (a.p ^ b.p) | (a.n ^ b.n), masked to the live bits (padding is zero by
+    // invariant, but equality must never depend on it); stop at the first difference.
+    for (int64_t c = 0; c < chunks(a->len); c++) {
+        uint64x2_t d = vorrq_u64(veorq_u64(vld1q_u64(a->p + 2 * c), vld1q_u64(b->p + 2 * c)),
+                                 veorq_u64(vld1q_u64(a->n + 2 * c), vld1q_u64(b->n + 2 * c)));
+        d = vandq_u64(d, chunk_mask(a->len, c));
+        if (vmaxvq_u32(vreinterpretq_u32_u64(d))) return 0;
+    }
+    return 1;
+}
+
+int64_t rt_tvec_eq(const tvec_t *a, const tvec_t *b) {
+    same_len("==", a, b);
+    return planes_equal(a, b) ? 1 : -1;
+}
+
+int64_t rt_tvec_ne(const tvec_t *a, const tvec_t *b) {
+    same_len("!=", a, b);
+    return planes_equal(a, b) ? -1 : 1;
 }
 
 // ---- reductions
