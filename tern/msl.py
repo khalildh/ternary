@@ -20,6 +20,15 @@ Writes to a[i] are buffered in a thread-local until the iteration finishes, so a
 iteration changes nothing: the host re-runs the lowest failing iteration on the CPU
 (rt_gpu_lang.m), which reproduces the interpreter's exact error message.
 
+Calls of top-level functions become MSL functions, one per (instance, argument kinds), taking
+scalars as `long`, arrays as pointer + length, and `thread bool &bad`; a failure returns 0 with
+bad set and the caller checks it. A reduction nested in the body is an inline sequential loop.
+
+A reduction kernel (`gpu parallel sum ...`) computes one iteration's value in `tern_iter`,
+combines a threadgroup's values (REDUCE_TG threads) in a tree in threadgroup memory, and writes
+one partial per threadgroup to the last buffer; the host combines the partials (exact for ints:
+t_add is addition modulo 3^40, so the grouping doesn't matter).
+
 Kernel interface: buffer(0) u = [lo, n, one slot per free variable (scalar value, or array
 length)], buffer(1) err (atomic_uint, lowest failing iteration), then one buffer per array
 (ints / list: long data; tvec: the p and n bit planes, two buffers).
@@ -113,54 +122,40 @@ inline long t_tget(device const ulong *p, device const ulong *n, long len, long 
 CMP = {"<": "<", "<=": "<=", ">": ">", ">=": ">=", "==": "==", "!=": "!="}
 
 
-class Kernel:
-    def __init__(self, node, slots, type_of, const_of):
-        self.node, self.type_of, self.const_of = node, type_of, const_of
-        self.out, self.depth, self.n = [], 1, 0
-        self.scopes = [{node.var: "v_i"}]
-        self.free = {}  # name -> (kind, slot index, access)
-        params = ["device const long *u [[buffer(0)]]", "device atomic_uint *err [[buffer(1)]]"]
-        buf = 2
-        for k, (name, kind, access) in enumerate(slots):
-            self.free[name] = (kind, k, access)
-            if kind in ("I", "L"):
-                q = "" if access == "w" else "const "
-                params.append(f"device {q}long *a{k} [[buffer({buf})]]")
-                buf += 1
-            elif kind == "T":
-                params.append(f"device const ulong *p{k} [[buffer({buf})]]")
-                params.append(f"device const ulong *n{k} [[buffer({buf + 1})]]")
-                buf += 2
-        self.params = params
-        self.slots = slots
+IDENTITY = {"sum": "0", "min": "TM", "max": "(-TM)", "all": "1", "any": "(-1)"}
+COMBINE = {"sum": "t_add({}, {})", "min": "min({}, {})", "max": "max({}, {})", "all": "min({}, {})",
+           "any": "max({}, {})"}
+REDUCE_TG = 256  # threads per threadgroup of a reduction (rt_gpu_lang.m's REDUCE_TG)
+RETURN0 = "if (bad) return 0;"
+
+
+class Gen:
+    """Statement / expression translation shared by kernels and called functions.
+    free: name -> (kind, tag, access); an array's buffers are a<tag> (ints, list) or p<tag> / n<tag>
+    (tvec) with length len<tag>; a scalar outside value is s<tag>."""
+
+    def __init__(self, unit, type_of, const_of, chk):
+        self.unit, self.type_of, self.const_of, self.chk = unit, type_of, const_of, chk
+        self.out, self.depth = [], 1
+        self.scopes = [{}]
+        self.free = {}
 
     def fail(self, msg, pos):
-        raise TernError(f"gpu parallel for: {msg}", pos)
+        raise TernError(f"gpu {self.unit.label}: {msg}", pos)
 
     def line(self, s):
         self.out.append("    " * self.depth + s)
 
+    def fresh(self, prefix):
+        self.unit.n += 1
+        return f"{prefix}{self.unit.n}"
+
     def temp(self, value, check=False):
-        self.n += 1
-        name = f"t{self.n}"
+        name = self.fresh("t")
         self.line(f"long {name} = {value};")
         if check:
-            self.line("CHK")
+            self.line(self.chk)
         return name
-
-    def source(self):
-        head = [PRELUDE, "kernel void tern_par(" + ", ".join(self.params) + ", uint tid [[thread_position_in_grid]]) {",
-                "    if ((long)tid >= u[1]) return;", "    bool bad = false;", "    long v_i = u[0] + (long)tid;"]
-        for name, (kind, k, access) in self.free.items():
-            if kind == "s":
-                head.append(f"    const long s{k} = u[{2 + k}];")
-            else:
-                head.append(f"    const long len{k} = u[{2 + k}];")
-            if access == "w":
-                head.append(f"    long w{k} = 0; bool h{k} = false;")
-        self.block(self.node.body.stmts)
-        tail = [f"    if (h{k}) a{k}[v_i] = w{k};" for _, (_, k, access) in self.free.items() if access == "w"]
-        return "\n".join(head + self.out + tail + ["}", ""])
 
     # -- statements
     def block(self, stmts):
@@ -185,15 +180,14 @@ class Kernel:
     def cond(self, node):
         c = self.temp(self.expr(node))
         self.line(f"if ({c} == 0) bad = true;")  # unknown is an error, as on the CPU
-        self.line("CHK")
+        self.line(self.chk)
         return c
 
     def stmt(self, s):
         match s:
             case P.Let(name=name, value=value):
                 v = self.expr(value)
-                self.n += 1
-                m = f"l{self.n}_{name}"
+                m = f"{self.fresh('l')}_{name}"
                 self.line(f"long {m} = {v};")
                 self.scopes[-1][name] = m
             case P.Assign(name=name, value=value):
@@ -203,7 +197,7 @@ class Kernel:
                 _, k, _ = self.free[obj.name]
                 v = self.expr(value)
                 self.line(f"if (v_i < 0 || v_i >= len{k}) bad = true;")
-                self.line("CHK")
+                self.line(self.chk)
                 self.line(f"w{k} = {v}; h{k} = true;")
             case P.If(cond=cond, then=then, orelse=orelse):
                 c = self.cond(cond)
@@ -222,6 +216,8 @@ class Kernel:
                 self.line("}")
             case P.Block():
                 self.nested(s.stmts)
+            case P.Return(value=value):
+                self.line(f"return {'0' if value is None else self.expr(value)};")
             case _:
                 self.line(f"(void)({self.expr(s)});")
 
@@ -260,12 +256,13 @@ class Kernel:
                 return self.temp(f"{fn}({a}, {b}, bad)", check=True)
             case P.Index(obj=obj, index=index):
                 return self.index(obj.name, index)
-            case P.Call(func=P.Name(name=name), args=args):
+            case P.Call(func=P.Name(name=name) as fname, args=args):
+                if self.unit.callee is not None and self.lookup(name) is None and self.unit.is_user_call(fname):
+                    return self.user_call(fname, args)
                 return self.call(name, args, e)
             case P.Match(subject=subject, arms=arms):
                 subj = self.temp(self.expr(subject))
-                self.n += 1
-                res = f"m{self.n}"
+                res = self.fresh("m")
                 self.line(f"long {res} = 0;")
                 for i, arm in enumerate(arms):
                     if arm.pattern[0] == "wild" or i == len(arms) - 1:
@@ -281,14 +278,15 @@ class Kernel:
                 return res
             case P.Block():
                 return self.value(e)
+            case P.ParReduce():
+                return self.reduce_inline(e)
         self.fail(f"{type(e).__name__} is not supported on the GPU", e.pos)
 
     def value(self, body):
         """Value of a match arm: an expression, or a block (its last expression statement, else 0)."""
         if not isinstance(body, P.Block):
             return self.expr(body)
-        self.n += 1
-        res = f"b{self.n}"
+        res = self.fresh("b")
         self.line(f"long {res} = 0;")
         self.line("{")
         self.depth += 1
@@ -303,6 +301,26 @@ class Kernel:
         self.line("}")
         return res
 
+    def reduce_inline(self, e):
+        """A reduction inside a parallel body (or a function it calls): a sequential loop in the thread."""
+        lo, hi = self.temp(self.expr(e.lo)), self.temp(self.expr(e.hi))
+        if e.op in ("min", "max"):
+            self.line(f"if ({hi} <= {lo}) bad = true;")  # the CPU replay reports the empty range
+            self.line(self.chk)
+        acc, j = self.fresh("r"), self.fresh("j")
+        self.line(f"long {acc} = {IDENTITY[e.op]};")
+        self.line(f"for (long {j} = {lo}; {j} < {hi}; {j}++) {{")
+        self.depth += 1
+        self.scopes.append({e.var: j})
+        for s in e.body.stmts[:-1]:
+            self.stmt(s)
+        v = self.expr(e.body.stmts[-1])
+        self.line(f"{acc} = {COMBINE[e.op].format(acc, v)};")
+        self.scopes.pop()
+        self.depth -= 1
+        self.line("}")
+        return acc
+
     def index(self, name, index):
         kind, k, access = self.free[name]
         i = self.expr(index)
@@ -313,9 +331,12 @@ class Kernel:
             get = f"h{k} ? w{k} : {get}"
         return self.temp(get, check=True)
 
+    def is_array(self, a):
+        return (isinstance(a, P.Name) and a.name in self.free and self.free[a.name][0] != "s"
+                and self.lookup(a.name) is None)
+
     def call(self, name, args, e):
-        xs = [self.expr(a) if not (isinstance(a, P.Name) and a.name in self.free and self.free[a.name][0] != "s"
-                                   and self.lookup(a.name) is None) else a.name for a in args]
+        xs = [a.name if self.is_array(a) else self.expr(a) for a in args]
         if name == "abs":
             return f"abs({xs[0]})"
         if name in ("min", "max"):
@@ -331,10 +352,159 @@ class Kernel:
             return self.temp(f"t_tget(p{k}, n{k}, len{k}, {xs[1]}, bad)", check=True)
         self.fail(f"{name}() is not supported on the GPU", e.pos)
 
+    def user_call(self, fname, args):
+        """A call of a top-level function: a specialized MSL function per instance and argument kinds."""
+        kinds, xs = [], []
+        for a in args:
+            if self.is_array(a):
+                kind, k, _ = self.free[a.name]
+                kinds.append(kind)
+                xs += [f"p{k}", f"n{k}", f"len{k}"] if kind == "T" else [f"a{k}", f"len{k}"]
+            else:
+                kinds.append("s")
+                xs.append(self.expr(a))
+        fn = self.unit.function(fname, tuple(kinds))
+        return self.temp(f"{fn}({', '.join(xs + ['bad'])})", check=True)
 
-def kernel(node, slots, type_of, const_of):
-    """MSL source for a gpu parallel for (node), given the free-variable slots from par_check."""
-    return Kernel(node, slots, type_of, const_of).source()
+
+class Unit:
+    """One kernel and the functions it calls."""
+
+    def __init__(self, node, type_of, const_of, callee):
+        self.label = "parallel for" if isinstance(node, P.ParFor) else f"parallel {node.op}"
+        self.type_of, self.const_of, self.callee = type_of, const_of, callee
+        self.n = 0
+        self.functions = {}  # (instance key, argument kinds) -> MSL name
+        self.sources = []  # MSL of the functions, callees first
+        self.active = set()
+
+    def is_user_call(self, fname):
+        try:
+            return self.callee(fname) is not None
+        except KeyError:
+            return False
+
+    def function(self, fname, kinds):
+        fnode, key, within = self.callee(fname)
+        k = (key, kinds)
+        if k in self.functions:
+            if k in self.active:
+                raise TernError(f"gpu {self.label}: {fnode.name}() is recursive; the GPU cannot run "
+                                f"recursive functions", fname.pos)
+            return self.functions[k]
+        name = f"u{len(self.functions)}_" + "".join(c if c.isalnum() else "_" for c in fnode.name)
+        self.functions[k] = name
+        self.active.add(k)
+        within(lambda: self.emit_function(fnode, kinds, name))
+        self.active.discard(k)
+        return name
+
+    def emit_function(self, fnode, kinds, name):
+        g = Gen(self, self.type_of, self.const_of, RETURN0)
+        params = []
+        for i, (p, kind) in enumerate(zip(fnode.params, kinds)):
+            if kind == "s":
+                params.append(f"long q{i}")
+                g.scopes[0][p] = f"q{i}"
+            elif kind == "T":
+                params += [f"device const ulong *p_{i}", f"device const ulong *n_{i}", f"long len_{i}"]
+                g.free[p] = ("T", f"_{i}", "r")
+            else:
+                params += [f"device const long *a_{i}", f"long len_{i}"]
+                g.free[p] = (kind, f"_{i}", "r")
+        g.block(fnode.body.stmts)
+        g.line("return 0;")
+        self.sources.append("\n".join([f"long {name}({', '.join(params + ['thread bool &bad'])}) {{"]
+                                      + g.out + ["}", ""]))
+
+
+class Kernel(Gen):
+    def __init__(self, node, slots, type_of, const_of, callee):
+        self.reduce = isinstance(node, P.ParReduce)
+        unit = Unit(node, type_of, const_of, callee)
+        super().__init__(unit, type_of, const_of, RETURN0 if self.reduce else "CHK")
+        self.node = node
+        self.scopes = [{node.var: "v_i"}]
+        self.args = []  # the buffers, as passed on to tern_iter
+        params = ["device const long *u [[buffer(0)]]", "device atomic_uint *err [[buffer(1)]]"]
+        buf = 2
+        for k, (name, kind, access) in enumerate(slots):
+            self.free[name] = (kind, k, access)
+            if kind in ("I", "L"):
+                q = "" if access == "w" else "const "
+                params.append(f"device {q}long *a{k} [[buffer({buf})]]")
+                self.args.append((f"device {q}long *a{k}", f"a{k}"))
+                buf += 1
+            elif kind == "T":
+                params.append(f"device const ulong *p{k} [[buffer({buf})]]")
+                params.append(f"device const ulong *n{k} [[buffer({buf + 1})]]")
+                self.args += [(f"device const ulong *p{k}", f"p{k}"), (f"device const ulong *n{k}", f"n{k}")]
+                buf += 2
+        if self.reduce:
+            params.append(f"device long *part [[buffer({buf})]]")
+        self.params = params
+        self.slots = slots
+
+    def unpack(self):
+        head = []
+        for name, (kind, k, access) in self.free.items():
+            if kind == "s":
+                head.append(f"    const long s{k} = u[{2 + k}];")
+            else:
+                head.append(f"    const long len{k} = u[{2 + k}];")
+            if access == "w":
+                head.append(f"    long w{k} = 0; bool h{k} = false;")
+        return head
+
+    def source(self):
+        if self.reduce:
+            return self.reduce_source()
+        head = ["kernel void tern_par(" + ", ".join(self.params) + ", uint tid [[thread_position_in_grid]]) {",
+                "    if ((long)tid >= u[1]) return;", "    bool bad = false;", "    long v_i = u[0] + (long)tid;"]
+        head += self.unpack()
+        self.block(self.node.body.stmts)
+        tail = [f"    if (h{k}) a{k}[v_i] = w{k};" for _, (_, k, access) in self.free.items() if access == "w"]
+        return "\n".join([PRELUDE] + self.unit.sources + head + self.out + tail + ["}", ""])
+
+    def reduce_source(self):
+        """tern_iter computes one iteration's value; the kernel combines a threadgroup's values in a
+        tree in threadgroup memory (out-of-range or failed threads contribute the identity) and writes
+        one partial per threadgroup, which the host combines (rt_gpu_lang.m)."""
+        op = self.node.op
+        decl = ", ".join(["long v_i", "device const long *u"] + [d for d, _ in self.args] + ["thread bool &bad"])
+        head = [f"long tern_iter({decl}) {{"] + self.unpack()
+        self.scopes.append({})
+        for s in self.node.body.stmts[:-1]:
+            self.stmt(s)
+        v = self.expr(self.node.body.stmts[-1])
+        self.scopes.pop()
+        call = ", ".join(["u[0] + (long)tid", "u"] + [n for _, n in self.args] + ["bad"])
+        kernel = [
+            "kernel void tern_par(" + ", ".join(self.params) + ", uint tid [[thread_position_in_grid]], "
+            "uint lid [[thread_position_in_threadgroup]], uint gid [[threadgroup_position_in_grid]]) {",
+            f"    threadgroup long sh[{REDUCE_TG}];",
+            f"    long v = {IDENTITY[op]};",
+            "    if ((long)tid < u[1]) {",
+            "        bool bad = false;",
+            f"        long r = tern_iter({call});",
+            "        if (bad) atomic_fetch_min_explicit(err, tid, memory_order_relaxed); else v = r;",
+            "    }",
+            "    sh[lid] = v;",
+            "    threadgroup_barrier(mem_flags::mem_threadgroup);",
+            f"    for (uint s = {REDUCE_TG // 2}; s > 0; s >>= 1) {{",
+            f"        if (lid < s) sh[lid] = {COMBINE[op].format('sh[lid]', 'sh[lid + s]')};",
+            "        threadgroup_barrier(mem_flags::mem_threadgroup);",
+            "    }",
+            "    if (lid == 0) part[gid] = sh[0];",
+            "}", ""]
+        return "\n".join([PRELUDE] + self.unit.sources + head + self.out + [f"    return {v};", "}", ""] + kernel)
+
+
+def kernel(node, slots, type_of, const_of, callee=None):
+    """MSL source for a gpu parallel for / reduction (node), given the free-variable slots from
+    par_check. callee(name_node) -> (Func node, instance key, within) for calls of top-level
+    functions (within(fn) runs fn with that instance's types in effect)."""
+    return Kernel(node, slots, type_of, const_of, callee).source()
 
 
 assert INT_MAX == 6078832729528464400

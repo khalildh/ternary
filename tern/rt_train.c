@@ -16,6 +16,7 @@
 // s_t x_t[c] is int8, else 4 for int16), so each column is the forward kernel over T/3 groups.
 
 #include <arm_neon.h>
+#include <dispatch/dispatch.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,11 @@ void *rt_alloc_atomic(size_t n);
 void *rt_alloc_atomic_zeroed(size_t n);
 extern void tern_matvec_kernel(const uint8_t *idx, const int8_t *luts, int64_t blocks, int64_t groups,
                                int64_t *out);
+// multicore helpers (tern/rt.c): items run on TERN_THREADS workers when `work` (est. ns) is large
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));
+int64_t rt_kernel_part(int64_t n, int64_t min, int64_t max_parts);
+int64_t rt_kernel_threads(void);
+#define MV_NS(blocks, groups) ((blocks) * (groups) * 4)  // est. ns of the forward kernel (as rt.c)
 
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), rt_error(errbuf))
@@ -58,12 +64,14 @@ static void *xcalloc(size_t n) {
 static int8_t DIG[32][3];
 static uint8_t DIGT[3][32];  // the same, per digit (TBL tables)
 static const int POW3[3] = {1, 3, 9};
-static void init_dig(void) {
-    static int ready;
-    if (ready) return;
+static void init_dig_once(void *unused) {
+    (void)unused;
     for (int e = 0; e < 32; e++)
         for (int k = 0; k < 3; k++) DIG[e][k] = e < 27 ? (int8_t)((e / POW3[k]) % 3 - 1) : 0, DIGT[k][e] = (uint8_t)DIG[e][k];
-    ready = 1;
+}
+static void init_dig(void) {  // thread-safe (kernels run on several threads)
+    static dispatch_once_t once;
+    dispatch_once_f(&once, NULL, init_dig_once);
 }
 
 // Pack a dense rows x cols int8 trit matrix (row stride ld) into the forward layout:
@@ -108,17 +116,18 @@ static trits_t *trits_new_dense(const int8_t *d, int64_t rows, int64_t cols) {
 
 // lh: 8 bytes per group (a0 a1 a2 b0 b1 b2 0 0) -> 64 bytes per group: lo[e] = sum t_k a_k,
 // hi[e] = sum t_k b_k for the 27 patterns e (27..31 zero). TBL picks from {a, b, 0, -a, -b}.
+static uint8x16_t pick[2][2][3];
+static void init_pick(void *unused) {
+    (void)unused;
+    for (int e = 0; e < 32; e++)
+        for (int k = 0; k < 3; k++) {
+            int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
+            for (int s = 0; s < 2; s++) pick[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
+        }
+}
 static void build_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
-    static uint8x16_t pick[2][2][3];
-    static int ready;
-    if (!ready) {
-        for (int e = 0; e < 32; e++)
-            for (int k = 0; k < 3; k++) {
-                int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
-                for (int s = 0; s < 2; s++) pick[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
-            }
-        ready = 1;
-    }
+    static dispatch_once_t once;  // thread-safe lazy init
+    dispatch_once_f(&once, NULL, init_pick);
     for (int64_t g = 0; g < groups; g++, lh += 8, luts += 64) {
         int8x8_t d = vld1_s8(lh);
         int8x16_t v = vcombine_s8(d, vneg_s8(d));
@@ -170,20 +179,62 @@ static int64_t tokens_of(const ints_t *x, int64_t n, const char *what) {
     return x->len / n;
 }
 
-// Y (T x rows) = X (T x cols) W^T, one forward table-lookup matvec per token
-static void matvec_batch_raw(const trits_t *w, const int8_t *x8, int64_t T, int64_t *y) {
+// Y (T x rows) = X (T x cols) W^T, one forward table-lookup matvec per token.
+// Parallel: with many tokens, items are token ranges (private scratch); with few, the tables
+// of every token are built first and items are (token, row-block range) pairs writing a
+// padded buffer. Every output is one exact kernel sum either way.
+typedef struct { const trits_t *w; const int8_t *x8; int64_t T, *y, per, nb; int8_t *luts; int64_t *pad; } mvb_job;
+
+static void mvb_tokens(void *p, int64_t i) {
+    const mvb_job *j = p;
+    const trits_t *w = j->w;
+    int64_t t0 = i * j->per, t1 = t0 + j->per < j->T ? t0 + j->per : j->T;
     int8_t *lh = xmalloc((size_t)(w->groups * 8)), *luts = xmalloc((size_t)(w->groups * 64));
     int64_t *tmp = xmalloc(sizeof(int64_t) * (size_t)(w->blocks * 64));
-    for (int64_t t = 0; t < T; t++) {
+    for (int64_t t = t0; t < t1; t++) {
         memset(tmp, 0, sizeof(int64_t) * (size_t)(w->blocks * 64));
         if (w->blocks && w->groups) {
-            lh_int8(x8 + t * w->cols, w->cols, w->groups, lh);
+            lh_int8(j->x8 + t * w->cols, w->cols, w->groups, lh);
             build_luts(lh, w->groups, luts);
             tern_matvec_kernel(w->idx, luts, w->blocks, w->groups, tmp);
         }
-        memcpy(y + t * w->rows, tmp, sizeof(int64_t) * (size_t)w->rows);
+        memcpy(j->y + t * w->rows, tmp, sizeof(int64_t) * (size_t)w->rows);
     }
     free(lh), free(luts), free(tmp);
+}
+
+static void mvb_luts(void *p, int64_t t) {
+    const mvb_job *j = p;
+    int8_t lh[8 * 4096], *l = j->w->groups <= 4096 ? lh : xmalloc((size_t)(j->w->groups * 8));
+    lh_int8(j->x8 + t * j->w->cols, j->w->cols, j->w->groups, l);
+    build_luts(l, j->w->groups, j->luts + t * j->w->groups * 64);
+    if (l != lh) free(l);
+}
+
+static void mvb_blocks(void *p, int64_t i) {
+    const mvb_job *j = p;
+    const trits_t *w = j->w;
+    int64_t t = i / j->nb, b0 = i % j->nb * j->per, n = w->blocks - b0 < j->per ? w->blocks - b0 : j->per;
+    tern_matvec_kernel(w->idx + b0 * w->groups * 64, j->luts + t * w->groups * 64, n, w->groups,
+                       j->pad + t * w->blocks * 64 + b0 * 64);
+}
+
+static void matvec_batch_raw(const trits_t *w, const int8_t *x8, int64_t T, int64_t *y) {
+    int64_t work = T * MV_NS(w->blocks, w->groups), threads = rt_kernel_threads();
+    mvb_job j = {w, x8, T, y, 1, 1, NULL, NULL};
+    if (!w->blocks || !w->groups || T >= 4 * threads) {
+        j.per = rt_kernel_part(T, 1, 16 * threads);  // load balance only: outputs do not depend on it
+        rt_kernel_par((T + j.per - 1) / j.per, work, &j, mvb_tokens);
+        return;
+    }
+    j.luts = xmalloc((size_t)(T * w->groups * 64));
+    j.pad = xcalloc(sizeof(int64_t) * (size_t)(T * w->blocks * 64));
+    rt_kernel_par(T, T * w->groups * 4, &j, mvb_luts);
+    j.per = rt_kernel_part(w->blocks, 1, (4 * threads + T - 1) / T);
+    j.nb = (w->blocks + j.per - 1) / j.per;
+    rt_kernel_par(T * j.nb, work, &j, mvb_blocks);
+    for (int64_t t = 0; t < T; t++) memcpy(y + t * w->rows, j.pad + t * w->blocks * 64, sizeof(int64_t) * (size_t)w->rows);
+    free(j.luts), free(j.pad);
 }
 
 ints_t *rt_matvec_batch(const trits_t *w, const ints_t *x) {
@@ -218,19 +269,17 @@ ints_t *rt_trits_ints(const trits_t *w) {
 // reduction (over rows) runs across bytes: TBL decodes 16 bytes into +/- masks per digit, and
 // t * e = (e & plus) - (e & minus), widened to int16 (e = -128 must not be negated in int8).
 #define MT_TOK 4
-static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t *dx) {
-    init_dig();
-    int64_t R = w->blocks * 64;
-    int8_t *ep = xcalloc((size_t)(T * R));  // tokens padded to whole row blocks
-    for (int64_t t = 0; t < T; t++) memcpy(ep + t * R, e8 + t * w->rows, (size_t)w->rows);
-    uint8x16x2_t pm[3], nm[3];
-    for (int k = 0; k < 3; k++) {
-        uint8_t p[32], n[32];
-        for (int e = 0; e < 32; e++) p[e] = DIG[e][k] > 0 ? 0xFF : 0, n[e] = DIG[e][k] < 0 ? 0xFF : 0;
-        pm[k] = vld1q_u8_x2(p), nm[k] = vld1q_u8_x2(n);
-    }
-    int64_t gcols = (w->cols + 2) / 3;  // groups that hold real columns
-    for (int64_t g = 0; g < gcols; g++) {
+typedef struct { const trits_t *w; const int8_t *ep; int64_t T, R, gcols, per, *dx; uint8x16x2_t pm[3], nm[3]; } mt_job;
+
+// column groups [i * per, ...) of dx: every output is written by exactly one item
+static void mt_item(void *p, int64_t i) {
+    const mt_job *j = p;
+    const trits_t *w = j->w;
+    const int8_t *ep = j->ep;
+    int64_t T = j->T, R = j->R, *dx = j->dx;
+    uint8x16x2_t pm[3] = {j->pm[0], j->pm[1], j->pm[2]}, nm[3] = {j->nm[0], j->nm[1], j->nm[2]};
+    int64_t g1 = (i + 1) * j->per < j->gcols ? (i + 1) * j->per : j->gcols;
+    for (int64_t g = i * j->per; g < g1; g++) {
         for (int64_t t0 = 0; t0 < T; t0 += MT_TOK) {
             int nt = T - t0 < MT_TOK ? (int)(T - t0) : MT_TOK;
             int32x4_t acc[MT_TOK][3];
@@ -266,6 +315,21 @@ static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t 
                     dx[(t0 + i) * w->cols + 3 * g + k] = vaddvq_s32(acc[i][k]);
         }
     }
+}
+
+static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t *dx) {
+    init_dig();
+    mt_job j = {w, NULL, T, w->blocks * 64, (w->cols + 2) / 3, 1, dx};  // gcols: groups that hold real columns
+    int8_t *ep = xcalloc((size_t)(T * j.R));  // tokens padded to whole row blocks
+    for (int64_t t = 0; t < T; t++) memcpy(ep + t * j.R, e8 + t * w->rows, (size_t)w->rows);
+    j.ep = ep;
+    for (int k = 0; k < 3; k++) {
+        uint8_t p[32], n[32];
+        for (int e = 0; e < 32; e++) p[e] = DIG[e][k] > 0 ? 0xFF : 0, n[e] = DIG[e][k] < 0 ? 0xFF : 0;
+        j.pm[k] = vld1q_u8_x2(p), j.nm[k] = vld1q_u8_x2(n);
+    }
+    j.per = rt_kernel_part(j.gcols, 1, 64);
+    rt_kernel_par((j.gcols + j.per - 1) / j.per, j.gcols * w->blocks * (2 + 13 * T), &j, mt_item);
     free(ep);
 }
 
@@ -407,15 +471,27 @@ static inline void outer_tables(const outer_t *o, int64_t c, int8_t *tab) {
     build_luts(o->lh + c * o->groups * (o->D / 2) * 8, o->groups * (o->D / 2), tab);
 }
 
-// dWt[c][out padded to blocks*64] (int32)
-static void outer_raw(const outer_t *o, int32_t *dwt) {
+// est. single-thread ns of one input column's tiles (all row blocks) plus its tables
+#define OA_NS(o) ((o)->blocks * ((o)->groups + 4) * 2 * (o)->D + (o)->groups * (o)->D * 8 + 100)
+
+typedef struct { const outer_t *o; int32_t *dwt; int64_t per; } oa_job;
+
+static void oa_item(void *p, int64_t i) {  // columns [i * per, ...): disjoint dwt columns
+    const oa_job *j = p;
+    const outer_t *o = j->o;
     int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
-    int64_t R = o->blocks * 64;
-    for (int64_t c = 0; c < o->in; c++) {
+    int64_t R = o->blocks * 64, c1 = (i + 1) * j->per < o->in ? (i + 1) * j->per : o->in;
+    for (int64_t c = i * j->per; c < c1; c++) {
         outer_tables(o, c, tab);
-        for (int64_t b = 0; b < o->blocks; b++) outer_tile(o, tab, b, dwt + c * R + b * 64);
+        for (int64_t b = 0; b < o->blocks; b++) outer_tile(o, tab, b, j->dwt + c * R + b * 64);
     }
     free(tab);
+}
+
+// dWt[c][out padded to blocks*64] (int32)
+static void outer_raw(const outer_t *o, int32_t *dwt) {
+    oa_job j = {o, dwt, rt_kernel_part(o->in, 1, 64)};
+    rt_kernel_par((o->in + j.per - 1) / j.per, o->in * OA_NS(o), &j, oa_item);
 }
 
 static int64_t *scales_of(const ints_t *s, int64_t T, const char *what) {
@@ -455,9 +531,9 @@ ints_t *rt_outer_acc(const trits_t *E, const ints_t *s, const ints_t *X) {
 
 // dW[o][c] = sum_t E[t][o] X[t][c] with int8 E and X: both transposed to [row][T padded to 16],
 // 4 x 4 output tiles of SDOT accumulators. This one multiplies (SDOT); it is the comparison point.
-__attribute__((target("dotprod"))) static void outer8_raw(const int8_t *at, const int8_t *bt, int64_t out4,
-                                                          int64_t in4, int64_t Tp, int32_t *dw /*[out4][in4]*/) {
-    for (int64_t o = 0; o < out4; o += 4)
+__attribute__((target("dotprod"))) static void outer8_rows(const int8_t *at, const int8_t *bt, int64_t o0,
+                                                           int64_t o1, int64_t in4, int64_t Tp, int32_t *dw) {
+    for (int64_t o = o0; o < o1; o += 4)
         for (int64_t c = 0; c < in4; c += 4) {
             int32x4_t acc[4][4];
             for (int i = 0; i < 4; i++)
@@ -471,6 +547,20 @@ __attribute__((target("dotprod"))) static void outer8_raw(const int8_t *at, cons
             for (int i = 0; i < 4; i++)
                 for (int j = 0; j < 4; j++) dw[(o + i) * in4 + c + j] = vaddvq_s32(acc[i][j]);
         }
+}
+
+typedef struct { const int8_t *at, *bt; int64_t out4, in4, Tp, per; int32_t *dw; } o8_job;
+
+static void o8_item(void *p, int64_t i) {  // output rows [i * per, ...), per a multiple of 4
+    const o8_job *j = p;
+    int64_t o1 = (i + 1) * j->per < j->out4 ? (i + 1) * j->per : j->out4;
+    outer8_rows(j->at, j->bt, i * j->per, o1, j->in4, j->Tp, j->dw);
+}
+
+static void outer8_raw(const int8_t *at, const int8_t *bt, int64_t out4, int64_t in4, int64_t Tp,
+                       int32_t *dw /*[out4][in4]*/) {
+    o8_job j = {at, bt, out4, in4, Tp, 4 * rt_kernel_part(out4 / 4, 1, 64), dw};
+    rt_kernel_par((out4 + j.per - 1) / j.per, out4 * in4 * (Tp + 16) / 128, &j, o8_item);
 }
 
 typedef struct { int64_t out4, in4, Tp; int8_t *at, *bt; } outer8_t;
@@ -668,31 +758,12 @@ static void check_state(const tstate_t *s, const trits_t *w, const char *what) {
              (long long)w->rows, (long long)w->cols);
 }
 
-int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma) {
-    init_dig();
-    check_state(st, w, "trit_update");
-    if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
-                                          (long long)(w->rows * w->cols));
-    for (int64_t i = 0; i < G->len; i++)
-        if (G->v[i] < INT32_MIN || G->v[i] > INT32_MAX) rt_error("trit_update: gradient must fit int32");
-    u128 sumsq = 0;
-    for (int64_t i = 0; i < G->len; i++) sumsq += (uint64_t)(G->v[i] * G->v[i]);
-    st->t++;
-    if (st->t == 1) ema_update(st, sumsq);
-    upd_t u;
-    upd_params(st, eta, gamma, &u);
-    int64_t flips = 0;
-    int32_t g[64];
-    for (int64_t c = 0; c < w->cols; c++)
-        for (int64_t b = 0; b < w->blocks; b++) {
-            int n = (int)(w->rows - b * 64 < 64 ? w->rows - b * 64 : 64);
-            for (int r = 0; r < n; r++) g[r] = (int32_t)G->v[(b * 64 + r) * w->cols + c];
-            flips += n == 64 ? update_col64(st, w, &u, b, c, g) : update_col(st, w, &u, b, c, g, n);
-        }
-    if (st->t >= 2) ema_update(st, sumsq);
-    st->flips += flips;
-    return flips;
-}
+// Parallel update: items are ranges of whole column groups (3 columns share each index byte,
+// so a group is never split between threads), at most UPD_PARTS of them, sized from the
+// shape only. Statistics are exact integer sums (u128 sums of squares, flip counts) kept per
+// item and added in item order: no saturation anywhere, so the result is the single-thread
+// one for any thread count. The PRNG is a hash of (seed, step, weight index): order-free.
+#define UPD_PARTS 64
 
 static u128 sumsq64(const int32_t *g, int n) {  // exact sum of squares (each < 2^62)
     uint64x2_t hi = vdupq_n_u64(0), lo = vdupq_n_u64(0);
@@ -710,38 +781,135 @@ static u128 sumsq64(const int32_t *g, int n) {  // exact sum of squares (each < 
     return tot;
 }
 
-// The fused step: outer_acc tiles (64 rows of one column) go straight into the update.
-static int64_t fused_raw(trits_t *w, tstate_t *st, const outer_t *o, int64_t eta, int64_t gamma) {
-    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
-    int32_t g[64];
-    st->t++;
-    if (st->t == 1) {  // no running estimate yet: one stats-only pass
-        u128 sumsq = 0;
-        for (int64_t c = 0; c < o->in; c++) {
-            outer_tables(o, c, tab);
-            for (int64_t b = 0; b < o->blocks; b++) {
-                outer_tile(o, tab, b, g);
-                sumsq += sumsq64(g, (int)(o->out - b * 64 < 64 ? o->out - b * 64 : 64));
-            }
-        }
-        ema_update(st, sumsq);
+typedef struct {
+    trits_t *w;
+    tstate_t *st;
+    const upd_t *u;
+    const ints_t *G;    // trit_update: the materialized gradient (row-major)
+    const outer_t *o;   // fused: tiles computed on the fly
+    int64_t per;        // columns per item (a multiple of 3), or G elements per item (stats)
+    u128 *sumsq;        // per item
+    int64_t *flips;     // per item
+    int64_t *bad;       // per item (trit_update stats: gradient outside int32)
+} upd_job;
+
+static void tu_stats(void *p, int64_t i) {  // trit_update: range check + sum of squares of G
+    const upd_job *j = p;
+    int64_t i0 = i * j->per, i1 = i0 + j->per < j->G->len ? i0 + j->per : j->G->len, bad = 0;
+    u128 s = 0;
+    for (int64_t k = i0; k < i1; k++) {
+        int64_t v = j->G->v[k];
+        bad |= v < INT32_MIN || v > INT32_MAX;
+        s += (uint64_t)(v * v);
     }
+    j->sumsq[i] = s, j->bad[i] = bad;
+}
+
+static void tu_item(void *p, int64_t i) {
+    const upd_job *j = p;
+    trits_t *w = j->w;
+    int64_t c1 = (i + 1) * j->per < w->cols ? (i + 1) * j->per : w->cols, flips = 0;
+    int32_t g[64];
+    for (int64_t c = i * j->per; c < c1; c++)
+        for (int64_t b = 0; b < w->blocks; b++) {
+            int n = (int)(w->rows - b * 64 < 64 ? w->rows - b * 64 : 64);
+            for (int r = 0; r < n; r++) g[r] = (int32_t)j->G->v[(b * 64 + r) * w->cols + c];
+            flips += n == 64 ? update_col64(j->st, w, j->u, b, c, g) : update_col(j->st, w, j->u, b, c, g, n);
+        }
+    j->flips[i] = flips;
+}
+
+static int64_t upd_cols_per(int64_t cols) { return 3 * rt_kernel_part((cols + 2) / 3, 1, UPD_PARTS); }
+
+int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma) {
+    init_dig();
+    check_state(st, w, "trit_update");
+    if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
+                                          (long long)(w->rows * w->cols));
+    u128 part[UPD_PARTS];
+    int64_t flip[UPD_PARTS], bad[UPD_PARTS];
+    upd_job j = {w, st, NULL, G, NULL, rt_kernel_part(G->len, 1, UPD_PARTS), part, flip, bad};
+    int64_t n = G->len ? (G->len + j.per - 1) / j.per : 0;
+    rt_kernel_par(n, G->len / 2, &j, tu_stats);
+    u128 sumsq = 0;
+    for (int64_t i = 0; i < n; i++) {
+        if (bad[i]) rt_error("trit_update: gradient must fit int32");
+        sumsq += part[i];
+    }
+    st->t++;
+    if (st->t == 1) ema_update(st, sumsq);
     upd_t u;
     upd_params(st, eta, gamma, &u);
-    u128 sumsq = 0;
+    j.u = &u, j.per = upd_cols_per(w->cols);
+    n = (w->cols + j.per - 1) / j.per;
+    rt_kernel_par(n, w->rows * w->cols * 2, &j, tu_item);
     int64_t flips = 0;
-    for (int64_t c = 0; c < o->in; c++) {
+    for (int64_t i = 0; i < n; i++) flips += flip[i];
+    if (st->t >= 2) ema_update(st, sumsq);
+    st->flips += flips;
+    return flips;
+}
+
+// The fused step: outer_acc tiles (64 rows of one column) go straight into the update.
+static void fu_stats(void *p, int64_t i) {  // first step: sum of squares only
+    const upd_job *j = p;
+    const outer_t *o = j->o;
+    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
+    int32_t g[64];
+    u128 s = 0;
+    int64_t c1 = (i + 1) * j->per < o->in ? (i + 1) * j->per : o->in;
+    for (int64_t c = i * j->per; c < c1; c++) {
+        outer_tables(o, c, tab);
+        for (int64_t b = 0; b < o->blocks; b++) {
+            outer_tile(o, tab, b, g);
+            s += sumsq64(g, (int)(o->out - b * 64 < 64 ? o->out - b * 64 : 64));
+        }
+    }
+    free(tab);
+    j->sumsq[i] = s;
+}
+
+static void fu_item(void *p, int64_t i) {
+    const upd_job *j = p;
+    const outer_t *o = j->o;
+    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
+    int32_t g[64];
+    u128 s = 0;
+    int64_t flips = 0, c1 = (i + 1) * j->per < o->in ? (i + 1) * j->per : o->in;
+    for (int64_t c = i * j->per; c < c1; c++) {
         outer_tables(o, c, tab);
         for (int64_t b = 0; b < o->blocks; b++) {
             outer_tile(o, tab, b, g);
             int n = (int)(o->out - b * 64 < 64 ? o->out - b * 64 : 64);
-            sumsq += sumsq64(g, n);
-            flips += n == 64 ? update_col64(st, w, &u, b, c, g) : update_col(st, w, &u, b, c, g, n);
+            s += sumsq64(g, n);
+            flips += n == 64 ? update_col64(j->st, j->w, j->u, b, c, g) : update_col(j->st, j->w, j->u, b, c, g, n);
         }
     }
+    free(tab);
+    j->sumsq[i] = s, j->flips[i] = flips;
+}
+
+static int64_t fused_raw(trits_t *w, tstate_t *st, const outer_t *o, int64_t eta, int64_t gamma) {
+    u128 part[UPD_PARTS];
+    int64_t flip[UPD_PARTS];
+    upd_job j = {w, st, NULL, NULL, o, upd_cols_per(o->in), part, flip, NULL};
+    int64_t n = (o->in + j.per - 1) / j.per, work = o->in * OA_NS(o);
+    st->t++;
+    if (st->t == 1) {  // no running estimate yet: one stats-only pass
+        rt_kernel_par(n, work, &j, fu_stats);
+        u128 sumsq = 0;
+        for (int64_t i = 0; i < n; i++) sumsq += part[i];
+        ema_update(st, sumsq);
+    }
+    upd_t u;
+    upd_params(st, eta, gamma, &u);
+    j.u = &u;
+    rt_kernel_par(n, work + o->in * o->out * 2, &j, fu_item);
+    u128 sumsq = 0;
+    int64_t flips = 0;
+    for (int64_t i = 0; i < n; i++) sumsq += part[i], flips += flip[i];
     if (st->t >= 2) ema_update(st, sumsq);
     st->flips += flips;
-    free(tab);
     return flips;
 }
 

@@ -32,12 +32,24 @@ from pathlib import Path
 from . import parser as P
 from .runtime import TernError
 
-DEFINITIONS = (P.Let, P.Func)  # top-level statements that define a module member
+DEFINITIONS = (P.Let, P.Func, P.TypeDecl, P.LetPat)  # top-level statements that define module members
+
+
+def defined_names(s):
+    """The member names a top-level definition defines (a type also defines its constructors;
+    a `let` pattern its variables)."""
+    from .datatypes import pattern_vars
+    if isinstance(s, P.TypeDecl):
+        return [s.name] + [c for c, _ in s.variants or []]
+    if isinstance(s, P.LetPat):
+        return [v.name for v in pattern_vars(s.pattern)]
+    return [s.name]
 
 
 def _builtin_names():
+    from .datatypes import prelude_names
     from .interp import TASK_BUILTINS, builtins  # (lazy: interp imports this module)
-    return set(builtins(print)) | {"print"} | set(TASK_BUILTINS)
+    return set(builtins(print)) | {"print"} | set(TASK_BUILTINS) | prelude_names()
 
 
 def search_path():
@@ -52,7 +64,8 @@ class Module:
         self.defs = {}
         for s in prog.stmts:
             if isinstance(s, DEFINITIONS):
-                self.defs.setdefault(s.name, s.pos)
+                for name in defined_names(s):
+                    self.defs.setdefault(name, s.pos)
         self.externs = {d.name for s in prog.stmts if isinstance(s, P.Extern) for d in s.fns}
         self.scope = {}  # name -> ("def", mangled) | ("mod", Module) | ("imp", mangled, Module, pos)
 
@@ -205,8 +218,58 @@ class Resolver:
             elif isinstance(s, P.Assign):
                 s.name = self.target(s.name, s.pos, [])
                 s.value = self.expr(s.value, [])
+            elif isinstance(s, P.TypeDecl):
+                self.type_decl(s)
+            elif isinstance(s, P.LetPat):  # its variables are module members
+                s.value = self.expr(s.value, [])
+                self.pattern(s.pattern, [], members=True)
             else:
                 self.expr(s, [])
+
+    # -- user-defined types (tern/datatypes.py): type and constructor names are members too
+    def type_ref(self, name):
+        """The mangled name of a type / constructor reference (unchanged if not a member)."""
+        b = self.m.scope.get(name)
+        return b[1] if b is not None and b[0] in ("def", "imp") else name
+
+    def type_decl(self, s):
+        s.name = self.m.mangle(s.name)
+        if s.variants is not None:
+            s.variants = [(self.m.mangle(c), ts) for c, ts in s.variants]
+        for t in ([t for _, t in s.fields] if s.fields is not None else [t for _, ts in s.variants for t in ts]):
+            self.type_expr(t, set(s.params))
+
+    def type_expr(self, t, params):
+        if isinstance(t, P.TyName):
+            if t.name not in params:
+                t.name = self.type_ref(t.name)
+            for a in t.args:
+                self.type_expr(a, params)
+        else:
+            for a in (t.items if isinstance(t, P.TyTuple) else [*t.params, t.ret]):
+                self.type_expr(a, params)
+
+    def pattern(self, pat, scopes, members=False):
+        """Rename the constructors / record types a pattern names; return its variables (renamed
+        to members for a top-level `let` pattern, else locals)."""
+        if isinstance(pat, P.PVar):
+            if members:
+                pat.name = self.m.mangle(pat.name)
+            return {pat.name}
+        out = set()
+        if isinstance(pat, P.PCtor):
+            pat.name = self.type_ref(pat.name)
+            subs = pat.args
+        elif isinstance(pat, P.PRecord):
+            pat.type_name = self.type_ref(pat.type_name)
+            subs = pat.pats
+        elif isinstance(pat, P.PTuple):
+            subs = pat.items
+        else:
+            subs = []  # literal or _
+        for sub in subs:
+            out |= self.pattern(sub, scopes, members)
+        return out
 
     def lookup(self, name, pos, scopes):
         """The binding of name, or None for a local / builtin / (in the main file) unknown name."""
@@ -242,6 +305,9 @@ class Resolver:
             elif isinstance(s, P.Assign):
                 s.name = self.target(s.name, s.pos, scopes)
                 s.value = self.expr(s.value, scopes)
+            elif isinstance(s, P.LetPat):
+                s.value = self.expr(s.value, scopes)
+                scope |= self.pattern(s.pattern, scopes)
             else:
                 self.expr(s, scopes)
 
@@ -266,7 +332,17 @@ class Resolver:
         if isinstance(node, P.Block):
             self.block(node.stmts, scopes)
             return node
-        if isinstance(node, P.ParFor):  # the loop variable is a local of the body
+        if isinstance(node, P.RecordLit):
+            node.type_name = self.type_ref(node.type_name)
+        if isinstance(node, P.Match):  # pattern variables are locals of their arm
+            node.subject = self.expr(node.subject, scopes)
+            for arm in node.arms:
+                inner = scopes + [self.pattern(arm.pattern, scopes)]
+                if arm.guard is not None:
+                    arm.guard = self.expr(arm.guard, inner)
+                arm.body = self.sub(arm.body, inner)
+            return node
+        if isinstance(node, (P.ParFor, P.ParReduce)):  # the loop variable is a local of the body
             node.lo, node.hi = self.expr(node.lo, scopes), self.expr(node.hi, scopes)
             self.block(node.body.stmts, scopes + [{node.var}])
             return node
