@@ -68,6 +68,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import datatypes as D
 from . import msl
 from . import parallel
 from . import ffi
@@ -186,10 +187,34 @@ def kind(t):
     return t[0] if isinstance(t, tuple) else t
 
 
+def comps(t):
+    """Component types of a compound type: list[e] (and the other CONTAINERS), fn(...) -> r,
+    ("adt", name, args), ("tup", items)."""
+    if t[0] in CONTAINERS:
+        return [t[1]]
+    if t[0] == "fn":
+        return [*t[1], t[2]]
+    return list(t[-1])
+
+
+def remake(t, cs):
+    if t[0] in CONTAINERS:
+        return (t[0], cs[0])
+    if t[0] == "fn":
+        return FnT(cs[:-1], cs[-1])
+    if t[0] == "adt":
+        return ("adt", t[1], tuple(cs))
+    return ("tup", tuple(cs))
+
+
 def show_type(t):
     t = find(t)
     if isinstance(t, TVar):
         return "?"
+    if isinstance(t, tuple) and t[0] == "adt":
+        return t[1] + (f"[{', '.join(show_type(a) for a in t[2])}]" if t[2] else "")
+    if isinstance(t, tuple) and t[0] == "tup":
+        return f"({', '.join(show_type(a) for a in t[1])})"
     if isinstance(t, tuple) and t[0] == "fn":
         return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
     return f"{t[0]}[{show_type(t[1])}]" if isinstance(t, tuple) else t
@@ -200,7 +225,7 @@ def occurs(v, t):
     if t is v:
         return True
     if isinstance(t, tuple):
-        return any(occurs(v, c) for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])))
+        return any(occurs(v, c) for c in comps(t))
     return False
 
 
@@ -210,7 +235,7 @@ def ftv(t, acc):
     if isinstance(t, TVar):
         acc.setdefault(t)
     elif isinstance(t, tuple):
-        for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])):
+        for c in comps(t):
             ftv(c, acc)
     return acc
 
@@ -221,9 +246,7 @@ def subst(t, m):
     if isinstance(t, TVar):
         return m.get(t, t)
     if isinstance(t, tuple):
-        if t[0] in CONTAINERS:
-            return (t[0], subst(t[1], m))
-        return FnT([subst(p, m) for p in t[1]], subst(t[2], m))
+        return remake(t, [subst(c, m) for c in comps(t)])
     return t
 
 
@@ -338,6 +361,10 @@ class Checker:
         self.premature = set()  # ids of pre-declared Funcs used before their group was checked (monomorphic)
         self.global_vars = {}  # top-level `let` names -> one type, shared by functions and main
         self.used_globals = set()
+        # user-defined types (tern/datatypes.py): name -> (param TVars, fields or None, variants or None),
+        # field types written over the param TVars (templates: always instantiated with subst)
+        self.decl_types = {}
+        self.ctor_info = {}  # constructor name -> (type name, tag)
         self.par_infos = {}  # id(ParFor) -> parallel.ParInfo
         # tasks (spawn): what a spawned function can reach, to check that it shares nothing mutable
         self.uses_tasks = False
@@ -370,6 +397,11 @@ class Checker:
             for x, y in zip(a[1], b[1]):
                 self.unify(x, y, pos)
             self.unify(a[2], b[2], pos)
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("adt", "tup"):
+            if a[0] == "adt" and a[1] != b[1] or len(a[-1]) != len(b[-1]):
+                raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
+            for x, y in zip(a[-1], b[-1]):
+                self.unify(x, y, pos)
         elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0]:
             self.unify(a[1], b[1], pos)
         elif a != b:
@@ -406,6 +438,17 @@ class Checker:
                 self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "tindex":
+            if not (isinstance(t, tuple) and t[0] == "tup"):
+                raise TernError(f"cannot take .{extra} of {show_type(t)}", pos)
+            if extra >= len(t[1]):
+                raise TernError(f"tuple index {extra} out of range for length {len(t[1])}", pos)
+            self.unify(ts[1], t[1][extra], pos)
+        elif kind_ == "field" and isinstance(t, tuple) and t[0] == "adt" and self.decl_types[t[1]][1] is not None:
+            fields = dict(self.field_types(t))
+            if extra[0] not in fields:
+                raise TernError(f"{show_type(t)} has no field {extra[0]!r}", pos)
+            self.unify(ts[1], fields[extra[0]], pos)
         elif kind_ == "field":
             name, ctx = extra
             if isinstance(t, tuple) and t[0] == "opt":  # try_recv / recv_timeout result
@@ -535,6 +578,11 @@ class Checker:
 
     # -- program
     def program(self, prog):
+        self.declare_types([s for s in prog.stmts if isinstance(s, P.TypeDecl)])
+        for s in prog.stmts:
+            if isinstance(s, P.LetPat):
+                for v in D.pattern_vars(s.pattern):
+                    self.global_vars.setdefault(v.name, TVar())
         for s in prog.stmts:
             for decl in s.fns if isinstance(s, P.Extern) else []:
                 ffi.check_decl(decl)
@@ -577,6 +625,9 @@ class Checker:
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
+            if k in ("adt", "tup"):  # print / == on a user type: every component must allow it
+                self.deep_allow(t, allowed, pos, what, set())
+
         for t, pos, what in self.sendable_checks:
             if contains(t, "fn"):
                 raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
@@ -675,6 +726,139 @@ class Checker:
         if name == "recv_timeout":
             self.unify(ts[1], INT, args[1].pos)
         return {"recv": elem, "close": UNIT}.get(name, ("opt", elem))
+
+    # -- user-defined types
+    def conv(self, te, pm):
+        """A type annotation (P.TyName / TyTuple / TyFn) as a type term; pm: param name -> TVar."""
+        match te:
+            case P.TyTuple(items=items):
+                return ("tup", tuple(self.conv(i, pm) for i in items))
+            case P.TyFn(params=ps, ret=ret):
+                return FnT([self.conv(i, pm) for i in ps], self.conv(ret, pm))
+            case P.TyName(name=name, args=args):
+                if name in pm:
+                    return pm[name]
+                if name == "list":
+                    return ListT(self.conv(args[0], pm))
+                if name in D.GROUND:
+                    return name
+                return ("adt", name, tuple(self.conv(a, pm) for a in args))
+
+    def declare_types(self, decls):
+        for d in decls:
+            pm = {p: TVar() for p in d.params}
+            fields = None if d.fields is None else [(f, self.conv(t, pm)) for f, t in d.fields]
+            variants = None if d.variants is None else [(c, [self.conv(t, pm) for t in ts]) for c, ts in d.variants]
+            self.decl_types[d.name] = ([pm[p] for p in d.params], fields, variants)
+            for tag, (c, _) in enumerate(d.variants or []):
+                self.ctor_info[c] = (d.name, tag)
+
+    def fresh_adt(self, name):
+        """A fresh instance of type name: (its type, param -> TVar map)."""
+        params = self.decl_types[name][0]
+        m = {p: TVar() for p in params}
+        return ("adt", name, tuple(m[p] for p in params)), m
+
+    def field_types(self, t, tag=None):
+        """[(field, type)] of record type t, or the field types of constructor tag of sum type t."""
+        params, fields, variants = self.decl_types[t[1]]
+        m = dict(zip(params, t[2]))
+        if fields is not None:
+            return [(f, subst(ft, m)) for f, ft in fields]
+        return [subst(ft, m) for ft in variants[tag][1]]
+
+    def components(self, t):
+        t = find(t)
+        if t[0] == "tup":
+            return list(t[1])
+        if self.decl_types[t[1]][1] is not None:
+            return [ft for _, ft in self.field_types(t)]
+        return [ft for tag in range(len(self.decl_types[t[1]][2])) for ft in self.field_types(t, tag)]
+
+    def deep_allow(self, t, allowed, pos, what, seen):
+        key = show_type(t)
+        if key in seen:
+            return
+        seen.add(key)
+        for c in self.components(t):
+            k = kind(c)
+            if isinstance(k, TVar):
+                continue
+            if k not in allowed:
+                raise TernError(f"{what} is not defined on {show_type(c)} (in {show_type(t)})", pos)
+            if k in ("adt", "tup"):
+                self.deep_allow(c, allowed, pos, what, seen)
+
+    def ctor_type(self, name, pos):
+        """The type of constructor name used as a value: the type itself, or a function to it."""
+        tname, tag = self.ctor_info[name]
+        t, _ = self.fresh_adt(tname)
+        fields = self.field_types(t, tag)
+        if not fields:
+            return t
+        if len(fields) > 8:
+            raise TernError(f"{name}: the compiler passes at most 8 arguments", pos)
+        return FnT(fields, t)
+
+    def pattern(self, pat, t):
+        """Unify t with what pattern pat matches and bind its variables in the innermost scope."""
+        match pat:
+            case ("wild",):
+                pass
+            case (lit, _):
+                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT}[lit], getattr(pat, "pos", None))
+            case P.PVar(name=name):
+                self.define(name, t, pat)
+            case P.PTuple(items=items, pos=pos):
+                elems = [TVar() for _ in items]
+                self.unify(t, ("tup", tuple(elems)), pos)
+                for i, e in zip(items, elems):
+                    self.pattern(i, e)
+            case P.PCtor(name=name, args=args, pos=pos):
+                tname, tag = self.ctor_info[name]
+                at, _ = self.fresh_adt(tname)
+                self.unify(t, at, pos)
+                for a, ft in zip(args, self.field_types(at, tag)):
+                    self.pattern(a, ft)
+            case P.PRecord(type_name=name, names=names, pats=pats, pos=pos):
+                at, _ = self.fresh_adt(name)
+                self.unify(t, at, pos)
+                fields = dict(self.field_types(at))
+                for f, sub in zip(names, pats):
+                    self.pattern(sub, fields[f])
+
+    def general_match(self, node):
+        st, result = self.expr(node.subject), TVar()
+        for arm in node.arms:
+            self.scopes.append({})
+            self.defs.append({})
+            self.pattern(arm.pattern, st)
+            if arm.guard is not None:
+                self.condition(arm.guard)
+            body = self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
+            self.unify(result, body, arm.body.pos)
+            self.scopes.pop()
+            self.defs.pop()
+        return result
+
+    def record_lit(self, node):
+        decl = self.decl_types.get(node.type_name)
+        if decl is None or decl[1] is None:
+            raise TernError(f"{node.type_name!r} is not a record type", node.pos)
+        t, _ = self.fresh_adt(node.type_name)
+        fields = dict(self.field_types(t))
+        if node.base is not None:
+            self.unify(self.expr(node.base), t, node.base.pos)
+        for f, v in zip(node.names, node.values):
+            if f not in fields:
+                raise TernError(f"{node.type_name} has no field {f!r}", v.pos)
+            if node.names.count(f) > 1:
+                raise TernError(f"field {f!r} given twice", v.pos)
+            self.unify(self.expr(v), fields[f], v.pos)
+        absent = [f for f in fields if f not in node.names]
+        if absent and node.base is None:
+            raise TernError(f"{node.type_name} literal is missing {', '.join(absent)}", node.pos)
+        return t
 
     def call_groups(self):
         """Top-level functions as strongly connected components of the call graph, callees first."""
@@ -936,6 +1120,10 @@ class Checker:
                     self.assigned_keys.add(self.defs[j][name])
             case P.Func():
                 self.nested_func(s)
+            case P.TypeDecl():
+                pass
+            case P.LetPat(pattern=pattern, value=value):
+                self.pattern(pattern, self.expr(value))
             case P.Extern(pos=pos):
                 raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value, pos=pos):
@@ -955,7 +1143,7 @@ class Checker:
                 self.unify(vt, INT, index.pos)
                 self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
             case P.ParFor(var=var, lo=lo, hi=hi, body=body):
-                self.par_infos[id(s)] = parallel.analyze(s)  # syntactic rules; types are checked in codegen
+                self.par_infos[id(s)] = self.par_analyze(s)  # syntactic rules; types are checked in codegen
                 self.unify(self.expr(lo), INT, lo.pos)
                 self.unify(self.expr(hi), INT, hi.pos)
                 self.scopes.append({var: INT})
@@ -968,6 +1156,32 @@ class Checker:
             case _:
                 return self.expr(s)
         return UNIT
+
+    def par_analyze(self, s):
+        """tern/parallel.py's rules; called names resolve to top-level functions unless bound here."""
+        def resolve(name):
+            if self.bound(name):
+                return parallel.NOT_A_FUNCTION
+            return self.funcs[name][2] if name in self.funcs else None
+        return parallel.analyze(s, resolve, lambda name: self.funcs[name][2] if name in self.funcs else None)
+
+    def par_reduce(self, node):
+        """`parallel <op> i in lo..hi { body }`: sum gives an int (of int or trit values), min / max
+        the values' type (int or trit), all / any logic."""
+        self.par_infos[id(node)] = self.par_analyze(node)
+        self.unify(self.expr(node.lo), INT, node.lo.pos)
+        self.unify(self.expr(node.hi), INT, node.hi.pos)
+        self.scopes.append({node.var: INT})
+        self.defs.append({node.var: id(node)})
+        t = self.expr(node.body)
+        self.scopes.pop()
+        self.defs.pop()
+        what = f"parallel {node.op} (ints or trits; floats are not associative)"
+        if node.op in ("all", "any"):
+            self.unify(t, LOGIC, node.body.pos)
+            return LOGIC
+        self.allow(t, (INT, TRIT), node.pos, what)
+        return INT if node.op == "sum" else t
 
     def condition(self, node):
         t = find(self.expr(node))
@@ -1009,6 +1223,16 @@ class Checker:
                 return TRIT
             case P.LogicLit():
                 return LOGIC
+            case P.Name(name=name, pos=pos) if name in self.ctor_info and not self.bound(name):
+                return self.ctor_type(name, pos)
+            case P.RecordLit():
+                return self.record_lit(node)
+            case P.TupleLit(items=items):
+                return ("tup", tuple(self.expr(i) for i in items))
+            case P.TupleIndex(obj=obj, index=index, pos=pos):
+                ot, result = self.expr(obj), TVar()
+                self.when_known("tindex", (ot, result), index, pos, f"tuple index .{index}")
+                return result
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
                     return self.top_ref(name, node)  # a top-level function as a value
@@ -1023,7 +1247,7 @@ class Checker:
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS) if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
                     self.allow(lt, (INT, TRIT, LOGIC, TVEC), pos, f"'{op}'")
@@ -1034,8 +1258,17 @@ class Checker:
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), PRINTABLE, a.pos, "print")
+                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "print")
                 return UNIT
+            case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.ctor_info and not self.bound(name):
+                ft = find(self.expr(fname))
+                if not (isinstance(ft, tuple) and ft[0] == "fn"):
+                    raise TernError(f"{show_type(ft)} is not callable", pos)
+                if len(args) != len(ft[1]):
+                    raise TernError(f"{name}() takes {len(ft[1])} arguments, got {len(args)}", pos)
+                for a, p in zip(args, ft[1]):
+                    self.unify(self.expr(a), p, a.pos)
+                return ft[2]
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.externs:
@@ -1060,6 +1293,8 @@ class Checker:
                 return ret
             case P.Call(func=P.Name(name=name), pos=pos):
                 raise TernError(f"undefined name {name!r}", pos)
+            case P.Match(general=True):
+                return self.general_match(node)
             case P.Match(subject=subject, arms=arms, pos=pos):
                 okvar = None  # match r.ok: r.value is available in the true arm
                 if isinstance(subject, P.Field) and subject.name == "ok":
@@ -1081,6 +1316,8 @@ class Checker:
                 return result
             case P.Block():
                 return self.block(node)
+            case P.ParReduce():
+                return self.par_reduce(node)
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def value_call(self, func, args, pos):
@@ -1167,7 +1404,7 @@ def contains(t, k):
         return False
     if t[0] == k:
         return True
-    return any(contains(c, k) for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])))
+    return any(contains(c, k) for c in comps(t))
 
 
 def own_nodes(node):
@@ -1176,6 +1413,8 @@ def own_nodes(node):
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):
+                if c.guard is not None:
+                    yield from own_nodes(c.guard)
                 yield from own_nodes(c.body)
             elif isinstance(c, P.Node) and not isinstance(c, P.Func):
                 yield from own_nodes(c)
@@ -1186,6 +1425,8 @@ def walk(node):
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):
+                if c.guard is not None:
+                    yield from walk(c.guard)
                 yield from walk(c.body)
             elif isinstance(c, P.Node):
                 yield from walk(c)
@@ -1242,7 +1483,231 @@ def fold(op, a, b):
     return None
 
 
-class CodeGen:
+class DataGen:
+    """Code generation for user-defined types, mixed into CodeGen.
+
+    Representation: a record is a heap object (rt_alloc) of 8-byte slots in declaration order; a
+    tuple likewise; a sum value is {tag, fields...} with the tag = the constructor's index, and a
+    constructor without fields is a static {tag} object in the data section (never collected, and
+    the collector ignores pointers outside its heap). A match on them compiles to tag compares."""
+
+    def alloc_fields(self, values, first, tag):
+        """x0 = a new object: tag at offset 0 when first == 8, then the values (evaluated in order)."""
+        for v in values:
+            self.expr(v)
+            self.push()
+        self.new_box(max(8, first + 8 * len(values)))
+        if tag:
+            self.emit(*mov_imm("x1", tag), "str x1, [x0]")
+        for i in reversed(range(len(values))):
+            self.emit("ldr x1, [sp], #16", f"str x1, [x0, #{first + 8 * i}]")
+
+    def record_lit(self, node):
+        """`T { f: v, ... }`; with `..base` (evaluated first) the other fields are copied from base."""
+        fields = [f for f, _ in self.ck.decl_types[node.type_name][1]]
+        if node.base is not None:
+            self.expr(node.base)
+            self.push()
+        for v in node.values:
+            self.expr(v)
+            self.push()
+        self.new_box(8 * len(fields))
+        for f in reversed(node.names):
+            self.emit("ldr x1, [sp], #16", f"str x1, [x0, #{8 * fields.index(f)}]")
+        if node.base is not None:
+            self.emit("ldr x1, [sp], #16")
+            for i, f in enumerate(fields):
+                if f not in node.names:
+                    self.emit(f"ldr x2, [x1, #{8 * i}]", f"str x2, [x0, #{8 * i}]")
+
+    def ctor_value(self, name, reg):
+        """A constructor used as a value: the static object of a unit constructor, else a static
+        closure of a function that builds the value."""
+        tname, tag = self.ck.ctor_info[name]
+        n = len(self.ck.decl_types[tname][2][tag][1])
+        if n == 0:
+            label = f"_tu_{tname}_{name}"
+            self.unit_ctors[label] = tag
+            self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
+        else:
+            symbol = f"_tk_{tname}_{name}"
+            self.ctor_fns[symbol] = (tag, n)
+            self.static_closure(symbol, reg)
+
+    def pattern_steps(self, pat, path, tests, binds):
+        """Tests [(path, "tag" | "eq", value)] and bindings [(PVar, path)] for pat at path
+        (a tuple of byte offsets to load through, starting from the subject)."""
+        match pat:
+            case ("wild",):
+                pass
+            case (_, v):
+                tests.append((path, "eq", v))
+            case P.PVar():
+                binds.append((pat, path))
+            case P.PTuple(items=items):
+                for i, sub in enumerate(items):
+                    self.pattern_steps(sub, path + (8 * i,), tests, binds)
+            case P.PCtor(name=name, args=args):
+                tname, tag = self.ck.ctor_info[name]
+                if len(self.ck.decl_types[tname][2]) > 1:
+                    tests.append((path, "tag", tag))
+                for i, sub in enumerate(args):
+                    self.pattern_steps(sub, path + (8 * (i + 1),), tests, binds)
+            case P.PRecord(type_name=tname, names=names, pats=pats):
+                fields = [f for f, _ in self.ck.decl_types[tname][1]]
+                for f, sub in zip(names, pats):
+                    self.pattern_steps(sub, path + (8 * fields.index(f),), tests, binds)
+
+    def load_path(self, path):
+        """x0 = the part of the subject (at [sp]) at path."""
+        self.emit("ldr x0, [sp]", *[f"ldr x0, [x0, #{off}]" for off in path])
+
+    def bind_pattern(self, pat):
+        """Bind pat's variables from the subject at [sp] (the pattern is irrefutable or tested)."""
+        binds = []
+        self.pattern_steps(pat, (), [], binds)
+        for var, path in binds:
+            self.load_path(path)
+            self.let(var, var.name)
+
+    def general_match(self, node):
+        """The subject stays at [sp] while an arm is tested, bound and guarded, then the arm runs."""
+        self.expr(node.subject)
+        self.push()
+        end = self.new_label("endmatch")
+        for arm in node.arms:
+            nxt = self.new_label("nextarm")
+            tests = []
+            self.pattern_steps(arm.pattern, (), tests, [])
+            for path, what, v in tests:
+                self.load_path(path)
+                if what == "tag":
+                    self.emit("ldr x0, [x0]")
+                self.compare("x0", None, v)
+                self.emit(f"b.ne {nxt}")
+            self.push_scope()
+            self.bind_pattern(arm.pattern)
+            if arm.guard is not None:
+                self.condition(arm.guard, nxt, False)
+            self.emit("add sp, sp, #16")
+            self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
+            self.pop_scope()
+            self.emit(f"b {end}")
+            self.label(nxt)
+        self.string("no match arm")  # unreachable unless guards reject every arm that could match
+        self.emit("bl _rt_error")
+        self.label(end)
+
+    # -- helpers per ground type, generated after the functions
+    def helper(self, kind_, t):
+        key = (kind_, t)
+        if key not in self.helpers:
+            self.helpers[key] = f"_t{kind_}{len(self.helpers)}"
+            self.helper_queue.append(key)
+        return self.helpers[key]
+
+    def layout(self, t):
+        """[(label or None, [(offset, field name or None, ground type)])] per constructor of t;
+        label None for a record / tuple (one shape)."""
+        if t[0] == "tup":
+            return [(None, [(8 * i, None, c) for i, c in enumerate(t[1])])]
+        tname = t[1]
+        if self.ck.decl_types[tname][1] is not None:
+            return [(None, [(8 * i, f, self.ground(ft)) for i, (f, ft) in enumerate(self.ck.field_types(t))])]
+        return [(c, [(8 * (i + 1), None, self.ground(ft)) for i, ft in enumerate(self.ck.field_types(t, tag))])
+                for tag, (c, _) in enumerate(self.ck.decl_types[tname][2])]
+
+    def data_helpers(self):
+        while self.helper_queue:
+            kind_, t = key = self.helper_queue.pop(0)
+            self.lines.append(f"{self.helpers[key]}:")
+            self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
+            (self.print_helper if kind_ == "print" else self.eq_helper)(t)
+            self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
+        for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
+            self.lines.append(f"{symbol}:")
+            self.emit("stp x29, x30, [sp, #-80]!", "mov x29, sp", "stp x0, x1, [sp, #16]", "stp x2, x3, [sp, #32]",
+                      "stp x4, x5, [sp, #48]", "stp x6, x7, [sp, #64]", f"mov x0, #{8 * (n + 1)}", "bl _rt_alloc")
+            if tag:
+                self.emit(*mov_imm("x1", tag), "str x1, [x0]")
+            for i in range(n):
+                self.emit(f"ldr x1, [x29, #{16 + 8 * i}]", f"str x1, [x0, #{8 * (i + 1)}]")
+            self.emit("ldp x29, x30, [sp], #80", "ret")
+
+    def print_str(self, s):
+        self.string(s)
+        self.emit("bl _rt_print_str")
+
+    def print_helper(self, t):
+        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`; strings inside are quoted."""
+        shapes = self.layout(t)
+        done = self.new_label("pdone")
+        labels = [self.new_label("pctor") for _ in shapes]
+        if shapes[0][0] is not None:
+            self.emit("ldr x9, [x19]")
+            for tag, label in enumerate(labels):
+                self.emit(f"cmp x9, #{tag}", f"b.eq {label}")
+        for (name, fields), label in zip(shapes, labels):
+            self.label(label)
+            record = t[0] == "adt" and name is None
+            if record:
+                self.print_str(f"{D.short(t[1])} {{ ")
+            elif name is not None:
+                self.print_str(D.short(name) + ("(" if fields else ""))
+            else:
+                self.print_str("(")
+            for i, (off, f, ft) in enumerate(fields):
+                if i:
+                    self.print_str(", ")
+                if f is not None:
+                    self.print_str(f"{f}: ")
+                if ft == STR:
+                    self.print_str('"')
+                self.emit(f"ldr x0, [x19, #{off}]")
+                self.emit(f"bl {self.helper('print', ft)}" if isinstance(ft, tuple) else f"bl _rt_print_{ft}")
+                if ft == STR:
+                    self.print_str('"')
+            if record:
+                self.print_str(" }")
+            elif fields:
+                self.print_str(")")
+            self.emit(f"b {done}")
+        self.label(done)
+
+    def eq_helper(self, t):
+        """x0 = true (1) if the values in x19, x20 are structurally equal, else false (-1)."""
+        shapes = self.layout(t)
+        yes, no, done = self.new_label("eqt"), self.new_label("eqf"), self.new_label("eqdone")
+        labels = [self.new_label("ector") for _ in shapes]
+        if shapes[0][0] is not None:
+            self.emit("ldr x9, [x19]", "ldr x10, [x20]", "cmp x9, x10", f"b.ne {no}")
+            for tag, label in enumerate(labels):
+                self.emit(f"cmp x9, #{tag}", f"b.eq {label}")
+        for (_, fields), label in zip(shapes, labels):
+            self.label(label)
+            for off, _, ft in fields:
+                self.emit(f"ldr x0, [x19, #{off}]", f"ldr x1, [x20, #{off}]")
+                if isinstance(ft, tuple):
+                    self.emit(f"bl {self.helper('eq', ft)}", "cmp x0, #1", f"b.ne {no}")
+                elif ft == FLOAT:
+                    self.emit("fmov d0, x0", "fmov d1, x1", "fcmp d0, d1", f"b.ne {no}")
+                elif ft == TVEC:
+                    self.emit("bl _rt_tvec_eq", "cmp x0, #1", f"b.ne {no}")
+                elif ft in NUMS:
+                    self.emit("bl _rt_num_cmp", f"cbnz x0, {no}")
+                elif ft == STR:
+                    self.emit("bl _rt_str_cmp", f"cbnz x0, {no}")
+                else:
+                    self.emit("cmp x0, x1", f"b.ne {no}")
+            self.emit(f"b {yes}")
+        self.label(yes)
+        self.emit("mov x0, #1", f"b {done}")
+        self.label(no)
+        self.emit("mov x0, #-1")
+        self.label(done)
+
+
+class CodeGen(DataGen):
     def __init__(self, checker):
         self.ck = checker
         self.lines, self.data, self.strings = [], [], {}
@@ -1261,6 +1726,10 @@ class CodeGen:
         self.static_closures = {}  # label -> code symbol: functions used as values without captures
         self.env_where = None  # where the current closure's environment pointer lives
         self.subst = {}  # qvar -> ground type, for the function instance being generated
+        # user-defined types: per ground type print / == helpers, constructor functions, unit values
+        self.helpers, self.helper_queue = {}, []  # (kind, ground type) -> symbol; still to generate
+        self.ctor_fns = {}  # symbol -> (tag, field count): a constructor used as a function value
+        self.unit_ctors = {}  # label -> tag: static object of a constructor without fields
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
         # Source positions of runtime errors, free on the hot path: every call emitted while
@@ -1414,6 +1883,7 @@ class CodeGen:
             else:
                 self.scopes = [globals_, {}]
             self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=closure)
+        self.data_helpers()
         table = self.position_table()
         out = self.debug_files() + [".text", ".globl _main", ".p2align 2", "Ltext_start:"] + self.lines + MATVEC_KERNEL
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    b _rt_error"]
@@ -1424,6 +1894,7 @@ class CodeGen:
         # global slots sit between the two labels: the collector scans them as roots
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
+        out += [f"{label}: .quad {tag}" for label, tag in sorted(self.unit_ctors.items())]
         return "\n".join(out) + "\n"
 
     def debug_files(self):
@@ -1619,31 +2090,38 @@ class CodeGen:
         if isinstance(t, TVar):
             return self.subst.get(t, INT)
         if isinstance(t, tuple):
-            if t[0] in CONTAINERS:
-                return (t[0], self.ground(t[1]))
-            return FnT([self.ground(p) for p in t[1]], self.ground(t[2]))
+            return remake(t, [self.ground(c) for c in comps(t)])
         return t
 
     def qvars(self, fnode):
         scheme = self.ck.schemes.get(id(fnode))
         return scheme.qvars if scheme else []
 
-    def instance(self, fnode, m):
-        """Symbol of fnode's code specialized for a use in the code being generated; m maps
-        fnode's qvars to types there (None: a recursive use, so the same instance)."""
+    def inst_values(self, fnode, m):
         outer, p = [], self.ck.parent[id(fnode)]
         while p is not None:
             outer = self.qvars(p) + outer
             p = self.ck.parent[id(p)]
         own = self.qvars(fnode)
         values = tuple(self.ground(q) for q in outer) + tuple(self.ground(q if m is None else m[q]) for q in own)
+        return outer + own, values
+
+    def inst_subst(self, fnode, m):
+        """The type substitution in effect inside fnode's instance for a use with m (see instance)."""
+        qs, values = self.inst_values(fnode, m)
+        return dict(zip(qs, values))
+
+    def instance(self, fnode, m):
+        """Symbol of fnode's code specialized for a use in the code being generated; m maps
+        fnode's qvars to types there (None: a recursive use, so the same instance)."""
+        qs, values = self.inst_values(fnode, m)
         key = (id(fnode), values)
         if key not in self.instances:
             top = fnode.name in self.ck.funcs and self.ck.funcs[fnode.name][2] is fnode
             n = len(self.instances)
             symbol = (f"_f_{fnode.name}_{n}" if values else f"_f_{fnode.name}") if top else f"_cl{n}_{fnode.name}"
             self.instances[key] = symbol
-            self.queue.append((symbol, fnode, dict(zip(outer + own, values)), not top))
+            self.queue.append((symbol, fnode, dict(zip(qs, values)), not top))
         return self.instances[key]
 
     def generic_ref(self, node):
@@ -1687,7 +2165,7 @@ class CodeGen:
 
     @staticmethod
     def is_expr(s):
-        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor))
+        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor, P.TypeDecl, P.LetPat))
 
     def stmt(self, s):
         old = self.at(s.pos)
@@ -1703,6 +2181,13 @@ class CodeGen:
                 self.let(s, name)
             case P.Func():
                 self.nested_func(s)
+            case P.TypeDecl():
+                pass
+            case P.LetPat(pattern=pattern, value=value):
+                self.expr(value)
+                self.push()
+                self.bind_pattern(pattern)
+                self.emit("add sp, sp, #16")
             case P.Assign(name=name, value=value):
                 self.expr(value)
                 self.store(self.resolve(name))
@@ -1824,6 +2309,9 @@ class CodeGen:
                 self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", node.value))[0]))
             return scratch
         where = self.resolve(node.name)
+        if where is None and node.name in self.ck.ctor_info:
+            self.ctor_value(node.name, scratch)
+            return scratch
         if where is None and node.name in FLOAT_CONSTS and node.name not in self.ck.funcs:  # PI, E
             self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", FLOAT_CONSTS[node.name]))[0]))
             return scratch
@@ -1928,9 +2416,20 @@ class CodeGen:
                 t = self.type(obj)
                 if isinstance(t, tuple) and t[0] == "opt":  # {ok, value} (rt_conc.c)
                     index = ["ok", "value"].index(name)
+                elif isinstance(t, tuple):  # a user record (tern/datatypes.py)
+                    index = [f for f, _ in self.ck.field_types(t)].index(name)
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.TupleIndex(obj=obj, index=index):
+                self.expr(obj)
+                self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.TupleLit(items=items):
+                self.alloc_fields(items, 0, 0)
+            case P.RecordLit():
+                self.record_lit(node)
+            case P.Name(name=name) if name in self.ck.ctor_info and self.resolve(name) is None:
+                self.ctor_value(name, "x0")
             case P.Spawn(call=P.Call(func=func, args=args)):
                 # rt_spawn(a0..a7, closure, nargs | copy depth of argument i << (8 + 4i))
                 self.expr(func)
@@ -2001,7 +2500,8 @@ class CodeGen:
                         self.emit(f"ldr x0, [sp, #{16 * (len(args) - 1 - i)}]")
                     else:
                         self.expr(a)
-                    self.emit(f"bl _rt_print_{self.type(a)}")
+                    t = self.type(a)
+                    self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else f"bl _rt_print_{t}")
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", *(["bl _rt_print_unlock"] if locked else []), "mov x0, #0")
@@ -2009,13 +2509,20 @@ class CodeGen:
                 self.value_call(func, args)
             case P.Call(func=P.Name(name=name) as fname, args=args):
                 self.call(name, args, fname)
+            case P.Match(general=True):
+                self.general_match(node)
             case P.Match():
                 self.match(node)
             case P.Block():
                 self.block(node)
+            case P.ParReduce():
+                self.par_reduce(node)
 
     def binary(self, op, t):
-        """Operands in x0, x1 (floats, float vectors, trit vectors)."""
+        """Operands in x0, x1 (floats, float vectors, trit vectors, user types)."""
+        if isinstance(t, tuple) and t[0] in ("adt", "tup"):  # structural ==, != (checked)
+            self.emit(f"bl {self.helper('eq', t)}", *(["neg x0, x0"] if op == "!=" else []))
+            return
         if t == TVEC:  # & | == != only (checked); lengths are checked in the runtime
             self.emit(f"bl _rt_tvec_{ {'&': 'and', '|': 'or', '==': 'eq', '!=': 'ne'}[op] }")
             return
@@ -2200,6 +2707,9 @@ class CodeGen:
                     self.emit(f"mov x{i}, {r}")
 
     def call(self, name, args, fname=None):
+        if name in self.ck.ctor_info:
+            tag = self.ck.ctor_info[name][1]
+            return self.alloc_fields(args, 8, tag)
         if name in self.ck.externs:
             return self.extern_call(self.ck.externs[name], args)
         if name in self.ck.funcs:
@@ -2439,6 +2949,15 @@ class CodeGen:
         rt_par_for(desc, ctx, body, lo, hi) or rt_gpu_par_for(..., msl). The body is outlined as
         body(ctx, i) (par_body) and run on GCD worker threads (or, for a GPU loop, used to fall
         back to the CPU and to reproduce a GPU iteration's error message)."""
+        self.par_launch(s, "_rt_gpu_par_for" if s.target == "gpu" else "_rt_par_for", [])
+
+    def par_reduce(self, s):
+        """rt_par_reduce(desc, ctx, body, lo, hi, op) (or rt_gpu_par_reduce(..., op, msl)): body(ctx, i)
+        returns the iteration's value, the runtime combines them (tern/rt_par.c). Result in x0."""
+        op = REDUCE_OPS[s.op]
+        self.par_launch(s, "_rt_gpu_par_reduce" if s.target == "gpu" else "_rt_par_reduce", [f"mov x5, #{op}"])
+
+    def par_launch(self, s, fn, extra):
         info = self.ck.par_infos[id(s)]
         free = [n for n in info.free if self.resolve(n) is not None]
         slots = self.par_check(s, info, free)
@@ -2458,16 +2977,16 @@ class CodeGen:
             self.emit(f"str x0, [sp, #{8 * k}]")
         self.string(desc, "x0")
         self.emit("mov x1, sp", f"adrp x2, {symbol}@PAGE", f"add x2, x2, {symbol}@PAGEOFF",
-                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]")
+                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]", *extra)
         if s.target == "gpu":
-            self.string(msl.kernel(s, slots, self.type, self.const), "x5")
-            self.emit("bl _rt_gpu_par_for")
-        else:
-            self.emit("bl _rt_par_for")
+            src = msl.kernel(s, slots, self.type, self.const, self.msl_callee)
+            self.string(src, "x6" if isinstance(s, P.ParReduce) else "x5")
+        self.emit(f"bl {fn}")
         self.emit(f"add sp, sp, #{size + 32}")
 
     def par_body(self, globals_, symbol, s, subst, free):
-        """The outlined body: symbol(ctx, i), the snapshot copied into locals first."""
+        """The outlined body: symbol(ctx, i), the snapshot copied into locals first. A reduction's
+        body returns the iteration's value."""
         self.subst = subst
         self.scopes = [globals_, {}]
 
@@ -2477,44 +2996,36 @@ class CodeGen:
                 self.load(ctx, "x10")
                 self.emit(f"ldr x0, [x10, #{8 * k}]")
                 self.store(self.declare(name))
-        self.function(symbol, ["%ctx", s.var], [s.body], f"Lret{symbol}", prologue=prologue)
+        stmts = [P.Return(s.pos, s.body)] if isinstance(s, P.ParReduce) else [s.body]
+        self.function(symbol, ["%ctx", s.var], stmts, f"Lret{symbol}", prologue=prologue)
+
+    def msl_callee(self, name_node):
+        """For tern/msl.py: (Func node, a key naming its instance, a function that runs a callback
+        with that instance's types in effect) for a call of a top-level function."""
+        fnode, m = self.ck.insts[id(name_node)]
+        qs, values = self.inst_values(fnode, m)
+        subst, key = dict(zip(qs, values)), (id(fnode), values)
+
+        def within(fn):
+            saved, self.subst = self.subst, subst
+            try:
+                return fn()
+            finally:
+                self.subst = saved
+        return fnode, key, within
 
     def par_check(self, s, info, free):
         """Type rules for a parallel body (the syntactic ones are in tern/parallel.py): every value is
         an int, float, trit or logic, except outside arrays used directly by indexing, element
-        assignment, len() or the tvec_* builtins. So the body never allocates. On the GPU also no
-        floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
+        assignment, len() or the tvec_* builtins, or passed to a function. The same holds in every
+        function the body calls, for the instance it calls. So the body never allocates. On the GPU
+        also no floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
         gpu = s.target == "gpu"
+        prefix = ("gpu " if gpu else "") + parallel.label(s)
 
         def fail(msg, pos):
-            raise TernError(f"{'gpu ' if gpu else ''}parallel for: {msg}", pos)
-        nodes = list(walk(s.body))
-        array_uses = set()
-        for n in nodes:
-            if isinstance(n, (P.Index, P.SetIndex)):
-                array_uses.add(id(n.obj))
-            if isinstance(n, P.Call):
-                name = n.func.name
-                if name in self.ck.funcs or self.resolve(name) is not None:
-                    fail(f"cannot call {name}() in the body; only pure builtins are allowed", n.pos)
-                if gpu and name not in msl.BUILTINS:
-                    fail(f"{name}() is not supported on the GPU", n.pos)
-                if name in ARRAY_BUILTINS and n.args:
-                    array_uses.add(id(n.args[0]))
-        for n in nodes:
-            if id(n) not in self.ck.types:
-                continue
-            t = self.type(n)
-            if id(n) in array_uses:
-                continue  # (the checker allowed it to be indexed / passed)
-            if t == UNIT and isinstance(n, (P.Match, P.Block)):
-                continue
-            if t not in (INT, FLOAT, TRIT, LOGIC):
-                fail(f"values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
-                     f"logic, and outside arrays read or written by index)", n.pos)
-            if gpu and t == FLOAT:
-                fail("float values are not supported on the GPU (Metal has no f64); "
-                     "use `parallel for` (CPU, exact f64)", n.pos)
+            raise TernError(f"{prefix}: {msg}", pos)
+        self.par_check_nodes(list(walk(s.body)), gpu, fail, set())
         slots = []
         for name in free:
             node = info.first_use[name]
@@ -2531,14 +3042,69 @@ class CodeGen:
             slots.append((name, kind_, "w" if name in info.written else "r"))
         return slots
 
+    def par_check_nodes(self, nodes, gpu, fail, seen, chain=()):
+        """Check the types of nodes (a body, or a called function's body under self.subst) and of
+        the functions they call."""
+        def where(n):
+            return f"in {' -> '.join(f'{c}()' for c in chain)} (line {n.pos[0]}): " if chain else ""
+        array_uses, calls, fn_names = set(), [], set()
+        for n in nodes:
+            if isinstance(n, (P.Index, P.SetIndex)):
+                array_uses.add(id(n.obj))
+            if isinstance(n, P.Call):
+                name = n.func.name
+                fn_names.add(id(n.func))
+                if id(n.func) in self.ck.insts and self.ck.insts[id(n.func)][0].name == name:
+                    calls.append(n)
+                    array_uses.update(id(a) for a in n.args)
+                    continue
+                if gpu and name not in msl.BUILTINS:
+                    fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
+                if name in ARRAY_BUILTINS and n.args:
+                    array_uses.add(id(n.args[0]))
+        for n in nodes:
+            if id(n) not in self.ck.types or id(n) in fn_names:
+                continue
+            t = self.type(n)
+            if id(n) in array_uses and (t in (INTS, FVEC, TVEC) or kind(t) == "list"):
+                if gpu and t == FVEC:
+                    fail(f"{where(n)}float values are not supported on the GPU (Metal has no f64); "
+                         "use `parallel for` (CPU, exact f64)", n.pos)
+                if gpu and kind(t) == "list" and t[1] not in (INT, TRIT, LOGIC):
+                    fail(f"{where(n)}{show_type(t)} values are not supported on the GPU (only arrays of "
+                         f"int, trit and logic)", n.pos)
+                continue
+            if t == UNIT and isinstance(n, (P.Match, P.Block)):
+                continue
+            if t not in (INT, FLOAT, TRIT, LOGIC):
+                fail(f"{where(n)}values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
+                     f"logic, and outside arrays read or written by index)", n.pos)
+            if gpu and t == FLOAT:
+                fail(f"{where(n)}float values are not supported on the GPU (Metal has no f64); "
+                     "use `parallel for` (CPU, exact f64)", n.pos)
+        for n in calls:
+            fnode, key, within = self.msl_callee(n.func)
+            if key in seen:
+                continue
+            seen.add(key)
+            within(lambda: self.par_check_nodes(list(walk(fnode.body)), gpu, fail, seen, chain + (fnode.name,)))
 
+
+REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+
+
+def load_program(src, path=None):
+    """Parse, link imports, add the prelude and run the static checks of tern/datatypes.py."""
+    prog = D.with_prelude(Linker().link(P.parse(src), path))
+    D.check_program(prog, D.TypeEnv())
+    return prog
 
 
 def compile_source(src, path=None):
     """Assembly for source text; path (the file it came from) locates its imports, which are
     linked into one program (tern/modules.py: module members get `<module>.<name>` symbols)."""
-    prog = Linker().link(P.parse(src), path)
+    prog = load_program(src, path)
     checker = Checker()
     checker.program(prog)
     gen = CodeGen(checker)

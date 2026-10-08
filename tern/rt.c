@@ -198,8 +198,99 @@ void rt_print_newline(void) { putchar('\n'); }
 // ---- packed trit matrices and int vectors (matvec kernel is emitted by the compiler)
 
 #include <arm_neon.h>
+#include <dispatch/dispatch.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <time.h>
+
+// ---- multicore kernels (shared by rt.c, rt_train.c, rt_int.c and later runtimes)
+//
+// rt_kernel_par(n, work, ctx, fn) runs fn(ctx, i) for 0 <= i < n. Small calls (estimated
+// single-thread time `work` ns < TERN_PAR_MIN, default 50000: waking GCD workers costs
+// ~5-20 us on a loaded machine), TERN_THREADS=1 and nested calls run inline on the calling
+// thread; others on up to TERN_THREADS GCD workers (the caller is one of them; about one per
+// TERN_PAR_MIN / 2 of work, at least 2) that claim items with an atomic counter.
+// Which thread runs an item never changes a result: callers make items independent
+// (disjoint outputs, private scratch) and reduce per-item partials in item order afterwards,
+// with reduction boundaries chosen from the shapes only (never from the thread count).
+// Workers must not allocate from the GC heap or call rt_error (check inputs first): they are
+// never GC-managed threads, so they never wait for a collection and always finish. The
+// calling thread stays unsafe (not at a safepoint) for the call, like any serial kernel; a
+// collection requested by another task waits until the kernel returns.
+// TERN_THREADS: worker count; default the number of performance cores (hw.perflevel0).
+// TERN_PAR_MIN: the threshold in estimated ns (0 = parallelize every call; for tests).
+// rt_kernel_serial(1) makes the calling thread run every kernel call inline (for callers that
+// run their own data-parallel threads); calls nested in an item always run inline.
+
+int64_t rt_kernel_threads(void) {
+    static int64_t n;
+    if (!n) {
+        const char *s = getenv("TERN_THREADS");
+        int64_t v = s && *s ? strtoll(s, NULL, 10) : 0;
+        if (v <= 0) {
+            int c = 0;
+            size_t len = sizeof c;
+            if (sysctlbyname("hw.perflevel0.physicalcpu", &c, &len, NULL, 0) || c <= 0) {
+                len = sizeof c;
+                if (sysctlbyname("hw.activecpu", &c, &len, NULL, 0) || c <= 0) c = 1;
+            }
+            v = c;
+        }
+        n = v > 256 ? 256 : v;
+    }
+    return n;
+}
+
+static int64_t par_min_ns(void) {
+    static int64_t m = -1;
+    if (m < 0) {
+        const char *s = getenv("TERN_PAR_MIN");
+        m = s && *s ? strtoll(s, NULL, 10) : 50000;
+        if (m < 0) m = 0;
+    }
+    return m;
+}
+
+typedef struct { int64_t n; _Atomic int64_t next; void *ctx; void (*fn)(void *, int64_t); } par_job_t;
+
+// Set while a thread runs kernel items (and by rt_kernel_serial): nested calls run inline, so a
+// kernel called from a data-parallel worker stays on that worker.
+static _Thread_local int par_serial;
+
+void rt_kernel_serial(int on) { par_serial = on; }
+
+static void par_worker(void *p, size_t unused) {
+    (void)unused;
+    par_job_t *j = p;
+    int old = par_serial;
+    par_serial = 1;
+    for (int64_t i; (i = atomic_fetch_add_explicit(&j->next, 1, memory_order_relaxed)) < j->n;) j->fn(j->ctx, i);
+    par_serial = old;
+}
+
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i)) {
+    int64_t threads = rt_kernel_threads();
+    if (n <= 1 || threads <= 1 || par_serial || work < par_min_ns()) {
+        for (int64_t i = 0; i < n; i++) fn(ctx, i);
+        return;
+    }
+    int64_t m = par_min_ns() / 2, workers = m ? work / m : threads;
+    if (workers < 2) workers = 2;
+    if (workers > threads) workers = threads;
+    if (workers > n) workers = n;
+    par_job_t j = {n, 0, ctx, fn};
+    dispatch_apply_f((size_t)workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j,
+                     par_worker);
+}
+
+// Split n units into parts of at least `min` units, at most `max_parts` parts (for item
+// boundaries that depend on the shape only). Returns the units per part.
+int64_t rt_kernel_part(int64_t n, int64_t min, int64_t max_parts) {
+    int64_t per = (n + max_parts - 1) / max_parts;
+    if (per < min) per = min;
+    return per < 1 ? 1 : per;
+}
 
 // Trits are stored for the table-lookup matvec kernel (tern/kernels.py): columns in groups
 // of 3, rows in blocks of 64; idx[(block * groups + g) * 64 + row % 64] is the group's
@@ -353,6 +444,17 @@ static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
     }
 }
 
+// Estimated single-thread ns of the forward kernel over `blocks` x `groups` (~16 index bytes / ns).
+#define MV_NS(blocks, groups) ((blocks) * (groups) * 4)
+
+typedef struct { const trits_t *w; const int8_t *luts; int64_t *y, per; } mv_job;
+
+static void mv_item(void *p, int64_t i) {
+    const mv_job *j = p;
+    int64_t b0 = i * j->per, n = j->w->blocks - b0 < j->per ? j->w->blocks - b0 : j->per;
+    tern_matvec_kernel(j->w->idx + b0 * j->w->groups * 64, j->luts, n, j->w->groups, j->y + b0 * 64);
+}
+
 ints_t *rt_matvec_cpu(const trits_t *w, const ints_t *x) {
     if (x->len != w->cols)
         fail("matvec: (%s%lld, %lld) matrix with length-%lld vector", "", w->rows, w->cols, x->len);
@@ -397,7 +499,9 @@ ints_t *rt_matvec_cpu(const trits_t *w, const ints_t *x) {
     y->v = (int64_t *)(y + 1);
     if (w->blocks && w->groups) {
         matvec_luts(lh, w->groups, luts);
-        tern_matvec_kernel(w->idx, luts, w->blocks, w->groups, y->v);
+        // row blocks are independent: items of whole blocks, each writing its own 64 * n outputs
+        mv_job j = {w, luts, y->v, rt_kernel_part(w->blocks, 1, 64)};
+        rt_kernel_par((w->blocks + j.per - 1) / j.per, MV_NS(w->blocks, w->groups), &j, mv_item);
     }
     return y;
 }
@@ -648,9 +752,9 @@ static void dot_rows_f64(const double *restrict w, int64_t cols, const double *r
 
 typedef struct { const fmat_t *m; const double *x; double *y; int64_t chunk; } fmatvec_job;
 
-static void fmatvec_chunk(void *ctx, size_t i) {
+static void fmatvec_chunk(void *ctx, int64_t i) {
     const fmatvec_job *j = ctx;
-    int64_t r0 = (int64_t)i * j->chunk, n = j->m->rows - r0 < j->chunk ? j->m->rows - r0 : j->chunk;
+    int64_t r0 = i * j->chunk, n = j->m->rows - r0 < j->chunk ? j->m->rows - r0 : j->chunk;
     if (j->m->f) dot_rows_f32(j->m->f + r0 * j->m->cols, j->m->cols, j->x, j->y + r0, n);
     else dot_rows_f64(j->m->v + r0 * j->m->cols, j->m->cols, j->x, j->y + r0, n);
 }
@@ -659,12 +763,8 @@ fvec_t *rt_fmatvec(const fmat_t *m, const fvec_t *x) {
     if (x->len != m->cols) rt_error("fmatvec: shape mismatch");
     fvec_t *y = fvec_alloc(m->rows);
     fmatvec_job j = {m, x->v, y->v, 256};
-    size_t chunks = (size_t)((m->rows + j.chunk - 1) / j.chunk);
-    if (m->rows * m->cols < (1 << 16)) {  // small: threads cost more than they save
-        for (size_t i = 0; i < chunks; i++) fmatvec_chunk(&j, i);
-    } else {
-        dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, fmatvec_chunk);
-    }
+    // rows are independent (each its own fixed-order dot product): any split is bit-identical
+    rt_kernel_par((m->rows + j.chunk - 1) / j.chunk, m->rows * m->cols / 4, &j, fmatvec_chunk);
     return y;
 }
 
