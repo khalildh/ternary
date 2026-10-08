@@ -190,14 +190,11 @@ static int64_t item(const void *data, int itemsize, int64_t i) {
     }
 }
 
-trits_t *rt_load_trits(const char *path) {
-    int itemsize, ndim;
-    int64_t shape[2];
-    const void *data = load_npy(path, &itemsize, shape, &ndim);
-    if (ndim != 2) fail("%s: expected a 2-D array of -1/0/+1", path, 0, 0, 0);
+// Pack a rows x cols array of -1/0/+1 (any integer itemsize) into the kernel layout.
+static trits_t *trits_from(const void *data, int itemsize, int64_t rows, int64_t cols, const char *what) {
     trits_t *w = malloc(sizeof *w);
-    w->rows = shape[0];
-    w->cols = shape[1];
+    w->rows = rows;
+    w->cols = cols;
     w->blocks = (w->rows + 63) / 64;
     w->groups = (w->cols + 11) / 12 * 4;
     size_t size = (size_t)(w->blocks * w->groups * 64);
@@ -206,11 +203,19 @@ trits_t *rt_load_trits(const char *path) {
     for (int64_t r = 0; r < w->rows; r++)
         for (int64_t c = 0; c < w->cols; c++) {
             int64_t t = item(data, itemsize, r * w->cols + c);
-            if (t < -1 || t > 1) fail("%s: expected a 2-D array of -1/0/+1", path, 0, 0, 0);
+            if (t < -1 || t > 1) fail("%s: expected a 2-D array of -1/0/+1", what, 0, 0, 0);
             static const int pow3[3] = {1, 3, 9};
             w->idx[((r / 64) * w->groups + c / 3) * 64 + r % 64] += (int)t * pow3[c % 3];
         }
     return w;
+}
+
+trits_t *rt_load_trits(const char *path) {
+    int itemsize, ndim;
+    int64_t shape[2];
+    const void *data = load_npy(path, &itemsize, shape, &ndim);
+    if (ndim != 2) fail("%s: expected a 2-D array of -1/0/+1", path, 0, 0, 0);
+    return trits_from(data, itemsize, shape[0], shape[1], path);
 }
 
 ints_t *rt_load_ints(const char *path) {
@@ -634,30 +639,13 @@ static double npz_scalar(const char *name) {
     return npz_float_at(data, kind, itemsize, 0);
 }
 
-// Same layout as rt_load_trits. TODO: share one packer once the kernel layout settles.
-static trits_t *pack_codes(const int8_t *codes, int64_t rows, int64_t cols) {
-    trits_t *w = malloc(sizeof *w);
-    w->rows = rows;
-    w->cols = cols;
-    w->rowbytes = (cols + 127) / 128 * 16;
-    w->p = calloc(rows, w->rowbytes);
-    w->n = calloc(rows, w->rowbytes);
-    for (int64_t r = 0; r < rows; r++)
-        for (int64_t c = 0; c < cols; c++) {
-            uint8_t bit = 1 << (c & 7);
-            if (codes[r * cols + c] == 1) w->p[r * w->rowbytes + (c >> 3)] |= bit;
-            if (codes[r * cols + c] == -1) w->n[r * w->rowbytes + (c >> 3)] |= bit;
-        }
-    return w;
-}
-
 static bitlinear_t *npz_bitlinear(const char *prefix) {
     char name[160], kind; int itemsize, ndim; int64_t shape[2];
     snprintf(name, sizeof name, "%s.codes", prefix);
     const unsigned char *codes = npz_array(name, &kind, &itemsize, shape, &ndim);
     if (kind != 'i' || itemsize != 1 || ndim != 2) fail("%s: expected int8 trit codes", name, 0, 0, 0);
     bitlinear_t *b = malloc(sizeof *b);
-    b->w = pack_codes((const int8_t *)codes, shape[0], shape[1]);
+    b->w = trits_from(codes, 1, shape[0], shape[1], name);
     snprintf(name, sizeof name, "%s.scale", prefix);
     b->scale = npz_scalar(name);
     return b;
