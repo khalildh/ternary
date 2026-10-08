@@ -404,3 +404,19 @@ def test_check_reports_errors_in_imported_modules(tmp_path):
     (d,) = json.loads(r.stdout)
     assert r.returncode == 1 and d["file"].endswith("bad.tern") and (d["line"], d["col"]) == (2, 10)
     assert "logic" in d["message"] and d["hint"]
+
+
+def test_spawn_and_channels_inside_module(tmp_path):
+    main = write(tmp_path, {
+        "work.tern": "fn part(lo, hi, out) {\n    let s = 0\n    let i = lo\n    while i < hi {\n        s = s + i\n"
+                     "        i = i + 1\n    }\n    send(out, s)\n}\nfn total(n) {\n    let c = chan()\n"
+                     "    let a = spawn part(0, n / 2, c)\n    let b = spawn part(n / 2, n, c)\n"
+                     "    let x = recv(c) + recv(c)\n    join(a)\n    join(b)\n    return x\n}\n",
+        "main.tern": "import work\nprint(work.total(1000))\n",
+    })
+    r = subprocess.run([sys.executable, "-m", "tern", str(main)], capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert (r.stdout, r.returncode) == ("499500\n", 0), r.stderr
+    if not native_ok.args[0]:
+        r = subprocess.run([sys.executable, "-m", "tern.compiler", str(main), "--run"], capture_output=True,
+                           text=True, cwd=ROOT, timeout=120)
+        assert (r.stdout, r.returncode) == ("499500\n", 0), r.stderr

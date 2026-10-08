@@ -36,8 +36,8 @@ DEFINITIONS = (P.Let, P.Func)  # top-level statements that define a module membe
 
 
 def _builtin_names():
-    from .interp import builtins  # (lazy: interp imports this module)
-    return set(builtins(print)) | {"print"}
+    from .interp import TASK_BUILTINS, builtins  # (lazy: interp imports this module)
+    return set(builtins(print)) | {"print"} | set(TASK_BUILTINS)
 
 
 def search_path():

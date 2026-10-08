@@ -1,6 +1,6 @@
 """Recursive-descent parser producing the AST below.
 
-Precedence, loosest first:  |   &   comparisons (non-associative)   + -   * / %   << >>   unary - rot
+Precedence, loosest first:  |   &   comparisons (non-associative)   + -   * / %   << >>   unary - rot spawn
     then postfix call f(x), index a[i], field a.name
 """
 
@@ -87,6 +87,11 @@ class Arm:
 class Match(Node):
     subject: Node
     arms: list
+
+
+@dataclass
+class Spawn(Node):
+    call: "Call"  # spawn f(args): run f(args) as a new task; the value is its task handle
 
 
 @dataclass
@@ -421,6 +426,12 @@ class Parser:
         if self.at_op("-") or self.at("keyword", "rot"):
             t = self.advance()
             return Unary(t.pos, t.value, self.unary())
+        if self.at("keyword", "spawn"):
+            t = self.advance()
+            call = self.postfix()
+            if not isinstance(call, Call):
+                raise TernError("spawn needs a call: spawn f(args)", t.pos)
+            return Spawn(t.pos, call)
         return self.postfix()
 
     def postfix(self):

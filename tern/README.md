@@ -20,6 +20,7 @@ The user-facing language reference (syntax, every builtin, pitfalls, idioms; its
 | float | `1.5` | hardware f64; mixing with int in an operator is an error, so use `float(n)` / `int(x)` (rounds to nearest) |
 | list | `[1, 2]`, `a[i]`, `push(a, v)`, `len(a)` | |
 | str | `"..."` | only for `print` and file paths |
+| chan, task | `chan()`, `spawn f(x)` | a typed channel `chan[T]` and a task handle `task[T]`; see "Tasks and channels" |
 
 ### logic vs trit
 
@@ -316,6 +317,49 @@ The one place types are written: every parameter and the result need one. The co
 | `ptr` | ptr | void * | opaque handle: only passed back to C. `ptr_null()`, `ptr_is_null(p)` (logic) and `ptr_str(p)` (copy a C string; error on NULL) are the only operations; it cannot be printed or compared |
 
 Declarations are top-level only, may shadow builtins (`extern fn abs(x: int32) -> int32`), and take at most 8 arguments (registers only). Extern functions can be called but not used as values. Not supported: varargs functions (`printf`: Apple passes variadic arguments on the stack, so declaring one is undefined behaviour), structs by value, callbacks, writable buffers. Nothing is checked against the C prototype: a wrong declaration is undefined behaviour in both implementations. A missing symbol is a link error when compiling and an error at declaration in the interpreter (which binds every `extern` before the program runs, as the compiler does).
+
+## Tasks and channels
+
+Lightweight tasks that share nothing mutable and talk through typed channels. `examples/concurrency.tern` is a quorum vote in which some voters never answer.
+
+```
+fn partial(lo, hi, out) { ... send(out, s) }
+let results = chan()                       # chan[int], inferred from the send
+let t = spawn partial(1, 1000, results)    # task[unit]
+let s = recv(results)                      # blocks until a message arrives
+let r = recv_timeout(results, 200)         # opt[int]
+let n = match r.ok { true => r.value, unknown => 0, false => -1 }
+join(t)                                    # the task function's return value
+```
+
+| | |
+|---|---|
+| `spawn f(args)` | runs `f(args)` as a new task; the value is a `task[T]` handle (`T`: `f`'s return type). `f` must be a function named by a `fn` statement (top-level or nested); arguments are evaluated (callee first) by the spawner |
+| `join(t)` | waits for the task, returns its result; joining again returns it again |
+| `chan()` | a new unbounded FIFO channel `chan[T]`; `T` comes from inference like a list's element type |
+| `send(c, v)` | appends; never blocks. An error on a closed channel |
+| `recv(c)` | waits for the next message. An error on a closed, drained channel |
+| `try_recv(c)`, `recv_timeout(c, ms)` | an `opt[T]` result `r`, see below; `try_recv` never waits, `recv_timeout` waits up to `ms` milliseconds |
+| `close(c)` | no more sends (closing twice is an error); queued messages can still be received |
+
+Messages from one sender arrive in the order sent; messages from different senders interleave in any order.
+
+**"No message yet" is `unknown`.** `r.ok` is a logic value: `true` (a message, in `r.value`), `unknown` (nothing arrived yet: it may still come) or `false` (the channel is closed and drained: nothing will ever come). The compiler makes the program handle the unknown case: `r.ok` may only be the subject of a `match` (which must cover `true`, `unknown` and `false`, or use `_`), so `if r.ok { ... }` and `let ok = r.ok` are compile errors; and `r.value` is only available inside the `true` arm of `match r.ok`, for a variable `r` that the arm does not reassign. The interpreter has no static types, so there these are run-time errors (`if` on unknown, `.value` without a value).
+
+**Tasks share nothing mutable** (checked by the compiler). Values cross a task boundary only as spawn arguments, messages and join results, and lists among them are copied (deeply), so no two tasks ever hold the same list; everything else is immutable (ints, trits, logic, floats, strings, tvecs, numbers), or is a channel or task handle (thread-safe). The compiler rejects:
+- a spawned function that, directly or through the named functions it calls, captures or reads a variable that is assigned anywhere (`n = n + 1`) or re-bound, or that holds a list or a function value (pass it as an argument: it is copied; or send it);
+- function values in spawn arguments, messages or task results (closures could carry shared boxes), and recv results in messages;
+- spawning a function value (`let h = mk(); spawn h()`): the callee must be a named `fn`, so its captures can be checked.
+
+Captured variables that are never assigned and hold scalars, strings, channels or task handles are fine, as are nested functions (checked transitively). So data races on tern variables cannot happen; the only shared mutable state is inside channels and tasks, behind their locks.
+
+**Deterministic interpretation.** The interpreter runs every task as a green thread (a Python thread holding a baton: exactly one runs at a time, see `tern/tasks.py`). By default the schedule is fixed (FIFO, switching only when a task blocks), so runs are reproducible. `Interpreter(seed=n)` picks a random task at every switch and preempts at random at loop iterations, calls and channel operations; `tern.tasks.run_schedules(src, seeds)` runs a program under many seeds and returns `{output: seeds}`, so a test can assert that its output does not depend on the schedule (`tests/test_concurrency.py` does this for every program). Time is virtual: `recv_timeout` only times out when no task can run any more (the clock then jumps to the earliest deadline), so "this worker never answers" is deterministic. When every task is blocked with no timeout pending, the interpreter stops with "deadlock: every task is blocked"; tasks still blocked when the main program ends are abandoned. A runtime error in any task ends the program with that error.
+
+**Compiled** (`tern/rt_conc.c`): one detached pthread (16 MB stack) per task; a task object holds the closure, the arguments, a mutex + condition variable and the result. A channel is a mutex + condition variable and a linked list of heap nodes. `recv_timeout` is `pthread_cond_timedwait` (real milliseconds, so a slow worker can miss a short timeout; tests use generous ones). `print` takes a process-wide lock after evaluating its arguments, so one `print` is one whole line. Returning from the main program exits the process, whatever tasks are still running or blocked. Deadlocks are not detected: the program hangs (the tests run it under an alarm).
+
+**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, allocation takes a global heap lock (single-threaded programs never lock). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
+
+Not yet: deadlock detection in compiled code; per-thread allocation buffers (allocation is serialized, so allocation-heavy tasks scale poorly); a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint.
 
 ## Not yet
 
