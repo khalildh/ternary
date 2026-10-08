@@ -339,3 +339,18 @@ def test_fuzz_variable_operands(tmp_path):
 ])
 def test_fast_paths(src, tmp_path):
     same(src, tmp_path)
+
+
+def test_float_repr_just_below_powers_of_two(tmp_path):
+    # repr(2.0 ** -24) is 5.960464477539063e-08; the correctly rounded 16-digit string
+    # ...062e-08 does not read back, so the printer must pick the right neighbour.
+    same("""
+    let x = 1.0
+    let k = 0
+    while k < 1080 {
+        print(1.0 / x, x, -1.0 / x, x * 3.0, 1.0 / (x * 3.0))
+        x = x * 2.0
+        k = k + 1
+    }
+    print(0.1 + 0.2, 1.0 / 3.0)
+    """, tmp_path)

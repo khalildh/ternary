@@ -423,7 +423,33 @@ void rt_print_float(int64_t bits) {
     int p;
     for (p = 1; p <= 17; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, x);
-        if (strtod(buf, NULL) == x) break;
+        double r = strtod(buf, NULL);
+        if (r == x) break;
+        // Just below a power of two the rounding interval is lopsided, so a neighbouring
+        // p-digit string can read back as x when the correctly rounded one doesn't.
+        // Rounding is monotonic, so r < x means the decimal itself is below x and the
+        // upper neighbour is the closer one; try it first, as repr() prefers the closest.
+        char *ep = strchr(buf, 'e');
+        int e10 = atoi(ep + 1), neg = buf[0] == '-', found = 0;
+        unsigned long long m = 0, top = 1;
+        for (char *c = buf + neg; c < ep; c++)
+            if (*c != '.') m = m * 10 + (unsigned long long)(*c - '0');
+        for (int i = 1; i < p; i++) top *= 10;
+        int first = (r < x) != neg ? 1 : -1;  // direction in magnitude
+        for (int k = 0; k < 2 && !found; k++) {
+            unsigned long long d = m + (k == 0 ? first : -first);
+            if (d < top || d >= top * 10) continue;  // shorter strings were already tried
+            char cand[64];
+            snprintf(cand, sizeof cand, "%s%llue%d", neg ? "-" : "", d, e10 - (p - 1));
+            if (strtod(cand, NULL) == x) {  // rewrite as d.ddde+X so the digit parser below works
+                char ds[32];
+                snprintf(ds, sizeof ds, "%llu", d);
+                snprintf(buf, sizeof buf, "%s%c%s%s%se%+03d", neg ? "-" : "", ds[0], p > 1 ? "." : "",
+                         ds + 1, "", e10);
+                found = 1;
+            }
+        }
+        if (found) break;
     }
     char digits[32], *d = digits;
     const char *s = buf;

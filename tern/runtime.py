@@ -6,7 +6,10 @@ wrapped back into range, which is exactly what dropping the high trits does
 Kleene "unknown", so min/max are Kleene AND/OR.
 """
 
+import sys
 from fractions import Fraction
+
+sys.set_int_max_str_digits(0)  # print exact rationals / bignums of any size
 
 TRITS = 40
 MODULUS = 3**TRITS
