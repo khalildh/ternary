@@ -95,6 +95,40 @@ def matvec(w, x):
     )
 
 
+def _dense(w):
+    """The trit matrix as a rows x cols int64 array."""
+    def bits(m):
+        return np.unpackbits(np.frombuffer(m.to_bytes((w.cols + 7) // 8 or 1, "little"), np.uint8),
+                             bitorder="little")[:w.cols].astype(np.int64)
+    return np.array([bits(p) - bits(n) for p, n in w.rows], np.int64).reshape(len(w.rows), w.cols)
+
+
+def _batched(name, w, x, transposed):
+    """matmul / matmul_t: x holds T vectors back to back (token t at [t*n, (t+1)*n)), the
+    result T output vectors the same way. Same values on CPU and GPU (exact integers)."""
+    if not isinstance(w, TritMatrix) or not isinstance(x, IntVector):
+        raise TernError(f"{name}(trits, ints)")
+    rows, cols = w.shape
+    n = rows if transposed else cols
+    if n == 0 or len(x.values) % n:
+        need = "row" if transposed else "column"
+        raise TernError(f"{name}: ({rows}, {cols}) matrix with ints of length {len(x.values)} "
+                        f"(need a multiple of the {need} count)")
+    xs = np.asarray(x.values, np.int64).reshape(-1, n)
+    if xs.min(initial=0) < -128 or xs.max(initial=0) > 127:
+        raise TernError(f"{name}: activations must be int8")
+    d = _dense(w)
+    return IntVector((xs @ (d if transposed else d.T)).reshape(-1).tolist())
+
+
+def matmul(w, x):
+    return _batched("matmul", w, x, False)
+
+
+def matmul_t(w, e):
+    return _batched("matmul_t", w, e, True)
+
+
 # ------------------------------------------------- float vectors and the model
 
 

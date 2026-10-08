@@ -1,0 +1,376 @@
+// Apple GPU (Metal) backend for tern's heavy builtins: batched ternary matmul.
+//
+// Compiled with -fobjc-arc and linked into every program (with -framework Metal
+// -framework Foundation), but nothing Metal-related happens until the first GPU call:
+// the device, queue, kernel library (tern/metal/matmul.metal, embedded below and
+// compiled from source) and pipelines are created then. Programs that never touch the
+// GPU pay one pointer store at load time (the matvec hook). TERN_METAL_LOG=1 reports
+// initialization and per-call timings on stderr.
+//
+// Zero-copy buffers: Apple Silicon has unified memory, and newBufferWithBytesNoCopy
+// maps existing memory into the GPU's address space if pointer and length are
+// page-aligned. Rather than requiring page-aligned objects, every buffer is a view of
+// the whole pages enclosing an object (pointer rounded down, end rounded up, the
+// object's offset passed to the kernel). The memory involved is the collector's heap
+// (one mmap'd range, never unmapped) or never-freed malloc blocks (model weights), so
+// those pages stay mapped; the GPU reads / writes only the object's own bytes, and the
+// CPU waits for the command buffer, so neighbours on a shared page are untouched.
+// Weights (trits_t.idx), activations (ints data, int64) and results (ints data,
+// int64) are all used in place: no staging copies. Views are created per call (they
+// are cheap, see TERN_METAL_LOG) and not cached, since an object's memory may be
+// reused for something else once it is collected.
+//
+// Device choice: TERN_DEVICE=cpu (default) | gpu | auto, read once.
+//   matmul(W, X) / matmul_t(W, E): gpu always uses the GPU; auto uses it when the
+//   product is large enough to win (see AUTO_MIN_WORK); cpu never does.
+//   matvec(W, x): gpu routes it to the GPU too (T = 1); cpu and auto keep the NEON kernel.
+//   matmul_cpu / matmul_gpu / matmul_t_cpu / matmul_t_gpu ignore TERN_DEVICE.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+// must match tern/rt.c
+typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;
+typedef struct { int64_t len; int64_t *v; } ints_t;
+
+void rt_error(const char *msg);
+void *rt_alloc(size_t n);
+void *rt_alloc_atomic(size_t n);
+ints_t *rt_matvec_cpu(const trits_t *w, const ints_t *x);
+extern ints_t *(*rt_matvec_hook)(const trits_t *w, const ints_t *x);
+
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const char msl_source[] = {
+#embed "metal/matmul.metal"
+    , 0};
+
+// ---- device choice
+
+enum { DEV_CPU, DEV_GPU, DEV_AUTO };
+// auto: the GPU when rows * cols * T reaches this (see the benchmark in tern/README.md)
+#define AUTO_MIN_WORK ((int64_t)1 << 25)
+
+static int device_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *s = getenv("TERN_DEVICE");
+        if (!s || !*s || !strcmp(s, "cpu")) mode = DEV_CPU;
+        else if (!strcmp(s, "gpu")) mode = DEV_GPU;
+        else if (!strcmp(s, "auto")) mode = DEV_AUTO;
+        else rt_error("TERN_DEVICE must be cpu, gpu or auto");
+    }
+    return mode;
+}
+
+static char errbuf[256];
+static void fail(const char *fmt, long long a, long long b, long long c) {
+    snprintf(errbuf, sizeof errbuf, fmt, a, b, c);
+    rt_error(errbuf);
+}
+
+static int64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// ---- lazy Metal setup
+
+// kernel instances (tern/metal/matmul.metal): tokens per thread, token slices, row blocks
+// per threadgroup, K slices per threadgroup
+typedef struct { const char *name; int tt, ts, rb, ks; } mm_config;
+static const mm_config CONFIGS[] = {
+    {"mm_1_1_1_16", 1, 1, 1, 16}, {"mm_1_4_1_4", 1, 4, 1, 4}, {"mm_2_8_1_2", 2, 8, 1, 2},
+    {"mm_4_8_1_1", 4, 8, 1, 1},   {"mm_8_4_4_1", 8, 4, 4, 1}, {"mm_8_4_2_1", 8, 4, 2, 1},
+    {"mm_16_2_4_1", 16, 2, 4, 1}, {"mm_4_4_1_2", 4, 4, 1, 2}, {"mm_8_4_1_1", 8, 4, 1, 1},
+};
+#define NCONFIGS (int)(sizeof CONFIGS / sizeof CONFIGS[0])
+
+static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
+static int metal_log;
+static id<MTLDevice> device;
+static id<MTLCommandQueue> queue;
+static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso;
+static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
+static size_t page_size;
+
+static id<MTLComputePipelineState> pipeline(id<MTLLibrary> lib, const char *name) {
+    NSError *err = nil;
+    id<MTLFunction> f = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+    id<MTLComputePipelineState> p = f ? [device newComputePipelineStateWithFunction:f error:&err] : nil;
+    if (!p) {
+        snprintf(errbuf, sizeof errbuf, "metal: cannot build pipeline %s: %s", name,
+                 err ? err.localizedDescription.UTF8String : "no such function");
+        rt_error(errbuf);
+    }
+    return p;
+}
+
+static int metal_ready(void) {
+    if (metal_state) return metal_state > 0;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        metal_log = getenv("TERN_METAL_LOG") && *getenv("TERN_METAL_LOG") == '1';
+        page_size = (size_t)getpagesize();
+        device = MTLCreateSystemDefaultDevice();
+        if (!device) {
+            metal_state = -1;
+            return 0;
+        }
+        queue = [device newCommandQueue];
+        NSError *err = nil;
+        MTLCompileOptions *opts = [MTLCompileOptions new];
+        id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:msl_source]
+                                                  options:opts
+                                                    error:&err];
+        if (!lib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/matmul.metal");
+        }
+        for (int i = 0; i < NCONFIGS; i++) mm_pso[i] = pipeline(lib, CONFIGS[i].name);
+        transpose_pso = pipeline(lib, "transpose_idx");
+        bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
+        metal_state = 1;
+        if (metal_log)
+            fprintf(stderr, "tern: metal ready on %s in %.1f ms\n", device.name.UTF8String,
+                    (now_ns() - t0) / 1e6);
+    }
+    return 1;
+}
+
+static void need_gpu(const char *what) {
+    if (!metal_ready()) {
+        snprintf(errbuf, sizeof errbuf, "%s: no Metal GPU available", what);
+        rt_error(errbuf);
+    }
+}
+
+// A no-copy view of the whole pages around [p, p + n); *off = p's offset in it.
+static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    uintptr_t base = (uintptr_t)p & ~(uintptr_t)(page_size - 1);
+    uintptr_t end = ((uintptr_t)p + (n ? n : 1) + page_size - 1) & ~(uintptr_t)(page_size - 1);
+    *off = (uintptr_t)p - base;
+    id<MTLBuffer> b = [device newBufferWithBytesNoCopy:(void *)base
+                                                length:end - base
+                                               options:MTLResourceStorageModeShared
+                                           deallocator:nil];
+    if (!b) rt_error("metal: cannot map memory for the GPU");
+    return b;
+}
+
+// ---- shapes and results
+
+static ints_t *ints_new(int64_t len) {
+    ints_t *y = rt_alloc_atomic(sizeof *y + sizeof(int64_t) * (len ? len : 1));  // header and data
+    y->len = len;
+    y->v = (int64_t *)(y + 1);
+    return y;
+}
+
+// tokens in an ints of length len that holds T vectors of n values each
+static int64_t tokens(const char *what, int64_t len, int64_t n, const trits_t *w) {
+    if (n <= 0 || len % n)
+        fail(what, w->rows, w->cols, len);
+    // int32 accumulators: |sum| <= n * 128
+    if (n > ((int64_t)1 << 23)) rt_error("matmul: matrix too large for 32-bit accumulators");
+    return len / n;
+}
+
+#define FWD_SHAPE "matmul: (%lld, %lld) matrix with ints of length %lld (need a multiple of the column count)"
+#define BWD_SHAPE "matmul_t: (%lld, %lld) matrix with ints of length %lld (need a multiple of the row count)"
+
+// by sweeping TERN_METAL_CONFIG over 768x768, 2048x768, 768x2048 at T = 1, 16, 512: few
+// tokens want a K split inside the threadgroup (more threads per row), many want 8 tokens
+// per thread (each table lookup reads 16 contiguous bytes)
+static int pick_config(int64_t T) {
+    if (T <= 1) return 0;
+    if (T <= 4) return 1;
+    if (T <= 16) return 7;
+    return 8;
+}
+
+// Y (T x rows) = idx (rows x cols, in the CPU layout) applied to X (T x cols); idx_buf
+// may already hold the weights (transposed product). Enqueued on cb.
+static void encode_mm(id<MTLCommandBuffer> cb, id<MTLBuffer> idx_buf, NSUInteger idx_off, int64_t rows,
+                      int64_t cols, int64_t blocks, int64_t groups, const ints_t *x, ints_t *y, int64_t T) {
+    NSUInteger x_off, y_off;
+    id<MTLBuffer> xb = view(x->v, sizeof(int64_t) * x->len, &x_off);
+    id<MTLBuffer> yb = view(y->v, sizeof(int64_t) * y->len, &y_off);
+    int ci = getenv("TERN_METAL_CONFIG") ? atoi(getenv("TERN_METAL_CONFIG")) : pick_config(T);
+    if (ci < 0 || ci >= NCONFIGS) ci = pick_config(T);
+    const mm_config *c = &CONFIGS[ci];
+    struct { uint32_t rows, cols, blocks, groups, T; } p = {
+        (uint32_t)rows, (uint32_t)cols, (uint32_t)blocks, (uint32_t)groups, (uint32_t)T};
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:mm_pso[ci]];
+    [enc setBuffer:idx_buf offset:idx_off atIndex:0];
+    [enc setBuffer:xb offset:x_off atIndex:1];
+    [enc setBuffer:yb offset:y_off atIndex:2];
+    [enc setBuffer:bad_flag offset:0 atIndex:3];
+    [enc setBytes:&p length:sizeof p atIndex:4];
+    int64_t tok = (int64_t)c->tt * c->ts;
+    [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((blocks + c->rb - 1) / c->rb), (NSUInteger)((T + tok - 1) / tok), 1)
+        threadsPerThreadgroup:MTLSizeMake(64 * (NSUInteger)(c->ts * c->ks), 1, 1)];
+    [enc endEncoding];
+}
+
+static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
+    *(volatile uint32_t *)bad_flag.contents = 0;
+    int64_t t1 = now_ns();
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+        snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
+        rt_error(errbuf);
+    }
+    if (*(volatile uint32_t *)bad_flag.contents) {
+        snprintf(errbuf, sizeof errbuf, "%s: activations must be int8", what);
+        rt_error(errbuf);
+    }
+    if (metal_log)
+        fprintf(stderr, "tern: %s %.1f us (encode %.1f us, GPU %.1f us)\n", what, (now_ns() - t0) / 1e3,
+                (t1 - t0) / 1e3, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+}
+
+// ---- GPU builtins
+
+static ints_t *matmul_gpu(const trits_t *w, const ints_t *x, const char *what) {
+    int64_t T = tokens(FWD_SHAPE, x->len, w->cols, w);
+    need_gpu(what);
+    ints_t *y = ints_new(T * w->rows);
+    if (!y->len) return y;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        NSUInteger off;
+        id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &off);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        encode_mm(cb, wb, off, w->rows, w->cols, w->blocks, w->groups, x, y, T);
+        run(cb, what, t0);
+    }
+    return y;
+}
+
+ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x) { return matmul_gpu(w, x, "matmul"); }
+
+ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
+    int64_t T = tokens(BWD_SHAPE, e->len, w->rows, w);
+    need_gpu("matmul_t");
+    ints_t *y = ints_new(T * w->cols);
+    if (!y->len) return y;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        // W^T in the same layout, built on the GPU into a scratch buffer, then the forward kernel
+        int64_t blocks_t = (w->cols + 63) / 64, groups_t = (w->rows + 11) / 12 * 4;
+        size_t need = (size_t)(blocks_t * groups_t * 64);
+        if (!idx_t_scratch || idx_t_scratch.length < need)
+            idx_t_scratch = [device newBufferWithLength:need options:MTLResourceStorageModePrivate];
+        NSUInteger off;
+        id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &off);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        struct { uint32_t rows, cols, groups, blocks_t, groups_t; } p = {
+            (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)blocks_t, (uint32_t)groups_t};
+        [enc setComputePipelineState:transpose_pso];
+        [enc setBuffer:wb offset:off atIndex:0];
+        [enc setBuffer:idx_t_scratch offset:0 atIndex:1];
+        [enc setBytes:&p length:sizeof p atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(64, (NSUInteger)(blocks_t * groups_t), 1)
+            threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
+        [enc endEncoding];
+        encode_mm(cb, idx_t_scratch, 0, w->cols, w->rows, blocks_t, groups_t, e, y, T);
+        run(cb, "matmul_t", t0);
+    }
+    return y;
+}
+
+// ---- CPU builtins (the NEON matvec kernel per token: the reference for the GPU)
+
+static void check_int8(const char *what, const ints_t *x) {
+    int64_t bad = 0;
+    for (int64_t i = 0; i < x->len; i++) bad |= (x->v[i] + 128) >> 8;  // nonzero unless int8
+    if (bad) {
+        snprintf(errbuf, sizeof errbuf, "%s: activations must be int8", what);
+        rt_error(errbuf);
+    }
+}
+
+static ints_t *matmul_cpu(const trits_t *w, const ints_t *x, int64_t T) {
+    ints_t *y = ints_new(T * w->rows);
+    for (int64_t t = 0; t < T; t++) {
+        ints_t xt = {w->cols, x->v + t * w->cols};
+        ints_t *yt = rt_matvec_cpu(w, &xt);
+        memcpy(y->v + t * w->rows, yt->v, sizeof(int64_t) * w->rows);
+    }
+    return y;
+}
+
+ints_t *rt_matmul_cpu(const trits_t *w, const ints_t *x) {
+    int64_t T = tokens(FWD_SHAPE, x->len, w->cols, w);
+    check_int8("matmul", x);
+    return matmul_cpu(w, x, T);
+}
+
+// W^T (cols x rows) in the kernel layout, built on the CPU from W's
+static trits_t *transpose_cpu(const trits_t *w) {
+    trits_t *t = rt_alloc(sizeof *t);
+    t->rows = w->cols, t->cols = w->rows;
+    t->blocks = (t->rows + 63) / 64, t->groups = (t->cols + 11) / 12 * 4;
+    size_t size = (size_t)(t->blocks * t->groups * 64);
+    t->idx = rt_alloc_atomic(size ? size : 1);
+    memset(t->idx, 13, size);
+    // contribution of each source pattern's digit k to the target pattern, per r % 3
+    static int8_t add[27][3][3];
+    for (int e = 0; e < 27; e++)
+        for (int k = 0; k < 3; k++)
+            for (int m = 0, p = 1; m < 3; m++, p *= 3) add[e][k][m] = (int8_t)((e / (k ? k == 1 ? 3 : 9 : 1) % 3 - 1) * p);
+    for (int64_t r = 0; r < w->rows; r++) {
+        const uint8_t *src = w->idx + (r / 64) * w->groups * 64 + r % 64;
+        uint8_t *dst = t->idx + r / 3 * 64;
+        int m = (int)(r % 3);
+        for (int64_t g = 0; g * 3 < w->cols; g++) {
+            int e = src[g * 64];
+            for (int k = 0; k < 3 && 3 * g + k < w->cols; k++) {
+                int64_t c = 3 * g + k;
+                dst[(c / 64) * t->groups * 64 + c % 64] += add[e][k][m];
+            }
+        }
+    }
+    return t;
+}
+
+ints_t *rt_matmul_t_cpu(const trits_t *w, const ints_t *e) {
+    int64_t T = tokens(BWD_SHAPE, e->len, w->rows, w);
+    check_int8("matmul_t", e);
+    return matmul_cpu(transpose_cpu(w), e, T);
+}
+
+// ---- TERN_DEVICE dispatch
+
+static int use_gpu(int64_t work) {
+    int mode = device_mode();
+    return mode == DEV_GPU || (mode == DEV_AUTO && work >= AUTO_MIN_WORK && metal_ready());
+}
+
+ints_t *rt_matmul(const trits_t *w, const ints_t *x) {
+    int64_t work = w->rows * x->len;  // rows * cols * T
+    return use_gpu(work) ? rt_matmul_gpu(w, x) : rt_matmul_cpu(w, x);
+}
+
+ints_t *rt_matmul_t(const trits_t *w, const ints_t *e) {
+    int64_t work = w->cols * e->len;
+    return use_gpu(work) ? rt_matmul_t_gpu(w, e) : rt_matmul_t_cpu(w, e);
+}
+
+static ints_t *matvec_hook(const trits_t *w, const ints_t *x) {
+    if (device_mode() != DEV_GPU) return NULL;
+    if (x->len != w->cols || !w->cols) return NULL;  // the CPU path reports the error
+    return matmul_gpu(w, x, "matvec");
+}
+
+__attribute__((constructor)) static void install_hook(void) { rt_matvec_hook = matvec_hook; }

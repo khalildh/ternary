@@ -287,7 +287,7 @@ static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
     }
 }
 
-ints_t *rt_matvec(const trits_t *w, const ints_t *x) {
+ints_t *rt_matvec_cpu(const trits_t *w, const ints_t *x) {
     if (x->len != w->cols)
         fail("matvec: (%s%lld, %lld) matrix with length-%lld vector", "", w->rows, w->cols, x->len);
     // scratch: x8 (activations as int8, 48 per 16 groups), lh, then the tables; reused
@@ -334,6 +334,15 @@ ints_t *rt_matvec(const trits_t *w, const ints_t *x) {
         tern_matvec_kernel(w->idx, luts, w->blocks, w->groups, y->v);
     }
     return y;
+}
+
+// Set by tern/rt_metal.m (at load, no Metal work): routes matvec to the GPU when
+// TERN_DEVICE=gpu; returns NULL to keep the NEON kernel.
+ints_t *(*rt_matvec_hook)(const trits_t *w, const ints_t *x);
+
+ints_t *rt_matvec(const trits_t *w, const ints_t *x) {
+    ints_t *y = rt_matvec_hook ? rt_matvec_hook(w, x) : NULL;
+    return y ? y : rt_matvec_cpu(w, x);
 }
 
 int64_t rt_clock_ns(void) {
