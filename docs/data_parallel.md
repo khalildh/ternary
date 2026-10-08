@@ -40,7 +40,12 @@ int8 vectors; when some s·x is not int8, three balanced base-32 digits, one mat
 recombined exactly). rt_metal.m is unchanged. The GPU work runs on the calling thread
 while the CPU workers run on GCD threads; the CPU side waits for it only before the first
 reduction. Worker threads never allocate from the garbage collector (only the calling thread
-does, for the GPU's inputs and outputs), and the inputs stay reachable from the caller.
+does, for the GPU's inputs and outputs), and every heap object they touch is rooted in a
+stack-allocated record of the calling thread. While it waits for the workers, the calling
+thread is GC-safe (`rt_gc_enter_safe` / `rt_gc_leave_safe`), so other tasks (tern/rt_conc.c)
+can allocate and collect meanwhile: the collector does not move objects, and the objects the
+workers write (W's index bytes, accumulators, dX) hold no pointers. Tested with a concurrently
+allocating task, also under `TERN_GC_STRESS=1`.
 
 ## Memory (peak extra, beyond the inputs and the dX result)
 

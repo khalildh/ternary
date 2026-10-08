@@ -28,8 +28,10 @@
 // before the first reduction.
 //
 // Threads never allocate from the collector: everything they touch is malloc'd or was
-// allocated (and is kept reachable) by the calling thread, which alone calls rt_alloc
-// (GPU path). Kernels run single-threaded inside each worker (rt_train.c's raw entry
+// allocated (and is kept reachable, rooted in the stack-allocated dp_t) by the calling thread,
+// which alone calls rt_alloc (GPU path). While it waits for the workers the calling thread is
+// GC-safe (rt_gc_enter_safe / rt_gc_leave_safe, tern/rt_gc.c), so other tasks can collect;
+// the objects the workers write hold no pointers, and the collector does not move objects. Kernels run single-threaded inside each worker (rt_train.c's raw entry
 // points), so this composes with TERN_THREADS kernel threading without oversubscription:
 // data parallelism uses the per-worker serial kernels, never the threaded ones.
 
@@ -50,6 +52,8 @@ void *rt_alloc_atomic(size_t n);
 void *rt_alloc_atomic_zeroed(size_t n);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
+void rt_gc_enter_safe(void);
+void rt_gc_leave_safe(void);
 
 // tern/rt_train.c hooks (single-threaded, malloc only)
 void rt_train_dp_init(void);
@@ -122,9 +126,10 @@ trits_t *rt_ints_trits(const ints_t *v, int64_t cols) {
 
 enum { PH_PREP, PH_GRAD, PH_STATS, PH_UPDATE };
 
-typedef struct {
+typedef struct {  // lives on the calling thread's stack: the collector sees its heap pointers
     trits_t *w;
     void *st;
+    const void *E, *sv, *X, *dx_obj;  // roots (heap objects the workers read / write)
     int64_t T, out, in, R, eta, gamma;
     const int8_t *e8, *x8;
     const int64_t *s;
@@ -319,13 +324,15 @@ static ints_t *backward_dp(trits_t *w, void *st, const trits_t *E, const ints_t 
         FAIL("%s: gradient may overflow int32", what);
     }
     rt_train_dp_init();
-    dp_t *p = calloc(1, sizeof *p);
-    if (!p) rt_error("out of memory");
+    dp_t dp;
+    memset(&dp, 0, sizeof dp);
+    dp_t *p = &dp;
+    p->E = E, p->sv = s, p->X = X;
     p->w = w, p->st = st, p->T = T, p->out = out, p->in = in, p->R = (out + 63) / 64 * 64;
     p->eta = eta, p->gamma = gamma, p->x8 = x8, p->s = s->v, p->nw = (int)workers;
     p->e8 = rt_train_dense(E);
     ints_t *dx = ints_new(T * in);
-    p->dx = dx->v;
+    p->dx = dx->v, p->dx_obj = dx;
     int64_t tcpu = gpu ? T * workers / (workers + 1) : T;  // the GPU is one more equal worker
     for (int i = 0; i <= p->nw; i++) p->sh[i] = tcpu * i / p->nw;
     for (int i = 0; i < p->nw; i++) p->col[i] = xmalloc(sizeof(int32_t) * (size_t)p->R);
@@ -337,13 +344,17 @@ static ints_t *backward_dp(trits_t *w, void *st, const trits_t *E, const ints_t 
         int64_t *g = gpu_shard(p, tcpu);  // meanwhile, on this thread (the only one that allocates)
         p->gpu_g = g;
         dispatch_semaphore_signal(done);
+        rt_gc_enter_safe();  // blocking: other tasks may collect meanwhile (we hold no unscanned roots)
         dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+        rt_gc_leave_safe();
         free(g);
-    } else {
+    } else {  // the driver and the workers only use malloc'd memory and objects rooted in dp
+        rt_gc_enter_safe();
         driver(p);
+        rt_gc_leave_safe();
     }
     for (int i = 0; i < p->nw; i++) free(p->col[i]);
-    free((void *)p->e8), free(x8), free(p);
+    free((void *)p->e8), free(x8);
     return dx;
 }
 

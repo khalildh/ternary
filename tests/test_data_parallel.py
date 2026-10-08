@@ -68,8 +68,24 @@ def reference(W, data, eta, gamma):
     return res
 
 
-def program(d, o, steps, eta, gamma, configs):
-    lines = []
+CHURN = """fn churn(n, out) {
+    let k = 0
+    let acc = 0
+    while k < n {
+        let l = [k, k + 1]
+        push(l, k)
+        acc = acc + len(l)
+        k = k + 1
+    }
+    send(out, acc)
+}
+let done = chan()
+let task = spawn churn(300000, done)"""
+
+
+def program(d, o, steps, eta, gamma, configs, churn=False):
+    """churn: a concurrent task allocates all along (the collector runs while workers do)."""
+    lines = [CHURN] if churn else []
     for k in range(steps):
         lines += [f'let E{k} = load_trits("{d}/e{k}.npy")', f'let s{k} = load_ints("{d}/s{k}.npy")',
                   f'let X{k} = load_ints("{d}/x{k}.npy")']
@@ -81,10 +97,12 @@ def program(d, o, steps, eta, gamma, configs):
                       f'save_ints("{o}/{name}_{k}_a.npy", acc_ints(S_{name}))',
                       f'save_ints("{o}/{name}_{k}_s.npy", train_stats(S_{name}))',
                       f'save_ints("{o}/{name}_{k}_dx.npy", dx_{name}_{k})']
+    if churn:
+        lines.append("print(recv(done))")
     return "\n".join(lines)
 
 
-def check_case(tmp_path, W, data, eta, gamma, gpu, **env):
+def check_case(tmp_path, W, data, eta, gamma, gpu, churn=False, **env):
     d, o = tmp_path / "in", tmp_path / "out"
     d.mkdir(), o.mkdir()
     np.save(d / "w.npy", W)
@@ -93,7 +111,7 @@ def check_case(tmp_path, W, data, eta, gamma, gpu, **env):
     configs = [(f"c{w}", "bitlinear_backward_dp", w) for w in CPU_WORKERS]
     if gpu:
         configs += [(f"g{w}", "bitlinear_backward_dp_gpu", w) for w in GPU_WORKERS]
-    build(program(d, o, len(data), eta, gamma, configs), tmp_path / "prog")
+    build(program(d, o, len(data), eta, gamma, configs, churn), tmp_path / "prog")
     r = run_exe(tmp_path / "prog", **env)
     assert r.returncode == 0, r.stderr
     ref = reference(W, data, eta, gamma)
@@ -136,6 +154,15 @@ def test_bit_identical_many_panels(tmp_path, tmp_path_factory):
     gpu = has_gpu(str(tmp_path_factory.mktemp("probe")))
     ref = check_case(tmp_path, W, data, 1 << 16, 6554, gpu, TERN_DP_PANEL_MB="1")
     assert ref[-1][2][1] > 0
+
+
+@needs_arm64
+@pytest.mark.parametrize("stress", ["0", "1"])
+def test_bit_identical_with_concurrent_task(stress, tmp_path, tmp_path_factory):
+    """Another task allocates (and collects, TERN_GC_STRESS) while the workers run."""
+    W, data = make_case(np.random.default_rng(11), 96, 80, 45, 3)
+    gpu = has_gpu(str(tmp_path_factory.mktemp("probe")))
+    check_case(tmp_path, W, data, 1 << 16, 6554, gpu, churn=True, TERN_GC_STRESS=stress)
 
 
 def interp(src):
