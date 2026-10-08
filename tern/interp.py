@@ -6,12 +6,16 @@ import time
 
 from . import ffi
 from . import intops
+from . import intops_train
+from . import intops_bwd
 from . import numbers
 from . import parallel
 from . import parser as P
 from . import tasks
+from . import stdlib
 from . import tensors
 from . import trainops
+from . import dp
 from . import tvec
 from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
@@ -86,7 +90,9 @@ def to_float(x):
 
 
 def length(x):
-    if isinstance(x, (list, str)):
+    if isinstance(x, str):
+        return stdlib.str_len(x)  # UTF-8 bytes
+    if isinstance(x, list):
         return len(x)
     if isinstance(x, tensors.IntVector):
         return len(x.values)
@@ -115,7 +121,7 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
-def builtins(out):
+def builtins(out, argv=()):
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -156,8 +162,12 @@ def builtins(out):
                                    tensors.argmax)},
         **tvec.BUILTINS,
         **trainops.BUILTINS,
+        **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
+        **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
+        **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
+        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
@@ -170,11 +180,11 @@ TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "j
 
 class Interpreter:
     """seed: None runs tasks in a fixed FIFO order; an int picks a reproducible random schedule
-    (see tern/tasks.py)."""
+    (see tern/tasks.py). argv: what args() returns."""
 
-    def __init__(self, out=print, seed=None):
+    def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out))
+        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.in_parallel = 0
@@ -183,6 +193,10 @@ class Interpreter:
         self.globals.vars.update({
             name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
             for name in TASK_BUILTINS})
+        string_join = stdlib.join
+        task_join = self.globals.vars["join"]
+        # join(task) joins a task; join(parts, sep) is the standard library's string join
+        self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
 
     def scheduler(self):
         if self.sched is None:
@@ -434,6 +448,11 @@ class Interpreter:
                 return tvec.get(obj, i)
             except TernError as e:
                 raise TernError(str(e), pos) from None
+        if isinstance(obj, str):  # the UTF-8 byte at i
+            try:
+                return stdlib.str_index(obj, i)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
         if isinstance(obj, tensors.IntVector):
             obj = obj.values
         elif isinstance(obj, tensors.FloatVector):
@@ -470,6 +489,11 @@ class Interpreter:
         if ta is tvec.TVec and tb is tvec.TVec:
             try:
                 return tvec.binary(op, a, b)
+            except TernError as e:
+                raise TernError(str(e), pos) from None
+        if ta is str and tb is str:  # + concatenates, comparisons are bytewise
+            try:
+                return stdlib.str_binary(op, a, b)
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if ta is not tb or ta not in (int, Trit, Logic, float, *numbers.TYPES):

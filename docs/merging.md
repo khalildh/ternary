@@ -55,7 +55,13 @@ Never merge several branches and then check once: a failure must point at exactl
 
 Paste into agent instructions:
 
-> Before you report a task as done, run `uv run python scripts/check.py --no-history` in your
+> Before you report a task as done, first merge the latest `main` into your branch
+> (`git merge main` in your worktree; worktrees share the repository, so no pull is needed) and
+> resolve any conflicts yourself, keeping both sides' features. `main` moves while you work, and
+> you understand your change best. If you add syntax that binds names, teach the module resolver
+> (tern/modules.py) about it; if you add or change language features, update docs/LANGUAGE.md
+> (its code blocks run as tests). Report what conflicted and how you resolved it. Then
+> run `uv run python scripts/check.py --no-history` in your
 > worktree (`--quick` while iterating; the full run takes under a minute on an idle machine).
 > If `data/` is missing, run `ln -s /Volumes/PRO-G40/Code/ternary/data data` first and don't
 > commit the symlink. Every step must be PASS or SKIP; include the final `RESULT:` line and any

@@ -9,8 +9,8 @@
 Steps print one PASS / FAIL / SKIP line each; the exit code is 1 if any step failed.
 Every subprocess runs with a hard timeout (its whole process group is killed).
 
-Forward check: examples/forward.tern is compiled natively with its output paths pointed at
-a temp dir (data/check/forward/ is only read), and its 20 generated tokens must equal
+Forward check: examples/forward.tern is compiled natively and run with its output paths
+(program arguments) pointed at a temp dir (data/check/forward/ is only read), and its 20 generated tokens must equal
 tests/data/forward_tokens_ref.npy (the interpreter's output). Needs data/check/forward/
 (written by `uv run python -m phase0.check_forward`); skipped if it is missing.
 
@@ -131,16 +131,10 @@ def build(src_text, tmp, name):
     return exe
 
 
-def forward_program(tmp):
-    """examples/forward.tern reading data/check/forward/ by absolute path, writing to tmp, and
-    printing `BENCH <decoder steps> <ns>` for the decoding (prompt + generation, model load excluded)."""
+def forward_program():
+    """examples/forward.tern printing `BENCH <decoder steps> <ns>` for the decoding (prompt +
+    generation, model load excluded). Paths come from its arguments (forward_args)."""
     src = FORWARD_SRC.read_text()
-    for name in ("tern_tokens.npy", "tern_logits.npy"):
-        old = f'"data/check/forward/{name}"'
-        if old not in src:
-            raise RuntimeError(f"examples/forward.tern no longer writes {old}")
-        src = src.replace(old, json.dumps(str(Path(tmp) / name)))
-    src = src.replace('"data/check/forward/', json.dumps(str(FORWARD_DATA) + "/")[:-1])
     first_step = "let logits = step(prompt[0], 0)"
     save = "save_ints("
     if first_step not in src or save not in src:
@@ -150,18 +144,24 @@ def forward_program(tmp):
     return src[:i] + 'print("BENCH", pos, clock_ns() - bench_t0)\n' + src[i:]
 
 
+def forward_args(tmp):
+    """model, prompt (read from data/check/forward/), tokens and logits outputs (in tmp)."""
+    return [str(FORWARD_DATA / "model.npz"), str(FORWARD_DATA / "prompt.npy"),
+            str(Path(tmp) / "tern_tokens.npy"), str(Path(tmp) / "tern_logits.npy")]
+
+
 def step_forward(tmp, bench_runs):
     """Build and run the forward program; check its tokens. Returns timing runs for the bench."""
     if not (FORWARD_DATA / "model.npz").exists() or not (FORWARD_DATA / "prompt.npy").exists():
         return "SKIP", f"no model data in {rel(FORWARD_DATA)} (run `uv run python -m phase0.check_forward`, or symlink data/)", {}, []
     try:
-        exe = build(forward_program(tmp), tmp, "forward")
+        exe = build(forward_program(), tmp, "forward")
     except (RuntimeError, Timeout) as e:
         return "FAIL", str(e), {}, []
     timings = []
     for k in range(bench_runs):
         try:
-            code, out = run([str(exe)], FORWARD_TIMEOUT)
+            code, out = run([str(exe), *forward_args(tmp)], FORWARD_TIMEOUT)
         except Timeout as e:
             return "FAIL", str(e), {}, timings
         if code != 0:

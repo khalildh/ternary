@@ -1,6 +1,7 @@
 """Run a .tern file, or start a REPL with no arguments.
 
     uv run python -m tern examples/demo.tern
+    uv run python -m tern prog.tern a b c     # args() == ["a", "b", "c"]
 """
 
 import sys
@@ -36,7 +37,7 @@ def main():
         return repl()
     src = open(sys.argv[1]).read()
     try:
-        Interpreter().run_file(sys.argv[1])
+        Interpreter(argv=sys.argv[2:]).run_file(sys.argv[1])
     except TernError as e:  # errors in imported modules name their own file
         from .diagnostics import explain
         path = e.file or sys.argv[1]

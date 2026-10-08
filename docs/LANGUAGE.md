@@ -53,9 +53,10 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    write `100000.0` or `1.5 / 1000.0`.
 9. **No `+=`.** `x += 1` doesn't exist; write `x = x + 1`. Element assignment `a[i] = v` works
    on lists, `ints` and `floats` vectors (bounds-checked like reads), not on tvecs or strings.
-10. **Strings are opaque**: only literals, `print` and file paths. No concatenation (`"a" +
-    "b"`), no `==`, no indexing, no escapes (`"\n"` is a backslash and an n). Print several
-    values with `print(a, b, c)` (joined by single spaces).
+10. **Strings are bytes.** `+` concatenates and `==` / `<` compare, but `len(s)` and `s[i]` count
+    UTF-8 **bytes** (`s[i]` is an int 0..255), and `substr` offsets must fall on character
+    boundaries. Escapes are `\n \t \r \\ \"`. `str(x)` gives the text `print` would write;
+    `format("{} = {}", a, b)` formats. See tern/README.md "Standard library".
 11. **The compiler cannot `print` a list** (or a function, or `()`): loop and print elements.
     `print(len(l), l[0])` is fine.
 12. **No `for`, `break`, `continue`, lambdas, tuples, records you define, or string/float
@@ -74,8 +75,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     the `if` / `while` and assign inside.
 18. **Every variable has one type** in compiled code (`let x = 1` then `x = 1.5` is an error;
     a new `let x = 1.5` shadowing it is fine).
-19. **No `sqrt`, `pow`, `floor`, string formatting, input, or maps/dicts.** Write helpers (see
-    idioms).
+19. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
+    args, random numbers and time are in the standard library (tern/README.md).
 
 ---------------------------------------------------------------------------------------------
 
@@ -394,7 +395,7 @@ print(l[0], l[1], l[2], grid[1][0], len(grid))   # expect: 10 99 30 7 2
 ## 11. Numbers
 
 **int**: 40-trit balanced ternary (all arithmetic wraps modulo 3^40 into ±`INT_MAX`).
-`tern(n)` gives its `0t` text; `abs`, `min`, `max`, `sign` work on ints only.
+`tern(n)` gives its `0t` text; `sign` works on ints; `abs`, `min`, `max` on ints or floats.
 
 **float**: IEEE double. Only `+ - * /`, comparisons, unary `-`. `float(n)` converts an int,
 `int(x)` rounds to nearest (ties to even: `int(2.5) == 2`, `int(3.5) == 4`) and wraps. No math
@@ -448,7 +449,7 @@ Core (interpreter and compiler):
 | `print(a, ...)` | any printable → `()` | values joined by one space, newline. Compiled: no lists / fns / `()` |
 | `tern(n)` | int → str | balanced-ternary text, `tern(19) == "0t+-0+"` (as text) |
 | `sign(n)` | int → trit | `'-'`, `'0'` or `'+'` |
-| `abs(n)`, `min(a, b)`, `max(a, b)` | int → int | ints only (not floats) |
+| `abs(n)`, `min(a, b)`, `max(a, b)` | int or float | same type in, same type out |
 | `int(x)` | trit / float / tfloat / rational / decimal → int | trit → -1/0/1; others round to nearest (ties even), wrap |
 | `float(x)` | int / float / tfloat / rational / decimal → float | nearest double |
 | `logic(t)` | trit → logic | `'+'`→true, `'0'`→unknown, `'-'`→false |
@@ -471,7 +472,9 @@ multiplies), `load_model(path)` → model record (`.embed .norm .n_heads .layers
 Integer-only forward pass: `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`,
 `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows`. Training kernels:
 `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state`,
-`trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`.
+`trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`; `ints_trits(v, cols)` (inverse of
+`trits_ints`); data-parallel step `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` →
+dX and its `_gpu` variant (bit-identical for any worker count, `docs/data_parallel.md`).
 
 ## 14. Interpreter vs compiler
 
@@ -543,11 +546,6 @@ print(1.5e3)
 let total = 1 +
     2
 # error: unexpected 'newline'
-```
-
-```tern error
-print("a" + "b")
-# error: '+'
 ```
 
 ```tern error
@@ -704,16 +702,8 @@ fn isqrt(n) {
 print(sqrt(2.0), isqrt(99), int(sqrt(float(10000))))   # expect: 1.414213562373095 9 100
 ```
 
-FizzBuzz-style output. Strings can't be compared or concatenated, so a function returning
-`""` and testing `label(i) == ""` does not work:
-
-```tern error
-fn label(n) { return "" }
-if label(1) == "" { print(1) }
-# error: '=='
-```
-
-Return an int code and branch on it instead:
+FizzBuzz-style output (strings compare with `==`, so a label function would also work; this
+version branches on an int code):
 
 ```tern
 fn kind(n) {

@@ -32,8 +32,6 @@ def interp_error(src):
     ("print(1 + 1.5)", "type mismatch: int vs float", "float(n)"),
     ("let x = rational(1, 2)\nprint(x + 1)", "type mismatch: rational vs int", "rational(x)"),
     ("print(logic('+') & '+')", "type mismatch", "logic(t)"),
-    ("print(\"a\" + \"b\")", "'+' is not defined on str", "concatenated"),
-    ("print(\"a\" == \"b\")", "'==' is not defined on str", "compared"),
     ("print([1, 2])", "print is not defined on list[int]", "loop"),
     ("fn f(x) { x * 2 }\nprint(f(1))", "print is not defined on unit", "return"),
     ("print(prnt(1))", "undefined name 'prnt'", "did you mean 'print'"),
@@ -49,7 +47,6 @@ def interp_error(src):
     ("print(1 < 2 < 3)", "comparisons don't chain", "&"),
     ("print(match 1 <=> 2 { '-' => 1, '+' => 2 })", "non-exhaustive match: missing '0'", "'0'"),
     ("print(match 1 { 1 => 2 })", "non-exhaustive match on integers", "_"),
-    ("print(abs(1.5))", "type mismatch", "float(n)"),
     ("print(int(true))", "int() is not defined on logic", "match b"),
     ("print(1 < 2 <=> true)", "comparisons don't chain", None),
     ("print('+' * '+')", "'*' is not defined on trit", "int(t)"),
@@ -68,11 +65,8 @@ def test_checker_hints(src, message, hint):
     ("let x = unknown\nif x { print(1) }", "condition is unknown", "match"),
     ("let l = [1]\nprint(l[1])", "index 1 out of range", "short-circuit"),
     ("print(1 / 0)", "division by zero", "divisor"),
-    ("print(abs(1.5))", "abs() got float", "ints only"),
     ("print(logic(1))", "logic() needs a trit", "sign(n)"),
     ("print(1 + 1.5)", "'+' between int and float", "float(n)"),
-    ("print(\"a\" + \"b\")", "'+' between str and str", "concatenated"),
-    ("print(sqrt(2.0))", "undefined name 'sqrt'", "Newton"),
     ("let i = 0\nfor i { }", "expected end of statement", "while"),
 ])
 def test_interpreter_hints(src, message, hint):
