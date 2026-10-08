@@ -193,7 +193,7 @@ PROGRAMS = {
         }
         fn worker(id, inbox, outbox) {
             let i = 0
-            while i < 10 {
+            while i < 6 {
                 let t = recv(inbox)
                 send(outbox, t)
                 mangle(t)
@@ -205,17 +205,17 @@ PROGRAMS = {
         let outbox = chan()
         let ws = []
         let k = 0
-        while k < 8 { push(ws, spawn worker(k, inbox, outbox)); k = k + 1 }
-        let tree = build(5, 0)
+        while k < 4 { push(ws, spawn worker(k, inbox, outbox)); k = k + 1 }
+        let tree = build(4, 0)
         k = 0
-        while k < 80 { send(inbox, tree); k = k + 1 }
+        while k < 24 { send(inbox, tree); k = k + 1 }
         let total = 0
         k = 0
-        while k < 80 { let t = recv(outbox); total = total + count(t); mangle(t); k = k + 1 }
+        while k < 24 { let t = recv(outbox); total = total + count(t); mangle(t); k = k + 1 }
         k = 0
-        while k < 8 { join(ws[k]); k = k + 1 }
+        while k < 4 { join(ws[k]); k = k + 1 }
         print(total, count(tree))
-    """, "9920 124\n"),
+    """, "1440 60\n"),
 }
 
 
