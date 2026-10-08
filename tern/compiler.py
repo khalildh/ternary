@@ -22,9 +22,16 @@ Encodings chosen per value:
         tern/kernels.py): AND + CNT over 128 trits per instruction, no multiplies.
 
 Supported: int, trit, str, float, list, the model's records, trits, ints and
-float vectors; let / assignment; top-level functions (no closures); return,
+float vectors; let / assignment; functions and closures; return,
 if / else, while, match; and the builtins used by examples/forward.tern. Not yet:
-tfloat / rational / decimal, float-vector-by-scalar ops, closures.
+tfloat / rational / decimal, float-vector-by-scalar ops.
+
+- fn:   a pointer to a heap closure {code pointer, captured boxes...}; a call through a
+        value passes it in x15 and does `blr`. Variables a nested function captures live
+        in 8-byte heap boxes (fresh per execution of their `let`, so per loop iteration),
+        shared by every closure and the defining scope. Top-level functions are called
+        directly; used as values they are static closures. Function types are
+        monomorphic (unification over fn(params) -> ret).
 """
 
 import argparse
@@ -49,6 +56,11 @@ TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.
 
 def ListT(elem):
     return ("list", elem)
+
+
+def FnT(params, ret):
+    """A function value: a pointer to a closure {code, captured boxes...}."""
+    return ("fn", tuple(params), ret)
 
 
 # Record types produced by builtins. Field order must match the C structs in tern/rt.c.
@@ -87,7 +99,18 @@ def show_type(t):
     t = find(t)
     if isinstance(t, TVar):
         return "?"
+    if isinstance(t, tuple) and t[0] == "fn":
+        return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
     return f"list[{show_type(t[1])}]" if isinstance(t, tuple) else t
+
+
+def occurs(v, t):
+    t = find(t)
+    if t is v:
+        return True
+    if isinstance(t, tuple):
+        return any(occurs(v, c) for c in (t[1:2] if t[0] == "list" else (*t[1], t[2])))
+    return False
 
 
 class Checker:
@@ -117,22 +140,40 @@ class Checker:
         self.pending = []  # constraints waiting for a type to resolve: (fn() -> done?, pos, what)
         self.ret = None
         self.scopes = []
+        # closures: every binding has a key (id of its Let / Func node, or (id(func), i) for a
+        # parameter); bindings captured by a nested function live in heap boxes
+        self.defs = []  # parallel to scopes: name -> binding key
+        self.frames = []  # enclosing functions: (index of their first scope, captures or None)
+        self.boxed = set()  # binding keys captured by some nested function
+        self.alias = {}  # id(Let/Func) re-binding a name in the same scope -> the earlier key
+        self.relets = []  # (key, old type, new type, pos)
+        self.captures = {}  # id(nested Func) -> captured names, in closure-slot order
+        self.nested = []  # nested Func nodes
 
     def unify(self, a, b, pos):
         a, b = find(a), find(b)
         if a is b:
             return
-        if isinstance(a, TVar):
-            a.ref = b
-        elif isinstance(b, TVar):
-            b.ref = a
-        elif isinstance(a, tuple) and isinstance(b, tuple):
+        if isinstance(a, TVar) or isinstance(b, TVar):
+            v, t = (a, b) if isinstance(a, TVar) else (b, a)
+            if occurs(v, t):
+                raise TernError(f"recursive type: {show_type(t)}", pos)
+            v.ref = t
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "fn":
+            if len(a[1]) != len(b[1]):
+                raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
+            for x, y in zip(a[1], b[1]):
+                self.unify(x, y, pos)
+            self.unify(a[2], b[2], pos)
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0]:
             self.unify(a[1], b[1], pos)
         elif a != b:
             raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
 
     def resolve(self, node):
         t = find(self.types[id(node)])
+        if isinstance(t, tuple) and t[0] == "fn":
+            return t
         if isinstance(t, tuple):
             return ListT(INT if isinstance(find(t[1]), TVar) else find(t[1]))
         return INT if isinstance(t, TVar) else t  # unconstrained values default to int
@@ -153,16 +194,21 @@ class Checker:
                 if s.name in self.funcs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
-        self.scopes = [{}]
+        self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
             if not isinstance(s, P.Func):
                 self.stmt(s)
-        globals_ = self.scopes[0]
+        globals_, gdefs = self.scopes[0], self.defs[0]
         for params, ret, node in self.funcs.values():
             self.scopes, self.ret = [globals_, dict(zip(node.params, params))], ret
+            self.defs = [gdefs, {p: (id(node), i) for i, p in enumerate(node.params)}]
+            self.frames = [(1, None)]
             self.block(node.body)
-            if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in walk(node.body)):
+            if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
                 self.unify(ret, UNIT, node.pos)
+        for key, old, new, pos in self.relets:  # a captured binding keeps one type
+            if key in self.boxed:
+                self.unify(old, new, pos)
         while self.pending:
             remaining = [c for c in self.pending if not c[0]()]
             if len(remaining) == len(self.pending):
@@ -175,29 +221,74 @@ class Checker:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
 
     def lookup(self, name, pos):
-        for scope in reversed(self.scopes):
-            if name in scope:
-                return scope[name]
+        for j in range(len(self.scopes) - 1, -1, -1):
+            if name in self.scopes[j]:
+                if j > 0:  # scope 0 holds globals, which every function reads directly
+                    crossed = [caps for base, caps in self.frames if caps is not None and base > j]
+                    for caps in crossed:
+                        caps.setdefault(name)
+                    if crossed:
+                        self.boxed.add(self.defs[j][name])
+                return self.scopes[j][name]
         if name == "INT_MAX":
             return INT
         raise TernError(f"undefined name {name!r}", pos)
 
     def block(self, node):
         self.scopes.append({})
+        self.defs.append({})
         t = UNIT
         for s in node.stmts:
             t = self.stmt(s)
         self.scopes.pop()
+        self.defs.pop()
         return t
+
+    def bound(self, name):
+        return any(name in scope for scope in self.scopes)
+
+    def define(self, name, t, node):
+        """Bind name in the innermost scope. Re-binding a name in the same (non-global) scope
+        reuses the binding, as the interpreter's Env does, so closures see the new value."""
+        key = id(node)
+        if name in self.scopes[-1] and len(self.scopes) > 1:
+            old = self.defs[-1][name]
+            self.alias[key] = old
+            self.relets.append((old, self.scopes[-1][name], t, node.pos))
+            key = old
+        self.scopes[-1][name] = t
+        self.defs[-1][name] = key
+
+    def nested_func(self, s):
+        if s.name in ("print", "INT_MAX"):
+            raise TernError(f"{s.name!r} is already defined", s.pos)
+        if len(s.params) > 8:
+            raise TernError(f"{s.name}(): the compiler passes at most 8 arguments", s.pos)
+        ft = FnT([TVar() for _ in s.params], TVar())
+        self.define(s.name, ft, s)  # before the body, so the function can call itself
+        self.nested.append(s)
+        caps, saved = {}, self.ret
+        self.frames.append((len(self.scopes), caps))
+        self.scopes.append(dict(zip(s.params, ft[1])))
+        self.defs.append({p: (id(s), i) for i, p in enumerate(s.params)})
+        self.ret = ft[2]
+        self.block(s.body)
+        if isinstance(find(ft[2]), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
+            self.unify(ft[2], UNIT, s.pos)
+        self.scopes.pop()
+        self.defs.pop()
+        self.frames.pop()
+        self.ret = saved
+        self.captures[id(s)] = list(caps)
 
     def stmt(self, s):
         match s:
             case P.Let(name=name, value=value):
-                self.scopes[-1][name] = self.expr(value)
+                self.define(name, self.expr(value), s)
             case P.Assign(name=name, value=value, pos=pos):
                 self.unify(self.lookup(name, pos), self.expr(value), pos)
-            case P.Func(pos=pos):
-                raise TernError("the compiler supports top-level functions only", pos)
+            case P.Func():
+                self.nested_func(s)
             case P.Return(value=value, pos=pos):
                 if self.ret is None:
                     raise TernError("return outside a function", pos)
@@ -261,8 +352,9 @@ class Checker:
             case P.TritLit():
                 return TRIT
             case P.Name(name=name, pos=pos):
-                if name in self.funcs:
-                    raise TernError("functions are not values in compiled code", pos)
+                if name in self.funcs and not self.bound(name):
+                    params, ret, _ = self.funcs[name]
+                    return FnT(params, ret)  # a top-level function as a value
                 return self.lookup(name, pos)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
@@ -285,6 +377,8 @@ class Checker:
                 for a in args:
                     self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC), a.pos, "print"))
                 return UNIT
+            case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
+                return self.value_call(func, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
@@ -294,6 +388,8 @@ class Checker:
                 for a, p in zip(args, params):
                     self.unify(self.expr(a), p, a.pos)
                 return ret
+            case P.Call(func=P.Name(name=name), pos=pos):
+                raise TernError(f"undefined name {name!r}", pos)
             case P.Match(subject=subject, arms=arms, pos=pos):
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
@@ -305,6 +401,22 @@ class Checker:
             case P.Block():
                 return self.block(node)
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
+
+    def value_call(self, func, args, pos):
+        """Calling a function value (closure): f(x), adder(5)(10), fs[i](x)."""
+        ft = self.expr(func)
+        if len(args) > 8:
+            raise TernError("the compiler passes at most 8 arguments", args[8].pos)
+        t = find(ft)
+        if not isinstance(t, TVar) and not (isinstance(t, tuple) and t[0] == "fn"):
+            raise TernError(f"{show_type(t)} is not callable", pos)
+        if isinstance(t, tuple) and len(t[1]) != len(args):
+            raise TernError(f"function takes {len(t[1])} arguments, got {len(args)}", pos)
+        want = FnT([TVar() for _ in args], TVar())
+        self.unify(ft, want, pos)
+        for a, p in zip(args, want[1]):
+            self.unify(self.expr(a), p, a.pos)
+        return want[2]
 
     def polymorphic(self, name, args, pos):
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
@@ -329,6 +441,17 @@ class Checker:
                 raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
         self.when_known(ts[1], ints_like, pos, "save_ints()")
         return UNIT
+
+
+def own_nodes(node):
+    """walk() without descending into nested function definitions."""
+    yield node
+    for v in vars(node).values():
+        for c in v if isinstance(v, list) else [v]:
+            if isinstance(c, P.Arm):
+                yield from own_nodes(c.body)
+            elif isinstance(c, P.Node) and not isinstance(c, P.Func):
+                yield from own_nodes(c)
 
 
 def walk(node):
@@ -392,10 +515,13 @@ class CodeGen:
         self.epilogue = None
         # main-level variables that no function mentions can live in registers
         self.fn_names = set()
-        for _, _, node in checker.funcs.values():
+        for node in [node for _, _, node in checker.funcs.values()] + checker.nested:
             for n in walk(node.body):
                 if isinstance(n, (P.Name, P.Assign, P.Let)):
                     self.fn_names.add(n.name)
+        self.closures = []  # nested functions still to generate: (symbol, Func node)
+        self.static_closures = set()  # top-level functions used as values
+        self.env_where = None  # where the current closure's environment pointer lives
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -408,8 +534,12 @@ class CodeGen:
         return f"L{hint}{self.labels}"
 
     # -- storage
-    def declare(self, name):
-        if self.epilogue == "Lmain_ret" and name in self.fn_names:  # globals so functions can see them
+    def declare(self, name, boxed=False):
+        """Storage for a new binding; a boxed one is ("box", where the box pointer lives)."""
+        if not boxed and self.epilogue == "Lmain_ret" and name in self.fn_names:  # globals so functions can see them
+            old = self.scopes[-1].get(name)
+            if old and old[0] == "global" and len(self.scopes) == 1:
+                return old  # `let` again at top level: the same variable, as in the interpreter
             label = f"_g_{name}_{len(self.data)}"
             self.data.append(label)
             where = ("global", label)
@@ -420,6 +550,8 @@ class CodeGen:
         else:
             self.frame_slots += 1
             where = ("local", SAVE_AREA + 8 * self.frame_slots)
+        if boxed:
+            where = ("box", where)
         self.scopes[-1][name] = where
         return where
 
@@ -427,7 +559,8 @@ class CodeGen:
         self.scopes.append({})
 
     def pop_scope(self):
-        regs = [loc for kind, loc in self.scopes.pop().values() if kind == "reg"]
+        wheres = [w[1] if w[0] == "box" else w for w in self.scopes.pop().values()]
+        regs = [loc for kind, loc in wheres if kind == "reg"]
         self.free_regs = sorted(self.free_regs + regs, key=lambda r: int(r[1:]))
 
     def resolve(self, name):
@@ -443,8 +576,19 @@ class CodeGen:
         else:
             self.emit(f"sub x9, x29, #{loc}")
 
+    def box_ptr(self, where, reg):
+        """Load the address of a boxed / captured variable's cell into reg."""
+        if where[0] == "box":
+            self.load(where[1], reg)
+        else:  # ("cap", i): slot i of the closure environment
+            self.load(self.env_where, "x9")
+            self.emit(f"ldr {reg}, [x9, #{8 * (where[1] + 1)}]")
+
     def load(self, where, reg="x0"):
-        if where[0] == "reg":
+        if where[0] in ("box", "cap"):
+            self.box_ptr(where, "x9")
+            self.emit(f"ldr {reg}, [x9]")
+        elif where[0] == "reg":
             if where[1] != reg:
                 self.emit(f"mov {reg}, {where[1]}")
         elif where[0] == "global":
@@ -454,7 +598,10 @@ class CodeGen:
             self.emit(f"ldr {reg}, [x9]")
 
     def store(self, where):
-        if where[0] == "reg":
+        if where[0] in ("box", "cap"):
+            self.box_ptr(where, "x9")
+            self.emit("str x0, [x9]")
+        elif where[0] == "reg":
             self.emit(f"mov {where[1]}, x0")
         elif where[0] == "global":
             self.emit(f"adrp x9, {where[1]}@PAGE", f"str x0, [x9, {where[1]}@PAGEOFF]")
@@ -478,25 +625,44 @@ class CodeGen:
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, P.Func)], "Lmain_ret")
         for name, (_, _, node) in self.ck.funcs.items():
             self.scopes = [globals_, {}]
-            self.function(f"_f_{name}", node.params, node.body.stmts, f"Lret_{name}")
+            self.function(f"_f_{name}", node.params, node.body.stmts, f"Lret_{name}", node)
+        while self.closures:  # nested functions; generating one may queue more
+            symbol, node = self.closures.pop(0)
+            caps = self.ck.captures[id(node)]
+            self.scopes = [globals_, {name: ("cap", i) for i, name in enumerate(caps)}, {}]
+            self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=True)
         out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is \'0\' (unknown); use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
-        if self.data:
+        if self.data or self.static_closures:
             out += [".data", ".p2align 3"] + [f"{label}: .quad 0" for label in self.data]
+            out += [f"_c_{name}: .quad _f_{name}" for name in sorted(self.static_closures)]
         return "\n".join(out) + "\n"
 
-    def function(self, symbol, params, stmts, epilogue):
+    def function(self, symbol, params, stmts, epilogue, node=None, closure=False):
+        """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
         self.frame_slots, self.epilogue = 0, epilogue
         self.free_regs, self.used_regs, self.cold = list(CALLEE_SAVED), set(), []
-        for i, p in enumerate(params):
+        incoming = [(p, f"x{i}") for i, p in enumerate(params)]
+        if closure:
+            incoming.insert(0, ("%env", "x15"))
+        for p, src in incoming:
             where = self.declare(p)
             if where[0] == "reg":
-                self.emit(f"mov {where[1]}, x{i}")
+                self.emit(f"mov {where[1]}, {src}")
             else:
-                self.emit(f"sub x9, x29, #{where[1]}", f"str x{i}, [x9]")
+                self.emit(f"sub x9, x29, #{where[1]}", f"str {src}, [x9]")
+        self.env_where = self.resolve("%env") if closure else None
+        for i, p in enumerate(params):  # captured parameters move into heap boxes
+            if node is not None and (id(node), i) in self.ck.boxed:
+                inner = self.resolve(p)
+                self.new_box()
+                self.load(inner, "x1")
+                self.emit("str x1, [x0]")
+                self.store(inner)
+                self.scopes[-1][p] = ("box", inner)
         for s in stmts:
             self.stmt(s)
         self.emit("mov x0, #0")
@@ -529,6 +695,45 @@ class CodeGen:
                 self.emit("mov x0, #0")
         self.pop_scope()
 
+    def new_box(self, size=8):
+        """x0 = a fresh zeroed heap cell (clobbers caller-saved registers)."""
+        self.emit("mov x0, #1", f"mov x1, #{size}", "bl _calloc")
+
+    def let(self, s, name):
+        """Bind name to the value in x0 (a Let, or a nested Func's closure)."""
+        key = self.ck.alias.get(id(s), id(s))
+        if key in self.ck.boxed:
+            if id(s) in self.ck.alias:  # same binding as an earlier one in this scope
+                self.store(self.scopes[-1][name])
+            else:
+                self.push()
+                self.new_box()
+                self.emit("ldr x1, [sp], #16", "str x1, [x0]")
+                self.store(self.declare(name, boxed=True)[1])
+        else:
+            self.store(self.declare(name))
+
+    def nested_func(self, s):
+        """Build the closure {code, boxes of captured variables...} and bind it."""
+        key = self.ck.alias.get(id(s), id(s))
+        self_ref = key in self.ck.boxed and id(s) not in self.ck.alias
+        if self_ref:  # bind first: the closure may capture its own box (recursion)
+            self.new_box()
+            self.store(self.declare(s.name, boxed=True)[1])
+        caps = self.ck.captures[id(s)]
+        symbol = f"_cl{len(self.closures) + self.labels}_{s.name}"
+        self.labels += 1
+        self.closures.append((symbol, s))
+        self.new_box(8 * (len(caps) + 1))
+        self.emit(f"adrp x1, {symbol}@PAGE", f"add x1, x1, {symbol}@PAGEOFF", "str x1, [x0]")
+        for i, name in enumerate(caps):
+            self.box_ptr(self.resolve(name), "x1")
+            self.emit(f"str x1, [x0, #{8 * (i + 1)}]")
+        if self_ref:
+            self.store(self.resolve(s.name))
+        else:
+            self.let(s, s.name)
+
     @staticmethod
     def is_expr(s):
         return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While))
@@ -537,7 +742,9 @@ class CodeGen:
         match s:
             case P.Let(name=name, value=value):
                 self.expr(value)
-                self.store(self.declare(name))
+                self.let(s, name)
+            case P.Func():
+                self.nested_func(s)
             case P.Assign(name=name, value=value):
                 self.expr(value)
                 self.store(self.resolve(name))
@@ -621,9 +828,10 @@ class CodeGen:
                 or (isinstance(node, P.Literal) and isinstance(node.value, (float, str))))
 
     def mutates(self, node):
-        """Could evaluating node change a variable's value?"""
-        return any(isinstance(n, P.Assign) or (isinstance(n, P.Call) and isinstance(n.func, P.Name)
-                                               and n.func.name in self.ck.funcs) for n in walk(node))
+        """Could evaluating node change a variable's value? (Any call except a builtin's.)"""
+        return any(isinstance(n, P.Assign) or (isinstance(n, P.Call) and not (
+            isinstance(n.func, P.Name) and n.func.name not in self.ck.funcs and self.resolve(n.func.name) is None))
+            for n in walk(node))
 
     def operand(self, node, scratch, allow_zr=True):
         """Register holding a simple node's value (loading into scratch if needed)."""
@@ -640,10 +848,17 @@ class CodeGen:
                 self.emit(*mov_imm(scratch, struct.unpack("<q", struct.pack("<d", node.value))[0]))
             return scratch
         where = self.resolve(node.name)
+        if where is None:  # a top-level function as a value
+            self.static_closure(node.name, scratch)
+            return scratch
         if where[0] == "reg":
             return where[1]
         self.load(where, scratch)
         return scratch
+
+    def static_closure(self, name, reg):
+        self.static_closures.add(name)
+        self.emit(f"adrp {reg}, _c_{name}@PAGE", f"add {reg}, {reg}, _c_{name}@PAGEOFF")
 
     def operands(self, left, right):
         """Evaluate left then right; return (a, b, rc): registers for each, or rc = the constant
@@ -726,7 +941,11 @@ class CodeGen:
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
             case P.Name(name=name):
-                self.load(self.resolve(name))
+                where = self.resolve(name)
+                if where is None:
+                    self.static_closure(name, "x0")
+                else:
+                    self.load(where)
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -771,6 +990,8 @@ class CodeGen:
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", "mov x0, #0")
+            case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
+                self.value_call(func, args)
             case P.Call(func=P.Name(name=name), args=args):
                 self.call(name, args)
             case P.Match():
@@ -980,6 +1201,13 @@ class CodeGen:
             raise TernError(f"{name}(): the compiler passes at most 8 arguments", args[8].pos)
         self.load_args(args)
         self.emit(f"bl _f_{name}")
+
+    def value_call(self, func, args):
+        """Call a closure: callee first, then the arguments (as the interpreter evaluates them)."""
+        self.expr(func)
+        self.push()
+        self.load_args(args)
+        self.emit("ldr x15, [sp], #16", "ldr x9, [x15]", "blr x9")
 
     def match(self, node):
         self.expr(node.subject)
