@@ -57,6 +57,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import ffi
 from . import parser as P
 from .kernels import MATVEC_KERNEL
 from .runtime import INT_MAX, TernError
@@ -67,6 +68,7 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
+RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
@@ -78,6 +80,7 @@ TSTATE = "tstate"  # trit-update training state: pointer to a tstate_t in tern/r
 TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num_t in tern/rt_numbers.c
 NUMS = (TFLOAT, RATIONAL, DECIMAL)
 NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
+PTR = "ptr"  # an opaque C pointer from an extern function (tern/ffi.py)
 
 
 def ListT(elem):
@@ -216,12 +219,15 @@ class Checker:
         "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
         "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
         "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
+        # C FFI (tern/ffi.py): opaque pointers
+        "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
         self.funcs = {}  # name -> (params, ret, node)
+        self.externs = {}  # name -> P.ExternFn: C functions (tern/ffi.py)
         # constraints on types not known yet, as data so a generic function's can be copied per
         # instance: (kind, types, extra, pos, what); kind "allow" checks the kind of types[0]
         # against extra at the end, the others ("index", "field", "ints") wait for types[0]
@@ -418,8 +424,14 @@ class Checker:
     # -- program
     def program(self, prog):
         for s in prog.stmts:
+            for decl in s.fns if isinstance(s, P.Extern) else []:
+                ffi.check_decl(decl)
+                if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
+                    raise TernError(f"{decl.name!r} is already defined", decl.pos)
+                self.externs[decl.name] = decl
+        for s in prog.stmts:
             if isinstance(s, P.Func):
-                if s.name in self.funcs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
+                if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
                 self.parent[id(s)] = None
@@ -440,7 +452,7 @@ class Checker:
             self.generalize(group, [FnT(*self.funcs[n.name][:2]) for n in group], mark)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
-            if not isinstance(s, P.Func):
+            if not isinstance(s, (P.Func, P.Extern)):
                 self.stmt(s)
         for key, old, new, pos in self.relets:  # a captured binding keeps one type
             if key in self.boxed:
@@ -694,6 +706,8 @@ class Checker:
                 self.unify(self.lookup(name, pos), self.expr(value), pos)
             case P.Func():
                 self.nested_func(s)
+            case P.Extern(pos=pos):
+                raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value, pos=pos):
                 if self.ret is None:
                     raise TernError("return outside a function", pos)
@@ -751,6 +765,8 @@ class Checker:
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
                     return self.top_ref(name, node)  # a top-level function as a value
+                if name in self.externs and not self.bound(name):
+                    raise TernError(f"extern function {name!r} can only be called, not used as a value", pos)
                 return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
@@ -775,6 +791,13 @@ class Checker:
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.externs:
+                decl = self.externs[name]
+                if len(args) != len(decl.params):
+                    raise TernError(f"{name}() takes {len(decl.params)} arguments, got {len(args)}", pos)
+                for a, (_, t) in zip(args, decl.params):
+                    self.unify(self.expr(a), ffi.TYPES[t][0], a.pos)
+                return UNIT if decl.ret is None else ffi.TYPES[decl.ret][0]
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
@@ -1032,7 +1055,7 @@ class CodeGen:
     def program(self, prog):
         globals_ = {}
         self.scopes = [globals_]
-        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, P.Func)], "Lmain_ret")
+        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
         for _, _, node in self.ck.funcs.values():  # every non-generic function, used or not
             if not self.qvars(node):
                 self.instance(node, None)
@@ -1332,7 +1355,8 @@ class CodeGen:
     def mutates(self, node):
         """Could evaluating node change a variable's value? (Any call except a builtin's.)"""
         return any(isinstance(n, P.Assign) or (isinstance(n, P.Call) and not (
-            isinstance(n.func, P.Name) and n.func.name not in self.ck.funcs and self.resolve(n.func.name) is None))
+            isinstance(n.func, P.Name) and n.func.name not in self.ck.funcs and n.func.name not in self.ck.externs
+            and n.func.name != "ptr_str" and self.resolve(n.func.name) is None))  # C may fail or have effects
             for n in walk(node))
 
     def operand(self, node, scratch, allow_zr=True):
@@ -1689,6 +1713,8 @@ class CodeGen:
                     self.emit(f"mov x{i}, {r}")
 
     def call(self, name, args, fname=None):
+        if name in self.ck.externs:
+            return self.extern_call(self.ck.externs[name], args)
         if name in self.ck.funcs:
             return self.user_call(name, args, fname)
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
@@ -1716,9 +1742,67 @@ class CodeGen:
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
                 "save_int_rows": ["bl _rt_save_int_rows", "mov x0, #0"],
+                "ptr_null": ["mov x0, #0"],
+                "ptr_is_null": ["cmp x0, #0", "cset x0, eq", "lsl x0, x0, #1", "sub x0, x0, #1"],
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def cold_error(self, msg):
+        """A label for an out-of-line rt_error(msg)."""
+        label = self.new_label("ffierr")
+        lines, self.lines = self.lines, []
+        self.label(label)
+        self.string(msg)
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
+        return label
+
+    def extern_call(self, decl, args):
+        """A C function (tern/ffi.py): arguments are evaluated into x0..x(n-1) as tern slots, checked
+        and converted in place, then moved to their AAPCS64 registers: integers and pointers to
+        x0.., doubles to d0.. (numbered independently). The result is converted back into x0."""
+        name = decl.name
+        kinds = [ffi.TYPES[t][1] for _, t in decl.params]
+        self.load_args(args)
+        for i, k in enumerate(kinds):
+            if k == "i32":
+                self.emit(f"sxtw x9, w{i}", f"cmp x9, x{i}", f"b.ne {self.cold_error(ffi.arg_range_msg(name, i, k))}")
+            elif k == "u8":
+                self.emit(f"cmp x{i}, #255", f"b.hi {self.cold_error(ffi.arg_range_msg(name, i, k))}")
+            elif k == "bool":  # false -1 -> 0, true +1 -> 1, unknown is an error
+                self.emit(f"cbz x{i}, {self.cold_error(ffi.arg_unknown_msg(name, i))}", f"cmp x{i}, #0", f"cset x{i}, gt")
+        nf = 0
+        for i, k in enumerate(kinds):  # floats first: an integer moving down may overwrite their slot
+            if k in ffi.FLOAT_KINDS:
+                self.emit(f"fmov d{nf}, x{i}", *([f"fcvt s{nf}, d{nf}"] if k == "f32" else []))
+                nf += 1
+        ni = 0
+        for i, k in enumerate(kinds):  # x(ni) with ni <= i: later slots are not touched
+            if k not in ffi.FLOAT_KINDS:
+                if ni != i:
+                    self.emit(f"mov x{ni}, x{i}")
+                ni += 1
+        self.emit(f"bl _{name}")
+        rkind = None if decl.ret is None else ffi.TYPES[decl.ret][1]
+        if rkind is None:
+            self.emit("mov x0, #0")
+        elif rkind == "i64":
+            self.emit("cmp x0, x28", "ccmn x0, x28, #8, le", f"b.lt {self.cold_error(ffi.ret_range_msg(name))}")
+        elif rkind == "i32":
+            self.emit("sxtw x0, w0")
+        elif rkind == "u8":
+            self.emit("and x0, x0, #0xff")
+        elif rkind == "bool":
+            self.emit("tst x0, #0xff", "cset x0, ne", "lsl x0, x0, #1", "sub x0, x0, #1")
+        elif rkind == "f64":
+            self.emit("fmov x0, d0")
+        elif rkind == "f32":
+            self.emit("fcvt d0, s0", "fmov x0, d0")
+        elif rkind == "cstr":  # copied into collector memory; NULL is an error
+            self.string(name, "x1")
+            self.emit("bl _rt_ffi_str")
 
     def num_may_fail(self, node):
         """Could node raise a tfloat / rational / decimal error (division by zero, parse, overflow)?"""
@@ -1784,7 +1868,8 @@ def compile_source(src):
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M]
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_METAL_M,
+            RUNTIME_FFI_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -1823,7 +1908,8 @@ def build(src, out):
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
         subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
-                        *(a for f in FRAMEWORKS for a in ("-framework", f))], check=True)
+                        *(a for f in FRAMEWORKS for a in ("-framework", f)),
+                        *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
     return asm
 
 
