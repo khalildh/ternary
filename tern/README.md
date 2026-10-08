@@ -220,3 +220,45 @@ Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## User-defined types: records, sum types, tuples, pattern matching
+
+```
+type Point = { x: int, y: int }                      # record; field types are annotated
+type Pair[a, b] = { fst: a, snd: b }                 # generic record
+type Shape = Circle(float) | Rect(float, float) | Empty
+type Tree[a] = Leaf | Node(Tree[a], a, Tree[a])      # generic, recursive sum type
+type Op =                                            # multi-line: a leading | is allowed
+    | Plus
+    | Lit(int)
+
+let p = Point { x: 1, y: 2 }
+let q = Point { y: 5, ..p }                          # functional update: a copy with y replaced
+print(p.x, q, Circle(1.0), Empty, (1, "a").1)        # 1 Point { x: 1, y: 5 } Circle(1.0) Empty a
+let (d, m) = (17 / 5, 17 % 5)                         # tuples; let takes any irrefutable pattern
+let Point { x, .. } = p
+fn area(s) {
+    return match s {
+        Circle(r) if r > 0.0 => 3.0 * r * r,         # guard: a logic condition, as for `if`
+        Rect(w, h) => w * h,
+        _ => 0.0
+    }
+}
+```
+
+- `type` is a top-level declaration (a contextual word: `type` is still usable as a name). Type and constructor names start with an uppercase letter; type parameters are lowercase. Annotation types: `int float str trit logic tvec ints trits floats tfloat rational decimal`, `list[T]`, `(T, U)`, `fn(T, U) -> R`, declared types `Name[T, ...]`, and the declaration's parameters. Declarations may refer to each other in any order. Constructor names are global (unique across types) and cannot be re-bound as variables.
+- Records are immutable: no field assignment; `T { f: v, ..base }` builds an updated copy (`base` is evaluated first, then the fields in source order). A record literal must give every field (or `..base`), each once. `Name {` starts a record literal only when followed by `field:` or `..`, so `if Flag { x }` is still an `if`.
+- Constructors with fields are functions (`map(xs, Some)`), constructors without fields are values (`None`). Tuples: `(a, b, ...)` (2 or more items), `t.0`, `t.1` (write `(t.0).1` for nested), and patterns.
+- `match` patterns: literals (`'+'`, `true`, `3`, `-1`), `_`, a lowercase name (binds), constructors `Some(p)`, tuples `(p, q)`, records `P { x, y: p, .. }` (`x` alone binds field x; without `..` every field must be named), nested to any depth, and `pat if cond =>` guards. Arms are tried in order; bindings are scoped to the arm (closures may capture them).
+- **Exhaustiveness** is checked statically, before the program runs or compiles, by the same code for both (`tern/datatypes.py`, Maranget's usefulness algorithm with a witness): `non-exhaustive match: missing Some(None)`. Guarded arms do not count toward coverage. Trit / logic columns need all three values or a catch-all; integer columns need a catch-all. `let` patterns must be irrefutable (`refutable pattern in let: missing None`). Other static errors: unknown constructors, wrong arity, unknown record fields, a name bound twice in one pattern, patterns of different types in one column (`match patterns mix Option and Result`). The literal-only matches of before keep their parser checks and their code. Because guards are excluded, a match can never fall through at run time; the compiled code still has an error path ("no match arm").
+- A guard is a condition like `if`'s: it must be logic, and `unknown` is the run-time error "condition is unknown; use match to handle it" in both implementations.
+- `==` / `!=` are structural on records, sum values and tuples of the same type, and allowed when every component type supports `==` (int, trit, logic, float, tvec, tfloat / rational / decimal, other user types and tuples): so not with str, list or fn fields (a compile error; a run-time error in the interpreter). `<`, `<=>` ... are not defined on them.
+- `print` shows `Point { x: 1, y: 2 }`, `Some(Rect(1.0, 2.0))`, `None`, `(1, "s", '+')`: strings inside a value are quoted. The compiler rejects printing values that contain lists or functions (as for lists themselves).
+
+**Prelude** (in `tern/datatypes.py`, available to every program; a user definition of the same name wins): `type Option[a] = Some(a) | None`, `type Result[a, e] = Ok(a) | Err(e)`, and `unwrap_or(o, d)`, `is_some`, `is_none`, `map_option(o, f)`, `and_then(o, f)`, `ok_or(o, e)`, `is_ok`, `is_err`, `result_or(r, d)`, `map_result(r, f)`, `map_err(r, f)`, `and_then_result(r, f)`, `ok(r)` (→ Option). A missing value is `None`; `unknown` stays the logic value.
+
+**Types in the compiler.** Hindley-Milner as for the rest: `Option[a]` is a type constructor, constructors are instantiated afresh at each use, field access and `.0` wait until the operand's type is known, and generic functions over user types are monomorphized as usual. The interpreter is dynamically typed and does not check field annotations (a program that compiles behaves identically in both; `P { x: 1.5 }` for `x: int` is a compile error but runs in the interpreter).
+
+**Compiled representation.** Values are 8-byte slots. A record is an `rt_alloc` object with its fields in declaration order; a tuple likewise; a sum value is `{tag, fields...}` with tag = the constructor's index; a constructor without fields is a static `{tag}` object in the data section (outside the collector's heap, so ignored by it). A match evaluates the subject once, keeps it on the stack while each arm is tested (tag and literal compares along the pattern's path), binds the arm's variables like `let`s (heap boxes when captured), evaluates the guard, then runs the arm. `print` and `==` call helpers generated per ground type (`_tprintN`, `_teqN`); a constructor used as a function value is a static closure of a generated `_tk_Type_Ctor`.
+
+Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, type annotations outside `type` declarations, traits / type classes (so no `==` or `print` overloading per type), and a `?` operator for `Result`.

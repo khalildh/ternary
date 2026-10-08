@@ -4,6 +4,7 @@ import numpy as np
 
 import time
 
+from . import datatypes as D
 from . import intops
 from . import numbers
 from . import parser as P
@@ -48,6 +49,10 @@ TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "st
 
 
 def type_name(v):
+    if isinstance(v, (D.Variant, D.RecordVal)):
+        return v.tname
+    if isinstance(v, D.Constructor):
+        return "fn"
     return TYPE_NAMES.get(type(v), type(v).__name__)
 
 
@@ -145,10 +150,15 @@ class Interpreter:
     def __init__(self, out=print):
         self.globals = Env()
         self.globals.vars.update(builtins(out))
+        self.types = D.TypeEnv()  # user-defined types, kept across run() calls (REPL)
+        self.run(D.PRELUDE)
 
     def run(self, src):
         result = None
-        for stmt in P.parse(src).stmts:
+        prog = P.parse(src)
+        D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
+        self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
+        for stmt in prog.stmts:
             result = self.exec(stmt, self.globals)
         return result
 
@@ -173,6 +183,13 @@ class Interpreter:
                     self.block(body, env)
             case P.Block():
                 return self.block(node, env)
+            case P.TypeDecl():
+                pass  # registered before the program runs
+            case P.LetPat(pattern=pattern, value=value, pos=pos):
+                v, binds = self.eval(value, env), {}
+                if not D.match_pattern(pattern, v, binds):
+                    raise TernError(f"pattern does not match {D.show_inner(v)}", pos)
+                env.vars.update(binds)
             case _:
                 return self.eval(node, env)
         return None
@@ -214,6 +231,8 @@ class Interpreter:
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
             case P.Field(obj=obj, name=name, pos=pos):
                 rec = self.eval(obj, env)
+                if isinstance(rec, D.RecordVal) and name in rec.fields:
+                    return rec.fields[name]
                 if not isinstance(rec, tensors.Record) or name not in rec.fields:
                     raise TernError(f"{type_name(rec)} has no field {name!r}", pos)
                 return rec.fields[name]
@@ -221,7 +240,53 @@ class Interpreter:
                 return self.match(node, env)
             case P.Block():
                 return self.block(node, env)
+            case P.TupleLit(items=items):
+                return tuple(self.eval(i, env) for i in items)
+            case P.TupleIndex(obj=obj, index=i, pos=pos):
+                t = self.eval(obj, env)
+                if not isinstance(t, tuple):
+                    raise TernError(f"cannot take .{i} of {type_name(t)}", pos)
+                if i >= len(t):
+                    raise TernError(f"tuple index {i} out of range for length {len(t)}", pos)
+                return t[i]
+            case P.RecordLit():
+                return self.record(node, env)
         raise TernError(f"cannot evaluate {type(node).__name__}", node.pos)
+
+    def record(self, node, env):
+        """`T { f: v, ... }`, or `T { f: v, ..base }` (a copy of base with those fields replaced)."""
+        decl = self.types.decls.get(node.type_name)
+        if decl is None or decl.fields is None:
+            raise TernError(f"{node.type_name!r} is not a record type", node.pos)
+        fields = [f for f, _ in decl.fields]
+        base = None if node.base is None else self.eval(node.base, env)
+        values = {}
+        for f, v in zip(node.names, node.values):
+            if f not in fields:
+                raise TernError(f"{node.type_name} has no field {f!r}", v.pos)
+            if f in values:
+                raise TernError(f"field {f!r} given twice", v.pos)
+            values[f] = self.eval(v, env)
+        if node.base is not None:
+            if not (isinstance(base, D.RecordVal) and base.tname == node.type_name):
+                raise TernError(f"..{type_name(base)} in a {node.type_name} literal", node.base.pos)
+            return D.RecordVal(node.type_name, {f: values.get(f, base.fields[f]) for f in fields})
+        absent = [f for f in fields if f not in values]
+        if absent:
+            raise TernError(f"{node.type_name} literal is missing {', '.join(absent)}", node.pos)
+        return D.RecordVal(node.type_name, {f: values[f] for f in fields})
+
+    def equal(self, a, b, pos):
+        """Structural == on records, variants and tuples; fields compare with ==."""
+        if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
+            return all(self.equal(x, y, pos) for x, y in zip(a, b))
+        if isinstance(a, D.Variant) and isinstance(b, D.Variant) and a.tname == b.tname:
+            return a.tag == b.tag and all(self.equal(x, y, pos) for x, y in zip(a.args, b.args))
+        if isinstance(a, D.RecordVal) and isinstance(b, D.RecordVal) and a.tname == b.tname:
+            return all(self.equal(a.fields[f], b.fields[f], pos) for f in a.fields)
+        if isinstance(a, (tuple, D.Variant, D.RecordVal)) or isinstance(b, (tuple, D.Variant, D.RecordVal)):
+            raise TernError(f"'==' between {type_name(a)} and {type_name(b)}", pos)
+        return self.binary("==", a, b, pos) is TRUE
 
     def index(self, obj, i, pos):
         if type(i) is not int:
@@ -259,6 +324,10 @@ class Interpreter:
 
     def binary(self, op, a, b, pos):
         ta, tb = type(a), type(b)
+        if ta in (tuple, D.Variant, D.RecordVal) or tb in (tuple, D.Variant, D.RecordVal):
+            if op not in ("==", "!="):
+                raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
+            return truth(self.equal(a, b, pos) == (op == "=="))
         if tensors.FloatVector in (ta, tb):
             try:
                 return tensors.vector_op(op, a, b)
@@ -352,6 +421,15 @@ class Interpreter:
 
     def match(self, node, env):
         v = self.eval(node.subject, env)
+        if node.general:  # patterns that bind, guards (tern/datatypes.py)
+            for arm in node.arms:
+                binds = {}
+                if D.match_pattern(arm.pattern, v, binds):
+                    inner = Env(env)
+                    inner.vars.update(binds)
+                    if arm.guard is None or self.condition(arm.guard, inner):
+                        return self.eval(arm.body, inner)
+            raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
             if (kind == "wild"

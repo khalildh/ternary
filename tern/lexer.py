@@ -7,6 +7,7 @@ from .runtime import TernError, parse_ternary
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "true", "false", "unknown"}
 OPERATORS = ["<=>", "=>", "==", "!=", "<=", ">=", "<<", ">>",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_"]
+OPERATORS += [o for o in (":",) if o not in OPERATORS]  # user types: `x: int`, `Point { x: 1 }`
 
 
 @dataclass
