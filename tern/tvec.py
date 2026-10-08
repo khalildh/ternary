@@ -92,6 +92,23 @@ def get(v, i):
     return trit(v.get(i))
 
 
+def slice_(v, lo, hi):
+    """v[lo..hi]: trits lo <= i < hi as a new tvec (0 <= lo <= hi <= len; empty when lo == hi)."""
+    if not 0 <= lo <= hi <= v.len:
+        raise TernError(f"slice {lo}..{hi} out of range for length {v.len}")
+    m = (1 << (hi - lo)) - 1
+    return TVec(hi - lo, (v.p >> lo) & m, (v.n >> lo) & m)
+
+
+def with_(v, i, t):
+    """v[i] = t: a new tvec equal to v except at i (values are immutable; the variable is rebound)."""
+    if not 0 <= i < v.len:
+        raise TernError(f"index {i} out of range for length {v.len}")
+    bit = 1 << i
+    p, n = v.p & ~bit, v.n & ~bit
+    return TVec(v.len, p | bit if t.v == 1 else p, n | bit if t.v == -1 else n)
+
+
 def to_list(v):
     _need("tvec_list", v)
     return [trit(v.get(i)) for i in range(v.len)]

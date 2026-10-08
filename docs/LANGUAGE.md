@@ -52,7 +52,11 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    dot (`1.0`, `0.5`, not `1.` or `.5`) and **have no exponent**: `1e5` / `1.5e-3` are errors;
    write `100000.0` or `1.5 / 1000.0`.
 9. **No `+=`.** `x += 1` doesn't exist; write `x = x + 1`. Element assignment `a[i] = v` works
-   on lists, `ints` and `floats` vectors (bounds-checked like reads), not on tvecs or strings.
+   on lists, `ints` and `floats` vectors (bounds-checked like reads; **reference** semantics:
+   every alias sees the change) and on **tvec variables** (`v[i] = t`; **value** semantics: it
+   rebinds v, so `let w = v` or `-v` taken earlier keep the old trits, and it must be a plain
+   variable: `xs[0][1] = '+'` on a list of tvecs is an error). Not on strings.
+   Slices `a[lo..hi]` are half-open (`0 <= lo <= hi <= len`) and always a **new** value.
 10. **Strings are bytes.** `+` concatenates and `==` / `<` compare, but `len(s)` and `s[i]` count
     UTF-8 **bytes** (`s[i]` is an int 0..255), and `substr` offsets must fall on character
     boundaries. Escapes are `\n \t \r \\ \"`. `str(x)` gives the text `print` would write;
@@ -143,7 +147,7 @@ sum        = prod { ("+" | "-") prod } ;
 prod       = shift { ("*" | "/" | "%") shift } ;
 shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | postfix ;
-postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
+postfix    = primary { "(" [ args ] ")" | "[" expr [ ".." expr ] "]" | "." NAME } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
            | "(" expr ")" | "[" [ args ] "]" | match ;
 args       = expr { "," expr } ;                (all on one line)
@@ -173,7 +177,7 @@ expression and a `{ }` block used as a match arm evaluates to its last statement
 | `str` | `"text"` | `text` | opaque: print / paths only |
 | `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable by `push`, reference semantics |
 | `fn` | `fn name(...) { }` | — | first-class closures, generic |
-| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector |
+| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed trit vector, a value (`v[i] = t` rebinds v) |
 | `trits`, `ints`, `floats` | from model builtins | — | packed trit matrix, int vector, float vector |
 | records | `load_model`, `quantize`, ... | — | fields with `.name`; only builtins create them |
 | `()` (unit) | a call to a function with no `return` value | `()` | can't be printed in compiled code |
@@ -342,6 +346,13 @@ long as the calls run after both `fn` statements.
   list. Nested lists work: `m[i][j]`.
 - Strings: literals only; `print` them, or pass them as file paths. `len` of a string works only
   in the interpreter.
+- Slices `a[lo..hi]`: elements `lo <= i < hi` as a **new** value of the same type, for lists,
+  `ints`, `floats`, tvecs and strings. `0 <= lo <= hi <= len(a)` (no negative indices; else
+  "slice 2..5 out of range for length 4"); `a[n..n]` is empty. A list slice is a shallow copy:
+  changing the slice never changes `a`, but nested lists inside are shared. String slices count
+  UTF-8 **bytes** and both ends must fall on character boundaries (like `substr`). Slices can't
+  be assigned to (`a[0..2] = ...` is an error) and are not allowed in a `parallel for` body
+  (they allocate).
 
 ```tern
 let grid = [[1, 2], [3, 4]]
@@ -349,6 +360,14 @@ let l = [10, 20, 30]
 l[1] = 99                  # element assignment (lists, ints, floats; bounds-checked)
 grid[1][0] = 7
 print(l[0], l[1], l[2], grid[1][0], len(grid))   # expect: 10 99 30 7 2
+let s = l[1..3]            # a new list [99, 30]
+s[0] = 5
+print(s[0], l[1], len(l[3..3]), "héllo"[0..3])   # expect: 5 99 0 hé
+```
+
+```tern error
+print("héllo"[0..2])
+# error: slice 0..2 is not on a UTF-8 character boundary
 ```
 
 ## 11. Numbers
@@ -377,8 +396,9 @@ print(rational(7, 2) <=> rational(10, 3), float(rational(1, 4)))   # expect: '+'
 
 ## 12. Trit vectors (`tvec`)
 
-Fixed-length, immutable vectors of trits in the (p, n) bit-plane encoding (NEON-accelerated
-when compiled). Element 0 is printed first.
+Fixed-length vectors of trits in the (p, n) bit-plane encoding (NEON-accelerated when
+compiled). Element 0 is printed first. tvecs are **values**, like ints: `v[i] = t` changes the
+variable v and nothing else.
 
 | builtin / op | result |
 |---|---|
@@ -392,12 +412,52 @@ when compiled). Element 0 is printed first.
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
+| `v[lo..hi]` | a new tvec of trits `lo <= i < hi` (`0 <= lo <= hi <= len`; may be empty) |
+| `v[i] = t` | rebinds the variable v to v with trit i replaced (`0 <= i < len`) |
 
 ```tern
 let v = tvec(['+', '0', '-'])
 print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0+> <tvec 3:-+0>
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
+print(v[1..3], v[0..0], tvec_of(19)[0..4])   # expect: <tvec 2:0-> <tvec 0:> <tvec 4:+0-+>
 ```
+
+**Element assignment has value semantics.** `v[i] = t` never changes another variable, a list
+element, or a function argument's caller, even when they were copied from v or share its bit
+planes (`-v` shares them): it behaves exactly like `v = <v with trit i replaced>`. Only a plain
+variable can be assigned (`xs[0][1] = '+'` on a list of tvecs is an error: take it out, assign,
+store it back), and not inside a `parallel for` body. Compiled code makes this cheap with
+copy-on-write: the first write after v was shared copies the planes once, later writes to the
+same variable are in place, so a loop filling a tvec trit by trit is linear.
+
+```tern
+let v = tvec(['+', '0', '-'])
+let w = v
+let n = -v
+v[0] = '-'
+print(v, w, n)    # expect: <tvec 3:-0-> <tvec 3:+0-> <tvec 3:-0+>
+fn fill(len_, t) {
+    let r = tvec_zeros(len_)
+    let i = 0
+    while i < len_ {
+        r[i] = t
+        i = i + 1
+    }
+    return r
+}
+print(fill(4, '+'), tvec_count(fill(1000, '-'), '-'))   # expect: <tvec 4:++++> 1000
+```
+
+```tern error
+let xs = [tvec_zeros(3)]
+xs[0][1] = '+'
+# error: tvec element assignment needs a variable
+```
+
+No ordering: `<`, `<=`, `<=>` on tvecs are errors. Trit 0 is the *least* significant digit
+(`tvec_int`), so a lexicographic order from index 0 would disagree with the numeric one, and
+neither is the obvious meaning; compare `tvec_int(a) <=> tvec_int(b)` (≤ 40 trits) or write
+the loop you mean.
 
 ## 13. Builtins
 

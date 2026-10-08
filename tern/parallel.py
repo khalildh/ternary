@@ -138,6 +138,8 @@ def analyze(node):
                 bad("cannot call function values in the body", pos)
             case P.ListLit(pos=pos):
                 bad("cannot build lists in the body (it allocates)", pos)
+            case P.Slice(pos=pos):
+                bad("cannot slice in the body (it allocates)", pos)
             case P.Field(pos=pos):
                 bad("field access is not supported in the body", pos)
             case P.Match(subject=subject, arms=arms):

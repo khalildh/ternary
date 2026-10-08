@@ -39,6 +39,50 @@ static void check_index(int64_t i, int64_t len) {
     }
 }
 
+// -- slices a[lo..hi] (half-open, a new value; lists are copied shallowly). tvec: rt_tvec.c,
+// str: rt_std.c
+
+void *rt_alloc(size_t n);
+void *rt_alloc_atomic(size_t n);
+
+static void check_slice(int64_t lo, int64_t hi, int64_t len) {
+    if (lo < 0 || lo > hi || hi > len) {
+        snprintf(errbuf, sizeof errbuf, "slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi,
+                 (long long)len);
+        rt_error(errbuf);
+    }
+}
+
+list_t *rt_list_slice(const list_t *l, int64_t lo, int64_t hi) {
+    check_slice(lo, hi, l->len);
+    list_t *r = rt_alloc(sizeof *r);
+    int64_t n = hi - lo;
+    if (n) {
+        int64_t *items = rt_alloc(n * sizeof(int64_t));
+        memcpy(items, l->items + lo, n * sizeof(int64_t));
+        r->items = items, r->len = r->cap = n;
+    }
+    return r;
+}
+
+ints_t *rt_ints_slice(const ints_t *x, int64_t lo, int64_t hi) {  // header and data in one allocation
+    check_slice(lo, hi, x->len);
+    int64_t n = hi - lo;
+    ints_t *r = rt_alloc_atomic(sizeof *r + sizeof(int64_t) * (n ? n : 1));
+    r->len = n, r->v = (int64_t *)(r + 1);
+    memcpy(r->v, x->v + lo, n * sizeof(int64_t));
+    return r;
+}
+
+fvec_t *rt_fvec_slice(const fvec_t *x, int64_t lo, int64_t hi) {
+    check_slice(lo, hi, x->len);
+    int64_t n = hi - lo;
+    fvec_t *r = rt_alloc_atomic(sizeof *r + sizeof(double) * (n ? n : 1));
+    r->len = n, r->v = (double *)(r + 1);
+    memcpy(r->v, x->v + lo, n * sizeof(double));
+    return r;
+}
+
 // -- element assignment (a[i] = v) and float-vector indexing
 
 void rt_list_set(list_t *l, int64_t i, int64_t v) { check_index(i, l->len); l->items[i] = v; }

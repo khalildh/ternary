@@ -203,6 +203,15 @@ HINTS = [
     (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
+    (r"slice (-?\d+)\.\.(-?\d+) out of range", "a[lo..hi] is half-open and needs 0 <= lo <= hi <= len(a) "
+                                               "(no negative indices); a[n..n] is the empty slice."),
+    (r"slice .* is not on a UTF-8 character boundary", "string slices count bytes; both ends must start a "
+                                                       "character (non-ASCII characters are 2-4 bytes)."),
+    (r"tvec element assignment needs a variable", "tvecs are values: `v[i] = t` rebinds the variable v. Copy "
+                                                  "the element out, change it, store it back: `let v = xs[0]; "
+                                                  "v[1] = '+'; xs[0] = v`."),
+    (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
+                                  "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"(\S+)\(\) takes (\d+) arguments?, got (\d+)", "pass exactly the declared number of arguments; there are no "
                                                      "default or variadic parameters."),

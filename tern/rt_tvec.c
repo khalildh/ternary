@@ -5,18 +5,26 @@
 // 128-bit chunks so every op is a NEON loop over 128 trits at a time:
 //   a & b (min): p = a.p & b.p, n = a.n | b.n
 //   a | b (max): p = a.p | b.p, n = a.n & b.n
-//   -a:          swap the plane pointers (values are immutable, so planes are shared)
+//   -a:          swap the plane pointers (the planes are shared, see "copy-on-write" below)
 //   rot a:       p = ~(a.p | a.n) (tail bits cleared), n = a.p
 //   a == b:      true (+1) iff (a.p ^ b.p) | (a.n ^ b.n) is zero over the live bits
+//   a[lo..hi]:   shift each plane right by lo, two 64-bit words per NEON op (rt_tvec_slice)
 // Padding bits past len are always zero. Semantics and printing must match
-// tern/tvec.py; tests/test_tvec.py checks that differentially.
+// tern/tvec.py; tests/test_tvec.py and tests/test_tvec_slicing.py check that differentially.
+//
+// Copy-on-write. tvecs are values: `v[i] = t` changes only v, never another variable that holds
+// (or shares planes with) the same tvec. rt_tvec_set copies the planes unless `unique` is set,
+// sets it on the copy and returns it; the compiler stores the result back into v. `unique` means
+// "v's variable cell is the only reference to this tvec and to its planes": every load of v that
+// may keep a reference clears it (tern/compiler.py tvec_borrows), so a loop of writes copies
+// once and then writes in place. Only rt_tvec_set sets it; every other tvec starts with 0.
 
 #include <arm_neon.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-typedef struct { int64_t len; uint64_t *p, *n; } tvec_t;
+typedef struct { int64_t len; uint64_t *p, *n; int64_t unique; } tvec_t;  // unique: offset 24 (compiler.py)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // must match rt.c
 
 void rt_error(const char *msg);
@@ -75,11 +83,10 @@ tvec_t *rt_tvec_zeros(int64_t len) {
 
 int64_t rt_tvec_len(const tvec_t *v) { return v->len; }
 
+static void check_index(const tvec_t *v, int64_t i);
+
 int64_t rt_tvec_get(const tvec_t *v, int64_t i) {
-    if (i < 0 || i >= v->len) {
-        snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)v->len);
-        rt_error(errbuf);
-    }
+    check_index(v, i);
     return get_trit(v, i);
 }
 
@@ -94,6 +101,68 @@ int64_t rt_tvec_int(const tvec_t *v) {  // trit i has weight 3^i; trits past the
     __int128 x = 0;
     for (int64_t i = top - 1; i >= 0; i--) x = x * 3 + get_trit(v, i);
     return (int64_t)x;
+}
+
+// ---- element assignment (copy-on-write) and slicing
+
+static void check_index(const tvec_t *v, int64_t i) {
+    if (i < 0 || i >= v->len) {
+        snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)v->len);
+        rt_error(errbuf);
+    }
+}
+
+tvec_t *rt_tvec_set(tvec_t *v, int64_t i, int64_t t) {  // v[i] = t; returns what to store into v
+    check_index(v, i);
+    if (!v->unique) {
+        tvec_t *r = tvec_new(v->len);
+        for (int64_t c = 0; c < chunks(v->len); c++) {
+            vst1q_u64(r->p + 2 * c, vld1q_u64(v->p + 2 * c));
+            vst1q_u64(r->n + 2 * c, vld1q_u64(v->n + 2 * c));
+        }
+        r->unique = 1;
+        v = r;
+    }
+    uint64_t bit = 1ULL << (i & 63);
+    int64_t w = i >> 6;
+    v->p[w] = (v->p[w] & ~bit) | (t > 0 ? bit : 0);
+    v->n[w] = (v->n[w] & ~bit) | (t < 0 ? bit : 0);
+    return v;
+}
+
+static uint64x2_t chunk_mask(int64_t len, int64_t c);
+
+// dst (len bits, 2 * chunks(len) words) = src bits lo .. lo + len - 1. Output word k is
+// (src[w + k] >> sh) | (src[w + k + 1] << (64 - sh)) with w = lo / 64, sh = lo % 64: USHL by a
+// negative amount shifts right, and by 64 gives 0, so sh = 0 needs no special case.
+static void shift_plane(uint64_t *dst, const uint64_t *src, int64_t src_words, int64_t lo, int64_t len) {
+    int64_t w = lo >> 6, sh = lo & 63, out_words = 2 * chunks(len), k = 0;
+    int64x2_t right = vdupq_n_s64(-sh), left = vdupq_n_s64(64 - sh);
+    for (; k + 2 <= out_words && w + k + 2 < src_words; k += 2) {
+        uint64x2_t a = vld1q_u64(src + w + k), b = vld1q_u64(src + w + k + 1);
+        vst1q_u64(dst + k, vorrq_u64(vshlq_u64(a, right), vshlq_u64(b, left)));
+    }
+    for (; k < out_words; k++) {  // the last words: don't read past the source planes
+        uint64_t a = w + k < src_words ? src[w + k] : 0, b = w + k + 1 < src_words ? src[w + k + 1] : 0;
+        dst[k] = sh ? (a >> sh) | (b << (64 - sh)) : a;
+    }
+    if (out_words) {  // clear the bits past len (live source bits past hi were shifted in)
+        int64_t c = chunks(len) - 1;
+        vst1q_u64(dst + 2 * c, vandq_u64(vld1q_u64(dst + 2 * c), chunk_mask(len, c)));
+    }
+}
+
+tvec_t *rt_tvec_slice(const tvec_t *v, int64_t lo, int64_t hi) {  // v[lo..hi], half-open
+    if (lo < 0 || lo > hi || hi > v->len) {
+        snprintf(errbuf, sizeof errbuf, "slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi,
+                 (long long)v->len);
+        rt_error(errbuf);
+    }
+    tvec_t *r = tvec_new(hi - lo);
+    int64_t src_words = 2 * chunks(v->len);
+    shift_plane(r->p, v->p, src_words, lo, hi - lo);
+    shift_plane(r->n, v->n, src_words, lo, hi - lo);
+    return r;
 }
 
 // ---- trit-wise logic, 128 trits per NEON op
