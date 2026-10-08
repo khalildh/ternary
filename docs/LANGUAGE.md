@@ -45,7 +45,7 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    write `a % 2 != 0`). See the idioms for floor division / non-negative modulo.
 7. **Ints are 40 trits and wrap silently**: range ±6078832729528464400 (`INT_MAX`), about
    ±6.08e18 (a bit below i64). `INT_MAX + 1 == -INT_MAX`. Factorials overflow at 21!.
-   Don't write literals larger than `INT_MAX`.
+   A literal larger than `INT_MAX` is an error ("integer literal ... is out of range").
 8. **No implicit numeric conversion.** `1 + 1.5`, `1 == 1.0`, `rational(1, 2) + 1` are type
    errors. Convert explicitly: `float(n)`, `int(x)` (rounds to nearest, ties to even),
    `rational(n)`, `decimal(n)`, `tfloat(n)`. Float literals need digits on both sides of the
@@ -64,6 +64,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     loop, nested `fn` for closures.
 13. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`), and `return` followed by a newline returns nothing.
+    A function with `return expr` must not reach the end of its body (a runtime error at the
+    call: "f() reached the end of its body without `return`...").
 14. **Define top-level functions before the code that calls them runs** (the interpreter binds
     a function when its `fn` statement executes; the compiler is more lenient). Functions may
     call functions defined later in the file as long as the call happens after both `fn`s ran.
@@ -213,7 +215,13 @@ if t == '+' { print("greater") }           # expect: greater
 | `<=>` | trit | trit | trit | **error** | trit | error |
 
 Both operands must have the same type (no int/float mixing). Division by zero is a runtime
-error for every type in the interpreter; in compiled code float division by zero gives `inf`.
+error for every type except `float`, which follows IEEE 754: `1.0 / 0.0` is `inf`, `-1.0 / 0.0`
+is `-inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error).
+
+```tern
+let z = 0.0
+print(1.0 / z, -1.0 / z, 0.0 / z)   # expect: inf -inf nan
+```
 Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps true/false.
 
 ```tern
@@ -233,7 +241,8 @@ print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.333
   functions); assigning an undeclared name is "undefined name".
 - `if cond { } else if cond { } else { }` — `cond` must be logic `true`/`false`.
 - `while cond { }` — no `break`/`continue`; put the loop in a function and `return` to exit early.
-- `return expr` / `return` — only inside a function.
+- `return expr` / `return` — only inside a function. A function that has a `return expr` must
+  return on every path: reaching the end of its body is a runtime error, reported at the call.
 - An expression statement (usually a call) is evaluated and discarded.
 
 ```tern
@@ -447,13 +456,13 @@ Differences:
 | `len("str")` | yes | error |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
-| float division by zero | "division by zero" error | `inf` / `nan` |
-| runtime error report | `file:line:col: message` | `error: message` on stderr, exit 1, no position |
-| int literal > `INT_MAX` | kept as written | wrapped (don't do this) |
+| runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | nested fn / fn-value calls | any arity | at most 8 arguments |
 
-Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
-the interpreter for positioned runtime errors, and confirm with the compiler.
+Runtime errors have the same position in both (an imported module's errors name its file);
+`docs/debugging.md` covers lldb on compiled programs (`-g`). Rule of thumb: develop with
+`tern.check` (catches type errors everywhere at once), run with the interpreter, and confirm
+with the compiler.
 
 ```tern interp
 print([1, 2], ['+'], len("abc"))   # expect: [1, 2] ['+'] 3
@@ -483,6 +492,19 @@ if 1 <=> 2 { print("ordering is a trit") }
 let x = unknown
 if x { print("?") }
 # error: condition is unknown; use match to handle it
+```
+
+```tern error
+fn describe(n) {
+    if n > 0 { return "positive" }
+}
+print(describe(-1))
+# error: describe() reached the end of its body without `return`
+```
+
+```tern error
+print(9999999999999999999)
+# error: integer literal 9999999999999999999 is out of range
 ```
 
 ```tern error

@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
+#include <unistd.h>
 
 typedef __int128 i128;
 
@@ -31,11 +33,69 @@ int64_t rt_add(int64_t a, int64_t b) { return wrap((i128)a + b); }
 int64_t rt_sub(int64_t a, int64_t b) { return wrap((i128)a - b); }
 int64_t rt_mul(int64_t a, int64_t b) { return wrap((i128)a * b); }
 
-void rt_error(const char *msg) {
+// Runtime errors carry the source position of the tern code that failed, at no cost on the hot
+// path: the compiler labels the return address of every call it emits for a positioned node and
+// lists them in _tern_pos_table (CodeGen.position_table in tern/compiler.py). rt_error walks the
+// frame-pointer chain (always kept on arm64 Darwin, and by the generated code) and reports the
+// first return address in the table: the innermost tern call site, i.e. the builtin call, the
+// operator, the index or the condition the interpreter would blame. Inline checks branch to
+// per-site cold stubs that call rt_error, so they are found the same way. Works on any thread
+// (parallel-for workers, tasks).
+//
+// Output: "error: line:col: msg" (an imported module's errors: "error: file:line:col: msg"), as
+// the interpreter's TernError text. With TERN_ERROR_FILE set (`python -m tern.compiler --run`),
+// the text goes to that file instead, as "file\nline:col: msg", for the CLI to render with the
+// source line, caret and hint.
+typedef struct { const char *pc; int32_t line; uint32_t col_file; } tern_pos_t;
+extern const tern_pos_t tern_pos_table[];
+extern const int64_t tern_pos_count;
+extern const char *const tern_pos_files[];
+
+static const tern_pos_t *pos_of(const void *pc) {
+    for (int64_t i = 0; i < tern_pos_count; i++)
+        if (tern_pos_table[i].pc == pc) return &tern_pos_table[i];
+    return NULL;
+}
+
+static const tern_pos_t *error_pos(void **fp) {
+    for (int depth = 0; fp && depth < 100000; depth++) {
+        const tern_pos_t *p = pos_of(fp[1]);
+        if (p) return p;
+        void **next = fp[0];
+        if (next <= fp || ((uintptr_t)next & 7)) break;  // the chain only goes up the stack
+        fp = next;
+    }
+    return NULL;
+}
+
+static void report(const tern_pos_t *p, const char *msg) {
+    static atomic_int failing;
+    if (atomic_exchange(&failing, 1)) for (;;) pause();  // another thread is reporting (and exiting)
     fflush(stdout);
-    fprintf(stderr, "error: %s\n", msg);
+    char where[1100] = "";
+    const char *file = NULL;
+    if (p) {
+        file = tern_pos_files[p->col_file >> 20];
+        if (file) snprintf(where, sizeof where, "%s:%d:%d: ", file, p->line, (int)(p->col_file & 0xfffff));
+        else snprintf(where, sizeof where, "%d:%d: ", p->line, (int)(p->col_file & 0xfffff));
+    }
+    const char *out = getenv("TERN_ERROR_FILE");
+    FILE *f = out && *out ? fopen(out, "w") : NULL;
+    if (f) {
+        fprintf(f, "%s\n%s%s", file ? file : "", where, msg);
+        fclose(f);
+    } else {
+        fprintf(stderr, "error: %s%s\n", where, msg);
+    }
     exit(1);
 }
+
+__attribute__((noinline)) void rt_error(const char *msg) {
+    report(error_pos(__builtin_frame_address(0)), msg);
+}
+
+// For errors the interpreter reports without a position.
+void rt_error_nopos(const char *msg) { report(NULL, msg); }
 
 // Quotient rounded to nearest, ties toward zero; remainder r = a - q*b, |r| <= |b|/2.
 static int64_t bdiv(int64_t a, int64_t b) {
@@ -51,15 +111,21 @@ static int64_t bdiv(int64_t a, int64_t b) {
 int64_t rt_div(int64_t a, int64_t b) { return wrap(bdiv(a, b)); }
 int64_t rt_mod(int64_t a, int64_t b) { return a - bdiv(a, b) * b; }
 
+static void negative_shift(int64_t k) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "negative shift %lld", (long long)k);
+    rt_error(buf);
+}
+
 int64_t rt_shl(int64_t a, int64_t k) {
-    if (k < 0) rt_error("negative shift");
+    if (k < 0) negative_shift(k);
     i128 x = a;
     for (int64_t i = 0; i < k && x != 0; i++) x = wrap(x * 3);
     return (int64_t)x;
 }
 
 int64_t rt_shr(int64_t a, int64_t k) {
-    if (k < 0) rt_error("negative shift");
+    if (k < 0) negative_shift(k);
     if (k >= TRITS) return 0;
     int64_t p = 1;
     for (int64_t i = 0; i < k; i++) p *= 3;
