@@ -204,6 +204,12 @@ class Resolver:
 
     def __init__(self, linker, module):
         self.linker, self.m = linker, module
+        self.tparams = set()  # type parameters of the enclosing annotated functions
+
+    def ann(self, t):
+        """Rename the type names in an annotation (`let x: T`, `fn f(a: T) -> R`)."""
+        if t is not None:
+            self.type_expr(t, self.tparams)
 
     def run(self):
         for s in self.m.prog.stmts:
@@ -211,6 +217,7 @@ class Resolver:
                 continue
             if isinstance(s, P.Let):
                 s.value = self.expr(s.value, [])
+                self.ann(s.ann)
                 s.name = self.m.mangle(s.name)
             elif isinstance(s, P.Func):
                 s.name = self.m.mangle(s.name)
@@ -222,6 +229,7 @@ class Resolver:
                 self.type_decl(s)
             elif isinstance(s, P.LetPat):  # its variables are module members
                 s.value = self.expr(s.value, [])
+                self.ann(s.ann)
                 self.pattern(s.pattern, [], members=True)
             else:
                 self.expr(s, [])
@@ -241,13 +249,27 @@ class Resolver:
 
     def type_expr(self, t, params):
         if isinstance(t, P.TyName):
-            if t.name not in params:
+            if "." in t.name:  # module.Type
+                t.name = self.qualified_type(t)
+            elif t.name not in params:
                 t.name = self.type_ref(t.name)
             for a in t.args:
                 self.type_expr(a, params)
         else:
             for a in (t.items if isinstance(t, P.TyTuple) else [*t.params, t.ret]):
                 self.type_expr(a, params)
+
+    def qualified_type(self, t):
+        alias, member = t.name.split(".", 1)
+        b = self.m.scope.get(alias)
+        if b is None or b[0] != "mod" or "." in member:
+            raise TernError(f"unknown type {t.name!r}", t.pos)
+        dep = b[1]
+        if member not in dep.defs:
+            raise TernError(f"module {alias!r} has no member {member!r}", t.pos)
+        if member.startswith("_"):
+            raise TernError(f"{member!r} is private to module {alias!r}", t.pos)
+        return dep.mangle(member)
 
     def pattern(self, pat, scopes, members=False):
         """Rename the constructors / record types a pattern names; return its variables (renamed
@@ -291,7 +313,12 @@ class Resolver:
         return b[1]
 
     def func(self, s, scopes):
+        saved = self.tparams
+        self.tparams = saved | set(s.tparams)
+        for a in [*(s.anns or []), s.ret_ann]:
+            self.ann(a)
         self.block(s.body.stmts, scopes + [set(s.params)])
+        self.tparams = saved
 
     def block(self, stmts, scopes):
         scope = {s.name for s in stmts if isinstance(s, P.Func)}  # a block's functions see each other
@@ -299,6 +326,7 @@ class Resolver:
         for s in stmts:
             if isinstance(s, P.Let):
                 s.value = self.expr(s.value, scopes)
+                self.ann(s.ann)
                 scope.add(s.name)
             elif isinstance(s, P.Func):
                 self.func(s, scopes)
@@ -307,6 +335,7 @@ class Resolver:
                 s.value = self.expr(s.value, scopes)
             elif isinstance(s, P.LetPat):
                 s.value = self.expr(s.value, scopes)
+                self.ann(s.ann)
                 scope |= self.pattern(s.pattern, scopes)
             else:
                 self.expr(s, scopes)
