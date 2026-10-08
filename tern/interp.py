@@ -95,6 +95,7 @@ def builtins(out):
         "max": lambda a, b: max(need("max", a, int), need("max", b, int)),
         "INT_MAX": INT_MAX,
         "load_trits": lambda path: tensors.load_trits(need("load_trits", path, str)),
+        "save_trits": lambda path, w, *scale: tensors.storage.save_trits(need("save_trits", path, str), w, *scale),
         "load_ints": lambda path: tensors.load_ints(need("load_ints", path, str)),
         "save_ints": lambda path, v: tensors.save_ints(need("save_ints", path, str), v),
         "matvec": tensors.matvec,

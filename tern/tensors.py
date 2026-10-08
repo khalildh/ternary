@@ -12,6 +12,7 @@ which is the add/subtract/skip product done 64 (or 128 with NEON) lanes at a tim
 
 import numpy as np
 
+from . import storage
 from .runtime import TernError
 
 
@@ -41,7 +42,27 @@ def _mask(bits):
 
 
 def load_trits(path):
-    codes = np.load(path)
+    """A 2-D trit matrix from a `.npy` of -1/0/+1 or a `.t5` file (see storage.py).
+    A multi-tensor `.t5` needs the entry named: "model.t5#layers.0.attn.q_proj"."""
+    path = str(path)
+    file, name = path, None
+    if ".t5#" in path:
+        head, _, name = path.rpartition(".t5#")
+        file = head + ".t5"
+    if file.endswith(".t5") or storage.is_t5(file):
+        try:
+            entries = storage.load(file)
+        except (OSError, ValueError) as e:
+            raise TernError(f"{file}: {e}") from None
+        if name is None:
+            if len(entries) != 1:
+                raise TernError(f"{file} holds {len(entries)} tensors; name one as {file}#<name>")
+            name = next(iter(entries))
+        if name not in entries:
+            raise TernError(f"{file}: no tensor named {name!r}")
+        codes = entries[name][0]
+    else:
+        codes = np.load(path)
     if codes.ndim != 2 or not np.isin(codes, (-1, 0, 1)).all():
         raise TernError(f"{path}: expected a 2-D array of -1/0/+1")
     return TritMatrix([(_mask(r == 1), _mask(r == -1)) for r in codes], codes.shape[1])
