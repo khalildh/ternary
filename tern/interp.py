@@ -8,6 +8,7 @@ from . import ffi
 from . import intops
 from . import intops_train
 from . import intops_bwd
+from . import intops_step
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -166,6 +167,7 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
+        **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }

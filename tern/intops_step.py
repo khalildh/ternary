@@ -1,0 +1,116 @@
+"""Interpreter builtins for the float-free trainer (examples/train_int.tern, docs/integer_trainer.md).
+
+They call the reference (tern/intref_params.py, numpy); tern/rt_int_step.c is the compiled
+version, bit for bit.
+
+    load_u16(path, start, count)        ints: `count` uint16 tokens from element `start` of a raw file
+    u16_len(path)                       number of uint16 elements in the file
+    idot(a, b, shift)                   sum rshr(a_i b_i, shift), clamped to +-2^62
+    iupd_embed(M, dE, rate, seed, ctr)  placeholder embedding update (in place); changed values
+    iupd_gain(g, dg, step)              placeholder gain update (in place on the ints); changed gains
+    iupd_scale(L, dot, step)            placeholder BitLinear scale update (in place); the new scale
+    save_imodel(path, M)                the model as a load_imodel .npz; returns the number of arrays
+"""
+
+import os
+
+import numpy as np
+
+from . import intref as R
+from . import intref_params as PU
+from .intops import Int8Matrix, _call, _embed, arr, need_int
+from .runtime import TernError
+from .tensors import IntVector, Record, TritMatrix
+from .trainops import dense
+
+
+def _ints(a):
+    a = np.asarray(a, dtype=np.int64).reshape(-1)
+    v = IntVector(a.tolist())
+    v._np = a
+    return v
+
+
+def load_u16(path, start, count):
+    if not isinstance(path, str):
+        raise TernError("load_u16(path, start, count)")
+    need_int("load_u16", start)
+    need_int("load_u16", count)
+    n = os.path.getsize(path) // 2 if os.path.exists(path) else -1
+    if n < 0:
+        raise TernError(f"load_u16: cannot open {path}")
+    if start < 0 or count < 0 or start + count > n:
+        raise TernError(f"load_u16: elements {start}..{start + count} outside the file ({n})")
+    return _ints(np.fromfile(path, dtype="<u2", count=count, offset=2 * start))
+
+
+def u16_len(path):
+    if not isinstance(path, str) or not os.path.exists(path):
+        raise TernError(f"u16_len: cannot open {path}")
+    return os.path.getsize(path) // 2
+
+
+def idot(a, b, shift):
+    need_int("idot", shift)
+    return _call("idot", PU.idot, arr("idot", a), arr("idot", b), shift)
+
+
+def iupd_embed(M, dE, rate, seed, ctr):
+    E = _embed(M)
+    for v in (rate, seed, ctr):
+        need_int("iupd_embed", v)
+    d = arr("iupd_embed", dE)
+    if d.size != E.q.size:
+        raise TernError(f"iupd_embed: gradient length {d.size}, embedding {E.q.size}")
+    return _call("iupd_embed", PU.iupd_embed, E.q, d, rate, seed, ctr)
+
+
+def iupd_gain(g, dg, step):
+    need_int("iupd_gain", step)
+    ga, da = arr("iupd_gain", g).copy(), arr("iupd_gain", dg)
+    if ga.size != da.size:
+        raise TernError(f"iupd_gain: lengths {ga.size} and {da.size}")
+    n = _call("iupd_gain", PU.iupd_gain, ga, da, step)
+    g.values[:] = ga.tolist()  # in place: the model record holds this vector
+    g._np = ga
+    return n
+
+
+def iupd_scale(L, dot, step):
+    if not isinstance(L, Record) or not isinstance(L.fields.get("w"), TritMatrix):
+        raise TernError("iupd_scale: expected an integer BitLinear (load_imodel)")
+    need_int("iupd_scale", dot)
+    need_int("iupd_scale", step)
+    L.fields["scale"] = _call("iupd_scale", PU.iupd_scale, L.fields["scale"], dot, step)
+    return L.fields["scale"]
+
+
+def imodel_dict(M):
+    """The integer model record as the dict of arrays load_imodel reads (int64, int8 codes / embedding)."""
+    E = _embed(M)
+    f = M.fields
+    m = {"n_layers": np.array(len(f["layers"]), np.int64), "n_heads": np.array(f["n_heads"], np.int64),
+         "embed.q": np.asarray(E.q, np.int8), "embed.scale": np.asarray(E.scale, np.int64)}
+    for k in ("norm", "rope", "silu"):
+        m[k] = arr("save_imodel", f[k]).astype(np.int64)
+    for i, L in enumerate(f["layers"]):
+        for k in R.LAYER_NORMS:
+            m[f"layers.{i}.{k}"] = arr("save_imodel", L.fields[k]).astype(np.int64)
+        for k in R.LAYER_LINEARS:
+            b = L.fields[k].fields
+            m[f"layers.{i}.{k}.codes"] = dense(b["w"]).astype(np.int8)
+            for s in ("scale", "shift", "bits"):
+                m[f"layers.{i}.{k}.{s}"] = np.array(b[s], np.int64)
+    return m
+
+
+def save_imodel(path, M):
+    if not isinstance(path, str):
+        raise TernError("save_imodel(path, model)")
+    m = imodel_dict(M)
+    np.savez(path, **m)
+    return len(m)
+
+
+BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel)}
+__all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]
