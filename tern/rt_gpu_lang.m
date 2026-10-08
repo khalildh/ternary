@@ -19,6 +19,10 @@
 //   CPU with the outlined body, which stops the program with the exact error message the
 //   sequential semantics give.
 //
+// - Reductions (rt_gpu_par_reduce): one partial per threadgroup of REDUCE_TG threads, folded on
+//   the host with rt_par_combine (see tern/msl.py). Inside a running parallel body (rt_par_nested)
+//   GPU loops and reductions run on the calling thread instead.
+//
 // The other Metal runtime (tern/rt_metal.m, builtins) duplicates the small device setup;
 // the two are meant to be unified later.
 

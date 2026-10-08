@@ -267,8 +267,7 @@ class Interpreter:
         """parallel.analyze, cached per loop while the names it calls denote the same functions."""
         resolve = self.resolve_fn(env)
         info = self.par_info.get(id(node))
-        if info is None or any(resolve(n) is not f and not (f is None and not isinstance(resolve(n), P.Func))
-                               for n, f in info.site_calls.items()):
+        if info is None or any(resolve(n) is not f for n, f in info.site_calls.items()):
             info = self.par_info[id(node)] = parallel.analyze(node, resolve, self.resolve_fn(self.globals))
         return info
 

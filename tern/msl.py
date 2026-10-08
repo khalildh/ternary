@@ -20,6 +20,15 @@ Writes to a[i] are buffered in a thread-local until the iteration finishes, so a
 iteration changes nothing: the host re-runs the lowest failing iteration on the CPU
 (rt_gpu_lang.m), which reproduces the interpreter's exact error message.
 
+Calls of top-level functions become MSL functions, one per (instance, argument kinds), taking
+scalars as `long`, arrays as pointer + length, and `thread bool &bad`; a failure returns 0 with
+bad set and the caller checks it. A reduction nested in the body is an inline sequential loop.
+
+A reduction kernel (`gpu parallel sum ...`) computes one iteration's value in `tern_iter`,
+combines a threadgroup's values (REDUCE_TG threads) in a tree in threadgroup memory, and writes
+one partial per threadgroup to the last buffer; the host combines the partials (exact for ints:
+t_add is addition modulo 3^40, so the grouping doesn't matter).
+
 Kernel interface: buffer(0) u = [lo, n, one slot per free variable (scalar value, or array
 length)], buffer(1) err (atomic_uint, lowest failing iteration), then one buffer per array
 (ints / list: long data; tvec: the p and n bit planes, two buffers).

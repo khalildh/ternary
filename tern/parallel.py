@@ -70,7 +70,7 @@ class ParInfo:
     written: set = field(default_factory=set)  # outside arrays written as a[i]
     arrays: set = field(default_factory=set)  # outside names used as arrays (indexed or passed to len / tvec_* / a function)
     first_use: dict = field(default_factory=dict)  # free name -> its first Name node
-    site_calls: dict = field(default_factory=dict)  # name called in the body -> what resolve() gave (Func or None)
+    site_calls: dict = field(default_factory=dict)  # name called in the body -> what resolve() gave
     callees: list = field(default_factory=list)  # Func nodes called, transitively, in first-call order
     recursive: list = field(default_factory=list)  # call chains (names) that recurse
 
@@ -187,7 +187,7 @@ def analyze(node, resolve=None, resolve_global=None):
                 if name == "push":
                     bad("cannot push in the body (it allocates and changes a length)", pos)
                 target = resolve(name)
-                info.site_calls[name] = target if isinstance(target, P.Func) else None
+                info.site_calls[name] = target
                 if isinstance(target, P.Func):
                     if len(args) != len(target.params):
                         bad(f"{name}() takes {len(target.params)} arguments, got {len(args)}", pos)

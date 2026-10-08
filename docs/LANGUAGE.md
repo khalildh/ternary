@@ -131,6 +131,7 @@ statement  = "let" NAME "=" expr
            | "return" [ expr ]
            | if
            | "while" expr block
+           | ["gpu"] "parallel" "for" NAME "in" expr ".." expr block
            | expr ;                              (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
 block      = "{" { statement (NEWLINE | ";") } "}" ;
@@ -144,7 +145,8 @@ shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | postfix ;
 postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
-           | "(" expr ")" | "[" [ args ] "]" | match ;
+           | "(" expr ")" | "[" [ args ] "]" | match | reduction ;
+reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
 args       = expr { "," expr } ;                (all on one line)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
 arm        = pattern "=>" ( expr | block ) ;
@@ -253,6 +255,45 @@ while n != 1 {
     steps = steps + 1
 }
 print(steps)   # expect: 111
+```
+
+### Data-parallel loops and reductions
+
+`parallel for i in lo..hi { body }` (statement) and `parallel OP i in lo..hi { body }` with OP
+one of `sum min max all any` (expression) mean exactly the sequential loop over lo <= i < hi;
+compiled code runs them on all CPU cores, and with a `gpu` prefix on the Apple GPU. The body
+may read outside variables, declare scalar locals, write outside arrays only as `a[i] = v` (not
+in a reduction), and call pure builtins and *parallel-safe* top-level functions: ones that use
+only their parameters and locals, write nothing outside, don't print / push / build lists, and
+call only such functions (recursion: CPU only). A reduction's body ends with the iteration's
+value; a reduction may be nested inside a parallel body (it runs sequentially there).
+
+- `sum`: ints or trits → int, wrapping like `+` (exact in any order, so parallel = sequential).
+  Empty range: 0. `min` / `max`: ints or trits; empty range is an error. `all` / `any`: logic,
+  Kleene and / or of every iteration (no short circuit); empty: true / false. No floats.
+- `parallel`, `gpu`, `for`, `in` and the op names stay ordinary names elsewhere.
+  Full rules: `tern/README.md` ("Data-parallel loops"), `tern/parallel.py`.
+
+```tern
+fn dot(w, x, r) { return parallel sum j in 0..len(x) { w[r * len(x) + j] * x[j] } }
+let w = [1, 0, -1, 2, 2, 2]
+let x = [3, 4, 5]
+let y = ints_zeros(2)
+parallel for i in 0..2 { y[i] = dot(w, x, i) }
+print(y[0], y[1])                                          # expect: -2 24
+let sq = parallel sum i in 0..2 {
+    let d = y[i] - 10
+    d * d
+}
+print(sq, parallel max i in 0..3 { x[i] }, parallel all i in 0..3 { x[i] > 2 })   # expect: 340 5 true
+print(parallel sum i in 0..2 { INT_MAX })                  # expect: -1
+```
+
+```tern error
+let k = 2
+fn f(x) { return x + k }
+print(parallel sum i in 0..3 { f(i) })
+# error: f() reads 'k' from outside it
 ```
 
 ## 8. match

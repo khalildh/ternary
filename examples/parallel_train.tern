@@ -1,0 +1,90 @@
+# A small integer "training run" written in tern with data-parallel loops and reductions:
+# a ternary-weight layer learns to imitate a hidden ternary teacher layer from random ternary
+# inputs. Every step: forward matvec (GPU), integer loss (a parallel sum), a per-weight gradient
+# (a reduction over the batch nested in a parallel loop) and a stochastic ternary update driven
+# by a counter-based hash PRNG written in tern. All integer, so the result is exact.
+#
+#   uv run python -m tern.compiler examples/parallel_train.tern --run    # GPU + CPU cores
+#   TERN_PARALLEL=seq ./examples/parallel_train                          # one thread
+#   TERN_PARALLEL=cpu ./examples/parallel_train                          # CPU cores only
+#   uv run python -m tern examples/parallel_train.tern                   # interpreter (slow)
+#
+# All four print the same losses and checksum: wrapping integer sums are associative, so a
+# parallel sum equals the sequential one bit for bit.
+
+let n_in = 48
+let n_out = 16
+let batch = 64
+let steps = 6
+
+# counter-based PRNG: a pure function of (stream, counter), so any thread can draw any number;
+# 40-trit multiplies wrap, shifts drop trits, & / | / rot mix digit by digit
+fn hash(stream, k) {
+    let z = k * 0t+-0+-+0-+0+--+0+ + stream * 0t+0--+0+-+0-0+
+    z = z * 0t++-0+-0-++0+-0- + 0t-+0+-+
+    z = z + rot (z >> 11)
+    z = (z * 0t+-+-0++-0+0-+-) | (z >> 7)
+    return z + (z >> 17) * 0t+0-
+}
+
+fn trit_of(stream, k) { return hash(stream, k) % 3 }        # -1 / 0 / +1 (balanced %)
+
+fn mod(k, n) {                                               # k mod n in 0..n-1 (% is balanced)
+    let r = k % n
+    if r < 0 { return r + n }
+    return r
+}
+
+fn below(stream, k, n) { return mod(hash(stream, k), n) }    # uniform-ish in 0..n-1
+
+# one output of a ternary layer: sum_j w[o, j] * x[b, j]
+fn neuron(w, x, o, b, n) { return parallel sum j in 0..n { w[o * n + j] * x[b * n + j] } }
+
+# the update for one weight: step toward -sign(g) with probability |g| / budget, clamp to a trit
+fn update(w, g, r, budget) {
+    let mag = abs(g)
+    if mag > budget { mag = budget }
+    if r < mag {
+        let v = w - int(sign(g))
+        if v > 1 { v = 1 }
+        if v < -1 { v = -1 }
+        return v
+    }
+    return w
+}
+
+let x = ints_zeros(batch * n_in)
+gpu parallel for i in 0..len(x) { x[i] = trit_of(1, i) }
+let teacher = ints_zeros(n_out * n_in)
+gpu parallel for i in 0..len(teacher) { teacher[i] = trit_of(2, i) }
+let w = ints_zeros(n_out * n_in)
+gpu parallel for i in 0..len(w) { w[i] = trit_of(3, i) }
+
+let target = ints_zeros(batch * n_out)
+# k = b * n_out + o (o = mod(k, n_out); then the division is exact, so rounding doesn't matter)
+gpu parallel for k in 0..len(target) { target[k] = neuron(teacher, x, mod(k, n_out), (k - mod(k, n_out)) / n_out, n_in) }
+
+let out = ints_zeros(batch * n_out)
+let err = ints_zeros(batch * n_out)
+let grad = ints_zeros(n_out * n_in)
+let step = 0
+while step < steps {
+    gpu parallel for k in 0..len(out) { out[k] = neuron(w, x, mod(k, n_out), (k - mod(k, n_out)) / n_out, n_in) }
+    parallel for k in 0..len(err) { err[k] = out[k] - target[k] }
+    let loss = gpu parallel sum k in 0..len(err) { err[k] * err[k] }
+    let wrong = gpu parallel sum k in 0..len(err) { match sign(err[k]) { '0' => 0, _ => 1 } }
+    # dL/dw[o, j] ~ sum over the batch of err[b, o] * x[b, j]: a reduction inside a parallel loop
+    gpu parallel for q in 0..len(grad) {
+        let j = mod(q, n_in)
+        let o = (q - j) / n_in
+        grad[q] = parallel sum b in 0..batch { err[b * n_out + o] * x[b * n_in + j] }
+    }
+    let gmax = gpu parallel max q in 0..len(grad) { abs(grad[q]) }
+    gpu parallel for q in 0..len(w) { w[q] = update(w[q], grad[q], below(100 + step, q, 4 * gmax + 1), 2 * gmax) }
+    let agree = gpu parallel sum q in 0..len(w) { match w[q] == teacher[q] { true => 1, _ => 0 } }
+    print("step", step, "loss", loss, "wrong outputs", wrong, "weights equal to teacher", agree, "/", len(w))
+    step = step + 1
+}
+let all_trits = parallel all q in 0..len(w) { (w[q] >= -1) & (w[q] <= 1) }
+let checksum = gpu parallel sum q in 0..len(w) { w[q] * hash(7, q) }
+print("weights are trits:", all_trits, " checksum:", checksum)

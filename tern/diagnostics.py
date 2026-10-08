@@ -182,6 +182,23 @@ def _undefined(m, src, *_):
 
 
 HINTS = [
+    (r"parallel (sum|min|max).*(float|not defined on)", "parallel reductions combine ints or trits (all / any: "
+                                                        "logic); float + is not associative, so float sums are "
+                                                        "rejected: sum scaled ints (fixed point), or use a while loop."),
+    (r"reads '(.+?)' from outside it", lambda m, *_: f"functions called in a parallel body may use only their "
+                                                     f"parameters and locals: add a parameter and pass {m.group(1)}."),
+    (r"cannot call (.+?)\(\) in the body: ", "a function called in a parallel body must not print, allocate (lists), "
+                                            "write arrays or outside variables, define functions or call closures, "
+                                            "transitively; the chain shows where. Compute values and write a[i] in "
+                                            "the body itself."),
+    (r"is recursive; the GPU cannot", "rewrite the recursion as a while loop, or use `parallel` (CPU) instead of "
+                                      "`gpu parallel`."),
+    (r"over an empty range", "parallel min / max have no value for an empty range; check hi > lo first (sum gives "
+                             "0, all true, any false)."),
+    (r"must end with an expression", "a reduction's body is a block whose last line is the iteration's value, "
+                                     "e.g. `let d = x[i] - m` on one line, then `d * d` on the last."),
+    (r"a reduction body cannot write arrays", "reductions only compute values; write arrays in a separate "
+                                              "`parallel for` before or after."),
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
