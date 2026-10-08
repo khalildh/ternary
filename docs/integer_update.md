@@ -83,7 +83,9 @@ arithmetic shift (floor); `sat32(v)` clamps to [−2³¹, 2³¹ − 1].
    `floor((u + r)/2¹⁶)` is computed as `(u >> 16) + (((u & 0xFFFF) + r) >> 16)` so it cannot
    overflow. The random number depends only on (seed, t, i): the result is independent of the
    order the kernel visits weights, which is what makes the fused, unfused and interpreted
-   versions bit-identical.
+   versions bit-identical — and the multicore ones (`TERN_THREADS`, tern/README.md): threads
+   own whole 3-column groups, and `sumsq` / flip counts are exact integer sums of per-chunk
+   partials over at most 64 chunks fixed by the shape, so no thread count changes a bit.
 
 6. After the per-weight pass (t ≥ 2 only): fold `msq` into `r2`, `c` as in step 2.
 

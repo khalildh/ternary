@@ -13,6 +13,15 @@
 // rt_error ends the program; when several iterations fail, which message is printed is
 // unspecified (the sequential interpreter reports the lowest i).
 //
+// Reductions (`parallel sum / min / max / all / any`): rt_par_reduce runs body(ctx, i) -> value
+// over the same chunks; each chunk combines its values left to right, then the chunk results
+// are combined in chunk order. The combination is tern's wrapping + (rt_add: addition modulo
+// 3^40, associative and commutative) or min / max, so the result is bit-identical to the
+// interpreter's left-to-right fold for any chunking (see tern/parallel.py).
+//
+// Nesting: a parallel loop or reduction started inside a parallel body (a reduction in the
+// body, or in a function the body calls) runs sequentially on its thread (par_depth).
+//
 // TERN_PARALLEL=seq runs every parallel loop sequentially on the calling thread (for timing
 // and debugging); TERN_PARALLEL=cpu makes `gpu parallel for` loops use this CPU path.
 
@@ -29,6 +38,7 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;   // must match rt.
 
 void rt_error(const char *msg);
 void *rt_alloc_atomic_zeroed(size_t n);
+int64_t rt_add(int64_t a, int64_t b);
 
 static char errbuf[256];
 
@@ -160,23 +170,91 @@ int rt_par_mode(void) {  // 0 default, 1 seq, 2 cpu
     return mode;
 }
 
-void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
-    if (hi <= lo) return;
-    uint64_t n = (uint64_t)hi - (uint64_t)lo;
-    if (n == 1 || rt_par_mode() == 1) {
-        for (int64_t i = lo; i < hi; i++) fn(ctx, i);
-        return;
-    }
+static __thread int par_depth;  // > 0 while this thread runs a parallel body
+
+int rt_par_nested(void) { return par_depth > 0; }
+
+static uint64_t chunk_count(uint64_t n) {
     static long ncpu;
     if (!ncpu) ncpu = sysconf(_SC_NPROCESSORS_ONLN) > 0 ? sysconf(_SC_NPROCESSORS_ONLN) : 1;
     uint64_t chunks = (uint64_t)ncpu * 8;  // a few chunks per core balances uneven iterations
-    if (chunks > n) chunks = n;
+    return chunks > n ? n : chunks;
+}
+
+void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
+    if (hi <= lo) return;
+    uint64_t n = (uint64_t)hi - (uint64_t)lo;
+    if (n == 1 || rt_par_mode() == 1 || par_depth) {
+        par_depth++;
+        for (int64_t i = lo; i < hi; i++) fn(ctx, i);
+        par_depth--;
+        return;
+    }
+    uint64_t chunks = chunk_count(n);
     uint64_t size = n / chunks, extra = n % chunks;
     dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
         uint64_t start = c * size + (c < extra ? c : extra);
         uint64_t end = start + size + (c < extra);
+        par_depth++;
         for (uint64_t j = start; j < end; j++) fn(ctx, lo + (int64_t)j);
+        par_depth--;
     });
+}
+
+// -- reductions. op: 0 sum, 1 min, 2 max, 3 all (Kleene and = min), 4 any (or = max)
+
+typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
+
+int64_t rt_par_combine(int64_t op, int64_t a, int64_t b) {
+    if (op == 0) return rt_add(a, b);
+    if (op == 1 || op == 3) return a < b ? a : b;
+    return a > b ? a : b;
+}
+
+static const char *const reduce_names[] = {"sum", "min", "max", "all", "any"};
+
+// The result for an empty range (lo >= hi): 0, true, false, or the interpreter's error.
+int64_t rt_par_reduce_empty(int64_t op, int64_t lo, int64_t hi) {
+    if (op == 0) return 0;
+    if (op == 3) return 1;
+    if (op == 4) return -1;
+    snprintf(errbuf, sizeof errbuf, "parallel %s over an empty range (%lld..%lld)", reduce_names[op],
+             (long long)lo, (long long)hi);
+    rt_error(errbuf);
+    return 0;
+}
+
+int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, int64_t op) {
+    if (hi <= lo) return rt_par_reduce_empty(op, lo, hi);
+    uint64_t n = (uint64_t)hi - (uint64_t)lo;
+    if (n == 1 || rt_par_mode() == 1 || par_depth) {
+        par_depth++;
+        int64_t acc = fn(ctx, lo);
+        for (int64_t i = lo + 1; i < hi; i++) acc = rt_par_combine(op, acc, fn(ctx, i));
+        par_depth--;
+        return acc;
+    }
+    uint64_t chunks = chunk_count(n);
+    uint64_t size = n / chunks, extra = n % chunks;
+    int64_t *part = malloc(chunks * sizeof(int64_t));  // plain ints, so invisible to the GC is fine
+    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+        uint64_t start = c * size + (c < extra ? c : extra);
+        uint64_t end = start + size + (c < extra);
+        par_depth++;
+        int64_t acc = fn(ctx, lo + (int64_t)start);
+        for (uint64_t j = start + 1; j < end; j++) acc = rt_par_combine(op, acc, fn(ctx, lo + (int64_t)j));
+        par_depth--;
+        part[c] = acc;
+    });
+    int64_t acc = part[0];
+    for (uint64_t c = 1; c < chunks; c++) acc = rt_par_combine(op, acc, part[c]);
+    free(part);
+    return acc;
+}
+
+int64_t rt_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t lo, int64_t hi, int64_t op) {
+    rt_par_check_alias(desc, ctx);
+    return rt_par_reduce_cpu(fn, ctx, lo, hi, op);
 }
 
 void rt_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi) {
