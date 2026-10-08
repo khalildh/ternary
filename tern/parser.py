@@ -79,14 +79,16 @@ class Field(Node):
 
 @dataclass
 class Arm:
-    pattern: object  # ("trit", v) | ("logic", v) | ("int", v) | ("wild",)
+    pattern: object  # ("trit", v) | ("logic", v) | ("int", v) | ("wild",), or a pattern node below
     body: Node
+    guard: Node | None = None  # `pat if cond => body`
 
 
 @dataclass
 class Match(Node):
     subject: Node
     arms: list
+    general: bool = False  # some arm has a guard or a pattern node (PVar / PCtor / PTuple / PRecord)
 
 
 @dataclass
@@ -152,12 +154,94 @@ class While(Node):
     body: Block
 
 
+# ------------------------------------------------- user-defined data types (tern/datatypes.py)
+
+
+@dataclass
+class TyName(Node):
+    """A type in an annotation: int, list[T], Option[a], or a type parameter a."""
+    name: str
+    args: list
+
+
+@dataclass
+class TyTuple(Node):
+    items: list
+
+
+@dataclass
+class TyFn(Node):
+    params: list
+    ret: Node
+
+
+@dataclass
+class TypeDecl(Node):
+    """`type Point = { x: int, y: int }` (fields) or `type Option[a] = Some(a) | None` (variants)."""
+    name: str
+    params: list  # type parameter names
+    fields: list | None  # [(field name, type)]
+    variants: list | None  # [(constructor name, [types])]
+
+
+@dataclass
+class RecordLit(Node):
+    """`Point { x: 1, y: 2 }`, or a functional update `Point { x: 3, ..p }`."""
+    type_name: str
+    names: list
+    values: list
+    base: Node | None
+
+
+@dataclass
+class TupleLit(Node):
+    items: list
+
+
+@dataclass
+class TupleIndex(Node):
+    obj: Node
+    index: int
+
+
+@dataclass
+class LetPat(Node):
+    """`let (a, b) = t`, `let Point { x, y } = p`: an irrefutable pattern."""
+    pattern: Node
+    value: Node
+
+
+@dataclass
 @dataclass
 class SetIndex(Node):
     """Element assignment `obj[index] = value` (lists, ints and float vectors)."""
     obj: Node
     index: Node
     value: Node
+
+
+@dataclass
+class PVar(Node):
+    name: str
+
+
+@dataclass
+class PCtor(Node):
+    name: str
+    args: list
+
+
+@dataclass
+class PTuple(Node):
+    items: list
+
+
+@dataclass
+class PRecord(Node):
+    type_name: str
+    names: list
+    pats: list
+    rest: bool  # `..`: fields not named are ignored
 
 
 @dataclass
@@ -246,9 +330,129 @@ class Parser:
         stmts = []
         self.skip_newlines()
         while not self.at("eof"):
-            stmts.append(self.statement())
+            stmts.append(self.type_decl() if self.at_type_decl() else self.statement())
             self.end_statement()
         return Block((1, 1), stmts)
+
+    # -- user-defined types
+    def at_type_decl(self):
+        """`type` is contextual: `type Name ...` at the start of a statement."""
+        return self.at("name", "type") and self.toks[self.i + 1].kind == "name"
+
+    def at_dotdot(self):
+        if self.at_op(".."):
+            return True
+        return self.at_op(".") and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "."
+
+    def skip_dotdot(self):
+        self.i += 1 if self.at_op("..") else 2
+
+    def comma_list(self, close, item):
+        """item() repeated, comma-separated (newlines allowed), up to and including close."""
+        out = []
+        self.skip_inline_newlines()
+        while not self.at_op(close):
+            out.append(item())
+            self.skip_inline_newlines()
+            if not self.at_op(close):
+                self.expect("op", ",")
+                self.skip_inline_newlines()
+        self.advance()
+        return out
+
+    def type_decl(self):
+        pos = self.advance().pos
+        name = self.expect("name").value
+        params = []
+        if self.at_op("["):
+            self.advance()
+            params = self.comma_list("]", lambda: self.expect("name").value)
+        self.expect("op", "=")
+        self.skip_inline_newlines()
+        if self.at_op("{"):
+            self.advance()
+
+            def field():
+                fname = self.expect("name").value
+                self.expect("op", ":")
+                return fname, self.type_expr()
+            return TypeDecl(pos, name, params, self.comma_list("}", field), None)
+        variants = []
+        if self.at_op("|"):
+            self.advance()
+        while True:
+            self.skip_inline_newlines()
+            ctor = self.expect("name").value
+            args = []
+            if self.at_op("("):
+                self.advance()
+                args = self.comma_list(")", self.type_expr)
+            variants.append((ctor, args))
+            j = self.i
+            while self.toks[j].kind == "newline":
+                j += 1
+            if not (self.toks[j].kind == "op" and self.toks[j].value == "|"):
+                break
+            self.i = j + 1
+        return TypeDecl(pos, name, params, None, variants)
+
+    def type_expr(self):
+        t = self.tok
+        if self.at_op("("):
+            self.advance()
+            items = self.comma_list(")", self.type_expr)
+            if len(items) != 1 and len(items) < 2:
+                raise TernError("a tuple type needs at least two items", t.pos)
+            return items[0] if len(items) == 1 else TyTuple(t.pos, items)
+        if self.at("keyword", "fn"):
+            self.advance()
+            self.expect("op", "(")
+            params = self.comma_list(")", self.type_expr)
+            if self.at_op("->"):
+                self.advance()
+            else:
+                self.expect("op", "-")
+                self.expect("op", ">")
+            return TyFn(t.pos, params, self.type_expr())
+        name = self.expect("name").value
+        args = []
+        if self.at_op("["):
+            self.advance()
+            args = self.comma_list("]", self.type_expr)
+        return TyName(t.pos, name, args)
+
+    def at_record_lit(self):
+        """`Name {` followed by `field:` or `..`: a record literal (an `if X {` block never starts so)."""
+        t, n = self.tok, self.toks[self.i + 1]
+        if t.kind != "name" or not t.value[:1].isupper() or n.kind != "op" or n.value != "{":
+            return False
+        j = self.i + 2
+        while self.toks[j].kind == "newline":
+            j += 1
+        a, b = self.toks[j], self.toks[j + 1]
+        return ((a.kind == "name" and b.kind == "op" and b.value == ":")
+                or (a.kind == "op" and (a.value == ".." or (a.value == "." and b.kind == "op" and b.value == "."))))
+
+    def record_lit(self):
+        t = self.advance()
+        self.expect("op", "{")
+        names, values, base = [], [], None
+        self.skip_inline_newlines()
+        while not self.at_op("}"):
+            if self.at_dotdot():
+                self.skip_dotdot()
+                base = self.expression()
+                self.skip_inline_newlines()
+                break
+            names.append(self.expect("name").value)
+            self.expect("op", ":")
+            values.append(self.expression())
+            self.skip_inline_newlines()
+            if not self.at_op("}"):
+                self.expect("op", ",")
+                self.skip_inline_newlines()
+        self.expect("op", "}")
+        return RecordLit(t.pos, t.value, names, values, base)
 
     def end_statement(self):
         if self.at("eof") or self.at_op("}"):
@@ -276,6 +480,13 @@ class Parser:
         # `import` / `from` are contextual: keywords only when a name follows
         if t.kind == "name" and t.value in ("import", "from") and self.toks[self.i + 1].kind == "name":
             return self.import_statement()
+        if self.at_type_decl():
+            raise TernError("type declarations are only allowed at top level", t.pos)
+        if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name" and self.toks[self.i + 2].value == "="):
+            self.advance()
+            pat = self.pattern(general=True)
+            self.expect("op", "=")
+            return LetPat(t.pos, pat, self.expression())
         if self.at("keyword", "let"):
             self.advance()
             name = self.expect("name").value
@@ -478,6 +689,10 @@ class Parser:
             elif t.value == "[":
                 expr = Index(t.pos, expr, self.expression())
                 self.expect("op", "]")
+            elif self.at("int"):
+                expr = TupleIndex(t.pos, expr, self.advance().value)
+            elif self.at("float"):
+                raise TernError("write (t.0).1 for a nested tuple index", self.tok.pos)
             else:
                 expr = Field(t.pos, expr, self.expect("name").value)
         return expr
@@ -505,12 +720,21 @@ class Parser:
             return LogicLit(t.pos, LOGIC_WORDS[t.value])
         if t.kind == "name" and self.at_reduce():
             return self.par_reduce()
+        if t.kind == "name" and self.at_record_lit():
+            return self.record_lit()
         if t.kind == "name":
             self.advance()
             return Name(t.pos, t.value)
         if self.at_op("("):
             self.advance()
             e = self.expression()
+            if self.at_op(","):  # a tuple (a, b, ...)
+                items = [e]
+                while self.at_op(","):
+                    self.advance()
+                    items.append(self.expression())
+                self.expect("op", ")")
+                return TupleLit(t.pos, items)
             self.expect("op", ")")
             return e
         if self.at_op("["):
@@ -527,7 +751,12 @@ class Parser:
         arms = []
         self.skip_inline_newlines()
         while not self.at_op("}"):
-            arms.append(Arm(self.pattern(), self._arm_body()))
+            pat = self.pattern(general=True)
+            guard = None
+            if self.at("keyword", "if"):
+                self.advance()
+                guard = self.expression()
+            arms.append(Arm(pat, self._arm_body(), guard))
             if not self.at_op("}"):
                 if self.at_op(","):
                     self.advance()
@@ -535,6 +764,8 @@ class Parser:
                     raise TernError("expected ',' or newline between match arms", self.tok.pos)
                 self.skip_inline_newlines()
         self.advance()
+        if any(a.guard is not None or not isinstance(a.pattern, tuple) for a in arms):
+            return Match(pos, subject, arms, True)  # checked with the type declarations (tern/datatypes.py)
         check_exhaustive(arms, pos)
         return Match(pos, subject, arms)
 
@@ -542,8 +773,46 @@ class Parser:
         self.expect("op", "=>")
         return self.block() if self.at_op("{") else self.expression()
 
-    def pattern(self):
+    def pattern(self, general=False):
         t = self.tok
+        if general and t.kind == "name":
+            self.advance()
+            if not t.value[:1].isupper():
+                return PVar(t.pos, t.value)
+            if self.at_op("{"):  # record pattern: `P { x, y: 0, .. }`
+                self.advance()
+                names, pats, rest = [], [], False
+                self.skip_inline_newlines()
+                while not self.at_op("}"):
+                    if self.at_dotdot():
+                        self.skip_dotdot()
+                        rest = True
+                        self.skip_inline_newlines()
+                        break
+                    f = self.expect("name")
+                    names.append(f.value)
+                    if self.at_op(":"):
+                        self.advance()
+                        pats.append(self.pattern(general=True))
+                    else:
+                        pats.append(PVar(f.pos, f.value))
+                    self.skip_inline_newlines()
+                    if not self.at_op("}"):
+                        self.expect("op", ",")
+                        self.skip_inline_newlines()
+                self.expect("op", "}")
+                return PRecord(t.pos, t.value, names, pats, rest)
+            args = []
+            if self.at_op("("):
+                self.advance()
+                args = self.comma_list(")", lambda: self.pattern(general=True))
+            return PCtor(t.pos, t.value, args)
+        if general and self.at_op("("):
+            self.advance()
+            items = self.comma_list(")", lambda: self.pattern(general=True))
+            if not items:
+                raise TernError("empty pattern", t.pos)
+            return items[0] if len(items) == 1 else PTuple(t.pos, items)
         if t.kind == "trit":
             self.advance()
             return ("trit", t.value)
@@ -559,7 +828,8 @@ class Parser:
         if self.at("int"):
             v = self.advance().value
             return ("int", -v if neg else v)
-        raise TernError("match pattern must be a trit, true / false / unknown, an integer or _", t.pos)
+        raise TernError("match pattern must be a trit, true / false / unknown, an integer, _, a name, "
+                        "a constructor, a tuple or a record", t.pos)
 
 
 def check_exhaustive(arms, pos):

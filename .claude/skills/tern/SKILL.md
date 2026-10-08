@@ -50,7 +50,9 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
   `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
   capture mutable variables or lists (pass them as arguments).
-- User-defined types: see docs/LANGUAGE.md §20 once it lands; until then only builtins make records.
+- User-defined types (§20): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
+  records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
+  binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.
 
 ## Working on the implementation
 
