@@ -6,6 +6,8 @@
     uv run python -m phase2.check_train_int train --preset smoke --steps 2000 --name int-smoke
     # the MLX phase2 fused trainer on the same preset, batches and validation windows
     uv run python -m phase2.check_train_int mlx --preset smoke --steps 2000 --name mlx-smoke
+    # greedy text from the trained checkpoint with examples/forward_int.tern
+    uv run python -m phase2.check_train_int generate --name int-smoke
 
 Every run directory (runs/<name>/) gets the init model, cfg.npy, dsilu.npy, the trainer's stdout
 (log_<mode>.txt), a JSON summary, the final model (model_out.npz, the load_imodel format) and the
@@ -258,6 +260,30 @@ def cmd_mlx(a):
     return 0
 
 
+def cmd_generate(a):
+    """Greedy generation (20 tokens) from a trained checkpoint with examples/forward_int.tern (compiled)."""
+    from tokenizers import Tokenizer
+
+    from tern.compiler import build as tern_build
+
+    tok = Tokenizer.from_file(str(DATA / "tokenizer.json"))
+    out = RUNS / a.name
+    src = ROOT / "examples" / "forward_int.tern"
+    exe = out / "forward_int"
+    tern_build(src.read_text(), str(exe), str(src))
+    model = out / "model_out.npz"
+    for i, prompt in enumerate(a.prompts):
+        ids = tok.encode(prompt).ids
+        np.save(out / f"prompt{i}.npy", np.array(ids, np.int64))
+        r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), str(model), str(out / f"prompt{i}.npy"),
+                            str(out / f"gen{i}.npy"), str(out / f"gen_logits{i}.npy")], capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr)
+        gen = np.load(out / f"gen{i}.npy").tolist()
+        print(f"{prompt!r} -> {tok.decode(gen)!r}")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -295,8 +321,11 @@ def main():
     x.add_argument("--gamma", type=float, default=3e-3)
     x.add_argument("--lr", type=float, default=1.5e-3)
     x.add_argument("--cpu", action="store_true")
+    g = sub.add_parser("generate")
+    g.add_argument("--name", required=True)
+    g.add_argument("prompts", nargs="*", default=["Once upon a time, there was a little", "Tom and Lily went to the"])
     a = p.parse_args()
-    return {"exact": cmd_exact, "train": cmd_train, "mlx": cmd_mlx}[a.cmd](a)
+    return {"exact": cmd_exact, "train": cmd_train, "mlx": cmd_mlx, "generate": cmd_generate}[a.cmd](a)
 
 
 if __name__ == "__main__":

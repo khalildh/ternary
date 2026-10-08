@@ -494,6 +494,8 @@ Integer-only forward pass: `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`
 `trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`; `ints_trits(v, cols)` (inverse of
 `trits_ints`); data-parallel step `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` →
 dX and its `_gpu` variant (bit-identical for any worker count, `docs/data_parallel.md`).
+Float-free trainer (`docs/integer_trainer.md`): `load_u16(path, start, count)`, `u16_len(path)`,
+`idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`.
 
 ## 14. Interpreter vs compiler
 
