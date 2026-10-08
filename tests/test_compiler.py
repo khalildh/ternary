@@ -146,3 +146,34 @@ def test_fuzz_arithmetic_and_logic(tmp_path):
 def test_compile_errors(src, msg):
     with pytest.raises(TernError, match=msg):
         compile_source(src)
+
+
+@pytest.mark.parametrize("rows, cols", [(1, 1), (3, 127), (5, 128), (7, 129), (16, 768), (9, 2048), (4, 300)])
+def test_neon_matvec_matches_interpreter(rows, cols, tmp_path):
+    import numpy as np
+
+    rng = np.random.default_rng(rows * 1000 + cols)
+    w = rng.integers(-1, 2, (rows, cols)).astype(np.int8)
+    x = rng.integers(-128, 128, cols).astype(np.int8)
+    x[: min(4, cols)] = [-128, 127, -128, 127][: min(4, cols)]
+    np.save(tmp_path / "w.npy", w)
+    np.save(tmp_path / "x.npy", x)
+    src = f"""
+    let y = matvec(load_trits("{tmp_path}/w.npy"), load_ints("{tmp_path}/x.npy"))
+    print(y)
+    save_ints("{tmp_path}/y.npy", y)
+    """
+    out, code = native(src, tmp_path)
+    got = np.load(tmp_path / "y.npy")
+    assert code == 0 and out == interpret(src)[0]
+    assert got.tolist() == (w.astype(np.int64) @ x.astype(np.int64)).tolist()
+
+
+def test_neon_matvec_errors(tmp_path):
+    import numpy as np
+
+    np.save(tmp_path / "w.npy", np.ones((2, 3), np.int8))
+    np.save(tmp_path / "x.npy", np.ones(4, np.int8))
+    np.save(tmp_path / "big.npy", np.array([1, 200, 3], np.int64))
+    for x in ("x", "big"):
+        same(f'print(1)\nprint(matvec(load_trits("{tmp_path}/w.npy"), load_ints("{tmp_path}/{x}.npy")))', tmp_path)

@@ -2,6 +2,8 @@
 
 import numpy as np
 
+import time
+
 from . import parser as P
 from . import tensors
 from .runtime import (INT_MAX, NEG, POS, ZERO, Trit, TernError, bdivmod, rotate, show, to_ternary,
@@ -96,6 +98,7 @@ def builtins(out):
         "load_ints": lambda path: tensors.load_ints(need("load_ints", path, str)),
         "save_ints": lambda path, v: tensors.save_ints(need("save_ints", path, str), v),
         "matvec": tensors.matvec,
+        "clock_ns": time.perf_counter_ns,
         "load_model": lambda path: tensors.load_model(need("load_model", path, str)),
         "save_floats": lambda path, vs: tensors.save_floats(need("save_floats", path, str), vs),
         **{f.__name__: f for f in (tensors.row, tensors.fmatvec, tensors.rmsnorm, tensors.quantize,

@@ -13,9 +13,14 @@ Encodings chosen per value:
         the (p, n) bit planes in the runtime.
 - str:  a pointer to a C string (literals, and the result of tern()).
 
-Supported: int, trit and str values; let / assignment; top-level functions
-(no closures); return, if / else, while, match; the builtins print, tern, sign,
-int (trit -> int), abs, min, max, INT_MAX. Floats, lists, records and the model
+- trits / ints: pointers to a packed (p, n) trit matrix and an int64 vector in
+        the runtime. matvec runs a NEON kernel the compiler emits (see
+        _matvec_kernel): AND + CNT over 128 trits per instruction, no multiplies.
+
+Supported: int, trit, str, trits and ints values; let / assignment; top-level
+functions (no closures); return, if / else, while, match; the builtins print,
+tern, sign, int (trit -> int), abs, min, max, INT_MAX, load_trits, load_ints,
+save_ints, matvec, clock_ns. Floats, lists, records and the rest of the model
 builtins are interpreter-only for now.
 """
 
@@ -31,6 +36,7 @@ from .runtime import INT_MAX, TernError
 RUNTIME_C = Path(__file__).with_name("rt.c")
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
+TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -54,6 +60,8 @@ class Checker:
     BUILTINS = {
         "tern": ([INT], STR), "sign": ([INT], TRIT), "int": ([TRIT], INT),
         "abs": ([INT], INT), "min": ([INT, INT], INT), "max": ([INT, INT], INT),
+        "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS), "save_ints": ([STR, INTS], UNIT),
+        "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
     }
 
     def __init__(self):
@@ -175,7 +183,7 @@ class Checker:
                 return INT
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.deferred.append((self.expr(a), (INT, TRIT, STR), a.pos, "print"))
+                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS), a.pos, "print"))
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
                 params, ret = self.BUILTINS[name] if name in self.BUILTINS else self.funcs[name][:2]
@@ -289,7 +297,7 @@ class CodeGen:
         for name, (_, _, node) in self.ck.funcs.items():
             self.scopes = [globals_, {}]
             self.function(f"_f_{name}", node.params, node.body.stmts, f"Lret_{name}")
-        out = [".text", ".globl _main", ".p2align 2"] + self.lines
+        out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is \'0\' (unknown); use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
@@ -439,11 +447,11 @@ class CodeGen:
 
     def call(self, name, args):
         if name in Checker.BUILTINS:
-            self.expr(args[0])
-            if len(args) == 2:
+            for a in args:
+                self.expr(a)
                 self.push()
-                self.expr(args[1])
-                self.emit("mov x1, x0", "ldr x0, [sp], #16")
+            for i in reversed(range(len(args))):
+                self.emit(f"ldr x{i}, [sp], #16")
             self.emit(*{
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
@@ -451,6 +459,9 @@ class CodeGen:
                 "abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                 "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                 "max": ["cmp x0, x1", "csel x0, x0, x1, gt"],
+                "load_trits": ["bl _rt_load_trits"], "load_ints": ["bl _rt_load_ints"],
+                "save_ints": ["bl _rt_save_ints", "mov x0, #0"], "matvec": ["bl _rt_matvec"],
+                "clock_ns": ["bl _rt_clock_ns"],
             }[name])
             return
         if len(args) > 8:
@@ -478,6 +489,34 @@ class CodeGen:
             self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
             self.emit(f"b {end}")
         self.label(end)
+
+
+def _matvec_kernel():
+    """NEON BitLinear: y[r] = sum_c w[r, c] * x[c] for trits w and int8 x, with no multiplies.
+
+    x0 = p rows, x1 = n rows (bit c of a row set where w is + / -), x2 = 8 bit-planes of
+    x (two's complement), x3 = rows, x4 = bytes per row (multiple of 16), x5 = out (int64).
+    For each 128-trit chunk and each plane b: popcount(p & x_b) - popcount(n & x_b),
+    accumulated pairwise into 16-bit lanes of v16+b; per row, sum lanes and apply
+    plane weights 2^b (b < 7) and -2^7 with shifts."""
+    k = [".globl _tern_matvec_kernel", ".p2align 4", "_tern_matvec_kernel:", "    cbz x3, Lmv_done", "Lmv_row:"]
+    k += [f"    movi v{16 + b}.16b, #0" for b in range(8)]
+    k += ["    mov x6, #0", "Lmv_chunk:", "    ldr q0, [x0, x6]", "    ldr q1, [x1, x6]", "    add x7, x2, x6"]
+    for b in range(8):
+        k += ["    ldr q2, [x7]", "    add x7, x7, x4",
+              "    and v3.16b, v0.16b, v2.16b", "    and v4.16b, v1.16b, v2.16b",
+              "    cnt v3.16b, v3.16b", "    cnt v4.16b, v4.16b",
+              "    sub v3.16b, v3.16b, v4.16b", f"    sadalp v{16 + b}.8h, v3.16b"]
+    k += ["    add x6, x6, #16", "    cmp x6, x4", "    b.lt Lmv_chunk", "    mov x9, #0"]
+    for b in range(8):
+        k += [f"    saddlv s5, v{16 + b}.8h", "    fmov w10, s5", "    sxtw x10, w10",
+              f"    {'add' if b < 7 else 'sub'} x9, x9, x10, lsl #{b}"]
+    k += ["    str x9, [x5], #8", "    add x0, x0, x4", "    add x1, x1, x4",
+          "    subs x3, x3, #1", "    b.ne Lmv_row", "Lmv_done:", "    ret"]
+    return k
+
+
+MATVEC_KERNEL = _matvec_kernel()
 
 
 def compile_source(src):
