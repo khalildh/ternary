@@ -5,6 +5,7 @@ import numpy as np
 import time
 
 from . import intops
+from . import intops_bwd
 from . import numbers
 from . import parser as P
 from . import tensors
@@ -138,6 +139,7 @@ def builtins(out):
         **tvec.BUILTINS,
         **trainops.BUILTINS,
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
+        **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
     }
 
 
