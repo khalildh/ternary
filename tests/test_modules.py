@@ -420,3 +420,51 @@ def test_spawn_and_channels_inside_module(tmp_path):
         r = subprocess.run([sys.executable, "-m", "tern.compiler", str(main), "--run"], capture_output=True,
                            text=True, cwd=ROOT, timeout=120)
         assert (r.stdout, r.returncode) == ("499500\n", 0), r.stderr
+
+
+def test_user_types_across_modules(tmp_path):
+    """A type declared in one module, built and matched in another: type and constructor names are
+    module members (mangled like functions, printed as declared); pattern variables are locals."""
+    same(tmp_path, {
+        "shapes.tern": """
+            type Shape = Circle(int) | Rect(int, int) | Empty
+            type Box[a] = { item: a, count: int }
+            let (unit_w, unit_h) = (1, 2)
+            fn area(s) { return match s { Circle(r) => 3 * r * r, Rect(w, h) => w * h, Empty => 0 } }
+            fn unit() { return Rect(unit_w, unit_h) }
+            fn boxed(x) { return Box { item: x, count: 1 } }
+        """,
+        "main.tern": """
+            import shapes
+            from shapes import Shape, Circle, Rect, Empty, Box, area
+            let r = 5
+            fn describe(s) {
+                return match s {
+                    Circle(r) if r > 2 => "big circle",
+                    Circle(_) => "circle",
+                    Rect(w, h) if w == h => "square",
+                    Rect(_, _) => "rect",
+                    Empty => "empty"
+                }
+            }
+            let all = [Circle(1), Rect(2, 2), shapes.unit(), Empty, Circle(r), shapes.Circle(3)]
+            let i = 0
+            while i < len(all) {
+                print(describe(all[i]), area(all[i]), all[i])
+                i = i + 1
+            }
+            let b = shapes.boxed(Some(Circle(2)))
+            let Box { item, .. } = Box { count: 2, ..b }
+            print(b, item, b.count, shapes.unit_w, r, unwrap_or(item, Empty) == Circle(2))
+        """,
+    }, "circle 3 Circle(1)\nsquare 4 Rect(2, 2)\nrect 2 Rect(1, 2)\nempty 0 Empty\nbig circle 75 Circle(5)\n"
+       "big circle 27 Circle(3)\nBox { item: Some(Circle(2)), count: 1 } Some(Circle(2)) 1 1 5 true\n")
+
+
+def test_user_type_errors_across_modules(tmp_path):
+    msgs = error(tmp_path, {
+        "shapes.tern": "type Shape = Circle(int) | Empty\n",
+        "main.tern": "from shapes import Shape, Circle\nprint(match Circle(1) { Circle(x) => x })\n",
+    })
+    for m in msgs:
+        assert m.endswith("non-exhaustive match: missing Empty"), m

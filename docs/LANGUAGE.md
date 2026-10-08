@@ -28,7 +28,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 1. **Comments are `#`**, not `//` (`//` is two division operators: "unexpected '/'").
 2. **One statement per line, and no line continuation.** An expression, argument list or list
    literal cannot span lines: `f(1,⏎ 2)` and `let x = 1 +⏎ 2` are errors ("unexpected
-   'newline'"). Only `{ }` blocks and `match` arms span lines. `;` separates statements on one
+   'newline'"). Only `{ }` blocks, `match` arms, record literals / patterns and `type`
+   declarations span lines. `;` separates statements on one
    line. `else` must be on the same line as the closing `}`: `} else {`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
@@ -59,23 +60,27 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     `format("{} = {}", a, b)` formats. See tern/README.md "Standard library".
 11. **The compiler cannot `print` a list** (or a function, or `()`): loop and print elements.
     `print(len(l), l[0])` is fine.
-12. **No `for`, `break`, `continue`, lambdas, tuples, records you define, or string/float
-    `match` patterns.** Use `while` with an index, early `return` from a function to stop a
-    loop, nested `fn` for closures.
+12. **No `for`, `break`, `continue`, lambdas, or string/float `match` patterns.** Use `while`
+    with an index, early `return` from a function to stop a loop, nested `fn` for closures.
+    Records, sum types and tuples exist (section 17); records are immutable: no `p.x = v`,
+    write `P { x: v, ..p }`.
 13. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`), and `return` followed by a newline returns nothing.
 14. **Define top-level functions before the code that calls them runs** (the interpreter binds
     a function when its `fn` statement executes; the compiler is more lenient). Functions may
     call functions defined later in the file as long as the call happens after both `fn`s ran.
 15. **`match` must be exhaustive**: on trits cover `'-' '0' '+'`, on logic cover `true false
-    unknown`, on ints always add `_`. Patterns are trit / logic / integer literals and `_`.
+    unknown`, on ints always add `_`, on sum types cover every constructor. Arms with a guard
+    (`p if cond =>`) don't count toward coverage. In patterns an **uppercase name is a
+    constructor** (`None`, `Circle(r)`) and a lowercase name binds a variable.
 16. **Lists are homogeneous** in compiled code (`[1, "a"]` is a type error) and are shared
     references: `let b = a; push(b, 4)` also changes `a`.
 17. **Variables are block scoped**: a `let` inside `{ }` is gone after the `}`. Declare before
     the `if` / `while` and assign inside.
 18. **Every variable has one type** in compiled code (`let x = 1` then `x = 1.5` is an error;
     a new `let x = 1.5` shadowing it is fine).
-19. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
+19. **A missing value is `None`** (`Option`, section 17), not `unknown` (that is the logic
+    value) and not `0` / `""`. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
     args, random numbers and time are in the standard library (tern/README.md).
 
 ---------------------------------------------------------------------------------------------
@@ -112,7 +117,8 @@ print(7 / 2, 8 % 3, true & unknown)   # expect: 3 -1 unknown
 - **Newlines end statements**; `;` also separates statements. Blank lines are fine.
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
   wildcard pattern.
-- **Keywords**: `let fn return if else while match rot true false unknown`.
+- **Keywords**: `let fn return if else while match rot true false unknown`. `type` (at the
+  start of a top-level statement) declares a type but is otherwise an ordinary name.
 - **Int literals**: decimal digits `42`, or balanced ternary `0t` followed by `+ - 0`, most
   significant first: `0t+-0+` = 19, `0t-` = -1, `0t0` = 0. There are no negative literals; `-5`
   is unary minus applied to `5`. No hex, no `_` separators.
@@ -150,8 +156,20 @@ primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
 args       = expr { "," expr } ;                (all on one line)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
-arm        = pattern "=>" ( expr | block ) ;
-pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_" ;
+arm        = pattern [ "if" expr ] "=>" ( expr | block ) ;
+pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_"
+           | NAME                                (lowercase: binds)
+           | CTOR [ "(" pattern { "," pattern } ")" ]
+           | TYPE "{" [ field_pat { "," field_pat } ] [ ".." ] "}"
+           | "(" pattern "," pattern { "," pattern } ")" ;
+field_pat  = NAME [ ":" pattern ] ;
+typedecl   = "type" TYPE [ "[" NAME { "," NAME } "]" ] "="
+             ( "{" NAME ":" ty { "," NAME ":" ty } "}" | [ "|" ] variant { "|" variant } ) ;
+variant    = CTOR [ "(" ty { "," ty } ")" ] ;
+ty         = NAME [ "[" ty { "," ty } "]" ] | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+
+Also: "let" pattern "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
+(record literal), "(" expr "," expr { "," expr } ")" (tuple), postfix "." INT (tuple index).
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
@@ -301,8 +319,9 @@ print(parallel sum i in 0..3 { f(i) })
 
 `match subject { pattern => value, ... }` is an expression. Arms are separated by `,` or
 newlines; an arm body is an expression or a `{ }` block (its value is its last statement).
-Patterns: trit literals, logic literals, integer literals (optionally negative), `_`.
-Exhaustiveness is checked when parsing: trit and logic matches must cover all three values or
+Patterns: trit literals, logic literals, integer literals (optionally negative), `_`; and
+variables, constructors, tuples, records and guards (section 17).
+Exhaustiveness is checked before the program runs: trit and logic matches must cover all three values or
 have `_`; int matches must have `_`. Patterns of different kinds can't be mixed.
 
 ```tern
@@ -492,6 +511,7 @@ Differences:
 | runtime error report | `file:line:col: message` | `error: message` on stderr, exit 1, no position |
 | int literal > `INT_MAX` | kept as written | wrapped (don't do this) |
 | nested fn / fn-value calls | any arity | at most 8 arguments |
+| record field annotations (`type P = { x: int }`) | not checked | checked |
 
 Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
 the interpreter for positioned runtime errors, and confirm with the compiler.
@@ -739,3 +759,99 @@ fn trits_of(n) {
 let ds = trits_of(19)
 print(len(ds), ds[0], ds[1], ds[2], ds[3], tern(19))   # expect: 4 '+' '0' '-' '+' 0t+-0+
 ```
+
+## 17. User-defined types, tuples and pattern matching
+
+`type` declares a record (named fields, annotated types) or a sum type (constructors with
+positional fields), optionally generic. Declarations are top-level and may refer to each other
+in any order. Constructors with fields are functions; constructors without fields are values.
+Records are immutable; `T { f: v, ..r }` is a copy of `r` with `f` replaced.
+
+```tern
+type Point = { x: int, y: int }
+type Shape = Circle(float) | Rect(float, float) | Empty
+type Tree[a] = Leaf | Node(Tree[a], a, Tree[a])
+
+let p = Point { x: 1, y: 2 }
+let q = Point { y: 5, ..p }
+print(p, q.y, p == Point { x: 1, y: 2 })     # expect: Point { x: 1, y: 2 } 5 true
+
+fn area(s) {
+    return match s {
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+print(area(Circle(1.0)), area(Rect(2.0, 3.0)), Rect(2.0, 3.0))   # expect: 3.0 6.0 Rect(2.0, 3.0)
+
+fn insert(t, v) {
+    return match t {
+        Leaf => Node(Leaf, v, Leaf)
+        Node(l, x, r) if v < x => Node(insert(l, v), x, r)
+        Node(l, x, r) => Node(l, x, insert(r, v))
+    }
+}
+fn total(t) { return match t { Leaf => 0, Node(l, x, r) => total(l) + x + total(r) } }
+print(total(insert(insert(insert(Leaf, 5), 2), 8)))   # expect: 15
+```
+
+Tuples are `(a, b, ...)` (two or more items), read with `t.0`, `t.1` or a pattern. `let` takes
+any pattern that cannot fail:
+
+```tern
+fn divmod(a, b) { return (a / b, a % b) }
+let (q, r) = divmod(17, 5)
+let t = ("x", '+', 2.5)
+print(q, r, t.0, t)   # expect: 3 2 x ("x", '+', 2.5)
+fn where(p) {
+    return match p {
+        (0, 0) => "origin"
+        (x, 0) if x > 0 => "east"
+        (_, 0) => "west"
+        _ => "off axis"
+    }
+}
+print(where((0, 0)), where((-2, 0)), where((1, 1)))   # expect: origin west off axis
+```
+
+The prelude (available everywhere; your own definition of a name wins) has
+`type Option[a] = Some(a) | None` and `type Result[a, e] = Ok(a) | Err(e)` with `unwrap_or`,
+`is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`,
+`map_result`, `map_err`, `and_then_result`, `ok` and `get_env(name)` (an `Option[str]`).
+
+```tern
+fn find(xs, x) {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x { return Some(i) }
+        i = i + 1
+    }
+    return None
+}
+fn safe_div(a, b) { if b == 0 { return Err("division by zero") }; return Ok(a / b) }
+print(find([4, 5, 6], 5), find([4], 9), unwrap_or(find([4], 9), -1))   # expect: Some(1) None -1
+print(safe_div(7, 2), safe_div(1, 0), result_or(safe_div(1, 0), 0))   # expect: Ok(3) Err("division by zero") 0
+```
+
+Patterns: literals, `_`, a lowercase name (binds), `Ctor(p, ...)`, `(p, q)`,
+`Type { field: p, other, .. }` (`other` alone binds that field; without `..` every field must
+be listed), nested freely; `p if cond =>` adds a guard (a logic condition, like `if`).
+Exhaustiveness is checked statically in both implementations, with an example of a missing
+value; guarded arms don't count:
+
+```tern error
+print(match Some(Some(1)) { Some(Some(x)) => x, None => 0 })
+# error: non-exhaustive match: missing Some(None)
+```
+
+```tern error
+let Some(x) = Some(1)
+# error: refutable pattern in let: missing None
+```
+
+`==` / `!=` compare records, sum values and tuples structurally (not when a component is a list
+or function); `<` and `<=>` are not defined on them. `print` writes them as in source, with
+strings inside quoted. Types defined in a module are imported like functions
+(`from shapes import Shape, Circle`); see tern/README.md "User-defined types" for the
+representation in compiled code.

@@ -152,4 +152,6 @@ def show(v):
         return "()" if v is None else str(v)
     if isinstance(v, (Trit, Logic)):
         return repr(v)
+    if isinstance(v, tuple):  # a tern tuple (strings inside are quoted, as in records / variants)
+        return "(" + ", ".join(f'"{x}"' if isinstance(x, str) else show(x) for x in v) + ")"
     return str(v)
