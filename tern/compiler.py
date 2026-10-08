@@ -30,8 +30,17 @@ tfloat / rational / decimal, float-vector-by-scalar ops.
         value passes it in x15 and does `blr`. Variables a nested function captures live
         in 8-byte heap boxes (fresh per execution of their `let`, so per loop iteration),
         shared by every closure and the defining scope. Top-level functions are called
-        directly; used as values they are static closures. Function types are
-        monomorphic (unification over fn(params) -> ret).
+        directly; used as values they are static closures.
+        Functions are generic (let-polymorphism): a function's type is generalized once its
+        definition group is solved (top level: a strongly connected component of the call
+        graph; nested: the function alone) and instantiated at each use. Code is monomorphized:
+        one copy per distinct instance (_f_name_N / _clN_name), since print, +, indexing ...
+        lower per type. A generic nested function's closure holds only its boxes; a call names
+        the instance directly (bl, closure in x15) and a use as a value copies the closure with
+        that instance's code pointer. Parameters and recursive uses stay monomorphic.
+        A nested function may call a sibling defined later in its block: the sibling's binding
+        exists (as 0) from the start of the block, and a use that can run before its `fn` checks
+        for 0 and fails with "undefined name", as in the interpreter.
 """
 
 import argparse
@@ -113,8 +122,43 @@ def occurs(v, t):
     return False
 
 
+def ftv(t, acc):
+    """Add the unresolved type variables of t to the ordered dict acc."""
+    t = find(t)
+    if isinstance(t, TVar):
+        acc.setdefault(t)
+    elif isinstance(t, tuple):
+        for c in (t[1:2] if t[0] == "list" else (*t[1], t[2])):
+            ftv(c, acc)
+    return acc
+
+
+def subst(t, m):
+    """t with the type variables in m replaced."""
+    t = find(t)
+    if isinstance(t, TVar):
+        return m.get(t, t)
+    if isinstance(t, tuple):
+        if t[0] == "list":
+            return ListT(subst(t[1], m))
+        return FnT([subst(p, m) for p in t[1]], subst(t[2], m))
+    return t
+
+
+class Scheme:
+    """A generalized function type: for all qvars, type, provided the constraints hold.
+    qvars are every type variable of the definition group's body that the environment does not
+    fix, so one instance (a value per qvar) determines the type of every node in the body."""
+
+    def __init__(self, qvars, type_, constraints):
+        self.qvars, self.type, self.constraints = qvars, type_, constraints
+
+
 class Checker:
-    """Unification-based inference over the four ground types."""
+    """Unification-based inference with let-polymorphism: a function's type is generalized once
+    its definition group (top level: a strongly connected component of the call graph; nested:
+    the function alone) is solved, and instantiated afresh at every use. The code generator
+    emits one specialized copy per distinct instance."""
 
     BUILTINS = {
         "tern": ([INT], STR), "sign": ([INT], TRIT),
@@ -136,9 +180,13 @@ class Checker:
     def __init__(self):
         self.types = {}  # id(expr node) -> type
         self.funcs = {}  # name -> (params, ret, node)
-        self.deferred = []  # (type, allowed kinds, pos, what)
-        self.pending = []  # constraints waiting for a type to resolve: (fn() -> done?, pos, what)
+        # constraints on types not known yet, as data so a generic function's can be copied per
+        # instance: (kind, types, extra, pos, what); kind "allow" checks the kind of types[0]
+        # against extra at the end, the others ("index", "field", "ints") wait for types[0]
+        self.deferred = []
+        self.pending = []
         self.ret = None
+        self.rets = []  # return types of the functions being checked
         self.scopes = []
         # closures: every binding has a key (id of its Let / Func node, or (id(func), i) for a
         # parameter); bindings captured by a nested function live in heap boxes
@@ -149,7 +197,23 @@ class Checker:
         self.relets = []  # (key, old type, new type, pos)
         self.captures = {}  # id(nested Func) -> captured names, in closure-slot order
         self.nested = []  # nested Func nodes
+        # polymorphism
+        self.schemes = {}  # id(Func) -> Scheme, for every generalized function (qvars may be empty)
+        self.insts = {}  # id(Name node) naming a function -> (Func node, {qvar: type} or None = same instance)
+        self.fn_bindings = {}  # binding key -> nested Func node, for functions that may be generalized
+        self.parent = {}  # id(Func) -> the enclosing Func node, or None
+        self.fstack = []  # Func nodes being checked, innermost last
+        self.type_log = []  # every type given to a node or an instance, in order
+        self.all_qvars = set()
+        self.blocks = []  # per enclosing block: (names bound more than once in it, names assigned in it)
+        # nested functions that call a sibling defined later in the same block
+        self.undefined = set()  # ids of Funcs pre-declared at block entry whose `fn` has not run yet
+        self.forward_decl = set()  # ids of those Funcs referenced before their `fn` (codegen pre-binds them)
+        self.forward_refs = {}  # id(Name node) -> name: may run before the `fn`, so checked at run time
+        self.global_vars = {}  # top-level `let` names -> one type, shared by functions and main
+        self.used_globals = set()
 
+    # -- types
     def unify(self, a, b, pos):
         a, b = find(a), find(b)
         if a is b:
@@ -170,57 +234,213 @@ class Checker:
         elif a != b:
             raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
 
-    def resolve(self, node):
-        t = find(self.types[id(node)])
-        if isinstance(t, tuple) and t[0] == "fn":
-            return t
-        if isinstance(t, tuple):
-            return ListT(INT if isinstance(find(t[1]), TVar) else find(t[1]))
-        return INT if isinstance(t, TVar) else t  # unconstrained values default to int
+    def allow(self, t, allowed, pos, what):
+        self.deferred.append(("allow", (t,), allowed, pos, what))
 
-    def when_known(self, t, fn, pos, what):
-        """Run fn(resolved type) now if t is known, else once it becomes known."""
-        def attempt():
-            if isinstance(find(t), TVar):
-                return False
-            fn(find(t))
-            return True
-        if not attempt():
-            self.pending.append((attempt, pos, what))
+    def when_known(self, kind_, ts, extra, pos, what):
+        """Apply a constraint on ts[0] now if its type is known, else once it becomes known."""
+        c = (kind_, ts, extra, pos, what)
+        if not self.attempt(c):
+            self.pending.append(c)
 
+    def attempt(self, c):
+        kind_, ts, extra, pos, _ = c
+        t = find(ts[0])
+        if isinstance(t, TVar):
+            return False
+        if kind_ == "index":
+            if isinstance(t, tuple) and t[0] == "list":
+                self.unify(ts[1], t[1], pos)
+            elif t == INTS:
+                self.unify(ts[1], INT, pos)
+            elif t == TVEC:
+                self.unify(ts[1], TRIT, pos)
+            else:
+                raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "field":
+            fields = dict(RECORDS.get(t, []) if isinstance(t, str) else [])
+            if extra not in fields:
+                raise TernError(f"{show_type(t)} has no field {extra!r}", pos)
+            self.unify(ts[1], fields[extra], pos)
+        elif kind_ == "ints":
+            if isinstance(t, tuple) and t[0] == "list":
+                self.unify(t[1], INT, pos)
+            elif t != INTS:
+                raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
+        return True
+
+    def solve(self, start=0):
+        """Apply the pending constraints from index start on that have become decidable."""
+        progress = True
+        while progress:
+            progress, rest = False, self.pending[:start]
+            for c in self.pending[start:]:
+                if self.attempt(c):
+                    progress = True
+                else:
+                    rest.append(c)
+            self.pending = rest
+
+    def log(self, t):
+        self.type_log.append(t)
+        return t
+
+    # -- generalization
+    def mark(self):
+        return len(self.pending), len(self.deferred), len(self.type_log), len(self.relets)
+
+    def env_vars(self, mark, exclude=None, group=()):
+        """Type variables the environment of a definition fixes (they must not be generalized)."""
+        acc = {}
+        for scope in self.scopes:
+            for name, t in scope.items():
+                if exclude == (id(scope), name):
+                    continue
+                if isinstance(t, Scheme):
+                    acc.update((v, None) for v in ftv(t.type, {}) if v not in t.qvars)
+                else:
+                    ftv(t, acc)
+        for params, ret, node in self.funcs.values():
+            if id(node) not in self.schemes and all(node is not g for g in group):
+                ftv(FnT(params, ret), acc)
+        for t in self.rets:
+            ftv(t, acc)
+        for c in self.pending[:mark[0]] + self.deferred[:mark[1]]:
+            for t in c[1]:
+                ftv(t, acc)
+        return acc
+
+    def generalize(self, nodes, fntypes, mark, exclude=None):
+        """Solve what the group's own constraints decide, then quantify every type variable of
+        its body that the environment does not fix."""
+        for key, old, new, pos in self.relets[mark[3]:]:  # a captured binding keeps one type
+            if key in self.boxed:
+                self.unify(old, new, pos)
+        self.solve(mark[0])
+        env = self.env_vars(mark, exclude, nodes)
+        free = {}  # variables of the body's types (and of the instances it uses) the environment leaves free
+        for t in [*fntypes, *self.type_log[mark[2]:]]:
+            ftv(t, free)
+        free = {v: None for v in free if v not in env and v not in self.all_qvars}
+        # quantify those reachable from the signature through unsolved constraints; the others
+        # cannot vary between instances (they default to int)
+        reach = {v: None for t in fntypes for v in ftv(t, {}) if v in free}
+        cons = [[v for t in c[1] for v in ftv(t, {})] for c in self.pending[mark[0]:] + self.deferred[mark[1]:]]
+        grew = True
+        while grew:
+            grew = False
+            for vs in cons:
+                if any(v in reach for v in vs):
+                    for v in vs:
+                        if v in free and v not in reach:
+                            reach[v], grew = None, True
+        qvars = [v for v in free if v in reach]
+        qset = set(qvars)
+        self.all_qvars |= qset
+
+        def mine(c):
+            return any(v in qset for t in c[1] for v in ftv(t, {}))
+        constraints = [c for c in self.pending[mark[0]:] + self.deferred[mark[1]:] if mine(c)]
+        self.pending = self.pending[:mark[0]] + [c for c in self.pending[mark[0]:] if not mine(c)]
+        self.deferred = self.deferred[:mark[1]] + [c for c in self.deferred[mark[1]:] if not mine(c)]
+        for node, t in zip(nodes, fntypes):
+            self.schemes[id(node)] = Scheme(qvars, t, constraints)
+        return qvars
+
+    def instantiate(self, node, fnode, scheme):
+        """A fresh instance of a generic function at a use (node: the Name naming it)."""
+        m = {v: TVar() for v in scheme.qvars}
+        for v in m.values():
+            self.log(v)
+        self.insts[id(node)] = (fnode, m)
+        for kind_, ts, extra, pos, what in scheme.constraints:
+            c = (kind_, tuple(subst(t, m) for t in ts), extra, pos, what)
+            if kind_ == "allow":
+                self.deferred.append(c)
+            elif not self.attempt(c):
+                self.pending.append(c)
+        return subst(scheme.type, m)
+
+    def top_ref(self, name, node):
+        """The type of a use of top-level function name."""
+        params, ret, fnode = self.funcs[name]
+        scheme = self.schemes.get(id(fnode))
+        if scheme is None:  # in its own definition group: monomorphic
+            self.insts[id(node)] = (fnode, None)
+            return FnT(params, ret)
+        return self.instantiate(node, fnode, scheme)
+
+    # -- program
     def program(self, prog):
         for s in prog.stmts:
             if isinstance(s, P.Func):
                 if s.name in self.funcs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
+                self.parent[id(s)] = None
+        for s in prog.stmts:  # globals functions may read: one type per name
+            if isinstance(s, P.Let) and s.name not in self.global_vars:
+                self.global_vars[s.name] = TVar()
+        for group in self.call_groups():  # callees before callers
+            mark = self.mark()
+            for node in group:
+                params, ret, _ = self.funcs[node.name]
+                self.scopes, self.ret, self.rets = [self.global_vars, dict(zip(node.params, params))], ret, [ret]
+                self.defs = [{}, {p: (id(node), i) for i, p in enumerate(node.params)}]
+                self.frames, self.fstack = [(1, None)], [node]
+                self.block(node.body)
+                if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
+                    self.unify(ret, UNIT, node.pos)
+            self.scopes, self.ret, self.rets, self.fstack = [self.global_vars], None, [], []
+            self.generalize(group, [FnT(*self.funcs[n.name][:2]) for n in group], mark)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
             if not isinstance(s, P.Func):
                 self.stmt(s)
-        globals_, gdefs = self.scopes[0], self.defs[0]
-        for params, ret, node in self.funcs.values():
-            self.scopes, self.ret = [globals_, dict(zip(node.params, params))], ret
-            self.defs = [gdefs, {p: (id(node), i) for i, p in enumerate(node.params)}]
-            self.frames = [(1, None)]
-            self.block(node.body)
-            if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
-                self.unify(ret, UNIT, node.pos)
         for key, old, new, pos in self.relets:  # a captured binding keeps one type
             if key in self.boxed:
                 self.unify(old, new, pos)
-        while self.pending:
-            remaining = [c for c in self.pending if not c[0]()]
-            if len(remaining) == len(self.pending):
-                _, pos, what = remaining[0]
-                raise TernError(f"cannot infer the type for {what}", pos)
-            self.pending = remaining
-        for t, allowed, pos, what in self.deferred:
+        self.solve()
+        if self.pending:
+            raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
+        for _, (t,), allowed, pos, what in self.deferred:
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
 
-    def lookup(self, name, pos):
+    def call_groups(self):
+        """Top-level functions as strongly connected components of the call graph, callees first."""
+        nodes = [node for _, _, node in self.funcs.values()]
+        deps = {id(n): [self.funcs[c.name][2] for c in walk(n.body)
+                        if isinstance(c, P.Name) and c.name in self.funcs] for n in nodes}
+        index, low, stack, on, out = {}, {}, [], set(), []
+
+        def visit(n):  # Tarjan
+            index[id(n)] = low[id(n)] = len(index)
+            stack.append(n)
+            on.add(id(n))
+            for m in deps[id(n)]:
+                if id(m) not in index:
+                    visit(m)
+                    low[id(n)] = min(low[id(n)], low[id(m)])
+                elif id(m) in on:
+                    low[id(n)] = min(low[id(n)], index[id(m)])
+            if low[id(n)] == index[id(n)]:
+                group = []
+                while True:
+                    m = stack.pop()
+                    on.discard(id(m))
+                    group.append(m)
+                    if m is n:
+                        break
+                out.append(group[::-1])
+        for n in nodes:
+            if id(n) not in index:
+                visit(n)
+        return out
+
+    def lookup(self, name, pos, node=None):
+        """The type bound to name; node is the Name being resolved (for function uses)."""
         for j in range(len(self.scopes) - 1, -1, -1):
             if name in self.scopes[j]:
                 if j > 0:  # scope 0 holds globals, which every function reads directly
@@ -229,7 +449,19 @@ class Checker:
                         caps.setdefault(name)
                     if crossed:
                         self.boxed.add(self.defs[j][name])
-                return self.scopes[j][name]
+                elif self.scopes[0] is self.global_vars:
+                    self.used_globals.add(name)
+                t = self.scopes[j][name]
+                key = self.defs[j].get(name) if j < len(self.defs) else None
+                if node is not None and key in self.undefined:  # a sibling whose `fn` may not have run
+                    self.forward_refs[id(node)] = name
+                    self.forward_decl.add(key)
+                if node is not None and key in self.fn_bindings:
+                    fnode = self.fn_bindings[key]
+                    if isinstance(t, Scheme):
+                        return self.instantiate(node, fnode, t)
+                    self.insts[id(node)] = (fnode, None)
+                return t
         if name == "INT_MAX":
             return INT
         raise TernError(f"undefined name {name!r}", pos)
@@ -237,9 +469,26 @@ class Checker:
     def block(self, node):
         self.scopes.append({})
         self.defs.append({})
+        counts, assigned = {}, set()
+        for s in node.stmts:
+            if isinstance(s, (P.Let, P.Func)):
+                counts[s.name] = counts.get(s.name, 0) + (1 if isinstance(s, P.Func) else 2)
+            for n in walk(s):
+                if isinstance(n, P.Assign):
+                    assigned.add(n.name)
+        self.blocks.append(({n for n, c in counts.items() if c > 1}, assigned))
+        for s in node.stmts:  # a function may call a sibling defined later in the block
+            if (isinstance(s, P.Func) and counts[s.name] == 1 and s.name not in assigned
+                    and not self.bound(s.name) and s.name not in self.funcs and s.name not in self.BUILTINS
+                    and s.name not in self.POLYMORPHIC and s.name not in ("print", "INT_MAX")):
+                # (an outer binding of the name would be the one used before the `fn` runs)
+                self.scopes[-1][s.name] = FnT([TVar() for _ in s.params], TVar())
+                self.defs[-1][s.name] = id(s)
+                self.undefined.add(id(s))
         t = UNIT
         for s in node.stmts:
             t = self.stmt(s)
+        self.blocks.pop()
         self.scopes.pop()
         self.defs.pop()
         return t
@@ -251,7 +500,11 @@ class Checker:
         """Bind name in the innermost scope. Re-binding a name in the same (non-global) scope
         reuses the binding, as the interpreter's Env does, so closures see the new value."""
         key = id(node)
-        if name in self.scopes[-1] and len(self.scopes) > 1:
+        if len(self.scopes) == 1 and name in self.global_vars:  # main level: functions may read it
+            if name not in self.scopes[0] or name in self.used_globals:
+                self.unify(self.global_vars[name], t, node.pos)
+                t = self.global_vars[name]
+        elif name in self.scopes[-1] and len(self.scopes) > 1:
             old = self.defs[-1][name]
             self.alias[key] = old
             self.relets.append((old, self.scopes[-1][name], t, node.pos))
@@ -264,22 +517,44 @@ class Checker:
             raise TernError(f"{s.name!r} is already defined", s.pos)
         if len(s.params) > 8:
             raise TernError(f"{s.name}(): the compiler passes at most 8 arguments", s.pos)
-        ft = FnT([TVar() for _ in s.params], TVar())
-        self.define(s.name, ft, s)  # before the body, so the function can call itself
+        multi, assigned = self.blocks[-1] if self.blocks else (set(), set())
+        forward = id(s) in self.undefined
+        if forward:  # pre-declared at block entry
+            self.undefined.discard(id(s))
+            ft = self.scopes[-1][s.name]
+        else:
+            ft = FnT([TVar() for _ in s.params], TVar())
+            self.define(s.name, ft, s)  # before the body, so the function can call itself
+        # generic unless the binding can change (re-bound or assigned) or was used before its `fn`
+        generic = (self.blocks and s.name not in multi and s.name not in assigned
+                   and id(s) not in self.alias and id(s) not in self.forward_decl)
+        if generic:
+            self.fn_bindings[self.defs[-1][s.name]] = s
         self.nested.append(s)
+        self.parent[id(s)] = self.fstack[-1] if self.fstack else None
+        mark = self.mark()
         caps, saved = {}, self.ret
         self.frames.append((len(self.scopes), caps))
         self.scopes.append(dict(zip(s.params, ft[1])))
         self.defs.append({p: (id(s), i) for i, p in enumerate(s.params)})
         self.ret = ft[2]
+        self.rets.append(ft[2])
+        self.fstack.append(s)
         self.block(s.body)
         if isinstance(find(ft[2]), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
             self.unify(ft[2], UNIT, s.pos)
+        self.fstack.pop()
+        self.rets.pop()
         self.scopes.pop()
         self.defs.pop()
         self.frames.pop()
         self.ret = saved
         self.captures[id(s)] = list(caps)
+        if generic and id(s) not in self.forward_decl:  # (a later sibling may still reference it: fine)
+            if self.generalize([s], [ft], mark, exclude=(id(self.scopes[-1]), s.name)):
+                self.scopes[-1][s.name] = self.schemes[id(s)]
+            else:
+                del self.schemes[id(s)]
 
     def stmt(self, s):
         match s:
@@ -313,6 +588,7 @@ class Checker:
     def expr(self, node):
         t = self._expr(node)
         self.types[id(node)] = t
+        self.log(t)
         return t
 
     def _expr(self, node):
@@ -329,62 +605,49 @@ class Checker:
             case P.Index(obj=obj, index=index, pos=pos):
                 ot, result = self.expr(obj), TVar()
                 self.unify(self.expr(index), INT, index.pos)
-
-                def index_type(t):
-                    if isinstance(t, tuple):
-                        self.unify(result, t[1], pos)
-                    elif t == INTS:
-                        self.unify(result, INT, pos)
-                    elif t == TVEC:
-                        self.unify(result, TRIT, pos)
-                    else:
-                        raise TernError(f"cannot index {show_type(t)}", pos)
-                self.when_known(ot, index_type, pos, "this index")
+                self.when_known("index", (ot, result), None, pos, "this index")
                 return result
             case P.Field(obj=obj, name=name, pos=pos):
                 ot, result = self.expr(obj), TVar()
-
-                def field_type(t):
-                    fields = dict(RECORDS.get(t, []))
-                    if name not in fields:
-                        raise TernError(f"{show_type(t)} has no field {name!r}", pos)
-                    self.unify(result, fields[name], pos)
-                self.when_known(ot, field_type, pos, f"field {name!r}")
+                self.when_known("field", (ot, result), name, pos, f"field {name!r}")
                 return result
             case P.TritLit():
                 return TRIT
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
-                    params, ret, _ = self.funcs[name]
-                    return FnT(params, ret)  # a top-level function as a value
-                return self.lookup(name, pos)
+                    return self.top_ref(name, node)  # a top-level function as a value
+                return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.deferred.append((t, (INT, TRIT, FLOAT, TVEC) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'"))
+                self.allow(t, (INT, TRIT, FLOAT, TVEC) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'")
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.deferred.append((lt, (INT, TRIT, FLOAT, TVEC) if op in ("==", "!=") else (INT, TRIT, FLOAT), pos, f"'{op}'"))
+                    self.allow(lt, (INT, TRIT, FLOAT, TVEC) if op in ("==", "!=") else (INT, TRIT, FLOAT), pos, f"'{op}'")
                     return TRIT
                 if op in ("&", "|"):
-                    self.deferred.append((lt, (INT, TRIT, TVEC), pos, f"'{op}'"))
+                    self.allow(lt, (INT, TRIT, TVEC), pos, f"'{op}'")
                 elif op in ("+", "-", "*", "/"):
-                    self.deferred.append((lt, (INT, FLOAT, FVEC), pos, f"'{op}'"))
+                    self.allow(lt, (INT, FLOAT, FVEC), pos, f"'{op}'")
                 else:
                     self.unify(lt, INT, pos)
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.deferred.append((self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC), a.pos, "print"))
+                    self.allow(self.expr(a), (INT, TRIT, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC), a.pos, "print")
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
-            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
-                params, ret = self.funcs[name][:2] if name in self.funcs else self.BUILTINS[name]
+            case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
+                if name in self.funcs:
+                    ft = find(self.top_ref(name, fname))
+                    params, ret = ft[1], ft[2]
+                else:
+                    params, ret = self.BUILTINS[name]
                 if len(args) != len(params):
                     raise TernError(f"{name}() takes {len(params)} arguments, got {len(args)}", pos)
                 for a, p in zip(args, params):
@@ -426,22 +689,16 @@ class Checker:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "int":
-            self.deferred.append((ts[0], (TRIT, FLOAT), pos, "int()"))
+            self.allow(ts[0], (TRIT, FLOAT), pos, "int()")
             return INT
         if name == "len":
-            self.deferred.append((ts[0], ("list", INTS, FVEC, TVEC), pos, "len()"))
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
             return UNIT
         self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
-
-        def ints_like(t):
-            if isinstance(t, tuple):
-                self.unify(t[1], INT, pos)
-            elif t != INTS:
-                raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
-        self.when_known(ts[1], ints_like, pos, "save_ints()")
+        self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
 
 
@@ -521,9 +778,11 @@ class CodeGen:
             for n in walk(node.body):
                 if isinstance(n, (P.Name, P.Assign, P.Let)):
                     self.fn_names.add(n.name)
-        self.closures = []  # nested functions still to generate: (symbol, Func node)
-        self.static_closures = set()  # top-level functions used as values
+        self.queue = []  # function instances still to generate: (symbol, Func node, subst, closure?)
+        self.instances = {}  # (id(Func), values of its qvars and its enclosing functions') -> symbol
+        self.static_closures = {}  # label -> code symbol: functions used as values without captures
         self.env_where = None  # where the current closure's environment pointer lives
+        self.subst = {}  # qvar -> ground type, for the function instance being generated
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -625,21 +884,24 @@ class CodeGen:
         globals_ = {}
         self.scopes = [globals_]
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, P.Func)], "Lmain_ret")
-        for name, (_, _, node) in self.ck.funcs.items():
-            self.scopes = [globals_, {}]
-            self.function(f"_f_{name}", node.params, node.body.stmts, f"Lret_{name}", node)
-        while self.closures:  # nested functions; generating one may queue more
-            symbol, node = self.closures.pop(0)
-            caps = self.ck.captures[id(node)]
-            self.scopes = [globals_, {name: ("cap", i) for i, name in enumerate(caps)}, {}]
-            self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=True)
+        for _, _, node in self.ck.funcs.values():  # every non-generic function, used or not
+            if not self.qvars(node):
+                self.instance(node, None)
+        while self.queue:  # generic instances and nested functions; generating one may queue more
+            symbol, node, self.subst, closure = self.queue.pop(0)
+            if closure:
+                caps = self.ck.captures[id(node)]
+                self.scopes = [globals_, {name: ("cap", i) for i, name in enumerate(caps)}, {}]
+            else:
+                self.scopes = [globals_, {}]
+            self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=closure)
         out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is \'0\' (unknown); use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
         if self.data or self.static_closures:
             out += [".data", ".p2align 3"] + [f"{label}: .quad 0" for label in self.data]
-            out += [f"_c_{name}: .quad _f_{name}" for name in sorted(self.static_closures)]
+            out += [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         return "\n".join(out) + "\n"
 
     def function(self, symbol, params, stmts, epilogue, node=None, closure=False):
@@ -665,6 +927,7 @@ class CodeGen:
                 self.emit("str x1, [x0]")
                 self.store(inner)
                 self.scopes[-1][p] = ("box", inner)
+        self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
         self.emit("mov x0, #0")
@@ -689,6 +952,7 @@ class CodeGen:
     # -- statements
     def block(self, node, value=True):
         self.push_scope()
+        self.predeclare(node.stmts)
         if value:
             self.emit("mov x0, #0")
         for s in node.stmts:
@@ -715,26 +979,110 @@ class CodeGen:
         else:
             self.store(self.declare(name))
 
+    def predeclare(self, stmts):
+        """Bind the functions of a block that may be used before their `fn` runs to 0; such a
+        use checks for it and fails with "undefined name", as in the interpreter."""
+        for s in stmts:
+            if isinstance(s, P.Func) and id(s) in self.ck.forward_decl:
+                if id(s) in self.ck.boxed:
+                    self.new_box()
+                    self.store(self.declare(s.name, boxed=True)[1])
+                else:
+                    self.emit("mov x0, #0")
+                    self.store(self.declare(s.name))
+
     def nested_func(self, s):
-        """Build the closure {code, boxes of captured variables...} and bind it."""
+        """Build the closure {code, boxes of captured variables...} and bind it. A generic
+        function's closure has no code pointer: each use names its instance (fn_value, value_call)."""
         key = self.ck.alias.get(id(s), id(s))
-        self_ref = key in self.ck.boxed and id(s) not in self.ck.alias
+        bound = id(s) in self.ck.forward_decl
+        self_ref = not bound and key in self.ck.boxed and id(s) not in self.ck.alias
         if self_ref:  # bind first: the closure may capture its own box (recursion)
             self.new_box()
             self.store(self.declare(s.name, boxed=True)[1])
         caps = self.ck.captures[id(s)]
-        symbol = f"_cl{len(self.closures) + self.labels}_{s.name}"
-        self.labels += 1
-        self.closures.append((symbol, s))
         self.new_box(8 * (len(caps) + 1))
-        self.emit(f"adrp x1, {symbol}@PAGE", f"add x1, x1, {symbol}@PAGEOFF", "str x1, [x0]")
+        if not self.qvars(s):
+            symbol = self.instance(s, None)
+            self.emit(f"adrp x1, {symbol}@PAGE", f"add x1, x1, {symbol}@PAGEOFF", "str x1, [x0]")
         for i, name in enumerate(caps):
             self.box_ptr(self.resolve(name), "x1")
             self.emit(f"str x1, [x0, #{8 * (i + 1)}]")
-        if self_ref:
+        if self_ref or bound:
             self.store(self.resolve(s.name))
         else:
             self.let(s, s.name)
+
+    # -- function instances (monomorphization)
+    def ground(self, t):
+        """t in the instance being generated; unconstrained type variables default to int."""
+        t = find(t)
+        if isinstance(t, TVar):
+            return self.subst.get(t, INT)
+        if isinstance(t, tuple):
+            if t[0] == "list":
+                return ListT(self.ground(t[1]))
+            return FnT([self.ground(p) for p in t[1]], self.ground(t[2]))
+        return t
+
+    def qvars(self, fnode):
+        scheme = self.ck.schemes.get(id(fnode))
+        return scheme.qvars if scheme else []
+
+    def instance(self, fnode, m):
+        """Symbol of fnode's code specialized for a use in the code being generated; m maps
+        fnode's qvars to types there (None: a recursive use, so the same instance)."""
+        outer, p = [], self.ck.parent[id(fnode)]
+        while p is not None:
+            outer = self.qvars(p) + outer
+            p = self.ck.parent[id(p)]
+        own = self.qvars(fnode)
+        values = tuple(self.ground(q) for q in outer) + tuple(self.ground(q if m is None else m[q]) for q in own)
+        key = (id(fnode), values)
+        if key not in self.instances:
+            top = fnode.name in self.ck.funcs and self.ck.funcs[fnode.name][2] is fnode
+            n = len(self.instances)
+            symbol = (f"_f_{fnode.name}_{n}" if values else f"_f_{fnode.name}") if top else f"_cl{n}_{fnode.name}"
+            self.instances[key] = symbol
+            self.queue.append((symbol, fnode, dict(zip(outer + own, values)), not top))
+        return self.instances[key]
+
+    def generic_ref(self, node):
+        """(Func node, instance symbol) if node names a generic nested function, else None."""
+        inst = self.ck.insts.get(id(node)) if isinstance(node, P.Name) else None
+        if inst is None or not self.qvars(inst[0]) or self.resolve(node.name) is None:
+            return None
+        return inst[0], self.instance(*inst)
+
+    def top_symbol(self, node):
+        """Instance symbol for a use of a top-level function."""
+        return self.instance(*self.ck.insts[id(node)])
+
+    def fn_value(self, fnode, symbol):
+        """x0 holds a generic function's closure: make one whose code is this instance."""
+        caps = len(self.ck.captures[id(fnode)])
+        if not caps:
+            self.static_closure(symbol, "x0")
+            return
+        self.push()
+        self.new_box(8 * (caps + 1))
+        self.emit("ldr x1, [sp], #16", f"adrp x2, {symbol}@PAGE", f"add x2, x2, {symbol}@PAGEOFF", "str x2, [x0]")
+        for i in range(caps):
+            self.emit(f"ldr x2, [x1, #{8 * (i + 1)}]", f"str x2, [x0, #{8 * (i + 1)}]")
+
+    def check_defined(self, node, reg):
+        """A use of a function that may run before its `fn`: 0 there means "undefined name"."""
+        name = self.ck.forward_refs.get(id(node))
+        if name is None:
+            return
+        err = self.new_label("undef")
+        self.emit(f"cbz {reg}, {err}")
+        lines, self.lines = self.lines, []
+        self.label(err)
+        self.string(f"undefined name {name!r}")
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
 
     @staticmethod
     def is_expr(s):
@@ -797,7 +1145,7 @@ class CodeGen:
 
     # -- expressions (result in x0)
     def type(self, node):
-        return self.ck.resolve(node)
+        return self.ground(self.ck.types[id(node)])
 
     def const(self, node):
         """The value of an int/trit expression known at compile time, or None."""
@@ -818,7 +1166,7 @@ class CodeGen:
         return None
 
     def reg_of(self, node):
-        if isinstance(node, P.Name):
+        if isinstance(node, P.Name) and id(node) not in self.ck.forward_refs and not self.generic_ref(node):
             where = self.resolve(node.name)
             if where and where[0] == "reg":
                 return where[1]
@@ -826,7 +1174,7 @@ class CodeGen:
 
     def simple(self, node):
         """Loadable into a register without side effects and without clobbering x0..x8 (except the target)."""
-        return (self.const(node) is not None or isinstance(node, P.Name)
+        return (self.const(node) is not None or (isinstance(node, P.Name) and not self.generic_ref(node))
                 or (isinstance(node, P.Literal) and isinstance(node.value, (float, str))))
 
     def mutates(self, node):
@@ -851,16 +1199,19 @@ class CodeGen:
             return scratch
         where = self.resolve(node.name)
         if where is None:  # a top-level function as a value
-            self.static_closure(node.name, scratch)
+            self.static_closure(self.top_symbol(node), scratch)
             return scratch
         if where[0] == "reg":
+            self.check_defined(node, where[1])
             return where[1]
         self.load(where, scratch)
+        self.check_defined(node, scratch)
         return scratch
 
-    def static_closure(self, name, reg):
-        self.static_closures.add(name)
-        self.emit(f"adrp {reg}, _c_{name}@PAGE", f"add {reg}, {reg}, _c_{name}@PAGEOFF")
+    def static_closure(self, symbol, reg):
+        label = f"_c{symbol}"
+        self.static_closures[label] = symbol
+        self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
 
     def operands(self, left, right):
         """Evaluate left then right; return (a, b, rc): registers for each, or rc = the constant
@@ -943,11 +1294,15 @@ class CodeGen:
                 index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
             case P.Name(name=name):
-                where = self.resolve(name)
+                where, gen = self.resolve(name), self.generic_ref(node)
                 if where is None:
-                    self.static_closure(name, "x0")
+                    self.static_closure(self.top_symbol(node), "x0")
+                elif gen:
+                    self.load(where)
+                    self.fn_value(*gen)
                 else:
                     self.load(where)
+                    self.check_defined(node, "x0")
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -994,8 +1349,8 @@ class CodeGen:
                 self.emit("bl _rt_print_newline", "mov x0, #0")
             case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
                 self.value_call(func, args)
-            case P.Call(func=P.Name(name=name), args=args):
-                self.call(name, args)
+            case P.Call(func=P.Name(name=name) as fname, args=args):
+                self.call(name, args, fname)
             case P.Match():
                 self.match(node)
             case P.Block():
@@ -1170,9 +1525,9 @@ class CodeGen:
                 if r != f"x{i}":
                     self.emit(f"mov x{i}, {r}")
 
-    def call(self, name, args):
+    def call(self, name, args, fname=None):
         if name in self.ck.funcs:
-            return self.user_call(name, args)
+            return self.user_call(name, args, fname)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
@@ -1198,18 +1553,24 @@ class CodeGen:
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
 
-    def user_call(self, name, args):
+    def user_call(self, name, args, fname):
         if len(args) > 8:
             raise TernError(f"{name}(): the compiler passes at most 8 arguments", args[8].pos)
+        symbol = self.top_symbol(fname)
         self.load_args(args)
-        self.emit(f"bl _f_{name}")
+        self.emit(f"bl {symbol}")
 
     def value_call(self, func, args):
-        """Call a closure: callee first, then the arguments (as the interpreter evaluates them)."""
-        self.expr(func)
+        """Call a closure: callee first, then the arguments (as the interpreter evaluates them).
+        A generic nested function's instance is called directly, with its closure in x15."""
+        gen = self.generic_ref(func)
+        if gen:
+            self.load(self.resolve(func.name))
+        else:
+            self.expr(func)
         self.push()
         self.load_args(args)
-        self.emit("ldr x15, [sp], #16", "ldr x9, [x15]", "blr x9")
+        self.emit("ldr x15, [sp], #16", *([f"bl {gen[1]}"] if gen else ["ldr x9, [x15]", "blr x9"]))
 
     def match(self, node):
         self.expr(node.subject)

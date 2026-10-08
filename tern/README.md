@@ -113,4 +113,10 @@ Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40
 
 ## Not yet
 
-Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. Compiled closures are monomorphic (one type per function), cannot call a sibling nested function defined later in the same block (mutual recursion), and their heap cells are never freed.
+Static types in the interpreter, compiling `tfloat` / `decimal` / `rational`, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic, and closure heap cells are never freed.
+
+## Compiled functions are generic
+
+The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
+
+Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`). As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".

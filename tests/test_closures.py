@@ -365,15 +365,13 @@ def test_closures(name, tmp_path):
 @pytest.mark.parametrize("src, msg", [
     ("fn f(x) { return x }\nprint(f)", "print is not defined on fn"),
     ("fn f(x) { return x }\nprint(f(1, 2))", "takes 1 arguments"),
-    ("fn mk() { fn g(x) { return x }; return g }\nprint(mk()(1, 2))", r"type mismatch: fn\(int, int\)"),
-    ("fn poly(v) { fn get() { return v }; return get }\nprint(poly(1)(), poly(\"s\")())", "type mismatch"),
+    ("fn mk() { fn g(x) { return x }; return g }\nprint(mk()(1, 2))", "function takes 1 arguments, got 2"),
     ("let x = 1\nprint(x(2))", "int is not callable"),
     ("fn self_apply(g) { return g(g) }", "recursive type"),
     ("fn f(g) { return g(1) + g('+') }", "type mismatch"),
     ("fn f(x) { return x }\nfn g(x) { return x }\nprint(f == g)", "not defined on fn"),
     ("fn mk() { let x = 1; fn get() { return x }; let x = \"s\"; return get }", "type mismatch"),
-    ("fn run() { fn a() { return b() }; fn b() { return 1 }; return a() }", "undefined name 'b'"),
-    ("fn mk(k) { fn add(x) { return x + k }; return add }\nlet a = mk(1)\nlet b = mk('+')", "type mismatch"),
+    ("fn mk(k) { fn add(x) { return x + k }; return add }\nlet a = mk(1)\nlet b = mk('+')", "'\\+' is not defined on trit"),
 ])
 def test_closure_compile_errors(src, msg):
     with pytest.raises(TernError, match=msg):
