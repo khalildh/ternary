@@ -23,6 +23,11 @@ Encodings chosen per value:
         the runtime. matvec runs a NEON kernel the compiler emits (see
         tern/kernels.py): AND + CNT over 128 trits per instruction, no multiplies.
 
+- parallel for: the body is outlined as body(ctx, i) over a snapshot of the outside variables
+        it reads and run by rt_par_for (tern/rt_par.c, GCD); `gpu parallel for` also embeds
+        a Metal kernel translated by tern/msl.py, run by tern/rt_gpu_lang.m. See par_for and
+        the README ("Data-parallel loops").
+
 Supported: int, trit, str, float, list, the model's records, trits, ints and
 float vectors; let / assignment; functions and closures; return,
 if / else, while, match; and the builtins used by examples/forward.tern. Not yet:
@@ -45,6 +50,11 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
         A nested function may call a sibling defined later in its block: the sibling's binding
         exists (as 0) from the start of the block, and a use that can run before its `fn` checks
         for 0 and fails with "undefined name", as in the interpreter.
+- tasks: `spawn f(args)` calls rt_spawn (tern/rt_conc.c: one pthread per task) with the closure
+        and arguments; chan[T] / task[T] / opt[T] are pointers to runtime structs. The checker
+        enforces that tasks share nothing mutable (check_spawns) and that a recv result's
+        `unknown` is handled (r.ok only as a match subject, r.value only in its true arm).
+        Programs that spawn lock stdout per print and poll the GC's stop flag in loops.
 """
 
 import argparse
@@ -57,8 +67,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import msl
+from . import parallel
+from . import ffi
 from . import parser as P
 from .kernels import MATVEC_KERNEL
+from .modules import Linker
 from .runtime import INT_MAX, TernError
 
 RUNTIME_C = Path(__file__).with_name("rt.c")
@@ -68,7 +82,9 @@ RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_allo
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 RUNTIME_INT_BWD_C = Path(__file__).with_name("rt_int_bwd.c")  # integer backward ops (tern/intref_bwd.py)
+RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
+RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -79,10 +95,20 @@ TSTATE = "tstate"  # trit-update training state: pointer to a tstate_t in tern/r
 TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num_t in tern/rt_numbers.c
 NUMS = (TFLOAT, RATIONAL, DECIMAL)
 NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
+PTR = "ptr"  # an opaque C pointer from an extern function (tern/ffi.py)
 
 
 def ListT(elem):
     return ("list", elem)
+
+
+# concurrency (tern/rt_conc.c): chan[T] a channel, task[T] a task handle, opt[T] the result of
+# try_recv / recv_timeout ({ok: logic, value: T}). Like list[T], one element type.
+CONTAINERS = ("list", "chan", "task", "opt")
+
+
+def ChanT(elem):
+    return ("chan", elem)
 
 
 def FnT(params, ret):
@@ -139,7 +165,7 @@ def show_type(t):
         return "?"
     if isinstance(t, tuple) and t[0] == "fn":
         return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
-    return f"list[{show_type(t[1])}]" if isinstance(t, tuple) else t
+    return f"{t[0]}[{show_type(t[1])}]" if isinstance(t, tuple) else t
 
 
 def occurs(v, t):
@@ -147,7 +173,7 @@ def occurs(v, t):
     if t is v:
         return True
     if isinstance(t, tuple):
-        return any(occurs(v, c) for c in (t[1:2] if t[0] == "list" else (*t[1], t[2])))
+        return any(occurs(v, c) for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])))
     return False
 
 
@@ -157,7 +183,7 @@ def ftv(t, acc):
     if isinstance(t, TVar):
         acc.setdefault(t)
     elif isinstance(t, tuple):
-        for c in (t[1:2] if t[0] == "list" else (*t[1], t[2])):
+        for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])):
             ftv(c, acc)
     return acc
 
@@ -168,8 +194,8 @@ def subst(t, m):
     if isinstance(t, TVar):
         return m.get(t, t)
     if isinstance(t, tuple):
-        if t[0] == "list":
-            return ListT(subst(t[1], m))
+        if t[0] in CONTAINERS:
+            return (t[0], subst(t[1], m))
         return FnT([subst(p, m) for p in t[1]], subst(t[2], m))
     return t
 
@@ -205,6 +231,7 @@ class Checker:
         "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_any": ([TVEC], LOGIC),
+        "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
         # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
         "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
@@ -224,15 +251,21 @@ class Checker:
         "ice_bwd": ([INTS, INTS, INT], INTS), "ihead_bwd": (["imodel", INTS, INTS, INTS], "igrads"),
         "iembed_bwd": ([INTS, INTS, INTS], INTS), "inorm_bwd": ([INTS, INTS, INTS], "igrads"),
         "isilu_bwd": ([INTS, INTS, INTS], INTS), "imul_bwd": ([INTS, INTS, INTS, INT, INT], "igrads"),
-        "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT], "igrads"),
+        "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT, INT], "igrads"),
         "iaddc": ([INTS, INTS], INTS), "isat_count": ([], INT), "iqerr8": ([INTS, INT, INT, INT], "igrads"),
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
+        # C FFI (tern/ffi.py): opaque pointers
+        "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
     }
     POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS}  # checked and lowered per argument type
+    CONC = {"chan": "_rt_chan_new", "send": "_rt_chan_send", "recv": "_rt_chan_recv", "try_recv": "_rt_chan_try_recv",
+            "recv_timeout": "_rt_chan_recv_timeout", "close": "_rt_chan_close", "join": "_rt_task_join"}
+    POLYMORPHIC |= set(CONC)
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
         self.funcs = {}  # name -> (params, ret, node)
+        self.externs = {}  # name -> P.ExternFn: C functions (tern/ffi.py)
         # constraints on types not known yet, as data so a generic function's can be copied per
         # instance: (kind, types, extra, pos, what); kind "allow" checks the kind of types[0]
         # against extra at the end, the others ("index", "field", "ints") wait for types[0]
@@ -268,6 +301,21 @@ class Checker:
         self.premature = set()  # ids of pre-declared Funcs used before their group was checked (monomorphic)
         self.global_vars = {}  # top-level `let` names -> one type, shared by functions and main
         self.used_globals = set()
+        self.par_infos = {}  # id(ParFor) -> parallel.ParInfo
+        # tasks (spawn): what a spawned function can reach, to check that it shares nothing mutable
+        self.uses_tasks = False
+        self.spawns = []  # (spawned Func node, pos)
+        self.cap_keys = {}  # id(nested Func) -> {captured name: binding key}
+        self.key_types = {}  # binding key -> type
+        self.func_of_key = {}  # binding key of a `fn` statement -> its Func node
+        self.assigned_keys = set()  # binding keys assigned (`x = ...`) or re-bound after their `let`
+        self.global_uses = {}  # id(Func) -> global names it (or a function nested in it) reads or writes
+        self.top_uses = {}  # id(Func) -> top-level functions it (or a function nested in it) names
+        self.global_funcs = {}  # main-level `fn` names -> Func node
+        self.mutable_globals = set()  # global names assigned or re-bound
+        self.sendable_checks = []  # (type, pos, what): values that cross a task boundary
+        self.ok_subjects = set()  # ids of `r.ok` Field nodes that are a match subject
+        self.proven = []  # names r inside the true arm of `match r.ok`
 
     # -- types
     def unify(self, a, b, pos):
@@ -310,14 +358,30 @@ class Checker:
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
             elif t == TVEC:
+                if extra == "set":
+                    raise TernError("tvec values are immutable; element assignment is not supported", pos)
                 self.unify(ts[1], TRIT, pos)
+            elif t == FVEC:
+                self.unify(ts[1], FLOAT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
         elif kind_ == "field":
+            name, ctx = extra
+            if isinstance(t, tuple) and t[0] == "opt":  # try_recv / recv_timeout result
+                if name == "ok" and not ctx:
+                    raise TernError("a recv result's .ok may be unknown: use it as a match subject, "
+                                    "match r.ok { true => ..., unknown => ..., false => ... }", pos)
+                if name == "value" and not ctx:
+                    raise TernError(".value of a recv result is only available in the true arm of "
+                                    "match r.ok (r a variable)", pos)
+                if name not in ("ok", "value"):
+                    raise TernError(f"{show_type(t)} has no field {name!r}", pos)
+                self.unify(ts[1], LOGIC if name == "ok" else t[1], pos)
+                return True
             fields = dict(RECORDS.get(t, []) if isinstance(t, str) else [])
-            if extra not in fields:
-                raise TernError(f"{show_type(t)} has no field {extra!r}", pos)
-            self.unify(ts[1], fields[extra], pos)
+            if name not in fields:
+                raise TernError(f"{show_type(t)} has no field {name!r}", pos)
+            self.unify(ts[1], fields[name], pos)
         elif kind_ == "ints":
             if isinstance(t, tuple) and t[0] == "list":
                 self.unify(t[1], INT, pos)
@@ -420,6 +484,8 @@ class Checker:
     def top_ref(self, name, node):
         """The type of a use of top-level function name."""
         params, ret, fnode = self.funcs[name]
+        for f in self.fstack:
+            self.top_uses.setdefault(id(f), set()).add(name)
         scheme = self.schemes.get(id(fnode))
         if scheme is None:  # in its own definition group: monomorphic
             self.insts[id(node)] = (fnode, None)
@@ -429,8 +495,14 @@ class Checker:
     # -- program
     def program(self, prog):
         for s in prog.stmts:
+            for decl in s.fns if isinstance(s, P.Extern) else []:
+                ffi.check_decl(decl)
+                if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
+                    raise TernError(f"{decl.name!r} is already defined", decl.pos)
+                self.externs[decl.name] = decl
+        for s in prog.stmts:
             if isinstance(s, P.Func):
-                if s.name in self.funcs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
+                if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
                 self.parent[id(s)] = None
@@ -443,6 +515,7 @@ class Checker:
                 params, ret, _ = self.funcs[node.name]
                 self.scopes, self.ret, self.rets = [self.global_vars, dict(zip(node.params, params))], ret, [ret]
                 self.defs = [{}, {p: (id(node), i) for i, p in enumerate(node.params)}]
+                self.key_types.update({(id(node), i): t for i, t in enumerate(params)})
                 self.frames, self.fstack = [(1, None)], [node]
                 self.block(node.body)
                 if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
@@ -451,7 +524,7 @@ class Checker:
             self.generalize(group, [FnT(*self.funcs[n.name][:2]) for n in group], mark)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
-            if not isinstance(s, P.Func):
+            if not isinstance(s, (P.Func, P.Extern)):
                 self.stmt(s)
         for key, old, new, pos in self.relets:  # a captured binding keeps one type
             if key in self.boxed:
@@ -463,6 +536,98 @@ class Checker:
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
+        for t, pos, what in self.sendable_checks:
+            if contains(t, "fn"):
+                raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
+            if contains(t, "opt"):
+                raise TernError(f"{what} cannot hold a recv result ({show_type(t)}): send its value", pos)
+        self.check_spawns()
+
+    # -- tasks
+    def check_spawns(self):
+        """A spawned task shares nothing mutable with the rest of the program: the spawned function,
+        and every named function it can reach, may only capture or read variables that are never
+        assigned and hold no list and no function value (lists cross task boundaries by copy, as
+        arguments, messages or results). Channels and task handles are safe to share."""
+        def why(assigned, t):
+            if assigned:
+                return "the mutable variable"
+            if t is not None and contains(t, "list"):
+                return "the list"
+            if t is not None and contains(t, "fn"):
+                return "the function value"
+            return None
+
+        for target, pos in self.spawns:
+            seen, stack = set(), [target]
+            while stack:
+                f = stack.pop()
+                if id(f) in seen:
+                    continue
+                seen.add(id(f))
+                found = []
+                for name, key in self.cap_keys.get(id(f), {}).items():
+                    if key in self.func_of_key and key not in self.assigned_keys:
+                        stack.append(self.func_of_key[key])
+                    else:
+                        found.append((name, why(key in self.assigned_keys, self.key_types.get(key))))
+                for name in self.global_uses.get(id(f), ()):
+                    if name in self.global_funcs and name not in self.mutable_globals:
+                        stack.append(self.global_funcs[name])
+                    else:
+                        found.append((name, why(name in self.mutable_globals, self.global_vars.get(name))))
+                stack += [self.funcs[n][2] for n in self.top_uses.get(id(f), ())]
+                for name, reason in found:
+                    if reason:
+                        via = "" if f is target else f" (through {f.name}())"
+                        raise TernError(f"spawn {target.name}(): the task would share {reason} {name!r}{via} with "
+                                        "the code that spawned it; pass it as an argument or send it on a channel", pos)
+
+    def spawn(self, node):
+        call, pos = node.call, node.pos
+        func = call.func
+        self.uses_tasks = True
+        target = None
+        if isinstance(func, P.Name):
+            for j in range(len(self.scopes) - 1, -1, -1):
+                if func.name in self.scopes[j]:
+                    key = self.defs[j].get(func.name) if j < len(self.defs) else None
+                    target = self.func_of_key.get(key) if key not in self.assigned_keys else None
+                    if j == 0 and func.name in self.global_funcs:
+                        target = self.global_funcs[func.name]
+                    break
+            else:
+                if func.name in self.funcs:
+                    target = self.funcs[func.name][2]
+        if target is None:
+            raise TernError("spawn needs a function named by a fn statement: spawn f(args)", pos)
+        t = self.expr(call)
+        for a in call.args:
+            self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
+        self.sendable_checks.append((t, pos, "a task result"))
+        self.spawns.append((target, pos))
+        return ("task", t)
+
+    def conc_call(self, name, args, pos):
+        """chan(), send(c, v), recv(c), try_recv(c), recv_timeout(c, ms), close(c), join(t)."""
+        arity = {"chan": 0, "send": 2, "recv": 1, "try_recv": 1, "recv_timeout": 2, "close": 1, "join": 1}[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        elem = TVar()
+        if name == "chan":
+            return ChanT(elem)
+        if name == "join":
+            self.unify(ts[0], ("task", elem), args[0].pos)
+            return elem
+        self.unify(ts[0], ChanT(elem), args[0].pos)
+        if name == "send":
+            self.unify(ts[1], elem, args[1].pos)
+            self.sendable_checks.append((elem, args[1].pos, "a message"))
+            return UNIT
+        if name == "recv_timeout":
+            self.unify(ts[1], INT, args[1].pos)
+        return {"recv": elem, "close": UNIT}.get(name, ("opt", elem))
 
     def call_groups(self):
         """Top-level functions as strongly connected components of the call graph, callees first."""
@@ -502,11 +667,14 @@ class Checker:
                 if j > 0:  # scope 0 holds globals, which every function reads directly
                     crossed = [caps for base, caps in self.frames if caps is not None and base > j]
                     for caps in crossed:
-                        caps.setdefault(name)
+                        caps.setdefault(name, self.defs[j].get(name))
                     if crossed:
                         self.boxed.add(self.defs[j][name])
-                elif self.scopes[0] is self.global_vars:
-                    self.used_globals.add(name)
+                else:
+                    if self.scopes[0] is self.global_vars:
+                        self.used_globals.add(name)
+                    for f in self.fstack:
+                        self.global_uses.setdefault(id(f), set()).add(name)
                 t = self.scopes[j][name]
                 key = self.defs[j].get(name) if j < len(self.defs) else None
                 if key in self.unchecked and key not in self.group:  # used before its group is checked
@@ -643,6 +811,8 @@ class Checker:
         """Bind name in the innermost scope. Re-binding a name in the same (non-global) scope
         reuses the binding, as the interpreter's Env does, so closures see the new value."""
         key = id(node)
+        if len(self.scopes) == 1 and name in self.scopes[0]:
+            self.mutable_globals.add(name)  # re-bound at main level: the same global, changed
         if len(self.scopes) == 1 and name in self.global_vars:  # main level: functions may read it
             if name not in self.scopes[0] or name in self.used_globals:
                 self.unify(self.global_vars[name], t, node.pos)
@@ -651,9 +821,11 @@ class Checker:
             old = self.defs[-1][name]
             self.alias[key] = old
             self.relets.append((old, self.scopes[-1][name], t, node.pos))
+            self.assigned_keys.add(old)
             key = old
         self.scopes[-1][name] = t
         self.defs[-1][name] = key
+        self.key_types[key] = t
 
     def nested_func(self, s):
         """A nested function not pre-declared at block entry: checked (and generalized alone) here."""
@@ -683,6 +855,10 @@ class Checker:
         self.frames.append((len(self.scopes), caps))
         self.scopes.append(dict(zip(s.params, ft[1])))
         self.defs.append({p: (id(s), i) for i, p in enumerate(s.params)})
+        self.key_types.update({(id(s), i): t for i, t in enumerate(ft[1])})
+        self.func_of_key[self.defs[-2].get(s.name) if s.name in self.defs[-2] else id(s)] = s
+        if len(self.scopes) == 2:  # (the parameter scope is already pushed) a main-level fn
+            self.global_funcs[s.name] = s
         self.ret = ft[2]
         self.rets.append(ft[2])
         self.fstack.append(s)
@@ -696,6 +872,7 @@ class Checker:
         self.frames.pop()
         self.ret = saved
         self.captures[id(s)] = list(caps)
+        self.cap_keys[id(s)] = dict(caps)
 
     def stmt(self, s):
         match s:
@@ -703,8 +880,15 @@ class Checker:
                 self.define(name, self.expr(value), s)
             case P.Assign(name=name, value=value, pos=pos):
                 self.unify(self.lookup(name, pos), self.expr(value), pos)
+                j = next((j for j in range(len(self.scopes) - 1, -1, -1) if name in self.scopes[j]), 0)
+                if j == 0:
+                    self.mutable_globals.add(name)
+                elif j < len(self.defs) and name in self.defs[j]:
+                    self.assigned_keys.add(self.defs[j][name])
             case P.Func():
                 self.nested_func(s)
+            case P.Extern(pos=pos):
+                raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value, pos=pos):
                 if self.ret is None:
                     raise TernError("return outside a function", pos)
@@ -717,6 +901,19 @@ class Checker:
             case P.While(cond=cond, body=body):
                 self.condition(cond)
                 self.block(body)
+            case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
+                ot, vt = self.expr(obj), self.expr(index)
+                self.unify(vt, INT, index.pos)
+                self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+            case P.ParFor(var=var, lo=lo, hi=hi, body=body):
+                self.par_infos[id(s)] = parallel.analyze(s)  # syntactic rules; types are checked in codegen
+                self.unify(self.expr(lo), INT, lo.pos)
+                self.unify(self.expr(hi), INT, hi.pos)
+                self.scopes.append({var: INT})
+                self.defs.append({var: id(s)})
+                self.block(body)
+                self.scopes.pop()
+                self.defs.pop()
             case P.Block():
                 return self.block(s)
             case _:
@@ -753,8 +950,12 @@ class Checker:
                 return result
             case P.Field(obj=obj, name=name, pos=pos):
                 ot, result = self.expr(obj), TVar()
-                self.when_known("field", (ot, result), name, pos, f"field {name!r}")
+                ctx = (id(node) in self.ok_subjects) if name == "ok" else (
+                    isinstance(obj, P.Name) and obj.name in self.proven)
+                self.when_known("field", (ot, result), (name, ctx), pos, f"field {name!r}")
                 return result
+            case P.Spawn():
+                return self.spawn(node)
             case P.TritLit():
                 return TRIT
             case P.LogicLit():
@@ -762,6 +963,8 @@ class Checker:
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
                     return self.top_ref(name, node)  # a top-level function as a value
+                if name in self.externs and not self.bound(name):
+                    raise TernError(f"extern function {name!r} can only be called, not used as a value", pos)
                 return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
@@ -786,6 +989,13 @@ class Checker:
                 return UNIT
             case P.Call(func=func, args=args, pos=pos) if not isinstance(func, P.Name) or self.bound(func.name):
                 return self.value_call(func, args, pos)
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.externs:
+                decl = self.externs[name]
+                if len(args) != len(decl.params):
+                    raise TernError(f"{name}() takes {len(decl.params)} arguments, got {len(args)}", pos)
+                for a, (_, t) in zip(args, decl.params):
+                    self.unify(self.expr(a), ffi.TYPES[t][0], a.pos)
+                return UNIT if decl.ret is None else ffi.TYPES[decl.ret][0]
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
@@ -802,11 +1012,22 @@ class Checker:
             case P.Call(func=P.Name(name=name), pos=pos):
                 raise TernError(f"undefined name {name!r}", pos)
             case P.Match(subject=subject, arms=arms, pos=pos):
+                okvar = None  # match r.ok: r.value is available in the true arm
+                if isinstance(subject, P.Field) and subject.name == "ok":
+                    self.ok_subjects.add(id(subject))
+                    if isinstance(subject.obj, P.Name):
+                        okvar = subject.obj.name
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
                     if arm.pattern[0] != "wild":
                         self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT}[arm.pattern[0]], pos)
+                    proven = okvar is not None and arm.pattern == ("logic", 1) and not any(
+                        isinstance(n, (P.Assign, P.Let, P.Func)) and n.name == okvar for n in walk(arm.body))
+                    if proven:
+                        self.proven.append(okvar)
                     body = self.block(arm.body) if isinstance(arm.body, P.Block) else self.expr(arm.body)
+                    if proven:
+                        self.proven.pop()
                     self.unify(result, body, arm.body.pos)
                 return result
             case P.Block():
@@ -830,6 +1051,8 @@ class Checker:
         return want[2]
 
     def polymorphic(self, name, args, pos):
+        if name in self.CONC:
+            return self.conc_call(name, args, pos)
         if name in ("float", *NUMS):
             return self.number_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
@@ -862,6 +1085,16 @@ class Checker:
         return FLOAT if name == "float" else name
 
 
+def contains(t, k):
+    """Does type t have a k (list, fn, opt ...) anywhere inside?"""
+    t = find(t)
+    if not isinstance(t, tuple):
+        return False
+    if t[0] == k:
+        return True
+    return any(contains(c, k) for c in (t[1:2] if t[0] in CONTAINERS else (*t[1], t[2])))
+
+
 def own_nodes(node):
     """walk() without descending into nested function definitions."""
     yield node
@@ -884,6 +1117,16 @@ def walk(node):
 
 
 # ----------------------------------------------------------- codegen
+
+
+def copy_depth(t, pos):
+    """How many levels of list a value crossing a task boundary has (each is copied)."""
+    d = 0
+    while isinstance(t, tuple) and t[0] == "list":
+        d, t = d + 1, t[1]
+    if d > 15:
+        raise TernError("lists nested more than 15 deep cannot cross a task boundary", pos)
+    return d
 
 
 def mov_imm(reg, value):
@@ -943,6 +1186,8 @@ class CodeGen:
         self.static_closures = {}  # label -> code symbol: functions used as values without captures
         self.env_where = None  # where the current closure's environment pointer lives
         self.subst = {}  # qvar -> ground type, for the function instance being generated
+        self.par_symbols = []
+        self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -1043,11 +1288,14 @@ class CodeGen:
     def program(self, prog):
         globals_ = {}
         self.scopes = [globals_]
-        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, P.Func)], "Lmain_ret")
+        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
         for _, _, node in self.ck.funcs.values():  # every non-generic function, used or not
             if not self.qvars(node):
                 self.instance(node, None)
-        while self.queue:  # generic instances and nested functions; generating one may queue more
+        while self.queue or self.par_queue:  # generic instances and nested functions; generating one may queue more
+            if self.par_queue:  # outlined `parallel for` bodies (from any function)
+                self.par_body(globals_, *self.par_queue.pop(0))
+                continue
             symbol, node, self.subst, closure = self.queue.pop(0)
             if closure:
                 caps = self.ck.captures[id(node)]
@@ -1064,7 +1312,7 @@ class CodeGen:
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         return "\n".join(out) + "\n"
 
-    def function(self, symbol, params, stmts, epilogue, node=None, closure=False):
+    def function(self, symbol, params, stmts, epilogue, node=None, closure=False, prologue=None):
         """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
         self.frame_slots, self.epilogue = 0, epilogue
@@ -1087,6 +1335,8 @@ class CodeGen:
                 self.emit("str x1, [x0]")
                 self.store(inner)
                 self.scopes[-1][p] = ("box", inner)
+        if prologue:
+            prologue()
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -1183,8 +1433,8 @@ class CodeGen:
         if isinstance(t, TVar):
             return self.subst.get(t, INT)
         if isinstance(t, tuple):
-            if t[0] == "list":
-                return ListT(self.ground(t[1]))
+            if t[0] in CONTAINERS:
+                return (t[0], self.ground(t[1]))
             return FnT([self.ground(p) for p in t[1]], self.ground(t[2]))
         return t
 
@@ -1249,7 +1499,7 @@ class CodeGen:
 
     @staticmethod
     def is_expr(s):
-        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While))
+        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor))
 
     def stmt(self, s):
         match s:
@@ -1280,7 +1530,16 @@ class CodeGen:
                 self.label(top)
                 self.block(body, value=False)
                 self.label(test)
+                if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
+                    poll, back = self.new_label("poll"), self.new_label("polled")
+                    self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+                    self.label(back)
+                    self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
                 self.condition(cond, top, True)
+            case P.SetIndex(obj=obj, index=index, value=value):
+                self.set_index(obj, index, value)
+            case P.ParFor():
+                self.par_for(s)
             case P.Block():
                 self.block(s)
             case _:
@@ -1343,7 +1602,8 @@ class CodeGen:
     def mutates(self, node):
         """Could evaluating node change a variable's value? (Any call except a builtin's.)"""
         return any(isinstance(n, P.Assign) or (isinstance(n, P.Call) and not (
-            isinstance(n.func, P.Name) and n.func.name not in self.ck.funcs and self.resolve(n.func.name) is None))
+            isinstance(n.func, P.Name) and n.func.name not in self.ck.funcs and n.func.name not in self.ck.externs
+            and n.func.name != "ptr_str" and self.resolve(n.func.name) is None))  # C may fail or have effects
             for n in walk(node))
 
     def operand(self, node, scratch, allow_zr=True):
@@ -1451,11 +1711,25 @@ class CodeGen:
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
-                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get"}.get(self.type(obj), "bl _rt_list_get"))
+                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get"}.get(self.type(obj), "bl _rt_list_get"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
-                index = [f for f, _ in RECORDS[self.type(obj)]].index(name)
+                t = self.type(obj)
+                if isinstance(t, tuple) and t[0] == "opt":  # {ok, value} (rt_conc.c)
+                    index = ["ok", "value"].index(name)
+                else:
+                    index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Spawn(call=P.Call(func=func, args=args)):
+                # rt_spawn(a0..a7, closure, nargs | copy depth of argument i << (8 + 4i))
+                self.expr(func)
+                self.push()
+                self.load_args(args)
+                packed = len(args)
+                for i, a in enumerate(args):
+                    packed |= copy_depth(self.type(a), a.pos) << (8 + 4 * i)
+                self.emit("ldr x9, [sp], #16", *mov_imm("x10", packed), "stp x9, x10, [sp, #-16]!",
+                          "bl _rt_spawn", "add sp, sp, #16")
             case P.Name(name=name):
                 where, gen = self.resolve(name), self.generic_ref(node)
                 if where is None:
@@ -1498,10 +1772,14 @@ class CodeGen:
                     self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
                 staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) for a in args[1:])
+                locked = self.ck.uses_tasks  # one print is one line: evaluate everything, then lock stdout
+                staged = staged or (locked and len(args) > 0)
                 if staged:  # evaluate every argument before printing anything
                     for a in args:
                         self.expr(a)
                         self.push()
+                if locked:
+                    self.emit("bl _rt_print_lock")
                 for i, a in enumerate(args):
                     if i:
                         self.emit("bl _rt_print_space")
@@ -1512,7 +1790,7 @@ class CodeGen:
                     self.emit(f"bl _rt_print_{self.type(a)}")
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
-                self.emit("bl _rt_print_newline", "mov x0, #0")
+                self.emit("bl _rt_print_newline", *(["bl _rt_print_unlock"] if locked else []), "mov x0, #0")
             case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
                 self.value_call(func, args)
             case P.Call(func=P.Name(name=name) as fname, args=args):
@@ -1700,8 +1978,20 @@ class CodeGen:
                     self.emit(f"mov x{i}, {r}")
 
     def call(self, name, args, fname=None):
+        if name in self.ck.externs:
+            return self.extern_call(self.ck.externs[name], args)
         if name in self.ck.funcs:
             return self.user_call(name, args, fname)
+        if name in Checker.CONC:
+            self.load_args(args)
+            if name == "send":  # lists are copied into the message
+                self.emit(f"mov x2, #{copy_depth(self.type(args[1]), args[1].pos)}")
+            elif name == "join":  # and out of a task's result
+                self.emit(f"mov x1, #{copy_depth(self.type(args[0])[1], args[0].pos)}")
+            self.emit(f"bl {Checker.CONC[name]}")
+            if name in ("send", "close"):
+                self.emit("mov x0, #0")
+            return
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
         if name in Checker.POLYMORPHIC:
@@ -1727,9 +2017,67 @@ class CodeGen:
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
                 "save_int_rows": ["bl _rt_save_int_rows", "mov x0, #0"],
+                "ptr_null": ["mov x0, #0"],
+                "ptr_is_null": ["cmp x0, #0", "cset x0, eq", "lsl x0, x0, #1", "sub x0, x0, #1"],
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def cold_error(self, msg):
+        """A label for an out-of-line rt_error(msg)."""
+        label = self.new_label("ffierr")
+        lines, self.lines = self.lines, []
+        self.label(label)
+        self.string(msg)
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
+        return label
+
+    def extern_call(self, decl, args):
+        """A C function (tern/ffi.py): arguments are evaluated into x0..x(n-1) as tern slots, checked
+        and converted in place, then moved to their AAPCS64 registers: integers and pointers to
+        x0.., doubles to d0.. (numbered independently). The result is converted back into x0."""
+        name = decl.name
+        kinds = [ffi.TYPES[t][1] for _, t in decl.params]
+        self.load_args(args)
+        for i, k in enumerate(kinds):
+            if k == "i32":
+                self.emit(f"sxtw x9, w{i}", f"cmp x9, x{i}", f"b.ne {self.cold_error(ffi.arg_range_msg(name, i, k))}")
+            elif k == "u8":
+                self.emit(f"cmp x{i}, #255", f"b.hi {self.cold_error(ffi.arg_range_msg(name, i, k))}")
+            elif k == "bool":  # false -1 -> 0, true +1 -> 1, unknown is an error
+                self.emit(f"cbz x{i}, {self.cold_error(ffi.arg_unknown_msg(name, i))}", f"cmp x{i}, #0", f"cset x{i}, gt")
+        nf = 0
+        for i, k in enumerate(kinds):  # floats first: an integer moving down may overwrite their slot
+            if k in ffi.FLOAT_KINDS:
+                self.emit(f"fmov d{nf}, x{i}", *([f"fcvt s{nf}, d{nf}"] if k == "f32" else []))
+                nf += 1
+        ni = 0
+        for i, k in enumerate(kinds):  # x(ni) with ni <= i: later slots are not touched
+            if k not in ffi.FLOAT_KINDS:
+                if ni != i:
+                    self.emit(f"mov x{ni}, x{i}")
+                ni += 1
+        self.emit(f"bl _{name}")
+        rkind = None if decl.ret is None else ffi.TYPES[decl.ret][1]
+        if rkind is None:
+            self.emit("mov x0, #0")
+        elif rkind == "i64":
+            self.emit("cmp x0, x28", "ccmn x0, x28, #8, le", f"b.lt {self.cold_error(ffi.ret_range_msg(name))}")
+        elif rkind == "i32":
+            self.emit("sxtw x0, w0")
+        elif rkind == "u8":
+            self.emit("and x0, x0, #0xff")
+        elif rkind == "bool":
+            self.emit("tst x0, #0xff", "cset x0, ne", "lsl x0, x0, #1", "sub x0, x0, #1")
+        elif rkind == "f64":
+            self.emit("fmov x0, d0")
+        elif rkind == "f32":
+            self.emit("fcvt d0, s0", "fmov x0, d0")
+        elif rkind == "cstr":  # copied into collector memory; NULL is an error
+            self.string(name, "x1")
+            self.emit("bl _rt_ffi_str")
 
     def num_may_fail(self, node):
         """Could node raise a tfloat / rational / decimal error (division by zero, parse, overflow)?"""
@@ -1788,14 +2136,142 @@ class CodeGen:
         self.label(end)
 
 
-def compile_source(src):
-    prog = P.parse(src)
+    # -- element assignment and parallel loops
+
+    def set_index(self, obj, index, value):
+        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c)."""
+        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set"}.get(self.type(obj), "_rt_list_set")
+        if self.simple(obj) and self.simple(index) and not self.mutates(value):
+            self.expr(value)
+            self.emit("mov x2, x0")
+            for node, reg in ((index, "x1"), (obj, "x0")):
+                r = self.operand(node, reg, allow_zr=False)
+                if r != reg:
+                    self.emit(f"mov {reg}, {r}")
+        else:
+            self.expr(obj)
+            self.push()
+            self.expr(index)
+            self.push()
+            self.expr(value)
+            self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
+        self.emit(f"bl {fn}")
+
+    def par_for(self, s):
+        """Snapshot the outside variables the body reads into a context array on the stack, then
+        rt_par_for(desc, ctx, body, lo, hi) or rt_gpu_par_for(..., msl). The body is outlined as
+        body(ctx, i) (par_body) and run on GCD worker threads (or, for a GPU loop, used to fall
+        back to the CPU and to reproduce a GPU iteration's error message)."""
+        info = self.ck.par_infos[id(s)]
+        free = [n for n in info.free if self.resolve(n) is not None]
+        slots = self.par_check(s, info, free)
+        symbol = f"_tern_par{len(self.par_symbols)}"
+        self.par_symbols.append(symbol)
+        self.par_queue.append((symbol, s, dict(self.subst), free))
+        desc = ";".join(f"{kind_}{acc}:{name}" for name, kind_, acc in slots)
+        self.expr(s.lo)
+        self.push()
+        self.expr(s.hi)
+        self.push()
+        size = (8 * len(free) + 15) // 16 * 16
+        if size:
+            self.emit(f"sub sp, sp, #{size}")
+        for k, name in enumerate(free):
+            self.load(self.resolve(name), "x0")
+            self.emit(f"str x0, [sp, #{8 * k}]")
+        self.string(desc, "x0")
+        self.emit("mov x1, sp", f"adrp x2, {symbol}@PAGE", f"add x2, x2, {symbol}@PAGEOFF",
+                  f"ldr x3, [sp, #{size + 16}]", f"ldr x4, [sp, #{size}]")
+        if s.target == "gpu":
+            self.string(msl.kernel(s, slots, self.type, self.const), "x5")
+            self.emit("bl _rt_gpu_par_for")
+        else:
+            self.emit("bl _rt_par_for")
+        self.emit(f"add sp, sp, #{size + 32}")
+
+    def par_body(self, globals_, symbol, s, subst, free):
+        """The outlined body: symbol(ctx, i), the snapshot copied into locals first."""
+        self.subst = subst
+        self.scopes = [globals_, {}]
+
+        def prologue():
+            ctx = self.resolve("%ctx")
+            for k, name in enumerate(free):
+                self.load(ctx, "x10")
+                self.emit(f"ldr x0, [x10, #{8 * k}]")
+                self.store(self.declare(name))
+        self.function(symbol, ["%ctx", s.var], [s.body], f"Lret{symbol}", prologue=prologue)
+
+    def par_check(self, s, info, free):
+        """Type rules for a parallel body (the syntactic ones are in tern/parallel.py): every value is
+        an int, float, trit or logic, except outside arrays used directly by indexing, element
+        assignment, len() or the tvec_* builtins. So the body never allocates. On the GPU also no
+        floats, and only arrays of int / trit / logic. Returns [(name, kind, access)] per free name."""
+        gpu = s.target == "gpu"
+
+        def fail(msg, pos):
+            raise TernError(f"{'gpu ' if gpu else ''}parallel for: {msg}", pos)
+        nodes = list(walk(s.body))
+        array_uses = set()
+        for n in nodes:
+            if isinstance(n, (P.Index, P.SetIndex)):
+                array_uses.add(id(n.obj))
+            if isinstance(n, P.Call):
+                name = n.func.name
+                if name in self.ck.funcs or self.resolve(name) is not None:
+                    fail(f"cannot call {name}() in the body; only pure builtins are allowed", n.pos)
+                if gpu and name not in msl.BUILTINS:
+                    fail(f"{name}() is not supported on the GPU", n.pos)
+                if name in ARRAY_BUILTINS and n.args:
+                    array_uses.add(id(n.args[0]))
+        for n in nodes:
+            if id(n) not in self.ck.types:
+                continue
+            t = self.type(n)
+            if id(n) in array_uses:
+                continue  # (the checker allowed it to be indexed / passed)
+            if t == UNIT and isinstance(n, (P.Match, P.Block)):
+                continue
+            if t not in (INT, FLOAT, TRIT, LOGIC):
+                fail(f"values of type {show_type(t)} are not allowed in the body (only int, float, trit, "
+                     f"logic, and outside arrays read or written by index)", n.pos)
+            if gpu and t == FLOAT:
+                fail("float values are not supported on the GPU (Metal has no f64); "
+                     "use `parallel for` (CPU, exact f64)", n.pos)
+        slots = []
+        for name in free:
+            node = info.first_use[name]
+            t = self.type(node)
+            if t in (INT, FLOAT, TRIT, LOGIC):
+                kind_ = "s"
+            elif t in (INTS, FVEC, TVEC) or kind(t) == "list":
+                kind_ = {INTS: "I", FVEC: "F", TVEC: "T"}.get(t, "L")
+            else:
+                fail(f"cannot use {name!r} ({show_type(t)}) in the body", node.pos)
+            if gpu and (kind_ == "F" or (kind_ == "L" and t[1] not in (INT, TRIT, LOGIC))):
+                fail(f"{name!r} is {show_type(t)}; the GPU supports arrays of int, trit and logic "
+                     f"(ints, lists, tvec)", node.pos)
+            slots.append((name, kind_, "w" if name in info.written else "r"))
+        return slots
+
+
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+
+
+def compile_source(src, path=None):
+    """Assembly for source text; path (the file it came from) locates its imports, which are
+    linked into one program (tern/modules.py: module members get `<module>.<name>` symbols)."""
+    prog = Linker().link(P.parse(src), path)
     checker = Checker()
     checker.program(prog)
     return CodeGen(checker).program(prog)
 
 
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_BWD_C, RUNTIME_METAL_M]
+RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
+RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
+            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
+            RUNTIME_CONC_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -1827,14 +2303,15 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
-def build(src, out):
-    asm = compile_source(src)
+def build(src, out, path=None):
+    asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
         subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
-                        *(a for f in FRAMEWORKS for a in ("-framework", f))], check=True)
+                        *(a for f in FRAMEWORKS for a in ("-framework", f)),
+                        *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
     return asm
 
 
@@ -1848,12 +2325,12 @@ def main():
     try:
         src = Path(args.file).read_text()
         if args.S:
-            print(compile_source(src), end="")
+            print(compile_source(src, args.file), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
-        build(src, out)
-    except TernError as e:
-        sys.exit(f"{args.file}:{e}")
+        build(src, out, args.file)
+    except TernError as e:  # errors in imported modules already name their file
+        sys.exit(str(e) if e.file else f"{args.file}:{e}")
     if args.run:
         sys.exit(subprocess.run([str(out.resolve())]).returncode)
 

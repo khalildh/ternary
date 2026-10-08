@@ -1,0 +1,117 @@
+# Data-parallel loops: the same work three ways, timed.
+#
+#   uv run python -m tern.compiler examples/parallel.tern --run
+#
+# `parallel for i in lo..hi { ... }` means the sequential loop; the compiler runs it on all
+# CPU cores, `gpu parallel for` on the Apple GPU (Metal). Results must agree exactly.
+# (The interpreter runs it too, sequentially; use a smaller n there.)
+
+let n = 1000000
+
+# 1. Collatz steps for 1..n: integer-heavy, branchy, uneven iterations
+fn collatz_seq(steps) {
+    let i = 0
+    while i < len(steps) {
+        let c = i + 1
+        let s = 0
+        while c != 1 { if c % 2 == 0 { c = c / 2 } else { c = 3 * c + 1 }; s = s + 1 }
+        steps[i] = s
+        i = i + 1
+    }
+}
+
+fn collatz_cpu(steps) {
+    parallel for i in 0..len(steps) {
+        let c = i + 1
+        let s = 0
+        while c != 1 { if c % 2 == 0 { c = c / 2 } else { c = 3 * c + 1 }; s = s + 1 }
+        steps[i] = s
+    }
+}
+
+fn collatz_gpu(steps) {
+    gpu parallel for i in 0..len(steps) {
+        let c = i + 1
+        let s = 0
+        while c != 1 { if c % 2 == 0 { c = c / 2 } else { c = 3 * c + 1 }; s = s + 1 }
+        steps[i] = s
+    }
+}
+
+# 2. Elementwise ternary arithmetic on 40-trit ints: trit-wise AND / OR / rotate and a
+#    multiply that wraps (symmetric 40-trit overflow) for every element
+fn tern_seq(x, y, out) {
+    let i = 0
+    while i < len(x) {
+        out[i] = ((x[i] & y[i]) | rot (x[i] * y[i])) - (x[i] >> 3)
+        i = i + 1
+    }
+}
+
+fn tern_cpu(x, y, out) {
+    parallel for i in 0..len(x) { out[i] = ((x[i] & y[i]) | rot (x[i] * y[i])) - (x[i] >> 3) }
+}
+
+fn tern_gpu(x, y, out) {
+    gpu parallel for i in 0..len(x) { out[i] = ((x[i] & y[i]) | rot (x[i] * y[i])) - (x[i] >> 3) }
+}
+
+fn same(a, b) {
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn ms(t0) { return (clock_ns() - t0) / 1000000 }
+
+let s1 = ints_zeros(n)
+let s2 = ints_zeros(n)
+let s3 = ints_zeros(n)
+let t = clock_ns()
+collatz_seq(s1)
+let seq_ms = ms(t)
+t = clock_ns()
+collatz_cpu(s2)
+let cpu_ms = ms(t)
+t = clock_ns()
+collatz_gpu(s3)
+let gpu_first_ms = ms(t)  # includes compiling the Metal kernel
+t = clock_ns()
+collatz_gpu(s3)
+let gpu_ms = ms(t)
+print("collatz steps, n =", n)
+print("  sequential ms:", seq_ms, " parallel cpu ms:", cpu_ms, " gpu ms:", gpu_ms, "(first call", gpu_first_ms, ")")
+print("  agree:", same(s1, s2) & same(s1, s3), " steps(837799) =", s1[837798])
+
+let m = 1000000
+let x = ints_zeros(m)
+let y = ints_zeros(m)
+let i = 0
+let r = 0t+-0+-+0-+
+while i < m {
+    r = r * 0t+0-+ + 0t-+0+  # a wrapping 40-trit sequence
+    x[i] = r
+    y[i] = r >> 7
+    i = i + 1
+}
+let o1 = ints_zeros(m)
+let o2 = ints_zeros(m)
+let o3 = ints_zeros(m)
+t = clock_ns()
+tern_seq(x, y, o1)
+seq_ms = ms(t)
+t = clock_ns()
+tern_cpu(x, y, o2)
+cpu_ms = ms(t)
+t = clock_ns()
+tern_gpu(x, y, o3)
+gpu_first_ms = ms(t)
+t = clock_ns()
+tern_gpu(x, y, o3)
+gpu_ms = ms(t)
+print("elementwise ternary ops, n =", m)
+print("  sequential ms:", seq_ms, " parallel cpu ms:", cpu_ms, " gpu ms:", gpu_ms, "(first call", gpu_first_ms, ")")
+print("  agree:", same(o1, o2) & same(o1, o3), " out[12345] =", tern(o1[12345]))

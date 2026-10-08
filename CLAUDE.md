@@ -1,0 +1,49 @@
+# ternary
+
+A ternary-native programming language (`tern`) and a latent-free ternary training method for
+ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_brief.md`.
+
+## Layout
+
+- `tern/` — the language. `lexer.py` → `parser.py` (AST) → `interp.py` (tree-walking
+  interpreter, the reference semantics) and `compiler.py` (type checker with let-polymorphism +
+  ARM64 assembly codegen), C runtimes `rt.c` (core), `rt_gc.c` (GC), `rt_tvec.c` (trit vectors,
+  NEON), `rt_numbers.c` (tfloat/rational/decimal bignums), `rt_train.c`, `rt_int.c` (model
+  kernels); Python counterparts `numbers.py`, `tvec.py`, `tensors.py`, `trainops.py`,
+  `intops.py`/`intref.py`, `storage.py` (.t5). `diagnostics.py` + `check.py`: error hints and the
+  `tern.check` CLI. `tern/README.md`: implementation notes.
+- `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
+  `llms.txt` indexes the docs for agents. `docs/integer_spec.md`, `docs/integer_update.md`:
+  integer model kernels. `docs/merging.md`: merge procedure.
+- `examples/*.tern` — demo, BitLinear, float and integer-only model forward passes.
+- `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
+- `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
+  `benchmarks/history.jsonl` — check history (union merge driver).
+- `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**
+
+## Commands
+
+```sh
+uv run python -m tern prog.tern                  # interpret
+uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run
+uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
+uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run
+uv run python scripts/check.py --no-history      # pre-merge check (--quick while iterating)
+perl -e 'alarm 60; exec @ARGV' ./prog            # cap the run time of compiled programs
+```
+
+Writing tern code: use the `tern` skill (`.claude/skills/tern/SKILL.md`) and read the Pitfalls
+in `docs/LANGUAGE.md` first; the syntax is not Python's.
+
+## Conventions
+
+- Agents work in their own git worktree under `.claude/worktrees/` on their own branch, commit
+  there with clear messages, and do not push or merge; merging into `main` is done one branch
+  at a time, gated by `scripts/check.py` (`docs/merging.md`). Commit and push only from `main`
+  after a passing check.
+- In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
+- Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
+- The interpreter defines semantics; the compiler must produce identical output (differential
+  tests). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
+  error messages, the hint table in `tern/diagnostics.py`.
+- The machine is shared (MLX training, other agents): cap long runs, expect noisy timings.

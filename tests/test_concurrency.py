@@ -1,0 +1,491 @@
+"""Tasks and channels: spawn / join, chan / send / recv / try_recv / recv_timeout / close.
+
+Every program here has a schedule-independent output: results go through channels and joins
+into sums, counts or sorted lists. Each is checked three ways: the interpreter's default (FIFO)
+schedule, many seeded random schedules (one distinct output allowed), and the compiled program
+(real threads), also under TERN_GC_STRESS=1 (a collection, stopping every thread, on each
+allocation)."""
+
+import os
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tern.compiler import build, compile_source
+from tern.interp import Interpreter
+from tern.runtime import TernError
+from tern.tasks import run_schedules
+
+needs_arm64 = pytest.mark.skipif(
+    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    reason="needs clang on Apple Silicon",
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def interpret(src, seed=None):
+    out = []
+    try:
+        Interpreter(out=out.append, seed=seed).run(src)
+        return "".join(line + "\n" for line in out), 0
+    except TernError:
+        return "".join(line + "\n" for line in out), 1
+
+
+def native(src, tmp_path, stress=None, seconds=60):
+    """stress: True / False force TERN_GC_STRESS; None inherits it."""
+    exe = tmp_path / "prog"
+    if not exe.exists():
+        build(src, exe)
+    env = dict(os.environ)
+    if stress is not None:
+        env["TERN_GC_STRESS"] = "1" if stress else "0"
+    r = subprocess.run(["perl", "-e", f"alarm {seconds}; exec @ARGV", str(exe)], capture_output=True, text=True,
+                       env=env, timeout=seconds + 30)
+    return r.stdout, r.returncode
+
+
+PROGRAMS = {
+    "fan_out_fan_in": ("""
+        fn partial(lo, hi, out) {
+            let s = 0
+            let k = lo
+            while k <= hi { s = s + k * k; k = k + 1 }
+            send(out, s)
+        }
+        let c = chan()
+        let w = 0
+        while w < 16 { spawn partial(w * 500 + 1, (w + 1) * 500, c); w = w + 1 }
+        let total = 0
+        w = 0
+        while w < 16 { total = total + recv(c); w = w + 1 }
+        print(total)
+    """, "170698668000\n"),
+    "join_results": ("""
+        fn fib(n) { if n < 2 { return n }; return fib(n - 1) + fib(n - 2) }
+        let ts = []
+        let i = 0
+        while i < 12 { push(ts, spawn fib(i + 5)); i = i + 1 }
+        let rs = []
+        i = 0
+        while i < 12 { push(rs, join(ts[i])); i = i + 1 }
+        print(rs[0], rs[5], rs[11], join(ts[11]))
+    """, "5 55 987 987\n"),
+    "pipeline": ("""
+        fn stage(inp, out, mul, add) {
+            let going = true
+            while going {
+                let r = recv_timeout(inp, 100000)
+                match r.ok {
+                    true => { send(out, r.value * mul + add) }
+                    unknown => { going = false }
+                    false => { close(out); going = false }
+                }
+            }
+        }
+        let a = chan()
+        let b = chan()
+        let c = chan()
+        spawn stage(a, b, 2, 1)
+        spawn stage(b, c, 3, -1)
+        let k = 0
+        while k < 200 { send(a, k); k = k + 1 }
+        close(a)
+        let sum = 0
+        let n = 0
+        let more = true
+        while more {
+            let r = try_recv(c)
+            match r.ok {
+                true => { sum = sum + r.value; n = n + 1 }
+                unknown => { }
+                false => { more = false }
+            }
+        }
+        print(n, sum)
+    """, "200 119800\n"),
+    "fifo_per_channel": ("""
+        fn producer(id, out) {
+            let i = 0
+            while i < 50 { send(out, [id, i]); i = i + 1 }
+        }
+        let c = chan()
+        spawn producer(1, c)
+        spawn producer(2, c)
+        let last = [-1, -1, -1]
+        let ordered = true
+        let k = 0
+        while k < 100 {
+            let m = recv(c)
+            if m[1] != last[m[0]] + 1 { ordered = false }
+            last = match m[0] { 1 => [-1, m[1], last[2]], _ => [-1, last[1], m[1]] }
+            k = k + 1
+        }
+        print(ordered, last[1], last[2])
+    """, "true 49 49\n"),
+    "many_tasks": ("""
+        fn sq(i, out) { send(out, i * i); return i }
+        let c = chan()
+        let ts = []
+        let i = 0
+        while i < 1200 { push(ts, spawn sq(i, c)); i = i + 1 }
+        let s = 0
+        let j = 0
+        i = 0
+        while i < 1200 { s = s + recv(c); j = j + join(ts[i]); i = i + 1 }
+        print(s, j)
+    """, "575280200 719400\n"),
+    "timeout_unknown": ("""
+        fn answer(c, v) { send(c, v) }
+        let c = chan()
+        let never = chan()
+        spawn answer(c, 7)
+        fn show(r) { return match r.ok { true => r.value, unknown => -1, false => -2 } }
+        let got = show(recv_timeout(c, 5000))
+        let late = show(recv_timeout(never, 50))
+        let now = show(try_recv(never))
+        close(never)
+        let shut = show(recv_timeout(never, 50))
+        print(got, late, now, shut)
+    """, "7 -1 -1 -2\n"),
+    "closed_drains": ("""
+        let c = chan()
+        send(c, 1)
+        send(c, 2)
+        close(c)
+        let a = recv(c)
+        let r = try_recv(c)
+        let b = match r.ok { true => r.value, unknown => 0, false => -1 }
+        let r2 = try_recv(c)
+        print(a, b, match r2.ok { true => "value", unknown => "empty", false => "closed" })
+    """, "1 2 closed\n"),
+    "lists_are_copied": ("""
+        fn grow(xs, out) { push(xs, 99); send(out, xs); return xs }
+        let c = chan()
+        let mine = [1, 2]
+        let t = spawn grow(mine, c)
+        let theirs = recv(c)
+        push(theirs, 5)
+        let back = join(t)
+        push(mine, 3)
+        print(len(mine), len(theirs), len(back), back[2])
+        let nested = [[1], [2]]
+        let c2 = chan()
+        send(c2, nested)
+        let got = recv(c2)
+        push(got[0], 7)
+        print(len(nested[0]), len(got[0]))
+    """, "3 4 3 99\n1 2\n"),
+    "generic_and_nested": ("""
+        fn id(x) { return x }
+        fn run(k) {
+            let base = 100
+            fn sq(x) { return x * x }
+            fn work(x) { return sq(x) + base + k }
+            return join(spawn work(4))
+        }
+        print(join(spawn id(3)), join(spawn id("s")), run(1), run(2))
+    """, "3 s 117 118\n"),
+    "reply_channels": ("""
+        fn server(requests) {
+            let going = true
+            while going {
+                let r = recv_timeout(requests, 100000)
+                match r.ok {
+                    true => { let p = r.value; send(p[1], recv(p[0]) * 10) }
+                    unknown => { going = false }
+                    false => { going = false }
+                }
+            }
+        }
+        let reqs = chan()
+        spawn server(reqs)
+        fn client(id, reqs) {
+            let inbox = chan()
+            let outbox = chan()
+            let s = 0
+            let i = 0
+            while i < 10 { send(reqs, [inbox, outbox]); send(inbox, id + i); s = s + recv(outbox); i = i + 1 }
+            return s
+        }
+        let a = spawn client(1, reqs)
+        let b = spawn client(100, reqs)
+        print(join(a), join(b))
+        close(reqs)
+    """, "550 10450\n"),
+    "logic_votes": ("""
+        fn voter(v, out) { send(out, v) }
+        let c = chan()
+        spawn voter(true, c)
+        spawn voter(unknown, c)
+        spawn voter(true, c)
+        let all = true
+        let any = false
+        let i = 0
+        while i < 3 { let v = recv(c); all = all & v; any = any | v; i = i + 1 }
+        print(all, any)
+    """, "unknown true\n"),
+    "print_from_tasks": ("""
+        fn shout(i, done) { print("task", i, "says", i * i); send(done, 1) }
+        let done = chan()
+        let i = 0
+        while i < 20 { spawn shout(i, done); i = i + 1 }
+        i = 0
+        while i < 20 { recv(done); i = i + 1 }
+    """, None),
+}
+SORTED = {"print_from_tasks"}  # print order is up to the schedule: compare sorted lines
+
+
+def normalize(name, out):
+    return "".join(sorted(out.splitlines(keepends=True))) if name in SORTED else out
+
+
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_interpreter(name):
+    src, expected = PROGRAMS[name]
+    out, code = interpret(src)
+    assert code == 0, out
+    if expected is not None:
+        assert out == expected
+
+
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_schedule_independent(name):
+    """Random schedules (preemption at loops, calls and channel operations) give one output."""
+    src, _ = PROGRAMS[name]
+    seeds = range(6) if name == "many_tasks" else range(25)
+    results = run_schedules(src, seeds)
+    outs = {normalize(name, k) for k in results}
+    assert len(outs) == 1, results.keys()
+    assert outs == {normalize(name, interpret(src)[0])}
+
+
+@needs_arm64
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_compiled_matches(name, tmp_path):
+    src, _ = PROGRAMS[name]
+    expected, code = interpret(src)
+    out, rc = native(src, tmp_path)
+    assert (normalize(name, out), rc) == (normalize(name, expected), code)
+
+
+@needs_arm64
+@pytest.mark.parametrize("name", ["fan_out_fan_in", "pipeline", "many_tasks", "lists_are_copied", "reply_channels",
+                                  "print_from_tasks"])
+def test_compiled_gc_stress(name, tmp_path):
+    src, _ = PROGRAMS[name]
+    expected, _ = interpret(src)
+    out, rc = native(src, tmp_path, stress=True, seconds=120)
+    assert (normalize(name, out), rc) == (normalize(name, expected), 0)
+
+
+# Threads that allocate (and keep) nested lists while others collect: with TERN_GC_STRESS=1
+# every allocation stops the world, so each thread is scanned while parked mid-computation.
+ALLOCATING = """
+    fn build(id, n, out) {
+        let keep = []
+        let i = 0
+        while i < n {
+            let row = [[id, i], [i * i]]
+            if i % 3 == 0 { push(keep, row) }
+            i = i + 1
+        }
+        let s = 0
+        i = 0
+        while i < len(keep) { s = s + keep[i][0][0] + keep[i][0][1] + keep[i][1][0]; i = i + 1 }
+        send(out, keep)
+        return s
+    }
+    fn spin(n) {
+        let s = 0
+        let i = 0
+        while i < n { s = s + i % 5; i = i + 1 }
+        return s
+    }
+    let out = chan()
+    let ts = []
+    let spinner = spawn spin(N_SPIN)
+    let k = 0
+    while k < N_TASKS { push(ts, spawn build(k, N_ROWS, out)); k = k + 1 }
+    let total = 0
+    let rows = 0
+    k = 0
+    while k < N_TASKS {
+        total = total + join(ts[k])
+        let kept = recv(out)
+        rows = rows + len(kept)
+        k = k + 1
+    }
+    print(total, rows, join(spinner))
+"""
+
+
+def allocating(tasks, rows, spin):
+    return ALLOCATING.replace("N_TASKS", str(tasks)).replace("N_ROWS", str(rows)).replace("N_SPIN", str(spin))
+
+
+@needs_arm64
+def test_gc_stress_many_allocating_threads(tmp_path):
+    src = allocating(40, 150, 20000)
+    expected, _ = interpret(src)
+    out, rc = native(src, tmp_path, stress=True, seconds=120)
+    assert (out, rc) == (expected, 0)
+
+
+@needs_arm64
+def test_gc_many_threads_big_heap(tmp_path):
+    """Enough allocation for ordinary (threshold) collections while a non-allocating loop runs:
+    the loop must reach a safepoint (its back-edge poll) for every collection."""
+    src = allocating(8, 60000, 20000000)
+    out, rc = native(src, tmp_path, stress=False, seconds=120)
+    rows = 8 * 20000
+    total = sum(sum(id_ + i + i * i for i in range(0, 60000, 3)) for id_ in range(8))
+    spin = sum(((i + 2) % 5) - 2 for i in range(20000000))  # balanced remainder
+    assert (out, rc) == (f"{total} {rows} {spin}\n", 0)
+
+
+# -- deadlock, errors
+
+DEADLOCK = """
+    fn wait_forever(c) { return recv(c) }
+    let c = chan()
+    let d = chan()
+    let t = spawn wait_forever(c)
+    print("before")
+    print(recv(d))
+"""
+
+
+def test_deadlock_is_an_error_in_the_interpreter():
+    out = []
+    with pytest.raises(TernError, match="deadlock"):
+        Interpreter(out=out.append).run(DEADLOCK)
+    assert out == ["before"]
+    for seed in range(5):
+        with pytest.raises(TernError, match="deadlock"):
+            Interpreter(out=lambda s: None, seed=seed).run(DEADLOCK)
+
+
+@needs_arm64
+def test_deadlock_hangs_compiled(tmp_path):
+    """Compiled programs do not detect deadlocks: the program hangs (here: killed by the alarm)."""
+    out, rc = native(DEADLOCK, tmp_path, seconds=2)
+    assert out == "before\n" and rc != 0
+
+
+def test_tasks_left_blocked_at_exit_are_abandoned():
+    src = """
+        fn stuck(c) { return recv(c) }
+        let c = chan()
+        spawn stuck(c)
+        spawn stuck(c)
+        print("done")
+    """
+    assert interpret(src) == ("done\n", 0)
+    for seed in range(5):
+        assert interpret(src, seed) == ("done\n", 0)
+
+
+@needs_arm64
+def test_tasks_left_blocked_at_exit_compiled(tmp_path):
+    src = """
+        fn stuck(c) { return recv(c) }
+        let c = chan()
+        spawn stuck(c)
+        print("done")
+    """
+    assert native(src, tmp_path) == ("done\n", 0)
+
+
+ERRORS = {
+    "error_in_task": """
+        fn bad(x) { return 10 / x }
+        let t = spawn bad(0)
+        print(join(t))
+    """,
+    "send_on_closed": "let c = chan()\nclose(c)\nsend(c, 1)\n",
+    "recv_on_closed": "let c = chan()\nsend(c, 1)\nclose(c)\nprint(recv(c))\nprint(recv(c))\n",
+    "close_twice": "let c = chan()\nclose(c)\nclose(c)\n",
+}
+
+
+@pytest.mark.parametrize("name", ERRORS)
+def test_runtime_errors(name, tmp_path):
+    out, code = interpret(ERRORS[name])
+    assert code == 1
+    if platform.machine() == "arm64" and shutil.which("clang"):
+        assert native(ERRORS[name], tmp_path) == (out, 1)
+
+
+def test_interpreter_value_without_ok_is_an_error():
+    """The interpreter has no static types: reading .value of an empty result fails at run time."""
+    with pytest.raises(TernError, match="no value"):
+        Interpreter(out=lambda s: None).run("let c = chan()\nlet r = try_recv(c)\nprint(r.value)\n")
+
+
+def test_run_schedules_finds_order_dependence():
+    """A program whose output depends on the schedule shows several outputs over many seeds."""
+    src = """
+        fn w(x, c) { send(c, x) }
+        let c = chan()
+        spawn w(1, c)
+        spawn w(2, c)
+        print(recv(c), recv(c))
+    """
+    results = run_schedules(src, range(30))
+    assert set(results) == {"1 2\n", "2 1\n"}
+    assert run_schedules(src, [7]) == run_schedules(src, [7])  # a seed is reproducible
+
+
+# -- the checker: unknown must be handled, tasks share nothing mutable
+
+REJECTED = {
+    "ok_in_if": ("let c = chan()\nlet r = try_recv(c)\nif r.ok == true { print(1) }\n", "use it as a match subject"),
+    "ok_in_let": ("let c = chan()\nlet r = try_recv(c)\nlet ok = r.ok\n", "use it as a match subject"),
+    "value_unchecked": ("let c = chan()\nlet r = try_recv(c)\nprint(r.value)\n", "true arm"),
+    "value_in_unknown_arm": ("let c = chan()\nlet r = recv_timeout(c, 1)\n"
+                             "print(match r.ok { true => 1, unknown => r.value, false => 0 })\n", "true arm"),
+    "value_after_reassign": ("let c = chan()\nlet r = try_recv(c)\nlet s = try_recv(c)\n"
+                             "print(match r.ok { true => { r = s; r.value }, _ => 0 })\n", "true arm"),
+    "no_unknown_arm": ("let c = chan()\nlet r = try_recv(c)\nprint(match r.ok { true => 1, false => 0 })\n",
+                       "missing unknown"),
+    "captures_mutable": ("""
+        fn f() {
+            let n = 0
+            fn w() { n = n + 1 }
+            spawn w()
+        }
+        f()
+    """, "mutable variable 'n'"),
+    "reads_assigned_global": ("let n = 0\nfn w() { return n }\nspawn w()\nn = 5\n", "mutable variable 'n'"),
+    "shares_list": ("let xs = [1, 2]\nfn w() { push(xs, 3) }\nspawn w()\n", "list 'xs'"),
+    "transitive": ("let n = 0\nfn h() { return n }\nfn w() { return h() }\nspawn w()\nn = 1\n", "through h()"),
+    "function_argument": ("fn w(f) { return f(1) }\nfn inc(x) { return x + 1 }\nspawn w(inc)\n", "cannot hold a function"),
+    "function_message": ("let c = chan()\nfn f() { return 1 }\nsend(c, f)\n", "cannot hold a function"),
+    "function_value": ("fn mk() { fn g() { return 1 }; return g }\nlet h = mk()\nspawn h()\n", "named by a fn"),
+    "builtin": ("spawn print(1)\n", "named by a fn"),
+    "not_a_call": ("fn f() { return 1 }\nlet t = spawn f\n", "spawn needs a call"),
+    "chan_types": ("let c = chan()\nsend(c, 1)\nsend(c, \"s\")\n", "type mismatch"),
+    "join_not_task": ("let c = chan()\njoin(c)\n", "type mismatch"),
+}
+
+
+@pytest.mark.parametrize("name", REJECTED)
+def test_checker_rejects(name):
+    src, msg = REJECTED[name]
+    with pytest.raises(TernError, match=msg):
+        compile_source(src)
+
+
+@needs_arm64
+def test_example(tmp_path):
+    src = (ROOT / "examples" / "concurrency.tern").read_text()
+    expected, code = interpret(src)
+    assert code == 0 and "-> unknown" in expected and "-> true" in expected and "-> false" in expected
+    assert native(src, tmp_path) == (expected, 0)
+    assert len(run_schedules(src, range(4))) == 1

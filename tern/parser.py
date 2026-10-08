@@ -1,6 +1,6 @@
 """Recursive-descent parser producing the AST below.
 
-Precedence, loosest first:  |   &   comparisons (non-associative)   + -   * / %   << >>   unary - rot
+Precedence, loosest first:  |   &   comparisons (non-associative)   + -   * / %   << >>   unary - rot spawn
     then postfix call f(x), index a[i], field a.name
 """
 
@@ -90,6 +90,11 @@ class Match(Node):
 
 
 @dataclass
+class Spawn(Node):
+    call: "Call"  # spawn f(args): run f(args) as a new task; the value is its task handle
+
+
+@dataclass
 class Block(Node):
     stmts: list
 
@@ -114,6 +119,22 @@ class Func(Node):
 
 
 @dataclass
+class ExternFn(Node):
+    """A C function declaration: params are (name, FFI type name); ret is None for void."""
+    name: str
+    params: list
+    ret: str | None
+
+
+@dataclass
+class Extern(Node):
+    """extern ["lib"] fn ... | extern framework "Name" { fn ... }: see tern/ffi.py."""
+    lib: str | None
+    framework: bool
+    fns: list
+
+
+@dataclass
 class Return(Node):
     value: Node | None
 
@@ -131,6 +152,35 @@ class While(Node):
     body: Block
 
 
+@dataclass
+class SetIndex(Node):
+    """Element assignment `obj[index] = value` (lists, ints and float vectors)."""
+    obj: Node
+    index: Node
+    value: Node
+
+
+@dataclass
+class ParFor(Node):
+    """`parallel for var in lo..hi { body }` (target "cpu") or `gpu parallel for ...` ("gpu").
+    Means the sequential loop over lo <= var < hi; see tern/parallel.py for what the body may do."""
+    var: str
+    lo: Node
+    hi: Node
+    body: Block
+    target: str
+
+
+@dataclass
+class Import(Node):
+    """`import a.b [as x]` (names None: binds x, default the last component, to the module) or
+    `from a.b import f, g as h` (names: [(member, local name, pos)]). Top level only; resolved
+    statically by tern/modules.py, which removes these nodes before the program runs."""
+    path: list
+    alias: str | None
+    names: list | None
+
+
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
@@ -138,9 +188,10 @@ LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%"}, {"<<", ">>"}]
 
 
 class Parser:
-    def __init__(self, src):
-        self.toks = tokenize(src)
+    def __init__(self, src, file=None):
+        self.toks = tokenize(src, file)
         self.i = 0
+        self.depth = 0  # block nesting; imports only at depth 0
 
     # -- helpers
     @property
@@ -194,16 +245,21 @@ class Parser:
         pos = self.expect("op", "{").pos
         stmts = []
         self.skip_newlines()
+        self.depth += 1
         while not self.at_op("}"):
             if self.at("eof"):
                 raise TernError("unclosed '{'", pos)
             stmts.append(self.statement())
             self.end_statement()
+        self.depth -= 1
         self.advance()
         return Block(pos, stmts)
 
     def statement(self):
         t = self.tok
+        # `import` / `from` are contextual: keywords only when a name follows
+        if t.kind == "name" and t.value in ("import", "from") and self.toks[self.i + 1].kind == "name":
+            return self.import_statement()
         if self.at("keyword", "let"):
             self.advance()
             name = self.expect("name").value
@@ -220,6 +276,8 @@ class Parser:
                     self.expect("op", ",")
             self.advance()
             return Func(t.pos, name, params, self.block())
+        if self.at("keyword", "extern"):
+            return self.extern()
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()
@@ -232,7 +290,114 @@ class Parser:
         if t.kind == "name" and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "=":
             self.i += 2
             return Assign(t.pos, t.value, self.expression())
-        return self.expression()
+        if self.at_word("parallel", 0) and self.at_word("for", 1):
+            return self.par_for("cpu")
+        if self.at_word("gpu", 0) and self.at_word("parallel", 1) and self.at_word("for", 2):
+            self.advance()
+            return self.par_for("gpu")
+        expr = self.expression()
+        if isinstance(expr, Index) and self.at_op("="):
+            self.advance()
+            return SetIndex(expr.pos, expr.obj, expr.index, self.expression())
+        return expr
+
+    def at_word(self, word, ahead):
+        """`parallel`, `gpu`, `for` and `in` are ordinary names except in this statement form."""
+        t = self.toks[min(self.i + ahead, len(self.toks) - 1)]
+        return t.kind == "name" and t.value == word
+
+    def par_for(self, target):
+        pos = self.advance().pos  # parallel
+        self.advance()  # for
+        var = self.expect("name").value
+        if not self.at_word("in", 0):
+            raise TernError(f"expected 'in', got {self.tok.value!r}", self.tok.pos)
+        self.advance()
+        lo = self.expression()
+        self.expect("op", "..")
+        hi = self.expression()
+        return ParFor(pos, var, lo, hi, self.block(), target)
+
+    def extern(self):
+        pos = self.advance().pos
+        framework = self.at("name", "framework")
+        if framework:
+            self.advance()
+        lib = self.expect("str").value if (framework or self.at("str")) else None
+        if not self.at_op("{"):
+            return Extern(pos, lib, framework, [self.extern_fn()])
+        self.advance()
+        fns = []
+        self.skip_newlines()
+        while not self.at_op("}"):
+            if self.at("eof"):
+                raise TernError("unclosed '{'", pos)
+            fns.append(self.extern_fn())
+            self.end_statement()
+        self.advance()
+        return Extern(pos, lib, framework, fns)
+
+    def extern_fn(self):
+        pos = self.expect("keyword", "fn").pos
+        name = self.expect("name").value
+        self.expect("op", "(")
+        params = []
+        while not self.at_op(")"):
+            p = self.expect("name").value
+            if not self.at_op(":"):
+                raise TernError(f"extern {name}(): parameter {p!r} needs a type (p: int)", self.tok.pos)
+            self.advance()
+            params.append((p, self.expect("name").value))
+            if not self.at_op(")"):
+                self.expect("op", ",")
+        self.advance()
+        ret = None
+        if self.at_op("->"):
+            self.advance()
+            ret = self.expect("name").value
+        return ExternFn(pos, name, params, ret)
+
+    def import_statement(self):
+        t = self.advance()
+        if self.depth:
+            raise TernError(f"'{t.value}' is only allowed at the top level of a file", t.pos)
+        path = [self.expect("name").value]
+        while self.at_op("."):
+            self.advance()
+            path.append(self.expect("name").value)
+        if t.value == "import":
+            alias = None
+            if self.at("name", "as"):
+                self.advance()
+                alias = self.expect("name").value
+            return Import(t.pos, path, alias, None)
+        if not self.at("name", "import"):
+            raise TernError(f"expected 'import', got {self.tok.value!r}", self.tok.pos)
+        self.advance()
+        paren = self.at_op("(")
+        if paren:
+            self.advance()
+            self.skip_inline_newlines()
+        names = []
+        while True:
+            n = self.expect("name")
+            local = n.value
+            if self.at("name", "as"):
+                self.advance()
+                local = self.expect("name").value
+            names.append((n.value, local, n.pos))
+            if paren:
+                self.skip_inline_newlines()
+            if not self.at_op(","):
+                break
+            self.advance()
+            if paren:
+                self.skip_inline_newlines()
+                if self.at_op(")"):
+                    break
+        if paren:
+            self.expect("op", ")")
+        return Import(t.pos, path, None, names)
 
     def if_statement(self):
         pos = self.expect("keyword", "if").pos
@@ -261,6 +426,12 @@ class Parser:
         if self.at_op("-") or self.at("keyword", "rot"):
             t = self.advance()
             return Unary(t.pos, t.value, self.unary())
+        if self.at("keyword", "spawn"):
+            t = self.advance()
+            call = self.postfix()
+            if not isinstance(call, Call):
+                raise TernError("spawn needs a call: spawn f(args)", t.pos)
+            return Spawn(t.pos, call)
         return self.postfix()
 
     def postfix(self):
@@ -376,5 +547,5 @@ def check_exhaustive(arms, pos):
         raise TernError("non-exhaustive match on integers: add a _ arm", pos)
 
 
-def parse(src):
-    return Parser(src).program()
+def parse(src, file=None):
+    return Parser(src, file).program()

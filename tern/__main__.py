@@ -34,10 +34,13 @@ def repl():
 def main():
     if len(sys.argv) < 2:
         return repl()
+    src = open(sys.argv[1]).read()
     try:
-        Interpreter().run(open(sys.argv[1]).read())
-    except TernError as e:
-        sys.exit(f"{sys.argv[1]}:{e}")
+        Interpreter().run_file(sys.argv[1])
+    except TernError as e:  # errors in imported modules name their own file
+        from .diagnostics import explain
+        path = e.file or sys.argv[1]
+        sys.exit(explain(e, open(path).read() if e.file else src, path))
 
 
 if __name__ == "__main__":
