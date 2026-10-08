@@ -406,6 +406,18 @@ class Checker:
                 self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "iter":  # for x in collection: x's type
+            if isinstance(t, tuple) and t[0] == "list":
+                self.unify(ts[1], t[1], pos)
+            elif t in (INTS, STR):  # (a string's elements are its UTF-8 bytes)
+                self.unify(ts[1], INT, pos)
+            elif t == TVEC:
+                self.unify(ts[1], TRIT, pos)
+            elif t == FVEC:
+                self.unify(ts[1], FLOAT, pos)
+            else:
+                raise TernError(f"for: cannot iterate over {show_type(t)} (a list, ints, floats, tvec or str; "
+                                f"or a range lo..hi)", pos)
         elif kind_ == "field":
             name, ctx = extra
             if isinstance(t, tuple) and t[0] == "opt":  # try_recv / recv_timeout result
@@ -954,6 +966,22 @@ class Checker:
                 ot, vt = self.expr(obj), self.expr(index)
                 self.unify(vt, INT, index.pos)
                 self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+            case P.For(var=var, lo=lo, hi=hi, body=body, pos=pos):
+                if hi is not None:
+                    self.unify(self.expr(lo), INT, lo.pos)
+                    self.unify(self.expr(hi), INT, hi.pos)
+                    vt = INT
+                else:
+                    vt = TVar()
+                    self.when_known("iter", (self.expr(lo), vt), None, pos, "this for loop")
+                self.scopes.append({var: vt})
+                self.defs.append({var: id(s)})
+                self.key_types[id(s)] = vt
+                self.block(body)
+                self.scopes.pop()
+                self.defs.pop()
+            case P.Break() | P.Continue():
+                return TVar()  # (control does not continue past it: any type)
             case P.ParFor(var=var, lo=lo, hi=hi, body=body):
                 self.par_infos[id(s)] = self.par_analyze(s)  # syntactic rules; types are checked in codegen
                 self.unify(self.expr(lo), INT, lo.pos)
@@ -1291,6 +1319,7 @@ class CodeGen:
         self.subst = {}  # qvar -> ground type, for the function instance being generated
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
+        self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
 
     def emit(self, *instrs):
         self.lines.extend("    " + i for i in instrs)
@@ -1419,6 +1448,7 @@ class CodeGen:
         """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
         self.frame_slots, self.epilogue = 0, epilogue
+        saved_loops, self.loops = self.loops, []
         self.free_regs, self.used_regs, self.cold = list(CALLEE_SAVED), set(), []
         incoming = [(p, f"x{i}") for i, p in enumerate(params)]
         if closure:
@@ -1465,6 +1495,7 @@ class CodeGen:
             self.emit(f"ldp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
+        self.loops = saved_loops
 
     # -- statements
     def block(self, node, value=True):
@@ -1612,7 +1643,8 @@ class CodeGen:
 
     @staticmethod
     def is_expr(s):
-        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor))
+        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.For, P.Break, P.Continue,
+                                  P.SetIndex, P.ParFor))
 
     def stmt(self, s):
         match s:
@@ -1638,17 +1670,22 @@ class CodeGen:
                     self.stmt(orelse) if isinstance(orelse, P.If) else self.block(orelse, value=False)
                 self.label(end)
             case P.While(cond=cond, body=body):  # rotated: test at the bottom
-                top, test = self.new_label("while"), self.new_label("test")
+                top, test, end = self.new_label("while"), self.new_label("test"), self.new_label("endwhile")
                 self.emit(f"b {test}")
                 self.label(top)
+                self.loops.append((test, end))
                 self.block(body, value=False)
+                self.loops.pop()
                 self.label(test)
-                if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
-                    poll, back = self.new_label("poll"), self.new_label("polled")
-                    self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
-                    self.label(back)
-                    self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+                self.safepoint()
                 self.condition(cond, top, True)
+                self.label(end)
+            case P.For():
+                self.for_loop(s)
+            case P.Break():
+                self.emit(f"b {self.loops[-1][1]}")
+            case P.Continue():
+                self.emit(f"b {self.loops[-1][0]}")
             case P.SetIndex(obj=obj, index=index, value=value):
                 self.set_index(obj, index, value)
             case P.ParFor():
@@ -1657,6 +1694,70 @@ class CodeGen:
                 self.block(s)
             case _:
                 self.expr(s)
+
+    def safepoint(self):
+        if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
+            poll, back = self.new_label("poll"), self.new_label("polled")
+            self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+            self.label(back)
+            self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+
+    def for_loop(self, s):
+        """for var in lo..hi / for var in collection, as the interpreter: lo, hi, the collection and
+        its length are evaluated once into hidden locals (registers when free); each iteration
+        binds var afresh (a new heap box when a closure captures it) and advances the counter
+        before the body, so `continue` goes straight to the test."""
+        self.push_scope()
+        n = self.labels
+        ctr, end_, coll = f"%for_k{n}", f"%for_n{n}", f"%for_c{n}"
+        if s.hi is not None:
+            self.expr(s.lo)
+            self.store(self.declare(ctr))
+            self.expr(s.hi)
+            self.store(self.declare(end_))
+            get = None
+        else:
+            t = self.type(s.lo)
+            self.expr(s.lo)
+            self.store(self.declare(coll))
+            kind_ = {INTS: "ints", FVEC: "fvec", TVEC: "tvec", STR: "str"}.get(t, "list")
+            self.emit(f"bl _rt_{kind_}_len")
+            self.store(self.declare(end_))
+            self.emit("mov x0, #0")
+            self.store(self.declare(ctr))
+            # (k < the length at loop start, and strings are immutable: a byte load needs no check)
+            get = "ldrb w0, [x0, x1]" if t == STR else f"bl _rt_{kind_}_get"
+        top, test, end = self.new_label("for"), self.new_label("fortest"), self.new_label("endfor")
+        ctr_w, end_w = self.resolve(ctr), self.resolve(end_)
+        self.emit(f"b {test}")
+        self.label(top)
+        self.push_scope()
+        if get is None:
+            self.load(ctr_w, "x0")
+        else:
+            self.load(self.resolve(coll), "x0")
+            self.load(ctr_w, "x1")
+            self.emit(get)
+        self.let(s, s.var)
+        if ctr_w[0] == "reg":
+            self.emit(f"add {ctr_w[1]}, {ctr_w[1]}, #1")
+        else:
+            self.load(ctr_w, "x0")
+            self.emit("add x0, x0, #1")
+            self.store(ctr_w)
+        self.loops.append((test, end))
+        self.block(s.body, value=False)
+        self.loops.pop()
+        self.pop_scope()
+        self.label(test)
+        self.safepoint()
+        a = ctr_w[1] if ctr_w[0] == "reg" else "x0"
+        b = end_w[1] if end_w[0] == "reg" else "x1"
+        self.load(ctr_w, a)
+        self.load(end_w, b)
+        self.emit(f"cmp {a}, {b}", f"b.lt {top}")
+        self.label(end)
+        self.pop_scope()
 
     def condition(self, node, target, jump_if):
         """Branch to target when the condition is true (jump_if) or false (not jump_if); unknown is an error."""
@@ -2447,6 +2548,12 @@ class CodeGen:
         for n in nodes:
             if isinstance(n, (P.Index, P.SetIndex)):
                 array_uses.add(id(n.obj))
+            if isinstance(n, P.For) and n.hi is None:
+                array_uses.add(id(n.lo))
+                t = self.type(n.lo)
+                if kind(t) == "list" and t[1] not in (INT, FLOAT, TRIT, LOGIC):
+                    fail(f"{where(n)}local {n.var!r} must be an int, float, trit or logic, got {show_type(t[1])}",
+                         n.pos)
             if isinstance(n, P.Call):
                 name = n.func.name
                 fn_names.add(id(n.func))

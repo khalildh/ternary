@@ -153,9 +153,11 @@ def _undefined(m, src, *_):
         "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
         "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
         "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
-        "for": "there is no `for` loop: use `let i = 0; while i < n { ...; i = i + 1 }`.",
-        "break": "there is no `break`: put the loop in a function and `return` from it.",
-        "continue": "there is no `continue`: wrap the rest of the loop body in an `if`.",
+        "for": "a for loop is `for i in lo..hi { ... }` or `for x in xs { ... }` (no parentheses, no C-style "
+               "`for (;;)`).",
+        "in": "`in` only appears in a loop header: `for x in xs { ... }`.",
+        "break": "`break` is a statement on its own (no value, no label), inside a while / for body.",
+        "continue": "`continue` is a statement on its own (no label), inside a while / for body.",
         "null": "there is no null/None; use a sentinel value such as -1.",
         "None": "there is no null/None; use a sentinel value such as -1.",
         "nil": "there is no null/None; use a sentinel value such as -1.",
@@ -165,7 +167,8 @@ def _undefined(m, src, *_):
         "pow": "there is no pow: multiply in a loop.",
         "append": "lists grow with `push(l, v)`.",
         "str": "there is no str(): print values as separate arguments, `print(\"n =\", n)`.",
-        "range": "there is no range: use a while loop with an index.",
+        "range": "there is no range(): loop with `for i in lo..hi { ... }` (half-open).",
+        "enumerate": "there is no enumerate: `for i in 0..len(xs) { let x = xs[i] ... }`.",
         "floor": "there is no floor: `int(x)` rounds to nearest; for ints see floordiv in docs/LANGUAGE.md.",
         "round": "use `int(x)`, which rounds to nearest (ties to even).",
         "lambda": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
@@ -199,6 +202,20 @@ HINTS = [
                                      "e.g. `let d = x[i] - m` on one line, then `d * d` on the last."),
     (r"a reduction body cannot write arrays", "reductions only compute values; write arrays in a separate "
                                               "`parallel for` before or after."),
+    (r"'(break|continue)' outside a loop \(it cannot leave", "a nested function cannot break the loop that calls "
+                                                           "it: return a value (e.g. a logic flag) and test it "
+                                                           "in the loop: `if done(x) { break }`."),
+    (r"'(break|continue)' outside a loop", "break / continue only work inside a while / for body; at the top level "
+                                           "of a function use `return`."),
+    (r"'(break|continue)' cannot be used in a parallel body", "every iteration of a parallel loop runs: skip an "
+                                                             "iteration's work with `if`, or use a sequential "
+                                                             "`for` if the loop must stop early."),
+    (r"'(break|continue)' must be a statement", "move the match out of the expression: `let v = match x { ... }` "
+                                                "(a match that is the whole value of a let may break), then use v."),
+    (r"for: cannot iterate over", "for iterates lists, ints, floats, tvec and str (bytes), or an int range "
+                                  "`lo..hi`; for a count n write `for i in 0..n`."),
+    (r"for: range (start|end) must be an int", "ranges are ints only: convert with int(x), or loop with while "
+                                               "for float steps."),
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
@@ -265,7 +282,8 @@ LINE_HINTS = [
     (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
     (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
     (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
-    (re.compile(r"\b(for|break|continue)\b"), "there is no plain for loop (only `parallel for i in a..b` with independent iterations) and no break / continue: use while, and return from a function to stop early."),
+    (re.compile(r"\bfor\b"), "a for loop is `for i in lo..hi { ... }` (half-open int range) or `for x in xs { ... }`; no parentheses, no C-style for, no tuple patterns."),
+    (re.compile(r"\b(break|continue)\b"), "`break` / `continue` stand alone as statements (no value or label) inside a while / for body."),
     (re.compile(r"\d\.?\d*[eE][+-]?\d"), "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
     (re.compile(r"\belse\b"), "`else` must be on the same line as the `}` before it."),
 ]

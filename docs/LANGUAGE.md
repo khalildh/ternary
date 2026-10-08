@@ -59,9 +59,10 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     `format("{} = {}", a, b)` formats. See tern/README.md "Standard library".
 11. **The compiler cannot `print` a list** (or a function, or `()`): loop and print elements.
     `print(len(l), l[0])` is fine.
-12. **No `for`, `break`, `continue`, lambdas, tuples, records you define, or string/float
-    `match` patterns.** Use `while` with an index, early `return` from a function to stop a
-    loop, nested `fn` for closures.
+12. **No lambdas, tuples, records you define, or string/float `match` patterns.** Use nested
+    `fn` for closures. Loops: `while`, `for i in lo..hi` (half-open, ints only), `for x in xs`
+    (lists, ints, floats, tvec, str bytes), with `break` / `continue` (§7). There is no
+    `enumerate`: loop over `0..len(xs)` and index.
 13. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`), and `return` followed by a newline returns nothing.
 14. **Define top-level functions before the code that calls them runs** (the interpreter binds
@@ -132,6 +133,8 @@ statement  = "let" NAME "=" expr
            | "return" [ expr ]
            | if
            | "while" expr block
+           | "for" (NAME | "_") "in" expr [ ".." expr ] block
+           | "break" | "continue"                (inside a while / for body)
            | ["gpu"] "parallel" "for" NAME "in" expr ".." expr block
            | expr ;                              (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
@@ -150,7 +153,7 @@ primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
 args       = expr { "," expr } ;                (all on one line)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
-arm        = pattern "=>" ( expr | block ) ;
+arm        = pattern "=>" ( expr | block | "break" | "continue" ) ;
 pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_" ;
 ```
 
@@ -234,7 +237,8 @@ print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.333
 - `name = expr` assigns to the nearest existing binding (globals included, also from inside
   functions); assigning an undeclared name is "undefined name".
 - `if cond { } else if cond { } else { }` — `cond` must be logic `true`/`false`.
-- `while cond { }` — no `break`/`continue`; put the loop in a function and `return` to exit early.
+- `while cond { }` — `cond` is tested before every iteration.
+- `for i in lo..hi { }`, `for x in collection { }`, `break`, `continue`: see below.
 - `return expr` / `return` — only inside a function.
 - An expression statement (usually a call) is evaluated and discarded.
 
@@ -256,6 +260,72 @@ while n != 1 {
     steps = steps + 1
 }
 print(steps)   # expect: 111
+```
+
+### for loops, break and continue
+
+- `for i in lo..hi { body }` runs body for i = lo, lo+1, ..., hi-1 (half-open; empty when
+  `lo >= hi`, there are no backwards ranges). `lo` and `hi` must be ints and are evaluated
+  once, before the first iteration (`lo` first): changing a variable used in `hi` inside the
+  body does not change the number of iterations.
+- `for x in c { body }` iterates a list, `ints`, `floats` (x is a float), `tvec` (x is a
+  trit) or `str` (x is a byte, an int 0..255, as `s[i]`). `c` is evaluated once and its
+  **length is taken when the loop starts**: elements `push`ed during the loop are not visited.
+  Element k is read when iteration k starts, so `xs[j] = v` on a later element is seen.
+- The loop variable is a new binding in every iteration (like a `let` in the body): a closure
+  created in the body captures that iteration's value, and assigning the variable changes
+  only the current iteration (the next one still gets the next element). `for _ in ...`
+  ignores the value.
+- `break` leaves the innermost enclosing `while` / `for`; `continue` goes to its next
+  iteration (for `while`, the condition is tested again). They are statements: they may sit
+  at any depth of `if`, blocks and `match` arms (`_ => break` is short for
+  `_ => { break }`) inside the loop body, where the match is a statement or the whole value of
+  a `let` / assignment / `return`, but not inside other expressions (`f(match ... { _ => {
+  break } })` is an error). They cannot leave a function (a `break` in a nested `fn` does not
+  reach a loop around its call), and they are errors directly in a `parallel for` / reduction
+  body (a sequential loop inside one may use them).
+- `for`, `in`, `break` and `continue` are not reserved words: `for` starts a loop only in the
+  form `for NAME in`, and `break` / `continue` only as a whole statement, so existing variables
+  with these names keep working (better avoided).
+
+```tern
+for i in 0..4 {
+    if i == 1 { continue }
+    print(i)
+}
+# expect: 0
+# expect: 2
+# expect: 3
+let xs = [3, -1, 4]
+let total = 0
+for x in xs {
+    push(xs, 0)           # not visited: the length was taken at loop start
+    if x < 0 { break }
+    total = total + x
+}
+print(total, len(xs))   # expect: 3 5
+let fs = []
+for i in 0..3 {
+    fn get() { return i * 10 }   # captures this iteration's i
+    push(fs, get)
+}
+print(fs[0](), fs[2]())   # expect: 0 20
+for c in "hi" { print(c) }
+# expect: 104
+# expect: 105
+for k in 0..9 {
+    match k <=> 2 {
+        '-' => continue
+        '0' => print("two")
+        '+' => break
+    }
+}
+# expect: two
+```
+
+```tern error
+fn stop() { break }
+# error: 'break' outside a loop
 ```
 
 ### Data-parallel loops and reductions
@@ -712,11 +782,9 @@ fn kind(n) {
     if n % 5 == 0 { return 2 }
     return 0
 }
-let i = 9
-while i <= 11 {
+for i in 9..12 {
     let k = kind(i)
     if k == 0 { print(i) } else if k == 1 { print("Fizz") } else if k == 2 { print("Buzz") } else { print("FizzBuzz") }
-    i = i + 1
 }
 # expect: Fizz
 # expect: Buzz

@@ -17,7 +17,7 @@ program that the interpreter and the compiler both execute unchanged:
   main file's statements. A module imported several times is loaded and initialized once.
 - Members whose name starts with `_` are private to their module; the rest are public. Imports
   are not re-exported.
-- Name lookup is lexical: a name used in a file is a local (parameter, `let` earlier in an
+- Name lookup is lexical: a name used in a file is a local (parameter, loop variable, `let` earlier in an
   enclosing block, `fn` anywhere in an enclosing block), else one of the file's own top-level
   definitions or imports, else a builtin. An undefined name in an imported module is an error
   when the program is loaded; in the main file it stays the run-time / compile-time error it was.
@@ -268,6 +268,12 @@ class Resolver:
             return node
         if isinstance(node, (P.ParFor, P.ParReduce)):  # the loop variable is a local of the body
             node.lo, node.hi = self.expr(node.lo, scopes), self.expr(node.hi, scopes)
+            self.block(node.body.stmts, scopes + [{node.var}])
+            return node
+        if isinstance(node, P.For):  # the loop variable is a local of the body
+            node.lo = self.expr(node.lo, scopes)
+            if node.hi is not None:
+                node.hi = self.expr(node.hi, scopes)
             self.block(node.body.stmts, scopes + [{node.var}])
             return node
         if isinstance(node, P.Func):  # (only as a statement; handled by block)

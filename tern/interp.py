@@ -35,6 +35,14 @@ class _Return(Exception):
         self.value = value
 
 
+class _Break(Exception):
+    pass
+
+
+class _Continue(Exception):
+    pass
+
+
 class Env:
     def __init__(self, parent=None):
         self.vars, self.parent = {}, parent
@@ -252,14 +260,57 @@ class Interpreter:
                     return self.exec(orelse, env)
             case P.While(cond=cond, body=body):
                 while self.condition(cond, env):
-                    self.block(body, env)
+                    try:
+                        self.block(body, env)
+                    except _Continue:
+                        pass
+                    except _Break:
+                        break
                     if self.sched is not None:
                         self.sched.maybe_yield()
+            case P.For():
+                self.for_loop(node, env)
+            case P.Break():
+                raise _Break()
+            case P.Continue():
+                raise _Continue()
             case P.Block():
                 return self.block(node, env)
             case _:
                 return self.eval(node, env)
         return None
+
+    def for_loop(self, node, env):
+        """for var in lo..hi / for var in collection: lo, hi and the collection are evaluated once; a
+        collection's length is taken at loop start (elements pushed during the loop are not visited),
+        element k is read when iteration k starts. Each iteration binds var afresh."""
+        if node.hi is not None:
+            lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
+            for v, what in ((lo, "start"), (hi, "end")):
+                if type(v) is not int:
+                    raise TernError(f"for: range {what} must be an int, got {type_name(v)}", node.pos)
+            items, get = range(lo, hi), None
+        else:
+            coll = self.eval(node.lo, env)
+            if not isinstance(coll, (*ARRAYS, str)):
+                raise TernError(f"for: cannot iterate over {type_name(coll)} (a list, ints, floats, tvec or str; "
+                                f"or a range lo..hi)", node.pos)
+            items, get = range(length(coll)), coll
+        for k in items:
+            v = k if get is None else self.index(get, k, node.pos)
+            if self.in_parallel and not isinstance(v, SCALARS):
+                raise TernError(f"parallel for: local {node.var!r} must be an int, float, trit or logic, "
+                                f"got {type_name(v)}", node.pos)
+            inner = Env(env)
+            inner.vars[node.var] = v
+            try:
+                self.block(node.body, inner)
+            except _Continue:
+                pass
+            except _Break:
+                break
+            if self.sched is not None:
+                self.sched.maybe_yield()
 
     def resolve_fn(self, env):
         """resolve() for tern/parallel.py: the Func a called name denotes, if a top-level function."""
