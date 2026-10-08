@@ -431,7 +431,9 @@ multiplies), `load_model(path)` → model record (`.embed .norm .n_heads .layers
 Integer-only forward pass: `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`,
 `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows`. Training kernels:
 `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state`,
-`trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`.
+`trit_update`, `trit_update_fused`, `acc_ints`, `trits_ints`, `train_stats`; `ints_trits(v, cols)` (inverse of
+`trits_ints`); data-parallel step `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` →
+dX and its `_gpu` variant (bit-identical for any worker count, `docs/data_parallel.md`).
 
 ## 14. Interpreter vs compiler
 

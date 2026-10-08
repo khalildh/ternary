@@ -13,6 +13,7 @@ from . import tasks
 from . import stdlib
 from . import tensors
 from . import trainops
+from . import dp
 from . import tvec
 from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
@@ -159,6 +160,7 @@ def builtins(out, argv=()):
                                    tensors.argmax)},
         **tvec.BUILTINS,
         **trainops.BUILTINS,
+        **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)

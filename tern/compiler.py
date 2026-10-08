@@ -84,6 +84,7 @@ RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, in
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
+RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
 
@@ -257,6 +258,9 @@ class Checker:
         "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
         "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
         "train_bench": ([INT, INT, INT, INT, INT], INT),
+        # data-parallel BitLinear backward + update (tern/rt_dp.c, tern/dp.py)
+        **{f"bitlinear_backward_dp{g}": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT, INT], INTS) for g in ("", "_gpu")},
+        "ints_trits": ([INTS, INT], TRITS),
         # integer-only forward pass (tern/rt_int.c); each lowers to `bl _rt_<name>`
         "load_imodel": ([STR], "imodel"), "iembed": (["imodel", INT], INTS), "inorm": ([INTS, INTS], "iquant"),
         "irescale": ([INTS, INT, INT, INT], INTS), "irope": ([INTS, INT, INT, INTS], INTS),
@@ -2388,7 +2392,7 @@ RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU 
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C]
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
