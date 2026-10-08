@@ -113,9 +113,23 @@ A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 
 
 Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40:+0-+000...0>`; more than 64 trits print the first 64 followed by `...`.
 
+## Memory: garbage collection (compiled)
+
+Compiled programs free memory automatically with a conservative mark-and-sweep collector (`tern/rt_gc.c`, linked by `build()`). Roots are the native stack (callee-saved registers spilled with `setjmp`) and the program's global slots, which the compiler brackets with `_tern_globals_start` / `_tern_globals_end` and registers via `rt_gc_init` at the top of `_main`. Any word that points into a live object (interior pointers included) keeps it alive. The heap is a reserved address range of 16 KB pages: small objects in size-classed pages, big ones in page runs; a collection runs when the heap in use reaches max(8 MB, 2 × live after the last collection), and swept pages are reused rather than returned to the OS.
+
+Runtime code (rt.c, rt_tvec.c, and new runtimes such as number types) allocates language-visible objects with:
+
+| call | memory |
+|---|---|
+| `void *rt_alloc(size_t n)` | zeroed; its words are scanned for pointers (lists, records, closures, boxes, headers that point elsewhere) |
+| `void *rt_alloc_atomic(size_t n)` | not zeroed, never scanned: pointer-free payloads (float / int data, trit planes, strings); pointers into the object itself are fine |
+| `void *rt_alloc_atomic_zeroed(size_t n)` | zeroed, never scanned |
+
+Memory from `malloc` is not scanned: a malloc'd block must never be the only reference to a collected object. Pointer-free runtime caches (matvec scratch, RoPE tables) and model weights (`load_model`'s trit tables and embedding, loaded once) stay malloc'd. `TERN_GC_STRESS=1` collects on every allocation (for testing); `TERN_GC_STATS=1` prints collection counts and the heap high-water mark at exit. The interpreter relies on Python's memory management.
+
 ## Not yet
 
-Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic, and closure heap cells are never freed.
+Static types in the interpreter, fixed-point math for norms and softmax (they are f64 builtins today), the (1,1) "conflict" state, and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function used before its `fn` statement runs (e.g. by an earlier sibling) is monomorphic.
 
 ## Compiled functions are generic
 

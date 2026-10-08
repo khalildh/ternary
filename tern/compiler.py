@@ -58,6 +58,7 @@ from .runtime import INT_MAX, TernError
 RUNTIME_C = Path(__file__).with_name("rt.c")
 RUNTIME_TVEC_C = Path(__file__).with_name("rt_tvec.c")  # packed trit vectors (NEON)
 RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rational / decimal (bignum)
+RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
@@ -918,9 +919,9 @@ class CodeGen:
         out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is \'0\' (unknown); use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
-        if self.data or self.static_closures:
-            out += [".data", ".p2align 3"] + [f"{label}: .quad 0" for label in self.data]
-            out += [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
+        # global slots sit between the two labels: the collector scans them as roots
+        out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
+        out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         return "\n".join(out) + "\n"
 
     def function(self, symbol, params, stmts, epilogue, node=None, closure=False):
@@ -961,6 +962,9 @@ class CodeGen:
             self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         if uses_max:
             self.emit(*mov_imm("x28", INT_MAX))
+        if symbol == "_main":  # start the collector with the global slots as roots
+            self.emit("adrp x0, _tern_globals_start@PAGE", "add x0, x0, _tern_globals_start@PAGEOFF",
+                      "adrp x1, _tern_globals_end@PAGE", "add x1, x1, _tern_globals_end@PAGEOFF", "bl _rt_gc_init")
         self.lines += body
         self.label(epilogue)
         for k in pairs:
@@ -981,8 +985,8 @@ class CodeGen:
         self.pop_scope()
 
     def new_box(self, size=8):
-        """x0 = a fresh zeroed heap cell (clobbers caller-saved registers)."""
-        self.emit("mov x0, #1", f"mov x1, #{size}", "bl _calloc")
+        """x0 = a fresh zeroed heap cell from the collector (clobbers caller-saved registers)."""
+        self.emit(f"mov x0, #{size}", "bl _rt_alloc")
 
     def let(self, s, name):
         """Bind name to the value in x0 (a Let, or a nested Func's closure)."""
@@ -1653,6 +1657,7 @@ def build(src, out):
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
         subprocess.run(["clang", "-O2", "-o", str(out), str(s), str(RUNTIME_C), str(RUNTIME_TVEC_C), str(RUNTIME_NUMBERS_C),
+                        str(RUNTIME_GC_C),
                         "-framework", "Accelerate"], check=True)
     return asm
 

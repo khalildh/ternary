@@ -18,12 +18,17 @@ void rt_error(const char *msg);
 
 static char errbuf[256];
 
+// Garbage-collected allocation (tern/rt_gc.c).
+void *rt_alloc(size_t);
+void *rt_alloc_atomic(size_t);
+void *rt_alloc_atomic_zeroed(size_t);
+
 // ------------------------------------------------------------ bignum
 
 typedef struct { uint32_t *d; int32_t len; int32_t neg; } big;  // |value| = d[0..len), no leading zero limbs
 
 static big balloc(int n) {
-    big r = { calloc(n > 0 ? n : 1, sizeof(uint32_t)), n, 0 };
+    big r = { rt_alloc_atomic_zeroed((size_t)(n > 0 ? n : 1) * sizeof(uint32_t)), n, 0 };  // limbs hold no pointers
     if (!r.d) rt_error("out of memory");
     return r;
 }
@@ -218,6 +223,16 @@ static void mdivmod(const big *u, const big *v, big *q, big *r) {
     free(vn), free(un);
 }
 
+// Bignums kept in C statics must not live in the collected heap: the collector only scans the
+// stack and tern's globals, so copy their limbs into plain malloc'd memory (never freed).
+static big pin(big a) {
+    uint32_t *d = malloc((size_t)(a.len > 0 ? a.len : 1) * sizeof(uint32_t));
+    if (!d) rt_error("out of memory");
+    if (a.len) memcpy(d, a.d, (size_t)a.len * sizeof(uint32_t));
+    a.d = d;
+    return a;
+}
+
 static big bpow(uint32_t base, int64_t k) {  // base^k, k >= 0; cached for 3 and 10
     static big cache[2][64];
     static int have[2][64];
@@ -228,7 +243,7 @@ static big bpow(uint32_t base, int64_t k) {  // base^k, k >= 0; cached for 3 and
         if (e & 1) r = bmul(&r, &b);
         if (e > 1) b = bmul(&b, &b);
     }
-    if (c >= 0 && k < 64) cache[c][k] = r, have[c][k] = 1;
+    if (c >= 0 && k < 64) cache[c][k] = pin(r), have[c][k] = 1;
     return r;
 }
 
@@ -244,7 +259,7 @@ static big bgcd(big a, big b) {
 
 static char *bstr(const big *a) {  // decimal text
     if (!a->len) return "0";
-    char *buf = malloc(10 * (size_t)a->len + 3), *p = buf + 10 * (size_t)a->len + 2;
+    char *buf = rt_alloc_atomic(10 * (size_t)a->len + 3), *p = buf + 10 * (size_t)a->len + 2;
     *p = 0;
     big x = *a;
     x.neg = 0;
@@ -349,7 +364,7 @@ static const char *NAMES[] = { "tfloat", "rational", "decimal" };
 typedef struct { int64_t kind; big a, b; int64_t e; } num_t;  // rational: a / b; others: a x base^e
 
 static num_t *num_new(int64_t kind) {
-    num_t *x = calloc(1, sizeof *x);
+    num_t *x = rt_alloc(sizeof *x);  // scanned: points at its limbs
     x->kind = kind;
     return x;
 }
@@ -390,7 +405,8 @@ static num_t *from_frac(int64_t kind, frac f) {
         big one = bu64(1), p3 = bpow(3, 40), p10 = bpow(10, 28);
         big t = msub(&p3, &one);
         mdiv_small(&t, 2, &limits[0]);
-        limits[1] = msub(&p10, &one);
+        limits[0] = pin(limits[0]);
+        limits[1] = pin(msub(&p10, &one));
         have_limits = 1;
     }
     big *limit = &limits[kind == TFLOAT ? 0 : 1];

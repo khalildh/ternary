@@ -20,6 +20,8 @@ typedef struct { int64_t len; uint64_t *p, *n; } tvec_t;
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // must match rt.c
 
 void rt_error(const char *msg);
+void *rt_alloc(size_t n);                // tern/rt_gc.c: zeroed, scanned
+void *rt_alloc_atomic_zeroed(size_t n);  // zeroed, never scanned
 list_t *rt_list_new(void);
 void rt_list_push(list_t *l, int64_t v);
 
@@ -28,11 +30,11 @@ static char errbuf[160];
 static int64_t chunks(int64_t len) { return (len + 127) / 128; }
 
 static tvec_t *tvec_new(int64_t len) {
-    tvec_t *v = malloc(sizeof *v);
+    tvec_t *v = rt_alloc(sizeof *v);
     int64_t words = 2 * (chunks(len) ? chunks(len) : 1);
     v->len = len;
-    v->p = calloc(words, sizeof(uint64_t));
-    v->n = calloc(words, sizeof(uint64_t));
+    v->p = rt_alloc_atomic_zeroed(words * sizeof(uint64_t));
+    v->n = rt_alloc_atomic_zeroed(words * sizeof(uint64_t));
     return v;
 }
 
@@ -125,7 +127,7 @@ tvec_t *rt_tvec_or(const tvec_t *a, const tvec_t *b) {  // Kleene OR = max
 }
 
 tvec_t *rt_tvec_neg(const tvec_t *a) {  // swap planes: no per-trit work at all
-    tvec_t *r = malloc(sizeof *r);
+    tvec_t *r = rt_alloc(sizeof *r);
     r->len = a->len, r->p = a->n, r->n = a->p;
     return r;
 }
