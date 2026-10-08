@@ -14,6 +14,7 @@ Only reads compiler / interpreter tables; it never changes them.
 
 import difflib
 import re
+from pathlib import Path
 from dataclasses import asdict, dataclass
 
 from .runtime import TernError
@@ -28,6 +29,7 @@ class Diagnostic:
     message: str
     hint: str | None = None
     severity: str = "error"  # "error" or "warning"
+    file: str | None = None  # set when the error is in an imported module, not the checked file
 
     def to_json(self):
         return asdict(self)
@@ -36,6 +38,9 @@ class Diagnostic:
 def split_message(err):
     """(line, col, message) from a TernError or its text."""
     text = str(err)
+    file = getattr(err, "file", None)
+    if file and text.startswith(f"{file}:"):  # "file:line:col: msg" from an imported module
+        text = text[len(file) + 1:]
     m = POS.match(text)
     if m:
         return int(m.group(1)), int(m.group(2)), m.group(3)
@@ -329,16 +334,24 @@ def render(d, src="", filename="<input>"):
     return "\n".join(out)
 
 
-def check_source(src):
-    """Parse and type-check with the compiler's Checker (no code generation): a list of Diagnostics,
-    errors first. The checker stops at the first error, so there is at most one."""
+def check_source(src, path=None):
+    """Parse, link imports (relative to path) and type-check with the compiler's Checker (no code
+    generation): a list of Diagnostics, errors first. The checker stops at the first error, so
+    there is at most one. An error inside an imported module has .file set (and is diagnosed
+    against that file's source)."""
     from . import parser as P
     from .compiler import Checker
+    from .modules import Linker
     diags = []
     try:
-        Checker().program(P.parse(src))
+        Checker().program(Linker().link(P.parse(src), path))
     except TernError as e:
-        diags.append(diagnose(e, src))
+        if e.file:
+            d = diagnose(e, Path(e.file).read_text())
+            d.file = e.file
+        else:
+            d = diagnose(e, src)
+        diags.append(d)
     except RecursionError:
         diags.append(Diagnostic(None, None, "program nests too deeply to check", None))
     return diags + lint(src)

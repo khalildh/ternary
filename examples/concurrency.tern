@@ -1,0 +1,79 @@
+# Tasks and channels: a quorum vote where some voters never answer.
+#
+#   uv run python -m tern examples/concurrency.tern
+#   uv run python -m tern.compiler examples/concurrency.tern --run
+#
+# Each voter runs as its own task and sends a logic vote (true = yes, false = no) on a shared
+# ballot channel. Stuck voters wait forever on a channel nobody sends to. The counter collects
+# with recv_timeout, whose result is true (a vote), unknown (no message within the timeout) or
+# false (the channel was closed). The compiler only lets r.value be read in the true arm of
+# `match r.ok`, so a missing vote has to be handled explicitly; it is counted as unknown, and
+# the decision is Kleene: true if the yes votes already reach a majority, false if they cannot
+# reach it even with every missing vote, unknown otherwise.
+
+fn voter(id, opinion, stuck, ballot, never) {
+    if stuck { recv(never) }  # never returns: nobody sends on `never`
+    let work = 0
+    let i = 0
+    while i < 1000 * (id + 1) { work = work + i % 3; i = i + 1 }  # think a little
+    send(ballot, opinion)
+    return work
+}
+
+# opinions[i]: voter i's vote; stuck[i]: voter i never answers
+fn election(name, opinions, stuck) {
+    let ballot = chan()
+    let never = chan()
+    let n = len(opinions)
+    let i = 0
+    while i < n {
+        spawn voter(i, opinions[i], stuck[i], ballot, never)
+        i = i + 1
+    }
+    let yes = 0
+    let no = 0
+    let missing = 0
+    i = 0
+    while i < n {
+        let r = recv_timeout(ballot, 200)
+        match r.ok {
+            true => match r.value { true => { yes = yes + 1 }, false => { no = no + 1 }, unknown => { missing = missing + 1 } }
+            unknown => { missing = missing + 1 }
+            false => { missing = missing + 1 }
+        }
+        i = i + 1
+    }
+    let decision = unknown
+    if yes * 2 > n { decision = true }
+    if (yes + missing) * 2 <= n { decision = false }
+    print(name, "yes:", yes, "no:", no, "missing:", missing, "->", decision)
+    print(match decision {
+        true => "  passed",
+        false => "  rejected",
+        unknown => "  undecided: the missing votes could still swing it",
+    })
+    return decision
+}
+
+let a = election("A", [true, true, false, true, true, false, true], [false, false, true, false, false, true, false])
+let b = election("B", [true, false, false, true, true, true, false], [false, false, false, true, true, false, false])
+let c = election("C", [false, false, true, false, false, false, true], [false, true, false, false, false, false, false])
+print("A and B:", a & b, " A or C:", a | c, " B or C:", b | c)
+
+# Fan-out / fan-in: 8 workers sum slices of 1..8000; the order the results arrive in does not matter.
+fn partial(lo, hi, out) {
+    let s = 0
+    let k = lo
+    while k <= hi { s = s + k; k = k + 1 }
+    send(out, s)
+}
+let results = chan()
+let w = 0
+while w < 8 {
+    spawn partial(w * 1000 + 1, (w + 1) * 1000, results)
+    w = w + 1
+}
+let total = 0
+w = 0
+while w < 8 { total = total + recv(results); w = w + 1 }
+print("sum 1..8000 =", total)

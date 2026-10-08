@@ -32,7 +32,7 @@ def main(argv=None):
             results.append((name, "", [Diagnostic(None, None, str(e))]))
             failed = True
             continue
-        diags = [d for d in check_source(src) if not (args.no_warnings and d.severity == "warning")]
+        diags = [d for d in check_source(src, None if name == "-" else name) if not (args.no_warnings and d.severity == "warning")]
         failed |= any(d.severity == "error" for d in diags)
         results.append((name, src, diags))
 
@@ -40,12 +40,12 @@ def main(argv=None):
         out = []
         for name, _, diags in results:
             for d in diags:
-                out.append({"file": name, **d.to_json()})
+                out.append({**d.to_json(), "file": d.file or name})
         print(json.dumps(out, indent=2))
     else:
         for name, src, diags in results:
             for d in diags:
-                print(render(d, src, name))
+                print(render(d, Path(d.file).read_text(), d.file) if d.file else render(d, src, name))
             if not any(d.severity == "error" for d in diags):
                 print(f"{name}: ok")
     return 1 if failed else 0

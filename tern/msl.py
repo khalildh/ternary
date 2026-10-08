@@ -383,7 +383,7 @@ class Unit:
                 raise TernError(f"gpu {self.label}: {fnode.name}() is recursive; the GPU cannot run "
                                 f"recursive functions", fname.pos)
             return self.functions[k]
-        name = f"u{len(self.functions)}_{fnode.name}"
+        name = f"u{len(self.functions)}_" + "".join(c if c.isalnum() else "_" for c in fnode.name)
         self.functions[k] = name
         self.active.add(k)
         within(lambda: self.emit_function(fnode, kinds, name))

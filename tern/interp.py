@@ -9,9 +9,11 @@ from . import intops
 from . import numbers
 from . import parallel
 from . import parser as P
+from . import tasks
 from . import tensors
 from . import trainops
 from . import tvec
+from .modules import Linker
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -46,6 +48,7 @@ TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "st
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
               trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix", ffi.Ptr: "ptr",
+              tasks.Channel: "chan", tasks.Task: "task", tasks.Recv: "recv result",
               **{t: t.NAME for t in numbers.TYPES}}
 
 
@@ -162,24 +165,49 @@ ARRAYS = (list, tensors.IntVector, tensors.FloatVector, tvec.TVec)
 SCALARS = (int, float, Trit, Logic)
 
 
+# Task/channel builtins: bound per interpreter (they need its scheduler), not in builtins().
+TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "join")
+
 class Interpreter:
-    def __init__(self, out=print):
+    """seed: None runs tasks in a fixed FIFO order; an int picks a reproducible random schedule
+    (see tern/tasks.py)."""
+
+    def __init__(self, out=print, seed=None):
         self.globals = Env()
         self.globals.vars.update(builtins(out))
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.in_parallel = 0
+        self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
+        self.seed, self.sched = seed, None
+        self.globals.vars.update({
+            name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
+            for name in TASK_BUILTINS})
 
-    def run(self, src):
+    def scheduler(self):
+        if self.sched is None:
+            self.sched = tasks.Scheduler(self, self.seed)
+        return self.sched
+
+    def run(self, src, path=None):
+        """Run source text; path (the file it came from) locates its imports."""
         result = None
-        stmts = P.parse(src).stmts
-        for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
-            if isinstance(stmt, P.Extern):
-                for decl in stmt.fns:
-                    self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
-        for stmt in stmts:
-            result = self.exec(stmt, self.globals)
+        try:
+            stmts = self.linker.link(P.parse(src), path).stmts
+            for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
+                if isinstance(stmt, P.Extern):
+                    for decl in stmt.fns:
+                        self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
+            for stmt in stmts:
+                result = self.exec(stmt, self.globals)
+        finally:
+            if self.sched is not None:
+                self.sched.shutdown()
+                self.sched = None
         return result
+
+    def run_file(self, path):
+        return self.run(open(path).read(), path)
 
     # -- statements
     def exec(self, node, env):
@@ -211,6 +239,8 @@ class Interpreter:
             case P.While(cond=cond, body=body):
                 while self.condition(cond, env):
                     self.block(body, env)
+                    if self.sched is not None:
+                        self.sched.maybe_yield()
             case P.Block():
                 return self.block(node, env)
             case _:
@@ -377,8 +407,15 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
+                f = self.eval(func, env)
+                if not isinstance(f, Function):
+                    raise TernError(f"spawn needs a tern function, got {type_name(f)}", pos)
+                return self.scheduler().spawn(f, [self.eval(a, env) for a in args], pos)
             case P.Field(obj=obj, name=name, pos=pos):
                 rec = self.eval(obj, env)
+                if isinstance(rec, tasks.Recv):
+                    return tasks.field(rec, name, pos)
                 if not isinstance(rec, tensors.Record) or name not in rec.fields:
                     raise TernError(f"{type_name(rec)} has no field {name!r}", pos)
                 return rec.fields[name]
@@ -502,6 +539,8 @@ class Interpreter:
                 return f(*args)
             except TypeError as e:
                 raise TernError(str(e), pos) from None
+            except tasks.TaskError:
+                raise
             except TernError as e:
                 raise TernError(str(e), pos) from None
         if not isinstance(f, Function):
@@ -509,6 +548,8 @@ class Interpreter:
         params = f.node.params
         if len(args) != len(params):
             raise TernError(f"{f.node.name}() takes {len(params)} arguments, got {len(args)}", pos)
+        if self.sched is not None:
+            self.sched.maybe_yield()
         env = Env(f.env)
         env.vars.update(zip(params, args))
         try:
