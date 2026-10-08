@@ -468,6 +468,13 @@ class Interpreter:
                 return t[i]
             case P.RecordLit():
                 return self.record(node, env)
+            case P.Try(value=value, pos=pos):  # Ok(x) / Some(x) -> x; Err / None is returned as is
+                v = self.eval(value, env)
+                if not (isinstance(v, D.Variant) and v.tname in ("Option", "Result")):
+                    raise TernError(f"'?' needs an Option or Result, got {type_name(v)}", pos)
+                if v.tag == 0:
+                    return v.args[0]
+                raise _Return(v)
         raise TernError(f"cannot evaluate {type(node).__name__}", node.pos)
 
     def record(self, node, env):

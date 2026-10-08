@@ -391,6 +391,100 @@ class Rng:
             lst[i], lst[j] = lst[j], lst[i]
 
 
+# ------------------------------------------- recoverable errors: Option / Result
+#
+# The prelude's types (tern/datatypes.py) cannot be redefined, so their constructors are fixed:
+# Some / Ok have tag 0, None / Err tag 1 (as the compiled {tag, field} objects tern/rt_std.c builds).
+
+
+def _variant(tname, ctor, tag, *args):
+    from .datatypes import Variant
+    return Variant(tname, ctor, tag, tuple(args))
+
+
+def ok(v):
+    return _variant("Result", "Ok", 0, v)
+
+
+def err(msg):
+    return _variant("Result", "Err", 1, msg)
+
+
+def some(v):
+    return _variant("Option", "Some", 0, v)
+
+
+def none():
+    return _variant("Option", "None", 1)
+
+
+def _attempt(f, *args):
+    """Ok(f(args)), or Err(message) when f fails with a runtime error (arguments already checked)."""
+    try:
+        return ok(f(*args))
+    except TernError as e:
+        return err(str(e))
+
+
+def try_parse_int(s):
+    return _attempt(parse_int, _need("try_parse_int", s, str))
+
+
+def try_parse_float(s):
+    return _attempt(parse_float, _need("try_parse_float", s, str))
+
+
+def try_read_file(path):
+    return _attempt(read_file, _need("try_read_file", path, str))
+
+
+def try_read_lines(path):
+    return _attempt(read_lines, _need("try_read_lines", path, str))
+
+
+def try_read_bytes(path):
+    return _attempt(read_bytes, _need("try_read_bytes", path, str))
+
+
+def try_find(s, sub):
+    i = find(_need("try_find", s, str), _need("try_find", sub, str))
+    return some(i) if i >= 0 else none()
+
+
+def try_get(lst, i):
+    if not isinstance(lst, list):
+        raise TernError(f"try_get() needs a list, got {_tname(lst)}")
+    _need("try_get", i, int)
+    return some(lst[i]) if 0 <= i < len(lst) else none()
+
+
+def _option_or_result(name, v):
+    from .datatypes import Variant
+    if not (isinstance(v, Variant) and v.tname in ("Option", "Result")):
+        raise TernError(f"{name}() needs an Option or Result, got {_tname(v)}")
+    return v
+
+
+def unwrap(v):
+    """The Some / Ok value; fails with "unwrap() on None" / "unwrap() on Err(...)"."""
+    if _option_or_result("unwrap", v).tag == 0:
+        return v.args[0]
+    raise TernError(f"unwrap() on {v}")
+
+
+def expect(v, msg):
+    """The Some / Ok value; fails with msg."""
+    _option_or_result("expect", v)
+    _need("expect", msg, str)
+    if v.tag == 0:
+        return v.args[0]
+    raise TernError(msg)
+
+
+def panic(msg):
+    raise TernError(_need("panic", msg, str))
+
+
 # ------------------------------------------------------------- everything
 
 
@@ -426,7 +520,7 @@ def builtins(argv=()):
     return {
         # program arguments and environment
         "args": lambda: list(argv),
-        "env": env_get,  # "" if unset; TODO: Option[str] once sum types land
+        "env": env_get,  # "" if unset; get_env (the prelude) gives an Option[str]
         "has_env": has_env,
         "exit": do_exit,
         # strings
@@ -441,6 +535,7 @@ def builtins(argv=()):
         "find": find,
         "replace": replace,
         "parse_int": parse_int, "parse_float": parse_float,
+        "try_parse_int": try_parse_int, "try_parse_float": try_parse_float, "try_find": try_find,
         "chr": to_chr, "ord": to_ord,
         # files
         "read_file": read_file,
@@ -449,6 +544,9 @@ def builtins(argv=()):
         "read_lines": read_lines,
         "file_exists": s1("file_exists", lambda p: truth(os.path.exists(p))),
         "read_bytes": read_bytes, "write_bytes": write_bytes,
+        "try_read_file": try_read_file, "try_read_lines": try_read_lines, "try_read_bytes": try_read_bytes,
+        # recoverable errors (Option / Result, docs/LANGUAGE.md section 18)
+        "try_get": try_get, "unwrap": unwrap, "expect": expect, "panic": panic,
         # float math
         **{n: _float1(n) for n in ("sqrt", "exp", "log", "sin", "cos", "tan")},
         **{n: _float2(n) for n in ("atan2", "pow")},

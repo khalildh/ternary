@@ -202,6 +202,24 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 18)
+    (r"'\?' on (Option|Result)|because it uses '\?'",
+     "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
+     "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
+     "turns an Option into a Result, `ok(r)?` a Result into an Option."),
+    (r"'\?' outside a function", "`?` returns from the enclosing function; at the top level use `match`, "
+                                 "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
+    (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
+                                     "before the loop, or handle them with `match` / `unwrap_or` inside it."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
+                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
+                                  "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
+                                  "\"what was missing\")` for a clearer message."),
+    (r"unwrap\(\) \(it prints the error value\)", "compiled code can't print this Err value: use `expect(r, msg)` "
+                                                  "or `map_err(r, f)` to a printable error first."),
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
     (r"(.+?) is not defined on (.+)", _not_defined),

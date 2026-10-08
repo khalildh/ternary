@@ -165,14 +165,14 @@ Not yet: assigning another module's global from outside it, re-exports, `import 
 
 ## Standard library
 
-Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path).
+Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path). Where failure is an expected outcome there is a non-failing **`try_` variant** returning a `Result` (`Err(message)`, the same message the failing builtin reports) or an `Option` (see "Recoverable errors" below); the failing builtins stay for scripts where an error should just stop the program.
 
 **Program arguments, environment, exit.**
 
 | builtin | result |
 |---|---|
 | `args()` | list of str: the program's arguments, without the program / file name. `uv run python -m tern prog.tern a b c` or `uv run python -m tern.compiler prog.tern --run -- a b c` (or `./prog a b c`) gives `["a", "b", "c"]` |
-| `env(name)` | the variable's value, `""` if unset. **Will become `Option[str]`** once sum types land; until then `has_env(name)` (logic) tells unset from empty |
+| `env(name)` | the variable's value, `""` if unset; `has_env(name)` (logic) tells unset from empty, and `get_env(name)` (prelude) gives an `Option[str]`: `Some(value)` or `None` |
 | `exit(code)` | flushes stdout and ends the program with exit status `code` (mod 256, as the OS takes it) |
 
 **Strings** are immutable UTF-8 (compiled: NUL-terminated `char *`, so they cannot hold NUL bytes). Lengths, indices and offsets count **bytes**, not code points: `len("é")` is 2, `s[i]` is the byte value (an int 0..255), and `substr` offsets must fall on character boundaries (else an error), so a slice is always valid UTF-8.
@@ -189,8 +189,10 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 | `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
 | `starts_with(s, p)`, `ends_with(s, p)`, `contains(s, sub)` | logic |
 | `find(s, sub)`, `replace(s, old, new)` | byte offset of the first match or -1; every non-overlapping match replaced (an empty `old` is an error) |
+| `try_find(s, sub)` | `Some(byte offset)` of the first match, or `None` |
 | `parse_int(s)` | optional sign, then ASCII digits or `0t` balanced digits (`"-0t+-"` is -2); no spaces or `_`; must fit the 40-trit range |
 | `parse_float(s)` | `[+-]digits[.digits][e[+-]digits]` (digits on at least one side of the point), or `inf` / `infinity` / `nan` in any case; correctly rounded. No spaces, hex or `_` |
+| `try_parse_int(s)`, `try_parse_float(s)` | `Ok(value)`, or `Err(message)` with the message `parse_int` / `parse_float` would fail with (`"parse_int(): cannot parse 'x'"`, `"parse_int(): '...' is out of range"`) |
 | `chr(code)`, `ord(s)` | one-character str of a Unicode scalar value (1..0x10FFFF, no surrogates); code point of a one-character str |
 
 **Files.** Paths are str; text read is checked to be valid UTF-8 without NUL bytes.
@@ -202,6 +204,18 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 | `read_lines(path)` | list of str split at `\n`, each without its `\n` and a trailing `\r`; a final `\n` adds no empty line; an empty file is `[]` |
 | `file_exists(path)` | logic (follows symlinks; true for directories too) |
 | `read_bytes(path)`, `write_bytes(path, v)` | binary-safe: the bytes as an `ints` (0..255 each); writing a value outside 0..255 is an error |
+| `try_read_file(path)`, `try_read_lines(path)`, `try_read_bytes(path)` | `Ok(...)` of what the failing version returns, or `Err(message)`: `"cannot read <path>: No such file or directory"`, `"<path>: not valid UTF-8"`, `"<path>: contains a NUL byte"` |
+
+**Recoverable errors: Result, Option, `?`.** The prelude's `Option[a] = Some(a) \| None` and `Result[a, e] = Ok(a) \| Err(e)` (docs/LANGUAGE.md section 18):
+
+| builtin / op | result |
+|---|---|
+| `x?` | the `Ok` / `Some` value of x; on `Err(e)` / `None` the enclosing function returns that value at once. Only inside a function, which must return a `Result` with the same error type (or an `Option`) |
+| `try_get(list, i)` | `Some(list[i])`, or `None` when i is out of range (negative included) |
+| `unwrap(x)` | the `Ok` / `Some` value; fails with `unwrap() on None` / `unwrap() on Err(<the error as print writes it>)` |
+| `expect(x, msg)` | the `Ok` / `Some` value; fails with the message `msg` |
+| `panic(msg)` | fails with the message `msg` (exit code 1); has every type, so it fits in a match arm |
+| prelude helpers | `unwrap_or`, `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`, `map_result`, `map_err`, `and_then_result`, `ok`, `get_env` |
 
 **Float math.** `sqrt exp log sin cos tan floor ceil round` (float → float), `atan2(y, x)`, `pow(x, y)`, `abs` / `min` / `max` on floats, constants `PI` and `E` (shadowable, like `INT_MAX`). Domain and range errors give the IEEE result instead of raising: `sqrt(-1.0)` and `log(-1.0)` are nan, `log(0.0)` is -inf, `exp(1000.0)` is inf. `round` rounds ties to even (Python's `round`) and returns a float, like `floor` / `ceil`; `int(x)` converts. `min(a, b)` / `max(a, b)` return b only if it is strictly smaller / larger (Python's rule: `min(0.0, -0.0)` is `0.0`). `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` are single instructions in compiled code, hence exact. The others call macOS libm in compiled code; the interpreter uses Python's `math`, which on macOS calls the same libm functions (checked bit for bit in `tests/test_stdlib.py`), and where `math` would raise it calls libm through ctypes. On another platform the transcendental functions could differ in the last ulp.
 
@@ -472,7 +486,7 @@ Not yet: deadlock detection in compiled code; per-thread allocation buffers (all
 
 ## Not yet
 
-2-D parallel loops (`parallel for i in 0..n, j in 0..m`; nest a reduction instead), float reductions, calling closures / function values from parallel bodies. Strings indexed by code point and slicing syntax (`substr` instead); `Option` / `Result` returns for `env`, `parse_int`, `parse_float` and the file builtins (they return `""` or raise until sum types land). Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
+2-D parallel loops (`parallel for i in 0..n, j in 0..m`; nest a reduction instead), float reductions, calling closures / function values from parallel bodies. Strings indexed by code point and slicing syntax (`substr` instead); `try_` variants of `substr`, `chr` / `ord`, the writers and `rand_int`. Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
 
 ## Compiled functions are generic
 
@@ -522,6 +536,8 @@ fn area(s) {
 
 **Modules.** Type and constructor names are module members like functions (`modules.DEFINITIONS`): mangled to `shapes.Circle` internally, printed as declared (`Circle(1)`). Import them with `from shapes import Shape, Circle`; `shapes.Circle(1)` works in expressions, but record literals and patterns need the imported (unqualified) names. Pattern variables are locals of their arm; a top-level `let` pattern defines module members. Prelude names are visible in every module.
 
-**Standard library.** `get_env(name)` (prelude) is the `Option[str]` form of `env` / `has_env`. `parse_int` / `parse_float` still fail with a run-time error; Result-returning variants need a non-failing entry point in tern/rt_std.c and tern/stdlib.py (not done). Values crossing a task boundary (`spawn`, `send`) are checked for lists / functions only through a user type's type arguments, not its declared field types.
+**Standard library.** `get_env(name)` (prelude) is the `Option[str]` form of `env` / `has_env`; `try_parse_int`, `try_parse_float`, `try_read_file`, `try_read_lines`, `try_read_bytes` return a `Result` and `try_find`, `try_get` an `Option`. Their C versions (tern/rt_std.c) build the `{tag, field}` objects directly: the prelude's types cannot be redefined, so `Some` / `Ok` are tag 0 and `None` / `Err` tag 1 (`None` is a static `{1}`); the parsers and file readers share one implementation that reports failure as a message, which the failing builtin passes to `rt_error` and the `try_` one wraps in `Err`.
 
-Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, type annotations outside `type` declarations, traits / type classes (so no `==` or `print` overloading per type), and a `?` operator for `Result`.
+**`?`, unwrap, expect, panic.** `x?` checks x's tag and, for `Err` / `None`, branches to the function's epilogue with the same object in x0 (the representation does not depend on the `Ok` type, so no copy is made); else it loads the field. The checker waits until x's type is known (or takes the shape of the function's return type) and then unifies the return type with `Option[_]` / `Result[_, e]`. Placement (`?` outside a function or in a parallel body, a function with `?` but no `return`) is checked in tern/datatypes.py, so both implementations report it before running. `unwrap` / `expect` failures are out-of-line `rt_error` calls; `unwrap` on an `Err` builds its message with the type's print helper through `rt_show_via`, so the error type must be printable in compiled code. Values crossing a task boundary (`spawn`, `send`) are checked for lists / functions only through a user type's type arguments, not its declared field types.
+
+Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, type annotations outside `type` declarations, traits / type classes (so no `==` or `print` overloading per type), and automatic error conversion in `?` (use `map_err(r, f)?`).

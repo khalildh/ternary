@@ -205,6 +205,12 @@ class TupleIndex(Node):
 
 
 @dataclass
+class Try(Node):
+    """`expr?`: the Ok / Some value of expr, or return its Err / None from the enclosing function."""
+    value: Node
+
+
+@dataclass
 class LetPat(Node):
     """`let (a, b) = t`, `let Point { x, y } = p`: an irrefutable pattern."""
     pattern: Node
@@ -682,9 +688,11 @@ class Parser:
 
     def postfix(self):
         expr = self.primary()
-        while self.at_op("(", "[", "."):
+        while self.at_op("(", "[", ".", "?"):
             t = self.advance()
-            if t.value == "(":
+            if t.value == "?":
+                expr = Try(t.pos, expr)
+            elif t.value == "(":
                 expr = Call(t.pos, expr, self.items(")"))
             elif t.value == "[":
                 expr = Index(t.pos, expr, self.expression())
