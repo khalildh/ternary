@@ -1,0 +1,62 @@
+# Greedy generation with the trained ternary model, one token at a time with a KV cache.
+# Every projection is a BitLinear: int8 activations times packed trits, no multiplies.
+# Files are written by `uv run python -m phase0.check_forward`.
+
+let M = load_model("data/check/forward/model.npz")
+let prompt = load_ints("data/check/forward/prompt.npy")
+let n_new = 20
+
+fn bitlinear(L, x) {
+    let q = quantize(x)                                  # x ~= q.ints / q.scale
+    return rescale(matvec(L.w, q.ints), L.scale / q.scale)
+}
+
+let K = []
+let V = []
+let l = 0
+while l < len(M.layers) {
+    push(K, [])
+    push(V, [])
+    l = l + 1
+}
+
+# One decoder step: returns the logits for the next token.
+fn step(token, pos) {
+    let x = row(M.embed, token)
+    let l = 0
+    while l < len(M.layers) {
+        let L = M.layers[l]
+        let h = rmsnorm(x, L.attn_norm)
+        push(K[l], rope(bitlinear(L.k, h), pos, M.n_heads))
+        push(V[l], bitlinear(L.v, h))
+        let a = attend(rope(bitlinear(L.q, h), pos, M.n_heads), K[l], V[l], M.n_heads)
+        x = x + bitlinear(L.o, rmsnorm(a, L.attn_subln))
+
+        h = rmsnorm(x, L.mlp_norm)
+        let g = silu(bitlinear(L.gate, h)) * bitlinear(L.up, h)
+        x = x + bitlinear(L.down, rmsnorm(g, L.mlp_subln))
+        l = l + 1
+    }
+    return fmatvec(M.embed, rmsnorm(x, M.norm))           # tied output head
+}
+
+let pos = 0
+let logits = 0.0
+while pos < len(prompt) {
+    logits = step(prompt[pos], pos)
+    pos = pos + 1
+}
+
+let out = []
+let seen = []
+while len(out) < n_new {
+    push(seen, logits)
+    let t = argmax(logits)
+    push(out, t)
+    if len(out) < n_new {
+        logits = step(t, pos)
+        pos = pos + 1
+    }
+}
+save_ints("data/check/forward/tern_tokens.npy", out)
+save_floats("data/check/forward/tern_logits.npy", seen)

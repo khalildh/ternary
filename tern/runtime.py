@@ -1,0 +1,114 @@
+"""Values and balanced-ternary arithmetic.
+
+`int` is a 40-trit balanced integer held in a Python int; every result is
+wrapped back into range, which is exactly what dropping the high trits does
+(symmetric overflow). A `Trit` is a single digit in {-1, 0, +1}; 0 doubles as
+Kleene "unknown", so min/max are Kleene AND/OR.
+"""
+
+from fractions import Fraction
+
+TRITS = 40
+MODULUS = 3**TRITS
+INT_MAX = (MODULUS - 1) // 2  # 6078832729528464400
+SYMBOLS = {-1: "-", 0: "0", 1: "+"}
+
+
+class TernError(Exception):
+    def __init__(self, msg, pos=None):
+        super().__init__(f"{pos[0]}:{pos[1]}: {msg}" if pos else msg)
+
+
+class Trit:
+    __slots__ = ("v",)
+
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, other):
+        return isinstance(other, Trit) and other.v == self.v
+
+    def __hash__(self):
+        return hash(("trit", self.v))
+
+    def __repr__(self):
+        return f"'{SYMBOLS[self.v]}'"
+
+
+NEG, ZERO, POS = Trit(-1), Trit(0), Trit(1)
+
+
+def trit(v):
+    return (NEG, ZERO, POS)[v + 1]
+
+
+def wrap(x):
+    """Reduce into the balanced 40-trit range, i.e. keep the low 40 trits."""
+    return (x + INT_MAX) % MODULUS - INT_MAX
+
+
+def digits(x):
+    """Balanced digits of x, least significant first, padded to 40 trits."""
+    out = []
+    for _ in range(TRITS):
+        r = x % 3
+        if r == 2:
+            r = -1
+        out.append(r)
+        x = (x - r) // 3
+    return out
+
+
+def from_digits(ds):
+    return sum(d * 3**i for i, d in enumerate(ds))
+
+
+def to_ternary(x):
+    """`0t` literal text for an int, e.g. 19 -> 0t+-0+."""
+    ds = digits(x)
+    while len(ds) > 1 and ds[-1] == 0:
+        ds.pop()
+    return "0t" + "".join(SYMBOLS[d] for d in reversed(ds))
+
+
+def parse_ternary(text):
+    """Value of the digits after `0t`, most significant first."""
+    value = 0
+    for ch in text:
+        value = value * 3 + {"-": -1, "0": 0, "+": 1}[ch]
+    return value
+
+
+def rotate(v):
+    """- -> 0 -> + -> -"""
+    return (v + 2) % 3 - 1
+
+
+def tritwise(op, a, b=None):
+    """Apply a digit op to trits directly, or to every digit of 40-trit ints."""
+    if isinstance(a, Trit):
+        return trit(op(a.v) if b is None else op(a.v, b.v))
+    if b is None:
+        return from_digits(op(d) for d in digits(a))
+    return from_digits(op(x, y) for x, y in zip(digits(a), digits(b)))
+
+
+def bdivmod(a, b):
+    """Quotient rounded to nearest (ties toward zero) and balanced remainder,
+    so |r| <= |b| / 2. For b = 3^k this is plain truncation of trits."""
+    if b == 0:
+        raise TernError("division by zero")
+    f = Fraction(a, b)
+    q = f.numerator // f.denominator
+    frac = f - q
+    if frac > Fraction(1, 2) or (frac == Fraction(1, 2) and q < 0):
+        q += 1
+    return q, a - q * b
+
+
+def show(v):
+    if isinstance(v, bool) or v is None:
+        return "()" if v is None else str(v)
+    if isinstance(v, Trit):
+        return repr(v)
+    return str(v)

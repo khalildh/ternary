@@ -1,0 +1,358 @@
+"""Recursive-descent parser producing the AST below.
+
+Precedence, loosest first:  |   &   comparisons (non-associative)   + -   * / %   << >>   unary - rot
+    then postfix call f(x), index a[i], field a.name
+"""
+
+from dataclasses import dataclass, field
+
+from .lexer import tokenize
+from .runtime import TernError
+
+
+# ------------------------------------------------------------------ AST
+
+
+@dataclass
+class Node:
+    pos: tuple = field(repr=False)
+
+
+@dataclass
+class Literal(Node):
+    value: object
+
+
+@dataclass
+class TritLit(Node):
+    value: int
+
+
+@dataclass
+class Name(Node):
+    name: str
+
+
+@dataclass
+class Unary(Node):
+    op: str
+    operand: Node
+
+
+@dataclass
+class Binary(Node):
+    op: str
+    left: Node
+    right: Node
+
+
+@dataclass
+class Call(Node):
+    func: Node
+    args: list
+
+
+@dataclass
+class ListLit(Node):
+    items: list
+
+
+@dataclass
+class Index(Node):
+    obj: Node
+    index: Node
+
+
+@dataclass
+class Field(Node):
+    obj: Node
+    name: str
+
+
+@dataclass
+class Arm:
+    pattern: object  # ("trit", v) | ("int", v) | ("wild",)
+    body: Node
+
+
+@dataclass
+class Match(Node):
+    subject: Node
+    arms: list
+
+
+@dataclass
+class Block(Node):
+    stmts: list
+
+
+@dataclass
+class Let(Node):
+    name: str
+    value: Node
+
+
+@dataclass
+class Assign(Node):
+    name: str
+    value: Node
+
+
+@dataclass
+class Func(Node):
+    name: str
+    params: list
+    body: Block
+
+
+@dataclass
+class Return(Node):
+    value: Node | None
+
+
+@dataclass
+class If(Node):
+    cond: Node
+    then: Block
+    orelse: Node | None
+
+
+@dataclass
+class While(Node):
+    cond: Node
+    body: Block
+
+
+# --------------------------------------------------------------- parser
+
+COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
+LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%"}, {"<<", ">>"}]
+
+
+class Parser:
+    def __init__(self, src):
+        self.toks = tokenize(src)
+        self.i = 0
+
+    # -- helpers
+    @property
+    def tok(self):
+        return self.toks[self.i]
+
+    def at(self, kind, value=None):
+        t = self.tok
+        return t.kind == kind and (value is None or t.value == value)
+
+    def at_op(self, *ops):
+        return self.tok.kind == "op" and self.tok.value in ops
+
+    def advance(self):
+        t = self.tok
+        self.i += 1
+        return t
+
+    def expect(self, kind, value=None):
+        if not self.at(kind, value):
+            want = value or kind
+            got = self.tok.value if self.tok.value is not None else self.tok.kind
+            raise TernError(f"expected {want!r}, got {got!r}", self.tok.pos)
+        return self.advance()
+
+    def skip_newlines(self):
+        while self.at("newline") or self.at_op(";"):
+            self.advance()
+
+    def skip_inline_newlines(self):
+        while self.at("newline"):
+            self.advance()
+
+    # -- statements
+    def program(self):
+        stmts = []
+        self.skip_newlines()
+        while not self.at("eof"):
+            stmts.append(self.statement())
+            self.end_statement()
+        return Block((1, 1), stmts)
+
+    def end_statement(self):
+        if self.at("eof") or self.at_op("}"):
+            return
+        if not (self.at("newline") or self.at_op(";")):
+            raise TernError(f"expected end of statement, got {self.tok.value!r}", self.tok.pos)
+        self.skip_newlines()
+
+    def block(self):
+        pos = self.expect("op", "{").pos
+        stmts = []
+        self.skip_newlines()
+        while not self.at_op("}"):
+            if self.at("eof"):
+                raise TernError("unclosed '{'", pos)
+            stmts.append(self.statement())
+            self.end_statement()
+        self.advance()
+        return Block(pos, stmts)
+
+    def statement(self):
+        t = self.tok
+        if self.at("keyword", "let"):
+            self.advance()
+            name = self.expect("name").value
+            self.expect("op", "=")
+            return Let(t.pos, name, self.expression())
+        if self.at("keyword", "fn"):
+            self.advance()
+            name = self.expect("name").value
+            self.expect("op", "(")
+            params = []
+            while not self.at_op(")"):
+                params.append(self.expect("name").value)
+                if not self.at_op(")"):
+                    self.expect("op", ",")
+            self.advance()
+            return Func(t.pos, name, params, self.block())
+        if self.at("keyword", "return"):
+            self.advance()
+            value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()
+            return Return(t.pos, value)
+        if self.at("keyword", "if"):
+            return self.if_statement()
+        if self.at("keyword", "while"):
+            self.advance()
+            return While(t.pos, self.expression(), self.block())
+        if t.kind == "name" and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "=":
+            self.i += 2
+            return Assign(t.pos, t.value, self.expression())
+        return self.expression()
+
+    def if_statement(self):
+        pos = self.expect("keyword", "if").pos
+        cond, then, orelse = self.expression(), self.block(), None
+        if self.at("keyword", "else"):
+            self.advance()
+            orelse = self.if_statement() if self.at("keyword", "if") else self.block()
+        return If(pos, cond, then, orelse)
+
+    # -- expressions
+    def expression(self, level=0):
+        if level == len(LEVELS):
+            return self.unary()
+        left = self.expression(level + 1)
+        while self.at_op(*LEVELS[level]):
+            op = self.advance()
+            right = self.expression(level + 1)
+            if LEVELS[level] is COMPARISONS and self.at_op(*COMPARISONS):
+                raise TernError("comparisons don't chain; combine them with & or |", self.tok.pos)
+            left = Binary(op.pos, op.value, left, right)
+            if LEVELS[level] is COMPARISONS:
+                break
+        return left
+
+    def unary(self):
+        if self.at_op("-") or self.at("keyword", "rot"):
+            t = self.advance()
+            return Unary(t.pos, t.value, self.unary())
+        return self.postfix()
+
+    def postfix(self):
+        expr = self.primary()
+        while self.at_op("(", "[", "."):
+            t = self.advance()
+            if t.value == "(":
+                expr = Call(t.pos, expr, self.items(")"))
+            elif t.value == "[":
+                expr = Index(t.pos, expr, self.expression())
+                self.expect("op", "]")
+            else:
+                expr = Field(t.pos, expr, self.expect("name").value)
+        return expr
+
+    def items(self, close):
+        """Comma-separated expressions up to and including the closing token."""
+        out = []
+        while not self.at_op(close):
+            out.append(self.expression())
+            if not self.at_op(close):
+                self.expect("op", ",")
+        self.advance()
+        return out
+
+    def primary(self):
+        t = self.tok
+        if t.kind in ("int", "float", "str"):
+            self.advance()
+            return Literal(t.pos, t.value)
+        if t.kind == "trit":
+            self.advance()
+            return TritLit(t.pos, t.value)
+        if t.kind == "name":
+            self.advance()
+            return Name(t.pos, t.value)
+        if self.at_op("("):
+            self.advance()
+            e = self.expression()
+            self.expect("op", ")")
+            return e
+        if self.at_op("["):
+            self.advance()
+            return ListLit(t.pos, self.items("]"))
+        if self.at("keyword", "match"):
+            return self.match()
+        raise TernError(f"unexpected {t.value if t.value is not None else t.kind!r}", t.pos)
+
+    def match(self):
+        pos = self.advance().pos
+        subject = self.expression()
+        self.expect("op", "{")
+        arms = []
+        self.skip_inline_newlines()
+        while not self.at_op("}"):
+            arms.append(Arm(self.pattern(), self._arm_body()))
+            if not self.at_op("}"):
+                if self.at_op(","):
+                    self.advance()
+                elif not self.at("newline"):
+                    raise TernError("expected ',' or newline between match arms", self.tok.pos)
+                self.skip_inline_newlines()
+        self.advance()
+        check_exhaustive(arms, pos)
+        return Match(pos, subject, arms)
+
+    def _arm_body(self):
+        self.expect("op", "=>")
+        return self.block() if self.at_op("{") else self.expression()
+
+    def pattern(self):
+        t = self.tok
+        if t.kind == "trit":
+            self.advance()
+            return ("trit", t.value)
+        if self.at_op("_"):
+            self.advance()
+            return ("wild",)
+        neg = self.at_op("-")
+        if neg:
+            self.advance()
+        if self.at("int"):
+            v = self.advance().value
+            return ("int", -v if neg else v)
+        raise TernError("match pattern must be a trit, an integer or _", t.pos)
+
+
+def check_exhaustive(arms, pos):
+    kinds = {a.pattern[0] for a in arms}
+    if "wild" in kinds:
+        return
+    if kinds == {"trit"}:
+        missing = {-1, 0, 1} - {a.pattern[1] for a in arms}
+        if missing:
+            names = ", ".join(f"'{'-0+'[m + 1]}'" for m in sorted(missing))
+            raise TernError(f"non-exhaustive match: missing {names}", pos)
+        return
+    if "int" in kinds:
+        raise TernError("non-exhaustive match on integers: add a _ arm", pos)
+
+
+def parse(src):
+    return Parser(src).program()

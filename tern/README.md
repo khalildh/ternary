@@ -1,0 +1,69 @@
+# tern: tree-walking interpreter
+
+A first, dynamically checked implementation of the core features from point 3 of the brief. It fixes the semantics that the ARM64 compiler will later have to reproduce.
+
+```sh
+uv run python -m tern examples/demo.tern   # run a file
+uv run python -m tern                      # REPL
+uv run pytest tests                        # tests
+```
+
+## Values
+
+| type | literals | notes |
+|---|---|---|
+| `int` | `42`, `0t+-0+` (= 19) | 40-trit balanced integer, range ±6,078,832,729,528,464,400 |
+| trit | `'-'`, `'0'`, `'+'` | `'0'` doubles as Kleene "unknown"; `'+'` / `'-'` are true / false |
+| float | `1.5` | hardware f64; mixing with int in an operator is an error, so use `float(n)` / `int(x)` (rounds to nearest) |
+| list | `[1, 2]`, `a[i]`, `push(a, v)`, `len(a)` | |
+| str | `"..."` | only for `print` and file paths |
+
+## Operators
+
+| op | on trits | on ints |
+|---|---|---|
+| `a & b`, `a \| b` | min / max (Kleene AND / OR) | applied to each of the 40 trits |
+| `-a` | negate (Kleene NOT) | negate (flips every trit) |
+| `rot a` | `-` → `0` → `+` → `-` | applied to each of the 40 trits |
+| `<` `<=` `>` `>=` `==` `!=` | `'+'` or `'-'` (order `- < 0 < +`) | `'+'` or `'-'` |
+| `a <=> b` | `'-'`, `'0'` or `'+'` | `'-'`, `'0'` or `'+'` |
+| `+ - *` | — | wrap symmetrically (keep the low 40 trits) |
+| `a / b`, `a % b` | — | quotient rounded to nearest (ties toward zero); balanced remainder, \|r\| ≤ \|b\|/2 |
+| `a << k`, `a >> k` | — | trit shifts; `>>` truncates, which in balanced ternary is round-to-nearest |
+
+Binding from loosest to tightest: `|`, `&`, comparisons (they don't chain), `+ -`, `* / %`, `<< >>`, then unary `-` and `rot`. Mixing ints and trits in one operator is an error.
+
+## Control flow
+
+```
+let x = 0t+-0+
+fn sign_word(n) {
+    return match n <=> 0 { '-' => "negative", '0' => "zero", '+' => "positive" }
+}
+if x > 10 { print("big") } else { print("small") }
+while x > 0 { x = x - 1 }
+```
+
+- `match` is an expression. A match over trits must cover all three values or include `_`. A match over ints must include `_`.
+- `if` and `while` take a trit. A condition of `'0'` (unknown) is a runtime error, so unknown values must go through `match`.
+- Functions are first-class closures. Blocks are lexically scoped.
+
+Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int), `float(n)`, `len`, `push`, `abs`, `min`, `max`, `INT_MAX`.
+
+## Packed trits and BitLinear
+
+`load_trits(path)` reads a 2-D `.npy` of −1/0/+1 into a trit matrix stored in the (p, n) bit-pair encoding. `load_ints` / `save_ints` read and write int vectors. `matvec(W, x)` multiplies them without multiplies: AND + popcount over the 8 bit-planes of int8 activations (see `tensors.py`).
+
+`uv run python -m phase0.check_tern` runs `examples/bitlinear.tern` on layer 0's q_proj from the trained `ternary-bitnet` run and checks that the integer outputs match MLX exactly.
+
+## Running the whole model
+
+`examples/forward.tern` greedily generates 20 tokens from the trained `ternary-bitnet` model, one token at a time with a KV cache. The layer structure is written out in the language (norm → q/k/v → RoPE → attention → subln → o_proj → residual → norm → gate/up → SiLU · up → subln → down → residual); numpy-backed builtins do the vector work:
+
+`load_model` (records with `.field` access), `row`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `matvec` + `rescale` (the BitLinear), `fmatvec` (tied output head), `rope`, `attend`, `silu`, `argmax`, `save_floats`. Float vectors support elementwise `+ - * /`, with each other or with a float.
+
+`uv run python -m phase0.check_forward` exports the checkpoint to `data/check/forward/`, runs the program, and compares against MLX in float32: generated tokens position by position, and logits per step.
+
+## Not yet
+
+Static types, the `tfloat` / `decimal` / `rational` types, fixed-point math for norms and softmax (they are f64 builtins today), and the (1,1) "conflict" state.

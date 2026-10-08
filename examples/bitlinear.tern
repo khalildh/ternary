@@ -1,0 +1,6 @@
+# One BitLinear layer: packed trit weights times int8 activations, no multiplies.
+# Files are written by `uv run python -m phase0.check_tern`.
+let W = load_trits("data/check/weights.npy")
+let x = load_ints("data/check/x.npy")
+print("W:", W, " x:", x)
+save_ints("data/check/y_tern.npy", matvec(W, x))
