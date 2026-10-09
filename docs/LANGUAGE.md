@@ -2343,7 +2343,10 @@ Comparisons, `where`, `isqrt`, `bitlen` and `iexp` fuse too (`where(gt(x, 0), x,
 the GPU except `isqrt`). A `tsum` / `tmax` / `tmin` of an elementwise expression folds each row as
 the fused pass computes it, so the elementwise result is never stored: `tsum(iexp(l - m))`,
 `tmax(abs(v))`, `tsum(gt(abs(v), c))` (a count) cost one read of their inputs. The fold order is the
-unfused one (one thread per row, in index order), so the bits are the same. Fused expressions do
+unfused one (float sums: one thread per row, in index order; integer sums, max and min are exact in any
+order), so the bits are the same. Values that provably fit 32 bits (from the dtypes, the scalars and each op's
+range) are computed in 32-bit lanes, twice as many per instruction, with the same results: keep tensors in
+the narrowest dtype that holds them. Fused expressions do
 not cross function calls or `let`s: write a chain you want fused as one expression, or several in a `fused`
 block (below).
 

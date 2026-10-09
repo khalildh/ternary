@@ -3123,7 +3123,7 @@ static void fz_plan(fz_t *j) {
     int64_t k = j->rank - 1, n_in = j->n_in;
     uint8_t read[FMAX] = {0}, stored[FMAX] = {0}, known[FMAX] = {0};
     int64_t kv[FMAX] = {0};
-    i128 L[FMAX], H[FMAX];
+    i128 L[FMAX], H[FMAX], elo[FMAX], ehi[FMAX];
     int lanes = !lanes_off();
     for (int64_t q = 0; q < j->n_ins; q++)
         for (int x = 2; x <= 4; x++)
@@ -3154,12 +3154,11 @@ static void fz_plan(fz_t *j) {
         j->w32[sl] = j->alias[sl] ? j->w32[c[2]] : !is_f(d) && d != D_I64;
         i128 lo, hi;
         fz_exact(c, L, H, known, kv, &lo, &hi);
-        j->c32[q] = 0;
+        elo[q] = lo, ehi[q] = hi;
         if (j->alias[sl]) {  // the source's row and values
             L[sl] = L[c[2]], H[sl] = H[c[2]], j->lane[sl] = j->lane[c[2]];
             continue;
         }
-        j->c32[q] = lanes && fz_op32_ok(c, j->lane, known, kv, lo, hi);
         if (is_f(d)) L[sl] = 0, H[sl] = 0;
         else if (d == D_I64) {
             if (lo < dlo(D_I64) || hi > dhi(D_I64)) lo = dlo(D_I64), hi = dhi(D_I64);  // (wraps)
@@ -3170,9 +3169,30 @@ static void fz_plan(fz_t *j) {
         }
         j->lane[sl] = lanes && !is_f(d) && L[sl] >= INT32_MIN && H[sl] <= INT32_MAX;
     }
+    // lane[] holds the slots that fit int32. A row is kept in lanes when at least as many of the instructions
+    // reading it could run on lanes (their operands fit, their exact result fits) as could not (each of those
+    // widens it: e.g. int32 data multiplied into int64 is gathered as int64 instead); an instruction runs on
+    // lanes when its operands and its result are lanes.
+    uint8_t fits[FMAX];
+    int64_t n32[FMAX] = {0}, n64[FMAX] = {0};
+    memcpy(fits, j->lane, sizeof fits);
+    for (int64_t q = 0; q < j->n_ins; q++) {
+        if (j->alias[n_in + q]) continue;
+        int able = fz_op32_ok(ins + 6 * q, fits, known, kv, elo[q], ehi[q]);
+        for (int x = 2; x <= 4; x++) {
+            int64_t a = ins[6 * q + x];
+            if (a >= 0) (able ? n32 : n64)[j->src[a]]++;
+        }
+    }
+    for (int64_t sl = 0; sl < n_in + j->n_ins; sl++)
+        if (j->src[sl] == sl) j->lane[sl] = fits[sl] && n32[sl] >= n64[sl];
+    for (int64_t sl = 0; sl < n_in + j->n_ins; sl++) j->lane[sl] = j->lane[j->src[sl]];
+    for (int64_t q = 0; q < j->n_ins; q++)
+        j->c32[q] = lanes && !j->alias[n_in + q] && j->lane[n_in + q] &&
+                    fz_op32_ok(ins + 6 * q, j->lane, known, kv, elo[q], ehi[q]);
 }
 
-static int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m);
+static inline __attribute__((always_inline)) int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m);
 
 static inline void cmp_w(int64_t op, const int32_t *a, const int32_t *b, int32_t *r, int64_t m) { CMP_LOOP(a, b, r, m) }
 
@@ -3321,7 +3341,7 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
 }
 
 // instruction c on int64 / double rows (operands and result as such); 0 on a failing element
-static int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m) {
+static inline __attribute__((always_inline)) int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m) {
     const uint8_t *cst = j->cst, *w32 = j->w32;
     int64_t op = c[0], d = c[1];
     if (op == F_CAST) {
