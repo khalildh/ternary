@@ -127,10 +127,13 @@ def iqerr8w(e, a, seed, ctr):
     return _ints(IB.iqerr8w(ev.reshape(av.size, -1), av, seed, ctr))
 
 
-def ifit24(x):
-    from .intref_trainstep import ifit24 as fit
+def isat_shr(x, k):
+    from .intref_trainstep import isat_shr as f
 
-    return _ints(fit(arr("ifit24", x)))
+    need_int("isat_shr", k)
+    if not 0 <= k <= 62:
+        raise TernError("isat_shr: shift must be in 0..62")
+    return _ints(f(arr("isat_shr", x), k))
 
 
 def iembed_get(M):
@@ -161,6 +164,6 @@ def iset_scale(L, v):
 
 
 BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel,
-                                    ifit24, iembed_get, iembed_put, iset_scale,
+                                    isat_shr, iembed_get, iembed_put, iset_scale,
                                     iqerr8w)}
 __all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]

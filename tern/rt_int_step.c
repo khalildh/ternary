@@ -316,13 +316,11 @@ static ints_t *ints_new(int64_t len) {
     return x;
 }
 
-// power-of-two unit: max |G| in [2^23, 2^24) (tern/intref_trainstep.py ifit24)
-ints_t *rt_ifit24(const ints_t *x) {
-    int64_t M = 0;
-    for (int64_t i = 0; i < x->len; i++) M = iabs(x->v[i]) > M ? iabs(x->v[i]) : M;
+// sat32 without -2^31 of rshr(x, k): the gradient unit for param_update (tern/intref_trainstep.py isat_shr)
+ints_t *rt_isat_shr(const ints_t *x, int64_t k) {
+    if (k < 0 || k > 62) rt_error("isat_shr: shift must be in 0..62");
     ints_t *y = ints_new(x->len);
-    int64_t k = M ? bitlen64((uint64_t)M) - 24 : 0;
-    for (int64_t i = 0; i < x->len; i++) y->v[i] = k > 0 ? rshr(x->v[i], k) : x->v[i] * (1LL << -k);
+    for (int64_t i = 0; i < x->len; i++) y->v[i] = clamp(rshr(x->v[i], k), -INT32_MAX, INT32_MAX);
     return y;
 }
 

@@ -99,12 +99,11 @@ Glue: the rule takes `ints` updated in place, so the program keeps the embedding
 `EMB = iembed_get(M)` ({a: int8 values, b: row scales}) and writes it back with `iembed_put` after
 each update; each BitLinear scale is a 1-element vector mirrored into the record by `iset_scale`
 (clamped to [1, 2^24 − 1], ierr_rescale's range); gains are the model's own vectors. Gradients are
-handed over in a per-call power-of-two unit, `ifit24` (max |G| in [2^23, 2^24), as
-`phase2/train_intparams.py --exact` does): dE (head + scatter, Q24 int64), dg of `inorm_bwd`, and for
+handed over in a FIXED unit per tensor kind, `isat_shr(x, k)` = sat32(rshr(x, k)): dE >> 4
+(max ≈ 3e9 on smoke at init), dg and dot unshifted: dE (head + scatter, Q24 int64), dg of `inorm_bwd`, and for
 a scale dot = Σ_t ⟨dy_t, y_t⟩ = scale·∂L/∂scale (`idot`; y from the tape: q, k after RoPE (a rotation
 keeps the dot), v, gate, up; o, down as the residual difference). The rule normalizes, so the unit
-does not matter beyond its step-to-step change (the normalizer's EMA sees G in a unit that can change
-by a power of two between steps; a fixed unit with saturation is the alternative). The log's
+does not matter as long as it is fixed (the normalizer is a running mean over steps). The log's
 "changed" column counts the rule's clipped values. PRNG: one `pstate` per tensor, seed
 run_seed + (1000 + k)·2^32 (k = 0 embedding, 1 + 4·layer + g gains, 1 + 4·L final norm,
 2 + 4·L + 7·layer + j scales), keyed on its own step counter.
@@ -178,9 +177,9 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   make the head backward int8 × int8 (stochastic int8 dlogits) or split-int32; a multi-token
   matvec_t / outer_acc8 that reads int8 instead of int64 `ints` (every tensor is int64 in tern,
   so conversions and memory traffic dominate the small kernels).
-- **Non-ternary parameters**: the integer SR rule receives gradients in a per-step power-of-two
-  unit (`ifit24`); a fixed unit (saturating) would keep its normalizer's EMA in one unit. Its
-  hyper-parameters were tuned on the MLX simulation, not on this integer backward pass.
+- **Non-ternary parameters**: the integer SR rule receives gradients in fixed units chosen from
+  init magnitudes (`isat_shr`); a per-call power-of-two unit (as the MLX `--exact` simulation) was
+  unstable here. Its hyper-parameters were tuned on the MLX simulation, not on this integer backward pass.
 - **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
   per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
 - **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with

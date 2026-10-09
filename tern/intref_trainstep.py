@@ -75,6 +75,10 @@ class HP:
 ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
 PARAMS_INT, PARAMS_SIGNSGD = 0, 1
 SR_ETA, SR_B1, SR_B2 = 1 << 16, 58982, 64881  # integer SR: eta fixed; b1, b2 unused
+# gradient units handed to the rule: dE (Q24 sums, max ~3e9 on smoke at init) >> 4; gains' dg (Q24, ~2e8)
+# and the scales' dot (~1e6) as they are; saturated to int32
+G_SHIFT_EMBED, G_SHIFT_GAIN, G_SHIFT_SCALE = 4, 0, 0
+I32MAX = (1 << 31) - 1
 
 
 HP_KEYS = [f.name for f in fields(HP)]
@@ -246,29 +250,29 @@ class Trainer:
 
     def update_params(self, t, sc, dEmb, dgain, dg_final, dots):
         """The non-ternary parameters: integer SR (tern/intref_params.py, docs/integer_params.md) with
-        the gradients in a per-call power-of-two unit (ifit24); or the sign-SGD placeholder. Returns the
+        the gradients in a fixed unit (isat_shr); or the sign-SGD placeholder. Returns the
         clipped values (SR) / the changed values (sign-SGD)."""
         M, hp = self.M, self.hp
         if hp.params == PARAMS_INT:
             lr = fdiv(hp.lr * sc, 65536)
             lrwd = fdiv(lr, hp.wd_div)
             st = self.pst["embed"]
-            clips = PR.update(st, ifit24(dEmb).reshape(st.P.shape), lr, lrwd, SR_ETA, SR_B1, SR_B2)
+            clips = PR.update(st, isat_shr(dEmb, G_SHIFT_EMBED).reshape(st.P.shape), lr, lrwd, SR_ETA, SR_B1, SR_B2)
             M.E8[...] = st.P
             M.Escale[...] = st.e
             M.m["embed.scale"] = M.Escale  # IntModel keeps an int64 copy; save that
             for i in range(M.n_layers):
                 for k in GAINS:
                     st = self.pst[i, k]
-                    clips += PR.update(st, ifit24(dgain[i, k]), lr, 0, SR_ETA, SR_B1, SR_B2)
+                    clips += PR.update(st, isat_shr(dgain[i, k], G_SHIFT_GAIN), lr, 0, SR_ETA, SR_B1, SR_B2)
                     M[f"layers.{i}.{k}"][...] = st.P
                 for k in LINEARS:
                     st = self.pst[i, k]
-                    clips += PR.update(st, ifit24(np.array([dots[i, k]])), lr, 0, SR_ETA, SR_B1, SR_B2)
+                    clips += PR.update(st, isat_shr(np.array([dots[i, k]]), G_SHIFT_SCALE), lr, 0, SR_ETA, SR_B1, SR_B2)
                     st.P[0] = clamp_scale(int(st.P[0]))
                     M.m[f"layers.{i}.{k}.scale"] = np.array(int(st.P[0]), dtype=I64)
             st = self.pst["norm"]
-            clips += PR.update(st, ifit24(dg_final), lr, 0, SR_ETA, SR_B1, SR_B2)
+            clips += PR.update(st, isat_shr(dg_final, G_SHIFT_GAIN), lr, 0, SR_ETA, SR_B1, SR_B2)
             M["norm"][...] = st.P
             return clips
         rate = fdiv(hp.lr_embed * sc, 65536)
@@ -305,14 +309,12 @@ class Trainer:
 # ------------------------------------------------------------------ glue for the integer parameter rule
 
 
-def ifit24(x):
-    """x in a per-call power-of-two unit with max |G| in [2^23, 2^24) (exact when scaled up): the
-    integer gradient handed to tern/intref_params.py, whose normalizer makes the unit irrelevant
-    (as phase2/train_intparams.py --exact does with the MLX gradient)."""
+def isat_shr(x, k):
+    """The integer gradient handed to tern/intref_params.py: rshr(x, k) saturated to +-(2^31 - 1), in a
+    FIXED unit per tensor kind (G_SHIFT_*), so the rule's running mean square sees one unit. (A
+    per-call power-of-two unit, as phase2/train_intparams.py --exact uses, made the smoke run unstable.)"""
     x = np.asarray(x, dtype=I64)
-    M = int(np.abs(x).max()) if x.size else 0
-    k = int(R.bitlen(M)) - 24 if M else 0
-    return R.rshr(x, k) if k > 0 else x * (1 << -k)
+    return np.clip(R.rshr(x, k), -I32MAX, I32MAX)
 
 
 def clamp_scale(v):
