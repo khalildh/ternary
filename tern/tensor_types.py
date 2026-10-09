@@ -813,8 +813,7 @@ class TensorGen:
         self.copy_rows.append((label, words))
         for n, sd in leaves:
             if sd is None:
-                self.expr(n)
-                self.unpack_ptrit(n)
+                self.expr(n)  # (a ptrit leaf is read in place by the fused pass: rt_tensor.c gather_pk)
             else:
                 self.scalar_tensor(n, sd)
             self.push()
@@ -829,8 +828,12 @@ class TensorGen:
                       *(["bl _rt_t_first"] if red[1] else []), f"b {done}")
             self.label(unfused)
         # fallback (an error, or an empty result): the same ops one by one, each at its own position,
-        # so a failure is reported exactly as without fusion
+        # so a failure is reported exactly as without fusion; ptrit leaves decoded first, as the ops read them
         depth = n_in
+        for i, (n, sd) in enumerate(leaves):
+            info = tinfo(self.type(n)) if sd is None else None
+            if info is not None and info[0] == "ptrit":
+                self.emit(f"ldr x0, [sp, #{16 * (n_in - 1 - i)}]", "bl _rt_t_unpack", f"str x0, [sp, #{16 * (n_in - 1 - i)}]")
 
         def load(ref, reg):
             pos = slot(ref)  # stack slot index from the bottom (leaves first, then temps)
@@ -876,4 +879,4 @@ class TensorGen:
         if sd is not None:
             return code("trit" if sd == "ptrit" else sd)
         d = tinfo(self.type(n))[0]
-        return code("trit" if d == "ptrit" else d)  # ptrit leaves are decoded (unpack_ptrit)
+        return code("trit" if d == "ptrit" else d)  # ptrit leaves: read in place as trits (rt_tensor.c gather_pk)

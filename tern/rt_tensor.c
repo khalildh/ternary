@@ -376,7 +376,10 @@ tensor_t *rt_t_from_list(const list_t *l, int64_t depth, int64_t d, int64_t isf)
 // ---------------------------------------------------------------- iteration
 
 // The view of an operand broadcast to an output shape: byte strides (0 on broadcast axes).
-typedef struct { const char *p; int64_t st[TMAX]; int64_t d; } opnd_t;
+// A ptrit operand (fused passes only) is read and written in place: pk is its matrix, p a *virtual* pointer
+// (r << 32) | c to its first element and st[d] = (dr << 32) | dc its step in matrix rows / columns per axis,
+// so the iteration's pointer arithmetic needs no special case (gather_pk / scatter_pk decode them).
+typedef struct { const char *p; int64_t st[TMAX]; int64_t d; const trits_t *pk; } opnd_t;
 
 static void broadcast_shape(const tensor_t *a, const tensor_t *b, const char *what, int64_t *rank, int64_t *shape) {
     int64_t r = a->rank > b->rank ? a->rank : b->rank;
@@ -394,8 +397,11 @@ static void broadcast_shape(const tensor_t *a, const tensor_t *b, const char *wh
     *rank = r;
 }
 
+static opnd_t pk_operand(const tensor_t *t, int64_t rank);
+
 static opnd_t operand(const tensor_t *t, int64_t rank, const int64_t *shape) {
-    opnd_t o = {t->data, {0}, t->dtype};
+    if (t->dtype == D_PTRIT) return pk_operand(t, rank);
+    opnd_t o = {t->data, {0}, t->dtype, NULL};
     int64_t es = esize(t->dtype);
     for (int64_t i = 0; i < rank; i++) {
         int64_t it = i - (rank - t->rank);
@@ -467,8 +473,11 @@ static void ew_run(ew_t *j) {
     if (s == (int64_t)sizeof(T)) { const T *q = (const T *)p; for (int64_t i = 0; i < n; i++) v[i] = conv q[i]; return; } \
     if (s == 0) { T x = *(const T *)p; for (int64_t i = 0; i < n; i++) v[i] = conv x; return; }
 
+static void gather_pk(const opnd_t *o, const char *p, int64_t s, int64_t n, int64_t *v);
+
 static inline void gather_i(const opnd_t *o, int64_t k, const char *p, int64_t n, int64_t *v) {
     int64_t s = o->st[k];
+    if (o->d == D_PTRIT) { gather_pk(o, p, s, n, v); return; }
     switch (o->d) {
         case D_TRIT: case D_I8: { RUN(int8_t, (int64_t)) break; }
         case D_I16: { RUN(int16_t, (int64_t)) break; }
@@ -1971,6 +1980,80 @@ static void pk_set_elem(tensor_t *t, int64_t i, int64_t v) {
     t->buf->version++;
 }
 
+// ptrit as an operand of a fused pass (opnd_t): read (gather_pk) and written (scatter_pk) in place
+static int8_t PK_DIG[27][3];  // digit k of byte b (b = 13 + t0 + 3 t1 + 9 t2)
+static void pk_dig_init(void) {
+    static _Atomic int done;
+    if (done) return;
+    for (int b = 0; b < 27; b++) PK_DIG[b][0] = (int8_t)(b % 3 - 1), PK_DIG[b][1] = (int8_t)(b / 3 % 3 - 1), PK_DIG[b][2] = (int8_t)(b / 9 - 1);
+    done = 1;
+}
+
+static opnd_t pk_operand(const tensor_t *t, int64_t rank) {
+    pk_dig_init();
+    opnd_t o = {(const char *)(uintptr_t)((uint64_t)PK_R0(t) << 32 | (uint64_t)PK_C0(t)), {0}, D_PTRIT, t->buf->pk};
+    for (int64_t d = 0; d < rank; d++) {
+        int64_t it = d - (rank - t->rank);
+        if (it >= 0 && t->shape[it] != 1) o.st[d] = t->stride[it] == PK_ROW ? (int64_t)1 << 32 : 1;
+    }
+    return o;
+}
+
+// n trits from the element at virtual pointer p, step s (0, 1: along a row, 2^32: along a column)
+static void gather_pk(const opnd_t *o, const char *p, int64_t s, int64_t n, int64_t *v) {
+    const trits_t *w = o->pk;
+    int64_t r = (int64_t)((uintptr_t)p >> 32), c = (int64_t)((uintptr_t)p & 0xFFFFFFFFu);
+    if (s == 0) {
+        int64_t x = PK_DIG[*pk_byte(w, r, c)][c % 3];
+        for (int64_t i = 0; i < n; i++) v[i] = x;
+    } else if (s == 1) {  // along a row: one byte per 3 columns, 64 bytes apart
+        const uint8_t *q = w->idx + (r >> 6) * w->groups * 64 + (r & 63);
+        int64_t i = 0;
+        for (; i < n && (c + i) % 3; i++) v[i] = PK_DIG[q[(c + i) / 3 * 64]][(c + i) % 3];
+        const uint8_t *b = q + (c + i) / 3 * 64;
+        for (; i + 3 <= n; i += 3, b += 64) {
+            const int8_t *d = PK_DIG[*b];
+            v[i] = d[0], v[i + 1] = d[1], v[i + 2] = d[2];
+        }
+        for (; i < n; i++) v[i] = PK_DIG[q[(c + i) / 3 * 64]][(c + i) % 3];
+    } else {  // along a column: digit c % 3 of consecutive bytes in each block of 64 rows
+        const uint8_t *q = w->idx + c / 3 * 64;
+        const int8_t *dg = &PK_DIG[0][c % 3];
+        int64_t bs = w->groups * 64;
+        for (int64_t i = 0; i < n; i++) v[i] = dg[3 * q[((r + i) >> 6) * bs + ((r + i) & 63)]];
+    }
+}
+
+// n trits (v, saturated to -1..1) written in place from the element at virtual pointer p, step s (as gather_pk).
+// A byte holds 3 trits of one matrix row: callers give each byte to one thread (fused passes: whole rows of a
+// view whose last axis runs along the matrix rows' columns, fz_needs_rows), and write a partly covered byte
+// digit by digit (read-modify-write), so the other trits of it are kept.
+__attribute__((unused)) static void scatter_pk(const opnd_t *o, char *p, int64_t s, int64_t n, const int64_t *v) {
+    const trits_t *w = o->pk;
+    int64_t r = (int64_t)((uintptr_t)p >> 32), c = (int64_t)((uintptr_t)p & 0xFFFFFFFFu);
+#define PK_T(x) ((x) > 0 ? 1 : (x) < 0 ? -1 : 0)
+    if (s == 1) {
+        uint8_t *q = w->idx + (r >> 6) * w->groups * 64 + (r & 63);
+        int64_t i = 0;
+        for (; i < n && (c + i) % 3; i++) {
+            uint8_t *b = q + (c + i) / 3 * 64;
+            int k = (int)((c + i) % 3);
+            *b = (uint8_t)(*b + (PK_T(v[i]) - PK_DIG[*b][k]) * PK_P3[k]);
+        }
+        uint8_t *b = q + (c + i) / 3 * 64;
+        for (; i + 3 <= n; i += 3, b += 64) *b = (uint8_t)(13 + PK_T(v[i]) + 3 * PK_T(v[i + 1]) + 9 * PK_T(v[i + 2]));
+        for (int k = 0; i < n; i++, k++) *b = (uint8_t)(*b + (PK_T(v[i]) - PK_DIG[*b][k]) * PK_P3[k]);
+    } else {  // along a column (or one element): digit c % 3 of each byte
+        for (int64_t i = 0; i < n; i++) {
+            int64_t rr = r + (s ? i : 0);
+            uint8_t *b = pk_byte(w, rr, c);
+            int k = (int)(c % 3);
+            *b = (uint8_t)(*b + (PK_T(v[i]) - PK_DIG[*b][k]) * PK_P3[k]);
+        }
+    }
+#undef PK_T
+}
+
 // a @ b with a ptrit operand the kernels take as it is (the whole matrix W or its transpose, the other
 // operand int8-valued): W x and x W^T per vector by the forward table-lookup kernel (rt_matmul: T-MAC NEON,
 // or Metal per TERN_DEVICE), W^T e and e W by the transposed walk (rt_matvec_t: NEON or Metal). Those are
@@ -3268,7 +3351,9 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     }
     tensor_t *o = new_like_shape(rd, j.rank, j.shape);
     // every input broadcasts to the result's shape (each op's operands broadcast to it)
-    if (rt_t_gpu_fused(prog, in, j.n_in, o)) return o;  // large integer work on the GPU (TERN_DEVICE), same bits
+    int any_pk = 0;  // (packed trits are read in place on the CPU only)
+    for (int64_t i = 0; i < j.n_in; i++) any_pk |= in[i]->dtype == D_PTRIT;
+    if (!any_pk && rt_t_gpu_fused(prog, in, j.n_in, o)) return o;  // large integer work on the GPU (TERN_DEVICE), same bits
     for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
     fz_plan(&j);
     j.out = operand(o, j.rank, j.shape);

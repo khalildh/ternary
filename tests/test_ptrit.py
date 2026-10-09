@@ -77,6 +77,11 @@ print(diff(p{k}, d{k}), ck(cast(p{k}, "int64")) == ck(cast(d{k}, "int64")))
 # elementwise ops read the trits (trit results), mixed with dense trits
 print(cast(p{k} + d{k}, "int8") == cast(d{k} + d{k}, "int8"), cast(-p{k} & d{k}, "int8") == cast(-d{k} & d{k}, "int8"),
       tsum(tsum(cast(abs(p{k}), "int64"))) == tsum(tsum(cast(abs(d{k}), "int64"))), cast(p{k}, "ptrit") == p{k})
+# fused chains read a ptrit leaf in place (whole, transposed, sliced, a row broadcast over rows, a column)
+print(tsum(tsum(cast(p{k}, "int64") * 3 - cast(d{k}, "int64") * 3)), tsum(tsum(cast(q{k}, "int64") * 2 - cast(dq{k}, "int64") * 2)),
+      tsum(tsum(cast(q{k}[{C // 3}..{C}], "int64") - cast(dq{k}[{C // 3}..{C}], "int64"))),
+      tsum(tsum(cast(p{k}, "int64") + cast(p{k}[{R // 2}], "int64") * 5)) == tsum(tsum(cast(d{k}, "int64") + cast(d{k}[{R // 2}], "int64") * 5)),
+      tsum(cast(q{k}[{C - 1}], "int64") * 7 + 1) == tsum(cast(dq{k}[{C - 1}], "int64") * 7 + 1))
 # @ on the packed matrix (W x, W^T e, x W^T, e W, W X, W^T E) against the dense trits
 let x{k} = ri8(1, {C}, {s})
 let e{k} = ri8(1, {R}, {s + 1})
@@ -146,7 +151,8 @@ def test_ptrit_interpreter_checks(tmp_path, monkeypatch):
     lines = out.splitlines()
     assert not any("false" in line for line in lines if not line.startswith("[")), out[-3000:]
     for k, (R, C) in enumerate(SHAPES):  # no element differs, read or after the writes
-        assert lines[k * 9].startswith(f"[{R}, {C}] {R} 0 "), lines[k * 9][:80]
+        assert lines[k * 10].startswith(f"[{R}, {C}] {R} 0 "), lines[k * 10][:80]
+        assert lines[k * 10 + 5].startswith("0 0 0 true true"), lines[k * 10 + 5]
 
 
 @native
