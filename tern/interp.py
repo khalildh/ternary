@@ -2,6 +2,7 @@
 
 import numpy as np
 
+import math
 import time
 
 from . import datatypes as D
@@ -10,6 +11,7 @@ from . import intops
 from . import intops_train
 from . import intops_bwd
 from . import maps
+from . import intops_params
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -85,6 +87,8 @@ def to_int(x):
     if isinstance(x, Trit):
         return x.v
     if type(x) is float:
+        if x != x or x in (math.inf, -math.inf):
+            raise TernError("cannot convert a non-finite float to int")
         return wrap(round(x))
     raise TernError(f"int() got {type_name(x)}")
 
@@ -189,6 +193,7 @@ def builtins(out, argv=()):
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
@@ -210,6 +215,7 @@ class Interpreter:
         self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
+        self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
         self.in_parallel = 0
         self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
         self.seed, self.sched = seed, None
@@ -627,8 +633,8 @@ class Interpreter:
         if ta is Trit:
             raise TernError(f"'{op}' is not defined on trits", pos)
         if ta is float:
-            if op == "/" and b == 0.0:
-                raise TernError("division by zero", pos)
+            if op == "/" and b == 0.0:  # IEEE 754, as compiled: +-inf, or nan for 0/0 and nan/0
+                return math.nan if a == 0.0 or a != a else math.copysign(math.inf, a) * math.copysign(1.0, b)
             if op == "+":
                 return a + b
             if op == "-":
@@ -684,6 +690,11 @@ class Interpreter:
         try:
             self.block(node.body, env)
             value = None
+            rv = self.returns_value.get(id(f.node))
+            if rv is None:
+                rv = self.returns_value[id(f.node)] = P.returns_value(f.node)
+            if rv:  # fell off the end of a function that returns a value on other paths
+                raise TernError(P.fell_off_msg(f.node.name), pos)
         except _Return as r:
             value = r.value
         if node.ret_ann is not None and not self.fits(node.ret_ann, value):

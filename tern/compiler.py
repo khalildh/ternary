@@ -88,6 +88,7 @@ RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, in
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 RUNTIME_INT_TRAIN_C = Path(__file__).with_name("rt_int_train.c")  # batched integer forward for training
 RUNTIME_INT_BWD_C = Path(__file__).with_name("rt_int_bwd.c")  # integer backward ops (tern/intref_bwd.py)
+RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer update of non-ternary params
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
@@ -367,6 +368,8 @@ class Checker:
         "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT, INT], "igrads"),
         "iaddc": ([INTS, INTS], INTS), "isat_count": ([], INT), "iqerr8": ([INTS, INT, INT, INT], "igrads"),
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
+        # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
+        "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
@@ -2082,9 +2085,45 @@ class CodeGen(DataGen):
         self.unit_ctors = {}  # label -> tag: static object of a constructor without fields
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
+        # Source positions of runtime errors, free on the hot path: every call emitted while
+        # compiling a node with a position gets a label at its return address, and the table
+        # (label, line, col, file) lets rt_error map the return addresses on the stack to the
+        # position of the innermost tern call site that failed (tern/rt.c, rt_error).
+        self.pos = None  # (line, col) or (line, col, file) of the node being compiled
+        self.pos_sites = []  # (label, pos)
+        self.files = {}  # source file path (None: the main file) -> DWARF / table file number
+        self.path = None  # the main file's path (for the debug line table), if known
+        self.func_ranges = []  # generated function symbols (DWARF subprograms: L<symbol> .. Lend<symbol>)
 
     def emit(self, *instrs):
-        self.lines.extend("    " + i for i in instrs)
+        for i in instrs:
+            if self.pos is not None and (i.startswith("bl ") or i.startswith("blr ")):
+                self.loc()
+                self.lines.append("    " + i)
+                self.labels += 1
+                label = f"Lpc{self.labels}"
+                self.lines.append(f"{label}:")
+                self.pos_sites.append((label, self.pos))
+            else:
+                self.lines.append("    " + i)
+
+    def file_no(self, pos):
+        f = pos[2] if len(pos) > 2 else None
+        if f not in self.files:
+            self.files[f] = len(self.files) + 1
+        return self.files[f]
+
+    def loc(self):
+        """A DWARF line-table entry for the current position (lldb maps instructions to tern lines)."""
+        if self.pos is not None and self.pos[0]:
+            self.lines.append(f"    .loc {self.file_no(self.pos)} {self.pos[0]} {self.pos[1]}")
+
+    def at(self, pos):
+        """Set the current source position; returns the previous one (restore with self.pos = old)."""
+        old = self.pos
+        if pos is not None:
+            self.pos = pos
+        return old
 
     def label(self, name):
         self.lines.append(f"{name}:")
@@ -2198,10 +2237,13 @@ class CodeGen(DataGen):
                 self.scopes = [globals_, {}]
             self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=closure)
         self.data_helpers()
-        out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
-        out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
+        table = self.position_table()
+        out = self.debug_files() + [".text", ".globl _main", ".p2align 2", "Ltext_start:"] + self.lines + MATVEC_KERNEL
+        out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    b _rt_error"]
+        out += ["Ltext_end:"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is unknown; use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
+        out += table + self.debug_info()
         # global slots sit between the two labels: the collector scans them as roots
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
@@ -2263,9 +2305,70 @@ class CodeGen(DataGen):
         else:
             self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
 
+    def debug_files(self):
+        """`.file` directives for the `.loc` line entries: the main file and imported modules."""
+        out = []
+        for f, no in self.files.items():
+            path = f or self.path or "<input>"
+            if path != "<input>":
+                path = str(Path(path).resolve())
+            out.append(f".file {no} {asm_string(path)}")
+        return out
+
+    def debug_info(self):
+        """A minimal DWARF compile unit over the whole text section, pointing at the line table the
+        assembler builds from the `.loc` directives: enough for lldb (after dsymutil, see build(),
+        `debug=True`) to map addresses to tern lines and to set breakpoints by file:line."""
+        if not self.files:
+            return []
+        path = self.path or "<input>"
+        name = Path(path).name
+        cwd = str(Path(path).resolve().parent) if self.path else os.getcwd()
+        return [
+            ".section __DWARF,__debug_abbrev,regular,debug", "Ldebug_abbrev:",
+            "    .byte 1, 0x11, 1",  # abbrev 1: DW_TAG_compile_unit, with children
+            "    .byte 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x10, 0x17",  # producer, language, name, stmt_list
+            "    .byte 0x1b, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0",  # comp_dir, low_pc (addr), high_pc (length)
+            "    .byte 2, 0x2e, 0",  # abbrev 2: DW_TAG_subprogram (a generated function), no children
+            "    .byte 0x11, 0x01, 0x12, 0x06, 0x03, 0x08, 0, 0",  # low_pc, high_pc, name
+            "    .byte 0",
+            ".section __DWARF,__debug_info,regular,debug", "Ldebug_info:",
+            ".set Ldebug_len, Ldebug_info_end-Ldebug_info_start", "    .long Ldebug_len", "Ldebug_info_start:",
+            "    .short 5", "    .byte 1, 8",  # DWARF 5, DW_UT_compile, 8-byte addresses
+            ".set Ldebug_abbrev_off, Ldebug_abbrev-Ldebug_abbrev", "    .long Ldebug_abbrev_off",
+            "    .byte 1", '    .asciz "tern"', "    .short 0x0c",  # producer; language: C99 (lldb knows it)
+            f"    .asciz {asm_string(name)}",
+            ".set Ldebug_line_off, Lline_table_start-Ldebug_line", "    .long Ldebug_line_off",
+            f"    .asciz {asm_string(cwd)}",
+            "    .quad Ltext_start", ".set Ldebug_text_len, Ltext_end-Ltext_start", "    .long Ldebug_text_len",
+            *(line for k, sym in enumerate(self.func_ranges) for line in (
+                "    .byte 2", f"    .quad {sym}", f".set Ldebug_fn{k}, Lend{sym}-{sym}", f"    .long Ldebug_fn{k}",
+                f"    .asciz {asm_string(sym[1:])}")),
+            "    .byte 0",  # end of the compile unit's children
+            "Ldebug_info_end:",
+            ".section __DWARF,__debug_line,regular,debug", "Ldebug_line:", "Lline_table_start:",
+        ]
+
+    def position_table(self):
+        """_tern_pos_table: {return address, line, col, file} per call site (rt_error in tern/rt.c);
+        _tern_pos_files: file names by number, NULL for the main file (its errors are "line:col: msg",
+        an imported module's "file:line:col: msg", as the interpreter's)."""
+        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites]
+        names = sorted(self.files.items(), key=lambda kv: kv[1])
+        out = [".section __TEXT,__cstring"]
+        out += [f"l_posfile{no}: .asciz {asm_string(f)}" for f, no in names if f]
+        out += [".section __DATA,__const", ".p2align 3", ".globl _tern_pos_files", "_tern_pos_files:", "    .quad 0"]
+        out += [f"    .quad l_posfile{no}" if f else "    .quad 0" for f, no in names]
+        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(self.pos_sites)}"]
+        out += [".globl _tern_pos_table", "_tern_pos_table:"]
+        for label, pos, no in sites:
+            out += [f"    .quad {label}", f"    .long {pos[0]}, {pos[1] | no << 20}"]
+        return out
+
     def function(self, symbol, params, stmts, epilogue, node=None, closure=False, prologue=None):
         """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
+        outer_pos, self.pos = self.pos, None
         self.frame_slots, self.epilogue = 0, epilogue
         self.free_regs, self.used_regs, self.cold = list(CALLEE_SAVED), set(), []
         incoming = [(p, f"x{i}") for i, p in enumerate(params)]
@@ -2291,6 +2394,9 @@ class CodeGen(DataGen):
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
+        if node is not None and P.returns_value(node):  # reported at the call site (rt_error's frame walk)
+            self.string(P.fell_off_msg(node.name))
+            self.emit("bl _rt_error")
         self.emit("mov x0, #0")
         body = self.lines[body_start:]
         uses_max = any("x28" in line for line in body)
@@ -2298,6 +2404,10 @@ class CodeGen(DataGen):
         pairs = sorted({(int(r[1:]) - 19) // 2 for r in saved})
         frame = (SAVE_AREA + 8 * self.frame_slots + 15) // 16 * 16
         self.lines[body_start:] = [f"{symbol}:"]
+        if node is not None and node.pos:  # the prologue belongs to the `fn` line
+            self.pos = node.pos
+            self.loc()
+            self.pos = None
         self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp", f"sub sp, sp, #{frame}")
         for k in pairs:
             self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
@@ -2313,6 +2423,9 @@ class CodeGen(DataGen):
             self.emit(f"ldp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
+        self.lines.append(f"Lend{symbol}:")
+        self.func_ranges.append(symbol)
+        self.pos = outer_pos
 
     # -- statements
     def block(self, node, value=True):
@@ -2450,9 +2563,11 @@ class CodeGen(DataGen):
         err = self.new_label("undef")
         self.emit(f"cbz {reg}, {err}")
         lines, self.lines = self.lines, []
+        old = self.at(node.pos)
         self.label(err)
         self.string(f"undefined name {name!r}")
         self.emit("bl _rt_error")
+        self.pos = old
         self.cold += self.lines
         self.lines = lines
 
@@ -2461,6 +2576,13 @@ class CodeGen(DataGen):
         return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor, P.TypeDecl, P.LetPat))
 
     def stmt(self, s):
+        old = self.at(s.pos)
+        if not isinstance(s, (P.Func, P.Block)):
+            self.loc()
+        self._stmt(s)
+        self.pos = old
+
+    def _stmt(self, s):
         match s:
             case P.Let(name=name, value=value):
                 self.expr(value)
@@ -2529,7 +2651,15 @@ class CodeGen(DataGen):
             self.emit(f"b.{cc if jump_if else INV_COND[cc]} {target}")
             return
         self.expr(node)
-        self.emit("cbz x0, Lerr_unknown", "cmp x0, #0", f"b.{'gt' if jump_if else 'lt'} {target}")
+        unknown = self.new_label("unknown")  # one stub per condition, so the error has its position
+        self.emit(f"cbz x0, {unknown}", "cmp x0, #0", f"b.{'gt' if jump_if else 'lt'} {target}")
+        lines, self.lines = self.lines, []
+        old = self.at(node.pos)
+        self.label(unknown)
+        self.emit("bl Lerr_unknown")
+        self.pos = old
+        self.cold += self.lines
+        self.lines = lines
 
     # -- expressions (result in x0)
     def type(self, node):
@@ -2663,6 +2793,11 @@ class CodeGen(DataGen):
             self.emit(f"cmp {a}, {self.rhs(b, rc)}")
 
     def expr(self, node):
+        old = self.at(node.pos)
+        self._expr(node)
+        self.pos = old
+
+    def _expr(self, node):
         c = self.const(node)
         if c is not None:
             self.emit(*mov_imm("x0", c))
@@ -2764,7 +2899,8 @@ class CodeGen(DataGen):
                     self.normalize(a, b, rc)
                     self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
-                staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) or self.std_may_fail(a) for a in args[1:])
+                # an argument that may fail must fail before anything is printed, as in the interpreter
+                staged = len(args) > 1 and any(not self.simple(a) for a in args[1:])
                 locked = self.ck.uses_tasks  # one print is one line: evaluate everything, then lock stdout
                 staged = staged or (locked and len(args) > 0)
                 if staged:  # evaluate every argument before printing anything
@@ -3452,14 +3588,17 @@ def compile_source(src, path=None):
     prog = load_program(src, path)
     checker = Checker()
     checker.program(prog)
-    return CodeGen(checker).program(prog)
+    gen = CodeGen(checker)
+    gen.path = path
+    return gen.program(prog)
 
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C]
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C,
+            RUNTIME_INT_PARAMS_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -3491,15 +3630,23 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
-def build(src, out, path=None):
+def build(src, out, path=None, debug=False):
+    """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
+    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
+        if debug:  # dsymutil reads the debug info from the object file the executable was linked from
+            obj = Path(tmp) / "prog.o"
+            subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
+            s = obj
         subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
                         *(a for f in FRAMEWORKS for a in ("-framework", f)),
                         *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
+        if debug:
+            subprocess.run(["dsymutil", str(out)], check=True)
     return asm
 
 
@@ -3509,6 +3656,7 @@ def main():
     p.add_argument("-o", "--output", help="executable path (default: file name without .tern)")
     p.add_argument("-S", action="store_true", help="print the assembly instead of building")
     p.add_argument("--run", action="store_true", help="run the executable after building")
+    p.add_argument("-g", action="store_true", help="write DWARF line info (file.dSYM) for lldb")
     argv = sys.argv[1:]  # after `--`: the program's arguments for --run (what args() returns)
     prog_args = argv[argv.index("--") + 1:] if "--" in argv else []
     args = p.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
@@ -3518,11 +3666,36 @@ def main():
             print(compile_source(src, args.file), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
-        build(src, out, args.file)
-    except TernError as e:  # errors in imported modules already name their file
-        sys.exit(str(e) if e.file else f"{args.file}:{e}")
+        build(src, out, args.file, debug=args.g)
+    except TernError as e:  # rendered like the interpreter's: file:line:col, source line, caret, hint
+        sys.exit(render_error(e, args.file))
     if args.run:
-        sys.exit(subprocess.run([str(out.resolve()), *prog_args]).returncode)
+        sys.exit(run_rendered([str(out.resolve()), *prog_args], args.file))
+
+
+def run_rendered(cmd, path):
+    """Run a compiled program; a runtime error is rendered like the interpreter's (`python -m tern`):
+    file:line:col, the source line, a caret and a hint. Returns the exit status, or the rendered
+    error (for sys.exit, which prints it and exits with status 1)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        errfile = Path(tmp) / "error"
+        code = subprocess.run(cmd, env={**os.environ, "TERN_ERROR_FILE": str(errfile)}).returncode
+        if not errfile.exists():
+            return code
+        file, _, text = errfile.read_text().partition("\n")
+    e = TernError(text)
+    e.file = file or None
+    return render_error(e, path)
+
+
+def render_error(e, path):
+    """A TernError as `python -m tern` shows it; errors in imported modules name their own file."""
+    from .diagnostics import explain
+    try:
+        src = Path(e.file or path).read_text()
+    except OSError:
+        src = ""
+    return explain(e, src, e.file or path)
 
 
 if __name__ == "__main__":
