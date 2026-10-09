@@ -519,9 +519,26 @@ At F = 16 the integer memories are indistinguishable from float, including learn
 still cost < 0.03 and learning still works (stochastic rounding), coarser. `tests/test_triadic_lm.py::
 test_integer_memories` (within 0.01 of float, interpreted == compiled bit for bit).
 
+## 21. int8 projections (`TRIADIC_W8=1`)
+
+Every projection and the tied head as int8 weights (absmax per output row) times int8 activations (absmax
+per vector), exact in int64 (SDOT), rescaled once. With integer memories as well, every matrix product and
+every cube read / write of the model is integer; the per-vector scalars (norms, sigmoid, code thresholds,
+the softmax for learning) are float.
+
+| | loss new / old | after 2 passes of writes (η 0.1): new / old |
+|---|---|---|
+| float | 5.720 / 5.689 | 4.413 / 5.712 |
+| int8 projections | 5.750 / 5.723 | 4.419 / 5.738 |
+| int8 projections + int32 cubes, F = 16 | 5.746 / 5.724 | 4.476 / 5.751 |
+| int8 projections + int32 cubes, F = 12 | 5.746 / 5.722 | 4.474 / 5.748 |
+
++0.03 nats for integer matrix work; learning still works. Greedy tokens diverge from float after the first
+one (this 100k-token model has many near-ties). `tests/test_triadic_lm.py::test_integer_memories`.
+
 ## Open
 
-- Integer projections (BitLinear / int8, the repo's integer spec) so the whole forward is integer;
+- Integer scalars too (isqrt RMSNorm, iexp sigmoid / softmax): a forward with no floats at all;
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
