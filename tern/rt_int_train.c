@@ -34,7 +34,7 @@ int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
 // break-even work (multiply-adds) for TERN_DEVICE=auto (docs/gpu_training.md)
-#define GPU_MIN_BL ((int64_t)1 << 30)  // the multicore NEON kernel keeps up with the GPU below (measured)
+#define GPU_MIN_BL ((int64_t)1 << 27)  // matrix units vs multicore NEON: ~even at 2^27 (examples/bench_mma.tern)
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
 #define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26)  // ~even with the multicore CPU at 2^26 (N 64, V 8192, D 128)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;

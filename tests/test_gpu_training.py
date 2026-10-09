@@ -350,3 +350,44 @@ def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
         assert 16129 * 140000 >= 2**31  # the int32 sums did wrap
     else:
         assert interp(ROOT / "tests" / "gpu_mma.tern", *args) == cpu
+
+
+MMA_RANGE = """
+let M = load_imodel("{m}")
+let L = M.layers[0]
+let D = len(M.norm)
+let T = 40
+let x = ints_zeros(T * D)
+parallel for i in 0..T * D {{ x[i] = 3000000 }}
+let h = inorm_seq(x, L.attn_norm)
+h.q[5] = {qv}
+let e = ints_zeros(T * 8)
+e[7] = {ev}
+print(len(matvec_t(L.gate.w, e)), len(outer_acc8(e, h.q, 8)))
+print(len(ibitlinear_seq(L.gate, h)))
+"""
+
+
+@pytest.mark.parametrize("qv,ev,msg", [(127, 127, None), (127, -128, None), (127, 128, "matvec_t: values must be int8"),
+                                       (127, -129, "matvec_t: values must be int8"),
+                                       (128, 0, "outer_acc8: values must be int8"),
+                                       (-128, 0, "ibitlinear_seq: activations must be int8"),
+                                       (127, 0, "irescale: accumulator out of range")])
+def test_mma_range_errors(tmp_path, qv, ev, msg):
+    """The matrix-unit kernels' range checks (int8 inputs, the rescale's accumulator bound |acc| < 2^19):
+    the CPU's errors, in its order, with TERN_DEVICE=gpu."""
+    dim = 4160 if msg and "irescale" in msg else 80  # gate rows of all +1 trits: 127 * 4160 >= 2^19
+    m = I.init_model(67, dim, 1, 8, 8, seed=1)
+    if dim == 4160:
+        m["layers.0.gate.codes"][:] = 1
+    np.savez(tmp_path / "m.npz", **m)
+    src = tmp_path / "r.tern"
+    src.write_text(MMA_RANGE.format(m=tmp_path / "m.npz", qv=qv, ev=ev))
+    exe = tmp_path / "r"
+    build(src.read_text(), str(exe), str(src))
+    for device in ("cpu", "gpu"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "TERN_DEVICE": device})
+        if msg is None:
+            assert r.returncode == 0 and r.stdout == f"{40 * dim} {8 * dim}\n320\n", (device, r.stdout, r.stderr)
+        else:
+            assert r.returncode != 0 and msg in r.stderr, (device, r.stderr)
