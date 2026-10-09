@@ -859,6 +859,8 @@ let y = matvec(W, x)
 print(y[0], y[1], len(matmul(W, x)), matvec_t(W, y)[2])   # expect: -2 12 2 14
 ```
 
+Float-free trainer (`docs/integer_trainer.md`, `examples/train_int.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale`; integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`).
+
 ## 20. User-defined types, tuples and pattern matching
 
 `type` declares a record (named fields, annotated types) or a sum type (constructors with

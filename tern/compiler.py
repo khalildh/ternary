@@ -88,6 +88,7 @@ RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, in
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 RUNTIME_INT_TRAIN_C = Path(__file__).with_name("rt_int_train.c")  # batched integer forward for training
 RUNTIME_INT_BWD_C = Path(__file__).with_name("rt_int_bwd.c")  # integer backward ops (tern/intref_bwd.py)
+RUNTIME_INT_STEP_C = Path(__file__).with_name("rt_int_step.c")  # float-free trainer support (tern/intops_step.py)
 RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer update of non-ternary params
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
@@ -369,6 +370,12 @@ class Checker:
         "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT, INT], "igrads"),
         "iaddc": ([INTS, INTS], INTS), "isat_count": ([], INT), "iqerr8": ([INTS, INT, INT, INT], "igrads"),
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
+        # float-free trainer support (tern/rt_int_step.c, tern/intops_step.py); each lowers to `bl _rt_<name>`
+        "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
+        "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
+        "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
+        "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
+        "iembed_put": (["imodel", INTS, INTS], INT), "iset_scale": (["ibitlinear", INT], INT),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
@@ -3720,7 +3727,7 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C,
-            RUNTIME_INT_PARAMS_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
