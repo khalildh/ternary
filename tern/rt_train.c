@@ -54,6 +54,8 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
     int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
 } rt_gemm_job;
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
+int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
+int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int64_t in, int64_t *dw);
 #define GPU_MIN_MT ((int64_t)1 << 26)  // break-even work for TERN_DEVICE=auto (docs/gpu_training.md)
 #define GPU_MIN_O8 ((int64_t)1 << 27)
 
@@ -358,7 +360,11 @@ static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t 
 ints_t *rt_matvec_t(const trits_t *w, const ints_t *e) {
     int64_t T = tokens_of(e, w->rows, "matvec_t");
     if (w->rows && w->cols && rt_gpu_route(T * w->rows * w->cols, GPU_MIN_MT)) {
-        check_int8(e, "matvec_t");
+        ints_t *dx = ints_new(T * w->cols);  // the matrix-unit kernel (tern/metal/imma.metal)
+        int f = rt_tmm_gpu(w, e->v, T, 1, -128, dx->v, NULL);
+        if (f > 0) FAIL("matvec_t: values must be int8");
+        if (f >= 0) return dx;
+        check_int8(e, "matvec_t");  // TERN_METAL_MMA=0: the older mm_* kernel
         return rt_matmul_t_gpu(w, e);
     }
     int8_t *e8 = ints_to_int8(e, "matvec_t");
@@ -607,9 +613,12 @@ ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out) {
     int64_t in = X->len / T;
     if (out && in && rt_gpu_route(T * out * in, GPU_MIN_O8)) {
         // dW[o][c] = sum_t E[t][o] X[t][c]: int8 products, int32 sums (as SDOT)
-        check_int8(E, "outer_acc8");
-        check_int8(X, "outer_acc8");
         ints_t *y = ints_new(out * in);
+        int f = rt_i8mm_gpu(E->v, X->v, T, out, in, y->v);  // the matrix units (tern/metal/imma.metal)
+        if (f > 0) FAIL("outer_acc8: values must be int8");
+        if (f >= 0) return y;
+        check_int8(E, "outer_acc8");  // TERN_METAL_MMA=0: the older gemm_i8 kernel
+        check_int8(X, "outer_acc8");
         rt_gemm_job g = {0, E->v, X->v, NULL, y->v, E->len, X->len, y->len, 0, out, in, T, 1, out, in, 1, in};
         rt_gemm_gpu(&g, 1);
         return y;
