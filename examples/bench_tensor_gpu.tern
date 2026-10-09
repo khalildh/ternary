@@ -1,0 +1,119 @@
+# Tensor ops on the CPU vs the GPU, per call (best of R, us): the integer `@` products of the tensor
+# trainer at the smoke shapes (examples/train_int_tensor.tern: N = 1024 tokens, D 128, F 352, V 8192,
+# attention as 32 heads of 128 x 32) and fused elementwise chains by kind and size. Run it compiled
+# with TERN_DEVICE=cpu and with TERN_DEVICE=gpu (alternate them on a shared machine): the `auto`
+# thresholds in tern/rt_tensor.c (GPU_MIN_*) and tern/rt_gpu_lang.m (TERN_GPU_FUSED_AUTO) come from
+# these timings.
+
+fn best(xs) {
+    let b = xs[0]
+    for x in xs { if x < b { b = x } }
+    return b / 1000
+}
+fn r8(r, c, s) { return cast(rshr(rand32([r, c], s, 1), 24) - 128, "int8") }
+fn rt(r, c, s) { return cast(rshr(rand32([r, c], s, 2), 30) - 1, "trit") }
+fn r64(r, c, s, bits) { return rshr(rand32([r, c], s, 3) * rand32([r, c], s, 4) - 2305843009213693952, 62 - bits) }
+
+let R = 7
+let N = 1024
+let V = 8192
+let D = 128
+let F = 352
+let x = r8(N, D, 1)
+let xf = r8(N, F, 2)
+let wq = rt(D, D, 3)
+let wg = rt(F, D, 4)
+let wd = rt(D, F, 5)
+let wgt = contiguous(transpose(wg))
+let E8 = r8(V, D, 6)
+let dl = r64(N, V, 7, 34)
+let dlt = contiguous(transpose(r64(N, V, 8, 34)))
+let eD = r8(D, N, 9)
+let eF = r8(F, N, 10)
+let xt = contiguous(transpose(x))
+let qv = reshape(r64(32 * 128, 32, 11, 15), [32, 128, 32])
+let p = reshape(r64(32 * 128, 128, 12, 15), [32, 128, 128])
+let names = ["BitLinear fwd 128x128", "BitLinear fwd 352x128", "BitLinear fwd 128x352", "dx 352->128", "dW 128x128",
+             "dW 352x128", "dW 128x352", "head logits", "head dh", "head dE", "attention q k", "attention p v"]
+let T = []
+for _ in 0..len(names) { push(T, []) }
+for _ in 0..R {
+    let c = clock_ns()
+    let y = x @ transpose(wq)
+    push(T[0], clock_ns() - c)
+    c = clock_ns()
+    y = x @ transpose(wg)
+    push(T[1], clock_ns() - c)
+    c = clock_ns()
+    y = xf @ transpose(wd)
+    push(T[2], clock_ns() - c)
+    c = clock_ns()
+    y = xf @ transpose(wgt)
+    push(T[3], clock_ns() - c)
+    c = clock_ns()
+    y = eD @ transpose(xt)
+    push(T[4], clock_ns() - c)
+    c = clock_ns()
+    y = eF @ transpose(xt)
+    push(T[5], clock_ns() - c)
+    c = clock_ns()
+    y = eD @ transpose(contiguous(transpose(xf)))
+    push(T[6], clock_ns() - c)
+    c = clock_ns()
+    y = x @ transpose(E8)
+    push(T[7], clock_ns() - c)
+    c = clock_ns()
+    y = dl @ E8
+    push(T[8], clock_ns() - c)
+    c = clock_ns()
+    y = dlt @ x
+    push(T[9], clock_ns() - c)
+    c = clock_ns()
+    let z = qv @ transpose(qv, [0, 2, 1])
+    push(T[10], clock_ns() - c)
+    c = clock_ns()
+    z = p @ qv
+    push(T[11], clock_ns() - c)
+}
+for i in 0..len(names) { print(names[i], best(T[i])) }
+
+# fused elementwise chains over rows x 2048 elements
+for rows in [32, 128, 512, 2048] {
+    let C = 2048
+    let a = rand32([rows, C], 1, 1) - 2147483648
+    let b = rand32([rows, C], 2, 2) - 2147483648
+    let s = rand32([C], 2, 2)
+    let a8 = cast(rshr(a, 24), "int8")
+    let b8 = cast(rshr(b, 24), "int8")
+    let a32 = cast(rshr(a, 4), "int32")
+    let b32 = cast(rshr(b, 4), "int32")
+    let U = [[], [], [], [], [], [], [], []]
+    for _ in 0..R {
+        let c = clock_ns()
+        let y = a + b - a + b - a
+        push(U[0], clock_ns() - c)
+        c = clock_ns()
+        y = a * b * a * b * a
+        push(U[1], clock_ns() - c)
+        c = clock_ns()
+        y = rshr(rshr(a * s, 16) * b, 20)
+        push(U[2], clock_ns() - c)
+        c = clock_ns()
+        y = clamp(rshr(a * s, 16), -65536, 65536)
+        push(U[3], clock_ns() - c)
+        c = clock_ns()
+        let y8 = a8 + b8 - a8 + b8 - a8
+        push(U[4], clock_ns() - c)
+        c = clock_ns()
+        let y32 = a32 + b32 - a32 + b32 - a32
+        push(U[5], clock_ns() - c)
+        c = clock_ns()
+        y = iexp(-abs(rshr(a, 12))) + b
+        push(U[6], clock_ns() - c)
+        c = clock_ns()
+        let m = where(gt(a, b), a, b) - s
+        push(U[7], clock_ns() - c)
+    }
+    print(rows * C, "elements: add4", best(U[0]), "mul4", best(U[1]), "rshr-mul", best(U[2]), "mul-clamp", best(U[3]),
+          "add4 int8", best(U[4]), "add4 int32", best(U[5]), "iexp", best(U[6]), "where", best(U[7]))
+}

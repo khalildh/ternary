@@ -41,6 +41,29 @@ program is unchanged for them; their argument checks (int8 ranges, accumulator b
 error messages stay the CPU's. The tern-written ops are chosen in train_int.tern (`tg(n)`, from
 `TERN_DEVICE`); they return their saturation counts, which the program adds to `isat_count()`.
 
+### The trainer written with tensors (examples/train_int_tensor.tern)
+
+The tensor trainer has no model builtins to route; its products are tensor `@` and its elementwise
+work fused tensor expressions, which choose the device themselves (tern/rt_tensor.c
+`t_matmul_gpu`, tern/rt_gpu_lang.m `rt_t_gpu_fused`; tern/README.md "Tensors"):
+
+| op (per step) | tensor expression | on the GPU as | `auto` uses the GPU from |
+|---|---|---|---|
+| BitLinear forward, dx | `h.q @ transpose(L.w)`, `qe @ transpose(L.wt)` (int8 @ transposed trits) | `rt_matmul_gpu` (`mma_*` matrix units / `mm_*`), the int8 rows widened once | 2^27 multiply-adds (smoke: CPU) |
+| trits @ int8 columns, transposed trit views | `w @ x`, `transpose(w) @ x` | `rt_matmul_gpu` / `rt_matmul_t_gpu` | 2^27 |
+| int8 dW = Σ_t e_t ⊗ x_t | `qwᵀ @ h.q` (int8 @ int8) | `tmm_8_8` (tern/metal/tmm.metal: int8 read as is, float sums flushed every 1024 terms) | 2^26 (smoke: 352 × 128 only) |
+| head logits | `h.q @ transpose(E8)` (int8 @ int8) | `tmm_8_8` | 2^26 |
+| head backward dh, dE | `rshr(dl * ES, 16) @ E8`, `(…)ᵀ @ h.q` (int64 @ int8) | `tmm_64_8`: 13-bit pieces of the int64 operand on the float matrix units, K split over threadgroups | 2^24 |
+| attention q kᵀ, p v, and their backward | batched `(B, H, T, ·)` views (int64 @ int64) | `tmm_64_64`: 12- / 8-bit pieces, as many as the values need (int16 values: 2 × 2) | 2^24 |
+| fused elementwise chains | any integer expression without division | one generated kernel per program | ≥ 2^18 elements and elements × cost ≥ 2^23 (cost: 1 per op, 3 per multiply, 8 per `iexp`, + 2 for narrow dtypes): the (N, V) head / loss chains |
+| reductions, `take`, `scatter_add`, `rand32`, norms on (N) vectors, the trit update, the parameter rule | | CPU (multicore) | — |
+
+`uv run python -m phase2.check_train_int exact --prog tensor --devices cpu,gpu,auto` (and
+`--err-dw 1`): same log, model 71/71 and trit states 28/28 arrays as the reference, for every
+device. Smoke preset, 30 steps: cpu, auto and gpu equal to the builtin trainer (log, 71/71, 28/28).
+Speed (tern/README.md "Tensors", load 8–12, medians of 5 alternated rounds): tensor trainer
+`auto` 188 → 126 ms per step (cpu 232; builtin `auto` 58); the head backward 76 → 17 ms.
+
 ## Bit-exactness evidence
 
 - `tests/test_gpu_training.py`: every routed builtin on awkward shapes (T = 5, 77, 130; widths
@@ -208,6 +231,16 @@ at most those 6 %: the tern program consumes each result before issuing the next
 rescaled before dW's errors are quantized), so it needs an asynchronous result type or fused
 builtins, not done. A tern `gpu parallel for` is one command buffer each (~0.23 ms), a GPU
 reduction ~0.56 ms (it reads back per-threadgroup partials).
+
+**Keeping data on the GPU is not needed**: memory is unified, and every array was already read
+and written in place (no copies, no round trips). What a call did pay was *mapping*: a fresh
+`newBufferWithBytesNoCopy` buffer per call and operand costs ~25 µs per MB at its first use (a
+standalone test: 64 MB in + 64 MB out, 3-7 ms per call with fresh buffers vs ~1 ms with one
+persistent buffer, same 0.6 ms of GPU time). The runtimes now map the collector's heap in
+persistent 512 MB windows (tern/rt_metal.m `heap_view`, shared with tern/rt_gpu_lang.m), so only
+memory outside the heap (model weights, mmap'd files) is mapped per call. Waits poll the command
+buffer for up to `TERN_GPU_SPIN_US` (20 ms) before blocking, since a blocked thread wakes late
+when every core is busy.
 
 ## Language extensions (general, documented in docs/LANGUAGE.md §14)
 

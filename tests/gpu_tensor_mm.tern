@@ -1,0 +1,62 @@
+# Integer tensor `@` on awkward shapes, transposed / strided views, batches and edge values: one
+# checksum per product (tests/test_tensor_gpu.py runs it interpreted and compiled with TERN_DEVICE=cpu,
+# gpu and auto: every line must be the same). Shapes are not multiples of the kernels' 64 x 64 tiles,
+# 16-element K slices or 3-column trit groups.
+
+fn ck(y: tensor[int64, _]) -> int {       # a checksum of every element (int64 wrapping sums)
+    let f = reshape(y, [-1])
+    let w = rand32([len(f)], 99, 1) - 2147483648
+    return tsum(f * w) % 1000000007 + tsum(f) % 1000003
+}
+fn r8(r, c, s) { return cast(rshr(rand32([r, c], s, 1), 24) - 128, "int8") }
+fn rt(r, c, s) { return cast(rshr(rand32([r, c], s, 2), 30) - 1, "trit") }
+# int64 values of `bits` magnitude bits (bits = 62: the whole int64 range)
+fn r64(r, c, s, bits) { return rshr(rand32([r, c], s, 3) * rand32([r, c], s, 4) - 2305843009213693952, 62 - bits) }
+
+let shapes = [[5, 77, 130], [64, 128, 64], [70, 1056, 24], [130, 40, 67], [1, 300, 9], [33, 2000, 3]]
+for sh in shapes {
+    let M = sh[0]
+    let K = sh[1]
+    let N = sh[2]
+    let a8 = r8(M, K, 1)
+    let b8 = r8(K, N, 2)
+    let bt8 = r8(N, K, 3)
+    let w = rt(N, K, 4)
+    let wk = rt(K, N, 5)
+    let a64 = r64(M, K, 6, 40)
+    let b64 = r64(K, N, 7, 20)
+    let big = r64(M, K, 8, 62)
+    let bigb = r64(K, N, 9, 62)
+    print(sh, ck(a8 @ b8), ck(a8 @ transpose(bt8)), ck(a8 @ transpose(w)), ck(a8 @ wk), ck(transpose(wk) @ transpose(a8)),
+          ck(w @ transpose(a8)), ck(a64 @ b8), ck(a8 @ b64), ck(a64 @ b64), ck(big @ bigb), ck(big @ b8),
+          ck(transpose(b64) @ transpose(a64)), ck(a64 @ transpose(b64)[0]), ck(a64[M - 1] @ b64),
+          ck(cast(a64, "int32") @ cast(b64, "int16")), ck(contiguous(transpose(a8)) @ transpose(contiguous(transpose(a8)))))
+}
+
+# int64 x int8 around the 13-bit piece boundaries, int64 x int64 around the 12- / 8-bit ones
+for bits in [7, 8, 11, 12, 13, 24, 25, 26, 38, 39, 50, 61, 62] {
+    let A = r64(37, 333, bits, bits)
+    let B = r64(333, 29, bits + 100, bits)
+    print(bits, ck(A @ r8(333, 29, 5)), ck(r8(29, 37, 6) @ A), ck(A @ B), ck(transpose(B) @ transpose(A)))
+}
+
+# int8 sums beyond 2^24 (the float partial sums must be flushed in time): -128 * -128 over K = 4100
+let m8 = cast(zeros("int64", [3, 4100]) - 128, "int8")
+let p8 = cast(zeros("int64", [4100, 2]) + 127, "int8")
+print(m8 @ transpose(m8), m8 @ p8, ck(m8 @ cast(r64(4100, 5, 1, 7), "int8")))
+
+# batches: attention-like (B, H, T, hd) views of (N, D) rows, broadcast batch axes, a rank-1 operand
+let q = r64(2 * 3 * 17, 24, 11, 15)
+let k = r64(2 * 3 * 17, 24, 12, 15)
+let qh = transpose(reshape(q, [2, 17, 3, 24]), [0, 2, 1, 3])
+let kh = transpose(reshape(k, [2, 17, 3, 24]), [0, 2, 1, 3])
+let s = qh @ transpose(kh, [0, 1, 3, 2])
+print(ck(s), ck(transpose(qh, [0, 1, 3, 2]) @ kh), ck(qh @ r64(24, 5, 13, 30)), ck(rshr(s, 9) @ kh), ck(qh @ r64(1, 24, 14, 30)[0]))
+print(ck(reshape(r64(15, 40, 15, 20), [3, 1, 5, 40]) @ reshape(r64(2 * 40, 7, 16, 20), [2, 40, 7])))
+
+# edge values
+let ext = tensor([[-128, 127, -128], [127, -128, 0]], "int8")
+let e64 = tensor([[-4611686018427387904, 4611686018427387903, 1], [-1, 3, 4611686018427387903]], "int64") * 2 +
+          tensor([[0, 1, 0], [0, 0, 1]], "int64")
+print(ext @ transpose(ext), e64 @ transpose(e64), e64 @ transpose(cast(ext, "int64")), e64 @ transpose(ext))
+print(zeros("int64", [0, 5]) @ r64(5, 3, 1, 9), zeros("int8", [4, 0]) @ zeros("int8", [0, 3]))

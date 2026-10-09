@@ -283,7 +283,7 @@ All variants return the same integers, bit for bit (they are exact sums); the in
 How it works (`tern/rt_metal.m`, kernels in `tern/metal/matmul.metal`):
 
 - **Lazy.** Every program links `rt_metal.o` with `-framework Metal -framework Foundation` (Accelerate already loads both at launch, so linking them costs nothing extra). At load time the runtime only installs the matvec hook; the device, queue, kernel library and pipelines are created at the first GPU call (~25 ms with the system's shader cache warm; ~0.7 s the very first time the source is compiled on a machine; the first dispatch then takes a few ms more). `TERN_METAL_LOG=1` prints initialization and per-call times (total, encode, GPU) to stderr.
-- **Zero-copy.** The GPU reads the weights in their CPU layout (`trits_t.idx`, see `kernels.py`), reads the activations as the `ints`' int64 data and writes the int64 result straight into a fresh `ints`: no staging copies, no repacking, no weight cache. Buffers are `newBufferWithBytesNoCopy` views of the whole 16 KB pages around an object (pointer rounded down, end rounded up, the object's offset passed as the buffer offset), so objects need no special alignment; the memory is the collector's heap (one mmap, never unmapped) or never-freed malloc blocks (model weights), so those pages stay mapped. The GPU touches only the object's bytes and the CPU waits for the command buffer, so neighbours on a shared page are unaffected. Views are made per call (making them and encoding the dispatch takes ~20-30 µs) and not cached, because a collected object's memory is reused.
+- **Zero-copy.** The GPU reads the weights in their CPU layout (`trits_t.idx`, see `kernels.py`), reads the activations as the `ints`' int64 data and writes the int64 result straight into a fresh `ints`: no staging copies, no repacking, no weight cache. Apple Silicon's memory is unified, so the GPU reads and writes the CPU's pages directly; it only needs `newBufferWithBytesNoCopy` buffers that map them into its address space. Objects in the collector's heap (one 64 GB mmap'd reservation whose pages are never unmapped) use **persistent windows**: window i maps [base + i·256 MB, base + (i + 2)·256 MB), is made at its first use and kept, so every object up to 256 MB lies inside one, at an offset. Mapping costs time in proportion to the buffer's length (~25 µs per MB measured, paid at the first command that uses the buffer): a buffer per call cost 3-4 ms for a 64 MB tensor and its result, more than the kernels themselves; a window pays it once. Other memory (never-freed malloc blocks such as model weights, mmap'd `.npz` files, larger objects) gets a buffer per call over the whole 16 KB pages around the object (pointer rounded down, end rounded up, the object's offset passed as the buffer offset). The GPU touches only the object's bytes and the CPU waits for the command buffer, so neighbours on a shared page are unaffected. Waiting polls the command buffer's status for up to `TERN_GPU_SPIN_US` (20 ms) before blocking: a blocked thread is woken late when every core is busy.
 - **Multiplication-free.** As on the CPU (T-MAC style): for each group of 3 columns and each token, a threadgroup builds the 27-entry table `t0·x0 + t1·x1 + t2·x2` in threadgroup memory with adds and negations, then each weight byte costs one lookup + one add per token; int32 accumulators (so cols ≤ 2²³), int8 range checked on the GPU. Kernel instances differ in tokens per thread, rows per threadgroup and a K split inside the threadgroup (summed through threadgroup memory); the host picks one by T (`TERN_METAL_CONFIG=i` overrides, for tuning).
 - **Transposed.** `matmul_t_gpu` first rebuilds the idx layout of Wᵀ on the GPU (one thread per output byte, into a grow-only private scratch buffer), then runs the same kernel, in one command buffer.
 
@@ -372,7 +372,26 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   products → a threaded int64 loop (operands made dense int64 first when needed); floats → a
   threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
   Accelerate's sgemm is not used: its summation order is unspecified, so it would break
-  bit-identity (an opt-in fast float path is future work).
+  bit-identity (an opt-in fast float path is future work). **On the GPU** (`t_matmul_gpu`, before
+  the CPU paths; `TERN_DEVICE=gpu`: every integer product, `auto`: from the work M·N·K measured to
+  win, `GPU_MIN_*`): a 2-D trit matrix (dense, or a transposed view of a dense one) with an int8
+  matrix goes to the BitLinear kernels' host entry points `rt_matmul_gpu` / `rt_matmul_t_gpu`
+  (the matrix-unit `mma_*` kernels, or `mm_*` for few tokens; the int8 operand is widened to int64
+  vectors once), from 2^27; every other integer product (int8 / trit / int64 operands, batched with
+  broadcast batch axes, rank-1 operands, any strides, so views are read in place and never copied)
+  goes to `tmm` (tern/metal/tmm.metal, host `rt_tensor_mm_gpu`): 64 × 64 output tiles on the 8 × 8
+  simdgroup float matrices, each int64 operand split into 13-bit pieces (12 / 8 bits when both
+  are int64; the low pieces unsigned, the top one signed), so every product of two pieces is below
+  2^20 and every float sum of a 16-element K slice below 2^24: exact in any order; the slice's
+  sums are added as integers, shifted by the pieces' weights, into int64 accumulators (wrapping
+  like the CPU). The number of pieces is taken per threadgroup and slice from the values loaded
+  (a SIMD max of their bit lengths), so int16-sized attention values cost 2 × 2 passes, not 5 × 8;
+  int8 × int8 runs 64 slices in float before each flush (|a b| ≤ 2^14). K is split over
+  threadgroups (partial sums added by `tmm_sum`) when the output has too few tiles. `auto` from
+  2^26 (int8 × int8) / 2^24 (int64) multiply-adds. Tests: tests/test_tensor_gpu.py
+  (tests/gpu_tensor_mm.tern: awkward shapes, transposed / strided views, batches, int64 values at
+  every piece boundary and over the whole range, int8 sums beyond 2^24; gpu == auto == cpu ==
+  the interpreter, and the Metal log shows every kernel kind ran).
 - **Fusion** (`TensorGen.maybe_fuse`). A tree of at least two elementwise ops (`+ - * / & |`,
   unary `-` / `rot`, `abs sign min max floordiv clamp rshr shl cast`) whose leaves are any other
   expressions becomes one program in `.data` (`[n_in, n_ins, input dtypes, {op, dtype, a, b, c,
@@ -384,18 +403,29 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   generated code then runs the same ops one by one from the stacked leaves, each call labelled
   with its own operator's position, so the error (or the empty result) is exactly the unfused
   one. `TERN_FUSE=0` at compile time disables fusion.
-- **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` (≥ 2^22
-  element-ops) a fused program of integer dtypes without division runs on Metal
-  (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL generated from the program at first use (cached;
-  `long` arithmetic with the same saturation / wrap / rshr helpers), one thread per output
-  element, inputs read in place through their strides (no-copy buffers over the GC pages), a
-  failing element sets a flag and the CPU path takes over. Floats stay on the CPU (Metal's float
-  division and conversions are not guaranteed to round like IEEE / numpy). Matrix products use
-  the existing Metal BitLinear kernels through `TERN_DEVICE` as before.
+- **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` a fused
+  program of integer dtypes without division runs on Metal (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL
+  generated from the program at first use (cached; `long` arithmetic with the same saturation /
+  wrap / rshr helpers), one thread per output element, inputs read in place through their strides
+  (persistent no-copy windows over the GC heap, see "Batched products on the GPU"), a failing
+  element sets a flag and the CPU path takes over. Offsets are computed in 32-bit arithmetic: an
+  input whose strides form one contiguous run over the output's axes (dense, a row or column
+  broadcast, a scalar, a slice) is read at ((i / div) % mod) · stride, any other layout decodes
+  the index axis by axis. (They were decoded with 64-bit division per axis and element before,
+  which the GPU emulates: that, not the int64 multiplies, made a 2-op chain over 8M elements take
+  2.6 ms of GPU time; now 0.84 ms.) **`auto`** runs a chain on the GPU when it has at least 2^18
+  elements and elements × cost ≥ `TERN_GPU_FUSED_AUTO` (2^23), cost = the CPU's per-element work
+  in add units: 1 per op, 3 per multiply, 8 per `iexp`, + 2 when an input or the result is narrower
+  than int64. The GPU's time is ~0.12 ms + ~0.13 ns per element whatever the ops; the CPU's grows
+  with them (examples/bench_tensor_gpu.tern, load 17: 2^20 elements, 4 adds 0.16 ms CPU vs 0.25 GPU,
+  2 multiplies + 2 shifts 0.34 vs 0.27; 2^22 elements: adds 0.62 vs 0.61, multiply chains 0.93-1.24
+  vs 0.66-0.70, int8 adds 0.74 vs 0.56). In the smoke trainer this sends the (N, V) head / loss
+  chains to the GPU and keeps the (N, D) and attention chains on the CPU: median 122 ms per step vs
+  153 with no fused chain on the GPU and 138 with a 2^20 threshold. Floats stay on the CPU (Metal's
+  float division and conversions are not guaranteed to round like IEEE / numpy).
 - **Measured** (M-series, a shared and busy machine, best of 3-5): a 4-op int64 chain over 4M
-  elements 16 ms unfused → 6 ms fused (CPU, 8 threads) → 5 ms fused on the GPU (int64 multiply
-  is emulated on Apple GPUs, so integer elementwise work gains little there; worth it only when
-  the data is already on the GPU). 768-element add: ~0.3 µs per op. The tensor forward pass
+  elements 16 ms unfused → 6 ms fused (CPU, 8 threads) → 5 ms fused on the GPU before the
+  offset and buffer-window fixes above (0.6-0.7 ms after). 768-element add: ~0.3 µs per op. The tensor forward pass
   (`phase0.check_forward_int_tensor`): 1.8-1.9x the time of the builtin version
   (`forward_int.tern`: ~1.4 ms vs ~2.8 ms per decode step on a quiet machine; fusion saves ~25%
   of the tensor version's time). The rest is op granularity: ~1000 small tensor ops per token
@@ -472,13 +502,42 @@ dot products are a separate (N, V) int64 tensor); (2) attention: int64 general m
 ops on (N) / (N, 1) vectors in the norms (each a runtime call, an allocation and a thread
 dispatch), and saturation counts that are a separate pass from the clamp; (4) with `TERN_DEVICE=auto`
 the builtins run the head, the head backward and the BitLinear products on Metal, while the tensor
-`@` has no Metal route for int64 products, and the large fused integer chains it sends to the GPU
-(≥ 2^22 element-ops) are slower there than on the CPU (int64 multiplies are emulated), so `auto` is
-slower than `cpu` for the tensor trainer. Fusion saves ~20% of the tensor trainer's time.
+`@` had no Metal route for int64 products, and the large fused integer chains it sent to the GPU
+were slower there than on the CPU, so `auto` was slower than `cpu` for the tensor trainer (fixed
+since, below). Fusion saves ~20% of the tensor trainer's time.
 
-Next: Metal routes for the int64 / int8 products of `@` and an `auto` policy that keeps int64-multiply
-chains on the CPU; fusing across `let`s inside a function (the loss and the norms are chains of lets);
-a fused clamp-and-count. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
+**With `@` on the GPU** (above: `tmm` and the BitLinear kernels; the fused-chain offsets, `auto`
+rule and heap windows), the same preset, 30 steps, 5 rounds of all configurations alternated
+back to back, medians (min in brackets), load average 8–12; "before" is the trainer as above
+(main before this change), every run bit-identical (same log; at 30 steps cpu / auto / gpu models
+71/71 and trit states 28/28 arrays equal to the builtin trainer's):
+
+| ms per step | tensor cpu | tensor auto before | **tensor auto** | builtin cpu | builtin auto |
+|---|---:|---:|---:|---:|---:|
+| forward + head | 34 | 36 | 26 | | |
+| loss | 8 | 7 | 7 | | |
+| head backward | 88 | 76 | 17 | | |
+| norm backward | 13 | 9 | 10 | | |
+| attention backward | 20 | 14 | 13 | | |
+| BitLinear backward (quantizers, dx, int8 dW) | 31 | 23 | 25 | | |
+| trit update (+ `to_ints`) | 3 | 2 | 2 | | |
+| other elementwise (SwiGLU, residuals, idot) | 20 | 14 | 16 | | |
+| non-ternary params (+ scatter_add, `to_ints`) | 13 | 9 | 10 | | |
+| tensor view of the model | 1 | 1 | 1 | | |
+| **total** | **232** (167) | **188** (178) | **126** (115) | **154** (139) | **58** (54) |
+
+Under load 25–41 (6 rounds): tensor cpu 363 (161), tensor auto 196 (120). The GPU now does the
+head (int8 × int8, 1.1 ms vs 1.7 on the CPU), its backward (dh and dE, int64 × int8: 3.8 ms each
+vs 25-27 ms) and the attention products (int64 × int64 batched: 0.26-0.41 ms vs 0.55-0.7). At the
+smoke shapes the BitLinear products stay on the CPU in both trainers (0.04-0.15 ms per call against
+0.2-0.4 ms on the GPU). What separates the tensor trainer from the builtin one now is op
+granularity, not devices: the forward, loss, norm and attention steps as many small tensor ops
+where the builtins run one fused loop.
+
+Next: fusing across `let`s inside a function (the loss and the norms are chains of lets); a fused
+clamp-and-count; an elementwise prologue in `tmm` (the head backward's `rshr(dl * ES, 16) @ E8`
+computes its scaled operand in a separate 8M-element pass, 2-3 ms, and dE copies a transposed
+64 MB operand first). Autodiff (out of scope so far): every tensor op is known to the compiler, so a
 reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
 again a tensor op: `@` → `@` with a transpose, `rshr` → `shl`/`rshr` of the incoming gradient,
 `clamp` → a mask), with integer formats made explicit by the user (gradient Q formats are a
@@ -686,6 +745,30 @@ Not yet: deadlock detection in compiled code; a thread per task (no pool), so bl
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show(f)` for a function f: print is not defined on fn(int) -> int).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## Build caches
+
+`build` (`tern/compiler.py`) reuses two on-disk caches, both safe under parallel builds (written
+to a temporary name, renamed into place):
+
+- **Runtime objects** (`TERN_RUNTIME_CACHE`, default `$TMPDIR/tern-runtime-cache`): each `rt_*`
+  runtime compiled once, keyed by a hash of its source, the local files it `#include`s /
+  `#embed`s (found by scanning the source, recursively, plus `RUNTIME_DEPS`), the flags and the
+  clang version.
+- **Linked executables** (`TERN_BINARY_CACHE`, default `$TMPDIR/tern-binary-cache`;
+  `TERN_NO_BINARY_CACHE=1` turns it off; `-g` builds bypass it): keyed by everything the link
+  reads: the generated assembly, the runtime objects' names (which carry their hashes), the clang
+  version, CFLAGS / frameworks, the extern libraries (with the contents of any given as a file)
+  and the SDK / library-path environment. Keying on the assembly rather than the compiler's
+  source makes it impossible to serve a binary from an older compiler: any codegen change that
+  alters a program's output gets a new entry, and one that doesn't reuses the old. A hit skips the
+  clang link (most of a build); codegen still runs. Entries unused for 3 days are dropped, and
+  the least recently used ones beyond 2 GB (checked at most every 10 minutes). The test suite
+  builds the same programs again in the GC-stress pass of `scripts/check.py`, and across runs.
+
+The interpreter likewise parses and checks the prelude once per process: every `Interpreter()`
+runs the same prelude into a fresh type environment, so later ones reuse that AST and only
+register its types (this was ~20 ms per `Interpreter()`, most of many small tests).
 
 ## Compiler optimizations
 

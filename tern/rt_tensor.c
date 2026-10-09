@@ -1478,6 +1478,115 @@ static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundarie
     for (int64_t r = it * m->per; r < r1; r++) mm_row(m->j, r);
 }
 
+// ---------------------------------------------------------------- `@` on the GPU (TERN_DEVICE)
+//
+// Integer products go to Metal when rt_gpu_route says so (TERN_DEVICE=gpu: always; auto: from the
+// break-even work below, multiply-adds M N K per call, measured on the smoke trainer's shapes). Every
+// route computes the exact int64 sums of the CPU path (integer addition is associative, so the
+// order cannot change a bit):
+// - a 2-D trit matrix (dense or a transposed dense view) with an int8 matrix: the BitLinear kernels'
+//   host entry points rt_matmul_gpu (`mm_*`) / rt_matmul_t_gpu (transposed weights), whose
+//   activations are int64 vectors back to back (the int8 operand is widened once, O(size));
+// - anything else (int8, trit or int64 operands, batched, any strides): tmm (tern/metal/tmm.metal),
+//   exact float matrix-unit products of 13- / 12- / 8-bit pieces.
+// rt_tensor_mm_gpu, rt_matmul_gpu and rt_matmul_t_gpu are tern/rt_metal.m's.
+
+typedef struct rt_tensor_mm_job {
+    int a8, b8;
+    const void *A, *B;
+    int64_t *C;
+    int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
+} rt_tensor_mm_job;  // must match tern/rt_metal.m
+int rt_tensor_mm_gpu(const rt_tensor_mm_job *j);
+int rt_gpu_route(int64_t work, int64_t min_work);
+ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
+ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
+
+#define GPU_MIN_TMM ((int64_t)1 << 24)   // int64 products (tmm): attention 32 x 128 x 128 x 32 0.26 vs 0.7 ms
+#define GPU_MIN_TRIT ((int64_t)1 << 27)  // trit x int8 (as GPU_MIN_BL, tern/rt_int_train.c; smoke shapes: CPU 0.04-0.1 ms vs 0.2-0.35)
+#define GPU_MIN_I8 ((int64_t)1 << 26)    // int8 x int8 (tmm): dW 128 x 1024 x 352 0.15 vs 0.26 ms; head 2^30 1.1 vs 1.7
+
+static int64_t span(const tensor_t *t) {  // elements reachable from data (strides >= 0)
+    int64_t s = 1;
+    for (int64_t d = 0; d < t->rank; d++) s += (t->shape[d] - 1) * t->stride[d];
+    return t->size ? s : 0;
+}
+
+static int dense2(const tensor_t *m) {  // a dense 2-D matrix or the transposed view of one
+    return m->rank == 2 && ((m->stride[1] == 1 && m->stride[0] == m->shape[1]) || transposed_dense(m));
+}
+
+static tensor_t *transpose2(const tensor_t *t) {  // the transposed view of a 2-D tensor
+    tensor_t *v = rt_alloc(sizeof *v);
+    *v = *t;
+    v->shape[0] = t->shape[1], v->shape[1] = t->shape[0], v->stride[0] = t->stride[1], v->stride[1] = t->stride[0];
+    return v;
+}
+
+// trit (dense or transposed dense) with int8, both 2-D: the BitLinear kernels
+static tensor_t *t_matmul_gpu_trit(const tensor_t *a, const tensor_t *b) {
+    int64_t M = a->shape[0], K = a->shape[1], N = b->shape[1];
+    if (!rt_gpu_route(M * N * K, GPU_MIN_TRIT)) return NULL;
+    int64_t s[2];
+    if (b->dtype == D_TRIT) {  // int8 (M, K) @ W: the rows of a are the activation vectors
+        ints_t *x = as_ints(a), *y;
+        if (transposed_dense(b)) y = rt_matmul_gpu(packed(transpose2(b)), x);  // W = base^T, base (N, K)
+        else y = rt_matmul_t_gpu(packed(b), x);                                 // W (K, N) dense
+        s[0] = M, s[1] = N;
+        return from_ints(y, 2, s);
+    }
+    ints_t *x = as_ints(transpose2(b)), *y;  // trit (M, K) @ int8 (K, N): the columns of b
+    if (transposed_dense(a)) y = rt_matmul_t_gpu(packed(transpose2(a)), x);
+    else y = rt_matmul_gpu(packed(a), x);
+    s[0] = N, s[1] = M;
+    return rt_t_contiguous(transpose2(from_ints(y, 2, s)));
+}
+
+// a @ b on the GPU, or NULL (then the CPU computes it). Integer dtypes, shapes already checked.
+static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
+    int64_t K = a->shape[a->rank - 1];
+    if (K == 0) return NULL;
+    for (int64_t d = 0; d < a->rank; d++)
+        if (a->stride[d] < 0) return NULL;
+    for (int64_t d = 0; d < b->rank; d++)
+        if (b->stride[d] < 0) return NULL;
+    if (a->rank == 2 && b->rank == 2 && small_int(a->dtype) && small_int(b->dtype) &&
+        (a->dtype == D_TRIT) != (b->dtype == D_TRIT) && dense2(a->dtype == D_TRIT ? a : b))
+        return t_matmul_gpu_trit(a, b);
+    // the general kernel: batch axes as the CPU path (broadcast), rank-1 operands as a row / column
+    int64_t M = a->rank >= 2 ? a->shape[a->rank - 2] : 1, N = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
+    int64_t la = a->rank > 2 ? a->rank - 2 : 0, lb = b->rank > 2 ? b->rank - 2 : 0, nb = la > lb ? la : lb;
+    if (a->rank < 2 && b->rank < 2) return NULL;  // a scalar: the CPU's dot product
+    rt_tensor_mm_job j = {0};
+    int64_t batches = 1;
+    j.nb = nb;
+    for (int64_t d = 0; d < nb; d++) {
+        int64_t ia = d - (nb - la), ib = d - (nb - lb);
+        int64_t na = ia >= 0 ? a->shape[ia] : 1, nb_ = ib >= 0 ? b->shape[ib] : 1;
+        if (na != nb_ && na != 1 && nb_ != 1) return NULL;  // the CPU path reports it
+        j.bshape[d] = na == 1 ? nb_ : na;
+        j.bsa[d] = ia >= 0 && na != 1 ? a->stride[ia] : 0;
+        j.bsb[d] = ib >= 0 && nb_ != 1 ? b->stride[ib] : 0;
+        batches *= j.bshape[d];
+    }
+    int i8 = small_int(a->dtype) && small_int(b->dtype);
+    if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
+    if (!small_int(a->dtype) && a->dtype != D_I64) a = rt_t_cast(a, D_I64);
+    if (!small_int(b->dtype) && b->dtype != D_I64) b = rt_t_cast(b, D_I64);
+    j.a8 = small_int(a->dtype), j.b8 = small_int(b->dtype);
+    j.A = a->data, j.B = b->data, j.a_n = span(a), j.b_n = span(b);
+    j.M = M, j.N = N, j.K = K;
+    j.sam = a->rank >= 2 ? a->stride[a->rank - 2] : 0, j.sak = a->stride[a->rank - 1];
+    j.sbk = b->rank >= 2 ? b->stride[b->rank - 2] : b->stride[0], j.sbn = b->rank >= 2 ? b->stride[b->rank - 1] : 0;
+    int64_t shape[TMAX], r = 0;
+    for (int64_t d = 0; d < nb; d++) shape[r++] = j.bshape[d];
+    if (a->rank >= 2) shape[r++] = M;
+    if (b->rank >= 2) shape[r++] = N;
+    tensor_t *o = new_like_shape(D_I64, r, shape);
+    j.C = (int64_t *)o->data;
+    return rt_tensor_mm_gpu(&j) ? o : NULL;
+}
+
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).
 // trit (m, k) @ int8: the table-lookup NEON kernel (tern/kernels.py; TERN_DEVICE=gpu / auto may
 // run it on Metal, same integers); a transposed trit view uses the transposed kernel.
@@ -1493,6 +1602,10 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
         fmt_shape(x, sizeof x, a->shape, a->rank);
         fmt_shape(y, sizeof y, b->shape, b->rank);
         FAIL("'@': shapes %s and %s do not match", x, y);
+    }
+    if (od == D_I64) {
+        tensor_t *g = t_matmul_gpu(a, b);
+        if (g) return (int64_t)g;
     }
     // ternary kernels
     if (a->dtype == D_TRIT && a->rank == 2 && b->dtype == D_I8 && (b->rank == 1 || b->rank == 2) && K > 0) {

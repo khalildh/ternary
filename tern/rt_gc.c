@@ -613,6 +613,13 @@ static void *alloc_locked(size_t n, int atomic, int zero) {
     return obj;
 }
 
+// The reserved heap range (NULL before the first allocation): tern/rt_metal.m maps it into the GPU's
+// address space in fixed windows, once each, instead of a buffer per call (pages are never unmapped).
+void rt_gc_heap(char **base, size_t *len) {
+    *base = heap;
+    *len = HEAP_RESERVE;
+}
+
 void *rt_alloc(size_t n) { return alloc(n, 0, 1); }
 void *rt_alloc_atomic(size_t n) { return alloc(n, 1, 0); }
 void *rt_alloc_atomic_zeroed(size_t n) { return alloc(n, 1, 1); }

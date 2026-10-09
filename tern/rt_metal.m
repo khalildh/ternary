@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 #include <unistd.h>
 
 // must match tern/rt.c
@@ -57,6 +58,9 @@ static const char attn_source[] = {
     , 0};
 static const char head_source[] = {
 #embed "metal/ihead.metal"
+    , 0};
+static const char tmm_source[] = {
+#embed "metal/tmm.metal"
     , 0};
 static const char mma_source[] = {
 #embed "metal/imma.metal"
@@ -92,6 +96,24 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+// Waiting for a command buffer: poll its status (up to TERN_GPU_SPIN_US, default 20000 us) before
+// blocking. A blocked thread is woken by the OS when the GPU finishes, which on a machine whose cores
+// are all busy can take a scheduling quantum or more, often longer than the GPU work itself; polling
+// keeps the (otherwise idle) thread on its core. TERN_GPU_SPIN_US=0 blocks at once.
+void rt_metal_wait(id<MTLCommandBuffer> cb) {
+    static int64_t spin_ns = -1;
+    if (spin_ns < 0) {
+        const char *e = getenv("TERN_GPU_SPIN_US");
+        spin_ns = (e && *e ? strtoll(e, NULL, 10) : 20000) * 1000;
+    }
+    if (spin_ns > 0) {
+        int64_t t0 = now_ns();
+        while (cb.status < MTLCommandBufferStatusCompleted)
+            if (now_ns() - t0 > spin_ns) break;
+    }
+    [cb waitUntilCompleted];
+}
+
 // ---- lazy Metal setup
 
 // kernel instances (tern/metal/matmul.metal): tokens per thread, token slices, row blocks
@@ -109,7 +131,7 @@ static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
-    head_pso[6], mma_pso[13];  // mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+    head_pso[6], mma_pso[13], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -184,6 +206,18 @@ static int metal_ready(void) {
         head_pso[3] = pipeline(hlib, "head_bwd_b8");
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
         head_pso[5] = pipeline(hlib, "head_sum");
+        id<MTLLibrary> tlib = [device newLibraryWithSource:[NSString stringWithUTF8String:tmm_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!tlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/tmm.metal");
+        }
+        tmm_pso[0] = pipeline(tlib, "tmm_8_8");
+        tmm_pso[1] = pipeline(tlib, "tmm_8_64");
+        tmm_pso[2] = pipeline(tlib, "tmm_64_8");
+        tmm_pso[3] = pipeline(tlib, "tmm_64_64");
+        tmm_pso[4] = pipeline(tlib, "tmm_sum");
         id<MTLLibrary> mlib = [device newLibraryWithSource:[NSString stringWithUTF8String:mma_source]
                                                    options:opts
                                                      error:&err];
@@ -211,8 +245,55 @@ static void need_gpu(const char *what) {
     }
 }
 
+// Persistent views of the collector's heap (tern/rt_gc.c, one mmap'd range whose pages are never
+// unmapped): window i is a no-copy buffer over [base + i W, base + (i + 2) W), made at its first use
+// and kept, so any object of at most W bytes lies inside one window. Making a no-copy buffer costs
+// time in proportion to its length (~25 us per MB here: 3-4 ms for a 64 MB tensor and its result,
+// per call), more than many of the products themselves; a window costs that once (~15 ms).
+void rt_gc_heap(char **base, size_t *len);
+#define HEAP_WIN ((size_t)256 << 20)
+static id<MTLBuffer> heap_win[4096];
+static pthread_mutex_t heap_win_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static id<MTLBuffer> heap_view(const void *p, size_t n, NSUInteger *off) {
+    char *base, *q = (char *)p;
+    size_t len;
+    rt_gc_heap(&base, &len);
+    if (!base || q < base || n > HEAP_WIN || (size_t)(q - base) + n > len) return nil;
+    size_t i = (size_t)(q - base) / HEAP_WIN, wl = 2 * HEAP_WIN;
+    if (i >= sizeof heap_win / sizeof heap_win[0]) return nil;
+    if (i * HEAP_WIN + wl > len) wl = len - i * HEAP_WIN;
+    if ((size_t)(q - base) + n > i * HEAP_WIN + wl) return nil;
+    pthread_mutex_lock(&heap_win_lock);
+    id<MTLBuffer> b = heap_win[i];
+    if (!b) {
+        int64_t t0 = now_ns();
+        b = heap_win[i] = [device newBufferWithBytesNoCopy:base + i * HEAP_WIN
+                                                    length:wl
+                                                   options:MTLResourceStorageModeShared
+                                               deallocator:nil];
+        if (metal_log) fprintf(stderr, "tern: GPU view of heap window %zu in %.1f ms\n", i, (now_ns() - t0) / 1e6);
+    }
+    pthread_mutex_unlock(&heap_win_lock);
+    if (!b) return nil;
+    *off = (NSUInteger)(q - (base + i * HEAP_WIN));
+    return b;
+}
+
+// for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
+void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
+    if (!device && metal_state >= 0) device = MTLCreateSystemDefaultDevice();  // no kernel libraries needed
+    if (!device) return NULL;
+    NSUInteger o = 0;
+    id<MTLBuffer> b = heap_view(p, n, &o);
+    *off = o;
+    return (__bridge void *)b;
+}
+
 // A no-copy view of the whole pages around [p, p + n); *off = p's offset in it.
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    id<MTLBuffer> w = heap_view(p, n, off);
+    if (w) return w;
     uintptr_t base = (uintptr_t)p & ~(uintptr_t)(page_size - 1);
     uintptr_t end = ((uintptr_t)p + (n ? n : 1) + page_size - 1) & ~(uintptr_t)(page_size - 1);
     *off = (uintptr_t)p - base;
@@ -286,7 +367,7 @@ static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
     *(volatile uint32_t *)bad_flag.contents = 0;
     int64_t t1 = now_ns();
     [cb commit];
-    [cb waitUntilCompleted];
+    rt_metal_wait(cb);
     if (cb.status != MTLCommandBufferStatusCompleted) {
         snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
         rt_error(errbuf);
@@ -536,7 +617,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         }
         int64_t t1 = now_ns();
         [cb commit];
-        [cb waitUntilCompleted];
+        rt_metal_wait(cb);
         const char *what = bwd ? "iattn_bwd" : "iattend_seq";
         if (cb.status != MTLCommandBufferStatusCompleted) {
             snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
@@ -692,6 +773,80 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
     }
 }
 
+// ---- tensor `@` (tern/metal/tmm.metal), called by tern/rt_tensor.c t_matmul_gpu
+
+// C (batches x M x N int64, dense) = A @ B with A(z, m, k) = A[offA(z) + m sam + k sak] and B(z, k, n)
+// = B[offB(z) + k sbk + n sbn]; a8 / b8: the operand holds int8 (else int64); a_n / b_n: the elements
+// each spans (for the buffer views); batch axes bshape (outer first) with strides bsa / bsb.
+typedef struct rt_tensor_mm_job {
+    int a8, b8;
+    const void *A, *B;
+    int64_t *C;
+    int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
+} rt_tensor_mm_job;
+
+static id<MTLBuffer> tmm_parts;
+
+// 1 when done; 0 without a GPU or for sizes beyond the kernel's 32-bit indices (the caller computes it)
+int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
+    int64_t batches = 1;
+    for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
+    const int64_t lim = (int64_t)1 << 31;
+    if (j->M >= lim || j->N >= lim || j->K >= lim || batches >= lim || j->nb > 4 || !metal_ready()) return 0;
+    if (!j->M || !j->N || !batches) return 1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        // split K when the output alone has too few tiles to fill the GPU (>= 32 slices of 16 per split)
+        int64_t tiles = (j->M + 63) / 64 * ((j->N + 63) / 64) * batches, slices = (j->K + 15) / 16;
+        int64_t z = (512 + tiles - 1) / tiles;
+        if (z > slices / 32) z = slices / 32;
+        if (z < 1 || j->M * j->N * batches * z >= ((int64_t)1 << 32)) z = 1;
+        int64_t kc = (slices + z - 1) / z * 16;
+        struct {
+            uint32_t M, N, K, kc, splits, nb, pad0, pad1;
+            uint64_t sam, sak, sbk, sbn, bshape[4], bsa[4], bsb[4];
+        } p = {(uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, (uint32_t)kc, (uint32_t)z, (uint32_t)j->nb, 0, 0,
+               (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, {0}, {0}, {0}};
+        for (int64_t d = 0; d < j->nb; d++)
+            p.bshape[d] = (uint64_t)j->bshape[d], p.bsa[d] = (uint64_t)j->bsa[d], p.bsb[d] = (uint64_t)j->bsb[d];
+        NSUInteger ao, bo, co;
+        id<MTLBuffer> ab = view(j->A, (j->a8 ? 1 : 8) * (size_t)j->a_n, &ao);
+        id<MTLBuffer> bb = view(j->B, (j->b8 ? 1 : 8) * (size_t)j->b_n, &bo);
+        id<MTLBuffer> cbuf = view(j->C, sizeof(int64_t) * (size_t)(j->M * j->N * batches), &co);
+        if (z > 1) tmm_parts = grow(tmm_parts, sizeof(int64_t) * (size_t)(j->M * j->N * batches * z), MTLResourceStorageModePrivate);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:tmm_pso[(j->a8 ? 0 : 2) + (j->b8 ? 0 : 1)]];
+        [enc setBuffer:ab offset:ao atIndex:0];
+        [enc setBuffer:bb offset:bo atIndex:1];
+        if (z > 1) [enc setBuffer:tmm_parts offset:0 atIndex:2];
+        else [enc setBuffer:cbuf offset:co atIndex:2];
+        [enc setBytes:&p length:sizeof p atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 63) / 64), (NSUInteger)((j->M + 63) / 64),
+                                              (NSUInteger)(batches * z))
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        if (z > 1) {
+            uint32_t q[3] = {(uint32_t)(j->M * j->N), (uint32_t)z, (uint32_t)batches};
+            enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:tmm_pso[4]];
+            [enc setBuffer:tmm_parts offset:0 atIndex:0];
+            [enc setBuffer:cbuf offset:co atIndex:1];
+            [enc setBytes:q length:sizeof q atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(j->M * j->N), (NSUInteger)batches, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+        }
+        char what[128] = "tensor @";
+        if (metal_log)
+            snprintf(what, sizeof what, "tensor @ %s x %s: %lld x (%lld, %lld) x (%lld, %lld)%s", j->a8 ? "int8" : "int64",
+                     j->b8 ? "int8" : "int64", (long long)batches, (long long)j->M, (long long)j->K, (long long)j->K,
+                     (long long)j->N, z > 1 ? " (K split)" : "");
+        run(cb, what, t0);
+    }
+    return 1;
+}
+
 // ---- exact integer products on the simdgroup matrix units (tern/metal/imma.metal)
 //
 // The ternary products (BitLinear forward, dx = W^T e) and the int8 weight gradient as half x half
@@ -791,7 +946,7 @@ static uint32_t mma_run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
     int64_t t1 = now_ns();
     double up0 = metal_log ? [[NSProcessInfo processInfo] systemUptime] : 0;
     [cb commit];
-    [cb waitUntilCompleted];
+    rt_metal_wait(cb);
     if (cb.status != MTLCommandBufferStatusCompleted) {
         snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
         rt_error(errbuf);
