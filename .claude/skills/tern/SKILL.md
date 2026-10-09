@@ -9,7 +9,7 @@ tern is a ternary-native language with **no training data**: don't guess syntax 
 Rust / C. The complete reference, with tested examples, is `docs/LANGUAGE.md` — read its
 Pitfalls section (§1) before writing tern code, and look up builtins in §14 (strings §11,
 modules §15, C FFI §16, tasks/channels §17, parallel loops §18, model kernels §19, error
-messages §23, runnable idioms §24).
+messages §26, runnable idioms §27; maps §22, Result and `?` §23).
 
 ## Commands
 
@@ -41,8 +41,12 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).
 - No implicit numeric conversion (`1 + 1.5` is an error): `float(n)`, `int(x)` (rounds).
   No exponent float literals (`1e5` is an error).
-- `a[i] = v` works on lists / ints / floats; no `+=`, no plain `for` (only `parallel for` with
-  independent iterations), no `break`/`continue`, no lambdas, no maps.
+- `a[i] = v` works on lists / ints / floats; no `+=`, no lambdas. Loops: `while`,
+  `for i in lo..hi` (half-open), `for x in xs` (list/ints/floats/tvec/str bytes; length taken at
+  loop start), `break` / `continue` (statements, not in parallel bodies). Maps / sets are
+  builtins (`map_new`, `map_set`, `map_get` → Option; no `m[k]`).
+- Runtime errors can't be caught: use `try_parse_int` / `try_read_file` / `try_get` (Result /
+  Option) and `x?` inside functions; `unwrap`, `expect`, `panic` stop the program.
 - Strings are UTF-8 **bytes**: `+`, comparisons, `len`/`s[i]` (an int byte), `substr`, `str(x)`,
   `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
 - Compiled code can't `print`/`str` a list (print elements). Functions return only via
@@ -50,7 +54,7 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
   `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
   capture mutable variables or lists (pass them as arguments).
-- User-defined types (§20): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
+- User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.
 

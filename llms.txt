@@ -2,7 +2,8 @@
 
 > tern is a small ternary-native programming language: 40-trit balanced-ternary integers, trits
 > and three-valued Kleene logic (true / unknown / false) as first-class types, UTF-8 strings,
-> exact and ternary software numbers (tfloat, rational, decimal), packed trit vectors, modules,
+> exact and ternary software numbers (tfloat, rational, decimal), packed trit vectors, records,
+> sum types, maps and sets, optional type annotations, modules,
 > a C FFI, tasks and channels, data-parallel loops on CPU cores and the Apple GPU, and
 > ternary-weight LLM kernels with float-free training. It has a Python tree-walking interpreter
 > and an ARM64 (Apple Silicon) compiler with type inference and generics. Programs should run
@@ -11,8 +12,9 @@
 Run: `uv run python -m tern prog.tern` (interpreter), `uv run python -m tern.compiler prog.tern --run`
 (native), `uv run python -m tern.check prog.tern [--json]` (type-check with fix hints, no run).
 Comments are `#`; `if`/`while` need logic values; `%` is balanced (can be negative); integer `/`
-rounds to nearest; no implicit int/float mixing; no line continuation; no plain `for`, `break`
-or `+=`. Read the Pitfalls section of the language reference before writing code.
+rounds to nearest; no implicit int/float mixing; no line continuation; no `+=`; runtime errors
+can't be caught (use Result / Option and `?`). Read the Pitfalls section of the language
+reference before writing code.
 
 ## Docs
 
@@ -22,7 +24,9 @@ or `+=`. Read the Pitfalls section of the language reference before writing code
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
 - [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [Integer parameter training](docs/integer_params.md): integer optimizer for embeddings, gains and scales (`pstate`, `param_update`)
 - [Data-parallel training step](docs/data_parallel.md): `bitlinear_backward_dp`, bit-identical across workers and the GPU
+- [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 
 ## Examples
