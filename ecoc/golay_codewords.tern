@@ -1,0 +1,90 @@
+# Print all 3^6 = 729 codewords of the ternary Golay code [11, 6, 5], one per line, as 11
+# balanced trits (position 0 first). Same systematic cyclic encoder as
+# examples/algorithms/golay.tern: g(x) = x^5 + x^4 - x^3 + x^2 - 1, c(x) = x^5 m(x) - (x^5 m(x) mod g).
+# Used by ecoc/train_mnist.py, which cross-checks it against its own Python encoder.
+
+let N = 11
+let K = 6
+let R = 5
+let G = [-1, 0, 1, -1, 1, 1]   # g(x) coefficients, constant term first
+
+fn add3(a, b) { return (a + b) % 3 }
+
+fn zeros(n) {
+    let l = []
+    let i = 0
+    while i < n {
+        push(l, 0)
+        i = i + 1
+    }
+    return l
+}
+
+fn mod_g(p) {
+    let r = zeros(N)
+    let i = 0
+    while i < N {
+        r[i] = p[i]
+        i = i + 1
+    }
+    let d = N - 1
+    while d >= R {
+        let c = r[d]
+        if c != 0 {
+            let j = 0
+            while j <= R {
+                r[d - R + j] = add3(r[d - R + j], -c * G[j])
+                j = j + 1
+            }
+        }
+        d = d - 1
+    }
+    let s = zeros(R)
+    i = 0
+    while i < R {
+        s[i] = r[i]
+        i = i + 1
+    }
+    return s
+}
+
+fn encode(m) {
+    let c = zeros(N)
+    let i = 0
+    while i < K {
+        c[R + i] = m[i]
+        i = i + 1
+    }
+    let rem = mod_g(c)
+    i = 0
+    while i < R {
+        c[i] = -rem[i]
+        i = i + 1
+    }
+    return c
+}
+
+fn from_int(x, n) {
+    let ts = tvec_list(tvec_of(x))
+    let out = zeros(n)
+    let i = 0
+    while i < n {
+        out[i] = int(ts[i])
+        i = i + 1
+    }
+    return out
+}
+
+let mi = 0
+while mi < 729 {
+    let c = encode(from_int(mi - 364, K))
+    let line = ""
+    let i = 0
+    while i < N {
+        if i > 0 { line = line + " " }
+        line = line + format("{}", c[i])
+        i = i + 1
+    }
+    print(line)
+    mi = mi + 1
+}
