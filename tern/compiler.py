@@ -2262,6 +2262,7 @@ class CodeGen(DataGen):
 
     # -- program
     def program(self, prog):
+        self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)
         globals_ = {}
         self.scopes = [globals_]
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
@@ -3737,7 +3738,6 @@ def compile_source(src, path=None):
     prog = load_program(src, path)
     checker = Checker()
     checker.program(prog)
-    checker.tvec_targets, checker.borrowed = tvec_borrows(prog, checker)
     gen = CodeGen(checker)
     gen.path = path
     return gen.program(prog)
