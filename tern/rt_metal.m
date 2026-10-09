@@ -69,6 +69,10 @@ static const char mma_source[] = {
 static const char mma_tern_source[] = {
 #embed "metal/imma_tern.metal"
     , 0};
+// the head kernels written in tern (tern/gpu/ihead.tern)
+static const char head_tern_source[] = {
+#embed "metal/ihead_tern.metal"
+    , 0};
 
 // ---- device choice
 
@@ -212,6 +216,22 @@ static int metal_ready(void) {
         head_pso[3] = pipeline(hlib, "head_bwd_b8");
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
         head_pso[5] = pipeline(hlib, "head_sum");
+        const char *hwhich = getenv("TERN_GPU_KERNELS");
+        if (!(hwhich && !strcmp(hwhich, "metal"))) {  // the same kernels written in tern (tern/gpu/ihead.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:head_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/ihead_tern.metal");
+            }
+            static const char *hnames[6] = {"head_logits_i32", "head_logits_i64", "head_loss", "head_bwd_b8",
+                                            "head_bwd_b64", "head_sum"};
+            for (int k = 0; k < 6; k++) head_pso[k] = pipeline(tl, hnames[k]);
+            if (metal_log) fprintf(stderr, "tern: the head kernels from tern/gpu/ihead.tern\n");
+        }
         id<MTLLibrary> tlib = [device newLibraryWithSource:[NSString stringWithUTF8String:tmm_source]
                                                    options:opts
                                                      error:&err];
