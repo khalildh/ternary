@@ -481,10 +481,31 @@ The tern library of the memory itself (`examples/triadic_memory.tern`, store / r
 erase / generalization on integer tensors) and its builtins `take_wsum`, `scatter_wadd`, `topk` (C and
 Metal kernels): n = 300, p = 10, 400k sparse reads/s and 100k writes/s on the GPU.
 
+## 19. Continual learning in tern: writing new text into the last cube (`triadic_lm DIR learn ...`)
+
+The last layer's FFN cube C only reaches the final norm and the head, so a token's loss has an exact
+local gradient for it: dh = (softmax − one-hot) · E, dx = RMSNorm backward at the final residual,
+C ← C − η · √D · (x ⊗ y)ᵀ dx. tern writes it online, after every token (later tokens see the new cube).
+New text: 8 valid sequences of 64 tokens never seen; old: 8 from the eval slice. Mean loss:
+
+| η | new: before → pass 1 → pass 2 | old: before → pass 1 → pass 2 |
+|---|---|---|
+| 0.1 | 5.72 → 4.93 → **4.41** | 5.69 → 5.67 → **5.71** |
+| 1 | 5.72 → 3.91 → 3.24 | 5.69 → 5.82 → 6.00 |
+| 3 | 5.72 → 3.89 → 3.20 | 5.69 → 5.86 → 6.04 |
+
+(η = 1, 3: numpy reference only.) At η = 0.1 the model learns the new stories (−1.3 nats) with the old
+text unchanged (+0.02); larger steps learn a little more and start forgetting.
+
+tern equals the reference (`python -m triadic.export_lm learn DIR OUT ETA PASSES`: the same updates in
+numpy on MLX's per-token pieces): losses within 4e-7, the written cube within 2.5e-7 (it moved by up to
+0.13). 18 s compiled for ~4000 token steps, mostly the softmax (a scalar `exp` loop over 8192 logits).
+`tests/test_triadic_lm.py::test_cube_writes_match_reference`.
+
 ## Open
 
-- The model in tern with integer arithmetic (the integer spec's formats), and cube writes at
-  inference (continual learning) in tern.
+- The model in tern with integer arithmetic (the integer spec's formats); writes into the deeper
+  cubes (needs the backward pass through the layers above); a vectorized float exp for the softmax.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
   the ternary codes instead of STE + Adam, compare to a small neural trigram model of equal size.

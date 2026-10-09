@@ -7,6 +7,10 @@ all-embed --save DIR) for examples/triadic_lm.tern, with an MLX reference, and c
            (OUT/mlx_logits.npy, teacher-forced)
   compare: python -m triadic.export_lm compare OUT       tern's OUT/tern_tokens.npy, OUT/tern_logits.npy
            against MLX: generated tokens, max |logit difference|, and MLX's logits on tern's tokens
+  learn:   python -m triadic.export_lm learn DIR OUT ETA PASSES   new / old text (OUT/new.npy: 8 valid
+           sequences of 64 tokens at offset 100k, OUT/old.npy: 8 at offset 0) and the reference of
+           `triadic_lm OUT learn ...`: the same online cube writes in numpy on MLX's per-token pieces
+           (OUT/ref_learn.npy losses, OUT/ref_c.npy the written cube)
 """
 
 import json
@@ -76,8 +80,93 @@ def compare(out):
     return same, float(d.max())
 
 
+def learn_data(out, seqs=8, length=64):
+    v = np.asarray(TokenStream("valid").tokens, dtype=np.int64)
+    new = v[100_000:100_000 + seqs * length].reshape(seqs, length)
+    old = v[:seqs * length].reshape(seqs, length)
+    np.save(out / "new.npy", new)
+    np.save(out / "old.npy", old)
+    return new, old
+
+
+class _Rec(T.nn.Module):
+    """Stands in for the last FFN (records x ⊗ y, returns 0) or for the final norm (records its input)."""
+    def __init__(self, real=None):
+        super().__init__()
+        self.real, self.got = real, None
+
+    def __call__(self, h, alpha=1.0, tc=None):
+        if self.real is None:
+            self.got = h
+            return h
+        r = self.real
+        code = (lambda a: T.sparse_ternary(a, 0, alpha)) if r.tern else T.l2norm
+        x = tc["f"] if tc is not None and tc["use"] in ("both", "ffn", "embed", "mix+embed", "all-embed") else code(r.x_proj(h))
+        y = code(r.y_proj(h))
+        self.got = (x[..., :, None] * y[..., None, :]).reshape(*h.shape[:-1], r.dk * r.dk)
+        return mx.zeros_like(h)
+
+
+def pieces(m, tokens):
+    """Per token: the last layer's FFN code x ⊗ y and the residual before it (neither depends on its cube)."""
+    last = m.layers[-1]
+    real_mlp, real_norm = last.mlp, m.norm
+    last.mlp, m.norm = _Rec(real_mlp), _Rec()
+    m(mx.array(np.asarray(tokens, dtype=np.int32)[None]), 1.0)
+    xy, res = np.array(last.mlp.got[0]), np.array(m.norm.got[0])
+    last.mlp, m.norm = real_mlp, real_norm
+    return xy, res
+
+
+def seq_losses(m, seqs, C=None):
+    if C is not None:
+        m.layers[-1].mlp.C = mx.array(C)
+    tot = []
+    for s in seqs:
+        lg = m(mx.array(s[None].astype(np.int32)), 1.0)[0, :-1]
+        lp = lg - mx.logsumexp(lg, axis=-1, keepdims=True)
+        tot.append(-np.array(mx.take_along_axis(lp, mx.array(s[1:, None].astype(np.int32)), 1))[:, 0])
+    return float(np.mean(np.concatenate(tot)))
+
+
+def learn_ref(run, out, eta, passes, new=None, old=None):
+    m, _ = load(run)
+    if new is None:
+        new, old = learn_data(out)
+    else:
+        np.save(out / "new.npy", new)
+        np.save(out / "old.npy", old)
+    D = m.embed.weight.shape[1]
+    E = np.array(m.embed.weight, dtype=np.float32)
+    g = np.array(m.norm.weight, dtype=np.float32)
+    C = np.array(m.layers[-1].mlp.C, dtype=np.float32)
+    sq = np.float32(np.sqrt(D))
+    P = [pieces(m, s) for s in new]
+    losses = [seq_losses(m, new), seq_losses(m, old)]
+    for _ in range(passes):
+        for (xy, res), s in zip(P, new):
+            for t in range(len(s) - 1):
+                x = res[t] + (xy[t] @ C) * sq
+                r = np.float32(1.0) / np.sqrt(np.mean(x * x) + np.float32(1e-5))
+                lg = (x * r * g) @ E.T
+                p = np.exp(lg.astype(np.float64) - lg.max())
+                p /= p.sum()
+                d = p.astype(np.float32)
+                d[s[t + 1]] -= 1
+                gd = (d @ E) * g
+                dx = (gd - x * (r * r * np.sum(x * gd) / D)) * r
+                C = C - np.outer(xy[t], dx * np.float32(eta) * sq).astype(np.float32)
+        losses += [seq_losses(m, new, C), seq_losses(m, old, C)]
+    np.save(out / "ref_learn.npy", np.array(losses))
+    np.save(out / "ref_c.npy", C)
+    return np.array(losses), C
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "export":
         export(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] == "learn":
+        L, _ = learn_ref(Path(sys.argv[2]), Path(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]))
+        print("reference losses (new, old) before and after each pass:", np.round(L, 4).tolist())
     else:
         compare(Path(sys.argv[2]))

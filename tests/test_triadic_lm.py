@@ -1,7 +1,8 @@
 """examples/triadic_lm.tern (the all-triadic language model, float32, token by token) against MLX
 (triadic/train_memory.py's LM): a randomly initialized model with ternary codes and one with float codes
 is exported with triadic/export_lm.py; tern's greedy tokens equal MLX's and its logits agree to float32
-rounding; interpreted and compiled output are identical."""
+rounding; interpreted and compiled output are identical. Online cube writes (`triadic_lm DIR learn ...`)
+equal the numpy reference on MLX's per-token pieces (losses and the written cube)."""
 
 import json
 import platform
@@ -65,3 +66,29 @@ def test_tern_matches_mlx(tmp_path, tern):
         assert c.returncode == 0, c.stderr
         assert c.stdout == r.stdout
         assert np.array_equal(np.load(out / "tern_logits.npy"), interp_logits)   # bit for bit
+
+
+def test_cube_writes_match_reference(tmp_path):
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    rng = np.random.default_rng(4)
+    new, old = rng.integers(0, 50, (2, 12)), rng.integers(0, 50, (2, 12))  # a small vocabulary: learnable
+    ref, C = X.learn_ref(run, out, 0.5, 2, new, old)
+    argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "2"]
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv], capture_output=True, text=True, timeout=900,
+                       cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    got = np.load(out / "tern_learn.npy")
+    assert np.abs(got - ref).max() < 1e-4, (got, ref)
+    assert np.abs(np.load(out / "tern_c.npy") - C).max() < 1e-5
+    assert got[4] < got[0] - 0.1                     # the new text was learned
+    if not needs_arm64.args[0]:
+        exe = tmp_path / "triadic_lm"
+        build(PROG.read_text(), exe, PROG)
+        c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), *argv], capture_output=True, text=True,
+                           timeout=400)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout
+        assert np.array_equal(np.load(out / "tern_learn.npy"), got)

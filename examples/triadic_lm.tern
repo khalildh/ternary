@@ -8,7 +8,7 @@
 # so generation needs constant memory (no growing cache).
 #
 # Files come from `uv run python -m triadic.export_lm export runs/... data/check/triadic_lm`.
-#   usage: triadic_lm [dir [n_new]]     writes dir/tern_tokens.npy, dir/tern_logits.npy
+#   usage: below ("modes")
 
 let argv = args()
 fn arg(i, d) {
@@ -16,7 +16,8 @@ fn arg(i, d) {
     return d
 }
 let DIR = arg(0, "data/check/triadic_lm")
-let N_NEW = parse_int(arg(1, "20"))
+let N_NEW = 20
+if arg(1, "") != "learn" { N_NEW = parse_int(arg(1, "20")) }
 let MP = DIR + "/model.npz"
 
 fn w2(name) { return load_tensor(MP + "#" + name, "float32", 2) }
@@ -101,6 +102,18 @@ for l in 0..NL {
 }
 let EPREV = [zeros("float32", [D])]   # the previous token's embedding (zeros before the first token)
 
+# The last layer's FFN code x ⊗ y (FK*FK) and the final residual x (D) of the latest step, for learning.
+let LAST_XY = [zeros("float32", [FK * FK])]
+let LAST_X = [zeros("float32", [D])]
+
+fn reset_state() {
+    for l in 0..NL {
+        for h in 0..H { S[l][h] = zeros("float32", [DK * DK, DH]) }
+        HPREV[l] = zeros("float32", [D])
+    }
+    EPREV[0] = zeros("float32", [D])
+}
+
 # One token: update the state, return the logits of the next token.
 fn step(token) {
     let e = E[token]
@@ -131,26 +144,98 @@ fn step(token) {
         x = x + linear(reshape(o, [D]), L.o)
         let h2 = rmsnorm(x, L.mlp_norm)
         let y = code(linear(h2, L.y), FFN_TERN)
-        x = x + (outer(f, y) @ L.c) * SQRT_D
+        let xy = outer(f, y)
+        x = x + (xy @ LAYERS[l].c) * SQRT_D
+        if l == NL - 1 { LAST_XY[0] = xy }
     }
+    LAST_X[0] = x
     return rmsnorm(x, NORM) @ transpose(E)
 }
 
-# ---------------------------------------------------------------- prompt, then greedy generation
-
-let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
-let total = len(prompt) + N_NEW
-let LOGITS = zeros("float32", [total, len(E)])
-let gen = []
-let next = 0
-for t in 0..total {
-    let tok = 0
-    if t < len(prompt) { tok = prompt[t] } else { tok = next }
-    if t >= len(prompt) { push(gen, tok) }
-    let lg = step(tok)
-    LOGITS[t] = lg
-    next = targmax(lg)
+# Cross-entropy of `target` under the logits, and d loss / d logits (softmax - one-hot), float32.
+fn xent(lg: tensor[float32, 1], target) {
+    let m = tmax(lg)
+    let v = to_floats(lg)
+    let ex = floats_zeros(len(v))
+    let s = 0.0
+    for i in 0..len(v) {
+        ex[i] = exp(v[i] - m)
+        s = s + ex[i]
+    }
+    let p = tensor_of(ex) * (1.0 / s)
+    let d = cast(p, "float32")
+    d[target] = d[target] - 1.0
+    return (log(s) + m - v[target], d)
 }
-print(format("prompt {} tokens, generated {}", len(prompt), gen))
-save_tensor(DIR + "/tern_tokens.npy", tensor(gen, "int64"))
-save_tensor(DIR + "/tern_logits.npy", LOGITS)
+
+# The cube write for one token: SGD on the last layer's FFN cube C with the exact gradient of the token's
+# loss (the cube's output only reaches the final norm and the head):
+#   dh = dlogits · E, dx = RMSNorm backward of dh at the final residual x, C -= eta · sqrt(D) · (x ⊗ y)ᵀ dx
+fn write_cube(dlogits: tensor[float32, 1], eta) {
+    let x = LAST_X[0]
+    let gd = (dlogits @ E) * NORM
+    let r = 1.0 / sqrt(tsum(x * x) / float(D) + 0.00001)
+    let dx = (gd - x * (r * r * tsum(x * gd) / float(D))) * r
+    let L = LAYERS[NL - 1]
+    let c = L.c - reshape(LAST_XY[0], [FK * FK, 1]) @ reshape(dx * (eta * SQRT_D), [1, D])
+    LAYERS[NL - 1] = Layer { c: c, ..L }
+}
+
+# Mean loss over sequences (rows of a (n, T) token tensor), each from a fresh state; with eta > 0 the
+# cube is written after every token (online), so later tokens see the updated cube.
+fn run_seqs(seqs: tensor[int64, 2], eta) {
+    let total = 0.0
+    let count = 0
+    for i in 0..len(seqs) {
+        reset_state()
+        let row = seqs[i]
+        for t in 0..len(row) - 1 {
+            let res = xent(step(row[t]), row[t + 1])
+            total = total + res.0
+            count = count + 1
+            if eta > 0.0 { write_cube(res.1, eta) }
+        }
+    }
+    return total / float(count)
+}
+
+# ---------------------------------------------------------------- modes
+#   triadic_lm dir [n_new]                                greedy generation from dir/prompt.npy
+#   triadic_lm dir learn new.npy old.npy eta passes        loss on new / old text, write `new` into the
+#       last cube for `passes` passes, loss again; writes dir/tern_learn.npy (the losses) and dir/tern_c.npy
+
+if arg(1, "") == "learn" {
+    let NEW = load_tensor(arg(2, ""), "int64", 2)
+    let OLD = load_tensor(arg(3, ""), "int64", 2)
+    let eta = parse_float(arg(4, "0.1"))
+    let passes = parse_int(arg(5, "1"))
+    let losses = floats_zeros(2 * passes + 2)
+    losses[0] = run_seqs(NEW, 0.0)
+    losses[1] = run_seqs(OLD, 0.0)
+    print(format("before: new {} old {}", losses[0], losses[1]))
+    for k in 0..passes {
+        let during = run_seqs(NEW, eta)
+        losses[2 * k + 2] = run_seqs(NEW, 0.0)
+        losses[2 * k + 3] = run_seqs(OLD, 0.0)
+        print(format("pass {}: while writing {}, after: new {} old {}", k + 1, during, losses[2 * k + 2], losses[2 * k + 3]))
+    }
+    save_tensor(DIR + "/tern_learn.npy", tensor_of(losses))
+    save_tensor(DIR + "/tern_c.npy", LAYERS[NL - 1].c)
+} else {
+    let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
+    let total = len(prompt) + N_NEW
+    let LOGITS = zeros("float32", [total, len(E)])
+    let gen = []
+    let next = 0
+    for t in 0..total {
+        let tok = 0
+        if t < len(prompt) { tok = prompt[t] } else { tok = next }
+        if t >= len(prompt) { push(gen, tok) }
+        let lg = step(tok)
+        LOGITS[t] = lg
+        next = targmax(lg)
+    }
+    print(format("prompt {} tokens, generated {}", len(prompt), gen))
+    save_tensor(DIR + "/tern_tokens.npy", tensor(gen, "int64"))
+    save_tensor(DIR + "/tern_logits.npy", LOGITS)
+}
