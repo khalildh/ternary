@@ -394,3 +394,25 @@ def model_backward(M, tape, targets, quant=True, seed=1, shift=0):
 
 
 DSILU = dsilu_table()
+
+
+def iqerr8w(e, a, seed, ctr):
+    """Stochastic int8 errors for dW = sum_t e_t (x) h_t with ONE scale per call (the int8 x int8
+    weight-gradient path, outer_acc8; docs/integer_trainer.md). e (T, n) Q24 int32, a (T,) the
+    BitLinear input units (Q24, [0, 2^31)). The token weight is folded in first, u = e a (exact,
+    |u| < 2^62), then shifted to 30 bits, u' = rshr(u, k) with k = max(0, bitlen(max |u|) - 30), and
+    quantized against the global max m = max |u'|:
+        q = sign(u') (floor(127 |u'| / m) + [r m < rem 2^32]),  r = rnd32(t n + j)    (E[q] = 127 u' / m)
+    so dW_real ~= outer_acc8(q, q8) * m 2^k / (127 2^48), unbiased. Returns q (T, n) in [-127, 127]."""
+    e = np.atleast_2d(np.asarray(e, dtype=I64))
+    T, n = e.shape
+    u = e * np.asarray(a, dtype=I64)[:, None]
+    M = int(np.abs(u).max()) if u.size else 0
+    k = max(0, int(bitlen(M)) - 30)
+    u = rshr(u, k)
+    m = max(int(np.abs(u).max()) if u.size else 0, 1)
+    v = np.abs(u) * 127
+    q0 = v // m
+    rem = v - q0 * m
+    r = rnd32(np.arange(T * n).reshape(T, n), prng_key(seed, ctr))
+    return np.sign(u) * (q0 + (r * m < (rem << 32)))
