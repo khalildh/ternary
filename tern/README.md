@@ -81,10 +81,34 @@ Running iterations at the same time is only correct when they are independent, s
 
 - It may read any variable from outside the loop, and declare and assign its own locals (`let`), which must hold an int, float, trit or logic.
 - It may write outside state only as `a[i] = v`: `a` an outside list / ints / floats and the index exactly the loop variable. An array written that way may itself be read only as `a[i]`; reading it at another index is rejected ("also read at another index"), since that would race.
-- It may not assign outside variables or the loop variable, nest another parallel loop, define functions, `return`, `print`, `push`, build lists, use fields, index anything but a variable (`a[j][k]`), or call anything except the pure builtins `abs min max sign int float logic trit len tvec_get tvec_len tvec_count tvec_all tvec_any` (no user functions or closures yet). The compiler also rejects any value that is not an int / float / trit / logic apart from outside arrays used directly by indexing / `len` / `tvec_*` (so `tfloat` arithmetic or `v & w` on tvecs, which allocate, are errors). Together these mean **a body never allocates**.
+- It may not assign outside variables or the loop variable, nest another parallel loop, define functions, `return`, `print`, `push`, build lists, use fields, index anything but a variable (`a[j][k]`), or call anything except the pure builtins `abs min max sign int float logic trit len tvec_get tvec_len tvec_count tvec_all tvec_any` and parallel-safe top-level functions (below); nested functions, closures and function values can't be called. The compiler also rejects any value that is not an int / float / trit / logic apart from outside arrays used directly by indexing / `len` / `tvec_*` (so `tfloat` arithmetic or `v & w` on tvecs, which allocate, are errors). Together these mean **a body never allocates**.
+- **Function calls.** A body may call a top-level function `f` if f and everything it calls, transitively, is parallel-safe: it uses only its parameters and its own (scalar) locals (no outside variables: pass them as arguments; `INT_MAX` is fine), assigns only its locals and parameters, writes no array elements, doesn't print / push / build lists / use strings or fields / define functions / call function values, and calls only pure builtins and parallel-safe top-level functions. `return` is fine; recursion is allowed on the CPU and rejected on the GPU. An outside array passed to a function counts as read at an unknown index, so an array the body writes can't be passed. Errors name the chain and the line: `parallel for: cannot call f() in the body: f() -> g() prints at line 7`. Imported module functions qualify the same way (their module-level variables are "outside"). The compiler checks types per instance of a generic callee (same rules: only int / float / trit / logic values and arrays passed through), so a callee never allocates either; on the CPU the existing compiled instance is called from the worker threads, on the GPU each (instance, argument kinds) becomes an MSL function (arrays as pointer + length), errors propagate through a `bad` flag.
 - Aliasing is checked when the loop starts: if an array written in the body is the same object as another array variable the body uses (`let b = a`, then write `a[i]` and read `b[...]`), it is a run-time error, identical in the interpreter and compiled code.
 
 If an iteration fails (index out of range, division by zero, an unknown condition), the program stops with that error. The interpreter (and the GPU path, see below) reports the lowest failing i; on the CPU path, when several iterations fail, which message is printed is unspecified.
+
+### Reductions: `parallel sum / min / max / all / any`
+
+```
+let loss = parallel sum k in 0..len(err) { err[k] * err[k] }      # an expression
+let worst = gpu parallel max k in 0..n { abs(err[k]) }
+let ok = parallel all i in 0..n { w[i] >= -1 & w[i] <= 1 }
+parallel for q in 0..len(grad) { grad[q] = parallel sum b in 0..batch { e[b] * x[b * m + q] } }  # nested: sequential per q
+```
+
+The body follows the `parallel for` rules except that it writes no arrays, and its last statement is an expression: the iteration's value. The result is defined as the left-to-right fold over i = lo..hi-1, and every implementation gives exactly that:
+
+| op | values | result | empty range |
+|---|---|---|---|
+| `sum` | int or trit (trits count -1 / 0 / +1) | int: the sum wrapped into the 40-trit range, as `+` wraps | 0 |
+| `min` / `max` | int or trit | the same type | run-time error `parallel min over an empty range (lo..hi)` |
+| `all` / `any` | logic | Kleene AND / OR (min / max on false < unknown < true); every iteration is evaluated | true / false |
+
+**Why parallel = sequential, exactly.** tern's `+` on ints is addition in Z/3^40 with balanced representatives: `wrap(a + b)` is the residue of a + b, and residue addition is associative and commutative. So `wrap(wrap(a + b) + c) = wrap(a + wrap(b + c))`, and any grouping or order of a wrapping sum (per-chunk sums combined in chunk order on the CPU, a threadgroup tree on the GPU) gives the same bits as the interpreter's left-to-right sum, at and across the ±INT_MAX wraparound. min / max are associative and commutative on ints. `tests/test_parallel2.py` checks chunked, tree-shaped and shuffled wrapping sums of edge values (±INT_MAX, ±(INT_MAX-1), ...) against the sequential fold, and runs 100003-element wrapping sums compiled sequentially, on the CPU cores and on the GPU against the interpreter.
+
+**Floats are rejected** (interpreter and compiler): float `+` is not associative, so a parallel float sum would depend on the grouping and could not equal the interpreter's sequential sum without fixing one grouping everywhere (and min / max differ on -0.0 / NaN by order). Sum scaled ints (fixed point) instead, or use a `while` loop.
+
+Implementation: the body is outlined as `value(ctx, i)`; `rt_par_reduce` (`tern/rt_par.c`) splits the range into the same chunks as `parallel for`, folds each chunk left to right, then folds the chunk results in order (`rt_par_combine`: `rt_add`, min, max). On the GPU (`rt_gpu_par_reduce`), each thread computes its value in `tern_iter`, a threadgroup of 256 threads combines them in a tree in threadgroup memory (out-of-range or failed threads contribute the identity: 0, ±INT_MAX, true / false), one partial per threadgroup is written, and the host folds the partials. Errors work as for GPU loops: the lowest failing iteration is re-run on the CPU for the exact message. A reduction (or loop) started inside a running parallel body, e.g. one in a called function, runs sequentially on its thread (`par_depth`); in a GPU kernel it is an inline loop.
 
 ### CPU: `parallel for`
 
@@ -94,7 +118,7 @@ The compiler outlines the body as a function `body(ctx, i)`, snapshots the outsi
 
 The compiler also translates the body to a Metal Shading Language kernel (`tern/msl.py`), one thread per iteration, embedded in the executable as source; `tern/rt_gpu_lang.m` compiles it at first use (cached per process by a hash of the source; the first loop pays ~30-100 ms of Metal compile), wraps the arrays as `MTLBuffer`s and dispatches n threads, then waits.
 
-- Supported on the GPU: int, trit and logic values (all held as `long`, -1 / 0 / +1 for trits and logic, as on the CPU), arrays `ints`, lists of int / trit / logic (read and write), `tvec` (read), the operators on those types, `if`, `while`, `match`, and `abs min max sign int(trit) logic trit len tvec_get tvec_len`. Anything else is a compile error naming the construct.
+- Supported on the GPU: int, trit and logic values (all held as `long`, -1 / 0 / +1 for trits and logic, as on the CPU), arrays `ints`, lists of int / trit / logic (read and write), `tvec` (read), the operators on those types, `if`, `while`, `match`, `abs min max sign int(trit) logic trit len tvec_get tvec_len`, calls of parallel-safe non-recursive top-level functions, and nested reductions. Anything else is a compile error naming the construct.
 - **Ints are bit-identical to the CPU**, including the symmetric 40-trit wrap, which the kernel implements exactly in 64-bit arithmetic (Metal has no 128-bit integers): `+` / `-` detect leaving the ±INT_MAX range and add or subtract 3^40 modulo 2^64 (exact, since the wrapped result fits); `*` splits both operands around 3^20 (`a = a1·3^20 + a0`, balanced), drops the `a1·b1·3^40` term, reduces the cross term modulo 3^20 and adds `a0·b0`, with every intermediate below 2^63; `/` `%` round to nearest (ties toward zero) as on the CPU; `<<` `>>` are `*` `/` by 3^k; `&` `|` `rot` go digit by digit. `tests/test_parallel.py` checks every operator on random and extreme operands against the interpreter.
 - **Floats are not allowed in GPU loops** (compile error): Metal has no f64, and f32 would silently change results. Use `parallel for` (CPU, exact f64) for float bodies.
 - Memory: unified memory lets the GPU read a tern array where it is. The page-aligned range around its data is wrapped with `newBufferWithBytesNoCopy` (the GC heap is mmap'd in 16 KB pages, the VM page size) and the kernel gets the data's offset, so nothing is copied. If Metal refuses a range (or `TERN_GPU_COPY=1`), the data is copied into a shared buffer and copied back after the dispatch if the body writes it.
@@ -111,6 +135,8 @@ Environment: `TERN_PARALLEL=seq` runs every parallel loop sequentially on one th
 | `((x & y) \| rot (x*y)) - (x >> 3)` on 40-trit ints | 6157 ms | 756 ms | 107 ms | 112 ms |
 
 (The second row is slow sequentially because trit-wise `&` `|` `rot` on ints go through a per-call plane conversion in `rt.c`; the GPU kernel does the same digit loop inline.)
+
+`examples/parallel_train.tern` is a small integer training run written only with parallel loops, reductions and called functions: a ternary layer learns a hidden ternary teacher (GPU matvec via a called `neuron()` holding a nested `parallel sum`, an integer squared-error `parallel sum`, a per-weight gradient as a batch reduction nested in a `gpu parallel for`, a `parallel max` for scaling, and a stochastic ternary update drawing from a counter-based hash PRNG written in tern). The interpreter, `TERN_PARALLEL=seq`, `TERN_PARALLEL=cpu` and the GPU print the same losses and checksum (`-1243911632318380915`); `tests/test_parallel2.py` checks it.
 
 ## Modules and imports
 
@@ -217,7 +243,7 @@ Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-
 | builtin | device |
 |---|---|
 | `matmul`, `matmul_t` | chosen by `TERN_DEVICE`: `cpu` (default), `gpu`, or `auto` (GPU when rows × cols × T ≥ 2²⁵, roughly T ≥ 57 at 768 × 768) |
-| `matmul_cpu`, `matmul_t_cpu` | the NEON matvec kernel once per token (`matmul_t_cpu` first transposes W on the CPU, every call) |
+| `matmul_cpu`, `matmul_t_cpu` | the NEON kernel per token, as `matvec_batch` (multicore, see below; `matmul_t_cpu` first transposes W on the CPU, every call) |
 | `matmul_gpu`, `matmul_t_gpu` | the GPU; an error if there is no Metal device |
 | `matvec` | NEON, or the GPU (as T = 1) under `TERN_DEVICE=gpu` |
 
@@ -328,7 +354,7 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 
 **dW = Σ s_t e_t ⊗ x_t.** For input column c, dW[:, c] = Eᵀ(out × T, ternary) · v_c with v_c[t] = s_t x_t[c]: Eᵀ is packed like a forward weight matrix (3 tokens per index byte, rows in blocks of 64), v_c is split into balanced base-16 digits (2 when all s·x fit int8, 4 for int16) and each column is the forward kernel over T/3 groups, with int32 output tiles of 64 rows. The fused update consumes those tiles directly (`docs/integer_update.md`).
 
-`uv run python -m tern.bench_train` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
+`uv run python -m tern.bench_train --threads 1` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
 
 | kernel | 768×768 T=1 | T=16 | T=512 | 2048×768 T=512 | 768×2048 T=512 |
 |---|---:|---:|---:|---:|---:|
@@ -342,6 +368,37 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 | unfused: `outer_acc` → ints → `trit_update` | 1.57 ms | 1.78 ms | 4.02 ms | 11.9 ms | 10.9 ms |
 
 At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
+
+### Multicore kernels (`TERN_THREADS`)
+
+The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` in `tern/rt.c`), and the results are **bit-identical to the single-threaded run for every thread count**: items are independent (disjoint outputs, private scratch), and every statistic is an exact integer sum kept per item and added in item order over item boundaries fixed by the shape (at most 64 chunks), never by the thread count. No reduction saturates (sums of squares are u128, flip counts int64). What is split:
+
+| kernel | items |
+|---|---|
+| `matvec` (and `matmul_cpu`) | ranges of 64-row blocks (the lookup tables are built once, then shared) |
+| `matvec_batch` | token ranges (T ≥ 4 × threads, private tables), else (token, row-block range) pairs |
+| `matvec_t` | ranges of 3-column groups of dX |
+| `outer_acc`, `outer_acc8` | input-column ranges / 4-row output ranges |
+| `trit_update`, `trit_update_fused` | ranges of whole 3-column groups (the 3 columns share each index byte, so a group never straddles two threads); the PRNG is a hash of (seed, step, weight index), so the visiting order is irrelevant; the running mean square is reduced over ≤ 64 fixed chunks |
+| `ihead`, `fmatvec` (output heads) | 256-row ranges |
+| `iattend` | heads (only with many cached keys) |
+
+- `TERN_THREADS=n`: worker threads (default: the number of performance cores, `hw.perflevel0.physicalcpu`); `TERN_THREADS=1` is exactly the old single-threaded code path.
+- A call runs on one thread when its estimated single-thread time is below `TERN_PAR_MIN` ns (default 50000): waking GCD workers costs ~5-20 µs, more on a loaded machine, so decode-time `matvec` (T = 1, ≤ 33 µs) stays single-threaded, and mid-sized calls use about one worker per 25 µs of work. `TERN_PAR_MIN=0` parallelizes every call (`tests/test_multicore.py` runs every kernel at 1, 2, 3, 4 and 8 threads that way and compares all outputs byte for byte).
+- Worker threads never allocate from the GC heap or touch GC state (the calling thread keeps the objects alive and, like during any serial kernel, is not at a safepoint until the call returns). A kernel called inside another kernel's item, or on a thread that called `rt_kernel_serial(1)` (data-parallel training workers), runs inline on that thread.
+
+`uv run python -m tern.bench_train --threads 1,10 --runs 3` (best of 3; M4 Pro, 10 performance cores, measured on a **heavily shared machine**: load average 56-69 on 14 cores, so single-call figures vary ±30% between runs; calls under the 50 µs threshold, marked serial, run single-threaded at any setting). ns per call, 1 thread → 10 threads (speedup):
+
+| kernel | 768×768 T=1 | T=16 | T=512 | 2048×768 T=512 | 768×2048 T=512 |
+|---|---:|---:|---:|---:|---:|
+| forward W x (`matvec_batch`) | 11 µs (serial) | 168 → 103 µs (1.6×) | 5.46 → 0.67 ms (8.2×) | 10.7 → 1.57 ms (6.8×) | 10.8 → 2.09 ms (5.2×) |
+| dx: `matvec_t` (walk) | 58 µs (serial) | 787 → 139 µs (5.7×) | 25.1 → 2.50 ms (10×) | 58.0 → 8.71 ms (6.7×) | 56.6 → 8.36 ms (6.8×) |
+| dW: `outer_acc` (int8 x) | 400 → 79 µs (5.1×) | 431 → 93 µs (4.6×) | 4.74 → 0.63 ms (7.6×) | 11.9 → 2.49 ms (4.8×) | 11.2 → 3.34 ms (3.3×) |
+| dW: `outer_acc8` (SDOT) | 210 → 64 µs (3.3×) | 210 → 57 µs (3.7×) | 3.55 → 0.51 ms (7.0×) | 9.24 → 2.30 ms (4.0×) | 8.15 → 2.19 ms (3.7×) |
+| fused gradient + update | 1.29 → 0.24 ms (5.5×) | 1.39 → 0.22 ms (6.4×) | 5.86 → 0.74 ms (7.9×) | 14.4 → 2.66 ms (5.4×) | 11.9 → 1.63 ms (7.3×) |
+| unfused (`outer_acc` → ints → `trit_update`) | 3.2 → 1.0 ms (3.3×) | 3.5 → 1.1 ms (3.2×) | 7.0 → 1.26 ms (5.6×) | 17.6 → 7.0 ms (2.5×) | 17.8 → 6.3 ms (2.8×) |
+
+The unfused figure includes the benchmark's own serial dW^T → row-major copy into the gradient `ints`. Decoding (one token at a time) is dominated by T = 1 matvecs of 5-30 µs, which stay single-threaded; only the output heads (`fmatvec`, `ihead`, parallel before this change too) and long-context `iattend` split. Same machine and load, best of 8 runs: `examples/forward.tern` 326 tokens/s at `TERN_THREADS=1`, 523 at 10; `examples/forward_int.tern` 450 → 535 tokens/s.
 
 ## Calling C: `extern` (unsafe)
 
@@ -415,10 +472,58 @@ Not yet: deadlock detection in compiled code; per-thread allocation buffers (all
 
 ## Not yet
 
-Strings indexed by code point and slicing syntax (`substr` instead); `Option` / `Result` returns for `env`, `parse_int`, `parse_float` and the file builtins (they return `""` or raise until sum types land). Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
+2-D parallel loops (`parallel for i in 0..n, j in 0..m`; nest a reduction instead), float reductions, calling closures / function values from parallel bodies. Strings indexed by code point and slicing syntax (`substr` instead); `Option` / `Result` returns for `env`, `parse_int`, `parse_float` and the file builtins (they return `""` or raise until sum types land). Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
 
 ## Compiled functions are generic
 
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## User-defined types: records, sum types, tuples, pattern matching
+
+```
+type Point = { x: int, y: int }                      # record; field types are annotated
+type Pair[a, b] = { fst: a, snd: b }                 # generic record
+type Shape = Circle(float) | Rect(float, float) | Empty
+type Tree[a] = Leaf | Node(Tree[a], a, Tree[a])      # generic, recursive sum type
+type Op =                                            # multi-line: a leading | is allowed
+    | Plus
+    | Lit(int)
+
+let p = Point { x: 1, y: 2 }
+let q = Point { y: 5, ..p }                          # functional update: a copy with y replaced
+print(p.x, q, Circle(1.0), Empty, (1, "a").1)        # 1 Point { x: 1, y: 5 } Circle(1.0) Empty a
+let (d, m) = (17 / 5, 17 % 5)                         # tuples; let takes any irrefutable pattern
+let Point { x, .. } = p
+fn area(s) {
+    return match s {
+        Circle(r) if r > 0.0 => 3.0 * r * r,         # guard: a logic condition, as for `if`
+        Rect(w, h) => w * h,
+        _ => 0.0
+    }
+}
+```
+
+- `type` is a top-level declaration (a contextual word: `type` is still usable as a name). Type and constructor names start with an uppercase letter; type parameters are lowercase. Annotation types: `int float str trit logic tvec ints trits floats tfloat rational decimal`, `list[T]`, `(T, U)`, `fn(T, U) -> R`, declared types `Name[T, ...]`, and the declaration's parameters. Declarations may refer to each other in any order. Constructor names are global (unique across types) and cannot be re-bound as variables.
+- Records are immutable: no field assignment; `T { f: v, ..base }` builds an updated copy (`base` is evaluated first, then the fields in source order). A record literal must give every field (or `..base`), each once. `Name {` starts a record literal only when followed by `field:` or `..`, so `if Flag { x }` is still an `if`.
+- Constructors with fields are functions (`map(xs, Some)`), constructors without fields are values (`None`). Tuples: `(a, b, ...)` (2 or more items), `t.0`, `t.1` (write `(t.0).1` for nested), and patterns.
+- `match` patterns: literals (`'+'`, `true`, `3`, `-1`), `_`, a lowercase name (binds), constructors `Some(p)`, tuples `(p, q)`, records `P { x, y: p, .. }` (`x` alone binds field x; without `..` every field must be named), nested to any depth, and `pat if cond =>` guards. Arms are tried in order; bindings are scoped to the arm (closures may capture them).
+- **Exhaustiveness** is checked statically, before the program runs or compiles, by the same code for both (`tern/datatypes.py`, Maranget's usefulness algorithm with a witness): `non-exhaustive match: missing Some(None)`. Guarded arms do not count toward coverage. Trit / logic columns need all three values or a catch-all; integer columns need a catch-all. `let` patterns must be irrefutable (`refutable pattern in let: missing None`). Other static errors: unknown constructors, wrong arity, unknown record fields, a name bound twice in one pattern, patterns of different types in one column (`match patterns mix Option and Result`). The literal-only matches of before keep their parser checks and their code. Because guards are excluded, a match can never fall through at run time; the compiled code still has an error path ("no match arm").
+- A guard is a condition like `if`'s: it must be logic, and `unknown` is the run-time error "condition is unknown; use match to handle it" in both implementations.
+- `==` / `!=` are structural on records, sum values and tuples of the same type, and allowed when every component type supports `==` (int, trit, logic, float, str, tvec, tfloat / rational / decimal, other user types and tuples): so not with list or fn fields (a compile error; a run-time error in the interpreter). `<`, `<=>` ... are not defined on them.
+- `print` shows `Point { x: 1, y: 2 }`, `Some(Rect(1.0, 2.0))`, `None`, `(1, "s", '+')`: strings inside a value are quoted. The compiler rejects printing values that contain lists or functions (as for lists themselves).
+
+**Prelude** (in `tern/datatypes.py`, available to every program; a user definition of the same name wins): `type Option[a] = Some(a) | None`, `type Result[a, e] = Ok(a) | Err(e)`, and `unwrap_or(o, d)`, `is_some`, `is_none`, `map_option(o, f)`, `and_then(o, f)`, `ok_or(o, e)`, `is_ok`, `is_err`, `result_or(r, d)`, `map_result(r, f)`, `map_err(r, f)`, `and_then_result(r, f)`, `ok(r)` (→ Option). A missing value is `None`; `unknown` stays the logic value.
+
+**Types in the compiler.** Hindley-Milner as for the rest: `Option[a]` is a type constructor, constructors are instantiated afresh at each use, field access and `.0` wait until the operand's type is known, and generic functions over user types are monomorphized as usual. The interpreter is dynamically typed and does not check field annotations (a program that compiles behaves identically in both; `P { x: 1.5 }` for `x: int` is a compile error but runs in the interpreter).
+
+**Type annotations** (`let x: T`, `fn f[a](x: a, n: int) -> R`; docs/LANGUAGE.md section 18). Parser: `Let.ann` / `LetPat.ann`, `Func.tparams` / `Func.anns` (None when no parameter is annotated) / `Func.ret_ann`, all type expressions (`P.TyName` / `TyTuple` / `TyFn`, the same nodes as `type` declarations use; `TyName("_")` is a placeholder, `TyName("geometry.Point")` a module-qualified type). Static validation for both implementations: `datatypes.check_annotations` (known names, arities, type parameters in scope, C types rejected). The checker turns an annotation into a type with one function, `Checker.conv(type expr, {param name: TVar})` (`Checker.annotation` uses the type parameters in scope), and unifies it with the inferred type: `annotated` (let), `argument` (calls of a named function with annotated parameters), `returned` / `no_return` (results), each re-raising a mismatch with both types named. Declared type parameters are *rigid* `TVar`s (`TVar.rigid` = the name) while their function's body is checked (`fn_type`, `tyvars`): `unify` binds flexible variables to them but refuses to bind them, so the body can't fix them; after the definition group is generalized, `release` makes them ordinary variables (and reports one the environment fixed: "type parameter a is not generic"). Instances are then the usual fresh copies, so codegen is unchanged. Inside a mutually recursive group calls stay monomorphic (as without annotations). The module resolver renames annotation type names like field annotations (not a type parameter of an enclosing function; `alias.Type` to the member's mangled name). The interpreter checks the outermost shape at `let`, call and return (`Interpreter.fits`). Extern declarations parse their types with the same `type_expr` (then `ffi.check_decl` restricts them to the FFI scalar names).
+
+**Compiled representation.** Values are 8-byte slots. A record is an `rt_alloc` object with its fields in declaration order; a tuple likewise; a sum value is `{tag, fields...}` with tag = the constructor's index; a constructor without fields is a static `{tag}` object in the data section (outside the collector's heap, so ignored by it). A match evaluates the subject once, keeps it on the stack while each arm is tested (tag and literal compares along the pattern's path), binds the arm's variables like `let`s (heap boxes when captured), evaluates the guard, then runs the arm. `print` and `==` call helpers generated per ground type (`_tprintN`, `_teqN`); a constructor used as a function value is a static closure of a generated `_tk_Type_Ctor`.
+
+**Modules.** Type and constructor names are module members like functions (`modules.DEFINITIONS`): mangled to `shapes.Circle` internally, printed as declared (`Circle(1)`). Import them with `from shapes import Shape, Circle`; `shapes.Circle(1)` works in expressions, but record literals and patterns need the imported (unqualified) names. Pattern variables are locals of their arm; a top-level `let` pattern defines module members. Prelude names are visible in every module.
+
+**Standard library.** `get_env(name)` (prelude) is the `Option[str]` form of `env` / `has_env`. `parse_int` / `parse_float` still fail with a run-time error; Result-returning variants need a non-failing entry point in tern/rt_std.c and tern/stdlib.py (not done). Values crossing a task boundary (`spawn`, `send`) are checked for lists / functions only through a user type's type arguments, not its declared field types.
+
+Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, traits / type classes (so no `==` or `print` overloading per type), and a `?` operator for `Result`.

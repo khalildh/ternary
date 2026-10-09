@@ -15,7 +15,16 @@ from tern import intref_bwd as B
 from tern.interp import Interpreter
 
 mx = pytest.importorskip("mlx.core")
-mx.set_default_device(mx.cpu)
+
+
+@pytest.fixture(autouse=True)
+def _mlx_on_cpu():
+    """Float references on the CPU, for this module's tests only: setting the default device at
+    import time leaked into every other test in the same pytest worker (xdist imports all modules)."""
+    previous = mx.default_device()
+    mx.set_default_device(mx.cpu)
+    yield
+    mx.set_default_device(previous)
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(

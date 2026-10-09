@@ -300,7 +300,10 @@ static void check_int8(const char *what, const ints_t *x) {
     }
 }
 
+ints_t *rt_matvec_batch(const trits_t *w, const ints_t *x);  // tern/rt_train.c (multicore)
+
 static ints_t *matmul_cpu(const trits_t *w, const ints_t *x, int64_t T) {
+    if (T > 0 && w->cols > 0) return rt_matvec_batch(w, x);  // same sums, split across cores
     ints_t *y = ints_new(T * w->rows);
     for (int64_t t = 0; t < T; t++) {
         ints_t xt = {w->cols, x->v + t * w->cols};

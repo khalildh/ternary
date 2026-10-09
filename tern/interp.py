@@ -4,6 +4,7 @@ import numpy as np
 
 import time
 
+from . import datatypes as D
 from . import ffi
 from . import intops
 from . import intops_train
@@ -56,7 +57,23 @@ TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "st
               **{t: t.NAME for t in numbers.TYPES}}
 
 
+def ann_type_name(v):
+    """type_name(v), with a tuple's item types: what an annotation mismatch reports."""
+    if isinstance(v, tuple):
+        return f"({', '.join(ann_type_name(x) for x in v)})"
+    return type_name(v)
+
+
+ANN_NAMES = {"fmatrix": "float matrix"}  # annotation name -> type_name() where they differ
+
+
 def type_name(v):
+    if v is None:
+        return "unit"
+    if isinstance(v, (D.Variant, D.RecordVal)):
+        return v.tname
+    if isinstance(v, D.Constructor):
+        return "fn"
     return TYPE_NAMES.get(type(v), type(v).__name__)
 
 
@@ -197,6 +214,8 @@ class Interpreter:
         task_join = self.globals.vars["join"]
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
+        self.types = D.TypeEnv()  # user-defined types, kept across run() calls (REPL)
+        self.run(D.PRELUDE)
 
     def scheduler(self):
         if self.sched is None:
@@ -207,7 +226,10 @@ class Interpreter:
         """Run source text; path (the file it came from) locates its imports."""
         result = None
         try:
-            stmts = self.linker.link(P.parse(src), path).stmts
+            prog = self.linker.link(P.parse(src), path)
+            D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
+            self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
+            stmts = prog.stmts
             for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
                 if isinstance(stmt, P.Extern):
                     for decl in stmt.fns:
@@ -228,6 +250,9 @@ class Interpreter:
         match node:
             case P.Let(name=name, value=value, pos=pos):
                 v = self.eval(value, env)
+                if node.ann is not None and not self.fits(node.ann, v):
+                    raise TernError(f"{D.short(name)} is annotated {P.show_ty(node.ann)} but its value is "
+                                    f"{ann_type_name(v)}", node.ann.pos)
                 if self.in_parallel and not isinstance(v, SCALARS):
                     raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
                                     f"got {type_name(v)}", pos)
@@ -257,19 +282,55 @@ class Interpreter:
                         self.sched.maybe_yield()
             case P.Block():
                 return self.block(node, env)
+            case P.TypeDecl():
+                pass  # registered before the program runs
+            case P.LetPat(pattern=pattern, value=value, pos=pos):
+                v, binds = self.eval(value, env), {}
+                if node.ann is not None and not self.fits(node.ann, v):
+                    raise TernError(f"the pattern is annotated {P.show_ty(node.ann)} but its value is "
+                                    f"{ann_type_name(v)}", node.ann.pos)
+                if not D.match_pattern(pattern, v, binds):
+                    raise TernError(f"pattern does not match {D.show_inner(v)}", pos)
+                env.vars.update(binds)
             case _:
                 return self.eval(node, env)
         return None
 
-    def par_for(self, node, env):
-        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+    def resolve_fn(self, env):
+        """resolve() for tern/parallel.py: the Func a called name denotes, if a top-level function."""
+        def resolve(name):
+            scope = env
+            while scope is not None and name not in scope.vars:
+                scope = scope.parent
+            if scope is None:
+                return None
+            f = scope.vars[name]
+            if isinstance(f, Function):
+                if f.env is self.globals and self.globals.vars.get(f.node.name) is f:
+                    return f.node
+                return parallel.NOT_A_FUNCTION
+            return None
+        return resolve
+
+    def par_analyze(self, node, env):
+        """parallel.analyze, cached per loop while the names it calls denote the same functions."""
+        resolve = self.resolve_fn(env)
         info = self.par_info.get(id(node))
-        if info is None:
-            info = self.par_info[id(node)] = parallel.analyze(node)
+        if info is None or any(resolve(n) is not f for n, f in info.site_calls.items()):
+            info = self.par_info[id(node)] = parallel.analyze(node, resolve, self.resolve_fn(self.globals))
+        return info
+
+    def par_range(self, node, env):
         lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
         for v, what in ((lo, "start"), (hi, "end")):
             if type(v) is not int:
-                raise TernError(f"parallel for: range {what} must be an int, got {type_name(v)}", node.pos)
+                raise TernError(f"{parallel.label(node)}: range {what} must be an int, got {type_name(v)}", node.pos)
+        return lo, hi
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
         values = {}
         for name in info.free:
             scope = env
@@ -292,6 +353,50 @@ class Interpreter:
                 self.block(node.body, inner)
         finally:
             self.in_parallel -= 1
+
+    def par_reduce(self, node, env):
+        """`parallel sum / min / max / all / any`: sequential, left to right (tern/parallel.py gives the
+        exact semantics; every grouping of the values gives the same result)."""
+        self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
+        op, what = node.op, parallel.label(node)
+        allowed = (Logic,) if op in ("all", "any") else (int, Trit)
+        acc, kind = None, None
+        self.in_parallel += 1
+        try:
+            for i in range(lo, hi):
+                inner = Env(env)
+                inner.vars[node.var] = i
+                v = self.block(node.body, inner)
+                if type(v) not in allowed:
+                    if type(v) is float:
+                        raise TernError(f"{what}: float values are not supported (float + is not associative, "
+                                        f"so a parallel result would depend on the grouping); use ints", node.pos)
+                    want = "logic" if op in ("all", "any") else "int or trit"
+                    raise TernError(f"{what}: the body's value must be {want}, got {type_name(v)}", node.pos)
+                if kind is None:
+                    kind = type(v)
+                elif type(v) is not kind:
+                    raise TernError(f"{what}: the body's values must all have one type "
+                                    f"({TYPE_NAMES[kind]} then {type_name(v)})", node.pos)
+                x = v if type(v) is int else v.v
+                if acc is None:
+                    acc = x
+                elif op == "sum":
+                    acc = acc + x
+                elif op in ("min", "all"):
+                    acc = min(acc, x)
+                else:
+                    acc = max(acc, x)
+        finally:
+            self.in_parallel -= 1
+        if op == "sum":
+            return wrap(acc or 0)
+        if op in ("all", "any"):
+            return logic((1 if op == "all" else -1) if acc is None else acc)
+        if acc is None:
+            raise TernError(f"{what} over an empty range ({lo}..{hi})", node.pos)
+        return acc if kind is int else trit(acc)
 
     def set_index(self, obj, i, v, pos):
         """a[i] = v: same index rules as reading; the element type must match the container."""
@@ -359,6 +464,8 @@ class Interpreter:
                 rec = self.eval(obj, env)
                 if isinstance(rec, tasks.Recv):
                     return tasks.field(rec, name, pos)
+                if isinstance(rec, D.RecordVal) and name in rec.fields:
+                    return rec.fields[name]
                 if not isinstance(rec, tensors.Record) or name not in rec.fields:
                     raise TernError(f"{type_name(rec)} has no field {name!r}", pos)
                 return rec.fields[name]
@@ -366,7 +473,55 @@ class Interpreter:
                 return self.match(node, env)
             case P.Block():
                 return self.block(node, env)
+            case P.ParReduce():
+                return self.par_reduce(node, env)
+            case P.TupleLit(items=items):
+                return tuple(self.eval(i, env) for i in items)
+            case P.TupleIndex(obj=obj, index=i, pos=pos):
+                t = self.eval(obj, env)
+                if not isinstance(t, tuple):
+                    raise TernError(f"cannot take .{i} of {type_name(t)}", pos)
+                if i >= len(t):
+                    raise TernError(f"tuple index {i} out of range for length {len(t)}", pos)
+                return t[i]
+            case P.RecordLit():
+                return self.record(node, env)
         raise TernError(f"cannot evaluate {type(node).__name__}", node.pos)
+
+    def record(self, node, env):
+        """`T { f: v, ... }`, or `T { f: v, ..base }` (a copy of base with those fields replaced)."""
+        decl = self.types.decls.get(node.type_name)
+        if decl is None or decl.fields is None:
+            raise TernError(f"{node.type_name!r} is not a record type", node.pos)
+        fields = [f for f, _ in decl.fields]
+        base = None if node.base is None else self.eval(node.base, env)
+        values = {}
+        for f, v in zip(node.names, node.values):
+            if f not in fields:
+                raise TernError(f"{node.type_name} has no field {f!r}", v.pos)
+            if f in values:
+                raise TernError(f"field {f!r} given twice", v.pos)
+            values[f] = self.eval(v, env)
+        if node.base is not None:
+            if not (isinstance(base, D.RecordVal) and base.tname == node.type_name):
+                raise TernError(f"..{type_name(base)} in a {node.type_name} literal", node.base.pos)
+            return D.RecordVal(node.type_name, {f: values.get(f, base.fields[f]) for f in fields})
+        absent = [f for f in fields if f not in values]
+        if absent:
+            raise TernError(f"{node.type_name} literal is missing {', '.join(absent)}", node.pos)
+        return D.RecordVal(node.type_name, {f: values[f] for f in fields})
+
+    def equal(self, a, b, pos):
+        """Structural == on records, variants and tuples; fields compare with ==."""
+        if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
+            return all(self.equal(x, y, pos) for x, y in zip(a, b))
+        if isinstance(a, D.Variant) and isinstance(b, D.Variant) and a.tname == b.tname:
+            return a.tag == b.tag and all(self.equal(x, y, pos) for x, y in zip(a.args, b.args))
+        if isinstance(a, D.RecordVal) and isinstance(b, D.RecordVal) and a.tname == b.tname:
+            return all(self.equal(a.fields[f], b.fields[f], pos) for f in a.fields)
+        if isinstance(a, (tuple, D.Variant, D.RecordVal)) or isinstance(b, (tuple, D.Variant, D.RecordVal)):
+            raise TernError(f"'==' between {type_name(a)} and {type_name(b)}", pos)
+        return self.binary("==", a, b, pos) is TRUE
 
     def index(self, obj, i, pos):
         if type(i) is not int:
@@ -409,6 +564,10 @@ class Interpreter:
 
     def binary(self, op, a, b, pos):
         ta, tb = type(a), type(b)
+        if ta in (tuple, D.Variant, D.RecordVal) or tb in (tuple, D.Variant, D.RecordVal):
+            if op not in ("==", "!="):
+                raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
+            return truth(self.equal(a, b, pos) == (op == "=="))
         if tensors.FloatVector in (ta, tb):
             try:
                 return tensors.vector_op(op, a, b)
@@ -485,8 +644,6 @@ class Interpreter:
         return bdivmod(a, 3**b)[0]  # >>: truncating trits rounds to nearest
 
     def call(self, f, args, pos):
-        if self.in_parallel and id(f) not in self.builtin_values:
-            raise TernError("parallel for: cannot call a user function in the body", pos)
         if callable(f):
             try:
                 return f(*args)
@@ -505,14 +662,52 @@ class Interpreter:
             self.sched.maybe_yield()
         env = Env(f.env)
         env.vars.update(zip(params, args))
+        node = f.node
+        if node.anns is not None:
+            for i, (a, v) in enumerate(zip(node.anns, args)):
+                if a is not None and not self.fits(a, v):
+                    raise TernError(f"{D.short(node.name)}(): parameter {params[i]} is annotated {P.show_ty(a)} but "
+                                    f"the argument is {ann_type_name(v)}", pos)
         try:
-            self.block(f.node.body, env)
+            self.block(node.body, env)
+            value = None
         except _Return as r:
-            return r.value
-        return None
+            value = r.value
+        if node.ret_ann is not None and not self.fits(node.ret_ann, value):
+            raise TernError(f"{D.short(node.name)} is annotated to return {P.show_ty(node.ret_ann)} but returns "
+                            f"{ann_type_name(value)}", pos)
+        return value
+
+    def fits(self, t, v):
+        """Does value v have the outermost shape of annotation t? Annotations are checked when a
+        `let` binds, a function is called and returns, but only as deep as is cheap: tuples
+        completely, a list's elements and a function's signature not at all; type parameters
+        and `_` match anything. The compiler's checker checks them fully, before running."""
+        match t:
+            case P.TyTuple(items=items):
+                return isinstance(v, tuple) and len(v) == len(items) and all(self.fits(i, x) for i, x in zip(items, v))
+            case P.TyFn():
+                return isinstance(v, Function) or callable(v)
+            case P.TyName(name=name):
+                if name in self.types.decls:
+                    return isinstance(v, (D.Variant, D.RecordVal)) and v.tname == name
+                if name == "unit":
+                    return v is None
+                if name in D.GROUND or name in D.CONTAINERS:
+                    return type_name(v) == ANN_NAMES.get(name, name)
+        return True  # a type parameter or _
 
     def match(self, node, env):
         v = self.eval(node.subject, env)
+        if node.general:  # patterns that bind, guards (tern/datatypes.py)
+            for arm in node.arms:
+                binds = {}
+                if D.match_pattern(arm.pattern, v, binds):
+                    inner = Env(env)
+                    inner.vars.update(binds)
+                    if arm.guard is None or self.condition(arm.guard, inner):
+                        return self.eval(arm.body, inner)
+            raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
             if (kind == "wild"
