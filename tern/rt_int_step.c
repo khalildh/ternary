@@ -304,3 +304,52 @@ ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) 
     }
     return q;
 }
+
+// ---------------------------------------------------------------- the integer parameter rule's glue
+
+typedef struct { ints_t *a, *b, *c; } igrads_t;
+
+static ints_t *ints_new(int64_t len) {
+    ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (len ? len : 1));
+    x->len = len;
+    x->v = (int64_t *)(x + 1);
+    return x;
+}
+
+// power-of-two unit: max |G| in [2^23, 2^24) (tern/intref_trainstep.py ifit24)
+ints_t *rt_ifit24(const ints_t *x) {
+    int64_t M = 0;
+    for (int64_t i = 0; i < x->len; i++) M = iabs(x->v[i]) > M ? iabs(x->v[i]) : M;
+    ints_t *y = ints_new(x->len);
+    int64_t k = M ? bitlen64((uint64_t)M) - 24 : 0;
+    for (int64_t i = 0; i < x->len; i++) y->v[i] = k > 0 ? rshr(x->v[i], k) : x->v[i] * (1LL << -k);
+    return y;
+}
+
+igrads_t *rt_iembed_get(const imodel_t *M) {
+    const i8mat_t *E = M->embed;
+    igrads_t *g = rt_alloc(sizeof *g);
+    g->a = ints_new(E->rows * E->cols);
+    g->b = ints_new(E->rows);
+    g->c = ints_new(0);
+    for (int64_t i = 0; i < E->rows * E->cols; i++) g->a->v[i] = E->q[i];
+    for (int64_t r = 0; r < E->rows; r++) g->b->v[r] = E->scale[r];
+    return g;
+}
+
+int64_t rt_iembed_put(imodel_t *M, const ints_t *q, const ints_t *e) {
+    i8mat_t *E = M->embed;
+    if (q->len != E->rows * E->cols || e->len != E->rows) rt_error("iembed_put: shapes do not match the embedding");
+    for (int64_t i = 0; i < q->len; i++)
+        if (iabs(q->v[i]) > 127) rt_error("iembed_put: values must be int8 and row scales in [1, 2^40)");
+    for (int64_t r = 0; r < e->len; r++)
+        if (e->v[r] < 1 || e->v[r] >= (1LL << 40)) rt_error("iembed_put: values must be int8 and row scales in [1, 2^40)");
+    for (int64_t i = 0; i < q->len; i++) E->q[i] = (int8_t)q->v[i];
+    for (int64_t r = 0; r < e->len; r++) E->scale[r] = e->v[r];
+    return q->len;
+}
+
+int64_t rt_iset_scale(ibitlinear_t *L, int64_t v) {
+    L->scale = clamp(v, 1, SCALE_MAX);
+    return L->scale;
+}

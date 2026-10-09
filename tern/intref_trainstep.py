@@ -36,12 +36,14 @@ import numpy as np
 
 from . import intref as R
 from . import intref_bwd as B
+from . import intref_params as PR
 from . import intref_signsgd as PU
 from . import intref_train as RT
 from . import trainops as TO
 from .intref import I64
 
 LINEARS = ("q", "k", "v", "o", "gate", "up", "down")
+GAINS = ("attn_norm", "attn_subln", "mlp_norm", "mlp_subln")
 CTR_STRIDE = 256
 LCG_A, LCG_M = 48271, 2147483647
 COS_TABLE = [round((1 + math.cos(math.pi * j / 64)) / 2 * 65536) for j in range(65)]  # Q16, built offline
@@ -65,9 +67,14 @@ class HP:
     eval_every: int = 100       # 0: no evaluation during training
     eval_windows: int = 32      # validation windows of T tokens (a multiple of B)
     err_dw: int = 0             # weight-gradient errors: 0 int8 (iqerr8w + outer_acc8), 1 ternary (iqerr3 + outer_acc)
+    params: int = 0             # non-ternary rule: 0 integer SR (tern/intref_params.py), 1 sign-SGD placeholder
+    lr: int = 6442451           # integer SR step size, Q32 (1.5e-3, phase2's AdamW peak)
+    wd_div: int = 10            # embedding weight decay = 1 / wd_div (lrwd = lr / wd_div): 0.1
 
 
 ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
+PARAMS_INT, PARAMS_SIGNSGD = 0, 1
+SR_ETA, SR_B1, SR_B2 = 1 << 16, 58982, 64881  # integer SR: eta fixed; b1, b2 unused
 
 
 HP_KEYS = [f.name for f in fields(HP)]
@@ -128,6 +135,19 @@ class Trainer:
             for jj, k in enumerate(LINEARS):
                 W = self.M[f"layers.{i}.{k}.codes"]
                 self.states[i, k] = TO.TrainState(*W.shape, seed_tensor(hp, 7 * i + jj))
+        # integer SR states (tern/intref_params.py): embedding (per-row normalizer), gains, scales;
+        # seeds run_seed + (1000 + k) 2^32, k = 0 embedding, 1 + 4 i + g gains, 1 + 4 L final norm,
+        # 2 + 4 L + 7 i + j scales
+        L4 = 4 * self.M.n_layers
+        sd = lambda k: hp.seed + ((1000 + k) << 32)  # noqa: E731
+        self.pst = {"embed": PR.ParamState(self.M.E8.astype(I64), sd(0), "sr", e=self.M.Escale)}
+        for i in range(self.M.n_layers):
+            for g, k in enumerate(GAINS):
+                self.pst[i, k] = PR.ParamState(self.M[f"layers.{i}.{k}"], sd(1 + 4 * i + g), "sr", f=PR.F_GAIN)
+            for j, k in enumerate(LINEARS):
+                self.pst[i, k] = PR.ParamState(np.array([int(self.M[f"layers.{i}.{k}.scale"])]),
+                                               sd(2 + L4 + 7 * i + j), "sr", f=PR.F_SCALE)
+        self.pst["norm"] = PR.ParamState(self.M["norm"], sd(1 + L4), "sr", f=PR.F_GAIN)
         self.train = Data(train_path)
         self.valid = Data(valid_path) if valid_path else None
         self.lcg = hp.data_seed
@@ -225,8 +245,32 @@ class Trainer:
         return dict(loss_sum=loss_sum, tokens=N, flips=flips, sat=sat, changed=changed)
 
     def update_params(self, t, sc, dEmb, dgain, dg_final, dots):
-        """The non-ternary parameters: placeholder rule (tern/intref_signsgd.py)."""
+        """The non-ternary parameters: integer SR (tern/intref_params.py, docs/integer_params.md) with
+        the gradients in a per-call power-of-two unit (ifit24); or the sign-SGD placeholder. Returns the
+        clipped values (SR) / the changed values (sign-SGD)."""
         M, hp = self.M, self.hp
+        if hp.params == PARAMS_INT:
+            lr = fdiv(hp.lr * sc, 65536)
+            lrwd = fdiv(lr, hp.wd_div)
+            st = self.pst["embed"]
+            clips = PR.update(st, ifit24(dEmb).reshape(st.P.shape), lr, lrwd, SR_ETA, SR_B1, SR_B2)
+            M.E8[...] = st.P
+            M.Escale[...] = st.e
+            M.m["embed.scale"] = M.Escale  # IntModel keeps an int64 copy; save that
+            for i in range(M.n_layers):
+                for k in GAINS:
+                    st = self.pst[i, k]
+                    clips += PR.update(st, ifit24(dgain[i, k]), lr, 0, SR_ETA, SR_B1, SR_B2)
+                    M[f"layers.{i}.{k}"][...] = st.P
+                for k in LINEARS:
+                    st = self.pst[i, k]
+                    clips += PR.update(st, ifit24(np.array([dots[i, k]])), lr, 0, SR_ETA, SR_B1, SR_B2)
+                    st.P[0] = clamp_scale(int(st.P[0]))
+                    M.m[f"layers.{i}.{k}.scale"] = np.array(int(st.P[0]), dtype=I64)
+            st = self.pst["norm"]
+            clips += PR.update(st, ifit24(dg_final), lr, 0, SR_ETA, SR_B1, SR_B2)
+            M["norm"][...] = st.P
+            return clips
         rate = fdiv(hp.lr_embed * sc, 65536)
         sg, ss = fdiv(hp.lr_gain * sc, 65536), fdiv(hp.lr_scale * sc, 65536)
         changed = PU.iupd_embed(M.E8, dEmb, rate, seed_err(hp), CTR_STRIDE * t + CTR_STRIDE - 1)
@@ -256,3 +300,21 @@ class Trainer:
     def model_dict(self):
         """The model in the load_imodel format (np.savez-able)."""
         return {k: np.asarray(v) for k, v in self.M.m.items()}
+
+
+# ------------------------------------------------------------------ glue for the integer parameter rule
+
+
+def ifit24(x):
+    """x in a per-call power-of-two unit with max |G| in [2^23, 2^24) (exact when scaled up): the
+    integer gradient handed to tern/intref_params.py, whose normalizer makes the unit irrelevant
+    (as phase2/train_intparams.py --exact does with the MLX gradient)."""
+    x = np.asarray(x, dtype=I64)
+    M = int(np.abs(x).max()) if x.size else 0
+    k = int(R.bitlen(M)) - 24 if M else 0
+    return R.rshr(x, k) if k > 0 else x * (1 << -k)
+
+
+def clamp_scale(v):
+    """BitLinear weight scales stay in [1, 2^24 - 1] (ierr_rescale needs w < 2^24)."""
+    return int(min(PU.SCALE_MAX, max(1, v)))

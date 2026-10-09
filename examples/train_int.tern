@@ -39,6 +39,9 @@ let LR_SCALE = cfg[10]
 let EVAL_EVERY = cfg[11]
 let EVAL_WINDOWS = cfg[12]
 let ERR_DW = cfg[13]                     # weight-gradient errors: 0 int8 (default), 1 ternary
+let PARAMS = cfg[14]                     # non-ternary rule: 0 integer SR (default), 1 sign-SGD placeholder
+let LR = cfg[15]                         # integer SR step size, Q32
+let WD_DIV = cfg[16]                     # embedding weight decay 1 / WD_DIV
 
 let H = M.n_heads
 let D = len(M.norm)
@@ -74,6 +77,37 @@ fn lin_of(L, j) {
 }
 fn gain_of(L, k) {
     return match k { 0 => L.attn_norm, 1 => L.attn_subln, 2 => L.mlp_norm, _ => L.mlp_subln }
+}
+
+# integer SR states for the non-ternary parameters (tern/intref_params.py, docs/integer_params.md):
+# k = 0 embedding (one normalizer per row), 1 + 4 l + g gains, 1 + 4 NL final norm, 2 + 4 NL + 7 l + j
+# BitLinear scales (each a 1-element vector mirrored into the model record); seed run_seed + (1000 + k) 2^32
+let EMB = iembed_get(M)                  # {a: int8 values (rows x cols), b: per-row Q32 scales}
+let EMPTY = ints_zeros(0)
+let PS = []
+let SCL = []
+push(PS, pstate(len(EMB.b), SEED + 1000 * P32))
+let l0 = 0
+while l0 < NL {
+    let g0 = 0
+    while g0 < 4 {
+        push(PS, pstate(1, SEED + (1001 + 4 * l0 + g0) * P32))
+        g0 = g0 + 1
+    }
+    l0 = l0 + 1
+}
+push(PS, pstate(1, SEED + (1001 + 4 * NL) * P32))
+l0 = 0
+while l0 < NL {
+    let j0 = 0
+    while j0 < 7 {
+        push(PS, pstate(1, SEED + (1002 + 4 * NL + 7 * l0 + j0) * P32))
+        let sv = ints_zeros(1)
+        sv[0] = lin_of(M.layers[l0], j0).scale
+        push(SCL, sv)
+        j0 = j0 + 1
+    }
+    l0 = l0 + 1
 }
 
 # one integer trit-update state per BitLinear, seeded per tensor (layer l, site j)
@@ -186,8 +220,59 @@ fn lin(i, j, dy, h, t, eta, gamma) {
     return dxl
 }
 
-# PLACEHOLDER rule for the non-ternary parameters (tern/intref_signsgd.py): swap here
+fn sr_hp(f, lr, lrwd) {
+    let h = ints_zeros(7)
+    h[0] = 0            # rule sr
+    h[1] = f
+    h[2] = lr
+    h[3] = lrwd
+    h[4] = 65536        # eta (fixed for sr)
+    h[5] = 58982        # b1, b2: unused by sr
+    h[6] = 64881
+    return h
+}
+
+# The non-ternary parameters, integer SR (tern/intref_params.py): gradients in a per-call
+# power-of-two unit (ifit24), the rule normalizes them. Returns nothing; counts clips.
+fn update_params_int(t, sc, dE, dgains, dg_final, dots) {
+    let lr = fdiv(LR * sc, 65536)
+    changed = changed + param_update(EMB.a, EMPTY, EMB.b, PS[0], ifit24(dE), sr_hp(0, lr, fdiv(lr, WD_DIV)))
+    iembed_put(M, EMB.a, EMB.b)
+    let hg = sr_hp(16, lr, 0)
+    let hs = sr_hp(24, lr, 0)
+    let i = 0
+    while i < NL {
+        let L = M.layers[i]
+        let k = 0
+        while k < 4 {
+            changed = changed + param_update(gain_of(L, k), EMPTY, EMPTY, PS[1 + 4 * i + k], ifit24(dgains[4 * i + k]), hg)
+            k = k + 1
+        }
+        let j = 0
+        while j < 7 {
+            let g = ints_zeros(1)
+            g[0] = dots[7 * i + j]
+            let P = SCL[7 * i + j]
+            changed = changed + param_update(P, EMPTY, EMPTY, PS[2 + 4 * NL + 7 * i + j], ifit24(g), hs)
+            P[0] = iset_scale(lin_of(L, j), P[0])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    changed = changed + param_update(M.norm, EMPTY, EMPTY, PS[1 + 4 * NL], ifit24(dg_final), hg)
+}
+
+# Non-ternary parameters: PARAMS selects the rule (the swap point)
 fn update_params(t, sc, dE, dgains, dg_final, dots) {
+    if PARAMS == 0 {
+        update_params_int(t, sc, dE, dgains, dg_final, dots)
+    } else {
+        update_params_signsgd(t, sc, dE, dgains, dg_final, dots)
+    }
+}
+
+# PLACEHOLDER sign-SGD rule (tern/intref_signsgd.py), the earlier stand-in: counts changed values
+fn update_params_signsgd(t, sc, dE, dgains, dg_final, dots) {
     let rate = fdiv(LR_EMBED * sc, 65536)
     let sg = fdiv(LR_GAIN * sc, 65536)
     let ss = fdiv(LR_SCALE * sc, 65536)

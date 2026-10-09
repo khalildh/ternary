@@ -127,6 +127,40 @@ def iqerr8w(e, a, seed, ctr):
     return _ints(IB.iqerr8w(ev.reshape(av.size, -1), av, seed, ctr))
 
 
+def ifit24(x):
+    from .intref_trainstep import ifit24 as fit
+
+    return _ints(fit(arr("ifit24", x)))
+
+
+def iembed_get(M):
+    E = _embed(M)
+    return Record(a=_ints(E.q.astype(np.int64)), b=_ints(E.scale), c=_ints(np.zeros(0, np.int64)))
+
+
+def iembed_put(M, q, e):
+    E = _embed(M)
+    qa, ea = np.asarray(q.values, np.int64), np.asarray(e.values, np.int64)
+    if qa.size != E.q.size or ea.size != E.scale.size:
+        raise TernError("iembed_put: shapes do not match the embedding")
+    if np.abs(qa).max(initial=0) > 127 or ea.min(initial=1) < 1 or ea.max(initial=0) >= 1 << 40:
+        raise TernError("iembed_put: values must be int8 and row scales in [1, 2^40)")
+    E.q[...] = qa.reshape(E.q.shape)
+    E.scale[...] = ea
+    return int(qa.size)
+
+
+def iset_scale(L, v):
+    from .intref_trainstep import clamp_scale
+
+    if not isinstance(L, Record) or not isinstance(L.fields.get("w"), TritMatrix):
+        raise TernError("iset_scale: expected an integer BitLinear (load_imodel)")
+    need_int("iset_scale", v)
+    L.fields["scale"] = clamp_scale(v)
+    return L.fields["scale"]
+
+
 BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel,
+                                    ifit24, iembed_get, iembed_put, iset_scale,
                                     iqerr8w)}
 __all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]
