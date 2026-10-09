@@ -3046,6 +3046,7 @@ typedef struct {
     _Atomic int failed;
     int rows, has_red;     // rows: work items of whole rows
     int64_t per;           // rows per item (rows mode)
+    int64_t chunk;         // elements per item (fz_chunk)
     fz_part_t *part;       // per item (flat mode with reductions)
     uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX];  // per slot, from fz_plan
 } fz_t;
@@ -3353,9 +3354,16 @@ static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
     }
 }
 
+// Elements per work item: CHUNK for a pass of a few ops, fewer for longer programs (a pass of 30 ops over a
+// 128 x 128 tensor is 8 items, not 1), so the items' work stays about the same; from the program only.
+static int64_t fz_chunk(const fz_t *j) {
+    int64_t c = CHUNK * 4 / (j->n_ins + 2) / SEG * SEG;
+    return c < 4 * SEG ? 4 * SEG : c > CHUNK ? CHUNK : c;
+}
+
 static void fz_item(void *ctx, int64_t i) {
     fz_t *j = ctx;
-    int64_t lo = i * CHUNK, hi = lo + CHUNK < j->size ? lo + CHUNK : j->size;
+    int64_t lo = i * j->chunk, hi = lo + j->chunk < j->size ? lo + j->chunk : j->size;
     fz_range(j, lo, hi, j->part ? &j->part[i] : NULL);
 }
 
@@ -3526,11 +3534,13 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
     j.rows = fz_needs_rows(&j);
     int64_t n = j.shape[j.rank - 1], items;
     if (j.rows) {
-        j.per = (CHUNK + n - 1) / n;
+        j.chunk = fz_chunk(&j);
+        j.per = (j.chunk + n - 1) / n;
         items = (j.size / n + j.per - 1) / j.per;
     } else {
-        items = (j.size + CHUNK - 1) / CHUNK;
-        if (j.has_red && CHUNK % n && items > 1) {  // rows that may straddle items: partials per item
+        j.chunk = fz_chunk(&j);
+        items = (j.size + j.chunk - 1) / j.chunk;
+        if (j.has_red && j.chunk % n && items > 1) {  // rows that may straddle items: partials per item
             j.part = calloc((size_t)items, sizeof(fz_part_t));
             if (!j.part) return 0;
         }
