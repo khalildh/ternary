@@ -78,9 +78,14 @@ int rt_head_bwd_gpu(const gemm_job *jobs, int n);
 
 // ---------------------------------------------------------------- helpers
 
+// GPU batches (gpu_batch_begin / gpu_batch_end, a runtime that may not be linked yet): the host functions
+// below must not be queued into an open batch, so every entry finishes it first (no-op without a batch)
+__attribute__((weak)) void rt_batch_sync(void) {}  // (the batch runtime's definition replaces this one)
+
 // rt_gpu_route, and TERN_TGPU_SKIP=k (tests): every k-th call the GPU would take is "not done", so the
-// callers' tensor-op fallbacks run in the middle of a GPU run
+// callers' tensor-op fallbacks run in the middle of a GPU run. Every entry calls it before a host function.
 static int route(int64_t work, int64_t min_work) {
+    rt_batch_sync();
     static int64_t skip = -1, n = 0;
     if (skip < 0) {
         const char *s = getenv("TERN_TGPU_SKIP");
