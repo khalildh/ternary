@@ -10,6 +10,7 @@ import ctypes
 import ctypes.util
 import math
 import os
+import secrets
 import time
 
 import numpy as np
@@ -355,7 +356,10 @@ def _minmax(name):
 
 # ---------------------------------------------------------------- random
 #
-# xoshiro256** seeded by splitmix64 (as in tern/rt_std.c). The state starts as rand_seed(0).
+# xoshiro256** seeded by splitmix64 (as in tern/rt_std.c). Until the program calls rand_seed,
+# the first draw seeds the state from the OS (os.urandom), or with rand_seed(TERN_SEED) if that
+# environment variable is set. secure_int / secure_bytes are a separate, unseedable source
+# (the secrets module; arc4random in compiled code).
 
 M64 = (1 << 64) - 1
 
@@ -364,9 +368,31 @@ def _rotl(x, k):
     return ((x << k) | (x >> (64 - k))) & M64
 
 
+def env_seed():
+    """The seed TERN_SEED gives (an int in the tern range), or None if it is unset or empty."""
+    v = os.environ.get("TERN_SEED", "")
+    if v == "":
+        return None
+    t = v[1:] if v[:1] in "+-" else v
+    if not (t.isascii() and t.isdigit()) or abs(int(v)) > INT_MAX:
+        raise TernError(f"TERN_SEED={v!r} is not an integer seed")
+    return int(v)
+
+
 class Rng:
     def __init__(self):
-        self.seed(0)
+        self.s = None  # unseeded: the first draw seeds it (default_seed)
+
+    def default_seed(self):
+        n = env_seed()
+        if n is not None:
+            self.seed(n)
+            return
+        s = [0, 0, 0, 0]
+        while not any(s):  # xoshiro's state must not be all zero
+            b = os.urandom(32)
+            s = [int.from_bytes(b[i:i + 8], "little") for i in range(0, 32, 8)]
+        self.s = s
 
     def seed(self, n):
         _need("rand_seed", n, int)
@@ -381,6 +407,8 @@ class Rng:
         self.s = s
 
     def next(self):
+        if self.s is None:
+            self.default_seed()
         s = self.s
         result = (_rotl((s[1] * 5) & M64, 7) * 9) & M64
         t = (s[1] << 17) & M64
@@ -416,6 +444,23 @@ class Rng:
         for i in range(len(lst) - 1, 0, -1):
             j = self.int(0, i)
             lst[i], lst[j] = lst[j], lst[i]
+
+
+def secure_int(lo, hi):
+    """Uniform in [lo, hi] (inclusive) from the OS's cryptographic generator."""
+    _need("secure_int", lo, int)
+    _need("secure_int", hi, int)
+    if lo > hi:
+        raise TernError(f"secure_int({lo}, {hi}): empty range")
+    return lo + secrets.randbelow(hi - lo + 1)
+
+
+def secure_bytes(n):
+    """n bytes from the OS's cryptographic generator, as an ints of 0..255."""
+    _need("secure_bytes", n, int)
+    if n < 0:
+        raise TernError(f"secure_bytes({n}): negative length")
+    return tensors.IntVector(secrets.token_bytes(n))
 
 
 # ------------------------------------------- recoverable errors: Option / Result
@@ -607,6 +652,7 @@ def builtins(argv=(), std=None):
         "PI": math.pi, "E": math.e,
         # random numbers
         "rand_seed": rng.seed, "rand_int": rng.int, "rand_float": rng.float, "shuffle": rng.shuffle,
+        "secure_int": secure_int, "secure_bytes": secure_bytes,
         # time
         "now_unix": lambda: int(time.time()),
         "sleep_ms": sleep_ms,

@@ -28,6 +28,10 @@ from pathlib import Path
 
 from . import gen as G
 
+# generated programs may draw random numbers without rand_seed: fix the default seed so the
+# interpreter (in-process) and the compiled program (inherits the environment) draw the same
+os.environ.setdefault("TERN_SEED", "0")
+
 ROOT = Path(__file__).resolve().parents[2]
 FINDINGS = ROOT / "fuzz" / "findings"
 

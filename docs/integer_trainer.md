@@ -147,6 +147,8 @@ Glue between the rule and the program:
 
   The rule normalizes, so the unit does not matter as long as it is fixed.
 - **Log.** The "changed" column counts the rule's clipped values.
+  - `scales_at_min=n/total` (eval lines): BitLinear scales at the floor (≤ scale_min), i.e. switched-off layers, out of 7·L.
+  - `max_flips=f@t` (eval lines): the largest single-step trit flip count so far and its (first) step; a spike flags a gradient spike.
 - **PRNG.** Each tensor has one `pstate`, seed run_seed + (1000 + k)·2^32, keyed on its own step
   counter: k = 0 for the embedding, 1 + 4·layer + g for the gains, 1 + 4·L for the final norm,
   2 + 4·L + 7·layer + j for per-tensor scales; the scale group uses k = 2 + 4·L.

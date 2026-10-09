@@ -51,6 +51,8 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   Option) and `x?` inside functions; `unwrap`, `expect`, `panic` stop the program.
 - Strings are UTF-8 **bytes**: `+`, comparisons, `len`/`s[i]` (an int byte), `substr`, `str(x)`,
   `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
+- `rand_int`/`rand_float`/`shuffle` are OS-seeded (differ every run) unless the program calls
+  `rand_seed(n)` or runs with `TERN_SEED=n`; `secure_int(lo, hi)` / `secure_bytes(n)` are never seedable.
 - Compiled code can't `print`/`str` a list (print elements). Functions return only via
   `return expr`; every compiled call (to any function) passes at most 8 arguments.
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as

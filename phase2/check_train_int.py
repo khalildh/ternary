@@ -62,7 +62,14 @@ def parse_log(text):
         if f[0] == "step":
             steps.append(dict(zip(("t", "loss_sum", "tokens", "flips", "sat", "changed"), map(int, f[1:]))))
         elif f[0] == "eval":
-            evals.append(dict(zip(("t", "loss_sum", "tokens"), map(int, f[1:]))))
+            e = dict(zip(("t", "loss_sum", "tokens"), map(int, f[1:4])))
+            for kv in f[4:]:  # scales_at_min=n/total max_flips=flips@step
+                k, v = kv.split("=")
+                if k == "scales_at_min":
+                    e["scales_at_min"], e["scales"] = map(int, v.split("/"))
+                elif k == "max_flips":
+                    e["max_flips"], e["max_flips_t"] = map(int, v.split("@"))
+            evals.append(e)
         elif f[0] == "train_ns":
             train_ns = int(f[1])
     return steps, evals, train_ns
@@ -98,12 +105,12 @@ def run_reference(out, m, hp, train, valid):
     tr = S.Trainer(m, hp, train, valid)
     lines = []
     if hp.eval_every > 0:
-        lines.append(f"eval 0 {tr.evaluate()[0]} {hp.eval_windows * hp.T}")
+        lines.append(f"eval 0 {tr.evaluate()[0]} {hp.eval_windows * hp.T} {tr.eval_monitor()}")
     for t in range(1, hp.steps + 1):
         r = tr.step()
         lines.append(f"step {t} {r['loss_sum']} {r['tokens']} {r['flips']} {r['sat']} {r['changed']}")
         if hp.eval_every > 0 and (t % hp.eval_every == 0 or t == hp.steps):
-            lines.append(f"eval {t} {tr.evaluate()[0]} {hp.eval_windows * hp.T}")
+            lines.append(f"eval {t} {tr.evaluate()[0]} {hp.eval_windows * hp.T} {tr.eval_monitor()}")
     np.savez(Path(out) / "model_ref.npz", **tr.model_dict())
     st = []
     for i in range(tr.M.n_layers):
@@ -179,7 +186,8 @@ def summarize(steps, evals, train_ns, wall):
         first_train_loss=steps[0]["loss_sum"] / steps[0]["tokens"] / 65536 if steps else None,
         last_train_loss=float(np.mean([s["loss_sum"] / s["tokens"] / 65536 for s in steps[-20:]])) if steps else None,
         saturations=sum(s["sat"] for s in steps), flips=sum(s["flips"] for s in steps),
-        val=[dict(step=e["t"], val_loss=e["loss_sum"] / e["tokens"] / 65536) for e in evals])
+        val=[dict(step=e["t"], val_loss=e["loss_sum"] / e["tokens"] / 65536, scales_at_min=e.get("scales_at_min"),
+                  max_flips=e.get("max_flips"), max_flips_t=e.get("max_flips_t")) for e in evals])
 
 
 def cmd_train(a):

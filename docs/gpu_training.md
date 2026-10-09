@@ -26,8 +26,10 @@ the CPU cores instead (same bits).
 | `ihead_bwd` (dh and dE) | `gemm_s_b8` + `gemm_s` (int64; the per-k rshr pre-scale applied while loading tiles), **one command buffer** | hand-written Metal | 2^26 |
 | `iqerr8`, `iqerr8w` (stochastic int8 error quantizers, lowbias32 PRNG streams) | `gpu parallel for` / `gpu parallel max` | **tern** (examples/int_gpu.tern) | 2^20 elements |
 | `imul_bwd`, `ierr_rescale` (saturating elementwise) | `gpu parallel for` / `gpu parallel sum` | **tern** | 2^20 elements |
-| `iaddc`, `isilu`, `isilu_bwd`, `inorm_bwd`, `iattn_bwd` | tern versions exist and are bit-exact (examples/int_gpu.tern), but not faster: **CPU** | C | never |
-| trit update, RMSNorm forward, attention forward, RoPE, loss, parameter rule, idot | CPU (C, partly multicore) | C | — |
+| `iattend_seq` (attention forward) | fused tiled kernel: 16 × 16 tiles in threadgroup memory, causal tiles skipped, three passes (row max, row sum, outputs), no T × T array | hand-written Metal (tern/metal/iattn.metal) | 2^22 causal q·k multiply-adds |
+| `iattn_bwd` (attention backward) | two fused kernels in one command buffer (dQ per query tile; dK, dV per key tile), probabilities recomputed from q, k and the row stats | hand-written Metal (tern/metal/iattn.metal) | 2^20 causal q·k multiply-adds |
+| `iaddc`, `isilu`, `isilu_bwd`, `inorm_bwd` | tern versions exist and are bit-exact (examples/int_gpu.tern), but not faster: **CPU** | C | never |
+| trit update, RMSNorm forward, RoPE, loss, parameter rule, idot | CPU (C, partly multicore) | C | — |
 
 The routed builtins decide inside the C runtime (`rt_gpu_route`, tern/rt_metal.m), so the tern
 program is unchanged for them; their argument checks (int8 ranges, accumulator bounds) and
@@ -73,9 +75,17 @@ steps) 4.4–7.4 days vs 8–14 days. Chinchilla-scale (~1.8B tokens) stays out 
 until the remaining CPU parts move (gaps below). On an idle machine both paths are faster; the
 ratio is the stable part.
 
-**What remains on the CPU** (91M, `auto`, sampled): attention backward (multicore C) is now the
-largest item, then `inorm_bwd` (single-threaded), zeroing fresh tern arrays (`ints_zeros`, page
+**What remains on the CPU** (91M, `auto`, sampled before the fused attention kernels): attention
+backward (multicore C) was the largest item; it now runs on the GPU (below). Then `inorm_bwd` (single-threaded), zeroing fresh tern arrays (`ints_zeros`, page
 faults under memory pressure), waits on tern GPU loops and reductions, `idot`, `iaddc`, `isilu`.
+
+**Fused attention** (examples/bench_gpu_attn.tern, B = 16, T = 256, D = 768, 12 heads of 64, one
+call, best of 3, load average 39–69): forward 33–55 ms CPU → 11–16 ms GPU (3–5x), backward
+129–476 ms → 30–46 ms (4–10x). Bit-exact: the integer softmax can't be rescaled online exactly,
+so each query tile recomputes q·k in three passes instead; only per-row stats (3 per row and head)
+are stored. Inputs outside int16 (q, k, v) or int32 (dO) and head dims above 128 fall back to the
+CPU code. Tests: tests/gpu_attn.tern via tests/test_gpu_training.py (10 shapes, edge values,
+fallback). The 91M step time with these kernels has not been measured yet.
 
 **Per op, tern GPU vs C** (examples/bench_gpu_ops.tern, T = 4096 rows, best of 3, µs; C = the
 C builtin, single-threaded unless noted; tern = the `gpu parallel for` version; every one
@@ -152,8 +162,7 @@ reduction ~0.56 ms (it reads back per-threadgroup partials).
   and the per-tensor normalizer needs a u128 sum of squares. A tern GPU version needs byte access
   to `trits` values (a thread may only write its own element) and two-limb sums. It is ~1–3 % of
   a step; kept on the CPU.
-- Attention backward / forward, `inorm_bwd`: tern versions exist (bwd) but are not faster; the
-  next win is a hand-written (or better-structured) attention kernel, and multithreading the C
+- `inorm_bwd`: a tern version exists but is not faster; the next win is multithreading the C
   `inorm_bwd`.
 - tern GPU loops cannot be grouped into one submission, and every result is a fresh zero-filled
   array; a loop writing two outputs, or reusing a buffer, would help the elementwise ops.

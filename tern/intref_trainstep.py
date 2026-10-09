@@ -166,6 +166,7 @@ class Trainer:
         self.valid = Data(valid_path) if valid_path else None
         self.lcg = hp.data_seed
         self.t = 0
+        self.max_flips, self.max_flips_t = 0, 0  # monitoring: the largest one-step flips so far, its step
         self.cap = None  # diagnostics (phase2/grad_compare.py): a dict to record gradients and updates in
         self.exact_dx = False  # diagnostics: BitLinear dx without error quantization (not the program's step)
 
@@ -271,6 +272,8 @@ class Trainer:
             self.cap.update(tokens=tokens, targets=targets, dEmb=dEmb, dE_head=np.array(dE), dgain=dict(dgain),
                             dg_final=dg_final, dots=dict(dots), sc=sc, loss_sum=loss_sum)
         changed = self.update_params(t, sc, dEmb, dgain, dg_final, dots)
+        if flips > self.max_flips:
+            self.max_flips, self.max_flips_t = flips, t
         return dict(loss_sum=loss_sum, tokens=N, flips=flips, sat=sat, changed=changed)
 
     def update_params(self, t, sc, dEmb, dgain, dg_final, dots):
@@ -342,6 +345,16 @@ class Trainer:
             tot += int(tape.final["loss"].sum())
             n += w.shape[0] * hp.T
         return tot, n
+
+    def scales_at_min(self):
+        """(BitLinear scales at the floor (<= scale_min: the layer is switched off), all BitLinear scales)."""
+        sc = [int(self.M[f"layers.{i}.{k}.scale"]) for i in range(self.M.n_layers) for k in LINEARS]
+        return sum(s <= self.hp.scale_min for s in sc), len(sc)
+
+    def eval_monitor(self):
+        """The eval line's monitoring fields (examples/train_int.tern's eval_line)."""
+        n, tot = self.scales_at_min()
+        return f"scales_at_min={n}/{tot} max_flips={self.max_flips}@{self.max_flips_t}"
 
     def model_dict(self):
         """The model in the load_imodel format (np.savez-able)."""
