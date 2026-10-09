@@ -16,6 +16,7 @@ uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 delta,plain+del
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,trit9-s,srq,srsparse
 uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
+uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
 
 Logs of the runs below: `results/`. Everything is one seed, 300 queries per cell: treat
@@ -237,7 +238,34 @@ standardized, top-8 magnitudes with signs (all 8192 distinct). Test loss:
 - Decoding is a bottleneck: a 256-number read has to separate 8192 tokens. P ∝ max(score, 0)
   failed outright (mixture weight 0); a softmax over the scores works.
 
+## 9. A trained delta-memory layer in place of attention (`train_memory.py`)
+
+phase0's block (RMSNorm, SwiGLU MLP, tied embedding) with the attention layer replaced.
+dim 192, 4 layers, 4 heads of 48, 3.3M params, float weights, AdamW lr 3e-3, batch 8 × 256,
+**100k training tokens (49 steps)**, val loss on 16k valid tokens.
+
+| mixer | seed 0 | seed 1 |
+|---|---|---|
+| attn (softmax attention, RoPE) | 5.82 | 5.75 |
+| delta (DeltaNet-style: S ← S + β k (v − Sᵀk)ᵀ, o = Sᵀq) | **5.31** | **5.15** |
+| delta-tern, p = 8 of 48 (sparse ternary q, k; STE) | 6.11 | 6.47 |
+| delta-tern, p = 16 | 5.77 | 9.45 |
+| delta-tern, p = 24 | 6.01 | 5.65 |
+
+- At this tiny budget every model is barely past unigram (5.88 on the section 8 test slice;
+  count trigrams reach 4.17 from the same 100k tokens). This measures how fast each layer starts
+  learning, not where it ends up.
+- The delta memory learns clearly faster than attention (−0.5 on both seeds).
+- Sparse ternary keys are unstable: no better than attention on average, and one run blew up
+  (9.45). The straight-through codes change discontinuously while the memory state depends on
+  every past key. Ideas: start with float keys and anneal to ternary, larger p, lower lr for q/k.
+- Run time: attention 1 s, delta ~12 s (a Python loop over 256 steps; a chunked parallel form
+  would fix it).
+
 ## Open
+
+- Trained memory layer: stabilise ternary keys (anneal from float), longer runs once stable,
+  chunked delta rule for speed.
 
 - LM: a bigger memory (n = 384–512), delta / trit9-s passes instead of plain counts,
   learned output decoding.
