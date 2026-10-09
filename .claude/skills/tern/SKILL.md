@@ -84,6 +84,10 @@ report the same results (LANGUAGE.md §25).
 - Layout: `tern/lexer.py` → `tern/parser.py` (AST) → `tern/interp.py` (reference semantics) and
   `tern/compiler.py` (Checker: type inference with let-polymorphism; CodeGen: ARM64 asm) +
   C runtimes `tern/rt*.c`. Diagnostics/hints: `tern/diagnostics.py`, CLI `tern/check.py`.
+- Builtins written in tern live in `tern/std/*.tern` (maps/sets, string utilities; the prelude
+  library is `tern/std/prelude.tern`): ONE implementation for both interpreter and compiler. Prefer
+  adding a builtin there (on the `prim.*` primitives) over writing it twice in C and Python —
+  tern/README.md "Standard library written in tern".
 - The interpreter defines the semantics; compiled output must match it exactly
   (`tests/test_compiler.py` is differential). Add a test for every behavior change.
 - Changing language behavior? Update `docs/LANGUAGE.md` (its ```tern blocks run in

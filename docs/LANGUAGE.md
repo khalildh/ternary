@@ -1301,7 +1301,7 @@ on stderr, as every runtime error does.
 
 ## 24. Prelude library: sorting, list utilities, Deque, Heap
 
-Written in tern (`tern/prelude_lib.tern`) and available in every program, generic over the
+Written in tern (`tern/std/prelude.tern`) and available in every program, generic over the
 element type (compiled code gets one specialized copy per type). The compiler includes only
 what a program uses; a program's own top-level definition of a name replaces the prelude's.
 
@@ -1857,4 +1857,24 @@ fn trits_of(n) {
 }
 let ds = trits_of(19)
 print(len(ds), ds[0], ds[1], ds[2], ds[3], tern(19))   # expect: 4 '+' '0' '-' '+' 0t+-0+
+```
+
+## 30. Standard library written in tern
+
+Some builtins are implemented in tern itself, once, and shared by the interpreter and the
+compiler: maps and sets (`map_*`, `set_*`, `len` of a map) in `tern/std/map.tern`, and the string
+functions `split`, `join`, `replace`, `trim`, `starts_with`, `ends_with`, `contains`, `find`,
+`try_find` in `tern/std/strings.tern` (the prelude library of section 24 is
+`tern/std/prelude.tern`). Nothing changes for programs: the names, types, results and error
+messages are those of the builtins, and a program's own function of the same name still shadows
+the builtin without affecting the std code (std names are internally `std.<module>.<name>`).
+The std modules are written on a few low-level primitives (`prim.hash`, `prim.byte`,
+`prim.str_slice`, `prim.str_concat`, ...) that only std code can call; tern/README.md
+"Standard library written in tern" lists them and explains how to add a std function.
+
+```tern
+fn split(s, sep) { return [s] }   # a program's own split shadows the builtin ...
+let m = map_new()
+map_set(m, "a b", 1)              # ... and the std map code doesn't use it
+print(split("a b", " ")[0], map_get_or(m, "a b", 0), contains("a b", " "))   # expect: a b 1 true
 ```

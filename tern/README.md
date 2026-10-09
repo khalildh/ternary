@@ -165,7 +165,7 @@ Not yet: assigning another module's global from outside it, re-exports, `import 
 
 ## Standard library
 
-Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path). Where failure is an expected outcome there is a non-failing **`try_` variant** returning a `Result` (`Err(message)`, the same message the failing builtin reports) or an `Option` (see "Recoverable errors" below); the failing builtins stay for scripts where an error should just stop the program.
+Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except the string functions `split` ... `try_find`, written in tern: "Standard library written in tern" below); `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path). Where failure is an expected outcome there is a non-failing **`try_` variant** returning a `Result` (`Err(message)`, the same message the failing builtin reports) or an `Option` (see "Recoverable errors" below); the failing builtins stay for scripts where an error should just stop the program.
 
 **Program arguments, environment, exit.**
 
@@ -229,7 +229,7 @@ Implementation notes: compiled `args()` reads the argc / argv that `_main`'s pro
 
 ## Prelude library: sorting, collections, asserts; `tern.test`
 
-`tern/prelude_lib.tern` is tern source appended to the prelude (`datatypes.PRELUDE`): sorting (`sort`, `sort_by`, `sort_key`, `sorted`, `sorted_by`, `is_sorted`, `cmp_then`, `reverse`, `reversed`, `binary_search`, `binary_search_by`, `lower_bound`), list utilities (`copy`, `slice`, `concat`, `extend`, `index_of`, `has`, `list_eq`, `min_of`, `max_of`, `sum`, `range`, `zip`, `map`, `filter`, `fold`), `type Deque[a]` (`deque_*`), `type Heap[a]` (`heap_*`) and the asserts. API and examples: docs/LANGUAGE.md sections 21–22.
+`tern/std/prelude.tern` is tern source appended to the prelude (`datatypes.PRELUDE`): sorting (`sort`, `sort_by`, `sort_key`, `sorted`, `sorted_by`, `is_sorted`, `cmp_then`, `reverse`, `reversed`, `binary_search`, `binary_search_by`, `lower_bound`), list utilities (`copy`, `slice`, `concat`, `extend`, `index_of`, `has`, `list_eq`, `min_of`, `max_of`, `sum`, `range`, `zip`, `map`, `filter`, `fold`), `type Deque[a]` (`deque_*`), `type Heap[a]` (`heap_*`) and the asserts. API and examples: docs/LANGUAGE.md sections 21–22.
 
 - **One algorithm, two implementations.** Sorting is a stable bottom-up merge sort (`_msort`: widths 1, 2, 4, ..., left run wins ties), the heap a binary heap (`_sift_up` / `_sift_down`). The compiler compiles the tern code. The interpreter runs the prelude as tern too, then replaces `_msort`, `_sift_up` and `_sift_down` with Python transcriptions (`Interpreter.merge_sort` / `sift_up` / `sift_down`) that call the comparator on the same pairs in the same order, so results agree even for equal keys and inconsistent comparators; `sort` / `sort_key` on ints, strings or NaN-free floats use Python's (stable) `list.sort`, which gives the same order since `<=>` is a total order there. Change one side, change the other (`tests/test_collections.py` compares them, and with Python references).
 - **Names.** Public prelude functions call only `_`-prefixed helpers and builtins, so a program's own `map` / `sort` (which replace the prelude's) never change another prelude function. The compiler includes the prelude functions a program uses, transitively (`with_prelude`).
@@ -573,6 +573,57 @@ fn area(s) {
 
 Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, traits / type classes (so no `==` or `print` overloading per type), and automatic error conversion in `?` (use `map_err(r, f)?`).
 
+## Standard library written in tern
+
+The direction: builtins written **once, in tern**, compiled by tern's own compiler and run by the
+interpreter, instead of twice (C for the compiler, Python for the interpreter) kept identical by
+hand. Only a thin layer stays low-level until tern has raw-memory features: the collector,
+threads, syscalls, Metal, NEON kernels, and the primitives below.
+
+- **Where.** `tern/std/<module>.tern`, loaded by `tern/std/__init__.py`. `tern/std/prelude.tern`
+  is the public prelude library (names visible to programs, see above). The other modules
+  implement builtins: `map.tern` (all `map_*` / `set_*` and `len` of a map) and `strings.tern`
+  (`split`, `join`, `replace`, `trim`, `starts_with`, `ends_with`, `contains`, `find`,
+  `try_find`). `std.BINDINGS` maps each builtin name to its std function.
+- **Names.** A std module is linked like an imported module named `std.<module>`: its names
+  become `std.<module>.<name>`, which programs can't spell, so a program defining its own `split`
+  or `len` changes nothing in std code (and its own `split` shadows the builtin, as before). Std
+  code calls only its own functions, the prelude's constructors, and primitives `prim.<name>`.
+- **Compiler.** `std.with_std` adds the std types and the bound functions a program mentions (and
+  what they reach) in front of the program; the checker checks each builtin call with the
+  builtin's own rules (unchanged messages), then `Checker.bind_std` instantiates the std function
+  for the call's types and `CodeGen.call` emits a call to that instance. Call sites inside std
+  code are left out of the position table, so errors are reported at the user's call.
+- **Interpreter.** A std module is parsed once per process and run in an interpreter the first
+  time one of its builtins is called (`Interpreter.std_fn`). The builtin's Python wrapper
+  (`maps.builtins`, `stdlib.string_builtins`) checks argument types (what the compiler checks
+  statically) and calls the tern function; errors are re-raised at the call.
+- **Primitives** (`prim.*`; Python in `std.interp_prims`, inline asm / C in `CodeGen.prim_call`,
+  `tern/rt.c`, `tern/rt_std.c`): `hash(k)` (key hash in [0, 2^62)), `key_eq(a, b)`,
+  `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
+  `list_fill(l, n, x)` (append n copies), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
+  The unchecked ones are for std code only (programs can't name them).
+- **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no
+  registration), bind the builtin name in `std.BINDINGS`, keep (or add) the builtin's checker
+  signature in `compiler.py` (`STD_BUILTINS` or a `*_call` rule) and an argument-checking wrapper
+  for the interpreter that calls `std(module, fn)`; delete the old C / Python bodies. A new
+  primitive needs all three of `std.PRIMS`, `std.interp_prims` and `Checker.prim_call` /
+  `CodeGen.prim_call`.
+- **Codegen for it.** List indexing, element assignment and `push` are inline in compiled code
+  now (bounds check + load / store, calling the runtime only to report an error or grow), which
+  is what the tern hash map's inner loops need.
+- **Speed, compiled** (best of 4 runs x 5 reps, load average ~60; tern vs the C it replaced):
+  maps, 100k ops, ns/op: int keys insert 29 vs 17, lookup 16 vs 10, remove 12 vs 8; str keys
+  36 / 19 / 17 vs 25 / 15 / 13; (int, int) tuple keys 43 / 39 / 21 vs 29 / 20 / 29. Strings, 2 MB:
+  join 3.6 vs 1.2 ms (it builds a 400k-element list for `prim.str_concat`), split 4.2 vs 2.9,
+  replace 5.6 vs 3.1, find / contains 2.3 / 1.1 vs 1.1 / 0.5 (a byte loop vs libc `strstr`).
+- **Speed, interpreted**: tree-walking the tern code is much slower than the Python dict / str
+  methods it replaces (maps ~10x, string functions ~15x), so the interpreter swaps the two hot
+  helpers `std.map._find` and `std.strings._find_from` for Python transcriptions
+  (`std.interp_fast`, the same results by construction, as for the prelude's sort;
+  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both).
+
 ## Maps and sets
 
 ```
@@ -594,27 +645,32 @@ Full reference with tested examples: docs/LANGUAGE.md section 19. Decisions:
   names shadow them, as for other builtins.
 - **Reference semantics**, like lists: a map is mutable and shared by assignment and calls.
 - **Insertion order** for `map_keys` / `map_values` / `map_items` / `set_items` (Python dict
-  semantics: replacing keeps the position, remove + add moves to the end). The interpreter
-  (`tern/maps.py`) is a Python dict from a canonical key; the compiled map (`tern/rt_map.c`) is
-  CPython-dict-like: a dense entry array in insertion order plus an open-addressing index (linear
-  probing, tombstones, rebuilt at 2x the live entries when the entry array fills). Iteration walks
-  the entries, so the order never depends on hashes and is identical in both.
+  semantics: replacing keeps the position, remove + add moves to the end). **One implementation,
+  written in tern** (`tern/std/map.tern`, see "Standard library written in tern"), run by the
+  interpreter and compiled by the compiler: CPython-dict-like, dense entry lists (keys, values,
+  hashes) in insertion order plus an open-addressing index (linear probing, tombstones, compacted
+  and rebuilt at 2x the live entries when the entry lists reach their capacity). Iteration walks
+  the entries, so the order never depends on hashes. `tern/maps.py` only wraps it for the
+  interpreter (`TMap`: argument checks, `print`, `len`, task copies).
 - **Hashable keys**: int, trit, logic, str, and tuples / records / sum values of hashable
   components (checked statically by `Checker.check_hashable`, at run time by `maps.canon`).
   Floats are rejected (rounding and nan make float keys a trap), as are tfloat / rational /
   decimal (their equality is by value across representations; not worth a canonical hash yet),
   lists, maps, sets, functions and vectors. Equality is the structural `==`.
-- **Compiled code**: a map is a pointer to a `map_t` with its key type's hash and equality
-  functions, chosen when it is created: `rt_hash_word` / `rt_eq_word` for int / trit / logic,
-  `rt_hash_str` / `rt_eq_str` for str (FNV-1a), and for user types and tuples generated helpers
-  `_thashN` (the tag, then each field's hash, combined with `rt_hash_mix`) and the existing
-  structural `_teqN`. All hashing uses fixed constants (splitmix64), so runs are deterministic.
-  Everything is GC-allocated (`rt_alloc`; the index is atomic). `map_get` builds `Some(v)` in the
-  runtime and returns the static `None` object otherwise. A set is a map with unused values.
+- **Compiled code**: `map[k, v]` / `set[k]` stay opaque types for the checker (its error
+  messages are unchanged); a value is a pointer to the std record `Map[k, v]` (`Map[k, int]` for
+  a set), and each `map_*` call is a call to the std function's instance for the key / value types
+  (monomorphized). Hashing is `prim.hash`, specialized per key type: an inline splitmix64 for int /
+  trit / logic, `rt_hash_str` (FNV-1a) for str, and for user types and tuples the generated
+  helpers `_thashN` (the tag, then each field's hash, combined with `rt_hash_mix`); equality is
+  `prim.key_eq` (the structural `_teqN`). Fixed constants, so runs are deterministic. The
+  interpreter hashes with Python's `hash` of the canonical key (never observable: order doesn't
+  depend on hashes).
 - **Tasks**: a spawned task may not capture a map or set (`would share the map 'm'`, as for
   lists); a map / set crosses a task boundary as a copy, wherever it sits (in a list, tuple,
-  record...): copy descriptor `{6, value descriptor}` in `tern/rt_conc.c`, `rt_map_copy` builds a
-  new map with the same (immutable) keys and each value copied with the value type's descriptor.
+  record...): its copy descriptor is the std record's, `{2, 5, ...}` with a list descriptor per
+  field (`CodeGen.desc_label` maps `map` / `set` to `Map`), so the existing list / record copy
+  machinery of `tern/rt_conc.c` copies it, values with their type's descriptor.
 - Maps can't be used in `parallel` bodies (the map builtins are not pure).
 
 Not yet: `for k in m` (once plain `for` loops exist), a literal syntax, `m[k]` sugar, `==` / print

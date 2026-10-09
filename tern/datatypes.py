@@ -45,8 +45,13 @@ fn ok(r) { return match r { Ok(x) => Some(x), Err(_) => None } }
 fn get_env(name) { if has_env(name) { return Some(env(name)) }; return None }
 """
 # sorting, list utilities, Deque, Heap, assertions (written in tern; see the file's header)
-PRELUDE += Path(__file__).with_name("prelude_lib.tern").read_text()
+PRELUDE += (Path(__file__).parent / "std" / "prelude.tern").read_text()  # (see tern/std/__init__.py)
 PRELUDE_FILE = "<prelude>"  # the file name prelude positions carry (errors in it name their caller)
+
+
+def library_pos(pos):
+    """Is pos in the prelude or a std module (tern/std)? Errors there are reported at the user's call."""
+    return len(pos) > 2 and (pos[2] == PRELUDE_FILE or str(pos[2]).startswith("tern/std/"))
 
 
 def short(name):

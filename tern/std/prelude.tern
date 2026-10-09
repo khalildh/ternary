@@ -1,5 +1,6 @@
 # The prelude's library part: sorting, list utilities, Deque, Heap and assertions.
-# Appended to datatypes.PRELUDE: available in every program, in both implementations (the
+# Appended to datatypes.PRELUDE (the other tern/std/*.tern modules implement builtins; see
+# tern/std/__init__.py): available in every program, in both implementations (the
 # compiler includes only what a program uses, transitively). A program's own top-level
 # definition of a name wins. Public functions call only `_`-prefixed helpers and builtins, so a
 # user's own `map` / `sort` / ... never changes how another prelude function behaves.
