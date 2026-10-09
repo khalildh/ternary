@@ -188,6 +188,7 @@ STD_BUILTINS = {
     **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
     "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
+    "secure_int": ([INT, INT], INT), "secure_bytes": ([INT], INTS),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
 # the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
