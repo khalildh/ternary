@@ -34,31 +34,36 @@ fn rnd(i, salt, lim) {
 let I32 = 2147483647
 
 # values: mode 0 within +-3 10^6; mode 1 per row: +-(2^31 - 1), zeros, one value, +-2^40, small, random int32
-fn vals(len, w, salt, lim) {
-    let x = zeros("int64", [len])
-    for i in 0..len {
-        let v = rnd(i, salt, 2 * lim) - lim
-        if mode == 1 {
-            let r = i / w
-            if r * w > i { r = r - 1 }
-            let k = r % 6
-            if k < 0 { k = k + 6 }
-            if k == 0 {
-                v = I32 - rnd(i, salt, 3)
-                if rnd(i, salt + 1, 1) == 1 { v = 0 - v }
-            }
-            if k == 1 { v = 0 }
-            if k == 2 {
-                v = 0
-                if i == r * w + (r % w) { v = 0 - 1000003 }
-            }
-            if k == 3 { v = (rnd(i, salt, 2) - 1) * 1099511627776 }
-            if k == 4 { v = rnd(i, salt, 6) - 3 }
-            if k == 5 { v = (rnd(i, salt, 65534) - 32767) * 65537 }
+fn vals(len, w, salt, lim) {  # (len is a multiple of w: rows of w)
+    let x = rand32([len], salt, 0)
+    x = x - floordiv(x, 2 * lim + 1) * (2 * lim + 1) - lim
+    if mode == 1 {
+        let rows_ = len / w
+        let k = zeros("int64", [rows_, 1])
+        let one = zeros("int64", [rows_, w])
+        for r in 0..rows_ {
+            let m = r % 6
+            if m < 0 { m = m + 6 }
+            k[r][0] = m
+            let c = r % w
+            if c < 0 { c = c + w }
+            one[r][c] = -1000003
         }
-        x[i] = v
+        let x2 = reshape(x, [rows_, w])
+        let sgn = rand32([rows_, w], salt + 1, 0)
+        sgn = (sgn - floordiv(sgn, 2) * 2) * 2 - 1
+        let small = rand32([rows_, w], salt + 2, 0)
+        small = small - floordiv(small, 7) * 7 - 3
+        let jit = rand32([rows_, w], salt + 3, 0)
+        jit = jit - floordiv(jit, 4) * 4
+        let big = sgn * 1099511627776
+        let mid = (x2 - floordiv(x2, 65535) * 65535 - 32767) * 65537
+        let ext = sgn * (I32 - jit)
+        x2 = where(eq(k, 0), ext, where(eq(k, 1), 0, where(eq(k, 2), one, where(eq(k, 3), big, where(eq(k, 4), small,
+                   where(eq(k, 5), mid, x2))))))
+        x = reshape(x2, [len])
     }
-    return x
+    return contiguous(x)
 }
 
 fn check(name, ok) {
@@ -71,8 +76,8 @@ fn st_new() { return zeros("int32", [8]) }
 let a = vals(N, n, 1, 3000000)
 let b = vals(N, n, 2, 3000000)
 let c = vals(N, n, 3, 40000)
-let tab = zeros("int64", [65536])
-for i in 0..65536 { tab[i] = rnd(i, 9, 4000000) - 2000000 }
+let tab = rand32([65536], 9, 0)
+tab = tab - floordiv(tab, 4000001) * 4000001 - 2000000
 let y = zeros("int64", [N])
 let y2 = zeros("int64", [N])
 let G = cdiv(N, 256)
@@ -129,8 +134,8 @@ check("in place", yy == clamp(rshr(a, 3), 0 - I32, I32))
 
 # ---- RMSNorm forward / backward against inorm_seq / inorm_bwd
 let X = vals(N, n, 4, 3000000)
-let g = zeros("int64", [n])
-for i in 0..n { g[i] = rnd(i, 5, 131072) }
+let g = rand32([n], 5, 0)
+g = g - floordiv(g, 131073) * 131073
 let Q = zeros("int64", [N])
 let A = zeros("int64", [rows])
 let RMS = zeros("int64", [rows])
@@ -165,8 +170,8 @@ let T = 5
 let NR = cdiv(rows, T) * T * D
 let xr = vals(NR, D, 7, 30000)
 let half = D / heads / 2
-let rt = zeros("int64", [T * half * 2])
-for i in 0..T * half * 2 { rt[i] = rnd(i, 8, 32768) - 16384 }
+let rt = rand32([T * half * 2], 8, 0)
+rt = rt - floordiv(rt, 32769) * 32769 - 16384
 let yr = zeros("int64", [NR])
 launch(rope, cdiv(NR, 256), xr, rt, yr, NR, D, T, D / heads, half, 0, 0, 0, st_new())
 check("rope", yr == tensor_of(irope_seq(to_ints(xr), D, T, heads, to_ints(rt))))

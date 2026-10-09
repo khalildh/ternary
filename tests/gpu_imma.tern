@@ -47,15 +47,11 @@ fn check(name, ok) {
 }
 
 # W (rows x cols) ternary and its packed index bytes (the trits_t layout)
-let Wi = zeros("int64", [rows, cols])
-for r in 0..rows {
-    for c in 0..cols {
-        let t = rnd(r * cols + c, 1, 2) - 1
-        if mode == 1 & r % 3 == 0 { t = 1 }
-        if mode == 1 & r % 3 == 1 { t = -1 }
-        Wi[r][c] = t
-    }
-}
+let Wi = rand32([rows, cols], 1, 0)
+Wi = Wi - floordiv(Wi, 3) * 3 - 1
+let rowpat = zeros("int64", [rows, 1])
+for r in 0..rows { rowpat[r][0] = mod(r, 3) }
+if mode == 1 { Wi = where(eq(rowpat, 0), 1, where(eq(rowpat, 1), -1, Wi)) }
 let W = cast(Wi, "trit")
 let groups = cdiv(cols, 3)
 let blocks = cdiv(rows, 64)
@@ -74,18 +70,13 @@ for r in 0..rows {
         idx[(fdiv(r, 64) * groups + g) * 64 + mod(r, 64)] = e
     }
 }
-let X = zeros("int64", [T, cols])
-for t in 0..T {
-    for c in 0..cols {
-        let v = rnd(t * cols + c, 2, 255) - 128
-        if mode == 1 & t % 2 == 0 { v = 127 }
-        if mode == 1 & t % 4 == 1 { v = -128 }
-        X[t][c] = v
-    }
-}
-let a = zeros("int64", [T])
-for t in 0..T { a[t] = rnd(t, 3, 1000000) }
-
+let X = rand32([T, cols], 2, 0)
+X = X - floordiv(X, 256) * 256 - 128
+let tpat = zeros("int64", [T, 1])
+for t in 0..T { tpat[t][0] = mod(t, 4) }
+if mode == 1 { X = where(eq(tpat, 0), 127, where(eq(tpat, 2), 127, where(eq(tpat, 1), -128, X))) }
+let a = rand32([T], 3, 0)
+a = a - floordiv(a, 1000001) * 1000001
 let Mp = cdiv(T, 64) * 64
 let Np = cdiv(rows, 64) * 64
 let Kp = cdiv(cols, 32) * 32
