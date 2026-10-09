@@ -1348,7 +1348,11 @@ typedef struct {
     tensor_t *o;
     int64_t M, K, N, batches, ra, rb;
     int64_t bsa[TMAX], bsb[TMAX], bshape[TMAX], nb;  // batch strides (elements) / shape
+    const int8_t *yl;                                // limb path (mm_limbs): b's int8 limb rows, else NULL
+    int64_t lb;                                      // limbs per b column
 } mm_t;
+
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl);
 
 static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K;
@@ -1470,11 +1474,207 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     if (acc != iacc) free(acc);
 }
 
+// ---------------------------------------------------------------- integer @ by int8 limbs (SDOT)
+//
+// Any integer product other than the int8 / trit dot products above: both operands are split into
+// int8 limbs, v = sum_j l_j 2^(7j) with l_j = (v >> 7j) & 127 for j < L-1 and the top limb
+// v >> 7(L-1) (signed, in [-128, 127]), L the fewest limbs that hold the values (int8 / trit: 1;
+// a row of int16 values: up to 3, int32: 5, int64: 9). Then a . b = sum_{j,l} 2^(7(j+l)) (a_j . b_l),
+// each limb product an SDOT dot in int32 lanes (partial sums of at most 2^16 products of
+// |.| <= 2^14) combined in uint64: the exact int64 (wrapping) result of the plain loop, with no
+// int64 copy of either operand. b's limbs are built once per call (columns, K contiguous: any
+// layout of b), a's per output row (its own limb count, from the row's range). Rows needing more
+// than LIMB_WORK limb products fall back to the int64 loop.
+
+#define LIMB_MAX 9
+#define LIMB_WORK 24
+
+static int mm_limbs_off(void) {  // TERN_MM_LIMBS=0: the int64 loops instead (to compare)
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("TERN_MM_LIMBS");
+        off = e && e[0] == '0';
+    }
+    return off;
+}
+
+static int limbs_for(int64_t lo, int64_t hi) {  // the fewest L with -2^(7L) <= lo, hi < 2^(7L)
+    for (int L = 1; L < LIMB_MAX; L++)
+        if (lo >= -((int64_t)1 << (7 * L)) && hi < ((int64_t)1 << (7 * L))) return L;
+    return LIMB_MAX;
+}
+
+static void to_limbs(const int64_t *v, int64_t K, int L, int8_t *out) {  // L rows of K limbs
+    for (int j = 0; j < L - 1; j++) {
+        int8_t *o = out + j * K;
+        for (int64_t k = 0; k < K; k++) o[k] = (int8_t)((v[k] >> (7 * j)) & 127);
+    }
+    int8_t *o = out + (int64_t)(L - 1) * K;
+    for (int64_t k = 0; k < K; k++) o[k] = (int8_t)(v[k] >> (7 * (L - 1)));
+}
+
+static inline int32x4_t sdot16(int32x4_t s, int8x16_t u, int8x16_t v) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    return vdotq_s32(s, u, v);
+#else
+    s = vpadalq_s16(s, vmull_s8(vget_low_s8(u), vget_low_s8(v)));
+    return vpadalq_s16(s, vmull_high_s8(u, v));
+#endif
+}
+
+// D[c * La + j] = dot(X_j, Y_c) over K for nc columns Y_c and La limb rows X_j (X_j = X + j K):
+// each column chunk is loaded once for all limbs. nc and La are constants at the call sites.
+static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
+                                                             const int8_t *const *Y, int64_t *D) {
+    for (int i = 0; i < nc * La; i++) D[i] = 0;
+    int64_t k = 0;
+    while (k < K) {
+        int64_t k1 = K - k > 65536 ? k + 65536 : K;
+        int32x4_t s[4 * 6];
+        for (int i = 0; i < nc * La; i++) s[i] = vdupq_n_s32(0);
+        for (; k + 16 <= k1; k += 16) {
+            int8x16_t y[4];
+            for (int c = 0; c < nc; c++) y[c] = vld1q_s8(Y[c] + k);
+            for (int jj = 0; jj < La; jj++) {
+                int8x16_t x = vld1q_s8(X + jj * K + k);
+                for (int c = 0; c < nc; c++) s[c * La + jj] = sdot16(s[c * La + jj], x, y[c]);
+            }
+        }
+        for (int i = 0; i < nc * La; i++) D[i] += vaddvq_s32(s[i]);
+        for (; k < k1; k++)
+            for (int c = 0; c < nc; c++)
+                for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
+    }
+}
+
+static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *const *Y, int64_t *D) {
+#define SD(L, C) case L: sdot_cols(X, K, L, C, Y, D); return;
+    if (nc == 4) switch (La) { SD(1, 4) SD(2, 4) SD(3, 4) SD(4, 4) SD(5, 4) SD(6, 4) }
+    else if (nc == 1) switch (La) { SD(1, 1) SD(2, 1) SD(3, 1) SD(4, 1) SD(5, 1) SD(6, 1) }
+#undef SD
+    int64_t T[4 * 6];  // more limbs (or other column counts): groups of at most 6 limbs, 1 column at a time
+    for (int c = 0; c < nc; c++)
+        for (int j0 = 0; j0 < La; j0 += 6) {
+            int g = La - j0 < 6 ? La - j0 : 6;
+            sdot_any(X + j0 * K, K, g, 1, &Y[c], T);
+            for (int jj = 0; jj < g; jj++) D[c * La + j0 + jj] = T[jj];
+        }
+}
+
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl) {
+    int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K, Lb = j->lb;
+    const tensor_t *a = j->a, *b = j->b;
+    int64_t ea = esize(a->dtype);
+    const char *pa = a->data;
+    int64_t rest = batch, bi = 0, bmul = 1;  // bi: b's batch index (row-major over its own batch axes)
+    for (int64_t d = j->nb - 1; d >= 0; d--) {
+        int64_t x = rest % j->bshape[d];
+        rest /= j->bshape[d];
+        pa += x * j->bsa[d] * ea;
+        int64_t ib = d - (j->nb - (b->rank > 2 ? b->rank - 2 : 0));
+        if (ib >= 0) {
+            if (b->shape[ib] != 1) bi += x * bmul;
+            bmul *= b->shape[ib];
+        }
+    }
+    int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, as_k = a->stride[a->rank - 1];
+    pa += i * as_i * ea;
+    int64_t lo = 0, hi = 0;
+    for (int64_t k = 0; k < K; k++) {
+        int64_t v = ld_i(a->dtype, pa + k * as_k * ea);
+        xv[k] = v;
+        lo = v < lo ? v : lo, hi = v > hi ? v : hi;
+    }
+    int64_t *po = (int64_t *)(j->o->data + it * N * 8);
+    int La = a->dtype == D_TRIT || a->dtype == D_I8 ? 1 : limbs_for(lo, hi);
+    if (La * Lb > LIMB_WORK) {  // wide values: the int64 loop (b read in place)
+        int64_t eb = esize(b->dtype), bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
+        int64_t bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
+        const char *pb = b->data;
+        rest = batch;
+        for (int64_t d = j->nb - 1; d >= 0; d--) {
+            int64_t x = rest % j->bshape[d];
+            rest /= j->bshape[d];
+            pb += x * j->bsb[d] * eb;
+        }
+        for (int64_t n = 0; n < N; n++) {
+            uint64_t s = 0;
+            for (int64_t k = 0; k < K; k++) s += (uint64_t)xv[k] * (uint64_t)ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
+            po[n] = (int64_t)s;
+        }
+        return;
+    }
+    to_limbs(xv, K, La, xl);
+    const int8_t *yb = j->yl + bi * N * Lb * K;  // column (n, l) at yb + (n Lb + l) K
+    int64_t C = N * Lb, D[4 * LIMB_MAX];
+    for (int64_t n = 0; n < N; n++) po[n] = 0;
+    for (int64_t c0 = 0; c0 < C; c0 += 4) {
+        int nc = C - c0 >= 4 ? 4 : 1;
+        const int8_t *Y[4];
+        for (int c = 0; c < nc; c++) Y[c] = yb + (c0 + c) * K;
+        sdot_any(xl, K, La, nc, Y, D);
+        for (int c = 0; c < nc; c++) {
+            int64_t n = (c0 + c) / Lb, l = (c0 + c) % Lb;
+            uint64_t s = (uint64_t)po[n];
+            for (int jj = 0; jj < La; jj++) s += (uint64_t)D[c * La + jj] << (7 * (jj + l));
+            po[n] = (int64_t)s;
+        }
+        if (nc == 1) c0 -= 3;  // (one column at a time at the tail)
+    }
+}
+
+typedef struct { const tensor_t *b; int8_t *yl; int64_t K, N, Lb, nbb, per; } yl_job;
+
+static void yl_item(void *ctx, int64_t it) {  // b's limb columns [it * per, ...) over (b batch, n)
+    const yl_job *y = ctx;
+    const tensor_t *b = y->b;
+    int64_t eb = esize(b->dtype), rb = b->rank, K = y->K;
+    int64_t bs_k = rb >= 2 ? b->stride[rb - 2] : b->stride[0], bs_n = rb >= 2 ? b->stride[rb - 1] : 0;
+    int64_t *v = malloc(sizeof(int64_t) * (size_t)(K ? K : 1));
+    int64_t c1 = (it + 1) * y->per < y->nbb * y->N ? (it + 1) * y->per : y->nbb * y->N;
+    for (int64_t c = it * y->per; c < c1; c++) {
+        int64_t bi = c / y->N, n = c % y->N;
+        const char *pb = b->data;
+        for (int64_t d = rb - 3, r = bi; d >= 0; d--) {
+            pb += (r % b->shape[d]) * b->stride[d] * eb;
+            r /= b->shape[d];
+        }
+        for (int64_t k = 0; k < K; k++) v[k] = ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
+        to_limbs(v, K, (int)y->Lb, y->yl + c * y->Lb * K);
+    }
+    free(v);
+}
+
+// the limb path for an integer a @ b (NULL yl: not worth it, b's values are too wide)
+static void mm_limbs_prepare(mm_t *j) {
+    const tensor_t *b = j->b;
+    int64_t Lb = small_int(b->dtype) ? 1 : limbs_for(min_value(b), max_value(b));
+    if (Lb > 4) return;
+    int64_t nbb = 1;
+    for (int64_t d = 0; d < b->rank - 2; d++) nbb *= b->shape[d];
+    int64_t cols = nbb * j->N;
+    int8_t *yl = rt_alloc_atomic((size_t)(cols * Lb * j->K) + 16);
+    yl_job y = {b, yl, j->K, j->N, Lb, nbb, 0};
+    y.per = 65536 / (j->K * Lb + 1) + 1;
+    if (cols) rt_kernel_par((cols + y.per - 1) / y.per, cols * j->K, &y, yl_item);
+    j->yl = yl;
+    j->lb = Lb;
+}
+
 typedef struct { const mm_t *j; int64_t rows, per; } mm_job;
 
 static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundaries from the shapes only
     const mm_job *m = ctx;
     int64_t r1 = (it + 1) * m->per < m->rows ? (it + 1) * m->per : m->rows;
+    if (m->j->yl) {
+        int64_t K = m->j->K;
+        int64_t *xv = malloc(sizeof(int64_t) * (size_t)(K ? K : 1));
+        int8_t *xl = malloc((size_t)(LIMB_MAX * K) + 16);
+        for (int64_t r = it * m->per; r < r1; r++) mm_row_limbs(m->j, r, xv, xl);
+        free(xv);
+        free(xl);
+        return;
+    }
     for (int64_t r = it * m->per; r < r1; r++) mm_row(m->j, r);
 }
 
@@ -1522,7 +1722,9 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
     // operands other than int8 / trit dot products are first made dense int64 (O(size) vs O(M N K)).
     int sdot = small_int(a->dtype) && small_int(b->dtype) &&
                (b->rank == 1 || (a->stride[a->rank - 1] == 1 && b->stride[b->rank - 2] == 1));
-    if (od == D_I64 && !sdot) {
+    mm_t lj = {.b = b, .N = b->rank >= 2 ? b->shape[b->rank - 1] : 1, .K = K};
+    if (od == D_I64 && !sdot && K > 0 && !mm_limbs_off()) mm_limbs_prepare(&lj);  // int8 limbs + SDOT
+    if (od == D_I64 && !sdot && !lj.yl) {
         int64_t nb_ = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
         int rows8 = small_int(b->dtype) && b->rank >= 2 && nb_ != 1 && b->stride[b->rank - 1] == 1;  // int8 rows: as is
         if (a->dtype != D_I64) a = rt_t_cast(a, D_I64);
@@ -1549,6 +1751,8 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
     tensor_t *o = new_like_shape(od, r ? r : 1, r ? shape : (int64_t[]){1});
     if (!r) o->rank = 0;
     j.o = o;
+    j.yl = lj.yl;
+    j.lb = lj.lb;
     int64_t rows = j.batches * j.M;
     mm_job m = {&j, rows, 65536 / (j.N * (K + 1) + 1) + 1};
     if (rows && j.N) rt_kernel_par((rows + m.per - 1) / m.per, rows * j.N * (K + 1), &m, mm_item);
