@@ -129,4 +129,43 @@ The interpreter's `trit_update*` now also drop the dense-weight cache of `ibitli
 
 ## Checks
 
+**Bit-exactness** (`uv run python -m phase2.check_train_int exact --steps 5 --batch 4 [--err-dw 1]
+[--threads 1,2,4,10]`): a micro model (vocab 8192, dim 64, 2 layers, 4 heads, ffn 176), B × T =
+4 × 32 windows of TinyStories, 5 steps + evaluation: the reference, the interpreter and the
+compiled program print identical per-step lines (loss sum, flips, saturations, changed
+parameters) and validation losses, save identical models (all 71 arrays: trits, embedding,
+gains, scales, tables) and identical trit-update states (accumulators, t, flips, rms, K, S of all
+14 BitLinears) — for int8 and for ternary weight-gradient errors, and for compiled runs at
+`TERN_THREADS` = 1, 2, 4, 10 (multicore kernels). `tests/test_train_int.py` repeats this on a
+synthetic stream (vocab 40) and checks that the loss falls over 30 steps.
+
 RESULTS_PLACEHOLDER
+
+**Throughput** (compiled, M4 Pro shared with other agents' jobs at load average 40–97, so
+wall-clock numbers are pessimistic and noisy): smoke, B × T = 8 × 128: 380–890 tokens/s; 16 × 256:
+1100 tokens/s. Profile at 16 × 256 (ternary dW then): head backward (exact int64 products,
+2·N·V·D) ≈ 40 %, trit update ≈ 11 %, error quantizers (single-threaded) ≈ 7 %, matvec_t 4 %,
+attention backward 3 %, forward ≈ 10 %. The 91M model (12 layers, D = 768) at 2 × 256 runs at
+11–22 tokens/s: per step of 512 tokens forward + loss 4.1 s, error quantizers 3.0 s
+(single-threaded), matvec_t 3.4 s, outer_acc8 3.4 s, trit_update 0.8 s, head backward 2.2 s,
+attention backward 0.9 s, the rest (inorm_bwd, irope_bwd, idot, residual adds, GC) ≈ 5 s.
+At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does it in hours.
+
+## Open problems
+
+- **Speed.** Multi-thread the error quantizers, `inorm_bwd`, `idot` and the elementwise ops;
+  make the head backward int8 × int8 (stochastic int8 dlogits) or split-int32; a multi-token
+  matvec_t / outer_acc8 that reads int8 instead of int64 `ints` (every tensor is int64 in tern,
+  so conversions and memory traffic dominate the small kernels).
+- **Non-ternary parameters** use the placeholder sign-SGD; the integer rule from the
+  int-float-params research replaces `update_params` / `tern/intref_params.py`.
+- **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
+  per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
+- **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with
+  int8 errors max|u|·2^k; the trit update's EMA normalizer mixes steps with different factors.
+  A per-step rescale of G (or folding the factor into eta) would make it exactly scale-free.
+- **Checkpoint**: `save_imodel` writes the model only; the trit accumulators and normalizer state
+  are saved separately (`state_out.npy`) but not reloadable yet, so training cannot resume.
+- `bitlinear_backward_dp` (docs/data_parallel.md) uses the same ternary errors for dx and dW; this
+  trainer's dx uses int8 errors, so it calls matvec_t and the update separately (both multicore
+  via `TERN_THREADS`).
