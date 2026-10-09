@@ -154,7 +154,10 @@ class TypeEnv:
 
 
 def children(node):
-    """Child nodes, arm guards and bodies included (patterns are checked separately)."""
+    """Child nodes, arm guards and bodies included (patterns are checked separately). A gpu
+    kernel / fn's body is typed GPU code, checked by tern/gpuk.py instead."""
+    if isinstance(node, P.GpuFunc):
+        return
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):

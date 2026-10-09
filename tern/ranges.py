@@ -481,6 +481,8 @@ def P_walk(node):
     if not isinstance(node, P.Node):  # e.g. a unit / literal pattern given as a tuple
         return
     yield node
+    if isinstance(node, P.GpuFunc):  # typed GPU code (tern/gpuk.py)
+        return
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):
