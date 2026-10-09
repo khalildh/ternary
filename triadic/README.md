@@ -16,6 +16,7 @@ uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 delta,plain+del
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,trit9-s,srq,srsparse
 uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
 uv run --no-project --with numpy python triadic/twohop.py 400,800,1600,3200 10 2,3 30 0   # multi-hop, 20 s
+uv run --no-project --with jax --with optax --with numpy python triadic/reason.py --arch attn-tri --cot   # two-hop task
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -606,6 +607,50 @@ cleanup (p largest magnitudes with signs); **soft α** DiscoLoop's Φ, r̂ + α 
 - Caveats: hand-built memory and random codes, so no learning and no ID/OOD split (DiscoLoop's OOD failure is
   about what training learns; this only shows that the hand-off representation decides multi-hop recall from
   a shared memory). The relations are given, not found by a mixer.
+
+## 24. Trained looped models and chain of thought on DiscoLoop's two-hop task (`reason.py`)
+
+DiscoLoop's symbolic task, trained (JAX on CPU, single-thread runs). Two graphs of 100 entities (ID, OOD)
+sharing 8 relations, one neighbour per entity and relation. Training: all 1600 facts of both graphs and half
+of the 6400 ID two-hop questions (3200, i.e. 4 per ID fact); tests: held-out ID two-hop (test_id) and OOD
+two-hop questions whose facts were only seen alone (test_ood). dim 128, 2 layers, 4 heads, 0.3-0.4M
+params, AdamW lr 3e-3, wd 0.1, batch 256, 15k steps, one seed. Models: `attn` (the standard transformer),
+`attn-tri` (attention + triadic FFN, the cube as the fact store), `tri` (all-triadic). Implicit: "e r1 r2 ?"
+-> answer, K loops of the layer stack, hand-off between loops none / soft Φ / hard argmax (learned gate).
+`--cot`: "e r1 r2 ? b c", the bridge written as a token (generated at test). Since OOD accuracy swings
+during training, the table gives the final value and the median and range over the evaluations from 4k
+to 15k steps (`results/reason_*.txt`):
+
+| model | loops | hand-off | test_id | test_ood final | test_ood median (min-max) |
+|---|---|---|---|---|---|
+| attn-tri | 1 | — | 0.347 | 0.004 | 0.003 (0.001-0.004) |
+| attn-tri | 2 | none | 0.357 | 0.001 | 0.002 (0.001-0.003) |
+| attn-tri | 2 | soft Φ | 0.319 | 0.001 | 0.003 (0.001-0.007) |
+| attn-tri | 2 | hard | 0.331 | 0.003 | 0.002 (0.000-0.004) |
+| attn, CoT | 1 | — | 0.997 | 0.015 | 0.183 (0.012-0.989) |
+| **attn-tri, CoT** | 1 | — | 1.000 | 0.920 | **0.994 (0.722-0.999)** |
+| attn-tri, CoT | 2 | soft Φ | 1.000 | 0.971 | 0.981 (0.124-1.000) |
+| tri, CoT | 1 | — | 0.989 | 0.000 | 0.001 (0.000-0.003) |
+
+- **Implicit reasoning never left the memorization phase.** Every implicit model fits the training set, and
+  its first loop alone already answers 97-99% of the two-hop training questions: they memorized them instead
+  of composing. DiscoLoop reports this phase too ("all models memorize first, and looped models then drop the
+  shortcut"); here none did within 15k steps, so the loop and the hand-off made no difference. Likely cause:
+  4 inferred facts per ID fact, where Wang et al.'s grokking needed ~7-18, and too short a run. Not a test
+  of DiscoLoop yet.
+- **Chain of thought generalizes OOD with attention**: writing the bridge out turns the second hop into a
+  plain fact lookup, which needs no composition inside the network.
+- **With the triadic FFN as the fact store it is stable** (median 0.994 OOD, ≥ 0.72 at every evaluation
+  after 3k steps); the standard transformer's OOD accuracy oscillates between 0.01 and 0.99 with the training
+  loss near 0 throughout (median 0.18). No OOD two-hop question is trained, so nothing holds the
+  generalizing solution in place; the high lr likely makes it worse. One seed: a hint, not a result.
+- Loops + soft Φ + CoT: also generalizes (median 0.98), with one dip to 0.12.
+- **The all-triadic model fails OOD even with CoT** (ID 0.99, OOD 0.00). Its second step looks up the
+  bridge's fact at other positions than the ones the OOD facts were trained at (they were only seen as
+  "e r PAD ?"); attention reads any position, the triadic mixer only pairs a token with its predecessor, so
+  the fact never becomes position-independent. The mixer, not the cube, is the bottleneck (as in section 14).
+- Next: implicit runs with more inferred facts per fact (20 relations, 90% of the ID two-hop questions:
+  18 per fact) and longer training, to reach the decomposition phase; several seeds for the CoT runs.
 
 ## Open
 
