@@ -167,13 +167,16 @@ def test_micro_training_gpu_bit_identical(tmp_path, err_dw):
     m, hp, out, data = setup(tmp_path, 3, err_dw, lr_embed=65536, lr_gain=300, lr_scale=20000)
     ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)
     exe = C.build(out / "train_int")
-    for device in ("gpu", "cpu"):
-        log = C.strip_timing(C.run_tern(out, data, data, "compiled", timeout=600,
-                                        env={**os.environ, "TERN_DEVICE": device}, exe=exe))
-        assert log == ref_log, device
+    # gpu / auto: the fused BitLinear builtins (TERN_METAL_FUSE=0: the unfused ops); cpu: the unfused ops;
+    # the interpreter with TERN_DEVICE=gpu: the fused builtins' definitions (tern/intops_fused.py)
+    for device, mode, fuse in (("gpu", "compiled", "1"), ("auto", "compiled", "1"), ("gpu", "compiled", "0"),
+                               ("cpu", "compiled", "1"), ("gpu", "interp", "1")):
+        env = {**os.environ, "TERN_DEVICE": device, "TERN_METAL_FUSE": fuse}
+        log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, env=env, exe=exe))
+        assert log == ref_log, (device, mode, fuse)
         bad, n = C.compare_models(out / "model_ref.npz", out / "model_out.npz")
-        assert not bad and n == 71, (device, bad)
-        assert not C.compare_states(ref_st, out / "state_out.npy"), device
+        assert not bad and n == 71, (device, mode, fuse, bad)
+        assert not C.compare_states(ref_st, out / "state_out.npy"), (device, mode, fuse)
     # the gpu run really used the attention kernels (tern/metal/iattn.metal), in range
     r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), *C.tern_args(out, data, data)],
                        capture_output=True, text=True, cwd=ROOT,
@@ -182,6 +185,10 @@ def test_micro_training_gpu_bit_identical(tmp_path, err_dw):
     assert "tern: iattend_seq" in r.stderr and "tern: iattn_bwd" in r.stderr and "out of range" not in r.stderr
     # and the fused head + loss and the head backward (tern/metal/ihead.metal), without the int64 fallback
     assert "tern: ihead_loss" in r.stderr and "tern: ihead_bwd" in r.stderr and "tern: gemm (batched)" not in r.stderr
+    # and the fused BitLinear builtins (tern/metal/imma.metal epilogues): no unfused product left
+    for what in ("ibitlinear_res", "ibitlinear_glu", "ibitlinear_bwd"):
+        assert f"tern: {what} (mma)" in r.stderr, what
+    assert "tern: matmul_t" not in r.stderr and "tern: outer_acc8" not in r.stderr
 
 
 # The fused attention kernels (tern/metal/iattn.metal): B, T, D, H, mode (tests/gpu_attn.tern). T not a
@@ -391,3 +398,104 @@ def test_mma_range_errors(tmp_path, qv, ev, msg):
             assert r.returncode == 0 and r.stdout == f"{40 * dim} {8 * dim}\n320\n", (device, r.stdout, r.stderr)
         else:
             assert r.returncode != 0 and msg in r.stderr, (device, r.stderr)
+
+
+# The fused BitLinear builtins (tests/gpu_fused.tern; tern/rt_metal.m rt_bl_*_gpu, tern/metal/imma.metal
+# mma_rs_res / mma_rs_glu / mma_er / qe_*): ibitlinear_res, ibitlinear_glu and ibitlinear_bwd == the unfused
+# builtins they are defined as, with TERN_DEVICE=gpu == auto == cpu == gpu with TERN_METAL_FUSE=0 == the
+# interpreter, on awkward shapes and (mode 1) extremes: residual adds and the dx rescale / sum saturating
+# (counts compared), errors at +-(2^31 - 1), zero rows, PRNG seeds above 2^32.
+FUSED_SHAPES = [((67, 40, 4, 52), 77, 0), ((131, 100, 5, 70), 130, 1), ((40, 200, 4, 333), 515, 0),
+                ((67, 40, 4, 52), 33, 1), ((67, 1056, 8, 64), 70, 0), ((40, 64, 4, 176), 5, 1)]
+
+
+@pytest.fixture(scope="module")
+def fused_exe(tmp_path_factory):
+    src = ROOT / "tests" / "gpu_fused.tern"
+    exe = tmp_path_factory.mktemp("fused") / "fused"
+    build(src.read_text(), str(exe), str(src))
+    return exe
+
+
+@pytest.mark.parametrize("dims,T,mode", FUSED_SHAPES)
+def test_fused_builtins_bit_exact(fused_exe, tmp_path, dims, T, mode):
+    vocab, dim, heads, ffn = dims
+    m = I.init_model(vocab, dim, 1, heads, ffn, seed=T)
+    if mode == 1:  # large BitLinear scales (below ierr_rescale's 2^24): the rescales saturate
+        for name in ("q", "o", "gate", "up", "down"):
+            m[f"layers.0.{name}.scale"] = np.minimum(m[f"layers.0.{name}.scale"] << 6, (1 << 24) - 1)
+    np.savez(tmp_path / "m.npz", **m)
+    args = (tmp_path / "m.npz", T, mode)
+    cpu, _ = run(fused_exe, *args, TERN_DEVICE="cpu")
+    lines = cpu.splitlines()
+    assert len(lines) == 27, cpu
+    for line in lines:
+        if "fused == unfused" in line:
+            f = line.split()
+            assert "false" not in f, line
+            if "saturations" in line:
+                assert f[-1] == f[-2], line  # the fused call counted the unfused calls' saturations
+    if mode == 1:
+        assert int(lines[-1].split()[-1]) > 0  # the dx rescale and sum saturated
+    gpu, log = run(fused_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
+    assert gpu == cpu
+    for what, n in (("ibitlinear_res", 2), ("ibitlinear_glu", 3), ("ibitlinear_bwd", 4)):
+        assert log.count(f"tern: {what} (mma)") == n, what  # the fused kernels ran
+    assert run(fused_exe, *args, TERN_DEVICE="auto")[0] == cpu
+    nofuse, log = run(fused_exe, *args, TERN_DEVICE="gpu", TERN_METAL_FUSE="0", TERN_METAL_LOG="1")
+    assert nofuse == cpu and "ibitlinear_bwd (mma)" not in log
+    if T * dim <= 13000:
+        assert interp(ROOT / "tests" / "gpu_fused.tern", *args) == cpu
+
+
+FUSED_RANGE = """
+let M = load_imodel("{m}")
+let L = M.layers[0]
+let D = len(M.norm)
+let F = len(L.mlp_subln)
+let T = 40
+let x = ints_zeros(T * D)
+parallel for i in 0..T * D {{ x[i] = 3000000 }}
+let h = inorm_seq(x, L.attn_norm)
+h.q[5] = {qv}
+h.a[3] = {av}
+let e = ints_zeros(T * F)
+parallel for i in 0..T * F {{ e[i] = 1000 }}
+e[7] = {ev}
+let G = ibitlinear_bwd(L.gate, e, h, 4294967298, 3, 1, ints_zeros(0))
+print(len(G.a), len(G.b))
+let r = ibitlinear_res(L.o, h, x)
+let g = ibitlinear_glu(L.gate, L.up, h, M.silu, 6)
+print(len(r), len(g.c))
+"""
+
+
+@pytest.mark.parametrize("qv,av,ev,big,msg", [
+    (127, 1000, 2**31 - 1, 0, None), (127, 1000, 2**31, 0, "iqerr8: errors must fit int32"),
+    (127, 1000, -2**31, 0, "iqerr8: errors must fit int32"), (128, 1000, 0, 0, "outer_acc8: values must be int8"),
+    (-128, 1000, 0, 0, "ibitlinear_seq: activations must be int8"), (127, -1, 0, 0, "iqerr8w: units out of range"),
+    (128, 1000, 2**31, 0, "iqerr8: errors must fit int32"),  # the first of two errors, as on the CPU
+    (127, 1000, 1000, 1, "ierr_rescale: accumulator out of range"),  # 127 x 33100 rows >= 2^22
+    (127, 1000, 1000, 2, "irescale: accumulator out of range")])  # gate rows of 4160 +1 trits x 127 >= 2^19
+def test_fused_range_errors(tmp_path, qv, av, ev, big, msg):
+    """The fused builtins' range errors on the GPU (flagged in the kernels, or the unfused fallback for
+    argument errors): the CPU's errors, in its order."""
+    dim, ffn = {0: (40, 52), 1: (16, 33100), 2: (4160, 8)}[big]
+    m = I.init_model(67, dim, 1, 2 if big == 1 else 4, ffn, seed=1)
+    if big:
+        m["layers.0.gate.codes"][:] = 1
+    np.savez(tmp_path / "m.npz", **m)
+    src = tmp_path / "r.tern"
+    src.write_text(FUSED_RANGE.format(m=tmp_path / "m.npz", qv=qv, av=av, ev=ev))
+    exe = tmp_path / "r"
+    build(src.read_text(), str(exe), str(src))
+    for device in ("cpu", "gpu"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True,
+                           env={**os.environ, "TERN_DEVICE": device, "TERN_METAL_LOG": "1"})
+        if msg is None:
+            want = f"{40 * dim} {ffn * dim}\n{40 * dim} {40 * ffn}\n"
+            assert r.returncode == 0 and r.stdout == want, (device, r.stdout, r.stderr[-500:])
+        else:
+            assert r.returncode != 0 and msg in r.stderr, (device, r.stderr[-500:])
+        if device == "gpu" and av >= 0:  # (a unit out of range: the unfused fallback raises)
+            assert "tern: ibitlinear_bwd (mma)" in r.stderr

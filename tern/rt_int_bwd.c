@@ -517,6 +517,55 @@ ints_t *rt_ierr_rescale(const ints_t *acc, const ints_t *m, int64_t wscale) {
     return y;
 }
 
+// ---------------------------------------------------------------- the fused BitLinear backward
+
+// ibitlinear_bwd(L, dy, h, seed, ctr, dw, prev) (tern/intops_fused.py): for T = len(h.a) tokens
+//   (q, m) = iqerr8(dy, T, seed, ctr + 1);  dx = ierr_rescale(matvec_t(L.w, q), m, L.scale)
+//   dx = iaddc(prev, dx) when prev is not empty
+//   dW = outer_acc8(iqerr8w(dy, h.a, seed, ctr), h.q, len(dy) / T) when dw != 0, else empty
+// On the GPU (tern/rt_metal.m rt_bl_bwd_gpu) the quantizers, both products, the rescale and the
+// addition run in one command buffer; the CPU path (and the fallback for TERN_METAL_FUSE=0, sizes the
+// kernels don't take, or any argument error) is that composition of the builtins.
+typedef struct { trits_t *w; int64_t scale, shift, bits; } ibitlinear_t;
+typedef struct { ints_t *q, *a, *rms; } inseq_t;
+ints_t *rt_matvec_t(const trits_t *w, const ints_t *e);  // tern/rt_train.c
+ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out);
+ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr);  // tern/rt_int_step.c
+int rt_fuse_enabled(void);
+int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const int64_t *hq, int64_t T, int64_t ws,
+                  uint32_t key_dx, uint32_t key_dw, const int64_t *prev, int64_t *dx, int64_t *dW, int64_t *nsat);
+#define GPU_MIN_BWD ((int64_t)1 << 24)  // T out in, as matvec_t's (tern/rt_train.c GPU_MIN_MT)
+
+igrads_t *rt_ibitlinear_bwd(const ibitlinear_t *L, const ints_t *dy, const inseq_t *h, int64_t seed, int64_t ctr,
+                            int64_t dw, const ints_t *prev) {
+    const trits_t *w = L->w;
+    int64_t T = h->a->len, out = w->rows, in = w->cols;
+    igrads_t *g = grads_new(0, 0, 0);
+    int ok = T > 0 && out > 0 && in > 0 && dy->len == T * out && L->scale >= 0 && L->scale < (1LL << 24) &&
+             (prev->len == 0 || prev->len == T * in) && (!dw || h->q->len == T * in) && rt_fuse_enabled() &&
+             rt_gpu_route(T * out * in, GPU_MIN_BWD);
+    for (int64_t t = 0; ok && dw && t < T; t++) ok = h->a->v[t] >= 0 && h->a->v[t] < (1LL << 31);
+    if (ok) {
+        g->a = ints_new(T * in);
+        if (dw) g->b = ints_new(out * in);
+        int64_t ns = 0;
+        int f = rt_bl_bwd_gpu(w, dy->v, h->a->v, h->q->v, T, L->scale, prng_key(seed, ctr + 1), prng_key(seed, ctr),
+                              prev->len ? prev->v : NULL, g->a->v, dw ? g->b->v : NULL, &ns);
+        if (f >= 0) {  // the CPU's first error: iqerr8's range, ierr_rescale's accumulator, outer_acc8's int8
+            if (f & 4) FAIL("%s: errors must fit int32", "iqerr8");
+            if (f & 2) rt_error("ierr_rescale: accumulator out of range");
+            if (f & 1) FAIL("%s: values must be int8", "outer_acc8");
+            sat_count += ns;
+            return g;
+        }
+    }
+    igrads_t *Q = rt_iqerr8(dy, T, seed, ctr + 1);
+    g->a = rt_ierr_rescale(rt_matvec_t(w, Q->a), Q->b, L->scale);
+    if (prev->len) g->a = rt_iaddc(prev, g->a);
+    g->b = dw ? rt_outer_acc8(rt_iqerr8w(dy, h->a, seed, ctr), h->q, dy->len / T) : ints_new(0);
+    return g;
+}
+
 static const int POW3[3] = {1, 3, 9};
 
 iterr_t *rt_iqerr3(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) {

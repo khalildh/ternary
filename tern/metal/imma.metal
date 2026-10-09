@@ -92,9 +92,18 @@ struct mma_params {
     uint lda, ldb, kc, shift;  // A / B row lengths (padded); slices per K split; rescale shift
     ulong ldc, cz;             // output row stride; elements per K split part (mma_part)
     long scale, lo, hi;        // rescale: y = clamp(rshr(acc scale a[m], shift), lo, hi)
+    uint shift2, has_x;        // EPI_GLU: imul's shift; EPI_ER: X holds a dx to add (iaddc)
 };
 
-enum { EPI_I64, EPI_RS, EPI_PART };
+// Epilogues: int64 sums; the BitLinear rescale (EPI_RS), then + the residual X (EPI_RES, iadd), or
+// then g = imul(isilu(X = gate), y, shift2) into C2 (EPI_GLU, the SwiGLU product; y itself into C);
+// the error rescale of dx = W^T e (EPI_ER, ierr_rescale with U = its per-token multipliers c_t, then
+// + X when has_x, iaddc; saturations counted in SAT); int32 partial sums of a K split (EPI_PART).
+enum { EPI_I64, EPI_RS, EPI_PART, EPI_RES, EPI_GLU, EPI_ER };
+
+constant constexpr long I32MAX = 2147483647, ER_ACC_MAX = 1L << 22;  // tern/rt_int_bwd.c ierr_rescale
+
+inline long rshr(long v, uint s) { return s > 0 ? (v + (1L << (s - 1))) >> s : v; }
 
 template <bool AKM, uint EPI>
 kernel void mma(device const half *A [[buffer(0)]],
@@ -103,6 +112,10 @@ kernel void mma(device const half *A [[buffer(0)]],
                 constant mma_params &p [[buffer(3)]],
                 device const long *U [[buffer(4)]],
                 device atomic_uint *flag [[buffer(5)]],
+                device const long *X [[buffer(6)]],
+                device const long *TAB [[buffer(7)]],
+                device long *C2 [[buffer(8)]],
+                device atomic_uint *SAT [[buffer(9)]],
                 uint3 tg [[threadgroup_position_in_grid]],
                 uint tid [[thread_index_in_threadgroup]],
                 uint lane [[thread_index_in_simdgroup]],
@@ -159,38 +172,64 @@ kernel void mma(device const half *A [[buffer(0)]],
     // this lane's elements of each 8 x 8 block: row fm, columns fn and fn + 1
     const uint qid = lane / 4, fm = (qid & 4) + ((lane / 2) % 4), fn = (qid & 2) * 2 + (lane % 2) * 2;
     bool bad = false;
+    uint nsat = 0;
+    constexpr bool RS = EPI == EPI_RS || EPI == EPI_RES || EPI == EPI_GLU;
     for (uint i = 0; i < 4; i++) {
         uint m = m0 + sm + 8 * i + fm;
         if (m >= p.M) break;
-        long cm = EPI == EPI_RS ? p.scale * U[m] : 0;
+        long cm = RS ? p.scale * U[m] : EPI == EPI_ER ? U[m] : 0;
         for (uint j = 0; j < 4; j++)
             for (uint e = 0; e < 2; e++) {
                 uint n = n0 + sn + 8 * j + fn + e;
                 if (n >= p.N) continue;
+                ulong o = (ulong)m * p.ldc + n;
                 if (EPI == EPI_PART) {
-                    ((device uint *)Cv)[tg.z * p.cz + (ulong)m * p.ldc + n] = acc[i][j][e];
-                } else if (EPI == EPI_RS) {
+                    ((device uint *)Cv)[tg.z * p.cz + o] = acc[i][j][e];
+                } else if (RS) {
                     long v = long(int(acc[i][j][e]));
                     bad |= v >= ACC_MAX || v <= -ACC_MAX;
-                    v *= cm;
-                    if (p.shift > 0) v = (v + (1L << (p.shift - 1))) >> p.shift;
-                    ((device long *)Cv)[(ulong)m * p.ldc + n] = clamp(v, p.lo, p.hi);
+                    v = clamp(rshr(v * cm, p.shift), p.lo, p.hi);
+                    if (EPI == EPI_RES) {  // iadd(x, y): sat32
+                        ((device long *)Cv)[o] = clamp(X[o] + v, -I32MAX - 1, I32MAX);
+                    } else {
+                        ((device long *)Cv)[o] = v;
+                        if (EPI == EPI_GLU)  // imul(isilu(gate), up, shift2): the table at sat16(gate)
+                            C2[o] = clamp(rshr(TAB[clamp(X[o], -32768L, 32767L) + 32768] * v, p.shift2), -I32MAX - 1, I32MAX);
+                    }
+                } else if (EPI == EPI_ER) {  // satc(rshr(acc c_t, 16)), then satc(x + .)
+                    long v = long(int(acc[i][j][e]));
+                    bad |= v >= ER_ACC_MAX || v <= -ER_ACC_MAX;
+                    v = rshr(v * cm, 16);
+                    nsat += v > I32MAX || v < -I32MAX;
+                    v = clamp(v, -I32MAX, I32MAX);
+                    if (p.has_x) {
+                        v += X[o];
+                        nsat += v > I32MAX || v < -I32MAX;
+                        v = clamp(v, -I32MAX, I32MAX);
+                    }
+                    ((device long *)Cv)[o] = v;
                 } else {
-                    ((device long *)Cv)[(ulong)m * p.ldc + n] = long(int(acc[i][j][e]));
+                    ((device long *)Cv)[o] = long(int(acc[i][j][e]));
                 }
             }
     }
     if (bad) atomic_fetch_or_explicit(flag, 2u, memory_order_relaxed);
+    if (nsat) atomic_fetch_add_explicit(SAT, nsat, memory_order_relaxed);
 }
 
 #define MMA(name, AKM, EPI)                                                                                        \
     template [[host_name(name)]] kernel void mma<AKM, EPI>(device const half *, device const half *, device void *, \
                                                            constant mma_params &, device const long *,              \
-                                                           device atomic_uint *, uint3, uint, uint, uint);
+                                                           device atomic_uint *, device const long *,               \
+                                                           device const long *, device long *, device atomic_uint *, \
+                                                           uint3, uint, uint, uint);
 MMA("mma_i64", false, EPI_I64)
 MMA("mma_rs", false, EPI_RS)
 MMA("mma_i64_km", true, EPI_I64)
 MMA("mma_part_km", true, EPI_PART)
+MMA("mma_rs_res", false, EPI_RES)
+MMA("mma_rs_glu", false, EPI_GLU)
+MMA("mma_er", false, EPI_ER)
 
 // C[i] = the int32 sum (wrapping) over the K split parts z of P[z n + i], sign-extended to int64
 kernel void mma_sum(device const uint *P [[buffer(0)]],
@@ -201,4 +240,135 @@ kernel void mma_sum(device const uint *P [[buffer(0)]],
     uint s = 0;
     for (uint z = 0; z < p.y; z++) s += P[(ulong)z * p.x + i];
     C[i] = long(int(s));
+}
+
+// ---- the BitLinear backward's error quantizers, feeding the products above (tern/rt_metal.m
+// rt_ilin_bwd_gpu, for tern/rt_int_bwd.c ibitlinear_bwd): iqerr8 (per-token int8 stochastic
+// rounding, the errors of dx = W^T e) and iqerr8w (the token units folded in, one scale per call, the
+// errors of dW), with the CPU's counter-based PRNG draws lowbias32((uint32)(t n + i) + key), the keys
+// prng_key(seed, ctr + 1) and prng_key(seed, ctr) computed on the host. The quantized errors go
+// straight into the zero-padded half operands; dx's rescale is mma_er's epilogue.
+
+struct qe_params {
+    uint T, n, Lp, Rp;    // tokens, errors per token; the padded operands' shape (Rp x Lp, row t)
+    uint key_dx, key_dw;  // the PRNG keys of iqerr8 and iqerr8w
+    uint dw, pad;         // 1: also the dW errors (iqerr8w)
+    long ws;              // the BitLinear's weight scale (ierr_rescale)
+};
+
+inline uint lowbias32(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+inline uint bitlen64(ulong a) {
+    uint hi = uint(a >> 32);
+    return hi ? 64 - clz(hi) : 32 - clz(uint(a));
+}
+
+// sgn(x) (q0 + [r mm < rem 2^32]) with (q0, rem) = divmod(|x| 127, mm), as the CPU's quantizers. For
+// |x| <= mm the quotient is at most 127, so a float estimate corrected by whole steps is the exact
+// floor (no 64-bit division on the GPU).
+inline long q8(long x, long mm, uint r) {
+    long v = (x < 0 ? -x : x) * 127;
+    long q0 = long(float(v) / float(mm));
+    long rem = v - q0 * mm;
+    while (rem < 0) q0--, rem += mm;
+    while (rem >= mm) q0++, rem -= mm;
+    long q = q0 + (long(r) * mm < (rem << 32));
+    return x < 0 ? -q : q;
+}
+
+// One simdgroup per token t (8 per threadgroup): m_t = max |e| (iqerr8's scale), c_t = (ws m_t + 127 128)
+// / (127 256) (ierr_rescale's multiplier) and, for iqerr8w, the largest u = e a_t >= 0 and the largest -u
+// over u < 0: with a_t >= 0 these are a_t max(e >= 0) and a_t max(-e, e < 0), and |rshr(u, k)| is monotone
+// in |u| for each sign, so the global shift and scale follow from them. ST: [m (T)] [c (T)] [max u+ (T)]
+// [max -u- (T)]. Flag bit 2: some |e| >= 2^31 (iqerr8's range error; the maxima are then clamped).
+kernel void qe_rows(device const long *E [[buffer(0)]],
+                    device const long *A [[buffer(1)]],
+                    device long *ST [[buffer(2)]],
+                    device atomic_uint *flag [[buffer(3)]],
+                    constant qe_params &p [[buffer(4)]],
+                    uint tg [[threadgroup_position_in_grid]],
+                    uint sg [[simdgroup_index_in_threadgroup]],
+                    uint lane [[thread_index_in_simdgroup]]) {
+    const uint t = tg * 8 + sg;
+    if (t >= p.T) return;
+    uint pos = 0, neg = 0;
+    bool bad = false;
+    device const long *e = E + (ulong)t * p.n;
+    for (uint i = lane; i < p.n; i += 32) {
+        long v = e[i];
+        bad |= v >= (1L << 31) || v <= -(1L << 31);
+        uint av = uint(min(v < 0 ? -v : v, 1L << 31));  // (|INT64_MIN| wraps negative: clamped by bad)
+        if (v > 0) pos = max(pos, av);
+        else neg = max(neg, av);
+    }
+    if (bad) atomic_fetch_or_explicit(flag, 4u, memory_order_relaxed);
+    pos = simd_max(pos), neg = simd_max(neg);
+    if (lane == 0) {
+        long mt = long(max(pos, neg)), a = p.dw ? A[t] : 0;
+        ST[t] = mt;
+        ST[p.T + t] = (p.ws * mt + 127 * 128) / (127 * 256);
+        ST[2 * p.T + t] = a * long(pos);
+        ST[3 * p.T + t] = a * long(neg);
+    }
+}
+
+// One threadgroup (256 threads): iqerr8w's shift k = max(bitlen(max |u|) - 30, 0) and scale
+// m = max(max |rshr(u, k)|, 1) over all tokens, into G[0], G[1].
+kernel void qe_global(device const long *ST [[buffer(0)]],
+                      device long *G [[buffer(1)]],
+                      constant qe_params &p [[buffer(2)]],
+                      uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup ulong sh[2][256];
+    ulong up = 0, un = 0;
+    for (uint t = tid; t < p.T; t += 256) up = max(up, ulong(ST[2 * p.T + t])), un = max(un, ulong(ST[3 * p.T + t]));
+    sh[0][tid] = up, sh[1][tid] = un;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s)
+            for (uint k = 0; k < 2; k++) sh[k][tid] = max(sh[k][tid], sh[k][tid + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        up = sh[0][0], un = sh[1][0];
+        uint b = bitlen64(max(up, un));
+        uint k = b > 30 ? b - 30 : 0;
+        G[0] = k;
+        G[1] = max(max(rshr(long(up), k), -rshr(-long(un), k)), 1L);
+    }
+}
+
+// The quantized errors as zero-padded half operands (Rp x Lp, row t, column i): QX = iqerr8 (A of
+// dx = W^T e), QW = iqerr8w (A of dW, read k-major). Four elements per thread.
+kernel void qe_quant(device const long *E [[buffer(0)]],
+                     device const long *A [[buffer(1)]],
+                     device const long *ST [[buffer(2)]],
+                     device const long *G [[buffer(3)]],
+                     device half *QX [[buffer(4)]],
+                     device half *QW [[buffer(5)]],
+                     constant qe_params &p [[buffer(6)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    uint i0 = gid.x * 4, t = gid.y;
+    if (i0 >= p.Lp || t >= p.Rp) return;
+    half4 qx = 0, qw = 0;
+    if (t < p.T) {
+        long mm = max(ST[t], 1L), a = p.dw ? A[t] : 0, mw = p.dw ? G[1] : 1;
+        uint k = p.dw ? uint(G[0]) : 0;
+        for (uint j = 0; j < 4; j++) {
+            uint i = i0 + j;
+            if (i >= p.n) break;
+            uint idx = t * p.n + i;  // the CPU's (uint32_t)(t n + i)
+            long e = E[(ulong)t * p.n + i];
+            qx[j] = half(float(q8(e, mm, lowbias32(idx + p.key_dx))));
+            if (p.dw) qw[j] = half(float(q8(rshr(e * a, k), mw, lowbias32(idx + p.key_dw))));
+        }
+    }
+    *(device half4 *)(QX + (ulong)t * p.Lp + i0) = qx;
+    if (p.dw) *(device half4 *)(QW + (ulong)t * p.Lp + i0) = qw;
 }

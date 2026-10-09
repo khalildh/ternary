@@ -1,0 +1,165 @@
+# Per-call time of the fused BitLinear builtins (docs/gpu_training.md "Fused epilogues") against the
+# unfused ops the trainer ran before (examples/int_trainer.tern with TERN_METAL_FUSE=0: the tern GPU
+# quantizers of examples/int_gpu.tern from 2^20 elements under TERN_DEVICE=gpu / auto, else the C
+# builtins), on the first layer: the residual add after o (D x D), the SwiGLU pair gate / up (F x D)
+# and the backward of q (D x D), gate (F x D) and down (D x F). Old and new alternate within each
+# repetition. Arguments: model.npz T reps. Prints the median and the best of `reps` calls in
+# microseconds, and whether the results are identical.
+import int_gpu as G
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let reps = num(argv[2])
+let D = len(M.norm)
+let L = M.layers[0]
+let F = len(L.mlp_subln)
+let DEV = env("TERN_DEVICE")
+fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+
+fn fill(n, salt, lim, off) {
+    let v = ints_zeros(n)
+    parallel for i in 0..n { v[i] = rnd(i, salt, lim) - off }
+    return v
+}
+
+fn same(a, b) {
+    if len(a) != len(b) { return false }
+    let d = parallel sum i in 0..len(a) { abs(a[i] - b[i]) }
+    return d == 0
+}
+
+fn median(v) {  # insertion sort of a copy
+    let s = ints_zeros(len(v))
+    let i = 0
+    while i < len(v) {
+        let j = i
+        while j > 0 {
+            if s[j - 1] <= v[i] { break }
+            s[j] = s[j - 1]
+            j = j - 1
+        }
+        s[j] = v[i]
+        i = i + 1
+    }
+    return s[fdiv(len(v), 2)]
+}
+
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn minl(v) {
+    let m = v[0]
+    for t in v { m = min(m, t) }
+    return m
+}
+
+let h = inorm_seq(fill(T * D, 1, 6000000, 3000000), L.attn_norm)
+let hm = inorm_seq(fill(T * F, 2, 6000000, 3000000), L.mlp_subln)
+let x = fill(T * D, 4, 2000000, 1000000)
+let EMPTY = ints_zeros(0)
+let SEED = 4294967298
+
+fn report(name, old, new, ok) {
+    print(name, "old", median(old), minl(old), "new", median(new), minl(new), "us; identical", ok)
+}
+
+# residual add after o
+let to = []
+let tn = []
+let ok = true
+let r = 0
+while r < reps {
+    let t0 = clock_ns()
+    let a = iadd(x, ibitlinear_seq(L.o, h))
+    let t1 = clock_ns()
+    let b = ibitlinear_res(L.o, h, x)
+    let t2 = clock_ns()
+    push(to, (t1 - t0) / 1000)
+    push(tn, (t2 - t1) / 1000)
+    ok = ok & same(a, b)
+    r = r + 1
+}
+report("res o", to, tn, ok)
+
+# gate, up and the SwiGLU product
+to = []
+tn = []
+ok = true
+r = 0
+while r < reps {
+    let t0 = clock_ns()
+    let gate = ibitlinear_seq(L.gate, h)
+    let up = ibitlinear_seq(L.up, h)
+    let g = imul(isilu(gate, M.silu), up, 6)
+    let t1 = clock_ns()
+    let G3 = ibitlinear_glu(L.gate, L.up, h, M.silu, 6)
+    let t2 = clock_ns()
+    push(to, (t1 - t0) / 1000)
+    push(tn, (t2 - t1) / 1000)
+    ok = ok & same(gate, G3.a) & same(up, G3.b) & same(g, G3.c)
+    r = r + 1
+}
+report("glu gate/up", to, tn, ok)
+
+# the backward as the trainer ran it before (lin_unfused without the update) and fused
+fn bwd_old(B, dy, hh, ctr) {
+    let n = len(dy)
+    let dx = EMPTY
+    if tg(n) {
+        let Q = G.qerr8(dy, T, SEED, ctr + 1)
+        let rr = G.err_rescale(matvec_t(B.w, Q.0), Q.1, B.scale)
+        dx = rr.0
+    } else {
+        let Q = iqerr8(dy, T, SEED, ctr + 1)
+        dx = ierr_rescale(matvec_t(B.w, Q.a), Q.b, B.scale)
+    }
+    let q = EMPTY
+    if tg(n) { q = G.qerr8w(dy, hh.a, SEED, ctr) } else { q = iqerr8w(dy, hh.a, SEED, ctr) }
+    return (dx, outer_acc8(q, hh.q, n / T))
+}
+
+let lins = [L.q, L.gate, L.down]
+let names = ["bwd q", "bwd gate", "bwd down"]
+let hs = [h, h, hm]
+let outs = [D, F, D]
+let k = 0
+while k < 3 {
+    let B = lins[k]
+    let dy = fill(T * outs[k], 5 + k, 33554430, 16777215)
+    to = []
+    tn = []
+    ok = true
+    r = 0
+    while r < reps {
+        let t0 = clock_ns()
+        let a = bwd_old(B, dy, hs[k], 2 * k)
+        let t1 = clock_ns()
+        let b = ibitlinear_bwd(B, dy, hs[k], SEED, 2 * k, 1, EMPTY)
+        let t2 = clock_ns()
+        push(to, (t1 - t0) / 1000)
+        push(tn, (t2 - t1) / 1000)
+        ok = ok & same(a.0, b.a) & same(a.1, b.b)
+        r = r + 1
+    }
+    report(names[k], to, tn, ok)
+    k = k + 1
+}
+print("saturations", isat_count())

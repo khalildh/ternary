@@ -326,15 +326,30 @@ static void rescale_rows(void *ctx, size_t ci) {  // the tail of bl_chunk, on GP
     if (bad) j->bad_acc = 1;
 }
 
+// ibitlinear_seq's argument checks (rows, units, rescale multipliers); returns N, or with `quiet` -1
+// instead of raising
+static int64_t bl_check(const ibitlinear_t *L, const inseq_t *h, int quiet) {
+    const trits_t *w = L->w;
+    if (quiet && (w->cols <= 0 || h->q->len == 0 || h->q->len % w->cols)) return -1;
+    int64_t N = rows_of("ibitlinear_seq", h->q->len, w->cols);
+    if (h->a->len != N) {
+        if (quiet) return -1;
+        rt_error("ibitlinear_seq: one unit per row expected");
+    }
+    for (int64_t t = 0; t < N; t++) {
+        int64_t c = L->scale * h->a->v[t];
+        if (c < 0 || c >= C_MAX) {
+            if (quiet) return -1;
+            rt_error("irescale: multiplier out of range");
+        }
+    }
+    return N;
+}
+
 ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
     int64_t prof_t0 = prof_start();
     const trits_t *w = L->w;
-    int64_t N = rows_of("ibitlinear_seq", h->q->len, w->cols);
-    if (h->a->len != N) rt_error("ibitlinear_seq: one unit per row expected");
-    for (int64_t t = 0; t < N; t++) {
-        int64_t c = L->scale * h->a->v[t];
-        if (c < 0 || c >= C_MAX) rt_error("irescale: multiplier out of range");
-    }
+    int64_t N = bl_check(L, h, 0);
     if (w->blocks && w->groups && rt_gpu_route(N * w->rows * w->cols, GPU_MIN_BL)) {
         // the matrix-unit kernel with the rescale in its epilogue (tern/metal/imma.metal)
         ints_t *y = ints_alloc(N * w->rows);
@@ -367,6 +382,81 @@ ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
     if (j.bad_acc) rt_error("irescale: accumulator out of range");
     prof_end(P_BL, prof_t0);
     return y;
+}
+
+// ---------------------------------------------------------------- fused epilogues (docs/gpu_training.md)
+//
+// The BitLinear forward with what follows it in the trainer, in the product's GPU kernel (tern/rt_metal.m,
+// tern/metal/imma.metal). Defined as the unfused builtins in order (tern/intops_fused.py), which is also
+// the CPU path and the fallback (TERN_METAL_FUSE=0, sizes the kernels don't take, any argument error).
+
+ints_t *rt_iadd(const ints_t *a, const ints_t *b);  // tern/rt_int.c
+ints_t *rt_imul(const ints_t *a, const ints_t *b, int64_t shift);
+ints_t *rt_isilu(const ints_t *x, const ints_t *table);
+int rt_fuse_enabled(void);
+int rt_bl_res_gpu(const trits_t *w, const int64_t *x, int64_t T, const void *rs, const int64_t *res, int64_t *y);
+int rt_bl_glu_gpu(const trits_t *wg, const trits_t *wu, const int64_t *x, int64_t T, const void *rsg, const void *rsu,
+                  const int64_t *tab, int64_t shift, int64_t *gate, int64_t *up, int64_t *g);
+typedef struct { ints_t *a, *b, *c; } igrads_t;                                // as tern/rt_int_bwd.c
+typedef struct { const int64_t *a; int64_t scale, shift, lo, hi; } bl_rescale;  // rt_metal.m rt_mma_rescale
+
+static bl_rescale rescale_of(const ibitlinear_t *L, const inseq_t *h) {
+    int64_t hi = (1LL << (L->bits - 1)) - 1;
+    return (bl_rescale){h->a->v, L->scale, L->shift, -hi - 1, hi};
+}
+
+static int bl_fused_route(const ibitlinear_t *L, int64_t N) {
+    const trits_t *w = L->w;
+    return w->blocks && w->groups && rt_fuse_enabled() && rt_gpu_route(N * w->rows * w->cols, GPU_MIN_BL);
+}
+
+static void bl_flags(int f) {  // the GPU kernels' flags as ibitlinear_seq's errors (int8 first)
+    if (f > 0 && (f & 1)) FAIL("%s: activations must be int8", "ibitlinear_seq");
+    if (f > 0) rt_error("irescale: accumulator out of range");
+}
+
+// iadd(x, ibitlinear_seq(L, h)): the residual add in the product's epilogue
+ints_t *rt_ibitlinear_res(const ibitlinear_t *L, const inseq_t *h, const ints_t *x) {
+    int64_t prof_t0 = prof_start();
+    int64_t N = bl_check(L, h, 1);
+    if (N > 0 && x->len == N * L->w->rows && bl_fused_route(L, N)) {
+        ints_t *y = ints_alloc(x->len);
+        bl_rescale rs = rescale_of(L, h);
+        int f = rt_bl_res_gpu(L->w, h->q->v, N, &rs, x->v, y->v);
+        if (f >= 0) {
+            bl_flags(f);
+            prof_end(P_BL, prof_t0);
+            return y;
+        }
+    }
+    return rt_iadd(x, rt_ibitlinear_seq(L, h));
+}
+
+// {a: gate, b: up, c: imul(isilu(gate, table), up, shift)} with gate = ibitlinear_seq(Lg, h) and up =
+// ibitlinear_seq(Lu, h): the SwiGLU product in up's epilogue, both products in one command buffer
+igrads_t *rt_ibitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, const inseq_t *h, const ints_t *table,
+                            int64_t shift) {
+    int64_t prof_t0 = prof_start();
+    igrads_t *r = rt_alloc(sizeof *r);  // the record first (on the stack while the vectors are allocated)
+    int64_t N = bl_check(Lg, h, 1);
+    if (N > 0 && bl_check(Lu, h, 1) == N && table->len == 65536 && shift >= 0 && shift <= 62 &&
+        Lu->w->rows == Lg->w->rows && Lu->w->cols == Lg->w->cols && bl_fused_route(Lg, N)) {
+        int64_t n = N * Lg->w->rows;
+        r->a = ints_alloc(n);
+        r->b = ints_alloc(n);
+        r->c = ints_alloc(n);
+        bl_rescale rg = rescale_of(Lg, h), ru = rescale_of(Lu, h);
+        int f = rt_bl_glu_gpu(Lg->w, Lu->w, h->q->v, N, &rg, &ru, table->v, shift, r->a->v, r->b->v, r->c->v);
+        if (f >= 0) {
+            bl_flags(f);
+            prof_end(P_BL, prof_t0);
+            return r;
+        }
+    }
+    r->a = rt_ibitlinear_seq(Lg, h);
+    r->b = rt_ibitlinear_seq(Lu, h);
+    r->c = rt_imul(rt_isilu(r->a, table), r->b, shift);
+    return r;
 }
 
 // ---------------------------------------------------------------- RoPE: row r at position r mod T
