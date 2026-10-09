@@ -1,0 +1,167 @@
+# TinyStories -> uint16 token file, as phase0/data.py's encode_split: the text is split on
+# "<|endoftext|>", each story is stripped (Python's str.strip()) and, if not empty, encoded and
+# followed by the <|endoftext|> id. Output: little-endian uint16 ids, byte-identical to
+# phase0/data.py's train.bin / valid.bin (tests/test_bpe.py, docs/tern_pipeline.md).
+#
+# The file is processed in chunks (it can be larger than memory): chunk k covers the stories
+# between the first separator at or after k * CHUNK and the first one at or after (k + 1) * CHUNK,
+# so the chunks tile the text exactly. Chunks are encoded by `workers` tasks at a time (each with
+# its own copy of the tokenizer and cache) and written in order.
+
+import bpe
+
+let EOT = "<|endoftext|>"
+let CHUNK = 8388608
+
+# position just after the first separator starting at or after `from` (size: none)
+fn boundary(path, from, size, sep) {
+    if from <= 0 { return 0 }
+    let pos = from
+    while pos < size {
+        let w = read_bytes_at(path, pos, 1048576 + len(sep))
+        let i = find_sep(w, 0, len(w), sep)
+        if i >= 0 { return pos + i + len(sep) }
+        if len(w) <= len(sep) { return size }
+        pos = pos + len(w) - len(sep) + 1
+    }
+    return size
+}
+
+# first index i in [lo, hi) where sep starts in b, or -1
+fn find_sep(b, lo, hi, sep) {
+    let n = len(sep)
+    let first = sep[0]
+    let i = lo
+    while i + n <= hi {
+        if b[i] == first {
+            let k = 1
+            while k < n {
+                if b[i + k] != sep[k] { break }
+                k = k + 1
+            }
+            if k == n { return i }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+# strip Python whitespace (str.isspace) from both ends of b[s..e): (s', e')
+fn strip(b, s, e, spaces) {
+    let a = s
+    while a < e {
+        let c = b[a]
+        if c < 128 {
+            if c != 32 & (c < 9 | c > 13) & (c < 28 | c > 31) { break }
+            a = a + 1
+        } else {
+            if bpe.is_py_space(spaces, bpe.utf8_at(b, a, e)) == false { break }
+            a = a + bpe.utf8_len(c)
+        }
+    }
+    let z = e
+    while z > a {
+        let p = z - 1
+        while p > a & b[p] >= 128 & b[p] < 192 { p = p - 1 }
+        let c = b[p]
+        if c < 128 {
+            if c != 32 & (c < 9 | c > 13) & (c < 28 | c > 31) { break }
+        } else {
+            if bpe.is_py_space(spaces, bpe.utf8_at(b, p, z)) == false { break }
+        }
+        z = p
+    }
+    return (a, z)
+}
+
+# the tokens of the stories in b[lo..hi), each followed by eot
+fn encode_stories(tok, b, lo, hi, sep, eot, spaces, out) {
+    let s = lo
+    while s < hi {
+        let e = find_sep(b, s, hi, sep)
+        let next = e + len(sep)
+        if e < 0 {
+            e = hi
+            next = hi
+        }
+        let (a, z) = strip(b, s, e, spaces)
+        if z > a {
+            bpe.encode_ordinary(tok, b, a, z, out)
+            push(out, eot)
+        }
+        s = next
+    }
+}
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn floor_div(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# uint16 little-endian bytes of the ids
+fn u16_bytes(ids) {
+    let v = ints_zeros(2 * len(ids))
+    for i in 0..len(ids) {
+        let x = ids[i]
+        let hi = x / 256
+        if hi * 256 > x { hi = hi - 1 }
+        v[2 * i] = x - 256 * hi
+        v[2 * i + 1] = hi
+    }
+    return v
+}
+
+# chunk k of the text, encoded: (uint16 bytes, number of tokens, number of text bytes)
+fn encode_chunk(tok, path, k, size, sep, eot, spaces) {
+    let lo = boundary(path, k * CHUNK, size, sep)
+    let hi = boundary(path, (k + 1) * CHUNK, size, sep)
+    let b = read_bytes_at(path, lo, hi - lo)
+    let out = []
+    encode_stories(tok, b, 0, len(b), sep, eot, spaces, out)
+    return (u16_bytes(out), len(out), hi - lo)
+}
+
+# worker w of `workers`: encodes chunks w, w + workers, ... with one tokenizer copy (its piece
+# cache is kept across chunks) and sends each result on its own channel, in order
+fn worker(tok, path, w, workers, n_chunks, ctx, results) {
+    let (size, sep, eot, spaces) = ctx
+    let k = w
+    while k < n_chunks {
+        send(results, encode_chunk(tok, path, k, size, sep, eot, spaces))
+        k = k + workers
+    }
+}
+
+# Encode the text file txt (its first max_bytes bytes, rounded up to whole chunks, if
+# max_bytes > 0) to out_bin with `workers` parallel tasks; returns (tokens, text bytes).
+fn encode_file(tok, txt, out_bin, workers, max_bytes) {
+    let size = file_size(txt)
+    let limit = size
+    if max_bytes > 0 { limit = min(size, max_bytes) }
+    let n_chunks = 1
+    while n_chunks * CHUNK < limit { n_chunks = n_chunks + 1 }
+    let nw = max(1, min(workers, n_chunks))
+    let sep = str_bytes(EOT)
+    let eot = unwrap(bpe.token_id(tok, EOT))
+    let spaces = bpe.py_spaces()
+    let chans = []
+    let tasks = []
+    for w in 0..nw {
+        let c = chan()
+        push(chans, c)
+        push(tasks, spawn worker(tok, txt, w, nw, n_chunks, (size, sep, eot, spaces), c))
+    }
+    write_bytes(out_bin, ints_zeros(0))
+    let tokens = 0
+    let done = 0
+    for k in 0..n_chunks {
+        let (v, n, nb) = recv(chans[k - nw * floor_div(k, nw)])
+        append_bytes(out_bin, v)
+        tokens = tokens + n
+        done = done + nb
+    }
+    for t in tasks { join(t) }
+    return (tokens, done)
+}

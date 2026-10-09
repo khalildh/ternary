@@ -1,0 +1,263 @@
+# Write numpy .npz files (an uncompressed zip of .npy arrays) from tern: what np.load, the
+# integer model loader load_imodel (tern/rt_int.c, tern/intops.py) and the Python tools read.
+#
+#   import npz
+#   let w = npz.create("model.npz")
+#   npz.add(w, "codes", 1, [rows, cols], v)     # int8, from an ints of row-major values
+#   npz.add(w, "scale", 8, [], s1)              # int64 scalar (shape [] = 0-d), s1 an ints of 1
+#   npz.close(w)
+#
+# Integer arrays only: itemsize 1 / 2 / 4 / 8 bytes, little-endian signed ('<i1' ... '<i8').
+# Entries are written as they are added (CRC-32 computed in tern), the zip directory by close.
+# No zip64: the file must stay below 4 GiB.
+
+type Writer = {
+    path: str,
+    names: list[str],
+    crcs: list[int],
+    sizes: list[int],
+    offsets: list[int],
+    pos: list[int],
+    xor8: ints,
+    crc_t: ints
+}
+
+fn _fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# bitwise xor of two non-negative ints below 2^32, bit by bit (only used to build tables)
+fn _xor_slow(a, b) {
+    let r = 0
+    let p = 1
+    let x = a
+    let y = b
+    for _ in 0..32 {
+        let bx = x - 2 * _fdiv(x, 2)
+        let by = y - 2 * _fdiv(y, 2)
+        if bx != by { r = r + p }
+        x = _fdiv(x, 2)
+        y = _fdiv(y, 2)
+        p = p * 2
+    }
+    return r
+}
+
+# xor of two bytes: table[a * 256 + b]
+fn _xor_table() {
+    # xor(a, b) = 2 xor(a div 2, b div 2) + (a + b) mod 2, from the entries before it
+    let t = ints_zeros(65536)
+    for a in 0..256 {
+        let ha = _fdiv(a, 2)
+        let la = a - 2 * ha
+        for b in 0..256 {
+            let hb = _fdiv(b, 2)
+            let low = 0
+            if la != b - 2 * hb { low = 1 }
+            t[a * 256 + b] = 2 * t[ha * 256 + hb] + low
+        }
+    }
+    return t
+}
+
+# CRC-32 (zip, polynomial 0xEDB88320) table, each entry split into 4 bytes: t[4 n + k]
+fn _crc_table() {
+    let t = ints_zeros(1024)
+    for n in 0..256 {
+        let c = n
+        for _ in 0..8 {
+            if c - 2 * _fdiv(c, 2) != 0 {
+                c = _xor_slow(3988292384, _fdiv(c, 2))
+            } else {
+                c = _fdiv(c, 2)
+            }
+        }
+        for k in 0..4 {
+            t[4 * n + k] = c - 256 * _fdiv(c, 256)
+            c = _fdiv(c, 256)
+        }
+    }
+    return t
+}
+
+# CRC-32 of the bytes of v[lo..hi), continuing from crc
+fn crc32(w, crc, v, lo, hi) {
+    let X = w.xor8
+    let T = w.crc_t
+    # crc as four bytes (low first), pre-inverted
+    let c = 4294967295 - crc
+    let c0 = c - 256 * _fdiv(c, 256)
+    c = _fdiv(c, 256)
+    let c1 = c - 256 * _fdiv(c, 256)
+    c = _fdiv(c, 256)
+    let c2 = c - 256 * _fdiv(c, 256)
+    let c3 = _fdiv(c, 256)
+    for i in lo..hi {
+        let n = 4 * X[c0 * 256 + v[i]]
+        c0 = X[c1 * 256 + T[n]]
+        c1 = X[c2 * 256 + T[n + 1]]
+        c2 = X[c3 * 256 + T[n + 2]]
+        c3 = T[n + 3]
+    }
+    return 4294967295 - (((c3 * 256 + c2) * 256 + c1) * 256 + c0)
+}
+
+fn create(path) {
+    write_bytes(path, ints_zeros(0))
+    return Writer {
+        path: path, names: [], crcs: [], sizes: [], offsets: [], pos: [0], xor8: _xor_table(), crc_t: _crc_table()
+    }
+}
+
+# little-endian two's complement bytes of x (itemsize n) into b[at..at + n)
+fn _put(b, at, x, n) {
+    if x >= 0 {
+        let y = x
+        for k in 0..n {
+            let q = _fdiv(y, 256)
+            b[at + k] = y - 256 * q
+            y = q
+        }
+    } else {
+        let y = -x - 1
+        for k in 0..n {
+            let q = _fdiv(y, 256)
+            b[at + k] = 255 - (y - 256 * q)
+            y = q
+        }
+    }
+}
+
+fn _bytes_of(xs) {
+    let b = ints_zeros(len(xs))
+    for i in 0..len(xs) { b[i] = xs[i] }
+    return b
+}
+
+fn _push_str(out, s) {
+    for c in str_bytes(s) { push(out, c) }
+}
+
+fn _push_le(out, x, n) {
+    let b = ints_zeros(n)
+    _put(b, 0, x, n)
+    for k in 0..n { push(out, b[k]) }
+}
+
+# the .npy header for an array of itemsize n and the shape
+fn _npy_header(n, shape) {
+    let dims = ""
+    if len(shape) == 1 {
+        dims = str(shape[0]) + ","
+    } else {
+        let parts = []
+        for d in shape { push(parts, str(d)) }
+        dims = join(parts, ", ")
+    }
+    let dict = "{'descr': '<i" + str(n) + "', 'fortran_order': False, 'shape': (" + dims + "), }"
+    # magic (6) + version (2) + header length (2) + dict + padding + '\n': a multiple of 64
+    let total = 10 + len(str_bytes(dict)) + 1
+    let pad = 64 * _fdiv(total + 63, 64) - total
+    let out = [147]
+    _push_str(out, "NUMPY")
+    push(out, 1)
+    push(out, 0)
+    _push_le(out, len(str_bytes(dict)) + pad + 1, 2)
+    _push_str(out, dict)
+    for _ in 0..pad { push(out, 32) }
+    push(out, 10)
+    return out
+}
+
+# Add the array v (ints, row-major) of the shape (list of dims; [] for a scalar) with itemsize n.
+fn add(w, name, n, shape, v) {
+    let count = 1
+    for d in shape { count = count * d }
+    if count != len(v) { panic(format("npz.add({}): {} values for {} elements", name, len(v), count)) }
+    if n != 1 & n != 2 & n != 4 & n != 8 { panic("npz.add: itemsize must be 1, 2, 4 or 8") }
+    let lim = 1
+    for _ in 0..n - 1 { lim = lim * 256 }
+    lim = lim * 128
+    let head = _npy_header(n, shape)
+    let data = ints_zeros(len(head) + n * len(v))
+    for i in 0..len(head) { data[i] = head[i] }
+    let at = len(head)
+    if n == 1 {
+        for x in v {
+            if x < -128 | x > 127 { panic(format("npz.add({}): {} does not fit int8", name, x)) }
+            if x >= 0 { data[at] = x } else { data[at] = 256 + x }
+            at = at + 1
+        }
+    } else {
+        for x in v {
+            if n < 8 {
+                if x < -lim | x >= lim { panic(format("npz.add({}): {} does not fit {} bytes", name, x, n)) }
+            }
+            _put(data, at, x, n)
+            at = at + n
+        }
+    }
+    let crc = crc32(w, 0, data, 0, len(data))
+    let fname = str_bytes(name + ".npy")
+    # local file header
+    let h = []
+    _push_le(h, 67324752, 4)            # PK\3\4
+    _push_le(h, 20, 2)                  # version needed
+    _push_le(h, 0, 2)                   # flags
+    _push_le(h, 0, 2)                   # stored
+    _push_le(h, 0, 2)                   # time
+    _push_le(h, 33, 2)                  # date: 1980-01-01
+    _push_le(h, crc, 4)
+    _push_le(h, len(data), 4)
+    _push_le(h, len(data), 4)
+    _push_le(h, len(fname), 2)
+    _push_le(h, 0, 2)
+    for c in fname { push(h, c) }
+    append_bytes(w.path, _bytes_of(h))
+    append_bytes(w.path, data)
+    push(w.names, name + ".npy")
+    push(w.crcs, crc)
+    push(w.sizes, len(data))
+    push(w.offsets, w.pos[0])
+    w.pos[0] = w.pos[0] + len(h) + len(data)
+    if w.pos[0] >= 4294967295 { panic("npz: file too large (no zip64)") }
+}
+
+# Write the zip directory; the file is complete.
+fn close(w) {
+    let cd = []
+    for i in 0..len(w.names) {
+        let fname = str_bytes(w.names[i])
+        _push_le(cd, 33639248, 4)       # PK\1\2
+        _push_le(cd, 20, 2)             # version made by
+        _push_le(cd, 20, 2)             # version needed
+        _push_le(cd, 0, 2)
+        _push_le(cd, 0, 2)
+        _push_le(cd, 0, 2)
+        _push_le(cd, 33, 2)
+        _push_le(cd, w.crcs[i], 4)
+        _push_le(cd, w.sizes[i], 4)
+        _push_le(cd, w.sizes[i], 4)
+        _push_le(cd, len(fname), 2)
+        _push_le(cd, 0, 2)              # extra
+        _push_le(cd, 0, 2)              # comment
+        _push_le(cd, 0, 2)              # disk
+        _push_le(cd, 0, 2)              # internal attributes
+        _push_le(cd, 0, 4)              # external attributes
+        _push_le(cd, w.offsets[i], 4)
+        for c in fname { push(cd, c) }
+    }
+    let end = []
+    _push_le(end, 101010256, 4)         # PK\5\6
+    _push_le(end, 0, 2)
+    _push_le(end, 0, 2)
+    _push_le(end, len(w.names), 2)
+    _push_le(end, len(w.names), 2)
+    _push_le(end, len(cd), 4)
+    _push_le(end, w.pos[0], 4)
+    _push_le(end, 0, 2)
+    append_bytes(w.path, _bytes_of(cd))
+    append_bytes(w.path, _bytes_of(end))
+}

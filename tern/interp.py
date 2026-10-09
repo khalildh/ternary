@@ -945,7 +945,7 @@ class Interpreter:
                     return isinstance(v, (D.Variant, D.RecordVal)) and v.tname == name
                 if name == "unit":
                     return v is None
-                if name in D.GROUND or name in D.CONTAINERS:
+                if name in D.GROUND or name in D.CONTAINERS or name == "map":
                     return type_name(v) == ANN_NAMES.get(name, name)
         return True  # a type parameter or _
 

@@ -52,6 +52,9 @@ static const char msl_source[] = {
 static const char gemm_source[] = {
 #embed "metal/igemm.metal"
     , 0};
+static const char attn_source[] = {
+#embed "metal/iattn.metal"
+    , 0};
 
 // ---- device choice
 
@@ -99,7 +102,7 @@ static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
 static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
-static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4];
+static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3];  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -149,6 +152,18 @@ static int metal_ready(void) {
         gemm_pso[1] = pipeline(glib, "gemm_i8_b8");
         gemm_pso[2] = pipeline(glib, "gemm_s_b8");
         gemm_pso[3] = pipeline(glib, "gemm_s");
+        id<MTLLibrary> alib = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!alib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/iattn.metal");
+        }
+        for (int i = 0; i < 2; i++) {
+            static const char *names[2][3] = {{"attn_fwd_64", "attn_rows_64", "attn_cols_64"},
+                                              {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
+            for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(alib, names[i][k]);
+        }
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -379,6 +394,111 @@ void rt_matmul_gpu_many(const trits_t **w, const ints_t **x, ints_t **y, int n) 
                       y[i]->len / w[i]->rows);
         }
         run(cb, n > 1 ? "matmul (batched)" : "matmul", t0);
+    }
+}
+
+// ---- fused causal attention of the integer trainer (tern/metal/iattn.metal)
+
+static id<MTLBuffer> attn_flag, attn_stats, attn_sat;  // range-check flag; (m, S, rd) per row; saturation counts
+
+static id<MTLBuffer> grow(id<MTLBuffer> b, size_t need, MTLResourceOptions opt) {
+    return b && b.length >= need ? b : [device newBufferWithLength:(need ? need : 8) options:opt];
+}
+
+// Forward (dO == NULL; outputs out, mx, sum) or backward (outputs out = dQ, dK, dV; *nsat += the
+// saturations) of B sequences of T rows of width D = H * hd, hd <= ATTN_HDMAX. The ints are used in
+// place. Returns 1 when done, 0 without a GPU (or a shape the kernels don't take), -1 when an input
+// is outside the range the kernels handle exactly (q, k, v int16, dO int32): the caller then runs
+// the CPU code, which raises the forward's error or computes the backward in int64. One command
+// buffer for the backward's two kernels.
+#define ATTN_HDMAX 128
+int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T,
+                 int64_t D, int64_t H, int64_t isq, int64_t *out, int64_t *mx, int64_t *sum, int64_t *dK,
+                 int64_t *dV, int64_t *nsat) {
+    int64_t hd = D / H, N = B * T, len = N * D, nt = (T + 15) / 16;
+    if (hd > ATTN_HDMAX || hd <= 0 || len >= ((int64_t)1 << 40) || T >= ((int64_t)1 << 31) || nt * H * B >= ((int64_t)1 << 31) ||
+        !metal_ready())
+        return 0;
+    if (!len) return 1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        int bwd = dO != NULL;
+        attn_flag = grow(attn_flag, 4, MTLResourceStorageModeShared);
+        *(volatile uint32_t *)attn_flag.contents = 0;
+        size_t ntg = (size_t)(nt * H * B);
+        if (bwd) {
+            attn_stats = grow(attn_stats, sizeof(int64_t) * 3 * (size_t)(N * H), MTLResourceStorageModePrivate);
+            attn_sat = grow(attn_sat, sizeof(uint32_t) * 2 * ntg, MTLResourceStorageModeShared);
+        }
+        size_t bytes = sizeof(int64_t) * (size_t)len;
+        NSUInteger qo, ko, vo, oo, o2, o3;
+        id<MTLBuffer> qb = view(Q, bytes, &qo), kb = view(K, bytes, &ko), vb = view(V, bytes, &vo);
+        id<MTLBuffer> ob = view(out, bytes, &oo);
+        struct { uint32_t T, D, H, hd, nt, pad; int64_t isq; } p = {
+            (uint32_t)T, (uint32_t)D, (uint32_t)H, (uint32_t)hd, (uint32_t)nt, 0, isq};
+        MTLSize grid = MTLSizeMake((NSUInteger)nt, (NSUInteger)H, (NSUInteger)B), tpg = MTLSizeMake(256, 1, 1);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setBuffer:qb offset:qo atIndex:0];
+        [enc setBuffer:kb offset:ko atIndex:1];
+        [enc setBuffer:vb offset:vo atIndex:2];
+        [enc setBytes:&p length:sizeof p atIndex:7];
+        if (!bwd) {
+            id<MTLBuffer> mb = view(mx, sizeof(int64_t) * (size_t)(N * H), &o2);
+            id<MTLBuffer> sb = view(sum, sizeof(int64_t) * (size_t)(N * H), &o3);
+            [enc setComputePipelineState:attn_pso[hd > 64][0]];
+            [enc setBuffer:ob offset:oo atIndex:3];
+            [enc setBuffer:mb offset:o2 atIndex:4];
+            [enc setBuffer:sb offset:o3 atIndex:5];
+            [enc setBuffer:attn_flag offset:0 atIndex:6];
+            [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
+            [enc endEncoding];
+        } else {
+            NSUInteger go;
+            id<MTLBuffer> gb = view(dO, bytes, &go);
+            id<MTLBuffer> kgb = view(dK, bytes, &o2), vgb = view(dV, bytes, &o3);
+            [enc setComputePipelineState:attn_pso[hd > 64][1]];
+            [enc setBuffer:gb offset:go atIndex:3];
+            [enc setBuffer:ob offset:oo atIndex:4];
+            [enc setBuffer:attn_stats offset:0 atIndex:5];
+            [enc setBuffer:attn_flag offset:0 atIndex:6];
+            [enc setBuffer:attn_sat offset:0 atIndex:8];
+            [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
+            [enc endEncoding];
+            enc = [cb computeCommandEncoder];  // runs after the row statistics are written
+            [enc setComputePipelineState:attn_pso[hd > 64][2]];
+            [enc setBuffer:qb offset:qo atIndex:0];
+            [enc setBuffer:kb offset:ko atIndex:1];
+            [enc setBuffer:vb offset:vo atIndex:2];
+            [enc setBuffer:gb offset:go atIndex:3];
+            [enc setBuffer:kgb offset:o2 atIndex:4];
+            [enc setBuffer:vgb offset:o3 atIndex:5];
+            [enc setBuffer:attn_stats offset:0 atIndex:6];
+            [enc setBytes:&p length:sizeof p atIndex:7];
+            [enc setBuffer:attn_sat offset:sizeof(uint32_t) * ntg atIndex:8];
+            [enc setBuffer:attn_flag offset:0 atIndex:9];
+            [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
+            [enc endEncoding];
+        }
+        int64_t t1 = now_ns();
+        [cb commit];
+        [cb waitUntilCompleted];
+        const char *what = bwd ? "iattn_bwd" : "iattend_seq";
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+            snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
+            rt_error(errbuf);
+        }
+        int bad = *(volatile uint32_t *)attn_flag.contents != 0;
+        if (bwd && !bad) {
+            const uint32_t *c = attn_sat.contents;
+            int64_t n = 0;
+            for (size_t i = 0; i < 2 * ntg; i++) n += c[i];
+            *nsat += n;
+        }
+        if (metal_log)
+            fprintf(stderr, "tern: %s %.1f us (encode %.1f us, GPU %.1f us)%s\n", what, (now_ns() - t0) / 1e3,
+                    (t1 - t0) / 1e3, (cb.GPUEndTime - cb.GPUStartTime) * 1e6, bad ? " input out of range: CPU" : "");
+        return bad ? -1 : 1;
     }
 }
 

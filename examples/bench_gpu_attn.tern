@@ -1,0 +1,47 @@
+# Per-call time of the integer attention (iattend_seq, iattn_bwd): run with TERN_DEVICE=cpu and
+# TERN_DEVICE=gpu (the fused kernels, tern/metal/iattn.metal). Arguments: B T D H reps
+# Prints the best of `reps` calls in microseconds, and a checksum (equal on both devices).
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let B = num(argv[0])
+let T = num(argv[1])
+let D = num(argv[2])
+let H = num(argv[3])
+let reps = num(argv[4])
+
+fn fill(n, salt) {
+    let v = ints_zeros(n)
+    parallel for i in 0..n {
+        let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+        x = bit_xor(x, bit_shr(x, 13))
+        x = bit_and(x * 40503, 4294967295)
+        v[i] = bit_and(bit_xor(x, bit_shr(x, 16)), 4095) - 2048
+    }
+    return v
+}
+
+let n = B * T * D
+let q = fill(n, 1)
+let k = fill(n, 2)
+let v = fill(n, 3)
+let g = fill(n, 4)
+let best_f = INT_MAX
+let best_b = INT_MAX
+let c = 0
+let r = 0
+while r < reps {
+    let t0 = clock_ns()
+    let A = iattend_seq(q, k, v, D, T, H)
+    let t1 = clock_ns()
+    let G = iattn_bwd(q, k, v, g, D, T, H)
+    let t2 = clock_ns()
+    best_f = min(best_f, t1 - t0)
+    best_b = min(best_b, t2 - t1)
+    c = A.out[n / 3] + A.sum[len(A.sum) - 1] + G.a[n / 2] + G.b[n / 5] + G.c[n - 1]
+    r = r + 1
+}
+print("B", B, "T", T, "D", D, "H", H, "fwd_us", best_f / 1000, "bwd_us", best_b / 1000, "check", c)

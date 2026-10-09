@@ -191,8 +191,61 @@ def test_iattn_bwd_vs_float(T, H, hd):
 def test_iaddc_counts_saturation():
     B.sat_count()
     y = B.iaddc(np.array([2**31 - 10, -2**31 + 1, 5]), np.array([20, -5, 6]))
-    assert y.tolist() == [2**31 - 1, -2**31, 11]
+    assert y.tolist() == [2**31 - 1, -(2**31 - 1), 11]  # symmetric: never -2^31
     assert B.sat_count() == 2 and B.sat_count() == 0
+
+
+SAT_QUANT_SRC = '''let a = ints_zeros(4)
+let b = ints_zeros(4)
+a[0] = -2147483000
+b[0] = -2000
+a[1] = 2147483000
+b[1] = 5000
+a[2] = 7
+a[3] = -3
+let e = iaddc(a, b)
+let u = ints_zeros(2)
+u[0] = 1000
+u[1] = 16777215
+let q = iqerr8(e, 2, 5, 1)
+let w = iqerr8w(e, u, 5, 2)
+let t = iqerr3(e, u, 5, 3)
+print(e[0], e[1], isat_count())
+print(q.a[0], q.a[1], q.a[2], q.a[3], q.b[0], q.b[1])
+print(w[0], w[1], w[2], w[3])
+print(t.s[0], t.s[1], t.scale)
+'''
+
+
+def _sat_quant_ref():
+    B.sat_count()
+    e = B.iaddc(np.array([-2147483000, 2147483000, 7, -3]), np.array([-2000, 5000, 0, 0]))
+    sat = B.sat_count()
+    u = np.array([1000, 16777215])
+    q, m = B.iqerr8(e.reshape(2, 2), 5, 1)
+    w = B.iqerr8w(e.reshape(2, 2), u, 5, 2)
+    _, s, P = B.iqerr3(e.reshape(2, 2), u, 5, 3)
+    rows = [[*e[:2], sat], [*q.reshape(-1), *m], list(w.reshape(-1)), [*s, P]]
+    return "".join(" ".join(str(int(v)) for v in r) + "\n" for r in rows)
+
+
+def test_saturated_gradients_feed_the_quantizers():
+    """A gradient saturated at the negative end (-(2^31 - 1)) is accepted by iqerr8 / iqerr8w / iqerr3,
+    identically in the reference and the interpreter."""
+    ref = _sat_quant_ref()
+    assert ref.startswith(f"{-(2**31 - 1)} {2**31 - 1} 2")
+    out = []
+    Interpreter(out=out.append).run(SAT_QUANT_SRC)
+    assert "".join(o if o.endswith("\n") else o + "\n" for o in out) == ref
+
+
+@native
+def test_saturated_gradients_feed_the_quantizers_compiled(tmp_path):
+    from tern.compiler import build
+    build(SAT_QUANT_SRC, tmp_path / "prog")
+    r = subprocess.run(["perl", "-e", "alarm 60; exec @ARGV", str(tmp_path / "prog")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == _sat_quant_ref()
 
 
 # ------------------------------------------------------------------ error quantizers
