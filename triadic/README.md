@@ -289,6 +289,26 @@ S ← S + β x⊗y⊗(v − S·(x, y)), read o = S·(qx, qy). `tri-tern`: sparse
 - Ternary-code ideas that did not survive: sparse ternary keys work in the hand-built memory
   (sections 1–7) but not, so far, as learned codes trained with a straight-through estimator.
 
+## 11. Threshold ternarization (`--thresh k`)
+
+Ternary codes by |x| > k·rms(x) (a varying number of active positions, unit norm, STE) instead
+of top-p; lr 1e-3 for every run (baselines rerun). 100k tokens, val loss:
+
+| mixer | seed 0 | seed 1 |
+|---|---|---|
+| attn | 5.82 | 5.48 |
+| delta, float keys | **5.01** | **5.09** |
+| delta-tern, thresh k = 1, annealed | 5.22 | 5.19 |
+| delta-tern, thresh k = 1, no anneal | 5.30 | 5.28 |
+| delta-tern, thresh k = 1.5, annealed | 5.45 | 5.34 |
+| tri, float codes | 5.89 | 5.91 |
+| tri-tern, thresh k = 1, annealed | 5.91 | 5.92 |
+
+- Threshold ternarization fixes the instability: no NaN or blow-up, ternary keys ~0.15 behind
+  float keys and ahead of attention on both seeds. k = 1 keeps ~1/3 of the positions active;
+  k = 1.5 (~1/8) costs another ~0.2. Annealing helps a little (~0.08).
+- The triadic layer stays the weakest and the slowest (46–71 s per run vs ~8 s).
+
 ## Open
 
 - Trained memory layer: ternary codes break training (section 10). Try a lower lr, a softer

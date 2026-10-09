@@ -31,12 +31,21 @@ def l2norm(x):
     return x / mx.sqrt(mx.sum(x * x, axis=-1, keepdims=True) + 1e-6)
 
 
+THRESH = 0.0   # > 0: ternarize by threshold (|x| > THRESH · rms(x)) instead of top-p
+
+
 def sparse_ternary(x, p, alpha=1.0):
     """Top-p |x| entries kept as ±1/sqrt(p), the rest 0; gradient straight through to l2norm(x).
+    With THRESH > 0 the entries with |x| > THRESH·rms(x) are kept (a varying number), unit norm.
     alpha < 1 blends the forward value toward the float code (annealing)."""
     a = mx.abs(x)
-    thr = mx.sort(a, axis=-1)[..., -p:-p + 1]
-    hard = mx.where(a >= thr, mx.sign(x), 0.0) / math.sqrt(p)
+    if THRESH > 0:
+        rms = mx.sqrt(mx.mean(x * x, axis=-1, keepdims=True) + 1e-12)
+        t = mx.where(a > THRESH * rms, mx.sign(x), 0.0)
+        hard = t / mx.sqrt(mx.maximum(mx.sum(t * t, axis=-1, keepdims=True), 1.0))
+    else:
+        thr = mx.sort(a, axis=-1)[..., -p:-p + 1]
+        hard = mx.where(a >= thr, mx.sign(x), 0.0) / math.sqrt(p)
     soft = l2norm(x)
     return soft + alpha * mx.stop_gradient(hard - soft)
 
@@ -154,6 +163,7 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--tern-p", type=int, default=8, help="active positions per head for delta-tern")
     ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
+    ap.add_argument("--thresh", type=float, default=0.0, help="ternarize by |x| > k·rms(x) instead of top-p")
     ap.add_argument("--anneal", type=float, default=0.0, help="fraction of training to blend ternary codes in")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--seq-len", type=int, default=256)
@@ -161,6 +171,8 @@ def main():
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
+    global THRESH
+    THRESH = a.thresh
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
                       ffn_dim=int(a.dim * 8 / 3) // 32 * 32, compute_dtype="float32")
@@ -198,7 +210,7 @@ def main():
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} seed={a.seed} tern_p={a.tern_p} anneal={a.anneal} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT mixer={a.mixer} seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
 

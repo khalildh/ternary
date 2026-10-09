@@ -1,0 +1,14 @@
+RESULT mixer=attn seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.8219 time=1s
+RESULT mixer=delta seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.0096 time=9s
+RESULT mixer=delta-tern seed=0 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.2174 time=8s
+RESULT mixer=delta-tern seed=0 tern_p=8 thresh=1.5 anneal=0.5 lr=0.001 tokens=100352 val=5.4487 time=8s
+RESULT mixer=delta-tern seed=0 tern_p=8 thresh=1.0 anneal=0.0 lr=0.001 tokens=100352 val=5.2990 time=8s
+RESULT mixer=tri seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.8943 time=71s
+RESULT mixer=tri-tern seed=0 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.9088 time=46s
+RESULT mixer=attn seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.4820 time=1s
+RESULT mixer=delta seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.0938 time=17s
+RESULT mixer=delta-tern seed=1 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.1908 time=8s
+RESULT mixer=delta-tern seed=1 tern_p=8 thresh=1.5 anneal=0.5 lr=0.001 tokens=100352 val=5.3364 time=8s
+RESULT mixer=delta-tern seed=1 tern_p=8 thresh=1.0 anneal=0.0 lr=0.001 tokens=100352 val=5.2791 time=8s
+RESULT mixer=tri seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.9109 time=33s
+RESULT mixer=tri-tern seed=1 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.9164 time=33s
