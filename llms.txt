@@ -24,9 +24,12 @@ reference before writing code.
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
 - [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [GPU training](docs/gpu_training.md): the float-free trainer on the Apple GPU, bit-identical to the CPU: routed builtins (TERN_DEVICE), tern-written GPU ops (examples/int_gpu.tern), bit builtins, speed
 - [Integer parameter training](docs/integer_params.md): integer optimizer for embeddings, gains and scales (`pstate`, `param_update`)
 - [Data-parallel training step](docs/data_parallel.md): `bitlinear_backward_dp`, bit-identical across workers and the GPU
 - [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results
+- [Training setup in tern](docs/tern_pipeline.md): BPE tokenizer (tern/std/bpe.tern), JSON parser, .npz writer, TinyStories encoding, model init and the end-to-end run (examples/train_tiny_end_to_end.tern)
+- [Cheaper weight gradients](docs/dw_variants.md): MLX study of token-subsampled, ternary and layer-skipped dW for latent-free training (phase2 `--dw-frac/--dw-tern/--dw-every`), results and caveats
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 

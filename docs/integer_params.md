@@ -37,9 +37,20 @@ pass's `e_t · E8` product stays in range (`e_r < 2^40` is checked).
 ## Update rule (chosen: "sr", normalized SGD with stochastic rounding, no momentum)
 
 Per tensor, the integer gradient `G` (int32; its unit does not matter) is normalized by the
-trit rule's running mean square. It uses the same EMA (β = 1 − 2⁻⁷), the same bias weight `c`,
-the same one-step lag (step 1 folds its own mean square in first) and the same multiplier/shift
-`(K, S)`, so that `(G·K) >> S ≈ eta·G/rms`. For the embedding the mean square is kept **per row**
+trit rule's running mean square. It uses the same EMA (β = 1 − 2⁻⁷), the same bias weight `c`
+and the same multiplier/shift `(K, S)`, so that `(G·K) >> S ≈ eta·G/rms`. Two normalizer timings:
+
+- **lagged** (the trit rule's; the default of `update` and of a 7-entry `hp`): step t is normalized
+  by the mean square of steps < t (step 1 folds its own mean square in first);
+- **no lag** (`lag=False`, `hp[7] = 1`; what the float-free trainer uses): this step's mean square is
+  folded in first, as MLX's AdamW / the simulation do. Then |ĝ| ≤ 1/√(1 − β) ≈ 11.3 however large
+  G is. With the lag, a gradient spike after quiet steps passes through unnormalized: on the
+  smoke run at lr 1.5e-3 the one-element BitLinear scales jumped by 10–40 × lr per step and
+  collapsed to the 1-LSB clamp within 40 steps (then the backward pass saturated and the run
+  diverged); without the lag the same run trains (docs/integer_trainer.md).
+
+An optional global multiplier `gmul` (Q16, ≤ 2¹⁶; `hp[8]`) scales the gradient first,
+`G = rshr(G·gmul, 16)`: the caller's global gradient-norm clipping factor. For the embedding the mean square is kept **per row**
 (8192 values). Per-tensor normalization of the embedding was much worse in the smoke runs
 (5.97 vs 5.05). Rows differ by orders of magnitude, because rare tokens get almost no gradient.
 
@@ -50,6 +61,8 @@ Hyper-parameters per step (schedules stay outside the kernel, as for the trit ru
 | `lr` | step size in Q32 (lr · 2³²) | 1.5e-3 · 2³² peak, same cosine schedule as AdamW had |
 | `lrwd` | lr · weight decay in Q32 (decoupled, embedding only) | lr · 0.1 · 2³² |
 | `eta` | fixed at 2¹⁶ for sr (z = ĝ in Q16) | — |
+| `nolag` (hp[7], optional) | 1: the normalizer includes this step | 0 |
+| `gmul` (hp[8], optional) | Q16 gradient multiplier (global clipping) | 2¹⁶ |
 
 Per element (flat index `i`), with `h = lowbias32((i + key) mod 2³²)` and `key` the trit
 rule's per-step key `lowbias32(seed_lo ^ lowbias32(t)) ^ seed_hi`:
@@ -127,7 +140,7 @@ standing in for the integer backward pass).
 - The gradient fed to the rule comes from MLX's float backward pass; the integer backward
   pass is separate work. The rule only needs *some* integer gradient with a consistent unit
   per tensor (or per row), since it normalizes.
-- No global gradient-norm clipping (AdamW used clip-to-1.0 over all float grads). The
-  per-tensor / per-row normalizer bounds the step size, and there were no NaNs and no
-  saturation in any run.
+- Global gradient-norm clipping is the caller's (the float-free trainer computes one integer
+  factor for all non-ternary gradients, `clip_gmul`, and passes it as `gmul`). The per-tensor /
+  per-row normalizer bounds the step size only without the lag.
 - The cosine lr schedule is computed outside the kernel (as γ for the trit rule).

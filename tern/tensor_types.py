@@ -80,8 +80,12 @@ class TensorChecker:
         return True
 
     def arith_default(self, c):
-        """The scalar meaning of a deferred a op b: one type, of a kind op allows."""
+        """The scalar meaning of a deferred a op b: one type, of a kind op allows (or floats with a
+        float scalar on either side)."""
         _, (a, b, res), (_, op), pos, what = c
+        if op in ("+", "-", "*", "/") and {C.find(a), C.find(b)} == {C.FVEC, C.FLOAT}:
+            self.unify(res, C.FVEC, pos)
+            return
         self.unify(a, b, pos)
         self.unify(res, a, pos)
         self.allow(a, C.ARITH_OPS[op], pos, what)

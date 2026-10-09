@@ -45,8 +45,7 @@ def xfail(reason):
 # gives 279389256667889406 for every such x. Root cause guess: the float -> int conversion
 # in compiled code goes through a saturating 128-bit integer conversion (__fixdfti), then
 # reduces mod 3^40; values beyond the int128 range saturate. Wrong side: compiled.
-# Generator workaround: --avoid int-big-float.
-@xfail("compiled int(float) saturates for |x| >= 2^127")
+# Fixed: rt_float_to_int reduces m * 2^e modulo 3^40 exactly beyond the i128 range.
 def test_int_of_huge_float(tmp_path):
     same("""
 let x = 1000000000000000000000000000000000000000.0
@@ -73,8 +72,7 @@ print(int({expr}))
 # != true, ordered comparisons false). LANGUAGE.md 5: float is "IEEE f64", so the
 # interpreter is wrong. Both print `nan <=> 0.0` as '0'. Found as a `fz_pick(0.0 >= x, ...)`
 # choosing different branches after a float overflowed to inf and inf - inf gave nan.
-# Generator workaround: --avoid nan-compare (products clamped by fz_fmul so no inf / nan).
-@xfail("interpreter compares nan as equal to everything; compiled is IEEE")
+# Fixed: the interpreter compares floats with IEEE semantics; nan <=> x is '0' in both (documented).
 def test_nan_comparisons(tmp_path):
     same("""
 let big = 1000000000000000000000000000000000000000.0
@@ -92,7 +90,8 @@ print(n == n, n != n, n < 0.0, n >= 0.0, n <= 0.0, 0.0 >= n, n > 0.0)
 # also exceeded the 15 s cap while the interpreter took ~1 s. Root cause guess: schoolbook /
 # quadratic (or worse) bignum multiply, divide and gcd in tern/rt_numbers.c, where Python's
 # ints use Karatsuba and a fast gcd. Wrong side: compiled (too slow).
-@xfail("compiled rational bignum arithmetic is far slower than the interpreter's")
+# Fixed: the gcd that normalizes every rational result was plain Euclid with a full
+# division per step; tern/rt_numbers.c bgcd now uses Lehmer's algorithm (~15x faster here).
 def test_rational_growth_speed(tmp_path):
     import resource
     import subprocess
@@ -117,8 +116,8 @@ def test_rational_growth_speed(tmp_path):
 # Recursion depth: the interpreter dies with a Python RecursionError (not a TernError) at a
 # tern call depth of a few hundred (each tern call is several Python frames and the default
 # limit is 1000); compiled code recurses 5000 deep fine. Wrong side: interpreter (found when a
-# recursive function was passed to fz_twice and its depth argument was 243).
-@xfail("interpreter hits Python's recursion limit at ~250 nested tern calls")
+# recursive function was passed to fz_twice and its depth argument was 243). Fixed: the
+# interpreter raises Python's limit while running; past it both stop with "stack overflow".
 def test_deep_recursion(tmp_path):
     same("""
 fn r(n) {
@@ -128,4 +127,60 @@ fn r(n) {
 print(r(150))
 print(r(400))
 print(r(3000))
+""", tmp_path)
+
+
+# len(x) in a generic function where x is a set / map in the instance: the compiled program
+# printed a heap address (e.g. 481036337184) instead of the size (fuzzer seed 54). Root cause:
+# a map / set len is a call to std.map.map_len, bound by the checker (Checker.bind_std) only
+# where the argument's type is known to be a map; in a generic function it is a type variable,
+# so codegen fell back to the list lowering (rt_list_len on the Map record). Wrong side:
+# compiled. Fixed: codegen calls the map_len instance for the type of the instance it generates.
+LEN_VALUES = {
+    "set": "set_of([0, 0, 5])",
+    "map": 'map_of([("a", 1), ("b", 2), ("a", 3)])',
+    "list": "[[1], [2], [3]]",
+    "str": '"héllo"',
+    "ints": "ints_zeros(4)",
+    "floats": "floats_zeros(5)",
+    "tvec": "tvec(['+', '0', '-'])",
+}
+
+
+@pytest.mark.parametrize("what", LEN_VALUES)
+def test_len_in_generic_functions(what, tmp_path):
+    same(f"""
+type Box[a] = {{ v: a }}
+fn g(x) {{ return len(x) }}
+fn h(x) {{ return g(x) + g(x) }}
+fn k(b) {{ return h(b.v) }}
+fn both(x) {{
+    fn inner(y) {{ return len(y) + len(x) }}
+    return inner(x)
+}}
+fn apply(f, x) {{ return f(x) }}
+let x = {LEN_VALUES[what]}
+print(len(x))
+print(g(x))
+print(h(x))
+print(k(Box {{ v: x }}))
+print(both(x))
+print(apply(g, x))
+print(g((x, 1).0))
+""", tmp_path)
+
+
+def test_len_in_generic_function_of_several_types(tmp_path):
+    """One generic function instantiated at every len-able type in one program."""
+    calls = "\n".join(f"print(g({v}))" for v in LEN_VALUES.values())
+    same(f"""
+fn g(x) {{ return len(x) }}
+{calls}
+let s = set_of(["a", "b"])
+set_add(s, "c")
+print(g(s))
+let m = map_of([(1, 1.5)])
+map_set(m, 2, 2.5)
+map_remove(m, 1)
+print(g(m))
 """, tmp_path)

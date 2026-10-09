@@ -65,6 +65,7 @@ import argparse
 import functools
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -186,6 +187,8 @@ STD_BUILTINS = {
     "read_file": ([STR], STR), "write_file": ([STR, STR], UNIT), "append_file": ([STR, STR], UNIT),
     "read_lines": ([STR], ListT(STR)), "file_exists": ([STR], LOGIC),
     "read_bytes": ([STR], INTS), "write_bytes": ([STR, INTS], UNIT),
+    "file_size": ([STR], INT), "read_bytes_at": ([STR, INT, INT], INTS), "append_bytes": ([STR, INTS], UNIT),
+    "bytes_str": ([INTS], STR), "str_bytes": ([STR], INTS),
     **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
     "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
@@ -346,6 +349,8 @@ class Checker(TTY.TensorChecker):
         "tvec_any": ([TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
+        # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
+        **{f"bit_{op}": ([INT, INT], INT) for op in ("and", "or", "xor", "shl", "shr")},
         # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
         "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
@@ -730,7 +735,7 @@ class Checker(TTY.TensorChecker):
                     self.global_vars.setdefault(v.name, TVar())
         for s in prog.stmts:
             for decl in s.fns if isinstance(s, P.Extern) else []:
-                ffi.check_decl(decl)
+                ffi.resolve(decl, s.lib, s.framework)  # a missing library / C symbol: error at the declaration, as interpreted
                 if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
                     raise TernError(f"{decl.name!r} is already defined", decl.pos)
                 self.externs[decl.name] = decl
@@ -943,6 +948,8 @@ class Checker(TTY.TensorChecker):
                 if name == "tensor":  # tensor[dtype, rank]; a `_` part leaves the whole type inferred
                     d, r = args[0].name, args[1].name
                     return TVar() if "_" in (d, r) else TTY.TensorT(d, int(r))
+                if name == "map":
+                    return ("map", self.conv(args[0], pm), self.conv(args[1], pm))
                 if name in D.CONTAINERS:
                     return (name, self.conv(args[0], pm))
                 if name in D.GROUND:
@@ -1626,6 +1633,8 @@ class Checker(TTY.TensorChecker):
                 lt, rt = self.expr(left), self.expr(right)
                 if op == "@" or self.maybe_tensor(lt, rt):  # (tern/tensor_types.py)
                     return self.tensor_binary(op, lt, rt, pos)
+                if op in ("+", "-", "*", "/") and {find(lt), find(rt)} == {FVEC, FLOAT}:
+                    return FVEC  # elementwise with a scalar (either side), as in the interpreter
                 if op in ARITH_OPS and self.undecided(lt, rt):
                     # x + 1 with x not known yet: x may still turn out to be a tensor (broadcasting the
                     # scalar), so decide once it is known; unresolved at the end, both are one type
@@ -1904,16 +1913,7 @@ def own_nodes(node):
                 yield from own_nodes(c)
 
 
-def walk(node):
-    yield node
-    for v in vars(node).values():
-        for c in v if isinstance(v, list) else [v]:
-            if isinstance(c, P.Arm):
-                if c.guard is not None:
-                    yield from walk(c.guard)
-                yield from walk(c.body)
-            elif isinstance(c, P.Node):
-                yield from walk(c)
+walk = parallel.walk  # every node, pre-order
 
 
 # ----------------------------------------------------------- codegen
@@ -2135,6 +2135,11 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
+                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
+                    # a list / map / fn field: the checker rejects printing it, so this is only
+                    # reached on paths that never run (unwrap's Ok side of a Result[T, e])
+                    self.print_str("...")
+                    continue
                 if ft == STR:
                     self.print_str('"')
                 self.emit(f"ldr x0, [x19, #{off}]")
@@ -3148,7 +3153,12 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.tensor_binary(op, left, right, self.type(node))
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
-                if t in (INT, TRIT, LOGIC):
+                if {t, self.type(right)} == {FVEC, FLOAT}:  # vector with a scalar: rt_fvec_scalar(op, a, b, scalar_left)
+                    a, b, rc = self.operands(left, right)
+                    self.normalize(a, b, rc)
+                    self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", f"mov x3, #{int(t == FLOAT)}",
+                              "bl _rt_fvec_scalar")
+                elif t in (INT, TRIT, LOGIC):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
@@ -3417,6 +3427,10 @@ class CodeGen(DataGen, TTY.TensorGen):
             return self.result_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
+            if name == "len" and kind(t) in MAPPY:  # len(x) in a generic function, x a map / set here
+                self.load_args(args)
+                self.emit(f"bl {self.map_len_instance(t)}")
+                return
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
@@ -3444,6 +3458,25 @@ class CodeGen(DataGen, TTY.TensorGen):
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def map_len_instance(self, t):
+        """Symbol of std.map.map_len for map / set type t. A len(x) whose x is a map only in some
+        instances of a generic function is not bound by Checker.bind_std (the type is a variable
+        there), so its instance is picked here, per instance being generated."""
+        fnode = self.ck.funcs["std.map.map_len"][2]
+        scheme = self.ck.schemes[id(fnode)]
+        rec = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
+        m = {}
+
+        def match(p, c):
+            p = find(p)
+            if isinstance(p, TVar):
+                m.setdefault(p, c)
+            elif isinstance(p, tuple) and isinstance(c, tuple) and p[0] == c[0]:
+                for pc, cc in zip(comps(p), comps(c)):
+                    match(pc, cc)
+        match(scheme.type[1][0], rec)
+        return self.instance(fnode, {q: m.get(q, INT) for q in scheme.qvars})
 
     def cold_error(self, msg):
         """A label for an out-of-line rt_error(msg)."""
@@ -4002,12 +4035,27 @@ def build(src, out, path=None, debug=False):
             obj = Path(tmp) / "prog.o"
             subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
             s = obj
-        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
-                        *(a for f in FRAMEWORKS for a in ("-framework", f)),
-                        *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
+        prog = load_program(src, path)  # imported modules' extern libraries too
+        cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
+               *ffi.link_flags(prog)]  # extern libraries
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            link_error(r, cmd, prog)
         if debug:
             subprocess.run(["dsymutil", str(out)], check=True)
     return asm
+
+
+def link_error(r, cmd, prog):
+    """A failed link: an undefined symbol that an extern declares is reported like the interpreter
+    reports it (normally the checker's dlsym already caught it); anything else is re-raised."""
+    undefined = set(re.findall(r'"_(\w+)", referenced from', r.stderr))
+    for s in prog.stmts:
+        for decl in s.fns if isinstance(s, P.Extern) else []:
+            if decl.name in undefined:
+                raise TernError(f"cannot find C function {decl.name!r}", decl.pos)
+    sys.stderr.write(r.stderr)
+    raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
 
 
 def main():

@@ -7,7 +7,7 @@ it bit for bit (tests/test_int_backward.py).
 Every op takes forward values in the formats of docs/integer_spec.md (tern/intref.py) and an
 upstream gradient in the gradient format
 
-    F_D = 24: gradient = int / 2^24, stored int32 (saturating, counted in `SAT`)
+    F_D = 24: gradient = int / 2^24, stored int32 (saturating symmetrically to +-(2^31 - 1), counted in `SAT`)
 
 and returns gradients in the same format. Parameter gradients that accumulate over tokens (the
 embedding, norm gains) are int64 in Q24 and are not saturated. The only rounding is `rshr`
@@ -36,9 +36,11 @@ SAT = {"n": 0}  # saturation counter: elements clipped by satc since the last sa
 
 
 def satc(v, bits=32):
-    """sat(v, bits), counting clipped elements in SAT."""
+    """Symmetric saturation to +-(2^(bits-1) - 1), counting clipped elements in SAT. Symmetric so that a
+    saturated gradient is a valid input of the error quantizers (|e| < 2^31: iqerr8, iqerr8w, iqerr3)."""
     v = np.asarray(v, dtype=I64)
-    lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+    hi = (1 << (bits - 1)) - 1
+    lo = -hi
     SAT["n"] += int(np.count_nonzero((v < lo) | (v > hi)))
     return np.clip(v, lo, hi)
 

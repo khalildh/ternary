@@ -75,6 +75,11 @@ def _mismatch_hint(a, b):
         target = next(t for t in (a, b) if t != "int" and t != "float") if {a, b} - {"int", "float"} else "float"
         return (f"numeric types never mix implicitly: convert with `{target}(x)` "
                 f"(constructors: float(), int(), tfloat(), rational(), decimal()).")
+    if key == frozenset({"floats", "float"}):
+        return ("`floats op float` (+ - * /) works where both operand types are already known; in a function "
+                "whose parameters aren't, annotate them (`fn scale(v: floats, k: float)`).")
+    if key == frozenset({"ints", "int"}):
+        return "int vectors have no arithmetic with a scalar (nor with each other): loop over the elements."
     if "unit" in (a, b):
         return "a function without `return expr` returns (); add `return value` on every path."
     if a.startswith("list") or b.startswith("list"):
@@ -292,7 +297,7 @@ HINTS = [
                                            "boundary; in tern code write int, float, logic or str."),
     (r"unknown type '([a-z]\w*)' \(declare", lambda m, *_: (
         f"type names: int trit logic float tfloat rational decimal str unit tvec trits ints floats, list[T] "
-        f"chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
+        f"map[K, V] set[T] chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
         f"declared: fn f[{m.group(1)}](x: {m.group(1)}).")),
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
@@ -334,6 +339,8 @@ HINTS = [
     (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
                                   "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
+                                                       "clamp k first (`min(k, 63)`)."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "
                                                        "end in `return expr`: add a final `return` after the last if / while."),
     (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "
@@ -347,6 +354,8 @@ HINTS = [
     (r"return outside a function", "`return` is only allowed inside `fn`; at the top level just stop."),
     (r"is already defined", "`print` and `INT_MAX` can't be redefined, and top-level function names must be unique."),
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
+    (r"stack overflow", "recursion too deep (tens of thousands of nested calls): rewrite it as a while loop, "
+                        "keeping pending work in a list used as a stack."),
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),
@@ -359,10 +368,10 @@ HINTS = [
                          "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
     (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
                                   "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
-    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings and tvecs are "
+    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings are "
                       "immutable (no `s[i] = v`)."),
-    (r"(strings|tvec values) are immutable", "build a new value instead: `substr` / `+` / `replace` for strings, "
-                                             "`tvec(list)` from a changed list of trits for tvecs."),
+    (r"strings are immutable", "build a new string instead: `substr` / `+` / `replace`, or edit a list of "
+                               "bytes / pieces and `join` it."),
     (r"recv result's \.ok may be unknown", "`r.ok` is true / unknown (no message yet) / false (closed): use it only "
                                           "as `match r.ok { true => r.value, unknown => ..., false => ... }`."),
     (r"\.value of a recv result", "read `r.value` only inside the `true` arm of `match r.ok { ... }`, with r a "
@@ -408,6 +417,9 @@ HINTS = [
                             "one name."),
     (r"float values are not supported on the GPU", "Metal has no f64: use `parallel for` (CPU) for float bodies, or "
                                                    "scaled ints on the GPU."),
+    (r"\w+\(\) is not supported on the GPU", "a gpu loop can call only abs, min, max, sign, int, logic, trit, len, bit_*, "
+                                            "tvec_get, tvec_len and parallel-safe top-level functions; drop `gpu` "
+                                            "to run the loop on the CPU."),
     (r"not on a UTF-8 character boundary", "substr offsets are bytes and must not split a multi-byte character; "
                                            "get offsets from find() or skip bytes >= 128 together."),
     (r"format\(\): ", "format() needs exactly one argument per `{}`; write literal braces as {{ and }}."),

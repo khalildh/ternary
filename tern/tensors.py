@@ -178,7 +178,8 @@ def vector_op(op, a, b):
         raise TernError(f"'{op}' on vectors of length {len(x)} and {len(y)}")
     if op not in ("+", "-", "*", "/"):
         raise TernError(f"'{op}' is not defined on float vectors")
-    return FloatVector({"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}[op](x, y))
+    with np.errstate(all="ignore"):  # IEEE results (inf, nan) without warnings, as compiled
+        return FloatVector({"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}[op](x, y))
 
 
 def load_model(path):
