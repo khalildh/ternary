@@ -18,8 +18,8 @@ from .runtime import Logic, TernError, Trit, show
 # ground type names usable in annotations (the compiler's names for them)
 GROUND = {"int", "float", "str", "trit", "logic", "unit", "tvec", "ints", "trits", "floats", "fmatrix", "tstate",
           "tfloat", "rational", "decimal"}
-# built-in type constructors with one type argument: list[T], chan[T], task[T]
-CONTAINERS = ("list", "chan", "task")
+# built-in type constructors with one type argument: list[T], chan[T], task[T], set[T] (and map[K, V])
+CONTAINERS = ("list", "chan", "task", "set")
 # FFI-only type names (tern/ffi.py): valid in extern declarations, not in annotations
 C_TYPES = {"int64": "int", "int32": "int", "uint8": "int", "double": "float", "float32": "float", "bool": "logic",
            "cstr": "str", "ptr": None}
@@ -112,7 +112,7 @@ class TypeEnv:
                 for a in args:
                     self.check_type(a, params, annotation)
                 want = (0 if name in params or name in GROUND or (annotation and name == "_")
-                        else 1 if name in CONTAINERS
+                        else 2 if name == "map" else 1 if name in CONTAINERS
                         else len(self.decls[name].params) if name in self.decls else None)
                 if want is None and name in C_TYPES:
                     use = f"; use {C_TYPES[name]}" if C_TYPES[name] else ""

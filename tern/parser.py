@@ -1097,7 +1097,7 @@ def returns_value(func):
                 if isinstance(c, Node) and not isinstance(c, Func) and go(c):
                     return True
         return False
-    return any(go(s) for s in func.body.stmts)
+    return any(go(s) for s in func.body.stmts if not isinstance(s, Func))
 
 
 def fell_off_msg(name):

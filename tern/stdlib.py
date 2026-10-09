@@ -244,7 +244,7 @@ def read_bytes(path):
             data = f.read()
     except OSError as e:
         raise _oserr("read", path, e) from None
-    return tensors.IntVector(np.frombuffer(data, dtype=np.uint8).astype(np.int64))
+    return tensors.IntVector(data)  # (Python ints)
 
 
 def write_bytes(path, v):
@@ -260,6 +260,59 @@ def write_bytes(path, v):
             f.write(vals.astype(np.uint8).tobytes())
     except OSError as e:
         raise _oserr("write", path, e) from None
+
+
+def _byte_values(name, v):
+    if not isinstance(v, tensors.IntVector):
+        raise TernError(f"{name}() needs ints, got {_tname(v)}")
+    vals = np.asarray(v.values, dtype=np.int64)
+    bad = np.nonzero((vals < 0) | (vals > 255))[0]
+    if len(bad):
+        raise TernError(f"{name}(): value {int(vals[bad[0]])} at {int(bad[0])} is not a byte")
+    return vals.astype(np.uint8).tobytes()
+
+
+def file_size(path):
+    _need("file_size", path, str)
+    try:
+        return os.stat(path).st_size
+    except OSError as e:
+        raise _oserr("read", path, e) from None
+
+
+def read_bytes_at(path, offset, count):
+    """Bytes [offset, offset + count) of a file, fewer at its end (none past it)."""
+    _need("read_bytes_at", path, str)
+    _need("read_bytes_at", offset, int)
+    _need("read_bytes_at", count, int)
+    if offset < 0 or count < 0:
+        raise TernError(f"read_bytes_at(): negative offset or count ({offset}, {count})")
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read(count) if count else b""
+    except OSError as e:
+        raise _oserr("read", path, e) from None
+    return tensors.IntVector(data)  # (Python ints)
+
+
+def append_bytes(path, v):
+    _need("append_bytes", path, str)
+    data = _byte_values("append_bytes", v)
+    try:
+        with open(path, "ab") as f:
+            f.write(data)
+    except OSError as e:
+        raise _oserr("write", path, e) from None
+
+
+def bytes_str(v):
+    return _text(_byte_values("bytes_str", v), "bytes_str()")
+
+
+def str_bytes(s):
+    _need("str_bytes", s, str)
+    return tensors.IntVector(_b(s))
 
 
 # ------------------------------------------------------------------- math
@@ -544,6 +597,8 @@ def builtins(argv=()):
         "read_lines": read_lines,
         "file_exists": s1("file_exists", lambda p: truth(os.path.exists(p))),
         "read_bytes": read_bytes, "write_bytes": write_bytes,
+        "file_size": file_size, "read_bytes_at": read_bytes_at, "append_bytes": append_bytes,
+        "bytes_str": bytes_str, "str_bytes": str_bytes,
         "try_read_file": try_read_file, "try_read_lines": try_read_lines, "try_read_bytes": try_read_bytes,
         # recoverable errors (Option / Result, docs/LANGUAGE.md section 19)
         "try_get": try_get, "unwrap": unwrap, "expect": expect, "panic": panic,

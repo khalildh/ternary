@@ -998,7 +998,7 @@ print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
 ```
 
 Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` `tvec`
-`trits` `ints` `floats`, `list[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
+`trits` `ints` `floats`, `list[T]`, `map[K, V]`, `set[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
 `fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
 module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
 this part" (`list[_]`). Any parameter, the result, and any `let` (also a pattern

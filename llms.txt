@@ -19,6 +19,7 @@ of the language reference before writing code.
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer trit update](docs/integer_update.md): the float-free training update
 - [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results
+- [Training setup in tern](docs/tern_pipeline.md): BPE tokenizer (tern/std/bpe.tern), JSON parser, .npz writer, TinyStories encoding, model init and the end-to-end run (examples/train_tiny_end_to_end.tern)
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 

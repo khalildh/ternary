@@ -1,0 +1,541 @@
+# Byte-level BPE tokenizer (GPT-2 style), compatible with a Hugging Face `tokenizers`
+# tokenizer.json whose model is BPE and whose pre-tokenizer is ByteLevel (use_regex, no prefix
+# space), e.g. data/tokenizer.json (phase0/data.py). Token-for-token identical to the HF
+# encoder (tests/test_bpe.py).
+#
+#   import bpe
+#   let tok = expect(bpe.load("data/tokenizer.json"), "no tokenizer")
+#   let ids = bpe.encode(tok, "Once upon a time")      # list[int]
+#   print(bpe.decode(tok, ids))
+#
+# Encoding: special (added) tokens such as <|endoftext|> are split out first; the text between
+# them is pre-tokenized with the GPT-2 regex
+#     's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
+# implemented directly (tern has no regex) over UTF-8 code points, with the character classes
+# of HF's regex engine (tern/std/unicode_classes.tern, generated from `tokenizers`); each piece
+# is then merged by BPE (lowest merge rank first) over its bytes. Pieces are cached per
+# tokenizer value (hash of the bytes, verified), so repeated words cost one lookup.
+# A Tokenizer is an ordinary value: a task given one works on its own copy (and cache).
+
+import unicode_classes as U
+import json
+from json import JArr, JStr
+
+type Tokenizer = {
+    pieces: list[ints],
+    vocab: map[str, int],
+    byte_id: ints,
+    merges: map[int, int],
+    nv: int,
+    specials: list[(ints, int)],
+    special_ids: set[int],
+    cls: ints,
+    cls_hi: ints,
+    cache: map[int, int],
+    c_next: list[int],
+    c_word: list[int],
+    c_wpos: list[int],
+    c_tok: list[int],
+    c_tpos: list[int]
+}
+
+let _HASH_P = 9007199254740881
+
+# floor division / non-negative remainder for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn _fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn _ints_of(xs) {
+    let v = ints_zeros(len(xs))
+    for i in 0..len(xs) { v[i] = xs[i] }
+    return v
+}
+
+# ------------------------------------------------------------------ UTF-8
+
+# number of bytes of the UTF-8 sequence starting with lead byte c (1 for invalid lead bytes)
+fn utf8_len(c) {
+    if c < 192 { return 1 }
+    if c < 224 { return 2 }
+    if c < 240 { return 3 }
+    if c < 248 { return 4 }
+    return 1
+}
+
+# the code point at b[i] (input is valid UTF-8; a truncated sequence decodes its lead byte)
+fn utf8_at(b, i, hi) {
+    let c = b[i]
+    if c < 128 { return c }
+    let n = utf8_len(c)
+    if n == 1 | i + n > hi { return c }
+    if n == 2 { return (c - 192) * 64 + b[i + 1] - 128 }
+    if n == 3 { return ((c - 224) * 64 + b[i + 1] - 128) * 64 + b[i + 2] - 128 }
+    return (((c - 240) * 64 + b[i + 1] - 128) * 64 + b[i + 2] - 128) * 64 + b[i + 3] - 128
+}
+
+# code points of a str
+fn _codepoints(s) {
+    let b = str_bytes(s)
+    let out = []
+    let i = 0
+    while i < len(b) {
+        push(out, utf8_at(b, i, len(b)))
+        i = i + utf8_len(b[i])
+    }
+    return out
+}
+
+# ------------------------------------------------------------------ character classes
+
+# class of code point cp: 1 letter, 2 number, 3 whitespace, 0 other (unicode_classes.PRE)
+fn _cls(tok, cp) {
+    if cp < 65536 { return tok.cls[cp] }
+    let r = tok.cls_hi
+    let lo = 0
+    let hi = len(r) / 3
+    while lo < hi {
+        let mid = _fdiv(lo + hi, 2)
+        if cp < r[3 * mid] {
+            hi = mid
+        } else if cp >= r[3 * mid + 1] {
+            lo = mid + 1
+        } else {
+            return r[3 * mid + 2]
+        }
+    }
+    return 0
+}
+
+fn _class_tables() {
+    let cls = ints_zeros(65536)
+    let hi = []
+    let r = U.PRE
+    let k = 0
+    while k < len(r) {
+        if r[k] < 65536 {
+            for cp in r[k]..min(r[k + 1], 65536) { cls[cp] = r[k + 2] }
+        }
+        if r[k + 1] > 65536 {
+            push(hi, max(r[k], 65536))
+            push(hi, r[k + 1])
+            push(hi, r[k + 2])
+        }
+        k = k + 3
+    }
+    return (cls, _ints_of(hi))
+}
+
+# Python's str.isspace() (what phase0/data.py's str.strip() removes), as range triples to pass
+# to is_py_space (a value, so tasks can be given it)
+fn py_spaces() { return _ints_of(U.PY_SPACE) }
+
+fn is_py_space(r, cp) {
+    let k = 0
+    while k < len(r) {
+        if cp >= r[k] & cp < r[k + 1] { return true }
+        k = k + 3
+    }
+    return false
+}
+
+# ------------------------------------------------------------------ loading tokenizer.json
+
+# GPT-2's bytes_to_unicode, inverted: code point of a byte-level character -> byte
+fn _unbyte_table() {
+    let t = ints_zeros(512)
+    for i in 0..512 { t[i] = -1 }
+    let n = 0
+    for x in 0..256 {
+        let printable = (x >= 33 & x <= 126) | (x >= 161 & x <= 172) | (x >= 174 & x <= 255)
+        if printable {
+            t[x] = x
+        } else {
+            t[256 + n] = x
+            n = n + 1
+        }
+    }
+    return t
+}
+
+fn _piece_bytes(s, unbyte) {
+    let cps = _codepoints(s)
+    let v = ints_zeros(len(cps))
+    for i in 0..len(cps) {
+        let cp = cps[i]
+        if cp >= 512 { return Err(format("bpe: '{}' is not a byte-level token", s)) }
+        if unbyte[cp] < 0 { return Err(format("bpe: '{}' is not a byte-level token", s)) }
+        v[i] = unbyte[cp]
+    }
+    return Ok(v)
+}
+
+fn _field(v, key) { return ok_or(json.get(v, key), "bpe: tokenizer.json has no '" + key + "'") }
+
+fn _need_str(v) { return ok_or(json.as_str(v), "bpe: expected a string") }
+fn _need_int(v) { return ok_or(json.as_int(v), "bpe: expected an integer") }
+
+# Load a HF tokenizer.json (BPE model, ByteLevel pre-tokenizer without prefix space).
+fn load(path) {
+    let root = json.read(path)?
+    return from_json(root)
+}
+
+fn from_json(root) {
+    let model = _field(root, "model")?
+    let mtype = _need_str(_field(model, "type")?)?
+    if mtype != "BPE" { return Err("bpe: model type " + mtype + " is not BPE") }
+    let pre = _field(root, "pre_tokenizer")?
+    let ptype = _need_str(_field(pre, "type")?)?
+    if ptype != "ByteLevel" { return Err("bpe: pre-tokenizer " + ptype + " is not ByteLevel") }
+    if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "add_prefix_space"), json.JBool(false))), false) == true {
+        return Err("bpe: add_prefix_space is not supported")
+    }
+    if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "use_regex"), json.JBool(true))), true) == false {
+        return Err("bpe: use_regex false is not supported")
+    }
+    let unbyte = _unbyte_table()
+    let members = ok_or(json.as_members(_field(model, "vocab")?), "bpe: vocab is not an object")?
+    let added = ok_or(json.as_list(unwrap_or(json.get(root, "added_tokens"), json.JArr([]))), "bpe: added_tokens is not a list")?
+    # vocabulary size: largest id + 1
+    let nv = 0
+    for (s, v) in members { nv = max(nv, _need_int(v)? + 1) }
+    for a in added { nv = max(nv, _need_int(_field(a, "id")?)? + 1) }
+    let pieces = []
+    for i in 0..nv { push(pieces, ints_zeros(0)) }
+    let vocab = map_new()
+    for (s, v) in members {
+        let id = _need_int(v)?
+        pieces[id] = _piece_bytes(s, unbyte)?
+        map_set(vocab, s, id)
+    }
+    let byte_id = ints_zeros(256)
+    for x in 0..256 { byte_id[x] = -1 }
+    for i in 0..nv {
+        if len(pieces[i]) == 1 { byte_id[pieces[i][0]] = i }
+    }
+    for x in 0..256 {
+        if byte_id[x] < 0 { return Err(format("bpe: no token for byte {}", x)) }
+    }
+    # merges: [a, b] pairs (or "a b" strings, the older format); rank = position
+    let merges = map_new()
+    let ml = ok_or(json.as_list(_field(model, "merges")?), "bpe: merges is not a list")?
+    for r in 0..len(ml) {
+        let a = ""
+        let b = ""
+        match ml[r] {
+            JArr(ab) => {
+                if len(ab) != 2 { return Err("bpe: a merge is not a pair") }
+                a = _need_str(ab[0])?
+                b = _need_str(ab[1])?
+            }
+            JStr(s) => {
+                let sp = find(s, " ")
+                if sp < 0 { return Err("bpe: bad merge '" + s + "'") }
+                a = substr(s, 0, sp)
+                b = substr(s, sp + 1, len(str_bytes(s)))
+            }
+            _ => { return Err("bpe: bad merge") }
+        }
+        let ia = ok_or(map_get(vocab, a), "bpe: merge of unknown token '" + a + "'")?
+        let ib = ok_or(map_get(vocab, b), "bpe: merge of unknown token '" + b + "'")?
+        let m = ok_or(map_get(vocab, a + b), "bpe: merge result '" + a + b + "' is not in the vocabulary")?
+        if map_has(merges, ia * nv + ib) == false { map_set(merges, ia * nv + ib, r * nv + m) }
+    }
+    let specials = []
+    let special_ids = set_new()
+    for a in added {
+        let content = _need_str(_field(a, "content")?)?
+        let id = _need_int(_field(a, "id")?)?
+        push(specials, (str_bytes(content), id))
+        set_add(special_ids, id)
+        pieces[id] = str_bytes(content)
+        map_set(vocab, content, id)
+    }
+    let (cls, cls_hi) = _class_tables()
+    return Ok(Tokenizer {
+        pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, nv: nv, specials: specials,
+        special_ids: special_ids, cls: cls, cls_hi: cls_hi, cache: map_new(), c_next: [], c_word: [],
+        c_wpos: [0], c_tok: [], c_tpos: [0]
+    })
+}
+
+fn vocab_size(tok) { return tok.nv }
+
+# the id of a token given as its tokenizer.json string (byte-level form, or a special token)
+fn token_id(tok, s) { return map_get(tok.vocab, s) }
+
+# ------------------------------------------------------------------ BPE
+
+# merge the bytes b[a..e) into token ids
+fn _bpe(tok, b, a, e) {
+    let nv = tok.nv
+    let sym = ints_zeros(e - a)
+    for k in a..e { sym[k - a] = tok.byte_id[b[k]] }
+    let n = e - a
+    while n > 1 {
+        let best = INT_MAX
+        for k in 0..n - 1 {
+            let r = map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX)
+            if r < best { best = r }
+        }
+        if best == INT_MAX { break }
+        let rank = _fdiv(best, nv)
+        let m = best - rank * nv
+        let p = 0
+        let q = 0
+        # (the pair of the best rank)
+        for k in 0..n - 1 {
+            if map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX) == best {
+                p = sym[k]
+                q = sym[k + 1]
+                break
+            }
+        }
+        # merge every occurrence, left to right
+        let w = 0
+        let k = 0
+        while k < n {
+            if k + 1 < n {
+                if sym[k] == p & sym[k + 1] == q {
+                    sym[w] = m
+                    w = w + 1
+                    k = k + 2
+                    continue
+                }
+            }
+            sym[w] = sym[k]
+            w = w + 1
+            k = k + 1
+        }
+        n = w
+    }
+    let out = ints_zeros(n)
+    for k in 0..n { out[k] = sym[k] }
+    return out
+}
+
+# append the tokens of the piece b[a..e) to out (cached)
+fn _piece(tok, b, a, e, out) {
+    if e - a == 1 {
+        push(out, tok.byte_id[b[a]])
+        return
+    }
+    let h = e - a
+    for k in a..e { h = (h * 257 + b[k]) % _HASH_P }
+    let ent = map_get_or(tok.cache, h, -1)
+    while ent >= 0 {
+        let w0 = tok.c_wpos[ent]
+        let w1 = tok.c_wpos[ent + 1]
+        let same = w1 - w0 == e - a
+        if same {
+            for k in 0..e - a {
+                if tok.c_word[w0 + k] != b[a + k] {
+                    same = false
+                    break
+                }
+            }
+        }
+        if same {
+            for k in tok.c_tpos[ent]..tok.c_tpos[ent + 1] { push(out, tok.c_tok[k]) }
+            return
+        }
+        ent = tok.c_next[ent]
+    }
+    let ids = _bpe(tok, b, a, e)
+    for x in ids { push(out, x) }
+    # new cache entry: chained before the bucket's previous head
+    let idx = len(tok.c_next)
+    push(tok.c_next, map_get_or(tok.cache, h, -1))
+    map_set(tok.cache, h, idx)
+    for k in a..e { push(tok.c_word, b[k]) }
+    push(tok.c_wpos, len(tok.c_word))
+    for x in ids { push(tok.c_tok, x) }
+    push(tok.c_tpos, len(tok.c_tok))
+}
+
+# length of a contraction ('s 't 're 've 'm 'll 'd) at b[i], or 0
+fn _contraction(b, i, hi) {
+    if b[i] != 39 | i + 1 >= hi { return 0 }
+    let c = b[i + 1]
+    if c == 115 | c == 116 | c == 109 | c == 100 { return 2 }
+    if i + 2 >= hi { return 0 }
+    let d = b[i + 2]
+    if (c == 114 & d == 101) | (c == 118 & d == 101) | (c == 108 & d == 108) { return 3 }
+    return 0
+}
+
+# Encode the bytes b[lo..hi) (valid UTF-8) as ordinary text, appending ids to out: special
+# token text is not recognized.
+fn encode_ordinary(tok, b, lo, hi, out) {
+    let i = lo
+    while i < hi {
+        let j = i + _contraction(b, i, hi)
+        if j == i {
+            let c0 = b[i]
+            let k = 3
+            let start = i
+            if c0 < 128 {
+                k = tok.cls[c0]
+            } else {
+                k = _cls(tok, utf8_at(b, i, hi))
+            }
+            if c0 == 32 & i + 1 < hi {
+                let c1 = b[i + 1]
+                let k1 = 0
+                if c1 < 128 { k1 = tok.cls[c1] } else { k1 = _cls(tok, utf8_at(b, i + 1, hi)) }
+                if k1 != 3 {
+                    k = k1
+                    start = i + 1
+                }
+            }
+            j = start
+            if k != 3 {
+                # ` ?` + a run of letters / numbers / others
+                while j < hi {
+                    let c = b[j]
+                    if c < 128 {
+                        if tok.cls[c] != k { break }
+                        j = j + 1
+                    } else {
+                        if _cls(tok, utf8_at(b, j, hi)) != k { break }
+                        j = j + utf8_len(c)
+                    }
+                }
+            } else {
+                # whitespace: \s+(?!\S) leaves the last space before a non-space, else \s+
+                let last = j
+                let count = 0
+                while j < hi {
+                    let c = b[j]
+                    if c < 128 {
+                        if tok.cls[c] != 3 { break }
+                        last = j
+                        j = j + 1
+                    } else {
+                        if _cls(tok, utf8_at(b, j, hi)) != 3 { break }
+                        last = j
+                        j = j + utf8_len(c)
+                    }
+                    count = count + 1
+                }
+                if j < hi & count >= 2 { j = last }
+            }
+        }
+        _piece(tok, b, i, j, out)
+        i = j
+    }
+}
+
+# Encode the bytes b[lo..hi) (valid UTF-8), splitting out special tokens first.
+fn encode_bytes(tok, b, lo, hi, out) {
+    let seg = lo
+    let i = lo
+    while i < hi {
+        let hit = false
+        for (sp, id) in tok.specials {
+            if b[i] == sp[0] & i + len(sp) <= hi {
+                let same = true
+                for k in 1..len(sp) {
+                    if b[i + k] != sp[k] {
+                        same = false
+                        break
+                    }
+                }
+                if same {
+                    encode_ordinary(tok, b, seg, i, out)
+                    push(out, id)
+                    i = i + len(sp)
+                    seg = i
+                    hit = true
+                    break
+                }
+            }
+        }
+        if hit == false { i = i + 1 }
+    }
+    encode_ordinary(tok, b, seg, hi, out)
+}
+
+fn encode(tok, text) {
+    let b = str_bytes(text)
+    let out = []
+    encode_bytes(tok, b, 0, len(b), out)
+    return out
+}
+
+# ------------------------------------------------------------------ decoding
+
+# the bytes of the tokens (special tokens included as their text)
+fn decode_bytes(tok, ids) {
+    let n = 0
+    for id in ids { n = n + len(tok.pieces[id]) }
+    let out = ints_zeros(n)
+    let w = 0
+    for id in ids {
+        for x in tok.pieces[id] {
+            out[w] = x
+            w = w + 1
+        }
+    }
+    return out
+}
+
+# continuation byte ranges after lead byte c (Unicode Table 3-7): second byte's [lo, hi]
+fn _second_lo(c) {
+    if c == 224 { return 160 }
+    if c == 240 { return 144 }
+    return 128
+}
+fn _second_hi(c) {
+    if c == 237 { return 159 }
+    if c == 244 { return 143 }
+    return 191
+}
+
+# text of the tokens as HF's decode: special tokens skipped, bytes to UTF-8 with each invalid
+# sequence (maximal subpart) replaced by U+FFFD; NUL bytes also become U+FFFD (str can't hold NUL)
+fn decode(tok, ids) {
+    let kept = []
+    for id in ids {
+        if set_has(tok.special_ids, id) == false { push(kept, id) }
+    }
+    let b = decode_bytes(tok, kept)
+    let out = []
+    let i = 0
+    while i < len(b) {
+        let c = b[i]
+        let n = 0
+        if c >= 1 & c < 128 { n = 1 } else if c >= 194 & c < 224 { n = 2 } else if c >= 224 & c < 240 { n = 3 } else if c >= 240 & c < 245 { n = 4 }
+        let ok = n
+        if n > 1 {
+            # how many bytes form a valid prefix
+            let k = 1
+            while k < n {
+                if i + k >= len(b) { break }
+                let lo = 128
+                let hi = 191
+                if k == 1 {
+                    lo = _second_lo(c)
+                    hi = _second_hi(c)
+                }
+                if b[i + k] < lo | b[i + k] > hi { break }
+                k = k + 1
+            }
+            if k < n { ok = 0 }
+            if ok == 0 { n = k }
+        }
+        if n == 0 { n = 1 }
+        if ok > 0 {
+            for k in 0..n { push(out, b[i + k]) }
+        } else {
+            push(out, 239)
+            push(out, 191)
+            push(out, 189)
+        }
+        i = i + n
+    }
+    return bytes_str(_ints_of(out))
+}
