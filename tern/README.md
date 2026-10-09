@@ -183,7 +183,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 | `== != < <= > >=`, `<=>` | logic / trit; bytewise order, which for UTF-8 is code point order |
 | `len(s)`, `s[i]` | length in bytes; byte at i (`0 <= i < len`, else an error) |
 | `substr(s, start, end)` | bytes `[start, end)`; `0 <= start <= end <= len`, both on character boundaries |
-| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal) |
+| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal, records, sum values, tuples) |
 | `format(template, args...)` | each `{}` is replaced by the next argument's `str()` text; `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors |
 | `split(s, sep)` | list of str, like Python's `s.split(sep)` (`split("", ",")` is `[""]`); an empty sep is an error |
 | `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
@@ -223,7 +223,20 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 
 **Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
 
+**Lists and errors.** `pop(l)` removes and returns the last item (an empty list is an error; compiled, `rt_list_pop` clears the freed slot so the collector does not keep its object alive). The prelude reports its errors (asserts, `slice` bounds) with `panic(msg)`. `str(x)` / `format` also take records, sum values and tuples (compiled: their print helper through `rt_show_via`).
+
 Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). String operations scan with `strlen`, so `s[i]` in a loop over a long string is quadratic.
+
+## Prelude library: sorting, collections, asserts; `tern.test`
+
+`tern/prelude_lib.tern` is tern source appended to the prelude (`datatypes.PRELUDE`): sorting (`sort`, `sort_by`, `sort_key`, `sorted`, `sorted_by`, `is_sorted`, `cmp_then`, `reverse`, `reversed`, `binary_search`, `binary_search_by`, `lower_bound`), list utilities (`copy`, `slice`, `concat`, `extend`, `index_of`, `has`, `list_eq`, `min_of`, `max_of`, `sum`, `range`, `zip`, `map`, `filter`, `fold`), `type Deque[a]` (`deque_*`), `type Heap[a]` (`heap_*`) and the asserts. API and examples: docs/LANGUAGE.md sections 21–22.
+
+- **One algorithm, two implementations.** Sorting is a stable bottom-up merge sort (`_msort`: widths 1, 2, 4, ..., left run wins ties), the heap a binary heap (`_sift_up` / `_sift_down`). The compiler compiles the tern code. The interpreter runs the prelude as tern too, then replaces `_msort`, `_sift_up` and `_sift_down` with Python transcriptions (`Interpreter.merge_sort` / `sift_up` / `sift_down`) that call the comparator on the same pairs in the same order, so results agree even for equal keys and inconsistent comparators; `sort` / `sort_key` on ints, strings or NaN-free floats use Python's (stable) `list.sort`, which gives the same order since `<=>` is a total order there. Change one side, change the other (`tests/test_collections.py` compares them, and with Python references).
+- **Names.** Public prelude functions call only `_`-prefixed helpers and builtins, so a program's own `map` / `sort` (which replace the prelude's) never change another prelude function. The compiler includes the prelude functions a program uses, transitively (`with_prelude`).
+- **Positions.** Prelude code carries the file name `<prelude>`, and an error inside a prelude function is reported at the call that entered the prelude: the interpreter re-raises it there (`Interpreter.call`), compiled code leaves prelude call sites out of `_tern_pos_table` so `rt_error`'s frame walk passes them (`CodeGen.position_table`). Errors in a user callback (a comparator) keep their own position. So a failed `assert_eq` reads `4:10: assert_eq failed: Some(3) != Some(2)` in both.
+- **Deque** is a ring buffer in a record `{ buf: list[a], st: list[int] }` (`st` = [head, length]); when full it grows by appending a copy of `buf` to itself, which makes the wrapped part contiguous. Popped slots keep their value until overwritten (a list has no empty slot).
+
+**`tern.test`** (`tern/test.py`, also `python -m tern test`): discovers top-level `fn test_*()`, appends a dispatcher (`_tern_test_run`: for each name in `args()`, print a `@@tern-test start` marker, call the test, print a `pass` marker), and runs the file once with all selected tests as arguments, in the interpreter or as a native build. When a run dies inside a test (failed assert, runtime error, `exit`), that test is reported FAIL with the error and its output, and the program is run again with the remaining tests, so tests are isolated from each other's failures (not from shared state: top-level statements run once per run). `tests/test_tern_test_framework.py` checks the reports of both modes.
 
 ## Software numbers: tfloat, rational, decimal
 

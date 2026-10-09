@@ -243,6 +243,17 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    (r"'[!=]=' (between list|is not defined on list)", "lists have no `==`: compare them with `list_eq(a, b)` "
+                                                       "(in tests `assert_list_eq(a, b)`)."),
+    (r"'(<=>|<|<=|>|>=)' (between (tuple|list)|is not defined on (\(|list|[A-Z]))",
+     "only numbers, trits and strings are ordered; sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
+     "and build a comparator from field comparisons with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`."),
+    (r"comparator must return a trit", "a sort_by / heap_by / binary_search_by comparator returns a trit: "
+                                       "'-' if a comes first, '0' if equal, '+' if b comes first (like `a <=> b`)."),
+    (r"pop from an empty list", "check `len(l) > 0` before `pop(l)`; deque_pop_* and heap_pop return None instead."),
+    (r"slice\((-?\d+), (-?\d+)\) out of range", "slice(l, lo, hi) copies l[lo..hi) and needs 0 <= lo <= hi <= len(l)."),
+    (r"assert(ion|_eq|_ne|_list_eq) failed", "an assertion in the program failed; the message names the values / "
+                                             "condition (run the tests with `python -m tern.test file.tern`)."),
     # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
     (r"'\?' on (Option|Result)|because it uses '\?'",
      "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
@@ -453,6 +464,12 @@ def render(d, src="", filename="<input>"):
     return "\n".join(out)
 
 
+def read_source(path):
+    """The text of a file an error names; "<prelude>" is the prelude's source."""
+    from .datatypes import PRELUDE, PRELUDE_FILE
+    return PRELUDE if path == PRELUDE_FILE else Path(path).read_text()
+
+
 def check_source(src, path=None):
     """Parse, link imports (relative to path), type-check with the compiler's Checker and generate
     the assembly (not assembled: code generation checks each instance of generic code): a list of Diagnostics, errors first. The checker stops at the first error, so
@@ -467,7 +484,7 @@ def check_source(src, path=None):
         CodeGen(checker).program(prog)  # per-instance checks of generic code (e.g. task boundaries)
     except TernError as e:
         if e.file:
-            d = diagnose(e, Path(e.file).read_text())
+            d = diagnose(e, read_source(e.file))
             d.file = e.file
         else:
             d = diagnose(e, src)
