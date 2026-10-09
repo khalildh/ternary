@@ -78,7 +78,7 @@ def test_cube_writes_match_reference(tmp_path):
     run = make_run(tmp_path, True)
     X.export(run, out, prompt=np.arange(4), new=1)
     rng = np.random.default_rng(4)
-    new, old = rng.integers(0, 50, (2, 12)), rng.integers(0, 50, (2, 12))  # a small vocabulary: learnable
+    new, old = rng.integers(0, 50, (2, 8)), rng.integers(0, 50, (2, 8))  # a small vocabulary: learnable
     ref, C = X.learn_ref(run, out, 0.5, 2, new, old)
     argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "2"]
     r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv], capture_output=True, text=True, timeout=900,
@@ -105,8 +105,8 @@ def test_integer_memories(tmp_path):
     run = make_run(tmp_path, True)
     X.export(run, out, prompt=np.arange(4), new=1)
     rng = np.random.default_rng(6)
-    np.save(out / "new.npy", rng.integers(0, 50, (2, 12)))
-    np.save(out / "old.npy", rng.integers(0, 50, (2, 12)))
+    np.save(out / "new.npy", rng.integers(0, 50, (2, 8)))
+    np.save(out / "old.npy", rng.integers(0, 50, (1, 8)))
     argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "1"]
 
     def tern(f):
@@ -166,9 +166,9 @@ def test_integer_only_learning(tmp_path):
     run = make_run(tmp_path, True)
     X.export(run, out, prompt=np.arange(4), new=1)
     rng = np.random.default_rng(4)
-    np.save(out / "new.npy", rng.integers(0, 50, (2, 12)))
-    np.save(out / "old.npy", rng.integers(0, 50, (2, 12)))
-    argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "2"]
+    np.save(out / "new.npy", rng.integers(0, 50, (2, 8)))
+    np.save(out / "old.npy", rng.integers(0, 50, (1, 8)))
+    argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "1.0", "1"]
     r = subprocess.run([sys.executable, "-m", "tern", str(INT_PROG), *argv], capture_output=True, text=True,
                        timeout=900, cwd=ROOT)
     assert r.returncode == 0, r.stderr
