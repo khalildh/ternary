@@ -1535,6 +1535,8 @@ class Checker(TTY.TensorChecker):
             ts = [self.expr(a) for a in node.args]
             if self.maybe_tensor(*ts):
                 t = self.tensor_overload(node.func.name, ts, node.pos)
+            elif self.overload_undecided(node.func.name, ts):  # e.g. max(x, 0), x not known yet (tensor_types.py)
+                t = self.tensor_deferred("over", tuple(ts), node.func.name, node.pos, f"{node.func.name}()")
             else:
                 self.pretyped.update({id(a): t for a, t in zip(node.args, ts)})
                 t = self._expr(node)

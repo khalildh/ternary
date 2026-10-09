@@ -90,11 +90,44 @@ class TensorChecker:
                 self.arith_default(c)
                 return True
             rule = "binop"
+        if rule == "over":  # abs / sign / min / max whose argument types were unknown (overload_undecided)
+            if any(is_tensor(a) for a in args):
+                self.unify(ts[-1], self.tensor_overload(data, list(args), pos), pos)
+                return True
+            if any(isinstance(a, C.TVar) and not a.rigid for a in args):
+                return False
+            self.over_default(c)
+            return True
         res = self.tensor_rule(rule, data, args, pos, what)
         if res is None:
             return False
         self.unify(ts[-1], res, pos)
         return True
+
+    def overload_undecided(self, name, ts):
+        """abs / sign / min / max(...) with an argument that is still a flexible type variable which may
+        turn out to be a tensor (e.g. `max(x - 1, 0)` in a function checked before x's type is known):
+        deferred like arithmetic, so that the scalar typing (min / max unify their arguments, sign takes
+        an int) is applied only if no argument becomes a tensor."""
+        if len(ts) != (1 if name in ("abs", "sign") else 2):
+            return False
+        if len(ts) == 1:
+            a = C.find(ts[0])
+            return isinstance(a, C.TVar) and not a.rigid
+        return self.undecided(ts[0], ts[1])
+
+    def over_default(self, c):
+        """The scalar meaning of a deferred abs / sign / min / max (as the builtins type them)."""
+        _, ts, (_, name), pos, what = c
+        args, res = ts[:-1], ts[-1]
+        if name == "sign":
+            self.unify(args[0], C.INT, pos)
+            self.unify(res, C.TRIT, pos)
+            return
+        if len(args) == 2:
+            self.unify(args[0], args[1], pos)
+        self.allow(args[0], (C.INT, C.FLOAT, "tensor"), pos, what)
+        self.unify(res, args[0], pos)
 
     def arith_default(self, c):
         """The scalar meaning of a deferred a op b: one type, of a kind op allows (or floats with a
@@ -110,13 +143,16 @@ class TensorChecker:
     def default_arith(self):
         """At the end of checking: deferred a op b still undecided are scalar ops (one type)."""
         while True:
-            rest = [c for c in self.pending if c[0] == "tensor" and c[2][0] == "arith"]
+            rest = [c for c in self.pending if c[0] == "tensor" and c[2][0] in ("arith", "over")]
             if not rest:
                 return
             self.pending = [c for c in self.pending if c not in rest]
             for c in rest:
                 if not self.attempt(c):
-                    self.arith_default(c)
+                    if c[2][0] == "over":
+                        self.over_default(c)
+                    else:
+                        self.arith_default(c)
             self.solve()
 
     def determined(self, env, constraints):
