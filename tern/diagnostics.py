@@ -101,6 +101,19 @@ def _condition(m, *_):
     return f"`if`/`while` need a logic value (true/false), got {got}; write a comparison."
 
 
+TYPE_PARAM = re.compile(r"^[a-z]\w*$")
+KNOWN_TYPES = {"int", "trit", "logic", "float", "tfloat", "rational", "decimal", "str", "unit", "tvec", "trits",
+               "ints", "floats", "fmatrix", "tstate"}
+
+
+def _annotation_hint(want, got, tail):
+    params = [t for t in (want, got) if TYPE_PARAM.match(t) and t not in KNOWN_TYPES]
+    if params:
+        return (f"{params[0]} is a type parameter: it stands for whatever type the caller passes, so the function "
+                f"can only pass such values on, not treat them as a particular type. {tail}")
+    return f"{_mismatch_hint(want, got)} {tail}"
+
+
 def _type_mismatch(m, *_):
     return _mismatch_hint(m.group(1).strip(), m.group(2).strip())
 
@@ -127,6 +140,9 @@ def _not_defined(m, *_):
     if typ == "str" and what.startswith("'"):
         return _not_defined_str(what.strip("'"))
     if what == "print":
+        if typ.startswith(("map[", "set[")):
+            return ("compiled code can't print a map or set: loop over map_items(m) / set_items(s) and print "
+                    "the parts.")
         if typ.startswith("list"):
             return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
         if typ == "unit":
@@ -142,6 +158,8 @@ def _not_defined(m, *_):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
         return "float supports only + - * / and comparisons; convert with int(x) first."
+    if typ.startswith(("map[", "set[")) and what in ("'=='", "'!='"):
+        return "maps and sets can't be compared with ==; compare len() and look up each key."
     if typ.startswith("list") and what in ("'=='", "'!='"):
         return "lists can't be compared with ==; compare lengths and elements in a loop."
     return None
@@ -219,6 +237,46 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
+    (r"'\?' on (Option|Result)|because it uses '\?'",
+     "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
+     "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
+     "turns an Option into a Result, `ok(r)?` a Result into an Option."),
+    (r"'\?' outside a function", "`?` returns from the enclosing function; at the top level use `match`, "
+                                 "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
+    (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
+                                     "before the loop, or handle them with `match` / `unwrap_or` inside it."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
+                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
+                                  "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
+                                  "\"what was missing\")` for a clearer message."),
+    (r"unwrap\(\) \(it prints the error value\)", "compiled code can't print this Err value: use `expect(r, msg)` "
+                                                  "or `map_err(r, f)` to a printable error first."),
+    # type annotations (docs/LANGUAGE.md "Type annotations")
+    (r"type parameter (\w+) stands for any type", lambda m, *_: (
+        f"a function declared generic in {m.group(1)} must work for every type: it can only pass {m.group(1)} "
+        f"values around (and use operators every caller's type supports). Drop [{m.group(1)}] and annotate the "
+        "concrete type, or remove the annotation and let inference decide.")),
+    (r"is not generic: the body ties it", "the function stores or reads a value of the type parameter through an "
+                                          "outer variable, which has one type; pass the value as a parameter "
+                                          "instead, or annotate the concrete type."),
+    (r"is annotated (.+?) but (?:its value|the argument) is (.+)", lambda m, *_: _annotation_hint(
+        m.group(1), m.group(2), "The annotation is checked against the inferred type: fix the value, or the "
+        "annotation if it is the one that is wrong.")),
+    (r"is annotated to return (.+?) but returns (.+)", lambda m, *_: _annotation_hint(
+        m.group(1), m.group(2), "Every `return` must give the annotated type.")),
+    (r"is annotated to return .* has no `return value`", "a function returns only through `return expr` (the "
+                                                         "last expression is not returned); add `return`, or "
+                                                         "remove the `-> type` annotation."),
+    (r"is a C type, only valid in extern", "int32 / uint8 / float32 / ptr ... describe C values at an extern "
+                                           "boundary; in tern code write int, float, logic or str."),
+    (r"unknown type '([a-z]\w*)' \(declare", lambda m, *_: (
+        f"type names: int trit logic float tfloat rational decimal str unit tvec trits ints floats, list[T] "
+        f"chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
+        f"declared: fn f[{m.group(1)}](x: {m.group(1)}).")),
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
     (r"(.+?) is not defined on (.+)", _not_defined),
@@ -248,6 +306,12 @@ HINTS = [
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"reached the end of its body without `return`", "every path through a function that returns a value must "
+                                                       "end in `return expr`: add a final `return` after the last if / while."),
+    (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "
+                                 "`x == x` (false for nan) and a bound before converting."),
+    (r"integer literal .* out of range", "ints are 40-trit: |n| <= INT_MAX = 6078832729528464400; use a float, "
+                                         "tfloat or decimal (`decimal(\"123...\")`) for larger numbers."),
     (r"(\S+)\(\) takes (\d+) arguments?, got (\d+)", "pass exactly the declared number of arguments; there are no "
                                                      "default or variadic parameters."),
     (r"cannot infer the type", "the compiler couldn't infer a type, often an empty list `[]` that is never "
@@ -262,6 +326,13 @@ HINTS = [
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
     (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
     (r"negative shift", "shift counts must be >= 0."),
+    (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
+                         "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
+    (r"cannot cross a task boundary: only a map", "a map or set is copied when it is sent / passed to a task only "
+                                                  "if its keys and values are immutable; send map_items(m) and "
+                                                  "rebuild it with map_of."),
+    (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
+                                  "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
     (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",

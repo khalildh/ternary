@@ -176,7 +176,12 @@ static int all_digits(const char *a, const char *b) {
     return 1;
 }
 
-int64_t rt_parse_int(const char *s) {
+// The parsers and file readers below report failure as a message in err (NULL on success): the
+// failing builtins pass it to rt_error, the try_ variants return it as Err(message).
+#define ERRLEN 1024
+#define ERR(...) (snprintf(err, ERRLEN, __VA_ARGS__), err)
+
+static const char *parse_int(const char *s, int64_t *out, char *err) {
     const char *t = s + (*s == '+' || *s == '-');
     __int128 v = 0;
     size_t n = strlen(t);
@@ -197,10 +202,18 @@ int64_t rt_parse_int(const char *s) {
             v = v > big ? big : v;
         }
     }
-    if (!ok) FAIL("parse_int(): cannot parse '%s'", s);
+    if (!ok) return ERR("parse_int(): cannot parse '%s'", s);
     if (*s == '-') v = -v;
-    if (v > INT_MAX_T || v < -INT_MAX_T) FAIL("parse_int(): '%s' is out of range", s);
-    return (int64_t)v;
+    if (v > INT_MAX_T || v < -INT_MAX_T) return ERR("parse_int(): '%s' is out of range", s);
+    *out = (int64_t)v;
+    return NULL;
+}
+
+int64_t rt_parse_int(const char *s) {
+    char err[ERRLEN];
+    int64_t v = 0;
+    if (parse_int(s, &v, err)) rt_error(err);
+    return v;
 }
 
 static int ieq(const char *a, const char *b) {  // ASCII case-insensitive equality
@@ -209,7 +222,7 @@ static int ieq(const char *a, const char *b) {  // ASCII case-insensitive equali
     return *a == *b;
 }
 
-int64_t rt_parse_float(const char *s) {
+static const char *parse_float(const char *s, int64_t *out, char *err) {
     const char *t = s + (*s == '+' || *s == '-');
     int ok = ieq(t, "inf") || ieq(t, "infinity") || ieq(t, "nan");
     if (!ok) {
@@ -226,8 +239,16 @@ int64_t rt_parse_float(const char *s) {
             ok = all_digits(x, x + strlen(x));
         }
     }
-    if (!ok) FAIL("parse_float(): cannot parse '%s'", s);
-    return f_to_bits(strtod(s, NULL));
+    if (!ok) return ERR("parse_float(): cannot parse '%s'", s);
+    *out = f_to_bits(strtod(s, NULL));
+    return NULL;
+}
+
+int64_t rt_parse_float(const char *s) {
+    char err[ERRLEN];
+    int64_t v = 0;
+    if (parse_float(s, &v, err)) rt_error(err);
+    return v;
 }
 
 static size_t utf8_encode(int64_t c, char *out) {
@@ -398,9 +419,12 @@ const char *rt_str_format(const char *fmt, const list_t *parts) {
 
 // ---- files
 
-static char *slurp(const char *path, size_t *len) {
+static char *slurp(const char *path, size_t *len, char *err) {  // malloc'd bytes, or NULL and err
     FILE *f = fopen(path, "rb");
-    if (!f) FAIL("cannot read %s: %s", path, strerror(errno));
+    if (!f) {
+        ERR("cannot read %s: %s", path, strerror(errno));
+        return NULL;
+    }
     size_t cap = 1 << 16, n = 0;
     char *buf = malloc(cap);
     for (;;) {
@@ -410,7 +434,9 @@ static char *slurp(const char *path, size_t *len) {
             if (ferror(f)) {
                 int e = errno;
                 fclose(f);
-                FAIL("cannot read %s: %s", path, strerror(e));
+                free(buf);
+                ERR("cannot read %s: %s", path, strerror(e));
+                return NULL;
             }
             break;
         }
@@ -421,20 +447,32 @@ static char *slurp(const char *path, size_t *len) {
     return buf;
 }
 
-const char *rt_read_file(const char *path) {
+static const char *read_file(const char *path, const char **out, char *err) {
     size_t n;
-    char *buf = slurp(path, &n);
-    if (memchr(buf, 0, n)) FAIL("%s: contains a NUL byte", path);
+    char *buf = slurp(path, &n, err);
+    if (!buf) return err;
     const unsigned char *p = (const unsigned char *)buf, *end = p + n;
     int64_t cp;
-    while (p < end) {
+    const char *bad = memchr(buf, 0, n) ? "contains a NUL byte" : NULL;
+    while (!bad && p < end) {
         if (*p < 0x80) { p++; continue; }
         size_t k = utf8_decode(p, end, &cp);
-        if (!k) FAIL("%s: not valid UTF-8", path);
+        if (!k) bad = "not valid UTF-8";
         p += k;
     }
-    const char *s = str_new(buf, n);
+    if (bad) {
+        free(buf);
+        return ERR("%s: %s", path, bad);
+    }
+    *out = str_new(buf, n);
     free(buf);
+    return NULL;
+}
+
+const char *rt_read_file(const char *path) {
+    char err[ERRLEN];
+    const char *s = NULL;
+    if (read_file(path, &s, err)) rt_error(err);
     return s;
 }
 
@@ -447,8 +485,7 @@ static void write_mode(const char *path, const void *data, size_t n, const char 
 int64_t rt_write_file(const char *path, const char *s) { write_mode(path, s, strlen(s), "wb"); return 0; }
 int64_t rt_append_file(const char *path, const char *s) { write_mode(path, s, strlen(s), "ab"); return 0; }
 
-list_t *rt_read_lines(const char *path) {
-    const char *s = rt_read_file(path);
+static list_t *lines_of(const char *s) {
     list_t *l = rt_list_new();
     while (*s) {
         const char *nl = strchr(s, '\n'), *end = nl ? nl : s + strlen(s);
@@ -460,20 +497,28 @@ list_t *rt_read_lines(const char *path) {
     return l;
 }
 
+list_t *rt_read_lines(const char *path) { return lines_of(rt_read_file(path)); }
+
 int64_t rt_file_exists(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 ? 1 : -1;
 }
 
-ints_t *rt_read_bytes(const char *path) {
-    size_t n;
-    unsigned char *buf = (unsigned char *)slurp(path, &n);
+static ints_t *ints_of(unsigned char *buf, size_t n) {  // frees buf
     ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (n ? n : 1));
     x->len = (int64_t)n;
     x->v = (int64_t *)(x + 1);
     for (size_t i = 0; i < n; i++) x->v[i] = buf[i];
     free(buf);
     return x;
+}
+
+ints_t *rt_read_bytes(const char *path) {
+    char err[ERRLEN];
+    size_t n;
+    char *buf = slurp(path, &n, err);
+    if (!buf) rt_error(err);
+    return ints_of((unsigned char *)buf, n);
 }
 
 int64_t rt_write_bytes(const char *path, const ints_t *x) {
@@ -486,6 +531,69 @@ int64_t rt_write_bytes(const char *path, const ints_t *x) {
     write_mode(path, buf, (size_t)x->len, "wb");
     free(buf);
     return 0;
+}
+
+// ---- recoverable errors: Option / Result values (the prelude's types, tern/datatypes.py)
+//
+// A sum value is {tag, fields...} (tern/compiler.py DataGen); the prelude's types cannot be
+// redefined, so Some / Ok are tag 0 and None / Err tag 1. None is a static {1} object, as the
+// compiler's unit constructors are (the collector ignores pointers outside its heap).
+
+static const int64_t none_obj[1] = {1};
+
+static int64_t *variant(int64_t tag, int64_t field) {
+    int64_t *v = rt_alloc(16);
+    v[0] = tag;
+    v[1] = field;
+    return v;
+}
+
+static int64_t *ok_or_err(const char *e, int64_t value) {
+    return e ? variant(1, (int64_t)str_new(e, strlen(e))) : variant(0, value);
+}
+
+int64_t *rt_try_parse_int(const char *s) {
+    char err[ERRLEN];
+    int64_t v = 0;
+    const char *e = parse_int(s, &v, err);
+    return ok_or_err(e, v);
+}
+
+int64_t *rt_try_parse_float(const char *s) {
+    char err[ERRLEN];
+    int64_t v = 0;
+    const char *e = parse_float(s, &v, err);
+    return ok_or_err(e, v);
+}
+
+int64_t *rt_try_read_file(const char *path) {
+    char err[ERRLEN];
+    const char *s = NULL;
+    const char *e = read_file(path, &s, err);
+    return ok_or_err(e, (int64_t)s);
+}
+
+int64_t *rt_try_read_lines(const char *path) {
+    char err[ERRLEN];
+    const char *s = NULL;
+    const char *e = read_file(path, &s, err);
+    return e ? ok_or_err(e, 0) : variant(0, (int64_t)lines_of(s));
+}
+
+int64_t *rt_try_read_bytes(const char *path) {
+    char err[ERRLEN];
+    size_t n;
+    char *buf = slurp(path, &n, err);
+    return buf ? variant(0, (int64_t)ints_of((unsigned char *)buf, n)) : ok_or_err(err, 0);
+}
+
+int64_t *rt_try_find(const char *s, const char *sub) {
+    const char *p = strstr(s, sub);
+    return p ? variant(0, (int64_t)(p - s)) : (int64_t *)none_obj;
+}
+
+int64_t *rt_try_get(const list_t *l, int64_t i) {
+    return i >= 0 && i < l->len ? variant(0, l->items[i]) : (int64_t *)none_obj;
 }
 
 // ---- float math (sqrt, floor, ceil, round, abs, min, max are inlined by the compiler)

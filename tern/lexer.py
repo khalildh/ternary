@@ -2,11 +2,18 @@
 
 from dataclasses import dataclass
 
-from .runtime import TernError, parse_ternary
+from .runtime import INT_MAX, TernError, parse_ternary
 
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown", "extern"}
 OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..",
-             "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":"]
+             "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":", "?"]
+def int_literal(value, text, pos):
+    """Ints are 40-trit: a literal outside -INT_MAX..INT_MAX is an error (not silently wrapped)."""
+    if abs(value) > INT_MAX:
+        raise TernError(f"integer literal {text} is out of range (|n| <= INT_MAX = {INT_MAX})", pos)
+    return value
+
+
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
 
 
@@ -45,7 +52,7 @@ def tokenize(src, file=None):
                 j += 1
             if j == i + 2:
                 raise TernError("balanced literal needs digits from + - 0 after 0t", where())
-            add("int", parse_ternary(src[i + 2 : j]), j - i)
+            add("int", int_literal(parse_ternary(src[i + 2 : j]), src[i:j], where()), j - i)
         elif c.isdigit():
             j = i
             while j < len(src) and src[j].isdigit():
@@ -56,7 +63,7 @@ def tokenize(src, file=None):
                     j += 1
                 add("float", float(src[i:j]), j - i)
             else:
-                add("int", int(src[i:j]), j - i)
+                add("int", int_literal(int(src[i:j]), src[i:j], where()), j - i)
         elif c == "'":
             if src[i + 1 : i + 2] not in ("+", "-", "0") or src[i + 2 : i + 3] != "'":
                 raise TernError("trit literal must be '-', '0' or '+'", where())
