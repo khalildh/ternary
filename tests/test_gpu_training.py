@@ -348,7 +348,7 @@ def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
             got = [int(v) for v in line.split()[2:]]
             assert got == [wrap(v * n) for v in (16129, -16256, -16256, 16384, 16256)], (n, got)
         assert 16129 * 140000 >= 2**31  # the int32 sums did wrap
-    else:
+    elif T * dim <= 13000:  # the interpreter (slow on the larger shapes, whose cpu == gpu == older kernels)
         assert interp(ROOT / "tests" / "gpu_mma.tern", *args) == cpu
 
 
