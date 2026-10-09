@@ -2158,6 +2158,7 @@ typedef struct {
     opnd_t out;
     _Atomic int failed;
     int64_t red, per;  // a trailing reduction over the last axis (rt_t_fused_reduce: 0 sum, 1 max, 2 min), else -1
+    uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX];  // per slot, from fz_plan
 } fz_t;
 
 typedef union { int64_t i[SEG]; double f[SEG]; } frow_t;
@@ -2171,32 +2172,38 @@ static inline void fix_f(int64_t d, double *v, int64_t m) {
     if (d == D_F32) for (int64_t i = 0; i < m; i++) v[i] = (float)v[i];
 }
 
+// Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is its
+// operand's row (src). A slot is constant along a run when it is an input broadcast along the last axis
+// (a scalar, a per-row column) or an op of constant slots: computed in a run's first chunk only. The last
+// op, a cast to the stored dtype, is left to the store's saturation. w32: the slot's values fit int32 (a
+// narrow integer dtype), so a product of two such slots is one 32 x 32 -> 64 multiply.
+static void fz_plan(fz_t *j) {
+    const int64_t *ins = j->prog + 2 + j->n_in;
+    int64_t k = j->rank - 1, n_in = j->n_in;
+    for (int64_t i = 0; i < n_in; i++) {
+        int64_t d = j->in[i].d;
+        j->src[i] = (uint8_t)i, j->alias[i] = 0, j->cst[i] = j->in[i].st[k] == 0, j->w32[i] = !is_f(d) && d != D_I64;
+    }
+    for (int64_t q = 0; q < j->n_ins; q++) {
+        const int64_t *c = ins + 6 * q;
+        int64_t sl = n_in + q, s = c[5], d = c[1];
+        int icast = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d);
+        j->cst[sl] = j->cst[c[2]] && (c[3] < 0 || j->cst[c[3]]) && (c[4] < 0 || j->cst[c[4]]);
+        j->alias[sl] = icast && ((dlo(d) <= dlo(s) && dhi(s) <= dhi(d)) || (q == j->n_ins - 1 && j->red < 0));
+        j->src[sl] = j->alias[sl] ? j->src[c[2]] : (uint8_t)sl;
+        j->w32[sl] = j->alias[sl] ? j->w32[c[2]] : !is_f(d) && d != D_I64;
+    }
+}
+
 // one run: n elements starting at the given operand pointers (k = last axis). With a reduction, a run
 // is a whole row: its values are folded in order (as rt_t_reduce does) and the result stored at opp.
 static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     const int64_t *prog = j->prog, *ins = prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
     frow_t row[j->n_in + j->n_ins];  // (a VLA: only the slots in use)
-    // Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is
-    // its operand's row. A slot is constant along the run when it is an input broadcast along the last
-    // axis (a scalar, a per-row column) or an op of constant slots: computed in the first chunk only.
-    // The last op, a cast to the stored dtype, is left to the store's saturation. w32: the slot's values
-    // fit int32 (a narrow integer dtype), so a product of two such slots is one 32 x 32 -> 64 multiply.
     frow_t *rp[FMAX];
-    uint8_t cst[FMAX], alias[FMAX], w32[FMAX];
-    for (int64_t i = 0; i < n_in; i++) {
-        int64_t d = j->in[i].d;
-        rp[i] = &row[i], cst[i] = j->in[i].st[k] == 0, w32[i] = !is_f(d) && d != D_I64;
-    }
-    for (int64_t q = 0; q < j->n_ins; q++) {
-        const int64_t *c = ins + 6 * q;
-        int64_t sl = n_in + q, s = c[5], d = c[1];
-        int icast = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d);
-        cst[sl] = cst[c[2]] && (c[3] < 0 || cst[c[3]]) && (c[4] < 0 || cst[c[4]]);
-        alias[q] = icast && ((dlo(d) <= dlo(s) && dhi(s) <= dhi(d)) || (q == j->n_ins - 1 && j->red < 0));
-        rp[sl] = alias[q] ? rp[c[2]] : &row[sl];
-        w32[sl] = alias[q] ? w32[c[2]] : !is_f(d) && d != D_I64;
-    }
+    const uint8_t *cst = j->cst, *alias = j->alias + n_in, *w32 = j->w32;
+    for (int64_t sl = 0; sl < n_in + j->n_ins; sl++) rp[sl] = &row[j->src[sl]];
     uint64_t isum = 0;
     int64_t iext = 0;
     double facc = 0.0;
@@ -2479,6 +2486,7 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
         for (int64_t i = 0; i < rr; i++) rs[i] = j.shape[i];
         tensor_t *o = new_like_shape(od, rr ? rr : 1, rs);
         for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+        fz_plan(&j);
         j.out.p = o->data;
         j.out.d = od;
         for (int64_t i = 0; i < rr; i++) j.out.st[i] = o->stride[i] * esize(od);
@@ -2492,6 +2500,7 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     // every input broadcasts to the result's shape (each op's operands broadcast to it)
     if (rt_t_gpu_fused(prog, in, j.n_in, o)) return o;  // large integer work on the GPU (TERN_DEVICE), same bits
     for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+    fz_plan(&j);
     j.out = operand(o, j.rank, j.shape);
     rt_kernel_par((j.size + CHUNK - 1) / CHUNK, j.size * j.n_ins, &j, fz_item);
     return j.failed ? NULL : o;
