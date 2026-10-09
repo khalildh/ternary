@@ -167,6 +167,10 @@ let X = reshape(ri8(40, 257, 2), [40, 257])
 let E = reshape(ri8(40, 300, 3), [40, 300])
 print(ck(X @ transpose(p)), ck(E @ p), ck(p @ transpose(X)), ck(transpose(p) @ transpose(E)))
 print(X @ transpose(p) == X @ transpose(d), E @ p == E @ d, p @ ri8(1, 257, 4) == d @ ri8(1, 257, 4))
+let E2 = reshape(ri8(70, 300, 5), [70, 300])                  # past the CPU's batch thresholds: decoded + SDOT
+let X2 = reshape(ri8(20, 257, 6), [20, 257])                  # below: the kernels on the packed bytes
+print(E2 @ p == E2 @ d, transpose(p) @ transpose(E2) == transpose(d) @ transpose(E2), ck(E2 @ p),
+      cast(X2 @ transpose(p), "int32") == cast(X2 @ transpose(d), "int32"), p @ transpose(X2) == d @ transpose(X2))
 """
     want, _ = interpret(src)
     exe = tmp_path / "mm"

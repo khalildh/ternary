@@ -228,7 +228,7 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
                 dxl = d
             } else {
                 let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-                dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
+                dxl = I.err_rescale(cast(qe @ L.w, "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                 c = lap(6, c)
                 flips = flips + U.update_fused(PW[site], states[site], tau, s, h.q, eta, gamma)

@@ -473,7 +473,7 @@ HINTS = [
                                             "`cast(t, \"float32\")`."),
     (r"the shape must be a list literal", "the rank is static: write the shape as a list literal, e.g. "
                                           "`reshape(t, [rows, -1])` (one -1 is inferred)."),
-    (r"tensor dtype must be|tensor rank must be", "annotate tensors as `tensor[int8, 2]`: a dtype (trit, int8, int16, "
+    (r"tensor dtype must be|tensor rank must be", "annotate tensors as `tensor[int8, 2]`: a dtype (trit, ptrit, int8, int16, "
                                                   "int32, int64, q1..q31, float32, float64) and a rank 1..6."),
     (r"do not broadcast", "shapes broadcast from the last axis: each pair of dimensions is equal or one of them "
                           "is 1; `reshape(t, [n, 1])` adds an axis."),
@@ -483,6 +483,14 @@ HINTS = [
                                                 "tensor from a mask write `cast(mask, \"int64\")`."),
     (r"isqrt: negative argument", "isqrt() is the floor square root of non-negative integers: take `abs(t)` or "
                                   "`max(t, 0)` first."),
+    (r"a ptrit tensor has rank 1 or 2", "ptrit (packed trits) holds a matrix (rank 2) or a row of one (rank 1): pack "
+                                        "each matrix of a higher-rank trit tensor separately (`cast(t[i], \"ptrit\")`) "
+                                        "or keep it as dtype trit."),
+    (r"(assign\(\)|row assignment): shape .* does not fit", "the source must broadcast to the destination's shape "
+                                                            "(its dimensions, from the last, equal or 1): slice or "
+                                                            "reshape it first, or assign into a view (`assign(t[i], row)`)."),
+    (r"trit_update(_fused)?: gradient must fit int32", "the trit update takes gradients in [-2^31, 2^31): shift them "
+                                                      "down (`rshr(g, k)`) before the update."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
 ]

@@ -78,7 +78,7 @@ static tensor_t *pk_row(const tensor_t *t, int64_t i);
 static tensor_t *pk_slice(const tensor_t *t, int64_t lo, int64_t hi);
 static tensor_t *pk_pack(const tensor_t *a, const char *what);
 static void pk_assign(tensor_t *t, const tensor_t *v, const char *what);
-static tensor_t *pk_matmul(const tensor_t *a, const tensor_t *b);
+static tensor_t *pk_matmul(const tensor_t **pa, const tensor_t **pb);
 static int64_t pk_elem(const tensor_t *t, int64_t i);
 static void pk_set_elem(tensor_t *t, int64_t i, int64_t v);
 tensor_t *rt_t_unpack(const tensor_t *t);
@@ -1677,14 +1677,32 @@ static void pk_set_elem(tensor_t *t, int64_t i, int64_t v) {
 
 // a @ b with a ptrit operand the kernels take as it is (the whole matrix W or its transpose, the other
 // operand int8-valued): W x and x W^T per vector by the forward table-lookup kernel (rt_matmul: T-MAC NEON,
-// or Metal per TERN_DEVICE), W^T e and e W by the transposed walk (rt_matvec_t: NEON or Metal). NULL:
-// another case (the caller decodes the operand and takes the general path). Shapes are checked already.
-static tensor_t *pk_matmul(const tensor_t *a, const tensor_t *b) {
+// or Metal per TERN_DEVICE), W^T e and e W by the transposed walk (rt_matvec_t: NEON or Metal). Those are
+// matrix-vector kernels (tables built per vector): from PK_BATCH_Y / PK_BATCH_DX vectors on, unless the GPU
+// takes the product, SDOT on the decoded trits is faster (examples measured at 128..768 square: 1024 vectors
+// 3-4x), so the operand is decoded (one pass over the matrix, cheap against the product) into the layout SDOT
+// reads, *pa / *pb replaced. NULL: not done here (the caller decodes any ptrit operand left and takes the
+// general path). Shapes are checked already.
+#define PK_BATCH_Y 32
+#define PK_BATCH_DX 64
+#define PK_GPU_MIN ((int64_t)1 << 27)  // TERN_DEVICE=auto: as GPU_MIN_TRIT below
+int rt_gpu_route(int64_t work, int64_t min_work);
+static tensor_t *pk_matmul(const tensor_t **pa, const tensor_t **pb) {
+    const tensor_t *a = *pa, *b = *pb;
     const tensor_t *p = a->dtype == D_PTRIT ? a : b, *x = a->dtype == D_PTRIT ? b : a;
     if (x->dtype != D_I8 && x->dtype != D_TRIT) return NULL;
     if (!pk_whole(p) && !pk_whole_t(p)) return NULL;
     const trits_t *w = p->buf->pk;
     if (!w->rows || !w->cols || !x->size) return NULL;
+    int dx = (p == a) == pk_whole_t(p);  // W^T e or e W: the transposed walk
+    int64_t nvec = x->rank == 1 ? 1 : p == a ? x->shape[1] : x->shape[0];
+    if (nvec >= (dx ? PK_BATCH_DX : PK_BATCH_Y) && !rt_gpu_route(nvec * w->rows * w->cols, PK_GPU_MIN)) {
+        tensor_t *d = pk_wrap((trits_t *)w);  // the whole matrix, decoded
+        d = rt_t_unpack(d);
+        if (p == a) *pa = pk_whole(p) ? d : rt_t_contiguous(rt_t_transpose(d, NULL));
+        else *pb = pk_whole_t(p) ? rt_t_transpose(d, NULL) : rt_t_transpose(rt_t_contiguous(rt_t_transpose(d, NULL)), NULL);
+        return NULL;  // summed axis contiguous in both: SDOT
+    }
     int64_t s[2];
     ints_t *y;
     if (p == a) {  // W (M, K) @ x, or W^T @ x: per column of x
@@ -2286,7 +2304,7 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
         FAIL("'@': shapes %s and %s do not match", x, y);
     }
     if (a->dtype == D_PTRIT || b->dtype == D_PTRIT) {  // the kernels on the packed matrix, else decoded
-        tensor_t *k = pk_matmul(a, b);
+        tensor_t *k = pk_matmul(&a, &b);
         if (k) return (int64_t)narrowed(k, to);
         a = rt_t_unpack(a), b = rt_t_unpack(b);
     }
