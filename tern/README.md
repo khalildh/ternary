@@ -693,8 +693,9 @@ Nested functions in one block may call each other in any order (mutual recursion
 to a temporary name, renamed into place):
 
 - **Runtime objects** (`TERN_RUNTIME_CACHE`, default `$TMPDIR/tern-runtime-cache`): each `rt_*`
-  runtime compiled once, keyed by a hash of its source, the files it `#include`s / `#embed`s
-  (`RUNTIME_DEPS`), the flags and the clang version.
+  runtime compiled once, keyed by a hash of its source, the local files it `#include`s /
+  `#embed`s (found by scanning the source, recursively, plus `RUNTIME_DEPS`), the flags and the
+  clang version.
 - **Linked executables** (`TERN_BINARY_CACHE`, default `$TMPDIR/tern-binary-cache`;
   `TERN_NO_BINARY_CACHE=1` turns it off; `-g` builds bypass it): keyed by everything the link
   reads: the generated assembly, the runtime objects' names (which carry their hashes), the clang

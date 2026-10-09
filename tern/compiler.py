@@ -4294,6 +4294,18 @@ RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
+def local_includes(src, seen=None):
+    """The files src pulls in with `#include "..."` / `#embed "..."`, recursively (part of the
+    runtime object's cache key, with RUNTIME_DEPS)."""
+    seen = set() if seen is None else seen
+    for name in re.findall(r'^\s*#\s*(?:include|embed)\s+"([^"]+)"', src.read_text(), re.M):
+        dep = src.parent / name
+        if dep.is_file() and dep not in seen:
+            seen.add(dep)
+            local_includes(dep, seen)
+    return seen
+
+
 def runtime_object(src):
     """The runtime compiled to an object file, cached by a hash of its source, flags and clang.
 
@@ -4301,7 +4313,7 @@ def runtime_object(src):
     is most of the per-build time. Safe under parallel builds: objects are written to a
     temporary name and renamed into place."""
     flags = CFLAGS + (OBJCFLAGS if src.suffix == ".m" else [])
-    deps = b"".join(d.read_bytes() for d in RUNTIME_DEPS.get(src, []))
+    deps = b"".join(d.read_bytes() for d in sorted({*RUNTIME_DEPS.get(src, []), *local_includes(src)}))
     key = hashlib.sha256(src.read_bytes() + deps + " ".join(flags).encode() + _clang_version().encode()).hexdigest()[:16]
     obj = RUNTIME_CACHE / f"{src.stem}-{key}.o"
     if not obj.exists():
