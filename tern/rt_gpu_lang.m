@@ -365,6 +365,17 @@ static char *fused_msl(const int64_t *prog) {
             case 17: e = [NSString stringWithFormat:@"((%s + 2L) %% 3L - 1L)", a]; break;
             case 18: e = [NSString stringWithFormat:@"(%s < 0 ? (long)(0UL - (ulong)%s) : %s)", a, a, a]; break;
             case 19: e = [NSString stringWithFormat:@"(long)((%s > 0) - (%s < 0))", a, a]; break;
+            case 21:  // bitlen: bits of |v|
+                e = [NSString stringWithFormat:@"(%s == 0 ? 0L : 64L - (long)clz(%s < 0 ? 0UL - (ulong)%s : (ulong)%s))",
+                     a, a, a, a];
+                break;
+            case 41: e = [NSString stringWithFormat:@"(%s != 0 ? %s : %s)", a, b, cc]; break;  // where
+            case 56: e = [NSString stringWithFormat:@"(long)(%s < %s)", a, b]; break;  // comparisons: 0 / 1
+            case 57: e = [NSString stringWithFormat:@"(long)(%s <= %s)", a, b]; break;
+            case 58: e = [NSString stringWithFormat:@"(long)(%s > %s)", a, b]; break;
+            case 59: e = [NSString stringWithFormat:@"(long)(%s >= %s)", a, b]; break;
+            case 60: e = [NSString stringWithFormat:@"(long)(%s == %s)", a, b]; break;
+            case 61: e = [NSString stringWithFormat:@"(long)(%s != %s)", a, b]; break;
             case 32: case 33:
                 [s appendFormat:@"    if (%s < 0) { atomic_store_explicit(err, 1u, memory_order_relaxed); return; }\n", b];
                 if (op == 32) e = [NSString stringWithFormat:@"rshr_i(%s, %s)", a, b];

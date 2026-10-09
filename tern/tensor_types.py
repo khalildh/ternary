@@ -20,19 +20,27 @@ import os
 
 from . import parser as P
 from .runtime import TernError
-from .tensor import FLOATS, MAX_RANK, code, is_dtype, matmul_dtype, qbits
+from .tensor import CMPS, FLOATS, MAX_RANK, code, is_dtype, matmul_dtype, qbits
 
 C = None  # tern.compiler (or __main__ when run as a script): set by compiler.py once loaded
 FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no fusion (for measuring)
 
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
-       "tsum", "tmax", "tmin", "targmax"}
+       "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "scatter_add", "rand32", *CMPS}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
-UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19}  # fused op codes (rt_tensor.c F_*); unfused: code - 16
-F_NEG, F_RSHR, F_SHL, F_CLAMP, F_CAST = 16, 32, 33, 40, 48
+UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19, "isqrt": 20, "bitlen": 21}  # fused op codes (rt_tensor.c
+# F_*); unfused (rt_t_unary): code - 16
+F_NEG, F_RSHR, F_SHL, F_CLAMP, F_WHERE, F_CAST = 16, 32, 33, 40, 41, 48
+CMP_CODES = {n: i for i, n in enumerate(CMPS)}  # rt_t_compare op codes (lt le gt ge eq ne); fused: F_LT + code
+F_LT = 56
+
+
+def cmp_scalar_dtype(d):
+    """The dtype a scalar operand of a comparison becomes: compared exactly (int64 / float64), qN raw."""
+    return "float64" if d in FLOATS else d if qbits(d) else "int64"
 
 
 DONE = ("done", (), None, None, "a solved constraint")  # solve_in_place placeholder: always holds
@@ -186,7 +194,8 @@ class TensorChecker:
         """The tensor builtins (FNS)."""
         what = f"{name}()"
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
-                 "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2}.get(name, 1)
+                 "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
+                 "scatter_add": 3, "rand32": 3, **{c: 2 for c in CMPS}}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -220,6 +229,11 @@ class TensorChecker:
             t = self.expr(args[0])
             n = self.shape_arg(args[1], what)
             return self.tensor_deferred("reshape", (t,), n, pos, what)
+        if name == "rand32":
+            n = self.shape_arg(args[0], what)
+            for a in args[1:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return TensorT("int64", n)
         if name == "transpose":
             t = self.expr(args[0])
             n = None
@@ -235,6 +249,14 @@ class TensorChecker:
                 self.unify(self.expr(a), C.INT, a.pos)
             return self.tensor_deferred("same", (t,), "int", pos, what)
         ts = [self.expr(a) for a in args]
+        if name in CMPS:
+            return self.tensor_deferred("cmp", tuple(ts), name, pos, what)
+        if name == "where":
+            return self.tensor_deferred("where", tuple(ts), None, pos, what)
+        if name in ("isqrt", "bitlen"):
+            return self.tensor_deferred("same", tuple(ts), "int", pos, what)
+        if name == "scatter_add":
+            return self.tensor_deferred("scatter", tuple(ts), None, pos, what)
         if name in ("rshr", "shl"):
             return self.tensor_deferred("shift", tuple(ts), None, pos, what)
         if name == "floordiv":
@@ -271,6 +293,20 @@ class TensorChecker:
     # -- the rules
     def tensor_rule(self, rule, data, args, pos, what):
         infos = [tinfo(a) for a in args]
+        if rule == "cmp":  # the operand rules of a binary op; a 0 / 1 trit result
+            res = self.tensor_rule("binop", data, args, pos, what)
+            return None if res is None else TensorT("trit", tinfo(res)[1])
+        if rule == "where":
+            m, a, b = args
+            if isinstance(m, C.TVar):
+                return None
+            if infos[0] is None or is_float(infos[0][0]):
+                raise TernError(f"{what}: the mask must be an integer tensor, got {C.show_type(m)}", pos)
+            if infos[1] is None and infos[2] is None and not (isinstance(a, C.TVar) or isinstance(b, C.TVar)):
+                raise TernError(f"{what}: one of the two values must be a tensor (a 0 / 1 mask as numbers: "
+                                f"cast(mask, \"int64\"))", pos)
+            res = self.tensor_rule("binop", "where", [a, b], pos, what)
+            return None if res is None else TensorT(tinfo(res)[0], max(tinfo(res)[1], infos[0][1]))
         if rule in ("binop",):
             a, b = args
             ia, ib = infos
@@ -349,6 +385,17 @@ class TensorChecker:
             if is_float(s[0]):
                 raise TernError(f"{what}: the shift must be an int or an integer tensor, got {args[1]}", pos)
             return TensorT(t[0], max(t[1], s[1]))
+        if rule == "scatter":
+            (dt, rt), i, sv = infos
+            if i is None or is_float(i[0]):
+                raise TernError(f"scatter_add(): indices must be an integer tensor, got {C.show_type(args[1])}", pos)
+            if sv is None or sv[0] != dt:
+                raise TernError(f"scatter_add() between {args[0]} and {C.show_type(args[2])}: dtypes differ "
+                                f"(convert with cast)", pos)
+            if sv[1] != i[1] + rt - 1:
+                raise TernError(f"scatter_add(): src must have rank {i[1] + rt - 1} (rank(idx) + rank(t) - 1), "
+                                f"got {sv[1]}", pos)
+            return args[0]
         if rule == "take":
             (dt, rt), i = infos
             if i is None or is_float(i[0]):
@@ -467,8 +514,16 @@ class TensorGen:
 
     def tensor_builtin(self, name, args):
         ts = [self.type(a) for a in args]
-        if name in ("abs", "sign"):
-            return self.tcall("_rt_t_unary", [args[0], ("imm", 2 if name == "abs" else 3)])
+        if name in ("abs", "sign", "isqrt", "bitlen"):
+            return self.tcall("_rt_t_unary", [args[0], ("imm", UNARY_F[name] - F_NEG)])
+        if name in CMPS:
+            d = (tinfo(ts[0]) or tinfo(ts[1]))[0]
+            sd = cmp_scalar_dtype(d)
+            return self.tcall("_rt_t_compare", [self.toperand(args[0], sd), self.toperand(args[1], sd),
+                                                ("imm", CMP_CODES[name])])
+        if name == "where":
+            d = (tinfo(ts[1]) or tinfo(ts[2]))[0]
+            return self.tcall("_rt_t_where", [args[0], self.toperand(args[1], d), self.toperand(args[2], d)])
         if name in ("min", "max", "floordiv"):
             d = (tinfo(ts[0]) or tinfo(ts[1]))[0]
             return self.tcall("_rt_t_binary", [self.toperand(args[0], d), self.toperand(args[1], d),
@@ -531,8 +586,12 @@ class TensorGen:
                 return ("un", UNARY_F[op], [operand])
             case P.Call(func=P.Name(name=name), args=args) if (
                     name not in self.ck.funcs and self.resolve(name) is None):
-                if name in ("abs", "sign") and len(args) == 1:
+                if name in ("abs", "sign", "isqrt", "bitlen") and len(args) == 1:
                     return ("un", UNARY_F[name], args)
+                if name in CMPS and len(args) == 2:
+                    return ("cmp", F_LT + CMP_CODES[name], args)
+                if name == "where" and len(args) == 3:
+                    return ("where", F_WHERE, args)
                 if name in ("min", "max", "floordiv") and len(args) == 2:
                     return ("bin", BINOPS[name], args)
                 if name == "clamp":
@@ -564,6 +623,11 @@ class TensorGen:
             d = tinfo(self.type(n))[0]
             if kind == "shift":
                 refs = [value(operands[0], d), value(operands[1], "int64")]
+            elif kind == "cmp":  # scalars compare exactly: int64 / float64 (qN raw)
+                sd = cmp_scalar_dtype(next(tinfo(self.type(a))[0] for a in operands if is_tensor(self.type(a))))
+                refs = [value(a, sd) for a in operands]
+            elif kind == "where":
+                refs = [value(operands[0], None), value(operands[1], d), value(operands[2], d)]
             else:
                 refs = [value(a, d) for a in operands]
             src = self.slot_dtype(refs[0], leaves, ins)
@@ -607,6 +671,10 @@ class TensorGen:
                 self.emit(*C.mov_imm("x1", op - F_NEG), "bl _rt_t_unary")
             elif op == F_CLAMP:
                 self.emit("bl _rt_t_clamp")
+            elif op == F_WHERE:
+                self.emit("bl _rt_t_where")
+            elif op >= F_LT:
+                self.emit(*C.mov_imm("x2", op - F_LT), "bl _rt_t_compare")
             elif op in (F_RSHR, F_SHL):
                 self.emit("bl _rt_t_rshr" if op == F_RSHR else "bl _rt_t_shl")
             else:

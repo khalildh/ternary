@@ -2074,8 +2074,36 @@ type broadcasts and is first cast to the dtype): `+ - * /` (integer `/` rounds t
 toward zero, like ints), unary `-`, `& | rot` (trit), `abs`, `sign`, `min(a, b)`, `max(a, b)`,
 `clamp(t, lo, hi)`, `floordiv(a, b)` (integers, floor), `rshr(t, s)` (integers: (v + 2^(s-1)) >> s,
 round half up; s an int or an integer tensor; s ≥ 64 gives 0), `shl(t, s)` (×2^s, saturating /
-wrapping), `rshr_sr(t, s, seed, ctr)` (stochastic: (v + random s-bit) >> s). `a == b`, `a != b`
-compare whole tensors (same shape and elements) and give logic.
+wrapping), `rshr_sr(t, s, seed, ctr)` (stochastic: (v + random s-bit) >> s), `isqrt(t)` (integers:
+floor square root, exact; a negative element is an error), `bitlen(t)` (integers: the bits of |v|,
+0 for 0). `a == b`, `a != b` compare whole tensors (same shape and elements) and give logic.
+
+**Comparisons and `where`** (elementwise, broadcasting, fusable): `lt(a, b)`, `le`, `gt`, `ge`, `eq`,
+`ne` give a **trit mask**: 1 where the comparison holds, 0 elsewhere (`tsum(m)` counts, `cast(m,
+"int64")` makes numbers). Values are compared exactly: a scalar operand is *not* saturated into the
+dtype (`lt(x8, 1000)` is all 1s), floats compare as IEEE (a nan is unequal to everything).
+`where(mask, a, b)` takes a from where the integer mask is nonzero, else b; one of a, b may be a
+scalar of the element type.
+
+**Gather / scatter, random.** `take(table, idx)` gathers rows (above); `scatter_add(t, idx, src)` is
+its adjoint: a copy of t with each row `src[i]` added to row `t[idx[i]]` (repeated indices add up;
+`shape(src) = shape(idx) + shape(t)[1..]`). Integer sums are exact in int64 and saturated to the dtype
+once at the end; float rows are added in index order. `rand32([shape], seed, ctr)` is an int64 tensor
+of uniform 32-bit integers from the counter-based PRNG (element i, row-major, is
+`lowbias32((i + key) mod 2^32)` with `key = prng_key(seed, ctr)`, the stream of `cast_sr` and of the
+integer trainer's stochastic rounding): reproducible and independent of threads.
+
+```tern
+let a = tensor([[1, -2, 3], [127, -128, 0]], "int8")
+print(gt(a, 0), tsum(cast(lt(a, 0), "int64")), where(lt(a, 0), 0, a))
+# expect: <tensor trit [2, 3]: [[1, 0, 1], [1, 0, 0]]> <tensor int64 [2]: [1, 1]> <tensor int8 [2, 3]: [[1, 0, 3], [127, 0, 0]]>
+let n = tensor([0, 15, 16, 4611686018427387904], "int64")
+print(isqrt(n), bitlen(n), bitlen(tensor([-128, 127], "int8")))
+# expect: <tensor int64 [4]: [0, 3, 4, 2147483648]> <tensor int64 [4]: [0, 4, 5, 63]> <tensor int8 [2]: [8, 7]>
+let dE = scatter_add(zeros("int64", [4, 2]), tensor([1, 3, 1], "int64"), tensor([[1, 2], [3, 4], [10, 20]], "int64"))
+print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3], 7, 2))
+# expect: <tensor int64 [4, 2]: [[0, 0], [11, 22], [0, 0], [3, 4]]> true false
+```
 
 **Reductions** over the last axis (rank r → rank r-1; a rank-1 tensor gives a scalar): `tsum`
 (integer dtypes sum into int64, wrapping), `tmax`, `tmin`, `targmax` (the first maximum, int64).
@@ -2089,8 +2117,9 @@ dtypes (trit, int8 ... int64) give **int64** (exact, wrapping); float operands n
 and give it, summed over k as a left fold; qN: cast first. It dispatches on dtypes and layout to
 the existing kernels, with identical results: `trit @ int8` runs the table-lookup NEON BitLinear
 kernel (a transposed trit view: the transposed kernel; with `TERN_DEVICE=gpu` / `auto`, large
-batches the Metal kernels), `int8 @ int8` vector products use SDOT, the rest a threaded int64 /
-float loop (every output computed by one thread in the fixed order).
+batches the Metal kernels), `int8 @ int8` (and trit) products whose summed axis is contiguous in
+both operands (e.g. `x @ transpose(w)`, rows of both) use SDOT, the rest a threaded int64 / float
+loop (every output computed by one thread in the fixed order).
 
 ```tern
 let w = tensor([[1, 0, -1], [1, 1, 1]], "trit")
@@ -2144,5 +2173,8 @@ With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MI
 are identical on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
 that do not broadcast) are reported at the operator that fails, as without fusion.
 
-Limits (for now): ranks 1 to 6; no elementwise comparisons / `where`, no concatenation (write
-into a view of a `zeros` result instead), no tensors in `parallel for` bodies or across tasks.
+Comparisons, `where`, `isqrt` and `bitlen` fuse too (`where(gt(x, 0), x, 0)` is one pass; on the
+GPU except `isqrt`).
+
+Limits (for now): ranks 1 to 6; no concatenation (write into a view of a `zeros` result instead),
+no tensors in `parallel for` bodies or across tasks.

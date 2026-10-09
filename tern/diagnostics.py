@@ -474,6 +474,14 @@ HINTS = [
                                                   "int32, int64, q1..q31, float32, float64) and a rank 1..6."),
     (r"do not broadcast", "shapes broadcast from the last axis: each pair of dimensions is equal or one of them "
                           "is 1; `reshape(t, [n, 1])` adds an axis."),
+    (r"where\(\): the mask must be", "a mask is an integer tensor (nonzero = take the first value): build it with "
+                                     "`lt` / `le` / `gt` / `ge` / `eq` / `ne`, or `cast(t, \"int8\")` a float tensor first."),
+    (r"one of the two values must be a tensor", "where() takes its dtype from a tensor value; for a 0 / 1 number "
+                                                "tensor from a mask write `cast(mask, \"int64\")`."),
+    (r"isqrt: negative argument", "isqrt() is the floor square root of non-negative integers: take `abs(t)` or "
+                                  "`max(t, 0)` first."),
+    (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
+                              "shape(idx) + shape(t)[1..] (one row of t per index)."),
 ]
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 
