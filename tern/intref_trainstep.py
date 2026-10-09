@@ -68,7 +68,7 @@ class HP:
     eval_windows: int = 32      # validation windows of T tokens (a multiple of B)
     err_dw: int = 0             # weight-gradient errors: 0 int8 (iqerr8w + outer_acc8), 1 ternary (iqerr3 + outer_acc)
     params: int = 0             # non-ternary rule: 0 integer SR (tern/intref_params.py), 1 sign-SGD placeholder
-    lr: int = 6442451           # integer SR step size, Q32 (1.5e-3, phase2's AdamW peak)
+    lr: int = 402653            # integer SR step size, Q32: 1.5e-3 / 16 (phase2's AdamW peak 1.5e-3 diverged here)
     wd_div: int = 10            # embedding weight decay = 1 / wd_div (lrwd = lr / wd_div): 0.1
 
 

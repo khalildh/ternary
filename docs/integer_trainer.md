@@ -159,10 +159,38 @@ gains, scales, tables) and identical trit-update states (accumulators, t, flips,
 `TERN_THREADS` = 1, 2, 4, 10 (multicore kernels). `tests/test_train_int.py` repeats this on a
 synthetic stream (vocab 40) and checks that the loss falls over 30 steps.
 
-RESULTS_PLACEHOLDER
+**Learning** (smoke preset: vocab 8192, dim 128, 2 layers, 4 heads, ffn 352; TinyStories; B × T =
+8 × 128, 600 steps = 0.6M tokens, warmup 60, cosine; validation = the first 32 windows of 128 tokens
+of valid.bin; same batches for every run (the LCG starts)). Integer runs: compiled
+`examples/train_int.tern`, int8 dW errors, `uv run python -m phase2.check_train_int train --steps 600
+--batch 8 --seq 128 --warmup 60 --eval-every 50 --eval-windows 32 [--params 1] [--lr N]`. MLX: phase2's
+fused latent-free trainer (trit2 accumulator, gamma 3e-3, tau 0.05, fp32 AdamW lr 1.5e-3 for the
+float params, f32 compute), `... mlx` with the same arguments. Validation loss (nats/token):
+
+| step | MLX fp32 AdamW | integer, sign-SGD placeholder (`params = 1`) | integer, integer SR (`params = 0`, lr/16) |
+|---:|---:|---:|---:|
+| 0 | 9.027 | 9.058 | 9.058 |
+| 50 | 6.041 | 6.412 | 8.385 |
+| 100 | 5.712 | 5.545 | 7.690 |
+| 150 | 5.124 | 5.348 | 7.093 |
+| 200 | 4.712 | 5.229 | 6.655 |
+| 300 | 4.396 | 5.188 | 6.102 |
+| 400 | 4.276 | 5.134 | 5.830 |
+| 500 | 4.212 | 5.069 | 5.704 |
+| 600 | 4.165 | SIGNSGD600 | 5.651 |
+
+The integer trainer learns (9.06 → 5.07 / 5.65 in 0.6M tokens, no float anywhere at run time) but
+trails the float trainer by ~0.9 nats (sign-SGD) / ~1.5 nats (SR at lr/16) at 500–600 steps. The
+integer SR rule at its MLX-tuned lr (1.5e-3) diverged at step 39 and at lr/4 at step 119 (gradients
+saturated int32, then `iqerr8` rejected the −2^31 value); lr/16 is stable but slow, so `HP.lr`
+defaults to 1.5e-3/16. A smoke run with a per-call power-of-two gradient unit (instead of the fixed
+`isat_shr` units) was unstable too (val 6.38 → 8.46 → 6.22, 21807 saturations). Likely contributors
+(open): the scale and gain updates (a one-element tensor normalized by its own RMS moves by ≈ lr
+every step, 10 % of a BitLinear scale per step at lr 1.5e-3), no global gradient clipping (MLX clips
+the float grads to norm 1), the error quantization noise, and the iqerr8w per-call scale.
 
 **Throughput** (compiled, M4 Pro shared with other agents' jobs at load average 40–97, so
-wall-clock numbers are pessimistic and noisy): smoke, B × T = 8 × 128: 380–890 tokens/s; 16 × 256:
+wall-clock numbers are pessimistic and noisy): smoke, B × T = 8 × 128: 380–2170 tokens/s (2170 at the lowest load); 16 × 256:
 1100 tokens/s. Profile at 16 × 256 (ternary dW then): head backward (exact int64 products,
 2·N·V·D) ≈ 40 %, trit update ≈ 11 %, error quantizers (single-threaded) ≈ 7 %, matvec_t 4 %,
 attention backward 3 %, forward ≈ 10 %. The 91M model (12 layers, D = 768) at 2 × 256 runs at
