@@ -7,15 +7,17 @@ description: Write, read, debug, run or compile programs in the tern language (.
 
 tern is a ternary-native language with **no training data**: don't guess syntax from Python /
 Rust / C. The complete reference, with tested examples, is `docs/LANGUAGE.md` — read its
-Pitfalls section (§1) before writing tern code, and look up builtins in §13.
+Pitfalls section (§1) before writing tern code, and look up builtins in §14 (strings §11,
+modules §15, C FFI §16, tasks/channels §17, parallel loops §18, model kernels §19, error
+messages §26, runnable idioms §27; maps §22, Result and `?` §23).
 
 ## Commands
 
 ```sh
-uv run python -m tern prog.tern                  # interpreter (positioned runtime errors + hints)
+uv run python -m tern prog.tern [args]          # interpreter (positioned runtime errors + hints)
 uv run python -m tern.check prog.tern            # type-check only (compiler's checker), fix hints
 uv run python -m tern.check prog.tern --json     # [{file, line, col, message, hint, severity}]
-uv run python -m tern.compiler prog.tern --run   # native ARM64 build + run (prog next to the file)
+uv run python -m tern.compiler prog.tern --run [-- args]   # native ARM64 build + run (prog next to the file)
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap a compiled program's run time
 uv run pytest -q tests                           # all tests (parallel); -n0 to debug one
 TERN_GC_STRESS=1 uv run pytest -q tests          # collect on every allocation in compiled code
@@ -23,6 +25,8 @@ TERN_GC_STRESS=1 uv run pytest -q tests          # collect on every allocation i
 
 Loop for writing a program: write → `tern.check` (fix every error; read the hint) → run in the
 interpreter → run compiled → compare outputs. A program must behave the same in both.
+(`tern.check` runs only the type checker: a few code-generation errors, such as more than 8
+call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 
 ## Pitfalls (the ones that bite most)
 
@@ -38,10 +42,43 @@ interpreter → run compiled → compare outputs. A program must behave the same
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).
 - No implicit numeric conversion (`1 + 1.5` is an error): `float(n)`, `int(x)` (rounds).
   No exponent float literals (`1e5` is an error).
-- `a[i] = v` works on lists/ints/floats (shared by aliases) and tvec variables (value semantics: rebinds v); slices `a[lo..hi]` (half-open, new value); no `+=`, no lambdas. Loops: `while`, `for i in lo..hi` (half-open), `for x in xs` (list/ints/floats/tvec/str bytes; length taken at loop start), `break`/`continue` (statements only, not in parallel bodies). Strings: `+`, `==`,
-  byte indexing, `str`/`format`; math, files, args, random, time are builtins (README "Standard library").
-- Compiled code can't `print` a list (print elements). Functions return only via `return expr`.
-- `match` must be exhaustive (`_` for ints).
+- `a[i] = v` works on lists / ints / floats (aliases see it) and tvec variables (value
+  semantics: rebinds v); slices `a[lo..hi]` (half-open, a new value); no `+=`, no lambdas. Loops: `while`,
+  `for i in lo..hi` (half-open), `for x in xs` (list/ints/floats/tvec/str bytes; length taken at
+  loop start), `break` / `continue` (statements, not in parallel bodies). Maps / sets are
+  builtins (`map_new`, `map_set`, `map_get` → Option; no `m[k]`).
+- Runtime errors can't be caught: use `try_parse_int` / `try_read_file` / `try_get` (Result /
+  Option) and `x?` inside functions; `unwrap`, `expect`, `panic` stop the program.
+- Strings are UTF-8 **bytes**: `+`, comparisons, `len`/`s[i]` (an int byte), `substr`, `str(x)`,
+  `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
+- Compiled code can't `print`/`str` a list (print elements). Functions return only via
+  `return expr`; compiled calls take at most 8 arguments.
+- `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
+  `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
+  capture mutable variables or lists (pass them as arguments).
+- User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
+  records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
+  binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.
+- Don't hand-roll sorting / queues: the prelude has `sort(l)` (in place, stable; `sorted(l)` for
+  a copy), `sort_by(l, cmp)` (cmp returns a trit), `sort_key`, `binary_search` (→ Option),
+  `map` / `filter` / `fold` / `range` / `sum` / `zip` / `slice` / `concat` / `has` / `list_eq`,
+  `deque_*` and `heap_*`, builtin `pop(l)` (LANGUAGE.md §24). `<=>` doesn't order tuples:
+  `sort_by` with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`. Lists have no `==` (`list_eq`).
+
+## Writing tests in tern
+
+A test file (`test_*.tern` or `*_test.tern`) has top-level `fn test_<name>()` functions (no
+parameters) using `assert(cond, "msg")`, `assert_eq(a, b)`, `assert_ne(a, b)`,
+`assert_list_eq(a, b)` (lists) or `panic("msg")`; failures report `file:line:col` and both values.
+
+```sh
+uv run python -m tern.test path/to/tests/            # interpreter: PASS / FAIL per test, exit 1 on failure
+uv run python -m tern.test --compiled path/to/tests/ # the same, natively compiled; -k NAME, -v for output
+```
+
+A failing test ends only itself (the runner reruns the file's top-level code for the remaining
+tests), so keep top-level statements to setup without side effects. Run both modes: they must
+report the same results (LANGUAGE.md §25).
 
 ## Working on the implementation
 

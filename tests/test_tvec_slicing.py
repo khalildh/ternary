@@ -260,6 +260,14 @@ while i < 300 {
     i = i + 1
 }
 print(tvec_count(big, '-'), tvec_count(snap, '-'), tvec_count(half, '-'))
+let fv = tvec(['+', '-', '0'])
+let seen = 0
+for t in fv {
+    fv[0] = '0'
+    if t == '+' { seen = seen + 1 }
+}
+for k in 0..3 { fv[k] = '-' }
+print(seen, fv)
 let p = big
 big[0] = '+'
 print(tvec_count(p, '-'), tvec_count(big, '-'), p[0], big[0])
@@ -273,7 +281,8 @@ def test_aliasing_differential(tmp_path):
     assert out[1] == 0
     lines = out[0].splitlines()
     assert lines[0] == "<tvec 4:-0-+> <tvec 4:-0+->"
-    assert lines[-2] == "300 0 151"
+    assert lines[-3] == "300 0 151"
+    assert lines[-2] == "1 <tvec 3:--->"  # the loop iterates the tvec as it was at loop start
     assert lines[-1] == "300 299 '-' '+'"
 
 

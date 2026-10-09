@@ -88,6 +88,7 @@ RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, in
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
 RUNTIME_INT_TRAIN_C = Path(__file__).with_name("rt_int_train.c")  # batched integer forward for training
 RUNTIME_INT_BWD_C = Path(__file__).with_name("rt_int_bwd.c")  # integer backward ops (tern/intref_bwd.py)
+RUNTIME_INT_STEP_C = Path(__file__).with_name("rt_int_step.c")  # float-free trainer support (tern/intops_step.py)
 RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer update of non-ternary params
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
@@ -171,7 +172,7 @@ RECORDS = {
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
-STD_POLY = {"str", "format", "shuffle", "abs", "min", "max"}
+STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
 PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
@@ -369,6 +370,12 @@ class Checker:
         "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT, INT], "igrads"),
         "iaddc": ([INTS, INTS], INTS), "isat_count": ([], INT), "iqerr8": ([INTS, INT, INT, INT], "igrads"),
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
+        # float-free trainer support (tern/rt_int_step.c, tern/intops_step.py); each lowers to `bl _rt_<name>`
+        "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
+        "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
+        "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
+        "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
+        "iembed_put": (["imodel", INTS, INTS], INT), "iset_scale": (["ibitlinear", INT], INT),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
@@ -511,6 +518,11 @@ class Checker:
                 self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "slice":  # obj[lo..hi]: the same type
+            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
+                self.unify(ts[1], t, pos)
+            else:
+                raise TernError(f"cannot slice {show_type(t)}", pos)
         elif kind_ == "iter":  # for x in collection: x's type
             if isinstance(t, tuple) and t[0] == "list":
                 self.unify(ts[1], t[1], pos)
@@ -523,11 +535,6 @@ class Checker:
             else:
                 raise TernError(f"for: cannot iterate over {show_type(t)} (a list, ints, floats, tvec or str; "
                                 f"or a range lo..hi)", pos)
-        elif kind_ == "slice":  # obj[lo..hi]: the same type
-            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
-                self.unify(ts[1], t, pos)
-            else:
-                raise TernError(f"cannot slice {show_type(t)}", pos)
         elif kind_ == "tindex":
             if not (isinstance(t, tuple) and t[0] == "tup"):
                 raise TernError(f"cannot take .{extra} of {show_type(t)}", pos)
@@ -1728,18 +1735,22 @@ class Checker:
                 raise TernError("format() needs a template string", pos)
             self.unify(self.expr(args[0]), STR, args[0].pos)
             for a in args[1:]:
-                self.allow(self.expr(a), PRINTABLE, a.pos, "format()")
+                self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "format()")
             return STR
         arity = 2 if name in ("min", "max") else 1
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "str":
-            self.allow(ts[0], PRINTABLE, pos, f"{name}()")
+            self.allow(ts[0], (*PRINTABLE, "adt", "tup"), pos, f"{name}()")
             return STR
         if name == "shuffle":
             self.unify(ts[0], ListT(TVar()), pos)
             return UNIT
+        if name == "pop":  # removes and returns a list's last item
+            item = TVar()
+            self.unify(ts[0], ListT(item), pos)
+            return item
         if arity == 2:
             self.unify(ts[0], ts[1], pos)
         self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
@@ -2264,7 +2275,7 @@ class CodeGen(DataGen):
 
     # -- program
     def program(self, prog):
-        self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)  # copy-on-write tvec loads
+        self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)
         globals_ = {}
         self.scopes = [globals_]
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
@@ -2399,13 +2410,15 @@ class CodeGen(DataGen):
         """_tern_pos_table: {return address, line, col, file} per call site (rt_error in tern/rt.c);
         _tern_pos_files: file names by number, NULL for the main file (its errors are "line:col: msg",
         an imported module's "file:line:col: msg", as the interpreter's)."""
-        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites]
+        # prelude call sites are left out, so an error inside a prelude function (a failed assert,
+        # slice bounds) is reported at the call that entered the prelude, as the interpreter does
+        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites if pos[2:] != (D.PRELUDE_FILE,)]
         names = sorted(self.files.items(), key=lambda kv: kv[1])
         out = [".section __TEXT,__cstring"]
         out += [f"l_posfile{no}: .asciz {asm_string(f)}" for f, no in names if f]
         out += [".section __DATA,__const", ".p2align 3", ".globl _tern_pos_files", "_tern_pos_files:", "    .quad 0"]
         out += [f"    .quad l_posfile{no}" if f else "    .quad 0" for f, no in names]
-        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(self.pos_sites)}"]
+        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(sites)}"]
         out += [".globl _tern_pos_table", "_tern_pos_table:"]
         for label, pos, no in sites:
             out += [f"    .quad {label}", f"    .long {pos[0]}, {pos[1] | no << 20}"]
@@ -3436,6 +3449,8 @@ class CodeGen(DataGen):
             self.show(t)
         elif name == "shuffle":
             self.emit("bl _rt_shuffle", "mov x0, #0")
+        elif name == "pop":
+            self.emit("bl _rt_list_pop")
         elif t == FLOAT:  # Python's min / max: the second only if strictly smaller / larger
             self.emit(*{"abs": ["fmov d0, x0", "fabs d0, d0", "fmov x0, d0"],
                         "min": ["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, mi"],
@@ -3478,6 +3493,9 @@ class CodeGen(DataGen):
         """x0 = the print text of the t value in x0, as a str."""
         if t in (INT, TRIT, LOGIC, FLOAT):
             self.emit(f"bl _rt_show_{t}")
+        elif isinstance(t, tuple):  # a record / sum / tuple value: its print helper
+            h = self.helper("print", t)
+            self.emit("mov x1, x0", f"adrp x0, {h}@PAGE", f"add x0, x0, {h}@PAGEOFF", "bl _rt_show_via")
         elif t != STR:  # rt_print_<t> into a memory stream
             self.emit("mov x1, x0", f"adrp x0, _rt_print_{t}@PAGE", f"add x0, x0, _rt_print_{t}@PAGEOFF", "bl _rt_show_via")
 
@@ -3749,7 +3767,7 @@ def compile_source(src, path=None):
 
 # Builtins that read a tvec argument without keeping a reference to it.
 BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
-                      "tvec_any"}
+                      "tvec_any", "tvec_dot"}
 
 
 def tvec_borrows(prog, checker):
@@ -3767,6 +3785,8 @@ def tvec_borrows(prog, checker):
             bound.add(n.name)
         elif isinstance(n, P.Func):
             bound.update([n.name, *n.params])
+        elif isinstance(n, P.For):
+            bound.add(n.var)
     for n in nodes:
         reads = []
         if isinstance(n, P.SetIndex) and isinstance(n.obj, P.Name):
@@ -3790,7 +3810,7 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C,
-            RUNTIME_INT_PARAMS_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]

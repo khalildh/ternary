@@ -53,6 +53,16 @@ def interp_error(src):
     ("print(1 < 2 <=> true)", "comparisons don't chain", None),
     ("print('+' * '+')", "'*' is not defined on trit", "int(t)"),
     ("let x = 3\nfn f(a, b) { return a }\nprint(f(x))", "f() takes 2 arguments, got 1", "exactly"),
+    ('print("n = " + 3)', "type mismatch: str vs int", "str(n)"),
+    ("print(sqrt(4))", "type mismatch: int vs float", "float(n)"),
+    ('print("a\\qb")', "unknown escape", "chr(code)"),
+    ("let c = chan()\nsend(c, 1)\nlet r = try_recv(c)\nif r.ok { print(1) }", ".ok may be unknown", "match r.ok"),
+    ("let c = chan()\nlet r = try_recv(c)\nprint(r.value)", ".value of a recv result", "true` arm"),
+    ("let n = 0\nfn f(c) { send(c, n) }\nn = 1\nlet c = chan()\nlet t = spawn f(c)", "the task would share",
+     "spawn argument"),
+    ("extern fn labs(x: int) -> int\nlet f = labs", "can only be called", "wrap the call"),
+    ("let s = 0\nparallel for i in 0..3 { s = s + i }", "declared outside the loop", "parallel sum"),
+    ("let s = \"abc\"\ns[0] = 1", "strings are immutable", "substr"),
 ])
 def test_checker_hints(src, message, hint):
     d = checked(src)
@@ -72,11 +82,29 @@ def test_checker_hints(src, message, hint):
     ("let i = 0\nfor i { }", "expected end of statement", "lo..hi"),
     ("fn f() {\n    break\n}", "outside a loop", "return"),
     ("for x in 5 {\n    print(x)\n}", "cannot iterate over int", "0..n"),
+    ("print(sqrt(4))", "sqrt() got int", "sqrt(4.0)"),
+    ('print(format("{} {}", 1))', "format(): more {} than arguments", "one argument per"),
+    ('print(parse_int(" 1"))', "cannot parse", "trim"),
+    ("let c = chan()\nclose(c)\nsend(c, 1)", "send on a closed channel", "try_recv"),
+    ("let c = chan()\nprint(recv(c))", "deadlock", "recv_timeout"),
+    ('print(join(["a"]))', "join() needs a task", "separator"),
+    ('print(substr("é", 0, 1))', "character boundary", "find()"),
 ])
 def test_interpreter_hints(src, message, hint):
     d = interp_error(src)
     assert message in d.message
     assert d.hint and hint in d.hint, d.hint
+
+
+@pytest.mark.parametrize("message,hint", [
+    # code generation errors (not raised by the checker alone)
+    ("f(): the compiler passes at most 8 arguments", "list"),
+    ("gpu parallel for: float values are not supported on the GPU (Metal has no f64)", "Metal"),
+    ("cannot find C function 'nope'", "extern \"m\""),
+])
+def test_message_hints(message, hint):
+    h = D.hint_for(message)
+    assert h and hint in h, h
 
 
 def test_render_has_caret_and_hint():
