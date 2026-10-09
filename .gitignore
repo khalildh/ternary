@@ -8,3 +8,5 @@ build/
 .claude/*
 !.claude/skills/
 /data
+fuzz/scratch/
+fuzz/findings/*/prog
