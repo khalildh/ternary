@@ -102,6 +102,7 @@ RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear tr
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
 RUNTIME_TENSOR_C = Path(__file__).with_name("rt_tensor.c")  # tensor[dtype, rank] (tern/tensor.py, tensor_types.py)
+RUNTIME_TENSOR_GPU_C = Path(__file__).with_name("rt_tensor_gpu.c")  # fused GPU primitives on tensors (tern/tgpu.py)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -175,6 +176,14 @@ RECORDS = {
     # integer backward ops (tern/rt_int_bwd.c): up to three gradients; ternary errors
     "igrads": [("a", INTS), ("b", INTS), ("c", INTS)],
     "iterr": [("e", TRITS), ("s", INTS), ("scale", INT)],
+    # tensor-typed entry points of the fused GPU primitives (tern/rt_tensor_gpu.c, tern/tgpu.py)
+    "tglu": [("gate", "tensor[int16, 2]"), ("up", "tensor[int16, 2]"), ("g", "tensor[int32, 2]")],
+    "tlinb": [("dx", "tensor[int32, 2]"), ("dw", INTS), ("sat", INT)],
+    "tattn": [("out", "tensor[int32, 2]"), ("mx", "tensor[int32, 2]"), ("sum", "tensor[int64, 2]")],
+    "tattnb": [("dq", "tensor[int32, 2]"), ("dk", "tensor[int32, 2]"), ("dv", "tensor[int32, 2]"), ("sat", INT)],
+    "tloss": [("loss", "tensor[int64, 1]"), ("lmx", "tensor[int64, 1]"), ("lsum", "tensor[int64, 1]"),
+              ("dlogits", "tensor[int64, 2]")],
+    "theadb": [("dh", "tensor[int32, 2]"), ("de", "tensor[int64, 2]"), ("sat", INT)],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -401,6 +410,21 @@ class Checker(TTY.TensorChecker):
         "ibitlinear_res": (["ibitlinear", "inseq", INTS], INTS),
         "ibitlinear_glu": (["ibitlinear", "ibitlinear", "inseq", INTS, INT], "igrads"),
         "ibitlinear_bwd": (["ibitlinear", INTS, "inseq", INT, INT, INT, INTS], "igrads"),
+        # the fused GPU primitives on tensors (tern/rt_tensor_gpu.c, tern/tgpu.py): "not done" = 0 rows
+        "tgpu_bitlinear": (["ibitlinear", "tensor[int8, 2]", "tensor[int64, 1]"], "tensor[int16, 2]"),
+        "tgpu_bitlinear_res": (["ibitlinear", "tensor[int8, 2]", "tensor[int64, 1]", "tensor[int32, 2]"],
+                               "tensor[int32, 2]"),
+        "tgpu_bitlinear_glu": (["ibitlinear", "ibitlinear", "tensor[int8, 2]", "tensor[int64, 1]", "tensor[int64, 1]",
+                                INT], "tglu"),
+        "tgpu_bitlinear_bwd": (["ibitlinear", "tensor[int32, 2]", "tensor[int8, 2]", "tensor[int64, 1]", INT, INT, INT,
+                                "tensor[int32, 2]"], "tlinb"),
+        "tgpu_attend": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int16, 2]", INT, INT], "tattn"),
+        "tgpu_attn_bwd": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int16, 2]", "tensor[int32, 2]", INT, INT],
+                          "tattnb"),
+        "tgpu_head_loss": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int8, 2]", "tensor[int64, 1]",
+                            "tensor[int64, 1]"], "tloss"),
+        "tgpu_head_bwd": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int8, 2]", "tensor[int64, 1]",
+                           "tensor[int64, 2]"], "theadb"),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
@@ -4288,7 +4312,7 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
-            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]

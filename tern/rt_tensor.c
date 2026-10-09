@@ -129,6 +129,9 @@ static tensor_t *t_new(int64_t dtype, int64_t rank, const int64_t *shape, int ze
     return t;
 }
 
+// A fresh dense tensor (not zeroed), for the other runtimes (tern/rt_tensor_gpu.c)
+tensor_t *rt_t_new(int64_t dtype, int64_t rank, const int64_t *shape) { return t_new(dtype, rank, shape, 0); }
+
 static tensor_t *t_view(const tensor_t *s) {
     tensor_t *t = rt_alloc(sizeof *t);
     *t = *s;
@@ -376,7 +379,7 @@ struct ew {
 };
 
 #define SEG 256
-#define CHUNK 65536
+#define CHUNK 16384  // elements per work item (16K: a (1024, 128) step tensor is 8 items, not 2)
 
 static void ew_range(const ew_t *j, int64_t lo, int64_t hi) {
     int64_t r = j->rank, last = r ? j->shape[r - 1] : 1;
@@ -1286,13 +1289,27 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
 }
 
 ints_t *rt_t_to_ints(const tensor_t *t) {
-    const tensor_t *c = dense(rt_t_cast(t, t->dtype == D_I64 ? D_I64 : t->dtype));
+    const tensor_t *c = dense(t);  // t itself when contiguous
     ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (size_t)(c->size ? c->size : 1));
     x->len = c->size;
     x->v = (int64_t *)(x + 1);
-    for (int64_t i = 0; i < c->size; i++) {
-        int64_t v = ld_i(c->dtype, c->data + i * esize(c->dtype));
-        x->v[i] = c->dtype == D_I64 ? rt_add(v, 0) : v;
+    int64_t n = c->size, *o = x->v;
+    switch (c->dtype) {  // widening loops the compiler vectorizes
+        case D_TRIT: case D_I8: for (int64_t i = 0; i < n; i++) o[i] = ((const int8_t *)c->data)[i]; break;
+        case D_I16: for (int64_t i = 0; i < n; i++) o[i] = ((const int16_t *)c->data)[i]; break;
+        case D_I64: {  // int64 values beyond the 40-trit range wrap into it, as tern ints do
+            const int64_t *s = (const int64_t *)c->data, M = 6078832729528464400LL;
+            int64_t out = 0;
+            for (int64_t i = 0; i < n; i++) {
+                o[i] = s[i];
+                out |= (s[i] > M) | (s[i] < -M);
+            }
+            if (out)
+                for (int64_t i = 0; i < n; i++)
+                    if (s[i] > M || s[i] < -M) o[i] = rt_add(s[i], 0);
+            break;
+        }
+        default: for (int64_t i = 0; i < n; i++) o[i] = ((const int32_t *)c->data)[i]; break;  // int32, qN (raw)
     }
     return x;
 }

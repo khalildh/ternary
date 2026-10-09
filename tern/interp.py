@@ -13,6 +13,7 @@ from . import intops_train
 from . import intops_bwd
 from . import intops_step
 from . import intops_fused
+from . import tgpu
 from . import maps
 from . import intops_params
 from . import numbers
@@ -239,6 +240,7 @@ def builtins(out, argv=(), std=None):
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
         **intops_fused.BUILTINS,  # fused BitLinear epilogues (tern/intops_fused.py; GPU kernels in compiled code)
+        **tgpu.BUILTINS,  # the fused GPU primitives on tensors (tern/tgpu.py; tern/rt_tensor_gpu.c)
         **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)

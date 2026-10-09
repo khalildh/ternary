@@ -146,7 +146,7 @@ fn evaluate() {
         let starts = []
         for b in 0..BS { push(starts, (b0 + b) * T) }
         let (tok, tgt) = load_batch(valid_path, starts)
-        tot = tot + tsum(I.loss(I.forward(TM, C, tok).logits, tgt, C).loss)
+        tot = tot + tsum(I.head_loss(TM, I.body(TM, M, C, tok).hf, tgt, C).loss)
         b0 = b0 + BS
     }
     return tot
@@ -167,26 +167,51 @@ fn lap(k, t0) {   # add the time since t0 to section k; returns now
     return now
 }
 
-# BitLinear (layer i, site j) backward: dx with the weights before the update, then the trit update
-fn lin(i, j, dy: tensor[int32, 2], h: I.Norm, t, eta, gamma) -> tensor[int32, 2] {
+let NONE32 = zeros("int32", [0, 0])
+
+# BitLinear (layer i, site j) backward: dx with the weights before the update (+ prev, the dx of the
+# BitLinears before it on the same input, saturating, when prev has rows), then the trit update. With
+# TERN_DEVICE=gpu / auto the fused GPU backward (error quantizers, dx with its rescale and the sum, the
+# int8 weight gradient as ints for trit_update) when it takes the sizes.
+fn lin(i, j, dy: tensor[int32, 2], h: I.Norm, t, eta, gamma, prev: tensor[int32, 2]) -> tensor[int32, 2] {
     let c = clock_ns()
     let L = tlin_of(TM.layers[i], j)
-    let W = lin_of(M.layers[i], j).w
+    let B = lin_of(M.layers[i], j)
     let site = 7 * i + j
     let ctr = STRIDE * t + 2 * site
-    if ERR_DW == 0 {
-        let (dxl, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
-        c = lap(6, c)
-        flips = flips + trit_update(W, states[site], to_ints(gw), eta, gamma)
-        lap(7, c)
-        return dxl
+    if I.GPU {
+        let G = tgpu_bitlinear_bwd(B, dy, h.q, h.a, SEED_ERR, ctr, 1 - ERR_DW, prev)
+        if len(G.dx) > 0 {
+            I.SAT[0] = I.SAT[0] + G.sat
+            c = lap(6, c)
+            if ERR_DW == 0 {
+                flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+            } else {
+                let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
+                flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
+            }
+            lap(7, c)
+            return G.dx
+        }
     }
-    let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-    let dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
-    let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
-    c = lap(6, c)
-    flips = flips + trit_update_fused(W, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
-    lap(7, c)
+    let dxl = NONE32
+    if ERR_DW == 0 {
+        let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
+        c = lap(6, c)
+        flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
+        dxl = d
+    } else {
+        let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
+        dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
+        let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
+        c = lap(6, c)
+        flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
+    }
+    c = lap(7, c)
+    if len(prev) > 0 {
+        dxl = I.addc(prev, dxl)
+        lap(8, c)
+    }
     return dxl
 }
 
@@ -303,16 +328,16 @@ fn train_step(t) {
     c = lap(0, c)
 
     # forward, keeping the tape
-    let F = I.forward(TM, C, tok)
+    let F = I.body(TM, M, C, tok)
     c = lap(1, c)
-    let Lo = I.loss(F.logits, tgt, C)
+    let Lo = I.head_loss(TM, F.hf, tgt, C)
     let loss_sum = tsum(Lo.loss)
     c = lap(2, c)
 
     # backward
     I.sat_count()
-    let (dh, dE) = I.head_bwd(TM, F.hf, Lo.dlogits)
-    let (dx0, dg_final) = I.norm_bwd(F.x, TM.norm, dh)
+    let (dh, dE) = I.head_bwd(TM, F.hf, Lo)
+    let (dx0, dg_final) = I.norm_bwd(F.x, TM.norm, dh, F.hf)
     c = lap(3, c)
     let dx = dx0
     let dgains = []
@@ -328,9 +353,9 @@ fn train_step(t) {
         # MLP block
         dots[7 * i + 6] = I.idot(dx, x_next, 24) - I.idot(dx, Y.x_mlp, 24)
         lap(8, c)
-        let dl6 = lin(i, 6, dx, Y.h_down, t, eta, gamma)
+        let dl6 = lin(i, 6, dx, Y.h_down, t, eta, gamma, NONE32)
         c = clock_ns()
-        let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6)
+        let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6, Y.h_down)
         dgains[4 * i + 3] = g3
         c = lap(4, c)
         let (dsg, dup) = I.mul_bwd(I.silu(TM, Y.gate), Y.up, dgg, 11, 11)
@@ -338,21 +363,18 @@ fn train_step(t) {
         dots[7 * i + 4] = I.idot(dgate, Y.gate, 16)
         dots[7 * i + 5] = I.idot(dup, Y.up, 16)
         lap(8, c)
-        let dl4 = lin(i, 4, dgate, Y.h_mlp, t, eta, gamma)
-        let dl5 = lin(i, 5, dup, Y.h_mlp, t, eta, gamma)
+        let dh3 = lin(i, 5, dup, Y.h_mlp, t, eta, gamma, lin(i, 4, dgate, Y.h_mlp, t, eta, gamma, NONE32))
         c = clock_ns()
-        let dh3 = I.addc(dl4, dl5)
-        c = lap(8, c)
-        let (dxm, g2) = I.norm_bwd(Y.x_mlp, L.mlp_norm, dh3)
+        let (dxm, g2) = I.norm_bwd(Y.x_mlp, L.mlp_norm, dh3, Y.h_mlp)
         dgains[4 * i + 2] = g2
         c = lap(4, c)
         dx = I.addc(dx, dxm)
         # attention block
         dots[7 * i + 3] = I.idot(dx, Y.x_mlp, 24) - I.idot(dx, Y.x, 24)
         lap(8, c)
-        let dl3 = lin(i, 3, dx, Y.h_o, t, eta, gamma)
+        let dl3 = lin(i, 3, dx, Y.h_o, t, eta, gamma, NONE32)
         c = clock_ns()
-        let (datt, g1) = I.norm_bwd(Y.att, L.attn_subln, dl3)
+        let (datt, g1) = I.norm_bwd(Y.att, L.attn_subln, dl3, Y.h_o)
         dgains[4 * i + 1] = g1
         c = lap(4, c)
         let (dq, dk, dv) = I.attn_bwd(Y.q, Y.k, Y.v, datt, C)
@@ -363,13 +385,10 @@ fn train_step(t) {
         dots[7 * i + 1] = I.idot(dk, Y.k, 16)
         dots[7 * i + 2] = I.idot(dv, Y.v, 16)
         lap(8, c)
-        let dl0 = lin(i, 0, dqr, Y.h_attn, t, eta, gamma)
-        let dl1 = lin(i, 1, dkr, Y.h_attn, t, eta, gamma)
-        let dl2 = lin(i, 2, dv, Y.h_attn, t, eta, gamma)
+        let dh1 = lin(i, 2, dv, Y.h_attn, t, eta, gamma,
+                      lin(i, 1, dkr, Y.h_attn, t, eta, gamma, lin(i, 0, dqr, Y.h_attn, t, eta, gamma, NONE32)))
         c = clock_ns()
-        let dh1 = I.addc(I.addc(dl0, dl1), dl2)
-        c = lap(8, c)
-        let (dxa, g0) = I.norm_bwd(Y.x, L.attn_norm, dh1)
+        let (dxa, g0) = I.norm_bwd(Y.x, L.attn_norm, dh1, Y.h_attn)
         dgains[4 * i] = g0
         c = lap(4, c)
         dx = I.addc(dx, dxa)

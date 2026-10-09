@@ -23,7 +23,7 @@ let TM = I.model(M, E.a, E.b)
 let C = I.ctx(TM, len(tokens) / T, T)
 
 let t0 = clock_ns()
-let F = I.forward(TM, C, tokens)
+let F = I.forward(TM, M, C, tokens)
 let t1 = clock_ns()
 let L = I.loss(F.logits, targets, C)
 let t2 = clock_ns()
