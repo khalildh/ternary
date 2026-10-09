@@ -498,7 +498,11 @@ the per-tensor scales are batched as rows of one update each (a normalizer and a
 the builtin states' streams), the embedding is one (V, D) update; the clipping factor's exact sums of
 squares too (no `idot` / `isat_shr`). Bit-exact (`tests/test_int_params_tensor.py` against
 tern/intref_params.py at ±(2^31 − 1) gradients, row halving and doubling, both lag modes; the trainer
-checks above). Also
+checks above). Speed (smoke step, 30 steps, 6 alternating runs, load 9–11, TERN_DEVICE=cpu): the params
+section 3.15 ms with the builtin, 3.17 ms in tensors; with the tensor view's rebuild (the embedding now
+stays a tensor: 0.28 → 0.06 ms) 3.43 → 3.23 ms. The embedding update is 6 passes over (V, D): the
+wide sum of squares, v (int64), rand32, max |v| per row, P' straight to int8 (halving and clipping
+from max |v|), max |P'| per row; the int128 normalizer ops on the V rows ~0.3 ms. Also
 glue: `load_u16`, `load_imodel` / `save_imodel` / `iembed_get` / `iembed_put` / `iset_scale` (the
 builtin model stays the master copy; the tensor view is rebuilt after each update, ~1 ms).
 
