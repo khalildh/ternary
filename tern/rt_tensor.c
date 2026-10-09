@@ -62,6 +62,11 @@ typedef struct {
     trits_t *pk;      // packed copy of a trit matrix view for the matvec kernels (tern/kernels.py)
     const char *pk_data;
     int64_t pk_rows, pk_cols, pk_rs, pk_cs, pk_version;
+    // a narrow result of a GPU batch (tern/rt_tensor_gpu.c), not written yet: its elements are wide's (int64,
+    // wide_n of them) saturated to wide_d, written into wide_dst by the first CPU access (t_ready)
+    const int64_t *wide;
+    char *wide_dst;
+    int64_t wide_n, wide_d;
 } tbuf_t;
 
 typedef struct {
@@ -127,6 +132,66 @@ static tensor_t *t_new(int64_t dtype, int64_t rank, const int64_t *shape, int ze
     t->buf = rt_alloc(sizeof(tbuf_t));
     t->data = zero ? rt_alloc_atomic_zeroed(bytes ? bytes : 8) : rt_alloc_atomic(bytes ? bytes : 8);
     return t;
+}
+
+// GPU batches (tern/rt_gpu_batch.m): tensor results of queued GPU work (tern/rt_tensor_gpu.c) are written when
+// the batch runs, so every op below that reads or writes elements finishes an open batch first (a no-op
+// without one). Views (reshape, transpose, slices, rows), shapes and new tensors don't. A narrow result of
+// the GPU kernels (which compute in int64) is "pending" (tbuf_t.wide): its int64 values are narrowed on the
+// CPU by the first op that reads or writes its elements (t_ready), so the many that only the GPU reads
+// (the training tape) are never narrowed; tern/rt_tensor_gpu.c hands the int64 values to the kernels.
+void rt_batch_sync(void);
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));  // tern/rt.c
+
+typedef struct { const int64_t *src; char *dst; int64_t n, d; } narrow_job;
+#define NARROW_PART 262144
+static void narrow_part(void *ctx, int64_t it) {
+    const narrow_job *j = ctx;
+    int64_t lo = it * NARROW_PART, hi = lo + NARROW_PART < j->n ? lo + NARROW_PART : j->n;
+    const int64_t *s = j->src;
+    switch (j->d) {
+        case D_TRIT: case D_I8:
+            for (int64_t i = lo; i < hi; i++) ((int8_t *)j->dst)[i] = (int8_t)(s[i] < -128 ? -128 : s[i] > 127 ? 127 : s[i]);
+            break;
+        case D_I16:
+            for (int64_t i = lo; i < hi; i++)
+                ((int16_t *)j->dst)[i] = (int16_t)(s[i] < -32768 ? -32768 : s[i] > 32767 ? 32767 : s[i]);
+            break;
+        default:
+            for (int64_t i = lo; i < hi; i++)
+                ((int32_t *)j->dst)[i] = (int32_t)(s[i] < INT32_MIN ? INT32_MIN : s[i] > INT32_MAX ? INT32_MAX : s[i]);
+    }
+}
+
+// write a pending narrow result (after its batch ran); nothing for other tensors
+static void t_ready(const tensor_t *t) {
+    if (!t || !t->buf || !t->buf->wide) return;
+    tbuf_t *b = t->buf;
+    rt_batch_sync();
+    narrow_job j = {b->wide, b->wide_dst, b->wide_n, b->wide_d};
+    rt_kernel_par((j.n + NARROW_PART - 1) / NARROW_PART, j.n, &j, narrow_part);
+    b->wide = NULL;
+    b->wide_dst = NULL;
+}
+static void ready(const tensor_t *a, const tensor_t *b, const tensor_t *c) {
+    rt_batch_sync();
+    t_ready(a), t_ready(b), t_ready(c);
+}
+void rt_t_ready(const tensor_t *t) { t_ready(t); }
+
+// t (dense, int8 / int16 / int32, new) is pending: its elements are wide's saturated to its dtype
+void rt_t_set_pending(tensor_t *t, const int64_t *wide) {
+    t->buf->wide = wide, t->buf->wide_dst = t->data, t->buf->wide_n = t->size, t->buf->wide_d = t->dtype;
+}
+// the int64 values of t when t is a whole pending result (not a view of part of one), else NULL
+const int64_t *rt_t_pending(const tensor_t *t) {
+    const tbuf_t *b = t->buf;
+    if (!b || !b->wide || t->data != b->wide_dst || t->size != b->wide_n) return NULL;
+    for (int64_t i = t->rank - 1, st = 1; i >= 0; i--) {
+        if (t->shape[i] != 1 && t->stride[i] != st) return NULL;
+        st *= t->shape[i];
+    }
+    return b->wide;
 }
 
 // A fresh dense tensor (not zeroed), for the other runtimes (tern/rt_tensor_gpu.c)
@@ -537,6 +602,7 @@ static void seg_binary(const ew_t *j, const char **ip, char *opp, int64_t n) {
 static int any_zero(const tensor_t *t);
 
 tensor_t *rt_t_binary(const tensor_t *a, const tensor_t *b, int64_t op) {
+    ready(a, b, NULL);  // an open GPU batch, pending results first
     static const char *names[] = {"'+'", "'-'", "'*'", "'/'", "'&'", "'|'", "min()", "max()", "floordiv()"};
     ew_t j = {0};
     broadcast_shape(a, b, names[op], &j.rank, j.shape);
@@ -589,6 +655,7 @@ static int64_t min_value(const tensor_t *t);
 static int64_t max_value(const tensor_t *t);
 
 tensor_t *rt_t_unary(const tensor_t *a, int64_t op) {
+    ready(a, NULL, NULL);  // an open GPU batch, pending results first
     if (op == U_ROT && a->dtype != D_TRIT) FAIL("'rot' on tensors needs dtype trit");
     if (op == U_SIGN && is_q(a->dtype)) FAIL("sign() is not defined on q%d tensors", qn(a->dtype));
     if (op >= U_ISQRT && is_f(a->dtype))
@@ -644,6 +711,7 @@ static void seg_cast(const ew_t *j, const char **ip, char *opp, int64_t n) {
 static int any_nan(const tensor_t *t);
 
 tensor_t *rt_t_cast(const tensor_t *a, int64_t d) {
+    ready(a, NULL, NULL);  // an open GPU batch, pending results first
     if (is_f(a->dtype) && !is_f(d) && any_nan(a)) FAIL("cast: cannot convert nan to an integer dtype");
     ew_t j = {0};
     j.rank = a->rank;
@@ -674,6 +742,7 @@ static uint32_t prng_key(int64_t seed, int64_t ctr) {
 // Stochastic rounding is elementwise with the flat (row-major) output index, done serially here
 // over a contiguous copy: the result does not depend on threads either way.
 tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) {
+    ready(a, NULL, NULL);  // an open GPU batch, pending results first
     if (!is_f(a->dtype) || is_f(d)) FAIL("cast_sr() converts a float tensor to an integer dtype");
     if (any_nan(a)) FAIL("cast_sr: cannot convert nan to an integer dtype");
     tensor_t *c = rt_t_cast(a, D_F64);  // contiguous doubles (exact)
@@ -694,6 +763,7 @@ tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) 
 }
 
 tensor_t *rt_t_rshr_sr(const tensor_t *a, int64_t s, int64_t seed, int64_t ctr) {
+    ready(a, NULL, NULL);  // an open GPU batch, pending results first
     if (is_f(a->dtype)) FAIL("rshr_sr() needs an integer tensor");
     if (s < 0 || s > 32) FAIL("rshr_sr: shift %lld is not in 0..32", (long long)s);
     tensor_t *c = rt_t_cast(a, D_I64);
@@ -741,10 +811,11 @@ static tensor_t *shift(const tensor_t *a, const tensor_t *s, int op) {
     return o;
 }
 
-tensor_t *rt_t_rshr(const tensor_t *a, const tensor_t *s) { return shift(a, s, 0); }
-tensor_t *rt_t_shl(const tensor_t *a, const tensor_t *s) { return shift(a, s, 1); }
+tensor_t *rt_t_rshr(const tensor_t *a, const tensor_t *s) { ready(a, s, NULL); return shift(a, s, 0); }
+tensor_t *rt_t_shl(const tensor_t *a, const tensor_t *s) { ready(a, s, NULL); return shift(a, s, 1); }
 
 tensor_t *rt_t_clamp(const tensor_t *a, const tensor_t *lo, const tensor_t *hi) {
+    ready(a, lo, hi);  // an open GPU batch, pending results first
     tensor_t *t = rt_t_binary(a, lo, OP_MAX);
     return rt_t_binary(t, hi, OP_MIN);
 }
@@ -790,6 +861,7 @@ static void seg_compare(const ew_t *j, const char **ip, char *opp, int64_t n) {
 // lt / le / gt / ge / eq / ne: a trit tensor of 0 / 1. The operands may differ in dtype (a scalar
 // operand is an int64 / float64 rank-0 tensor, compared exactly); both are integers or both floats.
 tensor_t *rt_t_compare(const tensor_t *a, const tensor_t *b, int64_t op) {
+    ready(a, b, NULL);  // an open GPU batch, pending results first
     static const char *names[] = {"lt()", "le()", "gt()", "ge()", "eq()", "ne()"};
     ew_t j = {0};
     broadcast_shape(a, b, names[op], &j.rank, j.shape);
@@ -828,6 +900,7 @@ static void seg_where(const ew_t *j, const char **ip, char *opp, int64_t n) {
 
 // where(mask, a, b): a and b have the result's dtype (a scalar is a rank-0 tensor of it)
 tensor_t *rt_t_where(const tensor_t *m, const tensor_t *a, const tensor_t *b) {
+    ready(m, a, b);  // an open GPU batch, pending results first
     if (is_f(m->dtype)) FAIL("where(): the mask must be an integer tensor");
     ew_t j = {0};
     tensor_t mid = {0};
@@ -877,6 +950,7 @@ static int64_t max_value(const tensor_t *t);
 // scatter_add(t, idx, src): a copy of t with src's rows added at rows idx. Integers sum exactly in int64
 // (wrapping) and are stored with the dtype's saturation once; floats add in index order.
 tensor_t *rt_t_scatter_add(const tensor_t *t, const tensor_t *idx, const tensor_t *src) {
+    ready(t, idx, src);  // an open GPU batch, pending results first
     if (is_f(idx->dtype)) FAIL("scatter_add(): indices must be an integer tensor");
     if (src->dtype != t->dtype) FAIL("scatter_add(): dtypes differ (convert with cast)");
     int64_t want[2 * TMAX], r = 0;
@@ -958,7 +1032,7 @@ static const tensor_t *dense(const tensor_t *t) {
     return rt_t_cast(t, t->dtype);
 }
 
-tensor_t *rt_t_contiguous(const tensor_t *t) { return rt_t_cast(t, t->dtype); }
+tensor_t *rt_t_contiguous(const tensor_t *t) { ready(t, NULL, NULL); return rt_t_cast(t, t->dtype); }
 
 typedef struct { char *o; const tensor_t *idx, *tb; int64_t n, row, per; _Atomic int bad; } take_t;
 
@@ -990,6 +1064,7 @@ static void take_item(void *ctx, int64_t it) {  // index elements [it * per, ...
 }
 
 tensor_t *rt_t_take(const tensor_t *table, const tensor_t *idx) {
+    ready(table, idx, NULL);  // an open GPU batch, pending results first
     if (is_f(idx->dtype)) FAIL("take(): indices must be an integer tensor");
     if (idx->rank + table->rank - 1 > TMAX) FAIL("take(): result rank above %d", TMAX);
     int64_t n = table->shape[0];
@@ -1087,6 +1162,7 @@ static int64_t elem_slot(const tensor_t *t, const char *p);
 
 // op: 0 sum, 1 max, 2 min, 3 argmax. Rank 1 returns the scalar slot; otherwise a tensor.
 int64_t rt_t_reduce(const tensor_t *a, int64_t op) {
+    ready(a, NULL, NULL);  // an open GPU batch, pending results first
     static const char *names[] = {"tsum", "tmax", "tmin", "targmax"};
     int64_t n = a->shape[a->rank - 1];
     if (op && n == 0) FAIL("%s() of an empty tensor", names[op]);
@@ -1185,6 +1261,7 @@ static int64_t elem_slot(const tensor_t *t, const char *p) {
 }
 
 int64_t rt_t_get(const tensor_t *t, int64_t i) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     check_index(i, t->shape[0]);
     return elem_slot(t, t->data + i * t->stride[0] * esize(t->dtype));
 }
@@ -1211,6 +1288,7 @@ tensor_t *rt_t_slice(const tensor_t *t, int64_t lo, int64_t hi) {
 
 // t[i] = v (rank 1): v an int (a qN tensor stores it raw, saturating) or raw float bits
 void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     check_index(i, t->shape[0]);
     char *p = t->data + i * t->stride[0] * esize(t->dtype);
     if (isf) {
@@ -1224,6 +1302,7 @@ void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
 }
 
 void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
+    ready(t, v, NULL);  // an open GPU batch, pending results first
     tensor_t *row = rt_t_row(t, i);
     ew_t j = {0};
     int64_t rank, shape[TMAX];
@@ -1246,6 +1325,7 @@ void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
 }
 
 int64_t rt_t_eq(const tensor_t *a, const tensor_t *b) {
+    ready(a, b, NULL);  // an open GPU batch, pending results first
     if (a->rank != b->rank || memcmp(a->shape, b->shape, sizeof(int64_t) * (size_t)a->rank)) return -1;
     const tensor_t *x = dense(a), *y = dense(b);
     for (int64_t i = 0; i < x->size; i++) {
@@ -1282,6 +1362,7 @@ static void trit_dec_item(void *ctx, int64_t it) {
 }
 
 tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
+    ready(NULL, NULL, NULL);  // an open GPU batch, pending results first
     int64_t s[2];
     if (kind == 0) {  // ints
         const ints_t *x = v;
@@ -1313,6 +1394,7 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
 }
 
 ints_t *rt_t_to_ints(const tensor_t *t) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     const tensor_t *c = dense(t);  // t itself when contiguous
     ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (size_t)(c->size ? c->size : 1));
     x->len = c->size;
@@ -1339,6 +1421,7 @@ ints_t *rt_t_to_ints(const tensor_t *t) {
 }
 
 fvec_t *rt_t_to_floats(const tensor_t *t) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     tensor_t *c = rt_t_cast(t, D_F64);
     fvec_t *x = rt_alloc_atomic(sizeof *x + sizeof(double) * (size_t)(c->size ? c->size : 1));
     x->len = c->size;
@@ -1348,6 +1431,7 @@ fvec_t *rt_t_to_floats(const tensor_t *t) {
 }
 
 trits_t *rt_t_to_trits(const tensor_t *t) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     const tensor_t *c = dense(t);
     return rt_trits_from_i8((const int8_t *)c->data, c->shape[0], c->shape[1]);
 }
@@ -1378,6 +1462,7 @@ static void print_rec(const tensor_t *t, const char *p, int64_t d) {
 }
 
 void rt_t_print(const tensor_t *t) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     char name[16], shape[200];
     dname(t->dtype, name);
     fmt_shape(shape, sizeof shape, t->shape, t->rank);
@@ -2075,11 +2160,12 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     return (int64_t)o;
 }
 
-int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) { return matmul(a, b, -1); }
+int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) { ready(a, b, NULL); return matmul(a, b, -1); }
 
 // cast(a @ b, d) for an integer product and d trit / int8 / int16 / int32 (tern/tensor_types.py): rows are
 // computed exactly in int64 and stored saturated, so no (m, n) int64 tensor is made.
 tensor_t *rt_t_matmul_to(const tensor_t *a, const tensor_t *b, int64_t d) {
+    ready(a, b, NULL);  // an open GPU batch, pending results first
     if (is_f(a->dtype) || is_f(b->dtype) || d == D_I64 || is_f(d) || is_q(d) || a->rank + b->rank < 3)
         FAIL("internal: rt_t_matmul_to");
     return (tensor_t *)matmul(a, b, d);
@@ -2273,6 +2359,7 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
 }
 
 void rt_t_save(const char *path, const tensor_t *t) {
+    ready(t, NULL, NULL);  // an open GPU batch, pending results first
     const tensor_t *c = dense(t);
     static const char *descr[] = {"|i1", "|i1", "<i2", "<i4", "<i8", "<f4", "<f8"};
     char header[400], shape[300] = "";
@@ -2604,14 +2691,14 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const tensor_t *const *in, int64_t n
 
 static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red);
 
-tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) { return fused(prog, sp, -1); }
+tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) { rt_batch_sync(); return fused(prog, sp, -1); }
 
 // A fused elementwise program followed by a reduction over the last axis (red: 0 tsum, 1 tmax, 2 tmin),
 // without materializing the elementwise result: the same bits as rt_t_reduce of rt_t_fused. A rank-1
 // result has shape [1] (rt_t_first gives its element). NULL where rt_t_fused fails, and for empty rows.
-tensor_t *rt_t_fused_reduce(const int64_t *prog, const int64_t *sp, int64_t red) { return fused(prog, sp, red); }
+tensor_t *rt_t_fused_reduce(const int64_t *prog, const int64_t *sp, int64_t red) { rt_batch_sync(); return fused(prog, sp, red); }
 
-int64_t rt_t_first(const tensor_t *t) { return elem_slot(t, t->data); }
+int64_t rt_t_first(const tensor_t *t) { ready(t, NULL, NULL); return elem_slot(t, t->data); }
 
 static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     fz_t j = {prog, prog[0], prog[1]};
@@ -2621,6 +2708,7 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     int64_t ranks[FMAX], shapes[FMAX][TMAX];
     for (int64_t i = 0; i < j.n_in; i++) {
         in[i] = (const tensor_t *)sp[2 * (j.n_in - 1 - i)];
+        t_ready(in[i]);
         ranks[i] = in[i]->rank;
         memcpy(shapes[i], in[i]->shape, sizeof shapes[i]);
     }

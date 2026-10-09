@@ -14,11 +14,28 @@
 // data lives in the collector's heap, which the Metal runtime maps once (rt_metal.m heap windows), so
 // no buffer is copied for the GPU. A new GPU primitive gets an entry here the same way: route, check
 // the ranges the kernel needs, widen, call, narrow; return a 0-row tensor when not done.
+//
+// GPU batches (gpu_batch_begin() .. gpu_batch_end(), tern/rt_gpu_batch.m, docs/gpu_training.md "Batches"):
+// inside one, every entry queues its kernels like the builtin it mirrors and returns at once (sizes are
+// not routed: a batch always uses the GPU); the results' elements are written when the batch runs, and
+// every tensor op that reads elements finishes the batch first (tern/rt_tensor.c). The kernels read and
+// write int64, so a narrow result (int8 / int16 / int32) is "pending": it carries the int64 result, which
+// the entries here read, and a tensor op that reads its elements narrows them on the CPU first (so the
+// training tape, read only by later kernels, is never narrowed or widened). The norms, RoPE, the SwiGLU
+// backward, saturating adds, idot and int32 narrowing (tern/metal/iops.metal) are entry points only inside
+// a batch ("not done" outside).
+// Shapes the kernels don't take are "not done" (the batch is finished first, so the caller's tensor ops
+// read final data); values a queued kernel flags (a rescale multiplier scale * a >= 2^44, head units
+// >= 2^24, ...: none occur in the trainer's formats in practice) are a runtime error at the batch's end
+// instead (TERN_GPU_BATCH=0 makes the trainer compute them with tensor ops). Saturations counted by
+// queued kernels go to isat_count()'s counter instead of the result's `sat`.
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "rt_batch.h"
 
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
@@ -66,6 +83,7 @@ typedef struct {  // must match tern/rt_metal.m rt_gemm_job
 } gemm_job;
 int rt_gemm_gpu(const gemm_job *jobs, int n);
 int rt_head_bwd_gpu(const gemm_job *jobs, int n);
+void rt_gemm_gpu_guarded(const gemm_job *jobs, int n);  // in a batch: the int64 kernels if the split flags bit 0
 
 // TERN_DEVICE=auto break-even work (multiply-adds), as the builtins' (docs/gpu_training.md)
 #define GPU_MIN_BL ((int64_t)1 << 27)        // BitLinear forward (rt_int_train.c), + residual / SwiGLU epilogues
@@ -75,25 +93,39 @@ int rt_head_bwd_gpu(const gemm_job *jobs, int n);
 #define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26) // tied head + loss (rt_int_train.c)
 #define GPU_MIN_HEAD_BWD ((int64_t)1 << 26)  // head backward (rt_int_bwd.c)
 #define C_MAX ((int64_t)1 << 44)             // the BitLinear rescale's multiplier bound (rt_int_train.c)
+#define ACC_MAX ((int64_t)1 << 19)           // and its accumulator bound: |q W| < 2^19
 
 // ---------------------------------------------------------------- helpers
 
-// GPU batches (gpu_batch_begin / gpu_batch_end, tern/rt_gpu_batch.m, tern/rt_batch.h): the host functions
-// below must not be queued into an open batch, so every entry finishes it first (no-op without a batch)
-__attribute__((weak)) void rt_batch_sync(void) {}  // (the batch runtime's definition replaces this one)
-
-// rt_gpu_route, and TERN_TGPU_SKIP=k (tests): every k-th call the GPU would take is "not done", so the
-// callers' tensor-op fallbacks run in the middle of a GPU run. Every entry calls it before a host function.
-static int route(int64_t work, int64_t min_work) {
-    rt_batch_sync();
+// TERN_TGPU_SKIP=k (tests): every k-th call the GPU would take is "not done", so the callers' tensor-op
+// fallbacks run in the middle of a GPU run (also in a batch, where it finishes the batch first)
+static int skipped(void) {
     static int64_t skip = -1, n = 0;
     if (skip < 0) {
         const char *s = getenv("TERN_TGPU_SKIP");
         skip = s ? atoll(s) : 0;
         if (skip < 0) skip = 0;
     }
+    return skip && ++n % skip == 0;
+}
+
+// Outside a batch: rt_gpu_route and TERN_TGPU_SKIP. An open batch that the call does not join is finished
+// first (the host functions must not be queued without an op). Every entry calls it before a host function.
+static int route(int64_t work, int64_t min_work) {
+    rt_batch_sync();
     if (!rt_gpu_route(work, min_work)) return 0;
-    return !(skip && ++n % skip == 0);
+    return !skipped();
+}
+
+// In a batch: does the call join it? (TERN_TGPU_SKIP counts these calls too; a skipped one finishes the
+// batch, so the caller's tensor ops read final data.)
+static int queue_ok(void) {
+    if (!rt_batch_on()) return 0;
+    if (skipped()) {
+        rt_batch_sync();
+        return 0;
+    }
+    return 1;
 }
 
 static int dense(const tensor_t *t) {
@@ -140,13 +172,27 @@ static void convert(const void *src, void *dst, int64_t n, int64_t from, int64_t
     rt_kernel_par((n + CONV_PART - 1) / CONV_PART, n, &c, conv_item);
 }
 
-// the elements of t as dense int64 (in place when they already are)
-static const int64_t *i64(const tensor_t *t) {
+void rt_t_ready(const tensor_t *t);  // tern/rt_tensor.c: pending narrow results (below)
+void rt_t_set_pending(tensor_t *t, const int64_t *wide);
+const int64_t *rt_t_pending(const tensor_t *t);
+
+// the elements of t as dense int64: in place when they already are, the int64 values of a pending narrow
+// result, else widened on the CPU. In a GPU batch the int64 data may be written by queued kernels (that
+// precede the reader in the batch); elsewhere use i64.
+static const int64_t *widen(const tensor_t *t) {
     if (t->dtype == D_I64 && dense(t)) return (const int64_t *)t->data;
+    const int64_t *w = rt_t_pending(t);
+    if (w) return w;
+    rt_t_ready(t);  // (a view of part of a pending result)
     if (!dense(t) || t->dtype > D_I64) return (const int64_t *)rt_t_cast(t, D_I64)->data;
     tensor_t *o = rt_t_new(D_I64, t->rank, t->shape);
     convert(t->data, o->data, t->size, t->dtype, D_I64);
     return (const int64_t *)o->data;
+}
+// ... for the CPU or a host function outside a batch (an open batch is finished first)
+static const int64_t *i64(const tensor_t *t) {
+    rt_batch_sync();
+    return widen(t);
 }
 
 // a dense int64 result narrowed to d (int16 / int32), saturating
@@ -198,6 +244,27 @@ static int64_t isqrt64(int64_t a) {  // floor(sqrt(a)) (as tern/rt_int_train.c)
     }
 }
 
+// ---------------------------------------------------------------- GPU batches: results
+
+// a batch input as dense int64 (widen: int64 data and pending results are read by the GPU in batch order)
+static const int64_t *bin(const tensor_t *t) { return widen(t); }
+
+// a queued int64 result (bits: the signed bits its op guarantees, 0 unknown)
+static tensor_t *bout(tensor_t *t, int bits) {
+    rt_batch_out_n(t->data, bits, 8 * t->size);
+    return t;
+}
+
+// A narrow result (dtype d) of the int64 result w: "pending" (tern/rt_tensor.c), its elements written from
+// w's on the CPU by the first tensor op that reads them; the entries here read w instead. In the trainer
+// almost all of these are only read by later GPU kernels, so they are never narrowed.
+static tensor_t *bnarrow(const tensor_t *w, int64_t d, int bits) {
+    (void)bits;
+    tensor_t *o = rt_t_new(d, w->rank, w->shape);
+    rt_t_set_pending(o, (const int64_t *)w->data);
+    return o;
+}
+
 // the BitLinear forward's operands: N rows of q (int8, N x cols), units a (N); the rescale multipliers
 // scale a[t] in [0, 2^44) (the builtin's bl_check). Returns N, or -1 when the kernels can't take them.
 static int64_t bl_rows(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a, const int64_t **av) {
@@ -218,11 +285,44 @@ static rescale_t rescale_of(const ibitlinear_t *L, const int64_t *a) {
     return (rescale_t){a, L->scale, L->shift, -hi - 1, hi};
 }
 
+#define MSG_MULT "tgpu_bitlinear: rescale multiplier scale * a beyond the GPU kernel's 2^44 (TERN_GPU_BATCH=0 computes it)"
+#define MSG_INT8 "tgpu_bitlinear: activations must be int8"
+#define MSG_ACC "tgpu_bitlinear: accumulator beyond 2^19"
+
+// In a batch: the BitLinear operands' shapes the queued kernels take (as bl_rows; the multipliers are
+// checked by a queued kernel, the accumulator bound 127 cols < 2^19 here); N, or -1
+static int64_t bl_rows_queued(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a) {
+    const trits_t *w = L->w;
+    int64_t N = q->shape[0];
+    if (N <= 0 || q->rank != 2 || q->shape[1] != w->cols || a->shape[0] != N || !w->blocks || !w->groups ||
+        w->rows <= 0 || 127 * w->cols >= ACC_MAX || L->scale < 0 || L->scale >= ((int64_t)1 << 24) ||
+        N * w->cols >= BATCH_MAX_N || N * w->rows >= BATCH_MAX_N)
+        return -1;
+    return N;
+}
+
+// open a BitLinear forward op: the multipliers' check of each BitLinear (flag 4), then the product's flags
+static void bl_op(const ibitlinear_t *L1, const ibitlinear_t *L2, const int64_t *A, int64_t N) {
+    rt_batch_op(4, MSG_MULT, 1, MSG_INT8, 2, MSG_ACC, 0, NULL);
+    rt_bq_check(A, N, L1->scale, 0, C_MAX - 1, 4);
+    if (L2) rt_bq_check(A, N, L2->scale, 0, C_MAX - 1, 4);
+}
+
 // ---------------------------------------------------------------- BitLinear forward
 
 // tgpu_bitlinear(L, q, a) -> int16 (N, rows): the rescaled BitLinear forward of a 16-bit-output
 // BitLinear: sat16(rshr(acc (scale a_t), shift)), acc = q W^T (as ibitlinear_seq)
 tensor_t *rt_tgpu_bitlinear(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a) {
+    if (queue_ok()) {
+        int64_t N = bl_rows_queued(L, q, a);
+        if (N > 0 && L->bits == 16) {
+            const int64_t *A = bin(a), *Q = bin(q);
+            bl_op(L, NULL, A, N);
+            tensor_t *y = t2(D_I64, N, L->w->rows);
+            rescale_t rs = rescale_of(L, A);
+            if (rt_tmm_gpu(L->w, Q, N, 0, -127, data(y), &rs) >= 0) return bnarrow(bout(y, 16), D_I16, 16);
+        }
+    }
     const int64_t *A;
     int64_t N = bl_rows(L, q, a, &A);
     if (N < 0 || L->bits != 16 || !route(N * L->w->rows * L->w->cols, GPU_MIN_BL)) return none2(D_I16);
@@ -235,6 +335,17 @@ tensor_t *rt_tgpu_bitlinear(const ibitlinear_t *L, const tensor_t *q, const tens
 // tgpu_bitlinear_res(L, q, a, x) -> int32: sat32(x + the rescaled BitLinear forward), the residual add in
 // the product's epilogue (ibitlinear_res)
 tensor_t *rt_tgpu_bitlinear_res(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a, const tensor_t *x) {
+    if (queue_ok()) {
+        int64_t N = bl_rows_queued(L, q, a);
+        if (N > 0 && L->bits == 32 && x->rank == 2 && x->shape[0] == N && x->shape[1] == L->w->rows &&
+            rt_fuse_enabled()) {
+            const int64_t *A = bin(a), *Q = bin(q), *X = bin(x);
+            bl_op(L, NULL, A, N);
+            tensor_t *y = t2(D_I64, N, L->w->rows);
+            rescale_t rs = rescale_of(L, A);
+            if (rt_bl_res_gpu(L->w, Q, N, &rs, X, data(y)) >= 0) return bnarrow(bout(y, 32), D_I32, 32);
+        }
+    }
     const int64_t *A;
     int64_t N = bl_rows(L, q, a, &A);
     if (N < 0 || L->bits != 32 || x->shape[0] != N || x->shape[1] != L->w->rows || !rt_fuse_enabled() ||
@@ -253,6 +364,24 @@ typedef struct { tensor_t *gate, *up, *g; } tglu_t;
 tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, const tensor_t *q, const tensor_t *a,
                               const tensor_t *table, int64_t shift) {
     tglu_t *r = rt_alloc(sizeof *r);
+    if (queue_ok()) {
+        int64_t N = bl_rows_queued(Lg, q, a);
+        if (N > 0 && bl_rows_queued(Lu, q, a) == N && Lg->bits == 16 && Lu->bits == 16 &&
+            Lu->w->rows == Lg->w->rows && table->rank == 1 && table->shape[0] == 65536 && shift >= 0 && shift <= 62 &&
+            rt_fuse_enabled()) {
+            const int64_t *A = bin(a), *Q = bin(q), *TB = bin(table);
+            bl_op(Lg, Lu, A, N);
+            int64_t F = Lg->w->rows;
+            tensor_t *gate = t2(D_I64, N, F), *up = t2(D_I64, N, F), *g = t2(D_I64, N, F);
+            rescale_t rg = rescale_of(Lg, A), ru = rescale_of(Lu, A);
+            if (rt_bl_glu_gpu(Lg->w, Lu->w, Q, N, &rg, &ru, TB, shift, data(gate), data(up), data(g)) >= 0) {
+                r->gate = bnarrow(bout(gate, 16), D_I16, 16);
+                r->up = bnarrow(bout(up, 16), D_I16, 16);
+                r->g = bnarrow(bout(g, 32), D_I32, 32);
+                return r;
+            }
+        }
+    }
     const int64_t *A;
     int64_t N = bl_rows(Lg, q, a, &A);
     const trits_t *wg = Lg->w, *wu = Lu->w;
@@ -294,6 +423,34 @@ tlinb_t *rt_tgpu_bitlinear_bwd(const ibitlinear_t *L, const tensor_t *dy, const 
     r->dw = rt_alloc_atomic(sizeof(ints_t) + 8);
     r->dw->len = 0;
     r->dw->v = (int64_t *)(r->dw + 1);
+    if (T > 0 && out > 0 && in > 0 && dy->rank == 2 && dy->shape[1] == out && a->shape[0] == T && L->scale >= 0 &&
+        L->scale < (1LL << 24) && (prev->shape[0] == 0 || (prev->shape[0] == T && prev->shape[1] == in)) &&
+        (!dw || (q->shape[0] == T && q->shape[1] == in)) && T * in < BATCH_MAX_N && T * out < BATCH_MAX_N &&
+        rt_fuse_enabled() && queue_ok()) {
+        // queued; flags in the order of the CPU composition: the errors' range, the rescale's accumulator, the
+        // units of the weight-gradient errors, int8 inputs
+        const int64_t *DY = bin(dy), *A = bin(a), *Q = dw ? bin(q) : A, *P = prev->shape[0] ? bin(prev) : NULL;
+        rt_batch_op(4, "tgpu_bitlinear_bwd: errors must fit int32", 2, "tgpu_bitlinear_bwd: accumulator out of range", 8,
+                    "tgpu_bitlinear_bwd: units out of range", 1, "tgpu_bitlinear_bwd: values must be int8");
+        if (dw) rt_bq_check(A, T, 1, 0, (1LL << 31) - 1, 8);
+        tensor_t *dx = t2(D_I64, T, in);
+        ints_t *dW = NULL;
+        if (dw) {
+            dW = rt_alloc_atomic(sizeof(ints_t) + sizeof(int64_t) * (size_t)(out * in));
+            dW->len = out * in;
+            dW->v = (int64_t *)(dW + 1);
+        }
+        int64_t ns = 0;
+        if (rt_bl_bwd_gpu(w, DY, A, Q, T, L->scale, prng_key(seed, ctr + 1), prng_key(seed, ctr), P, data(dx),
+                          dW ? dW->v : NULL, &ns) >= 0) {
+            r->dx = bout(dx, 32);
+            if (dW) {
+                rt_batch_out(dW->v, 0);
+                r->dw = dW;
+            }
+            return r;
+        }
+    }
     int ok = T > 0 && out > 0 && in > 0 && dy->shape[1] == out && a->shape[0] == T && L->scale >= 0 &&
              L->scale < (1LL << 24) && (prev->shape[0] == 0 || (prev->shape[0] == T && prev->shape[1] == in)) &&
              (!dw || (q->shape[0] == T && q->shape[1] == in)) && rt_fuse_enabled() &&
@@ -340,6 +497,19 @@ static int64_t att_work(const tensor_t *q, int64_t T, int64_t H) {
 tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v, int64_t T, int64_t H) {
     tattn_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
+    if (work >= 0 && k->shape[0] == N && k->shape[1] == D && v->shape[0] == N && v->shape[1] == D &&
+        N * D < BATCH_MAX_N && queue_ok()) {
+        const int64_t *Q = bin(q), *K = bin(k), *V = bin(v);
+        rt_batch_op(1, "tgpu_attend: q, k, v must be int16 (Q11)", 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *out = t2(D_I64, N, D), *mx = t2(D_I64, N, H), *sum = t2(D_I64, N, H);
+        if (rt_iattn_gpu(Q, K, V, NULL, N / T, T, D, H, isqrt64(((int64_t)1 << 30) / (D / H)), data(out), data(mx),
+                         data(sum), NULL, NULL, NULL) > 0) {
+            r->out = bnarrow(bout(out, 32), D_I32, 32);
+            r->mx = bnarrow(bout(mx, 32), D_I32, 32);
+            r->sum = bout(sum, 0);
+            return r;
+        }
+    }
     if (work < 0 || k->shape[0] != N || k->shape[1] != D || v->shape[0] != N || v->shape[1] != D ||
         !route(work, GPU_MIN_ATT)) {
         r->out = r->mx = none2(D_I32);
@@ -366,6 +536,20 @@ tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t 
                            int64_t H) {
     tattnb_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
+    if (work >= 0 && k->shape[0] == N && k->shape[1] == D && v->shape[0] == N && v->shape[1] == D &&
+        dO->shape[0] == N && dO->shape[1] == D && N * D < BATCH_MAX_N && queue_ok()) {
+        const int64_t *Q = bin(q), *K = bin(k), *V = bin(v), *DO = bin(dO);  // int16 / int32 by their dtypes
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *dq = t2(D_I64, N, D), *dk = t2(D_I64, N, D), *dv = t2(D_I64, N, D);
+        int64_t ns = 0;
+        if (rt_iattn_gpu(Q, K, V, DO, N / T, T, D, H, isqrt64(((int64_t)1 << 30) / (D / H)), data(dq), NULL, NULL,
+                         data(dk), data(dv), &ns) > 0) {
+            r->dq = bnarrow(bout(dq, 32), D_I32, 32);
+            r->dk = bnarrow(bout(dk, 32), D_I32, 32);
+            r->dv = bnarrow(bout(dv, 32), D_I32, 32);
+            return r;
+        }
+    }
     if (work < 0 || k->shape[0] != N || k->shape[1] != D || v->shape[0] != N || v->shape[1] != D ||
         dO->shape[0] != N || dO->shape[1] != D || !route(work, GPU_MIN_ATT_BWD)) {
         r->dq = r->dk = r->dv = none2(D_I32);
@@ -395,6 +579,25 @@ tloss_t *rt_tgpu_head_loss(const tensor_t *E, const tensor_t *ES, const tensor_t
                            const tensor_t *tgt) {
     tloss_t *r = rt_alloc(sizeof *r);
     int64_t N = q->shape[0], V = E->shape[0], D = E->shape[1];
+    if (N > 0 && V > 0 && D > 0 && D < (1 << 17) && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == N &&
+        tgt->shape[0] == N && E->dtype == D_I8 && dense(E) && N * D < BATCH_MAX_N && queue_ok()) {
+        const int64_t *tg = widen(tgt);  // the targets are checked here
+        if (rt_batch_bound(tg) >= 0 || tg != (const int64_t *)tgt->data) {
+            rt_batch_sync();
+            tg = widen(tgt);
+        }
+        if (all_in(tg, N, 0, V - 1)) {
+            const int64_t *Q = bin(q), *A = bin(a), *S = bin(ES);
+            rt_batch_op(1, "tgpu_head_loss: activations must be int8", 0, NULL, 0, NULL, 0, NULL);
+            rt_bq_check(Q, N * D, 1, -127, 127, 1);
+            tensor_t *loss = t1(D_I64, N), *lmx = t1(D_I64, N), *lsum = t1(D_I64, N), *dl = t2(D_I64, N, V);
+            if (rt_ihead_gpu(Q, (const int8_t *)E->data, S, A, N, V, D, NULL, tg, data(loss), data(lmx), data(lsum),
+                             data(dl))) {
+                r->loss = bout(loss, 0), r->lmx = bout(lmx, 0), r->lsum = bout(lsum, 0), r->dlogits = bout(dl, 26);
+                return r;
+            }
+        }
+    }
     int ok = N > 0 && V > 0 && D > 0 && D < (1 << 17) && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == N &&
              tgt->shape[0] == N && route(N * V * D, GPU_MIN_HEAD_LOSS);
     const int64_t *tg = ok ? i64(tgt) : NULL;
@@ -424,6 +627,30 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
                            const tensor_t *dl) {
     theadb_t *r = rt_alloc(sizeof *r);
     int64_t T = q->shape[0], V = E->shape[0], D = E->shape[1];
+#define HEAD_BWD_RANGE "tgpu_head_bwd: unit a must be in [0, 2^24) and dlogits int32"
+    if (T > 0 && V > 0 && D > 0 && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == T && dl->shape[0] == T &&
+        dl->shape[1] == V && E->dtype == D_I8 && dense(E) && T * D < BATCH_MAX_N && V * D < BATCH_MAX_N &&
+        queue_ok()) {
+        // queued as ihead_bwd: a's check, the float-split products (dlogits' check; bit 0: a term too wide),
+        // q's check, the int64 products if bit 0 is set, then the rescales and saturations
+        const int64_t *A = bin(a), *Q = bin(q), *L = bin(dl), *S = bin(ES);
+        tensor_t *dh = t2(D_I64, T, D), *de = t2(D_I64, V, D);
+        gemm_job jobs[2] = {
+            {2, L, E->data, S, data(dh), T * V, V * D, T * D, V, T, D, V, V, 1, D, 1, D},
+            {3, L, Q, A, data(de), T * V, T * D, V * D, T, V, D, T, 1, V, D, 1, D},
+        };
+        rt_batch_op(8, HEAD_BWD_RANGE, 2, HEAD_BWD_RANGE, 16, "tgpu_head_bwd: activations must be int8", 0, NULL);
+        rt_bq_check(A, T, 1, 0, (1LL << 24) - 1, 8);
+        if (rt_head_bwd_gpu(jobs, 2) >= 0) {
+            rt_bq_check(Q, T * D, 1, -127, 127, 16);
+            rt_gemm_gpu_guarded(jobs, 2);
+            rt_bq_ew(EW_SATC_RSHR, data(dh), NULL, NULL, 0, data(dh), NULL, T * D, 16, 0);
+            rt_bq_ew(EW_RSHR, data(de), NULL, NULL, 0, data(de), NULL, V * D, 8, 0);
+            r->dh = bnarrow(bout(dh, 32), D_I32, 32);
+            r->de = bout(de, 0);
+            return r;
+        }
+    }
     int ok = T > 0 && V > 0 && D > 0 && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == T &&
              dl->shape[0] == T && dl->shape[1] == V && route(T * V * D, GPU_MIN_HEAD_BWD);
     const int64_t *A = ok ? i64(a) : NULL, *Q = ok ? i64(q) : NULL;
@@ -459,4 +686,138 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
     r->de = de;
     r->sat = ns;
     return r;
+}
+
+// ---------------------------------------------------------------- the batch-only entries (tern/metal/iops.metal)
+//
+// Elementwise and per-row ops that the tensor trainer runs as tensor ops on the CPU; inside a GPU batch these
+// queue the builtin trainer's iops.metal kernels (same integers), outside one they are "not done".
+
+static int rows2(const tensor_t *t, int64_t N, int64_t n) { return t->rank == 2 && t->shape[0] == N && t->shape[1] == n; }
+
+typedef struct { tensor_t *q, *a, *rms, *q64; } tnorm_t;
+
+// tgpu_norm(x, g) -> {q: int8 (N, n), a, rms: int64 (N), q64: int64 (N, n)}: RMSNorm with gains g + absmax
+// int8 quantization of each row of x (inorm_seq; q64 = q as int64 for the BitLinear kernels)
+tnorm_t *rt_tgpu_norm(const tensor_t *x, const tensor_t *g) {
+    tnorm_t *r = rt_alloc(sizeof *r);
+    int64_t N = x->shape[0], n = x->rank == 2 ? x->shape[1] : 0;
+    if (N > 0 && n > 0 && g->rank == 1 && g->shape[0] == n && N * n < BATCH_MAX_N && queue_ok()) {
+        const int64_t *X = bin(x), *G = bin(g);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *q = t2(D_I64, N, n), *a = t1(D_I64, N), *rms = t1(D_I64, N);
+        rt_bq_norm(X, G, data(q), data(a), data(rms), N, n);
+        r->q64 = bout(q, 8), r->a = bout(a, 0), r->rms = bout(rms, 0);
+        r->q = bnarrow(r->q64, D_I8, 8);
+        return r;
+    }
+    r->q = none2(D_I8);
+    r->q64 = none2(D_I64);
+    r->a = r->rms = t1(D_I64, 0);
+    return r;
+}
+
+typedef struct { tensor_t *dx, *dg; } tnormb_t;
+
+// tgpu_norm_bwd(x, g, dy) -> {dx: int32 (N, n), dg: int64 (n)} (inorm_bwd; saturations to isat_count)
+tnormb_t *rt_tgpu_norm_bwd(const tensor_t *x, const tensor_t *g, const tensor_t *dy) {
+    tnormb_t *r = rt_alloc(sizeof *r);
+    int64_t N = x->shape[0], n = x->rank == 2 ? x->shape[1] : 0;
+    if (N > 0 && n > 0 && g->rank == 1 && g->shape[0] == n && rows2(dy, N, n) && N * n < BATCH_MAX_N && queue_ok()) {
+        const int64_t *X = bin(x), *G = bin(g), *DY = bin(dy);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *dx = t2(D_I64, N, n), *dg = t1(D_I64, n);
+        rt_bq_norm_bwd(X, G, DY, data(dx), data(dg), N, n);
+        r->dx = bnarrow(bout(dx, 32), D_I32, 32);
+        r->dg = bout(dg, 0);
+        return r;
+    }
+    r->dx = none2(D_I32);
+    r->dg = t1(D_I64, 0);
+    return r;
+}
+
+// RoPE of rows (N, D) of N / T sequences, H heads, with the table tab (positions x half x (cos, sin), Q14)
+static tensor_t *rope(const tensor_t *x, const tensor_t *tab, int64_t T, int64_t H, int bwd, int64_t d) {
+    int64_t N = x->shape[0], D = x->rank == 2 ? x->shape[1] : 0;
+    if (N > 0 && D > 0 && T > 0 && H > 0 && D % H == 0 && N % T == 0 && dense(tab) && tab->dtype == D_I64 &&
+        T * (D / H / 2) * 2 <= tab->size && N * D < BATCH_MAX_N && queue_ok()) {
+        const int64_t *X = bin(x);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *y = t2(D_I64, N, D);
+        rt_bq_rope(X, (const int64_t *)tab->data, tab->size, data(y), N * D, D, T, D / H, D / H / 2, bwd);
+        return bnarrow(bout(y, bwd ? 32 : 16), d, bwd ? 32 : 16);
+    }
+    return none2(d);
+}
+
+// tgpu_rope(x, tab, T, H) -> int16 (irope_seq); tgpu_rope_bwd(dy, tab, T, H) -> int32 (irope_bwd)
+tensor_t *rt_tgpu_rope(const tensor_t *x, const tensor_t *tab, int64_t T, int64_t H) { return rope(x, tab, T, H, 0, D_I16); }
+tensor_t *rt_tgpu_rope_bwd(const tensor_t *dy, const tensor_t *tab, int64_t T, int64_t H) {
+    return rope(dy, tab, T, H, 1, D_I32);
+}
+
+// tgpu_addc(a, b) -> int32: satc(a + b), symmetric int32 saturation, counted (iaddc)
+tensor_t *rt_tgpu_addc(const tensor_t *a, const tensor_t *b) {
+    int64_t N = a->shape[0], n = a->rank == 2 ? a->shape[1] : 0;
+    if (N > 0 && n > 0 && rows2(b, N, n) && N * n < BATCH_MAX_N && queue_ok()) {
+        const int64_t *A = bin(a), *B = bin(b);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *y = t2(D_I64, N, n);
+        rt_bq_ew(EW_ADDC, A, B, NULL, 0, data(y), NULL, N * n, 0, 0);
+        return bnarrow(bout(y, 32), D_I32, 32);
+    }
+    return none2(D_I32);
+}
+
+typedef struct { tensor_t *dgate, *dup; } tglub_t;
+
+// tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb) -> {dgate, dup: int32}: the SwiGLU backward,
+// (da, dup) = imul_bwd(isilu(gate, silu), up, dy, fa, fb), dgate = isilu_bwd(gate, da, dsilu)
+tglub_t *rt_tgpu_glu_bwd(const tensor_t *gate, const tensor_t *up, const tensor_t *dy, const tensor_t *silu,
+                         const tensor_t *dsilu, int64_t fa, int64_t fb) {
+    tglub_t *r = rt_alloc(sizeof *r);
+    int64_t N = gate->shape[0], n = gate->rank == 2 ? gate->shape[1] : 0;
+    if (N > 0 && n > 0 && rows2(up, N, n) && rows2(dy, N, n) && silu->rank == 1 && silu->shape[0] == 65536 &&
+        dsilu->rank == 1 && dsilu->shape[0] == 65536 && fa >= 0 && fa <= 63 && fb >= 0 && fb <= 63 &&
+        N * n < BATCH_MAX_N && queue_ok()) {
+        const int64_t *G = bin(gate), *U = bin(up), *DY = bin(dy), *S = bin(silu), *DS = bin(dsilu);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        tensor_t *sg = t2(D_I64, N, n), *da = t2(D_I64, N, n), *dup = t2(D_I64, N, n), *dg = t2(D_I64, N, n);
+        rt_bq_ew(EW_SILU, G, NULL, S, 65536, data(sg), NULL, N * n, 0, 0);
+        rt_bq_ew(EW_MUL_BWD, data(sg), U, DY, N * n, data(da), data(dup), N * n, fa, fb);
+        rt_bq_ew(EW_SILU_BWD, G, data(da), DS, 65536, data(dg), NULL, N * n, 0, 0);
+        r->dgate = bnarrow(bout(dg, 32), D_I32, 32);
+        r->dup = bnarrow(bout(dup, 32), D_I32, 32);
+        return r;
+    }
+    r->dgate = r->dup = none2(D_I32);
+    return r;
+}
+
+// tgpu_idot(dst, k, a, b, shift) / tgpu_idot16 (b int16) -> 1 when queued: dst[k] = idot of a and b (sum of
+// rshr(a_i b_i, shift), exact, clamped to +-2^62), written when the batch runs; 0 "not done"
+static int64_t dot_into(ints_t *dst, int64_t k, const tensor_t *a, const tensor_t *b, int64_t shift) {
+    if (k < 0 || k >= dst->len || a->size != b->size || a->size <= 0 || shift < 0 || shift > 62 ||
+        a->size >= BATCH_MAX_N || !queue_ok())
+        return 0;
+    const int64_t *A = bin(a), *B = bin(b);  // (int32 / int16 dtypes: within +-2^31)
+    rt_batch_op(1, "tgpu_idot: values must be within +-2^31", 0, NULL, 0, NULL, 0, NULL);
+    rt_bq_dot(A, B, a->size, shift, dst->v, dst->len, k);
+    rt_batch_keep(dst->v);
+    return 1;
+}
+int64_t rt_tgpu_idot(ints_t *dst, int64_t k, const tensor_t *a, const tensor_t *b, int64_t shift) {
+    return dot_into(dst, k, a, b, shift);
+}
+int64_t rt_tgpu_idot16(ints_t *dst, int64_t k, const tensor_t *a, const tensor_t *b, int64_t shift) {
+    return dot_into(dst, k, a, b, shift);
+}
+
+// tgpu_sat32(x) -> int32: x (int64, rank 2) saturated to int32 (cast(x, "int32")), queued
+tensor_t *rt_tgpu_sat32(const tensor_t *x) {
+    if (x->rank == 2 && x->size > 0 && x->size < BATCH_MAX_N && queue_ok()) {
+        if (x->dtype == D_I64 && dense(x)) return bnarrow(x, D_I32, 0);  // (pending: no kernel)
+    }
+    return none2(D_I32);
 }

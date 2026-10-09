@@ -89,6 +89,7 @@ static int chunk_ops = 8;         // ops per command buffer: the GPU starts whil
 static int enc_mode;              // (experiments) 0 concurrent + barriers, 1 serial encoder, 2 encoder per dispatch
 static int batch_log, batch_prof;
 static const char *prof_name;
+static double t_begin;            // TERN_METAL_LOG: when the batch began
 
 // TERN_GPU_BATCH_PROF=1: GPU time per builtin, printed at exit
 static struct { const char *name; double us; int64_t n; } prof[64];
@@ -142,6 +143,7 @@ int64_t rt_gpu_batch_begin(void) {
     }
     owner = pthread_self();
     depth = 1;
+    if (batch_log) t_begin = [[NSProcessInfo processInfo] systemUptime];
     rt_error_hook = error_hook;
     return 0;
 }
@@ -196,12 +198,17 @@ void rt_batch_keep(const void *p) {
     rt_gc_extra_roots(keep, keep + nkeep);
 }
 
-void rt_batch_out(const void *p, int bits) {
+// a queued result of `bytes` bytes at p and the signed bits its op guarantees (0: unknown)
+void rt_batch_out_n(const void *p, int bits, int64_t bytes) {
     if (!rt_batch_on()) return;
     outs = grow_arr(outs, &capouts, nouts + 1, sizeof *outs);
     outs[nouts++] = (struct out_t){p, bits};
-    int64_t len = ((const int64_t *)p)[-2];  // an ints result: its header {len, v} precedes the data
-    if (len > 0) out_bytes += 8 * len;
+    if (bytes > 0) out_bytes += bytes;
+}
+
+void rt_batch_out(const void *p, int bits) {  // an ints result: its header {len, v} precedes the data
+    int64_t len = rt_batch_on() ? ((const int64_t *)p)[-2] : 0;
+    rt_batch_out_n(p, bits, 8 * len);
 }
 
 // -1: p is not written by a queued op; else the bound its op guarantees (signed bits, 0 unknown)
@@ -284,10 +291,19 @@ void rt_batch_sync(void) {
         rt_metal_wait(cb);
         if (batch_prof) {
             prof_op(prof_name, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
-        } else if (batch_log) {
-            double t1 = [[NSProcessInfo processInfo] systemUptime];
-            fprintf(stderr, "tern: GPU batch of %d ops: %.1f us (GPU %.1f us)\n", nops, (t1 - t0) * 1e6,
-                    (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+        } else if (batch_log) {  // the wait; the GPU's busy time over all command buffers, and their span
+            double t1 = [[NSProcessInfo processInfo] systemUptime], busy = cb.GPUEndTime - cb.GPUStartTime;
+            double first = cb.GPUStartTime;
+            for (id<MTLCommandBuffer> c in pending) {
+                busy += c.GPUEndTime - c.GPUStartTime;
+                if (c.GPUStartTime < first) first = c.GPUStartTime;
+            }
+            fprintf(stderr,
+                    "tern: GPU batch of %d ops in %d command buffers: encoded in %.1f us, wait %.1f us; GPU busy %.1f us "
+                    "from %.1f us to %.1f us\n",
+                    nops, (int)pending.count + 1, (t0 - t_begin) * 1e6, (t1 - t0) * 1e6, busy * 1e6,
+                    (first - t_begin) * 1e6, (cb.GPUEndTime - t_begin) * 1e6);
+            t_begin = t1;
         }
         if (cb.status != MTLCommandBufferStatusCompleted) {
             char buf[512];

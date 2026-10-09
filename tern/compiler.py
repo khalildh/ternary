@@ -184,6 +184,10 @@ RECORDS = {
     "tloss": [("loss", "tensor[int64, 1]"), ("lmx", "tensor[int64, 1]"), ("lsum", "tensor[int64, 1]"),
               ("dlogits", "tensor[int64, 2]")],
     "theadb": [("dh", "tensor[int32, 2]"), ("de", "tensor[int64, 2]"), ("sat", INT)],
+    "tnorm": [("q", "tensor[int8, 2]"), ("a", "tensor[int64, 1]"), ("rms", "tensor[int64, 1]"),
+              ("q64", "tensor[int64, 2]")],
+    "tnormb": [("dx", "tensor[int32, 2]"), ("dg", "tensor[int64, 1]")],
+    "tglub": [("dgate", "tensor[int32, 2]"), ("dup", "tensor[int32, 2]")],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -429,6 +433,17 @@ class Checker(TTY.TensorChecker):
                             "tensor[int64, 1]"], "tloss"),
         "tgpu_head_bwd": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int64, 2]", "tensor[int64, 1]",
                            "tensor[int64, 2]"], "theadb"),
+        # ... and the iops.metal kernels, only inside a GPU batch (gpu_batch_begin / gpu_batch_end)
+        "tgpu_norm": (["tensor[int32, 2]", "tensor[int64, 1]"], "tnorm"),
+        "tgpu_norm_bwd": (["tensor[int32, 2]", "tensor[int64, 1]", "tensor[int32, 2]"], "tnormb"),
+        "tgpu_rope": (["tensor[int16, 2]", "tensor[int64, 3]", INT, INT], "tensor[int16, 2]"),
+        "tgpu_rope_bwd": (["tensor[int32, 2]", "tensor[int64, 3]", INT, INT], "tensor[int32, 2]"),
+        "tgpu_addc": (["tensor[int32, 2]", "tensor[int32, 2]"], "tensor[int32, 2]"),
+        "tgpu_glu_bwd": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int32, 2]", "tensor[int64, 1]",
+                          "tensor[int64, 1]", INT, INT], "tglub"),
+        "tgpu_idot": ([INTS, INT, "tensor[int32, 2]", "tensor[int32, 2]", INT], INT),
+        "tgpu_idot16": ([INTS, INT, "tensor[int32, 2]", "tensor[int16, 2]", INT], INT),
+        "tgpu_sat32": (["tensor[int64, 2]"], "tensor[int32, 2]"),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers

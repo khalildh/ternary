@@ -4,13 +4,18 @@
 # (phase2/check_train_int.py exact --prog tensor; tests/test_train_int_tensor.py).
 #
 # What stays a builtin, and why:
-# - trit_update / trit_update_fused (and train_state): the trit update keeps per-weight 2-trit
-#   accumulators and a normalizer (u128 sums) in an opaque state with a NEON kernel; it gets the
-#   tensor gradient G as ints (to_ints).
+# - trit_update_into / trit_update_fused (and train_state): the trit update keeps per-weight 2-trit
+#   accumulators and a normalizer (u128 sums) in an opaque state with a NEON kernel (and a GPU kernel in
+#   a batch); it gets the tensor gradient G as ints (to_ints).
 # - param_update / pstate (integer SR rule for embedding, gains, scales; or the sign-SGD placeholder):
 #   per-row normalizers with 128-bit sums, row rescaling of the embedding; it gets ints.
 # - load_u16 / u16_len (token windows), load_imodel / save_imodel / iembed_get / iembed_put /
 #   iset_scale (the builtin model is the master copy, viewed as tensors each step), save_ragged.
+#
+# GPU (TERN_DEVICE=gpu / auto): each step's forward and backward (and each evaluation's forward) is one GPU
+# batch (gpu_batch_begin .. gpu_batch_end, docs/gpu_training.md "Batches"): the tgpu_* entry points of
+# examples/int_tensor.tern queue their kernels, and the CPU waits once per step, where the parameter rule
+# needs the gradients. TERN_GPU_BATCH=0 runs them one by one (same bits).
 #
 # Arguments: model cfg train.bin valid.bin dsilu out_model out_state (as examples/train_int.tern)
 
@@ -28,6 +33,7 @@ let valid_path = arg(3, "data/valid.bin")
 let DSILU0 = tensor_of(load_ints(arg(4, "data/int_train/dsilu.npy")))
 I.fits(DSILU0, I.LO16, I.HI16, "the SiLU' table")
 let DSILU = cast(DSILU0, "int16")
+let BATCH = I.BATCH                     # each step's forward and backward in one GPU batch
 let out_model = arg(5, "data/int_train/model_out.npz")
 let out_state = arg(6, "data/int_train/state_out.npy")
 
@@ -146,7 +152,10 @@ fn evaluate() {
         let starts = []
         for b in 0..BS { push(starts, (b0 + b) * T) }
         let (tok, tgt) = load_batch(valid_path, starts)
-        tot = tot + tsum(I.head_loss(TM, I.body(TM, M, C, tok).hf, tgt, C).loss)
+        if BATCH { gpu_batch_begin() }
+        let Lo = I.head_loss(TM, I.body(TM, M, C, tok).hf, tgt, C)
+        if BATCH { gpu_batch_end() }
+        tot = tot + tsum(Lo.loss)
         b0 = b0 + BS
     }
     return tot
@@ -156,6 +165,8 @@ fn evaluate() {
 
 let flips = 0
 let changed = 0
+let FL = ints_zeros(7 * NL)              # flips per BitLinear (trit_update_into), summed after the step
+let DD = ints_zeros(14 * NL)             # the scale gradients' idots: dots[k] = DD[2k] - DD[2k + 1]
 
 # Time per section of a step (TERN_TPROF=1 prints it at the end; the timers cost ~0.1 us per call)
 let PROF_NAMES = ["batch", "forward", "loss", "head_bwd", "norm_bwd", "attn_bwd", "lin_bwd", "trit_update",
@@ -198,7 +209,7 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
                 I.SAT[0] = I.SAT[0] + G.sat
                 c = lap(6, c)
                 if ERR_DW == 0 {
-                    flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+                    trit_update_into(B.w, states[site], G.dw, eta, gamma, FL, site)
                 } else {
                     let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                     flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta,
@@ -214,13 +225,13 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
             }
             let dxl = NONE32
             if ERR_DW == 0 {
-                let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
+                let (d, gw) = I.lin_bwd(L, B, dy, h, SEED_ERR, ctr)
                 c = lap(6, c)
-                flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
+                trit_update_into(B.w, states[site], to_ints(gw), eta, gamma, FL, site)
                 dxl = d
             } else {
                 let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-                dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
+                dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(I.wt(L, B)))), "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                 c = lap(6, c)
                 flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
@@ -231,7 +242,7 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
             lap(8, c)
         }
     }
-    if len(acc) > 0 { return cast(acc, "int32") }
+    if len(acc) > 0 { return I.sat32(acc) }
     return acc32
 }
 
@@ -345,13 +356,17 @@ fn train_step(t) {
     let starts = []
     for b in 0..BS { push(starts, next_start()) }
     let (tok, tgt) = load_batch(train_path, starts)
+    isat_count()                         # resets the counter of the batch's kernels
+    FL = ints_zeros(7 * NL)
+    DD = ints_zeros(14 * NL)
     c = lap(0, c)
+    # one GPU batch for the forward and backward: the results below are read after gpu_batch_end
+    if BATCH { gpu_batch_begin() }
 
     # forward, keeping the tape
     let F = I.body(TM, M, C, tok)
     c = lap(1, c)
     let Lo = I.head_loss(TM, F.hf, tgt, C)
-    let loss_sum = tsum(Lo.loss)
     c = lap(2, c)
 
     # backward
@@ -371,17 +386,17 @@ fn train_step(t) {
         let x_next = F.x
         if i + 1 < NL { x_next = F.layers[i + 1].x }
         # MLP block
-        dots[7 * i + 6] = I.idot(dx, x_next, 24) - I.idot(dx, Y.x_mlp, 24)
+        I.dot_into(DD, 2 * (7 * i + 6), dx, x_next, 24)
+        I.dot_into(DD, 2 * (7 * i + 6) + 1, dx, Y.x_mlp, 24)
         lap(8, c)
         let dl6 = lin(i, [6], [dx], Y.h_down, t, eta, gamma)
         c = clock_ns()
         let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6, Y.h_down)
         dgains[4 * i + 3] = g3
         c = lap(4, c)
-        let (dsg, dup) = I.mul_bwd(I.silu(TM, Y.gate), Y.up, dgg, 11, 11)
-        let dgate = I.silu_bwd(Y.gate, dsg, DSILU)
-        dots[7 * i + 4] = I.idot(dgate, Y.gate, 16)
-        dots[7 * i + 5] = I.idot(dup, Y.up, 16)
+        let (dgate, dup) = I.glu_bwd(TM, Y.gate, Y.up, dgg, DSILU, DSILU0)
+        I.dot16_into(DD, 2 * (7 * i + 4), dgate, Y.gate, 16)
+        I.dot16_into(DD, 2 * (7 * i + 5), dup, Y.up, 16)
         lap(8, c)
         let dh3 = lin(i, [4, 5], [dgate, dup], Y.h_mlp, t, eta, gamma)
         c = clock_ns()
@@ -390,7 +405,8 @@ fn train_step(t) {
         c = lap(4, c)
         dx = I.addc(dx, dxm)
         # attention block
-        dots[7 * i + 3] = I.idot(dx, Y.x_mlp, 24) - I.idot(dx, Y.x, 24)
+        I.dot_into(DD, 2 * (7 * i + 3), dx, Y.x_mlp, 24)
+        I.dot_into(DD, 2 * (7 * i + 3) + 1, dx, Y.x, 24)
         lap(8, c)
         let dl3 = lin(i, [3], [dx], Y.h_o, t, eta, gamma)
         c = clock_ns()
@@ -401,9 +417,9 @@ fn train_step(t) {
         let dqr = I.rope_bwd(dq, C)
         let dkr = I.rope_bwd(dk, C)
         c = lap(5, c)
-        dots[7 * i] = I.idot(dq, Y.q, 16)
-        dots[7 * i + 1] = I.idot(dk, Y.k, 16)
-        dots[7 * i + 2] = I.idot(dv, Y.v, 16)
+        I.dot16_into(DD, 2 * (7 * i), dq, Y.q, 16)
+        I.dot16_into(DD, 2 * (7 * i + 1), dk, Y.k, 16)
+        I.dot16_into(DD, 2 * (7 * i + 2), dv, Y.v, 16)
         lap(8, c)
         let dh1 = lin(i, [0, 1, 2], [dqr, dkr, dv], Y.h_attn, t, eta, gamma)
         c = clock_ns()
@@ -414,8 +430,14 @@ fn train_step(t) {
         c = lap(8, c)
         i = i - 1
     }
+    if BATCH { gpu_batch_end() }
+    let loss_sum = tsum(Lo.loss)
+    for k in 0..7 * NL {
+        dots[k] = DD[2 * k] - DD[2 * k + 1]
+        flips = flips + FL[k]
+    }
     let dEmb = scatter_add(dE, tok, cast(dx, "int64"))
-    let sat = I.sat_count()
+    let sat = I.sat_count() + isat_count()
     changed = 0
     if PARAMS == 0 {
         update_params_int(t, sc, dEmb, dgains, dg_final, dots)

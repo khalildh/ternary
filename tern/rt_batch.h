@@ -14,6 +14,7 @@ int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32
                 const char *m3);
 void rt_batch_keep(const void *p);
 void rt_batch_out(const void *p, int bits);  // a queued result and the signed bits its op guarantees (0: none)
+void rt_batch_out_n(const void *p, int bits, int64_t bytes);  // the same for any data of `bytes` bytes
 int rt_batch_bound(const void *p);           // -1: not a queued result; else its bound (0: unknown)
 void rt_batch_defer(void (*fn)(void *ctx, int64_t arg, const uint32_t *slot), void *ctx, int64_t arg);
 
