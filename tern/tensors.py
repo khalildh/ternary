@@ -17,11 +17,31 @@ from .runtime import TernError
 
 
 class TritMatrix:
-    def __init__(self, rows, cols):
-        self.rows, self.cols = rows, cols  # rows: list of (p, n) int bitmasks
+    """rows: list of (p, n) int bitmasks. A matrix shared with a `ptrit` tensor (packed(w), to_trits of a
+    whole ptrit matrix: tern/tensor.py) is backed by that tensor's int8 array `arr` instead: the rows are
+    derived from it (recomputed when its bytes change), and writes go to it (trainops.set_dense), so the
+    tensor and the builtins see one matrix, as the compiled runtime's shared kernel layout does."""
+
+    def __init__(self, rows, cols, arr=None):
+        self._rows, self.cols, self.arr, self._key = rows, cols, arr, None
+
+    @property
+    def rows(self):
+        if self.arr is not None:
+            b = self.arr.tobytes()
+            if b != self._key:
+                self._rows = [(_mask(r == 1), _mask(r == -1)) for r in self.arr]
+                self._key = b
+        return self._rows
+
+    @rows.setter
+    def rows(self, v):
+        self._rows = v
 
     @property
     def shape(self):
+        if self.arr is not None:
+            return self.arr.shape
         return (len(self.rows), self.cols)
 
     def __repr__(self):
@@ -97,6 +117,8 @@ def matvec(w, x):
 
 def _dense(w):
     """The trit matrix as a rows x cols int64 array."""
+    if w.arr is not None:
+        return w.arr.astype(np.int64)
     def bits(m):
         return np.unpackbits(np.frombuffer(m.to_bytes((w.cols + 7) // 8 or 1, "little"), np.uint8),
                              bitorder="little")[:w.cols].astype(np.int64)

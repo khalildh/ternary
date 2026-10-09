@@ -1,0 +1,121 @@
+# The integer SR rule for the non-ternary parameters (embedding, gains, scales) in tensor ops: the rule of
+# tern/intref_params.py / docs/integer_params.md ("sr", normalized SGD with stochastic rounding), bit for
+# bit the builtins pstate / param_update (tern/rt_int_params.c). The per-group normalizers need sums of
+# squares of int32 gradients (up to n 2^62), a Q8 mean square up to 2^70 and its running mean: int128
+# tensors (docs/LANGUAGE.md §31 "Wide integers").
+#
+# A state holds G groups (rows of the parameter tensor), each with its own running mean square r2; the
+# bias weight c and the step count t are shared (every group is folded every step). The rows' PRNG
+# streams come from one seed (the embedding: the flat index over all rows, as one tensor) or one seed
+# per row (gains and scales: several builtin states batched, each row's flat index from 0).
+#
+# update(st, P, G, L, lrwd, nolag, gmul) with P the values (G rows x n, int64), G the integer gradient
+# (|G| < 2^31), L the step size in Q16 LSBs (a scalar for a Qf tensor: lr << (f - 16); a column for the
+# embedding: (lr << 16) / e_r), lrwd lr * weight decay (Q32), nolag 1 = this step's mean square is folded
+# in before normalizing, gmul the Q16 global clipping factor. embed() / fixed() finish the step.
+
+let BETA = 128                           # 2^BETA_SHIFT: the running mean's beta = 1 - 2^-7
+let ONE = 65536
+
+type PState = { r2: tensor[int128, 1], c: int, t: int, seeds: list[int] }
+
+fn pstate(groups, seeds: list[int]) -> PState {
+    return PState { r2: zeros("int128", [groups]), c: 0, t: 0, seeds: seeds }
+}
+fn pstate_at(r2: tensor[int128, 1], c, t, seeds: list[int]) -> PState {   # (a saved or test state)
+    return PState { r2: r2, c: c, t: t, seeds: seeds }
+}
+
+fn fdiv(a, b) {                          # floor(a / b), a >= 0, b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn col(v) { return reshape(v, [len(v), 1]) }
+
+fn fold(st: PState, m: tensor[int128, 1]) -> PState {
+    return PState { r2: st.r2 - floordiv(st.r2, BETA) + floordiv(m, BETA), c: st.c - fdiv(st.c, BETA) + 33554432,
+                    t: st.t, seeds: st.seeds }
+}
+
+# (K, S) per row: (G K) >> S ~= 2^16 G / rms, the largest S <= 62 with K = 2^(24 + S) // rms < 2^31, i.e.
+# S = min(bitlen(rms - 1) + 6, 62); K = S = 0 for rms = 0 (intref_params.Normalizer.mult with eta = 2^16)
+fn mult(st: PState) -> (tensor[int64, 1], tensor[int64, 1]) {
+    let rms = cast(isqrt(shl(floordiv(shl(st.r2, 32), st.c), 8)), "int64")   # c > 0: folded at least once
+    let on = gt(rms, 0)
+    let s = where(on, min(bitlen(rms - 1) + 6, 62), 0)
+    if tmax(rms) > 70368744177664 {                       # rms > 2^46 (beyond |G| < 2^31): in int128
+        return (cast(floordiv(shl(cast(on, "int128"), s + 24), cast(max(rms, 1), "int128")), "int64"), s)
+    }
+    # K = floor(2^(b + 30) / rms), b = bitlen(rms - 1) <= 46, in int64: by 2^62 / (rms 2^(32 - b)) for b <= 32,
+    # else as q 2^j + floor(r 2^j / rms) from 2^62 = q rms + r, j = b - 32
+    let r1 = max(rms, 1)
+    let j = bitlen(r1 - 1) - 32
+    let q = floordiv(4611686018427387904, r1)
+    let k = where(gt(j, 0), shl(q, max(j, 0)) + floordiv(shl(4611686018427387904 - q * r1, max(j, 0)), r1),
+                  floordiv(4611686018427387904, shl(r1, max(-j, 0))))
+    return (where(on, k, 0), s)
+}
+
+# the step's 32 random bits per value: one stream over all rows, or one per row
+fn hashes(st: PState, rows, n) -> tensor[int64, 2] {
+    if len(st.seeds) == 1 { return rand32([rows, n], st.seeds[0], st.t) }
+    let h = zeros("int64", [rows, n])
+    for r in 0..rows { h[r] = rand32([n], st.seeds[r], st.t) }
+    return h
+}
+
+# The normalizer and the new values in Q16 LSBs: (state after the step, v, h). P, G: any integer dtypes
+# (|G| < 2^31). Each chain is one expression, i.e. one fused pass.
+fn update(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
+    let g = cast(G, "int32")
+    if gmul != ONE { g = cast(rshr(cast(G, "int64") * gmul, 16), "int32") }  # (|g| <= |G|: exact)
+    let m = floordiv(shl(tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128")), 8), shape(G)[1])   # Q8 msq
+    let st = PState { r2: st0.r2, c: st0.c, t: st0.t + 1, seeds: st0.seeds }
+    let first = st.t == 1
+    if first | (nolag == 1) { st = fold(st, m) }
+    let (k, s) = mult(st)
+    let sh = col(max(s, 1))                                  # floor(x / 2^S) = rshr(x - 2^(S-1), S) (K = 0: x = 0)
+    let half = col(shl(s * 0 + 1, max(s, 1) - 1))
+    # z = sat32(floor(g K / 2^S)); d = floor(z L / 2^16); v = (P << 16) - d - floor(P lrwd / 2^16)
+    let v = shl(cast(P, "int64"), 16) -
+            rshr(clamp(rshr(cast(g, "int64") * col(k) - half, sh), -2147483648, 2147483647) * L - 32768, 16) -
+            rshr(cast(P, "int64") * lrwd - 32768, 16)
+    if (-first) & (nolag == 0) { st = fold(st, m) }
+    return (st, v, hashes(st, shape(P)[0], shape(P)[1]))
+}
+
+# A Qf fixed-point tensor (rows of gains / scales): P' = floor((v + (h mod 2^16)) / 2^16), clipped to
+# +-(2^31 - 1). Returns (state, P', clipped values). lr in Q32, f the fraction bits (16 gains, 24 scales).
+fn fixed(st0: PState, P: tensor[int64, 2], G, lr, f, nolag, gmul) -> (PState, tensor[int64, 2], int) {
+    let l = lr
+    for _ in 16..f { l = l * 2 }
+    if l >= 2147483648 { panic("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs") }
+    let (st, v, h) = update(st0, P, G, tensor([[l]], "int64"), 0, nolag, gmul)
+    let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
+    return (st, clamp(pn, -2147483647, 2147483647), tsum(tsum(gt(abs(pn), 2147483647))))
+}
+
+# The embedding: int8 rows E with per-row Q32 scales e. A row whose max |v| exceeds 127 2^16 is halved in
+# the same rounding (P' = floor((v + (h mod 2^17)) / 2^17), e doubled); a row whose new max |P'| is 1..31
+# is doubled (e halved, if e > 1). Returns (state, E', e', clipped values).
+fn embed(st0: PState, E: tensor[int8, 2], e: tensor[int64, 1], G, lr, lrwd, nolag, gmul) -> (PState, tensor[int8, 2], tensor[int64, 1], int) {
+    let l = floordiv(lr * ONE, e)
+    if tmax(l) >= 2147483648 { panic("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs") }
+    let (st, v, h) = update(st0, E, G, col(l), lrwd, nolag, gmul)
+    let vmax = tmax(abs(v))
+    let up = cast(gt(vmax, 8323072), "int64")                           # 127 2^16
+    let sh = col(up + 16)                                                # floor((v + (h mod 2^sh)) / 2^sh)
+    let half = col(shl(up + 1, 15))
+    let p8 = cast(clamp(rshr(v + h - shl(rshr(h - half, sh), sh) - half, sh), -127, 127), "int8")
+    # |P'| <= 127 unless the row was halved and max |v| > 127 2^17: only then count the clipped values
+    let clips = 0
+    if tmax(vmax) > 16646144 { clips = tsum(tsum(gt(abs(rshr(v + h - shl(rshr(h - half, sh), sh) - half, sh)), 127))) }
+    let e1 = shl(e, up)
+    let pmax = tmax(abs(cast(p8, "int64")))                             # (exact where it matters: rows not halved)
+    let down = cast(gt(pmax, 0) & lt(pmax, 32) & gt(e1, 1) & eq(up, 0), "int64")
+    let e2 = rshr(e1 - down, down)                                       # e1 >> 1 where down
+    if tmax(e2) >= 1099511627776 { panic("embedding row scale overflow") }
+    if tmax(down) > 0 { p8 = cast(shl(cast(p8, "int64"), col(down)), "int8") }   # (values <= 31: no clipping)
+    return (st, p8, e2, clips)
+}

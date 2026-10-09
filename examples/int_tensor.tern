@@ -82,18 +82,19 @@ fn fits(t, lo, hi, what) {   # a table stored narrow must hold its values exactl
 
 # ---------------------------------------------------------------- the model as tensors
 
-type TLin = { w: tensor[trit, 2], scale: int, shift: int, bits: int }
+type TLin = { w: tensor[ptrit, 2], scale: int, shift: int, bits: int }
 type TLayer = { attn_norm: tensor[int64, 1], q: TLin, k: TLin, v: TLin, o: TLin, attn_subln: tensor[int64, 1],
                 mlp_norm: tensor[int64, 1], gate: TLin, up: TLin, down: TLin, mlp_subln: tensor[int64, 1] }
 type TModel = { E8: tensor[int8, 2], ES: tensor[int64, 1], norm: tensor[int64, 1], layers: list[TLayer],
                 silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3], H: int, D: int }
 
-# a BitLinear of the builtin model (load_imodel): its trits + its integers (dx = q W reads W through a
-# column-major copy, made where the CPU computes it, so the GPU path never builds it).
+# a BitLinear of the builtin model (load_imodel): its trits as a ptrit tensor over the model's own kernel-layout
+# storage (packed: no copy, so the trit update's in-place writes are seen at once) + its integers. `@` on it runs
+# the table-lookup kernels for few rows and SDOT on a decoded copy for batches (tern/rt_tensor.c pk_matmul).
 # bits is the output width of docs/integer_spec.md (16: q k v gate up, int16 Q11; 32: o down, int32 Q16)
 fn lin(L, bits) -> TLin {
     if L.bits != bits { panic(format("int_tensor: a BitLinear with {}-bit outputs, expected {}", L.bits, bits)) }
-    let w = tensor_of(L.w)
+    let w = packed(L.w)
     return TLin { w: w, scale: L.scale, shift: L.shift, bits: L.bits }
 }
 
@@ -107,8 +108,17 @@ fn model(M, eq, es) -> TModel {
 }
 # the view of the trained parameters again (after an update), with TM's constant tables
 fn refresh(TM: TModel, M, eq, es) -> TModel { return view(M, eq, es, TM.silu, TM.silu64, TM.rope) }
+# the same with the embedding given as tensors (int8 (V, D) values, Q32 row scales), not taken from ints
+fn refresh_t(TM: TModel, M, E8: tensor[int8, 2], ES: tensor[int64, 1]) -> TModel {
+    return view_t(M, E8, ES, TM.silu, TM.silu64, TM.rope)
+}
 
 fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3]) -> TModel {
+    return view_t(M, cast(reshape(tensor_of(eq), [len(es), len(M.norm)]), "int8"), tensor_of(es), silu, silu64, rope)
+}
+
+fn view_t(M, E8: tensor[int8, 2], ES: tensor[int64, 1], silu: tensor[int16, 1], silu64: tensor[int64, 1],
+          rope: tensor[int64, 3]) -> TModel {
     let layers = []
     for l in 0..len(M.layers) {
         let L = M.layers[l]
@@ -118,9 +128,8 @@ fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tenso
                               mlp_subln: tensor_of(L.mlp_subln) })
     }
     let D = len(M.norm)
-    let V = len(es)
     if D >= 131072 { panic("int_tensor: the head's int8 dot products need D < 2^17 (int32)") }
-    return TModel { E8: cast(reshape(tensor_of(eq), [V, D]), "int8"), ES: tensor_of(es), norm: tensor_of(M.norm),
+    return TModel { E8: E8, ES: ES, norm: tensor_of(M.norm),
                     layers: layers, silu: silu, silu64: silu64, rope: rope, H: M.n_heads, D: D }
 }
 
@@ -492,10 +501,10 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
 }
 
 # the int8 BitLinear backward: dx with the weights before the update, and the int8 x int8 weight
-# gradient G (out, in) for trit_update (int64: |G| <= 127^2 N)
+# gradient G (out, in) for the trit update (int64: |G| <= 127^2 N)
 fn lin_bwd(L: TLin, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
     let (qe, m) = qerr8(dy, seed, ctr + 1)
-    let dx = err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
+    let dx = err_rescale(cast(qe @ L.w, "int32"), m, L.scale)
     let qw = qerr8w(dy, h.a, seed, ctr)
     return (dx, contiguous(transpose(qw)) @ transpose(contiguous(transpose(h.q))))
 }

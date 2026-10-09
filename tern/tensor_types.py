@@ -27,13 +27,16 @@ FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no
 
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
-       "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", *CMPS}
+       "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
+       *CMPS}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
 UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19, "isqrt": 20, "bitlen": 21, "iexp": 22}  # fused op codes (rt_tensor.c
 # F_*); unfused (rt_t_unary): code - 16
 F_NEG, F_RSHR, F_SHL, F_CLAMP, F_WHERE, F_CAST = 16, 32, 33, 40, 41, 48
+WIDE = "int128"  # exact wide integers: never fused, except tsum(cast(x, "int128")) (a wide reduction, REDUCE_WIDE)
+REDUCE_WIDE = 4  # rt_t_reduce / rt_t_fused_reduce: sum of an integer tensor into int128
 CMP_CODES = {n: i for i, n in enumerate(CMPS)}  # rt_t_compare op codes (lt le gt ge eq ne); fused: F_LT + code
 F_LT = 56
 
@@ -65,11 +68,30 @@ def is_tensor(t):
 
 def elem(d):
     """The scalar type of a dtype's elements."""
-    return C.TRIT if d == "trit" else C.FLOAT if d in FLOATS else C.INT
+    return C.TRIT if d in ("trit", "ptrit") else C.FLOAT if d in FLOATS else C.INT
 
 
 def is_float(d):
     return d in FLOATS
+
+
+def as_trit(t):
+    """A ptrit tensor type read by an operation that is not layout-aware: the trit tensor it is decoded to
+    (rt_t_unpack); any other type as it is."""
+    i = tinfo(t)
+    return TensorT("trit", i[1]) if i is not None and i[0] == "ptrit" else t
+
+
+def ptrit_rank(r, what, pos):
+    if not 1 <= r <= 2:
+        raise TernError(f"{what}: a ptrit tensor has rank 1 or 2, got {r}", pos)
+
+
+# Calls that take a ptrit tensor as it is, by argument index (tern/rt_tensor.c "packed trits"); every other
+# ptrit argument is first decoded to a trit tensor (rt_t_unpack)
+PTRIT_AWARE = {"_rt_t_get": {0}, "_rt_t_row": {0}, "_rt_t_set": {0}, "_rt_t_setrow": {0}, "_rt_t_slice": {0},
+               "_rt_t_transpose": {0}, "_rt_t_len": {0}, "_rt_t_shape": {0}, "_rt_t_matmul": {0, 1},
+               "_rt_t_matmul_to": {0, 1}, "_rt_t_cast": {0}, "_rt_t_to_trits": {0}, "_rt_t_assign": {0}}
 
 
 class TensorChecker:
@@ -231,7 +253,7 @@ class TensorChecker:
         what = f"{name}()"
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
-                 "scatter_add": 3, "rand32": 3, **{c: 2 for c in CMPS}}.get(name, 1)
+                 "scatter_add": 3, "rand32": 3, "assign": 2, **{c: 2 for c in CMPS}}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -242,14 +264,26 @@ class TensorChecker:
         if name == "zeros":
             d = self.dtype_arg(args[0], what)
             n = self.shape_arg(args[1], what)
+            if d == "ptrit":
+                ptrit_rank(n, what, pos)
             return TensorT(d, n)
+        if name == "packed":
+            self.unify(self.expr(args[0]), C.TRITS, args[0].pos)
+            return TensorT("ptrit", 2)
+        if name == "assign":
+            self.tensor_deferred("assign", (self.expr(args[0]), self.expr(args[1])), None, pos, what)
+            return C.UNIT
         if name == "load_tensor":
             self.unify(self.expr(args[0]), C.STR, args[0].pos)
             d = self.dtype_arg(args[1], what)
+            if d == WIDE:
+                raise TernError("load_tensor() is not defined on int128 tensors", args[1].pos)
             r = args[2]
             if not (isinstance(r, P.Literal) and type(r.value) is int and 1 <= r.value <= MAX_RANK):
                 raise TernError(f"load_tensor(): the rank must be an int literal 1..{MAX_RANK}", r.pos)
             self.expr(r)
+            if d == "ptrit":
+                ptrit_rank(r.value, what, pos)
             return TensorT(d, r.value)
         if name == "save_tensor":
             self.unify(self.expr(args[0]), C.STR, args[0].pos)
@@ -283,14 +317,14 @@ class TensorChecker:
             t = self.expr(args[0])
             for a in args[1:]:
                 self.unify(self.expr(a), C.INT, a.pos)
-            return self.tensor_deferred("same", (t,), "int", pos, what)
+            return self.tensor_deferred("same", (t,), "narrow", pos, what)
         ts = [self.expr(a) for a in args]
         if name in CMPS:
             return self.tensor_deferred("cmp", tuple(ts), name, pos, what)
         if name == "where":
             return self.tensor_deferred("where", tuple(ts), None, pos, what)
         if name in ("isqrt", "bitlen", "iexp"):
-            return self.tensor_deferred("same", tuple(ts), "int", pos, what)
+            return self.tensor_deferred("same", tuple(ts), "narrow" if name == "iexp" else "int", pos, what)
         if name == "scatter_add":
             return self.tensor_deferred("scatter", tuple(ts), None, pos, what)
         if name in ("rshr", "shl"):
@@ -314,8 +348,8 @@ class TensorChecker:
 
     def dtype_arg(self, node, what):
         if not (isinstance(node, P.Literal) and isinstance(node.value, str) and is_dtype(node.value)):
-            raise TernError(f"{what}: the dtype must be a string literal: \"trit\", \"int8\", \"int16\", \"int32\", "
-                            f"\"int64\", \"q1\"..\"q31\", \"float32\" or \"float64\"", node.pos)
+            raise TernError(f"{what}: the dtype must be a string literal: \"trit\", \"ptrit\", \"int8\", \"int16\", "
+                            f"\"int32\", \"int64\", \"int128\", \"q1\"..\"q31\", \"float32\" or \"float64\"", node.pos)
         self.expr(node)
         return node.value
 
@@ -328,6 +362,8 @@ class TensorChecker:
 
     # -- the rules
     def tensor_rule(self, rule, data, args, pos, what):
+        if rule not in ("any", "transpose", "to", "cast", "assign", "matmul"):
+            args = [as_trit(a) for a in args]  # ptrit operands are read as trit tensors (results are trit)
         infos = [tinfo(a) for a in args]
         if rule == "cmp":  # the operand rules of a binary op; a 0 / 1 trit result
             res = self.tensor_rule("binop", data, args, pos, what)
@@ -377,8 +413,10 @@ class TensorChecker:
             return C.UNIT
         if rule == "same":
             d, _ = infos[0]
-            if data == "int" and is_float(d):
+            if data in ("int", "narrow") and is_float(d):
                 raise TernError(f"{what} needs an integer tensor, got {args[0]}", pos)
+            if data == "narrow" and d == WIDE:
+                raise TernError(f"{what} is not defined on int128 tensors", pos)
             if data == "nosign" and qbits(d):
                 raise TernError(f"{what} is not defined on {d} tensors", pos)
             return args[0]
@@ -425,6 +463,10 @@ class TensorChecker:
             (dt, rt), i, sv = infos
             if i is None or is_float(i[0]):
                 raise TernError(f"scatter_add(): indices must be an integer tensor, got {C.show_type(args[1])}", pos)
+            if dt == WIDE:
+                raise TernError("scatter_add() is not defined on int128 tensors", pos)
+            if i[0] == WIDE:
+                raise TernError(f"scatter_add(): indices must be an integer tensor (not int128), got {args[1]}", pos)
             if sv is None or sv[0] != dt:
                 raise TernError(f"scatter_add() between {args[0]} and {C.show_type(args[2])}: dtypes differ "
                                 f"(convert with cast)", pos)
@@ -434,22 +476,37 @@ class TensorChecker:
             return args[0]
         if rule == "take":
             (dt, rt), i = infos
-            if i is None or is_float(i[0]):
-                raise TernError(f"take(): indices must be an integer tensor, got {C.show_type(args[1])}", pos)
+            if i is None or is_float(i[0]) or i[0] == WIDE:
+                raise TernError(f"take(): indices must be an integer tensor (not int128), got {C.show_type(args[1])}",
+                                pos)
             r = i[1] + rt - 1
             if r > MAX_RANK:
                 raise TernError(f"take(): result rank above {MAX_RANK}", pos)
             return TensorT(dt, r)
         if rule == "cast":
+            if data == "ptrit":
+                ptrit_rank(infos[0][1], what, pos)
+            d = infos[0][0]
+            if WIDE in (d, data) and (is_float(d) or is_float(data) or qbits(d) or qbits(data)):
+                raise TernError(f"cast(): int128 converts only to and from the integer dtypes (trit, int8 ... int64), "
+                                f"got {d} to {data}", pos)
             return TensorT(data, infos[0][1])
+        if rule == "assign":
+            (dd, rd), src = infos[0], args[1]
+            if infos[1] is None:
+                self.unify(src, elem(dd), pos)
+            elif not (infos[1][0] == dd or {infos[1][0], dd} == {"trit", "ptrit"}):
+                raise TernError(f"{what} between {args[0]} and {src}: dtypes differ (convert with cast)", pos)
+            return C.UNIT
         if rule == "cast_sr":
             d, r = infos[0]
-            if not is_float(d) or is_float(data):
+            if not is_float(d) or is_float(data) or data == WIDE:
                 raise TernError(f"cast_sr() converts a float tensor to an integer dtype, got {args[0]} to {data}", pos)
             return TensorT(data, r)
         if rule == "reduce":
             d, r = infos[0]
-            rd = d if data in ("tmax", "tmin") else "int64" if (data == "targmax" or not is_float(d)) else d
+            rd = d if data in ("tmax", "tmin") or (data == "tsum" and d == WIDE) else \
+                "int64" if (data == "targmax" or not is_float(d)) else d
             return elem(rd) if r == 1 else TensorT(rd, r - 1)
         if rule == "tensor_of":
             t = args[0]
@@ -459,11 +516,11 @@ class TensorChecker:
             return TensorT(*m[t])
         if rule == "to":
             d, r = infos[0]
-            if data == "to_ints" and not is_float(d):
+            if data == "to_ints" and not is_float(d) and d != WIDE:
                 return C.INTS
             if data == "to_floats" and is_float(d):
                 return C.FVEC
-            if data == "to_trits" and d == "trit" and r == 2:
+            if data == "to_trits" and d in ("trit", "ptrit") and r == 2:
                 return C.TRITS
             raise TernError(f"{what} is not defined on {args[0]}", pos)
         if rule == "tlist":
@@ -478,6 +535,8 @@ class TensorChecker:
                                 f"{C.show_type(args[0])}", pos)
             if depth > MAX_RANK:
                 raise TernError(f"tensor(): rank above {MAX_RANK}", pos)
+            if data == "ptrit":
+                ptrit_rank(depth, what, pos)
             return TensorT(data, depth)
         raise TernError(f"internal: unknown tensor rule {rule}", pos)
 
@@ -489,9 +548,12 @@ class TensorGen:
         """Evaluate items left to right into x0.. and call symbol. An item is a node, ("imm", value),
         or ("scalar", node, dtype): a scalar made a rank-0 tensor of that dtype."""
         slots = []
-        for it in items:
+        aware = PTRIT_AWARE.get(symbol, ())
+        for i, it in enumerate(items):
             if isinstance(it, P.Node):
                 self.expr(it)
+                if i not in aware:
+                    self.unpack_ptrit(it)
                 self.push()
                 slots.append(True)
             elif it[0] == "scalar":
@@ -513,7 +575,15 @@ class TensorGen:
                 self.emit(*C.mov_imm(f"x{i}", it[1]))
         self.emit(f"bl {symbol}")
 
+    def unpack_ptrit(self, node):
+        """x0 holds node's value: a ptrit tensor is decoded to the trit tensor the operation reads."""
+        info = tinfo(self.type(node)) if id(node) in self.ck.types else None
+        if info is not None and info[0] == "ptrit":
+            self.emit("bl _rt_t_unpack")
+
     def scalar_tensor(self, node, d):
+        if d == "ptrit":
+            d = "trit"
         self.expr(node)
         self.emit(*C.mov_imm("x1", code(d)), *C.mov_imm("x2", 1 if self.type(node) == C.FLOAT else 0),
                   "bl _rt_t_scalar")
@@ -566,6 +636,12 @@ class TensorGen:
                                                ("imm", BINOPS[name])])
         if name == "len":
             return self.tcall("_rt_t_len", [args[0]])
+        if name == "assign":
+            if not is_tensor(ts[1]):
+                self.tcall("_rt_t_assign", [args[0], ("scalar", args[1], tinfo(ts[0])[0])])
+            else:
+                self.tcall("_rt_t_assign", [args[0], args[1]])
+            return self.emit("mov x0, #0")
         if name == "tensor_of":
             kind = {C.INTS: 0, C.FVEC: 1, C.TRITS: 2, C.TVEC: 3}[ts[0]]
             return self.tcall("_rt_t_tensor_of", [args[0], ("imm", kind)])
@@ -631,6 +707,13 @@ class TensorGen:
             return None
         if not is_tensor(self.type(node)):
             return None
+        k = self.fuse_kind1(node)
+        if k is not None and any(tinfo(self.type(n))[0] == WIDE for n in [node, *k[2]]
+                                 if isinstance(n, P.Node) and is_tensor(self.type(n))):
+            return None  # int128 runs op by op (rt_tensor.c wide_*)
+        return k
+
+    def fuse_kind1(self, node):
         match node:
             case P.Binary(op=op, left=left, right=right) if op in ("+", "-", "*", "/", "&", "|"):
                 return ("bin", BINOPS[op], [left, right])
@@ -651,7 +734,7 @@ class TensorGen:
                 if name in ("rshr", "shl"):
                     return ("shift", F_RSHR if name == "rshr" else F_SHL, args)
                 if name == "cast":
-                    if self.matmul_cast(args):  # a leaf: one rt_t_matmul_to call
+                    if self.matmul_cast(args) or args[1].value == "ptrit":  # a leaf: one call
                         return None
                     return ("cast", F_CAST, args[:1])
         return None
@@ -664,10 +747,26 @@ class TensorGen:
         match node:
             case P.Call(func=P.Name(name=name), args=[arg]) if (
                     name in ("tsum", "tmax", "tmin") and name not in self.ck.funcs and self.resolve(name) is None):
+                wide = self.wide_sum_arg(name, arg)
+                if wide is not None:  # tsum(cast(x, "int128")): x's rows summed exactly into int128
+                    if self.fuse_kind(wide) is not None:
+                        return self.maybe_fuse(wide, (REDUCE_WIDE, tinfo(self.type(wide))[1] == 1, node))
+                    self.tcall("_rt_t_reduce", [wide, ("imm", REDUCE_WIDE)])
+                    return True
                 if self.fuse_kind(arg) is None:
                     return False
                 return self.maybe_fuse(arg, (REDUCE[name], tinfo(self.type(arg))[1] == 1, node))
         return False
+
+    def wide_sum_arg(self, name, arg):
+        """x of tsum(cast(x, "int128")) with x of a narrower integer dtype, else None."""
+        match arg:
+            case P.Call(func=P.Name(name="cast"), args=[x, P.Literal(value="int128")]) if (
+                    name == "tsum" and "cast" not in self.ck.funcs and self.resolve("cast") is None):
+                info = tinfo(self.type(x)) if id(x) in self.ck.types else None
+                if info is not None and info[0] in ("trit", "int8", "int16", "int32", "int64"):
+                    return x
+        return None
 
     def maybe_fuse(self, node, red=None):
         """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops (with red =
@@ -715,6 +814,7 @@ class TensorGen:
         for n, sd in leaves:
             if sd is None:
                 self.expr(n)
+                self.unpack_ptrit(n)
             else:
                 self.scalar_tensor(n, sd)
             self.push()
@@ -773,4 +873,7 @@ class TensorGen:
         return ins[ref[1]][1]
 
     def leaf_code(self, n, sd):
-        return code(sd) if sd is not None else code(tinfo(self.type(n))[0])
+        if sd is not None:
+            return code("trit" if sd == "ptrit" else sd)
+        d = tinfo(self.type(n))[0]
+        return code("trit" if d == "ptrit" else d)  # ptrit leaves are decoded (unpack_ptrit)

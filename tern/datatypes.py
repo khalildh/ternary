@@ -126,7 +126,7 @@ class TypeEnv:
                     raise TernError(f"type tensor takes 2 type arguments (a dtype and a rank), got {len(args)}", pos)
                 d, r = args
                 if not (isinstance(d, P.TyName) and not d.args and (is_dtype(d.name) or d.name == "_")):
-                    raise TernError(f"tensor dtype must be trit, int8, int16, int32, int64, q1..q31, float32 or "
+                    raise TernError(f"tensor dtype must be trit, ptrit, int8, int16, int32, int64, q1..q31, float32 or "
                                     f"float64, got {P.show_ty(d)}", d.pos)
                 if not (isinstance(r, P.TyName) and not r.args and (r.name.isdigit() and 1 <= int(r.name) <= MAX_RANK
                                                                     or r.name == "_")):

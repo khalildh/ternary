@@ -3,18 +3,22 @@
 # It prints the same step / eval lines and saves the same model and trit-update states, bit for bit
 # (phase2/check_train_int.py exact --prog tensor; tests/test_train_int_tensor.py).
 #
+# The trit update is tern code too (examples/trit_update.tern): the weights are ptrit tensors (packed(w):
+# the builtin model's own kernel-layout storage, updated in place), the 2-trit accumulators int8 tensors.
+#
+# The integer SR rule for the embedding, gains and scales is tensor code (examples/int_params.tern: its
+# 128-bit normalizer sums are int128 tensors), no longer the builtins pstate / param_update.
+#
 # What stays a builtin, and why:
-# - trit_update / trit_update_fused (and train_state): the trit update keeps per-weight 2-trit
-#   accumulators and a normalizer (u128 sums) in an opaque state with a NEON kernel; it gets the
-#   tensor gradient G as ints (to_ints).
-# - param_update / pstate (integer SR rule for embedding, gains, scales; or the sign-SGD placeholder):
-#   per-row normalizers with 128-bit sums, row rescaling of the embedding; it gets ints.
+# - the sign-SGD placeholder rule (iupd_embed / iupd_gain / iupd_scale, PARAMS = 1).
 # - load_u16 / u16_len (token windows), load_imodel / save_imodel / iembed_get / iembed_put /
 #   iset_scale (the builtin model is the master copy, viewed as tensors each step), save_ragged.
 #
 # Arguments: model cfg train.bin valid.bin dsilu out_model out_state (as examples/train_int.tern)
 
 import int_tensor as I
+import trit_update as U
+import int_params as R
 
 let argv = args()
 fn arg(i, default) {
@@ -89,37 +93,47 @@ fn tlin_of(L: I.TLayer, j) -> I.TLin {
 fn gain_of(L, k) {
     return match k { 0 => L.attn_norm, 1 => L.attn_subln, 2 => L.mlp_norm, _ => L.mlp_subln }
 }
+fn tgain_of(L: I.TLayer, k) -> tensor[int64, 1] {
+    return match k { 0 => L.attn_norm, 1 => L.attn_subln, 2 => L.mlp_norm, _ => L.mlp_subln }
+}
 
-# integer SR states for the non-ternary parameters (as examples/int_trainer.tern)
+# integer SR states for the non-ternary parameters (examples/int_params.tern; the seeds of
+# examples/int_trainer.tern's pstates): the embedding (a normalizer per row); the gains as the rows of two
+# batches (a normalizer and a seed per row): the D-sized attn_norm, attn_subln, mlp_norm of every layer and
+# the final norm, and the F-sized mlp_subln; the 7 NL BitLinear scales (one per scale, or with SCALE_GROUP
+# one for all)
 let EMB = iembed_get(M)                  # {a: int8 values (rows x cols), b: per-row Q32 scales}
-let EMPTY = ints_zeros(0)
-let PS = []
-let SCL = []
-push(PS, pstate(len(EMB.b), SEED + 1000 * P32))
+let RS_E = R.pstate(len(EMB.b), [SEED + 1000 * P32])
+let seeds_d = []
+let seeds_f = []
 for l0 in 0..NL {
-    for g0 in 0..4 { push(PS, pstate(1, SEED + (1001 + 4 * l0 + g0) * P32)) }
+    for k in 0..3 { push(seeds_d, SEED + (1001 + 4 * l0 + k) * P32) }
+    push(seeds_f, SEED + (1001 + 4 * l0 + 3) * P32)
 }
-push(PS, pstate(1, SEED + (1001 + 4 * NL) * P32))
-let PS_SCALES = pstate(1, SEED + (1002 + 4 * NL) * P32)
-let SC_ALL = ints_zeros(7 * NL)
-for l0 in 0..NL {
-    for j0 in 0..7 {
-        push(PS, pstate(1, SEED + (1002 + 4 * NL + 7 * l0 + j0) * P32))
-        let sv = ints_zeros(1)
-        sv[0] = lin_of(M.layers[l0], j0).scale
-        SC_ALL[7 * l0 + j0] = sv[0]
-        push(SCL, sv)
-    }
-}
+push(seeds_d, SEED + (1001 + 4 * NL) * P32)
+let RS_GD = R.pstate(3 * NL + 1, seeds_d)
+let RS_GF = R.pstate(NL, seeds_f)
+let seeds_s = []
+for k in 0..7 * NL { push(seeds_s, SEED + (1002 + 4 * NL + k) * P32) }
+let RS_S = R.pstate(7 * NL, seeds_s)
+let RS_SG = R.pstate(1, [SEED + (1002 + 4 * NL) * P32])
 
-# one integer trit-update state per BitLinear, seeded per tensor (layer l, site j)
+# one integer trit-update state per BitLinear, seeded per tensor (layer l, site j); PW: its trits as a ptrit
+# tensor sharing the builtin model's storage (the update writes them in place, the builtins see it)
+let PW = []
 let states = []
 for l in 0..NL {
-    for j in 0..7 { push(states, train_state(lin_of(M.layers[l], j).w, SEED + (2 + 7 * l + j) * P32)) }
+    for j in 0..7 {
+        let w = packed(lin_of(M.layers[l], j).w)
+        push(PW, w)
+        push(states, U.state(w, SEED + (2 + 7 * l + j) * P32))
+    }
 }
 
 # the tensor view of the model (rebuilt after every update) and the batch constants
 let TM = I.model(M, EMB.a, EMB.b)
+let E8 = TM.E8                           # the embedding (the master copy: the rule updates these tensors)
+let ES = TM.ES
 let C = I.ctx(TM, BS, T)
 
 # ------------------------------------------------------------------ data
@@ -173,7 +187,7 @@ let NONE64 = zeros("int64", [0, 0])
 # The BitLinears js of layer i on one input h, with output gradients dys (q k v; gate up; o; down): each one's
 # backward (dx with the weights before the update, then the trit update), their dx summed (saturating) in
 # order. With TERN_DEVICE=gpu / auto the fused GPU backward (error quantizers, dx with its rescale, the sum,
-# the int8 weight gradient as ints for trit_update) when it takes the sizes; its sums stay int64.
+# the int8 weight gradient as ints for the trit update) when it takes the sizes; its sums stay int64.
 fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[int32, 2] {
     let acc = NONE64                         # the GPU's running sum (int64)
     let acc32 = NONE32                       # the tensor ops' (int32)
@@ -197,12 +211,13 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
                 acc = G.dx
                 I.SAT[0] = I.SAT[0] + G.sat
                 c = lap(6, c)
+                let W = PW[site]
                 if ERR_DW == 0 {
-                    flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+                    flips = flips + U.update(W, states[site], reshape(tensor_of(G.dw), [shape(W)[0], shape(W)[1]]), eta,
+                                             gamma)
                 } else {
                     let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
-                    flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta,
-                                                      gamma)
+                    flips = flips + U.update_fused(W, states[site], tau, s, h.q, eta, gamma)
                 }
                 lap(7, c)
             }
@@ -216,14 +231,14 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
             if ERR_DW == 0 {
                 let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
                 c = lap(6, c)
-                flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
+                flips = flips + U.update(PW[site], states[site], gw, eta, gamma)
                 dxl = d
             } else {
                 let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-                dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
+                dxl = I.err_rescale(cast(qe @ L.w, "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                 c = lap(6, c)
-                flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
+                flips = flips + U.update_fused(PW[site], states[site], tau, s, h.q, eta, gamma)
             }
             c = lap(7, c)
             if len(acc32) > 0 { dxl = I.addc(acc32, dxl) }
@@ -233,20 +248,6 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
     }
     if len(acc) > 0 { return cast(acc, "int32") }
     return acc32
-}
-
-fn sr_hp(f, lr, lrwd, gmul) {
-    let h = ints_zeros(9)
-    h[0] = 0            # rule sr
-    h[1] = f
-    h[2] = lr
-    h[3] = lrwd
-    h[4] = 65536        # eta (fixed for sr)
-    h[5] = 58982        # b1, b2: unused by sr
-    h[6] = 64881
-    h[7] = NOLAG
-    h[8] = gmul         # global clipping factor, Q16
-    return h
 }
 
 let I32MAX = 2147483647
@@ -269,53 +270,86 @@ fn scale_grad(dot, s, j) {
     if d < 0 { g = -g }
     return clamp32(g)
 }
-# the gradient handed to the parameter rules: sat32(rshr(x, k)) as ints (isat_shr)
-fn grad_ints(x: tensor[int64, 1], k) { return to_ints(clamp(rshr(x, k), -I32MAX, I32MAX)) }
+# sum of rshr(x^2, s) over all of x, exact, clamped to 2^62 (idot(x, x, s) of the builtin trainer)
+fn wdot(x, s) -> int {
+    return min(tsum(reshape(tsum(cast(rshr(cast(x, "int64") * cast(x, "int64"), s), "int128")), [1, -1])), DOT_MAX)[0]
+}
+fn put(dst, src: tensor[int64, 1]) {     # into the builtin model's ints
+    let v = to_ints(src)
+    for j in 0..len(v) { dst[j] = v[j] }
+}
 
-# The non-ternary parameters, integer SR (tern/intref_params.py), exactly as examples/int_trainer.tern
+# The non-ternary parameters, integer SR (tern/intref_params.py) in tensor code (examples/int_params.tern),
+# exactly as examples/int_trainer.tern's builtins
 fn update_params_int(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[int64, 1], dots) {
     let lr = fdiv(LR * sc, 65536)
-    let ge = grad_ints(reshape(dE, [-1]), 4)
-    let gg = []
-    for i in 0..4 * NL { push(gg, grad_ints(dgains[i], 0)) }
-    let gn = grad_ints(dg_final, 0)
-    let gs = ints_zeros(7 * NL)
+    let ge = cast(clamp(rshr(dE, 4), -I32MAX, I32MAX), "int32")   # the gradients in fixed units, saturated to int32
+    let gd = zeros("int64", [3 * NL + 1, len(dg_final)])  # gains: gradients and values, D and F sized
+    let pd = zeros("int64", [3 * NL + 1, len(dg_final)])
+    let gf = zeros("int64", [NL, len(dgains[3])])
+    let pf = zeros("int64", [NL, len(dgains[3])])
     for i in 0..NL {
-        for j in 0..7 { gs[7 * i + j] = scale_grad(dots[7 * i + j], lin_of(M.layers[i], j).scale, j) }
+        for k in 0..3 {
+            gd[3 * i + k] = clamp(dgains[4 * i + k], -I32MAX, I32MAX)
+            pd[3 * i + k] = tgain_of(TM.layers[i], k)
+        }
+        gf[i] = clamp(dgains[4 * i + 3], -I32MAX, I32MAX)
+        pf[i] = TM.layers[i].mlp_subln
+    }
+    gd[3 * NL] = clamp(dg_final, -I32MAX, I32MAX)
+    pd[3 * NL] = TM.norm
+    let gs = zeros("int64", [7 * NL])                    # dL/dscale (SCALE_GROUP) / the dots, and the scales
+    let gdot = zeros("int64", [7 * NL])
+    let ps = zeros("int64", [7 * NL])
+    for i in 0..NL {
+        for j in 0..7 {
+            let s = lin_of(M.layers[i], j).scale
+            gs[7 * i + j] = scale_grad(dots[7 * i + j], s, j)
+            gdot[7 * i + j] = clamp32(dots[7 * i + j])
+            ps[7 * i + j] = s
+        }
     }
     let gmul = 65536
     if CLIP == 1 {
-        let s2 = satadd(0, idot(ge, ge, 24))
-        for i in 0..4 * NL { s2 = satadd(s2, idot(gg[i], gg[i], 32)) }
-        s2 = satadd(s2, idot(gn, gn, 32))
-        s2 = satadd(s2, idot(gs, gs, 16))
+        let s2 = satadd(0, wdot(ge, 24))
+        let sd = min(tsum(cast(rshr(gd * gd, 32), "int128")), DOT_MAX)  # (all >= 0: any order)
+        for k in 0..3 * NL + 1 { s2 = satadd(s2, sd[k]) }
+        let sf = min(tsum(cast(rshr(gf * gf, 32), "int128")), DOT_MAX)
+        for k in 0..NL { s2 = satadd(s2, sf[k]) }
+        s2 = satadd(s2, wdot(reshape(gs, [1, -1]), 16))
         let nt = N * 256
         if s2 > nt * nt { gmul = fdiv(nt * 65536, isqrt(tensor([s2], "int64"))[0]) }
     }
-    changed = changed + param_update(EMB.a, EMPTY, EMB.b, PS[0], ge, sr_hp(0, lr, fdiv(lr, WD_DIV), gmul))
-    iembed_put(M, EMB.a, EMB.b)
-    let hg = sr_hp(16, lr, 0, gmul)
-    let hs = sr_hp(24, lr, 0, gmul)
+    let (se, e8, es, c1) = R.embed(RS_E, TM.E8, TM.ES, ge, lr, fdiv(lr, WD_DIV), NOLAG, gmul)
+    RS_E = se
+    E8 = e8                              # the master copy of the embedding (put into M before saving)
+    ES = es
+    let (sd2, pd2, c2) = R.fixed(RS_GD, pd, gd, lr, 16, NOLAG, gmul)
+    let (sf2, pf2, c4) = R.fixed(RS_GF, pf, gf, lr, 16, NOLAG, gmul)
+    RS_GD = sd2
+    RS_GF = sf2
     for i in 0..NL {
-        let L = M.layers[i]
-        for k in 0..4 { changed = changed + param_update(gain_of(L, k), EMPTY, EMPTY, PS[1 + 4 * i + k], gg[4 * i + k], hg) }
-        if SCALE_GROUP == 0 {
-            for j in 0..7 {
-                let g = ints_zeros(1)
-                g[0] = dots[7 * i + j]
-                let P = SCL[7 * i + j]
-                changed = changed + param_update(P, EMPTY, EMPTY, PS[2 + 4 * NL + 7 * i + j], isat_shr(g, 0), hs)
-                P[0] = iset_scale(lin_of(L, j), max(SCALE_MIN, P[0]))
-            }
-        }
+        for k in 0..3 { put(gain_of(M.layers[i], k), pd2[3 * i + k]) }
+        put(M.layers[i].mlp_subln, pf2[i])
     }
-    if SCALE_GROUP == 1 {
-        changed = changed + param_update(SC_ALL, EMPTY, EMPTY, PS_SCALES, gs, hs)
+    put(M.norm, pd2[3 * NL])
+    let c3 = 0
+    if SCALE_GROUP == 0 {
+        let (ss, p2, c) = R.fixed(RS_S, R.col(ps), R.col(gdot), lr, 24, NOLAG, gmul)
+        RS_S = ss
+        c3 = c
         for i in 0..NL {
-            for j in 0..7 { SC_ALL[7 * i + j] = iset_scale(lin_of(M.layers[i], j), max(SCALE_MIN, SC_ALL[7 * i + j])) }
+            for j in 0..7 { iset_scale(lin_of(M.layers[i], j), max(SCALE_MIN, p2[7 * i + j][0])) }
+        }
+    } else {
+        let (ss, p2, c) = R.fixed(RS_SG, reshape(ps, [1, -1]), reshape(gs, [1, -1]), lr, 24, NOLAG, gmul)
+        RS_SG = ss
+        c3 = c
+        for i in 0..NL {
+            for j in 0..7 { iset_scale(lin_of(M.layers[i], j), max(SCALE_MIN, p2[0][7 * i + j])) }
         }
     }
-    changed = changed + param_update(M.norm, EMPTY, EMPTY, PS[1 + 4 * NL], gn, hg)
+    changed = changed + c1 + c2 + c3 + c4
 }
 
 # PLACEHOLDER sign-SGD rule (tern/intref_signsgd.py), as examples/int_trainer.tern
@@ -325,6 +359,8 @@ fn update_params_signsgd(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[i
     let ss = fdiv(LR_SCALE * sc, 65536)
     changed = changed + iupd_embed(M, to_ints(dE), rate, SEED_ERR, STRIDE * t + STRIDE - 1)
     EMB = iembed_get(M)
+    E8 = cast(reshape(tensor_of(EMB.a), [len(EMB.b), -1]), "int8")
+    ES = tensor_of(EMB.b)
     for i in 0..NL {
         let L = M.layers[i]
         for k in 0..4 { changed = changed + iupd_gain(gain_of(L, k), to_ints(dgains[4 * i + k]), sg) }
@@ -423,7 +459,7 @@ fn train_step(t) {
         update_params_signsgd(t, sc, dEmb, dgains, dg_final, dots)
     }
     c = lap(9, c)
-    TM = I.refresh(TM, M, EMB.a, EMB.b)  # the updated trits, embedding, gains and scales
+    TM = I.refresh_t(TM, M, E8, ES)  # the updated trits, embedding, gains and scales
     lap(10, c)
     print("step", t, loss_sum, N, flips, sat, changed)
 }
@@ -462,10 +498,11 @@ print("train_ns", train_ns)
 if env("TERN_TPROF") == "1" {
     for k in 0..len(PROF) { print("prof", PROF_NAMES[k], PROF[k]) }
 }
+iembed_put(M, to_ints(E8), to_ints(ES))
 save_imodel(out_model, M)
 let st = []
 for s in 0..len(states) {
-    push(st, acc_ints(states[s]))
-    push(st, train_stats(states[s]))
+    push(st, U.acc_ints(states[s]))
+    push(st, U.stats(states[s]))
 }
 save_ragged(out_state, st)

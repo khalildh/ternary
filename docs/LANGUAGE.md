@@ -2123,8 +2123,10 @@ Both implementations give identical bits for every operation (`tern/tensor.py` i
 | dtype | elements | overflow | `t[i]` gives |
 |---|---|---|---|
 | `trit` | -1 / 0 / +1 (one byte each) | saturates to [-1, 1]; `& \| rot` as on trits | trit |
+| `ptrit` | the same trits **packed** in the matmul kernels' layout (rank 1 or 2; below) | read as `trit` | trit |
 | `int8` `int16` `int32` | signed integers | **saturate** to the dtype's range | int |
 | `int64` | signed 64-bit | **wraps** (two's complement) | int (wrapped to 40 trits) |
+| `int128` | signed 128-bit, for exact wide sums (below) | **wraps** | int (wrapped to 40 trits) |
 | `q1` .. `q31` | fixed point: int32 raw, value = raw / 2^N | saturate; `a * b` = rshr(a·b, N), `a / b` = round(a·2^N / b) | int (raw) |
 | `float32` `float64` | IEEE 754 in that precision (no fused multiply-add) | inf / nan | float |
 
@@ -2152,7 +2154,39 @@ row (a tensor, broadcast to the row's shape).
 | `reshape(t, [a, -1])` | same elements, new shape (one -1 is inferred); a view when t is contiguous, else a copy |
 | `transpose(t)` / `transpose(t, [1, 0, 2])` | reversed / permuted axes (a view) |
 | `contiguous(t)` | a dense copy |
+| `assign(dst, src)` | writes src (a tensor of dst's dtype, broadcast to dst's shape, or a scalar of the element type) into dst **in place**; dst may be a view (unit) |
 | `take(table, idx)` | gather rows: shape `shape(idx) + shape(table)[1..]` (lookup tables, embeddings) |
+
+**Packed trits: `ptrit`.** A `tensor[ptrit, 2]` holds a trit matrix in the layout the BitLinear kernels
+read (compiled: 3 trits per byte, rows interleaved in blocks of 64; the same storage as a `trits` value), so a
+model's weights can be tensors that `@` multiplies **without repacking**: `x @ transpose(w)` and `w @ x`
+(x int8 or trit) run the table-lookup NEON kernel, `e @ w` and `transpose(w) @ e` the transposed walk, and
+with `TERN_DEVICE=gpu` / `auto` the Metal BitLinear kernels, all on the packed bytes as they are. Make one
+with `cast(t, "ptrit")` (rank 1 or 2; values saturate to trits), `zeros` / `tensor` / `load_tensor` with
+dtype `"ptrit"`, or `packed(w)`, the ptrit tensor that **shares** the storage of `w: trits` (a `load_imodel`
+weight matrix: writes through either are seen by both); `to_trits(p)` of a whole ptrit matrix is likewise its
+own storage. Indexing, slices and `transpose` are views; `p[i][j] = v`, row assignment and `assign` write
+in place. Every other operation reads a ptrit operand as a `trit` tensor (a decoded copy) and gives trit
+results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them.
+`examples/trit_update.tern` (the integer trit update on ptrit weights) and `examples/imodel_tensor.tern`
+(the integer model as tensors, loaded and saved in tern) use it.
+
+```tern
+let w = cast(tensor([[1, 0, -1, 1], [0, 1, 1, -1], [-1, -1, 0, 0]], "trit"), "ptrit")
+let x = tensor([3, 4, 5, 6], "int8")
+print(w @ x, transpose(w) @ tensor([1, 2, 3], "int8"), w[1], w[2][0])
+# expect: <tensor int64 [3]: [4, 3, -7]> <tensor int64 [4]: [-2, -1, 1, -1]> <tensor ptrit [4]: [0, 1, 1, -1]> '-'
+let t = transpose(w)            # views: writes show through
+t[3][2] = '+'
+assign(w[0], tensor([0, 1, 0, 1], "trit"))
+print(w, w + w)
+# expect: <tensor ptrit [3, 4]: [[0, 1, 0, 1], [0, 1, 1, -1], [-1, -1, 0, 1]]> <tensor trit [3, 4]: [[0, 1, 0, 1], [0, 1, 1, -1], [-1, -1, 0, 1]]>
+```
+
+```tern error
+let z = zeros("ptrit", [2, 3, 4])
+# error: a ptrit tensor has rank 1 or 2
+```
 
 **Elementwise** (shapes **broadcast** from the last axis, numpy rules; a scalar of the element
 type broadcasts and is first cast to the dtype): `+ - * /` (integer `/` rounds to nearest, ties
@@ -2197,6 +2231,29 @@ print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3
 The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
 ((x0 + x1) + x2) + ... rounded to the dtype at every step; max / min keep the first of equal
 values and replace only on a strict > / < (a nan is skipped unless it is first).
+
+**Wide integers (`int128`).** Sums that do not fit 64 bits, e.g. of squares of int32 values, are
+exact in `int128`: `tsum(cast(x, "int128"))` sums every row of an integer tensor exactly (compiled, a
+`tsum` of a `cast` to int128 is one pass with a 128-bit accumulator per row: no int128 copy of x, and
+an elementwise chain inside the cast fuses into it). The arithmetic on the sums is exact too:
+`+ - *` (wrapping mod 2^128), `/`, `floordiv`, `shl` / `rshr` (amounts ≥ 128 give 0), `isqrt`, `bitlen`,
+`abs`, `sign`, `min`, `max`, `clamp`, comparisons, `where`, `tsum` / `tmax` / `tmin` / `targmax`,
+`==`, views and element assignment; `cast` converts to and from the other integer dtypes (into
+them it saturates). Not: `@`, `& | rot`, `iexp`, floats and qN, `to_ints`, files, `scatter_add` and
+int128 indices. int128 ops run one by one on the CPU (never fused, never on the GPU): use them for
+per-row and per-tensor scalars, not for whole tensors. An element read as an int wraps to 40 trits
+like int64's, so keep wide values in tensors (compare, shift, divide, `isqrt`) until they fit.
+`examples/int_params.tern` computes the integer parameter rule's normalizers this way.
+
+```tern
+let g = tensor([[2147483647, -2147483647, 2147483647], [1, 2, 3]], "int32")
+let s = tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128"))   # exact sums of squares per row
+print(s, tsum(cast(g, "int64") * cast(g, "int64")))
+# expect: <tensor int128 [2]: [13835058042397261827, 14]> <tensor int64 [2]: [-4611686031312289789, 14]>
+let msq = floordiv(shl(s, 8), 3)                    # Q8 mean square: 2^70 range
+print(msq, cast(isqrt(shl(msq, 32)), "int64"), gt(msq, 4611686018427387904))
+# expect: <tensor int128 [2]: [1180591619617899675904, 1194]> <tensor int64 [2]: [2251799812636672, 2264550]> <tensor trit [2]: [1, 0]>
+```
 
 **Matrix product `@`** (precedence of `*`): `(m, k) @ (k, n)`, `(m, k) @ (k)` → `(m)`, `(k) @ (k, n)`,
 `(k) @ (k)` → a scalar, and batched `(..., m, k) @ (..., k, n)` with broadcast batch axes. Integer
@@ -2292,7 +2349,7 @@ the fused pass computes it, so the elementwise result is never stored: `tsum(iex
 unfused one (one thread per row, in index order), so the bits are the same. Fused expressions do
 not cross function calls or `let`s: write a chain you want fused as one expression.
 
-Limits (for now): ranks 1 to 6; no concatenation (write into a view of a `zeros` result instead),
+Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no concatenation (write into a view of a `zeros` result instead),
 no tensors in `parallel for` bodies or across tasks.
 
 ## 32. GPU kernels (`gpu kernel`, `gpu fn`)
