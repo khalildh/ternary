@@ -321,6 +321,62 @@ The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.p
 
 `examples/train_int.tern` trains the integer model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary errors for every BitLinear's weight gradient and the integer trit update, the integer SR rule (`param_update`, docs/integer_params.md) for embedding / gains / scales (or the earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so `examples/forward_int.tern` generates from it. New builtins: `load_u16`, `u16_len`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec `tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
 
+## Tensors: `tensor[dtype, rank]`
+
+First-class n-d arrays (docs/LANGUAGE.md §31), so model code needs ~25 general operations instead
+of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference semantics, numpy),
+`tern/rt_tensor.c` (compiled runtime), `tern/tensor_types.py` (the checker's type rules, mixed into
+`Checker`, and the lowering, mixed into `CodeGen`), `tests/test_tensors.py`.
+
+- **Types.** The ground type string `"tensor[int8, 2]"`: dtype and rank are static, the shape is a
+  run-time property. Results that depend on an argument's dtype / rank (`reshape`, `@`, reductions,
+  indexing, every binary op) are deferred constraints of kind `"tensor"` (argument types + result,
+  rule name), solved once the arguments are known and copied per instance of a generic function
+  like the other deferred constraints. Arithmetic `a op b` whose operand types are not known yet
+  (e.g. a global read in a function, checked before the main code) is deferred the same way
+  (rule `"arith"`): once one side is known to be a tensor it is a tensor op, otherwise both sides
+  are unified as before (and still undecided at the end, they are). `Checker.determined` keeps a
+  function monomorphic when such a pending result depends only on its environment. There are no
+  traits yet: tensor operators are special-cased in `TensorChecker`; the rules (`tensor_rule`) are
+  per operation and would move onto traits (`Add`, `MatMul` ...) as they are, with the dtype as an
+  associated type.
+- **Dtypes and Q formats.** trit (one int8 per element; packed (p, n) / T-MAC layouts are built
+  only for the kernels and cached), int8 / int16 / int32 saturating, int64 wrapping, qN (N = 1..31,
+  int32 storage, value raw / 2^N; a separate dtype per N rather than an int dtype with a scale
+  annotation, so `q * q` rescales by itself and mixing Q formats is a type error), float32 / float64.
+  Integers are computed in int64 (or __int128 for division) and saturated / wrapped when stored.
+  float32 ops are computed in double and rounded once, which is exactly IEEE float32 for + - * /;
+  float reductions and float `@` round to float32 at every step (`#pragma clang fp contract(off)`:
+  no FMA), matching numpy's float32 ops in the interpreter's sequential loops.
+- **Values.** A `tensor_t` (`rt_tensor.c`): dtype, rank, size, data pointer, buffer, shape and
+  strides (elements), rank ≤ 6. Views (index, slice, transpose, reshape of contiguous data) copy
+  the header and share the data and the `tbuf_t` buffer header, which holds a write version and the
+  packed-trit cache of the last 2-D trit view used in `@` (rebuilt when the view or the version
+  changes). Results are fresh and contiguous, so aliasing is the same in both implementations
+  (numpy views in the interpreter). Everything is GC-allocated (header scanned, payload atomic).
+- **Elementwise engine.** An op is a job over the broadcast output shape: per operand byte strides
+  (0 on broadcast axes); runs along the last axis are converted into int64 / double scratch rows of
+  256, computed, and stored back with the dtype's saturation / wrapping / rounding. Calls above
+  `TERN_PAR_MIN` split into fixed 64K-element chunks across `TERN_THREADS` workers
+  (`rt_kernel_par`); chunk boundaries depend only on the shape. Errors (division by zero, nan in a
+  cast, negative shifts) are checked before the workers start.
+- **Reductions** split across rows only (each row is reduced by one thread in index order), so
+  float sums are the same left fold for every thread count.
+- **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
+  may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
+  (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer
+  products → a threaded int64 loop (operands made dense int64 first when needed); floats → a
+  threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
+  Accelerate's sgemm is not used: its summation order is unspecified, so it would break
+  bit-identity (an opt-in fast float path is future work).
+- **Files.** `load_tensor` reads `.npy` (any rank, i1..i8 / u1..u4 / b1 / f4 / f8), `"f.npz#name"`
+  (uncompressed zip entries, the file mmap'd once and kept: model weights load piece by piece)
+  and `.t5` (`"f.t5#name"`); `save_tensor` writes `.npy`.
+
+`examples/forward_int_tensor.tern` is the integer forward pass written with tensors; it produces
+the same logits and tokens as `examples/forward_int.tern` bit for bit
+(`tests/test_tensors.py`; on the 91M model compare `data/check/forward_int/tern_logits*.npy`).
+
 ## Storage: 5 trits per byte (`.t5`)
 
 Trit tensors on disk use the brief's storage encoding (`tern/storage.py`): five trits per byte, 3^5 = 243 of 256 states, 1.6 bits per trit. Trits are flattened row-major and grouped by five; a group is a little-endian base-3 number with digit = trit + 1, so `byte = Σ (tᵢ+1)·3ⁱ` (first trit least significant; `byte − 121` is the balanced value). The tail is padded with 0-trits; bytes 243–255 are invalid.

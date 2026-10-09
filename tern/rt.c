@@ -377,6 +377,11 @@ static trits_t *trits_from(const void *data, int itemsize, int64_t rows, int64_t
     return w;
 }
 
+// A packed trit matrix from row-major int8 -1/0/+1 (tensors, tern/rt_tensor.c).
+trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols) {
+    return trits_from(data, 1, rows, cols, "trits", 0);
+}
+
 trits_t *rt_load_trits(const char *path) {
     int itemsize, ndim;
     int64_t shape[2];

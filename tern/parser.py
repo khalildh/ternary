@@ -342,7 +342,7 @@ class Import(Node):
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
-LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%"}, {"<<", ">>"}]
+LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%", "@"}, {"<<", ">>"}]
 
 
 class Parser:
@@ -477,6 +477,8 @@ class Parser:
         if self.at_op("_"):  # a placeholder: inferred
             self.advance()
             return TyName(t.pos, "_", [])
+        if self.at("int"):  # a tensor's rank: tensor[int8, 2]
+            return TyName(t.pos, str(self.advance().value), [])
         name = self.expect("name").value
         while self.at_op(".") and self.toks[self.i + 1].kind == "name":  # module.Type
             self.advance()

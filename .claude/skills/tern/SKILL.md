@@ -56,6 +56,12 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
   `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
   capture mutable variables or lists (pass them as arguments).
+- Tensors (§31): `tensor[int8, 2]` — dtype and rank static, shape at run time. Dtypes / shapes /
+  ranks are literals: `zeros("int8", [r, c])`, `cast(t, "int64")`, `load_tensor(p, "trit", 2)`.
+  `+ - * /` broadcast (scalar of the element type ok), `@` matmul (integer → int64), int8..int32
+  **saturate**, int64 wraps, integer `/` rounds to nearest (`floordiv` floors, `rshr` rounds half
+  up). Index / slice / transpose / reshape are views (writes show through). Reductions `tsum`
+  `tmax` `tmin` `targmax` are over the last axis. No elementwise comparisons yet.
 - User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.

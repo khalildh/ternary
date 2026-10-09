@@ -1,0 +1,492 @@
+"""Tensors in the compiler: type rules (TensorChecker, mixed into compiler.Checker) and lowering
+(TensorGen, mixed into compiler.CodeGen) of `tensor[dtype, rank]` values and their operations.
+
+Types. A tensor type is the ground string "tensor[<dtype>, <rank>]" (e.g. "tensor[int8, 2]"):
+dtype and rank are static, the shape is checked at run time. Operations whose result type
+depends on their arguments' dtype / rank are deferred constraints of kind "tensor" (ts = argument
+types + result, extra = (rule, data)), solved once the arguments are known; in a generic
+function they are copied per instance like the other deferred constraints. Operators on
+tensors are special-cased here (there are no traits yet): `+ - * /` (broadcasting, a scalar of
+the element type on either side), `& | rot` (trit), unary `-`, `==` / `!=`, `@`, indexing and
+slicing. Builtins abs / min / max / sign / len take tensors too.
+
+Code. A tensor value is a pointer to a tensor_t (tern/rt_tensor.c). Every operation is a call
+`bl _rt_t_<op>` with tensors / ints / float bits in x0.., and static facts (dtype codes, ranks,
+op codes) as immediates; a scalar operand of a tensor operator is first made a rank-0 tensor of
+the other operand's dtype (rt_t_scalar), which the runtime broadcasts.
+"""
+
+C = None  # tern.compiler (or __main__ when run as a script): set by compiler.py once loaded
+from . import parser as P
+from .runtime import TernError
+from .tensor import FLOATS, INTS as INT_DTYPES, MAX_RANK, code, is_dtype, matmul_dtype, qbits
+
+FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
+       "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
+       "tsum", "tmax", "tmin", "targmax"}
+OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
+BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
+REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
+
+
+def TensorT(d, r):
+    return f"tensor[{d}, {r}]"
+
+
+def tinfo(t):
+    """(dtype, rank) of a tensor type, else None."""
+    t = C.find(t)
+    if isinstance(t, str) and t.startswith("tensor["):
+        d, r = t[7:-1].split(", ")
+        return d, int(r)
+    return None
+
+
+def is_tensor(t):
+    return tinfo(t) is not None
+
+
+def elem(d):
+    """The scalar type of a dtype's elements."""
+    return C.TRIT if d == "trit" else C.FLOAT if d in FLOATS else C.INT
+
+
+def is_float(d):
+    return d in FLOATS
+
+
+class TensorChecker:
+    # -- entry points from Checker._expr / attempt
+    def tensor_deferred(self, rule, ts, data, pos, what):
+        result = C.TVar()
+        self.when_known("tensor", (*ts, result), (rule, data), pos, what)
+        return result
+
+    def tensor_attempt(self, c):
+        _, ts, (rule, data), pos, what = c
+        args = [C.find(t) for t in ts[:-1]]
+        if rule == "arith":  # a + b where one side was unknown: a tensor op, or both one scalar type
+            if not any(is_tensor(a) for a in args):
+                res = C.find(ts[-1])
+                if any(isinstance(a, C.TVar) for a in args) and (isinstance(res, C.TVar) or is_tensor(res)):
+                    return False
+                self.arith_default(c)
+                return True
+            rule = "binop"
+        res = self.tensor_rule(rule, data, args, pos, what)
+        if res is None:
+            return False
+        self.unify(ts[-1], res, pos)
+        return True
+
+    def arith_default(self, c):
+        """The scalar meaning of a deferred a op b: one type, of a kind op allows."""
+        _, (a, b, res), (_, op), pos, what = c
+        self.unify(a, b, pos)
+        self.unify(res, a, pos)
+        self.allow(a, C.ARITH_OPS[op], pos, what)
+
+    def default_arith(self):
+        """At the end of checking: deferred a op b still undecided are scalar ops (one type)."""
+        while True:
+            rest = [c for c in self.pending if c[0] == "tensor" and c[2][0] == "arith"]
+            if not rest:
+                return
+            self.pending = [c for c in self.pending if c not in rest]
+            for c in rest:
+                if not self.attempt(c):
+                    self.arith_default(c)
+            self.solve()
+
+    def determined(self, env, constraints):
+        """Generalization: the result of a pending tensor / arith constraint whose arguments are all
+        fixed by the environment (e.g. `r * r` with r a global not checked yet) is fixed too, so it
+        does not make the function generic."""
+        grew = True
+        while grew:
+            grew = False
+            for c in constraints:
+                if c[0] != "tensor":
+                    continue
+                if all(v in env for t in c[1][:-1] for v in C.ftv(t, {})):
+                    for v in C.ftv(c[1][-1], {}):
+                        if v not in env:
+                            env[v], grew = None, True
+
+    def undecided(self, a, b):
+        """a op b with an operand whose type is unknown yet, that might still be a tensor: a flexible
+        type variable, with the other operand unknown too or a number that could broadcast."""
+        a, b = C.find(a), C.find(b)
+        if any(isinstance(t, C.TVar) and t.rigid for t in (a, b)):
+            return False
+        if isinstance(a, C.TVar) and isinstance(b, C.TVar):
+            return True
+        if isinstance(a, C.TVar) or isinstance(b, C.TVar):
+            return (b if isinstance(a, C.TVar) else a) in (C.INT, C.FLOAT, C.TRIT)
+        return False
+
+    def maybe_tensor(self, *ts):
+        """Is one of ts a tensor? An unknown type may still become one once pending constraints
+        (e.g. of a generic function's instance whose arguments are now known) are solved."""
+        if any(is_tensor(t) for t in ts):
+            return True
+        if any(isinstance(C.find(t), C.TVar) for t in ts) and self.pending:
+            self.solve()
+            return any(is_tensor(t) for t in ts)
+        return False
+
+    def tensor_binary(self, op, lt, rt, pos):
+        """A binary operator with at least one operand known to be a tensor (or @)."""
+        if op in P.COMPARISONS:
+            if op not in ("==", "!="):
+                raise TernError(f"'{op}' is not defined on tensors (only == and != compare whole tensors)", pos)
+            self.unify(lt, rt, pos)
+            return C.LOGIC
+        if op == "@":
+            return self.tensor_deferred("matmul", (lt, rt), None, pos, "'@'")
+        if op not in BINOPS:
+            raise TernError(f"'{op}' is not defined on tensors", pos)
+        return self.tensor_deferred("binop", (lt, rt), op, pos, f"'{op}'")
+
+    def tensor_overload(self, name, ts, pos):
+        if name in ("abs", "sign"):
+            if len(ts) != 1:
+                raise TernError(f"{name}() takes 1 argument, got {len(ts)}", pos)
+            return self.tensor_deferred("same", (ts[0],), "nosign" if name == "sign" else None, pos, f"{name}()")
+        if len(ts) != 2:
+            raise TernError(f"{name}() takes 2 arguments, got {len(ts)}", pos)
+        return self.tensor_deferred("binop", tuple(ts), name, pos, f"{name}()")
+
+    def tensor_call(self, name, args, pos):
+        """The tensor builtins (FNS)."""
+        what = f"{name}()"
+        arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
+                 "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2}.get(name, 1)
+        if name == "transpose" and len(args) == 2:
+            arity = 2
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
+        if name == "tensor":
+            d = self.dtype_arg(args[1], what)
+            return self.tensor_deferred("tlist", (self.expr(args[0]),), d, pos, what)
+        if name == "zeros":
+            d = self.dtype_arg(args[0], what)
+            n = self.shape_arg(args[1], what)
+            return TensorT(d, n)
+        if name == "load_tensor":
+            self.unify(self.expr(args[0]), C.STR, args[0].pos)
+            d = self.dtype_arg(args[1], what)
+            r = args[2]
+            if not (isinstance(r, P.Literal) and type(r.value) is int and 1 <= r.value <= MAX_RANK):
+                raise TernError(f"load_tensor(): the rank must be an int literal 1..{MAX_RANK}", r.pos)
+            self.expr(r)
+            return TensorT(d, r.value)
+        if name == "save_tensor":
+            self.unify(self.expr(args[0]), C.STR, args[0].pos)
+            self.tensor_deferred("any", (self.expr(args[1]),), None, pos, what)
+            return C.UNIT
+        if name in ("cast", "cast_sr"):
+            t = self.expr(args[0])
+            d = self.dtype_arg(args[1], what)
+            for a in args[2:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred(name, (t,), d, pos, what)
+        if name == "reshape":
+            t = self.expr(args[0])
+            n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("reshape", (t,), n, pos, what)
+        if name == "transpose":
+            t = self.expr(args[0])
+            n = None
+            if len(args) == 2:
+                n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("transpose", (t,), n, pos, what)
+        if name == "clamp":
+            t = self.expr(args[0])
+            return self.tensor_deferred("clamp", (t, self.expr(args[1]), self.expr(args[2])), None, pos, what)
+        if name == "rshr_sr":
+            t = self.expr(args[0])
+            for a in args[1:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred("same", (t,), "int", pos, what)
+        ts = [self.expr(a) for a in args]
+        if name in ("rshr", "shl"):
+            return self.tensor_deferred("shift", tuple(ts), None, pos, what)
+        if name == "floordiv":
+            return self.tensor_deferred("binop", tuple(ts), "floordiv", pos, what)
+        if name == "take":
+            return self.tensor_deferred("take", tuple(ts), None, pos, what)
+        if name in REDUCE:
+            return self.tensor_deferred("reduce", tuple(ts), name, pos, what)
+        if name == "tensor_of":
+            return self.tensor_deferred("tensor_of", tuple(ts), None, pos, what)
+        if name in ("to_ints", "to_floats", "to_trits"):
+            return self.tensor_deferred("to", tuple(ts), name, pos, what)
+        if name == "shape":
+            self.tensor_deferred("any", tuple(ts), None, pos, what)
+            return C.ListT(C.INT)
+        if name == "contiguous":
+            return self.tensor_deferred("same", tuple(ts), None, pos, what)
+        raise TernError(f"undefined function {name!r}", pos)
+
+    def dtype_arg(self, node, what):
+        if not (isinstance(node, P.Literal) and isinstance(node.value, str) and is_dtype(node.value)):
+            raise TernError(f"{what}: the dtype must be a string literal: \"trit\", \"int8\", \"int16\", \"int32\", "
+                            f"\"int64\", \"q1\"..\"q31\", \"float32\" or \"float64\"", node.pos)
+        self.expr(node)
+        return node.value
+
+    def shape_arg(self, node, what):
+        if not isinstance(node, P.ListLit) or not 1 <= len(node.items) <= MAX_RANK:
+            raise TernError(f"{what}: the shape must be a list literal of 1..{MAX_RANK} ints, like [rows, cols] "
+                            f"(its length is the rank)", node.pos)
+        self.unify(self.expr(node), C.ListT(C.INT), node.pos)
+        return len(node.items)
+
+    # -- the rules
+    def tensor_rule(self, rule, data, args, pos, what):
+        known = [a for a in args if not isinstance(a, C.TVar)]
+        infos = [tinfo(a) for a in args]
+        if rule in ("binop",):
+            a, b = args
+            ia, ib = infos
+            if ia is None and ib is None:
+                if isinstance(a, C.TVar) or isinstance(b, C.TVar):
+                    return None
+                raise TernError(f"{what} is not defined on {C.show_type(a)} and {C.show_type(b)}", pos)
+            if ia is not None and ib is not None:
+                if ia[0] != ib[0]:
+                    raise TernError(f"{what} between {a} and {b}: dtypes differ (convert with cast)", pos)
+                d, r = ia[0], max(ia[1], ib[1])
+            else:
+                info, other = (ia, b) if ia is not None else (ib, a)
+                if isinstance(other, C.TVar):
+                    return None
+                if other != elem(info[0]):
+                    raise TernError(f"{what} between {C.show_type(a)} and {C.show_type(b)} (a scalar operand must be "
+                                    f"{C.show_type(elem(info[0]))}, the element type)", pos)
+                d, r = info
+            if data in ("&", "|") and d != "trit":
+                raise TernError(f"{what} on tensors needs dtype trit, got {d}", pos)
+            if data == "floordiv" and is_float(d):
+                raise TernError(f"floordiv() needs integer tensors, got {TensorT(d, r)}", pos)
+            return TensorT(d, r)
+        if any(isinstance(a, C.TVar) for a in args) and rule != "clamp":
+            return None
+        if rule != "clamp":
+            for a, i in zip(args, infos):
+                if i is None and rule not in ("shift", "tensor_of", "tlist") and a is args[0]:
+                    raise TernError(f"{what} needs a tensor, got {C.show_type(a)}", pos)
+        if rule == "any":
+            return C.UNIT
+        if rule == "same":
+            d, _ = infos[0]
+            if data == "int" and is_float(d):
+                raise TernError(f"{what} needs an integer tensor, got {args[0]}", pos)
+            if data == "nosign" and qbits(d):
+                raise TernError(f"{what} is not defined on {d} tensors", pos)
+            return args[0]
+        if rule == "clamp":
+            if isinstance(args[0], C.TVar):
+                return None
+            if infos[0] is None:
+                raise TernError(f"{what} needs a tensor, got {C.show_type(args[0])}", pos)
+            e = elem(infos[0][0])
+            self.unify(args[1], e, pos)
+            self.unify(args[2], e, pos)
+            return args[0]
+        if rule == "matmul":
+            (da, ra), (db, rb) = infos
+            d = matmul_dtype(da, db)
+            if d is None:
+                raise TernError(f"'@' between {args[0]} and {args[1]} (integer dtypes give int64; floats need the "
+                                f"same dtype; cast qN first)", pos)
+            if ra == 1 and rb == 1:
+                return elem(d)
+            r = ra - 1 if rb == 1 else rb - 1 if ra == 1 else max(ra, rb)
+            return TensorT(d, r)
+        if rule == "reshape":
+            return TensorT(infos[0][0], data)
+        if rule == "transpose":
+            if data is not None and data != infos[0][1]:
+                raise TernError(f"transpose(): the permutation has {data} axes, the tensor {infos[0][1]}", pos)
+            return args[0]
+        if rule == "shift":
+            t, s = infos
+            if t is None:
+                raise TernError(f"{what} needs an integer tensor, got {C.show_type(args[0])}", pos)
+            if is_float(t[0]):
+                raise TernError(f"{what} needs an integer tensor, got {args[0]}", pos)
+            if s is None:
+                if args[1] != C.INT:
+                    raise TernError(f"{what}: the shift must be an int or an integer tensor, got "
+                                    f"{C.show_type(args[1])}", pos)
+                return args[0]
+            if is_float(s[0]):
+                raise TernError(f"{what}: the shift must be an int or an integer tensor, got {args[1]}", pos)
+            return TensorT(t[0], max(t[1], s[1]))
+        if rule == "take":
+            (dt, rt), i = infos
+            if i is None or is_float(i[0]):
+                raise TernError(f"take(): indices must be an integer tensor, got {C.show_type(args[1])}", pos)
+            r = i[1] + rt - 1
+            if r > MAX_RANK:
+                raise TernError(f"take(): result rank above {MAX_RANK}", pos)
+            return TensorT(dt, r)
+        if rule == "cast":
+            return TensorT(data, infos[0][1])
+        if rule == "cast_sr":
+            d, r = infos[0]
+            if not is_float(d) or is_float(data):
+                raise TernError(f"cast_sr() converts a float tensor to an integer dtype, got {args[0]} to {data}", pos)
+            return TensorT(data, r)
+        if rule == "reduce":
+            d, r = infos[0]
+            rd = d if data in ("tmax", "tmin") else "int64" if (data == "targmax" or not is_float(d)) else d
+            return elem(rd) if r == 1 else TensorT(rd, r - 1)
+        if rule == "tensor_of":
+            t = args[0]
+            m = {C.INTS: ("int64", 1), C.FVEC: ("float64", 1), C.TRITS: ("trit", 2), C.TVEC: ("trit", 1)}
+            if t not in m:
+                raise TernError(f"tensor_of() needs ints, floats, trits or a tvec, got {C.show_type(t)}", pos)
+            return TensorT(*m[t])
+        if rule == "to":
+            d, r = infos[0]
+            if data == "to_ints" and not is_float(d):
+                return C.INTS
+            if data == "to_floats" and is_float(d):
+                return C.FVEC
+            if data == "to_trits" and d == "trit" and r == 2:
+                return C.TRITS
+            raise TernError(f"{what} is not defined on {args[0]}", pos)
+        if rule == "tlist":
+            t, depth = args[0], 0
+            while C.kind(t) == "list":
+                depth += 1
+                t = C.find(t[1])
+            if isinstance(t, C.TVar):
+                return None
+            if depth == 0 or t not in (C.INT, C.FLOAT, C.TRIT):
+                raise TernError(f"tensor() needs a list (of lists ...) of int, float or trit, got "
+                                f"{C.show_type(args[0])}", pos)
+            if depth > MAX_RANK:
+                raise TernError(f"tensor(): rank above {MAX_RANK}", pos)
+            return TensorT(data, depth)
+        raise TernError(f"internal: unknown tensor rule {rule}", pos)
+
+
+class TensorGen:
+    """Lowering of tensor expressions to rt_tensor.c calls."""
+
+    def tcall(self, symbol, items):
+        """Evaluate items left to right into x0.. and call symbol. An item is a node, ("imm", value),
+        or ("scalar", node, dtype): a scalar made a rank-0 tensor of that dtype."""
+        slots = []
+        for it in items:
+            if isinstance(it, P.Node):
+                self.expr(it)
+                self.push()
+                slots.append(True)
+            elif it[0] == "scalar":
+                self.scalar_tensor(it[1], it[2])
+                self.push()
+                slots.append(True)
+            else:
+                slots.append(False)
+        n = sum(slots)
+        k = n
+        for i in reversed(range(len(items))):
+            if slots[i]:
+                k -= 1
+                self.emit(f"ldr x{i}, [sp, #{16 * (n - 1 - k)}]")
+        if n:
+            self.emit(f"add sp, sp, #{16 * n}")
+        for i, it in enumerate(items):
+            if not slots[i]:
+                self.emit(*C.mov_imm(f"x{i}", it[1]))
+        self.emit(f"bl {symbol}")
+
+    def scalar_tensor(self, node, d):
+        self.expr(node)
+        self.emit(*C.mov_imm("x1", code(d)), *C.mov_imm("x2", 1 if self.type(node) == C.FLOAT else 0),
+                  "bl _rt_t_scalar")
+
+    def toperand(self, node, d):
+        return node if is_tensor(self.type(node)) else ("scalar", node, d)
+
+    def tensor_binary(self, op, left, right, rtype):
+        lt, rt = self.type(left), self.type(right)
+        if op in ("==", "!="):
+            self.tcall("_rt_t_eq", [left, right])
+            if op == "!=":
+                self.emit("neg x0, x0")
+            return
+        if op == "@":
+            self.tcall("_rt_t_matmul", [left, right])
+            return
+        d = (tinfo(lt) or tinfo(rt))[0]
+        self.tcall("_rt_t_binary", [self.toperand(left, d), self.toperand(right, d), ("imm", BINOPS[op])])
+
+    def tensor_unary(self, op, operand):
+        self.tcall("_rt_t_unary", [operand, ("imm", 0 if op == "-" else 1)])
+
+    def tensor_index(self, obj, index):
+        d, r = tinfo(self.type(obj))
+        self.tcall("_rt_t_get" if r == 1 else "_rt_t_row", [obj, index])
+
+    def tensor_set(self, obj, index, value):
+        d, r = tinfo(self.type(obj))
+        if r == 1:
+            self.tcall("_rt_t_set", [obj, index, value, ("imm", 1 if is_float(d) else 0)])
+        else:
+            self.tcall("_rt_t_setrow", [obj, index, value])
+
+    def tensor_builtin(self, name, args):
+        ts = [self.type(a) for a in args]
+        if name in ("abs", "sign"):
+            return self.tcall("_rt_t_unary", [args[0], ("imm", 2 if name == "abs" else 3)])
+        if name in ("min", "max", "floordiv"):
+            d = (tinfo(ts[0]) or tinfo(ts[1]))[0]
+            return self.tcall("_rt_t_binary", [self.toperand(args[0], d), self.toperand(args[1], d),
+                                               ("imm", BINOPS[name])])
+        if name == "len":
+            return self.tcall("_rt_t_len", [args[0]])
+        if name == "tensor_of":
+            kind = {C.INTS: 0, C.FVEC: 1, C.TRITS: 2, C.TVEC: 3}[ts[0]]
+            return self.tcall("_rt_t_tensor_of", [args[0], ("imm", kind)])
+        if name == "tensor":
+            d = args[1].value
+            t, depth = ts[0], 0
+            while C.kind(t) == "list":
+                depth += 1
+                t = t[1]
+            return self.tcall("_rt_t_from_list", [args[0], ("imm", depth), ("imm", code(d)),
+                                                  ("imm", 1 if t == C.FLOAT else 0)])
+        if name == "zeros":
+            return self.tcall("_rt_t_zeros", [("imm", code(args[0].value)), args[1]])
+        if name == "load_tensor":
+            return self.tcall("_rt_t_load", [args[0], ("imm", code(args[1].value)), ("imm", args[2].value)])
+        if name == "save_tensor":
+            self.tcall("_rt_t_save", [args[0], args[1]])
+            return self.emit("mov x0, #0")
+        if name == "cast":
+            return self.tcall("_rt_t_cast", [args[0], ("imm", code(args[1].value))])
+        if name == "cast_sr":
+            return self.tcall("_rt_t_cast_sr", [args[0], ("imm", code(args[1].value)), args[2], args[3]])
+        if name == "rshr_sr":
+            return self.tcall("_rt_t_rshr_sr", [args[0], args[1], args[2], args[3]])
+        if name in ("rshr", "shl"):
+            sym = "_rt_t_rshr" if name == "rshr" else "_rt_t_shl"
+            if is_tensor(ts[1]):
+                return self.tcall(sym, [args[0], args[1]])
+            return self.tcall(sym, [args[0], ("scalar", args[1], "int64")])
+        if name == "clamp":
+            d = tinfo(ts[0])[0]
+            return self.tcall("_rt_t_clamp", [args[0], ("scalar", args[1], d), ("scalar", args[2], d)])
+        if name == "reshape":
+            return self.tcall("_rt_t_reshape", [args[0], args[1]])
+        if name == "transpose":
+            return self.tcall("_rt_t_transpose", [args[0], args[1] if len(args) == 2 else ("imm", 0)])
+        if name in REDUCE:
+            return self.tcall("_rt_t_reduce", [args[0], ("imm", REDUCE[name])])
+        return self.tcall("_rt_t_" + name, list(args))  # take, contiguous, shape, tensor_of, to_*
