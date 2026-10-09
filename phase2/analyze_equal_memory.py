@@ -25,6 +25,7 @@ import numpy as np
 METHODS = ["float-adamw", "bitnet", "lf-fused"]
 CHALLENGER, BASELINES = "lf-fused", ["float-adamw", "bitnet"]
 MIN_SEEDS = 3
+NOISE = 0.4  # single-seed reading: gaps below this are within the GPU run-to-run noise (docs/rounding.md)
 # A run is not a valid timing if it started with the 1-min load above MAX_LOAD or the GPU above
 # MAX_GPU % (median of 3 readings), or if the mean 1-min load at its evaluations was above MAX_LOAD.
 MAX_LOAD, MAX_GPU = 8.0, 50.0
@@ -140,6 +141,24 @@ def report(runs, out=print):
                              if pts else "-")
             out(f"| {t:.0f} s | " + " | ".join(cells) + " |")
 
+        # descriptive only: how fast each curve is still falling at the end of the budget
+        win = min(60.0, horizon / 3)
+        out(f"\nval loss slope over the last {win:.0f} s of training, per minute (descriptive, not part of the verdict):\n")
+        out("| method | slope (nats/min) mean [min, max] | over the last third |")
+        out("|---|---|---|")
+        for m in methods:
+            sl, sl3 = [], []
+            for r in groups[m]:
+                if r["problems"]:
+                    continue
+                end = interp(r["log"], "train_time_s", horizon)
+                a = interp(r["log"], "train_time_s", horizon - win)
+                b = interp(r["log"], "train_time_s", horizon * 2 / 3)
+                if end and a and b:
+                    sl.append((end[0] - a[0]) / (win / 60))
+                    sl3.append((end[0] - b[0]) / (horizon / 3 / 60))
+            out(f"| {m} | {fmt_spread(sl)} | {fmt_spread(sl3)} |")
+
         max_tok = min((r["tokens"] for m in methods for r in groups[m]), default=0)
         if max_tok:
             out(f"\nval loss vs tokens seen, up to {max_tok / 1e6:.2f}M (the fewest any run saw), mean [min, max]:\n")
@@ -157,6 +176,13 @@ def report(runs, out=print):
         v, detail = verdict(finals)
         verdicts[budget] = dict(verdict=v, detail=detail, finals=finals)
         out(f"\n**Verdict at {budget:g} GB (pre-registered rule): {v}** — {detail}")
+        if v == "INCOMPLETE" and all(finals.get(m) for m in [CHALLENGER, *BASELINES]):
+            out(f"- fewer than {MIN_SEEDS} seeds: reading by the noise threshold instead (identical MLX GPU runs "
+                f"differed by up to 0.36, so |gap| < {NOISE} is INCONCLUSIVE):")
+            for b in BASELINES:
+                gap = np.mean(finals[CHALLENGER]) - np.mean(finals[b])
+                call = "INCONCLUSIVE" if abs(gap) < NOISE else ("lf-fused better" if gap < 0 else "lf-fused worse")
+                out(f"  - lf-fused minus {b}: {gap:+.3f} -> {call}")
         if v != "INCOMPLETE":
             for b in BASELINES:
                 gap = np.mean(finals[CHALLENGER]) - np.mean(finals[b])

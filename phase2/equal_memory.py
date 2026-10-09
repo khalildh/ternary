@@ -180,7 +180,7 @@ def main():
     p.add_argument("--warmup-frac", type=float, default=0.05, help="warmup, as a fraction of the time budget")
     p.add_argument("--eval-every-s", type=float, default=30.0, help="evaluate every this many seconds of training")
     p.add_argument("--eval-tokens", type=int, default=131072)
-    p.add_argument("--eval-batch", type=int, default=4)
+    p.add_argument("--eval-batch", type=int, default=1)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--bench", type=int, default=0, help="run N steps on real data, print s/step and peak, write nothing")
     p.add_argument("--out-dir", default=str(OUT_DIR))

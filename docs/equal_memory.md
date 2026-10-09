@@ -7,8 +7,13 @@ per parameter. It wins because it fits a bigger model into the same memory and t
 the same wall-clock time.
 
 This document fixes the design, the fairness rules and the verdict rule **before any data
-exists**. Status: the harness is ready and was validated with 1-minute dry runs (below). The
-real runs have **not been done yet**. They should be started on a quiet machine.
+exists**. Everything except the "Results" section was written, and the verdict code was
+committed, before the first real run.
+
+Status (2026-10-09): one run was done, at the **0.5 GB budget only**, with **one seed per
+method**, at the user's request. The pre-registered 3-seed rule therefore cannot be applied,
+and the result is a single-seed reading; see Results. The 2 GB and 1 GB budgets and the
+remaining seeds have not been run.
 
 Code:
 
@@ -118,7 +123,8 @@ probes and `--verify`. It is not part of this pre-registration.
 - **Same data, tokenizer and validation set.** Every run uses data/train.bin, data/valid.bin
   and data/tokenizer.json. Their sizes are recorded in each config.json. Batches are random
   512-token windows drawn by `np.random.default_rng(seed)`. Validation is the same fixed first
-  131,072 tokens of valid.bin (256 windows) for every run and every evaluation. Its value does
+  131,072 tokens of valid.bin (256 windows) for every run and every evaluation, evaluated at
+  batch 1 by default (the 0.5 GB results used batch 4). Its value does
   not depend on the evaluation batch size.
 - **The seed controls init and data order.** `--seed` sets `mx.random.seed` before the model is
   built, which also drives lf-fused's stochastic rounding, and it seeds the batch sampler.
@@ -248,10 +254,93 @@ about 4,900 / 4,500 / 2,100 steps, or about 2.5M / 2.3M / 1.1M tokens. lf-fused 
 larger model on about 0.45× the tokens. Whether that is a good trade is the question the
 experiment answers.
 
+A second dry run, at 0.5 GB (1 minute, seed 0, load 4–17), also stayed within budget. The
+training peaks were 0.366 / 0.403 / 0.398 GB.
+
+## Results: 0.5 GB, one seed (2026-10-09)
+
+What was run:
+`uv run python -m phase2.run_equal_memory --budgets 0.5 --seeds 0 --wait 10 --wait-total 10 --force`.
+The runs used the sizes from the table above: float-adamw d=256 (5.3M), bitnet d=256 (5.3M)
+and lf-fused d=320 (8.7M). These differ from the earlier `max_model` table (bitnet d=320,
+lf-fused d=384). With no memory limit, those two sizes peak at 0.537 and 0.531 GB, so they do
+not fit in 0.5 GB.
+
+Conditions:
+
+- The runner waited 4 minutes for another agent's GPU job to finish. No run was started with
+  `--force` in effect.
+- At its start, each run had a 1-minute load of 2.6–3.2 and GPU utilization of 0 %.
+- The load at the evaluations stayed between 2.6 and 4.9. All three runs are valid under the
+  pre-registered rules.
+- One caveat: the GPU readings taken at the end of the runs showed 86–100 %, so another job may
+  have shared the GPU during part of a run.
+
+Total wall time was 20 minutes. Raw results are in `runs/equal_memory/`.
+
+| method | d | params | final val loss | steps | tokens | steps/s | tokens/s | training peak (GB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| float-adamw | 256 | 5.3M | **2.259** | 38,185 | 19.6M | 127 | 65,200 | 0.366 |
+| bitnet | 256 | 5.3M | **2.276** | 36,453 | 18.7M | 122 | 62,200 | 0.403 |
+| lf-fused | 320 | 8.7M | **3.168** | 21,346 | 10.9M | 71 | 36,400 | 0.401 |
+
+Val loss vs training time, with the tokens seen in parentheses:
+
+| time | float-adamw | bitnet | lf-fused |
+|---:|---|---|---|
+| 30 s | 2.979 (2.2M) | 3.145 (2.0M) | 3.656 (1.1M) |
+| 60 s | 2.761 (4.4M) | 2.919 (3.6M) | 3.493 (2.2M) |
+| 120 s | 2.571 (8.0M) | 2.707 (6.8M) | 3.342 (4.5M) |
+| 180 s | 2.432 (12.5M) | 2.490 (10.7M) | 3.248 (6.7M) |
+| 240 s | 2.319 (15.9M) | 2.364 (14.7M) | 3.203 (8.9M) |
+| 300 s | 2.259 (19.6M) | 2.276 (18.7M) | 3.168 (10.9M) |
+
+Val loss at equal tokens: at 5.7M tokens, 2.682 / 2.761 / 3.276; at 10.9M tokens, 2.478 /
+2.484 / 3.168.
+
+**Verdict.**
+
+- **Pre-registered rule: INCOMPLETE.** It needs 3 seeds per method, and this run has 1.
+- **Single-seed reading.** Identical MLX GPU runs have differed by up to 0.36 val loss, so a gap
+  smaller than about 0.4 is treated as inconclusive. lf-fused minus float-adamw = **+0.909**,
+  and lf-fused minus bitnet = **+0.892**. Both gaps are more than twice that threshold.
+- **Conclusion:** at 0.5 GB and 5 minutes, **lf-fused is clearly worse** than both baselines,
+  even with one seed. The hypothesis is not supported in this setting. With 3 seeds, the
+  pre-registered rule would return CONTRADICTED unless the seed spread turned out to be far
+  larger than any seen so far.
+- **float-adamw vs bitnet:** they differ by 0.017, which is within noise.
+
+**The curves.** This part is descriptive and not part of the verdict.
+
+- **lf-fused is not catching up.** Over the last minute, its loss fell 0.035 nats/min, against
+  0.060 for float-adamw and 0.088 for bitnet. Over the last third of the run the rates were
+  0.036, 0.078 and 0.105.
+- **The gap widened over time.** It went from about 0.55–0.7 at 30–60 s to 0.9 at the end.
+- **lf-fused is behind at equal tokens too**, by 0.69 at 10.9M tokens, so the gap is not only
+  its lower throughput: 0.56× float's tokens/s, because the trit update is a fixed cost per
+  step.
+- **The bigger model did not help per token here.** lf-fused's 1.6× more parameters (8.7M vs
+  5.3M) gave no per-token advantage. In earlier phases, lf-fused matched or beat BitNet at
+  batch 16 on the 100m preset (phase 2). Here it does not, at batch 1 and on a small model.
+- **What this does not separate:** batch 1 (with hyperparameters tuned at batch 16) may hurt
+  the trit accumulator more than AdamW. The accumulator's per-step signal-to-noise ratio is
+  lower at batch 1, and it has no per-weight second moment. This run cannot tell that effect
+  apart from the small budget. The batch-4 d=384 check above, where lf-fused was also well
+  behind float, points the same way.
+
+One 2 GB float-adamw run (seed 0, 5 min, final val 2.737 at 2.46M tokens) finished before the
+2 GB plan was cancelled. It is kept apart in `runs/equal_memory_2gb_aborted/` and is not part of
+any result.
+
+Harness note: in these runs lf-fused's *evaluation* peak (batch 4) was 0.56 GB, above the
+budget. Evaluation does not affect training, but the default `--eval-batch` is now 1, so that
+evaluation also stays within the budget.
+
 ## Known limitations
 
-- **5 minutes is short.** It amounts to 1–2.5M tokens, and at around 1M tokens the losses still
-  depend strongly on when a run leaves the early plateau (docs/rounding.md). The verdict covers
+- **5 minutes is short.** It is about 1–2.5M tokens at 2 GB (11–20M at 0.5 GB). At around 1M
+  tokens the losses still depend strongly on when a run leaves the early plateau
+  (docs/rounding.md). The verdict covers
   this time budget only. A longer budget (`--minutes 20`) is the natural follow-up, under the
   same rule.
 - **Batch 1 only** (see above).
