@@ -587,6 +587,27 @@ def t_bitlen(t):
     return _fresh(_sat(bitlen_raw(t.a), t.dtype), t.dtype)
 
 
+IEXP_CAP = 41 * 45426  # -d beyond 41 ln2 (Q16): exp underflows to 0 in Q30
+
+
+def iexp_raw(d):
+    """exp(d / 2^16) in Q30 for int64 d <= 0, the integer exponential of docs/integer_spec.md (intref.iexp):
+    d = r - z ln2 with z = (-d) // LN2_S, a cubic in r, then rshr by z (0 for z > 40)."""
+    from .intref import iexp
+    return iexp(np.maximum(np.asarray(d, dtype=I64), -IEXP_CAP))
+
+
+def t_iexp(t):
+    """iexp(t): exp(t / 2^16) in Q30 of every element t <= 0 (a positive element is an error)."""
+    _need(t, "iexp()")
+    if not int_like(t.dtype):
+        raise TernError(f"iexp() needs an integer tensor, got {type_name(t)}")
+    v = t.a.astype(I64)
+    if v.size and v.max() > 0:
+        raise TernError(f"iexp: positive argument {int(v.max())}")
+    return _fresh(_sat(iexp_raw(v), t.dtype), t.dtype)
+
+
 def scatter_add(t, idx, src):
     """A copy of t with src's rows added at the rows idx (repeats add up): the inverse of take.
     shape(src) = shape(idx) + shape(t)[1..]. Integer sums are exact in int64 (wrapping), stored with the
@@ -1019,6 +1040,6 @@ BUILTINS = {
     "floordiv": floordiv, "clamp": clamp, "take": take, "cast": cast, "cast_sr": cast_sr, "rshr_sr": rshr_sr,
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
-    "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "scatter_add": scatter_add, "rand32": rand32,
+    "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
 }
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

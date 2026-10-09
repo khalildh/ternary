@@ -28,6 +28,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "rt_ifast.h"  // rdiv (floor division by multiply-high), iexp4 (NEON integer exp)
+
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
 void *rt_alloc_atomic_zeroed(size_t n);
@@ -224,6 +226,35 @@ static inline int64_t isqrt_i(int64_t v) {  // floor(sqrt(v)), v >= 0, exact
 static inline int64_t bitlen_i(int64_t v) {  // bits of |v|: 0 for 0, 64 for INT64_MIN
     uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
     return u ? 64 - __builtin_clzll(u) : 0;
+}
+
+// iexp: exp(d / 2^16) in Q30 for d <= 0 (tern/intref.py iexp, docs/integer_spec.md); -d is capped at
+// 41 ln2 (Q16), where the result is 0 either way. NEON on 4 lanes (rt_ifast.h iexp4), the same bits.
+#define IEXP_CAP (41 * 45426LL)
+static inline int64_t iexp_i(int64_t d) {
+    static const int64_t C[4] = {127494503, 515997870, 1070942615, 1073682383};
+    int64_t nd = d < -IEXP_CAP ? IEXP_CAP : -d, z = nd / 45426, r = z * 45426 - nd, y = C[0];
+    for (int k = 1; k < 4; k++) y = rshr_i(y * r, 16) + C[k];
+    return z > 40 ? 0 : rshr_i(y, z);
+}
+static void iexp_row(const int64_t *d, int64_t *o, int64_t m) {  // every d <= 0
+    int64_t i = 0, c[4];
+    for (; i + 4 <= m; i += 4) {
+        for (int k = 0; k < 4; k++) c[k] = d[i + k] < -IEXP_CAP ? -IEXP_CAP : d[i + k];
+        iexp4(c, 0, o + i, vdupq_n_s64(0));
+    }
+    for (; i < m; i++) o[i] = iexp_i(d[i]);
+}
+
+// floor(a / b) of a chunk whose divisor is one value >= 2 and whose numerators are >= 0 (a softmax row
+// sum, a constant): by multiply-high (rt_ifast.h rdiv), exact. 0 if the chunk is not of that form.
+static int fdiv_const(const int64_t *a, const int64_t *b, int64_t *o, int64_t m) {
+    int64_t s = b[0], bad = s < 2;
+    for (int64_t i = 0; i < m; i++) bad |= (b[i] != s) | (a[i] < 0);
+    if (bad) return 0;
+    rdiv_t r = rdiv_init((uint64_t)s);
+    for (int64_t i = 0; i < m; i++) o[i] = (int64_t)rdiv(r, (uint64_t)a[i]);
+    return 1;
 }
 
 // ---------------------------------------------------------------- scalars, construction
@@ -490,7 +521,9 @@ static void seg_binary(const ew_t *j, const char **ip, char *opp, int64_t n) {
                 else for (int64_t i = 0; i < m; i++) r[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
                 break;
             case OP_DIV: for (int64_t i = 0; i < m; i++) r[i] = bdiv_i(q ? a[i] << q : a[i], b[i]); break;
-            case OP_FDIV: for (int64_t i = 0; i < m; i++) r[i] = fdiv_i(a[i], b[i]); break;
+            case OP_FDIV:
+                if (!fdiv_const(a, b, r, m)) for (int64_t i = 0; i < m; i++) r[i] = fdiv_i(a[i], b[i]);
+                break;
             case OP_AND: case OP_MIN: for (int64_t i = 0; i < m; i++) r[i] = b[i] < a[i] ? b[i] : a[i]; break;
             default: for (int64_t i = 0; i < m; i++) r[i] = b[i] > a[i] ? b[i] : a[i]; break;
         }
@@ -518,7 +551,7 @@ tensor_t *rt_t_binary(const tensor_t *a, const tensor_t *b, int64_t op) {
 
 // ---------------------------------------------------------------- unary ops, casts
 
-enum { U_NEG, U_ROT, U_ABS, U_SIGN, U_ISQRT, U_BITLEN };
+enum { U_NEG, U_ROT, U_ABS, U_SIGN, U_ISQRT, U_BITLEN, U_IEXP };
 
 static void seg_unary(const ew_t *j, const char **ip, char *opp, int64_t n) {
     int64_t k = j->rank - 1, d = j->out.d, os = j->out.st[k], is = j->in[0].st[k];
@@ -542,6 +575,7 @@ static void seg_unary(const ew_t *j, const char **ip, char *opp, int64_t n) {
             case U_ABS: for (int64_t i = 0; i < m; i++) a[i] = a[i] < 0 ? (int64_t)(0 - (uint64_t)a[i]) : a[i]; break;
             case U_ISQRT: for (int64_t i = 0; i < m; i++) a[i] = isqrt_i(a[i]); break;
             case U_BITLEN: for (int64_t i = 0; i < m; i++) a[i] = bitlen_i(a[i]); break;
+            case U_IEXP: iexp_row(a, a, m); break;
             default: for (int64_t i = 0; i < m; i++) a[i] = (a[i] > 0) - (a[i] < 0); break;
         }
         scatter_i(d, po, os, m, a);
@@ -549,12 +583,15 @@ static void seg_unary(const ew_t *j, const char **ip, char *opp, int64_t n) {
 }
 
 static int64_t min_value(const tensor_t *t);
+static int64_t max_value(const tensor_t *t);
 
 tensor_t *rt_t_unary(const tensor_t *a, int64_t op) {
     if (op == U_ROT && a->dtype != D_TRIT) FAIL("'rot' on tensors needs dtype trit");
     if (op == U_SIGN && is_q(a->dtype)) FAIL("sign() is not defined on q%d tensors", qn(a->dtype));
-    if (op >= U_ISQRT && is_f(a->dtype)) FAIL("%s() needs an integer tensor", op == U_ISQRT ? "isqrt" : "bitlen");
+    if (op >= U_ISQRT && is_f(a->dtype))
+        FAIL("%s() needs an integer tensor", op == U_ISQRT ? "isqrt" : op == U_BITLEN ? "bitlen" : "iexp");
     if (op == U_ISQRT && a->size && min_value(a) < 0) FAIL("isqrt: negative argument %lld", (long long)min_value(a));
+    if (op == U_IEXP && a->size && max_value(a) > 0) FAIL("iexp: positive argument %lld", (long long)max_value(a));
     ew_t j = {0};
     j.rank = a->rank;
     memcpy(j.shape, a->shape, sizeof j.shape);
@@ -1706,7 +1743,7 @@ void rt_t_save(const char *path, const tensor_t *t) {
 // to an integer, an empty result): the compiled code then runs the ops one by one, which
 // reports the error at the right operator.
 
-enum { F_NEG = 16, F_ROT, F_ABS, F_SIGN, F_ISQRT, F_BITLEN, F_RSHR = 32, F_SHL, F_CLAMP = 40, F_WHERE, F_CAST = 48,
+enum { F_NEG = 16, F_ROT, F_ABS, F_SIGN, F_ISQRT, F_BITLEN, F_IEXP, F_RSHR = 32, F_SHL, F_CLAMP = 40, F_WHERE, F_CAST = 48,
        F_LT = 56, F_LE, F_GT, F_GE, F_EQ, F_NE };
 #define FMAX 40
 
@@ -1823,6 +1860,7 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                     else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
                     break;
                 case OP_DIV: case OP_FDIV:
+                    if (op == OP_FDIV && fdiv_const(a, b, o, m)) break;
                     for (int64_t i = 0; i < m; i++) {
                         if (b[i] == 0) { j->failed = 1; return; }
                         o[i] = op == OP_DIV ? bdiv_i(qb ? a[i] << qb : a[i], b[i]) : fdiv_i(a[i], b[i]);
@@ -1841,6 +1879,11 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                     }
                     break;
                 case F_BITLEN: for (int64_t i = 0; i < m; i++) o[i] = bitlen_i(a[i]); break;
+                case F_IEXP:
+                    for (int64_t i = 0; i < m; i++)
+                        if (a[i] > 0) { j->failed = 1; return; }
+                    iexp_row(a, o, m);
+                    break;
                 case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : Cc->i[i]; break;
                 case F_RSHR: case F_SHL:
                     for (int64_t i = 0; i < m; i++) {

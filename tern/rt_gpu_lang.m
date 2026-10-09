@@ -331,6 +331,9 @@ static char *fused_msl(const int64_t *prog) {
         "static long rshr_i(long v, long s) { if (s == 0) return v; if (s >= 64) return 0; "
         "return (v >> s) + ((v >> (s - 1)) & 1L); }\n"
         "static long cl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }\n"
+        "static long iexp_l(long d) { long nd = d < -1862466L ? 1862466L : -d, z = nd / 45426L, r = z * 45426L - nd; "
+        "long y = rshr_i(127494503L * r, 16) + 515997870L; y = rshr_i(y * r, 16) + 1070942615L; "
+        "y = rshr_i(y * r, 16) + 1073682383L; return z > 40 ? 0L : rshr_i(y, z); }\n"
         "kernel void tern_par(device const long *u [[buffer(0)]], device atomic_uint *err [[buffer(1)]]"];
     for (int64_t i = 0; i < n_in; i++)
         [s appendFormat:@", device const %s *in%lld [[buffer(%lld)]]", g_ctype(prog[2 + i]), i, i + 2];
@@ -368,6 +371,10 @@ static char *fused_msl(const int64_t *prog) {
             case 21:  // bitlen: bits of |v|
                 e = [NSString stringWithFormat:@"(%s == 0 ? 0L : 64L - (long)clz(%s < 0 ? 0UL - (ulong)%s : (ulong)%s))",
                      a, a, a, a];
+                break;
+            case 22:  // iexp (d <= 0): the integer exp of tern/intref.py, -d capped at 41 ln2
+                [s appendFormat:@"    if (%s > 0) { atomic_store_explicit(err, 1u, memory_order_relaxed); return; }\n", a];
+                e = [NSString stringWithFormat:@"iexp_l(%s)", a];
                 break;
             case 41: e = [NSString stringWithFormat:@"(%s != 0 ? %s : %s)", a, b, cc]; break;  // where
             case 56: e = [NSString stringWithFormat:@"(long)(%s < %s)", a, b]; break;  // comparisons: 0 / 1

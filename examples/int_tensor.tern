@@ -38,8 +38,11 @@ fn rdivs(a, b) { return sign(a) * floordiv(abs(a) + floordiv(b, 2), b) }        
 
 # Saturations of the backward ops (symmetric int32 clipping), counted like the builtins' isat_count()
 let SAT = ints_zeros(1)
+fn count_sat(v) {   # (a fused count: gt(abs(.)) is folded per row, never materialized; v contiguous)
+    SAT[0] = SAT[0] + tsum(tsum(gt(abs(reshape(v, [shape(v)[0], -1])), HI32)))
+}
 fn satc(v) {
-    SAT[0] = SAT[0] + tsum(tsum(reshape(gt(abs(v), HI32), [shape(v)[0], -1])))
+    count_sat(v)
     return clamp(v, -HI32, HI32)
 }
 fn sat_count() {
@@ -140,23 +143,16 @@ fn heads(x: tensor[int64, 2], C: Ctx) -> tensor[int64, 4] {              # (N, D
 }
 fn tr(x: tensor[int64, 4]) -> tensor[int64, 4] { return transpose(x, [0, 1, 3, 2]) }
 
-# exp(d / 2^16) in Q30 for d <= 0 (a cubic on (-ln 2, 0], then a shift)
-fn iexp(d) {
-    let z = floordiv(-d, LN2_S)
-    let r = d + z * LN2_S
-    let y = rshr(r * 127494503, 16) + 515997870
-    y = rshr(y * r, 16) + 1070942615
-    return rshr(rshr(y * r, 16) + 1073682383, z)
-}
-
-# causal softmax of the scores q k / sqrt(hd): Q15 probabilities (B, H, T, T), row max and sum (B, H, T)
+# causal softmax of the scores q k / sqrt(hd): Q15 probabilities (B, H, T, T), row max and sum (B, H, T).
+# iexp (exp(d / 2^16) in Q30, d <= 0) of a masked score is 0, as the spec's where(mask, ., 0). The sum is a
+# fused reduction and the probabilities one fused pass that recomputes the exps (cheaper than storing them).
 fn probs(qh: tensor[int64, 4], kh: tensor[int64, 4], C: Ctx) -> (tensor[int64, 4], tensor[int64, 3], tensor[int64, 3]) {
     let s = where(C.causal, rshr((qh @ tr(kh)) * C.isq, 21), MASKED)
     let mx = tmax(s)
-    let e = where(C.causal, iexp(s - reshape(mx, [C.B, C.H, C.T, 1])), 0)
-    let S = tsum(e)
+    let mx4 = reshape(mx, [C.B, C.H, C.T, 1])
+    let S = tsum(iexp(s - mx4))
     let S4 = reshape(S, [C.B, C.H, C.T, 1])
-    return (floordiv(shl(e, 15) + floordiv(S4, 2), S4), mx, S)
+    return (floordiv(shl(iexp(s - mx4), 15) + floordiv(S4, 2), S4), mx, S)
 }
 
 fn embed(TM: TModel, tok: tensor[int64, 1]) -> tensor[int64, 2] {
@@ -224,11 +220,11 @@ type Loss = { loss: tensor[int64, 1], lmx: tensor[int64, 1], lsum: tensor[int64,
 # Q30, dlogits = p - onehot (Q24)
 fn loss(lg: tensor[int64, 2], tgt: tensor[int64, 1], C: Ctx) -> Loss {
     let lmx = tmax(lg)
-    let e = iexp(lg - col(lmx))
-    let S = tsum(e)
-    let p = floordiv(shl(e, 24) + col(floordiv(S, 2)), col(S))
+    let S = tsum(iexp(lg - col(lmx)))                           # one fused pass, the exps not stored
     let lt_ = take(reshape(lg, [-1]), C.rows + tgt)
-    return Loss { loss: iln(S) - (lt_ - lmx), lmx: lmx, lsum: S, dlogits: where(eq(col(tgt), C.vocab), p - 16777216, p) }
+    return Loss { loss: iln(S) - (lt_ - lmx), lmx: lmx, lsum: S,
+                  dlogits: floordiv(shl(iexp(lg - col(lmx)), 24) + col(floordiv(S, 2)), col(S)) -
+                           shl(cast(eq(col(tgt), C.vocab), "int64"), 24) }
 }
 
 # ---------------------------------------------------------------- backward ops (tern/intref_bwd.py)
@@ -269,8 +265,9 @@ fn mul_bwd(a: tensor[int64, 2], b: tensor[int64, 2], dy: tensor[int64, 2], fa, f
 
 fn rope_bwd(dy: tensor[int64, 2], C: Ctx) -> tensor[int64, 2] { return satc(rotate(dy, C, C.nsin)) }
 
-fn unheads(y: tensor[int64, 4], C: Ctx) -> tensor[int64, 2] {          # satc in the (B, T, H, hd) layout
-    return reshape(satc(transpose(y, [0, 2, 1, 3])), [C.N, -1])
+fn unheads(y: tensor[int64, 4], C: Ctx) -> tensor[int64, 2] {          # satc into the (B, T, H, hd) layout
+    count_sat(y)
+    return reshape(clamp(transpose(y, [0, 2, 1, 3]), -HI32, HI32), [C.N, -1])
 }
 
 # causal attention backward from q, k (after RoPE), v and dO: dQ, dK, dV (Q24); P recomputed (Q15)

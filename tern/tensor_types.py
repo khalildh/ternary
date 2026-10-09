@@ -27,11 +27,11 @@ FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no
 
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
-       "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "scatter_add", "rand32", *CMPS}
+       "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", *CMPS}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
-UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19, "isqrt": 20, "bitlen": 21}  # fused op codes (rt_tensor.c
+UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19, "isqrt": 20, "bitlen": 21, "iexp": 22}  # fused op codes (rt_tensor.c
 # F_*); unfused (rt_t_unary): code - 16
 F_NEG, F_RSHR, F_SHL, F_CLAMP, F_WHERE, F_CAST = 16, 32, 33, 40, 41, 48
 CMP_CODES = {n: i for i, n in enumerate(CMPS)}  # rt_t_compare op codes (lt le gt ge eq ne); fused: F_LT + code
@@ -289,7 +289,7 @@ class TensorChecker:
             return self.tensor_deferred("cmp", tuple(ts), name, pos, what)
         if name == "where":
             return self.tensor_deferred("where", tuple(ts), None, pos, what)
-        if name in ("isqrt", "bitlen"):
+        if name in ("isqrt", "bitlen", "iexp"):
             return self.tensor_deferred("same", tuple(ts), "int", pos, what)
         if name == "scatter_add":
             return self.tensor_deferred("scatter", tuple(ts), None, pos, what)
@@ -550,7 +550,7 @@ class TensorGen:
 
     def tensor_builtin(self, name, args):
         ts = [self.type(a) for a in args]
-        if name in ("abs", "sign", "isqrt", "bitlen"):
+        if name in ("abs", "sign", "isqrt", "bitlen", "iexp"):
             return self.tcall("_rt_t_unary", [args[0], ("imm", UNARY_F[name] - F_NEG)])
         if name in CMPS:
             d = (tinfo(ts[0]) or tinfo(ts[1]))[0]
@@ -622,7 +622,7 @@ class TensorGen:
                 return ("un", UNARY_F[op], [operand])
             case P.Call(func=P.Name(name=name), args=args) if (
                     name not in self.ck.funcs and self.resolve(name) is None):
-                if name in ("abs", "sign", "isqrt", "bitlen") and len(args) == 1:
+                if name in ("abs", "sign", "isqrt", "bitlen", "iexp") and len(args) == 1:
                     return ("un", UNARY_F[name], args)
                 if name in CMPS and len(args) == 2:
                     return ("cmp", F_LT + CMP_CODES[name], args)
