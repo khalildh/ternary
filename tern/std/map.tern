@@ -82,13 +82,12 @@ fn _find(m, k, h) {
     return -1
 }
 
-# For an insert: the entry number of key k (hash h) if present, else -(slot + 1) for the index
-# slot a new entry goes in (the first tombstone or empty slot on its probe path). Makes room
-# first, so the slot stays valid for _add.
-fn _locate(m, k, h) {
+# Insert or (if replace) update key k with value v.
+fn _put(m, k, v, replace) {
+    let h = prim.hash(k)
     let meta = m.meta
-    if prim.len(m.keys) == meta[1] { _rebuild(m, meta[0] + 1) }
     let keys = m.keys
+    if prim.len(keys) == meta[1] { _rebuild(m, meta[0] + 1) }
     let index = m.index
     let mask = prim.len(index) - 1
     let fp = prim.bit_and(h, 4611686014132420608)
@@ -96,43 +95,30 @@ fn _locate(m, k, h) {
     let free = -1
     while true {
         let x = index[s]
-        if x == 0 {
-            if free < 0 { return -s - 1 }
-            return -free - 1
-        }
+        if x == 0 { break }
         if x > 0 {
             if prim.bit_and(x, 4611686014132420608) == fp {
                 let i = prim.bit_and(x, 4294967295) - 1
-                if prim.key_eq(keys[i], k) { return i }
+                if prim.key_eq(keys[i], k) {
+                    if replace { m.vals[i] = v }
+                    return ()
+                }
             }
         } else {
             if free < 0 { free = s }
         }
         s = prim.bit_and(s + 1, mask)
     }
-    return -1
-}
-
-# Add a new entry for key k (hash h) at index slot s (from _locate).
-fn _add(m, s, k, h, v) {
-    let keys = m.keys
-    m.index[s] = prim.bit_and(h, 4611686014132420608) + prim.len(keys) + 1
+    if free < 0 { free = s }
+    index[free] = fp + prim.len(keys) + 1
     prim.push(keys, k)
     prim.push(m.vals, v)
     prim.push(m.hashes, h)
-    let meta = m.meta
     meta[0] = meta[0] + 1
+    return ()
 }
 
-fn map_set(m, k, v) {
-    let h = prim.hash(k)
-    let i = _locate(m, k, h)
-    if i >= 0 {
-        m.vals[i] = v
-    } else {
-        _add(m, -i - 1, k, h, v)
-    }
-}
+fn map_set(m, k, v) { _put(m, k, v, true) }
 
 fn map_get(m, k) {
     let i = _find(m, k, prim.hash(k))
@@ -218,9 +204,7 @@ fn map_of(items) {
 fn set_new() { return map_new() }
 
 fn set_add(s, k) {
-    let h = prim.hash(k)
-    let i = _locate(s, k, h)
-    if i < 0 { _add(s, -i - 1, k, h, 0) }
+    _put(s, k, 0, false)
 }
 
 fn set_has(s, k) { return _find(s, k, prim.hash(k)) >= 0 }
