@@ -4109,7 +4109,7 @@ def builtin_values(prog):
     the program never binds itself (as a function, variable, parameter or pattern variable) are
     rewritten; the interpreter's builtins are plain function values already."""
     from .interp import TASK_BUILTINS, builtins
-    names = (set(builtins(lambda *_: None)) | set(TASK_BUILTINS) | {"print"}) - {"INT_MAX"}
+    names = {k for k, v in builtins(lambda *_: None).items() if callable(v)} | set(TASK_BUILTINS) | {"print"}
     bound, uses = set(), []
     calls = {id(n.func) for n in D.nodes(prog) if isinstance(n, P.Call)}
     for n in D.nodes(prog):
