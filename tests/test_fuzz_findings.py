@@ -7,6 +7,7 @@ one pass (XPASS fails the run), drop its xfail mark and the matching gen.KNOWN e
 
 import platform
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 SMOKE_SEED = 900
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.parametrize("i", range(30))
@@ -52,11 +54,9 @@ print(int(x), int(0.0 - x), int(x * 1000.0))
 """, tmp_path)
 
 
-# int(x) of inf / nan: compiled stops with "error: cannot convert a non-finite float to int"
-# (exit 1); the interpreter crashes with a Python OverflowError / ValueError traceback
-# instead of a TernError. Wrong side: interpreter (an internal crash, not a tern error).
-# Generator workaround: --avoid int-nan.
-@xfail("interpreter raises a Python OverflowError / ValueError on int(inf) / int(nan)")
+# int(x) of inf / nan: the interpreter used to crash with a Python OverflowError / ValueError
+# where compiled code stops with "cannot convert a non-finite float to int". Found by the
+# fuzzer on the branch base, already fixed on main when merged; kept as a regression test.
 @pytest.mark.parametrize("expr", ["inf", "inf - inf"])
 def test_int_of_non_finite_float(expr, tmp_path):
     same(f"""
@@ -83,6 +83,35 @@ let n = inf - inf
 print(inf, n)
 print(n == n, n != n, n < 0.0, n >= 0.0, n <= 0.0, 0.0 >= n, n > 0.0)
 """, tmp_path)
+
+
+# Performance, not output: compiled rational arithmetic on growing values is ~30x slower than
+# the interpreter (CPU time) and gets relatively worse as numbers grow: 10 iterations below
+# take ~0.16 s interpreted vs ~4.7 s compiled, 12 iterations ~5 s vs > 30 s. Found as a
+# compiled-timeout in the TERN_GC_STRESS=1 campaign (seed 50289), where the normal compiled run
+# also exceeded the 15 s cap while the interpreter took ~1 s. Root cause guess: schoolbook /
+# quadratic (or worse) bignum multiply, divide and gcd in tern/rt_numbers.c, where Python's
+# ints use Karatsuba and a fast gcd. Wrong side: compiled (too slow).
+@xfail("compiled rational bignum arithmetic is far slower than the interpreter's")
+def test_rational_growth_speed(tmp_path):
+    import resource
+    import subprocess
+    import time
+
+    from tern.compiler import build
+    from tern.fuzz.run import run_interp
+
+    src = (ROOT / "fuzz" / "findings" / "rational-slow" / "min.tern").read_text()
+    t = time.process_time()
+    want = run_interp(src)
+    interp_cpu = time.process_time() - t
+    exe = tmp_path / "prog"
+    build(src, exe)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    native_cpu = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before
+    assert r.stdout == want[0]
+    assert native_cpu < 5 * interp_cpu + 0.5, f"compiled {native_cpu:.2f} s CPU vs interpreter {interp_cpu:.2f} s"
 
 
 # Recursion depth: the interpreter dies with a Python RecursionError (not a TernError) at a

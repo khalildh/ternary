@@ -35,6 +35,9 @@ FEATURES = {
     "option": "Option / Result and their prelude helpers",
     "parallel": "parallel for / parallel sum, min, max, all, any",
     "tasks": "spawn / join, channels",
+    "for": "for i in lo..hi, for x in list / str / tvec, for (k, v) in pairs, break, continue",
+    "maps": "maps and sets: map_of, map_set, map_get(_or), map_has, map_remove, set_add, items",
+    "try": "the ? operator on Result / Option inside functions returning them",
     "errors": "allow runtime errors (division by zero, bad index, unknown condition)",
 }
 DEFAULT_OFF = {"errors", "tasks"}
@@ -44,7 +47,6 @@ DEFAULT = [f for f in FEATURES if f not in DEFAULT_OFF]
 # keeps finding new bugs instead of rediscovering these. See tests/test_fuzz_findings.py.
 KNOWN = {
     "int-big-float": "int(x) of a float >= 2^127: compiled saturates (clamp the argument)",
-    "int-nan": "int(x) of nan / inf: the interpreter crashes with a Python ValueError / OverflowError",
     "nan-compare": "the interpreter compares nan as equal to everything (nan == nan is true); compiled is IEEE (keep products finite)",
 }
 
@@ -61,7 +63,7 @@ ORDERED = {"int", "float", "trit", "str", "tfloat", "rational", "decimal"}
 
 def is_printable(t):
     if isinstance(t, tuple):
-        if t[0] in ("list", "fn"):
+        if t[0] in ("list", "fn", "map", "set"):
             return False
         if t[0] == "tvec":
             return True
@@ -73,7 +75,7 @@ def is_printable(t):
 
 def has_eq(t):
     if isinstance(t, tuple):
-        if t[0] in ("list", "fn"):
+        if t[0] in ("list", "fn", "map", "set"):
             return False
         if t[0] == "tvec":
             return True
@@ -166,6 +168,7 @@ PRELUDE = {
     "fz_idx": "fn fz_idx(i, n) {\n    let r = i % n\n    if r < 0 { r = r + n }\n    return r\n}",
     "fz_sbyte": "fn fz_sbyte(s, i) {\n    if len(s) == 0 { return -1 }\n    return s[fz_idx(i, len(s))]\n}",
     "fz_id": "fn fz_id(x) { return x }",
+    "fz_cap": "fn fz_cap(s) {\n    if len(s) > 60 { return substr(s, 0, 60) }\n    return s\n}",
     "fz_fmul": "fn fz_fmul(a, b) {\n    let p = a * b\n    if abs(p) < 1" + "0" * 100 + ".0 { return p }\n    return 1.0\n}",
     "fz_fint": "fn fz_fint(x) {\n    if x != x { return 0 }\n    return int(min(max(x, (0.0 - 1000000000000000.0)), 1000000000000000.0))\n}",
     "fz_twice": "fn fz_twice(f, x) { return f(f(x)) }",
@@ -240,6 +243,7 @@ class Gen:
         self.pure = False    # generating code for a parallel body / pure function
         self.in_fn = None    # the function being generated (for recursion), or None
         self.ret_ty = None   # its return type (early returns), None in nested closures
+        self.loop = None     # innermost loop kind for break / continue: "for", "while" or None
         self.types = sorted(self.value_types(), key=repr)
 
     # -- helpers
@@ -281,6 +285,10 @@ class Gen:
             ts |= {"FzP", "FzS", ("box", "int")}
         if self.has("option"):
             ts |= {("opt", "int"), ("res", "int")}
+        if self.has("maps"):
+            ts |= {("map", "int", "int"), ("set", "int")}
+            if self.has("strings"):
+                ts |= {("map", "str", "int"), ("set", "str")}
         return ts
 
     def pick_type(self, printable=False, scalar=False):
@@ -438,6 +446,17 @@ class Gen:
                     parts.append(it)
                 parts.append("]")
                 return Expr(ty, *parts)
+            if k in ("map", "set"):
+                parts = ["map_of([" if k == "map" else "set_of(["]
+                for i in range(rng.randint(1, 3)):
+                    if i:
+                        parts.append(", ")
+                    if k == "map":
+                        parts += ["(", self.key_expr(scope, ty[1]), ", ", self.leaf(scope, ty[2]), ")"]
+                    else:
+                        parts.append(self.key_expr(scope, ty[1]))
+                parts.append("])")
+                return Expr(ty, *parts)
             if k == "opt":
                 return Expr(ty, "Some(", self.leaf(scope, ty[1]), ")")
             if k == "res":
@@ -558,7 +577,7 @@ class Gen:
             add(1, lambda: Expr("int", "abs(", E("int"), ")"))
             add(1, lambda: Expr("int", f"{rng.choice(['min', 'max'])}(", E("int"), ", ", E("int"), ")"))
             add(1, lambda: Expr("int", "int(", E("trit"), ")"), "logic")
-            if self.avoid & {"int-big-float", "int-nan"}:
+            if "int-big-float" in self.avoid:
                 add(1, lambda: Expr("int", self.use("fz_fint") + "(", E("float"), ")"), "float")
             else:
                 add(1, lambda: Expr("int", "int(", E("float"), ")"), "float")
@@ -684,6 +703,28 @@ class Gen:
                 pass
         elif isinstance(ty, tuple) and ty[0] == "list":
             add(1, lambda: self.literal(scope, ty))
+        elif isinstance(ty, tuple) and ty[0] in ("map", "set"):
+            add(1, lambda: self.literal(scope, ty))
+        if self.has("maps") and not self.pure:
+            for mt in self.types:
+                if not (isinstance(mt, tuple) and mt[0] in ("map", "set")):
+                    continue
+                if ty == "int":
+                    add(1, lambda mt=mt: Expr("int", "len(", E(mt), ")"))
+                if ty == "logic":
+                    fn = "map_has(" if mt[0] == "map" else "set_has("
+                    add(1, lambda mt=mt, fn=fn: Expr("logic", fn, E(mt), ", ", self.key_expr(scope, mt[1]), ")"))
+                    rm = "map_remove(" if mt[0] == "map" else "set_remove("
+                    add(1, lambda mt=mt, rm=rm: Expr("logic", rm, E(mt), ", ", self.key_expr(scope, mt[1]), ")"))
+                if mt[0] == "map" and ty == mt[2]:
+                    add(2, lambda mt=mt: Expr(ty, "map_get_or(", E(mt), ", ", self.key_expr(scope, mt[1]), ", ", E(ty), ")"))
+                if mt[0] == "map" and ty == ("opt", mt[2]):
+                    add(2, lambda mt=mt: Expr(ty, "map_get(", E(mt), ", ", self.key_expr(scope, mt[1]), ")"))
+        if self.has("try") and not self.pure and isinstance(self.ret_ty, tuple) and self.ret_ty[0] in ("opt", "res"):
+            if self.ret_ty[0] == "res":
+                add(2, lambda: Expr(ty, "(", self.res_expr(scope, ty, d + 1), ")?"))
+            else:
+                add(2, lambda: Expr(ty, "(", self.opt_expr(scope, ty, d + 1), ")?"))
         return P
 
     def num_div(self, scope, ty, d):
@@ -879,7 +920,7 @@ class Gen:
         if self.has("lists") and not self.pure:
             ls = [v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] == "list"]
             if ls:
-                choices += [(2, "push"), (2, "setidx")]
+                choices += [(2, "setidx"), (2, "push")]
         if self.has("closures") and not self.pure and self.depth < 2:
             choices.append((1, "closure"))
         if self.has("parallel") and not self.pure and self.in_fn is None and self.depth == 0:
@@ -892,6 +933,16 @@ class Gen:
                 choices.append((1, "callstmt"))
         if self.ret_ty is not None and self.depth > 0 and self.has("control"):
             choices.append((1, "ret"))
+        if self.has("for") and self.depth < 3 and self.budget > 200:
+            choices.append((2, "for"))
+        if self.has("for") and self.loop is not None and self.depth > 0:
+            choices.append((1, "break"))
+            if self.loop == "for":  # a continue in our while would skip the counter increment
+                choices.append((1, "continue"))
+        if self.has("maps") and not self.pure:
+            ms = [v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] in ("map", "set")]
+            if ms:
+                choices += [(3, "mapset"), (1, "mapprint")]
         kind = rng.choices([c for _, c in choices], [w for w, _ in choices])[0]
         if kind == "print" and self.pure:
             kind = "let"
@@ -905,7 +956,7 @@ class Gen:
             return [self.print_stmt(scope)]
         if kind == "assign":
             v = rng.choice(writable)
-            return [Stmt("line", [f"{v.name} = ", self.expr(scope, v.ty)])]
+            return [Stmt("line", [f"{v.name} = ", self.stored(self.expr(scope, v.ty))])]
         if kind == "if":
             self.depth += 1
             c = self.cond(scope)
@@ -921,21 +972,41 @@ class Gen:
             var = self.fresh("i")
             inner = Scope(scope)
             inner.vars.append(Var(var, "int", False))
+            saved_loop, self.loop = self.loop, "while"
             body = self.block(inner, rng.randint(1, 3), mult=max(k, 1))
+            self.loop = saved_loop
             self.depth -= 1
             return [Stmt("while", [], [body], var=var, bound=k)]
         if kind == "push":
             v = rng.choice([v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] == "list"])
-            return [Stmt("line", [f"push({v.name}, ", self.expr(scope, v.ty[1]), ")"])]
+            # capped, so `for x in l` over a list that functions push to can't grow exponentially
+            return [Stmt("if", [Expr("logic", f"len({v.name}) < 40")],
+                         [[Stmt("line", [f"push({v.name}, ", self.expr(scope, v.ty[1]), ")"], fixed=True)]])]
         if kind == "setidx":
             v = rng.choice([v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] == "list"])
-            return [Stmt("line", [f"{v.name}[", self.index_into(scope, v.name, 0), "] = ", self.expr(scope, v.ty[1])])]
+            return [Stmt("line", [f"{v.name}[", self.index_into(scope, v.name, 0), "] = ", self.stored(self.expr(scope, v.ty[1]))])]
         if kind == "closure":
             return self.closure(scope)
         if kind == "pfor":
             return self.pfor(scope)
         if kind == "task":
             return self.task(scope)
+        if kind == "for":
+            return [self.for_stmt(scope)]
+        if kind in ("break", "continue"):
+            return [Stmt("if", [self.cond(scope)], [[Stmt("line", [kind])]])]
+        if kind == "mapset":
+            v = rng.choice([v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] in ("map", "set")])
+            if v.ty[0] == "map":
+                k = self.key_expr(scope, v.ty[1])
+                return [Stmt("line", [f"map_set({v.name}, ", k, ", ", self.expr(scope, v.ty[2]), ")"])]
+            return [Stmt("line", [f"set_add({v.name}, ", self.key_expr(scope, v.ty[1]), ")"])]
+        if kind == "mapprint":
+            v = rng.choice([v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] in ("map", "set")])
+            a, b = self.fresh("q"), self.fresh("q")
+            if v.ty[0] == "map":
+                return [Stmt("open", [f"for ({a}, {b}) in map_items({v.name})"], [[Stmt("line", [f"print({a}, {b})"])]])]
+            return [Stmt("open", [f"for {a} in set_items({v.name})"], [[Stmt("line", [f"print({a})"])]])]
         if kind == "ret":
             c = self.cond(scope)
             return [Stmt("if", [c], [[Stmt("line", ["return ", self.expr(scope, self.ret_ty)], fixed=True)]])]
@@ -947,13 +1018,74 @@ class Gen:
             return [Stmt("line", [e])]
         raise AssertionError(kind)
 
+    def stored(self, e):
+        """A value assigned to an existing variable / element: strings are capped at 60 bytes,
+        or `s = s + s` in loops grows exponentially."""
+        if e.ty == "str":
+            return Expr("str", self.use("fz_cap") + "(", e, ")")
+        return e
+
+    def key_expr(self, scope, kt):
+        """A key: mostly small, so keys repeat and lookups hit."""
+        if kt == "int" and self.chance(0.6):
+            return Expr("int", str(self.rng.randint(-3, 3)))
+        if kt == "str" and self.chance(0.6):
+            return Expr("str", f'"{self.rng.choice(["a", "b", "", "ab"])}"')
+        return self.expr(scope, kt, 2)
+
+    def for_stmt(self, scope):
+        rng = self.rng
+        var = self.fresh("i")
+        inner = Scope(scope)
+        r = rng.random()
+        lists = [v for v in scope.all() if isinstance(v.ty, tuple) and v.ty[0] == "list"]
+        if r < 0.45 or self.pure:
+            lo = rng.randint(-2, 2)
+            hi = lo + rng.randint(0, 4)
+            head = [f"for {var} in ", self.leaf_small(lo), "..", self.leaf_small(hi)]
+            inner.vars.append(Var(var, "int", False))
+            n = hi - lo
+        elif r < 0.7 and lists:
+            v = rng.choice(lists)
+            head = [f"for {var} in {v.name}"]
+            inner.vars.append(Var(var, v.ty[1], False))
+            n = 16  # pushes are capped at length 40
+        elif r < 0.8 and self.has("strings"):
+            head = [f"for {var} in ", self.str_lit()]  # strings may have doubled in loops
+            inner.vars.append(Var(var, "int", False))
+            n = 8
+        elif r < 0.9 and self.has("tvec"):
+            head = [f"for {var} in ", self.expr(scope, ("tvec", 3), 2)]
+            inner.vars.append(Var(var, "trit", False))
+            n = 3
+        else:
+            a, b = self.fresh("i"), self.fresh("i")
+            bt = "logic" if self.has("logic") else "int"
+            items = []
+            for _ in range(rng.randint(1, 3)):
+                items += [", " if items else "", "(", self.expr(scope, "int", 2), ", ", self.expr(scope, bt, 2), ")"]
+            head = [f"for ({a}, {b}) in ", Expr(("list", ("tup", ("int", bt))), "[", *items, "]")]
+            inner.vars += [Var(a, "int", False), Var(b, bt, False)]
+            n = 3
+        self.depth += 1
+        saved_loop, self.loop = self.loop, "for"
+        body = self.block(inner, rng.randint(1, 3), mult=max(n, 1))
+        self.loop = saved_loop
+        self.depth -= 1
+        return Stmt("open", head, [body])
+
+    def leaf_small(self, v):
+        return Expr("int", str(v) if v >= 0 else f"(0 - {-v})")
+
     def closure(self, scope):
         """A nested function capturing and mutating a variable; the counter-maker pattern."""
         saved, self.ret_ty = self.ret_ty, None
+        saved_loop, self.loop = self.loop, None
         try:
             return self._closure(scope)
         finally:
             self.ret_ty = saved
+            self.loop = saved_loop
 
     def _closure(self, scope):
         rng = self.rng
@@ -972,7 +1104,7 @@ class Gen:
             inner = Scope(scope)
             inner.vars.append(Var(arg, v.ty))
             self.depth += 1
-            body = [Stmt("line", [f"{v.name} = ", self.bin(v.ty, Expr(v.ty, v.name), "+", Expr(v.ty, arg))])]
+            body = [Stmt("line", [f"{v.name} = ", self.stored(self.bin(v.ty, Expr(v.ty, v.name), "+", Expr(v.ty, arg)))])]
             body += self.block(inner, rng.randint(0, 2))
             body.append(Stmt("line", ["return ", Expr(v.ty, v.name)], fixed=True))
             self.depth -= 1
@@ -991,7 +1123,7 @@ class Gen:
         sscope = Scope(mscope)
         sscope.vars.append(Var(arg, t))
         self.depth += 2
-        sbody = [Stmt("line", [f"{cnt} = ", self.bin(t, Expr(t, cnt), "+", Expr(t, arg))])]
+        sbody = [Stmt("line", [f"{cnt} = ", self.stored(self.bin(t, Expr(t, cnt), "+", Expr(t, arg)))])]
         sbody += self.block(sscope, rng.randint(0, 1))
         sbody.append(Stmt("line", ["return ", Expr(t, cnt)], fixed=True))
         self.depth -= 2
@@ -1020,8 +1152,10 @@ class Gen:
         inner = Scope(scope, root=True)
         inner.vars.append(Var(iv, "int", False))
         saved, self.pure = self.pure, True
+        saved_loop, self.loop = self.loop, None
         self.depth += 1
         body = self.block(inner, rng.randint(0, 2), mult=n)
+        self.loop = saved_loop
         body.append(Stmt("line", [f"{arr}[{iv}] = ", self.expr(inner, "int")], fixed=True))
         self.depth -= 1
         self.pure = saved
@@ -1064,6 +1198,7 @@ class Gen:
             fscope.vars.append(Var(pn, pt, pn != "n"))
         ret = self.pick_type(scalar=pure)
         saved_ret, self.ret_ty = self.ret_ty, ret
+        saved_loop, self.loop = self.loop, None
         self.in_fn = name
         self.mult = 1
         self.depth = 0
@@ -1087,6 +1222,7 @@ class Gen:
             cost *= 6
         self.pure, self.in_fn, self.mult, self.budget, self.depth = saved
         self.ret_ty = saved_ret
+        self.loop = saved_loop
         self.budget -= cost
         f = Func(name, [pt for _, pt in params], ret, cost, pure)
         self.funcs.append(f)

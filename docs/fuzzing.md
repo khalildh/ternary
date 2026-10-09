@@ -27,7 +27,7 @@ features, `--size`, `--avoid`), so `--show SEED` with the same flags reprints an
 | `-n N`, `--seed S` | N programs with seeds S, S+1, ... |
 | `--jobs J` | worker processes (default 3; the machine is shared, keep it modest) |
 | `--features a,b,c` | exactly these feature flags (see below); overrides `--preset` |
-| `--preset NAME` | a named feature set (`default`, `int`, `logic`, `float`, `funcs`, `lists`, `strings`, `tvec`, `numbers`, `types`, `parallel`, `tasks`, `errors`, `all`), or `rotate` to cycle through them program by program |
+| `--preset NAME` | a named feature set (`default`, `int`, `logic`, `float`, `funcs`, `lists`, `strings`, `tvec`, `numbers`, `types`, `parallel`, `tasks`, `loops`, `maps`, `try`, `errors`, `all`), or `rotate` to cycle through them program by program |
 | `--mode` | `normal`; `gc` runs the executable with `TERN_GC_STRESS=1` (collect on every allocation); `threads` runs it with `TERN_THREADS=1`, `2` and `8` and compares each run; `mixed` uses `threads` for the `parallel` preset and `normal` otherwise |
 | `--size K` | top-level statements per program (default 40) |
 | `--minutes M` | stop submitting new programs after M minutes (running ones finish) |
@@ -46,12 +46,16 @@ reproducer: `perl -e 'alarm 30; exec @ARGV' ./prog`.
    the generator made an ill-typed program (`invalid`, printed as a generator bug; a checker
    crash is reported as `checker-crash`).
 2. The interpreter runs it in-process: stdout lines, exit code (0 or 1 for a `TernError`), and
-   the error message without its `line:col:` prefix. A Python exception other than
+   the error message including its `line:col:` position (compiled runtime errors carry the
+   same position, docs/debugging.md, so positions are compared too). A Python exception other than
    `TernError` is an `interp-crash` finding.
 3. The program is built (`tern.compiler.build`) and run: stdout, exit code and the `error: ...`
    line on stderr. Kinds: `build-error` (codegen raised a TernError after the checker passed),
    `asm-error` (clang rejected the assembly), `build-crash`, `compiled-signal` (segfault etc.),
    `compiled-timeout`, `stdout`, `exit`, `errmsg`.
+4. If a worker process dies (the interpreter runs in-process, so a crash in a C extension or
+   a C stack overflow kills it), the jobs that were in flight are rerun one per process and
+   the culprit is reported as `worker-crash`.
 
 ## Minimization and findings
 
@@ -88,7 +92,9 @@ Termination and few runtime errors are by construction too: `while` loops only c
 counter to a constant ≤ 4; recursion goes through a depth parameter `n` guarded by
 `if n <= 0 { return ... }` and called with a literal ≤ 5; functions only call functions defined
 before them; a cost budget (`Gen.budget`, charged per statement times the enclosing loop trip
-counts, and per call with the callee's cost) bounds the work. Divisors are `(e | 1)` (the
+counts, and per call with the callee's cost) bounds the work; `for` ranges have constant
+bounds, and `push` is guarded by `if len(l) < 40` so a `for x in l` over a list that called
+functions push to cannot grow exponentially. Divisors are `(e | 1)` (the
 lowest trit is then `+`, so never zero), indices go through `fz_idx(i, len(l))`, and conditions
 are comparisons (never `unknown`) unless the `errors` feature is on.
 
@@ -109,6 +115,9 @@ are comparisons (never `unknown`) unless the `errors` feature is on.
 | `types` | records (literal, update, field, record patterns), sum types, a generic `FzBox[t]`, tuples, `match` with guards |
 | `option` | `Some` / `None` / `Ok` / `Err`, `unwrap_or`, `result_or`, `map_option`, `ok`, `is_some` ... |
 | `parallel` | `parallel for` writing `ints` / lists, `parallel sum / min / max / all / any`, parallel-safe ("pure") functions |
+| `for` | `for i in lo..hi`, `for x in` a list / string / tvec, `for (a, b) in` a list of tuples, `break`, `continue` (only in `for`: our `while` counts at the end of its body) |
+| `maps` | `map_of`, `set_of`, `map_set`, `set_add`, `map_get`, `map_get_or`, `map_has`, `set_has`, `map_remove`, `set_remove`, `len`, printing via `map_items` / `set_items` |
+| `try` | `e?` on a Result / Option inside functions that return one |
 | `tasks` | `spawn`, `join`, channels with one sender (`send` / `recv`) — off by default |
 | `errors` | lets runtime errors happen (zero divisors, bad indices, `unknown` conditions) — off by default |
 

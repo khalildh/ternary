@@ -23,6 +23,7 @@ import tempfile
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from . import gen as G
@@ -43,10 +44,13 @@ PRESETS = {
     "types": ["int", "logic", "control", "funcs", "types", "option", "generics"],
     "parallel": ["int", "logic", "float", "control", "funcs", "parallel", "lists"],
     "tasks": ["int", "control", "funcs", "tasks"],
+    "loops": ["int", "logic", "control", "funcs", "for", "lists", "strings", "tvec", "closures"],
+    "maps": ["int", "logic", "control", "funcs", "maps", "strings", "option", "for"],
+    "try": ["int", "logic", "control", "funcs", "option", "try", "types", "for"],
     "errors": G.DEFAULT + ["errors"],
     "all": list(G.FEATURES),
 }
-ROTATE = ["default", "default", "int", "logic", "float", "funcs", "lists", "strings", "tvec", "numbers",
+ROTATE = ["default", "default", "loops", "maps", "try", "int", "logic", "float", "funcs", "lists", "strings", "tvec", "numbers",
           "types", "parallel", "errors", "tasks", "all"]
 
 INTERP_TIMEOUT = 15
@@ -76,7 +80,7 @@ def run_interp(src, timeout=INTERP_TIMEOUT):
     except Timeout:
         res = (out, None, "timeout")
     except TernError as e:
-        res = (out, 1, POS.sub("", str(e)))
+        res = (out, 1, str(e))  # "line:col: message"; compiled errors carry positions too
     except RecursionError:
         res = (out, "crash", "RecursionError")
     except Exception as e:  # an interpreter bug
@@ -214,7 +218,7 @@ def signature(kind, info):
         first = text.splitlines()[0] if text else ""
         return kind, re.sub(r"'[^']*'|\b[a-z]+\d+\b|\d+", "_", POS.sub("", first))[:80]
     if kind == "errmsg":
-        return kind, re.sub(r"\d+", "_", info["interp"][2])[:60]
+        return kind, re.sub(r"\d+", "_", info["interp"][2] + " | " + info["compiled"][2])[:120]
     return kind, None
 
 
@@ -338,51 +342,76 @@ def main(argv=None):
     findings = []
     log = open(args.log, "a") if args.log else None
     minimized = 0
-    with ProcessPoolExecutor(max_workers=args.jobs) as ex:
-        pending = set()
-        it = iter(jobs)
-        done = False
+    ex = ProcessPoolExecutor(max_workers=args.jobs)
+    pending = {}
+    it = iter(jobs)
+    done = False
+    results = []  # results of jobs rerun in isolation after a worker died
 
-        def submit():
-            nonlocal done
-            if done:
-                return
-            if args.minutes and time.time() - t0 > args.minutes * 60:
-                done = True
-                return
-            job = next(it, None)
-            if job is None:
-                done = True
-                return
-            if minimized >= args.max_findings:
-                job = job[:4] + (False,) + job[5:]
-            pending.add(ex.submit(one, job))
+    def submit():
+        nonlocal done
+        if done:
+            return
+        if args.minutes and time.time() - t0 > args.minutes * 60:
+            done = True
+            return
+        job = next(it, None)
+        if job is None:
+            done = True
+            return
+        if minimized >= args.max_findings:
+            job = job[:4] + (False,) + job[5:]
+        pending[ex.submit(one, job)] = job
 
-        for _ in range(args.jobs * 2):
-            submit()
-        while pending:
+    def isolate(suspects):
+        """A worker process died (a crash in the interpreter or the runtime it loads): rerun
+        the jobs that were in flight one per process to find the culprit."""
+        for job in suspects:
+            with ProcessPoolExecutor(max_workers=1) as solo:
+                try:
+                    results.append(solo.submit(one, job).result())
+                except BrokenProcessPool:
+                    results.append({"seed": job[0], "features": job[1], "mode": job[2], "kind": "worker-crash",
+                                    "detail": "the worker process died running this program (in the interpreter?)"})
+
+    for _ in range(args.jobs * 2):
+        submit()
+    while pending or results:
+        if results:
+            r = results.pop()
+        else:
             fut = next(as_completed(pending))
-            pending.discard(fut)
+            job = pending.pop(fut)
             try:
                 r = fut.result()
+            except BrokenProcessPool:
+                suspects = [job] + list(pending.values())
+                pending.clear()
+                ex.shutdown(wait=False, cancel_futures=True)
+                ex = ProcessPoolExecutor(max_workers=args.jobs)
+                isolate(suspects)
+                for _ in range(args.jobs * 2):
+                    submit()
+                continue
             except Exception as e:
                 r = {"kind": "runner-error", "detail": repr(e)}
-            stats[r["kind"]] = stats.get(r["kind"], 0) + 1
-            if log:
-                log.write(json.dumps(r) + "\n")
-                log.flush()
-            if r["kind"] not in ("ok", "skip", "invalid"):
-                findings.append(r)
-                if r.get("min_lines") is not None:
-                    minimized += 1
-                print(f"FINDING {r['kind']} seed={r.get('seed')} {r.get('detail', '')[:160]} -> {r.get('dir')}",
-                      flush=True)
-            elif r["kind"] == "invalid":
-                print(f"generator produced an ill-typed program (seed {r['seed']}): {r.get('detail')}", flush=True)
-            submit()
-            total = sum(stats.values())
-            if total % 25 == 0:
-                print(f"[{time.time() - t0:.0f}s] {total} programs: {stats}", flush=True)
+        stats[r["kind"]] = stats.get(r["kind"], 0) + 1
+        if log:
+            log.write(json.dumps(r) + "\n")
+            log.flush()
+        if r["kind"] not in ("ok", "skip", "invalid"):
+            findings.append(r)
+            if r.get("min_lines") is not None:
+                minimized += 1
+            print(f"FINDING {r['kind']} seed={r.get('seed')} {r.get('detail', '')[:160]} -> {r.get('dir')}",
+                  flush=True)
+        elif r["kind"] == "invalid":
+            print(f"generator produced an ill-typed program (seed {r['seed']}): {r.get('detail')}", flush=True)
+        submit()
+        total = sum(stats.values())
+        if total % 25 == 0:
+            print(f"[{time.time() - t0:.0f}s] {total} programs: {stats}", flush=True)
+    ex.shutdown()
     print(f"done: {sum(stats.values())} programs in {time.time() - t0:.0f}s: {stats}")
     return 1 if findings else 0
 
