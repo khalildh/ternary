@@ -706,7 +706,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         int64_t t1 = now_ns();
         [cb commit];
         rt_metal_wait(cb);
-        const char *what = bwd ? "iattn_bwd" : "iattend_seq";
+        const char *what = bwd ? "attn_bwd" : "attend";
         if (cb.status != MTLCommandBufferStatusCompleted) {
             snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
             rt_error(errbuf);
@@ -785,7 +785,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)N, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             enc_done(enc);
         }
-        run(cb, logits ? "ihead_seq" : "ihead_loss", t0);
+        run(cb, logits ? "head_logits" : "head_loss", t0);
     }
     return 1;
 }
@@ -857,7 +857,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
             }
         }
         if (batched(cb)) return 0;
-        run(cb, "ihead_bwd", t0);
+        run(cb, "head_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }
 }
@@ -1088,7 +1088,7 @@ int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo,
                         (uint32_t)(Kp / MMA_BK), rs ? (uint32_t)rs->shift : 0, (uint64_t)N, 0,
                         rs ? rs->scale : 0, rs ? rs->lo : 0, rs ? rs->hi : 0};
         enc_mma(cb, rs ? MMA_RS : MMA_I64, &p, 1, yb, yo, ub, uo);
-        return (int)mma_run(cb, rs ? "ibitlinear_seq" : trans ? "matmul_t" : "matmul", t0);
+        return (int)mma_run(cb, rs ? "bitlinear" : trans ? "matmul_t" : "matmul", t0);
     }
 }
 
@@ -1188,7 +1188,7 @@ int rt_bl_res_gpu(const trits_t *w, const int64_t *x, int64_t T, const void *rs_
                         (uint32_t)(Kp / MMA_BK), (uint32_t)rs->shift, (uint64_t)N, 0, rs->scale, rs->lo, rs->hi, 0, 0};
         enc_mma_x(cb, MMA_RS_RES, &p, 1, mma_a, mma_b, vref(y, n), vref(rs->a, sizeof(int64_t) * (size_t)T),
                   vref(res, n), none, none);
-        return (int)mma_run(cb, "ibitlinear_res", t0);
+        return (int)mma_run(cb, "bitlinear_res", t0);
     }
 }
 
@@ -1213,7 +1213,7 @@ int rt_bl_glu_gpu(const trits_t *wg, const trits_t *wu, const int64_t *x, int64_
         p.shift = (uint32_t)rsu->shift, p.scale = rsu->scale, p.lo = rsu->lo, p.hi = rsu->hi, p.shift2 = (uint32_t)shift;
         enc_mma_x(cb, MMA_RS_GLU, &p, 1, mma_a, mma_b, vref(up, n), vref(rsu->a, sizeof(int64_t) * (size_t)T), gb,
                   vref(tab, sizeof(int64_t) * 65536), vref(g, n));
-        return (int)mma_run(cb, "ibitlinear_glu", t0);
+        return (int)mma_run(cb, "bitlinear_glu", t0);
     }
 }
 
@@ -1279,7 +1279,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
             enc_dw(cb, mma_a2, mma_b, out, in, Rp / MMA_BK, Lp, Np, cw.b, cw.o);
         }
         if (batched(cb)) return 0;  // saturations: in the op's slot
-        uint32_t f = mma_run(cb, "ibitlinear_bwd", t0);
+        uint32_t f = mma_run(cb, "bitlinear_bwd", t0);
         *nsat = *(volatile uint32_t *)mma_sat.contents;
         return (int)f;
     }

@@ -1,0 +1,256 @@
+# The GPU kernels behind the tensor trainer's tgpu_* entry points (tern/rt_tensor_gpu.c, docs/gpu_training.md)
+# against the tensor ops they stand in for (examples/int_tensor.tern): a forward and backward like the
+# trainer's step on one model's layer 0 (norms, BitLinears with the residual and SwiGLU epilogues, RoPE,
+# attention, head + loss, head backward, the BitLinear backward with the dx sums, the SwiGLU backward,
+# saturating adds, idot), plus attention on given inputs. Run with TERN_DEVICE=cpu (the tensor ops), gpu and
+# auto (the whole step in one GPU batch; with TERN_GPU_BATCH=0 each call on its own), and interpreted (TERN_PATH
+# must contain examples/); the printed checksums must match (tests/test_gpu_training.py).
+# Arguments: model.npz T B mode dsilu.npy (N = B T rows of B sequences)
+#   mode 0: moderate values, random targets
+#   mode 1: extremes: residual rows near +-(2^31 - 1) (the adds saturate), rows with one dominant value (int8
+#           extremes, large units), targets 0 and V - 1, attention inputs at the int16 extremes and gradients
+#           near +-2^31 (saturations), PRNG seeds above 2^32
+#   mode 2: every value of a row +-3000000 (every head input +-127: head dot products beyond 2^24 when D > 1024)
+#   mode 3: as 1, with every attention q and k -32768 (each q.k pair product 2^30)
+import int_tensor as I
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let Bn = num(argv[2])
+let mode = num(argv[3])
+let DS = tensor_of(load_ints(argv[4]))
+let DS16 = cast(DS, "int16")
+let N = Bn * T
+let EMB = iembed_get(M)
+let TM = I.model(M, EMB.a, EMB.b)
+let C = I.ctx(TM, Bn, T)
+let D = TM.D
+let L = TM.layers[0]
+let Bl = M.layers[0]
+let F = len(Bl.mlp_subln)
+let V = len(EMB.b)
+let I32 = 2147483647
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+fn mod(a, n) {  # 0..n-1 (% is the balanced remainder)
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+fn fdiv(a, n) { return (a - mod(a, n)) / n }  # floor division (/ rounds to the nearest)
+
+fn ck(name, v) {
+    print(name, len(v), parallel sum i in 0..len(v) { v[i] * (bit_and(i * 40503, 65535) + 1) })
+}
+fn check(name, t) { ck(name, to_ints(reshape(t, [-1]))) }
+fn t32(v, r, c) -> tensor[int32, 2] { return cast(reshape(tensor_of(v), [r, c]), "int32") }
+fn t16(v, r, c) -> tensor[int16, 2] { return cast(reshape(tensor_of(v), [r, c]), "int16") }
+
+# the residual stream (N x D) by mode
+fn stream(salt) {
+    let x = ints_zeros(N * D)
+    parallel for i in 0..N * D {
+        let t = fdiv(i, D)
+        let c = mod(i, D)
+        let v = rnd(i, salt, 6000000) - 3000000
+        if mode == 1 | mode == 3 {
+            let k = mod(t, 3)
+            if k == 0 { v = I32 - rnd(i, salt, 1000) }
+            if k == 1 { v = 0 - I32 + rnd(i, salt, 1000) }
+            if k == 2 {
+                v = rnd(i, salt, 2000) - 1000
+                if c == mod(t, D) { v = 1000000000 }
+                if c == mod(t + 3, D) { v = 0 - 900000000 }
+            }
+        }
+        if mode == 2 {
+            v = 3000000
+            if mod(t, 2) == 1 { v = 0 - 3000000 }
+        }
+        x[i] = v
+    }
+    return x
+}
+
+# attention inputs: mode 0 within +-amp, else the extremes and values next to them (amp 32767 for q, k, v)
+fn fill(n, salt, amp) {
+    let v = ints_zeros(n)
+    if mode == 0 {
+        parallel for i in 0..n { v[i] = rnd(i, salt, 2 * amp) - amp }
+    } else {
+        let lo = 0 - amp - 1
+        parallel for i in 0..n {
+            let r = rnd(i, salt, 7)
+            let x = rnd(i, salt + 100, 2 * amp) - amp
+            if r == 0 { x = amp }
+            if r == 1 { x = lo }
+            if r == 2 { x = amp - rnd(i, salt + 7, 3) }
+            if r == 3 { x = lo + rnd(i, salt + 9, 3) }
+            v[i] = x
+        }
+    }
+    return v
+}
+
+let x = t32(stream(1), N, D)
+let tg = ints_zeros(N)
+parallel for t in 0..N {
+    let v = rnd(t, 7, V - 1)
+    if mode > 0 {
+        v = 0
+        if mod(t, 2) == 1 { v = V - 1 }
+    }
+    tg[t] = v
+}
+let tgt = tensor_of(tg)
+let amp = 1500
+if mode > 0 { amp = 32767 }
+let gmax = 400000
+if mode > 0 { gmax = I32 }
+let qa = t16(fill(N * D, 11, amp), N, D)
+let ka = t16(fill(N * D, 12, amp), N, D)
+if mode == 3 {
+    qa = cast(zeros("int64", [N, D]) - 32768, "int16")
+    ka = qa
+}
+let va = t16(fill(N * D, 13, amp), N, D)
+let ga = t32(fill(N * D, 14, gmax), N, D)
+let seed = 4294967298
+if mode > 0 { seed = 1099511627776 + 12345 }
+
+# the BitLinear backward (as examples/int_tensor_trainer.tern's lin): dx (+ prev) in int64, dW kept to print
+let NONE64 = zeros("int64", [0, 0])
+let dWs = []
+let SATX = ints_zeros(1)
+fn lin(TL: I.TLin, B, dy: tensor[int32, 2], h: I.Norm, ctr, prev: tensor[int64, 2]) -> tensor[int64, 2] {
+    if I.GPU {
+        let G = tgpu_bitlinear_bwd(B, dy, h.q64, h.a, seed, ctr, 1, prev)
+        if len(G.dx) > 0 {
+            push(dWs, G.dw)
+            SATX[0] = SATX[0] + G.sat
+            return G.dx
+        }
+    }
+    let (d, gw) = I.lin_bwd(TL, B, dy, h, seed, ctr)
+    push(dWs, to_ints(reshape(gw, [-1])))
+    if len(prev) > 0 { return cast(I.addc(I.sat32(prev), d), "int64") }
+    return cast(d, "int64")
+}
+
+isat_count()
+I.sat_count()
+let DD = ints_zeros(16)
+if I.BATCH { gpu_batch_begin() }
+
+# forward (int_tensor.body, layer 0), then the final norm, head and loss
+let h = I.inorm(x, L.attn_norm)
+let q = I.rope(I.bitlinear16(L.q, Bl.q, h), C)
+let k = I.rope(I.bitlinear16(L.k, Bl.k, h), C)
+let v = I.bitlinear16(L.v, Bl.v, h)
+let (att, mx, sm) = I.attend(q, k, v, C)
+let ho = I.inorm(att, L.attn_subln)
+let x_mlp = I.residual(x, L.o, Bl.o, ho)
+let hm = I.inorm(x_mlp, L.mlp_norm)
+let (gate, up, g) = I.glu(TM, L, Bl, hm)
+let hd = I.inorm(g, L.mlp_subln)
+let xo = I.residual(x_mlp, L.down, Bl.down, hd)
+let hf = I.inorm(xo, TM.norm)
+let Lo = I.head_loss(TM, hf, tgt, C)
+
+# attention on the given inputs
+let (aout, amx, asum) = I.attend(qa, ka, va, C)
+let (adq, adk, adv) = I.attn_bwd(qa, ka, va, ga, C)
+
+# backward
+let (dh, dE) = I.head_bwd(TM, hf, Lo)
+let (dxf, dgf) = I.norm_bwd(xo, TM.norm, dh, hf)
+I.dot_into(DD, 0, dxf, xo, 24)
+I.dot_into(DD, 1, dxf, x_mlp, 24)
+let d6 = I.sat32(lin(L.down, Bl.down, dxf, hd, 13, NONE64))
+let (dgg, g3) = I.norm_bwd(g, L.mlp_subln, d6, hd)
+let (dgate, dup) = I.glu_bwd(TM, gate, up, dgg, DS16, DS)
+I.dot16_into(DD, 2, dgate, gate, 16)
+I.dot16_into(DD, 3, dup, up, 16)
+let dh3 = I.sat32(lin(L.up, Bl.up, dup, hm, 11, lin(L.gate, Bl.gate, dgate, hm, 9, NONE64)))
+let (dxm, g2) = I.norm_bwd(x_mlp, L.mlp_norm, dh3, hm)
+let dx = I.addc(dxf, dxm)
+I.dot_into(DD, 4, dx, x_mlp, 24)
+let d3 = I.sat32(lin(L.o, Bl.o, dx, ho, 7, NONE64))
+let (datt, g1) = I.norm_bwd(att, L.attn_subln, d3, ho)
+let (dq, dk, dv) = I.attn_bwd(q, k, v, datt, C)
+let dqr = I.rope_bwd(dq, C)
+let dkr = I.rope_bwd(dk, C)
+I.dot16_into(DD, 5, dq, q, 16)
+I.dot16_into(DD, 6, dk, k, 16)
+I.dot16_into(DD, 7, dv, v, 16)
+let dh1 = I.sat32(lin(L.v, Bl.v, dv, h, 5, lin(L.k, Bl.k, dkr, h, 3, lin(L.q, Bl.q, dqr, h, 1, NONE64))))
+let (dxa, g0) = I.norm_bwd(x, L.attn_norm, dh1, h)
+let dx0 = I.addc(dx, dxa)
+I.dot_into(DD, 8, dx0, x, 24)
+if I.BATCH { gpu_batch_end() }
+
+check("norm q", h.q)
+check("norm a", h.a)
+check("norm rms", h.rms)
+check("q", q)
+check("k", k)
+check("v", v)
+check("att", att)
+check("att mx", mx)
+check("att sum", sm)
+check("x_mlp", x_mlp)
+check("gate", gate)
+check("up", up)
+check("g", g)
+check("x out", xo)
+check("hf q", hf.q)
+check("hf a", hf.a)
+check("loss", Lo.loss)
+check("lmx", Lo.lmx)
+check("lsum", Lo.lsum)
+print("attention:")
+check("out", aout)
+check("mx", amx)
+check("sum", asum)
+check("dq", adq)
+check("dk", adk)
+check("dv", adv)
+print("backward:")
+check("dh", dh)
+check("dE", dE)
+check("final norm dx", dxf)
+check("final norm dg", dgf)
+check("down dx", d6)
+check("mlp_subln dg", g3)
+check("dgate", dgate)
+check("dup", dup)
+check("gate + up dx", dh3)
+check("mlp_norm dg", g2)
+check("dx", dx)
+check("o dx", d3)
+check("attn_subln dg", g1)
+check("dq", dq)
+check("dk", dk)
+check("dv", dv)
+check("dq rope", dqr)
+check("dk rope", dkr)
+check("q + k + v dx", dh1)
+check("attn_norm dg", g0)
+check("dx0", dx0)
+for w in dWs { ck("dW", w) }
+ck("dots", DD)
+print("saturations", I.sat_count() + isat_count() + SATX[0])

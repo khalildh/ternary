@@ -1361,6 +1361,26 @@ static void trit_dec_item(void *ctx, int64_t it) {
     }
 }
 
+// large int64 copies on all threads (tensor_of, to_ints: the trainer converts 1M-element vectors every step);
+// returns whether some value is outside the 40-trit range (to_ints wraps those)
+typedef struct { int64_t *dst; const int64_t *src; int64_t n; _Atomic int out; } copy_job;
+#define COPY_PART ((int64_t)1 << 17)
+static void copy_part(void *ctx, int64_t it) {
+    copy_job *j = ctx;
+    const int64_t M = 6078832729528464400LL;
+    int64_t lo = it * COPY_PART, hi = lo + COPY_PART < j->n ? lo + COPY_PART : j->n, out = 0;
+    for (int64_t i = lo; i < hi; i++) {
+        j->dst[i] = j->src[i];
+        out |= (j->src[i] > M) | (j->src[i] < -M);
+    }
+    if (out) j->out = 1;
+}
+static int par_copy(int64_t *dst, const int64_t *src, int64_t n) {
+    copy_job j = {dst, src, n, 0};
+    rt_kernel_par((n + COPY_PART - 1) / COPY_PART, n, &j, copy_part);
+    return j.out;
+}
+
 tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
     ready(NULL, NULL, NULL);  // an open GPU batch, pending results first
     int64_t s[2];
@@ -1368,7 +1388,7 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
         const ints_t *x = v;
         s[0] = x->len;
         tensor_t *t = t_new(D_I64, 1, s, 0);
-        memcpy(t->data, x->v, sizeof(int64_t) * (size_t)x->len);
+        par_copy((int64_t *)t->data, x->v, x->len);
         return t;
     }
     if (kind == 1) {  // floats
@@ -1405,11 +1425,7 @@ ints_t *rt_t_to_ints(const tensor_t *t) {
         case D_I16: for (int64_t i = 0; i < n; i++) o[i] = ((const int16_t *)c->data)[i]; break;
         case D_I64: {  // int64 values beyond the 40-trit range wrap into it, as tern ints do
             const int64_t *s = (const int64_t *)c->data, M = 6078832729528464400LL;
-            int64_t out = 0;
-            for (int64_t i = 0; i < n; i++) {
-                o[i] = s[i];
-                out |= (s[i] > M) | (s[i] < -M);
-            }
+            int64_t out = par_copy(o, s, n);
             if (out)
                 for (int64_t i = 0; i < n; i++)
                     if (s[i] > M || s[i] < -M) o[i] = rt_add(s[i], 0);

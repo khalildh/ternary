@@ -278,7 +278,10 @@ static void reset(void) {
 void rt_batch_sync(void) {
     if (!rt_batch_on() || in_sync) return;
     if (!cb && pending.count) cb = [rt_metal_queue() commandBuffer];  // (empty) to wait on the rest
-    if (!cb) return;
+    if (!cb) {  // nothing encoded: ops opened by builtins whose kernels did not take the call end here
+        if (nops) reset();
+        return;
+    }
     in_sync = 1;
     @autoreleasepool {
         if (enc) [enc endEncoding];

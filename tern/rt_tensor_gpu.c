@@ -90,6 +90,7 @@ void rt_gemm_gpu_guarded(const gemm_job *jobs, int n);  // in a batch: the int64
 #define GPU_MIN_BWD ((int64_t)1 << 24)       // fused BitLinear backward (rt_int_bwd.c)
 #define GPU_MIN_ATT ((int64_t)1 << 22)       // attention forward, causal q.k multiply-adds (rt_int_train.c)
 #define GPU_MIN_ATT_BWD ((int64_t)1 << 20)   // attention backward (rt_int_bwd.c)
+#define ATT_HDMAX 128                        // the attention kernels' largest head dim (rt_metal.m ATTN_HDMAX)
 #define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26) // tied head + loss (rt_int_train.c)
 #define GPU_MIN_HEAD_BWD ((int64_t)1 << 26)  // head backward (rt_int_bwd.c)
 #define C_MAX ((int64_t)1 << 44)             // the BitLinear rescale's multiplier bound (rt_int_train.c)
@@ -498,7 +499,7 @@ tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v,
     tattn_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
     if (work >= 0 && k->shape[0] == N && k->shape[1] == D && v->shape[0] == N && v->shape[1] == D &&
-        N * D < BATCH_MAX_N && queue_ok()) {
+        D / H <= ATT_HDMAX && N * D < BATCH_MAX_N && queue_ok()) {
         const int64_t *Q = bin(q), *K = bin(k), *V = bin(v);
         rt_batch_op(1, "tgpu_attend: q, k, v must be int16 (Q11)", 0, NULL, 0, NULL, 0, NULL);
         tensor_t *out = t2(D_I64, N, D), *mx = t2(D_I64, N, H), *sum = t2(D_I64, N, H);
@@ -537,7 +538,7 @@ tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t 
     tattnb_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
     if (work >= 0 && k->shape[0] == N && k->shape[1] == D && v->shape[0] == N && v->shape[1] == D &&
-        dO->shape[0] == N && dO->shape[1] == D && N * D < BATCH_MAX_N && queue_ok()) {
+        dO->shape[0] == N && dO->shape[1] == D && D / H <= ATT_HDMAX && N * D < BATCH_MAX_N && queue_ok()) {
         const int64_t *Q = bin(q), *K = bin(k), *V = bin(v), *DO = bin(dO);  // int16 / int32 by their dtypes
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
         tensor_t *dq = t2(D_I64, N, D), *dk = t2(D_I64, N, D), *dv = t2(D_I64, N, D);
