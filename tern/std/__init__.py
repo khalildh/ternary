@@ -160,3 +160,39 @@ def interp_prims():
              "byte": byte, "str_slice": str_slice, "str_concat": "".join, "fail": fail}
     assert set(prims) == set(PRIMS)
     return {f"prim.{name}": f for name, f in prims.items()}
+
+
+def interp_fast():
+    """Python transcriptions of a few hot std helpers, which the interpreter uses in place of the
+    tern code (as it does for the prelude's sort): same arguments, same result, by construction.
+    The tern code stays the definition (the compiler compiles it); change both together.
+    tests/test_std.py runs the tern versions in the interpreter against these."""
+    from ..maps import canon
+
+    def find_entry(m, k, h):  # std.map._find: the probe loop
+        f = m.fields
+        index = f["index"]
+        mask = len(index) - 1
+        if mask < 0:
+            return -1
+        hashes, keys = f["hashes"], f["keys"]
+        s = h & mask
+        fast = type(k) in (int, str)
+        while True:
+            x = index[s]
+            if x == 0:
+                return -1
+            if x > 0 and hashes[x - 1] == h:
+                y = keys[x - 1]
+                if (y == k if fast and type(y) is type(k) else canon(y) == canon(k)):
+                    return x - 1
+            s = (s + 1) & mask
+
+    def find_from(s, n, sub, m, start):  # std.strings._find_from
+        if m == 0:
+            return start
+        if s.isascii() and sub.isascii():
+            return s.find(sub, start)
+        return _utf8(s).find(sub.encode(), start)
+
+    return {"std.map._find": find_entry, "std.strings._find_from": find_from}

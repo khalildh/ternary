@@ -602,9 +602,16 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
 - **Codegen for it.** List indexing, element assignment and `push` are inline in compiled code
   now (bounds check + load / store, calling the runtime only to report an error or grow), which
   is what the tern hash map's inner loops need.
-- **Speed** (compiled, best of 5, 100k ops on a loaded machine; ns per op, tern vs the old C):
-  see the table in the commit / task report; maps run within ~1.5-2x of the C version and the
-  string functions within ~1-3x (a byte loop in tern vs libc's `strstr` / `memcpy`).
+- **Speed, compiled** (best of 4 runs x 5 reps, load average ~60; tern vs the C it replaced):
+  maps, 100k ops, ns/op: int keys insert 29 vs 17, lookup 16 vs 10, remove 12 vs 8; str keys
+  36 / 19 / 17 vs 25 / 15 / 13; (int, int) tuple keys 43 / 39 / 21 vs 29 / 20 / 29. Strings, 2 MB:
+  join 3.6 vs 1.2 ms (it builds a 400k-element list for `prim.str_concat`), split 4.2 vs 2.9,
+  replace 5.6 vs 3.1, find / contains 2.3 / 1.1 vs 1.1 / 0.5 (a byte loop vs libc `strstr`).
+- **Speed, interpreted**: tree-walking the tern code is much slower than the Python dict / str
+  methods it replaces (maps ~10x, string functions ~15x), so the interpreter swaps the two hot
+  helpers `std.map._find` and `std.strings._find_from` for Python transcriptions
+  (`std.interp_fast`, the same results by construction, as for the prelude's sort;
+  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both).
 
 ## Maps and sets
 

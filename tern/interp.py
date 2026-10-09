@@ -250,6 +250,8 @@ class Interpreter:
         self.globals.vars["_sift_up"] = self.sift_up  # and the heap's sifts
         self.globals.vars["_sift_down"] = self.sift_down
 
+    STD_FAST = True  # False: run the std modules' tern code only (tests/test_std.py)
+
     def std_fn(self, module, fn):
         """A Python callable running the std tern function std.<module>.<fn> (tern/std), loading
         the module the first time. Errors inside it are reported at the builtin's call site."""
@@ -259,6 +261,9 @@ class Interpreter:
             self.globals.vars.update(D.constructor_values([s for s in stmts if isinstance(s, P.TypeDecl)]))
             for s in stmts:
                 self.exec(s, self.globals)
+            if self.STD_FAST:  # hot helpers transcribed to Python (tern/std/__init__.py, interp_fast)
+                self.globals.vars.update({name: f for name, f in STD.interp_fast().items()
+                                          if name.startswith(f"std.{module}.")})
             self.std_loaded.add(module)
         f = self.globals.vars[f"std.{module}.{fn}"]
 
