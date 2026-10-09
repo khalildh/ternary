@@ -47,6 +47,8 @@ PRIMS = {
     "list_truncate": ("list[a], int -> ()", "drop the elements from index n on (0 <= n <= len)"),
     "list_fill": ("list[a], int, a -> ()", "append n copies of a value"),
     "reserve": ("list[a], int -> ()", "make room for n more elements (capacity only: no element changes)"),
+    "int_zeros": ("list[int], int -> ()", "the list becomes n zeros (old elements dropped), in "
+                  "storage the collector doesn't scan"),
     "str_len": ("str -> int", "length in bytes"),
     "byte": ("str, int -> int", "the byte at i, 0..255; i is NOT checked (0 <= i < str_len)"),
     "str_slice": ("str, int, int -> str", "bytes a..b as a new string; NOT checked (0 <= a <= b <= str_len)"),
@@ -147,6 +149,9 @@ def interp_prims():
     def fill(l, n, x):
         l.extend([x] * n)
 
+    def int_zeros(l, n):
+        l[:] = [0] * n
+
     def byte(s, i):
         return ord(s[i]) if s.isascii() else _utf8(s)[i]
 
@@ -158,7 +163,7 @@ def interp_prims():
 
     prims = {"hash": key_hash, "key_eq": key_eq, "bit_and": lambda a, b: a & b, "len": len,
              "push": lambda l, x: l.append(x), "list_truncate": truncate, "list_fill": fill,
-             "reserve": lambda l, n: None, "str_len": str_len,
+             "reserve": lambda l, n: None, "int_zeros": int_zeros, "str_len": str_len,
              "byte": byte, "str_slice": str_slice, "str_concat": "".join, "fail": fail}
     assert set(prims) == set(PRIMS)
     return {f"prim.{name}": f for name, f in prims.items()}
@@ -170,6 +175,10 @@ def interp_fast():
     The tern code stays the definition (the compiler compiles it); change both together.
     tests/test_std.py runs the tern versions in the interpreter against these."""
     from ..maps import canon
+    from ..runtime import TernError
+
+    def key_hash(k):  # prim.hash
+        return (k if type(k) is int else hash(canon(k))) & 0x3FFFFFFFFFFFFFFF
 
     def find_entry(m, k, h):  # std.map._find: the probe loop
         f = m.fields
@@ -177,18 +186,77 @@ def interp_fast():
         mask = len(index) - 1
         if mask < 0:
             return -1
-        hashes, keys = f["hashes"], f["keys"]
+        keys = f["keys"]
+        fp = h & 0x3FFFFFFF00000000  # the index word's fingerprint bits
         s = h & mask
         fast = type(k) in (int, str)
         while True:
             x = index[s]
             if x == 0:
                 return -1
-            if x > 0 and hashes[x - 1] == h:
-                y = keys[x - 1]
+            if x > 0 and x & 0x3FFFFFFF00000000 == fp:
+                i = (x & 0xFFFFFFFF) - 1
+                y = keys[i]
                 if (y == k if fast and type(y) is type(k) else canon(y) == canon(k)):
-                    return x - 1
+                    return i
             s = (s + 1) & mask
+
+    def rebuild(f, need):  # std.map._rebuild
+        size = 16
+        while size < need * 4:
+            size *= 2
+        if size // 2 >= 2147483648:
+            raise TernError("map too large")
+        keys, vals, hashes = f["keys"], f["vals"], f["hashes"]
+        live = [i for i, h in enumerate(hashes) if h >= 0]
+        keys[:] = [keys[i] for i in live]
+        vals[:] = [vals[i] for i in live]
+        hashes[:] = [hashes[i] for i in live]
+        index = f["index"]
+        index[:] = [0] * size
+        mask = size - 1
+        for i, h in enumerate(hashes):
+            s = h & mask
+            while index[s] != 0:
+                s = (s + 1) & mask
+            index[s] = (h & 0x3FFFFFFF00000000) + i + 1
+        f["meta"][1] = size // 2
+
+    def put(m, k, v, replace):  # std.map._put
+        f = m.fields
+        h = key_hash(k)
+        meta, keys = f["meta"], f["keys"]
+        if len(keys) == meta[1]:
+            rebuild(f, meta[0] + 1)
+        index = f["index"]
+        mask = len(index) - 1
+        fp = h & 0x3FFFFFFF00000000
+        s = h & mask
+        free = -1
+        fast = type(k) in (int, str)
+        while True:
+            x = index[s]
+            if x == 0:
+                break
+            if x > 0:
+                if x & 0x3FFFFFFF00000000 == fp:
+                    i = (x & 0xFFFFFFFF) - 1
+                    y = keys[i]
+                    if (y == k if fast and type(y) is type(k) else canon(y) == canon(k)):
+                        if replace.v > 0:
+                            f["vals"][i] = v
+                        return None
+            elif free < 0:
+                free = s
+            s = (s + 1) & mask
+        if free < 0:
+            free = s
+        index[free] = fp + len(keys) + 1
+        keys.append(k)
+        f["vals"].append(v)
+        f["hashes"].append(h)
+        meta[0] += 1
+        return None
 
     def find_from(s, n, sub, m, start):  # std.strings._find_from
         if m == 0:
@@ -197,4 +265,4 @@ def interp_fast():
             return s.find(sub, start)
         return _utf8(s).find(sub.encode(), start)
 
-    return {"std.map._find": find_entry, "std.strings._find_from": find_from}
+    return {"std.map._find": find_entry, "std.map._put": put, "std.strings._find_from": find_from}
