@@ -554,15 +554,37 @@ fn train_step(t) {
 
 # ------------------------------------------------------------------ the loop
 
+# Monitoring (log only): BitLinear scales at the floor (<= SCALE_MIN, a switched-off layer) out of 7 NL,
+# and the running maximum of one step's flips with its step (first such step)
+let max_flips = 0
+let max_flips_t = 0
+fn eval_line(t) {
+    let n_min = 0
+    let i = 0
+    while i < NL {
+        let j = 0
+        while j < 7 {
+            if lin_of(M.layers[i], j).scale <= SCALE_MIN { n_min = n_min + 1 }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    print("eval", t, evaluate(), EVAL_WINDOWS * T, format("scales_at_min={}/{}", n_min, 7 * NL), format("max_flips={}@{}", max_flips, max_flips_t))
+}
+
 let train_ns = 0
-if EVAL_EVERY > 0 { print("eval", 0, evaluate(), EVAL_WINDOWS * T) }
+if EVAL_EVERY > 0 { eval_line(0) }
 let t = 1
 while t <= STEPS {
     let t0 = clock_ns()
     train_step(t)
     train_ns = train_ns + clock_ns() - t0
+    if flips > max_flips {
+        max_flips = flips
+        max_flips_t = t
+    }
     if EVAL_EVERY > 0 {
-        if t % EVAL_EVERY == 0 | t == STEPS { print("eval", t, evaluate(), EVAL_WINDOWS * T) }
+        if t % EVAL_EVERY == 0 | t == STEPS { eval_line(t) }
     }
     t = t + 1
 }
