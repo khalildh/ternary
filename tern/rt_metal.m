@@ -58,6 +58,9 @@ static const char attn_source[] = {
 static const char head_source[] = {
 #embed "metal/ihead.metal"
     , 0};
+static const char tmm_source[] = {
+#embed "metal/tmm.metal"
+    , 0};
 
 // ---- device choice
 
@@ -106,7 +109,7 @@ static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
-    head_pso[6];  // head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+    head_pso[6], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -181,6 +184,18 @@ static int metal_ready(void) {
         head_pso[3] = pipeline(hlib, "head_bwd_b8");
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
         head_pso[5] = pipeline(hlib, "head_sum");
+        id<MTLLibrary> tlib = [device newLibraryWithSource:[NSString stringWithUTF8String:tmm_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!tlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/tmm.metal");
+        }
+        tmm_pso[0] = pipeline(tlib, "tmm_8_8");
+        tmm_pso[1] = pipeline(tlib, "tmm_8_64");
+        tmm_pso[2] = pipeline(tlib, "tmm_64_8");
+        tmm_pso[3] = pipeline(tlib, "tmm_64_64");
+        tmm_pso[4] = pipeline(tlib, "tmm_sum");
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -660,6 +675,75 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
         run(cb, "ihead_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }
+}
+
+// ---- tensor `@` (tern/metal/tmm.metal), called by tern/rt_tensor.c t_matmul_gpu
+
+// C (batches x M x N int64, dense) = A @ B with A(z, m, k) = A[offA(z) + m sam + k sak] and B(z, k, n)
+// = B[offB(z) + k sbk + n sbn]; a8 / b8: the operand holds int8 (else int64); a_n / b_n: the elements
+// each spans (for the buffer views); batch axes bshape (outer first) with strides bsa / bsb.
+typedef struct rt_tmm_job {
+    int a8, b8;
+    const void *A, *B;
+    int64_t *C;
+    int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
+} rt_tmm_job;
+
+static id<MTLBuffer> tmm_parts;
+
+// 1 when done; 0 without a GPU or for sizes beyond the kernel's 32-bit indices (the caller computes it)
+int rt_tmm_gpu(const rt_tmm_job *j) {
+    int64_t batches = 1;
+    for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
+    const int64_t lim = (int64_t)1 << 31;
+    if (j->M >= lim || j->N >= lim || j->K >= lim || batches >= lim || j->nb > 4 || !metal_ready()) return 0;
+    if (!j->M || !j->N || !batches) return 1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        // split K when the output alone has too few tiles to fill the GPU (>= 32 slices of 16 per split)
+        int64_t tiles = (j->M + 63) / 64 * ((j->N + 63) / 64) * batches, slices = (j->K + 15) / 16;
+        int64_t z = (512 + tiles - 1) / tiles;
+        if (z > slices / 32) z = slices / 32;
+        if (z < 1 || j->M * j->N * batches * z >= ((int64_t)1 << 32)) z = 1;
+        int64_t kc = (slices + z - 1) / z * 16;
+        struct {
+            uint32_t M, N, K, kc, splits, nb, pad0, pad1;
+            uint64_t sam, sak, sbk, sbn, bshape[4], bsa[4], bsb[4];
+        } p = {(uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, (uint32_t)kc, (uint32_t)z, (uint32_t)j->nb, 0, 0,
+               (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, {0}, {0}, {0}};
+        for (int64_t d = 0; d < j->nb; d++)
+            p.bshape[d] = (uint64_t)j->bshape[d], p.bsa[d] = (uint64_t)j->bsa[d], p.bsb[d] = (uint64_t)j->bsb[d];
+        NSUInteger ao, bo, co;
+        id<MTLBuffer> ab = view(j->A, (j->a8 ? 1 : 8) * (size_t)j->a_n, &ao);
+        id<MTLBuffer> bb = view(j->B, (j->b8 ? 1 : 8) * (size_t)j->b_n, &bo);
+        id<MTLBuffer> cbuf = view(j->C, sizeof(int64_t) * (size_t)(j->M * j->N * batches), &co);
+        if (z > 1) tmm_parts = grow(tmm_parts, sizeof(int64_t) * (size_t)(j->M * j->N * batches * z), MTLResourceStorageModePrivate);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:tmm_pso[(j->a8 ? 0 : 2) + (j->b8 ? 0 : 1)]];
+        [enc setBuffer:ab offset:ao atIndex:0];
+        [enc setBuffer:bb offset:bo atIndex:1];
+        if (z > 1) [enc setBuffer:tmm_parts offset:0 atIndex:2];
+        else [enc setBuffer:cbuf offset:co atIndex:2];
+        [enc setBytes:&p length:sizeof p atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 63) / 64), (NSUInteger)((j->M + 63) / 64),
+                                              (NSUInteger)(batches * z))
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        if (z > 1) {
+            uint32_t q[3] = {(uint32_t)(j->M * j->N), (uint32_t)z, (uint32_t)batches};
+            enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:tmm_pso[4]];
+            [enc setBuffer:tmm_parts offset:0 atIndex:0];
+            [enc setBuffer:cbuf offset:co atIndex:1];
+            [enc setBytes:q length:sizeof q atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(j->M * j->N), (NSUInteger)batches, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+        }
+        run(cb, "tensor @", t0);
+    }
+    return 1;
 }
 
 // ---- CPU builtins (the NEON matvec kernel per token: the reference for the GPU)

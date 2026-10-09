@@ -339,12 +339,16 @@ static char *fused_msl(const int64_t *prog) {
         [s appendFormat:@", device const %s *in%lld [[buffer(%lld)]]", g_ctype(prog[2 + i]), i, i + 2];
     int64_t od = ins[6 * (n_ins - 1) + 1];
     [s appendFormat:@", device %s *out [[buffer(%lld)]], uint gid [[thread_position_in_grid]]) {\n", g_ctype(od), n_in + 2];
-    [s appendString:@"    long size = u[0], rank = u[1];\n    if ((long)gid >= size) return;\n"
-        "    long idx[6]; long rest = (long)gid;\n"
-        "    for (long d = rank - 1; d >= 0; d--) { idx[d] = rest % u[2 + d]; rest /= u[2 + d]; }\n"];
+    // Offsets in 32-bit index arithmetic (size < 2^32; the GPU's 64-bit division is slow): an input
+    // whose strides are one contiguous run over the output's axes (dense, a row or column broadcast,
+    // a scalar) has offset ((gid / div) % mod) * st (u[152 + 3 i ..], div > 0, set by the host); any
+    // other layout decodes the output index axis by axis.
+    [s appendString:@"    long size = u[0]; int rank = (int)u[1];\n    if ((long)gid >= size) return;\n"];
     for (int64_t i = 0; i < n_in; i++) {
-        [s appendFormat:@"    long o%lld = 0;\n    for (long d = 0; d < rank; d++) o%lld += idx[d] * u[8 + %lld * 6 + d];\n",
-         i, i, i];
+        [s appendFormat:@"    long o%lld = 0;\n    if (u[%lld] > 0) o%lld = (long)((gid / (uint)u[%lld]) %% (uint)u[%lld]) * u[%lld];\n"
+                         "    else { uint rest = gid; for (int d = rank - 1; d >= 0; d--) { uint n = (uint)u[2 + d]; "
+                         "o%lld += (long)(rest %% n) * u[8 + %lld * 6 + d]; rest /= n; } }\n",
+         i, 152 + 3 * i, i, 152 + 3 * i, 153 + 3 * i, 154 + 3 * i, i, i];
         [s appendFormat:@"    long v%lld = (long)in%lld[o%lld];\n", i, i, i];
     }
     for (int64_t q = 0; q < n_ins; q++) {
@@ -442,13 +446,27 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         }
         if (!msl) return 0;
         id<MTLComputePipelineState> pipe = pipeline_for(msl);
-        int64_t u[8 + 6 * 24] = {out->size, out->rank};
+        int64_t u[8 + 9 * 24] = {out->size, out->rank};
         for (int64_t d = 0; d < out->rank; d++) u[2 + d] = out->shape[d];
-        for (int64_t i = 0; i < n_in; i++)
+        for (int64_t i = 0; i < n_in; i++) {
+            int64_t *st = u + 8 + 6 * i, d0 = -1, d1 = -1;
             for (int64_t d = 0; d < out->rank; d++) {
                 int64_t it = d - (out->rank - in[i]->rank);
-                u[8 + 6 * i + d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
+                st[d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
+                if (st[d] && out->shape[d] > 1) d1 = d + 1, d0 = d0 < 0 ? d : d0;
             }
+            int64_t *lin = u + 152 + 3 * i, div = 1, mod = 1, ok = 1;  // the run [d0, d1), see fused_msl
+            for (int64_t d = out->rank - 1; d >= 0; d--) {
+                if (d >= d1) div *= out->shape[d];
+                else if (d >= d0 && out->shape[d] > 1) {
+                    if (st[d] != st[d1 - 1] * mod) ok = 0;
+                    mod *= out->shape[d];
+                }
+            }
+            if (d0 < 0) lin[0] = 1, lin[1] = 1, lin[2] = 0;
+            else if (ok) lin[0] = div, lin[1] = mod, lin[2] = st[d1 - 1];
+        }
+        double t0 = CFAbsoluteTimeGetCurrent();
         id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:sizeof u options:MTLResourceStorageModeShared];
         id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t *)ebuf.contents = 0;
@@ -459,6 +477,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
             bufs[i] = wrap(in[i]->data, (size_t)(in[i]->size ? span : 0) * g_esize(in[i]->dtype));
         }
         bufs[n_in] = wrap(out->data, (size_t)out->size * g_esize(out->dtype));
+        double t1 = CFAbsoluteTimeGetCurrent();
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
@@ -474,8 +493,9 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
             if (bufs[n_in].copied) memcpy(bufs[n_in].host, bufs[n_in].buf.contents, bufs[n_in].bytes);
             ok = 1;
         }
-        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s\n", (long long)out->size,
-                             (long long)n_ins, ok ? "" : " (failed: CPU)");
+        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s (wrap %.0f us, total %.0f us, GPU %.0f us)\n", (long long)out->size,
+                             (long long)n_ins, ok ? "" : " (failed: CPU)", (t1 - t0) * 1e6, (CFAbsoluteTimeGetCurrent() - t0) * 1e6,
+                             (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
     }
     return ok;
 }
