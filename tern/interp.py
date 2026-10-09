@@ -278,6 +278,7 @@ TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "j
 # Python 3.11+ runs Python-to-Python calls without growing the C stack, so this is safe.
 RECURSION_LIMIT = 400_000
 STACK_OVERFLOW = "stack overflow (recursion too deep)"
+_prelude_prog = []  # the prelude parsed and statically checked, once per process (see Interpreter.run)
 
 
 class Interpreter:
@@ -346,11 +347,23 @@ class Interpreter:
         positions carry (none for the main file)."""
         result = None
         try:
-            prog = self.linker.link(P.parse(src, file), path)
-            D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
+            # Every Interpreter runs the same prelude first, into a fresh type env: parsing and
+            # checking it again gives the same AST and the same verdict, and was most of the cost
+            # of constructing an Interpreter. So that is done once per process; later runs of it
+            # only register its types.
+            prelude = src is D.PRELUDE and file == D.PRELUDE_FILE
+            if prelude and _prelude_prog:
+                prog = _prelude_prog[0]
+                self.types.declare_all([s for s in prog.stmts if isinstance(s, P.TypeDecl)])
+            else:
+                prog = self.linker.link(P.parse(src, file), path)
+                D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
-            parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
+            if not (prelude and _prelude_prog):
+                parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
+                if prelude:
+                    _prelude_prog.append(prog)
             for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
                 if isinstance(stmt, P.Extern):
                     for decl in stmt.fns:

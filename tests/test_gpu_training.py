@@ -61,10 +61,15 @@ def test_routed_builtins_bit_exact(tmp_path, dims, T):
     exe = tmp_path / "ops"
     build(src.read_text(), str(exe), str(src))
     cpu, _ = run(exe, tmp_path / "m.npz", T, TERN_DEVICE="cpu")
-    gpu, log = run(exe, tmp_path / "m.npz", T, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
-    assert cpu.count("\n") == 16 and gpu == cpu
-    for what in ("tern: gemm", "tern: ihead_seq", "tern: ihead_bwd", "tern: matmul ", "tern: matmul_t"):
-        assert what in log, what  # the products really ran on the GPU
+    assert cpu.count("\n") == 16
+    # the matrix-unit kernels (tern/metal/imma.metal), and the older integer kernels (TERN_METAL_MMA=0)
+    for mma, names in (("1", ("ibitlinear_seq (mma)", "matmul_t (mma)", "outer_acc8 (mma)")),
+                       ("0", ("gemm", "matmul ", "matmul_t "))):
+        gpu, log = run(exe, tmp_path / "m.npz", T, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_METAL_MMA=mma)
+        assert gpu == cpu, mma
+        for what in names + ("ihead_seq", "ihead_bwd"):
+            assert "tern: " + what in log, (mma, what)  # the products really ran on the GPU
+        assert ("(mma)" in log) == (mma == "1")
     assert interp(src, tmp_path / "m.npz", T) == cpu
 
 
@@ -291,5 +296,98 @@ def test_head_bwd_range_errors(tmp_path, dl, q, msg):
         r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "TERN_DEVICE": device})
         if msg is None:
             assert r.returncode == 0 and r.stdout == "3080\n", (device, r.stderr)
+        else:
+            assert r.returncode != 0 and msg in r.stderr, (device, r.stderr)
+
+
+# The matrix-unit kernels (tern/metal/imma.metal): BitLinear forward with the rescale on the GPU,
+# matvec_t, outer_acc8, matmul / matmul_t on awkward shapes (nothing a multiple of the 64 x 64 tiles or
+# the 32-term K slices), extremes (mode 1: rows of +-127 / -128, saturating rescale), and long sums
+# (mode 2): more terms than one float accumulator may hold exactly (a missing flush is caught), and
+# outer_acc8's int32 sums wrapping like the CPU's SDOT. TERN_DEVICE=gpu == cpu == gpu with the older
+# kernels (TERN_METAL_MMA=0) == the interpreter.
+MMA_SHAPES = [((67, 40, 4, 52), 77, 0), ((131, 100, 5, 70), 130, 0), ((40, 200, 4, 333), 515, 0),
+              ((67, 40, 4, 52), 33, 1), ((40, 200, 4, 333), 130, 1), ((67, 1056, 8, 64), 70, 1),
+              ((67, 40, 4, 52), 7, 2)]
+
+
+@pytest.fixture(scope="module")
+def mma_exe(tmp_path_factory):
+    src = ROOT / "tests" / "gpu_mma.tern"
+    exe = tmp_path_factory.mktemp("mma") / "mma"
+    build(src.read_text(), str(exe), str(src))
+    return exe
+
+
+@pytest.mark.parametrize("dims,T,mode", MMA_SHAPES)
+def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
+    vocab, dim, heads, ffn = dims
+    m = I.init_model(vocab, dim, 1, heads, ffn, seed=T)
+    if mode == 1:
+        for name in ("q", "gate", "down"):
+            m[f"layers.0.{name}.scale"] = m[f"layers.0.{name}.scale"] << 6  # the rescale saturates
+    np.savez(tmp_path / "m.npz", **m)
+    args = (tmp_path / "m.npz", T, mode)
+    cpu, _ = run(mma_exe, *args, TERN_DEVICE="cpu")
+    gpu, log = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
+    assert gpu == cpu, (gpu, cpu)
+    names = ("matmul_t (mma)", "outer_acc8 (mma)") if mode == 2 else (
+        "ibitlinear_seq (mma)", "matmul_t (mma)", "outer_acc8 (mma)", "matmul (mma)")
+    for what in names:
+        assert "tern: " + what in log, what
+    if mode == 2:  # outer_acc8 without the K split over threadgroups: one part sums all T tokens
+        assert run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_MMA_SPLIT="1")[0] == cpu
+    old, log = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_METAL_MMA="0")
+    assert old == cpu and "(mma)" not in log
+    if mode == 2:
+        lines = cpu.splitlines()
+        R = 140000
+        assert lines[0].split()[1:] == [str(v) for v in (127 * R, -127 * R, -128 * R, 128 * R, -128 * R // 2)]
+        wrap = lambda v: (v + 2**31) % 2**32 - 2**31  # noqa: E731
+        for line, n in ((lines[2], 1100), (lines[4], 140000)):
+            got = [int(v) for v in line.split()[2:]]
+            assert got == [wrap(v * n) for v in (16129, -16256, -16256, 16384, 16256)], (n, got)
+        assert 16129 * 140000 >= 2**31  # the int32 sums did wrap
+    elif T * dim <= 13000:  # the interpreter (slow on the larger shapes, whose cpu == gpu == older kernels)
+        assert interp(ROOT / "tests" / "gpu_mma.tern", *args) == cpu
+
+
+MMA_RANGE = """
+let M = load_imodel("{m}")
+let L = M.layers[0]
+let D = len(M.norm)
+let T = 40
+let x = ints_zeros(T * D)
+parallel for i in 0..T * D {{ x[i] = 3000000 }}
+let h = inorm_seq(x, L.attn_norm)
+h.q[5] = {qv}
+let e = ints_zeros(T * 8)
+e[7] = {ev}
+print(len(matvec_t(L.gate.w, e)), len(outer_acc8(e, h.q, 8)))
+print(len(ibitlinear_seq(L.gate, h)))
+"""
+
+
+@pytest.mark.parametrize("qv,ev,msg", [(127, 127, None), (127, -128, None), (127, 128, "matvec_t: values must be int8"),
+                                       (127, -129, "matvec_t: values must be int8"),
+                                       (128, 0, "outer_acc8: values must be int8"),
+                                       (-128, 0, "ibitlinear_seq: activations must be int8"),
+                                       (127, 0, "irescale: accumulator out of range")])
+def test_mma_range_errors(tmp_path, qv, ev, msg):
+    """The matrix-unit kernels' range checks (int8 inputs, the rescale's accumulator bound |acc| < 2^19):
+    the CPU's errors, in its order, with TERN_DEVICE=gpu."""
+    dim = 4160 if msg and "irescale" in msg else 80  # gate rows of all +1 trits: 127 * 4160 >= 2^19
+    m = I.init_model(67, dim, 1, 8, 8, seed=1)
+    if dim == 4160:
+        m["layers.0.gate.codes"][:] = 1
+    np.savez(tmp_path / "m.npz", **m)
+    src = tmp_path / "r.tern"
+    src.write_text(MMA_RANGE.format(m=tmp_path / "m.npz", qv=qv, ev=ev))
+    exe = tmp_path / "r"
+    build(src.read_text(), str(exe), str(src))
+    for device in ("cpu", "gpu"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "TERN_DEVICE": device})
+        if msg is None:
+            assert r.returncode == 0 and r.stdout == f"{40 * dim} {8 * dim}\n320\n", (device, r.stdout, r.stderr)
         else:
             assert r.returncode != 0 and msg in r.stderr, (device, r.stderr)
