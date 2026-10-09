@@ -117,3 +117,29 @@ def test_rule_compiled_threads(tmp_path, case):
     assert r.returncode == 0, r.stdout + r.stderr
     for threads in ("1", "10"):
         check(tmp_path, lines, want, [str(tmp_path / "drive")], {"TERN_THREADS": threads})
+
+
+@native
+def test_normalizer_multiplier_all_ranges(tmp_path):
+    """mult's (K, S) against intref_params.Normalizer.mult for running mean squares from 0 to 2^90 (the
+    int64 paths for rms <= 2^46, b <= 32 and b > 32, and the int128 one beyond), interpreted and compiled."""
+    rng = np.random.default_rng(7)
+    r2 = [0, 1, 2, 3, 255, 256, 1 << 20, 1 << 40, (1 << 70) - 1, 1 << 70]
+    r2 += [int(rng.integers(1, 1 << 62)) << int(rng.integers(0, 9)) for _ in range(40)]
+    for vals, c in ((r2, 1 << 25), (r2 + [1 << 90, (1 << 90) + 12345], (1 << 32) - 5)):
+        norm = PR.Normalizer(len(vals))
+        norm.r2, norm.c = list(vals), c
+        want = norm.mult(1 << 16)
+        hs, ms, ls = zip(*((v >> 84, (v >> 42) & ((1 << 42) - 1), v & ((1 << 42) - 1)) for v in vals))
+        t = lambda xs: f'cast(tensor({list(xs)}, "int64"), "int128")'
+        (tmp_path / "m.tern").write_text(
+            f"import int_params as R\nlet r2 = shl({t(hs)}, 84) + shl({t(ms)}, 42) + {t(ls)}\n"
+            f"let (k, s) = R.mult(R.pstate_at(r2, {c}, 1, [0]))\n"
+            f"for i in 0..len(k) {{ print(k[i], s[i]) }}\n")
+        lines = [f"{k} {s}" for k, s in want]
+        for cmd in ([sys.executable, "-m", "tern", str(tmp_path / "m.tern")],
+                    [sys.executable, "-m", "tern.compiler", str(tmp_path / "m.tern"), "--run"]):
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=ROOT,
+                               env={**os.environ, "TERN_PATH": str(ROOT / "examples")})
+            assert r.returncode == 0, r.stdout + r.stderr
+            assert r.stdout.splitlines() == lines, (cmd, r.stdout)

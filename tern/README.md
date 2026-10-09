@@ -490,8 +490,15 @@ cpu,gpu,auto] [--err-dw 1]`, `tests/test_train_int_tensor.py`): the same log, al
 all 28 trit-update state arrays as the reference, interpreted and compiled, for every thread count
 and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept**:
 `trit_update` / `trit_update_fused` / `train_state` (packed 2-trit accumulators and a u128 normalizer
-in an opaque state, with a NEON kernel) and `param_update` / `pstate` (per-row normalizers with
-128-bit sums, embedding row rescaling); both take the tensor gradients as `ints` (`to_ints`). Also
+in an opaque state, with a NEON kernel), which takes the tensor gradients as `ints` (`to_ints`). The
+integer SR parameter rule (formerly the builtins `param_update` / `pstate`) is tensor code,
+`examples/int_params.tern`: its per-row and per-tensor normalizers (exact sums of squares, a Q8 mean
+square up to 2^70 and its running mean, `isqrt(((r2 << 32) / c) << 8)`) are int128 tensors; the gains and
+the per-tensor scales are batched as rows of one update each (a normalizer and a PRNG seed per row:
+the builtin states' streams), the embedding is one (V, D) update; the clipping factor's exact sums of
+squares too (no `idot` / `isat_shr`). Bit-exact (`tests/test_int_params_tensor.py` against
+tern/intref_params.py at ±(2^31 − 1) gradients, row halving and doubling, both lag modes; the trainer
+checks above). Also
 glue: `load_u16`, `load_imodel` / `save_imodel` / `iembed_get` / `iembed_put` / `iset_scale` (the
 builtin model stays the master copy; the tensor view is rebuilt after each update, ~1 ms).
 
@@ -709,9 +716,11 @@ If the tensor trainer is the only trainer, these builtins (C in `tern/rt_int_tra
 
 Stay because the tensor trainer still calls them: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,
 `iset_scale` (the builtin model is the master copy), `load_u16`, `u16_len`, `save_ragged`, `train_state`,
-`trit_update`, `trit_update_fused`, `acc_ints`, `train_stats` (the packed trit update), `pstate`,
-`param_update`, `idot` and `isat_shr` (on ints, in the clip / per-tensor-scale paths), `iupd_embed`,
-`iupd_gain`, `iupd_scale` (the sign-SGD placeholder rule). Stay as GPU primitives: the rt_metal.m host
+`trit_update`, `trit_update_fused`, `acc_ints`, `train_stats` (the packed trit update), `iupd_embed`,
+`iupd_gain`, `iupd_scale` (the sign-SGD placeholder rule). No longer called by the tensor trainer:
+`pstate` / `param_update` (rt_int_params.c / intops_params.py; the rule is examples/int_params.tern) and
+`idot` / `isat_shr` (its clipping sums are int128 tensor sums); other users: examples/int_trainer.tern /
+train_int.tern (the builtin trainer), tests/test_int_params.py (builtin == reference), docs/gpu_training.md. Stay as GPU primitives: the rt_metal.m host
 functions `rt_tmm_gpu`, `rt_bl_res_gpu`, `rt_bl_glu_gpu`, `rt_bl_bwd_gpu`, `rt_iattn_gpu`, `rt_ihead_gpu`,
 `rt_head_bwd_gpu`, `rt_gemm_gpu`, `rt_gpu_route`, `rt_fuse_enabled` and their kernels (imma.metal,
 iattn.metal, ihead.metal), called by tern/rt_tensor_gpu.c; tensor `@` on the GPU (`tmm.metal`,

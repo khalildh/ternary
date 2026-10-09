@@ -69,9 +69,12 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   elementwise comparisons are functions `lt le gt ge eq ne` → a 0/1 trit mask, for `where(m, a, b)`
   (or `tsum(cast(m, "int64"))` to count). Also `isqrt`, `bitlen`, `iexp` (Q16 ≤ 0 → Q30),
   `scatter_add(t, idx, src)` (adjoint of `take`), `rand32([shape], seed, ctr)` (the trainer's PRNG).
+  Sums beyond int64 (e.g. of int32 squares): `tsum(cast(x, "int128"))` (exact, one fused pass), then
+  int128 arithmetic (`+ - * floordiv shl rshr isqrt bitlen` compare / `where`) and `cast(.., "int64")`
+  once it fits; int128 elements read as ints wrap to 40 trits, and int128 has no `@` / floats / files.
   Elementwise chains fuse only within one expression (not across `let`s or calls), and a `tsum` /
   `tmax` / `tmin` of a chain folds it without storing it. Integer model training with tensors:
-  `examples/int_tensor.tern`, `examples/train_int_tensor.tern`.
+  `examples/int_tensor.tern`, `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`.
 - User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.

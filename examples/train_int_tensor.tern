@@ -101,8 +101,6 @@ fn tgain_of(L: I.TLayer, k) -> tensor[int64, 1] {
 # the final norm, and the F-sized mlp_subln; the 7 NL BitLinear scales (one per scale, or with SCALE_GROUP
 # one for all)
 let EMB = iembed_get(M)                  # {a: int8 values (rows x cols), b: per-row Q32 scales}
-let EA = EMB.a                           # the builtin model's copies (as ints)
-let EB = EMB.b
 let RS_E = R.pstate(len(EMB.b), [SEED + 1000 * P32])
 let seeds_d = []
 let seeds_f = []
@@ -125,7 +123,9 @@ for l in 0..NL {
 }
 
 # the tensor view of the model (rebuilt after every update) and the batch constants
-let TM = I.model(M, EA, EB)
+let TM = I.model(M, EMB.a, EMB.b)
+let E8 = TM.E8                           # the embedding (the master copy: the rule updates these tensors)
+let ES = TM.ES
 let C = I.ctx(TM, BS, T)
 
 # ------------------------------------------------------------------ data
@@ -262,8 +262,8 @@ fn scale_grad(dot, s, j) {
     return clamp32(g)
 }
 # sum of rshr(x^2, s) over all of x, exact, clamped to 2^62 (idot(x, x, s) of the builtin trainer)
-fn wdot(x: tensor[int64, 2], s) -> int {
-    return min(tsum(reshape(tsum(cast(rshr(x * x, s), "int128")), [1, -1])), DOT_MAX)[0]
+fn wdot(x, s) -> int {
+    return min(tsum(reshape(tsum(cast(rshr(cast(x, "int64") * cast(x, "int64"), s), "int128")), [1, -1])), DOT_MAX)[0]
 }
 fn put(dst, src: tensor[int64, 1]) {     # into the builtin model's ints
     let v = to_ints(src)
@@ -274,7 +274,7 @@ fn put(dst, src: tensor[int64, 1]) {     # into the builtin model's ints
 # exactly as examples/int_trainer.tern's builtins
 fn update_params_int(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[int64, 1], dots) {
     let lr = fdiv(LR * sc, 65536)
-    let ge = clamp(rshr(dE, 4), -I32MAX, I32MAX)          # the gradients in fixed units, saturated to int32
+    let ge = cast(clamp(rshr(dE, 4), -I32MAX, I32MAX), "int32")   # the gradients in fixed units, saturated to int32
     let gd = zeros("int64", [3 * NL + 1, len(dg_final)])  # gains: gradients and values, D and F sized
     let pd = zeros("int64", [3 * NL + 1, len(dg_final)])
     let gf = zeros("int64", [NL, len(dgains[3])])
@@ -313,9 +313,8 @@ fn update_params_int(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[int64
     }
     let (se, e8, es, c1) = R.embed(RS_E, TM.E8, TM.ES, ge, lr, fdiv(lr, WD_DIV), NOLAG, gmul)
     RS_E = se
-    EA = to_ints(e8)
-    EB = to_ints(es)
-    iembed_put(M, EA, EB)
+    E8 = e8                              # the master copy of the embedding (put into M before saving)
+    ES = es
     let (sd2, pd2, c2) = R.fixed(RS_GD, pd, gd, lr, 16, NOLAG, gmul)
     let (sf2, pf2, c4) = R.fixed(RS_GF, pf, gf, lr, 16, NOLAG, gmul)
     RS_GD = sd2
@@ -351,8 +350,8 @@ fn update_params_signsgd(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[i
     let ss = fdiv(LR_SCALE * sc, 65536)
     changed = changed + iupd_embed(M, to_ints(dE), rate, SEED_ERR, STRIDE * t + STRIDE - 1)
     EMB = iembed_get(M)
-    EA = EMB.a
-    EB = EMB.b
+    E8 = cast(reshape(tensor_of(EMB.a), [len(EMB.b), -1]), "int8")
+    ES = tensor_of(EMB.b)
     for i in 0..NL {
         let L = M.layers[i]
         for k in 0..4 { changed = changed + iupd_gain(gain_of(L, k), to_ints(dgains[4 * i + k]), sg) }
@@ -451,7 +450,7 @@ fn train_step(t) {
         update_params_signsgd(t, sc, dEmb, dgains, dg_final, dots)
     }
     c = lap(9, c)
-    TM = I.refresh(TM, M, EA, EB)  # the updated trits, embedding, gains and scales
+    TM = I.refresh_t(TM, M, E8, ES)  # the updated trits, embedding, gains and scales
     lap(10, c)
     print("step", t, loss_sum, N, flips, sat, changed)
 }
@@ -490,6 +489,7 @@ print("train_ns", train_ns)
 if env("TERN_TPROF") == "1" {
     for k in 0..len(PROF) { print("prof", PROF_NAMES[k], PROF[k]) }
 }
+iembed_put(M, to_ints(E8), to_ints(ES))
 save_imodel(out_model, M)
 let st = []
 for s in 0..len(states) {

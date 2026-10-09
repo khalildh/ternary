@@ -13,6 +13,10 @@ integer updates only.
 - tern builtins: `pstate` / `param_update`, in the interpreter (`tern/intops_params.py`) and
   compiled (`tern/rt_int_params.c`). They match the reference bit for bit
   (`tests/test_int_params.py`).
+- tern tensor code: `examples/int_params.tern` (the normalizers' 128-bit sums as int128 tensors,
+  docs/LANGUAGE.md §31), used by the tensor trainer `examples/train_int_tensor.tern` instead of the
+  builtins; bit for bit the reference too (`tests/test_int_params_tensor.py`,
+  `phase2.check_train_int exact --prog tensor`).
 
 ## Formats
 

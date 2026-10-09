@@ -393,7 +393,7 @@ static opnd_t operand(const tensor_t *t, int64_t rank, const int64_t *shape) {
 // Elementwise job: up to 3 inputs, one output, over `shape`; seg() handles one run along the last axis.
 typedef struct ew ew_t;
 struct ew {
-    int64_t rank, shape[TMAX], size, n_in, op, extra;
+    int64_t rank, shape[TMAX], size, n_in, op, extra, chunk;  // chunk: elements per work item (0: CHUNK)
     opnd_t in[3], out;
     void (*seg)(const ew_t *j, const char **ip, char *op, int64_t n);
 };
@@ -435,7 +435,7 @@ static void ew_range(const ew_t *j, int64_t lo, int64_t hi) {
 
 static void ew_item(void *ctx, int64_t i) {
     const ew_t *j = ctx;
-    int64_t lo = i * CHUNK, hi = lo + CHUNK < j->size ? lo + CHUNK : j->size;
+    int64_t c = j->chunk ? j->chunk : CHUNK, lo = i * c, hi = lo + c < j->size ? lo + c : j->size;
     ew_range(j, lo, hi);
 }
 
@@ -443,7 +443,8 @@ static void ew_run(ew_t *j) {
     j->size = 1;
     for (int64_t i = 0; i < j->rank; i++) j->size *= j->shape[i];
     if (!j->size) return;
-    rt_kernel_par((j->size + CHUNK - 1) / CHUNK, j->size, j, ew_item);
+    int64_t c = j->chunk ? j->chunk : CHUNK;
+    rt_kernel_par((j->size + c - 1) / c, j->chunk ? j->size * 64 : j->size, j, ew_item);
 }
 
 // gather n elements of an operand into int64 / double scratch
@@ -909,21 +910,35 @@ static inline void st_w(int64_t d, char *p, i128 v) {  // int128 as is; narrower
     else st_i(d, p, v > dhi(d) ? dhi(d) : v < dlo(d) ? dlo(d) : (int64_t)v);
 }
 static inline u128 w_mag(i128 a) { return a < 0 ? 0 - (u128)a : (u128)a; }
+static inline u128 w_udiv(u128 a, u128 b, u128 *r) {  // (64-bit divisions where they fit; powers of two: shifts)
+    if (!(b >> 64) && !(b & (b - 1))) {
+        int k = __builtin_ctzll((uint64_t)b);
+        *r = a & (b - 1);
+        return a >> k;
+    }
+    if (!(a >> 64)) {
+        uint64_t x = (uint64_t)a, y = (uint64_t)b;
+        *r = x % y;
+        return x / y;
+    }
+    *r = a % b;
+    return a / b;
+}
 static inline i128 w_fdiv(i128 a, i128 b) {  // floor(a / b), b != 0, wrapping (MIN / -1 = MIN)
-    u128 ua = w_mag(a), ub = w_mag(b), q = ua / ub, r = ua % ub;
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
     return (a < 0) != (b < 0) ? (i128)(0 - (q + (r != 0))) : (i128)q;
 }
 static inline i128 w_bdiv(i128 a, i128 b) {  // round to nearest, ties toward zero
-    u128 ua = w_mag(a), ub = w_mag(b), q = ua / ub, r = ua % ub;
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
     if (r > ub - r) q++;
     return (a < 0) != (b < 0) ? (i128)(0 - q) : (i128)q;
 }
 static inline i128 w_isqrt(i128 v) {  // floor(sqrt(v)), 0 <= v < 2^127, exact
     u128 u = (u128)v;
     if (u < 2) return v;
-    u128 r = (u128)sqrt((double)u);  // relative error ~2^-52: one Newton step, then +-1 steps
-    if (r == 0) r = 1;
-    r = (r + u / r) >> 1;
+    u128 r = (u128)sqrt((double)u);  // relative error ~2^-52: below 2^104 within a few units; above, one
+    if (r == 0) r = 1;                // Newton step first
+    if (u >> 104) r = (r + u / r) >> 1;
     while (r * r > u) r--;
     while ((r + 1) * (r + 1) <= u) r++;
     return (i128)r;
@@ -956,40 +971,56 @@ static void w_str(i128 v, char *out) {  // decimal
     *out = 0;
 }
 
-static i128 w_op(int64_t op, i128 a, i128 b, i128 c) {
+#define W_LOOP(E) for (int64_t i = 0; i < m; i++) { i128 a = A[i], b = B[i]; (void)b; R[i] = (E); } break;
+static void w_ops(int64_t op, const i128 *A, const i128 *B, const i128 *C, i128 *R, int64_t m) {
     switch (op) {
-        case OP_ADD: return (i128)((u128)a + (u128)b);
-        case OP_SUB: return (i128)((u128)a - (u128)b);
-        case OP_MUL: return (i128)((u128)a * (u128)b);
-        case OP_DIV: return w_bdiv(a, b);
-        case OP_FDIV: return w_fdiv(a, b);
-        case OP_MIN: return b < a ? b : a;
-        case OP_MAX: return b > a ? b : a;
-        case W_NEG: return (i128)(0 - (u128)a);
-        case W_ABS: return a < 0 ? (i128)(0 - (u128)a) : a;
-        case W_SIGN: return (a > 0) - (a < 0);
-        case W_ISQRT: return w_isqrt(a);
-        case W_BITLEN: return w_bitlen(a);
-        case W_RSHR: return w_rshr(a, b);
-        case W_SHL: return b >= 128 ? 0 : (i128)((u128)a << b);
-        case W_WHERE: return a ? b : c;
-        case W_CAST: return a;
-        case W_CMP + C_LT: return a < b;
-        case W_CMP + C_LE: return a <= b;
-        case W_CMP + C_GT: return a > b;
-        case W_CMP + C_GE: return a >= b;
-        case W_CMP + C_EQ: return a == b;
-        default: return a != b;
+        case OP_ADD: W_LOOP((i128)((u128)a + (u128)b))
+        case OP_SUB: W_LOOP((i128)((u128)a - (u128)b))
+        case OP_MUL: W_LOOP((i128)((u128)a * (u128)b))
+        case OP_DIV: W_LOOP(w_bdiv(a, b))
+        case OP_FDIV: W_LOOP(w_fdiv(a, b))
+        case OP_MIN: W_LOOP(b < a ? b : a)
+        case OP_MAX: W_LOOP(b > a ? b : a)
+        case W_NEG: W_LOOP((i128)(0 - (u128)a))
+        case W_ABS: W_LOOP(a < 0 ? (i128)(0 - (u128)a) : a)
+        case W_SIGN: W_LOOP((a > 0) - (a < 0))
+        case W_ISQRT: W_LOOP(w_isqrt(a))
+        case W_BITLEN: W_LOOP(w_bitlen(a))
+        case W_RSHR: W_LOOP(w_rshr(a, b))
+        case W_SHL: W_LOOP(b >= 128 ? 0 : (i128)((u128)a << b))
+        case W_WHERE: for (int64_t i = 0; i < m; i++) R[i] = A[i] ? B[i] : C[i]; break;
+        case W_CAST: memcpy(R, A, sizeof(i128) * (size_t)m); break;
+        case W_CMP + C_LT: W_LOOP(a < b)
+        case W_CMP + C_LE: W_LOOP(a <= b)
+        case W_CMP + C_GT: W_LOOP(a > b)
+        case W_CMP + C_GE: W_LOOP(a >= b)
+        case W_CMP + C_EQ: W_LOOP(a == b)
+        default: W_LOOP(a != b)
+    }
+}
+#undef W_LOOP
+
+static void gather_w(int64_t d, const char *p, int64_t s, int64_t n, i128 *v) {  // n values, byte stride s
+    switch (d) {
+        case D_I128: if (s == 16) { memcpy(v, p, 16 * (size_t)n); return; } for (int64_t i = 0; i < n; i++) memcpy(v + i, p + i * s, 16); return;
+        case D_I64: for (int64_t i = 0; i < n; i++) v[i] = *(const int64_t *)(p + i * s); return;
+        case D_I32: for (int64_t i = 0; i < n; i++) v[i] = *(const int32_t *)(p + i * s); return;
+        case D_I16: for (int64_t i = 0; i < n; i++) v[i] = *(const int16_t *)(p + i * s); return;
+        default: for (int64_t i = 0; i < n; i++) v[i] = ld_w(d, p + i * s); return;
     }
 }
 
 static void seg_wide(const ew_t *j, const char **ip, char *opp, int64_t n) {
     int64_t k = j->rank ? j->rank - 1 : 0, os = j->rank ? j->out.st[k] : 0, st[3] = {0};
     for (int64_t x = 0; x < j->n_in; x++) st[x] = j->rank ? j->in[x].st[k] : 0;
-    for (int64_t i = 0; i < n; i++) {
-        i128 v[3] = {0};
-        for (int64_t x = 0; x < j->n_in; x++) v[x] = ld_w(j->in[x].d, ip[x] + i * st[x]);
-        st_w(j->out.d, opp + i * os, w_op(j->op, v[0], v[1], v[2]));
+    i128 v[3][SEG], r[SEG];
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG;
+        for (int64_t x = 0; x < j->n_in; x++) gather_w(j->in[x].d, ip[x] + s0 * st[x], st[x], m, v[x]);
+        for (int64_t x = j->n_in; x < 2; x++) memset(v[x], 0, sizeof(i128) * (size_t)m);
+        w_ops(j->op, v[0], v[1], v[2], r, m);
+        if (j->out.d == D_I128 && os == 16) memcpy(opp + s0 * os, r, 16 * (size_t)m);
+        else for (int64_t i = 0; i < m; i++) st_w(j->out.d, opp + (s0 + i) * os, r[i]);
     }
 }
 
@@ -1006,6 +1037,7 @@ static tensor_t *wide(int64_t op, int64_t d, const char *what, const tensor_t *a
     memcpy(j.shape, mid.shape, sizeof j.shape);
     tensor_t *o = new_like_shape(d, j.rank, j.shape);
     j.op = op;
+    j.chunk = 512;  // (128-bit divisions and square roots: ~50 ns each)
     for (int64_t x = 0; x < j.n_in; x++) j.in[x] = operand(in[x], j.rank, j.shape);
     j.out = operand(o, j.rank, j.shape);
     j.seg = seg_wide;
