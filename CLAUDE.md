@@ -13,6 +13,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU matmul), `rt_train.c`, `rt_int*.c`, `rt_dp.c`
   (model and training kernels); Python counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
+  `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
   `trainops.py`, `intops*.py`/`intref*.py`, `dp.py`, `storage.py` (.t5). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).

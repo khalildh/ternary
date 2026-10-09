@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from .runtime import INT_MAX, TernError, parse_ternary
 
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown", "extern"}
-OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..",
+OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..", "@",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":", "?"]
 # A newline after one of these (an infix operator, `=`, `=>`) continues the expression on the next
 # line: a statement can never end with one.  A leading operator does not continue (`-x` is a statement).
-CONTINUE_AFTER = {"+", "-", "*", "/", "%", "&", "|", "<", ">", "<=", ">=", "==", "!=", "<=>", "<<", ">>",
+CONTINUE_AFTER = {"+", "-", "*", "/", "%", "@", "&", "|", "<", ">", "<=", ">=", "==", "!=", "<=>", "<<", ">>",
                   "=", "=>", "->"}
 OPENERS, CLOSERS = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
 

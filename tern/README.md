@@ -325,6 +325,101 @@ The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.p
 
 `examples/train_int.tern` trains the integer model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary errors for every BitLinear's weight gradient and the integer trit update, the integer SR rule (`param_update`, docs/integer_params.md) for embedding / gains / scales (or the earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so `examples/forward_int.tern` generates from it. New builtins: `load_u16`, `u16_len`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec `tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
 
+## Tensors: `tensor[dtype, rank]`
+
+First-class n-d arrays (docs/LANGUAGE.md §31), so model code needs ~25 general operations instead
+of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference semantics, numpy),
+`tern/rt_tensor.c` (compiled runtime), `tern/tensor_types.py` (the checker's type rules, mixed into
+`Checker`, and the lowering, mixed into `CodeGen`), `tests/test_tensors.py`.
+
+- **Types.** The ground type string `"tensor[int8, 2]"`: dtype and rank are static, the shape is a
+  run-time property. Results that depend on an argument's dtype / rank (`reshape`, `@`, reductions,
+  indexing, every binary op) are deferred constraints of kind `"tensor"` (argument types + result,
+  rule name), solved once the arguments are known and copied per instance of a generic function
+  like the other deferred constraints. Arithmetic `a op b` whose operand types are not known yet
+  (e.g. a global read in a function, checked before the main code) is deferred the same way
+  (rule `"arith"`): once one side is known to be a tensor it is a tensor op, otherwise both sides
+  are unified as before (and still undecided at the end, they are). `Checker.determined` keeps a
+  function monomorphic when such a pending result depends only on its environment. There are no
+  traits yet: tensor operators are special-cased in `TensorChecker`; the rules (`tensor_rule`) are
+  per operation and would move onto traits (`Add`, `MatMul` ...) as they are, with the dtype as an
+  associated type.
+- **Dtypes and Q formats.** trit (one int8 per element; packed (p, n) / T-MAC layouts are built
+  only for the kernels and cached), int8 / int16 / int32 saturating, int64 wrapping, qN (N = 1..31,
+  int32 storage, value raw / 2^N; a separate dtype per N rather than an int dtype with a scale
+  annotation, so `q * q` rescales by itself and mixing Q formats is a type error), float32 / float64.
+  Integers are computed in int64 (or __int128 for division) and saturated / wrapped when stored.
+  float32 ops are computed in double and rounded once, which is exactly IEEE float32 for + - * /;
+  float reductions and float `@` round to float32 at every step (`#pragma clang fp contract(off)`:
+  no FMA), matching numpy's float32 ops in the interpreter's sequential loops.
+- **Values.** A `tensor_t` (`rt_tensor.c`): dtype, rank, size, data pointer, buffer, shape and
+  strides (elements), rank ≤ 6. Views (index, slice, transpose, reshape of contiguous data) copy
+  the header and share the data and the `tbuf_t` buffer header, which holds a write version and the
+  packed-trit cache of the last 2-D trit view used in `@` (rebuilt when the view or the version
+  changes). Results are fresh and contiguous, so aliasing is the same in both implementations
+  (numpy views in the interpreter). Everything is GC-allocated (header scanned, payload atomic).
+- **Elementwise engine.** An op is a job over the broadcast output shape: per operand byte strides
+  (0 on broadcast axes); runs along the last axis are converted into int64 / double scratch rows of
+  256, computed, and stored back with the dtype's saturation / wrapping / rounding. Calls above
+  `TERN_PAR_MIN` split into fixed 64K-element chunks across `TERN_THREADS` workers
+  (`rt_kernel_par`); chunk boundaries depend only on the shape. Errors (division by zero, nan in a
+  cast, negative shifts) are checked before the workers start.
+- **Reductions** split across rows only (each row is reduced by one thread in index order), so
+  float sums are the same left fold for every thread count.
+- **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
+  may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
+  (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer
+  products → a threaded int64 loop (operands made dense int64 first when needed); floats → a
+  threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
+  Accelerate's sgemm is not used: its summation order is unspecified, so it would break
+  bit-identity (an opt-in fast float path is future work).
+- **Fusion** (`TensorGen.maybe_fuse`). A tree of at least two elementwise ops (`+ - * / & |`,
+  unary `-` / `rot`, `abs sign min max floordiv clamp rshr shl cast`) whose leaves are any other
+  expressions becomes one program in `.data` (`[n_in, n_ins, input dtypes, {op, dtype, a, b, c,
+  src dtype}...]`). The leaves are evaluated left to right (as unfused) and pushed; `rt_t_fused`
+  checks every op's broadcast in program order, then runs the program over the output in runs of
+  256 elements, applying each op to L1-resident scratch rows with the op's own dtype rounding /
+  saturation, so the bits equal the unfused ops'. It never fails: on a zero divisor, a negative
+  shift, nan into an integer, a broadcast mismatch or an empty result it returns NULL, and the
+  generated code then runs the same ops one by one from the stacked leaves, each call labelled
+  with its own operator's position, so the error (or the empty result) is exactly the unfused
+  one. `TERN_FUSE=0` at compile time disables fusion.
+- **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` (≥ 2^22
+  element-ops) a fused program of integer dtypes without division runs on Metal
+  (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL generated from the program at first use (cached;
+  `long` arithmetic with the same saturation / wrap / rshr helpers), one thread per output
+  element, inputs read in place through their strides (no-copy buffers over the GC pages), a
+  failing element sets a flag and the CPU path takes over. Floats stay on the CPU (Metal's float
+  division and conversions are not guaranteed to round like IEEE / numpy). Matrix products use
+  the existing Metal BitLinear kernels through `TERN_DEVICE` as before.
+- **Measured** (M-series, a shared and busy machine, best of 3-5): a 4-op int64 chain over 4M
+  elements 16 ms unfused → 6 ms fused (CPU, 8 threads) → 5 ms fused on the GPU (int64 multiply
+  is emulated on Apple GPUs, so integer elementwise work gains little there; worth it only when
+  the data is already on the GPU). 768-element add: ~0.3 µs per op. The tensor forward pass
+  (`phase0.check_forward_int_tensor`): 1.8-1.9x the time of the builtin version
+  (`forward_int.tern`: ~1.4 ms vs ~2.8 ms per decode step on a quiet machine; fusion saves ~25%
+  of the tensor version's time). The rest is op granularity: ~1000 small tensor ops per token
+  (each a runtime call, allocation and dispatch) where the builtins do ~15 calls per layer.
+- **Files.** `load_tensor` reads `.npy` (any rank, i1..i8 / u1..u4 / b1 / f4 / f8), `"f.npz#name"`
+  (uncompressed zip entries, the file mmap'd once and kept: model weights load piece by piece)
+  and `.t5` (`"f.t5#name"`); `save_tensor` writes `.npy`.
+
+`examples/forward_int_tensor.tern` is the integer forward pass written with tensors; it produces
+the same logits and tokens as `examples/forward_int.tern` bit for bit
+(`tests/test_tensors.py`; on the 91M model `uv run python -m phase0.check_forward_int_tensor`).
+
+Next. The batched training forward and the integer training step (`train_forward_int.tern`,
+`train_int.tern`) need a few more general ops before they can be written this way: elementwise
+comparisons + `where` (causal masks, saturation counts, sign rules), `scatter_add` / index-add
+(embedding gradients), per-row integer square roots (a vectorized `isqrt`, or a Newton loop with
+`where`), and the counter-based PRNG as a tensor (`rand32(shape, key)`) for the stochastic
+updates. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
+reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
+again a tensor op: `@` → `@` with a transpose, `rshr` → `shl`/`rshr` of the incoming gradient,
+`clamp` → a mask), with integer formats made explicit by the user (gradient Q formats are a
+choice, as in docs/integer_backward.md), which argues for a `grad` that takes per-op format hints
+rather than a fully automatic one.
+
 ## Storage: 5 trits per byte (`.t5`)
 
 Trit tensors on disk use the brief's storage encoding (`tern/storage.py`): five trits per byte, 3^5 = 243 of 256 states, 1.6 bits per trit. Trits are flattened row-major and grouped by five; a group is a little-endian base-3 number with digit = trit + 1, so `byte = Σ (tᵢ+1)·3ⁱ` (first trit least significant; `byte − 121` is the balanced value). The tail is padded with 0-trits; bytes 243–255 are invalid.
@@ -573,7 +668,8 @@ All semantic: compiled output stays identical to the interpreter's (the differen
   4.98 -> 4.19 ms, join 4.67 -> 4.66, replace 2.81 -> 2.75, find 0.90 -> 0.91; Collatz 0.078 ->
   0.077 s (its hot `3 * n + 1` and step counter are not provable); a for-each sum over a list
   205 -> 114 ms (inline indexing). The map lookups are dominated by cache misses on the index /
-  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes.
+  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes (since
+  addressed by the map's layout: "Maps and sets").
 
 ## User-defined types: records, sum types, tuples, pattern matching
 
@@ -655,7 +751,9 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
   `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
   `list_fill(l, n, x)` (append n copies), `reserve(l, n)` (room for n more elements; not used by
   the std code now: reserving the map's entry lists in `_rebuild` measured ~10% slower inserts than
-  letting pushes double them, and split / replace don't know their piece counts up front), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  letting pushes double them, and split / replace don't know their piece counts up front),
+  `int_zeros(l, n)` (a `list[int]` becomes n zeros in fresh pointer-free storage the collector
+  never scans: the map index), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
   a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
   The unchecked ones are for std code only (programs can't name them).
 - **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no
@@ -667,16 +765,22 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
 - **Codegen for it.** List indexing, element assignment and `push` are inline in compiled code
   now (bounds check + load / store, calling the runtime only to report an error or grow), which
   is what the tern hash map's inner loops need.
-- **Speed, compiled** (best of 4 runs x 5 reps, load average ~60; tern vs the C it replaced):
-  maps, 100k ops, ns/op: int keys insert 29 vs 17, lookup 16 vs 10, remove 12 vs 8; str keys
-  36 / 19 / 17 vs 25 / 15 / 13; (int, int) tuple keys 43 / 39 / 21 vs 29 / 20 / 29. Strings, 2 MB:
+- **Speed, compiled** (tern vs the C it replaced): maps, 100k ops, ns/op, best of 7 alternating
+  runs x 5 reps, load average 21-28, with the fingerprinted index (before it in brackets): int
+  keys insert 21 (28) vs 15, lookup 12 (16) vs 10, remove 12 (12) vs 9; str keys 28 / 16 / 18
+  (35 / 19 / 18) vs 26 / 15 / 13; (int, i % 7) tuple keys 37 / 32 / 21 (43 / 38 / 21) vs
+  30 / 21 / 31. Tried and dropped (no gain or slower): index load up to 2/3 or 3/4 instead of 1/2
+  (more probes; growing x2 instead of x4 also doubled rebuild time), triangular instead of linear
+  probing, pre-sizing the entry lists, a pointer-free hashes list. Strings, 2 MB:
   join 3.6 vs 1.2 ms (it builds a 400k-element list for `prim.str_concat`), split 4.2 vs 2.9,
   replace 5.6 vs 3.1, find / contains 2.3 / 1.1 vs 1.1 / 0.5 (a byte loop vs libc `strstr`).
 - **Speed, interpreted**: tree-walking the tern code is much slower than the Python dict / str
   methods it replaces (maps ~10x, string functions ~15x), so the interpreter swaps the two hot
-  helpers `std.map._find` and `std.strings._find_from` for Python transcriptions
+  helpers `std.map._find`, `std.map._put` (insert, with its `_rebuild`) and
+  `std.strings._find_from` for Python transcriptions
   (`std.interp_fast`, the same results by construction, as for the prelude's sort;
-  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both).
+  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both, outputs
+  and the map record's internal state).
 
 ## Maps and sets
 
@@ -704,7 +808,13 @@ Full reference with tested examples: docs/LANGUAGE.md section 19. Decisions:
   interpreter and compiled by the compiler: CPython-dict-like, dense entry lists (keys, values,
   hashes) in insertion order plus an open-addressing index (linear probing, tombstones, compacted
   and rebuilt at 2x the live entries when the entry lists reach their capacity). Iteration walks
-  the entries, so the order never depends on hashes. `tern/maps.py` only wraps it for the
+  the entries, so the order never depends on hashes. An index word is the entry number + 1 (low
+  32 bits) plus bits 32..61 of the key's hash as a fingerprint, so a probe skips non-matching
+  slots without reading the hashes or keys lists: a hit reads the index, `keys[i]` and `vals[i]`
+  (was: index, `hashes[i]`, `keys[i]`, `vals[i]`), and a miss or an insert usually only the index.
+  The index is made by `prim.int_zeros` (pointer-free, so the collector doesn't scan it, and no
+  separate zero fill). `map_set` / `set_add` probe once and insert at the first free slot they
+  passed (`_put`). `tern/maps.py` only wraps it for the
   interpreter (`TMap`: argument checks, `print`, `len`, task copies).
 - **Hashable keys**: int, trit, logic, str, and tuples / records / sum values of hashable
   components (checked statically by `Checker.check_hashable`, at run time by `maps.canon`).

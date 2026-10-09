@@ -1,0 +1,195 @@
+# Greedy generation with the trained ternary model, integers only, written with tensors: the
+# same integers as examples/forward_int.tern (bit for bit; tests/test_tensors.py and
+# `uv run python -m phase0.check_forward_int_tensor` check it), but every step is a general
+# tensor op (docs/LANGUAGE.md "Tensors") instead of a model-specific builtin.
+# Formats (docs/integer_spec.md): residual x int32 Q16 (held in int64 tensors, saturated to
+# 32 bits), BitLinear inputs int8 + a per-vector unit (Q24), q k v gate up Q11 (int16), logits Q16.
+
+# Arguments (each optional, defaults below): model prompt tokens_out logits_out.
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let model_path = arg(0, "data/check/forward_int/model_int.npz")
+let prompt_path = arg(1, "data/check/forward_int/prompt.npy")
+let tokens_path = arg(2, "data/check/forward_int/tern_tokens_tensor.npy")
+let logits_path = arg(3, "data/check/forward_int/tern_logits_tensor.npy")
+let n_new = 20
+
+# ---- scalar integer helpers (tern's / rounds to nearest; these floor)
+fn pow2(k) {
+    let p = 1
+    for _ in 0..k { p = p * 2 }
+    return p
+}
+fn fdiv(a, b) {   # floor(a / b) for a >= 0, b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn bitlen(a) {
+    let n = 0
+    let p = 1
+    while p <= a {
+        p = p * 2
+        n = n + 1
+    }
+    return n
+}
+fn isqrt(a) {     # floor(sqrt(a)), integer Newton from above (tern/intref.py isqrt)
+    if a == 0 { return 0 }
+    let x = pow2(fdiv(bitlen(a) + 1, 2))
+    while true {
+        let y = fdiv(x + fdiv(a, x), 2)
+        if y >= x { return x }
+        x = y
+    }
+    return x
+}
+# saturation to int32 / int16 is clamp(t, LO32, HI32) / clamp(t, LO16, HI16): written inline, so
+# that a chain like clamp(rshr(a * b, 16), LO32, HI32) compiles to one fused pass
+let HI32 = 2147483647
+let LO32 = -HI32 - 1
+let HI16 = 32767
+let LO16 = -HI16 - 1
+
+# ---- the model (an uncompressed .npz of integer arrays, tern/intref.py quantize_model)
+let mp = model_path + "#"
+fn vec(name) { return load_tensor(mp + name, "int64", 1) }
+fn scalar(name) { return vec(name)[0] }
+
+type Linear = { w: tensor[trit, 2], scale: int, shift: int, bits: int }
+type Layer = { attn_norm: tensor[int64, 1], q: Linear, k: Linear, v: Linear, o: Linear,
+               attn_subln: tensor[int64, 1], mlp_norm: tensor[int64, 1], gate: Linear, up: Linear,
+               down: Linear, mlp_subln: tensor[int64, 1] }
+fn linear(p) {
+    return Linear { w: load_tensor(mp + p + ".codes", "trit", 2), scale: scalar(p + ".scale"),
+                    shift: scalar(p + ".shift"), bits: scalar(p + ".bits") }
+}
+fn layer(i) {
+    let p = format("layers.{}.", i)
+    return Layer { attn_norm: vec(p + "attn_norm"), q: linear(p + "q"), k: linear(p + "k"), v: linear(p + "v"),
+                   o: linear(p + "o"), attn_subln: vec(p + "attn_subln"), mlp_norm: vec(p + "mlp_norm"),
+                   gate: linear(p + "gate"), up: linear(p + "up"), down: linear(p + "down"),
+                   mlp_subln: vec(p + "mlp_subln") }
+}
+let n_layers = scalar("n_layers")
+let H = scalar("n_heads")
+let E8 = load_tensor(mp + "embed.q", "int8", 2)         # (vocab, D) int8
+let ESCALE = vec("embed.scale")                          # per-row Q32
+let NORM = vec("norm")
+let SILU = vec("silu")                                   # int16 Q11 -> Q11, 65536 entries
+let D = shape(E8)[1]
+let HD = D / H
+let HALF = HD / 2
+let P_MAX = 1024
+let ROPE = reshape(vec("rope"), [P_MAX, HALF, 2])        # Q14 cos / sin per position
+let ISQ = isqrt(fdiv(pow2(30), HD))                      # 2^15 / sqrt(head_dim)
+let LN2_S = 45426
+let EPS2 = 42950
+let layers = []
+for i in 0..n_layers { push(layers, layer(i)) }
+
+# ---- the operations of docs/integer_spec.md
+
+# RMSNorm + absmax int8 quantization: (q int8, unit a Q24)
+fn inorm(x: tensor[int64, 1], g: tensor[int64, 1]) -> (tensor[int8, 1], int) {
+    let v = clamp(rshr(x * g, 16), LO32, HI32)
+    let m = tmax(abs(v))
+    let s = max(bitlen(tmax(abs(x))) - 24, 0)
+    let z = rshr(x, s)
+    let ms = fdiv(tsum(z * z), len(x)) + fdiv(EPS2, pow2(2 * s))
+    let r = isqrt(ms * pow2(14))
+    let a = 0
+    let R = 0
+    if m > 0 {
+        a = fdiv(m * pow2(31), 127 * r * pow2(s))
+        R = fdiv(127 * pow2(32), m)
+    }
+    return (cast(sign(v) * rshr(abs(v) * R, 32), "int8"), a)
+}
+
+# int8 x trits (the table-lookup kernel) -> int64, times one integer multiplier, shifted, saturated
+fn bitlinear(L: Linear, h: (tensor[int8, 1], int)) -> tensor[int64, 1] {
+    let (q, a) = h
+    let m = pow2(L.bits - 1)
+    return clamp(rshr((L.w @ q) * (L.scale * a), L.shift), -m, m - 1)
+}
+
+# rotary embedding at pos: per head, (x1, x2) -> (x1 c - x2 s, x1 s + x2 c) on the two halves
+fn irope(x: tensor[int64, 1], pos) -> tensor[int64, 1] {
+    let xt = transpose(reshape(x, [H, 2, HALF]), [1, 0, 2])   # (2, H, HALF): xt[0], xt[1] are the halves
+    let cs = transpose(ROPE[pos])                              # (2, HALF): cos, sin
+    let o = zeros("int64", [H, 2, HALF])
+    let ot = transpose(o, [1, 0, 2])                           # a view: writing ot[i] fills o
+    ot[0] = rshr(xt[0] * cs[0] - xt[1] * cs[1], 14)
+    ot[1] = rshr(xt[0] * cs[1] + xt[1] * cs[0], 14)
+    return clamp(reshape(o, [D]), LO16, HI16)
+}
+
+# one query over the first T cached keys / values: integer softmax (exp by a cubic, Q30 -> Q15)
+fn iattend(q: tensor[int64, 1], Kc: tensor[int64, 2], Vc: tensor[int64, 2], T) -> tensor[int64, 1] {
+    let K = transpose(reshape(Kc[0..T], [T, H, HD]), [1, 0, 2])   # (H, T, HD)
+    let V = transpose(reshape(Vc[0..T], [T, H, HD]), [1, 0, 2])
+    let sc = rshr(reshape(K @ reshape(q, [H, HD, 1]), [H, T]) * ISQ, 21)   # Q16 scores
+    let d = sc - reshape(tmax(sc), [H, 1])
+    let z = floordiv(-d, LN2_S)
+    let r = d + z * LN2_S
+    let y = rshr(r * 127494503, 16) + 515997870
+    y = rshr(y * r, 16) + 1070942615
+    y = rshr(y * r, 16) + 1073682383
+    let e = rshr(y, z)                                          # exp(d) in Q30
+    let S = reshape(tsum(e), [H, 1])
+    let p = floordiv(shl(e, 15) + floordiv(S, 2), S)            # Q15 probabilities
+    return clamp(rshr(reshape(reshape(p, [H, 1, T]) @ V, [D]), 10), LO32, HI32)
+}
+
+let KC = []
+let VC = []
+for _ in 0..n_layers {
+    push(KC, zeros("int64", [P_MAX, D]))
+    push(VC, zeros("int64", [P_MAX, D]))
+}
+
+# One decoder step: the integer logits (Q16) for the next token.
+fn step(token, pos) -> tensor[int64, 1] {
+    let x = clamp(rshr(cast(E8[token], "int64") * ESCALE[token], 16), LO32, HI32)
+    for l in 0..n_layers {
+        let L = layers[l]
+        let h = inorm(x, L.attn_norm)
+        KC[l][pos] = irope(bitlinear(L.k, h), pos)
+        VC[l][pos] = bitlinear(L.v, h)
+        let a = iattend(irope(bitlinear(L.q, h), pos), KC[l], VC[l], pos + 1)
+        x = clamp(x + bitlinear(L.o, inorm(a, L.attn_subln)), LO32, HI32)
+        h = inorm(x, L.mlp_norm)
+        let silu = take(SILU, clamp(bitlinear(L.gate, h), LO16, HI16) + 32768)
+        let g = clamp(rshr(silu * bitlinear(L.up, h), 6), LO32, HI32)
+        x = clamp(x + bitlinear(L.down, inorm(g, L.mlp_subln)), LO32, HI32)
+    }
+    let (q, a) = inorm(x, NORM)
+    return clamp(rshr((E8 @ q) * rshr(ESCALE * a, 24), 16), LO32, HI32)   # tied int8 head (SDOT)
+}
+
+let prompt = load_tensor(prompt_path, "int64", 1)
+let t0 = clock_ns()
+let logits = step(prompt[0], 0)
+let pos = 1
+while pos < len(prompt) {
+    logits = step(prompt[pos], pos)
+    pos = pos + 1
+}
+let out = []
+let seen = zeros("int64", [n_new, len(logits)])
+while len(out) < n_new {
+    seen[len(out)] = logits
+    let t = targmax(logits)
+    push(out, t)
+    if len(out) < n_new {
+        logits = step(t, pos)
+        pos = pos + 1
+    }
+}
+print("decode_ns", clock_ns() - t0)
+save_ints(tokens_path, out)
+save_tensor(logits_path, seen)
