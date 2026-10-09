@@ -10,7 +10,8 @@ whole-vector bit operations:
     -a    (negate):           swap p and n
     rot a (- -> 0 -> + -> -): p = ~(a.p | a.n) & mask,  n = a.p
 
-tern/rt_tvec.c implements the same ops with NEON over 128-trit chunks; show()
+tern/rt_tvec.c implements the same ops with NEON over 128 trits at a time (64-bit words, an odd
+last word in scalar code); show()
 here must match its printing exactly.
 """
 

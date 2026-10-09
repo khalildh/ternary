@@ -296,3 +296,113 @@ def test_multiline_errors():
     fails("let x = 1 +\n", "unexpected 'eof'")
     fails("if true\n{ print(1) }\n", "expected '\\{', got 'newline'")
     fails("f(1,,2)", "unexpected ','")
+
+
+# ------------------------------------------------------------------ short trit vectors
+# Planes are ceil(len / 64) 64-bit words (one allocation for both planes): NEON over pairs of
+# words, scalar code for an odd last word. Every op at every boundary size, compiled == interpreted
+# (and the GPU loop reads the planes too).
+
+TVEC_SIZES = [0, 1, 63, 64, 65, 127, 128, 129, 1000]
+
+TVEC_PROGRAM = """
+fn gen(n, seed0) {
+    let xs = []
+    let s = seed0
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) % 2147483648
+        push(xs, sign(s % 3))
+    }
+    return tvec(xs)
+}
+fn show(v) {
+    let h = 0
+    for t in v {
+        h = (h * 3 + int(t)) % 1000000007
+    }
+    print(len(v), tvec_count(v, '+'), tvec_count(v, '-'), tvec_count(v, '0'), tvec_all(v), tvec_any(v),
+          tvec_int(v), h)
+    print(v)
+}
+let n = NN
+let a = gen(n, 7)
+let b = gen(n, 99)
+show(a)
+show(b)
+show(a & b)
+show(a | b)
+show(-a)
+show(rot a)
+show(rot rot rot a)
+show(tvec_zeros(n))
+show(rot tvec_zeros(n))
+show(rot rot tvec_zeros(n))
+show(-(rot tvec_zeros(n)) & a)
+print(a == b, a != b, a == a, a != a, (a & b) == (b & a), -(-a) == a, rot rot rot a == a)
+print(tvec_dot(a, b), tvec_dot(a, a), tvec_dot(a, -a), tvec_dot(rot tvec_zeros(n), b))
+print(parallel sum i in 0..n { int(a[i]) * int(b[i]) })
+let c = a
+for i in 0..n {
+    if i % 3 == 0 {
+        c[i] = b[i]
+    }
+}
+show(c)
+show(a)
+print(c == a, c != a)
+if n > 0 {
+    let d = a
+    d[n - 1] = rot a[n - 1]
+    print(d == a, d != a, tvec_get(d, n - 1), a[n - 1])
+    let e = a
+    e[0] = rot a[0]
+    print(e == a, a[0..n] == a)
+}
+for lo in [0, 1, 63, 64, 65, n / 2, n] {
+    if lo <= n {
+        show(a[lo..n])
+        show(b[0..n - lo])
+    }
+}
+let l = tvec_list(a)
+print(len(l), tvec(l) == a)
+let out = ints_zeros(n)
+gpu parallel for i in 0..n {
+    out[i] = int(a[i]) * 3 + int(tvec_get(b, i)) + tvec_len(a)
+}
+let total = 0
+for i in 0..n {
+    total = total + out[i] * (i % 7 + 1)
+}
+print(total)
+"""
+
+
+@pytest.mark.parametrize("n", TVEC_SIZES)
+def test_tvec_sizes(n, tmp_path):
+    out = same(TVEC_PROGRAM.replace("NN", str(n)), tmp_path)
+    assert out.splitlines()[0].startswith(f"{n} ")
+
+
+@needs_compiler
+def test_short_tvec_memory(tmp_path):
+    """A 64-trit tvec is one 48-byte block (header, then 8 bytes per plane: 64 with the GC rounding),
+    not a header plus two 128-trit-padded planes (112): measured with TERN_GC_STATS."""
+    import os
+    import re
+    src = textwrap.dedent("""
+    let k = 0
+    let keep = tvec_zeros(64)
+    while k < 1000000 {
+        keep = tvec_zeros(64)
+        k = k + 1
+    }
+    print(len(keep))
+    """)
+    exe = tmp_path / "prog"
+    build(src, exe)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "TERN_GC_STATS": "1"})
+    assert r.stdout == "64\n"
+    mb = int(re.search(r"(\d+) MB allocated", r.stderr).group(1))
+    assert mb <= 70, r.stderr  # 64 bytes per tvec (header + planes in one block); 112 before

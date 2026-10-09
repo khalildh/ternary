@@ -316,7 +316,7 @@ A `.t5` file is a container of named tensors: magic `TRT5`, u16 version (1), u16
 
 ## Packed trit vectors: `tvec`
 
-A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 (+ = (1,0), 0 = (0,0), − = (0,1); (1,1) is never produced). Interpreted (`tern/tvec.py`, planes are Python-int bitsets) and compiled (`tern/rt_tvec.c`, NEON over 128 trits per instruction). tvecs are values: element assignment rebinds the variable (see below).
+A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 (+ = (1,0), 0 = (0,0), − = (0,1); (1,1) is never produced). Interpreted (`tern/tvec.py`, planes are Python-int bitsets) and compiled (`tern/rt_tvec.c`, NEON over 128 trits per instruction). Compiled layout: one allocation holding the header (`len, p, n, unique`) and then each plane as ceil(len / 64) 64-bit words (at least one), padding bits zero; kernels run NEON over word pairs and scalar 64-bit code on an odd last word, so a 64-trit vector is 48 bytes (64 after the collector's rounding; it was 112 with planes padded to 128 trits in separate blocks) and long vectors are as fast as before. The block holds no pointers except into itself, so it is allocated atomic (never scanned); `-v` gets its own scanned header pointing at v's planes. tvecs are values: element assignment rebinds the variable (see below).
 
 | builtin / op | result |
 |---|---|
