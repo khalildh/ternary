@@ -591,6 +591,8 @@ class Checker:
                         self.fail(f"{name}(): parameter {p} is {show(t)}, the argument is {show(v)}", a.pos)
                     if isinstance(t, Buf) and not isinstance(a, P.Name):
                         self.fail(f"{name}(): pass an array by its name", a.pos)
+                    if isinstance(t, Buf) and t.elem in ATOMICS:
+                        self.fn.written.add(a.name)
                 else:
                     v = self.expr(a, t)
                     if v != t:
@@ -686,8 +688,6 @@ class Checker:
             if not (isinstance(b, Buf) and b.elem in ATOMICS and isinstance(args[0], P.Name)):
                 self.fail(f"{name}: the first argument must be a buf[atomic_uint32] / buf[atomic_int32] parameter",
                           args[0].pos)
-            if not self.fn.kernel:
-                self.fail(f"{name}: atomics are used in the kernel itself", pos)
             self.index_type(args[1])
             et = "uint32" if b.elem == "atomic_uint32" else "int32"
             v = self.expr(args[2], et)

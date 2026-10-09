@@ -1,0 +1,206 @@
+# The batch kernels written in tern (tern/gpu/iops.tern) launched directly, against the CPU builtins (the
+# hand-written tern/metal/iops.metal kernels compute the same bits: tests/test_gpu_training.py batches).
+# tests/test_gpu_iops.py runs tern/gpu/iops.tern + this file in the interpreter (the kernels' reference
+# semantics) and compiled (Metal generated from tern): the outputs must be equal and every check `ok`.
+# Arguments: rows n mode (mode 1: extremes)
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let rows = num(argv[0])
+let n = num(argv[1])
+let mode = num(argv[2])
+let N = rows * n
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)
+    if m < 0 { m = m + lim + 1 }
+    return m
+}
+
+let I32 = 2147483647
+
+# values: mode 0 within +-3 10^6; mode 1 per row: +-(2^31 - 1), zeros, one value, +-2^40, small, random int32
+fn vals(len, w, salt, lim) {
+    let x = zeros("int64", [len])
+    for i in 0..len {
+        let v = rnd(i, salt, 2 * lim) - lim
+        if mode == 1 {
+            let r = i / w
+            if r * w > i { r = r - 1 }
+            let k = r % 6
+            if k < 0 { k = k + 6 }
+            if k == 0 {
+                v = I32 - rnd(i, salt, 3)
+                if rnd(i, salt + 1, 1) == 1 { v = 0 - v }
+            }
+            if k == 1 { v = 0 }
+            if k == 2 {
+                v = 0
+                if i == r * w + (r % w) { v = 0 - 1000003 }
+            }
+            if k == 3 { v = (rnd(i, salt, 2) - 1) * 1099511627776 }
+            if k == 4 { v = rnd(i, salt, 6) - 3 }
+            if k == 5 { v = (rnd(i, salt, 65534) - 32767) * 65537 }
+        }
+        x[i] = v
+    }
+    return x
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn st_new() { return zeros("int32", [8]) }
+
+# ---- elementwise ops (ew) against iadd / iaddc / imul / isilu / isilu_bwd / imul_bwd / rshr
+let a = vals(N, n, 1, 3000000)
+let b = vals(N, n, 2, 3000000)
+let c = vals(N, n, 3, 40000)
+let tab = zeros("int64", [65536])
+for i in 0..65536 { tab[i] = rnd(i, 9, 4000000) - 2000000 }
+let y = zeros("int64", [N])
+let y2 = zeros("int64", [N])
+let G = cdiv(N, 256)
+
+let st = st_new()
+launch(ew, G, a, b, a, y, y, N, 0, 0, 0, 0, st)
+check("iadd", y == tensor_of(iadd(to_ints(a), to_ints(b))))
+let s0 = isat_count()
+let r = iaddc(to_ints(a), to_ints(b))
+let cpu_sat = isat_count() - s0
+st = st_new()
+launch(ew, G, a, b, a, y, y, N, 1, 0, 0, 0, st)
+check("iaddc", y == tensor_of(r))
+check("iaddc sat", st[1] == cpu_sat)
+print("iaddc sat", cpu_sat)
+for shift in [0, 6, 13, 40] {
+    st = st_new()
+    launch(ew, G, a, b, a, y, y, N, 2, 0, shift, 0, st)
+    check("imul " + str(shift), y == tensor_of(imul(to_ints(a), to_ints(b), shift)))
+}
+st = st_new()
+launch(ew, G, a, a, tab, y, y, N, 3, 0, 0, 0, st)
+check("isilu", y == tensor_of(isilu(to_ints(a), to_ints(tab))))
+s0 = isat_count()
+r = isilu_bwd(to_ints(a), to_ints(b), to_ints(tab))
+cpu_sat = isat_count() - s0
+st = st_new()
+launch(ew, G, a, b, tab, y, y, N, 4, 0, 0, 0, st)
+check("isilu_bwd", y == tensor_of(r))
+check("isilu_bwd sat", st[1] == cpu_sat)
+for fs in [[0, 0], [6, 13], [62, 1]] {
+    s0 = isat_count()
+    let gr = imul_bwd(to_ints(a), to_ints(b), to_ints(c), fs[0], fs[1])
+    cpu_sat = isat_count() - s0
+    st = st_new()
+    launch(ew, G, a, b, c, y, y2, N, 5, 0, fs[0], fs[1], st)
+    check("imul_bwd " + str(fs[0]), y == tensor_of(gr.a) & y2 == tensor_of(gr.b) & st[1] == cpu_sat)
+}
+for s in [0, 1, 16, 63, 70] {  # (shift amounts modulo 64, as arm64: 70 acts as 6)
+    st = st_new()
+    launch(ew, G, b, b, b, y, y, N, 6, 0, s, 0, st)
+    let k = s % 64
+    if k < 0 { k = k + 64 }
+    let want = rshr(b, k)
+    check("satc_rshr " + str(s), y == clamp(want, 0 - I32, I32))
+    let cnt = tsum(cast(gt(abs(want), I32), "int64"))
+    check("satc_rshr sat " + str(s), st[1] == cnt)
+    launch(ew, G, b, b, b, y, y, N, 7, 0, s, 0, st)
+    check("rshr " + str(s), y == want)
+}
+let yy = contiguous(a)  # in place, as the host does (a == y)
+launch(ew, G, yy, yy, yy, yy, yy, N, 6, 0, 3, 0, st_new())
+check("in place", yy == clamp(rshr(a, 3), 0 - I32, I32))
+
+# ---- RMSNorm forward / backward against inorm_seq / inorm_bwd
+let X = vals(N, n, 4, 3000000)
+let g = zeros("int64", [n])
+for i in 0..n { g[i] = rnd(i, 5, 131072) }
+let Q = zeros("int64", [N])
+let A = zeros("int64", [rows])
+let RMS = zeros("int64", [rows])
+launch(norm_fwd, cdiv(rows, 8), X, g, Q, A, RMS, n, rows)
+let h = inorm_seq(to_ints(X), to_ints(g))
+check("norm_fwd q", Q == tensor_of(h.q))
+check("norm_fwd a", A == tensor_of(h.a))
+check("norm_fwd rms", RMS == tensor_of(h.rms))
+let dy = vals(N, n, 6, 100000)
+let dx = zeros("int64", [N])
+let Cs = zeros("int64", [N])
+let chunks = cdiv(rows, 64)
+let Pp = zeros("int64", [chunks * n])
+let dg = zeros("int64", [n])
+s0 = isat_count()
+let gb = inorm_bwd(to_ints(X), to_ints(g), to_ints(dy))
+cpu_sat = isat_count() - s0
+st = st_new()
+launch(norm_bwd, cdiv(rows, 8), X, g, dy, dx, Cs, n, rows, st)
+launch(colsum_part, [cdiv(n, 64), cdiv(chunks, 4)], Cs, Pp, rows, n, chunks, 0)
+launch(colsum, cdiv(n, 256), Pp, dg, rows, n, chunks, 0)
+check("norm_bwd dx", dx == tensor_of(gb.a))
+check("norm_bwd dg", dg == tensor_of(gb.b))
+check("norm_bwd sat", st[1] == cpu_sat)
+print("norm", tsum(Q), tsum(A), tsum(RMS), tsum(dx), tsum(dg), cpu_sat)
+
+# ---- RoPE forward / backward against irope_seq / irope_bwd (rows = positions x batches)
+let heads = 2
+let D = n - n % 4
+if D == 0 { D = 4 }
+let T = 5
+let NR = cdiv(rows, T) * T * D
+let xr = vals(NR, D, 7, 30000)
+let half = D / heads / 2
+let rt = zeros("int64", [T * half * 2])
+for i in 0..T * half * 2 { rt[i] = rnd(i, 8, 32768) - 16384 }
+let yr = zeros("int64", [NR])
+launch(rope, cdiv(NR, 256), xr, rt, yr, NR, D, T, D / heads, half, 0, 0, 0, st_new())
+check("rope", yr == tensor_of(irope_seq(to_ints(xr), D, T, heads, to_ints(rt))))
+s0 = isat_count()
+let rb = irope_bwd(to_ints(xr), D, T, heads, to_ints(rt))
+cpu_sat = isat_count() - s0
+st = st_new()
+launch(rope, cdiv(NR, 256), xr, rt, yr, NR, D, T, D / heads, half, 1, 0, 0, st)
+check("rope_bwd", yr == tensor_of(rb))
+check("rope_bwd sat", st[1] == cpu_sat)
+
+# ---- idot against idot (values within +-2^31: the CPU checks them)
+let ia = clamp(vals(N, n, 10, 2000000000), 0 - I32, I32)
+let ib = clamp(vals(N, n, 11, 2000000000), 0 - I32, I32)
+for shift in [0, 5, 31] {
+    let parts = cdiv(N, 4096)
+    if parts > 512 { parts = 512 }
+    if parts < 1 { parts = 1 }
+    let P2 = zeros("int64", [2 * parts])
+    let dst = zeros("int64", [3])
+    st = st_new()
+    launch(dot_part, parts, ia, ib, P2, N, 1, shift, parts, 0, st)
+    launch(dot_final, 1, P2, dst, N, 1, shift, parts, 0)
+    check("idot " + str(shift), dst[1] == idot(to_ints(ia), to_ints(ib), shift) & st[0] == 0)
+}
+let big = contiguous(ia)
+big[0] = 2147483649
+let P1 = zeros("int64", [2])
+st = st_new()
+launch(dot_part, 1, big, ib, P1, N, 0, 0, 1, 0, st)
+check("idot flag", st[0] == 1)
+
+# ---- range checks
+st = st_new()
+launch(check_range, cdiv(N, 256), a, N, 3, -100, 100, 4, 0, st)
+let outside = tsum(cast(gt(abs(a * 3), 100), "int64"))
+check("check_range", (st[0] == 4) == (outside > 0))

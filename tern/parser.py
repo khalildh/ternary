@@ -723,6 +723,8 @@ class Parser:
             self.arrow()
             ret = self.type_expr()
         if kernel:
+            if self.at("newline") and self.toks[self.i + 1].kind == "name" and self.toks[self.i + 1].value == "group":
+                self.advance()  # `group` may start the next line
             if not self.at_word("group", 0):
                 raise TernError(f"gpu kernel {name}: expected `group N` (the threadgroup size) before the body",
                                 self.tok.pos)

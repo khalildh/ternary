@@ -18,7 +18,7 @@ st: buf[atomic_uint32])` takes the same bindings as a hand-written kernel with a
 import struct
 
 from . import parser as P
-from .gpuk import (ATOMIC_OPS, FLOATS, IDS, INTS, MSL_T, SIMD_RED, Buf, Mat, const_value, literalish)
+from .gpuk import (ATOMIC_OPS, ATOMICS, FLOATS, IDS, INTS, MSL_T, SIMD_RED, Buf, Mat, const_value, literalish)
 from .runtime import TernError
 
 PRELUDE = r"""#include <metal_stdlib>
@@ -191,7 +191,8 @@ class Msl:
                 v = f"a_{ident(p)}"
                 self.scopes[0][p] = (v, t)
                 if isinstance(t, Buf):
-                    sp = {"device": "device const", "shared": "threadgroup", "local": "thread", "mats": "thread"}[t.space]
+                    sp = {"device": "device" if t.elem in ATOMICS else "device const", "shared": "threadgroup",
+                          "local": "thread", "mats": "thread"}[t.space]
                     et = MAT_T[t.elem] if t.space == "mats" else MSL_T[t.elem]
                     params.append(f"{sp} {et} *{v}")
                 else:
@@ -438,3 +439,40 @@ class Msl:
 def source(prog, header="", prefix=""):
     """MSL for a checked program (tern/gpuk.py check); kernels are named prefix + their name."""
     return Msl(prog, prefix).source(header)
+
+
+def compile_file(path):
+    """MSL for the gpu kernels / fns of a .tern file (the ahead-of-time kernels of the runtime)."""
+    from pathlib import Path
+    from .gpuk import check, program_funcs
+    src = Path(path).read_text()
+    prog = P.parse(src, str(path))
+    other = [s for s in prog.stmts if not isinstance(s, P.GpuFunc)]
+    if other:
+        raise TernError("a kernel file holds only gpu kernels and gpu fns", other[0].pos)
+    header = (f"// Generated from {Path(path).as_posix()} by `uv run python -m tern.gpuk_msl {Path(path).as_posix()}`"
+              f" (tern/gpuk_msl.py). Do not edit.\n\n")
+    return source(check(program_funcs(prog)), header)
+
+
+def main(argv=None):
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(prog="python -m tern.gpuk_msl", description="gpu kernels in tern -> Metal")
+    ap.add_argument("file")
+    ap.add_argument("-o", "--out", help="write the MSL here (default: stdout)")
+    a = ap.parse_args(argv)
+    try:
+        msl = compile_file(a.file)
+    except TernError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    if a.out:
+        with open(a.out, "w") as f:
+            f.write(msl)
+    else:
+        sys.stdout.write(msl)
+
+
+if __name__ == "__main__":
+    main()

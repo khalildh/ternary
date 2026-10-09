@@ -392,8 +392,9 @@ class Interpreter:
             gfuncs = [s for s in stmts if isinstance(s, P.GpuFunc)]
             if gfuncs:  # gpu kernels are checked (types, rules) and bound before the program runs, as compiled
                 self.gpu = gpuk_sim.Compiled(gfuncs)
-                for g in gfuncs:
-                    self.globals.vars[g.name] = GpuRef(self.gpu, g.name, g.kernel)
+                for g in gfuncs:  # (gpu fns are only visible to gpu code: they don't shadow host names)
+                    if g.kernel:
+                        self.globals.vars[g.name] = GpuRef(self.gpu, g.name, True)
             if not (prelude and _prelude_prog):
                 parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
                 if prelude:
@@ -448,8 +449,8 @@ class Interpreter:
                 env.lookup(name, pos).vars[name] = self.eval(value, env)
             case P.Func(name=name):
                 env.vars[name] = Function(node, env)
-            case P.GpuFunc(name=name, kernel=kernel):
-                env.vars[name] = GpuRef(self.gpu, name, kernel)
+            case P.GpuFunc():
+                pass  # (kernels are bound before the program runs)
             case P.Extern(pos=pos):
                 if env is not self.globals:
                     raise TernError("extern declarations must be at the top level", pos)

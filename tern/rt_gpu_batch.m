@@ -46,6 +46,11 @@ int rt_metal_device_mode(void);  // 0 cpu, 1 gpu, 2 auto
 static const char iops_source[] = {
 #embed "metal/iops.metal"
     , 0};
+// the same kernels written in tern (tern/gpu/iops.tern, compiled by tern/gpuk_msl.py): the default;
+// TERN_GPU_KERNELS=metal takes the hand-written ones above (same names, bindings and bits)
+static const char iops_tern_source[] = {
+#embed "metal/iops_tern.metal"
+    , 0};
 
 // ---- state
 
@@ -335,12 +340,16 @@ static void ready(void) {
     if (pso[0]) return;
     NSError *err = nil;
     id<MTLDevice> dev = rt_metal_device();
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:iops_source]
-                                           options:[MTLCompileOptions new]
+    const char *which = getenv("TERN_GPU_KERNELS");
+    int hand = which && !strcmp(which, "metal");
+    MTLCompileOptions *opts = [MTLCompileOptions new];
+    if (!hand) opts.mathMode = MTLMathModeSafe;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:hand ? iops_source : iops_tern_source]
+                                           options:opts
                                              error:&err];
     if (!lib) {
         fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
-        rt_error("metal: cannot compile tern/metal/iops.metal");
+        rt_error(hand ? "metal: cannot compile tern/metal/iops.metal" : "metal: cannot compile tern/metal/iops_tern.metal");
     }
     static const char *names[K_N] = {"check_range", "ew", "rope", "norm_fwd", "norm_bwd", "colsum_part", "colsum",
                                      "dot_part", "dot_final", "tu_part", "tu_final", "tu_update"};
@@ -349,6 +358,8 @@ static void ready(void) {
         pso[i] = f ? [dev newComputePipelineStateWithFunction:f error:&err] : nil;
         if (!pso[i]) rt_error("metal: cannot build an iops.metal pipeline");
     }
+    if (batch_log) fprintf(stderr, "tern: GPU batch kernels from %s\n", hand ? "tern/metal/iops.metal (hand-written)"
+                                                                      : "tern/gpu/iops.tern");
 }
 
 static id<MTLBuffer> grow(id<MTLBuffer> b, size_t need) {
