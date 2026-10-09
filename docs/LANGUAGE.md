@@ -2168,8 +2168,28 @@ and give it, summed over k as a left fold; qN: cast first. It dispatches on dtyp
 the existing kernels, with identical results: `trit @ int8` runs the table-lookup NEON BitLinear
 kernel (a transposed trit view: the transposed kernel; with `TERN_DEVICE=gpu` / `auto`, large
 batches the Metal kernels), `int8 @ int8` (and trit) products whose summed axis is contiguous in
-both operands (e.g. `x @ transpose(w)`, rows of both) use SDOT, the rest a threaded int64 / float
-loop (every output computed by one thread in the fixed order).
+both operands (e.g. `x @ transpose(w)`, rows of both) use SDOT, other integer products split both
+operands into int8 limbs (SDOT again) or, where every partial sum of a row stays below 2^53, sum in
+doubles (exact), reading any dtype and layout in place; floats a threaded loop (every output computed
+by one thread in the fixed order).
+
+`cast(a @ b, d)` with an integer product and d one of `trit int8 int16 int32` is the exact int64
+product saturated to d, as written; compiled, it is one call that stores d directly, so the (m, n)
+int64 result is never made (use it when the products provably fit, e.g. int8 dot products in int32).
+
+**Narrow dtypes.** int8 ... int32 saturate at every operation, so an expression on narrow tensors
+gives other numbers than the same expression on int64 ones. To keep a tensor narrow and compute as
+in int64, write the arithmetic on `cast(t, "int64")` and cast the result back: in one expression the
+casts fuse into the single pass (the int64 values exist only in registers), so only the narrow values
+are read and written (`examples/int_tensor.tern` stores every tensor of the training step this way).
+
+```tern
+let a = tensor([[100, -100], [127, 127]], "int8")
+print(cast(a @ a, "int16"), cast(a @ a, "int8"))
+# expect: <tensor int16 [2, 2]: [[-2700, -22700], [28829, 3429]]> <tensor int8 [2, 2]: [[-128, -128], [127, 127]]>
+let x = tensor([30000, -30000], "int16")
+print(x * 2, cast(rshr(cast(x, "int64") * 3, 1), "int32"))   # expect: <tensor int16 [2]: [32767, -32768]> <tensor int32 [2]: [45000, -45000]>
+```
 
 ```tern
 let w = tensor([[1, 0, -1], [1, 1, 1]], "trit")

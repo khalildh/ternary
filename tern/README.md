@@ -369,7 +369,8 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
 - **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
   may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
   (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer
-  products → a threaded int64 loop (operands made dense int64 first when needed); floats → a
+  products → int8 limbs + SDOT or exact doubles per row (stage 5 below; `TERN_MM_LIMBS=0` /
+  `TERN_MM_F64=0` at run time fall back to the threaded int64 loop, to compare); floats → a
   threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
   Accelerate's sgemm is not used: its summation order is unspecified, so it would break
   bit-identity (an opt-in fast float path is future work).
