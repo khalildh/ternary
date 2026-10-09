@@ -666,6 +666,15 @@ int64_t rt_shuffle(list_t *l) {
     return 0;
 }
 
+// ---- lists
+
+int64_t rt_list_pop(list_t *l) {  // pop(l): remove and return the last item
+    if (l->len == 0) rt_error("pop from an empty list");
+    int64_t v = l->items[--l->len];
+    l->items[l->len] = 0;  // the slot no longer keeps its object alive
+    return v;
+}
+
 // ---- time
 
 int64_t rt_now_unix(void) { return (int64_t)time(NULL); }

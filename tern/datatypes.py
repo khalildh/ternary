@@ -12,6 +12,8 @@ Shared by the interpreter and the compiler:
 - the prelude (`Option`, `Result` and helpers), available to every program.
 """
 
+from pathlib import Path
+
 from . import parser as P
 from .runtime import Logic, TernError, Trit, show
 
@@ -42,6 +44,9 @@ fn and_then_result(r, f) { return match r { Ok(x) => f(x), Err(e) => Err(e) } }
 fn ok(r) { return match r { Ok(x) => Some(x), Err(_) => None } }
 fn get_env(name) { if has_env(name) { return Some(env(name)) }; return None }
 """
+# sorting, list utilities, Deque, Heap, assertions (written in tern; see the file's header)
+PRELUDE += Path(__file__).with_name("prelude_lib.tern").read_text()
+PRELUDE_FILE = "<prelude>"  # the file name prelude positions carry (errors in it name their caller)
 
 
 def short(name):
@@ -467,16 +472,22 @@ def match_pattern(pat, v, binds):
 
 
 def with_prelude(prog):
-    """prog with the prelude's types and the prelude functions it uses (and does not define itself)
-    in front: for the compiler, which checks and compiles a whole program at once."""
-    pre = P.parse(PRELUDE)
+    """prog with the prelude's types and the prelude functions it uses (and does not define itself),
+    and the prelude functions those use, in front: for the compiler, which checks and compiles a
+    whole program at once."""
+    pre = P.parse(PRELUDE, PRELUDE_FILE)
     defined = set()
     for s in prog.stmts:
         if isinstance(s, (P.Func, P.Let)):
             defined.add(s.name)
         elif isinstance(s, P.LetPat):
             defined.update(v.name for v in pattern_vars(s.pattern))
-    used = {n.name for n in nodes(prog) if isinstance(n, P.Name)}
-    keep = [s for s in pre.stmts
-            if isinstance(s, P.TypeDecl) or (isinstance(s, P.Func) and s.name in used and s.name not in defined)]
-    return P.Block(prog.pos, keep + prog.stmts)
+    funcs = {s.name: s for s in pre.stmts if isinstance(s, P.Func)}
+    keep, todo = set(), [n.name for n in nodes(prog) if isinstance(n, P.Name)]
+    while todo:  # the prelude functions prog uses, and the ones they use
+        name = todo.pop()
+        if name in funcs and name not in keep and name not in defined:
+            keep.add(name)
+            todo.extend(n.name for n in nodes(funcs[name]) if isinstance(n, P.Name))
+    stmts = [s for s in pre.stmts if isinstance(s, P.TypeDecl) or (isinstance(s, P.Func) and s.name in keep)]
+    return P.Block(prog.pos, stmts + prog.stmts)
