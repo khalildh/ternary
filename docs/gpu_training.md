@@ -11,6 +11,10 @@ TERN_DEVICE=gpu  ./train_int ...   # every routed product and tern GPU op on the
 TERN_DEVICE=cpu  ./train_int ...   # default: CPU only
 ```
 
+`TERN_METAL_MMA=0` runs the BitLinear products on the older integer kernels (`mm_*`, `gemm_i8`)
+instead of the matrix units (same bits; for A/B timing). `TERN_METAL_MMA_SPLIT=n` caps
+outer_acc8's split of the tokens over threadgroups (tests use 1).
+
 `TERN_METAL_LOG=1` prints one line per GPU product (wall, encode and GPU time);
 `TERN_GPU_LOG=1` one per tern `gpu parallel for`. `TERN_PARALLEL=cpu` runs the tern GPU loops on
 the CPU cores instead (same bits).
@@ -19,9 +23,9 @@ the CPU cores instead (same bits).
 
 | op (per step) | on the GPU as | written in | `auto` uses the GPU from |
 |---|---|---|---|
-| `ibitlinear_seq` (BitLinear forward) | `mm_*` ternary matmul (tern/metal/matmul.metal) + the CPU rescale | hand-written Metal | 2^30 multiply-adds (91M: yes; smoke: no) |
-| `matvec_t` (dx = Wᵀe) | `transpose_idx` + `mm_*` (`rt_matmul_t_gpu`) | hand-written Metal | 2^26 |
-| `outer_acc8` (int8 dW = Σ_t e_t ⊗ x_t) | `gemm_i8` (tern/metal/igemm.metal; int32 sums like the CPU's SDOT) | hand-written Metal | 2^27 |
+| `ibitlinear_seq` (BitLinear forward) | `mma_rs`: trits × int8 on the 8 × 8 simdgroup matrix units (half inputs, float sums flushed into int32 before 2^24), the rescale + saturation in the kernel (tern/metal/imma.metal) | hand-written Metal | 2^27 multiply-adds (91M: all; smoke: gate / up / down) |
+| `matvec_t` (dx = Wᵀe) | `mma_i64` on the matrix units (W decoded to half in the needed orientation; no transpose kernel) | hand-written Metal | 2^24 |
+| `outer_acc8` (int8 dW = Σ_t e_t ⊗ x_t) | `mma_i64_km` / `mma_part_km` + `mma_sum` on the matrix units: int32 sums wrapping like the CPU's SDOT, flushed every 1024 tokens; T split over threadgroups when the output has few tiles | hand-written Metal | 2^25 |
 | `ihead_loss` (head + loss + dlogits, fused; the trainer's call) | `head_logits_i32` (int8 GEMM on the 8 × 8 simdgroup float matrices, exact integer partial sums < 2^24; rescale + saturation in the kernel) into a GPU-only int32 scratch, then `head_loss` (one threadgroup per row: max, sum, loss, dlogits), **one command buffer** | hand-written Metal (tern/metal/ihead.metal) | 2^26 |
 | `ihead_seq` (tied int8 head logits) | `head_logits_i64` (as above, int64 logits) | hand-written Metal | 2^26 |
 | `ihead_bwd` (dh and dE) | `head_bwd_b8` + `head_bwd_b64`: the scaled terms in three 13-bit pieces on the simdgroup float matrices, int64 sums per slice of 16, K split over threadgroups; dlogits range-checked in the kernels; terms ≥ 2^38: `gemm_s_b8` + `gemm_s` (int64) | hand-written Metal | 2^26 |
@@ -48,6 +52,18 @@ error messages stay the CPU's. The tern-written ops are chosen in train_int.tern
   == GPU; and 3-step micro-model trainings (int8 and ternary dW errors) with `TERN_DEVICE=gpu` and
   `cpu`: log (losses, flips, saturations, changes, evals), all 71 model arrays and all 28
   trit-state arrays identical to tern/intref_trainstep.py.
+- The matrix-unit products (tests/gpu_mma.tern; tern/metal/imma.metal): `ibitlinear_seq`,
+  `matvec_t`, `outer_acc8`, `matmul`, `matmul_t` with `gpu` == `cpu` == `gpu` with the older
+  kernels (`TERN_METAL_MMA=0`) == the interpreter on T = 33 … 515, widths 40 … 1056, ffn 52 … 333
+  (none a multiple of the 64 × 64 tiles or 32-term K slices); extremes (rows of ±127 / −128, the
+  rescale saturating); long sums: `matvec_t` over 140000 rows (> 131072 = 2^24 / 128 terms per float
+  accumulator) and `outer_acc8` over 1100 and 140000 tokens (> 1024 = 2^24 / 2^14 per flush; odd
+  127² products; (−128)² sums landing exactly on 2^24; at 140000 tokens the int32 sums wrap, checked
+  against the wrapped closed forms), with and without the K split (`TERN_METAL_MMA_SPLIT=1`).
+  Disabling either flush (made 100x longer) fails these tests: the matrix unit rounds past 2^24.
+  Range errors (int8 inputs, the rescale's |acc| < 2^19) are the CPU's, in its order. On hardware,
+  all 65536 int8 × int8 products through `simdgroup_half8x8` → float are exact (half holds every
+  8-bit integer; the products are formed and summed in float), so half inputs are used.
 - The head and loss kernels (tests/gpu_head_loss.tern): `ihead_seq`, `ihead_loss` (== `iloss_seq`
   of `ihead_seq`, every field) and `ihead_bwd` with `gpu` == `auto` == `cpu` == the interpreter on
   vocab 40, 67, 131, N = 5 … 130, D = 24 … 1056; int8 extremes, targets 0 and V − 1, logits
@@ -133,7 +149,39 @@ The gap between wall and GPU time is queueing behind other GPU work on this shar
 Smoke steps (40 steps, `auto`, A/B alternated, load 10–15): 0.44–0.45 s → 0.38–0.39 s per step
 (≈ 9,200 → 10,700 tokens/s); at load 60–100 the same pair measured 1.7–3.2 s → 0.7–2.6 s.
 
-**Products, GPU vs multicore CPU** (one 2048 × 768 BitLinear, µs, GPU incl. submission):
+**Matrix-unit products** (examples/bench_mma.tern, T = 4096, first layer's q / gate / down, best of
+7 calls, µs, `TERN_DEVICE=gpu`, old = `TERN_METAL_MMA=0` (the `mm_*` / `gemm_i8` kernels, the
+forward's rescale on the CPU), two alternated rounds, load average 24–32; GPU = kernel time from
+`TERN_METAL_LOG`, conversions to half included):
+
+| shape (out × in) | fwd old → new (GPU) | matvec_t old → new (GPU) | outer_acc8 old → new (GPU) |
+|---|---|---|---|
+| 768 × 768 | 5034–7252 → 2238–2310 (2.5 → 0.92 ms) | 4203–4314 → 2355–2993 (2.2 → 0.91 ms) | 7617–8351 → 2468–2580 (5.0 → 1.05 ms) |
+| 2048 × 768 | 12448–14368 → 4022–4435 (6.8 → 2.15 ms) | 11205–11554 → 4389–4502 (6.4 → 2.4 ms) | 17200–17586 → 5050–5282 (11.8 → 2.57 ms) |
+| 768 × 2048 | 12333–13153 → 3967–4517 (7.1 → 2.4 ms) | 10198–10935 → 5438–5721 (6.2 → 2.13 ms) | 18214–19229 → 4700–5042 (11.8 → 2.57 ms) |
+| 128 × 128 (smoke) | 1207–1251 → 530–667 (0.07 → 0.06 ms) | 674–841 → 578–692 (0.065 → 0.067 ms) | 1968–2197 → 454–528 (1.32 → 0.08 ms) |
+| 352 × 128 | 1698–1912 → 709–794 (0.17 → 0.12 ms) | 1324–1393 → 934–969 (0.165 → 0.17 ms) | 2265–2437 → 796–848 (1.32 → 0.18 ms) |
+| 128 × 352 | 1380–2170 → 738–783 (0.19 → 0.15 ms) | 779–1374 → 958–1832 (0.16 → 0.12 ms) | 2535–2764 → 958–1069 (1.32 → 0.19 ms) |
+
+At 91M the GEMM runs at ~6 TFLOPS-equivalent (6.4 G multiply-adds in 2.1 ms); the kernel time drops
+2.7–3x (ternary) and 4.6x (dW), and the wall time per call ~3x; the rest of each call is submission
+and queueing on the shared GPU (~1.5–3 ms here). At smoke sizes the ternary kernels were already
+latency-bound; dW gains 7–16x on the GPU. New `auto` thresholds from short per-call timings against
+the multicore CPU (bench_mma at T = 64 … 4096; break-even ~2^27.5 forward, ~2^24 matvec_t,
+~2^24.5–2^26 outer_acc8): 2^27, 2^24, 2^25 (were 2^30, 2^26, 2^27).
+
+Training steps (`phase2.check_train_int train`, `TERN_DEVICE=auto`, old = main before this change,
+alternated back to back; logs, final models and trit states identical old vs new):
+
+| preset | old s/step | new s/step | load average |
+|---|---|---|---|
+| smoke (40 steps, 16 × 256) | 0.428*, 0.218, 0.220 | 0.201, 0.185, 0.186 | 52 → 29 |
+| 91M (3 steps incl. step 1's statistics pass) | 12.6, 18.3, 12.0, 9.8, 10.3 | 18.7, 8.7, 7.2, 7.7, 10.0 | 30 → 8 |
+
+(*) first run, at load 52. Smoke: ~15 % faster (≈ 18,700 → 22,000 tokens/s). 91M: medians 12.0 → 8.7
+s/step (~1.4x), with a large spread from other jobs on the machine.
+
+**Products, GPU vs multicore CPU** (before the matrix-unit kernels) (one 2048 × 768 BitLinear, µs, GPU incl. submission):
 
 | T | fwd CPU / GPU | matvec_t CPU / GPU | outer_acc8 CPU / GPU |
 |---|---|---|---|
@@ -143,9 +191,8 @@ Smoke steps (40 steps, `auto`, A/B alternated, load 10–15): 0.44–0.45 s → 
 | 1024 | 3714 / 3740 | 19385 / 2770 | 9543 / 5312 |
 | 4096 | 11831 / 13183 | 85162 / 10382 | 52427 / 15999 |
 
-Hence the `auto` thresholds: matvec_t from ~2^26 multiply-adds, outer_acc8 from ~2^27; the
-BitLinear forward's NEON table-lookup kernel keeps up with the GPU in isolation, but inside the
-91M step (CPU busy with everything else) the GPU forward measured faster, hence 2^30. The int64
+Hence the former `auto` thresholds (matvec_t 2^26, outer_acc8 2^27, forward 2^30); the
+matrix-unit kernels above moved them down. The int64
 head GEMMs replace scalar CPU loops and win by far at vocabulary 8192 (smoke: the head was ~70 %
 of the CPU step).
 
