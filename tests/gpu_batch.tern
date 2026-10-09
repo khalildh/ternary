@@ -1,0 +1,232 @@
+# GPU batches (docs/gpu_training.md "Batches"; tern/rt_gpu_batch.m): every batch-aware builtin queued in
+# one batch (a forward and backward like the trainer's step, on one model's layer 0), its results
+# checked after gpu_batch_end. Run with TERN_DEVICE=cpu (no batch: the CPU builtins), gpu and auto (the
+# queued GPU kernels); the printed checksums must match each other and the interpreter
+# (tests/test_gpu_training.py). Arguments: model.npz T mode
+#   mode 0: random activations, residuals and errors
+#   mode 1: extremes: residuals at +-(2^31 - 1) (adds saturate, counted where the CPU counts), errors
+#           at +-(2^31 - 1), rows of zeros and single values, idot sums beyond 2^62 (clamped), an
+#           attention gradient given from outside the batch (range-checked on the CPU)
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let mode = num(argv[2])
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+
+fn mod(a, n) {
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn fdiv(a, n) { return (a - mod(a, n)) / n }
+
+let I32 = 2147483647
+
+fn acts(n, w, salt) {
+    let x = ints_zeros(n * w)
+    parallel for i in 0..n * w { x[i] = rnd(i, salt, 6000000) - 3000000 }
+    return x
+}
+
+# residuals: mode 1 rows near +-(2^31 - 1), and rows of zeros
+fn resid(n, w, salt) {
+    let x = ints_zeros(n * w)
+    parallel for i in 0..n * w {
+        let v = rnd(i, salt, 2000000) - 1000000
+        if mode == 1 {
+            let k = mod(fdiv(i, w), 4)
+            if k == 0 { v = I32 - rnd(i, salt, 1000) }
+            if k == 1 { v = 0 - I32 + rnd(i, salt, 1000) }
+            if k == 2 { v = 0 }
+        }
+        x[i] = v
+    }
+    return x
+}
+
+# errors: mode 0 |e| < 2^24; mode 1 per row: random int32, +-(2^31 - 1), zeros, one value, tiny values
+fn errors(n, w, salt) {
+    let e = ints_zeros(n * w)
+    parallel for i in 0..n * w {
+        let v = rnd(i, salt, 33554430) - 16777215
+        if mode == 1 {
+            let t = fdiv(i, w)
+            let k = mod(t, 6)
+            if k == 0 { v = (rnd(i, salt, 65534) - 32767) * 65537 }
+            if k == 1 {
+                v = I32
+                if mod(i, 2) == 1 { v = 0 - I32 }
+            }
+            if k == 2 { v = 0 }
+            if k == 3 {
+                v = 0
+                if mod(i, w) == mod(t, w) { v = 0 - 1000003 }
+            }
+            if k == 4 { v = rnd(i, salt, 6) - 3 }
+        }
+        e[i] = v
+    }
+    return e
+}
+
+let names = []
+let vals = []
+fn keep(name, v) {
+    push(names, name)
+    push(vals, v)
+}
+
+let D = len(M.norm)
+let L = M.layers[0]
+let F = len(L.mlp_subln)
+let H = M.n_heads
+let V = len(iembed_get(M).b)
+let EMPTY = ints_zeros(0)
+let tok = ints_zeros(T)
+let tgt = ints_zeros(T)
+for t in 0..T {
+    tok[t] = rnd(t, 11, V - 1)
+    tgt[t] = rnd(t, 12, V - 1)
+}
+if mode == 1 { tgt[0] = V - 1 }
+let x0 = resid(T, D, 3)
+let e1 = errors(T, D, 5)
+let ef = errors(T, F, 6)
+let dO_ext = errors(T, D, 7)  # an attention gradient made outside the batch
+let DD = ints_zeros(16)
+let FL = ints_zeros(3)
+let st = train_state(L.k.w, 77)
+let s0 = isat_count()
+
+gpu_batch_begin()
+# forward
+let x = iadd(x0, iembed_seq(M, tok))
+keep("iadd", x)
+let h = inorm_seq(x, L.attn_norm)
+keep("inorm_seq q", h.q)
+keep("inorm_seq a", h.a)
+keep("inorm_seq rms", h.rms)
+let q = irope_seq(ibitlinear_seq(L.q, h), D, T, H, M.rope)
+let k = irope_seq(ibitlinear_seq(L.k, h), D, T, H, M.rope)
+let v = ibitlinear_seq(L.v, h)
+keep("q", q)
+keep("k", k)
+keep("v", v)
+let A = iattend_seq(q, k, v, D, T, H)
+keep("attn out", A.out)
+keep("attn mx", A.mx)
+keep("attn sum", A.sum)
+let ho = inorm_seq(A.out, L.attn_subln)
+let x2 = ibitlinear_res(L.o, ho, x)
+keep("ibitlinear_res", x2)
+let hm = inorm_seq(x2, L.mlp_norm)
+let G3 = ibitlinear_glu(L.gate, L.up, hm, M.silu, 6)
+keep("glu gate", G3.a)
+keep("glu up", G3.b)
+keep("glu g", G3.c)
+let g2 = imul(isilu(G3.a, M.silu), G3.b, 9)
+keep("imul isilu", g2)
+let hd = inorm_seq(G3.c, L.mlp_subln)
+let x3 = iadd(x2, ibitlinear_seq(L.down, hd))
+let hf = inorm_seq(x3, M.norm)
+let loss = ihead_loss(M, hf, tgt)
+keep("loss", loss.loss)
+keep("lmx", loss.lmx)
+keep("lsum", loss.lsum)
+keep("dlogits", loss.dlogits)
+
+# backward
+let hb = ihead_bwd(M, hf.q, hf.a, loss.dlogits)
+keep("ihead_bwd dh", hb.a)
+keep("ihead_bwd dE", hb.b)
+let r = inorm_bwd(x3, M.norm, iaddc(hb.a, e1))
+keep("inorm_bwd dx", r.a)
+keep("inorm_bwd dg", r.b)
+let dx = r.a
+idot_into(DD, 0, dx, x3, 24)
+idot_into(DD, 1, dx, x2, 0)
+idot_into(DD, 2, hb.a, e1, 7)
+let Gd = ibitlinear_bwd(L.down, dx, hd, 4294967298, 9, 1, EMPTY)
+keep("bwd down dx", Gd.a)
+keep("bwd down dW", Gd.b)
+let r2 = inorm_bwd(G3.c, L.mlp_subln, iaddc(Gd.a, ef))
+keep("inorm_bwd 2", r2.a)
+keep("inorm_bwd 2 dg", r2.b)
+let mb = imul_bwd(isilu(G3.a, M.silu), G3.b, r2.a, 11, 11)
+keep("imul_bwd a", mb.a)
+keep("imul_bwd b", mb.b)
+let dgate = isilu_bwd(G3.a, mb.a, M.silu)
+keep("isilu_bwd", dgate)
+idot_into(DD, 3, dgate, G3.a, 16)
+idot_into(DD, 4, mb.b, G3.b, 16)
+let Gg = ibitlinear_bwd(L.gate, dgate, hm, 4294967298, 11, 1, EMPTY)
+let Gu = ibitlinear_bwd(L.up, mb.b, hm, 4294967298, 13, 1, Gg.a)
+keep("bwd gate+up dx", Gu.a)
+keep("bwd up dW", Gu.b)
+let dq_o = matvec_t(L.o.w, iqerr8(dx, T, 5, 6).a)  # (iqerr8: not batch-aware: the queued work is run first)
+keep("matvec_t", dq_o)
+let r3 = inorm_bwd(A.out, L.attn_subln, iaddc(dx, Gu.a))
+let dO = r3.a
+if mode == 1 { dO = dO_ext }
+let ab = iattn_bwd(q, k, v, dO, D, T, H)
+keep("iattn_bwd dq", ab.a)
+keep("iattn_bwd dk", ab.b)
+keep("iattn_bwd dv", ab.c)
+idot_into(DD, 5, ab.a, q, 16)
+let dq = irope_bwd(ab.a, D, T, H, M.rope)
+let dk = irope_bwd(ab.b, D, T, H, M.rope)
+keep("irope_bwd q", dq)
+keep("irope_bwd k", dk)
+let dW8 = outer_acc8(iqerr8w(dk, h.a, 3, 4), h.q, D)
+keep("outer_acc8", dW8)
+# the trit update: the first step on the CPU (it needs this step's statistics), then queued
+let it = 0
+while it < 3 {
+    let Gk = ibitlinear_bwd(L.k, dk, h, 99, 2 * it, 1, EMPTY)
+    trit_update_into(L.k.w, st, Gk.b, 30000 + it, 600, FL, it)
+    it = it + 1
+}
+if mode == 1 {  # idot beyond +-2^62: clamped
+    let big = ints_zeros(9)
+    for i in 0..9 { big[i] = I32 + 1 }
+    let nbig = ints_zeros(9)
+    for i in 0..9 { nbig[i] = 0 - I32 - 1 }
+    idot_into(DD, 6, big, big, 0)
+    idot_into(DD, 7, big, nbig, 0)
+    idot_into(DD, 8, big, nbig, 62)
+}
+gpu_batch_end()
+
+let sat = isat_count()
+for i in 0..len(names) {
+    let w = vals[i]
+    print(names[i], len(w), parallel sum j in 0..len(w) { w[j] * (bit_and(j * 40503, 65535) + 1) })
+}
+fn show(name, v) {
+    let s = name
+    for e in v { s = s + " " + str(e) }
+    print(s)
+}
+show("idot", DD)
+show("flips", FL)
+show("train_stats", train_stats(st))
+let acc = acc_ints(st)
+print("trit state", parallel sum j in 0..len(acc) { acc[j] * (bit_and(j * 40503, 65535) + 1) })
+let w = trits_ints(L.k.w)
+print("weights", parallel sum j in 0..len(w) { w[j] * (bit_and(j * 40503, 65535) + 1) })
+print("saturations", sat)

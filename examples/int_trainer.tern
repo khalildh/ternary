@@ -236,6 +236,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
     # forward loss only (evaluation): sum of the per-token Q16 losses
     fn eval_loss(tok, tgt) {
         let x = iembed_seq(M, tok)
+        if BATCH { gpu_batch_begin() }
         let l = 0
         while l < NL {
             let L = M.layers[l]
@@ -249,7 +250,9 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             x = bl_res(L.down, inorm_seq(G3.2, L.mlp_subln), x)
             l = l + 1
         }
-        return sum(ihead_loss(M, inorm_seq(x, M.norm), tgt).loss)
+        let loss = ihead_loss(M, inorm_seq(x, M.norm), tgt)
+        if BATCH { gpu_batch_end() }
+        return sum(loss.loss)
     }
 
     fn evaluate() {
