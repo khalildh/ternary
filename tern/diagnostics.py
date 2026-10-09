@@ -257,6 +257,13 @@ HINTS = [
                                        "'-' if a comes first, '0' if equal, '+' if b comes first (like `a <=> b`)."),
     (r"pop from an empty list", "check `len(l) > 0` before `pop(l)`; deque_pop_* and heap_pop return None instead."),
     (r"slice\((-?\d+), (-?\d+)\) out of range", "slice(l, lo, hi) copies l[lo..hi) and needs 0 <= lo <= hi <= len(l)."),
+    (r"(rand_int|secure_int)\((-?\d+), (-?\d+)\): empty range", lambda m, *_: (
+        f"{m.group(1)}(lo, hi) is inclusive and needs lo <= hi; here lo = {m.group(2)} > hi = {m.group(3)}. "
+        "Swap the arguments, or check the range first.")),
+    (r"secure_bytes\((-?\d+)\): negative length", "secure_bytes(n) returns n random bytes and needs n >= 0."),
+    (r"TERN_SEED=(.+?) is not an integer seed", "the TERN_SEED environment variable fixes the default random "
+                                                "seed and must be a decimal int (e.g. TERN_SEED=5); unset it for "
+                                                "an OS-seeded generator."),
     (r"assert(ion|_eq|_ne|_list_eq) failed", "an assertion in the program failed; the message names the values / "
                                              "condition (run the tests with `python -m tern.test file.tern`)."),
     # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)

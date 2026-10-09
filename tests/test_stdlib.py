@@ -319,6 +319,8 @@ ERRORS = [
     'print(len(split("abc", "")))',
     'print(replace("abc", "", "x"))',
     'print(rand_int(5, 1))',
+    'print(secure_int(5, 1))',
+    'print(len(secure_bytes(-1)))',
     'print(read_file("/nonexistent/dir/file.txt"))',
     'print(len(read_lines("/nonexistent/file.txt")))',
     'write_file("/nonexistent/dir/file.txt", "x")',
@@ -348,6 +350,13 @@ def test_file_errors(tmp_path):
     assert same(src, tmp_path, [str(tmp_path)]) == ("5\n", 0)
 
 
+def test_read_bytes_values_are_ints(tmp_path):
+    """read_bytes' elements are plain ints: comparisons and arithmetic on them work."""
+    (tmp_path / "b.bin").write_bytes(b"\x00\x7f\xff")
+    src = 'let b = read_bytes(args()[0])\nlet n = 0\nfor x in b { if x >= 100 { n = n + x } }\nprint(n, b[1] < 128)'
+    assert same(src, tmp_path, [str(tmp_path / "b.bin")]) == ("382 true\n", 0)
+
+
 @pytest.mark.parametrize("src, msg", [
     ('print("a" - "b")', "'-' is not defined on str"),
     ('print("a" * 2)', "type mismatch"),
@@ -359,6 +368,8 @@ def test_file_errors(tmp_path):
     ('print(format(1))', "type mismatch"),
     ('print(join([1], ","))', "type mismatch"),
     ("print(rand_int(1))", r"rand_int\(\) takes 2 arguments"),
+    ('print(secure_int("a", 2))', "type mismatch"),
+    ("print(secure_bytes(1.5))", "type mismatch"),
 ])
 def test_compile_errors(src, msg):
     with pytest.raises(TernError, match=msg):
@@ -455,6 +466,7 @@ def test_libm_is_python_math():
 def test_splitmix_reference():
     """rand_seed(0) seeds xoshiro256** with splitmix64(0)'s first four outputs."""
     r = Rng()
+    r.seed(0)
     assert r.s[0] == 0xE220A8397B1DCDAF
     assert r.s[1] == 0x6E789E6AA1B965F4
 
@@ -486,18 +498,138 @@ def test_random_sequences(seed, tmp_path):
     assert len({r[1] for r in rows}) > 40
 
 
-def test_random_default_seed_and_reseed(tmp_path):
-    src = """
-    let a = rand_int(0, 1000000)
-    rand_seed(0)
-    let b = rand_int(0, 1000000)
-    rand_seed(5)
-    let c = rand_float()
-    rand_seed(5)
-    print(a == b, c == rand_float(), a)
-    """
-    out, code = same(src, tmp_path)
-    assert out.startswith("true true ")
+RAND_SRC = """
+print(rand_int(0, INT_MAX), rand_int(-INT_MAX, INT_MAX), rand_float())
+let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+shuffle(xs)
+print(xs[0], xs[9])
+"""
+
+
+def no_seed_env():
+    return {k: v for k, v in os.environ.items() if k != "TERN_SEED"}
+
+
+def interpret_env(src, monkeypatch, seed):
+    with monkeypatch.context() as m:
+        if seed is None:
+            m.delenv("TERN_SEED", raising=False)
+        else:
+            m.setenv("TERN_SEED", seed)
+        return interpret(src)
+
+
+def test_random_os_seeded_by_default(tmp_path, monkeypatch):
+    """Without rand_seed and TERN_SEED, every run draws a fresh seed from the OS."""
+    a, b = (interpret_env(RAND_SRC, monkeypatch, None) for _ in range(2))
+    assert a[1] == b[1] == 0 and a[0] != b[0]
+    c, d = (native(RAND_SRC, tmp_path, env=no_seed_env()) for _ in range(2))
+    assert c[1] == d[1] == 0 and c[0] != d[0] and c[0] != a[0]
+
+
+def test_random_tern_seed(tmp_path, monkeypatch):
+    """TERN_SEED=5 fixes the default seed: rand_seed(5), in both implementations."""
+    want = interpret_env("rand_seed(5)\n" + RAND_SRC, monkeypatch, None)
+    assert interpret_env(RAND_SRC, monkeypatch, "5") == want
+    assert native(RAND_SRC, tmp_path, env=dict(no_seed_env(), TERN_SEED="5")) == want
+    assert interpret_env(RAND_SRC, monkeypatch, "-12") == interpret_env("rand_seed(-12)\n" + RAND_SRC, monkeypatch, None)
+    assert interpret_env(RAND_SRC, monkeypatch, "6") != want
+
+
+def test_random_rand_seed_overrides_tern_seed(tmp_path, monkeypatch):
+    src = "rand_seed(1)\n" + RAND_SRC + "rand_seed(1)\n" + RAND_SRC
+    want = interpret_env(src, monkeypatch, None)
+    lines = want[0].splitlines()
+    assert lines[:2] == lines[2:]
+    for seed in ("5", "77"):
+        assert interpret_env(src, monkeypatch, seed) == want
+        assert native(src, tmp_path, env=dict(no_seed_env(), TERN_SEED=seed)) == want
+    # reseeding later in the program: the first draw used the default seed, rand_seed(5) restarts
+    src = "let a = rand_int(0, 1000000)\nrand_seed(5)\nlet b = rand_int(0, 1000000)\nprint(a == b)\n"
+    assert interpret_env(src, monkeypatch, "5") == ("true\n", 0)
+    assert native(src, tmp_path, env=dict(no_seed_env(), TERN_SEED="5")) == ("true\n", 0)
+
+
+@pytest.mark.parametrize("seed", ["x", "1.5", "0x10", "99999999999999999999", "6078832729528464401", " 5"])
+def test_random_bad_tern_seed(seed, tmp_path, monkeypatch):
+    out, code = interpret_env(RAND_SRC, monkeypatch, seed)
+    assert code == 1
+    assert native(RAND_SRC, tmp_path, env=dict(no_seed_env(), TERN_SEED=seed)) == (out, code)
+    with monkeypatch.context() as m:
+        m.setenv("TERN_SEED", seed)
+        with pytest.raises(TernError, match="is not an integer seed"):
+            Interpreter(out=lambda s: None).run(RAND_SRC)
+    # a program that seeds explicitly never reads TERN_SEED
+    assert interpret_env("rand_seed(3)\n" + RAND_SRC, monkeypatch, seed)[1] == 0
+
+
+SECURE_SRC = """
+let n = parse_int(args()[0])
+let counts = [0, 0, 0, 0, 0, 0]
+let lo = INT_MAX
+let hi = -INT_MAX
+let i = 0
+while i < n {
+    let v = secure_int(1, 6)
+    counts[v - 1] = counts[v - 1] + 1
+    let w = secure_int(-INT_MAX, INT_MAX)
+    if w < lo { lo = w }
+    if w > hi { hi = w }
+    i = i + 1
+}
+print(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5])
+print(lo < -INT_MAX / 2, hi > INT_MAX / 2, secure_int(7, 7), secure_int(-3, -3))
+let b = secure_bytes(n)
+let bc = [0, 0, 0, 0]
+let bmin = 255
+let bmax = 0
+for x in b {
+    let k = 0
+    if x >= 64 { k = 1 }
+    if x >= 128 { k = 2 }
+    if x >= 192 { k = 3 }
+    bc[k] = bc[k] + 1
+    if x < bmin { bmin = x }
+    if x > bmax { bmax = x }
+}
+print(len(b), bmin, bmax, bc[0], bc[1], bc[2], bc[3], len(secure_bytes(0)))
+rand_seed(1)
+let s1 = secure_int(0, INT_MAX)
+rand_seed(1)
+print(s1 != secure_int(0, INT_MAX))
+"""
+
+
+def check_secure(out, n):
+    lines = out.splitlines()
+    counts = [int(x) for x in lines[0].split()]
+    assert sum(counts) == n and all(abs(c - n / 6) < n / 12 for c in counts)
+    assert lines[1] == "true true 7 -3"
+    f = lines[2].split()
+    assert int(f[0]) == n and 0 <= int(f[1]) <= 3 and 252 <= int(f[2]) <= 255
+    assert all(abs(int(c) - n / 4) < n / 8 for c in f[3:7]) and f[7] == "0"
+    assert lines[3] == "true"
+
+
+def test_secure_random(tmp_path):
+    """secure_int / secure_bytes: unseedable OS randomness, so only ranges and rough uniformity."""
+    n = 6000
+    out, code = interpret(SECURE_SRC, [str(n)])
+    assert code == 0, out
+    check_secure(out, n)
+    out2, code = native(SECURE_SRC, tmp_path, [str(n)])
+    assert code == 0, out2
+    check_secure(out2, n)
+    assert out != out2
+
+
+def test_secure_random_reference():
+    from tern.stdlib import secure_bytes, secure_int
+    assert {secure_int(0, 2) for _ in range(300)} == {0, 1, 2}
+    big = [secure_int(-10**18, 10**18) for _ in range(200)]
+    assert len(set(big)) == 200 and min(big) < -10**17 and max(big) > 10**17
+    v = list(secure_bytes(4096).values)
+    assert len(v) == 4096 and min(v) >= 0 and max(v) <= 255 and len(set(v)) > 200
 
 
 def test_random_distribution():
