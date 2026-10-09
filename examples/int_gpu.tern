@@ -46,10 +46,11 @@ fn rshr(v, s) {
     return v
 }
 
-fn sat32(v) { return max(-2147483648, min(2147483647, v)) }
+# symmetric, as tern/intref_bwd.py satc: never -2^31 (a valid error-quantizer input)
+fn sat32(v) { return max(-2147483647, min(2147483647, v)) }
 
 fn is_sat(v) {
-    if v > 2147483647 | v < -2147483648 { return 1 }
+    if v > 2147483647 | v < -2147483647 { return 1 }
     return 0
 }
 

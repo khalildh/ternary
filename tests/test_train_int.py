@@ -45,10 +45,12 @@ def setup(tmp_path, steps, err_dw, B_=2, T=16, **kw):
 
 
 @native
-@pytest.mark.parametrize("err_dw,params", [(S.ERR_DW_INT8, S.PARAMS_INT), (S.ERR_DW_TERNARY, S.PARAMS_INT),
-                                           (S.ERR_DW_INT8, S.PARAMS_SIGNSGD)])
-def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params):
-    m, hp, out, data = setup(tmp_path, 3, err_dw, params=params, lr_embed=65536, lr_gain=300, lr_scale=20000)
+@pytest.mark.parametrize("err_dw,params,extra", [
+    (S.ERR_DW_INT8, S.PARAMS_INT, {}), (S.ERR_DW_TERNARY, S.PARAMS_INT, {}), (S.ERR_DW_INT8, S.PARAMS_SIGNSGD, {}),
+    (S.ERR_DW_INT8, S.PARAMS_INT, dict(nolag=0, clip=0, scale_group=0)),  # the earlier SR configuration
+    (S.ERR_DW_INT8, S.PARAMS_INT, dict(lr=8000000, scale_min=200000))])  # scales held at a floor  # the largest lr the Q24 scales allow
+def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params, extra):
+    m, hp, out, data = setup(tmp_path, 3, err_dw, params=params, lr_embed=65536, lr_gain=300, lr_scale=20000, **extra)
     ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)
     assert ref_log.count("step") == 3
     for mode in ("interp", "compiled"):
@@ -71,6 +73,29 @@ def test_loss_decreases(tmp_path, params, lr):
     # the saved checkpoint loads as an integer model
     z = np.load(out / "model_out.npz")
     assert z["embed.q"].shape == (VOCAB, 32) and int(z["n_layers"]) == 2
+
+
+def test_clipping_is_exercised(tmp_path):
+    """On the test model the non-ternary gradient norm exceeds 1 (mean loss): gmul < 2^16, as MLX would clip."""
+    m, hp, out, data = setup(tmp_path, 3, S.ERR_DW_INT8)
+    tr = S.Trainer(m, hp, data)
+    for _ in range(2):
+        tr.step()
+        assert 0 < tr.last_gmul < 1 << 16
+
+
+def test_scale_grad_and_clip_units():
+    # dot = scale dL/dscale: Q19 for q, Q16 for o; dL/dscale in Q16, rounded half away from zero
+    assert S.scale_grad(3 << 19, 1 << 24, "q") == 3 << 16 and S.scale_grad(-(3 << 16), 1 << 23, "o") == -(6 << 16)
+    assert S.scale_grad(1, 3, "o") == round((1 << 24) / 3) and S.scale_grad(-1, 3, "o") == -round((1 << 24) / 3)
+    assert S.scale_grad(1 << 40, 1, "o") == (1 << 31) - 1
+    # norm in Q8 of the sum loss: N tokens, mean-loss norm 2 -> factor 1/2
+    N = 4
+    ge = np.zeros(3, np.int64)
+    ge[0] = 2 * N << 20  # embedding unit Q20: a mean-loss gradient of 2
+    assert S.clip_gmul(N, ge, [np.zeros(2, np.int64)], np.zeros(1, np.int64)) == 1 << 15
+    ge[0] = N << 20  # norm exactly 1: no clipping
+    assert S.clip_gmul(N, ge, [], np.zeros(1, np.int64)) == 1 << 16
 
 
 def test_schedule_shape():

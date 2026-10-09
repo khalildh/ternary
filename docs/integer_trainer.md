@@ -14,6 +14,7 @@ integers only, written in tern. It assembles the batched forward + tape
 | tern program | `examples/train_int.tern` (interpreted and compiled) |
 | builtins | `tern/intops_step.py` (interpreter), `tern/rt_int_step.c` (compiled) |
 | checks, runs, MLX comparison, generation | `phase2/check_train_int.py` |
+| one-step gradient / update comparison with MLX | `phase2/grad_compare.py` |
 | tests | `tests/test_train_int.py` |
 
 ## One step
@@ -29,7 +30,8 @@ backward   ihead_bwd → inorm_bwd(final norm) → per layer, top down:
              → inorm_bwd(mlp_norm), dx += · → o⁻ → inorm_bwd(attn_subln) → iattn_bwd → irope_bwd (q, k)
              → q⁻ + k⁻ + v⁻ → inorm_bwd(attn_norm), dx += ·
            → iembed_bwd(head dE, tokens, dx)
-params     integer SR rule for embedding, gains, BitLinear scales (below)
+params     integer SR rule for embedding, gains, BitLinear scales (below): normalizer without lag,
+           one global integer gradient-norm clip factor, all BitLinear scales one tensor
 ```
 
 Each BitLinear⁻ (output gradient dy, int32 Q24, N × out; input h = {q int8, a Q24} from the tape):
@@ -88,25 +90,66 @@ as phase2's fused trainer.
 
 ## Non-ternary parameters
 
-phase2 trains the embedding, norm gains and BitLinear scales with fp32 AdamW. The trainer uses the
-integer rule of `docs/integer_params.md` by default (`params = 0`): stochastic-rounding normalized
-SGD (`pstate` / `param_update`, `tern/intref_params.py`), on the int8 embedding (per-row normalizer,
-rows renormalized by halving / doubling the Q32 row scale, decoupled weight decay lr/10), the Q16
-gains and the Q24 BitLinear scales, with the step size `lr` (Q32, peak 1.5e-3·2^32 = 6442451) on the
-trit rule's schedule. The swap point is the program's `update_params` (and `Trainer.update_params`).
+phase2 trains the embedding, norm gains and BitLinear scales with fp32 AdamW (clip_grad_norm 1.0).
+By default (`params = 0`) the trainer uses the integer rule of `docs/integer_params.md`, which is
+stochastic-rounding normalized SGD (`pstate` / `param_update`, `tern/intref_params.py`). It applies
+to the int8 embedding (per-row normalizer, rows renormalized by halving or doubling the Q32 row
+scale, decoupled weight decay lr/10) and to the Q16 gains. The step size `lr` is Q32, with peak
+1.5e-3·2^32 = 6442451 (phase2's AdamW peak) on the trit rule's schedule. The rule is swapped at
+the program's `update_params` (and `Trainer.update_params`). Three trainer settings are HP fields,
+all on by default; setting one to 0 restores the earlier behavior:
 
-Glue: the rule takes `ints` updated in place, so the program keeps the embedding as
-`EMB = iembed_get(M)` ({a: int8 values, b: row scales}) and writes it back with `iembed_put` after
-each update; each BitLinear scale is a 1-element vector mirrored into the record by `iset_scale`
-(clamped to [1, 2^24 − 1], ierr_rescale's range); gains are the model's own vectors. Gradients are
-handed over in a FIXED unit per tensor kind, `isat_shr(x, k)` = sat32(rshr(x, k)): dE >> 4
-(max ≈ 3e9 on smoke at init), dg and dot unshifted: dE (head + scatter, Q24 int64), dg of `inorm_bwd`, and for
-a scale dot = Σ_t ⟨dy_t, y_t⟩ = scale·∂L/∂scale (`idot`; y from the tape: q, k after RoPE (a rotation
-keeps the dot), v, gate, up; o, down as the residual difference). The rule normalizes, so the unit
-does not matter as long as it is fixed (the normalizer is a running mean over steps). The log's
-"changed" column counts the rule's clipped values. PRNG: one `pstate` per tensor, seed
-run_seed + (1000 + k)·2^32 (k = 0 embedding, 1 + 4·layer + g gains, 1 + 4·L final norm,
-2 + 4·L + 7·layer + j scales), keyed on its own step counter.
+- **`nolag = 1`**: the rule's running mean square includes this step's gradient (`param_update`'s
+  `hp[7]`), as in MLX's AdamW and the float simulation. With the trit rule's one-step lag, a
+  gradient spike after quiet steps passed through unnormalized. At lr 1.5e-3 the one-element
+  scales jumped 10–40 × lr per step and collapsed to 1 LSB within 40 steps. The backward pass then
+  saturated and the run diverged (val 9.7 at step 50). This caused the SR rule to diverge at its
+  tuned lr.
+- **`clip = 1`**: global gradient-norm clipping. It is MLX's `clip_grad_norm(g, 1.0)` of the
+  mean-loss float gradients, done in integers (`clip_gmul`):
+  - All non-ternary gradients are put in one unit: sum loss, with respect to the real parameter,
+    in Q8.
+  - The squared norm is `S2 = idot(gE, gE, 24) + Σ_gains idot(g, g, 32) + idot(gs, gs, 16)`, where
+    gE is the Q20 embedding gradient, the gains are Q24 and gs are the Q16 scale gradients. The
+    sum saturates at 2^62.
+  - The mean-loss norm is > 1 iff `S2 > (N·2^8)^2`. Then `gmul = floor(N·2^8·2^16 / isqrt(S2))`
+    (Q16); otherwise gmul = 2^16.
+  - Every `param_update` gets `gmul` (`hp[8]`: `G = rshr(G·gmul, 16)`).
+
+  The computation is deterministic: exact integer sums, a Newton isqrt in the program and
+  `math.isqrt` in the reference. The trit update is not clipped; MLX does not clip it either.
+- **`scale_group = 1`**: the 7·L BitLinear scales form one Q24 tensor with one normalizer. They
+  are updated with dL/dscale in Q16 (`scale_grad`: round(dot·2^(24 or 21) / scale)), where dot =
+  scale·∂L/∂scale comes from `idot` (Q19 for q k v gate up, Q16 for o down). A scale whose gradient
+  is small compared with the others' (v, up, whose outputs are renormalized) is therefore not
+  normalized up to a full lr step every step. With `scale_group = 0`, each scale is its own
+  one-element tensor with `dot` as the gradient.
+- `scale_min` (default 1): a floor for the scales. A scale at the bottom switches its layer off for
+  good: its integer output rounds to 0, so its gradient is exactly 0. This happens to layer 0's o
+  projection on the smoke runs, and MLX's float scale goes to ~0 or negative there too. A floor of
+  4096 (2.4e-4) trained worse (4.44 / 4.48 vs 4.04 / 4.10 for seeds 0 / 1), so the floor is off.
+
+Glue between the rule and the program:
+
+- **Embedding.** The rule takes `ints` updated in place, so the program keeps the embedding as
+  `EMB = iembed_get(M)` ({a: int8 values, b: row scales}) and writes it back with `iembed_put`
+  after each update.
+- **Scales.** The BitLinear scales live in an `ints` vector (`SC_ALL`, or one 1-element vector per
+  scale). `iset_scale` mirrors them into the records, clamped to [max(scale_min, 1), 2^24 − 1]
+  (ierr_rescale's range).
+- **Gains** are the model's own vectors.
+- **Gradient units.** Gradients are handed over in a FIXED unit per tensor kind, with
+  `isat_shr(x, k)` = sat32(rshr(x, k)):
+  - dE >> 4: dE is the head + scatter gradient, Q24 int64;
+  - dg unshifted: the gain gradient of `inorm_bwd`;
+  - for a scale, the dot = Σ_t ⟨dy_t, y_t⟩ (`idot`). y comes from the tape: q and k after RoPE (a
+    rotation keeps the dot), v, gate, up; for o and down, the residual difference.
+
+  The rule normalizes, so the unit does not matter as long as it is fixed.
+- **Log.** The "changed" column counts the rule's clipped values.
+- **PRNG.** Each tensor has one `pstate`, seed run_seed + (1000 + k)·2^32, keyed on its own step
+  counter: k = 0 for the embedding, 1 + 4·layer + g for the gains, 1 + 4·L for the final norm,
+  2 + 4·L + 7·layer + j for per-tensor scales; the scale group uses k = 2 + 4·L.
 
 ### The earlier placeholder (`params = 1`)
 
@@ -161,33 +204,85 @@ synthetic stream (vocab 40) and checks that the loss falls over 30 steps.
 
 **Learning** (smoke preset: vocab 8192, dim 128, 2 layers, 4 heads, ffn 352; TinyStories; B × T =
 8 × 128, 600 steps = 0.6M tokens, warmup 60, cosine; validation = the first 32 windows of 128 tokens
-of valid.bin; same batches for every run (the LCG starts)). Integer runs: compiled
-`examples/train_int.tern`, int8 dW errors, `uv run python -m phase2.check_train_int train --steps 600
---batch 8 --seq 128 --warmup 60 --eval-every 50 --eval-windows 32 [--params 1] [--lr N]`. MLX: phase2's
-fused latent-free trainer (trit2 accumulator, gamma 3e-3, tau 0.05, fp32 AdamW lr 1.5e-3 for the
-float params, f32 compute), `... mlx` with the same arguments. Validation loss (nats/token):
+of valid.bin; every run uses the same batches, from the LCG starts).
 
-| step | MLX fp32 AdamW | integer, sign-SGD placeholder (`params = 1`) | integer, integer SR (`params = 0`, lr/16) |
-|---:|---:|---:|---:|
-| 0 | 9.027 | 9.058 | 9.058 |
-| 50 | 6.041 | 6.412 | 8.385 |
-| 100 | 5.712 | 5.545 | 7.690 |
-| 150 | 5.124 | 5.348 | 7.093 |
-| 200 | 4.712 | 5.229 | 6.655 |
-| 300 | 4.396 | 5.188 | 6.102 |
-| 400 | 4.276 | 5.134 | 5.830 |
-| 500 | 4.212 | 5.069 | 5.704 |
-| 600 | 4.165 | 5.041 | 5.651 |
+Integer runs use the compiled `examples/train_int.tern` with int8 dW errors:
 
-The integer trainer learns (9.06 → 5.07 / 5.65 in 0.6M tokens, no float anywhere at run time) but
-trails the float trainer by ~0.9 nats (sign-SGD) / ~1.5 nats (SR at lr/16) at 500–600 steps. The
-integer SR rule at its MLX-tuned lr (1.5e-3) diverged at step 39 and at lr/4 at step 119 (gradients
-saturated int32, then `iqerr8` rejected the −2^31 value); lr/16 is stable but slow, so `HP.lr`
-defaults to 1.5e-3/16. A smoke run with a per-call power-of-two gradient unit (instead of the fixed
-`isat_shr` units) was unstable too (val 6.38 → 8.46 → 6.22, 21807 saturations). Likely contributors
-(open): the scale and gain updates (a one-element tensor normalized by its own RMS moves by ≈ lr
-every step, 10 % of a BitLinear scale per step at lr 1.5e-3), no global gradient clipping (MLX clips
-the float grads to norm 1), the error quantization noise, and the iqerr8w per-call scale.
+    uv run python -m phase2.check_train_int train --steps 600 --batch 8 --seq 128 --warmup 60 \
+        --eval-every 50 --eval-windows 32 [--params 1] [--lr N] [--nolag 0] [--clip 0] \
+        [--scale-group 0] [--scale-min N] [--seed S]
+
+MLX runs use phase2's fused latent-free trainer: trit2 accumulator, gamma 3e-3, tau 0.05, fp32
+AdamW lr 1.5e-3 + clip_grad_norm 1.0 for the float params, f32 compute. The command is `... mlx` with
+the same arguments, plus:
+
+- `--init int`: start from the integer trainer's init model, dequantized;
+- `--err int8`: int8 stochastic dW / dx errors;
+- `--fparams sr`: phase2/train_intparams.py's float simulation of the SR rule.
+
+Validation loss at step 600 (nats/token), seed 0 unless noted:
+
+| run | val @ 600 |
+|---|---:|
+| MLX AdamW, MLX's own init | 4.137 |
+| MLX AdamW, integer init (seed 0 / seed 1) | 4.202 / 4.135 |
+| MLX AdamW, integer init, int8 dW and dx errors | 4.128 |
+| MLX SR simulation (float), integer init | 4.326 |
+| MLX SR simulation, int8 errors, integer init | 4.233 |
+| integer, sign-SGD placeholder (`params = 1`; before this work) | 5.041 |
+| integer, SR lr/16, lagged normalizer (before) | 5.651 |
+| integer, SR lr 1.5e-3, lagged (before) | crash (`iqerr8` rejected −2^31 at step 39) |
+| + symmetric saturation at −(2^31 − 1) | no crash, diverges: val 9.73 @ 50, 7.88 @ 300 (stopped) |
+| + clipping + scale group, still lagged | 5.082 (val 10.5 @ 50) |
+| + no lag (`nolag = 1`), no clip, per-tensor scales | 4.079 (seed 1: 4.023) |
+| + no lag + clip | 4.142 |
+| **+ no lag + clip + scale group (default)** | **4.040** (seed 1: 4.098) |
+| default + scale floor 4096 | 4.437 (seed 1: 4.480) |
+
+The ~0.9-nat gap is gone. On the same init and batches the integer trainer now matches the float
+one: 4.04 / 4.10 vs 4.20 / 4.14 for seeds 0 / 1. Run-to-run differences of ±0.1 are noise here, so
+clipping and the scale group are neutral within that noise; the lag fix is what matters. These
+runs ran at 1600–3500 tokens/s.
+
+### Where the gap came from (phase2/grad_compare.py)
+
+`uv run python -m phase2.grad_compare [--from runs/<run> --at 600] [--seeds 4]` runs ONE step from
+the same model state in two ways:
+
+- in MLX, in float32, with the integer model's values dequantized;
+- in the reference, through its capture hook.
+
+It then compares, per tensor, the gradients handed to the update rules: cosine, norm ratio, sign
+agreement on the larger half, and zero fraction. The tensors are the embedding, all gains, every
+scale, and every BitLinear's dW in four variants: the trainer's int8 G, the exact dW from the
+integer dy, the integer backward with an unquantized dx path, and the mean over error seeds. It
+also compares the trit flips of the integer step with the flips the float gradient would make from
+the same accumulators. Findings:
+
+- **Forward and backward are not the gap.**
+  - Integer and MLX losses agree to 1e-4: 9.0537 vs 9.0537 at init, 3.8643 vs 3.8644 after 600
+    steps.
+  - At init every gradient has cosine ≥ 0.998 (weights, with int8 errors). The embedding has
+    0.9999, the gains 0.9999–1.0, and norm ratios are 0.998–1.002.
+  - After 600 steps, BitLinear dW cosine is 0.991–0.999 (mean 0.997). Averaged over 4 error seeds
+    it is 0.996–1.000, so what is left is unbiased int8 error noise, not bias. The embedding has
+    0.9998 and the gains ≥ 0.9997.
+  - There are no flushes to zero and almost no saturation in the default runs (9–125 saturated
+    values in 600 steps).
+  - Error-quantization noise does not compound visibly through the 2 layers: the exact-dx variant
+    differs from the trainer's by < 0.005 in cosine.
+  - The coarser per-call iqerr8w scale is invisible at this batch size.
+- **Trit updates agree.** From the same accumulators the integer step makes 332 flips and the float
+  gradient 335, with 325 in common. The integer trit normalizer differs (pressure rms / eta is
+  0.49–1.29 instead of 1, from the lag plus the per-call factor of G), with no visible effect.
+- **Scale gradients** agree in sign and to 1–5 % in size, except near zero, where a BitLinear output
+  rounds to 0.
+- **The gap was the update rule of the non-ternary parameters.** The lagged normalizer let gradient
+  spikes through, and the scales ran away (see above). The MLX SR simulation (float, no lag) trains
+  like AdamW, and so does the integer rule without the lag. Every other candidate is within noise:
+  - missing AdamW momentum / adaptivity, and the lr / schedule;
+  - init: MLX init vs integer init gives 4.14 vs 4.20;
+  - int8 errors: 4.13 vs 4.20 in MLX.
 
 Two runs of the sign-SGD configuration (one killed at step 541, one complete) printed identical
 lines: the run is deterministic. Greedy text from the sign-SGD checkpoint (`model_out.npz`) with
@@ -197,7 +292,7 @@ the unchanged `examples/forward_int.tern` (`uv run python -m phase2.check_train_
     "Once upon a time, there was a little" → " girl named Tim. He was a big, "I want to play with the park.\nOne"
     "Tom and Lily went to the"             → " park.\nOne day, "I can't want to the park.\n"I can help"
 
-(the SR lr/16 checkpoint, val 5.65, still loops on ".\nThe.").
+(the sign-SGD checkpoint; the earlier SR lr/16 checkpoint, val 5.65, looped on ".\nThe.").
 
 **Throughput** (compiled, M4 Pro shared with other agents' jobs at load average 40–97, so
 wall-clock numbers are pessimistic and noisy): smoke, B × T = 8 × 128: 380–2170 tokens/s (2170 at the lowest load); 16 × 256:
@@ -215,9 +310,13 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   make the head backward int8 × int8 (stochastic int8 dlogits) or split-int32; a multi-token
   matvec_t / outer_acc8 that reads int8 instead of int64 `ints` (every tensor is int64 in tern,
   so conversions and memory traffic dominate the small kernels).
-- **Non-ternary parameters**: the integer SR rule receives gradients in fixed units chosen from
-  init magnitudes (`isat_shr`); a per-call power-of-two unit (as the MLX `--exact` simulation) was
-  unstable here. Its hyper-parameters were tuned on the MLX simulation, not on this integer backward pass.
+- **Non-ternary parameters.** The gradient units are fixed per tensor kind (`isat_shr`, chosen from
+  init magnitudes). A per-call power-of-two unit was unstable with the lagged normalizer and has
+  not been retried without the lag. The smoke preset cannot rank clipping, scale grouping or
+  floors (±0.1 nats between seeds); a larger run should.
+- **Trit-rule normalizer.** It is lagged, and it is fed G with a per-call factor (next item). This
+  is harmless on smoke: the flip sets match MLX's to 98 %. Making it lag-free needs two passes in
+  the fused kernels.
 - **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
   per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
 - **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with
