@@ -7,8 +7,8 @@
 #   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64
 #   let flips = update_fused(W, st, tau, s, x, eta, gamma)   # G = sum_t s_t tau[t] (x) x[t]
 #   acc_ints(st), stats(st)                       # as the builtins acc_ints / train_stats
-#   if queue(W, st, G, eta, gamma, D, k) { ... }  # in a GPU batch: the step queued (G: ints); after
-#   let flips = finish(st, D, k)                  #   gpu_batch_end, its statistics
+#   if queue(W, st, G, eta, gamma, D, k, final) { ... }   # in a GPU batch: the step queued (G: ints);
+#   let flips = finish(st, D, k)                  #   after gpu_batch_end, its statistics
 #
 # The normalizer is a running mean square of G with 128-bit sums: int128 tensors of one element (the exact
 # sum of the G^2 is one fused pass, tsum(cast(g * g, "int128"))).
@@ -170,26 +170,40 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
 # In a GPU batch (TERN_DEVICE=gpu / auto, gpu_batch_begin .. gpu_batch_end): the step queued as GPU kernels
 # (tgpu_trit_update: the integer update's kernels on the ptrit storage and these accumulators, the same bits),
 # G as ints (rows x cols, e.g. tgpu_bitlinear_bwd's dW). The kernels write the flips and the sum of squares into
-# D[4k .. 4k + 3] when the batch runs; finish(st, D, k) then folds them into the state. False (nothing done) for
-# the first step (its normalizer needs this step's own sum of squares), outside a batch, or in the interpreter:
+# D[4k .. 4k + 3] when the batch runs; finish(st, D, k) then folds them into the state. The first step's
+# normalizer needs this step's own sum of squares: it is summed here on the CPU, so only when G is final (`final`:
+# not the result of queued work), else false. False (nothing done) also outside a batch or in the interpreter:
 # then use update.
-fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k) -> logic {
+fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k, final: logic) -> logic {
     let s = st.s
-    if s[S_T] < 1 { return false }
-    params(st, eta, gamma)             # (from the earlier steps' statistics: this step's are not needed)
+    let r2_0 = st.r2[0]                # (the state before a first step's statistics, to undo them)
+    let c0 = s[S_C]
+    if s[S_T] < 1 {
+        if -final { return false }
+        if len(G) != st.rows * st.cols | len(G) == 0 { return false }
+        let g = reshape(tensor_of(G), [1, len(G)])
+        if tmax(tmax(min(max(g, -1 - g), P32))) > HI32 { return false }   # (update raises the error)
+        ema(st, tsum(cast(g * g, "int128")))   # (undone below if the GPU does not take the call)
+    }
+    params(st, eta, gamma)             # (from the earlier steps' statistics, or the first step's own)
     let P = ints_zeros(5)
     P[0] = s[S_K]
     P[1] = s[S_S]
     P[2] = gamma
     P[3] = s[S_SEED]
     P[4] = s[S_T] + 1
-    if tgpu_trit_update(W, st.acc[0], G, P, D, k) != 1 { return false }
+    if tgpu_trit_update(W, st.acc[0], G, P, D, k) != 1 {
+        let r2 = st.r2
+        r2[0] = r2_0
+        s[S_C] = c0
+        return false
+    }
     s[S_T] = s[S_T] + 1
     return true
 }
 fn finish(st: TState, D: ints, k) -> int {
-    ema(st, wide(D[4 * k + 1]) + shl(wide(D[4 * k + 2]), 32) + shl(wide(D[4 * k + 3]), 64))
     let s = st.s
+    if s[S_T] >= 2 { ema(st, wide(D[4 * k + 1]) + shl(wide(D[4 * k + 2]), 32) + shl(wide(D[4 * k + 3]), 64)) }
     s[S_FLIPS] = s[S_FLIPS] + D[4 * k]
     return D[4 * k]
 }

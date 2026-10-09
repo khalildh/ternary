@@ -228,7 +228,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
                     I.SAT[0] = I.SAT[0] + G.sat
                     c = lap(6, c)
                     if ERR_DW == 0 {
-                        if U.queue(PW[site], states[site], G.dw, eta, gamma, TU, site) {
+                        if U.queue(PW[site], states[site], G.dw, eta, gamma, TU, site, false) {
                             push(QS, site)
                         } else {
                             push(US, site)
@@ -483,10 +483,20 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         let loss_sum = tsum(Lo.loss)
         for k in 0..7 * NL { dots[k] = DD[2 * k] - DD[2 * k + 1] }
         c = clock_ns()
+        # (the first step: its gradients are final now, so a second batch runs these updates on the GPU)
+        if BATCH & len(US) > 0 { gpu_batch_begin() }
+        let late = []
         for k in 0..len(US) {
             let W = PW[US[k]]
-            flips = flips + U.update(W, states[US[k]], reshape(tensor_of(UG[k]), [shape(W)[0], shape(W)[1]]), eta, gamma)
+            if BATCH & U.queue(W, states[US[k]], UG[k], eta, gamma, TU, US[k], true) {
+                push(late, US[k])
+            } else {
+                flips = flips + U.update(W, states[US[k]], reshape(tensor_of(UG[k]), [shape(W)[0], shape(W)[1]]), eta,
+                                         gamma)
+            }
         }
+        if BATCH & len(US) > 0 { gpu_batch_end() }
+        for site in late { flips = flips + U.finish(states[site], TU, site) }
         for k in 0..len(UTS) { flips = flips + U.update(PW[UTS[k]], states[UTS[k]], UT[k], eta, gamma) }
         for site in QS { flips = flips + U.finish(states[site], TU, site) }
         c = lap(7, c)

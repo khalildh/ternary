@@ -836,7 +836,7 @@ tensor_t *rt_tgpu_sat32(const tensor_t *x) {
 // tgpu_trit_update(W, acc, G, P, D, k) -> 1 when queued: one step of the integer trit update
 // (examples/trit_update.tern step, docs/integer_update.md) of the ptrit matrix W (in place: its storage is the
 // trits_t the kernel updates) and its row-major int8 accumulators acc from the gradient G (ints, rows x cols),
-// with P = [K, S, gamma, seed, t] (the normalizer the caller computed from its state, the step t >= 2): the
+// with P = [K, S, gamma, seed, t] (the normalizer the caller computed from its state, the step t >= 1): the
 // builtin trainer's kernels (iops.metal tu_part / tu_final: the exact 128-bit sum of squares, and a gradient
 // outside int32 flagged; tu_update: trits, levels, the update's PRNG stream lowbias32(i + key(seed, t))). At the
 // batch's end D[4k] = the flips and D[4k + 1 .. 4k + 3] = the sum of squares in 32-bit limbs. 0: not done.
@@ -855,7 +855,7 @@ int64_t rt_tgpu_trit_update(const tensor_t *W, tensor_t *acc, const ints_t *G, c
         4 * k + 3 >= D->len || G->len >= BATCH_MAX_N || !queue_ok())
         return 0;
     int64_t K = P->v[0], S = P->v[1], gamma = P->v[2], seed = P->v[3], t = P->v[4];
-    if (K < 0 || K >= ((int64_t)1 << 31) || S < 0 || S > 62 || gamma < 0 || gamma > 65536 || t < 2) return 0;
+    if (K < 0 || K >= ((int64_t)1 << 31) || S < 0 || S > 62 || gamma < 0 || gamma > 65536 || t < 1) return 0;
     rt_batch_op(1, "trit_update: gradient must fit int32", 0, NULL, 0, NULL, 0, NULL);
     rt_bq_tu_stats(G->v, G->len);
     rt_bq_tu_update(w->idx, w->blocks * w->groups * 64, (int8_t *)acc->data, acc->size, G->v, w->rows, w->cols,
