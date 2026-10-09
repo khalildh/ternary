@@ -156,7 +156,8 @@ def test_long_spin_does_not_delay_collections(tmp_path):
     collection would wait for the spinners to end."""
     exe = tmp_path / "prog"
     build(RESPONSIVE.replace("N)", "1500000000)"), exe)
-    r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe)], capture_output=True, text=True)
+    r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe)], capture_output=True, text=True,
+                       env=dict(os.environ, TERN_GC_STRESS="0"))  # timing: not under the stress run
     assert r.returncode == 0, r.stderr
     assert r.stdout == "responsive\n"  # else "slow <churn ns> <spin ns>"
 
@@ -186,6 +187,6 @@ print(dt < 3500000000, dt, join(t))
     exe = tmp_path / "prog"
     build(src, exe)
     r = subprocess.run(["perl", "-e", "alarm 60; exec @ARGV", str(exe)], capture_output=True, text=True,
-                       env=dict(os.environ, TERN_GC_STATS="1"))
+                       env=dict(os.environ, TERN_GC_STATS="1", TERN_GC_STRESS="0"))  # timing: not under the stress run
     assert r.returncode == 0, r.stderr
     assert r.stdout.startswith("true ") and r.stdout.endswith(" 1\n"), r.stdout
