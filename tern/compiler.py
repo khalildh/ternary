@@ -1037,7 +1037,7 @@ class Checker:
             case ("wild",):
                 pass
             case (lit, _):
-                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT}[lit], getattr(pat, "pos", None))
+                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[lit], getattr(pat, "pos", None))
             case P.PVar(name=name):
                 self.define(name, t, pat)
             case P.PTuple(items=items, pos=pos):
@@ -1536,6 +1536,8 @@ class Checker:
 
     def _expr(self, node):
         match node:
+            case P.Literal(value=None):  # `()`
+                return UNIT
             case P.Literal(value=v, pos=pos):
                 if isinstance(v, bool) or not isinstance(v, (int, float, str)):
                     raise TernError(f"the compiler does not support {type(v).__name__} values yet", pos)
@@ -1652,7 +1654,7 @@ class Checker:
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
                     if arm.pattern[0] != "wild":
-                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT}[arm.pattern[0]], pos)
+                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[arm.pattern[0]], pos)
                     proven = okvar is not None and arm.pattern == ("logic", 1) and not any(
                         isinstance(n, (P.Assign, P.Let, P.Func)) and n.name == okvar for n in walk(arm.body))
                     if proven:
@@ -1970,7 +1972,7 @@ class DataGen:
         """Tests [(path, "tag" | "eq", value)] and bindings [(PVar, path)] for pat at path
         (a tuple of byte offsets to load through, starting from the subject)."""
         match pat:
-            case ("wild",):
+            case ("wild",) | ("unit", _):  # unit has one value: nothing to test
                 pass
             case (_, v):
                 tests.append((path, "eq", v))
@@ -2993,6 +2995,8 @@ class CodeGen(DataGen):
             self.emit(*mov_imm("x0", c))
             return
         match node:
+            case P.Literal(value=None):  # `()`: unit is 0
+                self.emit("mov x0, #0")
             case P.Literal(value=v):
                 if isinstance(v, str):
                     self.string(v)
@@ -3608,7 +3612,7 @@ class CodeGen(DataGen):
         end = self.new_label("endmatch")
         arms = [self.new_label("arm") for _ in node.arms]
         for arm, label in zip(node.arms, arms):
-            if arm.pattern[0] == "wild":
+            if arm.pattern[0] in ("wild", "unit"):
                 self.emit(f"b {label}")
                 break
             self.compare("x0", None, arm.pattern[1])

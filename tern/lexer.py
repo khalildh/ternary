@@ -7,6 +7,13 @@ from .runtime import INT_MAX, TernError, parse_ternary
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown", "extern"}
 OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":", "?"]
+# A newline after one of these (an infix operator, `=`, `=>`) continues the expression on the next
+# line: a statement can never end with one.  A leading operator does not continue (`-x` is a statement).
+CONTINUE_AFTER = {"+", "-", "*", "/", "%", "&", "|", "<", ">", "<=", ">=", "==", "!=", "<=>", "<<", ">>",
+                  "=", "=>", "->"}
+OPENERS, CLOSERS = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
+
+
 def int_literal(value, text, pos):
     """Ints are 40-trit: a literal outside -INT_MAX..INT_MAX is an error (not silently wrapped)."""
     if abs(value) > INT_MAX:
@@ -27,6 +34,7 @@ class Token:
 def tokenize(src, file=None):
     """file: the source's path, added to every position (line, col, file) for an imported module."""
     tokens, i, line, col = [], 0, 1, 1
+    brackets = []  # open ( [ { tokens: newlines are insignificant inside ( ) and [ ], significant in { }
     where = (lambda: (line, col)) if file is None else (lambda: (line, col, file))
 
     def add(kind, value, length):
@@ -38,7 +46,12 @@ def tokenize(src, file=None):
     while i < len(src):
         c = src[i]
         if c == "\n":
-            add("newline", None, 1)
+            prev = tokens[-1] if tokens else None
+            if (brackets and brackets[-1].value != "{") or (
+                    prev is not None and prev.kind == "op" and prev.value in CONTINUE_AFTER):
+                i += 1  # inside ( ) / [ ], or after an operator: the expression continues
+            else:
+                add("newline", None, 1)
             line, col = line + 1, 1
         elif c in " \t\r":
             i += 1
@@ -94,5 +107,12 @@ def tokenize(src, file=None):
             if op is None:
                 raise TernError(f"unexpected character {c!r}", where())
             add("op", op, len(op))
+            if op in OPENERS:
+                brackets.append(tokens[-1])
+            elif op in CLOSERS and brackets:
+                brackets.pop()
+    if brackets and brackets[-1].value != "{":
+        t = brackets[-1]
+        raise TernError(f"unclosed {t.value!r}: no matching {OPENERS[t.value]!r} before the end of the file", t.pos)
     tokens.append(Token("eof", None, where()))
     return tokens

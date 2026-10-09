@@ -417,9 +417,20 @@ HINTS = [
         ":": "`:` only appears in type annotations (`let x: int = 1`, `fn f(n: int) -> int`), record types and literals; blocks use { }.",
         "?": "there is no ternary `?:`; use `match` (an expression) or if/else.",
     }.get(m.group(1), "this character is not part of tern's syntax.")),
-    (r"unexpected 'newline'", "expressions, argument lists and list literals must fit on one line: "
-                              "there is no line continuation (only { } blocks and match arms span lines). "
-                              "Split long expressions with intermediate `let`s."),
+    (r"unexpected 'newline'", "an expression continues on the next line only inside ( ) / [ ] or after an "
+                              "operator at the end of the line (`a +` then `b`); otherwise a newline ends the "
+                              "statement."),
+    (r"unclosed '[(\[]'", "every ( and [ needs its closing ) / ]; newlines inside them are ignored, so the "
+                          "error only shows at the end of the file: look for the missing bracket after this position."),
+    (r"unexpected 'eof'", "the file ends in the middle of an expression: a trailing operator (`a +`) continues "
+                          "onto the next line, so something is missing after it."),
+    (r"expected '\{', got 'newline'", "the `{` of a block must be on the same line as its `if` / `while` / "
+                                      "`for` / `fn` / `match` header."),
+    (r"a tuple needs at least two items", "write `(a, b)` for a tuple, `(a)` or `a` for a plain value, "
+                                          "`()` for unit."),
+    (r"unexpected '(\+|\*|%|<<|>>|<=>|==|!=|<=|>=|<|>|=>)'", "a line can't start with an infix operator: a "
+        "leading operator does not continue the previous line. Put the operator at the end of the previous "
+        "line (`a +` newline `b`), or wrap the expression in ( )."),
     (r"expected ',', got 'e-?\d*'", "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
     (r"expected end of statement, got '='", "only a variable or an element `a[i]` can be assigned; there is "
                                             "no `+=` or field assignment: write `x = x + 1`."),

@@ -165,7 +165,7 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
         case 'T': {
             tvec_t *x = (tvec_t *)ctx[k];
             u[2 + k] = x->len;
-            size_t words = 2 * ((x->len + 127) / 128 ? (x->len + 127) / 128 : 1);
+            size_t words = (x->len + 63) / 64 ? (x->len + 63) / 64 : 1;  // per plane (rt_tvec.c words())
             written[nbufs] = 0;
             bufs[nbufs++] = wrap(x->p, words * sizeof(uint64_t));
             written[nbufs] = 0;
