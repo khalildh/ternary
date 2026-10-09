@@ -1489,15 +1489,15 @@ static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundarie
 //   activations are int64 vectors back to back (the int8 operand is widened once, O(size));
 // - anything else (int8, trit or int64 operands, batched, any strides): tmm (tern/metal/tmm.metal),
 //   exact float matrix-unit products of 13- / 12- / 8-bit pieces.
-// rt_tmm_gpu, rt_matmul_gpu and rt_matmul_t_gpu are tern/rt_metal.m's.
+// rt_tensor_mm_gpu, rt_matmul_gpu and rt_matmul_t_gpu are tern/rt_metal.m's.
 
-typedef struct rt_tmm_job {
+typedef struct rt_tensor_mm_job {
     int a8, b8;
     const void *A, *B;
     int64_t *C;
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
-} rt_tmm_job;  // must match tern/rt_metal.m
-int rt_tmm_gpu(const rt_tmm_job *j);
+} rt_tensor_mm_job;  // must match tern/rt_metal.m
+int rt_tensor_mm_gpu(const rt_tensor_mm_job *j);
 int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
@@ -1557,7 +1557,7 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     int64_t M = a->rank >= 2 ? a->shape[a->rank - 2] : 1, N = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
     int64_t la = a->rank > 2 ? a->rank - 2 : 0, lb = b->rank > 2 ? b->rank - 2 : 0, nb = la > lb ? la : lb;
     if (a->rank < 2 && b->rank < 2) return NULL;  // a scalar: the CPU's dot product
-    rt_tmm_job j = {0};
+    rt_tensor_mm_job j = {0};
     int64_t batches = 1;
     j.nb = nb;
     for (int64_t d = 0; d < nb; d++) {
@@ -1584,7 +1584,7 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     if (b->rank >= 2) shape[r++] = N;
     tensor_t *o = new_like_shape(D_I64, r, shape);
     j.C = (int64_t *)o->data;
-    return rt_tmm_gpu(&j) ? o : NULL;
+    return rt_tensor_mm_gpu(&j) ? o : NULL;
 }
 
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).

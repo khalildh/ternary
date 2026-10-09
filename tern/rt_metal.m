@@ -62,6 +62,9 @@ static const char head_source[] = {
 static const char tmm_source[] = {
 #embed "metal/tmm.metal"
     , 0};
+static const char mma_source[] = {
+#embed "metal/imma.metal"
+    , 0};
 
 // ---- device choice
 
@@ -128,7 +131,7 @@ static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
-    head_pso[6], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+    head_pso[6], mma_pso[7], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -215,6 +218,15 @@ static int metal_ready(void) {
         tmm_pso[2] = pipeline(tlib, "tmm_64_8");
         tmm_pso[3] = pipeline(tlib, "tmm_64_64");
         tmm_pso[4] = pipeline(tlib, "tmm_sum");
+        id<MTLLibrary> mlib = [device newLibraryWithSource:[NSString stringWithUTF8String:mma_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!mlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/imma.metal");
+        }
+        static const char *mma_names[7] = {"mma_to_half", "mma_trits", "mma_i64", "mma_rs", "mma_i64_km", "mma_part_km", "mma_sum"};
+        for (int i = 0; i < 7; i++) mma_pso[i] = pipeline(mlib, mma_names[i]);
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -309,6 +321,8 @@ static int64_t tokens(const char *what, int64_t len, int64_t n, const trits_t *w
     return len / n;
 }
 
+#define MMA_MIN_T 32  // matmul / matmul_t: fewer tokens keep the mm_* kernels (built for small T)
+
 #define FWD_SHAPE "matmul: (%lld, %lld) matrix with ints of length %lld (need a multiple of the column count)"
 #define BWD_SHAPE "matmul_t: (%lld, %lld) matrix with ints of length %lld (need a multiple of the row count)"
 
@@ -367,11 +381,25 @@ static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
 
 // ---- GPU builtins
 
+int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
+
+// the matrix-unit kernels for T >= MMA_MIN_T; 0 when not taken
+static int matmul_mma(const trits_t *w, const ints_t *x, int64_t T, int trans, ints_t *y, const char *what) {
+    if (T < MMA_MIN_T) return 0;
+    int f = rt_tmm_gpu(w, x->v, T, trans, -128, y->v, NULL);
+    if (f < 0) return 0;
+    if (f & 1) {
+        snprintf(errbuf, sizeof errbuf, "%s: activations must be int8", what);
+        rt_error(errbuf);
+    }
+    return 1;
+}
+
 static ints_t *matmul_gpu(const trits_t *w, const ints_t *x, const char *what) {
     int64_t T = tokens(FWD_SHAPE, x->len, w->cols, w);
     need_gpu(what);
     ints_t *y = ints_new(T * w->rows);
-    if (!y->len) return y;
+    if (!y->len || matmul_mma(w, x, T, 0, y, what)) return y;
     @autoreleasepool {
         int64_t t0 = now_ns();
         NSUInteger off;
@@ -389,7 +417,7 @@ ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
     int64_t T = tokens(BWD_SHAPE, e->len, w->rows, w);
     need_gpu("matmul_t");
     ints_t *y = ints_new(T * w->cols);
-    if (!y->len) return y;
+    if (!y->len || matmul_mma(w, e, T, 1, y, "matmul_t")) return y;
     @autoreleasepool {
         int64_t t0 = now_ns();
         // W^T in the same layout, built on the GPU into a scratch buffer, then the forward kernel
@@ -748,17 +776,17 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
 // C (batches x M x N int64, dense) = A @ B with A(z, m, k) = A[offA(z) + m sam + k sak] and B(z, k, n)
 // = B[offB(z) + k sbk + n sbn]; a8 / b8: the operand holds int8 (else int64); a_n / b_n: the elements
 // each spans (for the buffer views); batch axes bshape (outer first) with strides bsa / bsb.
-typedef struct rt_tmm_job {
+typedef struct rt_tensor_mm_job {
     int a8, b8;
     const void *A, *B;
     int64_t *C;
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
-} rt_tmm_job;
+} rt_tensor_mm_job;
 
 static id<MTLBuffer> tmm_parts;
 
 // 1 when done; 0 without a GPU or for sizes beyond the kernel's 32-bit indices (the caller computes it)
-int rt_tmm_gpu(const rt_tmm_job *j) {
+int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
     int64_t batches = 1;
     for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
     const int64_t lim = (int64_t)1 << 31;
@@ -815,6 +843,181 @@ int rt_tmm_gpu(const rt_tmm_job *j) {
         run(cb, what, t0);
     }
     return 1;
+}
+
+// ---- exact integer products on the simdgroup matrix units (tern/metal/imma.metal)
+//
+// The ternary products (BitLinear forward, dx = W^T e) and the int8 weight gradient as half x half
+// -> float matrix multiply-adds, flushed into int32 before any float partial sum can pass 2^24
+// (exactness argument in imma.metal). The operands are first converted into zero-padded half
+// scratch buffers (GPU-only) in the same command buffer, so the GEMM needs no bounds checks.
+
+enum { MMA_TO_HALF, MMA_TRITS, MMA_I64, MMA_RS, MMA_I64_KM, MMA_PART_KM, MMA_SUM };
+#define MMA_TILE 64
+#define MMA_BK 32
+#define MMA_FLUSH_T 4096  // K slices of 32 per flush, ternary x int8: 4096 * 32 * 128 = 2^24
+#define MMA_FLUSH_8 32    // int8 x int8: 32 * 32 * 2^14 = 2^24
+static id<MTLBuffer> mma_a, mma_b, mma_parts, mma_flag;
+
+// TERN_METAL_MMA=0: the older integer kernels (mm_*, gemm_i8) instead (A/B timing, their tests)
+static int mma_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *s = getenv("TERN_METAL_MMA");
+        on = !(s && *s == '0');
+    }
+    return on;
+}
+
+static int64_t round_up(int64_t v, int64_t m) { return (v + m - 1) / m * m; }
+
+// src (R x L int64) -> dst (Rp x Lp half, zero padding); mma_flag bit 0 if a value is outside [lo, 127]
+static void enc_to_half(id<MTLCommandBuffer> cb, const int64_t *src, int64_t R, int64_t L, int64_t Rp, int64_t Lp,
+                        int lo, id<MTLBuffer> dst) {
+    NSUInteger so;
+    id<MTLBuffer> sb = view(src, sizeof(int64_t) * (size_t)(R * L), &so);
+    struct { uint32_t R, L, Rp, Lp; int32_t lo, pad; } p = {(uint32_t)R, (uint32_t)L, (uint32_t)Rp, (uint32_t)Lp, lo, 0};
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:mma_pso[MMA_TO_HALF]];
+    [enc setBuffer:sb offset:so atIndex:0];
+    [enc setBuffer:dst offset:0 atIndex:1];
+    [enc setBuffer:mma_flag offset:0 atIndex:2];
+    [enc setBytes:&p length:sizeof p atIndex:3];
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)(Lp / 4), (NSUInteger)Rp, 1) threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
+    [enc endEncoding];
+}
+
+// W (trans_out 0) or W^T (trans_out 1) as a zero-padded Kp x Np half matrix
+static void enc_trits(id<MTLCommandBuffer> cb, const trits_t *w, int trans_out, int64_t Kp, int64_t Np, id<MTLBuffer> dst) {
+    NSUInteger wo;
+    id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &wo);
+    struct { uint32_t rows, cols, groups, trans, Kp, Np, pad0, pad1; } p = {
+        (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)trans_out, (uint32_t)Kp, (uint32_t)Np, 0, 0};
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:mma_pso[MMA_TRITS]];
+    [enc setBuffer:wb offset:wo atIndex:0];
+    [enc setBuffer:dst offset:0 atIndex:1];
+    [enc setBytes:&p length:sizeof p atIndex:2];
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)Np, (NSUInteger)Kp, 1) threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
+    [enc endEncoding];
+}
+
+typedef struct { uint32_t M, N, slices, flush, lda, ldb, kc, shift; uint64_t ldc, cz; int64_t scale, lo, hi; } mma_params;
+
+static void enc_mma(id<MTLCommandBuffer> cb, int kind, const mma_params *p, int64_t z, id<MTLBuffer> C, NSUInteger co,
+                    id<MTLBuffer> U, NSUInteger uo) {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:mma_pso[kind]];
+    [enc setBuffer:mma_a offset:0 atIndex:0];
+    [enc setBuffer:mma_b offset:0 atIndex:1];
+    [enc setBuffer:C offset:co atIndex:2];
+    [enc setBytes:p length:sizeof *p atIndex:3];
+    [enc setBuffer:(U ? U : mma_flag) offset:(U ? uo : 0) atIndex:4];
+    [enc setBuffer:mma_flag offset:0 atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)(round_up(p->N, MMA_TILE) / MMA_TILE),
+                                          (NSUInteger)(round_up(p->M, MMA_TILE) / MMA_TILE), (NSUInteger)z)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [enc endEncoding];
+}
+
+// commit, wait, log; returns the kernels' flags
+static uint32_t mma_run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
+    int64_t t1 = now_ns();
+    [cb commit];
+    rt_metal_wait(cb);
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+        snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
+        rt_error(errbuf);
+    }
+    uint32_t f = *(volatile uint32_t *)mma_flag.contents;
+    if (metal_log)
+        fprintf(stderr, "tern: %s (mma) %.1f us (encode %.1f us, GPU %.1f us)\n", what, (now_ns() - t0) / 1e3,
+                (t1 - t0) / 1e3, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+    return f;
+}
+
+static int mma_prepare(int64_t a_halfs, int64_t b_halfs) {
+    if (!mma_enabled() || !metal_ready()) return 0;
+    mma_a = grow(mma_a, sizeof(uint16_t) * (size_t)a_halfs, MTLResourceStorageModePrivate);
+    mma_b = grow(mma_b, sizeof(uint16_t) * (size_t)b_halfs, MTLResourceStorageModePrivate);
+    mma_flag = grow(mma_flag, 4, MTLResourceStorageModeShared);
+    *(volatile uint32_t *)mma_flag.contents = 0;
+    return 1;
+}
+
+// The BitLinear forward's rescale (tern/rt_int_train.c rescale_rows): y = clamp(rshr(acc scale a[t],
+// shift), lo, hi); |acc| >= 2^19 sets flag bit 1.
+typedef struct { const int64_t *a; int64_t scale, shift, lo, hi; } rt_mma_rescale;
+
+// Y (T x rows) = W X (X: T x cols) or, trans, Y (T x cols) = W^T X (X: T x rows), int64 sums, or with
+// rs the BitLinear rescale of them. X must be in [lo, 127] (flag bit 0 otherwise; the caller raises).
+// Returns the flags, or -1 when not done (no GPU, TERN_METAL_MMA=0, sizes beyond 32-bit indices).
+int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs_) {
+    const rt_mma_rescale *rs = rs_;
+    int64_t N = trans ? w->cols : w->rows, K = trans ? w->rows : w->cols;
+    int64_t Mp = round_up(T, MMA_TILE), Np = round_up(N, MMA_TILE), Kp = round_up(K, MMA_BK);
+    if (T <= 0 || N <= 0 || K <= 0 || Mp >= ((int64_t)1 << 31) || Np >= ((int64_t)1 << 31) || Kp >= ((int64_t)1 << 31) ||
+        Mp * Kp >= ((int64_t)1 << 40) || Np * Kp >= ((int64_t)1 << 40) || !mma_prepare(Mp * Kp, Kp * Np))
+        return -1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        enc_to_half(cb, x, T, K, Mp, Kp, lo, mma_a);
+        enc_trits(cb, w, !trans, Kp, Np, mma_b);
+        NSUInteger yo, uo = 0;
+        id<MTLBuffer> yb = view(y, sizeof(int64_t) * (size_t)(T * N), &yo), ub = nil;
+        if (rs) ub = view(rs->a, sizeof(int64_t) * (size_t)T, &uo);
+        mma_params p = {(uint32_t)T, (uint32_t)N, (uint32_t)(Kp / MMA_BK), MMA_FLUSH_T, (uint32_t)Kp, (uint32_t)Np,
+                        (uint32_t)(Kp / MMA_BK), rs ? (uint32_t)rs->shift : 0, (uint64_t)N, 0,
+                        rs ? rs->scale : 0, rs ? rs->lo : 0, rs ? rs->hi : 0};
+        enc_mma(cb, rs ? MMA_RS : MMA_I64, &p, 1, yb, yo, ub, uo);
+        return (int)mma_run(cb, rs ? "ibitlinear_seq" : trans ? "matmul_t" : "matmul", t0);
+    }
+}
+
+// dW (out x in) = sum_t E[t] (x) X[t]: int8 x int8, int32 sums (wrapping) sign-extended to int64, as
+// tern/rt_train.c outer8_rows. E: T x out, X: T x in, both in [-128, 127] (flag bit 0 otherwise).
+// K (= T) is split over threadgroups when the output has few tiles; the int32 partial sums are added
+// by mma_sum. Returns the flags, or -1 when not done.
+int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int64_t in, int64_t *dw) {
+    int64_t Mp = round_up(out, MMA_TILE), Np = round_up(in, MMA_TILE), Kp = round_up(T, MMA_BK);
+    if (T <= 0 || out <= 0 || in <= 0 || Mp >= ((int64_t)1 << 31) || Np >= ((int64_t)1 << 31) ||
+        Kp >= ((int64_t)1 << 31) || Mp * Kp >= ((int64_t)1 << 40) || Np * Kp >= ((int64_t)1 << 40) ||
+        out * in >= ((int64_t)1 << 31) || !mma_prepare(Kp * Mp, Kp * Np))
+        return -1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        int64_t tiles = (Mp / MMA_TILE) * (Np / MMA_TILE), slices = Kp / MMA_BK;
+        int64_t z = (512 + tiles - 1) / tiles;  // ~512 threadgroups, at least 8 slices (256 tokens) each
+        if (z > slices / 8) z = slices / 8;
+        const char *zs = getenv("TERN_METAL_MMA_SPLIT");  // at most this many parts (tests: 1, no split)
+        if (zs && atoi(zs) > 0 && z > atoi(zs)) z = atoi(zs);
+        if (z < 1) z = 1;
+        int64_t kc = (slices + z - 1) / z;
+        z = (slices + kc - 1) / kc;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        enc_to_half(cb, E, T, out, Kp, Mp, -128, mma_a);  // E^T as A, stored k-major
+        enc_to_half(cb, X, T, in, Kp, Np, -128, mma_b);
+        NSUInteger co;
+        id<MTLBuffer> cbuf = view(dw, sizeof(int64_t) * (size_t)(out * in), &co);
+        mma_params p = {(uint32_t)out, (uint32_t)in, (uint32_t)slices, MMA_FLUSH_8, (uint32_t)Mp, (uint32_t)Np,
+                        (uint32_t)kc, 0, (uint64_t)in, (uint64_t)(out * in), 0, 0, 0};
+        if (z == 1) {
+            enc_mma(cb, MMA_I64_KM, &p, 1, cbuf, co, nil, 0);
+        } else {
+            mma_parts = grow(mma_parts, sizeof(uint32_t) * (size_t)(z * out * in), MTLResourceStorageModePrivate);
+            enc_mma(cb, MMA_PART_KM, &p, z, mma_parts, 0, nil, 0);
+            uint32_t q[2] = {(uint32_t)(out * in), (uint32_t)z};
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:mma_pso[MMA_SUM]];
+            [enc setBuffer:mma_parts offset:0 atIndex:0];
+            [enc setBuffer:cbuf offset:co atIndex:1];
+            [enc setBytes:q length:sizeof q atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(out * in), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+        }
+        return (int)mma_run(cb, "outer_acc8", t0);
+    }
 }
 
 // ---- CPU builtins (the NEON matvec kernel per token: the reference for the GPU)

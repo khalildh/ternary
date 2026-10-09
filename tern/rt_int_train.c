@@ -32,8 +32,9 @@ typedef struct { int64_t len; int64_t *v; } ints_t;
 // run on the GPU with exact integer kernels and the CPU applies the same rescale: bit-identical.
 int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
+int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
 // break-even work (multiply-adds) for TERN_DEVICE=auto (docs/gpu_training.md)
-#define GPU_MIN_BL ((int64_t)1 << 30)  // the multicore NEON kernel keeps up with the GPU below (measured)
+#define GPU_MIN_BL ((int64_t)1 << 27)  // matrix units vs multicore NEON: ~even at 2^27 (examples/bench_mma.tern)
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
 #define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26)  // ~even with the multicore CPU at 2^26 (N 64, V 8192, D 128)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
@@ -335,7 +336,18 @@ ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
         if (c < 0 || c >= C_MAX) rt_error("irescale: multiplier out of range");
     }
     if (w->blocks && w->groups && rt_gpu_route(N * w->rows * w->cols, GPU_MIN_BL)) {
-        check_int8("ibitlinear_seq", h->q);
+        // the matrix-unit kernel with the rescale in its epilogue (tern/metal/imma.metal)
+        ints_t *y = ints_alloc(N * w->rows);
+        int64_t hi = (1LL << (L->bits - 1)) - 1;
+        struct { const int64_t *a; int64_t scale, shift, lo, hi; } rs = {h->a->v, L->scale, L->shift, -hi - 1, hi};
+        int f = rt_tmm_gpu(w, h->q->v, N, 0, -127, y->v, &rs);
+        if (f > 0 && (f & 1)) FAIL("%s: activations must be int8", "ibitlinear_seq");
+        if (f > 0) rt_error("irescale: accumulator out of range");
+        if (f >= 0) {
+            prof_end(P_BL, prof_t0);
+            return y;
+        }
+        check_int8("ibitlinear_seq", h->q);  // TERN_METAL_MMA=0: the older mm_* kernel, the rescale on the CPU
         ints_t *acc = rt_matmul_gpu(w, h->q);  // exact int sums, then the CPU's rescale, in place
         rescale_job r = {acc->v, h->a->v, L->scale, L->shift, L->bits, w->rows, N, 64, 0};
         parallel((size_t)((N + r.chunk - 1) / r.chunk), &r, rescale_rows);

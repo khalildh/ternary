@@ -1,0 +1,143 @@
+# The ternary and int8 products on the GPU's matrix units (tern/metal/imma.metal): BitLinear forward
+# (ibitlinear_seq, with its rescale on the GPU), matvec_t (dx = W^T e), outer_acc8 (dW, int32 sums), and
+# the plain matmul / matmul_t. Run with TERN_DEVICE=cpu / gpu (and TERN_METAL_MMA=0: the older
+# kernels); the printed checksums must match (tests/test_gpu_training.py). Arguments: model.npz T mode
+#   mode 0: random activations, errors in [-128, 127]
+#   mode 1: extremes: activation rows of all +127 or all -127, error rows of all 127, all -128 or
+#           random (with a model whose BitLinear scales are large: the rescale saturates)
+#   mode 2: long sums: matvec_t over 140000 rows (> 131072 = 2^24 / 128 terms: the float sums must be
+#           flushed mid-row; columns of all +1 / all -1 times rows of 127 / -128) and outer_acc8 over
+#           T = 1100 and 140000 tokens (> 1024 = 2^24 / 2^14 terms per flush; products 127 * 127 odd,
+#           (-128)^2 = 2^14 at the flush boundary; at 140000 tokens the int32 sums wrap, like SDOT's)
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let mode = num(argv[2])
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+
+fn mod(a, n) {
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn fdiv(a, n) { return (a - mod(a, n)) / n }  # floor division (/ rounds to the nearest)
+
+fn check(name, v) {
+    print(name, len(v), parallel sum i in 0..len(v) { v[i] * (bit_and(i * 40503, 65535) + 1) })
+}
+
+# n tokens of width w: errors in [-128, 127]; mode 1: row t all 127, all -128 or random by t mod 3
+fn errors(n, w, salt) {
+    let e = ints_zeros(n * w)
+    parallel for i in 0..n * w {
+        let v = rnd(i, salt, 255) - 128
+        if mode == 1 {
+            let k = mod(fdiv(i, w), 3)
+            if k == 0 { v = 127 }
+            if k == 1 { v = 0 - 128 }
+        }
+        e[i] = v
+    }
+    return e
+}
+
+fn acts(n, w, salt) {
+    let x = ints_zeros(n * w)
+    parallel for i in 0..n * w {
+        let v = rnd(i, salt, 6000000) - 3000000
+        if mode == 1 {
+            v = 3000000
+            if mod(fdiv(i, w), 2) == 1 { v = 0 - 3000000 }
+        }
+        x[i] = v
+    }
+    return x
+}
+
+if mode < 2 {
+    let D = len(M.norm)
+    let L = M.layers[0]
+    let F = len(L.mlp_subln)
+    let h = inorm_seq(acts(T, D, 1), L.attn_norm)
+    let hm = inorm_seq(acts(T, F, 2), L.mlp_subln)
+    let lins = [L.q, L.gate, L.down]
+    let hs = [h, h, hm]
+    let k = 0
+    while k < 3 {
+        let B = lins[k]
+        let y = ibitlinear_seq(B, hs[k])
+        check("ibitlinear_seq", y)
+        let rows = len(y) / T
+        let cols = len(hs[k].q) / T
+        let e = errors(T, rows, 3 + k)
+        check("matvec_t", matvec_t(B.w, e))
+        check("outer_acc8", outer_acc8(e, hs[k].q, rows))
+        check("outer_acc8 e e", outer_acc8(e, errors(T, cols, 9 + k), rows))
+        check("matmul", matmul(B.w, hs[k].q))
+        check("matmul_t", matmul_t(B.w, e))
+        k = k + 1
+    }
+} else {
+    let R = 140000
+    let wv = ints_zeros(R * 5)
+    parallel for i in 0..R * 5 {
+        let r = fdiv(i, 5)
+        let c = mod(i, 5)
+        let v = 1
+        if c == 1 { v = 0 - 1 }
+        if c == 2 { v = mod(r, 3) - 1 }
+        if c == 3 { v = 0 }
+        if c == 4 { v = mod(r, 2) }
+        wv[i] = v
+    }
+    let W = ints_trits(wv, 5)
+    let e = ints_zeros(3 * R)
+    parallel for i in 0..3 * R {
+        let v = 127
+        if i >= R { v = 0 - 128 }
+        if i >= 2 * R { v = rnd(i, 5, 255) - 128 }
+        e[i] = v
+    }
+    let dx = matvec_t(W, e)
+    print("matvec_t", dx[0], dx[1], dx[5], dx[6], dx[9])
+    check("matvec_t", dx)
+    for n in [1100, 140000] {
+        let E = ints_zeros(n * 3)
+        parallel for i in 0..n * 3 {
+            let o = mod(i, 3)
+            let v = 127
+            if o == 1 { v = 0 - 128 }
+            if o == 2 { v = rnd(i, 6, 255) - 128 }
+            E[i] = v
+        }
+        let X = ints_zeros(n * 5)
+        parallel for i in 0..n * 5 {
+            let t = fdiv(i, 5)
+            let c = mod(i, 5)
+            let v = 127
+            if c == 1 { v = 0 - 128 }
+            if c == 2 { v = 127 - 254 * mod(t, 2) }
+            if c == 3 { v = rnd(i, 7, 255) - 128 }
+            if c == 4 { v = 0 - 127 }
+            X[i] = v
+        }
+        let dw = outer_acc8(E, X, 3)
+        print("outer_acc8", n, dw[0], dw[1], dw[5], dw[6], dw[9])
+        check("outer_acc8", dw)
+    }
+}
