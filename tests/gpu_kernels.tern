@@ -200,3 +200,41 @@ launch(to_half, 4, hB, B, 256)
 launch(mats_k, 1, A, B, C, D, k8)
 print("mats", C[0..64], C[64..128])
 print("matD", D[0..64], D[64..128])
+
+# mulhi, simdgroup_barrier (matrices spilled to threadgroup memory and read back by the lanes),
+# atomics on threadgroup memory, atomic_store / atomic_load
+gpu kernel more_k(a: buf[int64], out: buf[int64], flag: buf[atomic_uint32], h: buf[float16]) group 64 {
+    let F = shared("float32", 128)
+    let cnt = shared("atomic_uint32", 2)
+    let t = local_index()
+    let x = int32(bit_and(a[t], 4294967295))
+    let y = int32(bit_shr(a[t], 32))
+    out[t] = int64(mulhi(x, y)) * 4294967296 + int64(mulhi(uint32(x), uint32(y)))
+    if t == 0 {
+        atomic_store(cnt, 0, uint32(0))
+        atomic_store(cnt, 1, uint32(7))
+    }
+    barrier()
+    atomic_add(cnt, 0, uint32(t))
+    atomic_max(cnt, 1, uint32(t * 3))
+    if x < 0 { atomic_store(flag, 0, uint32(1)) }
+    let c = mat_mma(mat_load(h, 0, 8), mat_load(h, 64, 8), mat_zeros())
+    mat_store(c, F, simd_id() * 64, 8)
+    simdgroup_barrier()
+    let v = F[simd_id() * 64 + bit_xor(lane_id(), 9)]
+    simdgroup_barrier()
+    F[simd_id() * 64 + lane_id()] = v + 1.0
+    barrier()
+    if t == 0 { out[64] = int64(atomic_load(cnt, 0)) * 1000 + int64(atomic_load(cnt, 1)) }
+    out[65 + t] = int64(F[t] * 2.0)
+}
+let am = zeros("int64", [64])
+for i in 0..64 { am[i] = a[i] * 1048583 + i }
+let om = zeros("int64", [129])
+let fl = zeros("int32", [1])
+let hm = zeros("int16", [128])
+let hf = zeros("float32", [128])
+for i in 0..128 { hf[i] = float(i % 7) }
+launch(to_half, 2, hf, hm, 128)
+launch(more_k, 1, am, om, fl, hm)
+print("more", om[0..64], om[64..97], om[97..129], fl)

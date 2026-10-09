@@ -524,6 +524,11 @@ HINTS += [  # gpu kernels (docs/LANGUAGE.md §32, tern/gpuk.py)
                                           "with float16(x) / float32(x)."),
     (r"is out of range \(a float converts to an integer", "clamp the float into the integer type's range before "
                                                          "converting (clamp(f, -2147483648.0, 2147483647.0))."),
+    (r"before any thread stored it \(atomic_store first", "threadgroup atomics start undefined: one thread "
+                                                         "atomic_stores the initial value, then barrier(), then the "
+                                                         "updates."),
+    (r"simdgroup_barrier in divergent control flow", "every lane of the simdgroup must reach the same "
+                                                     "simdgroup_barrier(): move it out of lane-dependent control flow."),
     (r"before any thread wrote it|before every element was written", "threadgroup memory starts undefined: write "
                                                                      "every element that is read, then barrier()."),
     (r"simdgroup operations need threadgroups of whole simdgroups", "use a threadgroup size that is a multiple of 32 "

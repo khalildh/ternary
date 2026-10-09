@@ -235,6 +235,26 @@ UNDEFINED = [
     ("""gpu kernel k(x: buf[int64], h: buf[float16]) group 64 {
     if simd_id() == 0 & lane_id() < 16 { let a = mat_load(h, 0, 8) }
 }""", "mat_load in divergent control flow"),
+    ("""gpu kernel k(x: buf[int64], h: buf[float16]) group 32 {
+    let F = shared("float32", 64)
+    mat_store(mat_zeros(), F, 0, 8)
+    x[lane_id()] = int64(F[lane_id()])
+}""", "race: reads F[1], written by thread 0 since the last barrier"),
+    ("""gpu kernel k(x: buf[int64]) group 64 {
+    let c = shared("atomic_uint32", 1)
+    if local_index() == 0 { atomic_store(c, 0, uint32(0)) }
+    barrier()
+    atomic_add(c, 0, uint32(1))
+    x[local_index()] = int64(atomic_load(c, 0))
+}""", "race: atomic_load on c[0], which another thread stores or updates atomically since the last barrier"),
+    ("""gpu kernel k(x: buf[int64]) group 64 {
+    let c = shared("atomic_uint32", 1)
+    atomic_add(c, 0, uint32(1))
+}""", "atomic_add on c[0] before any thread stored it"),
+    ("""gpu kernel k(x: buf[int64]) group 64 {
+    let c = shared("atomic_uint32", 1)
+    atomic_store(c, 0, uint32(local_index()))
+}""", "race: atomic_store on c[0]"),
 ]
 
 

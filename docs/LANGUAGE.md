@@ -2328,7 +2328,7 @@ two's complement and **wrap**):
 | `int16 uint16 int8 uint8 float16` | storage only: buffer elements and locals, no arithmetic (convert first) |
 | `logic` | `true` / `false` only (`unknown` is not a value), from comparisons; `& | -` |
 | `buf[T]` | a kernel parameter: a device buffer (T a type above, or `atomic_uint32` / `atomic_int32`) |
-| `shared[T]`, `local[T]` | arrays: `let s = shared("int64", 256)` (threadgroup memory, at the top of a kernel's body), `let l = local("uint32", 32)` (per thread, zeroed); gpu fns take them as parameters |
+| `shared[T]`, `local[T]` | arrays: `let s = shared("int64", 256)` (threadgroup memory, at the top of a kernel's body; also of `atomic_uint32` / `atomic_int32`), `let l = local("uint32", 32)` (per thread, zeroed); gpu fns take them as parameters |
 | `mat[float16]`, `mat[float32]`, `mats[T]` | an 8 × 8 simdgroup matrix; `let c = mats("float32", 16)` an array of them (zeroed) |
 
 Kernel scalar parameters are `int64 uint64 int32 uint32 float32`. An int literal takes the type of
@@ -2345,11 +2345,13 @@ type), `break`, `continue`, `return` (in a kernel it ends the thread). Integer `
 | `abs min max clamp(x, lo, hi) select(c, a, b)` | (`select` evaluates both values; `abs` of the minimum wraps) |
 | `floordiv floormod quot rem` | floor / truncating (C) division and remainder; a zero divisor gives 0, MIN / -1 wraps |
 | `bit_and bit_or bit_xor bit_not bit_shl(x, k) bit_shr(x, k) clz(x)` | shift amounts modulo the width (as arm64); `bit_shr` is arithmetic on signed types |
+| `mulhi(a, b)` | int32 / uint32: the high 32 bits of the 64-bit product (with the plain `*`, a widening multiply) |
 | `sqrt(f)` | float32, correctly rounded |
 | `barrier()` | every thread of the threadgroup waits; threadgroup memory written before it is visible after it |
+| `simdgroup_barrier()` | the same for the threads of one simdgroup (e.g. a matrix `mat_store`d to threadgroup memory, then read by its lanes) |
 | `simd_sum simd_max simd_min simd_or simd_and simd_xor` | over the active lanes of the simdgroup (integers; `simd_or` / `simd_and` also logic), every lane gets the result; 64-bit ones need the whole simdgroup active |
 | `simd_shuffle_xor(v, m)` `simd_shuffle(v, lane)` `simd_broadcast_first(v)` `simd_is_first()` `simd_any(c)` `simd_all(c)` | lane exchange (reading an inactive lane is an error) |
-| `atomic_add atomic_or atomic_and atomic_min atomic_max(buf, i, v)` | on `buf[atomic_uint32]` / `buf[atomic_int32]`, order-free, so deterministic |
+| `atomic_add atomic_or atomic_and atomic_min atomic_max(a, i, v)` `atomic_store(a, i, v)` `atomic_load(a, i)` | on atomic arrays (`buf[atomic_uint32]`, `shared("atomic_int32", n)`, ...). The read-modify-writes are order-free, so deterministic; concurrent `atomic_store`s must store one value, and `atomic_load` must not race with an atomic update (threadgroup atomics start undefined: `atomic_store`, then `barrier()`) |
 
 **Simdgroup matrices and the exactness rule.** `mat_load(a, off, stride)` loads the 8 × 8 matrix
 with element (i, j) = `a[off + i stride + j]` from a `buf` / `shared` array of float16 or float32

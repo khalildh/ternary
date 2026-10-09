@@ -100,15 +100,16 @@ IDS = {"global_id": "thread_position_in_grid", "local_id": "thread_position_in_t
        "group_id": "threadgroup_position_in_grid", "grid_groups": "threadgroups_per_grid"}
 SIMD_RED = ("simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor")
 ATOMIC_OPS = ("atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max")
+ATOMIC_ALL = (*ATOMIC_OPS, "atomic_store", "atomic_load")
 BUILTINS = {*IDS, "local_index", "lane_id", "simd_id", "group_size", *INTS, *FLOATS, "abs", "min", "max",
             "clamp", "select", "floordiv", "floormod", "quot", "rem", "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl",
-            "bit_shr", "clz", "sqrt", "barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle",
-            "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", *ATOMIC_OPS, "shared", "local",
+            "bit_shr", "clz", "sqrt", "mulhi", "barrier", "simdgroup_barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle",
+            "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", *ATOMIC_ALL, "shared", "local",
             "mats", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store", "mat_row",
             "mat_col"}
 COLLECTIVE = {"barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first",
               "simd_any", "simd_all", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_store"}
-SIMD = COLLECTIVE - {"barrier"} | {"mat_elem", "mat_row", "mat_col", "lane_id", "simd_id"}
+SIMD = COLLECTIVE - {"barrier"} | {"mat_elem", "mat_row", "mat_col", "lane_id", "simd_id", "simdgroup_barrier"}
 
 
 def literalish(e):
@@ -401,7 +402,7 @@ class Checker:
         if len(args) != 2 or not (isinstance(args[0], P.Literal) and isinstance(args[0].value, str)):
             self.fail(f'{kind}(dtype, n): a dtype string literal and a constant size, e.g. {kind}("int64", 256)', pos)
         d = args[0].value
-        ok = FLOATS if kind == "mats" else (*INTS, *FLOATS)
+        ok = FLOATS if kind == "mats" else (*INTS, *FLOATS, *ATOMICS) if kind == "shared" else (*INTS, *FLOATS)
         if d not in ok:
             self.fail(f"{kind}: dtype must be one of {', '.join(ok)}, got {d!r}", args[0].pos)
         n = const_value(args[1])
@@ -655,10 +656,13 @@ class Checker:
         if name == "sqrt":
             self.nargs(name, args, 1, pos, "(x)")
             return self.same(name, args, want, pos, ("float32",))
-        if name == "barrier":
+        if name in ("barrier", "simdgroup_barrier"):
             self.nargs(name, args, 0, pos, "()")
             self.fn.barrier = True
             return "unit"
+        if name == "mulhi":
+            self.nargs(name, args, 2, pos, "(a, b)")
+            return self.same(name, args, want, pos, ("int32", "uint32"))
         if name in SIMD_RED:
             self.nargs(name, args, 1, pos, "(v)")
             ok = [t for t in ARITH if t in INTS] + (["logic"] if name in ("simd_or", "simd_and") else [])
@@ -680,14 +684,17 @@ class Checker:
             self.nargs(name, args, 1, pos, "(c)")
             self.cond(args[0])
             return "logic"
-        if name in ATOMIC_OPS:
-            self.nargs(name, args, 3, pos, "(buf, i, v)")
+        if name in ATOMIC_ALL:
+            self.nargs(name, args, 2 if name == "atomic_load" else 3, pos,
+                       "(array, i)" if name == "atomic_load" else "(array, i, v)")
             b = self.expr(args[0])
             if not (isinstance(b, Buf) and b.elem in ATOMICS and isinstance(args[0], P.Name)):
-                self.fail(f"{name}: the first argument must be a buf[atomic_uint32] / buf[atomic_int32] parameter",
-                          args[0].pos)
+                self.fail(f"{name}: the first argument must be an atomic array (buf[atomic_uint32], "
+                          f"shared(\"atomic_uint32\", n), ...)", args[0].pos)
             self.index_type(args[1])
             et = "uint32" if b.elem == "atomic_uint32" else "int32"
+            if name == "atomic_load":
+                return et
             v = self.expr(args[2], et)
             if v != et:
                 self.fail(f"{name}: the value must be {et}, got {show(v)}", args[2].pos)

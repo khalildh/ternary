@@ -43,8 +43,9 @@ def _shared_keys(keys, who):
 class Arr:
     """An array of the simulation: device (n,), shared (G, n), local (N, n), mats (S, n, 8, 8).
     Race tracking (device, shared): wr = the thread that wrote an element since the last barrier
-    (device: in this launch), -1 none; rd = the thread that read it, -1 none, -2 several; init (shared):
-    written at all."""
+    (device: in this launch), -1 none, -3 updated atomically, -4 stored atomically (the value in aval);
+    rd = the thread that read it, -1 none, -2 several; rs (shared) = the simdgroup of its readers, -2
+    several (for simdgroup_barrier); init (shared): written at all."""
 
     def __init__(self, name, space, elem, data):
         self.name, self.space, self.elem, self.data = name, space, elem, data
@@ -53,8 +54,10 @@ class Arr:
         if space in ("device", "shared"):
             self.wr = np.full(data.shape, -1, np.int64)
             self.rd = np.full(data.shape, -1, np.int64)
+            self.aval = np.zeros(data.shape, data.dtype)
         if space == "shared":
             self.init = np.zeros(data.shape, bool)
+            self.rs = np.full(data.shape, -1, np.int64)
 
 
 class Dispatch:
@@ -130,14 +133,25 @@ class Dispatch:
             self.fail(f"race: reads {a.name}[{int(i[sel[j]])}], written by thread {int(w[j])} "
                       + ("since the last barrier" if a.space == "shared" else
                          "in this launch (threads may not share device memory one of them writes)"), pos, sel[j])
-        cur = a.rd[ks]
-        a.rd[ks] = np.where((cur == -1) | (cur == me), me, -2)
-        many = _shared_keys(np.ravel_multi_index(ks, a.data.shape), me)
-        if many.size:
-            a.rd.flat[many] = -2
+        self.mark_read(a, ks, me)
         out = np.zeros(self.N, a.data.dtype)
         out[sel] = a.data[ks]
         return out
+
+    def mark_read(self, a, ks, me):
+        cur = a.rd[ks]
+        a.rd[ks] = np.where((cur == -1) | (cur == me), me, -2)
+        flat = np.ravel_multi_index(ks, a.data.shape)
+        many = _shared_keys(flat, me)
+        if many.size:
+            a.rd.flat[many] = -2
+        if a.space == "shared":
+            sg = me // 32
+            cur = a.rs[ks]
+            a.rs[ks] = np.where((cur == -1) | (cur == sg), sg, -2)
+            many = _shared_keys(flat, sg)
+            if many.size:
+                a.rs.flat[many] = -2
 
     def store(self, a, i, v, m, pos):
         i = self.index(a, i, m, pos)
@@ -168,22 +182,58 @@ class Dispatch:
             a.init[ks] = True
 
     def atomic(self, op, a, i, v, m, pos):
+        """atomic_add / or / and / min / max (order free: concurrent ones are fine), atomic_store (concurrent
+        ones must store one value), atomic_load (no concurrent atomic update: its value would depend on the
+        schedule). Mixing them, or with another thread's plain access, since the last barrier is a race."""
         i = self.index(a, i, m, pos)
-        v = np.broadcast_to(np.asarray(v, a.data.dtype), (self.N,))
         sel = np.flatnonzero(m)
         if not sel.size:
-            return
-        d, ii, vv = a.data, i[sel], v[sel]
-        if op == "atomic_add":
-            np.add.at(d, ii, vv)  # (wraps: order free)
-        elif op == "atomic_or":
-            np.bitwise_or.at(d, ii, vv)
-        elif op == "atomic_and":
-            np.bitwise_and.at(d, ii, vv)
-        elif op == "atomic_min":
-            np.minimum.at(d, ii, vv)
+            return np.zeros(self.N, a.data.dtype) if op == "atomic_load" else None
+        ks, me = self.keys(a, sel, i)
+        where = "since the last barrier" if a.space == "shared" else "in this launch"
+        if a.space == "shared" and op != "atomic_store" and not a.init[ks].all():
+            k = sel[int(np.argmin(a.init[ks]))]
+            self.fail(f"{op} on {a.name}[{int(i[k])}] before any thread stored it (atomic_store first, then "
+                      f"barrier())", pos, k)
+        w, r = a.wr[ks], a.rd[ks]
+        other_w = (w >= 0) & (w != me)
+        other_r = (r == -2) | ((r >= 0) & (r != me))
+        if op == "atomic_load":
+            bad = other_w | (w == -3) | (w == -4)
+        elif op == "atomic_store":
+            v = np.broadcast_to(np.asarray(v, a.data.dtype), (self.N,))[sel]
+            bad = other_w | other_r | (w == -3) | ((w == -4) & (a.aval[ks] != v))
+            flat = np.ravel_multi_index(ks, a.data.shape)
+            o = np.lexsort((v, flat))
+            dup = (flat[o][1:] == flat[o][:-1]) & (v[o][1:] != v[o][:-1])
+            if dup.any():
+                bad = bad | np.isin(flat, flat[o][1:][dup])
         else:
-            np.maximum.at(d, ii, vv)
+            bad = other_w | other_r | (w == -4)
+        if bad.any():
+            j = int(np.argmax(bad))
+            self.fail(f"race: {op} on {a.name}[{int(i[sel[j]])}], which another thread "
+                      f"{'stores or updates atomically' if w[j] in (-3, -4) else 'stores' if op == 'atomic_store' and w[j] == -4 else 'reads or writes'} "
+                      f"{where}", pos, sel[j])
+        d = a.data
+        if op == "atomic_load":
+            self.mark_read(a, ks, me)
+            out = np.zeros(self.N, d.dtype)
+            out[sel] = d[ks]
+            return out
+        if op == "atomic_store":
+            d[ks] = v
+            a.aval[ks] = v
+            a.wr[ks] = -4
+            if a.init is not None:
+                a.init[ks] = True
+            return None
+        vv = np.broadcast_to(np.asarray(v, d.dtype), (self.N,))[sel]
+        ufunc = {"atomic_add": np.add, "atomic_or": np.bitwise_or, "atomic_and": np.bitwise_and,
+                 "atomic_min": np.minimum, "atomic_max": np.maximum}[op]
+        ufunc.at(d, ks, vv)  # (add wraps: order free)
+        a.wr[ks] = -3
+        return None
 
     # -- synchronization and simdgroups
     def barrier(self, m, pos):
@@ -199,6 +249,25 @@ class Dispatch:
         for a in self.shared:
             a.wr[some] = -1
             a.rd[some] = -1
+            a.rs[some] = -1
+
+    def simdgroup_barrier(self, m, pos):
+        """Threadgroup memory written or read by a simdgroup's threads is ordered for that simdgroup."""
+        m2 = m.reshape(self.S, 32)
+        part = m2.any(1) & ~m2.all(1)
+        if part.any():
+            s = int(np.argmax(part))
+            k = s * 32 + int(np.argmin(m2[s]))
+            self.fail("simdgroup_barrier in divergent control flow (every lane of the simdgroup must reach it)",
+                      pos, k)
+        for s in np.flatnonzero(m2.all(1)):
+            g, sg = (s * 32) // self.T, ((s * 32) % self.T) // 32
+            for a in self.shared:
+                w, r = a.wr[g], a.rd[g]
+                w[(w >= 0) & (w // 32 == sg)] = -1
+                mine = ((r >= 0) & (r // 32 == sg)) | ((r == -2) & (a.rs[g] == sg))
+                r[mine] = -1
+                a.rs[g][mine] = -1
 
     def whole(self, m2, what, pos):
         part = m2.any(1) & ~m2.all(1)
@@ -330,6 +399,11 @@ class Dispatch:
             self.fail(f"race: {what} reads {a.name} where a thread wrote "
                       + ("since the last barrier" if a.space == "shared" else "in this launch"), pos, int(s[0]) * 32)
         a.rd[ks] = -2
+        if a.space == "shared":
+            sgl = ((s * 32) % self.T) // 32
+            cur = a.rs[ks]
+            a.rs[ks] = np.where((cur == -1) | (cur == np.broadcast_to(sgl[:, None, None], cur.shape)),
+                                np.broadcast_to(sgl[:, None, None], cur.shape), -2)
         v = a.data[ks].astype(np.float64)
         if not (np.isfinite(v).all() and (np.floor(v) == v).all()):
             self.fail(f"{what}: simdgroup matrices hold integers (the exactness rule); {a.name} holds a non-integer",
@@ -422,6 +496,11 @@ def h_rem(a, b, t):
     a, bb, z = _safe_divisor(a, b, t)
     r = np.fmod(a, bb) if INTS[t][1] else np.mod(a, bb)
     return np.where(z, NP_T[t](0), r).astype(NP_T[t])
+
+
+def h_mulhi(a, b, t):
+    w = np.int64 if t == "int32" else np.uint64
+    return ((np.asarray(a, NP_T[t]).astype(w) * np.asarray(b, NP_T[t]).astype(w)) >> w(32)).astype(NP_T[t])
 
 
 def h_abs(a, t):
@@ -700,14 +779,18 @@ class SimGen:
                  "lane_id": "X.lane", "simd_id": "X.sg", "mat_row": "MAT_ROW[X.lane]", "mat_col": "MAT_COL[X.lane]"}
         if name in fixed:
             return fixed[name]
-        if name == "barrier":
-            self.line(f"X.barrier(m, {pos})")
+        if name in ("barrier", "simdgroup_barrier"):
+            self.line(f"X.{name}(m, {pos})")
             return "None"
-        if name in ATOMIC_OPS:
+        if name in ATOMIC_OPS or name == "atomic_store":
             a = self.lookup(args[0].name)[0]
             i, v = self.expr(args[1]), self.expr(args[2])
             self.line(f"X.atomic({name!r}, {a}, {i}, {v}, m, {pos})")
             return "None"
+        if name == "atomic_load":
+            a = self.lookup(args[0].name)[0]
+            i = self.expr(args[1])
+            return self.tmp(f"X.atomic('atomic_load', {a}, {i}, None, m, {pos})")
         if name in ("mat_load", "mat_load_t"):
             a = self.lookup(args[0].name)[0]
             o, st = self.expr(args[1]), self.expr(args[2])
@@ -734,7 +817,7 @@ class SimGen:
                   "quot": "h_quot({0}, {1}, {T})", "rem": "h_rem({0}, {1}, {T})",
                   "bit_and": "({0} & {1})", "bit_or": "({0} | {1})", "bit_xor": "({0} ^ {1})", "bit_not": "(~{0})",
                   "bit_shl": "h_shift({0}, {1}, {T}, True)", "bit_shr": "h_shift({0}, {1}, {T}, False)",
-                  "clz": "h_clz({0}, {T})", "sqrt": "np.sqrt(np.asarray({0}, np.float32))"}
+                  "clz": "h_clz({0}, {T})", "mulhi": "h_mulhi({0}, {1}, {T})", "sqrt": "np.sqrt(np.asarray({0}, np.float32))"}
         if name in simple:
             return self.tmp(simple[name].format(*xs, T=repr(t)))
         if name in SIMD_RED:
@@ -762,7 +845,7 @@ class Compiled:
         self.fid = g.fid
         self.ns = {"np": np, "Arr": Arr, "NP_T": NP_T, "K": g.consts, "MAT_ROW": MAT_ROW, "MAT_COL": MAT_COL,
                    "h_neg": h_neg, "h_shift": h_shift, "h_floordiv": h_floordiv, "h_floormod": h_floormod,
-                   "h_quot": h_quot, "h_rem": h_rem,
+                   "h_quot": h_quot, "h_rem": h_rem, "h_mulhi": h_mulhi,
                    "h_abs": h_abs, "h_min": h_min, "h_max": h_max, "h_clz": h_clz, "h_conv": h_conv}
         exec(compile(self.source, "<gpu kernels>", "exec"), self.ns)
 

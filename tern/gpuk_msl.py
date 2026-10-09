@@ -362,6 +362,18 @@ class Msl:
         if name == "barrier":
             self.line("threadgroup_barrier(mem_flags::mem_threadgroup);")
             return ""
+        if name == "simdgroup_barrier":
+            self.line("simdgroup_barrier(mem_flags::mem_threadgroup);")
+            return ""
+        if name == "atomic_store":
+            a = self.lookup(args[0].name)[0]
+            i, v = self.expr(args[1]), self.expr(args[2])
+            self.line(f"atomic_store_explicit(&{a}[{i}], {v}, memory_order_relaxed);")
+            return ""
+        if name == "atomic_load":
+            a = self.lookup(args[0].name)[0]
+            i = self.expr(args[1])
+            return self.tmp(t, f"atomic_load_explicit(&{a}[{i}], memory_order_relaxed)")
         if name in ATOMIC_OPS:
             a = self.lookup(args[0].name)[0]
             i, v = self.expr(args[1]), self.expr(args[2])
@@ -418,6 +430,8 @@ class Msl:
             return f"w_{name[4:]}({xs[0]}, ulong({xs[1]}))"
         if name == "clz":
             return f"w_clz({xs[0]})"
+        if name == "mulhi":
+            return f"mulhi({xs[0]}, {xs[1]})"
         if name == "sqrt":
             return self.tmp(t, f"precise::sqrt({xs[0]})")
         wide = t in ("int64", "uint64")
