@@ -84,7 +84,9 @@ static size_t ndefers, capdefers;
 static NSMutableArray *sat_bufs;  // pairs: buffer, count
 static NSMutableArray *pending;   // command buffers committed before the sync (not waited for)
 static int cb_ops;                // ops queued in the current command buffer
-#define CHUNK_OPS 8               // ops per command buffer: the GPU starts while the rest is encoded
+static int64_t out_bytes, max_bytes = (int64_t)1 << 30;  // results queued since the sync; TERN_GPU_BATCH_MB
+static int chunk_ops = 8;         // ops per command buffer: the GPU starts while the rest is encoded
+static int enc_mode;              // (experiments) 0 concurrent + barriers, 1 serial encoder, 2 encoder per dispatch
 static int batch_log, batch_prof;
 static const char *prof_name;
 
@@ -134,6 +136,9 @@ int64_t rt_gpu_batch_begin(void) {
         batch_log = getenv("TERN_METAL_LOG") && *getenv("TERN_METAL_LOG") == '1';
         batch_prof = getenv("TERN_GPU_BATCH_PROF") && *getenv("TERN_GPU_BATCH_PROF") == '1';
         if (batch_prof) atexit(prof_dump);
+        if (getenv("TERN_GPU_BATCH_MB")) max_bytes = (int64_t)atoi(getenv("TERN_GPU_BATCH_MB")) << 20;
+        if (getenv("TERN_GPU_BATCH_CHUNK")) chunk_ops = atoi(getenv("TERN_GPU_BATCH_CHUNK"));
+        if (getenv("TERN_GPU_BATCH_ENC")) enc_mode = atoi(getenv("TERN_GPU_BATCH_ENC"));
     }
     owner = pthread_self();
     depth = 1;
@@ -168,10 +173,15 @@ id<MTLCommandBuffer> rt_batch_cb_peek(void) { return rt_batch_on() ? cb : nil; }
 id<MTLComputeCommandEncoder> rt_batch_encoder(void) {
     rt_batch_cb();
     if (!enc) {
-        enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        if (enc_mode == 0) enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        else enc = [cb computeCommandEncoder];
         dispatched = 0;
     } else if (dispatched) {
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        if (enc_mode == 0) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        else if (enc_mode == 2) {
+            [enc endEncoding];
+            enc = [cb computeCommandEncoder];
+        }
     }
     dispatched = 1;
     return enc;
@@ -190,6 +200,8 @@ void rt_batch_out(const void *p, int bits) {
     if (!rt_batch_on()) return;
     outs = grow_arr(outs, &capouts, nouts + 1, sizeof *outs);
     outs[nouts++] = (struct out_t){p, bits};
+    int64_t len = ((const int64_t *)p)[-2];  // an ints result: its header {len, v} precedes the data
+    if (len > 0) out_bytes += 8 * len;
 }
 
 // -1: p is not written by a queued op; else the bound its op guarantees (signed bits, 0 unknown)
@@ -215,8 +227,10 @@ void rt_batch_defer(void (*fn)(void *, int64_t, const uint32_t *), void *ctx, in
 // CPU's order of checks; a bit with a NULL message (or not listed) is not an error.
 __attribute__((noinline)) int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32_t b2,
                                           const char *m2, uint32_t b3, const char *m3) {
-    if (nops == SLOTS || batch_prof) rt_batch_sync();  // TERN_GPU_BATCH_PROF=1: one op per command buffer, timed
-    if (cb && ++cb_ops > CHUNK_OPS) {  // commit what is queued (the GPU starts on it), go on in a new one
+    // a full status table, or more than max_bytes of results queued: everything the queued kernels use is
+    // kept alive until the sync, so a long batch would hold every temporary of, say, a 91M step at once
+    if (nops == SLOTS || out_bytes > max_bytes || batch_prof) rt_batch_sync();  // TERN_GPU_BATCH_PROF=1: one op per command buffer, timed
+    if (cb && ++cb_ops > chunk_ops) {  // commit what is queued (the GPU starts on it), go on in a new one
         if (enc) [enc endEncoding];
         enc = nil;
         [cb commit];
@@ -249,6 +263,7 @@ static void reset(void) {
     if (nops) memset(slots.contents, 0, (size_t)nops * SLOT_WORDS * 4);
     nops = 0;
     nkeep = nouts = ndefers = 0;
+    out_bytes = 0;
     rt_gc_extra_roots(NULL, NULL);
     [sat_bufs removeAllObjects];
 }
