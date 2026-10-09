@@ -347,7 +347,7 @@ fn err_rescale(acc: tensor[int32, 2], m: tensor[int64, 1], ws) -> tensor[int32, 
     return satc(rshr(cast(acc, "int64") * col(floordiv(m * ws + 16256, 32512)), 16))
 }
 
-# stochastic int8 weight-gradient errors with one scale per call: u = e a (token weight folded in, < 2^55),
+# stochastic int8 weight-gradient errors with one scale per call: u = e a (token weight folded in, < 2^62),
 # shifted to 30 bits (|u| <= 2^30: int32), quantized against the global max
 fn qerr8w(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> tensor[int8, 2] {
     let ca = col(a)

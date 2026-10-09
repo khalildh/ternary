@@ -100,6 +100,132 @@ def test_cast_of_matmul_is_one_call(tmp_path):
         TTY.FUSE_OFF = saved
 
 
+OPS_PROGRAM = """
+import int_tensor as I
+from int_tensor import Ctx
+let d = args()[0] + "/"
+fn ld2(name) { return load_tensor(d + name + ".npy", "int64", 2) }
+let x = cast(ld2("x"), "int32")
+let dy = cast(ld2("dy"), "int32")
+let g = load_tensor(d + "g.npy", "int64", 1)
+let qkv = cast(ld2("qkv"), "int16")
+let hb = load_tensor(d + "head.npy", "int64", 1)   # B, T, H
+let C = Ctx { B: hb[0], T: hb[1], N: hb[0] * hb[1], H: hb[2], isq: hb[3], causal: ge(I.col(I.arange(hb[1])), I.arange(hb[1])),
+                cos: load_tensor(d + "cos.npy", "int64", 3), sin: load_tensor(d + "sin.npy", "int64", 3),
+                nsin: -load_tensor(d + "sin.npy", "int64", 3), rows: I.arange(1), vocab: I.arange(1) }
+let sats = []
+fn sat() { push(sats, I.sat_count()) }
+let h = I.inorm(x, g)
+save_tensor(d + "o_nq.npy", h.q)
+save_tensor(d + "o_na.npy", h.a)
+save_tensor(d + "o_nrms.npy", h.rms)
+let (dx, dg) = I.norm_bwd(x, g, dy)
+sat()
+save_tensor(d + "o_dx.npy", dx)
+save_tensor(d + "o_dg.npy", dg)
+save_tensor(d + "o_add.npy", I.addc(x, dy))
+sat()
+let n = shape(x)[1]
+let gate = qkv[0..C.N]
+let up = qkv[C.N..2 * C.N]
+save_tensor(d + "o_silu.npy", I.silu_bwd(gate, dy, cast(load_tensor(d + "dsilu.npy", "int64", 1), "int16")))
+sat()
+let (da, db) = I.mul_bwd(up, gate, dy, 11, 9)
+sat()
+save_tensor(d + "o_da.npy", da)
+save_tensor(d + "o_db.npy", db)
+save_tensor(d + "o_rope.npy", I.rope_bwd(dy, C))
+sat()
+let (dq, dk, dv) = I.attn_bwd(gate, up, qkv[2 * C.N..3 * C.N], dy, C)
+sat()
+save_tensor(d + "o_dq.npy", dq)
+save_tensor(d + "o_dk.npy", dk)
+save_tensor(d + "o_dv.npy", dv)
+let (qe, m) = I.qerr8(dy, 5, 6)
+save_tensor(d + "o_qe.npy", qe)
+save_tensor(d + "o_m.npy", m)
+let acc = cast(ld2("acc"), "int32")
+save_tensor(d + "o_resc.npy", I.err_rescale(acc, m, 123456789))
+sat()
+save_tensor(d + "o_qw.npy", I.qerr8w(dy, load_tensor(d + "a.npy", "int64", 1), 7, 8))
+save_tensor(d + "o_sats.npy", tensor(sats, "int64"))
+"""
+
+
+def test_int_tensor_ops_at_the_extremes(tmp_path):
+    """examples/int_tensor.tern with its narrow dtypes against the spec (tern/intref_bwd.py, intref_train.py) on
+    values at the edges of their formats: int32 inputs at +-2^31 (including -2^31), gradients that saturate,
+    int16 q / k / v at the int16 limits; outputs and saturation counts identical, interpreted and compiled."""
+    import shutil
+    import subprocess
+    import sys
+    import numpy as np
+    from pathlib import Path
+    from tern import intref as R, intref_bwd as B, intref_train as RT
+    root = Path(__file__).resolve().parent.parent
+    shutil.copy(root / "examples" / "int_tensor.tern", tmp_path / "int_tensor.tern")
+    (tmp_path / "ops.tern").write_text(OPS_PROGRAM)
+    rng = np.random.default_rng(3)
+    Bn, T, H, hd = 2, 6, 2, 8
+    N, n = Bn * T, H * hd
+
+    def edge(shape, lo, hi, p=0.3):  # random values, a fraction p at the limits
+        v = rng.integers(lo, hi + 1, shape, dtype=np.int64)
+        m = rng.random(shape)
+        return np.where(m < p / 2, lo, np.where(m < p, hi, v))
+    x = edge((N, n), -2**31, 2**31 - 1)
+    x[0] = 0  # an all-zero row
+    dy = edge((N, n), -(2**31 - 1), 2**31 - 1)
+    g = rng.integers(-2**20, 2**20, n)
+    qkv = edge((3 * N, n), -2**15, 2**15 - 1)
+    rope, _ = R.tables(hd)
+    cos = rope[:T, :, 0].astype(np.int64).reshape(T, 1, hd // 2)
+    sin = rope[:T, :, 1].astype(np.int64).reshape(T, 1, hd // 2)
+    acc = edge((N, n), -2**31, 2**31 - 1)
+    a = rng.integers(0, 2**31, N)
+    import math
+    isq = math.isqrt(2**30 // hd)
+    for name, v in dict(x=x, dy=dy, g=g, qkv=qkv, cos=cos, sin=sin, acc=acc, a=a, dsilu=B.DSILU.astype(np.int64),
+                        head=np.array([Bn, T, H, isq])).items():
+        np.save(tmp_path / f"{name}.npy", v.astype(np.int64))
+    want = {}
+    q8, a8, rms = RT.inorm(x, g)
+    want.update(nq=q8, na=a8, nrms=rms)
+    B.sat_count()
+    sats = []
+    want["dx"], want["dg"] = B.inorm_bwd(x, g, dy)
+    sats.append(B.sat_count())
+    want["add"] = B.iaddc(x, dy)
+    sats.append(B.sat_count())
+    gate, up, v = qkv[:N], qkv[N:2 * N], qkv[2 * N:]
+    want["silu"] = B.isilu_bwd(gate, dy, B.DSILU)
+    sats.append(B.sat_count())
+    want["da"], want["db"] = B.imul_bwd(up, gate, dy, 11, 9)
+    sats.append(B.sat_count())
+    want["rope"] = B.irope_bwd(dy, np.arange(N) % T, H, rope)
+    sats.append(B.sat_count())
+    dq, dk, dv = B.iattn_bwd(*(t.reshape(Bn, T, n) for t in (gate, up, v, dy)), H)
+    want.update(dq=dq.reshape(N, n), dk=dk.reshape(N, n), dv=dv.reshape(N, n))
+    sats.append(B.sat_count())
+    want["qe"], want["m"] = B.iqerr8(dy, 5, 6)
+    want["resc"] = B.ierr_rescale(acc, want["m"], 123456789)
+    sats.append(B.sat_count())
+    want["qw"] = B.iqerr8w(dy, a, 7, 8)
+    want["sats"] = np.array(sats)
+    assert sum(sats) > 100  # the saturating paths are exercised
+    runs = [[sys.executable, "-m", "tern", str(tmp_path / "ops.tern"), str(tmp_path)]]
+    if not native.args[0]:
+        from tern.compiler import build
+        build((tmp_path / "ops.tern").read_text(), str(tmp_path / "ops"), str(tmp_path / "ops.tern"))
+        runs.append([str(tmp_path / "ops"), str(tmp_path)])
+    for cmd in runs:
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=root, timeout=300)
+        assert r.returncode == 0, r.stderr
+        for k, w in want.items():
+            got = np.load(tmp_path / f"o_{k}.npy")
+            assert np.array_equal(got, np.asarray(w).reshape(got.shape)), (cmd[0], k)
+
+
 def test_cast_of_matmul_errors_at_the_operator(tmp_path):
     src = 'let a = zeros("int8", [2, 3])\nprint(cast(a @ a, "int32"))'
     out, code = interpret(src)
