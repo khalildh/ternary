@@ -699,7 +699,7 @@ class TensorGen:
         return args[0] if info is not None and info[0] == "int64" else None
 
     # -- fusion: a tree of elementwise tensor ops becomes one pass (rt_t_fused, tern/rt_tensor.c)
-    FUSE_MAX = 40  # inputs + instructions (rt_tensor.c FMAX)
+    FUSE_MAX = 64  # inputs + instructions (rt_tensor.c FMAX)
 
     def fuse_kind(self, node):
         """(kind, code, operand nodes) if node is a fusable elementwise tensor op, else None."""
@@ -768,56 +768,31 @@ class TensorGen:
                     return x
         return None
 
+    def is_rand(self, n):
+        """A call of the builtin rand32: a virtual input of a fused pass (rt_t_rand_lazy), never materialized."""
+        return (isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name == "rand32" and len(n.args) == 3
+                and "rand32" not in self.ck.funcs and self.resolve("rand32") is None and id(n) in self.ck.types)
+
     def maybe_fuse(self, node, red=None):
-        """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops (with red =
-        (reduction code, rank-1 argument?, the reduction's node): of at least one, then reduced)."""
+        """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops (a rand32 counts
+        as one; with red = (reduction code, rank-1 argument?, the reduction's node): of at least one, then
+        reduced)."""
         if FUSE_OFF:
             return False
         k = self.fuse_kind(node)
-        if k is None or (red is None and not any(self.fuse_kind(a) for a in k[2] if isinstance(a, P.Node))):
+        if k is None or (red is None and not any(self.fuse_kind(a) or self.is_rand(a) for a in k[2]
+                                                 if isinstance(a, P.Node))):
             return False
-        leaves, ins = [], []  # leaves: (node, scalar dtype or None); ins: [op, dtype, a, b, c, src dtype, node]
-
-        def value(n, scalar_dtype):  # a slot reference: ("in", i) or ("t", k)
-            fk = self.fuse_kind(n)
-            if fk is None or len(leaves) + len(ins) >= self.FUSE_MAX - 2:
-                if is_tensor(self.type(n)):
-                    leaves.append((n, None))
-                    return ("in", len(leaves) - 1)
-                leaves.append((n, scalar_dtype))
-                return ("in", len(leaves) - 1)
-            kind, op, operands = fk
-            d = tinfo(self.type(n))[0]
-            if kind == "shift":
-                refs = [value(operands[0], d), value(operands[1], "int64")]
-            elif kind == "cmp":  # scalars compare exactly: int64 / float64 (qN raw)
-                sd = cmp_scalar_dtype(next(tinfo(self.type(a))[0] for a in operands if is_tensor(self.type(a))))
-                refs = [value(a, sd) for a in operands]
-            elif kind == "where":
-                refs = [value(operands[0], None), value(operands[1], d), value(operands[2], d)]
-            else:
-                refs = [value(a, d) for a in operands]
-            src = self.slot_dtype(refs[0], leaves, ins)
-            ins.append([op, code(d), *refs, *([None] * (3 - len(refs))), src, n])
-            return ("t", len(ins) - 1)
-
-        value(node, None)
-        n_in = len(leaves)
-
-        def slot(ref):
-            return -1 if ref is None else ref[1] if ref[0] == "in" else n_in + ref[1]
-        words = [n_in, len(ins)] + [self.leaf_code(n, sd) for n, sd in leaves]
-        for op, d, a, b, c, src, _ in ins:
-            words += [op, d, slot(a), slot(b), slot(c), src]
+        b = FuseBuild(self, {})
+        top = b.value(node, None)
+        if top[0] != "t":
+            return False
+        words = b.words()
         label = f"_tfz{len(self.copy_rows)}"
         self.copy_rows.append((label, words))
-        for n, sd in leaves:
-            if sd is None:
-                self.expr(n)
-                self.unpack_ptrit(n)
-            else:
-                self.scalar_tensor(n, sd)
-            self.push()
+        for leaf in b.leaves:
+            self.emit_leaf(leaf)
+        n_in = len(b.leaves)
         done = self.new_label("fused")
         if red is None:
             self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF", "mov x1, sp", "bl _rt_t_fused",
@@ -830,14 +805,59 @@ class TensorGen:
             self.label(unfused)
         # fallback (an error, or an empty result): the same ops one by one, each at its own position,
         # so a failure is reported exactly as without fusion
+        self.unfused_ops(b, [])
+        self.emit(f"ldr x0, [sp], #16")  # the last op's result
+        self.emit(f"add sp, sp, #{16 * (len(b.ins) - 1)}")
+        if red is not None:  # then the reduction, also at its own position
+            old = self.at(red[2].pos)
+            self.emit(*C.mov_imm("x1", red[0]), "bl _rt_t_reduce")
+            self.pos = old
+        self.label(done)
+        self.emit(f"add sp, sp, #{16 * n_in}")
+        return True
+
+    def emit_leaf(self, leaf):
+        """Evaluate a leaf of a fused program and push it (its stack slot)."""
+        n, sd, kind = leaf
+        if kind == "rand":
+            old = self.at(n.pos)
+            self.tcall("_rt_t_rand_lazy", list(n.args))
+            self.pos = old
+        elif kind == "dst":  # an assign's destination: as it is (a ptrit one is written in place)
+            self.expr(n)
+        elif sd is None:
+            self.expr(n)
+            self.unpack_ptrit(n)
+        else:
+            self.scalar_tensor(n, sd)
+        self.push()
+
+    def unfused_ops(self, b, stores):
+        """The fused program b op by op from its stacked leaves (rand32 ones materialized first), pushing every
+        result; stores: (mark, dst leaf, value ref, assign node), run (rt_t_assign) before instruction mark."""
+        n_in = len(b.leaves)
+        for i, (n, _, kind) in enumerate(b.leaves):
+            if kind == "rand":
+                off = 16 * (n_in - 1 - i)
+                self.emit(f"ldr x0, [sp, #{off}]", "bl _rt_t_rand_mat", f"str x0, [sp, #{off}]")
         depth = n_in
 
         def load(ref, reg):
-            pos = slot(ref)  # stack slot index from the bottom (leaves first, then temps)
+            pos = b.slot(ref)  # stack slot index from the bottom (leaves first, then temps)
             self.emit(f"ldr {reg}, [sp, #{16 * (depth - 1 - pos)}]")
-        for op, d, a, b, c, src, n in ins:
+
+        def store(dst, ref, node):
+            old = self.at(node.pos)
+            load(("in", dst), "x0")
+            load(ref, "x1")
+            self.emit("bl _rt_t_assign")
+            self.pos = old
+        for q, (op, d, a, b_, c, src, n) in enumerate(b.ins):
+            for mark, dst, ref, node in stores:
+                if mark == q:
+                    store(dst, ref, node)
             old = self.at(n.pos)
-            for ref, reg in ((a, "x0"), (b, "x1"), (c, "x2")):
+            for ref, reg in ((a, "x0"), (b_, "x1"), (c, "x2")):
                 if ref is not None:
                     load(ref, reg)
             if op in BINOPS.values():
@@ -857,23 +877,308 @@ class TensorGen:
             self.pos = old
             self.push()
             depth += 1
-        self.emit(f"add sp, sp, #{16 * len(ins)}")
-        if red is not None:  # then the reduction, also at its own position
-            old = self.at(red[2].pos)
-            self.emit(*C.mov_imm("x1", red[0]), "bl _rt_t_reduce")
-            self.pos = old
+        for mark, dst, ref, node in stores:
+            if mark == len(b.ins):
+                store(dst, ref, node)
+        return depth
+
+    # -- `fused { ... }`: several outputs (new tensors, stores, reductions) from one pass (rt_t_fused_multi)
+    def fused_block(self, node):
+        """Compile a `fused { lets; assign(dst, v)...; value }` block as one pass if it has elementwise tensor work;
+        else False (compiled as an ordinary block, which means the same: the interpreter runs it so)."""
+        if FUSE_OFF or not node.stmts:
+            return False
+        plan = self.fused_plan(node)
+        if plan is None:
+            return False
+        b, stmts, outs, stores, final = plan
+        words = b.words()
+        words += [len(outs)]
+        for o in outs:
+            words += [o["kind"], b.slot(o["ref"]), o["arg"], o.get("mark", 0)]
+        label = f"_tfz{len(self.copy_rows)}"
+        self.copy_rows.append((label, words))
+        self.push_scope()
+        # the statements in order: ordinary lets bound, the leaves of the fused ones evaluated and pushed
+        for s, leaves in stmts:
+            if leaves is None:
+                self.stmt(s)
+            for leaf in leaves or ():
+                self.emit_leaf(leaf)
+        n_in, n_out = len(b.leaves), len(outs)
+        wheres = [self.declare(f"%fz{len(self.copy_rows)}_{i}") for i in range(n_out)]
+        area = 16 * ((n_out + 1) // 2)
+        done, unfused = self.new_label("fused"), self.new_label("unfused")
+        self.emit(f"sub sp, sp, #{area}", f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF",
+                  f"add x1, sp, #{area}", "mov x2, sp", "bl _rt_t_fused_multi", f"cbz x0, {unfused}")
+        for o, w in zip(outs, wheres):  # (first all into their variables: no call in between)
+            if o["kind"] != FO_STORE:
+                self.emit(f"ldr x0, [sp, #{8 * outs.index(o)}]")
+                self.store(w)
+        self.emit(f"add sp, sp, #{area}")
+        for o, w in zip(outs, wheres):
+            if o["kind"] == FO_RED and o["rank1"]:
+                self.load(w)
+                self.emit("bl _rt_t_first")
+                self.store(w)
+        self.emit(f"b {done}")
+        self.label(unfused)
+        self.emit(f"add sp, sp, #{area}")
+        depth = self.unfused_ops(b, [(s["mark"], s["dst"], s["ref"], s["node"]) for s in stores])
+        for o, w in zip(outs, wheres):
+            if o["kind"] == FO_STORE:
+                continue
+            self.emit(f"ldr x0, [sp, #{16 * (depth - 1 - b.slot(o['ref']))}]")
+            if o["kind"] == FO_RED:
+                old = self.at(o["node"].pos)
+                self.emit(*C.mov_imm("x1", o["arg"]), "bl _rt_t_reduce")
+                self.pos = old
+            self.store(w)
+        self.emit(f"add sp, sp, #{16 * len(b.ins)}")
         self.label(done)
         self.emit(f"add sp, sp, #{16 * n_in}")
+        for o, w in zip(outs, wheres):  # outer reductions (tsum(tsum(...)): the inner one was in the pass)
+            for c in o.get("chain", ()):
+                old = self.at(c.pos)
+                self.load(w)
+                self.emit(*C.mov_imm("x1", REDUCE[c.func.name]), "bl _rt_t_reduce")
+                self.store(w)
+                self.pos = old
+        saved = dict(self.preval)
+        for o, w in zip(outs, wheres):
+            if o["kind"] != FO_STORE:
+                self.preval[id(o["item"])] = w
+        if final is None:
+            self.emit("mov x0, #0")
+        else:
+            self.expr(final)
+        self.preval = saved
+        self.pop_scope()
         return True
 
-    def slot_dtype(self, ref, leaves, ins):
-        if ref[0] == "in":
-            n, sd = leaves[ref[1]]
-            return self.leaf_code(n, sd)
-        return ins[ref[1]][1]
+    def builtin(self, n, *names):
+        return (isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name in names
+                and n.func.name not in self.ck.funcs and self.resolve(n.func.name) is None)
 
-    def leaf_code(self, n, sd):
+    def fused_plan(self, node):
+        """(builder, [(statement, its leaves or None for an ordinary statement)], outputs, stores, the final
+        value or None) for a fused block, or None if it has no elementwise work to fuse (or cannot be one
+        pass: an assign of a scalar, a leaf after an assign that reads elements, too many ops)."""
+        stmts = node.stmts
+        last = stmts[-1]
+        final = None
+        if not isinstance(last, P.Let) and not self.builtin(last, "assign"):
+            final = last
+            stmts = stmts[:-1]
+        items = [] if final is None else final.items if isinstance(final, P.TupleLit) else [final]
+        for s in stmts:
+            if not isinstance(s, P.Let) and not is_tensor(self.type(s.args[1])):
+                return None  # assign(dst, scalar)
+        lets = [s for s in stmts if isinstance(s, P.Let)]
+        cand = {id(s) for s in lets if id(s.value) in self.ck.types and is_tensor(self.type(s.value))
+                and (self.fuse_kind(s.value) is not None or self.is_rand(s.value))}
+        mat = set()  # candidates computed as ordinary lets (read outside the pass, or not read at all)
+
+        def item_kind(x, env, names):  # ("red", arg, code, chain) / ("new", x) / None
+            chain = []
+            while self.builtin(x, "tsum", "tmax", "tmin", "targmax") and len(x.args) == 1:
+                arg, name = x.args[0], x.func.name
+                if name != "targmax":
+                    wide = self.wide_sum_arg(name, arg)
+                    if wide is not None and fusable(wide, env):
+                        return ("red", wide, REDUCE_WIDE, chain, x)
+                    if wide is None and fusable(arg, env):
+                        return ("red", arg, REDUCE[name], chain, x)
+                chain.insert(0, x)
+                x = arg
+            if not chain and fusable(x, env):
+                return ("new", x, None, [], x)
+            return None
+
+        def fusable(x, env):
+            if isinstance(x, P.Name):
+                return env.get(x.name) is not None
+            return id(x) in self.ck.types and is_tensor(self.type(x)) and (
+                self.fuse_kind(x) is not None or self.is_rand(x))
+
+        while True:  # until no more candidates must be materialized
+            env, names, used, grow = {}, {}, set(), False
+
+            def scan(x, fused):
+                nonlocal grow
+                if fused:
+                    if isinstance(x, P.Name) and env.get(x.name) is not None:
+                        names[id(x)] = env[x.name].value
+                        used.add(id(env[x.name]))
+                        return
+                    fk = self.fuse_kind(x)
+                    if fk is not None:
+                        for a in fk[2]:
+                            if isinstance(a, P.Node):
+                                scan(a, True)
+                        return
+                for n in walk_nodes(x):  # a leaf: every fused let it reads is computed first, as a value
+                    if isinstance(n, P.Name) and env.get(n.name) is not None:
+                        mat.add(id(env[n.name]))
+                        grow = True
+            for s in stmts:
+                if isinstance(s, P.Let):
+                    f = id(s) in cand and id(s) not in mat
+                    scan(s.value, f)
+                    env[s.name] = s if f else None
+                else:
+                    scan(s.args[0], False)
+                    scan(s.args[1], True)
+            for it in items:
+                k = item_kind(it, env, names)
+                if k is None:
+                    scan(it, False)
+                else:
+                    scan(k[1], True)
+            for s in lets:  # candidates nothing reads: ordinary lets (their leaves still run, in order)
+                if id(s) in cand and id(s) not in mat and id(s) not in used:
+                    mat.add(id(s))
+                    grow = True
+            if not grow:
+                break
+        # build the program, statement by statement (instructions in source order: a store's mark is the
+        # number of instructions before it)
+        b = FuseBuild(self, names)
+        plan_stmts, outs, stores, after_store = [], [], [], False
+
+        def simple(leaf):  # a leaf that reads no elements: may be evaluated before a store that precedes it
+            n, _, kind = leaf
+            return kind in ("rand", "dst") or isinstance(n, (P.Name, P.Literal)) or self.const(n) is not None
+        for s in stmts:
+            k = len(b.leaves)
+            if isinstance(s, P.Let):
+                if id(s) not in cand or id(s) in mat:
+                    if after_store:
+                        return None  # (an ordinary let after a store: it runs before the pass)
+                    plan_stmts.append((s, None))
+                    continue
+                b.value(s.value, None)
+            else:
+                dst = b.leaf(s.args[0], None, "dst")
+                ref = b.value(s.args[1], None)
+                st = {"kind": FO_STORE, "ref": ref, "arg": dst[1], "mark": len(b.ins), "dst": dst[1], "node": s}
+                outs.append(st)
+                stores.append(st)
+            new = b.leaves[k:]
+            if after_store and not all(simple(lf) for lf in new):
+                return None
+            after_store = after_store or not isinstance(s, P.Let)
+            plan_stmts.append((s, new))
+        k = len(b.leaves)
+        for it in items:
+            kind = item_kind(it, env, names)
+            if kind is None:
+                continue
+            ref = b.value(kind[1], None)
+            if kind[0] == "red":
+                outs.append({"kind": FO_RED, "ref": ref, "arg": kind[2], "chain": kind[3], "item": it,
+                             "node": kind[4], "rank1": tinfo(self.type(kind[1]))[1] == 1})
+            else:
+                outs.append({"kind": FO_NEW, "ref": ref, "arg": code(tinfo(self.type(kind[1]))[0]), "item": it})
+        new = b.leaves[k:]
+        if after_store and not all(simple(lf) for lf in new):
+            return None
+        if new:
+            plan_stmts.append((None, new))
+        if not outs or not b.ins or b.too_big or len(outs) > 16 or len(b.leaves) + len(b.ins) > self.FUSE_MAX:
+            return None
+        if any(lf[2] != "rand" and tinfo(self.type(lf[0])) and tinfo(self.type(lf[0]))[0] == WIDE for lf in b.leaves):
+            return None
+        return b, plan_stmts, outs, stores, final
+
+
+def walk_nodes(x):
+    """x and every node below it."""
+    stack = [x]
+    while stack:
+        n = stack.pop()
+        yield n
+        for v in vars(n).values():
+            if isinstance(v, P.Node):
+                stack.append(v)
+            elif isinstance(v, list):
+                stack.extend(c for c in v if isinstance(c, P.Node))
+
+
+FO_NEW, FO_STORE, FO_RED = 0, 1, 2  # rt_t_fused_multi output kinds
+D_RAND = 9  # rt_tensor.c: a rand32 input of a fused pass
+
+
+class FuseBuild:
+    """A fused program under construction: leaves (node, scalar dtype or None, kind: None / "rand" / "dst") and
+    instructions [op, dtype code, a, b, c, src dtype, node] with slot references ("in", i) / ("t", k).
+    names: id(Name) -> the fused let value it reads (shared: computed once)."""
+
+    def __init__(self, gen, names):
+        self.g, self.names, self.leaves, self.ins, self.memo, self.too_big = gen, names, [], [], {}, False
+
+    def leaf(self, n, sd, kind=None):
+        c = self.g.const(n) if kind is None and sd is not None else None
+        if c is not None:  # one slot per constant scalar (no side effects to repeat)
+            key = ("const", c, sd, self.g.type(n))
+            if key not in self.memo:
+                self.leaves.append((n, sd, kind))
+                self.memo[key] = ("in", len(self.leaves) - 1)
+            return self.memo[key]
+        self.leaves.append((n, sd, kind))
+        return ("in", len(self.leaves) - 1)
+
+    def value(self, n, scalar_dtype):
+        g = self.g
+        while isinstance(n, P.Name) and id(n) in self.names:
+            n = self.names[id(n)]
+        if id(n) in self.memo:
+            return self.memo[id(n)]
+        if g.is_rand(n):
+            ref = self.memo[id(n)] = self.leaf(n, None, "rand")
+            return ref
+        fk = g.fuse_kind(n)
+        if fk is None or len(self.leaves) + len(self.ins) >= g.FUSE_MAX - 2:
+            if fk is not None:
+                self.too_big = True
+            return self.leaf(n, None if is_tensor(g.type(n)) else scalar_dtype)
+        kind, op, operands = fk
+        d = tinfo(g.type(n))[0]
+        if kind == "shift":
+            refs = [self.value(operands[0], d), self.value(operands[1], "int64")]
+        elif kind == "cmp":  # scalars compare exactly: int64 / float64 (qN raw)
+            sd = cmp_scalar_dtype(next(tinfo(g.type(a))[0] for a in operands if is_tensor(g.type(a))))
+            refs = [self.value(a, sd) for a in operands]
+        elif kind == "where":
+            refs = [self.value(operands[0], None), self.value(operands[1], d), self.value(operands[2], d)]
+        else:
+            refs = [self.value(a, d) for a in operands]
+        self.ins.append([op, code(d), *refs, *([None] * (3 - len(refs))), self.slot_dtype(refs[0]), n])
+        ref = self.memo[id(n)] = ("t", len(self.ins) - 1)
+        return ref
+
+    def slot(self, ref):
+        return -1 if ref is None else ref[1] if ref[0] == "in" else len(self.leaves) + ref[1]
+
+    def slot_dtype(self, ref):
+        if ref[0] == "in":
+            return self.leaf_code(self.leaves[ref[1]])
+        return self.ins[ref[1]][1]
+
+    def leaf_code(self, leaf):
+        n, sd, kind = leaf
+        if kind == "rand":
+            return D_RAND
         if sd is not None:
             return code("trit" if sd == "ptrit" else sd)
-        d = tinfo(self.type(n))[0]
+        d = tinfo(self.g.type(n))[0]
+        if kind == "dst":
+            return code(d)
         return code("trit" if d == "ptrit" else d)  # ptrit leaves are decoded (unpack_ptrit)
+
+    def words(self):
+        """[n_in, n_ins, leaf dtypes..., 6 words per instruction] (rt_tensor.c)."""
+        w = [len(self.leaves), len(self.ins)] + [self.leaf_code(lf) for lf in self.leaves]
+        for op, d, a, b, c, src, _ in self.ins:
+            w += [op, d, self.slot(a), self.slot(b), self.slot(c), src]
+        return w

@@ -2344,7 +2344,60 @@ the GPU except `isqrt`). A `tsum` / `tmax` / `tmin` of an elementwise expression
 the fused pass computes it, so the elementwise result is never stored: `tsum(iexp(l - m))`,
 `tmax(abs(v))`, `tsum(gt(abs(v), c))` (a count) cost one read of their inputs. The fold order is the
 unfused one (one thread per row, in index order), so the bits are the same. Fused expressions do
-not cross function calls or `let`s: write a chain you want fused as one expression.
+not cross function calls or `let`s: write a chain you want fused as one expression, or several in a `fused`
+block (below).
+
+`rand32(...)` fuses as an input that is never stored: each element is computed from its index as the pass
+runs (`rshr(rand32([r, c], seed, t), 16) + x` reads only x), with the same bits as the tensor it would have made,
+on the CPU and the GPU.
+
+**Several results from one pass: `fused { ... }`.** A `fused` block is an expression made of `let`s,
+`assign(dst, value)` calls and a final value (a tuple for several results). It means exactly what the same
+statements mean in order in a block of their own (the interpreter runs them so; the names are local to it);
+compiled, all of its elementwise tensor work is **one pass** over the elements, however many lets share
+intermediate values (each computed once), with these results:
+
+- an elementwise expression in the final value (or a `let` name): a new tensor;
+- `assign(dst, value)`: the value written into `dst` in place (any view, e.g. `transpose(y)`), as the pass
+  computes it;
+- `tsum` / `tmax` / `tmin` of an elementwise expression in the final value: a reduction over the last axis
+  computed on the side, as above (`tsum(cast(x, "int128"))` too); an outer reduction (`tsum(tsum(..))`) runs
+  after the pass on the small result.
+
+The results must have one shape (a reduction: its argument's), else, and on any error, the block runs op by op
+with errors at their operator. Reductions are exact and fixed in order whatever `TERN_THREADS`: integer sums,
+max and min are combined from fixed pieces of the rows, float sums keep the left fold of each row. Anything else
+in the block (a call, `@`, `shape(u)`) is computed before the pass from the values it needs; an `assign` into
+what the block reads is in the pass only when it is the same view, read before the assign. With
+`TERN_DEVICE=gpu` / `auto` a block of integer results without reductions is one Metal kernel. The trit update
+writes its accumulators and trits and counts the flips this way:
+
+```tern
+let acc = tensor([[3, -2, 0], [1, 4, -4]], "int8")
+let w = tensor([[1, 0, -1], [0, 1, 1]], "trit")
+let g = tensor([[90000, -5000, 200000], [-150000, 30000, 0]], "int64")
+let (nacc, flips, sumsq) = fused {
+    let u = cast(acc, "int64") * 32768 + g             # shared: computed once per element
+    let nt = w - (gt(u, 131072) - lt(u, -131072))
+    let moved = ne(nt, w)                               # the old trits: read before the assign
+    assign(w, nt)                                       # in place (w is read above as the same view)
+    (cast(clamp(rshr(where(moved, 0, u), 16), -4, 4), "int8"), tsum(tsum(cast(moved, "int64"))),
+     tsum(cast(g * g, "int128")))
+}
+print(nacc, flips, sumsq)
+# expect: <tensor int8 [2, 3]: [[0, -1, 3], [-2, 0, -2]]> 2 <tensor int128 [2]: [48125000000, 23400000000]>
+print(w)
+# expect: <tensor trit [2, 3]: [[0, 0, -1], [0, 0, 1]]>
+let (r, m) = fused { let x = rand32([4], 7, 1); (rshr(x, 28), tmax(x)) }
+print(r, m == tmax(rand32([4], 7, 1)))
+# expect: <tensor int64 [4]: [2, 14, 5, 9]> true
+```
+
+```tern error
+let r = fused { print(1)
+    2 }
+# error: a fused block holds
+```
 
 Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no concatenation (write into a view of a `zeros` result instead),
 no tensors in `parallel for` bodies or across tasks.

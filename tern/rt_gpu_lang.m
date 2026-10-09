@@ -305,7 +305,12 @@ typedef struct {
     int64_t shape[6], stride[6];
 } gtensor_t;  // must match tensor_t in rt_tensor.c
 
-enum { GD_TRIT, GD_I8, GD_I16, GD_I32, GD_I64, GD_F32, GD_F64 };
+enum { GD_TRIT, GD_I8, GD_I16, GD_I32, GD_I64, GD_F32, GD_F64, GD_I128, GD_PTRIT, GD_RAND };
+#define GMAX_IN 32                     // inputs + stores of one kernel
+#define GU_ST 8                        // u[]: size, rank, the shape at 2..; per input / store 6 strides from GU_ST,
+#define GU_LIN (GU_ST + 6 * GMAX_IN)   // 3 words of its contiguous run (see fused_msl) from GU_LIN,
+#define GU_KEY (GU_LIN + 3 * GMAX_IN)  // a rand32 input's key at GU_KEY + i
+#define GU_N (GU_KEY + GMAX_IN)
 
 static const char *g_ctype(int64_t d) {
     switch (d) {
@@ -327,12 +332,18 @@ static void g_bounds(int64_t d, char *lo, char *hi) {
 }
 
 // MSL source of program prog, or NULL if it cannot run on the GPU (floats, division, too large)
-static char *fused_msl(const int64_t *prog) {
-    int64_t n_in = prog[0], n_ins = prog[1];
+static char *fused_msl(const int64_t *prog, const int64_t *outs, int64_t n_out, const int64_t *od) {
+    int64_t n_in = prog[0], n_ins = prog[1], n_st = 0;
     const int64_t *ins = prog + 2 + n_in;
-    if (n_in > 24) return NULL;
+    for (int64_t o = 0; o < n_out; o++) {
+        if (outs[4 * o] != 0 && outs[4 * o] != 1) return NULL;  // new tensors and stores (reductions: CPU)
+        if (od[o] == GD_F32 || od[o] == GD_F64 || od[o] >= GD_I128) return NULL;
+        n_st += outs[4 * o] == 1;
+    }
+    if (n_in + n_st > GMAX_IN) return NULL;
     for (int64_t i = 0; i < n_in; i++)
-        if (prog[2 + i] == GD_F32 || prog[2 + i] == GD_F64) return NULL;
+        if (prog[2 + i] == GD_F32 || prog[2 + i] == GD_F64 || prog[2 + i] == GD_I128 || prog[2 + i] == GD_PTRIT)
+            return NULL;
     for (int64_t q = 0; q < n_ins; q++) {
         const int64_t *c = ins + 6 * q;
         if (c[1] == GD_F32 || c[1] == GD_F64 || c[0] == 3 || c[0] == 8) return NULL;  // floats, / and floordiv
@@ -345,22 +356,29 @@ static char *fused_msl(const int64_t *prog) {
         "static long iexp_l(long d) { long nd = d < -1862466L ? 1862466L : -d, z = nd / 45426L, r = z * 45426L - nd; "
         "long y = rshr_i(127494503L * r, 16) + 515997870L; y = rshr_i(y * r, 16) + 1070942615L; "
         "y = rshr_i(y * r, 16) + 1073682383L; return z > 40 ? 0L : rshr_i(y, z); }\n"
+        "static uint lowbias32(uint x) { x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; "
+        "x ^= x >> 16; return x; }\n"
         "kernel void tern_par(device const long *u [[buffer(0)]], device atomic_uint *err [[buffer(1)]]"];
     for (int64_t i = 0; i < n_in; i++)
         [s appendFormat:@", device const %s *in%lld [[buffer(%lld)]]", g_ctype(prog[2 + i]), i, i + 2];
-    int64_t od = ins[6 * (n_ins - 1) + 1];
-    [s appendFormat:@", device %s *out [[buffer(%lld)]], uint gid [[thread_position_in_grid]]) {\n", g_ctype(od), n_in + 2];
+    for (int64_t o = 0; o < n_out; o++)
+        [s appendFormat:@", device %s *out%lld [[buffer(%lld)]]", g_ctype(od[o]), o, n_in + 2 + o];
+    [s appendString:@", uint gid [[thread_position_in_grid]]) {\n"];
     // Offsets in 32-bit index arithmetic (size < 2^32; the GPU's 64-bit division is slow): an input
     // whose strides are one contiguous run over the output's axes (dense, a row or column broadcast,
     // a scalar) has offset ((gid / div) % mod) * st (u[152 + 3 i ..], div > 0, set by the host); any
     // other layout decodes the output index axis by axis.
     [s appendString:@"    long size = u[0]; int rank = (int)u[1];\n    if ((long)gid >= size) return;\n"];
-    for (int64_t i = 0; i < n_in; i++) {
-        [s appendFormat:@"    long o%lld = 0;\n    if (u[%lld] > 0) o%lld = (long)((gid / (uint)u[%lld]) %% (uint)u[%lld]) * u[%lld];\n"
+    for (int64_t i = 0; i < n_in + n_st; i++) {  // inputs, then the stores' destinations
+        int lin = GU_LIN + 3 * (int)i;
+        [s appendFormat:@"    long o%lld = 0;\n    if (u[%d] > 0) o%lld = (long)((gid / (uint)u[%d]) %% (uint)u[%d]) * u[%d];\n"
                          "    else { uint rest = gid; for (int d = rank - 1; d >= 0; d--) { uint n = (uint)u[2 + d]; "
-                         "o%lld += (long)(rest %% n) * u[8 + %lld * 6 + d]; rest /= n; } }\n",
-         i, 152 + 3 * i, i, 152 + 3 * i, 153 + 3 * i, 154 + 3 * i, i, i];
-        [s appendFormat:@"    long v%lld = (long)in%lld[o%lld];\n", i, i, i];
+                         "o%lld += (long)(rest %% n) * u[%d + d]; rest /= n; } }\n",
+         i, lin, i, lin, lin + 1, lin + 2, i, GU_ST + 6 * (int)i];
+        if (i >= n_in) continue;
+        if (prog[2 + i] == GD_RAND)  // rand32: lowbias32 of the element index in its own index space + key
+            [s appendFormat:@"    long v%lld = (long)lowbias32((uint)o%lld + (uint)u[%d]);\n", i, i, GU_KEY + (int)i];
+        else [s appendFormat:@"    long v%lld = (long)in%lld[o%lld];\n", i, i, i];
     }
     for (int64_t q = 0; q < n_ins; q++) {
         const int64_t *c = ins + 6 * q;
@@ -419,7 +437,15 @@ static char *fused_msl(const int64_t *prog) {
         if (d == GD_I64) [s appendFormat:@"    long v%lld = %@;\n", r, e];
         else [s appendFormat:@"    long v%lld = cl(%@, %s, %s);\n", r, e, lo, hi];
     }
-    [s appendFormat:@"    out[gid] = (%s)v%lld;\n}\n", g_ctype(od), n_in + n_ins - 1];
+    for (int64_t o = 0, k = n_in; o < n_out; o++) {  // the outputs, in order (a later store to one place wins)
+        char lo[24], hi[24];
+        g_bounds(od[o], lo, hi);
+        NSString *v = od[o] == GD_I64 ? [NSString stringWithFormat:@"v%lld", outs[4 * o + 1]]
+                                      : [NSString stringWithFormat:@"cl(v%lld, %s, %s)", outs[4 * o + 1], lo, hi];
+        if (outs[4 * o] == 0) [s appendFormat:@"    out%lld[gid] = (%s)%@;\n", o, g_ctype(od[o]), v];
+        else [s appendFormat:@"    out%lld[o%lld] = (%s)%@;\n", o, k++, g_ctype(od[o]), v];
+    }
+    [s appendString:@"}\n"];
     return strdup(s.UTF8String);
 }
 
@@ -451,91 +477,118 @@ static int64_t fused_auto_min(void) {
     return m;
 }
 
-static int64_t fused_cost(const int64_t *prog) {
-    int64_t n_in = prog[0], n_ins = prog[1], c = 0, narrow = prog[2 + n_in + 6 * (n_ins - 1) + 1] != GD_I64;
-    for (int64_t i = 0; i < n_in; i++) narrow |= prog[2 + i] != GD_I64;
+static int64_t fused_cost(const int64_t *prog, const int64_t *od, int64_t n_out) {
+    int64_t n_in = prog[0], n_ins = prog[1], c = 0, narrow = 0;
+    for (int64_t o = 0; o < n_out; o++) narrow |= od[o] != GD_I64;
+    for (int64_t i = 0; i < n_in; i++) {
+        narrow |= prog[2 + i] != GD_I64 && prog[2 + i] != GD_RAND;
+        c += prog[2 + i] == GD_RAND ? 6 : 0;  // lowbias32: 2 multiplies, 3 xor-shifts
+    }
     for (int64_t q = 0; q < n_ins; q++) {
         int64_t op = prog[2 + n_in + 6 * q];
         c += op == 2 ? 3 : op == 22 ? 8 : 1;
     }
-    return c + 2 * narrow;
+    return c + 2 * narrow + (n_out - 1);
 }
 
-// 1 if the GPU computed out (a fresh contiguous tensor of the broadcast shape), else 0
-int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t n_in, gtensor_t *out) {
+// 1 if the GPU computed the outputs of a fused pass (tern/rt_tensor.c fused_run): outs[o] = {kind, slot, arg,
+// mark}, kind 0 a new tensor out[o] (fresh, contiguous, of the iteration shape), 1 a store into input arg
+// (strided, of the iteration shape; out[o] NULL); else 0 (the CPU runs it).
+int64_t rt_t_gpu_fused(const int64_t *prog, const int64_t *outs, int64_t n_out, const gtensor_t *const *in,
+                       gtensor_t *const *out, const int64_t *shape, int64_t rank) {
     static int mode = -1;  // 0 cpu, 1 gpu, 2 auto
     if (mode < 0) {
         const char *d = getenv("TERN_DEVICE");
         mode = d && !strcmp(d, "gpu") ? 1 : d && !strcmp(d, "auto") ? 2 : 0;
     }
-    int64_t n_ins = prog[1];
-    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && (out->size < ((int64_t)1 << 18) || out->size * fused_cost(prog) < fused_auto_min())) ||
-        out->size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
+    int64_t n_in = prog[0], n_ins = prog[1], size = 1, od[16];
+    if (!mode || n_out > 16) return 0;
+    for (int64_t d = 0; d < rank; d++) size *= shape[d];
+    for (int64_t o = 0; o < n_out; o++) od[o] = outs[4 * o] == 1 ? in[outs[4 * o + 2]]->dtype : outs[4 * o + 2];
+    if (size < (mode == 1 ? fused_min() : 1) ||
+        (mode == 2 && (size < ((int64_t)1 << 18) || size * fused_cost(prog, od, n_out) < fused_auto_min())) ||
+        size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
         return 0;
-    static NSMutableDictionary<NSNumber *, NSValue *> *sources;
+    static NSMutableDictionary<NSString *, NSValue *> *sources;
     int ok = 0;
     @autoreleasepool {
         if (!sources) sources = [NSMutableDictionary new];
-        NSNumber *key = @((uintptr_t)prog);
+        NSMutableString *key = [NSMutableString stringWithFormat:@"%p", prog];  // the program and its outputs
+        for (int64_t o = 0; o < n_out; o++)
+            [key appendFormat:@":%lld,%lld,%lld", outs[4 * o], outs[4 * o + 1], od[o]];
         NSValue *v = sources[key];
         const char *msl;
         if (v) msl = v.pointerValue;
         else {
-            msl = fused_msl(prog);
+            msl = fused_msl(prog, outs, n_out, od);
             sources[key] = [NSValue valueWithPointer:msl];
         }
         if (!msl) return 0;
         id<MTLComputePipelineState> pipe = pipeline_for(msl);
-        int64_t u[8 + 9 * 24] = {out->size, out->rank};
-        for (int64_t d = 0; d < out->rank; d++) u[2 + d] = out->shape[d];
-        for (int64_t i = 0; i < n_in; i++) {
-            int64_t *st = u + 8 + 6 * i, d0 = -1, d1 = -1;
-            for (int64_t d = 0; d < out->rank; d++) {
-                int64_t it = d - (out->rank - in[i]->rank);
-                st[d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
-                if (st[d] && out->shape[d] > 1) d1 = d + 1, d0 = d0 < 0 ? d : d0;
+        int64_t u[GU_N] = {size, rank};
+        for (int64_t d = 0; d < rank; d++) u[2 + d] = shape[d];
+        const gtensor_t *at[GMAX_IN];  // inputs, then the stores' destinations: offsets from their strides
+        int64_t n_at = 0;
+        for (int64_t i = 0; i < n_in; i++) at[n_at++] = in[i];
+        for (int64_t o = 0; o < n_out; o++)
+            if (outs[4 * o] == 1) at[n_at++] = in[outs[4 * o + 2]];
+        for (int64_t i = 0; i < n_at; i++) {
+            int64_t *st = u + GU_ST + 6 * i, d0 = -1, d1 = -1;
+            for (int64_t d = 0; d < rank; d++) {
+                int64_t it = d - (rank - at[i]->rank);
+                st[d] = it >= 0 && at[i]->shape[it] != 1 ? at[i]->stride[it] : 0;
+                if (st[d] && shape[d] > 1) d1 = d + 1, d0 = d0 < 0 ? d : d0;
             }
-            int64_t *lin = u + 152 + 3 * i, div = 1, mod = 1, ok = 1;  // the run [d0, d1), see fused_msl
-            for (int64_t d = out->rank - 1; d >= 0; d--) {
-                if (d >= d1) div *= out->shape[d];
-                else if (d >= d0 && out->shape[d] > 1) {
-                    if (st[d] != st[d1 - 1] * mod) ok = 0;
-                    mod *= out->shape[d];
+            int64_t *lin = u + GU_LIN + 3 * i, div = 1, mod = 1, ok1 = 1;  // the run [d0, d1), see fused_msl
+            for (int64_t d = rank - 1; d >= 0; d--) {
+                if (d >= d1) div *= shape[d];
+                else if (d >= d0 && shape[d] > 1) {
+                    if (st[d] != st[d1 - 1] * mod) ok1 = 0;
+                    mod *= shape[d];
                 }
             }
             if (d0 < 0) lin[0] = 1, lin[1] = 1, lin[2] = 0;
-            else if (ok) lin[0] = div, lin[1] = mod, lin[2] = st[d1 - 1];
+            else if (ok1) lin[0] = div, lin[1] = mod, lin[2] = st[d1 - 1];
+            if (i < n_in && at[i]->dtype == GD_RAND) u[GU_KEY + i] = *(const int64_t *)at[i]->buf;  // tbuf_t.version
         }
         double t0 = CFAbsoluteTimeGetCurrent();
         id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:sizeof u options:MTLResourceStorageModeShared];
         id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t *)ebuf.contents = 0;
-        wrapped bufs[25];
+        wrapped bufs[GMAX_IN + 16];
         for (int64_t i = 0; i < n_in; i++) {  // the elements a strided view can reach
             int64_t span = 1;
             for (int64_t d = 0; d < in[i]->rank; d++) span += (in[i]->shape[d] - 1) * in[i]->stride[d];
-            bufs[i] = wrap(in[i]->data, (size_t)(in[i]->size ? span : 0) * g_esize(in[i]->dtype));
+            bufs[i] = in[i]->dtype == GD_RAND ? wrap(NULL, 0)
+                                              : wrap(in[i]->data, (size_t)(in[i]->size ? span : 0) * g_esize(in[i]->dtype));
         }
-        bufs[n_in] = wrap(out->data, (size_t)out->size * g_esize(out->dtype));
+        for (int64_t o = 0; o < n_out; o++) {
+            const gtensor_t *t = outs[4 * o] == 1 ? in[outs[4 * o + 2]] : out[o];
+            int64_t span = 1;
+            for (int64_t d = 0; d < t->rank; d++) span += (t->shape[d] - 1) * t->stride[d];
+            bufs[n_in + o] = wrap(t->data, (size_t)span * g_esize(t->dtype));
+        }
         double t1 = CFAbsoluteTimeGetCurrent();
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
         [enc setBuffer:ubuf offset:0 atIndex:0];
         [enc setBuffer:ebuf offset:0 atIndex:1];
-        for (int64_t b = 0; b <= n_in; b++) [enc setBuffer:bufs[b].buf offset:bufs[b].offset atIndex:2 + b];
+        for (int64_t b = 0; b < n_in + n_out; b++) [enc setBuffer:bufs[b].buf offset:bufs[b].offset atIndex:2 + b];
         NSUInteger t = pipe.maxTotalThreadsPerThreadgroup < 256 ? pipe.maxTotalThreadsPerThreadgroup : 256;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)out->size, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)size, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
         [enc endEncoding];
         [cb commit];
         rt_metal_wait(cb);
         if (cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)ebuf.contents == 0) {
-            if (bufs[n_in].copied) memcpy(bufs[n_in].host, bufs[n_in].buf.contents, bufs[n_in].bytes);
+            for (int64_t o = 0; o < n_out; o++)
+                if (bufs[n_in + o].copied) memcpy(bufs[n_in + o].host, bufs[n_in + o].buf.contents, bufs[n_in + o].bytes);
             ok = 1;
         }
-        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s (wrap %.0f us, total %.0f us, GPU %.0f us)\n", (long long)out->size,
-                             (long long)n_ins, ok ? "" : " (failed: CPU)", (t1 - t0) * 1e6, (CFAbsoluteTimeGetCurrent() - t0) * 1e6,
-                             (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+        if (gpu_log)
+            fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops, %lld outputs%s (wrap %.0f us, total %.0f us, GPU %.0f us)\n",
+                    (long long)size, (long long)n_ins, (long long)n_out, ok ? "" : " (failed: CPU)", (t1 - t0) * 1e6,
+                    (CFAbsoluteTimeGetCurrent() - t0) * 1e6, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
     }
     return ok;
 }
