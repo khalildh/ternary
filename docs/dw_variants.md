@@ -110,3 +110,40 @@ ternary variant it ranges from 7% to 22%. Raw logs: `runs/dw/<variant>/log.jsonl
    2 seeds, to get a noise floor.
 3. For layer skipping, try γ·k on active steps, so each layer integrates the same total
    pressure.
+
+## Matched-flip control
+
+**Question.** Is the ternary-dW gain (5.358 vs 5.858) from ternary dW itself, or just from its
+10× larger effective trit step (0.378% vs 0.039% flips/step)?
+
+**Method.** Same trainer, settings and seed as the screen (`--acc trit2`, 100m, 250k tokens,
+seed 0; the trainer has not changed since). The baseline (full float dW) ran with the trit
+learning rate γ raised (`--gamma`; τ is left at 0.05 because it also sets the trit2
+accumulator's quantization step). Flips are not linear in γ, so it took three runs to find the
+setting:
+
+| γ | flips/step | final val loss |
+|---|---|---|
+| 3e-3 (default, screen) | 0.039% | 5.8575 |
+| 3e-2 | 0.177% | 5.8298 |
+| 1e-1 | 0.742% | 5.8408 |
+| **5.7e-2** (chosen) | **0.440%** | **5.8251** |
+
+γ = 5.7e-2 gives 16% more flips than ternary dW, the closest of the three runs. Its per-layer
+flip fraction over the run ranges from 8% to 44%, against 7% to 22% for ternary dW.
+
+| run | flips/step | final val loss |
+|---|---|---|
+| baseline, γ = 5.7e-2 (flip-matched) | 0.440% | 5.8251 |
+| ternary dW (`--dw-tern thresh`, γ = 3e-3) | 0.378% | **5.3579** |
+| baseline, γ = 3e-3 (original) | 0.039% | 5.8575 |
+
+**Conclusion: the gain is real.** At matched flips, ternary dW is still 0.467 lower than the
+baseline, far beyond the 0.03 one-seed band. Raising γ buys the baseline at most 0.03, at any
+flip rate from 0.18% to 0.74%. So the larger step explains almost none of the gap. What
+helps is the shape of the update: equal-weight ternary codes flatten g, so flips spread evenly
+across entries and layers. With float dW, a few heavy-tailed entries dominate.
+
+Caveats: one seed and 250k tokens (31 steps). The effect could be an early-training one, so
+the ≥1M-token rerun under "Next" should include `--dw-tern thresh` against the baseline.
+Logs: `runs/dw/base-g*/` (git-ignored).
