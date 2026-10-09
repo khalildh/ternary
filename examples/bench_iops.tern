@@ -1,5 +1,5 @@
-# GPU time per batch op of the kernels written in tern (tern/gpu/iops.tern) and the hand-written ones
-# (tern/metal/iops.metal): run compiled with
+# GPU time per batch op of the kernels written in tern (tern/gpu/iops.tern, tern/gpu/imma.tern) and the
+# hand-written ones (tern/metal/iops.metal, imma.metal): run compiled with
 #   TERN_DEVICE=gpu TERN_GPU_BATCH_PROF=1 [TERN_GPU_KERNELS=metal] ./bench_iops model.npz T reps
 # (the profile, printed at exit, has the GPU time per builtin; each op is its own command buffer).
 # docs/gpu_training.md "Kernels written in tern" has the numbers.
@@ -42,6 +42,11 @@ for r in 0..reps {
     let a = iadd(x, e)
     let b = iaddc(x, e)
     let h = inorm_seq(x, M.norm)
+    let yb = ibitlinear_seq(L.gate, h)  # mma_to_half, mma_trits, mma_rs (tern/gpu/imma.tern)
+    let yr = ibitlinear_res(L.o, h, x)  # mma_rs_res
+    let yg = ibitlinear_glu(L.gate, L.up, h, M.silu, 6)  # mma_rs, mma_rs_glu
+    let gw = ibitlinear_bwd(L.gate, f, h, 7, r, 1, ints_zeros(0))  # qe_*, mma_er, dW: mma_i64_km / part + sum
+    let mt = matvec_t(L.gate.w, iqerr8(f, T, 3, r).a)  # mma_i64
     let q = irope_seq(e, D, 256, H, M.rope)
     let qb = irope_bwd(e, D, 256, H, M.rope)
     let s = isilu(f, M.silu)
@@ -52,6 +57,6 @@ for r in 0..reps {
     idot_into(DD, 0, x, e, 16)
     trit_update_into(L.gate.w, st, G, 30000 + r, 600, FL, 0)
     gpu_batch_end()
-    total = total + a[5] + b[7] + h.q[3] + q[2] + qb[1] + s[9] + m[4] + mb.a[3] + sb[2] + nb.a[1] + DD[0]
+    total = total + a[5] + b[7] + h.q[3] + q[2] + qb[1] + s[9] + m[4] + mb.a[3] + sb[2] + nb.a[1] + DD[0] + yb[3] + yr[2] + yg.c[1] + gw.a[4] + gw.b[5] + mt[6]
 }
 print(total, FL[0])

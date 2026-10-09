@@ -350,7 +350,7 @@ def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
     cpu, _ = run(mma_exe, *args, TERN_DEVICE="cpu")
     gpu, log = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
     assert gpu == cpu, (gpu, cpu)
-    assert "mma_to_half, mma_trits, mma_rs from tern/gpu/imma.tern" in log  # the kernels written in tern
+    assert "the matrix-unit kernels from tern/gpu/imma.tern" in log  # the kernels written in tern
     hand, log2 = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="metal")
     assert hand == cpu and "from tern/gpu/imma.tern" not in log2  # the hand-written ones
     names = ("matmul_t (mma)", "outer_acc8 (mma)") if mode == 2 else (

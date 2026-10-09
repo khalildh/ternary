@@ -1,0 +1,177 @@
+# The other matrix-unit kernels of tern/gpu/imma.tern launched directly (appended to it by
+# tests/test_gpu_imma.py): dx = W^T e (mma_i64, B from mma_trits trans 0), dW = E^T X (mma_i64_km, and split
+# over threadgroups: mma_part_km + mma_sum), the fused epilogues (mma_rs_res, mma_rs_glu, mma_er) against
+# tensor ops, and the error quantizers (qe_rows, qe_global, qe_quant: checksums). Interpreter == Metal.
+# Arguments: T rows cols mode
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let T = num(argv[0])
+let rows = num(argv[1])
+let cols = num(argv[2])
+let mode = num(argv[3])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)
+    if m < 0 { m = m + lim + 1 }
+    return m
+}
+
+fn mod(a, n) {
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn fdiv(a, n) { return (a - mod(a, n)) / n }
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn ints2(r, c, salt, lo, hi) {
+    let x = zeros("int64", [r, c])
+    for i in 0..r {
+        for j in 0..c {
+            let v = rnd(i * c + j, salt, hi - lo) + lo
+            if mode == 1 & i % 3 == 0 { v = hi }
+            if mode == 1 & i % 3 == 1 { v = lo }
+            x[i][j] = v
+        }
+    }
+    return x
+}
+
+let Wi = ints2(rows, cols, 1, -1, 1)
+let W = cast(Wi, "trit")
+let groups = cdiv(cols, 3)
+let idx = zeros("int8", [cdiv(rows, 64) * groups * 64])
+for r in 0..rows {
+    for g in 0..groups {
+        let e = 0
+        let p = 1
+        for j in 0..3 {
+            let c = 3 * g + j
+            let t = 0
+            if c < cols { t = Wi[r][c] }
+            e = e + (t + 1) * p
+            p = p * 3
+        }
+        idx[(fdiv(r, 64) * groups + g) * 64 + mod(r, 64)] = e
+    }
+}
+let flag = zeros("int32", [1])
+let sat = zeros("int32", [1])
+let z1 = zeros("int64", [1])
+
+fn half_of(x, R, L, Rp, Lp, lo) {
+    let h = zeros("int16", [Rp * Lp])
+    launch(mma_to_half, [cdiv(Lp / 4, 64), cdiv(Rp, 4)], x, h, flag, R, L, Rp, Lp, lo, 0)
+    return h
+}
+
+# ---- dx = W^T e: E (T x rows) int8, B = W (k = row r) from mma_trits trans 0
+let E = ints2(T, rows, 2, -128, 127)
+let Mp = cdiv(T, 64) * 64
+let Kr = cdiv(rows, 32) * 32
+let Nc = cdiv(cols, 64) * 64
+let Ah = half_of(E, T, rows, Mp, Kr, -128)
+let Bh = zeros("int16", [Kr * Nc])
+launch(mma_trits, [cdiv(Nc, 64), cdiv(Kr, 4)], idx, Bh, rows, cols, groups, 0, Kr, Nc, 0, 0)
+let dx = zeros("int64", [T, cols])
+launch(mma_i64, [Nc / 64, Mp / 64, 1], Ah, Bh, dx, T, cols, Kr / 32, 4096, Kr, Nc, Kr / 32, 0, cols, 0, 0, 0, 0, 0,
+       0, z1, flag, z1, z1, z1, sat)
+check("mma_i64 dx", dx == E @ W)
+
+# ---- the error rescale of dx (mma_er): satc(rshr(acc c_t, 16)), + X (satc), saturations counted
+let ct = zeros("int64", [T])
+for t in 0..T { ct[t] = rnd(t, 5, 70000000) }
+let prev = ints2(T, cols, 6, -2147483647, 2147483647)
+let dxe = zeros("int64", [T, cols])
+launch(mma_er, [Nc / 64, Mp / 64, 1], Ah, Bh, dxe, T, cols, Kr / 32, 4096, Kr, Nc, Kr / 32, 0, cols, 0, 0, 0, 0, 0,
+       1, ct, flag, prev, z1, z1, sat)
+let I32 = 2147483647
+let r1 = rshr((E @ W) * reshape(ct, [T, 1]), 16)
+let want_er = clamp(clamp(r1, 0 - I32, I32) + prev, 0 - I32, I32)
+let nsat = tsum(tsum(cast(gt(abs(r1), I32), "int64"))) + tsum(tsum(cast(gt(abs(clamp(r1, 0 - I32, I32) + prev), I32),
+                                                                      "int64")))
+check("mma_er", dxe == want_er & sat[0] == nsat)
+print("mma_er sat", sat[0])
+
+# ---- dW = E^T X (int8 x int8, T summed): k-major A; all at once and split over 3 parts
+let X = ints2(T, cols, 7, -128, 127)
+let Kt = cdiv(T, 32) * 32
+let Mo = cdiv(rows, 64) * 64
+let EA = half_of(E, T, rows, Kt, Mo, -128)
+let XB = half_of(X, T, cols, Kt, Nc, -128)
+let dW = zeros("int64", [rows, cols])
+launch(mma_i64_km, [Nc / 64, Mo / 64, 1], EA, XB, dW, rows, cols, Kt / 32, 32, Mo, Nc, Kt / 32, 0, cols, 0, 0, 0, 0, 0,
+       0, z1, flag, z1, z1, z1, sat)
+let want_dw = transpose(E) @ X
+check("mma_i64_km dW", dW == want_dw)
+let parts = 3
+let kc = cdiv(Kt / 32, parts)
+let P = zeros("int32", [parts * rows * cols])
+launch(mma_part_km, [Nc / 64, Mo / 64, parts], EA, XB, P, rows, cols, Kt / 32, 32, Mo, Nc, kc, 0, cols, rows * cols,
+       0, 0, 0, 0, 0, z1, flag, z1, z1, z1, sat)
+let dW2 = zeros("int64", [rows, cols])
+launch(mma_sum, cdiv(rows * cols, 256), P, dW2, rows * cols, parts)
+check("mma_part_km + mma_sum", dW2 == want_dw)
+
+# ---- the forward's fused epilogues: + residual (mma_rs_res), SwiGLU (mma_rs_glu)
+let Xf = ints2(T, cols, 8, -128, 127)
+let Af = half_of(Xf, T, cols, Mp, cdiv(cols, 32) * 32, -128)
+let Kc = cdiv(cols, 32) * 32
+let Nr = cdiv(rows, 64) * 64
+let Bf = zeros("int16", [Kc * Nr])
+launch(mma_trits, [cdiv(Nr, 64), cdiv(Kc, 4)], idx, Bf, rows, cols, groups, 1, Kc, Nr, 0, 0)
+let a = zeros("int64", [T])
+for t in 0..T { a[t] = rnd(t, 9, 2000000) }
+let res = ints2(T, rows, 10, -2147483647, 2147483647)
+let y = zeros("int64", [T, rows])
+let scale = 5
+let shift = 24
+launch(mma_rs_res, [Nr / 64, Mp / 64, 1], Af, Bf, y, T, rows, Kc / 32, 4096, Kc, Nr, Kc / 32, shift, rows, 0, scale,
+       -2147483648, 2147483647, 0, 0, a, flag, res, z1, z1, sat)
+let acc = Xf @ transpose(W)
+let v = clamp(rshr(acc * (reshape(a, [T, 1]) * scale), shift), -2147483648, 2147483647)
+check("mma_rs_res", y == clamp(res + v, -2147483648, 2147483647))
+let tab = zeros("int64", [65536])
+for i in 0..65536 { tab[i] = rnd(i, 11, 40000) - 20000 }
+let gate = ints2(T, rows, 12, -40000, 40000)
+let up = zeros("int64", [T, rows])
+let g2 = zeros("int64", [T, rows])
+launch(mma_rs_glu, [Nr / 64, Mp / 64, 1], Af, Bf, up, T, rows, Kc / 32, 4096, Kc, Nr, Kc / 32, shift, rows, 0, scale,
+       -2147483648, 2147483647, 9, 0, a, flag, gate, tab, g2, sat)
+let tg = reshape(take(tab, reshape(clamp(gate, -32768, 32767) + 32768, [T * rows])), [T, rows])
+check("mma_rs_glu", up == v & g2 == clamp(rshr(tg * v, 9), -2147483648, 2147483647))
+
+# ---- the error quantizers (checksums: the CPU builtins are compared through the runtime)
+let Lp = cdiv(rows, 64) * 64
+let Rp = Kt
+let ST = zeros("int64", [4 * T])
+let G = zeros("int64", [2])
+let e2 = ints2(T, rows, 13, -100000000, 100000000)
+let ha = zeros("int64", [T])
+for t in 0..T { ha[t] = rnd(t, 14, 16000000) }
+launch(qe_rows, cdiv(T, 8), e2, ha, ST, flag, T, rows, Lp, Rp, 12345, 67890, 1, 0, 300000)
+launch(qe_global, 1, ST, G, T, rows, Lp, Rp, 12345, 67890, 1, 0, 300000)
+let QX = zeros("int16", [Rp * Lp])
+let QW = zeros("int16", [Rp * Lp])
+launch(qe_quant, [cdiv(Lp / 4, 16), cdiv(Rp, 16)], e2, ha, ST, G, QX, QW, T, rows, Lp, Rp, 12345, 67890, 1, 0, 300000)
+print("qe", tsum(ST), G, tsum(cast(QX, "int64")), tsum(cast(QW, "int64")))
+check("flags", flag[0] == 0)

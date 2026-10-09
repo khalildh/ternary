@@ -1,14 +1,16 @@
-"""The BitLinear forward's matrix-unit kernels written in tern (tern/gpu/imma.tern -> tern/metal/imma_tern.metal:
-mma_to_half, mma_trits, mma_rs; used by tern/rt_metal.m in place of the hand-written ones):
+"""The integer trainer's matrix-unit kernels written in tern (tern/gpu/imma.tern -> tern/metal/imma_tern.metal,
+used by tern/rt_metal.m in place of the hand-written tern/metal/imma.metal):
 
 - the generated Metal is up to date with its tern source;
-- launched directly (tests/gpu_imma.tern) on awkward shapes and extremes: the interpreter's simulation ==
-  the compiled Metal == the product and rescale computed with tensor ops, flags included;
+- launched directly (tests/gpu_imma.tern: the BitLinear forward, mma_to_half / mma_trits / mma_rs;
+  tests/gpu_imma_more.tern: dx, dW whole and split, the fused epilogues, the error quantizers) on awkward
+  shapes and extremes: the interpreter's simulation == the compiled Metal == the products computed with
+  tensor ops, flags and saturation counts included;
 - the flush rule: with operands of 2047 the float accumulators pass 2^24 after 8196 terms; flushing too
   rarely is an error in the simulation (the exactness rule), and on the hardware it really gives wrong
   integers, while a correct flush interval gives the exact sums on both;
-- through the runtime (ibitlinear_seq and the fused epilogues' operand conversions) the tern kernels ==
-  the hand-written ones (TERN_GPU_KERNELS=metal) == the CPU: test_gpu_training.py test_mma_kernels_bit_exact.
+- through the runtime (every routed product, the fused epilogues, GPU batches) the tern kernels == the
+  hand-written ones (TERN_GPU_KERNELS=metal) == the CPU: tests/test_gpu_training.py.
 """
 
 import subprocess
@@ -116,3 +118,29 @@ def interp_file_src(src):
     out = []
     Interpreter(out=out.append).run(src)
     return "".join(line + "\n" for line in out)
+
+
+MORE = ROOT / "tests" / "gpu_imma_more.tern"
+
+
+@pytest.fixture(scope="module")
+def more(tmp_path_factory):
+    d = tmp_path_factory.mktemp("imma_more")
+    src = d / "more.tern"
+    src.write_text(KERNELS.read_text() + MORE.read_text())
+    exe = d / "more"
+    build(src.read_text(), exe, str(src))
+    return src, exe
+
+
+@pytest.mark.parametrize("T,rows,cols,mode", [(37, 70, 100, 0), (70, 131, 333, 1), (5, 64, 40, 1)])
+def test_more_mma_kernels_interpreter_metal(more, T, rows, cols, mode):
+    """dx (mma_i64), its error rescale (mma_er), dW (mma_i64_km; split: mma_part_km + mma_sum), the forward's
+    fused epilogues (mma_rs_res, mma_rs_glu) == tensor ops; the quantizers (qe_*): interpreter == Metal."""
+    needs_gpu()
+    src, exe = more
+    want = interp_file(src, T, rows, cols, mode)
+    assert "FAIL" not in want and want.count(" ok\n") == 7, want
+    r = subprocess.run([str(exe), str(T), str(rows), str(cols), str(mode)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want

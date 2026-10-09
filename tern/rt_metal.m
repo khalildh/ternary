@@ -65,7 +65,7 @@ static const char tmm_source[] = {
 static const char mma_source[] = {
 #embed "metal/imma.metal"
     , 0};
-// the BitLinear forward's kernels written in tern (tern/gpu/imma.tern, compiled by tern/gpuk_msl.py)
+// the matrix-unit kernels written in tern (tern/gpu/imma.tern, compiled by tern/gpuk_msl.py)
 static const char mma_tern_source[] = {
 #embed "metal/imma_tern.metal"
     , 0};
@@ -235,7 +235,7 @@ static int metal_ready(void) {
                                             "mma_part_km", "mma_sum", "mma_rs_res", "mma_rs_glu", "mma_er",
                                             "qe_rows", "qe_global", "qe_quant"};
         for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(mlib, mma_names[i]);
-        // the BitLinear forward's kernels written in tern (tern/gpu/imma.tern): the default;
+        // the same kernels written in tern (tern/gpu/imma.tern): the default;
         // TERN_GPU_KERNELS=metal keeps the hand-written ones (same names, bindings and bits)
         const char *which = getenv("TERN_GPU_KERNELS");
         if (!(which && !strcmp(which, "metal"))) {
@@ -248,10 +248,8 @@ static int metal_ready(void) {
                 fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
                 rt_error("metal: cannot compile tern/metal/imma_tern.metal");
             }
-            mma_pso[0] = pipeline(tl, "mma_to_half");  // (MMA_TO_HALF, MMA_TRITS, MMA_RS: enum below)
-            mma_pso[1] = pipeline(tl, "mma_trits");
-            mma_pso[3] = pipeline(tl, "mma_rs");
-            if (metal_log) fprintf(stderr, "tern: mma_to_half, mma_trits, mma_rs from tern/gpu/imma.tern\n");
+            for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(tl, mma_names[i]);
+            if (metal_log) fprintf(stderr, "tern: the matrix-unit kernels from tern/gpu/imma.tern\n");
         }
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;

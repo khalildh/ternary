@@ -484,6 +484,7 @@ class SimGen:
         self.consts = []
         self.n = 0
         self.src = []
+        self.fid = {name: k for k, name in enumerate(prog.fns)}  # Python function F<k> per gpu function
 
     def const(self, v):
         self.consts.append(v)
@@ -511,11 +512,11 @@ class SimGen:
             self.scopes[0][p] = (f"p_{p}", t)
             ps.append(f"p_{p}")
         if fn.kernel:
-            self.src.append(f"def F_{fn.name}(X{''.join(', ' + p for p in ps)}):")
+            self.src.append(f"def F{self.fid[fn.name]}(X{''.join(', ' + p for p in ps)}):")
             self.line("m = X.true()")
             self.line("dn = X.exited")
         else:
-            self.src.append(f"def F_{fn.name}(X, m{''.join(', ' + p for p in ps)}):")
+            self.src.append(f"def F{self.fid[fn.name]}(X, m{''.join(', ' + p for p in ps)}):")
             self.line("dn = X.false()")
             if isinstance(fn.ret, Mat):
                 self.line("rv = X.mat_zeros()")
@@ -692,7 +693,7 @@ class SimGen:
         ty = self.prog.ty
         if name in self.prog.fns:
             xs = [self.lookup(a.name)[0] if isinstance(ty[id(a)], Buf) else self.expr(a) for a in args]
-            return self.tmp(f"F_{name}(X, m{''.join(', ' + x for x in xs)})")
+            return self.tmp(f"F{self.fid[name]}(X, m{''.join(', ' + x for x in xs)})")
         ax = args[0].value if args and name in (*IDS, "group_size") else 0
         fixed = {"global_id": f"X.gid[{ax}]", "local_id": f"X.lid[{ax}]", "group_id": f"X.tgid[{ax}]",
                  "grid_groups": f"X.ngroups[{ax}]", "group_size": f"X.gsize[{ax}]", "local_index": "X.lindex",
@@ -758,6 +759,7 @@ class Compiled:
         self.prog = check(funcs)
         g = SimGen(self.prog)
         self.source = g.gen()
+        self.fid = g.fid
         self.ns = {"np": np, "Arr": Arr, "NP_T": NP_T, "K": g.consts, "MAT_ROW": MAT_ROW, "MAT_COL": MAT_COL,
                    "h_neg": h_neg, "h_shift": h_shift, "h_floordiv": h_floordiv, "h_floormod": h_floormod,
                    "h_quot": h_quot, "h_rem": h_rem,
@@ -805,4 +807,4 @@ class Compiled:
             return
         X = Dispatch(f"gpu kernel {name}", groups, fn.group)
         with np.errstate(all="ignore"):
-            self.ns[f"F_{name}"](X, *vals)
+            self.ns[f"F{self.fid[name]}"](X, *vals)

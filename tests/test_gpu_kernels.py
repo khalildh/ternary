@@ -252,3 +252,38 @@ print("ran")
 """
     out, err = interpret(src)
     assert err is not None and msg in err, err
+
+
+def test_kernels_in_modules(tmp_path):
+    """A kernel imported from a module (its gpu fns stay private to gpu code: the host's rshr is the builtin)."""
+    needs_gpu()
+    (tmp_path / "kmod.tern").write_text("""
+gpu fn rshr(v: int64, s: int64) -> int64 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }
+gpu kernel halve(x: buf[int64], n: uint32) group 32 {
+    let i = global_id()
+    if i < n { x[i] = rshr(x[i], 1) }
+}
+""")
+    main = tmp_path / "main.tern"
+    main.write_text("""from kmod import halve
+let x = tensor([5, -5, 7], "int64")
+launch(halve, 1, x, 3)
+print(x, rshr(tensor([5], "int64"), 1))
+""")
+    out = []
+    Interpreter(out=out.append).run_file(str(main))
+    assert out == ["<tensor int64 [3]: [3, -2, 4]> <tensor int64 [1]: [3]>"]
+    exe = tmp_path / "main"
+    build(main.read_text(), exe, str(main))
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert r.stdout.splitlines() == out, r.stderr
+
+
+def test_check_cli_reports_kernel_errors(tmp_path):
+    p = tmp_path / "k.tern"
+    p.write_text("gpu kernel k(x: buf[int64]) group 32 {\n    x[0] = x[1] % 3\n}\n")
+    r = subprocess.run(["uv", "run", "python", "-m", "tern.check", str(p)], capture_output=True, text=True,
+                       cwd=ROOT, timeout=120)
+    assert r.returncode != 0
+    assert "% is not defined in a gpu kernel" in r.stdout + r.stderr
+    assert "rem(a, b)" in r.stdout + r.stderr  # the hint
