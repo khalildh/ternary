@@ -1,0 +1,83 @@
+# The tensor @ kernels written in tern (tern/gpu/tmm.tern) launched directly (appended to it by
+# tests/test_gpu_tmm.py) against tensor @ (exact int64 sums, wrapping): every dtype pair, transposed
+# operands (strides), a broadcast batch axis, a K split summed by tmm_sum. Arguments: M N K mode (1: int64
+# values up to +-2^62, sums wrapping)
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = num(argv[0])
+let N = num(argv[1])
+let K = num(argv[2])
+let mode = num(argv[3])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn ints2(r, c, salt, lo, hi) {
+    let x = rand32([r, c], salt, 0)
+    return x - floordiv(x, hi - lo + 1) * (hi - lo + 1) + lo
+}
+
+let A8 = cast(ints2(M, K, 1, -128, 127), "int8")
+let B8 = cast(ints2(K, N, 2, -128, 127), "int8")
+let A64 = ints2(M, K, 3, -40000, 40000)
+let B64 = ints2(K, N, 4, -3000, 3000)
+if mode == 1 {
+    A64 = (A64 * 4611686018427 + ints2(M, K, 5, 0, 1000000)) * 1000003
+    B64 = B64 * 1537228672809 + ints2(K, N, 6, -1000, 1000)
+}
+let G = [cdiv(N, 64), cdiv(M, 64), 1]
+let z = 0  # (no batch axes: zeros for the batch shape and strides)
+
+fn mm88(a, b) {
+    let c = zeros("int64", [M, N])
+    launch(tmm_8_8, G, a, b, c, M, N, K, cdiv(K, 16) * 16, 1, 0, 0, 0, K, 1, N, 1, z, z, z, z, z, z, z, z, z, z, z, z)
+    return c
+}
+check("tmm_8_8", mm88(A8, B8) == cast(A8, "int64") @ cast(B8, "int64"))
+let c1 = zeros("int64", [M, N])
+launch(tmm_8_64, G, A8, B64, c1, M, N, K, cdiv(K, 16) * 16, 1, 0, 0, 0, K, 1, N, 1, z, z, z, z, z, z, z, z, z, z, z, z)
+check("tmm_8_64", c1 == cast(A8, "int64") @ B64)
+let c2 = zeros("int64", [M, N])
+launch(tmm_64_8, G, A64, B8, c2, M, N, K, cdiv(K, 16) * 16, 1, 0, 0, 0, K, 1, N, 1, z, z, z, z, z, z, z, z, z, z, z, z)
+check("tmm_64_8", c2 == A64 @ cast(B8, "int64"))
+let c3 = zeros("int64", [M, N])
+launch(tmm_64_64, G, A64, B64, c3, M, N, K, cdiv(K, 16) * 16, 1, 0, 0, 0, K, 1, N, 1, z, z, z, z, z, z, z, z, z, z, z,
+       z)
+let want = A64 @ B64
+check("tmm_64_64", c3 == want)
+
+# transposed operands: A stored K x M (read m-fast), B stored N x K (read k-fast)
+let At = contiguous(transpose(A64))
+let Bt = contiguous(transpose(B64))
+let c4 = zeros("int64", [M, N])
+launch(tmm_64_64, G, At, Bt, c4, M, N, K, cdiv(K, 16) * 16, 1, 0, 0, 0, 1, M, 1, K, z, z, z, z, z, z, z, z, z, z, z, z)
+check("tmm_64_64 transposed", c4 == want)
+
+# a batch of 3 over B (A broadcast: stride 0), K split in 2: partials, then tmm_sum
+let Bb = ints2(3 * K, N, 7, -128, 127)
+let kc = cdiv(cdiv(K, 16), 2) * 16
+let P = zeros("int64", [3 * 2 * M * N])
+launch(tmm_64_64, [cdiv(N, 64), cdiv(M, 64), 6], A64, Bb, P, M, N, K, kc, 2, 1, 0, 0, K, 1, N, 1, 3, z, z, z, 0, z, z, z,
+       K * N, z, z, z)
+let Cb = zeros("int64", [3 * M * N])
+launch(tmm_sum, [cdiv(M * N, 256), 3], P, Cb, M * N, 2, 3)
+let ok = true
+for b in 0..3 {
+    let got = reshape(Cb, [3, M, N])[b]
+    let bb = reshape(Bb, [3, K, N])[b]
+    ok = ok & (got == A64 @ bb)
+}
+check("tmm batched, split", ok)
+print("tmm", tsum(tsum(want)))
