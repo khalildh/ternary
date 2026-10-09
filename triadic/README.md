@@ -358,6 +358,28 @@ section 11 (100k tokens, lr 1e-3). Val loss, seeds 0 / 1:
 - Note: SwiGLU already multiplies two projections elementwise; this layer takes their full outer
   product and reads a cube with it (a bilinear layer).
 
+## 14. An all-triadic model (`--mixer tri --ffn tri`, and both ternary)
+
+Triadic mixing layer (section 10) and triadic FFN (section 13) together; `tern`: threshold-ternary
+codes in both (k = 1, annealed, evaluated fully ternary). 3.36M params, peak 2.64 GB, 23–68 s per
+run. Val loss, seeds 0 / 1:
+
+| model | mixer | FFN | val |
+|---|---|---|---|
+| standard transformer | attn | MLP | 5.83 / 5.46 |
+| best | delta | MLP | 5.05 / 5.20 |
+| both memories | delta | tri | 5.27 / 5.19 |
+| triadic mixer only (section 11) | tri | MLP | 5.89 / 5.91 |
+| **all-triadic** | tri | tri | 5.85 / 5.90 |
+| **all-triadic, ternary codes** | tri-tern | tri-tern | 5.89 / 5.89 |
+
+- A model built only from triadic memories trains, and with ternary codes everywhere loses
+  nothing (5.89 / 5.89 vs 5.85 / 5.90).
+- But it sits with the triadic-mixer models, level with the standard transformer's worse seed and
+  0.6–0.7 behind the delta-mixer models: the triadic mixing layer is the bottleneck, and the
+  triadic FFN does not help it. Candidates: codes from the same token instead of t and t − 1,
+  larger codes (dk 24–32), more training.
+
 ## Open
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of

@@ -1,0 +1,4 @@
+RESULT mixer=tri ffn=tri params=3.36M peak=2.64GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.8470 time=68s
+RESULT mixer=tri-tern ffn=tri-tern params=3.36M peak=2.64GB seed=0 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.8896 time=63s
+RESULT mixer=tri ffn=tri params=3.36M peak=2.64GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=5.8950 time=41s
+RESULT mixer=tri-tern ffn=tri-tern params=3.36M peak=2.64GB seed=1 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=5.8930 time=23s
