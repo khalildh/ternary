@@ -65,6 +65,7 @@ import argparse
 import functools
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -708,7 +709,7 @@ class Checker:
                     self.global_vars.setdefault(v.name, TVar())
         for s in prog.stmts:
             for decl in s.fns if isinstance(s, P.Extern) else []:
-                ffi.check_decl(decl)
+                ffi.resolve(decl, s.lib, s.framework)  # a missing library / C symbol: error at the declaration, as interpreted
                 if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
                     raise TernError(f"{decl.name!r} is already defined", decl.pos)
                 self.externs[decl.name] = decl
@@ -1543,6 +1544,8 @@ class Checker:
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
+                if op in ("+", "-", "*", "/") and {find(lt), find(rt)} == {FVEC, FLOAT}:
+                    return FVEC  # elementwise with a scalar (either side), as in the interpreter
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
                     self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
@@ -1798,16 +1801,7 @@ def own_nodes(node):
                 yield from own_nodes(c)
 
 
-def walk(node):
-    yield node
-    for v in vars(node).values():
-        for c in v if isinstance(v, list) else [v]:
-            if isinstance(c, P.Arm):
-                if c.guard is not None:
-                    yield from walk(c.guard)
-                yield from walk(c.body)
-            elif isinstance(c, P.Node):
-                yield from walk(c)
+walk = parallel.walk  # every node, pre-order
 
 
 # ----------------------------------------------------------- codegen
@@ -3005,7 +2999,12 @@ class CodeGen(DataGen):
                     self.emit("bl _rt_trot")
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
-                if t in (INT, TRIT, LOGIC):
+                if {t, self.type(right)} == {FVEC, FLOAT}:  # vector with a scalar: rt_fvec_scalar(op, a, b, scalar_left)
+                    a, b, rc = self.operands(left, right)
+                    self.normalize(a, b, rc)
+                    self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", f"mov x3, #{int(t == FLOAT)}",
+                              "bl _rt_fvec_scalar")
+                elif t in (INT, TRIT, LOGIC):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
@@ -3771,12 +3770,27 @@ def build(src, out, path=None, debug=False):
             obj = Path(tmp) / "prog.o"
             subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
             s = obj
-        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
-                        *(a for f in FRAMEWORKS for a in ("-framework", f)),
-                        *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
+        prog = load_program(src, path)  # imported modules' extern libraries too
+        cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
+               *ffi.link_flags(prog)]  # extern libraries
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            link_error(r, cmd, prog)
         if debug:
             subprocess.run(["dsymutil", str(out)], check=True)
     return asm
+
+
+def link_error(r, cmd, prog):
+    """A failed link: an undefined symbol that an extern declares is reported like the interpreter
+    reports it (normally the checker's dlsym already caught it); anything else is re-raised."""
+    undefined = set(re.findall(r'"_(\w+)", referenced from', r.stderr))
+    for s in prog.stmts:
+        for decl in s.fns if isinstance(s, P.Extern) else []:
+            if decl.name in undefined:
+                raise TernError(f"cannot find C function {decl.name!r}", decl.pos)
+    sys.stderr.write(r.stderr)
+    raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
 
 
 def main():

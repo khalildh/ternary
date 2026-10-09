@@ -84,8 +84,10 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     Records are immutable: no `p.x = v`, write `P { x: v, ..p }` (§20).
 16. **Variables are block scoped and keep one type** (compiled): `let` inside `{ }` ends at
     the `}`; `let x = 1` then `x = 1.5` is an error (a new `let x = 1.5` shadowing it is fine).
-17. **No anonymous functions**: define a nested `fn` and pass its name. In compiled code a call
-    passes at most 8 arguments.
+17. **No anonymous functions**: define a nested `fn` and pass its name. **Compiled code passes
+    at most 8 arguments in every call** (top-level, nested and generic functions, closures,
+    constructors; `extern` declarations take at most 8 in both implementations): a call with
+    more is a compile error (the interpreter allows it). Group arguments in a list or record.
 18. **Channel receives return a three-way result**: `try_recv` / `recv_timeout` give `r` with
     `r.ok` ∈ {true, unknown (no message yet), false (closed)}; the compiler requires
     `match r.ok { ... }` and `r.value` only in its `true` arm (§17).
@@ -228,7 +230,7 @@ and `extern` declarations and in optional annotations (`let x: int = ...`,
 | `map[K, V]`, `set[K]` | `map_new()`, `map_of([(k, v)])`, `set_of([k])` | `{"a": 1}` (interpreter only) | hash tables in insertion order, reference semantics, §22 |
 | `fn` | `fn name(...) { }` | `<fn name>` (interpreter only) | first-class closures, generic |
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector, §13 |
-| `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len` |
+| `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len`; `floats` also `+ - * /` elementwise with `floats` or a `float` (either side) |
 | `trits` | `load_trits`, `ints_trits` | — | packed trit matrix (model weights), §19 |
 | `chan[T]`, `task[T]` | `chan()`, `spawn f(x)` | — | §17 |
 | `ptr` | from `extern` functions | — | opaque C pointer, §16 |
@@ -412,7 +414,9 @@ print(abs3)   # expect: 3
 `fn name(params) { body }` defines a function. Functions are values (pass them, store them in
 lists, return them) and close over variables by reference. There are no anonymous functions:
 define a nested `fn` and use its name. Calls pass exactly the declared number of arguments (no
-defaults or varargs); compiled code passes at most 8.
+defaults or varargs). Compiled code passes at most 8 arguments in every call, to any function
+(arguments travel in registers x0..x7): a call with more is a compile error, so group them in a
+list or a record.
 
 The compiler infers a type for every function and **generalizes** it (let-polymorphism), so one
 function can be used at several types (`fn id(x) { return x }` on ints and strings in one
@@ -694,8 +698,15 @@ registers); the interpreter calls it through ctypes with the same conversions an
 (`printf`), or C keeping a passed string is undefined behaviour in both implementations.
 Declarations are top-level, may shadow builtins, take at most 8 arguments, and can be called
 but not used as values. Not supported: structs by value, callbacks, writable buffers. A missing
-symbol is an error when the interpreter binds the `extern` (before the program runs) and a link
-error when compiling (only if the function is called).
+library or symbol is an error at the declaration before the program runs, whether or not the
+function is ever called, in both implementations (and in `tern.check`): both look the symbol up
+with dlsym in the named library, framework, or libSystem when none is named.
+
+```tern error
+extern fn no_such_c_function(x: int) -> int
+print(1)
+# error: cannot find C function 'no_such_c_function'
+```
 
 ## 17. Tasks and channels
 
@@ -771,7 +782,10 @@ Body rules (checked statically, the same in both implementations):
 - A reduction's body writes no arrays and ends with an expression, the iteration's value.
   Reductions may be nested in a parallel body (they run sequentially there).
 - `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
-  (compile error; Metal has no f64). Results are bit-identical to the CPU, wrap included.
+  (Metal has no f64) and only the builtins above minus `tvec_count` / `tvec_all` / `tvec_any` /
+  `tvec_dot`. The compiler rejects these at compile time; the interpreter before the program runs
+  (float literals, unsupported builtins) or when the loop starts (outside float values), with the
+  same message. Results are bit-identical to the CPU, wrap included.
 
 | op | values | result | empty range |
 |---|---|---|---|
@@ -1408,13 +1422,11 @@ programs):
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
-| calls with more than 8 arguments | allowed | compile error |
+| any call with more than 8 arguments | allowed | compile error |
 | `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
-| floats in a `gpu parallel for` | runs | compile error |
-| `floats * float` (vector by scalar) | allowed | type error (use two `floats`) |
+| `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
 | tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
-| missing C symbol in `extern` | error before the program runs | link error, only if called |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `let` / `fn` annotations (§21) | outermost shape, when reached | fully, before running |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |
@@ -1422,8 +1434,32 @@ programs):
 
 Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
 the interpreter for positioned runtime errors, and confirm with the compiler. `tern.check`
-runs only the type checker: code-generation errors (more than 8 arguments, floats in a `gpu`
-loop) appear only when compiling.
+runs the type checker and code generation (without assembling), so it reports every compile
+error: more than 8 arguments, floats in a `gpu` loop, missing `extern` symbols.
+
+Behaving the same (checked by `tests/test_mismatches.py`): `floats op float` and `float op
+floats` (+ - * /) in both; `s[i] = v` on a string is "strings are immutable" in both; floats in
+a `gpu parallel` loop are rejected by both with the compiler's message (the interpreter checks
+before running or at loop start); a missing `extern` symbol is an error at its declaration.
+
+```tern
+let v = floats_zeros(2)
+v[0] = 1.5
+let w = 2.0 * v - 1.0
+print(w[0], w[1], (v / 2.0)[0])   # expect: 2.0 -1.0 0.75
+```
+
+```tern error
+let s = "abc"
+s[0] = 65
+# error: strings are immutable
+```
+
+```tern error
+let v = floats_zeros(4)
+gpu parallel for i in 0..4 { v[i] = 1.5 }
+# error: float values are not supported on the GPU
+```
 
 ```tern interp
 fn f(x) { return x }
@@ -1467,7 +1503,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on list[int]` / `on unit` | print elements; add `return` |
-| `the compiler passes at most 8 arguments` | group arguments in a list |
+| `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |
 | `a recv result's .ok may be unknown` | `match r.ok { true => r.value, unknown => .., false => .. }` |
 | `the task would share the mutable variable 'n'` | pass it as a spawn argument or send it |

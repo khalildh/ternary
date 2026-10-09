@@ -75,6 +75,11 @@ def _mismatch_hint(a, b):
         target = next(t for t in (a, b) if t != "int" and t != "float") if {a, b} - {"int", "float"} else "float"
         return (f"numeric types never mix implicitly: convert with `{target}(x)` "
                 f"(constructors: float(), int(), tfloat(), rational(), decimal()).")
+    if key == frozenset({"floats", "float"}):
+        return ("`floats op float` (+ - * /) works where both operand types are already known; in a function "
+                "whose parameters aren't, annotate them (`fn scale(v: floats, k: float)`).")
+    if key == frozenset({"ints", "int"}):
+        return "int vectors have no arithmetic with a scalar (nor with each other): loop over the elements."
     if "unit" in (a, b):
         return "a function without `return expr` returns (); add `return value` on every path."
     if a.startswith("list") or b.startswith("list"):
@@ -399,6 +404,9 @@ HINTS = [
                             "one name."),
     (r"float values are not supported on the GPU", "Metal has no f64: use `parallel for` (CPU) for float bodies, or "
                                                    "scaled ints on the GPU."),
+    (r"\w+\(\) is not supported on the GPU", "a gpu loop can call only abs, min, max, sign, int, logic, trit, len, "
+                                            "tvec_get, tvec_len and parallel-safe top-level functions; drop `gpu` "
+                                            "to run the loop on the CPU."),
     (r"not on a UTF-8 character boundary", "substr offsets are bytes and must not split a multi-byte character; "
                                            "get offsets from find() or skip bytes >= 128 together."),
     (r"format\(\): ", "format() needs exactly one argument per `{}`; write literal braces as {{ and }}."),

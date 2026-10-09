@@ -704,6 +704,34 @@ fvec_t *rt_fvec_binop(int64_t op, const fvec_t *a, const fvec_t *b) {
     return y;
 }
 
+// A float vector with a float scalar (raw f64 bits) on either side: v op s, or s op v if scalar_left.
+fvec_t *rt_fvec_scalar(int64_t op, int64_t a, int64_t b, int64_t scalar_left) {
+    const fvec_t *v = (const fvec_t *)(scalar_left ? b : a);
+    int64_t bits = scalar_left ? a : b;
+    double s;
+    memcpy(&s, &bits, sizeof s);
+    fvec_t *y = fvec_alloc(v->len);
+    const double *restrict x = v->v;
+    double *restrict o = y->v;
+    int64_t n = v->len;
+    if (scalar_left) {
+        switch (op) {
+        case '+': for (int64_t i = 0; i < n; i++) o[i] = s + x[i]; break;
+        case '-': for (int64_t i = 0; i < n; i++) o[i] = s - x[i]; break;
+        case '*': for (int64_t i = 0; i < n; i++) o[i] = s * x[i]; break;
+        default: for (int64_t i = 0; i < n; i++) o[i] = s / x[i]; break;
+        }
+    } else {
+        switch (op) {
+        case '+': for (int64_t i = 0; i < n; i++) o[i] = x[i] + s; break;
+        case '-': for (int64_t i = 0; i < n; i++) o[i] = x[i] - s; break;
+        case '*': for (int64_t i = 0; i < n; i++) o[i] = x[i] * s; break;
+        default: for (int64_t i = 0; i < n; i++) o[i] = x[i] / s; break;
+        }
+    }
+    return y;
+}
+
 fvec_t *rt_row(const fmat_t *m, int64_t i) {
     check_index(i, m->rows);
     fvec_t *y = fvec_alloc(m->cols);

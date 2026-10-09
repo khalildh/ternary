@@ -227,6 +227,7 @@ class Interpreter:
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
         self.in_parallel = 0
+        self.gpu_prefix = None  # "gpu parallel for" etc. while running a gpu loop's body
         self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
         self.seed, self.sched = seed, None
         self.globals.vars.update({
@@ -258,6 +259,7 @@ class Interpreter:
             D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
+            parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
             for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
                 if isinstance(stmt, P.Extern):
                     for decl in stmt.fns:
@@ -284,9 +286,14 @@ class Interpreter:
                 if self.in_parallel and not isinstance(v, SCALARS):
                     raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
                                     f"got {type_name(v)}", pos)
+                if self.gpu_prefix and type(v) is float:  # a float the loop-start check couldn't see
+                    raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
                 env.vars[name] = v
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
-                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+                o, i, v = self.eval(obj, env), self.eval(index, env), self.eval(value, env)
+                if self.gpu_prefix and type(v) is float:
+                    raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
+                self.set_index(o, i, v, pos)
             case P.ParFor():
                 self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
@@ -398,10 +405,7 @@ class Interpreter:
                 raise TernError(f"{parallel.label(node)}: range {what} must be an int, got {type_name(v)}", node.pos)
         return lo, hi
 
-    def par_for(self, node, env):
-        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
-        info = self.par_analyze(node, env)
-        lo, hi = self.par_range(node, env)
+    def par_values(self, info, env):
         values = {}
         for name in info.free:
             scope = env
@@ -409,6 +413,30 @@ class Interpreter:
                 scope = scope.parent
             if scope is not None:
                 values[name] = scope.vars[name]
+        return values
+
+    def gpu_check(self, node, env, info, values):
+        """`gpu parallel ...`: reject what the GPU can't run (floats: Metal has no f64; builtins it
+        lacks) before running the loop, with the compiler's message (tern/parallel.py gpu_error)."""
+        if node.target != "gpu":
+            return None
+        def name_kind(name):
+            v = values.get(name)
+            if type(v) is float:
+                return "f"
+            if isinstance(v, tensors.FloatVector):
+                return "a"
+            return "l" if isinstance(v, list) and any(type(x) is float for x in v) else "n"
+        err = parallel.gpu_error(node, self.resolve_fn(env), name_kind, strict=False)
+        if err:
+            raise TernError(*err)
+        return f"gpu {parallel.label(node)}"
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
+        values = self.par_values(info, env)
         for name in info.written:
             if name in values and not isinstance(values[name], (list, tensors.IntVector, tensors.FloatVector)):
                 raise TernError(f"parallel for: {name!r} is {type_name(values[name])}, not a list or vector "
@@ -416,7 +444,9 @@ class Interpreter:
         msg = parallel.alias_error(info, values, lambda v: isinstance(v, ARRAYS))
         if msg:
             raise TernError(msg, node.pos)
+        gpu, outer = self.gpu_check(node, env, info, values), self.gpu_prefix
         self.in_parallel += 1
+        self.gpu_prefix = gpu or outer
         try:
             for i in range(lo, hi):
                 inner = Env(env)
@@ -424,15 +454,18 @@ class Interpreter:
                 self.block(node.body, inner)
         finally:
             self.in_parallel -= 1
+            self.gpu_prefix = outer
 
     def par_reduce(self, node, env):
         """`parallel sum / min / max / all / any`: sequential, left to right (tern/parallel.py gives the
         exact semantics; every grouping of the values gives the same result)."""
-        self.par_analyze(node, env)
+        info = self.par_analyze(node, env)
         lo, hi = self.par_range(node, env)
         op, what = node.op, parallel.label(node)
         allowed = (Logic,) if op in ("all", "any") else (int, Trit)
         acc, kind = None, None
+        gpu, outer = self.gpu_check(node, env, info, self.par_values(info, env)), self.gpu_prefix
+        self.gpu_prefix = gpu or outer
         self.in_parallel += 1
         try:
             for i in range(lo, hi):
@@ -461,6 +494,7 @@ class Interpreter:
                     acc = max(acc, x)
         finally:
             self.in_parallel -= 1
+            self.gpu_prefix = outer
         if op == "sum":
             return wrap(acc or 0)
         if op in ("all", "any"):
@@ -485,6 +519,8 @@ class Interpreter:
             items = obj
         elif isinstance(obj, tvec.TVec):
             raise TernError("tvec values are immutable; element assignment is not supported", pos)
+        elif isinstance(obj, str):
+            raise TernError("strings are immutable; element assignment is not supported", pos)
         else:
             raise TernError(f"cannot index {type_name(obj)}", pos)
         if not 0 <= i < len(items):
