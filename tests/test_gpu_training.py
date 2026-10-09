@@ -3,6 +3,8 @@
 - the GPU-routed builtins (BitLinear forward, matvec_t, outer_acc8, tied head forward and
   backward; tern/rt_metal.m + tern/metal/igemm.metal) with TERN_DEVICE=gpu == TERN_DEVICE=cpu ==
   the interpreter, on awkward shapes (not multiples of the 64-row / 3-column / 16-token tiles);
+- the fused attention kernels (iattend_seq, iattn_bwd; tern/metal/iattn.metal) on awkward shapes and
+  edge values: TERN_DEVICE=gpu == auto == cpu == the interpreter, saturation counts included;
 - the tern-written GPU ops (examples/int_gpu.tern: gpu parallel for) == the C builtins;
 - the bit builtins (bit_and / bit_or / bit_xor / bit_shl / bit_shr): interpreter == compiled CPU ==
   GPU on edge values, and the GPU multiply's fast path;
@@ -164,3 +166,43 @@ def test_micro_training_gpu_bit_identical(tmp_path, err_dw):
         bad, n = C.compare_models(out / "model_ref.npz", out / "model_out.npz")
         assert not bad and n == 71, (device, bad)
         assert not C.compare_states(ref_st, out / "state_out.npy"), device
+    # the gpu run really used the attention kernels (tern/metal/iattn.metal), in range
+    r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), *C.tern_args(out, data, data)],
+                       capture_output=True, text=True, cwd=ROOT,
+                       env={**os.environ, "TERN_DEVICE": "gpu", "TERN_METAL_LOG": "1"})
+    assert r.returncode == 0, r.stderr
+    assert "tern: iattend_seq" in r.stderr and "tern: iattn_bwd" in r.stderr and "out of range" not in r.stderr
+
+
+# The fused attention kernels (tern/metal/iattn.metal): B, T, D, H, mode (tests/gpu_attn.tern). T not a
+# multiple of the 16-row tiles; head dims 5, 12, 15, 16, 32, 40, 64, 96, 128 (both kernel instances,
+# odd ones); mode 1/3 edge values (int16 extremes, dO near +-2^31, saturations counted; every q.k pair
+# product 2^30), mode 2 one v outside int16 (the GPU backward hands over to the CPU).
+ATTN_SHAPES = [(1, 5, 24, 2, 0), (2, 77, 64, 4, 0), (3, 33, 15, 3, 1), (1, 40, 64, 1, 3), (1, 77, 40, 5, 2),
+               (1, 17, 48, 4, 1), (1, 130, 96, 1, 1), (2, 256, 128, 2, 0), (1, 256, 256, 2, 1), (2, 129, 64, 2, 3)]
+
+
+@pytest.fixture(scope="module")
+def attn_exe(tmp_path_factory):
+    src = ROOT / "tests" / "gpu_attn.tern"
+    exe = tmp_path_factory.mktemp("attn") / "attn"
+    build(src.read_text(), str(exe), str(src))
+    return exe
+
+
+@pytest.mark.parametrize("shape", ATTN_SHAPES)
+def test_attention_kernels_bit_exact(attn_exe, shape):
+    B, T, D, H, mode = shape
+    cpu, _ = run(attn_exe, *shape, TERN_DEVICE="cpu")
+    gpu, log = run(attn_exe, *shape, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
+    assert gpu == cpu and cpu.count("\n") == (4 if mode == 2 else 7), cpu
+    if mode == 2:  # out of the kernels' range: the GPU ran, saw it, and the CPU recomputed
+        assert "tern: iattn_bwd" in log and "input out of range: CPU" in log
+    else:
+        assert "tern: iattend_seq" in log and "tern: iattn_bwd" in log and "out of range" not in log, log
+    if mode in (1, 3):
+        assert int(cpu.split()[-1]) > 0  # saturations happened and were counted alike
+    auto, log = run(attn_exe, *shape, TERN_DEVICE="auto", TERN_METAL_LOG="1")
+    assert auto == cpu
+    if B * T * D <= 10000:
+        assert interp(ROOT / "tests" / "gpu_attn.tern", *shape) == cpu

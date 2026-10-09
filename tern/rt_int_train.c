@@ -486,11 +486,30 @@ static att_job att_setup(const char *what, const ints_t *Q, const ints_t *K, con
     return j;
 }
 
+// The fused attention kernels (tern/metal/iattn.metal); 1 done, 0 not taken, -1 an input out of range
+int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T,
+                 int64_t D, int64_t H, int64_t isq, int64_t *out, int64_t *mx, int64_t *sum, int64_t *dK,
+                 int64_t *dV, int64_t *nsat);
+#define GPU_MIN_ATT ((int64_t)1 << 22)  // multiply-adds of q.k over the causal pairs (measured: ~even at 2^21)
+
 iattn_t *rt_iattend_seq(const ints_t *Q, const ints_t *K, const ints_t *V, int64_t D, int64_t T, int64_t H) {
     int64_t prof_t0 = prof_start();
     int64_t B;
-    att_job j = att_setup("iattend_seq", Q, K, V, D, T, H, &B);
     iattn_t *r = rt_alloc(sizeof *r);
+    // the fused GPU kernels (shape errors: att_setup below; out of range inputs: the CPU raises)
+    if (Q->len == K->len && V->len == Q->len && D > 0 && T > 0 && H > 0 && D % H == 0 && Q->len % (D * T) == 0 &&
+        Q->len && rt_gpu_route(Q->len / D * H * (T + 1) / 2 * (D / H), GPU_MIN_ATT)) {
+        B = Q->len / (D * T);
+        r->out = ints_alloc(Q->len);
+        r->mx = ints_alloc(B * T * H);
+        r->sum = ints_alloc(B * T * H);
+        if (rt_iattn_gpu(Q->v, K->v, V->v, NULL, B, T, D, H, isqrt64((1LL << (2 * F_ISQ)) / (D / H)), r->out->v,
+                         r->mx->v, r->sum->v, NULL, NULL, NULL) > 0) {
+            prof_end(P_ATT, prof_t0);
+            return r;
+        }
+    }
+    att_job j = att_setup("iattend_seq", Q, K, V, D, T, H, &B);
     r->out = ints_alloc(Q->len);
     r->mx = ints_alloc(B * T * H);
     r->sum = ints_alloc(B * T * H);
