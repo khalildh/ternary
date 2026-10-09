@@ -5,8 +5,10 @@ Uses the integer model of phase0.check_forward_int (data/check/forward_int/model
 exported first if missing) and B x (T + 1) tokens from data/valid.bin, then
 
 - tern/intref_train.py forward (the spec, numpy) with the activation tape and loss,
-- examples/train_forward_int.tern in the interpreter (tern/intops_train.py),
-- the same program compiled to ARM64 (tern/rt_int_train.c, multi-core),
+- examples/train_forward_int_tensor.tern (the forward written with tensors, examples/int_tensor.tern) in
+  the interpreter (tern/tensor.py),
+- the same program compiled to ARM64 (tern/rt_tensor.c, multi-core; TERN_DEVICE=gpu / auto: the tgpu_*
+  GPU entry points),
 
 and requires identical tapes (every stored tensor, logits, loss, dlogits). Checks that the
 batched logits equal the token-by-token decode logits (intref.Decoder) for every position of
@@ -24,7 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
-from tern import intops_train, intref, intref_train
+from tern import intref, intref_train
+from tern.intops_train import load_ragged
 from tern.compiler import build
 from tern.interp import Interpreter
 
@@ -52,10 +55,15 @@ def parse(out):
     return {k: int(v) for k, v in (line.split() for line in out.strip().splitlines() if line.split()[0].endswith(("_ns", "_q16")))}
 
 
+def prog_args():
+    return [str(MODEL), *(str(OUT / f) for f in ("tokens.npy", "targets.npy", "cfg.npy", "tern_tape.npy"))]
+
+
 def run_compiled(exe):
     """Parsed output, plus cpu_s: user + system CPU seconds of the whole run (all threads)."""
     ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-    r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe)], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), *prog_args()], capture_output=True, text=True,
+                       cwd=ROOT)
     ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
     if r.returncode:
         raise SystemExit(f"compiled program failed: {r.stderr}")
@@ -110,22 +118,22 @@ def main():
 
     def compare(name):
         nonlocal ok
-        got = intops_train.load_ragged(OUT / "tern_tape.npy")
+        got = load_ragged(OUT / "tern_tape.npy")
         bad = [i for i, (a, b) in enumerate(zip(got, ref)) if not np.array_equal(a, b)]
         same = len(got) == len(ref) and not bad
         ok &= same
         print(f"{name:12s} tape ({len(ref)} tensors) {'bit-identical to intref_train' if same else f'DIFFERS at {bad[:5]}'}")
 
-    src = (ROOT / "examples" / "train_forward_int.tern").read_text()
+    src = ROOT / "examples" / "train_forward_int_tensor.tern"
     write_inputs(tokens, targets, True)
     if not args.skip_interp:
         t0 = time.perf_counter()
-        Interpreter(out=lambda s: None).run(src)
+        Interpreter(out=lambda s: None, argv=prog_args()).run_file(str(src))
         print(f"{'interpreter':12s} {N} tokens in {time.perf_counter() - t0:.2f} s (wall, including loading)")
         compare("interpreter")
-    exe = ROOT / "build" / "train_forward_int"
+    exe = ROOT / "build" / "train_forward_int_tensor"
     exe.parent.mkdir(exist_ok=True)
-    build(src, exe)
+    build(src.read_text(), str(exe), str(src))
     r = run_compiled(exe)
     compare("compiled")
     print(f"{'compiled':12s} {N} tokens: forward {r['forward_ns'] / 1e6:.1f} ms, loss {r['loss_ns'] / 1e6:.1f} ms")
