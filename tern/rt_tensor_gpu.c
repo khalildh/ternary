@@ -78,7 +78,7 @@ int rt_head_bwd_gpu(const gemm_job *jobs, int n);
 
 // ---------------------------------------------------------------- helpers
 
-// GPU batches (gpu_batch_begin / gpu_batch_end, a runtime that may not be linked yet): the host functions
+// GPU batches (gpu_batch_begin / gpu_batch_end, tern/rt_gpu_batch.m, tern/rt_batch.h): the host functions
 // below must not be queued into an open batch, so every entry finishes it first (no-op without a batch)
 __attribute__((weak)) void rt_batch_sync(void) {}  // (the batch runtime's definition replaces this one)
 
