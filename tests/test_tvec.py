@@ -5,12 +5,13 @@ import random
 import shutil
 import subprocess
 
+import numpy as np
 import pytest
 
 from tern import tvec as T
 from tern.compiler import build
 from tern.interp import Interpreter
-from tern.runtime import FALSE, INT_MAX, NEG, POS, TRUE, ZERO, TernError, logic, rotate, trit
+from tern.runtime import FALSE, INT_MAX, NEG, POS, TRUE, ZERO, TernError, bdivmod, logic, rotate, trit, wrap
 
 SIZES = [0, 1, 127, 128, 129, 1000]
 needs_arm64 = pytest.mark.skipif(
@@ -357,6 +358,24 @@ def test_dot_errors():
         run("print(tvec_dot(tvec_zeros(3), tvec_zeros(4)))")
 
 
+def dot_expected(n):
+    """What the program in test_dot_differential prints, computed directly: the interpreter's
+    push loop for two vectors of 262221 trits takes 10-20 s. Same LCG and trit order as PRELUDE;
+    the interpreter itself is compared on the smaller sizes."""
+    seed, ts = 12345, []
+    for _ in range(2 * n):  # tern's * and + wrap to 40 trits, % is balanced (tern/runtime.py)
+        seed = bdivmod(wrap(wrap(seed * 1103515245) + 12345), 2147483648)[1]
+        ts.append(bdivmod(seed, 3)[1])  # match next() % 3 { 0 => '0', 1 => '+', _ => '-' }
+    a, b = np.array(ts[:n], np.int64), np.array(ts[n:], np.int64)
+    rot = lambda v: np.where(v == 1, -1, v + 1)  # noqa: E731  ('-' -> '0' -> '+' -> '-')
+    dot = lambda x, y: int(x @ y)  # noqa: E731
+    ones = np.ones(n, np.int64)  # rot rot rot (a | rot a | rot rot a): each trit's max over its rotations
+    line1 = [dot(a, b), dot(a, a), dot(a, -a), dot(ones, ones), dot(np.minimum(a, b), rot(b))]
+    s = [dot(a, b), dot(b, b), dot(-a, b)]
+    line2 = s + [dot(a, a) + dot(b, a) + dot(-a, a)]
+    return " ".join(map(str, line1)) + "\n" + " ".join(map(str, line2)) + "\n", 0
+
+
 @needs_arm64
 @pytest.mark.parametrize("n", SIZES + [262144 + 77])
 def test_dot_differential(n, tmp_path):
@@ -372,5 +391,7 @@ def test_dot_differential(n, tmp_path):
     print(s[0], s[1], s[2], parallel sum i in 0..3 {{ tvec_dot(db[i], a) }})
     """
     out = native(src, tmp_path)
-    assert out == interpret(src)
+    assert out == (interpret(src) if n <= 1000 else dot_expected(n))
+    if n <= 1000:
+        assert out == dot_expected(n)  # (the direct computation agrees with the interpreter)
     assert out[1] == 0

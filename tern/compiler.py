@@ -66,10 +66,12 @@ import functools
 import hashlib
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import datatypes as D
@@ -4312,11 +4314,102 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
+# Linked executables, keyed by everything the link reads (below). TERN_NO_BINARY_CACHE=1 turns it off.
+BINARY_CACHE = Path(os.environ.get("TERN_BINARY_CACHE", Path(tempfile.gettempdir()) / "tern-binary-cache"))
+BINARY_CACHE_MAX_AGE = 3 * 86400  # seconds since last use
+BINARY_CACHE_MAX_BYTES = 2 << 30  # beyond this, least recently used entries go first
+BINARY_CACHE_PRUNE_EVERY = 600  # seconds between prunes (any process)
+
+
+def binary_cache_path(asm, objs, link_flags):
+    """Where the executable linked from asm, the runtime objects and link_flags is cached, or None
+    if caching is off. The key covers every input of the link: the assembly (so any compiler
+    change that alters the output gets a new entry, and one that doesn't reuses the old one), the
+    runtime objects (their names carry hashes of the runtime sources, headers, flags and clang),
+    the clang version, CFLAGS / FRAMEWORKS, the extern libraries named (and the contents of any
+    library given as a file), and the environment variables clang's link reads."""
+    if os.environ.get("TERN_NO_BINARY_CACHE", "") not in ("", "0"):
+        return None
+    h = hashlib.sha256()
+    for part in [asm, _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
+                 *(f"{k}={os.environ.get(k, '')}" for k in ("SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH",
+                                                             "DEVELOPER_DIR", "CPATH"))]:
+        h.update(part.encode() + b"\0")
+    for f in link_flags:
+        if os.path.isfile(f):
+            h.update(Path(f).read_bytes())
+    return BINARY_CACHE / h.hexdigest()[:32]
+
+
+def _cache_get(entry, out):
+    """Copy a cached executable to out (a new file, renamed into place); False on a miss."""
+    tmp = Path(f"{out}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        shutil.copyfile(entry, tmp)
+    except OSError:
+        return False
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, out)
+    try:
+        os.utime(entry)  # recently used: pruned last
+    except OSError:
+        pass
+    return True
+
+
+def _cache_put(entry, out):
+    try:
+        BINARY_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = entry.with_name(f"{entry.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+        shutil.copyfile(out, tmp)
+        os.replace(tmp, entry)  # atomic: concurrent builds of the same program just race to rename
+        _cache_prune()
+    except OSError:
+        pass
+
+
+def _cache_prune():
+    """Every BINARY_CACHE_PRUNE_EVERY seconds: drop entries unused for BINARY_CACHE_MAX_AGE, then the
+    least recently used until the cache is under BINARY_CACHE_MAX_BYTES (and stray temp files)."""
+    stamp = BINARY_CACHE / ".pruned"
+    now = time.time()
+    try:
+        if now - stamp.stat().st_mtime < BINARY_CACHE_PRUNE_EVERY:
+            return
+    except FileNotFoundError:
+        pass
+    stamp.touch()
+    entries = []
+    for e in os.scandir(BINARY_CACHE):
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        if e.name.startswith("."):
+            continue
+        if now - st.st_mtime > (3600 if e.name.endswith(".tmp") else BINARY_CACHE_MAX_AGE):
+            Path(e.path).unlink(missing_ok=True)
+        elif not e.name.endswith(".tmp"):
+            entries.append((st.st_mtime, st.st_size, e.path))
+    total = sum(size for _, size, _ in entries)
+    for _, size, p in sorted(entries):
+        if total <= BINARY_CACHE_MAX_BYTES:
+            break
+        Path(p).unlink(missing_ok=True)
+        total -= size
+
+
 def build(src, out, path=None, debug=False):
     """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
-    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md)."""
+    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md).
+    The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
+    prog = load_program(src, path)  # imported modules' extern libraries too
+    libs = ffi.link_flags(prog)
+    entry = None if debug else binary_cache_path(asm, objs, libs)
+    if entry is not None and _cache_get(entry, out):
+        return asm
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
@@ -4324,14 +4417,15 @@ def build(src, out, path=None, debug=False):
             obj = Path(tmp) / "prog.o"
             subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
             s = obj
-        prog = load_program(src, path)  # imported modules' extern libraries too
         cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
-               *ffi.link_flags(prog)]  # extern libraries
+               *libs]  # extern libraries
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             link_error(r, cmd, prog)
         if debug:
             subprocess.run(["dsymutil", str(out)], check=True)
+    if entry is not None:
+        _cache_put(entry, out)
     return asm
 
 
