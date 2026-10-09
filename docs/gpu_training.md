@@ -50,26 +50,41 @@ error messages stay the CPU's. The tern-written ops are chosen in train_int.tern
 
 ### The trainer written with tensors (examples/train_int_tensor.tern)
 
-The tensor trainer has no model builtins to route; its products are tensor `@` and its elementwise
-work fused tensor expressions, which choose the device themselves (tern/rt_tensor.c
-`t_matmul_gpu`, tern/rt_gpu_lang.m `rt_t_gpu_fused`; tern/README.md "Tensors"):
+Where the builtin trainer has a fused GPU builtin, the tensor trainer calls the **same Metal kernels**
+through tensor-typed entry points (`tgpu_*`, tern/rt_tensor_gpu.c; tern/tgpu.py in the interpreter;
+docs/LANGUAGE.md §19). Each one routes like the builtin (`rt_gpu_route` with the builtin's break-even
+size, `TERN_METAL_FUSE` for the fused BitLinear ones), widens the narrow tensors the kernels read as
+int64 (one vectorized pass; int64 dense tensors in place), calls the rt_metal.m host function, and
+narrows the int64 results to the trainer's dtypes. When the GPU does not take the call (cpu, `auto`
+below the break-even size, shapes the kernels don't take, any kernel range flag) it returns "not
+done" (0 rows) and examples/int_tensor.tern computes the same integers with tensor ops, so the
+semantics never depend on the device. Tensor data lives in the collector's heap, which the Metal
+runtime maps once, so nothing is copied for the GPU besides the widening.
 
-| op (per step) | tensor expression | on the GPU as | `auto` uses the GPU from |
-|---|---|---|---|
-| BitLinear forward, dx | `h.q @ transpose(L.w)`, `qe @ transpose(L.wt)` (int8 @ transposed trits) | `rt_matmul_gpu` (`mma_*` matrix units / `mm_*`), the int8 rows widened once | 2^27 multiply-adds (smoke: CPU) |
-| trits @ int8 columns, transposed trit views | `w @ x`, `transpose(w) @ x` | `rt_matmul_gpu` / `rt_matmul_t_gpu` | 2^27 |
-| int8 dW = Σ_t e_t ⊗ x_t | `qwᵀ @ h.q` (int8 @ int8) | `tmm_8_8` (tern/metal/tmm.metal: int8 read as is, float sums flushed every 1024 terms) | 2^26 (smoke: 352 × 128 only) |
-| head logits | `h.q @ transpose(E8)` (int8 @ int8) | `tmm_8_8` | 2^26 |
-| head backward dh, dE | `rshr(dl * ES, 16) @ E8`, `(…)ᵀ @ h.q` (int64 @ int8) | `tmm_64_8`: 13-bit pieces of the int64 operand on the float matrix units, K split over threadgroups | 2^24 |
-| attention q kᵀ, p v, and their backward | batched `(B, H, T, ·)` views (int64 @ int64) | `tmm_64_64`: 12- / 8-bit pieces, as many as the values need (int16 values: 2 × 2) | 2^24 |
-| fused elementwise chains | any integer expression without division | one generated kernel per program | ≥ 2^18 elements and elements × cost ≥ 2^23 (cost: 1 per op, 3 per multiply, 8 per `iexp`, + 2 for narrow dtypes): the (N, V) head / loss chains |
-| reductions, `take`, `scatter_add`, `rand32`, norms on (N) vectors, the trit update, the parameter rule | | CPU (multicore) | — |
+| op (per step) | entry point (kernels, as the builtin) | `auto` uses the GPU from |
+|---|---|---|
+| q / k / v / gate / up forward | `tgpu_bitlinear` (`mma_rs`) | 2^27 multiply-adds (smoke 16 × 256: gate / up / down) |
+| o / down forward + residual | `tgpu_bitlinear_res` (`mma_rs_res`) | 2^27 |
+| gate, up and the SwiGLU product | `tgpu_bitlinear_glu` (`mma_rs`, `mma_rs_glu`, one command buffer) | 2^27 |
+| attention forward / backward | `tgpu_attend` / `tgpu_attn_bwd` (iattn.metal) | 2^22 / 2^20 causal q·k multiply-adds |
+| head + loss + dlogits | `tgpu_head_loss` (`head_logits_i32`, `head_loss`; dlogits int64, for the head backward) | 2^26 |
+| head backward | `tgpu_head_bwd` (`head_bwd_b8`, `head_bwd_b64`) | 2^26 |
+| BitLinear backward | `tgpu_bitlinear_bwd` (`qe_*`, `mma_er`, the dW kernels; dW handed to `trit_update` as ints, no `to_ints`; the dx of q / k / v and of gate / up summed in int64 through `prev`) | 2^24 |
+
+The BitLinear inputs' int8 values are widened once per norm (`Norm.q64`, only under gpu / auto).
+What is not routed this way stays as before: tensor `@` (`t_matmul_gpu`: `tmm`, `rt_matmul_gpu`) and
+fused integer chains (`rt_t_gpu_fused`) choose the GPU themselves; norms, RoPE, SwiGLU backward,
+idot, reductions, `scatter_add`, the trit update and the parameter rule run on the CPU (multicore).
+New GPU primitives (norms, RoPE, ...) get an entry point the same way and one `if GPU { ... }`
+attempt at the top of the tensor op they replace. Every entry first finishes an open GPU batch
+(`rt_batch_sync`, a weak no-op until the batch runtime is linked).
 
 `uv run python -m phase2.check_train_int exact --prog tensor --devices cpu,gpu,auto` (and
-`--err-dw 1`): same log, model 71/71 and trit states 28/28 arrays as the reference, for every
-device. Smoke preset, 30 steps: cpu, auto and gpu equal to the builtin trainer (log, 71/71, 28/28).
-Speed (tern/README.md "Tensors", load 8–12, medians of 5 alternated rounds): tensor trainer
-`auto` 188 → 126 ms per step (cpu 232; builtin `auto` 58); the head backward 76 → 17 ms.
+`--err-dw 1`, `--modes interp` with `TERN_DEVICE=gpu`, `TERN_TGPU_SKIP=k` to hand every k-th call to
+the tensor ops mid-run, `TERN_METAL_FUSE=0`): same log, model 71/71 and trit states 28/28 arrays as
+the reference (tests/test_train_int_tensor.py runs these). 91M, 3 steps: builtin cpu / auto and
+tensor cpu / auto all identical (log, 391/391 model and 168/168 trit-state arrays). Speed:
+tern/README.md "Tensors", stage A.
 
 ## Bit-exactness evidence
 
