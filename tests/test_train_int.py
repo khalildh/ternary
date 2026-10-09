@@ -17,7 +17,7 @@ from phase2 import check_train_int as C  # noqa: E402
 from tern import intops_step  # noqa: E402
 from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
-from tern import intref_params as PU  # noqa: E402
+from tern import intref_signsgd as PU  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
 
 native = pytest.mark.skipif(

@@ -10,7 +10,7 @@ integers only, written in tern. It assembles the batched forward + tape
 |---|---|
 | reference (the spec, numpy) | `tern/intref_trainstep.py` (`HP`, `Trainer.step`, `sched`, `lcg`) |
 | initialization | `tern/intref_init.py` (`init_model`; CLI `uv run python -m tern.intref_init`) |
-| non-ternary update (PLACEHOLDER) | `tern/intref_params.py` |
+| non-ternary update (PLACEHOLDER) | `tern/intref_signsgd.py` |
 | tern program | `examples/train_int.tern` (interpreted and compiled) |
 | builtins | `tern/intops_step.py` (interpreter), `tern/rt_int_step.c` (compiled) |
 | checks, runs, MLX comparison, generation | `phase2/check_train_int.py` |
@@ -90,7 +90,7 @@ as phase2's fused trainer.
 
 phase2 trains the embedding, norm gains and BitLinear scales with fp32 AdamW. Their integer rule
 is being researched separately (int-float-params); until it lands the trainer uses a simple
-stand-in behind one interface (`tern/intref_params.py`; builtins of the same names; in the tern
+stand-in behind one interface (`tern/intref_signsgd.py`; builtins of the same names; in the tern
 program the function `update_params`):
 
 | parameter | format | gradient used | rule |
@@ -158,7 +158,7 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   matvec_t / outer_acc8 that reads int8 instead of int64 `ints` (every tensor is int64 in tern,
   so conversions and memory traffic dominate the small kernels).
 - **Non-ternary parameters** use the placeholder sign-SGD; the integer rule from the
-  int-float-params research replaces `update_params` / `tern/intref_params.py`.
+  int-float-params research replaces `update_params` / `tern/intref_signsgd.py`.
 - **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
   per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
 - **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with

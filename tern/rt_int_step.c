@@ -1,6 +1,6 @@
 // Float-free trainer support for compiled tern (examples/train_int.tern, docs/integer_trainer.md):
 // token windows from a raw uint16 file, the placeholder update rule of the non-ternary parameters
-// (spec: tern/intref_params.py; interpreter: tern/intops_step.py) and writing the model back in
+// (spec: tern/intref_signsgd.py; interpreter: tern/intops_step.py) and writing the model back in
 // the load_imodel .npz format. Bit-exact with the interpreter. No floating point.
 
 #include <stdint.h>

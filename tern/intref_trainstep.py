@@ -10,7 +10,7 @@ One training step (docs/integer_trainer.md), every value an integer:
     BitLinear  dy (Q24) -> iqerr8 -> matvec_t (weights before the update) -> ierr_rescale = dx
                dy -> iqerr3 -> outer_acc -> integer trit update (trainops.apply_update, which is
                trit_update_fused's math: 2-trit accumulator, normalizer, counter-based PRNG)
-    others     placeholder rule tern/intref_params.py (sign-SGD; swappable)
+    others     placeholder rule tern/intref_signsgd.py (sign-SGD; swappable)
 
 The tern program examples/train_int.tern does exactly this, op by op, and must agree bit for bit
 (interpreter and compiled; phase2/check_train_int.py, tests/test_train_int.py).
@@ -36,7 +36,7 @@ import numpy as np
 
 from . import intref as R
 from . import intref_bwd as B
-from . import intref_params as PU
+from . import intref_signsgd as PU
 from . import intref_train as RT
 from . import trainops as TO
 from .intref import I64
@@ -225,7 +225,7 @@ class Trainer:
         return dict(loss_sum=loss_sum, tokens=N, flips=flips, sat=sat, changed=changed)
 
     def update_params(self, t, sc, dEmb, dgain, dg_final, dots):
-        """The non-ternary parameters: placeholder rule (tern/intref_params.py)."""
+        """The non-ternary parameters: placeholder rule (tern/intref_signsgd.py)."""
         M, hp = self.M, self.hp
         rate = fdiv(hp.lr_embed * sc, 65536)
         sg, ss = fdiv(hp.lr_gain * sc, 65536), fdiv(hp.lr_scale * sc, 65536)

@@ -4,7 +4,7 @@
 # BitLinear stochastic int8 errors for dx (iqerr8 -> matvec_t -> ierr_rescale) and for the
 # weight gradient (iqerr8w -> outer_acc8 -> trit_update; or, with err_dw = 1, ternary errors
 # iqerr3 -> trit_update_fused, multiplication-free), then the PLACEHOLDER
-# sign-SGD rule for embedding / gains / weight scales (tern/intref_params.py).
+# sign-SGD rule for embedding / gains / weight scales (tern/intref_signsgd.py).
 # The spec is tern/intref_trainstep.py; this program reproduces it bit for bit.
 # Driver: uv run python -m phase2.check_train_int (writes the init model, config and tables).
 
@@ -186,7 +186,7 @@ fn lin(i, j, dy, h, t, eta, gamma) {
     return dxl
 }
 
-# PLACEHOLDER rule for the non-ternary parameters (tern/intref_params.py): swap here
+# PLACEHOLDER rule for the non-ternary parameters (tern/intref_signsgd.py): swap here
 fn update_params(t, sc, dE, dgains, dg_final, dots) {
     let rate = fdiv(LR_EMBED * sc, 65536)
     let sg = fdiv(LR_GAIN * sc, 65536)

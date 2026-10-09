@@ -1,6 +1,6 @@
 """Interpreter builtins for the float-free trainer (examples/train_int.tern, docs/integer_trainer.md).
 
-They call the reference (tern/intref_params.py, numpy); tern/rt_int_step.c is the compiled
+They call the reference (tern/intref_signsgd.py, numpy); tern/rt_int_step.c is the compiled
 version, bit for bit.
 
     load_u16(path, start, count)        ints: `count` uint16 tokens from element `start` of a raw file
@@ -19,7 +19,7 @@ import numpy as np
 
 from . import intref as R
 from . import intref_bwd as IB
-from . import intref_params as PU
+from . import intref_signsgd as PU
 from .intops import Int8Matrix, _call, _embed, arr, need_int
 from .runtime import TernError
 from .tensors import IntVector, Record, TritMatrix

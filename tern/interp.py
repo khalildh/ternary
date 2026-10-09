@@ -172,7 +172,7 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
-        **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_params.py)
+        **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
