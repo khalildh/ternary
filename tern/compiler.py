@@ -77,6 +77,7 @@ from . import parallel
 from . import ffi
 from . import parser as P
 from . import std as STD
+from . import ranges as R
 from .kernels import MATVEC_KERNEL
 from .modules import Linker
 from .runtime import INT_MAX, TernError
@@ -1879,9 +1880,48 @@ def walk(node):
 
 def mov_imm(reg, value):
     u = value & (2**64 - 1)
+    halves = [(u >> s) & 0xFFFF for s in (0, 16, 32, 48)]
+    if sum(h != 0xFFFF for h in halves) < sum(h != 0 for h in halves):  # mostly ones (negative): movn
+        first = next((i for i, h in enumerate(halves) if h != 0xFFFF), 0)
+        out = [f"movn {reg}, #{~halves[first] & 0xFFFF}, lsl #{16 * first}"]
+        out += [f"movk {reg}, #{h}, lsl #{16 * i}" for i, h in enumerate(halves) if i != first and h != 0xFFFF]
+        return out
     out = [f"movz {reg}, #{u & 0xFFFF}"]
     out += [f"movk {reg}, #{(u >> s) & 0xFFFF}, lsl #{s}" for s in (16, 32, 48) if (u >> s) & 0xFFFF]
     return out
+
+
+def peephole(lines):
+    """Local clean-ups of adjacent instructions (no label between them):
+    `mov x0, xN; ldr x0, [x0, #k]` -> `ldr x0, [xN, #k]`; `mov xA, x0; mov x0, xA` -> the first;
+    `mov x0, #0` / `movz x0, ...` followed by an instruction that writes x0 without reading it -> dropped."""
+    out = []
+    for line in lines:
+        i = line.strip()
+        prev = out[-1].strip() if out else ""
+        if prev.startswith("mov x0, x") and prev not in ("mov x0, x0", "mov x0, xzr") and "," not in prev[9:]:
+            src = prev[8:]
+            if i.startswith("ldr x0, [x0") and i.endswith("]") and "x0" not in i[11:]:
+                out[-1] = f"    ldr x0, [{src}{i[11:]}"
+                continue
+        if prev.startswith("mov x") and prev.endswith(", x0") and i == f"mov x0, {prev[4:prev.index(',')]}":
+            continue  # x0 already holds it
+        if (prev == "mov x0, #0" or (prev.startswith("movz x0,") and "lsl" not in prev)) and writes_x0_only(i):
+            out[-1] = line
+            continue
+        out.append(line)
+    return out
+
+
+def writes_x0_only(i):
+    """Does instruction i set x0 without reading it (or anything else)?"""
+    if i.startswith(("movz x0,", "movn x0,")) or i == "mov x0, #0":
+        return True
+    if i.startswith("mov x0, x") and "," not in i[8:] and i not in ("mov x0, x0", "mov x0, xzr"):
+        return True
+    if i.startswith("ldr x0, [x") and not i.startswith("ldr x0, [x0") and "@" not in i:
+        return True
+    return False
 
 
 def asm_string(s):
@@ -2191,6 +2231,7 @@ class CodeGen(DataGen):
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
         self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
+        self.safe = set()  # ids of the int + - * nodes of the current function proven not to wrap (tern/ranges.py)
         # Source positions of runtime errors, free on the hot path: every call emitted while
         # compiling a node with a position gets a label at its return address, and the table
         # (label, line, col, file) lets rt_error map the return addresses on the stack to the
@@ -2502,6 +2543,10 @@ class CodeGen(DataGen):
                 self.scopes[-1][p] = ("box", inner)
         if prologue:
             prologue()
+        # int + - * nodes that provably never leave the 40-trit range: no range check (tern/ranges.py)
+        saved_safe = self.safe
+        untracked = R.untracked_names(stmts, self.fn_names if symbol == "_main" else ())
+        self.safe = R.RangeAnalysis(self, untracked).analyze([p for p, _ in incoming], stmts)
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -2509,7 +2554,7 @@ class CodeGen(DataGen):
             self.string(P.fell_off_msg(node.name))
             self.emit("bl _rt_error")
         self.emit("mov x0, #0")
-        body = self.lines[body_start:]
+        body = peephole(self.lines[body_start:])
         uses_max = any("x28" in line for line in body)
         saved = sorted(self.used_regs | ({"x28"} if uses_max else set()), key=lambda r: int(r[1:]))
         pairs = sorted({(int(r[1:]) - 19) // 2 for r in saved})
@@ -2535,6 +2580,7 @@ class CodeGen(DataGen):
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
         self.loops = saved_loops
+        self.safe = saved_safe
         self.lines.append(f"Lend{symbol}:")
         self.func_ranges.append(symbol)
         self.pos = outer_pos
@@ -2817,6 +2863,17 @@ class CodeGen(DataGen):
 
     def condition(self, node, target, jump_if):
         """Branch to target when the condition is true (jump_if) or false (not jump_if); unknown is an error."""
+        if isinstance(node, P.LogicLit) and node.value != 0:  # `while true`: no test
+            if (node.value == 1) == jump_if:
+                self.emit(f"b {target}")
+            return
+        if (isinstance(node, P.Call) and isinstance(node.func, P.Name) and node.func.name == "prim.key_eq"
+                and not isinstance(self.type(node.args[0]), tuple)):  # == of words / strings, never unknown
+            self.load_args(node.args)
+            if self.type(node.args[0]) == STR:
+                self.emit("bl _rt_str_cmp", "mov x1, #0")
+            self.emit("cmp x0, x1", f"b.{'eq' if jump_if else 'ne'} {target}")
+            return
         if isinstance(node, P.Binary) and node.op in CONDS and self.type(node.left) in (INT, TRIT, LOGIC, FLOAT):
             if self.type(node.left) == FLOAT:
                 a, b, rc = self.operands(node.left, node.right)
@@ -3099,7 +3156,7 @@ class CodeGen(DataGen):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
-                    self.int_binary(op, t, a, b, rc)
+                    self.int_binary(op, t, a, b, rc, safe=id(node) in self.safe)
                 else:
                     a, b, rc = self.operands(left, right)
                     self.normalize(a, b, rc)
@@ -3178,8 +3235,19 @@ class CodeGen(DataGen):
             return
         raise TernError(f"unsupported operator {op!r} on {t}")
 
-    def int_binary(self, op, t, a, b, rc):
-        """Int / trit operator on registers a, b (or constant rc); result in x0."""
+    def int_binary(self, op, t, a, b, rc, safe=False):
+        """Int / trit operator on registers a, b (or constant rc); result in x0. safe: the result
+        is proven to stay in the 40-trit range (tern/ranges.py), so + - * need no check."""
+        if safe and t == INT and op in ("+", "-", "*"):
+            if op == "*" and b is None and rc in (0, 1, -1):
+                self.emit({0: "mov x0, #0", 1: f"mov x0, {a}", -1: f"neg x0, {a}"}[rc])
+            elif op in ("+", "-") and b is None and abs(rc) < 4096:
+                if op == "-":
+                    rc = -rc
+                self.emit(f"mov x0, {a}" if rc == 0 else f"{'add' if rc > 0 else 'sub'} x0, {a}, #{abs(rc)}")
+            else:
+                self.emit(f"{ {'+': 'add', '-': 'sub', '*': 'mul'}[op] } x0, {a}, {self.rhs(b, rc)}")
+            return
         if op in ("&", "|"):
             if t in (TRIT, LOGIC):
                 r = self.rhs(b, rc)
@@ -3223,7 +3291,7 @@ class CodeGen(DataGen):
             if rc >= 40:
                 self.emit("mov x0, #0")  # a multiple of 3^40 wraps to 0
             else:
-                self.int_binary("*", INT, a, None, 3**rc)
+                self.int_binary("*", INT, a, None, 3**rc, safe=safe)
         elif op in ("/", "%") and b is not None:
             self.div_var(a, b, op == "/")
         else:
