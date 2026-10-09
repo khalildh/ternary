@@ -49,10 +49,40 @@ print(split("aaa", "a")[0] == "", len(split("aaa", "a")), find("abcabc", "c"), r
 
 
 def test_tern_code_matches_fast_paths():
-    assert set(STD.interp_fast()) <= {f"std.{m}.{n}" for m in STD.module_names() for n in ("_find", "_find_from")}
+    assert set(STD.interp_fast()) <= {f"std.{m}.{n}" for m in STD.module_names() for n in ("_find", "_put", "_find_from")}
     want = interpret(PROGRAM)
     assert interpret(PROGRAM, fast=False) == want
     assert want.splitlines()[1].startswith("4 héllo x, héllo|wörld||x,")
+
+
+STATE = """
+let m = map_new()
+for i in 0..400 { map_set(m, i * 37 % 211, i) }
+for i in 0..400 {
+    if i % 3 == 0 { map_remove(m, i * 37 % 211) }
+}
+for i in 0..100 { map_set(m, i * 5 % 300, -i) }
+let s = set_new()
+for i in 0..300 { set_add(s, ("k", i % 70)) }
+for i in 0..30 { set_remove(s, ("k", i)) }
+for i in 0..50 { set_add(s, ("k", i)) }
+"""
+
+
+def test_map_state_matches_fast_paths():
+    """The Python _find / _put leave the map record (entries, index words, meta) exactly as the tern code."""
+    def state(fast):
+        old = Interpreter.STD_FAST
+        Interpreter.STD_FAST = fast
+        try:
+            it = Interpreter(out=lambda line: None)
+            it.run(STATE)
+        finally:
+            Interpreter.STD_FAST = old
+        return {name: {f: list(v) for f, v in it.globals.vars[name].rec.fields.items()} for name in ("m", "s")}
+    fast = state(True)
+    assert state(False) == fast
+    assert fast["m"]["meta"][0] == len([h for h in fast["m"]["hashes"] if h >= 0]) > 0
 
 
 @native_only
