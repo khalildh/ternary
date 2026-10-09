@@ -1,0 +1,131 @@
+# Integer trainer ops written in tern as `gpu parallel for` loops / reductions (compiled to Metal
+# by tern/msl.py), bit-identical to the C builtins of tern/rt_int_bwd.c (docs/gpu_training.md):
+#
+#   qerr8(e, T, seed, ctr)      -> (q, m)          iqerr8: int8 stochastic rounding per token
+#   addc(a, b)                  -> (y, saturations) iaddc: sat32(a + b)
+#   mul_bwd(a, b, dy, fa, fb)   -> (da, db, saturations)  imul_bwd
+#   err_rescale(acc, m, ws)     -> (y, saturations) ierr_rescale
+#
+# The counter-based PRNG (lowbias32, prng_key) is tern too, with the binary bit builtins
+# (bit_and / bit_xor / bit_shl / bit_shr). The C versions also add their saturations to
+# isat_count(); these return the count instead. Inputs are assumed in range (the C versions
+# check |e| < 2^31 etc.); see examples/bench_gpu_ops.tern for the comparison against C.
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# x * c mod 2^32 for 0 <= x, c < 2^32, without leaving the 40-trit range (16-bit halves)
+fn mul32(x, c) {
+    let lo = bit_and(x, 65535)
+    let hi = bit_shr(x, 16)
+    return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
+}
+
+# lowbias32 (C. Wellons) on uint32, as tern/rt_int_bwd.c
+fn lowbias32(x) {
+    let y = bit_xor(x, bit_shr(x, 16))
+    y = mul32(y, 2146121005)
+    y = bit_xor(y, bit_shr(y, 15))
+    y = mul32(y, 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+
+# per-call key: lowbias32(seed_lo32 ^ lowbias32(ctr_lo32)) ^ seed_hi32 (seed, ctr >= 0)
+fn prng_key(seed, ctr) {
+    let lo = bit_and(seed, 4294967295)
+    return bit_xor(lowbias32(bit_xor(lo, lowbias32(bit_and(ctr, 4294967295)))), bit_and(bit_shr(seed, 32), 4294967295))
+}
+
+# rshr(v, s) = (v + 2^(s-1)) >> s (arithmetic), s >= 0
+fn rshr(v, s) {
+    if s > 0 { return bit_shr(v + bit_shl(1, s - 1), s) }
+    return v
+}
+
+fn sat32(v) { return max(-2147483648, min(2147483647, v)) }
+
+fn is_sat(v) {
+    if v > 2147483647 | v < -2147483648 { return 1 }
+    return 0
+}
+
+# r * mm < rem * 2^32 for 0 <= r < 2^32, 0 < mm < 2^31, 0 <= rem < mm, exactly: both sides reach
+# 2^63, beyond tern's 40-trit ints, so compare in 16-bit limbs:
+# r mm = (rh mm + floor(rl mm / 2^16)) 2^16 + (rl mm mod 2^16)
+fn sr_up(r, mm, rem) {
+    let c = bit_shr(r, 16) * mm + bit_shr(bit_and(r, 65535) * mm, 16)
+    if c < rem * 65536 { return 1 }
+    return 0
+}
+
+# one int8 error: |x| 127 / mm, stochastically rounded with the uniform 32-bit r
+fn q8(x, mm, r) {
+    let v = abs(x) * 127
+    let q0 = fdiv(v, mm)
+    return int(sign(x)) * (q0 + sr_up(r, mm, v - q0 * mm))
+}
+
+fn qerr8(e, T, seed, ctr) {
+    let n = fdiv(len(e), T)
+    let m = ints_zeros(T)
+    gpu parallel for t in 0..T { m[t] = parallel max i in 0..n { abs(e[t * n + i]) } }
+    let key = prng_key(seed, ctr)
+    let q = ints_zeros(len(e))
+    gpu parallel for k in 0..len(e) { q[k] = q8(e[k], max(m[fdiv(k, n)], 1), lowbias32(bit_and(k + key, 4294967295))) }
+    return (q, m)
+}
+
+fn addc(a, b) {
+    let y = ints_zeros(len(a))
+    gpu parallel for i in 0..len(a) { y[i] = sat32(a[i] + b[i]) }
+    let ns = gpu parallel sum i in 0..len(a) { is_sat(a[i] + b[i]) }
+    return (y, ns)
+}
+
+fn mul_bwd(a, b, dy, fa, fb) {
+    let da = ints_zeros(len(a))
+    let db = ints_zeros(len(a))
+    gpu parallel for i in 0..len(a) { da[i] = sat32(rshr(dy[i] * b[i], fb)) }
+    gpu parallel for i in 0..len(a) { db[i] = sat32(rshr(dy[i] * a[i], fa)) }
+    let ns = gpu parallel sum i in 0..len(a) { is_sat(rshr(dy[i] * b[i], fb)) + is_sat(rshr(dy[i] * a[i], fa)) }
+    return (da, db, ns)
+}
+
+fn err_rescale(acc, m, ws) {
+    let T = len(m)
+    let n = fdiv(len(acc), T)
+    let c = ints_zeros(T)
+    parallel for t in 0..T { c[t] = fdiv(ws * m[t] + 127 * 128, 127 * 256) }
+    let y = ints_zeros(len(acc))
+    gpu parallel for k in 0..len(acc) { y[k] = sat32(rshr(acc[k] * c[fdiv(k, n)], 16)) }
+    let ns = gpu parallel sum k in 0..len(acc) { is_sat(rshr(acc[k] * c[fdiv(k, n)], 16)) }
+    return (y, ns)
+}
+
+# bit length of a >= 0
+fn bitlen(a) {
+    let k = 0
+    while a > 0 {
+        a = bit_shr(a, 1)
+        k = k + 1
+    }
+    return k
+}
+
+# iqerr8w: u = e a (per-token unit a folded in), shifted to 30 bits, int8 stochastic rounding
+# against the global max
+fn qerr8w(e, a, seed, ctr) {
+    let n = fdiv(len(e), len(a))
+    let M = gpu parallel max i in 0..len(e) { abs(e[i] * a[fdiv(i, n)]) }
+    let k = max(bitlen(M) - 30, 0)
+    let q = ints_zeros(len(e))
+    gpu parallel for i in 0..len(e) { q[i] = rshr(e[i] * a[fdiv(i, n)], k) }
+    let m = max(gpu parallel max i in 0..len(q) { abs(q[i]) }, 1)
+    let key = prng_key(seed, ctr)
+    gpu parallel for i in 0..len(q) { q[i] = q8(q[i], m, lowbias32(bit_and(i + key, 4294967295))) }
+    return q
+}

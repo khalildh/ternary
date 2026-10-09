@@ -382,6 +382,9 @@ value; a reduction may be nested inside a parallel body (it runs sequentially th
   Empty range: 0. `min` / `max`: ints or trits; empty range is an error. `all` / `any`: logic,
   Kleene and / or of every iteration (no short circuit); empty: true / false. No floats.
 - `parallel`, `gpu`, `for`, `in` and the op names stay ordinary names elsewhere.
+- The binary bit builtins (`bit_and` `bit_or` `bit_xor` `bit_shl` `bit_shr`, section 13) are
+  allowed in parallel and GPU bodies: with them, 32-bit hash functions (counter-based PRNGs)
+  are plain tern and give the same bits everywhere (`examples/int_gpu.tern`: lowbias32).
   Full rules: `tern/README.md` ("Data-parallel loops"), `tern/parallel.py`.
 
 ```tern
@@ -397,6 +400,19 @@ let sq = parallel sum i in 0..2 {
 }
 print(sq, parallel max i in 0..3 { x[i] }, parallel all i in 0..3 { x[i] > 2 })   # expect: 340 5 true
 print(parallel sum i in 0..2 { INT_MAX })                  # expect: -1
+```
+
+```tern
+# lowbias32 (a 32-bit hash) on the GPU: products stay below 2^48 by multiplying 16-bit halves
+fn mul32(x, c) { return bit_and(bit_and(x, 65535) * c + bit_shl(bit_and(bit_shr(x, 16) * c, 65535), 16), 4294967295) }
+fn lowbias32(x) {
+    let y = mul32(bit_xor(x, bit_shr(x, 16)), 2146121005)
+    y = mul32(bit_xor(y, bit_shr(y, 15)), 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+let h = ints_zeros(3)
+gpu parallel for i in 0..3 { h[i] = lowbias32(i) }
+print(h[0], h[1], h[2], bit_shr(-5, 1), bit_shl(1, 62))   # expect: 0 1753845952 3507691905 -3 4611686018427387904
 ```
 
 ```tern error
@@ -571,6 +587,8 @@ Core (interpreter and compiler):
 | `push(l, v)` | list[T], T → `()` | append in place |
 | `map_*`, `set_*` | | maps and sets, see §18 |
 | `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
+| `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)` | int, int → int | binary AND / OR / XOR of the 64-bit two's complement values, result wrapped into the 40-trit range like `+` |
+| `bit_shl(a, k)`, `bit_shr(a, k)` | int, int → int | 64-bit shift left (bits past bit 63 dropped, then wrapped like `+`) / arithmetic shift right (floor(a / 2^k)); k in 0..63, else an error |
 | `clock_ns()` | → int | monotonic nanoseconds (for timing) |
 | `unwrap(x)`, `expect(x, msg)` | Option[a] / Result[a, e] → a | the `Some` / `Ok` value; else a runtime error (section 20) |
 | `panic(msg)` | str → any type | runtime error with message `msg` |
@@ -595,7 +613,9 @@ Integer-only forward pass: `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`
 dX and its `_gpu` variant (bit-identical for any worker count, `docs/data_parallel.md`).
 Float-free trainer (`docs/integer_trainer.md`): `load_u16(path, start, count)`, `u16_len(path)`,
 `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`,
-`iembed_get`, `iembed_put`, `iset_scale`.
+`iembed_get`, `iembed_put`, `iset_scale`. With `TERN_DEVICE=gpu` (or `auto`: only products
+large enough to win) `ibitlinear_seq`, `matvec_t`, `outer_acc8`, `ihead_seq` and `ihead_bwd` run
+their products on the GPU, bit-identical (`docs/gpu_training.md`).
 
 ## 14. Interpreter vs compiler
 

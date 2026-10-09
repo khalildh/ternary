@@ -25,6 +25,23 @@ extern void tern_matvec_kernel(const uint8_t *idx, const int8_t *luts, int64_t b
 // Layouts shared with tern/rt.c and tern/rt_int.c.
 typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;
 typedef struct { int64_t len; int64_t *v; } ints_t;
+
+// GPU routing (tern/rt_metal.m, docs/gpu_training.md): with TERN_DEVICE=gpu / auto the big products
+// run on the GPU with exact integer kernels and the CPU applies the same rescale: bit-identical.
+int rt_gpu_route(int64_t work, int64_t min_work);
+typedef struct rt_gemm_job {  // must match tern/rt_metal.m
+    int kind;
+    const int64_t *A;
+    const void *B;
+    const int64_t *S;
+    int64_t *C;
+    int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
+} rt_gemm_job;
+int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
+ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
+// break-even work (multiply-adds) for TERN_DEVICE=auto (docs/gpu_training.md)
+#define GPU_MIN_BL ((int64_t)1 << 34)  // the multicore NEON kernel keeps up with the GPU (measured)
+#define GPU_MIN_HEAD ((int64_t)1 << 26)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
 typedef struct { int64_t rows, cols; int8_t *q; int64_t *scale; } i8mat_t;
 typedef struct { trits_t *w; int64_t scale, shift, bits; } ibitlinear_t;
@@ -131,6 +148,12 @@ static void parallel(size_t n, void *ctx, void (*f)(void *, size_t)) {
         for (size_t i = 0; i < n; i++) f(ctx, i);
     else
         dispatch_apply_f(n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ctx, f);
+}
+
+static void check_int8(const char *what, const ints_t *x) {  // to_int8's check, no copy (GPU paths)
+    int64_t bad = 0;
+    for (int64_t i = 0; i < x->len; i++) bad |= x->v[i] < -127 || x->v[i] > 127;
+    if (bad) FAIL("%s: activations must be int8", what);
 }
 
 static int8_t *to_int8(const char *what, const ints_t *x) {
@@ -288,6 +311,26 @@ static void bl_chunk(void *ctx, size_t ci) {
     free(lh), free(luts), free(acc);
 }
 
+typedef struct {
+    int64_t *y;
+    const int64_t *a;
+    int64_t scale, shift, bits, rows, N, chunk;
+    int bad_acc;  // benign race: only ever set to 1
+} rescale_job;
+
+static void rescale_rows(void *ctx, size_t ci) {  // the tail of bl_chunk, on GPU accumulators
+    rescale_job *j = ctx;
+    int bad = 0;
+    for (int64_t t = (int64_t)ci * j->chunk; t < j->N && t < ((int64_t)ci + 1) * j->chunk; t++) {
+        int64_t c = j->scale * j->a[t], *y = j->y + t * j->rows;
+        for (int64_t r = 0; r < j->rows; r++) {
+            bad |= iabs(y[r]) >= ACC_MAX;
+            y[r] = sat(rshr(y[r] * c, j->shift), j->bits);
+        }
+    }
+    if (bad) j->bad_acc = 1;
+}
+
 ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
     int64_t prof_t0 = prof_start();
     const trits_t *w = L->w;
@@ -296,6 +339,15 @@ ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
     for (int64_t t = 0; t < N; t++) {
         int64_t c = L->scale * h->a->v[t];
         if (c < 0 || c >= C_MAX) rt_error("irescale: multiplier out of range");
+    }
+    if (w->blocks && w->groups && rt_gpu_route(N * w->rows * w->cols, GPU_MIN_BL)) {
+        check_int8("ibitlinear_seq", h->q);
+        ints_t *acc = rt_matmul_gpu(w, h->q);  // exact int sums, then the CPU's rescale, in place
+        rescale_job r = {acc->v, h->a->v, L->scale, L->shift, L->bits, w->rows, N, 64, 0};
+        parallel((size_t)((N + r.chunk - 1) / r.chunk), &r, rescale_rows);
+        if (r.bad_acc) rt_error("irescale: accumulator out of range");
+        prof_end(P_BL, prof_t0);
+        return acc;
     }
     int8_t *x8 = to_int8("ibitlinear_seq", h->q);
     ints_t *y = ints_alloc(N * w->rows);
@@ -494,6 +546,15 @@ static void head_chunk(void *ctx, size_t ci) {  // a block of vocabulary rows ag
     }
 }
 
+static void head_rescale(void *ctx, size_t n) {  // the tail of head_chunk, on GPU dot products (row n)
+    const head_job *j = ctx;
+    int64_t V = j->E->rows;
+    for (int64_t r = 0; r < V; r++) {
+        int64_t k = rshr(j->E->scale[r] * j->a[n], F_A);
+        j->out[n * V + r] = sat(rshr(j->out[n * V + r] * k, F_E - F_L), 32);
+    }
+}
+
 ints_t *rt_ihead_seq(const imodel_t *M, const inseq_t *h) {
     int64_t prof_t0 = prof_start();
     const i8mat_t *E = M->embed;
@@ -501,6 +562,18 @@ ints_t *rt_ihead_seq(const imodel_t *M, const inseq_t *h) {
     if (h->a->len != N) rt_error("ihead_seq: one unit per row expected");
     int8_t *q = to_int8("ihead", h->q);
     ints_t *y = ints_alloc(N * E->rows);
+    if (E->cols < (1 << 17) && rt_gpu_route(N * E->rows * E->cols, GPU_MIN_HEAD)) {
+        // dot[n][r] = sum_c q[n][c] E[r][c] (int8, int32 sums as the SDOT kernel; cols < 2^17
+        // keeps them < 2^31), then the CPU's rescale
+        rt_gemm_job g = {1, h->q->v, E->q, NULL, y->v, h->q->len, E->rows * E->cols, y->len, 0,
+                         N, E->rows, E->cols, E->cols, 1, 1, E->cols, E->rows};
+        rt_gemm_gpu(&g, 1);
+        head_job j = {E, q, h->a->v, N, 64, y->v};
+        parallel((size_t)N, &j, head_rescale);
+        free(q);
+        prof_end(P_HEAD, prof_t0);
+        return y;
+    }
     head_job j = {E, q, h->a->v, N, 64, y->v};
     parallel((size_t)((E->rows + j.chunk - 1) / j.chunk), &j, head_chunk);
     free(q);
