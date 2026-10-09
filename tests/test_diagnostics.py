@@ -67,7 +67,9 @@ def test_checker_hints(src, message, hint):
     ("print(1 / 0)", "division by zero", "divisor"),
     ("print(logic(1))", "logic() needs a trit", "sign(n)"),
     ("print(1 + 1.5)", "'+' between int and float", "float(n)"),
-    ("let i = 0\nfor i { }", "expected end of statement", "while"),
+    ("let i = 0\nfor i { }", "expected end of statement", "lo..hi"),
+    ("fn f() {\n    break\n}", "outside a loop", "return"),
+    ("for x in 5 {\n    print(x)\n}", "cannot iterate over int", "0..n"),
 ])
 def test_interpreter_hints(src, message, hint):
     d = interp_error(src)

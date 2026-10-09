@@ -1,0 +1,191 @@
+# Three-way quicksort (Dijkstra's "Dutch national flag" partition) driven by the trit `<=>`.
+#
+# A two-way comparison (`<`) answers one yes/no question, so a 2-way partition must lump keys
+# equal to the pivot in with one side and keep re-sorting them. `a <=> b` answers less / equal /
+# greater in one step, as a trit, and the partition is a `match` on it with three arms:
+#
+#   [ < pivot | = pivot | unseen | > pivot ]
+#     lo     lt        i       gt        hi
+#
+# Keys equal to the pivot are placed once and never touched again, so with only k distinct keys
+# the work is O(n log k) instead of O(n log n). The 2-way baseline is Hoare/Sedgewick partitioning
+# (which already copes with duplicates far better than Lomuto); both pick a seeded random pivot.
+# Comparisons are counted as one per `<=>` and one per `<`.
+#
+# Usage: quicksort3.tern [N] [bench]   (default N = 3000)
+
+let argv = args()
+let N = 3000
+if len(argv) > 0 { N = parse_int(argv[0]) }
+let BENCH = false
+if len(argv) > 1 { BENCH = argv[1] == "bench" }
+
+let cmps = 0
+
+fn swap(a, i, j) {
+    let t = a[i]
+    a[i] = a[j]
+    a[j] = t
+}
+
+# an explicit stack of (lo, hi) ranges: a list plus a top index (lists only grow, so slots are
+# reused instead of popped)
+fn put(st, top, v) {
+    if top < len(st) { st[top] = v } else { push(st, v) }
+}
+
+fn sort3(a) {
+    let stack = [0, len(a) - 1]
+    let top = 2
+    while top > 0 {
+        let hi = stack[top - 1]
+        let lo = stack[top - 2]
+        top = top - 2
+        if lo < hi {
+            swap(a, lo, rand_int(lo, hi))
+            let pivot = a[lo]
+            let lt = lo
+            let gt = hi
+            let i = lo + 1
+            while i <= gt {
+                cmps = cmps + 1
+                match a[i] <=> pivot {
+                    '-' => {
+                        swap(a, lt, i)
+                        lt = lt + 1
+                        i = i + 1
+                    }
+                    '0' => { i = i + 1 }
+                    '+' => {
+                        swap(a, i, gt)
+                        gt = gt - 1
+                    }
+                }
+            }
+            put(stack, top, lo)
+            put(stack, top + 1, lt - 1)
+            put(stack, top + 2, gt + 1)
+            put(stack, top + 3, hi)
+            top = top + 4
+        }
+    }
+}
+
+fn sort2(a) {
+    let stack = [0, len(a) - 1]
+    let top = 2
+    while top > 0 {
+        let hi = stack[top - 1]
+        let lo = stack[top - 2]
+        top = top - 2
+        if lo < hi {
+            swap(a, lo, rand_int(lo, hi))
+            let pivot = a[lo]
+            # Hoare partition: i scans up past keys < pivot, j down past keys > pivot; both stop on
+            # equal keys, so runs of duplicates are split evenly
+            let i = lo
+            let j = hi + 1
+            let go = true
+            while go {
+                i = i + 1
+                let scan = true
+                while scan {
+                    if i > hi { scan = false } else {
+                        cmps = cmps + 1
+                        if a[i] < pivot { i = i + 1 } else { scan = false }
+                    }
+                }
+                j = j - 1
+                scan = true
+                while scan {
+                    cmps = cmps + 1
+                    if pivot < a[j] { j = j - 1 } else { scan = false }
+                }
+                if i >= j { go = false } else { swap(a, i, j) }
+            }
+            swap(a, lo, j)
+            put(stack, top, lo)
+            put(stack, top + 1, j - 1)
+            put(stack, top + 2, j + 1)
+            put(stack, top + 3, hi)
+            top = top + 4
+        }
+    }
+}
+
+fn sorted_ok(a) {
+    let i = 1
+    while i < len(a) {
+        if a[i - 1] > a[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+fn fingerprint(a) {
+    let s = 0
+    let i = 0
+    while i < len(a) {
+        s = s + a[i] * a[i] * 7 + a[i]
+        i = i + 1
+    }
+    return s
+}
+fn make(n, distinct) {
+    let a = ints_zeros(n)
+    let i = 0
+    while i < n {
+        if distinct == 0 { a[i] = rand_int(-INT_MAX, INT_MAX) } else { a[i] = rand_int(1, distinct) }
+        i = i + 1
+    }
+    return a
+}
+fn copy(a) {
+    let b = ints_zeros(len(a))
+    let i = 0
+    while i < len(a) {
+        b[i] = a[i]
+        i = i + 1
+    }
+    return b
+}
+
+fn per(c) { return round(100.0 * float(c) / float(N)) / 100.0 }
+
+rand_seed(42)
+print(format("n = {}; comparisons (one per <=> or <), sorted?, same multiset?", N))
+let kinds = [2, 3, 10, 100, 0]
+let ki = 0
+while ki < len(kinds) {
+    let d = kinds[ki]
+    let base = make(N, d)
+    let a = copy(base)
+    let b = copy(base)
+    cmps = 0
+    sort3(a)
+    let c3 = cmps
+    cmps = 0
+    sort2(b)
+    let c2 = cmps
+    let same = fingerprint(a) == fingerprint(base) & fingerprint(b) == fingerprint(base)
+    let label = "all distinct"
+    if d != 0 { label = format("{} distinct keys", d) }
+    print(format("{}: 3-way {} ({} per key), 2-way {} ({} per key), sorted {} {}, multiset {}", label, c3, per(c3), c2, per(c2), sorted_ok(a), sorted_ok(b), same))
+    if BENCH {
+        let t3 = INT_MAX
+        let t2 = INT_MAX
+        let rep = 0
+        while rep < 3 {
+            let x = copy(base)
+            let t0 = clock_ns()
+            sort3(x)
+            t3 = min(t3, clock_ns() - t0)
+            x = copy(base)
+            t0 = clock_ns()
+            sort2(x)
+            t2 = min(t2, clock_ns() - t0)
+            rep = rep + 1
+        }
+        print(format("    time: 3-way {} ms, 2-way {} ms", t3 / 1000000, t2 / 1000000))
+    }
+    ki = ki + 1
+}

@@ -341,3 +341,36 @@ def test_index_equality_differential(n, tmp_path):
 ])
 def test_index_equality_errors_differential(src, tmp_path):
     assert native(src, tmp_path) == interpret(src)
+
+
+# ------------------------------------------------------------- tvec_dot
+
+
+@pytest.mark.parametrize("n", SIZES + [300000])
+def test_dot_reference(n):
+    xs, ys = rand_trits(n, 11 * n + 1), rand_trits(n, 13 * n + 2)
+    assert T.dot(T.from_list(xs), T.from_list(ys)) == sum(x.v * y.v for x, y in zip(xs, ys))
+
+
+def test_dot_errors():
+    with pytest.raises(TernError, match="tvec_dot.. on tvecs of lengths 3 and 4"):
+        run("print(tvec_dot(tvec_zeros(3), tvec_zeros(4)))")
+
+
+@needs_arm64
+@pytest.mark.parametrize("n", SIZES + [262144 + 77])
+def test_dot_differential(n, tmp_path):
+    # > 2048 chunks (262144 trits) exercises the u16 accumulator flush in rt_tvec_dot
+    src = PRELUDE + f"""
+    let a = rand_tvec({n})
+    let b = rand_tvec({n})
+    let ones = rot rot rot (a | rot a | rot rot a)
+    print(tvec_dot(a, b), tvec_dot(a, a), tvec_dot(a, -a), tvec_dot(ones, ones), tvec_dot(a & b, rot b))
+    let db = [a, b, -a]
+    let s = ints_zeros(3)
+    parallel for i in 0..3 {{ s[i] = tvec_dot(db[i], b) }}
+    print(s[0], s[1], s[2], parallel sum i in 0..3 {{ tvec_dot(db[i], a) }})
+    """
+    out = native(src, tmp_path)
+    assert out == interpret(src)
+    assert out[1] == 0
