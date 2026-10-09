@@ -1,0 +1,72 @@
+train tokens 1e+05, n=128, tern=0.0, test 50000 tokens (80% seen contexts)
+trigram counts (interp.)                     | loss 4.169 | seen ctx 3.924 | unseen ctx 5.164
+bigram counts (interp.)                      | loss 4.304 | seen ctx 4.137 | unseen ctx 4.981
+epoch   1 | train 4.418 | tune 4.971 | 1s
+epoch   2 | train 3.479 | tune 4.685 | 2s
+epoch   3 | train 3.117 | tune 4.569 | 3s
+epoch   4 | train 2.898 | tune 4.529 | 4s
+epoch   5 | train 2.626 | tune 4.519 | 5s
+epoch   6 | train 2.484 | tune 4.524 | 6s
+epoch   7 | train 2.461 | tune 4.541 | 7s
+epoch   8 | train 2.287 | tune 4.556 | 8s
+epoch   9 | train 2.282 | tune 4.580 | 9s
+epoch  10 | train 2.142 | tune 4.589 | 10s
+epoch  11 | train 2.206 | tune 4.611 | 11s
+epoch  12 | train 2.045 | tune 4.625 | 12s
+epoch  13 | train 2.049 | tune 4.647 | 13s
+epoch  14 | train 2.058 | tune 4.662 | 14s
+epoch  15 | train 1.933 | tune 4.675 | 15s
+epoch  16 | train 1.987 | tune 4.690 | 16s
+epoch  17 | train 1.958 | tune 4.705 | 17s
+epoch  18 | train 1.954 | tune 4.717 | 18s
+epoch  19 | train 1.838 | tune 4.730 | 19s
+epoch  20 | train 1.870 | tune 4.740 | 20s
+epoch  21 | train 1.799 | tune 4.748 | 21s
+epoch  22 | train 1.878 | tune 4.755 | 22s
+epoch  23 | train 1.871 | tune 4.763 | 23s
+epoch  24 | train 1.857 | tune 4.767 | 24s
+epoch  25 | train 1.698 | tune 4.773 | 25s
+epoch  26 | train 1.709 | tune 4.777 | 26s
+epoch  27 | train 1.783 | tune 4.780 | 28s
+epoch  28 | train 1.807 | tune 4.783 | 29s
+epoch  29 | train 1.715 | tune 4.785 | 30s
+epoch  30 | train 1.730 | tune 4.788 | 31s
+memory, learned codes alone (best epoch 5)   | loss 4.195 | seen ctx 3.799 | unseen ctx 5.807
+memory, learned codes + bi/uni (0.55/0.34)   | loss 3.949 | seen ctx 3.709 | unseen ctx 4.923
+peak MLX memory 0.61 GB
+train tokens 1e+05, n=128, tern=1.0, test 50000 tokens (80% seen contexts)
+trigram counts (interp.)                     | loss 4.169 | seen ctx 3.924 | unseen ctx 5.164
+bigram counts (interp.)                      | loss 4.304 | seen ctx 4.137 | unseen ctx 4.981
+epoch   1 | train 4.418 | tune 5.129 | 1s
+epoch   2 | train 3.490 | tune 4.862 | 2s
+epoch   3 | train 3.136 | tune 4.744 | 3s
+epoch   4 | train 2.935 | tune 4.687 | 4s
+epoch   5 | train 2.680 | tune 4.662 | 5s
+epoch   6 | train 2.533 | tune 4.641 | 6s
+epoch   7 | train 2.551 | tune 4.625 | 7s
+epoch   8 | train 2.388 | tune 4.629 | 9s
+epoch   9 | train 2.396 | tune 4.632 | 10s
+epoch  10 | train 2.314 | tune 4.631 | 11s
+epoch  11 | train 2.373 | tune 4.643 | 12s
+epoch  12 | train 2.261 | tune 4.636 | 14s
+epoch  13 | train 2.290 | tune 4.661 | 16s
+epoch  14 | train 2.354 | tune 4.637 | 17s
+epoch  15 | train 2.255 | tune 4.648 | 18s
+epoch  16 | train 2.309 | tune 4.658 | 19s
+epoch  17 | train 2.247 | tune 4.673 | 20s
+epoch  18 | train 2.231 | tune 4.675 | 21s
+epoch  19 | train 2.101 | tune 4.677 | 23s
+epoch  20 | train 2.203 | tune 4.690 | 24s
+epoch  21 | train 2.047 | tune 4.665 | 25s
+epoch  22 | train 2.148 | tune 4.675 | 26s
+epoch  23 | train 2.137 | tune 4.701 | 27s
+epoch  24 | train 2.161 | tune 4.706 | 28s
+epoch  25 | train 1.943 | tune 4.704 | 29s
+epoch  26 | train 1.985 | tune 4.720 | 30s
+epoch  27 | train 2.038 | tune 4.709 | 31s
+epoch  28 | train 2.069 | tune 4.695 | 32s
+epoch  29 | train 2.007 | tune 4.718 | 33s
+epoch  30 | train 1.976 | tune 4.701 | 34s
+memory, learned codes alone (best epoch 7)   | loss 4.327 | seen ctx 3.934 | unseen ctx 5.928
+memory, learned codes + bi/uni (0.50/0.40)   | loss 4.022 | seen ctx 3.791 | unseen ctx 4.959
+peak MLX memory 0.68 GB

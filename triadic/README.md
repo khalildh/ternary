@@ -309,7 +309,37 @@ of top-p; lr 1e-3 for every run (baselines rerun). 100k tokens, val loss:
   k = 1.5 (~1/8) costs another ~0.2. Annealing helps a little (~0.08).
 - The triadic layer stays the weakest and the slowest (46–71 s per run vs ~8 s).
 
+## 12. Codes learned from the prediction error (`lm_tucker.py`)
+
+The trigram memory of section 8 with everything trained by cross-entropy (Adam): an input code
+table (128 dims) for tokens t−2 and t−1, the cube C (128³), and an output code table;
+r = C ×₁ x ×₂ y, logits = scale · r̂ · code_out + bias. This is TuckER (Balažević et al. 2019)
+as a language model. `--tern 1`: threshold-ternary codes, annealed in, evaluated fully ternary.
+100k training tokens, 30 epochs, early stopping on the tuning slice (best epoch 5–7: it
+overfits fast). Same test slice as section 8. Peak memory 0.6–0.7 GB, ~30 s per run.
+
+| model | all | seen ctx | unseen ctx |
+|---|---|---|---|
+| trigram counts | 4.17 | 3.92 | 5.16 |
+| bigram counts | 4.30 | 4.14 | 4.98 |
+| memory, random codes + bi/uni (section 8) | 4.22 | 4.04 | 4.98 |
+| memory, learned codes alone | 4.20 | 3.80 | 5.81 |
+| **memory, learned codes + bi/uni** | **3.95** | **3.71** | **4.92** |
+| memory, ternary learned codes alone | 4.33 | 3.93 | 5.93 |
+| **memory, ternary learned codes + bi/uni** | **4.02** | 3.79 | 4.96 |
+
+- First memory variant that beats count trigrams: 3.95 vs 4.17 (ternary codes 4.02), and the
+  memory's mixture weight is 0.50–0.55 (0.10–0.20 with fixed codes).
+- Alone it already matches counts overall and beats them on seen contexts (3.80 vs 3.92);
+  unseen contexts still need the bigram backoff.
+- Ternary codes cost 0.07. One seed.
+- An earlier version computed the read as one einsum with a batch × n³ intermediate (~9 GB) and
+  froze the machine; it is now (x⊗y) · C with a 4 GB MLX memory cap.
+
 ## Open
+
+- Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
+  the ternary codes instead of STE + Adam, compare to a small neural trigram model of equal size.
 
 - Trained memory layer: ternary codes break training (section 10). Try a lower lr, a softer
   ternarization (e.g. ternarize by threshold rather than top-p), or ternary codes only at
