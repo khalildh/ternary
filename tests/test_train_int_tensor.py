@@ -1,8 +1,8 @@
 """The integer training step written with tensors (examples/int_tensor.tern): the batched forward
 (examples/train_forward_int_tensor.tern) saves the training tape of tern/intref_train.py bit for bit,
 and the whole trainer (examples/train_int_tensor.tern) prints the same log and saves the same model
-and trit-update states as tern/intref_trainstep.py (and so as the builtin trainer,
-examples/train_int.tern), interpreted and compiled, for every thread count and device."""
+and trit-update states as tern/intref_trainstep.py, interpreted and compiled, for every thread count
+and device."""
 
 import os
 import subprocess
@@ -23,7 +23,7 @@ from test_int_forward import random_float_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FWD = ROOT / "examples" / "train_forward_int_tensor.tern"
-PROG = C.PROGS["tensor"]
+PROG = C.PROG
 
 
 def forward_inputs(tmp_path, seed, B, T, vocab=150, **kw):

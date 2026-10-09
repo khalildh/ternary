@@ -2,8 +2,6 @@
 
     # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int_tensor.tern
     uv run python -m phase2.check_train_int exact --steps 3 [--devices cpu,gpu,auto] [--threads 1,4]
-    # the same for the builtin trainer (examples/train_int.tern, to be retired)
-    uv run python -m phase2.check_train_int exact --steps 3 --prog builtin
     # learning run of the compiled trainer (smoke preset on TinyStories), val loss at intervals
     uv run python -m phase2.check_train_int train --preset smoke --steps 2000 --name int-smoke
     # the MLX phase2 fused trainer on the same preset, batches and validation windows
@@ -38,7 +36,6 @@ from tern.intops_train import load_ragged  # noqa: E402
 DATA = ROOT / "data"
 RUNS = ROOT / "runs"
 PROG = ROOT / "examples" / "train_int_tensor.tern"  # the trainer (tensor ops, examples/int_tensor_trainer.tern)
-PROGS = {"tensor": PROG, "builtin": ROOT / "examples" / "train_int.tern"}  # same arguments and output
 
 
 def prepare(out, m, hp):
@@ -86,7 +83,7 @@ def build(exe, prog=PROG):
 
 
 def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG):
-    """Run the trainer (or prog, e.g. PROGS["builtin"]; mode "interp" or "compiled"); returns its stdout."""
+    """Run the trainer (or another program with its arguments; mode "interp" or "compiled"); returns its stdout."""
     args = tern_args(out, train, valid)
     if mode == "interp":
         cmd = [sys.executable, "-m", "tern", str(prog), *args]
@@ -156,7 +153,7 @@ def cmd_exact(a):
     ref_log, _, ref_st = run_reference(out, m, hp, train, valid)
     print(f"reference: {time.time() - t0:.1f} s")
     ok = True
-    prog = PROGS[a.prog]
+    prog = PROG
     for mode in a.modes.split(","):
         envs = [None]
         if mode == "compiled" and a.threads:
@@ -207,7 +204,7 @@ def cmd_train(a):
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
     t0 = time.time()
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, prog=PROGS[a.prog])
+    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout)
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -355,9 +352,6 @@ def main():
         q.add_argument("--seed", type=int, default=0)
         q.add_argument("--name", required=True)
     t = sub.choices["train"]
-    for q in (e, t):
-        q.add_argument("--prog", default="tensor", choices=PROGS,
-                       help="the trainer: tensor (train_int_tensor.tern, the default) or builtin (train_int.tern)")
     t.add_argument("--lr-embed", type=int, default=S.HP.lr_embed)
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)

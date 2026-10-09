@@ -1,7 +1,6 @@
-"""Float-free trainer (docs/integer_trainer.md): tern/intref_trainstep.py (the spec) == the builtin
-trainer examples/train_int.tern interpreted == compiled, bit for bit (losses, flips, saturations, every
-model array, trit accumulators and update statistics; the trainer, examples/train_int_tensor.tern:
-tests/test_train_int_tensor.py), and the loss goes down (the trainer)."""
+"""Float-free trainer (docs/integer_trainer.md): the spec's parts (tern/intref_trainstep.py: schedule,
+clipping, units, error quantizer, placeholder rule), and the trainer (examples/train_int_tensor.tern)
+learns and saves a loadable model; its bit-exactness against the spec: tests/test_train_int_tensor.py."""
 
 import platform
 import shutil
@@ -43,23 +42,6 @@ def setup(tmp_path, steps, err_dw, B_=2, T=16, **kw):
     hp = S.HP(B=B_, T=T, steps=steps, warmup=2, eval_every=steps, eval_windows=B_, seed=3, err_dw=err_dw, **kw)
     m = I.init_model(VOCAB, 32, 2, 4, 48, seed=1)
     return m, hp, C.prepare(tmp_path, m, hp), data
-
-
-@native
-@pytest.mark.parametrize("err_dw,params,extra", [
-    (S.ERR_DW_INT8, S.PARAMS_INT, {}), (S.ERR_DW_TERNARY, S.PARAMS_INT, {}), (S.ERR_DW_INT8, S.PARAMS_SIGNSGD, {}),
-    (S.ERR_DW_INT8, S.PARAMS_INT, dict(nolag=0, clip=0, scale_group=0)),  # the earlier SR configuration
-    (S.ERR_DW_INT8, S.PARAMS_INT, dict(lr=8000000, scale_min=200000))])  # scales held at a floor  # the largest lr the Q24 scales allow
-def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params, extra):
-    m, hp, out, data = setup(tmp_path, 3, err_dw, params=params, lr_embed=65536, lr_gain=300, lr_scale=20000, **extra)
-    ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)
-    assert ref_log.count("step") == 3
-    for mode in ("interp", "compiled"):
-        log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, prog=C.PROGS["builtin"]))
-        assert log == ref_log, mode
-        bad, n = C.compare_models(out / "model_ref.npz", out / "model_out.npz")
-        assert not bad and n == 71, (mode, bad)
-        assert not C.compare_states(ref_st, out / "state_out.npy"), mode
 
 
 @native
