@@ -1502,9 +1502,9 @@ int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
 
-#define GPU_MIN_TMM ((int64_t)1 << 24)   // int64 products (tmm)
-#define GPU_MIN_TRIT ((int64_t)1 << 26)  // trit x int8 (mm_*)
-#define GPU_MIN_I8 ((int64_t)1 << 25)    // int8 x int8 (tmm)
+#define GPU_MIN_TMM ((int64_t)1 << 24)   // int64 products (tmm): attention 32 x 128 x 128 x 32 0.26 vs 0.7 ms
+#define GPU_MIN_TRIT ((int64_t)1 << 27)  // trit x int8 (as GPU_MIN_BL, tern/rt_int_train.c; smoke shapes: CPU 0.04-0.1 ms vs 0.2-0.35)
+#define GPU_MIN_I8 ((int64_t)1 << 26)    // int8 x int8 (tmm): dW 128 x 1024 x 352 0.15 vs 0.26 ms; head 2^30 1.1 vs 1.7
 
 static int64_t span(const tensor_t *t) {  // elements reachable from data (strides >= 0)
     int64_t s = 1;

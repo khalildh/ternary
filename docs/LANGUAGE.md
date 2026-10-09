@@ -1692,7 +1692,7 @@ print([f])
 | `TERN_PAR_MIN` | ns of estimated work below which a kernel stays single-threaded (default 50000) |
 | `TERN_DEVICE` | `cpu` / `gpu` / `auto` for `matmul`, `matmul_t`, `matvec`, the trainer builtins, tensor `@` and fused tensor expressions |
 | `TERN_PARALLEL` | `seq`: parallel loops run sequentially; `cpu`: `gpu` loops run on the CPU |
-| `TERN_GPU_FUSED_MIN`, `TERN_GPU_FUSED_AUTO` | fused tensor expressions on the GPU: minimum elements under `gpu` (4096); minimum elements × (ops + 1) under `auto` (2^20) |
+| `TERN_GPU_FUSED_MIN`, `TERN_GPU_FUSED_AUTO` | fused tensor expressions on the GPU: minimum elements under `gpu` (4096); minimum elements × cost under `auto` (2^23; cost: 1 per op, 3 per multiply, 8 per `iexp`, + 2 for narrow dtypes) |
 | `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
@@ -2223,9 +2223,11 @@ let y = zeros(d, [2])
 elementwise operations, e.g. `clamp(rshr(a * b + c, 16), lo, hi)`, compiles to **one pass** over
 the data with no intermediate tensors (`TERN_FUSE=0` at compile time turns this off, to compare).
 With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MIN` elements
-(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones (elements × (ops + 1)
-≥ `TERN_GPU_FUSED_AUTO`, default 2^20, and at least 2^17 elements); integer results are identical
-on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
+(default 4096) runs as one Metal kernel, `auto` picks the GPU where it is measured to win: at least
+2^18 elements and elements × cost ≥ `TERN_GPU_FUSED_AUTO` (default 2^23), the cost counting 1 per
+op, 3 per multiply, 8 per `iexp` and 2 more for int8 / int16 / int32 / trit data (the CPU's work
+grows with these; the GPU's is mostly memory traffic); integer results are identical on every
+device, float ones always run on the CPU. Errors (a zero divisor, shapes
 that do not broadcast) are reported at the operator that fails, as without fusion.
 
 Comparisons, `where`, `isqrt`, `bitlen` and `iexp` fuse too (`where(gt(x, 0), x, 0)` is one pass; on

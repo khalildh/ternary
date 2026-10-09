@@ -429,18 +429,33 @@ static int64_t fused_min(void) {
     return m;
 }
 
-// TERN_DEVICE=auto: the GPU when the work, elements x (ops + 1), reaches TERN_GPU_FUSED_AUTO (default
-// 2^20) and the result has at least 2^17 elements. Measured (examples/bench_tensor_gpu.tern): with
-// the offsets in 32-bit arithmetic the GPU's cost is ~0.15 ms + memory traffic, the same for int64
-// multiplies as for adds (64-bit multiplies are emulated, but cheap next to the loads); the CPU's
-// grows with the op count. Break-even on this shared machine: ~2^18 elements for 2-4 ops.
+// TERN_DEVICE=auto: the GPU when the result has at least 2^18 elements and elements x cost reaches
+// TERN_GPU_FUSED_AUTO (default 2^23), cost = the program's CPU cost per element in add units: a
+// multiply 3 (int64 products in the CPU's scratch rows), iexp 8, every other op 1, plus 2 when an
+// input or the result is narrower than int64 (the CPU widens and narrows them; the GPU loads them as
+// they are). Measured (examples/bench_tensor_gpu.tern, M4 Pro, 14 cores): with the offsets in 32-bit
+// arithmetic the GPU costs ~0.12 ms + ~0.13 ns per element whatever the ops (its emulated 64-bit
+// multiplies are cheap next to the memory traffic), while the CPU's multicore pass grows with the ops:
+// at 2^20 elements 0.16 ms (4 adds) to 0.34 ms (2 multiplies + 2 shifts) against the GPU's 0.25-0.27;
+// at 2^22 the GPU ties the adds and wins the multiplies by 1.4-1.9x; below 2^18 the CPU always wins.
+// On a busy machine the CPU's side doubles or worse, so a lower TERN_GPU_FUSED_AUTO can pay.
 static int64_t fused_auto_min(void) {
     static int64_t m = -1;
     if (m < 0) {
         const char *e = getenv("TERN_GPU_FUSED_AUTO");
-        m = e && *e ? strtoll(e, NULL, 10) : (int64_t)1 << 20;
+        m = e && *e ? strtoll(e, NULL, 10) : (int64_t)1 << 23;
     }
     return m;
+}
+
+static int64_t fused_cost(const int64_t *prog) {
+    int64_t n_in = prog[0], n_ins = prog[1], c = 0, narrow = prog[2 + n_in + 6 * (n_ins - 1) + 1] != GD_I64;
+    for (int64_t i = 0; i < n_in; i++) narrow |= prog[2 + i] != GD_I64;
+    for (int64_t q = 0; q < n_ins; q++) {
+        int64_t op = prog[2 + n_in + 6 * q];
+        c += op == 2 ? 3 : op == 22 ? 8 : 1;
+    }
+    return c + 2 * narrow;
 }
 
 // 1 if the GPU computed out (a fresh contiguous tensor of the broadcast shape), else 0
@@ -451,7 +466,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         mode = d && !strcmp(d, "gpu") ? 1 : d && !strcmp(d, "auto") ? 2 : 0;
     }
     int64_t n_ins = prog[1];
-    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && (out->size * (n_ins + 1) < fused_auto_min() || out->size < ((int64_t)1 << 17))) ||
+    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && (out->size < ((int64_t)1 << 18) || out->size * fused_cost(prog) < fused_auto_min())) ||
         out->size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
         return 0;
     static NSMutableDictionary<NSNumber *, NSValue *> *sources;
