@@ -283,45 +283,39 @@ inline long q8(long x, long mm, uint r) {
     return x < 0 ? -q : q;
 }
 
-// One threadgroup (256 threads) per token t: m_t = max |e| (iqerr8's scale), c_t = (ws m_t + 127 128)
-// / (127 256) (ierr_rescale's multiplier) and, for iqerr8w, the largest u = e a_t >= 0 and the largest
-// -u over u < 0 (|rshr(u, k)| is monotone in |u| for each sign, so the global shift and scale follow
-// from them). ST: [m (T)] [c (T)] [max u+ (T)] [max -u- (T)]. Flag bit 2: some |e| >= 2^31 (iqerr8's
-// range error).
+// One simdgroup per token t (8 per threadgroup): m_t = max |e| (iqerr8's scale), c_t = (ws m_t + 127 128)
+// / (127 256) (ierr_rescale's multiplier) and, for iqerr8w, the largest u = e a_t >= 0 and the largest -u
+// over u < 0: with a_t >= 0 these are a_t max(e >= 0) and a_t max(-e, e < 0), and |rshr(u, k)| is monotone
+// in |u| for each sign, so the global shift and scale follow from them. ST: [m (T)] [c (T)] [max u+ (T)]
+// [max -u- (T)]. Flag bit 2: some |e| >= 2^31 (iqerr8's range error; the maxima are then clamped).
 kernel void qe_rows(device const long *E [[buffer(0)]],
                     device const long *A [[buffer(1)]],
                     device long *ST [[buffer(2)]],
                     device atomic_uint *flag [[buffer(3)]],
                     constant qe_params &p [[buffer(4)]],
-                    uint t [[threadgroup_position_in_grid]],
-                    uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup ulong sh[3][256];
-    ulong m = 0, up = 0, un = 0;
+                    uint tg [[threadgroup_position_in_grid]],
+                    uint sg [[simdgroup_index_in_threadgroup]],
+                    uint lane [[thread_index_in_simdgroup]]) {
+    const uint t = tg * 8 + sg;
+    if (t >= p.T) return;
+    uint pos = 0, neg = 0;
     bool bad = false;
-    const long a = p.dw ? A[t] : 0;
-    for (uint i = tid; i < p.n; i += 256) {
-        long e = E[(ulong)t * p.n + i];
-        ulong ae = ulong(e < 0 ? -e : e);
-        bad |= ae >= (1UL << 31);
-        m = max(m, ae);
-        long u = e * a;
-        if (u >= 0) up = max(up, ulong(u));
-        else un = max(un, ulong(-u));
+    device const long *e = E + (ulong)t * p.n;
+    for (uint i = lane; i < p.n; i += 32) {
+        long v = e[i];
+        bad |= v >= (1L << 31) || v <= -(1L << 31);
+        uint av = uint(min(v < 0 ? -v : v, 1L << 31));  // (|INT64_MIN| wraps negative: clamped by bad)
+        if (v > 0) pos = max(pos, av);
+        else neg = max(neg, av);
     }
     if (bad) atomic_fetch_or_explicit(flag, 4u, memory_order_relaxed);
-    sh[0][tid] = m, sh[1][tid] = up, sh[2][tid] = un;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint s = 128; s > 0; s >>= 1) {
-        if (tid < s)
-            for (uint k = 0; k < 3; k++) sh[k][tid] = max(sh[k][tid], sh[k][tid + s]);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (tid == 0) {
-        long mt = long(min(sh[0][0], 1UL << 31));
+    pos = simd_max(pos), neg = simd_max(neg);
+    if (lane == 0) {
+        long mt = long(max(pos, neg)), a = p.dw ? A[t] : 0;
         ST[t] = mt;
         ST[p.T + t] = (p.ws * mt + 127 * 128) / (127 * 256);
-        ST[2 * p.T + t] = long(sh[1][0]);
-        ST[3 * p.T + t] = long(sh[2][0]);
+        ST[2 * p.T + t] = a * long(pos);
+        ST[3 * p.T + t] = a * long(neg);
     }
 }
 

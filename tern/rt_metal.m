@@ -1000,7 +1000,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         [enc setBuffer:qe_st offset:0 atIndex:2];
         [enc setBuffer:mma_flag offset:0 atIndex:3];
         [enc setBytes:&q length:sizeof q atIndex:4];
-        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)T, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((T + 7) / 8), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         if (dw) {  // iqerr8w's global shift and scale
             enc = [cb computeCommandEncoder];
