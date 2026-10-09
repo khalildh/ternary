@@ -446,9 +446,17 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   usual fixed 16K-element chunks; an integer reduction (exact: wrapping int64 / int128 sums, max, min) of a
   row split over items keeps each item's piece of the row it begins mid-row in `fz_part_t`, combined in item
   order afterwards (so a long rank-1 `tsum` uses every thread); float reductions use whole-row items
-  (`fz_needs_rows`, also the hook for stores that must not split a row). On the GPU a block without
-  reductions is one kernel writing every output (stores through their strides; `rt_t_gpu_fused` takes the
-  output table).
+  (`fz_needs_rows`, also the hook for stores that must not split a row). On the GPU a block is one kernel writing every output (stores through their strides;
+  `rt_t_gpu_fused` takes the output table). With integer reductions (also a plain `tsum` / `tmax` / `tmin` of
+  a chain) the kernel is dispatched as threadgroups of TG (a power of two, 32..256, from the row length)
+  threads, each threadgroup one tile of TG x V (V <= 16) elements of one row, thread t taking its elements t,
+  t + TG, ... (coalesced); each thread folds its values per reduction (int64 wrapping sums, max, min, the int128
+  sum as a lo / hi pair with carries), a tree over the threadgroup in threadgroup memory combines them, and
+  one partial per (row, tile) goes to a buffer that the host folds per row in tile order: exact integer
+  arithmetic, so the order does not matter and the bits are the CPU's. At most 6 accumulator words (int128: 2)
+  per kernel; float reductions stay on the CPU. An element that fails (a negative shift, iexp of a positive
+  value) skips the rest of its body (`continue`: every thread must reach the barriers) and sets the error flag:
+  the CPU path then runs the pass and reports it.
 - **rand32 in fused passes**: a rand32 leaf is `rt_t_rand_lazy` (a header of dtype `D_RAND`: rand32's shape,
   element strides, no data, the key in its `tbuf_t`), gathered as lowbias32(index + key) with the index from its
   own strides (so it broadcasts like any input), on the GPU likewise; the fallback materializes it

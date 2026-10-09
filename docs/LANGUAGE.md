@@ -2369,7 +2369,7 @@ with errors at their operator. Reductions are exact and fixed in order whatever 
 max and min are combined from fixed pieces of the rows, float sums keep the left fold of each row. Anything else
 in the block (a call, `@`, `shape(u)`) is computed before the pass from the values it needs; an `assign` into
 what the block reads is in the pass only when it is the same view, read before the assign. With
-`TERN_DEVICE=gpu` / `auto` a block of integer results without reductions is one Metal kernel. The trit update
+`TERN_DEVICE=gpu` / `auto` a block of integer results (and integer reductions) is one Metal kernel. The trit update
 writes its accumulators and trits and counts the flips this way:
 
 ```tern

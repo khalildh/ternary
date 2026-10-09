@@ -3425,7 +3425,7 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
         }
     }
     fz_plan(&j);
-    if (!j.has_red && rt_t_gpu_fused(prog, outs, n_out, in, made, j.shape, j.rank)) {
+    if (rt_t_gpu_fused(prog, outs, n_out, in, made, j.shape, j.rank)) {
         memcpy(res, made, sizeof(tensor_t *) * (size_t)n_out);
         return 1;
     }
