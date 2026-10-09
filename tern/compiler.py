@@ -340,6 +340,8 @@ class Checker:
         "tvec_any": ([TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
+        # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
+        **{f"bit_{op}": ([INT, INT], INT) for op in ("and", "or", "xor", "shl", "shr")},
         # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
         "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),

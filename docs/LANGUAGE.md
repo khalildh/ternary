@@ -704,6 +704,8 @@ shadowed. Model / training builtins are in §19.
 | `len(x)` | list / str (bytes) / tvec / ints / floats → int |
 | `push(l, v)` | append to a list in place |
 | `ints_zeros(n)`, `floats_zeros(n)` | int / float vector of n zeros |
+| `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)` | binary AND / OR / XOR of the ints' 64-bit two's complement values, result wrapped into the 40-trit range like `+` |
+| `bit_shl(a, k)`, `bit_shr(a, k)` | 64-bit shift left (bits past bit 63 dropped, result wrapped like `+`) / arithmetic shift right (floor(a / 2^k)); k in 0..63, else an error. All five are allowed in parallel and GPU bodies |
 | `str(x)`, `format(t, ...)`, string functions | §11 |
 | `tvec*` | §13 |
 | `map_*`, `set_*` | maps and sets, §22 |
@@ -912,9 +914,12 @@ Body rules (checked statically, the same in both implementations):
   Reductions may be nested in a parallel body (they run sequentially there).
 - `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
   (Metal has no f64) and only the builtins above minus `tvec_count` / `tvec_all` / `tvec_any` /
-  `tvec_dot`. The compiler rejects these at compile time; the interpreter before the program runs
+  `tvec_dot` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
   (float literals, unsupported builtins) or when the loop starts (outside float values), with the
   same message. Results are bit-identical to the CPU, wrap included.
+- The bit builtins (`bit_and` `bit_or` `bit_xor` `bit_shl` `bit_shr`, §14) work in bodies, so
+  32-bit hashes (counter-based PRNGs) are plain tern with the same bits everywhere
+  (`examples/int_gpu.tern`: lowbias32; the example below).
 
 | op | values | result | empty range |
 |---|---|---|---|
@@ -946,6 +951,19 @@ gpu parallel for i in 0..4 { out[i] = (x[i / 2] * 7) >> 1 }   # i / 2 rounds: 0 
 let f = floats_zeros(3)
 parallel for i in 0..3 { f[i] = float(i) * 0.5 }
 print(out[0], out[3], f[1])                                # expect: 7 9 0.5
+```
+
+```tern
+# lowbias32 (a 32-bit hash) on the GPU: products stay below 2^48 by multiplying 16-bit halves
+fn mul32(x, c) { return bit_and(bit_and(x, 65535) * c + bit_shl(bit_and(bit_shr(x, 16) * c, 65535), 16), 4294967295) }
+fn lowbias32(x) {
+    let y = mul32(bit_xor(x, bit_shr(x, 16)), 2146121005)
+    y = mul32(bit_xor(y, bit_shr(y, 15)), 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+let h = ints_zeros(3)
+gpu parallel for i in 0..3 { h[i] = lowbias32(i) }
+print(h[0], h[1], h[2], bit_shr(-5, 1), bit_shl(1, 62))   # expect: 0 1753845952 3507691905 -3 4611686018427387904
 ```
 
 ```tern error
@@ -1002,7 +1020,7 @@ let y = matvec(W, x)
 print(y[0], y[1], len(matmul(W, x)), matvec_t(W, y)[2])   # expect: -2 12 2 14
 ```
 
-Float-free trainer (`docs/integer_trainer.md`, `examples/train_int.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale`; integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`).
+Float-free trainer (`docs/integer_trainer.md`, `examples/train_int.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale`; integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`). With `TERN_DEVICE=gpu` (or `auto`: only products large enough to win) `ibitlinear_seq`, `matvec_t`, `outer_acc8`, `ihead_seq` and `ihead_bwd` run their products on the GPU, bit-identical (`docs/gpu_training.md`).
 
 ## 20. User-defined types, tuples and pattern matching
 

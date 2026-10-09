@@ -39,7 +39,8 @@ from .runtime import INT_MAX, TernError
 
 INT, TRIT, LOGIC = "int", "trit", "logic"
 
-BUILTINS = {"abs", "min", "max", "sign", "int", "logic", "trit", "len", "tvec_get", "tvec_len"}
+BUILTINS = {"abs", "min", "max", "sign", "int", "logic", "trit", "len", "tvec_get", "tvec_len",
+            "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"}
 
 PRELUDE = r"""#include <metal_stdlib>
 using namespace metal;
@@ -62,6 +63,8 @@ inline long t_bal(long x) {  // x mod 3^20 in [-H20, H20]
     return r;
 }
 inline long t_mul(long a, long b) {
+    // fast path: |a|, |b| < 2^31, so |a b| < 2^62 < INT_MAX: no wrap, one 64-bit multiply
+    if (a > -2147483648L && a < 2147483648L && b > -2147483648L && b < 2147483648L) return a * b;
     long a0 = t_bal(a), b0 = t_bal(b);
     long a1 = (a - a0) / P20, b1 = (b - b0) / P20;
     long c = t_bal(a1 * b0 + a0 * b1);
@@ -105,6 +108,19 @@ inline long t_tritwise(long a, long b, int op) {  // 0: min, 1: max, 2: rot (b u
         if (k < 39) p *= 3;
     }
     return r;
+}
+inline long t_wrap64(long r) {  // a 64-bit value into the 40-trit range (as t_add)
+    if (r > TM) return as_type<long>(as_type<ulong>(r) - MOD3);
+    if (r < -TM) return as_type<long>(as_type<ulong>(r) + MOD3);
+    return r;
+}
+inline long t_bshl(long a, long k, thread bool &bad) {
+    if (k < 0 || k > 63) { bad = true; return 0; }
+    return t_wrap64(as_type<long>(as_type<ulong>(a) << (ulong)k));
+}
+inline long t_bshr(long a, long k, thread bool &bad) {
+    if (k < 0 || k > 63) { bad = true; return 0; }
+    return a >> k;
 }
 inline long t_cmp(long a, long b) { return (long)(a > b) - (long)(a < b); }
 inline long t_truth(bool b) { return b ? 1 : -1; }
@@ -370,6 +386,11 @@ class Gen:
             return xs[0]
         if name in ("len", "tvec_len"):
             return f"len{self.free[args[0].name][1]}"
+        if name in ("bit_and", "bit_or", "bit_xor"):
+            op = {"bit_and": "&", "bit_or": "|", "bit_xor": "^"}[name]
+            return f"t_wrap64({xs[0]} {op} {xs[1]})"
+        if name in ("bit_shl", "bit_shr"):
+            return self.temp(f"t_b{name[4:]}({xs[0]}, {xs[1]}, bad)", check=True)
         if name == "tvec_get":
             k = self.free[args[0].name][1]
             return self.temp(f"t_tget(p{k}, n{k}, len{k}, {xs[1]}, bad)", check=True)
