@@ -95,11 +95,14 @@ CTYPES = {"i64": ctypes.c_int64, "i32": ctypes.c_int32, "u8": ctypes.c_uint8, "f
 _libs = {}
 
 
-def load_library(lib, framework):
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"  # what a compiled program links when no library is named
+
+
+def load_library(lib, framework, pos=None):
     key = (lib, framework)
     if key not in _libs:
         if lib is None:
-            names = [None]
+            names = [LIBSYSTEM]
         elif framework:
             names = [f"/System/Library/Frameworks/{lib}.framework/{lib}"]
         elif "/" in lib or lib.endswith((".dylib", ".so")):
@@ -107,7 +110,7 @@ def load_library(lib, framework):
         else:
             names = [ctypes.util.find_library(lib), f"lib{lib}.dylib", f"lib{lib}.so", lib]
         for n in names:
-            if n is None and lib is not None:
+            if n is None:
                 continue
             try:
                 _libs[key] = ctypes.CDLL(n)
@@ -115,8 +118,19 @@ def load_library(lib, framework):
             except OSError:
                 pass
         else:
-            raise TernError(f"cannot load library {lib!r}")
+            raise TernError(f"cannot load library {lib!r}", pos)
     return _libs[key]
+
+
+def resolve(decl, lib, framework):
+    """The ctypes function for an extern declaration. Both implementations call this before the
+    program runs (the compiler while type-checking), so a missing library or symbol is an error at
+    its declaration whether or not the function is ever called."""
+    check_decl(decl)
+    try:
+        return getattr(load_library(lib, framework, decl.pos), decl.name)
+    except AttributeError:
+        raise TernError(f"cannot find C function {decl.name!r}", decl.pos) from None
 
 
 def _type_name(v):
@@ -126,12 +140,8 @@ def _type_name(v):
 
 def bind(decl, lib, framework):
     """A Python callable for an extern declaration, with the compiler's conversions and checks."""
-    check_decl(decl)
     name = decl.name
-    try:
-        cfn = getattr(load_library(lib, framework), name)
-    except AttributeError:
-        raise TernError(f"cannot find C function {name!r}", decl.pos) from None
+    cfn = resolve(decl, lib, framework)
     kinds = [TYPES[t][1] for _, t in decl.params]
     cfn.argtypes = [CTYPES[k] for k in kinds]
     rkind = None if decl.ret is None else TYPES[decl.ret][1]
