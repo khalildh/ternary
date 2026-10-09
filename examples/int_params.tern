@@ -1,0 +1,106 @@
+# The integer SR rule for the non-ternary parameters (embedding, gains, scales) in tensor ops: the rule of
+# tern/intref_params.py / docs/integer_params.md ("sr", normalized SGD with stochastic rounding), bit for
+# bit the builtins pstate / param_update (tern/rt_int_params.c). The per-group normalizers need sums of
+# squares of int32 gradients (up to n 2^62), a Q8 mean square up to 2^70 and its running mean: int128
+# tensors (docs/LANGUAGE.md §31 "Wide integers").
+#
+# A state holds G groups (rows of the parameter tensor), each with its own running mean square r2; the
+# bias weight c and the step count t are shared (every group is folded every step). The rows' PRNG
+# streams come from one seed (the embedding: the flat index over all rows, as one tensor) or one seed
+# per row (gains and scales: several builtin states batched, each row's flat index from 0).
+#
+# update(st, P, G, L, lrwd, nolag, gmul) with P the values (G rows x n, int64), G the integer gradient
+# (|G| < 2^31), L the step size in Q16 LSBs (a scalar for a Qf tensor: lr << (f - 16); a column for the
+# embedding: (lr << 16) / e_r), lrwd lr * weight decay (Q32), nolag 1 = this step's mean square is folded
+# in before normalizing, gmul the Q16 global clipping factor. embed() / fixed() finish the step.
+
+let BETA = 128                           # 2^BETA_SHIFT: the running mean's beta = 1 - 2^-7
+let ONE = 65536
+
+type PState = { r2: tensor[int128, 1], c: int, t: int, seeds: list[int] }
+
+fn pstate(groups, seeds: list[int]) -> PState {
+    return PState { r2: zeros("int128", [groups]), c: 0, t: 0, seeds: seeds }
+}
+
+fn fdiv(a, b) {                          # floor(a / b), a >= 0, b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn col(v) { return reshape(v, [len(v), 1]) }
+
+# per-row Q8 mean squares floor(2^8 sum g^2 / n), exact (one pass: a 128-bit accumulator per row)
+fn msq(g: tensor[int64, 2]) -> tensor[int128, 1] {
+    return floordiv(shl(tsum(cast(g * g, "int128")), 8), shape(g)[1])
+}
+
+fn fold(st: PState, m: tensor[int128, 1]) -> PState {
+    return PState { r2: st.r2 - floordiv(st.r2, BETA) + floordiv(m, BETA), c: st.c - fdiv(st.c, BETA) + 33554432,
+                    t: st.t, seeds: st.seeds }
+}
+
+# (K, S) per row: (G K) >> S ~= 2^16 G / rms, the largest S <= 62 with K = 2^(24 + S) // rms < 2^31, i.e.
+# S = min(bitlen(rms - 1) + 6, 62); K = S = 0 for rms = 0 (intref_params.Normalizer.mult with eta = 2^16)
+fn mult(st: PState) -> (tensor[int64, 1], tensor[int64, 1]) {
+    let rms = cast(isqrt(shl(floordiv(shl(st.r2, 32), st.c), 8)), "int64")   # c > 0: folded at least once
+    let on = gt(rms, 0)
+    let s = where(on, min(bitlen(rms - 1) + 6, 62), 0)
+    let k = cast(floordiv(shl(zeros("int128", [len(rms)]) + 1, s + 24), cast(max(rms, 1), "int128")), "int64")
+    return (where(on, k, 0), s)
+}
+
+# the step's 32 random bits per value: one stream over all rows, or one per row
+fn hashes(st: PState, rows, n) -> tensor[int64, 2] {
+    if len(st.seeds) == 1 { return rand32([rows, n], st.seeds[0], st.t) }
+    let h = zeros("int64", [rows, n])
+    for r in 0..rows { h[r] = rand32([n], st.seeds[r], st.t) }
+    return h
+}
+
+# The normalizer and the new values in Q16 LSBs: (state after the step, v, h)
+fn update(st0: PState, P: tensor[int64, 2], G: tensor[int64, 2], L: tensor[int64, 2], lrwd, nolag, gmul) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
+    let g = G
+    if gmul != ONE { g = rshr(G * gmul, 16) }
+    let m = msq(g)
+    let st = PState { r2: st0.r2, c: st0.c, t: st0.t + 1, seeds: st0.seeds }
+    let first = st.t == 1
+    if first | (nolag == 1) { st = fold(st, m) }
+    let (k, s) = mult(st)
+    let d = col(shl(k * 0 + 1, s))
+    # z = sat32(floor(g K / 2^S)); d = floor(z L / 2^16); v = (P << 16) - d - floor(P lrwd / 2^16)
+    let v = shl(P, 16) - rshr(clamp(floordiv(g * col(k), d), -2147483648, 2147483647) * L - 32768, 16) -
+            rshr(P * lrwd - 32768, 16)
+    if (-first) & (nolag == 0) { st = fold(st, m) }
+    return (st, v, hashes(st, shape(P)[0], shape(P)[1]))
+}
+
+# A Qf fixed-point tensor (rows of gains / scales): P' = floor((v + (h mod 2^16)) / 2^16), clipped to
+# +-(2^31 - 1). Returns (state, P', clipped values). lr in Q32, f the fraction bits (16 gains, 24 scales).
+fn fixed(st0: PState, P: tensor[int64, 2], G: tensor[int64, 2], lr, f, nolag, gmul) -> (PState, tensor[int64, 2], int) {
+    let l = lr
+    for _ in 16..f { l = l * 2 }
+    if l >= 2147483648 { panic("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs") }
+    let (st, v, h) = update(st0, P, G, tensor([[l]], "int64"), 0, nolag, gmul)
+    let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
+    return (st, clamp(pn, -2147483647, 2147483647), tsum(tsum(gt(abs(pn), 2147483647))))
+}
+
+# The embedding: int8 rows E with per-row Q32 scales e. A row whose max |v| exceeds 127 2^16 is halved in
+# the same rounding (P' = floor((v + (h mod 2^17)) / 2^17), e doubled); a row whose new max |P'| is 1..31
+# is doubled (e halved, if e > 1). Returns (state, E', e', clipped values).
+fn embed(st0: PState, E: tensor[int8, 2], e: tensor[int64, 1], G: tensor[int64, 2], lr, lrwd, nolag, gmul) -> (PState, tensor[int8, 2], tensor[int64, 1], int) {
+    let l = floordiv(lr * ONE, e)
+    if tmax(l) >= 2147483648 { panic("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs") }
+    let (st, v, h) = update(st0, cast(E, "int64"), G, col(l), lrwd, nolag, gmul)
+    let up = gt(tmax(abs(v)), 8323072)                                   # 127 2^16
+    let pn = where(col(up), rshr(v + h - shl(rshr(h - 65536, 17), 17) - 65536, 17),
+                   rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16))
+    let e1 = where(up, e * 2, e)
+    let pmax = tmax(abs(pn))
+    let down = gt(pmax, 0) & lt(pmax, 32) & gt(e1, 1) & eq(up, '0')
+    let p2 = where(col(down), shl(pn, 1), pn)
+    let e2 = where(down, floordiv(e1, 2), e1)
+    if tmax(e2) >= 1099511627776 { panic("embedding row scale overflow") }
+    return (st, cast(clamp(p2, -127, 127), "int8"), e2, tsum(tsum(gt(abs(p2), 127))))
+}
