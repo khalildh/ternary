@@ -38,15 +38,17 @@ using namespace metal;
     inline T w_shl(T a, ulong k) { return as_type<T>(as_type<U>(a) << U(k & (W - 1))); }    \
     inline T w_shr(T a, ulong k) { return a >> T(k & (W - 1)); }                            \
     inline T w_clz(T a) { return T(clz(as_type<U>(a))); }                                   \
+    inline T w_quot(T a, T b) { return b == 0 ? T(0) : b == -1 ? w_neg(a) : a / b; }         \
+    inline T w_rem(T a, T b) { return b == 0 || b == -1 ? T(0) : a - (a / b) * b; }         \
     inline T w_floordiv(T a, T b) {                                                          \
         if (b == 0) return 0;                                                                \
         if (b == -1) return w_neg(a);                                                        \
         T q = a / b;                                                                         \
-        return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;                            \
+        return (a - q * b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;                        \
     }                                                                                        \
     inline T w_floormod(T a, T b) {                                                          \
         if (b == 0 || b == -1) return 0;                                                     \
-        T r = a % b;                                                                         \
+        T r = a - (a / b) * b;                                                               \
         return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;                                 \
     }
 #define TERN_UWRAP(U, W)                                                                     \
@@ -59,7 +61,9 @@ using namespace metal;
     inline U w_shr(U a, ulong k) { return a >> U(k & (W - 1)); }                             \
     inline U w_clz(U a) { return U(clz(a)); }                                                \
     inline U w_floordiv(U a, U b) { return b ? a / b : U(0); }                               \
-    inline U w_floormod(U a, U b) { return b ? a % b : U(0); }
+    inline U w_floormod(U a, U b) { return b ? a - (a / b) * b : U(0); }                     \
+    inline U w_quot(U a, U b) { return b ? a / b : U(0); }                                   \
+    inline U w_rem(U a, U b) { return b ? a - (a / b) * b : U(0); }
 TERN_WRAP(long, ulong, 64)
 TERN_WRAP(int, uint, 32)
 TERN_UWRAP(ulong, 64)
@@ -163,7 +167,7 @@ class Msl:
             for p, t in fn.params:
                 if isinstance(t, Buf):
                     run = None
-                    q = "" if p in fn.written else "const "
+                    q = "" if p in fn.written or t.elem in ATOMICS else "const "
                     params.append(f"device {q}{MSL_T[t.elem]} *b_{ident(p)} [[buffer({buf})]]")
                     self.scopes[0][p] = (f"b_{ident(p)}", t)
                     buf += 1
@@ -404,7 +408,7 @@ class Msl:
             return f"min(max({xs[0]}, {xs[1]}), {xs[2]})" if it else f"fmin(fmax({xs[0]}, {xs[1]}), {xs[2]})"
         if name == "select":
             return f"({xs[0]} ? {xs[1]} : {xs[2]})"
-        if name in ("floordiv", "floormod"):
+        if name in ("floordiv", "floormod", "quot", "rem"):
             return f"w_{name}({xs[0]}, {xs[1]})"
         if name in ("bit_and", "bit_or", "bit_xor"):
             return f"({xs[0]} {dict(bit_and='&', bit_or='|', bit_xor='^')[name]} {xs[1]})"

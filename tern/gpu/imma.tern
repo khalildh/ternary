@@ -1,0 +1,134 @@
+# The BitLinear forward on the Apple GPU's 8 x 8 simdgroup matrix units (tern/metal/imma.metal mma_rs,
+# mma_to_half, mma_trits), written as tern gpu kernels (docs/LANGUAGE.md §32). Compiled to
+# tern/metal/imma_tern.metal by `uv run python -m tern.gpuk_msl tern/gpu/imma.tern -o
+# tern/metal/imma_tern.metal`; tern/rt_metal.m uses these three kernels in place of the hand-written
+# ones (TERN_GPU_KERNELS=metal: the hand-written ones), with the same names and bindings.
+#
+#   Y[t][r] = sum_c W[r][c] X[t][c]   (W ternary, X int8), then the rescale clamp(rshr(Y a[t] scale, shift), lo, hi)
+#
+# Exactness. The operands are integers of at most 8 bits, exact in half precision; the matrix unit
+# multiplies half x half into float accumulators, and each product (|p| <= 128) is exact in float. A float
+# sum of integers is exact while every partial sum stays within 2^24 (the simulation checks it at every
+# mat_mma), so the accumulators are flushed into 32-bit integers every `flush` K slices of 32 terms: at
+# most 2^24 / 128 = 131072 terms (4096 slices) between flushes. Integer addition is associative, so the
+# result is the CPU's whatever the tiling.
+
+# ---- operands: int64 activations -> zero-padded half (range check [lo, 127], flag bit 0), trits -> half
+
+gpu kernel mma_to_half(src: buf[int64], dst: buf[float16], flag: buf[atomic_uint32], R: uint32, L: uint32, Rp: uint32,
+                       Lp: uint32, lo: int32, pad: int32) group [64, 4] {
+    let c0 = global_id(0) * 4
+    let r = global_id(1)
+    if c0 >= Lp | r >= Rp { return }
+    let bad = false
+    for i in uint32(0)..4 {
+        let c = c0 + i
+        let v = float16(0.0)
+        if r < R & c < L {
+            let x = src[uint64(r) * uint64(L) + uint64(c)]
+            if x < int64(lo) | x > 127 { bad = true }
+            v = float16(clamp(x, -128, 127))
+        }
+        dst[uint64(r) * uint64(Lp) + uint64(c)] = v
+    }
+    if bad { atomic_or(flag, 0, 1) }
+}
+
+# dst[k][n] = W[k][n] (trans 0) or W[n][k] (trans 1), 0 in the padding. idx[((r / 64) groups + c / 3) 64 + r % 64]
+# holds the trits of columns 3g .. 3g + 2 of row r as the base-3 digits of (t0 + 1) + 3 (t1 + 1) + 9 (t2 + 1).
+gpu kernel mma_trits(idx: buf[uint8], dst: buf[float16], rows: uint32, cols: uint32, groups: uint32, trans: uint32,
+                     Kp: uint32, Np: uint32, pad0: uint32, pad1: uint32) group [64, 4] {
+    let n = global_id(0)
+    let k = global_id(1)
+    if n >= Np | k >= Kp { return }
+    let r = select(trans != 0, n, k)
+    let c = select(trans != 0, k, n)
+    let v = float16(0.0)
+    if r < rows & c < cols {
+        let e = uint32(idx[(uint64(floordiv(r, 64)) * uint64(groups) + uint64(floordiv(c, 3))) * 64 +
+                           uint64(floormod(r, 64))])
+        let q = floormod(c, 3)
+        let d = select(q == 0, floormod(e, 3), select(q == 1, floormod(floordiv(e, 3), 3), floordiv(e, 9)))
+        v = float16(int32(d) - 1)
+    }
+    dst[uint64(k) * uint64(Np) + uint64(n)] = v
+}
+
+# ---- the GEMM: 64 x 64 output tiles of 4 simdgroups (32 x 32 each: 4 x 4 blocks of 8 x 8), K in slices of
+# 32 through threadgroup memory; A is [Mp][Kp] (k fast), B [Kp][Np]; the int32 sums wrap like the CPU's
+
+gpu fn rshr_u(v: int64, s: uint32) -> int64 {
+    if s > 0 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }
+    return v
+}
+
+gpu kernel mma_rs(A: buf[float16], B: buf[float16], C: buf[int64], M: uint32, N: uint32, slices: uint32,
+                  flush: uint32, lda: uint32, ldb: uint32, kc: uint32, shift: uint32, ldc: uint64, cz: uint64,
+                  scale: int64, lo: int64, hi: int64, shift2: uint32, has_x: uint32, U: buf[int64],
+                  flag: buf[atomic_uint32], X: buf[int64], TAB: buf[int64], C2: buf[int64], SAT: buf[atomic_uint32])
+        group 128 {
+    let As = shared("float16", 2048)  # 64 x 32
+    let Bs = shared("float16", 2048)  # 32 x 64
+    let cs = mats("float32", 16)      # this simdgroup's 4 x 4 accumulators
+    let am = mats("float16", 4)
+    let bm = mats("float16", 4)
+    let acc = local("uint32", 32)     # the flushed int32 sums, [i][j][e]
+    let t = local_index()
+    let sg = simd_id()
+    let m0 = group_id(1) * 64
+    let n0 = group_id(0) * 64
+    let sm = floordiv(sg, 2) * 32
+    let sn = floormod(sg, 2) * 32
+    let s0 = group_id(2) * kc
+    let s1 = min(slices, s0 + kc)
+    let run: uint32 = 0
+    for s in s0..s1 {
+        let k0 = s * 32
+        let e = t
+        while e < 256 {  # 8 halves per step: A rows m0 + e / 4, B rows k0 + e / 8
+            let ao = uint64(m0 + floordiv(e, 4)) * uint64(lda) + uint64(k0 + 8 * floormod(e, 4))
+            let bo = uint64(k0 + floordiv(e, 8)) * uint64(ldb) + uint64(n0 + 8 * floormod(e, 8))
+            for h in uint32(0)..8 {
+                As[8 * e + h] = A[ao + uint64(h)]
+                Bs[8 * e + h] = B[bo + uint64(h)]
+            }
+            e = e + 128
+        }
+        barrier()
+        for k8 in uint32(0)..4 {
+            for i in uint32(0)..4 { am[i] = mat_load(As, (sm + 8 * i) * 32 + 8 * k8, 32) }
+            for j in uint32(0)..4 { bm[j] = mat_load(Bs, 8 * k8 * 64 + sn + 8 * j, 64) }
+            for i in uint32(0)..4 {
+                for j in uint32(0)..4 { cs[4 * i + j] = mat_mma(am[i], bm[j], cs[4 * i + j]) }
+            }
+        }
+        barrier()
+        run = run + 1
+        if run == flush | s + 1 == s1 {  # the exact float sums (|.| <= 2^24) into int32
+            run = 0
+            for k in uint32(0)..16 {
+                acc[2 * k] = acc[2 * k] + uint32(int32(mat_elem(cs[k], 0)))
+                acc[2 * k + 1] = acc[2 * k + 1] + uint32(int32(mat_elem(cs[k], 1)))
+                cs[k] = mat_zeros()
+            }
+        }
+    }
+    # the rescale: this lane's elements of each 8 x 8 block are row mat_row(), columns mat_col() and + 1
+    let bad = false
+    let acc_max = bit_shl(int64(1), 19)
+    for i in uint32(0)..4 {
+        let m = m0 + sm + 8 * i + mat_row()
+        if m >= M { break }
+        let cm = scale * U[m]
+        for j in uint32(0)..4 {
+            for e in uint32(0)..2 {
+                let n = n0 + sn + 8 * j + mat_col() + e
+                if n >= N { continue }
+                let v = int64(int32(acc[(4 * i + j) * 2 + e]))
+                if v >= acc_max | v <= 0 - acc_max { bad = true }
+                C[uint64(m) * ldc + uint64(n)] = clamp(rshr_u(v * cm, shift), lo, hi)
+            }
+        }
+    }
+    if bad { atomic_or(flag, 0, 2) }
+}

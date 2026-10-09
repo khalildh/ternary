@@ -410,6 +410,20 @@ def h_floormod(a, b, t):
     return np.where(z, NP_T[t](0), np.mod(a, bb)).astype(NP_T[t])
 
 
+def h_quot(a, b, t):
+    a, bb, z = _safe_divisor(a, b, t)
+    q = np.floor_divide(a, bb)
+    if INTS[t][1]:  # toward zero: one more where the floor went below a negative inexact quotient
+        q = np.where((np.mod(a, bb) != 0) & ((a < 0) != (bb < 0)), q + NP_T[t](1), q)
+    return np.where(z, NP_T[t](0), q).astype(NP_T[t])
+
+
+def h_rem(a, b, t):
+    a, bb, z = _safe_divisor(a, b, t)
+    r = np.fmod(a, bb) if INTS[t][1] else np.mod(a, bb)
+    return np.where(z, NP_T[t](0), r).astype(NP_T[t])
+
+
 def h_abs(a, t):
     if t in INTS:
         a = np.asarray(a, NP_T[t])
@@ -716,6 +730,7 @@ class SimGen:
         simple = {"abs": "h_abs({0}, {T})", "min": "h_min({0}, {1}, {T})", "max": "h_max({0}, {1}, {T})",
                   "clamp": "h_min(h_max({0}, {1}, {T}), {2}, {T})", "select": "np.where({0}, {1}, {2})",
                   "floordiv": "h_floordiv({0}, {1}, {T})", "floormod": "h_floormod({0}, {1}, {T})",
+                  "quot": "h_quot({0}, {1}, {T})", "rem": "h_rem({0}, {1}, {T})",
                   "bit_and": "({0} & {1})", "bit_or": "({0} | {1})", "bit_xor": "({0} ^ {1})", "bit_not": "(~{0})",
                   "bit_shl": "h_shift({0}, {1}, {T}, True)", "bit_shr": "h_shift({0}, {1}, {T}, False)",
                   "clz": "h_clz({0}, {T})", "sqrt": "np.sqrt(np.asarray({0}, np.float32))"}
@@ -745,6 +760,7 @@ class Compiled:
         self.source = g.gen()
         self.ns = {"np": np, "Arr": Arr, "NP_T": NP_T, "K": g.consts, "MAT_ROW": MAT_ROW, "MAT_COL": MAT_COL,
                    "h_neg": h_neg, "h_shift": h_shift, "h_floordiv": h_floordiv, "h_floormod": h_floormod,
+                   "h_quot": h_quot, "h_rem": h_rem,
                    "h_abs": h_abs, "h_min": h_min, "h_max": h_max, "h_clz": h_clz, "h_conv": h_conv}
         exec(compile(self.source, "<gpu kernels>", "exec"), self.ns)
 

@@ -101,7 +101,7 @@ IDS = {"global_id": "thread_position_in_grid", "local_id": "thread_position_in_t
 SIMD_RED = ("simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor")
 ATOMIC_OPS = ("atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max")
 BUILTINS = {*IDS, "local_index", "lane_id", "simd_id", "group_size", *INTS, *FLOATS, "abs", "min", "max",
-            "clamp", "select", "floordiv", "floormod", "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl",
+            "clamp", "select", "floordiv", "floormod", "quot", "rem", "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl",
             "bit_shr", "clz", "sqrt", "barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle",
             "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", *ATOMIC_OPS, "shared", "local",
             "mats", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store", "mat_row",
@@ -311,9 +311,6 @@ class Checker:
                     self.fail(f"{name}: the value has no type (a call that returns nothing)", value.pos)
                 if isinstance(t, Buf):
                     self.fail(f"{name}: arrays cannot be copied or aliased (use the original name)", value.pos)
-                if t in INTS and t not in ARITH or t == "float16":
-                    self.fail(f"{name}: {t} values are for storage only; convert to int32 / int64 / float32 "
-                              f"first ({'int32' if t in INTS else 'float32'}(x))", value.pos)
                 self.vars[id(s)] = t
                 self.bind(name, t, "var", pos)
             case P.Assign(name=name, value=value, pos=pos):
@@ -534,10 +531,11 @@ class Checker:
                           e.pos)
             if op == "/" and a in INTS:
                 self.fail("integer / is not defined in a gpu kernel (tern's / rounds to nearest): use floordiv(a, b) "
-                          "or floormod(a, b)", e.pos)
+                          "(floor) or quot(a, b) (toward zero, as C)", e.pos)
             return a
         if op == "%":
-            self.fail("% is not defined in a gpu kernel (tern's % is balanced): use floormod(a, b)", e.pos)
+            self.fail("% is not defined in a gpu kernel (tern's % is balanced): use floormod(a, b) (the divisor's "
+                      "sign) or rem(a, b) (the dividend's, as C)", e.pos)
         if op in ("<<", ">>"):
             self.fail(f"{op} is a ternary shift in tern: in a gpu kernel use bit_{'shl' if op == '<<' else 'shr'}(x, k)",
                       e.pos)
@@ -641,7 +639,7 @@ class Checker:
             self.nargs(name, args, 3, pos, "(cond, a, b)")
             self.cond(args[0])
             return self.same(name, args[1:], want, pos, (*ARITH, "logic"))
-        if name in ("floordiv", "floormod", "bit_and", "bit_or", "bit_xor"):
+        if name in ("floordiv", "floormod", "quot", "rem", "bit_and", "bit_or", "bit_xor"):
             self.nargs(name, args, 2, pos, "(a, b)")
             return self.same(name, args, want, pos, [t for t in ARITH if t in INTS])
         if name in ("bit_not", "clz"):

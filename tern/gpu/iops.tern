@@ -9,7 +9,7 @@
 # products, idot (exact 128-bit sums), the trit update, and range checks. Each kernel computes the
 # same integer formula as the C builtin (tern/rt_int*.c, tern/rt_train.c): int64 arithmetic wraps
 # (order free), 128-bit sums as two 64-bit limbs, maxima are order free, shift amounts are taken
-# modulo 64 (as arm64), divisions truncate (as C) and give 0 for a zero divisor (as arm64's sdiv).
+# modulo 64 (as arm64), divisions truncate (quot, as C) and give 0 for a zero divisor (as arm64's sdiv).
 #
 # Every kernel gets its op's status slot (`st`, 8 words: flags, saturations, a count, a spare word and
 # a 128-bit value): range errors set flag bits, saturations counted like the CPU's `satc` are added to
@@ -32,12 +32,6 @@ gpu fn bitlen(a: uint64) -> int64 {
     return 64 - int64(clz(a))
 }
 
-gpu fn sdiv(a: int64, b: int64) -> int64 {  # C division (toward zero); 0 for a zero divisor (arm64 sdiv)
-    let q = floordiv(a, b)
-    if floormod(a, b) != 0 & (a < 0) != (b < 0) { q = q + 1 }
-    return q
-}
-
 gpu fn sgn(v: int64) -> int64 { return select(v > 0, 1, select(v < 0, -1, 0)) }
 
 # floor(sqrt(a)) (tern/rt_int_train.c isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
@@ -47,7 +41,7 @@ gpu fn isqrt64(a: int64) -> int64 {
     let f = sqrt(float32(a))
     let x = int64(f + f * 0.0009765625) + 2
     while true {
-        let y = bit_shr(x + floordiv(a, x), 1)
+        let y = bit_shr(x + quot(a, x), 1)
         if y >= x { return x }
         x = y
     }
@@ -206,13 +200,13 @@ gpu kernel norm_fwd(X: buf[int64], g: buf[int64], Q: buf[int64], A: buf[int64], 
         i = i + 32
     }
     ss = simd_sum(ss)
-    let ms = sdiv(ss, int64(n)) + eps2(s)
+    let ms = quot(ss, int64(n)) + eps2(s)
     let rms = bit_shl(isqrt64(bit_shl(ms, 14)), s)
     if lane == 0 {
         RMS[row] = rms
-        A[row] = select(m != 0, sdiv(bit_shl(m, 31), 127 * rms), 0)
+        A[row] = select(m != 0, quot(bit_shl(m, 31), 127 * rms), 0)
     }
-    let R = select(m != 0, sdiv(bit_shl(int64(127), 32), m), 0)
+    let R = select(m != 0, quot(bit_shl(int64(127), 32), m), 0)
     i = lane
     while i < n {
         let v = sat32(rshr(X[o + uint64(i)] * g[i], 16))
@@ -225,7 +219,7 @@ gpu kernel norm_fwd(X: buf[int64], g: buf[int64], Q: buf[int64], A: buf[int64], 
 # ---- RMSNorm backward (tern/rt_int_bwd.c rt_inorm_bwd): one simdgroup per row; the gain gradient's
 # per-row terms go to C (rows x n), summed over rows by colsum_part / colsum
 
-gpu fn rdivs(a: int64, b: int64) -> int64 { return sgn(a) * sdiv(abs(a) + bit_shr(b, 1), b) }
+gpu fn rdivs(a: int64, b: int64) -> int64 { return sgn(a) * quot(abs(a) + bit_shr(b, 1), b) }
 
 gpu kernel norm_bwd(X: buf[int64], g: buf[int64], DY: buf[int64], DX: buf[int64], C: buf[int64], n: uint32,
                     rows: uint32, st: buf[atomic_uint32]) group 256 {
@@ -249,9 +243,9 @@ gpu kernel norm_bwd(X: buf[int64], g: buf[int64], DY: buf[int64], DX: buf[int64]
         i = i + 32
     }
     ss = simd_sum(ss)
-    let ms = sdiv(ss, int64(n)) + eps2(s)
+    let ms = quot(ss, int64(n)) + eps2(s)
     let r = isqrt64(bit_shl(ms, 14))
-    let R = sdiv(bit_shl(int64(1), 62), r)
+    let R = quot(bit_shl(int64(1), 62), r)
     let tt = max(bitlen(uint64(R)) - 39, 0)
     let Rt = bit_shr(R, tt)
     let mg = int64(0)

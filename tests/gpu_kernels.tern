@@ -25,7 +25,7 @@ gpu kernel ops64(a: buf[int64], out: buf[int64], n: uint32) group 64 {
     let j = floormod(i + 5, n)
     let x = edge(int64(i), a[i])
     let y = edge(int64(i) * 7 + 3, a[j])
-    let o = i * 24
+    let o = i * 26
     out[o] = x + y
     out[o + 1] = x - y
     out[o + 2] = x * y
@@ -55,6 +55,8 @@ gpu kernel ops64(a: buf[int64], out: buf[int64], n: uint32) group 64 {
     let f = float32(bit_and(x, 16777215)) / float32(bit_or(bit_and(y, 1023), 1))
     out[o + 22] = int64(f * 1000.0) + int64(sqrt(float32(bit_and(x, 1048575))) * 4096.0)
     out[o + 23] = int64(float32(float16(float32(bit_and(x, 65535)) - 32768.0)))
+    out[o + 24] = quot(x, y) + rem(x, y) * 3 + int64(quot(int32(x), int32(y))) + int64(rem(uint32(x), uint32(y)))
+    out[o + 25] = quot(x, -1) + rem(x, -1) + quot(x, 0) + rem(x, 0) + quot(x, 7) * 1000 + rem(x, -7)
 }
 
 gpu kernel simd(a: buf[int64], out: buf[int64], cnt: buf[atomic_uint32], n: uint32) group 64 {
@@ -163,9 +165,9 @@ for i in 0..n {
     seed = (seed * 1103515245 + 12345) % 2147483648
     a[i] = seed * (i - 50) * 9973
 }
-let out = zeros("int64", [n * 24])
+let out = zeros("int64", [n * 26])
 launch(ops64, (n + 63) / 64, a, out, n)
-for i in 0..n { print("ops", i, out[i * 24..i * 24 + 24]) }
+for i in 0..n { print("ops", i, out[i * 26..i * 26 + 26]) }
 let s = zeros("int64", [128 * 12])
 let cnt = zeros("int32", [4])
 let b = zeros("int64", [128])
