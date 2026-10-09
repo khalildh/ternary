@@ -35,6 +35,9 @@ UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19}  # fused op codes (rt_tens
 F_NEG, F_RSHR, F_SHL, F_CLAMP, F_CAST = 16, 32, 33, 40, 48
 
 
+DONE = ("done", (), None, None, "a solved constraint")  # solve_in_place placeholder: always holds
+
+
 def TensorT(d, r):
     return f"tensor[{d}, {r}]"
 
@@ -141,9 +144,21 @@ class TensorChecker:
         if any(is_tensor(t) for t in ts):
             return True
         if any(isinstance(C.find(t), C.TVar) for t in ts) and self.pending:
-            self.solve()
+            self.solve_in_place()
             return any(is_tensor(t) for t in ts)
         return False
+
+    def solve_in_place(self):
+        """Apply the pending constraints that are decidable now, without moving the others: the
+        definition group being checked keeps its pending constraints after its mark (generalize),
+        so a solved one becomes a no-op placeholder that the next solve() drops."""
+        progress = True
+        while progress:
+            progress = False
+            for i, c in enumerate(self.pending):
+                if c[0] != "done" and self.attempt(c):
+                    self.pending[i] = DONE
+                    progress = True
 
     def tensor_binary(self, op, lt, rt, pos):
         """A binary operator with at least one operand known to be a tensor (or @)."""

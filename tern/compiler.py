@@ -514,6 +514,8 @@ class Checker(TTY.TensorChecker):
 
     def attempt(self, c):
         kind_, ts, extra, pos, what = c
+        if kind_ == "done":  # (TensorChecker.solve_in_place)
+            return True
         if kind_ == "tensor":
             return self.tensor_attempt(c)
         if kind_ in ("try", "unwrap"):
