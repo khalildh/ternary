@@ -138,6 +138,65 @@ Environment: `TERN_PARALLEL=seq` runs every parallel loop sequentially on one th
 
 `examples/parallel_train.tern` is a small integer training run written only with parallel loops, reductions and called functions: a ternary layer learns a hidden ternary teacher (GPU matvec via a called `neuron()` holding a nested `parallel sum`, an integer squared-error `parallel sum`, a per-weight gradient as a batch reduction nested in a `gpu parallel for`, a `parallel max` for scaling, and a stochastic ternary update drawing from a counter-based hash PRNG written in tern). The interpreter, `TERN_PARALLEL=seq`, `TERN_PARALLEL=cpu` and the GPU print the same losses and checksum (`-1243911632318380915`); `tests/test_parallel2.py` checks it.
 
+### GPU kernels: `gpu kernel` / `gpu fn`
+
+Typed GPU code for the kernels `gpu parallel for` can't express (threadgroup memory, barriers,
+simdgroup reductions and shuffles, atomics, the 8 × 8 simdgroup matrix units, fixed-width integers
+that wrap like C's); language reference: docs/LANGUAGE.md §32. Three modules, shared by the
+interpreter, the compiler and the ahead-of-time generator:
+
+- `tern/gpuk.py`: the checker. Every expression gets one fixed-width type (no implicit conversions;
+  a literal takes the other operand's type and must fit), `let` / `=` keep types, the builtins are
+  typed per argument. Records the types per node, the arrays declared (`shared` / `local` / `mats`),
+  the device buffers each kernel writes (const in Metal otherwise), the call graph (no recursion) and
+  whether a kernel uses simdgroup operations (then its threadgroup size must be a multiple of 32).
+- `tern/gpuk_sim.py`: the reference semantics. Python source is generated per gpu function and run
+  with every thread of the launch in lockstep: a value is a numpy array over the N threads in its
+  type's dtype (numpy's fixed-width arithmetic wraps like Metal's), control flow is masks (an `if`
+  runs both branches under complementary masks, a loop runs until no thread is active, `break` /
+  `continue` / `return` clear lanes from the mask), a gpu fn call passes the caller's mask.
+  Threadgroup memory is a (groups × n) array, simdgroup matrices (simdgroups × 8 × 8) float64 arrays
+  of integers. The lockstep order is one valid schedule; what would make the GPU's result depend on
+  the schedule is checked instead: every threadgroup / device array keeps, per element, the thread
+  that wrote it and the thread(s) that read it since the last barrier (device: in the launch), so a
+  read of another thread's write, or a write over another thread's read or write, is a "race"
+  error; a barrier must be reached by all threads of its threadgroup; 64-bit simdgroup reductions
+  and every shuffle need their lanes active; matrix operations need the whole simdgroup and uniform
+  operands; `mat_mma` checks Σ|a b| + |c| ≤ 2^24 per element (then any summation order is exact);
+  float → int conversions must be in range; threadgroup memory must be written before it is read.
+- `tern/gpuk_msl.py`: Metal. Signed `+ - *` go through the unsigned type (`as_type`), so they wrap and
+  the Metal compiler can't assume no overflow; shift amounts are masked; `floordiv` / `floormod` /
+  `quot` / `rem` use one hardware division plus a fix-up and give 0 for a zero divisor; every call is
+  hoisted into a temporary in evaluation order (so `select` and `&` evaluate both sides, and a
+  simdgroup operation runs with the same active lanes as in the simulation); 64-bit simdgroup
+  reductions and shuffles are butterflies of 32-bit shuffles; `#pragma METAL fp math_mode(safe)` and
+  `fp contract(off)` keep float32 operations IEEE-rounded and unfused, like numpy's. Kernel interface:
+  buffers get indices in parameter order; each run of consecutive scalar parameters is one `constant`
+  struct of C layout at the index of its first scalar; thread positions come in as attributes and go
+  to gpu fns as a `tern_ids` struct.
+
+Compiled programs: `launch(k, groups, args...)` evaluates its arguments onto the stack and calls
+`rt_gpuk_launch` (tern/rt_gpu_lang.m) with the program's MSL (its kernels prefixed `tk_` to stay clear
+of Metal's names), the kernel's name and a signature string (`name;tx,ty,tz;b:x;sI:n;...`). The runtime
+checks contiguity and scalar ranges (the interpreter's messages), compiles the library once per
+process (safe math), binds tensors in place (the heap windows of `rt_metal_heap_view`), packs scalar
+runs with `setBytes`, dispatches the threadgroups, waits, and bumps each buffer tensor's version (so
+cached packed copies of a tensor a kernel wrote are rebuilt). A GPU batch in progress is synced first.
+
+Ahead of time: `uv run python -m tern.gpuk_msl file.tern -o file.metal` (a file holding only gpu
+kernels and fns). The runtime's own kernels are built this way and checked in: `tern/gpu/*.tern` →
+`tern/metal/*_tern.metal`: iops (the GPU batch kernels: norms, RoPE, elementwise ops, idot, the trit update;
+rt_gpu_batch.m), imma (every matrix-unit kernel: the BitLinear forward and its fused epilogues, dx, dW, the
+error quantizers), ihead (head logits, loss, backward), iattn (attention), tmm (tensor `@`), igemm (int64
+GEMM fallbacks; all rt_metal.m). They keep the hand-written kernels' names and bindings, so the host code
+is unchanged; `TERN_GPU_KERNELS=metal` selects the hand-written originals, `=tern` the tern ones
+everywhere (default: all but ihead). Tests: tests/test_gpu_kernels.py (every operation on edge values,
+interpreter == Metal; the undefined-behavior errors; the static rules in both implementations),
+tests/test_gpu_{iops,imma,ihead,iattn,tmm,igemm}.py (each runtime kernel launched directly: interpreter ==
+Metal == the CPU builtins / tensor ops, and the generated .metal files up to date),
+tests/test_gpu_training.py and tests/test_tensor_gpu.py (through the runtime: tern == hand-written == CPU).
+Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
+
 ## Modules and imports
 
 ```

@@ -231,6 +231,8 @@ def test_attention_kernels_bit_exact(attn_exe, shape):
         assert "tern: iattend_seq" in log and "tern: iattn_bwd" in log and "out of range" not in log, log
     if mode in (1, 3):
         assert int(cpu.split()[-1]) > 0  # saturations happened and were counted alike
+    assert "the attention kernels from tern/gpu/iattn.tern" in log  # written in tern; the hand-written ones agree:
+    assert run(attn_exe, *shape, TERN_DEVICE="gpu", TERN_GPU_KERNELS="metal")[0] == cpu
     auto, log = run(attn_exe, *shape, TERN_DEVICE="auto", TERN_METAL_LOG="1")
     assert auto == cpu
     if B * T * D <= 10000:
@@ -277,6 +279,8 @@ def test_head_loss_kernels_bit_exact(head_exe, tmp_path, dims, N, mode):
     assert "fused == unfused true true true true" in cpu
     for what in ("tern: ihead_seq", "tern: ihead_loss", "tern: ihead_bwd"):
         assert what in log, what  # the kernels really ran
+    tern, log = run(head_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="tern")
+    assert tern == cpu and "the head kernels from tern/gpu/ihead.tern" in log  # the same kernels written in tern
     rng = [int(v) for v in cpu.splitlines()[1].split()[2:]]
     if mode == 2:  # saturated logits; ihead_bwd's products were redone by the int64 kernels
         assert rng == [-2**31, 2**31 - 1] and "tern: gemm (batched)" in log
@@ -350,6 +354,9 @@ def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
     cpu, _ = run(mma_exe, *args, TERN_DEVICE="cpu")
     gpu, log = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
     assert gpu == cpu, (gpu, cpu)
+    assert "the matrix-unit kernels from tern/gpu/imma.tern" in log  # the kernels written in tern
+    hand, log2 = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="metal")
+    assert hand == cpu and "from tern/gpu/imma.tern" not in log2  # the hand-written ones
     names = ("matmul_t (mma)", "outer_acc8 (mma)") if mode == 2 else (
         "ibitlinear_seq (mma)", "matmul_t (mma)", "outer_acc8 (mma)", "matmul (mma)")
     for what in names:
@@ -513,7 +520,8 @@ def test_fused_range_errors(tmp_path, qv, av, ev, big, msg):
             assert "tern: ibitlinear_bwd (mma)" in r.stderr
 
 
-# GPU batches (tests/gpu_batch.tern; tern/rt_gpu_batch.m, tern/metal/iops.metal): every batch-aware builtin
+# GPU batches (tests/gpu_batch.tern; tern/rt_gpu_batch.m, its kernels written in tern: tern/gpu/iops.tern, and
+# the hand-written tern/metal/iops.metal with TERN_GPU_KERNELS=metal): every batch-aware builtin
 # queued in one batch == the CPU builtins (TERN_DEVICE=cpu: no batch) == auto == the interpreter, on awkward
 # shapes and (mode 1) extremes: saturating adds and rescales (counts compared), errors at +-(2^31 - 1), zero
 # rows, idot sums clamped at +-2^62, an attention gradient from outside the batch (checked on the CPU);
@@ -543,6 +551,9 @@ def test_gpu_batch_bit_exact(batch_exe, tmp_path, dims, T, mode):
     assert gpu == cpu
     n_ops = [int(line.split()[4]) for line in log.splitlines() if "GPU batch of" in line]
     assert max(n_ops) >= 25, log  # the forward (and more) in one batch
+    assert "GPU batch kernels from tern/gpu/iops.tern" in log  # the kernels written in tern (tern/gpu/iops.tern)
+    hand, log = run(batch_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="metal")
+    assert hand == cpu and "kernels from tern/metal/iops.metal (hand-written)" in log
     assert run(batch_exe, *args, TERN_DEVICE="auto")[0] == cpu
     if mode == 1:
         assert run(batch_exe, *args, TERN_DEVICE="gpu", TERN_GC_STRESS="1")[0] == cpu

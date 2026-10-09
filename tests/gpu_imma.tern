@@ -1,0 +1,109 @@
+# The BitLinear forward's matrix-unit kernels written in tern (tern/gpu/imma.tern: mma_to_half, mma_trits,
+# mma_rs) launched directly, against the same product computed with tensor ops (Y = X W^T, then the rescale
+# clamp(rshr(Y scale a[t], shift), lo, hi)). tests/test_gpu_imma.py runs tern/gpu/imma.tern + this file in
+# the interpreter (the simulation checks the exactness rule at every mat_mma) and compiled (Metal from
+# tern): equal outputs, every check ok. Arguments: T rows cols mode flush
+#   mode 0: random int8 activations and trits; 1: extremes (activations 127 / -128, rows of all +1 / -1
+#   trits: the largest sums, and accumulators beyond 2^19 flagged); flush: K slices of 32 per flush
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let T = num(argv[0])
+let rows = num(argv[1])
+let cols = num(argv[2])
+let mode = num(argv[3])
+let flush = num(argv[4])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)
+    if m < 0 { m = m + lim + 1 }
+    return m
+}
+
+fn mod(a, n) {
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn fdiv(a, n) { return (a - mod(a, n)) / n }
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+# W (rows x cols) ternary and its packed index bytes (the trits_t layout)
+let Wi = rand32([rows, cols], 1, 0)
+Wi = Wi - floordiv(Wi, 3) * 3 - 1
+let rowpat = zeros("int64", [rows, 1])
+for r in 0..rows { rowpat[r][0] = mod(r, 3) }
+if mode == 1 { Wi = where(eq(rowpat, 0), 1, where(eq(rowpat, 1), -1, Wi)) }
+let W = cast(Wi, "trit")
+let groups = cdiv(cols, 3)
+let blocks = cdiv(rows, 64)
+let idx = zeros("int8", [blocks * groups * 64])
+for r in 0..rows {
+    for g in 0..groups {
+        let e = 0
+        let p = 1
+        for j in 0..3 {
+            let c = 3 * g + j
+            let t = 0
+            if c < cols { t = Wi[r][c] }
+            e = e + (t + 1) * p
+            p = p * 3
+        }
+        idx[(fdiv(r, 64) * groups + g) * 64 + mod(r, 64)] = e
+    }
+}
+let X = rand32([T, cols], 2, 0)
+X = X - floordiv(X, 256) * 256 - 128
+let tpat = zeros("int64", [T, 1])
+for t in 0..T { tpat[t][0] = mod(t, 4) }
+if mode == 1 { X = where(eq(tpat, 0), 127, where(eq(tpat, 2), 127, where(eq(tpat, 1), -128, X))) }
+let a = rand32([T], 3, 0)
+a = a - floordiv(a, 1000001) * 1000001
+let Mp = cdiv(T, 64) * 64
+let Np = cdiv(rows, 64) * 64
+let Kp = cdiv(cols, 32) * 32
+let Ah = zeros("int16", [Mp * Kp])  # half bits
+let Bh = zeros("int16", [Kp * Np])
+let flag = zeros("int32", [1])
+launch(mma_to_half, [cdiv(Kp / 4, 64), cdiv(Mp, 4)], X, Ah, flag, T, cols, Mp, Kp, -128, 0)
+launch(mma_trits, [cdiv(Np, 64), cdiv(Kp, 4)], idx, Bh, rows, cols, groups, 1, Kp, Np, 0, 0)
+check("operands in range", flag[0] == 0)
+
+let Y = zeros("int64", [T, rows])
+let empty = zeros("int64", [1])
+let sat = zeros("int32", [1])
+let scale = 3
+let shift = 30
+let lo = -32768
+let hi = 32767
+launch(mma_rs, [Np / 64, Mp / 64, 1], Ah, Bh, Y, T, rows, Kp / 32, flush, Kp, Np, Kp / 32, shift, rows, 0, scale,
+       lo, hi, 0, 0, a, flag, empty, empty, empty, sat)
+let acc = X @ transpose(W)
+let big = tsum(tsum(cast(ge(abs(acc), 524288), "int64")))
+let want = clamp(rshr(acc * (reshape(a, [T, 1]) * scale), shift), lo, hi)
+check("mma_rs", Y == want)
+check("mma_rs flag", (flag[0] == 2) == (big > 0))
+print("mma_rs", tsum(tsum(Y)), tsum(tsum(acc)), big, flag[0])
+
+# a too-small int8 range flags bit 0 (the CPU's 'activations must be int8' for lo = -127)
+let flag2 = zeros("int32", [1])
+launch(mma_to_half, [cdiv(Kp / 4, 64), cdiv(Mp, 4)], X, Ah, flag2, T, cols, Mp, Kp, -127, 0)
+check("to_half flag", (flag2[0] == 1) == (tsum(tsum(cast(eq(X, -128), "int64"))) > 0))

@@ -1,0 +1,58 @@
+# The integer GEMM kernels written in tern (tern/gpu/igemm.tern) launched directly (appended to it by
+# tests/test_gpu_igemm.py) against tensor ops: int8 products with int32 sums (wrapping), scaled int64 products,
+# transposed operands, the guarded variants. Arguments: M N K
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = num(argv[0])
+let N = num(argv[1])
+let K = num(argv[2])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn ints2(r, c, salt, lo, hi) {
+    let x = rand32([r, c], salt, 0)
+    return x - floordiv(x, hi - lo + 1) * (hi - lo + 1) + lo
+}
+
+let A = ints2(M, K, 1, -128, 127)
+let B = ints2(K, N, 2, -128, 127)
+let B8 = cast(B, "int8")
+let S = reshape(ints2(K, 1, 3, 0, 4000000), [K])
+let g = zeros("int32", [1])
+let G = [cdiv(N, 64), cdiv(M, 64)]
+let C = zeros("int64", [M, N])
+launch(gemm_i8, G, A, B, C, M, N, K, 0, K, 1, N, 1, N, S, g)
+check("gemm_i8", C == A @ B)
+let C2 = zeros("int64", [M, N])
+let Bt = contiguous(transpose(B8))  # B stored N x K: read k-fast
+launch(gemm_i8_b8, G, A, Bt, C2, M, N, K, 0, K, 1, 1, K, N, S, g)
+check("gemm_i8_b8 transposed", C2 == A @ B)
+let Aw = ints2(M, K, 4, -2000000000, 2000000000)
+let U = rshr(Aw * reshape(S, [1, K]), 16)
+let C3 = zeros("int64", [M, N])
+launch(gemm_s_b8, G, Aw, B8, C3, M, N, K, 0, K, 1, N, 1, N, S, g)
+check("gemm_s_b8", C3 == U @ B)
+let Bw = ints2(K, N, 5, -2000000000, 2000000000)
+let At = contiguous(transpose(Aw))  # A stored K x M: read m-fast
+let C4 = zeros("int64", [M, N])
+launch(gemm_s, G, At, Bw, C4, M, N, K, 0, 1, M, N, 1, N, S, g)
+check("gemm_s transposed", C4 == U @ Bw)
+let C5 = zeros("int64", [M, N])
+launch(gemm_s_g, G, Aw, Bw, C5, M, N, K, 0, K, 1, N, 1, N, S, g)  # guard off: nothing written
+g[0] = 1
+let C6 = zeros("int64", [M, N])
+launch(gemm_s_b8_g, G, Aw, B8, C6, M, N, K, 0, K, 1, N, 1, N, S, g)
+check("guards", C5 == zeros("int64", [M, N]) & C6 == C3)

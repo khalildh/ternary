@@ -1,0 +1,82 @@
+# The attention kernels written in tern (tern/gpu/iattn.tern) launched directly (appended to it by
+# tests/test_gpu_iattn.py), against the CPU builtins iattend_seq and iattn_bwd (outputs, row statistics,
+# gradients, saturation counts). Arguments: B T D H mode (1: extremes: int16 q, k, v at the limits, dO
+# near +-2^31: saturations)
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let B = num(argv[0])
+let T = num(argv[1])
+let D = num(argv[2])
+let H = num(argv[3])
+let mode = num(argv[4])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn vals(n, salt, lo, hi) {
+    let x = rand32([n], salt, 0)
+    return x - floordiv(x, hi - lo + 1) * (hi - lo + 1) + lo
+}
+
+let n = B * T * D
+let q = vals(n, 1, -4000, 4000)
+let k = vals(n, 2, -4000, 4000)
+let v = vals(n, 3, -32768, 32767)
+let dO = vals(n, 4, -2000000, 2000000)
+if mode == 1 {
+    q = vals(n, 5, 0, 1) * 65535 - 32768
+    k = vals(n, 6, 0, 1) * 65535 - 32768
+    v = vals(n, 7, 0, 1) * 65535 - 32768
+    dO = vals(n, 8, 0, 1) * 4294967294 - 2147483647
+}
+let hd = D / H
+let isq = isqrt(tensor([1073741824 / hd], "int64"))[0]
+let nt = cdiv(T, 16)
+let G = [nt, H, B]
+let out = zeros("int64", [n])
+let mx = zeros("int64", [B * T * H])
+let sum = zeros("int64", [B * T * H])
+let bad = zeros("int32", [1])
+if hd <= 64 {
+    launch(attn_fwd_64, G, q, k, v, out, mx, sum, bad, T, D, H, hd, nt, 0, isq)
+} else {
+    launch(attn_fwd_128, G, q, k, v, out, mx, sum, bad, T, D, H, hd, nt, 0, isq)
+}
+let r = iattend_seq(to_ints(q), to_ints(k), to_ints(v), D, T, H)
+check("attn_fwd out", out == tensor_of(r.out))
+check("attn_fwd stats", mx == tensor_of(r.mx) & sum == tensor_of(r.sum) & bad[0] == 0)
+
+let dQ = zeros("int64", [n])
+let dK = zeros("int64", [n])
+let dV = zeros("int64", [n])
+let stats = zeros("int64", [3 * B * T * H])
+let sat = zeros("int32", [2 * nt * H * B])
+let sat1 = zeros("int32", [nt * H * B])
+let sat2 = zeros("int32", [nt * H * B])
+if hd <= 64 {
+    launch(attn_rows_64, G, q, k, v, dO, dQ, stats, bad, T, D, H, hd, nt, 0, isq, sat1)
+    launch(attn_cols_64, G, q, k, v, dO, dK, dV, stats, T, D, H, hd, nt, 0, isq, sat2, bad)
+} else {
+    launch(attn_rows_128, G, q, k, v, dO, dQ, stats, bad, T, D, H, hd, nt, 0, isq, sat1)
+    launch(attn_cols_128, G, q, k, v, dO, dK, dV, stats, T, D, H, hd, nt, 0, isq, sat2, bad)
+}
+let s0 = isat_count()
+let g = iattn_bwd(to_ints(q), to_ints(k), to_ints(v), to_ints(dO), D, T, H)
+let cpu_sat = isat_count() - s0
+check("attn_rows dQ", dQ == tensor_of(g.a))
+check("attn_cols dK, dV", dK == tensor_of(g.b) & dV == tensor_of(g.c) & bad[0] == 0)
+let gpu_sat = tsum(cast(sat1, "int64")) + tsum(cast(sat2, "int64"))
+check("saturations", gpu_sat == cpu_sat)
+print("attn", tsum(out), tsum(dQ), tsum(dK), tsum(dV), cpu_sat)
