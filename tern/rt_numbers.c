@@ -247,14 +247,93 @@ static big bpow(uint32_t base, int64_t k) {  // base^k, k >= 0; cached for 3 and
     return r;
 }
 
+// Top 62 bits of |x| >> shift (shift >= 0), as an integer.
+static int64_t top62(const uint32_t *x, int len, int64_t shift) {
+    uint64_t v = 0;
+    for (int64_t bit = 61; bit >= 0; bit--) {  // simple and only O(62) per Lehmer step
+        int64_t k = shift + bit;
+        int64_t limb = k / 32;
+        if (limb < len && ((x[limb] >> (k % 32)) & 1)) v |= 1ULL << bit;
+    }
+    return (int64_t)v;
+}
+
+// out = |A*u + B*v| over n limbs (the caller knows the value is >= 0 and fits); returns its length.
+static int lincomb(uint32_t *out, int64_t A, const uint32_t *u, int64_t B, const uint32_t *v, int n) {
+    __int128 acc = 0;
+    for (int i = 0; i < n; i++) {
+        acc += (__int128)A * u[i] + (__int128)B * v[i];
+        out[i] = (uint32_t)acc;
+        acc >>= 32;  // arithmetic shift: carries and borrows
+    }
+    while (n && !out[n - 1]) n--;
+    return n;
+}
+
+// gcd(|a|, |b|): Lehmer's algorithm (Knuth 4.5.2, algorithm L) on the leading 62 bits, so most
+// steps are word operations plus one linear pass instead of a full division (plain Euclid is
+// quadratic in the number of steps times the length, which made big rationals slow).
 static big bgcd(big a, big b) {
     a.neg = b.neg = 0;
-    while (b.len) {
-        big r;
-        mdivmod(&a, &b, NULL, &r);
-        a = b, b = r;
+    if (mcmp(&a, &b) < 0) { big t = a; a = b; b = t; }
+    if (!b.len) return a;
+    int n = a.len;
+    uint32_t *u = calloc(n + 1, 4), *v = calloc(n + 1, 4), *t = calloc(n + 1, 4), *w = calloc(n + 1, 4);
+    if (!u || !v || !t || !w) rt_error("out of memory");
+    memcpy(u, a.d, (size_t)a.len * 4), memcpy(v, b.d, (size_t)b.len * 4);
+    int ul = a.len, vl = b.len;
+    while (vl > 2) {  // u >= v > 2^64
+        big U = { u, ul, 0 };
+        int64_t shift = bbitlen(&U) - 62;
+        if (shift < 0) shift = 0;
+        __int128 x = top62(u, ul, shift), y = top62(v, vl, shift), A = 1, B = 0, C = 0, D = 1;
+        for (;;) {
+            if (y + C == 0 || y + D == 0) break;
+            __int128 q = (x + A) / (y + C);
+            if (q != (x + B) / (y + D)) break;
+            __int128 T = A - q * C; A = C; C = T;
+            T = B - q * D; B = D; D = T;
+            T = x - q * y; x = y; y = T;
+        }
+        if (B == 0) {  // no progress on the leading digits: one full division step
+            big V = { v, vl, 0 }, r;
+            mdivmod(&U, &V, NULL, &r);
+            memcpy(u, v, (size_t)vl * 4);
+            memset(u + vl, 0, (size_t)(n + 1 - vl) * 4);
+            ul = vl;
+            memset(v, 0, (size_t)(n + 1) * 4);
+            memcpy(v, r.d, (size_t)r.len * 4);
+            vl = r.len;
+        } else {
+            int tl = lincomb(t, (int64_t)A, u, (int64_t)B, v, ul);
+            int wl = lincomb(w, (int64_t)C, u, (int64_t)D, v, ul);
+            memset(u, 0, (size_t)(n + 1) * 4), memset(v, 0, (size_t)(n + 1) * 4);
+            memcpy(u, t, (size_t)tl * 4), memcpy(v, w, (size_t)wl * 4);
+            ul = tl, vl = wl;
+            if (ul < vl || (ul == vl && ul && u[ul - 1] < v[vl - 1])) {  // keep u >= v
+                big U2 = { u, ul, 0 }, V2 = { v, vl, 0 };
+                if (mcmp(&U2, &V2) < 0) {
+                    uint32_t *s = u; u = v; v = s;
+                    int sl = ul; ul = vl; vl = sl;
+                }
+            }
+        }
     }
-    return a;
+    big U = { u, ul, 0 }, V = { v, vl, 0 }, r = balloc(0);
+    if (vl) {  // finish in 64 bits: u mod v, then word Euclid
+        mdivmod(&U, &V, NULL, &r);
+        uint64_t x = 0, y = 0;
+        for (int i = vl - 1; i >= 0; i--) x = (x << 32) | v[i];
+        for (int i = r.len - 1; i >= 0; i--) y = (y << 32) | r.d[i];
+        while (y) { uint64_t z = x % y; x = y; y = z; }
+        r = bu64(x);
+    } else {
+        r = balloc(ul);
+        memcpy(r.d, u, (size_t)ul * 4);
+        bnorm(&r);
+    }
+    free(u), free(v), free(t), free(w);
+    return r;
 }
 
 static char *bstr(const big *a) {  // decimal text
