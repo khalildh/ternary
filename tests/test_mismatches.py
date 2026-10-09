@@ -216,3 +216,26 @@ def test_stack_overflow_same_error(tmp_path):
     src = "fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nprint(r(20000))\nprint(r(5000000))\n"
     out, err, code = both(src, tmp_path)
     assert (out, code) == ("20000\n", 1) and "stack overflow (recursion too deep)" in err, err
+
+
+# a stack overflow in a spawned task used to crash the compiled program (no alternate signal
+# stack on the task's thread) and was "stack overflow in a task" at the spawn in the interpreter
+@pytest.mark.parametrize("main", [
+    "print(join(spawn task(20000)))\nprint(join(spawn task(5000000)))\nprint(1)\n",
+    # the main thread blocked in recv while the task overflows
+    "let c = chan()\nlet t = spawn task2(c)\nprint(recv(c))\n",
+])
+def test_stack_overflow_in_task_same_error(tmp_path, main):
+    src = ("fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\n"
+           "fn task(n) {\n    return r(n)\n}\n"
+           "fn task2(c) {\n    send(c, r(5000000))\n    return 0\n}\n" + main)
+    out, err, code = both(src, tmp_path)
+    assert code == 1 and "error: stack overflow (recursion too deep)" in err, err
+    assert out == ("20000\n" if "20000" in main else "")
+
+
+def test_stack_overflow_in_parallel_body(tmp_path):
+    src = ("fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nlet out = ints_zeros(64)\n"
+           "parallel for i in 0..64 {\n    out[i] = r(5000000 + i)\n}\nprint(1)\n")
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ("", 1) and "error: stack overflow (recursion too deep)" in err, err

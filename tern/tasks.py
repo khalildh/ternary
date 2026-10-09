@@ -205,8 +205,9 @@ class Scheduler:
                 result = self.interp.call(t.func, t.args, t.pos)
             except TernError as e:
                 return self._fail(e)
-            except RecursionError:
-                return self._fail(TernError("stack overflow in a task", t.pos))
+            except RecursionError:  # as on the main thread and compiled (tern/rt.c): no position
+                from .interp import STACK_OVERFLOW
+                return self._fail(TernError(STACK_OVERFLOW))
             t.done, t.result = True, result
             for j in t.joiners:
                 self._make_ready(j, ("done",))

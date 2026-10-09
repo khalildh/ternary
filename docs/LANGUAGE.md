@@ -1583,7 +1583,7 @@ programs):
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | any call with more than 8 arguments | allowed | compile error |
-| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack); both then stop with "stack overflow (recursion too deep)" (no position) |
+| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack), twice that in a spawned task (16 MB), a few thousand in a CPU `parallel` body (512 KB worker stacks); both then stop with "stack overflow (recursion too deep)" (no position, exit 1), in a task too |
 | `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |

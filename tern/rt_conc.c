@@ -35,10 +35,12 @@ void rt_gc_leave_safe(void);
 void *rt_gc_thread_new(void *root);
 void rt_gc_thread_start(void *rec);
 void rt_gc_thread_exit(void);
+void rt_thread_overflow_guard(void);
 
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
 
 #define TASK_STACK ((size_t)16 << 20)
+#define TASK_GUARD ((size_t)64 << 10)  // below the stack: a deep recursion faults here (tern/rt.c on_fault)
 
 // x0 = closure {code, captured boxes...}, x1 = the 8 argument slots. Calls code with the
 // closure in x15 and the arguments in x0..x7, as compiled tern code calls a function value.
@@ -133,6 +135,7 @@ typedef struct {
 
 static void *task_main(void *arg) {
     task_t *t = arg;
+    rt_thread_overflow_guard();  // a stack overflow reports "stack overflow (recursion too deep)"
     rt_gc_thread_start(t->rec);
     int64_t r = rt_call_closure(t->closure, t->args);
     pthread_mutex_lock(&t->m);
@@ -159,6 +162,7 @@ task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&attr, TASK_STACK);
+    pthread_attr_setguardsize(&attr, TASK_GUARD);
     pthread_t th;
     if (pthread_create(&th, &attr, task_main, t)) rt_error("spawn: cannot start a thread");
     pthread_attr_destroy(&attr);

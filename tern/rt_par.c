@@ -170,6 +170,8 @@ int rt_par_mode(void) {  // 0 default, 1 seq, 2 cpu
     return mode;
 }
 
+void rt_thread_overflow_guard(void);  // tern/rt.c
+
 static __thread int par_depth;  // > 0 while this thread runs a parallel body
 
 int rt_par_nested(void) { return par_depth > 0; }
@@ -195,6 +197,7 @@ void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
     dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
         uint64_t start = c * size + (c < extra ? c : extra);
         uint64_t end = start + size + (c < extra);
+        rt_thread_overflow_guard();  // a worker thread: recursion in the body may overflow (tern/rt.c)
         par_depth++;
         for (uint64_t j = start; j < end; j++) fn(ctx, lo + (int64_t)j);
         par_depth--;
@@ -240,6 +243,7 @@ int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, in
     dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
         uint64_t start = c * size + (c < extra ? c : extra);
         uint64_t end = start + size + (c < extra);
+        rt_thread_overflow_guard();
         par_depth++;
         int64_t acc = fn(ctx, lo + (int64_t)start);
         for (uint64_t j = start + 1; j < end; j++) acc = rt_par_combine(op, acc, fn(ctx, lo + (int64_t)j));
