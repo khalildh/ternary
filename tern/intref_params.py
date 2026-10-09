@@ -9,8 +9,9 @@ tern/trainops.py). This module trains everything else with integer state only:
 
 with one of two rules (phase2/train_intparams.py simulates both, plus the alternatives):
 
+    "sr"    stateless normalized SGD with stochastic rounding (the chosen rule: matches fp32
+            AdamW at 1M tokens on the 100m preset with ~1 byte of state per parameter)
     "lion"  2-trit momentum m (-4..4, one level = 1/eta_m of a normalized gradient), sign step
-    "sr"    stateless normalized SGD with stochastic rounding
 
 The gradient G is any integer array (its unit does not matter: it is normalized). The normalizer
 is the trit rule's (running mean of G^2 with beta = 1 - 2^-7, bias weight c, lag of one step,
@@ -97,7 +98,7 @@ class ParamState:
     kind "embed": P int8 (rows x cols), e int64 per row (Q32). kind "fixed": P int32 Qf, any shape.
     """
 
-    def __init__(self, P, seed, rule="lion", f=None, e=None):
+    def __init__(self, P, seed, rule="sr", f=None, e=None):
         if rule not in ("lion", "sr"):
             raise ValueError(f"rule {rule!r}")
         self.P = np.array(P, dtype=np.int64)
