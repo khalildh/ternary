@@ -1,0 +1,455 @@
+# The prelude's library part: sorting, list utilities, Deque, Heap and assertions.
+# Appended to datatypes.PRELUDE: available in every program, in both implementations (the
+# compiler includes only what a program uses, transitively). A program's own top-level
+# definition of a name wins. Public functions call only `_`-prefixed helpers and builtins, so a
+# user's own `map` / `sort` / ... never changes how another prelude function behaves.
+# The interpreter replaces `_msort` with a Python transcription of the same algorithm
+# (tern/interp.py, `merge_sort`): keep the two identical.
+
+# ---------------------------------------------------------------- sorting
+
+fn _cmp3(a, b) { return a <=> b }
+fn _cmp_key(p, q) { return p.0 <=> q.0 }
+
+fn _copy(l) {
+    let out = []
+    let i = 0
+    while i < len(l) {
+        push(out, l[i])
+        i = i + 1
+    }
+    return out
+}
+
+# merge src[lo..mid) and src[mid..hi) into dst[lo..hi); ties take the left run (stable)
+fn _merge(src, dst, lo, mid, hi, cmp) {
+    let i = lo
+    let j = mid
+    let k = lo
+    while i < mid & j < hi {
+        if cmp(src[i], src[j]) == '+' {
+            dst[k] = src[j]
+            j = j + 1
+        } else {
+            dst[k] = src[i]
+            i = i + 1
+        }
+        k = k + 1
+    }
+    while i < mid {
+        dst[k] = src[i]
+        i = i + 1
+        k = k + 1
+    }
+    while j < hi {
+        dst[k] = src[j]
+        j = j + 1
+        k = k + 1
+    }
+}
+
+# stable bottom-up merge sort of a, in place: runs of width 1, 2, 4, ... merged left to right
+fn _msort(a, cmp) {
+    let n = len(a)
+    if n < 2 { return }
+    let src = a
+    let dst = _copy(a)
+    let in_a = true
+    let w = 1
+    while w < n {
+        let lo = 0
+        while lo < n {
+            _merge(src, dst, lo, min(lo + w, n), min(lo + 2 * w, n), cmp)
+            lo = lo + 2 * w
+        }
+        let t = src
+        src = dst
+        dst = t
+        in_a = -in_a
+        w = w * 2
+    }
+    if in_a == false {
+        let i = 0
+        while i < n {
+            a[i] = src[i]
+            i = i + 1
+        }
+    }
+}
+
+fn sort(l) { _msort(l, _cmp3) }
+fn sort_by(l, cmp) { _msort(l, cmp) }
+fn sort_key(l, key) {
+    let pairs = []
+    let i = 0
+    while i < len(l) {
+        push(pairs, (key(l[i]), l[i]))
+        i = i + 1
+    }
+    _msort(pairs, _cmp_key)
+    i = 0
+    while i < len(l) {
+        l[i] = pairs[i].1
+        i = i + 1
+    }
+}
+fn sorted(l) {
+    let c = _copy(l)
+    _msort(c, _cmp3)
+    return c
+}
+fn sorted_by(l, cmp) {
+    let c = _copy(l)
+    _msort(c, cmp)
+    return c
+}
+fn is_sorted(l) {
+    let i = 1
+    while i < len(l) {
+        if (l[i - 1] <=> l[i]) == '+' { return false }
+        i = i + 1
+    }
+    return true
+}
+fn cmp_then(first, second) { if first == '0' { return second }; return first }
+
+fn reverse(l) {
+    let i = 0
+    let j = len(l) - 1
+    while i < j {
+        let t = l[i]
+        l[i] = l[j]
+        l[j] = t
+        i = i + 1
+        j = j - 1
+    }
+}
+fn reversed(l) {
+    let out = []
+    let i = len(l) - 1
+    while i >= 0 {
+        push(out, l[i])
+        i = i - 1
+    }
+    return out
+}
+
+fn _lower_bound(l, x, cmp) {
+    let lo = 0
+    let hi = len(l)
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if cmp(l[m], x) == '-' { lo = m + 1 } else { hi = m }
+    }
+    return lo
+}
+fn _bsearch(l, x, cmp) {
+    let i = _lower_bound(l, x, cmp)
+    if i < len(l) {
+        if cmp(l[i], x) == '0' { return Some(i) }
+    }
+    return None
+}
+fn lower_bound(l, x) { return _lower_bound(l, x, _cmp3) }
+fn binary_search(l, x) { return _bsearch(l, x, _cmp3) }
+fn binary_search_by(l, x, cmp) { return _bsearch(l, x, cmp) }
+
+# ---------------------------------------------------------------- list utilities
+
+fn copy(l) { return _copy(l) }
+fn slice(l, lo, hi) {
+    if lo < 0 | hi < lo | hi > len(l) { panic(format("slice({}, {}) out of range for length {}", lo, hi, len(l))) }
+    let out = []
+    let i = lo
+    while i < hi {
+        push(out, l[i])
+        i = i + 1
+    }
+    return out
+}
+fn _extend(a, b) {
+    let n = len(b)
+    let i = 0
+    while i < n {
+        push(a, b[i])
+        i = i + 1
+    }
+}
+fn extend(a, b) { _extend(a, b) }
+fn concat(a, b) {
+    let out = _copy(a)
+    _extend(out, b)
+    return out
+}
+fn index_of(l, x) {
+    let i = 0
+    while i < len(l) {
+        if l[i] == x { return Some(i) }
+        i = i + 1
+    }
+    return None
+}
+fn has(l, x) {
+    let i = 0
+    while i < len(l) {
+        if l[i] == x { return true }
+        i = i + 1
+    }
+    return false
+}
+fn _list_eq(a, b) {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+fn list_eq(a, b) { return _list_eq(a, b) }
+fn _show_list(l) {
+    let s = "["
+    let i = 0
+    while i < len(l) {
+        if i > 0 { s = s + ", " }
+        s = s + str(l[i])
+        i = i + 1
+    }
+    return s + "]"
+}
+fn _extreme(l, want) {
+    if len(l) == 0 { return None }
+    let best = l[0]
+    let i = 1
+    while i < len(l) {
+        if (l[i] <=> best) == want { best = l[i] }
+        i = i + 1
+    }
+    return Some(best)
+}
+fn min_of(l) { return _extreme(l, '-') }
+fn max_of(l) { return _extreme(l, '+') }
+fn sum(l) {
+    let s = 0
+    let i = 0
+    while i < len(l) {
+        s = s + l[i]
+        i = i + 1
+    }
+    return s
+}
+fn range(n) {
+    let out = []
+    let i = 0
+    while i < n {
+        push(out, i)
+        i = i + 1
+    }
+    return out
+}
+fn zip(a, b) {
+    let out = []
+    let i = 0
+    while i < len(a) & i < len(b) {
+        push(out, (a[i], b[i]))
+        i = i + 1
+    }
+    return out
+}
+fn map(l, f) {
+    let out = []
+    let i = 0
+    while i < len(l) {
+        push(out, f(l[i]))
+        i = i + 1
+    }
+    return out
+}
+fn filter(l, keep) {
+    let out = []
+    let i = 0
+    while i < len(l) {
+        if keep(l[i]) { push(out, l[i]) }
+        i = i + 1
+    }
+    return out
+}
+fn fold(l, init, f) {
+    let acc = init
+    let i = 0
+    while i < len(l) {
+        acc = f(acc, l[i])
+        i = i + 1
+    }
+    return acc
+}
+
+# ---------------------------------------------------------------- Deque: a growable ring buffer
+
+# buf holds the items from index st[0] (the head) on, wrapping around; st[1] is the length.
+# Popped slots keep their old value until overwritten (lists have no empty slots).
+type Deque[a] = { buf: list[a], st: list[int] }
+
+fn deque_new() { return Deque { buf: [], st: [0, 0] } }
+fn deque_len(d) { return d.st[1] }
+fn _dq_slot(d, i) {
+    let j = d.st[0] + i
+    if j >= len(d.buf) { return j - len(d.buf) }
+    return j
+}
+fn _dq_reserve(d, v) {
+    let b = d.buf
+    let c = len(b)
+    if d.st[1] == c {
+        if c == 0 { push(b, v) }
+        let i = 0
+        while i < c {
+            push(b, b[i])
+            i = i + 1
+        }
+    }
+}
+fn deque_push_back(d, v) {
+    _dq_reserve(d, v)
+    d.buf[_dq_slot(d, d.st[1])] = v
+    d.st[1] = d.st[1] + 1
+}
+fn deque_push_front(d, v) {
+    _dq_reserve(d, v)
+    let h = d.st[0] - 1
+    if h < 0 { h = h + len(d.buf) }
+    d.buf[h] = v
+    d.st[0] = h
+    d.st[1] = d.st[1] + 1
+}
+fn deque_pop_front(d) {
+    if d.st[1] == 0 { return None }
+    let v = d.buf[d.st[0]]
+    d.st[0] = _dq_slot(d, 1)
+    d.st[1] = d.st[1] - 1
+    return Some(v)
+}
+fn deque_pop_back(d) {
+    if d.st[1] == 0 { return None }
+    let v = d.buf[_dq_slot(d, d.st[1] - 1)]
+    d.st[1] = d.st[1] - 1
+    return Some(v)
+}
+fn deque_front(d) {
+    if d.st[1] == 0 { return None }
+    return Some(d.buf[d.st[0]])
+}
+fn deque_back(d) {
+    if d.st[1] == 0 { return None }
+    return Some(d.buf[_dq_slot(d, d.st[1] - 1)])
+}
+fn deque_get(d, i) {
+    if i < 0 | i >= d.st[1] { panic(format("deque index {} out of range for length {}", i, d.st[1])) }
+    return d.buf[_dq_slot(d, i)]
+}
+fn deque_set(d, i, v) {
+    if i < 0 | i >= d.st[1] { panic(format("deque index {} out of range for length {}", i, d.st[1])) }
+    d.buf[_dq_slot(d, i)] = v
+}
+fn deque_list(d) {
+    let out = []
+    let i = 0
+    while i < d.st[1] {
+        push(out, d.buf[_dq_slot(d, i)])
+        i = i + 1
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- Heap: a binary heap (priority queue)
+
+# items[0] is the first out: no item compares '-' against its parent under cmp.
+type Heap[a] = { items: list[a], cmp: fn(a, a) -> trit }
+
+fn heap_new() { return Heap { items: [], cmp: _cmp3 } }
+fn heap_by(cmp) { return Heap { items: [], cmp: cmp } }
+fn heap_len(h) { return len(h.items) }
+fn heap_peek(h) {
+    if len(h.items) == 0 { return None }
+    return Some(h.items[0])
+}
+# _sift_up / _sift_down: the interpreter replaces them with Python transcriptions (tern/interp.py)
+# that compare the same pairs in the same order: keep them identical.
+fn _sift_up(a, cmp) {
+    let i = len(a) - 1
+    let moving = true
+    while moving {
+        moving = false
+        if i > 0 {
+            let p = (i - 1) / 2
+            if cmp(a[i], a[p]) == '-' {
+                let t = a[i]
+                a[i] = a[p]
+                a[p] = t
+                i = p
+                moving = true
+            }
+        }
+    }
+}
+fn _sift_down(a, cmp) {
+    let n = len(a)
+    let i = 0
+    let moving = true
+    while moving {
+        moving = false
+        let c = 2 * i + 1
+        if c < n {
+            if c + 1 < n {
+                if cmp(a[c + 1], a[c]) == '-' { c = c + 1 }
+            }
+            if cmp(a[c], a[i]) == '-' {
+                let t = a[i]
+                a[i] = a[c]
+                a[c] = t
+                i = c
+                moving = true
+            }
+        }
+    }
+}
+fn heap_push(h, v) {
+    push(h.items, v)
+    _sift_up(h.items, h.cmp)
+}
+fn heap_pop(h) {
+    let a = h.items
+    if len(a) == 0 { return None }
+    let top = a[0]
+    let last = pop(a)
+    if len(a) > 0 {
+        a[0] = last
+        _sift_down(a, h.cmp)
+    }
+    return Some(top)
+}
+fn heap_list(h) { return _copy(h.items) }
+
+
+# ---------------------------------------------------------------- assertions (tern.test)
+
+# A failure is a panic inside the prelude, which both implementations report at the position of
+# the call that entered the prelude: the assert itself.
+fn assert(cond, msg) {
+    if cond == unknown {
+        panic("assertion failed (the condition is unknown): " + msg)
+    } else if cond == false {
+        panic("assertion failed: " + msg)
+    }
+}
+fn assert_eq(a, b) {
+    if a != b { panic(format("assert_eq failed: {} != {}", a, b)) }
+}
+fn assert_ne(a, b) {
+    if a == b { panic(format("assert_ne failed: both are {}", a)) }
+}
+fn assert_list_eq(a, b) {
+    if _list_eq(a, b) == false {
+        panic(format("assert_list_eq failed: {} != {}", _show_list(a), _show_list(b)))
+    }
+}

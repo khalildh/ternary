@@ -172,7 +172,7 @@ RECORDS = {
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
-STD_POLY = {"str", "format", "shuffle", "abs", "min", "max"}
+STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
 PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
@@ -337,6 +337,7 @@ class Checker:
         "tvec": ([ListT(TRIT)], TVEC), "tvec_of": ([INT], TVEC), "tvec_zeros": ([INT], TVEC),
         "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
+        "tvec_dot": ([TVEC, TVEC], INT),
         "tvec_any": ([TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
@@ -1724,18 +1725,22 @@ class Checker:
                 raise TernError("format() needs a template string", pos)
             self.unify(self.expr(args[0]), STR, args[0].pos)
             for a in args[1:]:
-                self.allow(self.expr(a), PRINTABLE, a.pos, "format()")
+                self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "format()")
             return STR
         arity = 2 if name in ("min", "max") else 1
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "str":
-            self.allow(ts[0], PRINTABLE, pos, f"{name}()")
+            self.allow(ts[0], (*PRINTABLE, "adt", "tup"), pos, f"{name}()")
             return STR
         if name == "shuffle":
             self.unify(ts[0], ListT(TVar()), pos)
             return UNIT
+        if name == "pop":  # removes and returns a list's last item
+            item = TVar()
+            self.unify(ts[0], ListT(item), pos)
+            return item
         if arity == 2:
             self.unify(ts[0], ts[1], pos)
         self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
@@ -2399,13 +2404,15 @@ class CodeGen(DataGen):
         """_tern_pos_table: {return address, line, col, file} per call site (rt_error in tern/rt.c);
         _tern_pos_files: file names by number, NULL for the main file (its errors are "line:col: msg",
         an imported module's "file:line:col: msg", as the interpreter's)."""
-        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites]
+        # prelude call sites are left out, so an error inside a prelude function (a failed assert,
+        # slice bounds) is reported at the call that entered the prelude, as the interpreter does
+        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites if pos[2:] != (D.PRELUDE_FILE,)]
         names = sorted(self.files.items(), key=lambda kv: kv[1])
         out = [".section __TEXT,__cstring"]
         out += [f"l_posfile{no}: .asciz {asm_string(f)}" for f, no in names if f]
         out += [".section __DATA,__const", ".p2align 3", ".globl _tern_pos_files", "_tern_pos_files:", "    .quad 0"]
         out += [f"    .quad l_posfile{no}" if f else "    .quad 0" for f, no in names]
-        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(self.pos_sites)}"]
+        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(sites)}"]
         out += [".globl _tern_pos_table", "_tern_pos_table:"]
         for label, pos, no in sites:
             out += [f"    .quad {label}", f"    .long {pos[0]}, {pos[1] | no << 20}"]
@@ -3414,6 +3421,8 @@ class CodeGen(DataGen):
             self.show(t)
         elif name == "shuffle":
             self.emit("bl _rt_shuffle", "mov x0, #0")
+        elif name == "pop":
+            self.emit("bl _rt_list_pop")
         elif t == FLOAT:  # Python's min / max: the second only if strictly smaller / larger
             self.emit(*{"abs": ["fmov d0, x0", "fabs d0, d0", "fmov x0, d0"],
                         "min": ["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, mi"],
@@ -3456,6 +3465,9 @@ class CodeGen(DataGen):
         """x0 = the print text of the t value in x0, as a str."""
         if t in (INT, TRIT, LOGIC, FLOAT):
             self.emit(f"bl _rt_show_{t}")
+        elif isinstance(t, tuple):  # a record / sum / tuple value: its print helper
+            h = self.helper("print", t)
+            self.emit("mov x1, x0", f"adrp x0, {h}@PAGE", f"add x0, x0, {h}@PAGEOFF", "bl _rt_show_via")
         elif t != STR:  # rt_print_<t> into a memory stream
             self.emit("mov x1, x0", f"adrp x0, _rt_print_{t}@PAGE", f"add x0, x0, _rt_print_{t}@PAGEOFF", "bl _rt_show_via")
 
@@ -3667,6 +3679,8 @@ class CodeGen(DataGen):
                     fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
                 if name in ARRAY_BUILTINS and n.args:
                     array_uses.add(id(n.args[0]))
+                if name == "tvec_dot":
+                    array_uses.update(id(a) for a in n.args)
         for n in nodes:
             if id(n) not in self.ck.types or id(n) in fn_names:
                 continue
@@ -3696,7 +3710,7 @@ class CodeGen(DataGen):
 
 
 REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
-ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
 
 
 def load_program(src, path=None):

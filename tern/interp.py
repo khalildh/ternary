@@ -237,18 +237,24 @@ class Interpreter:
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
         self.types = D.TypeEnv()  # user-defined types, kept across run() calls (REPL)
-        self.run(D.PRELUDE)
+        self.run(D.PRELUDE, file=D.PRELUDE_FILE)
+        # the prelude's merge sort, transcribed (merge_sort below): same comparisons, same order
+        self.prelude_cmp = (self.globals.vars["_cmp3"], self.globals.vars["_cmp_key"])
+        self.globals.vars["_msort"] = self.merge_sort
+        self.globals.vars["_sift_up"] = self.sift_up  # and the heap's sifts
+        self.globals.vars["_sift_down"] = self.sift_down
 
     def scheduler(self):
         if self.sched is None:
             self.sched = tasks.Scheduler(self, self.seed)
         return self.sched
 
-    def run(self, src, path=None):
-        """Run source text; path (the file it came from) locates its imports."""
+    def run(self, src, path=None, file=None):
+        """Run source text; path (the file it came from) locates its imports; file: the name its
+        positions carry (none for the main file)."""
         result = None
         try:
-            prog = self.linker.link(P.parse(src), path)
+            prog = self.linker.link(P.parse(src, file), path)
             D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
@@ -724,6 +730,8 @@ class Interpreter:
             except tasks.TaskError:
                 raise
             except TernError as e:
+                if e.pos is not None:  # raised in tern code the builtin called back (a comparator)
+                    raise
                 raise TernError(str(e), pos) from None
         if not isinstance(f, Function):
             raise TernError(f"{type_name(f)} is not callable", pos)
@@ -750,6 +758,12 @@ class Interpreter:
                 raise TernError(P.fell_off_msg(f.node.name), pos)
         except _Return as r:
             value = r.value
+        except TernError as e:
+            # an error inside a prelude function (an index error in slice, a failed assert) is
+            # reported at the call that reached the prelude
+            if getattr(e, "file", None) == D.PRELUDE_FILE and f.node.pos[2:] == (D.PRELUDE_FILE,):
+                raise TernError(e.msg, pos) from None
+            raise
         if node.ret_ann is not None and not self.fits(node.ret_ann, value):
             raise TernError(f"{D.short(node.name)} is annotated to return {P.show_ty(node.ret_ann)} but returns "
                             f"{ann_type_name(value)}", pos)
@@ -773,6 +787,86 @@ class Interpreter:
                 if name in D.GROUND or name in D.CONTAINERS or name == "map":
                     return type_name(v) == ANN_NAMES.get(name, name)
         return True  # a type parameter or _
+
+    def ordering(self, t):
+        if not isinstance(t, Trit):
+            raise TernError(f"a comparator must return a trit, got {type_name(t)}")
+        return t.v
+
+    def cmp3(self, x, y):
+        """x <=> y as -1 / 0 / 1."""
+        t = type(x)
+        if t is type(y) and (t is int or t is str or t is float):
+            return (x > y) - (x < y)
+        return self.binary("<=>", x, y, None).v
+
+    def comparator(self, cmp):
+        """A Python function for the tern comparator cmp (a prelude one compares directly)."""
+        if cmp is self.prelude_cmp[0]:
+            return self.cmp3
+        if cmp is self.prelude_cmp[1]:
+            return lambda p, q: self.cmp3(p[0], q[0])
+        return lambda x, y: self.ordering(self.call(cmp, [x, y], None))
+
+    def sift_up(self, a, cmp):
+        """The prelude's _sift_up in Python (same comparisons, same order)."""
+        c, i = self.comparator(cmp), len(a) - 1
+        while i > 0:
+            p = (i - 1) // 2
+            if c(a[i], a[p]) != -1:
+                break
+            a[i], a[p] = a[p], a[i]
+            i = p
+
+    def sift_down(self, a, cmp):
+        """The prelude's _sift_down in Python (same comparisons, same order)."""
+        c, n, i = self.comparator(cmp), len(a), 0
+        while 2 * i + 1 < n:
+            ch = 2 * i + 1
+            if ch + 1 < n and c(a[ch + 1], a[ch]) == -1:
+                ch += 1
+            if c(a[ch], a[i]) != -1:
+                break
+            a[i], a[ch] = a[ch], a[i]
+            i = ch
+
+    def merge_sort(self, a, cmp):
+        """The prelude's _msort (tern/prelude_lib.tern) in Python, step for step: a stable
+        bottom-up merge sort that calls cmp on the same pairs in the same order."""
+        if not isinstance(a, list):
+            raise TernError(f"sort needs a list, got {type_name(a)}")
+        n = len(a)
+        if n < 2:
+            return None
+        if any(cmp is c for c in self.prelude_cmp):  # by <=> (of the keys, for sort_key)
+            key = (lambda v: v) if cmp is self.prelude_cmp[0] else (lambda p: p[0])
+            keys = [key(v) for v in a]
+            t = type(keys[0])
+            if ((t is int or t is str) and all(type(k) is t for k in keys)) or (
+                    t is float and all(type(k) is float and k == k for k in keys)):
+                a.sort(key=key)  # <=> is a total order here: every stable sort gives this order
+                return None
+        c = self.comparator(cmp)
+        src, dst, in_a, w = a, list(a), True, 1
+        while w < n:
+            for lo in range(0, n, 2 * w):
+                mid, hi = min(lo + w, n), min(lo + 2 * w, n)
+                i, j, k = lo, mid, lo
+                while i < mid and j < hi:
+                    if c(src[i], src[j]) == 1:
+                        dst[k] = src[j]
+                        j += 1
+                    else:
+                        dst[k] = src[i]
+                        i += 1
+                    k += 1
+                dst[k:k + mid - i] = src[i:mid]
+                k += mid - i
+                dst[k:k + hi - j] = src[j:hi]
+            src, dst, in_a, w = dst, src, not in_a, w * 2
+        if not in_a:
+            a[:] = src
+        return None
 
     def match(self, node, env):
         v = self.eval(node.subject, env)
