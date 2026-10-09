@@ -187,7 +187,8 @@ def cmd_train(a):
     m = I.init_model(a.vocab, c["dim"], c["n_layers"], c["n_heads"], c["ffn_dim"], a.seed)
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
-              err_dw=a.err_dw, params=a.params, lr=a.lr)
+              err_dw=a.err_dw, params=a.params, lr=a.lr, nolag=a.nolag, clip=a.clip, scale_group=a.scale_group,
+              scale_min=a.scale_min)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
     t0 = time.time()
@@ -215,10 +216,34 @@ def cmd_mlx(a):
         mx.set_default_device(mx.cpu)
     cfg = ModelConfig(**PRESETS[a.preset], vocab_size=a.vocab, ternary=True, latent_free=True,
                       compute_dtype="float32")
-    model = make_model(cfg, a.seed)
+    if a.init == "int":  # the integer trainer's init model (tern/intref_init.py), dequantized
+        from mlx.utils import tree_unflatten
+
+        from phase2.grad_compare import mlx_model
+        from tern import intref as R
+
+        c = I.PRESETS[a.preset]
+        M = R.IntModel(I.init_model(a.vocab, c["dim"], c["n_layers"], c["n_heads"], c["ffn_dim"], a.seed))
+        model = mlx_model(M, a.preset, a.vocab)
+        model.update(tree_unflatten([(k, w.astype(mx.int8)) for k, w in model.ternary_weights().items()]))
+        mx.eval(model.parameters())
+    else:
+        model = make_model(cfg, a.seed)
     total, warmup = a.steps, a.warmup
-    step_fn, state, _, _ = setup(model, acc="trit2", gamma=optim.cosine(a.gamma, total, warmup), tau=0.05,
-                                 beta=0.99, lr=optim.cosine(a.lr, total, warmup), wd=0.1)
+    if a.fparams == "adamw":
+        step_fn, state, lf, _ = setup(model, acc="trit2", gamma=optim.cosine(a.gamma, total, warmup), tau=0.05,
+                                      beta=0.99, lr=optim.cosine(a.lr, total, warmup), wd=0.1,
+                                      err_dw=a.err, err_dx=a.err)
+    else:  # phase2/train_intparams.py's simulation of the integer SR rule (float arithmetic)
+        from phase2 import train_intparams as TI
+
+        ns = argparse.Namespace(gamma=a.gamma, tau=0.05, beta=0.99, lr=a.lr, wd=0.1, embed_rule="sr", small_rule="sr",
+                                embed_bits=8, embed_norm="row", exact=False, seed=a.seed, ef_gamma=0.0,
+                                lion_mult=1.0, mom_q=0.5, beta1=0.9, beta2=0.99)
+        sr_step, state, lf, _, _, _ = TI.setup(model, ns, total, warmup)
+        ctx = next(iter(lf.layers.values()))._ctx
+        ctx["err_dw"], ctx["err_dx"] = a.err, a.err
+        step_fn = lambda x, y, t: sr_step(x, y, t)[0]  # noqa: E731
     mx.eval(state)
     tok = np.memmap(DATA / "train.bin", dtype=np.uint16, mode="r")
     val = np.memmap(DATA / "valid.bin", dtype=np.uint16, mode="r")
@@ -252,7 +277,9 @@ def cmd_mlx(a):
             evals.append(dict(step=t, val_loss=evaluate()))
             print(f"step {t:5d} | val {evals[-1]['val_loss']:.4f} | train {np.mean(losses[-20:]):.4f}", flush=True)
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
-    summary = dict(steps=total, tokens=total * a.batch * a.seq, train_s=t_train,
+    scales = {k: float(v.item()) for k, v in tree_flatten(model.parameters()) if k.endswith(".scale")}
+    print("scales:", " ".join(f"{k.split('.')[1]}.{k.split('.')[-2]}={v:.5f}" for k, v in scales.items()), flush=True)
+    summary = dict(steps=total, tokens=total * a.batch * a.seq, train_s=t_train, scales=scales,
                    tokens_per_s=total * a.batch * a.seq / t_train, n_params=n_params, val=evals,
                    last_train_loss=float(np.mean(losses[-20:])), device="cpu" if a.cpu else "gpu",
                    finite=all(math.isfinite(s) for s in losses))
@@ -317,12 +344,20 @@ def main():
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)
     t.add_argument("--params", type=int, default=S.HP.params, help="0: integer SR (default), 1: sign-SGD placeholder")
     t.add_argument("--lr", type=int, default=S.HP.lr, help="integer SR step size, Q32")
+    t.add_argument("--nolag", type=int, default=S.HP.nolag, help="SR normalizer: 1 no lag (default), 0 one-step lag")
+    t.add_argument("--clip", type=int, default=S.HP.clip, help="1: global gradient-norm clipping (default)")
+    t.add_argument("--scale-group", type=int, default=S.HP.scale_group,
+                   help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
+    t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
     t.add_argument("--timeout", type=int, default=10800)
     t.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     x = sub.choices["mlx"]
     x.add_argument("--gamma", type=float, default=3e-3)
     x.add_argument("--lr", type=float, default=1.5e-3)
     x.add_argument("--cpu", action="store_true")
+    x.add_argument("--init", default="mlx", choices=["mlx", "int"], help="MLX's own init, or the integer init model")
+    x.add_argument("--err", default="float", choices=["float", "int8"], help="stochastic int8 errors for dW and dx")
+    x.add_argument("--fparams", default="adamw", choices=["adamw", "sr"], help="float params: AdamW, or the SR simulation")
     g = sub.add_parser("generate")
     g.add_argument("--name", required=True)
     g.add_argument("prompts", nargs="*", default=["Once upon a time, there was a little", "Tom and Lily went to the"])

@@ -79,6 +79,31 @@ def test_fixed_point_matches_scalar_transcription(rule):
         assert st.P.tolist() == eP
 
 
+def test_no_lag_bounds_the_step():
+    """Without the lag a gradient spike is normalized by a mean square that includes it:
+    |z| <= 2^16 sqrt(c / (msq share)) ~ 11.3 2^16, while the lagged normalizer passes the spike through."""
+    for lag, bound in ((False, 12 * 1.5e-3 * 65536), (True, None)):
+        st = R.ParamState(np.full(1, 1 << 16), seed=1, rule="sr", f=16)
+        for _ in range(50):
+            R.update(st, np.array([1000]), LR, lag=lag)
+        p0 = int(st.P[0])
+        R.update(st, np.array([1000 * 1000]), LR, lag=lag)  # a 1000x spike
+        step = p0 - int(st.P[0])
+        if bound:
+            assert 0 < step <= bound
+        else:
+            assert step > 100 * 1.5e-3 * 65536
+
+
+def test_gmul_scales_the_gradient():
+    a = R.ParamState(np.full(8, 1 << 16), seed=2, rule="sr", f=16)
+    b = R.ParamState(np.full(8, 1 << 16), seed=2, rule="sr", f=16)
+    G = np.arange(-4, 4) * 1001
+    R.update(a, G, LR, lag=False, gmul=1 << 15)
+    R.update(b, (G + 1) >> 1, LR, lag=False)  # rshr(G / 2)
+    assert a.P.tolist() == b.P.tolist() and a.norm.r2 == b.norm.r2
+
+
 def test_sr_is_unbiased():
     n = 200000
     st = R.ParamState(np.full(n, 1 << 16), seed=7, rule="sr", f=16)
@@ -160,7 +185,11 @@ LRWD = round(1.5e-4 * 2**32)
 HP = {"emb_lion": [1, 0, LR * 7, LRWD, 1 << 17, 58982, 64881],
       "emb_sr": [0, 0, LR * 7, LRWD, 1 << 16, 58982, 64881],
       "gain_lion": [1, 16, LR, 0, 1 << 17, 58982, 64881],
-      "scale_sr": [0, 24, LR, 0, 1 << 16, 58982, 64881]}
+      "scale_sr": [0, 24, LR, 0, 1 << 16, 58982, 64881],
+      # optional [nolag, gmul]: normalizer without lag, gradient pre-multiplied (global clipping)
+      "emb_srnl": [0, 0, LR * 7, LRWD, 1 << 16, 58982, 64881, 1, 40000],
+      "gain_srnl": [0, 16, LR, 0, 1 << 16, 58982, 64881, 1, 65536],
+      "scale_lionnl": [1, 24, LR, 0, 1 << 17, 58982, 64881, 1, 123]}
 
 
 def make_case(d, rng):
@@ -169,7 +198,9 @@ def make_case(d, rng):
     Pe[1] = rng.integers(-20, 21, size=10)  # a row that will double
     cases = {"emb_lion": (Pe, e), "emb_sr": (Pe, e),
              "gain_lion": (rng.integers(50000, 80000, size=12), None),
-             "scale_sr": (rng.integers(100000, 300000, size=1), None)}
+             "scale_sr": (rng.integers(100000, 300000, size=1), None),
+             "emb_srnl": (Pe, e), "gain_srnl": (rng.integers(50000, 80000, size=12), None),
+             "scale_lionnl": (rng.integers(100000, 300000, size=3), None)}
     for name, (P, E) in cases.items():
         P = np.asarray(P, np.int64).reshape(-1)
         np.save(d / f"{name}_P.npy", P)
@@ -209,7 +240,8 @@ def reference(d):
               else R.ParamState(P, SEED, rule, f=hp[1]))
         st.m = np.load(d / f"{name}_M.npy").astype(np.int8).reshape(st.P.shape)
         for k in range(STEPS):
-            R.update(st, np.load(d / f"{name}_G{k}.npy").reshape(st.P.shape), *hp[2:])
+            extra = dict(lag=hp[7] == 0, gmul=hp[8]) if len(hp) == 9 else {}
+            R.update(st, np.load(d / f"{name}_G{k}.npy").reshape(st.P.shape), *hp[2:7], **extra)
         out[name] = st
     return out
 
@@ -225,7 +257,7 @@ def check(o, ref):
         assert r2 == st.norm.r2, name
         if name.startswith("emb"):
             assert np.load(o / f"{name}_E.npy").tolist() == st.e.tolist(), name
-    emb = [ref["emb_lion"], ref["emb_sr"]]
+    emb = [ref["emb_lion"], ref["emb_sr"], ref["emb_srnl"]]
     assert sum(s.n_up for s in emb) > 0 and sum(s.n_down for s in emb) > 0  # both renormalizations exercised
 
 

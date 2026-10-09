@@ -39,6 +39,12 @@ def main():
                    help="stochastic per-token quantization of the output error for dW (fused only)")
     p.add_argument("--err-dx", default="float", choices=["float", "int8"],
                    help="stochastic per-token quantization of the output error for dx (fused only)")
+    p.add_argument("--dw-frac", type=float, default=1.0,
+                   help="dW from a random fraction of the tokens, scaled by 1/frac (docs/dw_variants.md)")
+    p.add_argument("--dw-tern", default="none", choices=["none", "thresh", "stoch"],
+                   help="ternarize e and x before the dW outer product (docs/dw_variants.md)")
+    p.add_argument("--dw-every", type=int, default=1,
+                   help="update each layer's trits every k steps, staggered (docs/dw_variants.md)")
     p.add_argument("--gamma", type=float, default=3e-3)
     p.add_argument("--tau", type=float, default=0.05)
     p.add_argument("--beta", type=float, default=0.99)
@@ -72,7 +78,7 @@ def main():
     train_step, state, lf, opt = setup(
         model, acc=args.acc, gamma=optim.cosine(args.gamma, total, warmup), tau=args.tau, beta=args.beta,
         lr=optim.cosine(args.lr, total, warmup), wd=args.wd, err_dw=args.err_dw, err_dx=args.err_dx,
-        **MODES[args.mode])
+        dw_frac=args.dw_frac, dw_tern=args.dw_tern, dw_every=args.dw_every, **MODES[args.mode])
     mx.eval(state)
     step_count = mx.zeros((), mx.float32)
     rng = np.random.default_rng(args.seed)

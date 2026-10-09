@@ -1,0 +1,204 @@
+"""Interpreter vs compiler: programs that used to behave differently now behave the same.
+
+Each case runs `python -m tern f.tern` and `python -m tern.compiler f.tern --run` and compares
+stdout, stderr (the rendered diagnostic: position, source line, caret, hint) and the exit status.
+docs/LANGUAGE.md §26 lists the differences that remain.
+"""
+
+import json
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tern import compiler, parser as P
+from tern.diagnostics import check_source
+from tern.runtime import TernError
+
+pytestmark = pytest.mark.skipif(
+    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    reason="needs clang on Apple Silicon",
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run(args, cwd):
+    r = subprocess.run([sys.executable, "-m", *args], capture_output=True, text=True, timeout=120, cwd=cwd,
+                       env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+    return r.stdout, r.stderr, r.returncode
+
+
+def both(src, tmp_path):
+    """(interpreted, compiled) results as (stdout, stderr, exit status), after asserting they agree."""
+    (tmp_path / "prog.tern").write_text(src)
+    interp = run(["tern", "prog.tern"], tmp_path)
+    comp = run(["tern.compiler", "prog.tern", "--run"], tmp_path)
+    assert comp == interp, f"interpreted: {interp}\ncompiled: {comp}"
+    return interp
+
+
+# -- 1. float vector with a float scalar
+
+FLOATS_SCALAR = """\
+let v = floats_zeros(3)
+v[0] = 1.5
+v[2] = -2.25
+print((v * 2.0)[0])
+print((2.0 * v)[0], (v + 1.0)[0], (v - 1.0)[2], (v / 2.0)[0], (3.0 - v)[2], (3.0 / v)[0])
+let k = 0.5
+let u = k * v + v * k - 1.0
+print(u)
+print(3.0 / v)
+print(v / 0.0, 0.0 * (v / 0.0))
+fn scale(x: floats, s: float) {
+    return x * s
+}
+print(scale(v, 3.0), len(1.0 + v))
+"""
+
+
+def test_floats_scalar_ops(tmp_path):
+    out, err, code = both(FLOATS_SCALAR, tmp_path)
+    assert code == 0, err
+    assert out.splitlines()[:2] == ["3.0", "3.0 2.5 -3.25 0.75 5.25 2.0"]
+    assert "inf" in out and "nan" in out
+
+
+def test_floats_scalar_in_parallel_for(tmp_path):
+    src = ("let v = floats_zeros(4)\nlet w = floats_zeros(4)\nv[1] = 2.0\nlet s = v * 0.5\n"
+           "parallel for i in 0..4 {\n    w[i] = s[i] + 1.0\n}\nprint(w, s)\n")
+    out, err, code = both(src, tmp_path)
+    assert code == 0 and out.startswith("<floats [1, 2, 1, 1] len 4>"), (out, err)
+
+
+def test_ints_scalar_rejected_by_both(tmp_path):
+    (tmp_path / "prog.tern").write_text("let w = ints_zeros(3)\nprint((w * 2)[0])\n")
+    for args in (["tern", "prog.tern"], ["tern.compiler", "prog.tern", "--run"]):
+        out, err, code = run(args, tmp_path)
+        assert code == 1 and out == "" and "ints" in err and "int" in err and "loop over the elements" in err, err
+
+
+# -- 2. extern naming a missing C symbol: an error at the declaration in both, called or not
+
+@pytest.mark.parametrize("call", ["", "print(no_such_c_function(1))\n"])
+def test_missing_extern_symbol(tmp_path, call):
+    src = 'print("before")\nextern "c" fn no_such_c_function(a: int) -> int\n' + call
+    out, err, code = both(src, tmp_path)
+    assert code == 1 and out == ""
+    assert "prog.tern:2:12: error: cannot find C function 'no_such_c_function'" in err
+    assert "hint:" in err
+
+
+def test_missing_extern_library(tmp_path):
+    out, err, code = both('extern "no_such_lib_qq" fn f(a: int) -> int\nprint(1)\n', tmp_path)
+    assert code == 1 and "cannot load library 'no_such_lib_qq'" in err and "prog.tern:1:" in err
+
+
+def test_extern_found_in_named_library(tmp_path):
+    out, err, code = both('extern "m" fn cbrt(x: float) -> float\nprint(cbrt(27.0))\n', tmp_path)
+    assert (out, code) == ("3.0\n", 0), err
+
+
+def test_link_error_maps_extern_symbol():
+    """A link failure on an extern's symbol (normally caught earlier by dlsym) is the same TernError."""
+    prog = P.parse('extern fn zz_gone(a: int) -> int\nprint(1)\n')
+    r = subprocess.CompletedProcess([], 1, "", 'Undefined symbols for architecture arm64:\n  "_zz_gone", referenced from:\n')
+    with pytest.raises(TernError, match="cannot find C function 'zz_gone'") as e:
+        compiler.link_error(r, [], prog)
+    assert e.value.pos[0] == 1
+    r = subprocess.CompletedProcess([], 1, "", 'Undefined symbols:\n  "_other", referenced from:\n')
+    with pytest.raises(subprocess.CalledProcessError):
+        compiler.link_error(r, [], prog)
+
+
+# -- 3. element assignment on a string
+
+def test_string_element_assignment(tmp_path):
+    out, err, code = both('let s = "abc"\ns[0] = 65\nprint(s)\n', tmp_path)
+    assert code == 1 and out == ""
+    assert "prog.tern:2:2: error: strings are immutable; element assignment is not supported" in err
+    assert "hint: build a new string instead" in err
+
+
+# -- 4. floats in gpu loops: rejected by both with the compiler's message; CPU loops take floats
+
+GPU_FLOAT = "float values are not supported on the GPU (Metal has no f64)"
+
+
+@pytest.mark.parametrize("src, where, msg", [
+    ("let v = floats_zeros(4)\ngpu parallel for i in 0..4 {\n    v[i] = 1.5\n}\nprint(v[0])\n", "3:5", GPU_FLOAT),
+    ("print(1)\nlet out = ints_zeros(4)\ngpu parallel for i in 0..4 {\n    out[i] = int(2.5) + i\n}\n", "4:18", GPU_FLOAT),
+    ("let out = ints_zeros(4)\nlet s = 2.5\ngpu parallel for i in 0..4 {\n    let t = int(s)\n    out[i] = t\n}\n",
+     "4:17", GPU_FLOAT),
+    ("let xs = [1.5, 2.5]\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 {\n    out[i] = int(xs[i])\n}\n",
+     "4:20", GPU_FLOAT),
+    ("print(0)\nlet out = ints_zeros(4)\ngpu parallel for i in 0..4 {\n    out[i] = int(float(i))\n}\n", "4:23",
+     "float() is not supported on the GPU"),
+    ("let k = 1.5\nlet n = gpu parallel sum i in 0..4 {\n    i + int(k)\n}\nprint(n)\n", "3:13", GPU_FLOAT),
+    ("fn f() {\n    let out = ints_zeros(2)\n    gpu parallel for i in 0..2 { out[i] = int(0.5) }\n}\nprint(1)\n",
+     "3:47", GPU_FLOAT),
+    ("let t = tvec(['+', '-'])\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 {\n    out[i] = tvec_count(t, '+')\n}\n",
+     "4:24", "tvec_count() is not supported on the GPU"),
+    ("let v = floats_zeros(2)\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 {\n    out[i] = len(v)\n}\n",
+     "4:18", GPU_FLOAT),
+])
+def test_gpu_floats_rejected(tmp_path, src, where, msg):
+    out, err, code = both(src, tmp_path)
+    assert code == 1 and out == "", (out, err)
+    assert f"prog.tern:{where}: error: gpu parallel" in err and msg in err, err
+    assert "hint:" in err
+
+
+def test_cpu_parallel_floats_and_gpu_ints_run(tmp_path):
+    src = ("let v = floats_zeros(4)\nparallel for i in 0..4 {\n    v[i] = float(i) * 0.5\n}\n"
+           "let out = ints_zeros(4)\nlet xs = [1, 2, 3, 4]\ngpu parallel for i in 0..4 {\n    out[i] = abs(xs[i] - 3)\n}\n"
+           "print(v[3], out[0], out[3])\n")
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ("1.5 2 1\n", 0), err
+
+
+# -- 5. tern.check reports code-generation errors, with hints
+
+@pytest.mark.parametrize("src, msg", [
+    ("fn f(a, b, c, d, e, g, h, i, j) { return a + j }\nprint(f(1, 2, 3, 4, 5, 6, 7, 8, 9))\n",
+     "the compiler passes at most 8 arguments"),
+    ("let v = floats_zeros(4)\ngpu parallel for i in 0..4 { v[i] = 1.5 }\n", GPU_FLOAT),
+    ('extern fn no_such_c_function(a: int) -> int\n', "cannot find C function"),
+    ("let t = tvec(['+'])\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 { out[i] = tvec_count(t, '+') }\n",
+     "tvec_count() is not supported on the GPU"),
+])
+def test_check_reports_codegen_errors(tmp_path, src, msg):
+    diags = check_source(src)
+    assert diags and diags[0].severity == "error" and msg in diags[0].message, diags
+    assert diags[0].hint
+    f = tmp_path / "prog.tern"
+    f.write_text(src)
+    out, _, code = run(["tern.check", "prog.tern", "--json"], tmp_path)
+    assert code == 1 and msg in json.loads(out)[0]["message"]
+
+
+# -- 6. every compiled call passes at most 8 arguments (not only calls of nested functions)
+
+@pytest.mark.parametrize("src", [
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nprint(1)\nlet x = f(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+    "fn outer() {\n    fn f(a, b, c, d, e, g, h, i, j) { return a }\n    return f(1, 2, 3, 4, 5, 6, 7, 8, 9)\n}\n"
+    "print(1)\nlet x = outer()\n",
+    "type R = R(int, int, int, int, int, int, int, int, int)\nprint(1)\nlet r = R(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+])
+def test_nine_arguments_is_a_compile_error(tmp_path, src):
+    (tmp_path / "prog.tern").write_text(src)
+    assert run(["tern", "prog.tern"], tmp_path)[::2] == ("1\n", 0)  # documented difference (§26)
+    out, err, code = run(["tern.compiler", "prog.tern", "--run"], tmp_path)
+    assert code == 1 and "at most 8 arguments" in err and "group them" in err
+
+
+# -- fuzz findings (tests/test_fuzz_findings.py): recursion too deep for either stack
+
+def test_stack_overflow_same_error(tmp_path):
+    src = "fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nprint(r(20000))\nprint(r(5000000))\n"
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ("20000\n", 1) and "stack overflow (recursion too deep)" in err, err

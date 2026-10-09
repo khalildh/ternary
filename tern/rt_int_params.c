@@ -97,9 +97,13 @@ static void mult(const ints_t *s, int64_t k, int64_t eta, int64_t *K, int64_t *S
 }
 
 int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t *G, const ints_t *hp) {
-    if (hp->len != 7) fail("hp = [rule, f, lr, lrwd, eta, b1, b2]");
+    if (hp->len != 7 && hp->len != 9) fail("hp = [rule, f, lr, lrwd, eta, b1, b2] or [..., nolag, gmul]");
     int64_t rule = hp->v[0], f = hp->v[1], lr = hp->v[2], lrwd = hp->v[3], eta = hp->v[4], b1 = hp->v[5],
             b2 = hp->v[6];
+    // optional: nolag = 1 folds this step's mean square in before normalizing (no lag); gmul (Q16)
+    // multiplies the gradient first (global gradient clipping, computed by the caller)
+    int64_t nolag = hp->len == 9 ? hp->v[7] : 0, gmul = hp->len == 9 ? hp->v[8] : ONE;
+    if (nolag != 0 && nolag != 1) fail("nolag must be 0 or 1");
     if (rule != 0 && rule != 1) fail("rule must be 0 (sr) or 1 (lion)");
     int64_t rows = E->len, groups = rows ? rows : 1, n = P->len;
     if (S->len != HDR + 2 * groups) fail("state has the wrong number of groups");
@@ -121,22 +125,29 @@ int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t
     for (int64_t i = 0; i < n; i++)
         if (G->v[i] >= (int64_t)1 << 31 || G->v[i] <= -((int64_t)1 << 31)) fail("gradient must fit int32");
     if (!(lr >= 0 && lr < (int64_t)1 << 31 && lrwd >= 0 && lrwd < (int64_t)1 << 31 && eta > 0 &&
-          eta < (int64_t)1 << 31 && b1 >= 0 && b1 <= ONE && b2 >= 0 && b2 <= ONE))
+          eta < (int64_t)1 << 31 && b1 >= 0 && b1 <= ONE && b2 >= 0 && b2 <= ONE && gmul >= 0 && gmul <= ONE))
         fail("hyper-parameter out of range");
+    const int64_t *Gv = G->v;
+    int64_t *Gm = NULL;
+    if (gmul != ONE) {  // rshr(G gmul, 16)
+        Gm = malloc(sizeof(int64_t) * (size_t)n);
+        for (int64_t i = 0; i < n; i++) Gm[i] = (G->v[i] * gmul + (1 << 15)) >> 16;
+        Gv = Gm;
+    }
     if (rule == 0) eta = ONE;
 
     u128 *msq = malloc(sizeof(u128) * (size_t)groups);
     for (int64_t k = 0; k < groups; k++) {
         u128 ss = 0;
         for (int64_t j = 0; j < cols; j++) {
-            int64_t g = G->v[k * cols + j];
+            int64_t g = Gv[k * cols + j];
             ss += (u128)(g * g);
         }
         msq[k] = (ss << 8) / (u128)cols;
     }
     int64_t t = S->v[0] + 1;
     S->v[0] = t;
-    if (t == 1) fold(S, msq, groups);
+    if (t == 1 || nolag) fold(S, msq, groups);
     uint64_t seed = (uint64_t)S->v[2];
     uint32_t key = lowbias32((uint32_t)seed ^ lowbias32((uint32_t)t)) ^ (uint32_t)(seed >> 32);
 
@@ -152,7 +163,7 @@ int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t
         int64_t vmax = 0;
         for (int64_t j = 0; j < cols; j++) {
             int64_t i = k * cols + j, p = P->v[i];
-            int64_t z = sat32((G->v[i] * K) >> Sh);
+            int64_t z = sat32((Gv[i] * K) >> Sh);
             uint32_t hh = h[j] = lowbias32((uint32_t)i + key);
             int64_t d;
             if (rule == 1) {
@@ -190,8 +201,8 @@ int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t
             P->v[k * cols + j] = clip(v[j], lim);
         }
     }
-    if (t >= 2) fold(S, msq, groups);
+    if (t >= 2 && !nolag) fold(S, msq, groups);
     S->v[3] += clips, S->v[4] += n_up, S->v[5] += n_down;
-    free(msq), free(v), free(h);
+    free(msq), free(v), free(h), free(Gm);
     return clips;
 }

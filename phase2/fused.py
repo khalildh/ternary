@@ -124,6 +124,44 @@ def _bitlinear_vjp(x, scale, w, cot, dtype, err_dw="float", err_dx="float"):
     return dx, dscale, dw
 
 
+def ternary_threshold(v):
+    """Deterministic per-tensor ternarization: sign(v) where |v| > 0.5 * mean|v|, else 0 (codes only)."""
+    a = mx.abs(v)
+    return mx.where(a > 0.5 * mx.mean(a), mx.sign(v), 0.0)
+
+
+def cheap_dw(x, cot, out, scale, dtype, frac=1.0, tern="none"):
+    """Cheaper approximations of dW = sum_t e_t (x) xq_t for the dW-cost study (docs/dw_variants.md).
+
+    frac < 1: a fresh random subset of round(frac * N) of the N tokens (independent per layer and
+        step), scaled by 1/frac (irrelevant to the trit update, which divides g by its running RMS).
+    tern: "thresh" ternarizes e and xq with ternary_threshold (pure add/subtract, no scales);
+        "stoch" uses unbiased per-token stochastic ternary codes with their absmax scales for both.
+    dscale is exact in every case: sum(g * w) = sum_t e_t . (xq_t w^T) = sum(cot * out) / scale,
+    which needs only the forward output (O(N * out)), not dW. Returns (g as float32, dscale)."""
+    out_dim, in_dim = cot.shape[-1], x.shape[-1]
+    e = cot.reshape(-1, out_dim)
+    xq = quantize_activations(x.astype(mx.float32)).reshape(-1, in_dim)
+    if frac < 1.0:
+        n = e.shape[0]
+        k = max(1, round(frac * n))
+        idx = mx.argsort(mx.random.uniform(shape=(n,)))[:k]
+        e, xq = e[idx], xq[idx]
+    if tern == "thresh":
+        e, xq = ternary_threshold(e.astype(mx.float32)), ternary_threshold(xq)
+    elif tern == "stoch":
+        ce, se = stochastic_ternary(e.astype(mx.float32))
+        cx, sx = stochastic_ternary(xq)
+        e, xq = ce * se, cx * sx
+    else:
+        assert tern == "none", tern
+    g = (e.astype(dtype).T @ xq.astype(dtype)).astype(mx.float32)
+    if frac < 1.0:
+        g = g / frac
+    dscale = (mx.sum(cot.astype(mx.float32) * out.astype(mx.float32)) / scale.astype(mx.float32)).reshape(scale.shape)
+    return g, dscale
+
+
 class LatentFreeState:
     """Per-BitLinear LatentFree state (accumulator, running mean of g^2) and hyperparameters."""
 
@@ -164,13 +202,26 @@ class FusedLinear(Linear):
             if ctx.get("order", True):  # not before the backward pass reaches this layer
                 (w,) = mx.depends([trit], cot)
             w = w.astype(dtype)  # transient float copy, this layer only
-            if ctx.get("manual", True):
+            frac, tern, every = ctx.get("dw_frac", 1.0), ctx.get("dw_tern", "none"), ctx.get("dw_every", 1)
+            cheap = frac < 1.0 or tern != "none"
+            if cheap:  # dW-cost study: approximate dW, exact dx and dscale
+                assert ctx.get("err_dw", "float") == "float" and ctx.get("manual", True)
+                dx, _, _ = _bitlinear_vjp(x, scale, w, cot[0], dtype, "float", ctx.get("err_dx", "float"))
+                g, dscale = cheap_dw(x, cot[0], outputs[0] if isinstance(outputs, list) else outputs,
+                                     scale, dtype, frac, tern)
+                dw = (g * scale).astype(w.dtype)
+            elif ctx.get("manual", True):
                 dx, dscale, dw = _bitlinear_vjp(x, scale, w, cot[0], dtype, ctx.get("err_dw", "float"),
                                                 ctx.get("err_dx", "float"))
             else:
                 assert ctx.get("err_dw", "float") == ctx.get("err_dx", "float") == "float"
                 _, (dx, dscale, dw) = mx.vjp(lambda a, s, b: _bitlinear(a, s, b, dtype), [x, scale, w], cot)
             new = ctx["lf"].update(self._name, trit, dw, ctx["t"], ctx["gam"])
+            if every > 1:  # layer i updates only on steps t with (t + i) % every == 0 (staggered)
+                lf = ctx["lf"]
+                on = mx.remainder(ctx["t"] + self._idx, every) == 0
+                old = (trit, lf.acc[self._name], lf.g2[self._name])
+                new = tuple(mx.where(on, a, b) for a, b in zip(new, old))
             ctx["new"][self._name] = new
             if ctx.get("order", True):
                 dx = mx.depends(dx, [*new, dscale])  # dscale reads dW too: compute it now
@@ -186,21 +237,25 @@ class FusedLinear(Linear):
 def fuse(model, lf):
     """Turn every latent-free BitLinear of `model` into a FusedLinear sharing one context."""
     ctx = {"lf": lf, "new": {}}
-    for name, m in model.bitlinears().items():
+    for i, (name, m) in enumerate(sorted(model.bitlinears().items())):
         assert m.ternary == "latent_free", name
         m.__class__ = FusedLinear
         object.__setattr__(m, "_name", name)
+        object.__setattr__(m, "_idx", i)
         object.__setattr__(m, "_ctx", ctx)
     return ctx
 
 
 def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, fused=True, order=True,
-          compile=True, err_dw="float", err_dx="float"):
+          compile=True, err_dw="float", err_dx="float", dw_frac=1.0, dw_tern="none", dw_every=1):
     """Build a latent-free Phase 2 training step for `model` (already int8 trits).
 
     gamma, lr: schedules (callables of the step) for the trit accumulator and the AdamW float params.
     err_dw, err_dx: quantization of each BitLinear's output error for dW ("float", "int8",
     "ternary") and for dx ("float", "int8"); fused mode only (see _bitlinear_vjp).
+    dw_frac, dw_tern, dw_every: cheaper-dW variants (fused only; see cheap_dw and
+    docs/dw_variants.md): token subsampling, ternary e and x, and updating each layer's trits
+    only every k steps (staggered). The defaults are the exact baseline.
     Returns (train_step(x, y, t) -> loss, state list to mx.eval, LatentFreeState, AdamW).
     """
     lf = LatentFreeState(model, acc, gamma, tau, beta)
@@ -218,6 +273,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
         ctx = fuse(model, lf)
         ctx["order"] = order
         ctx["err_dw"], ctx["err_dx"] = err_dw, err_dx
+        ctx["dw_frac"], ctx["dw_tern"], ctx["dw_every"] = dw_frac, dw_tern, dw_every
 
         def loss_f(fparams, x, y):
             model.update(fparams)
@@ -238,6 +294,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
             return loss
     else:  # phase2/train.py's train_step
         assert err_dw == err_dx == "float", "error quantization needs the fused step"
+        assert dw_frac == 1.0 and dw_tern == "none" and dw_every == 1, "dW variants need the fused step"
         cdtype = next(iter(lf.layers.values())).dtype
 
         def loss_with(fparams, w, x, y):

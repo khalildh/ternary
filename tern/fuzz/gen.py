@@ -46,8 +46,6 @@ DEFAULT = [f for f in FEATURES if f not in DEFAULT_OFF]
 # Known, already-reported mismatches the generator can steer around (--avoid), so a campaign
 # keeps finding new bugs instead of rediscovering these. See tests/test_fuzz_findings.py.
 KNOWN = {
-    "int-big-float": "int(x) of a float >= 2^127: compiled saturates (clamp the argument)",
-    "nan-compare": "the interpreter compares nan as equal to everything (nan == nan is true); compiled is IEEE (keep products finite)",
 }
 
 INT_MAX = (3**40 - 1) // 2
@@ -577,10 +575,7 @@ class Gen:
             add(1, lambda: Expr("int", "abs(", E("int"), ")"))
             add(1, lambda: Expr("int", f"{rng.choice(['min', 'max'])}(", E("int"), ", ", E("int"), ")"))
             add(1, lambda: Expr("int", "int(", E("trit"), ")"), "logic")
-            if "int-big-float" in self.avoid:
-                add(1, lambda: Expr("int", self.use("fz_fint") + "(", E("float"), ")"), "float")
-            else:
-                add(1, lambda: Expr("int", "int(", E("float"), ")"), "float")
+            add(1, lambda: Expr("int", "int(", E("float"), ")"), "float")
             for nt in NUMS:
                 if not self.pure:
                     add(1, lambda nt=nt: Expr("int", "int(", E(nt), ")"), "numbers")
@@ -605,10 +600,7 @@ class Gen:
                     P.append((2, pidx))
         elif ty == "float":
             for op in ["+", "-", "*"]:
-                if op == "*" and "nan-compare" in self.avoid:
-                    add(3, lambda: Expr("float", self.use("fz_fmul") + "(", E("float"), ", ", E("float"), ")"))
-                else:
-                    add(3, lambda op=op: self.bin("float", E("float"), op, E("float")))
+                add(3, lambda op=op: self.bin("float", E("float"), op, E("float")))
             add(2, lambda: self.bin("float", E("float"), "/", Expr("float", rng.choice(["2.0", "3.0", "0.5", "10.0", "7.0", "(0.0 - 4.0)"]))))
             add(1, lambda: Expr("float", "(", E("float"), " / (abs(", E("float"), ") + 1.0))"))
             add(1, lambda: Expr("float", "(-", E("float"), ")"))
