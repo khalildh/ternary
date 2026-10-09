@@ -17,7 +17,7 @@ every product bounded below 2^63. One extra rounding helper:
 
 | quantity | format | width |
 |---|---|---|
-| gradient of any activation (`dlogits`, `dh`, `dx`, `dQ`, …) | **Q24** (`F_D = 24`) | int32, saturating, counted |
+| gradient of any activation (`dlogits`, `dh`, `dx`, `dQ`, …) | **Q24** (`F_D = 24`) | int32, saturating symmetrically to ±(2³¹ − 1) (`sat32` below; never −2³¹, so every saturated value is a valid error-quantizer input), counted |
 | embedding gradient `dE`, norm-gain gradients `dg` (summed over tokens) | Q24 | int64, not saturated |
 | SiLU′ table | Q14 over the Q11 int16 index (65536 entries) | int16 |
 | int8 errors for dx (`iqerr8`) | q ∈ [−127, 127] + per-token max `m` (Q24): value = q·m/127 | int8 + int |
