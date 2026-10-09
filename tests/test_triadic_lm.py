@@ -2,7 +2,9 @@
 (triadic/train_memory.py's LM): a randomly initialized model with ternary codes and one with float codes
 is exported with triadic/export_lm.py; tern's greedy tokens equal MLX's and its logits agree to float32
 rounding; interpreted and compiled output are identical. Online cube writes (`triadic_lm DIR learn ...`)
-equal the numpy reference on MLX's per-token pieces (losses and the written cube)."""
+equal the numpy reference on MLX's per-token pieces (losses and the written cube). Integer memories
+(TRIADIC_INT=16: int32 cubes, take_wsum / scatter_wadd, stochastic rounding) stay within 0.01 of float, the
+same in both implementations."""
 
 import json
 import platform
@@ -92,3 +94,33 @@ def test_cube_writes_match_reference(tmp_path):
         assert c.returncode == 0, c.stderr
         assert c.stdout == r.stdout
         assert np.array_equal(np.load(out / "tern_learn.npy"), got)
+
+
+def test_integer_memories(tmp_path):
+    import os
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    rng = np.random.default_rng(6)
+    np.save(out / "new.npy", rng.integers(0, 50, (2, 12)))
+    np.save(out / "old.npy", rng.integers(0, 50, (2, 12)))
+    argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "1"]
+
+    def tern(f):
+        r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv], capture_output=True, text=True,
+                           timeout=900, cwd=ROOT, env={**os.environ, "TRIADIC_INT": str(f)})
+        assert r.returncode == 0, r.stderr
+        return r.stdout, np.load(out / "tern_learn.npy")
+    _, flt = tern(0)
+    text, got = tern(16)
+    assert np.abs(got - flt).max() < 0.01, (got, flt)
+    assert got[2] < got[0] - 0.05                    # learned with integer writes
+    if not needs_arm64.args[0]:
+        exe = tmp_path / "triadic_lm"
+        build(PROG.read_text(), exe, PROG)
+        c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), *argv], capture_output=True, text=True,
+                           timeout=400, env={**os.environ, "TRIADIC_INT": "16"})
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == text
+        assert np.array_equal(np.load(out / "tern_learn.npy"), got)   # bit for bit

@@ -502,10 +502,27 @@ numpy on MLX's per-token pieces): losses within 4e-7, the written cube within 2.
 0.13). 18 s compiled for ~4000 token steps, mostly the softmax (a scalar `exp` loop over 8192 logits).
 `tests/test_triadic_lm.py::test_cube_writes_match_reference`.
 
+## 20. Integer memories in the tern model (`TRIADIC_INT=F`)
+
+Every cube of the model (the mixing layers' per-token cubes and the FFN cubes) as an int32 triadic memory in
+fixed point (value = int / 2^F). The codes are ternary, so a read is `take_wsum` over the active pairs and a
+write is `scatter_wadd` of the update, stochastically rounded (`cast_sr`). Projections stay float32.
+
+| cubes | loss new / old | generated (20) | after 2 passes of writes (η 0.1): new / old |
+|---|---|---|---|
+| float32 | 5.7201 / 5.6891 | MLX's | 4.413 / 5.712 |
+| int32, F = 16 | 5.7201 / 5.6895 | identical | 4.413 / 5.713 |
+| F = 12 | 5.7218 / 5.6825 | identical | 4.430 / 5.714 |
+| F = 8 | 5.7245 / 5.7215 | identical | 4.650 / 5.726 |
+
+At F = 16 the integer memories are indistinguishable from float, including learning; at F = 8 the reads
+still cost < 0.03 and learning still works (stochastic rounding), coarser. `tests/test_triadic_lm.py::
+test_integer_memories` (within 0.01 of float, interpreted == compiled bit for bit).
+
 ## Open
 
-- The model in tern with integer arithmetic (the integer spec's formats); writes into the deeper
-  cubes (needs the backward pass through the layers above); a vectorized float exp for the softmax.
+- Integer projections (BitLinear / int8, the repo's integer spec) so the whole forward is integer;
+  writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
   the ternary codes instead of STE + Adam, compare to a small neural trigram model of equal size.

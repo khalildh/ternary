@@ -90,14 +90,81 @@ fn outer(a: tensor[float32, 1], b: tensor[float32, 1]) -> tensor[float32, 1] {
     return reshape(reshape(a, [len(a), 1]) * reshape(b, [1, len(b)]), [len(a) * len(b)])
 }
 
+# ---------------------------------------------------------------- integer memories (TRIADIC_INT=F)
+# With TRIADIC_INT=F (> 0) every cube is an int32 triadic memory in fixed point (value = int / 2^F): the
+# codes are ternary, so a read is take_wsum over the active pairs (x_i, y_j) with weights sign_i·sign_j, and a
+# write is scatter_wadd of the update, stochastically rounded (cast_sr, a fixed PRNG stream) so small
+# corrections are not lost. The projections stay float32.
+
+let INT_F = 0
+if has_env("TRIADIC_INT") { INT_F = parse_int(env("TRIADIC_INT")) }
+let QS = 1.0
+for _ in 0..INT_F { QS = QS * 2.0 }
+if INT_F > 0 {
+    if MIX_TERN == false | FFN_TERN == false { panic("TRIADIC_INT needs a model with ternary codes (tri-tern)") }
+}
+let CTR = [0]          # the cast_sr counter: one stream for the whole run
+let SEED = 11
+
+# The active pairs of two ternary codes (values ±s or 0): cube rows i·n + j and weights sign_i·sign_j as
+# (1, K) int64 tensors, K, and the common scale |a_i|·|b_j|.
+type Pairs = { idx: tensor[int64, 2], w: tensor[int64, 2], k: int, scale: float }
+fn pairs(a: tensor[float32, 1], b: tensor[float32, 1]) -> Pairs {
+    let av = to_floats(a)
+    let bv = to_floats(b)
+    let n = len(bv)
+    let idx = []
+    let w = []
+    let sa = 0.0
+    let sb = 0.0
+    for i in 0..len(av) {
+        if av[i] != 0.0 {
+            sa = abs(av[i])
+            for j in 0..n {
+                if bv[j] != 0.0 {
+                    sb = abs(bv[j])
+                    push(idx, i * n + j)
+                    if (av[i] > 0.0) == (bv[j] > 0.0) { push(w, 1) } else { push(w, -1) }
+                }
+            }
+        }
+    }
+    if len(idx) == 0 { return Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, scale: 0.0 } }
+    return Pairs { idx: tensor([idx], "int64"), w: tensor([w], "int64"), k: len(idx), scale: sa * sb }
+}
+
+# Read: Σ_pairs w · cube[row] in real units (0 without pairs).
+fn read_int(cube: tensor[int32, 2], pr: Pairs) -> tensor[float32, 1] {
+    if pr.k == 0 { return zeros("float32", [shape(cube)[1]]) }
+    return cast(take_wsum(cube, pr.idx, pr.w)[0], "float32") * (pr.scale / QS)
+}
+# Write: cube[row] += w · scale · u for every pair (u in real units), stochastically rounded.
+fn write_int(cube: tensor[int32, 2], pr: Pairs, u: tensor[float32, 1]) -> tensor[int32, 2] {
+    if pr.k == 0 { return cube }
+    CTR[0] = CTR[0] + 1
+    let q = cast_sr(reshape(u * (pr.scale * QS), [1, len(u)]), "int64", SEED, CTR[0])
+    return scatter_wadd(cube, pr.idx, pr.w, q)
+}
+
+let CI = []            # the FFN cubes as integers (TRIADIC_INT), rounded once at load
+if INT_F > 0 {
+    for l in 0..NL { push(CI, cast(LAYERS[l].c * QS, "int32")) }
+}
+
 # ---------------------------------------------------------------- recurrent state
 
 let S = []         # S[l][h]: the cube of head h in layer l, (DK*DK, DH)
+let SI = []        # SI[l][h]: the same as an int32 cube (TRIADIC_INT)
 let HPREV = []     # HPREV[l]: the previous token's normed input to layer l's mixing layer
 for l in 0..NL {
     let heads = []
-    for h in 0..H { push(heads, zeros("float32", [DK * DK, DH])) }
+    let iheads = []
+    for h in 0..H {
+        push(heads, zeros("float32", [DK * DK, DH]))
+        push(iheads, zeros("int32", [DK * DK, DH]))
+    }
     push(S, heads)
+    push(SI, iheads)
     push(HPREV, zeros("float32", [D]))
 }
 let EPREV = [zeros("float32", [D])]   # the previous token's embedding (zeros before the first token)
@@ -105,10 +172,14 @@ let EPREV = [zeros("float32", [D])]   # the previous token's embedding (zeros be
 # The last layer's FFN code x ⊗ y (FK*FK) and the final residual x (D) of the latest step, for learning.
 let LAST_XY = [zeros("float32", [FK * FK])]
 let LAST_X = [zeros("float32", [D])]
+let LAST_PAIRS = [Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, scale: 0.0 }]
 
 fn reset_state() {
     for l in 0..NL {
-        for h in 0..H { S[l][h] = zeros("float32", [DK * DK, DH]) }
+        for h in 0..H {
+            S[l][h] = zeros("float32", [DK * DK, DH])
+            SI[l][h] = zeros("int32", [DK * DK, DH])
+        }
         HPREV[l] = zeros("float32", [D])
     }
     EPREV[0] = zeros("float32", [D])
@@ -133,6 +204,14 @@ fn step(token) {
         let o = zeros("float32", [H, DH])
         for hh in 0..H {
             let beta = 1.0 / (1.0 + exp(0.0 - z[hh]))
+            if INT_F > 0 {
+                let pk = pairs(kx[hh], ky[hh])
+                let icube = SI[l][hh]
+                icube = write_int(icube, pk, (v[hh] - read_int(icube, pk)) * beta)   # delta-rule write
+                SI[l][hh] = icube
+                o[hh] = rmsnorm(read_int(icube, pairs(qx[hh], qy[hh])), L.o_norm)
+                continue
+            }
             let ab = outer(kx[hh], ky[hh])
             let cube = S[l][hh]
             let est = ab @ cube                                             # read(x, y)
@@ -144,9 +223,15 @@ fn step(token) {
         x = x + linear(reshape(o, [D]), L.o)
         let h2 = rmsnorm(x, L.mlp_norm)
         let y = code(linear(h2, L.y), FFN_TERN)
-        let xy = outer(f, y)
-        x = x + (xy @ LAYERS[l].c) * SQRT_D
-        if l == NL - 1 { LAST_XY[0] = xy }
+        if INT_F > 0 {
+            let pf = pairs(f, y)
+            x = x + read_int(CI[l], pf) * SQRT_D
+            if l == NL - 1 { LAST_PAIRS[0] = pf }
+        } else {
+            let xy = outer(f, y)
+            x = x + (xy @ LAYERS[l].c) * SQRT_D
+            if l == NL - 1 { LAST_XY[0] = xy }
+        }
     }
     LAST_X[0] = x
     return rmsnorm(x, NORM) @ transpose(E)
@@ -176,6 +261,10 @@ fn write_cube(dlogits: tensor[float32, 1], eta) {
     let gd = (dlogits @ E) * NORM
     let r = 1.0 / sqrt(tsum(x * x) / float(D) + 0.00001)
     let dx = (gd - x * (r * r * tsum(x * gd) / float(D))) * r
+    if INT_F > 0 {
+        CI[NL - 1] = write_int(CI[NL - 1], LAST_PAIRS[0], dx * (0.0 - eta * SQRT_D))
+        return
+    }
     let L = LAYERS[NL - 1]
     let c = L.c - reshape(LAST_XY[0], [FK * FK, 1]) @ reshape(dx * (eta * SQRT_D), [1, D])
     LAYERS[NL - 1] = Layer { c: c, ..L }
@@ -220,7 +309,9 @@ if arg(1, "") == "learn" {
         print(format("pass {}: while writing {}, after: new {} old {}", k + 1, during, losses[2 * k + 2], losses[2 * k + 3]))
     }
     save_tensor(DIR + "/tern_learn.npy", tensor_of(losses))
-    save_tensor(DIR + "/tern_c.npy", LAYERS[NL - 1].c)
+    if INT_F > 0 { save_tensor(DIR + "/tern_c.npy", cast(CI[NL - 1], "float32") * (1.0 / QS)) } else {
+        save_tensor(DIR + "/tern_c.npy", LAYERS[NL - 1].c)
+    }
 } else {
     let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
     let total = len(prompt) + N_NEW
