@@ -1,0 +1,361 @@
+# JSON (RFC 8259): parse text into a Json value, query it, and write it back.
+#
+#   import json
+#   let v = unwrap(json.read("data/tokenizer.json"))     # Result[Json, str]
+#   let model = unwrap(json.get(v, "model"))              # Option[Json]
+#   print(json.dump(json.parse("[1, 2.5, \"a\"]")?))
+#
+# Numbers without a fraction or exponent are JInt (when they fit the int range), others JFloat.
+# Object members keep their order (a list of (key, value) pairs; duplicate keys are kept, `get`
+# finds the first). Strings are decoded (escapes, \uXXXX with surrogate pairs) into str, which
+# can't hold NUL: "\u0000" is an error. Parsing works on bytes, so it is linear in the input.
+
+type Json = JNull | JBool(logic) | JInt(int) | JFloat(float) | JStr(str) | JArr(list[Json]) | JObj(list[(str, Json)])
+
+fn _ints_of(xs) {
+    let v = ints_zeros(len(xs))
+    for i in 0..len(xs) { v[i] = xs[i] }
+    return v
+}
+
+fn _slice(b, lo, hi) {
+    let v = ints_zeros(hi - lo)
+    for i in lo..hi { v[i - lo] = b[i] }
+    return v
+}
+
+fn _err(b, at, msg) {
+    return Err(format("json: {} at byte {}", msg, at))
+}
+
+fn _skip_ws(b, pos) {
+    let i = pos[0]
+    while i < len(b) {
+        let c = b[i]
+        if c != 32 & c != 9 & c != 10 & c != 13 { break }
+        i = i + 1
+    }
+    pos[0] = i
+}
+
+fn _hex(c) {
+    if c >= 48 & c <= 57 { return c - 48 }
+    if c >= 97 & c <= 102 { return c - 87 }
+    if c >= 65 & c <= 70 { return c - 55 }
+    return -1
+}
+
+fn _hex4(b, i) {
+    if i + 4 > len(b) { return -1 }
+    let v = 0
+    for k in 0..4 {
+        let h = _hex(b[i + k])
+        if h < 0 { return -1 }
+        v = v * 16 + h
+    }
+    return v
+}
+
+# append the UTF-8 encoding of code point cp to the byte list out
+fn _utf8(out, cp) {
+    if cp < 128 {
+        push(out, cp)
+    } else if cp < 2048 {
+        push(out, 192 + _fdiv(cp, 64))
+        push(out, 128 + _mod(cp, 64))
+    } else if cp < 65536 {
+        let q = _fdiv(cp, 64)
+        push(out, 224 + _fdiv(q, 64))
+        push(out, 128 + _mod(q, 64))
+        push(out, 128 + _mod(cp, 64))
+    } else {
+        let q = _fdiv(cp, 64)
+        let q2 = _fdiv(q, 64)
+        push(out, 240 + _fdiv(q2, 64))
+        push(out, 128 + _mod(q2, 64))
+        push(out, 128 + _mod(q, 64))
+        push(out, 128 + _mod(cp, 64))
+    }
+}
+
+# floor division and non-negative remainder for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn _fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn _mod(a, b) { return a - b * _fdiv(a, b) }
+
+# a string starting at the opening quote b[pos[0]]
+fn _string(b, pos) {
+    let i = pos[0] + 1
+    let out = []
+    while true {
+        if i >= len(b) { return _err(b, pos[0], "unterminated string") }
+        let c = b[i]
+        if c == 34 { break }
+        if c < 32 { return _err(b, i, "control character in string") }
+        if c == 92 {
+            if i + 1 >= len(b) { return _err(b, i, "unterminated string") }
+            let e = b[i + 1]
+            i = i + 2
+            if e == 34 | e == 92 | e == 47 {
+                push(out, e)
+            } else if e == 98 {
+                push(out, 8)
+            } else if e == 102 {
+                push(out, 12)
+            } else if e == 110 {
+                push(out, 10)
+            } else if e == 114 {
+                push(out, 13)
+            } else if e == 116 {
+                push(out, 9)
+            } else if e == 117 {
+                let cp = _hex4(b, i)
+                if cp < 0 { return _err(b, i, "bad \\u escape") }
+                i = i + 4
+                if cp >= 55296 & cp < 56320 {
+                    # high surrogate: a low one must follow
+                    let lo = -1
+                    if i + 1 < len(b) {
+                        if b[i] == 92 & b[i + 1] == 117 { lo = _hex4(b, i + 2) }
+                    }
+                    if lo < 56320 | lo >= 57344 { return _err(b, i, "lone surrogate in \\u escape") }
+                    cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                    i = i + 6
+                } else if cp >= 56320 & cp < 57344 {
+                    return _err(b, i, "lone surrogate in \\u escape")
+                }
+                if cp == 0 { return _err(b, i, "\\u0000 (strings can't hold NUL)") }
+                _utf8(out, cp)
+            } else {
+                return _err(b, i - 1, "bad escape")
+            }
+        } else {
+            push(out, c)
+            i = i + 1
+        }
+    }
+    pos[0] = i + 1
+    let v = _ints_of(out)
+    return Ok(bytes_str(v))
+}
+
+fn _is_digit(c) { return c >= 48 & c <= 57 }
+
+fn _number(b, pos) {
+    let start = pos[0]
+    let i = start
+    let integral = true
+    if i < len(b) {
+        if b[i] == 45 { i = i + 1 }
+    }
+    let d0 = i
+    while i < len(b) {
+        if _is_digit(b[i]) == false { break }
+        i = i + 1
+    }
+    if i == d0 { return _err(b, start, "bad number") }
+    if i - d0 > 1 & b[d0] == 48 { return _err(b, start, "leading zero in number") }
+    if i < len(b) {
+        if b[i] == 46 {
+            integral = false
+            i = i + 1
+            let f0 = i
+            while i < len(b) {
+                if _is_digit(b[i]) == false { break }
+                i = i + 1
+            }
+            if i == f0 { return _err(b, start, "bad number") }
+        }
+    }
+    if i < len(b) {
+        if b[i] == 101 | b[i] == 69 {
+            integral = false
+            i = i + 1
+            if i < len(b) {
+                if b[i] == 43 | b[i] == 45 { i = i + 1 }
+            }
+            let e0 = i
+            while i < len(b) {
+                if _is_digit(b[i]) == false { break }
+                i = i + 1
+            }
+            if i == e0 { return _err(b, start, "bad number") }
+        }
+    }
+    pos[0] = i
+    let text = bytes_str(_slice(b, start, i))
+    if integral {
+        match try_parse_int(text) {
+            Ok(n) => { return Ok(JInt(n)) }
+            Err(_) => { return Ok(JFloat(parse_float(text))) }
+        }
+    }
+    return Ok(JFloat(parse_float(text)))
+}
+
+fn _word(b, pos, w, value) {
+    let i = pos[0]
+    if i + len(w) > len(b) { return _err(b, i, "unexpected input") }
+    for k in 0..len(w) {
+        if b[i + k] != w[k] { return _err(b, i, "unexpected input") }
+    }
+    pos[0] = i + len(w)
+    return Ok(value)
+}
+
+fn _value(b, pos) {
+    _skip_ws(b, pos)
+    let i = pos[0]
+    if i >= len(b) { return _err(b, i, "unexpected end of input") }
+    let c = b[i]
+    if c == 123 {
+        pos[0] = i + 1
+        let members = []
+        _skip_ws(b, pos)
+        if pos[0] < len(b) {
+            if b[pos[0]] == 125 {
+                pos[0] = pos[0] + 1
+                return Ok(JObj(members))
+            }
+        }
+        while true {
+            _skip_ws(b, pos)
+            if pos[0] >= len(b) { return _err(b, pos[0], "unexpected end of input") }
+            if b[pos[0]] != 34 { return _err(b, pos[0], "expected a string key") }
+            let k = _string(b, pos)?
+            _skip_ws(b, pos)
+            if pos[0] >= len(b) { return _err(b, pos[0], "unexpected end of input") }
+            if b[pos[0]] != 58 { return _err(b, pos[0], "expected ':'") }
+            pos[0] = pos[0] + 1
+            let v = _value(b, pos)?
+            push(members, (k, v))
+            _skip_ws(b, pos)
+            if pos[0] >= len(b) { return _err(b, pos[0], "unexpected end of input") }
+            let d = b[pos[0]]
+            pos[0] = pos[0] + 1
+            if d == 125 { break }
+            if d != 44 { return _err(b, pos[0] - 1, "expected ',' or '}'") }
+        }
+        return Ok(JObj(members))
+    }
+    if c == 91 {
+        pos[0] = i + 1
+        let items = []
+        _skip_ws(b, pos)
+        if pos[0] < len(b) {
+            if b[pos[0]] == 93 {
+                pos[0] = pos[0] + 1
+                return Ok(JArr(items))
+            }
+        }
+        while true {
+            push(items, _value(b, pos)?)
+            _skip_ws(b, pos)
+            if pos[0] >= len(b) { return _err(b, pos[0], "unexpected end of input") }
+            let d = b[pos[0]]
+            pos[0] = pos[0] + 1
+            if d == 93 { break }
+            if d != 44 { return _err(b, pos[0] - 1, "expected ',' or ']'") }
+        }
+        return Ok(JArr(items))
+    }
+    if c == 34 { return Ok(JStr(_string(b, pos)?)) }
+    if c == 116 { return _word(b, pos, [116, 114, 117, 101], JBool(true)) }
+    if c == 102 { return _word(b, pos, [102, 97, 108, 115, 101], JBool(false)) }
+    if c == 110 { return _word(b, pos, [110, 117, 108, 108], JNull) }
+    if c == 45 | _is_digit(c) { return _number(b, pos) }
+    return _err(b, i, "unexpected character")
+}
+
+# Parse JSON text given as bytes (ints 0..255, e.g. read_bytes(path)).
+fn parse_bytes(b) {
+    let pos = [0]
+    let v = _value(b, pos)?
+    _skip_ws(b, pos)
+    if pos[0] != len(b) { return _err(b, pos[0], "trailing characters") }
+    return Ok(v)
+}
+
+fn parse(text) { return parse_bytes(str_bytes(text)) }
+
+fn read(path) {
+    let b = try_read_bytes(path)?
+    return parse_bytes(b)
+}
+
+# ------------------------------------------------------------------ queries
+
+# the value of the first member named key of an object (None for a missing key or a non-object)
+fn get(v, key) {
+    match v {
+        JObj(members) => {
+            for (k, x) in members {
+                if k == key { return Some(x) }
+            }
+            return None
+        }
+        _ => { return None }
+    }
+}
+
+fn as_str(v) { return match v { JStr(s) => Some(s), _ => None } }
+fn as_int(v) { return match v { JInt(n) => Some(n), _ => None } }
+fn as_float(v) { return match v { JFloat(x) => Some(x), JInt(n) => Some(float(n)), _ => None } }
+fn as_bool(v) { return match v { JBool(b) => Some(b), _ => None } }
+fn as_list(v) { return match v { JArr(xs) => Some(xs), _ => None } }
+fn as_members(v) { return match v { JObj(ms) => Some(ms), _ => None } }
+fn is_null(v) { return match v { JNull => true, _ => false } }
+
+# ------------------------------------------------------------------ writing
+
+fn _quote(s) {
+    let b = str_bytes(s)
+    let out = [34]
+    for c in b {
+        if c == 34 | c == 92 {
+            push(out, 92)
+            push(out, c)
+        } else if c == 10 {
+            push(out, 92)
+            push(out, 110)
+        } else if c == 13 {
+            push(out, 92)
+            push(out, 114)
+        } else if c == 9 {
+            push(out, 92)
+            push(out, 116)
+        } else if c < 32 {
+            for x in str_bytes(format("\\u00{}{}", _hexdigit(_fdiv(c, 16)), _hexdigit(_mod(c, 16)))) { push(out, x) }
+        } else {
+            push(out, c)
+        }
+    }
+    push(out, 34)
+    return bytes_str(_ints_of(out))
+}
+
+fn _hexdigit(d) { return substr("0123456789abcdef", d, d + 1) }
+
+# compact JSON text (non-ASCII characters are written as UTF-8, not escaped)
+fn dump(v) {
+    return match v {
+        JNull => "null"
+        JBool(b) => match b { true => "true", _ => "false" }
+        JInt(n) => str(n)
+        JFloat(x) => str(x)
+        JStr(s) => _quote(s)
+        JArr(xs) => {
+            let parts = []
+            for x in xs { push(parts, dump(x)) }
+            "[" + join(parts, ",") + "]"
+        }
+        JObj(ms) => {
+            let parts = []
+            for (k, x) in ms { push(parts, _quote(k) + ":" + dump(x)) }
+            "{" + join(parts, ",") + "}"
+        }
+    }
+}

@@ -52,9 +52,12 @@ def _builtin_names():
     return set(builtins(print)) | {"print"} | set(TASK_BUILTINS) | prelude_names()
 
 
+STD_DIR = Path(__file__).resolve().parent / "std"  # the standard library modules (json, bpe, npz, ...)
+
+
 def search_path():
-    """Directories from TERN_PATH (os.pathsep-separated)."""
-    return [Path(d) for d in os.environ.get("TERN_PATH", "").split(os.pathsep) if d]
+    """Directories from TERN_PATH (os.pathsep-separated), then the standard library."""
+    return [Path(d) for d in os.environ.get("TERN_PATH", "").split(os.pathsep) if d] + [STD_DIR]
 
 
 class Module:
