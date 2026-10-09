@@ -287,6 +287,7 @@ class Interpreter:
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
         self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.rng = self.globals.vars["rand_seed"].__self__  # stdlib.Rng: per-task generators (tern/tasks.py)
         self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
         self.std_loaded = set()
         string_join = self.globals.vars["join"]

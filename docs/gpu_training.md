@@ -22,14 +22,15 @@ the CPU cores instead (same bits).
 | `ibitlinear_seq` (BitLinear forward) | `mm_*` ternary matmul (tern/metal/matmul.metal) + the CPU rescale | hand-written Metal | 2^30 multiply-adds (91M: yes; smoke: no) |
 | `matvec_t` (dx = Wᵀe) | `transpose_idx` + `mm_*` (`rt_matmul_t_gpu`) | hand-written Metal | 2^26 |
 | `outer_acc8` (int8 dW = Σ_t e_t ⊗ x_t) | `gemm_i8` (tern/metal/igemm.metal; int32 sums like the CPU's SDOT) | hand-written Metal | 2^27 |
-| `ihead_seq` (tied int8 head logits) | `gemm_i8_b8` + the CPU rescale | hand-written Metal | 2^26 |
-| `ihead_bwd` (dh and dE) | `gemm_s_b8` + `gemm_s` (int64; the per-k rshr pre-scale applied while loading tiles), **one command buffer** | hand-written Metal | 2^26 |
+| `ihead_loss` (head + loss + dlogits, fused; the trainer's call) | `head_logits_i32` (int8 GEMM on the 8 × 8 simdgroup float matrices, exact integer partial sums < 2^24; rescale + saturation in the kernel) into a GPU-only int32 scratch, then `head_loss` (one threadgroup per row: max, sum, loss, dlogits), **one command buffer** | hand-written Metal (tern/metal/ihead.metal) | 2^26 |
+| `ihead_seq` (tied int8 head logits) | `head_logits_i64` (as above, int64 logits) | hand-written Metal | 2^26 |
+| `ihead_bwd` (dh and dE) | `head_bwd_b8` + `head_bwd_b64`: the scaled terms in three 13-bit pieces on the simdgroup float matrices, int64 sums per slice of 16, K split over threadgroups; dlogits range-checked in the kernels; terms ≥ 2^38: `gemm_s_b8` + `gemm_s` (int64) | hand-written Metal | 2^26 |
 | `iqerr8`, `iqerr8w` (stochastic int8 error quantizers, lowbias32 PRNG streams) | `gpu parallel for` / `gpu parallel max` | **tern** (examples/int_gpu.tern) | 2^20 elements |
 | `imul_bwd`, `ierr_rescale` (saturating elementwise) | `gpu parallel for` / `gpu parallel sum` | **tern** | 2^20 elements |
 | `iattend_seq` (attention forward) | fused tiled kernel: 16 × 16 tiles in threadgroup memory, causal tiles skipped, three passes (row max, row sum, outputs), no T × T array | hand-written Metal (tern/metal/iattn.metal) | 2^22 causal q·k multiply-adds |
 | `iattn_bwd` (attention backward) | two fused kernels in one command buffer (dQ per query tile; dK, dV per key tile), probabilities recomputed from q, k and the row stats | hand-written Metal (tern/metal/iattn.metal) | 2^20 causal q·k multiply-adds |
 | `iaddc`, `isilu`, `isilu_bwd`, `inorm_bwd` | tern versions exist and are bit-exact (examples/int_gpu.tern), but not faster: **CPU** | C | never |
-| trit update, RMSNorm forward, RoPE, loss, parameter rule, idot | CPU (C, partly multicore) | C | — |
+| trit update, RMSNorm forward, RoPE, parameter rule, idot; `iloss_seq` alone (NEON iexp, reciprocal division) | CPU (C, partly multicore) | C | — |
 
 The routed builtins decide inside the C runtime (`rt_gpu_route`, tern/rt_metal.m), so the tern
 program is unchanged for them; their argument checks (int8 ranges, accumulator bounds) and
@@ -47,6 +48,12 @@ error messages stay the CPU's. The tern-written ops are chosen in train_int.tern
   == GPU; and 3-step micro-model trainings (int8 and ternary dW errors) with `TERN_DEVICE=gpu` and
   `cpu`: log (losses, flips, saturations, changes, evals), all 71 model arrays and all 28
   trit-state arrays identical to tern/intref_trainstep.py.
+- The head and loss kernels (tests/gpu_head_loss.tern): `ihead_seq`, `ihead_loss` (== `iloss_seq`
+  of `ihead_seq`, every field) and `ihead_bwd` with `gpu` == `auto` == `cpu` == the interpreter on
+  vocab 40, 67, 131, N = 5 … 130, D = 24 … 1056; int8 extremes, targets 0 and V − 1, logits
+  saturated at ±2^31, head dot products beyond 2^24 with odd partial sums (D = 1056: a missing
+  flush of the float sums is caught), `ihead_bwd` terms near 2^37 and beyond 2^38 (its int64
+  fallback), its range errors in the CPU's order. Bit-exact also at 4096 × 8192 × 128 and × 768.
 - Smoke preset (dim 128, 2 layers, vocab 8192, B × T = 16 × 256), 5 steps, `cpu` vs `auto` vs
   `gpu`: same log; model 71/71 and trit states 28/28 arrays identical.
 - 91M preset (dim 768, 12 layers, ffn 2048, vocab 8192, 16 × 256), 3 steps, `cpu` vs `auto` vs
@@ -112,6 +119,19 @@ and zero-filling the result (`ints_zeros`) cost more than the work, and on row-s
 isolation, slower inside the trainer (the 4 × 100 MB of zeroed temporaries per call).
 Writing `dv` (division by a power of two as a shift) cut it from 283 ms to 171 ms: 64-bit
 division is slow on the GPU.
+
+**Head and loss** (examples/bench_head_loss.tern, N = 4096, V = 8192, best of 3–5 per call, `auto`,
+load 17–27; before = separate `ihead_seq` (GEMM + CPU rescale) and `iloss_seq` (CPU), int64
+`ihead_bwd` GEMMs plus a CPU range pass over the dlogits):
+
+| D | head + loss before → `ihead_loss` | `ihead_bwd` before → after | GPU time after (head+loss / bwd) |
+|---|---|---|---|
+| 128 (smoke) | 37–104 ms → 18–27 ms | 78–190 ms → 40–50 ms | 6–8 ms / 21–27 ms |
+| 768 (91M) | 291–302 ms → 72–117 ms | 648–728 ms → 192–223 ms | — / 150 ms |
+
+The gap between wall and GPU time is queueing behind other GPU work on this shared machine.
+Smoke steps (40 steps, `auto`, A/B alternated, load 10–15): 0.44–0.45 s → 0.38–0.39 s per step
+(≈ 9,200 → 10,700 tokens/s); at load 60–100 the same pair measured 1.7–3.2 s → 0.7–2.6 s.
 
 **Products, GPU vs multicore CPU** (one 2048 × 768 BitLinear, µs, GPU incl. submission):
 

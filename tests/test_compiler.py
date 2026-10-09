@@ -140,7 +140,7 @@ def test_fuzz_arithmetic_and_logic(tmp_path):
 @pytest.mark.parametrize("src, msg", [
     ("print(1 + '+')", "type mismatch"),
     ("fn f(x) { return x }\nprint(f)", "print is not defined on fn"),
-    ("print([1, 2])", "not defined on list"),
+    ("fn f(x) { return x }\nprint([f])", "not defined on fn"),
     ("let x = 1.5\nprint(x + 1)", "type mismatch: float vs int"),
     ("fn outer() { fn inner() { return 1 }; return inner(2) }", "takes 0 arguments"),
     ("print(-\"s\")", "not defined on str"),

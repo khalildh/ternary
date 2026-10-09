@@ -31,6 +31,7 @@ reference before writing code.
 - [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results
 - [Training setup in tern](docs/tern_pipeline.md): BPE tokenizer (tern/std/bpe.tern), JSON parser, .npz writer, TinyStories encoding, model init and the end-to-end run (examples/train_tiny_end_to_end.tern)
 - [Cheaper weight gradients](docs/dw_variants.md): MLX study of token-subsampled, ternary and layer-skipped dW for latent-free training (phase2 `--dw-frac/--dw-tern/--dw-every`), results and caveats
+- [Rounding: SR vs round-to-nearest](docs/rounding.md): MLX study of balanced-ternary truncation (round to nearest), binary truncation and error feedback in place of stochastic rounding (phase2 `--acc-rounding/--rounding`); SR stays
 - [Ternary vector search](docs/ternary_search.md): recall / memory / speed of tvec_dot search on 100k MiniLM sentence embeddings vs float32, int8, binary (examples/trit_search.tern, scripts/trit_search.py)
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure

@@ -36,8 +36,40 @@ from phase0.model import Linear, Transformer, loss_fn, quantize_activations
 FORMATS = {"fp32": None, "int8": (127, 63), "int4": (7, 3), "trit2": (4, 2), "trit1": (1, 0.5)}
 
 
-def trit_update(t, trit, a_state, r2, g, gam, fmt, tau, beta):
-    """phase2/train.py's trit_update (identical math, hyperparameters as arguments)."""
+ROUNDINGS = ("sr", "rtn", "floor", "rtn-ef")
+
+
+def round_levels(u, rounding="sr", res=None, res_bits=0):
+    """Round `u` (float32, in units of one LSB / accumulator level) to an integer, as float32.
+
+    sr      floor(u + U), U ~ uniform[0, 1): unbiased for every u (the default; one random number)
+    rtn     floor(u + 1/2): round to nearest, what truncating a balanced-ternary value gives for free;
+            unbiased on average over u, but any |u - nearest| < 1/2 is lost every step
+    floor   floor(u): binary two's-complement truncation (toward -inf), the biased contrast
+    rtn-ef  round to nearest of u + res, with the remainder carried to the next step (error feedback);
+            res_bits > 0 stores the remainder rounded to nearest in steps of 2^-res_bits (else float32)
+    Returns (rounded, new residual or None)."""
+    if rounding == "sr":
+        return mx.floor(u + mx.random.uniform(shape=u.shape)), None
+    if rounding == "rtn":
+        return mx.floor(u + 0.5), None
+    if rounding == "floor":
+        return mx.floor(u), None
+    assert rounding == "rtn-ef", rounding
+    v = u + res
+    r = mx.floor(v + 0.5)
+    e = v - r
+    if res_bits:
+        e = mx.floor(e * 2.0**res_bits + 0.5) / 2.0**res_bits
+    return r, e
+
+
+def trit_update(t, trit, a_state, r2, g, gam, fmt, tau, beta, rounding="sr", res=None, res_bits=0, out=None):
+    """phase2/train.py's trit_update (identical math, hyperparameters as arguments).
+
+    rounding / res / res_bits: how the accumulator is rounded back to its levels (round_levels,
+    docs/rounding.md); the default "sr" is the original rule. For "rtn-ef" the new residual is
+    stored in out["res"]. Returns (trit, acc, r2)."""
     g = g.astype(mx.float32)
     r2 = beta * r2 + (1 - beta) * mx.mean(mx.square(g))
     g_n = g / (mx.sqrt(r2 / (1 - beta ** t)) + 1e-12)
@@ -50,8 +82,15 @@ def trit_update(t, trit, a_state, r2, g, gam, fmt, tau, beta):
     tf = trit.astype(mx.float32)
     new = mx.clip(tf - mx.where(mx.abs(a) > tau, mx.sign(a), 0), -1, 1)
     a = mx.where(new != tf, 0.0, a)  # reset where the trit moved
-    if fmt is not None:  # stochastic rounding back to the quantized levels
+    if fmt is not None and rounding == "sr":  # stochastic rounding back to the quantized levels
         a = mx.clip(mx.floor(a / q + mx.random.uniform(shape=a.shape)), -L, L).astype(mx.int8)
+    elif fmt is not None:
+        if res is not None:
+            res = mx.where(new != tf, 0.0, res)  # the residual is reset with the accumulator
+        a, res = round_levels(a / q, rounding, res, res_bits)
+        a = mx.clip(a, -L, L).astype(mx.int8)
+        if out is not None:
+            out["res"] = res
     return new.astype(mx.int8), a, r2
 
 
@@ -165,17 +204,41 @@ def cheap_dw(x, cot, out, scale, dtype, frac=1.0, tern="none"):
 class LatentFreeState:
     """Per-BitLinear LatentFree state (accumulator, running mean of g^2) and hyperparameters."""
 
-    def __init__(self, model, acc="int8", gamma=None, tau=0.05, beta=0.99):
+    def __init__(self, model, acc="int8", gamma=None, tau=0.05, beta=0.99, rounding="sr", res_bits=0):
         self.fmt = FORMATS[acc]
         self.gamma, self.tau, self.beta = gamma, tau, beta
+        assert rounding in ROUNDINGS, rounding
+        self.rounding, self.res_bits = rounding, res_bits
         self.layers = model.bitlinears()  # module path -> Linear
         self.names = sorted(self.layers)
         adt = mx.float32 if self.fmt is None else mx.int8
         self.acc = {n: mx.zeros(self.layers[n].weight.shape, adt) for n in self.names}
         self.g2 = {n: mx.zeros((), mx.float32) for n in self.names}
+        # rounding study (docs/rounding.md): error-feedback residual (rtn-ef only) and the running
+        # count of accumulators whose rounded value did not change in an update ("rounded to zero")
+        self.res = {n: mx.zeros(self.layers[n].weight.shape, mx.float32) for n in self.names} \
+            if rounding == "rtn-ef" else {}
+        self.nsame = {n: mx.zeros((), mx.float32) for n in self.names}
+        self.pending = {}
 
     def update(self, name, trit, g, t, gam):
-        return trit_update(t, trit, self.acc[name], self.g2[name], g, gam, self.fmt, self.tau, self.beta)
+        out = {}
+        new = trit_update(t, trit, self.acc[name], self.g2[name], g, gam, self.fmt, self.tau, self.beta,
+                          self.rounding, self.res.get(name), self.res_bits, out)
+        same = mx.sum(new[1] == self.acc[name]).astype(mx.float32) if self.fmt is not None else mx.zeros(())
+        self.pending[name] = (out.get("res"), self.nsame[name] + same)
+        return new
+
+    def commit(self):
+        """Store the residuals and counters produced by this step's update calls."""
+        for n, (res, same) in self.pending.items():
+            if res is not None:
+                self.res[n] = res
+            self.nsame[n] = same
+        self.pending = {}
+
+    def state(self):
+        return [self.res, self.nsame]
 
 
 class FusedLinear(Linear):
@@ -247,7 +310,8 @@ def fuse(model, lf):
 
 
 def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, fused=True, order=True,
-          compile=True, err_dw="float", err_dx="float", dw_frac=1.0, dw_tern="none", dw_every=1):
+          compile=True, err_dw="float", err_dx="float", dw_frac=1.0, dw_tern="none", dw_every=1,
+          rounding="sr", res_bits=0):
     """Build a latent-free Phase 2 training step for `model` (already int8 trits).
 
     gamma, lr: schedules (callables of the step) for the trit accumulator and the AdamW float params.
@@ -256,9 +320,12 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
     dw_frac, dw_tern, dw_every: cheaper-dW variants (fused only; see cheap_dw and
     docs/dw_variants.md): token subsampling, ternary e and x, and updating each layer's trits
     only every k steps (staggered). The defaults are the exact baseline.
+    rounding, res_bits: how the trit accumulator is rounded to its levels (round_levels,
+    docs/rounding.md); the default "sr" is the original stochastic rounding.
     Returns (train_step(x, y, t) -> loss, state list to mx.eval, LatentFreeState, AdamW).
     """
-    lf = LatentFreeState(model, acc, gamma, tau, beta)
+    assert dw_every == 1 or rounding != "rtn-ef", "the residual is not masked on skipped steps"
+    lf = LatentFreeState(model, acc, gamma, tau, beta, rounding, res_bits)
     trit_paths = [f"{n}.weight" for n in lf.names]
     trit_set = set(trit_paths)
 
@@ -267,7 +334,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
 
     opt = optim.AdamW(learning_rate=lr, weight_decay=wd)
     opt.init(float_params())
-    state = [model.state, opt.state, lf.acc, lf.g2, mx.random.state]
+    state = [model.state, opt.state, lf.acc, lf.g2, mx.random.state, *lf.state()]
 
     if fused:
         ctx = fuse(model, lf)
@@ -291,6 +358,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
                 trit, lf.acc[n], lf.g2[n] = ctx["new"][n]
                 new_trits.append((f"{n}.weight", trit))
             model.update(tree_unflatten(new_trits))
+            lf.commit()
             return loss
     else:  # phase2/train.py's train_step
         assert err_dw == err_dx == "float", "error quantization needs the fused step"
@@ -317,6 +385,7 @@ def setup(model, acc="int8", gamma=None, tau=0.05, beta=0.99, lr=None, wd=0.1, f
                 new, lf.acc[n], lf.g2[n] = lf.update(n, trits[k], gw[k], t, gam)
                 new_trits.append((k, new))
             model.update(tree_unflatten(new_trits))  # back to int8: floats are freed
+            lf.commit()
             return loss
 
     if compile:

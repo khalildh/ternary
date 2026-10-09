@@ -32,7 +32,7 @@ def interp_error(src):
     ("print(1 + 1.5)", "type mismatch: int vs float", "float(n)"),
     ("let x = rational(1, 2)\nprint(x + 1)", "type mismatch: rational vs int", "rational(x)"),
     ("print(logic('+') & '+')", "type mismatch", "logic(t)"),
-    ("print([1, 2])", "print is not defined on list[int]", "loop"),
+    ("fn f(x) { return x }\nprint([f])", "print is not defined on fn", "function value"),
     ("fn f(x) { x * 2 }\nprint(f(1))", "print is not defined on unit", "return"),
     ("print(prnt(1))", "undefined name 'prnt'", "did you mean 'print'"),
     ("let total = 0\nprint(totl)", "undefined name 'totl'", "did you mean 'total'"),
