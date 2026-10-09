@@ -600,7 +600,7 @@ tloss_t *rt_tgpu_head_loss(const tensor_t *E, const tensor_t *ES, const tensor_t
         if (all_in(tg, N, 0, V - 1)) {
             const int64_t *Q = bin(q), *A = bin(a), *S = bin(ES);
             rt_batch_op(1, "tgpu_head_loss: activations must be int8", 0, NULL, 0, NULL, 0, NULL);
-            rt_bq_check(Q, N * D, 1, -127, 127, 1);
+            if (rt_batch_bound(Q) != 8) rt_bq_check(Q, N * D, 1, -127, 127, 1);  // (a queued norm's q: int8)
             tensor_t *loss = t1(D_I64, N), *lmx = t1(D_I64, N), *lsum = t1(D_I64, N), *dl = t2(D_I64, N, V);
             if (rt_ihead_gpu(Q, (const int8_t *)E->data, S, A, N, V, D, NULL, tg, data(loss), data(lmx), data(lsum),
                              data(dl))) {
@@ -653,7 +653,7 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
         rt_batch_op(8, HEAD_BWD_RANGE, 2, HEAD_BWD_RANGE, 16, "tgpu_head_bwd: activations must be int8", 0, NULL);
         rt_bq_check(A, T, 1, 0, (1LL << 24) - 1, 8);
         if (rt_head_bwd_gpu(jobs, 2) >= 0) {
-            rt_bq_check(Q, T * D, 1, -127, 127, 16);
+            if (rt_batch_bound(Q) != 8) rt_bq_check(Q, T * D, 1, -127, 127, 16);
             rt_gemm_gpu_guarded(jobs, 2);
             rt_bq_ew(EW_SATC_RSHR, data(dh), NULL, NULL, 0, data(dh), NULL, T * D, 16, 0);
             rt_bq_ew(EW_RSHR, data(de), NULL, NULL, 0, data(de), NULL, V * D, 8, 0);

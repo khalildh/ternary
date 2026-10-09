@@ -86,6 +86,7 @@ static NSMutableArray *pending;   // command buffers committed before the sync (
 static int cb_ops;                // ops queued in the current command buffer
 static int64_t out_bytes, max_bytes = (int64_t)1 << 30;  // results queued since the sync; TERN_GPU_BATCH_MB
 static int chunk_ops = 8;         // ops per command buffer: the GPU starts while the rest is encoded
+static int first_chunk = 2;       // ... in the first one of a batch (TERN_GPU_BATCH_FIRST)
 static int enc_mode;              // (experiments) 0 concurrent + barriers, 1 serial encoder, 2 encoder per dispatch
 static int batch_log, batch_prof;
 static const char *prof_name;
@@ -139,6 +140,7 @@ int64_t rt_gpu_batch_begin(void) {
         if (batch_prof) atexit(prof_dump);
         if (getenv("TERN_GPU_BATCH_MB")) max_bytes = (int64_t)atoi(getenv("TERN_GPU_BATCH_MB")) << 20;
         if (getenv("TERN_GPU_BATCH_CHUNK")) chunk_ops = atoi(getenv("TERN_GPU_BATCH_CHUNK"));
+        if (getenv("TERN_GPU_BATCH_FIRST")) first_chunk = atoi(getenv("TERN_GPU_BATCH_FIRST"));
         if (getenv("TERN_GPU_BATCH_ENC")) enc_mode = atoi(getenv("TERN_GPU_BATCH_ENC"));
     }
     owner = pthread_self();
@@ -237,7 +239,9 @@ __attribute__((noinline)) int rt_batch_op(uint32_t b0, const char *m0, uint32_t 
     // a full status table, or more than max_bytes of results queued: everything the queued kernels use is
     // kept alive until the sync, so a long batch would hold every temporary of, say, a 91M step at once
     if (nops == SLOTS || out_bytes > max_bytes || batch_prof) rt_batch_sync();  // TERN_GPU_BATCH_PROF=1: one op per command buffer, timed
-    if (cb && ++cb_ops > chunk_ops) {  // commit what is queued (the GPU starts on it), go on in a new one
+    // commit what is queued (the GPU starts on it), go on in a new one; the first command buffer of a batch
+    // after 2 ops, so the GPU starts early
+    if (cb && ++cb_ops > (pending.count ? chunk_ops : first_chunk)) {
         if (enc) [enc endEncoding];
         enc = nil;
         [cb commit];
