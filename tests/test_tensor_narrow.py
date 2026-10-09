@@ -111,7 +111,6 @@ def test_cast_of_matmul_is_one_call(tmp_path):
 
 OPS_PROGRAM = """
 import int_tensor as I
-from int_tensor import Ctx
 let d = args()[0] + "/"
 fn ld2(name) { return load_tensor(d + name + ".npy", "int64", 2) }
 let x = cast(ld2("x"), "int32")
@@ -119,9 +118,7 @@ let dy = cast(ld2("dy"), "int32")
 let g = load_tensor(d + "g.npy", "int64", 1)
 let qkv = cast(ld2("qkv"), "int16")
 let hb = load_tensor(d + "head.npy", "int64", 1)   # B, T, H
-let C = Ctx { B: hb[0], T: hb[1], N: hb[0] * hb[1], H: hb[2], isq: hb[3], causal: ge(I.col(I.arange(hb[1])), I.arange(hb[1])),
-                cos: load_tensor(d + "cos.npy", "int64", 3), sin: load_tensor(d + "sin.npy", "int64", 3),
-                nsin: -load_tensor(d + "sin.npy", "int64", 3), rows: I.arange(1), vocab: I.arange(1) }
+let C = I.ctx_of(hb[0], hb[1], hb[2], shape(x)[1], load_tensor(d + "rope.npy", "int64", 3), 1)
 let sats = []
 fn sat() { push(sats, I.sat_count()) }
 let h = I.inorm(x, g)
@@ -188,14 +185,10 @@ def test_int_tensor_ops_at_the_extremes(tmp_path):
     g = rng.integers(-2**20, 2**20, n)
     qkv = edge((3 * N, n), -2**15, 2**15 - 1)
     rope, _ = R.tables(hd)
-    cos = rope[:T, :, 0].astype(np.int64).reshape(T, 1, hd // 2)
-    sin = rope[:T, :, 1].astype(np.int64).reshape(T, 1, hd // 2)
     acc = edge((N, n), -2**31, 2**31 - 1)
     a = rng.integers(0, 2**31, N)
-    import math
-    isq = math.isqrt(2**30 // hd)
-    for name, v in dict(x=x, dy=dy, g=g, qkv=qkv, cos=cos, sin=sin, acc=acc, a=a, dsilu=B.DSILU.astype(np.int64),
-                        head=np.array([Bn, T, H, isq])).items():
+    for name, v in dict(x=x, dy=dy, g=g, qkv=qkv, rope=rope, acc=acc, a=a, dsilu=B.DSILU.astype(np.int64),
+                        head=np.array([Bn, T, H])).items():
         np.save(tmp_path / f"{name}.npy", v.astype(np.int64))
     want = {}
     q8, a8, rms = RT.inorm(x, g)

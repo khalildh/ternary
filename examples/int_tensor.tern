@@ -102,21 +102,26 @@ fn model(M, eq, es) -> TModel {
                     rope: reshape(tensor_of(M.rope), [-1, D / M.n_heads / 2, 2]), H: M.n_heads, D: D }
 }
 
-# Batch constants: shape, the causal mask (t' <= t), RoPE cos / sin of the T positions (T, 1, half) and
-# -sin (the backward rotation), index vectors for the loss
-type Ctx = { B: int, T: int, N: int, H: int, isq: int, causal: tensor[trit, 2], cos: tensor[int64, 3],
-             sin: tensor[int64, 3], nsin: tensor[int64, 3], rows: tensor[int64, 1], vocab: tensor[int64, 1] }
+# Batch constants: shape, the causal mask (t' <= t), RoPE as whole rows: rc (T, D) the cos of each position
+# for both halves of every head, rs (T, D) = [-sin, sin] and nrs = -rs (the backward rotation), swap = the
+# rows of (N H 2, half) with each head's halves exchanged; index vectors for the loss
+type Ctx = { B: int, T: int, N: int, H: int, isq: int, causal: tensor[trit, 2], rc: tensor[int64, 2],
+             rs: tensor[int64, 2], nrs: tensor[int64, 2], swap: tensor[int64, 1], rows: tensor[int64, 1],
+             vocab: tensor[int64, 1] }
 
-fn ctx(TM: TModel, B, T) -> Ctx {
+fn ctx_of(B, T, H, D, rope: tensor[int64, 3], V) -> Ctx {   # rope: (positions, half, 2) Q14 cos / sin
     let ar = arange(T)
-    let half = TM.D / TM.H / 2
-    let cs = transpose(TM.rope[0..T], [2, 0, 1])                       # (2, T, half): cos, sin
-    let sn = reshape(contiguous(cs[1]), [T, 1, half])
-    let isq = isqrt(floordiv(tensor([pow2(30)], "int64"), TM.D / TM.H))[0]   # 2^15 / sqrt(head_dim)
-    return Ctx { B: B, T: T, N: B * T, H: TM.H, isq: isq,
-                 causal: ge(col(ar), ar), cos: reshape(contiguous(cs[0]), [T, 1, half]), sin: sn, nsin: -sn,
-                 rows: arange(B * T) * shape(TM.E8)[0], vocab: arange(shape(TM.E8)[0]) }
+    let half = D / H / 2
+    let cs = transpose(rope[0..T], [2, 0, 1])                          # (2, T, half): cos, sin
+    let base = zeros("int64", [T, H, 2, half])
+    let rs = reshape((base + reshape(contiguous(cs[1]), [T, 1, 1, half])) * reshape(tensor([-1, 1], "int64"), [2, 1]), [T, D])
+    let r = arange(B * T * H * 2)
+    let isq = isqrt(floordiv(tensor([pow2(30)], "int64"), D / H))[0]   # 2^15 / sqrt(head_dim)
+    return Ctx { B: B, T: T, N: B * T, H: H, isq: isq, causal: ge(col(ar), ar),
+                 rc: reshape(base + reshape(contiguous(cs[0]), [T, 1, 1, half]), [T, D]), rs: rs, nrs: -rs,
+                 swap: r + 1 - 2 * (r - 2 * floordiv(r, 2)), rows: arange(B * T) * V, vocab: arange(V) }
 }
+fn ctx(TM: TModel, B, T) -> Ctx { return ctx_of(B, T, TM.H, TM.D, TM.rope, shape(TM.E8)[0]) }
 
 # ---------------------------------------------------------------- forward ops (tern/intref.py, intref_train.py)
 
@@ -155,18 +160,15 @@ fn residual(x: tensor[int32, 2], L: TLin, h: Norm) -> tensor[int32, 2] {
                 "int32")
 }
 
-# rotary embedding of every head (row r at position r mod T), sn = sin (forward) or -sin (backward);
-# (x1, x2) -> (x1 c - x2 sn, x1 sn + x2 c) on the two halves of each head, unsaturated (int64)
-fn rotate(x, C: Ctx, sn: tensor[int64, 3]) -> tensor[int64, 2] {
-    let half = shape(x)[1] / C.H / 2
-    let xt = transpose(reshape(x, [C.B, C.T, C.H, 2, half]), [3, 0, 1, 2, 4])   # (2, B, T, H, half)
-    let o = zeros("int64", [C.B, C.T, C.H, 2, half])
-    let ot = transpose(o, [3, 0, 1, 2, 4])                                    # a view: rows fill o
-    ot[0] = rshr(cast(xt[0], "int64") * C.cos - cast(xt[1], "int64") * sn, 14)
-    ot[1] = rshr(cast(xt[0], "int64") * sn + cast(xt[1], "int64") * C.cos, 14)
-    return reshape(o, [C.N, -1])
+# rotary embedding of every head (row r at position r mod T): (x1, x2) -> (x1 c - x2 s, x1 s + x2 c) on the
+# two halves of each head, as one pass over whole rows: x rc + swapped(x) rs, rshr 14 (the same integers);
+# the backward rotation (by -theta) uses nrs. swapped(x): x with each head's halves exchanged (a take of rows)
+fn swapped(x, C: Ctx) { return reshape(take(reshape(x, [-1, shape(x)[1] / C.H / 2]), C.swap), [C.B, C.T, shape(x)[1]]) }
+fn rope(x: tensor[int16, 2], C: Ctx) -> tensor[int16, 2] {
+    let xs = swapped(x, C)
+    return reshape(cast(rshr(cast(reshape(x, [C.B, C.T, -1]), "int64") * C.rc + cast(xs, "int64") * C.rs, 14), "int16"),
+                   [C.N, -1])
 }
-fn rope(x: tensor[int16, 2], C: Ctx) -> tensor[int16, 2] { return cast(rotate(x, C, C.sin), "int16") }
 
 fn heads(x, C: Ctx) { return transpose(reshape(x, [C.B, C.T, C.H, -1]), [0, 2, 1, 3]) }  # (N, D) -> (B, H, T, hd), a view
 fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
@@ -300,7 +302,10 @@ fn mul_bwd(a, b, dy: tensor[int32, 2], fa, fb) -> (tensor[int32, 2], tensor[int3
     return (satc(rshr(cast(dy, "int64") * cast(b, "int64"), fb)), satc(rshr(cast(dy, "int64") * cast(a, "int64"), fa)))
 }
 
-fn rope_bwd(dy: tensor[int32, 2], C: Ctx) -> tensor[int32, 2] { return satc(rotate(dy, C, C.nsin)) }
+fn rope_bwd(dy: tensor[int32, 2], C: Ctx) -> tensor[int32, 2] {
+    let ds = swapped(dy, C)
+    return satc(reshape(rshr(cast(reshape(dy, [C.B, C.T, -1]), "int64") * C.rc + cast(ds, "int64") * C.nrs, 14), [C.N, -1]))
+}
 
 fn unheads(y: tensor[int64, 4], C: Ctx) -> tensor[int32, 2] {          # satc into the (B, T, H, hd) layout
     count_sat(y)
