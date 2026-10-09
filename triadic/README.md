@@ -457,7 +457,34 @@ original eval slice (forgetting) and other unseen valid text:
   the old (new facts, another domain), measured on the old material it could overwrite.
 - Peak 0.51 GB; ~30 s per row (the triadic mixer is a Python loop over positions).
 
+## 18. The trained model in tern (`examples/triadic_lm.tern`)
+
+The all-triadic model with ternary codes everywhere (section 16; `train_memory.py --mixer tri-tern --ffn
+tri-tern --thresh 1 --anneal 1.0 --token-codes all-embed --save runs/triadic-allembed-tern`, val 5.58) runs
+in tern, float32, one token at a time: per layer the mixing layer's cubes (delta-rule writes keyed by
+the coded embeddings of tokens t and t − 1, reads with coded queries) and the FFN cube read
+((x ⊗ y) · C). The model is recurrent, so a layer keeps only its cubes and the previous token's input:
+constant memory, no cache.
+
+```sh
+uv run python -m triadic.export_lm export runs/triadic-allembed-tern data/check/triadic_lm
+uv run python -m tern.compiler examples/triadic_lm.tern && ./examples/triadic_lm data/check/triadic_lm 20
+uv run python -m triadic.export_lm compare data/check/triadic_lm
+```
+
+Against MLX on a 32-token valid prompt + 20 greedy tokens: **20/20 tokens equal**, logits max
+|tern − MLX| 4.3e-6 (mean 4.7e-7) over 52 × 8192, argmax equal at 52/52; 0.2 s for the whole run
+(compiled, including loading). `tests/test_triadic_lm.py`: random ternary- and float-code models,
+tokens equal to MLX, logits within 1e-4, interpreted == compiled bit for bit.
+
+The tern library of the memory itself (`examples/triadic_memory.tern`, store / recall / delta updates /
+erase / generalization on integer tensors) and its builtins `take_wsum`, `scatter_wadd`, `topk` (C and
+Metal kernels): n = 300, p = 10, 400k sparse reads/s and 100k writes/s on the GPU.
+
 ## Open
+
+- The model in tern with integer arithmetic (the integer spec's formats), and cube writes at
+  inference (continual learning) in tern.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
   the ternary codes instead of STE + Adam, compare to a small neural trigram model of equal size.

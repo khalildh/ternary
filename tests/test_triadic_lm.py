@@ -1,0 +1,67 @@
+"""examples/triadic_lm.tern (the all-triadic language model, float32, token by token) against MLX
+(triadic/train_memory.py's LM): a randomly initialized model with ternary codes and one with float codes
+is exported with triadic/export_lm.py; tern's greedy tokens equal MLX's and its logits agree to float32
+rounding; interpreted and compiled output are identical."""
+
+import json
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+mx = pytest.importorskip("mlx.core")
+
+from tern.compiler import build  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+PROG = ROOT / "examples" / "triadic_lm.tern"
+needs_arm64 = pytest.mark.skipif(
+    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    reason="needs clang on Apple Silicon",
+)
+
+
+def make_run(tmp, tern):
+    """A small random all-triadic model saved like train_memory.py --save."""
+    sys.path.insert(0, str(ROOT))
+    import triadic.train_memory as T
+    from phase0.model import ModelConfig
+    args = {"mixer": "tri-tern" if tern else "tri", "ffn": "tri-tern" if tern else "tri", "token_codes": "all-embed",
+            "thresh": 1.0 if tern else 0.0, "ffn_c_init": 1.0, "dim": 64, "layers": 2, "heads": 2, "dk": 8,
+            "ffn_dk": 12, "tern_p": 8}
+    T.THRESH, T.C_INIT = args["thresh"], 1.0
+    mx.random.seed(3)
+    m = T.LM(ModelConfig(vocab_size=8192, dim=64, n_layers=2, n_heads=2, ffn_dim=160, compute_dtype="float32"),
+             args["mixer"], 8, 8, args["ffn"], 12, "all-embed")
+    for layer in m.layers:  # a cube with some weight, so the FFN matters at init
+        layer.mlp.C = mx.random.normal(layer.mlp.C.shape) * 0.05
+    run = tmp / "run"
+    run.mkdir()
+    m.save_weights(str(run / "model.safetensors"))
+    (run / "args.json").write_text(json.dumps(args))
+    return run
+
+
+@pytest.mark.parametrize("tern", [True, False])
+def test_tern_matches_mlx(tmp_path, tern):
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    X.export(make_run(tmp_path, tern), out, prompt=np.random.default_rng(1).integers(0, 8192, 12), new=6)
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), str(out), "6"], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    same, err = X.compare(out)
+    assert same == 6 and err < 1e-4, (same, err)
+    interp_logits = np.load(out / "tern_logits.npy")
+    if not needs_arm64.args[0]:
+        exe = tmp_path / "triadic_lm"
+        build(PROG.read_text(), exe, PROG)
+        c = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), str(out), "6"], capture_output=True,
+                           text=True, timeout=180)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout
+        assert np.array_equal(np.load(out / "tern_logits.npy"), interp_logits)   # bit for bit

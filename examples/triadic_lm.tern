@@ -1,0 +1,156 @@
+# The trained all-triadic language model (triadic/README.md section 16: train_memory.py --mixer tri-tern
+# --ffn tri-tern --token-codes all-embed) in tern, float32, one token at a time.
+#
+# Per layer: a triadic memory as the mixing layer (per head a cube S, dk*dk x dh, written with the delta
+# rule and keys coded from the embeddings of tokens t and t-1, read with queries from the context), and
+# a triadic memory in place of the MLP ((x ⊗ y) · C, x coded from the token's embedding, y from the
+# context). The model is recurrent: a layer keeps only its cubes and the previous token's normed input,
+# so generation needs constant memory (no growing cache).
+#
+# Files come from `uv run python -m triadic.export_lm export runs/... data/check/triadic_lm`.
+#   usage: triadic_lm [dir [n_new]]     writes dir/tern_tokens.npy, dir/tern_logits.npy
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+let DIR = arg(0, "data/check/triadic_lm")
+let N_NEW = parse_int(arg(1, "20"))
+let MP = DIR + "/model.npz"
+
+fn w2(name) { return load_tensor(MP + "#" + name, "float32", 2) }
+fn w1(name) { return load_tensor(MP + "#" + name, "float32", 1) }
+
+let CFG = load_tensor(MP + "#cfg", "int64", 1)
+let D = CFG[0]
+let NL = CFG[1]
+let H = CFG[2]
+let DK = CFG[3]
+let FK = CFG[4]
+let MIX_TERN = CFG[5] == 1
+let FFN_TERN = CFG[6] == 1
+let THRESH = load_tensor(MP + "#thresh", "float32", 1)[0]
+let DH = D / H
+let SQRT_D = sqrt(float(D))
+
+let E = w2("embed.weight")                 # (V, D), tied with the output head
+let E_KX = w2("embed_to_kx.weight")        # (H*DK, D): write key x of token t
+let E_KY = w2("embed_to_ky.weight")        # (H*DK, D): write key y of token t-1
+let E_F = w2("embed_to_f.weight")          # (FK, D): the FFN's x axis
+let NORM = w1("norm.weight")
+
+type Layer = {
+    attn_norm: tensor[float32, 1], qx: tensor[float32, 2], qy: tensor[float32, 2], v: tensor[float32, 2],
+    b_w: tensor[float32, 2], b_b: tensor[float32, 1], o_norm: tensor[float32, 1], o: tensor[float32, 2],
+    mlp_norm: tensor[float32, 1], y: tensor[float32, 2], c: tensor[float32, 2]
+}
+let LAYERS = []
+for l in 0..NL {
+    let p = format("layers.{}.", l)
+    push(LAYERS, Layer {
+        attn_norm: w1(p + "attn_norm.weight"), qx: w2(p + "attn.qx_proj.weight"), qy: w2(p + "attn.qy_proj.weight"),
+        v: w2(p + "attn.v_proj.weight"), b_w: w2(p + "attn.b_proj.weight"), b_b: w1(p + "attn.b_proj.bias"),
+        o_norm: w1(p + "attn.o_norm.weight"), o: w2(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
+        y: w2(p + "mlp.y_proj.weight"), c: w2(p + "mlp.C")
+    })
+}
+
+# ---------------------------------------------------------------- the model's operations
+
+fn linear(x: tensor[float32, 1], w: tensor[float32, 2]) -> tensor[float32, 1] { return x @ transpose(w) }
+
+fn rmsnorm(x: tensor[float32, 1], g: tensor[float32, 1]) -> tensor[float32, 1] {   # nn.RMSNorm, eps 1e-5
+    let ms = tsum(x * x) / float(len(x))
+    return x * (1.0 / sqrt(ms + 0.00001)) * g
+}
+
+# One code (train_memory.py sparse_ternary with THRESH, else l2norm): ternary keeps the signs where
+# |a| > THRESH * rms(a), scaled to unit norm; float codes are a / |a|.
+fn code(a: tensor[float32, 1], tern) -> tensor[float32, 1] {
+    if tern {
+        let rms = sqrt(tsum(a * a) / float(len(a)) + 0.000000000001)
+        let m = cast(gt(abs(a), THRESH * rms), "float32")
+        let n = tsum(m)
+        return m * sign(a) * (1.0 / sqrt(max(n, 1.0)))
+    }
+    return a * (1.0 / sqrt(tsum(a * a) + 0.000001))
+}
+
+# Codes of every head of a (H*DK) vector, as (H, DK).
+fn head_codes(a: tensor[float32, 1], tern) -> tensor[float32, 2] {
+    let out = zeros("float32", [H, DK])
+    let r = reshape(a, [H, DK])
+    for h in 0..H { out[h] = code(r[h], tern) }
+    return out
+}
+
+fn outer(a: tensor[float32, 1], b: tensor[float32, 1]) -> tensor[float32, 1] {
+    return reshape(reshape(a, [len(a), 1]) * reshape(b, [1, len(b)]), [len(a) * len(b)])
+}
+
+# ---------------------------------------------------------------- recurrent state
+
+let S = []         # S[l][h]: the cube of head h in layer l, (DK*DK, DH)
+let HPREV = []     # HPREV[l]: the previous token's normed input to layer l's mixing layer
+for l in 0..NL {
+    let heads = []
+    for h in 0..H { push(heads, zeros("float32", [DK * DK, DH])) }
+    push(S, heads)
+    push(HPREV, zeros("float32", [D]))
+}
+let EPREV = [zeros("float32", [D])]   # the previous token's embedding (zeros before the first token)
+
+# One token: update the state, return the logits of the next token.
+fn step(token) {
+    let e = E[token]
+    let kx = head_codes(linear(e, E_KX), MIX_TERN)
+    let ky = head_codes(linear(EPREV[0], E_KY), MIX_TERN)
+    let f = code(linear(e, E_F), FFN_TERN)
+    EPREV[0] = contiguous(e)
+    let x = contiguous(e)
+    for l in 0..NL {
+        let L = LAYERS[l]
+        let h = rmsnorm(x, L.attn_norm)
+        let qx = head_codes(linear(h, L.qx), MIX_TERN)
+        let qy = head_codes(linear(HPREV[l], L.qy), MIX_TERN)
+        HPREV[l] = h
+        let v = reshape(linear(h, L.v), [H, DH])
+        let z = linear(h, L.b_w) + L.b_b
+        let o = zeros("float32", [H, DH])
+        for hh in 0..H {
+            let beta = 1.0 / (1.0 + exp(0.0 - z[hh]))
+            let ab = outer(kx[hh], ky[hh])
+            let cube = S[l][hh]
+            let est = ab @ cube                                             # read(x, y)
+            let d = (v[hh] - est) * beta
+            cube = cube + reshape(ab, [DK * DK, 1]) @ reshape(d, [1, DH])   # delta-rule write
+            S[l][hh] = cube
+            o[hh] = rmsnorm(outer(qx[hh], qy[hh]) @ cube, L.o_norm)        # read with the queries
+        }
+        x = x + linear(reshape(o, [D]), L.o)
+        let h2 = rmsnorm(x, L.mlp_norm)
+        let y = code(linear(h2, L.y), FFN_TERN)
+        x = x + (outer(f, y) @ L.c) * SQRT_D
+    }
+    return rmsnorm(x, NORM) @ transpose(E)
+}
+
+# ---------------------------------------------------------------- prompt, then greedy generation
+
+let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
+let total = len(prompt) + N_NEW
+let LOGITS = zeros("float32", [total, len(E)])
+let gen = []
+let next = 0
+for t in 0..total {
+    let tok = 0
+    if t < len(prompt) { tok = prompt[t] } else { tok = next }
+    if t >= len(prompt) { push(gen, tok) }
+    let lg = step(tok)
+    LOGITS[t] = lg
+    next = targmax(lg)
+}
+print(format("prompt {} tokens, generated {}", len(prompt), gen))
+save_tensor(DIR + "/tern_tokens.npy", tensor(gen, "int64"))
+save_tensor(DIR + "/tern_logits.npy", LOGITS)
