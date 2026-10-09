@@ -15,6 +15,7 @@ uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 sr,trit 3
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 delta,plain+delta
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,trit9-s,srq,srsparse
 uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
+uv run --no-project --with numpy python triadic/twohop.py 400,800,1600,3200 10 2,3 30 0   # multi-hop, 20 s
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -564,6 +565,47 @@ by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
 | integer only | 5.75 → 4.98 → 4.46 | 5.71 → 5.70 → 5.74 |
 
 14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
+
+## 23. Multi-hop recall by looping reads (`twohop.py`)
+
+DiscoLoop (Fu et al., NeurIPS 2026, https://hengyuf.github.io/discoloop/) found that a looped transformer's
+hidden state after loop 1 decodes to the bridge entity but is not its clean embedding, and that adding the
+re-encoded decoded token back between loops (Φ: decode, re-embed, add with a gate α) fixes two-hop
+composition. The same question for one hand-built triadic memory: store facts (entity, relation, entity) with
+plain counter writes, answer a k-hop query (e, r1, ..., rk) by k reads of the same cube, and vary what read h
+hands to read h + 1. n = 300, p = 10, R = 10 relations, random ternary entity codes, E facts per relation (one
+neighbour per entity and relation), 300 queries; the last read is decoded to the nearest entity for every
+variant. Accuracy of the k-hop answer, seed 0 / seed 1 (`results/twohop_seed{0,1}.txt`):
+
+| E (facts/rel) | hops | hop-1 | raw | topp | soft α=1 | soft α=4 | top4 | snap |
+|---|---|---|---|---|---|---|---|---|
+| 400 | 2 | 1.00 | 0.98 / 0.98 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| 400 | 3 | 1.00 | 0.60 / 0.64 | 0.99 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 0.97 / 0.97 | 1.00 / 1.00 |
+| 800 | 2 | 1.00 | 0.73 / 0.77 | 0.97 / 0.97 | 1.00 / 1.00 | 1.00 / 1.00 | 0.98 / 0.97 | 1.00 / 1.00 |
+| 800 | 3 | 1.00 | 0.13 / 0.12 | 0.60 / 0.64 | 1.00 / 0.99 | 1.00 / 1.00 | 0.84 / 0.83 | 1.00 / 1.00 |
+| 1600 | 2 | 1.00 | 0.23 / 0.20 | 0.44 / 0.37 | 0.95 / 0.93 | 1.00 / 0.99 | 0.79 / 0.79 | 1.00 / 1.00 |
+| 1600 | 3 | 1.00 | 0.01 / 0.01 | 0.04 / 0.03 | 0.64 / 0.57 | 0.97 / 0.98 | 0.49 / 0.47 | 1.00 / 0.99 |
+| 3200 | 2 | 0.91 | 0.02 / 0.01 | 0.04 / 0.02 | 0.21 / 0.16 | 0.43 / 0.44 | 0.26 / 0.29 | 0.78 / 0.85 |
+| 3200 | 3 | 0.91 | 0.00 / 0.00 | 0.00 / 0.00 | 0.03 / 0.02 | 0.13 / 0.20 | 0.10 / 0.11 | 0.71 / 0.73 |
+
+Hand-offs: **raw** the read vector (linear: the superposition of everything it hit); **topp** the memory's own
+cleanup (p largest magnitudes with signs); **soft α** DiscoLoop's Φ, r̂ + α Σₑ softmax(30 cos(r, codeₑ)) ĉodeₑ;
+**top4** the 4 best entity codes summed, weighted by their score (no softmax: `topk` + `take_wsum`);
+**snap** the nearest entity's clean code (α → ∞). hop-1: the bridge decoded after read 1.
+
+- The same effect as in DiscoLoop: at 1600 facts per relation the bridge decodes from read 1 every time
+  (hop-1 = 1.00), yet the raw read handed on gives 0.20–0.23 two-hop and 0.01 three-hop accuracy. The read is
+  decodable but not clean; its crosstalk is fed into the next read and amplified.
+- Snapping to the clean code makes every hop as good as one read: accuracy ≈ hop-1^k at every load
+  (0.71–0.85 even at 3200, past the ~(n/p)² = 900 per-relation capacity). Soft Φ approaches it as α grows;
+  α = 4 is within 0.03 up to 1600.
+- The memory's own top-p cleanup is not enough: p positions out of 300 are still a noisy code. The cleanup has
+  to go through the entity codebook (decode, then re-encode), not just sparsify.
+- top4 (integer-friendly) is between topp and soft α = 1. With fixed codes there is no reason not to snap;
+  a soft or top-k hand-off matters only where gradients have to pass (training the codes).
+- Caveats: hand-built memory and random codes, so no learning and no ID/OOD split (DiscoLoop's OOD failure is
+  about what training learns; this only shows that the hand-off representation decides multi-hop recall from
+  a shared memory). The relations are given, not found by a mixer.
 
 ## Open
 
