@@ -116,8 +116,26 @@ class TriadicMemory(nn.Module):
         return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
 
 
+class TriadicFFN(nn.Module):
+    """A slow triadic memory in place of the MLP: per token, codes x, y (dk each) from two
+    projections of the token vector, output = (x⊗y) · C with a learned cube C (dk × dk × dim)."""
+
+    def __init__(self, cfg, out_std, dk, tern):
+        super().__init__()
+        d = cfg.dim
+        self.dk, self.tern = dk, tern
+        self.x_proj, self.y_proj = nn.Linear(d, dk, bias=False), nn.Linear(d, dk, bias=False)
+        self.C = mx.random.normal((dk * dk, d)) * out_std
+
+    def __call__(self, h, alpha=1.0):
+        code = (lambda a: sparse_ternary(a, 0, alpha)) if self.tern else l2norm
+        x, y = code(self.x_proj(h)), code(self.y_proj(h))                 # B,T,dk
+        xy = (x[..., :, None] * y[..., None, :]).reshape(*h.shape[:-1], self.dk * self.dk)
+        return math.sqrt(h.shape[-1]) * (xy @ self.C)                       # B·T·dk² intermediate
+
+
 class Block(nn.Module):
-    def __init__(self, cfg, mixer, out_std, tern_p, dk):
+    def __init__(self, cfg, mixer, out_std, tern_p, dk, ffn="mlp", ffn_dk=40):
         super().__init__()
         self.attn_norm = nn.RMSNorm(cfg.dim, eps=EPS)
         tp = tern_p if mixer.endswith("-tern") else 0
@@ -126,21 +144,23 @@ class Block(nn.Module):
         else: self.attn = DeltaMemory(cfg, out_std, tp)
         self.mixer = mixer
         self.mlp_norm = nn.RMSNorm(cfg.dim, eps=EPS)
-        self.mlp = MLP(cfg, mx.float32, out_std)
+        self.mlp = MLP(cfg, mx.float32, out_std) if ffn == "mlp" else TriadicFFN(cfg, out_std, ffn_dk, ffn == "tri-tern")
+        self.ffn = ffn
 
     def __call__(self, x, alpha=1.0):
         h = self.attn_norm(x)
         x = x + (self.attn(h) if self.mixer == "attn" else self.attn(h, alpha))
-        return x + self.mlp(self.mlp_norm(x))
+        h = self.mlp_norm(x)
+        return x + (self.mlp(h) if self.ffn == "mlp" else self.mlp(h, alpha))
 
 
 class LM(nn.Module):
-    def __init__(self, cfg, mixer, tern_p, dk=16):
+    def __init__(self, cfg, mixer, tern_p, dk=16, ffn="mlp", ffn_dk=40):
         super().__init__()
         out_std = 0.02 / math.sqrt(2 * cfg.n_layers)
         self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
         self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
-        self.layers = [Block(cfg, mixer, out_std, tern_p, dk) for _ in range(cfg.n_layers)]
+        self.layers = [Block(cfg, mixer, out_std, tern_p, dk, ffn, ffn_dk) for _ in range(cfg.n_layers)]
         self.norm = nn.RMSNorm(cfg.dim, eps=EPS)
 
     def __call__(self, tokens, alpha=1.0):
@@ -162,6 +182,9 @@ def main():
     ap.add_argument("--layers", type=int, default=4)
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--tern-p", type=int, default=8, help="active positions per head for delta-tern")
+    ap.add_argument("--ffn", default="mlp", choices=["mlp", "tri", "tri-tern"], help="MLP or a slow triadic memory")
+    ap.add_argument("--ffn-dk", type=int, default=40, help="code size per axis of the triadic FFN")
+    ap.add_argument("--mem-gb", type=float, default=4.0, help="hard cap on MLX memory")
     ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
     ap.add_argument("--thresh", type=float, default=0.0, help="ternarize by |x| > k·rms(x) instead of top-p")
     ap.add_argument("--anneal", type=float, default=0.0, help="fraction of training to blend ternary codes in")
@@ -173,11 +196,12 @@ def main():
     a = ap.parse_args()
     global THRESH
     THRESH = a.thresh
+    (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
                       ffn_dim=int(a.dim * 8 / 3) // 32 * 32, compute_dtype="float32")
     mx.random.seed(a.seed)
-    model = LM(cfg, a.mixer, a.tern_p, a.dk)
+    model = LM(cfg, a.mixer, a.tern_p, a.dk, a.ffn, a.ffn_dk)
     mx.eval(model.parameters())
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
     steps = math.ceil(a.tokens / (a.batch_size * a.seq_len))
@@ -210,7 +234,7 @@ def main():
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT mixer={a.mixer} ffn={a.ffn} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
 

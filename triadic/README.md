@@ -336,6 +336,28 @@ overfits fast). Same test slice as section 8. Peak memory 0.6–0.7 GB, ~30 s pe
 - An earlier version computed the read as one einsum with a batch × n³ intermediate (~9 GB) and
   froze the machine; it is now (x⊗y) · C with a 4 GB MLX memory cap.
 
+## 13. A slow triadic memory in place of the MLP (`train_memory.py --ffn tri / tri-tern`)
+
+Per token, codes x, y (40 dims each) from two projections of the token vector, output
+(x⊗y) · C with a learned cube C (40 × 40 × 192): ~307k params per layer vs the SwiGLU MLP's
+295k (models 3.45M vs 3.34M). `tri-tern`: threshold-ternary x, y (k = 1, annealed). Same setup as
+section 11 (100k tokens, lr 1e-3). Val loss, seeds 0 / 1:
+
+| mixer | MLP | triadic FFN | triadic FFN, ternary codes |
+|---|---|---|---|
+| attn | 5.83 / 5.46 | **5.46 / 5.38** | 5.53 / 5.55 |
+| delta | **5.05 / 5.20** | 5.27 / 5.19 | 5.16 / 5.63 |
+
+- The triadic memory can replace the MLP at equal size: better than the MLP with attention on
+  both seeds (−0.37, −0.08), level with it with the delta memory (+0.22, −0.01).
+- The model with **both** memories (delta mixer + triadic FFN): 5.27 / 5.19, against 5.83 / 5.46
+  for the standard transformer.
+- Ternary codes in the FFN cost 0.1–0.4 and are noisy (5.16 and 5.63 on two seeds).
+- Run-to-run noise: delta + MLP seed 1 gave 5.09 in section 11 and 5.20 here (GPU
+  nondeterminism). Differences under ~0.15 mean nothing.
+- Note: SwiGLU already multiplies two projections elementwise; this layer takes their full outer
+  product and reads a cube with it (a bilinear layer).
+
 ## Open
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
