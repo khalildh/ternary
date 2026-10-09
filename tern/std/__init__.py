@@ -177,17 +177,19 @@ def interp_fast():
         mask = len(index) - 1
         if mask < 0:
             return -1
-        hashes, keys = f["hashes"], f["keys"]
+        keys = f["keys"]
+        fp = h & 0x3FFFFFFF00000000  # the index word's fingerprint bits
         s = h & mask
         fast = type(k) in (int, str)
         while True:
             x = index[s]
             if x == 0:
                 return -1
-            if x > 0 and hashes[x - 1] == h:
-                y = keys[x - 1]
+            if x > 0 and x & 0x3FFFFFFF00000000 == fp:
+                i = (x & 0xFFFFFFFF) - 1
+                y = keys[i]
                 if (y == k if fast and type(y) is type(k) else canon(y) == canon(k)):
-                    return x - 1
+                    return i
             s = (s + 1) & mask
 
     def find_from(s, n, sub, m, start):  # std.strings._find_from

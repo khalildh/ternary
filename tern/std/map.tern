@@ -8,9 +8,13 @@
 # order and skips dead ones. So the order never depends on hash values.
 #
 # The index is an open-addressing table (linear probing) of 2^n slots: 0 empty, -1 tombstone,
-# else entry number + 1. When the entries reach their capacity they are compacted (dead ones
-# dropped) and the index is rebuilt with room for 2x the live entries; the index has twice as
-# many slots as the entry capacity, so a probe always finds an empty slot.
+# else a word holding entry number + 1 in its low 32 bits and the key hash's bits 32..61 (a
+# fingerprint) above them: a probe compares fingerprints in the index itself and reads the keys
+# list only on a likely match (a fingerprint collision is 1 in 2^30). FP = 2^62 - 2^32 =
+# 4611686014132420608 selects the fingerprint, LO = 2^32 - 1 = 4294967295 the entry part.
+# When the entries reach their capacity they are compacted (dead ones dropped) and the index is
+# rebuilt with room for 2x the live entries; the index has twice as many slots as the entry
+# capacity, so a probe always finds an empty slot.
 #
 # meta is [live entries, entry capacity] (a record is immutable; its lists are not). The
 # compiled runtime copies a map across a task boundary as this record of 5 lists (tern/rt_conc.c).
@@ -25,6 +29,7 @@ fn map_new() {
 fn _rebuild(m, need) {
     let cap = 8
     while cap < need * 2 { cap = cap * 2 }
+    if cap >= 2147483648 { prim.fail("map too large") }  # entry numbers must fit in LO
     let keys = m.keys
     let vals = m.vals
     let hashes = m.hashes
@@ -48,9 +53,10 @@ fn _rebuild(m, need) {
     prim.list_truncate(index, 0)
     prim.list_fill(index, cap * 2, 0)
     for i in 0..n {
-        let s = prim.bit_and(hashes[i], mask)
+        let h = hashes[i]
+        let s = prim.bit_and(h, mask)
         while index[s] != 0 { s = prim.bit_and(s + 1, mask) }
-        index[s] = i + 1
+        index[s] = prim.bit_and(h, 4611686014132420608) + i + 1
     }
     m.meta[1] = cap
 }
@@ -60,14 +66,16 @@ fn _find(m, k, h) {
     let index = m.index
     let mask = prim.len(index) - 1
     if mask < 0 { return -1 }
-    let hashes = m.hashes
+    let keys = m.keys
+    let fp = prim.bit_and(h, 4611686014132420608)
     let s = prim.bit_and(h, mask)
     while true {
         let x = index[s]
         if x == 0 { return -1 }
         if x > 0 {
-            if hashes[x - 1] == h {
-                if prim.key_eq(m.keys[x - 1], k) { return x - 1 }
+            if prim.bit_and(x, 4611686014132420608) == fp {
+                let i = prim.bit_and(x, 4294967295) - 1
+                if prim.key_eq(keys[i], k) { return i }
             }
         }
         s = prim.bit_and(s + 1, mask)
@@ -75,28 +83,55 @@ fn _find(m, k, h) {
     return -1
 }
 
-# Add a new entry for key k (hash h), known to be absent.
-fn _insert(m, k, h, v) {
+# For an insert: the entry number of key k (hash h) if present, else -(slot + 1) for the index
+# slot a new entry goes in (the first tombstone or empty slot on its probe path). Makes room
+# first, so the slot stays valid for _add.
+fn _locate(m, k, h) {
     let meta = m.meta
     if prim.len(m.keys) == meta[1] { _rebuild(m, meta[0] + 1) }
+    let keys = m.keys
     let index = m.index
     let mask = prim.len(index) - 1
+    let fp = prim.bit_and(h, 4611686014132420608)
     let s = prim.bit_and(h, mask)
-    while index[s] > 0 { s = prim.bit_and(s + 1, mask) }  # the first empty or tombstone slot
-    index[s] = prim.len(m.keys) + 1
-    prim.push(m.keys, k)
+    let free = -1
+    while true {
+        let x = index[s]
+        if x == 0 {
+            if free < 0 { return -s - 1 }
+            return -free - 1
+        }
+        if x > 0 {
+            if prim.bit_and(x, 4611686014132420608) == fp {
+                let i = prim.bit_and(x, 4294967295) - 1
+                if prim.key_eq(keys[i], k) { return i }
+            }
+        } else {
+            if free < 0 { free = s }
+        }
+        s = prim.bit_and(s + 1, mask)
+    }
+    return -1
+}
+
+# Add a new entry for key k (hash h) at index slot s (from _locate).
+fn _add(m, s, k, h, v) {
+    let keys = m.keys
+    m.index[s] = prim.bit_and(h, 4611686014132420608) + prim.len(keys) + 1
+    prim.push(keys, k)
     prim.push(m.vals, v)
     prim.push(m.hashes, h)
+    let meta = m.meta
     meta[0] = meta[0] + 1
 }
 
 fn map_set(m, k, v) {
     let h = prim.hash(k)
-    let i = _find(m, k, h)
+    let i = _locate(m, k, h)
     if i >= 0 {
         m.vals[i] = v
     } else {
-        _insert(m, k, h, v)
+        _add(m, -i - 1, k, h, v)
     }
 }
 
@@ -119,16 +154,18 @@ fn map_remove(m, k) {
     let index = m.index
     let mask = prim.len(index) - 1
     if mask < 0 { return false }
-    let hashes = m.hashes
+    let keys = m.keys
+    let fp = prim.bit_and(h, 4611686014132420608)
     let s = prim.bit_and(h, mask)
     while true {
         let x = index[s]
         if x == 0 { return false }
         if x > 0 {
-            if hashes[x - 1] == h {
-                if prim.key_eq(m.keys[x - 1], k) {
+            if prim.bit_and(x, 4611686014132420608) == fp {
+                let i = prim.bit_and(x, 4294967295) - 1
+                if prim.key_eq(keys[i], k) {
                     index[s] = -1
-                    hashes[x - 1] = -1
+                    m.hashes[i] = -1
                     m.meta[0] = m.meta[0] - 1
                     return true
                 }
@@ -183,7 +220,8 @@ fn set_new() { return map_new() }
 
 fn set_add(s, k) {
     let h = prim.hash(k)
-    if _find(s, k, h) < 0 { _insert(s, k, h, 0) }
+    let i = _locate(s, k, h)
+    if i < 0 { _add(s, -i - 1, k, h, 0) }
 }
 
 fn set_has(s, k) { return _find(s, k, prim.hash(k)) >= 0 }
