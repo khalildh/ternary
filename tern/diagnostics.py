@@ -555,7 +555,6 @@ HINTS += [  # gpu kernels (docs/LANGUAGE.md §32, tern/gpuk.py)
                                                 "simd_all give those)."),
     (r"mat_elem\(m, e\): e is a literal", "each lane holds two elements of an 8 x 8 matrix: row mat_row(), columns "
                                            "mat_col() and mat_col() + 1, as mat_elem(m, 0) and mat_elem(m, 1)."),
-    (r"a gpu fn cannot write device buffers", "return the value from the gpu fn and store it in the kernel."),
     (r"at most 1024 threads per threadgroup", "Apple GPUs run at most 1024 threads in a threadgroup: use more "
                                               "threadgroups instead."),
     (r"parameter types are int64 uint64 int32 uint32 float32", "kernel scalars are fixed-width (int64 uint64 int32 "

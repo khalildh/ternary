@@ -231,6 +231,8 @@ def test_attention_kernels_bit_exact(attn_exe, shape):
         assert "tern: iattend_seq" in log and "tern: iattn_bwd" in log and "out of range" not in log, log
     if mode in (1, 3):
         assert int(cpu.split()[-1]) > 0  # saturations happened and were counted alike
+    assert "the attention kernels from tern/gpu/iattn.tern" in log  # written in tern; the hand-written ones agree:
+    assert run(attn_exe, *shape, TERN_DEVICE="gpu", TERN_GPU_KERNELS="metal")[0] == cpu
     auto, log = run(attn_exe, *shape, TERN_DEVICE="auto", TERN_METAL_LOG="1")
     assert auto == cpu
     if B * T * D <= 10000:

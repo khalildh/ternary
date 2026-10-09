@@ -195,7 +195,8 @@ class Msl:
                 v = f"a_{ident(p)}"
                 self.scopes[0][p] = (v, t)
                 if isinstance(t, Buf):
-                    sp = {"device": "device" if t.elem in ATOMICS else "device const", "shared": "threadgroup",
+                    sp = {"device": "device" if t.elem in ATOMICS or p in fn.written else "device const",
+                          "shared": "threadgroup",
                           "local": "thread", "mats": "thread"}[t.space]
                     et = MAT_T[t.elem] if t.space == "mats" else MSL_T[t.elem]
                     params.append(f"{sp} {et} *{v}")

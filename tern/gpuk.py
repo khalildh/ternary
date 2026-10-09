@@ -152,6 +152,7 @@ class Fn:
     ret: object  # type or None
     group: tuple = (1, 1, 1)
     calls: set = field(default_factory=set)
+    sites: list = field(default_factory=list)  # (callee, [(its device parameter, our argument)])
     written: set = field(default_factory=set)  # buffer parameters written (device: not const)
     simd: bool = False  # uses simdgroup operations (itself or a callee): threadgroups of whole simdgroups
     barrier: bool = False
@@ -191,7 +192,8 @@ class Checker:
         e = ann.args[0].name
         if ann.name == "buf" and e in ELEMS:
             return Buf("device", e)
-        if not kernel and ann.name in ("shared", "local") and e in (*INTS, *FLOATS):
+        if not kernel and ann.name in ("shared", "local") and (e in (*INTS, *FLOATS) or ann.name == "shared"
+                                                                and e in ATOMICS):
             return Buf(ann.name, e)
         if not kernel and ann.name in ("mat", "mats") and e in FLOATS:
             return Mat(e) if ann.name == "mat" else Buf("mats", e)
@@ -239,6 +241,8 @@ class Checker:
             for c in fn.calls:
                 fn.simd |= self.fns[c].simd
                 fn.barrier |= self.fns[c].barrier
+            for c, pairs in fn.sites:  # a device buffer a callee writes is written here too
+                fn.written.update(a for p, a in pairs if p in self.fns[c].written)
             if fn.kernel and fn.simd and (fn.group[0] * fn.group[1] * fn.group[2]) % 32:
                 raise TernError(f"gpu kernel {name}: simdgroup operations need threadgroups of whole simdgroups "
                                 f"(a multiple of 32 threads), got {fn.group[0] * fn.group[1] * fn.group[2]}",
@@ -335,8 +339,6 @@ class Checker:
                 if v != want:
                     self.fail(f"cannot store a {show(v)} into {obj.name!r} ({show(t)}); convert explicitly", value.pos)
                 if t.space == "device":
-                    if kind == "param" and not self.fn.kernel:
-                        self.fail(f"a gpu fn cannot write device buffers ({obj.name!r}); write them in the kernel", pos)
                     self.fn.written.add(obj.name)
                 self.ty[id(obj)] = t
             case P.If(cond=cond, then=then, orelse=orelse):
@@ -581,7 +583,10 @@ class Checker:
                 self.fail(f"{name} is a kernel: launch it from the host with launch({name}, groups, ...)", pos)
             if len(args) != len(f.params):
                 self.fail(f"{name}() takes {len(f.params)} arguments, got {len(args)}", pos)
+            pairs = []
             for a, (p, t) in zip(args, f.params):
+                if isinstance(t, Buf) and t.space == "device" and isinstance(a, P.Name):
+                    pairs.append((p, a.name))
                 if isinstance(t, (Buf, Mat)):
                     v = self.expr(a)
                     ok = v == t or (isinstance(t, Buf) and isinstance(v, Buf) and v.elem == t.elem
@@ -598,6 +603,7 @@ class Checker:
                         self.fail(f"{name}(): parameter {p} is {show(t)}, the argument is {show(v)}; convert explicitly",
                                   a.pos)
             self.fn.calls.add(name)
+            self.fn.sites.append((name, pairs))
             if f.ret is None:
                 return "unit"
             return f.ret

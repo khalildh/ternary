@@ -1,0 +1,489 @@
+# Fused, tiled causal attention of the integer trainer on the Apple GPU: the forward `iattend_seq`
+# (tern/rt_int_train.c att_head) and the backward `iattn_bwd` (tern/rt_int_bwd.c attn_head), bit-identical
+# to the CPU: tern/metal/iattn.metal written as tern gpu kernels (docs/LANGUAGE.md §32). Compiled to
+# tern/metal/iattn_tern.metal by `uv run python -m tern.gpuk_msl tern/gpu/iattn.tern -o
+# tern/metal/iattn_tern.metal`; tern/rt_metal.m uses these kernels in place of the hand-written ones
+# (TERN_GPU_KERNELS=metal: the hand-written ones), with the same names and bindings.
+#
+#   s    = rshr(q.k * isq, 21)                       scores (Q16), int64
+#   m, S = max_u s, sum_u iexp(s - m)                row statistics over u <= t
+#   p    = ((iexp(s - m) << 15) + (S >> 1)) / S      probabilities (Q15), exact division
+#   out  = sat(rshr(sum_u p v, 10), 32)              forward (int32 range)
+#   dP   = sat32(rshr(dO.v, 11)) (counted), rd = rshr(sum_u p dP, 15)     sat32: +-(2^31 - 1)
+#   dS   = rshr(rshr(p (dP - rd), 15) * isq, 15)
+#   dQ   = sat32(rshr(sum_u dS k, 11)), dK = sat32(rshr(sum_t dS q, 11)), dV = sat32(rshr(sum_t p dO, 15))
+#
+# The sums are int64 sums of exact products (int16 q, k, v and int32 dO, checked while loading tiles: anything
+# else sets `bad` and the host reruns the CPU code), so the order cannot change a bit. The softmax is not
+# tiled online: each query tile streams over its key tiles once for the row max, once for the row sum,
+# then for the outputs. Threadgroups of 256 threads = 16 x 16 (query, key) pairs; grid (tiles, heads,
+# sequences). Tiles of one head live in threadgroup memory with rows padded (P16 = HM + 2 int16s, P32 =
+# HM + 1 int32s, HM the largest head dim of the instance: 64 or 128), so a simdgroup's 16 rows fall in
+# different banks. Saturations: per-threadgroup counts in `sat`.
+
+gpu fn rshr_u(v: int64, s: uint32) -> int64 {
+    if s > 0 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }
+    return v
+}
+
+# exp(d / 2^16) in Q30 for d <= 0 (intref.iexp): z = -d / ln2 (truncated), 0 once z > 40
+gpu fn iexp(d: int64) -> int64 {
+    if 0 - d >= 1862466 { return 0 }
+    let nd = uint32(0 - d)
+    let z = floordiv(nd, 45426)
+    let r = d + int64(z) * 45426
+    let y = int64(127494503)
+    y = rshr_u(y * r, 16) + 515997870
+    y = rshr_u(y * r, 16) + 1070942615
+    y = rshr_u(y * r, 16) + 1073682383
+    return rshr_u(y, z)
+}
+
+# floor(num / S) for 0 <= num, 0 < S: a float estimate corrected to the exact quotient
+gpu fn divp(num: int64, S: int64) -> int64 {
+    let q = int64(float32(num) / float32(S))
+    let r = num - q * S
+    while r < 0 {
+        q = q - 1
+        r = r + S
+    }
+    while r >= S {
+        q = q + 1
+        r = r - S
+    }
+    return q
+}
+
+gpu fn prob(s: int64, m: int64, S: int64) -> int64 { return divp(bit_shl(iexp(s - m), 15) + bit_shr(S, 1), S) }
+
+gpu fn sat32(v: int64) -> int64 { return clamp(v, -2147483647, 2147483647) }  # gradients: symmetric
+gpu fn sat32n(v: int64) -> uint32 { return select(v > 2147483647 | v < -2147483647, 1, 0) }  # counted
+gpu fn fits32(v: int64) -> logic { return v >= -2147483648 & v <= 2147483647 }
+
+gpu fn wmul(a: int32, b: int32) -> int64 {  # the 64-bit product of two int32 values
+    return bit_or(bit_shl(int64(mulhi(a, b)), 32), int64(uint32(a * b)))
+}
+
+# rows r0 .. r0 + rows of one head into threadgroup memory (row stride P), range-checked
+gpu fn load16(dst: shared[int16], src: buf[int64], r0: uint32, rows: uint32, P: uint32, T: uint32, D: uint32,
+              hd: uint32, base: uint64, h: uint32, bad: buf[atomic_uint32]) {
+    let e = local_index()
+    while e < rows * hd {
+        let i = floordiv(e, hd)
+        let d = e - i * hd
+        let t = r0 + i
+        let v = int64(0)
+        if t < T {
+            v = src[(base + uint64(t)) * uint64(D) + uint64(h * hd + d)]
+            if v < -32768 | v > 32767 { atomic_store(bad, 0, 1) }
+        }
+        dst[i * P + d] = int16(v)
+        e = e + 256
+    }
+}
+
+gpu fn load32(dst: shared[int32], src: buf[int64], r0: uint32, rows: uint32, P: uint32, T: uint32, D: uint32,
+              hd: uint32, base: uint64, h: uint32, bad: buf[atomic_uint32]) {
+    let e = local_index()
+    while e < rows * hd {
+        let i = floordiv(e, hd)
+        let d = e - i * hd
+        let t = r0 + i
+        let v = int64(0)
+        if t < T {
+            v = src[(base + uint64(t)) * uint64(D) + uint64(h * hd + d)]
+            if -fits32(v) { atomic_store(bad, 0, 1) }
+        }
+        dst[i * P + d] = int32(v)
+        e = e + 256
+    }
+}
+
+# s = rshr(q.k * isq, 21): two int16 products summed in 32 bits, whose exact pair sum lies in
+# [-2^31 + 2^16, 2^31], so its wrapped value is below -2^31 + 2^16 only when it is 2^31
+gpu fn qk(q: shared[int16], k: shared[int16], i: uint32, j: uint32, P: uint32, hd: uint32, isq: int64) -> int64 {
+    let dot = int64(0)
+    let d: uint32 = 0
+    let a = i * P
+    let b = j * P
+    while d + 1 < hd {
+        let s = int32(uint32(int32(q[a + d]) * int32(k[b + d])) + uint32(int32(q[a + d + 1]) * int32(k[b + d + 1])))
+        dot = dot + select(s < -2147418112, int64(s) + 4294967296, int64(s))
+        d = d + 2
+    }
+    if d < hd { dot = dot + int64(int32(q[a + d]) * int32(k[b + d])) }
+    return rshr_u(dot * isq, 21)
+}
+
+gpu fn dov(o: shared[int32], v: shared[int16], i: uint32, j: uint32, P32: uint32, P16: uint32, hd: uint32) -> int64 {
+    let dot = int64(0)
+    for d in uint32(0)..hd { dot = dot + wmul(o[i * P32 + d], int32(v[j * P16 + d])) }
+    return dot
+}
+
+# m and S of the query tile's rows (passes 1 and 2 over the key tiles up to its last row)
+gpu fn row_stats(K: buf[int64], Qs: shared[int16], Ks: shared[int16], St: shared[int64], mrow: shared[int64],
+                 srow: shared[int64], q0: uint32, P: uint32, T: uint32, D: uint32, hd: uint32, isq: int64,
+                 base: uint64, h: uint32, bad: buf[atomic_uint32]) {
+    let tid = local_index()
+    let i = floordiv(tid, 16)
+    let j = floormod(tid, 16)
+    let t = q0 + i
+    let last = min(q0 + 16, T)
+    if tid < 16 {
+        mrow[tid] = bit_shl(int64(1), 63)
+        srow[tid] = 0
+    }
+    for pass in uint32(0)..2 {
+        let k0: uint32 = 0
+        while k0 < last {
+            barrier()
+            if pass == 0 | q0 >= 16 { load16(Ks, K, k0, 16, P, T, D, hd, base, h, bad) }  # (else still loaded)
+            barrier()
+            let ok = t < T & k0 + j <= t
+            let v = select(pass == 0, bit_shl(int64(1), 63), 0)
+            if ok {
+                let s = qk(Qs, Ks, i, j, P, hd, isq)
+                if pass == 0 { v = s } else { v = iexp(s - mrow[i]) }
+            }
+            St[tid] = v
+            barrier()
+            if tid < 16 {
+                let a = select(pass == 0, mrow[tid], srow[tid])
+                for jj in uint32(0)..16 {
+                    if pass == 0 { a = max(a, St[tid * 16 + jj]) } else { a = a + St[tid * 16 + jj] }
+                }
+                if pass == 0 { mrow[tid] = a } else { srow[tid] = a }
+            }
+            k0 = k0 + 16
+        }
+    }
+    barrier()
+}
+
+gpu fn fwd(Q: buf[int64], K: buf[int64], V: buf[int64], out: buf[int64], mx: buf[int64], sum: buf[int64],
+           bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32, isq: int64, Qs: shared[int16],
+           Ks: shared[int16], Vs: shared[int16], St: shared[int64], mrow: shared[int64], srow: shared[int64],
+           acc: local[int64], P: uint32, NA: uint32) {
+    let tid = local_index()
+    let q0 = group_id(0) * 16
+    let h = group_id(1)
+    let i = floordiv(tid, 16)
+    let j = floormod(tid, 16)
+    let t = q0 + i
+    let last = min(q0 + 16, T)
+    let base = uint64(group_id(2)) * uint64(T)
+    load16(Qs, Q, q0, 16, P, T, D, hd, base, h, bad)
+    row_stats(K, Qs, Ks, St, mrow, srow, q0, P, T, D, hd, isq, base, h, bad)
+    if tid < 16 & q0 + tid < T {
+        let o = (base + uint64(q0 + tid)) * uint64(H) + uint64(h)
+        mx[o] = mrow[tid]
+        sum[o] = srow[tid]
+    }
+    let k0: uint32 = 0
+    while k0 < last {
+        barrier()
+        load16(Ks, K, k0, 16, P, T, D, hd, base, h, bad)
+        load16(Vs, V, k0, 16, P, T, D, hd, base, h, bad)
+        barrier()
+        let pr = int64(0)
+        if t < T & k0 + j <= t { pr = prob(qk(Qs, Ks, i, j, P, hd, isq), mrow[i], srow[i]) }
+        St[tid] = pr
+        barrier()
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                for jj in uint32(0)..16 { acc[k] = acc[k] + int64(int32(St[i * 16 + jj]) * int32(Vs[jj * P + d])) }
+            }
+        }
+        k0 = k0 + 16
+    }
+    if t < T {
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                out[(base + uint64(t)) * uint64(D) + uint64(h * hd + d)] = clamp(rshr_u(acc[k], 10), -2147483648, 2147483647)
+            }
+        }
+    }
+}
+
+# dQ per query tile: m, S, rd (dP's saturations counted here, once per (t, u) as the CPU) -> stats, then dQ
+gpu fn rows(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dQ: buf[int64], stats: buf[int64],
+            bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32, nt: uint32, isq: int64,
+            sat: buf[uint32], Qs: shared[int16], Ks: shared[int16], Vs: shared[int16], Os: shared[int32],
+            St: shared[int64], mrow: shared[int64], srow: shared[int64], rdrow: shared[int64],
+            nsat: shared[atomic_uint32], wide: shared[atomic_uint32], acc: local[int64], P16: uint32, P32: uint32,
+            NA: uint32) {
+    let tid = local_index()
+    let q0 = group_id(0) * 16
+    let h = group_id(1)
+    let i = floordiv(tid, 16)
+    let j = floormod(tid, 16)
+    let t = q0 + i
+    let last = min(q0 + 16, T)
+    let base = uint64(group_id(2)) * uint64(T)
+    let n: uint32 = 0
+    if tid == 0 { atomic_store(nsat, 0, 0) }
+    load16(Qs, Q, q0, 16, P16, T, D, hd, base, h, bad)
+    load32(Os, dO, q0, 16, P32, T, D, hd, base, h, bad)
+    row_stats(K, Qs, Ks, St, mrow, srow, q0, P16, T, D, hd, isq, base, h, bad)
+    if tid < 16 { rdrow[tid] = 0 }
+    let k0: uint32 = 0
+    while k0 < last {
+        barrier()
+        load16(Ks, K, k0, 16, P16, T, D, hd, base, h, bad)
+        load16(Vs, V, k0, 16, P16, T, D, hd, base, h, bad)
+        barrier()
+        let x = int64(0)
+        if t < T & k0 + j <= t {
+            let pr = prob(qk(Qs, Ks, i, j, P16, hd, isq), mrow[i], srow[i])
+            let dp = rshr_u(dov(Os, Vs, i, j, P32, P16, hd), 11)
+            n = n + sat32n(dp)
+            x = pr * sat32(dp)
+        }
+        St[tid] = x
+        barrier()
+        if tid < 16 {
+            let a = rdrow[tid]
+            for jj in uint32(0)..16 { a = a + St[tid * 16 + jj] }
+            rdrow[tid] = a
+        }
+        k0 = k0 + 16
+    }
+    barrier()
+    if tid < 16 {
+        let rd = rshr_u(rdrow[tid], 15)
+        rdrow[tid] = rd
+        if q0 + tid < T {
+            let o = ((base + uint64(q0 + tid)) * uint64(H) + uint64(h)) * 3
+            stats[o] = mrow[tid]
+            stats[o + 1] = srow[tid]
+            stats[o + 2] = rd
+        }
+    }
+    # dQ[t] = sum_u dS[t][u] k[u]
+    k0 = 0
+    while k0 < last {
+        barrier()
+        load16(Ks, K, k0, 16, P16, T, D, hd, base, h, bad)
+        load16(Vs, V, k0, 16, P16, T, D, hd, base, h, bad)
+        if tid == 0 { atomic_store(wide, 0, 0) }
+        barrier()
+        let ds = int64(0)
+        if t < T & k0 + j <= t {
+            let pr = prob(qk(Qs, Ks, i, j, P16, hd, isq), mrow[i], srow[i])
+            let dp = sat32(rshr_u(dov(Os, Vs, i, j, P32, P16, hd), 11))
+            ds = rshr_u(rshr_u(pr * (dp - rdrow[i]), 15) * isq, 15)
+            if -fits32(ds) { atomic_store(wide, 0, 1) }
+        }
+        St[tid] = ds
+        barrier()
+        let w = atomic_load(wide, 0) != 0
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                for jj in uint32(0)..16 {
+                    let sv = St[i * 16 + jj]
+                    let kv = int32(Ks[jj * P16 + d])
+                    if w { acc[k] = acc[k] + sv * int64(kv) } else { acc[k] = acc[k] + wmul(int32(sv), kv) }
+                }
+            }
+        }
+        k0 = k0 + 16
+    }
+    if t < T {
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                let v = rshr_u(acc[k], 11)
+                n = n + sat32n(v)
+                dQ[(base + uint64(t)) * uint64(D) + uint64(h * hd + d)] = sat32(v)
+            }
+        }
+    }
+    if n != 0 { atomic_add(nsat, 0, n) }
+    barrier()
+    if tid == 0 { sat[(group_id(2) * H + h) * nt + group_id(0)] = atomic_load(nsat, 0) }
+}
+
+# dK, dV per key tile: over the query tiles t >= u, recompute p, dP, dS from q, k, v, dO and the stats
+gpu fn cols(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dK: buf[int64], dV: buf[int64],
+            stats: buf[int64], T: uint32, D: uint32, H: uint32, hd: uint32, nt: uint32, isq: int64, sat: buf[uint32],
+            bad: buf[atomic_uint32], Qs: shared[int16], Ks: shared[int16], Vs: shared[int16], Os: shared[int32],
+            Pt: shared[int64], Dt: shared[int64], mrow: shared[int64], srow: shared[int64], rdrow: shared[int64],
+            nsat: shared[atomic_uint32], wide: shared[atomic_uint32], av: local[int64], ak: local[int64],
+            P16: uint32, P32: uint32, NA: uint32) {
+    let tid = local_index()
+    let u0 = group_id(0) * 16
+    let h = group_id(1)
+    let i = floordiv(tid, 16)
+    let j = floormod(tid, 16)
+    let u = u0 + j
+    let base = uint64(group_id(2)) * uint64(T)
+    let n: uint32 = 0
+    if tid == 0 { atomic_store(nsat, 0, 0) }
+    load16(Ks, K, u0, 16, P16, T, D, hd, base, h, bad)
+    load16(Vs, V, u0, 16, P16, T, D, hd, base, h, bad)
+    let q0 = u0
+    while q0 < T {  # query tiles from the diagonal on
+        barrier()
+        load16(Qs, Q, q0, 16, P16, T, D, hd, base, h, bad)
+        load32(Os, dO, q0, 16, P32, T, D, hd, base, h, bad)
+        if tid < 16 & q0 + tid < T {
+            let o = ((base + uint64(q0 + tid)) * uint64(H) + uint64(h)) * 3
+            mrow[tid] = stats[o]
+            srow[tid] = stats[o + 1]
+            rdrow[tid] = stats[o + 2]
+        }
+        if tid == 0 { atomic_store(wide, 0, 0) }
+        barrier()
+        let t = q0 + i  # the pair (query t, key u)
+        let pr = int64(0)
+        let ds = int64(0)
+        if t < T & u <= t {
+            pr = prob(qk(Qs, Ks, i, j, P16, hd, isq), mrow[i], srow[i])
+            let dp = sat32(rshr_u(dov(Os, Vs, i, j, P32, P16, hd), 11))
+            ds = rshr_u(rshr_u(pr * (dp - rdrow[i]), 15) * isq, 15)
+            if -fits32(ds) { atomic_store(wide, 0, 1) }
+        }
+        Pt[tid] = pr
+        Dt[tid] = ds
+        barrier()
+        let w = atomic_load(wide, 0) != 0
+        # dV[u] += sum_t p[t][u] dO[t], dK[u] += sum_t dS[t][u] q[t]
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                for ii in uint32(0)..16 {
+                    av[k] = av[k] + wmul(int32(Pt[ii * 16 + i]), Os[ii * P32 + d])
+                    let dsv = Dt[ii * 16 + i]
+                    let qv = int32(Qs[ii * P16 + d])
+                    if w { ak[k] = ak[k] + dsv * int64(qv) } else { ak[k] = ak[k] + wmul(int32(dsv), qv) }
+                }
+            }
+        }
+        q0 = q0 + 16
+    }
+    let uu = u0 + i
+    if uu < T {
+        for k in uint32(0)..NA {
+            let d = j + 16 * k
+            if d < hd {
+                let o = (base + uint64(uu)) * uint64(D) + uint64(h * hd + d)
+                let v1 = rshr_u(av[k], 15)
+                let v2 = rshr_u(ak[k], 11)
+                n = n + sat32n(v1) + sat32n(v2)
+                dV[o] = sat32(v1)
+                dK[o] = sat32(v2)
+            }
+        }
+    }
+    if n != 0 { atomic_add(nsat, 0, n) }
+    barrier()
+    if tid == 0 { sat[(group_id(2) * H + h) * nt + group_id(0)] = atomic_load(nsat, 0) }
+}
+
+# ---- the kernels, for head dims up to 64 and up to 128 (the host's attn_params at buffer 7)
+
+gpu kernel attn_fwd_64(Q: buf[int64], K: buf[int64], V: buf[int64], out: buf[int64], mx: buf[int64], sum: buf[int64],
+                       bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32, nt: uint32, pad: uint32,
+                       isq: int64) group 256 {
+    let Qs = shared("int16", 1056)  # 16 x 66
+    let Ks = shared("int16", 1056)
+    let Vs = shared("int16", 1056)
+    let St = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let acc = local("int64", 4)
+    fwd(Q, K, V, out, mx, sum, bad, T, D, H, hd, isq, Qs, Ks, Vs, St, mrow, srow, acc, 66, 4)
+}
+
+gpu kernel attn_fwd_128(Q: buf[int64], K: buf[int64], V: buf[int64], out: buf[int64], mx: buf[int64],
+                        sum: buf[int64], bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32,
+                        nt: uint32, pad: uint32, isq: int64) group 256 {
+    let Qs = shared("int16", 2080)  # 16 x 130
+    let Ks = shared("int16", 2080)
+    let Vs = shared("int16", 2080)
+    let St = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let acc = local("int64", 8)
+    fwd(Q, K, V, out, mx, sum, bad, T, D, H, hd, isq, Qs, Ks, Vs, St, mrow, srow, acc, 130, 8)
+}
+
+gpu kernel attn_rows_64(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dQ: buf[int64],
+                        stats: buf[int64], bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32,
+                        nt: uint32, pad: uint32, isq: int64, sat: buf[uint32]) group 256 {
+    let Qs = shared("int16", 1056)
+    let Ks = shared("int16", 1056)
+    let Vs = shared("int16", 1056)
+    let Os = shared("int32", 1040)  # 16 x 65
+    let St = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let rdrow = shared("int64", 16)
+    let nsat = shared("atomic_uint32", 1)
+    let wide = shared("atomic_uint32", 1)
+    let acc = local("int64", 4)
+    rows(Q, K, V, dO, dQ, stats, bad, T, D, H, hd, nt, isq, sat, Qs, Ks, Vs, Os, St, mrow, srow, rdrow, nsat, wide,
+         acc, 66, 65, 4)
+}
+
+gpu kernel attn_rows_128(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dQ: buf[int64],
+                         stats: buf[int64], bad: buf[atomic_uint32], T: uint32, D: uint32, H: uint32, hd: uint32,
+                         nt: uint32, pad: uint32, isq: int64, sat: buf[uint32]) group 256 {
+    let Qs = shared("int16", 2080)
+    let Ks = shared("int16", 2080)
+    let Vs = shared("int16", 2080)
+    let Os = shared("int32", 2064)  # 16 x 129
+    let St = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let rdrow = shared("int64", 16)
+    let nsat = shared("atomic_uint32", 1)
+    let wide = shared("atomic_uint32", 1)
+    let acc = local("int64", 8)
+    rows(Q, K, V, dO, dQ, stats, bad, T, D, H, hd, nt, isq, sat, Qs, Ks, Vs, Os, St, mrow, srow, rdrow, nsat, wide,
+         acc, 130, 129, 8)
+}
+
+gpu kernel attn_cols_64(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dK: buf[int64], dV: buf[int64],
+                        stats: buf[int64], T: uint32, D: uint32, H: uint32, hd: uint32, nt: uint32, pad: uint32,
+                        isq: int64, sat: buf[uint32], bad: buf[atomic_uint32]) group 256 {
+    let Qs = shared("int16", 1056)
+    let Ks = shared("int16", 1056)
+    let Vs = shared("int16", 1056)
+    let Os = shared("int32", 1040)
+    let Pt = shared("int64", 256)
+    let Dt = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let rdrow = shared("int64", 16)
+    let nsat = shared("atomic_uint32", 1)
+    let wide = shared("atomic_uint32", 1)
+    let av = local("int64", 4)
+    let ak = local("int64", 4)
+    cols(Q, K, V, dO, dK, dV, stats, T, D, H, hd, nt, isq, sat, bad, Qs, Ks, Vs, Os, Pt, Dt, mrow, srow, rdrow, nsat,
+         wide, av, ak, 66, 65, 4)
+}
+
+gpu kernel attn_cols_128(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dK: buf[int64],
+                         dV: buf[int64], stats: buf[int64], T: uint32, D: uint32, H: uint32, hd: uint32, nt: uint32,
+                         pad: uint32, isq: int64, sat: buf[uint32], bad: buf[atomic_uint32]) group 256 {
+    let Qs = shared("int16", 2080)
+    let Ks = shared("int16", 2080)
+    let Vs = shared("int16", 2080)
+    let Os = shared("int32", 2064)
+    let Pt = shared("int64", 256)
+    let Dt = shared("int64", 256)
+    let mrow = shared("int64", 16)
+    let srow = shared("int64", 16)
+    let rdrow = shared("int64", 16)
+    let nsat = shared("atomic_uint32", 1)
+    let wide = shared("atomic_uint32", 1)
+    let av = local("int64", 8)
+    let ak = local("int64", 8)
+    cols(Q, K, V, dO, dK, dV, stats, T, D, H, hd, nt, isq, sat, bad, Qs, Ks, Vs, Os, Pt, Dt, mrow, srow, rdrow, nsat,
+         wide, av, ak, 130, 129, 8)
+}

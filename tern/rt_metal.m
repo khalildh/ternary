@@ -73,6 +73,10 @@ static const char mma_tern_source[] = {
 static const char head_tern_source[] = {
 #embed "metal/ihead_tern.metal"
     , 0};
+// the attention kernels written in tern (tern/gpu/iattn.tern)
+static const char attn_tern_source[] = {
+#embed "metal/iattn_tern.metal"
+    , 0};
 
 // ---- device choice
 
@@ -202,6 +206,23 @@ static int metal_ready(void) {
             static const char *names[2][3] = {{"attn_fwd_64", "attn_rows_64", "attn_cols_64"},
                                               {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
             for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(alib, names[i][k]);
+        }
+        const char *awhich = getenv("TERN_GPU_KERNELS");
+        if (!(awhich && !strcmp(awhich, "metal"))) {  // the same kernels written in tern (tern/gpu/iattn.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/iattn_tern.metal");
+            }
+            static const char *tnames[2][3] = {{"attn_fwd_64", "attn_rows_64", "attn_cols_64"},
+                                               {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(tl, tnames[i][k]);
+            if (metal_log) fprintf(stderr, "tern: the attention kernels from tern/gpu/iattn.tern\n");
         }
         id<MTLLibrary> hlib = [device newLibraryWithSource:[NSString stringWithUTF8String:head_source]
                                                    options:opts

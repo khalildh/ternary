@@ -2375,7 +2375,7 @@ one of them writes (atomics excepted); a `barrier()` not reached by every thread
 operation or a shuffle over inactive lanes; a matrix operation in divergent control flow or with
 lane-dependent offsets; a float → integer conversion out of range; a matrix accumulator that could
 leave the exact range. Static rules (types, a kernel's simdgroup operations need a threadgroup size
-that is a multiple of 32, no recursion, gpu fns don't write device buffers) are checked before
+that is a multiple of 32, no recursion) are checked before
 anything runs, in both implementations.
 
 **Launching.** Buffers take tensors (contiguous, of the same element width: `buf[int64]` an int64

@@ -153,7 +153,6 @@ print("ran")
      "f() -> f() is recursive"),
     ("gpu kernel k(x: buf[int64]) group 48 { x[0] = simd_sum(x[0]) }",
      "simdgroup operations need threadgroups of whole simdgroups (a multiple of 32 threads), got 48"),
-    ("gpu fn f(x: buf[int64]) { x[0] = 1 }", "a gpu fn cannot write device buffers"),
     ("gpu kernel k(x: buf[int64]) group 2048 { }", "at most 1024 threads per threadgroup"),
     ("gpu kernel k(x: int) group 32 { }", "parameter types are int64 uint64 int32 uint32 float32"),
     ("gpu kernel k(x: buf[int64]) { }", "expected `group N`"),
