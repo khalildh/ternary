@@ -263,6 +263,10 @@ print(tsum(cast(cast(x, "int16"), "int64") + 1), tmax(cast(cast(x8, "int32"), "i
 print(cast(rshr(cast(x, "int64") * c + 5, 7), "int16")[3][990..1000], rshr(cast(x8, "int64"), s + 1)[5][0..9])
 print(tsum(rshr(cast(x, "int64"), cast(s, "int8")) * cast(abs(x8), "int64")), tsum(shl(cast(x8, "int32"), s)))
 print(tsum(where(gt(c, 2000000000), cast(x, "int64"), rshr(cast(x, "int64"), s - 1 + 1))), tsum(cast(x, "trit") * cast(x8, "trit")))
+print(tsum(cast(x8, "int64") * c), tsum(cast(x, "int64") * 3037000499), tsum(cast(x, "int64") * -2147483648))
+print(tmax(shl(cast(x8, "int16"), s)), tsum(shl(cast(x, "int64"), 70)), tsum(shl(cast(x, "int64"), s + 30)), tmin(shl(x, s * 3)))
+print(cast(cast(x, "int64") * 1000, "int8")[2][0..8], cast(rshr(cast(x, "int64"), 3), "int16")[1][0..5], cast(x8 * 2, "trit")[0][0..9])
+print(tsum(x), tmax(x), tmin(x8), tsum(x8), tmax(cast(x, "int16")), tmin(cast(x, "int64")), tsum(cast(x, "int16")), tmax(transpose(x8)))
 """
 
 

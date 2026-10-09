@@ -1039,6 +1039,29 @@ static void red_item(void *ctx, int64_t it) {
                 if (j->op == 3) *(int64_t *)out = k;
                 else st_f(a->dtype, out, m);
             }
+        } else if (ls == es && j->n > 0 && j->op != 3 && a->dtype != D_TRIT && !is_q(a->dtype)) {
+            // contiguous int8 .. int64 rows: typed loops (vectorized); the same sums / extremes
+#define RED_ROW(T)                                                                                     \
+    {                                                                                                  \
+        const T *x = (const T *)p;                                                                     \
+        if (j->op == 0) {                                                                              \
+            uint64_t acc = 0;                                                                          \
+            for (int64_t i = 0; i < j->n; i++) acc += (uint64_t)(int64_t)x[i];                         \
+            *(int64_t *)out = (int64_t)acc;                                                            \
+        } else {                                                                                       \
+            T m = x[0];                                                                                \
+            if (j->op == 1) for (int64_t i = 1; i < j->n; i++) m = x[i] > m ? x[i] : m;                \
+            else for (int64_t i = 1; i < j->n; i++) m = x[i] < m ? x[i] : m;                           \
+            st_i(a->dtype, out, (int64_t)m);                                                           \
+        }                                                                                              \
+    }
+            switch (a->dtype) {
+                case D_I8: RED_ROW(int8_t) break;
+                case D_I16: RED_ROW(int16_t) break;
+                case D_I32: RED_ROW(int32_t) break;
+                default: RED_ROW(int64_t) break;
+            }
+#undef RED_ROW
         } else {
             if (j->op == 0) {
                 uint64_t acc = 0;
@@ -2059,15 +2082,22 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     // Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is
     // its operand's row. A slot is constant along the run when it is an input broadcast along the last
     // axis (a scalar, a per-row column) or an op of constant slots: computed in the first chunk only.
+    // The last op, a cast to the stored dtype, is left to the store's saturation. w32: the slot's values
+    // fit int32 (a narrow integer dtype), so a product of two such slots is one 32 x 32 -> 64 multiply.
     frow_t *rp[FMAX];
-    uint8_t cst[FMAX], alias[FMAX];
-    for (int64_t i = 0; i < n_in; i++) rp[i] = &row[i], cst[i] = j->in[i].st[k] == 0;
+    uint8_t cst[FMAX], alias[FMAX], w32[FMAX];
+    for (int64_t i = 0; i < n_in; i++) {
+        int64_t d = j->in[i].d;
+        rp[i] = &row[i], cst[i] = j->in[i].st[k] == 0, w32[i] = !is_f(d) && d != D_I64;
+    }
     for (int64_t q = 0; q < j->n_ins; q++) {
         const int64_t *c = ins + 6 * q;
         int64_t sl = n_in + q, s = c[5], d = c[1];
+        int icast = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d);
         cst[sl] = cst[c[2]] && (c[3] < 0 || cst[c[3]]) && (c[4] < 0 || cst[c[4]]);
-        alias[q] = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d) && dlo(d) <= dlo(s) && dhi(s) <= dhi(d);
+        alias[q] = icast && ((dlo(d) <= dlo(s) && dhi(s) <= dhi(d)) || (q == j->n_ins - 1 && j->red < 0));
         rp[sl] = alias[q] ? rp[c[2]] : &row[sl];
+        w32[sl] = alias[q] ? w32[c[2]] : !is_f(d) && d != D_I64;
     }
     uint64_t isum = 0;
     int64_t iext = 0;
@@ -2155,6 +2185,9 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                 case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] - (uint64_t)b[i]); break;
                 case OP_MUL:
                     if (qb) for (int64_t i = 0; i < m; i++) o[i] = rshr_i(a[i] * b[i], qb);
+                    else if ((w32[c[2]] || (cst[c[2]] && a[0] == (int32_t)a[0])) &&
+                             (w32[c[3]] || (cst[c[3]] && b[0] == (int32_t)b[0])))  // (exact: |a b| < 2^62)
+                        for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(int32_t)a[i] * (int32_t)b[i];
                     else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
                     break;
                 case OP_DIV: case OP_FDIV:
@@ -2189,6 +2222,13 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                         if (sh == 0) memcpy(o, a, sizeof(int64_t) * (size_t)m);
                         else if (sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
                         else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
+                        break;
+                    }
+                    if (cst[c[3]] && b[0] >= 0) {  // shl by one shift (shl_i; narrow: |a| < 2^31, saturated below)
+                        int64_t sh = b[0];
+                        if (d == D_I64 && sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                        else if (d == D_I64) for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << sh);
+                        else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << (sh > 32 ? 32 : sh));
                         break;
                     }
                     for (int64_t i = 0; i < m; i++) {
