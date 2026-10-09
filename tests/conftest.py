@@ -67,7 +67,7 @@ def _runs_compiled(argv, cwd, env, executable):
     path = _resolve(argv[0], cwd, env, executable)
     if path is None:
         return True  # (Popen will fail; count it anyway)
-    if os.path.basename(path) in TOOLS:
+    if path.startswith(SYSTEM_DIRS) and os.path.basename(path) in TOOLS:  # (not a test's ./file)
         return False
     try:
         st = os.stat(path)

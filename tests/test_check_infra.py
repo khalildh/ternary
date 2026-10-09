@@ -24,6 +24,8 @@ def test_classifies_runs(tmp_path):
     exe = tmp_path / "prog"
     C.build("print(1)", exe)
     assert compiled([str(exe)]) and compiled(["./prog"], cwd=tmp_path)  # links the runtime (rt_gc.c)
+    shutil.copy(exe, tmp_path / "file")
+    assert compiled([str(tmp_path / "file")])  # named like a system tool, but not one
     assert compiled(["perl", "-e", "alarm 5; exec @ARGV", str(exe)])  # launchers count
     assert compiled(["sh", "-c", str(exe)])
     c = tmp_path / "plain.c"
