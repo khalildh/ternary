@@ -49,6 +49,50 @@ static void check_index(int64_t i, int64_t len) {
     }
 }
 
+// -- slices a[lo..hi] (half-open, a new value; lists are copied shallowly). tvec: rt_tvec.c,
+// str: rt_std.c
+
+void *rt_alloc(size_t n);
+void *rt_alloc_atomic(size_t n);
+
+static void check_slice(int64_t lo, int64_t hi, int64_t len) {
+    if (lo < 0 || lo > hi || hi > len) {
+        snprintf(errbuf, sizeof errbuf, "slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi,
+                 (long long)len);
+        rt_error(errbuf);
+    }
+}
+
+list_t *rt_list_slice(const list_t *l, int64_t lo, int64_t hi) {
+    check_slice(lo, hi, l->len);
+    list_t *r = rt_alloc(sizeof *r);
+    int64_t n = hi - lo;
+    if (n) {
+        int64_t *items = rt_alloc(n * sizeof(int64_t));
+        memcpy(items, l->items + lo, n * sizeof(int64_t));
+        r->items = items, r->len = r->cap = n;
+    }
+    return r;
+}
+
+ints_t *rt_ints_slice(const ints_t *x, int64_t lo, int64_t hi) {  // header and data in one allocation
+    check_slice(lo, hi, x->len);
+    int64_t n = hi - lo;
+    ints_t *r = rt_alloc_atomic(sizeof *r + sizeof(int64_t) * (n ? n : 1));
+    r->len = n, r->v = (int64_t *)(r + 1);
+    memcpy(r->v, x->v + lo, n * sizeof(int64_t));
+    return r;
+}
+
+fvec_t *rt_fvec_slice(const fvec_t *x, int64_t lo, int64_t hi) {
+    check_slice(lo, hi, x->len);
+    int64_t n = hi - lo;
+    fvec_t *r = rt_alloc_atomic(sizeof *r + sizeof(double) * (n ? n : 1));
+    r->len = n, r->v = (double *)(r + 1);
+    memcpy(r->v, x->v + lo, n * sizeof(double));
+    return r;
+}
+
 // -- element assignment (a[i] = v) and float-vector indexing
 
 void rt_list_set(list_t *l, int64_t i, int64_t v) { check_index(i, l->len); l->items[i] = v; }
@@ -216,4 +260,37 @@ int64_t rt_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t lo, 
 void rt_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi) {
     rt_par_check_alias(desc, ctx);
     rt_par_run_cpu(fn, ctx, lo, hi);
+}
+
+// ---------------------------------------------------------------- binary bit operations
+// bit_and / bit_or / bit_xor / bit_shl / bit_shr (docs/LANGUAGE.md section 13): the 64-bit two's
+// complement operation on the ints (every tern int fits in 64 bits), the result reduced into the
+// 40-trit range like + (tern/interp.py bit_builtins; tern/msl.py t_wrap64 on the GPU).
+
+static int64_t wrap64(int64_t r) {
+    const int64_t TM = 6078832729528464400LL;      // INT_MAX = (3^40 - 1) / 2
+    const uint64_t MOD3 = 12157665459056928801ULL; // 3^40
+    if (r > TM) return (int64_t)((uint64_t)r - MOD3);
+    if (r < -TM) return (int64_t)((uint64_t)r + MOD3);
+    return r;
+}
+
+static void bit_shift_check(const char *name, int64_t k) {
+    if (k < 0 || k > 63) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s: shift %lld out of range 0..63", name, (long long)k);
+        rt_error(msg);
+    }
+}
+
+int64_t rt_bit_and(int64_t a, int64_t b) { return wrap64(a & b); }
+int64_t rt_bit_or(int64_t a, int64_t b) { return wrap64(a | b); }
+int64_t rt_bit_xor(int64_t a, int64_t b) { return wrap64(a ^ b); }
+int64_t rt_bit_shl(int64_t a, int64_t k) {
+    bit_shift_check("bit_shl", k);
+    return wrap64((int64_t)((uint64_t)a << k));
+}
+int64_t rt_bit_shr(int64_t a, int64_t k) {
+    bit_shift_check("bit_shr", k);
+    return a >> k;
 }

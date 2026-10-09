@@ -1,4 +1,4 @@
-# The float-free integer trainer as a function (moved from examples/train_int.tern, which now
+# The float-free integer trainer as a function (moved out of examples/train_int.tern, which
 # parses its arguments and calls it; examples/train_tiny_end_to_end.tern calls it on a model
 # initialized in tern).
 #
@@ -11,6 +11,13 @@
 # gains / weight scales (param_update, tern/intref_params.py; or, with params = 1, the earlier
 # sign-SGD placeholder, tern/intref_signsgd.py).
 # The spec is tern/intref_trainstep.py; this program reproduces it bit for bit.
+
+# GPU (docs/gpu_training.md): TERN_DEVICE=gpu / auto runs the big products (BitLinear forward,
+# dx = W^T e, the int8 weight gradient, the tied head) on the GPU inside the builtins, and the
+# elementwise / quantizer ops below as tern `gpu parallel for` loops (examples/int_gpu.tern).
+# Every result is bit-identical to the CPU run.
+import int_gpu as G
+
 
 # Train model M (load_imodel) for the hyperparameters cfg (ints, tern/intref_trainstep.py HP in
 # HP_KEYS order) on uint16 token files; DSILU: SiLU'(x) Q14 over the Q11 int16 index
@@ -34,6 +41,45 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
     let PARAMS = cfg[14]                     # non-ternary rule: 0 integer SR (default), 1 sign-SGD placeholder
     let LR = cfg[15]                         # integer SR step size, Q32
     let WD_DIV = cfg[16]                     # embedding weight decay 1 / WD_DIV
+
+    # tern-GPU ops (examples/int_gpu.tern): with TERN_DEVICE=gpu always; with auto from 2^20 elements,
+    # where they beat the single-threaded C builtins (docs/gpu_training.md). iaddc, isilu(_bwd),
+    # inorm_bwd and iattn_bwd have tern versions too, but the C ones are as fast or faster: they stay.
+    let DEV = env("TERN_DEVICE")
+    fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
+    let sat_tg = 0                           # saturations counted by the tern-GPU ops
+
+    fn addc(a, b) { return iaddc(a, b) }
+
+    fn mul_bwd(a, b, dy, fa, fb) {
+        if tg(len(a)) {
+            let r = G.mul_bwd(a, b, dy, fa, fb)
+            sat_tg = sat_tg + r.2
+            return (r.0, r.1)
+        }
+        let g = imul_bwd(a, b, dy, fa, fb)
+        return (g.a, g.b)
+    }
+
+    fn qerr8(e, n, seed, ctr) {
+        if tg(len(e)) { return G.qerr8(e, n, seed, ctr) }
+        let g = iqerr8(e, n, seed, ctr)
+        return (g.a, g.b)
+    }
+
+    fn qerr8w(e, a, seed, ctr) {
+        if tg(len(e)) { return G.qerr8w(e, a, seed, ctr) }
+        return iqerr8w(e, a, seed, ctr)
+    }
+
+    fn err_rescale(acc, m, ws) {
+        if tg(len(acc)) {
+            let r = G.err_rescale(acc, m, ws)
+            sat_tg = sat_tg + r.1
+            return r.0
+        }
+        return ierr_rescale(acc, m, ws)
+    }
 
     let H = M.n_heads
     let D = len(M.norm)
@@ -198,12 +244,12 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
         let L = lin_of(M.layers[i], j)
         let site = 7 * i + j
         let ctr = STRIDE * t + 2 * site
-        let Q = iqerr8(dy, N, SEED_ERR, ctr + 1)
-        let dxl = ierr_rescale(matvec_t(L.w, Q.a), Q.b, L.scale)
+        let Q = qerr8(dy, N, SEED_ERR, ctr + 1)
+        let dxl = err_rescale(matvec_t(L.w, Q.0), Q.1, L.scale)
         if ERR_DW == 0 {
             # int8 errors, one scale per call: G = sum_t q_t (x) h_t (int8 x int8, SDOT), then the update
-            let G = outer_acc8(iqerr8w(dy, h.a, SEED_ERR, ctr), h.q, len(dy) / N)
-            flips = flips + trit_update(L.w, states[site], G, eta, gamma)
+            let dW = outer_acc8(qerr8w(dy, h.a, SEED_ERR, ctr), h.q, len(dy) / N)
+            flips = flips + trit_update(L.w, states[site], dW, eta, gamma)
         } else {
             # ternary errors + per-token scales: multiplication-free, fused with the update
             let E = iqerr3(dy, h.a, SEED_ERR, ctr)
@@ -354,6 +400,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
 
         # backward
         let sat0 = isat_count()
+        sat_tg = 0
         let hb = ihead_bwd(M, hf.q, hf.a, loss.dlogits)
         let r = inorm_bwd(x, M.norm, hb.a)
         let dx = r.a
@@ -378,14 +425,14 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             let dgg = lin(i, 6, dx, h_down[i], t, eta, gamma)
             r = inorm_bwd(gs[i], L.mlp_subln, dgg)
             dgains[4 * i + 3] = r.b
-            let mb = imul_bwd(isilu(gates[i], M.silu), ups[i], r.a, 11, 11)
-            let dgate = isilu_bwd(gates[i], mb.a, DSILU)
+            let mb = mul_bwd(isilu(gates[i], M.silu), ups[i], r.a, 11, 11)
+            let dgate = isilu_bwd(gates[i], mb.0, DSILU)
             dots[7 * i + 4] = idot(dgate, gates[i], 16)
-            dots[7 * i + 5] = idot(mb.b, ups[i], 16)
-            let dh3 = iaddc(lin(i, 4, dgate, h_mlp[i], t, eta, gamma), lin(i, 5, mb.b, h_mlp[i], t, eta, gamma))
+            dots[7 * i + 5] = idot(mb.1, ups[i], 16)
+            let dh3 = addc(lin(i, 4, dgate, h_mlp[i], t, eta, gamma), lin(i, 5, mb.1, h_mlp[i], t, eta, gamma))
             r = inorm_bwd(x_mlp, L.mlp_norm, dh3)
             dgains[4 * i + 2] = r.b
-            dx = iaddc(dx, r.a)
+            dx = addc(dx, r.a)
             # attention block
             dots[7 * i + 3] = idot(dx, x_mlp, 24) - idot(dx, x_in, 24)
             let datt = lin(i, 3, dx, h_o[i], t, eta, gamma)
@@ -397,14 +444,14 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             dots[7 * i + 2] = idot(ab.c, vs[i], 16)
             let dq = irope_bwd(ab.a, D, T, H, M.rope)
             let dk = irope_bwd(ab.b, D, T, H, M.rope)
-            let dh1 = iaddc(iaddc(lin(i, 0, dq, h_attn[i], t, eta, gamma), lin(i, 1, dk, h_attn[i], t, eta, gamma)), lin(i, 2, ab.c, h_attn[i], t, eta, gamma))
+            let dh1 = addc(addc(lin(i, 0, dq, h_attn[i], t, eta, gamma), lin(i, 1, dk, h_attn[i], t, eta, gamma)), lin(i, 2, ab.c, h_attn[i], t, eta, gamma))
             r = inorm_bwd(x_in, L.attn_norm, dh1)
             dgains[4 * i] = r.b
-            dx = iaddc(dx, r.a)
+            dx = addc(dx, r.a)
             i = i - 1
         }
         let dE = iembed_bwd(hb.b, tok, dx)
-        let sat = isat_count()
+        let sat = isat_count() + sat_tg
         changed = 0
         update_params(t, sc, dE, dgains, dg_final, dots)
         print("step", t, loss_sum, N, flips, sat, changed)

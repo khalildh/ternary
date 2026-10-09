@@ -3,6 +3,7 @@
 import numpy as np
 
 import math
+import sys
 import time
 
 from . import datatypes as D
@@ -23,6 +24,7 @@ from . import trainops
 from . import dp
 from . import tvec
 from .modules import Linker
+from . import std as STD
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -134,7 +136,7 @@ def length(x):
     if isinstance(x, tvec.TVec):
         return x.len
     if isinstance(x, maps.TMap):
-        return len(x.d)
+        return len(x)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -156,7 +158,36 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
-def builtins(out, argv=()):
+def bit_builtins(need):
+    """bit_and / bit_or / bit_xor / bit_shl / bit_shr: the 64-bit two's complement operation on the
+    ints (every tern int fits in 64 bits), the result reduced into the 40-trit range like +."""
+    M64 = (1 << 64) - 1
+
+    def s64(v):
+        v &= M64
+        return v - (1 << 64) if v >> 63 else v
+
+    def shift(name, k):
+        need(name, k, int)
+        if not 0 <= k <= 63:
+            raise TernError(f"{name}: shift {k} out of range 0..63")
+        return k
+
+    return {
+        "bit_and": lambda a, b: wrap(need("bit_and", a, int) & need("bit_and", b, int)),
+        "bit_or": lambda a, b: wrap(need("bit_or", a, int) | need("bit_or", b, int)),
+        "bit_xor": lambda a, b: wrap(need("bit_xor", a, int) ^ need("bit_xor", b, int)),
+        "bit_shl": lambda a, k: wrap(s64(need("bit_shl", a, int) << shift("bit_shl", k))),
+        "bit_shr": lambda a, k: need("bit_shr", a, int) >> shift("bit_shr", k),
+    }
+
+
+def builtins(out, argv=(), std=None):
+    """std(module, fn): a callable running a std tern function (tern/std); None outside an interpreter."""
+    if std is None:
+        def std(module, fn):
+            raise TernError("the tern standard library needs an interpreter")
+
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -178,6 +209,7 @@ def builtins(out, argv=()):
         "ints_zeros": ints_zeros,
         "floats_zeros": floats_zeros,
         "abs": lambda x: abs(need("abs", x, int)),
+        **bit_builtins(need),
         "min": lambda a, b: min(need("min", a, int), need("min", b, int)),
         "max": lambda a, b: max(need("max", a, int), need("max", b, int)),
         "INT_MAX": INT_MAX,
@@ -202,10 +234,10 @@ def builtins(out, argv=()):
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
-        **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
-        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
+        **stdlib.builtins(argv, std),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
@@ -216,23 +248,33 @@ SCALARS = (int, float, Trit, Logic)
 # Task/channel builtins: bound per interpreter (they need its scheduler), not in builtins().
 TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "join")
 
+# Python frames while running a program: deep enough for tens of thousands of nested tern calls
+# (each takes a few frames; compiled code, 8 MB of stack, manages ~85000 for a small function).
+# Python 3.11+ runs Python-to-Python calls without growing the C stack, so this is safe.
+RECURSION_LIMIT = 400_000
+STACK_OVERFLOW = "stack overflow (recursion too deep)"
+
+
 class Interpreter:
     """seed: None runs tasks in a fixed FIFO order; an int picks a reproducible random schedule
     (see tern/tasks.py). argv: what args() returns."""
 
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
+        self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
+        self.std_loaded = set()
+        string_join = self.globals.vars["join"]
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
         self.in_parallel = 0
+        self.gpu_prefix = None  # "gpu parallel for" etc. while running a gpu loop's body
         self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
         self.seed, self.sched = seed, None
         self.globals.vars.update({
             name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
             for name in TASK_BUILTINS})
-        string_join = stdlib.join
         task_join = self.globals.vars["join"]
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
@@ -243,6 +285,30 @@ class Interpreter:
         self.globals.vars["_msort"] = self.merge_sort
         self.globals.vars["_sift_up"] = self.sift_up  # and the heap's sifts
         self.globals.vars["_sift_down"] = self.sift_down
+
+    STD_FAST = True  # False: run the std modules' tern code only (tests/test_std.py)
+
+    def std_fn(self, module, fn):
+        """A Python callable running the std tern function std.<module>.<fn> (tern/std), loading
+        the module the first time. Errors inside it are reported at the builtin's call site."""
+        if module not in self.std_loaded:
+            stmts = STD.parsed(module)
+            D.check_program(P.Block((0, 0), stmts), self.types)
+            self.globals.vars.update(D.constructor_values([s for s in stmts if isinstance(s, P.TypeDecl)]))
+            for s in stmts:
+                self.exec(s, self.globals)
+            if self.STD_FAST:  # hot helpers transcribed to Python (tern/std/__init__.py, interp_fast)
+                self.globals.vars.update({name: f for name, f in STD.interp_fast().items()
+                                          if name.startswith(f"std.{module}.")})
+            self.std_loaded.add(module)
+        f = self.globals.vars[f"std.{module}.{fn}"]
+
+        def run(*args):
+            try:
+                return self.call(f, list(args), None)
+            except TernError as e:
+                raise TernError(e.msg) from None
+        return run
 
     def scheduler(self):
         if self.sched is None:
@@ -258,12 +324,20 @@ class Interpreter:
             D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
+            parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
             for stmt in stmts:  # extern declarations are bound before the program runs, as compiled
                 if isinstance(stmt, P.Extern):
                     for decl in stmt.fns:
                         self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
-            for stmt in stmts:
-                result = self.exec(stmt, self.globals)
+            limit = sys.getrecursionlimit()
+            sys.setrecursionlimit(max(limit, RECURSION_LIMIT))
+            try:
+                for stmt in stmts:
+                    result = self.exec(stmt, self.globals)
+            except RecursionError:  # as compiled (tern/rt.c): no position, the stack is gone
+                raise TernError(STACK_OVERFLOW) from None
+            finally:
+                sys.setrecursionlimit(limit)
         finally:
             if self.sched is not None:
                 self.sched.shutdown()
@@ -284,9 +358,17 @@ class Interpreter:
                 if self.in_parallel and not isinstance(v, SCALARS):
                     raise TernError(f"parallel for: local {name!r} must be an int, float, trit or logic, "
                                     f"got {type_name(v)}", pos)
+                if self.gpu_prefix and type(v) is float:  # a float the loop-start check couldn't see
+                    raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
                 env.vars[name] = v
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
-                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+                target, i, v = self.eval(obj, env), self.eval(index, env), self.eval(value, env)
+                if self.gpu_prefix and type(v) is float:
+                    raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
+                if isinstance(target, tvec.TVec):  # value semantics: rebind the variable to a new tvec
+                    self.set_tvec(obj, target, i, v, env, pos)
+                else:
+                    self.set_index(target, i, v, pos)
             case P.ParFor():
                 self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
@@ -398,10 +480,7 @@ class Interpreter:
                 raise TernError(f"{parallel.label(node)}: range {what} must be an int, got {type_name(v)}", node.pos)
         return lo, hi
 
-    def par_for(self, node, env):
-        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
-        info = self.par_analyze(node, env)
-        lo, hi = self.par_range(node, env)
+    def par_values(self, info, env):
         values = {}
         for name in info.free:
             scope = env
@@ -409,6 +488,30 @@ class Interpreter:
                 scope = scope.parent
             if scope is not None:
                 values[name] = scope.vars[name]
+        return values
+
+    def gpu_check(self, node, env, info, values):
+        """`gpu parallel ...`: reject what the GPU can't run (floats: Metal has no f64; builtins it
+        lacks) before running the loop, with the compiler's message (tern/parallel.py gpu_error)."""
+        if node.target != "gpu":
+            return None
+        def name_kind(name):
+            v = values.get(name)
+            if type(v) is float:
+                return "f"
+            if isinstance(v, tensors.FloatVector):
+                return "a"
+            return "l" if isinstance(v, list) and any(type(x) is float for x in v) else "n"
+        err = parallel.gpu_error(node, self.resolve_fn(env), name_kind, strict=False)
+        if err:
+            raise TernError(*err)
+        return f"gpu {parallel.label(node)}"
+
+    def par_for(self, node, env):
+        """Runs sequentially: the static rules (tern/parallel.py) make that equal to any parallel order."""
+        info = self.par_analyze(node, env)
+        lo, hi = self.par_range(node, env)
+        values = self.par_values(info, env)
         for name in info.written:
             if name in values and not isinstance(values[name], (list, tensors.IntVector, tensors.FloatVector)):
                 raise TernError(f"parallel for: {name!r} is {type_name(values[name])}, not a list or vector "
@@ -416,7 +519,9 @@ class Interpreter:
         msg = parallel.alias_error(info, values, lambda v: isinstance(v, ARRAYS))
         if msg:
             raise TernError(msg, node.pos)
+        gpu, outer = self.gpu_check(node, env, info, values), self.gpu_prefix
         self.in_parallel += 1
+        self.gpu_prefix = gpu or outer
         try:
             for i in range(lo, hi):
                 inner = Env(env)
@@ -424,15 +529,18 @@ class Interpreter:
                 self.block(node.body, inner)
         finally:
             self.in_parallel -= 1
+            self.gpu_prefix = outer
 
     def par_reduce(self, node, env):
         """`parallel sum / min / max / all / any`: sequential, left to right (tern/parallel.py gives the
         exact semantics; every grouping of the values gives the same result)."""
-        self.par_analyze(node, env)
+        info = self.par_analyze(node, env)
         lo, hi = self.par_range(node, env)
         op, what = node.op, parallel.label(node)
         allowed = (Logic,) if op in ("all", "any") else (int, Trit)
         acc, kind = None, None
+        gpu, outer = self.gpu_check(node, env, info, self.par_values(info, env)), self.gpu_prefix
+        self.gpu_prefix = gpu or outer
         self.in_parallel += 1
         try:
             for i in range(lo, hi):
@@ -461,6 +569,7 @@ class Interpreter:
                     acc = max(acc, x)
         finally:
             self.in_parallel -= 1
+            self.gpu_prefix = outer
         if op == "sum":
             return wrap(acc or 0)
         if op in ("all", "any"):
@@ -483,13 +592,63 @@ class Interpreter:
             items = obj.data
         elif isinstance(obj, list):
             items = obj
-        elif isinstance(obj, tvec.TVec):
-            raise TernError("tvec values are immutable; element assignment is not supported", pos)
+        elif isinstance(obj, str):
+            raise TernError("strings are immutable; element assignment is not supported", pos)
         else:
             raise TernError(f"cannot index {type_name(obj)}", pos)
         if not 0 <= i < len(items):
             raise TernError(f"index {i} out of range for length {len(items)}", pos)
         items[i] = v
+
+    def set_tvec(self, obj, v, i, t, env, pos):
+        """v[i] = t on a tvec variable: tvecs are values, so this rebinds the variable to a copy that
+        differs at i; every other variable (w after `let w = v`, `-v`, ...) keeps the old value."""
+        if not isinstance(obj, P.Name):
+            raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
+        if self.in_parallel:
+            raise TernError("parallel for: tvec element assignment is not supported in the body", pos)
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if not isinstance(t, Trit):
+            raise TernError(f"cannot store {type_name(t)} in tvec", pos)
+        try:
+            new = tvec.with_(v, i, t)
+        except TernError as e:
+            raise TernError(str(e), pos) from None
+        env.lookup(obj.name, pos).vars[obj.name] = new
+
+    def slice(self, obj, lo, hi, pos):
+        """obj[lo..hi]: half-open, 0 <= lo <= hi <= len, a new value of the same type (a shallow copy
+        for lists); strings slice UTF-8 bytes and both ends must be character boundaries."""
+        for v in (lo, hi):
+            if type(v) is not int:
+                raise TernError(f"slice bounds must be ints, got {type_name(v)}", pos)
+        if isinstance(obj, str):
+            b = obj.encode()
+            n = len(b)
+        elif isinstance(obj, tvec.TVec):
+            n = obj.len
+        elif isinstance(obj, tensors.IntVector):
+            n = len(obj.values)
+        elif isinstance(obj, tensors.FloatVector):
+            n = len(obj.data)
+        elif isinstance(obj, list):
+            n = len(obj)
+        else:
+            raise TernError(f"cannot slice {type_name(obj)}", pos)
+        if not 0 <= lo <= hi <= n:
+            raise TernError(f"slice {lo}..{hi} out of range for length {n}", pos)
+        if isinstance(obj, str):
+            if not (stdlib._boundary(b, lo) and stdlib._boundary(b, hi)):
+                raise TernError(f"slice {lo}..{hi} is not on a UTF-8 character boundary", pos)
+            return b[lo:hi].decode()
+        if isinstance(obj, tvec.TVec):
+            return tvec.slice_(obj, lo, hi)
+        if isinstance(obj, tensors.IntVector):
+            return tensors.IntVector(obj.values[lo:hi])
+        if isinstance(obj, tensors.FloatVector):
+            return tensors.FloatVector(obj.data[lo:hi].copy())
+        return obj[lo:hi]
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -526,6 +685,8 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                return self.slice(self.eval(obj, env), self.eval(lo, env), self.eval(hi, env), pos)
             case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
                 f = self.eval(func, env)
                 if not isinstance(f, Function):
@@ -685,10 +846,10 @@ class Interpreter:
             return tritwise(min if op == "&" else max, a, b)
         if op in P.COMPARISONS:
             x, y = (a.v, b.v) if ta is Trit else (a, b)
-            c = (x > y) - (x < y)
-            if op == "<=>":
-                return trit(c)
-            return truth({"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op])
+            if op == "<=>":  # nan <=> x is '0' (unordered), as compiled
+                return trit((x > y) - (x < y))
+            # IEEE for floats, as compiled: every comparison with nan is false except !=
+            return truth({"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "==": x == y, "!=": x != y}[op])
         if ta is Trit:
             raise TernError(f"'{op}' is not defined on trits", pos)
         if ta is float:
@@ -831,7 +992,7 @@ class Interpreter:
             i = ch
 
     def merge_sort(self, a, cmp):
-        """The prelude's _msort (tern/prelude_lib.tern) in Python, step for step: a stable
+        """The prelude's _msort (tern/std/prelude.tern) in Python, step for step: a stable
         bottom-up merge sort that calls cmp on the same pairs in the same order."""
         if not isinstance(a, list):
             raise TernError(f"sort needs a list, got {type_name(a)}")
@@ -881,7 +1042,7 @@ class Interpreter:
             raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
-            if (kind == "wild"
+            if (kind == "wild" or (kind == "unit" and v is None)
                     or (kind == "trit" and isinstance(v, Trit) and v.v == arm.pattern[1])
                     or (kind == "logic" and isinstance(v, Logic) and v.v == arm.pattern[1])
                     or (kind == "int" and type(v) is int and v == arm.pattern[1])):

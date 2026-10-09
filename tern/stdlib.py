@@ -22,8 +22,6 @@ class TernExit(SystemExit):
     """exit(code): unwinds the interpreter; `python -m tern` exits with the code."""
 
 
-WHITESPACE = " \t\n\r\f\v"  # trim() strips ASCII whitespace only (as the C runtime)
-
 
 def _need(name, v, *types):
     if not isinstance(v, types) or isinstance(v, bool):
@@ -91,30 +89,6 @@ def str_binary(op, a, b):
     if op in ("<", "<=", ">", ">=", "==", "!="):
         return truth({"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op])
     raise TernError(f"'{op}' is not defined on str")
-
-
-def split(s, sep):
-    _need("split", s, str)
-    if not _need("split", sep, str):
-        raise TernError("split() separator is empty")
-    return s.split(sep)
-
-
-def join(parts, sep):
-    if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
-        raise TernError("join() needs a list of str")
-    return _need("join", sep, str).join(parts)
-
-
-def find(s, sub):
-    return _b(_need("find", s, str)).find(_b(_need("find", sub, str)))
-
-
-def replace(s, old, new):
-    _need("replace", s, str)
-    if not _need("replace", old, str):
-        raise TernError("replace() pattern is empty")
-    return s.replace(old, _need("replace", new, str))
 
 
 def fmt(template, *args):
@@ -499,11 +473,6 @@ def try_read_bytes(path):
     return _attempt(read_bytes, _need("try_read_bytes", path, str))
 
 
-def try_find(s, sub):
-    i = find(_need("try_find", s, str), _need("try_find", sub, str))
-    return some(i) if i >= 0 else none()
-
-
 def try_get(lst, i):
     if not isinstance(lst, list):
         raise TernError(f"try_get() needs a list, got {_tname(lst)}")
@@ -568,16 +537,39 @@ def list_pop(lst):
     return lst.pop()
 
 
-def builtins(argv=()):
-    """The stdlib builtins for one interpreter; argv: the program's arguments (without the file)."""
+def string_builtins(std):
+    """split, join, replace, trim, starts_with, ends_with, contains, find, try_find: written in tern
+    (tern/std/strings.tern); std(module, fn) gives a Python callable running the std function.
+    The wrappers check the argument types (the compiler checks them statically)."""
+
+    def bound(name, arity):
+        def f(*args):
+            if len(args) != arity:
+                raise TernError(f"{name}() takes {arity} arguments, got {len(args)}")
+            if name == "join":
+                if not isinstance(args[0], list) or not all(isinstance(p, str) for p in args[0]):
+                    raise TernError("join() needs a list of str")
+                _need(name, args[1], str)
+            else:
+                for a in args:
+                    _need(name, a, str)
+            return std("strings", name)(*args)
+        f.__name__ = name
+        return f
+
+    return {name: bound(name, arity) for name, arity in (
+        ("split", 2), ("join", 2), ("replace", 3), ("trim", 1), ("starts_with", 2), ("ends_with", 2),
+        ("contains", 2), ("find", 2), ("try_find", 2))}
+
+
+def builtins(argv=(), std=None):
+    """The stdlib builtins for one interpreter; argv: the program's arguments (without the file);
+    std: see string_builtins."""
     rng = Rng()
     argv = list(argv)
 
     def s1(name, f):  # str -> x
         return lambda s: f(_need(name, s, str))
-
-    def s2(name, f):  # str, str -> x
-        return lambda a, b: f(_need(name, a, str), _need(name, b, str))
 
     return {
         # program arguments and environment
@@ -590,15 +582,9 @@ def builtins(argv=()):
         "str": show,  # the text print writes
         "format": fmt,
         "substr": substr,
-        "split": split, "join": join,
-        "trim": s1("trim", lambda s: s.strip(WHITESPACE)),
-        "starts_with": s2("starts_with", lambda a, b: truth(a.startswith(b))),
-        "ends_with": s2("ends_with", lambda a, b: truth(a.endswith(b))),
-        "contains": s2("contains", lambda a, b: truth(b in a)),
-        "find": find,
-        "replace": replace,
+        **string_builtins(std),  # split, join, replace, trim, ... (tern/std/strings.tern)
         "parse_int": parse_int, "parse_float": parse_float,
-        "try_parse_int": try_parse_int, "try_parse_float": try_parse_float, "try_find": try_find,
+        "try_parse_int": try_parse_int, "try_parse_float": try_parse_float,
         "chr": to_chr, "ord": to_ord,
         # files
         "read_file": read_file,

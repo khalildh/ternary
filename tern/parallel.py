@@ -52,13 +52,17 @@ array written in the body must not also be used under another name): see `alias_
 
 from dataclasses import dataclass, field
 
+from . import msl
 from . import parser as P
 from .runtime import TernError
+
+# binary (two's complement) bit operations on ints, for hash functions and packed data
+BIT_BUILTINS = {"bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"}
 
 # builtins a body may call: no allocation, no I/O, results depend only on the arguments
 PURE_BUILTINS = {"abs", "min", "max", "sign", "int", "float", "logic", "trit", "len",
                  "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any",
-                 "tvec_dot"}
+                 "tvec_dot", *BIT_BUILTINS}
 
 CONSTANTS = {"INT_MAX"}
 
@@ -229,6 +233,8 @@ def analyze(node, resolve=None, resolve_global=None):
                 bad("cannot call function values in the body", pos)
             case P.ListLit(pos=pos):
                 bad("cannot build lists in the body (it allocates)", pos)
+            case P.Slice(pos=pos):
+                bad("cannot slice in the body (it allocates)", pos)
             case P.Field(pos=pos):
                 bad("field access is not supported in the body", pos)
             case P.Match(subject=subject, arms=arms):
@@ -357,6 +363,8 @@ def analyze(node, resolve=None, resolve_global=None):
                     no("calls a function value", pos)
                 case P.ListLit(pos=pos):
                     no("builds a list (it allocates)", pos)
+                case P.Slice(pos=pos):
+                    no("slices (it allocates)", pos)
                 case P.Field(pos=pos):
                     no("uses a field", pos)
                 case P.Match(subject=subject, arms=arms):
@@ -395,6 +403,138 @@ def analyze(node, resolve=None, resolve_global=None):
         raise TernError(f"{prefix}: {name!r} is written as {name}[{var}] but also read at another index "
                         f"or passed to a function (iterations would race)", other_reads[name])
     return info
+
+
+def walk(node):
+    """Every node under node (itself first), pre-order: the order the compiler checks a body in."""
+    yield node
+    for v in vars(node).values():
+        for c in v if isinstance(v, list) else [v]:
+            if isinstance(c, P.Arm):
+                if c.guard is not None:
+                    yield from walk(c.guard)
+                yield from walk(c.body)
+            elif isinstance(c, P.Node):
+                yield from walk(c)
+
+
+GPU_FLOAT = "float values are not supported on the GPU (Metal has no f64); use `parallel for` (CPU, exact f64)"
+
+
+FLOATISH = ("f", "a", "l")  # expression kinds: float, floats, list[float]; "n" not float, "?" unknown
+ARRAY_FNS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
+
+
+def expr_kind(n, name_kind, local=None):
+    """What kind of value expression n has, as far as can be told without types: "f" float, "a"
+    floats, "l" list[float], "n" something else, "?" unknown. name_kind(name) classifies names."""
+    def k(n):
+        match n:
+            case P.Literal(value=v):
+                return "f" if type(v) is float else "n"
+            case P.TritLit() | P.LogicLit():
+                return "n"
+            case P.Name(name=name):
+                return local[name] if local is not None and name in local else name_kind(name)
+            case P.Binary(op=op, left=l, right=r) if op in ("+", "-", "*", "/", "%"):
+                kl, kr = k(l), k(r)
+                return "a" if "a" in (kl, kr) else "f" if "f" in (kl, kr) else "n" if kl == kr == "n" else "?"
+            case P.Binary():
+                return "n"
+            case P.Unary(op=op, operand=o):
+                return k(o) if op == "-" else "n"
+            case P.Index(obj=o):
+                ko = k(o)
+                return "f" if ko in ("a", "l") else "?" if ko == "?" else "n"
+            case P.ListLit(items=items):
+                ks = [k(x) for x in items]
+                return "l" if "f" in ks else "n" if all(x == "n" for x in ks) else "?"
+            case P.Call(func=P.Name(name=fname), args=args):
+                if fname in ("abs", "min", "max") and args:
+                    ks = [k(a) for a in args]
+                    return "f" if "f" in ks else "n" if all(x == "n" for x in ks) else "?"
+                return {"floats_zeros": "a", "ints_zeros": "n", "float": "f", "int": "n", "len": "n", "str": "n",
+                        "tvec": "n", "logic": "n", "trit": "n", "sign": "n"}.get(fname, "?")
+        return "?"
+    return k(n)
+
+
+def gpu_error(node, resolve, name_kind, strict):
+    """The interpreter's check of a `gpu parallel` body, mirroring the compiler's (par_check_nodes):
+    builtins the GPU lacks, then float values (Metal has no f64) at the first such node in the
+    same (pre-order) walk, with the same messages. name_kind(name) classifies names from outside
+    the body (expr_kind). strict: a name of unknown kind ("?") before the first offending node
+    means the answer is unknown, so return None (the static pass; the loop-start pass knows every
+    outside value). A float the walk can't see (a function's result) is caught when it is stored.
+    Returns (message, pos) or None."""
+    prefix = f"gpu {label(node)}"
+    nodes = list(walk(node.body))
+    fn_names, array_uses = set(), set()
+    for n in nodes:
+        if isinstance(n, (P.Index, P.SetIndex)):
+            array_uses.add(id(n.obj))
+        if isinstance(n, P.Call) and isinstance(n.func, P.Name):
+            fn_names.add(id(n.func))
+            if isinstance(resolve(n.func.name), P.Func):
+                array_uses.update(id(a) for a in n.args)
+                continue
+            if n.func.name not in msl.BUILTINS:
+                return f"{prefix}: {n.func.name}() is not supported on the GPU", n.pos
+            if n.func.name in ARRAY_FNS and n.args:
+                array_uses.add(id(n.args[0]))
+    local = {node.var: "n"}
+    for n in nodes:
+        if isinstance(n, P.Let):
+            local[n.name] = expr_kind(n.value, name_kind, local)
+        elif isinstance(n, P.For):
+            local[n.var] = "n" if n.hi is not None else "?"
+        elif isinstance(n, P.ParReduce):
+            local[n.var] = "n"
+        elif not isinstance(n, P.Node) or id(n) in fn_names or isinstance(n, (P.Block, P.SetIndex, P.Assign)):
+            continue
+        else:
+            kind = expr_kind(n, name_kind, local)
+            if kind == "?" and isinstance(n, P.Name) and strict:
+                return None
+            if kind == "l" and id(n) in array_uses:
+                return (f"{prefix}: list[float] values are not supported on the GPU (only arrays of int, trit "
+                        f"and logic)"), n.pos
+            if kind == "a" and id(n) not in array_uses:
+                return (f"{prefix}: values of type floats are not allowed in the body (only int, float, trit, "
+                        f"logic, and outside arrays read or written by index)"), n.pos
+            if kind in FLOATISH:
+                return f"{prefix}: {GPU_FLOAT}", n.pos
+    return None
+
+
+def gpu_static_check(prog):
+    """Before the interpreter runs a program: gpu_error for every `gpu` loop, with names classified
+    by every `let` / assignment of them in the program (a name bound to kinds that differ, a
+    parameter or a pattern variable is unknown), so a program the compiler rejects fails before
+    printing anything. Raises TernError."""
+    funcs = {s.name: s for s in prog.stmts if isinstance(s, P.Func)}
+    kinds = {}
+
+    def note(name, kind):
+        kinds[name] = kind if kinds.get(name, kind) == kind else "?"
+    loops = []
+    for n in walk(prog):
+        match n:
+            case P.Let(name=name, value=value) | P.Assign(name=name, value=value):
+                note(name, expr_kind(value, lambda x: kinds.get(x, "?")))
+            case P.Func(params=params):
+                for p in params:
+                    note(p, "?")
+            case P.For(var=var, hi=hi):
+                note(var, "n" if hi is not None else "?")
+            case P.ParFor(var=var) | P.ParReduce(var=var):
+                note(var, "n")
+                if n.target == "gpu":
+                    loops.append(n)
+    for n in loops:
+        err = gpu_error(n, funcs.get, lambda x: kinds.get(x, "?"), strict=True)
+        if err:
+            raise TernError(*err)
 
 
 def alias_error(info, values, is_array):

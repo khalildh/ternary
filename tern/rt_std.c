@@ -103,26 +103,27 @@ const char *rt_substr(const char *s, int64_t start, int64_t end) {
     return str_new(s + start, (size_t)(end - start));
 }
 
-list_t *rt_split(const char *s, const char *sep) {
-    size_t m = strlen(sep);
-    if (!m) rt_error("split() separator is empty");
-    list_t *l = rt_list_new();
-    for (;;) {
-        const char *p = strstr(s, sep);
-        if (!p) break;
-        rt_list_push(l, (int64_t)str_new(s, (size_t)(p - s)));
-        s = p + m;
-    }
-    rt_list_push(l, (int64_t)str_new(s, strlen(s)));
-    return l;
+const char *rt_str_slice(const char *s, int64_t lo, int64_t hi) {  // s[lo..hi]: bytes, on char boundaries
+    int64_t n = (int64_t)strlen(s);
+    if (lo < 0 || lo > hi || hi > n)
+        FAIL("slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi, (long long)n);
+    if (!boundary(s, lo) || !boundary(s, hi))
+        FAIL("slice %lld..%lld is not on a UTF-8 character boundary", (long long)lo, (long long)hi);
+    return str_new(s + lo, (size_t)(hi - lo));
 }
 
-const char *rt_join(const list_t *parts, const char *sep) {
-    size_t m = strlen(sep), total = 0;
-    for (int64_t i = 0; i < parts->len; i++) total += strlen((const char *)parts->items[i]) + (i ? m : 0);
+// ---- primitives of the standard library written in tern (tern/std/__init__.py PRIMS); split,
+// join, replace, trim, starts_with, ends_with, contains, find, try_find are in tern/std/strings.tern
+
+// prim.str_slice: bytes a..b (not checked: the std code passes 0 <= a <= b <= strlen(s))
+const char *rt_prim_str_slice(const char *s, int64_t a, int64_t b) { return str_new(s + a, (size_t)(b - a)); }
+
+// prim.str_concat: the strings of a list, concatenated in one allocation
+const char *rt_str_concat(const list_t *parts) {
+    size_t total = 0;
+    for (int64_t i = 0; i < parts->len; i++) total += strlen((const char *)parts->items[i]);
     char *s = rt_alloc_atomic(total + 1), *p = s;
     for (int64_t i = 0; i < parts->len; i++) {
-        if (i) { memcpy(p, sep, m); p += m; }
         size_t k = strlen((const char *)parts->items[i]);
         memcpy(p, (const char *)parts->items[i], k);
         p += k;
@@ -131,42 +132,25 @@ const char *rt_join(const list_t *parts, const char *sep) {
     return s;
 }
 
-static int is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
-
-const char *rt_trim(const char *s) {
-    size_t n = strlen(s), a = 0;
-    while (a < n && is_space(s[a])) a++;
-    while (n > a && is_space(s[n - 1])) n--;
-    return str_new(s + a, n - a);
+// prim.hash (with the compiler's per-type helpers for tuples / user types, which combine their
+// fields' hashes with rt_hash_mix). Fixed constants: a program behaves the same on every run.
+static inline uint64_t mix64(uint64_t x) {  // splitmix64 finalizer
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
 }
 
-int64_t rt_starts_with(const char *s, const char *p) { return strncmp(s, p, strlen(p)) == 0 ? 1 : -1; }
+int64_t rt_hash_word(int64_t v) { return (int64_t)mix64((uint64_t)v); }
 
-int64_t rt_ends_with(const char *s, const char *p) {
-    size_t n = strlen(s), m = strlen(p);
-    return m <= n && memcmp(s + n - m, p, m) == 0 ? 1 : -1;
+int64_t rt_hash_str(int64_t v) {  // FNV-1a over the bytes, then mixed
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (const unsigned char *p = (const unsigned char *)v; *p; p++) h = (h ^ *p) * 0x100000001b3ULL;
+    return (int64_t)mix64(h);
 }
 
-int64_t rt_contains(const char *s, const char *sub) { return strstr(s, sub) ? 1 : -1; }
-
-int64_t rt_find(const char *s, const char *sub) {
-    const char *p = strstr(s, sub);
-    return p ? (int64_t)(p - s) : -1;
-}
-
-const char *rt_replace(const char *s, const char *old, const char *new) {
-    size_t m = strlen(old), k = strlen(new), count = 0;
-    if (!m) rt_error("replace() pattern is empty");
-    for (const char *p = s; (p = strstr(p, old)); p += m) count++;
-    char *out = rt_alloc_atomic(strlen(s) - count * m + count * k + 1), *o = out;
-    for (const char *p; (p = strstr(s, old)); s = p + m) {
-        memcpy(o, s, (size_t)(p - s));
-        o += p - s;
-        memcpy(o, new, k);
-        o += k;
-    }
-    strcpy(o, s);
-    return out;
+int64_t rt_hash_mix(int64_t h, int64_t x) {  // combine a running hash with a field's hash
+    return (int64_t)mix64((uint64_t)h * 31 + (uint64_t)x);
 }
 
 static int all_digits(const char *a, const char *b) {
@@ -658,10 +642,6 @@ int64_t *rt_try_read_bytes(const char *path) {
     return buf ? variant(0, (int64_t)ints_of((unsigned char *)buf, n)) : ok_or_err(err, 0);
 }
 
-int64_t *rt_try_find(const char *s, const char *sub) {
-    const char *p = strstr(s, sub);
-    return p ? variant(0, (int64_t)(p - s)) : (int64_t *)none_obj;
-}
 
 int64_t *rt_try_get(const list_t *l, int64_t i) {
     return i >= 0 && i < l->len ? variant(0, l->items[i]) : (int64_t *)none_obj;
