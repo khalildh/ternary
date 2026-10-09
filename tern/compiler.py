@@ -397,6 +397,10 @@ class Checker(TTY.TensorChecker):
         "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
         "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
         "iembed_put": (["imodel", INTS, INTS], INT), "iset_scale": (["ibitlinear", INT], INT),
+        # fused BitLinear epilogues (tern/intops_fused.py; GPU: tern/rt_metal.m); each lowers to `bl _rt_<name>`
+        "ibitlinear_res": (["ibitlinear", "inseq", INTS], INTS),
+        "ibitlinear_glu": (["ibitlinear", "ibitlinear", "inseq", INTS, INT], "igrads"),
+        "ibitlinear_bwd": (["ibitlinear", INTS, "inseq", INT, INT, INT, INTS], "igrads"),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
