@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "rt_batch.h"
 
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
@@ -86,8 +87,19 @@ static void same_len(const char *what, const ints_t *a, const ints_t *b) {
 
 // ---- elementwise
 
+// In a GPU batch (tern/rt_batch.h): queue one elementwise kernel (tern/metal/iops.metal), bound `bits`
+static ints_t *batch_ew(int op, const ints_t *a, const ints_t *b, const ints_t *c, int64_t s1, int bits) {
+    ints_t *y = ints_alloc(a->len);
+    rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+    rt_bq_ew(op, a->v, b ? b->v : NULL, c ? c->v : NULL, c ? c->len : 0, y->v, NULL, a->len, s1, 0);
+    rt_batch_out(y->v, bits);
+    return y;
+}
+
 ints_t *rt_iadd(const ints_t *a, const ints_t *b) {
     same_len("iadd", a, b);
+    if (rt_batch_on() && a->len < BATCH_MAX_N) return batch_ew(EW_ADD, a, b, NULL, 0, 32);
+    rt_batch_sync();
     ints_t *y = ints_alloc(a->len);
     for (int64_t i = 0; i < a->len; i++) y->v[i] = sat(a->v[i] + b->v[i], 32);
     return y;
@@ -95,6 +107,8 @@ ints_t *rt_iadd(const ints_t *a, const ints_t *b) {
 
 ints_t *rt_imul(const ints_t *a, const ints_t *b, int64_t shift) {
     same_len("imul", a, b);
+    if (rt_batch_on() && a->len < BATCH_MAX_N) return batch_ew(EW_MUL, a, b, NULL, shift, 32);
+    rt_batch_sync();
     ints_t *y = ints_alloc(a->len);
     for (int64_t i = 0; i < a->len; i++) y->v[i] = sat(rshr(a->v[i] * b->v[i], shift), 32);
     return y;
@@ -102,12 +116,15 @@ ints_t *rt_imul(const ints_t *a, const ints_t *b, int64_t shift) {
 
 ints_t *rt_isilu(const ints_t *x, const ints_t *table) {
     if (table->len != 65536) rt_error("isilu: table must have 65536 entries");
+    if (rt_batch_on() && x->len < BATCH_MAX_N) return batch_ew(EW_SILU, x, NULL, table, 0, 0);
+    rt_batch_sync();
     ints_t *y = ints_alloc(x->len);
     for (int64_t i = 0; i < x->len; i++) y->v[i] = table->v[sat(x->v[i], 16) + 32768];
     return y;
 }
 
 int64_t rt_iargmax(const ints_t *x) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t best = 0;
     for (int64_t i = 1; i < x->len; i++)
         if (x->v[i] > x->v[best]) best = i;
@@ -117,6 +134,7 @@ int64_t rt_iargmax(const ints_t *x) {
 // ---- fused RMSNorm + absmax int8 quantization -> {ints q, scale a (Q24)}
 
 iquant_t *rt_inorm(const ints_t *x, const ints_t *g) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     same_len("inorm", x, g);
     int64_t n = x->len;
     iquant_t *r = rt_alloc_atomic(sizeof(iquant_t) + sizeof(ints_t) + sizeof(int64_t) * (n ? n : 1));
@@ -157,6 +175,7 @@ iquant_t *rt_inorm(const ints_t *x, const ints_t *g) {
 // ---- BitLinear output: sat_bits(rshr(acc * c, shift)), 0 <= c < 2^44, |acc| < 2^19
 
 ints_t *rt_irescale(const ints_t *acc, int64_t c, int64_t shift, int64_t bits) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (c < 0 || c >= C_MAX) rt_error("irescale: multiplier out of range");
     ints_t *y = ints_alloc(acc->len);
     int64_t bad = 0;
@@ -172,6 +191,7 @@ ints_t *rt_irescale(const ints_t *acc, int64_t c, int64_t shift, int64_t bits) {
 // ---- RoPE on Q11 with a (P, hd/2, 2) Q14 cos/sin table
 
 ints_t *rt_irope(const ints_t *x, int64_t pos, int64_t n_heads, const ints_t *table) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t hd = x->len / n_heads, half = hd / 2;
     if (pos < 0 || (pos + 1) * half * 2 > table->len) rt_error("irope: position beyond the table");
     const int64_t *t = table->v + pos * half * 2;
@@ -225,6 +245,7 @@ static void iattend_head(void *p, int64_t h) {  // one head: its own scores and 
 }
 
 ints_t *rt_iattend(const ints_t *q, const list_t *keys, const list_t *values, int64_t n_heads) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = keys->len, D = q->len, hd = D / n_heads;
     if (values->len != T || T == 0) rt_error("iattend: need as many values as keys (at least one)");
     int64_t isq = isqrt64((1LL << (2 * F_ISQ)) / hd);
@@ -239,6 +260,7 @@ ints_t *rt_iattend(const ints_t *q, const list_t *keys, const list_t *values, in
 // ---- embedding and tied int8 head
 
 ints_t *rt_iembed(const imodel_t *M, int64_t token) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     const i8mat_t *E = M->embed;
     if (token < 0 || token >= E->rows) rt_error("iembed: token out of range");
     ints_t *y = ints_alloc(E->cols);
@@ -275,6 +297,7 @@ static void head_chunk(void *ctx, int64_t ci) {
 }
 
 ints_t *rt_ihead(const imodel_t *M, const iquant_t *x) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     const i8mat_t *E = M->embed;
     if (x->ints->len != E->cols) rt_error("ihead: shape mismatch");
     int8_t qbuf[4096], *q = E->cols <= 4096 ? qbuf : malloc(E->cols);
@@ -294,6 +317,7 @@ ints_t *rt_ihead(const imodel_t *M, const iquant_t *x) {
 // ---- saving: a list of int vectors as a 2-D int64 .npy
 
 void rt_save_int_rows(const char *path, const list_t *rows) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n = rows->len, d = n ? ((const ints_t *)rows->items[0])->len : 0;
     for (int64_t i = 0; i < n; i++)
         if (((const ints_t *)rows->items[i])->len != d) rt_error("save_int_rows: rows differ in length");
@@ -425,6 +449,7 @@ static ibitlinear_t *npz_ibitlinear(const char *prefix) {
 }
 
 imodel_t *rt_load_imodel(const char *path) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(errbuf, sizeof errbuf, "cannot open %s", path);

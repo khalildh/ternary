@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "rt_batch.h"
 
 typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;  // must match rt.c
 typedef struct { int64_t len; int64_t *v; } ints_t;                           // must match rt.c
@@ -54,8 +55,10 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
     int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
 } rt_gemm_job;
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
-#define GPU_MIN_MT ((int64_t)1 << 26)  // break-even work for TERN_DEVICE=auto (docs/gpu_training.md)
-#define GPU_MIN_O8 ((int64_t)1 << 27)
+int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
+int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int64_t in, int64_t *dw);
+#define GPU_MIN_MT ((int64_t)1 << 24)  // break-even work for TERN_DEVICE=auto (examples/bench_mma.tern, docs/gpu_training.md)
+#define GPU_MIN_O8 ((int64_t)1 << 25)
 
 static ints_t *ints_new(int64_t len) {
     ints_t *x = rt_alloc_atomic_zeroed(sizeof *x + sizeof(int64_t) * (len ? len : 1));
@@ -260,6 +263,7 @@ static void matvec_batch_raw(const trits_t *w, const int8_t *x8, int64_t T, int6
 }
 
 ints_t *rt_matvec_batch(const trits_t *w, const ints_t *x) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = tokens_of(x, w->cols, "matvec_batch");
     int8_t *x8 = ints_to_int8(x, "matvec_batch");
     ints_t *y = ints_new(T * w->rows);
@@ -269,6 +273,7 @@ ints_t *rt_matvec_batch(const trits_t *w, const ints_t *x) {
 }
 
 trits_t *rt_transpose_trits(const trits_t *w) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int8_t *d = trits_dense(w), *dt = xmalloc((size_t)(w->rows * w->cols));
     for (int64_t r = 0; r < w->rows; r++)
         for (int64_t c = 0; c < w->cols; c++) dt[c * w->rows + r] = d[r * w->cols + c];
@@ -278,6 +283,7 @@ trits_t *rt_transpose_trits(const trits_t *w) {
 }
 
 ints_t *rt_trits_ints(const trits_t *w) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int8_t *d = trits_dense(w);
     ints_t *y = ints_new(w->rows * w->cols);
     for (int64_t i = 0; i < y->len; i++) y->v[i] = d[i];
@@ -357,8 +363,21 @@ static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t 
 
 ints_t *rt_matvec_t(const trits_t *w, const ints_t *e) {
     int64_t T = tokens_of(e, w->rows, "matvec_t");
+    if (rt_batch_on() && w->rows && w->cols) {  // queued (tern/rt_batch.h)
+        ints_t *dx = ints_new(T * w->cols);
+        rt_batch_op(1, "matvec_t: values must be int8", 0, NULL, 0, NULL, 0, NULL);
+        if (rt_tmm_gpu(w, e->v, T, 1, -128, dx->v, NULL) >= 0) {
+            rt_batch_out(dx->v, 0);
+            return dx;
+        }
+    }
+    rt_batch_sync();
     if (w->rows && w->cols && rt_gpu_route(T * w->rows * w->cols, GPU_MIN_MT)) {
-        check_int8(e, "matvec_t");
+        ints_t *dx = ints_new(T * w->cols);  // the matrix-unit kernel (tern/metal/imma.metal)
+        int f = rt_tmm_gpu(w, e->v, T, 1, -128, dx->v, NULL);
+        if (f > 0) FAIL("matvec_t: values must be int8");
+        if (f >= 0) return dx;
+        check_int8(e, "matvec_t");  // TERN_METAL_MMA=0: the older mm_* kernel
         return rt_matmul_t_gpu(w, e);
     }
     int8_t *e8 = ints_to_int8(e, "matvec_t");
@@ -538,6 +557,7 @@ static void outer_from_args(outer_t *o, const trits_t *E, const ints_t *s, const
 }
 
 ints_t *rt_outer_acc(const trits_t *E, const ints_t *s, const ints_t *X) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (E->rows == 0) rt_error("outer_acc: no tokens");
     int64_t in = X->len / E->rows;
     outer_t o;
@@ -605,11 +625,23 @@ ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out) {
     int64_t T = tokens_of(E, out, "outer_acc8");
     if (X->len % T) FAIL("outer_acc8: activations of length %lld for %lld tokens", (long long)X->len, (long long)T);
     int64_t in = X->len / T;
+    if (rt_batch_on() && out && in) {  // queued (tern/rt_batch.h)
+        ints_t *y = ints_new(out * in);
+        rt_batch_op(1, "outer_acc8: values must be int8", 0, NULL, 0, NULL, 0, NULL);
+        if (rt_i8mm_gpu(E->v, X->v, T, out, in, y->v) >= 0) {
+            rt_batch_out(y->v, 0);
+            return y;
+        }
+    }
+    rt_batch_sync();
     if (out && in && rt_gpu_route(T * out * in, GPU_MIN_O8)) {
         // dW[o][c] = sum_t E[t][o] X[t][c]: int8 products, int32 sums (as SDOT)
-        check_int8(E, "outer_acc8");
-        check_int8(X, "outer_acc8");
         ints_t *y = ints_new(out * in);
+        int f = rt_i8mm_gpu(E->v, X->v, T, out, in, y->v);  // the matrix units (tern/metal/imma.metal)
+        if (f > 0) FAIL("outer_acc8: values must be int8");
+        if (f >= 0) return y;
+        check_int8(E, "outer_acc8");  // TERN_METAL_MMA=0: the older gemm_i8 kernel
+        check_int8(X, "outer_acc8");
         rt_gemm_job g = {0, E->v, X->v, NULL, y->v, E->len, X->len, y->len, 0, out, in, T, 1, out, in, 1, in};
         rt_gemm_gpu(&g, 1);
         return y;
@@ -636,6 +668,7 @@ typedef struct {
     uint64_t seed, c;              // PRNG seed; bias weight (EMA of 2^32)
     uint64_t r2_lo, r2_hi;         // running mean square, Q8, EMA (u128)
     int8_t *acc;                   // levels -4..4, layout [block][col][64]
+    ints_t *pend_cnt;              // trit_update_into queued in a GPU batch: its counter (until the sync)
 } tstate_t;
 
 #define LEVEL_ONE 65536  // Q16 level units
@@ -857,6 +890,7 @@ static void tu_item(void *p, int64_t i) {
 static int64_t upd_cols_per(int64_t cols) { return 3 * rt_kernel_part((cols + 2) / 3, 1, UPD_PARTS); }
 
 int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     init_dig();
     check_state(st, w, "trit_update");
     if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
@@ -883,6 +917,46 @@ int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, i
     if (st->t >= 2) ema_update(st, sumsq);
     st->flips += flips;
     return flips;
+}
+
+// trit_update_into(W, S, G, eta, gamma, cnt, k): trit_update, its flips added to cnt[k]; returns unit.
+// In a GPU batch (tern/rt_batch.h) from the state's second step on, the update is queued: the gradient's
+// check and sum of squares and the update itself on the GPU (tern/metal/iops.metal tu_*); the
+// normalizer (K, S) depends only on earlier steps, so it is computed now; the flips and the running
+// mean square are applied at the sync (tu_done). The first step needs this step's statistics first,
+// and a state with a queued update waits for it: both run the CPU path.
+static void tu_done(void *ctx, int64_t k, const uint32_t *slot) {
+    tstate_t *st = ctx;
+    u128 sumsq = (u128)slot[4] | (u128)slot[5] << 32 | (u128)slot[6] << 64 | (u128)slot[7] << 96;
+    if (st->t >= 2) ema_update(st, sumsq);
+    st->flips += slot[2];
+    st->pend_cnt->v[k] += slot[2];
+    st->pend_cnt = NULL;
+}
+
+int64_t rt_trit_update_into(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma, ints_t *cnt,
+                            int64_t k) {
+    init_dig();
+    if (k < 0 || k >= cnt->len) FAIL("trit_update_into: index %lld out of range (length %lld)", (long long)k,
+                                     (long long)cnt->len);
+    if (rt_batch_on() && st->t >= 1 && !st->pend_cnt && G->len < BATCH_MAX_N && w->rows && w->cols) {
+        check_state(st, w, "trit_update");
+        if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
+                                              (long long)(w->rows * w->cols));
+        rt_batch_op(1, "trit_update: gradient must fit int32", 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_tu_stats(G->v, G->len);
+        st->t++;
+        upd_t u;
+        upd_params(st, eta, gamma, &u);
+        rt_bq_tu_update(w->idx, w->blocks * w->groups * 64, st->acc, w->blocks * 64 * w->cols, G->v, w->rows, w->cols,
+                        w->groups, u.K, u.S, u.key, u.decay[LMAX + 1]);
+        st->pend_cnt = cnt;
+        rt_batch_defer(tu_done, st, k);
+        return 0;
+    }
+    rt_batch_sync();
+    cnt->v[k] += rt_trit_update(w, st, G, eta, gamma);
+    return 0;
 }
 
 // The fused step: outer_acc tiles (64 rows of one column) go straight into the update.
@@ -950,6 +1024,7 @@ static int64_t fused_raw(trits_t *w, tstate_t *st, const outer_t *o, int64_t eta
 
 int64_t rt_trit_update_fused(trits_t *w, tstate_t *st, const trits_t *E, const ints_t *s, const ints_t *X,
                              int64_t eta, int64_t gamma) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     init_dig();
     check_state(st, w, "trit_update_fused");
     if (E->cols != w->rows)
@@ -962,6 +1037,7 @@ int64_t rt_trit_update_fused(trits_t *w, tstate_t *st, const trits_t *E, const i
 }
 
 ints_t *rt_acc_ints(const tstate_t *s) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     ints_t *y = ints_new(s->rows * s->cols);
     for (int64_t r = 0; r < s->rows; r++)
         for (int64_t c = 0; c < s->cols; c++) y->v[r * s->cols + c] = s->acc[((r / 64) * s->cols + c) * 64 + r % 64];
@@ -969,6 +1045,7 @@ ints_t *rt_acc_ints(const tstate_t *s) {
 }
 
 ints_t *rt_train_stats(const tstate_t *s) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     ints_t *y = ints_new(5);
     y->v[0] = s->t, y->v[1] = s->flips, y->v[2] = s->rms_q, y->v[3] = s->K, y->v[4] = s->S;
     return y;

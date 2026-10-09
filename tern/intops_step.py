@@ -57,6 +57,29 @@ def idot(a, b, shift):
     return _call("idot", PU.idot, arr("idot", a), arr("idot", b), shift)
 
 
+def idot_into(dst, k, a, b, shift):
+    """dst[k] = idot(a, b, shift) (in a GPU batch the compiled runtime queues it); returns unit."""
+    need_int("idot_into", k)
+    d = arr("idot_into", dst)
+    if not 0 <= k < len(d):
+        raise TernError(f"idot_into: index {k} out of range (length {len(d)})")
+    v = idot(a, b, shift)
+    dst.values[k] = v
+    dst.__dict__.pop("_np", None)
+    return None
+
+
+def gpu_batch_begin():
+    """Opens a GPU batch: the compiled runtime queues the batch-aware builtins (tern/rt_gpu_batch.m).
+    Here (and with TERN_DEVICE=cpu) it does nothing: the results are the same."""
+    return None
+
+
+def gpu_batch_end():
+    """Runs the queued work and closes the batch (compiled runtime); nothing here."""
+    return None
+
+
 def iupd_embed(M, dE, rate, seed, ctr):
     E = _embed(M)
     for v in (rate, seed, ctr):
@@ -165,5 +188,5 @@ def iset_scale(L, v):
 
 BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel,
                                     isat_shr, iembed_get, iembed_put, iset_scale,
-                                    iqerr8w)}
+                                    iqerr8w, idot_into, gpu_batch_begin, gpu_batch_end)}
 __all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]

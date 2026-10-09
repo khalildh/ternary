@@ -48,6 +48,8 @@ typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
 int64_t rt_par_combine(int64_t op, int64_t a, int64_t b);
 int64_t rt_par_reduce_empty(int64_t op, int64_t lo, int64_t hi);
 int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, int64_t op);
+void *rt_metal_heap_view(const void *p, size_t n, size_t *off);  // tern/rt_metal.m
+void rt_metal_wait(id<MTLCommandBuffer> cb);
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -108,7 +110,13 @@ static wrapped wrap(void *ptr, size_t bytes) {
         w.buf = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
         return w;
     }
-    if (!force_copy) {
+    if (!force_copy) {  // a persistent window of the collector's heap (tern/rt_metal.m)
+        size_t off = 0;
+        id<MTLBuffer> hb = (__bridge id<MTLBuffer>)rt_metal_heap_view(ptr, bytes, &off);
+        if (hb && hb.device == device) {
+            w.buf = hb, w.offset = off;
+            return w;
+        }
         uintptr_t page = (uintptr_t)getpagesize();
         uintptr_t base = (uintptr_t)ptr & ~(page - 1);
         uintptr_t end = ((uintptr_t)ptr + bytes + page - 1) & ~(page - 1);
@@ -199,7 +207,7 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
     }
     [enc endEncoding];
     [cb commit];
-    [cb waitUntilCompleted];
+    rt_metal_wait(cb);
     if (cb.status != MTLCommandBufferStatusCompleted) {
         char buf[512];
         snprintf(buf, sizeof buf, "gpu parallel for: the GPU command failed: %s",
@@ -218,7 +226,10 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
     return failed;
 }
 
+void rt_batch_sync(void);  // tern/rt_gpu_batch.m: a GPU batch's queued work first
+
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
+    rt_batch_sync();
     rt_par_check_alias(desc, ctx);
     if (hi <= lo) return;
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
@@ -331,17 +342,24 @@ static char *fused_msl(const int64_t *prog) {
         "static long rshr_i(long v, long s) { if (s == 0) return v; if (s >= 64) return 0; "
         "return (v >> s) + ((v >> (s - 1)) & 1L); }\n"
         "static long cl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }\n"
+        "static long iexp_l(long d) { long nd = d < -1862466L ? 1862466L : -d, z = nd / 45426L, r = z * 45426L - nd; "
+        "long y = rshr_i(127494503L * r, 16) + 515997870L; y = rshr_i(y * r, 16) + 1070942615L; "
+        "y = rshr_i(y * r, 16) + 1073682383L; return z > 40 ? 0L : rshr_i(y, z); }\n"
         "kernel void tern_par(device const long *u [[buffer(0)]], device atomic_uint *err [[buffer(1)]]"];
     for (int64_t i = 0; i < n_in; i++)
         [s appendFormat:@", device const %s *in%lld [[buffer(%lld)]]", g_ctype(prog[2 + i]), i, i + 2];
     int64_t od = ins[6 * (n_ins - 1) + 1];
     [s appendFormat:@", device %s *out [[buffer(%lld)]], uint gid [[thread_position_in_grid]]) {\n", g_ctype(od), n_in + 2];
-    [s appendString:@"    long size = u[0], rank = u[1];\n    if ((long)gid >= size) return;\n"
-        "    long idx[6]; long rest = (long)gid;\n"
-        "    for (long d = rank - 1; d >= 0; d--) { idx[d] = rest % u[2 + d]; rest /= u[2 + d]; }\n"];
+    // Offsets in 32-bit index arithmetic (size < 2^32; the GPU's 64-bit division is slow): an input
+    // whose strides are one contiguous run over the output's axes (dense, a row or column broadcast,
+    // a scalar) has offset ((gid / div) % mod) * st (u[152 + 3 i ..], div > 0, set by the host); any
+    // other layout decodes the output index axis by axis.
+    [s appendString:@"    long size = u[0]; int rank = (int)u[1];\n    if ((long)gid >= size) return;\n"];
     for (int64_t i = 0; i < n_in; i++) {
-        [s appendFormat:@"    long o%lld = 0;\n    for (long d = 0; d < rank; d++) o%lld += idx[d] * u[8 + %lld * 6 + d];\n",
-         i, i, i];
+        [s appendFormat:@"    long o%lld = 0;\n    if (u[%lld] > 0) o%lld = (long)((gid / (uint)u[%lld]) %% (uint)u[%lld]) * u[%lld];\n"
+                         "    else { uint rest = gid; for (int d = rank - 1; d >= 0; d--) { uint n = (uint)u[2 + d]; "
+                         "o%lld += (long)(rest %% n) * u[8 + %lld * 6 + d]; rest /= n; } }\n",
+         i, 152 + 3 * i, i, 152 + 3 * i, 153 + 3 * i, 154 + 3 * i, i, i];
         [s appendFormat:@"    long v%lld = (long)in%lld[o%lld];\n", i, i, i];
     }
     for (int64_t q = 0; q < n_ins; q++) {
@@ -365,6 +383,21 @@ static char *fused_msl(const int64_t *prog) {
             case 17: e = [NSString stringWithFormat:@"((%s + 2L) %% 3L - 1L)", a]; break;
             case 18: e = [NSString stringWithFormat:@"(%s < 0 ? (long)(0UL - (ulong)%s) : %s)", a, a, a]; break;
             case 19: e = [NSString stringWithFormat:@"(long)((%s > 0) - (%s < 0))", a, a]; break;
+            case 21:  // bitlen: bits of |v|
+                e = [NSString stringWithFormat:@"(%s == 0 ? 0L : 64L - (long)clz(%s < 0 ? 0UL - (ulong)%s : (ulong)%s))",
+                     a, a, a, a];
+                break;
+            case 22:  // iexp (d <= 0): the integer exp of tern/intref.py, -d capped at 41 ln2
+                [s appendFormat:@"    if (%s > 0) { atomic_store_explicit(err, 1u, memory_order_relaxed); return; }\n", a];
+                e = [NSString stringWithFormat:@"iexp_l(%s)", a];
+                break;
+            case 41: e = [NSString stringWithFormat:@"(%s != 0 ? %s : %s)", a, b, cc]; break;  // where
+            case 56: e = [NSString stringWithFormat:@"(long)(%s < %s)", a, b]; break;  // comparisons: 0 / 1
+            case 57: e = [NSString stringWithFormat:@"(long)(%s <= %s)", a, b]; break;
+            case 58: e = [NSString stringWithFormat:@"(long)(%s > %s)", a, b]; break;
+            case 59: e = [NSString stringWithFormat:@"(long)(%s >= %s)", a, b]; break;
+            case 60: e = [NSString stringWithFormat:@"(long)(%s == %s)", a, b]; break;
+            case 61: e = [NSString stringWithFormat:@"(long)(%s != %s)", a, b]; break;
             case 32: case 33:
                 [s appendFormat:@"    if (%s < 0) { atomic_store_explicit(err, 1u, memory_order_relaxed); return; }\n", b];
                 if (op == 32) e = [NSString stringWithFormat:@"rshr_i(%s, %s)", a, b];
@@ -399,6 +432,35 @@ static int64_t fused_min(void) {
     return m;
 }
 
+// TERN_DEVICE=auto: the GPU when the result has at least 2^18 elements and elements x cost reaches
+// TERN_GPU_FUSED_AUTO (default 2^23), cost = the program's CPU cost per element in add units: a
+// multiply 3 (int64 products in the CPU's scratch rows), iexp 8, every other op 1, plus 2 when an
+// input or the result is narrower than int64 (the CPU widens and narrows them; the GPU loads them as
+// they are). Measured (examples/bench_tensor_gpu.tern, M4 Pro, 14 cores): with the offsets in 32-bit
+// arithmetic the GPU costs ~0.12 ms + ~0.13 ns per element whatever the ops (its emulated 64-bit
+// multiplies are cheap next to the memory traffic), while the CPU's multicore pass grows with the ops:
+// at 2^20 elements 0.16 ms (4 adds) to 0.34 ms (2 multiplies + 2 shifts) against the GPU's 0.25-0.27;
+// at 2^22 the GPU ties the adds and wins the multiplies by 1.4-1.9x; below 2^18 the CPU always wins.
+// On a busy machine the CPU's side doubles or worse, so a lower TERN_GPU_FUSED_AUTO can pay.
+static int64_t fused_auto_min(void) {
+    static int64_t m = -1;
+    if (m < 0) {
+        const char *e = getenv("TERN_GPU_FUSED_AUTO");
+        m = e && *e ? strtoll(e, NULL, 10) : (int64_t)1 << 23;
+    }
+    return m;
+}
+
+static int64_t fused_cost(const int64_t *prog) {
+    int64_t n_in = prog[0], n_ins = prog[1], c = 0, narrow = prog[2 + n_in + 6 * (n_ins - 1) + 1] != GD_I64;
+    for (int64_t i = 0; i < n_in; i++) narrow |= prog[2 + i] != GD_I64;
+    for (int64_t q = 0; q < n_ins; q++) {
+        int64_t op = prog[2 + n_in + 6 * q];
+        c += op == 2 ? 3 : op == 22 ? 8 : 1;
+    }
+    return c + 2 * narrow;
+}
+
 // 1 if the GPU computed out (a fresh contiguous tensor of the broadcast shape), else 0
 int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t n_in, gtensor_t *out) {
     static int mode = -1;  // 0 cpu, 1 gpu, 2 auto
@@ -407,7 +469,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         mode = d && !strcmp(d, "gpu") ? 1 : d && !strcmp(d, "auto") ? 2 : 0;
     }
     int64_t n_ins = prog[1];
-    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && out->size * n_ins < (1 << 22)) ||
+    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && (out->size < ((int64_t)1 << 18) || out->size * fused_cost(prog) < fused_auto_min())) ||
         out->size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
         return 0;
     static NSMutableDictionary<NSNumber *, NSValue *> *sources;
@@ -424,13 +486,27 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         }
         if (!msl) return 0;
         id<MTLComputePipelineState> pipe = pipeline_for(msl);
-        int64_t u[8 + 6 * 24] = {out->size, out->rank};
+        int64_t u[8 + 9 * 24] = {out->size, out->rank};
         for (int64_t d = 0; d < out->rank; d++) u[2 + d] = out->shape[d];
-        for (int64_t i = 0; i < n_in; i++)
+        for (int64_t i = 0; i < n_in; i++) {
+            int64_t *st = u + 8 + 6 * i, d0 = -1, d1 = -1;
             for (int64_t d = 0; d < out->rank; d++) {
                 int64_t it = d - (out->rank - in[i]->rank);
-                u[8 + 6 * i + d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
+                st[d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
+                if (st[d] && out->shape[d] > 1) d1 = d + 1, d0 = d0 < 0 ? d : d0;
             }
+            int64_t *lin = u + 152 + 3 * i, div = 1, mod = 1, ok = 1;  // the run [d0, d1), see fused_msl
+            for (int64_t d = out->rank - 1; d >= 0; d--) {
+                if (d >= d1) div *= out->shape[d];
+                else if (d >= d0 && out->shape[d] > 1) {
+                    if (st[d] != st[d1 - 1] * mod) ok = 0;
+                    mod *= out->shape[d];
+                }
+            }
+            if (d0 < 0) lin[0] = 1, lin[1] = 1, lin[2] = 0;
+            else if (ok) lin[0] = div, lin[1] = mod, lin[2] = st[d1 - 1];
+        }
+        double t0 = CFAbsoluteTimeGetCurrent();
         id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:sizeof u options:MTLResourceStorageModeShared];
         id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t *)ebuf.contents = 0;
@@ -441,6 +517,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
             bufs[i] = wrap(in[i]->data, (size_t)(in[i]->size ? span : 0) * g_esize(in[i]->dtype));
         }
         bufs[n_in] = wrap(out->data, (size_t)out->size * g_esize(out->dtype));
+        double t1 = CFAbsoluteTimeGetCurrent();
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
@@ -451,13 +528,14 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         [enc dispatchThreads:MTLSizeMake((NSUInteger)out->size, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
         [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];
+        rt_metal_wait(cb);
         if (cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)ebuf.contents == 0) {
             if (bufs[n_in].copied) memcpy(bufs[n_in].host, bufs[n_in].buf.contents, bufs[n_in].bytes);
             ok = 1;
         }
-        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s\n", (long long)out->size,
-                             (long long)n_ins, ok ? "" : " (failed: CPU)");
+        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s (wrap %.0f us, total %.0f us, GPU %.0f us)\n", (long long)out->size,
+                             (long long)n_ins, ok ? "" : " (failed: CPU)", (t1 - t0) * 1e6, (CFAbsoluteTimeGetCurrent() - t0) * 1e6,
+                             (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
     }
     return ok;
 }

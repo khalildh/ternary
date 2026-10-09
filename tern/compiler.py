@@ -66,10 +66,12 @@ import functools
 import hashlib
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import datatypes as D
@@ -100,6 +102,7 @@ RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear tr
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
 RUNTIME_TENSOR_C = Path(__file__).with_name("rt_tensor.c")  # tensor[dtype, rank] (tern/tensor.py, tensor_types.py)
+RUNTIME_TENSOR_GPU_C = Path(__file__).with_name("rt_tensor_gpu.c")  # fused GPU primitives on tensors (tern/tgpu.py)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -173,6 +176,14 @@ RECORDS = {
     # integer backward ops (tern/rt_int_bwd.c): up to three gradients; ternary errors
     "igrads": [("a", INTS), ("b", INTS), ("c", INTS)],
     "iterr": [("e", TRITS), ("s", INTS), ("scale", INT)],
+    # tensor-typed entry points of the fused GPU primitives (tern/rt_tensor_gpu.c, tern/tgpu.py)
+    "tglu": [("gate", "tensor[int16, 2]"), ("up", "tensor[int16, 2]"), ("g", "tensor[int32, 2]")],
+    "tlinb": [("dx", "tensor[int64, 2]"), ("dw", INTS), ("sat", INT)],
+    "tattn": [("out", "tensor[int32, 2]"), ("mx", "tensor[int32, 2]"), ("sum", "tensor[int64, 2]")],
+    "tattnb": [("dq", "tensor[int32, 2]"), ("dk", "tensor[int32, 2]"), ("dv", "tensor[int32, 2]"), ("sat", INT)],
+    "tloss": [("loss", "tensor[int64, 1]"), ("lmx", "tensor[int64, 1]"), ("lsum", "tensor[int64, 1]"),
+              ("dlogits", "tensor[int64, 2]")],
+    "theadb": [("dh", "tensor[int32, 2]"), ("de", "tensor[int64, 2]"), ("sat", INT)],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -362,6 +373,9 @@ class Checker(TTY.TensorChecker):
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
         "outer_acc8": ([INTS, INTS, INT], INTS), "train_state": ([TRITS, INT], TSTATE),
         "trit_update": ([TRITS, TSTATE, INTS, INT, INT], INT),
+        "trit_update_into": ([TRITS, TSTATE, INTS, INT, INT, INTS, INT], UNIT),
+        # GPU batches (tern/rt_gpu_batch.m): queue the batch-aware builtins into one command buffer
+        "gpu_batch_begin": ([], UNIT), "gpu_batch_end": ([], UNIT),
         "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
         "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
         "train_bench": ([INT, INT, INT, INT, INT], INT),
@@ -391,10 +405,30 @@ class Checker(TTY.TensorChecker):
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
         # float-free trainer support (tern/rt_int_step.c, tern/intops_step.py); each lowers to `bl _rt_<name>`
         "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
+        "idot_into": ([INTS, INT, INTS, INTS, INT], UNIT),
         "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
         "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
         "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
         "iembed_put": (["imodel", INTS, INTS], INT), "iset_scale": (["ibitlinear", INT], INT),
+        # fused BitLinear epilogues (tern/intops_fused.py; GPU: tern/rt_metal.m); each lowers to `bl _rt_<name>`
+        "ibitlinear_res": (["ibitlinear", "inseq", INTS], INTS),
+        "ibitlinear_glu": (["ibitlinear", "ibitlinear", "inseq", INTS, INT], "igrads"),
+        "ibitlinear_bwd": (["ibitlinear", INTS, "inseq", INT, INT, INT, INTS], "igrads"),
+        # the fused GPU primitives on tensors (tern/rt_tensor_gpu.c, tern/tgpu.py): "not done" = 0 rows
+        "tgpu_bitlinear": (["ibitlinear", "tensor[int64, 2]", "tensor[int64, 1]"], "tensor[int16, 2]"),
+        "tgpu_bitlinear_res": (["ibitlinear", "tensor[int64, 2]", "tensor[int64, 1]", "tensor[int32, 2]"],
+                               "tensor[int32, 2]"),
+        "tgpu_bitlinear_glu": (["ibitlinear", "ibitlinear", "tensor[int64, 2]", "tensor[int64, 1]", "tensor[int64, 1]",
+                                INT], "tglu"),
+        "tgpu_bitlinear_bwd": (["ibitlinear", "tensor[int32, 2]", "tensor[int64, 2]", "tensor[int64, 1]", INT, INT, INT,
+                                "tensor[int64, 2]"], "tlinb"),
+        "tgpu_attend": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int16, 2]", INT, INT], "tattn"),
+        "tgpu_attn_bwd": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int16, 2]", "tensor[int32, 2]", INT, INT],
+                          "tattnb"),
+        "tgpu_head_loss": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int64, 2]", "tensor[int64, 1]",
+                            "tensor[int64, 1]"], "tloss"),
+        "tgpu_head_bwd": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int64, 2]", "tensor[int64, 1]",
+                           "tensor[int64, 2]"], "theadb"),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
@@ -1546,6 +1580,8 @@ class Checker(TTY.TensorChecker):
             ts = [self.expr(a) for a in node.args]
             if self.maybe_tensor(*ts):
                 t = self.tensor_overload(node.func.name, ts, node.pos)
+            elif self.overload_undecided(node.func.name, ts):  # e.g. max(x, 0), x not known yet (tensor_types.py)
+                t = self.tensor_deferred("over", tuple(ts), node.func.name, node.pos, f"{node.func.name}()")
             else:
                 self.pretyped.update({id(a): t for a, t in zip(node.args, ts)})
                 t = self._expr(node)
@@ -3234,7 +3270,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
-        if self.maybe_fuse(node):  # elementwise tensor expressions: one pass (tern/tensor_types.py)
+        if self.maybe_fuse_reduce(node) or self.maybe_fuse(node):  # elementwise tensor expressions (and a
+            # trailing tsum / tmax / tmin): one pass (tern/tensor_types.py)
             return
         match node:
             case P.Literal(value=None):  # `()`: unit is 0
@@ -4276,10 +4313,11 @@ def tvec_borrows(prog, checker):
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
+RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
-            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
+            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
-            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -4289,6 +4327,18 @@ RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
+def local_includes(src, seen=None):
+    """The files src pulls in with `#include "..."` / `#embed "..."`, recursively (part of the
+    runtime object's cache key, with RUNTIME_DEPS)."""
+    seen = set() if seen is None else seen
+    for name in re.findall(r'^\s*#\s*(?:include|embed)\s+"([^"]+)"', src.read_text(), re.M):
+        dep = src.parent / name
+        if dep.is_file() and dep not in seen:
+            seen.add(dep)
+            local_includes(dep, seen)
+    return seen
+
+
 def runtime_object(src):
     """The runtime compiled to an object file, cached by a hash of its source, flags and clang.
 
@@ -4296,7 +4346,7 @@ def runtime_object(src):
     is most of the per-build time. Safe under parallel builds: objects are written to a
     temporary name and renamed into place."""
     flags = CFLAGS + (OBJCFLAGS if src.suffix == ".m" else [])
-    deps = b"".join(d.read_bytes() for d in RUNTIME_DEPS.get(src, []))
+    deps = b"".join(d.read_bytes() for d in sorted({*RUNTIME_DEPS.get(src, []), *local_includes(src)}))
     key = hashlib.sha256(src.read_bytes() + deps + " ".join(flags).encode() + _clang_version().encode()).hexdigest()[:16]
     obj = RUNTIME_CACHE / f"{src.stem}-{key}.o"
     if not obj.exists():
@@ -4312,11 +4362,102 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
+# Linked executables, keyed by everything the link reads (below). TERN_NO_BINARY_CACHE=1 turns it off.
+BINARY_CACHE = Path(os.environ.get("TERN_BINARY_CACHE", Path(tempfile.gettempdir()) / "tern-binary-cache"))
+BINARY_CACHE_MAX_AGE = 3 * 86400  # seconds since last use
+BINARY_CACHE_MAX_BYTES = 2 << 30  # beyond this, least recently used entries go first
+BINARY_CACHE_PRUNE_EVERY = 600  # seconds between prunes (any process)
+
+
+def binary_cache_path(asm, objs, link_flags):
+    """Where the executable linked from asm, the runtime objects and link_flags is cached, or None
+    if caching is off. The key covers every input of the link: the assembly (so any compiler
+    change that alters the output gets a new entry, and one that doesn't reuses the old one), the
+    runtime objects (their names carry hashes of the runtime sources, headers, flags and clang),
+    the clang version, CFLAGS / FRAMEWORKS, the extern libraries named (and the contents of any
+    library given as a file), and the environment variables clang's link reads."""
+    if os.environ.get("TERN_NO_BINARY_CACHE", "") not in ("", "0"):
+        return None
+    h = hashlib.sha256()
+    for part in [asm, _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
+                 *(f"{k}={os.environ.get(k, '')}" for k in ("SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH",
+                                                             "DEVELOPER_DIR", "CPATH"))]:
+        h.update(part.encode() + b"\0")
+    for f in link_flags:
+        if os.path.isfile(f):
+            h.update(Path(f).read_bytes())
+    return BINARY_CACHE / h.hexdigest()[:32]
+
+
+def _cache_get(entry, out):
+    """Copy a cached executable to out (a new file, renamed into place); False on a miss."""
+    tmp = Path(f"{out}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        shutil.copyfile(entry, tmp)
+    except OSError:
+        return False
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, out)
+    try:
+        os.utime(entry)  # recently used: pruned last
+    except OSError:
+        pass
+    return True
+
+
+def _cache_put(entry, out):
+    try:
+        BINARY_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = entry.with_name(f"{entry.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+        shutil.copyfile(out, tmp)
+        os.replace(tmp, entry)  # atomic: concurrent builds of the same program just race to rename
+        _cache_prune()
+    except OSError:
+        pass
+
+
+def _cache_prune():
+    """Every BINARY_CACHE_PRUNE_EVERY seconds: drop entries unused for BINARY_CACHE_MAX_AGE, then the
+    least recently used until the cache is under BINARY_CACHE_MAX_BYTES (and stray temp files)."""
+    stamp = BINARY_CACHE / ".pruned"
+    now = time.time()
+    try:
+        if now - stamp.stat().st_mtime < BINARY_CACHE_PRUNE_EVERY:
+            return
+    except FileNotFoundError:
+        pass
+    stamp.touch()
+    entries = []
+    for e in os.scandir(BINARY_CACHE):
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        if e.name.startswith("."):
+            continue
+        if now - st.st_mtime > (3600 if e.name.endswith(".tmp") else BINARY_CACHE_MAX_AGE):
+            Path(e.path).unlink(missing_ok=True)
+        elif not e.name.endswith(".tmp"):
+            entries.append((st.st_mtime, st.st_size, e.path))
+    total = sum(size for _, size, _ in entries)
+    for _, size, p in sorted(entries):
+        if total <= BINARY_CACHE_MAX_BYTES:
+            break
+        Path(p).unlink(missing_ok=True)
+        total -= size
+
+
 def build(src, out, path=None, debug=False):
     """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
-    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md)."""
+    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md).
+    The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
+    prog = load_program(src, path)  # imported modules' extern libraries too
+    libs = ffi.link_flags(prog)
+    entry = None if debug else binary_cache_path(asm, objs, libs)
+    if entry is not None and _cache_get(entry, out):
+        return asm
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
@@ -4324,14 +4465,15 @@ def build(src, out, path=None, debug=False):
             obj = Path(tmp) / "prog.o"
             subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
             s = obj
-        prog = load_program(src, path)  # imported modules' extern libraries too
         cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
-               *ffi.link_flags(prog)]  # extern libraries
+               *libs]  # extern libraries
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             link_error(r, cmd, prog)
         if debug:
             subprocess.run(["dsymutil", str(out)], check=True)
+    if entry is not None:
+        _cache_put(entry, out)
     return asm
 
 

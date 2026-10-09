@@ -346,6 +346,8 @@ HINTS = [
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
                                                        "clamp k first (`min(k, 63)`)."),
+    (r"GPU batch: command failed", "the GPU rejected the queued work (out of memory, or a GPU fault); retry with "
+                                   "TERN_GPU_BATCH=0 / TERN_DEVICE=cpu, and TERN_METAL_LOG=1 to see the batch sizes."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "
                                                        "end in `return expr`: add a final `return` after the last if / while."),
     (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "
@@ -475,6 +477,17 @@ HINTS = [
                                                   "int32, int64, q1..q31, float32, float64) and a rank 1..6."),
     (r"do not broadcast", "shapes broadcast from the last axis: each pair of dimensions is equal or one of them "
                           "is 1; `reshape(t, [n, 1])` adds an axis."),
+    (r"where\(\): the mask must be", "a mask is an integer tensor (nonzero = take the first value): build it with "
+                                     "`lt` / `le` / `gt` / `ge` / `eq` / `ne`, or `cast(t, \"int8\")` a float tensor first."),
+    (r"one of the two values must be a tensor", "where() takes its dtype from a tensor value; for a 0 / 1 number "
+                                                "tensor from a mask write `cast(mask, \"int64\")`."),
+    (r"isqrt: negative argument", "isqrt() is the floor square root of non-negative integers: take `abs(t)` or "
+                                  "`max(t, 0)` first."),
+    (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
+                              "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    (r"int128 converts only|not defined on int128|on tensor\[int128|\(not int128\)",
+     "int128 tensors hold exact wide sums (`tsum(cast(x, \"int128\"))`) and the integer arithmetic on them; bring "
+     "a result back with `cast(t, \"int64\")` (saturating) once it fits, before @, floats, files or to_ints."),
 ]
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 

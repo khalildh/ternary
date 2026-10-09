@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "rt_batch.h"
 
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
@@ -38,6 +39,7 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
 } rt_gemm_job;
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
 int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n);  // ihead_bwd's int32-split kernels (tern/metal/ihead.metal)
+void rt_gemm_gpu_guarded(const rt_gemm_job *jobs, int n);  // in a batch: the int64 kernels if those flag bit 0
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
 // The fused attention kernels (tern/metal/iattn.metal); 1 done, 0 not taken, -1 an input out of range
 int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T,
@@ -135,6 +137,7 @@ static int big(int64_t n) { return n >= (1 << 16); }  // worth spreading over co
 // ---------------------------------------------------------------- loss
 
 ints_t *rt_ice_bwd(const ints_t *logits, const ints_t *targets, int64_t shift) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = targets->len, V = tokens("ice_bwd", logits, T);
     if (shift < 0 || shift > 16) rt_error("ice_bwd: shift must be in 0..16");
     for (int64_t t = 0; t < T; t++)
@@ -212,6 +215,27 @@ igrads_t *rt_ihead_bwd(const imodel_t *M, const ints_t *q, const ints_t *a, cons
     const i8mat_t *E = M->embed;
     int64_t T = a->len, D = tokens("ihead_bwd", q, T), V = tokens("ihead_bwd", dlogits, T);
     if (D != E->cols || V != E->rows) rt_error("ihead_bwd: shape mismatch");
+    if (rt_batch_on() && T * D < BATCH_MAX_N && V * D < BATCH_MAX_N) {
+        // queued: a's check, the float-split products (dlogits' check; bit 0: a term too wide), q's
+        // check, the int64 products if bit 0 is set, then the rescales and saturations
+        igrads_t *g = grads_new(T * D, V * D, 0);
+        rt_gemm_job jobs[2] = {
+            {2, dlogits->v, E->q, E->scale, g->a->v, dlogits->len, V * D, T * D, V, T, D, V, V, 1, D, 1, D},
+            {3, dlogits->v, q->v, a->v, g->b->v, dlogits->len, q->len, V * D, T, V, D, T, 1, V, D, 1, D},
+        };
+        rt_batch_op(8, HEAD_BWD_RANGE, 2, HEAD_BWD_RANGE, 16, "ihead_bwd: activations must be int8", 0, NULL);
+        rt_bq_check(a->v, T, 1, 0, (1LL << 24) - 1, 8);
+        if (rt_head_bwd_gpu(jobs, 2) >= 0) {
+            rt_bq_check(q->v, q->len, 1, -127, 127, 16);
+            rt_gemm_gpu_guarded(jobs, 2);
+            rt_bq_ew(EW_SATC_RSHR, g->a->v, NULL, NULL, 0, g->a->v, NULL, T * D, 16, 0);
+            rt_bq_ew(EW_RSHR, g->b->v, NULL, NULL, 0, g->b->v, NULL, V * D, 8, 0);
+            rt_batch_out(g->a->v, 32);
+            rt_batch_out(g->b->v, 0);
+            return g;
+        }
+    }
+    rt_batch_sync();
     for (int64_t t = 0; t < T; t++)
         if (a->v[t] < 0 || a->v[t] >= (1LL << 24)) rt_error(HEAD_BWD_RANGE);
     // On the GPU the kernels check the dlogits while loading them (bit 1 of the flags); errors are
@@ -255,6 +279,7 @@ igrads_t *rt_ihead_bwd(const imodel_t *M, const ints_t *q, const ints_t *a, cons
 }
 
 ints_t *rt_iembed_bwd(const ints_t *dE, const ints_t *tok, const ints_t *dx) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = tok->len, D = tokens("iembed_bwd", dx, T);
     if (D == 0 || dE->len % D) rt_error("iembed_bwd: token out of range");
     int64_t V = dE->len / D;
@@ -275,6 +300,14 @@ igrads_t *rt_inorm_bwd(const ints_t *x, const ints_t *g, const ints_t *dy) {
     if (n == 0 || x->len % n) rt_error("inorm_bwd: length is not a multiple of the gains'");
     int64_t T = x->len / n, ns = 0;
     igrads_t *G = grads_new(x->len, n, 0);
+    if (rt_batch_on() && x->len < BATCH_MAX_N) {  // tern/metal/iops.metal norm_bwd, colsum
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_norm_bwd(x->v, g->v, dy->v, G->a->v, G->b->v, T, n);
+        rt_batch_out(G->a->v, 32);
+        rt_batch_out(G->b->v, 0);
+        return G;
+    }
+    rt_batch_sync();
     int64_t *xh = xmalloc(sizeof(int64_t) * n), *gd = xmalloc(sizeof(int64_t) * n), *dg = G->b->v;
     memset(dg, 0, sizeof(int64_t) * n);
     for (int64_t t = 0; t < T; t++) {
@@ -321,6 +354,13 @@ ints_t *rt_isilu_bwd(const ints_t *x, const ints_t *dy, const ints_t *table) {
     if (table->len != 65536) rt_error("isilu_bwd: table must have 65536 entries");
     same("isilu_bwd", x, dy);
     ints_t *y = ints_new(x->len);
+    if (rt_batch_on() && x->len < BATCH_MAX_N) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_ew(EW_SILU_BWD, x->v, dy->v, table->v, table->len, y->v, NULL, x->len, 0, 0);
+        rt_batch_out(y->v, 32);
+        return y;
+    }
+    rt_batch_sync();
     int64_t n = 0;
     for (int64_t i = 0; i < x->len; i++) y->v[i] = satc(rshr(table->v[sat16(x->v[i]) + 32768] * dy->v[i], F_DSILU), &n);
     sat_count += n;
@@ -332,6 +372,14 @@ igrads_t *rt_imul_bwd(const ints_t *a, const ints_t *b, const ints_t *dy, int64_
     same("imul_bwd", a, b);
     same("imul_bwd", a, dy);
     igrads_t *g = grads_new(a->len, a->len, 0);
+    if (rt_batch_on() && a->len < BATCH_MAX_N) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_ew(EW_MUL_BWD, a->v, b->v, dy->v, dy->len, g->a->v, g->b->v, a->len, fa, fb);
+        rt_batch_out(g->a->v, 32);
+        rt_batch_out(g->b->v, 32);
+        return g;
+    }
+    rt_batch_sync();
     int64_t n = 0;
     for (int64_t i = 0; i < a->len; i++) {
         g->a->v[i] = satc(rshr(dy->v[i] * b->v[i], fb), &n);
@@ -344,13 +392,23 @@ igrads_t *rt_imul_bwd(const ints_t *a, const ints_t *b, const ints_t *dy, int64_
 ints_t *rt_iaddc(const ints_t *a, const ints_t *b) {
     same("iaddc", a, b);
     ints_t *y = ints_new(a->len);
+    if (rt_batch_on() && a->len < BATCH_MAX_N) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_ew(EW_ADDC, a->v, b->v, NULL, 0, y->v, NULL, a->len, 0, 0);
+        rt_batch_out(y->v, 32);
+        return y;
+    }
+    rt_batch_sync();
     int64_t n = 0;
     for (int64_t i = 0; i < a->len; i++) y->v[i] = satc(a->v[i] + b->v[i], &n);
     sat_count += n;
     return y;
 }
 
+void rt_isat_add(int64_t n) { sat_count += n; }  // a GPU batch's saturations (tern/rt_gpu_batch.m)
+
 int64_t rt_isat_count(void) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n = sat_count;
     sat_count = 0;
     return n;
@@ -371,6 +429,13 @@ ints_t *rt_irope_bwd(const ints_t *dy, int64_t D, int64_t T, int64_t n_heads, co
     int64_t hd = D / n_heads, half = hd / 2;
     if (T * half * 2 > table->len) rt_error("irope_bwd: position beyond the table");
     ints_t *y = ints_new(dy->len);
+    if (rt_batch_on() && dy->len < BATCH_MAX_N) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_rope(dy->v, table->v, table->len, y->v, dy->len, D, T, hd, half, 1);
+        rt_batch_out(y->v, 32);
+        return y;
+    }
+    rt_batch_sync();
     int64_t n = 0;
     for (int64_t t = 0; t < N; t++) {
         const int64_t *tb = table->v + (t % T) * half * 2;
@@ -450,6 +515,15 @@ static void attn_head(void *ctx, size_t job) {  // job = sequence * H + head
     __atomic_fetch_add(&j->nsat, n, __ATOMIC_RELAXED);
 }
 
+static int attn_in_range(const ints_t *x, int bits) {  // every value fits `bits` signed bits
+    int b = rt_batch_bound(x->v);
+    if (b >= 0) return b > 0 && b <= bits;
+    int64_t hi = (1LL << (bits - 1)) - 1;
+    for (int64_t i = 0; i < x->len; i++)
+        if (x->v[i] < -hi - 1 || x->v[i] > hi) return 0;
+    return 1;
+}
+
 igrads_t *rt_iattn_bwd(const ints_t *Q, const ints_t *K, const ints_t *V, const ints_t *dO, int64_t D, int64_t T,
                        int64_t n_heads) {
     int64_t N = seq_rows("iattn_bwd", Q, D, T);
@@ -459,6 +533,19 @@ igrads_t *rt_iattn_bwd(const ints_t *Q, const ints_t *K, const ints_t *V, const 
     igrads_t *g = grads_new(Q->len, Q->len, Q->len);
     attn_job j = {Q->v, K->v, V->v, dO->v, T, D, hd, n_heads, isqrt64((1LL << (2 * F_ISQ)) / hd),
                   g->a->v, g->b->v, g->c->v, 0};
+    // queued when the kernels are exact for the inputs: q, k, v int16 and dO int32, by the bound of the
+    // queued op that writes them or, for the others, checked here
+    if (rt_batch_on() && attn_in_range(Q, 16) && attn_in_range(K, 16) && attn_in_range(V, 16) && attn_in_range(dO, 32)) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        if (rt_iattn_gpu(Q->v, K->v, V->v, dO->v, N / T, T, D, n_heads, j.isq, g->a->v, NULL, NULL, g->b->v, g->c->v,
+                         &j.nsat) > 0) {
+            rt_batch_out(g->a->v, 32);
+            rt_batch_out(g->b->v, 32);
+            rt_batch_out(g->c->v, 32);
+            return g;
+        }
+    }
+    rt_batch_sync();
     // the fused GPU kernels (tern/metal/iattn.metal); inputs outside int16 q, k, v / int32 dO: CPU
     if (rt_gpu_route(jobs * T * (T + 1) / 2 * hd, GPU_MIN_ATT) &&
         rt_iattn_gpu(Q->v, K->v, V->v, dO->v, N / T, T, D, n_heads, j.isq, g->a->v, NULL, NULL, g->b->v, g->c->v,
@@ -482,6 +569,7 @@ static void check_err(const char *what, const ints_t *e) {
 }
 
 igrads_t *rt_iqerr8(const ints_t *e, int64_t T, int64_t seed, int64_t ctr) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n = tokens("iqerr8", e, T);
     check_err("iqerr8", e);
     igrads_t *g = grads_new(e->len, T, 0);
@@ -502,6 +590,7 @@ igrads_t *rt_iqerr8(const ints_t *e, int64_t T, int64_t seed, int64_t ctr) {
 }
 
 ints_t *rt_ierr_rescale(const ints_t *acc, const ints_t *m, int64_t wscale) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = m->len, n = tokens("ierr_rescale", acc, T), ns = 0;
     if (wscale < 0 || wscale >= (1LL << 24)) rt_error("ierr_rescale: scale out of range");
     for (int64_t t = 0; t < T; t++)
@@ -517,9 +606,83 @@ ints_t *rt_ierr_rescale(const ints_t *acc, const ints_t *m, int64_t wscale) {
     return y;
 }
 
+// ---------------------------------------------------------------- the fused BitLinear backward
+
+// ibitlinear_bwd(L, dy, h, seed, ctr, dw, prev) (tern/intops_fused.py): for T = len(h.a) tokens
+//   (q, m) = iqerr8(dy, T, seed, ctr + 1);  dx = ierr_rescale(matvec_t(L.w, q), m, L.scale)
+//   dx = iaddc(prev, dx) when prev is not empty
+//   dW = outer_acc8(iqerr8w(dy, h.a, seed, ctr), h.q, len(dy) / T) when dw != 0, else empty
+// On the GPU (tern/rt_metal.m rt_bl_bwd_gpu) the quantizers, both products, the rescale and the
+// addition run in one command buffer; the CPU path (and the fallback for TERN_METAL_FUSE=0, sizes the
+// kernels don't take, or any argument error) is that composition of the builtins.
+typedef struct { trits_t *w; int64_t scale, shift, bits; } ibitlinear_t;
+typedef struct { ints_t *q, *a, *rms; } inseq_t;
+ints_t *rt_matvec_t(const trits_t *w, const ints_t *e);  // tern/rt_train.c
+ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out);
+ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr);  // tern/rt_int_step.c
+int rt_fuse_enabled(void);
+int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const int64_t *hq, int64_t T, int64_t ws,
+                  uint32_t key_dx, uint32_t key_dw, const int64_t *prev, int64_t *dx, int64_t *dW, int64_t *nsat);
+#define GPU_MIN_BWD ((int64_t)1 << 24)  // T out in, as matvec_t's (tern/rt_train.c GPU_MIN_MT)
+
+igrads_t *rt_ibitlinear_bwd(const ibitlinear_t *L, const ints_t *dy, const inseq_t *h, int64_t seed, int64_t ctr,
+                            int64_t dw, const ints_t *prev) {
+    const trits_t *w = L->w;
+    int64_t T = h->a->len, out = w->rows, in = w->cols;
+    igrads_t *g = grads_new(0, 0, 0);
+    if (rt_batch_on() && T > 0 && out > 0 && in > 0 && dy->len == T * out && L->scale >= 0 && L->scale < (1LL << 24) &&
+        (prev->len == 0 || prev->len == T * in) && (!dw || h->q->len == T * in) && rt_fuse_enabled()) {
+        // queued; the errors in the order of the composition below: iqerr8's range, ierr_rescale's
+        // accumulator, iqerr8w's units, outer_acc8's int8
+        g->a = ints_new(T * in);
+        if (dw) g->b = ints_new(out * in);
+        rt_batch_op(4, "iqerr8: errors must fit int32", 2, "ierr_rescale: accumulator out of range", 8,
+                    "iqerr8w: units out of range", 1, "outer_acc8: values must be int8");
+        if (dw) rt_bq_check(h->a->v, T, 1, 0, (1LL << 31) - 1, 8);
+        int64_t ns = 0;
+        if (rt_bl_bwd_gpu(w, dy->v, h->a->v, h->q->v, T, L->scale, prng_key(seed, ctr + 1), prng_key(seed, ctr),
+                          prev->len ? prev->v : NULL, g->a->v, dw ? g->b->v : NULL, &ns) >= 0) {
+            rt_batch_out(g->a->v, 32);
+            if (dw) rt_batch_out(g->b->v, 0);
+            return g;
+        }
+    }
+    if (rt_batch_on()) {  // the composition, queued op by op where it can be
+        igrads_t *Q = rt_iqerr8(dy, T, seed, ctr + 1);
+        g->a = rt_ierr_rescale(rt_matvec_t(w, Q->a), Q->b, L->scale);
+        if (prev->len) g->a = rt_iaddc(prev, g->a);
+        g->b = dw ? rt_outer_acc8(rt_iqerr8w(dy, h->a, seed, ctr), h->q, dy->len / T) : ints_new(0);
+        return g;
+    }
+    int ok = T > 0 && out > 0 && in > 0 && dy->len == T * out && L->scale >= 0 && L->scale < (1LL << 24) &&
+             (prev->len == 0 || prev->len == T * in) && (!dw || h->q->len == T * in) && rt_fuse_enabled() &&
+             rt_gpu_route(T * out * in, GPU_MIN_BWD);
+    for (int64_t t = 0; ok && dw && t < T; t++) ok = h->a->v[t] >= 0 && h->a->v[t] < (1LL << 31);
+    if (ok) {
+        g->a = ints_new(T * in);
+        if (dw) g->b = ints_new(out * in);
+        int64_t ns = 0;
+        int f = rt_bl_bwd_gpu(w, dy->v, h->a->v, h->q->v, T, L->scale, prng_key(seed, ctr + 1), prng_key(seed, ctr),
+                              prev->len ? prev->v : NULL, g->a->v, dw ? g->b->v : NULL, &ns);
+        if (f >= 0) {  // the CPU's first error: iqerr8's range, ierr_rescale's accumulator, outer_acc8's int8
+            if (f & 4) FAIL("%s: errors must fit int32", "iqerr8");
+            if (f & 2) rt_error("ierr_rescale: accumulator out of range");
+            if (f & 1) FAIL("%s: values must be int8", "outer_acc8");
+            sat_count += ns;
+            return g;
+        }
+    }
+    igrads_t *Q = rt_iqerr8(dy, T, seed, ctr + 1);
+    g->a = rt_ierr_rescale(rt_matvec_t(w, Q->a), Q->b, L->scale);
+    if (prev->len) g->a = rt_iaddc(prev, g->a);
+    g->b = dw ? rt_outer_acc8(rt_iqerr8w(dy, h->a, seed, ctr), h->q, dy->len / T) : ints_new(0);
+    return g;
+}
+
 static const int POW3[3] = {1, 3, 9};
 
 iterr_t *rt_iqerr3(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = a->len, n = tokens("iqerr3", e, T);
     check_err("iqerr3", e);
     for (int64_t t = 0; t < T; t++)

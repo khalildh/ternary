@@ -28,6 +28,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "rt_ifast.h"  // rdiv (floor division by multiply-high), iexp4 (NEON integer exp)
+
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
 void *rt_alloc_atomic_zeroed(size_t n);
@@ -52,7 +54,7 @@ trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols);
 int64_t rt_tvec_get(const tvec_t *v, int64_t i);
 
 #define TMAX 6
-enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64 };
+enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64, D_I128 };  // D_I128: exact wide sums (wide_* below)
 #define QBASE 32  // qN is QBASE + N
 
 typedef struct {
@@ -72,6 +74,15 @@ typedef struct {
 static char terr[512];
 #define FAIL(...) (snprintf(terr, sizeof terr, __VA_ARGS__), rt_error(terr))
 
+// int128 (exact wide integers): defined with the other elementwise ops below; ops: binary OP_*, W_*
+enum { W_NEG = 16, W_ABS = 18, W_SIGN, W_ISQRT, W_BITLEN, W_RSHR = 32, W_SHL, W_WHERE = 41, W_CAST = 48, W_CMP = 56 };
+static tensor_t *wide(int64_t op, int64_t d, const char *what, const tensor_t *a, const tensor_t *b, const tensor_t *c);
+static tensor_t *wide_reduce(const tensor_t *a, int64_t op);
+static void wide_check_cast(int64_t s, int64_t d);
+static void w_str(__int128 v, char *out);
+static __int128 w_min_value(const tensor_t *t);
+static void for_each(const tensor_t *t, void (*f)(void *ctx, const char *p), void *ctx);
+
 static int is_q(int64_t d) { return d >= QBASE; }
 static int qn(int64_t d) { return d >= QBASE ? (int)(d - QBASE) : 0; }
 static int is_f(int64_t d) { return d == D_F32 || d == D_F64; }
@@ -80,6 +91,7 @@ static int esize(int64_t d) {
         case D_TRIT: case D_I8: return 1;
         case D_I16: return 2;
         case D_I64: case D_F64: return 8;
+        case D_I128: return 16;
         default: return 4;  // int32, float32, qN
     }
 }
@@ -88,7 +100,7 @@ static int64_t dlo(int64_t d) {
         case D_TRIT: return -1;
         case D_I8: return -128;
         case D_I16: return -32768;
-        case D_I64: return INT64_MIN;
+        case D_I64: case D_I128: return INT64_MIN;
         default: return INT32_MIN;
     }
 }
@@ -97,13 +109,13 @@ static int64_t dhi(int64_t d) {
         case D_TRIT: return 1;
         case D_I8: return 127;
         case D_I16: return 32767;
-        case D_I64: return INT64_MAX;
+        case D_I64: case D_I128: return INT64_MAX;
         default: return INT32_MAX;
     }
 }
 
 static void dname(int64_t d, char *out) {
-    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64"};
+    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64", "int128"};
     if (is_q(d)) sprintf(out, "q%d", qn(d));
     else strcpy(out, n[d]);
 }
@@ -127,6 +139,9 @@ static tensor_t *t_new(int64_t dtype, int64_t rank, const int64_t *shape, int ze
     return t;
 }
 
+// A fresh dense tensor (not zeroed), for the other runtimes (tern/rt_tensor_gpu.c)
+tensor_t *rt_t_new(int64_t dtype, int64_t rank, const int64_t *shape) { return t_new(dtype, rank, shape, 0); }
+
 static tensor_t *t_view(const tensor_t *s) {
     tensor_t *t = rt_alloc(sizeof *t);
     *t = *s;
@@ -144,11 +159,19 @@ static int contiguous(const tensor_t *t) {
 
 // ---------------------------------------------------------------- element conversion
 
-static inline int64_t ld_i(int64_t d, const char *p) {
+typedef __int128 i128;
+typedef unsigned __int128 u128;
+
+static inline int64_t ld_i(int64_t d, const char *p) {  // (int128: saturated to int64, for scans and checks)
     switch (d) {
         case D_TRIT: case D_I8: return *(const int8_t *)p;
         case D_I16: return *(const int16_t *)p;
         case D_I64: return *(const int64_t *)p;
+        case D_I128: {
+            i128 v;
+            memcpy(&v, p, 16);
+            return v > INT64_MAX ? INT64_MAX : v < INT64_MIN ? INT64_MIN : (int64_t)v;
+        }
         default: return *(const int32_t *)p;
     }
 }
@@ -189,8 +212,6 @@ static inline int64_t shl_i(int64_t v, int64_t s, int64_t d) {  // v * 2^s, satu
     return clampi(v << s, dlo(d), dhi(d));  // |v| < 2^31 here, so v << 32 fits
 }
 
-typedef __int128 i128;
-
 static inline int64_t bdiv_i(int64_t a, int64_t b) {  // round to nearest, ties toward zero (b != 0), wraps
     if (b != -1 && b != INT64_MIN && a != INT64_MIN) {  // |r| <= |b| / 2 test without overflow
         int64_t q = a / b, r = a - q * b, ar = r < 0 ? -r : r, ab = b < 0 ? -b : b;
@@ -214,6 +235,47 @@ static inline int64_t fdiv_i(int64_t a, int64_t b) {  // floor (b != 0), wraps
     return (int64_t)(uint64_t)q;
 }
 
+static inline int64_t isqrt_i(int64_t v) {  // floor(sqrt(v)), v >= 0, exact
+    uint64_t u = (uint64_t)v, r = (uint64_t)sqrt((double)v);
+    while (r * r > u) r--;
+    while ((r + 1) * (r + 1) <= u) r++;
+    return (int64_t)r;
+}
+
+static inline int64_t bitlen_i(int64_t v) {  // bits of |v|: 0 for 0, 64 for INT64_MIN
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    return u ? 64 - __builtin_clzll(u) : 0;
+}
+
+// iexp: exp(d / 2^16) in Q30 for d <= 0 (tern/intref.py iexp, docs/integer_spec.md); -d is capped at
+// 41 ln2 (Q16), where the result is 0 either way. NEON on 4 lanes (rt_ifast.h iexp4), the same bits.
+#define IEXP_CAP (41 * 45426LL)
+static inline int64_t iexp_i(int64_t d) {
+    static const int64_t C[4] = {127494503, 515997870, 1070942615, 1073682383};
+    int64_t nd = d < -IEXP_CAP ? IEXP_CAP : -d, z = nd / 45426, r = z * 45426 - nd, y = C[0];
+    for (int k = 1; k < 4; k++) y = rshr_i(y * r, 16) + C[k];
+    return z > 40 ? 0 : rshr_i(y, z);
+}
+static void iexp_row(const int64_t *d, int64_t *o, int64_t m) {  // every d <= 0
+    int64_t i = 0, c[4];
+    for (; i + 4 <= m; i += 4) {
+        for (int k = 0; k < 4; k++) c[k] = d[i + k] < -IEXP_CAP ? -IEXP_CAP : d[i + k];
+        iexp4(c, 0, o + i, vdupq_n_s64(0));
+    }
+    for (; i < m; i++) o[i] = iexp_i(d[i]);
+}
+
+// floor(a / b) of a chunk whose divisor is one value >= 2 and whose numerators are >= 0 (a softmax row
+// sum, a constant): by multiply-high (rt_ifast.h rdiv), exact. 0 if the chunk is not of that form.
+static int fdiv_const(const int64_t *a, const int64_t *b, int64_t *o, int64_t m) {
+    int64_t s = b[0], bad = s < 2;
+    for (int64_t i = 0; i < m; i++) bad |= (b[i] != s) | (a[i] < 0);
+    if (bad) return 0;
+    rdiv_t r = rdiv_init((uint64_t)s);
+    for (int64_t i = 0; i < m; i++) o[i] = (int64_t)rdiv(r, (uint64_t)a[i]);
+    return 1;
+}
+
 // ---------------------------------------------------------------- scalars, construction
 
 // A rank-0 tensor of dtype d holding a tern scalar v (raw float bits when is_float): the cast
@@ -234,6 +296,9 @@ tensor_t *rt_t_scalar(int64_t v, int64_t d, int64_t is_float) {
         *(float *)t->data = (float)v;
     } else if (d == D_F64) {
         *(double *)t->data = (double)v;
+    } else if (d == D_I128) {
+        i128 w = v;
+        memcpy(t->data, &w, 16);
     } else {
         st_i(d, t->data, is_q(d) ? shl_i(clampi(v, INT32_MIN, INT32_MAX), qn(d), d) : v);
     }
@@ -267,6 +332,7 @@ static void from_list_rec(const list_t *l, int depth, int64_t *shape, int level,
                 }
             } else if (t->dtype == D_F32) *(float *)p = (float)v;
             else if (t->dtype == D_F64) *(double *)p = (double)v;
+            else if (t->dtype == D_I128) { i128 w = v; memcpy(p, &w, 16); }
             else st_i(t->dtype, p, is_q(t->dtype) ? shl_i(clampi(v, INT32_MIN, INT32_MAX), qn(t->dtype), t->dtype) : v);
         }
         return;
@@ -327,13 +393,13 @@ static opnd_t operand(const tensor_t *t, int64_t rank, const int64_t *shape) {
 // Elementwise job: up to 3 inputs, one output, over `shape`; seg() handles one run along the last axis.
 typedef struct ew ew_t;
 struct ew {
-    int64_t rank, shape[TMAX], size, n_in, op, extra;
+    int64_t rank, shape[TMAX], size, n_in, op, extra, chunk;  // chunk: elements per work item (0: CHUNK)
     opnd_t in[3], out;
     void (*seg)(const ew_t *j, const char **ip, char *op, int64_t n);
 };
 
 #define SEG 256
-#define CHUNK 65536
+#define CHUNK 16384  // elements per work item (16K: a (1024, 128) step tensor is 8 items, not 2)
 
 static void ew_range(const ew_t *j, int64_t lo, int64_t hi) {
     int64_t r = j->rank, last = r ? j->shape[r - 1] : 1;
@@ -369,7 +435,7 @@ static void ew_range(const ew_t *j, int64_t lo, int64_t hi) {
 
 static void ew_item(void *ctx, int64_t i) {
     const ew_t *j = ctx;
-    int64_t lo = i * CHUNK, hi = lo + CHUNK < j->size ? lo + CHUNK : j->size;
+    int64_t c = j->chunk ? j->chunk : CHUNK, lo = i * c, hi = lo + c < j->size ? lo + c : j->size;
     ew_range(j, lo, hi);
 }
 
@@ -377,7 +443,8 @@ static void ew_run(ew_t *j) {
     j->size = 1;
     for (int64_t i = 0; i < j->rank; i++) j->size *= j->shape[i];
     if (!j->size) return;
-    rt_kernel_par((j->size + CHUNK - 1) / CHUNK, j->size, j, ew_item);
+    int64_t c = j->chunk ? j->chunk : CHUNK;
+    rt_kernel_par((j->size + c - 1) / c, j->chunk ? j->size * 64 : j->size, j, ew_item);
 }
 
 // gather n elements of an operand into int64 / double scratch
@@ -478,7 +545,9 @@ static void seg_binary(const ew_t *j, const char **ip, char *opp, int64_t n) {
                 else for (int64_t i = 0; i < m; i++) r[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
                 break;
             case OP_DIV: for (int64_t i = 0; i < m; i++) r[i] = bdiv_i(q ? a[i] << q : a[i], b[i]); break;
-            case OP_FDIV: for (int64_t i = 0; i < m; i++) r[i] = fdiv_i(a[i], b[i]); break;
+            case OP_FDIV:
+                if (!fdiv_const(a, b, r, m)) for (int64_t i = 0; i < m; i++) r[i] = fdiv_i(a[i], b[i]);
+                break;
             case OP_AND: case OP_MIN: for (int64_t i = 0; i < m; i++) r[i] = b[i] < a[i] ? b[i] : a[i]; break;
             default: for (int64_t i = 0; i < m; i++) r[i] = b[i] > a[i] ? b[i] : a[i]; break;
         }
@@ -492,6 +561,11 @@ tensor_t *rt_t_binary(const tensor_t *a, const tensor_t *b, int64_t op) {
     static const char *names[] = {"'+'", "'-'", "'*'", "'/'", "'&'", "'|'", "min()", "max()", "floordiv()"};
     ew_t j = {0};
     broadcast_shape(a, b, names[op], &j.rank, j.shape);
+    if (a->dtype == D_I128 || b->dtype == D_I128) {
+        if (op == OP_AND || op == OP_OR) FAIL("%s on tensors needs dtype trit, got int128", names[op]);
+        if ((op == OP_DIV || op == OP_FDIV) && any_zero(b)) rt_error("division by zero");
+        return wide(op, a->dtype, names[op], a, b, NULL);
+    }
     if ((op == OP_DIV || op == OP_FDIV) && !is_f(a->dtype) && any_zero(b)) rt_error("division by zero");
     tensor_t *o = new_like_shape(a->dtype, j.rank, j.shape);
     j.n_in = 2;
@@ -506,7 +580,7 @@ tensor_t *rt_t_binary(const tensor_t *a, const tensor_t *b, int64_t op) {
 
 // ---------------------------------------------------------------- unary ops, casts
 
-enum { U_NEG, U_ROT, U_ABS, U_SIGN };
+enum { U_NEG, U_ROT, U_ABS, U_SIGN, U_ISQRT, U_BITLEN, U_IEXP };
 
 static void seg_unary(const ew_t *j, const char **ip, char *opp, int64_t n) {
     int64_t k = j->rank - 1, d = j->out.d, os = j->out.st[k], is = j->in[0].st[k];
@@ -528,15 +602,34 @@ static void seg_unary(const ew_t *j, const char **ip, char *opp, int64_t n) {
             case U_NEG: for (int64_t i = 0; i < m; i++) a[i] = (int64_t)(0 - (uint64_t)a[i]); break;
             case U_ROT: for (int64_t i = 0; i < m; i++) a[i] = (a[i] + 2) % 3 - 1; break;
             case U_ABS: for (int64_t i = 0; i < m; i++) a[i] = a[i] < 0 ? (int64_t)(0 - (uint64_t)a[i]) : a[i]; break;
+            case U_ISQRT: for (int64_t i = 0; i < m; i++) a[i] = isqrt_i(a[i]); break;
+            case U_BITLEN: for (int64_t i = 0; i < m; i++) a[i] = bitlen_i(a[i]); break;
+            case U_IEXP: iexp_row(a, a, m); break;
             default: for (int64_t i = 0; i < m; i++) a[i] = (a[i] > 0) - (a[i] < 0); break;
         }
         scatter_i(d, po, os, m, a);
     }
 }
 
+static int64_t min_value(const tensor_t *t);
+static int64_t max_value(const tensor_t *t);
+
 tensor_t *rt_t_unary(const tensor_t *a, int64_t op) {
     if (op == U_ROT && a->dtype != D_TRIT) FAIL("'rot' on tensors needs dtype trit");
     if (op == U_SIGN && is_q(a->dtype)) FAIL("sign() is not defined on q%d tensors", qn(a->dtype));
+    if (op >= U_ISQRT && is_f(a->dtype))
+        FAIL("%s() needs an integer tensor", op == U_ISQRT ? "isqrt" : op == U_BITLEN ? "bitlen" : "iexp");
+    if (a->dtype == D_I128) {
+        if (op == U_IEXP) FAIL("iexp() is not defined on int128 tensors");
+        if (op == U_ISQRT && a->size && w_min_value(a) < 0) {
+            char b[48];
+            w_str(w_min_value(a), b);
+            FAIL("isqrt: negative argument %s", b);
+        }
+        return wide(op + W_NEG, D_I128, "", a, NULL, NULL);
+    }
+    if (op == U_ISQRT && a->size && min_value(a) < 0) FAIL("isqrt: negative argument %lld", (long long)min_value(a));
+    if (op == U_IEXP && a->size && max_value(a) > 0) FAIL("iexp: positive argument %lld", (long long)max_value(a));
     ew_t j = {0};
     j.rank = a->rank;
     memcpy(j.shape, a->shape, sizeof j.shape);
@@ -586,6 +679,10 @@ static void seg_cast(const ew_t *j, const char **ip, char *opp, int64_t n) {
 static int any_nan(const tensor_t *t);
 
 tensor_t *rt_t_cast(const tensor_t *a, int64_t d) {
+    if (a->dtype == D_I128 || d == D_I128) {
+        wide_check_cast(a->dtype, d);
+        return wide(W_CAST, d, "cast()", a, NULL, NULL);
+    }
     if (is_f(a->dtype) && !is_f(d) && any_nan(a)) FAIL("cast: cannot convert nan to an integer dtype");
     ew_t j = {0};
     j.rank = a->rank;
@@ -616,7 +713,7 @@ static uint32_t prng_key(int64_t seed, int64_t ctr) {
 // Stochastic rounding is elementwise with the flat (row-major) output index, done serially here
 // over a contiguous copy: the result does not depend on threads either way.
 tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) {
-    if (!is_f(a->dtype) || is_f(d)) FAIL("cast_sr() converts a float tensor to an integer dtype");
+    if (!is_f(a->dtype) || is_f(d) || d == D_I128) FAIL("cast_sr() converts a float tensor to an integer dtype");
     if (any_nan(a)) FAIL("cast_sr: cannot convert nan to an integer dtype");
     tensor_t *c = rt_t_cast(a, D_F64);  // contiguous doubles (exact)
     tensor_t *o = new_like_shape(d, a->rank, a->shape);
@@ -637,6 +734,7 @@ tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) 
 
 tensor_t *rt_t_rshr_sr(const tensor_t *a, int64_t s, int64_t seed, int64_t ctr) {
     if (is_f(a->dtype)) FAIL("rshr_sr() needs an integer tensor");
+    if (a->dtype == D_I128) FAIL("rshr_sr() is not defined on int128 tensors");
     if (s < 0 || s > 32) FAIL("rshr_sr: shift %lld is not in 0..32", (long long)s);
     tensor_t *c = rt_t_cast(a, D_I64);
     tensor_t *o = new_like_shape(a->dtype, a->rank, a->shape);
@@ -670,6 +768,8 @@ static tensor_t *shift(const tensor_t *a, const tensor_t *s, int op) {
     const char *what = op ? "shl" : "rshr";
     if (is_f(a->dtype)) FAIL("%s() needs an integer tensor", what);
     if (s->size && min_value(s) < 0) FAIL("%s: negative shift %lld", what, (long long)min_value(s));
+    if (s->dtype == D_I128) s = rt_t_cast(s, D_I64);  // (saturated: the same shifts)
+    if (a->dtype == D_I128) return wide(op ? W_SHL : W_RSHR, D_I128, what, a, s, NULL);
     ew_t j = {0};
     broadcast_shape(a, s, what, &j.rank, j.shape);
     tensor_t *o = new_like_shape(a->dtype, j.rank, j.shape);
@@ -689,6 +789,402 @@ tensor_t *rt_t_shl(const tensor_t *a, const tensor_t *s) { return shift(a, s, 1)
 tensor_t *rt_t_clamp(const tensor_t *a, const tensor_t *lo, const tensor_t *hi) {
     tensor_t *t = rt_t_binary(a, lo, OP_MAX);
     return rt_t_binary(t, hi, OP_MIN);
+}
+
+// ---------------------------------------------------------------- comparisons, where
+
+enum { C_LT, C_LE, C_GT, C_GE, C_EQ, C_NE };
+
+#define CMP_LOOP(A, B, R, M)                                                                   \
+    switch (op) {                                                                              \
+        case C_LT: for (int64_t i = 0; i < M; i++) R[i] = A[i] < B[i]; break;                  \
+        case C_LE: for (int64_t i = 0; i < M; i++) R[i] = A[i] <= B[i]; break;                 \
+        case C_GT: for (int64_t i = 0; i < M; i++) R[i] = A[i] > B[i]; break;                  \
+        case C_GE: for (int64_t i = 0; i < M; i++) R[i] = A[i] >= B[i]; break;                 \
+        case C_EQ: for (int64_t i = 0; i < M; i++) R[i] = A[i] == B[i]; break;                 \
+        default: for (int64_t i = 0; i < M; i++) R[i] = A[i] != B[i]; break;                   \
+    }
+
+static inline void cmp_f(int64_t op, const double *a, const double *b, int64_t *r, int64_t m) { CMP_LOOP(a, b, r, m) }
+static inline void cmp_i(int64_t op, const int64_t *a, const int64_t *b, int64_t *r, int64_t m) { CMP_LOOP(a, b, r, m) }
+
+static void seg_compare(const ew_t *j, const char **ip, char *opp, int64_t n) {
+    int64_t k = j->rank - 1, os = j->out.st[k];
+    int fl = is_f(j->in[0].d);
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG, r[SEG];
+        const char *pa = ip[0] + s0 * j->in[0].st[k], *pb = ip[1] + s0 * j->in[1].st[k];
+        if (fl) {
+            double a[SEG], b[SEG];
+            gather_f(&j->in[0], k, pa, m, a);
+            gather_f(&j->in[1], k, pb, m, b);
+            cmp_f(j->op, a, b, r, m);
+        } else {
+            int64_t a[SEG], b[SEG];
+            gather_i(&j->in[0], k, pa, m, a);
+            gather_i(&j->in[1], k, pb, m, b);
+            cmp_i(j->op, a, b, r, m);
+        }
+        scatter_i(D_TRIT, opp + s0 * os, os, m, r);
+    }
+}
+
+// lt / le / gt / ge / eq / ne: a trit tensor of 0 / 1. The operands may differ in dtype (a scalar
+// operand is an int64 / float64 rank-0 tensor, compared exactly); both are integers or both floats.
+tensor_t *rt_t_compare(const tensor_t *a, const tensor_t *b, int64_t op) {
+    static const char *names[] = {"lt()", "le()", "gt()", "ge()", "eq()", "ne()"};
+    ew_t j = {0};
+    broadcast_shape(a, b, names[op], &j.rank, j.shape);
+    if (a->dtype == D_I128 || b->dtype == D_I128) return wide(W_CMP + op, D_TRIT, names[op], a, b, NULL);
+    tensor_t *o = new_like_shape(D_TRIT, j.rank, j.shape);
+    j.n_in = 2;
+    j.op = op;
+    j.in[0] = operand(a, j.rank, j.shape);
+    j.in[1] = operand(b, j.rank, j.shape);
+    j.out = operand(o, j.rank, j.shape);
+    j.seg = seg_compare;
+    ew_run(&j);
+    return o;
+}
+
+static void seg_where(const ew_t *j, const char **ip, char *opp, int64_t n) {
+    int64_t k = j->rank - 1, d = j->out.d, os = j->out.st[k];
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG, c[SEG];
+        gather_i(&j->in[0], k, ip[0] + s0 * j->in[0].st[k], m, c);
+        const char *pa = ip[1] + s0 * j->in[1].st[k], *pb = ip[2] + s0 * j->in[2].st[k];
+        if (is_f(d)) {
+            double a[SEG], b[SEG];
+            gather_f(&j->in[1], k, pa, m, a);
+            gather_f(&j->in[2], k, pb, m, b);
+            for (int64_t i = 0; i < m; i++) a[i] = c[i] ? a[i] : b[i];
+            scatter_f(d, opp + s0 * os, os, m, a);
+        } else {
+            int64_t a[SEG], b[SEG];
+            gather_i(&j->in[1], k, pa, m, a);
+            gather_i(&j->in[2], k, pb, m, b);
+            for (int64_t i = 0; i < m; i++) a[i] = c[i] ? a[i] : b[i];
+            scatter_i(d, opp + s0 * os, os, m, a);
+        }
+    }
+}
+
+// where(mask, a, b): a and b have the result's dtype (a scalar is a rank-0 tensor of it)
+tensor_t *rt_t_where(const tensor_t *m, const tensor_t *a, const tensor_t *b) {
+    if (is_f(m->dtype)) FAIL("where(): the mask must be an integer tensor");
+    if (m->dtype == D_I128 || a->dtype == D_I128) return wide(W_WHERE, a->dtype, "where()", m, a, b);
+    ew_t j = {0};
+    tensor_t mid = {0};
+    broadcast_shape(m, a, "where()", &mid.rank, mid.shape);
+    broadcast_shape(&mid, b, "where()", &j.rank, j.shape);
+    tensor_t *o = new_like_shape(a->dtype, j.rank, j.shape);
+    j.n_in = 3;
+    j.in[0] = operand(m, j.rank, j.shape);
+    j.in[1] = operand(a, j.rank, j.shape);
+    j.in[2] = operand(b, j.rank, j.shape);
+    j.out = operand(o, j.rank, j.shape);
+    j.seg = seg_where;
+    ew_run(&j);
+    return o;
+}
+
+// ---------------------------------------------------------------- int128: exact wide integers
+
+// int128 tensors hold exact wide sums (tsum(cast(x, "int128")): the wide reduction below) and the
+// scalar-like arithmetic on them (the integer parameter rule's normalizers, examples/int_params.tern):
+// + - * wrap mod 2^128, / rounds to nearest, floordiv floors, shl wraps, rshr rounds half up, isqrt,
+// bitlen, min / max, comparisons, where, casts to and from the integer dtypes (saturating). They run
+// here, op by op (never fused, never on the GPU): one element at a time through the elementwise
+// engine's broadcasting and threading, each operand loaded in its own dtype.
+
+static inline i128 ld_w(int64_t d, const char *p) {
+    if (d == D_I128) {
+        i128 v;
+        memcpy(&v, p, 16);
+        return v;
+    }
+    return ld_i(d, p);
+}
+static inline void st_w(int64_t d, char *p, i128 v) {  // int128 as is; narrower dtypes saturate
+    if (d == D_I128) memcpy(p, &v, 16);
+    else st_i(d, p, v > dhi(d) ? dhi(d) : v < dlo(d) ? dlo(d) : (int64_t)v);
+}
+static inline u128 w_mag(i128 a) { return a < 0 ? 0 - (u128)a : (u128)a; }
+static inline u128 w_udiv(u128 a, u128 b, u128 *r) {  // (64-bit divisions where they fit; powers of two: shifts)
+    if (!(b >> 64) && !(b & (b - 1))) {
+        int k = __builtin_ctzll((uint64_t)b);
+        *r = a & (b - 1);
+        return a >> k;
+    }
+    if (!(a >> 64)) {
+        uint64_t x = (uint64_t)a, y = (uint64_t)b;
+        *r = x % y;
+        return x / y;
+    }
+    *r = a % b;
+    return a / b;
+}
+static inline i128 w_fdiv(i128 a, i128 b) {  // floor(a / b), b != 0, wrapping (MIN / -1 = MIN)
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
+    return (a < 0) != (b < 0) ? (i128)(0 - (q + (r != 0))) : (i128)q;
+}
+static inline i128 w_bdiv(i128 a, i128 b) {  // round to nearest, ties toward zero
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
+    if (r > ub - r) q++;
+    return (a < 0) != (b < 0) ? (i128)(0 - q) : (i128)q;
+}
+static inline i128 w_isqrt(i128 v) {  // floor(sqrt(v)), 0 <= v < 2^127, exact
+    u128 u = (u128)v;
+    if (u < 2) return v;
+    u128 r = (u128)sqrt((double)u);  // relative error ~2^-52: below 2^104 within a few units; above, one
+    if (r == 0) r = 1;                // Newton step first
+    if (u >> 104) r = (r + u / r) >> 1;
+    while (r * r > u) r--;
+    while ((r + 1) * (r + 1) <= u) r++;
+    return (i128)r;
+}
+static inline i128 w_bitlen(i128 v) {
+    u128 u = w_mag(v);
+    uint64_t hi = (uint64_t)(u >> 64), lo = (uint64_t)u;
+    return hi ? 128 - __builtin_clzll(hi) : lo ? 64 - __builtin_clzll(lo) : 0;
+}
+static inline i128 w_rshr(i128 v, i128 s) {
+    if (s == 0) return v;
+    if (s >= 128) return 0;
+    return (v >> s) + ((v >> (s - 1)) & 1);
+}
+static int64_t w_wrap40(i128 x) {  // into the 40-trit int range, as tern ints wrap
+    const i128 M = (i128)12157665459056928801ULL, H = 6078832729528464400LL;
+    i128 r = x % M + H;
+    r %= M;
+    if (r < 0) r += M;
+    return (int64_t)(r - H);
+}
+static void w_str(i128 v, char *out) {  // decimal
+    char b[48];
+    int k = 0;
+    u128 u = w_mag(v);
+    do b[k++] = (char)('0' + (int)(u % 10)), u /= 10;
+    while (u);
+    if (v < 0) *out++ = '-';
+    while (k) *out++ = b[--k];
+    *out = 0;
+}
+
+#define W_LOOP(E) for (int64_t i = 0; i < m; i++) { i128 a = A[i], b = B[i]; (void)b; R[i] = (E); } break;
+static void w_ops(int64_t op, const i128 *A, const i128 *B, const i128 *C, i128 *R, int64_t m) {
+    switch (op) {
+        case OP_ADD: W_LOOP((i128)((u128)a + (u128)b))
+        case OP_SUB: W_LOOP((i128)((u128)a - (u128)b))
+        case OP_MUL: W_LOOP((i128)((u128)a * (u128)b))
+        case OP_DIV: W_LOOP(w_bdiv(a, b))
+        case OP_FDIV: W_LOOP(w_fdiv(a, b))
+        case OP_MIN: W_LOOP(b < a ? b : a)
+        case OP_MAX: W_LOOP(b > a ? b : a)
+        case W_NEG: W_LOOP((i128)(0 - (u128)a))
+        case W_ABS: W_LOOP(a < 0 ? (i128)(0 - (u128)a) : a)
+        case W_SIGN: W_LOOP((a > 0) - (a < 0))
+        case W_ISQRT: W_LOOP(w_isqrt(a))
+        case W_BITLEN: W_LOOP(w_bitlen(a))
+        case W_RSHR: W_LOOP(w_rshr(a, b))
+        case W_SHL: W_LOOP(b >= 128 ? 0 : (i128)((u128)a << b))
+        case W_WHERE: for (int64_t i = 0; i < m; i++) R[i] = A[i] ? B[i] : C[i]; break;
+        case W_CAST: memcpy(R, A, sizeof(i128) * (size_t)m); break;
+        case W_CMP + C_LT: W_LOOP(a < b)
+        case W_CMP + C_LE: W_LOOP(a <= b)
+        case W_CMP + C_GT: W_LOOP(a > b)
+        case W_CMP + C_GE: W_LOOP(a >= b)
+        case W_CMP + C_EQ: W_LOOP(a == b)
+        default: W_LOOP(a != b)
+    }
+}
+#undef W_LOOP
+
+static void gather_w(int64_t d, const char *p, int64_t s, int64_t n, i128 *v) {  // n values, byte stride s
+    switch (d) {
+        case D_I128: if (s == 16) { memcpy(v, p, 16 * (size_t)n); return; } for (int64_t i = 0; i < n; i++) memcpy(v + i, p + i * s, 16); return;
+        case D_I64: for (int64_t i = 0; i < n; i++) v[i] = *(const int64_t *)(p + i * s); return;
+        case D_I32: for (int64_t i = 0; i < n; i++) v[i] = *(const int32_t *)(p + i * s); return;
+        case D_I16: for (int64_t i = 0; i < n; i++) v[i] = *(const int16_t *)(p + i * s); return;
+        default: for (int64_t i = 0; i < n; i++) v[i] = ld_w(d, p + i * s); return;
+    }
+}
+
+static void seg_wide(const ew_t *j, const char **ip, char *opp, int64_t n) {
+    int64_t k = j->rank ? j->rank - 1 : 0, os = j->rank ? j->out.st[k] : 0, st[3] = {0};
+    for (int64_t x = 0; x < j->n_in; x++) st[x] = j->rank ? j->in[x].st[k] : 0;
+    i128 v[3][SEG], r[SEG];
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG;
+        for (int64_t x = 0; x < j->n_in; x++) gather_w(j->in[x].d, ip[x] + s0 * st[x], st[x], m, v[x]);
+        for (int64_t x = j->n_in; x < 2; x++) memset(v[x], 0, sizeof(i128) * (size_t)m);
+        w_ops(j->op, v[0], v[1], v[2], r, m);
+        if (j->out.d == D_I128 && os == 16) memcpy(opp + s0 * os, r, 16 * (size_t)m);
+        else for (int64_t i = 0; i < m; i++) st_w(j->out.d, opp + (s0 + i) * os, r[i]);
+    }
+}
+
+// an op of up to three operands broadcast together, result dtype d
+static tensor_t *wide(int64_t op, int64_t d, const char *what, const tensor_t *a, const tensor_t *b, const tensor_t *c) {
+    ew_t j = {0};
+    tensor_t mid = {0};
+    const tensor_t *in[3] = {a, b, c};
+    j.n_in = c ? 3 : b ? 2 : 1;
+    mid.rank = a->rank;
+    memcpy(mid.shape, a->shape, sizeof mid.shape);
+    for (int64_t x = 1; x < j.n_in; x++) broadcast_shape(&mid, in[x], what, &mid.rank, mid.shape);
+    j.rank = mid.rank;
+    memcpy(j.shape, mid.shape, sizeof j.shape);
+    tensor_t *o = new_like_shape(d, j.rank, j.shape);
+    j.op = op;
+    j.chunk = 512;  // (128-bit divisions and square roots: ~50 ns each)
+    for (int64_t x = 0; x < j.n_in; x++) j.in[x] = operand(in[x], j.rank, j.shape);
+    j.out = operand(o, j.rank, j.shape);
+    j.seg = seg_wide;
+    ew_run(&j);
+    return o;
+}
+
+typedef struct { int64_t d; i128 v; int any; } wscan_t;
+static void wscan_min(void *c, const char *p) { wscan_t *s = c; i128 v = ld_w(s->d, p); if (!s->any || v < s->v) s->v = v; s->any = 1; }
+static i128 w_min_value(const tensor_t *t) { wscan_t s = {t->dtype, 0, 0}; for_each(t, wscan_min, &s); return s.v; }
+
+static void wide_check_cast(int64_t s, int64_t d) {
+    if ((s == D_I128 || d == D_I128) && (is_f(s) || is_f(d) || is_q(s) || is_q(d))) {
+        char a[16], b[16];
+        dname(s, a), dname(d, b);
+        FAIL("cast(): int128 converts only to and from the integer dtypes (trit, int8 ... int64), got %s to %s", a, b);
+    }
+}
+
+typedef struct { const tensor_t *a; tensor_t *o; int64_t op, n, rows, per; } wred_t;
+
+static void wred_item(void *ctx, int64_t it) {  // rows [it * per, ...): each folded in index order
+    const wred_t *j = ctx;
+    const tensor_t *a = j->a;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < j->rows ? r0 + j->per : j->rows;
+    int64_t es = esize(a->dtype), ls = a->stride[a->rank - 1] * es, oes = esize(j->o->dtype);
+    for (int64_t row = r0; row < r1; row++) {
+        const char *p = a->data;
+        int64_t rest = row;
+        for (int64_t d = a->rank - 2; d >= 0; d--) {
+            p += (rest % a->shape[d]) * a->stride[d] * es;
+            rest /= a->shape[d];
+        }
+        char *out = j->o->data + row * oes;
+        if (j->op == 0 || j->op == 4) {
+            u128 acc = 0;
+            if (a->dtype == D_I64 && ls == 8) for (int64_t i = 0; i < j->n; i++) acc += (u128)(i128)((const int64_t *)p)[i];
+            else for (int64_t i = 0; i < j->n; i++) acc += (u128)ld_w(a->dtype, p + i * ls);
+            st_w(D_I128, out, (i128)acc);
+        } else {
+            i128 m = ld_w(a->dtype, p);
+            int64_t k = 0;
+            for (int64_t i = 1; i < j->n; i++) {
+                i128 x = ld_w(a->dtype, p + i * ls);
+                if (j->op == 2 ? x < m : x > m) m = x, k = i;
+            }
+            if (j->op == 3) *(int64_t *)out = k;
+            else st_w(D_I128, out, m);
+        }
+    }
+}
+
+// tsum / tmax / tmin / targmax of an int128 tensor, and op 4: the exact sum of any integer tensor's rows
+// into int128 (tsum(cast(x, "int128")) without the int128 copy)
+static tensor_t *wide_reduce(const tensor_t *a, int64_t op) {
+    int64_t n = a->shape[a->rank - 1];
+    int64_t shape[TMAX] = {1}, rank = a->rank - 1;
+    for (int64_t i = 0; i < rank; i++) shape[i] = a->shape[i];
+    tensor_t *o = new_like_shape(op == 3 ? D_I64 : D_I128, rank ? rank : 1, shape);
+    wred_t j = {a, o, op, n, o->size, 0};
+    j.per = n ? (CHUNK + n - 1) / n : j.rows;
+    if (j.per < 1) j.per = 1;
+    if (j.rows) rt_kernel_par((j.rows + j.per - 1) / j.per, j.rows * (n + 1), &j, wred_item);
+    return o;
+}
+
+// ---------------------------------------------------------------- scatter_add, rand32
+
+typedef struct { char *o; const int64_t *idx; const char *src; int64_t k, w, d; } sc_t;
+
+// columns [it * 256, ...) of every row, the indices in order (so float sums are a fixed left fold)
+static void sc_item(void *ctx, int64_t it) {
+    const sc_t *j = ctx;
+    int64_t c0 = it * 256, c1 = c0 + 256 < j->w ? c0 + 256 : j->w;
+    if (j->d == D_I64) {
+        int64_t *o = (int64_t *)j->o;
+        const int64_t *sv = (const int64_t *)j->src;
+        for (int64_t i = 0; i < j->k; i++) {
+            int64_t *row = o + j->idx[i] * j->w;
+            const int64_t *x = sv + i * j->w;
+            for (int64_t c = c0; c < c1; c++) row[c] = (int64_t)((uint64_t)row[c] + (uint64_t)x[c]);
+        }
+        return;
+    }
+    int64_t es = esize(j->d);
+    for (int64_t i = 0; i < j->k; i++)
+        for (int64_t c = c0; c < c1; c++) {
+            char *p = j->o + (j->idx[i] * j->w + c) * es;
+            st_f(j->d, p, ld_f(j->d, p) + ld_f(j->d, j->src + (i * j->w + c) * es));
+        }
+}
+
+static void fmt_shape(char *out, size_t cap, const int64_t *s, int64_t r);
+static const tensor_t *dense(const tensor_t *t);
+static int64_t max_value(const tensor_t *t);
+
+// scatter_add(t, idx, src): a copy of t with src's rows added at rows idx. Integers sum exactly in int64
+// (wrapping) and are stored with the dtype's saturation once; floats add in index order.
+tensor_t *rt_t_scatter_add(const tensor_t *t, const tensor_t *idx, const tensor_t *src) {
+    if (is_f(idx->dtype)) FAIL("scatter_add(): indices must be an integer tensor");
+    if (t->dtype == D_I128) FAIL("scatter_add() is not defined on int128 tensors");
+    if (idx->dtype == D_I128) FAIL("scatter_add(): indices must be an integer tensor (not int128)");
+    if (src->dtype != t->dtype) FAIL("scatter_add(): dtypes differ (convert with cast)");
+    int64_t want[2 * TMAX], r = 0;
+    for (int64_t i = 0; i < idx->rank; i++) want[r++] = idx->shape[i];
+    for (int64_t i = 1; i < t->rank; i++) want[r++] = t->shape[i];
+    if (r != src->rank || memcmp(want, src->shape, sizeof(int64_t) * (size_t)r)) {
+        char a[160], b[160];
+        fmt_shape(a, sizeof a, src->shape, src->rank);
+        fmt_shape(b, sizeof b, want, r);
+        FAIL("scatter_add(): src has shape %s, expected %s (shape(idx) + shape(t)[1..])", a, b);
+    }
+    int64_t n = t->shape[0];
+    const tensor_t *ix = dense(rt_t_cast(idx, D_I64));
+    if (ix->size) {
+        int64_t lo = min_value(ix), hi = max_value(ix);
+        if (lo < 0) FAIL("scatter_add(): index %lld out of range for length %lld", (long long)lo, (long long)n);
+        if (hi >= n) FAIL("scatter_add(): index %lld out of range for length %lld", (long long)hi, (long long)n);
+    }
+    int64_t wd = is_f(t->dtype) ? t->dtype : D_I64;  // integers: exact int64 sums
+    tensor_t *o = rt_t_cast(t, wd);                    // a fresh contiguous copy
+    const tensor_t *sv = dense(wd == src->dtype ? src : rt_t_cast(src, wd));
+    sc_t j = {o->data, (const int64_t *)ix->data, sv->data, ix->size, n ? o->size / n : 0, wd};
+    if (j.w && j.k) rt_kernel_par((j.w + 255) / 256, j.k * j.w, &j, sc_item);
+    return wd == t->dtype ? o : rt_t_cast(o, t->dtype);
+}
+
+typedef struct { int64_t *v, n; uint32_t key; } rnd_t;
+
+static void rnd_item(void *ctx, int64_t it) {
+    const rnd_t *j = ctx;
+    int64_t lo = it * CHUNK, hi = lo + CHUNK < j->n ? lo + CHUNK : j->n;
+    for (int64_t i = lo; i < hi; i++) j->v[i] = lowbias32((uint32_t)i + j->key);
+}
+
+// rand32(shape, seed, ctr): element i (row-major) = lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)
+tensor_t *rt_t_rand32(const list_t *shape, int64_t seed, int64_t ctr) {
+    int64_t s[TMAX];
+    if (shape->len < 1 || shape->len > TMAX) FAIL("rand32(): the shape must be a list of 1..%d ints", TMAX);
+    for (int64_t i = 0; i < shape->len; i++) {
+        s[i] = shape->items[i];
+        if (s[i] < 0) FAIL("rand32(): bad dimension %lld", (long long)s[i]);
+    }
+    tensor_t *o = t_new(D_I64, shape->len, s, 0);
+    rnd_t j = {(int64_t *)o->data, o->size, prng_key(seed, ctr)};
+    if (j.n) rt_kernel_par((j.n + CHUNK - 1) / CHUNK, j.n, &j, rnd_item);
+    return o;
 }
 
 static void for_each(const tensor_t *t, void (*f)(void *ctx, const char *p), void *ctx) {
@@ -726,24 +1222,52 @@ static const tensor_t *dense(const tensor_t *t) {
 
 tensor_t *rt_t_contiguous(const tensor_t *t) { return rt_t_cast(t, t->dtype); }
 
+typedef struct { char *o; const tensor_t *idx, *tb; int64_t n, row, per; _Atomic int bad; } take_t;
+
+static void take_item(void *ctx, int64_t it) {  // index elements [it * per, ...), in idx's row-major order
+    take_t *j = ctx;
+    const tensor_t *ix = j->idx;
+    int64_t i0 = it * j->per, i1 = i0 + j->per < ix->size ? i0 + j->per : ix->size, row = j->row, n = j->n;
+    int64_t r = ix->rank, last = ix->shape[r - 1], es = esize(ix->dtype), pos[TMAX] = {0}, rest = i0;
+    for (int64_t d = r - 1; d >= 0; d--) pos[d] = rest % ix->shape[d], rest /= ix->shape[d];
+    const char *tb = j->tb->data;
+    char *o = j->o + i0 * row;
+    for (int64_t i = i0; i < i1;) {
+        const char *p = ix->data;
+        for (int64_t d = 0; d < r; d++) p += pos[d] * ix->stride[d] * es;
+        int64_t m = last - pos[r - 1] < i1 - i ? last - pos[r - 1] : i1 - i, st = ix->stride[r - 1] * es;
+        for (int64_t k = 0; k < m; k++, o += row) {
+            int64_t v = ld_i(ix->dtype, p + k * st);
+            if (v < 0 || v >= n) { j->bad = 1; return; }
+            if (row == 1) *o = tb[v];  // typed copies of small rows (lookup tables), memcpy of larger ones
+            else if (row == 2) *(int16_t *)o = ((const int16_t *)tb)[v];
+            else if (row == 4) *(int32_t *)o = ((const int32_t *)tb)[v];
+            else if (row == 8) *(int64_t *)o = ((const int64_t *)tb)[v];
+            else memcpy(o, tb + v * row, (size_t)row);
+        }
+        i += m;
+        pos[r - 1] += m;
+        for (int64_t d = r - 1; d > 0 && pos[d] >= ix->shape[d]; d--) pos[d] = 0, pos[d - 1]++;
+    }
+}
+
 tensor_t *rt_t_take(const tensor_t *table, const tensor_t *idx) {
-    if (is_f(idx->dtype)) FAIL("take(): indices must be an integer tensor");
+    if (is_f(idx->dtype) || idx->dtype == D_I128) FAIL("take(): indices must be an integer tensor (not int128)");
     if (idx->rank + table->rank - 1 > TMAX) FAIL("take(): result rank above %d", TMAX);
     int64_t n = table->shape[0];
-    if (idx->size) {
-        int64_t lo = min_value(idx), hi = max_value(idx);
-        if (lo < 0) FAIL("take(): index %lld out of range for length %lld", (long long)lo, (long long)n);
-        if (hi >= n) FAIL("take(): index %lld out of range for length %lld", (long long)hi, (long long)n);
-    }
     int64_t shape[TMAX], r = 0;
     for (int64_t i = 0; i < idx->rank; i++) shape[r++] = idx->shape[i];
     for (int64_t i = 1; i < table->rank; i++) shape[r++] = table->shape[i];
     tensor_t *o = new_like_shape(table->dtype, r, shape);
-    const tensor_t *ix = dense(rt_t_cast(idx, D_I64));
     const tensor_t *tb = dense(table);
-    int64_t es = esize(table->dtype), row = tb->size / (n ? n : 1) * es;
-    const int64_t *iv = (const int64_t *)ix->data;
-    for (int64_t i = 0; i < ix->size; i++) memcpy(o->data + i * row, tb->data + iv[i] * row, (size_t)row);
+    int64_t row = tb->size / (n ? n : 1) * esize(table->dtype);
+    take_t j = {o->data, idx, tb, n, row, 0};
+    j.per = 65536 / (row + 8) + 1;  // (work items from the shapes only; any split gives the same result)
+    if (idx->size) rt_kernel_par((idx->size + j.per - 1) / j.per, idx->size * (row + 8), &j, take_item);
+    if (j.bad) {  // the smallest index if one is negative, else the largest (the interpreter's message)
+        int64_t lo = min_value(idx), hi = max_value(idx);
+        FAIL("take(): index %lld out of range for length %lld", (long long)(lo < 0 ? lo : hi), (long long)n);
+    }
     return o;
 }
 
@@ -780,6 +1304,29 @@ static void red_item(void *ctx, int64_t it) {
                 if (j->op == 3) *(int64_t *)out = k;
                 else st_f(a->dtype, out, m);
             }
+        } else if (ls == es && j->n > 0 && j->op != 3 && a->dtype != D_TRIT && !is_q(a->dtype)) {
+            // contiguous int8 .. int64 rows: typed loops (vectorized); the same sums / extremes
+#define RED_ROW(T)                                                                                     \
+    {                                                                                                  \
+        const T *x = (const T *)p;                                                                     \
+        if (j->op == 0) {                                                                              \
+            uint64_t acc = 0;                                                                          \
+            for (int64_t i = 0; i < j->n; i++) acc += (uint64_t)(int64_t)x[i];                         \
+            *(int64_t *)out = (int64_t)acc;                                                            \
+        } else {                                                                                       \
+            T m = x[0];                                                                                \
+            if (j->op == 1) for (int64_t i = 1; i < j->n; i++) m = x[i] > m ? x[i] : m;                \
+            else for (int64_t i = 1; i < j->n; i++) m = x[i] < m ? x[i] : m;                           \
+            st_i(a->dtype, out, (int64_t)m);                                                           \
+        }                                                                                              \
+    }
+            switch (a->dtype) {
+                case D_I8: RED_ROW(int8_t) break;
+                case D_I16: RED_ROW(int16_t) break;
+                case D_I32: RED_ROW(int32_t) break;
+                default: RED_ROW(int64_t) break;
+            }
+#undef RED_ROW
         } else {
             if (j->op == 0) {
                 uint64_t acc = 0;
@@ -800,11 +1347,15 @@ static void red_item(void *ctx, int64_t it) {
 
 static int64_t elem_slot(const tensor_t *t, const char *p);
 
-// op: 0 sum, 1 max, 2 min, 3 argmax. Rank 1 returns the scalar slot; otherwise a tensor.
+// op: 0 sum, 1 max, 2 min, 3 argmax, 4 the sum into int128. Rank 1 returns the scalar slot; otherwise a tensor.
 int64_t rt_t_reduce(const tensor_t *a, int64_t op) {
     static const char *names[] = {"tsum", "tmax", "tmin", "targmax"};
     int64_t n = a->shape[a->rank - 1];
-    if (op && n == 0) FAIL("%s() of an empty tensor", names[op]);
+    if (op && op != 4 && n == 0) FAIL("%s() of an empty tensor", names[op]);
+    if (a->dtype == D_I128 || op == 4) {  // int128, or the exact wide sum of an integer tensor
+        tensor_t *o = wide_reduce(a, op);
+        return a->rank == 1 ? elem_slot(o, o->data) : (int64_t)o;
+    }
     int64_t od = op == 3 || (op == 0 && !is_f(a->dtype)) ? D_I64 : a->dtype;
     int64_t shape[TMAX] = {1}, rank = a->rank - 1;
     for (int64_t i = 0; i < rank; i++) shape[i] = a->shape[i];
@@ -888,12 +1439,19 @@ static void check_index(int64_t i, int64_t n) {
     if (i < 0 || i >= n) FAIL("index %lld out of range for length %lld", (long long)i, (long long)n);
 }
 
+static int64_t w_wrap40(__int128 x);
+
 static int64_t elem_slot(const tensor_t *t, const char *p) {
     if (is_f(t->dtype)) {
         double x = ld_f(t->dtype, p);
         int64_t b;
         memcpy(&b, &x, 8);
         return b;
+    }
+    if (t->dtype == D_I128) {
+        i128 w;
+        memcpy(&w, p, 16);
+        return w_wrap40(w);
     }
     int64_t v = ld_i(t->dtype, p);
     return t->dtype == D_I64 ? rt_add(v, 0) : v;  // into the 40-trit range
@@ -932,6 +1490,9 @@ void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
         double x;
         memcpy(&x, &v, 8);
         st_f(t->dtype, p, x);
+    } else if (t->dtype == D_I128) {
+        i128 w = v;
+        memcpy(p, &w, 16);
     } else {
         st_i(t->dtype, p, v);
     }
@@ -950,6 +1511,18 @@ void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
         FAIL("row assignment: shape %s does not fit %s", a, b);
     }
     const tensor_t *src = (v->buf == t->buf) ? rt_t_contiguous(v) : v;  // overlapping source: copy first
+    if (t->dtype == D_I128) {
+        j.rank = rank;
+        memcpy(j.shape, shape, sizeof j.shape);
+        j.n_in = 1;
+        j.op = W_CAST;
+        j.in[0] = operand(src, rank, shape);
+        j.out = operand(row, rank, shape);
+        j.seg = seg_wide;
+        ew_run(&j);
+        t->buf->version++;
+        return;
+    }
     j.rank = rank;
     memcpy(j.shape, shape, sizeof j.shape);
     j.n_in = 1;
@@ -963,6 +1536,7 @@ void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
 int64_t rt_t_eq(const tensor_t *a, const tensor_t *b) {
     if (a->rank != b->rank || memcmp(a->shape, b->shape, sizeof(int64_t) * (size_t)a->rank)) return -1;
     const tensor_t *x = dense(a), *y = dense(b);
+    if (x->dtype == D_I128) return memcmp(x->data, y->data, 16 * (size_t)x->size) ? -1 : 1;
     for (int64_t i = 0; i < x->size; i++) {
         const char *p = x->data + i * esize(x->dtype), *q = y->data + i * esize(y->dtype);
         if (is_f(x->dtype) ? ld_f(x->dtype, p) != ld_f(y->dtype, q) : ld_i(x->dtype, p) != ld_i(y->dtype, q)) return -1;
@@ -971,6 +1545,30 @@ int64_t rt_t_eq(const tensor_t *a, const tensor_t *b) {
 }
 
 // ---------------------------------------------------------------- conversions with other values
+
+// A packed trit matrix (tern/rt.c layout: idx[(block * groups + g) * 64 + row % 64] is the pattern
+// (t0 + 1) + 3 (t1 + 1) + 9 (t2 + 1) of columns 3g .. 3g + 2) decoded into int8 rows
+typedef struct { const trits_t *w; int8_t *o; int64_t per; } trit_dec_t;
+
+static void trit_dec_item(void *ctx, int64_t it) {
+    static const int8_t DIG[27][3] = {
+        {-1, -1, -1}, {0, -1, -1}, {1, -1, -1}, {-1, 0, -1}, {0, 0, -1}, {1, 0, -1}, {-1, 1, -1}, {0, 1, -1}, {1, 1, -1},
+        {-1, -1, 0},  {0, -1, 0},  {1, -1, 0},  {-1, 0, 0},  {0, 0, 0},  {1, 0, 0},  {-1, 1, 0},  {0, 1, 0},  {1, 1, 0},
+        {-1, -1, 1},  {0, -1, 1},  {1, -1, 1},  {-1, 0, 1},  {0, 0, 1},  {1, 0, 1},  {-1, 1, 1},  {0, 1, 1},  {1, 1, 1}};
+    const trit_dec_t *j = ctx;
+    const trits_t *w = j->w;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < w->rows ? r0 + j->per : w->rows, cols = w->cols;
+    for (int64_t r = r0; r < r1; r++) {
+        const uint8_t *src = w->idx + (r / 64) * w->groups * 64 + r % 64;
+        int8_t *o = j->o + r * cols;
+        int64_t c = 0;
+        for (; c + 3 <= cols; c += 3) {
+            const int8_t *d = DIG[src[(c / 3) * 64]];
+            o[c] = d[0], o[c + 1] = d[1], o[c + 2] = d[2];
+        }
+        for (; c < cols; c++) o[c] = DIG[src[(c / 3) * 64]][c % 3];
+    }
+}
 
 tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
     int64_t s[2];
@@ -988,12 +1586,12 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
         memcpy(t->data, x->v, sizeof(double) * (size_t)x->len);
         return t;
     }
-    if (kind == 2) {  // trits
+    if (kind == 2) {  // trits: decoded straight from the packed layout, rows split over threads
         const trits_t *w = v;
-        ints_t *d = rt_trits_ints(w);
         s[0] = w->rows, s[1] = w->cols;
         tensor_t *t = t_new(D_TRIT, 2, s, 0);
-        for (int64_t i = 0; i < d->len; i++) ((int8_t *)t->data)[i] = (int8_t)d->v[i];
+        trit_dec_t j = {w, (int8_t *)t->data, 64 * (1 + 65536 / (64 * (w->cols + 1)))};
+        if (w->rows && w->cols) rt_kernel_par((w->rows + j.per - 1) / j.per, w->rows * w->cols, &j, trit_dec_item);
         return t;
     }
     const tvec_t *x = v;  // tvec
@@ -1004,13 +1602,28 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
 }
 
 ints_t *rt_t_to_ints(const tensor_t *t) {
-    const tensor_t *c = dense(rt_t_cast(t, t->dtype == D_I64 ? D_I64 : t->dtype));
+    if (t->dtype == D_I128) FAIL("to_ints() is not defined on int128 tensors");
+    const tensor_t *c = dense(t);  // t itself when contiguous
     ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (size_t)(c->size ? c->size : 1));
     x->len = c->size;
     x->v = (int64_t *)(x + 1);
-    for (int64_t i = 0; i < c->size; i++) {
-        int64_t v = ld_i(c->dtype, c->data + i * esize(c->dtype));
-        x->v[i] = c->dtype == D_I64 ? rt_add(v, 0) : v;
+    int64_t n = c->size, *o = x->v;
+    switch (c->dtype) {  // widening loops the compiler vectorizes
+        case D_TRIT: case D_I8: for (int64_t i = 0; i < n; i++) o[i] = ((const int8_t *)c->data)[i]; break;
+        case D_I16: for (int64_t i = 0; i < n; i++) o[i] = ((const int16_t *)c->data)[i]; break;
+        case D_I64: {  // int64 values beyond the 40-trit range wrap into it, as tern ints do
+            const int64_t *s = (const int64_t *)c->data, M = 6078832729528464400LL;
+            int64_t out = 0;
+            for (int64_t i = 0; i < n; i++) {
+                o[i] = s[i];
+                out |= (s[i] > M) | (s[i] < -M);
+            }
+            if (out)
+                for (int64_t i = 0; i < n; i++)
+                    if (s[i] > M || s[i] < -M) o[i] = rt_add(s[i], 0);
+            break;
+        }
+        default: for (int64_t i = 0; i < n; i++) o[i] = ((const int32_t *)c->data)[i]; break;  // int32, qN (raw)
     }
     return x;
 }
@@ -1041,6 +1654,12 @@ static void print_rec(const tensor_t *t, const char *p, int64_t d) {
             int64_t b;
             memcpy(&b, &x, 8);
             rt_print_float(b);
+        } else if (t->dtype == D_I128) {
+            char b[48];
+            i128 w;
+            memcpy(&w, p, 16);
+            w_str(w, b);
+            fputs(b, stdout);
         } else {
             printf("%lld", (long long)ld_i(t->dtype, p));
         }
@@ -1117,9 +1736,16 @@ typedef struct {
     tensor_t *o;
     int64_t M, K, N, batches, ra, rb;
     int64_t bsa[TMAX], bsb[TMAX], bshape[TMAX], nb;  // batch strides (elements) / shape
+    const int8_t *yl;                                // limb path (mm_limbs): b's int8 limb rows, else NULL
+    int64_t lb;                                      // limbs per b column
+    const double *yd;                                // exact double path: b as doubles (K, N) per batch, or NULL
+    uint64_t amax;                                   // ... for rows of a with max |a| <= amax
 } mm_t;
 
-static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po);
+
+// one output row (batch, i) into po (int64 for integer products; the output's dtype for floats)
+static void mm_row(const mm_t *j, int64_t it, char *po) {
     int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K;
     const tensor_t *a = j->a, *b = j->b;
     int64_t ea = esize(a->dtype), eb = esize(b->dtype);
@@ -1134,7 +1760,6 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, as_k = a->stride[a->rank - 1];
     int64_t bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0], bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
     pa += i * as_i * ea;
-    char *po = j->o->data + it * N * esize(j->o->dtype);
     double facc[1024];
     uint64_t iacc[1024];
     if (is_f(j->o->dtype)) {
@@ -1157,26 +1782,64 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     }
     uint64_t *acc = N <= 1024 ? iacc : malloc(sizeof(uint64_t) * (size_t)N);
     memset(acc, 0, sizeof(uint64_t) * (size_t)N);
-    if (small_int(a->dtype) && small_int(b->dtype) && as_k == 1 && bs_n == 0 && bs_k == 1) {  // int8 dot (SDOT)
-        const int8_t *x = (const int8_t *)pa, *y = (const int8_t *)pb;
-        int64_t k = 0;
-        int32x4_t s = vdupq_n_s32(0);
+    if (small_int(a->dtype) && small_int(b->dtype) && as_k == 1 && bs_k == 1) {  // int8 dots (SDOT), K contiguous
+        const int8_t *x = (const int8_t *)pa;
+        int64_t n = 0;
 #if defined(__ARM_FEATURE_DOTPROD)
-        for (; k + 16 <= K; k += 16) s = vdotq_s32(s, vld1q_s8(x + k), vld1q_s8(y + k));
-#else
-        for (; k + 16 <= K; k += 16) {
-            int8x16_t u = vld1q_s8(x + k), v = vld1q_s8(y + k);
-            s = vpadalq_s16(s, vmull_s8(vget_low_s8(u), vget_low_s8(v)));
-            s = vpadalq_s16(s, vmull_high_s8(u, v));
+        for (; bs_n && n + 4 <= N; n += 4) {  // four outputs per pass: x loaded once, one pairwise reduction
+            const int8_t *y0 = (const int8_t *)pb + n * bs_n, *y1 = y0 + bs_n, *y2 = y1 + bs_n, *y3 = y2 + bs_n;
+            int64_t d[4] = {0, 0, 0, 0}, k = 0;
+            while (k < K) {
+                int64_t k1 = K - k > 65536 ? k + 65536 : K;
+                int32x4_t s0 = vdupq_n_s32(0), s1 = s0, s2 = s0, s3 = s0;
+                for (; k + 16 <= k1; k += 16) {
+                    int8x16_t xv = vld1q_s8(x + k);
+                    s0 = vdotq_s32(s0, xv, vld1q_s8(y0 + k));
+                    s1 = vdotq_s32(s1, xv, vld1q_s8(y1 + k));
+                    s2 = vdotq_s32(s2, xv, vld1q_s8(y2 + k));
+                    s3 = vdotq_s32(s3, xv, vld1q_s8(y3 + k));
+                }
+                int32x4_t s = vpaddq_s32(vpaddq_s32(s0, s1), vpaddq_s32(s2, s3));
+                d[0] += vgetq_lane_s32(s, 0), d[1] += vgetq_lane_s32(s, 1), d[2] += vgetq_lane_s32(s, 2), d[3] += vgetq_lane_s32(s, 3);
+                for (; k < k1; k++) {
+                    int64_t xk = x[k];
+                    d[0] += xk * y0[k], d[1] += xk * y1[k], d[2] += xk * y2[k], d[3] += xk * y3[k];
+                }
+            }
+            memcpy((int64_t *)po + n, d, sizeof d);
         }
 #endif
-        int64_t dot = vaddvq_s32(s);
-        for (; k < K; k++) dot += (int64_t)x[k] * y[k];
-        *(int64_t *)po = dot;
+        for (; n < N; n++) {
+            const int8_t *y = (const int8_t *)pb + n * bs_n;
+            int64_t k = 0, dot = 0;
+            while (k < K) {  // int32 partial sums of at most 2^16 products (|x y| <= 2^14) cannot overflow
+                int64_t k1 = K - k > 65536 ? k + 65536 : K;
+                int32x4_t s = vdupq_n_s32(0);
+#if defined(__ARM_FEATURE_DOTPROD)
+                for (; k + 16 <= k1; k += 16) s = vdotq_s32(s, vld1q_s8(x + k), vld1q_s8(y + k));
+#else
+                for (; k + 16 <= k1; k += 16) {
+                    int8x16_t u = vld1q_s8(x + k), v = vld1q_s8(y + k);
+                    s = vpadalq_s16(s, vmull_s8(vget_low_s8(u), vget_low_s8(v)));
+                    s = vpadalq_s16(s, vmull_high_s8(u, v));
+                }
+#endif
+                dot += vaddvq_s32(s);
+                for (; k < k1; k++) dot += (int64_t)x[k] * y[k];
+            }
+            ((int64_t *)po)[n] = dot;
+        }
         if (acc != iacc) free(acc);
         return;
     }
-    if (a->dtype == D_I64 && b->dtype == D_I64 && (bs_n == 1 || N == 1)) {  // dense int64 (see rt_t_matmul)
+    if (a->dtype == D_I64 && small_int(b->dtype) && bs_n == 1) {  // int64 x int8 rows (no int64 copy of b)
+        const int64_t *x = (const int64_t *)pa;
+        for (int64_t k = 0; k < K; k++) {
+            uint64_t xk = (uint64_t)x[k * as_k];
+            const int8_t *yr = (const int8_t *)pb + k * bs_k;
+            if (xk) for (int64_t n = 0; n < N; n++) acc[n] += xk * (uint64_t)(int64_t)yr[n];
+        }
+    } else if (a->dtype == D_I64 && b->dtype == D_I64 && (bs_n == 1 || N == 1)) {  // dense int64 (see rt_t_matmul)
         const int64_t *x = (const int64_t *)pa, *y = (const int64_t *)pb;
         if (N == 1) {
             uint64_t s = 0;
@@ -1201,20 +1864,432 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     if (acc != iacc) free(acc);
 }
 
+// ---------------------------------------------------------------- integer @ by int8 limbs (SDOT)
+//
+// Any integer product other than the int8 / trit dot products above: both operands are split into
+// int8 limbs, v = sum_j l_j 2^(7j) with l_j = (v >> 7j) & 127 for j < L-1 and the top limb
+// v >> 7(L-1) (signed, in [-128, 127]), L the fewest limbs that hold the values (int8 / trit: 1;
+// a row of int16 values: up to 3, int32: 5, int64: 9). Then a . b = sum_{j,l} 2^(7(j+l)) (a_j . b_l),
+// each limb product an SDOT dot in int32 lanes (partial sums of at most 2^16 products of
+// |.| <= 2^14) combined in uint64: the exact int64 (wrapping) result of the plain loop, with no
+// int64 copy of either operand. b's limbs are built once per call (columns, K contiguous: any
+// layout of b), a's per output row (its own limb count, from the row's range). Rows needing more
+// than LIMB_WORK limb products fall back to the int64 loop.
+
+#define LIMB_MAX 9
+#define LIMB_WORK 24
+
+static int mm_limbs_off(void) {  // TERN_MM_LIMBS=0: the int64 loops instead (to compare)
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("TERN_MM_LIMBS");
+        off = e && e[0] == '0';
+    }
+    return off;
+}
+static int mm_f64_off(void) {  // TERN_MM_F64=0: no exact-double rows (to compare)
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("TERN_MM_F64");
+        off = e && e[0] == '0';
+    }
+    return off;
+}
+
+static int limbs_for(int64_t lo, int64_t hi) {  // the fewest L with -2^(7L) <= lo, hi < 2^(7L)
+    for (int L = 1; L < LIMB_MAX; L++)
+        if (lo >= -((int64_t)1 << (7 * L)) && hi < ((int64_t)1 << (7 * L))) return L;
+    return LIMB_MAX;
+}
+
+static void to_limbs(const int64_t *v, int64_t K, int L, int8_t *out) {  // L rows of K limbs
+    for (int j = 0; j < L - 1; j++) {
+        int8_t *o = out + j * K;
+        for (int64_t k = 0; k < K; k++) o[k] = (int8_t)((v[k] >> (7 * j)) & 127);
+    }
+    int8_t *o = out + (int64_t)(L - 1) * K;
+    for (int64_t k = 0; k < K; k++) o[k] = (int8_t)(v[k] >> (7 * (L - 1)));
+}
+
+static inline int32x4_t sdot16(int32x4_t s, int8x16_t u, int8x16_t v) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    return vdotq_s32(s, u, v);
+#else
+    s = vpadalq_s16(s, vmull_s8(vget_low_s8(u), vget_low_s8(v)));
+    return vpadalq_s16(s, vmull_high_s8(u, v));
+#endif
+}
+
+// D[c * La + j] = dot(X_j, Y_c) over K for nc columns Y_c and La limb rows X_j (X_j = X + j K):
+// each column chunk is loaded once for all limbs. nc and La are constants at the call sites.
+static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
+                                                             const int8_t *const *Y, int64_t *D) {
+    for (int i = 0; i < nc * La; i++) D[i] = 0;
+    int64_t k = 0;
+    while (k < K) {
+        int64_t k1 = K - k > 65536 ? k + 65536 : K;
+        int32x4_t s[4 * 6];
+        for (int i = 0; i < nc * La; i++) s[i] = vdupq_n_s32(0);
+        for (; k + 16 <= k1; k += 16) {
+            int8x16_t y[4];
+            for (int c = 0; c < nc; c++) y[c] = vld1q_s8(Y[c] + k);
+            for (int jj = 0; jj < La; jj++) {
+                int8x16_t x = vld1q_s8(X + jj * K + k);
+                for (int c = 0; c < nc; c++) s[c * La + jj] = sdot16(s[c * La + jj], x, y[c]);
+            }
+        }
+        for (int i = 0; i < nc * La; i++) D[i] += vaddvq_s32(s[i]);
+        for (; k < k1; k++)
+            for (int c = 0; c < nc; c++)
+                for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
+    }
+}
+
+static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *const *Y, int64_t *D) {
+#define SD(L, C) case L: sdot_cols(X, K, L, C, Y, D); return;
+    if (nc == 4) switch (La) { SD(1, 4) SD(2, 4) SD(3, 4) SD(4, 4) SD(5, 4) SD(6, 4) }
+    else if (nc == 1) switch (La) { SD(1, 1) SD(2, 1) SD(3, 1) SD(4, 1) SD(5, 1) SD(6, 1) }
+#undef SD
+    int64_t T[4 * 6];  // more limbs (or other column counts): groups of at most 6 limbs, 1 column at a time
+    for (int c = 0; c < nc; c++)
+        for (int j0 = 0; j0 < La; j0 += 6) {
+            int g = La - j0 < 6 ? La - j0 : 6;
+            sdot_any(X + j0 * K, K, g, 1, &Y[c], T);
+            for (int jj = 0; jj < g; jj++) D[c * La + j0 + jj] = T[jj];
+        }
+}
+
+// Integer products in doubles: when every |a_k b_k| sum of a row is below 2^53, all products and partial
+// sums are exact integers in double, in any order (fused multiply-adds round nothing), so the row is the
+// exact int64 result. b as doubles (K, N) row-major; one row of a at a time, 8 outputs per pass.
+static inline int f64_cheaper(int limb_products, int64_t K) {  // cost model: SDOT limbs vs double FMAs
+    return limb_products * K + 480 > 12 * K;
+}
+
+static void mm_row_f64(const int64_t *xv, int64_t K, int64_t N, const double *B, double *xd, int64_t *po) {
+    int64_t nz = 0;
+    for (int64_t k = 0; k < K; k++)
+        if (xv[k]) xd[nz] = (double)xv[k], ((int64_t *)xd)[K + nz] = k, nz++;  // nonzeros (causal rows: half)
+    const int64_t *kk = (const int64_t *)xd + K;
+    int64_t n0 = 0;
+    for (; n0 + 8 <= N; n0 += 8) {
+        float64x2_t s0 = vdupq_n_f64(0.0), s1 = s0, s2 = s0, s3 = s0;
+        for (int64_t i = 0; i < nz; i++) {
+            float64x2_t x = vdupq_n_f64(xd[i]);
+            const double *r = B + kk[i] * N + n0;
+            s0 = vfmaq_f64(s0, x, vld1q_f64(r));
+            s1 = vfmaq_f64(s1, x, vld1q_f64(r + 2));
+            s2 = vfmaq_f64(s2, x, vld1q_f64(r + 4));
+            s3 = vfmaq_f64(s3, x, vld1q_f64(r + 6));
+        }
+        vst1q_s64(po + n0, vcvtq_s64_f64(s0));
+        vst1q_s64(po + n0 + 2, vcvtq_s64_f64(s1));
+        vst1q_s64(po + n0 + 4, vcvtq_s64_f64(s2));
+        vst1q_s64(po + n0 + 6, vcvtq_s64_f64(s3));
+    }
+    for (; n0 < N; n0++) {
+        double t = 0.0;
+        for (int64_t i = 0; i < nz; i++) t += xd[i] * B[kk[i] * N + n0];
+        po[n0] = (int64_t)t;
+    }
+}
+
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po) {
+    int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K, Lb = j->lb;
+    const tensor_t *a = j->a, *b = j->b;
+    int64_t ea = esize(a->dtype);
+    const char *pa = a->data;
+    int64_t rest = batch, bi = 0, bmul = 1;  // bi: b's batch index (row-major over its own batch axes)
+    for (int64_t d = j->nb - 1; d >= 0; d--) {
+        int64_t x = rest % j->bshape[d];
+        rest /= j->bshape[d];
+        pa += x * j->bsa[d] * ea;
+        int64_t ib = d - (j->nb - (b->rank > 2 ? b->rank - 2 : 0));
+        if (ib >= 0) {
+            if (b->shape[ib] != 1) bi += x * bmul;
+            bmul *= b->shape[ib];
+        }
+    }
+    int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, as_k = a->stride[a->rank - 1];
+    pa += i * as_i * ea;
+    opnd_t ao = {pa, {as_k * ea}, a->dtype};
+    gather_i(&ao, 0, pa, K, xv);
+    int64_t lo = 0, hi = 0;
+    for (int64_t k = 0; k < K; k++) lo = xv[k] < lo ? xv[k] : lo, hi = xv[k] > hi ? xv[k] : hi;
+    int La = a->dtype == D_TRIT || a->dtype == D_I8 ? 1 : limbs_for(lo, hi);
+    uint64_t am = hi > -(lo + 1) ? (uint64_t)hi : (uint64_t)(-(lo + 1)) + 1;
+    if (j->yd && am <= j->amax && f64_cheaper(La * Lb, K)) {  // exact in doubles (every partial sum < 2^53)
+        mm_row_f64(xv, K, N, j->yd + bi * K * N, (double *)xl, po);
+        return;
+    }
+    if (La * Lb > LIMB_WORK) {  // wide values: the int64 loop (b read in place)
+        int64_t eb = esize(b->dtype), bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
+        int64_t bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
+        const char *pb = b->data;
+        rest = batch;
+        for (int64_t d = j->nb - 1; d >= 0; d--) {
+            int64_t x = rest % j->bshape[d];
+            rest /= j->bshape[d];
+            pb += x * j->bsb[d] * eb;
+        }
+        for (int64_t n = 0; n < N; n++) {
+            uint64_t s = 0;
+            for (int64_t k = 0; k < K; k++) s += (uint64_t)xv[k] * (uint64_t)ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
+            po[n] = (int64_t)s;
+        }
+        return;
+    }
+    to_limbs(xv, K, La, xl);
+    const int8_t *yb = j->yl + bi * N * Lb * K;  // column (n, l) at yb + (n Lb + l) K
+    int64_t C = N * Lb, D[4 * LIMB_MAX];
+    for (int64_t n = 0; n < N; n++) po[n] = 0;
+    for (int64_t c0 = 0; c0 < C; c0 += 4) {
+        int nc = C - c0 >= 4 ? 4 : 1;
+        const int8_t *Y[4];
+        for (int c = 0; c < nc; c++) Y[c] = yb + (c0 + c) * K;
+        sdot_any(xl, K, La, nc, Y, D);
+        for (int c = 0; c < nc; c++) {
+            int64_t n = (c0 + c) / Lb, l = (c0 + c) % Lb;
+            uint64_t s = (uint64_t)po[n];
+            for (int jj = 0; jj < La; jj++) s += (uint64_t)D[c * La + jj] << (7 * (jj + l));
+            po[n] = (int64_t)s;
+        }
+        if (nc == 1) c0 -= 3;  // (one column at a time at the tail)
+    }
+}
+
+typedef struct { const tensor_t *b; int8_t *yl; double *yd; int64_t K, N, Lb, nbb, per; } yl_job;
+
+static void yl_item(void *ctx, int64_t it) {  // b's limb columns [it * per, ...) over (b batch, n)
+    const yl_job *y = ctx;
+    const tensor_t *b = y->b;
+    int64_t eb = esize(b->dtype), rb = b->rank, K = y->K;
+    int64_t bs_k = rb >= 2 ? b->stride[rb - 2] : b->stride[0], bs_n = rb >= 2 ? b->stride[rb - 1] : 0;
+    int64_t *v = malloc(sizeof(int64_t) * (size_t)(K ? K : 1));
+    int64_t c1 = (it + 1) * y->per < y->nbb * y->N ? (it + 1) * y->per : y->nbb * y->N;
+    for (int64_t c = it * y->per; c < c1; c++) {
+        int64_t bi = c / y->N, n = c % y->N;
+        const char *pb = b->data;
+        for (int64_t d = rb - 3, r = bi; d >= 0; d--) {
+            pb += (r % b->shape[d]) * b->stride[d] * eb;
+            r /= b->shape[d];
+        }
+        for (int64_t k = 0; k < K; k++) v[k] = ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
+        to_limbs(v, K, (int)y->Lb, y->yl + c * y->Lb * K);
+        if (y->yd)
+            for (int64_t k = 0; k < K; k++) y->yd[(bi * K + k) * y->N + n] = (double)v[k];
+    }
+    free(v);
+}
+
+// min and max of an integer tensor: rows split over the workers, typed gathers
+typedef struct { const tensor_t *a; int64_t n, rows, per, *lo, *hi; } rng_t;
+
+static void rng_item(void *ctx, int64_t it) {
+    const rng_t *j = ctx;
+    const tensor_t *a = j->a;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < j->rows ? r0 + j->per : j->rows, es = esize(a->dtype);
+    int64_t lo = INT64_MAX, hi = INT64_MIN, v[SEG];
+    for (int64_t row = r0; row < r1; row++) {
+        const char *p = a->data;
+        for (int64_t d = a->rank - 2, rest = row; d >= 0; d--) {
+            p += (rest % a->shape[d]) * a->stride[d] * es;
+            rest /= a->shape[d];
+        }
+        opnd_t o = {p, {a->stride[a->rank - 1] * es}, a->dtype};
+        for (int64_t s0 = 0; s0 < j->n; s0 += SEG) {
+            int64_t m = j->n - s0 < SEG ? j->n - s0 : SEG;
+            gather_i(&o, 0, p + s0 * o.st[0], m, v);
+            for (int64_t i = 0; i < m; i++) lo = v[i] < lo ? v[i] : lo, hi = v[i] > hi ? v[i] : hi;
+        }
+    }
+    j->lo[it] = lo, j->hi[it] = hi;
+}
+
+static void t_range(const tensor_t *a, int64_t *lo, int64_t *hi) {  // (0, 0) for an empty tensor
+    int64_t n = a->shape[a->rank - 1], rows = n ? a->size / n : 0;
+    *lo = 0, *hi = 0;
+    if (!rows) return;
+    rng_t j = {a, n, rows, (CHUNK + n - 1) / n};
+    int64_t items = (rows + j.per - 1) / j.per;
+    j.lo = malloc(sizeof(int64_t) * (size_t)items), j.hi = malloc(sizeof(int64_t) * (size_t)items);
+    rt_kernel_par(items, a->size, &j, rng_item);
+    *lo = j.lo[0], *hi = j.hi[0];
+    for (int64_t i = 1; i < items; i++) *lo = j.lo[i] < *lo ? j.lo[i] : *lo, *hi = j.hi[i] > *hi ? j.hi[i] : *hi;
+    free(j.lo);
+    free(j.hi);
+}
+
+// the limb path for an integer a @ b (NULL yl: not worth it, b's values are too wide)
+static void mm_limbs_prepare(mm_t *j) {
+    const tensor_t *b = j->b;
+    int64_t lo = -128, hi = 127;
+    if (!small_int(b->dtype)) t_range(b, &lo, &hi);
+    int64_t Lb = limbs_for(lo, hi), K = j->K;
+    if (Lb > 5) return;
+    // the double path: rows with max |a| <= amax have every partial sum below 2^53 (exact)
+    uint64_t bm = hi > -(lo + 1) ? (uint64_t)hi : (uint64_t)(-(lo + 1)) + 1, lim = ((uint64_t)1 << 53) - 1;
+    uint64_t amax = bm == 0 ? lim : (uint64_t)K > lim / bm ? 0 : lim / ((uint64_t)K * bm);
+    int64_t nbb = 1;
+    for (int64_t d = 0; d < b->rank - 2; d++) nbb *= b->shape[d];
+    int64_t cols = nbb * j->N;
+    int8_t *yl = rt_alloc_atomic((size_t)(cols * Lb * j->K) + 16);
+    double *yd = amax && !mm_f64_off() && f64_cheaper(LIMB_MAX * (int)Lb, K) ? rt_alloc_atomic(sizeof(double) * (size_t)(cols * K) + 16) : NULL;
+    yl_job y = {b, yl, yd, j->K, j->N, Lb, nbb, 0};
+    y.per = 65536 / (j->K * Lb + 1) + 1;
+    if (cols) rt_kernel_par((cols + y.per - 1) / y.per, cols * j->K, &y, yl_item);
+    j->yl = yl;
+    j->lb = Lb;
+    j->yd = yd;
+    j->amax = amax;
+}
+
 typedef struct { const mm_t *j; int64_t rows, per; } mm_job;
 
 static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundaries from the shapes only
     const mm_job *m = ctx;
     int64_t r1 = (it + 1) * m->per < m->rows ? (it + 1) * m->per : m->rows;
-    for (int64_t r = it * m->per; r < r1; r++) mm_row(m->j, r);
+    const mm_t *j = m->j;
+    int64_t K = j->K, N = j->N, d = j->o->dtype, es = esize(d);
+    int narrow = !is_f(d) && d != D_I64;  // cast(a @ b, d): rows computed in int64, stored saturated
+    int64_t *xv = j->yl ? malloc(sizeof(int64_t) * (size_t)(K ? K : 1)) : NULL;
+    int8_t *xl = j->yl ? malloc((size_t)(16 * K) + 16) : NULL;  // a's limb rows, or K doubles + K indices
+    int64_t *row = narrow ? malloc(sizeof(int64_t) * (size_t)N) : NULL;
+    for (int64_t r = it * m->per; r < r1; r++) {
+        char *po = j->o->data + r * N * es, *dst = narrow ? (char *)row : po;
+        if (j->yl) mm_row_limbs(j, r, xv, xl, (int64_t *)dst);
+        else mm_row(j, r, dst);
+        if (narrow) scatter_i(d, po, es, N, row);
+    }
+    free(xv);
+    free(xl);
+    free(row);
+}
+
+// ---------------------------------------------------------------- `@` on the GPU (TERN_DEVICE)
+//
+// Integer products go to Metal when rt_gpu_route says so (TERN_DEVICE=gpu: always; auto: from the
+// break-even work below, multiply-adds M N K per call, measured on the smoke trainer's shapes). Every
+// route computes the exact int64 sums of the CPU path (integer addition is associative, so the
+// order cannot change a bit):
+// - a 2-D trit matrix (dense or a transposed dense view) with an int8 matrix: the BitLinear kernels'
+//   host entry points rt_matmul_gpu (`mm_*`) / rt_matmul_t_gpu (transposed weights), whose
+//   activations are int64 vectors back to back (the int8 operand is widened once, O(size));
+// - anything else (int8, trit or int64 operands, batched, any strides): tmm (tern/metal/tmm.metal),
+//   exact float matrix-unit products of 13- / 12- / 8-bit pieces.
+// rt_tensor_mm_gpu, rt_matmul_gpu and rt_matmul_t_gpu are tern/rt_metal.m's.
+
+typedef struct rt_tensor_mm_job {
+    int a8, b8;
+    const void *A, *B;
+    int64_t *C;
+    int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
+} rt_tensor_mm_job;  // must match tern/rt_metal.m
+int rt_tensor_mm_gpu(const rt_tensor_mm_job *j);
+int rt_gpu_route(int64_t work, int64_t min_work);
+ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
+ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
+
+#define GPU_MIN_TMM ((int64_t)1 << 24)   // int64 products (tmm): attention 32 x 128 x 128 x 32 0.26 vs 0.7 ms
+#define GPU_MIN_TRIT ((int64_t)1 << 27)  // trit x int8 (as GPU_MIN_BL, tern/rt_int_train.c; smoke shapes: CPU 0.04-0.1 ms vs 0.2-0.35)
+#define GPU_MIN_I8 ((int64_t)1 << 26)    // int8 x int8 (tmm): dW 128 x 1024 x 352 0.15 vs 0.26 ms; head 2^30 1.1 vs 1.7
+
+static int64_t span(const tensor_t *t) {  // elements reachable from data (strides >= 0)
+    int64_t s = 1;
+    for (int64_t d = 0; d < t->rank; d++) s += (t->shape[d] - 1) * t->stride[d];
+    return t->size ? s : 0;
+}
+
+static int dense2(const tensor_t *m) {  // a dense 2-D matrix or the transposed view of one
+    return m->rank == 2 && ((m->stride[1] == 1 && m->stride[0] == m->shape[1]) || transposed_dense(m));
+}
+
+static tensor_t *transpose2(const tensor_t *t) {  // the transposed view of a 2-D tensor
+    tensor_t *v = rt_alloc(sizeof *v);
+    *v = *t;
+    v->shape[0] = t->shape[1], v->shape[1] = t->shape[0], v->stride[0] = t->stride[1], v->stride[1] = t->stride[0];
+    return v;
+}
+
+// trit (dense or transposed dense) with int8, both 2-D: the BitLinear kernels
+static tensor_t *t_matmul_gpu_trit(const tensor_t *a, const tensor_t *b) {
+    int64_t M = a->shape[0], K = a->shape[1], N = b->shape[1];
+    if (!rt_gpu_route(M * N * K, GPU_MIN_TRIT)) return NULL;
+    int64_t s[2];
+    if (b->dtype == D_TRIT) {  // int8 (M, K) @ W: the rows of a are the activation vectors
+        ints_t *x = as_ints(a), *y;
+        if (transposed_dense(b)) y = rt_matmul_gpu(packed(transpose2(b)), x);  // W = base^T, base (N, K)
+        else y = rt_matmul_t_gpu(packed(b), x);                                 // W (K, N) dense
+        s[0] = M, s[1] = N;
+        return from_ints(y, 2, s);
+    }
+    ints_t *x = as_ints(transpose2(b)), *y;  // trit (M, K) @ int8 (K, N): the columns of b
+    if (transposed_dense(a)) y = rt_matmul_t_gpu(packed(transpose2(a)), x);
+    else y = rt_matmul_gpu(packed(a), x);
+    s[0] = N, s[1] = M;
+    return rt_t_contiguous(transpose2(from_ints(y, 2, s)));
+}
+
+// a @ b on the GPU, or NULL (then the CPU computes it). Integer dtypes, shapes already checked.
+static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
+    int64_t K = a->shape[a->rank - 1];
+    if (K == 0) return NULL;
+    for (int64_t d = 0; d < a->rank; d++)
+        if (a->stride[d] < 0) return NULL;
+    for (int64_t d = 0; d < b->rank; d++)
+        if (b->stride[d] < 0) return NULL;
+    if (a->rank == 2 && b->rank == 2 && small_int(a->dtype) && small_int(b->dtype) &&
+        (a->dtype == D_TRIT) != (b->dtype == D_TRIT) && dense2(a->dtype == D_TRIT ? a : b))
+        return t_matmul_gpu_trit(a, b);
+    // the general kernel: batch axes as the CPU path (broadcast), rank-1 operands as a row / column
+    int64_t M = a->rank >= 2 ? a->shape[a->rank - 2] : 1, N = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
+    int64_t la = a->rank > 2 ? a->rank - 2 : 0, lb = b->rank > 2 ? b->rank - 2 : 0, nb = la > lb ? la : lb;
+    if (a->rank < 2 && b->rank < 2) return NULL;  // a scalar: the CPU's dot product
+    rt_tensor_mm_job j = {0};
+    int64_t batches = 1;
+    j.nb = nb;
+    for (int64_t d = 0; d < nb; d++) {
+        int64_t ia = d - (nb - la), ib = d - (nb - lb);
+        int64_t na = ia >= 0 ? a->shape[ia] : 1, nb_ = ib >= 0 ? b->shape[ib] : 1;
+        if (na != nb_ && na != 1 && nb_ != 1) return NULL;  // the CPU path reports it
+        j.bshape[d] = na == 1 ? nb_ : na;
+        j.bsa[d] = ia >= 0 && na != 1 ? a->stride[ia] : 0;
+        j.bsb[d] = ib >= 0 && nb_ != 1 ? b->stride[ib] : 0;
+        batches *= j.bshape[d];
+    }
+    int i8 = small_int(a->dtype) && small_int(b->dtype);
+    if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
+    if (!small_int(a->dtype) && a->dtype != D_I64) a = rt_t_cast(a, D_I64);
+    if (!small_int(b->dtype) && b->dtype != D_I64) b = rt_t_cast(b, D_I64);
+    for (int64_t d = 0; d < nb; d++) {  // batch strides of the operands as passed (an int64 copy is dense)
+        int64_t ia = d - (nb - la), ib = d - (nb - lb);
+        j.bsa[d] = ia >= 0 && a->shape[ia] != 1 ? a->stride[ia] : 0;
+        j.bsb[d] = ib >= 0 && b->shape[ib] != 1 ? b->stride[ib] : 0;
+    }
+    j.a8 = small_int(a->dtype), j.b8 = small_int(b->dtype);
+    j.A = a->data, j.B = b->data, j.a_n = span(a), j.b_n = span(b);
+    j.M = M, j.N = N, j.K = K;
+    j.sam = a->rank >= 2 ? a->stride[a->rank - 2] : 0, j.sak = a->stride[a->rank - 1];
+    j.sbk = b->rank >= 2 ? b->stride[b->rank - 2] : b->stride[0], j.sbn = b->rank >= 2 ? b->stride[b->rank - 1] : 0;
+    int64_t shape[TMAX], r = 0;
+    for (int64_t d = 0; d < nb; d++) shape[r++] = j.bshape[d];
+    if (a->rank >= 2) shape[r++] = M;
+    if (b->rank >= 2) shape[r++] = N;
+    tensor_t *o = new_like_shape(D_I64, r, shape);
+    j.C = (int64_t *)o->data;
+    return rt_tensor_mm_gpu(&j) ? o : NULL;
 }
 
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).
 // trit (m, k) @ int8: the table-lookup NEON kernel (tern/kernels.py; TERN_DEVICE=gpu / auto may
 // run it on Metal, same integers); a transposed trit view uses the transposed kernel.
-int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
+static tensor_t *narrowed(tensor_t *t, int64_t to) { return to < 0 ? t : rt_t_cast(t, to); }
+
+// a @ b; to >= 0 (an integer dtype): cast(a @ b, to) without the int64 result (rt_t_matmul_to)
+static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     int fa = is_f(a->dtype), fb = is_f(b->dtype);
-    int64_t od;
+    int64_t od = D_I64;
+    if (a->dtype == D_I128 || b->dtype == D_I128) FAIL("'@' is not defined on int128 tensors");
     if (!fa && !fb && !is_q(a->dtype) && !is_q(b->dtype)) od = D_I64;
     else if (fa && a->dtype == b->dtype) od = a->dtype;
     else FAIL("'@': dtypes do not match (integer dtypes give int64; floats need the same dtype; cast qN first)");
@@ -1224,6 +2299,10 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
         fmt_shape(x, sizeof x, a->shape, a->rank);
         fmt_shape(y, sizeof y, b->shape, b->rank);
         FAIL("'@': shapes %s and %s do not match", x, y);
+    }
+    if (od == D_I64) {
+        tensor_t *g = t_matmul_gpu(a, b);
+        if (g) return (int64_t)narrowed(g, to);
     }
     // ternary kernels
     if (a->dtype == D_TRIT && a->rank == 2 && b->dtype == D_I8 && (b->rank == 1 || b->rank == 2) && K > 0) {
@@ -1239,22 +2318,28 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
                 y = rt_matvec(packed(a), x);
             }
             int64_t s[1] = {M};
-            return (int64_t)from_ints(y, 1, s);
+            return (int64_t)narrowed(from_ints(y, 1, s), to);
         }
         if (!transposed_dense(a)) {  // (M, K) @ (K, N): the kernel takes N vectors of K back to back
             int64_t N = b->shape[1];
             tensor_t *bt = rt_t_contiguous(rt_t_transpose(b, NULL));
             ints_t *y = rt_matmul(packed(a), as_ints(bt));  // (N, M)
             int64_t s[2] = {N, M};
-            return (int64_t)rt_t_contiguous(rt_t_transpose(from_ints(y, 2, s), NULL));
+            return (int64_t)rt_t_cast(rt_t_transpose(from_ints(y, 2, s), NULL), to < 0 ? D_I64 : to);
         }
     }
     // general: batched over leading axes (broadcast), rank-1 operands as a row / column. Integer
     // operands other than int8 / trit dot products are first made dense int64 (O(size) vs O(M N K)).
-    if (od == D_I64 && !(small_int(a->dtype) && small_int(b->dtype) && b->rank == 1)) {
+    int sdot = small_int(a->dtype) && small_int(b->dtype) &&
+               (b->rank == 1 || (a->stride[a->rank - 1] == 1 && b->stride[b->rank - 2] == 1));
+    mm_t lj = {.b = b, .N = b->rank >= 2 ? b->shape[b->rank - 1] : 1, .K = K};
+    if (od == D_I64 && !sdot && K > 0 && !mm_limbs_off()) mm_limbs_prepare(&lj);  // int8 limbs + SDOT
+    if (od == D_I64 && !sdot && !lj.yl) {
         int64_t nb_ = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
+        int rows8 = small_int(b->dtype) && b->rank >= 2 && nb_ != 1 && b->stride[b->rank - 1] == 1;  // int8 rows: as is
         if (a->dtype != D_I64) a = rt_t_cast(a, D_I64);
-        if (b->dtype != D_I64 || (nb_ != 1 && b->rank >= 2 && b->stride[b->rank - 1] != 1)) b = rt_t_cast(b, D_I64);
+        if (!rows8 && (b->dtype != D_I64 || (nb_ != 1 && b->rank >= 2 && b->stride[b->rank - 1] != 1)))
+            b = rt_t_cast(b, D_I64);
     }
     mm_t j = {a, b, NULL, a->rank >= 2 ? a->shape[a->rank - 2] : 1, K, b->rank >= 2 ? b->shape[b->rank - 1] : 1, 1,
               a->rank, b->rank};
@@ -1273,14 +2358,28 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
     for (int64_t d = 0; d < j.nb; d++) shape[r++] = j.bshape[d];
     if (a->rank >= 2) shape[r++] = j.M;
     if (b->rank >= 2) shape[r++] = j.N;
-    tensor_t *o = new_like_shape(od, r ? r : 1, r ? shape : (int64_t[]){1});
+    tensor_t *o = new_like_shape(r && to >= 0 ? to : od, r ? r : 1, r ? shape : (int64_t[]){1});
     if (!r) o->rank = 0;
     j.o = o;
+    j.yl = lj.yl;
+    j.lb = lj.lb;
+    j.yd = lj.yd;
+    j.amax = lj.amax;
     int64_t rows = j.batches * j.M;
     mm_job m = {&j, rows, 65536 / (j.N * (K + 1) + 1) + 1};
     if (rows && j.N) rt_kernel_par((rows + m.per - 1) / m.per, rows * j.N * (K + 1), &m, mm_item);
     if (!r) return elem_slot(o, o->data);
     return (int64_t)o;
+}
+
+int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) { return matmul(a, b, -1); }
+
+// cast(a @ b, d) for an integer product and d trit / int8 / int16 / int32 (tern/tensor_types.py): rows are
+// computed exactly in int64 and stored saturated, so no (m, n) int64 tensor is made.
+tensor_t *rt_t_matmul_to(const tensor_t *a, const tensor_t *b, int64_t d) {
+    if (is_f(a->dtype) || is_f(b->dtype) || d == D_I64 || is_f(d) || is_q(d) || a->rank + b->rank < 3)
+        FAIL("internal: rt_t_matmul_to");
+    return (tensor_t *)matmul(a, b, d);
 }
 
 // ---------------------------------------------------------------- files: .npy, .npz#name, .t5[#name]
@@ -1409,6 +2508,7 @@ static tensor_t *t5_load(const unsigned char *b, size_t size, const char *file, 
 
 // load_tensor(path, dtype, rank): integer data must fit the dtype (floats convert by the cast rules)
 tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
+    if (d == D_I128) FAIL("load_tensor() is not defined on int128 tensors");
     char file[1024];
     const char *name = NULL, *hash = strrchr(path, '#');
     snprintf(file, sizeof file, "%s", path);
@@ -1471,6 +2571,7 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
 }
 
 void rt_t_save(const char *path, const tensor_t *t) {
+    if (t->dtype == D_I128) FAIL("save_tensor() is not defined on int128 tensors");
     const tensor_t *c = dense(t);
     static const char *descr[] = {"|i1", "|i1", "<i2", "<i4", "<i8", "<f4", "<f8"};
     char header[400], shape[300] = "";
@@ -1504,7 +2605,8 @@ void rt_t_save(const char *path, const tensor_t *t) {
 // to an integer, an empty result): the compiled code then runs the ops one by one, which
 // reports the error at the right operator.
 
-enum { F_NEG = 16, F_ROT, F_ABS, F_SIGN, F_RSHR = 32, F_SHL, F_CLAMP = 40, F_CAST = 48 };
+enum { F_NEG = 16, F_ROT, F_ABS, F_SIGN, F_ISQRT, F_BITLEN, F_IEXP, F_RSHR = 32, F_SHL, F_CLAMP = 40, F_WHERE, F_CAST = 48,
+       F_LT = 56, F_LE, F_GT, F_GE, F_EQ, F_NE };
 #define FMAX 40
 
 typedef struct {
@@ -1513,6 +2615,9 @@ typedef struct {
     opnd_t in[FMAX];
     opnd_t out;
     _Atomic int failed;
+    int64_t red, per;  // a trailing reduction over the last axis (rt_t_fused_reduce: 0 sum, 1 max, 2 min, 4 int128
+                       // sum), else -1
+    uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX];  // per slot, from fz_plan
 } fz_t;
 
 typedef union { int64_t i[SEG]; double f[SEG]; } frow_t;
@@ -1526,14 +2631,46 @@ static inline void fix_f(int64_t d, double *v, int64_t m) {
     if (d == D_F32) for (int64_t i = 0; i < m; i++) v[i] = (float)v[i];
 }
 
-// one run: n elements starting at the given operand pointers (k = last axis)
+// Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is its
+// operand's row (src). A slot is constant along a run when it is an input broadcast along the last axis
+// (a scalar, a per-row column) or an op of constant slots: computed in a run's first chunk only. The last
+// op, a cast to the stored dtype, is left to the store's saturation. w32: the slot's values fit int32 (a
+// narrow integer dtype), so a product of two such slots is one 32 x 32 -> 64 multiply.
+static void fz_plan(fz_t *j) {
+    const int64_t *ins = j->prog + 2 + j->n_in;
+    int64_t k = j->rank - 1, n_in = j->n_in;
+    for (int64_t i = 0; i < n_in; i++) {
+        int64_t d = j->in[i].d;
+        j->src[i] = (uint8_t)i, j->alias[i] = 0, j->cst[i] = j->in[i].st[k] == 0, j->w32[i] = !is_f(d) && d != D_I64;
+    }
+    for (int64_t q = 0; q < j->n_ins; q++) {
+        const int64_t *c = ins + 6 * q;
+        int64_t sl = n_in + q, s = c[5], d = c[1];
+        int icast = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d);
+        j->cst[sl] = j->cst[c[2]] && (c[3] < 0 || j->cst[c[3]]) && (c[4] < 0 || j->cst[c[4]]);
+        j->alias[sl] = icast && ((dlo(d) <= dlo(s) && dhi(s) <= dhi(d)) || (q == j->n_ins - 1 && j->red < 0));
+        j->src[sl] = j->alias[sl] ? j->src[c[2]] : (uint8_t)sl;
+        j->w32[sl] = j->alias[sl] ? j->w32[c[2]] : !is_f(d) && d != D_I64;
+    }
+}
+
+// one run: n elements starting at the given operand pointers (k = last axis). With a reduction, a run
+// is a whole row: its values are folded in order (as rt_t_reduce does) and the result stored at opp.
 static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     const int64_t *prog = j->prog, *ins = prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
     frow_t row[j->n_in + j->n_ins];  // (a VLA: only the slots in use)
+    frow_t *rp[FMAX];
+    const uint8_t *cst = j->cst, *alias = j->alias + n_in, *w32 = j->w32;
+    for (int64_t sl = 0; sl < n_in + j->n_ins; sl++) rp[sl] = &row[j->src[sl]];
+    uint64_t isum = 0;
+    u128 wsum = 0;  // red 4: the exact sum into int128
+    int64_t iext = 0;
+    double facc = 0.0;
     for (int64_t s0 = 0; s0 < n; s0 += SEG) {
         int64_t m = n - s0 < SEG ? n - s0 : SEG;
         for (int64_t i = 0; i < n_in; i++) {
+            if (s0 && cst[i]) continue;
             const char *p = ip[i] + s0 * j->in[i].st[k];
             if (is_f(j->in[i].d)) gather_f(&j->in[i], k, p, m, row[i].f);
             else gather_i(&j->in[i], k, p, m, row[i].i);
@@ -1541,7 +2678,8 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
         for (int64_t q = 0; q < j->n_ins; q++) {
             const int64_t *c = ins + 6 * q;
             int64_t op = c[0], d = c[1];
-            frow_t *r = &row[n_in + q], *A = &row[c[2]], *B = c[3] >= 0 ? &row[c[3]] : NULL, *Cc = c[4] >= 0 ? &row[c[4]] : NULL;
+            if (alias[q] || (s0 && cst[n_in + q])) continue;
+            frow_t *r = rp[n_in + q], *A = rp[c[2]], *B = c[3] >= 0 ? rp[c[3]] : NULL, *Cc = c[4] >= 0 ? rp[c[4]] : NULL;
             if (op == F_CAST) {
                 int64_t s = c[5];
                 if (is_f(s)) {
@@ -1569,8 +2707,18 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                 fix_i(d, r->i, m);
                 continue;
             }
+            if (op >= F_LT) {  // comparisons: operands of the source dtype, a 0 / 1 trit result
+                if (is_f(c[5])) cmp_f(op - F_LT, A->f, B->f, r->i, m);
+                else cmp_i(op - F_LT, A->i, B->i, r->i, m);
+                continue;
+            }
             if (is_f(d)) {
                 double *a = A->f, *b = B ? B->f : NULL, *o = r->f;
+                if (op == F_WHERE) {  // (the mask is an integer row)
+                    for (int64_t i = 0; i < m; i++) o[i] = A->i[i] ? b[i] : Cc->f[i];
+                    fix_f(d, o, m);
+                    continue;
+                }
                 switch (op) {
                     case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = a[i] + b[i]; break;
                     case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = a[i] - b[i]; break;
@@ -1602,9 +2750,13 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                 case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] - (uint64_t)b[i]); break;
                 case OP_MUL:
                     if (qb) for (int64_t i = 0; i < m; i++) o[i] = rshr_i(a[i] * b[i], qb);
+                    else if ((w32[c[2]] || (cst[c[2]] && a[0] == (int32_t)a[0])) &&
+                             (w32[c[3]] || (cst[c[3]] && b[0] == (int32_t)b[0])))  // (exact: |a b| < 2^62)
+                        for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(int32_t)a[i] * (int32_t)b[i];
                     else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
                     break;
                 case OP_DIV: case OP_FDIV:
+                    if (op == OP_FDIV && fdiv_const(a, b, o, m)) break;
                     for (int64_t i = 0; i < m; i++) {
                         if (b[i] == 0) { j->failed = 1; return; }
                         o[i] = op == OP_DIV ? bdiv_i(qb ? a[i] << qb : a[i], b[i]) : fdiv_i(a[i], b[i]);
@@ -1616,7 +2768,34 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                 case F_ROT: for (int64_t i = 0; i < m; i++) o[i] = (a[i] + 2) % 3 - 1; break;
                 case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = a[i] < 0 ? (int64_t)(0 - (uint64_t)a[i]) : a[i]; break;
                 case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = (a[i] > 0) - (a[i] < 0); break;
+                case F_ISQRT:
+                    for (int64_t i = 0; i < m; i++) {
+                        if (a[i] < 0) { j->failed = 1; return; }
+                        o[i] = isqrt_i(a[i]);
+                    }
+                    break;
+                case F_BITLEN: for (int64_t i = 0; i < m; i++) o[i] = bitlen_i(a[i]); break;
+                case F_IEXP:
+                    for (int64_t i = 0; i < m; i++)
+                        if (a[i] > 0) { j->failed = 1; return; }
+                    iexp_row(a, o, m);
+                    break;
+                case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : Cc->i[i]; break;
                 case F_RSHR: case F_SHL:
+                    if (cst[c[3]] && op == F_RSHR && b[0] >= 0) {  // one shift for the run
+                        int64_t sh = b[0];
+                        if (sh == 0) memcpy(o, a, sizeof(int64_t) * (size_t)m);
+                        else if (sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                        else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
+                        break;
+                    }
+                    if (cst[c[3]] && b[0] >= 0) {  // shl by one shift (shl_i; narrow: |a| < 2^31, saturated below)
+                        int64_t sh = b[0];
+                        if (d == D_I64 && sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                        else if (d == D_I64) for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << sh);
+                        else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << (sh > 32 ? 32 : sh));
+                        break;
+                    }
                     for (int64_t i = 0; i < m; i++) {
                         if (b[i] < 0) { j->failed = 1; return; }
                         o[i] = op == F_RSHR ? rshr_i(a[i], b[i]) : shl_i(a[i], b[i], d);
@@ -1634,10 +2813,39 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
             }
             fix_i(d, o, m);
         }
-        frow_t *res = &row[n_in + j->n_ins - 1];
+        frow_t *res = rp[n_in + j->n_ins - 1];
+        int64_t rd = ins[6 * (j->n_ins - 1) + 1];  // the program's result dtype
+        if (j->red >= 0) {  // fold this chunk into the row's accumulator (order and rounding of rt_t_reduce)
+            int64_t i0 = 0;
+            if (s0 == 0) {
+                if (is_f(rd)) facc = res->f[0];
+                else iext = res->i[0], isum = (uint64_t)res->i[0], wsum = (u128)(i128)res->i[0];
+                i0 = 1;
+            }
+            if (is_f(rd)) {
+                if (j->red == 0 && rd == D_F32) for (int64_t i = i0; i < m; i++) facc = (float)(facc + res->f[i]);
+                else if (j->red == 0) for (int64_t i = i0; i < m; i++) facc = facc + res->f[i];
+                else for (int64_t i = i0; i < m; i++) if (j->red == 2 ? res->f[i] < facc : res->f[i] > facc) facc = res->f[i];
+            } else if (j->red == 0) {
+                for (int64_t i = i0; i < m; i++) isum += (uint64_t)res->i[i];
+            } else if (j->red == 4) {
+                for (int64_t i = i0; i < m; i++) wsum += (u128)(i128)res->i[i];
+            } else if (j->red == 1) {
+                for (int64_t i = i0; i < m; i++) iext = res->i[i] > iext ? res->i[i] : iext;
+            } else {
+                for (int64_t i = i0; i < m; i++) iext = res->i[i] < iext ? res->i[i] : iext;
+            }
+            continue;
+        }
         int64_t os = j->out.st[k];
         if (is_f(j->out.d)) scatter_f(j->out.d, opp + s0 * os, os, m, res->f);
         else scatter_i(j->out.d, opp + s0 * os, os, m, res->i);
+    }
+    if (j->red >= 0) {
+        if (is_f(j->out.d)) st_f(j->out.d, opp, facc);
+        else if (j->red == 0) *(int64_t *)opp = (int64_t)isum;
+        else if (j->red == 4) { i128 w = (i128)wsum; memcpy(opp, &w, 16); }
+        else st_i(j->out.d, opp, iext);
     }
 }
 
@@ -1676,6 +2884,12 @@ static void fz_item(void *ctx, int64_t i) {
     fz_range(j, lo, hi);
 }
 
+static void fzr_item(void *ctx, int64_t i) {  // whole rows [i * per, ...): each folded by one thread, in order
+    fz_t *j = ctx;
+    int64_t n = j->shape[j->rank - 1], lo = i * j->per * n, hi = lo + j->per * n < j->size ? lo + j->per * n : j->size;
+    fz_range(j, lo, hi);
+}
+
 // shape of a broadcast of two shapes, 0 if they do not broadcast
 static int bshape(int64_t ra, const int64_t *a, int64_t rb, const int64_t *b, int64_t *rr, int64_t *out) {
     int64_t r = ra > rb ? ra : rb, tmp[TMAX];
@@ -1692,8 +2906,21 @@ static int bshape(int64_t ra, const int64_t *a, int64_t rb, const int64_t *b, in
 
 int64_t rt_t_gpu_fused(const int64_t *prog, const tensor_t *const *in, int64_t n_in, tensor_t *out);  // rt_gpu_lang.m
 
-tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) {
+static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red);
+
+tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) { return fused(prog, sp, -1); }
+
+// A fused elementwise program followed by a reduction over the last axis (red: 0 tsum, 1 tmax, 2 tmin, 4 the
+// exact sum into int128 of an integer program: tsum(cast(x, "int128"))),
+// without materializing the elementwise result: the same bits as rt_t_reduce of rt_t_fused. A rank-1
+// result has shape [1] (rt_t_first gives its element). NULL where rt_t_fused fails, and for empty rows.
+tensor_t *rt_t_fused_reduce(const int64_t *prog, const int64_t *sp, int64_t red) { return fused(prog, sp, red); }
+
+int64_t rt_t_first(const tensor_t *t) { return elem_slot(t, t->data); }
+
+static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     fz_t j = {prog, prog[0], prog[1]};
+    j.red = red;
     if (j.n_in + j.n_ins > FMAX) return NULL;
     const tensor_t *in[FMAX];
     int64_t ranks[FMAX], shapes[FMAX][TMAX];
@@ -1717,10 +2944,27 @@ tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) {
     j.size = 1;
     for (int64_t i = 0; i < j.rank; i++) j.size *= j.shape[i];
     if (!j.size || !j.rank) return NULL;
-    tensor_t *o = new_like_shape(ins[6 * (j.n_ins - 1) + 1], j.rank, j.shape);
+    int64_t rd = ins[6 * (j.n_ins - 1) + 1];
+    if (red >= 0) {  // the reduced result: one element per row, laid out like rt_t_reduce's
+        int64_t od = red == 4 ? D_I128 : red == 0 && !is_f(rd) ? D_I64 : rd, rs[TMAX] = {1}, rr = j.rank - 1;
+        for (int64_t i = 0; i < rr; i++) rs[i] = j.shape[i];
+        tensor_t *o = new_like_shape(od, rr ? rr : 1, rs);
+        for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+        fz_plan(&j);
+        j.out.p = o->data;
+        j.out.d = od;
+        for (int64_t i = 0; i < rr; i++) j.out.st[i] = o->stride[i] * esize(od);
+        j.out.st[j.rank - 1] = 0;
+        int64_t n = j.shape[j.rank - 1], rows = j.size / n;
+        j.per = (CHUNK + n - 1) / n;
+        rt_kernel_par((rows + j.per - 1) / j.per, j.size * j.n_ins, &j, fzr_item);
+        return j.failed ? NULL : o;
+    }
+    tensor_t *o = new_like_shape(rd, j.rank, j.shape);
     // every input broadcasts to the result's shape (each op's operands broadcast to it)
     if (rt_t_gpu_fused(prog, in, j.n_in, o)) return o;  // large integer work on the GPU (TERN_DEVICE), same bits
     for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+    fz_plan(&j);
     j.out = operand(o, j.rank, j.shape);
     rt_kernel_par((j.size + CHUNK - 1) / CHUNK, j.size * j.n_ins, &j, fz_item);
     return j.failed ? NULL : o;

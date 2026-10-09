@@ -16,6 +16,7 @@ integers only, written in tern. It assembles the batched forward + tape
 | checks, runs, MLX comparison, generation | `phase2/check_train_int.py` |
 | one-step gradient / update comparison with MLX | `phase2/grad_compare.py` |
 | tests | `tests/test_train_int.py` |
+| the same trainer written with tensors | `examples/train_int_tensor.tern` (ops: `examples/int_tensor.tern`; bit-exact, `exact --prog tensor`, `tests/test_train_int_tensor.py`; speed: tern/README.md "Tensors") |
 
 ## One step
 

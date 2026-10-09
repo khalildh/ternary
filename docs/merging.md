@@ -10,13 +10,22 @@ uv run python scripts/check.py               # full: tests, GC-stress tests, for
 uv run python scripts/check.py --quick       # only the normal pytest run (fast iteration)
 uv run python scripts/check.py --no-bench    # skip benchmarks
 uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
+uv run python scripts/check.py --full-stress # GC-stress every test, not only those running compiled code
 uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
 ```
 
 Steps, each printing one `PASS` / `FAIL` / `SKIP` line:
 
 1. `pytest -q tests` (parallel via xdist): counts and duration.
-2. The same with `TERN_GC_STRESS=1` (collect on every allocation in compiled programs).
+2. The same with `TERN_GC_STRESS=1` (collect on every allocation in compiled programs), on the
+   tests that can be affected: only the compiled runtime reads `TERN_GC_STRESS`, so the normal
+   pass records which tests run a compiled program (`tests/conftest.py` classifies every
+   subprocess a test or its fixtures start: an executable containing the string
+   `TERN_GC_STRESS`, a `python -m tern.compiler` / other non-interpreter Python command, a shell
+   or script; build tools and `python -m tern` don't count), and the stress pass deselects the
+   rest, plus the tests whose compiled runs all set `TERN_GC_STRESS` themselves. A test missing
+   from the record (new, renamed) stays in. If the normal pass fails, or with `--full-stress`,
+   every test runs under stress.
 3. Forward check: `examples/forward.tern` compiled natively, run on `data/check/forward/`
    (outputs go to a temp dir; the data dir is only read), its 20 tokens compared with
    `tests/data/forward_tokens_ref.npy` (the interpreter's output). SKIP if the data is missing:
@@ -31,6 +40,11 @@ Steps, each printing one `PASS` / `FAIL` / `SKIP` line:
 The exit code is 1 if any step FAILs. Regression warnings don't fail the check, because the
 machine is shared (MLX training on the GPU, other agents on the CPU) and timings are noisy:
 rerun once, and investigate if a slowdown persists. Every subprocess has a hard timeout.
+
+Compiled test programs come from a cache of linked executables keyed by their assembly and
+runtime objects (tern/README.md "Build caches"), so the stress pass and later runs skip most
+links; a compiler or runtime change can't be served a stale binary. `TERN_NO_BINARY_CACHE=1`
+turns it off.
 
 `benchmarks/history.jsonl` uses git's `union` merge driver (`.gitattributes`), so lines appended
 on different branches merge without conflicts.
@@ -62,7 +76,7 @@ Paste into agent instructions:
 > (tern/modules.py) about it; if you add or change language features, update docs/LANGUAGE.md
 > (its code blocks run as tests). Report what conflicted and how you resolved it. Then
 > run `uv run python scripts/check.py --no-history` in your
-> worktree (`--quick` while iterating; the full run takes under a minute on an idle machine).
+> worktree (`--quick` while iterating; the full run takes about a minute on an idle machine).
 > If `data/` is missing, run `ln -s /Volumes/PRO-G40/Code/ternary/data data` first and don't
 > commit the symlink. Every step must be PASS or SKIP; include the final `RESULT:` line and any
 > `WARN regression` lines in your report. Never push, and never merge into `main` yourself: the
