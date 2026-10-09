@@ -35,31 +35,49 @@ let THRESH = load_tensor(MP + "#thresh", "float32", 1)[0]
 let DH = D / H
 let SQRT_D = sqrt(float(D))
 
+# A projection: float32 weights, and (TRIADIC_W8=1) their int8 copy with a scale per output row; the product
+# is then int8 weights x int8 activations (one absmax scale per vector), exact in int64, rescaled once.
+let W8 = has_env("TRIADIC_W8")
+type Lin = { w: tensor[float32, 2], q: tensor[int8, 2], s: tensor[float32, 1] }
+fn mk_lin(w: tensor[float32, 2]) -> Lin {
+    let rmax = max(tmax(abs(w)), 0.000000000000000000000000000001)
+    return Lin { w: w, q: cast(w * reshape(127.0 / rmax, [len(w), 1]), "int8"), s: rmax * (1.0 / 127.0) }
+}
+fn lin(name) { return mk_lin(w2(name)) }
+
 let E = w2("embed.weight")                 # (V, D), tied with the output head
-let E_KX = w2("embed_to_kx.weight")        # (H*DK, D): write key x of token t
-let E_KY = w2("embed_to_ky.weight")        # (H*DK, D): write key y of token t-1
-let E_F = w2("embed_to_f.weight")          # (FK, D): the FFN's x axis
+let E_KX = lin("embed_to_kx.weight")        # (H*DK, D): write key x of token t
+let E_KY = lin("embed_to_ky.weight")        # (H*DK, D): write key y of token t-1
+let E_F = lin("embed_to_f.weight")          # (FK, D): the FFN's x axis
 let NORM = w1("norm.weight")
+let HEAD = mk_lin(E)                      # the tied head as a projection: logits = h · Eᵀ
 
 type Layer = {
-    attn_norm: tensor[float32, 1], qx: tensor[float32, 2], qy: tensor[float32, 2], v: tensor[float32, 2],
-    b_w: tensor[float32, 2], b_b: tensor[float32, 1], o_norm: tensor[float32, 1], o: tensor[float32, 2],
-    mlp_norm: tensor[float32, 1], y: tensor[float32, 2], c: tensor[float32, 2]
+    attn_norm: tensor[float32, 1], qx: Lin, qy: Lin, v: Lin,
+    b_w: Lin, b_b: tensor[float32, 1], o_norm: tensor[float32, 1], o: Lin,
+    mlp_norm: tensor[float32, 1], y: Lin, c: tensor[float32, 2]
 }
 let LAYERS = []
 for l in 0..NL {
     let p = format("layers.{}.", l)
     push(LAYERS, Layer {
-        attn_norm: w1(p + "attn_norm.weight"), qx: w2(p + "attn.qx_proj.weight"), qy: w2(p + "attn.qy_proj.weight"),
-        v: w2(p + "attn.v_proj.weight"), b_w: w2(p + "attn.b_proj.weight"), b_b: w1(p + "attn.b_proj.bias"),
-        o_norm: w1(p + "attn.o_norm.weight"), o: w2(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
-        y: w2(p + "mlp.y_proj.weight"), c: w2(p + "mlp.C")
+        attn_norm: w1(p + "attn_norm.weight"), qx: lin(p + "attn.qx_proj.weight"), qy: lin(p + "attn.qy_proj.weight"),
+        v: lin(p + "attn.v_proj.weight"), b_w: lin(p + "attn.b_proj.weight"), b_b: w1(p + "attn.b_proj.bias"),
+        o_norm: w1(p + "attn.o_norm.weight"), o: lin(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
+        y: lin(p + "mlp.y_proj.weight"), c: w2(p + "mlp.C")
     })
 }
 
 # ---------------------------------------------------------------- the model's operations
 
-fn linear(x: tensor[float32, 1], w: tensor[float32, 2]) -> tensor[float32, 1] { return x @ transpose(w) }
+fn linear(x: tensor[float32, 1], L: Lin) -> tensor[float32, 1] {
+    if W8 {
+        let a = tmax(abs(x))
+        if a == 0.0 { return zeros("float32", [len(L.q)]) }
+        return cast(L.q @ cast(x * (127.0 / a), "int8"), "float32") * L.s * (a / 127.0)
+    }
+    return x @ transpose(L.w)
+}
 
 fn rmsnorm(x: tensor[float32, 1], g: tensor[float32, 1]) -> tensor[float32, 1] {   # nn.RMSNorm, eps 1e-5
     let ms = tsum(x * x) / float(len(x))
@@ -234,7 +252,7 @@ fn step(token) {
         }
     }
     LAST_X[0] = x
-    return rmsnorm(x, NORM) @ transpose(E)
+    return linear(rmsnorm(x, NORM), HEAD)
 }
 
 # Cross-entropy of `target` under the logits, and d loss / d logits (softmax - one-hot), float32.

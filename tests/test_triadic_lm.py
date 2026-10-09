@@ -4,7 +4,7 @@ is exported with triadic/export_lm.py; tern's greedy tokens equal MLX's and its 
 rounding; interpreted and compiled output are identical. Online cube writes (`triadic_lm DIR learn ...`)
 equal the numpy reference on MLX's per-token pieces (losses and the written cube). Integer memories
 (TRIADIC_INT=16: int32 cubes, take_wsum / scatter_wadd, stochastic rounding) stay within 0.01 of float, the
-same in both implementations."""
+same in both implementations; with int8 projections too (TRIADIC_W8=1) within 0.1."""
 
 import json
 import platform
@@ -113,6 +113,12 @@ def test_integer_memories(tmp_path):
         assert r.returncode == 0, r.stderr
         return r.stdout, np.load(out / "tern_learn.npy")
     _, flt = tern(0)
+    os.environ["TRIADIC_W8"] = "1"
+    try:
+        _, w8 = tern(16)
+    finally:
+        del os.environ["TRIADIC_W8"]
+    assert np.abs(w8 - flt).max() < 0.1, (w8, flt)
     text, got = tern(16)
     assert np.abs(got - flt).max() < 0.01, (got, flt)
     assert got[2] < got[0] - 0.05                    # learned with integer writes
