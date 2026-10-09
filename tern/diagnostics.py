@@ -289,6 +289,12 @@ HINTS = [
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"reached the end of its body without `return`", "every path through a function that returns a value must "
+                                                       "end in `return expr`: add a final `return` after the last if / while."),
+    (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "
+                                 "`x == x` (false for nan) and a bound before converting."),
+    (r"integer literal .* out of range", "ints are 40-trit: |n| <= INT_MAX = 6078832729528464400; use a float, "
+                                         "tfloat or decimal (`decimal(\"123...\")`) for larger numbers."),
     (r"(\S+)\(\) takes (\d+) arguments?, got (\d+)", "pass exactly the declared number of arguments; there are no "
                                                      "default or variadic parameters."),
     (r"cannot infer the type", "the compiler couldn't infer a type, often an empty list `[]` that is never "

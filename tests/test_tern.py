@@ -1,3 +1,4 @@
+import math
 import random
 
 import pytest
@@ -152,11 +153,15 @@ def test_float_semantics():
     assert ev("float(7)") == 7.0
 
 
+def test_float_division_by_zero_is_ieee():
+    assert ev("1.0 / 0.0") == math.inf and ev("-1.0 / 0.0") == -math.inf and ev("1.0 / -0.0") == -math.inf
+    assert math.isnan(ev("0.0 / 0.0"))
+
+
 @pytest.mark.parametrize("src, msg", [
     ("1 + 1.5", "between int and float"),
     ("1.5 % 2.0", "not defined on floats"),
     ("1.5 & 2.0", "not defined on floats"),
-    ("1.0 / 0.0", "division by zero"),
     ("[1, 2][2]", "out of range"),
     ("[1, 2][1.0]", "index must be an int"),
 ])

@@ -921,5 +921,25 @@ def check_exhaustive(arms, pos):
         raise TernError("non-exhaustive match on integers: add a _ arm", pos)
 
 
+def returns_value(func):
+    """Does fn `func` contain `return expr` (outside nested functions)? Such a function must not
+    reach the end of its body: that is a runtime error in both the interpreter and compiled code
+    (the compiler would otherwise have no value of the return type to give back)."""
+    def go(node):
+        if isinstance(node, Return) and node.value is not None:
+            return True
+        for v in vars(node).values():
+            for c in v if isinstance(v, list) else [v]:
+                c = c.body if isinstance(c, Arm) else c
+                if isinstance(c, Node) and not isinstance(c, Func) and go(c):
+                    return True
+        return False
+    return any(go(s) for s in func.body.stmts)
+
+
+def fell_off_msg(name):
+    return f"{name}() reached the end of its body without `return`, but returns a value on other paths"
+
+
 def parse(src, file=None):
     return Parser(src, file).program()
