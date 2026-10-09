@@ -25,13 +25,14 @@ TERN_GC_STRESS=1 uv run pytest -q tests          # collect on every allocation i
 
 Loop for writing a program: write → `tern.check` (fix every error; read the hint) → run in the
 interpreter → run compiled → compare outputs. A program must behave the same in both.
-(`tern.check` runs only the type checker: a few code-generation errors, such as more than 8
-call arguments or floats in a `gpu parallel for`, appear only when compiling.)
+(`tern.check` runs the type checker and code generation, so it reports every compile error,
+including more than 8 arguments, floats in a `gpu parallel for` and missing `extern` symbols.)
 
 ## Pitfalls (the ones that bite most)
 
-- Comments are `#`. One statement per line; **no line continuation** inside `( )`, `[ ]` or
-  after an operator. `} else {` on one line.
+- Comments are `#`. One statement per line. Newlines are ignored inside `( )` / `[ ]` (trailing
+  commas OK) and after an operator ending a line (`a +⏎ b`); a line **starting** with an operator
+  does not continue. `} else {` on one line. `()` is the unit value.
 - `if` / `while` take **logic** only (`true`/`false`); no truthiness (`n != 0`). `unknown` as a
   condition is a runtime error → `match`.
 - `a <=> b` is a **trit** `'-' '0' '+'`, for `match`; not a condition, not an int.
@@ -51,7 +52,7 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - Strings are UTF-8 **bytes**: `+`, comparisons, `len`/`s[i]` (an int byte), `substr`, `str(x)`,
   `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
 - Compiled code can't `print`/`str` a list (print elements). Functions return only via
-  `return expr`; compiled calls take at most 8 arguments.
+  `return expr`; every compiled call (to any function) passes at most 8 arguments.
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
   `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
   capture mutable variables or lists (pass them as arguments).

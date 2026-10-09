@@ -87,7 +87,7 @@ class Field(Node):
 
 @dataclass
 class Arm:
-    pattern: object  # ("trit", v) | ("logic", v) | ("int", v) | ("wild",), or a pattern node below
+    pattern: object  # ("trit", v) | ("logic", v) | ("int", v) | ("unit", None) | ("wild",), or a pattern node below
     body: Node
     guard: Node | None = None  # `pat if cond => body`
 
@@ -375,6 +375,10 @@ class Parser:
             raise TernError(f"expected {want!r}, got {got!r}", self.tok.pos)
         return self.advance()
 
+    def peek_op(self, ahead, op):
+        t = self.toks[min(self.i + ahead, len(self.toks) - 1)]
+        return t.kind == "op" and t.value == op
+
     def skip_newlines(self):
         while self.at("newline") or self.at_op(";"):
             self.advance()
@@ -459,6 +463,8 @@ class Parser:
         if self.at_op("("):
             self.advance()
             items = self.comma_list(")", self.type_expr)
+            if not items:  # `()`: the unit type
+                return TyName(t.pos, "unit", [])
             if len(items) != 1 and len(items) < 2:
                 raise TernError("a tuple type needs at least two items", t.pos)
             return items[0] if len(items) == 1 else TyTuple(t.pos, items)
@@ -576,6 +582,8 @@ class Parser:
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()
+            if isinstance(value, Literal) and value.value is None:
+                value = None  # `return ()` is `return`
             return Return(t.pos, value)
         if self.at("keyword", "if"):
             return self.if_statement()
@@ -885,12 +893,19 @@ class Parser:
             return Name(t.pos, t.value)
         if self.at_op("("):
             self.advance()
+            if self.at_op(")"):  # `()`: the unit value
+                self.advance()
+                return Literal(t.pos, None)
             e = self.expression()
-            if self.at_op(","):  # a tuple (a, b, ...)
+            if self.at_op(","):  # a tuple (a, b, ...), trailing comma allowed
                 items = [e]
-                while self.at_op(","):
+                while self.at_op(",") and not self.peek_op(1, ")"):
                     self.advance()
                     items.append(self.expression())
+                if self.at_op(","):
+                    self.advance()
+                if len(items) < 2:
+                    raise TernError("a tuple needs at least two items: write (a, b), or (a) for grouping", t.pos)
                 self.expect("op", ")")
                 return TupleLit(t.pos, items)
             self.expect("op", ")")
@@ -971,8 +986,8 @@ class Parser:
         if general and self.at_op("("):
             self.advance()
             items = self.comma_list(")", lambda: self.pattern(general=True))
-            if not items:
-                raise TernError("empty pattern", t.pos)
+            if not items:  # `()`: matches the unit value
+                return ("unit", None)
             return items[0] if len(items) == 1 else PTuple(t.pos, items)
         if t.kind == "trit":
             self.advance()

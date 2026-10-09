@@ -65,6 +65,7 @@ import argparse
 import functools
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -340,6 +341,8 @@ class Checker:
         "tvec_any": ([TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
+        # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
+        **{f"bit_{op}": ([INT, INT], INT) for op in ("and", "or", "xor", "shl", "shr")},
         # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
         "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
@@ -717,7 +720,7 @@ class Checker:
                     self.global_vars.setdefault(v.name, TVar())
         for s in prog.stmts:
             for decl in s.fns if isinstance(s, P.Extern) else []:
-                ffi.check_decl(decl)
+                ffi.resolve(decl, s.lib, s.framework)  # a missing library / C symbol: error at the declaration, as interpreted
                 if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
                     raise TernError(f"{decl.name!r} is already defined", decl.pos)
                 self.externs[decl.name] = decl
@@ -1038,7 +1041,7 @@ class Checker:
             case ("wild",):
                 pass
             case (lit, _):
-                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT}[lit], getattr(pat, "pos", None))
+                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[lit], getattr(pat, "pos", None))
             case P.PVar(name=name):
                 self.define(name, t, pat)
             case P.PTuple(items=items, pos=pos):
@@ -1537,6 +1540,8 @@ class Checker:
 
     def _expr(self, node):
         match node:
+            case P.Literal(value=None):  # `()`
+                return UNIT
             case P.Literal(value=v, pos=pos):
                 if isinstance(v, bool) or not isinstance(v, (int, float, str)):
                     raise TernError(f"the compiler does not support {type(v).__name__} values yet", pos)
@@ -1591,6 +1596,8 @@ class Checker:
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
+                if op in ("+", "-", "*", "/") and {find(lt), find(rt)} == {FVEC, FLOAT}:
+                    return FVEC  # elementwise with a scalar (either side), as in the interpreter
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
                     self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
@@ -1653,7 +1660,7 @@ class Checker:
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
                     if arm.pattern[0] != "wild":
-                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT}[arm.pattern[0]], pos)
+                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[arm.pattern[0]], pos)
                     proven = okvar is not None and arm.pattern == ("logic", 1) and not any(
                         isinstance(n, (P.Assign, P.Let, P.Func)) and n.name == okvar for n in walk(arm.body))
                     if proven:
@@ -1863,16 +1870,7 @@ def own_nodes(node):
                 yield from own_nodes(c)
 
 
-def walk(node):
-    yield node
-    for v in vars(node).values():
-        for c in v if isinstance(v, list) else [v]:
-            if isinstance(c, P.Arm):
-                if c.guard is not None:
-                    yield from walk(c.guard)
-                yield from walk(c.body)
-            elif isinstance(c, P.Node):
-                yield from walk(c)
+walk = parallel.walk  # every node, pre-order
 
 
 # ----------------------------------------------------------- codegen
@@ -2010,7 +2008,7 @@ class DataGen:
         """Tests [(path, "tag" | "eq", value)] and bindings [(PVar, path)] for pat at path
         (a tuple of byte offsets to load through, starting from the subject)."""
         match pat:
-            case ("wild",):
+            case ("wild",) | ("unit", _):  # unit has one value: nothing to test
                 pass
             case (_, v):
                 tests.append((path, "eq", v))
@@ -3146,6 +3144,8 @@ class CodeGen(DataGen):
             self.emit(*mov_imm("x0", c))
             return
         match node:
+            case P.Literal(value=None):  # `()`: unit is 0
+                self.emit("mov x0, #0")
             case P.Literal(value=v):
                 if isinstance(v, str):
                     self.string(v)
@@ -3248,7 +3248,12 @@ class CodeGen(DataGen):
                     self.emit("bl _rt_trot")
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
-                if t in (INT, TRIT, LOGIC):
+                if {t, self.type(right)} == {FVEC, FLOAT}:  # vector with a scalar: rt_fvec_scalar(op, a, b, scalar_left)
+                    a, b, rc = self.operands(left, right)
+                    self.normalize(a, b, rc)
+                    self.emit("mov x2, x1", "mov x1, x0", f"mov x0, #{ord(op)}", f"mov x3, #{int(t == FLOAT)}",
+                              "bl _rt_fvec_scalar")
+                elif t in (INT, TRIT, LOGIC):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
@@ -3656,7 +3661,7 @@ class CodeGen(DataGen):
                 "reserve": ["bl _rt_list_reserve", "mov x0, #0"],
                 "str_len": ["bl _rt_str_len"],
                 "byte": ["ldrb w0, [x0, x1]"],
-                "str_slice": ["bl _rt_str_slice_raw"],
+                "str_slice": ["bl _rt_prim_str_slice"],
                 "str_concat": ["bl _rt_str_concat"],
                 "fail": ["bl _rt_error"],
             }[name])
@@ -3780,7 +3785,7 @@ class CodeGen(DataGen):
         end = self.new_label("endmatch")
         arms = [self.new_label("arm") for _ in node.arms]
         for arm, label in zip(node.arms, arms):
-            if arm.pattern[0] == "wild":
+            if arm.pattern[0] in ("wild", "unit"):
                 self.emit(f"b {label}")
                 break
             self.compare("x0", None, arm.pattern[1])
@@ -4116,12 +4121,27 @@ def build(src, out, path=None, debug=False):
             obj = Path(tmp) / "prog.o"
             subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
             s = obj
-        subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
-                        *(a for f in FRAMEWORKS for a in ("-framework", f)),
-                        *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
+        prog = load_program(src, path)  # imported modules' extern libraries too
+        cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
+               *ffi.link_flags(prog)]  # extern libraries
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            link_error(r, cmd, prog)
         if debug:
             subprocess.run(["dsymutil", str(out)], check=True)
     return asm
+
+
+def link_error(r, cmd, prog):
+    """A failed link: an undefined symbol that an extern declares is reported like the interpreter
+    reports it (normally the checker's dlsym already caught it); anything else is re-raised."""
+    undefined = set(re.findall(r'"_(\w+)", referenced from', r.stderr))
+    for s in prog.stmts:
+        for decl in s.fns if isinstance(s, P.Extern) else []:
+            if decl.name in undefined:
+                raise TernError(f"cannot find C function {decl.name!r}", decl.pos)
+    sys.stderr.write(r.stderr)
+    raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
 
 
 def main():

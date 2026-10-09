@@ -261,3 +261,36 @@ void rt_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t
     rt_par_check_alias(desc, ctx);
     rt_par_run_cpu(fn, ctx, lo, hi);
 }
+
+// ---------------------------------------------------------------- binary bit operations
+// bit_and / bit_or / bit_xor / bit_shl / bit_shr (docs/LANGUAGE.md section 13): the 64-bit two's
+// complement operation on the ints (every tern int fits in 64 bits), the result reduced into the
+// 40-trit range like + (tern/interp.py bit_builtins; tern/msl.py t_wrap64 on the GPU).
+
+static int64_t wrap64(int64_t r) {
+    const int64_t TM = 6078832729528464400LL;      // INT_MAX = (3^40 - 1) / 2
+    const uint64_t MOD3 = 12157665459056928801ULL; // 3^40
+    if (r > TM) return (int64_t)((uint64_t)r - MOD3);
+    if (r < -TM) return (int64_t)((uint64_t)r + MOD3);
+    return r;
+}
+
+static void bit_shift_check(const char *name, int64_t k) {
+    if (k < 0 || k > 63) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "%s: shift %lld out of range 0..63", name, (long long)k);
+        rt_error(msg);
+    }
+}
+
+int64_t rt_bit_and(int64_t a, int64_t b) { return wrap64(a & b); }
+int64_t rt_bit_or(int64_t a, int64_t b) { return wrap64(a | b); }
+int64_t rt_bit_xor(int64_t a, int64_t b) { return wrap64(a ^ b); }
+int64_t rt_bit_shl(int64_t a, int64_t k) {
+    bit_shift_check("bit_shl", k);
+    return wrap64((int64_t)((uint64_t)a << k));
+}
+int64_t rt_bit_shr(int64_t a, int64_t k) {
+    bit_shift_check("bit_shr", k);
+    return a >> k;
+}

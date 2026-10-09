@@ -116,7 +116,7 @@ const char *rt_str_slice(const char *s, int64_t lo, int64_t hi) {  // s[lo..hi]:
 // join, replace, trim, starts_with, ends_with, contains, find, try_find are in tern/std/strings.tern
 
 // prim.str_slice: bytes a..b (not checked: the std code passes 0 <= a <= b <= strlen(s))
-const char *rt_str_slice_raw(const char *s, int64_t a, int64_t b) { return str_new(s + a, (size_t)(b - a)); }
+const char *rt_prim_str_slice(const char *s, int64_t a, int64_t b) { return str_new(s + a, (size_t)(b - a)); }
 
 // prim.str_concat: the strings of a list, concatenated in one allocation
 const char *rt_str_concat(const list_t *parts) {

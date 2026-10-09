@@ -41,6 +41,22 @@ int64_t rt_kernel_threads(void);
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), rt_error(errbuf))
 
+// GPU routing (tern/rt_metal.m, docs/gpu_training.md): with TERN_DEVICE=gpu / auto, matvec_t and
+// outer_acc8 run on the GPU (exact integer kernels: the same sums, bit-identical).
+int rt_gpu_route(int64_t work, int64_t min_work);
+ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
+typedef struct rt_gemm_job {  // must match tern/rt_metal.m
+    int kind;
+    const int64_t *A;
+    const void *B;
+    const int64_t *S;
+    int64_t *C;
+    int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
+} rt_gemm_job;
+int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
+#define GPU_MIN_MT ((int64_t)1 << 26)  // break-even work for TERN_DEVICE=auto (docs/gpu_training.md)
+#define GPU_MIN_O8 ((int64_t)1 << 27)
+
 static ints_t *ints_new(int64_t len) {
     ints_t *x = rt_alloc_atomic_zeroed(sizeof *x + sizeof(int64_t) * (len ? len : 1));
     x->len = len;
@@ -171,6 +187,12 @@ static int8_t *ints_to_int8(const ints_t *x, const char *what) {
         FAIL("%s: values must be int8", what);
     }
     return d;
+}
+
+static void check_int8(const ints_t *x, const char *what) {  // ints_to_int8's check, no copy (GPU paths)
+    int64_t bad = 0;
+    for (int64_t i = 0; i < x->len; i++) bad |= (x->v[i] + 128) >> 8;
+    if (bad) FAIL("%s: values must be int8", what);
 }
 
 static int64_t tokens_of(const ints_t *x, int64_t n, const char *what) {
@@ -335,6 +357,10 @@ static void matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t 
 
 ints_t *rt_matvec_t(const trits_t *w, const ints_t *e) {
     int64_t T = tokens_of(e, w->rows, "matvec_t");
+    if (w->rows && w->cols && rt_gpu_route(T * w->rows * w->cols, GPU_MIN_MT)) {
+        check_int8(e, "matvec_t");
+        return rt_matmul_t_gpu(w, e);
+    }
     int8_t *e8 = ints_to_int8(e, "matvec_t");
     ints_t *dx = ints_new(T * w->cols);
     matvec_t_raw(w, e8, T, dx->v);
@@ -579,6 +605,15 @@ ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out) {
     int64_t T = tokens_of(E, out, "outer_acc8");
     if (X->len % T) FAIL("outer_acc8: activations of length %lld for %lld tokens", (long long)X->len, (long long)T);
     int64_t in = X->len / T;
+    if (out && in && rt_gpu_route(T * out * in, GPU_MIN_O8)) {
+        // dW[o][c] = sum_t E[t][o] X[t][c]: int8 products, int32 sums (as SDOT)
+        check_int8(E, "outer_acc8");
+        check_int8(X, "outer_acc8");
+        ints_t *y = ints_new(out * in);
+        rt_gemm_job g = {0, E->v, X->v, NULL, y->v, E->len, X->len, y->len, 0, out, in, T, 1, out, in, 1, in};
+        rt_gemm_gpu(&g, 1);
+        return y;
+    }
     int8_t *e = ints_to_int8(E, "outer_acc8"), *x = ints_to_int8(X, "outer_acc8");
     outer8_t p;
     outer8_prepare(&p, e, x, T, out, in);

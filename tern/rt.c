@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 
 typedef __int128 i128;
 
@@ -92,6 +94,35 @@ static void report(const tern_pos_t *p, const char *msg) {
 
 __attribute__((noinline)) void rt_error(const char *msg) {
     report(error_pos(__builtin_frame_address(0)), msg);
+}
+
+// Stack overflow on the main thread (deep recursion): a SIGSEGV / SIGBUS just below the stack,
+// handled on an alternate stack, becomes the interpreter's error "stack overflow (recursion too
+// deep)" instead of a bare crash. Any other fault keeps the default action.
+#define STACK_OVERFLOW_MSG "stack overflow (recursion too deep)"
+static char *main_stack_lo;
+
+static void on_fault(int sig, siginfo_t *info, void *ctx) {
+    (void)ctx;
+    char *a = (char *)info->si_addr;
+    if (main_stack_lo && a >= main_stack_lo - (1 << 20) && a < main_stack_lo + (64 << 10) &&
+        pthread_main_np())
+        report(NULL, STACK_OVERFLOW_MSG);
+    signal(sig, SIG_DFL);  // not an overflow: fault again with the default action
+}
+
+__attribute__((constructor)) static void install_overflow_handler(void) {
+    pthread_t t = pthread_self();
+    main_stack_lo = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+    static char alt[64 << 10];
+    stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0};
+    sigaltstack(&ss, NULL);
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
 }
 
 // For errors the interpreter reports without a position.
@@ -627,7 +658,14 @@ int64_t rt_fvec_len(const fvec_t *x) { return x->len; }
 int64_t rt_float_to_int(int64_t bits) {
     double d = nearbyint(bits_to_f(bits));  // round half to even, like Python's round()
     if (!isfinite(d)) rt_error("cannot convert a non-finite float to int");
-    return wrap((i128)d);
+    if (fabs(d) < 0x1p126) return wrap((i128)d);
+    // Beyond the i128 range (an exact integer m * 2^e): reduce m and 2^e modulo 3^40, exactly.
+    int e;
+    double f = frexp(fabs(d), &e);  // |d| = f * 2^e, 0.5 <= f < 1
+    unsigned __int128 mod = (unsigned __int128)MODULUS, r = (uint64_t)ldexp(f, 53) % mod, b = 2;
+    for (int k = e - 53; k > 0; k >>= 1, b = b * b % mod)
+        if (k & 1) r = r * b % mod;
+    return wrap(d < 0 ? -(i128)r : (i128)r);
 }
 
 // Python's repr(float): shortest round-trip digits, fixed notation for 1e-4 <= |x| < 1e16.
@@ -724,6 +762,34 @@ fvec_t *rt_fvec_binop(int64_t op, const fvec_t *a, const fvec_t *b) {
     case '-': for (int64_t i = 0; i < n; i++) o[i] = x0[i] - x1[i]; break;
     case '*': for (int64_t i = 0; i < n; i++) o[i] = x0[i] * x1[i]; break;
     default: for (int64_t i = 0; i < n; i++) o[i] = x0[i] / x1[i]; break;
+    }
+    return y;
+}
+
+// A float vector with a float scalar (raw f64 bits) on either side: v op s, or s op v if scalar_left.
+fvec_t *rt_fvec_scalar(int64_t op, int64_t a, int64_t b, int64_t scalar_left) {
+    const fvec_t *v = (const fvec_t *)(scalar_left ? b : a);
+    int64_t bits = scalar_left ? a : b;
+    double s;
+    memcpy(&s, &bits, sizeof s);
+    fvec_t *y = fvec_alloc(v->len);
+    const double *restrict x = v->v;
+    double *restrict o = y->v;
+    int64_t n = v->len;
+    if (scalar_left) {
+        switch (op) {
+        case '+': for (int64_t i = 0; i < n; i++) o[i] = s + x[i]; break;
+        case '-': for (int64_t i = 0; i < n; i++) o[i] = s - x[i]; break;
+        case '*': for (int64_t i = 0; i < n; i++) o[i] = s * x[i]; break;
+        default: for (int64_t i = 0; i < n; i++) o[i] = s / x[i]; break;
+        }
+    } else {
+        switch (op) {
+        case '+': for (int64_t i = 0; i < n; i++) o[i] = x[i] + s; break;
+        case '-': for (int64_t i = 0; i < n; i++) o[i] = x[i] - s; break;
+        case '*': for (int64_t i = 0; i < n; i++) o[i] = x[i] * s; break;
+        default: for (int64_t i = 0; i < n; i++) o[i] = x[i] / s; break;
+        }
     }
     return y;
 }
