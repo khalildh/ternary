@@ -30,8 +30,9 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 
 ## Pitfalls (the ones that bite most)
 
-- Comments are `#`. One statement per line; **no line continuation** inside `( )`, `[ ]` or
-  after an operator. `} else {` on one line.
+- Comments are `#`. One statement per line. Newlines are ignored inside `( )` / `[ ]` (trailing
+  commas OK) and after an operator ending a line (`a +⏎ b`); a line **starting** with an operator
+  does not continue. `} else {` on one line. `()` is the unit value.
 - `if` / `while` take **logic** only (`true`/`false`); no truthiness (`n != 0`). `unknown` as a
   condition is a runtime error → `match`.
 - `a <=> b` is a **trit** `'-' '0' '+'`, for `match`; not a condition, not an int.
@@ -41,7 +42,8 @@ call arguments or floats in a `gpu parallel for`, appear only when compiling.)
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).
 - No implicit numeric conversion (`1 + 1.5` is an error): `float(n)`, `int(x)` (rounds).
   No exponent float literals (`1e5` is an error).
-- `a[i] = v` works on lists / ints / floats; no `+=`, no lambdas. Loops: `while`,
+- `a[i] = v` works on lists / ints / floats (aliases see it) and tvec variables (value
+  semantics: rebinds v); slices `a[lo..hi]` (half-open, a new value); no `+=`, no lambdas. Loops: `while`,
   `for i in lo..hi` (half-open), `for x in xs` (list/ints/floats/tvec/str bytes; length taken at
   loop start), `break` / `continue` (statements, not in parallel bodies). Maps / sets are
   builtins (`map_new`, `map_set`, `map_get` → Option; no `m[k]`).
@@ -83,6 +85,10 @@ report the same results (LANGUAGE.md §25).
 - Layout: `tern/lexer.py` → `tern/parser.py` (AST) → `tern/interp.py` (reference semantics) and
   `tern/compiler.py` (Checker: type inference with let-polymorphism; CodeGen: ARM64 asm) +
   C runtimes `tern/rt*.c`. Diagnostics/hints: `tern/diagnostics.py`, CLI `tern/check.py`.
+- Builtins written in tern live in `tern/std/*.tern` (maps/sets, string utilities; the prelude
+  library is `tern/std/prelude.tern`): ONE implementation for both interpreter and compiler. Prefer
+  adding a builtin there (on the `prim.*` primitives) over writing it twice in C and Python —
+  tern/README.md "Standard library written in tern".
 - The interpreter defines the semantics; compiled output must match it exactly
   (`tests/test_compiler.py` is differential). Add a test for every behavior change.
 - Changing language behavior? Update `docs/LANGUAGE.md` (its ```tern blocks run in

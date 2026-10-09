@@ -12,7 +12,7 @@
 //
 // Mutable values crossing a task boundary (spawn arguments, messages, join results) are copied
 // as the compiler's copy descriptor for their static type says: lists, int / float vectors, and
-// maps / sets (tern/rt_map.c), and records, sum values and tuples holding them (at any depth), so tasks never share mutable state.
+// maps / sets (records of lists, tern/std/map.tern), and records, sum values and tuples holding them (at any depth), so tasks never share mutable state.
 //
 // Every object here lives on the collected heap. Blocking follows the protocol of
 // tern/rt_gc.c: before a thread blocks it becomes "safe" (rt_gc_enter_safe), and it leaves the
@@ -68,12 +68,12 @@ __asm__(
 //   {2, n, f0, ..., fn-1}     record / tuple: n slots, slot i copied with fi
 //   {3, k, c0, ..., ck-1}     sum type: word 0 is the tag t; ct = {n, f0, ...} for its n fields
 //   {4}, {5}                  int vector (ints), float vector (floats): a fresh copy
-//   {6, val}                  map / set: a new map with the same (immutable) keys, values copied with val
 // Descriptors of recursive types point at each other, so a tree of lists is copied node by node.
+// A map / set is the record Map { keys, vals, hashes, index, meta } of tern/std/map.tern: {2, 5, ...}
+// with a list descriptor per field (its keys are immutable, so only the key list itself is copied).
 
 typedef struct { int64_t len; int64_t *v; } vec_t;  // ints_t and fvec_t (tern/rt.c, tern/rt_par.c)
 void *rt_alloc_atomic(size_t n);
-void *rt_map_copy(const void *m, int64_t (*copy_val)(int64_t, const int64_t *), const int64_t *val);  // tern/rt_map.c
 
 static int64_t copy(int64_t v, const int64_t *d) {
     if (!d || !v) return v;
@@ -117,8 +117,6 @@ static int64_t copy(int64_t v, const int64_t *d) {
         if (x->len) memcpy(c->v, x->v, 8 * x->len);
         return (int64_t)c;
     }
-    case 6:
-        return (int64_t)rt_map_copy((const void *)v, copy, (const int64_t *)d[1]);
     }
     rt_error("internal error: bad copy descriptor");
     return 0;

@@ -585,6 +585,24 @@ void rt_list_push(list_t *l, int64_t v) {
     l->items[l->len++] = v;
 }
 
+// prim.list_truncate / prim.list_fill (tern/std/__init__.py): 0 <= n <= len, n >= 0 (not checked)
+void rt_list_truncate(list_t *l, int64_t n) {
+    if (n < l->len) memset(l->items + n, 0, (size_t)(l->len - n) * sizeof(int64_t));  // drop the references
+    l->len = n;
+}
+
+void rt_list_fill(list_t *l, int64_t n, int64_t v) {
+    if (l->len + n > l->cap) {
+        int64_t cap = l->cap ? l->cap : 8;
+        while (cap < l->len + n) cap *= 2;
+        int64_t *items = rt_alloc(cap * sizeof(int64_t));
+        if (l->len) memcpy(items, l->items, l->len * sizeof(int64_t));
+        l->items = items;
+        l->cap = cap;
+    }
+    for (int64_t i = 0; i < n; i++) l->items[l->len++] = v;
+}
+
 static void check_index(int64_t i, int64_t len) {
     if (i < 0 || i >= len) {
         snprintf(errbuf, sizeof errbuf, "index %lld out of range for length %lld", (long long)i, (long long)len);

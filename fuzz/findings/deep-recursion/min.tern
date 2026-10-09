@@ -1,0 +1,8 @@
+# Found by tern/fuzz (seed 180, --preset funcs: fz_twice(rec27, 243)); xfail in tests/test_fuzz_findings.py.
+# interpreter: Python RecursionError (not a tern error) at ~250 nested tern calls;
+# compiled: prints 400. Wrong side: interpreter.
+fn r(n) {
+    if n <= 0 { return 0 }
+    return r(n - 1) + 1
+}
+print(r(400))

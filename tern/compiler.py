@@ -76,6 +76,7 @@ from . import msl
 from . import parallel
 from . import ffi
 from . import parser as P
+from . import std as STD
 from .kernels import MATVEC_KERNEL
 from .modules import Linker
 from .runtime import INT_MAX, TernError
@@ -95,7 +96,6 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
-RUNTIME_MAP_C = Path(__file__).with_name("rt_map.c")  # maps and sets (insertion-ordered hash map)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -125,7 +125,7 @@ CONTAINERS = ("list", "chan", "task", "opt", "set")
 
 
 def MapT(key, val):
-    """map[k, v] and set[k] (tern/rt_map.c): pointers to an insertion-ordered hash map."""
+    """map[k, v] and set[k]: pointers to the std record Map[k, v] (tern/std/map.tern)."""
     return ("map", key, val)
 
 
@@ -413,6 +413,9 @@ class Checker:
         # polymorphism
         self.schemes = {}  # id(Func) -> Scheme, for every generalized function (qvars may be empty)
         self.insts = {}  # id(Name node) naming a function -> (Func node, {qvar: type} or None = same instance)
+        # builtin calls bound to a std tern function (tern/std): (Call node, std function name,
+        # argument types, result type); instantiated after inference (Checker.bind_std) into insts
+        self.std_calls = []
         self.fn_bindings = {}  # binding key -> nested Func node, for functions that may be generalized
         self.parent = {}  # id(Func) -> the enclosing Func node, or None
         self.fstack = []  # Func nodes being checked, innermost last
@@ -509,17 +512,22 @@ class Checker:
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
             elif t == TVEC:
-                if extra == "set":
-                    raise TernError("tvec values are immutable; element assignment is not supported", pos)
+                if extra == "set-expr":  # v[i] = t rebinds a variable (value semantics)
+                    raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
                 self.unify(ts[1], TRIT, pos)
             elif t == FVEC:
                 self.unify(ts[1], FLOAT, pos)
             elif t == STR:  # the UTF-8 byte at i
-                if extra == "set":
+                if extra in ("set", "set-expr"):
                     raise TernError("strings are immutable; element assignment is not supported", pos)
                 self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "slice":  # obj[lo..hi]: the same type
+            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
+                self.unify(ts[1], t, pos)
+            else:
+                raise TernError(f"cannot slice {show_type(t)}", pos)
         elif kind_ == "iter":  # for x in collection: x's type
             if isinstance(t, tuple) and t[0] == "list":
                 self.unify(ts[1], t[1], pos)
@@ -749,6 +757,8 @@ class Checker:
         self.solve()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
+        self.bind_std()
+        self.solve()
         for kind_, (t,), allowed, pos, what in self.deferred:
             if kind_ == "hash":
                 self.check_hashable(t, pos, what, None, set())
@@ -1029,7 +1039,7 @@ class Checker:
             case ("wild",):
                 pass
             case (lit, _):
-                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT}[lit], getattr(pat, "pos", None))
+                self.unify(t, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[lit], getattr(pat, "pos", None))
             case P.PVar(name=name):
                 self.define(name, t, pat)
             case P.PTuple(items=items, pos=pos):
@@ -1424,7 +1434,8 @@ class Checker:
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
                 ot, vt = self.expr(obj), self.expr(index)
                 self.unify(vt, INT, index.pos)
-                self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+                self.when_known("index", (ot, self.expr(value)), "set" if isinstance(obj, P.Name) else "set-expr",
+                                pos, "this element assignment")
             case P.For(var=var, lo=lo, hi=hi, body=body, pos=pos):
                 if hi is not None:
                     self.unify(self.expr(lo), INT, lo.pos)
@@ -1493,10 +1504,42 @@ class Checker:
         t = self._expr(node)
         self.types[id(node)] = t
         self.log(t)
+        if isinstance(node, P.Call) and isinstance(node.func, P.Name):
+            name = node.func.name
+            if name == "len":
+                name = "len.map"
+            if name in STD.BINDINGS and not self.bound(node.func.name) and node.func.name not in self.funcs:
+                if not (name == "join" and len(node.args) != 2):  # join(task) is the task join
+                    module, fn = STD.BINDINGS[name]
+                    self.std_calls.append((node, f"std.{module}.{fn}", [self.types[id(a)] for a in node.args], t))
         return t
+
+    def bind_std(self):
+        """Instantiate the std function of every builtin call bound to one (tern/std), now that the
+        argument types are known: the call is checked by the builtin's rules, then compiled as a call
+        to that instance. An opaque map[k, v] / set[k] is the std record Map[k, v] / Map[k, int]."""
+        def rep(t):
+            t = find(t)
+            if isinstance(t, tuple) and t[0] == "map":
+                return ("adt", "std.map.Map", (t[1], t[2]))
+            if isinstance(t, tuple) and t[0] == "set":
+                return ("adt", "std.map.Map", (t[1], INT))
+            return t
+        for node, fn, args, ret in self.std_calls:
+            if fn == "std.map.map_len" and kind(args[0]) not in MAPPY:
+                continue  # len of a list / str / vector
+            fnode = self.funcs[fn][2]
+            t = self.instantiate(node, fnode, self.schemes[id(fnode)])
+            if fn.startswith("std.map."):  # the map / set is the first argument (or the result)
+                args = [rep(args[0]), *args[1:]] if args else args
+                ret = rep(ret) if fn.endswith(("_new", "_of")) else ret
+            self.unify(t, FnT(args, ret), node.pos)
+        self.std_calls = []
 
     def _expr(self, node):
         match node:
+            case P.Literal(value=None):  # `()`
+                return UNIT
             case P.Literal(value=v, pos=pos):
                 if isinstance(v, bool) or not isinstance(v, (int, float, str)):
                     raise TernError(f"the compiler does not support {type(v).__name__} values yet", pos)
@@ -1510,6 +1553,12 @@ class Checker:
                 ot, result = self.expr(obj), TVar()
                 self.unify(self.expr(index), INT, index.pos)
                 self.when_known("index", (ot, result), None, pos, "this index")
+                return result
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                ot, result = self.expr(obj), TVar()
+                self.unify(self.expr(lo), INT, lo.pos)
+                self.unify(self.expr(hi), INT, hi.pos)
+                self.when_known("slice", (ot, result), None, pos, "this slice")
                 return result
             case P.Field(obj=obj, name=name, pos=pos):
                 ot, result = self.expr(obj), TVar()
@@ -1560,6 +1609,8 @@ class Checker:
                 for a in args:
                     self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "print")
                 return UNIT
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
+                return self.prim_call(name[5:], args, pos)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.ctor_info and not self.bound(name):
                 ft = find(self.expr(fname))
                 if not (isinstance(ft, tuple) and ft[0] == "fn"):
@@ -1605,7 +1656,7 @@ class Checker:
                 st, result = self.expr(subject), TVar()
                 for arm in arms:
                     if arm.pattern[0] != "wild":
-                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT}[arm.pattern[0]], pos)
+                        self.unify(st, {"trit": TRIT, "logic": LOGIC, "int": INT, "unit": UNIT}[arm.pattern[0]], pos)
                     proven = okvar is not None and arm.pattern == ("logic", 1) and not any(
                         isinstance(n, (P.Assign, P.Let, P.Func)) and n.name == okvar for n in walk(arm.body))
                     if proven:
@@ -1672,8 +1723,23 @@ class Checker:
         self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
 
+    def prim_call(self, name, args, pos):
+        """prim.<name>(...): the primitives the std modules are written on (tern/std/__init__.py)."""
+        a, b = TVar(), TVar()
+        params, ret = {
+            "hash": ([a], INT), "key_eq": ([a, a], LOGIC), "bit_and": ([INT, INT], INT), "len": ([ListT(a)], INT),
+            "push": ([ListT(a), a], UNIT), "list_truncate": ([ListT(a), INT], UNIT),
+            "list_fill": ([ListT(a), INT, a], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
+            "str_slice": ([STR, INT, INT], STR), "str_concat": ([ListT(STR)], STR), "fail": ([STR], b),
+        }[name]
+        if len(args) != len(params):
+            raise TernError(f"prim.{name}() takes {len(params)} arguments, got {len(args)}", pos)
+        for x, p in zip(args, params):
+            self.unify(self.expr(x), p, x.pos)
+        return ret
+
     def map_call(self, name, args, pos):
-        """Maps and sets (tern/maps.py, tern/rt_map.c): map[k, v] / set[k], k hashable."""
+        """Maps and sets (tern/std/map.tern): map[k, v] / set[k], k hashable."""
         arity = MAP_ARITY[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
@@ -1908,7 +1974,7 @@ class DataGen:
         """Tests [(path, "tag" | "eq", value)] and bindings [(PVar, path)] for pat at path
         (a tuple of byte offsets to load through, starting from the subject)."""
         match pat:
-            case ("wild",):
+            case ("wild",) | ("unit", _):  # unit has one value: nothing to test
                 pass
             case (_, v):
                 tests.append((path, "eq", v))
@@ -2046,7 +2112,7 @@ class DataGen:
 
     def hash_helper(self, t):
         """x0 = the hash of the map key in x19 (tuple / user type): the tag, then each field's hash
-        mixed in with rt_hash_mix (tern/rt_map.c). Consistent with eq_helper; callable from C."""
+        mixed in with rt_hash_mix (tern/rt_std.c). Consistent with eq_helper; callable from C."""
         shapes = self.layout(t)
         done = self.new_label("hdone")
         labels = [self.new_label("hctor") for _ in shapes]
@@ -2263,6 +2329,7 @@ class CodeGen(DataGen):
 
     # -- program
     def program(self, prog):
+        self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)
         globals_ = {}
         self.scopes = [globals_]
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
@@ -2305,6 +2372,8 @@ class CodeGen(DataGen):
         return self.desc_label(t, pos)
 
     def desc_label(self, t, pos):
+        if isinstance(t, tuple) and t[0] in MAPPY:  # the std record of lists (tern/std/map.tern): copied as one
+            t = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
         if not self.ck.deep_contains(t, MUTABLE_KINDS, pos, through=COPIED_THROUGH):
             return None
         if t in self.copy_descs:
@@ -2313,11 +2382,10 @@ class CodeGen(DataGen):
         sub = lambda c: self.desc_label(c, pos) or 0  # noqa: E731
         if t == INTS or t == FVEC:
             words = [4 if t == INTS else 5]
-        elif t[0] in ("list", "map", "set"):  # a map's keys are immutable (hashable): copy its values
-            words = [1 if t[0] == "list" else 6, 0]
+        elif t[0] == "list":
+            words = [1, 0]
             self.copy_rows.append((label, words))
-            if t[0] != "set":
-                words[1] = sub(self.ground(t[-1]))
+            words[1] = sub(self.ground(t[-1]))
             return label
         else:
             shapes = self.layout(t)
@@ -2397,9 +2465,9 @@ class CodeGen(DataGen):
         """_tern_pos_table: {return address, line, col, file} per call site (rt_error in tern/rt.c);
         _tern_pos_files: file names by number, NULL for the main file (its errors are "line:col: msg",
         an imported module's "file:line:col: msg", as the interpreter's)."""
-        # prelude call sites are left out, so an error inside a prelude function (a failed assert,
+        # prelude and std (tern/std) call sites are left out, so an error inside a prelude function (a failed assert,
         # slice bounds) is reported at the call that entered the prelude, as the interpreter does
-        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites if pos[2:] != (D.PRELUDE_FILE,)]
+        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites if not D.library_pos(pos)]
         names = sorted(self.files.items(), key=lambda kv: kv[1])
         out = [".section __TEXT,__cstring"]
         out += [f"l_posfile{no}: .asciz {asm_string(f)}" for f, no in names if f]
@@ -2801,7 +2869,14 @@ class CodeGen(DataGen):
                     return fold(op, a, b)
         return None
 
+    def shares_tvec(self, node):
+        """A load of a tvec variable that may keep a reference: clears the unique mark (tvec_borrows)."""
+        return (isinstance(node, P.Name) and node.name in self.ck.tvec_targets and id(node) not in self.ck.borrowed
+                and id(node) in self.ck.types and self.type(node) == TVEC)
+
     def reg_of(self, node):
+        if self.shares_tvec(node):
+            return None
         if isinstance(node, P.Name) and id(node) not in self.ck.forward_refs and not self.generic_ref(node):
             where = self.resolve(node.name)
             if where and where[0] == "reg":
@@ -2810,7 +2885,8 @@ class CodeGen(DataGen):
 
     def simple(self, node):
         """Loadable into a register without side effects and without clobbering x0..x8 (except the target)."""
-        return (self.const(node) is not None or (isinstance(node, P.Name) and not self.generic_ref(node))
+        return (self.const(node) is not None or (isinstance(node, P.Name) and not self.generic_ref(node)
+                                                 and not self.shares_tvec(node))
                 or (isinstance(node, P.Literal) and isinstance(node.value, (float, str))))
 
     def mutates(self, node):
@@ -2921,6 +2997,8 @@ class CodeGen(DataGen):
             self.emit(*mov_imm("x0", c))
             return
         match node:
+            case P.Literal(value=None):  # `()`: unit is 0
+                self.emit("mov x0, #0")
             case P.Literal(value=v):
                 if isinstance(v, str):
                     self.string(v)
@@ -2936,7 +3014,21 @@ class CodeGen(DataGen):
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
-                self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj), "bl _rt_list_get"))
+                fn = {INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj))
+                if fn is None:
+                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+                else:
+                    self.emit(fn)
+            case P.Slice(obj=obj, lo=lo, hi=hi):
+                self.expr(obj)
+                self.push()
+                self.expr(lo)
+                self.push()
+                self.expr(hi)
+                self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
+                t = self.type(obj)
+                self.emit({INTS: "bl _rt_ints_slice", TVEC: "bl _rt_tvec_slice", FVEC: "bl _rt_fvec_slice",
+                           STR: "bl _rt_str_slice"}.get(t, "bl _rt_list_slice"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 t = self.type(obj)
@@ -2987,6 +3079,8 @@ class CodeGen(DataGen):
                 else:
                     self.load(where)
                     self.check_defined(node, "x0")
+                    if self.shares_tvec(node):
+                        self.emit("str xzr, [x0, #24]")  # tvec_t.unique = 0 (tern/rt_tvec.c)
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -3241,6 +3335,13 @@ class CodeGen(DataGen):
                     self.emit(f"mov x{i}, {r}")
 
     def call(self, name, args, fname=None, node=None):
+        if node is not None and id(node) in self.ck.insts:  # a builtin bound to a std tern function (tern/std)
+            symbol = self.instance(*self.ck.insts[id(node)])
+            self.load_args(args)
+            self.emit(f"bl {symbol}")
+            return
+        if name.startswith("prim."):
+            return self.prim_call(name[5:], args)
         if name in self.ck.ctor_info:
             tag = self.ck.ctor_info[name][1]
             return self.alloc_fields(args, 8, tag)
@@ -3248,10 +3349,6 @@ class CodeGen(DataGen):
             return self.extern_call(self.ck.externs[name], args)
         if name in self.ck.funcs:
             return self.user_call(name, args, fname)
-        if name == "join" and len(args) == 2:  # string join(parts, sep), not the task join
-            self.load_args(args)
-            self.emit("bl _rt_join")
-            return
         if name in Checker.CONC:
             self.load_args(args)
             if name == "send":  # mutable values are copied into the message
@@ -3264,8 +3361,6 @@ class CodeGen(DataGen):
             return
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
-        if name in MAP_ARITY:
-            return self.map_call(name, args, node)
         if name in STD_POLY:
             return self.std_call(name, args)
         if name in RESULT_BUILTINS:
@@ -3275,12 +3370,14 @@ class CodeGen(DataGen):
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
-                         STR: "bl _rt_str_len"}.get(t, "bl _rt_map_len" if kind(t) in MAPPY else "bl _rt_list_len")],
-                "push": ["bl _rt_list_push", "mov x0, #0"],
+                         STR: "bl _rt_str_len"}.get(t, "bl _rt_list_len")],
+                "push": [],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
             self.load_args(args)
             self.emit(*lowered)
+            if name == "push":
+                self.list_push()
             return
         if name in Checker.BUILTINS:
             self.load_args(args)
@@ -3363,37 +3460,42 @@ class CodeGen(DataGen):
         **{f: [f"bl _rt_{f}", "mov x0, #0"] for f, (_, ret) in STD_BUILTINS.items() if ret == UNIT},
     }
 
-    def key_fns(self, k, hreg, ereg):
-        """hreg, ereg = the hash and equality functions for map keys of ground type k (tern/rt_map.c)."""
-        if k == STR:
-            h, e = "_rt_hash_str", "_rt_eq_str"
-        elif isinstance(k, tuple):
-            h, e = self.helper("hash", k), self.helper("eq", k)
-        else:  # int, trit, logic: the word itself
-            h, e = "_rt_hash_word", "_rt_eq_word"
-        self.emit(f"adrp {hreg}, {h}@PAGE", f"add {hreg}, {hreg}, {h}@PAGEOFF",
-                  f"adrp {ereg}, {e}@PAGE", f"add {ereg}, {ereg}, {e}@PAGEOFF")
-
-    def map_call(self, name, args, node):
-        """Maps and sets: calls into tern/rt_map.c (a set is a map with unused values)."""
-        if name in ("map_new", "set_new"):
-            self.key_fns(self.type(node)[1], "x0", "x1")
-            self.emit("bl _rt_map_new")
-            return
+    def prim_call(self, name, args):
+        """prim.<name>(...) (Checker.prim_call, tern/std/__init__.py): inline, or a C function."""
+        t = self.type(args[0]) if args else None
         self.load_args(args)
-        if name in ("map_of", "set_of"):
-            elem = self.type(args[0])[1]
-            self.key_fns(elem[1][0] if name == "map_of" else elem, "x1", "x2")
-            self.emit(f"mov x3, #{int(name == 'set_of')}", "bl _rt_map_of")
-        elif name == "map_get":
-            self.ctor_value("None", "x2")
-            self.emit("bl _rt_map_get")
-        elif name in ("map_set", "set_add"):
-            self.emit(*(["mov x2, #0"] if name == "set_add" else []), "bl _rt_map_set", "mov x0, #0")
-        elif name in ("map_keys", "map_values", "map_items", "set_items"):
-            self.emit(f"mov x1, #{ {'map_values': 1, 'map_items': 2}.get(name, 0) }", "bl _rt_map_list")
-        else:  # map_get_or, map_has, map_remove, set_has, set_remove
-            self.emit(f"bl _rt_map_{name[4:]}")
+        if name == "hash":  # in [0, 2^62): splitmix64 of a word, rt_hash_str, or the type's helper
+            if t == STR:
+                self.emit("bl _rt_hash_str")
+            elif isinstance(t, tuple):
+                self.emit(f"bl {self.helper('hash', t)}")
+            else:
+                self.emit(*mov_imm("x9", 0x9e3779b97f4a7c15), "add x0, x0, x9", *mov_imm("x9", 0xbf58476d1ce4e5b9),
+                          "eor x0, x0, x0, lsr #30", "mul x0, x0, x9", *mov_imm("x9", 0x94d049bb133111eb),
+                          "eor x0, x0, x0, lsr #27", "mul x0, x0, x9", "eor x0, x0, x0, lsr #31")
+            self.emit("lsr x0, x0, #2")
+        elif name == "key_eq":  # logic: 1 / -1
+            if isinstance(t, tuple):
+                self.emit(f"bl {self.helper('eq', t)}")
+            else:
+                if t == STR:
+                    self.emit("bl _rt_str_cmp", "mov x1, #0")
+                self.emit("cmp x0, x1", "mov x0, #1", "cneg x0, x0, ne")
+        else:
+            self.emit(*{
+                "bit_and": ["and x0, x0, x1"],
+                "len": ["ldr x0, [x0]"],  # list_t.len (tern/rt.c)
+                "push": [],
+                "list_truncate": ["bl _rt_list_truncate", "mov x0, #0"],
+                "list_fill": ["bl _rt_list_fill", "mov x0, #0"],
+                "str_len": ["bl _rt_str_len"],
+                "byte": ["ldrb w0, [x0, x1]"],
+                "str_slice": ["bl _rt_prim_str_slice"],
+                "str_concat": ["bl _rt_str_concat"],
+                "fail": ["bl _rt_error"],
+            }[name])
+            if name == "push":
+                self.list_push()
 
     def std_call(self, name, args):
         """str / format / shuffle / abs / min / max (see Checker.std_call)."""
@@ -3512,7 +3614,7 @@ class CodeGen(DataGen):
         end = self.new_label("endmatch")
         arms = [self.new_label("arm") for _ in node.arms]
         for arm, label in zip(node.arms, arms):
-            if arm.pattern[0] == "wild":
+            if arm.pattern[0] in ("wild", "unit"):
                 self.emit(f"b {label}")
                 break
             self.compare("x0", None, arm.pattern[1])
@@ -3530,8 +3632,9 @@ class CodeGen(DataGen):
     # -- element assignment and parallel loops
 
     def set_index(self, obj, index, value):
-        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c)."""
-        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set"}.get(self.type(obj), "_rt_list_set")
+        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c). For a tvec variable
+        rt_tvec_set returns the tvec to store back into it (copy-on-write, see tvec_borrows)."""
+        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set", TVEC: "_rt_tvec_set"}.get(self.type(obj), "_rt_list_set")
         if self.simple(obj) and self.simple(index) and not self.mutates(value):
             self.expr(value)
             self.emit("mov x2, x0")
@@ -3546,7 +3649,38 @@ class CodeGen(DataGen):
             self.push()
             self.expr(value)
             self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
-        self.emit(f"bl {fn}")
+        if fn == "_rt_list_set":
+            self.list_access(["str x2, [x9, x1, lsl #3]"], fn)
+        else:
+            self.emit(f"bl {fn}")
+        if self.type(obj) == TVEC:
+            self.store(self.resolve(obj.name))
+
+    def list_access(self, fast, slow):
+        """l[i] with the list in x0 and i in x1 (and a value in x2): the bounds check and fast path
+        inline (list_t {len, cap, items}, tern/rt.c); out of range, the runtime's slow (which reports
+        the error) is called out of line."""
+        cold, back = self.new_label("lcold"), self.new_label("lback")
+        self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", "ldr x9, [x0, #16]", *fast)
+        self.label(back)
+        lines, self.lines = self.lines, []
+        self.label(cold)
+        self.emit(f"bl {slow}", f"b {back}")
+        self.cold += self.lines
+        self.lines = lines
+
+    def list_push(self):
+        """push(l, v) with l in x0, v in x1: appended inline while there is room, else rt_list_push."""
+        cold, back = self.new_label("pcold"), self.new_label("pback")
+        self.emit("ldp x9, x10, [x0]", "cmp x9, x10", f"b.hs {cold}", "ldr x10, [x0, #16]",
+                  "str x1, [x10, x9, lsl #3]", "add x9, x9, #1", "str x9, [x0]")
+        self.label(back)
+        lines, self.lines = self.lines, []
+        self.label(cold)
+        self.emit("bl _rt_list_push", f"b {back}")
+        self.cold += self.lines
+        self.lines = lines
+        self.emit("mov x0, #0")
 
     def par_for(self, s):
         """Snapshot the outside variables the body reads into a context array on the stack, then
@@ -3675,6 +3809,9 @@ class CodeGen(DataGen):
                 if name == "tvec_dot":
                     array_uses.update(id(a) for a in n.args)
         for n in nodes:
+            if isinstance(n, P.SetIndex) and self.type(n.obj) == TVEC:  # copy-on-write may allocate
+                fail(f"{where(n)}tvec element assignment is not supported in the body", n.pos)
+        for n in nodes:
             if id(n) not in self.ck.types or id(n) in fn_names:
                 continue
             t = self.type(n)
@@ -3708,7 +3845,7 @@ ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec
 
 def load_program(src, path=None):
     """Parse, link imports, add the prelude and run the static checks of tern/datatypes.py."""
-    prog = D.with_prelude(Linker().link(P.parse(src), path))
+    prog = D.with_prelude(STD.with_std(Linker().link(P.parse(src), path)))
     D.check_program(prog, D.TypeEnv())
     return prog
 
@@ -3724,11 +3861,51 @@ def compile_source(src, path=None):
     return gen.program(prog)
 
 
+# Builtins that read a tvec argument without keeping a reference to it.
+BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
+                      "tvec_any", "tvec_dot"}
+
+
+def tvec_borrows(prog, checker):
+    """Copy-on-write for `v[i] = t` on tvecs (value semantics). rt_tvec_set copies the planes
+    unless the tvec is marked unique, and marks the copy it stores into v unique: then v's cell
+    holds the only reference to it. Every load of such a variable that may keep a reference
+    (`let w = v`, `-v` (shares planes), passing / returning / storing v, ...) clears the mark, so
+    the next write copies again. Loads that only read (v[i], v[a..b], & | == != rot, len, print,
+    tvec_*) don't. Returns (names that are element-assignment targets: only their loads need
+    the clear, ids of the borrowing Name nodes)."""
+    targets, borrowed, bound = set(), set(), set()
+    nodes = list(walk(prog))
+    for n in nodes:
+        if isinstance(n, (P.Let, P.PVar)):
+            bound.add(n.name)
+        elif isinstance(n, P.Func):
+            bound.update([n.name, *n.params])
+        elif isinstance(n, P.For):
+            bound.add(n.var)
+    for n in nodes:
+        reads = []
+        if isinstance(n, P.SetIndex) and isinstance(n.obj, P.Name):
+            targets.add(n.obj.name)
+            reads = [n.obj]
+        elif isinstance(n, (P.Index, P.Slice)):
+            reads = [n.obj]
+        elif isinstance(n, P.Binary):
+            reads = [n.left, n.right]
+        elif isinstance(n, P.Unary) and n.op == "rot":
+            reads = [n.operand]
+        elif (isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name in BORROWING_BUILTINS
+              and n.func.name not in checker.funcs and n.func.name not in bound):
+            reads = n.args
+        borrowed.update(id(r) for r in reads if isinstance(r, P.Name))
+    return targets, borrowed
+
+
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C,
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
