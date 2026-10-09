@@ -8,3 +8,7 @@ RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=1 tern_p
 # token codes in FFN only:    8.90 / 6.97   (peak 2.67 GB)
 # FFN only, cube C init 0:    8.92 / 7.43
 # tables init std 0.02 (was 1): FFN only 8.90 / 6.67, both 8.87 / 7.24
+# FFN token code from the tied embedding (code(W · embedding)), seed 0, lr 1e-3 (train loss at step 10 / val)
+# embed (FFN only), float:            8.90 / 5.77
+# mix+embed, float:                   8.87 / 5.65
+# mix+embed, ternary (k=1, anneal):   8.88 / 7.38   peak 4.06 GB

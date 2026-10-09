@@ -403,7 +403,10 @@ std 0.02 instead of 1: FFN only 6.67, both 7.24.
   zero-initialized cube nor embedding-sized tables fixes it. First-step gradient norms are normal
   (5.0 vs 7.0), so it is not clipping. Likely: projected codes inherit the structure the tied
   embedding learns quickly through the output head; separate tables get no such signal.
-  Untested fix: take the FFN's token code from the (tied) embedding itself, ternarized.
+- Fix: take the FFN's token code from the tied embedding, code(W · embedding[token])
+  (`--token-codes embed` / `mix+embed`). Seed 0, val: FFN only 5.77, with the mixer tables
+  **5.65**, better than projected codes (5.85). Learning still starts slowly (8.9 at step 10).
+- Ternary codes break it again: `mix+embed` ternary 7.38 (projected ternary codes: 5.89).
 
 ## Open
 
