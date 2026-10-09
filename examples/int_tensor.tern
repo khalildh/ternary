@@ -493,7 +493,7 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
 }
 
 # the int8 BitLinear backward: dx with the weights before the update, and the int8 x int8 weight
-# gradient G (out, in) for trit_update (int64: |G| <= 127^2 N)
+# gradient G (out, in) for the trit update (int64: |G| <= 127^2 N)
 fn lin_bwd(L: TLin, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
     let (qe, m) = qerr8(dy, seed, ctr + 1)
     let dx = err_rescale(cast(qe @ L.w, "int32"), m, L.scale)
