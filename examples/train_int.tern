@@ -3,8 +3,9 @@
 # loss, the integer backward (head, norms, SwiGLU, attention, RoPE, residuals), for every
 # BitLinear stochastic int8 errors for dx (iqerr8 -> matvec_t -> ierr_rescale) and for the
 # weight gradient (iqerr8w -> outer_acc8 -> trit_update; or, with err_dw = 1, ternary errors
-# iqerr3 -> trit_update_fused, multiplication-free), then the PLACEHOLDER
-# sign-SGD rule for embedding / gains / weight scales (tern/intref_signsgd.py).
+# iqerr3 -> trit_update_fused, multiplication-free), then the integer SR rule for embedding /
+# gains / weight scales (param_update, tern/intref_params.py; or, with params = 1, the earlier
+# sign-SGD placeholder, tern/intref_signsgd.py).
 # The spec is tern/intref_trainstep.py; this program reproduces it bit for bit.
 # Driver: uv run python -m phase2.check_train_int (writes the init model, config and tables).
 

@@ -45,9 +45,10 @@ def setup(tmp_path, steps, err_dw, B_=2, T=16, **kw):
 
 
 @native
-@pytest.mark.parametrize("err_dw", [S.ERR_DW_INT8, S.ERR_DW_TERNARY])
-def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw):
-    m, hp, out, data = setup(tmp_path, 3, err_dw, lr_embed=65536, lr_gain=300, lr_scale=20000)
+@pytest.mark.parametrize("err_dw,params", [(S.ERR_DW_INT8, S.PARAMS_INT), (S.ERR_DW_TERNARY, S.PARAMS_INT),
+                                           (S.ERR_DW_INT8, S.PARAMS_SIGNSGD)])
+def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params):
+    m, hp, out, data = setup(tmp_path, 3, err_dw, params=params, lr_embed=65536, lr_gain=300, lr_scale=20000)
     ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)
     assert ref_log.count("step") == 3
     for mode in ("interp", "compiled"):
@@ -60,7 +61,7 @@ def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw):
 
 @native
 def test_loss_decreases(tmp_path):
-    m, hp, out, data = setup(tmp_path, 30, S.ERR_DW_INT8, B_=4, lr_embed=40000, lr_gain=200, lr_scale=8000)
+    m, hp, out, data = setup(tmp_path, 30, S.ERR_DW_INT8, B_=4)
     steps, evals, _ = C.parse_log(C.run_tern(out, data, data, "compiled", timeout=600))
     loss = [s["loss_sum"] / s["tokens"] / 65536 for s in steps]
     assert len(loss) == 30

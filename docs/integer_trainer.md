@@ -10,7 +10,7 @@ integers only, written in tern. It assembles the batched forward + tape
 |---|---|
 | reference (the spec, numpy) | `tern/intref_trainstep.py` (`HP`, `Trainer.step`, `sched`, `lcg`) |
 | initialization | `tern/intref_init.py` (`init_model`; CLI `uv run python -m tern.intref_init`) |
-| non-ternary update (PLACEHOLDER) | `tern/intref_signsgd.py` |
+| non-ternary update | `tern/intref_params.py` (integer SR, docs/integer_params.md; default), `tern/intref_signsgd.py` (earlier sign-SGD placeholder, `params = 1`) |
 | tern program | `examples/train_int.tern` (interpreted and compiled) |
 | builtins | `tern/intops_step.py` (interpreter), `tern/rt_int_step.c` (compiled) |
 | checks, runs, MLX comparison, generation | `phase2/check_train_int.py` |
@@ -29,7 +29,7 @@ backward   ihead_bwd → inorm_bwd(final norm) → per layer, top down:
              → inorm_bwd(mlp_norm), dx += · → o⁻ → inorm_bwd(attn_subln) → iattn_bwd → irope_bwd (q, k)
              → q⁻ + k⁻ + v⁻ → inorm_bwd(attn_norm), dx += ·
            → iembed_bwd(head dE, tokens, dx)
-params     placeholder rule for embedding, gains, BitLinear scales (below)
+params     integer SR rule for embedding, gains, BitLinear scales (below)
 ```
 
 Each BitLinear⁻ (output gradient dy, int32 Q24, N × out; input h = {q int8, a Q24} from the tape):
@@ -86,12 +86,33 @@ Every multiplier (gamma, eta, embedding rate, gain and scale steps) is `floor(pe
 Defaults (`HP`): gamma 197 (3e-3 in Q16), eta 7864 (γ·T/τ = 3e-3·2/0.05 = 0.12, trit2 rule),
 as phase2's fused trainer.
 
-## Non-ternary parameters: PLACEHOLDER rule
+## Non-ternary parameters
 
-phase2 trains the embedding, norm gains and BitLinear scales with fp32 AdamW. Their integer rule
-is being researched separately (int-float-params); until it lands the trainer uses a simple
-stand-in behind one interface (`tern/intref_signsgd.py`; builtins of the same names; in the tern
-program the function `update_params`):
+phase2 trains the embedding, norm gains and BitLinear scales with fp32 AdamW. The trainer uses the
+integer rule of `docs/integer_params.md` by default (`params = 0`): stochastic-rounding normalized
+SGD (`pstate` / `param_update`, `tern/intref_params.py`), on the int8 embedding (per-row normalizer,
+rows renormalized by halving / doubling the Q32 row scale, decoupled weight decay lr/10), the Q16
+gains and the Q24 BitLinear scales, with the step size `lr` (Q32, peak 1.5e-3·2^32 = 6442451) on the
+trit rule's schedule. The swap point is the program's `update_params` (and `Trainer.update_params`).
+
+Glue: the rule takes `ints` updated in place, so the program keeps the embedding as
+`EMB = iembed_get(M)` ({a: int8 values, b: row scales}) and writes it back with `iembed_put` after
+each update; each BitLinear scale is a 1-element vector mirrored into the record by `iset_scale`
+(clamped to [1, 2^24 − 1], ierr_rescale's range); gains are the model's own vectors. Gradients are
+handed over in a per-call power-of-two unit, `ifit24` (max |G| in [2^23, 2^24), as
+`phase2/train_intparams.py --exact` does): dE (head + scatter, Q24 int64), dg of `inorm_bwd`, and for
+a scale dot = Σ_t ⟨dy_t, y_t⟩ = scale·∂L/∂scale (`idot`; y from the tape: q, k after RoPE (a rotation
+keeps the dot), v, gate, up; o, down as the residual difference). The rule normalizes, so the unit
+does not matter beyond its step-to-step change (the normalizer's EMA sees G in a unit that can change
+by a power of two between steps; a fixed unit with saturation is the alternative). The log's
+"changed" column counts the rule's clipped values. PRNG: one `pstate` per tensor, seed
+run_seed + (1000 + k)·2^32 (k = 0 embedding, 1 + 4·layer + g gains, 1 + 4·L final norm,
+2 + 4·L + 7·layer + j scales), keyed on its own step counter.
+
+### The earlier placeholder (`params = 1`)
+
+Before the integer rule existed the trainer used this stand-in (`tern/intref_signsgd.py`, builtins
+of the same names, the program's `update_params_signsgd`):
 
 | parameter | format | gradient used | rule |
 |---|---|---|---|
@@ -157,8 +178,9 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   make the head backward int8 × int8 (stochastic int8 dlogits) or split-int32; a multi-token
   matvec_t / outer_acc8 that reads int8 instead of int64 `ints` (every tensor is int64 in tern,
   so conversions and memory traffic dominate the small kernels).
-- **Non-ternary parameters** use the placeholder sign-SGD; the integer rule from the
-  int-float-params research replaces `update_params` / `tern/intref_signsgd.py`.
+- **Non-ternary parameters**: the integer SR rule receives gradients in a per-step power-of-two
+  unit (`ifit24`); a fixed unit (saturating) would keep its normalizer's EMA in one unit. Its
+  hyper-parameters were tuned on the MLX simulation, not on this integer backward pass.
 - **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
   per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
 - **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with
