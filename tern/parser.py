@@ -72,6 +72,14 @@ class Index(Node):
 
 
 @dataclass
+class Slice(Node):
+    """`obj[lo..hi]`: the half-open range lo <= i < hi as a new value of the same type."""
+    obj: Node
+    lo: Node
+    hi: Node
+
+
+@dataclass
 class Field(Node):
     obj: Node
     name: str
@@ -264,7 +272,7 @@ class Continue(Node):
 
 @dataclass
 class SetIndex(Node):
-    """Element assignment `obj[index] = value` (lists, ints and float vectors)."""
+    """Element assignment `obj[index] = value` (lists, ints and float vectors; tvec variables)."""
     obj: Node
     index: Node
     value: Node
@@ -588,6 +596,8 @@ class Parser:
             self.advance()
             return self.par_for("gpu")
         expr = self.expression()
+        if isinstance(expr, Slice) and self.at_op("="):
+            raise TernError("cannot assign to a slice; assign elements one at a time (a[i] = v)", self.tok.pos)
         if isinstance(expr, Index) and self.at_op("="):
             self.advance()
             return SetIndex(expr.pos, expr.obj, expr.index, self.expression())
@@ -830,7 +840,12 @@ class Parser:
             elif t.value == "(":
                 expr = Call(t.pos, expr, self.items(")"))
             elif t.value == "[":
-                expr = Index(t.pos, expr, self.expression())
+                index = self.expression()
+                if self.at_op(".."):
+                    self.advance()
+                    expr = Slice(t.pos, expr, index, self.expression())
+                else:
+                    expr = Index(t.pos, expr, index)
                 self.expect("op", "]")
             elif self.at("int"):
                 expr = TupleIndex(t.pos, expr, self.advance().value)

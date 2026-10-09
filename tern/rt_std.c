@@ -103,11 +103,20 @@ const char *rt_substr(const char *s, int64_t start, int64_t end) {
     return str_new(s + start, (size_t)(end - start));
 }
 
+const char *rt_str_slice(const char *s, int64_t lo, int64_t hi) {  // s[lo..hi]: bytes, on char boundaries
+    int64_t n = (int64_t)strlen(s);
+    if (lo < 0 || lo > hi || hi > n)
+        FAIL("slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi, (long long)n);
+    if (!boundary(s, lo) || !boundary(s, hi))
+        FAIL("slice %lld..%lld is not on a UTF-8 character boundary", (long long)lo, (long long)hi);
+    return str_new(s + lo, (size_t)(hi - lo));
+}
+
 // ---- primitives of the standard library written in tern (tern/std/__init__.py PRIMS); split,
 // join, replace, trim, starts_with, ends_with, contains, find, try_find are in tern/std/strings.tern
 
 // prim.str_slice: bytes a..b (not checked: the std code passes 0 <= a <= b <= strlen(s))
-const char *rt_str_slice(const char *s, int64_t a, int64_t b) { return str_new(s + a, (size_t)(b - a)); }
+const char *rt_str_slice_raw(const char *s, int64_t a, int64_t b) { return str_new(s + a, (size_t)(b - a)); }
 
 // prim.str_concat: the strings of a list, concatenated in one allocation
 const char *rt_str_concat(const list_t *parts) {
