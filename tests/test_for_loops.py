@@ -135,9 +135,9 @@ print(first_big([1, 20, 30]), first_big([1]))
 let i = 0
 while true {
     i = i + 1
-    match i % 4 {
-        0 => continue
-        3 => {
+    match i {
+        4 => continue
+        7 => {
             if i > 6 {
                 break
             }
@@ -165,7 +165,7 @@ for k in 0..9 {
         '+' => break
     }
 }
-""", ["i 1", "r 2", "i 2", "r 4", "r 6", "i 5", "i 6", "r 12", "yes", "mid 4"]),
+""", ["i 1", "r 2", "i 2", "r 4", "i 3", "r 6", "i 5", "i 6", "r 12", "yes", "mid 4"]),
     "collections": ("""
 let xs = [3, 1, 2]
 for x in xs {
@@ -197,7 +197,7 @@ for c in "Az!" {
 for c in "" {
     print("never")
 }
-let tv = tvec_from_ints([1, 0, -1, 1])
+let tv = tvec(['+', '0', '-', '+'])
 let plus = 0
 for t in tv {
     match t {

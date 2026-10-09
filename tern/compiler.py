@@ -1161,6 +1161,7 @@ class Checker:
                     vt = INT
                 else:
                     vt = TVar()
+                    self.log(vt)  # (a generic function's instances each get their own element type)
                     self.when_known("iter", (self.expr(lo), vt), None, pos, "this for loop")
                 self.scopes.append({var: vt})
                 self.defs.append({var: id(s)})
