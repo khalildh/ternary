@@ -55,6 +55,9 @@ static const char gemm_source[] = {
 static const char attn_source[] = {
 #embed "metal/iattn.metal"
     , 0};
+static const char head_source[] = {
+#embed "metal/ihead.metal"
+    , 0};
 
 // ---- device choice
 
@@ -102,7 +105,8 @@ static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
 static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
-static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3];  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
+    head_pso[5];  // head: logits int32, logits int64, loss, backward (int8 B, int64 B)  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -164,6 +168,18 @@ static int metal_ready(void) {
                                               {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
             for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(alib, names[i][k]);
         }
+        id<MTLLibrary> hlib = [device newLibraryWithSource:[NSString stringWithUTF8String:head_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!hlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/ihead.metal");
+        }
+        head_pso[0] = pipeline(hlib, "head_logits_i32");
+        head_pso[1] = pipeline(hlib, "head_logits_i64");
+        head_pso[2] = pipeline(hlib, "head_loss");
+        head_pso[3] = pipeline(hlib, "head_bwd_b8");
+        head_pso[4] = pipeline(hlib, "head_bwd_b64");
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -334,7 +350,13 @@ typedef struct rt_gemm_job {
     int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
 } rt_gemm_job;
 
-static void encode_gemm(id<MTLCommandBuffer> cb, const rt_gemm_job *j) {
+static void encode_gemm_pso(id<MTLCommandBuffer> cb, const rt_gemm_job *j, id<MTLComputePipelineState> pso,
+                            id<MTLBuffer> flag);
+static void encode_gemm(id<MTLCommandBuffer> cb, const rt_gemm_job *j) { encode_gemm_pso(cb, j, gemm_pso[j->kind], nil); }
+
+// a product of tern/metal/igemm.metal's layout with pipeline `pso`; `flag` (if any) at index 5
+static void encode_gemm_pso(id<MTLCommandBuffer> cb, const rt_gemm_job *j, id<MTLComputePipelineState> pso,
+                            id<MTLBuffer> flag) {
     NSUInteger ao, bo, co;
     id<MTLBuffer> ab = view(j->A, sizeof(int64_t) * (size_t)j->a_n, &ao);
     int b8 = j->kind == 1 || j->kind == 2;
@@ -344,7 +366,8 @@ static void encode_gemm(id<MTLCommandBuffer> cb, const rt_gemm_job *j) {
         (uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, 0,
         (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc};
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:gemm_pso[j->kind]];
+    [enc setComputePipelineState:pso];
+    if (flag) [enc setBuffer:flag offset:0 atIndex:5];
     [enc setBuffer:ab offset:ao atIndex:0];
     [enc setBuffer:bb offset:bo atIndex:1];
     [enc setBuffer:cbuf offset:co atIndex:2];
@@ -499,6 +522,92 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             fprintf(stderr, "tern: %s %.1f us (encode %.1f us, GPU %.1f us)%s\n", what, (now_ns() - t0) / 1e3,
                     (t1 - t0) / 1e3, (cb.GPUEndTime - cb.GPUStartTime) * 1e6, bad ? " input out of range: CPU" : "");
         return bad ? -1 : 1;
+    }
+}
+
+// ---- the tied int8 head and the cross-entropy of the integer trainer (tern/metal/ihead.metal)
+
+static id<MTLBuffer> head_scratch, head_flag;  // ihead_loss: int32 logits (grow-only, private); ihead_bwd: flags
+
+// Q (N x D int8-valued int64), E (V x D int8), Es (V), a (N). With `logits`: the int64 logits of
+// ihead_seq. Otherwise ihead_loss: the int32 logits stay in a GPU scratch buffer, and the loss
+// kernel writes loss, lmx, lsum (N) and dlogits (N x V) for the targets tg (in range, checked by
+// the caller); one command buffer. The caller checks Q's int8 range and D < 2^17 (int32 sums).
+// Returns 1 when done, 0 without a GPU or for shapes beyond the kernels' 32-bit indices.
+int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int64_t *a, int64_t N, int64_t V,
+                 int64_t D, int64_t *logits, const int64_t *tg, int64_t *loss, int64_t *lmx, int64_t *lsum,
+                 int64_t *dl) {
+    if (N >= ((int64_t)1 << 31) || V >= ((int64_t)1 << 31) || D >= ((int64_t)1 << 17) || V <= 0 || D <= 0 ||
+        !metal_ready())
+        return 0;
+    if (!N) return 1;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        NSUInteger qo, eo, so, ao, lo;
+        id<MTLBuffer> qb = view(Q, sizeof(int64_t) * (size_t)(N * D), &qo);
+        id<MTLBuffer> eb = view(E, (size_t)(V * D), &eo);
+        id<MTLBuffer> sb = view(Es, sizeof(int64_t) * (size_t)V, &so);
+        id<MTLBuffer> ab = view(a, sizeof(int64_t) * (size_t)N, &ao);
+        id<MTLBuffer> lb;
+        if (logits) {
+            lb = view(logits, sizeof(int64_t) * (size_t)(N * V), &lo);
+        } else {
+            head_scratch = grow(head_scratch, sizeof(int32_t) * (size_t)(N * V), MTLResourceStorageModePrivate);
+            lb = head_scratch, lo = 0;
+        }
+        struct { uint32_t N, V, D, pad; } p = {(uint32_t)N, (uint32_t)V, (uint32_t)D, 0};
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:head_pso[logits ? 1 : 0]];
+        [enc setBuffer:qb offset:qo atIndex:0];
+        [enc setBuffer:eb offset:eo atIndex:1];
+        [enc setBuffer:sb offset:so atIndex:2];
+        [enc setBuffer:ab offset:ao atIndex:3];
+        [enc setBuffer:lb offset:lo atIndex:4];
+        [enc setBytes:&p length:sizeof p atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((V + 63) / 64), (NSUInteger)((N + 63) / 64), 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        if (!logits) {
+            NSUInteger to, o1, o2, o3, o4;
+            size_t nb = sizeof(int64_t) * (size_t)N;
+            id<MTLBuffer> tb = view(tg, nb, &to), b1 = view(loss, nb, &o1), b2 = view(lmx, nb, &o2),
+                          b3 = view(lsum, nb, &o3), b4 = view(dl, nb * (size_t)V, &o4);
+            enc = [cb computeCommandEncoder];  // after the logits are written
+            [enc setComputePipelineState:head_pso[2]];
+            [enc setBuffer:lb offset:0 atIndex:0];
+            [enc setBuffer:tb offset:to atIndex:1];
+            [enc setBuffer:b1 offset:o1 atIndex:2];
+            [enc setBuffer:b2 offset:o2 atIndex:3];
+            [enc setBuffer:b3 offset:o3 atIndex:4];
+            [enc setBuffer:b4 offset:o4 atIndex:5];
+            [enc setBytes:&p length:sizeof p atIndex:6];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)N, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+        }
+        run(cb, logits ? "ihead_seq" : "ihead_loss", t0);
+    }
+    return 1;
+}
+
+// ihead_bwd's two products (kinds 2 and 3 of rt_gemm_job: scaled int64 A, int8 / int64 B) with the
+// int32 split kernels of tern/metal/ihead.metal, in one command buffer. Returns -1 without a GPU,
+// else the kernels' flags: 0 done; bit 0: a scaled term was too wide for the split (the caller
+// reruns the int64 kernels, rt_gemm_gpu); bit 1: a dlogit outside int32 (the caller raises).
+int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
+    if (!metal_ready()) return -1;
+    for (int i = 0; i < n; i++)
+        if (jobs[i].M >= ((int64_t)1 << 31) || jobs[i].N >= ((int64_t)1 << 31) || jobs[i].K >= ((int64_t)1 << 31))
+            rt_error("gemm: matrix too large for the GPU kernel");
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        head_flag = grow(head_flag, 4, MTLResourceStorageModeShared);
+        *(volatile uint32_t *)head_flag.contents = 0;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        for (int i = 0; i < n; i++)
+            if (jobs[i].M && jobs[i].N) encode_gemm_pso(cb, &jobs[i], head_pso[jobs[i].kind == 2 ? 3 : 4], head_flag);
+        run(cb, "ihead_bwd", t0);
+        return (int)*(volatile uint32_t *)head_flag.contents;
     }
 }
 

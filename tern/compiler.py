@@ -369,6 +369,7 @@ class Checker:
         "iattend_seq": ([INTS, INTS, INTS, INT, INT, INT], "iattn"),
         "iattn_probs": ([INTS, INTS, "iattn", INT, INT, INT], INTS),
         "ihead_seq": (["imodel", "inseq"], INTS), "iloss_seq": ([INTS, INTS], "iloss"),
+        "ihead_loss": (["imodel", "inseq", INTS], "iloss"),
         "save_ragged": ([STR, ListT(INTS)], UNIT),
         # integer backward ops (tern/rt_int_bwd.c, tern/intops_bwd.py); each lowers to `bl _rt_<name>`
         "ice_bwd": ([INTS, INTS, INT], INTS), "ihead_bwd": (["imodel", INTS, INTS, INTS], "igrads"),

@@ -1,0 +1,85 @@
+# The output head and the loss (ihead_seq, iloss_seq, the fused ihead_loss, ihead_bwd) on given
+# shapes; run with TERN_DEVICE=cpu / gpu / auto (tern/metal/ihead.metal): the printed checksums must
+# match, and match the interpreter (tests/test_gpu_training.py). Arguments: model.npz N mode
+#   mode 0: moderate activations, random targets
+#   mode 1: one dominant activation per row (int8 extremes +-127, large units a), targets
+#           alternating between 0 and V - 1 (with a model whose embedding scales are huge, the
+#           logits saturate at int32 and ihead_bwd's terms exceed the GPU's split range)
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let N = num(argv[1])
+let mode = num(argv[2])
+let D = len(M.norm)
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+
+let x = ints_zeros(N * D)
+if mode == 0 {
+    parallel for i in 0..N * D { x[i] = rnd(i, 1, 6000000) - 3000000 }
+} else {
+    parallel for i in 0..N * D {
+        let t = i / D
+        let c = i - t * D
+        let v = rnd(i, 2, 2000) - 1000
+        if c == t % D { v = 1000000000 }
+        if c == (t + 3) % D { v = 0 - 900000000 }
+        x[i] = v
+    }
+}
+let hf = inorm_seq(x, M.norm)
+let logits = ihead_seq(M, hf)
+let V = len(logits) / N
+let tgt = ints_zeros(N)
+if mode == 0 {
+    parallel for t in 0..N { tgt[t] = rnd(t, 7, V - 1) }
+} else {
+    parallel for t in 0..N {
+        let v = 0
+        if t % 2 == 1 { v = V - 1 }
+        tgt[t] = v
+    }
+}
+
+fn check(name, v) {
+    print(name, len(v), parallel sum i in 0..len(v) { v[i] * (bit_and(i * 40503, 65535) + 1) })
+}
+fn same(a, b) {
+    if len(a) != len(b) { return false }
+    return (parallel sum i in 0..len(a) { abs(a[i] - b[i]) }) == 0
+}
+
+check("ihead_seq", logits)
+let mx = 0
+let mn = 0
+let i = 0
+while i < len(logits) {
+    if logits[i] > mx { mx = logits[i] }
+    if logits[i] < mn { mn = logits[i] }
+    i = i + 1
+}
+print("logit range", mn, mx)
+let L1 = iloss_seq(logits, tgt)
+let L2 = ihead_loss(M, hf, tgt)
+check("ihead_loss.loss", L2.loss)
+check("ihead_loss.lmx", L2.lmx)
+check("ihead_loss.lsum", L2.lsum)
+check("ihead_loss.dlogits", L2.dlogits)
+print("fused == unfused", same(L1.loss, L2.loss), same(L1.lmx, L2.lmx), same(L1.lsum, L2.lsum),
+      same(L1.dlogits, L2.dlogits))
+let hb = ihead_bwd(M, hf.q, hf.a, L2.dlogits)
+check("ihead_bwd.dh", hb.a)
+check("ihead_bwd.dE", hb.b)
+print("saturations", isat_count())

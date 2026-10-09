@@ -31,19 +31,11 @@ typedef struct { int64_t len; int64_t *v; } ints_t;
 // GPU routing (tern/rt_metal.m, docs/gpu_training.md): with TERN_DEVICE=gpu / auto the big products
 // run on the GPU with exact integer kernels and the CPU applies the same rescale: bit-identical.
 int rt_gpu_route(int64_t work, int64_t min_work);
-typedef struct rt_gemm_job {  // must match tern/rt_metal.m
-    int kind;
-    const int64_t *A;
-    const void *B;
-    const int64_t *S;
-    int64_t *C;
-    int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
-} rt_gemm_job;
-int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 // break-even work (multiply-adds) for TERN_DEVICE=auto (docs/gpu_training.md)
 #define GPU_MIN_BL ((int64_t)1 << 30)  // the multicore NEON kernel keeps up with the GPU below (measured)
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
+#define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26)  // ~even with the multicore CPU at 2^26 (N 64, V 8192, D 128)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
 typedef struct { int64_t rows, cols; int8_t *q; int64_t *scale; } i8mat_t;
 typedef struct { trits_t *w; int64_t scale, shift, bits; } ibitlinear_t;
@@ -67,8 +59,8 @@ static char errbuf[512];
 
 // TERN_PROF_INT_TRAIN=1: time per builtin, printed to stderr at exit
 #include <time.h>
-enum { P_NORM, P_BL, P_ROPE, P_ATT, P_HEAD, P_LOSS, P_N };
-static const char *PROF_NAME[P_N] = {"inorm_seq", "ibitlinear_seq", "irope_seq", "iattend_seq", "ihead_seq", "iloss_seq"};
+enum { P_NORM, P_BL, P_ROPE, P_ATT, P_HEAD, P_LOSS, P_HEADLOSS, P_N };
+static const char *PROF_NAME[P_N] = {"inorm_seq", "ibitlinear_seq", "irope_seq", "iattend_seq", "ihead_seq", "iloss_seq", "ihead_loss"};
 static int64_t prof_ns[P_N], prof_calls[P_N];
 static int prof_on = -1;
 static void prof_dump(void) {
@@ -567,34 +559,28 @@ static void head_chunk(void *ctx, size_t ci) {  // a block of vocabulary rows ag
     }
 }
 
-static void head_rescale(void *ctx, size_t n) {  // the tail of head_chunk, on GPU dot products (row n)
-    const head_job *j = ctx;
-    int64_t V = j->E->rows;
-    for (int64_t r = 0; r < V; r++) {
-        int64_t k = rshr(j->E->scale[r] * j->a[n], F_A);
-        j->out[n * V + r] = sat(rshr(j->out[n * V + r] * k, F_E - F_L), 32);
-    }
-}
+// The head and the loss on the GPU (tern/rt_metal.m, tern/metal/ihead.metal): 1 done, 0 not taken.
+// With `logits`: ihead_seq's logits; otherwise ihead_loss's loss, lmx, lsum and dlogits.
+int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int64_t *a, int64_t N, int64_t V,
+                 int64_t D, int64_t *logits, const int64_t *tg, int64_t *loss, int64_t *lmx, int64_t *lsum,
+                 int64_t *dl);
 
 ints_t *rt_ihead_seq(const imodel_t *M, const inseq_t *h) {
     int64_t prof_t0 = prof_start();
     const i8mat_t *E = M->embed;
     int64_t N = rows_of("ihead_seq", h->q->len, E->cols);
     if (h->a->len != N) rt_error("ihead_seq: one unit per row expected");
-    int8_t *q = to_int8("ihead", h->q);
     ints_t *y = ints_alloc(N * E->rows);
+    // dot[n][r] = sum_c q[n][c] E[r][c] (int8, int32 sums as the SDOT kernel; cols < 2^17 keeps
+    // them < 2^31) and the rescale, on the GPU
     if (E->cols < (1 << 17) && rt_gpu_route(N * E->rows * E->cols, GPU_MIN_HEAD)) {
-        // dot[n][r] = sum_c q[n][c] E[r][c] (int8, int32 sums as the SDOT kernel; cols < 2^17
-        // keeps them < 2^31), then the CPU's rescale
-        rt_gemm_job g = {1, h->q->v, E->q, NULL, y->v, h->q->len, E->rows * E->cols, y->len, 0,
-                         N, E->rows, E->cols, E->cols, 1, 1, E->cols, E->rows};
-        rt_gemm_gpu(&g, 1);
-        head_job j = {E, q, h->a->v, N, 64, y->v};
-        parallel((size_t)N, &j, head_rescale);
-        free(q);
-        prof_end(P_HEAD, prof_t0);
-        return y;
+        check_int8("ihead", h->q);
+        if (rt_ihead_gpu(h->q->v, E->q, E->scale, h->a->v, N, E->rows, E->cols, y->v, NULL, NULL, NULL, NULL, NULL)) {
+            prof_end(P_HEAD, prof_t0);
+            return y;
+        }
     }
+    int8_t *q = to_int8("ihead", h->q);
     head_job j = {E, q, h->a->v, N, 64, y->v};
     parallel((size_t)((E->rows + j.chunk - 1) / j.chunk), &j, head_chunk);
     free(q);
@@ -654,6 +640,34 @@ iloss_t *rt_iloss_seq(const ints_t *logits, const ints_t *targets) {
     loss_job j = {logits->v, targets->v, V, r->loss->v, r->lmx->v, r->lsum->v, r->dlogits->v};
     parallel((size_t)N, &j, loss_row);
     prof_end(P_LOSS, prof_t0);
+    return r;
+}
+
+// ihead_loss(M, h, targets) = iloss_seq(ihead_seq(M, h), targets), fused: on the GPU the logits
+// stay in a GPU buffer and the loss kernel follows the head kernel in one command buffer.
+iloss_t *rt_ihead_loss(const imodel_t *M, const inseq_t *h, const ints_t *targets) {
+    int64_t prof_t0 = prof_start();
+    const i8mat_t *E = M->embed;
+    int64_t N = rows_of("ihead_loss", h->q->len, E->cols), V = E->rows;
+    if (h->a->len != N) rt_error("ihead_loss: one unit per row expected");
+    if (targets->len != N) rt_error("ihead_loss: one target per row expected");
+    check_int8("ihead_loss", h->q);
+    for (int64_t n = 0; n < N; n++)
+        if (targets->v[n] < 0 || targets->v[n] >= V) rt_error("ihead_loss: target out of range");
+    if (E->cols < (1 << 17) && rt_gpu_route(N * V * E->cols, GPU_MIN_HEAD_LOSS)) {
+        iloss_t *r = rt_alloc(sizeof *r);
+        r->loss = ints_alloc(N);
+        r->lmx = ints_alloc(N);
+        r->lsum = ints_alloc(N);
+        r->dlogits = ints_alloc(N * V);
+        if (rt_ihead_gpu(h->q->v, E->q, E->scale, h->a->v, N, V, E->cols, NULL, targets->v, r->loss->v, r->lmx->v,
+                         r->lsum->v, r->dlogits->v)) {
+            prof_end(P_HEADLOSS, prof_t0);
+            return r;
+        }
+    }
+    iloss_t *r = rt_iloss_seq(rt_ihead_seq(M, h), targets);
+    prof_end(P_HEADLOSS, prof_t0);
     return r;
 }
 
