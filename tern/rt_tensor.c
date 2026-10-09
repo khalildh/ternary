@@ -1352,9 +1352,10 @@ typedef struct {
     int64_t lb;                                      // limbs per b column
 } mm_t;
 
-static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl);
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po);
 
-static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
+// one output row (batch, i) into po (int64 for integer products; the output's dtype for floats)
+static void mm_row(const mm_t *j, int64_t it, char *po) {
     int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K;
     const tensor_t *a = j->a, *b = j->b;
     int64_t ea = esize(a->dtype), eb = esize(b->dtype);
@@ -1369,7 +1370,6 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, as_k = a->stride[a->rank - 1];
     int64_t bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0], bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
     pa += i * as_i * ea;
-    char *po = j->o->data + it * N * esize(j->o->dtype);
     double facc[1024];
     uint64_t iacc[1024];
     if (is_f(j->o->dtype)) {
@@ -1561,7 +1561,7 @@ static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *c
         }
 }
 
-static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl) {
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po) {
     int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K, Lb = j->lb;
     const tensor_t *a = j->a, *b = j->b;
     int64_t ea = esize(a->dtype);
@@ -1585,7 +1585,6 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl) {
         xv[k] = v;
         lo = v < lo ? v : lo, hi = v > hi ? v : hi;
     }
-    int64_t *po = (int64_t *)(j->o->data + it * N * 8);
     int La = a->dtype == D_TRIT || a->dtype == D_I8 ? 1 : limbs_for(lo, hi);
     if (La * Lb > LIMB_WORK) {  // wide values: the int64 loop (b read in place)
         int64_t eb = esize(b->dtype), bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
@@ -1666,22 +1665,30 @@ typedef struct { const mm_t *j; int64_t rows, per; } mm_job;
 static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundaries from the shapes only
     const mm_job *m = ctx;
     int64_t r1 = (it + 1) * m->per < m->rows ? (it + 1) * m->per : m->rows;
-    if (m->j->yl) {
-        int64_t K = m->j->K;
-        int64_t *xv = malloc(sizeof(int64_t) * (size_t)(K ? K : 1));
-        int8_t *xl = malloc((size_t)(LIMB_MAX * K) + 16);
-        for (int64_t r = it * m->per; r < r1; r++) mm_row_limbs(m->j, r, xv, xl);
-        free(xv);
-        free(xl);
-        return;
+    const mm_t *j = m->j;
+    int64_t K = j->K, N = j->N, d = j->o->dtype, es = esize(d);
+    int narrow = !is_f(d) && d != D_I64;  // cast(a @ b, d): rows computed in int64, stored saturated
+    int64_t *xv = j->yl ? malloc(sizeof(int64_t) * (size_t)(K ? K : 1)) : NULL;
+    int8_t *xl = j->yl ? malloc((size_t)(LIMB_MAX * K) + 16) : NULL;
+    int64_t *row = narrow ? malloc(sizeof(int64_t) * (size_t)N) : NULL;
+    for (int64_t r = it * m->per; r < r1; r++) {
+        char *po = j->o->data + r * N * es, *dst = narrow ? (char *)row : po;
+        if (j->yl) mm_row_limbs(j, r, xv, xl, (int64_t *)dst);
+        else mm_row(j, r, dst);
+        if (narrow) scatter_i(d, po, es, N, row);
     }
-    for (int64_t r = it * m->per; r < r1; r++) mm_row(m->j, r);
+    free(xv);
+    free(xl);
+    free(row);
 }
 
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).
 // trit (m, k) @ int8: the table-lookup NEON kernel (tern/kernels.py; TERN_DEVICE=gpu / auto may
 // run it on Metal, same integers); a transposed trit view uses the transposed kernel.
-int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
+static tensor_t *narrowed(tensor_t *t, int64_t to) { return to < 0 ? t : rt_t_cast(t, to); }
+
+// a @ b; to >= 0 (an integer dtype): cast(a @ b, to) without the int64 result (rt_t_matmul_to)
+static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     int fa = is_f(a->dtype), fb = is_f(b->dtype);
     int64_t od;
     if (!fa && !fb && !is_q(a->dtype) && !is_q(b->dtype)) od = D_I64;
@@ -1708,14 +1715,14 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
                 y = rt_matvec(packed(a), x);
             }
             int64_t s[1] = {M};
-            return (int64_t)from_ints(y, 1, s);
+            return (int64_t)narrowed(from_ints(y, 1, s), to);
         }
         if (!transposed_dense(a)) {  // (M, K) @ (K, N): the kernel takes N vectors of K back to back
             int64_t N = b->shape[1];
             tensor_t *bt = rt_t_contiguous(rt_t_transpose(b, NULL));
             ints_t *y = rt_matmul(packed(a), as_ints(bt));  // (N, M)
             int64_t s[2] = {N, M};
-            return (int64_t)rt_t_contiguous(rt_t_transpose(from_ints(y, 2, s), NULL));
+            return (int64_t)rt_t_cast(rt_t_transpose(from_ints(y, 2, s), NULL), to < 0 ? D_I64 : to);
         }
     }
     // general: batched over leading axes (broadcast), rank-1 operands as a row / column. Integer
@@ -1748,7 +1755,7 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
     for (int64_t d = 0; d < j.nb; d++) shape[r++] = j.bshape[d];
     if (a->rank >= 2) shape[r++] = j.M;
     if (b->rank >= 2) shape[r++] = j.N;
-    tensor_t *o = new_like_shape(od, r ? r : 1, r ? shape : (int64_t[]){1});
+    tensor_t *o = new_like_shape(r && to >= 0 ? to : od, r ? r : 1, r ? shape : (int64_t[]){1});
     if (!r) o->rank = 0;
     j.o = o;
     j.yl = lj.yl;
@@ -1758,6 +1765,16 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
     if (rows && j.N) rt_kernel_par((rows + m.per - 1) / m.per, rows * j.N * (K + 1), &m, mm_item);
     if (!r) return elem_slot(o, o->data);
     return (int64_t)o;
+}
+
+int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) { return matmul(a, b, -1); }
+
+// cast(a @ b, d) for an integer product and d trit / int8 / int16 / int32 (tern/tensor_types.py): rows are
+// computed exactly in int64 and stored saturated, so no (m, n) int64 tensor is made.
+tensor_t *rt_t_matmul_to(const tensor_t *a, const tensor_t *b, int64_t d) {
+    if (is_f(a->dtype) || is_f(b->dtype) || d == D_I64 || is_f(d) || is_q(d) || a->rank + b->rank < 3)
+        FAIL("internal: rt_t_matmul_to");
+    return (tensor_t *)matmul(a, b, d);
 }
 
 // ---------------------------------------------------------------- files: .npy, .npz#name, .t5[#name]

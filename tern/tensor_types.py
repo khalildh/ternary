@@ -585,6 +585,12 @@ class TensorGen:
             self.tcall("_rt_t_save", [args[0], args[1]])
             return self.emit("mov x0, #0")
         if name == "cast":
+            mc = self.matmul_cast(args)
+            if mc:  # cast(a @ b, d): the product stored as d directly (rt_t_matmul_to), errors at the '@'
+                old = self.at(args[0].pos)
+                self.tcall("_rt_t_matmul_to", [mc.left, mc.right, ("imm", code(args[1].value))])
+                self.pos = old
+                return
             return self.tcall("_rt_t_cast", [args[0], ("imm", code(args[1].value))])
         if name == "cast_sr":
             return self.tcall("_rt_t_cast_sr", [args[0], ("imm", code(args[1].value)), args[2], args[3]])
@@ -605,6 +611,16 @@ class TensorGen:
         if name in REDUCE:
             return self.tcall("_rt_t_reduce", [args[0], ("imm", REDUCE[name])])
         return self.tcall("_rt_t_" + name, list(args))  # take, contiguous, shape, tensor_of, to_*
+
+    def matmul_cast(self, args):
+        """The `@` node of cast(a @ b, d) with an integer product and d a narrower integer dtype (trit, int8,
+        int16, int32), else None: compiled as one call that stores the exact product saturated to d."""
+        if len(args) != 2 or not isinstance(args[0], P.Binary) or args[0].op != "@":
+            return None
+        if not (isinstance(args[1], P.Literal) and args[1].value in ("trit", "int8", "int16", "int32")):
+            return None
+        info = tinfo(self.type(args[0])) if id(args[0]) in self.ck.types else None
+        return args[0] if info is not None and info[0] == "int64" else None
 
     # -- fusion: a tree of elementwise tensor ops becomes one pass (rt_t_fused, tern/rt_tensor.c)
     FUSE_MAX = 40  # inputs + instructions (rt_tensor.c FMAX)
@@ -635,6 +651,8 @@ class TensorGen:
                 if name in ("rshr", "shl"):
                     return ("shift", F_RSHR if name == "rshr" else F_SHL, args)
                 if name == "cast":
+                    if self.matmul_cast(args):  # a leaf: one rt_t_matmul_to call
+                        return None
                     return ("cast", F_CAST, args[:1])
         return None
 
