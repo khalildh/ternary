@@ -91,6 +91,8 @@ let X = tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], [-1
 let Wt = tensor([[1, 0, -1, 1, 1, 0, -1, 1, 1, 0, -1, 1, 1, 0, -1, 1, 1], [0, 1, 1, -1, 0, 1, 1, -1, 0, 1, 1, -1, 0, 1, 1, -1, 0], [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]], "trit")
 print(X @ transpose(Wt), X @ transpose(X), transpose(X) @ X == cast(transpose(X), "int64") @ cast(X, "int64"))
 print(contiguous(transpose(X)) @ X == cast(transpose(X), "int64") @ cast(X, "int64"))
+let Y = cast(X, "int64") * 3000000000000
+print(Y @ contiguous(transpose(X)), transpose(Y) @ X == transpose(Y) @ cast(X, "int64"), Y @ transpose(Wt))
 """
 
 

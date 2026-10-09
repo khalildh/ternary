@@ -1413,7 +1413,14 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
         if (acc != iacc) free(acc);
         return;
     }
-    if (a->dtype == D_I64 && b->dtype == D_I64 && (bs_n == 1 || N == 1)) {  // dense int64 (see rt_t_matmul)
+    if (a->dtype == D_I64 && small_int(b->dtype) && bs_n == 1) {  // int64 x int8 rows (no int64 copy of b)
+        const int64_t *x = (const int64_t *)pa;
+        for (int64_t k = 0; k < K; k++) {
+            uint64_t xk = (uint64_t)x[k * as_k];
+            const int8_t *yr = (const int8_t *)pb + k * bs_k;
+            if (xk) for (int64_t n = 0; n < N; n++) acc[n] += xk * (uint64_t)(int64_t)yr[n];
+        }
+    } else if (a->dtype == D_I64 && b->dtype == D_I64 && (bs_n == 1 || N == 1)) {  // dense int64 (see rt_t_matmul)
         const int64_t *x = (const int64_t *)pa, *y = (const int64_t *)pb;
         if (N == 1) {
             uint64_t s = 0;
@@ -1492,8 +1499,10 @@ int64_t rt_t_matmul(const tensor_t *a, const tensor_t *b) {
                (b->rank == 1 || (a->stride[a->rank - 1] == 1 && b->stride[b->rank - 2] == 1));
     if (od == D_I64 && !sdot) {
         int64_t nb_ = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
+        int rows8 = small_int(b->dtype) && b->rank >= 2 && nb_ != 1 && b->stride[b->rank - 1] == 1;  // int8 rows: as is
         if (a->dtype != D_I64) a = rt_t_cast(a, D_I64);
-        if (b->dtype != D_I64 || (nb_ != 1 && b->rank >= 2 && b->stride[b->rank - 1] != 1)) b = rt_t_cast(b, D_I64);
+        if (!rows8 && (b->dtype != D_I64 || (nb_ != 1 && b->rank >= 2 && b->stride[b->rank - 1] != 1)))
+            b = rt_t_cast(b, D_I64);
     }
     mm_t j = {a, b, NULL, a->rank >= 2 ? a->shape[a->rank - 2] : 1, K, b->rank >= 2 ? b->shape[b->rank - 1] : 1, 1,
               a->rank, b->rank};
