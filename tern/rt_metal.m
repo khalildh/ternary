@@ -81,6 +81,10 @@ static const char attn_tern_source[] = {
 static const char tmm_tern_source[] = {
 #embed "metal/tmm_tern.metal"
     , 0};
+// the integer GEMM kernels written in tern (tern/gpu/igemm.tern)
+static const char gemm_tern_source[] = {
+#embed "metal/igemm_tern.metal"
+    , 0};
 
 // ---- device choice
 
@@ -199,6 +203,21 @@ static int metal_ready(void) {
         gemm_pso[3] = pipeline(glib, "gemm_s");
         gemm_pso[4] = pipeline(glib, "gemm_s_b8_g");
         gemm_pso[5] = pipeline(glib, "gemm_s_g");
+        const char *gwhich = getenv("TERN_GPU_KERNELS");
+        if (!(gwhich && !strcmp(gwhich, "metal"))) {  // the same kernels written in tern (tern/gpu/igemm.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:gemm_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/igemm_tern.metal");
+            }
+            static const char *gnames[6] = {"gemm_i8", "gemm_i8_b8", "gemm_s_b8", "gemm_s", "gemm_s_b8_g", "gemm_s_g"};
+            for (int k = 0; k < 6; k++) gemm_pso[k] = pipeline(tl, gnames[k]);
+            if (metal_log) fprintf(stderr, "tern: the integer GEMM kernels from tern/gpu/igemm.tern\n");
+        }
         id<MTLLibrary> alib = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_source]
                                                    options:opts
                                                      error:&err];
