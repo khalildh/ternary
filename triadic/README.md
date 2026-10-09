@@ -12,6 +12,9 @@ uv run --no-project --with numpy python triadic/structured.py 0,2,4,6,8 10 50   
 uv run --no-project --with numpy python triadic/structured_clip.py 0,2,4,6,8 10 50
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 plain,delta,qdelta
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 sr,trit 3
+uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 delta,plain+delta
+uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,trit9-s,srq,srsparse
+uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
 ```
 
 Logs of the runs below: `results/`. Everything is one seed, 300 queries per cell: treat
@@ -126,11 +129,87 @@ as `docs/rounding.md` found for round-to-nearest in the trainers.
   tiny corrections at all p²·n cells into random ±1 kicks (~28M per pass), noise that buries the
   generalization signal. Not a fair test of the repo's rule, which uses small normalized steps.
 
+## 5. Store now, consolidate later (`delta.py plain+delta`)
+
+Pass 1 plain writes, passes 2–4 delta, against delta from scratch (same codes, 4 passes):
+
+| s | rule | held-out → country | stored → country | stored → own |
+|---|---|---|---|---|
+| 2 | delta | 0.88 | 1.00 | 1.00 |
+| 2 | plain+delta | 0.86 | 1.00 | 1.00 |
+| 4 | delta | 0.98 | 1.00 | 0.99 |
+| 4 | plain+delta | 0.96 | 0.95 | 0.99 |
+| 6 | delta | 1.00 | 1.00 | 0.63 |
+| 6 | plain+delta | 1.00 | 0.90 | 0.67 |
+
+Equivalent within noise, so a one-shot plain write costs nothing once consolidated (stored → country
+at s = 4–6 is slightly behind: one delta pass fewer). Float delta at s = 6 gave 0.79 in section 3
+and 0.63 here: run-to-run noise at s = 6 is large.
+
+## 6. Streaming (`stream.py`)
+
+Half the facts are written plainly and consolidated with 3 delta replay passes (A); the other
+half then arrives and is written online without replay (B); then everything is replayed (C).
+Own-fact exact recall:
+
+| s | phase | old facts | new facts | held-out |
+|---|---|---|---|---|
+| 2 | A: after replay | 1.00 | — | 0.80 |
+| 2 | B: new written plainly | 0.25 | 0.12 | 0.84 |
+| 2 | B: new written with one delta write each | 0.76 | 0.81 | 0.88 |
+| 2 | C: replay all | 1.00 | 1.00 | 0.88 |
+| 4 | A: after replay | 1.00 | — | 0.98 |
+| 4 | B: new written plainly | 0.00 | 0.00 | 0.98 |
+| 4 | B: new written with one delta write each | 0.33 | 0.31 | 0.98 |
+| 4 | C: replay all | 1.00 | 1.00 | 1.00 |
+
+- Plain online writes **damage the consolidated facts** (1.00 → 0.25 at s = 2, → 0.00 at s = 4):
+  a plain write adds the full x⊗y⊗z, including the parts the memory already predicts, which
+  re-creates the interference that replay removed.
+- Online delta writes are much gentler and make the new facts partly available at once.
+- Replay of everything restores both halves to 1.00. Generalization is unaffected throughout.
+- So the design is: delta writes online, a log of the facts, periodic replay.
+
+## 7. Fixing the integer rules
+
+4 passes, exact recall. Float delta for reference (section 3 / 5): 0.86–0.88 / 1.00 at s = 2,
+0.98–1.00 / 0.99–1.00 at s = 4, 1.00 / 0.63–0.79 at s = 6.
+
+| s | rule | held-out → country | stored → own | last-pass write mass country/own |
+|---|---|---|---|---|
+| 2 | trit (section 4) | 0.02 | 0.99 | |
+| 2 | trit-s | 0.02 | 0.98 | 30k / 30k flips |
+| 2 | trit9 | 0.44 | 1.00 | 10.1M / 10.8M |
+| 2 | **trit9-s** | **0.82** | **0.99** | 4k / 80k |
+| 2 | srq | 0.84 | 1.00 | 74M / 119M |
+| 2 | srsparse | 0.72 | 1.00 | 29k / 30k |
+| 4 | trit-s | 0.82 | 0.96 | |
+| 4 | trit9 | 1.00 | 0.93 | |
+| 4 | **trit9-s** | **1.00** | **0.98** | 2k / 117k |
+| 4 | srq | 1.00 | 1.00 | |
+| 4 | srsparse | 1.00 | 0.97 | 17k / 162k |
+| 6 | trit-s | 1.00 | 0.80 | |
+| 6 | trit9 | 1.00 | 0.41 | |
+| 6 | **trit9-s** | **1.00** | **0.87** | 1k / 145k |
+| 6 | srq | 1.00 | 0.72 | |
+| 6 | srsparse | 1.00 | 0.50 | |
+
+(stored → country ≥ 0.99 for all.)
+
+- **trit9-s matches float delta**, and at s = 6 beats it (0.87 vs 0.63–0.79). It needs both fixes:
+  range alone (trit9) still fails at s = 2 and s = 6 and keeps churning (~10M steps in the last
+  pass); the schedule alone (trit-s) fixes s = 4 but not s = 2, where a ±1 cell cannot hold the
+  prototype. With both, the last pass makes only ~0.1M steps: it has settled.
+  State per cell: a 9-level cell and a 9-level accumulator, 2 × log2 9 ≈ 6.3 bits (one byte with
+  two 2-trit fields), all-integer except the random numbers of SR.
+- **srq** (fixed point, 8 steps per unit) also matches float delta, but it is just a finer
+  counter: every write kicks most of its p²·n cells (~100M steps per pass).
+- **srsparse** (correct only |error| > 0.5) is nearly as good with ~1000× fewer cell updates
+  in the last pass, but weaker at s = 2 (0.72) and s = 6 (0.50).
+
 ## Open
 
-- Trit rule with more range per cell (9-level cells, or a per-plane scale like the BitLinear
-  per-layer scale), γ decay and a decaying η.
-- sr with a small step and more passes, or corrections only where the error is large.
-- One-shot plain writes followed by delta passes (store now, consolidate later from a log of
-  the facts); in the limit this should reach the same least-squares solution as delta from zero.
-- Streaming: new facts arriving after consolidation.
+- One seed per cell so far; replicate trit9-s and float delta at s = 6.
+- Per-plane scale instead of 9-level cells.
+- trit9-s in the streaming setup (online writes with its accumulator, then replay).
+- Port trit9-s to tern: the trit rule already exists as `trit_update` (`tern/rt_train.c`).

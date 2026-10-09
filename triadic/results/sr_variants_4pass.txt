@@ -1,0 +1,8 @@
+n=300 p=10, 10 countries x 20 cities (5 held out), 50+50 relations, 4 epoch(s); exact (overlap)
+ s        rule | held-out -> country | stored -> country | stored -> own | write mass ep1 country/own  last ep
+ 2         srq |         0.84 (0.96) |       1.00 (1.00) |   1.00 (1.00) | 127688k/191759k  74275k/118952k
+ 2    srsparse |         0.72 (0.96) |       1.00 (1.00) |   1.00 (1.00) | 2096k/8127k  29k/30k
+ 4         srq |         1.00 (1.00) |       1.00 (1.00) |   1.00 (1.00) | 105758k/193245k  69412k/128138k
+ 4    srsparse |         1.00 (1.00) |       1.00 (1.00) |   0.97 (1.00) | 1032k/9550k  17k/162k
+ 6         srq |         1.00 (1.00) |       1.00 (1.00) |   0.72 (0.96) | 94823k/191056k  71313k/142005k
+ 6    srsparse |         1.00 (1.00) |       0.99 (1.00) |   0.50 (0.93) | 695k/11540k  29k/1113k
