@@ -567,6 +567,13 @@ All semantic: compiled output stays identical to the interpreter's (the differen
   (negative) load with `movn`; and a peephole pass (`peephole`) folds `mov x0, xN; ldr x0, [x0..]`,
   drops `mov x0, xA` right after `mov xA, x0`, and dead `mov x0, #0` / `movz x0` before an
   instruction that overwrites x0.
+- **Effect** (best of 7 alternating runs, load average 30-50; before = the std-library merge):
+  maps, 100k ops, ns/op, int insert / lookup / remove 22 / 12 / 10 -> 22 / 10 / 10, str
+  29 / 19 / 18 -> 28 / 19 / 18, tuple 28 / 18 / 17 -> 28 / 17 / 16; strings on 1.6 MB, split
+  4.98 -> 4.19 ms, join 4.67 -> 4.66, replace 2.81 -> 2.75, find 0.90 -> 0.91; Collatz 0.078 ->
+  0.077 s (its hot `3 * n + 1` and step counter are not provable); a for-each sum over a list
+  205 -> 114 ms (inline indexing). The map lookups are dominated by cache misses on the index /
+  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes.
 
 ## User-defined types: records, sum types, tuples, pattern matching
 
@@ -646,8 +653,9 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
 - **Primitives** (`prim.*`; Python in `std.interp_prims`, inline asm / C in `CodeGen.prim_call`,
   `tern/rt.c`, `tern/rt_std.c`): `hash(k)` (key hash in [0, 2^62)), `key_eq(a, b)`,
   `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
-  `list_fill(l, n, x)` (append n copies), `reserve(l, n)` (room for n more elements; `_rebuild`
-  reserves the entry lists up to the next rebuild), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  `list_fill(l, n, x)` (append n copies), `reserve(l, n)` (room for n more elements; not used by
+  the std code now: reserving the map's entry lists in `_rebuild` measured ~10% slower inserts than
+  letting pushes double them, and split / replace don't know their piece counts up front), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
   a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
   The unchecked ones are for std code only (programs can't name them).
 - **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no

@@ -43,9 +43,6 @@ fn _rebuild(m, need) {
     prim.list_truncate(keys, n)
     prim.list_truncate(vals, n)
     prim.list_truncate(hashes, n)
-    prim.reserve(keys, cap - n)  # room for the entries up to the next rebuild: _insert's pushes never grow
-    prim.reserve(vals, cap - n)
-    prim.reserve(hashes, cap - n)
     let index = m.index
     let mask = cap * 2 - 1
     prim.list_truncate(index, 0)
