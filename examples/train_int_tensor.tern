@@ -155,21 +155,36 @@ fn evaluate() {
 let flips = 0
 let changed = 0
 
+# Time per section of a step (TERN_TPROF=1 prints it at the end; the timers cost ~0.1 us per call)
+let PROF_NAMES = ["batch", "forward", "loss", "head_bwd", "norm_bwd", "attn_bwd", "lin_bwd", "trit_update",
+                  "elementwise", "params", "tensor_view"]
+let PROF = ints_zeros(len(PROF_NAMES))
+fn lap(k, t0) {   # add the time since t0 to section k; returns now
+    let now = clock_ns()
+    PROF[k] = PROF[k] + now - t0
+    return now
+}
+
 # BitLinear (layer i, site j) backward: dx with the weights before the update, then the trit update
 fn lin(i, j, dy: tensor[int64, 2], h: I.Norm, t, eta, gamma) -> tensor[int64, 2] {
+    let c = clock_ns()
     let L = tlin_of(TM.layers[i], j)
     let W = lin_of(M.layers[i], j).w
     let site = 7 * i + j
     let ctr = STRIDE * t + 2 * site
     if ERR_DW == 0 {
         let (dxl, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
+        c = lap(6, c)
         flips = flips + trit_update(W, states[site], to_ints(gw), eta, gamma)
+        lap(7, c)
         return dxl
     }
     let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
     let dxl = I.err_rescale(qe @ transpose(L.wt), m, L.scale)
     let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
+    c = lap(6, c)
     flips = flips + trit_update_fused(W, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
+    lap(7, c)
     return dxl
 }
 
@@ -279,19 +294,24 @@ fn train_step(t) {
     let sc = sched(t - 1)
     let gamma = fdiv(GAMMA * sc, 65536)
     let eta = fdiv(ETA * sc, 65536)
+    let c = clock_ns()
     let starts = []
     for b in 0..BS { push(starts, next_start()) }
     let (tok, tgt) = load_batch(train_path, starts)
+    c = lap(0, c)
 
     # forward, keeping the tape
     let F = I.forward(TM, C, tok)
+    c = lap(1, c)
     let Lo = I.loss(F.logits, tgt, C)
     let loss_sum = tsum(Lo.loss)
+    c = lap(2, c)
 
     # backward
     I.sat_count()
     let (dh, dE) = I.head_bwd(TM, F.hf, Lo.dlogits)
     let (dx0, dg_final) = I.norm_bwd(F.x, TM.norm, dh)
+    c = lap(3, c)
     let dx = dx0
     let dgains = []
     for _ in 0..4 * NL { push(dgains, dg_final) }
@@ -305,29 +325,53 @@ fn train_step(t) {
         if i + 1 < NL { x_next = F.layers[i + 1].x }
         # MLP block
         dots[7 * i + 6] = I.idot(dx, x_next, 24) - I.idot(dx, Y.x_mlp, 24)
-        let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, lin(i, 6, dx, Y.h_down, t, eta, gamma))
+        lap(8, c)
+        let dl6 = lin(i, 6, dx, Y.h_down, t, eta, gamma)
+        c = clock_ns()
+        let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6)
         dgains[4 * i + 3] = g3
+        c = lap(4, c)
         let (dsg, dup) = I.mul_bwd(take(TM.silu, clamp(Y.gate, I.LO16, I.HI16) + 32768), Y.up, dgg, 11, 11)
         let dgate = I.silu_bwd(Y.gate, dsg, DSILU)
         dots[7 * i + 4] = I.idot(dgate, Y.gate, 16)
         dots[7 * i + 5] = I.idot(dup, Y.up, 16)
-        let dh3 = I.satc(lin(i, 4, dgate, Y.h_mlp, t, eta, gamma) + lin(i, 5, dup, Y.h_mlp, t, eta, gamma))
+        lap(8, c)
+        let dl4 = lin(i, 4, dgate, Y.h_mlp, t, eta, gamma)
+        let dl5 = lin(i, 5, dup, Y.h_mlp, t, eta, gamma)
+        c = clock_ns()
+        let dh3 = I.satc(dl4 + dl5)
+        c = lap(8, c)
         let (dxm, g2) = I.norm_bwd(Y.x_mlp, L.mlp_norm, dh3)
         dgains[4 * i + 2] = g2
+        c = lap(4, c)
         dx = I.satc(dx + dxm)
         # attention block
         dots[7 * i + 3] = I.idot(dx, Y.x_mlp, 24) - I.idot(dx, Y.x, 24)
-        let (datt, g1) = I.norm_bwd(Y.att, L.attn_subln, lin(i, 3, dx, Y.h_o, t, eta, gamma))
+        lap(8, c)
+        let dl3 = lin(i, 3, dx, Y.h_o, t, eta, gamma)
+        c = clock_ns()
+        let (datt, g1) = I.norm_bwd(Y.att, L.attn_subln, dl3)
         dgains[4 * i + 1] = g1
+        c = lap(4, c)
         let (dq, dk, dv) = I.attn_bwd(Y.q, Y.k, Y.v, datt, C)
+        let dqr = I.rope_bwd(dq, C)
+        let dkr = I.rope_bwd(dk, C)
+        c = lap(5, c)
         dots[7 * i] = I.idot(dq, Y.q, 16)
         dots[7 * i + 1] = I.idot(dk, Y.k, 16)
         dots[7 * i + 2] = I.idot(dv, Y.v, 16)
-        let dqk = I.satc(lin(i, 0, I.rope_bwd(dq, C), Y.h_attn, t, eta, gamma) + lin(i, 1, I.rope_bwd(dk, C), Y.h_attn, t, eta, gamma))
-        let dh1 = I.satc(dqk + lin(i, 2, dv, Y.h_attn, t, eta, gamma))
+        lap(8, c)
+        let dl0 = lin(i, 0, dqr, Y.h_attn, t, eta, gamma)
+        let dl1 = lin(i, 1, dkr, Y.h_attn, t, eta, gamma)
+        let dl2 = lin(i, 2, dv, Y.h_attn, t, eta, gamma)
+        c = clock_ns()
+        let dh1 = I.satc(I.satc(dl0 + dl1) + dl2)
+        c = lap(8, c)
         let (dxa, g0) = I.norm_bwd(Y.x, L.attn_norm, dh1)
         dgains[4 * i] = g0
+        c = lap(4, c)
         dx = I.satc(dx + dxa)
+        c = lap(8, c)
         i = i - 1
     }
     let dEmb = scatter_add(dE, tok, dx)
@@ -338,7 +382,9 @@ fn train_step(t) {
     } else {
         update_params_signsgd(t, sc, dEmb, dgains, dg_final, dots)
     }
+    c = lap(9, c)
     TM = I.model(M, EMB.a, EMB.b)        # the updated trits, embedding, gains and scales
+    lap(10, c)
     print("step", t, loss_sum, N, flips, sat, changed)
 }
 
@@ -373,6 +419,9 @@ while t <= STEPS {
     t = t + 1
 }
 print("train_ns", train_ns)
+if env("TERN_TPROF") == "1" {
+    for k in 0..len(PROF) { print("prof", PROF_NAMES[k], PROF[k]) }
+}
 save_imodel(out_model, M)
 let st = []
 for s in 0..len(states) {
