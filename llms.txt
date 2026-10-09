@@ -18,6 +18,7 @@ of the language reference before writing code.
 - [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, model and training kernels
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 
 ## Examples

@@ -82,7 +82,8 @@ def label(node):
 
 def ends_with_value(body):
     return bool(body.stmts) and not isinstance(
-        body.stmts[-1], (P.Let, P.Assign, P.SetIndex, P.If, P.While, P.Return, P.Func, P.ParFor, P.Extern))
+        body.stmts[-1], (P.Let, P.Assign, P.SetIndex, P.If, P.While, P.For, P.Break, P.Continue, P.Return, P.Func, P.ParFor,
+                            P.Extern))
 
 
 def analyze(node, resolve=None, resolve_global=None):
@@ -150,6 +151,21 @@ def analyze(node, resolve=None, resolve_global=None):
             case P.While(cond=cond, body=body):
                 expr(cond, scopes)
                 block(body, scopes)
+            case P.For(var=v, lo=lo, hi=hi, body=body, pos=pos):
+                if v == var:
+                    bad(f"cannot rebind the loop variable {var!r}", pos)
+                if hi is None:  # iterating an array reads it at every index
+                    if not isinstance(lo, P.Name):
+                        bad("only a variable can be iterated in the body (for x in a)", pos)
+                    if not local(lo.name, scopes) and lo.name != var:
+                        info.arrays.add(lo.name)
+                        other_reads.setdefault(lo.name, pos)
+                expr(lo, scopes)
+                if hi is not None:
+                    expr(hi, scopes)
+                block(body, scopes + [{v}])
+            case P.Break() | P.Continue():
+                pass  # (only inside a loop nested in the body: parser.check_jumps)
             case P.Block():
                 block(s, scopes)
             case P.Func(pos=pos):
@@ -279,6 +295,15 @@ def analyze(node, resolve=None, resolve_global=None):
                 case P.While(cond=cond, body=body):
                     fn_expr(cond, scopes)
                     fn_block(body, scopes)
+                case P.For(var=v, lo=lo, hi=hi, body=body, pos=pos):
+                    if hi is None and not isinstance(lo, P.Name):
+                        no("iterates over something other than a variable (for x in f(y))", pos)
+                    fn_expr(lo, scopes)
+                    if hi is not None:
+                        fn_expr(hi, scopes)
+                    fn_block(body, scopes + [{v}])
+                case P.Break() | P.Continue():
+                    pass
                 case P.Block():
                     fn_block(s, scopes)
                 case P.Return(value=value):

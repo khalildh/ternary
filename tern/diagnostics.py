@@ -140,6 +140,9 @@ def _not_defined(m, *_):
     if typ == "str" and what.startswith("'"):
         return _not_defined_str(what.strip("'"))
     if what == "print":
+        if typ.startswith(("map[", "set[")):
+            return ("compiled code can't print a map or set: loop over map_items(m) / set_items(s) and print "
+                    "the parts.")
         if typ.startswith("list"):
             return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
         if typ == "unit":
@@ -155,6 +158,8 @@ def _not_defined(m, *_):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
         return "float supports only + - * / and comparisons; convert with int(x) first."
+    if typ.startswith(("map[", "set[")) and what in ("'=='", "'!='"):
+        return "maps and sets can't be compared with ==; compare len() and look up each key."
     if typ.startswith("list") and what in ("'=='", "'!='"):
         return "lists can't be compared with ==; compare lengths and elements in a loop."
     return None
@@ -166,9 +171,11 @@ def _undefined(m, src, *_):
         "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
         "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
         "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
-        "for": "there is no `for` loop: use `let i = 0; while i < n { ...; i = i + 1 }`.",
-        "break": "there is no `break`: put the loop in a function and `return` from it.",
-        "continue": "there is no `continue`: wrap the rest of the loop body in an `if`.",
+        "for": "a for loop is `for i in lo..hi { ... }` or `for x in xs { ... }` (no parentheses, no C-style "
+               "`for (;;)`).",
+        "in": "`in` only appears in a loop header: `for x in xs { ... }`.",
+        "break": "`break` is a statement on its own (no value, no label), inside a while / for body.",
+        "continue": "`continue` is a statement on its own (no label), inside a while / for body.",
         "null": "there is no null/None; use a sentinel value such as -1.",
         "None": "there is no null/None; use a sentinel value such as -1.",
         "nil": "there is no null/None; use a sentinel value such as -1.",
@@ -178,7 +185,8 @@ def _undefined(m, src, *_):
         "pow": "there is no pow: multiply in a loop.",
         "append": "lists grow with `push(l, v)`.",
         "str": "there is no str(): print values as separate arguments, `print(\"n =\", n)`.",
-        "range": "there is no range: use a while loop with an index.",
+        "range": "there is no range(): loop with `for i in lo..hi { ... }` (half-open).",
+        "enumerate": "there is no enumerate: `for i in 0..len(xs) { let x = xs[i] ... }`.",
         "floor": "there is no floor: `int(x)` rounds to nearest; for ints see floordiv in docs/LANGUAGE.md.",
         "round": "use `int(x)`, which rounds to nearest (ties to even).",
         "lambda": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
@@ -212,9 +220,47 @@ HINTS = [
                                      "e.g. `let d = x[i] - m` on one line, then `d * d` on the last."),
     (r"a reduction body cannot write arrays", "reductions only compute values; write arrays in a separate "
                                               "`parallel for` before or after."),
+    (r"'(break|continue)' outside a loop \(it cannot leave", "a nested function cannot break the loop that calls "
+                                                           "it: return a value (e.g. a logic flag) and test it "
+                                                           "in the loop: `if done(x) { break }`."),
+    (r"'(break|continue)' outside a loop", "break / continue only work inside a while / for body; at the top level "
+                                           "of a function use `return`."),
+    (r"'(break|continue)' cannot be used in a parallel body", "every iteration of a parallel loop runs: skip an "
+                                                             "iteration's work with `if`, or use a sequential "
+                                                             "`for` if the loop must stop early."),
+    (r"'(break|continue)' must be a statement", "move the match out of the expression: `let v = match x { ... }` "
+                                                "(a match that is the whole value of a let may break), then use v."),
+    (r"for: cannot iterate over", "for iterates lists, ints, floats, tvec and str (bytes), or an int range "
+                                  "`lo..hi`; for a count n write `for i in 0..n`."),
+    (r"for: range (start|end) must be an int", "ranges are ints only: convert with int(x), or loop with while "
+                                               "for float steps."),
+    (r"cannot hold a function \(", "values crossing a task boundary (spawn arguments, messages, task results) "
+     "may not contain functions, also inside records, sum values or tuples: send data (e.g. a sum type naming "
+     "the operation) and call the function in the receiving task"),
+    (r"the task would share the (list|mutable vector|function value) '(.+?)'",
+     lambda m, *_: f"pass {m.group(2)} to the spawned function as an argument (it is deep-copied, including lists "
+     "and int / float vectors inside records, sum values and tuples), or send it on a channel"),
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
+    (r"'\?' on (Option|Result)|because it uses '\?'",
+     "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
+     "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
+     "turns an Option into a Result, `ok(r)?` a Result into an Option."),
+    (r"'\?' outside a function", "`?` returns from the enclosing function; at the top level use `match`, "
+                                 "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
+    (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
+                                     "before the loop, or handle them with `match` / `unwrap_or` inside it."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
+                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
+                                  "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
+                                  "\"what was missing\")` for a clearer message."),
+    (r"unwrap\(\) \(it prints the error value\)", "compiled code can't print this Err value: use `expect(r, msg)` "
+                                                  "or `map_err(r, f)` to a printable error first."),
     # type annotations (docs/LANGUAGE.md "Type annotations")
     (r"type parameter (\w+) stands for any type", lambda m, *_: (
         f"a function declared generic in {m.group(1)} must work for every type: it can only pass {m.group(1)} "
@@ -266,6 +312,12 @@ HINTS = [
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"reached the end of its body without `return`", "every path through a function that returns a value must "
+                                                       "end in `return expr`: add a final `return` after the last if / while."),
+    (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "
+                                 "`x == x` (false for nan) and a bound before converting."),
+    (r"integer literal .* out of range", "ints are 40-trit: |n| <= INT_MAX = 6078832729528464400; use a float, "
+                                         "tfloat or decimal (`decimal(\"123...\")`) for larger numbers."),
     (r"(\S+)\(\) takes (\d+) arguments?, got (\d+)", "pass exactly the declared number of arguments; there are no "
                                                      "default or variadic parameters."),
     (r"cannot infer the type", "the compiler couldn't infer a type, often an empty list `[]` that is never "
@@ -280,6 +332,10 @@ HINTS = [
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
     (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
     (r"negative shift", "shift counts must be >= 0."),
+    (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
+                         "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
+    (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
+                                  "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
     (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",
@@ -310,7 +366,8 @@ LINE_HINTS = [
     (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
     (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
     (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
-    (re.compile(r"\b(for|break|continue)\b"), "there is no plain for loop (only `parallel for i in a..b` with independent iterations) and no break / continue: use while, and return from a function to stop early."),
+    (re.compile(r"\bfor\b"), "a for loop is `for i in lo..hi { ... }` (half-open int range) or `for x in xs { ... }`; no parentheses, no C-style for, no tuple patterns."),
+    (re.compile(r"\b(break|continue)\b"), "`break` / `continue` stand alone as statements (no value or label) inside a while / for body."),
     (re.compile(r"\d\.?\d*[eE][+-]?\d"), "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
     (re.compile(r"\belse\b"), "`else` must be on the same line as the `}` before it."),
 ]
@@ -397,14 +454,17 @@ def render(d, src="", filename="<input>"):
 
 
 def check_source(src, path=None):
-    """Parse, link imports (relative to path) and type-check with the compiler's Checker (no code
-    generation): a list of Diagnostics, errors first. The checker stops at the first error, so
+    """Parse, link imports (relative to path), type-check with the compiler's Checker and generate
+    the assembly (not assembled: code generation checks each instance of generic code): a list of Diagnostics, errors first. The checker stops at the first error, so
     there is at most one. An error inside an imported module has .file set (and is diagnosed
     against that file's source)."""
-    from .compiler import Checker, load_program
+    from .compiler import Checker, CodeGen, load_program
     diags = []
     try:
-        Checker().program(load_program(src, path))
+        prog = load_program(src, path)
+        checker = Checker()
+        checker.program(prog)
+        CodeGen(checker).program(prog)  # per-instance checks of generic code (e.g. task boundaries)
     except TernError as e:
         if e.file:
             d = diagnose(e, Path(e.file).read_text())

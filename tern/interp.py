@@ -2,6 +2,7 @@
 
 import numpy as np
 
+import math
 import time
 
 from . import datatypes as D
@@ -9,6 +10,8 @@ from . import ffi
 from . import intops
 from . import intops_train
 from . import intops_bwd
+from . import maps
+from . import intops_params
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -34,6 +37,14 @@ class Function:
 class _Return(Exception):
     def __init__(self, value):
         self.value = value
+
+
+class _Break(Exception):
+    pass
+
+
+class _Continue(Exception):
+    pass
 
 
 class Env:
@@ -74,6 +85,8 @@ def type_name(v):
         return v.tname
     if isinstance(v, D.Constructor):
         return "fn"
+    if isinstance(v, maps.TMap):
+        return "set" if v.is_set else "map"
     return TYPE_NAMES.get(type(v), type(v).__name__)
 
 
@@ -82,6 +95,8 @@ def to_int(x):
     if isinstance(x, Trit):
         return x.v
     if type(x) is float:
+        if x != x or x in (math.inf, -math.inf):
+            raise TernError("cannot convert a non-finite float to int")
         return wrap(round(x))
     raise TernError(f"int() got {type_name(x)}")
 
@@ -117,6 +132,8 @@ def length(x):
         return len(x.data)
     if isinstance(x, tvec.TVec):
         return x.len
+    if isinstance(x, maps.TMap):
+        return len(x.d)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -183,6 +200,8 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
+        **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
@@ -204,6 +223,7 @@ class Interpreter:
         self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
+        self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
         self.in_parallel = 0
         self.linker = Linker()  # imported modules (tern/modules.py), each loaded once
         self.seed, self.sched = seed, None
@@ -277,9 +297,20 @@ class Interpreter:
                     return self.exec(orelse, env)
             case P.While(cond=cond, body=body):
                 while self.condition(cond, env):
-                    self.block(body, env)
+                    try:
+                        self.block(body, env)
+                    except _Continue:
+                        pass
+                    except _Break:
+                        break
                     if self.sched is not None:
                         self.sched.maybe_yield()
+            case P.For():
+                self.for_loop(node, env)
+            case P.Break():
+                raise _Break()
+            case P.Continue():
+                raise _Continue()
             case P.Block():
                 return self.block(node, env)
             case P.TypeDecl():
@@ -295,6 +326,38 @@ class Interpreter:
             case _:
                 return self.eval(node, env)
         return None
+
+    def for_loop(self, node, env):
+        """for var in lo..hi / for var in collection: lo, hi and the collection are evaluated once; a
+        collection's length is taken at loop start (elements pushed during the loop are not visited),
+        element k is read when iteration k starts. Each iteration binds var afresh."""
+        if node.hi is not None:
+            lo, hi = self.eval(node.lo, env), self.eval(node.hi, env)
+            for v, what in ((lo, "start"), (hi, "end")):
+                if type(v) is not int:
+                    raise TernError(f"for: range {what} must be an int, got {type_name(v)}", node.pos)
+            items, get = range(lo, hi), None
+        else:
+            coll = self.eval(node.lo, env)
+            if not isinstance(coll, (*ARRAYS, str)):
+                raise TernError(f"for: cannot iterate over {type_name(coll)} (a list, ints, floats, tvec or str; "
+                                f"or a range lo..hi)", node.pos)
+            items, get = range(length(coll)), coll
+        for k in items:
+            v = k if get is None else self.index(get, k, node.pos)
+            if self.in_parallel and not isinstance(v, SCALARS):
+                raise TernError(f"parallel for: local {node.var!r} must be an int, float, trit or logic, "
+                                f"got {type_name(v)}", node.pos)
+            inner = Env(env)
+            inner.vars[node.var] = v
+            try:
+                self.block(node.body, inner)
+            except _Continue:
+                pass
+            except _Break:
+                break
+            if self.sched is not None:
+                self.sched.maybe_yield()
 
     def resolve_fn(self, env):
         """resolve() for tern/parallel.py: the Func a called name denotes, if a top-level function."""
@@ -486,6 +549,13 @@ class Interpreter:
                 return t[i]
             case P.RecordLit():
                 return self.record(node, env)
+            case P.Try(value=value, pos=pos):  # Ok(x) / Some(x) -> x; Err / None is returned as is
+                v = self.eval(value, env)
+                if not (isinstance(v, D.Variant) and v.tname in ("Option", "Result")):
+                    raise TernError(f"'?' needs an Option or Result, got {type_name(v)}", pos)
+                if v.tag == 0:
+                    return v.args[0]
+                raise _Return(v)
         raise TernError(f"cannot evaluate {type(node).__name__}", node.pos)
 
     def record(self, node, env):
@@ -614,8 +684,8 @@ class Interpreter:
         if ta is Trit:
             raise TernError(f"'{op}' is not defined on trits", pos)
         if ta is float:
-            if op == "/" and b == 0.0:
-                raise TernError("division by zero", pos)
+            if op == "/" and b == 0.0:  # IEEE 754, as compiled: +-inf, or nan for 0/0 and nan/0
+                return math.nan if a == 0.0 or a != a else math.copysign(math.inf, a) * math.copysign(1.0, b)
             if op == "+":
                 return a + b
             if op == "-":
@@ -671,6 +741,11 @@ class Interpreter:
         try:
             self.block(node.body, env)
             value = None
+            rv = self.returns_value.get(id(f.node))
+            if rv is None:
+                rv = self.returns_value[id(f.node)] = P.returns_value(f.node)
+            if rv:  # fell off the end of a function that returns a value on other paths
+                raise TernError(P.fell_off_msg(f.node.name), pos)
         except _Return as r:
             value = r.value
         if node.ret_ann is not None and not self.fits(node.ret_ann, value):
