@@ -1924,6 +1924,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
     if (!small_int(a->dtype) && a->dtype != D_I64) a = rt_t_cast(a, D_I64);
     if (!small_int(b->dtype) && b->dtype != D_I64) b = rt_t_cast(b, D_I64);
+    for (int64_t d = 0; d < nb; d++) {  // batch strides of the operands as passed (an int64 copy is dense)
+        int64_t ia = d - (nb - la), ib = d - (nb - lb);
+        j.bsa[d] = ia >= 0 && a->shape[ia] != 1 ? a->stride[ia] : 0;
+        j.bsb[d] = ib >= 0 && b->shape[ib] != 1 ? b->stride[ib] : 0;
+    }
     j.a8 = small_int(a->dtype), j.b8 = small_int(b->dtype);
     j.A = a->data, j.B = b->data, j.a_n = span(a), j.b_n = span(b);
     j.M = M, j.N = N, j.K = K;

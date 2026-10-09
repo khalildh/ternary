@@ -294,6 +294,27 @@ def test_fused_widening_casts_and_run_constants(tmp_path):
     assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
 
 
+HEADS = """
+let q = reshape(floordiv(rand32([2048], 1, 2), 65536) - 32768, [32, 64])
+let k = reshape(floordiv(rand32([2048], 3, 4), 65536) - 32768, [32, 64])
+fn heads(x) { return transpose(reshape(x, [2, 16, 4, -1]), [0, 2, 1, 3]) }
+fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
+let want = contiguous(heads(q)) @ contiguous(tr(heads(k)))
+print(heads(cast(q, "int16")) @ tr(heads(cast(k, "int16"))) == want, heads(cast(q, "int32")) @ tr(heads(k)) == want)
+print(heads(cast(q, "int16")) @ contiguous(tr(heads(k))) == want, tsum(tsum(tsum(tsum(want)))))
+"""
+
+
+@native
+def test_matmul_of_narrow_batched_views_on_every_device(tmp_path):
+    """Batched products of permuted int16 / int32 views (attention heads): on the GPU the operands are
+    made dense int64 first, and the batch strides must be those of the copies."""
+    want, code = interpret(HEADS)
+    assert code == 0 and "false" not in want, want
+    for env in ({}, {"TERN_DEVICE": "gpu"}, {"TERN_DEVICE": "auto"}):
+        assert compiled(HEADS, tmp_path, env)[0] == want, env
+
+
 def test_cast_of_matmul_errors_at_the_operator(tmp_path):
     src = 'let a = zeros("int8", [2, 3])\nprint(cast(a @ a, "int32"))'
     out, code = interpret(src)
