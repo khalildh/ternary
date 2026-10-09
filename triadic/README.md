@@ -262,10 +262,38 @@ dim 192, 4 layers, 4 heads of 48, 3.3M params, float weights, AdamW lr 3e-3, bat
 - Run time: attention 1 s, delta ~12 s (a Python loop over 256 steps; a chunked parallel form
   would fix it).
 
+## 10. A trained triadic memory layer (`train_memory.py --mixer tri / tri-tern`)
+
+Same model and budget as section 9. Per head a cube S of 16 × 16 × 48 (5× the 48 × 48 state of
+`delta`), keyed by a code x from token t and a code y from token t − 1:
+S ← S + β x⊗y⊗(v − S·(x, y)), read o = S·(qx, qy). `tri-tern`: sparse ternary x, y, qx, qy
+(4 of 16, STE); `--anneal 0.5` blends them in from float over the first half of training
+(evaluation always fully ternary). Val loss:
+
+| mixer | seed 0 | seed 1 |
+|---|---|---|
+| attn (section 9) | 5.82 | 5.75 |
+| delta (section 9) | **5.31** | **5.15** |
+| tri, float codes | 5.88 | 5.94 |
+| tri-tern, annealed | 6.55 | nan |
+| tri-tern, not annealed | 9.14 | 9.10 |
+| delta-tern p = 8, annealed | nan (rerun: 6.52) | 6.33 |
+| delta-tern p = 8, annealed, lr 1e-3 | 5.99 | |
+
+- The triadic layer, even with float codes, is worse than attention and much worse than the
+  matrix delta memory at this budget, despite 5× the state. Keying on two tokens did not help.
+- Ternary codes break training. With annealing the loss falls while the codes are soft and
+  rises once they harden (train 6.06 at step 30 → 6.58 at step 49, delta-tern); without it,
+  tri-tern stays near 9. Some runs end in NaN, not reproducibly (the same run reran to 6.52:
+  GPU nondeterminism, `docs/reproducibility.md`). A lower lr (1e-3) helped (5.99).
+- Ternary-code ideas that did not survive: sparse ternary keys work in the hand-built memory
+  (sections 1–7) but not, so far, as learned codes trained with a straight-through estimator.
+
 ## Open
 
-- Trained memory layer: stabilise ternary keys (anneal from float), longer runs once stable,
-  chunked delta rule for speed.
+- Trained memory layer: ternary codes break training (section 10). Try a lower lr, a softer
+  ternarization (e.g. ternarize by threshold rather than top-p), or ternary codes only at
+  inference. Longer runs; chunked delta rule for speed.
 
 - LM: a bigger memory (n = 384–512), delta / trit9-s passes instead of plain counts,
   learned output decoding.

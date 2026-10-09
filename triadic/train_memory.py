@@ -31,13 +31,14 @@ def l2norm(x):
     return x / mx.sqrt(mx.sum(x * x, axis=-1, keepdims=True) + 1e-6)
 
 
-def sparse_ternary(x, p):
-    """Top-p |x| entries kept as ±1/sqrt(p), the rest 0; gradient straight through to l2norm(x)."""
+def sparse_ternary(x, p, alpha=1.0):
+    """Top-p |x| entries kept as ±1/sqrt(p), the rest 0; gradient straight through to l2norm(x).
+    alpha < 1 blends the forward value toward the float code (annealing)."""
     a = mx.abs(x)
     thr = mx.sort(a, axis=-1)[..., -p:-p + 1]
     hard = mx.where(a >= thr, mx.sign(x), 0.0) / math.sqrt(p)
     soft = l2norm(x)
-    return soft + mx.stop_gradient(hard - soft)
+    return soft + alpha * mx.stop_gradient(hard - soft)
 
 
 class DeltaMemory(nn.Module):
@@ -51,12 +52,12 @@ class DeltaMemory(nn.Module):
         self.o_proj.weight = mx.random.normal(self.o_proj.weight.shape) * out_std
         self.o_norm = nn.RMSNorm(self.dh, eps=EPS)
 
-    def __call__(self, x):
+    def __call__(self, x, alpha=1.0):
         B, T, D = x.shape
         heads = lambda a: a.reshape(B, T, self.h, self.dh).transpose(0, 2, 1, 3)   # B,H,T,dh
         q, k, v = heads(self.q_proj(x)), heads(self.k_proj(x)), heads(self.v_proj(x))
         if self.tern_p:
-            q, k = sparse_ternary(q, self.tern_p), sparse_ternary(k, self.tern_p)
+            q, k = sparse_ternary(q, self.tern_p, alpha), sparse_ternary(k, self.tern_p, alpha)
         else:
             q, k = l2norm(q), l2norm(k)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]           # B,H,T,1
@@ -71,48 +72,89 @@ class DeltaMemory(nn.Module):
         return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
 
 
+class TriadicMemory(nn.Module):
+    """Per head a cube S (dk x dk x dh): written with key codes x (token t) and y (token t−1)."""
+
+    def __init__(self, cfg, out_std, dk, tern_p=0):
+        super().__init__()
+        d = cfg.dim
+        self.h, self.dh, self.dk, self.tern_p = cfg.n_heads, d // cfg.n_heads, dk, tern_p
+        hk = cfg.n_heads * dk
+        self.x_proj, self.y_proj, self.qx_proj, self.qy_proj = (nn.Linear(d, hk, bias=False) for _ in range(4))
+        self.v_proj = nn.Linear(d, d, bias=False)
+        self.b_proj = nn.Linear(d, cfg.n_heads, bias=True)
+        self.o_proj = nn.Linear(d, d, bias=False)
+        self.o_proj.weight = mx.random.normal(self.o_proj.weight.shape) * out_std
+        self.o_norm = nn.RMSNorm(self.dh, eps=EPS)
+
+    def __call__(self, x, alpha=1.0):
+        B, T, D = x.shape
+        prev = mx.concatenate([mx.zeros((B, 1, D), x.dtype), x[:, :-1]], axis=1)          # token t−1
+        heads = lambda a, e: a.reshape(B, T, self.h, e).transpose(0, 2, 1, 3)
+        code = ((lambda a: sparse_ternary(a, self.tern_p, alpha)) if self.tern_p else l2norm)
+        kx, qx = code(heads(self.x_proj(x), self.dk)), code(heads(self.qx_proj(x), self.dk))
+        ky, qy = code(heads(self.y_proj(prev), self.dk)), code(heads(self.qy_proj(prev), self.dk))
+        v = heads(self.v_proj(x), self.dh)
+        beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]
+        S = mx.zeros((B, self.h, self.dk, self.dk, self.dh), dtype=x.dtype)
+        outs = []
+        for t in range(T):
+            a, b = kx[:, :, t], ky[:, :, t]
+            est = mx.einsum("bhijv,bhi,bhj->bhv", S, a, b)                                 # read(x, y)
+            S = S + mx.einsum("bhi,bhj,bhv->bhijv", a, b, beta[:, :, t] * (v[:, :, t] - est))
+            outs.append(mx.einsum("bhijv,bhi,bhj->bhv", S, qx[:, :, t], qy[:, :, t]))
+        o = self.o_norm(mx.stack(outs, axis=2))
+        return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
+
+
 class Block(nn.Module):
-    def __init__(self, cfg, mixer, out_std, tern_p):
+    def __init__(self, cfg, mixer, out_std, tern_p, dk):
         super().__init__()
         self.attn_norm = nn.RMSNorm(cfg.dim, eps=EPS)
-        self.attn = (Attention(cfg, mx.float32, out_std) if mixer == "attn"
-                     else DeltaMemory(cfg, out_std, tern_p if mixer == "delta-tern" else 0))
+        tp = tern_p if mixer.endswith("-tern") else 0
+        if mixer == "attn": self.attn = Attention(cfg, mx.float32, out_std)
+        elif mixer.startswith("tri"): self.attn = TriadicMemory(cfg, out_std, dk, tp)
+        else: self.attn = DeltaMemory(cfg, out_std, tp)
+        self.mixer = mixer
         self.mlp_norm = nn.RMSNorm(cfg.dim, eps=EPS)
         self.mlp = MLP(cfg, mx.float32, out_std)
 
-    def __call__(self, x):
-        x = x + self.attn(self.attn_norm(x))
+    def __call__(self, x, alpha=1.0):
+        h = self.attn_norm(x)
+        x = x + (self.attn(h) if self.mixer == "attn" else self.attn(h, alpha))
         return x + self.mlp(self.mlp_norm(x))
 
 
 class LM(nn.Module):
-    def __init__(self, cfg, mixer, tern_p):
+    def __init__(self, cfg, mixer, tern_p, dk=16):
         super().__init__()
         out_std = 0.02 / math.sqrt(2 * cfg.n_layers)
         self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
         self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
-        self.layers = [Block(cfg, mixer, out_std, tern_p) for _ in range(cfg.n_layers)]
+        self.layers = [Block(cfg, mixer, out_std, tern_p, dk) for _ in range(cfg.n_layers)]
         self.norm = nn.RMSNorm(cfg.dim, eps=EPS)
 
-    def __call__(self, tokens):
+    def __call__(self, tokens, alpha=1.0):
         x = self.embed(tokens)
         for layer in self.layers:
-            x = layer(x)
+            x = layer(x, alpha)
         return self.norm(x) @ self.embed.weight.T
 
 
-def loss_fn(model, x, y):
-    return nn.losses.cross_entropy(model(x), y, reduction="mean")
+def loss_fn(model, x, y, alpha=1.0):
+    return nn.losses.cross_entropy(model(x, alpha), y, reduction="mean")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mixer", required=True, choices=["attn", "delta", "delta-tern"])
+    ap.add_argument("--mixer", required=True, choices=["attn", "delta", "delta-tern", "tri", "tri-tern"])
     ap.add_argument("--tokens", type=float, default=1e5)
     ap.add_argument("--dim", type=int, default=192)
     ap.add_argument("--layers", type=int, default=4)
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--tern-p", type=int, default=8, help="active positions per head for delta-tern")
+    ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
+    ap.add_argument("--anneal", type=float, default=0.0, help="fraction of training to blend ternary codes in")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--seq-len", type=int, default=256)
     ap.add_argument("--lr", type=float, default=3e-3)
@@ -123,7 +165,7 @@ def main():
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
                       ffn_dim=int(a.dim * 8 / 3) // 32 * 32, compute_dtype="float32")
     mx.random.seed(a.seed)
-    model = LM(cfg, a.mixer, a.tern_p)
+    model = LM(cfg, a.mixer, a.tern_p, a.dk)
     mx.eval(model.parameters())
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
     steps = math.ceil(a.tokens / (a.batch_size * a.seq_len))
@@ -135,8 +177,8 @@ def main():
     state = [model.state, opt.state, mx.random.state]
 
     @partial(mx.compile, inputs=state, outputs=state)
-    def step(x, y):
-        loss, grads = nn.value_and_grad(model, loss_fn)(model, x, y)
+    def step(x, y, alpha):
+        loss, grads = nn.value_and_grad(model, loss_fn)(model, x, y, alpha)
         grads, _ = optim.clip_grad_norm(grads, 1.0)
         opt.update(model, grads)
         return loss
@@ -150,12 +192,13 @@ def main():
     print(f"{a.mixer}: {n_params / 1e6:.2f}M params, {steps} steps x {a.batch_size * a.seq_len} tokens", flush=True)
     t0, recent = time.perf_counter(), []
     for s in range(1, steps + 1):
-        loss = step(*train.sample(rng, a.batch_size, a.seq_len))
+        alpha = mx.array(min(1.0, s / (a.anneal * steps)) if a.anneal > 0 else 1.0)
+        loss = step(*train.sample(rng, a.batch_size, a.seq_len), alpha)
         mx.eval(loss, state)
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} seed={a.seed} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT mixer={a.mixer} seed={a.seed} tern_p={a.tern_p} anneal={a.anneal} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
 
