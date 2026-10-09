@@ -2170,7 +2170,12 @@ class DataGen:
         """The function printing a t value (in x0) inside a compound value: strings are quoted."""
         if isinstance(t, tuple):
             return self.helper("print", t)
-        return "_rt_print_str_quoted" if t == STR else f"_rt_print_{t}"
+        return "_rt_print_str_quoted" if t == STR else self.scalar_printer(t)
+
+    @staticmethod
+    def scalar_printer(t):
+        """rt_print_<t> for a non-compound printable type (a tensor type's name is not a symbol)."""
+        return "_rt_t_print" if TTY.is_tensor(t) else f"_rt_print_{t}"
 
     def load_symbol(self, reg, symbol):
         self.emit(f"adrp {reg}, {symbol}@PAGE", f"add {reg}, {reg}, {symbol}@PAGEOFF")
@@ -3378,7 +3383,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                         self.expr(a)
                     t = self.type(a)
                     self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else
-                              "bl _rt_t_print" if TTY.is_tensor(t) else f"bl _rt_print_{t}")
+                              f"bl {self.scalar_printer(t)}")
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", *(["bl _rt_print_unlock"] if locked else []), "mov x0, #0")
@@ -3860,7 +3865,8 @@ class CodeGen(DataGen, TTY.TensorGen):
             h = self.helper("print", t)
             self.emit("mov x1, x0", f"adrp x0, {h}@PAGE", f"add x0, x0, {h}@PAGEOFF", "bl _rt_show_via")
         elif t != STR:  # rt_print_<t> into a memory stream
-            self.emit("mov x1, x0", f"adrp x0, _rt_print_{t}@PAGE", f"add x0, x0, _rt_print_{t}@PAGEOFF", "bl _rt_show_via")
+            p = self.scalar_printer(t)
+            self.emit("mov x1, x0", f"adrp x0, {p}@PAGE", f"add x0, x0, {p}@PAGEOFF", "bl _rt_show_via")
 
     def std_may_fail(self, node):
         """Could node raise a stdlib error (a call to a stdlib builtin, a str index)?"""

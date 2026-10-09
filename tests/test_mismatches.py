@@ -437,3 +437,27 @@ def test_random_single_task_unchanged(tmp_path):
     out, err, code = both(src, tmp_path)
     plain = both("rand_seed(11)\nprint(rand_int(0, 1000000), rand_int(0, 1000000))\n", tmp_path)[0]
     assert (out, code) == ("true true " + plain, 0), (out, err)
+
+
+# a tensor inside a tuple / list / record / variant / map: the compiled print helper named the
+# printer after the type (`_rt_print_tensor[int8, 1]`), which clang could not assemble
+PRINT_TENSORS = """\
+type R = { name: str, t: tensor[int8, 1] }
+type V = A(tensor[int8, 1]) | B
+let t = tensor([1, 2, 3], "int8")
+let f = tensor([1.5, -2.0], "float32")
+let z = zeros("int16", [2, 2])
+let q = tensor([1, -1, 0], "trit")
+print(t, (t, 5))
+print([t, t], str([t]), str(t), format("<{}>", (f, "x")))
+print(R { name: "r", t: t }, A(t), B, Some(f), [(f, t)])
+let m = map_of([("a", t)])
+print(m, [m], str(m), [z], (q, z), Some([q]))
+"""
+
+
+def test_print_tensors_nested(tmp_path):
+    out, err, code = both(PRINT_TENSORS, tmp_path)
+    assert code == 0, err
+    assert out.splitlines()[0] == "<tensor int8 [3]: [1, 2, 3]> (<tensor int8 [3]: [1, 2, 3]>, 5)"
+    assert '{"a": <tensor int8 [3]: [1, 2, 3]>}' in out and "[<tensor int16 [2, 2]: [[0, 0], [0, 0]]>]" in out
