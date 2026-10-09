@@ -1,12 +1,13 @@
 // GPU batches: gpu_batch_begin() ... gpu_batch_end() (docs/gpu_training.md "Batches", LANGUAGE.md §19).
 //
-// Inside a batch, with TERN_DEVICE=gpu or auto, the batch-aware builtins (the integer trainer's step:
-// RMSNorm, BitLinear and its fused epilogues, RoPE, attention, residuals, SiLU, the head and loss, their
-// backward, idot_into, trit_update_into) do not run: they encode their GPU kernels into ONE shared
-// command buffer (one compute encoder, a buffer barrier between dispatches, so every kernel sees the
-// previous ones' writes) and return results whose contents are written later. The work is committed and
-// waited for only when the CPU needs it: gpu_batch_end, isat_count, any other builtin of the trainer
-// runtimes (they call rt_batch_sync first), an error, or a full status table. Without a GPU, with
+// Inside a batch, with TERN_DEVICE=gpu or auto, the batch-aware entry points (tern/rt_tensor_gpu.c's tgpu_*:
+// the integer trainer's step: RMSNorm, BitLinear and its fused epilogues, RoPE, attention, residual adds, the
+// head and loss, their backward, idot, the trit update; also trit_update_into, matvec_t, outer_acc8) do not
+// run: they encode their GPU kernels into ONE shared command buffer (one compute encoder, a buffer barrier
+// between dispatches, so every kernel sees the previous ones' writes) and return results whose contents are
+// written later. The work is committed and waited for only when the CPU needs it: gpu_batch_end, isat_count,
+// any other builtin of the trainer runtimes (they call rt_batch_sync first), a tensor op on data the batch
+// writes (rt_batch_writes, tern/rt_tensor.c), an error, or a full status table. Without a GPU, with
 // TERN_DEVICE=cpu (the default) or on another thread, a batch does nothing.
 //
 // The program must not read or write the elements of a value a queued op reads or writes before the

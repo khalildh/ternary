@@ -95,7 +95,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
     }
 
     # integer SR states for the non-ternary parameters (examples/int_params.tern; the seeds of
-    # examples/int_trainer.tern's pstates): the embedding (a normalizer per row); the gains as the rows of two
+    # the builtin pstates the earlier trainer used): the embedding (a normalizer per row); the gains as the rows of two
     # batches (a normalizer and a seed per row): the D-sized attn_norm, attn_subln, mlp_norm of every layer and
     # the final norm, and the F-sized mlp_subln; the 7 NL BitLinear scales (one per scale, or with SCALE_GROUP
     # one for all)
@@ -300,7 +300,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
     }
 
     # The non-ternary parameters, integer SR (tern/intref_params.py) in tensor code (examples/int_params.tern),
-    # exactly as examples/int_trainer.tern's builtins
+    # exactly as the builtins pstate / param_update
     fn update_params_int(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[int64, 1], dots) {
         let lr = fdiv(LR * sc, 65536)
         let ge = cast(clamp(rshr(dE, 4), -I32MAX, I32MAX), "int32")   # the gradients in fixed units, saturated to int32
@@ -372,7 +372,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         changed = changed + c1 + c2 + c3 + c4
     }
 
-    # PLACEHOLDER sign-SGD rule (tern/intref_signsgd.py), as examples/int_trainer.tern
+    # PLACEHOLDER sign-SGD rule (tern/intref_signsgd.py)
     fn update_params_signsgd(t, sc, dE: tensor[int64, 2], dgains, dg_final: tensor[int64, 1], dots) {
         let rate = fdiv(LR_EMBED * sc, 65536)
         let sg = fdiv(LR_GAIN * sc, 65536)

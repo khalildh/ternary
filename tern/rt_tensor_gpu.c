@@ -322,7 +322,7 @@ static void bl_op(const ibitlinear_t *L1, const ibitlinear_t *L2, const int64_t 
 // ---------------------------------------------------------------- BitLinear forward
 
 // tgpu_bitlinear(L, q, a) -> int16 (N, rows): the rescaled BitLinear forward of a 16-bit-output
-// BitLinear: sat16(rshr(acc (scale a_t), shift)), acc = q W^T (as ibitlinear_seq)
+// BitLinear: sat16(rshr(acc (scale a_t), shift)), acc = q W^T (tern/intref.py bitlinear)
 tensor_t *rt_tgpu_bitlinear(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a) {
     if (queue_ok()) {
         int64_t N = bl_rows_queued(L, q, a);
@@ -344,7 +344,7 @@ tensor_t *rt_tgpu_bitlinear(const ibitlinear_t *L, const tensor_t *q, const tens
 }
 
 // tgpu_bitlinear_res(L, q, a, x) -> int32: sat32(x + the rescaled BitLinear forward), the residual add in
-// the product's epilogue (ibitlinear_res)
+// the product's epilogue
 tensor_t *rt_tgpu_bitlinear_res(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a, const tensor_t *x) {
     if (queue_ok()) {
         int64_t N = bl_rows_queued(L, q, a);
@@ -371,7 +371,7 @@ tensor_t *rt_tgpu_bitlinear_res(const ibitlinear_t *L, const tensor_t *q, const 
 typedef struct { tensor_t *gate, *up, *g; } tglu_t;
 
 // tgpu_bitlinear_glu(Lg, Lu, q, a, table, shift) -> {gate, up: int16, g: int32 = sat32(rshr(table[gate +
-// 32768] up, shift))} (ibitlinear_glu: both products and the SwiGLU product in one command buffer)
+// 32768] up, shift))} (both products and the SwiGLU product in one command buffer)
 tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, const tensor_t *q, const tensor_t *a,
                               const tensor_t *table, int64_t shift) {
     tglu_t *r = rt_alloc(sizeof *r);
@@ -421,7 +421,7 @@ tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, co
 typedef struct { tensor_t *dx; ints_t *dw; int64_t sat; } tlinb_t;
 
 // tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev) -> {dx: int64 (N, in), dw: ints (out x in), sat}
-// (ibitlinear_bwd): (qe, m) = qerr8(dy, seed, ctr + 1); dx = err_rescale(qe W, m, scale) [+ prev, saturating,
+// (tern/intref_bwd.py bitlinear_bwd): (qe, m) = qerr8(dy, seed, ctr + 1); dx = err_rescale(qe W, m, scale) [+ prev, saturating,
 // when prev has rows]; with dw != 0 the int8 weight gradient of qerr8w(dy, a, seed, ctr) and q (else empty);
 // sat: the saturations of the rescale and the sum. The quantizers' PRNG draws are the CPU's. dx (saturated
 // to int32's range) and prev stay int64, so the dx of BitLinears on one input are summed without
@@ -503,7 +503,7 @@ static int64_t att_work(const tensor_t *q, int64_t T, int64_t H) {
     return N * H * (T + 1) / 2 * (D / H);
 }
 
-// tgpu_attend(q, k, v, T, H) -> {out: int32 (N, D), mx: int32 (N, H), sum: int64 (N, H)} (iattend_seq: the
+// tgpu_attend(q, k, v, T, H) -> {out: int32 (N, D), mx: int32 (N, H), sum: int64 (N, H)} (tern/intref_train.py attend: the
 // fused tiled kernel; q, k after RoPE, int16 Q11)
 tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v, int64_t T, int64_t H) {
     tattn_t *r = rt_alloc(sizeof *r);
@@ -542,7 +542,7 @@ tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v,
 
 typedef struct { tensor_t *dq, *dk, *dv; int64_t sat; } tattnb_t;
 
-// tgpu_attn_bwd(q, k, v, dO, T, H) -> {dq, dk, dv: int32 (N, D), sat} (iattn_bwd: probabilities recomputed)
+// tgpu_attn_bwd(q, k, v, dO, T, H) -> {dq, dk, dv: int32 (N, D), sat} (tern/intref_bwd.py iattn_bwd: probabilities recomputed)
 tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t *v, const tensor_t *dO, int64_t T,
                            int64_t H) {
     tattnb_t *r = rt_alloc(sizeof *r);
@@ -584,7 +584,7 @@ tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t 
 
 typedef struct { tensor_t *loss, *lmx, *lsum, *dlogits; } tloss_t;
 
-// tgpu_head_loss(E, ES, q, a, tgt) -> {loss, lmx, lsum: int64 (N), dlogits: int64 (N, V) Q24} (ihead_loss: the
+// tgpu_head_loss(E, ES, q, a, tgt) -> {loss, lmx, lsum: int64 (N), dlogits: int64 (N, V) Q24} (the
 // int8 head and the cross-entropy in one command buffer; the logits never leave the GPU)
 tloss_t *rt_tgpu_head_loss(const tensor_t *E, const tensor_t *ES, const tensor_t *q, const tensor_t *a,
                            const tensor_t *tgt) {
@@ -633,7 +633,7 @@ tloss_t *rt_tgpu_head_loss(const tensor_t *E, const tensor_t *ES, const tensor_t
 typedef struct { tensor_t *dh, *de; int64_t sat; } theadb_t;
 
 // tgpu_head_bwd(E, ES, q, a, dl) -> {dh: int32 (N, D) = satc(rshr(rshr(dl ES, 16) E, 16)), de: int64 (V, D) =
-// rshr(rshr(dl^T a, 16) q, 8), sat} (ihead_bwd: both products in one command buffer)
+// rshr(rshr(dl^T a, 16) q, 8), sat} (tern/intref_bwd.py ihead_bwd: both products in one command buffer)
 theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t *q, const tensor_t *a,
                            const tensor_t *dl) {
     theadb_t *r = rt_alloc(sizeof *r);
@@ -642,7 +642,7 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
     if (T > 0 && V > 0 && D > 0 && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == T && dl->shape[0] == T &&
         dl->shape[1] == V && E->dtype == D_I8 && dense(E) && T * D < BATCH_MAX_N && V * D < BATCH_MAX_N &&
         queue_ok()) {
-        // queued as ihead_bwd: a's check, the float-split products (dlogits' check; bit 0: a term too wide),
+        // queued: a's check, the float-split products (dlogits' check; bit 0: a term too wide),
         // q's check, the int64 products if bit 0 is set, then the rescales and saturations
         const int64_t *A = bin(a), *Q = bin(q), *L = bin(dl), *S = bin(ES);
         tensor_t *dh = t2(D_I64, T, D), *de = t2(D_I64, V, D);
@@ -709,7 +709,7 @@ static int rows2(const tensor_t *t, int64_t N, int64_t n) { return t->rank == 2 
 typedef struct { tensor_t *q, *a, *rms, *q64; } tnorm_t;
 
 // tgpu_norm(x, g) -> {q: int8 (N, n), a, rms: int64 (N), q64: int64 (N, n)}: RMSNorm with gains g + absmax
-// int8 quantization of each row of x (inorm_seq; q64 = q as int64 for the BitLinear kernels)
+// int8 quantization of each row of x (tern/intref_train.py inorm; q64 = q as int64 for the BitLinear kernels)
 tnorm_t *rt_tgpu_norm(const tensor_t *x, const tensor_t *g) {
     tnorm_t *r = rt_alloc(sizeof *r);
     int64_t N = x->shape[0], n = x->rank == 2 ? x->shape[1] : 0;
@@ -730,7 +730,7 @@ tnorm_t *rt_tgpu_norm(const tensor_t *x, const tensor_t *g) {
 
 typedef struct { tensor_t *dx, *dg; } tnormb_t;
 
-// tgpu_norm_bwd(x, g, dy) -> {dx: int32 (N, n), dg: int64 (n)} (inorm_bwd; saturations to isat_count)
+// tgpu_norm_bwd(x, g, dy) -> {dx: int32 (N, n), dg: int64 (n)} (tern/intref_bwd.py inorm_bwd; saturations to isat_count)
 tnormb_t *rt_tgpu_norm_bwd(const tensor_t *x, const tensor_t *g, const tensor_t *dy) {
     tnormb_t *r = rt_alloc(sizeof *r);
     int64_t N = x->shape[0], n = x->rank == 2 ? x->shape[1] : 0;
@@ -762,13 +762,13 @@ static tensor_t *rope(const tensor_t *x, const tensor_t *tab, int64_t T, int64_t
     return none2(d);
 }
 
-// tgpu_rope(x, tab, T, H) -> int16 (irope_seq); tgpu_rope_bwd(dy, tab, T, H) -> int32 (irope_bwd)
+// tgpu_rope(x, tab, T, H) -> int16 (tern/intref.py irope); tgpu_rope_bwd(dy, tab, T, H) -> int32 (intref_bwd.py irope_bwd)
 tensor_t *rt_tgpu_rope(const tensor_t *x, const tensor_t *tab, int64_t T, int64_t H) { return rope(x, tab, T, H, 0, D_I16); }
 tensor_t *rt_tgpu_rope_bwd(const tensor_t *dy, const tensor_t *tab, int64_t T, int64_t H) {
     return rope(dy, tab, T, H, 1, D_I32);
 }
 
-// tgpu_addc(a, b) -> int32: satc(a + b), symmetric int32 saturation, counted (iaddc)
+// tgpu_addc(a, b) -> int32: satc(a + b), symmetric int32 saturation, counted
 tensor_t *rt_tgpu_addc(const tensor_t *a, const tensor_t *b) {
     int64_t N = a->shape[0], n = a->rank == 2 ? a->shape[1] : 0;
     if (N > 0 && n > 0 && rows2(b, N, n) && N * n < BATCH_MAX_N && queue_ok()) {
@@ -784,7 +784,7 @@ tensor_t *rt_tgpu_addc(const tensor_t *a, const tensor_t *b) {
 typedef struct { tensor_t *dgate, *dup; } tglub_t;
 
 // tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb) -> {dgate, dup: int32}: the SwiGLU backward,
-// (da, dup) = imul_bwd(isilu(gate, silu), up, dy, fa, fb), dgate = isilu_bwd(gate, da, dsilu)
+// (da, dup) = imul_bwd(isilu(gate, silu), up, dy, fa, fb), dgate = isilu_bwd(gate, da, dsilu) (tern/intref_bwd.py)
 tglub_t *rt_tgpu_glu_bwd(const tensor_t *gate, const tensor_t *up, const tensor_t *dy, const tensor_t *silu,
                          const tensor_t *dsilu, int64_t fa, int64_t fb) {
     tglub_t *r = rt_alloc(sizeof *r);
