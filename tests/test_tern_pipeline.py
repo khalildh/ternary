@@ -6,6 +6,7 @@ tern/intref_init.py's distribution, and an end-to-end micro run
 (examples/train_tiny_end_to_end.tern)."""
 
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -49,11 +50,17 @@ def interpret(src, argv=(), path=None):
     return "".join(line + "\n" for line in out), code
 
 
-def compiled(src, tmp_path, argv=(), path=None, timeout=600):
+# Programs that load data/tokenizer.json or encode megabytes allocate millions of objects; with
+# TERN_GC_STRESS=1 (a collection at every allocation) they would take hours, so they run without it
+# (the small programs here, and the rest of the suite, keep the stress setting).
+NO_STRESS = {**os.environ, "TERN_GC_STRESS": "0"}
+
+
+def compiled(src, tmp_path, argv=(), path=None, timeout=600, heavy=False):
     exe = tmp_path / "prog"
     build(src, str(exe), str(path) if path else None)
     r = subprocess.run(["perl", "-e", f"alarm {timeout}; exec @ARGV", str(exe), *map(str, argv)],
-                       capture_output=True, text=True, timeout=timeout + 30)
+                       capture_output=True, text=True, timeout=timeout + 30, env=NO_STRESS if heavy else None)
     out = r.stdout + "".join(f"error: {line.removeprefix('error: ')}\n" for line in r.stderr.splitlines()[:1])
     return out, r.returncode
 
@@ -173,7 +180,7 @@ let model = unwrap(json.get(v, "model"))
 print(len(unwrap(json.as_members(unwrap(json.get(model, "vocab"))))), len(unwrap(json.as_list(unwrap(json.get(model, "merges"))))))
 write_file(args()[1], json.dump(v))
 """
-    out, code = compiled(src, tmp_path, [DATA / "tokenizer.json", tmp_path / "back.json"])
+    out, code = compiled(src, tmp_path, [DATA / "tokenizer.json", tmp_path / "back.json"], heavy=True)
     want = json.loads((DATA / "tokenizer.json").read_text())
     assert code == 0 and out == f"{len(want['model']['vocab'])} {len(want['model']['merges'])}\n"
     assert json.loads((tmp_path / "back.json").read_text()) == want
@@ -289,7 +296,7 @@ def tern_ids(tmp_path, texts):
     # decode(encode(t)) == t except for special tokens (decode skips them, as HF does)
     (tmp_path / "lines.txt").write_text("\n".join(t for t in texts if "\n" not in t and "\0" not in t and "<|" not in t) + "\n")
     out, code = compiled(ENCODE_SRC, tmp_path, [DATA / "tokenizer.json", tmp_path / "in.txt", tmp_path / "ids.bin",
-                                                tmp_path / "lines.txt"])
+                                                tmp_path / "lines.txt"], heavy=True)
     assert code == 0, out
     return np.fromfile(tmp_path / "ids.bin", dtype="<u2").tolist(), out
 
@@ -334,7 +341,7 @@ def test_tinystories_encoder_matches_phase0(tmp_path):
     out = tmp_path / "v.bin"
     r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(DATA / "tokenizer.json"),
                         str(DATA / "TinyStoriesV2-GPT4-valid.txt"), str(out), "2", "1"],
-                       capture_output=True, text=True, timeout=330)
+                       capture_output=True, text=True, timeout=330, env=NO_STRESS)
     assert r.returncode == 0, r.stderr
     got = out.read_bytes()
     assert len(got) > 3_000_000
@@ -360,7 +367,7 @@ def test_init_matches_intref_init_distribution(tmp_path):
     from tern import intref_init as I
 
     out, code = compiled(INIT_SRC, tmp_path, [tmp_path / "m.npz", tmp_path / "dsilu.npy"],
-                         path=EXAMPLES / "_test.tern")
+                         path=EXAMPLES / "_test.tern", heavy=True)
     assert code == 0, out
     lines = out.splitlines()
     assert lines[1] == "2 4 64"
@@ -407,7 +414,7 @@ def test_end_to_end_micro(tmp_path):
     r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), f"out={out}", f"train_txt={txt}",
                         f"valid_txt={txt}", "preset=micro", "steps=4", "batch=2", "seq=32", "warmup=2",
                         "eval_every=2", "eval_windows=4", "workers=2"],
-                       capture_output=True, text=True, timeout=630, cwd=ROOT)
+                       capture_output=True, text=True, timeout=630, cwd=ROOT, env=NO_STRESS)
     assert r.returncode == 0, r.stdout + r.stderr
     lines = r.stdout.splitlines()
     assert sum(line.startswith("step ") for line in lines) == 4
