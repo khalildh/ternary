@@ -565,6 +565,62 @@ by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
 
 14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
 
+## 23. Unlearning: exact for plain writes, and a relearning attack on the approximate ones (`examples/triadic_unlearn.tern`)
+
+Measured the way the LLM unlearning benchmarks (TOFU, MUSE) do: against the memory **retrained** on the
+retain set only. m random triples, the first f are forgotten. Plain writes are a sum, so erasing (writing
+−Q·z) is exact; delta writes (3 passes) depend on the state, so they can only be unlearned approximately:
+`erase` (the plain erase), `to-zero` (2 delta passes towards z = 0, ~ gradient ascent), `to-zero+R` (then one
+delta pass over the retain set, ~ GradDiff). Columns: forget / retain exact recall; trace = mean read along
+the forgotten z and noise = mean |read| at the forget queries, both as a fraction of a stored triple's;
+attack = forget recall after **one weak plain write (Q/4) of the forget set**; control = the same attack on
+fresh triples never stored. Interpreter, seed 11, one run; n = 100, p = 5, capacity (n/p)³ = 8000.
+
+m = 2000 (25 %), f = 200:
+
+| storage | memory | forget | retain | trace | noise | = retrained | attack | control |
+|---|---|---|---|---|---|---|---|---|
+| plain | retrained | 0 | 1000/1000 | 0.00 | 1.47 | | 6/200 | 9/200 |
+| plain | erase | 0 | 1000/1000 | 0.00 | 1.47 | **bit for bit** | **6/200** | 9/200 |
+| delta | retrained | 0 | 1000/1000 | 0.00 | 1.62 | | 3/200 | 3/200 |
+| delta | erase | 0 | 1000/1000 | −0.03 | 0.65 | | **200/200** | 3/200 |
+| delta | to-zero | 0 | 1000/1000 | 0.02 | 0.43 | | **200/200** | 3/200 |
+| delta | to-zero+R | **199/200** | 1000/1000 | 0.18 | 0.63 | | 200/200 | 2/200 |
+
+m = 6000 (75 %), f = 400 / m = 10000 (125 %), f = 800 (forget recall, retain recall of 1000, attack):
+
+| storage | memory | 75 %: forget / retain / attack | 125 %: forget / retain / attack |
+|---|---|---|---|
+| plain | trained on all | 393 / 978 / 399 | 605 / 780 / 760 |
+| plain | erase = retrained | 0 / 982 / **0** | 0 / 830 / **0** |
+| delta | trained on all | 400 / 1000 / 400 | 417 / 701 / 776 |
+| delta | retrained | 0 / 1000 / 0 | 0 / 822 / 0 |
+| delta | erase | 0 (1 recalled as −z) / 1000 / 0 | 0 (38 as −z) / 539 / 0 |
+| delta | to-zero | 0 / 1000 / **400** | 0 / 557 / **800** |
+| delta | to-zero+R | **335** / 1000 / 400 | 0 / 893 / 299 |
+
+(Controls 0 everywhere at 75 % and 125 %.)
+
+- **Plain writes unlearn exactly**: the erased memory equals the retrained one bit for bit, at every load, so
+  it inherits the retrained memory's resistance to relearning (attack 6 / 0 / 0, the same as never stored).
+- **Approximate unlearning looks perfect and is not.** Every method takes forget recall to 0 with retain
+  intact (at 25 %), yet one quarter-strength rewrite brings back **every** forgotten triple, while the same
+  write of never-stored triples recovers 0–3 %. The trace along z is ~0, so it is not the old content that
+  leaks: the forget addresses are **quieter** than in the retrained memory (noise 0.43–0.65 vs 1.62). Delta
+  training cancelled the crosstalk at the stored addresses, unlearning removed the content but not that
+  cancellation, and a weak write into a quiet spot decodes. A structural trace, invisible to output metrics:
+  the cube-level analogue of the LLM relearning and hidden-state findings ("Crossing the Margin Cliff",
+  PARS, 2026).
+- **Retain replay brings the forgotten facts back** (to-zero+R: 199/200 at 25 %, 335/400 at 75 %): delta
+  writes of the retain set undo the to-zero corrections on the shared cells.
+- Plain erase on a delta memory over-erases near and past capacity (trace −0.18 / −0.41, 38 triples recalled
+  as −z: a sign-flipped leak) and costs retain recall (539 vs 822 at 125 %); to-zero costs it too (557).
+- **The price of exactness was small here**: plain vs delta retain recall 978 vs 1000 at 75 %, and past
+  capacity plain did *better* (780 vs 701 trained on all). Delta's advantage is consolidation with
+  structured codes (sections 3–6), not random triples; the cost there is the next thing to measure.
+- One seed, random codes, a one-layer memory. Next: the same protocol on the language model's last cube
+  (section 19: plain online writes are exactly erasable; SGD writes are not), structured codes, more seeds.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.

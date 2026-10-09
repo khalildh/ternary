@@ -1,0 +1,139 @@
+# Unlearning in a triadic memory (examples/triadic_memory.tern), measured the way the LLM
+# unlearning benchmarks (TOFU, MUSE) measure it: against a memory retrained without the forget set.
+#
+# m random triples are stored; the first f are the forget set, the rest the retain set. Two ways of
+# storing them:
+#   plain   one write per triple, C = Σ Q·x⊗y⊗z. A sum, so erasing (writing -Q·z) gives back exactly
+#           the memory that never saw the triple: unlearning is exact, checked bit for bit.
+#   delta   PASSES passes of delta-rule writes (writes only what the memory does not predict yet).
+#           Better recall near capacity, but each write depends on the state, so a triple cannot be
+#           subtracted out; it is unlearned approximately:
+#             erase      the plain erase (-Q·z), as if it had been stored plainly
+#             to-zero    delta writes towards z = 0 (drive the forget reads to 0; ~ gradient ascent)
+#             to-zero+R  to-zero, then one delta pass over the retain set (~ GradDiff)
+#
+# Every unlearned memory is compared with the memory retrained on the retain set only, by the same
+# method:
+#   forget    exact recalls of forget triples (want: what the retrained memory gives, ~0)
+#             (negated: recalls of -z, an over-erased triple that still leaks with its sign flipped)
+#   retain    exact recalls of a sample of retain triples (want: high)
+#   trace     mean read of the forget triples along their own z, as a fraction of a stored triple's
+#             (retrained: ~0; a leftover > 0 is what a relearning attack can use)
+#   dist      Σ|C - C_retrain| / Σ|C_retrain| (0 = identical)
+#   noise     mean |read| of the forget queries, same scale
+#   attack    forget recalls after a relearning attack: one weak plain write (Q/4) of the forget set.
+#             Compare with the same attack on the retrained memory.
+#   control   the same attack on f fresh triples that were never stored (how easy relearning is from
+#             nothing, in this memory)
+#
+#   usage: triadic_unlearn [n p m f]      defaults: 100 5 8000 400
+import triadic_memory as tm
+
+let a = args()
+let n = 100
+let p = 5
+let m = 8000
+let f = 400
+if len(a) >= 4 {
+    n = parse_int(a[0])
+    p = parse_int(a[1])
+    m = parse_int(a[2])
+    f = parse_int(a[3])
+}
+let seed = 11
+let BATCH = 500
+let PASSES = 3
+let ATTACK = tm.Q / 4
+let SAMPLE = min(1000, m - f)
+
+let X = tm.rand_codes(m, n, p, seed, 0)
+let Y = tm.rand_codes(m, n, p, seed, m)
+let Z = tm.rand_codes(m, n, p, seed, 2 * m)
+let Xf = X[0..f]
+let Yf = Y[0..f]
+let Zf = Z[0..f]
+let Xn = tm.rand_codes(f, n, p, seed, 3 * m)       # fresh triples, never stored: the attack's control
+let Yn = tm.rand_codes(f, n, p, seed, 3 * m + f)
+let Zn = tm.rand_codes(f, n, p, seed, 3 * m + 2 * f)
+let Xr = X[f..m]
+let Yr = Y[f..m]
+let Zr = Z[f..m]
+
+# C + s·x⊗y⊗z for every triple (s = Q: plain write, -Q: erase), in batches.
+fn add_all(C, X, Y, Z, s) {
+    let lo = 0
+    while lo < len(X) {
+        let hi = min(lo + BATCH, len(X))
+        let r = tm.pair_rows(X[lo..hi], Y[lo..hi], p)
+        C = tm.add_rows(C, r.0, r.1, cast(Z[lo..hi], "int64") * s)
+        lo = hi
+    }
+    return C
+}
+
+# passes of delta-rule writes; ctr0 picks the stochastic-rounding stream.
+fn delta_all(C, X, Y, Z, passes, ctr0) {
+    let ctr = ctr0
+    for _ in 0..passes {
+        let lo = 0
+        while lo < len(X) {
+            let hi = min(lo + BATCH, len(X))
+            C = tm.write_delta_sparse(C, X[lo..hi], Y[lo..hi], Z[lo..hi], p, seed, ctr)
+            ctr = ctr + 1
+            lo = hi
+        }
+    }
+    return C
+}
+
+fn total(T) { return tsum(tsum(cast(T, "int64"))) }
+
+fn r3(x) { return float(int(x * 1000.0)) / 1000.0 }
+
+# Mean of z·read(x, y) over the forget triples, over what a stored triple gives (p · p² · Q).
+fn trace(C) {
+    let R = tm.read_sparse(C, Xf, Yf, p)
+    return float(total(R * cast(Zf, "int64"))) / float(f * p * p * p * tm.Q)
+}
+
+# Mean |read| of the forget queries, as a fraction of a stored triple's |read| (p · p² · Q): the noise a
+# weak write there has to overcome.
+fn noise(C) {
+    return float(total(abs(tm.read_sparse(C, Xf, Yf, p)))) / float(f * p * p * p * tm.Q)
+}
+
+fn report(name, C, Cref) {
+    let d = cast(C, "int64") - cast(Cref, "int64")
+    let dist = float(total(abs(d))) / float(total(abs(cast(Cref, "int64"))))
+    let same = "     "
+    if C == Cref { same = "EQUAL" }
+    print(format("{}  forget {}/{} (negated {})  retain {}/{}  trace {}  noise {}  dist {} {}  attack {}/{}  control {}/{}", name,
+        tm.recall_sparse(C, Xf, Yf, Zf, p), f, tm.recall_sparse(C, Xf, Yf, -Zf, p),
+        tm.recall_sparse(C, Xr[0..SAMPLE], Yr[0..SAMPLE], Zr[0..SAMPLE], p), SAMPLE,
+        r3(trace(C)), r3(noise(C)), r3(dist), same,
+        tm.recall_sparse(add_all(C, Xf, Yf, Zf, ATTACK), Xf, Yf, Zf, p), f,
+        tm.recall_sparse(add_all(C, Xn, Yn, Zn, ATTACK), Xn, Yn, Zn, p), f))
+}
+
+print(format("n={} p={}: {} triples ({}% of (n/p)^3 = {}), forget {}, retain {}; attack = one write at Q/{}",
+    n, p, m, 100 * m / ((n / p) * (n / p) * (n / p)), (n / p) * (n / p) * (n / p), f, m - f, tm.Q / ATTACK))
+
+# ---- plain writes: exact unlearning
+let P_all = add_all(tm.new_memory(n), X, Y, Z, tm.Q)
+let P_ret = add_all(tm.new_memory(n), Xr, Yr, Zr, tm.Q)
+print("plain writes")
+report("  trained on all     ", P_all, P_ret)
+report("  retrained, retain  ", P_ret, P_ret)
+report("  unlearned: erase   ", add_all(P_all, Xf, Yf, Zf, 0 - tm.Q), P_ret)
+
+# ---- delta writes: approximate unlearning
+let D_all = delta_all(tm.new_memory(n), X, Y, Z, PASSES, 0)
+let D_ret = delta_all(tm.new_memory(n), Xr, Yr, Zr, PASSES, 0)
+let zero = zeros("trit", [f, n])
+let D_zero = delta_all(D_all, Xf, Yf, zero, 2, 100000)
+print(format("delta writes ({} passes)", PASSES))
+report("  trained on all     ", D_all, D_ret)
+report("  retrained, retain  ", D_ret, D_ret)
+report("  unlearned: erase   ", add_all(D_all, Xf, Yf, Zf, 0 - tm.Q), D_ret)
+report("  unlearned: to-zero ", D_zero, D_ret)
+report("  unlearned: to-zero+R", delta_all(D_zero, Xr, Yr, Zr, 1, 200000), D_ret)
