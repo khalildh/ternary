@@ -37,3 +37,4 @@ reference before writing code.
 - [examples/parallel_train.tern](examples/parallel_train.tern): a small integer training run written with parallel loops and reductions
 - [examples/forward.tern](examples/forward.tern): a ternary transformer forward pass in tern
 - [examples/forward_int.tern](examples/forward_int.tern): the same model with integer-only arithmetic
+- [examples/algorithms/README.md](examples/algorithms/README.md): algorithms that benefit from ternary (tvec_dot search, TCAM matching, Golay code, 3-way quicksort, SQL NULLs as Kleene logic)

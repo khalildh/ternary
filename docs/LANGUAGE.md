@@ -535,6 +535,7 @@ first; more than 64 trits print as the first 64 and `...`.
 | `tvec_list(v)` / `tvec_int(v)` | list of trits / int (trit i weighs 3^i) |
 | `tvec_count(v, t)` | number of trits equal to t |
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic (empty: true / false) |
+| `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
 
@@ -542,6 +543,7 @@ first; more than 64 trits print as the first 64 and `...`.
 let v = tvec(['+', '0', '-'])
 print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0+> <tvec 3:-+0>
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
+print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
 ```
 
 ## 14. Builtins
@@ -758,7 +760,7 @@ Body rules (checked statically, the same in both implementations):
   functions, nested `parallel for`, calling closures / function values, values that allocate
   (strings, software numbers, tvec operations).
 - Calls: pure builtins (`abs min max sign int float logic trit len tvec_get tvec_len tvec_count
-  tvec_all tvec_any`) and *parallel-safe* top-level functions — ones using only their
+  tvec_all tvec_any tvec_dot`) and *parallel-safe* top-level functions — ones using only their
   parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
   not printing / allocating, and calling only parallel-safe functions. Recursion: CPU only.
 - A reduction's body writes no arrays and ends with an expression, the iteration's value.
