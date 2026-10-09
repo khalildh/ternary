@@ -177,7 +177,7 @@ float params, f32 compute), `... mlx` with the same arguments. Validation loss (
 | 300 | 4.396 | 5.188 | 6.102 |
 | 400 | 4.276 | 5.134 | 5.830 |
 | 500 | 4.212 | 5.069 | 5.704 |
-| 600 | 4.165 | SIGNSGD600 | 5.651 |
+| 600 | 4.165 | 5.041 | 5.651 |
 
 The integer trainer learns (9.06 → 5.07 / 5.65 in 0.6M tokens, no float anywhere at run time) but
 trails the float trainer by ~0.9 nats (sign-SGD) / ~1.5 nats (SR at lr/16) at 500–600 steps. The
@@ -188,6 +188,16 @@ defaults to 1.5e-3/16. A smoke run with a per-call power-of-two gradient unit (i
 (open): the scale and gain updates (a one-element tensor normalized by its own RMS moves by ≈ lr
 every step, 10 % of a BitLinear scale per step at lr 1.5e-3), no global gradient clipping (MLX clips
 the float grads to norm 1), the error quantization noise, and the iqerr8w per-call scale.
+
+Two runs of the sign-SGD configuration (one killed at step 541, one complete) printed identical
+lines: the run is deterministic. Greedy text from the sign-SGD checkpoint (`model_out.npz`) with
+the unchanged `examples/forward_int.tern` (`uv run python -m phase2.check_train_int generate --name
+<run>`), 20 tokens:
+
+    "Once upon a time, there was a little" → " girl named Tim. He was a big, "I want to play with the park.\nOne"
+    "Tom and Lily went to the"             → " park.\nOne day, "I can't want to the park.\n"I can help"
+
+(the SR lr/16 checkpoint, val 5.65, still loops on ".\nThe.").
 
 **Throughput** (compiled, M4 Pro shared with other agents' jobs at load average 40–97, so
 wall-clock numbers are pessimistic and noisy): smoke, B × T = 8 × 128: 380–2170 tokens/s (2170 at the lowest load); 16 × 256:
