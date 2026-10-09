@@ -392,7 +392,7 @@ class RangeAnalysis:
                 return TOP, self.exprs(items, st)[1]
             case P.RecordLit(values=values, base=base):
                 return TOP, self.exprs(values + ([base] if base is not None else []), st)[1]
-        for n in vars(node).values():  # anything else: evaluate its subexpressions, value unknown
+        for n in getattr(node, "__dict__", {}).values():  # anything else: evaluate its subexpressions, value unknown
             for c in n if isinstance(n, list) else [n]:
                 if isinstance(c, P.Node) and not isinstance(c, P.Func):
                     _, st = self.expr(c, st)
@@ -478,6 +478,8 @@ class RangeAnalysis:
 
 
 def P_walk(node):
+    if not isinstance(node, P.Node):  # e.g. a unit / literal pattern given as a tuple
+        return
     yield node
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:

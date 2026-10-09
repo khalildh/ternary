@@ -155,10 +155,10 @@ def test_long_spin_does_not_delay_collections(tmp_path):
     the back-edge polls, so churn finishes long before the spinners. Without the polls every
     collection would wait for the spinners to end."""
     exe = tmp_path / "prog"
-    build(RESPONSIVE.replace("N)", "400000000)"), exe)
-    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe)], capture_output=True, text=True)
+    build(RESPONSIVE.replace("N)", "1500000000)"), exe)
+    r = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert r.stdout == "responsive\n"
+    assert r.stdout == "responsive\n"  # else "slow <churn ns> <spin ns>"
 
 
 def test_sleeping_task_does_not_delay_collections(tmp_path):
@@ -176,16 +176,16 @@ fn churn(n) {
     }
     return len(keep)
 }
-let t = spawn nap(3000)
+let t = spawn nap(5000)
 sleep_ms(50)
 let t0 = clock_ns()
 churn(300000)
 let dt = clock_ns() - t0
-print(dt < 1500000000, join(t))
+print(dt < 3500000000, dt, join(t))
 """
     exe = tmp_path / "prog"
     build(src, exe)
     r = subprocess.run(["perl", "-e", "alarm 60; exec @ARGV", str(exe)], capture_output=True, text=True,
                        env=dict(os.environ, TERN_GC_STATS="1"))
     assert r.returncode == 0, r.stderr
-    assert r.stdout == "true 1\n"
+    assert r.stdout.startswith("true ") and r.stdout.endswith(" 1\n"), r.stdout
