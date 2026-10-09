@@ -349,6 +349,86 @@ def test_gc_many_threads_big_heap(tmp_path):
     assert (out, rc) == (f"{total} {rows} {spin}\n", 0)
 
 
+# Per-thread allocation caches (tern/rt_gc.c): many tasks allocating small lists, closures, strings
+# and records from their own caches while collections (triggered by any of them) empty every cache.
+# Each task keeps every 50th object and verifies it at the end, so a slot handed out twice or freed
+# while live shows up as a wrong count.
+CACHES = """
+    type P = { a: int, b: int }
+    fn adder(k) { fn add(x) { return x + k }; return add }
+    fn work(id, n) {
+        let keep = []
+        let strs = []
+        let fs = []
+        let recs = []
+        let s = 0
+        let i = 0
+        while i < n {
+            let l = [id, i, i * 2]
+            let f = adder(i % 7)
+            let t = str(i) + ":" + str(id)
+            let p = P { a: i, b: len(t) }
+            s = s + f(l[1]) + p.b - l[2] + l[0]
+            if i % 50 == 0 {
+                push(keep, l)
+                push(strs, t)
+                push(fs, f)
+                push(recs, p)
+            }
+            i = i + 1
+        }
+        let bad = 0
+        let k = 0
+        while k < len(keep) {
+            let j = keep[k][1]
+            if keep[k][0] != id | keep[k][2] != 2 * j | j != 50 * k { bad = bad + 1 }
+            if strs[k] != str(j) + ":" + str(id) { bad = bad + 1 }
+            if fs[k](0) != j % 7 | recs[k].a != j | recs[k].b != len(strs[k]) { bad = bad + 1 }
+            k = k + 1
+        }
+        return [s, bad, len(keep)]
+    }
+    let ts = []
+    let k = 0
+    while k < N_TASKS { push(ts, spawn work(k, N_ITERS)); k = k + 1 }
+    let total = 0
+    let bad = 0
+    let kept = 0
+    k = 0
+    while k < N_TASKS {
+        let r = join(ts[k])
+        total = total + r[0]
+        bad = bad + r[1]
+        kept = kept + r[2]
+        k = k + 1
+    }
+    print(total, bad, kept)
+"""
+
+
+def caches(tasks, iters):
+    src = CACHES.replace("N_TASKS", str(tasks)).replace("N_ITERS", str(iters))
+    total = sum(-i + ((i + 3) % 7 - 3) + len(f"{i}:{id_}") + id_ for id_ in range(tasks) for i in range(iters))
+    return src, f"{total} 0 {tasks * ((iters + 49) // 50)}\n"
+
+
+@needs_arm64
+def test_gc_thread_caches_many_tasks(tmp_path):
+    """16 tasks, a million objects each (lists, closures with boxes, strings, records)."""
+    src, expected = caches(16, 250000)
+    out, rc = native(src, tmp_path, stress=False, seconds=240)
+    assert (out, rc) == (expected, 0)
+
+
+@needs_arm64
+def test_gc_thread_caches_stress(tmp_path):
+    """The same under TERN_GC_STRESS=1: every allocation collects and finds caches to empty."""
+    src, expected = caches(16, 300)
+    assert interpret(src)[0] == expected
+    out, rc = native(src, tmp_path, stress=True, seconds=240)
+    assert (out, rc) == (expected, 0)
+
+
 # -- deadlock, errors
 
 DEADLOCK = """

@@ -57,7 +57,8 @@ from .runtime import TernError
 
 # builtins a body may call: no allocation, no I/O, results depend only on the arguments
 PURE_BUILTINS = {"abs", "min", "max", "sign", "int", "float", "logic", "trit", "len",
-                 "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+                 "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any",
+                 "tvec_dot"}
 
 CONSTANTS = {"INT_MAX"}
 

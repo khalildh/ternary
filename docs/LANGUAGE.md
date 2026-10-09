@@ -542,6 +542,7 @@ when compiled). Element 0 is printed first.
 | `tvec_list(v)` / `tvec_int(v)` | list of trits / int (trit i weighs 3^i) |
 | `tvec_count(v, t)` | number of trits equal to t |
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic |
+| `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
 
@@ -549,6 +550,7 @@ when compiled). Element 0 is printed first.
 let v = tvec(['+', '0', '-'])
 print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0+> <tvec 3:-+0>
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
+print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
 ```
 
 ## 13. Builtins
