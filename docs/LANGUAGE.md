@@ -1085,9 +1085,9 @@ caller's map.
 - There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
   (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
 - Tasks (tern/README.md "Tasks and channels"): a map or set crosses a task boundary (`spawn`
-  argument, `send`, a task's result) as a **copy**, like a list, when its keys and values hold no
-  lists, maps or sets; otherwise the compiler rejects it (send `map_items(m)` instead). A spawned
-  task may not capture a map or set (it would share mutable state).
+  argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
+  tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
+  with its own lists). A spawned task may not capture a map or set (it would share mutable state).
 
 ```tern
 fn word_counts(words) {

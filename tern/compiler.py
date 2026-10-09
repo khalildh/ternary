@@ -53,8 +53,11 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
         for 0 and fails with "undefined name", as in the interpreter.
 - tasks: `spawn f(args)` calls rt_spawn (tern/rt_conc.c: one pthread per task) with the closure
         and arguments; chan[T] / task[T] / opt[T] are pointers to runtime structs. The checker
-        enforces that tasks share nothing mutable (check_spawns) and that a recv result's
-        `unknown` is handled (r.ok only as a match subject, r.value only in its true arm).
+        enforces that tasks share nothing mutable (check_spawns, check_sendable; looking
+        through the declared field types of user types) and that a recv result's `unknown` is
+        handled (r.ok only as a match subject, r.value only in its true arm). Mutable values
+        crossing a task boundary are copied by the runtime following a static copy descriptor
+        per concrete type (CodeGen.copy_desc), which also re-checks generic code per instance.
         Programs that spawn lock stdout per print and poll the GC's stop flag in loops.
 """
 
@@ -103,6 +106,12 @@ TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num
 NUMS = (TFLOAT, RATIONAL, DECIMAL)
 NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
 PTR = "ptr"  # an opaque C pointer from an extern function (tern/ffi.py)
+
+
+# Mutable kinds: values of these types (and records, sum values and tuples holding them) are
+# deep-copied when they cross a task boundary, and a spawned function may not capture them.
+MUTABLE_KINDS = ("list", INTS, FVEC, "map", "set")
+COPIED_THROUGH = ("list", "map", "set", "adt", "tup")  # compound kinds whose contents are copied with them
 
 
 def ListT(elem):
@@ -416,7 +425,8 @@ class Checker:
         self.par_infos = {}  # id(ParFor) -> parallel.ParInfo
         # tasks (spawn): what a spawned function can reach, to check that it shares nothing mutable
         self.uses_tasks = False
-        self.spawns = []  # (spawned Func node, pos)
+        self.spawns = []  # (spawned Func node, pos, Spawn node)
+        self.spawn_generic = {}  # id(Spawn node) -> [(target, name, type with type variables, via)]: see check_spawns
         self.cap_keys = {}  # id(nested Func) -> {captured name: binding key}
         self.key_types = {}  # binding key -> type
         self.func_of_key = {}  # binding key of a `fn` statement -> its Func node
@@ -740,30 +750,65 @@ class Checker:
                 self.deep_allow(t, allowed, pos, what, set())
 
         for t, pos, what in self.sendable_checks:
-            if contains(t, "fn"):
-                raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
-            if contains(t, "opt"):
-                raise TernError(f"{what} cannot hold a recv result ({show_type(t)}): send its value", pos)
+            self.check_sendable(t, pos, what)
         self.check_spawns()
 
     # -- tasks
+    def deep_contains(self, t, ks, pos=None, through=None):
+        """Does type t have a component of a kind in ks anywhere inside: through list / chan / fn /
+        tuple components and through the declared field types of user types (substituted with the
+        type's arguments), recursive types included? Unresolved type variables count as nothing.
+        through: only look inside compound types of these kinds (None: all)."""
+        seen, stack = set(), [t]
+        while stack:
+            t = find(stack.pop())
+            k = t[0] if isinstance(t, tuple) else t
+            if isinstance(k, str) and k in ks:
+                return True
+            if not isinstance(t, tuple) or through is not None and k not in through:
+                continue
+            if t[0] in ("adt", "tup"):
+                key = show_type(t)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if len(seen) > 2000:
+                    raise TernError(f"the type {show_type(t)} is too deeply nested to cross a task boundary", pos)
+                stack += self.components(t)
+            else:
+                stack += comps(t)
+        return False
+
+    def check_sendable(self, t, pos, what):
+        """A value crossing a task boundary (spawn argument, message, task result) must hold no
+        function (closures could carry shared boxes) and no recv result, at any depth."""
+        if self.deep_contains(t, ("fn",), pos):
+            raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
+        if self.deep_contains(t, ("opt",), pos):
+            raise TernError(f"{what} cannot hold a recv result ({show_type(t)}): send its value", pos)
+
+    def share_reason(self, assigned, t, pos=None):
+        """Why a spawned task may not capture a variable (None if it may)."""
+        if assigned:
+            return "the mutable variable"
+        inside = COPIED_THROUGH  # a channel or task handle is shared safely, whatever it carries
+        if t is not None and self.deep_contains(t, ("list",), pos, inside):
+            return "the list"
+        for k in ("map", "set"):
+            if t is not None and self.deep_contains(t, (k,), pos, inside):
+                return f"the {k}"
+        if t is not None and self.deep_contains(t, MUTABLE_KINDS, pos, inside):
+            return "the mutable vector"
+        if t is not None and self.deep_contains(t, ("fn",), pos, inside):
+            return "the function value"
+        return None
+
     def check_spawns(self):
         """A spawned task shares nothing mutable with the rest of the program: the spawned function,
         and every named function it can reach, may only capture or read variables that are never
         assigned and hold no list and no function value (lists cross task boundaries by copy, as
         arguments, messages or results). Channels and task handles are safe to share."""
-        def why(assigned, t):
-            if assigned:
-                return "the mutable variable"
-            if t is not None and contains(t, "list"):
-                return "the list"
-            if t is not None and (contains(t, "map") or contains(t, "set")):
-                return "the map" if contains(t, "map") else "the set"
-            if t is not None and contains(t, "fn"):
-                return "the function value"
-            return None
-
-        for target, pos in self.spawns:
+        for target, pos, node in self.spawns:
             seen, stack = set(), [target]
             while stack:
                 f = stack.pop()
@@ -775,18 +820,25 @@ class Checker:
                     if key in self.func_of_key and key not in self.assigned_keys:
                         stack.append(self.func_of_key[key])
                     else:
-                        found.append((name, why(key in self.assigned_keys, self.key_types.get(key))))
+                        found.append((name, key in self.assigned_keys, self.key_types.get(key)))
                 for name in self.global_uses.get(id(f), ()):
                     if name in self.global_funcs and name not in self.mutable_globals:
                         stack.append(self.global_funcs[name])
                     else:
-                        found.append((name, why(name in self.mutable_globals, self.global_vars.get(name))))
+                        found.append((name, name in self.mutable_globals, self.global_vars.get(name)))
                 stack += [self.funcs[n][2] for n in self.top_uses.get(id(f), ())]
-                for name, reason in found:
+                for name, assigned, t in found:
+                    via = "" if f is target else f" (through {f.name}())"
+                    reason = self.share_reason(assigned, t, pos)
                     if reason:
-                        via = "" if f is target else f" (through {f.name}())"
-                        raise TernError(f"spawn {target.name}(): the task would share {reason} {name!r}{via} with "
-                                        "the code that spawned it; pass it as an argument or send it on a channel", pos)
+                        raise TernError(self.share_message(target, reason, name, via), pos)
+                    if t is not None and ftv(t, {}):  # generic: checked again per instance by CodeGen
+                        self.spawn_generic.setdefault(id(node), []).append((target, name, t, via))
+
+    @staticmethod
+    def share_message(target, reason, name, via):
+        return (f"spawn {target.name}(): the task would share {reason} {name!r}{via} with "
+                "the code that spawned it; pass it as an argument or send it on a channel")
 
     def spawn(self, node):
         call, pos = node.call, node.pos
@@ -810,7 +862,7 @@ class Checker:
         for a in call.args:
             self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
         self.sendable_checks.append((t, pos, "a task result"))
-        self.spawns.append((target, pos))
+        self.spawns.append((target, pos, node))
         return ("task", t)
 
     def conc_call(self, name, args, pos):
@@ -1749,30 +1801,6 @@ def walk(node):
 # ----------------------------------------------------------- codegen
 
 
-def copied_map(t):
-    """Does a value of type t carry a map or set that would be copied (not behind a chan / task)?"""
-    t = find(t)
-    if not isinstance(t, tuple) or t[0] in ("chan", "task", "fn"):
-        return False
-    return t[0] in MAPPY or any(copied_map(c) for c in comps(t))
-
-
-def copy_depth(t, pos):
-    """How many levels of list a value crossing a task boundary has (each is copied); 15 for a map or
-    set (copied by rt_map_copy: its keys and values must be immutable)."""
-    d, top = 0, t
-    while isinstance(t, tuple) and t[0] == "list":
-        d, t = d + 1, t[1]
-    if d > 14:
-        raise TernError("lists nested more than 14 deep cannot cross a task boundary", pos)
-    if copied_map(top):
-        if d or kind(t) not in MAPPY or any(contains(c, k) for c in comps(t) for k in ("list", *MAPPY)):
-            raise TernError(f"{show_type(top)} cannot cross a task boundary: only a map or set of immutable "
-                            "keys and values is copied (send map_items(m) and rebuild it)", pos)
-        return 15
-    return d
-
-
 def mov_imm(reg, value):
     u = value & (2**64 - 1)
     out = [f"movz {reg}, #{u & 0xFFFF}"]
@@ -2065,6 +2093,7 @@ class CodeGen(DataGen):
         self.ck = checker
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
+        self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
         self.scopes = []
         self.frame_slots = 0
         self.epilogue = None
@@ -2249,7 +2278,62 @@ class CodeGen(DataGen):
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         out += [f"{label}: .quad {tag}" for label, tag in sorted(self.unit_ctors.items())]
+        out += [f"{label}: .quad {', '.join(map(str, words))}" for label, words in self.copy_rows]
         return "\n".join(out) + "\n"
+
+    # -- values crossing a task boundary
+    def copy_desc(self, t, pos, what):
+        """The label of the copy descriptor (tern/rt_conc.c) of ground type t, or None when values of
+        t cross a task boundary as they are (immutable, or channels / task handles). Rejects types
+        holding functions or recv results: the checker does too, but generic code is checked here,
+        per instance."""
+        self.ck.check_sendable(t, pos, what)
+        return self.desc_label(t, pos)
+
+    def desc_label(self, t, pos):
+        if not self.ck.deep_contains(t, MUTABLE_KINDS, pos, through=COPIED_THROUGH):
+            return None
+        if t in self.copy_descs:
+            return self.copy_descs[t]
+        label = self.copy_descs[t] = f"_tcp{len(self.copy_descs)}"
+        sub = lambda c: self.desc_label(c, pos) or 0  # noqa: E731
+        if t == INTS or t == FVEC:
+            words = [4 if t == INTS else 5]
+        elif t[0] in ("list", "map", "set"):  # a map's keys are immutable (hashable): copy its values
+            words = [1 if t[0] == "list" else 6, 0]
+            self.copy_rows.append((label, words))
+            if t[0] != "set":
+                words[1] = sub(self.ground(t[-1]))
+            return label
+        else:
+            shapes = self.layout(t)
+            words = [2, len(shapes[0][1])] if shapes[0][0] is None else [3, len(shapes)]
+            self.copy_rows.append((label, words))
+            if shapes[0][0] is None:
+                words += [sub(ft) for _, _, ft in shapes[0][1]]
+            else:
+                for _, fields in shapes:
+                    clabel = f"{label}_{len(words) - 2}"
+                    words.append(clabel)
+                    self.copy_rows.append((clabel, [len(fields)] + [sub(ft) for _, _, ft in fields]))
+            return label
+        self.copy_rows.append((label, words))
+        return label
+
+    def check_spawn_captures(self, node):
+        """Captured variables of a generic type, checked in this instance (see Checker.check_spawns)."""
+        for target, name, t, via in self.ck.spawn_generic.get(id(node), ()):
+            reason = self.ck.share_reason(False, self.ground(t), node.pos)
+            if reason:
+                raise TernError(self.ck.share_message(target, reason, name, via), node.pos)
+
+    def copy_arg(self, reg, t, pos, what):
+        """reg = the address of t's copy descriptor, or 0."""
+        label = self.copy_desc(t, pos, what)
+        if label is None:
+            self.emit(f"mov {reg}, #0")
+        else:
+            self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
 
     def debug_files(self):
         """`.file` directives for the `.loc` line entries: the main file and imported modules."""
@@ -2863,15 +2947,17 @@ class CodeGen(DataGen):
             case P.Name(name=name) if name in self.ck.ctor_info and self.resolve(name) is None:
                 self.ctor_value(name, "x0")
             case P.Spawn(call=P.Call(func=func, args=args)):
-                # rt_spawn(a0..a7, closure, nargs | copy depth of argument i << (8 + 4i))
+                # rt_spawn(a0..a7, closure, spec = {nargs, copy descriptor of each argument})
+                self.check_spawn_captures(node)
                 self.expr(func)
                 self.push()
                 self.load_args(args)
-                packed = len(args)
-                for i, a in enumerate(args):
-                    packed |= copy_depth(self.type(a), a.pos) << (8 + 4 * i)
-                self.emit("ldr x9, [sp], #16", *mov_imm("x10", packed), "stp x9, x10, [sp, #-16]!",
-                          "bl _rt_spawn", "add sp, sp, #16")
+                spec = f"_tsp{len(self.copy_rows)}"
+                self.copy_rows.append((spec, [len(args)] + [self.copy_desc(self.type(a), a.pos, "a spawn argument") or 0
+                                                            for a in args]))
+                self.copy_desc(self.type(node)[1], node.pos, "a task result")
+                self.emit("ldr x9, [sp], #16", f"adrp x10, {spec}@PAGE", f"add x10, x10, {spec}@PAGEOFF",
+                          "stp x9, x10, [sp, #-16]!", "bl _rt_spawn", "add sp, sp, #16")
             case P.Name(name=name):
                 where, gen = self.resolve(name), self.generic_ref(node)
                 if where is None and name in FLOAT_CONSTS and name not in self.ck.funcs:  # PI, E
@@ -3152,10 +3238,10 @@ class CodeGen(DataGen):
             return
         if name in Checker.CONC:
             self.load_args(args)
-            if name == "send":  # lists are copied into the message
-                self.emit(f"mov x2, #{copy_depth(self.type(args[1]), args[1].pos)}")
+            if name == "send":  # mutable values are copied into the message
+                self.copy_arg("x2", self.type(args[1]), args[1].pos, "a message")
             elif name == "join":  # and out of a task's result
-                self.emit(f"mov x1, #{copy_depth(self.type(args[0])[1], args[0].pos)}")
+                self.copy_arg("x1", self.type(args[0])[1], args[0].pos, "a task result")
             self.emit(f"bl {Checker.CONC[name]}")
             if name in ("send", "close"):
                 self.emit("mov x0, #0")

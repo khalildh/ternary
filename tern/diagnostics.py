@@ -234,6 +234,12 @@ HINTS = [
                                   "`lo..hi`; for a count n write `for i in 0..n`."),
     (r"for: range (start|end) must be an int", "ranges are ints only: convert with int(x), or loop with while "
                                                "for float steps."),
+    (r"cannot hold a function \(", "values crossing a task boundary (spawn arguments, messages, task results) "
+     "may not contain functions, also inside records, sum values or tuples: send data (e.g. a sum type naming "
+     "the operation) and call the function in the receiving task"),
+    (r"the task would share the (list|mutable vector|function value) '(.+?)'",
+     lambda m, *_: f"pass {m.group(2)} to the spawned function as an argument (it is deep-copied, including lists "
+     "and int / float vectors inside records, sum values and tuples), or send it on a channel"),
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
@@ -328,9 +334,6 @@ HINTS = [
     (r"negative shift", "shift counts must be >= 0."),
     (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
                          "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
-    (r"cannot cross a task boundary: only a map", "a map or set is copied when it is sent / passed to a task only "
-                                                  "if its keys and values are immutable; send map_items(m) and "
-                                                  "rebuild it with map_of."),
     (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
                                   "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
     (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
@@ -451,14 +454,17 @@ def render(d, src="", filename="<input>"):
 
 
 def check_source(src, path=None):
-    """Parse, link imports (relative to path) and type-check with the compiler's Checker (no code
-    generation): a list of Diagnostics, errors first. The checker stops at the first error, so
+    """Parse, link imports (relative to path), type-check with the compiler's Checker and generate
+    the assembly (not assembled: code generation checks each instance of generic code): a list of Diagnostics, errors first. The checker stops at the first error, so
     there is at most one. An error inside an imported module has .file set (and is diagnosed
     against that file's source)."""
-    from .compiler import Checker, load_program
+    from .compiler import Checker, CodeGen, load_program
     diags = []
     try:
-        Checker().program(load_program(src, path))
+        prog = load_program(src, path)
+        checker = Checker()
+        checker.program(prog)
+        CodeGen(checker).program(prog)  # per-instance checks of generic code (e.g. task boundaries)
     except TernError as e:
         if e.file:
             d = diagnose(e, Path(e.file).read_text())

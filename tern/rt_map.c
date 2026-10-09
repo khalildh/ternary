@@ -209,13 +209,17 @@ map_t *rt_map_of(const list_t *items, hash_fn hash, eq_fn eq, int64_t is_set) {
     return m;
 }
 
-// A copy for a task boundary (tern/rt_conc.c): keys and values are immutable (the compiler checks).
-map_t *rt_map_copy(const map_t *m) {
+// A copy for a task boundary (tern/rt_conc.c): keys are immutable (hashable types only); each value
+// is copied with copy_val(value, val) (the value type's copy descriptor) when val is not NULL.
+map_t *rt_map_copy(const map_t *m, int64_t (*copy_val)(int64_t, const int64_t *), const int64_t *val) {
     map_t *c = rt_map_new(m->hash, m->eq);
     if (m->len) {
         rebuild(c, m->len);
         for (int64_t i = 0; i < m->used; i++)
-            if (m->entries[i].live) rt_map_set(c, m->entries[i].key, m->entries[i].val);
+            if (m->entries[i].live) {
+                int64_t v = val ? copy_val(m->entries[i].val, val) : m->entries[i].val;
+                rt_map_set(c, m->entries[i].key, v);
+            }
     }
     return c;
 }
