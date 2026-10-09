@@ -108,9 +108,12 @@ let back = to_trits(pw)
 print(eqi(trits_ints(w), trits_ints(back)), trits_ints(w)[0], trits_ints(w)[629], trits_ints(w)[4], trits_ints(w)[67 * 9 + 4])
 let mv = matvec(w, to_ints(ri8(1, 9, 3)))
 print(eqi(to_ints(pw @ ri8(1, 9, 3)), mv), eqi(to_ints(tensor_of(w)), to_ints(cast(pw, "int8"))))
-let part = to_trits(pw[1..70])   # a view: a copy
+let part = to_trits(pw[1..70])   # a view of part of the matrix: a copy
 pw[1][1] = rot(pw[1][1])
 print(trits_ints(part)[1] != trits_ints(w)[10])
+let all = to_trits(transpose(transpose(pw[0..70])))   # a view of all of it: the matrix itself
+pw[2][2] = rot(pw[2][2])
+print(trits_ints(all)[20] == trits_ints(w)[20], trits_ints(to_trits(tensor([['+', '-']], "ptrit")))[1])
 # construction, rank 1, printing, files
 let z = zeros("ptrit", [2, 3])
 z[1][2] = '+'

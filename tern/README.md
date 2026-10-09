@@ -734,13 +734,12 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
   order, which is also what `acc_ints` reports). The state is a record `{acc: [tensor[int8, 2]], s: ints}`: the
   step stores its new accumulator tensor into the list (no copy); `s` holds t, flips, rms, K, S, the seed, the
   bias weight c and the running mean square r2.
-- **The 128-bit normalizer** in tern: Σ G² is two exact int64 tensor sums (each row's Σ G² when max|G|² · cols <
-  2^62, the usual case, else the high and low 32 bits of every G² separately), combined as a wide unsigned
-  integer: base-2^16 digit lists (128 bits) with add / sub / shifts / long division by an int < 2^46 / multiply
-  / floor square root (float estimate, exact correction) written in tern. The EMA, the bias correction, rms and
-  the (K, S) search follow docs/integer_update.md exactly (S from the bit lengths, then the exact test). ~20 µs per
-  step for all 14 tensors. (tern-int128 adds an `int128` dtype with exact wide `tsum`, not on main yet: the two
-  int64 sums and the digit arithmetic can become `tsum(cast(G * G, "int128"))` and int128 scalars when it lands.)
+- **The 128-bit normalizer**: int128 tensors of one element (main's `int128` dtype, above): Σ G² is one fused
+  pass `tsum(cast(g * g, "int128"))` (G is range-checked first, so each G² < 2^62 is an int64), and the EMA,
+  the bias correction `floordiv(shl(r2, 32), c)`, rms = `isqrt` and the (K, S) search (S from the bit lengths,
+  then an exact int128 comparison) follow docs/integer_update.md exactly. (Before int128 reached main this was
+  base-2^16 digit lists in tern over two exact int64 sums: same results, same speed.) ~20 µs per step for all
+  14 tensors.
 - **Per weight**: one fused pass for u = sat32(A (1 - γ) + floor(G K / 2^S)) (int32; the builtin saturates the
   pressure to int32 before adding the decay, which changes u only where |u| > 2^30, beyond the threshold and the
   clip, so trits and levels are the same), one for the new trits (`w - (gt(u, TH) - lt(u, -TH))`, trit
@@ -768,11 +767,10 @@ at a time), so the trainer keeps `save_imodel` for now. The tensor trainer's mod
 weights themselves (`packed(L.w)`: no decode per refresh, the update writes them in place). What keeps the
 builtin model as the master copy: the fused GPU entries (`tgpu_bitlinear*`, `tgpu_bitlinear_bwd`) take a
 builtin BitLinear record (they would take `(ptrit, scale)`: the ptrit storage is the `trits_t` they read, so
-the C side is a field access), `param_update` / `pstate` / `iembed_get` / `iembed_put` / `iset_scale` change the
-builtin model's ints in place (the integer SR rule for the non-ternary parameters would have to be tensor code
-or take tensors, as the trit update now is), and saving needs a native npz writer for tensors (e.g.
-`save_tensor("m.npz#name", t)` appending an entry, plus 0-d arrays for the scalars, which numpy 2 needs as such)
-to be fast in the interpreter.
+the C side is a field access); the parameter rule (examples/int_params.tern, tensor code now) still writes the
+gains and scales back into the builtin model (`iset_scale`, the gains' ints) and the trainer views them as
+tensors each step; and saving needs a native npz writer for tensors (e.g. `save_tensor("m.npz#name", t)`
+appending an entry, plus 0-d arrays for the scalars, which numpy 2 needs as such) to be fast in the interpreter.
 
 ### Retiring builtins (stage B inventory)
 

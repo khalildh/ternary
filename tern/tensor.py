@@ -936,7 +936,7 @@ def make(xs, dtype):
     out = np.empty(len(flat), dtype=np_dtype(dtype))
     for i, v in enumerate(flat.tolist()):
         out[i] = scalar_array(v, dtype, "tensor()")[()]
-    return Tensor(out.reshape(shape), dtype)
+    return Tensor(out.reshape(shape).copy() if dtype == "ptrit" else out.reshape(shape), dtype)
 
 
 def zeros(dtype, shape):
@@ -992,9 +992,14 @@ def to_floats(t):
 
 
 def _whole(t):
-    """Is t a whole ptrit matrix (not a view of part of one, nor transposed)? Its storage is then the
-    kernel-layout matrix itself (compiled), so to_trits shares it."""
-    return t.rank == 2 and t.a.base is None and t.a.flags.c_contiguous
+    """Does t cover a whole ptrit matrix, not transposed (itself, or a view of all of it: p[0..rows],
+    transpose(transpose(p)))? Its storage is then the kernel-layout matrix itself (compiled), so to_trits
+    shares it. (Every ptrit array is created owning its memory: zeros, tensor, cast, load_tensor, packed.)"""
+    root = t.a
+    while isinstance(root.base, np.ndarray):
+        root = root.base
+    return (t.rank == 2 and t.a.shape == root.shape and t.a.flags.c_contiguous
+            and t.a.__array_interface__["data"][0] == root.__array_interface__["data"][0])
 
 
 def to_trits(t):
