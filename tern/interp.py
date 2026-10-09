@@ -10,6 +10,7 @@ from . import intops
 from . import intops_train
 from . import intops_bwd
 from . import maps
+from . import intops_params
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -189,6 +190,7 @@ def builtins(out, argv=()):
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
