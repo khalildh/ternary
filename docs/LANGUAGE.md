@@ -96,7 +96,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 17. **No anonymous functions**: define a nested `fn` and pass its name. **Compiled code passes
     at most 8 arguments in every call** (top-level, nested and generic functions, closures,
     constructors, `spawn f(...)`; `extern` declarations take at most 8 in both
-    implementations): a call with more is a compile error (the interpreter allows it). Group arguments in a list or record.
+    implementations): a call with more is a compile error (the interpreter allows it). Group
+    arguments in a list or record.
 18. **Channel receives return a three-way result**: `try_recv` / `recv_timeout` give `r` with
     `r.ok` ∈ {true, unknown (no message yet), false (closed)}; the compiler requires
     `match r.ok { ... }` and `r.value` only in its `true` arm (§17).
