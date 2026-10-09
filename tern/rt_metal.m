@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 #include <unistd.h>
 
 // must match tern/rt.c
@@ -212,8 +213,55 @@ static void need_gpu(const char *what) {
     }
 }
 
+// Persistent views of the collector's heap (tern/rt_gc.c, one mmap'd range whose pages are never
+// unmapped): window i is a no-copy buffer over [base + i W, base + (i + 2) W), made at its first use
+// and kept, so any object of at most W bytes lies inside one window. Making a no-copy buffer costs
+// time in proportion to its length (~25 us per MB here: 3-4 ms for a 64 MB tensor and its result,
+// per call), more than many of the products themselves; a window costs that once (~15 ms).
+void rt_gc_heap(char **base, size_t *len);
+#define HEAP_WIN ((size_t)256 << 20)
+static id<MTLBuffer> heap_win[4096];
+static pthread_mutex_t heap_win_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static id<MTLBuffer> heap_view(const void *p, size_t n, NSUInteger *off) {
+    char *base, *q = (char *)p;
+    size_t len;
+    rt_gc_heap(&base, &len);
+    if (!base || q < base || n > HEAP_WIN || (size_t)(q - base) + n > len) return nil;
+    size_t i = (size_t)(q - base) / HEAP_WIN, wl = 2 * HEAP_WIN;
+    if (i >= sizeof heap_win / sizeof heap_win[0]) return nil;
+    if (i * HEAP_WIN + wl > len) wl = len - i * HEAP_WIN;
+    if ((size_t)(q - base) + n > i * HEAP_WIN + wl) return nil;
+    pthread_mutex_lock(&heap_win_lock);
+    id<MTLBuffer> b = heap_win[i];
+    if (!b) {
+        int64_t t0 = now_ns();
+        b = heap_win[i] = [device newBufferWithBytesNoCopy:base + i * HEAP_WIN
+                                                    length:wl
+                                                   options:MTLResourceStorageModeShared
+                                               deallocator:nil];
+        if (metal_log) fprintf(stderr, "tern: GPU view of heap window %zu in %.1f ms\n", i, (now_ns() - t0) / 1e6);
+    }
+    pthread_mutex_unlock(&heap_win_lock);
+    if (!b) return nil;
+    *off = (NSUInteger)(q - (base + i * HEAP_WIN));
+    return b;
+}
+
+// for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
+void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
+    if (!device && metal_state >= 0) device = MTLCreateSystemDefaultDevice();  // no kernel libraries needed
+    if (!device) return NULL;
+    NSUInteger o = 0;
+    id<MTLBuffer> b = heap_view(p, n, &o);
+    *off = o;
+    return (__bridge void *)b;
+}
+
 // A no-copy view of the whole pages around [p, p + n); *off = p's offset in it.
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    id<MTLBuffer> w = heap_view(p, n, off);
+    if (w) return w;
     uintptr_t base = (uintptr_t)p & ~(uintptr_t)(page_size - 1);
     uintptr_t end = ((uintptr_t)p + (n ? n : 1) + page_size - 1) & ~(uintptr_t)(page_size - 1);
     *off = (uintptr_t)p - base;
@@ -741,7 +789,12 @@ int rt_tmm_gpu(const rt_tmm_job *j) {
                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             [enc endEncoding];
         }
-        run(cb, "tensor @", t0);
+        char what[128] = "tensor @";
+        if (metal_log)
+            snprintf(what, sizeof what, "tensor @ %s x %s: %lld x (%lld, %lld) x (%lld, %lld)%s", j->a8 ? "int8" : "int64",
+                     j->b8 ? "int8" : "int64", (long long)batches, (long long)j->M, (long long)j->K, (long long)j->K,
+                     (long long)j->N, z > 1 ? " (K split)" : "");
+        run(cb, what, t0);
     }
     return 1;
 }

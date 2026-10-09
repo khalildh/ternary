@@ -48,6 +48,7 @@ typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
 int64_t rt_par_combine(int64_t op, int64_t a, int64_t b);
 int64_t rt_par_reduce_empty(int64_t op, int64_t lo, int64_t hi);
 int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, int64_t op);
+void *rt_metal_heap_view(const void *p, size_t n, size_t *off);  // tern/rt_metal.m
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -108,7 +109,13 @@ static wrapped wrap(void *ptr, size_t bytes) {
         w.buf = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
         return w;
     }
-    if (!force_copy) {
+    if (!force_copy) {  // a persistent window of the collector's heap (tern/rt_metal.m)
+        size_t off = 0;
+        id<MTLBuffer> hb = (__bridge id<MTLBuffer>)rt_metal_heap_view(ptr, bytes, &off);
+        if (hb && hb.device == device) {
+            w.buf = hb, w.offset = off;
+            return w;
+        }
         uintptr_t page = (uintptr_t)getpagesize();
         uintptr_t base = (uintptr_t)ptr & ~(page - 1);
         uintptr_t end = ((uintptr_t)ptr + bytes + page - 1) & ~(page - 1);
@@ -421,6 +428,20 @@ static int64_t fused_min(void) {
     return m;
 }
 
+// TERN_DEVICE=auto: the GPU when the work, elements x (ops + 1), reaches TERN_GPU_FUSED_AUTO (default
+// 2^20) and the result has at least 2^17 elements. Measured (examples/bench_tensor_gpu.tern): with
+// the offsets in 32-bit arithmetic the GPU's cost is ~0.15 ms + memory traffic, the same for int64
+// multiplies as for adds (64-bit multiplies are emulated, but cheap next to the loads); the CPU's
+// grows with the op count. Break-even on this shared machine: ~2^18 elements for 2-4 ops.
+static int64_t fused_auto_min(void) {
+    static int64_t m = -1;
+    if (m < 0) {
+        const char *e = getenv("TERN_GPU_FUSED_AUTO");
+        m = e && *e ? strtoll(e, NULL, 10) : (int64_t)1 << 20;
+    }
+    return m;
+}
+
 // 1 if the GPU computed out (a fresh contiguous tensor of the broadcast shape), else 0
 int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t n_in, gtensor_t *out) {
     static int mode = -1;  // 0 cpu, 1 gpu, 2 auto
@@ -429,7 +450,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         mode = d && !strcmp(d, "gpu") ? 1 : d && !strcmp(d, "auto") ? 2 : 0;
     }
     int64_t n_ins = prog[1];
-    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && out->size * n_ins < (1 << 22)) ||
+    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && (out->size * (n_ins + 1) < fused_auto_min() || out->size < ((int64_t)1 << 17))) ||
         out->size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
         return 0;
     static NSMutableDictionary<NSNumber *, NSValue *> *sources;
