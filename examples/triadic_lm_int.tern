@@ -1,0 +1,252 @@
+# The all-triadic language model (examples/triadic_lm.tern) with integer arithmetic only: no float in the
+# forward pass. The trained float weights are converted once at load; floats appear only in the loss
+# measurement (mode "eval"), outside the model.
+#
+# Formats (value = integer / 2^16, "Q16", in int64 unless noted):
+#   residual, activations, projection outputs, gains, biases, sqrt(D)       Q16
+#   projections and the tied head      int8 weights (absmax per output row) x int8 activations (absmax per
+#                                      vector), exact in int64, rescaled by an int multiplier S = rmax/127² · 2^32
+#   cubes (mixing layers, FFN)         int32 Q16 triadic memories: reads take_wsum over the ternary codes'
+#                                      active pairs, writes scatter_wadd of rshr_sr-rounded updates
+#   RMSNorm                            x · g / isqrt(mean x² + eps), integer division
+#   ternary codes                      sign(a) where a² · n > Σ a² (|a| > rms(a), THRESH = 1), exact
+#   code scales                        1 / sqrt(na · nb) in Q16 via isqrt
+#   sigmoid                            from iexp (Q16 -> Q30, the integer spec's exponential)
+#
+#   usage: triadic_lm_int dir [n_new]                  greedy generation from dir/prompt.npy: writes
+#                                                      dir/int_tokens.npy, dir/int_logits.npy (as float)
+#          triadic_lm_int dir eval seqs.npy            mean loss over the rows of seqs.npy
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+let DIR = arg(0, "data/check/triadic_lm")
+let MP = DIR + "/model.npz"
+fn w2(name) { return load_tensor(MP + "#" + name, "float32", 2) }
+fn w1(name) { return load_tensor(MP + "#" + name, "float32", 1) }
+
+let CFG = load_tensor(MP + "#cfg", "int64", 1)
+let D = CFG[0]
+let NL = CFG[1]
+let H = CFG[2]
+let DK = CFG[3]
+let FK = CFG[4]
+if CFG[5] != 1 | CFG[6] != 1 { panic("triadic_lm_int needs a model with ternary codes (tri-tern)") }
+if load_tensor(MP + "#thresh", "float32", 1)[0] != 1.0 { panic("triadic_lm_int needs THRESH = 1") }
+let DH = D / H
+let ONE = 65536
+let EPS32 = 42950                          # 1e-5 in Q32 (RMSNorm epsilon)
+let SEED = 11
+let CTR = [0]
+
+fn q16(t: tensor[float32, 1]) -> tensor[int64, 1] { return cast(cast(t, "float64") * 65536.0, "int64") }
+fn q16m(t: tensor[float32, 2]) -> tensor[int64, 2] { return cast(cast(t, "float64") * 65536.0, "int64") }
+let SQRTD = int(sqrt(float(D)) * 65536.0)
+
+type Lin = { q: tensor[int8, 2], s: tensor[int64, 1] }
+fn mk_lin(w: tensor[float32, 2]) -> Lin {
+    let rmax = max(tmax(abs(w)), 0.000000000000000000000000000001)
+    return Lin { q: cast(w * reshape(127.0 / rmax, [len(w), 1]), "int8"),
+                 s: cast(cast(rmax, "float64") * (4294967296.0 / 16129.0), "int64") }   # rmax / 127² · 2^32
+}
+fn lin(name) { return mk_lin(w2(name)) }
+
+let EF = w2("embed.weight")
+let E16 = q16m(EF)                         # the embedding in Q16
+let HEAD = mk_lin(EF)
+let E_KX = lin("embed_to_kx.weight")
+let E_KY = lin("embed_to_ky.weight")
+let E_F = lin("embed_to_f.weight")
+let NORM = q16(w1("norm.weight"))
+
+type Layer = {
+    attn_norm: tensor[int64, 1], qx: Lin, qy: Lin, v: Lin, b_w: Lin, b_b: tensor[int64, 1],
+    o_norm: tensor[int64, 1], o: Lin, mlp_norm: tensor[int64, 1], y: Lin, c: tensor[int32, 2]
+}
+let LAYERS = []
+for l in 0..NL {
+    let p = format("layers.{}.", l)
+    push(LAYERS, Layer {
+        attn_norm: q16(w1(p + "attn_norm.weight")), qx: lin(p + "attn.qx_proj.weight"), qy: lin(p + "attn.qy_proj.weight"),
+        v: lin(p + "attn.v_proj.weight"), b_w: lin(p + "attn.b_proj.weight"), b_b: q16(w1(p + "attn.b_proj.bias")),
+        o_norm: q16(w1(p + "attn.o_norm.weight")), o: lin(p + "attn.o_proj.weight"),
+        mlp_norm: q16(w1(p + "mlp_norm.weight")), y: lin(p + "mlp.y_proj.weight"),
+        c: cast(q16m(w2(p + "mlp.C")), "int32")
+    })
+}
+
+# ---------------------------------------------------------------- integer operations
+
+# W8A8: y = W x for a Q16 vector x, Q16 out.
+fn linear(x: tensor[int64, 1], L: Lin) -> tensor[int64, 1] {
+    let a = tmax(abs(x))
+    if a == 0 { return zeros("int64", [len(L.q)]) }
+    let y = L.q @ cast((x * 127) / a, "int8")                  # ≈ W x · 127² / (rmax · a)
+    return rshr(rshr(y * L.s, 16) * a, 16)                       # (y · s / 2^16) · a / 2^16: Q16
+}
+
+fn isqrt1(n) { return isqrt(tensor([n], "int64"))[0] }
+
+fn rmsnorm(x: tensor[int64, 1], g: tensor[int64, 1]) -> tensor[int64, 1] {
+    let ms = tsum(x * x) / len(x)                               # Q32
+    return (x * g) / isqrt1(ms + EPS32)                         # Q32 / Q16 = Q16
+}
+
+# A ternary code of a Q16 vector: trits (int64 -1 / 0 / 1) where a² · n > Σ a².
+fn code(a: tensor[int64, 1]) -> tensor[int64, 1] {
+    let m = cast(gt(a * a * len(a), tsum(a * a)), "int64")
+    return m * sign(a)
+}
+
+# Active pairs of two trit codes: cube rows i·n + j, weights sign_i·sign_j as (1, K), and the code scale
+# 1 / sqrt(na · nb) in Q16.
+type Pairs = { idx: tensor[int64, 2], w: tensor[int64, 2], k: int, s16: int }
+fn pairs(a: tensor[int64, 1], b: tensor[int64, 1]) -> Pairs {
+    let av = to_ints(a)
+    let bv = to_ints(b)
+    let n = len(bv)
+    let idx = []
+    let w = []
+    let na = 0
+    let nb = 0
+    for j in 0..n {
+        if bv[j] != 0 { nb = nb + 1 }
+    }
+    for i in 0..len(av) {
+        if av[i] != 0 {
+            na = na + 1
+            for j in 0..n {
+                if bv[j] != 0 {
+                    push(idx, i * n + j)
+                    push(w, av[i] * bv[j])
+                }
+            }
+        }
+    }
+    if len(idx) == 0 { return Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, s16: 0 } }
+    return Pairs { idx: tensor([idx], "int64"), w: tensor([w], "int64"), k: len(idx),
+                   s16: 4294967296 / isqrt1(na * nb * 4294967296) }
+}
+
+fn read(cube: tensor[int32, 2], pr: Pairs) -> tensor[int64, 1] {
+    if pr.k == 0 { return zeros("int64", [shape(cube)[1]]) }
+    return rshr(take_wsum(cube, pr.idx, pr.w)[0] * pr.s16, 16)
+}
+fn write(cube: tensor[int32, 2], pr: Pairs, u: tensor[int64, 1]) -> tensor[int32, 2] {
+    if pr.k == 0 { return cube }
+    CTR[0] = CTR[0] + 1
+    return scatter_wadd(cube, pr.idx, pr.w, reshape(rshr_sr(u * pr.s16, 16, SEED, CTR[0]), [1, len(u)]))
+}
+
+fn sigmoid16(z) {   # Q16 -> Q16
+    if z >= 0 {
+        let e = iexp(tensor([0 - z], "int64"))[0]                                  # exp(-z), Q30
+        return 70368744177664 / (1073741824 + e)                                    # 2^46 / (2^30 + e)
+    }
+    let e = iexp(tensor([z], "int64"))[0]
+    return (e * 65536) / (1073741824 + e)
+}
+
+fn head_codes(a: tensor[int64, 1]) -> tensor[int64, 2] {
+    let out = zeros("int64", [H, DK])
+    let r = reshape(a, [H, DK])
+    for h in 0..H { out[h] = code(r[h]) }
+    return out
+}
+
+# ---------------------------------------------------------------- recurrent state
+
+let SI = []
+let HPREV = []
+for l in 0..NL {
+    let heads = []
+    for h in 0..H { push(heads, zeros("int32", [DK * DK, DH])) }
+    push(SI, heads)
+    push(HPREV, zeros("int64", [D]))
+}
+let EPREV = [zeros("int64", [D])]
+
+fn reset_state() {
+    for l in 0..NL {
+        for h in 0..H { SI[l][h] = zeros("int32", [DK * DK, DH]) }
+        HPREV[l] = zeros("int64", [D])
+    }
+    EPREV[0] = zeros("int64", [D])
+}
+
+# One token: update the state, return the Q16 logits of the next token.
+fn step(token) {
+    let e = contiguous(E16[token])
+    let kx = head_codes(linear(e, E_KX))
+    let ky = head_codes(linear(EPREV[0], E_KY))
+    let f = code(linear(e, E_F))
+    EPREV[0] = e
+    let x = e
+    for l in 0..NL {
+        let L = LAYERS[l]
+        let h = rmsnorm(x, L.attn_norm)
+        let qx = head_codes(linear(h, L.qx))
+        let qy = head_codes(linear(HPREV[l], L.qy))
+        HPREV[l] = h
+        let v = reshape(linear(h, L.v), [H, DH])
+        let z = linear(h, L.b_w) + L.b_b
+        let o = zeros("int64", [H, DH])
+        for hh in 0..H {
+            let pk = pairs(kx[hh], ky[hh])
+            let cube = SI[l][hh]
+            let d = rshr((v[hh] - read(cube, pk)) * sigmoid16(z[hh]), 16)
+            cube = write(cube, pk, d)                                             # delta-rule write
+            SI[l][hh] = cube
+            o[hh] = rmsnorm(read(cube, pairs(qx[hh], qy[hh])), L.o_norm)
+        }
+        x = x + linear(reshape(o, [D]), L.o)
+        let h2 = rmsnorm(x, L.mlp_norm)
+        x = x + rshr(read(L.c, pairs(f, code(linear(h2, L.y)))) * SQRTD, 16)
+    }
+    return linear(rmsnorm(x, NORM), HEAD)
+}
+
+# ---------------------------------------------------------------- modes
+
+fn xent(lg: tensor[int64, 1], target) {   # measurement only: the loss in float from the Q16 logits
+    let v = to_ints(lg)
+    let m = float(tmax(lg)) / 65536.0
+    let s = 0.0
+    for i in 0..len(v) { s = s + exp(float(v[i]) / 65536.0 - m) }
+    return log(s) + m - float(v[target]) / 65536.0
+}
+
+if arg(1, "") == "eval" {
+    let seqs = load_tensor(arg(2, ""), "int64", 2)
+    let total = 0.0
+    let count = 0
+    for i in 0..len(seqs) {
+        reset_state()
+        let row = seqs[i]
+        for t in 0..len(row) - 1 {
+            total = total + xent(step(row[t]), row[t + 1])
+            count = count + 1
+        }
+    }
+    print(format("integer model: mean loss {} over {} tokens", total / float(count), count))
+} else {
+    let n_new = parse_int(arg(1, "20"))
+    let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
+    let total = len(prompt) + n_new
+    let LOGITS = zeros("float32", [total, len(EF)])
+    let gen = []
+    let next = 0
+    for t in 0..total {
+        let tok = 0
+        if t < len(prompt) { tok = prompt[t] } else { tok = next }
+        if t >= len(prompt) { push(gen, tok) }
+        let lg = step(tok)
+        LOGITS[t] = cast(lg, "float32") * (1.0 / 65536.0)
+        next = targmax(lg)
+    }
+    print(format("prompt {} tokens, generated {}", len(prompt), gen))
+    save_tensor(DIR + "/int_tokens.npy", tensor(gen, "int64"))
+    save_tensor(DIR + "/int_logits.npy", LOGITS)
+}

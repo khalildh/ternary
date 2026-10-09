@@ -536,9 +536,27 @@ the softmax for learning) are float.
 +0.03 nats for integer matrix work; learning still works. Greedy tokens diverge from float after the first
 one (this 100k-token model has many near-ties). `tests/test_triadic_lm.py::test_integer_memories`.
 
+## 22. The integer-only model (`examples/triadic_lm_int.tern`)
+
+No float in the forward pass: the trained weights are converted once at load (Q16 activations and gains,
+int8 × int8 projections with integer multipliers rmax/127² · 2^32, int32 Q16 cubes), RMSNorm by `isqrt`,
+the ternary codes by the exact test a² · n > Σ a², their scales 1/√(na · nb) by `isqrt`, the sigmoid by
+`iexp`, cube reads / writes by `take_wsum` / `scatter_wadd` with `rshr_sr` rounding. Floats only measure
+the loss.
+
+| model | loss new / old | logits vs MLX (prompt): mean / max |
+|---|---|---|
+| float (MLX, = examples/triadic_lm.tern) | 5.720 / 5.689 | 0 / 0 |
+| int8 matrices, float scalars (section 21) | 5.746 / 5.724 | 0.61 / 8.0 |
+| **integer only** | **5.753 / 5.716** | **0.42 / 7.2** |
+
+The integer scalars add nothing measurable: the integer-only model is as close to MLX as the hybrid (the
+large per-position errors come from int8 weights flipping a ternary code entry). `tests/test_triadic_lm.py::
+test_integer_only_model`.
+
 ## Open
 
-- Integer scalars too (isqrt RMSNorm, iexp sigmoid / softmax): a forward with no floats at all;
+- Integer learning (iexp softmax, integer gradient) in the integer-only model;
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of

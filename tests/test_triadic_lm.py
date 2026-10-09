@@ -4,7 +4,8 @@ is exported with triadic/export_lm.py; tern's greedy tokens equal MLX's and its 
 rounding; interpreted and compiled output are identical. Online cube writes (`triadic_lm DIR learn ...`)
 equal the numpy reference on MLX's per-token pieces (losses and the written cube). Integer memories
 (TRIADIC_INT=16: int32 cubes, take_wsum / scatter_wadd, stochastic rounding) stay within 0.01 of float, the
-same in both implementations; with int8 projections too (TRIADIC_W8=1) within 0.1."""
+same in both implementations; with int8 projections too (TRIADIC_W8=1) within 0.1. The integer-only model
+(examples/triadic_lm_int.tern, no floats in the forward) within 0.1 of float, the same in both implementations."""
 
 import json
 import platform
@@ -130,3 +131,29 @@ def test_integer_memories(tmp_path):
         assert c.returncode == 0, c.stderr
         assert c.stdout == text
         assert np.array_equal(np.load(out / "tern_learn.npy"), got)   # bit for bit
+
+
+INT_PROG = ROOT / "examples" / "triadic_lm_int.tern"
+
+
+def test_integer_only_model(tmp_path):
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    seqs = np.random.default_rng(7).integers(0, 8192, (2, 12))
+    np.save(out / "seqs.npy", seqs)
+    m, _ = X.load(run)
+    want = X.seq_losses(m, seqs)
+    r = subprocess.run([sys.executable, "-m", "tern", str(INT_PROG), str(out), "eval", str(out / "seqs.npy")],
+                       capture_output=True, text=True, timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    got = float(r.stdout.split("mean loss ")[1].split()[0])
+    assert abs(got - want) < 0.1, (got, want)
+    if not needs_arm64.args[0]:
+        exe = tmp_path / "triadic_lm_int"
+        build(INT_PROG.read_text(), exe, INT_PROG)
+        c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(out), "eval", str(out / "seqs.npy")],
+                           capture_output=True, text=True, timeout=400)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout
