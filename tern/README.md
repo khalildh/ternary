@@ -756,7 +756,35 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
   1 and 8 threads and with fused chains on the GPU; the 30-step smoke runs below give the same log and state file
   as before.
 
-SPEED_TABLE
+- **Speed.** The trit update alone (scratch micro-benchmark: the smoke preset's 14 BitLinears, 30 steps,
+  int8-dW-sized gradients; the builtin timed with its `to_ints`): builtin 0.48-0.6 ms per step, tern 2.5 ms
+  (10 threads) / 3.2 ms (1 thread): ~5x. The NEON kernel does everything in one pass over each column block;
+  the tern version makes ~9 passes over the (rows, cols) data (range check, the int128 sum, decode, u, new
+  trits, the flip count, rand32, new levels, encode), each a fused-engine pass at ~0.25 ns per op and element
+  plus a runtime call; the normalizer's int128 scalars are ~20 µs. (Cut from 3.5 ms by one fused range check
+  instead of two, no int64 split of G², one clamp instead of two in u, the levels' formula with one shift less,
+  the accumulators stored without a copy, and `assign` encoding dense trits straight into the matrix.) In the
+  trainer (smoke 8 x 128, 30 steps, `TERN_TPROF=1`, binaries of main and of this branch alternated back to back,
+  medians with min in brackets; every run's log and state file equal):
+
+  | ms per step | load | main | ptrit + tern update |
+  |---|---|---:|---:|
+  | step, cpu (6 rounds) | 6-7 | 77.5 (70.4) | 85.7 (75.5) |
+  | step, cpu (4 rounds) | 6-7 | 70.9 (66.7) | 77.4 (73.3) |
+  | step, cpu (5 rounds) | 5-6 | 81.3 (74.6) | 86.3 (76.8) |
+  | step, auto (5 rounds) | 6 | 85.4 (81.5) | 90.0 (86.9) |
+  | trit update section, cpu | 5-7 | 0.57-0.70 | 3.1-3.6 |
+  | trit update section, auto | 6 | 0.48 | 2.75 |
+  | tensor view (refresh) | 5-6 | 0.08 | 0.00 |
+
+  The trit update costs ~2.5-3 ms more per step (3-4 %); the rest of the difference is noise of this shared
+  machine: sections the change does not touch (loss, attention and norm backward) moved by as much, and a
+  variant of this branch with the model view decoded to dense trits as before (the 5-round row: 83.1 (79.4))
+  sits between the two. An earlier round against main before the int128 merge: cpu, load 7-10, 85.1 → 90.8
+  (update 0.61 → 3.2); auto, load 22-27, 46.8 → 50.6 (update 0.47 → 2.58). What would close the gap without a
+  builtin: a fusable `rand32` (one pass less, no int64 temporary), int32 lanes in the fused engine (u, the
+  masks and the levels are int32 / int8 values processed as int64), and a fused pass that writes two outputs
+  (the new trits and levels from one computation of u).
 
 **The model as tensors.** `examples/imodel_tensor.tern` loads the integer model (.npz of `load_imodel`) as plain
 tensors, BitLinear weights as ptrit (`load_tensor("m.npz#layers.0.q.codes", "ptrit", 2)`: packed once, then used
