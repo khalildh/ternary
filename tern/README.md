@@ -457,6 +457,22 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   per kernel; float reductions stay on the CPU. An element that fails (a negative shift, iexp of a positive
   value) skips the rest of its body (`continue`: every thread must reach the barriers) and sets the error flag:
   the CPU path then runs the pass and reports it.
+- **int32 lanes** (`fz_plan`, `fz_exact`, `fz_op32`). The scratch rows are int64 for integers, so NEON processes
+  2 lanes per instruction, and has no 64 x 64 multiply. When a pass is planned, every integer slot gets a value
+  range: an input its dtype's (trit [-1, 1], int8 ..., int64 any, rand32 [0, 2^32)), a scalar input its value; an
+  instruction the interval of its exact result from its operands' (`fz_exact`: + - * min max abs where clamp,
+  shifts by a scalar, casts, comparisons [0, 1], ...), then its dtype's saturation (narrow) or wrap (int64: any). A
+  slot whose range fits int32 is held in an int32 row (`lane`); an instruction whose operands are lanes and whose
+  exact result fits int32 runs on them (`fz_op32`: plain int32 arithmetic that provably does not overflow, then
+  the narrow dtype's clamp: the same integers as the int64 path), others run on int64 rows (`fz_op64`, the former
+  loop), widening lane operands and narrowing a lane result; inputs are gathered straight into int32
+  (`gather_i32`) and lane results stored from int32 (`store_i32`). So `cast(clamp(rshr(cast(a, "int32") * 300 +
+  b, 4), -100, 100), "int8")` on int8 / int16 data runs entirely in int32, while `cast(x, "int64") * K` with an
+  int64 gradient stays in int64 until a clamp brings it back into int32. `TERN_LANES=0` at run time turns it
+  off (to compare). Measured (2048 x 2048, one thread, load 12-20, best of 9): an int8 / int16 chain of 5 ops
+  3.7 ms vs 15 ms, an int32 where-chain 6.4 vs 17 ms, a trit-update-like block (two outputs + a count) 11 vs 27
+  ms. Tests: tests/test_tensor_lanes.py (random chains over every integer dtype at its extremes, with lanes ==
+  without == unfused == interpreted).
 - **rand32 in fused passes**: a rand32 leaf is `rt_t_rand_lazy` (a header of dtype `D_RAND`: rand32's shape,
   element strides, no data, the key in its `tbuf_t`), gathered as lowbias32(index + key) with the index from its
   own strides (so it broadcasts like any input), on the GPU likewise; the fallback materializes it

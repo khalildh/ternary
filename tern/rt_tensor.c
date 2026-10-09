@@ -526,6 +526,39 @@ static inline void scatter_i(int64_t d, char *p, int64_t s, int64_t n, const int
         default: for (int64_t i = 0; i < n; i++) *(int32_t *)(p + i * s) = (int32_t)clampi(v[i], INT32_MIN, INT32_MAX);
     }
 }
+// gather n elements into int32 lanes (fused passes: a slot whose values provably fit int32; int64 only for
+// scalars that do)
+#define RUN32(T)                                                                                          \
+    if (s == (int64_t)sizeof(T)) { const T *q = (const T *)p; for (int64_t i = 0; i < n; i++) v[i] = (int32_t)q[i]; return; } \
+    if (s == 0) { int32_t x = (int32_t) * (const T *)p; for (int64_t i = 0; i < n; i++) v[i] = x; return; } \
+    for (int64_t i = 0; i < n; i++) v[i] = (int32_t) * (const T *)(p + i * s);                            \
+    return;
+static inline void gather_i32(const opnd_t *o, int64_t k, const char *p, int64_t n, int32_t *v) {
+    int64_t s = o->st[k];
+    switch (o->d) {
+        case D_TRIT: case D_I8: { RUN32(int8_t) }
+        case D_I16: { RUN32(int16_t) }
+        case D_I64: { RUN32(int64_t) }
+        default: { RUN32(int32_t) }
+    }
+}
+// store n int32 lane values into an operand's run, saturated to its dtype
+static inline void store_i32(const opnd_t *o, int64_t k, char *p, int64_t n, const int32_t *v) {
+    int64_t s = o->st[k], d = o->d;
+    int32_t lo = d == D_I64 ? INT32_MIN : (int32_t)dlo(d), hi = d == D_I64 ? INT32_MAX : (int32_t)dhi(d);
+#define ST32(T)                                                                                           \
+    if (s == (int64_t)sizeof(T)) { T *q = (T *)p; for (int64_t i = 0; i < n; i++) q[i] = (T)(v[i] < lo ? lo : v[i] > hi ? hi : v[i]); } \
+    else for (int64_t i = 0; i < n; i++) *(T *)(p + i * s) = (T)(v[i] < lo ? lo : v[i] > hi ? hi : v[i]);    \
+    return;
+    switch (d) {
+        case D_TRIT: case D_I8: { ST32(int8_t) }
+        case D_I16: { ST32(int16_t) }
+        case D_I64: { ST32(int64_t) }
+        default: { ST32(int32_t) }
+    }
+#undef ST32
+}
+
 // store n integers into an operand's run (the fused passes' stores: by operand, for layouts that need it)
 static inline void store_i(const opnd_t *o, int64_t k, char *p, int64_t n, const int64_t *v) {
     scatter_i(o->d, p, o->st[k], n, v);
@@ -2962,15 +2995,21 @@ typedef struct {
     int rows, has_red;     // rows: work items of whole rows
     int64_t per;           // rows per item (rows mode)
     fz_part_t *part;       // per item (flat mode with reductions)
-    uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX];  // per slot, from fz_plan
+    uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX], lane[FMAX];  // per slot, from fz_plan
+    uint8_t c32[FMAX], in_rank0[FMAX];  // per instruction: on int32 lanes; per input: a scalar (rank 0)
 } fz_t;
 
-typedef union { int64_t i[SEG]; double f[SEG]; } frow_t;
+typedef union { int64_t i[SEG]; int32_t w[SEG]; double f[SEG]; } frow_t;  // w: a slot held in int32 lanes
 
 static inline void fix_i(int64_t d, int64_t *v, int64_t m) {
     if (d == D_I64) return;
     int64_t lo = dlo(d), hi = dhi(d);
     for (int64_t i = 0; i < m; i++) v[i] = clampi(v[i], lo, hi);
+}
+static inline void fix_w(int64_t d, int32_t *v, int64_t m) {  // (int32 lanes: values proven within int32)
+    if (d != D_TRIT && d != D_I8 && d != D_I16) return;
+    int32_t lo = (int32_t)dlo(d), hi = (int32_t)dhi(d);
+    for (int64_t i = 0; i < m; i++) v[i] = v[i] < lo ? lo : v[i] > hi ? hi : v[i];
 }
 static inline void fix_f(int64_t d, double *v, int64_t m) {
     if (d == D_F32) for (int64_t i = 0; i < m; i++) v[i] = (float)v[i];
@@ -2988,16 +3027,103 @@ static int fz_needs_rows(const fz_t *j) {
     return 0;
 }
 
+static int lanes_off(void) {  // TERN_LANES=0: every integer slot in int64 rows (to compare)
+    static int off = -1;
+    if (off < 0) off = getenv("TERN_LANES") && !strcmp(getenv("TERN_LANES"), "0");
+    return off;
+}
+
+static inline i128 imin(i128 a, i128 b) { return a < b ? a : b; }
+static inline i128 imax(i128 a, i128 b) { return a > b ? a : b; }
+static inline i128 iabs(i128 a) { return a < 0 ? -a : a; }
+static inline i128 rshr_w(i128 v, int64_t s) { return s == 0 ? v : s >= 100 ? (v < 0 ? -1 : 0) : (v + ((i128)1 << (s - 1))) >> s; }
+
+// The exact value range of instruction c's result before its dtype's saturation / wrap, from its operands'
+// ranges (L, H per slot); kv / known: the values of scalar inputs.
+static void fz_exact(const int64_t *c, const i128 *L, const i128 *H, const uint8_t *known, const int64_t *kv,
+                     i128 *lo, i128 *hi) {
+    int64_t op = c[0], d = c[1], a = c[2], b = c[3], x = c[4];
+    i128 al = L[a], ah = H[a], bl = b >= 0 ? L[b] : 0, bh = b >= 0 ? H[b] : 0;
+    i128 fl = dlo(D_I64), fh = dhi(D_I64);  // unknown: any int64
+    *lo = fl, *hi = fh;
+    if (is_q(d) && op != F_CAST && op < F_LT) return;
+    switch (op) {
+        case OP_ADD: *lo = al + bl, *hi = ah + bh; return;
+        case OP_SUB: *lo = al - bh, *hi = ah - bl; return;
+        case OP_MUL: {
+            i128 p[4] = {al * bl, al * bh, ah * bl, ah * bh};
+            *lo = imin(imin(p[0], p[1]), imin(p[2], p[3])), *hi = imax(imax(p[0], p[1]), imax(p[2], p[3]));
+            return;
+        }
+        case OP_DIV: case OP_FDIV: {
+            i128 M = imax(iabs(al), iabs(ah));
+            *lo = -M, *hi = M;
+            return;
+        }
+        case OP_AND: case OP_MIN: *lo = imin(al, bl), *hi = imin(ah, bh); return;
+        case OP_OR: case OP_MAX: *lo = imax(al, bl), *hi = imax(ah, bh); return;
+        case F_NEG: *lo = -ah, *hi = -al; return;
+        case F_ROT: case F_SIGN: *lo = -1, *hi = 1; return;
+        case F_ABS: *lo = al <= 0 && ah >= 0 ? 0 : imin(iabs(al), iabs(ah)), *hi = imax(iabs(al), iabs(ah)); return;
+        case F_ISQRT: *lo = 0, *hi = (i128)1 << 32; return;
+        case F_BITLEN: *lo = 0, *hi = 64; return;
+        case F_IEXP: *lo = 0, *hi = (i128)1 << 30; return;
+        case F_WHERE: *lo = imin(bl, L[x]), *hi = imax(bh, H[x]); return;
+        case F_CLAMP: {
+            i128 xl = imax(al, bl), xh = imax(ah, bh);
+            *lo = imin(xl, L[x]), *hi = imin(xh, H[x]);
+            return;
+        }
+        case F_RSHR:
+            if (known[b] && kv[b] >= 0) *lo = rshr_w(al, kv[b]), *hi = rshr_w(ah, kv[b]);
+            else *lo = imin(al, 0), *hi = imax(ah, 1);
+            return;
+        case F_SHL:
+            if (known[b] && kv[b] >= 0 && kv[b] < 64) *lo = al * ((i128)1 << kv[b]), *hi = ah * ((i128)1 << kv[b]);
+            return;
+        case F_CAST:
+            if (!is_f(c[5]) && !is_q(c[5]) && !is_q(d)) *lo = al, *hi = ah;
+            return;
+        default:
+            if (op >= F_LT) *lo = 0, *hi = 1;
+            return;
+    }
+}
+
+// Can instruction c run on int32 lanes (operands in lanes, the exact result within int32)?
+static int fz_op32_ok(const int64_t *c, const uint8_t *lane, const uint8_t *known, const int64_t *kv, i128 lo, i128 hi) {
+    int64_t op = c[0], d = c[1];
+    if (lo < INT32_MIN || hi > INT32_MAX || is_f(d) || is_q(d)) return 0;
+    for (int x = 2; x <= 4; x++)
+        if (c[x] >= 0 && !lane[c[x]]) return 0;
+    switch (op) {
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_MIN: case OP_MAX: case F_NEG: case F_ROT:
+        case F_ABS: case F_SIGN: case F_WHERE: case F_CLAMP:
+            return 1;
+        case F_RSHR: case F_SHL: return known[c[3]] && kv[c[3]] >= 0;
+        case F_CAST: return !is_f(c[5]) && !is_q(c[5]);
+        default: return op >= F_LT && !is_f(c[5]);
+    }
+}
+
 // Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is its
 // operand's row (src). A slot is constant along a run when it is an input broadcast along the last axis
 // (a scalar, a per-row column) or an op of constant slots: computed in a run's first chunk only. A
 // narrowing integer cast read only by stores into dtypes no wider than its own is left to the stores'
 // saturation. w32: the slot's values fit int32 (a narrow integer dtype), so a product of two such slots
 // is one 32 x 32 -> 64 multiply.
+// Lanes: every integer slot gets a value range (inputs: their dtype's, a scalar its value; instructions:
+// interval arithmetic on the exact result, then the dtype's saturation or wrap); a slot whose range fits
+// int32 is held in int32 rows (lane), and an instruction whose operands are lanes and whose exact result
+// fits int32 is computed on them (op32: 4 NEON lanes instead of 2, half the scratch traffic); the others
+// run on int64 rows, widening lane operands and narrowing a lane result. The same integers either way.
 static void fz_plan(fz_t *j) {
     const int64_t *ins = j->prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
-    uint8_t read[FMAX] = {0}, stored[FMAX] = {0};
+    uint8_t read[FMAX] = {0}, stored[FMAX] = {0}, known[FMAX] = {0};
+    int64_t kv[FMAX] = {0};
+    i128 L[FMAX], H[FMAX];
+    int lanes = !lanes_off();
     for (int64_t q = 0; q < j->n_ins; q++)
         for (int x = 2; x <= 4; x++)
             if (ins[6 * q + x] >= 0) read[ins[6 * q + x]] = 1;
@@ -3009,6 +3135,10 @@ static void fz_plan(fz_t *j) {
     for (int64_t i = 0; i < n_in; i++) {
         int64_t d = j->in[i].d;
         j->src[i] = (uint8_t)i, j->alias[i] = 0, j->cst[i] = j->in[i].st[k] == 0, j->w32[i] = !is_f(d) && d != D_I64 && d != D_RAND;
+        int scalar = j->cst[i] && j->in_rank0[i] && !is_f(d) && d != D_RAND && d != D_PTRIT;
+        if (scalar) known[i] = 1, kv[i] = ld_i(d, j->in[i].p);
+        L[i] = scalar ? kv[i] : d == D_RAND ? 0 : dlo(d), H[i] = scalar ? kv[i] : dhi(d);
+        j->lane[i] = lanes && !is_f(d) && L[i] >= INT32_MIN && H[i] <= INT32_MAX;
     }
     for (int64_t q = 0; q < j->n_ins; q++) {
         const int64_t *c = ins + 6 * q;
@@ -3021,8 +3151,83 @@ static void fz_plan(fz_t *j) {
         j->alias[sl] = icast && ((dlo(d) <= dlo(s) && dhi(s) <= dhi(d)) || narrow_ok);
         j->src[sl] = j->alias[sl] ? j->src[c[2]] : (uint8_t)sl;
         j->w32[sl] = j->alias[sl] ? j->w32[c[2]] : !is_f(d) && d != D_I64;
+        i128 lo, hi;
+        fz_exact(c, L, H, known, kv, &lo, &hi);
+        j->c32[q] = 0;
+        if (j->alias[sl]) {  // the source's row and values
+            L[sl] = L[c[2]], H[sl] = H[c[2]], j->lane[sl] = j->lane[c[2]];
+            continue;
+        }
+        j->c32[q] = lanes && fz_op32_ok(c, j->lane, known, kv, lo, hi);
+        if (is_f(d)) L[sl] = 0, H[sl] = 0;
+        else if (d == D_I64) {
+            if (lo < dlo(D_I64) || hi > dhi(D_I64)) lo = dlo(D_I64), hi = dhi(D_I64);  // (wraps)
+            L[sl] = lo, H[sl] = hi;
+        } else {
+            i128 dl = dlo(d), dh = dhi(d);
+            L[sl] = lo < dl ? dl : lo > dh ? dh : lo, H[sl] = hi < dl ? dl : hi > dh ? dh : hi;
+        }
+        j->lane[sl] = lanes && !is_f(d) && L[sl] >= INT32_MIN && H[sl] <= INT32_MAX;
     }
 }
+
+static int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m);
+
+static inline void cmp_w(int64_t op, const int32_t *a, const int32_t *b, int32_t *r, int64_t m) { CMP_LOOP(a, b, r, m) }
+
+// instruction c on int32 lanes (fz_op32_ok): the exact result fits int32, then the dtype's saturation
+static void fz_op32(const fz_t *j, const int64_t *c, int32_t *o, const int32_t *a, const int32_t *b,
+                    const int32_t *h, int64_t m) {
+    int64_t op = c[0], d = c[1];
+    switch (op) {
+        case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = a[i] + b[i]; break;
+        case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = a[i] - b[i]; break;
+        case OP_MUL: for (int64_t i = 0; i < m; i++) o[i] = a[i] * b[i]; break;
+        case OP_AND: case OP_MIN: for (int64_t i = 0; i < m; i++) o[i] = b[i] < a[i] ? b[i] : a[i]; break;
+        case OP_OR: case OP_MAX: for (int64_t i = 0; i < m; i++) o[i] = b[i] > a[i] ? b[i] : a[i]; break;
+        case F_NEG: for (int64_t i = 0; i < m; i++) o[i] = -a[i]; break;
+        case F_ROT: for (int64_t i = 0; i < m; i++) o[i] = (a[i] + 2) % 3 - 1; break;
+        case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = a[i] < 0 ? -a[i] : a[i]; break;
+        case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = (a[i] > 0) - (a[i] < 0); break;
+        case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : h[i]; break;
+        case F_CLAMP:
+            for (int64_t i = 0; i < m; i++) {
+                int32_t x = b[i] > a[i] ? b[i] : a[i];
+                o[i] = h[i] < x ? h[i] : x;
+            }
+            break;
+        case F_RSHR: {
+            int32_t sh = b[0];
+            if (sh == 0) memcpy(o, a, sizeof(int32_t) * (size_t)m);
+            else if (sh >= 32) memset(o, 0, sizeof(int32_t) * (size_t)m);  // (|a| < 2^31: (a + 2^(s-1)) >> s = 0)
+            else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
+            break;
+        }
+        case F_SHL: {
+            int32_t sh = b[0];  // (the exact result fits: sh < 31 or a = 0)
+            if (sh >= 31) memset(o, 0, sizeof(int32_t) * (size_t)m);
+            else for (int64_t i = 0; i < m; i++) o[i] = (int32_t)((uint32_t)a[i] << sh);
+            break;
+        }
+        case F_CAST: memcpy(o, a, sizeof(int32_t) * (size_t)m); break;
+        default: cmp_w(op - F_LT, a, b, o, m); break;  // comparisons: 0 / 1
+    }
+    fix_w(d, o, m);
+}
+
+static inline void widen(const int32_t *w, int64_t *v, int64_t m) { for (int64_t i = 0; i < m; i++) v[i] = w[i]; }
+static inline void narrow(const int64_t *v, int32_t *w, int64_t m) { for (int64_t i = 0; i < m; i++) w[i] = (int32_t)v[i]; }
+
+// fold n values (index i0.. of a chunk) into a reduction's running value (order and rounding of rt_t_reduce)
+#define FOLD_INT(V)                                                                                     \
+    if (red == 0) { uint64_t s_ = a->i; for (int64_t i = i0; i < m; i++) s_ += (uint64_t)(int64_t)V[i]; a->i = s_; } \
+    else if (red == 4) { u128 s_ = a->w; for (int64_t i = i0; i < m; i++) s_ += (u128)(i128)V[i]; a->w = s_; }      \
+    else {                                                                                              \
+        int64_t e_ = (int64_t)a->i;                                                                     \
+        if (red == 1) for (int64_t i = i0; i < m; i++) e_ = V[i] > e_ ? V[i] : e_;                       \
+        else for (int64_t i = i0; i < m; i++) e_ = V[i] < e_ ? V[i] : e_;                                \
+        a->i = (uint64_t)e_;                                                                            \
+    }
 
 // one run: n elements starting at the given operand pointers (k = last axis), opp: per output, where its
 // run starts (a reduction: its row's element). With reductions a run is a whole row or (flat mode) a
@@ -3032,8 +3237,8 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
     const int64_t *prog = j->prog, *ins = prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
     frow_t row[j->n_in + j->n_ins];  // (a VLA: only the slots in use)
-    frow_t *rp[FMAX];
-    const uint8_t *cst = j->cst, *alias = j->alias + n_in, *w32 = j->w32;
+    frow_t *rp[FMAX], tmp[4];         // tmp: int64 copies of lane operands / a lane result
+    const uint8_t *cst = j->cst, *alias = j->alias + n_in, *lane = j->lane;
     for (int64_t sl = 0; sl < n_in + j->n_ins; sl++) rp[sl] = &row[j->src[sl]];
     facc_t acc[FOUT];
     for (int64_t s0 = 0; s0 < n; s0 += SEG) {
@@ -3042,152 +3247,32 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
             if (s0 && cst[i]) continue;
             const char *p = ip[i] + s0 * j->in[i].st[k];
             if (is_f(j->in[i].d)) gather_f(&j->in[i], k, p, m, row[i].f);
+            else if (lane[i]) gather_i32(&j->in[i], k, p, m, row[i].w);
             else gather_i(&j->in[i], k, p, m, row[i].i);
         }
         for (int64_t q = 0; q < j->n_ins; q++) {
             const int64_t *c = ins + 6 * q;
-            int64_t op = c[0], d = c[1];
-            if (alias[q] || (s0 && cst[n_in + q])) continue;
-            frow_t *r = rp[n_in + q], *A = rp[c[2]], *B = c[3] >= 0 ? rp[c[3]] : NULL, *Cc = c[4] >= 0 ? rp[c[4]] : NULL;
-            if (op == F_CAST) {
-                int64_t s = c[5];
-                if (is_f(s)) {
-                    if (is_f(d)) { memcpy(r->f, A->f, sizeof(double) * (size_t)m); fix_f(d, r->f, m); continue; }
-                    double sc = ldexp(1.0, qn(d));
-                    for (int64_t i = 0; i < m; i++) {
-                        if (isnan(A->f[i])) { j->failed = 1; return; }
-                        r->i[i] = f2i(nearbyint(A->f[i] * sc), d);
-                    }
-                    continue;
-                }
-                int ns = qn(s), nd = qn(d);
-                if (is_f(d)) {
-                    if (d == D_F32 && !ns) for (int64_t i = 0; i < m; i++) r->f[i] = (float)A->i[i];
-                    else {
-                        double sc = ldexp(1.0, -ns);
-                        for (int64_t i = 0; i < m; i++) r->f[i] = (double)A->i[i] * sc;
-                        fix_f(d, r->f, m);
-                    }
-                    continue;
-                }
-                if (nd > ns) for (int64_t i = 0; i < m; i++) r->i[i] = shl_i(clampi(A->i[i], INT32_MIN, INT32_MAX), nd - ns, d);
-                else if (nd < ns) for (int64_t i = 0; i < m; i++) r->i[i] = rshr_i(A->i[i], ns - nd);
-                else memcpy(r->i, A->i, sizeof(int64_t) * (size_t)m);
-                fix_i(d, r->i, m);
+            int64_t sl = n_in + q;
+            if (alias[q] || (s0 && cst[sl])) continue;
+            frow_t *r = rp[sl], *A = rp[c[2]], *B = c[3] >= 0 ? rp[c[3]] : NULL, *Cc = c[4] >= 0 ? rp[c[4]] : NULL;
+            if (j->c32[q]) {
+                fz_op32(j, c, r->w, A->w, B ? B->w : NULL, Cc ? Cc->w : NULL, m);
                 continue;
             }
-            if (op >= F_LT) {  // comparisons: operands of the source dtype, a 0 / 1 trit result
-                if (is_f(c[5])) cmp_f(op - F_LT, A->f, B->f, r->i, m);
-                else cmp_i(op - F_LT, A->i, B->i, r->i, m);
-                continue;
-            }
-            if (is_f(d)) {
-                double *a = A->f, *b = B ? B->f : NULL, *o = r->f;
-                if (op == F_WHERE) {  // (the mask is an integer row)
-                    for (int64_t i = 0; i < m; i++) o[i] = A->i[i] ? b[i] : Cc->f[i];
-                    fix_f(d, o, m);
-                    continue;
-                }
-                switch (op) {
-                    case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = a[i] + b[i]; break;
-                    case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = a[i] - b[i]; break;
-                    case OP_MUL: for (int64_t i = 0; i < m; i++) o[i] = a[i] * b[i]; break;
-                    case OP_DIV: for (int64_t i = 0; i < m; i++) o[i] = a[i] / b[i]; break;
-                    case OP_MIN: for (int64_t i = 0; i < m; i++) o[i] = b[i] < a[i] ? b[i] : a[i]; break;
-                    case OP_MAX: for (int64_t i = 0; i < m; i++) o[i] = b[i] > a[i] ? b[i] : a[i]; break;
-                    case F_NEG: for (int64_t i = 0; i < m; i++) o[i] = -a[i]; break;
-                    case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = fabs(a[i]); break;
-                    case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = a[i] > 0 ? 1.0 : a[i] < 0 ? -1.0 : a[i]; break;
-                    case F_CLAMP: {
-                        double *h = Cc->f;
-                        for (int64_t i = 0; i < m; i++) {
-                            double x = b[i] > a[i] ? b[i] : a[i];
-                            if (d == D_F32) x = (float)x;
-                            o[i] = h[i] < x ? h[i] : x;
-                        }
-                        break;
-                    }
-                    default: j->failed = 1; return;
-                }
-                fix_f(d, o, m);
-                continue;
-            }
-            int64_t *a = A->i, *b = B ? B->i : NULL, *o = r->i;
-            int qb = qn(d);
-            switch (op) {
-                case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] + (uint64_t)b[i]); break;
-                case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] - (uint64_t)b[i]); break;
-                case OP_MUL:
-                    if (qb) for (int64_t i = 0; i < m; i++) o[i] = rshr_i(a[i] * b[i], qb);
-                    else if ((w32[c[2]] || (cst[c[2]] && a[0] == (int32_t)a[0])) &&
-                             (w32[c[3]] || (cst[c[3]] && b[0] == (int32_t)b[0])))  // (exact: |a b| < 2^62)
-                        for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(int32_t)a[i] * (int32_t)b[i];
-                    else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
-                    break;
-                case OP_DIV: case OP_FDIV:
-                    if (op == OP_FDIV && fdiv_const(a, b, o, m)) break;
-                    for (int64_t i = 0; i < m; i++) {
-                        if (b[i] == 0) { j->failed = 1; return; }
-                        o[i] = op == OP_DIV ? bdiv_i(qb ? a[i] << qb : a[i], b[i]) : fdiv_i(a[i], b[i]);
-                    }
-                    break;
-                case OP_AND: case OP_MIN: for (int64_t i = 0; i < m; i++) o[i] = b[i] < a[i] ? b[i] : a[i]; break;
-                case OP_OR: case OP_MAX: for (int64_t i = 0; i < m; i++) o[i] = b[i] > a[i] ? b[i] : a[i]; break;
-                case F_NEG: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(0 - (uint64_t)a[i]); break;
-                case F_ROT: for (int64_t i = 0; i < m; i++) o[i] = (a[i] + 2) % 3 - 1; break;
-                case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = a[i] < 0 ? (int64_t)(0 - (uint64_t)a[i]) : a[i]; break;
-                case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = (a[i] > 0) - (a[i] < 0); break;
-                case F_ISQRT:
-                    for (int64_t i = 0; i < m; i++) {
-                        if (a[i] < 0) { j->failed = 1; return; }
-                        o[i] = isqrt_i(a[i]);
-                    }
-                    break;
-                case F_BITLEN: for (int64_t i = 0; i < m; i++) o[i] = bitlen_i(a[i]); break;
-                case F_IEXP:
-                    for (int64_t i = 0; i < m; i++)
-                        if (a[i] > 0) { j->failed = 1; return; }
-                    iexp_row(a, o, m);
-                    break;
-                case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : Cc->i[i]; break;
-                case F_RSHR: case F_SHL:
-                    if (cst[c[3]] && op == F_RSHR && b[0] >= 0) {  // one shift for the run
-                        int64_t sh = b[0];
-                        if (sh == 0) memcpy(o, a, sizeof(int64_t) * (size_t)m);
-                        else if (sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
-                        else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
-                        break;
-                    }
-                    if (cst[c[3]] && b[0] >= 0) {  // shl by one shift (shl_i; narrow: |a| < 2^31, saturated below)
-                        int64_t sh = b[0];
-                        if (d == D_I64 && sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
-                        else if (d == D_I64) for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << sh);
-                        else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << (sh > 32 ? 32 : sh));
-                        break;
-                    }
-                    for (int64_t i = 0; i < m; i++) {
-                        if (b[i] < 0) { j->failed = 1; return; }
-                        o[i] = op == F_RSHR ? rshr_i(a[i], b[i]) : shl_i(a[i], b[i], d);
-                    }
-                    break;
-                case F_CLAMP: {
-                    int64_t *h = Cc->i;
-                    for (int64_t i = 0; i < m; i++) {
-                        int64_t x = b[i] > a[i] ? b[i] : a[i];
-                        o[i] = h[i] < x ? h[i] : x;
-                    }
-                    break;
-                }
-                default: j->failed = 1; return;
-            }
-            fix_i(d, o, m);
+            if (lane[c[2]]) widen(A->w, tmp[0].i, m), A = &tmp[0];
+            if (B && lane[c[3]]) widen(B->w, tmp[1].i, m), B = &tmp[1];
+            if (Cc && lane[c[4]]) widen(Cc->w, tmp[2].i, m), Cc = &tmp[2];
+            if (!fz_op64(j, c, lane[sl] ? &tmp[3] : r, A, B, Cc, m)) { j->failed = 1; return; }
+            if (lane[sl]) narrow(tmp[3].i, r->w, m);
         }
         for (int64_t o = 0; o < j->n_out; o++) {
             const int64_t *w = j->outs + 4 * o;
             frow_t *res = rp[w[1]];
+            int lw = lane[w[1]];
             if (w[0] != FO_RED) {
                 int64_t os = j->out[o].st[k];
                 if (is_f(j->od[o])) scatter_f(j->od[o], opp[o] + s0 * os, os, m, res->f);
+                else if (lw) store_i32(&j->out[o], k, opp[o] + s0 * os, m, res->w);
                 else store_i(&j->out[o], k, opp[o] + s0 * os, m, res->i);
                 continue;
             }
@@ -3196,7 +3281,10 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
             facc_t *a = &acc[o];
             if (s0 == 0) {
                 if (is_f(rd)) a->f = res->f[0];
-                else a->i = (uint64_t)res->i[0], a->w = (u128)(i128)res->i[0];
+                else {
+                    int64_t v0 = lw ? res->w[0] : res->i[0];
+                    a->i = (uint64_t)v0, a->w = (u128)(i128)v0;
+                }
                 i0 = 1;
             }
             if (is_f(rd)) {
@@ -3205,19 +3293,12 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
                 else if (red == 0) for (int64_t i = i0; i < m; i++) f = f + res->f[i];
                 else for (int64_t i = i0; i < m; i++) if (red == 2 ? res->f[i] < f : res->f[i] > f) f = res->f[i];
                 a->f = f;
-            } else if (red == 0) {
-                uint64_t s = a->i;
-                for (int64_t i = i0; i < m; i++) s += (uint64_t)res->i[i];
-                a->i = s;
-            } else if (red == 4) {
-                u128 s = a->w;
-                for (int64_t i = i0; i < m; i++) s += (u128)(i128)res->i[i];
-                a->w = s;
+            } else if (lw) {
+                const int32_t *v = res->w;
+                FOLD_INT(v)
             } else {
-                int64_t e = (int64_t)a->i;
-                if (red == 1) for (int64_t i = i0; i < m; i++) e = res->i[i] > e ? res->i[i] : e;
-                else for (int64_t i = i0; i < m; i++) e = res->i[i] < e ? res->i[i] : e;
-                a->i = (uint64_t)e;
+                const int64_t *v = res->i;
+                FOLD_INT(v)
             }
         }
     }
@@ -3236,6 +3317,145 @@ static void fz_seg(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *p
         else if (red == 4) { i128 v = (i128)acc[o].w; memcpy(opp[o], &v, 16); }
         else st_i(j->od[o], opp[o], (int64_t)acc[o].i);
     }
+}
+
+// instruction c on int64 / double rows (operands and result as such); 0 on a failing element
+static int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, frow_t *Cc, int64_t m) {
+    const uint8_t *cst = j->cst, *w32 = j->w32;
+    int64_t op = c[0], d = c[1];
+    if (op == F_CAST) {
+        int64_t s = c[5];
+        if (is_f(s)) {
+            if (is_f(d)) { memcpy(r->f, A->f, sizeof(double) * (size_t)m); fix_f(d, r->f, m); return 1; }
+            double sc = ldexp(1.0, qn(d));
+            for (int64_t i = 0; i < m; i++) {
+                if (isnan(A->f[i])) return 0;
+                r->i[i] = f2i(nearbyint(A->f[i] * sc), d);
+            }
+            return 1;
+        }
+        int ns = qn(s), nd = qn(d);
+        if (is_f(d)) {
+            if (d == D_F32 && !ns) for (int64_t i = 0; i < m; i++) r->f[i] = (float)A->i[i];
+            else {
+                double sc = ldexp(1.0, -ns);
+                for (int64_t i = 0; i < m; i++) r->f[i] = (double)A->i[i] * sc;
+                fix_f(d, r->f, m);
+            }
+            return 1;
+        }
+        if (nd > ns) for (int64_t i = 0; i < m; i++) r->i[i] = shl_i(clampi(A->i[i], INT32_MIN, INT32_MAX), nd - ns, d);
+        else if (nd < ns) for (int64_t i = 0; i < m; i++) r->i[i] = rshr_i(A->i[i], ns - nd);
+        else memcpy(r->i, A->i, sizeof(int64_t) * (size_t)m);
+        fix_i(d, r->i, m);
+        return 1;
+    }
+    if (op >= F_LT) {  // comparisons: operands of the source dtype, a 0 / 1 trit result
+        if (is_f(c[5])) cmp_f(op - F_LT, A->f, B->f, r->i, m);
+        else cmp_i(op - F_LT, A->i, B->i, r->i, m);
+        return 1;
+    }
+    if (is_f(d)) {
+        double *a = A->f, *b = B ? B->f : NULL, *o = r->f;
+        if (op == F_WHERE) {  // (the mask is an integer row)
+            for (int64_t i = 0; i < m; i++) o[i] = A->i[i] ? b[i] : Cc->f[i];
+            fix_f(d, o, m);
+            return 1;
+        }
+        switch (op) {
+            case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = a[i] + b[i]; break;
+            case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = a[i] - b[i]; break;
+            case OP_MUL: for (int64_t i = 0; i < m; i++) o[i] = a[i] * b[i]; break;
+            case OP_DIV: for (int64_t i = 0; i < m; i++) o[i] = a[i] / b[i]; break;
+            case OP_MIN: for (int64_t i = 0; i < m; i++) o[i] = b[i] < a[i] ? b[i] : a[i]; break;
+            case OP_MAX: for (int64_t i = 0; i < m; i++) o[i] = b[i] > a[i] ? b[i] : a[i]; break;
+            case F_NEG: for (int64_t i = 0; i < m; i++) o[i] = -a[i]; break;
+            case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = fabs(a[i]); break;
+            case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = a[i] > 0 ? 1.0 : a[i] < 0 ? -1.0 : a[i]; break;
+            case F_CLAMP: {
+                double *h = Cc->f;
+                for (int64_t i = 0; i < m; i++) {
+                    double x = b[i] > a[i] ? b[i] : a[i];
+                    if (d == D_F32) x = (float)x;
+                    o[i] = h[i] < x ? h[i] : x;
+                }
+                break;
+            }
+            default: return 0;
+        }
+        fix_f(d, o, m);
+        return 1;
+    }
+    int64_t *a = A->i, *b = B ? B->i : NULL, *o = r->i;
+    int qb = qn(d);
+    switch (op) {
+        case OP_ADD: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] + (uint64_t)b[i]); break;
+        case OP_SUB: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] - (uint64_t)b[i]); break;
+        case OP_MUL:
+            if (qb) for (int64_t i = 0; i < m; i++) o[i] = rshr_i(a[i] * b[i], qb);
+            else if ((w32[c[2]] || (cst[c[2]] && a[0] == (int32_t)a[0])) &&
+                     (w32[c[3]] || (cst[c[3]] && b[0] == (int32_t)b[0])))  // (exact: |a b| < 2^62)
+                for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(int32_t)a[i] * (int32_t)b[i];
+            else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] * (uint64_t)b[i]);
+            break;
+        case OP_DIV: case OP_FDIV:
+            if (op == OP_FDIV && fdiv_const(a, b, o, m)) break;
+            for (int64_t i = 0; i < m; i++) {
+                if (b[i] == 0) return 0;
+                o[i] = op == OP_DIV ? bdiv_i(qb ? a[i] << qb : a[i], b[i]) : fdiv_i(a[i], b[i]);
+            }
+            break;
+        case OP_AND: case OP_MIN: for (int64_t i = 0; i < m; i++) o[i] = b[i] < a[i] ? b[i] : a[i]; break;
+        case OP_OR: case OP_MAX: for (int64_t i = 0; i < m; i++) o[i] = b[i] > a[i] ? b[i] : a[i]; break;
+        case F_NEG: for (int64_t i = 0; i < m; i++) o[i] = (int64_t)(0 - (uint64_t)a[i]); break;
+        case F_ROT: for (int64_t i = 0; i < m; i++) o[i] = (a[i] + 2) % 3 - 1; break;
+        case F_ABS: for (int64_t i = 0; i < m; i++) o[i] = a[i] < 0 ? (int64_t)(0 - (uint64_t)a[i]) : a[i]; break;
+        case F_SIGN: for (int64_t i = 0; i < m; i++) o[i] = (a[i] > 0) - (a[i] < 0); break;
+        case F_ISQRT:
+            for (int64_t i = 0; i < m; i++) {
+                if (a[i] < 0) return 0;
+                o[i] = isqrt_i(a[i]);
+            }
+            break;
+        case F_BITLEN: for (int64_t i = 0; i < m; i++) o[i] = bitlen_i(a[i]); break;
+        case F_IEXP:
+            for (int64_t i = 0; i < m; i++)
+                if (a[i] > 0) return 0;
+            iexp_row(a, o, m);
+            break;
+        case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : Cc->i[i]; break;
+        case F_RSHR: case F_SHL:
+            if (cst[c[3]] && op == F_RSHR && b[0] >= 0) {  // one shift for the run
+                int64_t sh = b[0];
+                if (sh == 0) memcpy(o, a, sizeof(int64_t) * (size_t)m);
+                else if (sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
+                break;
+            }
+            if (cst[c[3]] && b[0] >= 0) {  // shl by one shift (shl_i; narrow: |a| < 2^31, saturated below)
+                int64_t sh = b[0];
+                if (d == D_I64 && sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                else if (d == D_I64) for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << sh);
+                else for (int64_t i = 0; i < m; i++) o[i] = (int64_t)((uint64_t)a[i] << (sh > 32 ? 32 : sh));
+                break;
+            }
+            for (int64_t i = 0; i < m; i++) {
+                if (b[i] < 0) return 0;
+                o[i] = op == F_RSHR ? rshr_i(a[i], b[i]) : shl_i(a[i], b[i], d);
+            }
+            break;
+        case F_CLAMP: {
+            int64_t *h = Cc->i;
+            for (int64_t i = 0; i < m; i++) {
+                int64_t x = b[i] > a[i] ? b[i] : a[i];
+                o[i] = h[i] < x ? h[i] : x;
+            }
+            break;
+        }
+        default: return 0;
+    }
+    fix_i(d, o, m);
+    return 1;
 }
 
 static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
@@ -3396,7 +3616,7 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
     j.size = 1;
     for (int64_t i = 0; i < j.rank; i++) j.size *= j.shape[i];
     if (!j.size || !j.rank) return 0;
-    for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+    for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape), j.in_rank0[i] = in[i]->rank == 0;
     if (!stores_ok(&j, in)) return 0;
     tensor_t *made[FOUT];
     int64_t rr = j.rank - 1, rs[TMAX] = {1};
