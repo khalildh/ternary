@@ -424,6 +424,35 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   generated code then runs the same ops one by one from the stacked leaves, each call labelled
   with its own operator's position, so the error (or the empty result) is exactly the unfused
   one. `TERN_FUSE=0` at compile time disables fusion.
+- **Fused blocks** (`fused { ... }`, LANGUAGE.md §31; `TensorGen.fused_block`, `rt_t_fused_multi`). The parser
+  makes the block a `P.Block(fused=True)` of lets, `assign` calls and a final value; the checker and the
+  interpreter treat it as an ordinary block expression (that is the semantics). The compiler plans it in two
+  phases: (1) which lets are fused (an elementwise tensor value, or a rand32, that nothing outside a fused
+  context reads; a let read by a leaf, e.g. `shape(u)` or `u @ x`, or not read at all, is computed as an
+  ordinary let), iterated to a fixed point, then the program built statement by statement (`FuseBuild`:
+  shared let values memoized by node, so computed once; constant scalars deduplicated), with the outputs:
+  final-tuple items that are elementwise expressions (FO_NEW), `assign(dst, v)` (FO_STORE into the leaf dst,
+  with `mark` = the number of instructions before it), `tsum` / `tmax` / `tmin` (and `tsum(cast(x,
+  "int128"))`) of elementwise expressions (FO_RED; outer reductions run after the pass on the small result);
+  other items are compiled after the pass, reading the outputs through `CodeGen.preval`. (2) Code: the
+  statements in order (ordinary lets bound, each fused statement's leaves evaluated and pushed), one call
+  `rt_t_fused_multi(prog, sp, outs)`, and the fallback: the instructions op by op with each store at its
+  mark (`rt_t_assign`), every op and store at its own source position. A block that cannot be one pass
+  (an `assign` of a scalar, a leaf after an `assign` that reads elements, more than 64 inputs + ops) is
+  compiled as an ordinary block. The runtime checks one iteration shape for all outputs (a store's
+  destination must have it), and that a store's destination shares no buffer with an input unless it is the
+  same view read only before the store's mark (and then the program has no op that can fail part way:
+  division, isqrt, iexp, float casts, shifts by a non-scalar), else 0 and the fallback. Work items are the
+  usual fixed 16K-element chunks; an integer reduction (exact: wrapping int64 / int128 sums, max, min) of a
+  row split over items keeps each item's piece of the row it begins mid-row in `fz_part_t`, combined in item
+  order afterwards (so a long rank-1 `tsum` uses every thread); float reductions use whole-row items
+  (`fz_needs_rows`, also the hook for stores that must not split a row). On the GPU a block without
+  reductions is one kernel writing every output (stores through their strides; `rt_t_gpu_fused` takes the
+  output table).
+- **rand32 in fused passes**: a rand32 leaf is `rt_t_rand_lazy` (a header of dtype `D_RAND`: rand32's shape,
+  element strides, no data, the key in its `tbuf_t`), gathered as lowbias32(index + key) with the index from its
+  own strides (so it broadcasts like any input), on the GPU likewise; the fallback materializes it
+  (`rt_t_rand_mat`). A chain with a rand32 and one op is fused (`rshr(rand32(..), 16) + x`).
 - **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` a fused
   program of integer dtypes without division runs on Metal (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL
   generated from the program at first use (cached; `long` arithmetic with the same saturation /

@@ -2335,6 +2335,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
+        self.preval = {}  # id(node) -> where its value already is (a fused block's outputs: TensorGen.fused_block)
         self.scopes = []
         self.frame_slots = 0
         self.epilogue = None
@@ -3270,6 +3271,9 @@ class CodeGen(DataGen, TTY.TensorGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
+        if id(node) in self.preval:
+            self.load(self.preval[id(node)])
+            return
         if self.maybe_fuse_reduce(node) or self.maybe_fuse(node):  # elementwise tensor expressions (and a
             # trailing tsum / tmax / tmin): one pass (tern/tensor_types.py)
             return
@@ -3433,6 +3437,8 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.general_match(node)
             case P.Match():
                 self.match(node)
+            case P.Block(fused=True) if self.fused_block(node):
+                pass
             case P.Block():
                 self.block(node)
             case P.ParReduce():

@@ -496,6 +496,9 @@ HINTS = [
     (r"int128 converts only|not defined on int128|on tensor\[int128|\(not int128\)",
      "int128 tensors hold exact wide sums (`tsum(cast(x, \"int128\"))`) and the integer arithmetic on them; bring "
      "a result back with `cast(t, \"int64\")` (saturating) once it fits, before @, floats, files or to_ints."),
+    (r"a fused block holds", "a `fused { ... }` block is one pass over tensors: only `let name = value`, "
+                             "`assign(dst, value)` and a final value (a tuple for several results); compute other "
+                             "things before or after the block."),
 ]
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 
