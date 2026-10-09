@@ -297,7 +297,7 @@ HINTS = [
                                            "boundary; in tern code write int, float, logic or str."),
     (r"unknown type '([a-z]\w*)' \(declare", lambda m, *_: (
         f"type names: int trit logic float tfloat rational decimal str unit tvec trits ints floats, list[T] "
-        f"chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
+        f"map[K, V] set[T] chan[T] task[T], (A, B), fn(A) -> B, user types; a lowercase name is a type parameter only if "
         f"declared: fn f[{m.group(1)}](x: {m.group(1)}).")),
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),

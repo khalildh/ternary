@@ -1,0 +1,26 @@
+# Tokenize a TinyStories text file to a uint16 token file, in tern (phase0/data.py's
+# encode_split; byte-identical output).
+#   uv run python -m tern.compiler examples/tokenize.tern --run -- \
+#       data/tokenizer.json data/TinyStoriesV2-GPT4-valid.txt build/valid.bin [workers] [max_bytes]
+
+import bpe
+import tinystories
+
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let tok_path = arg(0, "data/tokenizer.json")
+let txt = arg(1, "data/TinyStoriesV2-GPT4-valid.txt")
+let out = arg(2, "build/valid.bin")
+let workers = parse_int(arg(3, "8"))
+let max_bytes = parse_int(arg(4, "0"))
+
+let t0 = clock_ns()
+let tok = expect(bpe.load(tok_path), "cannot load the tokenizer " + tok_path)
+let t1 = clock_ns()
+let (n, nb) = tinystories.encode_file(tok, txt, out, workers, max_bytes)
+let t2 = clock_ns()
+let ms = max(1, (t2 - t1) / 1000000)
+print(format("{}: {} tokens from {} bytes in {} ms ({} MB/s, {} ktokens/s); tokenizer loaded in {} ms", out, n, nb, ms, nb / ms / 1000, n / ms, (t1 - t0) / 1000000))

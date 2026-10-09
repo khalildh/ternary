@@ -185,6 +185,8 @@ STD_BUILTINS = {
     "read_file": ([STR], STR), "write_file": ([STR, STR], UNIT), "append_file": ([STR, STR], UNIT),
     "read_lines": ([STR], ListT(STR)), "file_exists": ([STR], LOGIC),
     "read_bytes": ([STR], INTS), "write_bytes": ([STR, INTS], UNIT),
+    "file_size": ([STR], INT), "read_bytes_at": ([STR, INT, INT], INTS), "append_bytes": ([STR, INTS], UNIT),
+    "bytes_str": ([INTS], STR), "str_bytes": ([STR], INTS),
     **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
     "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
@@ -928,6 +930,8 @@ class Checker:
                     return pm[name]
                 if name == "_":
                     return TVar()
+                if name == "map":
+                    return ("map", self.conv(args[0], pm), self.conv(args[1], pm))
                 if name in D.CONTAINERS:
                     return (name, self.conv(args[0], pm))
                 if name in D.GROUND:
@@ -2091,6 +2095,11 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
+                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
+                    # a list / map / fn field: the checker rejects printing it, so this is only
+                    # reached on paths that never run (unwrap's Ok side of a Result[T, e])
+                    self.print_str("...")
+                    continue
                 if ft == STR:
                     self.print_str('"')
                 self.emit(f"ldr x0, [x19, #{off}]")

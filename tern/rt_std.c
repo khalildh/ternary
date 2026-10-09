@@ -517,6 +517,77 @@ int64_t rt_write_bytes(const char *path, const ints_t *x) {
     return 0;
 }
 
+// binary files in pieces (files larger than memory): size, a byte range, appending; bytes <-> str
+int64_t rt_file_size(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) FAIL("cannot read %s: %s", path, strerror(errno));
+    return (int64_t)st.st_size;
+}
+
+ints_t *rt_read_bytes_at(const char *path, int64_t offset, int64_t count) {
+    if (offset < 0 || count < 0)
+        FAIL("read_bytes_at(): negative offset or count (%lld, %lld)", (long long)offset, (long long)count);
+    FILE *f = fopen(path, "rb");
+    if (!f) FAIL("cannot read %s: %s", path, strerror(errno));
+    unsigned char *buf = malloc(count ? (size_t)count : 1);
+    size_t got = 0;
+    if (count && fseeko(f, (off_t)offset, SEEK_SET) == 0) got = fread(buf, 1, (size_t)count, f);
+    if (ferror(f)) {
+        int e = errno;
+        fclose(f);
+        free(buf);
+        FAIL("cannot read %s: %s", path, strerror(e));
+    }
+    fclose(f);
+    return ints_of(buf, got);
+}
+
+static unsigned char *bytes_of(const ints_t *x, const char *name) {  // malloc'd, checked 0..255
+    unsigned char *buf = malloc(x->len ? (size_t)x->len : 1);
+    for (int64_t i = 0; i < x->len; i++) {
+        if (x->v[i] < 0 || x->v[i] > 255) {
+            free(buf);
+            FAIL("%s(): value %lld at %lld is not a byte", name, (long long)x->v[i], (long long)i);
+        }
+        buf[i] = (unsigned char)x->v[i];
+    }
+    return buf;
+}
+
+int64_t rt_append_bytes(const char *path, const ints_t *x) {
+    unsigned char *buf = bytes_of(x, "append_bytes");
+    write_mode(path, buf, (size_t)x->len, "ab");
+    free(buf);
+    return 0;
+}
+
+const char *rt_bytes_str(const ints_t *x) {
+    unsigned char *buf = bytes_of(x, "bytes_str");
+    const unsigned char *p = buf, *end = buf + x->len;
+    int64_t cp;
+    const char *bad = memchr(buf, 0, (size_t)x->len) ? "contains a NUL byte" : NULL;
+    while (!bad && p < end) {
+        if (*p < 0x80) { p++; continue; }
+        size_t k = utf8_decode(p, end, &cp);
+        if (!k) bad = "not valid UTF-8";
+        p += k;
+    }
+    if (bad) {
+        free(buf);
+        FAIL("bytes_str(): %s", bad);
+    }
+    const char *s = str_new((const char *)buf, (size_t)x->len);
+    free(buf);
+    return s;
+}
+
+ints_t *rt_str_bytes(const char *s) {
+    size_t n = strlen(s);
+    unsigned char *buf = malloc(n ? n : 1);
+    memcpy(buf, s, n);
+    return ints_of(buf, n);
+}
+
 // ---- recoverable errors: Option / Result values (the prelude's types, tern/datatypes.py)
 //
 // A sum value is {tag, fields...} (tern/compiler.py DataGen); the prelude's types cannot be
