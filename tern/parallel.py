@@ -60,7 +60,8 @@ BIT_BUILTINS = {"bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"}
 
 # builtins a body may call: no allocation, no I/O, results depend only on the arguments
 PURE_BUILTINS = {"abs", "min", "max", "sign", "int", "float", "logic", "trit", "len",
-                 "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", *BIT_BUILTINS}
+                 "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any",
+                 "tvec_dot", *BIT_BUILTINS}
 
 CONSTANTS = {"INT_MAX"}
 

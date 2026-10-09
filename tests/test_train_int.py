@@ -60,8 +60,9 @@ def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params):
 
 
 @native
-def test_loss_decreases(tmp_path):
-    m, hp, out, data = setup(tmp_path, 30, S.ERR_DW_INT8, B_=4)
+@pytest.mark.parametrize("params,lr", [(S.PARAMS_INT, 6442451 // 4), (S.PARAMS_SIGNSGD, S.HP.lr)])
+def test_loss_decreases(tmp_path, params, lr):
+    m, hp, out, data = setup(tmp_path, 30, S.ERR_DW_INT8, B_=4, params=params, lr=lr)
     steps, evals, _ = C.parse_log(C.run_tern(out, data, data, "compiled", timeout=600))
     loss = [s["loss_sum"] / s["tokens"] / 65536 for s in steps]
     assert len(loss) == 30

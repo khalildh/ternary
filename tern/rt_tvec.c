@@ -199,6 +199,33 @@ int64_t rt_tvec_any(const tvec_t *v) {  // Kleene OR over the vector; '-' when e
     return popcount(v->n, v->len) == v->len ? -1 : 0;
 }
 
+// tvec_dot(a, b) = sum a[i] * b[i]: per 128-trit chunk, same = (a.p & b.p) | (a.n & b.n) and
+// opp = (a.p & b.n) | (a.n & b.p) (each OR is of disjoint bits: no (1, 1) trits), byte popcounts
+// accumulated pairwise into u16 lanes (<= 16 per lane per chunk, so at most 2048 * 16 = 32768
+// per batch). Padding bits are zero, so the tail needs no mask.
+int64_t rt_tvec_dot(const tvec_t *a, const tvec_t *b) {
+    if (a->len != b->len) {
+        snprintf(errbuf, sizeof errbuf, "tvec_dot() on tvecs of lengths %lld and %lld", (long long)a->len,
+                 (long long)b->len);
+        rt_error(errbuf);
+    }
+    int64_t total = 0, n = chunks(a->len);
+    for (int64_t c0 = 0; c0 < n; c0 += 2048) {
+        uint16x8_t same = vdupq_n_u16(0), opp = vdupq_n_u16(0);
+        int64_t end = c0 + 2048 < n ? c0 + 2048 : n;
+        for (int64_t c = c0; c < end; c++) {
+            uint64x2_t ap = vld1q_u64(a->p + 2 * c), an = vld1q_u64(a->n + 2 * c);
+            uint64x2_t bp = vld1q_u64(b->p + 2 * c), bn = vld1q_u64(b->n + 2 * c);
+            uint64x2_t s = vorrq_u64(vandq_u64(ap, bp), vandq_u64(an, bn));
+            uint64x2_t o = vorrq_u64(vandq_u64(ap, bn), vandq_u64(an, bp));
+            same = vpadalq_u8(same, vcntq_u8(vreinterpretq_u8_u64(s)));
+            opp = vpadalq_u8(opp, vcntq_u8(vreinterpretq_u8_u64(o)));
+        }
+        total += (int64_t)vaddlvq_u16(same) - (int64_t)vaddlvq_u16(opp);
+    }
+    return total;
+}
+
 // ---- printing: <tvec LEN:digits> with index 0 first, capped at 64 digits then "..."
 
 void rt_print_tvec(const tvec_t *v) {

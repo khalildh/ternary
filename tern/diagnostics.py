@@ -60,8 +60,8 @@ CONVERT = {
                                 "trit literals are '-', '0', '+'.",
     frozenset({"int", "logic"}): "logic is not a number: use `match b { true => 1, false => 0, unknown => 0 }`; "
                                  "there is no truthiness, write `n != 0` for a condition.",
-    frozenset({"int", "str"}): "strings can't be combined with numbers (no concatenation or formatting): "
-                               "pass separate arguments, `print(\"n =\", n)`.",
+    frozenset({"int", "str"}): "strings and numbers don't mix: convert with `str(n)` (`\"n = \" + str(n)`), use "
+                               "`format(\"n = {}\", n)`, or `parse_int(s)` the other way; `s[i]` is a byte (an int).",
     frozenset({"int", "unit"}): "a function without `return expr` returns () — the last expression is not returned; "
                                 "add `return`.",
 }
@@ -128,11 +128,8 @@ def _between(m, *_):
 
 
 def _not_defined_str(op):
-    if op == "+":
-        return "strings can't be concatenated: print the parts as separate arguments, `print(a, b)`."
-    if op in ("==", "!="):
-        return "strings can't be compared: represent choices as ints, trits or logic values instead."
-    return f"'{op}' is not defined on strings; strings are only for printing and file paths."
+    return (f"'{op}' is not defined on strings: they support `+` (concatenation) and comparisons; use "
+            "str(x), format(), substr(), split(), replace() and friends (docs/LANGUAGE.md §11).")
 
 
 def _not_defined(m, *_):
@@ -148,8 +145,10 @@ def _not_defined(m, *_):
         if typ == "unit":
             return "this value is () — the function has no `return value` (the last expression is not returned)."
         return f"print can't show {typ} in compiled code."
-    if what == "len()" and typ == "str":
-        return "len() on strings works only in the interpreter; strings are opaque in compiled code."
+    if what in ("str()", "format()") and typ.startswith("list"):
+        return "compiled code can't turn a list into text: build the string from the elements, `out = out + str(l[i])`."
+    if typ == "ptr":
+        return "a ptr is opaque: only pass it back to C, or use ptr_is_null(p) / ptr_str(p)."
     if typ == "logic" and what in ("'<'", "'<='", "'>'", "'>='", "'<=>'"):
         return "logic values have no order; use `==` / `!=` or match on true/false/unknown."
     if typ == "logic" and what == "int()":
@@ -157,7 +156,7 @@ def _not_defined(m, *_):
     if typ == "trit" and what in ("'+'", "'-'", "'*'", "'/'", "'%'"):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
-        return "float supports only + - * / and comparisons; convert with int(x) first."
+        return "float supports + - * / and comparisons (plus sqrt, floor, pow, ...); convert with int(x) first."
     if typ.startswith(("map[", "set[")) and what in ("'=='", "'!='"):
         return "maps and sets can't be compared with ==; compare len() and look up each key."
     if typ.startswith("list") and what in ("'=='", "'!='"):
@@ -176,19 +175,20 @@ def _undefined(m, src, *_):
         "in": "`in` only appears in a loop header: `for x in xs { ... }`.",
         "break": "`break` is a statement on its own (no value, no label), inside a while / for body.",
         "continue": "`continue` is a statement on its own (no label), inside a while / for body.",
-        "null": "there is no null/None; use a sentinel value such as -1.",
-        "None": "there is no null/None; use a sentinel value such as -1.",
-        "nil": "there is no null/None; use a sentinel value such as -1.",
+        "null": "there is no null: a missing value is `None` of `Option` (`Some(x)` / `None`, then `match`).",
+        "nil": "there is no nil: a missing value is `None` of `Option` (`Some(x)` / `None`, then `match`).",
         "True": "logic literals are lowercase: `true`, `false`, `unknown`.",
         "False": "logic literals are lowercase: `true`, `false`, `unknown`.",
-        "sqrt": "there is no sqrt: write Newton's method (see the idioms in docs/LANGUAGE.md).",
-        "pow": "there is no pow: multiply in a loop.",
         "append": "lists grow with `push(l, v)`.",
-        "str": "there is no str(): print values as separate arguments, `print(\"n =\", n)`.",
         "range": "there is no range(): loop with `for i in lo..hi { ... }` (half-open).",
         "enumerate": "there is no enumerate: `for i in 0..len(xs) { let x = xs[i] ... }`.",
-        "floor": "there is no floor: `int(x)` rounds to nearest; for ints see floordiv in docs/LANGUAGE.md.",
-        "round": "use `int(x)`, which rounds to nearest (ties to even).",
+        "dict": "maps are builtins: `let m = map_new()`, `map_set(m, k, v)`, `map_get(m, k)` (docs/LANGUAGE.md).",
+        "map": "there is no builtin map(): write a for loop; maps (dicts) are `map_new()`, `map_set`, `map_get`.",
+        "printf": "use print(a, b) or print(format(\"{} {}\", a, b)).",
+        "to_string": "use str(x).",
+        "length": "use len(x).",
+        "strlen": "use len(s) (bytes).",
+        "atoi": "use parse_int(s).",
         "lambda": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
         "fn": "there are no anonymous functions: define a nested `fn name(...) { ... }` and use its name.",
     }
@@ -243,6 +243,17 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    (r"'[!=]=' (between list|is not defined on list)", "lists have no `==`: compare them with `list_eq(a, b)` "
+                                                       "(in tests `assert_list_eq(a, b)`)."),
+    (r"'(<=>|<|<=|>|>=)' (between (tuple|list)|is not defined on (\(|list|[A-Z]))",
+     "only numbers, trits and strings are ordered; sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
+     "and build a comparator from field comparisons with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`."),
+    (r"comparator must return a trit", "a sort_by / heap_by / binary_search_by comparator returns a trit: "
+                                       "'-' if a comes first, '0' if equal, '+' if b comes first (like `a <=> b`)."),
+    (r"pop from an empty list", "check `len(l) > 0` before `pop(l)`; deque_pop_* and heap_pop return None instead."),
+    (r"slice\((-?\d+), (-?\d+)\) out of range", "slice(l, lo, hi) copies l[lo..hi) and needs 0 <= lo <= hi <= len(l)."),
+    (r"assert(ion|_eq|_ne|_list_eq) failed", "an assertion in the program failed; the message names the values / "
+                                             "condition (run the tests with `python -m tern.test file.tern`)."),
     # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
     (r"'\?' on (Option|Result)|because it uses '\?'",
      "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
@@ -286,8 +297,10 @@ HINTS = [
     (r"type mismatch: (.+?) vs (.+)", _type_mismatch),
     (r"'(.+?)' between (\S+) and (\S+)", _between),
     (r"(.+?) is not defined on (.+)", _not_defined),
-    (r"(abs|min|max)\(\) got float", "abs/min/max work on ints only; for floats write "
-                                     "`if x < 0.0 { x = 0.0 - x }` or compare with `<`."),
+    (r"^(\w+)\(\) got (int|float)\b", lambda m, *_: f"{m.group(1)}() got the wrong number type and nothing converts "
+                                                    f"implicitly: `float(n)` / `int(x)` (math builtins such as sqrt "
+                                                    f"take floats: `sqrt(4.0)`)."),
+    (r"^(\w+)\(\) got ", "this builtin doesn't take that type; see its line in docs/LANGUAGE.md §14."),
     (r"logic\(\) needs a trit, got (\S+)", "logic() converts a trit; for a number compare instead (`n > 0`) "
                                           "or use `logic(sign(n))`."),
     (r"trit\(\) needs a logic value", "trit() converts logic; for an int use `sign(n)`."),
@@ -327,21 +340,74 @@ HINTS = [
     (r"return outside a function", "`return` is only allowed inside `fn`; at the top level just stop."),
     (r"is already defined", "`print` and `INT_MAX` can't be redefined, and top-level function names must be unique."),
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
-    (r"at most 8 arguments", "pass at most 8 arguments to nested functions / function values: group them in a list."),
-    (r"unterminated string", "strings end at the next `\"` on any line and have no escapes."),
+    (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
+    (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
+    (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),
     (r"trit literal must be", "trit literals are exactly '-', '0' or '+'; strings use double quotes."),
     (r"balanced literal needs digits", "`0t` literals use the digits + - 0, most significant first: 0t+-0+ is 19."),
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
-    (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
+    (r"has no field", "check the field name: a record has only the fields its builtin (or definition) gives it."),
     (r"negative shift", "shift counts must be >= 0."),
     (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
                          "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
     (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
                                   "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
-    (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
+    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings and tvecs are "
+                      "immutable (no `s[i] = v`)."),
+    (r"(strings|tvec values) are immutable", "build a new value instead: `substr` / `+` / `replace` for strings, "
+                                             "`tvec(list)` from a changed list of trits for tvecs."),
+    (r"recv result's \.ok may be unknown", "`r.ok` is true / unknown (no message yet) / false (closed): use it only "
+                                          "as `match r.ok { true => r.value, unknown => ..., false => ... }`."),
+    (r"\.value of a recv result", "read `r.value` only inside the `true` arm of `match r.ok { ... }`, with r a "
+                                 "variable that the arm doesn't reassign."),
+    (r"recv result has no value", "match on `r.ok` first; `r.value` exists only when `r.ok` is true."),
+    (r"the task would share", "tasks share nothing mutable: pass the value as a spawn argument (lists are copied) or "
+                              "send it on a channel; only never-assigned scalars, strings, channels and tasks can be "
+                              "captured."),
+    (r"spawn needs a function named", "spawn a function defined with `fn name(...)`, not a function value: "
+                                      "`spawn worker(args)`."),
+    (r"deadlock: every task is blocked", "every task waits in recv / join with nothing left to wake it: send before "
+                                         "receiving, close finished channels, or use recv_timeout / try_recv."),
+    (r"(send|recv) on a closed channel|close of a closed channel", "a closed channel takes no sends and closes "
+                                                                   "once; try_recv / recv_timeout report a closed "
+                                                                   "channel as `r.ok == false` without an error."),
+    (r"join\(\) needs a task", "join(t) waits for a task; to join strings pass a separator: `join(list, sep)`."),
+    (r"join\(\) needs a list of str", "join(list, sep) needs a list of str: convert elements with str(x) first."),
+    (r"extern function .* can only be called", "extern functions can't be stored or passed: wrap the call in a "
+                                               "`fn` and pass that."),
+    (r"needs a type \(p: int\)", "extern declarations type every parameter and the result: "
+                                "`extern fn f(x: int, s: str) -> float` (int int64 int32 uint8 float double float32 "
+                                "bool logic str cstr ptr)."),
+    (r"cannot find C function", "the symbol isn't in libSystem or the named library: check the spelling, or name the "
+                                "library: `extern \"m\" fn ...`, `extern \"/path/libx.dylib\" { ... }`."),
+    (r"out of range for (int32|uint8)", "the value doesn't fit the declared C type; check the extern declaration."),
+    (r"is private to module", "names starting with `_` are private to their module: rename it, or call a public "
+                              "function of the module that uses it."),
+    (r"import cycle", "modules can't import each other in a cycle: move the shared definitions into a third module."),
+    (r"cannot assign to imported name", "a module's globals can only be assigned inside that module: call a "
+                                        "function of the module that sets it."),
+    (r"is already imported in this file", "a file can't import a name and also define it: rename one, or use "
+                                          "`import m` and `m.name`."),
+    (r"is only allowed at the top level", "imports go at the top level of a file, not inside blocks or functions."),
+    (r"also read at another index", "an array written as a[i] in a parallel body may only be read as a[i] (other "
+                                    "iterations write the other elements): read from a separate array, or use a "
+                                    "while loop."),
+    (r"declared outside the loop", "parallel iterations can't update a shared variable: accumulate with a "
+                                   "reduction, `let s = parallel sum i in a..b { ... }`, or write `a[i]`."),
+    (r"may only be written at the loop index", "each iteration may write only its own element `a[i]` (i the loop "
+                                               "variable)."),
+    (r"cannot print in the body", "store values in an array (`out[i] = v`) and print after the loop."),
+    (r"are the same array", "the array written in the body is also used under another name: copy it first or use "
+                            "one name."),
+    (r"float values are not supported on the GPU", "Metal has no f64: use `parallel for` (CPU) for float bodies, or "
+                                                   "scaled ints on the GPU."),
+    (r"not on a UTF-8 character boundary", "substr offsets are bytes and must not split a multi-byte character; "
+                                           "get offsets from find() or skip bytes >= 128 together."),
+    (r"format\(\): ", "format() needs exactly one argument per `{}`; write literal braces as {{ and }}."),
+    (r"cannot parse", "parse_int / parse_float accept only a number (no spaces): trim(s) first, or check the input."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",
-        ":": "there are no type annotations or `:` syntax; blocks use { }.",
+        ":": "`:` only appears in type annotations (`let x: int = 1`, `fn f(n: int) -> int`), record types and literals; blocks use { }.",
         "?": "there is no ternary `?:`; use `match` (an expression) or if/else.",
     }.get(m.group(1), "this character is not part of tern's syntax.")),
     (r"unexpected 'newline'", "expressions, argument lists and list literals must fit on one line: "
@@ -455,6 +521,12 @@ def render(d, src="", filename="<input>"):
     return "\n".join(out)
 
 
+def read_source(path):
+    """The text of a file an error names; "<prelude>" is the prelude's source."""
+    from .datatypes import PRELUDE, PRELUDE_FILE
+    return PRELUDE if path == PRELUDE_FILE else Path(path).read_text()
+
+
 def check_source(src, path=None):
     """Parse, link imports (relative to path), type-check with the compiler's Checker and generate
     the assembly (not assembled: code generation checks each instance of generic code): a list of Diagnostics, errors first. The checker stops at the first error, so
@@ -469,7 +541,7 @@ def check_source(src, path=None):
         CodeGen(checker).program(prog)  # per-instance checks of generic code (e.g. task boundaries)
     except TernError as e:
         if e.file:
-            d = diagnose(e, Path(e.file).read_text())
+            d = diagnose(e, read_source(e.file))
             d.file = e.file
         else:
             d = diagnose(e, src)

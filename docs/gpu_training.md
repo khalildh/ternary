@@ -95,7 +95,7 @@ forward, dx + dW of one BitLinear) would save little today; the hooks are there.
 The tern GPU loops are one dispatch each (`rt_gpu_lang.m` waits after each); a reduction plus
 a loop over the same data is two.
 
-## Language extensions (general, documented in docs/LANGUAGE.md section 13)
+## Language extensions (general, documented in docs/LANGUAGE.md §14)
 
 - `bit_and`, `bit_or`, `bit_xor`, `bit_shl`, `bit_shr`: binary operations on the 64-bit two's
   complement value of an int, results wrapped into the 40-trit range like `+`; shifts take 0..63
