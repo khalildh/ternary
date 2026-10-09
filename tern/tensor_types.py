@@ -638,12 +638,26 @@ class TensorGen:
                     return ("cast", F_CAST, args[:1])
         return None
 
-    def maybe_fuse(self, node):
-        """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops."""
+    def maybe_fuse_reduce(self, node):
+        """tsum / tmax / tmin of an elementwise tensor expression: one fused pass that folds every row as it
+        computes it (rt_t_fused_reduce), without materializing the elementwise result."""
+        if FUSE_OFF:
+            return False
+        match node:
+            case P.Call(func=P.Name(name=name), args=[arg]) if (
+                    name in ("tsum", "tmax", "tmin") and name not in self.ck.funcs and self.resolve(name) is None):
+                if self.fuse_kind(arg) is None:
+                    return False
+                return self.maybe_fuse(arg, (REDUCE[name], tinfo(self.type(arg))[1] == 1, node))
+        return False
+
+    def maybe_fuse(self, node, red=None):
+        """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops (with red =
+        (reduction code, rank-1 argument?, the reduction's node): of at least one, then reduced)."""
         if FUSE_OFF:
             return False
         k = self.fuse_kind(node)
-        if k is None or not any(self.fuse_kind(a) for a in k[2] if isinstance(a, P.Node)):
+        if k is None or (red is None and not any(self.fuse_kind(a) for a in k[2] if isinstance(a, P.Node))):
             return False
         leaves, ins = [], []  # leaves: (node, scalar dtype or None); ins: [op, dtype, a, b, c, src dtype, node]
 
@@ -687,8 +701,15 @@ class TensorGen:
                 self.scalar_tensor(n, sd)
             self.push()
         done = self.new_label("fused")
-        self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF", "mov x1, sp", "bl _rt_t_fused",
-                  f"cbnz x0, {done}")
+        if red is None:
+            self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF", "mov x1, sp", "bl _rt_t_fused",
+                      f"cbnz x0, {done}")
+        else:
+            unfused = self.new_label("unfused")
+            self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF", "mov x1, sp",
+                      *C.mov_imm("x2", red[0]), "bl _rt_t_fused_reduce", f"cbz x0, {unfused}",
+                      *(["bl _rt_t_first"] if red[1] else []), f"b {done}")
+            self.label(unfused)
         # fallback (an error, or an empty result): the same ops one by one, each at its own position,
         # so a failure is reported exactly as without fusion
         depth = n_in
@@ -719,6 +740,10 @@ class TensorGen:
             self.push()
             depth += 1
         self.emit(f"add sp, sp, #{16 * len(ins)}")
+        if red is not None:  # then the reduction, also at its own position
+            old = self.at(red[2].pos)
+            self.emit(*C.mov_imm("x1", red[0]), "bl _rt_t_reduce")
+            self.pos = old
         self.label(done)
         self.emit(f"add sp, sp, #{16 * n_in}")
         return True

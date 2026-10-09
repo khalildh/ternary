@@ -130,6 +130,57 @@ print(tsum(tsum(A @ transpose(A))), tsum(tsum(transpose(A) @ A)))
     assert outs.pop() == interpret(src)[0]
 
 
+FUSED_REDUCE = """
+let a = tensor([[1, -2, 3, 120], [-128, 7, -9, 64]], "int8")
+let w = cast(a, "int64")
+print(tsum(w * w), tmax(abs(a)), tmin(a * 3), tsum(gt(abs(w), 5)), tsum(tsum(rshr(w * 77, 3))))
+print(tmax(rshr(w, 1)), tmin(-w), tsum(a + a), tsum(w * 3037000499 * 3), tmax(abs(w) - 1000))
+let f = tensor([[0.1, -2.5, 3.0, 1.0, 16777216.0, 1.0, 1.0], [7.25, 0.0, -0.5, 2.0, 0.3, 0.3, 0.3]], "float32")
+let z = tensor([0.0], "float64")
+print(tsum(f * 1.0), tsum(f + 0.0), tmax(f * f), tmin(-f), tsum(cast(f, "float64") * 0.1))
+print(tmax(cast(f, "float64") * (z / z)), tmin(cast(f, "float64") - 1.0), tsum(f[1] * 2.0), tmax(f[0] - 1.0))
+let r = rand32([3, 5, 1000], 4, 5)
+print(tsum(tsum(tsum(r * r))), tmax(tmax(rshr(r, 3))), tmin(tmin(r - 7)), tsum(tsum(cast(lt(r, 1000000000), "int64"))))
+let q = cast(tensor([0.5, -1.75, 3.25, 100.0], "float64"), "q12")
+print(tsum(q * q), tmax(q * 3), tmin(abs(q)))
+let t = tensor(['+', '0', '-', '+'], "trit")
+print(tsum(t * t), tmax(-t), tmin(t & -t), tsum(zeros("int64", [2, 0]) + 1))
+"""
+
+
+@native
+def test_fused_reductions(tmp_path):
+    """tsum / tmax / tmin of an elementwise expression: folded row by row as it is computed (rt_t_fused_reduce),
+    with the bits of the unfused reduction (float32 left folds, nan, first extreme), for every thread count."""
+    import tern.tensor_types as TTY
+    from tern.compiler import compile_source
+    assert compile_source(FUSED_REDUCE).count("bl _rt_t_fused_reduce") >= 25
+    out = same(FUSED_REDUCE, tmp_path)
+    assert "error" not in out
+    for env in ({"TERN_THREADS": "1"}, {"TERN_THREADS": "7", "TERN_PAR_MIN": "0"}, {"TERN_DEVICE": "gpu"}):
+        assert compiled(FUSED_REDUCE, tmp_path, env)[0] == out
+    saved = TTY.FUSE_OFF
+    try:
+        TTY.FUSE_OFF = True
+        assert compiled(FUSED_REDUCE, tmp_path)[0] == out
+    finally:
+        TTY.FUSE_OFF = saved
+
+
+@pytest.mark.parametrize("src, msg", [
+    ('let w = tensor([1, 2], "int64")\nprint(tsum(w / (w - w)))', "division by zero"),
+    ('let w = tensor([1, 2], "int64")\nprint(tmax(rshr(w, w - 5) + 1))', "rshr: negative shift -4"),
+    ('let e = zeros("int64", [2, 0])\nprint(tmin(e * 2))', "tmin() of an empty tensor"),
+])
+def test_fused_reduction_errors(src, msg, tmp_path):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+    if native.args[0]:
+        return
+    got, code = compiled(src, tmp_path)
+    assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
+
+
 @pytest.mark.parametrize("src, msg", [
     ('print(isqrt(tensor([4, -9], "int64")))', "isqrt: negative argument -9"),
     ('print(isqrt(tensor([4, -9], "int64") * 1) + 1)', "isqrt: negative argument -9"),

@@ -3198,7 +3198,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
-        if self.maybe_fuse(node):  # elementwise tensor expressions: one pass (tern/tensor_types.py)
+        if self.maybe_fuse_reduce(node) or self.maybe_fuse(node):  # elementwise tensor expressions (and a
+            # trailing tsum / tmax / tmin): one pass (tern/tensor_types.py)
             return
         match node:
             case P.Literal(value=None):  # `()`: unit is 0

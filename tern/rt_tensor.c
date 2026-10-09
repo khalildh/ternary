@@ -1716,6 +1716,7 @@ typedef struct {
     opnd_t in[FMAX];
     opnd_t out;
     _Atomic int failed;
+    int64_t red, per;  // a trailing reduction over the last axis (rt_t_fused_reduce: 0 sum, 1 max, 2 min), else -1
 } fz_t;
 
 typedef union { int64_t i[SEG]; double f[SEG]; } frow_t;
@@ -1729,11 +1730,15 @@ static inline void fix_f(int64_t d, double *v, int64_t m) {
     if (d == D_F32) for (int64_t i = 0; i < m; i++) v[i] = (float)v[i];
 }
 
-// one run: n elements starting at the given operand pointers (k = last axis)
+// one run: n elements starting at the given operand pointers (k = last axis). With a reduction, a run
+// is a whole row: its values are folded in order (as rt_t_reduce does) and the result stored at opp.
 static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     const int64_t *prog = j->prog, *ins = prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
     frow_t row[j->n_in + j->n_ins];  // (a VLA: only the slots in use)
+    uint64_t isum = 0;
+    int64_t iext = 0;
+    double facc = 0.0;
     for (int64_t s0 = 0; s0 < n; s0 += SEG) {
         int64_t m = n - s0 < SEG ? n - s0 : SEG;
         for (int64_t i = 0; i < n_in; i++) {
@@ -1856,9 +1861,35 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
             fix_i(d, o, m);
         }
         frow_t *res = &row[n_in + j->n_ins - 1];
+        int64_t rd = ins[6 * (j->n_ins - 1) + 1];  // the program's result dtype
+        if (j->red >= 0) {  // fold this chunk into the row's accumulator (order and rounding of rt_t_reduce)
+            int64_t i0 = 0;
+            if (s0 == 0) {
+                if (is_f(rd)) facc = res->f[0];
+                else iext = res->i[0], isum = (uint64_t)res->i[0];
+                i0 = 1;
+            }
+            if (is_f(rd)) {
+                if (j->red == 0 && rd == D_F32) for (int64_t i = i0; i < m; i++) facc = (float)(facc + res->f[i]);
+                else if (j->red == 0) for (int64_t i = i0; i < m; i++) facc = facc + res->f[i];
+                else for (int64_t i = i0; i < m; i++) if (j->red == 2 ? res->f[i] < facc : res->f[i] > facc) facc = res->f[i];
+            } else if (j->red == 0) {
+                for (int64_t i = i0; i < m; i++) isum += (uint64_t)res->i[i];
+            } else if (j->red == 1) {
+                for (int64_t i = i0; i < m; i++) iext = res->i[i] > iext ? res->i[i] : iext;
+            } else {
+                for (int64_t i = i0; i < m; i++) iext = res->i[i] < iext ? res->i[i] : iext;
+            }
+            continue;
+        }
         int64_t os = j->out.st[k];
         if (is_f(j->out.d)) scatter_f(j->out.d, opp + s0 * os, os, m, res->f);
         else scatter_i(j->out.d, opp + s0 * os, os, m, res->i);
+    }
+    if (j->red >= 0) {
+        if (is_f(j->out.d)) st_f(j->out.d, opp, facc);
+        else if (j->red == 0) *(int64_t *)opp = (int64_t)isum;
+        else st_i(j->out.d, opp, iext);
     }
 }
 
@@ -1897,6 +1928,12 @@ static void fz_item(void *ctx, int64_t i) {
     fz_range(j, lo, hi);
 }
 
+static void fzr_item(void *ctx, int64_t i) {  // whole rows [i * per, ...): each folded by one thread, in order
+    fz_t *j = ctx;
+    int64_t n = j->shape[j->rank - 1], lo = i * j->per * n, hi = lo + j->per * n < j->size ? lo + j->per * n : j->size;
+    fz_range(j, lo, hi);
+}
+
 // shape of a broadcast of two shapes, 0 if they do not broadcast
 static int bshape(int64_t ra, const int64_t *a, int64_t rb, const int64_t *b, int64_t *rr, int64_t *out) {
     int64_t r = ra > rb ? ra : rb, tmp[TMAX];
@@ -1913,8 +1950,20 @@ static int bshape(int64_t ra, const int64_t *a, int64_t rb, const int64_t *b, in
 
 int64_t rt_t_gpu_fused(const int64_t *prog, const tensor_t *const *in, int64_t n_in, tensor_t *out);  // rt_gpu_lang.m
 
-tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) {
+static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red);
+
+tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) { return fused(prog, sp, -1); }
+
+// A fused elementwise program followed by a reduction over the last axis (red: 0 tsum, 1 tmax, 2 tmin),
+// without materializing the elementwise result: the same bits as rt_t_reduce of rt_t_fused. A rank-1
+// result has shape [1] (rt_t_first gives its element). NULL where rt_t_fused fails, and for empty rows.
+tensor_t *rt_t_fused_reduce(const int64_t *prog, const int64_t *sp, int64_t red) { return fused(prog, sp, red); }
+
+int64_t rt_t_first(const tensor_t *t) { return elem_slot(t, t->data); }
+
+static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     fz_t j = {prog, prog[0], prog[1]};
+    j.red = red;
     if (j.n_in + j.n_ins > FMAX) return NULL;
     const tensor_t *in[FMAX];
     int64_t ranks[FMAX], shapes[FMAX][TMAX];
@@ -1938,7 +1987,22 @@ tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) {
     j.size = 1;
     for (int64_t i = 0; i < j.rank; i++) j.size *= j.shape[i];
     if (!j.size || !j.rank) return NULL;
-    tensor_t *o = new_like_shape(ins[6 * (j.n_ins - 1) + 1], j.rank, j.shape);
+    int64_t rd = ins[6 * (j.n_ins - 1) + 1];
+    if (red >= 0) {  // the reduced result: one element per row, laid out like rt_t_reduce's
+        int64_t od = red == 0 && !is_f(rd) ? D_I64 : rd, rs[TMAX] = {1}, rr = j.rank - 1;
+        for (int64_t i = 0; i < rr; i++) rs[i] = j.shape[i];
+        tensor_t *o = new_like_shape(od, rr ? rr : 1, rs);
+        for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
+        j.out.p = o->data;
+        j.out.d = od;
+        for (int64_t i = 0; i < rr; i++) j.out.st[i] = o->stride[i] * esize(od);
+        j.out.st[j.rank - 1] = 0;
+        int64_t n = j.shape[j.rank - 1], rows = j.size / n;
+        j.per = (CHUNK + n - 1) / n;
+        rt_kernel_par((rows + j.per - 1) / j.per, j.size * j.n_ins, &j, fzr_item);
+        return j.failed ? NULL : o;
+    }
+    tensor_t *o = new_like_shape(rd, j.rank, j.shape);
     // every input broadcasts to the result's shape (each op's operands broadcast to it)
     if (rt_t_gpu_fused(prog, in, j.n_in, o)) return o;  // large integer work on the GPU (TERN_DEVICE), same bits
     for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);
