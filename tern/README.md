@@ -668,7 +668,8 @@ All semantic: compiled output stays identical to the interpreter's (the differen
   4.98 -> 4.19 ms, join 4.67 -> 4.66, replace 2.81 -> 2.75, find 0.90 -> 0.91; Collatz 0.078 ->
   0.077 s (its hot `3 * n + 1` and step counter are not provable); a for-each sum over a list
   205 -> 114 ms (inline indexing). The map lookups are dominated by cache misses on the index /
-  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes.
+  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes (since
+  addressed by the map's layout: "Maps and sets").
 
 ## User-defined types: records, sum types, tuples, pattern matching
 
@@ -750,7 +751,9 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
   `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
   `list_fill(l, n, x)` (append n copies), `reserve(l, n)` (room for n more elements; not used by
   the std code now: reserving the map's entry lists in `_rebuild` measured ~10% slower inserts than
-  letting pushes double them, and split / replace don't know their piece counts up front), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  letting pushes double them, and split / replace don't know their piece counts up front),
+  `int_zeros(l, n)` (a `list[int]` becomes n zeros in fresh pointer-free storage the collector
+  never scans: the map index), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
   a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
   The unchecked ones are for std code only (programs can't name them).
 - **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no
@@ -762,16 +765,22 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
 - **Codegen for it.** List indexing, element assignment and `push` are inline in compiled code
   now (bounds check + load / store, calling the runtime only to report an error or grow), which
   is what the tern hash map's inner loops need.
-- **Speed, compiled** (best of 4 runs x 5 reps, load average ~60; tern vs the C it replaced):
-  maps, 100k ops, ns/op: int keys insert 29 vs 17, lookup 16 vs 10, remove 12 vs 8; str keys
-  36 / 19 / 17 vs 25 / 15 / 13; (int, int) tuple keys 43 / 39 / 21 vs 29 / 20 / 29. Strings, 2 MB:
+- **Speed, compiled** (tern vs the C it replaced): maps, 100k ops, ns/op, best of 7 alternating
+  runs x 5 reps, load average 21-28, with the fingerprinted index (before it in brackets): int
+  keys insert 21 (28) vs 15, lookup 12 (16) vs 10, remove 12 (12) vs 9; str keys 28 / 16 / 18
+  (35 / 19 / 18) vs 26 / 15 / 13; (int, i % 7) tuple keys 37 / 32 / 21 (43 / 38 / 21) vs
+  30 / 21 / 31. Tried and dropped (no gain or slower): index load up to 2/3 or 3/4 instead of 1/2
+  (more probes; growing x2 instead of x4 also doubled rebuild time), triangular instead of linear
+  probing, pre-sizing the entry lists, a pointer-free hashes list. Strings, 2 MB:
   join 3.6 vs 1.2 ms (it builds a 400k-element list for `prim.str_concat`), split 4.2 vs 2.9,
   replace 5.6 vs 3.1, find / contains 2.3 / 1.1 vs 1.1 / 0.5 (a byte loop vs libc `strstr`).
 - **Speed, interpreted**: tree-walking the tern code is much slower than the Python dict / str
   methods it replaces (maps ~10x, string functions ~15x), so the interpreter swaps the two hot
-  helpers `std.map._find` and `std.strings._find_from` for Python transcriptions
+  helpers `std.map._find`, `std.map._put` (insert, with its `_rebuild`) and
+  `std.strings._find_from` for Python transcriptions
   (`std.interp_fast`, the same results by construction, as for the prelude's sort;
-  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both).
+  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both, outputs
+  and the map record's internal state).
 
 ## Maps and sets
 
@@ -799,7 +808,13 @@ Full reference with tested examples: docs/LANGUAGE.md section 19. Decisions:
   interpreter and compiled by the compiler: CPython-dict-like, dense entry lists (keys, values,
   hashes) in insertion order plus an open-addressing index (linear probing, tombstones, compacted
   and rebuilt at 2x the live entries when the entry lists reach their capacity). Iteration walks
-  the entries, so the order never depends on hashes. `tern/maps.py` only wraps it for the
+  the entries, so the order never depends on hashes. An index word is the entry number + 1 (low
+  32 bits) plus bits 32..61 of the key's hash as a fingerprint, so a probe skips non-matching
+  slots without reading the hashes or keys lists: a hit reads the index, `keys[i]` and `vals[i]`
+  (was: index, `hashes[i]`, `keys[i]`, `vals[i]`), and a miss or an insert usually only the index.
+  The index is made by `prim.int_zeros` (pointer-free, so the collector doesn't scan it, and no
+  separate zero fill). `map_set` / `set_add` probe once and insert at the first free slot they
+  passed (`_put`). `tern/maps.py` only wraps it for the
   interpreter (`TMap`: argument checks, `print`, `len`, task copies).
 - **Hashable keys**: int, trit, logic, str, and tuples / records / sum values of hashable
   components (checked statically by `Checker.check_hashable`, at run time by `maps.canon`).

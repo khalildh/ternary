@@ -640,6 +640,14 @@ void rt_list_reserve(list_t *l, int64_t n) {
     }
 }
 
+// prim.int_zeros: the list[int] l becomes n zeros, in fresh zeroed pointer-free storage that the
+// collector never scans (so l must only ever hold ints; pushes past n move it to normal storage).
+void rt_list_int_zeros(list_t *l, int64_t n) {
+    l->items = rt_alloc_atomic_zeroed((size_t)(n > 0 ? n : 1) * sizeof(int64_t));
+    l->cap = n > 0 ? n : 1;
+    l->len = n > 0 ? n : 0;
+}
+
 void rt_list_fill(list_t *l, int64_t n, int64_t v) {
     rt_list_reserve(l, n);
     for (int64_t i = 0; i < n; i++) l->items[l->len++] = v;

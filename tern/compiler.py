@@ -1780,7 +1780,8 @@ class Checker(TTY.TensorChecker):
         params, ret = {
             "hash": ([a], INT), "key_eq": ([a, a], LOGIC), "bit_and": ([INT, INT], INT), "len": ([ListT(a)], INT),
             "push": ([ListT(a), a], UNIT), "list_truncate": ([ListT(a), INT], UNIT),
-            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
+            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT),
+            "int_zeros": ([ListT(INT), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
             "str_slice": ([STR, INT, INT], STR), "str_concat": ([ListT(STR)], STR), "fail": ([STR], b),
         }[name]
         if len(args) != len(params):
@@ -3748,6 +3749,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 "list_truncate": ["bl _rt_list_truncate", "mov x0, #0"],
                 "list_fill": ["bl _rt_list_fill", "mov x0, #0"],
                 "reserve": ["bl _rt_list_reserve", "mov x0, #0"],
+                "int_zeros": ["bl _rt_list_int_zeros", "mov x0, #0"],
                 "str_len": ["bl _rt_str_len"],
                 "byte": ["ldrb w0, [x0, x1]"],
                 "str_slice": ["bl _rt_prim_str_slice"],
