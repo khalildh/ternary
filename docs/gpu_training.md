@@ -386,7 +386,7 @@ the host from the state, which does not depend on this step's statistics after s
 - `tests/gpu_batch.tern`: every batch-aware builtin queued in one batch (a forward and backward like the
   trainer's on one layer, plus `matvec_t`, `outer_acc8`, three trit updates, idot sums beyond 2^62),
   checksums of every result `gpu` == `auto` == `cpu` (no batch) == the interpreter, on 5 shapes (T = 5,
-  33, 70, 77, 130; widths 40 … 1056; ffn 52 … 176; vocab 40 … 131; heads of 10, 13, 20, 132: the last
+  33, 70, 77, 130; widths 40 … 1056; ffn 52 … 176; vocab 40 … 131; head dims 10, 16, 20, 132: the last
   takes the CPU attention inside the batch), mode 1 with residuals at ±(2^31 − 1), errors at
   ±(2^31 − 1), zero rows, an attention gradient from outside the batch (saturation counts compared);
   also under `TERN_GC_STRESS=1`; the Metal log shows ≥ 25 ops in one batch.
