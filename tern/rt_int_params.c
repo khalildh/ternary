@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "rt_batch.h"
 
 void *rt_alloc_atomic_zeroed(size_t n);
 void rt_error(const char *msg);
@@ -64,6 +65,7 @@ static uint64_t isqrt128(u128 n) {  // floor(sqrt(n)), n < 2^126
 }
 
 ints_t *rt_pstate(int64_t groups, int64_t seed) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (groups < 1) rt_error("pstate(groups >= 1, seed)");
     ints_t *s = ints_new(HDR + 2 * groups);
     s->v[2] = seed;
@@ -97,6 +99,7 @@ static void mult(const ints_t *s, int64_t k, int64_t eta, int64_t *K, int64_t *S
 }
 
 int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t *G, const ints_t *hp) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (hp->len != 7 && hp->len != 9) fail("hp = [rule, f, lr, lrwd, eta, b1, b2] or [..., nolag, gmul]");
     int64_t rule = hp->v[0], f = hp->v[1], lr = hp->v[2], lrwd = hp->v[3], eta = hp->v[4], b1 = hp->v[5],
             b2 = hp->v[6];

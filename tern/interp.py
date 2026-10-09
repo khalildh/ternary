@@ -631,6 +631,7 @@ class Interpreter:
         if isinstance(obj, tensors.IntVector):
             if type(v) is not int:
                 raise TernError(f"cannot store {type_name(v)} in ints", pos)
+            obj.__dict__.pop("_np", None)  # the builtins' numpy copy (tern/intops.py arr) is stale now
             items = obj.values
         elif isinstance(obj, tensors.FloatVector):
             if type(v) is not float:

@@ -51,7 +51,11 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
     # inorm_bwd and iattn_bwd have tern versions too, but the C ones are as fast or faster: they stay
     # (iattend_seq / iattn_bwd route to fused Metal kernels inside the runtime: tern/metal/iattn.metal).
     let DEV = env("TERN_DEVICE")
-    fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
+    # GPU batches (docs/gpu_training.md "Batches"): with TERN_DEVICE=gpu / auto a step's forward and
+    # backward are queued into one GPU command buffer (gpu_batch_begin .. gpu_batch_end); the builtins
+    # below then all run on the GPU, so the tern-GPU ops are not used. TERN_GPU_BATCH=0: no batches.
+    let BATCH = (DEV == "gpu" | DEV == "auto") & env("TERN_GPU_BATCH") != "0"
+    fn tg(n) { return -BATCH & (DEV == "gpu" | (DEV == "auto" & n >= 1048576)) }
     let sat_tg = 0                           # saturations counted by the tern-GPU ops
 
     # Fused BitLinear builtins (docs/gpu_training.md "Fused epilogues"): with TERN_DEVICE=gpu / auto the
@@ -269,6 +273,8 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
 
     let flips = 0
     let changed = 0
+    let FL = ints_zeros(7 * NL)              # flips per BitLinear (trit_update_into), summed after the step
+    let DD = ints_zeros(14 * NL)             # the scale gradients' idots (idot_into): dots[k] = DD[2k] - DD[2k + 1]
 
     # BitLinear (layer i, site j) backward: dx with the weights before the update (+ prev, the dx of the
     # BitLinears before it on the same input, when not empty), then the update
@@ -279,7 +285,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
         if FUSE {
             let G = ibitlinear_bwd(L, dy, h, SEED_ERR, ctr, 1 - ERR_DW, prev)
             if ERR_DW == 0 {
-                flips = flips + trit_update(L.w, states[site], G.b, eta, gamma)
+                trit_update_into(L.w, states[site], G.b, eta, gamma, FL, site)
             } else {
                 let E = iqerr3(dy, h.a, SEED_ERR, ctr)
                 flips = flips + trit_update_fused(L.w, states[site], E.e, E.s, h.q, eta, gamma)
@@ -297,7 +303,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
         if ERR_DW == 0 {
             # int8 errors, one scale per call: G = sum_t q_t (x) h_t (int8 x int8, SDOT), then the update
             let dW = outer_acc8(qerr8w(dy, h.a, SEED_ERR, ctr), h.q, len(dy) / N)
-            flips = flips + trit_update(L.w, states[site], dW, eta, gamma)
+            trit_update_into(L.w, states[site], dW, eta, gamma, FL, site)
         } else {
             # ternary errors + per-token scales: multiplication-free, fused with the update
             let E = iqerr3(dy, h.a, SEED_ERR, ctr)
@@ -475,6 +481,11 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
         }
         let bt = load_batch(train_path, starts)
         let tok = bt[0]
+        let sat0 = isat_count()                  # resets the counter (the forward counts no saturations)
+        FL = ints_zeros(7 * NL)
+        DD = ints_zeros(14 * NL)
+        # one GPU batch for the forward and backward: the results below are read after gpu_batch_end
+        if BATCH { gpu_batch_begin() }
 
         # forward, keeping the tape
         let xs = []
@@ -522,10 +533,8 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
         }
         let hf = inorm_seq(x, M.norm)
         let loss = ihead_loss(M, hf, bt[1])
-        let loss_sum = sum(loss.loss)
 
         # backward
-        let sat0 = isat_count()
         sat_tg = 0
         let hb = ihead_bwd(M, hf.q, hf.a, loss.dlogits)
         let r = inorm_bwd(x, M.norm, hb.a)
@@ -547,27 +556,29 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             let x_in = xs[i]
             let x_mlp = x_mlps[i]
             # MLP block
-            dots[7 * i + 6] = idot(dx, x_next, 24) - idot(dx, x_mlp, 24)
+            idot_into(DD, 2 * (7 * i + 6), dx, x_next, 24)
+            idot_into(DD, 2 * (7 * i + 6) + 1, dx, x_mlp, 24)
             let dgg = lin(i, 6, dx, h_down[i], t, eta, gamma, EMPTY)
             r = inorm_bwd(gs[i], L.mlp_subln, dgg)
             dgains[4 * i + 3] = r.b
             let mb = mul_bwd(isilu(gates[i], M.silu), ups[i], r.a, 11, 11)
             let dgate = isilu_bwd(gates[i], mb.0, DSILU)
-            dots[7 * i + 4] = idot(dgate, gates[i], 16)
-            dots[7 * i + 5] = idot(mb.1, ups[i], 16)
+            idot_into(DD, 2 * (7 * i + 4), dgate, gates[i], 16)
+            idot_into(DD, 2 * (7 * i + 5), mb.1, ups[i], 16)
             let dh3 = lin(i, 5, mb.1, h_mlp[i], t, eta, gamma, lin(i, 4, dgate, h_mlp[i], t, eta, gamma, EMPTY))
             r = inorm_bwd(x_mlp, L.mlp_norm, dh3)
             dgains[4 * i + 2] = r.b
             dx = addc(dx, r.a)
             # attention block
-            dots[7 * i + 3] = idot(dx, x_mlp, 24) - idot(dx, x_in, 24)
+            idot_into(DD, 2 * (7 * i + 3), dx, x_mlp, 24)
+            idot_into(DD, 2 * (7 * i + 3) + 1, dx, x_in, 24)
             let datt = lin(i, 3, dx, h_o[i], t, eta, gamma, EMPTY)
             r = inorm_bwd(atts[i], L.attn_subln, datt)
             dgains[4 * i + 1] = r.b
             let ab = iattn_bwd(qs[i], ks[i], vs[i], r.a, D, T, H)
-            dots[7 * i] = idot(ab.a, qs[i], 16)
-            dots[7 * i + 1] = idot(ab.b, ks[i], 16)
-            dots[7 * i + 2] = idot(ab.c, vs[i], 16)
+            idot_into(DD, 2 * (7 * i), ab.a, qs[i], 16)
+            idot_into(DD, 2 * (7 * i + 1), ab.b, ks[i], 16)
+            idot_into(DD, 2 * (7 * i + 2), ab.c, vs[i], 16)
             let dq = irope_bwd(ab.a, D, T, H, M.rope)
             let dk = irope_bwd(ab.b, D, T, H, M.rope)
             # the dx of q, k, v summed (in that order) as each is computed
@@ -580,6 +591,14 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             i = i - 1
         }
         let dE = iembed_bwd(hb.b, tok, dx)
+        if BATCH { gpu_batch_end() }
+        let loss_sum = sum(loss.loss)
+        let k = 0
+        while k < 7 * NL {
+            dots[k] = DD[2 * k] - DD[2 * k + 1]
+            flips = flips + FL[k]
+            k = k + 1
+        }
         let sat = isat_count() + sat_tg
         changed = 0
         update_params(t, sc, dE, dgains, dg_final, dots)

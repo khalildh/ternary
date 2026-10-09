@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "rt_batch.h"
 
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
@@ -59,12 +60,14 @@ static FILE *open_u16(const char *path, int64_t *n) {
 }
 
 int64_t rt_u16_len(const char *path) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n;
     fclose(open_u16(path, &n));
     return n;
 }
 
 ints_t *rt_load_u16(const char *path, int64_t start, int64_t count) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n;
     FILE *f = open_u16(path, &n);
     if (start < 0 || count < 0 || start + count > n) {
@@ -91,6 +94,7 @@ ints_t *rt_load_u16(const char *path, int64_t start, int64_t count) {
 #define SCALE_MAX ((1LL << 24) - 1)
 
 int64_t rt_idot(const ints_t *a, const ints_t *b, int64_t shift) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (a->len != b->len) FAIL("idot: lengths differ");
     if (shift < 0 || shift > 62) rt_error("idot: shift must be in 0..62");
     __int128 s = 0;
@@ -101,7 +105,22 @@ int64_t rt_idot(const ints_t *a, const ints_t *b, int64_t shift) {
     return s > DOT_MAX ? DOT_MAX : s < -DOT_MAX ? -DOT_MAX : (int64_t)s;
 }
 
+// idot_into(dst, k, a, b, shift): dst[k] = idot(a, b, shift); returns unit. In a GPU batch the sum is
+// queued (tern/metal/iops.metal dot_part / dot_final: 128-bit sums) and dst[k] is written by the GPU.
+int64_t rt_idot_into(ints_t *dst, int64_t k, const ints_t *a, const ints_t *b, int64_t shift) {
+    if (k < 0 || k >= dst->len) FAIL("idot_into: index %lld out of range (length %lld)", (long long)k, (long long)dst->len);
+    if (rt_batch_on() && a->len == b->len && shift >= 0 && shift <= 62 && a->len < BATCH_MAX_N) {
+        rt_batch_op(1, "idot: values must be within +-2^31", 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_dot(a->v, b->v, a->len, shift, dst->v, dst->len, k);
+        rt_batch_keep(dst->v);
+        return 0;
+    }
+    dst->v[k] = rt_idot(a, b, shift);
+    return 0;
+}
+
 int64_t rt_iupd_embed(imodel_t *M, const ints_t *dE, int64_t rate, int64_t seed, int64_t ctr) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     i8mat_t *E = M->embed;
     int64_t n = E->rows * E->cols, changed = 0;
     if (dE->len != n) FAIL("iupd_embed: gradient length %lld, embedding %lld", (long long)dE->len, (long long)n);
@@ -119,6 +138,7 @@ int64_t rt_iupd_embed(imodel_t *M, const ints_t *dE, int64_t rate, int64_t seed,
 }
 
 int64_t rt_iupd_gain(ints_t *g, const ints_t *dg, int64_t step) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (g->len != dg->len) FAIL("iupd_gain: lengths %lld and %lld", (long long)g->len, (long long)dg->len);
     if (step < 0 || step >= (1LL << 31)) rt_error("iupd_gain: step must be in [0, 2^31)");
     int64_t changed = 0;
@@ -131,6 +151,7 @@ int64_t rt_iupd_gain(ints_t *g, const ints_t *dg, int64_t step) {
 }
 
 int64_t rt_iupd_scale(ibitlinear_t *L, int64_t dot, int64_t step) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (step < 0 || step >= (1LL << 31)) rt_error("iupd_scale: step must be in [0, 2^31)");
     L->scale = clamp(L->scale - sgn(dot) * step, 1, SCALE_MAX);
     return L->scale;
@@ -228,6 +249,7 @@ static int8_t *trit_codes(const trits_t *w) {
 }
 
 int64_t rt_save_imodel(const char *path, const imodel_t *M) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     npz_w *z = calloc(1, sizeof *z);
     if (!z) rt_error("out of memory");
     z->f = fopen(path, "wb");
@@ -276,6 +298,7 @@ static inline int64_t bitlen64(uint64_t a) { return a ? 64 - __builtin_clzll(a) 
 // as tern/intref_bwd.py iqerr8w: u = e a (token weight folded in), shifted to 30 bits, int8
 // stochastic rounding against one global max
 ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t T = a->len;
     if (T <= 0 || e->len % T) FAIL("iqerr8w: length %lld is not a multiple of %lld tokens", (long long)e->len, (long long)T);
     int64_t n = e->len / T, M = 0;
@@ -318,6 +341,7 @@ static ints_t *ints_new(int64_t len) {
 
 // sat32 without -2^31 of rshr(x, k): the gradient unit for param_update (tern/intref_trainstep.py isat_shr)
 ints_t *rt_isat_shr(const ints_t *x, int64_t k) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (k < 0 || k > 62) rt_error("isat_shr: shift must be in 0..62");
     ints_t *y = ints_new(x->len);
     for (int64_t i = 0; i < x->len; i++) y->v[i] = clamp(rshr(x->v[i], k), -INT32_MAX, INT32_MAX);
@@ -325,6 +349,7 @@ ints_t *rt_isat_shr(const ints_t *x, int64_t k) {
 }
 
 igrads_t *rt_iembed_get(const imodel_t *M) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     const i8mat_t *E = M->embed;
     igrads_t *g = rt_alloc(sizeof *g);
     g->a = ints_new(E->rows * E->cols);
@@ -336,6 +361,7 @@ igrads_t *rt_iembed_get(const imodel_t *M) {
 }
 
 int64_t rt_iembed_put(imodel_t *M, const ints_t *q, const ints_t *e) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     i8mat_t *E = M->embed;
     if (q->len != E->rows * E->cols || e->len != E->rows) rt_error("iembed_put: shapes do not match the embedding");
     for (int64_t i = 0; i < q->len; i++)
@@ -348,6 +374,7 @@ int64_t rt_iembed_put(imodel_t *M, const ints_t *q, const ints_t *e) {
 }
 
 int64_t rt_iset_scale(ibitlinear_t *L, int64_t v) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     L->scale = clamp(v, 1, SCALE_MAX);
     return L->scale;
 }

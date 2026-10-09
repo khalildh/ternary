@@ -27,9 +27,12 @@ inline long satc(long v, thread uint &n) {  // symmetric sat32, counted (tern/rt
 inline long bitlen(ulong a) { return a ? 64 - long(clz(a)) : 0; }
 inline long sdiv(long a, long b) { return b ? a / b : 0; }  // arm64 sdiv: 0 for a zero divisor
 
-inline long isqrt64(long a) {  // floor(sqrt(a)), Newton from above (tern/rt_int_train.c isqrt64)
+// floor(sqrt(a)) (tern/rt_int_train.c isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
+// start >= it; a float estimate raised by more than its error (2^-10 relative + 2) saves most steps
+inline long isqrt64(long a) {
     if (a <= 0) return 0;
-    long x = 1L << ((bitlen(ulong(a)) + 1) / 2);
+    float f = sqrt(float(a));
+    long x = long(f + f * 0.0009765625f) + 2;
     for (;;) {
         long y = (x + a / x) >> 1;
         if (y >= x) return x;
@@ -152,7 +155,7 @@ kernel void ew(device const long *a [[buffer(0)]], device const long *b [[buffer
 
 // ---- RoPE (tern/rt_int_train.c rope_rows, tern/rt_int_bwd.c rt_irope_bwd): row r at position r mod T
 
-struct rope_params { uint n, D, T, hd, half, bwd, pad0, pad1; };
+struct rope_params { uint n, D, T, hd, hh, bwd, pad0, pad1; };
 
 kernel void rope(device const long *x [[buffer(0)]], device const long *tab [[buffer(1)]],
                  device long *y [[buffer(2)]], constant rope_params &p [[buffer(3)]],
@@ -160,14 +163,14 @@ kernel void rope(device const long *x [[buffer(0)]], device const long *tab [[bu
     uint n = 0;
     if (i < p.n) {
         uint row = i / p.D, col = i % p.D, k = col % p.hd, base = i - k;
-        device const long *tb = tab + (ulong)(row % p.T) * p.half * 2;
-        if (k < 2 * p.half) {
-            uint j = k < p.half ? k : k - p.half;
-            long c = tb[2 * j], s = tb[2 * j + 1], x1 = x[base + j], x2 = x[base + j + p.half];
+        device const long *tb = tab + (ulong)(row % p.T) * p.hh * 2;
+        if (k < 2 * p.hh) {
+            uint j = k < p.hh ? k : k - p.hh;
+            long c = tb[2 * j], s = tb[2 * j + 1], x1 = x[base + j], x2 = x[base + j + p.hh];
             if (!p.bwd)
-                y[i] = sat16(rshr(k < p.half ? x1 * c - x2 * s : x1 * s + x2 * c, 14));
+                y[i] = sat16(rshr(k < p.hh ? x1 * c - x2 * s : x1 * s + x2 * c, 14));
             else
-                y[i] = satc(rshr(k < p.half ? x1 * c + x2 * s : x2 * c - x1 * s, 14), n);
+                y[i] = satc(rshr(k < p.hh ? x1 * c + x2 * s : x2 * c - x1 * s, 14), n);
         } else {
             y[i] = x[i];  // an odd head dim's last element (forward only)
         }
@@ -175,48 +178,64 @@ kernel void rope(device const long *x [[buffer(0)]], device const long *tab [[bu
     add_sat(st, n);
 }
 
-// ---- RMSNorm + int8 quantization per row (tern/rt_int_train.c norm_row): one threadgroup per row
+// ---- RMSNorm + int8 quantization per row (tern/rt_int_train.c norm_row): one simdgroup per row (the
+// row's reductions by shuffles; the per-row scalars are computed by every lane alike)
 
-struct norm_params { uint n, pad; };
+struct norm_params { uint n, rows; };
 constant constexpr long EPS2 = 42950;
+
+inline long shfl_xor(long v, ushort m) {  // as two 32-bit shuffles
+    uint2 p = as_type<uint2>(v);
+    p.x = simd_shuffle_xor(p.x, m);
+    p.y = simd_shuffle_xor(p.y, m);
+    return as_type<long>(p);
+}
+inline long sg_max(long v) {
+    for (ushort m = 16; m > 0; m >>= 1) v = max(v, shfl_xor(v, m));
+    return v;
+}
+inline long sg_sum(long v) {  // wrapping
+    for (ushort m = 16; m > 0; m >>= 1) v = long(ulong(v) + ulong(shfl_xor(v, m)));
+    return v;
+}
 
 kernel void norm_fwd(device const long *X [[buffer(0)]], device const long *g [[buffer(1)]],
                      device long *Q [[buffer(2)]], device long *A [[buffer(3)]], device long *RMS [[buffer(4)]],
-                     constant norm_params &p [[buffer(5)]], uint row [[threadgroup_position_in_grid]],
-                     uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup long buf[NT];
-    const uint n = p.n;
+                     constant norm_params &p [[buffer(5)]], uint gid [[thread_position_in_grid]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+    const uint row = gid / 32, n = p.n;
+    if (row >= p.rows) return;  // whole simdgroups: threadgroups are multiples of 32
     device const long *x = X + (ulong)row * n;
     device long *q = Q + (ulong)row * n;
     long m = 0, mx = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long v = sat32(rshr(long(ulong(x[i]) * ulong(g[i])), 16));
         m = max(m, iabs(v));
         mx = max(mx, iabs(x[i]));
     }
-    m = tg_max(m, buf, tid);
-    mx = tg_max(mx, buf, tid);
+    m = sg_max(m);
+    mx = sg_max(mx);
     long s = max(bitlen(ulong(mx)) - 24, 0L), ss = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long z = rshr(x[i], s);
         ss = long(ulong(ss) + ulong(z * z));
     }
-    ss = tg_sum(ss, buf, tid);
+    ss = sg_sum(ss);
     long ms = ss / long(n) + (EPS2 >> ((2 * s) & 63));
     long rms = isqrt64(ms << 14) << s;
-    if (tid == 0) {
+    if (lane == 0) {
         RMS[row] = rms;
         A[row] = m ? sdiv(m << 31, 127 * rms) : 0;
     }
     long R = m ? (127L << 32) / m : 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long v = sat32(rshr(long(ulong(x[i]) * ulong(g[i])), 16));
         long a = (iabs(v) * R + (1L << 31)) >> 32;
         q[i] = m ? (v < 0 ? -a : a) : 0;
     }
 }
 
-// ---- RMSNorm backward (tern/rt_int_bwd.c rt_inorm_bwd): one threadgroup per row; the gain gradient's
+// ---- RMSNorm backward (tern/rt_int_bwd.c rt_inorm_bwd): one simdgroup per row; the gain gradient's
 // per-row terms go to C (rows x n), summed over rows by colsum_part / colsum
 
 inline long rdivs(long a, long b) { return sgn(a) * sdiv(iabs(a) + (b >> 1), b); }
@@ -224,46 +243,46 @@ inline long rdivs(long a, long b) { return sgn(a) * sdiv(iabs(a) + (b >> 1), b);
 kernel void norm_bwd(device const long *X [[buffer(0)]], device const long *g [[buffer(1)]],
                      device const long *DY [[buffer(2)]], device long *DX [[buffer(3)]], device long *C [[buffer(4)]],
                      constant norm_params &p [[buffer(5)]], device atomic_uint *st [[buffer(6)]],
-                     uint row [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup long buf[NT];
-    const uint n = p.n;
+                     uint gid [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    const uint row = gid / 32, n = p.n;
+    if (row >= p.rows) return;
     const ulong o = (ulong)row * n;
     device const long *x = X + o, *dv = DY + o;
     long mx = 0, ss = 0;
-    for (uint i = tid; i < n; i += NT) mx = max(mx, iabs(x[i]));
-    mx = tg_max(mx, buf, tid);
+    for (uint i = lane; i < n; i += 32) mx = max(mx, iabs(x[i]));
+    mx = sg_max(mx);
     long s = max(bitlen(ulong(mx)) - 24, 0L);
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long z = rshr(x[i], s);
         ss = long(ulong(ss) + ulong(z * z));
     }
-    ss = tg_sum(ss, buf, tid);
+    ss = sg_sum(ss);
     long ms = ss / long(n) + (EPS2 >> ((2 * s) & 63)), r = isqrt64(ms << 14);
     long R = sdiv(1L << 62, r), tt = max(bitlen(ulong(R)) - 39, 0L), Rt = R >> tt;
     long mg = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long xh = rshr(rshr(x[i], s) * Rt, 39 - tt), gd = rshr(long(ulong(g[i]) * ulong(dv[i])), 16);
         mg = max(mg, iabs(gd));
         C[o + i] = rshr(long(ulong(dv[i]) * ulong(xh)), 16);
     }
-    mg = tg_max(mg, buf, tid);
+    mg = sg_max(mg);
     long k = max(bitlen(ulong(mg)) - 24, 0L), c = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long xh = rshr(rshr(x[i], s) * Rt, 39 - tt), gd = rshr(long(ulong(g[i]) * ulong(dv[i])), 16);
         c = long(ulong(c) + ulong(xh) * ulong(rshr(gd, k)));
     }
-    c = tg_sum(c, buf, tid);
+    c = sg_sum(c);
     long mu = k <= 16 ? rdivs(c, long(n) << (16 - k)) : long(ulong(rdivs(c, long(n))) * (1UL << ((k - 16) & 63)));
     long mu_ = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long xh = rshr(rshr(x[i], s) * Rt, 39 - tt), gd = rshr(long(ulong(g[i]) * ulong(dv[i])), 16);
         long u = long(ulong(gd) - ulong(rshr(long(ulong(xh) * ulong(mu)), 16)));
         mu_ = max(mu_, iabs(u));
     }
-    mu_ = tg_max(mu_, buf, tid);
+    mu_ = sg_max(mu_);
     long t2 = max(bitlen(ulong(mu_)) + bitlen(ulong(R)) - 62, 0L), Rs = R >> t2, sh = 39 + s - t2;
     uint ns = 0;
-    for (uint i = tid; i < n; i += NT) {
+    for (uint i = lane; i < n; i += 32) {
         long xh = rshr(rshr(x[i], s) * Rt, 39 - tt), gd = rshr(long(ulong(g[i]) * ulong(dv[i])), 16);
         long u = long(ulong(gd) - ulong(rshr(long(ulong(xh) * ulong(mu)), 16)));
         DX[o + i] = satc(rshr(long(ulong(u) * ulong(Rs)), sh), ns);
