@@ -360,6 +360,13 @@ def _minmax(name):
 # the first draw seeds the state from the OS (os.urandom), or with rand_seed(TERN_SEED) if that
 # environment variable is set. secure_int / secure_bytes are a separate, unseedable source
 # (the secrets module; arc4random in compiled code).
+#
+# Every task has its own generator (RngState), so a seeded program draws the same numbers however
+# its tasks are scheduled (and in compiled code, where tasks are threads, without a race). A task's
+# generator is derived at its spawn from its parent's current state and the parent's spawn count
+# (derive), without drawing from the parent: the parent's own sequence is unchanged, the k-th
+# child of a task always gets the same stream, and a single-task program draws exactly as before.
+# A parent that has not drawn yet counts as holding its default state (the root state below).
 
 M64 = (1 << 64) - 1
 
@@ -379,37 +386,77 @@ def env_seed():
     return int(v)
 
 
+def _mix64(z):
+    """splitmix64's output function."""
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64
+    return z ^ (z >> 31)
+
+
+def seed_state(n):
+    """The xoshiro state rand_seed(n) sets: four splitmix64 outputs from n."""
+    x, s = n & M64, []
+    for _ in range(4):
+        x = (x + 0x9E3779B97F4A7C15) & M64
+        s.append(_mix64(x))
+    return s
+
+
+def derive_state(s, k):
+    """The state of the k-th task (k = 1, 2, ...) spawned by a task whose state is s."""
+    h = (k * 0x9E3779B97F4A7C15) & M64
+    for w in s:
+        h = _mix64(h ^ w)
+    return seed_state(h)
+
+
+class RngState:
+    """One task's generator: s is None until it is seeded; spawns counts the tasks it spawned."""
+    __slots__ = ("s", "spawns")
+
+    def __init__(self, s=None):
+        self.s, self.spawns = s, 0
+
+
 class Rng:
     def __init__(self):
-        self.s = None  # unseeded: the first draw seeds it (default_seed)
+        self.root = None  # the default state (TERN_SEED or the OS), computed once
+        self.st = RngState()  # the running task's generator (tern/tasks.py switches it)
+
+    def root_state(self):
+        if self.root is None:
+            n = env_seed()
+            if n is not None:
+                self.root = seed_state(n)
+            else:
+                s = [0, 0, 0, 0]
+                while not any(s):  # xoshiro's state must not be all zero
+                    b = os.urandom(32)
+                    s = [int.from_bytes(b[i:i + 8], "little") for i in range(0, 32, 8)]
+                self.root = s
+        return list(self.root)
 
     def default_seed(self):
-        n = env_seed()
-        if n is not None:
-            self.seed(n)
-            return
-        s = [0, 0, 0, 0]
-        while not any(s):  # xoshiro's state must not be all zero
-            b = os.urandom(32)
-            s = [int.from_bytes(b[i:i + 8], "little") for i in range(0, 32, 8)]
-        self.s = s
+        self.st.s = self.root_state()
+
+    def child(self):
+        """The generator of a task the running task spawns now (it draws nothing from this one)."""
+        p = self.st
+        p.spawns += 1
+        try:
+            base = p.s if p.s is not None else self.root_state()
+        except TernError:  # a bad TERN_SEED: the task's first draw reports it
+            return RngState()
+        return RngState(derive_state(base, p.spawns))
 
     def seed(self, n):
         _need("rand_seed", n, int)
-        x = n & M64
-        s = []
-        for _ in range(4):
-            x = (x + 0x9E3779B97F4A7C15) & M64
-            z = x
-            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64
-            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64
-            s.append(z ^ (z >> 31))
-        self.s = s
+        self.st.s = seed_state(n)
 
     def next(self):
-        if self.s is None:
+        if self.st.s is None:
             self.default_seed()
-        s = self.s
+        s = self.st.s
         result = (_rotl((s[1] * 5) & M64, 7) * 9) & M64
         t = (s[1] << 17) & M64
         s[2] ^= s[0]
@@ -610,7 +657,7 @@ def string_builtins(std):
 def builtins(argv=(), std=None):
     """The stdlib builtins for one interpreter; argv: the program's arguments (without the file);
     std: see string_builtins."""
-    rng = Rng()
+    rng = Rng()  # also reachable as builtins()["rand_seed"].__self__ (the task scheduler switches rng.st)
     argv = list(argv)
 
     def s1(name, f):  # str -> x

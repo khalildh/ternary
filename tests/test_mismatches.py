@@ -166,6 +166,8 @@ def test_cpu_parallel_floats_and_gpu_ints_run(tmp_path):
 @pytest.mark.parametrize("src, msg", [
     ("fn f(a, b, c, d, e, g, h, i, j) { return a + j }\nprint(f(1, 2, 3, 4, 5, 6, 7, 8, 9))\n",
      "the compiler passes at most 8 arguments"),
+    ("fn f(a, b, c, d, e, g, h, i, j) { return a + j }\nprint(join(spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9)))\n",
+     "f(): the compiler passes at most 8 arguments"),
     ("let v = floats_zeros(4)\ngpu parallel for i in 0..4 { v[i] = 1.5 }\n", GPU_FLOAT),
     ('extern fn no_such_c_function(a: int) -> int\n', "cannot find C function"),
     ("let t = tvec(['+'])\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 { out[i] = tvec_count(t, '+') }\n",
@@ -188,6 +190,18 @@ def test_check_reports_codegen_errors(tmp_path, src, msg):
     "fn outer() {\n    fn f(a, b, c, d, e, g, h, i, j) { return a }\n    return f(1, 2, 3, 4, 5, 6, 7, 8, 9)\n}\n"
     "print(1)\nlet x = outer()\n",
     "type R = R(int, int, int, int, int, int, int, int, int)\nprint(1)\nlet r = R(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+    # spawn passed the arguments in registers past x7 (garbage, or a crash deep-copying a "list")
+    "fn f(a, b, c, d, e, g, h, i, j, k) { return a + k }\nprint(1)\nlet t = spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\n"
+    "let x = join(t)\n",
+    "fn f(a, b, c, d, e, g, h, i, j, k) { return len(k) }\nprint(1)\n"
+    'let t = spawn f(1, 2, 3, 4, 5, 6, 7, 8, [9], ["ten"])\nlet x = join(t)\n',
+    "fn outer() {\n    fn f(a, b, c, d, e, g, h, i, j) { return a }\n    return join(spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9))\n}\n"
+    "print(1)\nlet x = outer()\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet h = f\nprint(1)\nlet x = h(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet out = ints_zeros(2)\nprint(1)\n"
+    "parallel for i in 0..2 { out[i] = f(i, 2, 3, 4, 5, 6, 7, 8, 9) }\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet out = ints_zeros(2)\nprint(1)\n"
+    "gpu parallel for i in 0..2 { out[i] = f(i, 2, 3, 4, 5, 6, 7, 8, 9) }\n",
 ])
 def test_nine_arguments_is_a_compile_error(tmp_path, src):
     (tmp_path / "prog.tern").write_text(src)
@@ -202,3 +216,224 @@ def test_stack_overflow_same_error(tmp_path):
     src = "fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nprint(r(20000))\nprint(r(5000000))\n"
     out, err, code = both(src, tmp_path)
     assert (out, code) == ("20000\n", 1) and "stack overflow (recursion too deep)" in err, err
+
+
+# a stack overflow in a spawned task used to crash the compiled program (no alternate signal
+# stack on the task's thread) and was "stack overflow in a task" at the spawn in the interpreter
+@pytest.mark.parametrize("main", [
+    "print(join(spawn task(20000)))\nprint(join(spawn task(5000000)))\nprint(1)\n",
+    # the main thread blocked in recv while the task overflows
+    "let c = chan()\nlet t = spawn task2(c)\nprint(recv(c))\n",
+])
+def test_stack_overflow_in_task_same_error(tmp_path, main):
+    src = ("fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\n"
+           "fn task(n) {\n    return r(n)\n}\n"
+           "fn task2(c) {\n    send(c, r(5000000))\n    return 0\n}\n" + main)
+    out, err, code = both(src, tmp_path)
+    assert code == 1 and "error: stack overflow (recursion too deep)" in err, err
+    assert out == ("20000\n" if "20000" in main else "")
+
+
+def test_stack_overflow_in_parallel_body(tmp_path):
+    src = ("fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nlet out = ints_zeros(64)\n"
+           "parallel for i in 0..64 {\n    out[i] = r(5000000 + i)\n}\nprint(1)\n")
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ("", 1) and "error: stack overflow (recursion too deep)" in err, err
+
+
+# print / str / format of maps, sets and lists used to be a compile error ("print is not defined
+# on map[str, int]"); lists of strings printed Python's repr in the interpreter (['a'])
+PRINT_COLLECTIONS = r"""
+type R = { name: str, m: map[str, int] }
+type V = A(set[int]) | B
+type Tree = Node(list[Tree]) | Leaf(str)
+let m = map_new()
+map_set(m, "a", 1)
+map_set(m, "b", 2)
+let s = set_new()
+set_add(s, 3)
+set_add(s, -1)
+print(m)
+print(s)
+print(str(m), str(s), len(m), format("<{}|{}>", m, s))
+let e = map_new()
+map_set(e, 1, "x")
+print(map_remove(e, 1), e, set_new(), str(set_new()))
+let mm = map_new()
+map_set(mm, (1, "k"), [1, 2])
+map_set(mm, (2, "q\"x"), [])
+print(mm)
+let nest = map_new()
+map_set(nest, "in", m)
+map_set(nest, "empty", map_new())
+print(nest)
+print(R { name: "r", m: m }, A(s), B, Some(m), (m, s, "t"))
+print([m, m], [s], [[s]], str([e]))
+let big = map_new()
+for i in 0..40 { map_set(big, i, i * i) }
+for i in 0..40 {
+    if i % 3 != 0 { map_remove(big, i) }
+}
+map_set(big, 5, -5)
+print(big)
+let mf = map_new()
+map_set(mf, '+', 1.5)
+map_set(mf, '-', 2.0)
+let ml = map_new()
+map_set(ml, true, Some("q"))
+map_set(ml, unknown, None)
+print(mf, ml, map_of([("r", rational(1, 3))]), map_of([(1, tvec_of(5))]))
+print(["a", "b"], [1.5, 2.0], ['+', '0'], [true, unknown], [[1], []], [(1, "x")], [Some("a"), None])
+print(Node([Leaf("a"), Node([])]), [ints_zeros(2)], [floats_zeros(1)], [decimal(3)])
+let r: Result[int, map[str, int]] = Err(m)
+print(r)
+print(unwrap(r))
+"""
+
+
+def test_print_maps_sets_lists(tmp_path):
+    out, err, code = both(PRINT_COLLECTIONS, tmp_path)
+    assert code == 1 and 'unwrap() on Err({"a": 1, "b": 2})' in err, err
+    lines = out.splitlines()
+    assert lines[:4] == ['{"a": 1, "b": 2}', "{3, -1}", '{"a": 1, "b": 2} {3, -1} 2 <{"a": 1, "b": 2}|{3, -1}>',
+                         "true {} {} {}"]
+    assert lines[4] == '{(1, "k"): [1, 2], (2, "q"x"): []}'
+    assert lines[6] == ('R { name: "r", m: {"a": 1, "b": 2} } A({3, -1}) B Some({"a": 1, "b": 2}) '
+                        '({"a": 1, "b": 2}, {3, -1}, "t")')
+    assert lines[8] == ("{0: 0, 3: 9, 6: 36, 9: 81, 12: 144, 15: 225, 18: 324, 21: 441, 24: 576, 27: 729, "
+                        "30: 900, 33: 1089, 36: 1296, 39: 1521, 5: -5}")
+    assert lines[10] == """["a", "b"] [1.5, 2.0] ['+', '0'] [true, unknown] [[1], []] [(1, "x")] [Some("a"), None]"""
+
+
+def test_print_maps_in_tasks(tmp_path):
+    """print locks stdout once tasks exist; a map crossing a task boundary is a copy."""
+    src = ('fn work(m, k) {\n    map_set(m, k, len(m))\n    print(m)\n    return m\n}\n'
+           'let m = map_of([("a", 0)])\nlet t = spawn work(m, "b")\nlet r = join(t)\nprint(m, r, str([r]))\n')
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ('{"a": 0, "b": 1}\n{"a": 0} {"a": 0, "b": 1} [{"a": 0, "b": 1}]\n', 0), err
+
+
+# builtins as function values (`map(xs, len)`) were "undefined name 'len'" in compiled code
+BUILTIN_VALUES = r"""
+fn apply(f, x) { return f(x) }
+fn apply2(f, x, y) { return f(x, y) }
+let m = map_of([("a", 1), ("b", 2)])
+let s = set_of([1, 2, 3])
+print(apply(len, m), apply(len, s), apply(len, "héllo"), apply(len, [1, 2]), apply(len, ints_zeros(4)),
+      apply(len, floats_zeros(5)), apply(len, tvec_of(13)))
+print(map([[1], [2, 3], []], len), map(["ab", "c"], len), map([m, map_new()], len), map([s], len))
+let f = len
+print(f("xyz"), f("q"))
+print(map([1, -2], str), map(["x"], str), map([-1, 4], abs), map([1.5, -2.5], abs))
+print(apply2(max, 3, 9), apply2(min, 2.5, -1.0), apply2(map_get, m, "z"), apply2(map_get_or, m, "a"))
+let l = []
+apply2(push, l, 5)
+print(apply(pop, l), l, map([2.6, -1.4], int), map([Some(1)], unwrap), map([1, 2], float))
+print(apply(map_keys, m), apply2(starts_with, "abc", "ab"), apply(sqrt, 9.0), apply2(bit_xor, 6, 3))
+let c = chan()
+apply2(send, c, 7)
+print(apply(recv, c), apply(tern, 5), apply(tfloat, 2))
+print(apply(parse_int, "12x"))
+"""
+
+
+def test_builtins_as_values(tmp_path):
+    src = BUILTIN_VALUES.replace("apply2(map_get_or, m, \"a\")", "apply(len, m)")
+    out, err, code = both(src, tmp_path)
+    assert out.splitlines()[:2] == ["2 3 6 2 4 5 40", "[1, 2, 0] [2, 1] [2, 0] [3]"], out
+    # the runtime error is at the call of the value (inside apply), as interpreted
+    assert code == 1 and "prog.tern:2:26: error: parse_int(): cannot parse '12x'" in err, err
+
+
+@pytest.mark.parametrize("src, msg", [
+    ("fn apply(f, x) { return f(x) }\napply(print, 1)\n",
+     "2:7: print can't be used as a function value in compiled code"),
+    ("fn apply(f, x) { return f(x) }\nlet s = apply(format, \"x\")\n",
+     "2:15: format can't be used as a function value in compiled code"),
+    # a type error in a builtin's wrapper names the use
+    ("fn apply(f, x) { return f(x) }\nprint(apply(abs, 1))\nprint(apply(len, 5))\n", "3:13: len() is not defined on int"),
+])
+def test_builtin_value_compile_errors(tmp_path, src, msg):
+    (tmp_path / "prog.tern").write_text(src)
+    out, err, code = run(["tern.compiler", "prog.tern", "--run"], tmp_path)
+    where, text = msg.split(": ", 1)
+    assert code == 1 and f"prog.tern:{where}: error: {text}" in err, err
+    diags = check_source(src)
+    assert diags and text in diags[0].message and diags[0].hint, diags
+
+
+# random numbers in tasks: compiled, one unlocked generator was shared by the task threads (a
+# race; the numbers depended on timing); interpreted, tasks drew in scheduler order. Now every
+# task has its own generator, derived at spawn from the spawner's state and spawn count.
+RANDOM_TASKS = r"""
+fn worker(id, n, out) {
+    let s = 0
+    for i in 0..n {
+        s = (s * 7 + rand_int(0, 1000)) % 1000003
+        if i % 100 == 0 { sleep_ms(0) }
+    }
+    send(out, (id, s))
+    return rand_int(0, 999)
+}
+fn nested(out) {
+    let t = spawn worker(99, 50, out)
+    let l = [1, 2, 3, 4, 5]
+    shuffle(l)
+    return join(t) * 1000 + l[0] * 100 + rand_int(0, 99)
+}
+let early = spawn worker(0, 10, chan())     # spawned before main draws: from the default seed
+SEED
+let a = rand_int(0, 1000000)
+let out = chan()
+let ts = []
+for k in 1..6 { push(ts, spawn worker(k, 3000, out)) }
+let n = spawn nested(out)
+let b = rand_int(0, 1000000)
+let got = ints_zeros(100)
+for k in 0..6 {
+    let (id, v) = recv(out)
+    got[id] = v
+}
+print(a, b, got[1], got[2], got[3], got[4], got[5], got[99], join(early))
+for t in ts { print(join(t)) }
+print(join(n), rand_float())
+"""
+
+
+@pytest.mark.parametrize("seed", ["rand_seed(42)", "rand_seed(-7)", "let unseeded = 0"])
+def test_random_numbers_in_tasks(tmp_path, seed):
+    from tern.tasks import run_schedules
+    src = RANDOM_TASKS.replace("SEED", seed)
+    (tmp_path / "prog.tern").write_text(src)
+    env = {"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERN_SEED": "5"}
+    interp = subprocess.run([sys.executable, "-m", "tern", "prog.tern"], capture_output=True, text=True,
+                            timeout=120, cwd=tmp_path, env=env)
+    assert interp.returncode == 0, interp.stderr
+    comp = subprocess.run([sys.executable, "-m", "tern.compiler", "prog.tern"], capture_output=True, text=True,
+                          timeout=120, cwd=tmp_path, env=env)
+    assert comp.returncode == 0, comp.stderr
+    for _ in range(3):  # real threads, different timings: always the interpreter's numbers
+        r = subprocess.run([str(tmp_path / "prog")], capture_output=True, text=True, timeout=60, env=env)
+        assert (r.stdout, r.returncode) == (interp.stdout, 0), r.stderr
+    # every interleaving the interpreter's seeded scheduler tries gives the same output
+    import os
+    old = os.environ.get("TERN_SEED")
+    os.environ["TERN_SEED"] = "5"
+    try:
+        results = run_schedules(src, seeds=range(4))
+    finally:
+        if old is None:
+            del os.environ["TERN_SEED"]
+        else:
+            os.environ["TERN_SEED"] = old
+    assert list(results) == [interp.stdout], results
+
+
+def test_random_single_task_unchanged(tmp_path):
+    """Spawning doesn't draw from the spawner: main's sequence is the one without tasks."""
+    src = ("fn f(x) {\n    return rand_int(0, 100) + x\n}\nrand_seed(11)\nlet a = rand_int(0, 1000000)\n"
+           "let t = spawn f(1)\nlet b = rand_int(0, 1000000)\nlet c = join(t)\nrand_seed(11)\n"
+           "print(a == rand_int(0, 1000000), b == rand_int(0, 1000000), a, b)\n")
+    out, err, code = both(src, tmp_path)
+    plain = both("rand_seed(11)\nprint(rand_int(0, 1000000), rand_int(0, 1000000))\n", tmp_path)[0]
+    assert (out, code) == ("true true " + plain, 0), (out, err)

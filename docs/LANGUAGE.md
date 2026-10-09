@@ -74,8 +74,9 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 10. **Strings are UTF-8 bytes.** `len(s)` and `s[i]` count **bytes** (`s[i]` is an int
     0..255); `substr` offsets must fall on character boundaries. Build text with `+`, `str(x)`
     and `format("{} = {}", a, b)`. Escapes: `\n \t \r \\ \"` only.
-11. **The compiler cannot `print` (or `str`) a list, a function or `()`**: print elements in a
-    loop. `print(len(l), l[0])` is fine.
+11. **The compiler cannot `print` (or `str`) a function or `()`**, also not inside a list,
+    map or record. Lists, maps and sets print as `[1, 2]`, `{"a": 1}`, `{1, 2}` in both
+    implementations; strings inside any value are quoted (`["a", "b"]`).
 12. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`); `return` before a newline returns nothing. A function
     with a `return expr` must return on every path ("f() reached the end of its body without
@@ -95,8 +96,9 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     the `}`; `let x = 1` then `x = 1.5` is an error (a new `let x = 1.5` shadowing it is fine).
 17. **No anonymous functions**: define a nested `fn` and pass its name. **Compiled code passes
     at most 8 arguments in every call** (top-level, nested and generic functions, closures,
-    constructors; `extern` declarations take at most 8 in both implementations): a call with
-    more is a compile error (the interpreter allows it). Group arguments in a list or record.
+    constructors, `spawn f(...)`; `extern` declarations take at most 8 in both
+    implementations): a call with more is a compile error (the interpreter allows it). Group
+    arguments in a list or record.
 18. **Channel receives return a three-way result**: `try_recv` / `recv_timeout` give `r` with
     `r.ok` ∈ {true, unknown (no message yet), false (closed)}; the compiler requires
     `match r.ok { ... }` and `r.value` only in its `true` arm (§17).
@@ -537,6 +539,18 @@ let sq = map([1, 2, 3, 4], square)
 print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expect: 30 false 2.25
 ```
 
+**Builtins are function values too** when they take a fixed number of arguments: `map(words,
+len)`, `apply(abs, -3)`, `map(xs, str)`. Each use takes every type the builtin takes (compiled:
+a generic wrapper `fn(x) { return len(x) }` per use). Builtins with a variable number of
+arguments or several arities (`print`, `format`, `rational`, `join`) can't be values in compiled
+code ("print can't be used as a function value in compiled code"): define a `fn` that calls them.
+
+```tern
+fn apply(f, x) { return f(x) }
+let m = map_of([("a", 1)])
+print(map(["ab", "c"], len), map([[1], []], len), apply(len, m), map([-2, 3], abs), map([1, 2], str))   # expect: [2, 1] [1, 0] 1 [2, 3] ["1", "2"]
+```
+
 ## 10. Lists
 
 - `[a, b, c]` — elements share one type (compiled). `[]` gets its type from later use.
@@ -575,8 +589,8 @@ strings are NUL-terminated, so they cannot contain NUL bytes.
 - `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
 - `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);
   `substr(s, start, end)` is bytes `[start, end)`, both offsets on character boundaries.
-- `str(x)` — the text `print` writes, for every printable type (not lists / fns / `()` in
-  compiled code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
+- `str(x)` — the text `print` writes, for every printable type (not fns / `()` in compiled
+  code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
   `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors.
 - `split(s, sep)` (Python's `s.split(sep)`; empty sep is an error), `join(list_of_str, sep)`,
   `trim(s)` (ASCII whitespace), `starts_with`, `ends_with`, `contains` (logic),
@@ -696,7 +710,7 @@ shadowed. Model / training builtins are in §19.
 
 | builtin | semantics |
 |---|---|
-| `print(a, ...)` | values joined by one space, newline. Compiled: no lists / fns / `()`; one `print` is one whole line even across tasks |
+| `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
@@ -747,8 +761,31 @@ Like most languages, an unseeded program gets **different numbers on every run**
 seeds the generator from the OS. For a reproducible run, call `rand_seed(n)` (the same `n` gives
 the same sequence in the interpreter and compiled code), or set the environment variable
 `TERN_SEED=n`, which makes the default seed `rand_seed(n)` without changing the code
-(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins). One generator per
-program, shared by its tasks (the order in which tasks draw is up to the scheduler).
+(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins).
+
+**Each task has its own generator**, so a seeded program with tasks is reproducible too, with
+the same numbers interpreted and compiled, however the tasks are scheduled (and compiled tasks,
+which are threads, never race on a generator). `spawn` derives the new task's generator from
+the spawning task's *current* state and how many tasks it has spawned so far, without drawing
+from it: the spawner's own numbers don't change, and the k-th task spawned after the same draws
+always gets the same stream. A spawner that hasn't drawn yet counts as holding its default seed
+(`TERN_SEED` or the OS). `rand_seed(n)` in a task reseeds only that task's generator; tasks
+already spawned keep theirs. A program without tasks draws exactly as before.
+
+```tern
+fn roll(n) {
+    let s = 0
+    for i in 0..n { s = s * 7 + rand_int(1, 6) }
+    return s
+}
+rand_seed(3)
+let t1 = spawn roll(5)
+let t2 = spawn roll(5)
+let mine = rand_int(1, 6)              # main's stream: unchanged by the spawns
+let (a, b) = (join(t1), join(t2))
+rand_seed(3)
+print(mine == rand_int(1, 6), a != b)  # expect: true true
+```
 
 **Secure random** (the OS's cryptographic generator, `arc4random` / Python's `secrets`; never
 seedable, so runs always differ): `secure_int(lo, hi)` uniform in `[lo, hi]` inclusive, without
@@ -1248,8 +1285,9 @@ caller's map.
   classic trap: `0.1 + 0.2` is not `0.3`; use a scaled int or `str(x)`), `tfloat` / `rational` /
   `decimal`, lists, maps, sets, functions and vectors. The compiler rejects other key types
   statically; the interpreter when such a key is used. Values can be anything.
-- There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
-  (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
+- There is no `m[k]` indexing and no `==` on maps or sets. `print` / `str` / `format` show
+  them in insertion order as `{"a": 1, "b": [2]}` / `{1, 2}` (`{}` when empty; strings inside
+  quoted), nested in lists, records and other maps too, in both implementations.
 - Tasks (§17): a map or set crosses a task boundary (`spawn`
   argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
   tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
@@ -1295,6 +1333,14 @@ print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'))   # expect: 
 let prices = map_new()
 map_set(prices, 1.5, "a")
 # error: map key: float is not hashable
+```
+
+```tern
+type Inv = { owner: str, items: map[str, list[int]] }
+let m = map_of([("a", [1, 2]), ("b", [])])
+let tags = set_of(["x", "y"])
+print(m, tags, set_new(), str(map_new()))   # expect: {"a": [1, 2], "b": []} {"x", "y"} {} {}
+print([tags], Inv { owner: "me", items: m }, format("<{}>", Some(tags)))   # expect: [{"x", "y"}] Inv { owner: "me", items: {"a": [1, 2], "b": []} } <Some({"x", "y"})>
 ```
 
 ## 23. Recoverable errors: Result, Option and `?`
@@ -1581,17 +1627,17 @@ programs):
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print / `str` / `format` a list, map, set, fn or `()` | yes (`[1, 2]`, `{"a": 1}`, `<fn f>`, `()`) | compile error "print is not defined on list[int]" |
+| print / `str` / `format` a fn or `()` (also inside a list, map, ...) | yes (`<fn f>`, `()`) | compile error "print is not defined on fn(int) -> int" |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
+| `print` / `format` / `rational` / `join` as a function value (`apply(print, x)`) | allowed | compile error (other builtins are values in both) |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | any call with more than 8 arguments | allowed | compile error |
-| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack); both then stop with "stack overflow (recursion too deep)" (no position) |
+| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack), twice that in a spawned task (16 MB), a few thousand in a CPU `parallel` body (512 KB worker stacks); both then stop with "stack overflow (recursion too deep)" (no position, exit 1), in a task too |
 | `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
 | tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
-| `rand_*` called from several tasks | one shared generator, drawn in the scheduler's (reproducible) order | one shared generator, unsynchronized: draws from several threads race; for reproducible output draw in one task and send the values |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `let` / `fn` annotations (§21) | outermost shape, when reached | fully, before running |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |
@@ -1628,12 +1674,13 @@ gpu parallel for i in 0..4 { v[i] = 1.5 }
 
 ```tern interp
 fn f(x) { return x }
-print([1, 2], ['+'], str([3]), f)   # expect: [1, 2] ['+'] [3] <fn f>
+print([1, 2], ['+'], str([3]), f, [f])   # expect: [1, 2] ['+'] [3] <fn f> [<fn f>]
 ```
 
 ```tern error compiled
-print([1, 2])
-# error: print is not defined on list[int]
+fn f(x) { return x + 1 }
+print([f])
+# error: print is not defined on fn(int) -> int
 ```
 
 ## 27. Environment variables
@@ -1667,7 +1714,8 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
-| `print is not defined on list[int]` / `on unit` | print elements; add `return` |
+| `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
+| `print can't be used as a function value in compiled code` | builtins with a variable number of arguments aren't values: pass a `fn` that calls it (§9) |
 | `stack overflow (recursion too deep)` | recursion tens of thousands deep: use a loop or an explicit stack (a list) |
 | `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |

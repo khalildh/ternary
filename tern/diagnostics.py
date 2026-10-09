@@ -141,17 +141,15 @@ def _not_defined(m, *_):
     what, typ = m.group(1), m.group(2)
     if typ == "str" and what.startswith("'"):
         return _not_defined_str(what.strip("'"))
-    if what == "print":
-        if typ.startswith(("map[", "set[")):
-            return ("compiled code can't print a map or set: loop over map_items(m) / set_items(s) and print "
-                    "the parts.")
-        if typ.startswith("list"):
-            return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
-        if typ == "unit":
+    if what in ("print", "str()", "format()", "unwrap() (it prints the error value)"):
+        if typ.startswith("fn"):
+            return ("compiled code can't show a function value (the interpreter prints <fn f>), also inside a "
+                    "list / map / record: show something else, e.g. its result or a name.")
+        if typ.startswith("unit"):
             return "this value is () — the function has no `return value` (the last expression is not returned)."
-        return f"print can't show {typ} in compiled code."
-    if what in ("str()", "format()") and typ.startswith("list"):
-        return "compiled code can't turn a list into text: build the string from the elements, `out = out + str(l[i])`."
+        return f"{what.split(' ')[0]} can't show {typ} in compiled code."
+    if what == "len()":
+        return "len() takes a str (its bytes), list, map, set, ints, floats or tvec."
     if typ == "ptr":
         return "a ptr is opaque: only pass it back to C, or use ptr_is_null(p) / ptr_str(p)."
     if typ == "logic" and what in ("'<'", "'<='", "'>'", "'>='", "'<=>'"):
@@ -363,6 +361,9 @@ HINTS = [
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
     (r"stack overflow", "recursion too deep (tens of thousands of nested calls): rewrite it as a while loop, "
                         "keeping pending work in a list used as a stack."),
+    (r"can't be used as a function value", "builtins with a fixed number of arguments (len, abs, str, ...) "
+                                           "are values; for this one define a fn that calls it, e.g. "
+                                           "`fn show(x) { print(x) }`, and pass `show`."),
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),

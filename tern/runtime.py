@@ -156,4 +156,6 @@ def show(v):
         return repr(v)
     if isinstance(v, tuple):  # a tern tuple (strings inside are quoted, as in records / variants)
         return "(" + ", ".join(f'"{x}"' if isinstance(x, str) else show(x) for x in v) + ")"
+    if isinstance(v, list):  # items as inside any value (not Python's repr): ["a", (1, "b"), ()]
+        return "[" + ", ".join(f'"{x}"' if isinstance(x, str) else show(x) for x in v) + "]"
     return str(v)

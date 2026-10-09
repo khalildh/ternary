@@ -57,7 +57,7 @@ def test_map_basics():
         print(map_keys(m), map_values(m), map_items(m))
         print(m, map_new())
     """) == ["3 Some(10) None 0 true false", "true false 2",
-             "['a', 'c', 'b'] [10, 3, 7] [('a', 10), ('c', 3), ('b', 7)]", '{"a": 10, "c": 3, "b": 7} {}']
+             '["a", "c", "b"] [10, 3, 7] [("a", 10), ("c", 3), ("b", 7)]', '{"a": 10, "c": 3, "b": 7} {}']
 
 
 def test_set_basics():
@@ -124,7 +124,7 @@ def test_unhashable_keys_interpreter():
     ("type B = { f: fn(int) -> int }\nlet m = map_new()\nfn g(x) { return x }\nmap_set(m, B { f: g }, 1)",
      "is not hashable (in B)"),
     ("fn mk() { return map_new() }\nlet m = mk()\nmap_set(m, 0.5, 1)", "map key: float is not hashable"),
-    ("let m = map_new()\nmap_set(m, 1, 1)\nprint(m)", "print is not defined on map[int, int]"),
+    ("fn g(y) { return y }\nlet m = map_new()\nmap_set(m, 1, g)\nprint(m)", "print is not defined on fn"),
     ("let m = map_new()\nmap_set(m, 1, 1)\nprint(m == m)", "'==' is not defined on map[int, int]"),
     ("let m = map_new()\nmap_set(m, 1, 1)\nmap_set(m, \"a\", 1)", "type mismatch"),
     ("print(map_get(map_of([(1, 2)])))", "map_get() takes 2 arguments, got 1"),

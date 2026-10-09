@@ -364,7 +364,7 @@ def test_read_bytes_values_are_ints(tmp_path):
     ("print(sqrt(2))", "type mismatch"),
     ("print(min(1, 2.0))", "type mismatch"),
     ('print(abs("x"))', r"abs\(\) is not defined on str"),
-    ("print(str([1]))", r"str\(\) is not defined on list"),
+    ("fn g(y) { return y }\nprint(str([g]))", r"str\(\) is not defined on fn"),
     ('print(format(1))', "type mismatch"),
     ('print(join([1], ","))', "type mismatch"),
     ("print(rand_int(1))", r"rand_int\(\) takes 2 arguments"),
@@ -467,8 +467,8 @@ def test_splitmix_reference():
     """rand_seed(0) seeds xoshiro256** with splitmix64(0)'s first four outputs."""
     r = Rng()
     r.seed(0)
-    assert r.s[0] == 0xE220A8397B1DCDAF
-    assert r.s[1] == 0x6E789E6AA1B965F4
+    assert r.st.s[0] == 0xE220A8397B1DCDAF
+    assert r.st.s[1] == 0x6E789E6AA1B965F4
 
 
 @pytest.mark.parametrize("seed", [0, 1, 42, -7, 6078832729528464400])

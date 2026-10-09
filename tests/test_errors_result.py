@@ -227,7 +227,8 @@ def test_failures(body, message, tmp_path):
     ('fn f(x) {\n    let n = unwrap(x)\n    return n\n}\nprint(f(3))', "2:19: unwrap() needs an Option or Result, got int"),
     ('print(unwrap(5))', "unwrap() needs an Option or Result, got int"),
     ('print(expect(Some(1), 2))', "type mismatch"),
-    ('let r = Ok(1)\nif false { r = Err([1]) }\nprint(unwrap(r))', "unwrap() (it prints the error value) is not defined on list[int]"),
+    ('fn g(y) { return y }\nlet r = Ok(1)\nif false { r = Err(g) }\nprint(unwrap(r))',
+     "unwrap() (it prints the error value) is not defined on fn"),
 ])
 def test_type_errors(src, message):
     with pytest.raises(TernError, match=None) as e:

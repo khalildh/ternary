@@ -178,6 +178,10 @@ FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, mat
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
 STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
 PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
+# what print / str / format take: the above, and user types, tuples, lists, maps and sets of them
+# (every component printable too: Checker.deep_allow; CodeGen.print_helper)
+PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set", "tensor")
+DEEP_KINDS = ("adt", "tup", "list", "map", "set")  # kinds whose components Checker.deep_allow checks
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
     "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
@@ -612,7 +616,7 @@ class Checker(TTY.TensorChecker):
         self.unify(ts[-1], t[2][0], pos)
         if kind_ == "unwrap":
             if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
-                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+                self.allow(t[2][1], PRINTABLE_KINDS, pos, "unwrap() (it prints the error value)")
             return True
         if t[1] == "Option":
             want, why = OptionT(TVar()), "returns None, so the function must return an Option"
@@ -788,7 +792,7 @@ class Checker(TTY.TensorChecker):
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
-            if k in ("adt", "tup"):  # print / == on a user type: every component must allow it
+            if k in ("adt", "tup") or allowed is PRINTABLE_KINDS and k in DEEP_KINDS:  # print / ==: every component too
                 self.deep_allow(t, allowed, pos, what, set())
 
         for t, pos, what in self.sendable_checks:
@@ -900,6 +904,8 @@ class Checker(TTY.TensorChecker):
                     target = self.funcs[func.name][2]
         if target is None:
             raise TernError("spawn needs a function named by a fn statement: spawn f(args)", pos)
+        if len(call.args) > 8:  # rt_spawn takes the arguments in x0..x7, like every compiled call
+            raise TernError(f"{target.name}(): the compiler passes at most 8 arguments", call.args[8].pos)
         t = self.expr(call)
         for a in call.args:
             self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
@@ -1031,6 +1037,10 @@ class Checker(TTY.TensorChecker):
         t = find(t)
         if t[0] == "tup":
             return list(t[1])
+        if t[0] in ("list", "set"):
+            return [t[1]]
+        if t[0] == "map":
+            return [t[1], t[2]]
         if self.decl_types[t[1]][1] is not None:
             return [ft for _, ft in self.field_types(t)]
         return [ft for tag in range(len(self.decl_types[t[1]][2])) for ft in self.field_types(t, tag)]
@@ -1046,7 +1056,7 @@ class Checker(TTY.TensorChecker):
                 continue
             if k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(c)} (in {show_type(t)})", pos)
-            if k in ("adt", "tup"):
+            if k in DEEP_KINDS:
                 self.deep_allow(c, allowed, pos, what, seen)
 
     def ctor_type(self, name, pos):
@@ -1656,7 +1666,7 @@ class Checker(TTY.TensorChecker):
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup", "tensor"), a.pos, "print")
+                    self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "print")
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
                 return self.prim_call(name[5:], args, pos)
@@ -1841,14 +1851,14 @@ class Checker(TTY.TensorChecker):
                 raise TernError("format() needs a template string", pos)
             self.unify(self.expr(args[0]), STR, args[0].pos)
             for a in args[1:]:
-                self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "format()")
+                self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "format()")
             return STR
         arity = 2 if name in ("min", "max") else 1
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "str":
-            self.allow(ts[0], (*PRINTABLE, "adt", "tup"), pos, f"{name}()")
+            self.allow(ts[0], PRINTABLE_KINDS, pos, f"{name}()")
             return STR
         if name == "shuffle":
             self.unify(ts[0], ListT(TVar()), pos)
@@ -2156,8 +2166,35 @@ class DataGen:
         self.string(s)
         self.emit("bl _rt_print_str")
 
+    def inner_printer(self, t):
+        """The function printing a t value (in x0) inside a compound value: strings are quoted."""
+        if isinstance(t, tuple):
+            return self.helper("print", t)
+        return "_rt_print_str_quoted" if t == STR else f"_rt_print_{t}"
+
+    def load_symbol(self, reg, symbol):
+        self.emit(f"adrp {reg}, {symbol}@PAGE", f"add {reg}, {reg}, {symbol}@PAGEOFF")
+
     def print_helper(self, t):
-        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`; strings inside are quoted."""
+        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`, `[a, b]`, `{k: v}`, `{k}`;
+        strings inside are quoted (as the interpreter's show_inner)."""
+        if t[0] == "list":  # rt_print_list(l, element printer), tern/rt.c
+            self.emit("mov x0, x19")
+            self.load_symbol("x1", self.inner_printer(t[1]))
+            self.emit("bl _rt_print_list")
+            return
+        if t[0] in ("map", "set"):  # the live entries of the std Map record (tern/std/map.tern)
+            rec = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
+            off = {f: o for o, f, _ in self.layout(rec)[0][1]}
+            self.emit(f"ldr x0, [x19, #{off['keys']}]", f"ldr x1, [x19, #{off['vals']}]",
+                      f"ldr x2, [x19, #{off['hashes']}]")
+            self.load_symbol("x3", self.inner_printer(t[1]))
+            if t[0] == "map":
+                self.load_symbol("x4", self.inner_printer(t[2]))
+            else:
+                self.emit("mov x4, #0")
+            self.emit("bl _rt_print_entries")
+            return
         shapes = self.layout(t)
         done = self.new_label("pdone")
         labels = [self.new_label("pctor") for _ in shapes]
@@ -2179,17 +2216,12 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
-                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
-                    # a list / map / fn field: the checker rejects printing it, so this is only
+                if isinstance(ft, tuple) and ft[0] not in DEEP_KINDS or ft == UNIT:
+                    # a fn / chan / unit field: the checker rejects printing it, so this is only
                     # reached on paths that never run (unwrap's Ok side of a Result[T, e])
                     self.print_str("...")
                     continue
-                if ft == STR:
-                    self.print_str('"')
-                self.emit(f"ldr x0, [x19, #{off}]")
-                self.emit(f"bl {self.helper('print', ft)}" if isinstance(ft, tuple) else f"bl _rt_print_{ft}")
-                if ft == STR:
-                    self.print_str('"')
+                self.emit(f"ldr x0, [x19, #{off}]", f"bl {self.inner_printer(ft)}")
             if record:
                 self.print_str(" }")
             elif fields:
@@ -3544,7 +3576,9 @@ class CodeGen(DataGen, TTY.TensorGen):
 
     def load_args(self, args):
         """Evaluate args left to right into x0..x(n-1)."""
-        complex_ = [i for i, a in enumerate(args)
+        if len(args) > 8:  # a safety net: every caller checks the limit with a better message first
+            raise TernError("the compiler passes at most 8 arguments", args[8].pos)
+        complex_ =[i for i, a in enumerate(args)
                     if not (self.simple(a) and (self.const(a) is not None
                                                 or not any(self.mutates(l) for l in args[i + 1:])))]
         for i in complex_:
@@ -4107,9 +4141,77 @@ REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
 
 
+# Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
+# function builtin_values() makes for each (a builtin missing here takes a variable number of
+# arguments or has several arities, e.g. print, format, rational, join: a compile error).
+POLY_ARITY = {"int": 1, "float": 1, "len": 1, "push": 2, "pop": 1, "str": 1, "abs": 1, "min": 2, "max": 2,
+              "shuffle": 1, "save_ints": 2, TFLOAT: 1, DECIMAL: 1}
+VALUE_PREFIX = "std.builtin_value."  # std.* names can't be spelled by user code
+
+
+def builtin_arity(name):
+    if name in ("join", RATIONAL):  # join(task) / join(parts, sep); rational(n) / rational(a, b)
+        return None
+    for table in (POLY_ARITY, MAP_ARITY, RESULT_BUILTINS):
+        if name in table:
+            return table[name]
+    if name in Checker.CONC:
+        return {"chan": 0, "send": 2, "recv": 1, "try_recv": 1, "recv_timeout": 2, "close": 1}[name]
+    if name in Checker.BUILTINS:
+        return len(Checker.BUILTINS[name][0])
+    return None
+
+
+def builtin_values(prog):
+    """Compiled code calls builtins directly (each lowered by its own rules), so a builtin used as a
+    value gets a wrapper: a generic top-level `fn std.builtin_value.len(a0) { return len(a0) }`,
+    instantiated per use like any function, so it takes every type the builtin takes. Only names
+    the program never binds itself (as a function, variable, parameter or pattern variable) are
+    rewritten; the interpreter's builtins are plain function values already."""
+    from .interp import TASK_BUILTINS, builtins
+    names = {k for k, v in builtins(lambda *_: None).items() if callable(v)} | set(TASK_BUILTINS) | {"print"}
+    bound, uses = set(), []
+    calls = {id(n.func) for n in D.nodes(prog) if isinstance(n, P.Call)}
+    for n in D.nodes(prog):
+        if isinstance(n, P.Name) and n.name in names and id(n) not in calls:
+            uses.append(n)
+        elif isinstance(n, (P.Let, P.Func, P.Assign, P.ExternFn)):
+            bound.add(n.name)
+            bound.update(getattr(n, "params", ()) if isinstance(n, P.Func) else ())
+        elif isinstance(n, P.Extern):
+            bound.update(d.name for d in n.fns)
+        elif isinstance(n, (P.For, P.ParFor, P.ParReduce)):
+            bound.add(n.var)
+        elif isinstance(n, P.LetPat):
+            bound.update(v.name for v in D.pattern_vars(n.pattern))
+        elif isinstance(n, P.Match):
+            for arm in n.arms:
+                if isinstance(arm.pattern, P.Node):
+                    bound.update(v.name for v in D.pattern_vars(arm.pattern))
+    wrappers = []
+    for n in uses:
+        if n.name in bound:
+            continue
+        arity = builtin_arity(n.name)
+        if arity is None:
+            raise TernError(f"{n.name} can't be used as a function value in compiled code (it takes a variable "
+                            f"number of arguments): wrap it in a fn", n.pos)
+        # one wrapper per use, at its position: a type error names the use (`apply(len, 5)`). The
+        # call inside is a library position (D.library_pos: 4 items), left out of the runtime
+        # position table, so a runtime error names the call of the value, as interpreted.
+        pos, ps = n.pos, [f"a{i}" for i in range(arity)]
+        lib = (*pos[:2], pos[2] if len(pos) > 2 else None, "builtin value")
+        call = P.Call(lib, P.Name(pos, n.name), [P.Name(pos, p) for p in ps])
+        n.name = f"{VALUE_PREFIX}{n.name}.{len(wrappers)}"
+        wrappers.append(P.Func(pos, n.name, ps, P.Block(pos, [P.Return(pos, call)])))
+    if not wrappers:
+        return prog
+    return P.Block(prog.pos, wrappers + prog.stmts)
+
+
 def load_program(src, path=None):
     """Parse, link imports, add the prelude and run the static checks of tern/datatypes.py."""
-    prog = D.with_prelude(STD.with_std(Linker().link(P.parse(src), path)))
+    prog = D.with_prelude(STD.with_std(builtin_values(Linker().link(P.parse(src), path))))
     D.check_program(prog, D.TypeEnv())
     return prog
 
