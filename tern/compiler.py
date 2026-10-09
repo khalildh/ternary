@@ -500,13 +500,13 @@ class Checker:
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
             elif t == TVEC:
-                if extra == "set":
-                    raise TernError("tvec values are immutable; element assignment is not supported", pos)
+                if extra == "set-expr":  # v[i] = t rebinds a variable (value semantics)
+                    raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
                 self.unify(ts[1], TRIT, pos)
             elif t == FVEC:
                 self.unify(ts[1], FLOAT, pos)
             elif t == STR:  # the UTF-8 byte at i
-                if extra == "set":
+                if extra in ("set", "set-expr"):
                     raise TernError("strings are immutable; element assignment is not supported", pos)
                 self.unify(ts[1], INT, pos)
             else:
@@ -523,6 +523,11 @@ class Checker:
             else:
                 raise TernError(f"for: cannot iterate over {show_type(t)} (a list, ints, floats, tvec or str; "
                                 f"or a range lo..hi)", pos)
+        elif kind_ == "slice":  # obj[lo..hi]: the same type
+            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
+                self.unify(ts[1], t, pos)
+            else:
+                raise TernError(f"cannot slice {show_type(t)}", pos)
         elif kind_ == "tindex":
             if not (isinstance(t, tuple) and t[0] == "tup"):
                 raise TernError(f"cannot take .{extra} of {show_type(t)}", pos)
@@ -1415,7 +1420,8 @@ class Checker:
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
                 ot, vt = self.expr(obj), self.expr(index)
                 self.unify(vt, INT, index.pos)
-                self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+                self.when_known("index", (ot, self.expr(value)), "set" if isinstance(obj, P.Name) else "set-expr",
+                                pos, "this element assignment")
             case P.For(var=var, lo=lo, hi=hi, body=body, pos=pos):
                 if hi is not None:
                     self.unify(self.expr(lo), INT, lo.pos)
@@ -1503,6 +1509,12 @@ class Checker:
                 ot, result = self.expr(obj), TVar()
                 self.unify(self.expr(index), INT, index.pos)
                 self.when_known("index", (ot, result), None, pos, "this index")
+                return result
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                ot, result = self.expr(obj), TVar()
+                self.unify(self.expr(lo), INT, lo.pos)
+                self.unify(self.expr(hi), INT, hi.pos)
+                self.when_known("slice", (ot, result), None, pos, "this slice")
                 return result
             case P.Field(obj=obj, name=name, pos=pos):
                 ot, result = self.expr(obj), TVar()
@@ -2252,6 +2264,7 @@ class CodeGen(DataGen):
 
     # -- program
     def program(self, prog):
+        self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)  # copy-on-write tvec loads
         globals_ = {}
         self.scopes = [globals_]
         self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
@@ -2788,7 +2801,14 @@ class CodeGen(DataGen):
                     return fold(op, a, b)
         return None
 
+    def shares_tvec(self, node):
+        """A load of a tvec variable that may keep a reference: clears the unique mark (tvec_borrows)."""
+        return (isinstance(node, P.Name) and node.name in self.ck.tvec_targets and id(node) not in self.ck.borrowed
+                and id(node) in self.ck.types and self.type(node) == TVEC)
+
     def reg_of(self, node):
+        if self.shares_tvec(node):
+            return None
         if isinstance(node, P.Name) and id(node) not in self.ck.forward_refs and not self.generic_ref(node):
             where = self.resolve(node.name)
             if where and where[0] == "reg":
@@ -2797,7 +2817,8 @@ class CodeGen(DataGen):
 
     def simple(self, node):
         """Loadable into a register without side effects and without clobbering x0..x8 (except the target)."""
-        return (self.const(node) is not None or (isinstance(node, P.Name) and not self.generic_ref(node))
+        return (self.const(node) is not None or (isinstance(node, P.Name) and not self.generic_ref(node)
+                                                 and not self.shares_tvec(node))
                 or (isinstance(node, P.Literal) and isinstance(node.value, (float, str))))
 
     def mutates(self, node):
@@ -2926,6 +2947,16 @@ class CodeGen(DataGen):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
                 self.emit({INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj), "bl _rt_list_get"))
+            case P.Slice(obj=obj, lo=lo, hi=hi):
+                self.expr(obj)
+                self.push()
+                self.expr(lo)
+                self.push()
+                self.expr(hi)
+                self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
+                t = self.type(obj)
+                self.emit({INTS: "bl _rt_ints_slice", TVEC: "bl _rt_tvec_slice", FVEC: "bl _rt_fvec_slice",
+                           STR: "bl _rt_str_slice"}.get(t, "bl _rt_list_slice"))
             case P.Field(obj=obj, name=name):
                 self.expr(obj)
                 t = self.type(obj)
@@ -2976,6 +3007,8 @@ class CodeGen(DataGen):
                 else:
                     self.load(where)
                     self.check_defined(node, "x0")
+                    if self.shares_tvec(node):
+                        self.emit("str xzr, [x0, #24]")  # tvec_t.unique = 0 (tern/rt_tvec.c)
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -3514,8 +3547,9 @@ class CodeGen(DataGen):
     # -- element assignment and parallel loops
 
     def set_index(self, obj, index, value):
-        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c)."""
-        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set"}.get(self.type(obj), "_rt_list_set")
+        """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c). For a tvec variable
+        rt_tvec_set returns the tvec to store back into it (copy-on-write, see tvec_borrows)."""
+        fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set", TVEC: "_rt_tvec_set"}.get(self.type(obj), "_rt_list_set")
         if self.simple(obj) and self.simple(index) and not self.mutates(value):
             self.expr(value)
             self.emit("mov x2, x0")
@@ -3531,6 +3565,8 @@ class CodeGen(DataGen):
             self.expr(value)
             self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
         self.emit(f"bl {fn}")
+        if self.type(obj) == TVEC:
+            self.store(self.resolve(obj.name))
 
     def par_for(self, s):
         """Snapshot the outside variables the body reads into a context array on the stack, then
@@ -3659,6 +3695,9 @@ class CodeGen(DataGen):
                 if name == "tvec_dot":
                     array_uses.update(id(a) for a in n.args)
         for n in nodes:
+            if isinstance(n, P.SetIndex) and self.type(n.obj) == TVEC:  # copy-on-write may allocate
+                fail(f"{where(n)}tvec element assignment is not supported in the body", n.pos)
+        for n in nodes:
             if id(n) not in self.ck.types or id(n) in fn_names:
                 continue
             t = self.type(n)
@@ -3706,6 +3745,44 @@ def compile_source(src, path=None):
     gen = CodeGen(checker)
     gen.path = path
     return gen.program(prog)
+
+
+# Builtins that read a tvec argument without keeping a reference to it.
+BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
+                      "tvec_any"}
+
+
+def tvec_borrows(prog, checker):
+    """Copy-on-write for `v[i] = t` on tvecs (value semantics). rt_tvec_set copies the planes
+    unless the tvec is marked unique, and marks the copy it stores into v unique: then v's cell
+    holds the only reference to it. Every load of such a variable that may keep a reference
+    (`let w = v`, `-v` (shares planes), passing / returning / storing v, ...) clears the mark, so
+    the next write copies again. Loads that only read (v[i], v[a..b], & | == != rot, len, print,
+    tvec_*) don't. Returns (names that are element-assignment targets: only their loads need
+    the clear, ids of the borrowing Name nodes)."""
+    targets, borrowed, bound = set(), set(), set()
+    nodes = list(walk(prog))
+    for n in nodes:
+        if isinstance(n, (P.Let, P.PVar)):
+            bound.add(n.name)
+        elif isinstance(n, P.Func):
+            bound.update([n.name, *n.params])
+    for n in nodes:
+        reads = []
+        if isinstance(n, P.SetIndex) and isinstance(n.obj, P.Name):
+            targets.add(n.obj.name)
+            reads = [n.obj]
+        elif isinstance(n, (P.Index, P.Slice)):
+            reads = [n.obj]
+        elif isinstance(n, P.Binary):
+            reads = [n.left, n.right]
+        elif isinstance(n, P.Unary) and n.op == "rot":
+            reads = [n.operand]
+        elif (isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name in BORROWING_BUILTINS
+              and n.func.name not in checker.funcs and n.func.name not in bound):
+            reads = n.args
+        borrowed.update(id(r) for r in reads if isinstance(r, P.Name))
+    return targets, borrowed
 
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)

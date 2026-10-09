@@ -278,7 +278,11 @@ class Interpreter:
                                     f"got {type_name(v)}", pos)
                 env.vars[name] = v
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
-                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+                target = self.eval(obj, env)
+                if isinstance(target, tvec.TVec):  # value semantics: rebind the variable to a new tvec
+                    self.set_tvec(obj, target, self.eval(index, env), self.eval(value, env), env, pos)
+                else:
+                    self.set_index(target, self.eval(index, env), self.eval(value, env), pos)
             case P.ParFor():
                 self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
@@ -475,13 +479,61 @@ class Interpreter:
             items = obj.data
         elif isinstance(obj, list):
             items = obj
-        elif isinstance(obj, tvec.TVec):
-            raise TernError("tvec values are immutable; element assignment is not supported", pos)
         else:
             raise TernError(f"cannot index {type_name(obj)}", pos)
         if not 0 <= i < len(items):
             raise TernError(f"index {i} out of range for length {len(items)}", pos)
         items[i] = v
+
+    def set_tvec(self, obj, v, i, t, env, pos):
+        """v[i] = t on a tvec variable: tvecs are values, so this rebinds the variable to a copy that
+        differs at i; every other variable (w after `let w = v`, `-v`, ...) keeps the old value."""
+        if not isinstance(obj, P.Name):
+            raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
+        if self.in_parallel:
+            raise TernError("parallel for: tvec element assignment is not supported in the body", pos)
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if not isinstance(t, Trit):
+            raise TernError(f"cannot store {type_name(t)} in tvec", pos)
+        try:
+            new = tvec.with_(v, i, t)
+        except TernError as e:
+            raise TernError(str(e), pos) from None
+        env.lookup(obj.name, pos).vars[obj.name] = new
+
+    def slice(self, obj, lo, hi, pos):
+        """obj[lo..hi]: half-open, 0 <= lo <= hi <= len, a new value of the same type (a shallow copy
+        for lists); strings slice UTF-8 bytes and both ends must be character boundaries."""
+        for v in (lo, hi):
+            if type(v) is not int:
+                raise TernError(f"slice bounds must be ints, got {type_name(v)}", pos)
+        if isinstance(obj, str):
+            b = obj.encode()
+            n = len(b)
+        elif isinstance(obj, tvec.TVec):
+            n = obj.len
+        elif isinstance(obj, tensors.IntVector):
+            n = len(obj.values)
+        elif isinstance(obj, tensors.FloatVector):
+            n = len(obj.data)
+        elif isinstance(obj, list):
+            n = len(obj)
+        else:
+            raise TernError(f"cannot slice {type_name(obj)}", pos)
+        if not 0 <= lo <= hi <= n:
+            raise TernError(f"slice {lo}..{hi} out of range for length {n}", pos)
+        if isinstance(obj, str):
+            if not (stdlib._boundary(b, lo) and stdlib._boundary(b, hi)):
+                raise TernError(f"slice {lo}..{hi} is not on a UTF-8 character boundary", pos)
+            return b[lo:hi].decode()
+        if isinstance(obj, tvec.TVec):
+            return tvec.slice_(obj, lo, hi)
+        if isinstance(obj, tensors.IntVector):
+            return tensors.IntVector(obj.values[lo:hi])
+        if isinstance(obj, tensors.FloatVector):
+            return tensors.FloatVector(obj.data[lo:hi].copy())
+        return obj[lo:hi]
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -518,6 +570,8 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                return self.slice(self.eval(obj, env), self.eval(lo, env), self.eval(hi, env), pos)
             case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
                 f = self.eval(func, env)
                 if not isinstance(f, Function):
