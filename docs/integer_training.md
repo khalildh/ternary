@@ -157,6 +157,7 @@ types (`RECORDS` in `tern/compiler.py`).
 | `iattn_probs(Q, K, A, D, T, n_heads)` | ints B·H·T·T (Q15) | recomputed probabilities from the tape (A = the `iattn`), 0 above the diagonal; layout (b, h, t, t') |
 | `ihead_seq(M, h)` | ints N·V (Q16) | tied head per row; multi-core |
 | `iloss_seq(logits, targets)` | `iloss {loss: ints N, lmx: ints N, lsum: ints N, dlogits: ints N·V}` | integer cross-entropy |
+| `ihead_loss(M, h, targets)` | `iloss` | `iloss_seq(ihead_seq(M, h), targets)` fused: on the GPU the logits never leave it (docs/gpu_training.md) |
 | `save_ragged(path, list of ints)` | unit | 1-D int64 `.npy`: [n, len_0 … len_{n−1}, data…] (`intops_train.load_ragged`) |
 
 `isilu`, `imul`, `iadd` of the decode path are elementwise and work on whole sequences as is.

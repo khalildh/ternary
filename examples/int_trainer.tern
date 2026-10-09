@@ -222,7 +222,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             x = iadd(x, ibitlinear_seq(L.down, inorm_seq(g, L.mlp_subln)))
             l = l + 1
         }
-        return sum(iloss_seq(ihead_seq(M, inorm_seq(x, M.norm)), tgt).loss)
+        return sum(ihead_loss(M, inorm_seq(x, M.norm), tgt).loss)
     }
 
     fn evaluate() {
@@ -483,7 +483,7 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             l = l + 1
         }
         let hf = inorm_seq(x, M.norm)
-        let loss = iloss_seq(ihead_seq(M, hf), bt[1])
+        let loss = ihead_loss(M, hf, bt[1])
         let loss_sum = sum(loss.loss)
 
         # backward

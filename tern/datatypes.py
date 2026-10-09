@@ -50,8 +50,10 @@ PRELUDE_FILE = "<prelude>"  # the file name prelude positions carry (errors in i
 
 
 def library_pos(pos):
-    """Is pos in the prelude or a std module (tern/std)? Errors there are reported at the user's call."""
-    return len(pos) > 2 and (pos[2] == PRELUDE_FILE or str(pos[2]).startswith("tern/std/"))
+    """Is pos in the prelude or a std module (tern/std), or the call inside a builtin's function value
+    (compiler.builtin_values: (line, col, file, "builtin value"))? Errors there are reported at the
+    user's call."""
+    return len(pos) > 3 or len(pos) > 2 and (pos[2] == PRELUDE_FILE or str(pos[2]).startswith("tern/std/"))
 
 
 def short(name):

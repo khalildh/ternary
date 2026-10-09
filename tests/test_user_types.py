@@ -502,7 +502,7 @@ TYPE_ERRORS = [
     ("type P = { x: int, y: int }\nprint(P { x: 1 })", "P literal is missing y", True),
     ("type P = { x: int }\nprint(P { x: 1 }.y)", "P has no field 'y'", True),
     ("print((1, 2).2)", "tuple index 2 out of range for length 2", True),
-    ("type P = { xs: list[int] }\nprint(P { xs: [] })", "print is not defined on list[int] (in P)", False),
+    ("type P = { fs: list[fn(int) -> int] }\nprint(P { fs: [] })", "print is not defined on fn(int) -> int (in list[fn(int) -> int])", False),
     ("fn f(x) { return x }\nprint(Some(f) == None)", "'==' is not defined on fn(", False),
     ("print(Some(1) < Some(2))", "'<' is not defined on Option[int]", True),
     ("print(Some(1, 2))", "Some() takes 1 arguments, got 2", True),

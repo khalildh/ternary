@@ -5,6 +5,9 @@
   the interpreter, on awkward shapes (not multiples of the 64-row / 3-column / 16-token tiles);
 - the fused attention kernels (iattend_seq, iattn_bwd; tern/metal/iattn.metal) on awkward shapes and
   edge values: TERN_DEVICE=gpu == auto == cpu == the interpreter, saturation counts included;
+- the head and loss kernels (ihead_seq, the fused ihead_loss, ihead_bwd; tern/metal/ihead.metal) on
+  awkward shapes and edge values (saturated logits, targets 0 and V - 1, the int64 fallback of
+  ihead_bwd), and ihead_bwd's range errors in the CPU's order;
 - the tern-written GPU ops (examples/int_gpu.tern: gpu parallel for) == the C builtins;
 - the bit builtins (bit_and / bit_or / bit_xor / bit_shl / bit_shr): interpreter == compiled CPU ==
   GPU on edge values, and the GPU multiply's fast path;
@@ -60,7 +63,7 @@ def test_routed_builtins_bit_exact(tmp_path, dims, T):
     cpu, _ = run(exe, tmp_path / "m.npz", T, TERN_DEVICE="cpu")
     gpu, log = run(exe, tmp_path / "m.npz", T, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
     assert cpu.count("\n") == 16 and gpu == cpu
-    for what in ("tern: gemm", "tern: gemm (batched)", "tern: matmul ", "tern: matmul_t"):
+    for what in ("tern: gemm", "tern: ihead_seq", "tern: ihead_bwd", "tern: matmul ", "tern: matmul_t"):
         assert what in log, what  # the products really ran on the GPU
     assert interp(src, tmp_path / "m.npz", T) == cpu
 
@@ -172,6 +175,8 @@ def test_micro_training_gpu_bit_identical(tmp_path, err_dw):
                        env={**os.environ, "TERN_DEVICE": "gpu", "TERN_METAL_LOG": "1"})
     assert r.returncode == 0, r.stderr
     assert "tern: iattend_seq" in r.stderr and "tern: iattn_bwd" in r.stderr and "out of range" not in r.stderr
+    # and the fused head + loss and the head backward (tern/metal/ihead.metal), without the int64 fallback
+    assert "tern: ihead_loss" in r.stderr and "tern: ihead_bwd" in r.stderr and "tern: gemm (batched)" not in r.stderr
 
 
 # The fused attention kernels (tern/metal/iattn.metal): B, T, D, H, mode (tests/gpu_attn.tern). T not a
@@ -206,3 +211,85 @@ def test_attention_kernels_bit_exact(attn_exe, shape):
     assert auto == cpu
     if B * T * D <= 10000:
         assert interp(ROOT / "tests" / "gpu_attn.tern", *shape) == cpu
+
+
+# The head and the loss (tern/metal/ihead.metal): ihead_seq, the fused ihead_loss (== iloss_seq of
+# ihead_seq) and ihead_bwd (the float-split products) on awkward shapes (vocab 40, 67, 131; N not a
+# multiple of the 64-row tiles), and on edge values: int8 extremes, targets 0 and V - 1, and with
+# embedding scales 2^18 times larger, logits saturated at int32 and ihead_bwd's terms beyond the
+# split range (its int64 fallback); D > 1024 with head dot products beyond 2^24 (the float sums are
+# flushed into int32 mid-row). TERN_DEVICE=gpu == auto == cpu == the interpreter.
+HEAD_SHAPES = [((40, 64, 4, 176), 5, 0), ((67, 40, 4, 52), 77, 0), ((131, 24, 2, 70), 130, 0), ((67, 40, 4, 52), 77, 1),
+               ((131, 24, 2, 70), 64, 1), ((40, 64, 4, 176), 130, 2), ((131, 24, 2, 70), 77, 2),
+               ((67, 1056, 8, 64), 70, 0), ((131, 1056, 8, 64), 33, 3),  # D > 1024: float sums flushed mid-row
+               ((67, 40, 4, 52), 77, 4)]  # ihead_bwd's terms near the top of the split range (~2^37)
+
+
+@pytest.fixture(scope="module")
+def head_exe(tmp_path_factory):
+    src = ROOT / "tests" / "gpu_head_loss.tern"
+    exe = tmp_path_factory.mktemp("head") / "head"
+    build(src.read_text(), str(exe), str(src))
+    return exe
+
+
+@pytest.mark.parametrize("dims,N,mode", HEAD_SHAPES)
+def test_head_loss_kernels_bit_exact(head_exe, tmp_path, dims, N, mode):
+    vocab, dim, heads, ffn = dims
+    m = I.init_model(vocab, dim, 1, heads, ffn, seed=N)
+    if mode == 2:
+        m["embed.scale"] = m["embed.scale"] << 18
+    if mode == 4:
+        m["embed.scale"] = m["embed.scale"] << 7
+    if mode == 3:  # with rows of +-127 activations: |dot products| > 2^24 with odd partial sums
+        m["embed.q"][0] = np.where(np.arange(dim) % 8 == 0, 127, 126)
+        m["embed.q"][1] = -128
+        m["embed.scale"][:2] = 1 << 25  # logits ~ 4 dot: unsaturated, every unit of dot visible
+    np.savez(tmp_path / "m.npz", **m)
+    args = (tmp_path / "m.npz", N, {0: 0, 1: 1, 2: 1, 3: 2, 4: 1}[mode])
+    cpu, _ = run(head_exe, *args, TERN_DEVICE="cpu")
+    gpu, log = run(head_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
+    assert gpu == cpu and cpu.count("\n") == 10, cpu
+    assert "fused == unfused true true true true" in cpu
+    for what in ("tern: ihead_seq", "tern: ihead_loss", "tern: ihead_bwd"):
+        assert what in log, what  # the kernels really ran
+    rng = [int(v) for v in cpu.splitlines()[1].split()[2:]]
+    if mode == 2:  # saturated logits; ihead_bwd's products were redone by the int64 kernels
+        assert rng == [-2**31, 2**31 - 1] and "tern: gemm (batched)" in log
+    else:
+        assert max(map(abs, rng)) < 2**31 - 1 and "tern: gemm (batched)" not in log
+    assert run(head_exe, *args, TERN_DEVICE="auto")[0] == cpu
+    assert interp(ROOT / "tests" / "gpu_head_loss.tern", *args) == cpu
+
+
+BWD_RANGE = """
+let M = load_imodel("{m}")
+let D = len(M.norm)
+let V = 67
+let N = 77
+let q = ints_zeros(N * D)
+let a = ints_zeros(N)
+let dl = ints_zeros(N * V)
+dl[N * V - 2] = {dl}
+q[5] = {q}
+let hb = ihead_bwd(M, q, a, dl)
+print(len(hb.a))
+"""
+
+
+@pytest.mark.parametrize("dl,q,msg", [(2**31, 0, "dlogits int32"), (-2**31, 0, "dlogits int32"),
+                                      (2**31 - 1, 0, None), (2**31, 128, "dlogits int32"),
+                                      (0, 128, "activations must be int8")])
+def test_head_bwd_range_errors(tmp_path, dl, q, msg):
+    """ihead_bwd's range errors on the GPU (the kernels flag the dlogits): same errors, same order."""
+    np.savez(tmp_path / "m.npz", **I.init_model(67, 40, 1, 4, 52, seed=1))
+    src = tmp_path / "bwd.tern"
+    src.write_text(BWD_RANGE.format(m=tmp_path / "m.npz", dl=dl, q=q))
+    exe = tmp_path / "bwd"
+    build(src.read_text(), str(exe), str(src))
+    for device in ("cpu", "gpu"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "TERN_DEVICE": device})
+        if msg is None:
+            assert r.returncode == 0 and r.stdout == "3080\n", (device, r.stderr)
+        else:
+            assert r.returncode != 0 and msg in r.stderr, (device, r.stderr)

@@ -96,25 +96,51 @@ __attribute__((noinline)) void rt_error(const char *msg) {
     report(error_pos(__builtin_frame_address(0)), msg);
 }
 
-// Stack overflow on the main thread (deep recursion): a SIGSEGV / SIGBUS just below the stack,
-// handled on an alternate stack, becomes the interpreter's error "stack overflow (recursion too
-// deep)" instead of a bare crash. Any other fault keeps the default action.
+// Stack overflow (deep recursion) on any thread: a SIGSEGV / SIGBUS just below the faulting
+// thread's stack, handled on that thread's alternate stack, becomes the interpreter's error
+// "stack overflow (recursion too deep)" instead of a bare crash. The main thread gets its
+// alternate stack here; spawned tasks (tern/rt_conc.c) and parallel-loop workers (tern/rt_par.c)
+// call rt_thread_overflow_guard() first (sigaltstack is per thread). Any other fault keeps the
+// default action.
 #define STACK_OVERFLOW_MSG "stack overflow (recursion too deep)"
-static char *main_stack_lo;
+#define ALT_STACK_SIZE ((size_t)64 << 10)
 
 static void on_fault(int sig, siginfo_t *info, void *ctx) {
     (void)ctx;
     char *a = (char *)info->si_addr;
-    if (main_stack_lo && a >= main_stack_lo - (1 << 20) && a < main_stack_lo + (64 << 10) &&
-        pthread_main_np())
-        report(NULL, STACK_OVERFLOW_MSG);
+    pthread_t t = pthread_self();  // the faulting thread: its stack bounds
+    char *lo = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+    if (a >= lo - (1 << 20) && a < lo + (64 << 10)) report(NULL, STACK_OVERFLOW_MSG);
     signal(sig, SIG_DFL);  // not an overflow: fault again with the default action
 }
 
+static pthread_key_t alt_key;  // a thread's malloc'd alternate stack, freed when the thread exits
+
+static void free_alt_stack(void *p) {
+    stack_t ss = {.ss_flags = SS_DISABLE};
+    sigaltstack(&ss, NULL);
+    free(p);
+}
+
+// Give the calling thread an alternate signal stack, once, so on_fault can run when its own
+// stack is exhausted.
+void rt_thread_overflow_guard(void) {
+    static __thread int guarded;
+    if (guarded) return;
+    guarded = 1;
+    void *alt = malloc(ALT_STACK_SIZE);
+    if (!alt) return;
+    stack_t ss = {.ss_sp = alt, .ss_size = ALT_STACK_SIZE, .ss_flags = 0};
+    if (sigaltstack(&ss, NULL)) {
+        free(alt);
+        return;
+    }
+    pthread_setspecific(alt_key, alt);
+}
+
 __attribute__((constructor)) static void install_overflow_handler(void) {
-    pthread_t t = pthread_self();
-    main_stack_lo = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
-    static char alt[64 << 10];
+    pthread_key_create(&alt_key, free_alt_stack);
+    static char alt[ALT_STACK_SIZE];
     stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0};
     sigaltstack(&ss, NULL);
     struct sigaction sa = {0};
@@ -578,6 +604,44 @@ void rt_print_ints(const ints_t *x) {
 typedef struct { int64_t len; double *v; } fvec_t;
 typedef struct { int64_t rows, cols; double *v; float *f; } fmat_t;  // f: f32 storage (v NULL) when the file is f32
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
+
+// Lists, maps and sets as print / str show them (the interpreter's runtime.show and
+// maps.TMap): `[a, b]`, `{k: v, ...}`, `{k, ...}`, each item printed by the compiler's printer
+// for its type (strings inside quoted). Printing never allocates.
+typedef void (*printer_t)(int64_t);
+
+void rt_print_str_quoted(const char *s) {
+    putchar('"');
+    fputs(s, stdout);
+    putchar('"');
+}
+
+void rt_print_list(const list_t *l, printer_t p) {
+    putchar('[');
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) fputs(", ", stdout);
+        p(l->items[i]);
+    }
+    putchar(']');
+}
+
+// The std Map record's entries (tern/std/map.tern): parallel lists in insertion order, a dead
+// (removed) entry has hash -1. pv NULL: a set (no values).
+void rt_print_entries(const list_t *keys, const list_t *vals, const list_t *hashes, printer_t pk, printer_t pv) {
+    putchar('{');
+    int first = 1;
+    for (int64_t i = 0; i < keys->len; i++) {
+        if (hashes->items[i] < 0) continue;
+        if (!first) fputs(", ", stdout);
+        first = 0;
+        pk(keys->items[i]);
+        if (pv) {
+            fputs(": ", stdout);
+            pv(vals->items[i]);
+        }
+    }
+    putchar('}');
+}
 typedef struct { trits_t *w; double scale; } bitlinear_t;
 typedef struct { ints_t *ints; double scale; } quant_t;
 // Field order must match RECORDS in tern/compiler.py.

@@ -35,10 +35,14 @@ void rt_gc_leave_safe(void);
 void *rt_gc_thread_new(void *root);
 void rt_gc_thread_start(void *rec);
 void rt_gc_thread_exit(void);
+void rt_thread_overflow_guard(void);
+int64_t rt_rng_child(uint64_t *s);  // tern/rt_std.c: per-task random generators
+void rt_rng_enter(void *r);
 
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
 
 #define TASK_STACK ((size_t)16 << 20)
+#define TASK_GUARD ((size_t)64 << 10)  // below the stack: a deep recursion faults here (tern/rt.c on_fault)
 
 // x0 = closure {code, captured boxes...}, x1 = the 8 argument slots. Calls code with the
 // closure in x15 and the arguments in x0..x7, as compiled tern code calls a function value.
@@ -129,10 +133,15 @@ typedef struct {
     pthread_cond_t cv;
     int64_t closure, args[8], result, done;
     void *rec;  // the thread's record in the collector (while it runs)
+    uint64_t rng[4];  // the task's random generator state, derived at spawn (rt_rng_child)
+    int64_t rng_ready;
 } task_t;
 
 static void *task_main(void *arg) {
     task_t *t = arg;
+    rt_thread_overflow_guard();  // a stack overflow reports "stack overflow (recursion too deep)"
+    struct { uint64_t s[4]; int64_t ready, spawns; } rng = {{t->rng[0], t->rng[1], t->rng[2], t->rng[3]}, t->rng_ready, 0};
+    rt_rng_enter(&rng);  // as rng_t in tern/rt_std.c
     rt_gc_thread_start(t->rec);
     int64_t r = rt_call_closure(t->closure, t->args);
     pthread_mutex_lock(&t->m);
@@ -151,6 +160,7 @@ task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int
     int n = (int)spec[0];
     task_t *t = rt_alloc(sizeof *t);
     t->closure = closure;
+    t->rng_ready = rt_rng_child(t->rng);
     for (int i = 0; i < n; i++) t->args[i] = copy(args[i], (const int64_t *)spec[1 + i]);
     pthread_mutex_init(&t->m, NULL);
     pthread_cond_init(&t->cv, NULL);
@@ -159,6 +169,7 @@ task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&attr, TASK_STACK);
+    pthread_attr_setguardsize(&attr, TASK_GUARD);
     pthread_t th;
     if (pthread_create(&th, &attr, task_main, t)) rt_error("spawn: cannot start a thread");
     pthread_attr_destroy(&attr);
