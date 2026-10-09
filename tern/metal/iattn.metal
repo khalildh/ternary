@@ -6,8 +6,8 @@
 //   s    = rshr(q.k * isq, 21)                       scores (Q16), int64
 //   m, S = max_u s, sum_u iexp(s - m)                row statistics over u <= t
 //   p    = ((iexp(s - m) << 15) + (S >> 1)) / S      probabilities (Q15), exact division
-//   out  = sat32(rshr(sum_u p v, 10))                forward
-//   dP   = sat32(rshr(dO.v, 11)) (counted), rd = rshr(sum_u p dP, 15)
+//   out  = sat(rshr(sum_u p v, 10), 32)              forward (int32 range)
+//   dP   = sat32(rshr(dO.v, 11)) (counted), rd = rshr(sum_u p dP, 15)     sat32: +-(2^31 - 1)
 //   dS   = rshr(rshr(p (dP - rd), 15) * isq, 15)
 //   dQ   = sat32(rshr(sum_u dS k, 11)), dK = sat32(rshr(sum_t dS q, 11)), dV = sat32(rshr(sum_t p dO, 15))
 // The sums are int64 sums of exact products (no wrap for int16 q, k, v and int32 dO, which the
@@ -37,7 +37,8 @@ struct attn_params {
 constant constexpr uint BQ = 16, BK = 16, NT = 256;
 constant constexpr long LN2_S = 45426, LMIN = -9223372036854775807L - 1;
 constant constexpr long EXP_C0 = 127494503, EXP_C1 = 515997870, EXP_C2 = 1070942615, EXP_C3 = 1073682383;
-constant constexpr long SAT_HI = 2147483647L, SAT_LO = -2147483648L;  // the CPU's satc / sat(v, 32)
+// gradients saturate symmetrically (rt_int_bwd.c satc: +-(2^31 - 1)); the forward output as sat(v, 32)
+constant constexpr long SAT_HI = 2147483647L, SAT_LO = -2147483647L;
 
 static inline long rshr(long v, uint s) { return s > 0 ? (v + (1L << (s - 1))) >> s : v; }
 
@@ -68,7 +69,8 @@ static inline long sat32(long v, thread uint &n) {
     if (v < SAT_LO) return n++, SAT_LO;
     return v;
 }
-static inline long sat32q(long v) { return clamp(v, SAT_LO, SAT_HI); }
+static inline long sat32q(long v) { return clamp(v, SAT_LO, SAT_HI); }  // as satc, not counted
+static inline long sat32f(long v) { return clamp(v, -2147483648L, 2147483647L); }  // forward: sat(v, 32)
 
 // 64-bit product of two int32 values
 static inline long wmul(int a, int b) { return as_type<long>(uint2(uint(a) * uint(b), uint(mulhi(a, b)))); }
@@ -192,7 +194,7 @@ kernel void attn_fwd(device const long *Q [[buffer(0)]], device const long *K [[
     if (t < p.T)
         for (uint k = 0; k < NA; k++) {
             uint d = j + BK * k;
-            if (d < p.hd) out[(base + t) * p.D + h * p.hd + d] = sat32q(rshr(acc[k], 10));
+            if (d < p.hd) out[(base + t) * p.D + h * p.hd + d] = sat32f(rshr(acc[k], 10));
         }
 }
 
