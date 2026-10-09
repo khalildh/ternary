@@ -157,11 +157,11 @@ fn bits(x) {                          # bit length of an int >= 0
 
 # ---------------------------------------------------------------- the state
 
-# acc: the 2-trit accumulators, levels -4..4, row-major like the weights' logical shape (the update reads
+# acc[0]: the 2-trit accumulators, levels -4..4, row-major like the weights' logical shape (the update reads
 # and rewrites all of them every step with arithmetic, so they are not packed; 1 byte per weight, as the
-# builtin's). s: t (steps), flips (total), rms_q (Q8), K, S of the last step, seed, c (the bias weight, Q32),
+# builtin's; a one-element list, so a step stores its new tensor without a copy). s: t (steps), flips (total), rms_q (Q8), K, S of the last step, seed, c (the bias weight, Q32),
 # then r2 (the running mean square, Q8, a wide value) in W_DIGITS digits.
-type TState = { acc: tensor[int8, 2], s: ints, rows: int, cols: int }
+type TState = { acc: list[tensor[int8, 2]], s: ints, rows: int, cols: int }
 let S_T = 0
 let S_FLIPS = 1
 let S_RMS = 2
@@ -174,7 +174,7 @@ let S_R2 = 7
 fn state(W: tensor[ptrit, 2], seed) -> TState {
     let s = ints_zeros(S_R2 + W_DIGITS)
     s[S_SEED] = seed
-    return TState { acc: zeros("int8", [shape(W)[0], shape(W)[1]]), s: s, rows: shape(W)[0], cols: shape(W)[1] }
+    return TState { acc: [zeros("int8", [shape(W)[0], shape(W)[1]])], s: s, rows: shape(W)[0], cols: shape(W)[1] }
 }
 
 fn r2_of(st: TState) {
@@ -227,7 +227,6 @@ fn params(st: TState, eta, gamma) {
 
 # One step of the update on W in place from the gradient G (rows, cols); returns the trits that moved.
 fn update(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma) -> int {
-    if tmax(tmax(G)) > HI32 | tmin(tmin(G)) < LO32 { panic("trit_update: gradient must fit int32") }
     return step(W, st, G, eta, gamma, "trit_update")
 }
 
@@ -256,15 +255,24 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
         panic(format("{}: state for {}x{}, weights {}x{}", what, R, C, shape(W)[0], shape(W)[1]))
     }
     if shape(G)[0] != R | shape(G)[1] != C {
-        panic(format("{}: gradient length {}, expected {}", what, shape(G)[0] * shape(G)[1], R * C))
+        panic(format("{}: a gradient of shape {} for weights {}", what, shape(G), [R, C]))
     }
     if R * C >= 1073741824 { panic(format("{}: more than 2^30 weights", what)) }
-    # sum of G^2 (each < 2^62) as hi * 2^32 + lo: two exact int64 sums
+    # m: max |G| (as max(G, -1 - G): G must be in [-2^31, 2^31)); the sum of G^2 as hi * 2^32 + lo: exact int64
+    # sums of each row's G^2 when they fit (m^2 C < 2^62: the usual case), else of each G^2's two halves
     let hi = 0
     let lo = 0
     if R * C > 0 {
-        hi = tsum(tsum(floordiv(G * G, P32)))
-        lo = tsum(tsum(G * G - shl(floordiv(G * G, P32), 32)))
+        let m = tmax(tmax(min(max(G, -1 - G), P32)))          # (bounded: no int64 value wraps into an int)
+        if m > HI32 { panic(format("{}: gradient must fit int32", what)) }
+        if m * m < 4611686018427387904 / C {
+            let rows = tsum(G * G)
+            hi = tsum(floordiv(rows, P32))
+            lo = tsum(rows - shl(floordiv(rows, P32), 32))
+        } else {
+            hi = tsum(tsum(floordiv(G * G, P32)))
+            lo = tsum(tsum(G * G - shl(floordiv(G * G, P32), 32)))
+        }
     }
     let sumsq = w_add(w_shl(w_of(hi), 32), w_of(lo))
     let s = st.s
@@ -279,15 +287,17 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     let flips = 0
     if R * C > 0 {
         let w = cast(W, "trit")
-        # u: the decayed accumulator plus the normalized pressure, Q16 levels (int32)
-        let u = cast(clamp(cast(st.acc, "int64") * (ONE - gamma) + clamp(rshr(G * K - h, S), LO32, HI32), LO32, HI32),
-                     "int32")
+        # u: the decayed accumulator plus the normalized pressure, Q16 levels: sat32(A (1 - gamma) + floor(G K / 2^S)).
+        # (The builtin saturates the pressure to int32 first: with |A (1 - gamma)| <= 2^18 that changes u only where
+        # |u| > 2^30, far beyond the threshold (2) and the accumulator's clip (4): the same trits and levels.)
+        let u = cast(clamp(cast(st.acc[0], "int64") * (ONE - gamma) + rshr(G * K - h, S), LO32, HI32), "int32")
         let nt = w - (gt(u, TH) - lt(u, -TH))         # trits saturate: clip(w - d, -1, 1)
         flips = tsum(tsum(cast(ne(nt, w), "int64")))
-        # reset where the trit moved, then stochastic rounding: floor((u + r) / 2^16), r = rand32 >> 16
-        assign(st.acc, cast(clamp(rshr(cast(where(ne(nt, w), 0, u), "int64") +
-                                       rshr(rand32([R, C], st.s[S_SEED], t) - 32768, 16) - 32768, 16), -4, 4),
-                            "int8"))
+        # reset where the trit moved, then stochastic rounding with r = rand32 >> 16:
+        # floor((u + floor(r / 2^16)) / 2^16) = floor((u 2^16 + r) / 2^32), clipped to -4..4
+        let acc = st.acc
+        acc[0] = cast(clamp(rshr(shl(cast(where(ne(nt, w), 0, u), "int64"), 16) + rand32([R, C], s[S_SEED], t) - P32 / 2,
+                                 32), -4, 4), "int8")
         assign(W, nt)
     }
     if t >= 2 { ema(st, sumsq) }
@@ -295,7 +305,7 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     return flips
 }
 
-fn acc_ints(st: TState) -> ints { return to_ints(st.acc) }
+fn acc_ints(st: TState) -> ints { return to_ints(st.acc[0]) }
 fn stats(st: TState) -> ints {
     let r = ints_zeros(5)
     for i in 0..5 { r[i] = st.s[i] }

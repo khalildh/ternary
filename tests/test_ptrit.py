@@ -1,0 +1,283 @@
+"""Packed trit tensors, dtype "ptrit" (docs/LANGUAGE.md §31, tern/README.md "Tensors"): stored in the matmul
+kernels' layout (3 trits per byte, rows interleaved in blocks of 64), read and written by the tensor ops.
+Interpreter == compiled for every element value and position at odd sizes (block and byte-group edges), views
+(rows, slices, transposes) and writes through them, assignment, conversions, sharing with the builtin `trits`
+values, `@` on the kernels, every thread count and device; and the integer trit update written with them
+(examples/trit_update.tern) == the builtin trit_update / trit_update_fused."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tern.compiler import build
+from test_tensors import compiled, interpret, native
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SHAPES = [(1, 1), (1, 5), (3, 1), (5, 7), (64, 3), (65, 4), (63, 66), (67, 130), (130, 67), (2, 200)]
+
+HELPERS = """
+fn rtrits(R, C, seed) -> tensor[trit, 2] { return cast(floordiv(rand32([R, C], seed, 1), 1431655766) - 1, "trit") }
+fn ri8(shape0, n, seed) { return cast(floordiv(rand32([shape0 * n], seed, 2), 16843009) - 128, "int8") }
+fn ck(t: tensor[int64, 2]) -> int {   # a position-sensitive checksum
+    let f = reshape(t, [-1])
+    return tsum(f * (rand32([len(f)], 99, 1) - 2147483648)) % 1000000007
+}
+fn eqi(a: ints, b: ints) {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+fn diff(p: tensor[ptrit, 2], d: tensor[trit, 2]) -> int {   # element by element, through p[i][j]
+    let n = 0
+    for i in 0..shape(d)[0] {
+        for j in 0..shape(d)[1] {
+            if p[i][j] != d[i][j] { n = n + 1 }
+        }
+    }
+    return n
+}
+"""
+
+
+def shape_block(R, C, k):
+    s = 10 * k + 1
+    lo, hi = R // 3, R - R // 3
+    j = C // 2
+    return f"""
+let d{k} = rtrits({R}, {C}, {s})
+let p{k} = cast(d{k}, "ptrit")
+print(shape(p{k}), len(p{k}), diff(p{k}, d{k}), to_ints(cast(p{k}, "int8")))
+let q{k} = transpose(p{k})
+let dq{k} = transpose(d{k})
+let nq{k} = 0
+for i in 0..{C} {{
+    for r in 0..{R} {{
+        if q{k}[i][r] != dq{k}[i][r] {{ nq{k} = nq{k} + 1 }}
+    }}
+}}
+print(nq{k}, cast(p{k}[{R - 1}], "int8") == cast(d{k}[{R - 1}], "int8"), cast(q{k}[{j}], "int8") == cast(dq{k}[{j}], "int8"))
+print(cast(p{k}[{lo}..{hi}], "int8") == cast(d{k}[{lo}..{hi}], "int8"), cast(q{k}[1..{C}], "int8") == cast(dq{k}[1..{C}], "int8"))
+# writes through views: an element of a transposed view, a row, a slice, a column (assign), a scalar fill
+q{k}[{j}][{R - 1}] = '-'
+dq{k}[{j}][{R - 1}] = '-'
+p{k}[{lo}] = tensor_of_row(d{k}, {R - 1 - lo})
+d{k}[{lo}] = d{k}[{R - 1 - lo}]
+assign(p{k}[{lo}..{hi}], rot(d{k}[{lo}..{hi}]))
+assign(d{k}[{lo}..{hi}], rot(d{k}[{lo}..{hi}]))
+assign(q{k}[{C - 1}], tensor_of_col(d{k}, 0))
+assign(dq{k}[{C - 1}], contiguous(dq{k}[0]))
+assign(q{k}[0..{(C + 1) // 2}], '+')
+assign(dq{k}[0..{(C + 1) // 2}], '+')
+print(diff(p{k}, d{k}), ck(cast(p{k}, "int64")) == ck(cast(d{k}, "int64")))
+# elementwise ops read the trits (trit results), mixed with dense trits
+print(cast(p{k} + d{k}, "int8") == cast(d{k} + d{k}, "int8"), cast(-p{k} & d{k}, "int8") == cast(-d{k} & d{k}, "int8"),
+      tsum(tsum(cast(abs(p{k}), "int64"))) == tsum(tsum(cast(abs(d{k}), "int64"))), cast(p{k}, "ptrit") == p{k})
+# @ on the packed matrix (W x, W^T e, x W^T, e W, W X, W^T E) against the dense trits
+let x{k} = ri8(1, {C}, {s})
+let e{k} = ri8(1, {R}, {s + 1})
+let X{k} = reshape(ri8(5, {C}, {s + 2}), [5, {C}])
+let E{k} = reshape(ri8(3, {R}, {s + 3}), [3, {R}])
+print(p{k} @ x{k} == d{k} @ x{k}, transpose(p{k}) @ e{k} == transpose(d{k}) @ e{k}, X{k} @ transpose(p{k}) == X{k} @ transpose(d{k}))
+print(E{k} @ p{k} == E{k} @ d{k}, p{k} @ transpose(X{k}) == d{k} @ transpose(X{k}), transpose(p{k}) @ transpose(E{k}) == transpose(d{k}) @ transpose(E{k}))
+print(cast(X{k} @ transpose(p{k}), "int16") == cast(X{k} @ transpose(d{k}), "int16"), x{k} @ transpose(p{k}) == x{k} @ transpose(d{k}),
+      p{k}[0..1] @ x{k} == d{k}[0..1] @ x{k}, cast(X{k}, "int64") @ transpose(p{k}) == X{k} @ transpose(d{k}))
+print(ck(X{k} @ transpose(p{k})), ck(E{k} @ p{k}))
+"""
+
+
+def program():
+    src = HELPERS + """
+fn tensor_of_row(d: tensor[trit, 2], i) -> tensor[ptrit, 1] { return cast(d[i], "ptrit") }
+fn tensor_of_col(d: tensor[trit, 2], j) -> tensor[trit, 1] { return contiguous(transpose(d)[j]) }
+"""
+    for k, (R, C) in enumerate(SHAPES):
+        src += shape_block(R, C, k)
+    # sharing with the builtin trits values: packed(w) and to_trits of a whole ptrit matrix are the same storage
+    src += """
+let w = to_trits(rtrits(70, 9, 5))
+let pw = packed(w)
+pw[69][8] = '+'
+pw[0][0] = '-'
+assign(transpose(pw)[4], '0')
+let back = to_trits(pw)
+print(eqi(trits_ints(w), trits_ints(back)), trits_ints(w)[0], trits_ints(w)[629], trits_ints(w)[4], trits_ints(w)[67 * 9 + 4])
+let mv = matvec(w, to_ints(ri8(1, 9, 3)))
+print(eqi(to_ints(pw @ ri8(1, 9, 3)), mv), eqi(to_ints(tensor_of(w)), to_ints(cast(pw, "int8"))))
+let part = to_trits(pw[1..70])   # a view: a copy
+pw[1][1] = rot(pw[1][1])
+print(trits_ints(part)[1] != trits_ints(w)[10])
+# construction, rank 1, printing, files
+let z = zeros("ptrit", [2, 3])
+z[1][2] = '+'
+let r1 = tensor(['+', '-', '0', '+'], "ptrit")
+r1[3] = '-'
+print(z, r1, cast(tensor([5, -7, 0], "int64"), "ptrit"), r1 @ tensor([1, 2, 3, 4], "int8"))
+save_tensor("ptrit_test.npy", pw)
+print(load_tensor("ptrit_test.npy", "ptrit", 2) == pw, cast(load_tensor("ptrit_test.npy", "trit", 2), "int8") == cast(pw, "int8"))
+"""
+    return src
+
+
+def run_both(src, tmp_path, envs=({},)):
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        want, code = interpret(src)
+        assert code == 0, want
+        outs = [compiled(src, tmp_path, env) for env in envs]
+    finally:
+        os.chdir(cwd)
+    return want, outs
+
+
+def test_ptrit_interpreter_checks(tmp_path, monkeypatch):
+    """the interpreter's own comparisons with dense trits all hold"""
+    monkeypatch.chdir(tmp_path)  # (save_tensor writes a scratch .npy)
+    out, code = interpret(program())
+    assert code == 0, out
+    lines = out.splitlines()
+    assert not any("false" in line for line in lines if not line.startswith("[")), out[-3000:]
+    for k, (R, C) in enumerate(SHAPES):  # no element differs, read or after the writes
+        assert lines[k * 9].startswith(f"[{R}, {C}] {R} 0 "), lines[k * 9][:80]
+
+
+@native
+def test_ptrit_compiled_equals_interpreter(tmp_path):
+    """every printed value, for 1, 2 and 8 threads"""
+    src = program()
+    want, outs = run_both(src, tmp_path, ({"TERN_THREADS": "1"}, {"TERN_THREADS": "2"}, {"TERN_THREADS": "8"}))
+    for got, code in outs:
+        assert code == 0, got
+        assert got == want
+
+
+@native
+def test_ptrit_matmul_gpu(tmp_path):
+    """@ on packed matrices on the GPU (the BitLinear kernels and the transposed walk on Metal) == CPU ==
+    interpreter, matrices large enough to route there with TERN_DEVICE=gpu"""
+    src = HELPERS + """
+let d = rtrits(300, 257, 1)
+let p = cast(d, "ptrit")
+let X = reshape(ri8(40, 257, 2), [40, 257])
+let E = reshape(ri8(40, 300, 3), [40, 300])
+print(ck(X @ transpose(p)), ck(E @ p), ck(p @ transpose(X)), ck(transpose(p) @ transpose(E)))
+print(X @ transpose(p) == X @ transpose(d), E @ p == E @ d, p @ ri8(1, 257, 4) == d @ ri8(1, 257, 4))
+"""
+    want, _ = interpret(src)
+    exe = tmp_path / "mm"
+    build(src, exe)
+    outs = {}
+    for dev in ("cpu", "gpu", "auto"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "TERN_DEVICE": dev, "TERN_METAL_LOG": "1"})
+        assert r.returncode == 0, r.stderr
+        outs[dev] = r
+    for dev, r in outs.items():
+        assert r.stdout == want, dev
+    assert "false" not in want
+    log = outs["gpu"].stderr
+    assert log.count("matmul") + log.count("tmm") >= 4, log[-2000:]
+
+
+def test_ptrit_errors():
+    for src, msg in [
+        ('let z = zeros("ptrit", [2, 3, 4])', "a ptrit tensor has rank 1 or 2"),
+        ('let p = cast(zeros("trit", [2]), "ptrit")\np[2] = \'+\'', "index 2 out of range"),
+        ('let p = zeros("ptrit", [2, 3])\nassign(p, zeros("trit", [3, 3]))', "does not fit"),
+    ]:
+        out, code = interpret(src)
+        assert code == 1 and msg in out, out
+
+
+# ---------------------------------------------------------------- the trit update written with ptrit tensors
+
+TU = """
+import trit_update as U
+
+fn rnd_trits(R, C, seed) -> tensor[trit, 2] { return cast(floordiv(rand32([R, C], seed, 1), 1431655766) - 1, "trit") }
+
+fn eq(a: ints, b: ints) {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+# gradients: a scale per step (1: the whole int32 range; a spike after small steps saturates the pressure)
+fn check(R, C, scales, fused) {
+    let w0 = rnd_trits(R, C, R * 7 + C)
+    let wb = to_trits(w0)
+    let wt = cast(w0, "ptrit")
+    let seed = 123456789 + R * 4294967296
+    let sb = train_state(wb, seed)
+    let st = U.state(wt, seed)
+    let ok = true
+    for t in 1..len(scales) + 1 {
+        let eta = 7864 * t
+        let gamma = 200 * t
+        let fb = 0
+        let ft = 0
+        if fused {
+            let T = 5 + t
+            let tau = cast(floordiv(rand32([T, R], 8, t), 1431655766) - 1, "trit")
+            let s = floordiv(rand32([T], 9, t), 8388608 * scales[t - 1]) - 256 / scales[t - 1]
+            let x = cast(floordiv(rand32([T, C], 10, t), 33554432) - 64, "int8")
+            fb = trit_update_fused(wb, sb, to_trits(tau), to_ints(s), to_ints(x), eta, gamma)
+            ft = U.update_fused(wt, st, tau, s, x, eta, gamma)
+        } else {
+            let G = (rand32([R, C], 77, t) - 2147483648) / scales[t - 1]
+            fb = trit_update(wb, sb, to_ints(G), eta, gamma)
+            ft = U.update(wt, st, G, eta, gamma)
+        }
+        ok = ok & fb == ft & eq(trits_ints(wb), to_ints(cast(wt, "int8"))) & eq(acc_ints(sb), U.acc_ints(st)) &
+             eq(train_stats(sb), U.stats(st))
+    }
+    print(R, C, fused, ok, U.stats(st))
+}
+
+check(5, 7, [1, 1, 1, 1], false)
+check(64, 3, [1000, 1000, 1000], false)
+check(130, 67, [30, 30, 30, 30, 30], false)
+check(1, 1, [1, 1, 1], false)
+check(100, 200, [100000000, 100000000, 100000000], false)
+check(66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false)
+check(65, 70, [1, 1, 2, 4], true)
+check(3, 300, [1, 8, 1], true)
+"""
+
+
+def test_trit_update_tern_equals_builtin_interpreter(monkeypatch):
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    out, code = interpret(TU)
+    assert code == 0, out
+    lines = out.splitlines()
+    assert len(lines) == 8 and all(" true <ints" in line for line in lines), out
+
+
+@native
+def test_trit_update_tern_equals_builtin_compiled(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    want, code = interpret(TU)
+    assert code == 0, want
+    for env in ({"TERN_THREADS": "1"}, {"TERN_THREADS": "8"}, {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}):
+        got, code = compiled(TU, tmp_path, env)
+        assert code == 0 and got == want, (env, got)
+
+
+def test_trit_update_errors(monkeypatch):
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    head = 'import trit_update as U\nlet w = zeros("ptrit", [2, 3])\nlet st = U.state(w, 1)\n'
+    for body, msg in [
+        ('U.update(w, st, tensor([[0, 0, 2147483648], [0, 0, 0]], "int64"), 1, 1)', "trit_update: gradient must fit int32"),
+        ('U.update(w, st, zeros("int64", [2, 3]), -1, 1)', "trit_update: eta must be in [0, 2^31)"),
+        ('U.update(w, st, zeros("int64", [2, 3]), 1, 65537)', "trit_update: gamma must be in [0, 65536]"),
+        ('U.update(w, st, zeros("int64", [3, 2]), 1, 1)', "trit_update: a gradient of shape [3, 2] for weights [2, 3]"),
+    ]:
+        out, code = interpret(head + body)
+        assert code == 1 and msg in out, out

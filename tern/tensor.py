@@ -852,7 +852,7 @@ def tensor_of(v):
     if isinstance(v, TS.FloatVector):
         return Tensor(v.data.astype(np.float64).copy(), "float64")
     if isinstance(v, TS.TritMatrix):
-        return Tensor(_trit_rows(v), "trit")
+        return Tensor(v.arr.copy() if v.arr is not None else _trit_rows(v), "trit")
     if isinstance(v, TVec):
         return Tensor(np.array([v.get(i) for i in range(v.len)], dtype=np.int8), "trit")
     from .interp import type_name as tn

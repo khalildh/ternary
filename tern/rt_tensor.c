@@ -1616,6 +1616,12 @@ static void copy_into(tensor_t *dst, const tensor_t *v, const char *what) {
 // the same into a ptrit view (v: trit values, already decoded)
 static void pk_assign(tensor_t *t, const tensor_t *v, const char *what) {
     fit_check(t, v, what);
+    if (pk_whole(t) && v->dtype == D_TRIT && v->rank == 2 && v->shape[0] == t->shape[0] && v->shape[1] == t->shape[1] &&
+        contiguous(v)) {  // the whole matrix from dense trits: encoded straight from them
+        pk_encode(t->buf->pk, (const int8_t *)v->data);
+        t->buf->version++;
+        return;
+    }
     tensor_t *full = t_new(D_TRIT, t->rank, t->shape, 0);
     copy_into(full, v, what);
     const trits_t *w = t->buf->pk;

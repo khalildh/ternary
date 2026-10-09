@@ -3,10 +3,10 @@
 # It prints the same step / eval lines and saves the same model and trit-update states, bit for bit
 # (phase2/check_train_int.py exact --prog tensor; tests/test_train_int_tensor.py).
 #
+# The trit update is tern code too (examples/trit_update.tern): the weights are ptrit tensors (packed(w):
+# the builtin model's own kernel-layout storage, updated in place), the 2-trit accumulators int8 tensors.
+#
 # What stays a builtin, and why:
-# - trit_update / trit_update_fused (and train_state): the trit update keeps per-weight 2-trit
-#   accumulators and a normalizer (u128 sums) in an opaque state with a NEON kernel; it gets the
-#   tensor gradient G as ints (to_ints).
 # - param_update / pstate (integer SR rule for embedding, gains, scales; or the sign-SGD placeholder):
 #   per-row normalizers with 128-bit sums, row rescaling of the embedding; it gets ints.
 # - load_u16 / u16_len (token windows), load_imodel / save_imodel / iembed_get / iembed_put /
@@ -15,6 +15,7 @@
 # Arguments: model cfg train.bin valid.bin dsilu out_model out_state (as examples/train_int.tern)
 
 import int_tensor as I
+import trit_update as U
 
 let argv = args()
 fn arg(i, default) {
@@ -112,10 +113,16 @@ for l0 in 0..NL {
     }
 }
 
-# one integer trit-update state per BitLinear, seeded per tensor (layer l, site j)
+# one integer trit-update state per BitLinear, seeded per tensor (layer l, site j); PW: its trits as a ptrit
+# tensor sharing the builtin model's storage (the update writes them in place, the builtins see it)
+let PW = []
 let states = []
 for l in 0..NL {
-    for j in 0..7 { push(states, train_state(lin_of(M.layers[l], j).w, SEED + (2 + 7 * l + j) * P32)) }
+    for j in 0..7 {
+        let w = packed(lin_of(M.layers[l], j).w)
+        push(PW, w)
+        push(states, U.state(w, SEED + (2 + 7 * l + j) * P32))
+    }
 }
 
 # the tensor view of the model (rebuilt after every update) and the batch constants
@@ -173,7 +180,7 @@ let NONE64 = zeros("int64", [0, 0])
 # The BitLinears js of layer i on one input h, with output gradients dys (q k v; gate up; o; down): each one's
 # backward (dx with the weights before the update, then the trit update), their dx summed (saturating) in
 # order. With TERN_DEVICE=gpu / auto the fused GPU backward (error quantizers, dx with its rescale, the sum,
-# the int8 weight gradient as ints for trit_update) when it takes the sizes; its sums stay int64.
+# the int8 weight gradient as ints for the trit update) when it takes the sizes; its sums stay int64.
 fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[int32, 2] {
     let acc = NONE64                         # the GPU's running sum (int64)
     let acc32 = NONE32                       # the tensor ops' (int32)
@@ -197,12 +204,13 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
                 acc = G.dx
                 I.SAT[0] = I.SAT[0] + G.sat
                 c = lap(6, c)
+                let W = PW[site]
                 if ERR_DW == 0 {
-                    flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+                    flips = flips + U.update(W, states[site], reshape(tensor_of(G.dw), [shape(W)[0], shape(W)[1]]), eta,
+                                             gamma)
                 } else {
                     let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
-                    flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta,
-                                                      gamma)
+                    flips = flips + U.update_fused(W, states[site], tau, s, h.q, eta, gamma)
                 }
                 lap(7, c)
             }
@@ -216,14 +224,14 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
             if ERR_DW == 0 {
                 let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
                 c = lap(6, c)
-                flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
+                flips = flips + U.update(PW[site], states[site], gw, eta, gamma)
                 dxl = d
             } else {
                 let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
                 dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                 c = lap(6, c)
-                flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
+                flips = flips + U.update_fused(PW[site], states[site], tau, s, h.q, eta, gamma)
             }
             c = lap(7, c)
             if len(acc32) > 0 { dxl = I.addc(acc32, dxl) }
@@ -465,7 +473,7 @@ if env("TERN_TPROF") == "1" {
 save_imodel(out_model, M)
 let st = []
 for s in 0..len(states) {
-    push(st, acc_ints(states[s]))
-    push(st, train_stats(states[s]))
+    push(st, U.acc_ints(states[s]))
+    push(st, U.stats(states[s]))
 }
 save_ragged(out_state, st)
