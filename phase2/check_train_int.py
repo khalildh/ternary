@@ -187,7 +187,7 @@ def cmd_train(a):
     m = I.init_model(a.vocab, c["dim"], c["n_layers"], c["n_heads"], c["ffn_dim"], a.seed)
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
-              err_dw=a.err_dw)
+              err_dw=a.err_dw, params=a.params, lr=a.lr)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
     t0 = time.time()
@@ -315,6 +315,8 @@ def main():
     t.add_argument("--lr-embed", type=int, default=S.HP.lr_embed)
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)
+    t.add_argument("--params", type=int, default=S.HP.params, help="0: integer SR (default), 1: sign-SGD placeholder")
+    t.add_argument("--lr", type=int, default=S.HP.lr, help="integer SR step size, Q32")
     t.add_argument("--timeout", type=int, default=10800)
     t.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     x = sub.choices["mlx"]
