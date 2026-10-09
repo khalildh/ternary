@@ -7,7 +7,7 @@ Script: `phase2/repro.py`. Outputs go to `runs/repro/` (git-ignored).
 
 ```sh
 uv run python -m phase2.repro mlx-all --steps 100          # 7 MLX conditions x {lf, float}, pairwise comparison
-uv run python -m phase2.repro tern --steps 100             # train_int under 6 device/thread settings + dp demo
+uv run python -m phase2.repro tern --steps 100             # the trainer under 6 device/thread settings + dp demo
 uv run python -m phase2.repro tern --steps 500 --warmup 50 --name tern_long --conds 2,3,1 --dp 0
 uv run python -m phase2.repro mlx --kind lf --device gpu --steps 500 --warmup 50 --out runs/repro/x.npz
 uv run python -m phase2.repro compare runs/repro/a.npz runs/repro/b.npz
@@ -29,7 +29,8 @@ Apple M4 Pro, machine shared with other jobs.
   from the split.
 - **MLX, float (`float`)**: the same transformer with no ternary layers and AdamW on every
   parameter. It serves as a reference for an ordinary float model.
-- **tern**: the compiled `examples/train_int.tern` (docs/integer_trainer.md, int8 dW errors,
+- **tern**: the compiled `examples/train_int.tern` (the builtin trainer of the time; `phase2.repro tern` now runs
+  examples/train_int_tensor.tern, which computes the same integers; docs/integer_trainer.md, int8 dW errors,
   integer SR rule) from `tern/intref_init.py`'s init. The comparison covers the per-step log
   (loss sum, flips, saturations, changed parameters, eval), all 71 model arrays (1,558,124
   values) and all 28 trit-update state arrays (accumulators, t, flips, rms, K, S).

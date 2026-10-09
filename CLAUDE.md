@@ -10,17 +10,20 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   ARM64 assembly codegen), C runtimes `rt.c` (core), `rt_gc.c` (GC), `rt_tvec.c` (trit vectors,
   NEON), `rt_numbers.c` (tfloat/rational/decimal bignums), `rt_std.c` (strings, files, math,
   random, time), `rt_conc.c` (tasks, channels), `rt_map.c` (maps, sets), `rt_par.c` / `rt_gpu_lang.m` (parallel loops on
-  CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU matmul), `rt_train.c`, `rt_int*.c`, `rt_dp.c`
-  (model and training kernels); Python counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
+  CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU kernels' host functions), `rt_gpu_batch.m` (GPU batches),
+  `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
+  `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels); Python
+  counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
-  `trainops.py`, `intops*.py`/`intref*.py`, `dp.py`, `storage.py` (.t5). `diagnostics.py` +
+  `tgpu.py`, `trainops.py`, `intops*.py`, `intref*.py` (the integer specs), `dp.py`, `storage.py` (.t5). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.
 - `examples/*.tern` — demo, concurrency, parallel loops, BitLinear, float and integer-only model
-  forward passes, integer training.
+  forward passes, integer training (the trainer: `train_int_tensor.tern` / `int_tensor_trainer.tern` on the
+  tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).

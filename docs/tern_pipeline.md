@@ -22,7 +22,7 @@ uv run python -m tern.compiler examples/tokenize.tern --run -- \
 | TinyStories → uint16 tokens | `examples/tinystories.tern`, `examples/tokenize.tern` | `phase0/data.py` `encode_split` |
 | .npz writer | `tern/std/npz.tern` | `np.savez` |
 | integer model init | `examples/int_init.tern` | `tern/intref_init.py`, the DSILU table of `tern/intref_bwd.py` |
-| trainer | `examples/int_trainer.tern` (`train()`, moved out of `examples/train_int.tern`) | the cfg.npy / dsilu.npy files of `phase2/check_train_int.py` |
+| trainer | `examples/int_tensor_trainer.tern` (`train()`; `examples/train_int_tensor.tern` is its command line) | the cfg.npy / dsilu.npy files of `phase2/check_train_int.py` |
 | the run | `examples/train_tiny_end_to_end.tern` | `phase2/check_train_int.py train` |
 
 `tern/std/` is on the module search path after `TERN_PATH` (`tern/modules.py` `STD_DIR`), so
@@ -126,7 +126,8 @@ Arrays are int8 (codes, embedding) and int64 (the rest).
 `examples/train_tiny_end_to_end.tern` (arguments `key=value`; see its header): load the
 tokenizer, tokenize valid + train into `out/` (reused if present), print a tokenizer round trip,
 initialize, build the hyper-parameter vector (tern/intref_trainstep.py HP order) and the DSILU
-table in tern, call `int_trainer.train` (step / eval lines as examples/train_int.tern), save
+table in tern, call `int_tensor_trainer.train` (step / eval lines as examples/train_int_tensor.tern; the results below were
+measured with the earlier builtin trainer, int_trainer.train, which computed the same integers), save
 `model_out.npz` and `state_out.npy`.
 
 **Results** (smoke model: 128 wide, 2 layers, 1.45 M parameters; B × T = 8 × 128, warmup 60,

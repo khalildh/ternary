@@ -76,8 +76,11 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   int128 arithmetic (`+ - * floordiv shl rshr isqrt bitlen` compare / `where`) and `cast(.., "int64")`
   once it fits; int128 elements read as ints wrap to 40 trits, and int128 has no `@` / floats / files.
   Elementwise chains fuse only within one expression (not across `let`s or calls), and a `tsum` /
-  `tmax` / `tmin` of a chain folds it without storing it. Integer model training with tensors:
-  `examples/int_tensor.tern`, `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`.
+  `tmax` / `tmin` of a chain folds it without storing it. Integer model training with tensors
+  (the trainer): `examples/int_tensor.tern` (ops, `tgpu_*` GPU entry points), `examples/int_tensor_trainer.tern`
+  (`train()`, GPU batches), `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`, the
+  trit update `examples/trit_update.tern`. Inside `gpu_batch_begin()` .. `gpu_batch_end()` don't index results of
+  queued `tgpu_*` calls before the end.
 - User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.
