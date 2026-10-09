@@ -28,7 +28,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import storage
-from .runtime import INT_MAX, Trit, TernError, trit, truth, wrap
+from .runtime import Trit, TernError, trit, truth, wrap
 
 I64 = np.int64
 FLOATS = ("float32", "float64")

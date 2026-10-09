@@ -47,10 +47,12 @@ fn isqrt(a) {     # floor(sqrt(a)), integer Newton from above (tern/intref.py is
     }
     return x
 }
-fn sat(t: tensor[int64, _], bits) {   # clamp to the signed bits-bit range
-    let m = pow2(bits - 1)
-    return clamp(t, -m, m - 1)
-}
+# saturation to int32 / int16 is clamp(t, LO32, HI32) / clamp(t, LO16, HI16): written inline, so
+# that a chain like clamp(rshr(a * b, 16), LO32, HI32) compiles to one fused pass
+let HI32 = 2147483647
+let LO32 = -HI32 - 1
+let HI16 = 32767
+let LO16 = -HI16 - 1
 
 # ---- the model (an uncompressed .npz of integer arrays, tern/intref.py quantize_model)
 let mp = model_path + "#"
@@ -93,7 +95,7 @@ for i in 0..n_layers { push(layers, layer(i)) }
 
 # RMSNorm + absmax int8 quantization: (q int8, unit a Q24)
 fn inorm(x: tensor[int64, 1], g: tensor[int64, 1]) -> (tensor[int8, 1], int) {
-    let v = sat(rshr(x * g, 16), 32)
+    let v = clamp(rshr(x * g, 16), LO32, HI32)
     let m = tmax(abs(v))
     let s = max(bitlen(tmax(abs(x))) - 24, 0)
     let z = rshr(x, s)
@@ -111,7 +113,8 @@ fn inorm(x: tensor[int64, 1], g: tensor[int64, 1]) -> (tensor[int8, 1], int) {
 # int8 x trits (the table-lookup kernel) -> int64, times one integer multiplier, shifted, saturated
 fn bitlinear(L: Linear, h: (tensor[int8, 1], int)) -> tensor[int64, 1] {
     let (q, a) = h
-    return sat(rshr((L.w @ q) * (L.scale * a), L.shift), L.bits)
+    let m = pow2(L.bits - 1)
+    return clamp(rshr((L.w @ q) * (L.scale * a), L.shift), -m, m - 1)
 }
 
 # rotary embedding at pos: per head, (x1, x2) -> (x1 c - x2 s, x1 s + x2 c) on the two halves
@@ -122,7 +125,7 @@ fn irope(x: tensor[int64, 1], pos) -> tensor[int64, 1] {
     let ot = transpose(o, [1, 0, 2])                           # a view: writing ot[i] fills o
     ot[0] = rshr(xt[0] * cs[0] - xt[1] * cs[1], 14)
     ot[1] = rshr(xt[0] * cs[1] + xt[1] * cs[0], 14)
-    return sat(reshape(o, [D]), 16)
+    return clamp(reshape(o, [D]), LO16, HI16)
 }
 
 # one query over the first T cached keys / values: integer softmax (exp by a cubic, Q30 -> Q15)
@@ -139,7 +142,7 @@ fn iattend(q: tensor[int64, 1], Kc: tensor[int64, 2], Vc: tensor[int64, 2], T) -
     let e = rshr(y, z)                                          # exp(d) in Q30
     let S = reshape(tsum(e), [H, 1])
     let p = floordiv(shl(e, 15) + floordiv(S, 2), S)            # Q15 probabilities
-    return sat(rshr(reshape(reshape(p, [H, 1, T]) @ V, [D]), 10), 32)
+    return clamp(rshr(reshape(reshape(p, [H, 1, T]) @ V, [D]), 10), LO32, HI32)
 }
 
 let KC = []
@@ -151,20 +154,21 @@ for _ in 0..n_layers {
 
 # One decoder step: the integer logits (Q16) for the next token.
 fn step(token, pos) -> tensor[int64, 1] {
-    let x = sat(rshr(cast(E8[token], "int64") * ESCALE[token], 16), 32)
+    let x = clamp(rshr(cast(E8[token], "int64") * ESCALE[token], 16), LO32, HI32)
     for l in 0..n_layers {
         let L = layers[l]
         let h = inorm(x, L.attn_norm)
         KC[l][pos] = irope(bitlinear(L.k, h), pos)
         VC[l][pos] = bitlinear(L.v, h)
         let a = iattend(irope(bitlinear(L.q, h), pos), KC[l], VC[l], pos + 1)
-        x = sat(x + bitlinear(L.o, inorm(a, L.attn_subln)), 32)
+        x = clamp(x + bitlinear(L.o, inorm(a, L.attn_subln)), LO32, HI32)
         h = inorm(x, L.mlp_norm)
-        let g = sat(rshr(take(SILU, sat(bitlinear(L.gate, h), 16) + 32768) * bitlinear(L.up, h), 6), 32)
-        x = sat(x + bitlinear(L.down, inorm(g, L.mlp_subln)), 32)
+        let silu = take(SILU, clamp(bitlinear(L.gate, h), LO16, HI16) + 32768)
+        let g = clamp(rshr(silu * bitlinear(L.up, h), 6), LO32, HI32)
+        x = clamp(x + bitlinear(L.down, inorm(g, L.mlp_subln)), LO32, HI32)
     }
     let (q, a) = inorm(x, NORM)
-    return sat(rshr((E8 @ q) * rshr(ESCALE * a, 24), 16), 32)   # tied int8 head (SDOT)
+    return clamp(rshr((E8 @ q) * rshr(ESCALE * a, 24), 16), LO32, HI32)   # tied int8 head (SDOT)
 }
 
 let prompt = load_tensor(prompt_path, "int64", 1)
