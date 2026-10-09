@@ -93,6 +93,7 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
+RUNTIME_MAP_C = Path(__file__).with_name("rt_map.c")  # maps and sets (insertion-ordered hash map)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -108,7 +109,8 @@ PTR = "ptr"  # an opaque C pointer from an extern function (tern/ffi.py)
 
 # Mutable kinds: values of these types (and records, sum values and tuples holding them) are
 # deep-copied when they cross a task boundary, and a spawned function may not capture them.
-MUTABLE_KINDS = ("list", INTS, FVEC)
+MUTABLE_KINDS = ("list", INTS, FVEC, "map", "set")
+COPIED_THROUGH = ("list", "map", "set", "adt", "tup")  # compound kinds whose contents are copied with them
 
 
 def ListT(elem):
@@ -117,7 +119,20 @@ def ListT(elem):
 
 # concurrency (tern/rt_conc.c): chan[T] a channel, task[T] a task handle, opt[T] the result of
 # try_recv / recv_timeout ({ok: logic, value: T}). Like list[T], one element type.
-CONTAINERS = ("list", "chan", "task", "opt")
+CONTAINERS = ("list", "chan", "task", "opt", "set")
+
+
+def MapT(key, val):
+    """map[k, v] and set[k] (tern/rt_map.c): pointers to an insertion-ordered hash map."""
+    return ("map", key, val)
+
+
+MAPPY = ("map", "set")
+# map / set builtins (Checker.map_call, CodeGen.map_call; the interpreter's are in tern/maps.py)
+MAP_ARITY = {"map_new": 0, "set_new": 0, "map_of": 1, "set_of": 1, "map_set": 3, "map_get": 2, "map_get_or": 3,
+             "map_has": 2, "map_remove": 2, "map_keys": 1, "map_values": 1, "map_items": 1,
+             "set_add": 2, "set_has": 2, "set_remove": 2, "set_items": 1}
+HASHABLE = ("int", "trit", "logic", "str", "adt", "tup")  # key types (Checker.check_hashable)
 
 
 def ChanT(elem):
@@ -172,6 +187,23 @@ STD_BUILTINS = {
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
+# the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
+def OptionT(t):
+    return ("adt", "Option", (t,))
+
+
+def ResultT(t, e):
+    return ("adt", "Result", (t, e))
+
+
+# non-failing variants of stdlib builtins (tern/rt_std.c): Err(message) / None instead of an error
+STD_BUILTINS.update({
+    "try_parse_int": ([STR], ResultT(INT, STR)), "try_parse_float": ([STR], ResultT(FLOAT, STR)),
+    "try_read_file": ([STR], ResultT(STR, STR)), "try_read_lines": ([STR], ResultT(ListT(STR), STR)),
+    "try_read_bytes": ([STR], ResultT(INTS, STR)), "try_find": ([STR, STR], OptionT(INT)),
+})
+# Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
+RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -210,6 +242,8 @@ def comps(t):
         return [t[1]]
     if t[0] == "fn":
         return [*t[1], t[2]]
+    if t[0] == "map":
+        return [t[1], t[2]]
     return list(t[-1])
 
 
@@ -218,6 +252,8 @@ def remake(t, cs):
         return (t[0], cs[0])
     if t[0] == "fn":
         return FnT(cs[:-1], cs[-1])
+    if t[0] == "map":
+        return MapT(cs[0], cs[1])
     if t[0] == "adt":
         return ("adt", t[1], tuple(cs))
     return ("tup", tuple(cs))
@@ -233,6 +269,8 @@ def show_type(t):
         return f"({', '.join(show_type(a) for a in t[1])})"
     if isinstance(t, tuple) and t[0] == "fn":
         return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
+    if isinstance(t, tuple) and t[0] == "map":
+        return f"map[{show_type(t[1])}, {show_type(t[2])}]"
     return f"{t[0]}[{show_type(t[1])}]" if isinstance(t, tuple) else t
 
 
@@ -333,10 +371,10 @@ class Checker:
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
     }
-    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY}  # checked and lowered per argument type
+    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY, *RESULT_BUILTINS}  # checked and lowered per argument type
     CONC = {"chan": "_rt_chan_new", "send": "_rt_chan_send", "recv": "_rt_chan_recv", "try_recv": "_rt_chan_try_recv",
             "recv_timeout": "_rt_chan_recv_timeout", "close": "_rt_chan_close", "join": "_rt_task_join"}
-    POLYMORPHIC |= set(CONC)
+    POLYMORPHIC |= set(CONC) | set(MAP_ARITY)
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
@@ -423,6 +461,9 @@ class Checker:
             for x, y in zip(a[1], b[1]):
                 self.unify(x, y, pos)
             self.unify(a[2], b[2], pos)
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "map":
+            self.unify(a[1], b[1], pos)
+            self.unify(a[2], b[2], pos)
         elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("adt", "tup"):
             if a[0] == "adt" and a[1] != b[1] or len(a[-1]) != len(b[-1]):
                 raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
@@ -443,7 +484,9 @@ class Checker:
             self.pending.append(c)
 
     def attempt(self, c):
-        kind_, ts, extra, pos, _ = c
+        kind_, ts, extra, pos, what = c
+        if kind_ in ("try", "unwrap"):
+            return self.attempt_result(kind_, ts, pos, what)
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
@@ -497,6 +540,37 @@ class Checker:
                 self.unify(t[1], INT, pos)
             elif t != INTS:
                 raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
+        return True
+
+    def attempt_result(self, kind_, ts, pos, what):
+        """`x?` (ts: x, the function's return type, the result) and unwrap / expect (ts: x, the
+        result) once x is known to be an Option or a Result. For `?` an unknown x takes the
+        shape of the function's return type when that is known."""
+        t = find(ts[0])
+        if isinstance(t, TVar) and kind_ == "try":
+            r = find(ts[1])
+            if isinstance(r, tuple) and r[0] == "adt" and r[1] in ("Option", "Result"):
+                self.unify(t, OptionT(TVar()) if r[1] == "Option" else ResultT(TVar(), TVar()), pos)
+                t = find(t)
+        if isinstance(t, TVar):
+            return False
+        if not (isinstance(t, tuple) and t[0] == "adt" and t[1] in ("Option", "Result")):
+            raise TernError(f"{what} needs an Option or Result, got {show_type(t)}", pos)
+        self.unify(ts[-1], t[2][0], pos)
+        if kind_ == "unwrap":
+            if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
+                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+            return True
+        if t[1] == "Option":
+            want, why = OptionT(TVar()), "returns None, so the function must return an Option"
+        else:
+            want = ResultT(TVar(), t[2][1])
+            why = f"returns Err({show_type(t[2][1])}), so the function must return Result[_, {show_type(t[2][1])}]"
+        r = show_type(find(ts[1]))
+        try:
+            self.unify(ts[1], want, pos)
+        except TernError:
+            raise TernError(f"'?' on {show_type(t)} {why}, not {r}", pos) from None
         return True
 
     def solve(self, start=0):
@@ -585,7 +659,7 @@ class Checker:
         self.insts[id(node)] = (fnode, m)
         for kind_, ts, extra, pos, what in scheme.constraints:
             c = (kind_, tuple(subst(t, m) for t in ts), extra, pos, what)
-            if kind_ == "allow":
+            if kind_ in ("allow", "hash"):
                 self.deferred.append(c)
             elif not self.attempt(c):
                 self.pending.append(c)
@@ -650,7 +724,10 @@ class Checker:
         self.solve()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
-        for _, (t,), allowed, pos, what in self.deferred:
+        for kind_, (t,), allowed, pos, what in self.deferred:
+            if kind_ == "hash":
+                self.check_hashable(t, pos, what, None, set())
+                continue
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
@@ -699,9 +776,12 @@ class Checker:
         """Why a spawned task may not capture a variable (None if it may)."""
         if assigned:
             return "the mutable variable"
-        inside = ("list", "adt", "tup")  # a channel or task handle is shared safely, whatever it carries
+        inside = COPIED_THROUGH  # a channel or task handle is shared safely, whatever it carries
         if t is not None and self.deep_contains(t, ("list",), pos, inside):
             return "the list"
+        for k in ("map", "set"):
+            if t is not None and self.deep_contains(t, (k,), pos, inside):
+                return f"the {k}"
         if t is not None and self.deep_contains(t, MUTABLE_KINDS, pos, inside):
             return "the mutable vector"
         if t is not None and self.deep_contains(t, ("fn",), pos, inside):
@@ -1248,7 +1328,15 @@ class Checker:
         t = UNIT if value is None else self.expr(value)
         s = self.fstack[-1] if self.fstack else None
         if s is None or s.ret_ann is None:
-            self.unify(self.ret, t, pos)
+            ret = find(self.ret)
+            try:
+                self.unify(self.ret, t, pos)
+            except TernError:  # the return type came from a `?`: say so
+                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                        and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
+                    raise
+                raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
+                                f"return gives {show_type(t)}", pos) from None
             return
         want, got = show_type(self.ret), show_type(t)
         try:
@@ -1489,6 +1577,12 @@ class Checker:
                 return self.block(node)
             case P.ParReduce():
                 return self.par_reduce(node)
+            case P.Try(value=value, pos=pos):
+                if self.ret is None:
+                    raise TernError("'?' outside a function", pos)
+                result = TVar()
+                self.when_known("try", (self.expr(value), self.ret, result), None, pos, "'?'")
+                return result
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def value_call(self, func, args, pos):
@@ -1509,12 +1603,16 @@ class Checker:
         return want[2]
 
     def polymorphic(self, name, args, pos):
+        if name in MAP_ARITY:
+            return self.map_call(name, args, pos)
         if name in self.CONC:
             return self.conc_call(name, args, pos)
         if name in ("float", *NUMS):
             return self.number_call(name, args, pos)
         if name in STD_POLY:
             return self.std_call(name, args, pos)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
@@ -1523,7 +1621,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -1531,6 +1629,50 @@ class Checker:
         self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
         self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
+
+    def map_call(self, name, args, pos):
+        """Maps and sets (tern/maps.py, tern/rt_map.c): map[k, v] / set[k], k hashable."""
+        arity = MAP_ARITY[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        k, v = TVar(), TVar()
+        m = ("set", k) if name.startswith("set_") else MapT(k, v)
+        if name in ("map_new", "set_new", "map_of", "set_of"):  # every map is made here: its key type must hash
+            self.deferred.append(("hash", (k,), None, pos, "set element" if m[0] == "set" else "map key"))
+            if name == "map_of":
+                self.unify(ts[0], ListT(("tup", (k, v))), args[0].pos)
+            elif name == "set_of":
+                self.unify(ts[0], ListT(k), args[0].pos)
+            return m
+        self.unify(ts[0], m, args[0].pos)
+        if arity > 1:
+            self.unify(ts[1], k, args[1].pos)
+        if arity > 2:
+            self.unify(ts[2], v, args[2].pos)
+        if name in ("map_set", "set_add"):
+            return UNIT
+        if name in ("map_has", "map_remove", "set_has", "set_remove"):
+            return LOGIC
+        if name == "map_get":
+            return ("adt", "Option", (v,))
+        return {"map_get_or": v, "map_keys": ListT(k), "set_items": ListT(k), "map_values": ListT(v),
+                "map_items": ListT(("tup", (k, v)))}[name]
+
+    def check_hashable(self, t, pos, what, outer, seen):
+        """Map keys / set elements: int, trit, logic, str, and tuples / user types of those."""
+        t = find(t)
+        k = kind(t)
+        if isinstance(k, TVar):
+            return
+        if k not in HASHABLE:
+            where = f" (in {show_type(outer)})" if outer is not None else ""
+            raise TernError(f"{what}: {show_type(t)} is not hashable{where} (keys are int, trit, logic, str, "
+                            f"or tuples / user types of those)", pos)
+        if k in ("adt", "tup") and show_type(t) not in seen:
+            seen.add(show_type(t))
+            for c in self.components(t):
+                self.check_hashable(c, pos, what, t if outer is None else outer, seen)
 
     def std_call(self, name, args, pos):
         """str / format / shuffle, and abs / min / max on int or float (tern/rt_std.c)."""
@@ -1555,6 +1697,26 @@ class Checker:
             self.unify(ts[0], ts[1], pos)
         self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
         return ts[0]
+
+    def result_call(self, name, args, pos):
+        """try_get(list, i) -> Option; unwrap(x) / expect(x, msg) on an Option or Result; panic(msg)."""
+        arity = RESULT_BUILTINS[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        if name == "panic":  # never returns: its value fits anywhere
+            self.unify(ts[0], STR, args[0].pos)
+            return TVar()
+        if name == "try_get":
+            elem = TVar()
+            self.unify(ts[0], ListT(elem), args[0].pos)
+            self.unify(ts[1], INT, args[1].pos)
+            return OptionT(elem)
+        if name == "expect":
+            self.unify(ts[1], STR, args[1].pos)
+        result = TVar()
+        self.when_known("unwrap", (ts[0], result), None, pos, f"{name}()")
+        return result
 
     def number_call(self, name, args, pos):
         """float(x), and the tfloat / rational / decimal constructors (tern/rt_numbers.c)."""
@@ -1784,7 +1946,7 @@ class DataGen:
             kind_, t = key = self.helper_queue.pop(0)
             self.lines.append(f"{self.helpers[key]}:")
             self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
-            (self.print_helper if kind_ == "print" else self.eq_helper)(t)
+            {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
             self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
         for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
             self.lines.append(f"{symbol}:")
@@ -1835,6 +1997,31 @@ class DataGen:
                 self.print_str(")")
             self.emit(f"b {done}")
         self.label(done)
+
+    def hash_helper(self, t):
+        """x0 = the hash of the map key in x19 (tuple / user type): the tag, then each field's hash
+        mixed in with rt_hash_mix (tern/rt_map.c). Consistent with eq_helper; callable from C."""
+        shapes = self.layout(t)
+        done = self.new_label("hdone")
+        labels = [self.new_label("hctor") for _ in shapes]
+        if shapes[0][0] is not None:
+            self.emit("ldr x20, [x19]")
+            for tag, label in enumerate(labels):
+                self.emit(f"cmp x20, #{tag}", f"b.eq {label}")
+        else:
+            self.emit("mov x20, #0")
+        for (_, fields), label in zip(shapes, labels):
+            self.label(label)
+            for off, _, ft in fields:
+                self.emit(f"ldr x0, [x19, #{off}]")
+                if isinstance(ft, tuple):
+                    self.emit(f"bl {self.helper('hash', ft)}")
+                else:
+                    self.emit("bl _rt_hash_str" if ft == STR else "bl _rt_hash_word")
+                self.emit("mov x1, x0", "mov x0, x20", "bl _rt_hash_mix", "mov x20, x0")
+            self.emit(f"b {done}")
+        self.label(done)
+        self.emit("mov x0, x20")
 
     def eq_helper(self, t):
         """x0 = true (1) if the values in x19, x20 are structurally equal, else false (-1)."""
@@ -2032,7 +2219,7 @@ class CodeGen(DataGen):
         return self.desc_label(t, pos)
 
     def desc_label(self, t, pos):
-        if not self.ck.deep_contains(t, MUTABLE_KINDS, pos, through=("list", "adt", "tup")):
+        if not self.ck.deep_contains(t, MUTABLE_KINDS, pos, through=COPIED_THROUGH):
             return None
         if t in self.copy_descs:
             return self.copy_descs[t]
@@ -2040,10 +2227,11 @@ class CodeGen(DataGen):
         sub = lambda c: self.desc_label(c, pos) or 0  # noqa: E731
         if t == INTS or t == FVEC:
             words = [4 if t == INTS else 5]
-        elif t[0] == "list":
-            words = [1, 0]
+        elif t[0] in ("list", "map", "set"):  # a map's keys are immutable (hashable): copy its values
+            words = [1 if t[0] == "list" else 6, 0]
             self.copy_rows.append((label, words))
-            words[1] = sub(self.ground(t[1]))
+            if t[0] != "set":
+                words[1] = sub(self.ground(t[-1]))
             return label
         else:
             shapes = self.layout(t)
@@ -2506,6 +2694,12 @@ class CodeGen(DataGen):
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Try(value=value):  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
+                self.expr(value)
+                ok = self.new_label("tryok")
+                self.emit("ldr x9, [x0]", f"cbz x9, {ok}", f"b {self.epilogue}")
+                self.label(ok)
+                self.emit("ldr x0, [x0, #8]")
             case P.TupleIndex(obj=obj, index=index):
                 self.expr(obj)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
@@ -2594,7 +2788,7 @@ class CodeGen(DataGen):
             case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
                 self.value_call(func, args)
             case P.Call(func=P.Name(name=name) as fname, args=args):
-                self.call(name, args, fname)
+                self.call(name, args, fname, node)
             case P.Match(general=True):
                 self.general_match(node)
             case P.Match():
@@ -2792,7 +2986,7 @@ class CodeGen(DataGen):
                 if r != f"x{i}":
                     self.emit(f"mov x{i}, {r}")
 
-    def call(self, name, args, fname=None):
+    def call(self, name, args, fname=None, node=None):
         if name in self.ck.ctor_info:
             tag = self.ck.ctor_info[name][1]
             return self.alloc_fields(args, 8, tag)
@@ -2816,14 +3010,18 @@ class CodeGen(DataGen):
             return
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
+        if name in MAP_ARITY:
+            return self.map_call(name, args, node)
         if name in STD_POLY:
             return self.std_call(name, args)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
-                         STR: "bl _rt_str_len"}.get(t, "bl _rt_list_len")],
+                         STR: "bl _rt_str_len"}.get(t, "bl _rt_map_len" if kind(t) in MAPPY else "bl _rt_list_len")],
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
@@ -2911,6 +3109,38 @@ class CodeGen(DataGen):
         **{f: [f"bl _rt_{f}", "mov x0, #0"] for f, (_, ret) in STD_BUILTINS.items() if ret == UNIT},
     }
 
+    def key_fns(self, k, hreg, ereg):
+        """hreg, ereg = the hash and equality functions for map keys of ground type k (tern/rt_map.c)."""
+        if k == STR:
+            h, e = "_rt_hash_str", "_rt_eq_str"
+        elif isinstance(k, tuple):
+            h, e = self.helper("hash", k), self.helper("eq", k)
+        else:  # int, trit, logic: the word itself
+            h, e = "_rt_hash_word", "_rt_eq_word"
+        self.emit(f"adrp {hreg}, {h}@PAGE", f"add {hreg}, {hreg}, {h}@PAGEOFF",
+                  f"adrp {ereg}, {e}@PAGE", f"add {ereg}, {ereg}, {e}@PAGEOFF")
+
+    def map_call(self, name, args, node):
+        """Maps and sets: calls into tern/rt_map.c (a set is a map with unused values)."""
+        if name in ("map_new", "set_new"):
+            self.key_fns(self.type(node)[1], "x0", "x1")
+            self.emit("bl _rt_map_new")
+            return
+        self.load_args(args)
+        if name in ("map_of", "set_of"):
+            elem = self.type(args[0])[1]
+            self.key_fns(elem[1][0] if name == "map_of" else elem, "x1", "x2")
+            self.emit(f"mov x3, #{int(name == 'set_of')}", "bl _rt_map_of")
+        elif name == "map_get":
+            self.ctor_value("None", "x2")
+            self.emit("bl _rt_map_get")
+        elif name in ("map_set", "set_add"):
+            self.emit(*(["mov x2, #0"] if name == "set_add" else []), "bl _rt_map_set", "mov x0, #0")
+        elif name in ("map_keys", "map_values", "map_items", "set_items"):
+            self.emit(f"mov x1, #{ {'map_values': 1, 'map_items': 2}.get(name, 0) }", "bl _rt_map_list")
+        else:  # map_get_or, map_has, map_remove, set_has, set_remove
+            self.emit(f"bl _rt_map_{name[4:]}")
+
     def std_call(self, name, args):
         """str / format / shuffle / abs / min / max (see Checker.std_call)."""
         if name == "format":  # template, then a list of the arguments' show() texts
@@ -2938,6 +3168,35 @@ class CodeGen(DataGen):
             self.emit(*{"abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                         "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                         "max": ["cmp x0, x1", "csel x0, x0, x1, gt"]}[name])
+
+    def result_call(self, name, args):
+        """try_get / unwrap / expect / panic (see Checker.result_call): the Some / Ok value is the
+        field at offset 8 of a tag-0 object; a None / Err (tag 1) fails out of line."""
+        self.load_args(args)
+        if name == "panic":
+            self.emit("bl _rt_error")
+            return
+        if name == "try_get":
+            self.emit("bl _rt_try_get")
+            return
+        t = self.type(args[0])
+        fail = self.new_label("unwrapfail")
+        self.emit("ldr x9, [x0]", f"cbnz x9, {fail}", "ldr x0, [x0, #8]")
+        lines, self.lines = self.lines, []
+        self.label(fail)
+        if name == "expect":
+            self.emit("mov x0, x1")
+        elif t[1] == "Option":
+            self.string("unwrap() on None")
+        else:  # "unwrap() on " + the Err value as print writes it
+            symbol = self.helper("print", t)
+            self.emit("mov x1, x0", f"adrp x0, {symbol}@PAGE", f"add x0, x0, {symbol}@PAGEOFF", "bl _rt_show_via",
+                      "mov x1, x0")
+            self.string("unwrap() on ")
+            self.emit("bl _rt_str_cat")
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
 
     def show(self, t):
         """x0 = the print text of the t value in x0, as a str."""
@@ -3200,7 +3459,7 @@ RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU 
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C]
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]

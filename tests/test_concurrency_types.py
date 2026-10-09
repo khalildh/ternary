@@ -1,5 +1,5 @@
-"""Tasks share nothing mutable, through user-defined types too: records, sum values, tuples and
-Option / Result values that hold lists or int / float vectors (at any depth, recursive types
+"""Tasks share nothing mutable, through user-defined types too: records, sum values, tuples,
+Option / Result values and maps / sets that hold lists, maps or int / float vectors (at any depth, recursive types
 included) are deep-copied when they cross a task boundary (spawn arguments, messages, join
 results), identically in the interpreter (tern/tasks.py copy_value) and compiled code (copy
 descriptors, tern/rt_conc.c); values holding functions are rejected, and so is a spawned function
@@ -178,6 +178,112 @@ PROGRAMS = {
         push(got.fst, 3)
         print(t0, total(c), total(got.snd), len(got.fst))
     """, "495.0 495.0 30.0 3\n"),
+    # maps and sets: keys are immutable, values (lists, records holding lists) are copied too;
+    # a map inside a list or tuple is copied as well
+    "maps_of_mutable_values": ("""
+        type Acct = { hist: list[int], tag: str }
+        fn lens(m) {
+            let vs = map_values(m)
+            let s = 0
+            let i = 0
+            while i < len(vs) { s = s + len(vs[i]); i = i + 1 }
+            return s
+        }
+        fn worker(inbox, outbox) {
+            let m = recv(inbox)
+            match map_get(m, "a") { Some(xs) => push(xs, 100), None => { } }
+            map_set(m, "new", [1])
+            send(outbox, m)
+            match map_get(m, "a") { Some(xs) => push(xs, 200), None => { } }
+            map_set(m, "late", [2])
+            return 0
+        }
+        fn accts(n) {
+            let m = map_new()
+            let i = 0
+            while i < n { map_set(m, i, Acct { hist: [i], tag: str(i) }); i = i + 1 }
+            return m
+        }
+        fn bump(m, k) {
+            match map_get(m, k) { Some(a) => push(a.hist, 7), None => { } }
+            return len(m)
+        }
+        fn hist(m, k) {
+            return match map_get(m, k) { Some(a) => len(a.hist), None => -1 }
+        }
+        let inbox = chan()
+        let outbox = chan()
+        let m = map_of([("a", [1, 2]), ("b", [3])])
+        let t = spawn worker(inbox, outbox)
+        send(inbox, m)
+        match map_get(m, "b") { Some(xs) => push(xs, 4), None => { } }
+        let r = recv(outbox)
+        join(t)
+        print(len(m), lens(m), len(r), lens(r))
+        let am = accts(50)
+        print(join(spawn bump(am, 3)), hist(am, 3))
+        let t2 = spawn accts(20)
+        let a1 = join(t2)
+        bump(a1, 5)
+        map_set(a1, 99, Acct { hist: [], tag: "x" })
+        let a2 = join(t2)
+        print(hist(a1, 5), hist(a2, 5), len(a1), len(a2))
+        let c = chan()
+        let ms = [map_of([(1, [1])]), map_of([(2, [2, 2])])]
+        send(c, (ms, set_of([1, 2])))
+        let got = recv(c)
+        let g0 = (got.0)[0]
+        match map_get(g0, 1) { Some(xs) => push(xs, 5), None => { } }
+        set_add(got.1, 9)
+        print(lens(ms[0]), lens(g0), len(got.1))
+    """, "2 4 3 5\n50 1\n2 1 21 20\n1 2 3\n"),
+    # tasks bounce maps of records holding lists (GC stress)
+    "many_maps": ("""
+        type Cell = { xs: list[int], n: int }
+        fn mk(k) {
+            let m = map_new()
+            let i = 0
+            while i < 12 { map_set(m, str(i), Cell { xs: [i, k], n: i }); i = i + 1 }
+            return m
+        }
+        fn size(m) {
+            let vs = map_values(m)
+            let s = 0
+            let i = 0
+            while i < len(vs) { s = s + len(vs[i].xs); i = i + 1 }
+            return s
+        }
+        fn scribble(m) {
+            let vs = map_values(m)
+            let i = 0
+            while i < len(vs) { push(vs[i].xs, 0); i = i + 1 }
+            map_set(m, "extra", Cell { xs: [], n: 0 })
+        }
+        fn worker(inbox, outbox) {
+            let i = 0
+            while i < 6 {
+                let m = recv(inbox)
+                send(outbox, m)
+                scribble(m)
+                i = i + 1
+            }
+            return mk(i)
+        }
+        let inbox = chan()
+        let outbox = chan()
+        let ws = []
+        let k = 0
+        while k < 4 { push(ws, spawn worker(inbox, outbox)); k = k + 1 }
+        let m = mk(0)
+        k = 0
+        while k < 24 { send(inbox, m); k = k + 1 }
+        let total = 0
+        k = 0
+        while k < 24 { let r = recv(outbox); total = total + size(r) + len(r); scribble(r); k = k + 1 }
+        k = 0
+        while k < 4 { let r = join(ws[k]); total = total + size(r); k = k + 1 }
+        print(total, size(m), len(m))
+    """, "960 24 12\n"),
     # many tasks exchange trees of lists at once (GC stress)
     "many_trees": ("""
         type Tree = Leaf | Node(Tree, list[list[int]], Tree)
@@ -244,7 +350,8 @@ def test_compiled_matches(name, tmp_path):
 
 
 @needs_arm64
-@pytest.mark.parametrize("name", ["record_message", "tree_of_lists", "generic_and_vectors", "many_trees"])
+@pytest.mark.parametrize("name", ["record_message", "tree_of_lists", "generic_and_vectors", "many_trees",
+                                  "maps_of_mutable_values", "many_maps"])
 def test_compiled_gc_stress(name, tmp_path):
     src, _ = PROGRAMS[name]
     expected, _ = interpret(src)
@@ -276,6 +383,12 @@ REJECTED = {
     "captures_ints": ("let v = ints_zeros(3)\nfn w() { v[0] = 1 }\nspawn w()\n", "mutable vector 'v'"),
     "captures_generic_list": ("fn go(x) {\n    fn w() { return x }\n    return join(spawn w())\n}\n"
                               "print(len(go([1, 2])))\n", "the list 'x'"),
+    "captures_record_with_map": ("type Reg[a] = { m: a }\nlet r = Reg { m: map_new() }\n"
+                                 "fn w() { map_set(r.m, \"a\", 1) }\nspawn w()\n", "would share the map 'r'"),
+    "captures_tuple_with_set": ("let p = (1, set_of([1]))\nfn w() { return len(p.1) }\nspawn w()\n",
+                                "would share the set 'p'"),
+    "map_of_fns": ("fn inc(x) { return x + 1 }\nlet c = chan()\nsend(c, map_of([(1, inc)]))\n",
+                   "a message cannot hold a function"),
     "captures_record_with_fn": ("type H = { f: fn(int) -> int }\nfn inc(x) { return x + 1 }\nlet h = H { f: inc }\n"
                                 "fn w() { return h.f(1) }\nspawn w()\n", "the function value 'h'"),
 }
@@ -292,6 +405,10 @@ ALLOWED = {
     # immutable user types, channels and task handles cross (and may be captured) as they are
     "immutable_record": "type P = { x: int, s: str }\nlet p = P { x: 1, s: \"a\" }\nfn w() { return p.x }\n"
                         "print(join(spawn w()))\n",
+    # formerly rejected ("only a map or set of immutable keys and values is copied")
+    "map_of_lists_message": "let c = chan()\nlet m = map_of([(1, [2])])\nsend(c, m)\nprint(len(recv(c)))\n",
+    "list_of_sets_message": "let c = chan()\nsend(c, [set_of([1])])\nprint(len(recv(c)))\n",
+    "tuple_with_set_message": "let c = chan()\nsend(c, (1, set_of([1])))\nprint((recv(c)).0)\n",
     "channel_of_lists_captured": "let c = chan()\nfn w() { send(c, [1]) }\nspawn w()\nprint(len(recv(c)))\n",
     "record_of_channel": "type Out[c] = { c: c }\nfn w(o) { send(o.c, [1, 2]) }\nlet o = Out { c: chan() }\n"
                          "spawn w(o)\nprint(len(recv(o.c)))\n",

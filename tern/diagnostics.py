@@ -140,6 +140,9 @@ def _not_defined(m, *_):
     if typ == "str" and what.startswith("'"):
         return _not_defined_str(what.strip("'"))
     if what == "print":
+        if typ.startswith(("map[", "set[")):
+            return ("compiled code can't print a map or set: loop over map_items(m) / set_items(s) and print "
+                    "the parts.")
         if typ.startswith("list"):
             return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
         if typ == "unit":
@@ -155,6 +158,8 @@ def _not_defined(m, *_):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
         return "float supports only + - * / and comparisons; convert with int(x) first."
+    if typ.startswith(("map[", "set[")) and what in ("'=='", "'!='"):
+        return "maps and sets can't be compared with ==; compare len() and look up each key."
     if typ.startswith("list") and what in ("'=='", "'!='"):
         return "lists can't be compared with ==; compare lengths and elements in a loop."
     return None
@@ -221,6 +226,24 @@ HINTS = [
     (r"condition must be logic, got (.+)", _condition),
     (r"condition is unknown", "the condition evaluated to `unknown`; handle all three cases with "
                               "`match c { true => ..., false => ..., unknown => ... }`."),
+    # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
+    (r"'\?' on (Option|Result)|because it uses '\?'",
+     "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
+     "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
+     "turns an Option into a Result, `ok(r)?` a Result into an Option."),
+    (r"'\?' outside a function", "`?` returns from the enclosing function; at the top level use `match`, "
+                                 "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
+    (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
+                                     "before the loop, or handle them with `match` / `unwrap_or` inside it."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
+                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
+                                  "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
+                                  "\"what was missing\")` for a clearer message."),
+    (r"unwrap\(\) \(it prints the error value\)", "compiled code can't print this Err value: use `expect(r, msg)` "
+                                                  "or `map_err(r, f)` to a printable error first."),
     # type annotations (docs/LANGUAGE.md "Type annotations")
     (r"type parameter (\w+) stands for any type", lambda m, *_: (
         f"a function declared generic in {m.group(1)} must work for every type: it can only pass {m.group(1)} "
@@ -286,6 +309,10 @@ HINTS = [
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
     (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
     (r"negative shift", "shift counts must be >= 0."),
+    (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
+                         "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
+    (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
+                                  "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
     (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",

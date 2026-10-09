@@ -23,6 +23,7 @@ import threading
 from collections import deque
 
 from . import datatypes as D
+from . import maps
 from .runtime import FALSE, TRUE, UNKNOWN, Logic, TernError
 from .tensors import FloatVector, IntVector
 
@@ -84,7 +85,7 @@ class Task:
 
 def copy_value(v):
     """Mutable values are copied (deeply) when they cross a task boundary: lists, int / float
-    vectors, and the records, sum values and tuples that hold them, at any depth (as the compiled
+    vectors, maps / sets (keys are immutable; values are copied), and the records, sum values and tuples that hold them, at any depth (as the compiled
     code does from the static type). Everything else is immutable, or a channel / task handle."""
     t = type(v)
     if t is list:
@@ -101,6 +102,8 @@ def copy_value(v):
         return FloatVector(v.data.copy())
     if t is Recv:
         return Recv(v.ok, copy_value(v.value))
+    if isinstance(v, maps.TMap):
+        return maps.copy(v, copy_value)
     return v
 
 
