@@ -226,6 +226,33 @@ def test_int_tensor_ops_at_the_extremes(tmp_path):
             assert np.array_equal(got, np.asarray(w).reshape(got.shape)), (cmd[0], k)
 
 
+TAKE = """
+let r = rand32([300, 700], 1, 2)
+let idx = cast(floordiv(r, 65536) - 32768, "int32")
+let silu = cast(rshr(rand32([65536], 3, 4), 16) - 32768, "int16")
+let s = take(silu, idx + 32768)
+print(tsum(tsum(cast(s, "int64"))), s[7][9], take(silu, transpose(idx)[3][0..5] + 32768))
+let tab = cast(floordiv(rand32([10, 3], 5, 6), 33554432) - 64, "int8")
+let i8 = cast(floordiv(r, 536870912), "int8")
+print(take(tab, i8[0][0..4]), take(cast(tab, "int64"), transpose(transpose(i8)[1..3])[0..2]), take(cast(tab, "float32"), i8[2][0..3]))
+print(take(cast(tab, "int16"), reshape(i8[4][0..6], [2, 3])), take(tab[0], cast(floordiv(i8[1][0..5], 3), "int16")))
+"""
+
+
+@native
+def test_take_any_index_dtype_and_layout(tmp_path):
+    want, code = interpret(TAKE)
+    assert code == 0, want
+    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_THREADS": "6", "TERN_PAR_MIN": "0"}):
+        assert compiled(TAKE, tmp_path, env)[0] == want, env
+    for bad in ("-1, 3, 12", "3, 12, 2"):
+        src = f'print(take(tensor([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "int8"), tensor([{bad}], "int32")))'
+        out, code = interpret(src)
+        assert code == 1 and "out of range for length 10" in out
+        got, code = compiled(src, tmp_path)
+        assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
+
+
 def test_cast_of_matmul_errors_at_the_operator(tmp_path):
     src = 'let a = zeros("int8", [2, 3])\nprint(cast(a @ a, "int32"))'
     out, code = interpret(src)

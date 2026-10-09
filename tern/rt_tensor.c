@@ -957,24 +957,52 @@ static const tensor_t *dense(const tensor_t *t) {
 
 tensor_t *rt_t_contiguous(const tensor_t *t) { return rt_t_cast(t, t->dtype); }
 
+typedef struct { char *o; const tensor_t *idx, *tb; int64_t n, row, per; _Atomic int bad; } take_t;
+
+static void take_item(void *ctx, int64_t it) {  // index elements [it * per, ...), in idx's row-major order
+    take_t *j = ctx;
+    const tensor_t *ix = j->idx;
+    int64_t i0 = it * j->per, i1 = i0 + j->per < ix->size ? i0 + j->per : ix->size, row = j->row, n = j->n;
+    int64_t r = ix->rank, last = ix->shape[r - 1], es = esize(ix->dtype), pos[TMAX] = {0}, rest = i0;
+    for (int64_t d = r - 1; d >= 0; d--) pos[d] = rest % ix->shape[d], rest /= ix->shape[d];
+    const char *tb = j->tb->data;
+    char *o = j->o + i0 * row;
+    for (int64_t i = i0; i < i1;) {
+        const char *p = ix->data;
+        for (int64_t d = 0; d < r; d++) p += pos[d] * ix->stride[d] * es;
+        int64_t m = last - pos[r - 1] < i1 - i ? last - pos[r - 1] : i1 - i, st = ix->stride[r - 1] * es;
+        for (int64_t k = 0; k < m; k++, o += row) {
+            int64_t v = ld_i(ix->dtype, p + k * st);
+            if (v < 0 || v >= n) { j->bad = 1; return; }
+            if (row == 1) *o = tb[v];  // typed copies of small rows (lookup tables), memcpy of larger ones
+            else if (row == 2) *(int16_t *)o = ((const int16_t *)tb)[v];
+            else if (row == 4) *(int32_t *)o = ((const int32_t *)tb)[v];
+            else if (row == 8) *(int64_t *)o = ((const int64_t *)tb)[v];
+            else memcpy(o, tb + v * row, (size_t)row);
+        }
+        i += m;
+        pos[r - 1] += m;
+        for (int64_t d = r - 1; d > 0 && pos[d] >= ix->shape[d]; d--) pos[d] = 0, pos[d - 1]++;
+    }
+}
+
 tensor_t *rt_t_take(const tensor_t *table, const tensor_t *idx) {
     if (is_f(idx->dtype)) FAIL("take(): indices must be an integer tensor");
     if (idx->rank + table->rank - 1 > TMAX) FAIL("take(): result rank above %d", TMAX);
     int64_t n = table->shape[0];
-    if (idx->size) {
-        int64_t lo = min_value(idx), hi = max_value(idx);
-        if (lo < 0) FAIL("take(): index %lld out of range for length %lld", (long long)lo, (long long)n);
-        if (hi >= n) FAIL("take(): index %lld out of range for length %lld", (long long)hi, (long long)n);
-    }
     int64_t shape[TMAX], r = 0;
     for (int64_t i = 0; i < idx->rank; i++) shape[r++] = idx->shape[i];
     for (int64_t i = 1; i < table->rank; i++) shape[r++] = table->shape[i];
     tensor_t *o = new_like_shape(table->dtype, r, shape);
-    const tensor_t *ix = dense(rt_t_cast(idx, D_I64));
     const tensor_t *tb = dense(table);
-    int64_t es = esize(table->dtype), row = tb->size / (n ? n : 1) * es;
-    const int64_t *iv = (const int64_t *)ix->data;
-    for (int64_t i = 0; i < ix->size; i++) memcpy(o->data + i * row, tb->data + iv[i] * row, (size_t)row);
+    int64_t row = tb->size / (n ? n : 1) * esize(table->dtype);
+    take_t j = {o->data, idx, tb, n, row, 0};
+    j.per = 65536 / (row + 8) + 1;  // (work items from the shapes only; any split gives the same result)
+    if (idx->size) rt_kernel_par((idx->size + j.per - 1) / j.per, idx->size * (row + 8), &j, take_item);
+    if (j.bad) {  // the smallest index if one is negative, else the largest (the interpreter's message)
+        int64_t lo = min_value(idx), hi = max_value(idx);
+        FAIL("take(): index %lld out of range for length %lld", (long long)(lo < 0 ? lo : hi), (long long)n);
+    }
     return o;
 }
 
