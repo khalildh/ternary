@@ -329,6 +329,15 @@ HINTS = [
     (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
                                     "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
+    (r"slice (-?\d+)\.\.(-?\d+) out of range", "a[lo..hi] is half-open and needs 0 <= lo <= hi <= len(a) "
+                                               "(no negative indices); a[n..n] is the empty slice."),
+    (r"slice .* is not on a UTF-8 character boundary", "string slices count bytes; both ends must start a "
+                                                       "character (non-ASCII characters are 2-4 bytes)."),
+    (r"tvec element assignment needs a variable", "tvecs are values: `v[i] = t` rebinds the variable v. Copy "
+                                                  "the element out, change it, store it back: `let v = xs[0]; "
+                                                  "v[1] = '+'; xs[0] = v`."),
+    (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
+                                  "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "
                                                        "end in `return expr`: add a final `return` after the last if / while."),
@@ -355,10 +364,10 @@ HINTS = [
                          "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
     (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
                                   "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
-    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings and tvecs are "
+    (r"cannot index", "only lists, strings (bytes), tvecs and int/float vectors can be indexed; strings are "
                       "immutable (no `s[i] = v`)."),
-    (r"(strings|tvec values) are immutable", "build a new value instead: `substr` / `+` / `replace` for strings, "
-                                             "`tvec(list)` from a changed list of trits for tvecs."),
+    (r"strings are immutable", "build a new string instead: `substr` / `+` / `replace`, or edit a list of "
+                               "bytes / pieces and `join` it."),
     (r"recv result's \.ok may be unknown", "`r.ok` is true / unknown (no message yet) / false (closed): use it only "
                                           "as `match r.ok { true => r.value, unknown => ..., false => ... }`."),
     (r"\.value of a recv result", "read `r.value` only inside the `true` arm of `match r.ok { ... }`, with r a "
@@ -416,9 +425,20 @@ HINTS = [
         ":": "`:` only appears in type annotations (`let x: int = 1`, `fn f(n: int) -> int`), record types and literals; blocks use { }.",
         "?": "there is no ternary `?:`; use `match` (an expression) or if/else.",
     }.get(m.group(1), "this character is not part of tern's syntax.")),
-    (r"unexpected 'newline'", "expressions, argument lists and list literals must fit on one line: "
-                              "there is no line continuation (only { } blocks and match arms span lines). "
-                              "Split long expressions with intermediate `let`s."),
+    (r"unexpected 'newline'", "an expression continues on the next line only inside ( ) / [ ] or after an "
+                              "operator at the end of the line (`a +` then `b`); otherwise a newline ends the "
+                              "statement."),
+    (r"unclosed '[(\[]'", "every ( and [ needs its closing ) / ]; newlines inside them are ignored, so the "
+                          "error only shows at the end of the file: look for the missing bracket after this position."),
+    (r"unexpected 'eof'", "the file ends in the middle of an expression: a trailing operator (`a +`) continues "
+                          "onto the next line, so something is missing after it."),
+    (r"expected '\{', got 'newline'", "the `{` of a block must be on the same line as its `if` / `while` / "
+                                      "`for` / `fn` / `match` header."),
+    (r"a tuple needs at least two items", "write `(a, b)` for a tuple, `(a)` or `a` for a plain value, "
+                                          "`()` for unit."),
+    (r"unexpected '(\+|\*|%|<<|>>|<=>|==|!=|<=|>=|<|>|=>)'", "a line can't start with an infix operator: a "
+        "leading operator does not continue the previous line. Put the operator at the end of the previous "
+        "line (`a +` newline `b`), or wrap the expression in ( )."),
     (r"expected ',', got 'e-?\d*'", "float literals have no exponent: write 100000.0 or 1.5 / 1000.0."),
     (r"expected end of statement, got '='", "only a variable or an element `a[i]` can be assigned; there is "
                                             "no `+=` or field assignment: write `x = x + 1`."),

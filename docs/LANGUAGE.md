@@ -35,11 +35,15 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't, here:
 
 1. **Comments are `#`**, not `//` (`//` is two division operators: "unexpected '/'").
-2. **One statement per line, and no line continuation.** An expression, argument list or list
-   literal cannot span lines: `f(1,⏎ 2)` and `let x = 1 +⏎ 2` are errors ("unexpected
-   'newline'"). Only `{ }` blocks, `match` arms, record literals / patterns, `type`
-   declarations and `from m import ( ... )` span lines. `;`
-   separates statements on one line. `else` goes on the line of the closing `}`: `} else {`.
+2. **One statement per line; a newline ends it unless the expression is visibly unfinished.**
+   Newlines are ignored inside `( )` and `[ ]` (calls, tuples, grouping, list literals, type
+   arguments), and after an operator at the **end** of a line (`let x = a +⏎ b`). Trailing
+   commas are allowed. An operator at the **start** of a line does *not* continue the previous
+   one: `let x = a⏎ + b` is an error ("unexpected '+'"), and `let x = a⏎ - b` is two
+   statements (`- b` is a separate negation). Inside `{ }` (blocks, `match`, record literals)
+   newlines still separate statements / arms. `;` separates statements on one line. `else`
+   must be on the same line as the closing `}`: `} else {`, and a block's `{` on the line of
+   its `if` / `while` / `fn` / `for` / `match`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
    error; handle it with `match`.
@@ -62,6 +66,10 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    `for i in lo..hi { }` (half-open, ints) and `for x in xs { }` (lists, ints, floats, tvec,
    str bytes; the length is taken when the loop starts), with `break` / `continue` (§7). No
    `enumerate`: loop over `0..len(xs)`. `parallel for` is only for independent iterations (§18).
+   Element assignment `a[i] = v` on lists / `ints` / `floats` has **reference** semantics (every
+   alias sees it); on a **tvec variable** (`v[i] = t`) it has **value** semantics: it rebinds v,
+   so `let w = v` or `-v` taken earlier keep the old trits (§13). Slices `a[lo..hi]` are
+   half-open (`0 <= lo <= hi <= len`) and always a **new** value.
 10. **Strings are UTF-8 bytes.** `len(s)` and `s[i]` count **bytes** (`s[i]` is an int
     0..255); `substr` offsets must fall on character boundaries. Build text with `+`, `str(x)`
     and `format("{} = {}", a, b)`. Escapes: `\n \t \r \\ \"` only.
@@ -135,7 +143,11 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
 
 ## 3. Lexical syntax
 
-- **Comments**: `#` to end of line. **Newlines end statements**; `;` also separates them.
+- **Comments**: `#` to end of line. **Newlines end statements**; `;` also separates them. A newline is
+  ignored (the expression continues) inside `( )` / `[ ]` — `{ }` makes newlines significant
+  again, so a `match` inside a call still separates its arms by newlines — and after a line's
+  last token when that is one of `+ - * / % & | < > <= >= == != <=> << >> = => ->`. A `(` or `[`
+  still open at the end of the file is an error ("unclosed '('").
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
   wildcard pattern. Names starting with `_` are private to their module.
 - **Keywords**: `let fn return if else while match rot spawn extern true false unknown`.
@@ -182,14 +194,14 @@ sum        = prod { ("+" | "-") prod } ;
 prod       = shift { ("*" | "/" | "%") shift } ;
 shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | "spawn" postfix | postfix ;     (spawn needs a call)
-postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME | "?" } ;
+postfix    = primary { "(" [ args ] ")" | "[" expr [ ".." expr ] "]" | "." NAME | "?" } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
-           | "(" expr ")" | "[" [ args ] "]" | match | reduction ;
+           | "(" expr ")" | "(" ")" | "[" [ args ] "]" | match | reduction ;    ("()" is unit)
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
-args       = expr { "," expr } ;                    (all on one line)
+args       = expr { "," expr } [ "," ] ;            (newlines inside ( ) [ ] are ignored)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
 arm        = pattern [ "if" expr ] "=>" ( expr | block | "break" | "continue" ) ;
-pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_"
+pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_" | "(" ")"
            | NAME                                   (lowercase: binds)
            | CTOR [ "(" pattern { "," pattern } ")" ]
            | TYPE "{" [ field_pat { "," field_pat } ] [ ".." ] "}"
@@ -199,11 +211,12 @@ typedecl   = "type" TYPE [ "[" NAME { "," NAME } "]" ] "="
              ( "{" NAME ":" ty { "," NAME ":" ty } "}" | [ "|" ] variant { "|" variant } ) ;
 variant    = CTOR [ "(" ty { "," ty } ")" ] ;
 ty         = NAME [ "." NAME ] [ "[" ty { "," ty } "]" ] | "_"
-           | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+           | "(" ty "," ty { "," ty } ")" | "(" ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
 param      = NAME [ ":" ty ] ;                     (annotations: §21)
 
 Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
-(record literal), "(" expr "," expr { "," expr } ")" (tuple), postfix "." INT (tuple index).
+(record literal), "(" expr "," expr { "," expr } [","] ")" (tuple), postfix "." INT (tuple index).
+Trailing commas are allowed in every comma list; `(a,)` is an error (a tuple has two or more items).
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
@@ -211,6 +224,59 @@ Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`,
 `x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize. `if` / `while` are statements,
 not expressions (`let y = if ...` is an error); `match` and reductions are expressions, and a
 `{ }` block used as a match arm or reduction body evaluates to its last statement.
+
+`()` is the unit value: what a function without `return expr` returns, usable as an expression,
+a match-arm body, a return value (`return ()` is `return`) and a pattern. `{}` stays an empty
+block (its value is also `()`).
+
+```tern
+fn report(n: int) -> () {
+    match n > 0 {
+        true => print("positive", n)
+        false => ()
+        unknown => ()
+    }
+    return ()
+}
+report(3)        # expect: positive 3
+report(-1)
+let u: () = report(0)
+match u {
+    () => print("unit")    # expect: unit
+}
+```
+
+Multi-line calls, lists, tuples and record literals, with trailing commas, and a trailing
+operator continuing a line:
+
+```tern
+type Point = { x: int, y: int }
+let xs = [
+    10,
+    20,   # comments are fine too
+    30,
+]
+let p = Point {
+    x: xs[0],
+    y: xs[1],
+}
+let total = p.x +
+    p.y *
+    xs[2]
+print(
+    len(xs),
+    total,
+    max(
+        p.x,
+        p.y,
+    ),
+)                # expect: 3 610 20
+let pair: (
+    int,
+    str,
+) = (1, "one",)
+print(pair.1)    # expect: one
+```
 
 ## 5. Types
 
@@ -229,14 +295,14 @@ and `extern` declarations and in optional annotations (`let x: int = ...`,
 | `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable (`push`, `l[i] = v`), reference semantics |
 | `map[K, V]`, `set[K]` | `map_new()`, `map_of([(k, v)])`, `set_of([k])` | `{"a": 1}` (interpreter only) | hash tables in insertion order, reference semantics, §22 |
 | `fn` | `fn name(...) { }` | `<fn name>` (interpreter only) | first-class closures, generic |
-| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector, §13 |
+| `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed trit vector, a value (`v[i] = t` rebinds v), §13 |
 | `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len`; `floats` also `+ - * /` elementwise with `floats` or a `float` (either side) |
 | `trits` | `load_trits`, `ints_trits` | — | packed trit matrix (model weights), §19 |
 | `chan[T]`, `task[T]` | `chan()`, `spawn f(x)` | — | §17 |
 | `ptr` | from `extern` functions | — | opaque C pointer, §16 |
 | records, sum types, tuples | `type` declarations, `(a, b)`, `Some(x)` / `None`, `Ok` / `Err` | `Point { x: 1, y: 2 }`, `Some(1)`, `(1, "a")` | immutable, structural `==`, §20 |
 | builtin records | `load_model`, `quantize`, recv results, ... | — | fields read with `.name` |
-| `()` (unit) | a call of a function with no `return` value | `()` (interpreter only) | |
+| `()` (unit) | `()`, a call of a function with no `return` value | `()` (interpreter only) | annotation `unit` or `()` |
 
 ### trit vs logic
 
@@ -295,7 +361,8 @@ print(1.0 / z, -1.0 / z, 0.0 / z)            # expect: inf -inf nan
   functions); assigning an undeclared name is "undefined name".
 - `a[i] = v` sets an element of a list, `ints` (v an int) or `floats` (v a float),
   bounds-checked like reads (`index 5 out of range for length 3`); `a`, `i`, `v` are evaluated
-  in that order. `tvec` and `str` values are immutable. There is no field assignment.
+  in that order. On a tvec variable `v[i] = t` rebinds v instead (value semantics, §13); `str`
+  values are immutable. There is no field assignment.
 - `if cond { } else if cond { } else { }` — `cond` must be logic `true`/`false`.
 - `while cond { }` — `cond` is tested before every iteration.
 - `for i in lo..hi { }`, `for x in c { }`, `break`, `continue` — below.
@@ -388,7 +455,7 @@ fn stop() { break }
 
 `match subject { pattern => value, ... }` is an expression. Arms are separated by `,` or
 newlines; an arm body is an expression or a `{ }` block (its value is its last statement).
-Patterns: trit literals, logic literals, integer literals (optionally negative), `_`; and
+Patterns: trit literals, logic literals, integer literals (optionally negative), `_`, `()`; and
 variables, constructors, tuples, records and guards (§20). Exhaustiveness is checked before the
 program runs: trit and logic matches must cover all three values or have `_`; int matches must
 have `_`. Patterns of different kinds can't be mixed.
@@ -472,6 +539,26 @@ print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expe
   `for x in l` or `for i in 0..len(l)`.
 - Lists are references: passing a list to a function and `push`ing there changes the caller's
   list (but lists crossing a task boundary are deep-copied, §17).
+- Slices `a[lo..hi]`: elements `lo <= i < hi` as a **new** value of the same type, for lists,
+  `ints`, `floats`, tvecs and strings. `0 <= lo <= hi <= len(a)` (no negative indices; else
+  "slice 2..5 out of range for length 4"); `a[n..n]` is empty. A list slice is a shallow copy:
+  changing the slice never changes `a`, but nested lists inside are shared. String slices count
+  UTF-8 **bytes** and both ends must fall on character boundaries (like `substr`). Slices can't
+  be assigned to (`a[0..2] = ...` is an error) and are not allowed in a `parallel for` body
+  (they allocate).
+
+```tern
+let l = [10, 20, 30]
+l[1] = 99
+let s = l[1..3]            # a new list [99, 30]
+s[0] = 5
+print(s[0], l[1], len(l[3..3]), "héllo"[0..3])   # expect: 5 99 0 hé
+```
+
+```tern error
+print("héllo"[0..2])
+# error: slice 0..2 is not on a UTF-8 character boundary
+```
 
 ## 11. Strings
 
@@ -531,8 +618,9 @@ print(floor(-1.5), round(2.5), pow(2.0, 10.0), min(0.0, -0.0), abs(-2.5))   # ex
 
 ## 13. Trit vectors (`tvec`)
 
-Fixed-length, immutable vectors of trits (NEON-accelerated when compiled). Element 0 is printed
-first; more than 64 trits print as the first 64 and `...`.
+Fixed-length vectors of trits (NEON-accelerated when compiled). Element 0 is printed first;
+more than 64 trits print as the first 64 and `...`. tvecs are **values**, like ints: `v[i] = t`
+changes the variable v and nothing else.
 
 | builtin / op | result |
 |---|---|
@@ -547,13 +635,50 @@ first; more than 64 trits print as the first 64 and `...`.
 | `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
+| `v[lo..hi]` | a new tvec of trits `lo <= i < hi` (`0 <= lo <= hi <= len`; may be empty) |
+| `v[i] = t` | rebinds the variable v to v with trit i replaced (`0 <= i < len`) |
 
 ```tern
 let v = tvec(['+', '0', '-'])
 print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0+> <tvec 3:-+0>
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
 print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
+print(v[1..3], v[0..0], tvec_of(19)[0..4])   # expect: <tvec 2:0-> <tvec 0:> <tvec 4:+0-+>
 ```
+
+**Element assignment has value semantics.** `v[i] = t` never changes another variable, a list
+element, or a function argument's caller, even when they were copied from v or share its bit
+planes (`-v` shares them): it behaves exactly like `v = <v with trit i replaced>`. Only a plain
+variable can be assigned (`xs[0][1] = '+'` on a list of tvecs is an error: take it out, assign,
+store it back), and not inside a `parallel for` body. `for t in v` iterates v as it was when
+the loop started. Compiled code makes this cheap with copy-on-write: the first write after v
+was shared copies the planes once, later writes to the same variable are in place, so a loop
+filling a tvec trit by trit is linear.
+
+```tern
+let v = tvec(['+', '0', '-'])
+let w = v
+let n = -v
+v[0] = '-'
+print(v, w, n)    # expect: <tvec 3:-0-> <tvec 3:+0-> <tvec 3:-0+>
+fn fill(len_, t) {
+    let r = tvec_zeros(len_)
+    for i in 0..len_ { r[i] = t }
+    return r
+}
+print(fill(4, '+'), tvec_count(fill(1000, '-'), '-'))   # expect: <tvec 4:++++> 1000
+```
+
+```tern error
+let xs = [tvec_zeros(3)]
+xs[0][1] = '+'
+# error: tvec element assignment needs a variable
+```
+
+No ordering: `<`, `<=`, `<=>` on tvecs are errors. Trit 0 is the *least* significant digit
+(`tvec_int`), so a lexicographic order from index 0 would disagree with the numeric one, and
+neither is the obvious meaning; compare `tvec_int(a) <=> tvec_int(b)` (≤ 40 trits) or write
+the loop you mean.
 
 ## 14. Builtins
 
@@ -997,7 +1122,7 @@ let empty: list[str] = []          # the annotation alone gives [] its element t
 print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
 ```
 
-Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` `tvec`
+Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` (or `()`) `tvec`
 `trits` `ints` `floats`, `list[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
 `fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
 module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
@@ -1252,7 +1377,7 @@ on stderr, as every runtime error does.
 
 ## 24. Prelude library: sorting, list utilities, Deque, Heap
 
-Written in tern (`tern/prelude_lib.tern`) and available in every program, generic over the
+Written in tern (`tern/std/prelude.tern`) and available in every program, generic over the
 element type (compiled code gets one specialized copy per type). The compiler includes only
 what a program uses; a program's own top-level definition of a name replaces the prelude's.
 
@@ -1495,7 +1620,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `condition is unknown; use match` | `match c { true => .., false => .., unknown => .. }` |
 | `type mismatch: int vs float`, `'+' between int and float` | convert: `float(n)`, `int(x)` |
 | `unexpected '/'` | comments are `#` |
-| `unexpected 'newline'` | no line continuation; split with `let` |
+| `unexpected '+'` (at a line start), `unclosed '('` | continue a line with a trailing operator or inside ( ) / [ ]; close every bracket |
 | `expected ',', got 'e3'` | no float exponents |
 | `unexpected '='` | no `+=`: `x = x + 1` |
 | `comparisons don't chain` | `a < b & b < c` |
@@ -1565,9 +1690,15 @@ print(1.5e3)
 ```
 
 ```tern error
-let total = 1 +
-    2
-# error: unexpected 'newline'
+let total = 1
+    + 2
+# error: unexpected '+'
+```
+
+```tern error
+print(1, 2
+let x = 3
+# error: unclosed '('
 ```
 
 ```tern error
@@ -1830,4 +1961,24 @@ fn trits_of(n) {
 }
 let ds = trits_of(19)
 print(len(ds), ds[0], ds[1], ds[2], ds[3], tern(19))   # expect: 4 '+' '0' '-' '+' 0t+-0+
+```
+
+## 30. Standard library written in tern
+
+Some builtins are implemented in tern itself, once, and shared by the interpreter and the
+compiler: maps and sets (`map_*`, `set_*`, `len` of a map) in `tern/std/map.tern`, and the string
+functions `split`, `join`, `replace`, `trim`, `starts_with`, `ends_with`, `contains`, `find`,
+`try_find` in `tern/std/strings.tern` (the prelude library of section 24 is
+`tern/std/prelude.tern`). Nothing changes for programs: the names, types, results and error
+messages are those of the builtins, and a program's own function of the same name still shadows
+the builtin without affecting the std code (std names are internally `std.<module>.<name>`).
+The std modules are written on a few low-level primitives (`prim.hash`, `prim.byte`,
+`prim.str_slice`, `prim.str_concat`, ...) that only std code can call; tern/README.md
+"Standard library written in tern" lists them and explains how to add a std function.
+
+```tern
+fn split(s, sep) { return [s] }   # a program's own split shadows the builtin ...
+let m = map_new()
+map_set(m, "a b", 1)              # ... and the std map code doesn't use it
+print(split("a b", " ")[0], map_get_or(m, "a b", 0), contains("a b", " "))   # expect: a b 1 true
 ```

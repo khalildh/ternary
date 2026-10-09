@@ -23,6 +23,7 @@ from . import trainops
 from . import dp
 from . import tvec
 from .modules import Linker
+from . import std as STD
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -134,7 +135,7 @@ def length(x):
     if isinstance(x, tvec.TVec):
         return x.len
     if isinstance(x, maps.TMap):
-        return len(x.d)
+        return len(x)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -156,7 +157,12 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
-def builtins(out, argv=()):
+def builtins(out, argv=(), std=None):
+    """std(module, fn): a callable running a std tern function (tern/std); None outside an interpreter."""
+    if std is None:
+        def std(module, fn):
+            raise TernError("the tern standard library needs an interpreter")
+
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -202,10 +208,10 @@ def builtins(out, argv=()):
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
-        **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
-        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
+        **stdlib.builtins(argv, std),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
@@ -222,7 +228,10 @@ class Interpreter:
 
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
+        self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
+        self.std_loaded = set()
+        string_join = self.globals.vars["join"]
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
@@ -233,7 +242,6 @@ class Interpreter:
         self.globals.vars.update({
             name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
             for name in TASK_BUILTINS})
-        string_join = stdlib.join
         task_join = self.globals.vars["join"]
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
@@ -244,6 +252,30 @@ class Interpreter:
         self.globals.vars["_msort"] = self.merge_sort
         self.globals.vars["_sift_up"] = self.sift_up  # and the heap's sifts
         self.globals.vars["_sift_down"] = self.sift_down
+
+    STD_FAST = True  # False: run the std modules' tern code only (tests/test_std.py)
+
+    def std_fn(self, module, fn):
+        """A Python callable running the std tern function std.<module>.<fn> (tern/std), loading
+        the module the first time. Errors inside it are reported at the builtin's call site."""
+        if module not in self.std_loaded:
+            stmts = STD.parsed(module)
+            D.check_program(P.Block((0, 0), stmts), self.types)
+            self.globals.vars.update(D.constructor_values([s for s in stmts if isinstance(s, P.TypeDecl)]))
+            for s in stmts:
+                self.exec(s, self.globals)
+            if self.STD_FAST:  # hot helpers transcribed to Python (tern/std/__init__.py, interp_fast)
+                self.globals.vars.update({name: f for name, f in STD.interp_fast().items()
+                                          if name.startswith(f"std.{module}.")})
+            self.std_loaded.add(module)
+        f = self.globals.vars[f"std.{module}.{fn}"]
+
+        def run(*args):
+            try:
+                return self.call(f, list(args), None)
+            except TernError as e:
+                raise TernError(e.msg) from None
+        return run
 
     def scheduler(self):
         if self.sched is None:
@@ -290,10 +322,13 @@ class Interpreter:
                     raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
                 env.vars[name] = v
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
-                o, i, v = self.eval(obj, env), self.eval(index, env), self.eval(value, env)
+                target, i, v = self.eval(obj, env), self.eval(index, env), self.eval(value, env)
                 if self.gpu_prefix and type(v) is float:
                     raise TernError(f"{self.gpu_prefix}: {parallel.GPU_FLOAT}", value.pos)
-                self.set_index(o, i, v, pos)
+                if isinstance(target, tvec.TVec):  # value semantics: rebind the variable to a new tvec
+                    self.set_tvec(obj, target, i, v, env, pos)
+                else:
+                    self.set_index(target, i, v, pos)
             case P.ParFor():
                 self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
@@ -517,8 +552,6 @@ class Interpreter:
             items = obj.data
         elif isinstance(obj, list):
             items = obj
-        elif isinstance(obj, tvec.TVec):
-            raise TernError("tvec values are immutable; element assignment is not supported", pos)
         elif isinstance(obj, str):
             raise TernError("strings are immutable; element assignment is not supported", pos)
         else:
@@ -526,6 +559,56 @@ class Interpreter:
         if not 0 <= i < len(items):
             raise TernError(f"index {i} out of range for length {len(items)}", pos)
         items[i] = v
+
+    def set_tvec(self, obj, v, i, t, env, pos):
+        """v[i] = t on a tvec variable: tvecs are values, so this rebinds the variable to a copy that
+        differs at i; every other variable (w after `let w = v`, `-v`, ...) keeps the old value."""
+        if not isinstance(obj, P.Name):
+            raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
+        if self.in_parallel:
+            raise TernError("parallel for: tvec element assignment is not supported in the body", pos)
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if not isinstance(t, Trit):
+            raise TernError(f"cannot store {type_name(t)} in tvec", pos)
+        try:
+            new = tvec.with_(v, i, t)
+        except TernError as e:
+            raise TernError(str(e), pos) from None
+        env.lookup(obj.name, pos).vars[obj.name] = new
+
+    def slice(self, obj, lo, hi, pos):
+        """obj[lo..hi]: half-open, 0 <= lo <= hi <= len, a new value of the same type (a shallow copy
+        for lists); strings slice UTF-8 bytes and both ends must be character boundaries."""
+        for v in (lo, hi):
+            if type(v) is not int:
+                raise TernError(f"slice bounds must be ints, got {type_name(v)}", pos)
+        if isinstance(obj, str):
+            b = obj.encode()
+            n = len(b)
+        elif isinstance(obj, tvec.TVec):
+            n = obj.len
+        elif isinstance(obj, tensors.IntVector):
+            n = len(obj.values)
+        elif isinstance(obj, tensors.FloatVector):
+            n = len(obj.data)
+        elif isinstance(obj, list):
+            n = len(obj)
+        else:
+            raise TernError(f"cannot slice {type_name(obj)}", pos)
+        if not 0 <= lo <= hi <= n:
+            raise TernError(f"slice {lo}..{hi} out of range for length {n}", pos)
+        if isinstance(obj, str):
+            if not (stdlib._boundary(b, lo) and stdlib._boundary(b, hi)):
+                raise TernError(f"slice {lo}..{hi} is not on a UTF-8 character boundary", pos)
+            return b[lo:hi].decode()
+        if isinstance(obj, tvec.TVec):
+            return tvec.slice_(obj, lo, hi)
+        if isinstance(obj, tensors.IntVector):
+            return tensors.IntVector(obj.values[lo:hi])
+        if isinstance(obj, tensors.FloatVector):
+            return tensors.FloatVector(obj.data[lo:hi].copy())
+        return obj[lo:hi]
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -562,6 +645,8 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                return self.slice(self.eval(obj, env), self.eval(lo, env), self.eval(hi, env), pos)
             case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
                 f = self.eval(func, env)
                 if not isinstance(f, Function):
@@ -867,7 +952,7 @@ class Interpreter:
             i = ch
 
     def merge_sort(self, a, cmp):
-        """The prelude's _msort (tern/prelude_lib.tern) in Python, step for step: a stable
+        """The prelude's _msort (tern/std/prelude.tern) in Python, step for step: a stable
         bottom-up merge sort that calls cmp on the same pairs in the same order."""
         if not isinstance(a, list):
             raise TernError(f"sort needs a list, got {type_name(a)}")
@@ -917,7 +1002,7 @@ class Interpreter:
             raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
-            if (kind == "wild"
+            if (kind == "wild" or (kind == "unit" and v is None)
                     or (kind == "trit" and isinstance(v, Trit) and v.v == arm.pattern[1])
                     or (kind == "logic" and isinstance(v, Logic) and v.v == arm.pattern[1])
                     or (kind == "int" and type(v) is int and v == arm.pattern[1])):

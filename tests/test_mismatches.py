@@ -121,12 +121,7 @@ def test_string_element_assignment(tmp_path):
     out, err, code = both('let s = "abc"\ns[0] = 65\nprint(s)\n', tmp_path)
     assert code == 1 and out == ""
     assert "prog.tern:2:2: error: strings are immutable; element assignment is not supported" in err
-    assert "hint: build a new value instead" in err
-
-
-def test_tvec_element_assignment(tmp_path):
-    out, err, code = both("let t = tvec(['+', '0'])\nt[0] = '-'\n", tmp_path)
-    assert code == 1 and "tvec values are immutable" in err
+    assert "hint: build a new string instead" in err
 
 
 # -- 4. floats in gpu loops: rejected by both with the compiler's message; CPU loops take floats

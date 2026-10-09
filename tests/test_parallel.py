@@ -98,7 +98,7 @@ def test_element_assignment():
     ("let l = [1, 2]\nl[-1] = 0", "index -1 out of range for length 2"),
     ("let v = ints_zeros(3)\nv[0] = 1.5", "cannot store float in ints"),
     ("let v = floats_zeros(3)\nv[0] = 1", "cannot store int in floats"),
-    ("let t = tvec(['+'])\nt[0] = '-'", "tvec values are immutable"),
+    ("let t = tvec(['+'])\nt[1] = '-'", "index 1 out of range for length 1"),
     ("let x = 3\nx[0] = 1", "cannot index int"),
     ("let v = ints_zeros(-1)", "non-negative"),
 ])
