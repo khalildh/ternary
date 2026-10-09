@@ -120,6 +120,19 @@ isolation, slower inside the trainer (the 4 × 100 MB of zeroed temporaries per 
 Writing `dv` (division by a power of two as a shift) cut it from 283 ms to 171 ms: 64-bit
 division is slow on the GPU.
 
+**Head and loss** (examples/bench_head_loss.tern, N = 4096, V = 8192, best of 3–5 per call, `auto`,
+load 17–27; before = separate `ihead_seq` (GEMM + CPU rescale) and `iloss_seq` (CPU), int64
+`ihead_bwd` GEMMs plus a CPU range pass over the dlogits):
+
+| D | head + loss before → `ihead_loss` | `ihead_bwd` before → after | GPU time after (head+loss / bwd) |
+|---|---|---|---|
+| 128 (smoke) | 37–104 ms → 18–27 ms | 78–190 ms → 40–50 ms | 6–8 ms / 21–27 ms |
+| 768 (91M) | 291–302 ms → 72–117 ms | 648–728 ms → 192–223 ms | — / 150 ms |
+
+The gap between wall and GPU time is queueing behind other GPU work on this shared machine.
+Smoke steps (40 steps, `auto`, A/B alternated, load 10–15): 0.44–0.45 s → 0.38–0.39 s per step
+(≈ 9,200 → 10,700 tokens/s); at load 60–100 the same pair measured 1.7–3.2 s → 0.7–2.6 s.
+
 **Products, GPU vs multicore CPU** (one 2048 × 768 BitLinear, µs, GPU incl. submission):
 
 | T | fwd CPU / GPU | matvec_t CPU / GPU | outer_acc8 CPU / GPU |
