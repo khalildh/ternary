@@ -130,45 +130,32 @@ fn slots(X: tensor[trit, 2], p) {
     return (pos, sgn)
 }
 
-# Cube rows and weights of the pairs: (B, px·py) int64 tensors idx = x_i·n + y_j, w = sx_i·sy_j.
+# Cube rows and weights of the pairs: (B, px·py) int64 tensors idx = x_i·n + y_j, w = sx_i·sy_j
+# (one broadcast expression each over the (B, p, 1) and (B, 1, p) slots).
 fn pair_rows(X: tensor[trit, 2], Y: tensor[trit, 2], p) {
     let b = len(X)
     let n = shape(X)[1]
     let sx = slots(X, p)
     let sy = slots(Y, p)
-    let idx = zeros("int64", [p * p, b])
-    let w = zeros("int64", [p * p, b])
-    for i in 0..p {
-        for j in 0..p {
-            idx[i * p + j] = sx.0[i] * n + sy.0[j]
-            w[i * p + j] = sx.1[i] * sy.1[j]
-        }
-    }
-    return (contiguous(transpose(idx)), contiguous(transpose(w)))
+    let px = reshape(contiguous(transpose(sx.0)), [b, p, 1])
+    let py = reshape(contiguous(transpose(sy.0)), [b, 1, p])
+    let wx = reshape(contiguous(transpose(sx.1)), [b, p, 1])
+    let wy = reshape(contiguous(transpose(sy.1)), [b, 1, p])
+    return (reshape(px * n + py, [b, p * p]), reshape(wx * wy, [b, p * p]))
 }
 
-# r = Σ_pairs w · C[row]: a batched (1, p²) × (p², n) product per query.
+# r = Σ_pairs w · C[row]: take_wsum reads the p² rows in place (no gathered copy).
 fn read_rows(C: tensor[int32, 2], idx: tensor[int64, 2], w: tensor[int64, 2]) -> tensor[int64, 2] {
-    let b = len(idx)
-    let k = shape(idx)[1]
-    let G = take(C, idx)                                             # (B, p², n) int32; @ sums exactly in int64
-    return reshape(reshape(w, [b, 1, k]) @ G, [b, shape(C)[1]])
+    return take_wsum(C, idx, w)
 }
 fn read_sparse(C, X, Y, p) {
     let r = pair_rows(X, Y, p)
     return read_rows(C, r.0, r.1)
 }
 
-# C[row] += w · d for every pair of every triple (scatter_add sums repeated rows exactly).
+# C[row] += w · d for every pair of every triple (exact int64 sums, saturated once to int32).
 fn add_rows(C: tensor[int32, 2], idx: tensor[int64, 2], w: tensor[int64, 2], D: tensor[int64, 2]) -> tensor[int32, 2] {
-    let b = len(idx)
-    let k = shape(idx)[1]
-    let rows = []
-    for i in 0..b {
-        for _ in 0..k { push(rows, i) }
-    }
-    let src = take(D, tensor(rows, "int64")) * reshape(w, [b * k, 1])   # (B·p², n)
-    return scatter_add(C, reshape(idx, [b * k]), cast(src, "int32"))   # summed exactly, then saturated
+    return scatter_wadd(C, idx, w, D)
 }
 fn write_sparse(C, X, Y, Z, p) {
     let r = pair_rows(X, Y, p)

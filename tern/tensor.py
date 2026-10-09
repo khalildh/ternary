@@ -744,6 +744,55 @@ def scatter_add(t, idx, src):
     return _fresh(_sat(acc, t.dtype), t.dtype)
 
 
+def _wsum_args(name, table, idx, w):
+    _need(table, f"{name}()")
+    _need(idx, f"{name}()")
+    _need(w, f"{name}()")
+    if not int_like(table.dtype) or table.dtype == W or table.rank != 2:
+        raise TernError(f"{name}(): the table must be a rank-2 integer tensor (not int128), got {type_name(table)}")
+    for what, t in (("indices", idx), ("weights", w)):
+        if not int_like(t.dtype) or t.dtype == W or t.rank != 2:
+            raise TernError(f"{name}(): {what} must be a rank-2 integer tensor (not int128), got {type_name(t)}")
+    if tuple(idx.a.shape) != tuple(w.a.shape):
+        raise TernError(f"{name}(): indices {_fmt_shape(idx.a.shape)} and weights {_fmt_shape(w.a.shape)} "
+                        f"differ in shape")
+    i = idx.a.astype(I64)
+    n = table.a.shape[0]
+    if i.size and (i.min() < 0 or i.max() >= n):
+        bad = int(i.min()) if i.min() < 0 else int(i.max())
+        raise TernError(f"{name}(): index {bad} out of range for length {n}")
+    return i, w.a.astype(I64)
+
+
+def take_wsum(table, idx, w):
+    """Weighted sums of gathered rows: out[b] = sum_k w[b, k] * table[idx[b, k]], an int64 (B, n) tensor
+    (exact, wrapping). The sparse read of a triadic memory: take() and a product without the copy."""
+    i, wv = _wsum_args("take_wsum", table, idx, w)
+    rows = table.a.astype(I64)[i]                                   # (B, K, n)
+    with np.errstate(over="ignore"):
+        out = (wv[:, :, None] * rows).sum(axis=1, dtype=I64)
+    return _fresh(out.reshape(i.shape[0], table.a.shape[1]), "int64")
+
+
+def scatter_wadd(t, idx, w, src):
+    """A copy of t with w[b, k] * src[b] added to row idx[b, k] for every (b, k) (repeats add up): integer
+    sums exact in int64 (wrapping), stored with t's saturation once at the end. The sparse write of a
+    triadic memory: scatter_add() of weighted rows without building them."""
+    i, wv = _wsum_args("scatter_wadd", t, idx, w)
+    _need(src, "scatter_wadd()")
+    if not int_like(src.dtype) or src.dtype == W or src.rank != 2:
+        raise TernError(f"scatter_wadd(): src must be a rank-2 integer tensor (not int128), got {type_name(src)}")
+    want = (i.shape[0], t.a.shape[1])
+    if tuple(src.a.shape) != want:
+        raise TernError(f"scatter_wadd(): src has shape {_fmt_shape(src.a.shape)}, expected {_fmt_shape(want)} "
+                        f"(rows of idx, columns of t)")
+    acc = t.a.astype(I64)
+    with np.errstate(over="ignore"):
+        contrib = wv[:, :, None] * src.a.astype(I64)[:, None, :]      # (B, K, n)
+        np.add.at(acc, i.reshape(-1), contrib.reshape(-1, want[1]))
+    return _fresh(_sat(acc, t.dtype), t.dtype)
+
+
 def rand32(shape, seed, ctr):
     """Uniform 32-bit integers (int64 in [0, 2^32)) from the counter-based PRNG of the integer trainer:
     element i (row-major) is lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)."""
@@ -1153,5 +1202,6 @@ BUILTINS = {
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
+    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd,
 }
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==
