@@ -33,6 +33,7 @@ reference before writing code.
 - [Cheaper weight gradients](docs/dw_variants.md): MLX study of token-subsampled, ternary and layer-skipped dW for latent-free training (phase2 `--dw-frac/--dw-tern/--dw-every`), results and caveats
 - [Rounding: SR vs round-to-nearest](docs/rounding.md): MLX study of balanced-ternary truncation (round to nearest), binary truncation and error feedback in place of stochastic rounding (phase2 `--acc-rounding/--rounding`); SR stays
 - [Ternary vector search](docs/ternary_search.md): recall / memory / speed of tvec_dot search on 100k MiniLM sentence embeddings vs float32, int8, binary (examples/trit_search.tern, scripts/trit_search.py)
+- [Golay output codes on MNIST](docs/golay_ecoc.md): ternary Golay ECOC vs one-hot, random-code and binary controls under input / weight noise and ternary quantization (ecoc/train_mnist.py); results and conclusion
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 

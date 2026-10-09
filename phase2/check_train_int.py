@@ -2,6 +2,8 @@
 
     # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int.tern
     uv run python -m phase2.check_train_int exact --steps 3
+    # the same for the trainer written with tensors (examples/train_int_tensor.tern)
+    uv run python -m phase2.check_train_int exact --steps 3 --prog tensor
     # learning run of the compiled trainer (smoke preset on TinyStories), val loss at intervals
     uv run python -m phase2.check_train_int train --preset smoke --steps 2000 --name int-smoke
     # the MLX phase2 fused trainer on the same preset, batches and validation windows
@@ -36,6 +38,7 @@ from tern.intops_train import load_ragged  # noqa: E402
 DATA = ROOT / "data"
 RUNS = ROOT / "runs"
 PROG = ROOT / "examples" / "train_int.tern"
+PROGS = {"builtin": PROG, "tensor": ROOT / "examples" / "train_int_tensor.tern"}  # same arguments and output
 
 
 def prepare(out, m, hp):
@@ -75,20 +78,20 @@ def parse_log(text):
     return steps, evals, train_ns
 
 
-def build(exe):
+def build(exe, prog=PROG):
     from tern.compiler import build as tern_build
 
-    tern_build(PROG.read_text(), str(exe), str(PROG))
+    tern_build(Path(prog).read_text(), str(exe), str(prog))
     return exe
 
 
-def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None):
-    """Run examples/train_int.tern (mode "interp" or "compiled"); returns its stdout."""
+def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG):
+    """Run examples/train_int.tern (or prog, e.g. PROGS["tensor"]; mode "interp" or "compiled"); returns its stdout."""
     args = tern_args(out, train, valid)
     if mode == "interp":
-        cmd = [sys.executable, "-m", "tern", str(PROG), *args]
+        cmd = [sys.executable, "-m", "tern", str(prog), *args]
     else:
-        exe = exe or build(Path(out) / "train_int")
+        exe = exe or build(Path(out) / Path(prog).stem, prog)
         cmd = [str(exe), *args]
     log = Path(out) / f"log_{mode}.txt"
     with open(log, "w") as f:  # streamed, so long runs can be followed
@@ -153,18 +156,22 @@ def cmd_exact(a):
     ref_log, _, ref_st = run_reference(out, m, hp, train, valid)
     print(f"reference: {time.time() - t0:.1f} s")
     ok = True
+    prog = PROGS[a.prog]
     for mode in a.modes.split(","):
         envs = [None]
         if mode == "compiled" and a.threads:
             envs = [dict(os.environ, TERN_THREADS=n) for n in a.threads.split(",")]
-        exe = build(out / "train_int") if mode == "compiled" else None
+        if mode == "compiled" and a.devices:
+            envs = [dict(e or os.environ, TERN_DEVICE=d) for e in envs for d in a.devices.split(",")]
+        exe = build(out / prog.stem, prog) if mode == "compiled" else None
         for env in envs:
             t0 = time.time()
-            log = strip_timing(run_tern(out, train, valid, mode, env=env, exe=exe))
+            log = strip_timing(run_tern(out, train, valid, mode, env=env, exe=exe, prog=prog))
             same_log = log == ref_log
             bad, n = compare_models(out / "model_ref.npz", out / "model_out.npz")
             bad_st = compare_states(ref_st, out / "state_out.npy")
-            tag = mode + (f" TERN_THREADS={env['TERN_THREADS']}" if env else "")
+            tag = f"{prog.name} {mode}" + "".join(f" {k}={env[k]}" for k in ("TERN_THREADS", "TERN_DEVICE")
+                                                     if env and k in env)
             print(f"{tag}: {time.time() - t0:.1f} s; log (losses, flips, saturations, changes, evals) "
                   f"{'identical' if same_log else 'DIFFERENT'}; model {n - len(bad)}/{n} arrays identical; "
                   f"trit states {len(ref_st) - len(bad_st)}/{len(ref_st)} identical")
@@ -200,7 +207,7 @@ def cmd_train(a):
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
     t0 = time.time()
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout)
+    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, prog=PROGS[a.prog])
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -334,6 +341,7 @@ def main():
     e.add_argument("--valid")
     e.add_argument("--name", default="int-exact")
     e.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
+    e.add_argument("--devices", default="", help="compiled runs with these TERN_DEVICE values, e.g. cpu,gpu,auto")
     for name in ("train", "mlx"):
         q = sub.add_parser(name)
         q.add_argument("--preset", default="smoke", choices=I.PRESETS)
@@ -347,6 +355,9 @@ def main():
         q.add_argument("--seed", type=int, default=0)
         q.add_argument("--name", required=True)
     t = sub.choices["train"]
+    for q in (e, t):
+        q.add_argument("--prog", default="builtin", choices=PROGS,
+                       help="the trainer: builtin (train_int.tern) or tensor (train_int_tensor.tern)")
     t.add_argument("--lr-embed", type=int, default=S.HP.lr_embed)
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)

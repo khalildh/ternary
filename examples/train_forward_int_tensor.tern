@@ -1,0 +1,70 @@
+# The batched integer forward pass for training (examples/train_forward_int.tern) written with tensors
+# (examples/int_tensor.tern): B sequences of T tokens through the whole model, keeping the activation
+# tape, then the integer cross-entropy. It saves the same tape as the builtin version, bit for bit
+# (tests/test_train_int_tensor.py; tern/intref_train.py is the spec).
+
+import int_tensor as I
+
+# Arguments (each optional): model tokens targets cfg ([T, save the tape?]) tape_out
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let M = load_imodel(arg(0, "data/check/forward_int/model_int.npz"))
+let tokens = load_tensor(arg(1, "data/check/train_forward_int/tokens.npy"), "int64", 1)    # N
+let targets = load_tensor(arg(2, "data/check/train_forward_int/targets.npy"), "int64", 1)  # N
+let cfg = load_ints(arg(3, "data/check/train_forward_int/cfg.npy"))
+let tape_path = arg(4, "data/check/train_forward_int/tern_tape_tensor.npy")
+let T = cfg[0]
+
+let E = iembed_get(M)
+let TM = I.model(M, E.a, E.b)
+let C = I.ctx(TM, len(tokens) / T, T)
+
+let t0 = clock_ns()
+let F = I.forward(TM, C, tokens)
+let t1 = clock_ns()
+let L = I.loss(F.logits, targets, C)
+let t2 = clock_ns()
+
+# The tape as train_forward_int.tern saves it: per layer the stored fields of LAYER_TAPE, then
+# FINAL_TAPE and LOSS_TAPE (tern/intref_train.py), each flattened
+let tape = []
+fn keep(h: I.Norm) {
+    push(tape, to_ints(h.a))
+    push(tape, to_ints(h.rms))
+}
+fn put2(t: tensor[int64, 2]) { push(tape, to_ints(t)) }
+for l in 0..len(F.layers) {
+    let Y = F.layers[l]
+    put2(Y.x)
+    keep(Y.h_attn)
+    put2(Y.q)
+    put2(Y.k)
+    put2(Y.v)
+    put2(Y.mx)
+    put2(Y.sum)
+    put2(Y.att)
+    keep(Y.h_o)
+    put2(Y.x_mlp)
+    keep(Y.h_mlp)
+    put2(Y.gate)
+    put2(Y.up)
+    keep(Y.h_down)
+}
+put2(F.x)
+push(tape, to_ints(F.hf.q))
+keep(F.hf)
+put2(F.logits)
+push(tape, to_ints(L.loss))
+push(tape, to_ints(L.lmx))
+push(tape, to_ints(L.lsum))
+put2(L.dlogits)
+
+print("forward_ns", t1 - t0)
+print("loss_ns", t2 - t1)
+print("loss_sum_q16", tsum(L.loss))
+if cfg[1] == 1 {
+    save_ragged(tape_path, tape)
+}

@@ -64,7 +64,13 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   `+ - * /` broadcast (scalar of the element type ok), `@` matmul (integer → int64), int8..int32
   **saturate**, int64 wraps, integer `/` rounds to nearest (`floordiv` floors, `rshr` rounds half
   up). Index / slice / transpose / reshape are views (writes show through). Reductions `tsum`
-  `tmax` `tmin` `targmax` are over the last axis. No elementwise comparisons yet.
+  `tmax` `tmin` `targmax` are over the last axis. `==` / `!=` compare **whole** tensors (logic);
+  elementwise comparisons are functions `lt le gt ge eq ne` → a 0/1 trit mask, for `where(m, a, b)`
+  (or `tsum(cast(m, "int64"))` to count). Also `isqrt`, `bitlen`, `iexp` (Q16 ≤ 0 → Q30),
+  `scatter_add(t, idx, src)` (adjoint of `take`), `rand32([shape], seed, ctr)` (the trainer's PRNG).
+  Elementwise chains fuse only within one expression (not across `let`s or calls), and a `tsum` /
+  `tmax` / `tmin` of a chain folds it without storing it. Integer model training with tensors:
+  `examples/int_tensor.tern`, `examples/train_int_tensor.tern`.
 - User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.
