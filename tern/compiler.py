@@ -79,6 +79,7 @@ from . import ffi
 from . import parser as P
 from . import std as STD
 from . import ranges as R
+from . import tensor_types as TTY
 from .kernels import MATVEC_KERNEL
 from .modules import Linker
 from .runtime import INT_MAX, TernError
@@ -98,6 +99,7 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
+RUNTIME_TENSOR_C = Path(__file__).with_name("rt_tensor.c")  # tensor[dtype, rank] (tern/tensor.py, tensor_types.py)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -211,6 +213,9 @@ STD_BUILTINS.update({
 })
 # Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
 RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
+ARITH_OPS = {"+": (INT, FLOAT, FVEC, *NUMS, "tensor", STR), "-": (INT, FLOAT, FVEC, *NUMS, "tensor"),
+             "*": (INT, FLOAT, FVEC, *NUMS, "tensor"), "/": (INT, FLOAT, FVEC, *NUMS, "tensor"),
+             "&": (INT, TRIT, LOGIC, TVEC, "tensor"), "|": (INT, TRIT, LOGIC, TVEC, "tensor")}  # operand kinds
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -237,8 +242,10 @@ def find(t):
 
 
 def kind(t):
-    """'list' for list types, else the ground type (or a TVar if unresolved)."""
+    """'list' for list types, 'tensor' for tensor types, else the ground type (or a TVar if unresolved)."""
     t = find(t)
+    if isinstance(t, str) and t.startswith("tensor["):
+        return "tensor"
     return t[0] if isinstance(t, tuple) else t
 
 
@@ -320,7 +327,7 @@ class Scheme:
         self.qvars, self.type, self.constraints = qvars, type_, constraints
 
 
-class Checker:
+class Checker(TTY.TensorChecker):
     """Unification-based inference with let-polymorphism: a function's type is generalized once
     its definition group (a strongly connected component of the call graph of the top-level
     functions, or of a block's nested functions) is solved, and instantiated afresh at every use. The code generator
@@ -459,6 +466,7 @@ class Checker:
         # annotations: the type parameters in scope (name -> TVar, rigid while their function is checked)
         self.tyvars = {}
         self.fn_tyvars = {}  # id(annotated Func) -> its type parameters (and its enclosing functions')
+        self.pretyped = {}  # id(argument node) -> its type, checked before the call's own rules ran
 
     # -- types
     def unify(self, a, b, pos):
@@ -506,13 +514,20 @@ class Checker:
 
     def attempt(self, c):
         kind_, ts, extra, pos, what = c
+        if kind_ == "done":  # (TensorChecker.solve_in_place)
+            return True
+        if kind_ == "tensor":
+            return self.tensor_attempt(c)
         if kind_ in ("try", "unwrap"):
             return self.attempt_result(kind_, ts, pos, what)
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
         if kind_ == "index":
-            if isinstance(t, tuple) and t[0] == "list":
+            if TTY.is_tensor(t):  # rank 1: an element; else a view of one fewer dimension
+                d, r = TTY.tinfo(t)
+                self.unify(ts[1], TTY.elem(d) if r == 1 else TTY.TensorT(d, r - 1), pos)
+            elif isinstance(t, tuple) and t[0] == "list":
                 self.unify(ts[1], t[1], pos)
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
@@ -529,7 +544,7 @@ class Checker:
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
         elif kind_ == "slice":  # obj[lo..hi]: the same type
-            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
+            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR) or TTY.is_tensor(t):
                 self.unify(ts[1], t, pos)
             else:
                 raise TernError(f"cannot slice {show_type(t)}", pos)
@@ -660,6 +675,7 @@ class Checker:
                 self.unify(old, new, pos)
         self.solve(mark[0])
         env = self.env_vars(mark, exclude, nodes)
+        self.determined(env, self.pending[mark[0]:])
         free = {}  # variables of the body's types (and of the instances it uses) the environment leaves free
         for t in [*fntypes, *self.type_log[mark[2]:]]:
             ftv(t, free)
@@ -760,6 +776,7 @@ class Checker:
             if key in self.boxed:
                 self.unify(old, new, pos)
         self.solve()
+        self.default_arith()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
         self.bind_std()
@@ -932,6 +949,9 @@ class Checker:
                     return pm[name]
                 if name == "_":
                     return TVar()
+                if name == "tensor":  # tensor[dtype, rank]; a `_` part leaves the whole type inferred
+                    d, r = args[0].name, args[1].name
+                    return TVar() if "_" in (d, r) else TTY.TensorT(d, int(r))
                 if name == "map":
                     return ("map", self.conv(args[0], pm), self.conv(args[1], pm))
                 if name in D.CONTAINERS:
@@ -1508,6 +1528,19 @@ class Checker:
         self.unify(t, LOGIC, node.pos)
 
     def expr(self, node):
+        if id(node) in self.pretyped:  # argument types already checked (tensor overloads below)
+            return self.pretyped.pop(id(node))
+        if (isinstance(node, P.Call) and isinstance(node.func, P.Name) and node.func.name in TTY.OVERLOADS
+                and not self.bound(node.func.name) and node.func.name not in self.funcs):
+            ts = [self.expr(a) for a in node.args]
+            if self.maybe_tensor(*ts):
+                t = self.tensor_overload(node.func.name, ts, node.pos)
+            else:
+                self.pretyped.update({id(a): t for a, t in zip(node.args, ts)})
+                t = self._expr(node)
+            self.types[id(node)] = t
+            self.log(t)
+            return t
         t = self._expr(node)
         self.types[id(node)] = t
         self.log(t)
@@ -1597,26 +1630,33 @@ class Checker:
                 return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'")
+                self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS, "tensor") if op == "-" else (INT, TRIT, TVEC, "tensor"),
+                           pos, f"'{op}'")
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
+                if op == "@" or self.maybe_tensor(lt, rt):  # (tern/tensor_types.py)
+                    return self.tensor_binary(op, lt, rt, pos)
                 if op in ("+", "-", "*", "/") and {find(lt), find(rt)} == {FVEC, FLOAT}:
                     return FVEC  # elementwise with a scalar (either side), as in the interpreter
+                if op in ARITH_OPS and self.undecided(lt, rt):
+                    # x + 1 with x not known yet: x may still turn out to be a tensor (broadcasting the
+                    # scalar), so decide once it is known; unresolved at the end, both are one type
+                    return self.tensor_deferred("arith", (lt, rt), op, pos, f"'{op}'")
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
-                    self.allow(lt, (INT, TRIT, LOGIC, TVEC), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, TVEC, "tensor"), pos, f"'{op}'")
                 elif op in ("+", "-", "*", "/"):
-                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS) + ((STR,) if op == "+" else ()), pos, f"'{op}'")
+                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS, "tensor") + ((STR,) if op == "+" else ()), pos, f"'{op}'")
                 else:
                     self.unify(lt, INT, pos)
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "print")
+                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup", "tensor"), a.pos, "print")
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
                 return self.prim_call(name[5:], args, pos)
@@ -1638,6 +1678,8 @@ class Checker:
                 for a, (_, t) in zip(args, decl.params):
                     self.unify(self.expr(a), ffi.TYPES[t][0], a.pos)
                 return UNIT if decl.ret is None else ffi.TYPES[decl.ret][0]
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in TTY.FNS and name not in self.funcs:
+                return self.tensor_call(name, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
@@ -1723,7 +1765,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY, "tensor"), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -1738,7 +1780,8 @@ class Checker:
         params, ret = {
             "hash": ([a], INT), "key_eq": ([a, a], LOGIC), "bit_and": ([INT, INT], INT), "len": ([ListT(a)], INT),
             "push": ([ListT(a), a], UNIT), "list_truncate": ([ListT(a), INT], UNIT),
-            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
+            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT),
+            "int_zeros": ([ListT(INT), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
             "str_slice": ([STR, INT, INT], STR), "str_concat": ([ListT(STR)], STR), "fail": ([STR], b),
         }[name]
         if len(args) != len(params):
@@ -1816,7 +1859,7 @@ class Checker:
             return item
         if arity == 2:
             self.unify(ts[0], ts[1], pos)
-        self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
+        self.allow(ts[0], (INT, FLOAT, "tensor"), pos, f"{name}()")
         return ts[0]
 
     def result_call(self, name, args, pos):
@@ -2212,7 +2255,7 @@ class DataGen:
         self.label(done)
 
 
-class CodeGen(DataGen):
+class CodeGen(DataGen, TTY.TensorGen):
     def __init__(self, checker):
         self.ck = checker
         self.lines, self.data, self.strings = [], [], {}
@@ -3153,6 +3196,8 @@ class CodeGen(DataGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
+        if self.maybe_fuse(node):  # elementwise tensor expressions: one pass (tern/tensor_types.py)
+            return
         match node:
             case P.Literal(value=None):  # `()`: unit is 0
                 self.emit("mov x0, #0")
@@ -3168,6 +3213,10 @@ class CodeGen(DataGen):
                     self.expr(item)
                     self.emit("mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push")
                 self.emit("ldr x0, [sp], #16")
+            case P.Index(obj=obj, index=index) if TTY.is_tensor(self.type(obj)):
+                self.tensor_index(obj, index)
+            case P.Slice(obj=obj, lo=lo, hi=hi) if TTY.is_tensor(self.type(obj)):
+                self.tcall("_rt_t_slice", [obj, lo, hi])
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
@@ -3238,6 +3287,8 @@ class CodeGen(DataGen):
                     self.check_defined(node, "x0")
                     if self.shares_tvec(node):
                         self.emit("str xzr, [x0, #24]")  # tvec_t.unique = 0 (tern/rt_tvec.c)
+            case P.Unary(op=op, operand=operand) if TTY.is_tensor(self.type(operand)):
+                self.tensor_unary(op, operand)
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -3256,6 +3307,9 @@ class CodeGen(DataGen):
                     self.emit("bl _rt_tvec_rot")
                 else:
                     self.emit("bl _rt_trot")
+            case P.Binary(op=op, left=left, right=right) if (
+                    op == "@" or TTY.is_tensor(self.type(left)) or TTY.is_tensor(self.type(right))):
+                self.tensor_binary(op, left, right, self.type(node))
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
                 if {t, self.type(right)} == {FVEC, FLOAT}:  # vector with a scalar: rt_fvec_scalar(op, a, b, scalar_left)
@@ -3291,7 +3345,8 @@ class CodeGen(DataGen):
                     else:
                         self.expr(a)
                     t = self.type(a)
-                    self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else f"bl _rt_print_{t}")
+                    self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else
+                              "bl _rt_t_print" if TTY.is_tensor(t) else f"bl _rt_print_{t}")
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", *(["bl _rt_print_unlock"] if locked else []), "mov x0, #0")
@@ -3532,6 +3587,8 @@ class CodeGen(DataGen):
             if name in ("send", "close"):
                 self.emit("mov x0, #0")
             return
+        if name in TTY.FNS or (name in (*TTY.OVERLOADS, "len") and any(TTY.is_tensor(self.type(a)) for a in args)):
+            return self.tensor_builtin(name, args)
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
         if name in STD_POLY:
@@ -3692,6 +3749,7 @@ class CodeGen(DataGen):
                 "list_truncate": ["bl _rt_list_truncate", "mov x0, #0"],
                 "list_fill": ["bl _rt_list_fill", "mov x0, #0"],
                 "reserve": ["bl _rt_list_reserve", "mov x0, #0"],
+                "int_zeros": ["bl _rt_list_int_zeros", "mov x0, #0"],
                 "str_len": ["bl _rt_str_len"],
                 "byte": ["ldrb w0, [x0, x1]"],
                 "str_slice": ["bl _rt_prim_str_slice"],
@@ -3838,6 +3896,8 @@ class CodeGen(DataGen):
     def set_index(self, obj, index, value):
         """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c). For a tvec variable
         rt_tvec_set returns the tvec to store back into it (copy-on-write, see tvec_borrows)."""
+        if TTY.is_tensor(self.type(obj)):
+            return self.tensor_set(obj, index, value)
         fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set", TVEC: "_rt_tvec_set"}.get(self.type(obj), "_rt_list_set")
         if self.simple(obj) and self.simple(index) and not self.mutates(value):
             self.expr(value)
@@ -4110,7 +4170,7 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
-            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -4225,5 +4285,8 @@ def render_error(e, path):
     return explain(e, src, e.file or path)
 
 
+TTY.C = sys.modules[__name__]  # (tensor_types uses the compiler's types and helpers)
+
 if __name__ == "__main__":
     main()
+

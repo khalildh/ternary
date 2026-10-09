@@ -276,3 +276,188 @@ int64_t rt_gpu_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t 
     }
     return acc;
 }
+
+// ---- fused tensor expressions on the GPU (tern/rt_tensor.c rt_t_fused)
+//
+// A fused elementwise program of integer dtypes (no division) runs as one Metal kernel, one
+// thread per output element: the MSL source is generated from the program at its first use
+// (cached per program), inputs are read in place with their strides (broadcast axes have stride
+// 0), and every op saturates / wraps exactly as on the CPU, so the bits are identical. TERN_DEVICE
+// picks it: `gpu` for every fused call of at least TERN_GPU_FUSED_MIN elements (default 4096),
+// `auto` above 2^22 element-ops; otherwise (and without a Metal device) the CPU runs it. A failing
+// element (a negative shift) makes the call return 0 and the CPU path reports the error.
+
+typedef struct {
+    int64_t dtype, rank, size;
+    char *data;
+    void *buf;
+    int64_t shape[6], stride[6];
+} gtensor_t;  // must match tensor_t in rt_tensor.c
+
+enum { GD_TRIT, GD_I8, GD_I16, GD_I32, GD_I64, GD_F32, GD_F64 };
+
+static const char *g_ctype(int64_t d) {
+    switch (d) {
+        case GD_TRIT: case GD_I8: return "char";
+        case GD_I16: return "short";
+        case GD_I64: return "long";
+        default: return "int";  // int32, qN
+    }
+}
+static int g_esize(int64_t d) { return d == GD_TRIT || d == GD_I8 ? 1 : d == GD_I16 ? 2 : d == GD_I64 ? 8 : 4; }
+
+static void g_bounds(int64_t d, char *lo, char *hi) {
+    switch (d) {
+        case GD_TRIT: strcpy(lo, "-1L"), strcpy(hi, "1L"); break;
+        case GD_I8: strcpy(lo, "-128L"), strcpy(hi, "127L"); break;
+        case GD_I16: strcpy(lo, "-32768L"), strcpy(hi, "32767L"); break;
+        default: strcpy(lo, "-2147483648L"), strcpy(hi, "2147483647L"); break;
+    }
+}
+
+// MSL source of program prog, or NULL if it cannot run on the GPU (floats, division, too large)
+static char *fused_msl(const int64_t *prog) {
+    int64_t n_in = prog[0], n_ins = prog[1];
+    const int64_t *ins = prog + 2 + n_in;
+    if (n_in > 24) return NULL;
+    for (int64_t i = 0; i < n_in; i++)
+        if (prog[2 + i] == GD_F32 || prog[2 + i] == GD_F64) return NULL;
+    for (int64_t q = 0; q < n_ins; q++) {
+        const int64_t *c = ins + 6 * q;
+        if (c[1] == GD_F32 || c[1] == GD_F64 || c[0] == 3 || c[0] == 8) return NULL;  // floats, / and floordiv
+    }
+    NSMutableString *s = [NSMutableString stringWithString:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "static long rshr_i(long v, long s) { if (s == 0) return v; if (s >= 64) return 0; "
+        "return (v >> s) + ((v >> (s - 1)) & 1L); }\n"
+        "static long cl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }\n"
+        "kernel void tern_par(device const long *u [[buffer(0)]], device atomic_uint *err [[buffer(1)]]"];
+    for (int64_t i = 0; i < n_in; i++)
+        [s appendFormat:@", device const %s *in%lld [[buffer(%lld)]]", g_ctype(prog[2 + i]), i, i + 2];
+    int64_t od = ins[6 * (n_ins - 1) + 1];
+    [s appendFormat:@", device %s *out [[buffer(%lld)]], uint gid [[thread_position_in_grid]]) {\n", g_ctype(od), n_in + 2];
+    [s appendString:@"    long size = u[0], rank = u[1];\n    if ((long)gid >= size) return;\n"
+        "    long idx[6]; long rest = (long)gid;\n"
+        "    for (long d = rank - 1; d >= 0; d--) { idx[d] = rest % u[2 + d]; rest /= u[2 + d]; }\n"];
+    for (int64_t i = 0; i < n_in; i++) {
+        [s appendFormat:@"    long o%lld = 0;\n    for (long d = 0; d < rank; d++) o%lld += idx[d] * u[8 + %lld * 6 + d];\n",
+         i, i, i];
+        [s appendFormat:@"    long v%lld = (long)in%lld[o%lld];\n", i, i, i];
+    }
+    for (int64_t q = 0; q < n_ins; q++) {
+        const int64_t *c = ins + 6 * q;
+        int64_t op = c[0], d = c[1], r = n_in + q;
+        char a[32], b[32], cc[32], lo[24], hi[24];
+        snprintf(a, sizeof a, "v%lld", (long long)c[2]);
+        snprintf(b, sizeof b, "v%lld", (long long)c[3]);
+        snprintf(cc, sizeof cc, "v%lld", (long long)c[4]);
+        g_bounds(d, lo, hi);
+        int qb = d >= 32 ? (int)(d - 32) : 0;
+        NSString *e;
+        switch (op) {
+            case 0: e = [NSString stringWithFormat:@"(long)((ulong)%s + (ulong)%s)", a, b]; break;
+            case 1: e = [NSString stringWithFormat:@"(long)((ulong)%s - (ulong)%s)", a, b]; break;
+            case 2: e = qb ? [NSString stringWithFormat:@"rshr_i(%s * %s, %d)", a, b, qb]
+                           : [NSString stringWithFormat:@"(long)((ulong)%s * (ulong)%s)", a, b]; break;
+            case 4: case 6: e = [NSString stringWithFormat:@"(%s < %s ? %s : %s)", b, a, b, a]; break;
+            case 5: case 7: e = [NSString stringWithFormat:@"(%s > %s ? %s : %s)", b, a, b, a]; break;
+            case 16: e = [NSString stringWithFormat:@"(long)(0UL - (ulong)%s)", a]; break;
+            case 17: e = [NSString stringWithFormat:@"((%s + 2L) %% 3L - 1L)", a]; break;
+            case 18: e = [NSString stringWithFormat:@"(%s < 0 ? (long)(0UL - (ulong)%s) : %s)", a, a, a]; break;
+            case 19: e = [NSString stringWithFormat:@"(long)((%s > 0) - (%s < 0))", a, a]; break;
+            case 32: case 33:
+                [s appendFormat:@"    if (%s < 0) { atomic_store_explicit(err, 1u, memory_order_relaxed); return; }\n", b];
+                if (op == 32) e = [NSString stringWithFormat:@"rshr_i(%s, %s)", a, b];
+                else if (d == GD_I64) e = [NSString stringWithFormat:@"(%s >= 64 ? 0L : (long)((ulong)%s << %s))", b, a, b];
+                else e = [NSString stringWithFormat:@"cl(%s << min(%s, 32L), %s, %s)", a, b, lo, hi];
+                break;
+            case 40:
+                e = [NSString stringWithFormat:@"(%s < (%s > %s ? %s : %s) ? %s : (%s > %s ? %s : %s))", cc, b, a, b, a, cc, b, a, b, a];
+                break;
+            case 48: {
+                int ns = c[5] >= 32 ? (int)(c[5] - 32) : 0;
+                if (qb > ns) e = [NSString stringWithFormat:@"cl(cl(%s, -2147483648L, 2147483647L) << %d, %s, %s)", a, qb - ns, lo, hi];
+                else if (qb < ns) e = [NSString stringWithFormat:@"rshr_i(%s, %d)", a, ns - qb];
+                else e = [NSString stringWithUTF8String:a];
+                break;
+            }
+            default: return NULL;
+        }
+        if (d == GD_I64) [s appendFormat:@"    long v%lld = %@;\n", r, e];
+        else [s appendFormat:@"    long v%lld = cl(%@, %s, %s);\n", r, e, lo, hi];
+    }
+    [s appendFormat:@"    out[gid] = (%s)v%lld;\n}\n", g_ctype(od), n_in + n_ins - 1];
+    return strdup(s.UTF8String);
+}
+
+static int64_t fused_min(void) {
+    static int64_t m = -1;
+    if (m < 0) {
+        const char *e = getenv("TERN_GPU_FUSED_MIN");
+        m = e && *e ? strtoll(e, NULL, 10) : 4096;
+    }
+    return m;
+}
+
+// 1 if the GPU computed out (a fresh contiguous tensor of the broadcast shape), else 0
+int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t n_in, gtensor_t *out) {
+    static int mode = -1;  // 0 cpu, 1 gpu, 2 auto
+    if (mode < 0) {
+        const char *d = getenv("TERN_DEVICE");
+        mode = d && !strcmp(d, "gpu") ? 1 : d && !strcmp(d, "auto") ? 2 : 0;
+    }
+    int64_t n_ins = prog[1];
+    if (!mode || out->size < (mode == 1 ? fused_min() : 1) || (mode == 2 && out->size * n_ins < (1 << 22)) ||
+        out->size >= 0xFFFFFFFFLL || rt_par_nested() || !gpu_init())
+        return 0;
+    static NSMutableDictionary<NSNumber *, NSValue *> *sources;
+    int ok = 0;
+    @autoreleasepool {
+        if (!sources) sources = [NSMutableDictionary new];
+        NSNumber *key = @((uintptr_t)prog);
+        NSValue *v = sources[key];
+        const char *msl;
+        if (v) msl = v.pointerValue;
+        else {
+            msl = fused_msl(prog);
+            sources[key] = [NSValue valueWithPointer:msl];
+        }
+        if (!msl) return 0;
+        id<MTLComputePipelineState> pipe = pipeline_for(msl);
+        int64_t u[8 + 6 * 24] = {out->size, out->rank};
+        for (int64_t d = 0; d < out->rank; d++) u[2 + d] = out->shape[d];
+        for (int64_t i = 0; i < n_in; i++)
+            for (int64_t d = 0; d < out->rank; d++) {
+                int64_t it = d - (out->rank - in[i]->rank);
+                u[8 + 6 * i + d] = it >= 0 && in[i]->shape[it] != 1 ? in[i]->stride[it] : 0;
+            }
+        id<MTLBuffer> ubuf = [device newBufferWithBytes:u length:sizeof u options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ebuf = [device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        *(uint32_t *)ebuf.contents = 0;
+        wrapped bufs[25];
+        for (int64_t i = 0; i < n_in; i++) {  // the elements a strided view can reach
+            int64_t span = 1;
+            for (int64_t d = 0; d < in[i]->rank; d++) span += (in[i]->shape[d] - 1) * in[i]->stride[d];
+            bufs[i] = wrap(in[i]->data, (size_t)(in[i]->size ? span : 0) * g_esize(in[i]->dtype));
+        }
+        bufs[n_in] = wrap(out->data, (size_t)out->size * g_esize(out->dtype));
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:ubuf offset:0 atIndex:0];
+        [enc setBuffer:ebuf offset:0 atIndex:1];
+        for (int64_t b = 0; b <= n_in; b++) [enc setBuffer:bufs[b].buf offset:bufs[b].offset atIndex:2 + b];
+        NSUInteger t = pipe.maxTotalThreadsPerThreadgroup < 256 ? pipe.maxTotalThreadsPerThreadgroup : 256;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)out->size, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)ebuf.contents == 0) {
+            if (bufs[n_in].copied) memcpy(bufs[n_in].host, bufs[n_in].buf.contents, bufs[n_in].bytes);
+            ok = 1;
+        }
+        if (gpu_log) fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops%s\n", (long long)out->size,
+                             (long long)n_ins, ok ? "" : " (failed: CPU)");
+    }
+    return ok;
+}

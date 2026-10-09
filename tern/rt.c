@@ -408,6 +408,11 @@ static trits_t *trits_from(const void *data, int itemsize, int64_t rows, int64_t
     return w;
 }
 
+// A packed trit matrix from row-major int8 -1/0/+1 (tensors, tern/rt_tensor.c).
+trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols) {
+    return trits_from(data, 1, rows, cols, "trits", 0);
+}
+
 trits_t *rt_load_trits(const char *path) {
     int itemsize, ndim;
     int64_t shape[2];
@@ -633,6 +638,14 @@ void rt_list_reserve(list_t *l, int64_t n) {
         l->items = items;
         l->cap = cap;
     }
+}
+
+// prim.int_zeros: the list[int] l becomes n zeros, in fresh zeroed pointer-free storage that the
+// collector never scans (so l must only ever hold ints; pushes past n move it to normal storage).
+void rt_list_int_zeros(list_t *l, int64_t n) {
+    l->items = rt_alloc_atomic_zeroed((size_t)(n > 0 ? n : 1) * sizeof(int64_t));
+    l->cap = n > 0 ? n : 1;
+    l->len = n > 0 ? n : 0;
 }
 
 void rt_list_fill(list_t *l, int64_t n, int64_t v) {

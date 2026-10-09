@@ -26,7 +26,8 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 14 Builtins · 15 Modules · 16 C FFI · 17 Tasks and channels · 18 Parallel loops ·
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
-25 Environment variables · 26 Error messages · 27 Idioms
+25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
+31 Tensors
 
 ---------------------------------------------------------------------------------------------
 
@@ -191,7 +192,7 @@ or         = and { "|" and } ;
 and        = cmp { "&" cmp } ;
 cmp        = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") sum ] ;   (no chaining)
 sum        = prod { ("+" | "-") prod } ;
-prod       = shift { ("*" | "/" | "%") shift } ;
+prod       = shift { ("*" | "/" | "%" | "@") shift } ;   (@: tensor matrix product, §31)
 shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | "spawn" postfix | postfix ;     (spawn needs a call)
 postfix    = primary { "(" [ args ] ")" | "[" expr [ ".." expr ] "]" | "." NAME | "?" } ;
@@ -298,6 +299,7 @@ and `extern` declarations and in optional annotations (`let x: int = ...`,
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed trit vector, a value (`v[i] = t` rebinds v), §13 |
 | `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len`; `floats` also `+ - * /` elementwise with `floats` or a `float` (either side) |
 | `trits` | `load_trits`, `ints_trits` | — | packed trit matrix (model weights), §19 |
+| `tensor[dtype, rank]` | `tensor([...], "int8")`, `zeros("float32", [2, 3])`, `load_tensor` | `<tensor int8 [2]: [1, 2]>` | n-d array; dtype and rank static, shape at run time; `+ - * / @`, views, §31 |
 | `chan[T]`, `task[T]` | `chan()`, `spawn f(x)` | — | §17 |
 | `ptr` | from `extern` functions | — | opaque C pointer, §16 |
 | records, sum types, tuples | `type` declarations, `(a, b)`, `Some(x)` / `None`, `Ok` / `Err` | `Point { x: 1, y: 2 }`, `Some(1)`, `(1, "a")` | immutable, structural `==`, §20 |
@@ -336,7 +338,8 @@ if t == '+' { print("greater") }           # expect: greater
 | `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic | logic (same length) |
 | `<=>` | trit | trit | trit | **error** | trit | trit | error |
 
-Both operands must have the same type. Lists can't be compared (`==` on lists is an error).
+Both operands must have the same type (tensors also take a scalar of their element type, and `@`
+is the tensor matrix product: §31). Lists can't be compared (`==` on lists is an error).
 `floats` vectors support elementwise `+ - * /` with each other or with a `float` scalar on either side. Division by zero is a runtime
 error for every type except `float`, which follows IEEE 754 in both implementations:
 `1.0 / 0.0` is `inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error). Comparisons with
@@ -1158,7 +1161,7 @@ print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
 ```
 
 Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` (or `()`) `tvec`
-`trits` `ints` `floats`, `list[T]`, `map[K, V]`, `set[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
+`trits` `ints` `floats`, `tensor[int8, 2]` (a dtype and a rank, §31), `list[T]`, `map[K, V]`, `set[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
 `fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
 module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
 this part" (`list[_]`). Any parameter, the result, and any `let` (also a pattern
@@ -2020,3 +2023,126 @@ let m = map_new()
 map_set(m, "a b", 1)              # ... and the std map code doesn't use it
 print(split("a b", " ")[0], map_get_or(m, "a b", 0), contains("a b", " "))   # expect: a b 1 true
 ```
+
+## 31. Tensors
+
+`tensor[dtype, rank]` is an n-dimensional array of one element type, for model code written with
+a few general operations instead of special builtins (`examples/forward_int_tensor.tern` is the
+integer forward pass of `examples/forward_int.tern` this way, bit for bit). The **dtype and the
+rank are static** (part of the type, checked by the compiler); the **shape is checked at run time**.
+Both implementations give identical bits for every operation (`tern/tensor.py` is the reference,
+`tern/rt_tensor.c` the compiled runtime).
+
+**dtypes** and what happens on overflow (integers are computed exactly, then brought back):
+
+| dtype | elements | overflow | `t[i]` gives |
+|---|---|---|---|
+| `trit` | -1 / 0 / +1 (one byte each) | saturates to [-1, 1]; `& \| rot` as on trits | trit |
+| `int8` `int16` `int32` | signed integers | **saturate** to the dtype's range | int |
+| `int64` | signed 64-bit | **wraps** (two's complement) | int (wrapped to 40 trits) |
+| `q1` .. `q31` | fixed point: int32 raw, value = raw / 2^N | saturate; `a * b` = rshr(a·b, N), `a / b` = round(a·2^N / b) | int (raw) |
+| `float32` `float64` | IEEE 754 in that precision (no fused multiply-add) | inf / nan | float |
+
+**Construction, conversion, files.** Dtypes, shapes and ranks are literals (they are part of the type).
+
+| builtin | result |
+|---|---|
+| `tensor(xs, "int8")` | from a list (rank 1), a list of lists (rank 2), ... of int / float / trit |
+| `zeros("float32", [rows, cols])` | zeros; the shape list literal's length is the rank |
+| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_*` flatten row-major |
+| `cast(t, "int16")` | convert: floats round half to even, then every conversion **saturates**; qN ↔ int / qM shifts (rounding half up); nan is an error |
+| `cast_sr(t, "int8", seed, ctr)` | float → integer dtype with **stochastic rounding**: up with probability frac, from the counter-based PRNG (`rnd32(i, key(seed, ctr))`, i the row-major index): reproducible, independent of threads |
+| `load_tensor(path, "int8", 2)` | `.npy`, `"f.npz#name"`, `.t5` / `"f.t5#name"`; integer data must fit the dtype; a 0-d array loads as shape [1] |
+| `save_tensor(path, t)` | `.npy` (trit as int8, qN as its raw int32) |
+
+**Shape and views.** Indexing, slices, `transpose` and `reshape` of contiguous data are **views**
+that share storage (writes through one are seen by the other); every other operation returns a
+new tensor. `t[i]` of a rank-1 tensor is an element, of a higher rank a view of one fewer
+dimension; `t[lo..hi]` slices the first axis; `t[i] = v` assigns an element (rank 1) or a whole
+row (a tensor, broadcast to the row's shape).
+
+| builtin | result |
+|---|---|
+| `shape(t)` (list of int), `len(t)` (first dimension) | |
+| `reshape(t, [a, -1])` | same elements, new shape (one -1 is inferred); a view when t is contiguous, else a copy |
+| `transpose(t)` / `transpose(t, [1, 0, 2])` | reversed / permuted axes (a view) |
+| `contiguous(t)` | a dense copy |
+| `take(table, idx)` | gather rows: shape `shape(idx) + shape(table)[1..]` (lookup tables, embeddings) |
+
+**Elementwise** (shapes **broadcast** from the last axis, numpy rules; a scalar of the element
+type broadcasts and is first cast to the dtype): `+ - * /` (integer `/` rounds to nearest, ties
+toward zero, like ints), unary `-`, `& | rot` (trit), `abs`, `sign`, `min(a, b)`, `max(a, b)`,
+`clamp(t, lo, hi)`, `floordiv(a, b)` (integers, floor), `rshr(t, s)` (integers: (v + 2^(s-1)) >> s,
+round half up; s an int or an integer tensor; s ≥ 64 gives 0), `shl(t, s)` (×2^s, saturating /
+wrapping), `rshr_sr(t, s, seed, ctr)` (stochastic: (v + random s-bit) >> s). `a == b`, `a != b`
+compare whole tensors (same shape and elements) and give logic.
+
+**Reductions** over the last axis (rank r → rank r-1; a rank-1 tensor gives a scalar): `tsum`
+(integer dtypes sum into int64, wrapping), `tmax`, `tmin`, `targmax` (the first maximum, int64).
+The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
+((x0 + x1) + x2) + ... rounded to the dtype at every step; max / min keep the first of equal
+values and replace only on a strict > / < (a nan is skipped unless it is first).
+
+**Matrix product `@`** (precedence of `*`): `(m, k) @ (k, n)`, `(m, k) @ (k)` → `(m)`, `(k) @ (k, n)`,
+`(k) @ (k)` → a scalar, and batched `(..., m, k) @ (..., k, n)` with broadcast batch axes. Integer
+dtypes (trit, int8 ... int64) give **int64** (exact, wrapping); float operands need the same dtype
+and give it, summed over k as a left fold; qN: cast first. It dispatches on dtypes and layout to
+the existing kernels, with identical results: `trit @ int8` runs the table-lookup NEON BitLinear
+kernel (a transposed trit view: the transposed kernel; with `TERN_DEVICE=gpu` / `auto`, large
+batches the Metal kernels), `int8 @ int8` vector products use SDOT, the rest a threaded int64 /
+float loop (every output computed by one thread in the fixed order).
+
+```tern
+let w = tensor([[1, 0, -1], [1, 1, 1]], "trit")
+let x = tensor([3, 4, 5], "int8")
+print(w @ x, shape(w)[1], len(w))      # expect: <tensor int64 [2]: [-2, 12]> 3 2
+let a = tensor([[1, 2, 3], [4, 5, 6]], "int32")
+print(a + tensor([10, 20, 30], "int32"), a * 2 - 1)   # expect: <tensor int32 [2, 3]: [[11, 22, 33], [14, 25, 36]]> <tensor int32 [2, 3]: [[1, 3, 5], [7, 9, 11]]>
+print(tensor([100, -100], "int8") * 2, tensor([9], "int64") / 2, floordiv(tensor([-7], "int64"), 2))   # expect: <tensor int8 [2]: [127, -128]> <tensor int64 [1]: [4]> <tensor int64 [1]: [-4]>
+print(tsum(a), tmax(a[1]), targmax(tensor([2, 7, 7], "int16")))   # expect: <tensor int64 [2]: [6, 15]> 6 1
+let t = transpose(a)                   # a view: writes show through
+t[0][1] = 40
+print(a[1], reshape(a, [3, 2])[2])     # expect: <tensor int32 [3]: [40, 5, 6]> <tensor int32 [2]: [5, 6]>
+let f = cast(tensor([0.5, 1.5, -2.5], "float64"), "int8")
+print(f, rshr(tensor([5, -5], "int64"), 1), cast(tensor([0.75], "float32"), "q8"))   # expect: <tensor int8 [3]: [0, 2, -2]> <tensor int64 [2]: [3, -2]> <tensor q8 [1]: [192]>
+let s = tensor([0.1, 0.2, 0.3], "float32")
+print(tsum(s), s @ s)                  # expect: 0.6000000238418579 0.14000001549720764
+```
+
+Type annotations write the dtype and the rank (`_` for either leaves the whole type inferred).
+Operations whose result depends on an argument's dtype or rank are checked once the argument's
+type is known, so generic functions work on tensors too:
+
+```tern
+fn sat(t: tensor[int64, _], bits: int) -> tensor[int64, _] {   # clamp to the signed bits-bit range
+    let m = 1
+    let i = 1
+    while i < bits { m = m * 2; i = i + 1 }
+    return clamp(t, -m, m - 1)
+}
+fn scale(t, k) { return t * k }      # one definition, used at two types below
+let v: tensor[int64, 1] = tensor([300, -300, 5], "int64")
+print(sat(v, 8), scale(v, 2)[0], scale(3, 4))   # expect: <tensor int64 [3]: [127, -128, 5]> 600 12
+```
+
+```tern error
+let a = tensor([1, 2], "int8") + tensor([1.0, 2.0], "float32")
+# error: dtypes differ
+```
+
+```tern error compiled
+let d = "int8"
+let y = zeros(d, [2])
+# error: the dtype must be a string literal
+```
+
+**Fusion and devices** (compiled code; no change in results). An expression of several
+elementwise operations, e.g. `clamp(rshr(a * b + c, 16), lo, hi)`, compiles to **one pass** over
+the data with no intermediate tensors (`TERN_FUSE=0` at compile time turns this off, to compare).
+With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MIN` elements
+(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones; integer results
+are identical on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
+that do not broadcast) are reported at the operator that fails, as without fusion.
+
+Limits (for now): ranks 1 to 6; no elementwise comparisons / `where`, no concatenation (write
+into a view of a `zeros` result instead), no tensors in `parallel for` bodies or across tasks.

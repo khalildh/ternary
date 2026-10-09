@@ -461,6 +461,19 @@ HINTS = [
     (r"unexpected '&'", "logic AND is a single `&` (there is no `&&`)."),
     (r"unexpected '\|'", "logic OR is a single `|` (there is no `||`)."),
     (r"unexpected '='", "there are no compound assignments: write `x = x + 1`, not `x += 1`."),
+    # tensors (docs/LANGUAGE.md "Tensors")
+    (r"dtypes differ \(convert with cast\)|'@' between tensor", "tensor operands need one dtype: convert one side "
+        "with `cast(t, \"int64\")` (integer `@` gives int64 for any integer dtypes; qN tensors: cast first)."),
+    (r"a scalar operand must be", "a scalar next to a tensor must have the element type: int for integer / qN "
+                                  "dtypes, float for float32 / float64, trit for trit; convert with float(n) / int(x)."),
+    (r"the dtype must be a string literal", "dtypes are static: write the literal, e.g. `zeros(\"int8\", [n])`, "
+                                            "`cast(t, \"float32\")`."),
+    (r"the shape must be a list literal", "the rank is static: write the shape as a list literal, e.g. "
+                                          "`reshape(t, [rows, -1])` (one -1 is inferred)."),
+    (r"tensor dtype must be|tensor rank must be", "annotate tensors as `tensor[int8, 2]`: a dtype (trit, int8, int16, "
+                                                  "int32, int64, q1..q31, float32, float64) and a rank 1..6."),
+    (r"do not broadcast", "shapes broadcast from the last axis: each pair of dimensions is equal or one of them "
+                          "is 1; `reshape(t, [n, 1])` adds an axis."),
 ]
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 
