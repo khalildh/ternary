@@ -168,7 +168,8 @@ def compare(src, mode="normal", workdir=None):
             got = run_exe(exe, env)
             info = {"env": env, "interp": want, "compiled": got}
             if got[1] is None:
-                if "TERN_GC_STRESS" in env and run_exe(exe)[1] is not None:
+                stress = env.get("TERN_GC_STRESS", os.environ.get("TERN_GC_STRESS", "0")) not in ("", "0")
+                if stress and run_exe(exe, {"TERN_GC_STRESS": "0"})[1] is not None:
                     return "skip", info  # a collection per allocation is just slow; normal run finishes
                 return "compiled-timeout", info
             if isinstance(got[1], int) and got[1] < 0:
