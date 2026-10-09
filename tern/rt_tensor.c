@@ -2056,12 +2056,26 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     const int64_t *prog = j->prog, *ins = prog + 2 + j->n_in;
     int64_t k = j->rank - 1, n_in = j->n_in;
     frow_t row[j->n_in + j->n_ins];  // (a VLA: only the slots in use)
+    // Slot rows by pointer: a widening integer cast (int8 -> int64 ...) changes no value, so its slot is
+    // its operand's row. A slot is constant along the run when it is an input broadcast along the last
+    // axis (a scalar, a per-row column) or an op of constant slots: computed in the first chunk only.
+    frow_t *rp[FMAX];
+    uint8_t cst[FMAX], alias[FMAX];
+    for (int64_t i = 0; i < n_in; i++) rp[i] = &row[i], cst[i] = j->in[i].st[k] == 0;
+    for (int64_t q = 0; q < j->n_ins; q++) {
+        const int64_t *c = ins + 6 * q;
+        int64_t sl = n_in + q, s = c[5], d = c[1];
+        cst[sl] = cst[c[2]] && (c[3] < 0 || cst[c[3]]) && (c[4] < 0 || cst[c[4]]);
+        alias[q] = c[0] == F_CAST && !is_f(s) && !is_f(d) && !is_q(s) && !is_q(d) && dlo(d) <= dlo(s) && dhi(s) <= dhi(d);
+        rp[sl] = alias[q] ? rp[c[2]] : &row[sl];
+    }
     uint64_t isum = 0;
     int64_t iext = 0;
     double facc = 0.0;
     for (int64_t s0 = 0; s0 < n; s0 += SEG) {
         int64_t m = n - s0 < SEG ? n - s0 : SEG;
         for (int64_t i = 0; i < n_in; i++) {
+            if (s0 && cst[i]) continue;
             const char *p = ip[i] + s0 * j->in[i].st[k];
             if (is_f(j->in[i].d)) gather_f(&j->in[i], k, p, m, row[i].f);
             else gather_i(&j->in[i], k, p, m, row[i].i);
@@ -2069,7 +2083,8 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
         for (int64_t q = 0; q < j->n_ins; q++) {
             const int64_t *c = ins + 6 * q;
             int64_t op = c[0], d = c[1];
-            frow_t *r = &row[n_in + q], *A = &row[c[2]], *B = c[3] >= 0 ? &row[c[3]] : NULL, *Cc = c[4] >= 0 ? &row[c[4]] : NULL;
+            if (alias[q] || (s0 && cst[n_in + q])) continue;
+            frow_t *r = rp[n_in + q], *A = rp[c[2]], *B = c[3] >= 0 ? rp[c[3]] : NULL, *Cc = c[4] >= 0 ? rp[c[4]] : NULL;
             if (op == F_CAST) {
                 int64_t s = c[5];
                 if (is_f(s)) {
@@ -2169,6 +2184,13 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                     break;
                 case F_WHERE: for (int64_t i = 0; i < m; i++) o[i] = a[i] ? b[i] : Cc->i[i]; break;
                 case F_RSHR: case F_SHL:
+                    if (cst[c[3]] && op == F_RSHR && b[0] >= 0) {  // one shift for the run
+                        int64_t sh = b[0];
+                        if (sh == 0) memcpy(o, a, sizeof(int64_t) * (size_t)m);
+                        else if (sh >= 64) memset(o, 0, sizeof(int64_t) * (size_t)m);
+                        else for (int64_t i = 0; i < m; i++) o[i] = (a[i] >> sh) + ((a[i] >> (sh - 1)) & 1);
+                        break;
+                    }
                     for (int64_t i = 0; i < m; i++) {
                         if (b[i] < 0) { j->failed = 1; return; }
                         o[i] = op == F_RSHR ? rshr_i(a[i], b[i]) : shl_i(a[i], b[i], d);
@@ -2186,7 +2208,7 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
             }
             fix_i(d, o, m);
         }
-        frow_t *res = &row[n_in + j->n_ins - 1];
+        frow_t *res = rp[n_in + j->n_ins - 1];
         int64_t rd = ins[6 * (j->n_ins - 1) + 1];  // the program's result dtype
         if (j->red >= 0) {  // fold this chunk into the row's accumulator (order and rounding of rt_t_reduce)
             int64_t i0 = 0;

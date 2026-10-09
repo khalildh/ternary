@@ -266,7 +266,7 @@ fn loss(lg: tensor[int32, 2], tgt: tensor[int64, 1], C: Ctx) -> Loss {
 # rshr(dl e, 16) (< 2^41) and rshr(dl a, 16) (< 2^32) are int64; `@` splits them into int8 limbs (SDOT).
 fn head_bwd(TM: TModel, h: Norm, dl: tensor[int32, 2]) -> (tensor[int32, 2], tensor[int64, 2]) {
     let dh = satc(rshr(rshr(cast(dl, "int64") * TM.ES, 16) @ TM.E8, 16))
-    let dE = rshr(contiguous(transpose(rshr(cast(dl, "int64") * col(h.a), 16))) @ h.q, 8)
+    let dE = rshr(rshr(cast(transpose(dl), "int64") * h.a, 16) @ h.q, 8)          # (V, N) @ (N, D)
     return (dh, dE)
 }
 

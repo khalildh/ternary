@@ -253,6 +253,41 @@ def test_take_any_index_dtype_and_layout(tmp_path):
         assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
 
 
+FUSED_NARROW = """
+let x = cast(reshape(rand32([6000], 1, 1), [6, 1000]) - 2147483648, "int32")
+let c = reshape(rand32([6], 2, 2), [6, 1])
+let s = reshape(floordiv(rand32([6], 3, 3), 268435456), [6, 1])
+let x8 = cast(x, "int8")
+print(tsum(cast(rshr(cast(x, "int64") * c, s), "int32")), tsum(rshr(cast(x, "int64") * 3, 0)), tsum(rshr(cast(x, "int64"), 70)))
+print(tsum(cast(cast(x, "int16"), "int64") + 1), tmax(cast(cast(x8, "int32"), "int64") * c), tsum(cast(x8, "int16") * 300))
+print(cast(rshr(cast(x, "int64") * c + 5, 7), "int16")[3][990..1000], rshr(cast(x8, "int64"), s + 1)[5][0..9])
+print(tsum(rshr(cast(x, "int64"), cast(s, "int8")) * cast(abs(x8), "int64")), tsum(shl(cast(x8, "int32"), s)))
+print(tsum(where(gt(c, 2000000000), cast(x, "int64"), rshr(cast(x, "int64"), s - 1 + 1))), tsum(cast(x, "trit") * cast(x8, "trit")))
+"""
+
+
+@native
+def test_fused_widening_casts_and_run_constants(tmp_path):
+    """Fused chains over narrow inputs: widening casts are free (their slot is the operand's row), scalars and
+    per-row columns are gathered once per run, a run-constant shift is one loop: the bits of the unfused ops."""
+    import tern.tensor_types as TTY
+    want, code = interpret(FUSED_NARROW)
+    assert code == 0, want
+    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}):
+        assert compiled(FUSED_NARROW, tmp_path, env)[0] == want, env
+    saved = TTY.FUSE_OFF
+    try:
+        TTY.FUSE_OFF = True
+        assert compiled(FUSED_NARROW, tmp_path)[0] == want
+    finally:
+        TTY.FUSE_OFF = saved
+    src = FUSED_NARROW.split("let x8")[0] + 'print(tsum(rshr(cast(x, "int64") * 2, s - 7)))\n'
+    out, code = interpret(src)
+    assert code == 1 and "negative shift" in out, out
+    got, code = compiled(src, tmp_path)
+    assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
+
+
 def test_cast_of_matmul_errors_at_the_operator(tmp_path):
     src = 'let a = zeros("int8", [2, 3])\nprint(cast(a @ a, "int32"))'
     out, code = interpret(src)
