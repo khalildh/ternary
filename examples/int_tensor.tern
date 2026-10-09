@@ -140,8 +140,14 @@ fn ctx(TM: TModel, B, T) -> Ctx { return ctx_of(B, T, TM.H, TM.D, TM.rope, shape
 
 # ---------------------------------------------------------------- forward ops (tern/intref.py, intref_train.py)
 
-# s, r: the row shift and isqrt of the RMS computation (rms = r << s), kept for the backward
-type Norm = { q: tensor[int8, 2], a: tensor[int64, 1], rms: tensor[int64, 1], s: tensor[int64, 1], r: tensor[int64, 1] }
+# s, r: the row shift and isqrt of the RMS computation (rms = r << s), kept for the backward; q64: q as int64
+# for the GPU primitives (made once per norm; 0 rows on the CPU)
+type Norm = { q: tensor[int8, 2], a: tensor[int64, 1], rms: tensor[int64, 1], s: tensor[int64, 1], r: tensor[int64, 1],
+              q64: tensor[int64, 2] }
+fn wide(q: tensor[int8, 2]) -> tensor[int64, 2] {
+    if GPU { return cast(q, "int64") }
+    return zeros("int64", [0, 0])
+}
 
 # RMSNorm with gains g + absmax int8 quantization of each row of x (int32 Q16): q, the unit a (Q24, value =
 # q a / 2^24) and the RMS (Q23). v = sat32(rshr(x g, 16)) is recomputed in the two passes that need it
@@ -156,16 +162,16 @@ fn inorm(x: tensor[int32, 2], g: tensor[int64, 1]) -> Norm {
     let rms = shl(r, s)
     let pos = gt(m, 0)
     let R = col(where(pos, floordiv(545460846592, max(m, 1)), 0))              # 127 / m in Q32
-    return Norm { q: cast(sign(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) *
-                          rshr(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) * R, 32), "int8"),
-                  a: where(pos, floordiv(shl(m, 31), rms * 127), 0), rms: rms, s: s, r: r }
+    let q = cast(sign(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) *
+                 rshr(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) * R, 32), "int8")
+    return Norm { q: q, a: where(pos, floordiv(shl(m, 31), rms * 127), 0), rms: rms, s: s, r: r, q64: wide(q) }
 }
 
 # int8 x trits (SDOT; |sum| <= 127 in < 2^31, so stored int32), times the per-row multiplier scale * a,
 # shifted, saturated to the output width: int16 (q k v gate up) or int32 (o down, see residual)
 fn bitlinear16(L: TLin, B, h: Norm) -> tensor[int16, 2] {   # B: the same BitLinear of the builtin model
     if GPU {
-        let y = tgpu_bitlinear(B, h.q, h.a)
+        let y = tgpu_bitlinear(B, h.q64, h.a)
         if len(y) > 0 { return y }
     }
     let m = pow2(L.bits - 1)
@@ -175,7 +181,7 @@ fn bitlinear16(L: TLin, B, h: Norm) -> tensor[int16, 2] {   # B: the same BitLin
 # sat32(x + BitLinear(h)): the residual add of the o / down projections, one pass
 fn residual(x: tensor[int32, 2], L: TLin, B, h: Norm) -> tensor[int32, 2] {
     if GPU {
-        let y = tgpu_bitlinear_res(B, h.q, h.a, x)
+        let y = tgpu_bitlinear_res(B, h.q64, h.a, x)
         if len(y) > 0 { return y }
     }
     let m = pow2(L.bits - 1)
@@ -245,7 +251,7 @@ fn attend(q: tensor[int16, 2], k: tensor[int16, 2], v: tensor[int16, 2], C: Ctx)
 # the SwiGLU input pair: gate, up (int16 Q11) and g = sat32(rshr(SiLU(gate) up, 6)); Bl: the builtin layer
 fn glu(TM: TModel, L: TLayer, Bl, h: Norm) -> (tensor[int16, 2], tensor[int16, 2], tensor[int32, 2]) {
     if GPU {
-        let G = tgpu_bitlinear_glu(Bl.gate, Bl.up, h.q, h.a, TM.silu64, 6)
+        let G = tgpu_bitlinear_glu(Bl.gate, Bl.up, h.q64, h.a, TM.silu64, 6)
         if len(G.g) > 0 { return (G.gate, G.up, G.g) }
     }
     let gate = bitlinear16(L.gate, Bl.gate, h)
@@ -320,7 +326,7 @@ fn loss(lg: tensor[int32, 2], tgt: tensor[int64, 1], C: Ctx) -> Loss {
 # the tied head and the loss of the final norm's output hf: on the GPU one fused call (no logits stored)
 fn head_loss(TM: TModel, hf: Norm, tgt: tensor[int64, 1], C: Ctx) -> Loss {
     if GPU {
-        let G = tgpu_head_loss(TM.E8, TM.ES, hf.q, hf.a, tgt)
+        let G = tgpu_head_loss(TM.E8, TM.ES, hf.q64, hf.a, tgt)
         if len(G.loss) > 0 {
             return Loss { loss: G.loss, lmx: G.lmx, lsum: G.lsum, dlogits: zeros("int32", [0, 0]), dl64: G.dlogits }
         }
@@ -334,7 +340,7 @@ fn head_loss(TM: TModel, hf: Norm, tgt: tensor[int64, 1], C: Ctx) -> Loss {
 # rshr(dl e, 16) (< 2^41) and rshr(dl a, 16) (< 2^32) are int64; `@` splits them into int8 limbs (SDOT).
 fn head_bwd(TM: TModel, h: Norm, Lo: Loss) -> (tensor[int32, 2], tensor[int64, 2]) {
     if GPU & len(Lo.dl64) > 0 {
-        let G = tgpu_head_bwd(TM.E8, TM.ES, h.q, h.a, Lo.dl64)
+        let G = tgpu_head_bwd(TM.E8, TM.ES, h.q64, h.a, Lo.dl64)
         if len(G.dh) > 0 {
             SAT[0] = SAT[0] + G.sat
             return (G.dh, G.de)

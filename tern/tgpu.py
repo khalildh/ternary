@@ -12,14 +12,16 @@ compiled code. Range failures (an input outside what the kernels take, e.g. a re
     tgpu_bitlinear(L, q, a)                  int16 (N, out): ibitlinear_seq of a 16-bit-output BitLinear
     tgpu_bitlinear_res(L, q, a, x)           int32: sat32(x + the 32-bit-output BitLinear)       (ibitlinear_res)
     tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)  {gate, up: int16, g: int32}                   (ibitlinear_glu)
-    tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)  {dx: int32, dw: ints, sat}         (ibitlinear_bwd)
+    tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)  {dx: int64, dw: ints, sat}         (ibitlinear_bwd)
     tgpu_attend(q, k, v, T, H)               {out: int32 (N, D), mx: int32 (N, H), sum: int64 (N, H)}
     tgpu_attn_bwd(q, k, v, dO, T, H)         {dq, dk, dv: int32 (N, D), sat}                  (iattn_bwd)
     tgpu_head_loss(E, ES, q, a, tgt)         {loss, lmx, lsum: int64 (N), dlogits: int64 (N, V)} (ihead_loss)
     tgpu_head_bwd(E, ES, q, a, dl)           {dh: int32 (N, D), de: int64 (V, D), sat}        (ihead_bwd)
 
-(q: int8 BitLinear / head inputs, a: their int64 units, as the tape's Norm records; L: the builtin model's
-BitLinear record, whose packed trits the kernels read; sat: the saturations counted by the op.)
+(q: the int8 values of a BitLinear / head input in an int64 tensor, a: their int64 units, as the tape's Norm
+records; L: the builtin model's BitLinear record, whose packed trits the kernels read; sat: the saturations
+counted by the op; the backward's dx (saturated to int32's range) and prev are int64, so a chain of them needs
+no conversions.)
 """
 
 import os
@@ -38,8 +40,16 @@ from .tensors import Record
 _EMPTY = ints(np.zeros(0, np.int64))
 
 
+_SKIP = {"n": 0}
+
+
 def _on(fused=False):
-    return os.environ.get("TERN_DEVICE") == "gpu" and not (fused and os.environ.get("TERN_METAL_FUSE") == "0")
+    """Would the GPU take the call? TERN_TGPU_SKIP=k (tests): every k-th such call is "not done", as compiled."""
+    if os.environ.get("TERN_DEVICE") != "gpu" or (fused and os.environ.get("TERN_METAL_FUSE") == "0"):
+        return False
+    k = int(os.environ.get("TERN_TGPU_SKIP", "0") or 0)
+    _SKIP["n"] += 1
+    return not (k > 0 and _SKIP["n"] % k == 0)
 
 
 def _np(t):
@@ -110,13 +120,13 @@ def tgpu_bitlinear_glu(Lg, Lu, q, a, table, shift):
 
 def tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev):
     if not _on(True):
-        return Record(dx=_none("int32"), dw=_EMPTY, sat=0)
+        return Record(dx=_none("int64"), dw=_EMPTY, sat=0)
     pv = _EMPTY if prev.a.shape[0] == 0 else ints(_np(prev).reshape(-1))
     try:
         r, n = _counted(intops_fused.ibitlinear_bwd, L, ints(_np(dy).reshape(-1)), _norm(q, a), seed, ctr, dw, pv)
     except TernError:
-        return Record(dx=_none("int32"), dw=_EMPTY, sat=0)
-    return Record(dx=_t(_arr(r.fields["a"]), "int32", (dy.a.shape[0], -1)), dw=r.fields["b"], sat=n)
+        return Record(dx=_none("int64"), dw=_EMPTY, sat=0)
+    return Record(dx=_t(_arr(r.fields["a"]), "int64", (dy.a.shape[0], -1)), dw=r.fields["b"], sat=n)
 
 
 def tgpu_attend(q, k, v, T, H):

@@ -9,8 +9,8 @@
 // the result's first tensor has 0 rows, and the caller computes the same integers with tensor ops.
 // Every result is bit-identical to those tensor ops (the kernels compute the spec's integers).
 //
-// The kernels read int64 operands, so narrow inputs are widened once per call (rt_t_cast, threaded; an
-// int64 dense tensor is passed in place), and the int64 outputs are narrowed with rt_t_cast. Tensor
+// The kernels read int64 operands, so narrow inputs are widened once per call (an int64 dense tensor is
+// passed in place), and the int64 outputs are narrowed (saturating, as cast). Tensor
 // data lives in the collector's heap, which the Metal runtime maps once (rt_metal.m heap windows), so
 // no buffer is copied for the GPU. A new GPU primitive gets an entry here the same way: route, check
 // the ranges the kernel needs, widen, call, narrow; return a 0-row tensor when not done.
@@ -38,6 +38,7 @@ enum { D_TRIT, D_I8, D_I16, D_I32, D_I64 };
 
 tensor_t *rt_t_new(int64_t dtype, int64_t rank, const int64_t *shape);  // tern/rt_tensor.c
 tensor_t *rt_t_cast(const tensor_t *a, int64_t d);
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));  // tern/rt.c
 
 // tern/rt_metal.m: routing and the host functions of the kernels
 int rt_gpu_route(int64_t work, int64_t min_work);
@@ -77,6 +78,19 @@ int rt_head_bwd_gpu(const gemm_job *jobs, int n);
 
 // ---------------------------------------------------------------- helpers
 
+// rt_gpu_route, and TERN_TGPU_SKIP=k (tests): every k-th call the GPU would take is "not done", so the
+// callers' tensor-op fallbacks run in the middle of a GPU run
+static int route(int64_t work, int64_t min_work) {
+    static int64_t skip = -1, n = 0;
+    if (skip < 0) {
+        const char *s = getenv("TERN_TGPU_SKIP");
+        skip = s ? atoll(s) : 0;
+        if (skip < 0) skip = 0;
+    }
+    if (!rt_gpu_route(work, min_work)) return 0;
+    return !(skip && ++n % skip == 0);
+}
+
 static int dense(const tensor_t *t) {
     int64_t s = 1;
     for (int64_t i = t->rank - 1; i >= 0; i--) {
@@ -86,10 +100,55 @@ static int dense(const tensor_t *t) {
     return 1;
 }
 
+// Dtype conversions of dense data around the kernels: plain loops the compiler vectorizes, split over
+// threads only for large tensors (the generic rt_t_cast costs a thread dispatch per small tensor)
+#define CONV_PART 262144
+typedef struct { const char *src; char *dst; int64_t n, from, to; } conv_t;
+
+static void conv_item(void *ctx, int64_t it) {
+    const conv_t *c = ctx;
+    int64_t lo = it * CONV_PART, hi = lo + CONV_PART < c->n ? lo + CONV_PART : c->n;
+    if (c->to == D_I64) {  // widen
+        int64_t *o = (int64_t *)c->dst;
+        switch (c->from) {
+            case D_TRIT: case D_I8: for (int64_t i = lo; i < hi; i++) o[i] = ((const int8_t *)c->src)[i]; break;
+            case D_I16: for (int64_t i = lo; i < hi; i++) o[i] = ((const int16_t *)c->src)[i]; break;
+            default: for (int64_t i = lo; i < hi; i++) o[i] = ((const int32_t *)c->src)[i]; break;
+        }
+        return;
+    }
+    const int64_t *s = (const int64_t *)c->src;  // narrow, saturating (as rt_t_cast)
+    if (c->to == D_I16)
+        for (int64_t i = lo; i < hi; i++) {
+            int64_t v = s[i] < -32768 ? -32768 : s[i] > 32767 ? 32767 : s[i];
+            ((int16_t *)c->dst)[i] = (int16_t)v;
+        }
+    else
+        for (int64_t i = lo; i < hi; i++) {
+            int64_t v = s[i] < INT32_MIN ? INT32_MIN : s[i] > INT32_MAX ? INT32_MAX : s[i];
+            ((int32_t *)c->dst)[i] = (int32_t)v;
+        }
+}
+
+static void convert(const void *src, void *dst, int64_t n, int64_t from, int64_t to) {
+    conv_t c = {src, dst, n, from, to};
+    rt_kernel_par((n + CONV_PART - 1) / CONV_PART, n, &c, conv_item);
+}
+
 // the elements of t as dense int64 (in place when they already are)
 static const int64_t *i64(const tensor_t *t) {
     if (t->dtype == D_I64 && dense(t)) return (const int64_t *)t->data;
-    return (const int64_t *)rt_t_cast(t, D_I64)->data;
+    if (!dense(t) || t->dtype > D_I64) return (const int64_t *)rt_t_cast(t, D_I64)->data;
+    tensor_t *o = rt_t_new(D_I64, t->rank, t->shape);
+    convert(t->data, o->data, t->size, t->dtype, D_I64);
+    return (const int64_t *)o->data;
+}
+
+// a dense int64 result narrowed to d (int16 / int32), saturating
+static tensor_t *narrow(const tensor_t *t, int64_t d) {
+    tensor_t *o = rt_t_new(d, t->rank, t->shape);
+    convert(t->data, o->data, t->size, D_I64, d);
+    return o;
 }
 
 static tensor_t *t1(int64_t d, int64_t n) {
@@ -161,11 +220,11 @@ static rescale_t rescale_of(const ibitlinear_t *L, const int64_t *a) {
 tensor_t *rt_tgpu_bitlinear(const ibitlinear_t *L, const tensor_t *q, const tensor_t *a) {
     const int64_t *A;
     int64_t N = bl_rows(L, q, a, &A);
-    if (N < 0 || L->bits != 16 || !rt_gpu_route(N * L->w->rows * L->w->cols, GPU_MIN_BL)) return none2(D_I16);
+    if (N < 0 || L->bits != 16 || !route(N * L->w->rows * L->w->cols, GPU_MIN_BL)) return none2(D_I16);
     tensor_t *y = t2(D_I64, N, L->w->rows);
     rescale_t rs = rescale_of(L, A);
     if (rt_tmm_gpu(L->w, i64(q), N, 0, -127, data(y), &rs) != 0) return none2(D_I16);
-    return rt_t_cast(y, D_I16);
+    return narrow(y, D_I16);
 }
 
 // tgpu_bitlinear_res(L, q, a, x) -> int32: sat32(x + the rescaled BitLinear forward), the residual add in
@@ -174,12 +233,12 @@ tensor_t *rt_tgpu_bitlinear_res(const ibitlinear_t *L, const tensor_t *q, const 
     const int64_t *A;
     int64_t N = bl_rows(L, q, a, &A);
     if (N < 0 || L->bits != 32 || x->shape[0] != N || x->shape[1] != L->w->rows || !rt_fuse_enabled() ||
-        !rt_gpu_route(N * L->w->rows * L->w->cols, GPU_MIN_BL))
+        !route(N * L->w->rows * L->w->cols, GPU_MIN_BL))
         return none2(D_I32);
     tensor_t *y = t2(D_I64, N, L->w->rows);
     rescale_t rs = rescale_of(L, A);
     if (rt_bl_res_gpu(L->w, i64(q), N, &rs, i64(x), data(y)) != 0) return none2(D_I32);
-    return rt_t_cast(y, D_I32);
+    return narrow(y, D_I32);
 }
 
 typedef struct { tensor_t *gate, *up, *g; } tglu_t;
@@ -194,7 +253,7 @@ tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, co
     const trits_t *wg = Lg->w, *wu = Lu->w;
     if (N < 0 || bl_rows(Lu, q, a, &A) != N || Lg->bits != 16 || Lu->bits != 16 || wu->rows != wg->rows ||
         table->rank != 1 || table->shape[0] != 65536 || shift < 0 || shift > 62 || !rt_fuse_enabled() ||
-        !rt_gpu_route(N * wg->rows * wg->cols, GPU_MIN_BL)) {
+        !route(N * wg->rows * wg->cols, GPU_MIN_BL)) {
         r->gate = r->up = none2(D_I16);
         r->g = none2(D_I32);
         return r;
@@ -206,9 +265,9 @@ tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, co
         r->g = none2(D_I32);
         return r;
     }
-    r->gate = rt_t_cast(gate, D_I16);
-    r->up = rt_t_cast(up, D_I16);
-    r->g = rt_t_cast(g, D_I32);
+    r->gate = narrow(gate, D_I16);
+    r->up = narrow(up, D_I16);
+    r->g = narrow(g, D_I32);
     return r;
 }
 
@@ -216,10 +275,12 @@ tglu_t *rt_tgpu_bitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, co
 
 typedef struct { tensor_t *dx; ints_t *dw; int64_t sat; } tlinb_t;
 
-// tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev) -> {dx: int32 (N, in), dw: ints (out x in), sat}
+// tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev) -> {dx: int64 (N, in), dw: ints (out x in), sat}
 // (ibitlinear_bwd): (qe, m) = qerr8(dy, seed, ctr + 1); dx = err_rescale(qe W, m, scale) [+ prev, saturating,
 // when prev has rows]; with dw != 0 the int8 weight gradient of qerr8w(dy, a, seed, ctr) and q (else empty);
-// sat: the saturations of the rescale and the sum. The quantizers' PRNG draws are the CPU's.
+// sat: the saturations of the rescale and the sum. The quantizers' PRNG draws are the CPU's. dx (saturated
+// to int32's range) and prev stay int64, so the dx of BitLinears on one input are summed without
+// conversions; q (int8 values) is passed int64 too, widened once per norm by the caller.
 tlinb_t *rt_tgpu_bitlinear_bwd(const ibitlinear_t *L, const tensor_t *dy, const tensor_t *q, const tensor_t *a,
                                int64_t seed, int64_t ctr, int64_t dw, const tensor_t *prev) {
     tlinb_t *r = rt_alloc(sizeof *r);
@@ -231,11 +292,11 @@ tlinb_t *rt_tgpu_bitlinear_bwd(const ibitlinear_t *L, const tensor_t *dy, const 
     int ok = T > 0 && out > 0 && in > 0 && dy->shape[1] == out && a->shape[0] == T && L->scale >= 0 &&
              L->scale < (1LL << 24) && (prev->shape[0] == 0 || (prev->shape[0] == T && prev->shape[1] == in)) &&
              (!dw || (q->shape[0] == T && q->shape[1] == in)) && rt_fuse_enabled() &&
-             rt_gpu_route(T * out * in, GPU_MIN_BWD);
+             route(T * out * in, GPU_MIN_BWD);
     const int64_t *A = ok ? i64(a) : NULL;
     if (ok && dw) ok = all_in(A, T, 0, ((int64_t)1 << 31) - 1);
     if (!ok) {
-        r->dx = none2(D_I32);
+        r->dx = none2(D_I64);
         return r;
     }
     tensor_t *dx = t2(D_I64, T, in);
@@ -249,10 +310,10 @@ tlinb_t *rt_tgpu_bitlinear_bwd(const ibitlinear_t *L, const tensor_t *dy, const 
     int f = rt_bl_bwd_gpu(w, i64(dy), A, dw ? i64(q) : A, T, L->scale, prng_key(seed, ctr + 1), prng_key(seed, ctr),
                           prev->shape[0] ? i64(prev) : NULL, data(dx), dW ? dW->v : NULL, &ns);
     if (f != 0) {
-        r->dx = none2(D_I32);
+        r->dx = none2(D_I64);
         return r;
     }
-    r->dx = rt_t_cast(dx, D_I32);
+    r->dx = dx;
     if (dW) r->dw = dW;
     r->sat = ns;
     return r;
@@ -275,7 +336,7 @@ tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v,
     tattn_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
     if (work < 0 || k->shape[0] != N || k->shape[1] != D || v->shape[0] != N || v->shape[1] != D ||
-        !rt_gpu_route(work, GPU_MIN_ATT)) {
+        !route(work, GPU_MIN_ATT)) {
         r->out = r->mx = none2(D_I32);
         r->sum = none2(D_I64);
         return r;
@@ -287,8 +348,8 @@ tattn_t *rt_tgpu_attend(const tensor_t *q, const tensor_t *k, const tensor_t *v,
         r->sum = none2(D_I64);
         return r;
     }
-    r->out = rt_t_cast(out, D_I32);
-    r->mx = rt_t_cast(mx, D_I32);
+    r->out = narrow(out, D_I32);
+    r->mx = narrow(mx, D_I32);
     r->sum = sum;
     return r;
 }
@@ -301,7 +362,7 @@ tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t 
     tattnb_t *r = rt_alloc(sizeof *r);
     int64_t work = att_work(q, T, H), N = q->shape[0], D = q->shape[1];
     if (work < 0 || k->shape[0] != N || k->shape[1] != D || v->shape[0] != N || v->shape[1] != D ||
-        dO->shape[0] != N || dO->shape[1] != D || !rt_gpu_route(work, GPU_MIN_ATT_BWD)) {
+        dO->shape[0] != N || dO->shape[1] != D || !route(work, GPU_MIN_ATT_BWD)) {
         r->dq = r->dk = r->dv = none2(D_I32);
         return r;
     }
@@ -312,9 +373,9 @@ tattnb_t *rt_tgpu_attn_bwd(const tensor_t *q, const tensor_t *k, const tensor_t 
         r->dq = r->dk = r->dv = none2(D_I32);
         return r;
     }
-    r->dq = rt_t_cast(dq, D_I32);
-    r->dk = rt_t_cast(dk, D_I32);
-    r->dv = rt_t_cast(dv, D_I32);
+    r->dq = narrow(dq, D_I32);
+    r->dk = narrow(dk, D_I32);
+    r->dv = narrow(dv, D_I32);
     r->sat = ns;
     return r;
 }
@@ -330,7 +391,7 @@ tloss_t *rt_tgpu_head_loss(const tensor_t *E, const tensor_t *ES, const tensor_t
     tloss_t *r = rt_alloc(sizeof *r);
     int64_t N = q->shape[0], V = E->shape[0], D = E->shape[1];
     int ok = N > 0 && V > 0 && D > 0 && D < (1 << 17) && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == N &&
-             tgt->shape[0] == N && rt_gpu_route(N * V * D, GPU_MIN_HEAD_LOSS);
+             tgt->shape[0] == N && route(N * V * D, GPU_MIN_HEAD_LOSS);
     const int64_t *tg = ok ? i64(tgt) : NULL;
     if (ok) ok = all_in(tg, N, 0, V - 1);
     if (!ok) {
@@ -359,7 +420,7 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
     theadb_t *r = rt_alloc(sizeof *r);
     int64_t T = q->shape[0], V = E->shape[0], D = E->shape[1];
     int ok = T > 0 && V > 0 && D > 0 && q->shape[1] == D && ES->shape[0] == V && a->shape[0] == T &&
-             dl->shape[0] == T && dl->shape[1] == V && rt_gpu_route(T * V * D, GPU_MIN_HEAD_BWD);
+             dl->shape[0] == T && dl->shape[1] == V && route(T * V * D, GPU_MIN_HEAD_BWD);
     const int64_t *A = ok ? i64(a) : NULL, *Q = ok ? i64(q) : NULL;
     if (ok) ok = all_in(A, T, 0, ((int64_t)1 << 24) - 1) && all_in(Q, T * D, -127, 127);
     if (!ok) {
@@ -389,7 +450,7 @@ theadb_t *rt_tgpu_head_bwd(const tensor_t *E, const tensor_t *ES, const tensor_t
         h[i] = v;
     }
     for (int64_t i = 0; i < V * D; i++) e[i] = (e[i] + (1LL << 7)) >> 8;
-    r->dh = rt_t_cast(dh, D_I32);
+    r->dh = narrow(dh, D_I32);
     r->de = de;
     r->sat = ns;
     return r;

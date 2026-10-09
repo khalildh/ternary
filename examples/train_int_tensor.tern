@@ -168,51 +168,71 @@ fn lap(k, t0) {   # add the time since t0 to section k; returns now
 }
 
 let NONE32 = zeros("int32", [0, 0])
+let NONE64 = zeros("int64", [0, 0])
 
-# BitLinear (layer i, site j) backward: dx with the weights before the update (+ prev, the dx of the
-# BitLinears before it on the same input, saturating, when prev has rows), then the trit update. With
-# TERN_DEVICE=gpu / auto the fused GPU backward (error quantizers, dx with its rescale and the sum, the
-# int8 weight gradient as ints for trit_update) when it takes the sizes.
-fn lin(i, j, dy: tensor[int32, 2], h: I.Norm, t, eta, gamma, prev: tensor[int32, 2]) -> tensor[int32, 2] {
-    let c = clock_ns()
-    let L = tlin_of(TM.layers[i], j)
-    let B = lin_of(M.layers[i], j)
-    let site = 7 * i + j
-    let ctr = STRIDE * t + 2 * site
-    if I.GPU {
-        let G = tgpu_bitlinear_bwd(B, dy, h.q, h.a, SEED_ERR, ctr, 1 - ERR_DW, prev)
-        if len(G.dx) > 0 {
-            I.SAT[0] = I.SAT[0] + G.sat
-            c = lap(6, c)
+# The BitLinears js of layer i on one input h, with output gradients dys (q k v; gate up; o; down): each one's
+# backward (dx with the weights before the update, then the trit update), their dx summed (saturating) in
+# order. With TERN_DEVICE=gpu / auto the fused GPU backward (error quantizers, dx with its rescale, the sum,
+# the int8 weight gradient as ints for trit_update) when it takes the sizes; its sums stay int64.
+fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[int32, 2] {
+    let acc = NONE64                         # the GPU's running sum (int64)
+    let acc32 = NONE32                       # the tensor ops' (int32)
+    for n in 0..len(js) {
+        let j = js[n]
+        let dy = dys[n]
+        let c = clock_ns()
+        let L = tlin_of(TM.layers[i], j)
+        let B = lin_of(M.layers[i], j)
+        let site = 7 * i + j
+        let ctr = STRIDE * t + 2 * site
+        let done = false
+        if I.GPU {
+            if len(acc32) > 0 {              # (only after a call the GPU did not take)
+                acc = cast(acc32, "int64")
+                acc32 = NONE32
+            }
+            let G = tgpu_bitlinear_bwd(B, dy, h.q64, h.a, SEED_ERR, ctr, 1 - ERR_DW, acc)
+            if len(G.dx) > 0 {
+                done = true
+                acc = G.dx
+                I.SAT[0] = I.SAT[0] + G.sat
+                c = lap(6, c)
+                if ERR_DW == 0 {
+                    flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+                } else {
+                    let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
+                    flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta,
+                                                      gamma)
+                }
+                lap(7, c)
+            }
+        }
+        if -done {
+            if len(acc) > 0 {
+                acc32 = cast(acc, "int32")
+                acc = NONE64
+            }
+            let dxl = NONE32
             if ERR_DW == 0 {
-                flips = flips + trit_update(B.w, states[site], G.dw, eta, gamma)
+                let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
+                c = lap(6, c)
+                flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
+                dxl = d
             } else {
+                let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
+                dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
+                c = lap(6, c)
                 flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
             }
-            lap(7, c)
-            return G.dx
+            c = lap(7, c)
+            if len(acc32) > 0 { dxl = I.addc(acc32, dxl) }
+            acc32 = dxl
+            lap(8, c)
         }
     }
-    let dxl = NONE32
-    if ERR_DW == 0 {
-        let (d, gw) = I.lin_bwd(L, dy, h, SEED_ERR, ctr)
-        c = lap(6, c)
-        flips = flips + trit_update(B.w, states[site], to_ints(gw), eta, gamma)
-        dxl = d
-    } else {
-        let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-        dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
-        let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
-        c = lap(6, c)
-        flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
-    }
-    c = lap(7, c)
-    if len(prev) > 0 {
-        dxl = I.addc(prev, dxl)
-        lap(8, c)
-    }
-    return dxl
+    if len(acc) > 0 { return cast(acc, "int32") }
+    return acc32
 }
 
 fn sr_hp(f, lr, lrwd, gmul) {
@@ -353,7 +373,7 @@ fn train_step(t) {
         # MLP block
         dots[7 * i + 6] = I.idot(dx, x_next, 24) - I.idot(dx, Y.x_mlp, 24)
         lap(8, c)
-        let dl6 = lin(i, 6, dx, Y.h_down, t, eta, gamma, NONE32)
+        let dl6 = lin(i, [6], [dx], Y.h_down, t, eta, gamma)
         c = clock_ns()
         let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6, Y.h_down)
         dgains[4 * i + 3] = g3
@@ -363,7 +383,7 @@ fn train_step(t) {
         dots[7 * i + 4] = I.idot(dgate, Y.gate, 16)
         dots[7 * i + 5] = I.idot(dup, Y.up, 16)
         lap(8, c)
-        let dh3 = lin(i, 5, dup, Y.h_mlp, t, eta, gamma, lin(i, 4, dgate, Y.h_mlp, t, eta, gamma, NONE32))
+        let dh3 = lin(i, [4, 5], [dgate, dup], Y.h_mlp, t, eta, gamma)
         c = clock_ns()
         let (dxm, g2) = I.norm_bwd(Y.x_mlp, L.mlp_norm, dh3, Y.h_mlp)
         dgains[4 * i + 2] = g2
@@ -372,7 +392,7 @@ fn train_step(t) {
         # attention block
         dots[7 * i + 3] = I.idot(dx, Y.x_mlp, 24) - I.idot(dx, Y.x, 24)
         lap(8, c)
-        let dl3 = lin(i, 3, dx, Y.h_o, t, eta, gamma, NONE32)
+        let dl3 = lin(i, [3], [dx], Y.h_o, t, eta, gamma)
         c = clock_ns()
         let (datt, g1) = I.norm_bwd(Y.att, L.attn_subln, dl3, Y.h_o)
         dgains[4 * i + 1] = g1
@@ -385,8 +405,7 @@ fn train_step(t) {
         dots[7 * i + 1] = I.idot(dk, Y.k, 16)
         dots[7 * i + 2] = I.idot(dv, Y.v, 16)
         lap(8, c)
-        let dh1 = lin(i, 2, dv, Y.h_attn, t, eta, gamma,
-                      lin(i, 1, dkr, Y.h_attn, t, eta, gamma, lin(i, 0, dqr, Y.h_attn, t, eta, gamma, NONE32)))
+        let dh1 = lin(i, [0, 1, 2], [dqr, dkr, dv], Y.h_attn, t, eta, gamma)
         c = clock_ns()
         let (dxa, g0) = I.norm_bwd(Y.x, L.attn_norm, dh1, Y.h_attn)
         dgains[4 * i] = g0
