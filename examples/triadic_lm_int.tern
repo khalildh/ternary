@@ -16,6 +16,7 @@
 #   usage: triadic_lm_int dir [n_new]                  greedy generation from dir/prompt.npy: writes
 #                                                      dir/int_tokens.npy, dir/int_logits.npy (as float)
 #          triadic_lm_int dir eval seqs.npy            mean loss over the rows of seqs.npy
+#          triadic_lm_int dir learn new.npy old.npy eta passes   online integer writes into the last cube
 
 let argv = args()
 fn arg(i, d) {
@@ -167,6 +168,8 @@ for l in 0..NL {
     push(HPREV, zeros("int64", [D]))
 }
 let EPREV = [zeros("int64", [D])]
+let LAST_X = [zeros("int64", [D])]                                    # the final residual of the latest step
+let LAST_PAIRS = [Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, s16: 0 }]   # last FFN
 
 fn reset_state() {
     for l in 0..NL {
@@ -203,10 +206,34 @@ fn step(token) {
         }
         x = x + linear(reshape(o, [D]), L.o)
         let h2 = rmsnorm(x, L.mlp_norm)
-        x = x + rshr(read(L.c, pairs(f, code(linear(h2, L.y)))) * SQRTD, 16)
+        let pf = pairs(f, code(linear(h2, L.y)))
+        x = x + rshr(read(L.c, pf) * SQRTD, 16)
+        if l == NL - 1 { LAST_PAIRS[0] = pf }
     }
+    LAST_X[0] = x
     return linear(rmsnorm(x, NORM), HEAD)
 }
+
+# ---------------------------------------------------------------- integer learning: the last cube
+# The same rule as triadic_lm.tern's write_cube, in integers: p = softmax by iexp (Q30), dlogits = p - one-hot
+# (Q16), gd = (dlogits · E) * g, dx = RMSNorm backward at the final residual, C -= eta · sqrt(D) · (x ⊗ y)ᵀ dx
+# with the update written by scatter_wadd (rshr_sr rounding). eta16 = eta in Q16.
+
+fn write_cube(lg: tensor[int64, 1], target, eta16) {
+    let e = iexp(lg - tmax(lg))                                          # Q30, <= 2^30
+    let d = rshr((e * 1073741824) / tsum(e), 14)                         # softmax, Q16
+    d[target] = d[target] - 65536
+    let gd = rshr(rshr(d @ E16, 16) * NORM, 16)                           # Q16
+    let x = LAST_X[0]
+    let mse = tsum(x * x) / D + EPS32                                     # Q32
+    let rms = isqrt1(mse)                                                 # Q16
+    let c16 = tsum(x * gd) / rshr1(D * mse, 16)                           # (Σ x·gd) / (D · mse), Q16
+    let dx = ((gd - rshr(x * c16, 16)) * 65536) / rms                     # Q16
+    let L = LAYERS[NL - 1]
+    let u = rshr(rshr(dx * SQRTD, 16) * eta16, 16)
+    LAYERS[NL - 1] = Layer { c: write(L.c, LAST_PAIRS[0], 0 - u), ..L }
+}
+fn rshr1(v, s) { return rshr(tensor([v], "int64"), s)[0] }
 
 # ---------------------------------------------------------------- modes
 
@@ -218,19 +245,36 @@ fn xent(lg: tensor[int64, 1], target) {   # measurement only: the loss in float 
     return log(s) + m - float(v[target]) / 65536.0
 }
 
-if arg(1, "") == "eval" {
-    let seqs = load_tensor(arg(2, ""), "int64", 2)
+fn run_seqs(seqs: tensor[int64, 2], eta16) {   # mean loss (measured in float); eta16 > 0: online cube writes
     let total = 0.0
     let count = 0
     for i in 0..len(seqs) {
         reset_state()
         let row = seqs[i]
         for t in 0..len(row) - 1 {
-            total = total + xent(step(row[t]), row[t + 1])
+            let lg = step(row[t])
+            total = total + xent(lg, row[t + 1])
             count = count + 1
+            if eta16 > 0 { write_cube(lg, row[t + 1], eta16) }
         }
     }
-    print(format("integer model: mean loss {} over {} tokens", total / float(count), count))
+    return total / float(count)
+}
+
+if arg(1, "") == "eval" {
+    let seqs = load_tensor(arg(2, ""), "int64", 2)
+    print(format("integer model: mean loss {} over {} tokens", run_seqs(seqs, 0), len(seqs) * (shape(seqs)[1] - 1)))
+} else if arg(1, "") == "learn" {
+    #   triadic_lm_int dir learn new.npy old.npy eta passes
+    let NEW = load_tensor(arg(2, ""), "int64", 2)
+    let OLD = load_tensor(arg(3, ""), "int64", 2)
+    let eta16 = int(parse_float(arg(4, "0.1")) * 65536.0)
+    let passes = parse_int(arg(5, "1"))
+    print(format("before: new {} old {}", run_seqs(NEW, 0), run_seqs(OLD, 0)))
+    for k in 0..passes {
+        let during = run_seqs(NEW, eta16)
+        print(format("pass {}: while writing {}, after: new {} old {}", k + 1, during, run_seqs(NEW, 0), run_seqs(OLD, 0)))
+    }
 } else {
     let n_new = parse_int(arg(1, "20"))
     let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)

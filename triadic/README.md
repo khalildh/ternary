@@ -554,9 +554,19 @@ The integer scalars add nothing measurable: the integer-only model is as close t
 large per-position errors come from int8 weights flipping a ternary code entry). `tests/test_triadic_lm.py::
 test_integer_only_model`.
 
+Integer continual learning (`triadic_lm_int DIR learn new old eta passes`): the last cube's write in
+integers (softmax by `iexp` in Q30, the gradient through the head and the final RMSNorm in Q16, the update
+by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
+
+| | new: before → 1 → 2 | old: before → 1 → 2 |
+|---|---|---|
+| float (section 19) | 5.72 → 4.93 → 4.41 | 5.69 → 5.67 → 5.71 |
+| integer only | 5.75 → 4.98 → 4.46 | 5.71 → 5.70 → 5.74 |
+
+14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
+
 ## Open
 
-- Integer learning (iexp softmax, integer gradient) in the integer-only model;
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of

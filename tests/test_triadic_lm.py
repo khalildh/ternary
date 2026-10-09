@@ -5,7 +5,8 @@ rounding; interpreted and compiled output are identical. Online cube writes (`tr
 equal the numpy reference on MLX's per-token pieces (losses and the written cube). Integer memories
 (TRIADIC_INT=16: int32 cubes, take_wsum / scatter_wadd, stochastic rounding) stay within 0.01 of float, the
 same in both implementations; with int8 projections too (TRIADIC_W8=1) within 0.1. The integer-only model
-(examples/triadic_lm_int.tern, no floats in the forward) within 0.1 of float, the same in both implementations."""
+(examples/triadic_lm_int.tern, no floats in the forward) within 0.1 of float, the same in both implementations;
+its integer cube writes learn new text."""
 
 import json
 import platform
@@ -155,5 +156,30 @@ def test_integer_only_model(tmp_path):
         build(INT_PROG.read_text(), exe, INT_PROG)
         c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(out), "eval", str(out / "seqs.npy")],
                            capture_output=True, text=True, timeout=400)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout
+
+
+def test_integer_only_learning(tmp_path):
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    rng = np.random.default_rng(4)
+    np.save(out / "new.npy", rng.integers(0, 50, (2, 12)))
+    np.save(out / "old.npy", rng.integers(0, 50, (2, 12)))
+    argv = [str(out), "learn", str(out / "new.npy"), str(out / "old.npy"), "0.5", "2"]
+    r = subprocess.run([sys.executable, "-m", "tern", str(INT_PROG), *argv], capture_output=True, text=True,
+                       timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    before = float(lines[0].split("new ")[1].split()[0])
+    after = float(lines[-1].split("after: new ")[1].split()[0])
+    assert after < before - 0.1, r.stdout
+    if not needs_arm64.args[0]:
+        exe = tmp_path / "triadic_lm_int"
+        build(INT_PROG.read_text(), exe, INT_PROG)
+        c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), *argv], capture_output=True, text=True,
+                           timeout=400)
         assert c.returncode == 0, c.stderr
         assert c.stdout == r.stdout
