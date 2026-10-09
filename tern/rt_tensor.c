@@ -54,7 +54,7 @@ trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols);
 int64_t rt_tvec_get(const tvec_t *v, int64_t i);
 
 #define TMAX 6
-enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64 };
+enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64, D_I128 };  // D_I128: exact wide sums (wide_* below)
 #define QBASE 32  // qN is QBASE + N
 
 typedef struct {
@@ -79,6 +79,15 @@ typedef struct {
 static char terr[512];
 #define FAIL(...) (snprintf(terr, sizeof terr, __VA_ARGS__), rt_error(terr))
 
+// int128 (exact wide integers): defined with the other elementwise ops below; ops: binary OP_*, W_*
+enum { W_NEG = 16, W_ABS = 18, W_SIGN, W_ISQRT, W_BITLEN, W_RSHR = 32, W_SHL, W_WHERE = 41, W_CAST = 48, W_CMP = 56 };
+static tensor_t *wide(int64_t op, int64_t d, const char *what, const tensor_t *a, const tensor_t *b, const tensor_t *c);
+static tensor_t *wide_reduce(const tensor_t *a, int64_t op);
+static void wide_check_cast(int64_t s, int64_t d);
+static void w_str(__int128 v, char *out);
+static __int128 w_min_value(const tensor_t *t);
+static void for_each(const tensor_t *t, void (*f)(void *ctx, const char *p), void *ctx);
+
 static int is_q(int64_t d) { return d >= QBASE; }
 static int qn(int64_t d) { return d >= QBASE ? (int)(d - QBASE) : 0; }
 static int is_f(int64_t d) { return d == D_F32 || d == D_F64; }
@@ -87,6 +96,7 @@ static int esize(int64_t d) {
         case D_TRIT: case D_I8: return 1;
         case D_I16: return 2;
         case D_I64: case D_F64: return 8;
+        case D_I128: return 16;
         default: return 4;  // int32, float32, qN
     }
 }
@@ -95,7 +105,7 @@ static int64_t dlo(int64_t d) {
         case D_TRIT: return -1;
         case D_I8: return -128;
         case D_I16: return -32768;
-        case D_I64: return INT64_MIN;
+        case D_I64: case D_I128: return INT64_MIN;
         default: return INT32_MIN;
     }
 }
@@ -104,13 +114,13 @@ static int64_t dhi(int64_t d) {
         case D_TRIT: return 1;
         case D_I8: return 127;
         case D_I16: return 32767;
-        case D_I64: return INT64_MAX;
+        case D_I64: case D_I128: return INT64_MAX;
         default: return INT32_MAX;
     }
 }
 
 static void dname(int64_t d, char *out) {
-    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64"};
+    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64", "int128"};
     if (is_q(d)) sprintf(out, "q%d", qn(d));
     else strcpy(out, n[d]);
 }
@@ -214,11 +224,19 @@ static int contiguous(const tensor_t *t) {
 
 // ---------------------------------------------------------------- element conversion
 
-static inline int64_t ld_i(int64_t d, const char *p) {
+typedef __int128 i128;
+typedef unsigned __int128 u128;
+
+static inline int64_t ld_i(int64_t d, const char *p) {  // (int128: saturated to int64, for scans and checks)
     switch (d) {
         case D_TRIT: case D_I8: return *(const int8_t *)p;
         case D_I16: return *(const int16_t *)p;
         case D_I64: return *(const int64_t *)p;
+        case D_I128: {
+            i128 v;
+            memcpy(&v, p, 16);
+            return v > INT64_MAX ? INT64_MAX : v < INT64_MIN ? INT64_MIN : (int64_t)v;
+        }
         default: return *(const int32_t *)p;
     }
 }
@@ -258,8 +276,6 @@ static inline int64_t shl_i(int64_t v, int64_t s, int64_t d) {  // v * 2^s, satu
     if (s > 32) s = 32;
     return clampi(v << s, dlo(d), dhi(d));  // |v| < 2^31 here, so v << 32 fits
 }
-
-typedef __int128 i128;
 
 static inline int64_t bdiv_i(int64_t a, int64_t b) {  // round to nearest, ties toward zero (b != 0), wraps
     if (b != -1 && b != INT64_MIN && a != INT64_MIN) {  // |r| <= |b| / 2 test without overflow
@@ -345,6 +361,9 @@ tensor_t *rt_t_scalar(int64_t v, int64_t d, int64_t is_float) {
         *(float *)t->data = (float)v;
     } else if (d == D_F64) {
         *(double *)t->data = (double)v;
+    } else if (d == D_I128) {
+        i128 w = v;
+        memcpy(t->data, &w, 16);
     } else {
         st_i(d, t->data, is_q(d) ? shl_i(clampi(v, INT32_MIN, INT32_MAX), qn(d), d) : v);
     }
@@ -378,6 +397,7 @@ static void from_list_rec(const list_t *l, int depth, int64_t *shape, int level,
                 }
             } else if (t->dtype == D_F32) *(float *)p = (float)v;
             else if (t->dtype == D_F64) *(double *)p = (double)v;
+            else if (t->dtype == D_I128) { i128 w = v; memcpy(p, &w, 16); }
             else st_i(t->dtype, p, is_q(t->dtype) ? shl_i(clampi(v, INT32_MIN, INT32_MAX), qn(t->dtype), t->dtype) : v);
         }
         return;
@@ -438,7 +458,7 @@ static opnd_t operand(const tensor_t *t, int64_t rank, const int64_t *shape) {
 // Elementwise job: up to 3 inputs, one output, over `shape`; seg() handles one run along the last axis.
 typedef struct ew ew_t;
 struct ew {
-    int64_t rank, shape[TMAX], size, n_in, op, extra;
+    int64_t rank, shape[TMAX], size, n_in, op, extra, chunk;  // chunk: elements per work item (0: CHUNK)
     opnd_t in[3], out;
     void (*seg)(const ew_t *j, const char **ip, char *op, int64_t n);
 };
@@ -480,7 +500,7 @@ static void ew_range(const ew_t *j, int64_t lo, int64_t hi) {
 
 static void ew_item(void *ctx, int64_t i) {
     const ew_t *j = ctx;
-    int64_t lo = i * CHUNK, hi = lo + CHUNK < j->size ? lo + CHUNK : j->size;
+    int64_t c = j->chunk ? j->chunk : CHUNK, lo = i * c, hi = lo + c < j->size ? lo + c : j->size;
     ew_range(j, lo, hi);
 }
 
@@ -488,7 +508,8 @@ static void ew_run(ew_t *j) {
     j->size = 1;
     for (int64_t i = 0; i < j->rank; i++) j->size *= j->shape[i];
     if (!j->size) return;
-    rt_kernel_par((j->size + CHUNK - 1) / CHUNK, j->size, j, ew_item);
+    int64_t c = j->chunk ? j->chunk : CHUNK;
+    rt_kernel_par((j->size + c - 1) / c, j->chunk ? j->size * 64 : j->size, j, ew_item);
 }
 
 // gather n elements of an operand into int64 / double scratch
@@ -606,6 +627,11 @@ tensor_t *rt_t_binary(const tensor_t *a, const tensor_t *b, int64_t op) {
     static const char *names[] = {"'+'", "'-'", "'*'", "'/'", "'&'", "'|'", "min()", "max()", "floordiv()"};
     ew_t j = {0};
     broadcast_shape(a, b, names[op], &j.rank, j.shape);
+    if (a->dtype == D_I128 || b->dtype == D_I128) {
+        if (op == OP_AND || op == OP_OR) FAIL("%s on tensors needs dtype trit, got int128", names[op]);
+        if ((op == OP_DIV || op == OP_FDIV) && any_zero(b)) rt_error("division by zero");
+        return wide(op, a->dtype, names[op], a, b, NULL);
+    }
     if ((op == OP_DIV || op == OP_FDIV) && !is_f(a->dtype) && any_zero(b)) rt_error("division by zero");
     tensor_t *o = new_like_shape(a->dtype, j.rank, j.shape);
     j.n_in = 2;
@@ -660,6 +686,15 @@ tensor_t *rt_t_unary(const tensor_t *a, int64_t op) {
     if (op == U_SIGN && is_q(a->dtype)) FAIL("sign() is not defined on q%d tensors", qn(a->dtype));
     if (op >= U_ISQRT && is_f(a->dtype))
         FAIL("%s() needs an integer tensor", op == U_ISQRT ? "isqrt" : op == U_BITLEN ? "bitlen" : "iexp");
+    if (a->dtype == D_I128) {
+        if (op == U_IEXP) FAIL("iexp() is not defined on int128 tensors");
+        if (op == U_ISQRT && a->size && w_min_value(a) < 0) {
+            char b[48];
+            w_str(w_min_value(a), b);
+            FAIL("isqrt: negative argument %s", b);
+        }
+        return wide(op + W_NEG, D_I128, "", a, NULL, NULL);
+    }
     if (op == U_ISQRT && a->size && min_value(a) < 0) FAIL("isqrt: negative argument %lld", (long long)min_value(a));
     if (op == U_IEXP && a->size && max_value(a) > 0) FAIL("iexp: positive argument %lld", (long long)max_value(a));
     ew_t j = {0};
@@ -712,6 +747,10 @@ static int any_nan(const tensor_t *t);
 
 tensor_t *rt_t_cast(const tensor_t *a, int64_t d) {
     ready(a, NULL, NULL);  // an open GPU batch, pending results first
+    if (a->dtype == D_I128 || d == D_I128) {
+        wide_check_cast(a->dtype, d);
+        return wide(W_CAST, d, "cast()", a, NULL, NULL);
+    }
     if (is_f(a->dtype) && !is_f(d) && any_nan(a)) FAIL("cast: cannot convert nan to an integer dtype");
     ew_t j = {0};
     j.rank = a->rank;
@@ -743,7 +782,7 @@ static uint32_t prng_key(int64_t seed, int64_t ctr) {
 // over a contiguous copy: the result does not depend on threads either way.
 tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) {
     ready(a, NULL, NULL);  // an open GPU batch, pending results first
-    if (!is_f(a->dtype) || is_f(d)) FAIL("cast_sr() converts a float tensor to an integer dtype");
+    if (!is_f(a->dtype) || is_f(d) || d == D_I128) FAIL("cast_sr() converts a float tensor to an integer dtype");
     if (any_nan(a)) FAIL("cast_sr: cannot convert nan to an integer dtype");
     tensor_t *c = rt_t_cast(a, D_F64);  // contiguous doubles (exact)
     tensor_t *o = new_like_shape(d, a->rank, a->shape);
@@ -765,6 +804,7 @@ tensor_t *rt_t_cast_sr(const tensor_t *a, int64_t d, int64_t seed, int64_t ctr) 
 tensor_t *rt_t_rshr_sr(const tensor_t *a, int64_t s, int64_t seed, int64_t ctr) {
     ready(a, NULL, NULL);  // an open GPU batch, pending results first
     if (is_f(a->dtype)) FAIL("rshr_sr() needs an integer tensor");
+    if (a->dtype == D_I128) FAIL("rshr_sr() is not defined on int128 tensors");
     if (s < 0 || s > 32) FAIL("rshr_sr: shift %lld is not in 0..32", (long long)s);
     tensor_t *c = rt_t_cast(a, D_I64);
     tensor_t *o = new_like_shape(a->dtype, a->rank, a->shape);
@@ -798,6 +838,8 @@ static tensor_t *shift(const tensor_t *a, const tensor_t *s, int op) {
     const char *what = op ? "shl" : "rshr";
     if (is_f(a->dtype)) FAIL("%s() needs an integer tensor", what);
     if (s->size && min_value(s) < 0) FAIL("%s: negative shift %lld", what, (long long)min_value(s));
+    if (s->dtype == D_I128) s = rt_t_cast(s, D_I64);  // (saturated: the same shifts)
+    if (a->dtype == D_I128) return wide(op ? W_SHL : W_RSHR, D_I128, what, a, s, NULL);
     ew_t j = {0};
     broadcast_shape(a, s, what, &j.rank, j.shape);
     tensor_t *o = new_like_shape(a->dtype, j.rank, j.shape);
@@ -865,6 +907,7 @@ tensor_t *rt_t_compare(const tensor_t *a, const tensor_t *b, int64_t op) {
     static const char *names[] = {"lt()", "le()", "gt()", "ge()", "eq()", "ne()"};
     ew_t j = {0};
     broadcast_shape(a, b, names[op], &j.rank, j.shape);
+    if (a->dtype == D_I128 || b->dtype == D_I128) return wide(W_CMP + op, D_TRIT, names[op], a, b, NULL);
     tensor_t *o = new_like_shape(D_TRIT, j.rank, j.shape);
     j.n_in = 2;
     j.op = op;
@@ -902,6 +945,7 @@ static void seg_where(const ew_t *j, const char **ip, char *opp, int64_t n) {
 tensor_t *rt_t_where(const tensor_t *m, const tensor_t *a, const tensor_t *b) {
     ready(m, a, b);  // an open GPU batch, pending results first
     if (is_f(m->dtype)) FAIL("where(): the mask must be an integer tensor");
+    if (m->dtype == D_I128 || a->dtype == D_I128) return wide(W_WHERE, a->dtype, "where()", m, a, b);
     ew_t j = {0};
     tensor_t mid = {0};
     broadcast_shape(m, a, "where()", &mid.rank, mid.shape);
@@ -914,6 +958,222 @@ tensor_t *rt_t_where(const tensor_t *m, const tensor_t *a, const tensor_t *b) {
     j.out = operand(o, j.rank, j.shape);
     j.seg = seg_where;
     ew_run(&j);
+    return o;
+}
+
+// ---------------------------------------------------------------- int128: exact wide integers
+
+// int128 tensors hold exact wide sums (tsum(cast(x, "int128")): the wide reduction below) and the
+// scalar-like arithmetic on them (the integer parameter rule's normalizers, examples/int_params.tern):
+// + - * wrap mod 2^128, / rounds to nearest, floordiv floors, shl wraps, rshr rounds half up, isqrt,
+// bitlen, min / max, comparisons, where, casts to and from the integer dtypes (saturating). They run
+// here, op by op (never fused, never on the GPU): one element at a time through the elementwise
+// engine's broadcasting and threading, each operand loaded in its own dtype.
+
+static inline i128 ld_w(int64_t d, const char *p) {
+    if (d == D_I128) {
+        i128 v;
+        memcpy(&v, p, 16);
+        return v;
+    }
+    return ld_i(d, p);
+}
+static inline void st_w(int64_t d, char *p, i128 v) {  // int128 as is; narrower dtypes saturate
+    if (d == D_I128) memcpy(p, &v, 16);
+    else st_i(d, p, v > dhi(d) ? dhi(d) : v < dlo(d) ? dlo(d) : (int64_t)v);
+}
+static inline u128 w_mag(i128 a) { return a < 0 ? 0 - (u128)a : (u128)a; }
+static inline u128 w_udiv(u128 a, u128 b, u128 *r) {  // (64-bit divisions where they fit; powers of two: shifts)
+    if (!(b >> 64) && !(b & (b - 1))) {
+        int k = __builtin_ctzll((uint64_t)b);
+        *r = a & (b - 1);
+        return a >> k;
+    }
+    if (!(a >> 64)) {
+        uint64_t x = (uint64_t)a, y = (uint64_t)b;
+        *r = x % y;
+        return x / y;
+    }
+    *r = a % b;
+    return a / b;
+}
+static inline i128 w_fdiv(i128 a, i128 b) {  // floor(a / b), b != 0, wrapping (MIN / -1 = MIN)
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
+    return (a < 0) != (b < 0) ? (i128)(0 - (q + (r != 0))) : (i128)q;
+}
+static inline i128 w_bdiv(i128 a, i128 b) {  // round to nearest, ties toward zero
+    u128 ua = w_mag(a), ub = w_mag(b), r, q = w_udiv(ua, ub, &r);
+    if (r > ub - r) q++;
+    return (a < 0) != (b < 0) ? (i128)(0 - q) : (i128)q;
+}
+static inline i128 w_isqrt(i128 v) {  // floor(sqrt(v)), 0 <= v < 2^127, exact
+    u128 u = (u128)v;
+    if (u < 2) return v;
+    u128 r = (u128)sqrt((double)u);  // relative error ~2^-52: below 2^104 within a few units; above, one
+    if (r == 0) r = 1;                // Newton step first
+    if (u >> 104) r = (r + u / r) >> 1;
+    while (r * r > u) r--;
+    while ((r + 1) * (r + 1) <= u) r++;
+    return (i128)r;
+}
+static inline i128 w_bitlen(i128 v) {
+    u128 u = w_mag(v);
+    uint64_t hi = (uint64_t)(u >> 64), lo = (uint64_t)u;
+    return hi ? 128 - __builtin_clzll(hi) : lo ? 64 - __builtin_clzll(lo) : 0;
+}
+static inline i128 w_rshr(i128 v, i128 s) {
+    if (s == 0) return v;
+    if (s >= 128) return 0;
+    return (v >> s) + ((v >> (s - 1)) & 1);
+}
+static int64_t w_wrap40(i128 x) {  // into the 40-trit int range, as tern ints wrap
+    const i128 M = (i128)12157665459056928801ULL, H = 6078832729528464400LL;
+    i128 r = x % M + H;
+    r %= M;
+    if (r < 0) r += M;
+    return (int64_t)(r - H);
+}
+static void w_str(i128 v, char *out) {  // decimal
+    char b[48];
+    int k = 0;
+    u128 u = w_mag(v);
+    do b[k++] = (char)('0' + (int)(u % 10)), u /= 10;
+    while (u);
+    if (v < 0) *out++ = '-';
+    while (k) *out++ = b[--k];
+    *out = 0;
+}
+
+#define W_LOOP(E) for (int64_t i = 0; i < m; i++) { i128 a = A[i], b = B[i]; (void)b; R[i] = (E); } break;
+static void w_ops(int64_t op, const i128 *A, const i128 *B, const i128 *C, i128 *R, int64_t m) {
+    switch (op) {
+        case OP_ADD: W_LOOP((i128)((u128)a + (u128)b))
+        case OP_SUB: W_LOOP((i128)((u128)a - (u128)b))
+        case OP_MUL: W_LOOP((i128)((u128)a * (u128)b))
+        case OP_DIV: W_LOOP(w_bdiv(a, b))
+        case OP_FDIV: W_LOOP(w_fdiv(a, b))
+        case OP_MIN: W_LOOP(b < a ? b : a)
+        case OP_MAX: W_LOOP(b > a ? b : a)
+        case W_NEG: W_LOOP((i128)(0 - (u128)a))
+        case W_ABS: W_LOOP(a < 0 ? (i128)(0 - (u128)a) : a)
+        case W_SIGN: W_LOOP((a > 0) - (a < 0))
+        case W_ISQRT: W_LOOP(w_isqrt(a))
+        case W_BITLEN: W_LOOP(w_bitlen(a))
+        case W_RSHR: W_LOOP(w_rshr(a, b))
+        case W_SHL: W_LOOP(b >= 128 ? 0 : (i128)((u128)a << b))
+        case W_WHERE: for (int64_t i = 0; i < m; i++) R[i] = A[i] ? B[i] : C[i]; break;
+        case W_CAST: memcpy(R, A, sizeof(i128) * (size_t)m); break;
+        case W_CMP + C_LT: W_LOOP(a < b)
+        case W_CMP + C_LE: W_LOOP(a <= b)
+        case W_CMP + C_GT: W_LOOP(a > b)
+        case W_CMP + C_GE: W_LOOP(a >= b)
+        case W_CMP + C_EQ: W_LOOP(a == b)
+        default: W_LOOP(a != b)
+    }
+}
+#undef W_LOOP
+
+static void gather_w(int64_t d, const char *p, int64_t s, int64_t n, i128 *v) {  // n values, byte stride s
+    switch (d) {
+        case D_I128: if (s == 16) { memcpy(v, p, 16 * (size_t)n); return; } for (int64_t i = 0; i < n; i++) memcpy(v + i, p + i * s, 16); return;
+        case D_I64: for (int64_t i = 0; i < n; i++) v[i] = *(const int64_t *)(p + i * s); return;
+        case D_I32: for (int64_t i = 0; i < n; i++) v[i] = *(const int32_t *)(p + i * s); return;
+        case D_I16: for (int64_t i = 0; i < n; i++) v[i] = *(const int16_t *)(p + i * s); return;
+        default: for (int64_t i = 0; i < n; i++) v[i] = ld_w(d, p + i * s); return;
+    }
+}
+
+static void seg_wide(const ew_t *j, const char **ip, char *opp, int64_t n) {
+    int64_t k = j->rank ? j->rank - 1 : 0, os = j->rank ? j->out.st[k] : 0, st[3] = {0};
+    for (int64_t x = 0; x < j->n_in; x++) st[x] = j->rank ? j->in[x].st[k] : 0;
+    i128 v[3][SEG], r[SEG];
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG;
+        for (int64_t x = 0; x < j->n_in; x++) gather_w(j->in[x].d, ip[x] + s0 * st[x], st[x], m, v[x]);
+        for (int64_t x = j->n_in; x < 2; x++) memset(v[x], 0, sizeof(i128) * (size_t)m);
+        w_ops(j->op, v[0], v[1], v[2], r, m);
+        if (j->out.d == D_I128 && os == 16) memcpy(opp + s0 * os, r, 16 * (size_t)m);
+        else for (int64_t i = 0; i < m; i++) st_w(j->out.d, opp + (s0 + i) * os, r[i]);
+    }
+}
+
+// an op of up to three operands broadcast together, result dtype d
+static tensor_t *wide(int64_t op, int64_t d, const char *what, const tensor_t *a, const tensor_t *b, const tensor_t *c) {
+    ew_t j = {0};
+    tensor_t mid = {0};
+    const tensor_t *in[3] = {a, b, c};
+    j.n_in = c ? 3 : b ? 2 : 1;
+    mid.rank = a->rank;
+    memcpy(mid.shape, a->shape, sizeof mid.shape);
+    for (int64_t x = 1; x < j.n_in; x++) broadcast_shape(&mid, in[x], what, &mid.rank, mid.shape);
+    j.rank = mid.rank;
+    memcpy(j.shape, mid.shape, sizeof j.shape);
+    tensor_t *o = new_like_shape(d, j.rank, j.shape);
+    j.op = op;
+    j.chunk = 512;  // (128-bit divisions and square roots: ~50 ns each)
+    for (int64_t x = 0; x < j.n_in; x++) j.in[x] = operand(in[x], j.rank, j.shape);
+    j.out = operand(o, j.rank, j.shape);
+    j.seg = seg_wide;
+    ew_run(&j);
+    return o;
+}
+
+typedef struct { int64_t d; i128 v; int any; } wscan_t;
+static void wscan_min(void *c, const char *p) { wscan_t *s = c; i128 v = ld_w(s->d, p); if (!s->any || v < s->v) s->v = v; s->any = 1; }
+static i128 w_min_value(const tensor_t *t) { wscan_t s = {t->dtype, 0, 0}; for_each(t, wscan_min, &s); return s.v; }
+
+static void wide_check_cast(int64_t s, int64_t d) {
+    if ((s == D_I128 || d == D_I128) && (is_f(s) || is_f(d) || is_q(s) || is_q(d))) {
+        char a[16], b[16];
+        dname(s, a), dname(d, b);
+        FAIL("cast(): int128 converts only to and from the integer dtypes (trit, int8 ... int64), got %s to %s", a, b);
+    }
+}
+
+typedef struct { const tensor_t *a; tensor_t *o; int64_t op, n, rows, per; } wred_t;
+
+static void wred_item(void *ctx, int64_t it) {  // rows [it * per, ...): each folded in index order
+    const wred_t *j = ctx;
+    const tensor_t *a = j->a;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < j->rows ? r0 + j->per : j->rows;
+    int64_t es = esize(a->dtype), ls = a->stride[a->rank - 1] * es, oes = esize(j->o->dtype);
+    for (int64_t row = r0; row < r1; row++) {
+        const char *p = a->data;
+        int64_t rest = row;
+        for (int64_t d = a->rank - 2; d >= 0; d--) {
+            p += (rest % a->shape[d]) * a->stride[d] * es;
+            rest /= a->shape[d];
+        }
+        char *out = j->o->data + row * oes;
+        if (j->op == 0 || j->op == 4) {
+            u128 acc = 0;
+            if (a->dtype == D_I64 && ls == 8) for (int64_t i = 0; i < j->n; i++) acc += (u128)(i128)((const int64_t *)p)[i];
+            else for (int64_t i = 0; i < j->n; i++) acc += (u128)ld_w(a->dtype, p + i * ls);
+            st_w(D_I128, out, (i128)acc);
+        } else {
+            i128 m = ld_w(a->dtype, p);
+            int64_t k = 0;
+            for (int64_t i = 1; i < j->n; i++) {
+                i128 x = ld_w(a->dtype, p + i * ls);
+                if (j->op == 2 ? x < m : x > m) m = x, k = i;
+            }
+            if (j->op == 3) *(int64_t *)out = k;
+            else st_w(D_I128, out, m);
+        }
+    }
+}
+
+// tsum / tmax / tmin / targmax of an int128 tensor, and op 4: the exact sum of any integer tensor's rows
+// into int128 (tsum(cast(x, "int128")) without the int128 copy)
+static tensor_t *wide_reduce(const tensor_t *a, int64_t op) {
+    int64_t n = a->shape[a->rank - 1];
+    int64_t shape[TMAX] = {1}, rank = a->rank - 1;
+    for (int64_t i = 0; i < rank; i++) shape[i] = a->shape[i];
+    tensor_t *o = new_like_shape(op == 3 ? D_I64 : D_I128, rank ? rank : 1, shape);
+    wred_t j = {a, o, op, n, o->size, 0};
+    j.per = n ? (CHUNK + n - 1) / n : j.rows;
+    if (j.per < 1) j.per = 1;
+    if (j.rows) rt_kernel_par((j.rows + j.per - 1) / j.per, j.rows * (n + 1), &j, wred_item);
     return o;
 }
 
@@ -952,6 +1212,8 @@ static int64_t max_value(const tensor_t *t);
 tensor_t *rt_t_scatter_add(const tensor_t *t, const tensor_t *idx, const tensor_t *src) {
     ready(t, idx, src);  // an open GPU batch, pending results first
     if (is_f(idx->dtype)) FAIL("scatter_add(): indices must be an integer tensor");
+    if (t->dtype == D_I128) FAIL("scatter_add() is not defined on int128 tensors");
+    if (idx->dtype == D_I128) FAIL("scatter_add(): indices must be an integer tensor (not int128)");
     if (src->dtype != t->dtype) FAIL("scatter_add(): dtypes differ (convert with cast)");
     int64_t want[2 * TMAX], r = 0;
     for (int64_t i = 0; i < idx->rank; i++) want[r++] = idx->shape[i];
@@ -1065,7 +1327,7 @@ static void take_item(void *ctx, int64_t it) {  // index elements [it * per, ...
 
 tensor_t *rt_t_take(const tensor_t *table, const tensor_t *idx) {
     ready(table, idx, NULL);  // an open GPU batch, pending results first
-    if (is_f(idx->dtype)) FAIL("take(): indices must be an integer tensor");
+    if (is_f(idx->dtype) || idx->dtype == D_I128) FAIL("take(): indices must be an integer tensor (not int128)");
     if (idx->rank + table->rank - 1 > TMAX) FAIL("take(): result rank above %d", TMAX);
     int64_t n = table->shape[0];
     int64_t shape[TMAX], r = 0;
@@ -1160,12 +1422,16 @@ static void red_item(void *ctx, int64_t it) {
 
 static int64_t elem_slot(const tensor_t *t, const char *p);
 
-// op: 0 sum, 1 max, 2 min, 3 argmax. Rank 1 returns the scalar slot; otherwise a tensor.
+// op: 0 sum, 1 max, 2 min, 3 argmax, 4 the sum into int128. Rank 1 returns the scalar slot; otherwise a tensor.
 int64_t rt_t_reduce(const tensor_t *a, int64_t op) {
     ready(a, NULL, NULL);  // an open GPU batch, pending results first
     static const char *names[] = {"tsum", "tmax", "tmin", "targmax"};
     int64_t n = a->shape[a->rank - 1];
-    if (op && n == 0) FAIL("%s() of an empty tensor", names[op]);
+    if (op && op != 4 && n == 0) FAIL("%s() of an empty tensor", names[op]);
+    if (a->dtype == D_I128 || op == 4) {  // int128, or the exact wide sum of an integer tensor
+        tensor_t *o = wide_reduce(a, op);
+        return a->rank == 1 ? elem_slot(o, o->data) : (int64_t)o;
+    }
     int64_t od = op == 3 || (op == 0 && !is_f(a->dtype)) ? D_I64 : a->dtype;
     int64_t shape[TMAX] = {1}, rank = a->rank - 1;
     for (int64_t i = 0; i < rank; i++) shape[i] = a->shape[i];
@@ -1249,12 +1515,19 @@ static void check_index(int64_t i, int64_t n) {
     if (i < 0 || i >= n) FAIL("index %lld out of range for length %lld", (long long)i, (long long)n);
 }
 
+static int64_t w_wrap40(__int128 x);
+
 static int64_t elem_slot(const tensor_t *t, const char *p) {
     if (is_f(t->dtype)) {
         double x = ld_f(t->dtype, p);
         int64_t b;
         memcpy(&b, &x, 8);
         return b;
+    }
+    if (t->dtype == D_I128) {
+        i128 w;
+        memcpy(&w, p, 16);
+        return w_wrap40(w);
     }
     int64_t v = ld_i(t->dtype, p);
     return t->dtype == D_I64 ? rt_add(v, 0) : v;  // into the 40-trit range
@@ -1295,6 +1568,9 @@ void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
         double x;
         memcpy(&x, &v, 8);
         st_f(t->dtype, p, x);
+    } else if (t->dtype == D_I128) {
+        i128 w = v;
+        memcpy(p, &w, 16);
     } else {
         st_i(t->dtype, p, v);
     }
@@ -1314,6 +1590,18 @@ void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
         FAIL("row assignment: shape %s does not fit %s", a, b);
     }
     const tensor_t *src = (v->buf == t->buf) ? rt_t_contiguous(v) : v;  // overlapping source: copy first
+    if (t->dtype == D_I128) {
+        j.rank = rank;
+        memcpy(j.shape, shape, sizeof j.shape);
+        j.n_in = 1;
+        j.op = W_CAST;
+        j.in[0] = operand(src, rank, shape);
+        j.out = operand(row, rank, shape);
+        j.seg = seg_wide;
+        ew_run(&j);
+        t->buf->version++;
+        return;
+    }
     j.rank = rank;
     memcpy(j.shape, shape, sizeof j.shape);
     j.n_in = 1;
@@ -1328,6 +1616,7 @@ int64_t rt_t_eq(const tensor_t *a, const tensor_t *b) {
     ready(a, b, NULL);  // an open GPU batch, pending results first
     if (a->rank != b->rank || memcmp(a->shape, b->shape, sizeof(int64_t) * (size_t)a->rank)) return -1;
     const tensor_t *x = dense(a), *y = dense(b);
+    if (x->dtype == D_I128) return memcmp(x->data, y->data, 16 * (size_t)x->size) ? -1 : 1;
     for (int64_t i = 0; i < x->size; i++) {
         const char *p = x->data + i * esize(x->dtype), *q = y->data + i * esize(y->dtype);
         if (is_f(x->dtype) ? ld_f(x->dtype, p) != ld_f(y->dtype, q) : ld_i(x->dtype, p) != ld_i(y->dtype, q)) return -1;
@@ -1415,6 +1704,7 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
 
 ints_t *rt_t_to_ints(const tensor_t *t) {
     ready(t, NULL, NULL);  // an open GPU batch, pending results first
+    if (t->dtype == D_I128) FAIL("to_ints() is not defined on int128 tensors");
     const tensor_t *c = dense(t);  // t itself when contiguous
     ints_t *x = rt_alloc_atomic(sizeof *x + sizeof(int64_t) * (size_t)(c->size ? c->size : 1));
     x->len = c->size;
@@ -1464,6 +1754,12 @@ static void print_rec(const tensor_t *t, const char *p, int64_t d) {
             int64_t b;
             memcpy(&b, &x, 8);
             rt_print_float(b);
+        } else if (t->dtype == D_I128) {
+            char b[48];
+            i128 w;
+            memcpy(&w, p, 16);
+            w_str(w, b);
+            fputs(b, stdout);
         } else {
             printf("%lld", (long long)ld_i(t->dtype, p));
         }
@@ -2094,6 +2390,7 @@ static tensor_t *narrowed(tensor_t *t, int64_t to) { return to < 0 ? t : rt_t_ca
 static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     int fa = is_f(a->dtype), fb = is_f(b->dtype);
     int64_t od = D_I64;
+    if (a->dtype == D_I128 || b->dtype == D_I128) FAIL("'@' is not defined on int128 tensors");
     if (!fa && !fb && !is_q(a->dtype) && !is_q(b->dtype)) od = D_I64;
     else if (fa && a->dtype == b->dtype) od = a->dtype;
     else FAIL("'@': dtypes do not match (integer dtypes give int64; floats need the same dtype; cast qN first)");
@@ -2313,6 +2610,7 @@ static tensor_t *t5_load(const unsigned char *b, size_t size, const char *file, 
 
 // load_tensor(path, dtype, rank): integer data must fit the dtype (floats convert by the cast rules)
 tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
+    if (d == D_I128) FAIL("load_tensor() is not defined on int128 tensors");
     char file[1024];
     const char *name = NULL, *hash = strrchr(path, '#');
     snprintf(file, sizeof file, "%s", path);
@@ -2376,6 +2674,7 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
 
 void rt_t_save(const char *path, const tensor_t *t) {
     ready(t, NULL, NULL);  // an open GPU batch, pending results first
+    if (t->dtype == D_I128) FAIL("save_tensor() is not defined on int128 tensors");
     const tensor_t *c = dense(t);
     static const char *descr[] = {"|i1", "|i1", "<i2", "<i4", "<i8", "<f4", "<f8"};
     char header[400], shape[300] = "";
@@ -2419,7 +2718,8 @@ typedef struct {
     opnd_t in[FMAX];
     opnd_t out;
     _Atomic int failed;
-    int64_t red, per;  // a trailing reduction over the last axis (rt_t_fused_reduce: 0 sum, 1 max, 2 min), else -1
+    int64_t red, per;  // a trailing reduction over the last axis (rt_t_fused_reduce: 0 sum, 1 max, 2 min, 4 int128
+                       // sum), else -1
     uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX];  // per slot, from fz_plan
 } fz_t;
 
@@ -2467,6 +2767,7 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     const uint8_t *cst = j->cst, *alias = j->alias + n_in, *w32 = j->w32;
     for (int64_t sl = 0; sl < n_in + j->n_ins; sl++) rp[sl] = &row[j->src[sl]];
     uint64_t isum = 0;
+    u128 wsum = 0;  // red 4: the exact sum into int128
     int64_t iext = 0;
     double facc = 0.0;
     for (int64_t s0 = 0; s0 < n; s0 += SEG) {
@@ -2621,7 +2922,7 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
             int64_t i0 = 0;
             if (s0 == 0) {
                 if (is_f(rd)) facc = res->f[0];
-                else iext = res->i[0], isum = (uint64_t)res->i[0];
+                else iext = res->i[0], isum = (uint64_t)res->i[0], wsum = (u128)(i128)res->i[0];
                 i0 = 1;
             }
             if (is_f(rd)) {
@@ -2630,6 +2931,8 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
                 else for (int64_t i = i0; i < m; i++) if (j->red == 2 ? res->f[i] < facc : res->f[i] > facc) facc = res->f[i];
             } else if (j->red == 0) {
                 for (int64_t i = i0; i < m; i++) isum += (uint64_t)res->i[i];
+            } else if (j->red == 4) {
+                for (int64_t i = i0; i < m; i++) wsum += (u128)(i128)res->i[i];
             } else if (j->red == 1) {
                 for (int64_t i = i0; i < m; i++) iext = res->i[i] > iext ? res->i[i] : iext;
             } else {
@@ -2644,6 +2947,7 @@ static void fz_seg(fz_t *j, const char **ip, char *opp, int64_t n) {
     if (j->red >= 0) {
         if (is_f(j->out.d)) st_f(j->out.d, opp, facc);
         else if (j->red == 0) *(int64_t *)opp = (int64_t)isum;
+        else if (j->red == 4) { i128 w = (i128)wsum; memcpy(opp, &w, 16); }
         else st_i(j->out.d, opp, iext);
     }
 }
@@ -2709,7 +3013,8 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red);
 
 tensor_t *rt_t_fused(const int64_t *prog, const int64_t *sp) { rt_batch_sync(); return fused(prog, sp, -1); }
 
-// A fused elementwise program followed by a reduction over the last axis (red: 0 tsum, 1 tmax, 2 tmin),
+// A fused elementwise program followed by a reduction over the last axis (red: 0 tsum, 1 tmax, 2 tmin, 4 the
+// exact sum into int128 of an integer program: tsum(cast(x, "int128"))),
 // without materializing the elementwise result: the same bits as rt_t_reduce of rt_t_fused. A rank-1
 // result has shape [1] (rt_t_first gives its element). NULL where rt_t_fused fails, and for empty rows.
 tensor_t *rt_t_fused_reduce(const int64_t *prog, const int64_t *sp, int64_t red) { rt_batch_sync(); return fused(prog, sp, red); }
@@ -2745,7 +3050,7 @@ static tensor_t *fused(const int64_t *prog, const int64_t *sp, int64_t red) {
     if (!j.size || !j.rank) return NULL;
     int64_t rd = ins[6 * (j.n_ins - 1) + 1];
     if (red >= 0) {  // the reduced result: one element per row, laid out like rt_t_reduce's
-        int64_t od = red == 0 && !is_f(rd) ? D_I64 : rd, rs[TMAX] = {1}, rr = j.rank - 1;
+        int64_t od = red == 4 ? D_I128 : red == 0 && !is_f(rd) ? D_I64 : rd, rs[TMAX] = {1}, rr = j.rank - 1;
         for (int64_t i = 0; i < rr; i++) rs[i] = j.shape[i];
         tensor_t *o = new_like_shape(od, rr ? rr : 1, rs);
         for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape);

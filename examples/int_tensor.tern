@@ -127,8 +127,17 @@ fn model(M, eq, es) -> TModel {
 }
 # the view of the trained parameters again (after an update), with TM's constant tables
 fn refresh(TM: TModel, M, eq, es) -> TModel { return view(M, eq, es, TM.silu, TM.silu64, TM.rope) }
+# the same with the embedding given as tensors (int8 (V, D) values, Q32 row scales), not taken from ints
+fn refresh_t(TM: TModel, M, E8: tensor[int8, 2], ES: tensor[int64, 1]) -> TModel {
+    return view_t(M, E8, ES, TM.silu, TM.silu64, TM.rope)
+}
 
 fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3]) -> TModel {
+    return view_t(M, cast(reshape(tensor_of(eq), [len(es), len(M.norm)]), "int8"), tensor_of(es), silu, silu64, rope)
+}
+
+fn view_t(M, E8: tensor[int8, 2], ES: tensor[int64, 1], silu: tensor[int16, 1], silu64: tensor[int64, 1],
+          rope: tensor[int64, 3]) -> TModel {
     let layers = []
     for l in 0..len(M.layers) {
         let L = M.layers[l]
@@ -138,9 +147,8 @@ fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tenso
                               mlp_subln: tensor_of(L.mlp_subln) })
     }
     let D = len(M.norm)
-    let V = len(es)
     if D >= 131072 { panic("int_tensor: the head's int8 dot products need D < 2^17 (int32)") }
-    return TModel { E8: cast(reshape(tensor_of(eq), [V, D]), "int8"), ES: tensor_of(es), norm: tensor_of(M.norm),
+    return TModel { E8: E8, ES: ES, norm: tensor_of(M.norm),
                     layers: layers, silu: silu, silu64: silu64, rope: rope, H: M.n_heads, D: D }
 }
 
