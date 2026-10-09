@@ -1726,7 +1726,7 @@ class Checker:
         params, ret = {
             "hash": ([a], INT), "key_eq": ([a, a], LOGIC), "bit_and": ([INT, INT], INT), "len": ([ListT(a)], INT),
             "push": ([ListT(a), a], UNIT), "list_truncate": ([ListT(a), INT], UNIT),
-            "list_fill": ([ListT(a), INT, a], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
+            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
             "str_slice": ([STR, INT, INT], STR), "str_concat": ([ListT(STR)], STR), "fail": ([STR], b),
         }[name]
         if len(args) != len(params):
@@ -2917,7 +2917,18 @@ class CodeGen(DataGen):
         self.label(top)
         self.push_scope()
         if get is None:
-            self.load(ctr_w, "x0")
+            key = self.ck.alias.get(id(s), id(s))
+            if ctr_w[0] == "reg" and key not in self.ck.boxed and not (
+                    self.epilogue == "Lmain_ret" and s.var in self.fn_names):  # straight into var's register
+                where = self.declare(s.var)
+                if where[0] == "reg":
+                    self.emit(f"mov {where[1]}, {ctr_w[1]}")
+                else:
+                    self.load(ctr_w, "x0")
+                    self.store(where)
+            else:
+                self.load(ctr_w, "x0")
+                self.let(s, s.var)
         else:
             self.load(self.resolve(coll), "x0")
             self.load(ctr_w, "x1")
@@ -2925,7 +2936,7 @@ class CodeGen(DataGen):
                 self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
             else:
                 self.emit(get)
-        self.let(s, s.var)
+            self.let(s, s.var)
         if ctr_w[0] == "reg":
             self.emit(f"add {ctr_w[1]}, {ctr_w[1]}, #1")
         else:
@@ -3610,6 +3621,13 @@ class CodeGen(DataGen):
     def prim_call(self, name, args):
         """prim.<name>(...) (Checker.prim_call, tern/std/__init__.py): inline, or a C function."""
         t = self.type(args[0]) if args else None
+        if name in ("byte", "bit_and"):  # straight from the operands' registers
+            a, b, rc = self.operands(args[0], args[1])
+            if name == "byte":
+                self.emit(f"ldrb w0, [{a}, #{rc}]" if b is None and 0 <= rc < 4096 else f"ldrb w0, [{a}, {self.rhs(b, rc)}]")
+            else:
+                self.emit(f"and x0, {a}, {self.rhs(b, rc)}")
+            return
         self.load_args(args)
         if name == "hash":  # in [0, 2^62): splitmix64 of a word, rt_hash_str, or the type's helper
             if t == STR:
@@ -3635,6 +3653,7 @@ class CodeGen(DataGen):
                 "push": [],
                 "list_truncate": ["bl _rt_list_truncate", "mov x0, #0"],
                 "list_fill": ["bl _rt_list_fill", "mov x0, #0"],
+                "reserve": ["bl _rt_list_reserve", "mov x0, #0"],
                 "str_len": ["bl _rt_str_len"],
                 "byte": ["ldrb w0, [x0, x1]"],
                 "str_slice": ["bl _rt_str_slice_raw"],

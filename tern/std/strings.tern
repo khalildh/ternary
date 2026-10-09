@@ -10,6 +10,7 @@ fn _find_from(s, n, sub, m, from) {
     let first = prim.byte(sub, 0)
     for i in from..n - m + 1 {  # (a for loop's counter needs no overflow check)
         if prim.byte(s, i) == first {
+            if m == 1 { return i }
             if _matches_at(s, i + 1, sub, 1, m) { return i }
         }
     }

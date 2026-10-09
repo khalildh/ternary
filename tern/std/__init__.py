@@ -46,6 +46,7 @@ PRIMS = {
     "push": ("list[a], a -> ()", "append"),
     "list_truncate": ("list[a], int -> ()", "drop the elements from index n on (0 <= n <= len)"),
     "list_fill": ("list[a], int, a -> ()", "append n copies of a value"),
+    "reserve": ("list[a], int -> ()", "make room for n more elements (capacity only: no element changes)"),
     "str_len": ("str -> int", "length in bytes"),
     "byte": ("str, int -> int", "the byte at i, 0..255; i is NOT checked (0 <= i < str_len)"),
     "str_slice": ("str, int, int -> str", "bytes a..b as a new string; NOT checked (0 <= a <= b <= str_len)"),
@@ -156,7 +157,8 @@ def interp_prims():
         raise TernError(msg)
 
     prims = {"hash": key_hash, "key_eq": key_eq, "bit_and": lambda a, b: a & b, "len": len,
-             "push": lambda l, x: l.append(x), "list_truncate": truncate, "list_fill": fill, "str_len": str_len,
+             "push": lambda l, x: l.append(x), "list_truncate": truncate, "list_fill": fill,
+             "reserve": lambda l, n: None, "str_len": str_len,
              "byte": byte, "str_slice": str_slice, "str_concat": "".join, "fail": fail}
     assert set(prims) == set(PRIMS)
     return {f"prim.{name}": f for name, f in prims.items()}
