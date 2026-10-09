@@ -627,8 +627,10 @@ void rt_list_truncate(list_t *l, int64_t n) {
     l->len = n;
 }
 
-void rt_list_fill(list_t *l, int64_t n, int64_t v) {
-    if (l->len + n > l->cap) {
+// prim.reserve: room for n more elements (pushes up to there won't reallocate); a capacity
+// grows to a power of two times 8, as by pushes.
+void rt_list_reserve(list_t *l, int64_t n) {
+    if (n > 0 && l->len + n > l->cap) {
         int64_t cap = l->cap ? l->cap : 8;
         while (cap < l->len + n) cap *= 2;
         int64_t *items = rt_alloc(cap * sizeof(int64_t));
@@ -636,6 +638,10 @@ void rt_list_fill(list_t *l, int64_t n, int64_t v) {
         l->items = items;
         l->cap = cap;
     }
+}
+
+void rt_list_fill(list_t *l, int64_t n, int64_t v) {
+    rt_list_reserve(l, n);
     for (int64_t i = 0; i < n; i++) l->items[l->len++] = v;
 }
 

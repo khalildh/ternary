@@ -223,7 +223,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except 
 
 **Float math.** `sqrt exp log sin cos tan floor ceil round` (float → float), `atan2(y, x)`, `pow(x, y)`, `abs` / `min` / `max` on floats, constants `PI` and `E` (shadowable, like `INT_MAX`). Domain and range errors give the IEEE result instead of raising: `sqrt(-1.0)` and `log(-1.0)` are nan, `log(0.0)` is -inf, `exp(1000.0)` is inf. `round` rounds ties to even (Python's `round`) and returns a float, like `floor` / `ceil`; `int(x)` converts. `min(a, b)` / `max(a, b)` return b only if it is strictly smaller / larger (Python's rule: `min(0.0, -0.0)` is `0.0`). `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` are single instructions in compiled code, hence exact. The others call macOS libm in compiled code; the interpreter uses Python's `math`, which on macOS calls the same libm functions (checked bit for bit in `tests/test_stdlib.py`), and where `math` would raise it calls libm through ctypes. On another platform the transcendental functions could differ in the last ulp.
 
-**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical. The state starts as `rand_seed(0)`. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). One generator per program (per `Interpreter` instance).
+**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical for the same seed. Until the program calls `rand_seed`, the first draw seeds the state: from `TERN_SEED` (`rand_seed(int(TERN_SEED))`; a decimal int in the tern range, else the runtime error "TERN_SEED='x' is not an integer seed") or, if that is unset or empty, with 256 bits from the OS (`os.urandom` / `arc4random_buf`; compiled, under `pthread_once`). The test suite (`tests/conftest.py`) and the fuzzer set `TERN_SEED=0` so unseeded programs stay differential-testable. `secure_int(lo, hi)` (Python `secrets.randbelow`; C `arc4random_uniform` for ranges up to 2^32, else `arc4random_buf` with rejection) and `secure_bytes(n)` (an `ints` of bytes, like `read_bytes`) are separate and never seeded. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). One generator per program (per `Interpreter` instance).
 
 **Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
 
@@ -596,7 +596,7 @@ Captured variables that are never assigned and hold scalars, strings, channels o
 
 **Compiled** (`tern/rt_conc.c`): one detached pthread (16 MB stack) per task; a task object holds the closure, the arguments, a mutex + condition variable and the result. A channel is a mutex + condition variable and a linked list of heap nodes. `recv_timeout` is `pthread_cond_timedwait` (real milliseconds, so a slow worker can miss a short timeout; tests use generous ones). `print` takes a process-wide lock after evaluating its arguments, so one `print` is one whole line. Returning from the main program exits the process, whatever tasks are still running or blocked. Deadlocks are not detected: the program hangs (the tests run it under an alarm).
 
-**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, small allocations come from per-thread caches and everything else takes a global heap lock (single-threaded programs never lock; see "Per-thread allocation caches" in the Memory section). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` / `for` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
+**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, small allocations come from per-thread caches and everything else takes a global heap lock (single-threaded programs never lock; see "Per-thread allocation caches" in the Memory section). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` / `for` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions; elided or batched where provably unneeded, see "Compiler optimizations"), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
 
 Not yet: deadlock detection in compiled code; a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint; opaque runtime values (`tstate`, model records, FFI `ptr`) cross task boundaries uncopied and unchecked; copying a very long recursive value (a linked list of 100k+ nodes) recurses in C and in Python.
 
@@ -609,6 +609,54 @@ Not yet: deadlock detection in compiled code; a thread per task (no pool), so bl
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## Compiler optimizations
+
+All semantic: compiled output stays identical to the interpreter's (the differential tests,
+`tests/test_ranges.py`, `tests/test_safepoints.py`, `tern.fuzz`).
+
+- **Range analysis** (`tern/ranges.py`, run per function instance by `CodeGen.function`): an
+  interval abstract interpretation of the body proves int `+ - *` (and `<< c`) results that stay
+  within ±INT_MAX; those compile to a plain `add` / `sub` / `mul` instead of the checked fast
+  path (overflow flag + `cmp`/`ccmn` against x28 = INT_MAX, wrapping slow path), and a function
+  with no checks left doesn't load x28. Tracked: the function's own non-captured locals (a name
+  used in a nested function, a global, or one assigned in a `parallel` body is always "any int").
+  Sources of bounds: int literals, arithmetic on bounded operands, `for i in lo..hi`
+  (i in [min lo, max hi - 1]), branch conditions (`i < n` bounds i by max(n) - 1 in the true
+  branch, `&` / `|` / logic `-` followed; conditions with assignments are not used), `len` and
+  the std length primitives (0..2^56), string bytes (0..255), `prim.hash` (0..2^62),
+  `prim.bit_and` with a non-negative side, `abs` / `min` / `max`, `/ % >>` and tritwise `& |`
+  (bounded by their operands). Loops are iterated to a fixpoint, widening bounds that still move
+  after two rounds to ±INT_MAX; `break` / `continue` / `return` states are followed. So
+  `while i < n { ... i = i + 1 }` (any n), `for` counters, `2 * i + 1` of a `for` index, masked
+  probe steps `prim.bit_and(s + 1, mask)` lose their checks; a counter compared with `!=`, a
+  product of parameters, or an accumulator (`total = total + x`) keep them. Not done:
+  interprocedural ranges (arithmetic on parameters stays checked), list index bounds checks.
+- **GC safepoint polls** (programs that spawn tasks only; `CodeGen.safepoint`): a loop back-edge
+  polls `rt_gc_stop` (adrp / ldr / cbnz) except (1) when every iteration allocates a list or
+  tuple before any branch (allocation is a safepoint: `rt_alloc` takes the locked slow path while
+  `rt_gc_stop` is set), or (2) an innermost `for` over at most 1024 ints (range analysis) whose
+  body has no loop and calls only O(1) builtins (`CodeGen.straight_body`). Other `for` loops with
+  such a body poll every 1024 iterations (a `tst` of the counter's low bits; the load is out of
+  line). `while` loops and loops calling tern functions poll every iteration. Measured (best of
+  7, loaded machine): a 64-trip inner loop 150 -> 137 ms, other loops unchanged within noise.
+  `sleep_ms` in a multi-threaded program is now a safe state (it no longer holds up a
+  collection for the sleep's length). A long non-allocating loop in one task still lets another
+  task collect: `tests/test_safepoints.py` checks that collections are not delayed by spinners.
+- **Smaller wins**: `for x in list` indexes inline (bounds-checked: the list may shrink);
+  a `for i in lo..hi` variable is copied straight from the counter register; `while true` has
+  no test; `prim.key_eq` of words / strings in a condition is a compare and branch; `prim.byte`
+  / `prim.bit_and` read their operands' registers directly; constants that are mostly ones
+  (negative) load with `movn`; and a peephole pass (`peephole`) folds `mov x0, xN; ldr x0, [x0..]`,
+  drops `mov x0, xA` right after `mov xA, x0`, and dead `mov x0, #0` / `movz x0` before an
+  instruction that overwrites x0.
+- **Effect** (best of 7 alternating runs, load average 30-50; before = the std-library merge):
+  maps, 100k ops, ns/op, int insert / lookup / remove 22 / 12 / 10 -> 22 / 10 / 10, str
+  29 / 19 / 18 -> 28 / 19 / 18, tuple 28 / 18 / 17 -> 28 / 17 / 16; strings on 1.6 MB, split
+  4.98 -> 4.19 ms, join 4.67 -> 4.66, replace 2.81 -> 2.75, find 0.90 -> 0.91; Collatz 0.078 ->
+  0.077 s (its hot `3 * n + 1` and step counter are not provable); a for-each sum over a list
+  205 -> 114 ms (inline indexing). The map lookups are dominated by cache misses on the index /
+  hashes / keys lists (`sample`: `_find`), not by the checks the analysis removes.
 
 ## User-defined types: records, sum types, tuples, pattern matching
 
@@ -688,7 +736,9 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
 - **Primitives** (`prim.*`; Python in `std.interp_prims`, inline asm / C in `CodeGen.prim_call`,
   `tern/rt.c`, `tern/rt_std.c`): `hash(k)` (key hash in [0, 2^62)), `key_eq(a, b)`,
   `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
-  `list_fill(l, n, x)` (append n copies), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  `list_fill(l, n, x)` (append n copies), `reserve(l, n)` (room for n more elements; not used by
+  the std code now: reserving the map's entry lists in `_rebuild` measured ~10% slower inserts than
+  letting pushes double them, and split / replace don't know their piece counts up front), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
   a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
   The unchecked ones are for std code only (programs can't name them).
 - **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no

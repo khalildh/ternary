@@ -38,6 +38,11 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
 } rt_gemm_job;
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
+// The fused attention kernels (tern/metal/iattn.metal); 1 done, 0 not taken, -1 an input out of range
+int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T,
+                 int64_t D, int64_t H, int64_t isq, int64_t *out, int64_t *mx, int64_t *sum, int64_t *dK,
+                 int64_t *dV, int64_t *nsat);
+#define GPU_MIN_ATT ((int64_t)1 << 20)  // multiply-adds of q.k over the causal pairs (measured: CPU wins at 2^18)
 typedef struct { trits_t *e; ints_t *s; int64_t scale; } iterr_t;
 
 // Formats (tern/intref.py, tern/intref_bwd.py)
@@ -436,6 +441,13 @@ igrads_t *rt_iattn_bwd(const ints_t *Q, const ints_t *K, const ints_t *V, const 
     igrads_t *g = grads_new(Q->len, Q->len, Q->len);
     attn_job j = {Q->v, K->v, V->v, dO->v, T, D, hd, n_heads, isqrt64((1LL << (2 * F_ISQ)) / hd),
                   g->a->v, g->b->v, g->c->v, 0};
+    // the fused GPU kernels (tern/metal/iattn.metal); inputs outside int16 q, k, v / int32 dO: CPU
+    if (rt_gpu_route(jobs * T * (T + 1) / 2 * hd, GPU_MIN_ATT) &&
+        rt_iattn_gpu(Q->v, K->v, V->v, dO->v, N / T, T, D, n_heads, j.isq, g->a->v, NULL, NULL, g->b->v, g->c->v,
+                     &j.nsat) > 0) {
+        sat_count += j.nsat;
+        return g;
+    }
     if (big(N * T * D) && jobs > 1)
         dispatch_apply_f((size_t)jobs, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &j, attn_head);
     else

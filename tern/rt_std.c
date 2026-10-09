@@ -659,10 +659,14 @@ MATH1(tan)
 MATH2(atan2)
 MATH2(pow)
 
-// ---- random numbers: xoshiro256** seeded by splitmix64 (as tern/stdlib.py's Rng)
+// ---- random numbers: xoshiro256** seeded by splitmix64 (as tern/stdlib.py's Rng). Until the
+// program calls rand_seed, the first draw seeds the state from the OS (arc4random_buf), or with
+// rand_seed(TERN_SEED) if that environment variable is set. One generator per process, shared
+// by all tasks (unsynchronized, as before). secure_int / secure_bytes use arc4random directly.
 
 static uint64_t rng[4];
 static int rng_ready;
+static pthread_once_t rng_once = PTHREAD_ONCE_INIT;
 
 static uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
 
@@ -678,8 +682,24 @@ int64_t rt_rand_seed(int64_t n) {
     return 0;
 }
 
+static void rng_default_seed(void) {
+    if (rng_ready) return;  // rand_seed already ran
+    const char *v = getenv("TERN_SEED");
+    if (v && *v) {
+        const char *d = v + (*v == '+' || *v == '-');
+        int ok = *d != 0 && strlen(d) <= 19;
+        for (const char *c = d; ok && *c; c++) ok = *c >= '0' && *c <= '9';
+        long long n = ok ? strtoll(v, NULL, 10) : 0;
+        if (!ok || n > INT_MAX_T || n < -INT_MAX_T) FAIL("TERN_SEED='%s' is not an integer seed", v);
+        rt_rand_seed(n);
+        return;
+    }
+    do arc4random_buf(rng, sizeof rng); while (!(rng[0] | rng[1] | rng[2] | rng[3]));
+    rng_ready = 1;
+}
+
 static uint64_t next(void) {
-    if (!rng_ready) rt_rand_seed(0);
+    if (!rng_ready) pthread_once(&rng_once, rng_default_seed);
     uint64_t result = rotl(rng[1] * 5, 7) * 9, t = rng[1] << 17;
     rng[2] ^= rng[0];
     rng[3] ^= rng[1];
@@ -708,6 +728,21 @@ int64_t rt_shuffle(list_t *l) {
     return 0;
 }
 
+int64_t rt_secure_int(int64_t lo, int64_t hi) {
+    if (lo > hi) FAIL("secure_int(%lld, %lld): empty range", (long long)lo, (long long)hi);
+    uint64_t r = (uint64_t)hi - (uint64_t)lo + 1, threshold = (0 - r) % r, x;
+    if (r <= UINT32_MAX) return lo + (int64_t)arc4random_uniform((uint32_t)r);
+    do arc4random_buf(&x, sizeof x); while (x < threshold);  // rejection: no modulo bias
+    return (int64_t)((uint64_t)lo + x % r);
+}
+
+ints_t *rt_secure_bytes(int64_t n) {
+    if (n < 0) FAIL("secure_bytes(%lld): negative length", (long long)n);
+    unsigned char *buf = malloc(n ? (size_t)n : 1);
+    arc4random_buf(buf, (size_t)n);
+    return ints_of(buf, (size_t)n);
+}
+
 // ---- lists
 
 int64_t rt_list_pop(list_t *l) {  // pop(l): remove and return the last item
@@ -721,10 +756,17 @@ int64_t rt_list_pop(list_t *l) {  // pop(l): remove and return the last item
 
 int64_t rt_now_unix(void) { return (int64_t)time(NULL); }
 
+int rt_gc_is_multi(void);
+void rt_gc_enter_safe(void);
+void rt_gc_leave_safe(void);
+
 int64_t rt_sleep_ms(int64_t ms) {
     if (ms > 0) {
         struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+        int safe = rt_gc_is_multi();  // a sleeping task must not hold up a collection (tern/rt_gc.c)
+        if (safe) rt_gc_enter_safe();
         while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+        if (safe) rt_gc_leave_safe();
     }
     return 0;
 }

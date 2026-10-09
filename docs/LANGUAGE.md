@@ -741,9 +741,19 @@ shadowed. Model / training builtins are in §19.
 even, returns a float), `atan2(y, x)`, `pow(x, y)`, constants `PI`, `E`. Compiled code uses the
 same libm as the interpreter on macOS, so results are bit-identical.
 
-**Random** (xoshiro256**, identical sequences in both; the state starts as `rand_seed(0)`):
-`rand_seed(n)`, `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (`lo > hi` is an error),
-`rand_float()` in [0, 1), `shuffle(list)` in place.
+**Random** (xoshiro256**, as in Julia and Zig): `rand_seed(n)`, `rand_int(lo, hi)` uniform in
+`[lo, hi]` inclusive (`lo > hi` is an error), `rand_float()` in [0, 1), `shuffle(list)` in place.
+Like most languages, an unseeded program gets **different numbers on every run**: the first draw
+seeds the generator from the OS. For a reproducible run, call `rand_seed(n)` (the same `n` gives
+the same sequence in the interpreter and compiled code), or set the environment variable
+`TERN_SEED=n`, which makes the default seed `rand_seed(n)` without changing the code
+(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins). One generator per
+program, shared by its tasks (the order in which tasks draw is up to the scheduler).
+
+**Secure random** (the OS's cryptographic generator, `arc4random` / Python's `secrets`; never
+seedable, so runs always differ): `secure_int(lo, hi)` uniform in `[lo, hi]` inclusive, without
+modulo bias (`lo > hi` is an error); `secure_bytes(n)` → `ints` of n bytes 0..255, like
+`read_bytes`. Use these for tokens, keys and salts, and `rand_*` for simulations and tests.
 
 **Time**: `clock_ns()` (monotonic ns, for timing), `now_unix()` (seconds since 1970),
 `sleep_ms(n)`.
@@ -758,6 +768,9 @@ rand_seed(7)
 let a = rand_int(1, 6)
 rand_seed(7)
 print(a == rand_int(1, 6), rand_float() < 1.0, len(args()), has_env("TERN_SURELY_UNSET"))   # expect: true true 0 false
+let key = secure_bytes(16)
+let die = secure_int(1, 6)
+print(len(key), die >= 1 & die <= 6)   # expect: 16 true
 extern fn remove(path: str) -> int32
 let path = format("/tmp/tern_doc_{}.txt", clock_ns())
 write_file(path, "one\ntwo\r\n")
@@ -1578,6 +1591,7 @@ programs):
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
 | tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
+| `rand_*` called from several tasks | one shared generator, drawn in the scheduler's (reproducible) order | one shared generator, unsynchronized: draws from several threads race; for reproducible output draw in one task and send the values |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `let` / `fn` annotations (§21) | outermost shape, when reached | fully, before running |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |

@@ -78,6 +78,7 @@ from . import parallel
 from . import ffi
 from . import parser as P
 from . import std as STD
+from . import ranges as R
 from . import tensor_types as TTY
 from .kernels import MATVEC_KERNEL
 from .modules import Linker
@@ -192,6 +193,7 @@ STD_BUILTINS = {
     **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
     "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
+    "secure_int": ([INT, INT], INT), "secure_bytes": ([INT], INTS),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
 # the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
@@ -1776,7 +1778,7 @@ class Checker(TTY.TensorChecker):
         params, ret = {
             "hash": ([a], INT), "key_eq": ([a, a], LOGIC), "bit_and": ([INT, INT], INT), "len": ([ListT(a)], INT),
             "push": ([ListT(a), a], UNIT), "list_truncate": ([ListT(a), INT], UNIT),
-            "list_fill": ([ListT(a), INT, a], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
+            "list_fill": ([ListT(a), INT, a], UNIT), "reserve": ([ListT(a), INT], UNIT), "str_len": ([STR], INT), "byte": ([STR, INT], INT),
             "str_slice": ([STR, INT, INT], STR), "str_concat": ([ListT(STR)], STR), "fail": ([STR], b),
         }[name]
         if len(args) != len(params):
@@ -1921,9 +1923,48 @@ walk = parallel.walk  # every node, pre-order
 
 def mov_imm(reg, value):
     u = value & (2**64 - 1)
+    halves = [(u >> s) & 0xFFFF for s in (0, 16, 32, 48)]
+    if sum(h != 0xFFFF for h in halves) < sum(h != 0 for h in halves):  # mostly ones (negative): movn
+        first = next((i for i, h in enumerate(halves) if h != 0xFFFF), 0)
+        out = [f"movn {reg}, #{~halves[first] & 0xFFFF}, lsl #{16 * first}"]
+        out += [f"movk {reg}, #{h}, lsl #{16 * i}" for i, h in enumerate(halves) if i != first and h != 0xFFFF]
+        return out
     out = [f"movz {reg}, #{u & 0xFFFF}"]
     out += [f"movk {reg}, #{(u >> s) & 0xFFFF}, lsl #{s}" for s in (16, 32, 48) if (u >> s) & 0xFFFF]
     return out
+
+
+def peephole(lines):
+    """Local clean-ups of adjacent instructions (no label between them):
+    `mov x0, xN; ldr x0, [x0, #k]` -> `ldr x0, [xN, #k]`; `mov xA, x0; mov x0, xA` -> the first;
+    `mov x0, #0` / `movz x0, ...` followed by an instruction that writes x0 without reading it -> dropped."""
+    out = []
+    for line in lines:
+        i = line.strip()
+        prev = out[-1].strip() if out else ""
+        if prev.startswith("mov x0, x") and prev not in ("mov x0, x0", "mov x0, xzr") and "," not in prev[9:]:
+            src = prev[8:]
+            if i.startswith("ldr x0, [x0") and i.endswith("]") and "x0" not in i[11:]:
+                out[-1] = f"    ldr x0, [{src}{i[11:]}"
+                continue
+        if prev.startswith("mov x") and prev.endswith(", x0") and i == f"mov x0, {prev[4:prev.index(',')]}":
+            continue  # x0 already holds it
+        if (prev == "mov x0, #0" or (prev.startswith("movz x0,") and "lsl" not in prev)) and writes_x0_only(i):
+            out[-1] = line
+            continue
+        out.append(line)
+    return out
+
+
+def writes_x0_only(i):
+    """Does instruction i set x0 without reading it (or anything else)?"""
+    if i.startswith(("movz x0,", "movn x0,")) or i == "mov x0, #0":
+        return True
+    if i.startswith("mov x0, x") and "," not in i[8:] and i not in ("mov x0, x0", "mov x0, xzr"):
+        return True
+    if i.startswith("ldr x0, [x") and not i.startswith("ldr x0, [x0") and "@" not in i:
+        return True
+    return False
 
 
 def asm_string(s):
@@ -2238,6 +2279,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
         self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
+        self.trips = {}  # id(For) -> most iterations it can run (range analysis), for safepoint elision
+        self.safe = set()  # ids of the int + - * nodes of the current function proven not to wrap (tern/ranges.py)
         # Source positions of runtime errors, free on the hot path: every call emitted while
         # compiling a node with a position gets a label at its return address, and the table
         # (label, line, col, file) lets rt_error map the return addresses on the stack to the
@@ -2549,6 +2592,13 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.scopes[-1][p] = ("box", inner)
         if prologue:
             prologue()
+        # int + - * nodes that provably never leave the 40-trit range: no range check (tern/ranges.py)
+        saved_safe = self.safe
+        untracked = R.untracked_names(stmts, self.fn_names if symbol == "_main" else ())
+        saved_trips = self.trips
+        analysis = R.RangeAnalysis(self, untracked)
+        self.safe = analysis.analyze([p for p, _ in incoming], stmts)
+        self.trips = analysis.trips
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -2556,7 +2606,7 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.string(P.fell_off_msg(node.name))
             self.emit("bl _rt_error")
         self.emit("mov x0, #0")
-        body = self.lines[body_start:]
+        body = peephole(self.lines[body_start:])
         uses_max = any("x28" in line for line in body)
         saved = sorted(self.used_regs | ({"x28"} if uses_max else set()), key=lambda r: int(r[1:]))
         pairs = sorted({(int(r[1:]) - 19) // 2 for r in saved})
@@ -2582,6 +2632,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
         self.loops = saved_loops
+        self.safe, self.trips = saved_safe, saved_trips
         self.lines.append(f"Lend{symbol}:")
         self.func_ranges.append(symbol)
         self.pos = outer_pos
@@ -2780,7 +2831,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.block(body, value=False)
                 self.loops.pop()
                 self.label(test)
-                self.safepoint()
+                self.safepoint(s)
                 self.condition(cond, top, True)
                 self.label(end)
             case P.For():
@@ -2798,12 +2849,90 @@ class CodeGen(DataGen, TTY.TensorGen):
             case _:
                 self.expr(s)
 
-    def safepoint(self):
-        if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
-            poll, back = self.new_label("poll"), self.new_label("polled")
-            self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+    def safepoint(self, loop=None, counter=None):
+        """A GC safepoint at a loop back-edge: park if another thread wants to collect (only in
+        programs that use tasks). Skipped where poll_free proves it unnecessary. A `for` loop
+        whose body has no inner loop and calls only builtins (counter: where its counter lives)
+        polls once every POLL_BATCH iterations: a test of the counter's low bits on the hot path,
+        the load of rt_gc_stop out of line."""
+        if not self.ck.uses_tasks or (loop is not None and self.poll_free(loop)):
+            return
+        poll, back = self.new_label("poll"), self.new_label("polled")
+        if counter is not None and self.straight_body(loop):
+            check = self.new_label("pollchk")
+            reg = counter[1] if counter[0] == "reg" else "x9"
+            self.load(counter, reg)
+            self.emit(f"tst {reg}, #{self.POLL_BATCH - 1}", f"b.eq {check}")
             self.label(back)
-            self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+            self.cold += [f"{check}:", "    adrp x9, _rt_gc_stop@PAGE", "    ldr w9, [x9, _rt_gc_stop@PAGEOFF]",
+                          f"    cbz w9, {back}", f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+            return
+        self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+        self.label(back)
+        self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+
+    POLL_BATCH = 1024
+
+    POLL_FREE_TRIPS = 1024
+
+    def poll_free(self, loop):
+        """Can this loop's back-edge skip the GC safepoint poll? Yes if every iteration allocates
+        (an allocation is a safepoint: rt_alloc takes the slow path while rt_gc_stop is set), or if
+        it is an innermost `for` over at most POLL_FREE_TRIPS ints (range analysis) whose body
+        calls only builtins (bounded time per iteration: no loops, no tern function calls), so the
+        loop ends soon and the enclosing code polls."""
+        if self.allocates_first(loop.body.stmts):
+            return True
+        if not isinstance(loop, P.For) or loop.hi is None or self.trips.get(id(loop), self.POLL_FREE_TRIPS + 1) > self.POLL_FREE_TRIPS:
+            return False
+        return self.straight_body(loop)
+
+    def straight_body(self, loop):
+        """No inner loop and no call of a tern function: each iteration takes bounded time."""
+        for n in walk(loop.body):
+            if isinstance(n, (P.While, P.For, P.ParFor, P.ParReduce, P.Spawn, P.Func)):
+                return False
+            if isinstance(n, P.Call) and not self.cheap_call(n):
+                return False
+        return True
+
+    CHEAP_BUILTINS = {"prim.len", "prim.byte", "prim.bit_and", "prim.push", "push", "pop", "abs", "min", "max",
+                      "float", "int", "sign", "len", "prim.hash", "prim.key_eq"}
+
+    def cheap_call(self, n):
+        """A builtin call that takes O(1) time (no string scans, no copies of a collection)."""
+        if not self.builtin_call(n) or n.func.name not in self.CHEAP_BUILTINS:
+            return False
+        if n.func.name in ("len", "prim.hash", "prim.key_eq", "int", "float"):
+            t = self.type(n.args[0])
+            return t in (INT, FLOAT, TRIT, LOGIC) or (n.func.name == "len" and isinstance(t, tuple) and t[0] == "list")
+        return True
+
+    def builtin_call(self, n):
+        """A call of a C / inline builtin (not a tern function: user, prelude or std-bound)."""
+        if not isinstance(n.func, P.Name) or id(n) in self.ck.insts:
+            return False
+        name = n.func.name
+        return name.startswith("prim.") or (name not in self.ck.funcs and name not in self.ck.externs
+                                             and self.resolve(name) is None)
+
+    def allocates_first(self, stmts):
+        """Does running these statements surely allocate before any branch could skip it?"""
+        for s in stmts:
+            if not isinstance(s, (P.Let, P.Assign, P.SetIndex)) and not self.is_expr(s):
+                return False
+            if isinstance(s, (P.Match, P.Block, P.ParReduce)):
+                return False
+            stack = [s]
+            while stack:  # subexpressions evaluated unconditionally (not match arms / blocks)
+                n = stack.pop()
+                if isinstance(n, (P.ListLit, P.TupleLit)):  # rt_list_new / alloc_fields: always rt_alloc
+                    return True
+                if isinstance(n, (P.Match, P.Block, P.Func, P.ParReduce)):
+                    continue
+                for v in vars(n).values():
+                    stack.extend(c for c in (v if isinstance(v, list) else [v]) if isinstance(c, P.Node))
+        return False
 
     def for_loop(self, s):
         """for var in lo..hi / for var in collection, as the interpreter: lo, hi, the collection and
@@ -2836,12 +2965,26 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.label(top)
         self.push_scope()
         if get is None:
-            self.load(ctr_w, "x0")
+            key = self.ck.alias.get(id(s), id(s))
+            if ctr_w[0] == "reg" and key not in self.ck.boxed and not (
+                    self.epilogue == "Lmain_ret" and s.var in self.fn_names):  # straight into var's register
+                where = self.declare(s.var)
+                if where[0] == "reg":
+                    self.emit(f"mov {where[1]}, {ctr_w[1]}")
+                else:
+                    self.load(ctr_w, "x0")
+                    self.store(where)
+            else:
+                self.load(ctr_w, "x0")
+                self.let(s, s.var)
         else:
             self.load(self.resolve(coll), "x0")
             self.load(ctr_w, "x1")
-            self.emit(get)
-        self.let(s, s.var)
+            if get == "bl _rt_list_get":  # inline (the list may have shrunk: still checked)
+                self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+            else:
+                self.emit(get)
+            self.let(s, s.var)
         if ctr_w[0] == "reg":
             self.emit(f"add {ctr_w[1]}, {ctr_w[1]}, #1")
         else:
@@ -2853,7 +2996,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.loops.pop()
         self.pop_scope()
         self.label(test)
-        self.safepoint()
+        self.safepoint(s, ctr_w)
         a = ctr_w[1] if ctr_w[0] == "reg" else "x0"
         b = end_w[1] if end_w[0] == "reg" else "x1"
         self.load(ctr_w, a)
@@ -2864,6 +3007,17 @@ class CodeGen(DataGen, TTY.TensorGen):
 
     def condition(self, node, target, jump_if):
         """Branch to target when the condition is true (jump_if) or false (not jump_if); unknown is an error."""
+        if isinstance(node, P.LogicLit) and node.value != 0:  # `while true`: no test
+            if (node.value == 1) == jump_if:
+                self.emit(f"b {target}")
+            return
+        if (isinstance(node, P.Call) and isinstance(node.func, P.Name) and node.func.name == "prim.key_eq"
+                and not isinstance(self.type(node.args[0]), tuple)):  # == of words / strings, never unknown
+            self.load_args(node.args)
+            if self.type(node.args[0]) == STR:
+                self.emit("bl _rt_str_cmp", "mov x1, #0")
+            self.emit("cmp x0, x1", f"b.{'eq' if jump_if else 'ne'} {target}")
+            return
         if isinstance(node, P.Binary) and node.op in CONDS and self.type(node.left) in (INT, TRIT, LOGIC, FLOAT):
             if self.type(node.left) == FLOAT:
                 a, b, rc = self.operands(node.left, node.right)
@@ -3164,7 +3318,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                     if op in ("+", "*", "&", "|") and self.const(left) is not None:
                         left, right = right, left  # constants have no side effects, so order is free
                     a, b, rc = self.operands(left, right)
-                    self.int_binary(op, t, a, b, rc)
+                    self.int_binary(op, t, a, b, rc, safe=id(node) in self.safe)
                 else:
                     a, b, rc = self.operands(left, right)
                     self.normalize(a, b, rc)
@@ -3244,8 +3398,19 @@ class CodeGen(DataGen, TTY.TensorGen):
             return
         raise TernError(f"unsupported operator {op!r} on {t}")
 
-    def int_binary(self, op, t, a, b, rc):
-        """Int / trit operator on registers a, b (or constant rc); result in x0."""
+    def int_binary(self, op, t, a, b, rc, safe=False):
+        """Int / trit operator on registers a, b (or constant rc); result in x0. safe: the result
+        is proven to stay in the 40-trit range (tern/ranges.py), so + - * need no check."""
+        if safe and t == INT and op in ("+", "-", "*"):
+            if op == "*" and b is None and rc in (0, 1, -1):
+                self.emit({0: "mov x0, #0", 1: f"mov x0, {a}", -1: f"neg x0, {a}"}[rc])
+            elif op in ("+", "-") and b is None and abs(rc) < 4096:
+                if op == "-":
+                    rc = -rc
+                self.emit(f"mov x0, {a}" if rc == 0 else f"{'add' if rc > 0 else 'sub'} x0, {a}, #{abs(rc)}")
+            else:
+                self.emit(f"{ {'+': 'add', '-': 'sub', '*': 'mul'}[op] } x0, {a}, {self.rhs(b, rc)}")
+            return
         if op in ("&", "|"):
             if t in (TRIT, LOGIC):
                 r = self.rhs(b, rc)
@@ -3289,7 +3454,7 @@ class CodeGen(DataGen, TTY.TensorGen):
             if rc >= 40:
                 self.emit("mov x0, #0")  # a multiple of 3^40 wraps to 0
             else:
-                self.int_binary("*", INT, a, None, 3**rc)
+                self.int_binary("*", INT, a, None, 3**rc, safe=safe)
         elif op in ("/", "%") and b is not None:
             self.div_var(a, b, op == "/")
         else:
@@ -3548,6 +3713,13 @@ class CodeGen(DataGen, TTY.TensorGen):
     def prim_call(self, name, args):
         """prim.<name>(...) (Checker.prim_call, tern/std/__init__.py): inline, or a C function."""
         t = self.type(args[0]) if args else None
+        if name in ("byte", "bit_and"):  # straight from the operands' registers
+            a, b, rc = self.operands(args[0], args[1])
+            if name == "byte":
+                self.emit(f"ldrb w0, [{a}, #{rc}]" if b is None and 0 <= rc < 4096 else f"ldrb w0, [{a}, {self.rhs(b, rc)}]")
+            else:
+                self.emit(f"and x0, {a}, {self.rhs(b, rc)}")
+            return
         self.load_args(args)
         if name == "hash":  # in [0, 2^62): splitmix64 of a word, rt_hash_str, or the type's helper
             if t == STR:
@@ -3573,6 +3745,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 "push": [],
                 "list_truncate": ["bl _rt_list_truncate", "mov x0, #0"],
                 "list_fill": ["bl _rt_list_fill", "mov x0, #0"],
+                "reserve": ["bl _rt_list_reserve", "mov x0, #0"],
                 "str_len": ["bl _rt_str_len"],
                 "byte": ["ldrb w0, [x0, x1]"],
                 "str_slice": ["bl _rt_prim_str_slice"],

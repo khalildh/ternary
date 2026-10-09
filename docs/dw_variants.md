@@ -147,3 +147,25 @@ across entries and layers. With float dW, a few heavy-tailed entries dominate.
 Caveats: one seed and 250k tokens (31 steps). The effect could be an early-training one, so
 the ≥1M-token rerun under "Next" should include `--dw-tern thresh` against the baseline.
 Logs: `runs/dw/base-g*/` (git-ignored).
+
+## 1M-token check (ternary dW vs baseline)
+
+Same trainer and settings as the screen (`--acc trit2`, 100m, batch 16×512, seed 0, γ = 3e-3),
+1M tokens (123 steps), warmup 12 (the screen's ~10% ratio; the default 200 exceeds the run). One
+run each.
+
+| step | baseline val | ternary dW val | baseline flips | ternary dW flips |
+|---|---|---|---|---|
+| 40 | 5.418 | **5.199** | 2.81% | 19.23% |
+| 80 | **4.205** | 4.533 | 3.24% | 12.11% |
+| 123 (final) | **4.013** | 4.310 | 0.04% | 0.15% |
+
+(Flips: % of trits changed since the previous eval line.) Peak memory 7.69 GB (baseline) vs
+9.50 GB (ternary; this prototype materializes the ternary codes, not optimized).
+
+**Conclusion: the screen's gain was an early-training effect.** Ternary dW leads at step 40 and
+falls behind by step 80; at 1M tokens it is 0.30 worse, far outside one-seed noise. Spreading
+flips evenly helps while the trits are far from good values and hurts once they need fine
+adjustment: ternary dW keeps flipping 3–6× more trits than the baseline late in training.
+Not worth porting to the integer trainer as is. Possible follow-ups (not run): ternary dW only
+during the first ~30% of training, or ternary dW with γ decayed faster.
