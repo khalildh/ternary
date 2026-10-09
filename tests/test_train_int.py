@@ -1,6 +1,7 @@
-"""Float-free trainer (docs/integer_trainer.md): tern/intref_trainstep.py (the spec) ==
-examples/train_int.tern interpreted == compiled, bit for bit (losses, flips, saturations, every
-model array, trit accumulators and update statistics), and the loss goes down."""
+"""Float-free trainer (docs/integer_trainer.md): tern/intref_trainstep.py (the spec) == the builtin
+trainer examples/train_int.tern interpreted == compiled, bit for bit (losses, flips, saturations, every
+model array, trit accumulators and update statistics; the trainer, examples/train_int_tensor.tern:
+tests/test_train_int_tensor.py), and the loss goes down (the trainer)."""
 
 import platform
 import shutil
@@ -54,7 +55,7 @@ def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params, extr
     ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)
     assert ref_log.count("step") == 3
     for mode in ("interp", "compiled"):
-        log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600))
+        log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, prog=C.PROGS["builtin"]))
         assert log == ref_log, mode
         bad, n = C.compare_models(out / "model_ref.npz", out / "model_out.npz")
         assert not bad and n == 71, (mode, bad)
