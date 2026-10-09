@@ -184,6 +184,24 @@ def _fdiv(a, b):
     return a // b
 
 
+def _round_div(a, b):
+    """Round-to-nearest (ties toward zero) int64 quotient, vectorized (no int64 extremes)."""
+    q = (np.abs(a) // np.abs(b)) * np.sign(a) * np.sign(b)
+    r = np.abs(a) - np.abs(q) * np.abs(b)
+    return q + np.where(2 * r > np.abs(b), np.sign(a) * np.sign(b), 0)
+
+
+def _vdiv(a, b, scalar_f, vector_f):
+    """a op b over int64 arrays: vectorized unless an operand is near the int64 limits (exact Python ints there)."""
+    if b.size and not b.all():
+        raise TernError("division by zero")
+    big = I64(1) << 62
+    if a.size and (np.abs(a).max(initial=0) >= big or np.abs(b).max(initial=0) >= big or a.min() == np.iinfo(I64).min
+                   or b.min() == np.iinfo(I64).min):
+        return _objmap(scalar_f, a, b)
+    return vector_f(a, b)
+
+
 def _objmap(f, a, b):
     a, b = np.broadcast_arrays(np.asarray(a, dtype=I64), np.asarray(b, dtype=I64))
     out = np.empty(a.shape, dtype=object)
@@ -305,7 +323,7 @@ def binary(op, x, y):
         if n:
             r = _objmap(lambda p, q: _bdiv(p << n, q), a, b)
         else:
-            r = _objmap(_bdiv, a, b)
+            r = _vdiv(a, b, _bdiv, _round_div)
         return _fresh(_sat(r, d), d)
     r = {"+": np.add, "-": np.subtract, "*": np.multiply}[op](a, b)  # int64: wraps, others exact
     if op == "*" and n:
@@ -394,7 +412,7 @@ def floordiv(x, y):
     a, b = _operand(x, d, "floordiv()"), _operand(y, d, "floordiv()")
     shape = _broadcast_shape([a.shape, b.shape], "floordiv()")
     a, b = np.broadcast_to(a.astype(I64), shape), np.broadcast_to(b.astype(I64), shape)
-    return _fresh(_sat(_objmap(_fdiv, a, b), d), d)
+    return _fresh(_sat(_vdiv(a, b, _fdiv, np.floor_divide), d), d)
 
 
 def take(table, idx):
@@ -470,6 +488,169 @@ def rshr_sr(t, s, seed, ctr):
         return _fresh(v, t.dtype)
     r = _rnd(v.shape, seed, ctr) >> (32 - s)
     return _fresh(_sat((v + r) >> s, t.dtype), t.dtype)
+
+
+# ------------------------------------------------------------------ comparisons, where, isqrt, bitlen
+
+
+CMPS = {"lt": np.less, "le": np.less_equal, "gt": np.greater, "ge": np.greater_equal, "eq": np.equal,
+        "ne": np.not_equal}
+
+
+def _cmp_operand(x, d, what):
+    """An operand of a comparison as int64 / float64 values. A scalar is compared exactly (it is not
+    saturated into the dtype; for qN an int is the value, i.e. raw v 2^N as in the cast rules)."""
+    if isinstance(x, Tensor):
+        if x.dtype != d:
+            raise TernError(f"{what} between tensor[{d}, _] and {type_name(x)}: dtypes differ (convert with cast)")
+        return x.a.astype(np.float64) if is_float(d) else x.a.astype(I64)
+    if isinstance(x, Trit):
+        x = x.v
+    if is_float(d):
+        if type(x) is not float:
+            from .interp import type_name as tn
+            raise TernError(f"{what} between a {d} tensor and {tn(x)}")
+        return np.asarray(x, dtype=np.float64)
+    if type(x) is not int:
+        from .interp import type_name as tn
+        raise TernError(f"{what} between a {d} tensor and {tn(x)}")
+    if qbits(d):
+        return scalar_array(x, d, what).astype(I64)
+    return np.asarray(x, dtype=I64)
+
+
+def compare(name, x, y):
+    """lt / le / gt / ge / eq / ne elementwise: a trit tensor, 1 where the comparison holds, else 0.
+    Values are compared exactly (floats in double: a nan is unequal to everything)."""
+    what = f"{name}()"
+    t = x if isinstance(x, Tensor) else _need(y, what)
+    d = t.dtype
+    a, b = _cmp_operand(x, d, what), _cmp_operand(y, d, what)
+    shape = _broadcast_shape([a.shape, b.shape], what)
+    return _fresh(np.broadcast_to(CMPS[name](a, b), shape).astype(np.int8), "trit")
+
+
+def where(m, x, y):
+    """where(mask, a, b): a where the (integer) mask is nonzero, else b; mask, a and b broadcast. a or b
+    may be a scalar of the element type (cast to the dtype)."""
+    _need(m, "where()")
+    if not int_like(m.dtype):
+        raise TernError(f"where(): the mask must be an integer tensor, got {type_name(m)}")
+    t = x if isinstance(x, Tensor) else y if isinstance(y, Tensor) else None
+    if t is None:
+        raise TernError("where(): one of the two values must be a tensor")
+    d = t.dtype
+    a, b = _operand(x, d, "where()"), _operand(y, d, "where()")
+    shape = _broadcast_shape([_broadcast_shape([m.a.shape, a.shape], "where()"), b.shape], "where()")
+    return _fresh(np.broadcast_to(np.where(m.a != 0, a, b), shape), d)
+
+
+def isqrt_raw(v):
+    """floor(sqrt(v)) of int64 v >= 0, exact."""
+    v = np.asarray(v, dtype=I64)
+    u = v.astype(np.uint64)
+    r = np.sqrt(v.astype(np.float64)).astype(np.uint64)
+    for _ in range(4):  # the float root is within one of the integer root
+        r = np.where(r * r > u, r - np.uint64(1), r)
+        r = np.where((r + np.uint64(1)) * (r + np.uint64(1)) <= u, r + np.uint64(1), r)
+    return r.astype(I64)
+
+
+def t_isqrt(t):
+    """Integer square root (floor) of every element; negative elements are an error."""
+    _need(t, "isqrt()")
+    if not int_like(t.dtype):
+        raise TernError(f"isqrt() needs an integer tensor, got {type_name(t)}")
+    v = t.a.astype(I64)
+    if v.size and v.min() < 0:
+        raise TernError(f"isqrt: negative argument {int(v.min())}")
+    return _fresh(isqrt_raw(v), t.dtype)
+
+
+def bitlen_raw(v):
+    """Bits of |v| (0 for 0, 64 for the int64 minimum), int64."""
+    a = np.asarray(v, dtype=I64)
+    a = np.where(a < 0, np.uint64(0) - a.astype(np.uint64), a.astype(np.uint64))
+    n = np.zeros(a.shape, dtype=I64)
+    for k in (32, 16, 8, 4, 2, 1):
+        big = a >= (np.uint64(1) << np.uint64(k))
+        n += np.where(big, k, 0)
+        a = np.where(big, a >> np.uint64(k), a)
+    return n + (a > 0)
+
+
+def t_bitlen(t):
+    """Number of bits of each |element| (0 for 0): bitlen(x) = k with 2^(k-1) <= |x| < 2^k."""
+    _need(t, "bitlen()")
+    if not int_like(t.dtype):
+        raise TernError(f"bitlen() needs an integer tensor, got {type_name(t)}")
+    return _fresh(_sat(bitlen_raw(t.a), t.dtype), t.dtype)
+
+
+IEXP_CAP = 41 * 45426  # -d beyond 41 ln2 (Q16): exp underflows to 0 in Q30
+
+
+def iexp_raw(d):
+    """exp(d / 2^16) in Q30 for int64 d <= 0, the integer exponential of docs/integer_spec.md (intref.iexp):
+    d = r - z ln2 with z = (-d) // LN2_S, a cubic in r, then rshr by z (0 for z > 40)."""
+    from .intref import iexp
+    return iexp(np.maximum(np.asarray(d, dtype=I64), -IEXP_CAP))
+
+
+def t_iexp(t):
+    """iexp(t): exp(t / 2^16) in Q30 of every element t <= 0 (a positive element is an error)."""
+    _need(t, "iexp()")
+    if not int_like(t.dtype):
+        raise TernError(f"iexp() needs an integer tensor, got {type_name(t)}")
+    v = t.a.astype(I64)
+    if v.size and v.max() > 0:
+        raise TernError(f"iexp: positive argument {int(v.max())}")
+    return _fresh(_sat(iexp_raw(v), t.dtype), t.dtype)
+
+
+def scatter_add(t, idx, src):
+    """A copy of t with src's rows added at the rows idx (repeats add up): the inverse of take.
+    shape(src) = shape(idx) + shape(t)[1..]. Integer sums are exact in int64 (wrapping), stored with the
+    dtype's saturation once at the end; float rows are added in index order (rounded at every add)."""
+    _need(t, "scatter_add()")
+    _need(idx, "scatter_add()")
+    _need(src, "scatter_add()")
+    if not int_like(idx.dtype):
+        raise TernError(f"scatter_add(): indices must be an integer tensor, got {type_name(idx)}")
+    if src.dtype != t.dtype:
+        raise TernError(f"scatter_add() between {type_name(t)} and {type_name(src)}: dtypes differ (convert with cast)")
+    want = tuple(idx.a.shape) + tuple(t.a.shape[1:])
+    if tuple(src.a.shape) != want:
+        raise TernError(f"scatter_add(): src has shape {_fmt_shape(src.a.shape)}, expected {_fmt_shape(want)} "
+                        f"(shape(idx) + shape(t)[1..])")
+    i = idx.a.astype(I64).reshape(-1)
+    n = t.a.shape[0]
+    if i.size and (i.min() < 0 or i.max() >= n):
+        bad = int(i.min()) if i.min() < 0 else int(i.max())
+        raise TernError(f"scatter_add(): index {bad} out of range for length {n}")
+    rows = src.a.reshape((i.size,) + t.a.shape[1:])
+    if is_float(t.dtype):
+        out = np.array(t.a, copy=True)
+        for k, r in enumerate(i.tolist()):
+            out[r] = out[r] + rows[k]
+        return _fresh(out, t.dtype)
+    acc = t.a.astype(I64)
+    with np.errstate(over="ignore"):
+        np.add.at(acc, i, rows.astype(I64))
+    return _fresh(_sat(acc, t.dtype), t.dtype)
+
+
+def rand32(shape, seed, ctr):
+    """Uniform 32-bit integers (int64 in [0, 2^32)) from the counter-based PRNG of the integer trainer:
+    element i (row-major) is lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)."""
+    if not isinstance(shape, list) or not 1 <= len(shape) <= MAX_RANK:
+        raise TernError(f"rand32(): the shape must be a list of 1..{MAX_RANK} ints")
+    for n in shape:
+        if type(n) is not int or n < 0:
+            raise TernError(f"rand32(): bad dimension {n!r}")
+    _need_int(seed, "rand32()")
+    _need_int(ctr, "rand32()")
+    return Tensor(np.ascontiguousarray(_rnd(tuple(shape), seed, ctr)), "int64")
 
 
 # ------------------------------------------------------------------ reductions (last axis)
@@ -858,5 +1039,7 @@ BUILTINS = {
     "reshape": reshape, "transpose": transpose, "contiguous": contiguous, "rshr": rshr, "shl": shl,
     "floordiv": floordiv, "clamp": clamp, "take": take, "cast": cast, "cast_sr": cast_sr, "rshr_sr": rshr_sr,
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
+    **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
+    "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
 }
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==
