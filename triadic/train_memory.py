@@ -166,6 +166,7 @@ class LM(nn.Module):
         super().__init__()
         out_std = 0.02 / math.sqrt(2 * cfg.n_layers)
         self.token_codes = token_codes
+        self.ffn_tern = ffn == "tri-tern"     # the FFN's token code is ternary only with a ternary FFN
         if token_codes:        # one learned code per token per role, shared by all layers
             V = cfg.vocab_size
             self.code_kx = mx.random.normal((V, cfg.n_heads * dk)) * 0.02   # embedding-sized, so Adam moves them
@@ -187,7 +188,7 @@ class LM(nn.Module):
             kx, ky = per_head(self.code_kx), per_head(self.code_ky)
             ky = mx.concatenate([mx.zeros_like(ky[:, :1]), ky[:, :-1]], axis=1)          # code of token t−1
             f = self.embed_to_f(self.embed.weight[tokens]) if "embed" in self.token_codes else self.code_f[tokens]
-            tc = {"kx": kx, "ky": ky, "f": code(f), "use": self.token_codes}
+            tc = {"kx": kx, "ky": ky, "f": code(f) if self.ffn_tern else l2norm(f), "use": self.token_codes}
         for layer in self.layers:
             x = layer(x, alpha, tc)
         return self.norm(x) @ self.embed.weight.T

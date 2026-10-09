@@ -407,6 +407,11 @@ std 0.02 instead of 1: FFN only 6.67, both 7.24.
   (`--token-codes embed` / `mix+embed`). Seed 0, val: FFN only 5.77, with the mixer tables
   **5.65**, better than projected codes (5.85). Learning still starts slowly (8.9 at step 10).
 - Ternary codes break it again: `mix+embed` ternary 7.38 (projected ternary codes: 5.89).
+- Two follow-ups (seed 0): annealing over the whole run instead of half: 6.33; ternary codes in
+  the mixer only (its token tables and queries), float FFN: 6.86. So the ternary *token-table*
+  keys of the mixer are the problem (ternary mixer keys from projections gave 5.89). Likely the
+  tables learn too slowly for their sign patterns to settle before they are frozen to trits.
+  Next: mixer keys from the embedding as well, code(W · embedding), as for the FFN.
 
 ## Open
 
