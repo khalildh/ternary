@@ -9,10 +9,7 @@ import time
 from . import datatypes as D
 from . import ffi
 from . import intops
-from . import intops_train
-from . import intops_bwd
 from . import intops_step
-from . import intops_fused
 from . import tgpu
 from . import maps
 from . import intops_params
@@ -236,10 +233,7 @@ def builtins(out, argv=(), std=None):
         **trainops.BUILTINS,
         **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
-        **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
-        **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
-        **intops_fused.BUILTINS,  # fused BitLinear epilogues (tern/intops_fused.py; GPU kernels in compiled code)
         **tgpu.BUILTINS,  # the fused GPU primitives on tensors (tern/tgpu.py; tern/rt_tensor_gpu.c)
         **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)

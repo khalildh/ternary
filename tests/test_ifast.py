@@ -1,5 +1,5 @@
 """tern/rt_ifast.h (the cross-entropy's reciprocal division and NEON iexp, used by
-tern/rt_int_train.c loss_row) gives the same integers as the plain formulas: rdiv against the
+the tensor runtime tern/rt_tensor.c) gives the same integers as the plain formulas: rdiv against the
 hardware division (extreme, power-of-two-adjacent and random divisors; every loss numerator
 (e << 24) + S/2 for e in [0, 2^30) at the smallest and largest row sums), iexp4 against
 tern/intref.py iexp on its whole domain and on large negative inputs (tests/ifast_check.c)."""

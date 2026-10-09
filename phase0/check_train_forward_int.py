@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from tern import intref, intref_train
-from tern.intops_train import load_ragged
+from tern.intops_step import load_ragged
 from tern.compiler import build
 from tern.interp import Interpreter
 

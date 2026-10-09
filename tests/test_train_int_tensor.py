@@ -14,7 +14,7 @@ import pytest
 
 from test_train_int import native, setup  # (first: puts the repo root on sys.path for phase2)
 from phase2 import check_train_int as C  # noqa: E402
-from tern import intops_train  # noqa: E402
+from tern import intops_step  # noqa: E402
 from tern import intref as R  # noqa: E402
 from tern import intref_train as RT  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
@@ -40,7 +40,7 @@ def forward_inputs(tmp_path, seed, B, T, vocab=150, **kw):
 
 
 def same_tape(path, ref):
-    got = intops_train.load_ragged(path)
+    got = intops_step.load_ragged(path)
     return len(got) == len(ref) and all(np.array_equal(a, b) for a, b in zip(got, ref))
 
 

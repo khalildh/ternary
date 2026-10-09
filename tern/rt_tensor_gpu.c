@@ -40,7 +40,7 @@
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
 
-// Layouts shared with tern/rt.c, tern/rt_int_train.c, tern/rt_tensor.c (field order: tern/compiler.py RECORDS)
+// Layouts shared with tern/rt.c, tern/rt_int.c, tern/rt_tensor.c (field order: tern/compiler.py RECORDS)
 typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;
 typedef struct { int64_t len; int64_t *v; } ints_t;
 typedef struct { trits_t *w; int64_t scale, shift, bits; } ibitlinear_t;
@@ -86,14 +86,14 @@ int rt_head_bwd_gpu(const gemm_job *jobs, int n);
 void rt_gemm_gpu_guarded(const gemm_job *jobs, int n);  // in a batch: the int64 kernels if the split flags bit 0
 
 // TERN_DEVICE=auto break-even work (multiply-adds), as the builtins' (docs/gpu_training.md)
-#define GPU_MIN_BL ((int64_t)1 << 27)        // BitLinear forward (rt_int_train.c), + residual / SwiGLU epilogues
-#define GPU_MIN_BWD ((int64_t)1 << 24)       // fused BitLinear backward (rt_int_bwd.c)
-#define GPU_MIN_ATT ((int64_t)1 << 22)       // attention forward, causal q.k multiply-adds (rt_int_train.c)
-#define GPU_MIN_ATT_BWD ((int64_t)1 << 20)   // attention backward (rt_int_bwd.c)
+#define GPU_MIN_BL ((int64_t)1 << 27)        // BitLinear forward, + residual / SwiGLU epilogues
+#define GPU_MIN_BWD ((int64_t)1 << 24)       // fused BitLinear backward
+#define GPU_MIN_ATT ((int64_t)1 << 22)       // attention forward, causal q.k multiply-adds
+#define GPU_MIN_ATT_BWD ((int64_t)1 << 20)   // attention backward
 #define ATT_HDMAX 128                        // the attention kernels' largest head dim (rt_metal.m ATTN_HDMAX)
-#define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26) // tied head + loss (rt_int_train.c)
-#define GPU_MIN_HEAD_BWD ((int64_t)1 << 26)  // head backward (rt_int_bwd.c)
-#define C_MAX ((int64_t)1 << 44)             // the BitLinear rescale's multiplier bound (rt_int_train.c)
+#define GPU_MIN_HEAD_LOSS ((int64_t)1 << 26) // tied head + loss
+#define GPU_MIN_HEAD_BWD ((int64_t)1 << 26)  // head backward
+#define C_MAX ((int64_t)1 << 44)             // the BitLinear rescale's multiplier bound (tern/intref.py)
 #define ACC_MAX ((int64_t)1 << 19)           // and its accumulator bound: |q W| < 2^19
 
 // ---------------------------------------------------------------- helpers
@@ -220,7 +220,7 @@ static int all_in(const int64_t *v, int64_t n, int64_t lo, int64_t hi) {
     return !bad;
 }
 
-static inline uint32_t lowbias32(uint32_t x) {  // as tern/rt_tensor.c, tern/rt_int_bwd.c
+static inline uint32_t lowbias32(uint32_t x) {  // as tern/rt_tensor.c, tern/intref_bwd.py
     x ^= x >> 16;
     x *= 0x7feb352dU;
     x ^= x >> 15;
@@ -233,7 +233,7 @@ static uint32_t prng_key(int64_t seed, int64_t ctr) {
     return lowbias32((uint32_t)s ^ lowbias32((uint32_t)ctr)) ^ (uint32_t)(s >> 32);
 }
 
-static int64_t isqrt64(int64_t a) {  // floor(sqrt(a)) (as tern/rt_int_train.c)
+static int64_t isqrt64(int64_t a) {  // floor(sqrt(a)) (as tern/intref.py isqrt)
     if (a <= 0) return 0;
     int64_t b = 0;
     for (uint64_t u = (uint64_t)a; u; u >>= 1) b++;

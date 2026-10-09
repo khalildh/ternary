@@ -39,7 +39,7 @@ int rt_error_trace(void **pcs, int max);
 void rt_error_traced(void *const *pcs, int n, const char *msg);
 extern void (*rt_error_hook)(void);
 void rt_gc_extra_roots(const void *lo, const void *hi);
-void rt_isat_add(int64_t n);  // tern/rt_int_bwd.c
+void rt_isat_add(int64_t n);  // tern/rt_int_step.c
 int rt_metal_device_mode(void);  // 0 cpu, 1 gpu, 2 auto
 
 #pragma clang diagnostic ignored "-Wc23-extensions"

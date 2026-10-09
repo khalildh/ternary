@@ -1044,12 +1044,9 @@ records with fields. Grouped; the linked docs give signatures, formats and error
 | BitLinear products | `matvec(W, x)` (multiplication-free), `matmul(W, X)` / `matmul_t(W, E)` for T vectors back to back; `matmul_cpu`, `matmul_gpu`, `matmul_t_cpu`, `matmul_t_gpu` force a device | `tern/README.md` "Batched products" |
 | float forward | `load_model` (`.embed .norm .n_heads .layers`, layer `.q .k ...` as `{w, scale}`), `row`, `fmatvec`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `rescale`, `rope`, `attend`, `silu`, `argmax`, `save_floats`; `floats` support elementwise `+ - * /` | `examples/forward.tern` |
 | integer decode | `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows` | `docs/integer_spec.md` |
-| batched training forward + tape | `iembed_seq`, `inorm_seq` (→ `{q, a, rms}`), `ibitlinear_seq`, `irope_seq`, `iattend_seq` (→ `{out, mx, sum}`), `iattn_probs`, `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `ihead_loss` (the two fused), `save_ragged` | `docs/integer_training.md` |
-| fused BitLinear (trainer) | `ibitlinear_res(L, h, x)` = `iadd(x, ibitlinear_seq(L, h))`; `ibitlinear_glu(Lg, Lu, h, table, s)` → `{a: gate, b: up, c: imul(isilu(gate, table), up, s)}`; `ibitlinear_bwd(L, dy, h, seed, ctr, dw, prev)` → `{a: dx, b: dW}` (`iqerr8` → `matvec_t` → `ierr_rescale` [+ `prev`], and with `dw` ≠ 0 `iqerr8w` → `outer_acc8`); same results as those ops, one GPU call each | `docs/gpu_training.md` |
-| fused GPU primitives on tensors (tensor trainer) | `tgpu_bitlinear(L, q, a)` (int16), `tgpu_bitlinear_res(L, q, a, x)` (int32), `tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)` → `{gate, up, g}`, `tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)` → `{dx, dw, sat}`, `tgpu_attend(q, k, v, T, H)` → `{out, mx, sum}`, `tgpu_attn_bwd(q, k, v, dO, T, H)` → `{dq, dk, dv, sat}`, `tgpu_head_loss(E, ES, q, a, tgt)` → `{loss, lmx, lsum, dlogits}`, `tgpu_head_bwd(E, ES, q, a, dl)` → `{dh, de, sat}`: the fused builtins' GPU kernels on tensors (q: int8 values as int64); the result, or **not done** (its first tensor has 0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take; interpreted: unless `TERN_DEVICE=gpu`), then the caller computes it with tensor ops | `examples/int_tensor.tern`, tern/README.md "Tensors" |
-| integer backward | `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd` (gradients as `{a, b, c}`), `iaddc`, `isat_count`, `iqerr8`, `ierr_rescale`, `iqerr3` (→ `{e, s, scale}`) | `docs/integer_backward.md` |
+| GPU primitives on tensors (the trainer) | `tgpu_bitlinear(L, q, a)` (int16), `tgpu_bitlinear_res(L, q, a, x)` (int32), `tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)` → `{gate, up, g}`, `tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)` → `{dx, dw, sat}`, `tgpu_attend(q, k, v, T, H)` → `{out, mx, sum}`, `tgpu_attn_bwd(q, k, v, dO, T, H)` → `{dq, dk, dv, sat}`, `tgpu_head_loss(E, ES, q, a, tgt)` → `{loss, lmx, lsum, dlogits}`, `tgpu_head_bwd(E, ES, q, a, dl)` → `{dh, de, sat}`; only inside a GPU batch: `tgpu_norm(x, g)` → `{q, a, rms, q64}`, `tgpu_norm_bwd(x, g, dy)` → `{dx, dg}`, `tgpu_rope(x, tab, T, H)`, `tgpu_rope_bwd(dy, tab, T, H)`, `tgpu_addc(a, b)`, `tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb)` → `{dgate, dup}`, `tgpu_idot(dst, k, a, b, s)` / `tgpu_idot16` (`dst[k]`; 1 when queued), `tgpu_sat32(x)`: the trainer's Metal kernels on tensors (q: int8 values as int64); the result, or **not done** (its first tensor has 0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take; interpreted: unless `TERN_DEVICE=gpu`), then the caller computes it with tensor ops | `examples/int_tensor.tern`, `docs/gpu_training.md` |
 | BitLinear backward + trit update | `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state(W, seed)`, `trit_update`, `trit_update_fused` (mutate W, return flips), `trit_update_into(W, S, G, eta, gamma, cnt, k)` (`trit_update`, flips added to `cnt[k]`), `acc_ints`, `train_stats`, `train_bench` | `docs/integer_update.md` |
-| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the trainer's builtins between them are queued into shared GPU command buffers (below) | `docs/gpu_training.md` "Batches" |
+| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the `tgpu_*` calls (and `trit_update_into`) between them are queued into shared GPU command buffers (below); `isat_count()`: the saturations their kernels counted | `docs/gpu_training.md` "Batches" |
 | non-ternary parameters | `pstate`, `param_update` (integer optimizer state and update for embeddings, gains, scales) | `docs/integer_params.md` |
 | data-parallel step | `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` → dX (= `matvec_t` before + `trit_update_fused`, bit-identical for any worker count), `bitlinear_backward_dp_gpu` (GPU as one more worker) | `docs/data_parallel.md` |
 
@@ -1076,33 +1073,32 @@ let y = matvec(W, x)
 print(y[0], y[1], len(matmul(W, x)), matvec_t(W, y)[2])   # expect: -2 12 2 14
 ```
 
-Float-free trainer (`docs/integer_trainer.md`, `examples/train_int.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale`, `idot_into(dst, k, a, b, shift)` (`dst[k] = idot(a, b, shift)`); integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`). With `TERN_DEVICE=gpu` (or `auto`: only products large enough to win) `ibitlinear_seq`, `matvec_t`, `outer_acc8`, `ihead_seq` and `ihead_bwd` run their products on the GPU, bit-identical (`docs/gpu_training.md`).
+Float-free trainer (`docs/integer_trainer.md`, `examples/int_tensor_trainer.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `iembed_get`, `iembed_put`, `iset_scale`, `save_ragged(path, rows)`; integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`). With `TERN_DEVICE=gpu` (or `auto`: only products large enough to win) `matvec_t` and `outer_acc8` run their products on the GPU, bit-identical (`docs/gpu_training.md`); the trainer's forward and backward are tensor ops (`examples/int_tensor.tern`) with the `tgpu_*` entry points above.
 
 **GPU batches.** With `TERN_DEVICE=gpu` or `auto`, `gpu_batch_begin()` … `gpu_batch_end()` queues
-the batch-aware builtins (the integer trainer's step: `inorm_seq`, `ibitlinear_seq` and the fused
-BitLinear builtins, `irope_seq`, `iattend_seq`, `iadd`, `isilu`, `imul`, `ihead_loss`, `ihead_bwd`,
-`inorm_bwd`, `imul_bwd`, `isilu_bwd`, `iaddc`, `iattn_bwd`, `irope_bwd`, `matvec_t`, `outer_acc8`,
-`idot_into`, `trit_update_into`) into shared GPU command buffers and waits only when a value is
-needed: at `gpu_batch_end`, in any other builtin (`isat_count`, `idot`, `param_update`, …), or at an
-error. Results are the same integers as without a batch; with `TERN_DEVICE=cpu`, in the interpreter
-and on other threads the pair does nothing. Inside a batch, **don't read or write the elements of a
-queued builtin's result (or of an array a queued builtin reads or writes) until `gpu_batch_end`**:
-compiled code reads memory directly and would see it before the GPU wrote it (pass the results on
-to other builtins instead; `len` is fine). A range error of a queued builtin is reported at the
-next wait with the CPU's message and position, before any later error; output printed in between
-stays printed. Batches nest (the outermost `gpu_batch_end` waits).
+the `tgpu_*` calls (the tensor trainer's step, `examples/int_tensor.tern`; also `trit_update_into`,
+`matvec_t` and `outer_acc8`) into shared GPU command buffers and returns their results at once; the
+GPU runs them while the program goes on, and the program waits only when a value is needed: at
+`gpu_batch_end`, in a tensor op that reads or writes elements of any tensor (a correct but slow way
+out of the batch), in another builtin (`isat_count`, `idot`, …), or at an error. Results are the same
+integers as without a batch; with `TERN_DEVICE=cpu`, in the interpreter and on other threads the pair
+does nothing (and the batch-only entries are "not done"). Inside a batch, **don't index a queued
+result or the ints a queued call writes until `gpu_batch_end`**: compiled element access reads memory
+directly and would see it before the GPU wrote it (`len`, `shape` and passing results on are fine).
+Saturations counted by queued kernels are added to `isat_count()`. A value a queued kernel cannot
+take (a rescale multiplier beyond 2^44, ...) is a runtime error at the next wait, at its call's
+position; output printed in between stays printed. Batches nest (the outermost `gpu_batch_end` waits).
 
 ```tern
-let a = ints_zeros(4)
-let b = ints_zeros(4)
-a[0] = 2147483000
-b[0] = 1000
+let a = cast(tensor([[2147483000, 5], [7, -3]], "int64"), "int32")
+let b = cast(tensor([[1000, 6], [0, 0]], "int64"), "int32")
 let d = ints_zeros(1)
 gpu_batch_begin()
-let c = iaddc(a, b)                   # queued (with TERN_DEVICE=gpu / auto)
-idot_into(d, 0, c, c, 0)
-gpu_batch_end()                       # c and d are written now
-print(c[0], d[0], isat_count())       # expect: 2147483647 4611686014132420609 1
+let c = tgpu_addc(a, b)                # queued with TERN_DEVICE=gpu / auto, else "not done" (0 rows)
+let done = tgpu_idot(d, 0, a, b, 0)    # d[0], when queued
+gpu_batch_end()                        # c and d are written now
+if len(c) == 0 { c = cast(clamp(cast(a, "int64") + cast(b, "int64"), -2147483647, 2147483647), "int32") }
+print(c[0][0], c[0][1], len(c), done == 1 | d[0] == 0)   # expect: 2147483647 11 2 true
 ```
 
 ## 20. User-defined types, tuples and pattern matching

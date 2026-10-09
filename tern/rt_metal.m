@@ -1062,7 +1062,7 @@ static int mma_prepare(int64_t a_halfs, int64_t b_halfs) {
     return 1;
 }
 
-// The BitLinear forward's rescale (tern/rt_int_train.c rescale_rows): y = clamp(rshr(acc scale a[t],
+// The BitLinear forward's rescale (examples/int_tensor.tern bitlinear16 / residual): y = clamp(rshr(acc scale a[t],
 // shift), lo, hi); |acc| >= 2^19 sets flag bit 1.
 typedef struct { const int64_t *a; int64_t scale, shift, lo, hi; } rt_mma_rescale;
 
@@ -1147,7 +1147,7 @@ int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int6
 }
 
 // ---- fused epilogues: what follows a BitLinear product, in the product's kernel or command buffer
-// (tern/rt_int_train.c ibitlinear_res / ibitlinear_glu, tern/rt_int_bwd.c ibitlinear_bwd). Each returns
+// (tern/rt_tensor_gpu.c tgpu_bitlinear_res / _glu / _bwd; the spec: tern/intref.py, intref_bwd.py). Each returns
 // the kernels' flags (bit 0: an int8 operand out of range, bit 1: an accumulator beyond the rescale's
 // bound, bit 2: an error beyond int32), or -1 when not done (no GPU, TERN_METAL_MMA=0, sizes).
 
@@ -1356,7 +1356,7 @@ static int use_gpu(int64_t work) {
     return mode == DEV_GPU || (mode == DEV_AUTO && work >= AUTO_MIN_WORK && metal_ready());
 }
 
-// For the other runtimes (tern/rt_int_train.c, rt_int_bwd.c, rt_train.c): should a product of
+// For the other runtimes (tern/rt_tensor_gpu.c, rt_tensor.c, rt_train.c): should a product of
 // `work` multiply-adds go to the GPU? TERN_DEVICE=gpu: always (if there is a GPU); auto: when
 // work >= min_work (each caller's measured break-even, docs/gpu_training.md); cpu: never.
 int rt_gpu_route(int64_t work, int64_t min_work) {
