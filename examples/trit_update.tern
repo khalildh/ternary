@@ -1,0 +1,303 @@
+# The integer latent-free trit update (docs/integer_update.md) written with tensor ops: the trits are a
+# `ptrit` tensor (packed in the matmul kernels' layout, LANGUAGE.md §31), updated in place, so the forward
+# and backward products read the new weights with no repacking. Bit-identical to the builtins trit_update /
+# trit_update_fused (tern/rt_train.c, tern/trainops.py): same flips, accumulators, trits and statistics.
+#
+#   let st = state(W, seed)                       # accumulators (all 0) + normalizer + PRNG seed
+#   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64
+#   let flips = update_fused(W, st, tau, s, x, eta, gamma)   # G = sum_t s_t tau[t] (x) x[t]
+#   acc_ints(st), stats(st)                       # as the builtins acc_ints / train_stats
+#
+# The normalizer is a running mean square of G with 128-bit sums: here wide unsigned integers as lists of
+# base-2^16 digits (W_DIGITS of them, 128 bits), from two exact int64 tensor sums per step (the high and low
+# 32 bits of every G^2).
+
+let P16 = 65536
+let P32 = 4294967296
+let HI32 = 2147483647
+let LO32 = -HI32 - 1
+let ONE = 65536                       # Q16 level units
+let TH = 2 * ONE                      # flip threshold: level 2
+let W_DIGITS = 8
+
+# ---------------------------------------------------------------- wide unsigned integers (base 2^16 digits)
+
+fn w_of(x) {                          # 0 <= x < 2^62
+    if x < 0 { panic("trit_update: internal: negative wide value") }
+    let d = []
+    let v = x
+    for _ in 0..W_DIGITS {
+        push(d, bit_and(v, 65535))
+        v = bit_shr(v, 16)
+    }
+    return d
+}
+fn w_add(a, b) {
+    let d = []
+    let carry = 0
+    for i in 0..W_DIGITS {
+        let v = a[i] + b[i] + carry
+        push(d, bit_and(v, 65535))
+        carry = bit_shr(v, 16)
+    }
+    return d
+}
+fn w_sub(a, b) {                      # a >= b
+    let d = []
+    let borrow = 0
+    for i in 0..W_DIGITS {
+        let v = a[i] - b[i] - borrow
+        borrow = 0
+        if v < 0 {
+            v = v + 65536
+            borrow = 1
+        }
+        push(d, v)
+    }
+    return d
+}
+fn w_cmp(a, b) {                      # -1, 0, 1
+    let i = W_DIGITS - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            if a[i] < b[i] { return -1 }
+            return 1
+        }
+        i = i - 1
+    }
+    return 0
+}
+fn w_shl(a, k) {                      # a * 2^k, truncated to the width
+    let q = bit_shr(k, 4)
+    let b = bit_and(k, 15)
+    let d = []
+    for i in 0..W_DIGITS {
+        let hi = 0
+        let lo = 0
+        if i - q >= 0 { hi = bit_shl(a[i - q], b) }
+        if i - q - 1 >= 0 & b > 0 { lo = bit_shr(a[i - q - 1], 16 - b) }
+        push(d, bit_and(hi + lo, 65535))
+    }
+    return d
+}
+fn w_shr(a, k) {                      # floor(a / 2^k)
+    let q = bit_shr(k, 4)
+    let b = bit_and(k, 15)
+    let d = []
+    for i in 0..W_DIGITS {
+        let lo = 0
+        let hi = 0
+        if i + q < W_DIGITS { lo = bit_shr(a[i + q], b) }
+        if i + q + 1 < W_DIGITS & b > 0 { hi = bit_shl(a[i + q + 1], 16 - b) }
+        push(d, bit_and(lo + hi, 65535))
+    }
+    return d
+}
+fn w_divs(a, m) {                     # floor(a / m), 0 < m < 2^46
+    if m <= 0 | m >= 70368744177664 { panic("trit_update: normalizer out of range") }
+    let d = w_of(0)
+    let rem = 0
+    let i = W_DIGITS - 1
+    while i >= 0 {
+        let cur = rem * 65536 + a[i]
+        let q = cur / m
+        if q * m > cur { q = q - 1 }
+        d[i] = q
+        rem = cur - q * m
+        i = i - 1
+    }
+    return d
+}
+fn w_mul(a, b) {                      # a * b, truncated to the width
+    let acc = []
+    for _ in 0..W_DIGITS { push(acc, 0) }
+    for i in 0..W_DIGITS {
+        if a[i] != 0 {
+            for j in 0..W_DIGITS - i { acc[i + j] = acc[i + j] + a[i] * b[j] }
+        }
+    }
+    let d = []
+    let carry = 0
+    for i in 0..W_DIGITS {
+        let v = acc[i] + carry
+        push(d, bit_and(v, 65535))
+        carry = bit_shr(v, 16)
+    }
+    return d
+}
+fn w_int(a) {                         # a < 2^62
+    for i in 4..W_DIGITS {
+        if a[i] != 0 { panic("trit_update: internal: wide value too large") }
+    }
+    if a[3] >= 16384 { panic("trit_update: internal: wide value too large") }
+    return a[0] + bit_shl(a[1], 16) + bit_shl(a[2], 32) + bit_shl(a[3], 48)
+}
+fn w_isqrt(a) {                       # floor(sqrt(a)), a < 2^120 (the result fits an int)
+    let f = 0.0
+    let i = W_DIGITS - 1
+    while i >= 0 {
+        f = f * 65536.0 + float(a[i])
+        i = i - 1
+    }
+    if f >= 1329227995784915872903807060280344576.0 { panic("trit_update: normalizer out of range") }
+    let x = int(sqrt(f))
+    while x > 0 & w_cmp(w_mul(w_of(x), w_of(x)), a) > 0 { x = x - 1 }
+    while w_cmp(w_mul(w_of(x + 1), w_of(x + 1)), a) <= 0 { x = x + 1 }
+    return x
+}
+fn bits(x) {                          # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+# ---------------------------------------------------------------- the state
+
+# acc: the 2-trit accumulators, levels -4..4, row-major like the weights' logical shape (the update reads
+# and rewrites all of them every step with arithmetic, so they are not packed; 1 byte per weight, as the
+# builtin's). s: t (steps), flips (total), rms_q (Q8), K, S of the last step, seed, c (the bias weight, Q32),
+# then r2 (the running mean square, Q8, a wide value) in W_DIGITS digits.
+type TState = { acc: tensor[int8, 2], s: ints, rows: int, cols: int }
+let S_T = 0
+let S_FLIPS = 1
+let S_RMS = 2
+let S_K = 3
+let S_S = 4
+let S_SEED = 5
+let S_C = 6
+let S_R2 = 7
+
+fn state(W: tensor[ptrit, 2], seed) -> TState {
+    let s = ints_zeros(S_R2 + W_DIGITS)
+    s[S_SEED] = seed
+    return TState { acc: zeros("int8", [shape(W)[0], shape(W)[1]]), s: s, rows: shape(W)[0], cols: shape(W)[1] }
+}
+
+fn r2_of(st: TState) {
+    let d = []
+    for i in 0..W_DIGITS { push(d, st.s[S_R2 + i]) }
+    return d
+}
+
+# fold one step's sum of squares into the EMAs: r2 <- r2 - r2 >> 7 + msq >> 7 (msq = (sumsq << 8) / N, Q8),
+# c <- c - c >> 7 + 2^32 >> 7
+fn ema(st: TState, sumsq) {
+    let msq = w_divs(w_shl(sumsq, 8), st.rows * st.cols)
+    let r2 = r2_of(st)
+    r2 = w_add(w_sub(r2, w_shr(r2, 7)), w_shr(msq, 7))
+    let s = st.s
+    for i in 0..W_DIGITS { s[S_R2 + i] = r2[i] }
+    s[S_C] = s[S_C] - bit_shr(s[S_C], 7) + bit_shr(P32, 7)
+}
+
+# eta * 2^(S + 8) < 2^31 rms (that is, (eta << (S + 8)) / rms < 2^31)
+fn k_fits(eta, S, rms) { return w_cmp(w_shl(w_of(eta), S + 8), w_shl(w_of(rms), 31)) < 0 }
+
+# the step's normalizer: rms (Q8) of the bias-corrected running mean square, and (K, S) with
+# (G K) >> S ~ eta G / rms, S the largest in 62..0 with K = (eta << (S + 8)) / rms < 2^31
+fn params(st: TState, eta, gamma) {
+    if eta < 0 | eta >= 2147483648 { panic("trit_update: eta must be in [0, 2^31)") }
+    if gamma < 0 | gamma > ONE { panic("trit_update: gamma must be in [0, 65536]") }
+    let c = st.s[S_C]
+    let rhat = w_of(0)
+    if c != 0 { rhat = w_divs(w_shl(r2_of(st), 32), c) }
+    let rms = w_isqrt(w_shl(rhat, 8))
+    let K = 0
+    let S = 0
+    if rms != 0 & eta != 0 {
+        S = min(62, 23 + bits(rms) - bits(eta))   # the bit lengths leave this S or the one below it
+        while S >= 0 & -k_fits(eta, S, rms) { S = S - 1 }
+        if S < 0 {
+            S = 0
+        } else {
+            K = w_int(w_divs(w_shl(w_of(eta), S + 8), rms))
+        }
+    }
+    let s = st.s
+    s[S_RMS] = rms
+    s[S_K] = K
+    s[S_S] = S
+}
+
+# ---------------------------------------------------------------- the step
+
+# One step of the update on W in place from the gradient G (rows, cols); returns the trits that moved.
+fn update(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma) -> int {
+    if tmax(tmax(G)) > HI32 | tmin(tmin(G)) < LO32 { panic("trit_update: gradient must fit int32") }
+    return step(W, st, G, eta, gamma, "trit_update")
+}
+
+# The same with G = sum_t s_t tau[t] (x) x[t] (tau: ternary errors (T, rows), s: per-token scales (T), x:
+# int8 activations (T, cols)), as trit_update_fused: |s| <= 2^15, every s_t x_t[c] an int16, |G| < 2^31.
+fn update_fused(W: tensor[ptrit, 2], st: TState, tau: tensor[trit, 2], s: tensor[int64, 1], x: tensor[int8, 2], eta,
+                gamma) -> int {
+    let T = shape(tau)[0]
+    if T == 0 { panic("trit_update_fused: no tokens") }
+    if len(s) != T { panic(format("trit_update_fused: {} scales for {} tokens", len(s), T)) }
+    if shape(x)[0] != T { panic("trit_update_fused: activations do not match the tokens") }
+    if shape(tau)[1] != shape(W)[0] { panic("trit_update_fused: errors and weights disagree on outputs") }
+    if shape(x)[1] != shape(W)[1] { panic("trit_update_fused: activations do not match the weights' columns") }
+    if tmax(abs(s)) > 32768 { panic("trit_update_fused: scale too large (|s * x| must fit int16)") }
+    let v = cast(x, "int64") * reshape(s, [T, 1])
+    let m = tmax(tmax(abs(v)))
+    if tmax(tmax(v)) > 32767 | tmin(tmin(v)) < -32768 { panic("trit_update_fused: s * x does not fit int16") }
+    if m * T >= 2147483648 { panic("trit_update_fused: gradient may overflow int32") }
+    return step(W, st, transpose(tau) @ v, eta, gamma, "trit_update_fused")
+}
+
+fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) -> int {
+    let R = st.rows
+    let C = st.cols
+    if shape(W)[0] != R | shape(W)[1] != C {
+        panic(format("{}: state for {}x{}, weights {}x{}", what, R, C, shape(W)[0], shape(W)[1]))
+    }
+    if shape(G)[0] != R | shape(G)[1] != C {
+        panic(format("{}: gradient length {}, expected {}", what, shape(G)[0] * shape(G)[1], R * C))
+    }
+    if R * C >= 1073741824 { panic(format("{}: more than 2^30 weights", what)) }
+    # sum of G^2 (each < 2^62) as hi * 2^32 + lo: two exact int64 sums
+    let hi = 0
+    let lo = 0
+    if R * C > 0 {
+        hi = tsum(tsum(floordiv(G * G, P32)))
+        lo = tsum(tsum(G * G - shl(floordiv(G * G, P32), 32)))
+    }
+    let sumsq = w_add(w_shl(w_of(hi), 32), w_of(lo))
+    let s = st.s
+    let t = s[S_T] + 1
+    s[S_T] = t
+    if t == 1 { ema(st, sumsq) }      # no running estimate yet: this step's statistics first
+    params(st, eta, gamma)
+    let K = st.s[S_K]
+    let S = st.s[S_S]
+    let h = 0                         # floor(v / 2^S) = rshr(v - 2^(S-1), S)
+    if S > 0 { h = bit_shl(1, S - 1) }
+    let flips = 0
+    if R * C > 0 {
+        let w = cast(W, "trit")
+        # u: the decayed accumulator plus the normalized pressure, Q16 levels (int32)
+        let u = cast(clamp(cast(st.acc, "int64") * (ONE - gamma) + clamp(rshr(G * K - h, S), LO32, HI32), LO32, HI32),
+                     "int32")
+        let nt = w - (gt(u, TH) - lt(u, -TH))         # trits saturate: clip(w - d, -1, 1)
+        flips = tsum(tsum(cast(ne(nt, w), "int64")))
+        # reset where the trit moved, then stochastic rounding: floor((u + r) / 2^16), r = rand32 >> 16
+        assign(st.acc, cast(clamp(rshr(cast(where(ne(nt, w), 0, u), "int64") +
+                                       rshr(rand32([R, C], st.s[S_SEED], t) - 32768, 16) - 32768, 16), -4, 4),
+                            "int8"))
+        assign(W, nt)
+    }
+    if t >= 2 { ema(st, sumsq) }
+    s[S_FLIPS] = s[S_FLIPS] + flips
+    return flips
+}
+
+fn acc_ints(st: TState) -> ints { return to_ints(st.acc) }
+fn stats(st: TState) -> ints {
+    let r = ints_zeros(5)
+    for i in 0..5 { r[i] = st.s[i] }
+    return r
+}
