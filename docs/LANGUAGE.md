@@ -2163,8 +2163,10 @@ with `cast(t, "ptrit")` (rank 1 or 2; values saturate to trits), `zeros` / `tens
 dtype `"ptrit"`, or `packed(w)`, the ptrit tensor that **shares** the storage of `w: trits` (a `load_imodel`
 weight matrix: writes through either are seen by both); `to_trits(p)` of a whole ptrit matrix is likewise its
 own storage. Indexing, slices and `transpose` are views; `p[i][j] = v`, row assignment and `assign` write
-in place. Every other operation reads a ptrit operand as a `trit` tensor (a decoded copy) and gives trit
-results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them.
+in place. Every other operation reads a ptrit operand as a `trit` tensor and gives trit
+results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them. Compiled, a fused
+elementwise chain (below) reads a ptrit operand's digits straight from the packed bytes (no decoded copy);
+a single operation outside a chain decodes a copy.
 `examples/trit_update.tern` (the integer trit update on ptrit weights) and `examples/imodel_tensor.tern`
 (the integer model as tensors, loaded and saved in tern) use it.
 
