@@ -49,6 +49,9 @@ extern ints_t *(*rt_matvec_hook)(const trits_t *w, const ints_t *x);
 static const char msl_source[] = {
 #embed "metal/matmul.metal"
     , 0};
+static const char gemm_source[] = {
+#embed "metal/igemm.metal"
+    , 0};
 
 // ---- device choice
 
@@ -96,7 +99,7 @@ static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
 static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
-static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso;
+static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4];
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -135,6 +138,17 @@ static int metal_ready(void) {
         }
         for (int i = 0; i < NCONFIGS; i++) mm_pso[i] = pipeline(lib, CONFIGS[i].name);
         transpose_pso = pipeline(lib, "transpose_idx");
+        id<MTLLibrary> glib = [device newLibraryWithSource:[NSString stringWithUTF8String:gemm_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!glib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/igemm.metal");
+        }
+        gemm_pso[0] = pipeline(glib, "gemm_i8");
+        gemm_pso[1] = pipeline(glib, "gemm_i8_b8");
+        gemm_pso[2] = pipeline(glib, "gemm_s_b8");
+        gemm_pso[3] = pipeline(glib, "gemm_s");
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -289,6 +303,85 @@ ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
     return y;
 }
 
+// ---- exact integer GEMM (tern/metal/igemm.metal) for the integer trainer's runtimes
+
+// One product C[m * ldc + n] = sum_k a(m, k) * B[k * sbk + n * sbn], a(m, k) = A[m * sam + k * sak]
+// or, with S, rshr(A[...] * S[k], 16). a_n / b_n / c_n / s_n: element counts of the arrays (for
+// the buffer views). kind (tern/metal/igemm.metal): 0 gemm_i8 (int8-valued int64 A and B, int32
+// accumulation), 1 gemm_i8_b8 (B int8), 2 gemm_s_b8 (scaled A, B int8, int64 accumulation),
+// 3 gemm_s (scaled A, int64 B).
+typedef struct rt_gemm_job {
+    int kind;
+    const int64_t *A;
+    const void *B;
+    const int64_t *S;
+    int64_t *C;
+    int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
+} rt_gemm_job;
+
+static void encode_gemm(id<MTLCommandBuffer> cb, const rt_gemm_job *j) {
+    NSUInteger ao, bo, co;
+    id<MTLBuffer> ab = view(j->A, sizeof(int64_t) * (size_t)j->a_n, &ao);
+    int b8 = j->kind == 1 || j->kind == 2;
+    id<MTLBuffer> bb = view(j->B, (b8 ? 1 : sizeof(int64_t)) * (size_t)j->b_n, &bo);
+    id<MTLBuffer> cbuf = view(j->C, sizeof(int64_t) * (size_t)j->c_n, &co);
+    struct { uint32_t M, N, K, pad; uint64_t sam, sak, sbk, sbn, ldc; } p = {
+        (uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, 0,
+        (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc};
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:gemm_pso[j->kind]];
+    [enc setBuffer:ab offset:ao atIndex:0];
+    [enc setBuffer:bb offset:bo atIndex:1];
+    [enc setBuffer:cbuf offset:co atIndex:2];
+    [enc setBytes:&p length:sizeof p atIndex:3];
+    if (j->S) {
+        NSUInteger so;
+        id<MTLBuffer> sb = view(j->S, sizeof(int64_t) * (size_t)j->s_n, &so);
+        [enc setBuffer:sb offset:so atIndex:4];
+    } else {
+        [enc setBuffer:ab offset:ao atIndex:4];  // unused
+    }
+    [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 63) / 64), (NSUInteger)((j->M + 63) / 64), 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [enc endEncoding];
+}
+
+// Run n products in ONE command buffer (one submission, one wait). Returns 0 (and does
+// nothing) without a Metal device. Dimensions must fit in 32 bits.
+int rt_gemm_gpu(const rt_gemm_job *jobs, int n) {
+    if (!metal_ready()) return 0;
+    for (int i = 0; i < n; i++)
+        if (jobs[i].M >= ((int64_t)1 << 31) || jobs[i].N >= ((int64_t)1 << 31) || jobs[i].K >= ((int64_t)1 << 31))
+            rt_error("gemm: matrix too large for the GPU kernel");
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        for (int i = 0; i < n; i++)
+            if (jobs[i].M && jobs[i].N) encode_gemm(cb, &jobs[i]);
+        run(cb, n > 1 ? "gemm (batched)" : "gemm", t0);
+    }
+    return 1;
+}
+
+// Several ternary forward products Y_i = W_i X_i (the matmul kernel) in one command buffer.
+// Each X_i must be int8-valued (checked by the GPU, as matmul). Y_i are allocated here.
+void rt_matmul_gpu_many(const trits_t **w, const ints_t **x, ints_t **y, int n) {
+    need_gpu("matmul");
+    for (int i = 0; i < n; i++) y[i] = ints_new(tokens(FWD_SHAPE, x[i]->len, w[i]->cols, w[i]) * w[i]->rows);
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        for (int i = 0; i < n; i++) {
+            if (!y[i]->len) continue;
+            NSUInteger off;
+            id<MTLBuffer> wb = view(w[i]->idx, (size_t)(w[i]->blocks * w[i]->groups * 64), &off);
+            encode_mm(cb, wb, off, w[i]->rows, w[i]->cols, w[i]->blocks, w[i]->groups, x[i], y[i],
+                      y[i]->len / w[i]->rows);
+        }
+        run(cb, n > 1 ? "matmul (batched)" : "matmul", t0);
+    }
+}
+
 // ---- CPU builtins (the NEON matvec kernel per token: the reference for the GPU)
 
 static void check_int8(const char *what, const ints_t *x) {
@@ -358,6 +451,16 @@ ints_t *rt_matmul_t_cpu(const trits_t *w, const ints_t *e) {
 static int use_gpu(int64_t work) {
     int mode = device_mode();
     return mode == DEV_GPU || (mode == DEV_AUTO && work >= AUTO_MIN_WORK && metal_ready());
+}
+
+// For the other runtimes (tern/rt_int_train.c, rt_int_bwd.c, rt_train.c): should a product of
+// `work` multiply-adds go to the GPU? TERN_DEVICE=gpu: always (if there is a GPU); auto: when
+// work >= min_work (each caller's measured break-even, docs/gpu_training.md); cpu: never.
+int rt_gpu_route(int64_t work, int64_t min_work) {
+    int mode = device_mode();
+    if (mode == DEV_CPU) return 0;
+    if (mode == DEV_AUTO && work < min_work) return 0;
+    return metal_ready();
 }
 
 ints_t *rt_matmul(const trits_t *w, const ints_t *x) {

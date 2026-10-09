@@ -157,6 +157,30 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
+def bit_builtins(need):
+    """bit_and / bit_or / bit_xor / bit_shl / bit_shr: the 64-bit two's complement operation on the
+    ints (every tern int fits in 64 bits), the result reduced into the 40-trit range like +."""
+    M64 = (1 << 64) - 1
+
+    def s64(v):
+        v &= M64
+        return v - (1 << 64) if v >> 63 else v
+
+    def shift(name, k):
+        need(name, k, int)
+        if not 0 <= k <= 63:
+            raise TernError(f"{name}: shift {k} out of range 0..63")
+        return k
+
+    return {
+        "bit_and": lambda a, b: wrap(need("bit_and", a, int) & need("bit_and", b, int)),
+        "bit_or": lambda a, b: wrap(need("bit_or", a, int) | need("bit_or", b, int)),
+        "bit_xor": lambda a, b: wrap(need("bit_xor", a, int) ^ need("bit_xor", b, int)),
+        "bit_shl": lambda a, k: wrap(s64(need("bit_shl", a, int) << shift("bit_shl", k))),
+        "bit_shr": lambda a, k: need("bit_shr", a, int) >> shift("bit_shr", k),
+    }
+
+
 def builtins(out, argv=(), std=None):
     """std(module, fn): a callable running a std tern function (tern/std); None outside an interpreter."""
     if std is None:
@@ -184,6 +208,7 @@ def builtins(out, argv=(), std=None):
         "ints_zeros": ints_zeros,
         "floats_zeros": floats_zeros,
         "abs": lambda x: abs(need("abs", x, int)),
+        **bit_builtins(need),
         "min": lambda a, b: min(need("min", a, int), need("min", b, int)),
         "max": lambda a, b: max(need("max", a, int), need("max", b, int)),
         "INT_MAX": INT_MAX,
