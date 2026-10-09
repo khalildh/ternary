@@ -402,7 +402,7 @@ def test_short_tvec_memory(tmp_path):
     exe = tmp_path / "prog"
     build(src, exe)
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60,
-                       env={**os.environ, "TERN_GC_STATS": "1"})
+                       env={**{k: v for k, v in os.environ.items() if k != "TERN_GC_STRESS"}, "TERN_GC_STATS": "1"})
     assert r.stdout == "64\n"
     mb = int(re.search(r"(\d+) MB allocated", r.stderr).group(1))
     assert mb <= 70, r.stderr  # 64 bytes per tvec (header + planes in one block); 112 before
