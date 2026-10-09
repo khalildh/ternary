@@ -7,7 +7,7 @@ tern/intref_init.py).
 
 ```sh
 # everything: tokenize TinyStories (64 MiB of train by default; train_bytes=0 for all of it),
-# initialize the smoke model, train 200 steps with evaluation, save runs/e2e/model_out.npz
+# initialize the smoke model, train 200 steps (B x T = 8 x 128, lr/16) with evaluation, save runs/e2e/model_out.npz
 mkdir -p runs/e2e
 uv run python -m tern.compiler examples/train_tiny_end_to_end.tern --run -- out=runs/e2e steps=200
 # only the token files (byte-identical to phase0/data.py's data/train.bin, data/valid.bin)
@@ -129,7 +129,20 @@ initialize, build the hyper-parameter vector (tern/intref_trainstep.py HP order)
 table in tern, call `int_trainer.train` (step / eval lines as examples/train_int.tern), save
 `model_out.npz` and `state_out.npy`.
 
-RESULTS_E2E
+**Results** (smoke model: 128 wide, 2 layers, 1.45 M parameters; B × T = 8 × 128; full TinyStories
+tokenized in tern; validation = 64 windows of 128 tokens; nats per token):
+
+| run | init | step 0 | 50 | 100 | 200 | 300 |
+|---|---|---|---|---|---|---|
+| lr 402653 (default, lr/16), warmup 60 | tern | 9.020 | | 7.678 | 6.833 | 6.620 |
+| lr 1610612 (lr/4), warmup 50 | tern | 9.020 | 7.349 | 6.134 | stopped at step 109 | |
+| lr 1610612 (lr/4), warmup 50 | Python (`check_train_int train`) | 9.061 | 7.405 | 6.170 | stopped at step 132 | |
+
+With identical batches (the tern-encoded train.bin is byte-identical, same data seed) the
+tern-made init learns as well as the numpy one: the training losses track each other within
+noise. At the higher learning rates both runs end with the trainer's known divergence
+("iqerr8: errors must fit int32", docs/integer_trainer.md: the integer SR rule at large lr), so
+the run uses lr/16, which is stable: 300 steps in 113 s.
 
 ## Gaps
 

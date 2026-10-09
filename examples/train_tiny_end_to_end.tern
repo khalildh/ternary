@@ -16,8 +16,8 @@
 #   retokenize=0           1: tokenize again even if out/train.bin and out/valid.bin exist
 #   workers=8              tokenizer tasks
 #   preset=smoke           model: micro (64 x 2 layers), smoke (128 x 2), or dim= layers= heads= ffn=
-#   steps=200 batch=16 seq=256 warmup=20 eval_every=50 eval_windows=64 seed=0
-#   lr=6442451 (integer SR step, Q32)   err_dw=0 (1: ternary weight-gradient errors)
+#   steps=200 batch=8 seq=128 warmup=60 eval_every=50 eval_windows=64 seed=0
+#   lr=402653 (integer SR step, Q32)   err_dw=0 (1: ternary weight-gradient errors)
 
 import bpe
 import tinystories
@@ -77,7 +77,7 @@ print(format("initialized: {} (dim {}, {} layers, {} heads, ffn {}): {} paramete
 # ------------------------------------------------------------------ 3. train, evaluate, save
 # hyperparameters in tern/intref_trainstep.py HP_KEYS order
 let steps = iopt("steps", 200)
-let hp = [iopt("batch", 16), iopt("seq", 256), steps, iopt("warmup", 20), seed + 1, iopt("data_seed", 12345), iopt("gamma", 197), iopt("eta", 7864), iopt("lr_embed", 131072), iopt("lr_gain", 200), iopt("lr_scale", 8000), iopt("eval_every", 50), iopt("eval_windows", 64), iopt("err_dw", 0), iopt("params", 0), iopt("lr", 6442451), iopt("wd_div", 10)]
+let hp = [iopt("batch", 8), iopt("seq", 128), steps, iopt("warmup", 60), seed + 1, iopt("data_seed", 12345), iopt("gamma", 197), iopt("eta", 7864), iopt("lr_embed", 131072), iopt("lr_gain", 200), iopt("lr_scale", 8000), iopt("eval_every", 50), iopt("eval_windows", 64), iopt("err_dw", 0), iopt("params", 0), iopt("lr", 402653), iopt("wd_div", 10)]
 let cfg = ints_zeros(len(hp))
 for i in 0..len(hp) { cfg[i] = hp[i] }
 let t2 = clock_ns()
