@@ -92,8 +92,36 @@ static void report(const tern_pos_t *p, const char *msg) {
     exit(1);
 }
 
+// A GPU batch (tern/rt_gpu_batch.m) waits for its queued work first: an error a queued op found
+// precedes this one in program order and is reported instead (at that op's position).
+void (*rt_error_hook)(void);
+
 __attribute__((noinline)) void rt_error(const char *msg) {
+    if (rt_error_hook) rt_error_hook();
     report(error_pos(__builtin_frame_address(0)), msg);
+}
+
+// The return addresses up the caller's frame chain (at most max): a call site to report an error at
+// later (rt_error_traced), as rt_error would have now.
+__attribute__((noinline)) int rt_error_trace(void **pcs, int max) {
+    void **fp = __builtin_frame_address(0);
+    int n = 0;
+    for (; fp && n < max; n++) {
+        pcs[n] = fp[1];
+        void **next = fp[0];
+        if (next <= fp || ((uintptr_t)next & 7)) {
+            n++;
+            break;
+        }
+        fp = next;
+    }
+    return n;
+}
+
+void rt_error_traced(void *const *pcs, int n, const char *msg) {
+    const tern_pos_t *p = NULL;
+    for (int i = 0; i < n && !p; i++) p = pos_of(pcs[i]);
+    report(p, msg);
 }
 
 // Stack overflow (deep recursion) on any thread: a SIGSEGV / SIGBUS just below the faulting

@@ -75,7 +75,14 @@ def test_trainer_bit_exact(tmp_path, err_dw, params, extra):
     exe = C.build(out / "train_int_tensor", PROG)
     runs = [("interp", None), ("compiled", {"TERN_THREADS": "1"}), ("compiled", {"TERN_THREADS": "8"})]
     if err_dw == S.ERR_DW_INT8 and params == S.PARAMS_INT and not extra:
-        runs += [("compiled", {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}), ("compiled", {"TERN_DEVICE": "auto"})]
+        # the fused GPU primitives (tgpu_*: tern/rt_tensor_gpu.c, tern/tgpu.py), also with every 3rd call left to
+        # the tensor ops (TERN_TGPU_SKIP: the fallbacks in the middle of a run) and interpreted (tgpu.py)
+        runs += [("compiled", {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}), ("compiled", {"TERN_DEVICE": "auto"}),
+                 ("compiled", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "3"}),
+                 ("compiled", {"TERN_DEVICE": "gpu", "TERN_METAL_FUSE": "0"}),
+                 ("interp", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "2"})]
+    if err_dw == S.ERR_DW_TERNARY:
+        runs += [("compiled", {"TERN_DEVICE": "gpu"}), ("compiled", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "2"})]
     for mode, env in runs:
         log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, prog=PROG, exe=exe,
                                         env=None if env is None else {**os.environ, **env}))

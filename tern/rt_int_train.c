@@ -88,6 +88,7 @@ static void prof_end(int what, int64_t t0) {
     prof_calls[what]++;
 }
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), rt_error(errbuf))
+#include "rt_batch.h"
 
 static inline int64_t rshr(int64_t v, int64_t s) { return s > 0 ? (v + (1LL << (s - 1))) >> s : v; }
 static inline int64_t sat(int64_t v, int64_t bits) {
@@ -169,6 +170,7 @@ static int8_t *to_int8(const char *what, const ints_t *x) {
 // ---------------------------------------------------------------- embedding
 
 ints_t *rt_iembed_seq(const imodel_t *M, const ints_t *tokens) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     const i8mat_t *E = M->embed;
     int64_t N = tokens->len, D = E->cols;
     for (int64_t n = 0; n < N; n++)
@@ -233,6 +235,16 @@ inseq_t *rt_inorm_seq(const ints_t *x, const ints_t *g) {
     r->q = ints_alloc(N * n);
     r->a = ints_alloc(N);
     r->rms = ints_alloc(N);
+    if (rt_batch_on() && N < BATCH_MAX_N && n < BATCH_MAX_N) {  // tern/metal/iops.metal norm_fwd
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_norm(x->v, g->v, r->q->v, r->a->v, r->rms->v, N, n);
+        rt_batch_out(r->q->v, 8);
+        rt_batch_out(r->a->v, 0);
+        rt_batch_out(r->rms->v, 0);
+        prof_end(P_NORM, prof_t0);
+        return r;
+    }
+    rt_batch_sync();
     norm_job j = {x->v, g->v, n, r->q->v, r->a->v, r->rms->v, N};
     parallel((size_t)((N + ROWS - 1) / ROWS), &j, norm_rows);
     prof_end(P_NORM, prof_t0);
@@ -328,7 +340,7 @@ static void rescale_rows(void *ctx, size_t ci) {  // the tail of bl_chunk, on GP
 
 // ibitlinear_seq's argument checks (rows, units, rescale multipliers); returns N, or with `quiet` -1
 // instead of raising
-static int64_t bl_check(const ibitlinear_t *L, const inseq_t *h, int quiet) {
+static int64_t bl_rows(const ibitlinear_t *L, const inseq_t *h, int quiet) {  // the shape checks
     const trits_t *w = L->w;
     if (quiet && (w->cols <= 0 || h->q->len == 0 || h->q->len % w->cols)) return -1;
     int64_t N = rows_of("ibitlinear_seq", h->q->len, w->cols);
@@ -336,6 +348,20 @@ static int64_t bl_check(const ibitlinear_t *L, const inseq_t *h, int quiet) {
         if (quiet) return -1;
         rt_error("ibitlinear_seq: one unit per row expected");
     }
+    return N;
+}
+
+#define MSG_MULT "irescale: multiplier out of range"
+#define MSG_INT8 "ibitlinear_seq: activations must be int8"
+#define MSG_ACC "irescale: accumulator out of range"
+// In a GPU batch: queue the multipliers' check of L's rescale into the current op (flag bit 4)
+static void bl_check_queued(const ibitlinear_t *L, const inseq_t *h, int64_t N) {
+    rt_bq_check(h->a->v, N, L->scale, 0, C_MAX - 1, 4);
+}
+
+static int64_t bl_check(const ibitlinear_t *L, const inseq_t *h, int quiet) {
+    int64_t N = bl_rows(L, h, quiet);
+    if (N < 0) return -1;
     for (int64_t t = 0; t < N; t++) {
         int64_t c = L->scale * h->a->v[t];
         if (c < 0 || c >= C_MAX) {
@@ -349,6 +375,20 @@ static int64_t bl_check(const ibitlinear_t *L, const inseq_t *h, int quiet) {
 ints_t *rt_ibitlinear_seq(const ibitlinear_t *L, const inseq_t *h) {
     int64_t prof_t0 = prof_start();
     const trits_t *w = L->w;
+    if (rt_batch_on() && w->blocks && w->groups) {  // queued: the multipliers' check, then the product
+        int64_t N = bl_rows(L, h, 0);
+        ints_t *y = ints_alloc(N * w->rows);
+        int64_t hi = (1LL << (L->bits - 1)) - 1;
+        struct { const int64_t *a; int64_t scale, shift, lo, hi; } rs = {h->a->v, L->scale, L->shift, -hi - 1, hi};
+        rt_batch_op(4, MSG_MULT, 1, MSG_INT8, 2, MSG_ACC, 0, NULL);
+        bl_check_queued(L, h, N);
+        if (rt_tmm_gpu(w, h->q->v, N, 0, -127, y->v, &rs) >= 0) {
+            rt_batch_out(y->v, (int)L->bits);
+            prof_end(P_BL, prof_t0);
+            return y;
+        }
+    }
+    rt_batch_sync();
     int64_t N = bl_check(L, h, 0);
     if (w->blocks && w->groups && rt_gpu_route(N * w->rows * w->cols, GPU_MIN_BL)) {
         // the matrix-unit kernel with the rescale in its epilogue (tern/metal/imma.metal)
@@ -418,6 +458,21 @@ static void bl_flags(int f) {  // the GPU kernels' flags as ibitlinear_seq's err
 // iadd(x, ibitlinear_seq(L, h)): the residual add in the product's epilogue
 ints_t *rt_ibitlinear_res(const ibitlinear_t *L, const inseq_t *h, const ints_t *x) {
     int64_t prof_t0 = prof_start();
+    if (rt_batch_on()) {  // queued; the composition below is batch-aware too
+        int64_t N = bl_rows(L, h, 1);
+        if (N > 0 && x->len == N * L->w->rows && L->w->blocks && L->w->groups && rt_fuse_enabled()) {
+            ints_t *y = ints_alloc(x->len);
+            bl_rescale rs = rescale_of(L, h);
+            rt_batch_op(4, MSG_MULT, 1, MSG_INT8, 2, MSG_ACC, 0, NULL);
+            bl_check_queued(L, h, N);
+            if (rt_bl_res_gpu(L->w, h->q->v, N, &rs, x->v, y->v) >= 0) {
+                rt_batch_out(y->v, 32);
+                prof_end(P_BL, prof_t0);
+                return y;
+            }
+        }
+        return rt_iadd(x, rt_ibitlinear_seq(L, h));
+    }
     int64_t N = bl_check(L, h, 1);
     if (N > 0 && x->len == N * L->w->rows && bl_fused_route(L, N)) {
         ints_t *y = ints_alloc(x->len);
@@ -438,6 +493,32 @@ igrads_t *rt_ibitlinear_glu(const ibitlinear_t *Lg, const ibitlinear_t *Lu, cons
                             int64_t shift) {
     int64_t prof_t0 = prof_start();
     igrads_t *r = rt_alloc(sizeof *r);  // the record first (on the stack while the vectors are allocated)
+    if (rt_batch_on()) {  // queued; the composition below is batch-aware too
+        int64_t N = bl_rows(Lg, h, 1);
+        if (N > 0 && bl_rows(Lu, h, 1) == N && table->len == 65536 && shift >= 0 && shift <= 62 &&
+            Lu->w->rows == Lg->w->rows && Lu->w->cols == Lg->w->cols && Lg->w->blocks && Lg->w->groups &&
+            rt_fuse_enabled()) {
+            int64_t n = N * Lg->w->rows;
+            r->a = ints_alloc(n);
+            r->b = ints_alloc(n);
+            r->c = ints_alloc(n);
+            bl_rescale rg = rescale_of(Lg, h), ru = rescale_of(Lu, h);
+            rt_batch_op(4, MSG_MULT, 1, MSG_INT8, 2, MSG_ACC, 0, NULL);
+            bl_check_queued(Lg, h, N);
+            bl_check_queued(Lu, h, N);
+            if (rt_bl_glu_gpu(Lg->w, Lu->w, h->q->v, N, &rg, &ru, table->v, shift, r->a->v, r->b->v, r->c->v) >= 0) {
+                rt_batch_out(r->a->v, (int)Lg->bits);
+                rt_batch_out(r->b->v, (int)Lu->bits);
+                rt_batch_out(r->c->v, 32);
+                prof_end(P_BL, prof_t0);
+                return r;
+            }
+        }
+        r->a = rt_ibitlinear_seq(Lg, h);
+        r->b = rt_ibitlinear_seq(Lu, h);
+        r->c = rt_imul(rt_isilu(r->a, table), r->b, shift);
+        return r;
+    }
     int64_t N = bl_check(Lg, h, 1);
     if (N > 0 && bl_check(Lu, h, 1) == N && table->len == 65536 && shift >= 0 && shift <= 62 &&
         Lu->w->rows == Lg->w->rows && Lu->w->cols == Lg->w->cols && bl_fused_route(Lg, N)) {
@@ -493,6 +574,14 @@ ints_t *rt_irope_seq(const ints_t *x, int64_t D, int64_t T, int64_t n_heads, con
     int64_t N = seq_shape("irope_seq", x->len, D, T, n_heads) * T, half = D / n_heads / 2;
     if (T * half * 2 > table->len) rt_error("irope: position beyond the table");
     ints_t *y = ints_alloc(x->len);
+    if (rt_batch_on() && x->len < BATCH_MAX_N) {
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_rope(x->v, table->v, table->len, y->v, x->len, D, T, D / n_heads, half, 0);
+        rt_batch_out(y->v, 16);
+        prof_end(P_ROPE, prof_t0);
+        return y;
+    }
+    rt_batch_sync();
     memcpy(y->v, x->v, sizeof(int64_t) * x->len);  // ragged head tail (if any) unchanged
     rope_job j = {x->v, table->v, y->v, N, D, T, n_heads};
     parallel((size_t)((N + ROWS - 1) / ROWS), &j, rope_rows);
@@ -594,17 +683,28 @@ iattn_t *rt_iattend_seq(const ints_t *Q, const ints_t *K, const ints_t *V, int64
     iattn_t *r = rt_alloc(sizeof *r);
     // the fused GPU kernels (shape errors: att_setup below; out of range inputs: the CPU raises)
     if (Q->len == K->len && V->len == Q->len && D > 0 && T > 0 && H > 0 && D % H == 0 && Q->len % (D * T) == 0 &&
-        Q->len && rt_gpu_route(Q->len / D * H * (T + 1) / 2 * (D / H), GPU_MIN_ATT)) {
+        Q->len && (rt_batch_on() || rt_gpu_route(Q->len / D * H * (T + 1) / 2 * (D / H), GPU_MIN_ATT))) {
         B = Q->len / (D * T);
         r->out = ints_alloc(Q->len);
         r->mx = ints_alloc(B * T * H);
         r->sum = ints_alloc(B * T * H);
+        if (rt_batch_on()) {
+            rt_batch_op(1, "iattend_seq: q, k, v must be int16 (Q11)", 0, NULL, 0, NULL, 0, NULL);
+            if (rt_iattn_gpu(Q->v, K->v, V->v, NULL, B, T, D, H, isqrt64((1LL << (2 * F_ISQ)) / (D / H)), r->out->v,
+                             r->mx->v, r->sum->v, NULL, NULL, NULL) > 0) {
+                rt_batch_out(r->out->v, 32);
+                prof_end(P_ATT, prof_t0);
+                return r;
+            }
+            rt_batch_sync();
+        }
         if (rt_iattn_gpu(Q->v, K->v, V->v, NULL, B, T, D, H, isqrt64((1LL << (2 * F_ISQ)) / (D / H)), r->out->v,
                          r->mx->v, r->sum->v, NULL, NULL, NULL) > 0) {
             prof_end(P_ATT, prof_t0);
             return r;
         }
     }
+    rt_batch_sync();
     att_job j = att_setup("iattend_seq", Q, K, V, D, T, H, &B);
     r->out = ints_alloc(Q->len);
     r->mx = ints_alloc(B * T * H);
@@ -617,6 +717,7 @@ iattn_t *rt_iattend_seq(const ints_t *Q, const ints_t *K, const ints_t *V, int64
 }
 
 ints_t *rt_iattn_probs(const ints_t *Q, const ints_t *K, const iattn_t *A, int64_t D, int64_t T, int64_t H) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t B;
     att_job j = att_setup("iattn_probs", Q, K, NULL, D, T, H, &B);
     if (A->mx->len != B * T * H || A->sum->len != B * T * H) rt_error("iattn_probs: statistics do not match");
@@ -668,6 +769,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
                  int64_t *dl);
 
 ints_t *rt_ihead_seq(const imodel_t *M, const inseq_t *h) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t prof_t0 = prof_start();
     const i8mat_t *E = M->embed;
     int64_t N = rows_of("ihead_seq", h->q->len, E->cols);
@@ -728,6 +830,7 @@ static void loss_row(void *ctx, size_t n) {
 }
 
 iloss_t *rt_iloss_seq(const ints_t *logits, const ints_t *targets) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t prof_t0 = prof_start();
     int64_t N = targets->len;
     if (N == 0 || logits->len % N || logits->len == 0) rt_error("iloss_seq: logits are not a whole number of rows per target");
@@ -753,6 +856,25 @@ iloss_t *rt_ihead_loss(const imodel_t *M, const inseq_t *h, const ints_t *target
     int64_t N = rows_of("ihead_loss", h->q->len, E->cols), V = E->rows;
     if (h->a->len != N) rt_error("ihead_loss: one unit per row expected");
     if (targets->len != N) rt_error("ihead_loss: one target per row expected");
+    if (rt_batch_on() && E->cols < (1 << 17) && N < BATCH_MAX_N) {
+        rt_batch_op(1, "ihead_loss: activations must be int8", 0, NULL, 0, NULL, 0, NULL);
+        rt_bq_check(h->q->v, h->q->len, 1, -127, 127, 1);
+        if (rt_batch_bound(targets->v) >= 0) rt_batch_sync();  // checked on the CPU
+        for (int64_t n = 0; n < N; n++)
+            if (targets->v[n] < 0 || targets->v[n] >= V) rt_error("ihead_loss: target out of range");
+        iloss_t *r = rt_alloc(sizeof *r);
+        r->loss = ints_alloc(N);
+        r->lmx = ints_alloc(N);
+        r->lsum = ints_alloc(N);
+        r->dlogits = ints_alloc(N * V);
+        if (rt_ihead_gpu(h->q->v, E->q, E->scale, h->a->v, N, V, E->cols, NULL, targets->v, r->loss->v, r->lmx->v,
+                         r->lsum->v, r->dlogits->v)) {
+            rt_batch_out(r->dlogits->v, 26);
+            prof_end(P_HEADLOSS, prof_t0);
+            return r;
+        }
+    }
+    rt_batch_sync();
     check_int8("ihead_loss", h->q);
     for (int64_t n = 0; n < N; n++)
         if (targets->v[n] < 0 || targets->v[n] >= V) rt_error("ihead_loss: target out of range");
@@ -777,6 +899,7 @@ iloss_t *rt_ihead_loss(const imodel_t *M, const inseq_t *h, const ints_t *target
 
 // 1-D int64 .npy: [n, len_0 .. len_{n-1}, data...] (tern/intops_train.py load_ragged)
 void rt_save_ragged(const char *path, const list_t *rows) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n = rows->len, total = 1 + n;
     for (int64_t i = 0; i < n; i++) total += ((const ints_t *)rows->items[i])->len;
     char header[128];

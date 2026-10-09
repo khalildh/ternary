@@ -130,7 +130,7 @@ static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
 static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
-static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
+static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[6], attn_pso[2][3],
     head_pso[6], mma_pso[13], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
@@ -181,6 +181,8 @@ static int metal_ready(void) {
         gemm_pso[1] = pipeline(glib, "gemm_i8_b8");
         gemm_pso[2] = pipeline(glib, "gemm_s_b8");
         gemm_pso[3] = pipeline(glib, "gemm_s");
+        gemm_pso[4] = pipeline(glib, "gemm_s_b8_g");
+        gemm_pso[5] = pipeline(glib, "gemm_s_g");
         id<MTLLibrary> alib = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_source]
                                                    options:opts
                                                      error:&err];
@@ -238,6 +240,49 @@ static int metal_ready(void) {
     return 1;
 }
 
+#include "rt_gpu_batch.h"
+id<MTLCommandBuffer> rt_batch_cb_peek(void);
+id<MTLComputeCommandEncoder> rt_batch_encoder(void);
+id<MTLComputeCommandEncoder> rt_batch_enc_peek(void);
+void rt_batch_sync(void);
+
+int rt_metal_ready(void) { return metal_ready(); }
+id<MTLDevice> rt_metal_device(void) { return device; }
+id<MTLCommandQueue> rt_metal_queue(void) { return queue; }
+int rt_metal_device_mode(void) { return device_mode(); }
+
+// GPU batches (tern/rt_gpu_batch.m): the batch-aware entry points (ihead, head_bwd, attention, the
+// matrix-unit products and the fused epilogues) take the batch's command buffer and encoder when a batch
+// is open, bind the current op's status slot for their flags and saturations, and return without
+// waiting (flags 0: errors are raised at the sync). Every other GPU call finishes the batch first.
+int rt_batch_armed(void);
+static id<MTLCommandBuffer> cb_new(void) {  // batch-aware: queued when the caller opened a batch op
+    if (rt_batch_armed()) return rt_batch_cb();
+    rt_batch_sync();
+    return [queue commandBuffer];
+}
+static id<MTLCommandBuffer> cb_plain(void) {  // not batch-aware: queued work first
+    rt_batch_sync();
+    return [queue commandBuffer];
+}
+static int batched(id<MTLCommandBuffer> cb) { return cb && cb == rt_batch_cb_peek(); }
+static id<MTLComputeCommandEncoder> enc_new(id<MTLCommandBuffer> cb) {
+    return batched(cb) ? rt_batch_encoder() : [cb computeCommandEncoder];
+}
+static void enc_done(id<MTLComputeCommandEncoder> enc) {
+    if (enc != rt_batch_enc_peek()) [enc endEncoding];
+}
+// a flag (word 0) or saturation counter (word 1) at index i: the op's slot in a batch, else `own`
+static void bind_flag(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> own, NSUInteger i, int word) {
+    if (enc && rt_batch_enc_peek() == enc) {
+        NSUInteger o;
+        id<MTLBuffer> b = rt_batch_slot(&o);
+        [enc setBuffer:b offset:o + 4 * (NSUInteger)word atIndex:i];
+    } else {
+        [enc setBuffer:own offset:0 atIndex:i];
+    }
+}
+
 static void need_gpu(const char *what) {
     if (!metal_ready()) {
         snprintf(errbuf, sizeof errbuf, "%s: no Metal GPU available", what);
@@ -280,6 +325,9 @@ static id<MTLBuffer> heap_view(const void *p, size_t n, NSUInteger *off) {
     return b;
 }
 
+static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off);
+id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off) { return view(p, n, off); }
+
 // for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
 void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
     if (!device && metal_state >= 0) device = MTLCreateSystemDefaultDevice();  // no kernel libraries needed
@@ -291,17 +339,38 @@ void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
 }
 
 // A no-copy view of the whole pages around [p, p + n); *off = p's offset in it.
+// In a GPU batch, views of memory outside the heap (model weights) are reused for the same range until
+// the sync: one buffer object per range, so Metal's tracking orders the queued kernels that use it
+// across command buffers (an update of the weights after a product that reads them).
+static uintptr_t vc_base[256], vc_end[256];
+static NSMutableArray *vc_bufs;
+static int vc_n;
+void rt_metal_views_reset(void) {
+    vc_n = 0;
+    [vc_bufs removeAllObjects];
+}
+
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    rt_batch_keep(p);
     id<MTLBuffer> w = heap_view(p, n, off);
     if (w) return w;
     uintptr_t base = (uintptr_t)p & ~(uintptr_t)(page_size - 1);
     uintptr_t end = ((uintptr_t)p + (n ? n : 1) + page_size - 1) & ~(uintptr_t)(page_size - 1);
     *off = (uintptr_t)p - base;
+    int cache = rt_batch_on();
+    if (cache)
+        for (int i = 0; i < vc_n; i++)
+            if (vc_base[i] == base && vc_end[i] == end) return vc_bufs[(NSUInteger)i];
     id<MTLBuffer> b = [device newBufferWithBytesNoCopy:(void *)base
                                                 length:end - base
                                                options:MTLResourceStorageModeShared
                                            deallocator:nil];
     if (!b) rt_error("metal: cannot map memory for the GPU");
+    if (cache && vc_n < 256) {
+        if (!vc_bufs) vc_bufs = [NSMutableArray new];
+        vc_base[vc_n] = base, vc_end[vc_n] = end, vc_n++;
+        [vc_bufs addObject:b];
+    }
     return b;
 }
 
@@ -350,7 +419,7 @@ static void encode_mm(id<MTLCommandBuffer> cb, id<MTLBuffer> idx_buf, NSUInteger
     const mm_config *c = &CONFIGS[ci];
     struct { uint32_t rows, cols, blocks, groups, T; } p = {
         (uint32_t)rows, (uint32_t)cols, (uint32_t)blocks, (uint32_t)groups, (uint32_t)T};
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mm_pso[ci]];
     [enc setBuffer:idx_buf offset:idx_off atIndex:0];
     [enc setBuffer:xb offset:x_off atIndex:1];
@@ -360,10 +429,11 @@ static void encode_mm(id<MTLCommandBuffer> cb, id<MTLBuffer> idx_buf, NSUInteger
     int64_t tok = (int64_t)c->tt * c->ts;
     [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((blocks + c->rb - 1) / c->rb), (NSUInteger)((T + tok - 1) / tok), 1)
         threadsPerThreadgroup:MTLSizeMake(64 * (NSUInteger)(c->ts * c->ks), 1, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
+    if (batched(cb)) return;
     *(volatile uint32_t *)bad_flag.contents = 0;
     int64_t t1 = now_ns();
     [cb commit];
@@ -406,7 +476,7 @@ static ints_t *matmul_gpu(const trits_t *w, const ints_t *x, const char *what) {
         int64_t t0 = now_ns();
         NSUInteger off;
         id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &off);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_plain();
         encode_mm(cb, wb, off, w->rows, w->cols, w->blocks, w->groups, x, y, T);
         run(cb, what, t0);
     }
@@ -429,8 +499,8 @@ ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
             idx_t_scratch = [device newBufferWithLength:need options:MTLResourceStorageModePrivate];
         NSUInteger off;
         id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &off);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLCommandBuffer> cb = cb_plain();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
         struct { uint32_t rows, cols, groups, blocks_t, groups_t; } p = {
             (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)blocks_t, (uint32_t)groups_t};
         [enc setComputePipelineState:transpose_pso];
@@ -439,7 +509,7 @@ ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
         [enc setBytes:&p length:sizeof p atIndex:2];
         [enc dispatchThreads:MTLSizeMake(64, (NSUInteger)(blocks_t * groups_t), 1)
             threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
-        [enc endEncoding];
+        enc_done(enc);
         encode_mm(cb, idx_t_scratch, 0, w->cols, w->rows, blocks_t, groups_t, e, y, T);
         run(cb, "matmul_t", t0);
     }
@@ -477,9 +547,11 @@ static void encode_gemm_pso(id<MTLCommandBuffer> cb, const rt_gemm_job *j, id<MT
     struct { uint32_t M, N, K, pad; uint64_t sam, sak, sbk, sbn, ldc; } p = {
         (uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, 0,
         (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc};
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:pso];
     if (flag) [enc setBuffer:flag offset:0 atIndex:5];
+    else if (batched(cb)) bind_flag(enc, nil, 5, 0);  // the guard of the batched kernels
+    else [enc setBuffer:ab offset:ao atIndex:5];      // unused
     [enc setBuffer:ab offset:ao atIndex:0];
     [enc setBuffer:bb offset:bo atIndex:1];
     [enc setBuffer:cbuf offset:co atIndex:2];
@@ -493,7 +565,7 @@ static void encode_gemm_pso(id<MTLCommandBuffer> cb, const rt_gemm_job *j, id<MT
     }
     [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 63) / 64), (NSUInteger)((j->M + 63) / 64), 1)
         threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 // Run n products in ONE command buffer (one submission, one wait). Returns 0 (and does
@@ -505,12 +577,20 @@ int rt_gemm_gpu(const rt_gemm_job *jobs, int n) {
             rt_error("gemm: matrix too large for the GPU kernel");
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_plain();
         for (int i = 0; i < n; i++)
             if (jobs[i].M && jobs[i].N) encode_gemm(cb, &jobs[i]);
         run(cb, n > 1 ? "gemm (batched)" : "gemm", t0);
     }
     return 1;
+}
+
+// In a GPU batch: ihead_bwd's int64 products (kinds 2, 3), queued to run only if the float-split kernels
+// queued before them in the same op flagged a term too wide (bit 0 of the op's slot).
+void rt_gemm_gpu_guarded(const rt_gemm_job *jobs, int n) {
+    id<MTLCommandBuffer> cb = rt_batch_cb();
+    for (int i = 0; i < n; i++)
+        if (jobs[i].M && jobs[i].N) encode_gemm_pso(cb, &jobs[i], gemm_pso[jobs[i].kind + 2], nil);
 }
 
 // Several ternary forward products Y_i = W_i X_i (the matmul kernel) in one command buffer.
@@ -520,7 +600,7 @@ void rt_matmul_gpu_many(const trits_t **w, const ints_t **x, ints_t **y, int n) 
     for (int i = 0; i < n; i++) y[i] = ints_new(tokens(FWD_SHAPE, x[i]->len, w[i]->cols, w[i]) * w[i]->rows);
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_plain();
         for (int i = 0; i < n; i++) {
             if (!y[i]->len) continue;
             NSUInteger off;
@@ -561,9 +641,13 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         attn_flag = grow(attn_flag, 4, MTLResourceStorageModeShared);
         *(volatile uint32_t *)attn_flag.contents = 0;
         size_t ntg = (size_t)(nt * H * B);
+        id<MTLBuffer> sat = nil;
         if (bwd) {
             attn_stats = grow(attn_stats, sizeof(int64_t) * 3 * (size_t)(N * H), MTLResourceStorageModePrivate);
-            attn_sat = grow(attn_sat, sizeof(uint32_t) * 2 * ntg, MTLResourceStorageModeShared);
+            if (rt_batch_armed())  // one buffer per queued op: its counts are added at the sync
+                sat = [device newBufferWithLength:sizeof(uint32_t) * 2 * ntg options:MTLResourceStorageModeShared];
+            else
+                sat = attn_sat = grow(attn_sat, sizeof(uint32_t) * 2 * ntg, MTLResourceStorageModeShared);
         }
         size_t bytes = sizeof(int64_t) * (size_t)len;
         NSUInteger qo, ko, vo, oo, o2, o3;
@@ -572,8 +656,8 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         struct { uint32_t T, D, H, hd, nt, pad; int64_t isq; } p = {
             (uint32_t)T, (uint32_t)D, (uint32_t)H, (uint32_t)hd, (uint32_t)nt, 0, isq};
         MTLSize grid = MTLSizeMake((NSUInteger)nt, (NSUInteger)H, (NSUInteger)B), tpg = MTLSizeMake(256, 1, 1);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLCommandBuffer> cb = cb_new();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setBuffer:qb offset:qo atIndex:0];
         [enc setBuffer:kb offset:ko atIndex:1];
         [enc setBuffer:vb offset:vo atIndex:2];
@@ -585,9 +669,9 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             [enc setBuffer:ob offset:oo atIndex:3];
             [enc setBuffer:mb offset:o2 atIndex:4];
             [enc setBuffer:sb offset:o3 atIndex:5];
-            [enc setBuffer:attn_flag offset:0 atIndex:6];
+            bind_flag(enc, attn_flag, 6, 0);
             [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
-            [enc endEncoding];
+            enc_done(enc);
         } else {
             NSUInteger go;
             id<MTLBuffer> gb = view(dO, bytes, &go);
@@ -596,11 +680,11 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             [enc setBuffer:gb offset:go atIndex:3];
             [enc setBuffer:ob offset:oo atIndex:4];
             [enc setBuffer:attn_stats offset:0 atIndex:5];
-            [enc setBuffer:attn_flag offset:0 atIndex:6];
-            [enc setBuffer:attn_sat offset:0 atIndex:8];
+            bind_flag(enc, attn_flag, 6, 0);
+            [enc setBuffer:sat offset:0 atIndex:8];
             [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
-            [enc endEncoding];
-            enc = [cb computeCommandEncoder];  // runs after the row statistics are written
+            enc_done(enc);
+            enc = enc_new(cb);  // runs after the row statistics are written
             [enc setComputePipelineState:attn_pso[hd > 64][2]];
             [enc setBuffer:qb offset:qo atIndex:0];
             [enc setBuffer:kb offset:ko atIndex:1];
@@ -610,10 +694,14 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             [enc setBuffer:vgb offset:o3 atIndex:5];
             [enc setBuffer:attn_stats offset:0 atIndex:6];
             [enc setBytes:&p length:sizeof p atIndex:7];
-            [enc setBuffer:attn_sat offset:sizeof(uint32_t) * ntg atIndex:8];
-            [enc setBuffer:attn_flag offset:0 atIndex:9];
+            [enc setBuffer:sat offset:sizeof(uint32_t) * ntg atIndex:8];
+            bind_flag(enc, attn_flag, 9, 0);
             [enc dispatchThreadgroups:grid threadsPerThreadgroup:tpg];
-            [enc endEncoding];
+            enc_done(enc);
+        }
+        if (batched(cb)) {
+            if (bwd) rt_batch_sat_buffer(sat, 2 * ntg);
+            return 1;
         }
         int64_t t1 = now_ns();
         [cb commit];
@@ -668,8 +756,8 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
             lb = head_scratch, lo = 0;
         }
         struct { uint32_t N, V, D, pad; } p = {(uint32_t)N, (uint32_t)V, (uint32_t)D, 0};
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLCommandBuffer> cb = cb_new();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:head_pso[logits ? 1 : 0]];
         [enc setBuffer:qb offset:qo atIndex:0];
         [enc setBuffer:eb offset:eo atIndex:1];
@@ -679,13 +767,13 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
         [enc setBytes:&p length:sizeof p atIndex:5];
         [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((V + 63) / 64), (NSUInteger)((N + 63) / 64), 1)
             threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc endEncoding];
+        enc_done(enc);
         if (!logits) {
             NSUInteger to, o1, o2, o3, o4;
             size_t nb = sizeof(int64_t) * (size_t)N;
             id<MTLBuffer> tb = view(tg, nb, &to), b1 = view(loss, nb, &o1), b2 = view(lmx, nb, &o2),
                           b3 = view(lsum, nb, &o3), b4 = view(dl, nb * (size_t)V, &o4);
-            enc = [cb computeCommandEncoder];  // after the logits are written
+            enc = enc_new(cb);  // after the logits are written
             [enc setComputePipelineState:head_pso[2]];
             [enc setBuffer:lb offset:0 atIndex:0];
             [enc setBuffer:tb offset:to atIndex:1];
@@ -695,7 +783,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
             [enc setBuffer:b4 offset:o4 atIndex:5];
             [enc setBytes:&p length:sizeof p atIndex:6];
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)N, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            [enc endEncoding];
+            enc_done(enc);
         }
         run(cb, logits ? "ihead_seq" : "ihead_loss", t0);
     }
@@ -731,7 +819,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
             if (splits[i] > 1) parts += splits[i] * j->M * j->N;
         }
         if (parts) head_parts = grow(head_parts, sizeof(int64_t) * (size_t)parts, MTLResourceStorageModePrivate);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         for (int i = 0; i < n; i++) {
             const rt_gemm_job *j = &jobs[i];
             if (!j->M || !j->N) continue;
@@ -745,7 +833,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
                 (uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, (uint32_t)kc,
                 (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc,
                 z > 1 ? (uint64_t)(j->M * j->N) : 0};
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            id<MTLComputeCommandEncoder> enc = enc_new(cb);
             [enc setComputePipelineState:head_pso[j->kind == 2 ? 3 : 4]];
             [enc setBuffer:ab offset:ao atIndex:0];
             [enc setBuffer:bb offset:bo atIndex:1];
@@ -753,21 +841,22 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
             else [enc setBuffer:cbuf offset:co atIndex:2];
             [enc setBytes:&p length:sizeof p atIndex:3];
             [enc setBuffer:sb offset:so atIndex:4];
-            [enc setBuffer:head_flag offset:0 atIndex:5];
+            bind_flag(enc, head_flag, 5, 0);
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 127) / 128), (NSUInteger)((j->M + 31) / 32), (NSUInteger)z)
                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            [enc endEncoding];
+            enc_done(enc);
             if (z > 1) {
                 uint32_t q[2] = {(uint32_t)(j->M * j->N), (uint32_t)z};
-                enc = [cb computeCommandEncoder];
+                enc = enc_new(cb);
                 [enc setComputePipelineState:head_pso[5]];
                 [enc setBuffer:head_parts offset:sizeof(int64_t) * (size_t)part_off[i] atIndex:0];
                 [enc setBuffer:cbuf offset:co atIndex:1];
                 [enc setBytes:q length:sizeof q atIndex:2];
                 [enc dispatchThreads:MTLSizeMake((NSUInteger)(j->M * j->N), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-                [enc endEncoding];
+                enc_done(enc);
             }
         }
+        if (batched(cb)) return 0;
         run(cb, "ihead_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }
@@ -814,8 +903,8 @@ int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
         id<MTLBuffer> bb = view(j->B, (j->b8 ? 1 : 8) * (size_t)j->b_n, &bo);
         id<MTLBuffer> cbuf = view(j->C, sizeof(int64_t) * (size_t)(j->M * j->N * batches), &co);
         if (z > 1) tmm_parts = grow(tmm_parts, sizeof(int64_t) * (size_t)(j->M * j->N * batches * z), MTLResourceStorageModePrivate);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLCommandBuffer> cb = cb_plain();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:tmm_pso[(j->a8 ? 0 : 2) + (j->b8 ? 0 : 1)]];
         [enc setBuffer:ab offset:ao atIndex:0];
         [enc setBuffer:bb offset:bo atIndex:1];
@@ -825,17 +914,17 @@ int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
         [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 63) / 64), (NSUInteger)((j->M + 63) / 64),
                                               (NSUInteger)(batches * z))
             threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc endEncoding];
+        enc_done(enc);
         if (z > 1) {
             uint32_t q[3] = {(uint32_t)(j->M * j->N), (uint32_t)z, (uint32_t)batches};
-            enc = [cb computeCommandEncoder];
+            enc = enc_new(cb);
             [enc setComputePipelineState:tmm_pso[4]];
             [enc setBuffer:tmm_parts offset:0 atIndex:0];
             [enc setBuffer:cbuf offset:co atIndex:1];
             [enc setBytes:q length:sizeof q atIndex:2];
             [enc dispatchThreads:MTLSizeMake((NSUInteger)(j->M * j->N), (NSUInteger)batches, 1)
                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            [enc endEncoding];
+            enc_done(enc);
         }
         char what[128] = "tensor @";
         if (metal_log)
@@ -880,14 +969,14 @@ static void enc_to_half(id<MTLCommandBuffer> cb, const int64_t *src, int64_t R, 
     NSUInteger so;
     id<MTLBuffer> sb = view(src, sizeof(int64_t) * (size_t)(R * L), &so);
     struct { uint32_t R, L, Rp, Lp; int32_t lo, pad; } p = {(uint32_t)R, (uint32_t)L, (uint32_t)Rp, (uint32_t)Lp, lo, 0};
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_TO_HALF]];
     [enc setBuffer:sb offset:so atIndex:0];
     [enc setBuffer:dst offset:0 atIndex:1];
-    [enc setBuffer:mma_flag offset:0 atIndex:2];
+    bind_flag(enc, mma_flag, 2, 0);
     [enc setBytes:&p length:sizeof p atIndex:3];
     [enc dispatchThreads:MTLSizeMake((NSUInteger)(Lp / 4), (NSUInteger)Rp, 1) threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 // W (trans_out 0) or W^T (trans_out 1) as a zero-padded Kp x Np half matrix
@@ -896,13 +985,13 @@ static void enc_trits(id<MTLCommandBuffer> cb, const trits_t *w, int trans_out, 
     id<MTLBuffer> wb = view(w->idx, (size_t)(w->blocks * w->groups * 64), &wo);
     struct { uint32_t rows, cols, groups, trans, Kp, Np, pad0, pad1; } p = {
         (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)trans_out, (uint32_t)Kp, (uint32_t)Np, 0, 0};
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_TRITS]];
     [enc setBuffer:wb offset:wo atIndex:0];
     [enc setBuffer:dst offset:0 atIndex:1];
     [enc setBytes:&p length:sizeof p atIndex:2];
     [enc dispatchThreads:MTLSizeMake((NSUInteger)Np, (NSUInteger)Kp, 1) threadsPerThreadgroup:MTLSizeMake(64, 4, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 typedef struct {
@@ -918,7 +1007,7 @@ typedef struct { id<MTLBuffer> b; NSUInteger o; } bref;
 // The GEMM C = A B with the epilogue `kind`; X, TAB, C2, SAT: the fused epilogues' extra operands
 static void enc_mma_x(id<MTLCommandBuffer> cb, int kind, const mma_params *p, int64_t z, id<MTLBuffer> A,
                       id<MTLBuffer> B, bref C, bref U, bref X, bref TAB, bref C2) {
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[kind]];
     [enc setBuffer:A offset:0 atIndex:0];
     [enc setBuffer:B offset:0 atIndex:1];
@@ -927,12 +1016,12 @@ static void enc_mma_x(id<MTLCommandBuffer> cb, int kind, const mma_params *p, in
     const bref *opt[5] = {&U, NULL, &X, &TAB, &C2};
     for (int i = 0; i < 5; i++)
         if (opt[i]) [enc setBuffer:(opt[i]->b ? opt[i]->b : mma_flag) offset:(opt[i]->b ? opt[i]->o : 0) atIndex:(NSUInteger)(4 + i)];
-    [enc setBuffer:mma_flag offset:0 atIndex:5];
-    [enc setBuffer:(mma_sat ? mma_sat : mma_flag) offset:0 atIndex:9];
+    bind_flag(enc, mma_flag, 5, 0);
+    bind_flag(enc, mma_sat ? mma_sat : mma_flag, 9, 1);
     [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)(round_up(p->N, MMA_TILE) / MMA_TILE),
                                           (NSUInteger)(round_up(p->M, MMA_TILE) / MMA_TILE), (NSUInteger)z)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 static void enc_mma(id<MTLCommandBuffer> cb, int kind, const mma_params *p, int64_t z, id<MTLBuffer> C, NSUInteger co,
@@ -943,6 +1032,7 @@ static void enc_mma(id<MTLCommandBuffer> cb, int kind, const mma_params *p, int6
 
 // commit, wait, log; returns the kernels' flags
 static uint32_t mma_run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
+    if (batched(cb)) return 0;
     int64_t t1 = now_ns();
     double up0 = metal_log ? [[NSProcessInfo processInfo] systemUptime] : 0;
     [cb commit];
@@ -988,7 +1078,7 @@ int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo,
         return -1;
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         enc_to_half(cb, x, T, K, Mp, Kp, lo, mma_a);
         enc_trits(cb, w, !trans, Kp, Np, mma_b);
         NSUInteger yo, uo = 0;
@@ -1025,13 +1115,13 @@ static void enc_dw(id<MTLCommandBuffer> cb, id<MTLBuffer> A, id<MTLBuffer> B, in
     mma_parts = grow(mma_parts, sizeof(uint32_t) * (size_t)(z * out * in), MTLResourceStorageModePrivate);
     enc_mma_x(cb, MMA_PART_KM, &p, z, A, B, (bref){mma_parts, 0}, none, none, none, none);
     uint32_t q[2] = {(uint32_t)(out * in), (uint32_t)z};
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_SUM]];
     [enc setBuffer:mma_parts offset:0 atIndex:0];
     [enc setBuffer:cbuf offset:co atIndex:1];
     [enc setBytes:q length:sizeof q atIndex:2];
     [enc dispatchThreads:MTLSizeMake((NSUInteger)(out * in), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    [enc endEncoding];
+    enc_done(enc);
 }
 
 // dW (out x in) = sum_t E[t] (x) X[t]: int8 x int8, int32 sums (wrapping) sign-extended to int64, as
@@ -1046,7 +1136,7 @@ int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int6
         return -1;
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         enc_to_half(cb, E, T, out, Kp, Mp, -128, mma_a);  // E^T as A, stored k-major
         enc_to_half(cb, X, T, in, Kp, Np, -128, mma_b);
         NSUInteger co;
@@ -1089,7 +1179,7 @@ int rt_bl_res_gpu(const trits_t *w, const int64_t *x, int64_t T, const void *rs_
     if (!mma_dims_ok(Mp, Np, Kp) || !mma_prepare(Mp * Kp, Kp * Np)) return -1;
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         enc_to_half(cb, x, T, K, Mp, Kp, -127, mma_a);
         enc_trits(cb, w, 1, Kp, Np, mma_b);
         size_t n = sizeof(int64_t) * (size_t)(T * N);
@@ -1111,7 +1201,7 @@ int rt_bl_glu_gpu(const trits_t *wg, const trits_t *wu, const int64_t *x, int64_
     if (wu->rows != N || wu->cols != K || !mma_dims_ok(Mp, Np, Kp) || !mma_prepare(Mp * Kp, Kp * Np)) return -1;
     @autoreleasepool {
         int64_t t0 = now_ns();
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         enc_to_half(cb, x, T, K, Mp, Kp, -127, mma_a);
         enc_trits(cb, wg, 1, Kp, Np, mma_b);
         size_t n = sizeof(int64_t) * (size_t)(T * N);
@@ -1143,30 +1233,30 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         mma_a2 = grow(mma_a2, sizeof(uint16_t) * (size_t)(Rp * Lp), MTLResourceStorageModePrivate);
         qe_st = grow(qe_st, sizeof(int64_t) * (size_t)(4 * T), MTLResourceStorageModePrivate);
         qe_g = grow(qe_g, sizeof(int64_t) * 2, MTLResourceStorageModePrivate);
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLCommandBuffer> cb = cb_new();
         struct { uint32_t T, n, Lp, Rp, key_dx, key_dw, dw, pad; int64_t ws; } q = {
             (uint32_t)T, (uint32_t)out, (uint32_t)Lp, (uint32_t)Rp, key_dx, key_dw, (uint32_t)dw, 0, ws};
         bref none = {nil, 0}, eb = vref(dy, sizeof(int64_t) * (size_t)(T * out));
         bref ab = dw ? vref(ha, sizeof(int64_t) * (size_t)T) : (bref){mma_flag, 0};
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];  // per-token scales (and dW's maxima)
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);  // per-token scales (and dW's maxima)
         [enc setComputePipelineState:mma_pso[QE_ROWS]];
         [enc setBuffer:eb.b offset:eb.o atIndex:0];
         [enc setBuffer:ab.b offset:ab.o atIndex:1];
         [enc setBuffer:qe_st offset:0 atIndex:2];
-        [enc setBuffer:mma_flag offset:0 atIndex:3];
+        bind_flag(enc, mma_flag, 3, 0);
         [enc setBytes:&q length:sizeof q atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((T + 7) / 8), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc endEncoding];
+        enc_done(enc);
         if (dw) {  // iqerr8w's global shift and scale
-            enc = [cb computeCommandEncoder];
+            enc = enc_new(cb);
             [enc setComputePipelineState:mma_pso[QE_GLOBAL]];
             [enc setBuffer:qe_st offset:0 atIndex:0];
             [enc setBuffer:qe_g offset:0 atIndex:1];
             [enc setBytes:&q length:sizeof q atIndex:2];
             [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            [enc endEncoding];
+            enc_done(enc);
         }
-        enc = [cb computeCommandEncoder];  // the quantized errors, as the products' A operands
+        enc = enc_new(cb);  // the quantized errors, as the products' A operands
         [enc setComputePipelineState:mma_pso[QE_QUANT]];
         [enc setBuffer:eb.b offset:eb.o atIndex:0];
         [enc setBuffer:ab.b offset:ab.o atIndex:1];
@@ -1176,7 +1266,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         [enc setBuffer:(dw ? mma_a2 : mma_flag) offset:0 atIndex:5];
         [enc setBytes:&q length:sizeof q atIndex:6];
         [enc dispatchThreads:MTLSizeMake((NSUInteger)(Lp / 4), (NSUInteger)Rp, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-        [enc endEncoding];
+        enc_done(enc);
         enc_trits(cb, w, 0, Lp, Np, mma_b);  // W as B: k = row r, n = column c
         size_t nx = sizeof(int64_t) * (size_t)(T * in);
         mma_params p = {(uint32_t)T, (uint32_t)in, (uint32_t)(Lp / MMA_BK), MMA_FLUSH_T, (uint32_t)Lp, (uint32_t)Np,
@@ -1188,6 +1278,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
             bref cw = vref(dW, sizeof(int64_t) * (size_t)(out * in));
             enc_dw(cb, mma_a2, mma_b, out, in, Rp / MMA_BK, Lp, Np, cw.b, cw.o);
         }
+        if (batched(cb)) return 0;  // saturations: in the op's slot
         uint32_t f = mma_run(cb, "ibitlinear_bwd", t0);
         *nsat = *(volatile uint32_t *)mma_sat.contents;
         return (int)f;

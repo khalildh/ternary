@@ -319,6 +319,14 @@ static void sweep(void) {
     if (run_len) frontier = run_start;  // the trailing run goes back to the frontier (pages stay mapped)
 }
 
+// One extra root range, registered by a runtime that keeps collected objects in malloc'd memory (the
+// GPU batch of tern/rt_gpu_batch.m: every object its queued kernels read or write stays alive).
+static const void *extra_lo, *extra_hi;
+void rt_gc_extra_roots(const void *lo, const void *hi) {
+    extra_lo = lo;
+    extra_hi = hi;
+}
+
 static void __attribute__((noinline)) collect_from(void *sp) {
     live_bytes = 0;
     if (multi) {  // stop the world: every other thread must be safe (they cannot leave: we hold gc_lock)
@@ -337,6 +345,7 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     }
     mark_range(sp, (void *)self_rec->stack_hi);
     if (globals_lo) mark_range(globals_lo, globals_hi);
+    if (extra_lo) mark_range(extra_lo, extra_hi);
     drain();
     sweep();
     since_gc = 0;

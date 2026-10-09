@@ -15,6 +15,14 @@
 # narrow tensor is written on cast(t, "int64") and the result cast back at the end of the expression:
 # the casts fuse into the one pass over the data, so the products are formed exactly as with int64
 # tensors (narrow dtypes saturate at every op) and only the narrow values are read and written.
+#
+# GPU: with TERN_DEVICE=gpu / auto the ops that have a fused GPU primitive (the builtin trainer's Metal
+# kernels: BitLinear forward with its rescale, residual add and SwiGLU epilogues, the BitLinear backward,
+# attention forward and backward, head + loss, head backward) first try it through its tensor-typed entry
+# point (`tgpu_*`, tern/rt_tensor_gpu.c; docs/gpu_training.md). It returns the same integers, or "not
+# done" (0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take),
+# and then the tensor code below computes them. To use another GPU primitive: add its entry point and one
+# `if GPU { ... }` attempt at the top of the op it replaces.
 
 let HI32 = 2147483647
 let LO32 = -HI32 - 1
@@ -25,6 +33,7 @@ let LN2_S = 45426                        # ln 2 in Q16
 let LN2_30 = 744261118                   # ln 2 in Q30
 let MASKED = -2305843009213693952        # the score of a future position (stored in int32: -2^31)
 let DOT_MAX = 4611686018427387904        # 2^62: idot's clamp
+let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"   # try the fused GPU primitives
 
 # ---------------------------------------------------------------- scalar and small helpers
 
@@ -43,18 +52,24 @@ fn col(v) { return reshape(v, [len(v), 1]) }                                    
 fn pow2t(s: tensor[int64, 1]) -> tensor[int64, 1] { return shl(s * 0 + 1, s) }        # 2^s elementwise
 fn rdivs(a, b) { return sign(a) * floordiv(abs(a) + floordiv(b, 2), b) }            # round(a / b), ties away from 0
 
-# Saturations of the backward ops (symmetric int32 clipping), counted like the builtins' isat_count()
+# Saturations of the backward ops (symmetric int32 clipping), counted like the builtins' isat_count().
+# A saturating op computes y = cast(clamp(v, -HI32, HI32), "int32") in one fused pass (v, an int64
+# expression, is never stored) and checks y with at_bound, a cheap pass over the int32 result; only if
+# some element reached the bound (rare) are v's saturations counted, by recomputing v.
 let SAT = ints_zeros(1)
 fn count_sat(v) {   # (a fused count: gt(abs(.)) is folded per row, never materialized; v contiguous)
     SAT[0] = SAT[0] + tsum(tsum(gt(abs(reshape(v, [shape(v)[0], -1])), HI32)))
 }
+fn at_bound(y) -> logic { return tmax(tmax(abs(cast(reshape(y, [shape(y)[0], -1]), "int64")))) >= HI32 }
 fn satc(v) {        # v int64 -> int32, saturated to +-(2^31 - 1)
-    count_sat(v)
-    return cast(clamp(v, -HI32, HI32), "int32")
+    let y = cast(clamp(v, -HI32, HI32), "int32")
+    if at_bound(y) { count_sat(v) }
+    return y
 }
-fn addc(a, b) {     # satc(a + b) of two int32 tensors (rank 2), in two fused passes over a and b
-    SAT[0] = SAT[0] + tsum(tsum(gt(abs(cast(a, "int64") + cast(b, "int64")), HI32)))
-    return cast(clamp(cast(a, "int64") + cast(b, "int64"), -HI32, HI32), "int32")
+fn addc(a, b) {     # satc(a + b) of two int32 tensors (rank 2)
+    let y = cast(clamp(cast(a, "int64") + cast(b, "int64"), -HI32, HI32), "int32")
+    if at_bound(y) { SAT[0] = SAT[0] + tsum(tsum(gt(abs(cast(a, "int64") + cast(b, "int64")), HI32))) }
+    return y
 }
 fn sat_count() {
     let n = SAT[0]
@@ -67,23 +82,33 @@ fn fits(t, lo, hi, what) {   # a table stored narrow must hold its values exactl
 
 # ---------------------------------------------------------------- the model as tensors
 
-type TLin = { w: tensor[trit, 2], wt: tensor[trit, 2], scale: int, shift: int, bits: int }
+type TLin = { w: tensor[trit, 2], scale: int, shift: int, bits: int }
 type TLayer = { attn_norm: tensor[int64, 1], q: TLin, k: TLin, v: TLin, o: TLin, attn_subln: tensor[int64, 1],
                 mlp_norm: tensor[int64, 1], gate: TLin, up: TLin, down: TLin, mlp_subln: tensor[int64, 1] }
 type TModel = { E8: tensor[int8, 2], ES: tensor[int64, 1], norm: tensor[int64, 1], layers: list[TLayer],
-                silu: tensor[int16, 1], rope: tensor[int64, 3], H: int, D: int }
+                silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3], H: int, D: int }
 
-# a BitLinear of the builtin model (load_imodel): trits (and their transpose, for dx = q W) + its integers.
+# a BitLinear of the builtin model (load_imodel): its trits + its integers (dx = q W reads W through a
+# column-major copy, made where the CPU computes it, so the GPU path never builds it).
 # bits is the output width of docs/integer_spec.md (16: q k v gate up, int16 Q11; 32: o down, int32 Q16)
 fn lin(L, bits) -> TLin {
     if L.bits != bits { panic(format("int_tensor: a BitLinear with {}-bit outputs, expected {}", L.bits, bits)) }
     let w = tensor_of(L.w)
-    return TLin { w: w, wt: contiguous(transpose(w)), scale: L.scale, shift: L.shift, bits: L.bits }
+    return TLin { w: w, scale: L.scale, shift: L.shift, bits: L.bits }
 }
 
 # The tensor view of the builtin model M; the embedding as iembed_get(M) gives it (int8 values eq, Q32 row
 # scales es). The builtin model stays the master copy: its update rules change it in place.
 fn model(M, eq, es) -> TModel {
+    let silu = tensor_of(M.silu)
+    fits(silu, LO16, HI16, "the SiLU table")
+    let D = len(M.norm)
+    return view(M, eq, es, cast(silu, "int16"), silu, reshape(tensor_of(M.rope), [-1, D / M.n_heads / 2, 2]))
+}
+# the view of the trained parameters again (after an update), with TM's constant tables
+fn refresh(TM: TModel, M, eq, es) -> TModel { return view(M, eq, es, TM.silu, TM.silu64, TM.rope) }
+
+fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3]) -> TModel {
     let layers = []
     for l in 0..len(M.layers) {
         let L = M.layers[l]
@@ -95,11 +120,8 @@ fn model(M, eq, es) -> TModel {
     let D = len(M.norm)
     let V = len(es)
     if D >= 131072 { panic("int_tensor: the head's int8 dot products need D < 2^17 (int32)") }
-    let silu = tensor_of(M.silu)
-    fits(silu, LO16, HI16, "the SiLU table")
     return TModel { E8: cast(reshape(tensor_of(eq), [V, D]), "int8"), ES: tensor_of(es), norm: tensor_of(M.norm),
-                    layers: layers, silu: cast(silu, "int16"),
-                    rope: reshape(tensor_of(M.rope), [-1, D / M.n_heads / 2, 2]), H: M.n_heads, D: D }
+                    layers: layers, silu: silu, silu64: silu64, rope: rope, H: M.n_heads, D: D }
 }
 
 # Batch constants: shape, the causal mask (t' <= t), RoPE as whole rows: rc (T, D) the cos of each position
@@ -125,7 +147,14 @@ fn ctx(TM: TModel, B, T) -> Ctx { return ctx_of(B, T, TM.H, TM.D, TM.rope, shape
 
 # ---------------------------------------------------------------- forward ops (tern/intref.py, intref_train.py)
 
-type Norm = { q: tensor[int8, 2], a: tensor[int64, 1], rms: tensor[int64, 1] }
+# s, r: the row shift and isqrt of the RMS computation (rms = r << s), kept for the backward; q64: q as int64
+# for the GPU primitives (made once per norm; 0 rows on the CPU)
+type Norm = { q: tensor[int8, 2], a: tensor[int64, 1], rms: tensor[int64, 1], s: tensor[int64, 1], r: tensor[int64, 1],
+              q64: tensor[int64, 2] }
+fn wide(q: tensor[int8, 2]) -> tensor[int64, 2] {
+    if GPU { return cast(q, "int64") }
+    return zeros("int64", [0, 0])
+}
 
 # RMSNorm with gains g + absmax int8 quantization of each row of x (int32 Q16): q, the unit a (Q24, value =
 # q a / 2^24) and the RMS (Q23). v = sat32(rshr(x g, 16)) is recomputed in the two passes that need it
@@ -140,20 +169,28 @@ fn inorm(x: tensor[int32, 2], g: tensor[int64, 1]) -> Norm {
     let rms = shl(r, s)
     let pos = gt(m, 0)
     let R = col(where(pos, floordiv(545460846592, max(m, 1)), 0))              # 127 / m in Q32
-    return Norm { q: cast(sign(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) *
-                          rshr(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) * R, 32), "int8"),
-                  a: where(pos, floordiv(shl(m, 31), rms * 127), 0), rms: rms }
+    let q = cast(sign(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) *
+                 rshr(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) * R, 32), "int8")
+    return Norm { q: q, a: where(pos, floordiv(shl(m, 31), rms * 127), 0), rms: rms, s: s, r: r, q64: wide(q) }
 }
 
 # int8 x trits (SDOT; |sum| <= 127 in < 2^31, so stored int32), times the per-row multiplier scale * a,
 # shifted, saturated to the output width: int16 (q k v gate up) or int32 (o down, see residual)
-fn bitlinear16(L: TLin, h: Norm) -> tensor[int16, 2] {
+fn bitlinear16(L: TLin, B, h: Norm) -> tensor[int16, 2] {   # B: the same BitLinear of the builtin model
+    if GPU {
+        let y = tgpu_bitlinear(B, h.q64, h.a)
+        if len(y) > 0 { return y }
+    }
     let m = pow2(L.bits - 1)
     return cast(clamp(rshr(cast(cast(h.q @ transpose(L.w), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
                 "int16")
 }
 # sat32(x + BitLinear(h)): the residual add of the o / down projections, one pass
-fn residual(x: tensor[int32, 2], L: TLin, h: Norm) -> tensor[int32, 2] {
+fn residual(x: tensor[int32, 2], L: TLin, B, h: Norm) -> tensor[int32, 2] {
+    if GPU {
+        let y = tgpu_bitlinear_res(B, h.q64, h.a, x)
+        if len(y) > 0 { return y }
+    }
     let m = pow2(L.bits - 1)
     return cast(cast(x, "int64") +
                 clamp(rshr(cast(cast(h.q @ transpose(L.w), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
@@ -207,31 +244,59 @@ fn bth(a, C: Ctx) { return reshape(transpose(a, [0, 2, 1]), [C.N, C.H]) }
 # SiLU(gate) by table (Q11, int16), indexed by the int16 gate
 fn silu(TM: TModel, gate: tensor[int16, 2]) -> tensor[int16, 2] { return take(TM.silu, cast(gate, "int32") + 32768) }
 
-# the batched forward of tokens (N) with the tape; logits (N, V) Q16
-fn forward(TM: TModel, C: Ctx, tok: tensor[int64, 1]) -> Fwd {
+# causal attention of q, k (after RoPE), v (N, D): the output (N, D) Q16 and the row max / sum (N, H)
+fn attend(q: tensor[int16, 2], k: tensor[int16, 2], v: tensor[int16, 2], C: Ctx) -> (
+        tensor[int32, 2], tensor[int32, 2], tensor[int64, 2]) {
+    if GPU {
+        let A = tgpu_attend(q, k, v, C.T, C.H)
+        if len(A.out) > 0 { return (A.out, A.mx, A.sum) }
+    }
+    let (p, mx, sm) = probs(heads(q, C), heads(k, C), C)
+    return (reshape(cast(rshr(transpose(p @ heads(v, C), [0, 2, 1, 3]), 10), "int32"), [C.N, -1]), bth(mx, C), bth(sm, C))
+}
+
+# the SwiGLU input pair: gate, up (int16 Q11) and g = sat32(rshr(SiLU(gate) up, 6)); Bl: the builtin layer
+fn glu(TM: TModel, L: TLayer, Bl, h: Norm) -> (tensor[int16, 2], tensor[int16, 2], tensor[int32, 2]) {
+    if GPU {
+        let G = tgpu_bitlinear_glu(Bl.gate, Bl.up, h.q64, h.a, TM.silu64, 6)
+        if len(G.g) > 0 { return (G.gate, G.up, G.g) }
+    }
+    let gate = bitlinear16(L.gate, Bl.gate, h)
+    let up = bitlinear16(L.up, Bl.up, h)
+    return (gate, up, cast(rshr(cast(silu(TM, gate), "int64") * cast(up, "int64"), 6), "int32"))
+}
+
+type Body = { layers: list[LTape], x: tensor[int32, 2], hf: Norm }
+
+# the batched forward of tokens (N) up to the final norm, with the tape. M: the builtin model TM views
+# (load_imodel; the GPU primitives read its packed trits)
+fn body(TM: TModel, M, C: Ctx, tok: tensor[int64, 1]) -> Body {
     let x = embed(TM, tok)
     let tapes = []
     for l in 0..len(TM.layers) {
         let L = TM.layers[l]
+        let Bl = M.layers[l]
         let h = inorm(x, L.attn_norm)
-        let q = rope(bitlinear16(L.q, h), C)
-        let k = rope(bitlinear16(L.k, h), C)
-        let v = bitlinear16(L.v, h)
-        let (p, mx, sm) = probs(heads(q, C), heads(k, C), C)
-        let att = reshape(cast(rshr(transpose(p @ heads(v, C), [0, 2, 1, 3]), 10), "int32"), [C.N, -1])
+        let q = rope(bitlinear16(L.q, Bl.q, h), C)
+        let k = rope(bitlinear16(L.k, Bl.k, h), C)
+        let v = bitlinear16(L.v, Bl.v, h)
+        let (att, mx, sm) = attend(q, k, v, C)
         let ho = inorm(att, L.attn_subln)
-        let x_mlp = residual(x, L.o, ho)
+        let x_mlp = residual(x, L.o, Bl.o, ho)
         let hm = inorm(x_mlp, L.mlp_norm)
-        let gate = bitlinear16(L.gate, hm)
-        let up = bitlinear16(L.up, hm)
-        let g = cast(rshr(cast(silu(TM, gate), "int64") * cast(up, "int64"), 6), "int32")
+        let (gate, up, g) = glu(TM, L, Bl, hm)
         let hd = inorm(g, L.mlp_subln)
-        push(tapes, LTape { x: x, h_attn: h, q: q, k: k, v: v, att: att, mx: bth(mx, C), sum: bth(sm, C), h_o: ho,
+        push(tapes, LTape { x: x, h_attn: h, q: q, k: k, v: v, att: att, mx: mx, sum: sm, h_o: ho,
                             x_mlp: x_mlp, h_mlp: hm, gate: gate, up: up, g: g, h_down: hd })
-        x = residual(x_mlp, L.down, hd)
+        x = residual(x_mlp, L.down, Bl.down, hd)
     }
-    let hf = inorm(x, TM.norm)
-    return Fwd { layers: tapes, x: x, hf: hf, logits: head(TM, hf) }
+    return Body { layers: tapes, x: x, hf: inorm(x, TM.norm) }
+}
+
+# the batched forward with the tape and the logits (N, V) Q16
+fn forward(TM: TModel, M, C: Ctx, tok: tensor[int64, 1]) -> Fwd {
+    let b = body(TM, M, C, tok)
+    return Fwd { layers: b.layers, x: b.x, hf: b.hf, logits: head(TM, b.hf) }
 }
 
 # ---------------------------------------------------------------- the loss
@@ -249,7 +314,9 @@ fn iln(S: tensor[int64, 1]) -> tensor[int64, 1] {
     return rshr((k - 30) * LN2_30 + y, 14)
 }
 
-type Loss = { loss: tensor[int64, 1], lmx: tensor[int64, 1], lsum: tensor[int64, 1], dlogits: tensor[int32, 2] }
+# dlogits: int32 from the tensor ops; the GPU's head + loss leaves them int64 (dl64, for its head backward)
+type Loss = { loss: tensor[int64, 1], lmx: tensor[int64, 1], lsum: tensor[int64, 1], dlogits: tensor[int32, 2],
+              dl64: tensor[int64, 2] }
 
 # integer cross-entropy of logits (N, V) Q16 against targets (N): per-token loss Q16, row max, sum of exps
 # Q30, dlogits = p - onehot (Q24, |.| <= 2^24: int32)
@@ -259,28 +326,47 @@ fn loss(lg: tensor[int32, 2], tgt: tensor[int64, 1], C: Ctx) -> Loss {
     let lt_ = cast(take(reshape(lg, [-1]), C.rows + tgt), "int64")
     return Loss { loss: iln(S) - (lt_ - lmx), lmx: lmx, lsum: S,
                   dlogits: cast(floordiv(shl(iexp(cast(lg, "int64") - col(lmx)), 24) + col(floordiv(S, 2)), col(S)) -
-                                shl(cast(eq(col(tgt), C.vocab), "int64"), 24), "int32") }
+                                shl(cast(eq(col(tgt), C.vocab), "int64"), 24), "int32"),
+                  dl64: zeros("int64", [0, 0]) }
+}
+
+# the tied head and the loss of the final norm's output hf: on the GPU one fused call (no logits stored)
+fn head_loss(TM: TModel, hf: Norm, tgt: tensor[int64, 1], C: Ctx) -> Loss {
+    if GPU {
+        let G = tgpu_head_loss(TM.E8, TM.ES, hf.q64, hf.a, tgt)
+        if len(G.loss) > 0 {
+            return Loss { loss: G.loss, lmx: G.lmx, lsum: G.lsum, dlogits: zeros("int32", [0, 0]), dl64: G.dlogits }
+        }
+    }
+    return loss(head(TM, hf), tgt, C)
 }
 
 # ---------------------------------------------------------------- backward ops (tern/intref_bwd.py)
 
 # tied head: dh (N, D) wrt the head input, dE (V, D) wrt the embedding values (Q24). The products
 # rshr(dl e, 16) (< 2^41) and rshr(dl a, 16) (< 2^32) are int64; `@` splits them into int8 limbs (SDOT).
-fn head_bwd(TM: TModel, h: Norm, dl: tensor[int32, 2]) -> (tensor[int32, 2], tensor[int64, 2]) {
-    let dh = satc(rshr(rshr(cast(dl, "int64") * TM.ES, 16) @ TM.E8, 16))
+fn head_bwd(TM: TModel, h: Norm, Lo: Loss) -> (tensor[int32, 2], tensor[int64, 2]) {
+    if GPU & len(Lo.dl64) > 0 {
+        let G = tgpu_head_bwd(TM.E8, TM.ES, h.q64, h.a, Lo.dl64)
+        if len(G.dh) > 0 {
+            SAT[0] = SAT[0] + G.sat
+            return (G.dh, G.de)
+        }
+    }
+    let dl = Lo.dlogits
+    if len(Lo.dl64) > 0 { dl = cast(Lo.dl64, "int32") }
+    let dh = satc(rshr(rshr(cast(dl, "int64") * TM.ES, 16) @ TM.E8, 16))   # (the product is stored anyway)
     let dE = rshr(rshr(cast(transpose(dl), "int64") * h.a, 16) @ h.q, 8)          # (V, N) @ (N, D)
     return (dh, dE)
 }
 
-# RMSNorm (+ gains) backward from the forward input x: dx (Q24, saturated) and the gain gradient (Q24).
-# g dy (< 2^46) and u are recomputed in the passes that need them; x / rms (|xh| <= 2^23) is stored int32.
-fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2]) -> (tensor[int32, 2], tensor[int64, 1]) {
+# RMSNorm (+ gains) backward from the forward input x and its forward norm h (the row shift s and isqrt r
+# of its RMS): dx (Q24, saturated) and the gain gradient (Q24). g dy (< 2^46) and u are recomputed in the
+# passes that need them; x / rms (|xh| <= 2^23) is stored int32.
+fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2], h: Norm) -> (tensor[int32, 2], tensor[int64, 1]) {
     let n = shape(x)[1]
-    let s = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
-    let cs = col(s)
-    let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
-    let r: tensor[int64, 1] = isqrt((floordiv(ss, n) + floordiv(EPS2, pow2t(s * 2))) * 16384)
-    let Rc: tensor[int64, 1] = floordiv(4611686018427387904, r)                                # 2^62 / r
+    let cs = col(h.s)
+    let Rc: tensor[int64, 1] = floordiv(4611686018427387904, h.r)                              # 2^62 / r
     let t = max(bitlen(Rc) - 39, 0)
     let xh = cast(rshr(rshr(cast(x, "int64"), cs) * col(floordiv(Rc, pow2t(t))), col(39 - t)), "int32")   # Q16
     let k = col(max(bitlen(tmax(abs(rshr(cast(dy, "int64") * g, 16)))) - 24, 0))
@@ -289,33 +375,54 @@ fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2]) -> (
     let nk = k1 * 0 + n
     let mu = col(where(le(k1, 16), rdivs(c, shl(nk, max(16 - k1, 0))), shl(rdivs(c, nk), max(k1 - 16, 0))))
     let t2 = max(bitlen(tmax(abs(rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)))) + bitlen(Rc) - 62, 0)
-    let dx = satc(rshr((rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)) * col(floordiv(Rc, pow2t(t2))),
-                       col(s - t2 + 39)))
+    let f = col(floordiv(Rc, pow2t(t2)))
+    let sh = col(h.s - t2 + 39)
+    let dx = cast(clamp(rshr((rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)) * f, sh), -HI32, HI32),
+                  "int32")
+    if at_bound(dx) { count_sat(rshr((rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)) * f, sh)) }
     return (dx, tsum(transpose(rshr(cast(dy, "int64") * cast(xh, "int64"), 16))))
 }
 
 fn silu_bwd(x: tensor[int16, 2], dy: tensor[int32, 2], dtable: tensor[int16, 1]) -> tensor[int32, 2] {
-    return satc(rshr(cast(take(dtable, cast(x, "int32") + 32768), "int64") * cast(dy, "int64"), 14))
+    let d = take(dtable, cast(x, "int32") + 32768)
+    let y = cast(clamp(rshr(cast(d, "int64") * cast(dy, "int64"), 14), -HI32, HI32), "int32")
+    if at_bound(y) { count_sat(rshr(cast(d, "int64") * cast(dy, "int64"), 14)) }
+    return y
 }
 
 fn mul_bwd(a, b, dy: tensor[int32, 2], fa, fb) -> (tensor[int32, 2], tensor[int32, 2]) {
-    return (satc(rshr(cast(dy, "int64") * cast(b, "int64"), fb)), satc(rshr(cast(dy, "int64") * cast(a, "int64"), fa)))
+    let da = cast(clamp(rshr(cast(dy, "int64") * cast(b, "int64"), fb), -HI32, HI32), "int32")
+    if at_bound(da) { count_sat(rshr(cast(dy, "int64") * cast(b, "int64"), fb)) }
+    let db = cast(clamp(rshr(cast(dy, "int64") * cast(a, "int64"), fa), -HI32, HI32), "int32")
+    if at_bound(db) { count_sat(rshr(cast(dy, "int64") * cast(a, "int64"), fa)) }
+    return (da, db)
 }
 
 fn rope_bwd(dy: tensor[int32, 2], C: Ctx) -> tensor[int32, 2] {
     let ds = swapped(dy, C)
-    return satc(reshape(rshr(cast(reshape(dy, [C.B, C.T, -1]), "int64") * C.rc + cast(ds, "int64") * C.nrs, 14), [C.N, -1]))
+    let y = reshape(cast(clamp(rshr(cast(reshape(dy, [C.B, C.T, -1]), "int64") * C.rc + cast(ds, "int64") * C.nrs, 14),
+                               -HI32, HI32), "int32"), [C.N, -1])
+    if at_bound(y) { count_sat(rshr(cast(reshape(dy, [C.B, C.T, -1]), "int64") * C.rc + cast(ds, "int64") * C.nrs, 14)) }
+    return y
 }
 
 fn unheads(y: tensor[int64, 4], C: Ctx) -> tensor[int32, 2] {          # satc into the (B, T, H, hd) layout
-    count_sat(y)
-    return reshape(cast(clamp(transpose(y, [0, 2, 1, 3]), -HI32, HI32), "int32"), [C.N, -1])
+    let r = reshape(cast(clamp(transpose(y, [0, 2, 1, 3]), -HI32, HI32), "int32"), [C.N, -1])
+    if at_bound(r) { count_sat(y) }
+    return r
 }
 
 # causal attention backward from q, k (after RoPE), v and dO: dQ, dK, dV (Q24); P recomputed (Q15). dP is
 # int32 (saturated by the spec); dS stays int64 (|dS| < 2^31 needs head_dim >= 8).
 fn attn_bwd(q: tensor[int16, 2], k: tensor[int16, 2], v: tensor[int16, 2], dO: tensor[int32, 2], C: Ctx) -> (
         tensor[int32, 2], tensor[int32, 2], tensor[int32, 2]) {
+    if GPU {
+        let G = tgpu_attn_bwd(q, k, v, dO, C.T, C.H)
+        if len(G.dq) > 0 {
+            SAT[0] = SAT[0] + G.sat
+            return (G.dq, G.dk, G.dv)
+        }
+    }
     let qh = heads(q, C)
     let kh = heads(k, C)
     let dh = heads(dO, C)
@@ -349,7 +456,10 @@ fn qerr8(e: tensor[int32, 2], seed, ctr) -> (tensor[int8, 2], tensor[int64, 1]) 
 
 # dx (Q24) from acc = q W (int8 x trits: int32) and the rows' maxima m: c = round(w m / (127 2^8)) per row
 fn err_rescale(acc: tensor[int32, 2], m: tensor[int64, 1], ws) -> tensor[int32, 2] {
-    return satc(rshr(cast(acc, "int64") * col(floordiv(m * ws + 16256, 32512)), 16))
+    let c = col(floordiv(m * ws + 16256, 32512))
+    let y = cast(clamp(rshr(cast(acc, "int64") * c, 16), -HI32, HI32), "int32")
+    if at_bound(y) { count_sat(rshr(cast(acc, "int64") * c, 16)) }
+    return y
 }
 
 # stochastic int8 weight-gradient errors with one scale per call: u = e a (token weight folded in, < 2^62),
@@ -385,7 +495,7 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
 # gradient G (out, in) for trit_update (int64: |G| <= 127^2 N)
 fn lin_bwd(L: TLin, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
     let (qe, m) = qerr8(dy, seed, ctr + 1)
-    let dx = err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
+    let dx = err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
     let qw = qerr8w(dy, h.a, seed, ctr)
     return (dx, contiguous(transpose(qw)) @ transpose(contiguous(transpose(h.q))))
 }
