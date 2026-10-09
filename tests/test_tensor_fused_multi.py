@@ -205,6 +205,14 @@ let (a, b) = fused {
 print(tsum(tsum(cast(a, "int64"))), tsum(tsum(b)), tsum(tsum(cast(y, "int64"))), a[3][0..5], b[299][690..700])
 let (c, d) = fused { (x + 1, x * x) }
 print(tsum(tsum(c)), tsum(tsum(d)))
+let v = rand32([300007], 2, 3)
+let (s1, s2, s3, s4) = fused { let h = v - 2147483648; (tsum(h * h), tmax(h), tmin(cast(rshr(h, 20), "int16")), tsum(cast(h * 977, "int128"))) }
+print(s1, s2, s3, s4)
+let (t1, t2, t3) = fused { let h = cast(x, "int32"); (tsum(cast(h, "int128")), tmax(h), tmin(cast(gt(h, 0), "int8"))) }
+print(t1[0..3], tsum(t2), t3[5])
+let (k1, k2) = fused { (tsum(x[0..3] - 1), tmax(x[0..3] * 2)) }
+print(k1, k2)
+let bad = fused { let h = x[0] - 1; (tsum(shl(h, h)), h) }
 """
     want = interpret(src)
     exe = tmp_path / "prog"
@@ -213,6 +221,8 @@ print(tsum(tsum(c)), tsum(tsum(d)))
     for dev in ("cpu", "gpu"):
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120,
                            env={**os.environ, "TERN_DEVICE": dev, "TERN_GPU_FUSED_MIN": "1", "TERN_GPU_LOG": "1"})
-        assert (r.stdout, r.returncode) == want, (dev, r.stderr)
+        got = (r.stdout + ("error: " + r.stderr.strip().splitlines()[-1].split(": ", 2)[-1] + "\n" if r.returncode else ""),
+               r.returncode)
+        assert got == want, (dev, r.stderr)
         if dev == "gpu" and "Metal" not in r.stderr and "gpu:" in r.stderr:
-            assert "3 outputs" in r.stderr and "2 outputs" in r.stderr, r.stderr
+            assert "3 outputs" in r.stderr and "4 outputs" in r.stderr and "(failed: CPU)" in r.stderr, r.stderr
