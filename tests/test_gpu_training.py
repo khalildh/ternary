@@ -33,6 +33,7 @@ from tern import intref_init as I  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
 from tern.compiler import build  # noqa: E402
 from tern.interp import Interpreter  # noqa: E402
+from tern.runtime import TernError  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
@@ -169,18 +170,29 @@ def test_micro_training_gpu_bit_identical(tmp_path, err_dw):
     exe = C.build(out / "train_int")
     # gpu / auto: the fused BitLinear builtins (TERN_METAL_FUSE=0: the unfused ops); cpu: the unfused ops;
     # the interpreter with TERN_DEVICE=gpu: the fused builtins' definitions (tern/intops_fused.py)
-    for device, mode, fuse in (("gpu", "compiled", "1"), ("auto", "compiled", "1"), ("gpu", "compiled", "0"),
-                               ("cpu", "compiled", "1"), ("gpu", "interp", "1")):
-        env = {**os.environ, "TERN_DEVICE": device, "TERN_METAL_FUSE": fuse}
+    # each step in one GPU batch (gpu_batch_begin / end), or with TERN_GPU_BATCH=0 op by op
+    for device, mode, fuse, batch in (("gpu", "compiled", "1", "1"), ("auto", "compiled", "1", "1"),
+                                      ("gpu", "compiled", "0", "1"), ("gpu", "compiled", "1", "0"),
+                                      ("auto", "compiled", "1", "0"), ("gpu", "compiled", "0", "0"),
+                                      ("cpu", "compiled", "1", "1"), ("gpu", "interp", "1", "1")):
+        env = {**os.environ, "TERN_DEVICE": device, "TERN_METAL_FUSE": fuse, "TERN_GPU_BATCH": batch}
         log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, env=env, exe=exe))
-        assert log == ref_log, (device, mode, fuse)
+        assert log == ref_log, (device, mode, fuse, batch)
         bad, n = C.compare_models(out / "model_ref.npz", out / "model_out.npz")
-        assert not bad and n == 71, (device, mode, fuse, bad)
-        assert not C.compare_states(ref_st, out / "state_out.npy"), (device, mode, fuse)
-    # the gpu run really used the attention kernels (tern/metal/iattn.metal), in range
+        assert not bad and n == 71, (device, mode, fuse, batch, bad)
+        assert not C.compare_states(ref_st, out / "state_out.npy"), (device, mode, fuse, batch)
+    # batched: every op of the step queued (none logged on its own), one batch per step
     r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), *C.tern_args(out, data, data)],
                        capture_output=True, text=True, cwd=ROOT,
                        env={**os.environ, "TERN_DEVICE": "gpu", "TERN_METAL_LOG": "1"})
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count("tern: GPU batch of") >= 3
+    for what in ("iattn_bwd", "ihead_bwd", "ibitlinear_bwd", "ibitlinear_glu"):  # (the evaluations are not batched)
+        assert f"tern: {what}" not in r.stderr, what
+    # unbatched: the gpu run really used the attention kernels (tern/metal/iattn.metal), in range
+    r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), *C.tern_args(out, data, data)],
+                       capture_output=True, text=True, cwd=ROOT,
+                       env={**os.environ, "TERN_DEVICE": "gpu", "TERN_METAL_LOG": "1", "TERN_GPU_BATCH": "0"})
     assert r.returncode == 0, r.stderr
     assert "tern: iattend_seq" in r.stderr and "tern: iattn_bwd" in r.stderr and "out of range" not in r.stderr
     # and the fused head + loss and the head backward (tern/metal/ihead.metal), without the int64 fallback
@@ -499,3 +511,111 @@ def test_fused_range_errors(tmp_path, qv, av, ev, big, msg):
             assert r.returncode != 0 and msg in r.stderr, (device, r.stderr[-500:])
         if device == "gpu" and av >= 0:  # (a unit out of range: the unfused fallback raises)
             assert "tern: ibitlinear_bwd (mma)" in r.stderr
+
+
+# GPU batches (tests/gpu_batch.tern; tern/rt_gpu_batch.m, tern/metal/iops.metal): every batch-aware builtin
+# queued in one batch == the CPU builtins (TERN_DEVICE=cpu: no batch) == auto == the interpreter, on awkward
+# shapes and (mode 1) extremes: saturating adds and rescales (counts compared), errors at +-(2^31 - 1), zero
+# rows, idot sums clamped at +-2^62, an attention gradient from outside the batch (checked on the CPU);
+# head dim 132 (> 128): attention on the CPU inside the batch (the queued work runs first); the trit update's
+# first step on the CPU, the next two queued. Also under TERN_GC_STRESS=1 (every queued operand stays alive).
+BATCH_SHAPES = [((67, 40, 4, 52), 77, 0), ((131, 100, 5, 70), 130, 1), ((40, 64, 4, 176), 5, 1),
+                ((67, 1056, 8, 64), 70, 0), ((67, 40, 4, 52), 33, 1)]
+
+
+@pytest.fixture(scope="module")
+def batch_exe(tmp_path_factory):
+    src = ROOT / "tests" / "gpu_batch.tern"
+    exe = tmp_path_factory.mktemp("batch") / "batch"
+    build(src.read_text(), str(exe), str(src))
+    return exe
+
+
+@pytest.mark.parametrize("dims,T,mode", BATCH_SHAPES)
+def test_gpu_batch_bit_exact(batch_exe, tmp_path, dims, T, mode):
+    vocab, dim, heads, ffn = dims
+    np.savez(tmp_path / "m.npz", **I.init_model(vocab, dim, 1, heads, ffn, seed=T))
+    args = (tmp_path / "m.npz", T, mode)
+    cpu, _ = run(batch_exe, *args, TERN_DEVICE="cpu")
+    assert cpu.startswith("iadd ") and cpu.count("\n") > 40, cpu
+    assert mode == 0 or int(cpu.splitlines()[-1].split()[-1]) > 0  # saturations counted
+    gpu, log = run(batch_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
+    assert gpu == cpu
+    n_ops = [int(line.split()[4]) for line in log.splitlines() if "GPU batch of" in line]
+    assert max(n_ops) >= 25, log  # the forward (and more) in one batch
+    assert run(batch_exe, *args, TERN_DEVICE="auto")[0] == cpu
+    if mode == 1:
+        assert run(batch_exe, *args, TERN_DEVICE="gpu", TERN_GC_STRESS="1")[0] == cpu
+    if T * dim <= 13000:
+        assert interp(ROOT / "tests" / "gpu_batch.tern", *args) == cpu
+
+
+BATCH_ERR = """let M = load_imodel("{m}")
+let L = M.layers[0]
+let D = len(M.norm)
+let F = len(L.mlp_subln)
+let H = M.n_heads
+let V = len(iembed_get(M).b)
+let T = 40
+let x = ints_zeros(T * D)
+parallel for i in 0..T * D {{ x[i] = 3000000 - i * 1000 }}
+let e = ints_zeros(T * F)
+parallel for i in 0..T * F {{ e[i] = 1000 + i }}
+let h2 = inorm_seq(x, L.attn_norm)
+let bad = ints_zeros(T * D)
+let DD = ints_zeros(4)
+let FL = ints_zeros(2)
+let st = train_state(L.gate.w, 5)
+let G1 = ints_zeros(F * D)
+trit_update(L.gate.w, st, G1, 1000, 100)
+let aa = ints_zeros(T)
+let dl = ints_zeros(T * V)
+let tgt = ints_zeros(T)
+{setup}
+gpu_batch_begin()
+let h = inorm_seq(x, L.attn_norm)
+let y = iaddc(ibitlinear_seq(L.q, h), x)
+{fault}
+let w = iaddc(y, ints_zeros(3))
+gpu_batch_end()
+print(len(w))
+"""
+
+
+@pytest.mark.parametrize("setup,fault,msg", [
+    ("", "", "iaddc: lengths"),
+    ("h2.a[3] = 1125899906842624", "let f = ibitlinear_seq(L.q, h2)", "irescale: multiplier out of range"),
+    ("bad[5] = 2147483649", "idot_into(DD, 0, bad, x, 0)", "idot: values must be within +-2^31"),
+    ("G1[7] = 1099511627776", "trit_update_into(L.gate.w, st, G1, 1000, 100, FL, 0)",
+     "trit_update: gradient must fit int32"),
+    ("G1[7] = 1099511627776", "trit_update_into(L.gate.w, st, G1, 0 - 5, 100, FL, 0)",  # the GPU's flag first
+     "trit_update: gradient must fit int32"),
+    ("", "trit_update_into(L.gate.w, st, G1, 0 - 5, 100, FL, 0)", "trit_update: eta must be in [0, 2^31)"),
+    ("aa[2] = 33554432", "let hb = ihead_bwd(M, h2.q, aa, dl)", "ihead_bwd: unit a must be in [0, 2^24)"),
+    ("dl[9] = 2147483648", "let hb = ihead_bwd(M, h2.q, h2.a, dl)", "ihead_bwd: unit a must be in [0, 2^24)"),
+    ("bad[4] = 40000", "let A = iattend_seq(bad, bad, bad, D, T, H)", "iattend_seq: q, k, v must be int16 (Q11)"),
+    ("h2.q[1] = 200", "let lo = ihead_loss(M, h2, tgt)", "ihead_loss: activations must be int8"),
+    ("e[3] = 2147483648", "let G = ibitlinear_bwd(L.gate, e, h2, 7, 8, 1, ints_zeros(0))",
+     "iqerr8: errors must fit int32"),
+])
+def test_gpu_batch_errors(tmp_path, setup, fault, msg):
+    """Range errors of queued ops: raised at the sync with the CPU's message, at the op's position, before any
+    later error (the iaddc length error after them), and the GPU's flag before a later CPU check of the
+    same op."""
+    np.savez(tmp_path / "m.npz", **I.init_model(67, 40, 1, 4, 52, seed=1))
+    src = tmp_path / "e.tern"
+    src.write_text(BATCH_ERR.format(m=tmp_path / "m.npz", setup=setup, fault=fault))
+    exe = tmp_path / "e"
+    build(src.read_text(), str(exe), str(src))
+    line = 26 if fault else 27
+    want = None
+    for device in ("cpu", "gpu", "auto"):
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "TERN_DEVICE": device})
+        assert r.returncode != 0 and r.stdout == "", (device, r.stdout, r.stderr)
+        err = r.stderr.strip().splitlines()[-1]
+        assert err.startswith(f"error: {line}:") and msg in err, (device, err)
+        assert want is None or err == want, (device, err, want)
+        want = err
+    with pytest.raises(TernError) as ei:
+        interp(src)
+    assert msg in str(ei.value) and ei.value.pos[0] == line

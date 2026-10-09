@@ -346,6 +346,8 @@ HINTS = [
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
                                                        "clamp k first (`min(k, 63)`)."),
+    (r"GPU batch: command failed", "the GPU rejected the queued work (out of memory, or a GPU fault); retry with "
+                                   "TERN_GPU_BATCH=0 / TERN_DEVICE=cpu, and TERN_METAL_LOG=1 to see the batch sizes."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "
                                                        "end in `return expr`: add a final `return` after the last if / while."),
     (r"non-finite float to int", "int() of inf or nan (float division by zero gives inf / nan): check with "

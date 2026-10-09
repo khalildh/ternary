@@ -32,14 +32,18 @@ struct gemm_params {
 
 constant constexpr uint BM = 64, BN = 64, BK = 16;
 
-template <typename TB, typename V, typename ACC, bool SCALE>
+// GUARD: in a GPU batch the int64 products queued after ihead_bwd's float-split kernels run only when
+// those flagged a term too wide for them (bit 0 of `guard`), replacing their result
+template <typename TB, typename V, typename ACC, bool SCALE, bool GUARD>
 kernel void gemm(device const long *A [[buffer(0)]],
                  device const TB *B [[buffer(1)]],
                  device long *C [[buffer(2)]],
                  constant gemm_params &p [[buffer(3)]],
                  device const long *S [[buffer(4)]],
+                 device const uint *guard [[buffer(5)]],
                  uint2 tg [[threadgroup_position_in_grid]],
                  uint tid [[thread_index_in_threadgroup]]) {
+    if (GUARD && !(guard[0] & 1u)) return;
     threadgroup V As[BK][BM + 1];
     threadgroup V Bs[BK][BN + 1];
     const uint m0 = tg.y * BM, n0 = tg.x * BN;
@@ -89,11 +93,13 @@ kernel void gemm(device const long *A [[buffer(0)]],
     }
 }
 
-#define GEMM(name, TB, V, ACC, SC)                                                                          \
-    template [[host_name(name)]] kernel void gemm<TB, V, ACC, SC>(device const long *, device const TB *, \
-                                                                  device long *, constant gemm_params &,  \
-                                                                  device const long *, uint2, uint);
-GEMM("gemm_i8", long, char, int, false)
-GEMM("gemm_i8_b8", char, char, int, false)
-GEMM("gemm_s_b8", char, long, long, true)
-GEMM("gemm_s", long, long, long, true)
+#define GEMM(name, TB, V, ACC, SC, G)                                                                         \
+    template [[host_name(name)]] kernel void gemm<TB, V, ACC, SC, G>(device const long *, device const TB *, \
+                                                                     device long *, constant gemm_params &,  \
+                                                                     device const long *, device const uint *, uint2, uint);
+GEMM("gemm_i8", long, char, int, false, false)
+GEMM("gemm_i8_b8", char, char, int, false, false)
+GEMM("gemm_s_b8", char, long, long, true, false)
+GEMM("gemm_s", long, long, long, true, false)
+GEMM("gemm_s_b8_g", char, long, long, true, true)
+GEMM("gemm_s_g", long, long, long, true, true)

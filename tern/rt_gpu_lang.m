@@ -226,7 +226,10 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
     return failed;
 }
 
+void rt_batch_sync(void);  // tern/rt_gpu_batch.m: a GPU batch's queued work first
+
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
+    rt_batch_sync();
     rt_par_check_alias(desc, ctx);
     if (hi <= lo) return;
     uint64_t n = (uint64_t)hi - (uint64_t)lo;

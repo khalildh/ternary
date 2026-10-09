@@ -373,6 +373,9 @@ class Checker(TTY.TensorChecker):
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
         "outer_acc8": ([INTS, INTS, INT], INTS), "train_state": ([TRITS, INT], TSTATE),
         "trit_update": ([TRITS, TSTATE, INTS, INT, INT], INT),
+        "trit_update_into": ([TRITS, TSTATE, INTS, INT, INT, INTS, INT], UNIT),
+        # GPU batches (tern/rt_gpu_batch.m): queue the batch-aware builtins into one command buffer
+        "gpu_batch_begin": ([], UNIT), "gpu_batch_end": ([], UNIT),
         "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
         "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
         "train_bench": ([INT, INT, INT, INT, INT], INT),
@@ -402,6 +405,7 @@ class Checker(TTY.TensorChecker):
         "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
         # float-free trainer support (tern/rt_int_step.c, tern/intops_step.py); each lowers to `bl _rt_<name>`
         "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
+        "idot_into": ([INTS, INT, INTS, INTS, INT], UNIT),
         "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
         "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
         "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
@@ -4309,8 +4313,9 @@ def tvec_borrows(prog, checker):
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
+RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
-            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
+            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 CFLAGS = ["-O2"]
