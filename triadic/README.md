@@ -15,6 +15,7 @@ uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 sr,trit 3
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 delta,plain+delta
 uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,trit9-s,srq,srsparse
 uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
+uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 ```
 
 Logs of the runs below: `results/`. Everything is one seed, 300 queries per cell: treat
@@ -207,7 +208,39 @@ Own-fact exact recall:
 - **srsparse** (correct only |error| > 0.5) is nearly as good with ~1000× fewer cell updates
   in the last pass, but weaker at s = 2 (0.72) and s = 6 (0.50).
 
+## 8. A trigram language model on TinyStories (`lm_trigram.py`)
+
+x = token t−2, y = token t−1, z = token t, plain counter writes, n = 256, p = 8. Prediction:
+score_v = code_v · read(x, y), P_mem = softmax(β·score/|r| + α·log P_unigram), mixed with the
+count bigram and unigram the same way the count trigram is (weights fit on 5k valid tokens).
+Test: 50k valid tokens, split by whether the (t−2, t−1) context occurred in training. "Learned"
+codes: the float embedding of `runs/lf-best-5m` (val 2.72), randomly projected to 256 dims,
+standardized, top-8 magnitudes with signs (all 8192 distinct). Test loss:
+
+| model | 100k tokens: all / unseen ctx | 1M tokens: all / unseen ctx |
+|---|---|---|
+| unigram counts | 5.88 / 5.67 | 5.82 / 5.75 |
+| bigram counts | 4.30 / 4.98 | 3.85 / 4.75 |
+| trigram counts | **4.17** / 5.14 | **3.54** / 5.15 |
+| memory, random codes + bi/uni | 4.22 / 4.98 | 3.79 / 4.73 |
+| memory, learned codes + bi/uni | 4.25 / 5.01 | 3.83 / 4.67 |
+| memory, learned in / random out + bi/uni | 4.27 / **4.94** | 3.83 / **4.64** |
+
+(Unseen contexts are 20% of the test tokens at 100k, 7% at 1M. Memory alone + unigram: top-1
+0.19–0.23 vs 0.08 for unigram.)
+
+- The memory carries real trigram information but loses to counts, and more so with data
+  (0.05 behind at 100k, 0.25 at 1M; its mixture weight falls 0.20 → 0.10). 1M tokens is ~30×
+  the rated (n/p)³ ≈ 33k random triples: it is saturated.
+- Learned context codes give the best unseen-context loss (4.64 vs 4.75 bigram, 5.15 trigram):
+  a small sign of generalization, but worse overall. Learned output codes blur the prediction.
+- Decoding is a bottleneck: a 256-number read has to separate 8192 tokens. P ∝ max(score, 0)
+  failed outright (mixture weight 0); a softmax over the scores works.
+
 ## Open
+
+- LM: a bigger memory (n = 384–512), delta / trit9-s passes instead of plain counts,
+  learned output decoding.
 
 - One seed per cell so far; replicate trit9-s and float delta at s = 6.
 - Per-plane scale instead of 9-level cells.
