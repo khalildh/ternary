@@ -31,6 +31,7 @@ def l2norm(x):
     return x / mx.sqrt(mx.sum(x * x, axis=-1, keepdims=True) + 1e-6)
 
 
+C_INIT = 1.0   # scale of the triadic FFN cube at init (0: the layer starts as a no-op)
 THRESH = 0.0   # > 0: ternarize by threshold (|x| > THRESH · rms(x)) instead of top-p
 
 
@@ -96,13 +97,16 @@ class TriadicMemory(nn.Module):
         self.o_proj.weight = mx.random.normal(self.o_proj.weight.shape) * out_std
         self.o_norm = nn.RMSNorm(self.dh, eps=EPS)
 
-    def __call__(self, x, alpha=1.0):
+    def __call__(self, x, alpha=1.0, tc=None):
         B, T, D = x.shape
         prev = mx.concatenate([mx.zeros((B, 1, D), x.dtype), x[:, :-1]], axis=1)          # token t−1
         heads = lambda a, e: a.reshape(B, T, self.h, e).transpose(0, 2, 1, 3)
         code = ((lambda a: sparse_ternary(a, self.tern_p, alpha)) if self.tern_p else l2norm)
-        kx, qx = code(heads(self.x_proj(x), self.dk)), code(heads(self.qx_proj(x), self.dk))
-        ky, qy = code(heads(self.y_proj(prev), self.dk)), code(heads(self.qy_proj(prev), self.dk))
+        qx, qy = code(heads(self.qx_proj(x), self.dk)), code(heads(self.qy_proj(prev), self.dk))
+        if tc is not None and tc["use"] in ("both", "mix"):     # write keys = the learned codes of tokens t and t−1 (per head, already coded)
+            kx, ky = heads(tc["kx"], self.dk), heads(tc["ky"], self.dk)
+        else:
+            kx, ky = code(heads(self.x_proj(x), self.dk)), code(heads(self.y_proj(prev), self.dk))
         v = heads(self.v_proj(x), self.dh)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]
         S = mx.zeros((B, self.h, self.dk, self.dk, self.dh), dtype=x.dtype)
@@ -125,11 +129,12 @@ class TriadicFFN(nn.Module):
         d = cfg.dim
         self.dk, self.tern = dk, tern
         self.x_proj, self.y_proj = nn.Linear(d, dk, bias=False), nn.Linear(d, dk, bias=False)
-        self.C = mx.random.normal((dk * dk, d)) * out_std
+        self.C = mx.random.normal((dk * dk, d)) * out_std * C_INIT
 
-    def __call__(self, h, alpha=1.0):
+    def __call__(self, h, alpha=1.0, tc=None):
         code = (lambda a: sparse_ternary(a, 0, alpha)) if self.tern else l2norm
-        x, y = code(self.x_proj(h)), code(self.y_proj(h))                 # B,T,dk
+        x = tc["f"] if tc is not None and tc["use"] in ("both", "ffn") else code(self.x_proj(h))           # learned token code, or projection
+        y = code(self.y_proj(h))                                           # B,T,dk
         xy = (x[..., :, None] * y[..., None, :]).reshape(*h.shape[:-1], self.dk * self.dk)
         return math.sqrt(h.shape[-1]) * (xy @ self.C)                       # B·T·dk² intermediate
 
@@ -147,17 +152,26 @@ class Block(nn.Module):
         self.mlp = MLP(cfg, mx.float32, out_std) if ffn == "mlp" else TriadicFFN(cfg, out_std, ffn_dk, ffn == "tri-tern")
         self.ffn = ffn
 
-    def __call__(self, x, alpha=1.0):
+    def __call__(self, x, alpha=1.0, tc=None):
         h = self.attn_norm(x)
-        x = x + (self.attn(h) if self.mixer == "attn" else self.attn(h, alpha))
+        if self.mixer == "attn": x = x + self.attn(h)
+        elif self.mixer.startswith("tri"): x = x + self.attn(h, alpha, tc)
+        else: x = x + self.attn(h, alpha)
         h = self.mlp_norm(x)
-        return x + (self.mlp(h) if self.ffn == "mlp" else self.mlp(h, alpha))
+        return x + (self.mlp(h) if self.ffn == "mlp" else self.mlp(h, alpha, tc))
 
 
 class LM(nn.Module):
-    def __init__(self, cfg, mixer, tern_p, dk=16, ffn="mlp", ffn_dk=40):
+    def __init__(self, cfg, mixer, tern_p, dk=16, ffn="mlp", ffn_dk=40, token_codes=False):
         super().__init__()
         out_std = 0.02 / math.sqrt(2 * cfg.n_layers)
+        self.token_codes = token_codes
+        if token_codes:        # one learned code per token per role, shared by all layers
+            V = cfg.vocab_size
+            self.code_kx = mx.random.normal((V, cfg.n_heads * dk)) * 0.02   # embedding-sized, so Adam moves them
+            self.code_ky = mx.random.normal((V, cfg.n_heads * dk)) * 0.02   # embedding-sized, so Adam moves them
+            self.code_f = mx.random.normal((V, ffn_dk)) * 0.02
+            self.heads, self.dk = cfg.n_heads, dk
         self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
         self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
         self.layers = [Block(cfg, mixer, out_std, tern_p, dk, ffn, ffn_dk) for _ in range(cfg.n_layers)]
@@ -165,8 +179,15 @@ class LM(nn.Module):
 
     def __call__(self, tokens, alpha=1.0):
         x = self.embed(tokens)
+        tc = None
+        if self.token_codes:   # ternary (with --thresh) or float codes, per head for the mixer keys
+            code = (lambda a: sparse_ternary(a, 0, alpha)) if THRESH > 0 else l2norm
+            per_head = lambda tab: code(tab[tokens].reshape(*tokens.shape, self.heads, self.dk)).reshape(*tokens.shape, -1)
+            kx, ky = per_head(self.code_kx), per_head(self.code_ky)
+            ky = mx.concatenate([mx.zeros_like(ky[:, :1]), ky[:, :-1]], axis=1)          # code of token t−1
+            tc = {"kx": kx, "ky": ky, "f": code(self.code_f[tokens]), "use": self.token_codes}
         for layer in self.layers:
-            x = layer(x, alpha)
+            x = layer(x, alpha, tc)
         return self.norm(x) @ self.embed.weight.T
 
 
@@ -183,6 +204,9 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--tern-p", type=int, default=8, help="active positions per head for delta-tern")
     ap.add_argument("--ffn", default="mlp", choices=["mlp", "tri", "tri-tern"], help="MLP or a slow triadic memory")
+    ap.add_argument("--token-codes", nargs="?", const="both", default="", choices=["", "both", "mix", "ffn"],
+                    help="tri mixer / tri FFN: write keys / FFN x are learned per-token code tables (ternary with --thresh)")
+    ap.add_argument("--ffn-c-init", type=float, default=1.0, help="init scale of the triadic FFN cube (0 = start as a no-op)")
     ap.add_argument("--ffn-dk", type=int, default=40, help="code size per axis of the triadic FFN")
     ap.add_argument("--mem-gb", type=float, default=4.0, help="hard cap on MLX memory")
     ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
@@ -194,14 +218,14 @@ def main():
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
-    global THRESH
-    THRESH = a.thresh
+    global THRESH, C_INIT
+    THRESH, C_INIT = a.thresh, a.ffn_c_init
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
                       ffn_dim=int(a.dim * 8 / 3) // 32 * 32, compute_dtype="float32")
     mx.random.seed(a.seed)
-    model = LM(cfg, a.mixer, a.tern_p, a.dk, a.ffn, a.ffn_dk)
+    model = LM(cfg, a.mixer, a.tern_p, a.dk, a.ffn, a.ffn_dk, a.token_codes)
     mx.eval(model.parameters())
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
     steps = math.ceil(a.tokens / (a.batch_size * a.seq_len))
@@ -234,7 +258,7 @@ def main():
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} ffn={a.ffn} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT mixer={a.mixer} ffn={a.ffn} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
 

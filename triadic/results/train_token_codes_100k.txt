@@ -1,0 +1,10 @@
+RESULT mixer=tri-tern ffn=tri-tern token_codes=True params=4.74M peak=4.12GB seed=0 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=8.1297 time=65s
+RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=7.2333 time=49s
+RESULT mixer=tri-tern ffn=tri-tern token_codes=True params=4.74M peak=4.12GB seed=1 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=8.0039 time=52s
+RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=7.0957 time=36s
+# diagnosis runs, seed 0, tri mixer + tri FFN, float codes, lr 1e-3 (train loss at step 10 / val)
+# token codes nowhere:        7.75 / 5.85
+# token codes in mixer only:  7.67 / 5.88   (peak 4.07 GB)
+# token codes in FFN only:    8.90 / 6.97   (peak 2.67 GB)
+# FFN only, cube C init 0:    8.92 / 7.43
+# tables init std 0.02 (was 1): FFN only 8.90 / 6.67, both 8.87 / 7.24

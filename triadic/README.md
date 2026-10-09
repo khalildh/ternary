@@ -380,6 +380,31 @@ run. Val loss, seeds 0 / 1:
   triadic FFN does not help it. Candidates: codes from the same token instead of t and t − 1,
   larger codes (dk 24–32), more training.
 
+## 15. Learned per-token code tables (`--token-codes`)
+
+Instead of computing the codes from the token vector by a projection, one learned code per token
+per role (tables shared by all layers): the triadic mixer's write keys for tokens t and t − 1, and
+the triadic FFN's x axis. 4.74M params (tables 1.4M), peak 4.1 GB (2.7 GB without mixer tables).
+All-triadic model, 100k tokens, lr 1e-3, val loss:
+
+| token codes | seed 0 | seed 1 |
+|---|---|---|
+| none (section 14) | 5.85 | 5.90 |
+| none, ternary codes (section 14) | 5.89 | 5.89 |
+| both, float | 7.23 | 7.10 |
+| both, ternary | 8.13 | 8.00 |
+
+Diagnosis (seed 0, float; train loss at step 10 / val): none 7.75 / 5.85; mixer only 7.67 / 5.88;
+FFN only 8.90 / 6.97; FFN only with the cube started at 0: 8.92 / 7.43; tables initialized at
+std 0.02 instead of 1: FFN only 6.67, both 7.24.
+
+- Token codes for the **mixer's write keys work** (5.88, level with projections).
+- Token codes in the **FFN break early learning** (near-uniform loss at step 10), and neither a
+  zero-initialized cube nor embedding-sized tables fixes it. First-step gradient norms are normal
+  (5.0 vs 7.0), so it is not clipping. Likely: projected codes inherit the structure the tied
+  embedding learns quickly through the output head; separate tables get no such signal.
+  Untested fix: take the FFN's token code from the (tied) embedding itself, ternarized.
+
 ## Open
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
