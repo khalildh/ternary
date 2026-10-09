@@ -76,7 +76,7 @@ fn bwd(TL: I.TLin, B, dy: tensor[int32, 2], hh: I.Norm, ctr) -> tensor[int64, 2]
         let G = tgpu_bitlinear_bwd(B, dy, hh.q64, hh.a, 4294967297, ctr, 1, NONE64)
         if len(G.dx) > 0 { return G.dx }
     }
-    let (d, gw) = I.lin_bwd(TL, B, dy, hh, 4294967297, ctr)
+    let (d, gw) = I.lin_bwd(TL, dy, hh, 4294967297, ctr)
     return cast(d, "int64")
 }
 let e8 = fill(N * F, 9, 255, 128)

@@ -145,7 +145,7 @@ fn lin(TL: I.TLin, B, dy: tensor[int32, 2], h: I.Norm, ctr, prev: tensor[int64, 
             return G.dx
         }
     }
-    let (d, gw) = I.lin_bwd(TL, B, dy, h, seed, ctr)
+    let (d, gw) = I.lin_bwd(TL, dy, h, seed, ctr)
     push(dWs, to_ints(reshape(gw, [-1])))
     if len(prev) > 0 { return cast(I.addc(I.sat32(prev), d), "int64") }
     return cast(d, "int64")

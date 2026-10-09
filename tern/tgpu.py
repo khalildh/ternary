@@ -90,6 +90,8 @@ def _weights(L):
     w = L.fields.get("w") if isinstance(L, Record) else None
     if not isinstance(w, TritMatrix):
         raise TernError("tgpu: expected an integer BitLinear (load_imodel)")
+    if w.arr is not None:  # shared with a ptrit tensor, which tern code may have changed
+        return w.arr
     W = getattr(w, "_dense", None)
     if W is None:
         W = w._dense = dense(w)

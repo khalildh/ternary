@@ -42,7 +42,6 @@ let DOT_MAX = 4611686018427387904        # 2^62: idot's clamp
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"   # try the fused GPU primitives
 let NONE1 = zeros("int64", [0])
 let BATCH = GPU & env("TERN_GPU_BATCH") != "0"   # the trainer runs each step as one GPU batch
-let NOTRITS = zeros("trit", [0, 0])
 
 # ---------------------------------------------------------------- scalar and small helpers
 
@@ -95,26 +94,20 @@ fn fits(t, lo, hi, what) {   # a table stored narrow must hold its values exactl
 
 # ---------------------------------------------------------------- the model as tensors
 
-type TLin = { w: tensor[trit, 2], scale: int, shift: int, bits: int }
+type TLin = { w: tensor[ptrit, 2], scale: int, shift: int, bits: int }
 type TLayer = { attn_norm: tensor[int64, 1], q: TLin, k: TLin, v: TLin, o: TLin, attn_subln: tensor[int64, 1],
                 mlp_norm: tensor[int64, 1], gate: TLin, up: TLin, down: TLin, mlp_subln: tensor[int64, 1] }
 type TModel = { E8: tensor[int8, 2], ES: tensor[int64, 1], norm: tensor[int64, 1], layers: list[TLayer],
                 silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3], H: int, D: int }
 
-# a BitLinear of the builtin model (load_imodel): its trits + its integers (dx = q W reads W through a
-# column-major copy, made where the CPU computes it, so the GPU path never builds it).
-# bits is the output width of docs/integer_spec.md (16: q k v gate up, int16 Q11; 32: o down, int32 Q16).
-# In GPU batches the kernels read the builtin model's packed trits, so w is decoded only if a CPU fallback
-# needs it (wt).
+# a BitLinear of the builtin model (load_imodel): its trits as a ptrit tensor over the model's own kernel-layout
+# storage (packed: no copy, so the trit update's in-place writes are seen at once) + its integers. `@` on it runs
+# the table-lookup kernels for few rows and SDOT on a decoded copy for batches (tern/rt_tensor.c pk_matmul).
+# bits is the output width of docs/integer_spec.md (16: q k v gate up, int16 Q11; 32: o down, int32 Q16)
 fn lin(L, bits) -> TLin {
     if L.bits != bits { panic(format("int_tensor: a BitLinear with {}-bit outputs, expected {}", L.bits, bits)) }
-    if BATCH { return TLin { w: NOTRITS, scale: L.scale, shift: L.shift, bits: L.bits } }
-    return TLin { w: tensor_of(L.w), scale: L.scale, shift: L.shift, bits: L.bits }
-}
-# the trits of L, the tensor view of the builtin BitLinear B
-fn wt(L: TLin, B) -> tensor[trit, 2] {
-    if len(L.w) > 0 { return L.w }
-    return tensor_of(B.w)
+    let w = packed(L.w)
+    return TLin { w: w, scale: L.scale, shift: L.shift, bits: L.bits }
 }
 
 # The tensor view of the builtin model M; the embedding as iembed_get(M) gives it (int8 values eq, Q32 row
@@ -214,7 +207,7 @@ fn bitlinear16(L: TLin, B, h: Norm) -> tensor[int16, 2] {   # B: the same BitLin
         if len(y) > 0 { return y }
     }
     let m = pow2(L.bits - 1)
-    return cast(clamp(rshr(cast(cast(h.q @ transpose(wt(L, B)), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
+    return cast(clamp(rshr(cast(cast(h.q @ transpose(L.w), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
                 "int16")
 }
 # sat32(x + BitLinear(h)): the residual add of the o / down projections, one pass
@@ -225,7 +218,7 @@ fn residual(x: tensor[int32, 2], L: TLin, B, h: Norm) -> tensor[int32, 2] {
     }
     let m = pow2(L.bits - 1)
     return cast(cast(x, "int64") +
-                clamp(rshr(cast(cast(h.q @ transpose(wt(L, B)), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
+                clamp(rshr(cast(cast(h.q @ transpose(L.w), "int32"), "int64") * col(h.a * L.scale), L.shift), -m, m - 1),
                 "int32")
 }
 
@@ -581,10 +574,10 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
 }
 
 # the int8 BitLinear backward: dx with the weights before the update, and the int8 x int8 weight
-# gradient G (out, in) for trit_update (int64: |G| <= 127^2 N)
-fn lin_bwd(L: TLin, B, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
+# gradient G (out, in) for the trit update (int64: |G| <= 127^2 N)
+fn lin_bwd(L: TLin, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
     let (qe, m) = qerr8(dy, seed, ctr + 1)
-    let dx = err_rescale(cast(qe @ transpose(contiguous(transpose(wt(L, B)))), "int32"), m, L.scale)
+    let dx = err_rescale(cast(qe @ L.w, "int32"), m, L.scale)
     let qw = qerr8w(dy, h.a, seed, ctr)
     return (dx, contiguous(transpose(qw)) @ transpose(contiguous(transpose(h.q))))
 }

@@ -69,6 +69,9 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   elementwise comparisons are functions `lt le gt ge eq ne` → a 0/1 trit mask, for `where(m, a, b)`
   (or `tsum(cast(m, "int64"))` to count). Also `isqrt`, `bitlen`, `iexp` (Q16 ≤ 0 → Q30),
   `scatter_add(t, idx, src)` (adjoint of `take`), `rand32([shape], seed, ctr)` (the trainer's PRNG).
+  `ptrit`: trits packed in the matmul kernels' layout (rank 1-2; `cast(t, "ptrit")`, `packed(w)` shares a
+  `trits` value's storage): `@` runs the BitLinear kernels on it as it is, index / slice / transpose are views,
+  `assign(dst, src)` writes in place; every other op reads it as a trit copy and returns trit tensors.
   Sums beyond int64 (e.g. of int32 squares): `tsum(cast(x, "int128"))` (exact, one fused pass), then
   int128 arithmetic (`+ - * floordiv shl rshr isqrt bitlen` compare / `where`) and `cast(.., "int64")`
   once it fits; int128 elements read as ints wrap to 40 trits, and int128 has no `@` / floats / files.

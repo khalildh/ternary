@@ -32,6 +32,8 @@ def dense(w):
     """A TritMatrix as an int8 array."""
     if not isinstance(w, TritMatrix):
         raise TernError("expected trits")
+    if w.arr is not None:  # shared with a ptrit tensor (tern/tensors.py)
+        return w.arr.copy()
     rows, cols = w.shape
     nbytes = (cols + 7) // 8
 
@@ -46,6 +48,9 @@ def dense(w):
 
 def set_dense(w, d):
     """Overwrite a TritMatrix in place (trit_update mutates its weights)."""
+    if w.arr is not None:  # shared with a ptrit tensor: the tensor sees the update
+        w.arr[...] = d
+        return
     w.rows[:] = [(_mask(r == 1), _mask(r == -1)) for r in d]
     w.__dict__.pop("_dense", None)  # dense caches (tern/tgpu.py) are stale now
 
