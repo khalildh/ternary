@@ -281,3 +281,55 @@ def test_trit_update_errors(monkeypatch):
     ]:
         out, code = interpret(head + body)
         assert code == 1 and msg in out, out
+
+
+# ---------------------------------------------------------------- the integer model as tensors (examples/imodel_tensor.tern)
+
+IM_PROG = """
+import imodel_tensor as IM
+
+let a = args()
+let M = IM.load(a[0])
+let B = load_imodel(a[0])
+let L = M.layers[1]
+let x = cast(floordiv(rand32([shape(L.down.w)[1]], 3, 1), 16843009) - 128, "int8")
+print(len(M.layers), M.n_heads, shape(L.down.w), L.down.scale, L.down.shift, L.down.bits, shape(M.embed_q), len(M.silu))
+print(L.down.w @ x == tensor_of(matvec(B.layers[1].down.w, to_ints(x))))
+if len(a) > 1 {
+    IM.save(a[1], M)
+    IM.save(a[2], IM.of_builtin(B))
+    save_imodel(a[3], B)
+}
+"""
+
+
+def _imodel(tmp_path):
+    from tern import intref as R
+    from test_int_forward import random_float_model
+    np = pytest.importorskip("numpy")
+    m = R.quantize_model(random_float_model(4, vocab=37, dim=32, heads=2, ffn=67))
+    np.savez(tmp_path / "m.npz", **m)
+    return tmp_path / "m.npz"
+
+
+@native
+def test_imodel_tensor_load_save(tmp_path, monkeypatch):
+    """load in tern (ptrit weights) == load_imodel; save in tern == save_imodel's arrays, interpreted (load) and
+    compiled (load and save)"""
+    from phase2.check_train_int import compare_models
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    path = _imodel(tmp_path)
+    (tmp_path / "im.tern").write_text(IM_PROG)
+    r = subprocess.run([os.sys.executable, "-m", "tern", str(tmp_path / "im.tern"), str(path)], capture_output=True,
+                       text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    build(IM_PROG, tmp_path / "im", str(tmp_path / "im.tern"))
+    outs = [tmp_path / f"o{i}.npz" for i in range(3)]
+    c = subprocess.run([str(tmp_path / "im"), str(path), *map(str, outs)], capture_output=True, text=True, timeout=120)
+    assert c.returncode == 0, c.stderr
+    assert c.stdout == r.stdout and r.stdout.splitlines()[1] == "true", (r.stdout, c.stdout)
+    for o in outs[:2]:
+        bad, n = compare_models(o, outs[2])
+        assert not bad and n == 71, bad
+        bad, _ = compare_models(o, path)
+        assert not bad
