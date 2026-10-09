@@ -1257,6 +1257,30 @@ int64_t rt_t_eq(const tensor_t *a, const tensor_t *b) {
 
 // ---------------------------------------------------------------- conversions with other values
 
+// A packed trit matrix (tern/rt.c layout: idx[(block * groups + g) * 64 + row % 64] is the pattern
+// (t0 + 1) + 3 (t1 + 1) + 9 (t2 + 1) of columns 3g .. 3g + 2) decoded into int8 rows
+typedef struct { const trits_t *w; int8_t *o; int64_t per; } trit_dec_t;
+
+static void trit_dec_item(void *ctx, int64_t it) {
+    static const int8_t DIG[27][3] = {
+        {-1, -1, -1}, {0, -1, -1}, {1, -1, -1}, {-1, 0, -1}, {0, 0, -1}, {1, 0, -1}, {-1, 1, -1}, {0, 1, -1}, {1, 1, -1},
+        {-1, -1, 0},  {0, -1, 0},  {1, -1, 0},  {-1, 0, 0},  {0, 0, 0},  {1, 0, 0},  {-1, 1, 0},  {0, 1, 0},  {1, 1, 0},
+        {-1, -1, 1},  {0, -1, 1},  {1, -1, 1},  {-1, 0, 1},  {0, 0, 1},  {1, 0, 1},  {-1, 1, 1},  {0, 1, 1},  {1, 1, 1}};
+    const trit_dec_t *j = ctx;
+    const trits_t *w = j->w;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < w->rows ? r0 + j->per : w->rows, cols = w->cols;
+    for (int64_t r = r0; r < r1; r++) {
+        const uint8_t *src = w->idx + (r / 64) * w->groups * 64 + r % 64;
+        int8_t *o = j->o + r * cols;
+        int64_t c = 0;
+        for (; c + 3 <= cols; c += 3) {
+            const int8_t *d = DIG[src[(c / 3) * 64]];
+            o[c] = d[0], o[c + 1] = d[1], o[c + 2] = d[2];
+        }
+        for (; c < cols; c++) o[c] = DIG[src[(c / 3) * 64]][c % 3];
+    }
+}
+
 tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
     int64_t s[2];
     if (kind == 0) {  // ints
@@ -1273,12 +1297,12 @@ tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
         memcpy(t->data, x->v, sizeof(double) * (size_t)x->len);
         return t;
     }
-    if (kind == 2) {  // trits
+    if (kind == 2) {  // trits: decoded straight from the packed layout, rows split over threads
         const trits_t *w = v;
-        ints_t *d = rt_trits_ints(w);
         s[0] = w->rows, s[1] = w->cols;
         tensor_t *t = t_new(D_TRIT, 2, s, 0);
-        for (int64_t i = 0; i < d->len; i++) ((int8_t *)t->data)[i] = (int8_t)d->v[i];
+        trit_dec_t j = {w, (int8_t *)t->data, 64 * (1 + 65536 / (64 * (w->cols + 1)))};
+        if (w->rows && w->cols) rt_kernel_par((w->rows + j.per - 1) / j.per, w->rows * w->cols, &j, trit_dec_item);
         return t;
     }
     const tvec_t *x = v;  // tvec

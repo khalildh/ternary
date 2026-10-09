@@ -82,23 +82,33 @@ fn fits(t, lo, hi, what) {   # a table stored narrow must hold its values exactl
 
 # ---------------------------------------------------------------- the model as tensors
 
-type TLin = { w: tensor[trit, 2], wt: tensor[trit, 2], scale: int, shift: int, bits: int }
+type TLin = { w: tensor[trit, 2], scale: int, shift: int, bits: int }
 type TLayer = { attn_norm: tensor[int64, 1], q: TLin, k: TLin, v: TLin, o: TLin, attn_subln: tensor[int64, 1],
                 mlp_norm: tensor[int64, 1], gate: TLin, up: TLin, down: TLin, mlp_subln: tensor[int64, 1] }
 type TModel = { E8: tensor[int8, 2], ES: tensor[int64, 1], norm: tensor[int64, 1], layers: list[TLayer],
                 silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3], H: int, D: int }
 
-# a BitLinear of the builtin model (load_imodel): trits (and their transpose, for dx = q W) + its integers.
+# a BitLinear of the builtin model (load_imodel): its trits + its integers (dx = q W reads W through a
+# column-major copy, made where the CPU computes it, so the GPU path never builds it).
 # bits is the output width of docs/integer_spec.md (16: q k v gate up, int16 Q11; 32: o down, int32 Q16)
 fn lin(L, bits) -> TLin {
     if L.bits != bits { panic(format("int_tensor: a BitLinear with {}-bit outputs, expected {}", L.bits, bits)) }
     let w = tensor_of(L.w)
-    return TLin { w: w, wt: contiguous(transpose(w)), scale: L.scale, shift: L.shift, bits: L.bits }
+    return TLin { w: w, scale: L.scale, shift: L.shift, bits: L.bits }
 }
 
 # The tensor view of the builtin model M; the embedding as iembed_get(M) gives it (int8 values eq, Q32 row
 # scales es). The builtin model stays the master copy: its update rules change it in place.
 fn model(M, eq, es) -> TModel {
+    let silu = tensor_of(M.silu)
+    fits(silu, LO16, HI16, "the SiLU table")
+    let D = len(M.norm)
+    return view(M, eq, es, cast(silu, "int16"), silu, reshape(tensor_of(M.rope), [-1, D / M.n_heads / 2, 2]))
+}
+# the view of the trained parameters again (after an update), with TM's constant tables
+fn refresh(TM: TModel, M, eq, es) -> TModel { return view(M, eq, es, TM.silu, TM.silu64, TM.rope) }
+
+fn view(M, eq, es, silu: tensor[int16, 1], silu64: tensor[int64, 1], rope: tensor[int64, 3]) -> TModel {
     let layers = []
     for l in 0..len(M.layers) {
         let L = M.layers[l]
@@ -110,11 +120,8 @@ fn model(M, eq, es) -> TModel {
     let D = len(M.norm)
     let V = len(es)
     if D >= 131072 { panic("int_tensor: the head's int8 dot products need D < 2^17 (int32)") }
-    let silu = tensor_of(M.silu)
-    fits(silu, LO16, HI16, "the SiLU table")
     return TModel { E8: cast(reshape(tensor_of(eq), [V, D]), "int8"), ES: tensor_of(es), norm: tensor_of(M.norm),
-                    layers: layers, silu: cast(silu, "int16"), silu64: silu,
-                    rope: reshape(tensor_of(M.rope), [-1, D / M.n_heads / 2, 2]), H: M.n_heads, D: D }
+                    layers: layers, silu: silu, silu64: silu64, rope: rope, H: M.n_heads, D: D }
 }
 
 # Batch constants: shape, the causal mask (t' <= t), RoPE as whole rows: rc (T, D) the cos of each position
@@ -488,7 +495,7 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
 # gradient G (out, in) for trit_update (int64: |G| <= 127^2 N)
 fn lin_bwd(L: TLin, dy: tensor[int32, 2], h: Norm, seed, ctr) -> (tensor[int32, 2], tensor[int64, 2]) {
     let (qe, m) = qerr8(dy, seed, ctr + 1)
-    let dx = err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
+    let dx = err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
     let qw = qerr8w(dy, h.a, seed, ctr)
     return (dx, contiguous(transpose(qw)) @ transpose(contiguous(transpose(h.q))))
 }

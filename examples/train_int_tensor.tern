@@ -220,7 +220,7 @@ fn lin(i, js, dys: list[tensor[int32, 2]], h: I.Norm, t, eta, gamma) -> tensor[i
                 dxl = d
             } else {
                 let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-                dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
+                dxl = I.err_rescale(cast(qe @ transpose(contiguous(transpose(L.w))), "int32"), m, L.scale)
                 let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                 c = lap(6, c)
                 flips = flips + trit_update_fused(B.w, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
@@ -423,7 +423,7 @@ fn train_step(t) {
         update_params_signsgd(t, sc, dEmb, dgains, dg_final, dots)
     }
     c = lap(9, c)
-    TM = I.model(M, EMB.a, EMB.b)        # the updated trits, embedding, gains and scales
+    TM = I.refresh(TM, M, EMB.a, EMB.b)  # the updated trits, embedding, gains and scales
     lap(10, c)
     print("step", t, loss_sum, N, flips, sat, changed)
 }
