@@ -380,6 +380,7 @@ class Checker(TTY.TensorChecker):
         "iattend_seq": ([INTS, INTS, INTS, INT, INT, INT], "iattn"),
         "iattn_probs": ([INTS, INTS, "iattn", INT, INT, INT], INTS),
         "ihead_seq": (["imodel", "inseq"], INTS), "iloss_seq": ([INTS, INTS], "iloss"),
+        "ihead_loss": (["imodel", "inseq", INTS], "iloss"),
         "save_ragged": ([STR, ListT(INTS)], UNIT),
         # integer backward ops (tern/rt_int_bwd.c, tern/intops_bwd.py); each lowers to `bl _rt_<name>`
         "ice_bwd": ([INTS, INTS, INT], INTS), "ihead_bwd": (["imodel", INTS, INTS, INTS], "igrads"),
@@ -4283,7 +4284,8 @@ CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
 # files a runtime pulls in with #embed / #include, hashed into its cache key
-RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal"))}
+RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
+                RUNTIME_INT_TRAIN_C: [Path(__file__).with_name("rt_ifast.h")]}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 

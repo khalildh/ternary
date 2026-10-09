@@ -1,6 +1,7 @@
 // Exact integer GEMM for the Apple GPU: the non-ternary products of the integer trainer
 // (examples/train_int.tern): the int8 x int8 weight gradient (outer_acc8), and the tied
-// head / embedding products (ihead_seq forward logits, ihead_bwd's dh and dE).
+// head / embedding products (ihead_bwd's dh and dE when its terms are too wide for the float-split
+// kernels of tern/metal/ihead.metal, which also hold the head's forward).
 //
 // Embedded into tern/rt_metal.m (after matmul.metal) and compiled with it at the first GPU call.
 //
