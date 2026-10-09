@@ -163,7 +163,16 @@ run each.
 (Flips: % of trits changed since the previous eval line.) Peak memory 7.69 GB (baseline) vs
 9.50 GB (ternary; this prototype materializes the ternary codes, not optimized).
 
-**Conclusion: the screen's gain was an early-training effect.** Ternary dW leads at step 40 and
+**Correction (noise).** `train_fused` is not bit-reproducible on the GPU (docs/reproducibility.md):
+three identical SR baseline runs at these settings ended at 4.013 / 4.309 / 3.951
+(docs/rounding.md). The 0.30 gap below is therefore within run-to-run noise: ternary dW's 4.310
+equals one of the identical baseline runs. The same applies to the 250k-token screens above (their
+noise was never measured). **Status: inconclusive.** A real answer needs several runs per variant,
+or the comparison on a bit-reproducible trainer (`phase2/train_intparams.py` or tern's integer
+trainer).
+
+**Original conclusion (superseded by the correction above): the screen's gain was an
+early-training effect.** Ternary dW leads at step 40 and
 falls behind by step 80; at 1M tokens it is 0.30 worse, far outside one-seed noise. Spreading
 flips evenly helps while the trits are far from good values and hurts once they need fine
 adjustment: ternary dW keeps flipping 3–6× more trits than the baseline late in training.
