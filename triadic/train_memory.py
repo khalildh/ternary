@@ -227,6 +227,7 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     a = ap.parse_args()
     global THRESH, C_INIT
     THRESH, C_INIT = a.thresh, a.ffn_c_init
@@ -270,6 +271,13 @@ def main():
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
     print(f"RESULT mixer={a.mixer} ffn={a.ffn} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
+
+    if a.save:
+        import json, os
+        os.makedirs(a.save, exist_ok=True)
+        model.save_weights(os.path.join(a.save, "model.safetensors"))
+        with open(os.path.join(a.save, "args.json"), "w") as f:
+            json.dump(vars(a), f, indent=1)
 
 
 if __name__ == "__main__":

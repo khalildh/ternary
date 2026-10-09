@@ -430,6 +430,33 @@ every row is trained at every position. All-triadic model, 100k tokens, seed 0, 
 - Annealing over the whole run matters for ternary codes (5.52 vs 6.10).
 - One seed: run-to-run differences under ~0.15–0.3 are noise.
 
+## 17. Continual learning: writing new stories into the cubes (`continual.py`)
+
+A float all-triadic model (`all-embed`, 100k tokens, saved with `--save`; this retrain gave val
+5.63, the section 16 run 5.28: GPU nondeterminism) gets 20 new stories (5,120 valid tokens it never
+saw), one 256-token sequence per update, 3 passes. Loss on the new stories (learning), the
+original eval slice (forgetting) and other unseen valid text:
+
+| method | step | new stories | original val | other unseen |
+|---|---|---|---|---|
+| before | | 5.59 | 5.63 | 5.61 |
+| cubes only (SGD on C = delta rule) | 1 | 5.05 | 5.57 | 5.54 |
+| cubes only | 3 | 4.85 | 5.57 | 5.55 |
+| cubes only | 10 | 4.85 | 5.60 | 5.59 |
+| cubes + replay | 3 | 5.04 | 5.48 | 5.47 |
+| cubes + replay | 10 | 4.95 | 5.45 | 5.42 |
+| all weights, Adam | 1e-4 | 4.08 | 5.49 | 5.47 |
+| all weights, Adam | 3e-4 | **3.71** | **5.25** | **5.23** |
+| all weights, Adam | 1e-3 | 3.95 | 5.63 | 5.64 |
+
+- Cube-only writes learn the new stories (5.59 → 4.85) without forgetting.
+- But ordinary fine-tuning does better on all three columns. The test cannot show forgetting:
+  the model is undertrained (100k tokens) and the new stories are the same kind of text, so any
+  extra training helps everything. Only the largest fine-tuning lr starts to undo the gain.
+- A real test needs a well-trained model and new material that conflicts with or differs from
+  the old (new facts, another domain), measured on the old material it could overwrite.
+- Peak 0.51 GB; ~30 s per row (the triadic mixer is a Python loop over positions).
+
 ## Open
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
