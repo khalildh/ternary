@@ -1390,7 +1390,32 @@ static void mm_row(const mm_t *j, int64_t it) {  // one output row: (batch, i)
     memset(acc, 0, sizeof(uint64_t) * (size_t)N);
     if (small_int(a->dtype) && small_int(b->dtype) && as_k == 1 && bs_k == 1) {  // int8 dots (SDOT), K contiguous
         const int8_t *x = (const int8_t *)pa;
-        for (int64_t n = 0; n < N; n++) {
+        int64_t n = 0;
+#if defined(__ARM_FEATURE_DOTPROD)
+        for (; bs_n && n + 4 <= N; n += 4) {  // four outputs per pass: x loaded once, one pairwise reduction
+            const int8_t *y0 = (const int8_t *)pb + n * bs_n, *y1 = y0 + bs_n, *y2 = y1 + bs_n, *y3 = y2 + bs_n;
+            int64_t d[4] = {0, 0, 0, 0}, k = 0;
+            while (k < K) {
+                int64_t k1 = K - k > 65536 ? k + 65536 : K;
+                int32x4_t s0 = vdupq_n_s32(0), s1 = s0, s2 = s0, s3 = s0;
+                for (; k + 16 <= k1; k += 16) {
+                    int8x16_t xv = vld1q_s8(x + k);
+                    s0 = vdotq_s32(s0, xv, vld1q_s8(y0 + k));
+                    s1 = vdotq_s32(s1, xv, vld1q_s8(y1 + k));
+                    s2 = vdotq_s32(s2, xv, vld1q_s8(y2 + k));
+                    s3 = vdotq_s32(s3, xv, vld1q_s8(y3 + k));
+                }
+                int32x4_t s = vpaddq_s32(vpaddq_s32(s0, s1), vpaddq_s32(s2, s3));
+                d[0] += vgetq_lane_s32(s, 0), d[1] += vgetq_lane_s32(s, 1), d[2] += vgetq_lane_s32(s, 2), d[3] += vgetq_lane_s32(s, 3);
+                for (; k < k1; k++) {
+                    int64_t xk = x[k];
+                    d[0] += xk * y0[k], d[1] += xk * y1[k], d[2] += xk * y2[k], d[3] += xk * y3[k];
+                }
+            }
+            memcpy((int64_t *)po + n, d, sizeof d);
+        }
+#endif
+        for (; n < N; n++) {
             const int8_t *y = (const int8_t *)pb + n * bs_n;
             int64_t k = 0, dot = 0;
             while (k < K) {  // int32 partial sums of at most 2^16 products (|x y| <= 2^14) cannot overflow
