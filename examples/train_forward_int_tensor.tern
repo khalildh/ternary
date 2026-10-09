@@ -35,7 +35,7 @@ fn keep(h: I.Norm) {
     push(tape, to_ints(h.a))
     push(tape, to_ints(h.rms))
 }
-fn put2(t: tensor[int64, 2]) { push(tape, to_ints(t)) }
+fn put2(t) { push(tape, to_ints(t)) }
 for l in 0..len(F.layers) {
     let Y = F.layers[l]
     put2(Y.x)

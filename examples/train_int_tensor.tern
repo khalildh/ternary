@@ -25,7 +25,9 @@ let M = load_imodel(arg(0, "data/int_train/init.npz"))
 let cfg = load_ints(arg(1, "data/int_train/cfg.npy"))
 let train_path = arg(2, "data/train.bin")
 let valid_path = arg(3, "data/valid.bin")
-let DSILU = tensor_of(load_ints(arg(4, "data/int_train/dsilu.npy")))
+let DSILU0 = tensor_of(load_ints(arg(4, "data/int_train/dsilu.npy")))
+I.fits(DSILU0, I.LO16, I.HI16, "the SiLU' table")
+let DSILU = cast(DSILU0, "int16")
 let out_model = arg(5, "data/int_train/model_out.npz")
 let out_state = arg(6, "data/int_train/state_out.npy")
 
@@ -166,7 +168,7 @@ fn lap(k, t0) {   # add the time since t0 to section k; returns now
 }
 
 # BitLinear (layer i, site j) backward: dx with the weights before the update, then the trit update
-fn lin(i, j, dy: tensor[int64, 2], h: I.Norm, t, eta, gamma) -> tensor[int64, 2] {
+fn lin(i, j, dy: tensor[int32, 2], h: I.Norm, t, eta, gamma) -> tensor[int32, 2] {
     let c = clock_ns()
     let L = tlin_of(TM.layers[i], j)
     let W = lin_of(M.layers[i], j).w
@@ -180,7 +182,7 @@ fn lin(i, j, dy: tensor[int64, 2], h: I.Norm, t, eta, gamma) -> tensor[int64, 2]
         return dxl
     }
     let (qe, m) = I.qerr8(dy, SEED_ERR, ctr + 1)
-    let dxl = I.err_rescale(qe @ transpose(L.wt), m, L.scale)
+    let dxl = I.err_rescale(cast(qe @ transpose(L.wt), "int32"), m, L.scale)
     let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
     c = lap(6, c)
     flips = flips + trit_update_fused(W, states[site], to_trits(tau), to_ints(s), to_ints(h.q), eta, gamma)
@@ -331,7 +333,7 @@ fn train_step(t) {
         let (dgg, g3) = I.norm_bwd(Y.g, L.mlp_subln, dl6)
         dgains[4 * i + 3] = g3
         c = lap(4, c)
-        let (dsg, dup) = I.mul_bwd(take(TM.silu, clamp(Y.gate, I.LO16, I.HI16) + 32768), Y.up, dgg, 11, 11)
+        let (dsg, dup) = I.mul_bwd(I.silu(TM, Y.gate), Y.up, dgg, 11, 11)
         let dgate = I.silu_bwd(Y.gate, dsg, DSILU)
         dots[7 * i + 4] = I.idot(dgate, Y.gate, 16)
         dots[7 * i + 5] = I.idot(dup, Y.up, 16)
@@ -339,12 +341,12 @@ fn train_step(t) {
         let dl4 = lin(i, 4, dgate, Y.h_mlp, t, eta, gamma)
         let dl5 = lin(i, 5, dup, Y.h_mlp, t, eta, gamma)
         c = clock_ns()
-        let dh3 = I.satc(dl4 + dl5)
+        let dh3 = I.addc(dl4, dl5)
         c = lap(8, c)
         let (dxm, g2) = I.norm_bwd(Y.x_mlp, L.mlp_norm, dh3)
         dgains[4 * i + 2] = g2
         c = lap(4, c)
-        dx = I.satc(dx + dxm)
+        dx = I.addc(dx, dxm)
         # attention block
         dots[7 * i + 3] = I.idot(dx, Y.x_mlp, 24) - I.idot(dx, Y.x, 24)
         lap(8, c)
@@ -365,16 +367,16 @@ fn train_step(t) {
         let dl1 = lin(i, 1, dkr, Y.h_attn, t, eta, gamma)
         let dl2 = lin(i, 2, dv, Y.h_attn, t, eta, gamma)
         c = clock_ns()
-        let dh1 = I.satc(I.satc(dl0 + dl1) + dl2)
+        let dh1 = I.addc(I.addc(dl0, dl1), dl2)
         c = lap(8, c)
         let (dxa, g0) = I.norm_bwd(Y.x, L.attn_norm, dh1)
         dgains[4 * i] = g0
         c = lap(4, c)
-        dx = I.satc(dx + dxa)
+        dx = I.addc(dx, dxa)
         c = lap(8, c)
         i = i - 1
     }
-    let dEmb = scatter_add(dE, tok, dx)
+    let dEmb = scatter_add(dE, tok, cast(dx, "int64"))
     let sat = I.sat_count()
     changed = 0
     if PARAMS == 0 {
