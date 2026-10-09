@@ -1,11 +1,13 @@
 # Integer latent-free trit update
 
 The float rule in `phase2/train.py` (`trit_update`, accumulator format `trit2`: levels −4..4,
-threshold at level 2), restated with integers only. It is implemented twice, bit-exactly:
-`tern/trainops.py` (numpy / Python ints, the interpreter's builtins) and `tern/rt_train.c`
+threshold at level 2), restated with integers only. It is implemented three times, bit-exactly:
+`tern/trainops.py` (numpy / Python ints, the interpreter's builtins), `tern/rt_train.c`
 (compiled: `trit_update` from a materialized gradient, `trit_update_fused` straight from the
-gradient kernel's output tiles). `tests/test_train_kernels.py` checks both against a third,
-scalar Python transcription of this page.
+gradient kernel's output tiles) and `examples/trit_update.tern` (tern tensor code on `ptrit` weights and
+int8 accumulators, both modes; the tensor trainer's: tern/README.md "Stage C"). `tests/test_train_kernels.py`
+checks the first two against a scalar Python transcription of this page, tests/test_ptrit.py the tern one
+against the builtins.
 
 ## The float rule being replaced
 

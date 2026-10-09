@@ -46,6 +46,8 @@ def _weights(L):
     if not isinstance(L, Record) or not isinstance(L.fields.get("w"), TritMatrix):
         raise TernError("ibitlinear_seq: expected an integer BitLinear (load_imodel)")
     w = L.fields["w"]
+    if w.arr is not None:  # shared with a ptrit tensor, which tern code may have changed
+        return w.arr
     W = getattr(w, "_dense", None)
     if W is None:
         W = w._dense = dense(w)  # model weights are not mutated by the forward

@@ -54,12 +54,13 @@ trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols);
 int64_t rt_tvec_get(const tvec_t *v, int64_t i);
 
 #define TMAX 6
-enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64, D_I128 };  // D_I128: exact wide sums (wide_* below)
+enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64, D_I128, D_PTRIT };  // D_I128: exact wide sums (wide_* below); D_PTRIT: "packed trits" below
 #define QBASE 32  // qN is QBASE + N
 
 typedef struct {
     int64_t version;  // bumped by every element / row assignment into the buffer
-    trits_t *pk;      // packed copy of a trit matrix view for the matvec kernels (tern/kernels.py)
+    trits_t *pk;      // packed copy of a trit matrix view for the matvec kernels (tern/kernels.py);
+                      // of a ptrit tensor: its storage (the kernel-layout matrix itself)
     const char *pk_data;
     int64_t pk_rows, pk_cols, pk_rs, pk_cs, pk_version;
 } tbuf_t;
@@ -70,6 +71,17 @@ typedef struct {
     tbuf_t *buf;
     int64_t shape[TMAX], stride[TMAX];
 } tensor_t;
+
+// packed trits (ptrit): the section "packed trits" below
+static int pk_whole(const tensor_t *t);
+static tensor_t *pk_row(const tensor_t *t, int64_t i);
+static tensor_t *pk_slice(const tensor_t *t, int64_t lo, int64_t hi);
+static tensor_t *pk_pack(const tensor_t *a, const char *what);
+static void pk_assign(tensor_t *t, const tensor_t *v, const char *what);
+static tensor_t *pk_matmul(const tensor_t **pa, const tensor_t **pb);
+static int64_t pk_elem(const tensor_t *t, int64_t i);
+static void pk_set_elem(tensor_t *t, int64_t i, int64_t v);
+tensor_t *rt_t_unpack(const tensor_t *t);
 
 static char terr[512];
 #define FAIL(...) (snprintf(terr, sizeof terr, __VA_ARGS__), rt_error(terr))
@@ -97,7 +109,7 @@ static int esize(int64_t d) {
 }
 static int64_t dlo(int64_t d) {
     switch (d) {
-        case D_TRIT: return -1;
+        case D_TRIT: case D_PTRIT: return -1;
         case D_I8: return -128;
         case D_I16: return -32768;
         case D_I64: case D_I128: return INT64_MIN;
@@ -106,7 +118,7 @@ static int64_t dlo(int64_t d) {
 }
 static int64_t dhi(int64_t d) {
     switch (d) {
-        case D_TRIT: return 1;
+        case D_TRIT: case D_PTRIT: return 1;
         case D_I8: return 127;
         case D_I16: return 32767;
         case D_I64: case D_I128: return INT64_MAX;
@@ -115,7 +127,7 @@ static int64_t dhi(int64_t d) {
 }
 
 static void dname(int64_t d, char *out) {
-    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64", "int128"};
+    static const char *n[] = {"trit", "int8", "int16", "int32", "int64", "float32", "float64", "int128", "ptrit"};
     if (is_q(d)) sprintf(out, "q%d", qn(d));
     else strcpy(out, n[d]);
 }
@@ -312,6 +324,7 @@ tensor_t *rt_t_zeros(int64_t d, const list_t *shape) {
         s[i] = shape->items[i];
         if (s[i] < 0) FAIL("zeros(): bad dimension %lld", (long long)s[i]);
     }
+    if (d == D_PTRIT) return pk_pack(t_new(D_TRIT, shape->len, s, 1), "zeros()");
     return t_new(d, shape->len, s, 1);
 }
 
@@ -351,6 +364,7 @@ static void list_shape(const list_t *l, int depth, int64_t *shape) {
 }
 
 tensor_t *rt_t_from_list(const list_t *l, int64_t depth, int64_t d, int64_t isf) {
+    if (d == D_PTRIT) return pk_pack(rt_t_from_list(l, depth, D_TRIT, isf), "tensor()");
     int64_t shape[TMAX];
     list_shape(l, (int)depth, shape);
     tensor_t *t = t_new(d, depth, shape, 1);
@@ -679,6 +693,11 @@ static void seg_cast(const ew_t *j, const char **ip, char *opp, int64_t n) {
 static int any_nan(const tensor_t *t);
 
 tensor_t *rt_t_cast(const tensor_t *a, int64_t d) {
+    if (a->dtype == D_PTRIT) {  // decoded (a fresh trit tensor), then cast
+        a = rt_t_unpack(a);
+        if (d == D_TRIT) return (tensor_t *)a;
+    }
+    if (d == D_PTRIT) return pk_pack(a, "cast()");
     if (a->dtype == D_I128 || d == D_I128) {
         wide_check_cast(a->dtype, d);
         return wide(W_CAST, d, "cast()", a, NULL, NULL);
@@ -1459,11 +1478,13 @@ static int64_t elem_slot(const tensor_t *t, const char *p) {
 
 int64_t rt_t_get(const tensor_t *t, int64_t i) {
     check_index(i, t->shape[0]);
+    if (t->dtype == D_PTRIT) return pk_elem(t, i);
     return elem_slot(t, t->data + i * t->stride[0] * esize(t->dtype));
 }
 
 tensor_t *rt_t_row(const tensor_t *t, int64_t i) {
     check_index(i, t->shape[0]);
+    if (t->dtype == D_PTRIT) return pk_row(t, i);
     tensor_t *v = t_view(t);
     v->data = t->data + i * t->stride[0] * esize(t->dtype);
     v->rank = t->rank - 1;
@@ -1475,6 +1496,7 @@ tensor_t *rt_t_row(const tensor_t *t, int64_t i) {
 tensor_t *rt_t_slice(const tensor_t *t, int64_t lo, int64_t hi) {
     if (lo < 0 || lo > hi || hi > t->shape[0])
         FAIL("slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi, (long long)t->shape[0]);
+    if (t->dtype == D_PTRIT) return pk_slice(t, lo, hi);
     tensor_t *v = t_view(t);
     v->data = t->data + lo * t->stride[0] * esize(t->dtype);
     v->shape[0] = hi - lo;
@@ -1485,6 +1507,7 @@ tensor_t *rt_t_slice(const tensor_t *t, int64_t lo, int64_t hi) {
 // t[i] = v (rank 1): v an int (a qN tensor stores it raw, saturating) or raw float bits
 void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
     check_index(i, t->shape[0]);
+    if (t->dtype == D_PTRIT) return pk_set_elem(t, i, v);
     char *p = t->data + i * t->stride[0] * esize(t->dtype);
     if (isf) {
         double x;
@@ -1501,6 +1524,7 @@ void rt_t_set(tensor_t *t, int64_t i, int64_t v, int64_t isf) {
 
 void rt_t_setrow(tensor_t *t, int64_t i, const tensor_t *v) {
     tensor_t *row = rt_t_row(t, i);
+    if (t->dtype == D_PTRIT) return pk_assign(row, rt_t_unpack(v), "row assignment");
     ew_t j = {0};
     int64_t rank, shape[TMAX];
     broadcast_shape(row, v, "row assignment", &rank, shape);
@@ -1638,6 +1662,10 @@ fvec_t *rt_t_to_floats(const tensor_t *t) {
 }
 
 trits_t *rt_t_to_trits(const tensor_t *t) {
+    if (t->dtype == D_PTRIT) {
+        if (pk_whole(t)) return t->buf->pk;  // the matrix itself: shared, as packed(w) is
+        t = rt_t_unpack(t);
+    }
     const tensor_t *c = dense(t);
     return rt_trits_from_i8((const int8_t *)c->data, c->shape[0], c->shape[1]);
 }
@@ -1676,6 +1704,7 @@ static void print_rec(const tensor_t *t, const char *p, int64_t d) {
 void rt_t_print(const tensor_t *t) {
     char name[16], shape[200];
     dname(t->dtype, name);
+    t = rt_t_unpack(t);  // ptrit: its trits
     fmt_shape(shape, sizeof shape, t->shape, t->rank);
     if (t->size > SHOW_MAX) {
         printf("<tensor %s %s>", name, shape);
@@ -1722,6 +1751,277 @@ static tensor_t *from_ints(const ints_t *y, int64_t rank, const int64_t *shape) 
     for (int64_t i = rank - 1; i >= 0; i--) t->shape[i] = shape[i], t->stride[i] = s, s *= shape[i];
     t->size = s;
     return t;
+}
+
+// ---------------------------------------------------------------- packed trits (ptrit)
+//
+// A ptrit tensor stores its trits in the matmul kernels' layout: a trits_t (tern/rt.c, built by the same
+// rules as trits_from), byte idx[((r / 64) * groups + c / 3) * 64 + r % 64] = 13 + t[r][3g] + 3 t[r][3g + 1]
+// + 9 t[r][3g + 2] (rows interleaved in blocks of 64, 3 trits per byte), held in buf->pk; data = pk->idx.
+// So `@` hands the matrix to the T-MAC / NEON / Metal kernels as it is, and the builtins that take trits
+// (to_trits, packed) share it. A tensor is a rank-1 or rank-2 window of that matrix: axis k runs along the
+// matrix rows when stride[k] == PK_ROW, along its columns when PK_COL, starting at matrix element
+// (PK_R0, PK_C0) (the last two stride slots, unused at rank <= 2). Index, slice and transpose are views
+// (generic transpose permutes stride[0..1] and keeps the origin). Every operation that is not layout-aware
+// gets the ptrit operand decoded into a fresh trit tensor first (rt_t_unpack, inserted by the compiler:
+// tern/tensor_types.py PTRIT_AWARE).
+#define PK_ROW 1
+#define PK_COL 2
+#define PK_R0(t) ((t)->stride[TMAX - 2])
+#define PK_C0(t) ((t)->stride[TMAX - 1])
+
+ints_t *rt_matvec_t(const trits_t *w, const ints_t *e);  // tern/rt_train.c: W^T e per token, no repacking
+
+static const int PK_P3[3] = {1, 3, 9};
+static inline uint8_t *pk_byte(const trits_t *w, int64_t r, int64_t c) {
+    return w->idx + ((r >> 6) * w->groups + c / 3) * 64 + (r & 63);
+}
+static inline int pk_digit(const trits_t *w, int64_t r, int64_t c) { return *pk_byte(w, r, c) / PK_P3[c % 3] % 3 - 1; }
+static inline void pk_put(const trits_t *w, int64_t r, int64_t c, int v) {
+    uint8_t *b = pk_byte(w, r, c);
+    *b = (uint8_t)(*b + (v - (*b / PK_P3[c % 3] % 3 - 1)) * PK_P3[c % 3]);
+}
+static inline void pk_at(const tensor_t *t, int64_t i, int64_t j, int64_t *r, int64_t *c) {  // element (i[, j])
+    *r = PK_R0(t), *c = PK_C0(t);
+    if (t->stride[0] == PK_ROW) *r += i;
+    else *c += i;
+    if (t->rank == 2) {
+        if (t->stride[1] == PK_ROW) *r += j;
+        else *c += j;
+    }
+}
+static int pk_whole(const tensor_t *t) {  // the whole matrix, not transposed
+    const trits_t *w = t->buf->pk;
+    return t->rank == 2 && !PK_R0(t) && !PK_C0(t) && t->stride[0] == PK_ROW && t->shape[0] == w->rows &&
+           t->shape[1] == w->cols;
+}
+static int pk_whole_t(const tensor_t *t) {  // the whole matrix transposed
+    const trits_t *w = t->buf->pk;
+    return t->rank == 2 && !PK_R0(t) && !PK_C0(t) && t->stride[0] == PK_COL && t->shape[0] == w->cols &&
+           t->shape[1] == w->rows;
+}
+
+static trits_t *pk_new(int64_t rows, int64_t cols) {  // all zero trits
+    trits_t *w = rt_alloc(sizeof *w);
+    w->rows = rows, w->cols = cols, w->blocks = (rows + 63) / 64, w->groups = (cols + 11) / 12 * 4;
+    size_t size = (size_t)(w->blocks * w->groups * 64);
+    w->idx = rt_alloc_atomic(size ? size : 1);
+    memset(w->idx, 13, size);
+    return w;
+}
+
+static tensor_t *pk_wrap(trits_t *w) {
+    tensor_t *t = rt_alloc(sizeof *t);
+    t->dtype = D_PTRIT, t->rank = 2, t->size = w->rows * w->cols;
+    t->shape[0] = w->rows, t->shape[1] = w->cols, t->stride[0] = PK_ROW, t->stride[1] = PK_COL;
+    PK_R0(t) = PK_C0(t) = 0;
+    t->buf = rt_alloc(sizeof(tbuf_t));
+    t->buf->pk = w;
+    t->data = (char *)w->idx;
+    return t;
+}
+
+// packed(w): the ptrit tensor over w's own storage
+tensor_t *rt_t_packed(trits_t *w) { return pk_wrap(w); }
+
+// encode dense row-major trits s (rows x cols) into the whole matrix w, rows split over threads
+typedef struct { const trits_t *w; const int8_t *s; int64_t per; } pk_enc_t;
+static void pk_enc_item(void *ctx, int64_t it) {
+    const pk_enc_t *j = ctx;
+    const trits_t *w = j->w;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < w->rows ? r0 + j->per : w->rows, cols = w->cols;
+    for (int64_t r = r0; r < r1; r++) {
+        uint8_t *dst = w->idx + (r / 64) * w->groups * 64 + r % 64;
+        const int8_t *s = j->s + r * cols;
+        int64_t c = 0;
+        for (; c + 3 <= cols; c += 3) dst[(c / 3) * 64] = (uint8_t)(13 + s[c] + 3 * s[c + 1] + 9 * s[c + 2]);
+        if (c < cols) {
+            int v = 13;
+            for (int k = 0; c + k < cols; k++) v += s[c + k] * PK_P3[k];
+            dst[(c / 3) * 64] = (uint8_t)v;
+        }
+    }
+}
+static void pk_encode(const trits_t *w, const int8_t *s) {
+    pk_enc_t j = {w, s, 64 * (1 + 65536 / (64 * (w->cols + 1)))};
+    if (w->rows && w->cols) rt_kernel_par((w->rows + j.per - 1) / j.per, w->rows * w->cols, &j, pk_enc_item);
+}
+
+// a ptrit operand as the trit tensor the other operations read (a fresh copy); any other tensor as it is
+tensor_t *rt_t_unpack(const tensor_t *t) {
+    if (t->dtype != D_PTRIT) return (tensor_t *)t;
+    const trits_t *w = t->buf->pk;
+    if (pk_whole(t) || pk_whole_t(t)) {
+        int64_t s[2] = {w->rows, w->cols};
+        tensor_t *o = t_new(D_TRIT, 2, s, 0);
+        trit_dec_t j = {w, (int8_t *)o->data, 64 * (1 + 65536 / (64 * (w->cols + 1)))};
+        if (w->rows && w->cols) rt_kernel_par((w->rows + j.per - 1) / j.per, w->rows * w->cols, &j, trit_dec_item);
+        return pk_whole(t) ? o : rt_t_contiguous(rt_t_transpose(o, NULL));
+    }
+    tensor_t *o = t_new(D_TRIT, t->rank, t->shape, 0);
+    int8_t *d = (int8_t *)o->data;
+    int64_t n0 = t->shape[0], n1 = t->rank == 2 ? t->shape[1] : 1, r, c;
+    for (int64_t i = 0; i < n0; i++)
+        for (int64_t k = 0; k < n1; k++) {
+            pk_at(t, i, k, &r, &c);
+            d[i * n1 + k] = (int8_t)pk_digit(w, r, c);
+        }
+    return o;
+}
+
+// cast(a, "ptrit"): a new packed matrix (rank 1: one row) of a's values saturated to trits
+static tensor_t *pk_pack(const tensor_t *a, const char *what) {
+    if (a->rank < 1 || a->rank > 2) FAIL("%s: a ptrit tensor has rank 1 or 2, got %lld", what, (long long)a->rank);
+    const tensor_t *c = a->dtype == D_TRIT ? dense(a) : rt_t_cast(a, D_TRIT);
+    trits_t *w = pk_new(a->rank == 2 ? a->shape[0] : 1, a->shape[a->rank - 1]);
+    pk_encode(w, (const int8_t *)c->data);
+    tensor_t *t = pk_wrap(w);
+    if (a->rank == 1) t->rank = 1, t->shape[0] = w->cols, t->stride[0] = PK_COL;
+    return t;
+}
+
+static void fit_check(const tensor_t *dst, const tensor_t *v, const char *what) {  // v broadcasts to dst's shape
+    int ok = v->rank <= dst->rank;
+    for (int64_t i = 0; ok && i < v->rank; i++) {
+        int64_t n = v->shape[v->rank - 1 - i];
+        ok = n == 1 || n == dst->shape[dst->rank - 1 - i];
+    }
+    if (!ok) {
+        char a[160], b[160];
+        fmt_shape(a, sizeof a, v->shape, v->rank);
+        fmt_shape(b, sizeof b, dst->shape, dst->rank);
+        FAIL("%s: shape %s does not fit %s", what, a, b);
+    }
+}
+
+// dst's elements = v (broadcast, cast to dst's dtype: saturating) in place; dst is not ptrit
+static void copy_into(tensor_t *dst, const tensor_t *v, const char *what) {
+    fit_check(dst, v, what);
+    const tensor_t *src = (v->buf == dst->buf) ? rt_t_contiguous(v) : v;  // overlapping source: copy first
+    ew_t j = {0};
+    j.rank = dst->rank;
+    memcpy(j.shape, dst->shape, sizeof j.shape);
+    j.n_in = 1;
+    j.in[0] = operand(src, j.rank, j.shape);
+    j.out = operand(dst, j.rank, j.shape);
+    j.seg = seg_cast;
+    ew_run(&j);
+    dst->buf->version++;
+}
+
+// the same into a ptrit view (v: trit values, already decoded)
+static void pk_assign(tensor_t *t, const tensor_t *v, const char *what) {
+    fit_check(t, v, what);
+    if (pk_whole(t) && v->dtype == D_TRIT && v->rank == 2 && v->shape[0] == t->shape[0] && v->shape[1] == t->shape[1] &&
+        contiguous(v)) {  // the whole matrix from dense trits: encoded straight from them
+        pk_encode(t->buf->pk, (const int8_t *)v->data);
+        t->buf->version++;
+        return;
+    }
+    tensor_t *full = t_new(D_TRIT, t->rank, t->shape, 0);
+    copy_into(full, v, what);
+    const trits_t *w = t->buf->pk;
+    const int8_t *s = (const int8_t *)full->data;
+    if (pk_whole(t)) {
+        pk_encode(w, s);
+    } else {
+        int64_t n0 = t->shape[0], n1 = t->rank == 2 ? t->shape[1] : 1, r, c;
+        for (int64_t i = 0; i < n0; i++)
+            for (int64_t k = 0; k < n1; k++) {
+                pk_at(t, i, k, &r, &c);
+                pk_put(w, r, c, s[i * n1 + k]);
+            }
+    }
+    t->buf->version++;
+}
+
+// assign(dst, src): src (a tensor, or a rank-0 one made from a scalar) written into dst in place
+void rt_t_assign(tensor_t *dst, const tensor_t *src) {
+    if (src->dtype == D_PTRIT) src = rt_t_unpack(src);
+    if (dst->dtype == D_PTRIT) pk_assign(dst, src->dtype == D_TRIT ? src : rt_t_cast(src, D_TRIT), "assign()");
+    else copy_into(dst, src, "assign()");
+}
+
+// views of a ptrit tensor (rt_t_row / rt_t_slice call these)
+static tensor_t *pk_row(const tensor_t *t, int64_t i) {
+    tensor_t *v = t_view(t);
+    if (t->stride[0] == PK_ROW) PK_R0(v) += i;
+    else PK_C0(v) += i;
+    v->rank = 1, v->shape[0] = t->shape[1], v->stride[0] = t->stride[1], v->size = t->shape[1];
+    return v;
+}
+static tensor_t *pk_slice(const tensor_t *t, int64_t lo, int64_t hi) {
+    tensor_t *v = t_view(t);
+    if (t->stride[0] == PK_ROW) PK_R0(v) += lo;
+    else PK_C0(v) += lo;
+    v->shape[0] = hi - lo;
+    v->size = (hi - lo) * (t->rank == 2 ? t->shape[1] : 1);
+    return v;
+}
+
+static int64_t pk_elem(const tensor_t *t, int64_t i) {  // element i of a rank-1 ptrit view
+    int64_t r, c;
+    pk_at(t, i, 0, &r, &c);
+    return pk_digit(t->buf->pk, r, c);
+}
+static void pk_set_elem(tensor_t *t, int64_t i, int64_t v) {
+    int64_t r, c;
+    pk_at(t, i, 0, &r, &c);
+    pk_put(t->buf->pk, r, c, (int)clampi(v, -1, 1));
+    t->buf->version++;
+}
+
+// a @ b with a ptrit operand the kernels take as it is (the whole matrix W or its transpose, the other
+// operand int8-valued): W x and x W^T per vector by the forward table-lookup kernel (rt_matmul: T-MAC NEON,
+// or Metal per TERN_DEVICE), W^T e and e W by the transposed walk (rt_matvec_t: NEON or Metal). Those are
+// matrix-vector kernels (tables built per vector): from PK_BATCH_Y / PK_BATCH_DX vectors on, unless the GPU
+// takes the product, SDOT on the decoded trits is faster (examples measured at 128..768 square: 1024 vectors
+// 3-4x), so the operand is decoded (one pass over the matrix, cheap against the product) into the layout SDOT
+// reads, *pa / *pb replaced. NULL: not done here (the caller decodes any ptrit operand left and takes the
+// general path). Shapes are checked already.
+#define PK_BATCH_Y 32
+#define PK_BATCH_DX 64
+#define PK_GPU_MIN ((int64_t)1 << 27)  // TERN_DEVICE=auto: as GPU_MIN_TRIT below
+int rt_gpu_route(int64_t work, int64_t min_work);
+static tensor_t *pk_matmul(const tensor_t **pa, const tensor_t **pb) {
+    const tensor_t *a = *pa, *b = *pb;
+    const tensor_t *p = a->dtype == D_PTRIT ? a : b, *x = a->dtype == D_PTRIT ? b : a;
+    if (x->dtype != D_I8 && x->dtype != D_TRIT) return NULL;
+    if (!pk_whole(p) && !pk_whole_t(p)) return NULL;
+    const trits_t *w = p->buf->pk;
+    if (!w->rows || !w->cols || !x->size) return NULL;
+    int dx = (p == a) == pk_whole_t(p);  // W^T e or e W: the transposed walk
+    int64_t nvec = x->rank == 1 ? 1 : p == a ? x->shape[1] : x->shape[0];
+    if (nvec >= (dx ? PK_BATCH_DX : PK_BATCH_Y) && !rt_gpu_route(nvec * w->rows * w->cols, PK_GPU_MIN)) {
+        tensor_t *d = pk_wrap((trits_t *)w);  // the whole matrix, decoded
+        d = rt_t_unpack(d);
+        if (p == a) *pa = pk_whole(p) ? d : rt_t_contiguous(rt_t_transpose(d, NULL));
+        else *pb = pk_whole_t(p) ? rt_t_transpose(d, NULL) : rt_t_transpose(rt_t_contiguous(rt_t_transpose(d, NULL)), NULL);
+        return NULL;  // summed axis contiguous in both: SDOT
+    }
+    int64_t s[2];
+    ints_t *y;
+    if (p == a) {  // W (M, K) @ x, or W^T @ x: per column of x
+        int tr = pk_whole_t(p);
+        if (x->rank == 1) {
+            y = tr ? rt_matvec_t(w, as_ints(x)) : rt_matvec(w, as_ints(x));
+            s[0] = a->shape[0];
+            return from_ints(y, 1, s);
+        }
+        int64_t N = x->shape[1];
+        ints_t *xt = as_ints(rt_t_contiguous(rt_t_transpose(x, NULL)));  // the N columns back to back
+        y = tr ? rt_matvec_t(w, xt) : rt_matmul(w, xt);
+        s[0] = N, s[1] = a->shape[0];
+        return rt_t_contiguous(rt_t_transpose(from_ints(y, 2, s), NULL));
+    }
+    // x (N, K) @ W^T: per row W x_n (the forward kernel); x @ W: per row W^T e_n (the transposed walk)
+    y = pk_whole_t(p) ? rt_matmul(w, as_ints(x)) : rt_matvec_t(w, as_ints(x));
+    if (x->rank == 1) {
+        s[0] = b->shape[1];
+        return from_ints(y, 1, s);
+    }
+    s[0] = x->shape[0], s[1] = b->shape[1];
+    return from_ints(y, 2, s);
 }
 
 static int small_int(int64_t d) { return d == D_TRIT || d == D_I8; }
@@ -2300,6 +2600,11 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
         fmt_shape(y, sizeof y, b->shape, b->rank);
         FAIL("'@': shapes %s and %s do not match", x, y);
     }
+    if (a->dtype == D_PTRIT || b->dtype == D_PTRIT) {  // the kernels on the packed matrix, else decoded
+        tensor_t *k = pk_matmul(&a, &b);
+        if (k) return (int64_t)narrowed(k, to);
+        a = rt_t_unpack(a), b = rt_t_unpack(b);
+    }
     if (od == D_I64) {
         tensor_t *g = t_matmul_gpu(a, b);
         if (g) return (int64_t)narrowed(g, to);
@@ -2508,6 +2813,7 @@ static tensor_t *t5_load(const unsigned char *b, size_t size, const char *file, 
 
 // load_tensor(path, dtype, rank): integer data must fit the dtype (floats convert by the cast rules)
 tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
+    if (d == D_PTRIT) return pk_pack(rt_t_load(path, D_TRIT, rank), "load_tensor()");
     if (d == D_I128) FAIL("load_tensor() is not defined on int128 tensors");
     char file[1024];
     const char *name = NULL, *hash = strrchr(path, '#');
