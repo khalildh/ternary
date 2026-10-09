@@ -12,18 +12,19 @@
 Run: `uv run python -m tern prog.tern` (interpreter), `uv run python -m tern.compiler prog.tern --run`
 (native), `uv run python -m tern.check prog.tern [--json]` (type-check with fix hints, no run).
 Comments are `#`; `if`/`while` need logic values; `%` is balanced (can be negative); integer `/`
-rounds to nearest; no implicit int/float mixing; no line continuation; no `+=`; runtime errors
+rounds to nearest; no implicit int/float mixing; lines continue only inside ( ) / [ ] or after a trailing operator; no `+=`; runtime errors
 can't be caught (use Result / Option and `?`). Read the Pitfalls section of the language
 reference before writing code.
 
 ## Docs
 
 - [Language reference](docs/LANGUAGE.md): complete, executable reference — pitfalls, syntax, grammar, types, operators, every builtin (strings, files, math, random, time, args), modules, C FFI, tasks and channels, parallel loops and reductions, model kernels, interpreter vs compiler, error messages, idiomatic programs
-- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, parallel loops on CPU / GPU, Metal matmul, multicore kernels, FFI and task runtimes
+- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, parallel loops on CPU / GPU, Metal matmul, multicore kernels, FFI and task runtimes, the standard library written in tern (tern/std)
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
 - [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [GPU training](docs/gpu_training.md): the float-free trainer on the Apple GPU, bit-identical to the CPU: routed builtins (TERN_DEVICE), tern-written GPU ops (examples/int_gpu.tern), bit builtins, speed
 - [Integer parameter training](docs/integer_params.md): integer optimizer for embeddings, gains and scales (`pstate`, `param_update`)
 - [Data-parallel training step](docs/data_parallel.md): `bitlinear_backward_dp`, bit-identical across workers and the GPU
 - [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results

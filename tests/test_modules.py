@@ -286,8 +286,8 @@ def test_errors_in_modules_name_the_file(tmp_path):
     write(tmp_path, {"lib.tern": "fn bad() {\n    return 1 + \"s\"\n}\nfn add(x) { return x }\n"})
     with pytest.raises(TernError, match=rf"^{tmp_path / 'lib.tern'}:2:14: "):
         compile_source(main.read_text(), main)
-    write(tmp_path, {"lib.tern": "let x = 1 +\n"})
-    with pytest.raises(TernError, match=rf"^{tmp_path / 'lib.tern'}:1:12: unexpected 'newline'"):
+    write(tmp_path, {"lib.tern": "let x = 1 +)\n"})
+    with pytest.raises(TernError, match=rf"^{tmp_path / 'lib.tern'}:1:12: unexpected '\)'"):
         Interpreter(out=lambda s: None).run_file(main)
 
 

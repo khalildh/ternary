@@ -55,10 +55,13 @@ from dataclasses import dataclass, field
 from . import parser as P
 from .runtime import TernError
 
+# binary (two's complement) bit operations on ints, for hash functions and packed data
+BIT_BUILTINS = {"bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"}
+
 # builtins a body may call: no allocation, no I/O, results depend only on the arguments
 PURE_BUILTINS = {"abs", "min", "max", "sign", "int", "float", "logic", "trit", "len",
                  "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any",
-                 "tvec_dot"}
+                 "tvec_dot", *BIT_BUILTINS}
 
 CONSTANTS = {"INT_MAX"}
 
@@ -229,6 +232,8 @@ def analyze(node, resolve=None, resolve_global=None):
                 bad("cannot call function values in the body", pos)
             case P.ListLit(pos=pos):
                 bad("cannot build lists in the body (it allocates)", pos)
+            case P.Slice(pos=pos):
+                bad("cannot slice in the body (it allocates)", pos)
             case P.Field(pos=pos):
                 bad("field access is not supported in the body", pos)
             case P.Match(subject=subject, arms=arms):
@@ -357,6 +362,8 @@ def analyze(node, resolve=None, resolve_global=None):
                     no("calls a function value", pos)
                 case P.ListLit(pos=pos):
                     no("builds a list (it allocates)", pos)
+                case P.Slice(pos=pos):
+                    no("slices (it allocates)", pos)
                 case P.Field(pos=pos):
                     no("uses a field", pos)
                 case P.Match(subject=subject, arms=arms):

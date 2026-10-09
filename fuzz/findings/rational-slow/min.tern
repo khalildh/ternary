@@ -1,0 +1,9 @@
+# Found by tern/fuzz (--mode gc, seed 50289: compiled-timeout); xfail in tests/test_fuzz_findings.py.
+# Same output both ways, but compiled takes ~30x the interpreter's CPU time (worse with i < 12).
+let v = rational(7, 3)
+let i = 0
+while i < 10 {
+    v = (v / ((v * v) + rational(1))) + v * rational(2, 5)
+    i = i + 1
+}
+print(int(v * rational(0)), v < rational(1000))

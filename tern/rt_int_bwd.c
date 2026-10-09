@@ -24,6 +24,20 @@ typedef struct { int64_t rows, cols; int8_t *q; int64_t *scale; } i8mat_t;
 typedef struct { int64_t n_heads; list_t *layers; ints_t *norm, *rope, *silu; i8mat_t *embed; } imodel_t;
 // Records; field order must match RECORDS in tern/compiler.py.
 typedef struct { ints_t *a, *b, *c; } igrads_t;
+
+// GPU routing (tern/rt_metal.m, docs/gpu_training.md): TERN_DEVICE=gpu / auto runs the head's two
+// products as exact int64 GEMMs on the GPU (one command buffer); the CPU applies the same rshr.
+int rt_gpu_route(int64_t work, int64_t min_work);
+typedef struct rt_gemm_job {  // must match tern/rt_metal.m
+    int kind;
+    const int64_t *A;
+    const void *B;
+    const int64_t *S;
+    int64_t *C;
+    int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
+} rt_gemm_job;
+int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
+#define GPU_MIN_HEAD ((int64_t)1 << 26)
 typedef struct { trits_t *e; ints_t *s; int64_t scale; } iterr_t;
 
 // Formats (tern/intref.py, tern/intref_bwd.py)
@@ -192,6 +206,19 @@ igrads_t *rt_ihead_bwd(const imodel_t *M, const ints_t *q, const ints_t *a, cons
     for (int64_t i = 0; i < q->len; i++)
         if (q->v[i] < -127 || q->v[i] > 127) rt_error("ihead_bwd: activations must be int8");
     igrads_t *g = grads_new(T * D, V * D, 0);
+    if (rt_gpu_route(T * V * D, GPU_MIN_HEAD)) {
+        // dh = sum_r rshr(dl[t][r] scale[r], 16) E[r]  and  dE[r] = sum_t rshr(dl[t][r] a[t], 16) q[t]
+        rt_gemm_job jobs[2] = {
+            {2, dlogits->v, E->q, E->scale, g->a->v, dlogits->len, V * D, T * D, V, T, D, V, V, 1, D, 1, D},
+            {3, dlogits->v, q->v, a->v, g->b->v, dlogits->len, q->len, V * D, T, V, D, T, 1, V, D, 1, D},
+        };
+        rt_gemm_gpu(jobs, 2);
+        int64_t n = 0;
+        for (int64_t i = 0; i < T * D; i++) g->a->v[i] = satc(rshr(g->a->v[i], 16), &n);
+        for (int64_t i = 0; i < V * D; i++) g->b->v[i] = rshr(g->b->v[i], 8);
+        sat_count += n;
+        return g;
+    }
     head_job j = {E, q->v, a->v, dlogits->v, T, g->a->v, g->b->v, 0, 1};
     dispatch_queue_t qu = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     if (big(T * V * D)) dispatch_apply_f((size_t)T, qu, &j, head_dh);
