@@ -15,3 +15,7 @@ RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=1 tern_p
 # mix+embed, seed 0, lr 1e-3, thresh 1 (train loss at step 10 / val)
 # all ternary, anneal over the whole run (1.0):  8.86 / 6.33
 # ternary mixer only (tables + queries), float FFN, anneal 0.5:  8.87 / 6.86
+# all-embed (mixer keys and FFN code = code(W · embedding)), seed 0, lr 1e-3 (train loss at step 10 / val), peak 3.83 GB
+# float:                      8.91 / 5.28
+# ternary, anneal 0.5:        8.92 / 6.10
+# ternary, anneal 1.0:        8.90 / 5.52

@@ -103,7 +103,7 @@ class TriadicMemory(nn.Module):
         heads = lambda a, e: a.reshape(B, T, self.h, e).transpose(0, 2, 1, 3)
         code = ((lambda a: sparse_ternary(a, self.tern_p, alpha)) if self.tern_p else l2norm)
         qx, qy = code(heads(self.qx_proj(x), self.dk)), code(heads(self.qy_proj(prev), self.dk))
-        if tc is not None and tc["use"] in ("both", "mix", "mix+embed"):     # write keys = the learned codes of tokens t and t−1 (per head, already coded)
+        if tc is not None and tc["use"] in ("both", "mix", "mix+embed", "all-embed"):     # write keys = the learned codes of tokens t and t−1 (per head, already coded)
             kx, ky = heads(tc["kx"], self.dk), heads(tc["ky"], self.dk)
         else:
             kx, ky = code(heads(self.x_proj(x), self.dk)), code(heads(self.y_proj(prev), self.dk))
@@ -133,7 +133,7 @@ class TriadicFFN(nn.Module):
 
     def __call__(self, h, alpha=1.0, tc=None):
         code = (lambda a: sparse_ternary(a, 0, alpha)) if self.tern else l2norm
-        x = tc["f"] if tc is not None and tc["use"] in ("both", "ffn", "embed", "mix+embed") else code(self.x_proj(h))           # learned token code, or projection
+        x = tc["f"] if tc is not None and tc["use"] in ("both", "ffn", "embed", "mix+embed", "all-embed") else code(self.x_proj(h))           # learned token code, or projection
         y = code(self.y_proj(h))                                           # B,T,dk
         xy = (x[..., :, None] * y[..., None, :]).reshape(*h.shape[:-1], self.dk * self.dk)
         return math.sqrt(h.shape[-1]) * (xy @ self.C)                       # B·T·dk² intermediate
@@ -173,6 +173,8 @@ class LM(nn.Module):
             self.code_ky = mx.random.normal((V, cfg.n_heads * dk)) * 0.02   # embedding-sized, so Adam moves them
             self.code_f = mx.random.normal((V, ffn_dk)) * 0.02
             self.embed_to_f = nn.Linear(cfg.dim, ffn_dk, bias=False)   # "embed": FFN token code = code(W · embedding)
+            self.embed_to_kx = nn.Linear(cfg.dim, cfg.n_heads * dk, bias=False)   # "all-embed": mixer keys too
+            self.embed_to_ky = nn.Linear(cfg.dim, cfg.n_heads * dk, bias=False)
             self.heads, self.dk = cfg.n_heads, dk
         self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
         self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
@@ -184,8 +186,13 @@ class LM(nn.Module):
         tc = None
         if self.token_codes:   # ternary (with --thresh) or float codes, per head for the mixer keys
             code = (lambda a: sparse_ternary(a, 0, alpha)) if THRESH > 0 else l2norm
-            per_head = lambda tab: code(tab[tokens].reshape(*tokens.shape, self.heads, self.dk)).reshape(*tokens.shape, -1)
-            kx, ky = per_head(self.code_kx), per_head(self.code_ky)
+            per_head = lambda tab, gathered=False: code((tab if gathered else tab[tokens]).reshape(*tokens.shape, self.heads, self.dk)).reshape(*tokens.shape, -1)
+            if self.token_codes == "all-embed":
+                e = self.embed.weight[tokens]
+                kx = per_head(self.embed_to_kx(e), gathered=True)
+                ky = per_head(self.embed_to_ky(e), gathered=True)
+            else:
+                kx, ky = per_head(self.code_kx), per_head(self.code_ky)
             ky = mx.concatenate([mx.zeros_like(ky[:, :1]), ky[:, :-1]], axis=1)          # code of token t−1
             f = self.embed_to_f(self.embed.weight[tokens]) if "embed" in self.token_codes else self.code_f[tokens]
             tc = {"kx": kx, "ky": ky, "f": code(f) if self.ffn_tern else l2norm(f), "use": self.token_codes}
@@ -207,7 +214,7 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--tern-p", type=int, default=8, help="active positions per head for delta-tern")
     ap.add_argument("--ffn", default="mlp", choices=["mlp", "tri", "tri-tern"], help="MLP or a slow triadic memory")
-    ap.add_argument("--token-codes", nargs="?", const="both", default="", choices=["", "both", "mix", "ffn", "embed", "mix+embed"],
+    ap.add_argument("--token-codes", nargs="?", const="both", default="", choices=["", "both", "mix", "ffn", "embed", "mix+embed", "all-embed"],
                     help="tri mixer / tri FFN: write keys / FFN x are learned per-token code tables (ternary with --thresh)")
     ap.add_argument("--ffn-c-init", type=float, default=1.0, help="init scale of the triadic FFN cube (0 = start as a no-op)")
     ap.add_argument("--ffn-dk", type=int, default=40, help="code size per axis of the triadic FFN")

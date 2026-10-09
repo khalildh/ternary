@@ -413,6 +413,23 @@ std 0.02 instead of 1: FFN only 6.67, both 7.24.
   tables learn too slowly for their sign patterns to settle before they are frozen to trits.
   Next: mixer keys from the embedding as well, code(W · embedding), as for the FFN.
 
+## 16. Every token code from the tied embedding (`--token-codes all-embed`)
+
+The mixer's write keys for tokens t and t − 1 and the FFN's x axis are all code(W · embedding of
+the token) (one W per role, shared by all layers); the embedding is tied to the output head, so
+every row is trained at every position. All-triadic model, 100k tokens, seed 0, peak 3.83 GB:
+
+| token codes | float | ternary, anneal 0.5 | ternary, anneal 1.0 |
+|---|---|---|---|
+| none: codes from per-layer projections (section 14) | 5.85 | 5.89 | |
+| mixer tables + FFN from embedding (section 15) | 5.65 | 7.38 | 6.33 |
+| **all from the embedding** | **5.28** | 6.10 | **5.52** |
+
+- The best all-triadic model so far: 5.28 float, close to the delta-mixer models (5.05–5.27),
+  and 5.52 with ternary codes everywhere, below the standard transformer (5.83 / 5.46).
+- Annealing over the whole run matters for ternary codes (5.52 vs 6.10).
+- One seed: run-to-run differences under ~0.15–0.3 are noise.
+
 ## Open
 
 - Learned-code memory: regularize (it overfits by epoch 5), more data, trit-rule training of
