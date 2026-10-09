@@ -4115,7 +4115,8 @@ CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
 # files a runtime pulls in with #embed / #include, hashed into its cache key
-RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal"))}
+RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
+                RUNTIME_INT_TRAIN_C: [Path(__file__).with_name("rt_ifast.h")]}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 

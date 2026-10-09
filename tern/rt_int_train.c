@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rt_ifast.h"
+
 void *rt_alloc(size_t n);
 void *rt_alloc_atomic(size_t n);
 void rt_error(const char *msg);
@@ -608,12 +610,29 @@ static void loss_row(void *ctx, size_t n) {
     const loss_job *j = ctx;
     int64_t V = j->V;
     const int64_t *l = j->lg + n * V;
-    int64_t *d = j->d + n * V, m = l[0];
-    for (int64_t i = 1; i < V; i++)
-        if (l[i] > m) m = l[i];
-    int64_t S = 0;
-    for (int64_t i = 0; i < V; i++) S += (d[i] = iexp(l[i] - m));
-    for (int64_t i = 0; i < V; i++) d[i] = ((d[i] << F_PL) + (S >> 1)) / S;
+    int64_t *d = j->d + n * V, m = l[0], mn = l[0];
+    for (int64_t i = 1; i < V; i++) {
+        m = l[i] > m ? l[i] : m;
+        mn = l[i] < mn ? l[i] : mn;
+    }
+    int64_t S = 0, i = 0;
+    if (m < (1LL << 62) && mn > -(1LL << 62)) {  // l - m cannot overflow: NEON iexp (tern/rt_ifast.h)
+        int64x2_t Sv = vdupq_n_s64(0);
+        for (; i + 4 <= V; i += 4) Sv = iexp4(l + i, m, d + i, Sv);
+        S = vaddvq_s64(Sv);
+    }
+    for (; i < V; i++) S += (d[i] = iexp(l[i] - m));
+    // p = ((e << F_PL) + S/2) / S by a per-row reciprocal (tern/rt_ifast.h, exact for every
+    // numerator < 2^64): e = iexp(.) is in [0, 2^30) and S >= iexp(0) > 2^29, so the numerator is
+    // in [0, 2^63) and the signed and unsigned quotients agree. The guard only fails for rows
+    // whose l - m overflowed (int64 wrap: garbage either way), which keep the plain division.
+    if (S >= 2 && S < (1LL << 62) && m < (1LL << 62) && mn > -(1LL << 62)) {
+        rdiv_t r = rdiv_init((uint64_t)S);
+        uint64_t h = (uint64_t)(S >> 1);
+        for (i = 0; i < V; i++) d[i] = (int64_t)rdiv(r, ((uint64_t)d[i] << F_PL) + h);
+    } else {
+        for (i = 0; i < V; i++) d[i] = ((d[i] << F_PL) + (S >> 1)) / S;
+    }
     int64_t t = j->tg[n];
     d[t] -= 1LL << F_PL;
     j->lmx[n] = m, j->lsum[n] = S;
