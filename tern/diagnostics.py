@@ -485,6 +485,9 @@ HINTS = [
                                   "`max(t, 0)` first."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    (r"int128 converts only|not defined on int128|on tensor\[int128|\(not int128\)",
+     "int128 tensors hold exact wide sums (`tsum(cast(x, \"int128\"))`) and the integer arithmetic on them; bring "
+     "a result back with `cast(t, \"int64\")` (saturating) once it fits, before @, floats, files or to_ints."),
 ]
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 

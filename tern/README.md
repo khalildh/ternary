@@ -370,6 +370,22 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   cast, negative shifts) are checked before the workers start.
 - **Reductions** split across rows only (each row is reduced by one thread in index order), so
   float sums are the same left fold for every thread count.
+- **int128** (dtype code 7; exact wide sums, LANGUAGE.md §31 "Wide integers"). Chosen over a
+  two-limb API (`tsum_wide` returning (hi, lo) plus limb compare / shift / divide / isqrt
+  functions): the rule's quantities (a sum of squares, a Q8 mean square up to 2^70, its EMA, `r2 <<
+  32`, the isqrt argument, `2^(24+S)`) are each one value in one dtype, so the existing ops (`shl`,
+  `floordiv`, `isqrt`, `bitlen`, comparisons, `where`, casts) express the rule as written, with no new
+  function names and no carry handling in tern code. The cost is kept small by restriction: int128
+  ops run through one generic path (`wide()` in rt_tensor.c: the elementwise engine's broadcasting
+  and threading, `seg_wide` loading each operand in its own dtype into `__int128`, `st_w` storing
+  with wrap / saturation; Python ints in object arrays in tensor.py), are never fused and never go
+  to the GPU (`fuse_kind` refuses int128 nodes and operands), and the ops that make no sense for
+  them (`@`, floats / qN casts, files, iexp, to_ints, scatter_add, int128 indices) are errors in all
+  three places. The one fast path is the wide sum: `tsum(cast(x, "int128"))` with x of a narrower
+  integer dtype compiles to `rt_t_fused_reduce(prog of x, red = 4)` (an `u128` accumulator per row, x's
+  chain fused, the same row-per-thread order) or `rt_t_reduce(x, 4)` for a leaf, so the int128 copy
+  of x is never made. Tests: tests/test_tensor_wide.py (Python ints, ±2^127 extremes compiled ==
+  interpreted, fused == unfused, `TERN_THREADS` 1 / 3 / 10, errors).
 - **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
   may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
   (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer

@@ -2122,6 +2122,7 @@ Both implementations give identical bits for every operation (`tern/tensor.py` i
 | `trit` | -1 / 0 / +1 (one byte each) | saturates to [-1, 1]; `& \| rot` as on trits | trit |
 | `int8` `int16` `int32` | signed integers | **saturate** to the dtype's range | int |
 | `int64` | signed 64-bit | **wraps** (two's complement) | int (wrapped to 40 trits) |
+| `int128` | signed 128-bit, for exact wide sums (below) | **wraps** | int (wrapped to 40 trits) |
 | `q1` .. `q31` | fixed point: int32 raw, value = raw / 2^N | saturate; `a * b` = rshr(a·b, N), `a / b` = round(a·2^N / b) | int (raw) |
 | `float32` `float64` | IEEE 754 in that precision (no fused multiply-add) | inf / nan | float |
 
@@ -2194,6 +2195,29 @@ print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3
 The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
 ((x0 + x1) + x2) + ... rounded to the dtype at every step; max / min keep the first of equal
 values and replace only on a strict > / < (a nan is skipped unless it is first).
+
+**Wide integers (`int128`).** Sums that do not fit 64 bits, e.g. of squares of int32 values, are
+exact in `int128`: `tsum(cast(x, "int128"))` sums every row of an integer tensor exactly (compiled, a
+`tsum` of a `cast` to int128 is one pass with a 128-bit accumulator per row: no int128 copy of x, and
+an elementwise chain inside the cast fuses into it). The arithmetic on the sums is exact too:
+`+ - *` (wrapping mod 2^128), `/`, `floordiv`, `shl` / `rshr` (amounts ≥ 128 give 0), `isqrt`, `bitlen`,
+`abs`, `sign`, `min`, `max`, `clamp`, comparisons, `where`, `tsum` / `tmax` / `tmin` / `targmax`,
+`==`, views and element assignment; `cast` converts to and from the other integer dtypes (into
+them it saturates). Not: `@`, `& | rot`, `iexp`, floats and qN, `to_ints`, files, `scatter_add` and
+int128 indices. int128 ops run one by one on the CPU (never fused, never on the GPU): use them for
+per-row and per-tensor scalars, not for whole tensors. An element read as an int wraps to 40 trits
+like int64's, so keep wide values in tensors (compare, shift, divide, `isqrt`) until they fit.
+`examples/int_params.tern` computes the integer parameter rule's normalizers this way.
+
+```tern
+let g = tensor([[2147483647, -2147483647, 2147483647], [1, 2, 3]], "int32")
+let s = tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128"))   # exact sums of squares per row
+print(s, tsum(cast(g, "int64") * cast(g, "int64")))
+# expect: <tensor int128 [2]: [13835058042397261827, 14]> <tensor int64 [2]: [-4611686031312289789, 14]>
+let msq = floordiv(shl(s, 8), 3)                    # Q8 mean square: 2^70 range
+print(msq, cast(isqrt(shl(msq, 32)), "int64"), gt(msq, 4611686018427387904))
+# expect: <tensor int128 [2]: [1180591619617899675904, 1194]> <tensor int64 [2]: [2251799812636672, 2264550]> <tensor trit [2]: [1, 0]>
+```
 
 **Matrix product `@`** (precedence of `*`): `(m, k) @ (k, n)`, `(m, k) @ (k)` → `(m)`, `(k) @ (k, n)`,
 `(k) @ (k)` → a scalar, and batched `(..., m, k) @ (..., k, n)` with broadcast batch axes. Integer
