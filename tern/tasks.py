@@ -71,13 +71,14 @@ class Recv:
 
 class Task:
     __slots__ = ("func", "args", "pos", "thread", "sem", "done", "result", "joiners", "wake", "killed",
-                 "error", "deadline", "is_main", "name")
+                 "error", "deadline", "is_main", "name", "rng")
 
     def __init__(self, func=None, args=(), pos=None, is_main=False):
         self.func, self.args, self.pos, self.is_main = func, args, pos, is_main
         self.thread, self.sem = None, threading.Semaphore(0)
         self.done, self.result, self.joiners = False, None, []
         self.wake, self.killed, self.error, self.deadline = None, False, None, None
+        self.rng = None  # its random generator (stdlib.RngState); main's is the interpreter's first one
 
     def __repr__(self):
         return "<task>"
@@ -112,6 +113,7 @@ class Scheduler:
         self.interp = interp
         self.rng = random.Random(seed) if seed is not None else None
         self.main = Task(is_main=True)
+        self.main.rng = interp.rng.st
         self.current = self.main
         self.ready = deque()
         self.timers = []  # tasks blocked in recv_timeout
@@ -137,6 +139,7 @@ class Scheduler:
 
     def _resume(self, t):
         self.current = t
+        self.interp.rng.st = t.rng  # random numbers: each task draws from its own generator
         if t.thread is None and not t.is_main:
             t.thread = threading.Thread(target=self._body, args=(t,), daemon=True)
             self.started.append(t)
@@ -239,6 +242,7 @@ class Scheduler:
     # -- operations (the builtins)
     def spawn(self, f, args, pos):
         t = Task(f, [copy_value(a) for a in args], pos)
+        t.rng = self.interp.rng.child()
         self.ready.append(t)
         self.maybe_yield()
         return t

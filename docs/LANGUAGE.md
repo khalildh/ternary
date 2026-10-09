@@ -757,8 +757,31 @@ Like most languages, an unseeded program gets **different numbers on every run**
 seeds the generator from the OS. For a reproducible run, call `rand_seed(n)` (the same `n` gives
 the same sequence in the interpreter and compiled code), or set the environment variable
 `TERN_SEED=n`, which makes the default seed `rand_seed(n)` without changing the code
-(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins). One generator per
-program, shared by its tasks (the order in which tasks draw is up to the scheduler).
+(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins).
+
+**Each task has its own generator**, so a seeded program with tasks is reproducible too, with
+the same numbers interpreted and compiled, however the tasks are scheduled (and compiled tasks,
+which are threads, never race on a generator). `spawn` derives the new task's generator from
+the spawning task's *current* state and how many tasks it has spawned so far, without drawing
+from it: the spawner's own numbers don't change, and the k-th task spawned after the same draws
+always gets the same stream. A spawner that hasn't drawn yet counts as holding its default seed
+(`TERN_SEED` or the OS). `rand_seed(n)` in a task reseeds only that task's generator; tasks
+already spawned keep theirs. A program without tasks draws exactly as before.
+
+```tern
+fn roll(n) {
+    let s = 0
+    for i in 0..n { s = s * 7 + rand_int(1, 6) }
+    return s
+}
+rand_seed(3)
+let t1 = spawn roll(5)
+let t2 = spawn roll(5)
+let mine = rand_int(1, 6)              # main's stream: unchanged by the spawns
+let (a, b) = (join(t1), join(t2))
+rand_seed(3)
+print(mine == rand_int(1, 6), a != b)  # expect: true true
+```
 
 **Secure random** (the OS's cryptographic generator, `arc4random` / Python's `secrets`; never
 seedable, so runs always differ): `secure_int(lo, hi)` uniform in `[lo, hi]` inclusive, without
@@ -1611,7 +1634,6 @@ programs):
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
 | tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
-| `rand_*` called from several tasks | one shared generator, drawn in the scheduler's (reproducible) order | one shared generator, unsynchronized: draws from several threads race; for reproducible output draw in one task and send the values |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `let` / `fn` annotations (§21) | outermost shape, when reached | fully, before running |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |

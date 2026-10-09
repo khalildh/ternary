@@ -467,8 +467,8 @@ def test_splitmix_reference():
     """rand_seed(0) seeds xoshiro256** with splitmix64(0)'s first four outputs."""
     r = Rng()
     r.seed(0)
-    assert r.s[0] == 0xE220A8397B1DCDAF
-    assert r.s[1] == 0x6E789E6AA1B965F4
+    assert r.st.s[0] == 0xE220A8397B1DCDAF
+    assert r.st.s[1] == 0x6E789E6AA1B965F4
 
 
 @pytest.mark.parametrize("seed", [0, 1, 42, -7, 6078832729528464400])

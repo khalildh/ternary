@@ -360,3 +360,80 @@ def test_builtin_value_compile_errors(tmp_path, src, msg):
     assert code == 1 and f"prog.tern:{where}: error: {text}" in err, err
     diags = check_source(src)
     assert diags and text in diags[0].message and diags[0].hint, diags
+
+
+# random numbers in tasks: compiled, one unlocked generator was shared by the task threads (a
+# race; the numbers depended on timing); interpreted, tasks drew in scheduler order. Now every
+# task has its own generator, derived at spawn from the spawner's state and spawn count.
+RANDOM_TASKS = r"""
+fn worker(id, n, out) {
+    let s = 0
+    for i in 0..n {
+        s = (s * 7 + rand_int(0, 1000)) % 1000003
+        if i % 100 == 0 { sleep_ms(0) }
+    }
+    send(out, (id, s))
+    return rand_int(0, 999)
+}
+fn nested(out) {
+    let t = spawn worker(99, 50, out)
+    let l = [1, 2, 3, 4, 5]
+    shuffle(l)
+    return join(t) * 1000 + l[0] * 100 + rand_int(0, 99)
+}
+let early = spawn worker(0, 10, chan())     # spawned before main draws: from the default seed
+SEED
+let a = rand_int(0, 1000000)
+let out = chan()
+let ts = []
+for k in 1..6 { push(ts, spawn worker(k, 3000, out)) }
+let n = spawn nested(out)
+let b = rand_int(0, 1000000)
+let got = ints_zeros(100)
+for k in 0..6 {
+    let (id, v) = recv(out)
+    got[id] = v
+}
+print(a, b, got[1], got[2], got[3], got[4], got[5], got[99], join(early))
+for t in ts { print(join(t)) }
+print(join(n), rand_float())
+"""
+
+
+@pytest.mark.parametrize("seed", ["rand_seed(42)", "rand_seed(-7)", "let unseeded = 0"])
+def test_random_numbers_in_tasks(tmp_path, seed):
+    from tern.tasks import run_schedules
+    src = RANDOM_TASKS.replace("SEED", seed)
+    (tmp_path / "prog.tern").write_text(src)
+    env = {"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERN_SEED": "5"}
+    interp = subprocess.run([sys.executable, "-m", "tern", "prog.tern"], capture_output=True, text=True,
+                            timeout=120, cwd=tmp_path, env=env)
+    assert interp.returncode == 0, interp.stderr
+    comp = subprocess.run([sys.executable, "-m", "tern.compiler", "prog.tern"], capture_output=True, text=True,
+                          timeout=120, cwd=tmp_path, env=env)
+    assert comp.returncode == 0, comp.stderr
+    for _ in range(3):  # real threads, different timings: always the interpreter's numbers
+        r = subprocess.run([str(tmp_path / "prog")], capture_output=True, text=True, timeout=60, env=env)
+        assert (r.stdout, r.returncode) == (interp.stdout, 0), r.stderr
+    # every interleaving the interpreter's seeded scheduler tries gives the same output
+    import os
+    old = os.environ.get("TERN_SEED")
+    os.environ["TERN_SEED"] = "5"
+    try:
+        results = run_schedules(src, seeds=range(4))
+    finally:
+        if old is None:
+            del os.environ["TERN_SEED"]
+        else:
+            os.environ["TERN_SEED"] = old
+    assert list(results) == [interp.stdout], results
+
+
+def test_random_single_task_unchanged(tmp_path):
+    """Spawning doesn't draw from the spawner: main's sequence is the one without tasks."""
+    src = ("fn f(x) {\n    return rand_int(0, 100) + x\n}\nrand_seed(11)\nlet a = rand_int(0, 1000000)\n"
+           "let t = spawn f(1)\nlet b = rand_int(0, 1000000)\nlet c = join(t)\nrand_seed(11)\n"
+           "print(a == rand_int(0, 1000000), b == rand_int(0, 1000000), a, b)\n")
+    out, err, code = both(src, tmp_path)
+    plain = both("rand_seed(11)\nprint(rand_int(0, 1000000), rand_int(0, 1000000))\n", tmp_path)[0]
+    assert (out, code) == ("true true " + plain, 0), (out, err)
