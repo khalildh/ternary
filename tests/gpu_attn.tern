@@ -1,0 +1,75 @@
+# The integer attention (iattend_seq, iattn_bwd) on given shapes; run with TERN_DEVICE=cpu and
+# TERN_DEVICE=gpu (tern/metal/iattn.metal): the printed checksums must match, and match the
+# interpreter (tests/test_gpu_training.py). Arguments: B T D H mode
+#   mode 0: moderate values (mixed softmax), 1: edge values (int16 extremes, dO near +-2^31:
+#   saturations), 2: as 1 with one v outside int16 (the GPU backward hands over to the CPU),
+#   3: as 1 with every q and k -32768
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let B = num(argv[0])
+let T = num(argv[1])
+let D = num(argv[2])
+let H = num(argv[3])
+let mode = num(argv[4])
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+
+fn fill(n, salt, amp) {
+    let v = ints_zeros(n)
+    if mode == 0 {
+        parallel for i in 0..n { v[i] = rnd(i, salt, 2 * amp) - amp }
+    } else {
+        let lo = 0 - amp - 1
+        parallel for i in 0..n {
+            let r = rnd(i, salt, 7)
+            let x = rnd(i, salt + 100, 2 * amp) - amp
+            if r == 0 { x = amp }
+            if r == 1 { x = lo }
+            if r == 2 { x = amp - rnd(i, salt + 7, 3) }
+            if r == 3 { x = lo + rnd(i, salt + 9, 3) }
+            v[i] = x
+        }
+    }
+    return v
+}
+
+fn check(name, v) {
+    print(name, len(v), parallel sum i in 0..len(v) { v[i] * (bit_and(i * 40503, 65535) + 1) })
+}
+
+let n = B * T * D
+let a = 1500
+if mode > 0 { a = 32767 }
+let q = fill(n, 1, a)
+let k = fill(n, 2, a)
+let v = fill(n, 3, a)
+let g = fill(n, 4, 400000)
+if mode > 0 { g = fill(n, 4, 2147483647) }
+if mode == 2 { v[n / 2] = 40000 }
+if mode == 3 {  # every q.k pair product is (-2^15)^2: two of them sum to 2^31
+    parallel for i in 0..n { q[i] = -32768 }
+    parallel for i in 0..n { k[i] = -32768 }
+}
+if mode != 2 {
+    let A = iattend_seq(q, k, v, D, T, H)
+    check("out", A.out)
+    check("mx", A.mx)
+    check("sum", A.sum)
+}
+let r = iattn_bwd(q, k, v, g, D, T, H)
+check("dq", r.a)
+check("dk", r.b)
+check("dv", r.c)
+print("saturations", isat_count())

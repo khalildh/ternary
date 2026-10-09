@@ -52,7 +52,8 @@ let WD_DIV = cfg[16]                     # embedding weight decay 1 / WD_DIV
 
 # tern-GPU ops (examples/int_gpu.tern): with TERN_DEVICE=gpu always; with auto from 2^20 elements,
 # where they beat the single-threaded C builtins (docs/gpu_training.md). iaddc, isilu(_bwd),
-# inorm_bwd and iattn_bwd have tern versions too, but the C ones are as fast or faster: they stay.
+# inorm_bwd and iattn_bwd have tern versions too, but the C ones are as fast or faster: they stay
+# (iattend_seq / iattn_bwd route to fused Metal kernels inside the runtime: tern/metal/iattn.metal).
 let DEV = env("TERN_DEVICE")
 fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
 let sat_tg = 0                           # saturations counted by the tern-GPU ops
