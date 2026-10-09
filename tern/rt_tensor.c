@@ -1190,6 +1190,15 @@ static void wsum_check(const char *name, const tensor_t *table, const tensor_t *
     }
 }
 
+// TERN_DEVICE=gpu / auto: tern/metal/twsum.metal (tern/rt_metal.m), the same integers
+int rt_gpu_route(int64_t work, int64_t min_work);
+int rt_take_wsum_gpu(const void *tab, int64_t es, int64_t R, const int64_t *idx, const int64_t *w, int64_t B,
+                     int64_t K, int64_t N, int64_t *out);
+int rt_scatter_wadd_gpu(void *o, int64_t es, int64_t R, const int64_t *rows, const int64_t *start, const int64_t *pair,
+                        int64_t U, const int64_t *w, const int64_t *src, int64_t B, int64_t K, int64_t N, int64_t lo,
+                        int64_t hi);
+#define GPU_MIN_WSUM ((int64_t)1 << 22)  // multiply-adds B * K * n under TERN_DEVICE=auto
+
 typedef struct { int64_t *o; const char *tb; const int64_t *ix, *wv; int64_t k, n, d; } tw_t;
 
 #define TW_ROW(T) { const T *x = (const T *)j->tb + r * j->n; \
@@ -1218,6 +1227,10 @@ tensor_t *rt_t_take_wsum(const tensor_t *table, const tensor_t *idx, const tenso
     int64_t b = idx->shape[0], k = idx->shape[1], n = table->shape[1], shape[2] = {b, n};
     tensor_t *o = t_new(D_I64, 2, shape, 1);
     const tensor_t *ix = dense(rt_t_cast(idx, D_I64)), *wv = dense(rt_t_cast(w, D_I64)), *tb = dense(table);
+    if (b && n && k && rt_gpu_route(b * k * n, GPU_MIN_WSUM) &&
+        rt_take_wsum_gpu(tb->data, esize(table->dtype), table->shape[0], (const int64_t *)ix->data,
+                         (const int64_t *)wv->data, b, k, n, (int64_t *)o->data))
+        return o;
     tw_t j = {(int64_t *)o->data, tb->data, (const int64_t *)ix->data, (const int64_t *)wv->data, k, n, table->dtype};
     if (b && n) rt_kernel_par(b, b * k * n + 1, &j, tw_item);
     return o;
@@ -1272,8 +1285,16 @@ tensor_t *rt_t_scatter_wadd(const tensor_t *t, const tensor_t *idx, const tensor
         if (cnt[r] > q) { rows[u] = r; start[u++] = q; q = cnt[r]; }
     }
     start[u] = q;
-    sw_t j = {o->data, rows, start, pair, (const int64_t *)wv->data, (const int64_t *)sv->data, n, k, t->dtype};
-    rt_kernel_par(u, np * n + 1, &j, sw_item);
+    int64_t lo = t->dtype == D_TRIT ? -1 : t->dtype == D_I8 ? -128 : t->dtype == D_I16 ? -32768
+               : t->dtype == D_I32 ? INT32_MIN : INT64_MIN;
+    int64_t hi = t->dtype == D_TRIT ? 1 : t->dtype == D_I8 ? 127 : t->dtype == D_I16 ? 32767
+               : t->dtype == D_I32 ? INT32_MAX : INT64_MAX;
+    if (!(rt_gpu_route(np * n, GPU_MIN_WSUM) &&
+          rt_scatter_wadd_gpu(o->data, esize(t->dtype), R, rows, start, pair, u, (const int64_t *)wv->data,
+                              (const int64_t *)sv->data, b, k, n, lo, hi))) {
+        sw_t j = {o->data, rows, start, pair, (const int64_t *)wv->data, (const int64_t *)sv->data, n, k, t->dtype};
+        rt_kernel_par(u, np * n + 1, &j, sw_item);
+    }
     free(cnt); free(pair); free(rows); free(start);
     return o;
 }

@@ -1,6 +1,6 @@
 """take_wsum / scatter_wadd / topk (docs/LANGUAGE.md §31, the triadic memory's sparse read and write): equal to
 take + a weighted sum and to scatter_add of the weighted rows for every integer dtype (repeated rows,
-zero weights, saturation, wrapping), compiled == interpreted (and with TERN_THREADS=1), errors."""
+zero weights, saturation, wrapping), compiled == interpreted (and with TERN_THREADS=1, and on the GPU), errors."""
 
 import numpy as np
 import pytest
@@ -54,6 +54,7 @@ def test_compiled_equals_interpreted(tmp_path):
     out = same(PROG, tmp_path)
     assert "error" not in out and out.count("true ") == 6, out
     assert compiled(PROG, tmp_path, {"TERN_THREADS": "1"})[0] == out
+    assert compiled(PROG, tmp_path, {"TERN_DEVICE": "gpu"})[0] == out   # tern/metal/twsum.metal
 
 
 @pytest.mark.parametrize("src, msg", [

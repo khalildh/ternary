@@ -2195,7 +2195,8 @@ print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3
 an int64 (B, n) tensor (exact, wrapping): `take` and a weighted sum without the gathered copy, the table read
 in its own dtype in place. `scatter_wadd(t, idx, w, src)` is a copy of t with `w[b, k] · src[b]` added to
 row `idx[b, k]` for every (b, k) (repeats add up; sums exact in int64, saturated to t's dtype once at the
-end, like `scatter_add`). table / t: (R, n); idx, w: (B, K); src: (B, n); all rank-2 integer tensors.
+end, like `scatter_add`). table / t: (R, n); idx, w: (B, K); src: (B, n); all rank-2 integer tensors. With
+`TERN_DEVICE=gpu` (`auto`: from 2^22 multiply-adds) both run on the GPU (tern/metal/twsum.metal), bit-identical.
 
 ```tern
 let C = tensor([[1, 2, 3], [10, 20, 30], [100, 120, -127]], "int8")
