@@ -1,6 +1,7 @@
 """Narrow integer dtypes in tensor code (tern/README.md "Tensors"): integer `@` of any dtypes by int8 limbs
-and SDOT (no int64 copies) gives the exact int64 (wrapping) products of the interpreter, for every layout,
-batch broadcast, value range and thread count."""
+and SDOT, or in doubles when every partial sum is below 2^53 (no int64 copies), gives the exact int64 (wrapping)
+products of the interpreter, for every layout, batch broadcast, value range and thread count; cast(a @ b, d),
+take, fused chains over narrow inputs, and examples/int_tensor.tern's ops at the edges of their formats."""
 
 import pytest
 
@@ -50,6 +51,12 @@ def matmul_program():
     lines.append(vals("R", "int16", (70001, 3), 11, 15))
     lines.append(vals("W", "int64", (3, 70), 12, 63))
     lines.append("print(L @ R, L[0] @ R, W @ transpose(W), cast(L, \"int32\")[1] @ cast(R, \"int64\"))")
+    # rows on both sides of the exact-double bound (K max|a| max|b| < 2^53), one product per row kind
+    lines.append(vals("Hs", "int64", (6, 50), 14, 20))
+    lines.append(vals("Hb", "int16", (50, 9), 15, 15))
+    lines.append("let big = rshr(Hs * 0 + 1, 0) * 180143985094819")  # 2^53 / 50 (rounded): the bound's edge
+    lines.append("Hs[1] = big[1]\nHs[3] = Hs[3] * 4000000\nHs[4] = -big[4]")
+    lines.append("print(Hs @ Hb, Hs @ cast(rshr(cast(Hb, \"int64\"), 3), \"int16\"), transpose(Hb) @ transpose(Hs))")
     lines.append(vals("Z", "int32", (0, 4), 13, 31))
     lines.append("print(Z @ cast(R[0..4], \"int32\"), shape(transpose(Z) @ Z))")
     return "\n".join(lines) + "\n"
@@ -60,7 +67,8 @@ def test_integer_matmul_any_dtypes(tmp_path):
     src = matmul_program()
     want, code = interpret(src)
     assert code == 0, want
-    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_THREADS": "7", "TERN_PAR_MIN": "0"}, {"TERN_MM_LIMBS": "0"}):
+    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_THREADS": "7", "TERN_PAR_MIN": "0"}, {"TERN_MM_LIMBS": "0"},
+                {"TERN_MM_F64": "0"}):
         got, code = compiled(src, tmp_path, env)
         assert code == 0, got
         assert got == want, env
@@ -90,7 +98,8 @@ def test_cast_of_matmul_is_one_call(tmp_path):
     assert compile_source(MATMUL_TO).count("bl _rt_t_matmul_to") == 13
     want, code = interpret(MATMUL_TO)
     assert code == 0, want
-    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_THREADS": "5", "TERN_PAR_MIN": "0"}, {"TERN_MM_LIMBS": "0"}):
+    for env in ({}, {"TERN_THREADS": "1"}, {"TERN_THREADS": "5", "TERN_PAR_MIN": "0"}, {"TERN_MM_LIMBS": "0"},
+                {"TERN_MM_F64": "0"}):
         assert compiled(MATMUL_TO, tmp_path, env)[0] == want, env
     saved = TTY.FUSE_OFF
     try:

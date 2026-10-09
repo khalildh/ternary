@@ -1401,6 +1401,8 @@ typedef struct {
     int64_t bsa[TMAX], bsb[TMAX], bshape[TMAX], nb;  // batch strides (elements) / shape
     const int8_t *yl;                                // limb path (mm_limbs): b's int8 limb rows, else NULL
     int64_t lb;                                      // limbs per b column
+    const double *yd;                                // exact double path: b as doubles (K, N) per batch, or NULL
+    uint64_t amax;                                   // ... for rows of a with max |a| <= amax
 } mm_t;
 
 static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po);
@@ -1548,6 +1550,14 @@ static int mm_limbs_off(void) {  // TERN_MM_LIMBS=0: the int64 loops instead (to
     }
     return off;
 }
+static int mm_f64_off(void) {  // TERN_MM_F64=0: no exact-double rows (to compare)
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("TERN_MM_F64");
+        off = e && e[0] == '0';
+    }
+    return off;
+}
 
 static int limbs_for(int64_t lo, int64_t hi) {  // the fewest L with -2^(7L) <= lo, hi < 2^(7L)
     for (int L = 1; L < LIMB_MAX; L++)
@@ -1612,6 +1622,41 @@ static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *c
         }
 }
 
+// Integer products in doubles: when every |a_k b_k| sum of a row is below 2^53, all products and partial
+// sums are exact integers in double, in any order (fused multiply-adds round nothing), so the row is the
+// exact int64 result. b as doubles (K, N) row-major; one row of a at a time, 8 outputs per pass.
+static inline int f64_cheaper(int limb_products, int64_t K) {  // cost model: SDOT limbs vs double FMAs
+    return limb_products * K + 480 > 12 * K;
+}
+
+static void mm_row_f64(const int64_t *xv, int64_t K, int64_t N, const double *B, double *xd, int64_t *po) {
+    int64_t nz = 0;
+    for (int64_t k = 0; k < K; k++)
+        if (xv[k]) xd[nz] = (double)xv[k], ((int64_t *)xd)[K + nz] = k, nz++;  // nonzeros (causal rows: half)
+    const int64_t *kk = (const int64_t *)xd + K;
+    int64_t n0 = 0;
+    for (; n0 + 8 <= N; n0 += 8) {
+        float64x2_t s0 = vdupq_n_f64(0.0), s1 = s0, s2 = s0, s3 = s0;
+        for (int64_t i = 0; i < nz; i++) {
+            float64x2_t x = vdupq_n_f64(xd[i]);
+            const double *r = B + kk[i] * N + n0;
+            s0 = vfmaq_f64(s0, x, vld1q_f64(r));
+            s1 = vfmaq_f64(s1, x, vld1q_f64(r + 2));
+            s2 = vfmaq_f64(s2, x, vld1q_f64(r + 4));
+            s3 = vfmaq_f64(s3, x, vld1q_f64(r + 6));
+        }
+        vst1q_s64(po + n0, vcvtq_s64_f64(s0));
+        vst1q_s64(po + n0 + 2, vcvtq_s64_f64(s1));
+        vst1q_s64(po + n0 + 4, vcvtq_s64_f64(s2));
+        vst1q_s64(po + n0 + 6, vcvtq_s64_f64(s3));
+    }
+    for (; n0 < N; n0++) {
+        double t = 0.0;
+        for (int64_t i = 0; i < nz; i++) t += xd[i] * B[kk[i] * N + n0];
+        po[n0] = (int64_t)t;
+    }
+}
+
 static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po) {
     int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K, Lb = j->lb;
     const tensor_t *a = j->a, *b = j->b;
@@ -1630,13 +1675,16 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int
     }
     int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, as_k = a->stride[a->rank - 1];
     pa += i * as_i * ea;
+    opnd_t ao = {pa, {as_k * ea}, a->dtype};
+    gather_i(&ao, 0, pa, K, xv);
     int64_t lo = 0, hi = 0;
-    for (int64_t k = 0; k < K; k++) {
-        int64_t v = ld_i(a->dtype, pa + k * as_k * ea);
-        xv[k] = v;
-        lo = v < lo ? v : lo, hi = v > hi ? v : hi;
-    }
+    for (int64_t k = 0; k < K; k++) lo = xv[k] < lo ? xv[k] : lo, hi = xv[k] > hi ? xv[k] : hi;
     int La = a->dtype == D_TRIT || a->dtype == D_I8 ? 1 : limbs_for(lo, hi);
+    uint64_t am = hi > -(lo + 1) ? (uint64_t)hi : (uint64_t)(-(lo + 1)) + 1;
+    if (j->yd && am <= j->amax && f64_cheaper(La * Lb, K)) {  // exact in doubles (every partial sum < 2^53)
+        mm_row_f64(xv, K, N, j->yd + bi * K * N, (double *)xl, po);
+        return;
+    }
     if (La * Lb > LIMB_WORK) {  // wide values: the int64 loop (b read in place)
         int64_t eb = esize(b->dtype), bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
         int64_t bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
@@ -1673,7 +1721,7 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int
     }
 }
 
-typedef struct { const tensor_t *b; int8_t *yl; int64_t K, N, Lb, nbb, per; } yl_job;
+typedef struct { const tensor_t *b; int8_t *yl; double *yd; int64_t K, N, Lb, nbb, per; } yl_job;
 
 static void yl_item(void *ctx, int64_t it) {  // b's limb columns [it * per, ...) over (b batch, n)
     const yl_job *y = ctx;
@@ -1691,24 +1739,72 @@ static void yl_item(void *ctx, int64_t it) {  // b's limb columns [it * per, ...
         }
         for (int64_t k = 0; k < K; k++) v[k] = ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
         to_limbs(v, K, (int)y->Lb, y->yl + c * y->Lb * K);
+        if (y->yd)
+            for (int64_t k = 0; k < K; k++) y->yd[(bi * K + k) * y->N + n] = (double)v[k];
     }
     free(v);
+}
+
+// min and max of an integer tensor: rows split over the workers, typed gathers
+typedef struct { const tensor_t *a; int64_t n, rows, per, *lo, *hi; } rng_t;
+
+static void rng_item(void *ctx, int64_t it) {
+    const rng_t *j = ctx;
+    const tensor_t *a = j->a;
+    int64_t r0 = it * j->per, r1 = r0 + j->per < j->rows ? r0 + j->per : j->rows, es = esize(a->dtype);
+    int64_t lo = INT64_MAX, hi = INT64_MIN, v[SEG];
+    for (int64_t row = r0; row < r1; row++) {
+        const char *p = a->data;
+        for (int64_t d = a->rank - 2, rest = row; d >= 0; d--) {
+            p += (rest % a->shape[d]) * a->stride[d] * es;
+            rest /= a->shape[d];
+        }
+        opnd_t o = {p, {a->stride[a->rank - 1] * es}, a->dtype};
+        for (int64_t s0 = 0; s0 < j->n; s0 += SEG) {
+            int64_t m = j->n - s0 < SEG ? j->n - s0 : SEG;
+            gather_i(&o, 0, p + s0 * o.st[0], m, v);
+            for (int64_t i = 0; i < m; i++) lo = v[i] < lo ? v[i] : lo, hi = v[i] > hi ? v[i] : hi;
+        }
+    }
+    j->lo[it] = lo, j->hi[it] = hi;
+}
+
+static void t_range(const tensor_t *a, int64_t *lo, int64_t *hi) {  // (0, 0) for an empty tensor
+    int64_t n = a->shape[a->rank - 1], rows = n ? a->size / n : 0;
+    *lo = 0, *hi = 0;
+    if (!rows) return;
+    rng_t j = {a, n, rows, (CHUNK + n - 1) / n};
+    int64_t items = (rows + j.per - 1) / j.per;
+    j.lo = malloc(sizeof(int64_t) * (size_t)items), j.hi = malloc(sizeof(int64_t) * (size_t)items);
+    rt_kernel_par(items, a->size, &j, rng_item);
+    *lo = j.lo[0], *hi = j.hi[0];
+    for (int64_t i = 1; i < items; i++) *lo = j.lo[i] < *lo ? j.lo[i] : *lo, *hi = j.hi[i] > *hi ? j.hi[i] : *hi;
+    free(j.lo);
+    free(j.hi);
 }
 
 // the limb path for an integer a @ b (NULL yl: not worth it, b's values are too wide)
 static void mm_limbs_prepare(mm_t *j) {
     const tensor_t *b = j->b;
-    int64_t Lb = small_int(b->dtype) ? 1 : limbs_for(min_value(b), max_value(b));
-    if (Lb > 4) return;
+    int64_t lo = -128, hi = 127;
+    if (!small_int(b->dtype)) t_range(b, &lo, &hi);
+    int64_t Lb = limbs_for(lo, hi), K = j->K;
+    if (Lb > 5) return;
+    // the double path: rows with max |a| <= amax have every partial sum below 2^53 (exact)
+    uint64_t bm = hi > -(lo + 1) ? (uint64_t)hi : (uint64_t)(-(lo + 1)) + 1, lim = ((uint64_t)1 << 53) - 1;
+    uint64_t amax = bm == 0 ? lim : (uint64_t)K > lim / bm ? 0 : lim / ((uint64_t)K * bm);
     int64_t nbb = 1;
     for (int64_t d = 0; d < b->rank - 2; d++) nbb *= b->shape[d];
     int64_t cols = nbb * j->N;
     int8_t *yl = rt_alloc_atomic((size_t)(cols * Lb * j->K) + 16);
-    yl_job y = {b, yl, j->K, j->N, Lb, nbb, 0};
+    double *yd = amax && !mm_f64_off() && f64_cheaper(LIMB_MAX * (int)Lb, K) ? rt_alloc_atomic(sizeof(double) * (size_t)(cols * K) + 16) : NULL;
+    yl_job y = {b, yl, yd, j->K, j->N, Lb, nbb, 0};
     y.per = 65536 / (j->K * Lb + 1) + 1;
     if (cols) rt_kernel_par((cols + y.per - 1) / y.per, cols * j->K, &y, yl_item);
     j->yl = yl;
     j->lb = Lb;
+    j->yd = yd;
+    j->amax = amax;
 }
 
 typedef struct { const mm_t *j; int64_t rows, per; } mm_job;
@@ -1720,7 +1816,7 @@ static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundarie
     int64_t K = j->K, N = j->N, d = j->o->dtype, es = esize(d);
     int narrow = !is_f(d) && d != D_I64;  // cast(a @ b, d): rows computed in int64, stored saturated
     int64_t *xv = j->yl ? malloc(sizeof(int64_t) * (size_t)(K ? K : 1)) : NULL;
-    int8_t *xl = j->yl ? malloc((size_t)(LIMB_MAX * K) + 16) : NULL;
+    int8_t *xl = j->yl ? malloc((size_t)(16 * K) + 16) : NULL;  // a's limb rows, or K doubles + K indices
     int64_t *row = narrow ? malloc(sizeof(int64_t) * (size_t)N) : NULL;
     for (int64_t r = it * m->per; r < r1; r++) {
         char *po = j->o->data + r * N * es, *dst = narrow ? (char *)row : po;
@@ -1811,6 +1907,8 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     j.o = o;
     j.yl = lj.yl;
     j.lb = lj.lb;
+    j.yd = lj.yd;
+    j.amax = lj.amax;
     int64_t rows = j.batches * j.M;
     mm_job m = {&j, rows, 65536 / (j.N * (K + 1) + 1) + 1};
     if (rows && j.N) rt_kernel_par((rows + m.per - 1) / m.per, rows * j.N * (K + 1), &m, mm_item);
