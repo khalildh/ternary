@@ -54,7 +54,30 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
     fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
     let sat_tg = 0                           # saturations counted by the tern-GPU ops
 
+    # Fused BitLinear builtins (docs/gpu_training.md "Fused epilogues"): with TERN_DEVICE=gpu / auto the
+    # residual add, the SwiGLU product and the whole BitLinear backward (error quantizers, dx with its
+    # rescale and sum, dW) run inside the products' GPU kernels; same bits as the unfused ops, which
+    # stay the CPU path (and TERN_METAL_FUSE=0).
+    let FUSE = DEV != "cpu" & DEV != "" & env("TERN_METAL_FUSE") != "0"
+
     fn addc(a, b) { return iaddc(a, b) }
+
+    # x + the BitLinear L of h (residual add)
+    fn bl_res(L, h, x) {
+        if FUSE { return ibitlinear_res(L, h, x) }
+        return iadd(x, ibitlinear_seq(L, h))
+    }
+
+    # (gate, up, imul(isilu(gate), up, 6))
+    fn bl_glu(Lg, Lu, h) {
+        if FUSE {
+            let G3 = ibitlinear_glu(Lg, Lu, h, M.silu, 6)
+            return (G3.a, G3.b, G3.c)
+        }
+        let gate = ibitlinear_seq(Lg, h)
+        let up = ibitlinear_seq(Lu, h)
+        return (gate, up, imul(isilu(gate, M.silu), up, 6))
+    }
 
     fn mul_bwd(a, b, dy, fa, fb) {
         if tg(len(a)) {
@@ -216,10 +239,10 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             let q = irope_seq(ibitlinear_seq(L.q, h), D, T, H, M.rope)
             let k = irope_seq(ibitlinear_seq(L.k, h), D, T, H, M.rope)
             let A = iattend_seq(q, k, ibitlinear_seq(L.v, h), D, T, H)
-            x = iadd(x, ibitlinear_seq(L.o, inorm_seq(A.out, L.attn_subln)))
+            x = bl_res(L.o, inorm_seq(A.out, L.attn_subln), x)
             h = inorm_seq(x, L.mlp_norm)
-            let g = imul(isilu(ibitlinear_seq(L.gate, h), M.silu), ibitlinear_seq(L.up, h), 6)
-            x = iadd(x, ibitlinear_seq(L.down, inorm_seq(g, L.mlp_subln)))
+            let G3 = bl_glu(L.gate, L.up, h)
+            x = bl_res(L.down, inorm_seq(G3.2, L.mlp_subln), x)
             l = l + 1
         }
         return sum(ihead_loss(M, inorm_seq(x, M.norm), tgt).loss)
@@ -247,11 +270,28 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
     let flips = 0
     let changed = 0
 
-    # BitLinear (layer i, site j) backward: dx with the weights before the update, then the update
-    fn lin(i, j, dy, h, t, eta, gamma) {
+    # BitLinear (layer i, site j) backward: dx with the weights before the update (+ prev, the dx of the
+    # BitLinears before it on the same input, when not empty), then the update
+    fn lin(i, j, dy, h, t, eta, gamma, prev) {
         let L = lin_of(M.layers[i], j)
         let site = 7 * i + j
         let ctr = STRIDE * t + 2 * site
+        if FUSE {
+            let G = ibitlinear_bwd(L, dy, h, SEED_ERR, ctr, 1 - ERR_DW, prev)
+            if ERR_DW == 0 {
+                flips = flips + trit_update(L.w, states[site], G.b, eta, gamma)
+            } else {
+                let E = iqerr3(dy, h.a, SEED_ERR, ctr)
+                flips = flips + trit_update_fused(L.w, states[site], E.e, E.s, h.q, eta, gamma)
+            }
+            return G.a
+        }
+        let dxl = lin_unfused(L, site, ctr, dy, h, eta, gamma)
+        if len(prev) > 0 { return addc(prev, dxl) }
+        return dxl
+    }
+
+    fn lin_unfused(L, site, ctr, dy, h, eta, gamma) {
         let Q = qerr8(dy, N, SEED_ERR, ctr + 1)
         let dxl = err_rescale(matvec_t(L.w, Q.0), Q.1, L.scale)
         if ERR_DW == 0 {
@@ -467,19 +507,17 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             push(atts, A.out)
             h = inorm_seq(A.out, L.attn_subln)
             push(h_o, h)
-            x = iadd(x, ibitlinear_seq(L.o, h))
+            x = bl_res(L.o, h, x)
             push(x_mlps, x)
             h = inorm_seq(x, L.mlp_norm)
             push(h_mlp, h)
-            let gate = ibitlinear_seq(L.gate, h)
-            let up = ibitlinear_seq(L.up, h)
-            push(gates, gate)
-            push(ups, up)
-            let g = imul(isilu(gate, M.silu), up, 6)
-            push(gs, g)
-            h = inorm_seq(g, L.mlp_subln)
+            let G3 = bl_glu(L.gate, L.up, h)
+            push(gates, G3.0)
+            push(ups, G3.1)
+            push(gs, G3.2)
+            h = inorm_seq(G3.2, L.mlp_subln)
             push(h_down, h)
-            x = iadd(x, ibitlinear_seq(L.down, h))
+            x = bl_res(L.down, h, x)
             l = l + 1
         }
         let hf = inorm_seq(x, M.norm)
@@ -510,20 +548,20 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             let x_mlp = x_mlps[i]
             # MLP block
             dots[7 * i + 6] = idot(dx, x_next, 24) - idot(dx, x_mlp, 24)
-            let dgg = lin(i, 6, dx, h_down[i], t, eta, gamma)
+            let dgg = lin(i, 6, dx, h_down[i], t, eta, gamma, EMPTY)
             r = inorm_bwd(gs[i], L.mlp_subln, dgg)
             dgains[4 * i + 3] = r.b
             let mb = mul_bwd(isilu(gates[i], M.silu), ups[i], r.a, 11, 11)
             let dgate = isilu_bwd(gates[i], mb.0, DSILU)
             dots[7 * i + 4] = idot(dgate, gates[i], 16)
             dots[7 * i + 5] = idot(mb.1, ups[i], 16)
-            let dh3 = addc(lin(i, 4, dgate, h_mlp[i], t, eta, gamma), lin(i, 5, mb.1, h_mlp[i], t, eta, gamma))
+            let dh3 = lin(i, 5, mb.1, h_mlp[i], t, eta, gamma, lin(i, 4, dgate, h_mlp[i], t, eta, gamma, EMPTY))
             r = inorm_bwd(x_mlp, L.mlp_norm, dh3)
             dgains[4 * i + 2] = r.b
             dx = addc(dx, r.a)
             # attention block
             dots[7 * i + 3] = idot(dx, x_mlp, 24) - idot(dx, x_in, 24)
-            let datt = lin(i, 3, dx, h_o[i], t, eta, gamma)
+            let datt = lin(i, 3, dx, h_o[i], t, eta, gamma, EMPTY)
             r = inorm_bwd(atts[i], L.attn_subln, datt)
             dgains[4 * i + 1] = r.b
             let ab = iattn_bwd(qs[i], ks[i], vs[i], r.a, D, T, H)
@@ -532,7 +570,10 @@ fn train(M, cfg, train_path, valid_path, DSILU, out_model, out_state) {
             dots[7 * i + 2] = idot(ab.c, vs[i], 16)
             let dq = irope_bwd(ab.a, D, T, H, M.rope)
             let dk = irope_bwd(ab.b, D, T, H, M.rope)
-            let dh1 = addc(addc(lin(i, 0, dq, h_attn[i], t, eta, gamma), lin(i, 1, dk, h_attn[i], t, eta, gamma)), lin(i, 2, ab.c, h_attn[i], t, eta, gamma))
+            # the dx of q, k, v summed (in that order) as each is computed
+            let dh1 = lin(i, 0, dq, h_attn[i], t, eta, gamma, EMPTY)
+            dh1 = lin(i, 1, dk, h_attn[i], t, eta, gamma, dh1)
+            dh1 = lin(i, 2, ab.c, h_attn[i], t, eta, gamma, dh1)
             r = inorm_bwd(x_in, L.attn_norm, dh1)
             dgains[4 * i] = r.b
             dx = addc(dx, r.a)
