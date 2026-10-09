@@ -128,3 +128,59 @@ print(r(150))
 print(r(400))
 print(r(3000))
 """, tmp_path)
+
+
+# len(x) in a generic function where x is a set / map in the instance: the compiled program
+# printed a heap address (e.g. 481036337184) instead of the size (fuzzer seed 54). Root cause:
+# a map / set len is a call to std.map.map_len, bound by the checker (Checker.bind_std) only
+# where the argument's type is known to be a map; in a generic function it is a type variable,
+# so codegen fell back to the list lowering (rt_list_len on the Map record). Wrong side:
+# compiled. Fixed: codegen calls the map_len instance for the type of the instance it generates.
+LEN_VALUES = {
+    "set": "set_of([0, 0, 5])",
+    "map": 'map_of([("a", 1), ("b", 2), ("a", 3)])',
+    "list": "[[1], [2], [3]]",
+    "str": '"héllo"',
+    "ints": "ints_zeros(4)",
+    "floats": "floats_zeros(5)",
+    "tvec": "tvec(['+', '0', '-'])",
+}
+
+
+@pytest.mark.parametrize("what", LEN_VALUES)
+def test_len_in_generic_functions(what, tmp_path):
+    same(f"""
+type Box[a] = {{ v: a }}
+fn g(x) {{ return len(x) }}
+fn h(x) {{ return g(x) + g(x) }}
+fn k(b) {{ return h(b.v) }}
+fn both(x) {{
+    fn inner(y) {{ return len(y) + len(x) }}
+    return inner(x)
+}}
+fn apply(f, x) {{ return f(x) }}
+let x = {LEN_VALUES[what]}
+print(len(x))
+print(g(x))
+print(h(x))
+print(k(Box {{ v: x }}))
+print(both(x))
+print(apply(g, x))
+print(g((x, 1).0))
+""", tmp_path)
+
+
+def test_len_in_generic_function_of_several_types(tmp_path):
+    """One generic function instantiated at every len-able type in one program."""
+    calls = "\n".join(f"print(g({v}))" for v in LEN_VALUES.values())
+    same(f"""
+fn g(x) {{ return len(x) }}
+{calls}
+let s = set_of(["a", "b"])
+set_add(s, "c")
+print(g(s))
+let m = map_of([(1, 1.5)])
+map_set(m, 2, 2.5)
+map_remove(m, 1)
+print(g(m))
+""", tmp_path)
