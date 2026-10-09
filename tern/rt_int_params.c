@@ -98,6 +98,21 @@ static void mult(const ints_t *s, int64_t k, int64_t eta, int64_t *K, int64_t *S
         }
 }
 
+// multicore: items of whole rows (the embedding's rows are independent groups); every row's result is
+// the single-pass one, the counts are sums, and errors are raised for the first row, as in one pass
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));
+typedef struct { int64_t clips, up, down, err; } pu_part;
+typedef struct {
+    ints_t *P, *M, *E, *S;
+    const int64_t *G;
+    u128 *msq;
+    int64_t rows, cols, f, lr, lrwd, eta, b1, b2, rule, per;
+    uint32_t key;
+    pu_part *parts;
+} pu_job;
+static void pu_msq(void *ctx, int64_t i);
+static void pu_rows(void *ctx, int64_t item);
+
 int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t *G, const ints_t *hp) {
     rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (hp->len != 7 && hp->len != 9) fail("hp = [rule, f, lr, lrwd, eta, b1, b2] or [..., nolag, gmul]");
@@ -140,53 +155,88 @@ int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t
     if (rule == 0) eta = ONE;
 
     u128 *msq = malloc(sizeof(u128) * (size_t)groups);
-    for (int64_t k = 0; k < groups; k++) {
-        u128 ss = 0;
-        for (int64_t j = 0; j < cols; j++) {
-            int64_t g = Gv[k * cols + j];
-            ss += (u128)(g * g);
-        }
-        msq[k] = (ss << 8) / (u128)cols;
-    }
+    pu_job j = {P, M, E, S, Gv, msq, rows, cols, f, lr, lrwd, eta, b1, b2, rule, 0, 0, NULL};
+    j.per = groups >= 64 ? (groups + 63) / 64 : groups;  // rows per item (the embedding: 64 items)
+    int64_t items = (groups + j.per - 1) / j.per;
+    pu_part *parts = calloc((size_t)items, sizeof *parts);
+    j.parts = parts;
+    rt_kernel_par(items, n * 4, &j, pu_msq);
     int64_t t = S->v[0] + 1;
     S->v[0] = t;
     if (t == 1 || nolag) fold(S, msq, groups);
     uint64_t seed = (uint64_t)S->v[2];
-    uint32_t key = lowbias32((uint32_t)seed ^ lowbias32((uint32_t)t)) ^ (uint32_t)(seed >> 32);
+    j.key = lowbias32((uint32_t)seed ^ lowbias32((uint32_t)t)) ^ (uint32_t)(seed >> 32);
+    rt_kernel_par(items, n * 20, &j, pu_rows);  // the rows are independent; counts and errors per item
+    int64_t clips = 0, n_up = 0, n_down = 0;
+    for (int64_t i = 0; i < items; i++)  // the first error in row order, as one pass would raise it
+        if (parts[i].err == 1) fail("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs");
+        else if (parts[i].err == 2) fail("embedding row scale overflow");
+    for (int64_t i = 0; i < items; i++) clips += parts[i].clips, n_up += parts[i].up, n_down += parts[i].down;
+    if (t >= 2 && !nolag) fold(S, msq, groups);
+    S->v[3] += clips, S->v[4] += n_up, S->v[5] += n_down;
+    free(msq), free(parts), free(Gm);
+    return clips;
+}
 
+// one item of rows [i per, (i + 1) per): their mean squares
+static void pu_msq(void *ctx, int64_t i) {
+    pu_job *j = ctx;
+    int64_t groups = j->rows ? j->rows : 1;
+    for (int64_t k = i * j->per; k < groups && k < (i + 1) * j->per; k++) {
+        u128 ss = 0;
+        for (int64_t c = 0; c < j->cols; c++) {
+            int64_t g = j->G[k * j->cols + c];
+            ss += (u128)(g * g);
+        }
+        j->msq[k] = (ss << 8) / (u128)j->cols;
+    }
+}
+
+// the update of rows [i per, (i + 1) per) (errors: the first row's, as a code)
+static void pu_rows(void *ctx, int64_t item) {
+    pu_job *j = ctx;
+    ints_t *P = j->P, *M = j->M, *E = j->E;
+    const int64_t *Gv = j->G;
+    int64_t rows = j->rows, cols = j->cols, groups = rows ? rows : 1, f = j->f, lr = j->lr, lrwd = j->lrwd;
+    int64_t eta = j->eta, b1 = j->b1, b2 = j->b2, rule = j->rule;
+    uint32_t key = j->key;
+    pu_part *part = &j->parts[item];
     int64_t clips = 0, n_up = 0, n_down = 0;
     int64_t *v = malloc(sizeof(int64_t) * (size_t)cols);
     uint32_t *h = malloc(sizeof(uint32_t) * (size_t)cols);
-    for (int64_t k = 0; k < groups; k++) {
+    for (int64_t k = item * j->per; k < groups && k < (item + 1) * j->per; k++) {
         int64_t K, Sh, L;
-        mult(S, k, eta, &K, &Sh);
+        mult(j->S, k, eta, &K, &Sh);
         if (rows) L = (lr << 16) / E->v[k];
         else L = lr << (f - 16);
-        if (L >= (int64_t)1 << 31) fail("step size too large: lr * 2^f (or lr / e) must be < 2^15 LSBs");
+        if (L >= (int64_t)1 << 31) {
+            part->err = 1;
+            break;
+        }
         int64_t vmax = 0;
-        for (int64_t j = 0; j < cols; j++) {
-            int64_t i = k * cols + j, p = P->v[i];
+        for (int64_t c = 0; c < cols; c++) {
+            int64_t i = k * cols + c, p = P->v[i];
             int64_t z = sat32((Gv[i] * K) >> Sh);
-            uint32_t hh = h[j] = lowbias32((uint32_t)i + key);
+            uint32_t hh = h[c] = lowbias32((uint32_t)i + key);
             int64_t d;
             if (rule == 1) {
                 int64_t m = M->v[i];
-                int64_t c = b1 * m * ONE + (ONE - b1) * z;
+                int64_t cm = b1 * m * ONE + (ONE - b1) * z;
                 int64_t vm = b2 * m * ONE + (ONE - b2) * z;
                 M->v[i] = clip((vm + (int64_t)((hh >> 17) << 17)) >> 32, MLEV);
-                d = (c > 0) - (c < 0);
+                d = (cm > 0) - (cm < 0);
                 d *= L;
             } else {
                 d = (z * L) >> 16;
             }
-            v[j] = ((int64_t)((uint64_t)p << 16)) - d - ((p * lrwd) >> 16);
-            if (iabs(v[j]) > vmax) vmax = iabs(v[j]);
+            v[c] = ((int64_t)((uint64_t)p << 16)) - d - ((p * lrwd) >> 16);
+            if (iabs(v[c]) > vmax) vmax = iabs(v[c]);
         }
         int up = rows && vmax > ((int64_t)QMAX8 << 16);
         int64_t pmax = 0;
-        for (int64_t j = 0; j < cols; j++) {
-            v[j] = up ? (v[j] + (int64_t)(h[j] & 0x1FFFF)) >> 17 : (v[j] + (int64_t)(h[j] & 0xFFFF)) >> 16;
-            if (iabs(v[j]) > pmax) pmax = iabs(v[j]);
+        for (int64_t c = 0; c < cols; c++) {
+            v[c] = up ? (v[c] + (int64_t)(h[c] & 0x1FFFF)) >> 17 : (v[c] + (int64_t)(h[c] & 0xFFFF)) >> 16;
+            if (iabs(v[c]) > pmax) pmax = iabs(v[c]);
         }
         int64_t lim = rows ? QMAX8 : INT32_MAX;
         if (rows) {
@@ -194,18 +244,19 @@ int64_t rt_param_update(ints_t *P, ints_t *M, ints_t *E, ints_t *S, const ints_t
             int down = !up && pmax > 0 && pmax < QMAX8 / 4 + 1 && e > 1;
             if (down) {
                 e >>= 1;
-                for (int64_t j = 0; j < cols; j++) v[j] <<= 1;
+                for (int64_t c = 0; c < cols; c++) v[c] <<= 1;
             }
-            if (e >= (int64_t)1 << 40) fail("embedding row scale overflow");
+            if (e >= (int64_t)1 << 40) {
+                part->err = 2;
+                break;
+            }
             E->v[k] = e, n_up += up, n_down += down;
         }
-        for (int64_t j = 0; j < cols; j++) {
-            if (iabs(v[j]) > lim) clips++;
-            P->v[k * cols + j] = clip(v[j], lim);
+        for (int64_t c = 0; c < cols; c++) {
+            if (iabs(v[c]) > lim) clips++;
+            P->v[k * cols + c] = clip(v[c], lim);
         }
     }
-    if (t >= 2 && !nolag) fold(S, msq, groups);
-    S->v[3] += clips, S->v[4] += n_up, S->v[5] += n_down;
-    free(msq), free(v), free(h), free(Gm);
-    return clips;
+    part->clips = clips, part->up = n_up, part->down = n_down;
+    free(v), free(h);
 }

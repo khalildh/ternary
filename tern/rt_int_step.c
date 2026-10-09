@@ -93,14 +93,33 @@ ints_t *rt_load_u16(const char *path, int64_t start, int64_t count) {
 #define GAIN_MAX (1LL << 20)
 #define SCALE_MAX ((1LL << 24) - 1)
 
+// multicore: exact 128-bit partial sums per chunk, added in order (integer addition: the same sum)
+void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));
+typedef struct { const int64_t *a, *b; int64_t n, shift, per; __int128 *part; int *bad; } dot_job;
+
+static void dot_item(void *ctx, int64_t c) {
+    dot_job *j = ctx;
+    __int128 s = 0;
+    int bad = 0;
+    for (int64_t i = c * j->per; i < j->n && i < (c + 1) * j->per; i++) {
+        bad |= iabs(j->a[i]) > (1LL << 31) || iabs(j->b[i]) > (1LL << 31);
+        s += rshr(j->a[i] * j->b[i], j->shift);
+    }
+    j->part[c] = s, j->bad[c] = bad;
+}
+
 int64_t rt_idot(const ints_t *a, const ints_t *b, int64_t shift) {
     rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     if (a->len != b->len) FAIL("idot: lengths differ");
     if (shift < 0 || shift > 62) rt_error("idot: shift must be in 0..62");
-    __int128 s = 0;
-    for (int64_t i = 0; i < a->len; i++) {
-        if (iabs(a->v[i]) > (1LL << 31) || iabs(b->v[i]) > (1LL << 31)) rt_error("idot: values must be within +-2^31");
-        s += rshr(a->v[i] * b->v[i], shift);
+    __int128 s = 0, part[64];
+    int bad[64];
+    dot_job j = {a->v, b->v, a->len, shift, (a->len + 63) / 64, part, bad};
+    int64_t items = a->len ? (a->len + j.per - 1) / j.per : 0;
+    rt_kernel_par(items, a->len, &j, dot_item);
+    for (int64_t c = 0; c < items; c++) {
+        if (bad[c]) rt_error("idot: values must be within +-2^31");
+        s += part[c];
     }
     return s > DOT_MAX ? DOT_MAX : s < -DOT_MAX ? -DOT_MAX : (int64_t)s;
 }
