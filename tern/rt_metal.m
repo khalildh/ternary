@@ -93,6 +93,24 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+// Waiting for a command buffer: poll its status (up to TERN_GPU_SPIN_US, default 20000 us) before
+// blocking. A blocked thread is woken by the OS when the GPU finishes, which on a machine whose cores
+// are all busy can take a scheduling quantum or more, often longer than the GPU work itself; polling
+// keeps the (otherwise idle) thread on its core. TERN_GPU_SPIN_US=0 blocks at once.
+void rt_metal_wait(id<MTLCommandBuffer> cb) {
+    static int64_t spin_ns = -1;
+    if (spin_ns < 0) {
+        const char *e = getenv("TERN_GPU_SPIN_US");
+        spin_ns = (e && *e ? strtoll(e, NULL, 10) : 20000) * 1000;
+    }
+    if (spin_ns > 0) {
+        int64_t t0 = now_ns();
+        while (cb.status < MTLCommandBufferStatusCompleted)
+            if (now_ns() - t0 > spin_ns) break;
+    }
+    [cb waitUntilCompleted];
+}
+
 // ---- lazy Metal setup
 
 // kernel instances (tern/metal/matmul.metal): tokens per thread, token slices, row blocks
@@ -333,7 +351,7 @@ static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
     *(volatile uint32_t *)bad_flag.contents = 0;
     int64_t t1 = now_ns();
     [cb commit];
-    [cb waitUntilCompleted];
+    rt_metal_wait(cb);
     if (cb.status != MTLCommandBufferStatusCompleted) {
         snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
         rt_error(errbuf);
@@ -569,7 +587,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         }
         int64_t t1 = now_ns();
         [cb commit];
-        [cb waitUntilCompleted];
+        rt_metal_wait(cb);
         const char *what = bwd ? "iattn_bwd" : "iattend_seq";
         if (cb.status != MTLCommandBufferStatusCompleted) {
             snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);

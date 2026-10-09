@@ -49,6 +49,7 @@ int64_t rt_par_combine(int64_t op, int64_t a, int64_t b);
 int64_t rt_par_reduce_empty(int64_t op, int64_t lo, int64_t hi);
 int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, int64_t op);
 void *rt_metal_heap_view(const void *p, size_t n, size_t *off);  // tern/rt_metal.m
+void rt_metal_wait(id<MTLCommandBuffer> cb);
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -206,7 +207,7 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
     }
     [enc endEncoding];
     [cb commit];
-    [cb waitUntilCompleted];
+    rt_metal_wait(cb);
     if (cb.status != MTLCommandBufferStatusCompleted) {
         char buf[512];
         snprintf(buf, sizeof buf, "gpu parallel for: the GPU command failed: %s",
@@ -509,7 +510,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const gtensor_t *const *in, int64_t 
         [enc dispatchThreads:MTLSizeMake((NSUInteger)out->size, 1, 1) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)];
         [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];
+        rt_metal_wait(cb);
         if (cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)ebuf.contents == 0) {
             if (bufs[n_in].copied) memcpy(bufs[n_in].host, bufs[n_in].buf.contents, bufs[n_in].bytes);
             ok = 1;

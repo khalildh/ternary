@@ -1690,8 +1690,10 @@ print([f])
 | `TERN_PATH` | extra module directories, `:`-separated |
 | `TERN_THREADS` | worker threads for integer / training kernels (default: performance cores) |
 | `TERN_PAR_MIN` | ns of estimated work below which a kernel stays single-threaded (default 50000) |
-| `TERN_DEVICE` | `cpu` / `gpu` / `auto` for `matmul`, `matmul_t`, `matvec` |
+| `TERN_DEVICE` | `cpu` / `gpu` / `auto` for `matmul`, `matmul_t`, `matvec`, the trainer builtins, tensor `@` and fused tensor expressions |
 | `TERN_PARALLEL` | `seq`: parallel loops run sequentially; `cpu`: `gpu` loops run on the CPU |
+| `TERN_GPU_FUSED_MIN`, `TERN_GPU_FUSED_AUTO` | fused tensor expressions on the GPU: minimum elements under `gpu` (4096); minimum elements × (ops + 1) under `auto` (2^20) |
+| `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 
@@ -2166,10 +2168,12 @@ values and replace only on a strict > / < (a nan is skipped unless it is first).
 dtypes (trit, int8 ... int64) give **int64** (exact, wrapping); float operands need the same dtype
 and give it, summed over k as a left fold; qN: cast first. It dispatches on dtypes and layout to
 the existing kernels, with identical results: `trit @ int8` runs the table-lookup NEON BitLinear
-kernel (a transposed trit view: the transposed kernel; with `TERN_DEVICE=gpu` / `auto`, large
-batches the Metal kernels), `int8 @ int8` (and trit) products whose summed axis is contiguous in
-both operands (e.g. `x @ transpose(w)`, rows of both) use SDOT, the rest a threaded int64 / float
-loop (every output computed by one thread in the fixed order).
+kernel (a transposed trit view: the transposed kernel), `int8 @ int8` (and trit) products whose
+summed axis is contiguous in both operands (e.g. `x @ transpose(w)`, rows of both) use SDOT, the
+rest a threaded int64 / float loop (every output computed by one thread in the fixed order). With
+`TERN_DEVICE=gpu` every integer product, and with `auto` the large ones, run on the GPU instead,
+bit-identical: a 2-D trit matrix with an int8 one on the Metal BitLinear kernels, all others
+(int8, trit, int64; batched, broadcast, any strides) on an exact kernel of the float matrix units.
 
 ```tern
 let w = tensor([[1, 0, -1], [1, 1, 1]], "trit")
@@ -2219,8 +2223,9 @@ let y = zeros(d, [2])
 elementwise operations, e.g. `clamp(rshr(a * b + c, 16), lo, hi)`, compiles to **one pass** over
 the data with no intermediate tensors (`TERN_FUSE=0` at compile time turns this off, to compare).
 With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MIN` elements
-(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones; integer results
-are identical on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
+(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones (elements × (ops + 1)
+≥ `TERN_GPU_FUSED_AUTO`, default 2^20, and at least 2^17 elements); integer results are identical
+on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
 that do not broadcast) are reported at the operator that fails, as without fusion.
 
 Comparisons, `where`, `isqrt`, `bitlen` and `iexp` fuse too (`where(gt(x, 0), x, 0)` is one pass; on
