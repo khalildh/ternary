@@ -151,7 +151,7 @@ from geometry import (
 )
 ```
 
-- **Files.** `import a.b.c` loads `a/b/c.tern`, looked up next to the importing file, then next to the main file, then in each directory of `TERN_PATH` (separated by `:`). Both CLIs (`uv run python -m tern main.tern`, `uv run python -m tern.compiler main.tern --run`) resolve imports this way; `Interpreter.run(src, path)` / `run_file(path)` and `compile_source(src, path)` / `build(src, out, path)` take the main file's path (without one, imports are looked up in the current directory).
+- **Files.** `import a.b.c` loads `a/b/c.tern`, looked up next to the importing file, then next to the main file, then in each directory of `TERN_PATH` (separated by `:`), then in the standard library `tern/std/` (`json`, `bpe`, `npz`, `unicode_classes`; docs/tern_pipeline.md). Both CLIs (`uv run python -m tern main.tern`, `uv run python -m tern.compiler main.tern --run`) resolve imports this way; `Interpreter.run(src, path)` / `run_file(path)` and `compile_source(src, path)` / `build(src, out, path)` take the main file's path (without one, imports are looked up in the current directory).
 - **Syntax.** Imports are statements at the top level of a file (anywhere there, conventionally first; inside a block they are an error). `import`, `from` and `as` are contextual: they remain ordinary names elsewhere (`let from = 1`).
 - **Members and visibility.** A module's members are its own top-level `let` and `fn` definitions. Names starting with `_` are private to the module (`m._helper` and `from m import _helper` are errors); everything else is public. Imports are not re-exported: `import a` does not give access to what `a` imports. Members are read through `m.name` or a `from` import; a module global can only be assigned inside its module (`from m import x; x = 1` is an error), but functions of the module may change it and importers see the new value.
 - **Initialization order.** Each module is loaded and its top-level statements run exactly once, depth first in the order of the import statements, every module after the modules it imports, and all of them before the main file's first statement (wherever the imports appear in it). For `main` importing `a` then `b`, both importing `c`: `c`, `a`, `b`, `main`. Interpreter and compiler run the same order.
@@ -204,6 +204,10 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except 
 | `read_lines(path)` | list of str split at `\n`, each without its `\n` and a trailing `\r`; a final `\n` adds no empty line; an empty file is `[]` |
 | `file_exists(path)` | logic (follows symlinks; true for directories too) |
 | `read_bytes(path)`, `write_bytes(path, v)` | binary-safe: the bytes as an `ints` (0..255 each); writing a value outside 0..255 is an error |
+| `file_size(path)` | the file's size in bytes |
+| `read_bytes_at(path, offset, count)` | bytes `[offset, offset + count)` as an `ints`: fewer at the end of the file, none past it (files larger than memory are read in pieces); a negative offset or count is an error |
+| `append_bytes(path, v)` | like `write_bytes`, appending (create / append) |
+| `bytes_str(v)`, `str_bytes(s)` | an `ints` of bytes as a str (must be valid UTF-8 without NUL, else an error), and a str's UTF-8 bytes |
 | `try_read_file(path)`, `try_read_lines(path)`, `try_read_bytes(path)` | `Ok(...)` of what the failing version returns, or `Err(message)`: `"cannot read <path>: No such file or directory"`, `"<path>: not valid UTF-8"`, `"<path>: contains a NUL byte"` |
 
 **Recoverable errors: Result, Option, `?`.** The prelude's `Option[a] = Some(a) \| None` and `Result[a, e] = Ok(a) \| Err(e)` (docs/LANGUAGE.md section 20):

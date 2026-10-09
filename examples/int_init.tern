@@ -1,0 +1,164 @@
+# Initialization of an integer ternary model, in tern: the port of tern/intref_init.py. Writes
+# the .npz that load_imodel reads (tern/std/npz.tern), with intref_init's distribution:
+#
+#     embedding     e ~ N(0, 0.02) per element -> int8 rows + per-row scale (Q32), amax / 127
+#     BitLinear     w ~ N(0, std), std = 0.02 (o, down: 0.02 / sqrt(2 n_layers))
+#                   -> trits clip(round(w / absmean(w)), -1, 1), scale absmean(w) (Q24)
+#     norm gains    1.0 (Q16 65536)
+#     tables        RoPE cos / sin (Q14), SiLU (Q11 -> Q11), as tern/intref.py tables()
+#
+# Normal draws: Box-Muller over tern's rand_float (xoshiro256**, seeded with rand_seed(seed)),
+# so the values differ from numpy's PCG64 draws but the distribution is the same
+# (tests/test_tern_pipeline.py compares the statistics). Floats are used only here, offline,
+# like the Python init; the trainer itself is float-free.
+
+import npz
+
+let F_A = 24
+let F_W = 24
+let F_H = 11
+let F_G = 16
+let F_ROPE = 14
+let F_E = 32
+let F_X = 16
+let P_MAX = 1024
+let EMBED_STD = 0.02
+let LINEARS = ["q", "k", "v", "o", "gate", "up", "down"]
+let NORMS = ["attn_norm", "attn_subln", "mlp_norm", "mlp_subln"]
+
+# n standard normal draws (Box-Muller, both outputs used)
+fn normals(n) {
+    let v = floats_zeros(n)
+    let i = 0
+    while i < n {
+        let u1 = 1.0 - rand_float()
+        let u2 = rand_float()
+        let r = sqrt(-2.0 * log(u1))
+        v[i] = r * cos(2.0 * PI * u2)
+        if i + 1 < n { v[i + 1] = r * sin(2.0 * PI * u2) }
+        i = i + 2
+    }
+    return v
+}
+
+fn clip(x, lo, hi) { return max(lo, min(hi, x)) }
+
+fn pow2(k) {
+    let p = 1
+    for _ in 0..k { p = p * 2 }
+    return p
+}
+
+# round to nearest, ties to even (np.round), as an int
+fn iround(x) { return int(round(x)) }
+
+# RoPE table (P_MAX positions x hd / 2 x {cos, sin}) Q14, flattened as intref.tables
+fn rope_table(head_dim) {
+    let half = head_dim / 2
+    let t = ints_zeros(P_MAX * half * 2)
+    let q = float(pow2(F_ROPE))
+    for p in 0..P_MAX {
+        for i in 0..half {
+            let theta = float(p) * pow(10000.0, float(-i) * 2.0 / float(head_dim))
+            t[(p * half + i) * 2] = iround(cos(theta) * q)
+            t[(p * half + i) * 2 + 1] = iround(sin(theta) * q)
+        }
+    }
+    return t
+}
+
+# SiLU over the Q11 int16 range, Q11, saturated to int16
+fn silu_table() {
+    let t = ints_zeros(65536)
+    let q = float(pow2(F_H))
+    for j in 0..65536 {
+        let x = float(j - 32768) / q
+        t[j] = clip(iround(x / (1.0 + exp(-x)) * q), -32768, 32767)
+    }
+    return t
+}
+
+# SiLU'(x) Q14 over the Q11 int16 index (tern/intref_bwd.py dsilu_table): the trainer's DSILU
+fn dsilu_table() {
+    let t = ints_zeros(65536)
+    let q = float(pow2(F_H))
+    let q14 = float(pow2(14))
+    for j in 0..65536 {
+        let x = float(j - 32768) / q
+        let sg = 1.0 / (1.0 + exp(-x))
+        t[j] = clip(iround(sg * (1.0 + x * (1.0 - sg)) * q14), -32768, 32767)
+    }
+    return t
+}
+
+fn const_ints(n, x) {
+    let v = ints_zeros(n)
+    for i in 0..n { v[i] = x }
+    return v
+}
+
+fn scalar(x) { return const_ints(1, x) }
+
+# Write the initial integer model to path; returns the number of parameters.
+fn init_model(path, vocab, dim, n_layers, n_heads, ffn, seed) {
+    if dim % n_heads != 0 | (dim / n_heads) % 2 != 0 { panic("heads must split the width into even head dims") }
+    rand_seed(seed)
+    let w = npz.create(path)
+    npz.add(w, "n_layers", 8, [], scalar(n_layers))
+    npz.add(w, "n_heads", 8, [], scalar(n_heads))
+    # embedding: int8 rows, per-row scale amax / 127 (Q32)
+    let e = normals(vocab * dim)
+    let q8 = ints_zeros(vocab * dim)
+    let es = ints_zeros(vocab)
+    for r in 0..vocab {
+        let amax = 0.0
+        for c in 0..dim { amax = max(amax, abs(e[r * dim + c] * EMBED_STD)) }
+        let s = max(amax, 0.000000000001) / 127.0
+        for c in 0..dim { q8[r * dim + c] = clip(iround(e[r * dim + c] * EMBED_STD / s), -127, 127) }
+        es[r] = iround(s * float(pow2(F_E)))
+    }
+    npz.add(w, "embed.q", 1, [vocab, dim], q8)
+    npz.add(w, "embed.scale", 8, [vocab], es)
+    let gain = pow2(F_G)
+    npz.add(w, "norm", 8, [dim], const_ints(dim, gain))
+    npz.add(w, "rope", 8, [P_MAX * (dim / n_heads)], rope_table(dim / n_heads))
+    npz.add(w, "silu", 8, [65536], silu_table())
+    let params = vocab * dim + dim
+    let out_std = 0.02 / sqrt(2.0 * float(n_layers))
+    for i in 0..n_layers {
+        for k in NORMS {
+            let n = dim
+            if k == "mlp_subln" { n = ffn }
+            npz.add(w, format("layers.{}.{}", i, k), 8, [n], const_ints(n, gain))
+            params = params + n
+        }
+        for k in LINEARS {
+            let rows = dim
+            let cols = dim
+            if k == "gate" | k == "up" { rows = ffn }
+            if k == "down" { cols = ffn }
+            let std = 0.02
+            let frac = F_H
+            let bits = 16
+            if k == "o" | k == "down" {
+                std = out_std
+                frac = F_X
+                bits = 32
+            }
+            let z = normals(rows * cols)
+            let total = 0.0
+            for j in 0..rows * cols { total = total + abs(z[j] * std) }
+            let scale = max(total / float(rows * cols), 0.00001)
+            let codes = ints_zeros(rows * cols)
+            for j in 0..rows * cols { codes[j] = clip(iround(z[j] * std / scale), -1, 1) }
+            let p = format("layers.{}.{}", i, k)
+            npz.add(w, p + ".codes", 1, [rows, cols], codes)
+            npz.add(w, p + ".scale", 8, [], scalar(iround(scale * float(pow2(F_W)))))
+            npz.add(w, p + ".shift", 8, [], scalar(F_W + F_A - frac))
+            npz.add(w, p + ".bits", 8, [], scalar(bits))
+            params = params + rows * cols
+        }
+    }
+    npz.close(w)
+    return params
+}

@@ -185,6 +185,8 @@ STD_BUILTINS = {
     "read_file": ([STR], STR), "write_file": ([STR, STR], UNIT), "append_file": ([STR, STR], UNIT),
     "read_lines": ([STR], ListT(STR)), "file_exists": ([STR], LOGIC),
     "read_bytes": ([STR], INTS), "write_bytes": ([STR, INTS], UNIT),
+    "file_size": ([STR], INT), "read_bytes_at": ([STR, INT, INT], INTS), "append_bytes": ([STR, INTS], UNIT),
+    "bytes_str": ([INTS], STR), "str_bytes": ([STR], INTS),
     **{f: ([FLOAT], FLOAT) for f in ("sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round")},
     "atan2": ([FLOAT, FLOAT], FLOAT), "pow": ([FLOAT, FLOAT], FLOAT),
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
@@ -929,6 +931,8 @@ class Checker:
                     return pm[name]
                 if name == "_":
                     return TVar()
+                if name == "map":
+                    return ("map", self.conv(args[0], pm), self.conv(args[1], pm))
                 if name in D.CONTAINERS:
                     return (name, self.conv(args[0], pm))
                 if name in D.GROUND:
@@ -2092,6 +2096,11 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
+                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
+                    # a list / map / fn field: the checker rejects printing it, so this is only
+                    # reached on paths that never run (unwrap's Ok side of a Result[T, e])
+                    self.print_str("...")
+                    continue
                 if ft == STR:
                     self.print_str('"')
                 self.emit(f"ldr x0, [x19, #{off}]")
@@ -3367,6 +3376,10 @@ class CodeGen(DataGen):
             return self.result_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
+            if name == "len" and kind(t) in MAPPY:  # len(x) in a generic function, x a map / set here
+                self.load_args(args)
+                self.emit(f"bl {self.map_len_instance(t)}")
+                return
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
@@ -3394,6 +3407,25 @@ class CodeGen(DataGen):
             }.get(name, [f"bl _rt_{name}"]))
             return
         raise TernError(f"undefined function {name!r}", args[0].pos if args else (0, 0))
+
+    def map_len_instance(self, t):
+        """Symbol of std.map.map_len for map / set type t. A len(x) whose x is a map only in some
+        instances of a generic function is not bound by Checker.bind_std (the type is a variable
+        there), so its instance is picked here, per instance being generated."""
+        fnode = self.ck.funcs["std.map.map_len"][2]
+        scheme = self.ck.schemes[id(fnode)]
+        rec = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
+        m = {}
+
+        def match(p, c):
+            p = find(p)
+            if isinstance(p, TVar):
+                m.setdefault(p, c)
+            elif isinstance(p, tuple) and isinstance(c, tuple) and p[0] == c[0]:
+                for pc, cc in zip(comps(p), comps(c)):
+                    match(pc, cc)
+        match(scheme.type[1][0], rec)
+        return self.instance(fnode, {q: m.get(q, INT) for q in scheme.qvars})
 
     def cold_error(self, msg):
         """A label for an out-of-line rt_error(msg)."""
