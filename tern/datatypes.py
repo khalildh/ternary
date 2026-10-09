@@ -251,7 +251,7 @@ def normalize(env, pat):
 
 def _norm(env, pat):
     match pat:
-        case ("wild",) | P.PVar():
+        case ("wild",) | ("unit", _) | P.PVar():  # unit has one value: `()` covers it
             return None
         case (kind, v):
             return ("lit", kind, v)
@@ -445,6 +445,8 @@ def match_pattern(pat, v, binds):
     match pat:
         case ("wild",):
             return True
+        case ("unit", _):
+            return v is None
         case P.PVar(name=name):
             binds[name] = v
             return True

@@ -785,7 +785,7 @@ class Interpreter:
             raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
-            if (kind == "wild"
+            if (kind == "wild" or (kind == "unit" and v is None)
                     or (kind == "trit" and isinstance(v, Trit) and v.v == arm.pattern[1])
                     or (kind == "logic" and isinstance(v, Logic) and v.v == arm.pattern[1])
                     or (kind == "int" and type(v) is int and v == arm.pattern[1])):

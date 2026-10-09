@@ -9,7 +9,7 @@
 Run: `uv run python -m tern prog.tern` (interpreter), `uv run python -m tern.compiler prog.tern --run`
 (native), `uv run python -m tern.check prog.tern [--json]` (type-check with fix hints, no run).
 Comments are `#`; `if`/`while` need logic values; `%` is balanced (can be negative); integer `/`
-rounds to nearest; no implicit int/float mixing; no line continuation. Read the Pitfalls section
+rounds to nearest; no implicit int/float mixing; lines continue only inside ( ) / [ ] or after a trailing operator. Read the Pitfalls section
 of the language reference before writing code.
 
 ## Docs

@@ -26,11 +26,15 @@ in the interpreter and compiled, and `# expect: ...` comments are the exact outp
 Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't, here:
 
 1. **Comments are `#`**, not `//` (`//` is two division operators: "unexpected '/'").
-2. **One statement per line, and no line continuation.** An expression, argument list or list
-   literal cannot span lines: `f(1,⏎ 2)` and `let x = 1 +⏎ 2` are errors ("unexpected
-   'newline'"). Only `{ }` blocks, `match` arms, record literals / patterns and `type`
-   declarations span lines. `;` separates statements on one
-   line. `else` must be on the same line as the closing `}`: `} else {`.
+2. **One statement per line; a newline ends it unless the expression is visibly unfinished.**
+   Newlines are ignored inside `( )` and `[ ]` (calls, tuples, grouping, list literals, type
+   arguments), and after an operator at the **end** of a line (`let x = a +⏎ b`). Trailing
+   commas are allowed. An operator at the **start** of a line does *not* continue the previous
+   one: `let x = a⏎ + b` is an error ("unexpected '+'"), and `let x = a⏎ - b` is two
+   statements (`- b` is a separate negation). Inside `{ }` (blocks, `match`, record literals)
+   newlines still separate statements / arms. `;` separates statements on one line. `else`
+   must be on the same line as the closing `}`: `} else {`, and a block's `{` on the line of
+   its `if` / `while` / `fn` / `for` / `match`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
    error; handle it with `match`.
@@ -124,7 +128,11 @@ print(7 / 2, 8 % 3, true & unknown)   # expect: 3 -1 unknown
 ## 3. Lexical syntax
 
 - **Comments**: `#` to end of line.
-- **Newlines end statements**; `;` also separates statements. Blank lines are fine.
+- **Newlines end statements**; `;` also separates statements. Blank lines are fine. A newline is
+  ignored (the expression continues) inside `( )` / `[ ]` — `{ }` makes newlines significant
+  again, so a `match` inside a call still separates its arms by newlines — and after a line's
+  last token when that is one of `+ - * / % & | < > <= >= == != <=> << >> = => ->`. A `(` or `[`
+  still open at the end of the file is an error ("unclosed '('").
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
   wildcard pattern.
 - **Keywords**: `let fn return if else while match rot true false unknown`. `type` (at the
@@ -164,12 +172,12 @@ shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | postfix ;
 postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME | "?" } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
-           | "(" expr ")" | "[" [ args ] "]" | match | reduction ;
+           | "(" expr ")" | "(" ")" | "[" [ args ] "]" | match | reduction ;    ("()" is unit)
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
-args       = expr { "," expr } ;                (all on one line)
+args       = expr { "," expr } [ "," ] ;        (newlines inside ( ) [ ] are ignored)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
 arm        = pattern [ "if" expr ] "=>" ( expr | block | "break" | "continue" ) ;
-pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_"
+pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_" | "(" ")"
            | NAME                                (lowercase: binds)
            | CTOR [ "(" pattern { "," pattern } ")" ]
            | TYPE "{" [ field_pat { "," field_pat } ] [ ".." ] "}"
@@ -179,11 +187,12 @@ typedecl   = "type" TYPE [ "[" NAME { "," NAME } "]" ] "="
              ( "{" NAME ":" ty { "," NAME ":" ty } "}" | [ "|" ] variant { "|" variant } ) ;
 variant    = CTOR [ "(" ty { "," ty } ")" ] ;
 ty         = NAME [ "." NAME ] [ "[" ty { "," ty } "]" ] | "_"
-           | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+           | "(" ty "," ty { "," ty } ")" | "(" ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
 param      = NAME [ ":" ty ] ;                  (annotations: section 18)
 
 Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
-(record literal), "(" expr "," expr { "," expr } ")" (tuple), postfix "." INT (tuple index).
+(record literal), "(" expr "," expr { "," expr } [","] ")" (tuple), postfix "." INT (tuple index).
+Trailing commas are allowed in every comma list; `(a,)` is an error (a tuple has two or more items).
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
@@ -192,6 +201,59 @@ Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`,
 
 `if` / `while` are statements, not expressions (`let y = if ...` is an error); `match` is an
 expression and a `{ }` block used as a match arm evaluates to its last statement.
+
+`()` is the unit value: what a function without `return expr` returns, usable as an expression,
+a match-arm body, a return value (`return ()` is `return`) and a pattern. `{}` stays an empty
+block (its value is also `()`).
+
+```tern
+fn report(n: int) -> () {
+    match n > 0 {
+        true => print("positive", n)
+        false => ()
+        unknown => ()
+    }
+    return ()
+}
+report(3)        # expect: positive 3
+report(-1)
+let u: () = report(0)
+match u {
+    () => print("unit")    # expect: unit
+}
+```
+
+Multi-line calls, lists, tuples and record literals, with trailing commas, and a trailing
+operator continuing a line:
+
+```tern
+type Point = { x: int, y: int }
+let xs = [
+    10,
+    20,   # comments are fine too
+    30,
+]
+let p = Point {
+    x: xs[0],
+    y: xs[1],
+}
+let total = p.x +
+    p.y *
+    xs[2]
+print(
+    len(xs),
+    total,
+    max(
+        p.x,
+        p.y,
+    ),
+)                # expect: 3 610 20
+let pair: (
+    int,
+    str,
+) = (1, "one",)
+print(pair.1)    # expect: one
+```
 
 ## 5. Types
 
@@ -211,7 +273,7 @@ expression and a `{ }` block used as a match arm evaluates to its last statement
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector |
 | `trits`, `ints`, `floats` | from model builtins | — | packed trit matrix, int vector, float vector |
 | records | `load_model`, `quantize`, ... | — | fields with `.name`; only builtins create them |
-| `()` (unit) | a call to a function with no `return` value | `()` | can't be printed in compiled code |
+| `()` (unit) | `()`, a call to a function with no `return` value | `()` | can't be printed in compiled code; annotation `unit` or `()` |
 
 Types are inferred (compiler) or checked at run time (interpreter); optional annotations
 (`let x: int = ...`, `fn f(xs: list[str]) -> int`) document them and sharpen errors (section 18).
@@ -410,7 +472,7 @@ print(parallel sum i in 0..3 { f(i) })
 
 `match subject { pattern => value, ... }` is an expression. Arms are separated by `,` or
 newlines; an arm body is an expression or a `{ }` block (its value is its last statement).
-Patterns: trit literals, logic literals, integer literals (optionally negative), `_`; and
+Patterns: trit literals, logic literals, integer literals (optionally negative), `_`, `()`; and
 variables, constructors, tuples, records and guards (section 17).
 Exhaustiveness is checked before the program runs: trit and logic matches must cover all three values or
 have `_`; int matches must have `_`. Patterns of different kinds can't be mixed.
@@ -679,9 +741,15 @@ print(1.5e3)
 ```
 
 ```tern error
-let total = 1 +
-    2
-# error: unexpected 'newline'
+let total = 1
+    + 2
+# error: unexpected '+'
+```
+
+```tern error
+print(1, 2
+let x = 3
+# error: unclosed '('
 ```
 
 ```tern error
@@ -996,7 +1064,7 @@ let empty: list[str] = []          # the annotation alone gives [] its element t
 print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
 ```
 
-Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` `tvec`
+Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` (or `()`) `tvec`
 `trits` `ints` `floats`, `list[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
 `fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
 module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer

@@ -26,8 +26,9 @@ interpreter → run compiled → compare outputs. A program must behave the same
 
 ## Pitfalls (the ones that bite most)
 
-- Comments are `#`. One statement per line; **no line continuation** inside `( )`, `[ ]` or
-  after an operator. `} else {` on one line.
+- Comments are `#`. One statement per line. Newlines are ignored inside `( )` / `[ ]` (trailing
+  commas OK) and after an operator ending a line (`a +⏎ b`); a line **starting** with an operator
+  does not continue. `} else {` on one line. `()` is the unit value.
 - `if` / `while` take **logic** only (`true`/`false`); no truthiness (`n != 0`). `unknown` as a
   condition is a runtime error → `match`.
 - `a <=> b` is a **trit** `'-' '0' '+'`, for `match`; not a condition, not an int.
