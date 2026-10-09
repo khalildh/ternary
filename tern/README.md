@@ -408,12 +408,77 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
 the same logits and tokens as `examples/forward_int.tern` bit for bit
 (`tests/test_tensors.py`; on the 91M model `uv run python -m phase0.check_forward_int_tensor`).
 
-Next. The batched training forward and the integer training step (`train_forward_int.tern`,
-`train_int.tern`) need a few more general ops before they can be written this way: elementwise
-comparisons + `where` (causal masks, saturation counts, sign rules), `scatter_add` / index-add
-(embedding gradients), per-row integer square roots (a vectorized `isqrt`, or a Newton loop with
-`where`), and the counter-based PRNG as a tensor (`rand32(shape, key)`) for the stochastic
-updates. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
+**Stage 4: the integer training step with tensors.** New ops (all in `tensor.py`, `rt_tensor.c`,
+`tensor_types.py`; `tests/test_tensor_ops.py`):
+
+- `lt le gt ge eq ne` (functions: `==` / `!=` stay whole-tensor logic): 0 / 1 trit masks; values are
+  compared exactly (a scalar is an int64 / float64 rank-0 tensor, not saturated into the dtype; the
+  runtime's elementwise engine gathers each operand in its own dtype). `where(mask, a, b)`.
+- `isqrt` (double sqrt, then corrected to the exact floor), `bitlen` (clz), `iexp` (the spec's
+  integer exp, Q16 → Q30: `rt_ifast.h` iexp4 on 4 NEON lanes on the CPU, long arithmetic in MSL),
+  `scatter_add` (exact int64 sums saturated once, float rows in index order; threads split columns,
+  so the order never depends on them), `rand32` (the trainer's lowbias32 stream, threaded by index).
+  All the elementwise ones fuse, on the GPU too except `isqrt`.
+- **Fused reductions**: `tsum` / `tmax` / `tmin` of an elementwise expression compile to
+  `rt_t_fused_reduce`: the program runs over whole rows (work items are row-aligned) and each run is
+  folded as it is computed, so the elementwise result is never stored. Same bits as the unfused
+  reduction (one thread per row, index order, float32 rounding at every add); on a failure NULL and
+  the op-by-op fallback, as for `rt_t_fused`.
+- `floordiv` by a divisor that is one value ≥ 2 along a chunk, of numerators ≥ 0 (softmax row sums,
+  constants): `rt_ifast.h` `rdiv` (multiply-high, exact) instead of a divide per element.
+- `@`: int8 / trit products whose summed axis is contiguous in both operands (`x @ transpose(w)`)
+  use SDOT, four outputs per pass; int64 @ int8 rows read the int8 operand as is (no int64 copy).
+- Checker: `abs` / `sign` / `min` / `max` of a still-unknown argument are deferred like arithmetic
+  (rule `"over"`), so generic helpers (`max(x - 1, 0)`, `sign(a) * ...`) work on tensors.
+
+`examples/int_tensor.tern` writes the batched forward with its tape, the loss, every backward op and
+the error quantizers with these ops; `examples/train_forward_int_tensor.tern` (the forward) and
+`examples/train_int_tensor.tern` (the whole trainer) use it. Bit-exact
+(`uv run python -m phase2.check_train_int exact --prog tensor [--threads 1,2,4,10] [--devices
+cpu,gpu,auto] [--err-dw 1]`, `tests/test_train_int_tensor.py`): the same log, all 71 model arrays and
+all 28 trit-update state arrays as the reference, interpreted and compiled, for every thread count
+and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept**:
+`trit_update` / `trit_update_fused` / `train_state` (packed 2-trit accumulators and a u128 normalizer
+in an opaque state, with a NEON kernel) and `param_update` / `pstate` (per-row normalizers with
+128-bit sums, embedding row rescaling); both take the tensor gradients as `ints` (`to_ints`). Also
+glue: `load_u16`, `load_imodel` / `save_imodel` / `iembed_get` / `iembed_put` / `iset_scale` (the
+builtin model stays the master copy; the tensor view is rebuilt after each update, ~1 ms).
+
+Speed, smoke preset (vocab 8192, D 128, 2 layers, F 352; B × T = 8 × 128), 30 steps, best of 3
+interleaved runs (`TERN_TPROF=1` prints the sections; the builtin's from an instrumented copy of
+`int_trainer.tern`), M4 Pro shared with other agents, load average 9–15 (another round under load
+20–87 gave the same ratios, 1.4× / 4.7×):
+
+| ms per step | builtin cpu | tensor cpu | tensor cpu, `TERN_FUSE=0` | builtin auto | tensor auto |
+|---|---:|---:|---:|---:|---:|
+| forward + head + loss | 15 | 39 | 90 | 11 | 50 |
+| head backward | 99 | 83 | 70 | 8 | 100 |
+| norm backward | 5 | 11 | 13 | 4 | 11 |
+| attention backward | 4 | 18 | 25 | 3 | 20 |
+| BitLinear backward (quantizers, dx, int8 dW) | 33 | 27 | 36 | 27 | 30 |
+| trit update (+ `to_ints`) | 0.6 | 2.3 | 2.1 | 0.5 | 2.4 |
+| other elementwise (SwiGLU, residuals, idot) | 5 | 17 | 18 | 4 | 18 |
+| non-ternary params (+ scatter_add, `to_ints`) | 8 | 11 | 11 | 6 | 12 |
+| tensor view of the model | – | 1 | 1 | – | 1 |
+| **total** | **169** | **210** | **266** | **64** | **245** |
+| steps/s | 5.9 | 4.8 | 3.8 | 15.5 | 4.1 |
+
+Where it wins or ties: the BitLinear backward (SDOT `@` matches the T-MAC / outer-product kernels)
+and the head backward on the CPU (the same exact int64 products; the int8 operand read as int8).
+Where it loses: (1) the forward and loss make several passes over (N, V) int64 tensors where
+`ihead_loss` does one fused pass per row (fusion stops at `@`, `let` and function boundaries, and the
+dot products are a separate (N, V) int64 tensor); (2) attention: int64 general matmuls on
+(B, H, T, T) and ~10 elementwise passes, against fused loops per (sequence, head); (3) many small
+ops on (N) / (N, 1) vectors in the norms (each a runtime call, an allocation and a thread
+dispatch), and saturation counts that are a separate pass from the clamp; (4) with `TERN_DEVICE=auto`
+the builtins run the head, the head backward and the BitLinear products on Metal, while the tensor
+`@` has no Metal route for int64 products, and the large fused integer chains it sends to the GPU
+(≥ 2^22 element-ops) are slower there than on the CPU (int64 multiplies are emulated), so `auto` is
+slower than `cpu` for the tensor trainer. Fusion saves ~20% of the tensor trainer's time.
+
+Next: Metal routes for the int64 / int8 products of `@` and an `auto` policy that keeps int64-multiply
+chains on the CPU; fusing across `let`s inside a function (the loss and the norms are chains of lets);
+a fused clamp-and-count. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
 reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
 again a tensor op: `@` → `@` with a transpose, `rshr` → `shl`/`rshr` of the incoming gradient,
 `clamp` → a mask), with integer formats made explicit by the user (gradient Q formats are a

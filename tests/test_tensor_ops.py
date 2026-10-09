@@ -47,6 +47,31 @@ def test_isqrt_bitlen_exact():
     assert TT.t_bitlen(TT.Tensor(np.array([np.iinfo(np.int64).min]), "int64")).a.tolist() == [64]
 
 
+@native
+def test_iexp_is_the_spec_exp(tmp_path):
+    """iexp (NEON on the CPU, long arithmetic on the GPU) == intref.iexp on its whole domain, d in
+    [-41 ln2, 0] (Q16); below it 0; a positive argument is an error."""
+    src = f"""
+let n = 1862470
+let d = zeros("int64", [n + 3])
+for i in 0..n {{ d[i] = -i }}
+d[n] = -6078832729528464400
+d[n + 1] = -4611686018427387904
+save_tensor("{tmp_path}/e.npy", iexp(d))
+save_tensor("{tmp_path}/f.npy", iexp(d * 1) + 0)
+"""
+    d = np.concatenate([-np.arange(1862470), [-6078832729528464400, -4611686018427387904, 0]])
+    want = np.where(d < -41 * 45426, 0, R.iexp(np.maximum(d, -41 * 45426)))
+    assert np.array_equal(want[:1862470], R.iexp(d[:1862470]))
+    for env in ({}, {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}):
+        out, code = compiled(src, tmp_path, env)
+        assert code == 0, out
+        assert np.array_equal(np.load(tmp_path / "e.npy"), want) and np.array_equal(np.load(tmp_path / "f.npy"), want)
+    assert np.array_equal(TT.t_iexp(TT.Tensor(d, "int64")).a, want)
+    out, code = interpret('print(iexp(tensor([0, -5, 1], "int64")))')
+    assert code == 1 and "iexp: positive argument 1" in out
+
+
 def test_rand32_is_the_trainer_stream():
     out = run("print(to_ints(rand32([2, 3], 4294967301, 77))[5], tsum(rand32([4, 1000], 9, 1))[3])")[0].split()
     assert int(out[0]) == int(B.rnd32(np.arange(6), B.prng_key(4294967301, 77))[5])
@@ -123,7 +148,8 @@ let idx = rshr(r, 26)
 let E = scatter_add(zeros("float32", [64, 1]), idx, reshape(x, [n, 1]))
 let I = scatter_add(zeros("int8", [64]), idx, cast(rshr(r, 29) - 4, "int8"))
 print(tsum(reshape(E, [64])), tsum(I), tsum(isqrt(r * 1000)), tsum(bitlen(r - 2147483648)))
-print(tsum(cast(gt(r, 2147483648), "int64")), tsum(where(lt(r, 1000000000), r, 0)))
+print(tsum(cast(gt(r, 2147483648), "int64")), tsum(where(lt(r, 1000000000), r, 0)), tsum(iexp(rshr(r, 11) * -1)))
+print(tsum(floordiv(r, 45426)), tsum(floordiv(shl(r, 15), rshr(r, 3) + 2)), tsum(iexp(-r)))
 let A = cast(clamp(reshape(r, [400, 500]) - 2147483648, -127, 127), "int8")
 print(tsum(tsum(A @ transpose(A))), tsum(tsum(transpose(A) @ A)))
 """
