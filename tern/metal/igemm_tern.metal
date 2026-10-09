@@ -207,11 +207,14 @@ inline void f_step32(threadgroup char *a_As, threadgroup char *a_Bs, thread int 
     uint v40_tm = w_floordiv(I.lindex, uint(16));
     uint v41_tn = w_floormod(I.lindex, uint(16));
     const uint hi43 = uint(16);
+    _Pragma("unroll")
     for (uint i42 = uint(uint(0)); i42 < hi43; i42 = i42 + uint(1)) {
         const uint hi45 = uint(4);
+        _Pragma("unroll")
         for (uint i44 = uint(uint(0)); i44 < hi45; i44 = i44 + uint(1)) {
             int v46_a = int(a_As[w_add(w_add(w_mul(i42, uint(65)), v40_tm), w_mul(uint(16), i44))]);
             const uint hi48 = uint(4);
+            _Pragma("unroll")
             for (uint i47 = uint(uint(0)); i47 < hi48; i47 = i47 + uint(1)) {
                 a_acc[w_add(w_mul(uint(4), i44), i47)] = w_add(a_acc[w_add(w_mul(uint(4), i44), i47)], w_mul(v46_a, int(a_Bs[w_add(w_add(w_mul(i42, uint(65)), v41_tn), w_mul(uint(16), i47))])));
             }
@@ -223,11 +226,14 @@ inline void f_step64(threadgroup long *a_As, threadgroup long *a_Bs, thread long
     uint v49_tm = w_floordiv(I.lindex, uint(16));
     uint v50_tn = w_floormod(I.lindex, uint(16));
     const uint hi52 = uint(16);
+    _Pragma("unroll")
     for (uint i51 = uint(uint(0)); i51 < hi52; i51 = i51 + uint(1)) {
         const uint hi54 = uint(4);
+        _Pragma("unroll")
         for (uint i53 = uint(uint(0)); i53 < hi54; i53 = i53 + uint(1)) {
             long v55_a = a_As[w_add(w_add(w_mul(i51, uint(65)), v49_tm), w_mul(uint(16), i53))];
             const uint hi57 = uint(4);
+            _Pragma("unroll")
             for (uint i56 = uint(uint(0)); i56 < hi57; i56 = i56 + uint(1)) {
                 a_acc[w_add(w_mul(uint(4), i53), i56)] = w_add(a_acc[w_add(w_mul(uint(4), i53), i56)], w_mul(v55_a, a_Bs[w_add(w_add(w_mul(i51, uint(65)), v50_tn), w_mul(uint(16), i56))]));
             }
@@ -237,10 +243,12 @@ inline void f_step64(threadgroup long *a_As, threadgroup long *a_Bs, thread long
 
 inline void f_store32(device long *a_C, thread int *a_acc, uint a_M, uint a_N, ulong a_ldc, thread const tern_ids &I) {
     const uint hi59 = uint(4);
+    _Pragma("unroll")
     for (uint i58 = uint(uint(0)); i58 < hi59; i58 = i58 + uint(1)) {
         uint v60_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_floordiv(I.lindex, uint(16))), w_mul(uint(16), i58));
         if ((v60_m < a_M)) {
             const uint hi62 = uint(4);
+            _Pragma("unroll")
             for (uint i61 = uint(uint(0)); i61 < hi62; i61 = i61 + uint(1)) {
                 uint v63_n = w_add(w_add(w_mul(I.tgid.x, uint(64)), w_floormod(I.lindex, uint(16))), w_mul(uint(16), i61));
                 if ((v63_n < a_N)) {
@@ -253,10 +261,12 @@ inline void f_store32(device long *a_C, thread int *a_acc, uint a_M, uint a_N, u
 
 inline void f_store64(device long *a_C, thread long *a_acc, uint a_M, uint a_N, ulong a_ldc, thread const tern_ids &I) {
     const uint hi65 = uint(4);
+    _Pragma("unroll")
     for (uint i64 = uint(uint(0)); i64 < hi65; i64 = i64 + uint(1)) {
         uint v66_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_floordiv(I.lindex, uint(16))), w_mul(uint(16), i64));
         if ((v66_m < a_M)) {
             const uint hi68 = uint(4);
+            _Pragma("unroll")
             for (uint i67 = uint(uint(0)); i67 < hi68; i67 = i67 + uint(1)) {
                 uint v69_n = w_add(w_add(w_mul(I.tgid.x, uint(64)), w_floormod(I.lindex, uint(16))), w_mul(uint(16), i67));
                 if ((v69_n < a_N)) {

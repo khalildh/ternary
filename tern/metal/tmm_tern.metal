@@ -130,6 +130,7 @@ inline uint f_tg_bits(ulong a_ma, threadgroup uint *a_red, uint a_base, thread c
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint v10_r = uint(0);
     const uint hi12 = uint(8);
+    _Pragma("unroll")
     for (uint i11 = uint(uint(0)); i11 < hi12; i11 = i11 + uint(1)) {
         v10_r = max(v10_r, a_red[w_add(a_base, i11)]);
     }
@@ -260,22 +261,27 @@ inline void f_tile_mma(threadgroup float *a_As, threadgroup float *a_Bs, threadg
     uint v54_sm = w_mul(w_floordiv(v53_sg, uint(2)), uint(16));
     uint v55_sn = w_mul(w_floormod(v53_sg, uint(2)), uint(32));
     const uint hi57 = uint(2);
+    _Pragma("unroll")
     for (uint i56 = uint(uint(0)); i56 < hi57; i56 = i56 + uint(1)) {
         const uint hi59 = uint(2);
+        _Pragma("unroll")
         for (uint i58 = uint(uint(0)); i58 < hi59; i58 = i58 + uint(1)) {
             simdgroup_float8x8 t60;
             simdgroup_load(t60, a_As + w_add(w_mul(w_add(v54_sm, w_mul(uint(8), i58)), uint(16)), w_mul(uint(8), i56)), uint(16));
             a_am[i58] = t60;
         }
         const uint hi62 = uint(4);
+        _Pragma("unroll")
         for (uint i61 = uint(uint(0)); i61 < hi62; i61 = i61 + uint(1)) {
             simdgroup_float8x8 t63;
             simdgroup_load(t63, a_Bs + w_add(w_add(w_mul(w_mul(uint(8), i56), uint(64)), v55_sn), w_mul(uint(8), i61)), uint(64));
             a_bm[i61] = t63;
         }
         const uint hi65 = uint(2);
+        _Pragma("unroll")
         for (uint i64 = uint(uint(0)); i64 < hi65; i64 = i64 + uint(1)) {
             const uint hi67 = uint(4);
+            _Pragma("unroll")
             for (uint i66 = uint(uint(0)); i66 < hi67; i66 = i66 + uint(1)) {
                 simdgroup_float8x8 t68;
                 simdgroup_multiply_accumulate(t68, a_am[i64], a_bm[i66], a_cs[w_add(w_mul(uint(4), i64), i66)]);
@@ -285,8 +291,10 @@ inline void f_tile_mma(threadgroup float *a_As, threadgroup float *a_Bs, threadg
     }
     if (a_spill) {
         const uint hi70 = uint(2);
+        _Pragma("unroll")
         for (uint i69 = uint(uint(0)); i69 < hi70; i69 = i69 + uint(1)) {
             const uint hi72 = uint(4);
+            _Pragma("unroll")
             for (uint i71 = uint(uint(0)); i71 < hi72; i71 = i71 + uint(1)) {
                 simdgroup_store(a_cs[w_add(w_mul(uint(4), i69), i71)], a_F + w_add(w_add(w_mul(v53_sg, uint(512)), w_mul(w_mul(uint(8), i69), uint(32))), w_mul(uint(8), i71)), uint(32));
                 const simdgroup_float8x8 t73 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
@@ -295,6 +303,7 @@ inline void f_tile_mma(threadgroup float *a_As, threadgroup float *a_Bs, threadg
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         const uint hi75 = uint(16);
+        _Pragma("unroll")
         for (uint i74 = uint(uint(0)); i74 < hi75; i74 = i74 + uint(1)) {
             a_acc[i74] = w_add(a_acc[i74], w_shl(long(int(a_F[w_add(w_add(w_mul(v53_sg, uint(512)), w_mul(i74, uint(32))), I.lane)])), ulong(a_shift)));
         }
@@ -307,6 +316,7 @@ inline void f_store_c(device long *a_C, thread long *a_acc, uint a_M, uint a_N, 
     if ((v76_n < a_N)) {
         ulong v77_base = w_mul(w_mul(ulong(I.tgid.z), ulong(a_M)), ulong(a_N));
         const uint hi79 = uint(16);
+        _Pragma("unroll")
         for (uint i78 = uint(uint(0)); i78 < hi79; i78 = i78 + uint(1)) {
             uint v80_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_mul(w_floordiv(I.sg, uint(2)), uint(16))), i78);
             if ((v80_m < a_M)) {

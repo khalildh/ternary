@@ -279,8 +279,8 @@ def test_head_loss_kernels_bit_exact(head_exe, tmp_path, dims, N, mode):
     assert "fused == unfused true true true true" in cpu
     for what in ("tern: ihead_seq", "tern: ihead_loss", "tern: ihead_bwd"):
         assert what in log, what  # the kernels really ran
-    assert "the head kernels from tern/gpu/ihead.tern" in log  # written in tern; the hand-written ones agree:
-    assert run(head_exe, *args, TERN_DEVICE="gpu", TERN_GPU_KERNELS="metal")[0] == cpu
+    tern, log = run(head_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="tern")
+    assert tern == cpu and "the head kernels from tern/gpu/ihead.tern" in log  # the same kernels written in tern
     rng = [int(v) for v in cpu.splitlines()[1].split()[2:]]
     if mode == 2:  # saturated logits; ihead_bwd's products were redone by the int64 kernels
         assert rng == [-2**31, 2**31 - 1] and "tern: gemm (batched)" in log

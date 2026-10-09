@@ -88,90 +88,104 @@ inline long f_rshr_u(long a_v, uint a_s, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline void f_logits_acc(device const long *a_Q, device const char *a_E, threadgroup float *a_As, threadgroup float *a_Bs, threadgroup float *a_F, thread simdgroup_float8x8 *a_cs, thread simdgroup_float8x8 *a_am, thread simdgroup_float8x8 *a_bm, thread int *a_acc, uint a_N, uint a_V, uint a_D, thread const tern_ids &I) {
-    uint v1_t = I.lindex;
-    uint v2_sg = I.sg;
-    uint v3_m0 = w_mul(I.tgid.y, uint(64));
-    uint v4_n0 = w_mul(I.tgid.x, uint(64));
-    uint v5_sm = w_mul(w_floordiv(v2_sg, uint(2)), uint(16));
-    uint v6_sn = w_mul(w_floormod(v2_sg, uint(2)), uint(32));
-    uint v7_k0 = uint(0);
-    uint v8_slice = uint(0);
+inline void f_logits_acc(device const long *a_Q, device const char *a_E, threadgroup float *a_As, threadgroup float *a_Bs, threadgroup float *a_F, thread int *a_acc, uint a_N, uint a_V, uint a_D, thread const tern_ids &I) {
+    simdgroup_float8x8 v1_cs[8];
+    for (uint k2 = 0; k2 < 8; k2++) v1_cs[k2] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    simdgroup_float8x8 v3_am[2];
+    for (uint k4 = 0; k4 < 2; k4++) v3_am[k4] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    simdgroup_float8x8 v5_bm[4];
+    for (uint k6 = 0; k6 < 4; k6++) v5_bm[k6] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    uint v7_t = I.lindex;
+    uint v8_sg = I.sg;
+    uint v9_m0 = w_mul(I.tgid.y, uint(64));
+    uint v10_n0 = w_mul(I.tgid.x, uint(64));
+    uint v11_sm = w_mul(w_floordiv(v8_sg, uint(2)), uint(16));
+    uint v12_sn = w_mul(w_floormod(v8_sg, uint(2)), uint(32));
+    uint v13_k0 = uint(0);
+    uint v14_slice = uint(0);
     while (true) {
-        if (!((v7_k0 < a_D))) break;
-        uint v9_e = v1_t;
+        if (!((v13_k0 < a_D))) break;
+        uint v15_e = v7_t;
         while (true) {
-            if (!((v9_e < uint(1024)))) break;
-            uint v10_kk = w_floormod(v9_e, uint(16));
-            uint v11_mm = w_floordiv(v9_e, uint(16));
-            uint v12_m = w_add(v3_m0, v11_mm);
-            uint v13_k = w_add(v7_k0, v10_kk);
-            float v14_a = float(as_type<float>(0u));
-            if (bool(int((v12_m < a_N)) & int((v13_k < a_D)))) {
-                v14_a = float(char(a_Q[w_add(w_mul(ulong(v12_m), ulong(a_D)), ulong(v13_k))]));
+            if (!((v15_e < uint(1024)))) break;
+            uint v16_kk = w_floormod(v15_e, uint(16));
+            uint v17_mm = w_floordiv(v15_e, uint(16));
+            uint v18_m = w_add(v9_m0, v17_mm);
+            uint v19_k = w_add(v13_k0, v16_kk);
+            float v20_a = float(as_type<float>(0u));
+            if (bool(int((v18_m < a_N)) & int((v19_k < a_D)))) {
+                v20_a = float(char(a_Q[w_add(w_mul(ulong(v18_m), ulong(a_D)), ulong(v19_k))]));
             }
-            a_As[w_add(w_mul(v11_mm, uint(16)), v10_kk)] = v14_a;
-            uint v15_n = w_add(v4_n0, v11_mm);
-            float v16_b = float(as_type<float>(0u));
-            if (bool(int((v15_n < a_V)) & int((v13_k < a_D)))) {
-                v16_b = float(a_E[w_add(w_mul(ulong(v15_n), ulong(a_D)), ulong(v13_k))]);
+            a_As[w_add(w_mul(v17_mm, uint(16)), v16_kk)] = v20_a;
+            uint v21_n = w_add(v10_n0, v17_mm);
+            float v22_b = float(as_type<float>(0u));
+            if (bool(int((v21_n < a_V)) & int((v19_k < a_D)))) {
+                v22_b = float(a_E[w_add(w_mul(ulong(v21_n), ulong(a_D)), ulong(v19_k))]);
             }
-            a_Bs[w_add(w_mul(v10_kk, uint(64)), v11_mm)] = v16_b;
-            v9_e = w_add(v9_e, uint(256));
+            a_Bs[w_add(w_mul(v16_kk, uint(64)), v17_mm)] = v22_b;
+            v15_e = w_add(v15_e, uint(256));
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const uint hi18 = uint(2);
-        for (uint i17 = uint(uint(0)); i17 < hi18; i17 = i17 + uint(1)) {
-            const uint hi20 = uint(2);
-            for (uint i19 = uint(uint(0)); i19 < hi20; i19 = i19 + uint(1)) {
-                simdgroup_float8x8 t21;
-                simdgroup_load(t21, a_As + w_add(w_mul(w_add(v5_sm, w_mul(uint(8), i19)), uint(16)), w_mul(uint(8), i17)), uint(16));
-                a_am[i19] = t21;
-            }
-            const uint hi23 = uint(4);
-            for (uint i22 = uint(uint(0)); i22 < hi23; i22 = i22 + uint(1)) {
-                simdgroup_float8x8 t24;
-                simdgroup_load(t24, a_Bs + w_add(w_add(w_mul(w_mul(uint(8), i17), uint(64)), v6_sn), w_mul(uint(8), i22)), uint(64));
-                a_bm[i22] = t24;
-            }
+        const uint hi24 = uint(2);
+        _Pragma("unroll")
+        for (uint i23 = uint(uint(0)); i23 < hi24; i23 = i23 + uint(1)) {
             const uint hi26 = uint(2);
+            _Pragma("unroll")
             for (uint i25 = uint(uint(0)); i25 < hi26; i25 = i25 + uint(1)) {
-                const uint hi28 = uint(4);
-                for (uint i27 = uint(uint(0)); i27 < hi28; i27 = i27 + uint(1)) {
-                    simdgroup_float8x8 t29;
-                    simdgroup_multiply_accumulate(t29, a_am[i25], a_bm[i27], a_cs[w_add(w_mul(uint(4), i25), i27)]);
-                    a_cs[w_add(w_mul(uint(4), i25), i27)] = t29;
+                simdgroup_float8x8 t27;
+                simdgroup_load(t27, a_As + w_add(w_mul(w_add(v11_sm, w_mul(uint(8), i25)), uint(16)), w_mul(uint(8), i23)), uint(16));
+                v3_am[i25] = t27;
+            }
+            const uint hi29 = uint(4);
+            _Pragma("unroll")
+            for (uint i28 = uint(uint(0)); i28 < hi29; i28 = i28 + uint(1)) {
+                simdgroup_float8x8 t30;
+                simdgroup_load(t30, a_Bs + w_add(w_add(w_mul(w_mul(uint(8), i23), uint(64)), v12_sn), w_mul(uint(8), i28)), uint(64));
+                v5_bm[i28] = t30;
+            }
+            const uint hi32 = uint(2);
+            _Pragma("unroll")
+            for (uint i31 = uint(uint(0)); i31 < hi32; i31 = i31 + uint(1)) {
+                const uint hi34 = uint(4);
+                _Pragma("unroll")
+                for (uint i33 = uint(uint(0)); i33 < hi34; i33 = i33 + uint(1)) {
+                    simdgroup_float8x8 t35;
+                    simdgroup_multiply_accumulate(t35, v3_am[i31], v5_bm[i33], v1_cs[w_add(w_mul(uint(4), i31), i33)]);
+                    v1_cs[w_add(w_mul(uint(4), i31), i33)] = t35;
                 }
             }
         }
-        if (bool(int((w_floormod(v8_slice, uint(64)) == uint(63))) | int((w_add(v7_k0, uint(16)) >= a_D)))) {
-            const uint hi31 = uint(2);
-            for (uint i30 = uint(uint(0)); i30 < hi31; i30 = i30 + uint(1)) {
-                const uint hi33 = uint(4);
-                for (uint i32 = uint(uint(0)); i32 < hi33; i32 = i32 + uint(1)) {
-                    simdgroup_store(a_cs[w_add(w_mul(uint(4), i30), i32)], a_F + w_add(w_add(w_mul(v2_sg, uint(512)), w_mul(w_mul(uint(8), i30), uint(32))), w_mul(uint(8), i32)), uint(32));
-                    const simdgroup_float8x8 t34 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-                    a_cs[w_add(w_mul(uint(4), i30), i32)] = t34;
+        if (bool(int((w_floormod(v14_slice, uint(64)) == uint(63))) | int((w_add(v13_k0, uint(16)) >= a_D)))) {
+            const uint hi37 = uint(2);
+            _Pragma("unroll")
+            for (uint i36 = uint(uint(0)); i36 < hi37; i36 = i36 + uint(1)) {
+                const uint hi39 = uint(4);
+                _Pragma("unroll")
+                for (uint i38 = uint(uint(0)); i38 < hi39; i38 = i38 + uint(1)) {
+                    simdgroup_store(v1_cs[w_add(w_mul(uint(4), i36), i38)], a_F + w_add(w_add(w_mul(v8_sg, uint(512)), w_mul(w_mul(uint(8), i36), uint(32))), w_mul(uint(8), i38)), uint(32));
+                    const simdgroup_float8x8 t40 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                    v1_cs[w_add(w_mul(uint(4), i36), i38)] = t40;
                 }
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
-            const uint hi36 = uint(16);
-            for (uint i35 = uint(uint(0)); i35 < hi36; i35 = i35 + uint(1)) {
-                a_acc[i35] = w_add(a_acc[i35], int(a_F[w_add(w_add(w_mul(v2_sg, uint(512)), w_mul(i35, uint(32))), I.lane)]));
+            const uint hi42 = uint(16);
+            _Pragma("unroll")
+            for (uint i41 = uint(uint(0)); i41 < hi42; i41 = i41 + uint(1)) {
+                a_acc[i41] = w_add(a_acc[i41], int(a_F[w_add(w_add(w_mul(v8_sg, uint(512)), w_mul(i41, uint(32))), I.lane)]));
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        v7_k0 = w_add(v7_k0, uint(16));
-        v8_slice = w_add(v8_slice, uint(1));
+        v13_k0 = w_add(v13_k0, uint(16));
+        v14_slice = w_add(v14_slice, uint(1));
     }
 }
 
 inline long f_logit_value(int a_acc, long a_es, long a_a, thread const tern_ids &I) {
-    const long t38 = f_rshr_u(w_mul(a_es, a_a), uint(24), I);
-    long v37_k = t38;
-    const long t39 = f_rshr_u(w_mul(long(a_acc), v37_k), uint(16), I);
-    return min(max(t39, long(-2147483648L)), long(2147483647L));
+    const long t44 = f_rshr_u(w_mul(a_es, a_a), uint(24), I);
+    long v43_k = t44;
+    const long t45 = f_rshr_u(w_mul(long(a_acc), v43_k), uint(16), I);
+    return min(max(t45, long(-2147483648L)), long(2147483647L));
     return long(0L);
 }
 
@@ -196,23 +210,18 @@ kernel void head_logits_i32(device const long *b_Q [[buffer(0)]],
         uint _lane [[thread_index_in_simdgroup]],
         uint _sg [[simdgroup_index_in_threadgroup]]) {
     const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};
-    threadgroup float v40_As[1024];
-    threadgroup float v41_Bs[1024];
-    threadgroup float v42_F[4096];
-    simdgroup_float8x8 v43_cs[8];
-    for (uint k44 = 0; k44 < 8; k44++) v43_cs[k44] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v45_am[2];
-    for (uint k46 = 0; k46 < 2; k46++) v45_am[k46] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v47_bm[4];
-    for (uint k48 = 0; k48 < 4; k48++) v47_bm[k48] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    threadgroup float v46_As[1024];
+    threadgroup float v47_Bs[1024];
+    threadgroup float v48_F[4096];
     int v49_acc[16] = {};
-    f_logits_acc(b_Q, b_E, v40_As, v41_Bs, v42_F, v43_cs, v45_am, v47_bm, v49_acc, P0.N, P0.V, P0.D, I);
+    f_logits_acc(b_Q, b_E, v46_As, v47_Bs, v48_F, v49_acc, P0.N, P0.V, P0.D, I);
     uint v50_n = w_add(w_add(w_mul(I.tgid.x, uint(64)), w_mul(w_floormod(I.sg, uint(2)), uint(32))), I.lane);
     if ((v50_n >= P0.V)) {
         return;
     }
     long v51_es = b_Es[v50_n];
     const uint hi53 = uint(16);
+    _Pragma("unroll")
     for (uint i52 = uint(uint(0)); i52 < hi53; i52 = i52 + uint(1)) {
         uint v54_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_mul(w_floordiv(I.sg, uint(2)), uint(16))), i52);
         if ((v54_m >= P0.N)) {
@@ -247,27 +256,22 @@ kernel void head_logits_i64(device const long *b_Q [[buffer(0)]],
     threadgroup float v56_As[1024];
     threadgroup float v57_Bs[1024];
     threadgroup float v58_F[4096];
-    simdgroup_float8x8 v59_cs[8];
-    for (uint k60 = 0; k60 < 8; k60++) v59_cs[k60] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v61_am[2];
-    for (uint k62 = 0; k62 < 2; k62++) v61_am[k62] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v63_bm[4];
-    for (uint k64 = 0; k64 < 4; k64++) v63_bm[k64] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    int v65_acc[16] = {};
-    f_logits_acc(b_Q, b_E, v56_As, v57_Bs, v58_F, v59_cs, v61_am, v63_bm, v65_acc, P0.N, P0.V, P0.D, I);
-    uint v66_n = w_add(w_add(w_mul(I.tgid.x, uint(64)), w_mul(w_floormod(I.sg, uint(2)), uint(32))), I.lane);
-    if ((v66_n >= P0.V)) {
+    int v59_acc[16] = {};
+    f_logits_acc(b_Q, b_E, v56_As, v57_Bs, v58_F, v59_acc, P0.N, P0.V, P0.D, I);
+    uint v60_n = w_add(w_add(w_mul(I.tgid.x, uint(64)), w_mul(w_floormod(I.sg, uint(2)), uint(32))), I.lane);
+    if ((v60_n >= P0.V)) {
         return;
     }
-    long v67_es = b_Es[v66_n];
-    const uint hi69 = uint(16);
-    for (uint i68 = uint(uint(0)); i68 < hi69; i68 = i68 + uint(1)) {
-        uint v70_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_mul(w_floordiv(I.sg, uint(2)), uint(16))), i68);
-        if ((v70_m >= P0.N)) {
+    long v61_es = b_Es[v60_n];
+    const uint hi63 = uint(16);
+    _Pragma("unroll")
+    for (uint i62 = uint(uint(0)); i62 < hi63; i62 = i62 + uint(1)) {
+        uint v64_m = w_add(w_add(w_mul(I.tgid.y, uint(64)), w_mul(w_floordiv(I.sg, uint(2)), uint(16))), i62);
+        if ((v64_m >= P0.N)) {
             break;
         }
-        const long t71 = f_logit_value(v65_acc[i68], v67_es, b_A[v70_m], I);
-        b_L[w_add(w_mul(ulong(v70_m), ulong(P0.V)), ulong(v66_n))] = t71;
+        const long t65 = f_logit_value(v59_acc[i62], v61_es, b_A[v64_m], I);
+        b_L[w_add(w_mul(ulong(v64_m), ulong(P0.V)), ulong(v60_n))] = t65;
     }
 }
 
@@ -277,74 +281,75 @@ inline long f_wmul(int a_a, int a_b, thread const tern_ids &I) {
 }
 
 inline int f_iexp32(int a_l, int a_m, thread const tern_ids &I) {
-    uint v72_nd = min(w_sub(uint(a_m), uint(a_l)), uint(1862466));
-    uint v73_z = w_shr(mulhi(v72_nd, uint(1512779)), ulong(uint(4)));
-    int v74_r = w_sub(int(w_mul(v73_z, uint(45426))), int(v72_nd));
-    int v75_y = int(127494503);
-    const long t76 = f_wmul(v75_y, v74_r, I);
-    v75_y = w_add(int(w_shr(w_add(t76, long(32768L)), ulong(long(16L)))), int(515997870));
-    const long t77 = f_wmul(v75_y, v74_r, I);
-    v75_y = w_add(int(w_shr(w_add(t77, long(32768L)), ulong(long(16L)))), int(1070942615));
-    const long t78 = f_wmul(v75_y, v74_r, I);
-    v75_y = w_add(int(w_shr(w_add(t78, long(32768L)), ulong(long(16L)))), int(1073682383));
-    if ((v73_z >= uint(31))) {
+    uint v66_nd = min(w_sub(uint(a_m), uint(a_l)), uint(1862466));
+    uint v67_z = w_shr(mulhi(v66_nd, uint(1512779)), ulong(uint(4)));
+    int v68_r = w_sub(int(w_mul(v67_z, uint(45426))), int(v66_nd));
+    int v69_y = int(127494503);
+    const long t70 = f_wmul(v69_y, v68_r, I);
+    v69_y = w_add(int(w_shr(w_add(t70, long(32768L)), ulong(long(16L)))), int(515997870));
+    const long t71 = f_wmul(v69_y, v68_r, I);
+    v69_y = w_add(int(w_shr(w_add(t71, long(32768L)), ulong(long(16L)))), int(1070942615));
+    const long t72 = f_wmul(v69_y, v68_r, I);
+    v69_y = w_add(int(w_shr(w_add(t72, long(32768L)), ulong(long(16L)))), int(1073682383));
+    if ((v67_z >= uint(31))) {
         return int(0);
     }
-    if ((v73_z == uint(0))) {
-        return v75_y;
+    if ((v67_z == uint(0))) {
+        return v69_y;
     }
-    return w_shr(w_add(v75_y, w_shl(int(int(1)), ulong(w_sub(v73_z, uint(1))))), ulong(v73_z));
+    return w_shr(w_add(v69_y, w_shl(int(int(1)), ulong(w_sub(v67_z, uint(1))))), ulong(v67_z));
     return int(0);
 }
 
 inline long f_iln(long a_S, thread const tern_ids &I) {
-    long v79_c[7] = {};
-    v79_c[uint(0)] = long(-18698223L);
-    v79_c[uint(1)] = long(88789040L);
-    v79_c[uint(2)] = long(-204391413L);
-    v79_c[uint(3)] = long(339031100L);
-    v79_c[uint(4)] = long(-534050424L);
-    v79_c[uint(5)] = long(1073578290L);
-    v79_c[uint(6)] = long(1581L);
-    long v80_k = w_sub(long(63L), w_clz(a_S));
-    long v81_f = ((v80_k >= long(30L)) ? w_shr(a_S, ulong(w_sub(v80_k, long(30L)))) : w_shl(a_S, ulong(w_sub(long(30L), v80_k))));
-    long v82_u = w_sub(v81_f, w_shl(long(long(1L)), ulong(long(30L))));
-    long v83_y = v79_c[uint(0)];
-    const uint hi85 = uint(7);
-    for (uint i84 = uint(uint(1)); i84 < hi85; i84 = i84 + uint(1)) {
-        const long t86 = f_rshr_u(w_mul(v83_y, v82_u), uint(30), I);
-        v83_y = w_add(t86, v79_c[i84]);
+    long v73_c[7] = {};
+    v73_c[uint(0)] = long(-18698223L);
+    v73_c[uint(1)] = long(88789040L);
+    v73_c[uint(2)] = long(-204391413L);
+    v73_c[uint(3)] = long(339031100L);
+    v73_c[uint(4)] = long(-534050424L);
+    v73_c[uint(5)] = long(1073578290L);
+    v73_c[uint(6)] = long(1581L);
+    long v74_k = w_sub(long(63L), w_clz(a_S));
+    long v75_f = ((v74_k >= long(30L)) ? w_shr(a_S, ulong(w_sub(v74_k, long(30L)))) : w_shl(a_S, ulong(w_sub(long(30L), v74_k))));
+    long v76_u = w_sub(v75_f, w_shl(long(long(1L)), ulong(long(30L))));
+    long v77_y = v73_c[uint(0)];
+    const uint hi79 = uint(7);
+    _Pragma("unroll")
+    for (uint i78 = uint(uint(1)); i78 < hi79; i78 = i78 + uint(1)) {
+        const long t80 = f_rshr_u(w_mul(v77_y, v76_u), uint(30), I);
+        v77_y = w_add(t80, v73_c[i78]);
     }
-    const long t87 = f_rshr_u(w_add(w_mul(w_sub(v80_k, long(30L)), long(744261118L)), v83_y), uint(14), I);
-    return t87;
+    const long t81 = f_rshr_u(w_add(w_mul(w_sub(v74_k, long(30L)), long(744261118L)), v77_y), uint(14), I);
+    return t81;
     return long(0L);
 }
 
 inline long f_mul_q(long a_S, uint a_q, thread const tern_ids &I) {
-    uint v88_lo = uint(a_S);
-    uint v89_hi = w_add(mulhi(v88_lo, a_q), w_mul(uint(w_shr(a_S, ulong(long(32L)))), a_q));
-    return long((w_shl(ulong(v89_hi), ulong(32UL)) | ulong(w_mul(v88_lo, a_q))));
+    uint v82_lo = uint(a_S);
+    uint v83_hi = w_add(mulhi(v82_lo, a_q), w_mul(uint(w_shr(a_S, ulong(long(32L)))), a_q));
+    return long((w_shl(ulong(v83_hi), ulong(32UL)) | ulong(w_mul(v82_lo, a_q))));
     return long(0L);
 }
 
 inline long f_divp(long a_num, long a_S, float a_rcp, thread const tern_ids &I) {
-    long v90_q = long(fmin((float(a_num) * a_rcp), as_type<float>(1325400064u)));
-    const long t92 = f_mul_q(a_S, uint(v90_q), I);
-    long v91_r = w_sub(a_num, t92);
-    v90_q = max(w_add(v90_q, long((float(v91_r) * a_rcp))), long(0L));
-    const long t93 = f_mul_q(a_S, uint(v90_q), I);
-    v91_r = w_sub(a_num, t93);
+    long v84_q = long(fmin((float(a_num) * a_rcp), as_type<float>(1325400064u)));
+    const long t86 = f_mul_q(a_S, uint(v84_q), I);
+    long v85_r = w_sub(a_num, t86);
+    v84_q = max(w_add(v84_q, long((float(v85_r) * a_rcp))), long(0L));
+    const long t87 = f_mul_q(a_S, uint(v84_q), I);
+    v85_r = w_sub(a_num, t87);
     while (true) {
-        if (!((v91_r < long(0L)))) break;
-        v90_q = w_sub(v90_q, long(1L));
-        v91_r = w_add(v91_r, a_S);
+        if (!((v85_r < long(0L)))) break;
+        v84_q = w_sub(v84_q, long(1L));
+        v85_r = w_add(v85_r, a_S);
     }
     while (true) {
-        if (!((v91_r >= a_S))) break;
-        v90_q = w_add(v90_q, long(1L));
-        v91_r = w_sub(v91_r, a_S);
+        if (!((v85_r >= a_S))) break;
+        v84_q = w_add(v84_q, long(1L));
+        v85_r = w_sub(v85_r, a_S);
     }
-    return v90_q;
+    return v84_q;
     return long(0L);
 }
 
@@ -370,151 +375,169 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
         uint _lane [[thread_index_in_simdgroup]],
         uint _sg [[simdgroup_index_in_threadgroup]]) {
     const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};
-    threadgroup int v94_red_m[8];
-    threadgroup long v95_red_s[256];
-    uint v96_row = I.tgid.x;
-    uint v97_tid = I.lindex;
-    ulong v98_o = w_mul(ulong(v96_row), ulong(P0.V));
-    int v99_m = b_L[v98_o];
-    uint v100_i = v97_tid;
+    threadgroup int v88_red_m[8];
+    threadgroup long v89_red_s[256];
+    uint v90_row = I.tgid.x;
+    uint v91_tid = I.lindex;
+    ulong v92_o = w_mul(ulong(v90_row), ulong(P0.V));
+    int v93_m = b_L[v92_o];
+    uint v94_i = v91_tid;
     while (true) {
-        if (!((v100_i < P0.V))) break;
-        v99_m = max(v99_m, b_L[w_add(v98_o, ulong(v100_i))]);
-        v100_i = w_add(v100_i, uint(256));
+        if (!((v94_i < P0.V))) break;
+        v93_m = max(v93_m, b_L[w_add(v92_o, ulong(v94_i))]);
+        v94_i = w_add(v94_i, uint(256));
     }
-    const int t101 = simd_max(v99_m);
-    v99_m = t101;
+    const int t95 = simd_max(v93_m);
+    v93_m = t95;
     if ((I.lane == uint(0))) {
-        v94_red_m[I.sg] = v99_m;
+        v88_red_m[I.sg] = v93_m;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint hi103 = uint(8);
-    for (uint i102 = uint(uint(0)); i102 < hi103; i102 = i102 + uint(1)) {
-        v99_m = max(v99_m, v94_red_m[i102]);
+    const uint hi97 = uint(8);
+    _Pragma("unroll")
+    for (uint i96 = uint(uint(0)); i96 < hi97; i96 = i96 + uint(1)) {
+        v93_m = max(v93_m, v88_red_m[i96]);
     }
-    long v104_S = long(long(0L));
-    v100_i = v97_tid;
+    long v98_S = long(long(0L));
+    v94_i = v91_tid;
     while (true) {
-        if (!((v100_i < P0.V))) break;
-        const int t105 = f_iexp32(b_L[w_add(v98_o, ulong(v100_i))], v99_m, I);
-        v104_S = w_add(v104_S, long(t105));
-        v100_i = w_add(v100_i, uint(256));
+        if (!((v94_i < P0.V))) break;
+        const int t99 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, I);
+        v98_S = w_add(v98_S, long(t99));
+        v94_i = w_add(v94_i, uint(256));
     }
-    v95_red_s[v97_tid] = v104_S;
+    v89_red_s[v91_tid] = v98_S;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint v106_w = uint(128);
+    uint v100_w = uint(128);
     while (true) {
-        if (!((v106_w > uint(0)))) break;
-        if ((v97_tid < v106_w)) {
-            v95_red_s[v97_tid] = w_add(v95_red_s[v97_tid], v95_red_s[w_add(v97_tid, v106_w)]);
+        if (!((v100_w > uint(0)))) break;
+        if ((v91_tid < v100_w)) {
+            v89_red_s[v91_tid] = w_add(v89_red_s[v91_tid], v89_red_s[w_add(v91_tid, v100_w)]);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        v106_w = w_shr(v106_w, ulong(uint(1)));
+        v100_w = w_shr(v100_w, ulong(uint(1)));
     }
-    v104_S = v95_red_s[uint(0)];
-    long v107_h = w_shr(v104_S, ulong(long(1L)));
-    long v108_t = b_tgt[v96_row];
-    float v109_rcp = (as_type<float>(1065353216u) / float(v104_S));
-    v100_i = v97_tid;
+    v98_S = v89_red_s[uint(0)];
+    long v101_h = w_shr(v98_S, ulong(long(1L)));
+    long v102_t = b_tgt[v90_row];
+    float v103_rcp = (as_type<float>(1065353216u) / float(v98_S));
+    v94_i = v91_tid;
     while (true) {
-        if (!((v100_i < P0.V))) break;
-        const int t111 = f_iexp32(b_L[w_add(v98_o, ulong(v100_i))], v99_m, I);
-        const long t112 = f_divp(w_add(w_shl(long(t111), ulong(long(24L))), v107_h), v104_S, v109_rcp, I);
-        long v110_v = t112;
-        b_dl[w_add(v98_o, ulong(v100_i))] = ((long(v100_i) == v108_t) ? w_sub(v110_v, long(16777216L)) : v110_v);
-        v100_i = w_add(v100_i, uint(256));
+        if (!((v94_i < P0.V))) break;
+        const int t105 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, I);
+        const long t106 = f_divp(w_add(w_shl(long(t105), ulong(long(24L))), v101_h), v98_S, v103_rcp, I);
+        long v104_v = t106;
+        b_dl[w_add(v92_o, ulong(v94_i))] = ((long(v94_i) == v102_t) ? w_sub(v104_v, long(16777216L)) : v104_v);
+        v94_i = w_add(v94_i, uint(256));
     }
-    if ((v97_tid == uint(0))) {
-        b_lmx[v96_row] = long(v99_m);
-        b_lsum[v96_row] = v104_S;
-        const long t113 = f_iln(v104_S, I);
-        b_loss[v96_row] = w_sub(t113, w_sub(long(b_L[w_add(v98_o, ulong(v108_t))]), long(v99_m)));
+    if ((v91_tid == uint(0))) {
+        b_lmx[v90_row] = long(v93_m);
+        b_lsum[v90_row] = v98_S;
+        const long t107 = f_iln(v98_S, I);
+        b_loss[v90_row] = w_sub(t107, w_sub(long(b_L[w_add(v92_o, ulong(v102_t))]), long(v93_m)));
     }
 }
 
 inline uint f_bwd_load_a(device const long *a_A, device const long *a_S, threadgroup float *a_Ap, uint a_k0, uint a_ke, uint a_M, ulong a_sam, ulong a_sak, thread const tern_ids &I) {
-    uint v114_t = I.lindex;
-    uint v115_m0 = w_mul(I.tgid.y, uint(32));
-    uint v116_bad = uint(0);
-    uint v117_e = v114_t;
+    uint v108_t = I.lindex;
+    uint v109_m0 = w_mul(I.tgid.y, uint(32));
+    uint v110_bad = uint(0);
+    uint v111_e = v108_t;
     while (true) {
-        if (!((v117_e < uint(512)))) break;
-        uint v118_kk = w_floormod(v117_e, uint(16));
-        uint v119_mm = w_floordiv(v117_e, uint(16));
+        if (!((v111_e < uint(512)))) break;
+        uint v112_kk = w_floormod(v111_e, uint(16));
+        uint v113_mm = w_floordiv(v111_e, uint(16));
         if ((a_sak != 1UL)) {
-            v119_mm = w_floormod(v117_e, uint(32));
-            v118_kk = w_floordiv(v117_e, uint(32));
+            v113_mm = w_floormod(v111_e, uint(32));
+            v112_kk = w_floordiv(v111_e, uint(32));
         }
-        uint v120_m = w_add(v115_m0, v119_mm);
-        uint v121_k = w_add(a_k0, v118_kk);
-        long v122_u = long(long(0L));
-        if (bool(int((v120_m < a_M)) & int((v121_k < a_ke)))) {
-            long v123_x = a_A[w_add(w_mul(ulong(v120_m), a_sam), w_mul(ulong(v121_k), a_sak))];
-            if (bool(int((v123_x <= long(-2147483648L))) | int((v123_x >= long(2147483648L))))) {
-                v116_bad = (v116_bad | uint(2));
+        uint v114_m = w_add(v109_m0, v113_mm);
+        uint v115_k = w_add(a_k0, v112_kk);
+        long v116_u = long(long(0L));
+        if (bool(int((v114_m < a_M)) & int((v115_k < a_ke)))) {
+            long v117_x = a_A[w_add(w_mul(ulong(v114_m), a_sam), w_mul(ulong(v115_k), a_sak))];
+            if (bool(int((v117_x <= long(-2147483648L))) | int((v117_x >= long(2147483648L))))) {
+                v110_bad = (v110_bad | uint(2));
             }
-            v122_u = w_shr(w_add(w_mul(v123_x, a_S[v121_k]), long(32768L)), ulong(long(16L)));
-            if (bool(int((v122_u < long(-274877906944L))) | int((v122_u >= long(274877906944L))))) {
-                v116_bad = (v116_bad | uint(1));
-                v122_u = long(0L);
+            v116_u = w_shr(w_add(w_mul(v117_x, a_S[v115_k]), long(32768L)), ulong(long(16L)));
+            if (bool(int((v116_u < long(-274877906944L))) | int((v116_u >= long(274877906944L))))) {
+                v110_bad = (v110_bad | uint(1));
+                v116_u = long(0L);
             }
         }
-        a_Ap[w_add(w_mul(v119_mm, uint(16)), v118_kk)] = float((v122_u & long(8191L)));
-        a_Ap[w_add(w_add(uint(512), w_mul(v119_mm, uint(16))), v118_kk)] = float((w_shr(v122_u, ulong(long(13L))) & long(8191L)));
-        a_Ap[w_add(w_add(uint(1024), w_mul(v119_mm, uint(16))), v118_kk)] = float(w_shr(v122_u, ulong(long(26L))));
-        v117_e = w_add(v117_e, uint(256));
+        a_Ap[w_add(w_mul(v113_mm, uint(16)), v112_kk)] = float((v116_u & long(8191L)));
+        a_Ap[w_add(w_add(uint(512), w_mul(v113_mm, uint(16))), v112_kk)] = float((w_shr(v116_u, ulong(long(13L))) & long(8191L)));
+        a_Ap[w_add(w_add(uint(1024), w_mul(v113_mm, uint(16))), v112_kk)] = float(w_shr(v116_u, ulong(long(26L))));
+        v111_e = w_add(v111_e, uint(256));
     }
-    return v116_bad;
+    return v110_bad;
     return uint(0);
 }
 
-inline void f_bwd_step(threadgroup float *a_Ap, threadgroup float *a_Bs, threadgroup float *a_F, thread simdgroup_float8x8 *a_cs, thread simdgroup_float8x8 *a_am, thread simdgroup_float8x8 *a_bm, thread long *a_acc, thread const tern_ids &I) {
+inline void f_bwd_step(threadgroup float *a_Ap, threadgroup float *a_Bs, threadgroup float *a_F, thread long *a_acc, thread const tern_ids &I) {
+    simdgroup_float8x8 v118_cs[8];
+    for (uint k119 = 0; k119 < 8; k119++) v118_cs[k119] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    simdgroup_float8x8 v120_am[2];
+    for (uint k121 = 0; k121 < 2; k121++) v120_am[k121] = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    simdgroup_float8x8 v122_bm[4];
+    for (uint k123 = 0; k123 < 4; k123++) v122_bm[k123] = make_filled_simdgroup_matrix<float, 8, 8>(0);
     uint v124_sg = I.sg;
     uint v125_sm = w_mul(w_floordiv(v124_sg, uint(4)), uint(16));
     uint v126_sn = w_mul(w_floormod(v124_sg, uint(4)), uint(32));
     const uint hi128 = uint(3);
+    _Pragma("unroll")
     for (uint i127 = uint(uint(0)); i127 < hi128; i127 = i127 + uint(1)) {
-        const uint hi130 = uint(8);
-        for (uint i129 = uint(uint(0)); i129 < hi130; i129 = i129 + uint(1)) {
-            const simdgroup_float8x8 t131 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-            a_cs[i129] = t131;
+        if ((i127 > uint(0))) {
+            const uint hi130 = uint(8);
+            _Pragma("unroll")
+            for (uint i129 = uint(uint(0)); i129 < hi130; i129 = i129 + uint(1)) {
+                const simdgroup_float8x8 t131 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                v118_cs[i129] = t131;
+            }
         }
         const uint hi133 = uint(2);
+        _Pragma("unroll")
         for (uint i132 = uint(uint(0)); i132 < hi133; i132 = i132 + uint(1)) {
             const uint hi135 = uint(2);
+            _Pragma("unroll")
             for (uint i134 = uint(uint(0)); i134 < hi135; i134 = i134 + uint(1)) {
                 simdgroup_float8x8 t136;
                 simdgroup_load(t136, a_Ap + w_add(w_add(w_mul(i127, uint(512)), w_mul(w_add(v125_sm, w_mul(uint(8), i134)), uint(16))), w_mul(uint(8), i132)), uint(16));
-                a_am[i134] = t136;
+                v120_am[i134] = t136;
             }
             const uint hi138 = uint(4);
+            _Pragma("unroll")
             for (uint i137 = uint(uint(0)); i137 < hi138; i137 = i137 + uint(1)) {
                 simdgroup_float8x8 t139;
                 simdgroup_load(t139, a_Bs + w_add(w_add(w_mul(w_mul(uint(8), i132), uint(128)), v126_sn), w_mul(uint(8), i137)), uint(128));
-                a_bm[i137] = t139;
+                v122_bm[i137] = t139;
             }
             const uint hi141 = uint(2);
+            _Pragma("unroll")
             for (uint i140 = uint(uint(0)); i140 < hi141; i140 = i140 + uint(1)) {
                 const uint hi143 = uint(4);
+                _Pragma("unroll")
                 for (uint i142 = uint(uint(0)); i142 < hi143; i142 = i142 + uint(1)) {
                     simdgroup_float8x8 t144;
-                    simdgroup_multiply_accumulate(t144, a_am[i140], a_bm[i142], a_cs[w_add(w_mul(uint(4), i140), i142)]);
-                    a_cs[w_add(w_mul(uint(4), i140), i142)] = t144;
+                    simdgroup_multiply_accumulate(t144, v120_am[i140], v122_bm[i142], v118_cs[w_add(w_mul(uint(4), i140), i142)]);
+                    v118_cs[w_add(w_mul(uint(4), i140), i142)] = t144;
                 }
             }
         }
         const uint hi146 = uint(2);
+        _Pragma("unroll")
         for (uint i145 = uint(uint(0)); i145 < hi146; i145 = i145 + uint(1)) {
             const uint hi148 = uint(4);
+            _Pragma("unroll")
             for (uint i147 = uint(uint(0)); i147 < hi148; i147 = i147 + uint(1)) {
-                simdgroup_store(a_cs[w_add(w_mul(uint(4), i145), i147)], a_F + w_add(w_add(w_mul(v124_sg, uint(512)), w_mul(w_mul(uint(8), i145), uint(32))), w_mul(uint(8), i147)), uint(32));
+                simdgroup_store(v118_cs[w_add(w_mul(uint(4), i145), i147)], a_F + w_add(w_add(w_mul(v124_sg, uint(512)), w_mul(w_mul(uint(8), i145), uint(32))), w_mul(uint(8), i147)), uint(32));
             }
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        long v149_w = ((i127 == uint(0)) ? long(1L) : ((i127 == uint(1)) ? long(8192L) : long(67108864L)));
-        const uint hi151 = uint(16);
-        for (uint i150 = uint(uint(0)); i150 < hi151; i150 = i150 + uint(1)) {
-            a_acc[i150] = w_add(a_acc[i150], w_mul(long(int(a_F[w_add(w_add(w_mul(v124_sg, uint(512)), w_mul(i150, uint(32))), I.lane)])), v149_w));
+        const uint hi150 = uint(16);
+        _Pragma("unroll")
+        for (uint i149 = uint(uint(0)); i149 < hi150; i149 = i149 + uint(1)) {
+            a_acc[i149] = w_add(a_acc[i149], w_shl(long(int(a_F[w_add(w_add(w_mul(v124_sg, uint(512)), w_mul(i149, uint(32))), I.lane)])), ulong(w_mul(uint(13), i127))));
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -547,59 +570,54 @@ kernel void head_bwd_b8(device const long *b_A [[buffer(0)]],
         uint _lane [[thread_index_in_simdgroup]],
         uint _sg [[simdgroup_index_in_threadgroup]]) {
     const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};
-    threadgroup float v152_Ap[1536];
-    threadgroup float v153_Bs[2048];
-    threadgroup float v154_F[4096];
-    simdgroup_float8x8 v155_cs[8];
-    for (uint k156 = 0; k156 < 8; k156++) v155_cs[k156] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v157_am[2];
-    for (uint k158 = 0; k158 < 2; k158++) v157_am[k158] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v159_bm[4];
-    for (uint k160 = 0; k160 < 4; k160++) v159_bm[k160] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    long v161_acc[16] = {};
-    uint v162_t = I.lindex;
-    uint v163_kb = w_mul(I.tgid.z, P0.kc);
-    uint v164_ke = min(P0.K, w_add(v163_kb, P0.kc));
-    uint v165_n0 = w_mul(I.tgid.x, uint(128));
-    uint v166_bad = uint(0);
-    uint v167_k0 = v163_kb;
+    threadgroup float v151_Ap[1536];
+    threadgroup float v152_Bs[2048];
+    threadgroup float v153_F[4096];
+    long v154_acc[16] = {};
+    uint v155_t = I.lindex;
+    uint v156_kb = w_mul(I.tgid.z, P0.kc);
+    uint v157_ke = min(P0.K, w_add(v156_kb, P0.kc));
+    uint v158_n0 = w_mul(I.tgid.x, uint(128));
+    uint v159_bad = uint(0);
+    uint v160_k0 = v156_kb;
     while (true) {
-        if (!((v167_k0 < v164_ke))) break;
-        const uint t168 = f_bwd_load_a(b_A, b_S, v152_Ap, v167_k0, v164_ke, P0.M, P0.sam, P0.sak, I);
-        v166_bad = (v166_bad | t168);
-        uint v169_e = v162_t;
+        if (!((v160_k0 < v157_ke))) break;
+        const uint t161 = f_bwd_load_a(b_A, b_S, v151_Ap, v160_k0, v157_ke, P0.M, P0.sam, P0.sak, I);
+        v159_bad = (v159_bad | t161);
+        uint v162_e = v155_t;
         while (true) {
-            if (!((v169_e < uint(2048)))) break;
-            uint v170_kk = w_floormod(v169_e, uint(16));
-            uint v171_nn = w_floordiv(v169_e, uint(16));
+            if (!((v162_e < uint(2048)))) break;
+            uint v163_kk = w_floormod(v162_e, uint(16));
+            uint v164_nn = w_floordiv(v162_e, uint(16));
             if ((P0.sbk != 1UL)) {
-                v171_nn = w_floormod(v169_e, uint(128));
-                v170_kk = w_floordiv(v169_e, uint(128));
+                v164_nn = w_floormod(v162_e, uint(128));
+                v163_kk = w_floordiv(v162_e, uint(128));
             }
-            uint v172_n = w_add(v165_n0, v171_nn);
-            uint v173_k = w_add(v167_k0, v170_kk);
-            float v174_b = float(as_type<float>(0u));
-            if (bool(int((v172_n < P0.N)) & int((v173_k < v164_ke)))) {
-                v174_b = float(b_B[w_add(w_mul(ulong(v173_k), P0.sbk), w_mul(ulong(v172_n), P0.sbn))]);
+            uint v165_n = w_add(v158_n0, v164_nn);
+            uint v166_k = w_add(v160_k0, v163_kk);
+            float v167_b = float(as_type<float>(0u));
+            if (bool(int((v165_n < P0.N)) & int((v166_k < v157_ke)))) {
+                v167_b = float(b_B[w_add(w_mul(ulong(v166_k), P0.sbk), w_mul(ulong(v165_n), P0.sbn))]);
             }
-            v153_Bs[w_add(w_mul(v170_kk, uint(128)), v171_nn)] = v174_b;
-            v169_e = w_add(v169_e, uint(256));
+            v152_Bs[w_add(w_mul(v163_kk, uint(128)), v164_nn)] = v167_b;
+            v162_e = w_add(v162_e, uint(256));
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        f_bwd_step(v152_Ap, v153_Bs, v154_F, v155_cs, v157_am, v159_bm, v161_acc, I);
+        f_bwd_step(v151_Ap, v152_Bs, v153_F, v154_acc, I);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        v167_k0 = w_add(v167_k0, uint(16));
+        v160_k0 = w_add(v160_k0, uint(16));
     }
-    if ((v166_bad != uint(0))) {
-        atomic_fetch_or_explicit(&b_flag[uint(0)], v166_bad, memory_order_relaxed);
+    if ((v159_bad != uint(0))) {
+        atomic_fetch_or_explicit(&b_flag[uint(0)], v159_bad, memory_order_relaxed);
     }
-    uint v175_n = w_add(w_add(v165_n0, w_mul(w_floormod(I.sg, uint(4)), uint(32))), I.lane);
-    if ((v175_n < P0.N)) {
-        const uint hi177 = uint(16);
-        for (uint i176 = uint(uint(0)); i176 < hi177; i176 = i176 + uint(1)) {
-            uint v178_m = w_add(w_add(w_mul(I.tgid.y, uint(32)), w_mul(w_floordiv(I.sg, uint(4)), uint(16))), i176);
-            if ((v178_m < P0.M)) {
-                b_C[w_add(w_add(w_mul(ulong(I.tgid.z), P0.cz), w_mul(ulong(v178_m), P0.ldc)), ulong(v175_n))] = v161_acc[i176];
+    uint v168_n = w_add(w_add(v158_n0, w_mul(w_floormod(I.sg, uint(4)), uint(32))), I.lane);
+    if ((v168_n < P0.N)) {
+        const uint hi170 = uint(16);
+        _Pragma("unroll")
+        for (uint i169 = uint(uint(0)); i169 < hi170; i169 = i169 + uint(1)) {
+            uint v171_m = w_add(w_add(w_mul(I.tgid.y, uint(32)), w_mul(w_floordiv(I.sg, uint(4)), uint(16))), i169);
+            if ((v171_m < P0.M)) {
+                b_C[w_add(w_add(w_mul(ulong(I.tgid.z), P0.cz), w_mul(ulong(v171_m), P0.ldc)), ulong(v168_n))] = v154_acc[i169];
             }
         }
     }
@@ -632,59 +650,54 @@ kernel void head_bwd_b64(device const long *b_A [[buffer(0)]],
         uint _lane [[thread_index_in_simdgroup]],
         uint _sg [[simdgroup_index_in_threadgroup]]) {
     const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};
-    threadgroup float v179_Ap[1536];
-    threadgroup float v180_Bs[2048];
-    threadgroup float v181_F[4096];
-    simdgroup_float8x8 v182_cs[8];
-    for (uint k183 = 0; k183 < 8; k183++) v182_cs[k183] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v184_am[2];
-    for (uint k185 = 0; k185 < 2; k185++) v184_am[k185] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    simdgroup_float8x8 v186_bm[4];
-    for (uint k187 = 0; k187 < 4; k187++) v186_bm[k187] = make_filled_simdgroup_matrix<float, 8, 8>(0);
-    long v188_acc[16] = {};
-    uint v189_t = I.lindex;
-    uint v190_kb = w_mul(I.tgid.z, P0.kc);
-    uint v191_ke = min(P0.K, w_add(v190_kb, P0.kc));
-    uint v192_n0 = w_mul(I.tgid.x, uint(128));
-    uint v193_bad = uint(0);
-    uint v194_k0 = v190_kb;
+    threadgroup float v172_Ap[1536];
+    threadgroup float v173_Bs[2048];
+    threadgroup float v174_F[4096];
+    long v175_acc[16] = {};
+    uint v176_t = I.lindex;
+    uint v177_kb = w_mul(I.tgid.z, P0.kc);
+    uint v178_ke = min(P0.K, w_add(v177_kb, P0.kc));
+    uint v179_n0 = w_mul(I.tgid.x, uint(128));
+    uint v180_bad = uint(0);
+    uint v181_k0 = v177_kb;
     while (true) {
-        if (!((v194_k0 < v191_ke))) break;
-        const uint t195 = f_bwd_load_a(b_A, b_S, v179_Ap, v194_k0, v191_ke, P0.M, P0.sam, P0.sak, I);
-        v193_bad = (v193_bad | t195);
-        uint v196_e = v189_t;
+        if (!((v181_k0 < v178_ke))) break;
+        const uint t182 = f_bwd_load_a(b_A, b_S, v172_Ap, v181_k0, v178_ke, P0.M, P0.sam, P0.sak, I);
+        v180_bad = (v180_bad | t182);
+        uint v183_e = v176_t;
         while (true) {
-            if (!((v196_e < uint(2048)))) break;
-            uint v197_kk = w_floormod(v196_e, uint(16));
-            uint v198_nn = w_floordiv(v196_e, uint(16));
+            if (!((v183_e < uint(2048)))) break;
+            uint v184_kk = w_floormod(v183_e, uint(16));
+            uint v185_nn = w_floordiv(v183_e, uint(16));
             if ((P0.sbk != 1UL)) {
-                v198_nn = w_floormod(v196_e, uint(128));
-                v197_kk = w_floordiv(v196_e, uint(128));
+                v185_nn = w_floormod(v183_e, uint(128));
+                v184_kk = w_floordiv(v183_e, uint(128));
             }
-            uint v199_n = w_add(v192_n0, v198_nn);
-            uint v200_k = w_add(v194_k0, v197_kk);
-            float v201_b = float(as_type<float>(0u));
-            if (bool(int((v199_n < P0.N)) & int((v200_k < v191_ke)))) {
-                v201_b = float(b_B[w_add(w_mul(ulong(v200_k), P0.sbk), w_mul(ulong(v199_n), P0.sbn))]);
+            uint v186_n = w_add(v179_n0, v185_nn);
+            uint v187_k = w_add(v181_k0, v184_kk);
+            float v188_b = float(as_type<float>(0u));
+            if (bool(int((v186_n < P0.N)) & int((v187_k < v178_ke)))) {
+                v188_b = float(b_B[w_add(w_mul(ulong(v187_k), P0.sbk), w_mul(ulong(v186_n), P0.sbn))]);
             }
-            v180_Bs[w_add(w_mul(v197_kk, uint(128)), v198_nn)] = v201_b;
-            v196_e = w_add(v196_e, uint(256));
+            v173_Bs[w_add(w_mul(v184_kk, uint(128)), v185_nn)] = v188_b;
+            v183_e = w_add(v183_e, uint(256));
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        f_bwd_step(v179_Ap, v180_Bs, v181_F, v182_cs, v184_am, v186_bm, v188_acc, I);
+        f_bwd_step(v172_Ap, v173_Bs, v174_F, v175_acc, I);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        v194_k0 = w_add(v194_k0, uint(16));
+        v181_k0 = w_add(v181_k0, uint(16));
     }
-    if ((v193_bad != uint(0))) {
-        atomic_fetch_or_explicit(&b_flag[uint(0)], v193_bad, memory_order_relaxed);
+    if ((v180_bad != uint(0))) {
+        atomic_fetch_or_explicit(&b_flag[uint(0)], v180_bad, memory_order_relaxed);
     }
-    uint v202_n = w_add(w_add(v192_n0, w_mul(w_floormod(I.sg, uint(4)), uint(32))), I.lane);
-    if ((v202_n < P0.N)) {
-        const uint hi204 = uint(16);
-        for (uint i203 = uint(uint(0)); i203 < hi204; i203 = i203 + uint(1)) {
-            uint v205_m = w_add(w_add(w_mul(I.tgid.y, uint(32)), w_mul(w_floordiv(I.sg, uint(4)), uint(16))), i203);
-            if ((v205_m < P0.M)) {
-                b_C[w_add(w_add(w_mul(ulong(I.tgid.z), P0.cz), w_mul(ulong(v205_m), P0.ldc)), ulong(v202_n))] = v188_acc[i203];
+    uint v189_n = w_add(w_add(v179_n0, w_mul(w_floormod(I.sg, uint(4)), uint(32))), I.lane);
+    if ((v189_n < P0.N)) {
+        const uint hi191 = uint(16);
+        _Pragma("unroll")
+        for (uint i190 = uint(uint(0)); i190 < hi191; i190 = i190 + uint(1)) {
+            uint v192_m = w_add(w_add(w_mul(I.tgid.y, uint(32)), w_mul(w_floordiv(I.sg, uint(4)), uint(16))), i190);
+            if ((v192_m < P0.M)) {
+                b_C[w_add(w_add(w_mul(ulong(I.tgid.z), P0.cz), w_mul(ulong(v192_m), P0.ldc)), ulong(v189_n))] = v175_acc[i190];
             }
         }
     }
@@ -706,14 +719,14 @@ kernel void head_sum(device const long *b_P [[buffer(0)]],
         uint _lane [[thread_index_in_simdgroup]],
         uint _sg [[simdgroup_index_in_threadgroup]]) {
     const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};
-    uint v206_i = I.gid.x;
-    if ((v206_i >= P0.n)) {
+    uint v193_i = I.gid.x;
+    if ((v193_i >= P0.n)) {
         return;
     }
-    long v207_s = long(long(0L));
-    const uint hi209 = P0.splits;
-    for (uint i208 = uint(uint(0)); i208 < hi209; i208 = i208 + uint(1)) {
-        v207_s = w_add(v207_s, b_P[w_add(w_mul(ulong(i208), ulong(P0.n)), ulong(v206_i))]);
+    long v194_s = long(long(0L));
+    const uint hi196 = P0.splits;
+    for (uint i195 = uint(uint(0)); i195 < hi196; i195 = i195 + uint(1)) {
+        v194_s = w_add(v194_s, b_P[w_add(w_mul(ulong(i195), ulong(P0.n)), ulong(v193_i))]);
     }
-    b_C[v206_i] = v207_s;
+    b_C[v193_i] = v194_s;
 }

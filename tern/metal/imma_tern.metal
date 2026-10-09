@@ -108,6 +108,7 @@ kernel void mma_to_half(device const long *b_src [[buffer(0)]],
     }
     bool v3_bad = false;
     const uint hi5 = uint(4);
+    _Pragma("unroll")
     for (uint i4 = uint(uint(0)); i4 < hi5; i4 = i4 + uint(1)) {
         uint v6_c = w_add(v1_c0, i4);
         half v7_v = half(as_type<float>(0u));
@@ -186,6 +187,7 @@ inline void f_mma_tiles(device const half *a_A, device const half *a_B, threadgr
             }
             ulong v31_bo = w_add(w_mul(ulong(w_add(v28_k0, w_floordiv(v29_e, uint(8)))), ulong(a_ldb)), ulong(w_add(v20_n0, w_mul(uint(8), w_floormod(v29_e, uint(8))))));
             const uint hi33 = uint(8);
+            _Pragma("unroll")
             for (uint i32 = uint(uint(0)); i32 < hi33; i32 = i32 + uint(1)) {
                 a_As[w_add(w_mul(uint(8), v29_e), i32)] = a_A[w_add(v30_ao, ulong(i32))];
                 a_Bs[w_add(w_mul(uint(8), v29_e), i32)] = a_B[w_add(v31_bo, ulong(i32))];
@@ -194,8 +196,10 @@ inline void f_mma_tiles(device const half *a_A, device const half *a_B, threadgr
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const uint hi35 = uint(4);
+        _Pragma("unroll")
         for (uint i34 = uint(uint(0)); i34 < hi35; i34 = i34 + uint(1)) {
             const uint hi37 = uint(4);
+            _Pragma("unroll")
             for (uint i36 = uint(uint(0)); i36 < hi37; i36 = i36 + uint(1)) {
                 if (a_akm) {
                     simdgroup_half8x8 t38;
@@ -208,14 +212,17 @@ inline void f_mma_tiles(device const half *a_A, device const half *a_B, threadgr
                 }
             }
             const uint hi41 = uint(4);
+            _Pragma("unroll")
             for (uint i40 = uint(uint(0)); i40 < hi41; i40 = i40 + uint(1)) {
                 simdgroup_half8x8 t42;
                 simdgroup_load(t42, a_Bs + w_add(w_add(w_mul(w_mul(uint(8), i34), uint(64)), v22_sn), w_mul(uint(8), i40)), uint(64));
                 a_bm[i40] = t42;
             }
             const uint hi44 = uint(4);
+            _Pragma("unroll")
             for (uint i43 = uint(uint(0)); i43 < hi44; i43 = i43 + uint(1)) {
                 const uint hi46 = uint(4);
+                _Pragma("unroll")
                 for (uint i45 = uint(uint(0)); i45 < hi46; i45 = i45 + uint(1)) {
                     simdgroup_float8x8 t47;
                     simdgroup_multiply_accumulate(t47, a_am[i43], a_bm[i45], a_cs[w_add(w_mul(uint(4), i43), i45)]);
@@ -228,6 +235,7 @@ inline void f_mma_tiles(device const half *a_A, device const half *a_B, threadgr
         if (bool(int((v25_run == a_flush)) | int((w_add(i26, uint(1)) == v24_s1)))) {
             v25_run = uint(0);
             const uint hi49 = uint(16);
+            _Pragma("unroll")
             for (uint i48 = uint(uint(0)); i48 < hi49; i48 = i48 + uint(1)) {
                 const float t50 = a_cs[i48].thread_elements()[0];
                 a_acc[w_mul(uint(2), i48)] = w_add(a_acc[w_mul(uint(2), i48)], uint(int(t50)));
@@ -305,6 +313,7 @@ kernel void mma_i64(device const half *b_A [[buffer(0)]],
     uint v61_acc[32] = {};
     f_mma_tiles(b_A, b_B, v53_As, v54_Bs, v55_cs, v57_am, v59_bm, v61_acc, false, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     const uint hi63 = uint(4);
+    _Pragma("unroll")
     for (uint i62 = uint(uint(0)); i62 < hi63; i62 = i62 + uint(1)) {
         const uint t65 = f_out_m(i62, I);
         uint v64_m = t65;
@@ -312,8 +321,10 @@ kernel void mma_i64(device const half *b_A [[buffer(0)]],
             break;
         }
         const uint hi67 = uint(4);
+        _Pragma("unroll")
         for (uint i66 = uint(uint(0)); i66 < hi67; i66 = i66 + uint(1)) {
             const uint hi69 = uint(2);
+            _Pragma("unroll")
             for (uint i68 = uint(uint(0)); i68 < hi69; i68 = i68 + uint(1)) {
                 const uint t71 = f_out_n(i66, i68, I);
                 uint v70_n = t71;
@@ -372,6 +383,7 @@ kernel void mma_i64_km(device const half *b_A [[buffer(0)]],
     uint v80_acc[32] = {};
     f_mma_tiles(b_A, b_B, v72_As, v73_Bs, v74_cs, v76_am, v78_bm, v80_acc, true, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     const uint hi82 = uint(4);
+    _Pragma("unroll")
     for (uint i81 = uint(uint(0)); i81 < hi82; i81 = i81 + uint(1)) {
         const uint t84 = f_out_m(i81, I);
         uint v83_m = t84;
@@ -379,8 +391,10 @@ kernel void mma_i64_km(device const half *b_A [[buffer(0)]],
             break;
         }
         const uint hi86 = uint(4);
+        _Pragma("unroll")
         for (uint i85 = uint(uint(0)); i85 < hi86; i85 = i85 + uint(1)) {
             const uint hi88 = uint(2);
+            _Pragma("unroll")
             for (uint i87 = uint(uint(0)); i87 < hi88; i87 = i87 + uint(1)) {
                 const uint t90 = f_out_n(i85, i87, I);
                 uint v89_n = t90;
@@ -440,6 +454,7 @@ kernel void mma_part_km(device const half *b_A [[buffer(0)]],
     f_mma_tiles(b_A, b_B, v91_As, v92_Bs, v93_cs, v95_am, v97_bm, v99_acc, true, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     ulong v100_base = w_mul(ulong(I.tgid.z), P0.cz);
     const uint hi102 = uint(4);
+    _Pragma("unroll")
     for (uint i101 = uint(uint(0)); i101 < hi102; i101 = i101 + uint(1)) {
         const uint t104 = f_out_m(i101, I);
         uint v103_m = t104;
@@ -447,8 +462,10 @@ kernel void mma_part_km(device const half *b_A [[buffer(0)]],
             break;
         }
         const uint hi106 = uint(4);
+        _Pragma("unroll")
         for (uint i105 = uint(uint(0)); i105 < hi106; i105 = i105 + uint(1)) {
             const uint hi108 = uint(2);
+            _Pragma("unroll")
             for (uint i107 = uint(uint(0)); i107 < hi108; i107 = i107 + uint(1)) {
                 const uint t110 = f_out_n(i105, i107, I);
                 uint v109_n = t110;
@@ -520,6 +537,7 @@ kernel void mma_rs(device const half *b_A [[buffer(0)]],
     f_mma_tiles(b_A, b_B, v113_As, v114_Bs, v115_cs, v117_am, v119_bm, v121_acc, false, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     bool v122_bad = false;
     const uint hi124 = uint(4);
+    _Pragma("unroll")
     for (uint i123 = uint(uint(0)); i123 < hi124; i123 = i123 + uint(1)) {
         const uint t126 = f_out_m(i123, I);
         uint v125_m = t126;
@@ -528,8 +546,10 @@ kernel void mma_rs(device const half *b_A [[buffer(0)]],
         }
         long v127_cm = w_mul(P0.scale, b_U[v125_m]);
         const uint hi129 = uint(4);
+        _Pragma("unroll")
         for (uint i128 = uint(uint(0)); i128 < hi129; i128 = i128 + uint(1)) {
             const uint hi131 = uint(2);
+            _Pragma("unroll")
             for (uint i130 = uint(uint(0)); i130 < hi131; i130 = i130 + uint(1)) {
                 const uint t133 = f_out_n(i128, i130, I);
                 uint v132_n = t133;
@@ -598,6 +618,7 @@ kernel void mma_rs_res(device const half *b_A [[buffer(0)]],
     f_mma_tiles(b_A, b_B, v137_As, v138_Bs, v139_cs, v141_am, v143_bm, v145_acc, false, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     bool v146_bad = false;
     const uint hi148 = uint(4);
+    _Pragma("unroll")
     for (uint i147 = uint(uint(0)); i147 < hi148; i147 = i147 + uint(1)) {
         const uint t150 = f_out_m(i147, I);
         uint v149_m = t150;
@@ -606,8 +627,10 @@ kernel void mma_rs_res(device const half *b_A [[buffer(0)]],
         }
         long v151_cm = w_mul(P0.scale, b_U[v149_m]);
         const uint hi153 = uint(4);
+        _Pragma("unroll")
         for (uint i152 = uint(uint(0)); i152 < hi153; i152 = i152 + uint(1)) {
             const uint hi155 = uint(2);
+            _Pragma("unroll")
             for (uint i154 = uint(uint(0)); i154 < hi155; i154 = i154 + uint(1)) {
                 const uint t157 = f_out_n(i152, i154, I);
                 uint v156_n = t157;
@@ -677,6 +700,7 @@ kernel void mma_rs_glu(device const half *b_A [[buffer(0)]],
     f_mma_tiles(b_A, b_B, v162_As, v163_Bs, v164_cs, v166_am, v168_bm, v170_acc, false, P0.slices, P0.flush, P0.lda, P0.ldb, P0.kc, I);
     bool v171_bad = false;
     const uint hi173 = uint(4);
+    _Pragma("unroll")
     for (uint i172 = uint(uint(0)); i172 < hi173; i172 = i172 + uint(1)) {
         const uint t175 = f_out_m(i172, I);
         uint v174_m = t175;
@@ -685,8 +709,10 @@ kernel void mma_rs_glu(device const half *b_A [[buffer(0)]],
         }
         long v176_cm = w_mul(P0.scale, b_U[v174_m]);
         const uint hi178 = uint(4);
+        _Pragma("unroll")
         for (uint i177 = uint(uint(0)); i177 < hi178; i177 = i177 + uint(1)) {
             const uint hi180 = uint(2);
+            _Pragma("unroll")
             for (uint i179 = uint(uint(0)); i179 < hi180; i179 = i179 + uint(1)) {
                 const uint t182 = f_out_n(i177, i179, I);
                 uint v181_n = t182;
@@ -762,6 +788,7 @@ kernel void mma_er(device const half *b_A [[buffer(0)]],
     uint v200_nsat = uint(0);
     long v201_I32 = long(long(2147483647L));
     const uint hi203 = uint(4);
+    _Pragma("unroll")
     for (uint i202 = uint(uint(0)); i202 < hi203; i202 = i202 + uint(1)) {
         const uint t205 = f_out_m(i202, I);
         uint v204_m = t205;
@@ -770,8 +797,10 @@ kernel void mma_er(device const half *b_A [[buffer(0)]],
         }
         long v206_cm = b_U[v204_m];
         const uint hi208 = uint(4);
+        _Pragma("unroll")
         for (uint i207 = uint(uint(0)); i207 < hi208; i207 = i207 + uint(1)) {
             const uint hi210 = uint(2);
+            _Pragma("unroll")
             for (uint i209 = uint(uint(0)); i209 < hi210; i209 = i209 + uint(1)) {
                 const uint t212 = f_out_n(i207, i209, I);
                 uint v211_n = t212;
@@ -1046,6 +1075,7 @@ kernel void qe_quant(device const long *b_E [[buffer(0)]],
         }
     }
     const uint hi258 = uint(4);
+    _Pragma("unroll")
     for (uint i257 = uint(uint(0)); i257 < hi258; i257 = i257 + uint(1)) {
         uint v259_i = w_add(v251_i0, i257);
         half v260_qx = half(as_type<float>(0u));

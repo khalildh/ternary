@@ -1728,7 +1728,7 @@ print([f])
 | `TERN_TGPU_SKIP` | tests: every k-th `tgpu_*` call the GPU would take is "not done" (the tensor-op fallbacks mid-run) |
 | `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
-| `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels (GPU batches, BitLinear forward) instead of the ones written in tern (§32; same bits) |
+| `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_RUNTIME_CACHE`, `TERN_BINARY_CACHE`, `TERN_NO_BINARY_CACHE` | compiler: where compiled runtime objects / linked executables are cached; `TERN_NO_BINARY_CACHE=1` always links (tern/README.md "Build caches") |
 
@@ -2469,5 +2469,6 @@ of gpu kernels / fns to Metal for a C host: a kernel is `kernel void NAME(...)`,
 parameters get buffer indices in order, and each run of consecutive scalar parameters is one
 `constant` struct (C layout, fields in order) at the index of its first scalar — so a hand-written
 kernel's `struct params { ulong n; uint op, pad; long s1, s2; }` is `n: uint64, op: uint32,
-pad: uint32, s1: int64, s2: int64`. The runtime's batch kernels and BitLinear forward kernels are
-built this way (`TERN_GPU_KERNELS=metal` selects the hand-written originals instead; same bits).
+pad: uint32, s1: int64, s2: int64`. The runtime's GPU kernels (`tern/gpu/*.tern`: the trainer's batch
+ops, matrix-unit products, head, attention, tensor `@`) are built this way (`TERN_GPU_KERNELS=metal`
+selects the hand-written originals instead; same bits).

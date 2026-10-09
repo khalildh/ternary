@@ -279,14 +279,18 @@ gpu fn rows(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dQ: buf
         }
         St[tid] = ds
         barrier()
-        let w = atomic_load(wide, 0) != 0
-        for k in uint32(0)..NA {
-            let d = j + 16 * k
-            if d < hd {
-                for jj in uint32(0)..16 {
-                    let sv = St[i * 16 + jj]
-                    let kv = int32(Ks[jj * P16 + d])
-                    if w { acc[k] = acc[k] + sv * int64(kv) } else { acc[k] = acc[k] + wmul(int32(sv), kv) }
+        if atomic_load(wide, 0) != 0 {  # dS beyond int32 in this tile (rare): 64-bit products
+            for k in uint32(0)..NA {
+                let d = j + 16 * k
+                if d < hd {
+                    for jj in uint32(0)..16 { acc[k] = acc[k] + St[i * 16 + jj] * int64(Ks[jj * P16 + d]) }
+                }
+            }
+        } else {
+            for k in uint32(0)..NA {
+                let d = j + 16 * k
+                if d < hd {
+                    for jj in uint32(0)..16 { acc[k] = acc[k] + wmul(int32(St[i * 16 + jj]), int32(Ks[jj * P16 + d])) }
                 }
             }
         }
@@ -350,16 +354,25 @@ gpu fn cols(Q: buf[int64], K: buf[int64], V: buf[int64], dO: buf[int64], dK: buf
         Pt[tid] = pr
         Dt[tid] = ds
         barrier()
-        let w = atomic_load(wide, 0) != 0
         # dV[u] += sum_t p[t][u] dO[t], dK[u] += sum_t dS[t][u] q[t]
         for k in uint32(0)..NA {
             let d = j + 16 * k
             if d < hd {
-                for ii in uint32(0)..16 {
-                    av[k] = av[k] + wmul(int32(Pt[ii * 16 + i]), Os[ii * P32 + d])
-                    let dsv = Dt[ii * 16 + i]
-                    let qv = int32(Qs[ii * P16 + d])
-                    if w { ak[k] = ak[k] + dsv * int64(qv) } else { ak[k] = ak[k] + wmul(int32(dsv), qv) }
+                for ii in uint32(0)..16 { av[k] = av[k] + wmul(int32(Pt[ii * 16 + i]), Os[ii * P32 + d]) }
+            }
+        }
+        if atomic_load(wide, 0) != 0 {  # dS beyond int32 in this tile (rare): 64-bit products
+            for k in uint32(0)..NA {
+                let d = j + 16 * k
+                if d < hd {
+                    for ii in uint32(0)..16 { ak[k] = ak[k] + Dt[ii * 16 + i] * int64(Qs[ii * P16 + d]) }
+                }
+            }
+        } else {
+            for k in uint32(0)..NA {
+                let d = j + 16 * k
+                if d < hd {
+                    for ii in uint32(0)..16 { ak[k] = ak[k] + wmul(int32(Dt[ii * 16 + i]), int32(Qs[ii * P16 + d])) }
                 }
             }
         }

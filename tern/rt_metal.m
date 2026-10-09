@@ -261,7 +261,9 @@ static int metal_ready(void) {
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
         head_pso[5] = pipeline(hlib, "head_sum");
         const char *hwhich = getenv("TERN_GPU_KERNELS");
-        if (!(hwhich && !strcmp(hwhich, "metal"))) {  // the same kernels written in tern (tern/gpu/ihead.tern)
+        // the same kernels written in tern (tern/gpu/ihead.tern): with TERN_GPU_KERNELS=tern only, for now (the
+        // head backward is ~10% slower than the hand-written one: docs/gpu_training.md "Kernels written in tern")
+        if (hwhich && !strcmp(hwhich, "tern")) {
             MTLCompileOptions *topts = [MTLCompileOptions new];
             topts.mathMode = MTLMathModeSafe;
             id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:head_tern_source]

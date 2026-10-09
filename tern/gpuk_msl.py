@@ -274,6 +274,12 @@ class Msl:
                 hi_ = self.expr(hi)
                 k, h = self.fresh("i"), self.fresh("hi")
                 self.line(f"const {MSL_T[t]} {h} = {hi_};")
+                lv = const_value(lo) if literalish(lo) else None
+                if lv is None and isinstance(lo, P.Call) and len(lo.args) == 1 and literalish(lo.args[0]):  # uint32(0)
+                    lv = const_value(lo.args[0])
+                hv = const_value(hi) if literalish(hi) else None
+                if lv is not None and hv is not None and 0 < hv - lv <= 64:  # a constant trip count: unroll it
+                    self.line('_Pragma("unroll")')
                 self.line(f"for ({MSL_T[t]} {k} = {lo_}; {k} < {h}; {k} = {k} + {literal(1, t)}) {{")
                 self.scopes.append({var: (k, t)})
                 self.nested(body.stmts)

@@ -882,6 +882,7 @@ kernel void tu_update(device uchar *b_W [[buffer(0)]],
         ulong v218_wb = w_add(w_mul(w_add(w_mul(ulong(v216_rb), ulong(P0.groups)), ulong(v214_g)), 64UL), ulong(v217_rr));
         int v219_e = int(b_W[v218_wb]);
         const long hi221 = long(3L);
+        _Pragma("unroll")
         for (long i220 = long(0L); i220 < hi221; i220 = i220 + long(1L)) {
             uint v222_c = w_add(w_mul(uint(3), v214_g), uint(i220));
             if ((v222_c >= P0.cols)) {

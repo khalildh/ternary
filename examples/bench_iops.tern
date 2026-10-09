@@ -32,6 +32,11 @@ let e = fill(T * D, 2, 1000000)
 let f = fill(T * F, 3, 30000)
 let f2 = fill(T * F, 4, 30000)
 let G = fill(F * D, 5, 100000)
+let qa = fill(T * D, 6, 20000)
+let ka = fill(T * D, 7, 20000)
+let va = fill(T * D, 8, 20000)
+let dOa = fill(T * D, 9, 2000000)
+let tgt = ints_zeros(T)  # (targets 0)
 let DD = ints_zeros(4)
 let FL = ints_zeros(2)
 let st = train_state(L.gate.w, 5)
@@ -47,6 +52,10 @@ for r in 0..reps {
     let yg = ibitlinear_glu(L.gate, L.up, h, M.silu, 6)  # mma_rs, mma_rs_glu
     let gw = ibitlinear_bwd(L.gate, f, h, 7, r, 1, ints_zeros(0))  # qe_*, mma_er, dW: mma_i64_km / part + sum
     let mt = matvec_t(L.gate.w, iqerr8(f, T, 3, r).a)  # mma_i64
+    let at = iattend_seq(qa, ka, va, D, 256, H)  # attn_fwd (tern/gpu/iattn.tern)
+    let ab = iattn_bwd(qa, ka, va, dOa, D, 256, H)  # attn_rows, attn_cols
+    let lo = ihead_loss(M, h, tgt)  # head_logits_i32, head_loss (tern/gpu/ihead.tern)
+    let hb = ihead_bwd(M, h.q, h.a, lo.dlogits)  # head_bwd_b8, head_bwd_b64
     let q = irope_seq(e, D, 256, H, M.rope)
     let qb = irope_bwd(e, D, 256, H, M.rope)
     let s = isilu(f, M.silu)
@@ -57,6 +66,6 @@ for r in 0..reps {
     idot_into(DD, 0, x, e, 16)
     trit_update_into(L.gate.w, st, G, 30000 + r, 600, FL, 0)
     gpu_batch_end()
-    total = total + a[5] + b[7] + h.q[3] + q[2] + qb[1] + s[9] + m[4] + mb.a[3] + sb[2] + nb.a[1] + DD[0] + yb[3] + yr[2] + yg.c[1] + gw.a[4] + gw.b[5] + mt[6]
+    total = total + a[5] + b[7] + h.q[3] + q[2] + qb[1] + s[9] + m[4] + mb.a[3] + sb[2] + nb.a[1] + DD[0] + yb[3] + yr[2] + yg.c[1] + gw.a[4] + gw.b[5] + mt[6] + at.out[3] + ab.a[2] + lo.loss[1] + hb.a[7]
 }
 print(total, FL[0])

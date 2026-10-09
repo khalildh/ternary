@@ -184,17 +184,18 @@ runs with `setBytes`, dispatches the threadgroups, waits, and bumps each buffer 
 cached packed copies of a tensor a kernel wrote are rebuilt). A GPU batch in progress is synced first.
 
 Ahead of time: `uv run python -m tern.gpuk_msl file.tern -o file.metal` (a file holding only gpu
-kernels and fns). The runtime's own kernels are built this way and checked in: `tern/gpu/iops.tern` →
-`tern/metal/iops_tern.metal` (the GPU batch kernels: norms, RoPE, elementwise ops, idot, the trit
-update; rt_gpu_batch.m) and `tern/gpu/imma.tern` → `tern/metal/imma_tern.metal` (every matrix-unit
-kernel: the BitLinear forward and its fused epilogues, dx, dW whole and split, the error quantizers;
-rt_metal.m). They keep the hand-written kernels' names and bindings, so the host code is unchanged;
-`TERN_GPU_KERNELS=metal` selects the hand-written originals (tern/metal/iops.metal, imma.metal). Tests:
-tests/test_gpu_kernels.py (every operation on edge values, interpreter == Metal; the undefined-behavior
-errors; the static rules in both implementations), tests/test_gpu_iops.py and tests/test_gpu_imma.py
-(each runtime kernel launched directly: interpreter == Metal == the CPU builtins / tensor ops, and the
-generated .metal files up to date), tests/test_gpu_training.py (through the runtime: tern kernels ==
-hand-written == CPU). Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
+kernels and fns). The runtime's own kernels are built this way and checked in: `tern/gpu/*.tern` →
+`tern/metal/*_tern.metal`: iops (the GPU batch kernels: norms, RoPE, elementwise ops, idot, the trit update;
+rt_gpu_batch.m), imma (every matrix-unit kernel: the BitLinear forward and its fused epilogues, dx, dW, the
+error quantizers), ihead (head logits, loss, backward), iattn (attention), tmm (tensor `@`), igemm (int64
+GEMM fallbacks; all rt_metal.m). They keep the hand-written kernels' names and bindings, so the host code
+is unchanged; `TERN_GPU_KERNELS=metal` selects the hand-written originals, `=tern` the tern ones
+everywhere (default: all but ihead). Tests: tests/test_gpu_kernels.py (every operation on edge values,
+interpreter == Metal; the undefined-behavior errors; the static rules in both implementations),
+tests/test_gpu_{iops,imma,ihead,iattn,tmm,igemm}.py (each runtime kernel launched directly: interpreter ==
+Metal == the CPU builtins / tensor ops, and the generated .metal files up to date),
+tests/test_gpu_training.py and tests/test_tensor_gpu.py (through the runtime: tern == hand-written == CPU).
+Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
 
 ## Modules and imports
 

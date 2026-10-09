@@ -21,8 +21,10 @@ gpu fn rshr_u(v: int64, s: uint32) -> int64 {
 # they are spilled through threadgroup memory into int32 sums every 64 slices of 16 (127 128 16 64 < 2^24)
 
 gpu fn logits_acc(Q: buf[int64], E: buf[int8], As: shared[float32], Bs: shared[float32], F: shared[float32],
-                  cs: mats[float32], am: mats[float32], bm: mats[float32], acc: local[int32], N: uint32, V: uint32,
-                  D: uint32) {
+                  acc: local[int32], N: uint32, V: uint32, D: uint32) {
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
     let t = local_index()
     let sg = simd_id()
     let m0 = group_id(1) * 64
@@ -82,11 +84,8 @@ gpu kernel head_logits_i32(Q: buf[int64], E: buf[int8], Es: buf[int64], A: buf[i
     let As = shared("float32", 1024)
     let Bs = shared("float32", 1024)
     let F = shared("float32", 4096)
-    let cs = mats("float32", 8)
-    let am = mats("float32", 2)
-    let bm = mats("float32", 4)
     let acc = local("int32", 16)
-    logits_acc(Q, E, As, Bs, F, cs, am, bm, acc, N, V, D)
+    logits_acc(Q, E, As, Bs, F, acc, N, V, D)
     let n = group_id(0) * 64 + floormod(simd_id(), 2) * 32 + lane_id()
     if n >= V { return }
     let es = Es[n]
@@ -102,11 +101,8 @@ gpu kernel head_logits_i64(Q: buf[int64], E: buf[int8], Es: buf[int64], A: buf[i
     let As = shared("float32", 1024)
     let Bs = shared("float32", 1024)
     let F = shared("float32", 4096)
-    let cs = mats("float32", 8)
-    let am = mats("float32", 2)
-    let bm = mats("float32", 4)
     let acc = local("int32", 16)
-    logits_acc(Q, E, As, Bs, F, cs, am, bm, acc, N, V, D)
+    logits_acc(Q, E, As, Bs, F, acc, N, V, D)
     let n = group_id(0) * 64 + floormod(simd_id(), 2) * 32 + lane_id()
     if n >= V { return }
     let es = Es[n]
@@ -278,13 +274,17 @@ gpu fn bwd_load_a(A: buf[int64], S: buf[int64], Ap: shared[float32], k0: uint32,
 }
 
 # the three pieces' products of this slice into acc (this lane: rows sm + q, column sn + lane)
-gpu fn bwd_step(Ap: shared[float32], Bs: shared[float32], F: shared[float32], cs: mats[float32], am: mats[float32],
-                bm: mats[float32], acc: local[int64]) {
+gpu fn bwd_step(Ap: shared[float32], Bs: shared[float32], F: shared[float32], acc: local[int64]) {
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
     let sg = simd_id()
     let sm = floordiv(sg, 4) * 16
     let sn = floormod(sg, 4) * 32
     for pc in uint32(0)..3 {
-        for k in uint32(0)..8 { cs[k] = mat_zeros() }
+        if pc > 0 {
+            for k in uint32(0)..8 { cs[k] = mat_zeros() }
+        }
         for k8 in uint32(0)..2 {
             for mi in uint32(0)..2 { am[mi] = mat_load(Ap, pc * 512 + (sm + 8 * mi) * 16 + 8 * k8, 16) }
             for ni in uint32(0)..4 { bm[ni] = mat_load(Bs, 8 * k8 * 128 + sn + 8 * ni, 128) }
@@ -296,8 +296,7 @@ gpu fn bwd_step(Ap: shared[float32], Bs: shared[float32], F: shared[float32], cs
             for ni in uint32(0)..4 { mat_store(cs[4 * mi + ni], F, sg * 512 + 8 * mi * 32 + 8 * ni, 32) }
         }
         simdgroup_barrier()
-        let w = select(pc == 0, 1, select(pc == 1, 8192, 67108864))
-        for q in uint32(0)..16 { acc[q] = acc[q] + int64(int32(F[sg * 512 + q * 32 + lane_id()])) * w }
+        for q in uint32(0)..16 { acc[q] = acc[q] + bit_shl(int64(int32(F[sg * 512 + q * 32 + lane_id()])), 13 * pc) }
         simdgroup_barrier()
     }
 }
@@ -308,9 +307,6 @@ gpu kernel head_bwd_b8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N:
     let Ap = shared("float32", 1536)
     let Bs = shared("float32", 2048)
     let F = shared("float32", 4096)
-    let cs = mats("float32", 8)
-    let am = mats("float32", 2)
-    let bm = mats("float32", 4)
     let acc = local("int64", 16)
     let t = local_index()
     let kb = group_id(2) * kc
@@ -336,7 +332,7 @@ gpu kernel head_bwd_b8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N:
             e = e + 256
         }
         barrier()
-        bwd_step(Ap, Bs, F, cs, am, bm, acc)
+        bwd_step(Ap, Bs, F, acc)
         barrier()
         k0 = k0 + 16
     }
@@ -356,9 +352,6 @@ gpu kernel head_bwd_b64(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, 
     let Ap = shared("float32", 1536)
     let Bs = shared("float32", 2048)
     let F = shared("float32", 4096)
-    let cs = mats("float32", 8)
-    let am = mats("float32", 2)
-    let bm = mats("float32", 4)
     let acc = local("int64", 16)
     let t = local_index()
     let kb = group_id(2) * kc
@@ -384,7 +377,7 @@ gpu kernel head_bwd_b64(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, 
             e = e + 256
         }
         barrier()
-        bwd_step(Ap, Bs, F, cs, am, bm, acc)
+        bwd_step(Ap, Bs, F, acc)
         barrier()
         k0 = k0 + 16
     }

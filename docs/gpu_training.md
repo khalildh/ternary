@@ -23,9 +23,9 @@ outer_acc8's split of the tokens over threadgroups (tests use 1).
 and prints the GPU time per builtin at exit; `TERN_GPU_BATCH_MB` (1024) caps the results queued
 before a batch waits.
 
-`TERN_GPU_KERNELS=metal` uses the hand-written Metal kernels (tern/metal/iops.metal, imma.metal) instead
-of the same kernels written in tern (tern/gpu/iops.tern, imma.tern; below, "Kernels written in tern"):
-same bits, for A/B timing.
+`TERN_GPU_KERNELS=metal` uses the hand-written Metal kernels (tern/metal/*.metal) instead of the same
+kernels written in tern (tern/gpu/*.tern; below, "Kernels written in tern"), `TERN_GPU_KERNELS=tern` the
+tern ones everywhere (the default: all but the head's): same bits, for A/B timing.
 
 `TERN_METAL_LOG=1` prints one line per GPU product (wall, encode and GPU time; for the matrix-unit
 kernels also the time from commit to the GPU start and from its end to the wake-up);
@@ -39,16 +39,16 @@ the CPU cores instead (same bits).
 | `ibitlinear_seq` (BitLinear forward) | `mma_rs`: trits × int8 on the 8 × 8 simdgroup matrix units (half inputs, float sums flushed into int32 before 2^24), the rescale + saturation in the kernel (tern/gpu/imma.tern) | **tern** gpu kernels (tern/gpu/imma.tern) | 2^27 multiply-adds (91M: all; smoke: gate / up / down) |
 | `matvec_t` (dx = Wᵀe) | `mma_i64` on the matrix units (W decoded to half in the needed orientation; no transpose kernel) | **tern** gpu kernels (tern/gpu/imma.tern) | 2^24 |
 | `outer_acc8` (int8 dW = Σ_t e_t ⊗ x_t) | `mma_i64_km` / `mma_part_km` + `mma_sum` on the matrix units: int32 sums wrapping like the CPU's SDOT, flushed every 1024 tokens; T split over threadgroups when the output has few tiles | **tern** gpu kernels (tern/gpu/imma.tern) | 2^25 |
-| `ihead_loss` (head + loss + dlogits, fused; the trainer's call) | `head_logits_i32` (int8 GEMM on the 8 × 8 simdgroup float matrices, exact integer partial sums < 2^24; rescale + saturation in the kernel) into a GPU-only int32 scratch, then `head_loss` (one threadgroup per row: max, sum, loss, dlogits), **one command buffer** | hand-written Metal (tern/metal/ihead.metal) | 2^26 |
-| `ihead_seq` (tied int8 head logits) | `head_logits_i64` (as above, int64 logits) | hand-written Metal | 2^26 |
-| `ihead_bwd` (dh and dE) | `head_bwd_b8` + `head_bwd_b64`: the scaled terms in three 13-bit pieces on the simdgroup float matrices, int64 sums per slice of 16, K split over threadgroups; dlogits range-checked in the kernels; terms ≥ 2^38: `gemm_s_b8` + `gemm_s` (int64) | hand-written Metal | 2^26 |
+| `ihead_loss` (head + loss + dlogits, fused; the trainer's call) | `head_logits_i32` (int8 GEMM on the 8 × 8 simdgroup float matrices, exact integer partial sums < 2^24; rescale + saturation in the kernel) into a GPU-only int32 scratch, then `head_loss` (one threadgroup per row: max, sum, loss, dlogits), **one command buffer** | hand-written Metal (tern/metal/ihead.metal; in tern with TERN_GPU_KERNELS=tern) | 2^26 |
+| `ihead_seq` (tied int8 head logits) | `head_logits_i64` (as above, int64 logits) | hand-written Metal (in tern with TERN_GPU_KERNELS=tern) | 2^26 |
+| `ihead_bwd` (dh and dE) | `head_bwd_b8` + `head_bwd_b64`: the scaled terms in three 13-bit pieces on the simdgroup float matrices, int64 sums per slice of 16, K split over threadgroups; dlogits range-checked in the kernels; terms ≥ 2^38: `gemm_s_b8` + `gemm_s` (int64) | hand-written Metal (in tern with TERN_GPU_KERNELS=tern) | 2^26 |
 | `ibitlinear_res` (forward + residual add; the trainer's o and down) | `mma_rs_res`: `mma_rs` with sat32(x + y) in the epilogue | **tern** gpu kernels (tern/gpu/imma.tern) | as `ibitlinear_seq` |
 | `ibitlinear_glu` (gate, up and imul(isilu(gate), up, 6); the trainer's call) | h converted once; `mma_rs` (gate), then `mma_rs_glu` (up; the SiLU table gathered and the product formed in the epilogue), **one command buffer** | **tern** gpu kernels (tern/gpu/imma.tern) | as `ibitlinear_seq` |
 | `ibitlinear_bwd` (the trainer's BitLinear backward: iqerr8 → matvec_t → ierr_rescale [+ iaddc], iqerr8w → outer_acc8) | `qe_rows` / `qe_global` / `qe_quant` (both quantizers, the CPU's PRNG draws, straight into the half operands), `mma_er` (dx with its rescale, saturation counts and the sum), the dW kernels, **one command buffer** (see "Fused epilogues") | **tern** gpu kernels (tern/gpu/imma.tern) | 2^24 multiply-adds |
 | `iqerr8`, `iqerr8w` (stochastic int8 error quantizers, lowbias32 PRNG streams), called alone (`TERN_METAL_FUSE=0`) | `gpu parallel for` / `gpu parallel max` | **tern** (examples/int_gpu.tern) | 2^20 elements |
 | `imul_bwd`; `ierr_rescale` alone (saturating elementwise) | `gpu parallel for` / `gpu parallel sum` | **tern** | 2^20 elements |
-| `iattend_seq` (attention forward) | fused tiled kernel: 16 × 16 tiles in threadgroup memory, causal tiles skipped, three passes (row max, row sum, outputs), no T × T array | hand-written Metal (tern/metal/iattn.metal) | 2^22 causal q·k multiply-adds |
-| `iattn_bwd` (attention backward) | two fused kernels in one command buffer (dQ per query tile; dK, dV per key tile), probabilities recomputed from q, k and the row stats | hand-written Metal (tern/metal/iattn.metal) | 2^20 causal q·k multiply-adds |
+| `iattend_seq` (attention forward) | fused tiled kernel: 16 × 16 tiles in threadgroup memory, causal tiles skipped, three passes (row max, row sum, outputs), no T × T array | **tern** gpu kernels (tern/gpu/iattn.tern) | 2^22 causal q·k multiply-adds |
+| `iattn_bwd` (attention backward) | two fused kernels in one command buffer (dQ per query tile; dK, dV per key tile), probabilities recomputed from q, k and the row stats | **tern** gpu kernels (tern/gpu/iattn.tern) | 2^20 causal q·k multiply-adds |
 | `inorm_seq`, `inorm_bwd`, `irope_seq`, `irope_bwd`, `iadd`, `iaddc`, `isilu`, `isilu_bwd`, `imul`, `imul_bwd`, `idot_into`, `trit_update_into` | in a GPU batch (the trainer's step): tern/gpu/iops.tern kernels (one simdgroup per row for the norms, 128-bit sums for idot and the trit update's sum of squares, one thread per (row, index byte) for the update); outside a batch: C | **tern** gpu kernels (tern/gpu/iops.tern) | always, in a batch |
 | parameter rule (`param_update`), `idot`; `iloss_seq` alone (NEON iexp, reciprocal division); `iembed_bwd` | CPU (C, multicore) | C | — |
 
@@ -449,90 +449,89 @@ slower (its loads, which convert every dlogit, dominate), so it was dropped.
 
 ## Kernels written in tern
 
-The batch kernels (tern/metal/iops.metal) and every matrix-unit kernel (tern/metal/imma.metal) are now
-written in tern as `gpu kernel`s (docs/LANGUAGE.md §32): `tern/gpu/iops.tern` and `tern/gpu/imma.tern`,
-compiled ahead of time by `uv run python -m tern.gpuk_msl` into `tern/metal/iops_tern.metal` and
-`tern/metal/imma_tern.metal` (checked in; a test fails when they are stale). They keep the hand-written
-kernels' names and bindings (each run of scalar parameters is the host's params struct), so
-rt_gpu_batch.m and rt_metal.m (and the `tgpu_*` entry points that call them) are unchanged apart from
-loading the library; `TERN_GPU_KERNELS=metal` loads the hand-written originals, kept for A/B timing.
+The trainer's GPU kernels are written in tern as `gpu kernel`s (docs/LANGUAGE.md §32), in `tern/gpu/*.tern`,
+compiled ahead of time by `uv run python -m tern.gpuk_msl` into `tern/metal/*_tern.metal` (checked in; a
+test fails when one is stale). They keep the hand-written kernels' names and bindings (each run of scalar
+parameters is the host's params struct), so rt_gpu_batch.m and rt_metal.m (and the `tgpu_*` entry points
+that call them) only choose which library to load. `TERN_GPU_KERNELS=metal` loads the hand-written
+originals (kept for A/B timing), `TERN_GPU_KERNELS=tern` the tern ones everywhere; the default is tern
+except the head (below: its backward is still ~10% slower).
 
-| kernels | tern source | constructs used |
-|---|---|---|
-| `check_range`, `ew` (iadd, iaddc, imul, isilu, isilu_bwd, imul_bwd, rshr), `rope` | iops.tern | int64 wrapping arithmetic, `bit_shl` / `bit_shr` (arm64 shift semantics), saturation counts by `simd_sum` + one `atomic_add` per simdgroup |
-| `norm_fwd`, `norm_bwd`, `colsum_part`, `colsum` | iops.tern | one simdgroup per row: 64-bit `simd_max` / `simd_sum` (shuffles), `isqrt64` from a `sqrt` estimate and integer Newton steps, `quot` (C division) |
-| `dot_part`, `dot_final`, `tu_part`, `tu_final`, `tu_update` | iops.tern | 128-bit sums as two limbs in threadgroup memory with a `barrier()` tree (`tg_sum128`), lowbias32 on uint32, uint8 / int8 buffers |
-| `mma_to_half`, `mma_trits`, `mma_i64`, `mma_i64_km`, `mma_part_km`, `mma_sum`, `mma_rs`, `mma_rs_res`, `mma_rs_glu`, `mma_er` | imma.tern | `shared` tiles, `mats` of 8 × 8 matrices, `mat_load` / `mat_load_t` / `mat_mma`, the flush (`int32(mat_elem(c, e))` into a `local` uint32 array), the lane layout (`mat_row()`, `mat_col()`) for the epilogues; one gpu fn `mma_tiles` holds the main loop of all of them |
-| `qe_rows`, `qe_global`, `qe_quant` | imma.tern | per-token simdgroup maxima, a threadgroup max tree, the stochastic rounding with a float32 division estimate corrected to the exact floor |
+| hand-written | tern source | kernels | constructs used |
+|---|---|---|---|
+| iops.metal | iops.tern | `check_range`, `ew` (iadd, iaddc, imul, isilu, isilu_bwd, imul_bwd, rshr), `rope`, `norm_fwd`, `norm_bwd`, `colsum_part`, `colsum`, `dot_part`, `dot_final`, `tu_part`, `tu_final`, `tu_update` | int64 wrapping arithmetic, `bit_shl` / `bit_shr` (arm64 shift semantics), one simdgroup per row with 64-bit `simd_max` / `simd_sum`, `quot`, 128-bit sums as two limbs in a `barrier()` tree, saturation counts by `simd_sum` + one `atomic_add` per simdgroup, uint8 / int8 buffers |
+| imma.metal | imma.tern | `mma_to_half`, `mma_trits`, `mma_i64`, `mma_i64_km`, `mma_part_km`, `mma_sum`, `mma_rs`, `mma_rs_res`, `mma_rs_glu`, `mma_er`, `qe_rows`, `qe_global`, `qe_quant` | `shared` tiles, `mats` of 8 × 8 matrices, `mat_load` / `mat_load_t` / `mat_mma`, the flush (`int32(mat_elem(c, e))` into a `local` array), the lane layout (`mat_row()`, `mat_col()`); one gpu fn holds the main loop of all GEMM variants |
+| ihead.metal | ihead.tern | `head_logits_i32`, `head_logits_i64`, `head_loss`, `head_bwd_b8`, `head_bwd_b64`, `head_sum` | matrices spilled through threadgroup memory under `simdgroup_barrier()`, `mulhi` (the 32-bit iexp, 64-bit products from 32-bit pieces), exact division from a float estimate |
+| iattn.metal | iattn.tern | `attn_fwd_64/128`, `attn_rows_64/128`, `attn_cols_64/128` | padded int16 / int32 tiles, threadgroup atomics (saturation counts, the wide-product switch), widening products by `mulhi`; one kernel per head-dim bound sharing gpu fns |
+| tmm.metal | tmm.tern | `tmm_8_8`, `tmm_8_64`, `tmm_64_8`, `tmm_64_64`, `tmm_sum` | int64 operands split into exact float pieces per slice, batch strides, K split |
+| igemm.metal | igemm.tern | `gemm_i8`, `gemm_i8_b8`, `gemm_s_b8`, `gemm_s`, `gemm_s_b8_g`, `gemm_s_g` | plain tiled int32 / int64 GEMM; guarded variants |
 
 **Exactness evidence.**
-- Interpreter == Metal: each kernel launched directly on awkward shapes and extremes, in the interpreter
-  (the reference semantics, which also checks for races, divergent barriers and the matrix exactness
-  rule) and compiled: tests/test_gpu_iops.py (tests/gpu_iops.tern: rows × n = 5 × 40 … 77 × 40 and
-  33 × 100 in both, up to 515 × 333 and 64 × 4096 compiled; mode 1: values ±(2^31 − 1), ±2^40, zero
-  rows; shifts 0 … 70) and tests/test_gpu_imma.py (tests/gpu_imma.tern, gpu_imma_more.tern: T × rows ×
-  cols up to 70 × 131 × 333 in both and 515 × 333 × 4160 compiled, extremes of all-+1 / −1 trit rows
-  and 127 / −128 activations, flushes every 1, 2 and 4096 slices, K split over 3 threadgroups).
-- == the CPU: the same drivers compare with the CPU builtins (iadd … idot, saturation counts) and with
-  tensor ops (the products and their epilogues); through the runtime, tests/test_gpu_training.py runs
-  every routed product, the fused epilogues, the GPU batches (and their range-error programs) and the
-  3-step micro trainings with the tern kernels, and the mma / batch tests also with
-  `TERN_GPU_KERNELS=metal`: tern == hand-written == CPU == the interpreter.
+- Interpreter == Metal == a reference: every kernel launched directly on awkward shapes and extremes, in
+  the interpreter (the reference semantics, which also reports races, divergent barriers, inactive lanes
+  and matrix sums that could leave the exact range) and compiled, against the CPU builtins or tensor
+  ops: tests/test_gpu_iops.py (norms with the column sums, RoPE, every `ew` op, idot, range checks,
+  saturation counts; values ±(2^31 − 1), ±2^40, zero rows; shifts 0 … 70), tests/test_gpu_imma.py (the
+  BitLinear forward with flushes every 1, 2, 4096 slices, dx and its error rescale, dW whole and split, the
+  fused epilogues, the quantizers), tests/test_gpu_ihead.py (logits, dlogits, row statistics, the backward
+  products whole and split, range flags), tests/test_gpu_iattn.py (forward and backward against
+  iattend_seq / iattn_bwd, odd head dims, both tile sizes, saturations), tests/test_gpu_tmm.py (every dtype
+  pair, strided operands, a broadcast batch axis, a K split, int64 values up to 2^62 with wrapping sums),
+  tests/test_gpu_igemm.py.
+- Through the runtime, tern == hand-written == CPU: tests/test_gpu_training.py runs every routed product,
+  the fused epilogues, the GPU batches and their range-error programs, the attention and head tests and
+  the 3-step micro trainings; the mma / batch / attention / head tests and tests/test_tensor_gpu.py also
+  with the other kernel set (`TERN_GPU_KERNELS=metal` / `tern`).
 - The flush rule as a spec: with operands of 2047 the float accumulators pass 2^24 after 8196 terms.
-  mma_rs with one flush per 300 slices is an error in the interpreter ("the float accumulator could
-  leave the exact range"), and on the hardware it really gives 19652604 for the exact 19651200; with
-  a flush every 100 slices both give the exact sums (tests/test_gpu_imma.py test_flush_rule).
-- Trainers: `phase2.check_train_int exact --devices cpu,gpu,auto` (also `--err-dw 1` and
-  `--prog tensor`): bit-exact. Smoke (16 × 256, 60 steps, `auto`): tern kernels == hand-written (log,
-  71/71 model arrays, trit states). 91M (16 × 256, 3 steps, `auto`): the same (log, 391/391 model
+  mma_rs with one flush per 300 slices is an error in the interpreter ("the float accumulator could leave
+  the exact range"), and on the hardware it really gives 19652604 for the exact 19651200; with a flush
+  every 100 slices both give the exact sums (tests/test_gpu_imma.py test_flush_rule).
+- Trainers: `phase2.check_train_int exact --devices cpu,gpu,auto` (also `--err-dw 1` and `--prog
+  tensor`), with the default kernels and with `TERN_GPU_KERNELS=tern`: bit-exact. Smoke (16 × 256, 60
+  steps, `auto`) and 91M (16 × 256, 3 steps): tern kernels == hand-written (log, 71/71 and 391/391 model
   arrays, trit states).
 
-**Speed** (GPU time per op, µs, `examples/bench_iops.tern`: 91M shapes, D 768, F 2048, T 4096, every op
-in its own command buffer under `TERN_GPU_BATCH_PROF=1`; tern and hand-written alternated, 6 runs × 8
-calls, medians; load average 20–30, other jobs on the GPU):
+**Speed** (GPU time per op, µs, `examples/bench_iops.tern`, every op in its own command buffer under
+`TERN_GPU_BATCH_PROF=1`; tern and hand-written alternated, medians of 6 runs; the GPU shared with other
+agents' jobs, so differences under ~5% are noise; 91M shapes: D 768, F 2048, T 4096):
 
 | op (kernels) | tern | hand-written | ratio |
 |---|---|---|---|
-| iadd + imul (`ew`) | 669 | 664 | 1.01 |
-| iaddc (`ew`) | 409 | 376 | 1.09 |
-| inorm_seq (`norm_fwd`) | 484 | 415 | 1.17 (fastest runs 392 / 384) |
-| inorm_bwd (`norm_bwd`, `colsum_*`) | 944 | 915 | 1.03 |
+| iadd + imul / iaddc (`ew`) | 669 / 409 | 664 / 376 | 1.01 / 1.09 |
+| inorm_seq / inorm_bwd (`norm_fwd`; `norm_bwd`, `colsum_*`) | 484 / 944 | 415 / 915 | 1.17 (fastest runs 392 / 384) / 1.03 |
 | irope_seq / irope_bwd (`rope`) | 324 / 324 | 323 / 323 | 1.00 |
 | isilu / isilu_bwd / imul_bwd (`ew`) | 858 / 971 / 1301 | 858 / 963 / 1309 | 1.00 / 1.01 / 0.99 |
-| idot_into (`dot_part`, `dot_final`) | 257 | 254 | 1.01 |
-| trit_update_into (`tu_update`) | 140 | 135 | 1.03 |
+| idot_into, trit_update_into | 257, 140 | 254, 135 | 1.01, 1.03 |
 | ibitlinear_seq (`mma_to_half`, `mma_trits`, `mma_rs`) | 2235 | 2248 | 0.99 |
-| ibitlinear_res (`mma_rs_res`) | 1000 | 1004 | 1.00 |
-| ibitlinear_glu (`mma_rs`, `mma_rs_glu`) | 4361 | 4485 | 0.97 |
-| ibitlinear_bwd (`qe_*`, `mma_er`, `mma_i64_km` / part + sum) | 5738 | 5672 | 1.01 |
-| matvec_t (`mma_i64`) | 2475 | 2462 | 1.01 |
+| ibitlinear_res, ibitlinear_glu | 1000, 4361 | 1004, 4485 | 1.00, 0.97 |
+| ibitlinear_bwd (`qe_*`, `mma_er`, dW) / matvec_t (`mma_i64`) | 5738 / 2475 | 5672 / 2462 | 1.01 / 1.01 |
+| iattend_seq / iattn_bwd (smoke shapes; 12 runs, fastest) | 3161 / 4914 | 3221 / 5081 | 0.98 / 0.97 |
+| ihead_loss / ihead_bwd (smoke shapes; 10 runs, fastest) | 3620 / 12437 | 3401 / 11216 | 1.06 / 1.11 |
 
-Training (smoke 16 × 256, `auto`, 60 steps, alternated, 4 runs each): 60.2 ms/step with the tern
-kernels, 59.3 with the hand-written ones (medians; runs 59.6–63.6 and 59.0–69.2).
+Training, smoke 16 × 256, `auto`, 60 steps, alternated: with iops / imma in tern 60.2 ms/step against 59.3
+(4 runs each, medians); with the default set (all but the head) the fastest runs were 107.5 against
+100.7 ms/step on a busier GPU (6 runs, medians 121.5 / 107.8: too noisy to separate a few percent).
 
-The generated code is the hand-written code's structure with exact-semantics wrappers: signed
-arithmetic through the unsigned type (no extra instructions), shift masks, floor / truncating
-divisions with one hardware division and a fix-up, every call hoisted; the matrix tiles copy halves
-one at a time where the hand-written kernels copy 16 bytes (the Metal compiler merges them: no
-measurable difference). The remaining gap (norm_fwd, iaddc) is within the noise of a shared GPU.
+Getting there took two changes to the tern code that the Metal compiler does not do by itself: hoisting a
+uniform branch out of the attention's innermost loops (as the hand-written kernel does; 1.16 → parity)
+and `_Pragma("unroll")` on loops with constant trip counts (emitted by gpuk_msl.py). The head backward's
+remaining gap is not explained yet (same tiles, loads and spills as the hand-written kernel); it stays
+opt-in until it is.
 
-**What remains hand-written, and what porting it needs:**
-- `tern/metal/iattn.metal` (attention forward / backward): widening 32 × 32 → 64-bit products by
-  `mulhi` (a `mulhi(a, b)` builtin, or the compiler recognizing `int64(a) * int64(b)` of int32 values,
-  since emulated 64-bit multiplies are slow on the GPU), atomics on threadgroup memory (a saturation
-  counter per threadgroup: `shared` atomic arrays), and tile-size templates (head dims 64 / 128: a
-  compile-time constant kernel parameter, or one kernel per size).
-- `tern/metal/ihead.metal` (head logits, loss, dlogits, head backward in 13-bit pieces): `mulhi` (its
-  32-bit iexp), `simdgroup_barrier` (a lighter barrier for threadgroup memory shared within a
-  simdgroup), and templates over the output type (int32 / int64: one kernel each).
-- `tern/metal/tmm.metal` (exact tensor `@` of any integer dtypes on the matrix units): templates over the
-  input types (8 dtype pairs: generics over buffer element types, or generated variants) and
-  `simdgroup_barrier`.
-- `tern/metal/igemm.metal`, `matmul.metal` (the int64 fallback of the head backward; the older integer
-  kernels behind `TERN_METAL_MMA=0`): plain loops, expressible today; not ported (rarely or never run).
-- The generated kernels: `gpu parallel for` bodies (tern/msl.py, 40-trit ints) and fused tensor
-  expressions (rt_gpu_lang.m, from a fused op program at run time) are already code generators; they
-  could emit gpu kernels instead of Metal text, sharing one backend.
+**What remains hand-written:**
+- `tern/metal/matmul.metal` (`mm_*`, `transpose_idx`): the table-lookup BitLinear kernels behind
+  `TERN_METAL_MMA=0` (the older path, kept for A/B). Expressible today (uint8 buffers, int16 tables in
+  threadgroup memory), but its 9 instances differ in 4 compile-time tile parameters that size the
+  threadgroup arrays: without generics (compile-time constant parameters of gpu fns and array sizes) that
+  is 9 copies of the kernel's declarations. Not ported, since nothing runs it by default.
+- The kernels generated at compile / run time: `gpu parallel for` bodies (tern/msl.py, 40-trit ints) and
+  fused tensor expressions (rt_gpu_lang.m, from a fused op program). They are code generators already;
+  they could emit gpu kernels (and run in the simulation) instead of Metal text, sharing one backend.
+- What the language would still need for nicer ports: generics over buffer element types and
+  compile-time constants (tmm's 4 dtype pairs, iattn's two tile sizes, matmul's 9 configurations are
+  separate kernels sharing gpu fns today), vector loads (`short2`, `uint4`: the tiles are copied element
+  by element; the Metal compiler merges most of them), and struct / array-valued scalar parameters
+  (tmm's `bshape[4]` are 4 scalars).
 
 ## Dispatch overhead and batching
 
