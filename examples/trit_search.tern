@@ -1,0 +1,320 @@
+# Ternary vector search on real sentence embeddings (docs/ternary_search.md).
+#
+# The corpus and the queries are all-MiniLM-L6-v2 embeddings (384 dims) quantized per vector to
+# trits: v > t -> '+', v < -t -> '-', else '0', with t = k * mean|v|. Each vector is a tvec: two
+# bit planes (p = "is +", n = "is -"), 2 bits per dimension, and the dot product of two of them
+# is four popcounts (tvec_dot, NEON). This program
+#   1. scans the whole corpus with tvec_dot for every query: exact ternary top-10 and top-100
+#      (symmetric: the query is ternary too),
+#   2. re-ranks the top-100 shortlist with int8 dot products (idot) and a per-vector scale,
+#   3. does the same with an int8 query against the ternary corpus as a `trits` matrix
+#      (asymmetric: matvec, the multiplication-free BitLinear kernel),
+#   4. checks every id against the numpy computation of the same thing (expect_TAG.npy) and
+#      reports recall@10 against exact float32 cosine search (truth_flat.npy),
+#   5. with "bench": queries per second, one thread and THREADS tasks (each task scans a share of
+#      the queries; tvecs are immutable, so the tasks share the corpus without copying it), a
+#      `parallel for` over the corpus for one query, and batched matmul for the asymmetric scan.
+#
+# Data: uv run python scripts/trit_search.py export --k 0.7    (writes data/trit_search/*.npy)
+# Usage: trit_search.tern DIR TAG DIM [THREADS] [bench]
+#   uv run python -m tern.compiler examples/trit_search.tern
+#   examples/trit_search data/trit_search k0.7 384 10 bench
+#
+# Files (.npy): cx_TAG / cq_TAG = trit codes, ceil(DIM / 40) balanced-ternary int64 per vector
+# (tvec_of order: trit i of a chunk weighs 3^i); cx2d_TAG = the corpus codes as an N x DIM int8
+# matrix (load_trits); x8 / q8 = int8 codes (DIM int64 per vector); xs8 = the int8 scales * 2^24;
+# truth_flat = float top-10 ids per query; expect_TAG = per query, numpy's symmetric top-10,
+# symmetric + re-rank top-10, asymmetric top-10, asymmetric + re-rank top-10 (40 ids).
+
+let argv = args()
+if len(argv) < 3 {
+    print("usage: trit_search.tern DIR TAG DIM [THREADS] [bench]")
+    exit(2)
+}
+let DIR = argv[0]
+let TAG = argv[1]
+let D = parse_int(argv[2])
+let THREADS = 4
+if len(argv) > 3 { THREADS = parse_int(argv[3]) }
+let BENCH = false
+if len(argv) > 4 { BENCH = argv[4] == "bench" }
+let K = 10
+let SHORT = 100
+let BATCH = 50   # queries per matmul call
+let W = 0        # 40-trit ints per vector: ceil(D / 40) (tern's / rounds to nearest)
+while W * 40 < D { W = W + 1 }
+
+fn unpack(codes, w, d, i) {   # vector i: w chunks of 40 trits -> a tvec of d trits
+    let ts = []
+    for c in 0..w {
+        let chunk = tvec_list(tvec_of(codes[i * w + c]))
+        for j in 0..min(40, d - 40 * c) { push(ts, chunk[j]) }
+    }
+    return tvec(ts)
+}
+fn load_tvecs(path, w, d) {
+    let codes = load_ints(path)
+    let out = []
+    for i in 0..len(codes) / w { push(out, unpack(codes, w, d, i)) }
+    return out
+}
+
+let db = load_tvecs(format("{}/cx_{}.npy", DIR, TAG), W, D)
+let qs = load_tvecs(format("{}/cq_{}.npy", DIR, TAG), W, D)
+let mat = load_trits(format("{}/cx2d_{}.npy", DIR, TAG))
+let x8 = load_ints(format("{}/x8.npy", DIR))
+let q8 = load_ints(format("{}/q8.npy", DIR))
+let xs8 = load_ints(format("{}/xs8.npy", DIR))
+let truth = load_ints(format("{}/truth_flat.npy", DIR))
+let expect = load_ints(format("{}/expect_{}.npy", DIR, TAG))
+let N = len(db)
+let Q = len(qs)
+
+# ---- top-k by insertion: tops descending, ties keep the earlier (lower) id
+
+fn top_reset(topi, tops) {
+    for j in 0..len(tops) {
+        tops[j] = -INT_MAX
+        topi[j] = -1
+    }
+}
+fn top_insert(topi, tops, s, id) {   # caller checked s > tops[last]; returns the new last score
+    let p = len(tops) - 1
+    while p > 0 {
+        if tops[p - 1] >= s { break }
+        tops[p] = tops[p - 1]
+        topi[p] = topi[p - 1]
+        p = p - 1
+    }
+    tops[p] = s
+    topi[p] = id
+    return tops[len(tops) - 1]
+}
+fn top_of(scores, lo, n, topi, tops) {   # top-k of scores[lo..lo + n], ids relative to lo
+    top_reset(topi, tops)
+    let last = -INT_MAX
+    for i in 0..n {
+        let s = scores[lo + i]
+        if s > last { last = top_insert(topi, tops, s, i) }
+    }
+}
+
+# symmetric: exact ternary top-k of query q over the corpus, one tvec_dot (4 popcounts per 128 trits) each
+fn scan(db, q, topi, tops) {
+    top_reset(topi, tops)
+    let last = -INT_MAX
+    for i in 0..len(db) {
+        let s = tvec_dot(db[i], q)
+        if s > last { last = top_insert(topi, tops, s, i) }
+    }
+}
+
+# re-rank a shortlist with int8 dot products times the per-vector scale (fixed point, 2^24)
+fn rerank(short, x8, xs8, qv, d, topi, tops) {
+    top_reset(topi, tops)
+    let last = -INT_MAX
+    for r in 0..len(short) {
+        let c = short[r]
+        let s = idot(x8[c * d..c * d + d], qv, 0) * xs8[c]
+        if s > last { last = top_insert(topi, tops, s, c) }
+    }
+}
+
+fn hits(found, truth, qi, k) {   # |found[0..k] & truth[qi]|
+    let h = 0
+    for a in 0..k {
+        for b in 0..k {
+            if found[a] == truth[qi * k + b] { h = h + 1 }
+        }
+    }
+    return h
+}
+fn differ(found, expect, at, k) {   # ids differing from expect[at..at + k]
+    let n = 0
+    for j in 0..k {
+        if found[j] != expect[at + j] { n = n + 1 }
+    }
+    return n
+}
+
+print(format("corpus {} x {} trits, {} queries, top-{}, shortlist {}", N, D, Q, K, SHORT))
+# a tvec holds two planes of ceil(D / 64) 64-bit words
+let words = 0
+while words * 64 < D { words = words + 1 }
+print(format("bytes per vector: ternary {} (2 bit planes), int8 {}, float32 {}", 16 * words, D, 4 * D))
+
+let topi = ints_zeros(K)
+let tops = ints_zeros(K)
+let shi = ints_zeros(SHORT)
+let shs = ints_zeros(SHORT)
+let rri = ints_zeros(K)
+let rrs = ints_zeros(K)
+let hit = [0, 0, 0, 0]
+let mismatch = 0
+for qi in 0..Q {
+    let qv = q8[qi * D..qi * D + D]
+    let e = qi * 4 * K
+    scan(db, qs[qi], shi, shs)
+    rerank(shi, x8, xs8, qv, D, rri, rrs)
+    mismatch = mismatch + differ(shi, expect, e, K) + differ(rri, expect, e + K, K)
+    hit[0] = hit[0] + hits(shi, truth, qi, K)
+    hit[1] = hit[1] + hits(rri, truth, qi, K)
+    top_of(matvec(mat, qv), 0, N, shi, shs)
+    rerank(shi, x8, xs8, qv, D, rri, rrs)
+    mismatch = mismatch + differ(shi, expect, e + 2 * K, K) + differ(rri, expect, e + 3 * K, K)
+    hit[2] = hit[2] + hits(shi, truth, qi, K)
+    hit[3] = hit[3] + hits(rri, truth, qi, K)
+}
+print("ids differing from the numpy computation:", mismatch)
+print(format("recall@{} vs float32, hits out of {}:", K, Q * K))
+print(format("  ternary query (tvec_dot):  top-{} {}, top-{} + int8 re-rank {}", K, hit[0], SHORT, hit[1]))
+print(format("  int8 query (matvec):       top-{} {}, top-{} + int8 re-rank {}", K, hit[2], SHORT, hit[3]))
+
+# ---- timing
+
+# THREADS tasks, each scanning queries lo, lo + step, ... and returning their top-k ids flattened
+fn scan_part(db, qs, lo, step, k) {
+    let ti = ints_zeros(k)
+    let ts = ints_zeros(k)
+    let out = []
+    let qi = lo
+    while qi < len(qs) {
+        scan(db, qs[qi], ti, ts)
+        for j in 0..k { push(out, ti[j]) }
+        qi = qi + step
+    }
+    return out
+}
+fn scan_tasks(k) {   # all queries' top-k ids, query-major
+    let parts = []
+    for t in 0..THREADS { push(parts, spawn scan_part(db, qs, t, THREADS, k)) }
+    let res = ints_zeros(Q * k)
+    for t in 0..THREADS {
+        let part = join(parts[t])
+        let qi = t
+        let r = 0
+        while qi < Q {
+            for j in 0..k { res[qi * k + j] = part[r * k + j] }
+            qi = qi + THREADS
+            r = r + 1
+        }
+    }
+    return res
+}
+# the same, but each task sends every query's shortlist as soon as it has it and the main thread
+# re-ranks while the tasks scan (the int8 codes stay in the main thread: an ints value would be
+# copied into every task)
+fn scan_send(db, qs, lo, step, k, out) {
+    let ti = ints_zeros(k)
+    let ts = ints_zeros(k)
+    let qi = lo
+    while qi < len(qs) {
+        scan(db, qs[qi], ti, ts)
+        send(out, (qi, ti))   # the message carries a copy of ti
+        qi = qi + step
+    }
+    return 0
+}
+fn search_tasks() {   # all queries' re-ranked top-K ids, query-major
+    let ch = chan()
+    let parts = []
+    for t in 0..THREADS { push(parts, spawn scan_send(db, qs, t, THREADS, SHORT, ch)) }
+    let res = ints_zeros(Q * K)
+    let ti = ints_zeros(K)
+    let ts = ints_zeros(K)
+    for m in 0..Q {
+        let msg = recv(ch)
+        let qi = msg.0
+        rerank(msg.1, x8, xs8, q8[qi * D..qi * D + D], D, ti, ts)
+        for j in 0..K { res[qi * K + j] = ti[j] }
+    }
+    for t in 0..THREADS { join(parts[t]) }
+    return res
+}
+# one query, the corpus split over all cores by a parallel for, then a sequential top-k pass
+let scores = ints_zeros(N)
+fn scan_par(q, topi, tops) {
+    parallel for i in 0..N { scores[i] = tvec_dot(db[i], q) }
+    top_of(scores, 0, N, topi, tops)
+}
+# asymmetric, BATCH queries per matmul (multicore NEON kernel), then top-100 and re-rank each
+fn search_matmul(res) {
+    let ti = ints_zeros(SHORT)
+    let ts = ints_zeros(SHORT)
+    let ri = ints_zeros(K)
+    let rs = ints_zeros(K)
+    let lo = 0
+    while lo < Q {
+        let hi = min(Q, lo + BATCH)
+        let s = matmul_cpu(mat, q8[lo * D..hi * D])
+        for qi in lo..hi {
+            top_of(s, (qi - lo) * N, N, ti, ts)
+            rerank(ti, x8, xs8, q8[qi * D..qi * D + D], D, ri, rs)
+            for j in 0..K { res[qi * K + j] = ri[j] }
+        }
+        lo = hi
+    }
+}
+
+fn qps(t0) { return float(Q) * 1000000000.0 / float(clock_ns() - t0) }
+
+if BENCH {
+    let best = floats_zeros(10)
+    let rm = ints_zeros(Q * K)
+    for rep in 0..3 {
+        let t0 = clock_ns()
+        for qi in 0..Q { scan(db, qs[qi], topi, tops) }
+        best[0] = max(best[0], qps(t0))
+        t0 = clock_ns()
+        for qi in 0..Q { scan(db, qs[qi], shi, shs) }
+        best[1] = max(best[1], qps(t0))
+        t0 = clock_ns()
+        for qi in 0..Q { rerank(shi, x8, xs8, q8[qi * D..qi * D + D], D, rri, rrs) }
+        best[2] = max(best[2], qps(t0))
+        t0 = clock_ns()
+        for qi in 0..Q {
+            scan(db, qs[qi], shi, shs)
+            rerank(shi, x8, xs8, q8[qi * D..qi * D + D], D, rri, rrs)
+        }
+        best[3] = max(best[3], qps(t0))
+        t0 = clock_ns()
+        let r10 = scan_tasks(K)
+        best[4] = max(best[4], qps(t0))
+        t0 = clock_ns()
+        let rr = search_tasks()
+        best[5] = max(best[5], qps(t0))
+        t0 = clock_ns()
+        for qi in 0..Q { scan_par(qs[qi], topi, tops) }
+        best[6] = max(best[6], qps(t0))
+        t0 = clock_ns()
+        for qi in 0..Q {
+            let qv = q8[qi * D..qi * D + D]
+            top_of(matvec(mat, qv), 0, N, shi, shs)
+            rerank(shi, x8, xs8, qv, D, rri, rrs)
+        }
+        best[7] = max(best[7], qps(t0))
+        t0 = clock_ns()
+        search_matmul(rm)
+        best[8] = max(best[8], qps(t0))
+        # the multi-thread results must equal the single-thread ones
+        for qi in 0..Q {
+            let e = qi * 4 * K
+            for j in 0..K {
+                if r10[qi * K + j] != expect[e + j] { mismatch = mismatch + 1 }
+                if rr[qi * K + j] != expect[e + K + j] { mismatch = mismatch + 1 }
+                if rm[qi * K + j] != expect[e + 3 * K + j] { mismatch = mismatch + 1 }
+            }
+        }
+    }
+    print("ids differing after the timed runs:", mismatch)
+    print(format("queries/s, best of 3 ({} queries over {} vectors):", Q, N))
+    print(format("  ternary query, top-{}, 1 thread:                  {}", K, int(best[0])))
+    print(format("  ternary query, top-{}, 1 thread:                 {}", SHORT, int(best[1])))
+    print(format("  int8 re-rank of {} candidates alone, 1 thread:   {}", SHORT, int(best[2])))
+    print(format("  ternary query, top-{} + int8 re-rank, 1 thread:  {}", SHORT, int(best[3])))
+    print(format("  ternary query, top-{}, {} tasks:                  {}", K, THREADS, int(best[4])))
+    print(format("  ternary query, top-{} + int8 re-rank, {} tasks:  {}", SHORT, THREADS, int(best[5])))
+    print(format("  ternary query, top-{}, parallel for per query:    {}", K, int(best[6])))
+    print(format("  int8 query, matvec + top-{} + re-rank:           {}", SHORT, int(best[7])))
+    print(format("  int8 query, matmul_cpu x{} + top-{} + re-rank:    {}", BATCH, SHORT, int(best[8])))
+}
