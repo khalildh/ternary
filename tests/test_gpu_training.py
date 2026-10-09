@@ -63,7 +63,7 @@ def test_routed_builtins_bit_exact(tmp_path, dims, T):
     assert interp(src, tmp_path / "m.npz", T) == cpu
 
 
-@pytest.mark.parametrize("shape", [("37", "11"), ("5", "301"), ("130", "67")])
+@pytest.mark.parametrize("shape", [("37", "11"), ("5", "301"), ("130", "67"), ("64", "48")])
 def test_tern_gpu_ops_match_c(tmp_path, shape):
     src = ROOT / "examples" / "bench_gpu_ops.tern"
     exe = tmp_path / "bench"
@@ -71,7 +71,8 @@ def test_tern_gpu_ops_match_c(tmp_path, shape):
     for env in ({}, {"TERN_PARALLEL": "cpu"}):
         out, _ = run(exe, *shape, "1", **env)
         lines = out.splitlines()
-        assert len(lines) == 5 and all(line.endswith("bit_exact true") for line in lines), out
+        n_ops = 9 if shape == ("64", "48") else 8  # + attention backward when the shape allows it
+        assert len(lines) == n_ops and all(line.endswith("bit_exact true") for line in lines), out
 
 
 BITS = """

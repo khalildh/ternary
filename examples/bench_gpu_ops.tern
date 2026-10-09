@@ -139,3 +139,89 @@ while r < REPS {
     r = r + 1
 }
 report("iqerr8w", tc, tg, ok)
+
+let table = fill(65536, 11, 32000)
+tc = []
+tg = []
+r = 0
+while r < REPS {
+    let t0 = clock_ns()
+    let y = isilu(a, table)
+    let t1 = clock_ns()
+    let R = G.silu(a, table)
+    let t2 = clock_ns()
+    ok = same(y, R)
+    push(tc, t1 - t0)
+    push(tg, t2 - t1)
+    r = r + 1
+}
+report("isilu", tc, tg, ok)
+
+tc = []
+tg = []
+r = 0
+while r < REPS {
+    let s0 = isat_count()
+    let t0 = clock_ns()
+    let y = isilu_bwd(a, x8, table)
+    let t1 = clock_ns()
+    let ns = isat_count() - s0
+    let R = G.silu_bwd(a, x8, table)
+    let t2 = clock_ns()
+    ok = same(y, R.0) & ns == R.1
+    push(tc, t1 - t0)
+    push(tg, t2 - t1)
+    r = r + 1
+}
+report("isilu_bwd", tc, tg, ok)
+
+let gains = ints_zeros(n)
+parallel for i in 0..n { gains[i] = 65536 + rnd(i, 12, 30000) }
+let xs = fill(N, 13, 50000000)
+tc = []
+tg = []
+r = 0
+while r < REPS {
+    let s0 = isat_count()
+    let t0 = clock_ns()
+    let y = inorm_bwd(xs, gains, b)
+    let t1 = clock_ns()
+    let ns = isat_count() - s0
+    let R = G.norm_bwd(xs, gains, b)
+    let t2 = clock_ns()
+    ok = same(y.a, R.0) & same(y.b, R.1) & ns == R.2
+    push(tc, t1 - t0)
+    push(tg, t2 - t1)
+    r = r + 1
+}
+report("inorm_bwd", tc, tg, ok)
+
+# attention backward: 16 positions per sequence (256 from 1024 tokens), 4 heads (12 when n is a
+# multiple of 24, as the 91M model's 12 x 64)
+let AT = 16
+if T >= 1024 { AT = 256 }
+let AH = 4
+if n % 24 == 0 { AH = 12 }
+if n % 8 == 0 & T % AT == 0 {
+    let q = fill(N, 21, 30000)
+    let kk = fill(N, 22, 30000)
+    let vv = fill(N, 23, 30000)
+    let dO = fill(N, 24, 2000000000)
+    tc = []
+    tg = []
+    r = 0
+    while r < REPS {
+        let s0 = isat_count()
+        let t0 = clock_ns()
+        let y = iattn_bwd(q, kk, vv, dO, n, AT, AH)
+        let t1 = clock_ns()
+        let ns = isat_count() - s0
+        let R = G.attn_bwd(q, kk, vv, dO, n, AT, AH)
+        let t2 = clock_ns()
+        ok = same(y.a, R.0) & same(y.b, R.1) & same(y.c, R.2) & ns == R.3
+        push(tc, t1 - t0)
+        push(tg, t2 - t1)
+        r = r + 1
+    }
+    report("iattn_bwd", tc, tg, ok)
+}

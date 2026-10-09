@@ -50,20 +50,17 @@ let PARAMS = cfg[14]                     # non-ternary rule: 0 integer SR (defau
 let LR = cfg[15]                         # integer SR step size, Q32
 let WD_DIV = cfg[16]                     # embedding weight decay 1 / WD_DIV
 
-let TG = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"   # tern-GPU ops
+# tern-GPU ops (examples/int_gpu.tern): with TERN_DEVICE=gpu always; with auto from 2^20 elements,
+# where they beat the single-threaded C builtins (docs/gpu_training.md). iaddc, isilu(_bwd),
+# inorm_bwd and iattn_bwd have tern versions too, but the C ones are as fast or faster: they stay.
+let DEV = env("TERN_DEVICE")
+fn tg(n) { return DEV == "gpu" | (DEV == "auto" & n >= 1048576) }
 let sat_tg = 0                           # saturations counted by the tern-GPU ops
 
-fn addc(a, b) {
-    if TG {
-        let r = G.addc(a, b)
-        sat_tg = sat_tg + r.1
-        return r.0
-    }
-    return iaddc(a, b)
-}
+fn addc(a, b) { return iaddc(a, b) }
 
 fn mul_bwd(a, b, dy, fa, fb) {
-    if TG {
+    if tg(len(a)) {
         let r = G.mul_bwd(a, b, dy, fa, fb)
         sat_tg = sat_tg + r.2
         return (r.0, r.1)
@@ -73,18 +70,18 @@ fn mul_bwd(a, b, dy, fa, fb) {
 }
 
 fn qerr8(e, n, seed, ctr) {
-    if TG { return G.qerr8(e, n, seed, ctr) }
+    if tg(len(e)) { return G.qerr8(e, n, seed, ctr) }
     let g = iqerr8(e, n, seed, ctr)
     return (g.a, g.b)
 }
 
 fn qerr8w(e, a, seed, ctr) {
-    if TG { return G.qerr8w(e, a, seed, ctr) }
+    if tg(len(e)) { return G.qerr8w(e, a, seed, ctr) }
     return iqerr8w(e, a, seed, ctr)
 }
 
 fn err_rescale(acc, m, ws) {
-    if TG {
+    if tg(len(acc)) {
         let r = G.err_rescale(acc, m, ws)
         sat_tg = sat_tg + r.1
         return r.0

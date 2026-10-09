@@ -129,3 +129,269 @@ fn qerr8w(e, a, seed, ctr) {
     gpu parallel for i in 0..len(q) { q[i] = q8(q[i], m, lowbias32(bit_and(i + key, 4294967295))) }
     return q
 }
+
+fn sat16(v) { return max(-32768, min(32767, v)) }
+
+# isilu: the SiLU table (Q11 int16 index) gathered per element
+fn silu(x, table) {
+    let y = ints_zeros(len(x))
+    gpu parallel for i in 0..len(x) { y[i] = table[sat16(x[i]) + 32768] }
+    return y
+}
+
+# isilu_bwd: sat32(rshr(SiLU'(x) dy, 14)), SiLU' from the Q14 table
+fn silu_bwd(x, dy, table) {
+    let y = ints_zeros(len(x))
+    gpu parallel for i in 0..len(x) { y[i] = sat32(rshr(table[sat16(x[i]) + 32768] * dy[i], 14)) }
+    let ns = gpu parallel sum i in 0..len(x) { is_sat(rshr(table[sat16(x[i]) + 32768] * dy[i], 14)) }
+    return (y, ns)
+}
+
+# floor(sqrt(a)), Newton from above (as rt_int_bwd.c isqrt64), 0 <= a < 2^62
+fn isqrt(a) {
+    if a <= 0 { return 0 }
+    let x = bit_shl(1, fdiv(bitlen(a) + 1, 2))
+    while true {
+        let y = bit_shr(x + fdiv(a, x), 1)
+        if y >= x { return x }
+        x = y
+    }
+    return x
+}
+
+# signed division rounding half away from zero (b > 0)
+fn rdivs(a, b) { return int(sign(a)) * fdiv(abs(a) + bit_shr(b, 1), b) }
+
+# RMSNorm backward, one row t of n (rt_int_bwd.c rt_inorm_bwd), in per-row stages so every stage
+# is one GPU thread per row; xhat and g dy are recomputed from the row's scalars.
+fn nb_shift(x, t, n) {
+    let mx = 0
+    for i in 0..n { mx = max(mx, abs(x[t * n + i])) }
+    return max(bitlen(mx) - 24, 0)
+}
+
+fn nb_R(x, t, n, s) {
+    let ss = 0
+    for i in 0..n {
+        let z = rshr(x[t * n + i], s)
+        ss = ss + z * z
+    }
+    let ms = fdiv(ss, n) + bit_shr(42950, 2 * s)
+    return fdiv(bit_shl(1, 62), isqrt(bit_shl(ms, 14)))
+}
+
+fn xhat(xv, s, R, tt) { return rshr(rshr(xv, s) * bit_shr(R, tt), 39 - tt) }
+
+# P holds each row's (s, R, tt) at 3 t .. 3 t + 2
+fn xh_of(x, P, k, t) { return xhat(x[k], P[3 * t], P[3 * t + 1], P[3 * t + 2]) }
+
+fn nb_mu(x, g, dy, t, n, P) {
+    let mg = 0
+    for i in 0..n { mg = max(mg, abs(rshr(g[i] * dy[t * n + i], 16))) }
+    let k = max(bitlen(mg) - 24, 0)
+    let c = 0
+    for i in 0..n { c = c + xh_of(x, P, t * n + i, t) * rshr(rshr(g[i] * dy[t * n + i], 16), k) }
+    if k <= 16 { return rdivs(c, bit_shl(n, 16 - k)) }
+    return rdivs(c, n) * bit_shl(1, k - 16)
+}
+
+fn nb_t2(x, g, dy, t, n, P, mu) {
+    let m = 0
+    for i in 0..n { m = max(m, abs(rshr(g[i] * dy[t * n + i], 16) - rshr(xh_of(x, P, t * n + i, t) * mu, 16))) }
+    return max(bitlen(m) + bitlen(P[3 * t + 1]) - 62, 0)
+}
+
+fn nb_out(x, g, dy, k, n, P, MU, T2) {
+    let t = fdiv(k, n)
+    let i = k - n * t
+    let u = rshr(g[i] * dy[k], 16) - rshr(xh_of(x, P, k, t) * MU[t], 16)
+    return rshr(u * bit_shr(P[3 * t + 1], T2[t]), 39 + P[3 * t] - T2[t])
+}
+
+fn pick3(a, b, c, j) {
+    let t = fdiv(j, 3)
+    return match j - 3 * t { 0 => a[t], 1 => b[t], _ => c[t] }
+}
+
+# inorm_bwd: (dx, dgain, saturations)
+fn norm_bwd(x, g, dy) {
+    let n = len(g)
+    let T = fdiv(len(x), n)
+    let S = ints_zeros(T)
+    gpu parallel for t in 0..T { S[t] = nb_shift(x, t, n) }
+    let R = ints_zeros(T)
+    gpu parallel for t in 0..T { R[t] = nb_R(x, t, n, S[t]) }
+    let TT = ints_zeros(T)
+    gpu parallel for t in 0..T { TT[t] = max(bitlen(R[t]) - 39, 0) }
+    let P = ints_zeros(3 * T)
+    gpu parallel for j in 0..3 * T { P[j] = pick3(S, R, TT, j) }
+    let MU = ints_zeros(T)
+    gpu parallel for t in 0..T { MU[t] = nb_mu(x, g, dy, t, n, P) }
+    let T2 = ints_zeros(T)
+    gpu parallel for t in 0..T { T2[t] = nb_t2(x, g, dy, t, n, P, MU[t]) }
+    let dx = ints_zeros(len(x))
+    gpu parallel for k in 0..len(x) { dx[k] = sat32(nb_out(x, g, dy, k, n, P, MU, T2)) }
+    let ns = gpu parallel sum k in 0..len(x) { is_sat(nb_out(x, g, dy, k, n, P, MU, T2)) }
+    let dg = ints_zeros(n)
+    gpu parallel for i in 0..n { dg[i] = parallel sum t in 0..T { rshr(dy[t * n + i] * xh_of(x, P, t * n + i, t), 16) } }
+    return (dx, dg, ns)
+}
+
+# ------------------------------------------------------------------ causal attention backward
+# iattn_bwd (rt_int_bwd.c attn_head) as data-parallel stages over the B H T T probability matrix:
+# one GPU thread per (sequence, head, t, u) score, per (sequence, head, t) row, or per output.
+
+# exp(d / 2^16) in Q30 for d <= 0 (rt_int_bwd.c iexp)
+fn iexp(d) {
+    let z = fdiv(0 - d, 45426)
+    let r = d + z * 45426
+    let y = 127494503
+    y = rshr(y * r, 16) + 515997870
+    y = rshr(y * r, 16) + 1070942615
+    y = rshr(y * r, 16) + 1073682383
+    if z > 40 { return 0 }
+    return rshr(y, z)
+}
+
+# floor(a / n) for a >= 0, by a shift when n = 2^l (l >= 0; 64-bit division is slow on the GPU)
+fn dv(a, n, l) {
+    if l >= 0 { return bit_shr(a, l) }
+    return fdiv(a, n)
+}
+
+fn log2_or(n) {      # l with n = 2^l, else -1
+    let l = 0
+    while bit_shl(1, l) < n { l = l + 1 }
+    if bit_shl(1, l) == n { return l }
+    return -1
+}
+
+# geometry G = [T, H, D, hd, log2 T or -1, log2 hd or -1]; row offsets RO[bh T + t] = start of head
+# h's slice of row t of sequence b (bh = b H + h)
+fn hrow(G, r) {
+    let T = G[0]
+    let bh = dv(r, T, G[4])
+    let t = r - bh * T
+    let b = fdiv(bh, G[1])
+    return (b * T + t) * G[2] + (bh - b * G[1]) * G[3]
+}
+
+fn hdot(A, B, ra, rb, hd) {
+    let s = 0
+    for d in 0..hd { s = s + A[ra + d] * B[rb + d] }
+    return s
+}
+
+# score j = (bh T + t) T + u: Q_t . K_u scaled (Q16) for the scores, or rshr(dO_t . V_u, 11)
+# for dP; 0 above the diagonal
+fn att_pair(A, B, j, G, RO, isq, dp) {
+    let T = G[0]
+    let r = dv(j, T, G[4])
+    let u = j - r * T
+    let t = r - T * dv(r, T, G[4])
+    if u > t { return 0 }
+    let s = hdot(A, B, RO[r], RO[r - t + u], G[3])
+    if dp { return rshr(s, 11) }
+    return rshr(s * isq, 21)
+}
+
+fn row_max(P, r, G) {
+    let T = G[0]
+    let t = r - T * dv(r, T, G[4])
+    let m = P[r * T]
+    for u in 1..t + 1 { m = max(m, P[r * T + u]) }
+    return m
+}
+
+fn row_expsum(P, r, G, mx) {
+    let T = G[0]
+    let t = r - T * dv(r, T, G[4])
+    let s = 0
+    for u in 0..t + 1 { s = s + iexp(P[r * T + u] - mx) }
+    return s
+}
+
+fn att_prob(P, j, G, MX, S) {
+    let T = G[0]
+    let r = dv(j, T, G[4])
+    if j - T * r > r - T * dv(r, T, G[4]) { return 0 }
+    return fdiv(bit_shl(iexp(P[j] - MX[r]), 15) + bit_shr(S[r], 1), S[r])
+}
+
+fn row_pdot(P, DP, r, G) {
+    let T = G[0]
+    let t = r - T * dv(r, T, G[4])
+    let s = 0
+    for u in 0..t + 1 { s = s + P[r * T + u] * sat32(DP[r * T + u]) }
+    return rshr(s, 15)
+}
+
+fn att_ds(P, DP, RD, j, G, isq) {
+    let r = dv(j, G[0], G[4])
+    return rshr(rshr(P[j] * (sat32(DP[j]) - RD[r]), 15) * isq, 15)
+}
+
+# output o = (b T + t) D + h hd + d: sum over the other position q of W[(bh T + row) T + col] X[...]
+# by = 0: dV / dK (row q >= t, column t), by = 1: dQ (row t, column q <= t)
+fn att_acc(W, X, o, G, by, sh) {
+    let T = G[0]
+    let D = G[2]
+    let hd = G[3]
+    let row = fdiv(o, D)
+    let col = o - row * D
+    let b = dv(row, T, G[4])
+    let t = row - b * T
+    let h = dv(col, hd, G[5])
+    let bh = b * G[1] + h
+    let x0 = b * T * D + col
+    let s = 0
+    if by == 0 {
+        for q in t..T { s = s + W[(bh * T + q) * T + t] * X[x0 + q * D] }
+    } else {
+        for q in 0..t + 1 { s = s + W[(bh * T + t) * T + q] * X[x0 + q * D] }
+    }
+    return rshr(s, sh)
+}
+
+# iattn_bwd: (dQ, dK, dV, saturations)
+fn attn_bwd(Q, K, V, dO, D, T, H) {
+    let BH = fdiv(len(Q), D * T) * H
+    let hd = fdiv(D, H)
+    let isq = isqrt(fdiv(bit_shl(1, 30), hd))
+    let G = ints_zeros(6)
+    G[0] = T
+    G[1] = H
+    G[2] = D
+    G[3] = hd
+    G[4] = log2_or(T)
+    G[5] = log2_or(hd)
+    let RO = ints_zeros(BH * T)
+    gpu parallel for r in 0..BH * T { RO[r] = hrow(G, r) }
+    let NS = BH * T * T
+    let PR = ints_zeros(NS)
+    gpu parallel for j in 0..NS { PR[j] = att_pair(Q, K, j, G, RO, isq, false) }
+    let MX = ints_zeros(BH * T)
+    gpu parallel for r in 0..BH * T { MX[r] = row_max(PR, r, G) }
+    let S = ints_zeros(BH * T)
+    gpu parallel for r in 0..BH * T { S[r] = row_expsum(PR, r, G, MX[r]) }
+    let P = ints_zeros(NS)
+    gpu parallel for j in 0..NS { P[j] = att_prob(PR, j, G, MX, S) }
+    let DP = ints_zeros(NS)
+    gpu parallel for j in 0..NS { DP[j] = att_pair(dO, V, j, G, RO, isq, true) }
+    let RD = ints_zeros(BH * T)
+    gpu parallel for r in 0..BH * T { RD[r] = row_pdot(P, DP, r, G) }
+    let DS = ints_zeros(NS)
+    gpu parallel for j in 0..NS { DS[j] = att_ds(P, DP, RD, j, G, isq) }
+    let dV = ints_zeros(len(Q))
+    gpu parallel for o in 0..len(Q) { dV[o] = att_acc(P, dO, o, G, 0, 15) }
+    let dK = ints_zeros(len(Q))
+    gpu parallel for o in 0..len(Q) { dK[o] = att_acc(DS, Q, o, G, 0, 11) }
+    let dQ = ints_zeros(len(Q))
+    gpu parallel for o in 0..len(Q) { dQ[o] = att_acc(DS, K, o, G, 1, 11) }
+    let ns = gpu parallel sum j in 0..NS { is_sat(DP[j]) }
+    ns = ns + gpu parallel sum o in 0..len(Q) { is_sat(dV[o]) + is_sat(dK[o]) + is_sat(dQ[o]) }
+    gpu parallel for o in 0..len(Q) { dV[o] = sat32(dV[o]) }
+    gpu parallel for o in 0..len(Q) { dK[o] = sat32(dK[o]) }
+    gpu parallel for o in 0..len(Q) { dQ[o] = sat32(dQ[o]) }
+    return (dQ, dK, dV, ns)
+}

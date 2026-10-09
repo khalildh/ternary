@@ -40,7 +40,7 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 // break-even work (multiply-adds) for TERN_DEVICE=auto (docs/gpu_training.md)
-#define GPU_MIN_BL ((int64_t)1 << 34)  // the multicore NEON kernel keeps up with the GPU (measured)
+#define GPU_MIN_BL ((int64_t)1 << 30)  // the multicore NEON kernel keeps up with the GPU below (measured)
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
 typedef struct { int64_t rows, cols; int8_t *q; int64_t *scale; } i8mat_t;
