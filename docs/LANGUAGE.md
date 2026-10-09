@@ -535,6 +535,18 @@ let sq = map([1, 2, 3, 4], square)
 print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expect: 30 false 2.25
 ```
 
+**Builtins are function values too** when they take a fixed number of arguments: `map(words,
+len)`, `apply(abs, -3)`, `map(xs, str)`. Each use takes every type the builtin takes (compiled:
+a generic wrapper `fn(x) { return len(x) }` per use). Builtins with a variable number of
+arguments or several arities (`print`, `format`, `rational`, `join`) can't be values in compiled
+code ("print can't be used as a function value in compiled code"): define a `fn` that calls them.
+
+```tern
+fn apply(f, x) { return f(x) }
+let m = map_of([("a", 1)])
+print(map(["ab", "c"], len), map([[1], []], len), apply(len, m), map([-2, 3], abs), map([1, 2], str))   # expect: [2, 1] [1, 0] 1 [2, 3] ["1", "2"]
+```
+
 ## 10. Lists
 
 - `[a, b, c]` — elements share one type (compiled). `[]` gets its type from later use.
@@ -1591,6 +1603,7 @@ programs):
 | print / `str` / `format` a fn or `()` (also inside a list, map, ...) | yes (`<fn f>`, `()`) | compile error "print is not defined on fn(int) -> int" |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
+| `print` / `format` / `rational` / `join` as a function value (`apply(print, x)`) | allowed | compile error (other builtins are values in both) |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | any call with more than 8 arguments | allowed | compile error |
 | recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack), twice that in a spawned task (16 MB), a few thousand in a CPU `parallel` body (512 KB worker stacks); both then stop with "stack overflow (recursion too deep)" (no position, exit 1), in a task too |
@@ -1676,6 +1689,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
+| `print can't be used as a function value in compiled code` | builtins with a variable number of arguments aren't values: pass a `fn` that calls it (§9) |
 | `stack overflow (recursion too deep)` | recursion tens of thousands deep: use a loop or an explicit stack (a list) |
 | `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |

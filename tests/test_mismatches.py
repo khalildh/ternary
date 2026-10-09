@@ -311,3 +311,52 @@ def test_print_maps_in_tasks(tmp_path):
            'let m = map_of([("a", 0)])\nlet t = spawn work(m, "b")\nlet r = join(t)\nprint(m, r, str([r]))\n')
     out, err, code = both(src, tmp_path)
     assert (out, code) == ('{"a": 0, "b": 1}\n{"a": 0} {"a": 0, "b": 1} [{"a": 0, "b": 1}]\n', 0), err
+
+
+# builtins as function values (`map(xs, len)`) were "undefined name 'len'" in compiled code
+BUILTIN_VALUES = r"""
+fn apply(f, x) { return f(x) }
+fn apply2(f, x, y) { return f(x, y) }
+let m = map_of([("a", 1), ("b", 2)])
+let s = set_of([1, 2, 3])
+print(apply(len, m), apply(len, s), apply(len, "héllo"), apply(len, [1, 2]), apply(len, ints_zeros(4)),
+      apply(len, floats_zeros(5)), apply(len, tvec_of(13)))
+print(map([[1], [2, 3], []], len), map(["ab", "c"], len), map([m, map_new()], len), map([s], len))
+let f = len
+print(f("xyz"), f("q"))
+print(map([1, -2], str), map(["x"], str), map([-1, 4], abs), map([1.5, -2.5], abs))
+print(apply2(max, 3, 9), apply2(min, 2.5, -1.0), apply2(map_get, m, "z"), apply2(map_get_or, m, "a"))
+let l = []
+apply2(push, l, 5)
+print(apply(pop, l), l, map([2.6, -1.4], int), map([Some(1)], unwrap), map([1, 2], float))
+print(apply(map_keys, m), apply2(starts_with, "abc", "ab"), apply(sqrt, 9.0), apply2(bit_xor, 6, 3))
+let c = chan()
+apply2(send, c, 7)
+print(apply(recv, c), apply(tern, 5), apply(tfloat, 2))
+print(apply(parse_int, "12x"))
+"""
+
+
+def test_builtins_as_values(tmp_path):
+    src = BUILTIN_VALUES.replace("apply2(map_get_or, m, \"a\")", "apply(len, m)")
+    out, err, code = both(src, tmp_path)
+    assert out.splitlines()[:2] == ["2 3 6 2 4 5 40", "[1, 2, 0] [2, 1] [2, 0] [3]"], out
+    # the runtime error is at the call of the value (inside apply), as interpreted
+    assert code == 1 and "prog.tern:2:26: error: parse_int(): cannot parse '12x'" in err, err
+
+
+@pytest.mark.parametrize("src, msg", [
+    ("fn apply(f, x) { return f(x) }\napply(print, 1)\n",
+     "2:7: print can't be used as a function value in compiled code"),
+    ("fn apply(f, x) { return f(x) }\nlet s = apply(format, \"x\")\n",
+     "2:15: format can't be used as a function value in compiled code"),
+    # a type error in a builtin's wrapper names the use
+    ("fn apply(f, x) { return f(x) }\nprint(apply(abs, 1))\nprint(apply(len, 5))\n", "3:13: len() is not defined on int"),
+])
+def test_builtin_value_compile_errors(tmp_path, src, msg):
+    (tmp_path / "prog.tern").write_text(src)
+    out, err, code = run(["tern.compiler", "prog.tern", "--run"], tmp_path)
+    where, text = msg.split(": ", 1)
+    assert code == 1 and f"prog.tern:{where}: error: {text}" in err, err
+    diags = check_source(src)
+    assert diags and text in diags[0].message and diags[0].hint, diags

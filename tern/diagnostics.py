@@ -148,6 +148,8 @@ def _not_defined(m, *_):
         if typ.startswith("unit"):
             return "this value is () — the function has no `return value` (the last expression is not returned)."
         return f"{what.split(' ')[0]} can't show {typ} in compiled code."
+    if what == "len()":
+        return "len() takes a str (its bytes), list, map, set, ints, floats or tvec."
     if typ == "ptr":
         return "a ptr is opaque: only pass it back to C, or use ptr_is_null(p) / ptr_str(p)."
     if typ == "logic" and what in ("'<'", "'<='", "'>'", "'>='", "'<=>'"):
@@ -359,6 +361,9 @@ HINTS = [
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
     (r"stack overflow", "recursion too deep (tens of thousands of nested calls): rewrite it as a while loop, "
                         "keeping pending work in a list used as a stack."),
+    (r"can't be used as a function value", "builtins with a fixed number of arguments (len, abs, str, ...) "
+                                           "are values; for this one define a fn that calls it, e.g. "
+                                           "`fn show(x) { print(x) }`, and pass `show`."),
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),

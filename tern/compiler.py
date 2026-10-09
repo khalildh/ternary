@@ -4081,9 +4081,77 @@ REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
 
 
+# Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
+# function builtin_values() makes for each (a builtin missing here takes a variable number of
+# arguments or has several arities, e.g. print, format, rational, join: a compile error).
+POLY_ARITY = {"int": 1, "float": 1, "len": 1, "push": 2, "pop": 1, "str": 1, "abs": 1, "min": 2, "max": 2,
+              "shuffle": 1, "save_ints": 2, TFLOAT: 1, DECIMAL: 1}
+VALUE_PREFIX = "std.builtin_value."  # std.* names can't be spelled by user code
+
+
+def builtin_arity(name):
+    if name in ("join", RATIONAL):  # join(task) / join(parts, sep); rational(n) / rational(a, b)
+        return None
+    for table in (POLY_ARITY, MAP_ARITY, RESULT_BUILTINS):
+        if name in table:
+            return table[name]
+    if name in Checker.CONC:
+        return {"chan": 0, "send": 2, "recv": 1, "try_recv": 1, "recv_timeout": 2, "close": 1}[name]
+    if name in Checker.BUILTINS:
+        return len(Checker.BUILTINS[name][0])
+    return None
+
+
+def builtin_values(prog):
+    """Compiled code calls builtins directly (each lowered by its own rules), so a builtin used as a
+    value gets a wrapper: a generic top-level `fn std.builtin_value.len(a0) { return len(a0) }`,
+    instantiated per use like any function, so it takes every type the builtin takes. Only names
+    the program never binds itself (as a function, variable, parameter or pattern variable) are
+    rewritten; the interpreter's builtins are plain function values already."""
+    from .interp import TASK_BUILTINS, builtins
+    names = (set(builtins(lambda *_: None)) | set(TASK_BUILTINS) | {"print"}) - {"INT_MAX"}
+    bound, uses = set(), []
+    calls = {id(n.func) for n in D.nodes(prog) if isinstance(n, P.Call)}
+    for n in D.nodes(prog):
+        if isinstance(n, P.Name) and n.name in names and id(n) not in calls:
+            uses.append(n)
+        elif isinstance(n, (P.Let, P.Func, P.Assign, P.ExternFn)):
+            bound.add(n.name)
+            bound.update(getattr(n, "params", ()) if isinstance(n, P.Func) else ())
+        elif isinstance(n, P.Extern):
+            bound.update(d.name for d in n.fns)
+        elif isinstance(n, (P.For, P.ParFor, P.ParReduce)):
+            bound.add(n.var)
+        elif isinstance(n, P.LetPat):
+            bound.update(v.name for v in D.pattern_vars(n.pattern))
+        elif isinstance(n, P.Match):
+            for arm in n.arms:
+                if isinstance(arm.pattern, P.Node):
+                    bound.update(v.name for v in D.pattern_vars(arm.pattern))
+    wrappers = []
+    for n in uses:
+        if n.name in bound:
+            continue
+        arity = builtin_arity(n.name)
+        if arity is None:
+            raise TernError(f"{n.name} can't be used as a function value in compiled code (it takes a variable "
+                            f"number of arguments): wrap it in a fn", n.pos)
+        # one wrapper per use, at its position: a type error names the use (`apply(len, 5)`). The
+        # call inside is a library position (D.library_pos: 4 items), left out of the runtime
+        # position table, so a runtime error names the call of the value, as interpreted.
+        pos, ps = n.pos, [f"a{i}" for i in range(arity)]
+        lib = (*pos[:2], pos[2] if len(pos) > 2 else None, "builtin value")
+        call = P.Call(lib, P.Name(pos, n.name), [P.Name(pos, p) for p in ps])
+        n.name = f"{VALUE_PREFIX}{n.name}.{len(wrappers)}"
+        wrappers.append(P.Func(pos, n.name, ps, P.Block(pos, [P.Return(pos, call)])))
+    if not wrappers:
+        return prog
+    return P.Block(prog.pos, wrappers + prog.stmts)
+
+
 def load_program(src, path=None):
     """Parse, link imports, add the prelude and run the static checks of tern/datatypes.py."""
-    prog = D.with_prelude(STD.with_std(Linker().link(P.parse(src), path)))
+    prog = D.with_prelude(STD.with_std(builtin_values(Linker().link(P.parse(src), path))))
     D.check_program(prog, D.TypeEnv())
     return prog
 
