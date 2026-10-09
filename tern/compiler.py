@@ -53,8 +53,11 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
         for 0 and fails with "undefined name", as in the interpreter.
 - tasks: `spawn f(args)` calls rt_spawn (tern/rt_conc.c: one pthread per task) with the closure
         and arguments; chan[T] / task[T] / opt[T] are pointers to runtime structs. The checker
-        enforces that tasks share nothing mutable (check_spawns) and that a recv result's
-        `unknown` is handled (r.ok only as a match subject, r.value only in its true arm).
+        enforces that tasks share nothing mutable (check_spawns, check_sendable; looking
+        through the declared field types of user types) and that a recv result's `unknown` is
+        handled (r.ok only as a match subject, r.value only in its true arm). Mutable values
+        crossing a task boundary are copied by the runtime following a static copy descriptor
+        per concrete type (CodeGen.copy_desc), which also re-checks generic code per instance.
         Programs that spawn lock stdout per print and poll the GC's stop flag in loops.
 """
 
@@ -92,6 +95,7 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
+RUNTIME_MAP_C = Path(__file__).with_name("rt_map.c")  # maps and sets (insertion-ordered hash map)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -105,13 +109,32 @@ NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
 PTR = "ptr"  # an opaque C pointer from an extern function (tern/ffi.py)
 
 
+# Mutable kinds: values of these types (and records, sum values and tuples holding them) are
+# deep-copied when they cross a task boundary, and a spawned function may not capture them.
+MUTABLE_KINDS = ("list", INTS, FVEC, "map", "set")
+COPIED_THROUGH = ("list", "map", "set", "adt", "tup")  # compound kinds whose contents are copied with them
+
+
 def ListT(elem):
     return ("list", elem)
 
 
 # concurrency (tern/rt_conc.c): chan[T] a channel, task[T] a task handle, opt[T] the result of
 # try_recv / recv_timeout ({ok: logic, value: T}). Like list[T], one element type.
-CONTAINERS = ("list", "chan", "task", "opt")
+CONTAINERS = ("list", "chan", "task", "opt", "set")
+
+
+def MapT(key, val):
+    """map[k, v] and set[k] (tern/rt_map.c): pointers to an insertion-ordered hash map."""
+    return ("map", key, val)
+
+
+MAPPY = ("map", "set")
+# map / set builtins (Checker.map_call, CodeGen.map_call; the interpreter's are in tern/maps.py)
+MAP_ARITY = {"map_new": 0, "set_new": 0, "map_of": 1, "set_of": 1, "map_set": 3, "map_get": 2, "map_get_or": 3,
+             "map_has": 2, "map_remove": 2, "map_keys": 1, "map_values": 1, "map_items": 1,
+             "set_add": 2, "set_has": 2, "set_remove": 2, "set_items": 1}
+HASHABLE = ("int", "trit", "logic", "str", "adt", "tup")  # key types (Checker.check_hashable)
 
 
 def ChanT(elem):
@@ -166,6 +189,23 @@ STD_BUILTINS = {
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
+# the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
+def OptionT(t):
+    return ("adt", "Option", (t,))
+
+
+def ResultT(t, e):
+    return ("adt", "Result", (t, e))
+
+
+# non-failing variants of stdlib builtins (tern/rt_std.c): Err(message) / None instead of an error
+STD_BUILTINS.update({
+    "try_parse_int": ([STR], ResultT(INT, STR)), "try_parse_float": ([STR], ResultT(FLOAT, STR)),
+    "try_read_file": ([STR], ResultT(STR, STR)), "try_read_lines": ([STR], ResultT(ListT(STR), STR)),
+    "try_read_bytes": ([STR], ResultT(INTS, STR)), "try_find": ([STR, STR], OptionT(INT)),
+})
+# Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
+RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -173,8 +213,16 @@ CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
 class TVar:
-    def __init__(self):
+    """A type variable. A rigid one (rigid: its name) is a declared type parameter of an annotated
+    function (fn f[a](x: a) -> a) while that function's body is checked: it unifies only with
+    unbound flexible variables, so the body cannot fix it to a particular type."""
+    rigid = None  # the type parameter's name while rigid
+    name = None  # the type parameter's name, for messages
+
+    def __init__(self, rigid=None):
         self.ref = None
+        if rigid is not None:
+            self.rigid = self.name = rigid
 
 
 def find(t):
@@ -196,6 +244,8 @@ def comps(t):
         return [t[1]]
     if t[0] == "fn":
         return [*t[1], t[2]]
+    if t[0] == "map":
+        return [t[1], t[2]]
     return list(t[-1])
 
 
@@ -204,6 +254,8 @@ def remake(t, cs):
         return (t[0], cs[0])
     if t[0] == "fn":
         return FnT(cs[:-1], cs[-1])
+    if t[0] == "map":
+        return MapT(cs[0], cs[1])
     if t[0] == "adt":
         return ("adt", t[1], tuple(cs))
     return ("tup", tuple(cs))
@@ -212,13 +264,15 @@ def remake(t, cs):
 def show_type(t):
     t = find(t)
     if isinstance(t, TVar):
-        return "?"
+        return t.name or "?"
     if isinstance(t, tuple) and t[0] == "adt":
         return t[1] + (f"[{', '.join(show_type(a) for a in t[2])}]" if t[2] else "")
     if isinstance(t, tuple) and t[0] == "tup":
         return f"({', '.join(show_type(a) for a in t[1])})"
     if isinstance(t, tuple) and t[0] == "fn":
         return f"fn({', '.join(show_type(p) for p in t[1])}) -> {show_type(t[2])}"
+    if isinstance(t, tuple) and t[0] == "map":
+        return f"map[{show_type(t[1])}, {show_type(t[2])}]"
     return f"{t[0]}[{show_type(t[1])}]" if isinstance(t, tuple) else t
 
 
@@ -327,10 +381,10 @@ class Checker:
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
     }
-    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY}  # checked and lowered per argument type
+    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY, *RESULT_BUILTINS}  # checked and lowered per argument type
     CONC = {"chan": "_rt_chan_new", "send": "_rt_chan_send", "recv": "_rt_chan_recv", "try_recv": "_rt_chan_try_recv",
             "recv_timeout": "_rt_chan_recv_timeout", "close": "_rt_chan_close", "join": "_rt_task_join"}
-    POLYMORPHIC |= set(CONC)
+    POLYMORPHIC |= set(CONC) | set(MAP_ARITY)
 
     def __init__(self):
         self.types = {}  # id(expr node) -> type
@@ -378,7 +432,8 @@ class Checker:
         self.par_infos = {}  # id(ParFor) -> parallel.ParInfo
         # tasks (spawn): what a spawned function can reach, to check that it shares nothing mutable
         self.uses_tasks = False
-        self.spawns = []  # (spawned Func node, pos)
+        self.spawns = []  # (spawned Func node, pos, Spawn node)
+        self.spawn_generic = {}  # id(Spawn node) -> [(target, name, type with type variables, via)]: see check_spawns
         self.cap_keys = {}  # id(nested Func) -> {captured name: binding key}
         self.key_types = {}  # binding key -> type
         self.func_of_key = {}  # binding key of a `fn` statement -> its Func node
@@ -390,6 +445,9 @@ class Checker:
         self.sendable_checks = []  # (type, pos, what): values that cross a task boundary
         self.ok_subjects = set()  # ids of `r.ok` Field nodes that are a match subject
         self.proven = []  # names r inside the true arm of `match r.ok`
+        # annotations: the type parameters in scope (name -> TVar, rigid while their function is checked)
+        self.tyvars = {}
+        self.fn_tyvars = {}  # id(annotated Func) -> its type parameters (and its enclosing functions')
 
     # -- types
     def unify(self, a, b, pos):
@@ -398,6 +456,12 @@ class Checker:
             return
         if isinstance(a, TVar) or isinstance(b, TVar):
             v, t = (a, b) if isinstance(a, TVar) else (b, a)
+            if v.rigid and isinstance(t, TVar) and not t.rigid:
+                v, t = t, v
+            if v.rigid:
+                other = f"type parameter {t.rigid}" if isinstance(t, TVar) else show_type(t)
+                raise TernError(f"type mismatch: {v.rigid} vs {show_type(t)} (type parameter {v.rigid} stands for "
+                                f"any type the caller chooses, so it cannot be {other})", pos)
             if occurs(v, t):
                 raise TernError(f"recursive type: {show_type(t)}", pos)
             v.ref = t
@@ -406,6 +470,9 @@ class Checker:
                 raise TernError(f"type mismatch: {show_type(a)} vs {show_type(b)}", pos)
             for x, y in zip(a[1], b[1]):
                 self.unify(x, y, pos)
+            self.unify(a[2], b[2], pos)
+        elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "map":
+            self.unify(a[1], b[1], pos)
             self.unify(a[2], b[2], pos)
         elif isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("adt", "tup"):
             if a[0] == "adt" and a[1] != b[1] or len(a[-1]) != len(b[-1]):
@@ -427,7 +494,9 @@ class Checker:
             self.pending.append(c)
 
     def attempt(self, c):
-        kind_, ts, extra, pos, _ = c
+        kind_, ts, extra, pos, what = c
+        if kind_ in ("try", "unwrap"):
+            return self.attempt_result(kind_, ts, pos, what)
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
@@ -448,6 +517,18 @@ class Checker:
                 self.unify(ts[1], INT, pos)
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
+        elif kind_ == "iter":  # for x in collection: x's type
+            if isinstance(t, tuple) and t[0] == "list":
+                self.unify(ts[1], t[1], pos)
+            elif t in (INTS, STR):  # (a string's elements are its UTF-8 bytes)
+                self.unify(ts[1], INT, pos)
+            elif t == TVEC:
+                self.unify(ts[1], TRIT, pos)
+            elif t == FVEC:
+                self.unify(ts[1], FLOAT, pos)
+            else:
+                raise TernError(f"for: cannot iterate over {show_type(t)} (a list, ints, floats, tvec or str; "
+                                f"or a range lo..hi)", pos)
         elif kind_ == "tindex":
             if not (isinstance(t, tuple) and t[0] == "tup"):
                 raise TernError(f"cannot take .{extra} of {show_type(t)}", pos)
@@ -481,6 +562,37 @@ class Checker:
                 self.unify(t[1], INT, pos)
             elif t != INTS:
                 raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
+        return True
+
+    def attempt_result(self, kind_, ts, pos, what):
+        """`x?` (ts: x, the function's return type, the result) and unwrap / expect (ts: x, the
+        result) once x is known to be an Option or a Result. For `?` an unknown x takes the
+        shape of the function's return type when that is known."""
+        t = find(ts[0])
+        if isinstance(t, TVar) and kind_ == "try":
+            r = find(ts[1])
+            if isinstance(r, tuple) and r[0] == "adt" and r[1] in ("Option", "Result"):
+                self.unify(t, OptionT(TVar()) if r[1] == "Option" else ResultT(TVar(), TVar()), pos)
+                t = find(t)
+        if isinstance(t, TVar):
+            return False
+        if not (isinstance(t, tuple) and t[0] == "adt" and t[1] in ("Option", "Result")):
+            raise TernError(f"{what} needs an Option or Result, got {show_type(t)}", pos)
+        self.unify(ts[-1], t[2][0], pos)
+        if kind_ == "unwrap":
+            if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
+                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+            return True
+        if t[1] == "Option":
+            want, why = OptionT(TVar()), "returns None, so the function must return an Option"
+        else:
+            want = ResultT(TVar(), t[2][1])
+            why = f"returns Err({show_type(t[2][1])}), so the function must return Result[_, {show_type(t[2][1])}]"
+        r = show_type(find(ts[1]))
+        try:
+            self.unify(ts[1], want, pos)
+        except TernError:
+            raise TernError(f"'?' on {show_type(t)} {why}, not {r}", pos) from None
         return True
 
     def solve(self, start=0):
@@ -569,7 +681,7 @@ class Checker:
         self.insts[id(node)] = (fnode, m)
         for kind_, ts, extra, pos, what in scheme.constraints:
             c = (kind_, tuple(subst(t, m) for t in ts), extra, pos, what)
-            if kind_ == "allow":
+            if kind_ in ("allow", "hash"):
                 self.deferred.append(c)
             elif not self.attempt(c):
                 self.pending.append(c)
@@ -603,7 +715,8 @@ class Checker:
             if isinstance(s, P.Func):
                 if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
-                self.funcs[s.name] = ([TVar() for _ in s.params], TVar(), s)
+                ft = self.fn_type(s)
+                self.funcs[s.name] = (list(ft[1]), ft[2], s)
                 self.parent[id(s)] = None
         for s in prog.stmts:  # globals functions may read: one type per name
             if isinstance(s, P.Let) and s.name not in self.global_vars:
@@ -616,11 +729,13 @@ class Checker:
                 self.defs = [{}, {p: (id(node), i) for i, p in enumerate(node.params)}]
                 self.key_types.update({(id(node), i): t for i, t in enumerate(params)})
                 self.frames, self.fstack = [(1, None)], [node]
+                self.tyvars = self.fn_tyvars.get(id(node), {})
                 self.block(node.body)
-                if isinstance(find(ret), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(node.body)):
-                    self.unify(ret, UNIT, node.pos)
+                self.no_return(node, ret)
+                self.tyvars = {}
             self.scopes, self.ret, self.rets, self.fstack = [self.global_vars], None, [], []
             self.generalize(group, [FnT(*self.funcs[n.name][:2]) for n in group], mark)
+            self.release(group)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
             if not isinstance(s, (P.Func, P.Extern)):
@@ -631,7 +746,10 @@ class Checker:
         self.solve()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
-        for _, (t,), allowed, pos, what in self.deferred:
+        for kind_, (t,), allowed, pos, what in self.deferred:
+            if kind_ == "hash":
+                self.check_hashable(t, pos, what, None, set())
+                continue
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
@@ -639,28 +757,65 @@ class Checker:
                 self.deep_allow(t, allowed, pos, what, set())
 
         for t, pos, what in self.sendable_checks:
-            if contains(t, "fn"):
-                raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
-            if contains(t, "opt"):
-                raise TernError(f"{what} cannot hold a recv result ({show_type(t)}): send its value", pos)
+            self.check_sendable(t, pos, what)
         self.check_spawns()
 
     # -- tasks
+    def deep_contains(self, t, ks, pos=None, through=None):
+        """Does type t have a component of a kind in ks anywhere inside: through list / chan / fn /
+        tuple components and through the declared field types of user types (substituted with the
+        type's arguments), recursive types included? Unresolved type variables count as nothing.
+        through: only look inside compound types of these kinds (None: all)."""
+        seen, stack = set(), [t]
+        while stack:
+            t = find(stack.pop())
+            k = t[0] if isinstance(t, tuple) else t
+            if isinstance(k, str) and k in ks:
+                return True
+            if not isinstance(t, tuple) or through is not None and k not in through:
+                continue
+            if t[0] in ("adt", "tup"):
+                key = show_type(t)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if len(seen) > 2000:
+                    raise TernError(f"the type {show_type(t)} is too deeply nested to cross a task boundary", pos)
+                stack += self.components(t)
+            else:
+                stack += comps(t)
+        return False
+
+    def check_sendable(self, t, pos, what):
+        """A value crossing a task boundary (spawn argument, message, task result) must hold no
+        function (closures could carry shared boxes) and no recv result, at any depth."""
+        if self.deep_contains(t, ("fn",), pos):
+            raise TernError(f"{what} cannot hold a function ({show_type(t)}): tasks share no closures", pos)
+        if self.deep_contains(t, ("opt",), pos):
+            raise TernError(f"{what} cannot hold a recv result ({show_type(t)}): send its value", pos)
+
+    def share_reason(self, assigned, t, pos=None):
+        """Why a spawned task may not capture a variable (None if it may)."""
+        if assigned:
+            return "the mutable variable"
+        inside = COPIED_THROUGH  # a channel or task handle is shared safely, whatever it carries
+        if t is not None and self.deep_contains(t, ("list",), pos, inside):
+            return "the list"
+        for k in ("map", "set"):
+            if t is not None and self.deep_contains(t, (k,), pos, inside):
+                return f"the {k}"
+        if t is not None and self.deep_contains(t, MUTABLE_KINDS, pos, inside):
+            return "the mutable vector"
+        if t is not None and self.deep_contains(t, ("fn",), pos, inside):
+            return "the function value"
+        return None
+
     def check_spawns(self):
         """A spawned task shares nothing mutable with the rest of the program: the spawned function,
         and every named function it can reach, may only capture or read variables that are never
         assigned and hold no list and no function value (lists cross task boundaries by copy, as
         arguments, messages or results). Channels and task handles are safe to share."""
-        def why(assigned, t):
-            if assigned:
-                return "the mutable variable"
-            if t is not None and contains(t, "list"):
-                return "the list"
-            if t is not None and contains(t, "fn"):
-                return "the function value"
-            return None
-
-        for target, pos in self.spawns:
+        for target, pos, node in self.spawns:
             seen, stack = set(), [target]
             while stack:
                 f = stack.pop()
@@ -672,18 +827,25 @@ class Checker:
                     if key in self.func_of_key and key not in self.assigned_keys:
                         stack.append(self.func_of_key[key])
                     else:
-                        found.append((name, why(key in self.assigned_keys, self.key_types.get(key))))
+                        found.append((name, key in self.assigned_keys, self.key_types.get(key)))
                 for name in self.global_uses.get(id(f), ()):
                     if name in self.global_funcs and name not in self.mutable_globals:
                         stack.append(self.global_funcs[name])
                     else:
-                        found.append((name, why(name in self.mutable_globals, self.global_vars.get(name))))
+                        found.append((name, name in self.mutable_globals, self.global_vars.get(name)))
                 stack += [self.funcs[n][2] for n in self.top_uses.get(id(f), ())]
-                for name, reason in found:
+                for name, assigned, t in found:
+                    via = "" if f is target else f" (through {f.name}())"
+                    reason = self.share_reason(assigned, t, pos)
                     if reason:
-                        via = "" if f is target else f" (through {f.name}())"
-                        raise TernError(f"spawn {target.name}(): the task would share {reason} {name!r}{via} with "
-                                        "the code that spawned it; pass it as an argument or send it on a channel", pos)
+                        raise TernError(self.share_message(target, reason, name, via), pos)
+                    if t is not None and ftv(t, {}):  # generic: checked again per instance by CodeGen
+                        self.spawn_generic.setdefault(id(node), []).append((target, name, t, via))
+
+    @staticmethod
+    def share_message(target, reason, name, via):
+        return (f"spawn {target.name}(): the task would share {reason} {name!r}{via} with "
+                "the code that spawned it; pass it as an argument or send it on a channel")
 
     def spawn(self, node):
         call, pos = node.call, node.pos
@@ -707,7 +869,7 @@ class Checker:
         for a in call.args:
             self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
         self.sendable_checks.append((t, pos, "a task result"))
-        self.spawns.append((target, pos))
+        self.spawns.append((target, pos, node))
         return ("task", t)
 
     def conc_call(self, name, args, pos):
@@ -739,7 +901,9 @@ class Checker:
 
     # -- user-defined types
     def conv(self, te, pm):
-        """A type annotation (P.TyName / TyTuple / TyFn) as a type term; pm: param name -> TVar."""
+        """A type expression (P.TyName / TyTuple / TyFn, from a type declaration or an annotation,
+        checked by D.TypeEnv.check_type) as a type term; pm: type parameter name -> TVar.
+        `_` is a fresh type variable each time."""
         match te:
             case P.TyTuple(items=items):
                 return ("tup", tuple(self.conv(i, pm) for i in items))
@@ -748,11 +912,57 @@ class Checker:
             case P.TyName(name=name, args=args):
                 if name in pm:
                     return pm[name]
-                if name == "list":
-                    return ListT(self.conv(args[0], pm))
+                if name == "_":
+                    return TVar()
+                if name in D.CONTAINERS:
+                    return (name, self.conv(args[0], pm))
                 if name in D.GROUND:
                     return name
                 return ("adt", name, tuple(self.conv(a, pm) for a in args))
+
+    # -- annotations: constraints unified with the inferred types
+    def annotation(self, te):
+        """An annotation's type, with the type parameters of the enclosing annotated functions."""
+        return self.conv(te, self.tyvars)
+
+    def fn_type(self, s):
+        """A fresh function type for Func s, constrained by its annotations. Its declared type
+        parameters become rigid type variables (recorded for its body, see func_tyvars)."""
+        params, ret = [TVar() for _ in s.params], TVar()
+        if s.tparams or s.annotated:
+            pm = {**self.tyvars, **{a: TVar(rigid=a) for a in s.tparams}}
+            self.fn_tyvars[id(s)] = pm
+            for i, a in enumerate(s.anns or []):
+                if a is not None:
+                    params[i] = self.conv(a, pm)
+            if s.ret_ann is not None:
+                ret = self.conv(s.ret_ann, pm)
+        return FnT(params, ret)
+
+    def release(self, group):
+        """After a group of functions is checked and generalized: their type parameters stop being
+        rigid. If the group was generalized (generic), each type parameter in a signature must have
+        become generic, not fixed by a variable outside the function."""
+        for s in group:
+            pm = self.fn_tyvars.get(id(s), {})
+            scheme = self.schemes.get(id(s))
+            sig = ftv(scheme.type, {}) if scheme is not None else {}
+            for a in s.tparams:
+                v = pm[a]
+                if scheme is not None and v in sig and v not in scheme.qvars:
+                    raise TernError(f"{D.short(s.name)}: type parameter {a} is not generic: the body ties it to a "
+                                    "variable outside the function", s.pos)
+                v.rigid = None
+
+    def annotated(self, te, t, pos, what):
+        """Unify the inferred type t with annotation te; a mismatch names both."""
+        at = self.annotation(te)
+        want, got = show_type(at), show_type(t)
+        try:
+            self.unify(at, t, pos)
+        except TernError:
+            raise TernError(f"{what} is annotated {want} but its value is {got}", te.pos) from None
+        return at
 
     def declare_types(self, decls):
         for d in decls:
@@ -952,7 +1162,7 @@ class Checker:
                     and not self.bound(s.name) and s.name not in self.funcs and s.name not in self.BUILTINS
                     and s.name not in self.POLYMORPHIC and s.name not in ("print", "INT_MAX")):
                 # (an outer binding of the name would be the one used before the `fn` runs)
-                self.scopes[-1][s.name] = FnT([TVar() for _ in s.params], TVar())
+                self.scopes[-1][s.name] = self.fn_type(s)
                 self.defs[-1][s.name] = id(s)
                 self.undefined.add(id(s))
                 self.unchecked.add(id(s))
@@ -1043,9 +1253,13 @@ class Checker:
             if self.generalize(group, fts, mark, exclude={(id(scope), s.name) for s in group}):
                 for s in group:
                     scope[s.name] = self.schemes[id(s)]
+                self.release(group)
             else:
+                self.release(group)
                 for s in group:
                     del self.schemes[id(s)]
+        else:
+            self.release(group)
 
     def bound(self, name):
         return any(name in scope for scope in self.scopes)
@@ -1073,7 +1287,7 @@ class Checker:
     def nested_func(self, s):
         """A nested function not pre-declared at block entry: checked (and generalized alone) here."""
         multi, assigned = self.blocks[-1] if self.blocks else (set(), set())
-        ft = FnT([TVar() for _ in s.params], TVar())
+        ft = self.fn_type(s)
         self.define(s.name, ft, s)  # before the body, so the function can call itself
         # generic unless the binding can change (re-bound or assigned)
         generic = self.blocks and s.name not in multi and s.name not in assigned and id(s) not in self.alias
@@ -1084,8 +1298,12 @@ class Checker:
         if generic:
             if self.generalize([s], [ft], mark, exclude={(id(self.scopes[-1]), s.name)}):
                 self.scopes[-1][s.name] = self.schemes[id(s)]
+                self.release([s])
             else:
+                self.release([s])
                 del self.schemes[id(s)]
+        else:
+            self.release([s])
 
     def func_body(self, s, ft):
         if s.name in ("print", "INT_MAX"):
@@ -1105,9 +1323,10 @@ class Checker:
         self.ret = ft[2]
         self.rets.append(ft[2])
         self.fstack.append(s)
+        saved_tyvars, self.tyvars = self.tyvars, self.fn_tyvars.get(id(s), self.tyvars)
         self.block(s.body)
-        if isinstance(find(ft[2]), TVar) and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
-            self.unify(ft[2], UNIT, s.pos)
+        self.no_return(s, ft[2])
+        self.tyvars = saved_tyvars
         self.fstack.pop()
         self.rets.pop()
         self.scopes.pop()
@@ -1117,10 +1336,58 @@ class Checker:
         self.captures[id(s)] = list(caps)
         self.cap_keys[id(s)] = dict(caps)
 
+    def no_return(self, s, ret):
+        """A function without `return` statements returns unit."""
+        if isinstance(find(ret), TVar) and not find(ret).rigid and not any(isinstance(n, P.Return) for n in own_nodes(s.body)):
+            self.unify(ret, UNIT, s.pos)
+        elif s.ret_ann is not None and not any(isinstance(n, P.Return) and n.value is not None for n in own_nodes(s.body)):
+            if find(ret) != UNIT:
+                raise TernError(f"{D.short(s.name)} is annotated to return {show_type(ret)} but has no "
+                                "`return value` statement", s.ret_ann.pos)
+
+    def returned(self, value, pos):
+        """`return value`: unify with the function's return type (annotated: name both on a mismatch)."""
+        t = UNIT if value is None else self.expr(value)
+        s = self.fstack[-1] if self.fstack else None
+        if s is None or s.ret_ann is None:
+            ret = find(self.ret)
+            try:
+                self.unify(self.ret, t, pos)
+            except TernError:  # the return type came from a `?`: say so
+                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                        and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
+                    raise
+                raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
+                                f"return gives {show_type(t)}", pos) from None
+            return
+        want, got = show_type(self.ret), show_type(t)
+        try:
+            self.unify(self.ret, t, pos)
+        except TernError:
+            raise TernError(f"{D.short(s.name)} is annotated to return {want} but returns {got}",
+                            pos if value is None else value.pos) from None
+
+    def argument(self, a, p, fnode, i):
+        """Unify argument a (the i-th) of a call with parameter type p of Func fnode (or None)."""
+        t = self.expr(a)
+        ann = fnode.anns[i] if fnode is not None and fnode.anns and i < len(fnode.anns) else None
+        if ann is None:
+            self.unify(t, p, a.pos)
+            return
+        want, got = show_type(p), show_type(t)
+        try:
+            self.unify(t, p, a.pos)
+        except TernError:
+            raise TernError(f"{D.short(fnode.name)}(): parameter {fnode.params[i]} is annotated {want} but the "
+                            f"argument is {got}", a.pos) from None
+
     def stmt(self, s):
         match s:
-            case P.Let(name=name, value=value):
-                self.define(name, self.expr(value), s)
+            case P.Let(name=name, value=value, ann=ann, pos=pos):
+                t = self.expr(value)
+                if ann is not None:
+                    t = self.annotated(ann, t, pos, D.short(name))
+                self.define(name, t, s)
             case P.Assign(name=name, value=value, pos=pos):
                 self.unify(self.lookup(name, pos), self.expr(value), pos)
                 j = next((j for j in range(len(self.scopes) - 1, -1, -1) if name in self.scopes[j]), 0)
@@ -1132,14 +1399,17 @@ class Checker:
                 self.nested_func(s)
             case P.TypeDecl():
                 pass
-            case P.LetPat(pattern=pattern, value=value):
-                self.pattern(pattern, self.expr(value))
+            case P.LetPat(pattern=pattern, value=value, ann=ann, pos=pos):
+                t = self.expr(value)
+                if ann is not None:
+                    t = self.annotated(ann, t, pos, "the pattern")
+                self.pattern(pattern, t)
             case P.Extern(pos=pos):
                 raise TernError("extern declarations must be at the top level", pos)
             case P.Return(value=value, pos=pos):
                 if self.ret is None:
                     raise TernError("return outside a function", pos)
-                self.unify(self.ret, UNIT if value is None else self.expr(value), pos)
+                self.returned(value, pos)
             case P.If(cond=cond, then=then, orelse=orelse):
                 self.condition(cond)
                 self.block(then)
@@ -1152,6 +1422,23 @@ class Checker:
                 ot, vt = self.expr(obj), self.expr(index)
                 self.unify(vt, INT, index.pos)
                 self.when_known("index", (ot, self.expr(value)), "set", pos, "this element assignment")
+            case P.For(var=var, lo=lo, hi=hi, body=body, pos=pos):
+                if hi is not None:
+                    self.unify(self.expr(lo), INT, lo.pos)
+                    self.unify(self.expr(hi), INT, hi.pos)
+                    vt = INT
+                else:
+                    vt = TVar()
+                    self.log(vt)  # (a generic function's instances each get their own element type)
+                    self.when_known("iter", (self.expr(lo), vt), None, pos, "this for loop")
+                self.scopes.append({var: vt})
+                self.defs.append({var: id(s)})
+                self.key_types[id(s)] = vt
+                self.block(body)
+                self.scopes.pop()
+                self.defs.pop()
+            case P.Break() | P.Continue():
+                return TVar()  # (control does not continue past it: any type)
             case P.ParFor(var=var, lo=lo, hi=hi, body=body):
                 self.par_infos[id(s)] = self.par_analyze(s)  # syntactic rules; types are checked in codegen
                 self.unify(self.expr(lo), INT, lo.pos)
@@ -1298,8 +1585,9 @@ class Checker:
                     params, ret = self.BUILTINS[name]
                 if len(args) != len(params):
                     raise TernError(f"{name}() takes {len(params)} arguments, got {len(args)}", pos)
-                for a, p in zip(args, params):
-                    self.unify(self.expr(a), p, a.pos)
+                fnode = self.funcs[name][2] if name in self.funcs else None
+                for i, (a, p) in enumerate(zip(args, params)):
+                    self.argument(a, p, fnode, i)
                 return ret
             case P.Call(func=P.Name(name=name), pos=pos):
                 raise TernError(f"undefined name {name!r}", pos)
@@ -1328,6 +1616,12 @@ class Checker:
                 return self.block(node)
             case P.ParReduce():
                 return self.par_reduce(node)
+            case P.Try(value=value, pos=pos):
+                if self.ret is None:
+                    raise TernError("'?' outside a function", pos)
+                result = TVar()
+                self.when_known("try", (self.expr(value), self.ret, result), None, pos, "'?'")
+                return result
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def value_call(self, func, args, pos):
@@ -1342,17 +1636,22 @@ class Checker:
             raise TernError(f"function takes {len(t[1])} arguments, got {len(args)}", pos)
         want = FnT([TVar() for _ in args], TVar())
         self.unify(ft, want, pos)
-        for a, p in zip(args, want[1]):
-            self.unify(self.expr(a), p, a.pos)
+        fnode = self.insts[id(func)][0] if isinstance(func, P.Name) and id(func) in self.insts else None
+        for i, (a, p) in enumerate(zip(args, want[1])):
+            self.argument(a, p, fnode, i)
         return want[2]
 
     def polymorphic(self, name, args, pos):
+        if name in MAP_ARITY:
+            return self.map_call(name, args, pos)
         if name in self.CONC:
             return self.conc_call(name, args, pos)
         if name in ("float", *NUMS):
             return self.number_call(name, args, pos)
         if name in STD_POLY:
             return self.std_call(name, args, pos)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
@@ -1361,7 +1660,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -1369,6 +1668,50 @@ class Checker:
         self.unify(ts[0], STR, pos)  # save_ints(path, ints or list of int)
         self.when_known("ints", (ts[1],), None, pos, "save_ints()")
         return UNIT
+
+    def map_call(self, name, args, pos):
+        """Maps and sets (tern/maps.py, tern/rt_map.c): map[k, v] / set[k], k hashable."""
+        arity = MAP_ARITY[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity != 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        k, v = TVar(), TVar()
+        m = ("set", k) if name.startswith("set_") else MapT(k, v)
+        if name in ("map_new", "set_new", "map_of", "set_of"):  # every map is made here: its key type must hash
+            self.deferred.append(("hash", (k,), None, pos, "set element" if m[0] == "set" else "map key"))
+            if name == "map_of":
+                self.unify(ts[0], ListT(("tup", (k, v))), args[0].pos)
+            elif name == "set_of":
+                self.unify(ts[0], ListT(k), args[0].pos)
+            return m
+        self.unify(ts[0], m, args[0].pos)
+        if arity > 1:
+            self.unify(ts[1], k, args[1].pos)
+        if arity > 2:
+            self.unify(ts[2], v, args[2].pos)
+        if name in ("map_set", "set_add"):
+            return UNIT
+        if name in ("map_has", "map_remove", "set_has", "set_remove"):
+            return LOGIC
+        if name == "map_get":
+            return ("adt", "Option", (v,))
+        return {"map_get_or": v, "map_keys": ListT(k), "set_items": ListT(k), "map_values": ListT(v),
+                "map_items": ListT(("tup", (k, v)))}[name]
+
+    def check_hashable(self, t, pos, what, outer, seen):
+        """Map keys / set elements: int, trit, logic, str, and tuples / user types of those."""
+        t = find(t)
+        k = kind(t)
+        if isinstance(k, TVar):
+            return
+        if k not in HASHABLE:
+            where = f" (in {show_type(outer)})" if outer is not None else ""
+            raise TernError(f"{what}: {show_type(t)} is not hashable{where} (keys are int, trit, logic, str, "
+                            f"or tuples / user types of those)", pos)
+        if k in ("adt", "tup") and show_type(t) not in seen:
+            seen.add(show_type(t))
+            for c in self.components(t):
+                self.check_hashable(c, pos, what, t if outer is None else outer, seen)
 
     def std_call(self, name, args, pos):
         """str / format / shuffle, and abs / min / max on int or float (tern/rt_std.c)."""
@@ -1393,6 +1736,26 @@ class Checker:
             self.unify(ts[0], ts[1], pos)
         self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
         return ts[0]
+
+    def result_call(self, name, args, pos):
+        """try_get(list, i) -> Option; unwrap(x) / expect(x, msg) on an Option or Result; panic(msg)."""
+        arity = RESULT_BUILTINS[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        if name == "panic":  # never returns: its value fits anywhere
+            self.unify(ts[0], STR, args[0].pos)
+            return TVar()
+        if name == "try_get":
+            elem = TVar()
+            self.unify(ts[0], ListT(elem), args[0].pos)
+            self.unify(ts[1], INT, args[1].pos)
+            return OptionT(elem)
+        if name == "expect":
+            self.unify(ts[1], STR, args[1].pos)
+        result = TVar()
+        self.when_known("unwrap", (ts[0], result), None, pos, f"{name}()")
+        return result
 
     def number_call(self, name, args, pos):
         """float(x), and the tfloat / rational / decimal constructors (tern/rt_numbers.c)."""
@@ -1443,16 +1806,6 @@ def walk(node):
 
 
 # ----------------------------------------------------------- codegen
-
-
-def copy_depth(t, pos):
-    """How many levels of list a value crossing a task boundary has (each is copied)."""
-    d = 0
-    while isinstance(t, tuple) and t[0] == "list":
-        d, t = d + 1, t[1]
-    if d > 15:
-        raise TernError("lists nested more than 15 deep cannot cross a task boundary", pos)
-    return d
 
 
 def mov_imm(reg, value):
@@ -1632,7 +1985,7 @@ class DataGen:
             kind_, t = key = self.helper_queue.pop(0)
             self.lines.append(f"{self.helpers[key]}:")
             self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
-            (self.print_helper if kind_ == "print" else self.eq_helper)(t)
+            {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
             self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
         for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
             self.lines.append(f"{symbol}:")
@@ -1684,6 +2037,31 @@ class DataGen:
             self.emit(f"b {done}")
         self.label(done)
 
+    def hash_helper(self, t):
+        """x0 = the hash of the map key in x19 (tuple / user type): the tag, then each field's hash
+        mixed in with rt_hash_mix (tern/rt_map.c). Consistent with eq_helper; callable from C."""
+        shapes = self.layout(t)
+        done = self.new_label("hdone")
+        labels = [self.new_label("hctor") for _ in shapes]
+        if shapes[0][0] is not None:
+            self.emit("ldr x20, [x19]")
+            for tag, label in enumerate(labels):
+                self.emit(f"cmp x20, #{tag}", f"b.eq {label}")
+        else:
+            self.emit("mov x20, #0")
+        for (_, fields), label in zip(shapes, labels):
+            self.label(label)
+            for off, _, ft in fields:
+                self.emit(f"ldr x0, [x19, #{off}]")
+                if isinstance(ft, tuple):
+                    self.emit(f"bl {self.helper('hash', ft)}")
+                else:
+                    self.emit("bl _rt_hash_str" if ft == STR else "bl _rt_hash_word")
+                self.emit("mov x1, x0", "mov x0, x20", "bl _rt_hash_mix", "mov x20, x0")
+            self.emit(f"b {done}")
+        self.label(done)
+        self.emit("mov x0, x20")
+
     def eq_helper(self, t):
         """x0 = true (1) if the values in x19, x20 are structurally equal, else false (-1)."""
         shapes = self.layout(t)
@@ -1722,6 +2100,7 @@ class CodeGen(DataGen):
         self.ck = checker
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
+        self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
         self.scopes = []
         self.frame_slots = 0
         self.epilogue = None
@@ -1742,9 +2121,46 @@ class CodeGen(DataGen):
         self.unit_ctors = {}  # label -> tag: static object of a constructor without fields
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
+        self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
+        # Source positions of runtime errors, free on the hot path: every call emitted while
+        # compiling a node with a position gets a label at its return address, and the table
+        # (label, line, col, file) lets rt_error map the return addresses on the stack to the
+        # position of the innermost tern call site that failed (tern/rt.c, rt_error).
+        self.pos = None  # (line, col) or (line, col, file) of the node being compiled
+        self.pos_sites = []  # (label, pos)
+        self.files = {}  # source file path (None: the main file) -> DWARF / table file number
+        self.path = None  # the main file's path (for the debug line table), if known
+        self.func_ranges = []  # generated function symbols (DWARF subprograms: L<symbol> .. Lend<symbol>)
 
     def emit(self, *instrs):
-        self.lines.extend("    " + i for i in instrs)
+        for i in instrs:
+            if self.pos is not None and (i.startswith("bl ") or i.startswith("blr ")):
+                self.loc()
+                self.lines.append("    " + i)
+                self.labels += 1
+                label = f"Lpc{self.labels}"
+                self.lines.append(f"{label}:")
+                self.pos_sites.append((label, self.pos))
+            else:
+                self.lines.append("    " + i)
+
+    def file_no(self, pos):
+        f = pos[2] if len(pos) > 2 else None
+        if f not in self.files:
+            self.files[f] = len(self.files) + 1
+        return self.files[f]
+
+    def loc(self):
+        """A DWARF line-table entry for the current position (lldb maps instructions to tern lines)."""
+        if self.pos is not None and self.pos[0]:
+            self.lines.append(f"    .loc {self.file_no(self.pos)} {self.pos[0]} {self.pos[1]}")
+
+    def at(self, pos):
+        """Set the current source position; returns the previous one (restore with self.pos = old)."""
+        old = self.pos
+        if pos is not None:
+            self.pos = pos
+        return old
 
     def label(self, name):
         self.lines.append(f"{name}:")
@@ -1858,20 +2274,140 @@ class CodeGen(DataGen):
                 self.scopes = [globals_, {}]
             self.function(symbol, node.params, node.body.stmts, f"Lret{symbol}", node, closure=closure)
         self.data_helpers()
-        out = [".text", ".globl _main", ".p2align 2"] + self.lines + MATVEC_KERNEL
-        out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    bl _rt_error"]
+        table = self.position_table()
+        out = self.debug_files() + [".text", ".globl _main", ".p2align 2", "Ltext_start:"] + self.lines + MATVEC_KERNEL
+        out += ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    b _rt_error"]
+        out += ["Ltext_end:"]
         out += [".section __TEXT,__cstring", 'l_unknown: .asciz "condition is unknown; use match to handle it"']
         out += [f"{label}: .asciz {asm_string(s)}" for s, label in self.strings.items()]
+        out += table + self.debug_info()
         # global slots sit between the two labels: the collector scans them as roots
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         out += [f"{label}: .quad {tag}" for label, tag in sorted(self.unit_ctors.items())]
+        out += [f"{label}: .quad {', '.join(map(str, words))}" for label, words in self.copy_rows]
         return "\n".join(out) + "\n"
+
+    # -- values crossing a task boundary
+    def copy_desc(self, t, pos, what):
+        """The label of the copy descriptor (tern/rt_conc.c) of ground type t, or None when values of
+        t cross a task boundary as they are (immutable, or channels / task handles). Rejects types
+        holding functions or recv results: the checker does too, but generic code is checked here,
+        per instance."""
+        self.ck.check_sendable(t, pos, what)
+        return self.desc_label(t, pos)
+
+    def desc_label(self, t, pos):
+        if not self.ck.deep_contains(t, MUTABLE_KINDS, pos, through=COPIED_THROUGH):
+            return None
+        if t in self.copy_descs:
+            return self.copy_descs[t]
+        label = self.copy_descs[t] = f"_tcp{len(self.copy_descs)}"
+        sub = lambda c: self.desc_label(c, pos) or 0  # noqa: E731
+        if t == INTS or t == FVEC:
+            words = [4 if t == INTS else 5]
+        elif t[0] in ("list", "map", "set"):  # a map's keys are immutable (hashable): copy its values
+            words = [1 if t[0] == "list" else 6, 0]
+            self.copy_rows.append((label, words))
+            if t[0] != "set":
+                words[1] = sub(self.ground(t[-1]))
+            return label
+        else:
+            shapes = self.layout(t)
+            words = [2, len(shapes[0][1])] if shapes[0][0] is None else [3, len(shapes)]
+            self.copy_rows.append((label, words))
+            if shapes[0][0] is None:
+                words += [sub(ft) for _, _, ft in shapes[0][1]]
+            else:
+                for _, fields in shapes:
+                    clabel = f"{label}_{len(words) - 2}"
+                    words.append(clabel)
+                    self.copy_rows.append((clabel, [len(fields)] + [sub(ft) for _, _, ft in fields]))
+            return label
+        self.copy_rows.append((label, words))
+        return label
+
+    def check_spawn_captures(self, node):
+        """Captured variables of a generic type, checked in this instance (see Checker.check_spawns)."""
+        for target, name, t, via in self.ck.spawn_generic.get(id(node), ()):
+            reason = self.ck.share_reason(False, self.ground(t), node.pos)
+            if reason:
+                raise TernError(self.ck.share_message(target, reason, name, via), node.pos)
+
+    def copy_arg(self, reg, t, pos, what):
+        """reg = the address of t's copy descriptor, or 0."""
+        label = self.copy_desc(t, pos, what)
+        if label is None:
+            self.emit(f"mov {reg}, #0")
+        else:
+            self.emit(f"adrp {reg}, {label}@PAGE", f"add {reg}, {reg}, {label}@PAGEOFF")
+
+    def debug_files(self):
+        """`.file` directives for the `.loc` line entries: the main file and imported modules."""
+        out = []
+        for f, no in self.files.items():
+            path = f or self.path or "<input>"
+            if path != "<input>":
+                path = str(Path(path).resolve())
+            out.append(f".file {no} {asm_string(path)}")
+        return out
+
+    def debug_info(self):
+        """A minimal DWARF compile unit over the whole text section, pointing at the line table the
+        assembler builds from the `.loc` directives: enough for lldb (after dsymutil, see build(),
+        `debug=True`) to map addresses to tern lines and to set breakpoints by file:line."""
+        if not self.files:
+            return []
+        path = self.path or "<input>"
+        name = Path(path).name
+        cwd = str(Path(path).resolve().parent) if self.path else os.getcwd()
+        return [
+            ".section __DWARF,__debug_abbrev,regular,debug", "Ldebug_abbrev:",
+            "    .byte 1, 0x11, 1",  # abbrev 1: DW_TAG_compile_unit, with children
+            "    .byte 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x10, 0x17",  # producer, language, name, stmt_list
+            "    .byte 0x1b, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0",  # comp_dir, low_pc (addr), high_pc (length)
+            "    .byte 2, 0x2e, 0",  # abbrev 2: DW_TAG_subprogram (a generated function), no children
+            "    .byte 0x11, 0x01, 0x12, 0x06, 0x03, 0x08, 0, 0",  # low_pc, high_pc, name
+            "    .byte 0",
+            ".section __DWARF,__debug_info,regular,debug", "Ldebug_info:",
+            ".set Ldebug_len, Ldebug_info_end-Ldebug_info_start", "    .long Ldebug_len", "Ldebug_info_start:",
+            "    .short 5", "    .byte 1, 8",  # DWARF 5, DW_UT_compile, 8-byte addresses
+            ".set Ldebug_abbrev_off, Ldebug_abbrev-Ldebug_abbrev", "    .long Ldebug_abbrev_off",
+            "    .byte 1", '    .asciz "tern"', "    .short 0x0c",  # producer; language: C99 (lldb knows it)
+            f"    .asciz {asm_string(name)}",
+            ".set Ldebug_line_off, Lline_table_start-Ldebug_line", "    .long Ldebug_line_off",
+            f"    .asciz {asm_string(cwd)}",
+            "    .quad Ltext_start", ".set Ldebug_text_len, Ltext_end-Ltext_start", "    .long Ldebug_text_len",
+            *(line for k, sym in enumerate(self.func_ranges) for line in (
+                "    .byte 2", f"    .quad {sym}", f".set Ldebug_fn{k}, Lend{sym}-{sym}", f"    .long Ldebug_fn{k}",
+                f"    .asciz {asm_string(sym[1:])}")),
+            "    .byte 0",  # end of the compile unit's children
+            "Ldebug_info_end:",
+            ".section __DWARF,__debug_line,regular,debug", "Ldebug_line:", "Lline_table_start:",
+        ]
+
+    def position_table(self):
+        """_tern_pos_table: {return address, line, col, file} per call site (rt_error in tern/rt.c);
+        _tern_pos_files: file names by number, NULL for the main file (its errors are "line:col: msg",
+        an imported module's "file:line:col: msg", as the interpreter's)."""
+        sites = [(label, pos, self.file_no(pos)) for label, pos in self.pos_sites]
+        names = sorted(self.files.items(), key=lambda kv: kv[1])
+        out = [".section __TEXT,__cstring"]
+        out += [f"l_posfile{no}: .asciz {asm_string(f)}" for f, no in names if f]
+        out += [".section __DATA,__const", ".p2align 3", ".globl _tern_pos_files", "_tern_pos_files:", "    .quad 0"]
+        out += [f"    .quad l_posfile{no}" if f else "    .quad 0" for f, no in names]
+        out += [".globl _tern_pos_count", "_tern_pos_count:", f"    .quad {len(self.pos_sites)}"]
+        out += [".globl _tern_pos_table", "_tern_pos_table:"]
+        for label, pos, no in sites:
+            out += [f"    .quad {label}", f"    .long {pos[0]}, {pos[1] | no << 20}"]
+        return out
 
     def function(self, symbol, params, stmts, epilogue, node=None, closure=False, prologue=None):
         """A closure is called with its environment {code, boxes...} in x15."""
         body_start = len(self.lines)
+        outer_pos, self.pos = self.pos, None
         self.frame_slots, self.epilogue = 0, epilogue
+        saved_loops, self.loops = self.loops, []
         self.free_regs, self.used_regs, self.cold = list(CALLEE_SAVED), set(), []
         incoming = [(p, f"x{i}") for i, p in enumerate(params)]
         if closure:
@@ -1896,6 +2432,9 @@ class CodeGen(DataGen):
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
+        if node is not None and P.returns_value(node):  # reported at the call site (rt_error's frame walk)
+            self.string(P.fell_off_msg(node.name))
+            self.emit("bl _rt_error")
         self.emit("mov x0, #0")
         body = self.lines[body_start:]
         uses_max = any("x28" in line for line in body)
@@ -1903,6 +2442,10 @@ class CodeGen(DataGen):
         pairs = sorted({(int(r[1:]) - 19) // 2 for r in saved})
         frame = (SAVE_AREA + 8 * self.frame_slots + 15) // 16 * 16
         self.lines[body_start:] = [f"{symbol}:"]
+        if node is not None and node.pos:  # the prologue belongs to the `fn` line
+            self.pos = node.pos
+            self.loc()
+            self.pos = None
         self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp", f"sub sp, sp, #{frame}")
         for k in pairs:
             self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
@@ -1918,6 +2461,10 @@ class CodeGen(DataGen):
             self.emit(f"ldp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
+        self.loops = saved_loops
+        self.lines.append(f"Lend{symbol}:")
+        self.func_ranges.append(symbol)
+        self.pos = outer_pos
 
     # -- statements
     def block(self, node, value=True):
@@ -2055,17 +2602,27 @@ class CodeGen(DataGen):
         err = self.new_label("undef")
         self.emit(f"cbz {reg}, {err}")
         lines, self.lines = self.lines, []
+        old = self.at(node.pos)
         self.label(err)
         self.string(f"undefined name {name!r}")
         self.emit("bl _rt_error")
+        self.pos = old
         self.cold += self.lines
         self.lines = lines
 
     @staticmethod
     def is_expr(s):
-        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.SetIndex, P.ParFor, P.TypeDecl, P.LetPat))
+        return not isinstance(s, (P.Let, P.Assign, P.Func, P.Return, P.If, P.While, P.For, P.Break, P.Continue,
+                                  P.SetIndex, P.ParFor, P.TypeDecl, P.LetPat))
 
     def stmt(self, s):
+        old = self.at(s.pos)
+        if not isinstance(s, (P.Func, P.Block)):
+            self.loc()
+        self._stmt(s)
+        self.pos = old
+
+    def _stmt(self, s):
         match s:
             case P.Let(name=name, value=value):
                 self.expr(value)
@@ -2096,17 +2653,22 @@ class CodeGen(DataGen):
                     self.stmt(orelse) if isinstance(orelse, P.If) else self.block(orelse, value=False)
                 self.label(end)
             case P.While(cond=cond, body=body):  # rotated: test at the bottom
-                top, test = self.new_label("while"), self.new_label("test")
+                top, test, end = self.new_label("while"), self.new_label("test"), self.new_label("endwhile")
                 self.emit(f"b {test}")
                 self.label(top)
+                self.loops.append((test, end))
                 self.block(body, value=False)
+                self.loops.pop()
                 self.label(test)
-                if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
-                    poll, back = self.new_label("poll"), self.new_label("polled")
-                    self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
-                    self.label(back)
-                    self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+                self.safepoint()
                 self.condition(cond, top, True)
+                self.label(end)
+            case P.For():
+                self.for_loop(s)
+            case P.Break():
+                self.emit(f"b {self.loops[-1][1]}")
+            case P.Continue():
+                self.emit(f"b {self.loops[-1][0]}")
             case P.SetIndex(obj=obj, index=index, value=value):
                 self.set_index(obj, index, value)
             case P.ParFor():
@@ -2115,6 +2677,70 @@ class CodeGen(DataGen):
                 self.block(s)
             case _:
                 self.expr(s)
+
+    def safepoint(self):
+        if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
+            poll, back = self.new_label("poll"), self.new_label("polled")
+            self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+            self.label(back)
+            self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+
+    def for_loop(self, s):
+        """for var in lo..hi / for var in collection, as the interpreter: lo, hi, the collection and
+        its length are evaluated once into hidden locals (registers when free); each iteration
+        binds var afresh (a new heap box when a closure captures it) and advances the counter
+        before the body, so `continue` goes straight to the test."""
+        self.push_scope()
+        n = self.labels
+        ctr, end_, coll = f"%for_k{n}", f"%for_n{n}", f"%for_c{n}"
+        if s.hi is not None:
+            self.expr(s.lo)
+            self.store(self.declare(ctr))
+            self.expr(s.hi)
+            self.store(self.declare(end_))
+            get = None
+        else:
+            t = self.type(s.lo)
+            self.expr(s.lo)
+            self.store(self.declare(coll))
+            kind_ = {INTS: "ints", FVEC: "fvec", TVEC: "tvec", STR: "str"}.get(t, "list")
+            self.emit(f"bl _rt_{kind_}_len")
+            self.store(self.declare(end_))
+            self.emit("mov x0, #0")
+            self.store(self.declare(ctr))
+            # (k < the length at loop start, and strings are immutable: a byte load needs no check)
+            get = "ldrb w0, [x0, x1]" if t == STR else f"bl _rt_{kind_}_get"
+        top, test, end = self.new_label("for"), self.new_label("fortest"), self.new_label("endfor")
+        ctr_w, end_w = self.resolve(ctr), self.resolve(end_)
+        self.emit(f"b {test}")
+        self.label(top)
+        self.push_scope()
+        if get is None:
+            self.load(ctr_w, "x0")
+        else:
+            self.load(self.resolve(coll), "x0")
+            self.load(ctr_w, "x1")
+            self.emit(get)
+        self.let(s, s.var)
+        if ctr_w[0] == "reg":
+            self.emit(f"add {ctr_w[1]}, {ctr_w[1]}, #1")
+        else:
+            self.load(ctr_w, "x0")
+            self.emit("add x0, x0, #1")
+            self.store(ctr_w)
+        self.loops.append((test, end))
+        self.block(s.body, value=False)
+        self.loops.pop()
+        self.pop_scope()
+        self.label(test)
+        self.safepoint()
+        a = ctr_w[1] if ctr_w[0] == "reg" else "x0"
+        b = end_w[1] if end_w[0] == "reg" else "x1"
+        self.load(ctr_w, a)
+        self.load(end_w, b)
+        self.emit(f"cmp {a}, {b}", f"b.lt {top}")
+        self.label(end)
+        self.pop_scope()
 
     def condition(self, node, target, jump_if):
         """Branch to target when the condition is true (jump_if) or false (not jump_if); unknown is an error."""
@@ -2134,7 +2760,15 @@ class CodeGen(DataGen):
             self.emit(f"b.{cc if jump_if else INV_COND[cc]} {target}")
             return
         self.expr(node)
-        self.emit("cbz x0, Lerr_unknown", "cmp x0, #0", f"b.{'gt' if jump_if else 'lt'} {target}")
+        unknown = self.new_label("unknown")  # one stub per condition, so the error has its position
+        self.emit(f"cbz x0, {unknown}", "cmp x0, #0", f"b.{'gt' if jump_if else 'lt'} {target}")
+        lines, self.lines = self.lines, []
+        old = self.at(node.pos)
+        self.label(unknown)
+        self.emit("bl Lerr_unknown")
+        self.pos = old
+        self.cold += self.lines
+        self.lines = lines
 
     # -- expressions (result in x0)
     def type(self, node):
@@ -2268,6 +2902,11 @@ class CodeGen(DataGen):
             self.emit(f"cmp {a}, {self.rhs(b, rc)}")
 
     def expr(self, node):
+        old = self.at(node.pos)
+        self._expr(node)
+        self.pos = old
+
+    def _expr(self, node):
         c = self.const(node)
         if c is not None:
             self.emit(*mov_imm("x0", c))
@@ -2299,6 +2938,12 @@ class CodeGen(DataGen):
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Try(value=value):  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
+                self.expr(value)
+                ok = self.new_label("tryok")
+                self.emit("ldr x9, [x0]", f"cbz x9, {ok}", f"b {self.epilogue}")
+                self.label(ok)
+                self.emit("ldr x0, [x0, #8]")
             case P.TupleIndex(obj=obj, index=index):
                 self.expr(obj)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
@@ -2309,15 +2954,17 @@ class CodeGen(DataGen):
             case P.Name(name=name) if name in self.ck.ctor_info and self.resolve(name) is None:
                 self.ctor_value(name, "x0")
             case P.Spawn(call=P.Call(func=func, args=args)):
-                # rt_spawn(a0..a7, closure, nargs | copy depth of argument i << (8 + 4i))
+                # rt_spawn(a0..a7, closure, spec = {nargs, copy descriptor of each argument})
+                self.check_spawn_captures(node)
                 self.expr(func)
                 self.push()
                 self.load_args(args)
-                packed = len(args)
-                for i, a in enumerate(args):
-                    packed |= copy_depth(self.type(a), a.pos) << (8 + 4 * i)
-                self.emit("ldr x9, [sp], #16", *mov_imm("x10", packed), "stp x9, x10, [sp, #-16]!",
-                          "bl _rt_spawn", "add sp, sp, #16")
+                spec = f"_tsp{len(self.copy_rows)}"
+                self.copy_rows.append((spec, [len(args)] + [self.copy_desc(self.type(a), a.pos, "a spawn argument") or 0
+                                                            for a in args]))
+                self.copy_desc(self.type(node)[1], node.pos, "a task result")
+                self.emit("ldr x9, [sp], #16", f"adrp x10, {spec}@PAGE", f"add x10, x10, {spec}@PAGEOFF",
+                          "stp x9, x10, [sp, #-16]!", "bl _rt_spawn", "add sp, sp, #16")
             case P.Name(name=name):
                 where, gen = self.resolve(name), self.generic_ref(node)
                 if where is None and name in FLOAT_CONSTS and name not in self.ck.funcs:  # PI, E
@@ -2361,7 +3008,8 @@ class CodeGen(DataGen):
                     self.normalize(a, b, rc)
                     self.binary(op, t)
             case P.Call(func=P.Name(name="print"), args=args):
-                staged = len(args) > 1 and any(self.mutates(a) or self.num_may_fail(a) or self.std_may_fail(a) for a in args[1:])
+                # an argument that may fail must fail before anything is printed, as in the interpreter
+                staged = len(args) > 1 and any(not self.simple(a) for a in args[1:])
                 locked = self.ck.uses_tasks  # one print is one line: evaluate everything, then lock stdout
                 staged = staged or (locked and len(args) > 0)
                 if staged:  # evaluate every argument before printing anything
@@ -2385,7 +3033,7 @@ class CodeGen(DataGen):
             case P.Call(func=func, args=args) if not isinstance(func, P.Name) or self.resolve(func.name) is not None:
                 self.value_call(func, args)
             case P.Call(func=P.Name(name=name) as fname, args=args):
-                self.call(name, args, fname)
+                self.call(name, args, fname, node)
             case P.Match(general=True):
                 self.general_match(node)
             case P.Match():
@@ -2583,7 +3231,7 @@ class CodeGen(DataGen):
                 if r != f"x{i}":
                     self.emit(f"mov x{i}, {r}")
 
-    def call(self, name, args, fname=None):
+    def call(self, name, args, fname=None, node=None):
         if name in self.ck.ctor_info:
             tag = self.ck.ctor_info[name][1]
             return self.alloc_fields(args, 8, tag)
@@ -2597,24 +3245,28 @@ class CodeGen(DataGen):
             return
         if name in Checker.CONC:
             self.load_args(args)
-            if name == "send":  # lists are copied into the message
-                self.emit(f"mov x2, #{copy_depth(self.type(args[1]), args[1].pos)}")
+            if name == "send":  # mutable values are copied into the message
+                self.copy_arg("x2", self.type(args[1]), args[1].pos, "a message")
             elif name == "join":  # and out of a task's result
-                self.emit(f"mov x1, #{copy_depth(self.type(args[0])[1], args[0].pos)}")
+                self.copy_arg("x1", self.type(args[0])[1], args[0].pos, "a task result")
             self.emit(f"bl {Checker.CONC[name]}")
             if name in ("send", "close"):
                 self.emit("mov x0, #0")
             return
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
+        if name in MAP_ARITY:
+            return self.map_call(name, args, node)
         if name in STD_POLY:
             return self.std_call(name, args)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
                 "int": [] if t == TRIT else ["bl _rt_float_to_int"],
                 "len": [{INTS: "bl _rt_ints_len", FVEC: "bl _rt_fvec_len", TVEC: "bl _rt_tvec_len",
-                         STR: "bl _rt_str_len"}.get(t, "bl _rt_list_len")],
+                         STR: "bl _rt_str_len"}.get(t, "bl _rt_map_len" if kind(t) in MAPPY else "bl _rt_list_len")],
                 "push": ["bl _rt_list_push", "mov x0, #0"],
                 "save_ints": ["bl _rt_save_ints" if t == INTS else "bl _rt_save_int_list", "mov x0, #0"],
             }[name]
@@ -2702,6 +3354,38 @@ class CodeGen(DataGen):
         **{f: [f"bl _rt_{f}", "mov x0, #0"] for f, (_, ret) in STD_BUILTINS.items() if ret == UNIT},
     }
 
+    def key_fns(self, k, hreg, ereg):
+        """hreg, ereg = the hash and equality functions for map keys of ground type k (tern/rt_map.c)."""
+        if k == STR:
+            h, e = "_rt_hash_str", "_rt_eq_str"
+        elif isinstance(k, tuple):
+            h, e = self.helper("hash", k), self.helper("eq", k)
+        else:  # int, trit, logic: the word itself
+            h, e = "_rt_hash_word", "_rt_eq_word"
+        self.emit(f"adrp {hreg}, {h}@PAGE", f"add {hreg}, {hreg}, {h}@PAGEOFF",
+                  f"adrp {ereg}, {e}@PAGE", f"add {ereg}, {ereg}, {e}@PAGEOFF")
+
+    def map_call(self, name, args, node):
+        """Maps and sets: calls into tern/rt_map.c (a set is a map with unused values)."""
+        if name in ("map_new", "set_new"):
+            self.key_fns(self.type(node)[1], "x0", "x1")
+            self.emit("bl _rt_map_new")
+            return
+        self.load_args(args)
+        if name in ("map_of", "set_of"):
+            elem = self.type(args[0])[1]
+            self.key_fns(elem[1][0] if name == "map_of" else elem, "x1", "x2")
+            self.emit(f"mov x3, #{int(name == 'set_of')}", "bl _rt_map_of")
+        elif name == "map_get":
+            self.ctor_value("None", "x2")
+            self.emit("bl _rt_map_get")
+        elif name in ("map_set", "set_add"):
+            self.emit(*(["mov x2, #0"] if name == "set_add" else []), "bl _rt_map_set", "mov x0, #0")
+        elif name in ("map_keys", "map_values", "map_items", "set_items"):
+            self.emit(f"mov x1, #{ {'map_values': 1, 'map_items': 2}.get(name, 0) }", "bl _rt_map_list")
+        else:  # map_get_or, map_has, map_remove, set_has, set_remove
+            self.emit(f"bl _rt_map_{name[4:]}")
+
     def std_call(self, name, args):
         """str / format / shuffle / abs / min / max (see Checker.std_call)."""
         if name == "format":  # template, then a list of the arguments' show() texts
@@ -2729,6 +3413,35 @@ class CodeGen(DataGen):
             self.emit(*{"abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                         "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                         "max": ["cmp x0, x1", "csel x0, x0, x1, gt"]}[name])
+
+    def result_call(self, name, args):
+        """try_get / unwrap / expect / panic (see Checker.result_call): the Some / Ok value is the
+        field at offset 8 of a tag-0 object; a None / Err (tag 1) fails out of line."""
+        self.load_args(args)
+        if name == "panic":
+            self.emit("bl _rt_error")
+            return
+        if name == "try_get":
+            self.emit("bl _rt_try_get")
+            return
+        t = self.type(args[0])
+        fail = self.new_label("unwrapfail")
+        self.emit("ldr x9, [x0]", f"cbnz x9, {fail}", "ldr x0, [x0, #8]")
+        lines, self.lines = self.lines, []
+        self.label(fail)
+        if name == "expect":
+            self.emit("mov x0, x1")
+        elif t[1] == "Option":
+            self.string("unwrap() on None")
+        else:  # "unwrap() on " + the Err value as print writes it
+            symbol = self.helper("print", t)
+            self.emit("mov x1, x0", f"adrp x0, {symbol}@PAGE", f"add x0, x0, {symbol}@PAGEOFF", "bl _rt_show_via",
+                      "mov x1, x0")
+            self.string("unwrap() on ")
+            self.emit("bl _rt_str_cat")
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
 
     def show(self, t):
         """x0 = the print text of the t value in x0, as a str."""
@@ -2928,6 +3641,12 @@ class CodeGen(DataGen):
         for n in nodes:
             if isinstance(n, (P.Index, P.SetIndex)):
                 array_uses.add(id(n.obj))
+            if isinstance(n, P.For) and n.hi is None:
+                array_uses.add(id(n.lo))
+                t = self.type(n.lo)
+                if kind(t) == "list" and t[1] not in (INT, FLOAT, TRIT, LOGIC):
+                    fail(f"{where(n)}local {n.var!r} must be an int, float, trit or logic, got {show_type(t[1])}",
+                         n.pos)
             if isinstance(n, P.Call):
                 name = n.func.name
                 fn_names.add(id(n.func))
@@ -2984,15 +3703,17 @@ def compile_source(src, path=None):
     prog = load_program(src, path)
     checker = Checker()
     checker.program(prog)
-    return CodeGen(checker).program(prog)
+    gen = CodeGen(checker)
+    gen.path = path
+    return gen.program(prog)
 
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_INT_STEP_C]
-RUNTIMES.append(RUNTIME_INT_PARAMS_C)
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_MAP_C,
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
@@ -3024,15 +3745,23 @@ def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
 
 
-def build(src, out, path=None):
+def build(src, out, path=None, debug=False):
+    """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
+    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
         s.write_text(asm)
+        if debug:  # dsymutil reads the debug info from the object file the executable was linked from
+            obj = Path(tmp) / "prog.o"
+            subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
+            s = obj
         subprocess.run(["clang", *CFLAGS, "-o", str(out), str(s), *objs,
                         *(a for f in FRAMEWORKS for a in ("-framework", f)),
                         *ffi.link_flags(P.parse(src))], check=True)  # extern libraries
+        if debug:
+            subprocess.run(["dsymutil", str(out)], check=True)
     return asm
 
 
@@ -3042,6 +3771,7 @@ def main():
     p.add_argument("-o", "--output", help="executable path (default: file name without .tern)")
     p.add_argument("-S", action="store_true", help="print the assembly instead of building")
     p.add_argument("--run", action="store_true", help="run the executable after building")
+    p.add_argument("-g", action="store_true", help="write DWARF line info (file.dSYM) for lldb")
     argv = sys.argv[1:]  # after `--`: the program's arguments for --run (what args() returns)
     prog_args = argv[argv.index("--") + 1:] if "--" in argv else []
     args = p.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
@@ -3051,11 +3781,36 @@ def main():
             print(compile_source(src, args.file), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
-        build(src, out, args.file)
-    except TernError as e:  # errors in imported modules already name their file
-        sys.exit(str(e) if e.file else f"{args.file}:{e}")
+        build(src, out, args.file, debug=args.g)
+    except TernError as e:  # rendered like the interpreter's: file:line:col, source line, caret, hint
+        sys.exit(render_error(e, args.file))
     if args.run:
-        sys.exit(subprocess.run([str(out.resolve()), *prog_args]).returncode)
+        sys.exit(run_rendered([str(out.resolve()), *prog_args], args.file))
+
+
+def run_rendered(cmd, path):
+    """Run a compiled program; a runtime error is rendered like the interpreter's (`python -m tern`):
+    file:line:col, the source line, a caret and a hint. Returns the exit status, or the rendered
+    error (for sys.exit, which prints it and exits with status 1)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        errfile = Path(tmp) / "error"
+        code = subprocess.run(cmd, env={**os.environ, "TERN_ERROR_FILE": str(errfile)}).returncode
+        if not errfile.exists():
+            return code
+        file, _, text = errfile.read_text().partition("\n")
+    e = TernError(text)
+    e.file = file or None
+    return render_error(e, path)
+
+
+def render_error(e, path):
+    """A TernError as `python -m tern` shows it; errors in imported modules name their own file."""
+    from .diagnostics import explain
+    try:
+        src = Path(e.file or path).read_text()
+    except OSError:
+        src = ""
+    return explain(e, src, e.file or path)
 
 
 if __name__ == "__main__":

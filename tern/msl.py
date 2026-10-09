@@ -214,6 +214,28 @@ class Gen:
                 self.nested(body.stmts)
                 self.depth -= 1
                 self.line("}")
+            case P.For(var=var, lo=lo, hi=hi, body=body, pos=pos):
+                if hi is None:
+                    self.fail("for over an array is not supported on the GPU; use for j in 0..len(a) "
+                              "and index", pos)
+                k = self.fresh("k")
+                self.line(f"long {k} = {self.expr(lo)};")
+                n = self.temp(self.expr(hi))
+                self.line("while (true) {")
+                self.depth += 1
+                self.line(f"if ({k} >= {n}) break;")
+                m = f"{self.fresh('l')}_{var}"
+                self.line(f"long {m} = {k};")
+                self.line(f"{k} = {k} + 1;")
+                self.scopes.append({var: m})
+                self.nested(body.stmts)
+                self.scopes.pop()
+                self.depth -= 1
+                self.line("}")
+            case P.Break():
+                self.line("break;")
+            case P.Continue():
+                self.line("continue;")
             case P.Block():
                 self.nested(s.stmts)
             case P.Return(value=value):
@@ -292,7 +314,8 @@ class Gen:
         self.depth += 1
         self.scopes.append({})
         for i, s in enumerate(body.stmts):
-            if i == len(body.stmts) - 1 and not isinstance(s, (P.Let, P.Assign, P.SetIndex, P.If, P.While)):
+            if i == len(body.stmts) - 1 and not isinstance(s, (P.Let, P.Assign, P.SetIndex, P.If, P.While, P.For,
+                                                                 P.Break, P.Continue)):
                 self.line(f"{res} = {self.expr(s)};")
             else:
                 self.stmt(s)
