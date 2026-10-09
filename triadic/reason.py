@@ -16,6 +16,8 @@ Looping (`--loops K`): the layer stack fθ runs K times with shared weights. `--
 between loops at every position, h <- h + α · softmax(norm(h) Wᵀ) W through the tied embedding W
 (`soft`), or the argmax token's embedding with a straight-through gradient (`hard`). α: `--alpha` fixed,
 or `learn` (a per-token gate 2·sigmoid(w·h + b), b initialized at 0, i.e. α = 1).
+`--cot`: chain of thought instead: "e r1 r2 ? b c", trained with teacher forcing (the bridge b at '?',
+the answer c after b; facts as "e r PAD ? ans"), tested by generating b and then reading c.
 `--tern`: threshold-ternary codes (|x| > rms(x), train_memory.py's --thresh 1) in the triadic layers,
 annealed in over the first `--anneal` fraction of training, evaluated fully ternary.
 
@@ -39,10 +41,16 @@ def make_data(a, rng):
     rel0, ent0 = 2, 2 + R                       # token ids: PAD, ?, relations, ID entities, OOD entities
     nxt = {g: rng.integers(E, size=(E, R)) for g in ("id", "ood")}
     off = {"id": ent0, "ood": ent0 + E}
-    atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r]) for g in ("id", "ood") for e in range(E) for r in range(R)]
+    if a.cot:   # 5 inputs + the second target (-1: none): "e r PAD ? ans" and "e r1 r2 ? b c"
+        atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], -1) for g in ("id", "ood") for e in range(E) for r in range(R)]
+    else:
+        atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r]) for g in ("id", "ood") for e in range(E) for r in range(R)]
 
     def twohop(g, e, r1, r2):
-        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][nxt[g][e, r1], r2])
+        b = nxt[g][e, r1]
+        if a.cot:
+            return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + b, off[g] + nxt[g][b, r2])
+        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][b, r2])
 
     allid = [twohop("id", e, r1, r2) for e in range(E) for r1 in range(R) for r2 in range(R)]
     perm = rng.permutation(len(allid))
@@ -97,7 +105,7 @@ def init(a, vocab, key):
                 F = int(D * 8 / 3) // 32 * 32
                 p.update(w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
         layers.append(p)
-    return {"emb": nrm((vocab, D)), "pos": nrm((4, D)), "norm": jnp.ones(D), "layers": layers,
+    return {"emb": nrm((vocab, D)), "pos": nrm((5 if a.cot else 4, D)), "norm": jnp.ones(D), "layers": layers,
             "gate_w": jnp.zeros(D), "gate_b": jnp.zeros(()), "phi_norm": jnp.ones(D)}
 
 
@@ -178,6 +186,7 @@ def main():
     ap.add_argument("--phi", default="none", choices=["none", "soft", "hard"])
     ap.add_argument("--alpha", default="1", help="fixed hand-off weight, or 'learn'")
     ap.add_argument("--tern", action="store_true")
+    ap.add_argument("--cot", action="store_true", help="chain of thought: write the bridge, then the answer")
     ap.add_argument("--anneal", type=float, default=0.3)
     ap.add_argument("--dim", type=int, default=128)
     ap.add_argument("--heads", type=int, default=4)
@@ -204,6 +213,11 @@ def main():
     ost = opt.init(params)
 
     def loss_fn(params, batch, mix):
+        if a.cot:   # teacher forcing: the bridge (or a fact's answer) at '?', then the answer after the bridge
+            logits = forward(params, batch[:, :5], a, mix)[-1]
+            ce = optax.softmax_cross_entropy_with_integer_labels
+            m = batch[:, 5] >= 0
+            return (ce(logits[:, 3], batch[:, 4]).sum() + (ce(logits[:, 4], jnp.maximum(batch[:, 5], 0)) * m).sum()) / (len(batch) + m.sum())
         logits = forward(params, batch[:, :4], a, mix)[-1][:, -1]
         return optax.softmax_cross_entropy_with_integer_labels(logits, batch[:, 4]).mean()
 
@@ -217,13 +231,23 @@ def main():
     def predict(params, tok):
         return jnp.stack([o[:, -1].argmax(-1) for o in forward(params, tok, a, 1.0)], 0)   # loops x B
 
+    @jax.jit
+    def predict_cot(params, tok):   # generate the bridge at '?', feed it back, read the answer
+        b = forward(params, tok.at[:, 4].set(PAD), a, 1.0)[-1][:, 3].argmax(-1)
+        c = forward(params, tok.at[:, 4].set(b), a, 1.0)[-1][:, 4].argmax(-1)
+        return b, c
+
     def acc(name, n=2000):
         d = data[name][:n]
+        if a.cot:   # facts: the answer at '?'; two-hop: the generated chain's final answer
+            b, c = (np.concatenate(z) for z in zip(*[tuple(map(np.asarray, predict_cot(params, d[i:i + 1000, :5])))
+                                                     for i in range(0, len(d), 1000)]))
+            return np.array([(b == d[:, 4]).mean() if name == "train_atom" else (c == d[:, 5]).mean()])
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
     tag = (f"arch={a.arch} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} "
-           f"seed={a.seed}")
+           f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
     t0, recent = time.time(), []
