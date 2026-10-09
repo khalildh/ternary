@@ -4,7 +4,11 @@
     uv run python scripts/check.py --quick       # only the normal pytest run
     uv run python scripts/check.py --no-bench    # skip benchmarks
     uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
+    uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
+
+The GC-stress pass runs only the tests that the normal pass saw run a compiled program
+(tests/conftest.py records it; TERN_GC_STRESS affects nothing else), and new or unrecorded tests.
 
 Steps print one PASS / FAIL / SKIP line each; the exit code is 1 if any step failed.
 Every subprocess runs with a hard timeout (its whole process group is killed).
@@ -98,10 +102,28 @@ def tail(text, n=15):
 # --- steps ----------------------------------------------------------------------------------
 # Each returns (status, detail, metrics) with status in PASS / FAIL / SKIP.
 
-def step_pytest(stress):
+def stress_skip_list(record_dir, skip_file):
+    """From the normal pass's record (tests/conftest.py): the tests that ran no compiled program
+    ("python") or only ones with TERN_GC_STRESS set explicitly ("pinned"), written to skip_file.
+    The stress pass can't change their outcome. Tests missing from the record are kept."""
+    kinds = {}
+    for f in Path(record_dir).glob("*.json"):
+        kinds.update(json.loads(f.read_text()))
+    skip = sorted(n for n, k in kinds.items() if k in ("python", "pinned"))
+    Path(skip_file).write_text("".join(n + "\n" for n in skip))
+    return {k: sum(1 for v in kinds.values() if v == k) for k in ("compiled", "pinned", "python")}
+
+
+def step_pytest(stress, record_dir=None, skip_file=None):
+    """record_dir: the normal pass records which tests run compiled code; skip_file: the stress
+    pass deselects the tests listed there (stress_skip_list)."""
     env = dict(os.environ)
     if stress:
         env["TERN_GC_STRESS"] = "1"
+        if skip_file:
+            env["TERN_STRESS_SKIP"] = str(skip_file)
+    elif record_dir:
+        env["TERN_TEST_RECORD"] = str(record_dir)
     t0 = time.perf_counter()
     try:
         code, out = run([sys.executable, "-m", "pytest", "-q", "tests"], STRESS_TIMEOUT if stress else PYTEST_TIMEOUT, env)
@@ -115,7 +137,13 @@ def step_pytest(stress):
             counts[kind.rstrip("s") if kind.startswith("error") else kind] = int(n)
     m = {"passed": counts.get("passed", 0), "failed": counts.get("failed", 0),
          "errors": counts.get("error", 0), "skipped": counts.get("skipped", 0), "duration_s": round(dur, 2)}
-    detail = f"{m['passed']} passed, {m['failed']} failed, {m['errors']} errors, {m['skipped']} skipped in {dur:.1f}s"
+    detail = f"{m['passed']} passed, {m['failed']} failed, {m['errors']} errors, {m['skipped']} skipped"
+    if skip_file and not counts.get("deselected"):  # (under xdist the summary doesn't count them)
+        counts["deselected"] = len(Path(skip_file).read_text().splitlines())
+    if counts.get("deselected"):
+        m["deselected"] = counts["deselected"]
+        detail += f", {m['deselected']} deselected (no compiled run to stress)"
+    detail += f" in {dur:.1f}s"
     if code != 0 or m["failed"] or m["errors"] or not m["passed"]:
         return "FAIL", detail + f" (exit {code})\n" + tail(out, 30), m
     return "PASS", detail, m
@@ -232,7 +260,8 @@ def load_history():
 # (key path, label, "higher" or "lower" is better, relative threshold or None for any drop)
 COMPARE = [
     (("tests", "normal", "passed"), "tests passed", "higher", None),
-    (("tests", "stress", "passed"), "stress tests passed", "higher", None),
+    # passed + deselected: the stress pass deselects the tests without a compiled run
+    (("tests", "stress", ("passed", "deselected")), "stress tests covered", "higher", None),
     (("tests", "normal", "duration_s"), "pytest seconds", "lower", REGRESSION),
     (("tests", "stress", "duration_s"), "stress pytest seconds", "lower", REGRESSION),
     (("forward_tokens_per_s",), "forward tokens/s", "higher", REGRESSION),
@@ -241,7 +270,12 @@ COMPARE = [
 
 
 def get(d, path):
+    """The value at path; a tuple as the last key sums those keys (missing ones count 0)."""
     for k in path:
+        if isinstance(k, tuple):
+            if not isinstance(d, dict) or d.get(k[0]) is None:
+                return None
+            return sum(d.get(i) or 0 for i in k)
         if not isinstance(d, dict) or d.get(k) is None:
             return None
         d = d[k]
@@ -275,6 +309,8 @@ def main():
     ap.add_argument("--quick", action="store_true", help="only the normal pytest run")
     ap.add_argument("--no-bench", action="store_true", help="skip benchmarks")
     ap.add_argument("--no-stress", action="store_true", help="skip the TERN_GC_STRESS=1 pytest run")
+    ap.add_argument("--full-stress", action="store_true",
+                    help="GC-stress every test, not only those the normal pass saw run compiled code")
     ap.add_argument("--no-history", action="store_true", help="don't append to benchmarks/history.jsonl")
     args = ap.parse_args()
     stress = not (args.quick or args.no_stress)
@@ -292,21 +328,30 @@ def main():
         "commit": git("rev-parse", "--short", "HEAD"),
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
-        "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress)) if on],
+        "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress),
+                                  ("full-stress", args.full_stress)) if on],
         "tests": {},
     }
     print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}\n", flush=True)
     t_start = time.perf_counter()
 
-    status, detail, m = step_pytest(stress=False)
-    report("pytest", status, detail)
-    entry["tests"]["normal"] = m
-    if stress:
-        status, detail, m = step_pytest(stress=True)
-        report("pytest gc-stress", status, detail)
-        entry["tests"]["stress"] = m
-    else:
-        report("pytest gc-stress", "SKIP", "--quick / --no-stress")
+    with tempfile.TemporaryDirectory(prefix="tern-check-record-") as rec:
+        record = None if args.full_stress or not stress else Path(rec) / "record"
+        status, detail, m = step_pytest(stress=False, record_dir=record)
+        report("pytest", status, detail)
+        entry["tests"]["normal"] = m
+        if stress:
+            skip_file = None
+            if record is not None and status == "PASS":  # (after a failure: stress everything)
+                skip_file = Path(rec) / "stress-skip.txt"
+                kinds = stress_skip_list(record, skip_file)
+                print(f"      {kinds['compiled']} tests run compiled code, {kinds['pinned']} only with "
+                      f"TERN_GC_STRESS set, {kinds['python']} none", flush=True)
+            status, detail, m = step_pytest(stress=True, skip_file=skip_file)
+            report("pytest gc-stress", status, detail)
+            entry["tests"]["stress"] = m
+        else:
+            report("pytest gc-stress", "SKIP", "--quick / --no-stress")
 
     with tempfile.TemporaryDirectory(prefix="tern-check-") as tmp:
         timings = []

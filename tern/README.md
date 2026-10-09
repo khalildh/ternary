@@ -746,6 +746,30 @@ The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be 
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
 
+## Build caches
+
+`build` (`tern/compiler.py`) reuses two on-disk caches, both safe under parallel builds (written
+to a temporary name, renamed into place):
+
+- **Runtime objects** (`TERN_RUNTIME_CACHE`, default `$TMPDIR/tern-runtime-cache`): each `rt_*`
+  runtime compiled once, keyed by a hash of its source, the local files it `#include`s /
+  `#embed`s (found by scanning the source, recursively, plus `RUNTIME_DEPS`), the flags and the
+  clang version.
+- **Linked executables** (`TERN_BINARY_CACHE`, default `$TMPDIR/tern-binary-cache`;
+  `TERN_NO_BINARY_CACHE=1` turns it off; `-g` builds bypass it): keyed by everything the link
+  reads: the generated assembly, the runtime objects' names (which carry their hashes), the clang
+  version, CFLAGS / frameworks, the extern libraries (with the contents of any given as a file)
+  and the SDK / library-path environment. Keying on the assembly rather than the compiler's
+  source makes it impossible to serve a binary from an older compiler: any codegen change that
+  alters a program's output gets a new entry, and one that doesn't reuses the old. A hit skips the
+  clang link (most of a build); codegen still runs. Entries unused for 3 days are dropped, and
+  the least recently used ones beyond 2 GB (checked at most every 10 minutes). The test suite
+  builds the same programs again in the GC-stress pass of `scripts/check.py`, and across runs.
+
+The interpreter likewise parses and checks the prelude once per process: every `Interpreter()`
+runs the same prelude into a fresh type environment, so later ones reuse that AST and only
+register its types (this was ~20 ms per `Interpreter()`, most of many small tests).
+
 ## Compiler optimizations
 
 All semantic: compiled output stays identical to the interpreter's (the differential tests,
