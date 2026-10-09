@@ -106,7 +106,7 @@ static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[4], attn_pso[2][3],
-    head_pso[5];  // head: logits int32, logits int64, loss, backward (int8 B, int64 B)  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+    head_pso[6];  // head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -180,6 +180,7 @@ static int metal_ready(void) {
         head_pso[2] = pipeline(hlib, "head_loss");
         head_pso[3] = pipeline(hlib, "head_bwd_b8");
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
+        head_pso[5] = pipeline(hlib, "head_sum");
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -590,22 +591,72 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
     return 1;
 }
 
-// ihead_bwd's two products (kinds 2 and 3 of rt_gemm_job: scaled int64 A, int8 / int64 B) with the
-// int32 split kernels of tern/metal/ihead.metal, in one command buffer. Returns -1 without a GPU,
-// else the kernels' flags: 0 done; bit 0: a scaled term was too wide for the split (the caller
-// reruns the int64 kernels, rt_gemm_gpu); bit 1: a dlogit outside int32 (the caller raises).
+// ihead_bwd's two products (kinds 2 and 3 of rt_gemm_job: scaled int64 A, int8 / int64 B; C dense,
+// ldc = N) with the float-split kernels of tern/metal/ihead.metal, in one command buffer. K is split
+// over threadgroups when the output alone has too few tiles to fill the GPU (dh: T x D with D ~ 128),
+// the partial sums going to a scratch buffer and summed by head_sum. Returns -1 without a GPU, else
+// the kernels' flags: 0 done; bit 0: a scaled term was too wide for the split (the caller reruns the
+// int64 kernels, rt_gemm_gpu); bit 1: a dlogit outside int32 (the caller raises).
+static id<MTLBuffer> head_parts;
 int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
     if (!metal_ready()) return -1;
     for (int i = 0; i < n; i++)
-        if (jobs[i].M >= ((int64_t)1 << 31) || jobs[i].N >= ((int64_t)1 << 31) || jobs[i].K >= ((int64_t)1 << 31))
+        if (jobs[i].M >= ((int64_t)1 << 31) || jobs[i].N >= ((int64_t)1 << 31) || jobs[i].K >= ((int64_t)1 << 31) ||
+            jobs[i].ldc != jobs[i].N || n > 8)
             rt_error("gemm: matrix too large for the GPU kernel");
     @autoreleasepool {
         int64_t t0 = now_ns();
         head_flag = grow(head_flag, 4, MTLResourceStorageModeShared);
         *(volatile uint32_t *)head_flag.contents = 0;
+        int64_t splits[8], part_off[8], parts = 0;
+        for (int i = 0; i < n; i++) {
+            const rt_gemm_job *j = &jobs[i];
+            int64_t tiles = ((j->M + 31) / 32) * ((j->N + 127) / 128), slices = (j->K + 15) / 16;
+            int64_t z = (1024 + tiles - 1) / tiles;  // ~1024 threadgroups, at least 32 slices each
+            if (z > slices / 32) z = slices / 32;
+            if (j->M * j->N >= ((int64_t)1 << 31)) z = 1;
+            splits[i] = z < 1 ? 1 : z;
+            part_off[i] = parts;
+            if (splits[i] > 1) parts += splits[i] * j->M * j->N;
+        }
+        if (parts) head_parts = grow(head_parts, sizeof(int64_t) * (size_t)parts, MTLResourceStorageModePrivate);
         id<MTLCommandBuffer> cb = [queue commandBuffer];
-        for (int i = 0; i < n; i++)
-            if (jobs[i].M && jobs[i].N) encode_gemm_pso(cb, &jobs[i], head_pso[jobs[i].kind == 2 ? 3 : 4], head_flag);
+        for (int i = 0; i < n; i++) {
+            const rt_gemm_job *j = &jobs[i];
+            if (!j->M || !j->N) continue;
+            NSUInteger ao, bo, co, so;
+            id<MTLBuffer> ab = view(j->A, sizeof(int64_t) * (size_t)j->a_n, &ao);
+            id<MTLBuffer> bb = view(j->B, (j->kind == 2 ? 1 : sizeof(int64_t)) * (size_t)j->b_n, &bo);
+            id<MTLBuffer> cbuf = view(j->C, sizeof(int64_t) * (size_t)j->c_n, &co);
+            id<MTLBuffer> sb = view(j->S, sizeof(int64_t) * (size_t)j->s_n, &so);
+            int64_t z = splits[i], kc = ((j->K + 15) / 16 + z - 1) / z * 16;
+            struct { uint32_t M, N, K, kc; uint64_t sam, sak, sbk, sbn, ldc, cz; } p = {
+                (uint32_t)j->M, (uint32_t)j->N, (uint32_t)j->K, (uint32_t)kc,
+                (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc,
+                z > 1 ? (uint64_t)(j->M * j->N) : 0};
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:head_pso[j->kind == 2 ? 3 : 4]];
+            [enc setBuffer:ab offset:ao atIndex:0];
+            [enc setBuffer:bb offset:bo atIndex:1];
+            if (z > 1) [enc setBuffer:head_parts offset:sizeof(int64_t) * (size_t)part_off[i] atIndex:2];
+            else [enc setBuffer:cbuf offset:co atIndex:2];
+            [enc setBytes:&p length:sizeof p atIndex:3];
+            [enc setBuffer:sb offset:so atIndex:4];
+            [enc setBuffer:head_flag offset:0 atIndex:5];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)((j->N + 127) / 128), (NSUInteger)((j->M + 31) / 32), (NSUInteger)z)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+            if (z > 1) {
+                uint32_t q[2] = {(uint32_t)(j->M * j->N), (uint32_t)z};
+                enc = [cb computeCommandEncoder];
+                [enc setComputePipelineState:head_pso[5]];
+                [enc setBuffer:head_parts offset:sizeof(int64_t) * (size_t)part_off[i] atIndex:0];
+                [enc setBuffer:cbuf offset:co atIndex:1];
+                [enc setBytes:q length:sizeof q atIndex:2];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)(j->M * j->N), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                [enc endEncoding];
+            }
+        }
         run(cb, "ihead_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }

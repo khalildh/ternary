@@ -5,6 +5,8 @@
 #   mode 1: one dominant activation per row (int8 extremes +-127, large units a), targets
 #           alternating between 0 and V - 1 (with a model whose embedding scales are huge, the
 #           logits saturate at int32 and ihead_bwd's terms exceed the GPU's split range)
+#   mode 2: every activation of a row +127 or -127, targets as mode 1 (with embedding rows of
+#           +127 / -128 and D > 1024: head dot products beyond 2^24)
 let argv = args()
 fn num(s) {
     let n = 0
@@ -26,17 +28,32 @@ fn rnd(i, salt, lim) {
     return m  # 0..lim
 }
 
+fn mod(a, n) {  # 0..n-1 (% is the balanced remainder)
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
 let x = ints_zeros(N * D)
 if mode == 0 {
     parallel for i in 0..N * D { x[i] = rnd(i, 1, 6000000) - 3000000 }
 } else {
-    parallel for i in 0..N * D {
-        let t = i / D
-        let c = i - t * D
-        let v = rnd(i, 2, 2000) - 1000
-        if c == t % D { v = 1000000000 }
-        if c == (t + 3) % D { v = 0 - 900000000 }
-        x[i] = v
+    let t = 0
+    while t < N {
+        let c = 0
+        while c < D {
+            let v = rnd(t * D + c, 2, 2000) - 1000
+            if mode == 2 {
+                v = 3000000
+                if mod(t, 2) == 1 { v = 0 - 3000000 }  # every q of a row +127 or -127
+            } else {
+                if c == mod(t, D) { v = 1000000000 }
+                if c == mod(t + 3, D) { v = 0 - 900000000 }
+            }
+            x[t * D + c] = v
+            c = c + 1
+        }
+        t = t + 1
     }
 }
 let hf = inorm_seq(x, M.norm)
@@ -48,7 +65,7 @@ if mode == 0 {
 } else {
     parallel for t in 0..N {
         let v = 0
-        if t % 2 == 1 { v = V - 1 }
+        if mod(t, 2) == 1 { v = V - 1 }
         tgt[t] = v
     }
 }

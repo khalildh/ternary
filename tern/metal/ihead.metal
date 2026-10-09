@@ -98,59 +98,65 @@ kernel void head_logits(device const long *Q [[buffer(0)]],
                         device OUT *L [[buffer(4)]],
                         constant head_params &p [[buffer(5)]],
                         uint2 tg [[threadgroup_position_in_grid]],
-                        uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float As[BK][BM + 1];
-    threadgroup float Bs[BK][BN + 1];
-    const uint m0 = tg.y * BM, n0 = tg.x * BN;
-    const uint tm = tid / 16, tn = tid % 16;  // this thread: tokens m0 + tm + 16 i, vocab rows n0 + tn + 16 j
-    // float multiply-adds of int8 values (the GPU's fast path; its integer multiply is slower):
-    // exact while every partial sum is an integer below 2^24 in magnitude, i.e. for up to
-    // 2^24 / 128^2 = 1024 terms: flushed into the int32 sums every 64 slices of 16
-    int acc[4][4];
-    float f[4][4];
-    for (uint i = 0; i < 4; i++)
-        for (uint j = 0; j < 4; j++) acc[i][j] = 0, f[i][j] = 0;
+                        uint tid [[thread_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]],
+                        uint sg [[simdgroup_index_in_threadgroup]]) {
+    // 8 x 8 float matrix multiply-adds of the int8 values: exact while every partial sum is an
+    // integer below 2^24 in magnitude, i.e. for up to 2^24 / (127 128) > 1024 terms (q is checked
+    // to [-127, 127]): spilled to `F` and added into the int32 sums every 64 slices of 16 and at the
+    // end. Each simdgroup owns a 16 x 32 region (2 x 4 blocks); lane l reads row q, column l of it.
+    threadgroup float As[BM][BK], Bs[BK][BN], F[8][16 * 32];
+    const uint m0 = tg.y * BM, n0 = tg.x * BN, sm = (sg / 2) * 16, sn = (sg % 2) * 32;
+    int acc[16];
+    for (uint q = 0; q < 16; q++) acc[q] = 0;
+    simdgroup_float8x8 c[2][4], a[2], b[4];
+    for (uint mi = 0; mi < 2; mi++)
+        for (uint ni = 0; ni < 4; ni++) c[mi][ni] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
     for (uint k0 = 0, slice = 0; k0 < p.D; k0 += BK, slice++) {
         for (uint e = tid; e < BK * BM; e += NT) {
             uint kk = e % BK, mm = e / BK, m = m0 + mm, k = k0 + kk;
-            As[kk][mm] = (m < p.N && k < p.D) ? float(char(Q[(ulong)m * p.D + k])) : 0.0f;
+            As[mm][kk] = (m < p.N && k < p.D) ? float(char(Q[(ulong)m * p.D + k])) : 0.0f;
         }
         for (uint e = tid; e < BK * BN; e += NT) {
             uint kk = e % BK, nn = e / BK, n = n0 + nn, k = k0 + kk;
             Bs[kk][nn] = (n < p.V && k < p.D) ? float(E[(ulong)n * p.D + k]) : 0.0f;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint kk = 0; kk < BK; kk++) {
-            float a[4], b[4];
-            for (uint i = 0; i < 4; i++) a[i] = As[kk][tm + 16 * i];
-            for (uint j = 0; j < 4; j++) b[j] = Bs[kk][tn + 16 * j];
-            for (uint i = 0; i < 4; i++)
-                for (uint j = 0; j < 4; j++) f[i][j] = fma(a[i], b[j], f[i][j]);
+        for (uint k8 = 0; k8 < BK; k8 += 8) {
+            for (uint mi = 0; mi < 2; mi++) simdgroup_load(a[mi], &As[sm + 8 * mi][k8], BK);
+            for (uint ni = 0; ni < 4; ni++) simdgroup_load(b[ni], &Bs[k8][sn + 8 * ni], BN);
+            for (uint mi = 0; mi < 2; mi++)
+                for (uint ni = 0; ni < 4; ni++) simdgroup_multiply_accumulate(c[mi][ni], a[mi], b[ni], c[mi][ni]);
+        }
+        if (slice % 64 == 63 || k0 + BK >= p.D) {
+            for (uint mi = 0; mi < 2; mi++)
+                for (uint ni = 0; ni < 4; ni++) {
+                    simdgroup_store(c[mi][ni], &F[sg][8 * mi * 32 + 8 * ni], 32);
+                    c[mi][ni] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint q = 0; q < 16; q++) acc[q] += int(F[sg][q * 32 + lane]);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (slice % 64 == 63 || k0 + BK >= p.D)
-            for (uint i = 0; i < 4; i++)
-                for (uint j = 0; j < 4; j++) acc[i][j] += int(f[i][j]), f[i][j] = 0;
     }
-    for (uint i = 0; i < 4; i++) {
-        uint m = m0 + tm + 16 * i;
-        if (m >= p.N) continue;
-        long a = A[m];
-        for (uint j = 0; j < 4; j++) {
-            uint n = n0 + tn + 16 * j;
-            if (n >= p.V) continue;
-            long k = rshr(Es[n] * a, 24);
-            L[(ulong)m * p.V + n] = OUT(clamp(rshr(long(acc[i][j]) * k, 16), -2147483648L, 2147483647L));
-        }
+    uint n = n0 + sn + lane;
+    if (n >= p.V) return;
+    long es = Es[n];
+    for (uint q = 0; q < 16; q++) {
+        uint m = m0 + sm + q;
+        if (m >= p.N) break;
+        long k = rshr(es * A[m], 24);
+        L[(ulong)m * p.V + n] = OUT(clamp(rshr(long(acc[q]) * k, 16), -2147483648L, 2147483647L));
     }
 }
 
 template [[host_name("head_logits_i32")]] kernel void head_logits<int>(
     device const long *, device const char *, device const long *, device const long *, device int *,
-    constant head_params &, uint2, uint);
+    constant head_params &, uint2, uint, uint, uint);
 template [[host_name("head_logits_i64")]] kernel void head_logits<long>(
     device const long *, device const char *, device const long *, device const long *, device long *,
-    constant head_params &, uint2, uint);
+    constant head_params &, uint2, uint, uint, uint);
 
 // ---- the cross-entropy of one row per threadgroup
 
@@ -205,98 +211,115 @@ kernel void head_loss(device const int *L [[buffer(0)]],
 // The CPU (and igemm.metal's gemm_s / gemm_s_b8) sums the int64 products u b in int64. Here each
 // u with |u| < 2^38 is split into three 13-bit pieces, u = u2 2^26 + u1 2^13 + u0 with u0, u1 in
 // [0, 2^13) and u2 in [-2^12, 2^12), and the products of the pieces with the int8 b are summed in
-// float over K slices of 16: every partial sum is an integer below 16 2^13 2^7 = 2^24 in
-// magnitude, so float is exact (and its multiply-add is the GPU's fastest instruction; its 64-bit
-// integer multiply is emulated, its 32-bit one slower). Per slice the three exact sums, as
-// integers, are added to int64 accumulators as s2 2^26 + s1 2^13 + s0 = sum u b: C is the CPU's
-// int64 sum (integer addition is associative). A u outside that range sets bit 0 of `flag` (the
-// host reruns the int64 kernels); a dlogit outside (-2^31, 2^31) sets bit 1 (the host raises
-// ihead_bwd's range error). B must be int8-valued (E is int8; the host checks q).
+// float (8 x 8 simdgroup matrix multiply-adds) over K slices of 16: every partial sum is an
+// integer below 16 2^13 2^7 = 2^24 in magnitude, whatever the order, so float is exact (and the
+// GPU's fastest path; its 64-bit integer multiply is emulated, its 32-bit one slower). Per slice
+// the three exact sums, as integers, are added to int64 accumulators as s2 2^26 + s1 2^13 + s0 =
+// sum u b (through threadgroup memory: lane l keeps column l of its simdgroup's 16 x 32 region), so
+// C is the CPU's int64 sum (integer addition is associative). A u outside that range sets bit 0 of
+// `flag` (the host reruns the int64 kernels); a dlogit outside (-2^31, 2^31) sets bit 1 (the host
+// raises ihead_bwd's range error). B must be int8-valued (E is int8; the host checks q). The
+// matrix unit does round like float beyond 2^24 (tests/test_gpu_training.py catches a missing
+// flush of the forward's sums), so these bounds are what makes it exact.
 
-struct gemm_params {
-    uint M, N, K;
-    uint pad;
-    ulong sam, sak, sbk, sbn, ldc;
+// as igemm.metal's gemm_params, plus the split of K: threadgroup z sums k in [z kc, (z + 1) kc)
+// into C + z cz (partial products, summed by head_sum; cz = 0 when unsplit)
+struct bwd_params {
+    uint M, N, K, kc;
+    ulong sam, sak, sbk, sbn, ldc, cz;
 };
 
 constant constexpr long U_LIM = 1L << 38, DL_LIM = 1L << 31;
+constant constexpr uint BMB = 32, BNB = 128;  // output tiles: all of D = 128 at once (A is prepared once per column tile)
 
 template <typename TB>
 kernel void head_bwd(device const long *A [[buffer(0)]],
                      device const TB *B [[buffer(1)]],
                      device long *C [[buffer(2)]],
-                     constant gemm_params &p [[buffer(3)]],
+                     constant bwd_params &p [[buffer(3)]],
                      device const long *S [[buffer(4)]],
                      device atomic_uint *flag [[buffer(5)]],
-                     uint2 tg [[threadgroup_position_in_grid]],
-                     uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float A0[BK][BM + 1], A1[BK][BM + 1], A2[BK][BM + 1], Bs[BK][BN + 1];
-    const uint m0 = tg.y * BM, n0 = tg.x * BN;
-    const uint tm = tid / 16, tn = tid % 16;
-    long acc[4][4];
-    for (uint i = 0; i < 4; i++)
-        for (uint j = 0; j < 4; j++) acc[i][j] = 0;
+                     uint3 tg [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]],
+                     uint sg [[simdgroup_index_in_threadgroup]]) {
+    // A's three pieces as [m][k], B as [k][n]; per simdgroup a 16 x 32 output region (2 x 4 blocks of
+    // 8 x 8), whose float sums are spilled to `F` once per slice and added into int64 per lane
+    threadgroup float Ap[3][BMB][BK], Bs[BK][BNB], F[8][16 * 32];
+    const uint kb = tg.z * p.kc, ke = min(p.K, kb + p.kc);
+    C += tg.z * p.cz;
+    const uint m0 = tg.y * BMB, n0 = tg.x * BNB, sm = (sg / 4) * 16, sn = (sg % 4) * 32;
+    long acc[16];  // this lane: rows sm + q (q < 16), column sn + lane
+    for (uint q = 0; q < 16; q++) acc[q] = 0;
     const bool a_kfast = p.sak == 1, b_kfast = p.sbk == 1;
     uint bad = 0;
-    for (uint k0 = 0; k0 < p.K; k0 += BK) {
-        for (uint e = tid; e < BK * BM; e += NT) {
+    for (uint k0 = kb; k0 < ke; k0 += BK) {
+        for (uint e = tid; e < BK * BMB; e += NT) {
             uint kk, mm;
             if (a_kfast) kk = e % BK, mm = e / BK;
-            else mm = e % BM, kk = e / BM;
+            else mm = e % BMB, kk = e / BMB;
             uint m = m0 + mm, k = k0 + kk;
             long u = 0;
-            if (m < p.M && k < p.K) {
+            if (m < p.M && k < ke) {
                 long x = A[(ulong)m * p.sam + (ulong)k * p.sak];
                 if (x <= -DL_LIM || x >= DL_LIM) bad |= 2;
                 u = (x * S[k] + 32768) >> 16;
                 if (u < -U_LIM || u >= U_LIM) bad |= 1;
             }
-            A0[kk][mm] = float(u & 8191);
-            A1[kk][mm] = float((u >> 13) & 8191);
-            A2[kk][mm] = float(u >> 26);
+            Ap[0][mm][kk] = float(u & 8191);
+            Ap[1][mm][kk] = float((u >> 13) & 8191);
+            Ap[2][mm][kk] = float(u >> 26);
         }
-        for (uint e = tid; e < BK * BN; e += NT) {
+        for (uint e = tid; e < BK * BNB; e += NT) {
             uint kk, nn;
             if (b_kfast) kk = e % BK, nn = e / BK;
-            else nn = e % BN, kk = e / BN;
+            else nn = e % BNB, kk = e / BNB;
             uint n = n0 + nn, k = k0 + kk;
-            Bs[kk][nn] = (n < p.N && k < p.K) ? float(B[(ulong)k * p.sbk + (ulong)n * p.sbn]) : 0.0f;
+            Bs[kk][nn] = (n < p.N && k < ke) ? float(B[(ulong)k * p.sbk + (ulong)n * p.sbn]) : 0.0f;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float s0[4][4], s1[4][4], s2[4][4];
-        for (uint i = 0; i < 4; i++)
-            for (uint j = 0; j < 4; j++) s0[i][j] = 0, s1[i][j] = 0, s2[i][j] = 0;
-        for (uint kk = 0; kk < BK; kk++) {
-            float a0[4], a1[4], a2[4], b[4];
-            for (uint i = 0; i < 4; i++)
-                a0[i] = A0[kk][tm + 16 * i], a1[i] = A1[kk][tm + 16 * i], a2[i] = A2[kk][tm + 16 * i];
-            for (uint j = 0; j < 4; j++) b[j] = Bs[kk][tn + 16 * j];
-            for (uint i = 0; i < 4; i++)
-                for (uint j = 0; j < 4; j++) {
-                    s0[i][j] = fma(a0[i], b[j], s0[i][j]);
-                    s1[i][j] = fma(a1[i], b[j], s1[i][j]);
-                    s2[i][j] = fma(a2[i], b[j], s2[i][j]);
-                }
+        for (uint pc = 0; pc < 3; pc++) {
+            simdgroup_float8x8 c[2][4], a[2], b[4];
+            for (uint mi = 0; mi < 2; mi++)
+                for (uint ni = 0; ni < 4; ni++) c[mi][ni] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            for (uint k8 = 0; k8 < BK; k8 += 8) {
+                for (uint mi = 0; mi < 2; mi++) simdgroup_load(a[mi], &Ap[pc][sm + 8 * mi][k8], BK);
+                for (uint ni = 0; ni < 4; ni++) simdgroup_load(b[ni], &Bs[k8][sn + 8 * ni], BNB);
+                for (uint mi = 0; mi < 2; mi++)
+                    for (uint ni = 0; ni < 4; ni++) simdgroup_multiply_accumulate(c[mi][ni], a[mi], b[ni], c[mi][ni]);
+            }
+            for (uint mi = 0; mi < 2; mi++)
+                for (uint ni = 0; ni < 4; ni++) simdgroup_store(c[mi][ni], &F[sg][8 * mi * 32 + 8 * ni], 32);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            const long w = pc == 0 ? 1 : pc == 1 ? 8192 : 67108864;
+            for (uint q = 0; q < 16; q++) acc[q] += long(int(F[sg][q * 32 + lane])) * w;
+            simdgroup_barrier(mem_flags::mem_threadgroup);
         }
-        for (uint i = 0; i < 4; i++)
-            for (uint j = 0; j < 4; j++)
-                acc[i][j] += long(int(s2[i][j])) * 67108864 + long(int(s1[i][j])) * 8192 + long(int(s0[i][j]));
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (bad) atomic_fetch_or_explicit(flag, bad, memory_order_relaxed);
-    for (uint i = 0; i < 4; i++) {
-        uint m = m0 + tm + 16 * i;
-        if (m >= p.M) continue;
-        for (uint j = 0; j < 4; j++) {
-            uint n = n0 + tn + 16 * j;
-            if (n < p.N) C[(ulong)m * p.ldc + n] = acc[i][j];
+    uint n = n0 + sn + lane;
+    if (n < p.N)
+        for (uint q = 0; q < 16; q++) {
+            uint m = m0 + sm + q;
+            if (m < p.M) C[(ulong)m * p.ldc + n] = acc[q];
         }
-    }
 }
 
 template [[host_name("head_bwd_b8")]] kernel void head_bwd<char>(device const long *, device const char *, device long *,
-                                                                 constant gemm_params &, device const long *,
-                                                                 device atomic_uint *, uint2, uint);
+                                                                 constant bwd_params &, device const long *,
+                                                                 device atomic_uint *, uint3, uint, uint, uint);
 template [[host_name("head_bwd_b64")]] kernel void head_bwd<long>(device const long *, device const long *, device long *,
-                                                                  constant gemm_params &, device const long *,
-                                                                  device atomic_uint *, uint2, uint);
+                                                                  constant bwd_params &, device const long *,
+                                                                  device atomic_uint *, uint3, uint, uint, uint);
+
+// C[i] = sum over the splits z of P[z n + i] (int64, wrapping like the CPU's sums)
+kernel void head_sum(device const long *P [[buffer(0)]],
+                     device long *C [[buffer(1)]],
+                     constant uint2 &p [[buffer(2)]],  // n, splits
+                     uint i [[thread_position_in_grid]]) {
+    if (i >= p.x) return;
+    long s = 0;
+    for (uint z = 0; z < p.y; z++) s += P[(ulong)z * p.x + i];
+    C[i] = s;
+}

@@ -217,9 +217,12 @@ def test_attention_kernels_bit_exact(attn_exe, shape):
 # ihead_seq) and ihead_bwd (the float-split products) on awkward shapes (vocab 40, 67, 131; N not a
 # multiple of the 64-row tiles), and on edge values: int8 extremes, targets 0 and V - 1, and with
 # embedding scales 2^18 times larger, logits saturated at int32 and ihead_bwd's terms beyond the
-# split range (its int64 fallback). TERN_DEVICE=gpu == auto == cpu == the interpreter.
+# split range (its int64 fallback); D > 1024 with head dot products beyond 2^24 (the float sums are
+# flushed into int32 mid-row). TERN_DEVICE=gpu == auto == cpu == the interpreter.
 HEAD_SHAPES = [((40, 64, 4, 176), 5, 0), ((67, 40, 4, 52), 77, 0), ((131, 24, 2, 70), 130, 0), ((67, 40, 4, 52), 77, 1),
-               ((131, 24, 2, 70), 64, 1), ((40, 64, 4, 176), 130, 2), ((131, 24, 2, 70), 77, 2)]
+               ((131, 24, 2, 70), 64, 1), ((40, 64, 4, 176), 130, 2), ((131, 24, 2, 70), 77, 2),
+               ((67, 1056, 8, 64), 70, 0), ((131, 1056, 8, 64), 33, 3),  # D > 1024: float sums flushed mid-row
+               ((67, 40, 4, 52), 77, 4)]  # ihead_bwd's terms near the top of the split range (~2^37)
 
 
 @pytest.fixture(scope="module")
@@ -236,8 +239,14 @@ def test_head_loss_kernels_bit_exact(head_exe, tmp_path, dims, N, mode):
     m = I.init_model(vocab, dim, 1, heads, ffn, seed=N)
     if mode == 2:
         m["embed.scale"] = m["embed.scale"] << 18
+    if mode == 4:
+        m["embed.scale"] = m["embed.scale"] << 7
+    if mode == 3:  # with rows of +-127 activations: |dot products| > 2^24 with odd partial sums
+        m["embed.q"][0] = np.where(np.arange(dim) % 8 == 0, 127, 126)
+        m["embed.q"][1] = -128
+        m["embed.scale"][:2] = 1 << 25  # logits ~ 4 dot: unsaturated, every unit of dot visible
     np.savez(tmp_path / "m.npz", **m)
-    args = (tmp_path / "m.npz", N, min(mode, 1))
+    args = (tmp_path / "m.npz", N, {0: 0, 1: 1, 2: 1, 3: 2, 4: 1}[mode])
     cpu, _ = run(head_exe, *args, TERN_DEVICE="cpu")
     gpu, log = run(head_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
     assert gpu == cpu and cpu.count("\n") == 10, cpu
