@@ -311,6 +311,6 @@ def test_hints():
         return check_source(src)[0].hint
     assert "stands for whatever type the caller passes" in hint("fn id[a](x: a) -> a { return 1 }\n")
     assert "must work for every type" in hint("fn inc[a](x: a) -> a { return x + 1 }\n")
-    assert "strings can't be combined" in hint('let x: int = "s"\n')
+    assert "strings and numbers don't mix" in hint('let x: int = "s"\n')
     assert "fn f[t](x: t)" in hint("let x: t = 1\n")
     assert "extern boundary" in hint("let x: float32 = 1.0\n")

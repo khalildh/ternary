@@ -14,7 +14,7 @@ import json
 import sys
 from pathlib import Path
 
-from .diagnostics import Diagnostic, check_source, render
+from .diagnostics import Diagnostic, check_source, read_source, render
 
 
 def main(argv=None):
@@ -45,7 +45,7 @@ def main(argv=None):
     else:
         for name, src, diags in results:
             for d in diags:
-                print(render(d, Path(d.file).read_text(), d.file) if d.file else render(d, src, name))
+                print(render(d, read_source(d.file), d.file) if d.file else render(d, src, name))
             if not any(d.severity == "error" for d in diags):
                 print(f"{name}: ok")
     return 1 if failed else 0

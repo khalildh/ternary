@@ -60,7 +60,7 @@ let seen = match tvec_any(tvec(['0', '-'])) { true => "yes", false => "no", unkn
 
 Builtins: `print`, `tern(x)` (to `0t` text), `sign(x)` (int → trit), `int(t)` (trit → -1/0/1, float → nearest int; not defined on logic), `logic(t)` (trit → logic), `trit(l)` (logic → trit), `float(n)`, `len`, `push`, `abs`, `min`, `max` (int or float), `INT_MAX`, `ints_zeros(n)` / `floats_zeros(n)` (an int / float vector of n zeros); and the [standard library](#standard-library) below.
 
-Element assignment `a[i] = v` works on lists, int vectors (`ints`, v must be an int) and float vectors (`floats`, v must be a float), with the same index rules and message as reading (`index 5 out of range for length 3`). The array, the index and the value are evaluated in that order, then the index is checked. tvec values stay immutable (`t[i] = ...` is an error). Compiled code calls `rt_list_set` / `rt_ints_set` / `rt_fvec_set` in `tern/rt_par.c`; float vectors can also be indexed in compiled code now.
+Element assignment `a[i] = v` works on lists, int vectors (`ints`, v must be an int) and float vectors (`floats`, v must be a float), with the same index rules and message as reading (`index 5 out of range for length 3`). The array, the index and the value are evaluated in that order, then the index is checked. On a tvec variable, `v[i] = t` has value semantics instead (see "Packed trit vectors"). Slices `a[lo..hi]` (lists, ints, floats, tvecs, strings) are half-open, bounds-checked (`0 <= lo <= hi <= len`) and always a new value (a shallow copy for lists; string slices are in bytes and must fall on UTF-8 character boundaries, like `substr`); compiled: `rt_list_slice` / `rt_ints_slice` / `rt_fvec_slice` (rt_par.c), `rt_tvec_slice`, `rt_str_slice`. Compiled code calls `rt_list_set` / `rt_ints_set` / `rt_fvec_set` in `tern/rt_par.c`; float vectors can also be indexed in compiled code now.
 
 ## Data-parallel loops: `parallel for`
 
@@ -165,7 +165,7 @@ Not yet: assigning another module's global from outside it, re-exports, `import 
 
 ## Standard library
 
-Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path). Where failure is an expected outcome there is a non-failing **`try_` variant** returning a `Result` (`Err(message)`, the same message the failing builtin reports) or an `Option` (see "Recoverable errors" below); the failing builtins stay for scripts where an error should just stop the program.
+Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except the string functions `split` ... `try_find`, written in tern: "Standard library written in tern" below); `tests/test_stdlib.py` checks that both give the same output and exit code. Errors are tern runtime errors (exit code 1; file errors name the path). Where failure is an expected outcome there is a non-failing **`try_` variant** returning a `Result` (`Err(message)`, the same message the failing builtin reports) or an `Option` (see "Recoverable errors" below); the failing builtins stay for scripts where an error should just stop the program.
 
 **Program arguments, environment, exit.**
 
@@ -183,7 +183,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 | `== != < <= > >=`, `<=>` | logic / trit; bytewise order, which for UTF-8 is code point order |
 | `len(s)`, `s[i]` | length in bytes; byte at i (`0 <= i < len`, else an error) |
 | `substr(s, start, end)` | bytes `[start, end)`; `0 <= start <= end <= len`, both on character boundaries |
-| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal) |
+| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal, records, sum values, tuples) |
 | `format(template, args...)` | each `{}` is replaced by the next argument's `str()` text; `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors |
 | `split(s, sep)` | list of str, like Python's `s.split(sep)` (`split("", ",")` is `[""]`); an empty sep is an error |
 | `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
@@ -223,7 +223,20 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c`; `tests/
 
 **Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
 
+**Lists and errors.** `pop(l)` removes and returns the last item (an empty list is an error; compiled, `rt_list_pop` clears the freed slot so the collector does not keep its object alive). The prelude reports its errors (asserts, `slice` bounds) with `panic(msg)`. `str(x)` / `format` also take records, sum values and tuples (compiled: their print helper through `rt_show_via`).
+
 Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). String operations scan with `strlen`, so `s[i]` in a loop over a long string is quadratic.
+
+## Prelude library: sorting, collections, asserts; `tern.test`
+
+`tern/std/prelude.tern` is tern source appended to the prelude (`datatypes.PRELUDE`): sorting (`sort`, `sort_by`, `sort_key`, `sorted`, `sorted_by`, `is_sorted`, `cmp_then`, `reverse`, `reversed`, `binary_search`, `binary_search_by`, `lower_bound`), list utilities (`copy`, `slice`, `concat`, `extend`, `index_of`, `has`, `list_eq`, `min_of`, `max_of`, `sum`, `range`, `zip`, `map`, `filter`, `fold`), `type Deque[a]` (`deque_*`), `type Heap[a]` (`heap_*`) and the asserts. API and examples: docs/LANGUAGE.md sections 21–22.
+
+- **One algorithm, two implementations.** Sorting is a stable bottom-up merge sort (`_msort`: widths 1, 2, 4, ..., left run wins ties), the heap a binary heap (`_sift_up` / `_sift_down`). The compiler compiles the tern code. The interpreter runs the prelude as tern too, then replaces `_msort`, `_sift_up` and `_sift_down` with Python transcriptions (`Interpreter.merge_sort` / `sift_up` / `sift_down`) that call the comparator on the same pairs in the same order, so results agree even for equal keys and inconsistent comparators; `sort` / `sort_key` on ints, strings or NaN-free floats use Python's (stable) `list.sort`, which gives the same order since `<=>` is a total order there. Change one side, change the other (`tests/test_collections.py` compares them, and with Python references).
+- **Names.** Public prelude functions call only `_`-prefixed helpers and builtins, so a program's own `map` / `sort` (which replace the prelude's) never change another prelude function. The compiler includes the prelude functions a program uses, transitively (`with_prelude`).
+- **Positions.** Prelude code carries the file name `<prelude>`, and an error inside a prelude function is reported at the call that entered the prelude: the interpreter re-raises it there (`Interpreter.call`), compiled code leaves prelude call sites out of `_tern_pos_table` so `rt_error`'s frame walk passes them (`CodeGen.position_table`). Errors in a user callback (a comparator) keep their own position. So a failed `assert_eq` reads `4:10: assert_eq failed: Some(3) != Some(2)` in both.
+- **Deque** is a ring buffer in a record `{ buf: list[a], st: list[int] }` (`st` = [head, length]); when full it grows by appending a copy of `buf` to itself, which makes the wrapped part contiguous. Popped slots keep their value until overwritten (a list has no empty slot).
+
+**`tern.test`** (`tern/test.py`, also `python -m tern test`): discovers top-level `fn test_*()`, appends a dispatcher (`_tern_test_run`: for each name in `args()`, print a `@@tern-test start` marker, call the test, print a `pass` marker), and runs the file once with all selected tests as arguments, in the interpreter or as a native build. When a run dies inside a test (failed assert, runtime error, `exit`), that test is reported FAIL with the error and its output, and the program is run again with the remaining tests, so tests are isolated from each other's failures (not from shared state: top-level statements run once per run). `tests/test_tern_test_framework.py` checks the reports of both modes.
 
 ## Software numbers: tfloat, rational, decimal
 
@@ -304,6 +317,10 @@ The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.p
 
 `examples/train_forward_int.tern` runs B sequences of T tokens through the model at once (sequence tensors are flat `ints` of B·T rows) and keeps the activation tape for the backward pass, then the integer cross-entropy and its gradient p − onehot: `iembed_seq`, `inorm_seq` (→ `{q, a, rms}` per row), `ibitlinear_seq` (multi-core), `irope_seq`, `iattend_seq` (causal, → `{out, mx, sum}`), `iattn_probs` (recomputes the probabilities from the tape), `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `save_ragged`. Spec `tern/intref_train.py`, interpreter `tern/intops_train.py`, compiled `tern/rt_int_train.c`; tape layout, formats and memory: `docs/integer_training.md`. `uv run python -m phase0.check_train_forward_int` checks intref_train == interpreter == compiled on the 91M model, batched == token-by-token decode logits, and times batch shapes.
 
+### Training loop (float-free)
+
+`examples/train_int.tern` trains the integer model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary errors for every BitLinear's weight gradient and the integer trit update, the integer SR rule (`param_update`, docs/integer_params.md) for embedding / gains / scales (or the earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so `examples/forward_int.tern` generates from it. New builtins: `load_u16`, `u16_len`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec `tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
+
 ## Storage: 5 trits per byte (`.t5`)
 
 Trit tensors on disk use the brief's storage encoding (`tern/storage.py`): five trits per byte, 3^5 = 243 of 256 states, 1.6 bits per trit. Trits are flattened row-major and grouped by five; a group is a little-endian base-3 number with digit = trit + 1, so `byte = Σ (tᵢ+1)·3ⁱ` (first trit least significant; `byte − 121` is the balanced value). The tail is padded with 0-trits; bytes 243–255 are invalid.
@@ -316,7 +333,7 @@ A `.t5` file is a container of named tensors: magic `TRT5`, u16 version (1), u16
 
 ## Packed trit vectors: `tvec`
 
-A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 (+ = (1,0), 0 = (0,0), − = (0,1); (1,1) is never produced). Interpreted (`tern/tvec.py`, planes are Python-int bitsets) and compiled (`tern/rt_tvec.c`, NEON over 128 trits per instruction). Values are immutable.
+A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 (+ = (1,0), 0 = (0,0), − = (0,1); (1,1) is never produced). Interpreted (`tern/tvec.py`, planes are Python-int bitsets) and compiled (`tern/rt_tvec.c`, NEON over 128 trits per instruction). Compiled layout: one allocation holding the header (`len, p, n, unique`) and then each plane as ceil(len / 64) 64-bit words (at least one), padding bits zero; kernels run NEON over word pairs and scalar 64-bit code on an odd last word, so a 64-trit vector is 48 bytes (64 after the collector's rounding; it was 112 with planes padded to 128 trits in separate blocks) and long vectors are as fast as before. The block holds no pointers except into itself, so it is allocated atomic (never scanned); `-v` gets its own scanned header pointing at v's planes. tvecs are values: element assignment rebinds the variable (see below).
 
 | builtin / op | result |
 |---|---|
@@ -333,7 +350,14 @@ A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 
 | `tvec_dot(a, b)` | the int dot product sum a[i]·b[i] of equal-length vectors: popcount(a.p & b.p) + popcount(a.n & b.n) − popcount(a.p & b.n) − popcount(a.n & b.p), NEON `cnt` per 128 trits, no multiplies (`examples/algorithms/similarity_search.tern`) |
 | `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector as logic (they are truth reductions; `true` / `false` for an empty vector). Elements stay trits: `v[i]`, `tvec_get`, `tvec_list`, `tvec_count(v, t)` and `tvec([...])` use trits |
 
+| `v[lo..hi]` | a new tvec of trits lo ≤ i < hi; `0 <= lo <= hi <= len` (else "slice 2..5 out of range for length 4"), empty allowed. Compiled: each plane is shifted right by lo, two 64-bit words per NEON `USHL` pair (`(w[k] >> s) \| (w[k+1] << (64 - s))`, the shift by 64 giving 0 so word-aligned slices need no branch), then the tail past the new length is masked |
+| `v[i] = t` | rebinds the variable v (value semantics, below) |
+
 Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40:+0-+000...0>`; more than 64 trits print the first 64 followed by `...`.
+
+**Element assignment: value semantics, copy-on-write.** tvecs are values: `v[i] = t` means `v = <v with trit i replaced>` and never changes another variable, a list element or a caller's argument, even one that shares v's bit planes (`-v` swaps plane pointers). The interpreter does exactly that (a new `TVec`, the variable rebound). It must be a plain variable (`xs[0][1] = '+'` is an error "tvec element assignment needs a variable"), and it is not allowed in a `parallel for` body. Compiled code avoids the copy per write with a `unique` word in `tvec_t`: `rt_tvec_set(v, i, t)` copies the planes unless `unique` is set, sets it on the copy, writes the trit and returns the tvec, which the compiler stores back into v's slot (register, stack, global or closure box). `unique` means "this variable's cell holds the only reference to this tvec and its planes". Only `rt_tvec_set` sets it, and the compiler clears it (`str xzr, [x0, #24]`) on every load of an element-assignment target variable that may keep a reference: `let w = v`, `-v`, arguments, returns, list elements, `match` subjects (a closure that captures v shares its cell, a heap box, so it needs nothing). Loads that only read (`v[i]`, `v[a..b]`, `& \| == != rot`, `len`, `print`, `tvec_*` builtins) don't clear it (`tvec_borrows` in compiler.py). So a loop that fills a tvec copies once and then writes in place; taking an alias mid-loop costs one more copy at the next write.
+
+**No ordering.** `<`, `<=`, `<=>` stay errors: trit 0 is the least significant digit (`tvec_int`), so a lexicographic order from index 0 contradicts the numeric order of the same digits, and neither is obviously "the" order; use `tvec_int(a) <=> tvec_int(b)` (≤ 40 trits) or an explicit loop.
 
 ## Memory: garbage collection (compiled)
 
@@ -348,6 +372,8 @@ Runtime code (rt.c, rt_tvec.c, and new runtimes such as number types) allocates 
 | `void *rt_alloc_atomic_zeroed(size_t n)` | zeroed, never scanned |
 
 Memory from `malloc` is not scanned: a malloc'd block must never be the only reference to a collected object. Pointer-free runtime caches (matvec scratch, RoPE tables) and model weights (`load_model`'s trit tables and embedding, loaded once) stay malloc'd. `TERN_GC_STRESS=1` collects on every allocation (for testing); `TERN_GC_STATS=1` prints collection counts and the heap high-water mark at exit. The interpreter relies on Python's memory management.
+
+**Per-thread allocation caches.** A single-threaded program allocates straight from the global per-class free lists, without locks or atomics (the common case is inlined into `rt_alloc`). Once a task has been spawned, every mutator thread has its own cache: per size class (scanned / atomic), a free list of slots that belong to it alone. A small allocation pops that list: no lock, no atomic, no bitmap write; only a relaxed load of `rt_gc_stop`, so allocating code still stops promptly for a collection. When the list is empty the thread takes the heap lock and refills it with a whole page: the next page the last sweep left partly free (the sweep threads each such page's dead slots into a list of its own and queues the page per class) or a fresh one. The page's list becomes the cache and all of its allocation bits are set with a few word writes (every slot is either in use or on that list), so no other thread can hand those slots out and the critical section is O(1) per page (e.g. 1024 allocations of the 16-byte class, 341 of 48 bytes). Large objects (over 8 KB) are allocated globally under the lock, as before. Bytes handed out from a cache are counted in a per-thread counter that is merged into the global count (which triggers collections) on every slow-path allocation, so the trigger sees allocation at most a page late per thread and class; with several threads the minimum heap target is 8 MB per thread (up to 64 MB), which cuts the number of stop-the-world pauses. A collection is still stop-the-world: before marking, the collector empties every thread's cache, clearing the allocation bits of the cached slots, so they are free (not counted live, a stale pointer to one cannot retain it, and a page whose slots were all cached is freed whole), and the sweep rebuilds the free lists; a thread that exits gives its cache back to the global free lists. Under `TERN_GC_STRESS=1` every allocation takes the slow path and collects, and a refill takes two slots, so each collection also empties a non-empty cache (a missed flush is caught by the stress tests). Measured with 10 tasks building lists, strings and records: 8x the throughput of the global-lock allocator. Not GC: `str(int)` / `str(float)` go through `snprintf`, which takes a process-wide libc locale lock, so tasks formatting numbers in a hot loop still contend there.
 
 ## Training kernels: the BitLinear backward pass and the integer trit update
 
@@ -470,7 +496,7 @@ Messages from one sender arrive in the order sent; messages from different sende
 
 **"No message yet" is `unknown`.** `r.ok` is a logic value: `true` (a message, in `r.value`), `unknown` (nothing arrived yet: it may still come) or `false` (the channel is closed and drained: nothing will ever come). The compiler makes the program handle the unknown case: `r.ok` may only be the subject of a `match` (which must cover `true`, `unknown` and `false`, or use `_`), so `if r.ok { ... }` and `let ok = r.ok` are compile errors; and `r.value` is only available inside the `true` arm of `match r.ok`, for a variable `r` that the arm does not reassign. The interpreter has no static types, so there these are run-time errors (`if` on unknown, `.value` without a value).
 
-**Tasks share nothing mutable** (checked by the compiler). Values cross a task boundary only as spawn arguments, messages and join results, and mutable values among them are copied (deeply), so no two tasks ever hold the same mutable object: lists, int / float vectors (`ints`, `floats`: element assignment), maps and sets (keys are immutable; values are copied), and records, sum values, tuples, `Option` / `Result` values that hold them through their **declared field types** at any depth (a `type Tree = Leaf | Node(Tree, list[int], Tree)` is copied node by node). Everything else is immutable (ints, trits, logic, floats, strings, tvecs, numbers, records / sum values / tuples of immutable things), or is a channel or task handle (thread-safe, shared as is, whatever it carries). The interpreter copies by run-time value (`copy_value` in `tern/tasks.py`); compiled code copies by static type: for each concrete type (after monomorphization) that holds something mutable, the compiler emits a static *copy descriptor* (list → element descriptor; map → value descriptor; record / tuple → one descriptor per slot; sum type → one per constructor field; descriptors of recursive types point at each other) that `copy()` in `tern/rt_conc.c` follows. Copies don't preserve sharing: a record holding the same list twice arrives holding two lists. The compiler rejects:
+**Tasks share nothing mutable** (checked by the compiler). Values cross a task boundary only as spawn arguments, messages and join results, and mutable values among them are copied (deeply), so no two tasks ever hold the same mutable object: lists, int / float vectors (`ints`, `floats`: element assignment), maps and sets (keys are immutable; values are copied), and records, sum values, tuples, `Option` / `Result` values that hold them through their **declared field types** at any depth (a `type Tree = Leaf | Node(Tree, list[int], Tree)` is copied node by node). Everything else is immutable (ints, trits, logic, floats, strings, numbers, tvecs (values: element assignment copies on write), records / sum values / tuples of immutable things), or is a channel or task handle (thread-safe, shared as is, whatever it carries). The interpreter copies by run-time value (`copy_value` in `tern/tasks.py`); compiled code copies by static type: for each concrete type (after monomorphization) that holds something mutable, the compiler emits a static *copy descriptor* (list → element descriptor; map → value descriptor; record / tuple → one descriptor per slot; sum type → one per constructor field; descriptors of recursive types point at each other) that `copy()` in `tern/rt_conc.c` follows. Copies don't preserve sharing: a record holding the same list twice arrives holding two lists. The compiler rejects:
 - a spawned function that, directly or through the named functions it calls, captures or reads a variable that is assigned anywhere (`n = n + 1`) or re-bound, or that holds a list, a map or set, an int / float vector or a function value, also inside a record, sum value or tuple (pass it as an argument: it is copied; or send it);
 - function values in spawn arguments, messages or task results, at any depth inside records, sum values, tuples and Options (closures could carry shared boxes), and recv results in messages;
 - spawning a function value (`let h = mk(); spawn h()`): the callee must be a named `fn`, so its captures can be checked.
@@ -483,13 +509,13 @@ Captured variables that are never assigned and hold scalars, strings, channels o
 
 **Compiled** (`tern/rt_conc.c`): one detached pthread (16 MB stack) per task; a task object holds the closure, the arguments, a mutex + condition variable and the result. A channel is a mutex + condition variable and a linked list of heap nodes. `recv_timeout` is `pthread_cond_timedwait` (real milliseconds, so a slow worker can miss a short timeout; tests use generous ones). `print` takes a process-wide lock after evaluating its arguments, so one `print` is one whole line. Returning from the main program exits the process, whatever tasks are still running or blocked. Deadlocks are not detected: the program hangs (the tests run it under an alarm).
 
-**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, allocation takes a global heap lock (single-threaded programs never lock). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` / `for` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
+**GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, small allocations come from per-thread caches and everything else takes a global heap lock (single-threaded programs never lock; see "Per-thread allocation caches" in the Memory section). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` / `for` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
 
-Not yet: deadlock detection in compiled code; per-thread allocation buffers (allocation is serialized, so allocation-heavy tasks scale poorly); a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint; opaque runtime values (`tstate`, model records, FFI `ptr`) cross task boundaries uncopied and unchecked; copying a very long recursive value (a linked list of 100k+ nodes) recurses in C and in Python.
+Not yet: deadlock detection in compiled code; a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint; opaque runtime values (`tstate`, model records, FFI `ptr`) cross task boundaries uncopied and unchecked; copying a very long recursive value (a linked list of 100k+ nodes) recurses in C and in Python.
 
 ## Not yet
 
-2-D parallel loops (`parallel for i in 0..n, j in 0..m`; nest a reduction instead), float reductions, calling closures / function values from parallel bodies. Strings indexed by code point and slicing syntax (`substr` instead); `try_` variants of `substr`, `chr` / `ord`, the writers and `rand_int`. Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec slicing / element assignment / ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
+2-D parallel loops (`parallel for i in 0..n, j in 0..m`; nest a reduction instead), float reductions, calling closures / function values from parallel bodies. Strings indexed by code point; `try_` variants of `substr`, `chr` / `ord`, the writers and `rand_int`. Static types in the interpreter, the (1,1) "conflict" state (as a fourth, Belnap "both" logic value or in trit vectors), an order on logic (`<` / `<=>` on logic are errors), and tvec ordering. In compiled code, function parameters are monomorphic (a function passed as an argument has one type there, so `fn f(g) { g(1); g("s") }` is rejected), a nested function referenced by a non-`fn` statement before its definition group is complete (e.g. `fn a() { return b(1) }; print(b("s")); fn b(x) { ... }`) or re-bound / assigned in its block is monomorphic.
 
 ## Compiled functions are generic
 
@@ -547,6 +573,57 @@ fn area(s) {
 
 Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, traits / type classes (so no `==` or `print` overloading per type), and automatic error conversion in `?` (use `map_err(r, f)?`).
 
+## Standard library written in tern
+
+The direction: builtins written **once, in tern**, compiled by tern's own compiler and run by the
+interpreter, instead of twice (C for the compiler, Python for the interpreter) kept identical by
+hand. Only a thin layer stays low-level until tern has raw-memory features: the collector,
+threads, syscalls, Metal, NEON kernels, and the primitives below.
+
+- **Where.** `tern/std/<module>.tern`, loaded by `tern/std/__init__.py`. `tern/std/prelude.tern`
+  is the public prelude library (names visible to programs, see above). The other modules
+  implement builtins: `map.tern` (all `map_*` / `set_*` and `len` of a map) and `strings.tern`
+  (`split`, `join`, `replace`, `trim`, `starts_with`, `ends_with`, `contains`, `find`,
+  `try_find`). `std.BINDINGS` maps each builtin name to its std function.
+- **Names.** A std module is linked like an imported module named `std.<module>`: its names
+  become `std.<module>.<name>`, which programs can't spell, so a program defining its own `split`
+  or `len` changes nothing in std code (and its own `split` shadows the builtin, as before). Std
+  code calls only its own functions, the prelude's constructors, and primitives `prim.<name>`.
+- **Compiler.** `std.with_std` adds the std types and the bound functions a program mentions (and
+  what they reach) in front of the program; the checker checks each builtin call with the
+  builtin's own rules (unchanged messages), then `Checker.bind_std` instantiates the std function
+  for the call's types and `CodeGen.call` emits a call to that instance. Call sites inside std
+  code are left out of the position table, so errors are reported at the user's call.
+- **Interpreter.** A std module is parsed once per process and run in an interpreter the first
+  time one of its builtins is called (`Interpreter.std_fn`). The builtin's Python wrapper
+  (`maps.builtins`, `stdlib.string_builtins`) checks argument types (what the compiler checks
+  statically) and calls the tern function; errors are re-raised at the call.
+- **Primitives** (`prim.*`; Python in `std.interp_prims`, inline asm / C in `CodeGen.prim_call`,
+  `tern/rt.c`, `tern/rt_std.c`): `hash(k)` (key hash in [0, 2^62)), `key_eq(a, b)`,
+  `bit_and(a, b)`, `len(l)` / `push(l, x)` (lists; not redefinable), `list_truncate(l, n)`,
+  `list_fill(l, n, x)` (append n copies), `str_len(s)`, `byte(s, i)` (unchecked), `str_slice(s,
+  a, b)` (unchecked bytes a..b), `str_concat(parts)` (one allocation), `fail(msg)` (panic).
+  The unchecked ones are for std code only (programs can't name them).
+- **Adding a std function**: write it in a `tern/std/*.tern` module (a new module needs no
+  registration), bind the builtin name in `std.BINDINGS`, keep (or add) the builtin's checker
+  signature in `compiler.py` (`STD_BUILTINS` or a `*_call` rule) and an argument-checking wrapper
+  for the interpreter that calls `std(module, fn)`; delete the old C / Python bodies. A new
+  primitive needs all three of `std.PRIMS`, `std.interp_prims` and `Checker.prim_call` /
+  `CodeGen.prim_call`.
+- **Codegen for it.** List indexing, element assignment and `push` are inline in compiled code
+  now (bounds check + load / store, calling the runtime only to report an error or grow), which
+  is what the tern hash map's inner loops need.
+- **Speed, compiled** (best of 4 runs x 5 reps, load average ~60; tern vs the C it replaced):
+  maps, 100k ops, ns/op: int keys insert 29 vs 17, lookup 16 vs 10, remove 12 vs 8; str keys
+  36 / 19 / 17 vs 25 / 15 / 13; (int, int) tuple keys 43 / 39 / 21 vs 29 / 20 / 29. Strings, 2 MB:
+  join 3.6 vs 1.2 ms (it builds a 400k-element list for `prim.str_concat`), split 4.2 vs 2.9,
+  replace 5.6 vs 3.1, find / contains 2.3 / 1.1 vs 1.1 / 0.5 (a byte loop vs libc `strstr`).
+- **Speed, interpreted**: tree-walking the tern code is much slower than the Python dict / str
+  methods it replaces (maps ~10x, string functions ~15x), so the interpreter swaps the two hot
+  helpers `std.map._find` and `std.strings._find_from` for Python transcriptions
+  (`std.interp_fast`, the same results by construction, as for the prelude's sort;
+  `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both).
+
 ## Maps and sets
 
 ```
@@ -568,27 +645,32 @@ Full reference with tested examples: docs/LANGUAGE.md section 19. Decisions:
   names shadow them, as for other builtins.
 - **Reference semantics**, like lists: a map is mutable and shared by assignment and calls.
 - **Insertion order** for `map_keys` / `map_values` / `map_items` / `set_items` (Python dict
-  semantics: replacing keeps the position, remove + add moves to the end). The interpreter
-  (`tern/maps.py`) is a Python dict from a canonical key; the compiled map (`tern/rt_map.c`) is
-  CPython-dict-like: a dense entry array in insertion order plus an open-addressing index (linear
-  probing, tombstones, rebuilt at 2x the live entries when the entry array fills). Iteration walks
-  the entries, so the order never depends on hashes and is identical in both.
+  semantics: replacing keeps the position, remove + add moves to the end). **One implementation,
+  written in tern** (`tern/std/map.tern`, see "Standard library written in tern"), run by the
+  interpreter and compiled by the compiler: CPython-dict-like, dense entry lists (keys, values,
+  hashes) in insertion order plus an open-addressing index (linear probing, tombstones, compacted
+  and rebuilt at 2x the live entries when the entry lists reach their capacity). Iteration walks
+  the entries, so the order never depends on hashes. `tern/maps.py` only wraps it for the
+  interpreter (`TMap`: argument checks, `print`, `len`, task copies).
 - **Hashable keys**: int, trit, logic, str, and tuples / records / sum values of hashable
   components (checked statically by `Checker.check_hashable`, at run time by `maps.canon`).
   Floats are rejected (rounding and nan make float keys a trap), as are tfloat / rational /
   decimal (their equality is by value across representations; not worth a canonical hash yet),
   lists, maps, sets, functions and vectors. Equality is the structural `==`.
-- **Compiled code**: a map is a pointer to a `map_t` with its key type's hash and equality
-  functions, chosen when it is created: `rt_hash_word` / `rt_eq_word` for int / trit / logic,
-  `rt_hash_str` / `rt_eq_str` for str (FNV-1a), and for user types and tuples generated helpers
-  `_thashN` (the tag, then each field's hash, combined with `rt_hash_mix`) and the existing
-  structural `_teqN`. All hashing uses fixed constants (splitmix64), so runs are deterministic.
-  Everything is GC-allocated (`rt_alloc`; the index is atomic). `map_get` builds `Some(v)` in the
-  runtime and returns the static `None` object otherwise. A set is a map with unused values.
+- **Compiled code**: `map[k, v]` / `set[k]` stay opaque types for the checker (its error
+  messages are unchanged); a value is a pointer to the std record `Map[k, v]` (`Map[k, int]` for
+  a set), and each `map_*` call is a call to the std function's instance for the key / value types
+  (monomorphized). Hashing is `prim.hash`, specialized per key type: an inline splitmix64 for int /
+  trit / logic, `rt_hash_str` (FNV-1a) for str, and for user types and tuples the generated
+  helpers `_thashN` (the tag, then each field's hash, combined with `rt_hash_mix`); equality is
+  `prim.key_eq` (the structural `_teqN`). Fixed constants, so runs are deterministic. The
+  interpreter hashes with Python's `hash` of the canonical key (never observable: order doesn't
+  depend on hashes).
 - **Tasks**: a spawned task may not capture a map or set (`would share the map 'm'`, as for
   lists); a map / set crosses a task boundary as a copy, wherever it sits (in a list, tuple,
-  record...): copy descriptor `{6, value descriptor}` in `tern/rt_conc.c`, `rt_map_copy` builds a
-  new map with the same (immutable) keys and each value copied with the value type's descriptor.
+  record...): its copy descriptor is the std record's, `{2, 5, ...}` with a list descriptor per
+  field (`CodeGen.desc_label` maps `map` / `set` to `Map`), so the existing list / record copy
+  machinery of `tern/rt_conc.c` copies it, values with their type's descriptor.
 - Maps can't be used in `parallel` bodies (the map builtins are not pure).
 
 Not yet: `for k in m` (once plain `for` loops exist), a literal syntax, `m[k]` sugar, `==` / print

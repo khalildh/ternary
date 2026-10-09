@@ -1,28 +1,41 @@
 # tern
 
 > tern is a small ternary-native programming language: 40-trit balanced-ternary integers, trits
-> and three-valued Kleene logic (true / unknown / false) as first-class types, exact and
-> ternary software numbers (tfloat, rational, decimal), packed trit vectors, and ternary-weight
-> LLM kernels. It has a Python tree-walking interpreter and an ARM64 (Apple Silicon) compiler
-> with type inference and generics. Programs should run identically in both.
+> and three-valued Kleene logic (true / unknown / false) as first-class types, UTF-8 strings,
+> exact and ternary software numbers (tfloat, rational, decimal), packed trit vectors, records,
+> sum types, maps and sets, optional type annotations, modules,
+> a C FFI, tasks and channels, data-parallel loops on CPU cores and the Apple GPU, and
+> ternary-weight LLM kernels with float-free training. It has a Python tree-walking interpreter
+> and an ARM64 (Apple Silicon) compiler with type inference and generics. Programs should run
+> identically in both.
 
 Run: `uv run python -m tern prog.tern` (interpreter), `uv run python -m tern.compiler prog.tern --run`
 (native), `uv run python -m tern.check prog.tern [--json]` (type-check with fix hints, no run).
 Comments are `#`; `if`/`while` need logic values; `%` is balanced (can be negative); integer `/`
-rounds to nearest; no implicit int/float mixing; no line continuation. Read the Pitfalls section
-of the language reference before writing code.
+rounds to nearest; no implicit int/float mixing; lines continue only inside ( ) / [ ] or after a trailing operator; no `+=`; runtime errors
+can't be caught (use Result / Option and `?`). Read the Pitfalls section of the language
+reference before writing code.
 
 ## Docs
 
-- [Language reference](docs/LANGUAGE.md): complete, executable reference — syntax, grammar, types, operators, builtins, interpreter vs compiler, pitfalls and idiomatic programs
-- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, model and training kernels
+- [Language reference](docs/LANGUAGE.md): complete, executable reference — pitfalls, syntax, grammar, types, operators, every builtin (strings, files, math, random, time, args), modules, C FFI, tasks and channels, parallel loops and reductions, model kernels, interpreter vs compiler, error messages, idiomatic programs
+- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, parallel loops on CPU / GPU, Metal matmul, multicore kernels, FFI and task runtimes, the standard library written in tern (tern/std)
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
+- [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
+- [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [Integer parameter training](docs/integer_params.md): integer optimizer for embeddings, gains and scales (`pstate`, `param_update`)
+- [Data-parallel training step](docs/data_parallel.md): `bitlinear_backward_dp`, bit-identical across workers and the GPU
+- [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 
 ## Examples
 
 - [examples/demo.tern](examples/demo.tern): tour of literals, logic, trits, division, closures
+- [examples/concurrency.tern](examples/concurrency.tern): tasks and channels, a quorum vote with timeouts
+- [examples/parallel.tern](examples/parallel.tern): `parallel for` and `gpu parallel for` timed against `while`
+- [examples/parallel_train.tern](examples/parallel_train.tern): a small integer training run written with parallel loops and reductions
 - [examples/forward.tern](examples/forward.tern): a ternary transformer forward pass in tern
+- [examples/forward_int.tern](examples/forward_int.tern): the same model with integer-only arithmetic
 - [examples/algorithms/README.md](examples/algorithms/README.md): algorithms that benefit from ternary (tvec_dot search, TCAM matching, Golay code, 3-way quicksort, SQL NULLs as Kleene logic)

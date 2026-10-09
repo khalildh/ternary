@@ -47,6 +47,7 @@ def dense(w):
 def set_dense(w, d):
     """Overwrite a TritMatrix in place (trit_update mutates its weights)."""
     w.rows[:] = [(_mask(r == 1), _mask(r == -1)) for r in d]
+    w.__dict__.pop("_dense", None)  # forward caches (tern/intops_train.py) are stale now
 
 
 def from_dense(d):

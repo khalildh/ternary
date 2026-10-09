@@ -205,3 +205,9 @@ were available on average. Every intermediate is an int64 `ints` (8 bytes per el
   same integers) would help at large B·T. iadd / imul / isilu are single-threaded.
 - **Memory.** int64 storage of every tensor; a compact typed tape (int8 / int16 / int32 per the
   table above) would cut it ≈ 4×.
+
+## Training loop
+
+The full training step built on this forward pass (backward, error conversion, trit update,
+non-ternary parameters, data, schedule, evaluation, checkpoint) is `examples/train_int.tern`,
+specified by `tern/intref_trainstep.py`: see `docs/integer_trainer.md`.

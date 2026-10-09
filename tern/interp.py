@@ -10,6 +10,7 @@ from . import ffi
 from . import intops
 from . import intops_train
 from . import intops_bwd
+from . import intops_step
 from . import maps
 from . import intops_params
 from . import numbers
@@ -22,6 +23,7 @@ from . import trainops
 from . import dp
 from . import tvec
 from .modules import Linker
+from . import std as STD
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -133,7 +135,7 @@ def length(x):
     if isinstance(x, tvec.TVec):
         return x.len
     if isinstance(x, maps.TMap):
-        return len(x.d)
+        return len(x)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -155,7 +157,12 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
-def builtins(out, argv=()):
+def builtins(out, argv=(), std=None):
+    """std(module, fn): a callable running a std tern function (tern/std); None outside an interpreter."""
+    if std is None:
+        def std(module, fn):
+            raise TernError("the tern standard library needs an interpreter")
+
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -200,10 +207,11 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
-        **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
+        **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
-        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
+        **stdlib.builtins(argv, std),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
@@ -220,7 +228,10 @@ class Interpreter:
 
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
+        self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
+        self.std_loaded = set()
+        string_join = self.globals.vars["join"]
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
@@ -230,23 +241,52 @@ class Interpreter:
         self.globals.vars.update({
             name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
             for name in TASK_BUILTINS})
-        string_join = stdlib.join
         task_join = self.globals.vars["join"]
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
         self.types = D.TypeEnv()  # user-defined types, kept across run() calls (REPL)
-        self.run(D.PRELUDE)
+        self.run(D.PRELUDE, file=D.PRELUDE_FILE)
+        # the prelude's merge sort, transcribed (merge_sort below): same comparisons, same order
+        self.prelude_cmp = (self.globals.vars["_cmp3"], self.globals.vars["_cmp_key"])
+        self.globals.vars["_msort"] = self.merge_sort
+        self.globals.vars["_sift_up"] = self.sift_up  # and the heap's sifts
+        self.globals.vars["_sift_down"] = self.sift_down
+
+    STD_FAST = True  # False: run the std modules' tern code only (tests/test_std.py)
+
+    def std_fn(self, module, fn):
+        """A Python callable running the std tern function std.<module>.<fn> (tern/std), loading
+        the module the first time. Errors inside it are reported at the builtin's call site."""
+        if module not in self.std_loaded:
+            stmts = STD.parsed(module)
+            D.check_program(P.Block((0, 0), stmts), self.types)
+            self.globals.vars.update(D.constructor_values([s for s in stmts if isinstance(s, P.TypeDecl)]))
+            for s in stmts:
+                self.exec(s, self.globals)
+            if self.STD_FAST:  # hot helpers transcribed to Python (tern/std/__init__.py, interp_fast)
+                self.globals.vars.update({name: f for name, f in STD.interp_fast().items()
+                                          if name.startswith(f"std.{module}.")})
+            self.std_loaded.add(module)
+        f = self.globals.vars[f"std.{module}.{fn}"]
+
+        def run(*args):
+            try:
+                return self.call(f, list(args), None)
+            except TernError as e:
+                raise TernError(e.msg) from None
+        return run
 
     def scheduler(self):
         if self.sched is None:
             self.sched = tasks.Scheduler(self, self.seed)
         return self.sched
 
-    def run(self, src, path=None):
-        """Run source text; path (the file it came from) locates its imports."""
+    def run(self, src, path=None, file=None):
+        """Run source text; path (the file it came from) locates its imports; file: the name its
+        positions carry (none for the main file)."""
         result = None
         try:
-            prog = self.linker.link(P.parse(src), path)
+            prog = self.linker.link(P.parse(src, file), path)
             D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
@@ -278,7 +318,11 @@ class Interpreter:
                                     f"got {type_name(v)}", pos)
                 env.vars[name] = v
             case P.SetIndex(obj=obj, index=index, value=value, pos=pos):
-                self.set_index(self.eval(obj, env), self.eval(index, env), self.eval(value, env), pos)
+                target = self.eval(obj, env)
+                if isinstance(target, tvec.TVec):  # value semantics: rebind the variable to a new tvec
+                    self.set_tvec(obj, target, self.eval(index, env), self.eval(value, env), env, pos)
+                else:
+                    self.set_index(target, self.eval(index, env), self.eval(value, env), pos)
             case P.ParFor():
                 self.par_for(node, env)
             case P.Assign(name=name, value=value, pos=pos):
@@ -475,13 +519,61 @@ class Interpreter:
             items = obj.data
         elif isinstance(obj, list):
             items = obj
-        elif isinstance(obj, tvec.TVec):
-            raise TernError("tvec values are immutable; element assignment is not supported", pos)
         else:
             raise TernError(f"cannot index {type_name(obj)}", pos)
         if not 0 <= i < len(items):
             raise TernError(f"index {i} out of range for length {len(items)}", pos)
         items[i] = v
+
+    def set_tvec(self, obj, v, i, t, env, pos):
+        """v[i] = t on a tvec variable: tvecs are values, so this rebinds the variable to a copy that
+        differs at i; every other variable (w after `let w = v`, `-v`, ...) keeps the old value."""
+        if not isinstance(obj, P.Name):
+            raise TernError("tvec element assignment needs a variable: v[i] = t", pos)
+        if self.in_parallel:
+            raise TernError("parallel for: tvec element assignment is not supported in the body", pos)
+        if type(i) is not int:
+            raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if not isinstance(t, Trit):
+            raise TernError(f"cannot store {type_name(t)} in tvec", pos)
+        try:
+            new = tvec.with_(v, i, t)
+        except TernError as e:
+            raise TernError(str(e), pos) from None
+        env.lookup(obj.name, pos).vars[obj.name] = new
+
+    def slice(self, obj, lo, hi, pos):
+        """obj[lo..hi]: half-open, 0 <= lo <= hi <= len, a new value of the same type (a shallow copy
+        for lists); strings slice UTF-8 bytes and both ends must be character boundaries."""
+        for v in (lo, hi):
+            if type(v) is not int:
+                raise TernError(f"slice bounds must be ints, got {type_name(v)}", pos)
+        if isinstance(obj, str):
+            b = obj.encode()
+            n = len(b)
+        elif isinstance(obj, tvec.TVec):
+            n = obj.len
+        elif isinstance(obj, tensors.IntVector):
+            n = len(obj.values)
+        elif isinstance(obj, tensors.FloatVector):
+            n = len(obj.data)
+        elif isinstance(obj, list):
+            n = len(obj)
+        else:
+            raise TernError(f"cannot slice {type_name(obj)}", pos)
+        if not 0 <= lo <= hi <= n:
+            raise TernError(f"slice {lo}..{hi} out of range for length {n}", pos)
+        if isinstance(obj, str):
+            if not (stdlib._boundary(b, lo) and stdlib._boundary(b, hi)):
+                raise TernError(f"slice {lo}..{hi} is not on a UTF-8 character boundary", pos)
+            return b[lo:hi].decode()
+        if isinstance(obj, tvec.TVec):
+            return tvec.slice_(obj, lo, hi)
+        if isinstance(obj, tensors.IntVector):
+            return tensors.IntVector(obj.values[lo:hi])
+        if isinstance(obj, tensors.FloatVector):
+            return tensors.FloatVector(obj.data[lo:hi].copy())
+        return obj[lo:hi]
 
     def block(self, node, env):
         inner, result = Env(env), None
@@ -518,6 +610,8 @@ class Interpreter:
                 return [self.eval(i, env) for i in items]
             case P.Index(obj=obj, index=index, pos=pos):
                 return self.index(self.eval(obj, env), self.eval(index, env), pos)
+            case P.Slice(obj=obj, lo=lo, hi=hi, pos=pos):
+                return self.slice(self.eval(obj, env), self.eval(lo, env), self.eval(hi, env), pos)
             case P.Spawn(call=P.Call(func=func, args=args), pos=pos):
                 f = self.eval(func, env)
                 if not isinstance(f, Function):
@@ -722,6 +816,8 @@ class Interpreter:
             except tasks.TaskError:
                 raise
             except TernError as e:
+                if e.pos is not None:  # raised in tern code the builtin called back (a comparator)
+                    raise
                 raise TernError(str(e), pos) from None
         if not isinstance(f, Function):
             raise TernError(f"{type_name(f)} is not callable", pos)
@@ -748,6 +844,12 @@ class Interpreter:
                 raise TernError(P.fell_off_msg(f.node.name), pos)
         except _Return as r:
             value = r.value
+        except TernError as e:
+            # an error inside a prelude function (an index error in slice, a failed assert) is
+            # reported at the call that reached the prelude
+            if getattr(e, "file", None) == D.PRELUDE_FILE and f.node.pos[2:] == (D.PRELUDE_FILE,):
+                raise TernError(e.msg, pos) from None
+            raise
         if node.ret_ann is not None and not self.fits(node.ret_ann, value):
             raise TernError(f"{D.short(node.name)} is annotated to return {P.show_ty(node.ret_ann)} but returns "
                             f"{ann_type_name(value)}", pos)
@@ -772,6 +874,86 @@ class Interpreter:
                     return type_name(v) == ANN_NAMES.get(name, name)
         return True  # a type parameter or _
 
+    def ordering(self, t):
+        if not isinstance(t, Trit):
+            raise TernError(f"a comparator must return a trit, got {type_name(t)}")
+        return t.v
+
+    def cmp3(self, x, y):
+        """x <=> y as -1 / 0 / 1."""
+        t = type(x)
+        if t is type(y) and (t is int or t is str or t is float):
+            return (x > y) - (x < y)
+        return self.binary("<=>", x, y, None).v
+
+    def comparator(self, cmp):
+        """A Python function for the tern comparator cmp (a prelude one compares directly)."""
+        if cmp is self.prelude_cmp[0]:
+            return self.cmp3
+        if cmp is self.prelude_cmp[1]:
+            return lambda p, q: self.cmp3(p[0], q[0])
+        return lambda x, y: self.ordering(self.call(cmp, [x, y], None))
+
+    def sift_up(self, a, cmp):
+        """The prelude's _sift_up in Python (same comparisons, same order)."""
+        c, i = self.comparator(cmp), len(a) - 1
+        while i > 0:
+            p = (i - 1) // 2
+            if c(a[i], a[p]) != -1:
+                break
+            a[i], a[p] = a[p], a[i]
+            i = p
+
+    def sift_down(self, a, cmp):
+        """The prelude's _sift_down in Python (same comparisons, same order)."""
+        c, n, i = self.comparator(cmp), len(a), 0
+        while 2 * i + 1 < n:
+            ch = 2 * i + 1
+            if ch + 1 < n and c(a[ch + 1], a[ch]) == -1:
+                ch += 1
+            if c(a[ch], a[i]) != -1:
+                break
+            a[i], a[ch] = a[ch], a[i]
+            i = ch
+
+    def merge_sort(self, a, cmp):
+        """The prelude's _msort (tern/std/prelude.tern) in Python, step for step: a stable
+        bottom-up merge sort that calls cmp on the same pairs in the same order."""
+        if not isinstance(a, list):
+            raise TernError(f"sort needs a list, got {type_name(a)}")
+        n = len(a)
+        if n < 2:
+            return None
+        if any(cmp is c for c in self.prelude_cmp):  # by <=> (of the keys, for sort_key)
+            key = (lambda v: v) if cmp is self.prelude_cmp[0] else (lambda p: p[0])
+            keys = [key(v) for v in a]
+            t = type(keys[0])
+            if ((t is int or t is str) and all(type(k) is t for k in keys)) or (
+                    t is float and all(type(k) is float and k == k for k in keys)):
+                a.sort(key=key)  # <=> is a total order here: every stable sort gives this order
+                return None
+        c = self.comparator(cmp)
+        src, dst, in_a, w = a, list(a), True, 1
+        while w < n:
+            for lo in range(0, n, 2 * w):
+                mid, hi = min(lo + w, n), min(lo + 2 * w, n)
+                i, j, k = lo, mid, lo
+                while i < mid and j < hi:
+                    if c(src[i], src[j]) == 1:
+                        dst[k] = src[j]
+                        j += 1
+                    else:
+                        dst[k] = src[i]
+                        i += 1
+                    k += 1
+                dst[k:k + mid - i] = src[i:mid]
+                k += mid - i
+                dst[k:k + hi - j] = src[j:hi]
+            src, dst, in_a, w = dst, src, not in_a, w * 2
+        if not in_a:
+            a[:] = src
+        return None
+
     def match(self, node, env):
         v = self.eval(node.subject, env)
         if node.general:  # patterns that bind, guards (tern/datatypes.py)
@@ -785,7 +967,7 @@ class Interpreter:
             raise TernError(f"no match arm for {D.show_inner(v)}", node.pos)
         for arm in node.arms:
             kind = arm.pattern[0]
-            if (kind == "wild"
+            if (kind == "wild" or (kind == "unit" and v is None)
                     or (kind == "trit" and isinstance(v, Trit) and v.v == arm.pattern[1])
                     or (kind == "logic" and isinstance(v, Logic) and v.v == arm.pattern[1])
                     or (kind == "int" and type(v) is int and v == arm.pattern[1])):
