@@ -166,6 +166,8 @@ def test_cpu_parallel_floats_and_gpu_ints_run(tmp_path):
 @pytest.mark.parametrize("src, msg", [
     ("fn f(a, b, c, d, e, g, h, i, j) { return a + j }\nprint(f(1, 2, 3, 4, 5, 6, 7, 8, 9))\n",
      "the compiler passes at most 8 arguments"),
+    ("fn f(a, b, c, d, e, g, h, i, j) { return a + j }\nprint(join(spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9)))\n",
+     "f(): the compiler passes at most 8 arguments"),
     ("let v = floats_zeros(4)\ngpu parallel for i in 0..4 { v[i] = 1.5 }\n", GPU_FLOAT),
     ('extern fn no_such_c_function(a: int) -> int\n', "cannot find C function"),
     ("let t = tvec(['+'])\nlet out = ints_zeros(2)\ngpu parallel for i in 0..2 { out[i] = tvec_count(t, '+') }\n",
@@ -188,6 +190,18 @@ def test_check_reports_codegen_errors(tmp_path, src, msg):
     "fn outer() {\n    fn f(a, b, c, d, e, g, h, i, j) { return a }\n    return f(1, 2, 3, 4, 5, 6, 7, 8, 9)\n}\n"
     "print(1)\nlet x = outer()\n",
     "type R = R(int, int, int, int, int, int, int, int, int)\nprint(1)\nlet r = R(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+    # spawn passed the arguments in registers past x7 (garbage, or a crash deep-copying a "list")
+    "fn f(a, b, c, d, e, g, h, i, j, k) { return a + k }\nprint(1)\nlet t = spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\n"
+    "let x = join(t)\n",
+    "fn f(a, b, c, d, e, g, h, i, j, k) { return len(k) }\nprint(1)\n"
+    'let t = spawn f(1, 2, 3, 4, 5, 6, 7, 8, [9], ["ten"])\nlet x = join(t)\n',
+    "fn outer() {\n    fn f(a, b, c, d, e, g, h, i, j) { return a }\n    return join(spawn f(1, 2, 3, 4, 5, 6, 7, 8, 9))\n}\n"
+    "print(1)\nlet x = outer()\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet h = f\nprint(1)\nlet x = h(1, 2, 3, 4, 5, 6, 7, 8, 9)\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet out = ints_zeros(2)\nprint(1)\n"
+    "parallel for i in 0..2 { out[i] = f(i, 2, 3, 4, 5, 6, 7, 8, 9) }\n",
+    "fn f(a, b, c, d, e, g, h, i, j) { return a }\nlet out = ints_zeros(2)\nprint(1)\n"
+    "gpu parallel for i in 0..2 { out[i] = f(i, 2, 3, 4, 5, 6, 7, 8, 9) }\n",
 ])
 def test_nine_arguments_is_a_compile_error(tmp_path, src):
     (tmp_path / "prog.tern").write_text(src)

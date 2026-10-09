@@ -883,6 +883,8 @@ class Checker:
                     target = self.funcs[func.name][2]
         if target is None:
             raise TernError("spawn needs a function named by a fn statement: spawn f(args)", pos)
+        if len(call.args) > 8:  # rt_spawn takes the arguments in x0..x7, like every compiled call
+            raise TernError(f"{target.name}(): the compiler passes at most 8 arguments", call.args[8].pos)
         t = self.expr(call)
         for a in call.args:
             self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
@@ -3489,7 +3491,9 @@ class CodeGen(DataGen):
 
     def load_args(self, args):
         """Evaluate args left to right into x0..x(n-1)."""
-        complex_ = [i for i, a in enumerate(args)
+        if len(args) > 8:  # a safety net: every caller checks the limit with a better message first
+            raise TernError("the compiler passes at most 8 arguments", args[8].pos)
+        complex_ =[i for i, a in enumerate(args)
                     if not (self.simple(a) and (self.const(a) is not None
                                                 or not any(self.mutates(l) for l in args[i + 1:])))]
         for i in complex_:
