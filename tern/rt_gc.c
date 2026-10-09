@@ -21,7 +21,7 @@
 // compiler registers with rt_gc_init() at the top of _main.
 //
 // A collection runs when the bytes in use (live after the last collection plus bytes
-// allocated since) reach a target: max(GC_MIN_HEAP, 2 x live). Swept pages are kept
+// allocated since) reach a target: max(GC_MIN_HEAP x min(threads, 8), 2 x live). Swept pages are kept
 // and reused (no madvise), which avoids fresh-page faults in hot loops.
 //
 // Env vars: TERN_GC_STRESS=1 collects on every allocation (testing); TERN_GC_STATS=1
@@ -37,11 +37,12 @@
 // runs with gc_lock held: it raises rt_gc_stop, waits until every other thread is safe, and then
 // scans each thread's stack range [sp, stack top), its spilled registers, and its root (the task
 // object of a thread that is starting or running). Leaving a safe state takes gc_lock, so no
-// thread resumes during a collection. Allocation itself is serialized by gc_lock (no per-thread
-// buffers yet).
+// thread resumes during a collection. Small allocations come from per-thread caches without the
+// lock (see "allocation" below); a collection empties every thread's cache before marking.
 
 #include <pthread.h>
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +67,8 @@ typedef struct {
     uint32_t head;                      // P_CONT: index of the object's first page
     uint64_t size;                      // P_LARGE: object size in bytes (incl. spare byte); P_FREE run head: pages
     uint64_t *bits;                     // P_SMALL: alloc bitmap, then mark bitmap (1024 bits each)
+    void *free;                         // P_SMALL on a partial list: its free slots, linked
+    uint32_t next;                      // P_SMALL on a partial list: the next page there
 } page_t;
 
 static const uint32_t class_size[] = {16,   32,   48,   64,   80,   96,   112,  128,  160,  192, 224,
@@ -77,7 +80,10 @@ static char *heap;        // reserved range
 static size_t frontier;   // pages ever handed out
 static page_t *pages;
 static uint8_t size_to_class[SMALL_MAX / 16 + 1];
-static void *freelist[NCLASSES][2];  // [class][atomic]
+static void *freelist[NCLASSES][2];  // [class][atomic]: slots ready to hand out (alloc bit clear)
+// [class][atomic]: pages with free slots (each with its own list in page_t.free), as left by the
+// last sweep; linked through page_t.next, ascending, `partial_head` is page index + 1 (0: none)
+static uint32_t partial_head[NCLASSES][2], partial_tail[NCLASSES][2];
 static size_t live_bytes, since_gc, target = GC_MIN_HEAP;
 static int stress, stats;
 static size_t n_collections, total_allocated, max_heap_pages;
@@ -91,11 +97,18 @@ typedef struct thread_rec {
     void *root;          // kept alive while the thread starts and runs (its task)
     jmp_buf regs;        // callee-saved registers, spilled while safe
     int safe;  // (accessed with __atomic builtins)
+    // Thread-local allocation cache (used once `multi`): per [class][atomic], a free list of slots
+    // this thread took from the heap in a batch. Their alloc bits are already set, so nobody else
+    // hands them out; the owner pops them without the lock. `pending`: bytes handed out from the
+    // cache since they were last added to since_gc (merged at every slow-path allocation).
+    void *cache[NCLASSES][2];
+    size_t pending;
 } thread_rec;
 
 static thread_rec main_rec, *threads;
 static __thread thread_rec *self_rec;
 static int multi;  // set (by the only thread) before the second thread starts
+static size_t n_threads = 1;  // records in `threads` (under gc_lock)
 static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
 _Atomic int rt_gc_stop;  // a collection wants every thread at a safepoint (compiled loops poll it)
 
@@ -216,10 +229,40 @@ static void drain(void) {
     }
 }
 
+// ---- thread-local caches
+
+static inline void set_alloc_bit(char *obj, uint32_t size, int on) {
+    size_t pi = (size_t)(obj - heap) >> PAGE_SHIFT, slot = (size_t)(obj - heap - (pi << PAGE_SHIFT)) / size;
+    uint64_t bit = 1ULL << (slot & 63), *w = &pages[pi].bits[slot >> 6];
+    *w = on ? *w | bit : *w & ~bit;
+}
+
+// With gc_lock held and `t` not running (it is us, or it is safe / stopped): empty t's cache. Its
+// slots become free again (alloc bit cleared, so a stale pointer to one cannot keep it or the rest
+// of the list alive); `give_back` also puts them on the global free lists (otherwise the coming
+// sweep rebuilds those). Bytes it handed out are merged into the global counters.
+static void flush_cache(thread_rec *t, int give_back) {
+    since_gc += t->pending;
+    total_allocated += t->pending;
+    t->pending = 0;
+    for (int c = 0; c < NCLASSES; c++)
+        for (int a = 0; a < 2; a++) {
+            char *obj = t->cache[c][a];
+            t->cache[c][a] = NULL;
+            while (obj) {
+                char *next = *(char **)obj;
+                set_alloc_bit(obj, class_size[c], 0);
+                if (give_back) *(void **)obj = freelist[c][a], freelist[c][a] = obj;
+                obj = next;
+            }
+        }
+}
+
 // ---- sweeping
 
 static void sweep(void) {
-    for (int c = 0; c < NCLASSES; c++) freelist[c][0] = freelist[c][1] = NULL;
+    for (int c = 0; c < NCLASSES; c++)
+        for (int a = 0; a < 2; a++) freelist[c][a] = NULL, partial_head[c][a] = 0;
     for (int b = 0; b < NBUCKETS; b++) bucket_len[b] = 0;
     size_t run_start = 0, run_len = 0;
     for (size_t i = 0; i < frontier; i++) {
@@ -231,15 +274,23 @@ static void sweep(void) {
             if (!any) {
                 p->kind = P_FREE;
                 free_now = 1;
-            } else {  // rebuild this class's free list from the page's dead slots
+            } else {  // thread the page's dead slots into its own free list; queue it if it has any
                 uint32_t size = class_size[p->cls];
                 char *base = heap + (i << PAGE_SHIFT);
-                void **fl = &freelist[p->cls][p->atomic];
+                void *fl = NULL;
                 for (size_t s = PAGE_SIZE / size; s-- > 0;)
                     if (!(alloc[s >> 6] & (1ULL << (s & 63)))) {
-                        *(void **)(base + s * size) = *fl;
-                        *fl = base + s * size;
+                        *(void **)(base + s * size) = fl;
+                        fl = base + s * size;
                     }
+                p->free = fl;
+                if (fl) {
+                    uint32_t *head = &partial_head[p->cls][p->atomic], *tail = &partial_tail[p->cls][p->atomic];
+                    p->next = 0;
+                    if (*head) pages[*tail - 1].next = (uint32_t)i + 1;
+                    else *head = (uint32_t)i + 1;
+                    *tail = (uint32_t)i + 1;
+                }
             }
         } else if (p->kind == P_LARGE) {
             size_t n = (p->size + PAGE_SIZE - 1) >> PAGE_SHIFT;
@@ -276,6 +327,7 @@ static void __attribute__((noinline)) collect_from(void *sp) {
             for (int spins = 0; t != self_rec && !__atomic_load_n(&t->safe, __ATOMIC_ACQUIRE); spins++)
                 if (spins > 100) usleep(50);
                 else sched_yield();
+        for (thread_rec *t = threads; t; t = t->next) flush_cache(t, 0);  // cached slots are free, not live
         for (thread_rec *t = threads; t; t = t->next) {
             mark_word((uintptr_t)t->root);
             if (t == self_rec || !t->stack_hi) continue;
@@ -288,7 +340,9 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     drain();
     sweep();
     since_gc = 0;
-    target = 2 * live_bytes > GC_MIN_HEAP ? 2 * live_bytes : GC_MIN_HEAP;
+    // (each running thread gets GC_MIN_HEAP of headroom, up to 8: fewer stop-the-world pauses)
+    size_t floor = GC_MIN_HEAP * (n_threads < 8 ? n_threads : 8);
+    target = 2 * live_bytes > floor ? 2 * live_bytes : floor;
     n_collections++;
     rt_gc_stop = 0;
 }
@@ -322,6 +376,7 @@ static thread_rec *me(void) {
         self_rec = t;
         pthread_mutex_lock(&gc_lock);  // (not yet in `threads`, so no collection waits for us)
         t->next = threads, threads = t;
+        n_threads++;
         pthread_mutex_unlock(&gc_lock);
     }
     return self_rec;
@@ -371,6 +426,7 @@ void *rt_gc_thread_new(void *root) {
     }
     lock_heap();
     t->next = threads, threads = t;
+    n_threads++;
     unlock_heap();
     return t;
 }
@@ -389,9 +445,11 @@ void rt_gc_thread_start(void *rec) {
 void rt_gc_thread_exit(void) {
     thread_rec *t = self_rec;
     lock_heap();
+    flush_cache(t, 1);
     for (thread_rec **p = &threads; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
+            n_threads--;
             break;
         }
     unlock_heap();
@@ -400,15 +458,122 @@ void rt_gc_thread_exit(void) {
 }
 
 // ---- allocation
+//
+// Single-threaded programs (!multi) allocate straight from the global free lists, unlocked, as
+// before tasks existed. With threads, a small allocation pops the calling thread's own cache: no
+// lock, no atomic, no bitmap write (a relaxed load of rt_gc_stop sends it to the slow path when a
+// collection is waiting, so allocating code stays a safepoint). The slow path takes gc_lock,
+// merges the thread's byte counter, collects when due, and refills the cache with a whole page's
+// free slots (a page the sweep left partly free, or a fresh one), setting their alloc bits.
+// Large objects always take the locked global path; with TERN_GC_STRESS every allocation takes
+// the slow path and collects.
 
 static void *alloc_locked(size_t n, int atomic, int zero);
 
-static void *alloc(size_t n, int atomic, int zero) {
-    if (!heap) init();
-    if (!multi) return alloc_locked(n, atomic, zero);
-    if (!self_rec) me();
+static inline void *pop_cache(thread_rec *t, int c, int atomic, int zero) {
+    void **fl = &t->cache[c][atomic];
+    char *obj = *fl;
+    if (!obj) return NULL;
+    *fl = *(void **)obj;
+    uint32_t size = class_size[c];
+    t->pending += size;
+    if (zero) memset(obj, 0, size);
+    else *(void **)obj = NULL;
+    return obj;
+}
+
+// With gc_lock held: a page's worth of free class-c slots, linked (alloc bits clear): those of the
+// next partial page left by the sweep, else all of a fresh page. *page: the page's index.
+static char *page_slots(int c, int atomic, uint32_t *page) {
+    uint32_t *head = &partial_head[c][atomic];
+    if (*head) {
+        page_t *p = &pages[*page = *head - 1];
+        *head = p->next;
+        char *fl = p->free;
+        p->free = NULL;
+        return fl;
+    }
+    int fresh;
+    uint32_t pi = *page = take_pages(1, &fresh);
+    page_t *p = &pages[pi];
+    p->kind = P_SMALL, p->cls = (uint8_t)c, p->atomic = (uint8_t)atomic;
+    if (!p->bits) p->bits = malloc(32 * sizeof(uint64_t));
+    memset(p->bits, 0, 32 * sizeof(uint64_t));
+    uint32_t size = class_size[c];
+    char *base = heap + ((size_t)pi << PAGE_SHIFT), *fl = NULL;
+    for (size_t s = PAGE_SIZE / size; s-- > 0;) *(void **)(base + s * size) = fl, fl = base + s * size;
+    return fl;
+}
+
+// With gc_lock held and t's class-c cache empty: refill it. Normally with one whole page (the
+// next partial one, or a fresh one): its free list becomes the cache and all its alloc bits are
+// set at once (every slot is either in use or on that list). Slot by slot from the global free
+// list when that holds slots (put back by exiting threads, or left from single-threaded days),
+// and under TERN_GC_STRESS: two slots, so the next collection (at the next allocation) finds one
+// still cached, and emptying non-empty caches is exercised all the time.
+static void refill(thread_rec *t, int c, int atomic) {
+    uint32_t size = class_size[c], pi;
+    void **fl = &freelist[c][atomic], **dst = &t->cache[c][atomic];
+    if (!stress && !*fl) {
+        *dst = page_slots(c, atomic, &pi);
+        size_t ns = PAGE_SIZE / size;
+        uint64_t *alloc = pages[pi].bits;
+        for (size_t k = 0; k < ns / 64; k++) alloc[k] = ~0ULL;
+        if (ns % 64) alloc[ns / 64] = (1ULL << (ns % 64)) - 1;
+        return;
+    }
+    for (size_t got = 0, want = stress ? 2 : PAGE_SIZE / size; got < want; got++) {
+        if (!*fl) {
+            if (got) break;
+            *fl = page_slots(c, atomic, &pi);
+        }
+        char *obj = *fl;
+        *fl = *(void **)obj;
+        set_alloc_bit(obj, size, 1);
+        *(void **)obj = *dst, *dst = obj;
+    }
+}
+
+static void *alloc_slow(thread_rec *t, size_t n, int atomic, int zero) {
+    since_gc += t->pending;
+    total_allocated += t->pending;
+    t->pending = 0;
+    if (n + 1 > SMALL_MAX) return alloc_locked(n, atomic, zero);
+    int c = size_to_class[(n + 1 + 15) / 16];
+    if (stress) collect();  // (which empties the cache: any slot still in it now is wrong)
+    void *p = pop_cache(t, c, atomic, zero);  // (we came for the safepoint, or for the stress collection)
+    if (p) return p;
+    if (live_bytes + since_gc >= target) collect();
+    refill(t, c, atomic);
+    return pop_cache(t, c, atomic, zero);
+}
+
+static inline __attribute__((always_inline)) void *alloc(size_t n, int atomic, int zero) {
+    if (!multi) {  // single-threaded: pop the global list (no lock), unless a collection is due
+        if (n < SMALL_MAX) {
+            int c = size_to_class[(n + 1 + 15) / 16];
+            char *obj = freelist[c][atomic];
+            if (obj && live_bytes + since_gc < target && !stress) {
+                uint32_t size = class_size[c];
+                freelist[c][atomic] = *(void **)obj;
+                set_alloc_bit(obj, size, 1);
+                since_gc += size;
+                total_allocated += size;
+                if (zero) memset(obj, 0, size);
+                else *(void **)obj = NULL;
+                return obj;
+            }
+        }
+        if (!heap) init();
+        return alloc_locked(n, atomic, zero);
+    }
+    thread_rec *t = self_rec ? self_rec : me();
+    if (n < SMALL_MAX && !stress && !atomic_load_explicit(&rt_gc_stop, memory_order_relaxed)) {
+        void *p = pop_cache(t, size_to_class[(n + 1 + 15) / 16], atomic, zero);
+        if (p) return p;
+    }
     lock_heap();
-    void *p = alloc_locked(n, atomic, zero);
+    void *p = alloc_slow(t, n, atomic, zero);
     unlock_heap();
     return p;
 }
@@ -420,23 +585,13 @@ static void *alloc_locked(size_t n, int atomic, int zero) {
         int c = size_to_class[(n + 15) / 16];
         uint32_t size = class_size[c];
         void **fl = &freelist[c][atomic];
-        if (!*fl) {  // carve a fresh page into slots
-            int fresh;
-            uint32_t pi = take_pages(1, &fresh);
-            page_t *p = &pages[pi];
-            p->kind = P_SMALL, p->cls = (uint8_t)c, p->atomic = (uint8_t)atomic;
-            if (!p->bits) p->bits = malloc(32 * sizeof(uint64_t));
-            memset(p->bits, 0, 32 * sizeof(uint64_t));
-            char *base = heap + ((size_t)pi << PAGE_SHIFT);
-            for (size_t s = PAGE_SIZE / size; s-- > 0;) {
-                *(void **)(base + s * size) = *fl;
-                *fl = base + s * size;
-            }
+        if (!*fl) {  // the next partial page's free slots, or a fresh page's
+            uint32_t pi;
+            *fl = page_slots(c, atomic, &pi);
         }
         char *obj = *fl;
         *fl = *(void **)obj;
-        size_t pi = (size_t)(obj - heap) >> PAGE_SHIFT, slot = (size_t)(obj - heap - (pi << PAGE_SHIFT)) / size;
-        pages[pi].bits[slot >> 6] |= 1ULL << (slot & 63);
+        set_alloc_bit(obj, size, 1);
         since_gc += size;
         total_allocated += size;
         if (zero) memset(obj, 0, size);

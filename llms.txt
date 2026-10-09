@@ -18,9 +18,11 @@ of the language reference before writing code.
 - [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, model and training kernels
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer trit update](docs/integer_update.md): the float-free training update
+- [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 
 ## Examples
 
 - [examples/demo.tern](examples/demo.tern): tour of literals, logic, trits, division, closures
 - [examples/forward.tern](examples/forward.tern): a ternary transformer forward pass in tern
+- [examples/algorithms/README.md](examples/algorithms/README.md): algorithms that benefit from ternary (tvec_dot search, TCAM matching, Golay code, 3-way quicksort, SQL NULLs as Kleene logic)

@@ -113,6 +113,7 @@ class Block(Node):
 class Let(Node):
     name: str
     value: Node
+    ann: Node | None = None  # `let x: T = ...`: a type annotation (TyName / TyTuple / TyFn)
 
 
 @dataclass
@@ -126,6 +127,14 @@ class Func(Node):
     name: str
     params: list
     body: Block
+    # optional annotations: fn name[a, b](x: T, y) -> R { ... }
+    tparams: list = field(default_factory=list)  # declared type parameter names
+    anns: list | None = None  # per parameter: a type annotation or None (None: no parameter is annotated)
+    ret_ann: Node | None = None  # the declared return type
+
+    @property
+    def annotated(self):
+        return self.anns is not None or self.ret_ann is not None
 
 
 @dataclass
@@ -213,13 +222,54 @@ class TupleIndex(Node):
 
 
 @dataclass
-class LetPat(Node):
-    """`let (a, b) = t`, `let Point { x, y } = p`: an irrefutable pattern."""
-    pattern: Node
+class Try(Node):
+    """`expr?`: the Ok / Some value of expr, or return its Err / None from the enclosing function."""
     value: Node
 
 
 @dataclass
+class LetPat(Node):
+    """`let (a, b) = t`, `let Point { x, y } = p`: an irrefutable pattern."""
+    pattern: Node
+    value: Node
+    ann: Node | None = None  # `let (a, b): (int, str) = t`
+
+
+def show_ty(t):
+    """A type annotation as written (for messages)."""
+    match t:
+        case TyTuple(items=items):
+            return f"({', '.join(show_ty(i) for i in items)})"
+        case TyFn(params=ps, ret=ret):
+            return f"fn({', '.join(show_ty(p) for p in ps)}) -> {show_ty(ret)}"
+        case TyName(name=name, args=args):
+            return name + (f"[{', '.join(show_ty(a) for a in args)}]" if args else "")
+    return "?"
+
+
+@dataclass
+@dataclass
+class For(Node):
+    """`for var in lo..hi { body }` (hi not None: the half-open int range, lo and hi evaluated once)
+    or `for var in lo { body }` (hi None: lo is a list / ints / floats / tvec / str, evaluated once;
+    the loop runs over the indices below its length at loop start). var is a fresh binding per
+    iteration ("_" binds nothing usable)."""
+    var: str
+    lo: Node
+    hi: Node | None
+    body: Block
+
+
+@dataclass
+class Break(Node):
+    """`break`: leave the innermost enclosing while / for (see check_jumps for where it may appear)."""
+
+
+@dataclass
+class Continue(Node):
+    """`continue`: go to the next iteration of the innermost enclosing while / for."""
+
+
 @dataclass
 class SetIndex(Node):
     """Element assignment `obj[index] = value` (lists, ints and float vectors; tvec variables)."""
@@ -416,18 +466,34 @@ class Parser:
             self.advance()
             self.expect("op", "(")
             params = self.comma_list(")", self.type_expr)
-            if self.at_op("->"):
-                self.advance()
-            else:
-                self.expect("op", "-")
-                self.expect("op", ">")
+            self.arrow()
             return TyFn(t.pos, params, self.type_expr())
+        if self.at_op("_"):  # a placeholder: inferred
+            self.advance()
+            return TyName(t.pos, "_", [])
         name = self.expect("name").value
+        while self.at_op(".") and self.toks[self.i + 1].kind == "name":  # module.Type
+            self.advance()
+            name += "." + self.advance().value
         args = []
         if self.at_op("["):
             self.advance()
             args = self.comma_list("]", self.type_expr)
         return TyName(t.pos, name, args)
+
+    def arrow(self):
+        if self.at_op("->"):
+            self.advance()
+        else:
+            self.expect("op", "-")
+            self.expect("op", ">")
+
+    def opt_ann(self):
+        """`: T` (an optional type annotation), or None."""
+        if not self.at_op(":"):
+            return None
+        self.advance()
+        return self.type_expr()
 
     def at_record_lit(self):
         """`Name {` followed by `field:` or `..`: a record literal (an `if X {` block never starts so)."""
@@ -490,27 +556,21 @@ class Parser:
             return self.import_statement()
         if self.at_type_decl():
             raise TernError("type declarations are only allowed at top level", t.pos)
-        if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name" and self.toks[self.i + 2].value == "="):
+        if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name"
+                                              and self.toks[self.i + 2].kind == "op" and self.toks[self.i + 2].value in ("=", ":")):
             self.advance()
             pat = self.pattern(general=True)
+            ann = self.opt_ann()
             self.expect("op", "=")
-            return LetPat(t.pos, pat, self.expression())
+            return LetPat(t.pos, pat, self.expression(), ann)
         if self.at("keyword", "let"):
             self.advance()
             name = self.expect("name").value
+            ann = self.opt_ann()
             self.expect("op", "=")
-            return Let(t.pos, name, self.expression())
+            return Let(t.pos, name, self.expression(), ann)
         if self.at("keyword", "fn"):
-            self.advance()
-            name = self.expect("name").value
-            self.expect("op", "(")
-            params = []
-            while not self.at_op(")"):
-                params.append(self.expect("name").value)
-                if not self.at_op(")"):
-                    self.expect("op", ",")
-            self.advance()
-            return Func(t.pos, name, params, self.block())
+            return self.func()
         if self.at("keyword", "extern"):
             return self.extern()
         if self.at("keyword", "return"):
@@ -525,6 +585,11 @@ class Parser:
         if t.kind == "name" and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "=":
             self.i += 2
             return Assign(t.pos, t.value, self.expression())
+        if self.at_jump():
+            self.advance()
+            return (Break if t.value == "break" else Continue)(t.pos)
+        if self.at_for():
+            return self.for_statement()
         if self.at_word("parallel", 0) and self.at_word("for", 1):
             return self.par_for("cpu")
         if self.at_word("gpu", 0) and self.at_word("parallel", 1) and self.at_word("for", 2):
@@ -537,6 +602,77 @@ class Parser:
             self.advance()
             return SetIndex(expr.pos, expr.obj, expr.index, self.expression())
         return expr
+
+    def at_jump(self):
+        """`break` / `continue` alone as a statement (they are not reserved words otherwise)."""
+        t, nxt = self.tok, self.toks[min(self.i + 1, len(self.toks) - 1)]
+        return (t.kind == "name" and t.value in ("break", "continue")
+                and (nxt.kind in ("newline", "eof") or (nxt.kind == "op" and nxt.value in (";", "}", ","))))
+
+    def at_for(self):
+        """`for NAME in`, `for _ in` or `for (pattern, ...) in` (else `for` is an ordinary name)."""
+        if not self.at_word("for", 0):
+            return False
+        nxt = self.toks[self.i + 1]
+        if nxt.kind == "name" or (nxt.kind == "op" and nxt.value == "_"):
+            return self.at_word("in", 2)
+        if not (nxt.kind == "op" and nxt.value == "("):
+            return False
+        j, depth = self.i + 1, 0  # a tuple pattern: `in` right after the matching ")"
+        while self.toks[j].kind != "eof":
+            if self.toks[j].kind == "op" and self.toks[j].value in ("(", ")"):
+                depth += 1 if self.toks[j].value == "(" else -1
+                if depth == 0:
+                    return self.toks[j + 1].kind == "name" and self.toks[j + 1].value == "in"
+            elif self.toks[j].kind == "newline":
+                return False
+            j += 1
+        return False
+
+    def for_statement(self):
+        """`for x in lo..hi { }` or `for x in collection { }` (for / in stay ordinary names elsewhere).
+        `for (a, b) in xs { body }` is `for %item in xs { let (a, b) = %item; body }`."""
+        pos = self.advance().pos  # for
+        pat = None
+        if self.at_op("("):
+            pat = self.pattern(general=True)
+            var = f"%for_item{self.i}"
+        else:
+            var = self.advance().value  # a name, or _
+        self.advance()  # in
+        lo = self.expression()
+        hi = None
+        if self.at_op(".."):
+            self.advance()
+            hi = self.expression()
+        if not self.at_op("{"):
+            raise TernError(f"expected '{{' after the for header, got {self.tok.value!r}", self.tok.pos)
+        body = self.block()
+        if pat is not None:
+            body.stmts.insert(0, LetPat(pat.pos, pat, Name(pat.pos, var)))
+        return For(pos, var, lo, hi, body)
+
+    def func(self):
+        """fn name[a, b](x: T, y) -> R { body }: the type parameters and annotations are optional."""
+        pos = self.advance().pos
+        name = self.expect("name").value
+        tparams = []
+        if self.at_op("["):
+            self.advance()
+            tparams = self.comma_list("]", lambda: self.expect("name").value)
+            if not tparams:
+                raise TernError(f"fn {name}[]: list the type parameters, or leave out the brackets", pos)
+        self.expect("op", "(")
+
+        def param():
+            return self.expect("name").value, self.opt_ann()
+        ps = self.comma_list(")", param)
+        params, anns = [p for p, _ in ps], [a for _, a in ps]
+        ret = None
+        if self.at_op("->") or (self.at_op("-") and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == ">"):
+            self.arrow()
+            ret = self.type_expr()
+        return Func(pos, name, params, self.block(), tparams, anns if any(a is not None for a in anns) else None, ret)
 
     def at_word(self, word, ahead):
         """`parallel`, `gpu`, `for` and `in` are ordinary names except in this statement form."""
@@ -603,15 +739,20 @@ class Parser:
             if not self.at_op(":"):
                 raise TernError(f"extern {name}(): parameter {p!r} needs a type (p: int)", self.tok.pos)
             self.advance()
-            params.append((p, self.expect("name").value))
+            params.append((p, self.ffi_type()))
             if not self.at_op(")"):
                 self.expect("op", ",")
         self.advance()
         ret = None
         if self.at_op("->"):
             self.advance()
-            ret = self.expect("name").value
+            ret = self.ffi_type()
         return ExternFn(pos, name, params, ret)
+
+    def ffi_type(self):
+        """An extern declaration's type: the annotation syntax, restricted (by tern/ffi.py) to the
+        scalar FFI type names; kept as its written form."""
+        return show_ty(self.type_expr())
 
     def import_statement(self):
         t = self.advance()
@@ -692,9 +833,11 @@ class Parser:
 
     def postfix(self):
         expr = self.primary()
-        while self.at_op("(", "[", "."):
+        while self.at_op("(", "[", ".", "?"):
             t = self.advance()
-            if t.value == "(":
+            if t.value == "?":
+                expr = Try(t.pos, expr)
+            elif t.value == "(":
                 expr = Call(t.pos, expr, self.items(")"))
             elif t.value == "[":
                 index = self.expression()
@@ -786,6 +929,9 @@ class Parser:
 
     def _arm_body(self):
         self.expect("op", "=>")
+        if self.at_jump():  # `_ => break`: short for `_ => { break }`
+            t = self.advance()
+            return Block(t.pos, [(Break if t.value == "break" else Continue)(t.pos)])
         return self.block() if self.at_op("{") else self.expression()
 
     def pattern(self, general=False):
@@ -869,5 +1015,109 @@ def check_exhaustive(arms, pos):
         raise TernError("non-exhaustive match on integers: add a _ arm", pos)
 
 
+def check_jumps(prog):
+    """`break` / `continue` must be statements inside a while / for body of the same function: at
+    any depth of if / block / statement-level match (a match that is an expression statement or the
+    whole value of a let, an assignment or a return), but not inside another expression (the
+    compiled code may be holding temporaries then), not directly in a parallel body, and never
+    across a function boundary."""
+    def fail(s, ctx):
+        kw = "break" if isinstance(s, Break) else "continue"
+        msg = {None: f"'{kw}' outside a loop",
+               "fn": f"'{kw}' outside a loop (it cannot leave the function to reach a loop around the call)",
+               "par": f"'{kw}' cannot be used in a parallel body (every iteration runs; use if to skip "
+                      f"work, or a sequential for)",
+               "expr": f"'{kw}' must be a statement of the loop body (also inside if, a block, or a match "
+                       f"used as a statement or as the whole value of let / = / return), not inside an expression"}
+        raise TernError(msg[ctx], s.pos)
+
+    def stmts(b, ctx):
+        for s in b.stmts:
+            stmt(s, ctx)
+
+    def stmt(s, ctx):
+        match s:
+            case Break() | Continue():
+                if ctx != "loop":
+                    fail(s, ctx)
+            case While(cond=cond, body=body):
+                expr(cond, ctx)
+                stmts(body, "loop")
+            case For(lo=lo, hi=hi, body=body):
+                expr(lo, ctx)
+                if hi is not None:
+                    expr(hi, ctx)
+                stmts(body, "loop")
+            case ParFor(lo=lo, hi=hi, body=body):
+                expr(lo, ctx)
+                expr(hi, ctx)
+                stmts(body, "par")
+            case Func(body=body):
+                stmts(body, "fn")
+            case If(cond=cond, then=then, orelse=orelse):
+                expr(cond, ctx)
+                stmts(then, ctx)
+                if orelse is not None:
+                    stmt(orelse, ctx)
+            case Block():
+                stmts(s, ctx)
+            case Let(value=value) | Assign(value=value) | Return(value=value):
+                if value is not None:
+                    top(value, ctx)
+            case Extern() | Import():
+                pass
+            case _:
+                top(s, ctx)
+
+    def top(e, ctx):  # an expression at statement level
+        if isinstance(e, Match):
+            expr(e.subject, ctx)
+            for arm in e.arms:
+                stmts(arm.body, ctx) if isinstance(arm.body, Block) else top(arm.body, ctx)
+        else:
+            expr(e, ctx)
+
+    def expr(e, ctx):  # inside an expression
+        inner = "expr" if ctx == "loop" else ctx
+        if isinstance(e, ParReduce):
+            expr(e.lo, ctx)
+            expr(e.hi, ctx)
+            stmts(e.body, "par")
+            return
+        if isinstance(e, Block):
+            stmts(e, inner)
+            return
+        if isinstance(e, (Break, Continue)):
+            fail(e, inner)
+        for v in vars(e).values():
+            for c in v if isinstance(v, list) else [v]:
+                if isinstance(c, Arm):
+                    stmts(c.body, inner) if isinstance(c.body, Block) else expr(c.body, inner)
+                elif isinstance(c, Node):
+                    expr(c, inner)
+
+    stmts(prog, None)
+    return prog
+
+def returns_value(func):
+    """Does fn `func` contain `return expr` (outside nested functions)? Such a function must not
+    reach the end of its body: that is a runtime error in both the interpreter and compiled code
+    (the compiler would otherwise have no value of the return type to give back)."""
+    def go(node):
+        if isinstance(node, Return) and node.value is not None:
+            return True
+        for v in vars(node).values():
+            for c in v if isinstance(v, list) else [v]:
+                c = c.body if isinstance(c, Arm) else c
+                if isinstance(c, Node) and not isinstance(c, Func) and go(c):
+                    return True
+        return False
+    return any(go(s) for s in func.body.stmts)
+
+
+def fell_off_msg(name):
+    return f"{name}() reached the end of its body without `return`, but returns a value on other paths"
+
+
 def parse(src, file=None):
-    return Parser(src, file).program()
+    return check_jumps(Parser(src, file).program())

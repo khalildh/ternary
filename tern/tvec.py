@@ -143,6 +143,17 @@ def any_(v):
     return TRUE if v.p else FALSE if v.n.bit_count() == v.len else UNKNOWN
 
 
+def dot(a, b):
+    """tvec_dot(a, b): sum of a[i] * b[i] over equal-length vectors, from four plane popcounts
+    (same-sign pairs minus opposite-sign pairs). rt_tvec.c computes the same with NEON."""
+    _need("tvec_dot", a)
+    _need("tvec_dot", b)
+    if a.len != b.len:
+        raise TernError(f"tvec_dot() on tvecs of lengths {a.len} and {b.len}")
+    return ((a.p & b.p).bit_count() + (a.n & b.n).bit_count()
+            - (a.p & b.n).bit_count() - (a.n & b.p).bit_count())
+
+
 def binary(op, a, b):
     """& | trit-wise; == != compare whole vectors (logic true / false). Lengths must match for all four:
     tvecs of different lengths are different shapes, an error like & on them (not just '-').
@@ -170,4 +181,5 @@ BUILTINS = {
     "tvec": from_list, "tvec_of": of_int, "tvec_zeros": zeros, "tvec_get": get,
     "tvec_len": lambda v: _need("tvec_len", v).len, "tvec_list": to_list, "tvec_int": to_int,
     "tvec_count": count, "tvec_all": all_, "tvec_any": any_,
+    "tvec_dot": dot,
 }
