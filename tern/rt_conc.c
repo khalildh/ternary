@@ -11,7 +11,8 @@
 //   close(c)           later sends are errors; receivers drain what is queued, then see false
 //
 // Lists crossing a task boundary (spawn arguments, messages, join results) are copied, as deep
-// as the compiler says (it knows the static type), so tasks never share a mutable list.
+// as the compiler says (it knows the static type), so tasks never share a mutable list; a map or
+// set is copied too (tern/rt_map.c).
 //
 // Every object here lives on the collected heap. Blocking follows the protocol of
 // tern/rt_gc.c: before a thread blocks it becomes "safe" (rt_gc_enter_safe), and it leaves the
@@ -61,8 +62,12 @@ __asm__(
 
 // ---- copying lists across task boundaries
 
+void *rt_map_copy(const void *m);  // tern/rt_map.c
+
+// depth: how many levels of list to copy; 15 means a map or set (copied, its entries are immutable)
 static int64_t copy(int64_t v, int64_t depth) {
     if (depth <= 0 || !v) return v;
+    if (depth == 15) return (int64_t)rt_map_copy((const void *)v);
     const list_t *l = (const list_t *)v;
     list_t *c = rt_alloc(sizeof *c);
     int64_t n = l->len;

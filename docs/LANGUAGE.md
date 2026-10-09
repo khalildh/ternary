@@ -80,7 +80,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 18. **Every variable has one type** in compiled code (`let x = 1` then `x = 1.5` is an error;
     a new `let x = 1.5` shadowing it is fine).
 19. **A missing value is `None`** (`Option`, section 17), not `unknown` (that is the logic
-    value) and not `0` / `""`. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
+    value) and not `0` / `""`. **Maps and sets are builtins** (`map_new`, `map_set`, `map_get` →
+    Option, section 19), with no `{...}` literal and no `m[k]`. Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
     args, random numbers and time are in the standard library (tern/README.md).
 
 ---------------------------------------------------------------------------------------------
@@ -194,6 +195,7 @@ expression and a `{ }` block used as a match arm evaluates to its last statement
 | `decimal` | `decimal(x)` | `3.305` | 28 significant digits, round-half-even |
 | `str` | `"text"` | `text` | opaque: print / paths only |
 | `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable by `push`, reference semantics |
+| `map[K, V]`, `set[K]` | `map_new()`, `map_of([(k, v)])`, `set_of([k])` | `{"a": 1}` (interpreter only) | hash tables in insertion order, reference semantics (§18) |
 | `fn` | `fn name(...) { }` | — | first-class closures, generic |
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector |
 | `trits`, `ints`, `floats` | from model builtins | — | packed trit matrix, int vector, float vector |
@@ -478,8 +480,9 @@ Core (interpreter and compiler):
 | `trit(l)` | logic → trit | inverse of `logic` |
 | `tfloat(x)`, `decimal(x)`, `rational(x)` | number or str → that type | see §11 |
 | `rational(a, b)` | int, int → rational | a/b reduced; b = 0 is an error |
-| `len(x)` | list / tvec / ints / floats → int | (str too, interpreter only) |
+| `len(x)` | list / map / set / tvec / ints / floats → int | (str too, interpreter only) |
 | `push(l, v)` | list[T], T → `()` | append in place |
+| `map_*`, `set_*` | | maps and sets, see §18 |
 | `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
 | `clock_ns()` | → int | monotonic nanoseconds (for timing) |
 | `tvec*` | | see §12 |
@@ -506,7 +509,7 @@ Differences:
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print a list / fn / `()` | yes (`[1, 2]`, `()`) | compile error "print is not defined on list[int]" |
+| print a list / map / set / fn / `()` | yes (`[1, 2]`, `()`) | compile error "print is not defined on list[int]" |
 | `len("str")` | yes | error |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
@@ -941,3 +944,82 @@ returns: the outermost shape of the value (an `int` is an int, a `list[int]` is 
 tuple's items, a user type's name), not list elements, function signatures or type
 parameters. So `let xs: list[int] = ["a"]` is a checker error but runs in the interpreter;
 use `tern.check` to see every annotation error.
+
+## 19. Maps and sets
+
+`map[k, v]` (keys to values) and `set[k]` are hash tables with inferred, generic element types.
+There is no literal syntax: build them with builtins. Like lists they are **mutable references**:
+`let b = a` shares the map, and a function that calls `map_set` on its argument changes the
+caller's map.
+
+| builtin | result |
+|---|---|
+| `map_new()`, `set_new()` | an empty map / set |
+| `map_of([(k, v), ...])`, `set_of([k, ...])` | from a list (a repeated key keeps its first position, the last value) |
+| `map_set(m, k, v)` | `()`: insert, or replace the value of an existing key (which keeps its position) |
+| `map_get(m, k)` | `Some(v)` or `None` (the prelude `Option`) |
+| `map_get_or(m, k, default)` | the value, or `default` |
+| `map_has(m, k)`, `set_has(s, k)` | logic |
+| `map_remove(m, k)`, `set_remove(s, k)` | logic: `true` if the key was there |
+| `set_add(s, k)` | `()` (adding an element already there changes nothing) |
+| `map_keys(m)`, `map_values(m)`, `map_items(m)`, `set_items(s)` | new lists: keys, values, `(k, v)` tuples, elements |
+| `len(m)`, `len(s)` | number of entries |
+
+- **Order is insertion order**, in both implementations: `map_keys` / `map_values` /
+  `map_items` / `set_items` list entries in the order their keys were first added. Replacing a
+  value keeps the key's place; removing a key and adding it again moves it to the end. The order
+  never depends on hash values, so it is the same on every run and in compiled code.
+- **Keys** (and set elements) must be **hashable**: `int`, `trit`, `logic`, `str`, and tuples,
+  records and sum values whose components are all hashable (`(int, str)`, `Option[int]`, a
+  `Point`, a `Tree[str]`). Equal keys are `==`-equal (structural). Not hashable: `float` (a
+  classic trap: `0.1 + 0.2` is not `0.3`; use a scaled int or `str(x)`), `tfloat` / `rational` /
+  `decimal`, lists, maps, sets, functions and vectors. The compiler rejects other key types
+  statically; the interpreter when such a key is used. Values can be anything.
+- There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
+  (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
+- Tasks (tern/README.md "Tasks and channels"): a map or set crosses a task boundary (`spawn`
+  argument, `send`, a task's result) as a **copy**, like a list, when its keys and values hold no
+  lists, maps or sets; otherwise the compiler rejects it (send `map_items(m)` instead). A spawned
+  task may not capture a map or set (it would share mutable state).
+
+```tern
+fn word_counts(words) {
+    let m = map_new()
+    let i = 0
+    while i < len(words) {
+        map_set(m, words[i], map_get_or(m, words[i], 0) + 1)
+        i = i + 1
+    }
+    return m
+}
+let wc = word_counts(split("the cat and the hat and the bat", " "))
+print(len(wc), map_get(wc, "the"), map_get(wc, "dog"), map_has(wc, "cat"))   # expect: 5 Some(3) None true
+let items = map_items(wc)
+let i = 0
+while i < len(items) {
+    let (w, n) = items[i]
+    print(w, n)
+    i = i + 1
+}
+# expect: the 3
+# expect: cat 1
+# expect: and 2
+# expect: hat 1
+# expect: bat 1
+print(map_remove(wc, "cat"), map_remove(wc, "cat"), map_keys(wc)[1])   # expect: true false and
+
+type Point = { x: int, y: int }
+let seen = set_new()
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 0, y: 0 })
+print(len(seen), set_has(seen, Point { x: 0, y: 0 }), set_items(seen)[0])   # expect: 2 true Point { x: 1, y: 2 }
+let grid = map_of([((0, 0), '+'), ((0, 1), '-')])
+print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'))   # expect: '-' '0'
+```
+
+```tern error
+let prices = map_new()
+map_set(prices, 1.5, "a")
+# error: map key: float is not hashable
+```

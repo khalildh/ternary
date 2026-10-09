@@ -140,6 +140,9 @@ def _not_defined(m, *_):
     if typ == "str" and what.startswith("'"):
         return _not_defined_str(what.strip("'"))
     if what == "print":
+        if typ.startswith(("map[", "set[")):
+            return ("compiled code can't print a map or set: loop over map_items(m) / set_items(s) and print "
+                    "the parts.")
         if typ.startswith("list"):
             return "compiled code can't print a list: print the elements in a loop (`print(l[i])`), or `len(l)`."
         if typ == "unit":
@@ -155,6 +158,8 @@ def _not_defined(m, *_):
         return "arithmetic isn't defined on trits: convert with `int(t)` (-1/0/1)."
     if typ == "float" and what in ("'%'", "'&'", "'|'", "'<<'", "'>>'"):
         return "float supports only + - * / and comparisons; convert with int(x) first."
+    if typ.startswith(("map[", "set[")) and what in ("'=='", "'!='"):
+        return "maps and sets can't be compared with ==; compare len() and look up each key."
     if typ.startswith("list") and what in ("'=='", "'!='"):
         return "lists can't be compared with ==; compare lengths and elements in a loop."
     return None
@@ -280,6 +285,13 @@ HINTS = [
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
     (r"has no field", "fields exist only on the records builtins return (e.g. load_model); there are no user records."),
     (r"negative shift", "shift counts must be >= 0."),
+    (r"is not hashable", "map keys and set elements must be int, trit, logic, str, or tuples / records / sum "
+                         "values of those; for a float key use a scaled int (`int(x * 1000.0)`) or `str(x)`."),
+    (r"cannot cross a task boundary: only a map", "a map or set is copied when it is sent / passed to a task only "
+                                                  "if its keys and values are immutable; send map_items(m) and "
+                                                  "rebuild it with map_of."),
+    (r"cannot index (map|set)\b","maps and sets are not indexed: map_get(m, k) (an Option), "
+                                  "map_get_or(m, k, default), map_set(m, k, v), set_has(s, k)."),
     (r"cannot index", "only lists, tvecs and int/float vectors can be indexed; strings can't."),
     (r"unexpected character '([!@$^~`?:\\])'", lambda m, *_: {
         "!": "there is no `!`: logic NOT is unary `-` (`-b`), and not-equal is `!=`.",

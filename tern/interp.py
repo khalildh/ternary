@@ -9,6 +9,7 @@ from . import ffi
 from . import intops
 from . import intops_train
 from . import intops_bwd
+from . import maps
 from . import numbers
 from . import parallel
 from . import parser as P
@@ -74,6 +75,8 @@ def type_name(v):
         return v.tname
     if isinstance(v, D.Constructor):
         return "fn"
+    if isinstance(v, maps.TMap):
+        return "set" if v.is_set else "map"
     return TYPE_NAMES.get(type(v), type(v).__name__)
 
 
@@ -117,6 +120,8 @@ def length(x):
         return len(x.data)
     if isinstance(x, tvec.TVec):
         return x.len
+    if isinstance(x, maps.TMap):
+        return len(x.d)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -183,6 +188,7 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
+        **maps.BUILTINS,  # maps and sets (tern/maps.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
     }

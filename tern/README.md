@@ -527,3 +527,50 @@ fn area(s) {
 **Standard library.** `get_env(name)` (prelude) is the `Option[str]` form of `env` / `has_env`. `parse_int` / `parse_float` still fail with a run-time error; Result-returning variants need a non-failing entry point in tern/rt_std.c and tern/stdlib.py (not done). Values crossing a task boundary (`spawn`, `send`) are checked for lists / functions only through a user type's type arguments, not its declared field types.
 
 Not yet: field assignment, or-patterns, string literal patterns, exhaustiveness-aware unreachable-arm warnings, traits / type classes (so no `==` or `print` overloading per type), and a `?` operator for `Result`.
+
+## Maps and sets
+
+```
+let m = map_of([("a", 1), ("b", 2)])     # map[str, int]; map_new() for an empty one
+map_set(m, "c", 3)                        # insert / replace (in place: maps are references)
+print(map_get(m, "a"), map_get_or(m, "z", 0), map_has(m, "b"), len(m))   # Some(1) 0 true 3
+map_remove(m, "b")                        # true if it was there
+let ks = map_keys(m)                      # [a, c]: insertion order; also map_values, map_items
+let s = set_of([3, 1, 3])                 # set[int]; set_new, set_add, set_has, set_remove, set_items
+```
+
+Full reference with tested examples: docs/LANGUAGE.md section 19. Decisions:
+
+- **Builtins, no literal syntax.** `{` already starts blocks, match-arm blocks and record literals
+  (`Name { f: v }`), so a `{k: v}` literal would make `x => {` ambiguous; `map_of([(k, v), ...])`
+  and `set_of([...])` reuse list and tuple literals instead. No `m[k]` either: `map_get` returns
+  the prelude `Option`, `map_get_or` takes a default. Names are prefixed (`map_*`, `set_*`, like
+  `tvec_*`) so they don't collide with the string `contains` / `find`; user functions of the same
+  names shadow them, as for other builtins.
+- **Reference semantics**, like lists: a map is mutable and shared by assignment and calls.
+- **Insertion order** for `map_keys` / `map_values` / `map_items` / `set_items` (Python dict
+  semantics: replacing keeps the position, remove + add moves to the end). The interpreter
+  (`tern/maps.py`) is a Python dict from a canonical key; the compiled map (`tern/rt_map.c`) is
+  CPython-dict-like: a dense entry array in insertion order plus an open-addressing index (linear
+  probing, tombstones, rebuilt at 2x the live entries when the entry array fills). Iteration walks
+  the entries, so the order never depends on hashes and is identical in both.
+- **Hashable keys**: int, trit, logic, str, and tuples / records / sum values of hashable
+  components (checked statically by `Checker.check_hashable`, at run time by `maps.canon`).
+  Floats are rejected (rounding and nan make float keys a trap), as are tfloat / rational /
+  decimal (their equality is by value across representations; not worth a canonical hash yet),
+  lists, maps, sets, functions and vectors. Equality is the structural `==`.
+- **Compiled code**: a map is a pointer to a `map_t` with its key type's hash and equality
+  functions, chosen when it is created: `rt_hash_word` / `rt_eq_word` for int / trit / logic,
+  `rt_hash_str` / `rt_eq_str` for str (FNV-1a), and for user types and tuples generated helpers
+  `_thashN` (the tag, then each field's hash, combined with `rt_hash_mix`) and the existing
+  structural `_teqN`. All hashing uses fixed constants (splitmix64), so runs are deterministic.
+  Everything is GC-allocated (`rt_alloc`; the index is atomic). `map_get` builds `Some(v)` in the
+  runtime and returns the static `None` object otherwise. A set is a map with unused values.
+- **Tasks**: a spawned task may not capture a map or set (`would share the map 'm'`, as for
+  lists); a map / set whose keys and values hold no lists, maps or sets crosses a task boundary
+  as a copy (`rt_map_copy`, copy code 15 in `tern/rt_conc.c`); maps inside lists / tuples or
+  holding mutable values are rejected there (the interpreter copies them).
+- Maps can't be used in `parallel` bodies (the map builtins are not pure).
+
+Not yet: `for k in m` (once plain `for` loops exist), a literal syntax, `m[k]` sugar, `==` / print
+of maps in compiled code, number keys, sorted maps.
