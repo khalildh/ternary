@@ -256,11 +256,21 @@ static tensor_t *bout(tensor_t *t, int bits) {
     return t;
 }
 
+tensor_t *rt_t_new_on(int64_t dtype, int64_t rank, const int64_t *shape, void *data);  // tern/rt_tensor.c
+
 // A narrow result (dtype d) of the int64 result w: "pending" (tern/rt_tensor.c), its elements written from
 // w's on the CPU by the first tensor op that reads them; the entries here read w instead. In the trainer
-// almost all of these are only read by later GPU kernels, so they are never narrowed.
+// almost all of these are only read by later GPU kernels, so they are never narrowed. w is private to the
+// result (no other tensor is made on it), so the narrow values take its buffer when they are written: no
+// second allocation.
 static tensor_t *bnarrow(const tensor_t *w, int64_t d, int bits) {
     (void)bits;
+    tensor_t *o = rt_t_new_on(d, w->rank, w->shape, w->data);
+    rt_t_set_pending(o, (const int64_t *)w->data);
+    return o;
+}
+// ... of an int64 tensor w that is a result too (own storage for the narrow values)
+static tensor_t *bnarrow_copy(const tensor_t *w, int64_t d) {
     tensor_t *o = rt_t_new(d, w->rank, w->shape);
     rt_t_set_pending(o, (const int64_t *)w->data);
     return o;
@@ -709,7 +719,7 @@ tnorm_t *rt_tgpu_norm(const tensor_t *x, const tensor_t *g) {
         tensor_t *q = t2(D_I64, N, n), *a = t1(D_I64, N), *rms = t1(D_I64, N);
         rt_bq_norm(X, G, data(q), data(a), data(rms), N, n);
         r->q64 = bout(q, 8), r->a = bout(a, 0), r->rms = bout(rms, 0);
-        r->q = bnarrow(r->q64, D_I8, 8);
+        r->q = bnarrow_copy(r->q64, D_I8);
         return r;
     }
     r->q = none2(D_I8);
@@ -818,7 +828,7 @@ int64_t rt_tgpu_idot16(ints_t *dst, int64_t k, const tensor_t *a, const tensor_t
 // tgpu_sat32(x) -> int32: x (int64, rank 2) saturated to int32 (cast(x, "int32")), queued
 tensor_t *rt_tgpu_sat32(const tensor_t *x) {
     if (x->rank == 2 && x->size > 0 && x->size < BATCH_MAX_N && queue_ok()) {
-        if (x->dtype == D_I64 && dense(x)) return bnarrow(x, D_I32, 0);  // (pending: no kernel)
+        if (x->dtype == D_I64 && dense(x)) return bnarrow_copy(x, D_I32);  // (pending: no kernel)
     }
     return none2(D_I32);
 }

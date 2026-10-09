@@ -173,13 +173,21 @@ static void narrow_part(void *ctx, int64_t it) {
     }
 }
 
-// write a pending narrow result (after its batch ran); nothing for other tensors
+// write a pending narrow result (after its batch ran); nothing for other tensors. A result stored in its
+// own int64 buffer (wide_dst == wide: the narrow values overwrite the int64 ones) goes through a temporary.
 static void t_ready(const tensor_t *t) {
     if (!t || !t->buf || !t->buf->wide) return;
     tbuf_t *b = t->buf;
     rt_batch_sync();
-    narrow_job j = {b->wide, b->wide_dst, b->wide_n, b->wide_d};
+    int inplace = (const char *)b->wide == b->wide_dst;
+    char *tmp = inplace ? malloc((size_t)(b->wide_n ? b->wide_n : 1) * (size_t)esize(b->wide_d)) : NULL;
+    if (inplace && !tmp) rt_error("out of memory");
+    narrow_job j = {b->wide, inplace ? tmp : b->wide_dst, b->wide_n, b->wide_d};
     rt_kernel_par((j.n + NARROW_PART - 1) / NARROW_PART, j.n, &j, narrow_part);
+    if (inplace) {
+        memcpy(b->wide_dst, tmp, (size_t)b->wide_n * (size_t)esize(b->wide_d));
+        free(tmp);
+    }
     b->wide = NULL;
     b->wide_dst = NULL;
 }
@@ -206,6 +214,24 @@ const int64_t *rt_t_pending(const tensor_t *t) {
 
 // A fresh dense tensor (not zeroed), for the other runtimes (tern/rt_tensor_gpu.c)
 tensor_t *rt_t_new(int64_t dtype, int64_t rank, const int64_t *shape) { return t_new(dtype, rank, shape, 0); }
+
+// A dense tensor on given (collector-allocated) data: a pending narrow result stored in the int64 buffer it
+// is narrowed from (tern/rt_tensor_gpu.c)
+tensor_t *rt_t_new_on(int64_t dtype, int64_t rank, const int64_t *shape, void *data) {
+    tensor_t *t = rt_alloc(sizeof *t);
+    t->dtype = dtype;
+    t->rank = rank;
+    int64_t size = 1;
+    for (int64_t i = rank - 1; i >= 0; i--) {
+        t->shape[i] = shape[i];
+        t->stride[i] = size;
+        size *= shape[i];
+    }
+    t->size = size;
+    t->buf = rt_alloc(sizeof(tbuf_t));
+    t->data = data;
+    return t;
+}
 
 static tensor_t *t_view(const tensor_t *s) {
     tensor_t *t = rt_alloc(sizeof *t);

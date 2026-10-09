@@ -138,9 +138,16 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
 
     # B windows of T + 1 tokens -> (tokens, targets), N rows each
     fn load_batch(path, starts) -> (tensor[int64, 1], tensor[int64, 1]) {
-        let w = zeros("int64", [BS, T + 1])
-        for b in 0..BS { w[b] = tensor_of(load_u16(path, starts[b], T + 1)) }
-        return (reshape(contiguous(transpose(transpose(w)[0..T])), [N]), reshape(contiguous(transpose(transpose(w)[1..T + 1])), [N]))
+        let tok = ints_zeros(N)
+        let tgt = ints_zeros(N)
+        for b in 0..BS {
+            let w = load_u16(path, starts[b], T + 1)
+            for i in 0..T {
+                tok[b * T + i] = w[i]
+                tgt[b * T + i] = w[i + 1]
+            }
+        }
+        return (tensor_of(tok), tensor_of(tgt))
     }
 
     fn evaluate() {
@@ -367,10 +374,10 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         changed = changed + iupd_gain(M.norm, to_ints(dg_final), sg)
     }
 
-    fn train_step(t) {
-        let sc = sched(t - 1)
-        let gamma = fdiv(GAMMA * sc, 65536)
-        let eta = fdiv(ETA * sc, 65536)
+    # The step's batch, forward and backward (one GPU batch): its gradients, loss and saturations. The tape is
+    # garbage once this returns, before the parameter rule allocates its temporaries (a collection then does
+    # not see it: at 91M the tape is ~6 GB of int64, and the heap grows by twice what a collection finds live).
+    fn grads(t, eta, gamma) {
         let c = clock_ns()
         let starts = []
         for b in 0..BS { push(starts, next_start()) }
@@ -457,6 +464,15 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         }
         let dEmb = scatter_add(dE, tok, cast(dx, "int64"))
         let sat = I.sat_count() + isat_count()
+        return (loss_sum, dEmb, dgains, dg_final, dots, sat)
+    }
+
+    fn train_step(t) {
+        let sc = sched(t - 1)
+        let gamma = fdiv(GAMMA * sc, 65536)
+        let eta = fdiv(ETA * sc, 65536)
+        let (loss_sum, dEmb, dgains, dg_final, dots, sat) = grads(t, eta, gamma)
+        let c = clock_ns()
         changed = 0
         if PARAMS == 0 {
             update_params_int(t, sc, dEmb, dgains, dg_final, dots)
