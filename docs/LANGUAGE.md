@@ -92,6 +92,11 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     inside a function whose `return`s give the same kind (a `Result` with the **same error
     type**, or an `Option`); there is no automatic error conversion: write `map_err(r, f)?`, and
     `ok_or(o, err)?` to use an Option in a Result function. Section 19.
+21. **Sorting, list utilities, `Deque`, `Heap` and asserts are prelude functions** (section 21).
+    `sort(l)` sorts **in place** and returns `()`; `sorted(l)` returns a sorted copy. `<=>`
+    orders numbers, trits and strings only: sort tuples / records with `sort_by(l, cmp)` and
+    `cmp_then`. Lists have no `==` (use `list_eq`); `contains` is the *string* builtin (lists:
+    `has(l, x)`). Defining your own `sort`, `map`, `range`, ... is fine: your definition wins.
 
 ---------------------------------------------------------------------------------------------
 
@@ -489,7 +494,9 @@ long as the calls run after both `fn` statements. Parameters and results can be 
 
 - `[a, b, c]` — elements must share one type (compiled). `[]` gets its type from later use.
 - `l[i]` — `0 <= i < len(l)`; negative or out-of-range indices are a runtime error.
-- `len(l)`, `push(l, v)` (appends in place, returns `()`). That is the whole list API.
+- `len(l)`, `push(l, v)` (appends in place, returns `()`), `pop(l)` (removes and returns the
+  last item; an error on an empty list) are builtins; sorting, `slice`, `concat`, `map`,
+  `filter`, ... are prelude functions (section 21).
 - Lists are references: passing a list to a function and `push`ing there changes the caller's
   list. Nested lists work: `m[i][j]`.
 - Strings: literals only; `print` them, or pass them as file paths. `len` of a string works only
@@ -542,6 +549,7 @@ when compiled). Element 0 is printed first.
 | `tvec_list(v)` / `tvec_int(v)` | list of trits / int (trit i weighs 3^i) |
 | `tvec_count(v, t)` | number of trits equal to t |
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic |
+| `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
 
@@ -549,6 +557,7 @@ when compiled). Element 0 is printed first.
 let v = tvec(['+', '0', '-'])
 print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0+> <tvec 3:-+0>
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
+print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
 ```
 
 ## 13. Builtins
@@ -569,6 +578,8 @@ Core (interpreter and compiler):
 | `rational(a, b)` | int, int → rational | a/b reduced; b = 0 is an error |
 | `len(x)` | list / map / set / tvec / ints / floats → int | (str too, interpreter only) |
 | `push(l, v)` | list[T], T → `()` | append in place |
+| `pop(l)` | list[T] → T | remove and return the last item; empty list: error |
+| `str(x)`, `format(t, ...)` | printable → str | records, sum values and tuples too (as `print` writes them) |
 | `map_*`, `set_*` | | maps and sets, see §18 |
 | `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
 | `clock_ns()` | → int | monotonic nanoseconds (for timing) |
@@ -772,7 +783,9 @@ fn count_pos(l) {
 print(count_pos([3, -1, 0, 8]))   # expect: 2
 ```
 
-Sorting (insertion sort that builds a new list) and printing a list in compiled code:
+Sorting by hand (insertion sort that builds a new list; the prelude's `sort` / `sorted`,
+section 21, are O(n log n) — a program's own `sort` replaces the prelude's) and printing a list
+in compiled code:
 
 ```tern
 fn insert_sorted(l, v) {
@@ -1085,9 +1098,9 @@ caller's map.
 - There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
   (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
 - Tasks (tern/README.md "Tasks and channels"): a map or set crosses a task boundary (`spawn`
-  argument, `send`, a task's result) as a **copy**, like a list, when its keys and values hold no
-  lists, maps or sets; otherwise the compiler rejects it (send `map_items(m)` instead). A spawned
-  task may not capture a map or set (it would share mutable state).
+  argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
+  tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
+  with its own lists). A spawned task may not capture a map or set (it would share mutable state).
 
 ```tern
 fn word_counts(words) {
@@ -1246,3 +1259,182 @@ print(unwrap(try_parse_int("12a")))
 The failing builtins remain for programs where any error should simply stop with a message
 (scripts, tests). Runtime errors in compiled code exit with status 1 and print `error: message`
 on stderr, as every runtime error does.
+
+## 21. Prelude library: sorting, list utilities, Deque, Heap
+
+Written in tern (`tern/std/prelude.tern`) and available in every program, generic over the
+element type (compiled code gets one specialized copy per type). The compiler includes only
+what a program uses; a program's own top-level definition of a name replaces the prelude's.
+
+**Sorting** is a stable bottom-up merge sort (O(n log n) comparisons, O(n) extra space), the
+same algorithm in both implementations: equal elements keep their order, and a comparator is
+called on the same pairs in the same order, so even an inconsistent comparator gives the same
+result interpreted and compiled. "By `<=>`" means ints, floats, trits, strings (bytewise),
+tfloat / rational / decimal; tuples, records, sum values and lists have no `<=>`: use a
+comparator. A comparator `cmp(a, b)` returns a trit: `'-'` if `a` goes first, `'0'` if equal,
+`'+'` if `b` goes first (`a <=> b` sorts ascending, `b <=> a` descending).
+
+| function | result |
+|---|---|
+| `sort(l)`, `sort_by(l, cmp)` | sort `l` in place by `<=>` / by `cmp`; return `()` |
+| `sort_key(l, key)` | sort in place by `key(x) <=> key(y)` (key called once per item) |
+| `sorted(l)`, `sorted_by(l, cmp)` | a sorted copy (`l` unchanged) |
+| `is_sorted(l)` | logic: no item `<=>`-greater than the next |
+| `cmp_then(c1, c2)` | `c1` unless it is `'0'`, then `c2`: lexicographic comparators |
+| `reverse(l)` / `reversed(l)` | reverse in place / a reversed copy |
+| `binary_search(l, x)` | `Some(i)` of the first `x` in sorted `l`, or `None` |
+| `binary_search_by(l, x, cmp)` | the same with `cmp(item, x)` (for `l` sorted by `cmp`) |
+| `lower_bound(l, x)` | the first index whose item is not `<` x (`len(l)` if none) |
+
+```tern
+let l = [5, 3, 9, 1, 3]
+sort(l)
+print(l[0], l[1], l[4], is_sorted(l))                 # expect: 1 3 9 true
+fn desc(a, b) { return b <=> a }
+let d = sorted_by(["fig", "apple", "pear"], desc)
+print(d[0], d[2])                                     # expect: pear apple
+fn by_len(w) { return len(w) }
+let ws = ["ccc", "a", "bb", "dd", "e"]
+sort_key(ws, by_len)
+print(ws[0], ws[1], ws[2], ws[3], ws[4])              # expect: a e bb dd ccc
+fn by_name_then_age(p, q) { return cmp_then(p.0 <=> q.0, q.1 <=> p.1) }
+let people = [("bo", 30), ("al", 25), ("bo", 41)]
+sort_by(people, by_name_then_age)
+print(people[0], people[1], people[2])                # expect: ("al", 25) ("bo", 41) ("bo", 30)
+print(binary_search(l, 3), binary_search(l, 4), lower_bound(l, 4))   # expect: Some(1) None 3
+```
+
+**List utilities** (all return new lists unless noted):
+
+| function | result |
+|---|---|
+| `copy(l)`, `slice(l, lo, hi)` | a copy of `l` / of `l[lo..hi)` (`0 <= lo <= hi <= len(l)`, else an error) |
+| `concat(a, b)`, `extend(a, b)` | `a` then `b` / push `b`'s items onto `a` (in place) |
+| `index_of(l, x)`, `has(l, x)` | `Some` first index of an `==` item, or `None` / logic |
+| `list_eq(a, b)` | logic: same length and `==` items (lists have no `==`) |
+| `min_of(l)`, `max_of(l)` | `Some` first smallest / largest by `<=>`, `None` if empty |
+| `sum(l)` | sum of a list of ints (0 if empty) |
+| `range(n)` | `[0, 1, ..., n-1]` (`[]` if n <= 0) |
+| `zip(a, b)` | `[(a[0], b[0]), ...]`, as long as the shorter |
+| `map(l, f)`, `filter(l, keep)`, `fold(l, init, f)` | as usual; `f(acc, x)` for fold |
+| `pop(l)` (builtin) | remove and return the last item |
+
+```tern
+fn odd(x) { return x % 2 != 0 }
+fn sq(x) { return x * x }
+fn add(a, b) { return a + b }
+print(sum(map(filter(range(6), odd), sq)), fold(["a", "b"], "", add))   # expect: 35 ab
+print(min_of([3, -1, 2]), max_of(range(0)), index_of([4, 5], 5), has([1], 2))   # expect: Some(-1) None Some(1) false
+let z = zip([1, 2, 3], ["x", "y"])
+let c = concat([1, 2], [3])
+print(len(z), z[1], len(c), pop(c), len(c), list_eq(c, slice([0, 1, 2], 1, 3)))   # expect: 2 (2, "y") 3 3 2 true
+```
+
+**Deque** (`Deque[a]`): a double-ended queue, a growable ring buffer; every operation is O(1)
+(amortized for pushes). Pops and peeks return an `Option`.
+
+| function | result |
+|---|---|
+| `deque_new()` | an empty deque |
+| `deque_push_back(d, v)`, `deque_push_front(d, v)` | add at either end |
+| `deque_pop_back(d)`, `deque_pop_front(d)` | `Some(item)` removed from that end, or `None` |
+| `deque_back(d)`, `deque_front(d)` | `Some(item)` without removing it, or `None` |
+| `deque_len(d)`, `deque_get(d, i)`, `deque_set(d, i, v)` | length; item `i` from the front (bounds-checked) |
+| `deque_list(d)` | the items front to back, as a list |
+
+**Heap** (`Heap[a]`): a binary heap (priority queue); push and pop are O(log n). `heap_new()`
+is a min-heap by `<=>`; `heap_by(cmp)` pops first the item that compares `'-'` against the
+others (so `heap_by(desc)` is a max-heap). Ties come out in an order fixed by the algorithm
+(the same in both implementations); add a sequence number to the item to make it FIFO.
+
+| function | result |
+|---|---|
+| `heap_new()`, `heap_by(cmp)` | an empty heap |
+| `heap_push(h, v)` | add an item |
+| `heap_pop(h)`, `heap_peek(h)` | `Some(first item)` removed / not removed, or `None` |
+| `heap_len(h)`, `heap_list(h)` | size; the items in heap order (a copy) |
+
+```tern
+let q = deque_new()
+deque_push_back(q, 1)
+deque_push_back(q, 2)
+deque_push_front(q, 0)
+print(deque_pop_front(q), deque_pop_back(q), deque_len(q), deque_get(q, 0))   # expect: Some(0) Some(2) 1 1
+let h = heap_new()
+heap_push(h, 5)
+heap_push(h, 1)
+heap_push(h, 3)
+print(heap_pop(h), heap_pop(h), heap_peek(h), heap_len(h))   # expect: Some(1) Some(3) Some(5) 1
+fn later_first(a, b) { return cmp_then(b.0 <=> a.0, a.1 <=> b.1) }
+let tasks = heap_by(later_first)
+heap_push(tasks, (2, "write"))
+heap_push(tasks, (9, "fix"))
+heap_push(tasks, (2, "read"))
+print(heap_pop(tasks), heap_pop(tasks), heap_pop(tasks), heap_pop(tasks))   # expect: Some((9, "fix")) Some((2, "read")) Some((2, "write")) None
+```
+
+## 22. Assertions and tests (`tern.test`)
+
+`assert(cond, msg)`, `assert_eq(a, b)`, `assert_ne(a, b)`, `assert_list_eq(a, b)` (prelude)
+and `panic(msg)` (builtin) stop the program with a runtime error that names the call's
+`line:col` (compiled too) and, for the `_eq` forms, both values. `cond` must be logic: an
+`unknown` condition fails ("the condition is unknown"). `assert_eq` needs values with `==` that
+can be printed (numbers, trits, logic, strings, records, sum values, tuples); lists use
+`assert_list_eq`.
+
+```tern error
+let xs = sorted([3, 1, 2])
+assert_eq(xs[0], 1)
+assert(len(xs) == 3, "three items")
+assert_eq(max_of(xs), Some(2))
+# error: 4:10: assert_eq failed: Some(3) != Some(2)
+```
+
+A test file has top-level `fn test_<name>()` functions without parameters. Run them with
+`uv run python -m tern.test FILES_OR_DIRS` (interpreter; `--compiled` builds each file
+natively; `-k text` selects tests by name; `-v` shows passing tests' output; `python -m tern
+test ...` is the same). A directory means every `test_*.tern` / `*_test.tern` in it,
+recursively. The file's top-level statements run first, then each test in file order; each
+test is reported `PASS` or `FAIL` with its error (`file:line:col: ...`) and its output. A
+failing test ends only itself: the runner restarts the program (top-level statements run
+again) with the tests after it. The exit status is 1 if anything failed or no test was found.
+
+```text
+# math_test.tern
+fn test_sorting() {
+    assert_list_eq(sorted([3, 1, 2]), [1, 2, 3])
+    assert_eq(binary_search(range(10), 7), Some(7))
+}
+fn test_heap() {
+    let h = heap_new()
+    heap_push(h, 2)
+    assert_eq(heap_pop(h), Some(2))
+    assert(heap_len(h) == 0, "empty after one pop")
+}
+
+$ uv run python -m tern.test math_test.tern
+math_test.tern (interpreter)
+  PASS test_sorting
+  PASS test_heap
+== 2 passed, 0 failed in 1 file (interpreter) ==
+```
+
+## 23. Standard library written in tern
+
+Some builtins are implemented in tern itself, once, and shared by the interpreter and the
+compiler: maps and sets (`map_*`, `set_*`, `len` of a map) in `tern/std/map.tern`, and the string
+functions `split`, `join`, `replace`, `trim`, `starts_with`, `ends_with`, `contains`, `find`,
+`try_find` in `tern/std/strings.tern` (the prelude library of section 21 is
+`tern/std/prelude.tern`). Nothing changes for programs: the names, types, results and error
+messages are those of the builtins, and a program's own function of the same name still shadows
+the builtin without affecting the std code (std names are internally `std.<module>.<name>`).
+The std modules are written on a few low-level primitives (`prim.hash`, `prim.byte`,
+`prim.str_slice`, `prim.str_concat`, ...) that only std code can call; tern/README.md
+"Standard library written in tern" lists them and explains how to add a std function.
+
+```tern
+fn split(s, sep) { return [s] }   # a program's own split shadows the builtin ...
+let m = map_new()
+map_set(m, "a b", 1)              # ... and the std map code doesn't use it
+print(split("a b", " ")[0], map_get_or(m, "a b", 0), contains("a b", " "))   # expect: a b 1 true
+```

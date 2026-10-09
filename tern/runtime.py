@@ -26,6 +26,7 @@ class TernError(Exception):
     def __init__(self, msg, pos=None):
         self.msg = msg  # without the position
         self.file = pos[2] if pos and len(pos) > 2 else None
+        self.msg, self.pos = msg, pos  # the message without the position
         where = f"{pos[2]}:{pos[0]}:{pos[1]}: " if self.file else f"{pos[0]}:{pos[1]}: " if pos else ""
         super().__init__(where + msg)
 

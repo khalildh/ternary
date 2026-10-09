@@ -10,9 +10,9 @@
 //                      message yet) or false (-1: the channel is closed and drained)
 //   close(c)           later sends are errors; receivers drain what is queued, then see false
 //
-// Lists crossing a task boundary (spawn arguments, messages, join results) are copied, as deep
-// as the compiler says (it knows the static type), so tasks never share a mutable list; a map or
-// set is copied too (tern/rt_map.c).
+// Mutable values crossing a task boundary (spawn arguments, messages, join results) are copied
+// as the compiler's copy descriptor for their static type says: lists, int / float vectors, and
+// maps / sets (records of lists, tern/std/map.tern), and records, sum values and tuples holding them (at any depth), so tasks never share mutable state.
 //
 // Every object here lives on the collected heap. Blocking follows the protocol of
 // tern/rt_gc.c: before a thread blocks it becomes "safe" (rt_gc_enter_safe), and it leaves the
@@ -60,29 +60,66 @@ __asm__(
     "    ldp x29, x30, [sp], #16\n"
     "    ret\n");
 
-// ---- copying lists across task boundaries
+// ---- copying mutable values across task boundaries
+//
+// A copy descriptor (static data emitted by the compiler for each concrete type that holds
+// something mutable; NULL for a type that is shared as is) says what to copy:
+//   {1, elem}                 list: a new list, each item copied with elem
+//   {2, n, f0, ..., fn-1}     record / tuple: n slots, slot i copied with fi
+//   {3, k, c0, ..., ck-1}     sum type: word 0 is the tag t; ct = {n, f0, ...} for its n fields
+//   {4}, {5}                  int vector (ints), float vector (floats): a fresh copy
+// Descriptors of recursive types point at each other, so a tree of lists is copied node by node.
+// A map / set is the record Map { keys, vals, hashes, index, meta } of tern/std/map.tern: {2, 5, ...}
+// with a list descriptor per field (its keys are immutable, so only the key list itself is copied).
 
-// depth: how many levels of list to copy; 15 means a map or set: the record of 5 lists
-// Map { keys, vals, hashes, index, meta } of tern/std/map.tern, each list copied (the compiler
-// checks that its keys and values are immutable)
-static int64_t copy(int64_t v, int64_t depth) {
-    if (depth <= 0 || !v) return v;
-    if (depth == 15) {
-        const int64_t *r = (const int64_t *)v;
-        int64_t *c = rt_alloc(5 * sizeof(int64_t));
-        for (int i = 0; i < 5; i++) c[i] = copy(r[i], 1);
+typedef struct { int64_t len; int64_t *v; } vec_t;  // ints_t and fvec_t (tern/rt.c, tern/rt_par.c)
+void *rt_alloc_atomic(size_t n);
+
+static int64_t copy(int64_t v, const int64_t *d) {
+    if (!d || !v) return v;
+    switch (d[0]) {
+    case 1: {
+        const list_t *l = (const list_t *)v;
+        const int64_t *e = (const int64_t *)d[1];
+        list_t *c = rt_alloc(sizeof *c);
+        int64_t n = l->len;
+        if (n) {
+            c->items = rt_alloc(n * sizeof(int64_t));
+            c->cap = n;
+            for (int64_t i = 0; i < n; i++) c->items[i] = copy(l->items[i], e);
+        }
+        c->len = n;
         return (int64_t)c;
     }
-    const list_t *l = (const list_t *)v;
-    list_t *c = rt_alloc(sizeof *c);
-    int64_t n = l->len;
-    if (n) {
-        c->items = rt_alloc(n * sizeof(int64_t));
-        c->cap = n;
-        for (int64_t i = 0; i < n; i++) c->items[i] = depth > 1 ? copy(l->items[i], depth - 1) : l->items[i];
+    case 2: {
+        const int64_t *o = (const int64_t *)v;
+        int64_t n = d[1];
+        int64_t *c = rt_alloc(n * sizeof(int64_t));
+        for (int64_t i = 0; i < n; i++) c[i] = copy(o[i], (const int64_t *)d[2 + i]);
+        return (int64_t)c;
     }
-    c->len = n;
-    return (int64_t)c;
+    case 3: {
+        const int64_t *o = (const int64_t *)v;
+        const int64_t *cd = (const int64_t *)d[2 + o[0]];
+        int64_t n = cd[0];
+        if (!n) return v;  // a constructor without fields (a static object)
+        int64_t *c = rt_alloc((n + 1) * sizeof(int64_t));
+        c[0] = o[0];
+        for (int64_t i = 0; i < n; i++) c[i + 1] = copy(o[i + 1], (const int64_t *)cd[1 + i]);
+        return (int64_t)c;
+    }
+    case 4:
+    case 5: {
+        const vec_t *x = (const vec_t *)v;
+        vec_t *c = rt_alloc_atomic(sizeof *c + 8 * (x->len ? x->len : 1));
+        c->len = x->len;
+        c->v = (int64_t *)(c + 1);
+        if (x->len) memcpy(c->v, x->v, 8 * x->len);
+        return (int64_t)c;
+    }
+    }
+    rt_error("internal error: bad copy descriptor");
+    return 0;
 }
 
 // ---- tasks
@@ -107,14 +144,14 @@ static void *task_main(void *arg) {
     return NULL;
 }
 
-// The 9th and 10th arguments arrive on the stack. packed = nargs | depth(arg i) << (8 + 4i).
+// The 9th and 10th arguments arrive on the stack. spec = {nargs, copy descriptor of each argument}.
 task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7,
-                 int64_t closure, int64_t packed) {
+                 int64_t closure, const int64_t *spec) {
     int64_t args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
-    int n = (int)(packed & 0xff);
+    int n = (int)spec[0];
     task_t *t = rt_alloc(sizeof *t);
     t->closure = closure;
-    for (int i = 0; i < n; i++) t->args[i] = copy(args[i], (packed >> (8 + 4 * i)) & 15);
+    for (int i = 0; i < n; i++) t->args[i] = copy(args[i], (const int64_t *)spec[1 + i]);
     pthread_mutex_init(&t->m, NULL);
     pthread_cond_init(&t->cv, NULL);
     t->rec = rt_gc_thread_new(t);
@@ -128,13 +165,13 @@ task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int
     return t;
 }
 
-int64_t rt_task_join(task_t *t, int64_t depth) {
+int64_t rt_task_join(task_t *t, const int64_t *desc) {
     for (;;) {
         pthread_mutex_lock(&t->m);
         if (t->done) {
             int64_t r = t->result;
             pthread_mutex_unlock(&t->m);
-            return copy(r, depth);
+            return copy(r, desc);
         }
         rt_gc_enter_safe();
         pthread_cond_wait(&t->cv, &t->m);
@@ -163,9 +200,9 @@ chan_t *rt_chan_new(void) {
     return c;
 }
 
-void rt_chan_send(chan_t *c, int64_t v, int64_t depth) {
+void rt_chan_send(chan_t *c, int64_t v, const int64_t *desc) {
     node_t *n = rt_alloc(sizeof *n);  // allocate (and copy) before taking the lock
-    n->v = copy(v, depth);
+    n->v = copy(v, desc);
     pthread_mutex_lock(&c->m);
     if (c->closed) {
         pthread_mutex_unlock(&c->m);

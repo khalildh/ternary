@@ -132,9 +132,6 @@ def test_unhashable_keys_interpreter():
     ("let m = map_new()\nmap_set(m, 1, 2)\nprint(m[1])", "cannot index map[int, int]"),
     ("let m = map_new()\nfn f() { map_set(m, 1, 2) }\nlet t = spawn f()\njoin(t)", "would share the map 'm'"),
     ("let s = set_new()\nfn f() { return len(s) }\nlet t = spawn f()\njoin(t)", "would share the set 's'"),
-    ("let c = chan()\nlet m = map_of([(1, [2])])\nsend(c, m)", "cannot cross a task boundary"),
-    ("let c = chan()\nsend(c, [set_of([1])])", "cannot cross a task boundary"),
-    ("let c = chan()\nsend(c, (1, set_of([1])))", "cannot cross a task boundary"),
 ])
 def test_compile_errors(src, msg):
     with pytest.raises(TernError) as e:

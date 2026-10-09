@@ -14,8 +14,8 @@ of the language reference before writing code.
 
 ## Docs
 
-- [Language reference](docs/LANGUAGE.md): complete, executable reference — syntax, grammar, types, operators, builtins, interpreter vs compiler, pitfalls and idiomatic programs
-- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, model and training kernels
+- [Language reference](docs/LANGUAGE.md): complete, executable reference — syntax, grammar, types, operators, builtins, interpreter vs compiler, pitfalls, idiomatic programs, the prelude library (sorting, list utilities, Deque, Heap) and tests (`python -m tern.test`)
+- [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, the standard library written in tern (tern/std), model and training kernels
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer trit update](docs/integer_update.md): the float-free training update
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
@@ -25,3 +25,4 @@ of the language reference before writing code.
 
 - [examples/demo.tern](examples/demo.tern): tour of literals, logic, trits, division, closures
 - [examples/forward.tern](examples/forward.tern): a ternary transformer forward pass in tern
+- [examples/algorithms/README.md](examples/algorithms/README.md): algorithms that benefit from ternary (tvec_dot search, TCAM matching, Golay code, 3-way quicksort, SQL NULLs as Kleene logic)

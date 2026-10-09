@@ -475,6 +475,15 @@ def sleep_ms(n):
         time.sleep(n / 1000)
 
 
+def list_pop(lst):
+    """pop(l): removes and returns the last item."""
+    if not isinstance(lst, list):
+        raise TernError(f"pop() needs a list, got {_tname(lst)}")
+    if not lst:
+        raise TernError("pop from an empty list")
+    return lst.pop()
+
+
 def string_builtins(std):
     """split, join, replace, trim, starts_with, ends_with, contains, find, try_find: written in tern
     (tern/std/strings.tern); std(module, fn) gives a Python callable running the std function.
@@ -515,6 +524,7 @@ def builtins(argv=(), std=None):
         "env": env_get,  # "" if unset; get_env (the prelude) gives an Option[str]
         "has_env": has_env,
         "exit": do_exit,
+        "pop": list_pop,
         # strings
         "str": show,  # the text print writes
         "format": fmt,

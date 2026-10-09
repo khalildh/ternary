@@ -41,12 +41,36 @@ interpreter → run compiled → compare outputs. A program must behave the same
   byte indexing, `str`/`format`; math, files, args, random, time are builtins (README "Standard library").
 - Compiled code can't `print` a list (print elements). Functions return only via `return expr`.
 - `match` must be exhaustive (`_` for ints).
+- Don't hand-roll sorting / queues: the prelude has `sort(l)` (in place, stable; `sorted(l)` for
+  a copy), `sort_by(l, cmp)` (cmp returns a trit), `sort_key`, `binary_search` (→ Option),
+  `map` / `filter` / `fold` / `range` / `sum` / `zip` / `slice` / `concat` / `has` / `list_eq`,
+  `deque_*` and `heap_*`, builtin `pop(l)` (LANGUAGE.md §21). `<=>` doesn't order tuples:
+  `sort_by` with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`. Lists have no `==` (`list_eq`).
+
+## Writing tests in tern
+
+A test file (`test_*.tern` or `*_test.tern`) has top-level `fn test_<name>()` functions (no
+parameters) using `assert(cond, "msg")`, `assert_eq(a, b)`, `assert_ne(a, b)`,
+`assert_list_eq(a, b)` (lists) or `panic("msg")`; failures report `file:line:col` and both values.
+
+```sh
+uv run python -m tern.test path/to/tests/            # interpreter: PASS / FAIL per test, exit 1 on failure
+uv run python -m tern.test --compiled path/to/tests/ # the same, natively compiled; -k NAME, -v for output
+```
+
+A failing test ends only itself (the runner reruns the file's top-level code for the remaining
+tests), so keep top-level statements to setup without side effects. Run both modes: they must
+report the same results (LANGUAGE.md §22).
 
 ## Working on the implementation
 
 - Layout: `tern/lexer.py` → `tern/parser.py` (AST) → `tern/interp.py` (reference semantics) and
   `tern/compiler.py` (Checker: type inference with let-polymorphism; CodeGen: ARM64 asm) +
   C runtimes `tern/rt*.c`. Diagnostics/hints: `tern/diagnostics.py`, CLI `tern/check.py`.
+- Builtins written in tern live in `tern/std/*.tern` (maps/sets, string utilities; the prelude
+  library is `tern/std/prelude.tern`): ONE implementation for both interpreter and compiler. Prefer
+  adding a builtin there (on the `prim.*` primitives) over writing it twice in C and Python —
+  tern/README.md "Standard library written in tern".
 - The interpreter defines the semantics; compiled output must match it exactly
   (`tests/test_compiler.py` is differential). Add a test for every behavior change.
 - Changing language behavior? Update `docs/LANGUAGE.md` (its ```tern blocks run in

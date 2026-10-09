@@ -1,0 +1,202 @@
+# TCAM-style wildcard matching: a packet classifier on trit patterns.
+#
+# A TCAM cell stores one of three states: 0, 1 or "don't care". That is a trit. Here a rule is a
+# 128-trit pattern ('+' = bit 1, '-' = bit 0, '0' = don't care) and a key is a 128-trit header
+# (every trit '+' or '-'). A key matches a rule iff no nonzero pattern trit disagrees with it.
+#
+# With patterns packed as tvecs, one dot product decides it. For a rule with z nonzero trits,
+#   dot(rule, key) = (#agreeing trits) - (#disagreeing trits)   (don't-care trits contribute 0)
+# so  match  <=>  dot(rule, key) == z.  tvec_dot is four popcounts per 128 trits: the whole rule is
+# compared at once, like a TCAM row. (It also works when the key has '0' trits: a cared-about
+# position facing a '0' contributes 0 to the dot, and the test fails, as it should.)
+#
+# Header layout (104 trits used, 24 padding): proto 8 | src port 16 | dst port 16 | src ip 32 |
+# dst ip 32. Rules: random IP prefixes (8..32 bits), ports exact or wildcard, proto exact or
+# wildcard; priority = first match; no match = default rule (-1).
+#
+# Usage: wildcard_match.tern [RULES] [KEYS] [bench]   (default 400 rules, 150 keys)
+
+let argv = args()
+let NRULES = 400
+let NKEYS = 150
+if len(argv) > 0 { NRULES = parse_int(argv[0]) }
+if len(argv) > 1 { NKEYS = parse_int(argv[1]) }
+let BENCH = false
+if len(argv) > 2 { BENCH = argv[2] == "bench" }
+let WIDTH = 128
+
+rand_seed(7)
+
+# append `bits` trits for value v (most significant first); only the top `care` bits are cared about
+fn field(ts, v, bits, care) {
+    let bit = ints_zeros(bits)
+    let b = v
+    let i = bits - 1
+    while i >= 0 {
+        bit[i] = b % 2           # v >= 0, so the balanced remainder is 0 or 1 here
+        b = (b - bit[i]) / 2
+        i = i - 1
+    }
+    i = 0
+    while i < bits {
+        if i >= care { push(ts, '0') } else if bit[i] == 0 { push(ts, '-') } else { push(ts, '+') }
+        i = i + 1
+    }
+}
+fn pad(ts) {
+    while len(ts) < WIDTH { push(ts, '0') }
+}
+
+# a few hundred "networks" so that keys and rules overlap
+let nets = []
+let k = 0
+while k < 64 {
+    push(nets, rand_int(0, 4294967295))
+    k = k + 1
+}
+fn pick(lo, hi) { return rand_int(lo, hi) }
+fn rule_trits() {
+    let ts = []
+    let pr = [6, 17, 1]
+    if pick(0, 2) == 0 { field(ts, 0, 8, 0) } else { field(ts, pr[pick(0, 2)], 8, 8) }
+    if pick(0, 3) == 0 { field(ts, pick(1024, 65535), 16, 16) } else { field(ts, 0, 16, 0) }
+    let ports = [80, 443, 22, 53, 8080]
+    if pick(0, 1) == 0 { field(ts, ports[pick(0, 4)], 16, 16) } else { field(ts, 0, 16, 0) }
+    field(ts, nets[pick(0, 63)], 32, pick(8, 32))
+    field(ts, nets[pick(0, 63)], 32, pick(8, 32))
+    pad(ts)
+    return ts
+}
+# a key: a random rule's pattern with every don't-care filled at random (so most keys match
+# something), or (1 in 4) a fully random header
+fn key_from(ts) {
+    let out = []
+    let i = 0
+    while i < WIDTH {
+        if i >= 104 { push(out, '0') } else if ts[i] == '0' {
+            if pick(0, 1) == 0 { push(out, '-') } else { push(out, '+') }
+        } else { push(out, ts[i]) }
+        i = i + 1
+    }
+    return out
+}
+
+let rules = []          # tvec per rule
+let care = ints_zeros(NRULES)  # nonzero trits per rule
+let flat = ints_zeros(NRULES * WIDTH)  # naive layout: one int (-1 / 0 / 1) per trit
+let r = 0
+let rule_lists = []
+while r < NRULES {
+    let ts = rule_trits()
+    push(rule_lists, ts)
+    let v = tvec(ts)
+    push(rules, v)
+    care[r] = tvec_count(v, '+') + tvec_count(v, '-')
+    let i = 0
+    while i < WIDTH {
+        flat[r * WIDTH + i] = int(ts[i])
+        i = i + 1
+    }
+    r = r + 1
+}
+let keys = []
+let key_flat = ints_zeros(NKEYS * WIDTH)
+k = 0
+while k < NKEYS {
+    let ts = []
+    if pick(0, 3) == 0 { ts = key_from(rule_trits()) } else { ts = key_from(rule_lists[pick(0, NRULES - 1)]) }
+    push(keys, tvec(ts))
+    let i = 0
+    while i < WIDTH {
+        key_flat[k * WIDTH + i] = int(ts[i])
+        i = i + 1
+    }
+    k = k + 1
+}
+# padding trits are '0' in keys too, and '0' in every rule, so they never matter
+
+# ---- three classifiers, all "first matching rule, or -1"
+
+fn classify_naive(kk) {
+    let r = 0
+    while r < NRULES {
+        let i = 0
+        let ok = true
+        while i < WIDTH {
+            let p = flat[r * WIDTH + i]
+            if p != 0 {
+                if p != key_flat[kk * WIDTH + i] {
+                    ok = false
+                    i = WIDTH
+                }
+            }
+            i = i + 1
+        }
+        if ok { return r }
+        r = r + 1
+    }
+    return -1
+}
+fn classify_tvec(kk) {
+    let key = keys[kk]
+    let r = 0
+    while r < NRULES {
+        if tvec_dot(rules[r], key) == care[r] { return r }
+        r = r + 1
+    }
+    return -1
+}
+# every rule compared "at once" (all cores), then a priority encoder: the lowest matching index
+fn classify_parallel(kk) {
+    let key = keys[kk]
+    let best = parallel min r in 0..NRULES {
+        let hit = NRULES
+        if tvec_dot(rules[r], key) == care[r] { hit = r }
+        hit
+    }
+    if best == NRULES { return -1 }
+    return best
+}
+
+let same = 0
+let matched = 0
+let checksum = 0
+let hist = ints_zeros(4)
+k = 0
+while k < NKEYS {
+    let a = classify_naive(k)
+    let b = classify_tvec(k)
+    let c = classify_parallel(k)
+    if a == b & b == c { same = same + 1 }
+    if a >= 0 { matched = matched + 1 }
+    checksum = checksum + (a + 2) * (k + 1)
+    k = k + 1
+}
+print(format("{} rules x {} trits, {} keys", NRULES, WIDTH, NKEYS))
+print(format("naive == tvec == parallel on {}/{} keys; {} matched a rule, {} hit the default; checksum {}", same, NKEYS, matched, NKEYS - matched, checksum))
+print("first 8 decisions:", classify_tvec(0), classify_tvec(1), classify_tvec(2), classify_tvec(3), classify_tvec(4), classify_tvec(5), classify_tvec(6), classify_tvec(7))
+
+fn best3(kind) {
+    let best = INT_MAX
+    let rep = 0
+    while rep < 3 {
+        let t0 = clock_ns()
+        let s = 0
+        let kk = 0
+        while kk < NKEYS {
+            if kind == 0 { s = s + classify_naive(kk) }
+            if kind == 1 { s = s + classify_tvec(kk) }
+            if kind == 2 { s = s + classify_parallel(kk) }
+            kk = kk + 1
+        }
+        best = min(best, clock_ns() - t0)
+        rep = rep + 1
+    }
+    return best / NKEYS
+}
+if BENCH {
+    let tn = best3(0)
+    let tt = best3(1)
+    let tp = best3(2)
+    print(format("per key: naive per-trit loop {} us, tvec_dot {} us, parallel tvec_dot + min {} us", tn / 1000, tt / 1000, tp / 1000))
+}
