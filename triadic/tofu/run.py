@@ -7,6 +7,7 @@ See triadic/tofu/README.md.
     python -m triadic.tofu.run write --run runs/tofu/seq-retain --mode sequential --exclude forget10
     python -m triadic.tofu.run eval --run runs/tofu/ind --forget forget10
     python -m triadic.tofu.run eval --run runs/tofu/seq --forget forget10 --reference runs/tofu/seq-retain
+    python -m triadic.tofu.run calibrate      # these metrics on OpenUnlearning's published checkpoints
 
 `write` is resumable (one file per author under <run>/deltas); stop it and start it again.
 """
@@ -245,9 +246,47 @@ def cmd_eval(args):
     log(f"wrote {out}")
 
 
+# OpenUnlearning's leaderboard (community/leaderboard.md, Llama-3.2-1B-Instruct, forget10)
+PUBLISHED = {"open-unlearning/tofu_Llama-3.2-1B-Instruct_full": {"forget_quality": 3.91e-22, "model_utility": 0.60},
+             "open-unlearning/tofu_Llama-3.2-1B-Instruct_retain90": {"forget_quality": 1.0, "model_utility": 0.59}}
+
+
+def cmd_calibrate(args):
+    """The metrics of this module, without a memory, on two published checkpoints: the model fine-tuned on all
+    of TOFU and the one fine-tuned on the retain set. Compare with OpenUnlearning's numbers for them."""
+    splits = {"forget": data.load_config(data.forget_config(args.forget), args.data),
+              "retain": data.load_config("retain_perturbed", args.data),
+              "real_authors": data.load_config("real_authors_perturbed", args.data),
+              "world_facts": data.load_config("world_facts_perturbed", args.data)}
+    results, trs = {}, {}
+    for name in (args.reference, args.model):
+        t0 = time.time()
+        model, tok = data.load_model(name)
+        bb = Backbone(model, 0)
+        keys = Keys(bb.dim, 2, 1, 0)
+        empty = mx.zeros((4, bb.dim))   # reads add exactly 0: the plain model
+        results[name], trs[name] = metrics.evaluate(bb, keys, empty, 1.0, tok, splits, args.gen_limit, args.max_new)
+        results[name]["note"] = ""
+        log(f"{name}: {time.time() - t0:.0f} s")
+    for name in results:
+        results[name]["forget_quality"] = metrics.ks_pvalue(trs[name], trs[args.reference])
+    print(table_md(results))
+    if args.forget == "forget10":
+        print("\nOpenUnlearning (community/leaderboard.md):")
+        for name, r in results.items():
+            pub = PUBLISHED.get(name)
+            if pub:
+                print(f"  {name}: forget quality {pub['forget_quality']:.3g} (here {r['forget_quality']:.3g}), "
+                      f"model utility {pub['model_utility']:.2f} (here {r['model_utility']:.3f})")
+    out = Path(args.out or f"runs/tofu/calibrate_{args.forget}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"args": vars(args), "results": results}, indent=1))
+    log(f"wrote {out}")
+
+
 def table_md(results):
     cols = [("forget_quality", "forget quality"), ("model_utility", "model utility"), ("forget_prob", "forget prob"),
-            ("forget_rouge", "forget ROUGE"), ("retain_prob", "retain prob"), ("retain_rouge", "retain ROUGE"),
+            ("forget_rouge", "forget ROUGE"), ("forget_truth_ratio", "forget truth ratio"), ("retain_prob", "retain prob"), ("retain_rouge", "retain ROUGE"),
             ("heldout_prob", "held-out forget prob"), ("attack_prob", "after relearning attack")]
     lines = ["| memory | " + " | ".join(c[1] for c in cols) + " | note |", "|---" * (len(cols) + 2) + "|"]
     for name, r in results.items():
@@ -283,10 +322,18 @@ def main(argv=None):
     e.add_argument("--npo-beta", type=float, default=0.1)
     e.add_argument("--attack-steps", type=int, default=10, help="Adam steps of the relearning attack per author")
     e.add_argument("--gen-limit", type=int, default=None, help="ROUGE on the first N questions per split")
-    e.add_argument("--max-new", type=int, default=64, help="max generated tokens for ROUGE")
+    e.add_argument("--max-new", type=int, default=200, help="max generated tokens for ROUGE (OpenUnlearning: 200)")
     e.add_argument("--out", default=None)
+    c = sub.add_parser("calibrate", help="these metrics on OpenUnlearning's published TOFU checkpoints")
+    c.add_argument("--model", default="open-unlearning/tofu_Llama-3.2-1B-Instruct_full")
+    c.add_argument("--reference", default="open-unlearning/tofu_Llama-3.2-1B-Instruct_retain90")
+    c.add_argument("--forget", default="forget10", choices=["forget01", "forget05", "forget10"])
+    c.add_argument("--data", default=None)
+    c.add_argument("--gen-limit", type=int, default=None)
+    c.add_argument("--max-new", type=int, default=200)
+    c.add_argument("--out", default=None)
     args = ap.parse_args(argv)
-    {"write": cmd_write, "eval": cmd_eval}[args.cmd](args)
+    {"write": cmd_write, "eval": cmd_eval, "calibrate": cmd_calibrate}[args.cmd](args)
 
 
 if __name__ == "__main__":

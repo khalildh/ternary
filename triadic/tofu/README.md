@@ -21,8 +21,12 @@ The backbone never changes; only the memory does. Background: `triadic/README.md
 ## Run it (on the Mac)
 
 ```sh
-# deps not in pyproject: mlx-lm (model loading), datasets (TOFU); scipy optional (KS test)
-U="uv run --with mlx-lm --with datasets --with scipy python -m triadic.tofu.run"
+# deps not in pyproject: mlx-lm (models), datasets (TOFU), scipy (KS test), rouge-score (ROUGE-L)
+U="uv run --with mlx-lm --with datasets --with scipy --with rouge-score python -m triadic.tofu.run"
+
+# 0. check the metrics: OpenUnlearning's published fine-tuned / retain checkpoints, scored by this code.
+#    Their leaderboard (forget10): full 3.91e-22 / 0.60, retain90 1.0 / 0.59 (forget quality / utility)
+$U calibrate
 
 # 1. exact unlearning: write every author independently (resumable: rerun the same command after a stop)
 $U write --run runs/tofu/ind
@@ -40,7 +44,7 @@ set (`--exclude forget01` / `forget05` for the others). First try a quick pass:
 `--gen-limit 20 --max-new 48` on `eval` (ROUGE on 20 questions per split; generation is the slow part).
 
 Smoke test without downloads (tiny random Llama, synthetic data; mechanics only):
-`uv run --with mlx-lm --with pytest pytest -q -n0 tests/test_tofu_memory.py`.
+`uv run --with mlx-lm --with scipy --with rouge-score pytest -q -n0 tests/test_tofu_memory.py`.
 
 ## Reading the table
 
@@ -90,9 +94,14 @@ background with a time cap, it resumes.
   their integer sum, so the erased memory equals the retain-authors memory in every bit, in any order.
   (Recomputing the writes on the GPU would give slightly different floats; the equivalence is with the
   memory the retain authors' writes produce.)
-- Metrics follow the TOFU paper's definitions (`metrics.py`); prompt formatting and ROUGE tokenization
-  differ in details from OpenUnlearning, so compare rows of these tables with each other, and check against
-  OpenUnlearning before quoting numbers next to its leaderboard.
+- Metrics follow OpenUnlearning's code (checked at commit 17cbbc8; `metrics.py` names the files), including
+  its Llama-3.2 prompt format: system prompt "You are a helpful assistant.", date string "10 Apr 2025", the
+  loss on the tokens after the generation prompt, EOS included. Remaining differences: MLX vs PyTorch bf16
+  numerics, generation one question at a time, no privleak / extraction strength. `calibrate` measures the
+  total effect; quote numbers next to the leaderboard only if it reproduces 0.60 / 0.59 closely.
+- The starting point differs from the leaderboard's by design: OpenUnlearning fine-tunes all weights on
+  TOFU, here the instruct model is frozen and only the memory learns TOFU. Rows of `eval` are comparable
+  with each other and with the leaderboard's forget quality / utility, not its training recipe.
 - Data: Hugging Face `locuslab/TOFU` (`full`, `forgetXX_perturbed`, `retain_perturbed`,
   `real_authors_perturbed`, `world_facts_perturbed`), or `--data DIR` with `<config>.json` files. Authors
   are the full set's consecutive blocks of 20.

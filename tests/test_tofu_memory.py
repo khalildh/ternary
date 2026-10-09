@@ -42,3 +42,35 @@ def test_sequential_subtract_is_not_exact(tmp_path):
     res = json.loads((seq / "eval_forget10.json").read_text())["results"]
     assert res["retrained (retain authors only)"]["forget_quality"] == 1.0
     assert all(np.isfinite(v["forget_prob"]) for v in res.values())
+
+
+class ChatTok:
+    """A stand-in chat tokenizer: one id per character, EOS 0; renders roles like Llama 3's template."""
+    chat_template = "llama-like"
+    eos_token_id = 0
+
+    def __init__(self):
+        self.seen = []
+
+    def apply_chat_template(self, chat, tokenize, add_generation_prompt, **kw):
+        self.seen.append(kw)
+        text = "".join(f"<{m['role']}>{m['content']}<eot>" for m in chat) + ("<assistant>" if add_generation_prompt else "")
+        return {"input_ids": [ord(c) for c in text] + ([] if add_generation_prompt else [0])}
+
+
+def test_openunlearning_formatting():
+    from triadic.tofu import data
+    tok = ChatTok()
+    prompt, ans = data.encode_qa(tok, "Who?", "Basil.")
+    text = "".join(chr(i) for i in prompt)
+    # the loss starts after the generation prompt (OpenUnlearning: labels from len(prompt_ids))
+    assert text == "<system>You are a helpful assistant.<eot><user>Who?<eot><assistant>"
+    assert "".join(chr(i) for i in ans[:-1]) == "Basil.<eot>" and ans[-1] == 0
+    assert all(kw == {"date_string": "10 Apr 2025"} for kw in tok.seen)
+    assert data.prompt_ids(tok, "Who?") == prompt
+
+
+def test_metric_definitions():
+    from triadic.tofu import metrics
+    assert metrics.rouge_l_recall("The cats are running home", "cat running") == 0.4   # stemmed: cat, run
+    assert metrics.ks_pvalue(np.arange(50.0), np.arange(50.0)) == 1.0

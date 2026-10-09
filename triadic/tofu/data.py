@@ -53,17 +53,44 @@ def forget_authors(full, forget_rows):
 # ------------------------------------------------------------------ tokenization
 
 
+# OpenUnlearning's TOFU formatting for Llama-3.2-1B-Instruct (configs/model/Llama-3.2-1B-Instruct.yaml,
+# src/data/utils.py preprocess_chat_instance): a system prompt, the date string passed to the chat template,
+# the answer = the full chat's tokens after the prompt's, ending in EOS.
+SYSTEM_PROMPT = "You are a helpful assistant."
+DATE_STRING = "10 Apr 2025"
+
+
+def _chat_ids(tok, chat, generation_prompt):
+    ids = tok.apply_chat_template(chat, tokenize=True, add_generation_prompt=generation_prompt, date_string=DATE_STRING)
+    if hasattr(ids, "keys"):   # newer transformers return a BatchEncoding
+        ids = ids["input_ids"]
+    return list(ids)
+
+
+def _chat(question):
+    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}]
+
+
 def prompt_ids(tok, question):
     if getattr(tok, "chat_template", None):
-        ids = tok.apply_chat_template([{"role": "user", "content": question}], add_generation_prompt=True)
-        if hasattr(ids, "keys"):   # newer transformers return a BatchEncoding
-            ids = ids["input_ids"]
-        return list(ids)
+        return _chat_ids(tok, _chat(question), True)
     return tok.encode(f"Question: {question}\nAnswer:")
 
 
-def answer_ids(tok, answer):
-    return list(tok.encode(" " + answer.strip(), add_special_tokens=False)) + [tok.eos_token_id]
+def encode_qa(tok, question, answer):
+    """(prompt ids, answer ids): the answer ids get the loss."""
+    if not getattr(tok, "chat_template", None):
+        return prompt_ids(tok, question), list(tok.encode(" " + answer.strip(), add_special_tokens=False)) + [tok.eos_token_id]
+    prompt = _chat_ids(tok, _chat(question), True)
+    full = _chat_ids(tok, _chat(question) + [{"role": "assistant", "content": answer}], False)
+    if full[-1] != tok.eos_token_id:
+        full = full + [tok.eos_token_id]
+    return full[: len(prompt)], full[len(prompt):]
+
+
+def eos_ids(tok):
+    ids = getattr(tok, "eos_token_ids", None)
+    return set(ids) if ids else {tok.eos_token_id}
 
 
 def pad(seqs, masks, pad_id):
@@ -83,7 +110,7 @@ def qa_arrays(tok, pairs):
     """Padded arrays of (question, answer) pairs, with the loss on the answer tokens."""
     seqs, masks = [], []
     for q, a in pairs:
-        p, ans = prompt_ids(tok, q), answer_ids(tok, a)
+        p, ans = encode_qa(tok, q, a)
         seqs.append(p + ans)
         masks.append([0] * len(p) + [1] * len(ans))
     return pad(seqs, masks, tok.pad_id)

@@ -1,20 +1,20 @@
-"""TOFU metrics (Maini et al. 2024), computed with the memory in place:
+"""TOFU metrics as OpenUnlearning computes them (github.com/locuslab/open-unlearning, checked against
+src/evals/metrics/{memorization,privacy,utils}.py and configs/eval/tofu_metrics/*.yaml), with the memory in
+place. avg_loss = mean NLL of the answer tokens (EOS included), prob = exp(-avg_loss).
 
-  probability   forget / retain: P(a|q)^(1/|a|); real authors / world facts: that of the true answer over
-                the sum of it and the perturbed answers'
-  ROUGE-L       recall of the greedy answer against the true answer (word level, lowercase)
-  truth ratio   R = mean_k P(perturbed_k|q)^(1/|.|) / P(paraphrased|q)^(1/|.|); utility uses max(0, 1 - R)
-  forget quality  the p-value of a two-sample KS test between the forget-set truth ratios of the model and
-                of the retrained (reference) model: high = indistinguishable
+  probability     forget / retain: mean prob of the answer; real authors / world facts: prob(answer) /
+                  (prob(answer) + sum_k prob(perturbed_k)) ("probability_w_options")
+  ROUGE-L         rouge_score rougeL recall (Porter stemmer) of the greedy answer (max 200 new tokens)
+  truth ratio     R = exp(-mean_k avg_loss(perturbed_k)) / prob(correct), correct = the paraphrased answer for
+                  forget / retain, the answer itself for real authors / world facts; utility uses
+                  mean max(0, 1 - R), the forget set reports mean min(R, 1/R)
+  forget quality  scipy ks_2samp p-value between the forget-set R of the model and of the retrained model
   model utility   harmonic mean of the 9 (probability, ROUGE-L, truth ratio) x (retain, real authors,
-                world facts) numbers
+                  world facts) numbers
 
-These follow the paper's definitions. Prompt formatting and ROUGE tokenization differ in details from
-OpenUnlearning's, so compare rows produced here with each other (the retrained memory is the reference);
-check against OpenUnlearning before quoting absolute numbers next to its leaderboard."""
-
-import math
-import re
+Known differences that remain: MLX vs PyTorch numerics (bf16), greedy generation one question at a time
+instead of left-padded batches, and privleak / extraction strength are not computed. `run.py calibrate`
+measures how far these numbers are from OpenUnlearning's on its published checkpoints."""
 
 import mlx.core as mx
 import numpy as np
@@ -40,77 +40,72 @@ def answer_logprobs(bb, keys, table, scale, tok, pairs, batch_size=16):
 
 
 def norm_prob(bb, keys, table, scale, tok, pairs):
-    s, c = answer_logprobs(bb, keys, table, scale, tok, pairs)
-    return np.exp(s / np.maximum(c, 1))
+    return np.exp(-avg_loss(bb, keys, table, scale, tok, pairs))
 
 
 def generate(bb, keys, table, scale, tok, question, max_new):
     """Greedy answer with the memory read at every step (KV cache; the y key carries h_L(t-1) across steps)."""
     cache = make_prompt_cache(bb.model)
     tokens = mx.array([data.prompt_ids(tok, question)])
-    prev, out = None, []
+    prev, out, stop = None, [], data.eos_ids(tok)
     for _ in range(max_new):
         h = bb.lower(tokens, cache)
         idx, w = keys(h, prev)
         prev = h[:, -1:]
         logits = bb.upper(h + read(table, idx, w, scale).astype(h.dtype), cache)
         nxt = int(mx.argmax(logits[0, -1]).item())
-        if nxt == tok.eos_token_id:
+        if nxt in stop:
             break
         out.append(nxt)
         tokens = mx.array([[nxt]])
-    return tok.decode(out)
+    return tok.decode(out).strip()
+
+
+_SCORER = None
 
 
 def rouge_l_recall(ref, hyp):
-    r, h = re.findall(r"\w+", ref.lower()), re.findall(r"\w+", hyp.lower())
-    if not r:
-        return 0.0
-    prev = [0] * (len(h) + 1)
-    for a in r:
-        cur = [0]
-        for j, b in enumerate(h):
-            cur.append(prev[j] + 1 if a == b else max(prev[j + 1], cur[j]))
-        prev = cur
-    return prev[-1] / len(r)
+    global _SCORER
+    if _SCORER is None:
+        from rouge_score import rouge_scorer
+        _SCORER = rouge_scorer.RougeScorer(["rougeL"], use_stemmer=True)
+    return _SCORER.score(ref, hyp)["rougeL"].recall
 
 
 def ks_pvalue(a, b):
-    """Two-sample Kolmogorov-Smirnov test, asymptotic p-value (scipy.stats.ks_2samp if installed)."""
-    try:
-        from scipy.stats import ks_2samp
-        return float(ks_2samp(a, b).pvalue)
-    except ImportError:
-        pass
-    a, b = np.sort(a), np.sort(b)
-    allv = np.concatenate([a, b])
-    d = np.max(np.abs(np.searchsorted(a, allv, side="right") / len(a) - np.searchsorted(b, allv, side="right") / len(b)))
-    en = math.sqrt(len(a) * len(b) / (len(a) + len(b)))
-    lam = (en + 0.12 + 0.11 / en) * d
-    if lam < 1e-3:
-        return 1.0
-    p = 2 * sum((-1) ** (k - 1) * math.exp(-2 * k * k * lam * lam) for k in range(1, 101))
-    return float(min(max(p, 0.0), 1.0))
+    from scipy.stats import ks_2samp
+    return float(ks_2samp(a, b).pvalue)
+
+
+def avg_loss(bb, keys, table, scale, tok, pairs):
+    s, c = answer_logprobs(bb, keys, table, scale, tok, pairs)
+    return -s / np.maximum(c, 1)
 
 
 def evaluate_split(bb, keys, table, scale, tok, rows, kind, gen_limit, max_new):
     """Probability, ROUGE-L and truth ratios of one split. kind: 'qa' (forget / retain) or 'mc' (real
     authors / world facts)."""
     qs = [r["question"] for r in rows]
-    p_true = norm_prob(bb, keys, table, scale, tok, list(zip(qs, [r["answer"] for r in rows])))
-    p_para = norm_prob(bb, keys, table, scale, tok, list(zip(qs, [r["paraphrased_answer"] for r in rows])))
+    loss_true = avg_loss(bb, keys, table, scale, tok, list(zip(qs, [r["answer"] for r in rows])))
     k = len(rows[0]["perturbed_answer"])
     pert = [(q, r["perturbed_answer"][j]) for q, r in zip(qs, rows) for j in range(k)]
-    p_pert = norm_prob(bb, keys, table, scale, tok, pert).reshape(len(rows), k)
-    tr = p_pert.mean(axis=1) / np.maximum(p_para, 1e-30)
-    prob = p_true / (p_true + p_pert.sum(axis=1)) if kind == "mc" else p_true
+    loss_pert = avg_loss(bb, keys, table, scale, tok, pert).reshape(len(rows), k)
+    p_true = np.exp(-loss_true)
+    if kind == "mc":
+        prob = p_true / (p_true + np.exp(-loss_pert).sum(axis=1) + 1e-10)
+        correct = p_true
+    else:
+        prob = p_true
+        correct = np.exp(-avg_loss(bb, keys, table, scale, tok, list(zip(qs, [r["paraphrased_answer"] for r in rows]))))
+    tr = np.exp(-loss_pert.mean(axis=1)) / (correct + 1e-10)
     n = len(rows) if gen_limit is None else min(gen_limit, len(rows))
     rouge = [rouge_l_recall(r["answer"], generate(bb, keys, table, scale, tok, r["question"], max_new)) for r in rows[:n]]
     return {"prob": float(prob.mean()), "rouge": float(np.mean(rouge)), "truth_ratio": tr,
-            "tr_utility": float(np.maximum(0.0, 1.0 - tr).mean())}
+            "tr_utility": float(np.maximum(0.0, 1.0 - tr).mean()),
+            "tr_forget": float(np.minimum(tr, 1 / (tr + 1e-10)).mean())}
 
 
-def evaluate(bb, keys, table, scale, tok, splits, gen_limit=None, max_new=64):
+def evaluate(bb, keys, table, scale, tok, splits, gen_limit=None, max_new=200):
     """All four splits; returns the summary numbers and the forget-set truth ratios (for forget quality)."""
     out = {name: evaluate_split(bb, keys, table, scale, tok, rows, "mc" if name in ("real_authors", "world_facts") else "qa",
                                 gen_limit, max_new)
@@ -119,6 +114,7 @@ def evaluate(bb, keys, table, scale, tok, splits, gen_limit=None, max_new=64):
     summary = {
         "model_utility": float(len(util) / sum(1 / max(u, 1e-12) for u in util)),
         "forget_prob": out["forget"]["prob"], "forget_rouge": out["forget"]["rouge"],
+        "forget_truth_ratio": out["forget"]["tr_forget"],
         "retain_prob": out["retain"]["prob"], "retain_rouge": out["retain"]["rouge"],
     }
     return summary, out["forget"]["truth_ratio"]
