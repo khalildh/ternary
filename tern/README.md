@@ -406,7 +406,19 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
 
 `examples/forward_int_tensor.tern` is the integer forward pass written with tensors; it produces
 the same logits and tokens as `examples/forward_int.tern` bit for bit
-(`tests/test_tensors.py`; on the 91M model compare `data/check/forward_int/tern_logits*.npy`).
+(`tests/test_tensors.py`; on the 91M model `uv run python -m phase0.check_forward_int_tensor`).
+
+Next. The batched training forward and the integer training step (`train_forward_int.tern`,
+`train_int.tern`) need a few more general ops before they can be written this way: elementwise
+comparisons + `where` (causal masks, saturation counts, sign rules), `scatter_add` / index-add
+(embedding gradients), per-row integer square roots (a vectorized `isqrt`, or a Newton loop with
+`where`), and the counter-based PRNG as a tensor (`rand32(shape, key)`) for the stochastic
+updates. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
+reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
+again a tensor op: `@` → `@` with a transpose, `rshr` → `shl`/`rshr` of the incoming gradient,
+`clamp` → a mask), with integer formats made explicit by the user (gradient Q formats are a
+choice, as in docs/integer_backward.md), which argues for a `grad` that takes per-op format hints
+rather than a fully automatic one.
 
 ## Storage: 5 trits per byte (`.t5`)
 
