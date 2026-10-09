@@ -650,10 +650,17 @@ int64_t rt_list_pop(list_t *l) {  // pop(l): remove and return the last item
 
 int64_t rt_now_unix(void) { return (int64_t)time(NULL); }
 
+int rt_gc_is_multi(void);
+void rt_gc_enter_safe(void);
+void rt_gc_leave_safe(void);
+
 int64_t rt_sleep_ms(int64_t ms) {
     if (ms > 0) {
         struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+        int safe = rt_gc_is_multi();  // a sleeping task must not hold up a collection (tern/rt_gc.c)
+        if (safe) rt_gc_enter_safe();
         while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+        if (safe) rt_gc_leave_safe();
     }
     return 0;
 }

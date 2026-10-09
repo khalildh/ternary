@@ -94,6 +94,7 @@ class RangeAnalysis:
         self.scopes = []
         self.keys = 0
         self.exact = {}  # id(node) -> join of the exact result ranges seen
+        self.trips = {}  # id(For over ints) -> the most iterations it can run
         self.loops = []
 
     # -- results
@@ -204,6 +205,8 @@ class RangeAnalysis:
                 if hi is not None:
                     rhi, st = self.expr(hi, st)
                     rv = (rlo[0], rhi[1] - 1) if self.is_int(lo) and self.is_int(hi) else TOP
+                    if st is not None:
+                        self.trips[id(s)] = max(self.trips.get(id(s), 0), rhi[1] - rlo[0])
                     if rv[0] > rv[1]:
                         return st  # the body never runs
                 elif st is not None:

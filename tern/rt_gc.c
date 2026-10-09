@@ -406,6 +406,9 @@ static void __attribute__((noinline)) lock_heap(void) {
     __atomic_store_n(&self_rec->safe, 0, __ATOMIC_RELEASE);
 }
 
+// Is a second thread running (so a blocking call should become safe first)?
+int rt_gc_is_multi(void) { return multi; }
+
 // Compiled loops call this when rt_gc_stop is set.
 void rt_gc_safepoint(void) {
     if (!multi) return;

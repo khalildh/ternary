@@ -2231,6 +2231,7 @@ class CodeGen(DataGen):
         self.par_symbols = []
         self.par_queue = []  # outlined parallel-for bodies still to generate: (symbol, ParFor, subst, free names)
         self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
+        self.trips = {}  # id(For) -> most iterations it can run (range analysis), for safepoint elision
         self.safe = set()  # ids of the int + - * nodes of the current function proven not to wrap (tern/ranges.py)
         # Source positions of runtime errors, free on the hot path: every call emitted while
         # compiling a node with a position gets a label at its return address, and the table
@@ -2546,7 +2547,10 @@ class CodeGen(DataGen):
         # int + - * nodes that provably never leave the 40-trit range: no range check (tern/ranges.py)
         saved_safe = self.safe
         untracked = R.untracked_names(stmts, self.fn_names if symbol == "_main" else ())
-        self.safe = R.RangeAnalysis(self, untracked).analyze([p for p, _ in incoming], stmts)
+        saved_trips = self.trips
+        analysis = R.RangeAnalysis(self, untracked)
+        self.safe = analysis.analyze([p for p, _ in incoming], stmts)
+        self.trips = analysis.trips
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -2580,7 +2584,7 @@ class CodeGen(DataGen):
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
         self.loops = saved_loops
-        self.safe = saved_safe
+        self.safe, self.trips = saved_safe, saved_trips
         self.lines.append(f"Lend{symbol}:")
         self.func_ranges.append(symbol)
         self.pos = outer_pos
@@ -2779,7 +2783,7 @@ class CodeGen(DataGen):
                 self.block(body, value=False)
                 self.loops.pop()
                 self.label(test)
-                self.safepoint()
+                self.safepoint(s)
                 self.condition(cond, top, True)
                 self.label(end)
             case P.For():
@@ -2797,12 +2801,90 @@ class CodeGen(DataGen):
             case _:
                 self.expr(s)
 
-    def safepoint(self):
-        if self.ck.uses_tasks:  # a GC safepoint: park if another thread wants to collect
-            poll, back = self.new_label("poll"), self.new_label("polled")
-            self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+    def safepoint(self, loop=None, counter=None):
+        """A GC safepoint at a loop back-edge: park if another thread wants to collect (only in
+        programs that use tasks). Skipped where poll_free proves it unnecessary. A `for` loop
+        whose body has no inner loop and calls only builtins (counter: where its counter lives)
+        polls once every POLL_BATCH iterations: a test of the counter's low bits on the hot path,
+        the load of rt_gc_stop out of line."""
+        if not self.ck.uses_tasks or (loop is not None and self.poll_free(loop)):
+            return
+        poll, back = self.new_label("poll"), self.new_label("polled")
+        if counter is not None and self.straight_body(loop):
+            check = self.new_label("pollchk")
+            reg = counter[1] if counter[0] == "reg" else "x9"
+            self.load(counter, reg)
+            self.emit(f"tst {reg}, #{self.POLL_BATCH - 1}", f"b.eq {check}")
             self.label(back)
-            self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+            self.cold += [f"{check}:", "    adrp x9, _rt_gc_stop@PAGE", "    ldr w9, [x9, _rt_gc_stop@PAGEOFF]",
+                          f"    cbz w9, {back}", f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+            return
+        self.emit("adrp x9, _rt_gc_stop@PAGE", f"ldr w9, [x9, _rt_gc_stop@PAGEOFF]", f"cbnz w9, {poll}")
+        self.label(back)
+        self.cold += [f"{poll}:", "    bl _rt_gc_safepoint", f"    b {back}"]
+
+    POLL_BATCH = 1024
+
+    POLL_FREE_TRIPS = 1024
+
+    def poll_free(self, loop):
+        """Can this loop's back-edge skip the GC safepoint poll? Yes if every iteration allocates
+        (an allocation is a safepoint: rt_alloc takes the slow path while rt_gc_stop is set), or if
+        it is an innermost `for` over at most POLL_FREE_TRIPS ints (range analysis) whose body
+        calls only builtins (bounded time per iteration: no loops, no tern function calls), so the
+        loop ends soon and the enclosing code polls."""
+        if self.allocates_first(loop.body.stmts):
+            return True
+        if not isinstance(loop, P.For) or loop.hi is None or self.trips.get(id(loop), self.POLL_FREE_TRIPS + 1) > self.POLL_FREE_TRIPS:
+            return False
+        return self.straight_body(loop)
+
+    def straight_body(self, loop):
+        """No inner loop and no call of a tern function: each iteration takes bounded time."""
+        for n in walk(loop.body):
+            if isinstance(n, (P.While, P.For, P.ParFor, P.ParReduce, P.Spawn, P.Func)):
+                return False
+            if isinstance(n, P.Call) and not self.cheap_call(n):
+                return False
+        return True
+
+    CHEAP_BUILTINS = {"prim.len", "prim.byte", "prim.bit_and", "prim.push", "push", "pop", "abs", "min", "max",
+                      "float", "int", "sign", "len", "prim.hash", "prim.key_eq"}
+
+    def cheap_call(self, n):
+        """A builtin call that takes O(1) time (no string scans, no copies of a collection)."""
+        if not self.builtin_call(n) or n.func.name not in self.CHEAP_BUILTINS:
+            return False
+        if n.func.name in ("len", "prim.hash", "prim.key_eq", "int", "float"):
+            t = self.type(n.args[0])
+            return t in (INT, FLOAT, TRIT, LOGIC) or (n.func.name == "len" and isinstance(t, tuple) and t[0] == "list")
+        return True
+
+    def builtin_call(self, n):
+        """A call of a C / inline builtin (not a tern function: user, prelude or std-bound)."""
+        if not isinstance(n.func, P.Name) or id(n) in self.ck.insts:
+            return False
+        name = n.func.name
+        return name.startswith("prim.") or (name not in self.ck.funcs and name not in self.ck.externs
+                                             and self.resolve(name) is None)
+
+    def allocates_first(self, stmts):
+        """Does running these statements surely allocate before any branch could skip it?"""
+        for s in stmts:
+            if not isinstance(s, (P.Let, P.Assign, P.SetIndex)) and not self.is_expr(s):
+                return False
+            if isinstance(s, (P.Match, P.Block, P.ParReduce)):
+                return False
+            stack = [s]
+            while stack:  # subexpressions evaluated unconditionally (not match arms / blocks)
+                n = stack.pop()
+                if isinstance(n, (P.ListLit, P.TupleLit)):  # rt_list_new / alloc_fields: always rt_alloc
+                    return True
+                if isinstance(n, (P.Match, P.Block, P.Func, P.ParReduce)):
+                    continue
+                for v in vars(n).values():
+                    stack.extend(c for c in (v if isinstance(v, list) else [v]) if isinstance(c, P.Node))
+        return False
 
     def for_loop(self, s):
         """for var in lo..hi / for var in collection, as the interpreter: lo, hi, the collection and
@@ -2839,7 +2921,10 @@ class CodeGen(DataGen):
         else:
             self.load(self.resolve(coll), "x0")
             self.load(ctr_w, "x1")
-            self.emit(get)
+            if get == "bl _rt_list_get":  # inline (the list may have shrunk: still checked)
+                self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+            else:
+                self.emit(get)
         self.let(s, s.var)
         if ctr_w[0] == "reg":
             self.emit(f"add {ctr_w[1]}, {ctr_w[1]}, #1")
@@ -2852,7 +2937,7 @@ class CodeGen(DataGen):
         self.loops.pop()
         self.pop_scope()
         self.label(test)
-        self.safepoint()
+        self.safepoint(s, ctr_w)
         a = ctr_w[1] if ctr_w[0] == "reg" else "x0"
         b = end_w[1] if end_w[0] == "reg" else "x1"
         self.load(ctr_w, a)

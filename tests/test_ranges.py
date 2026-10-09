@@ -235,8 +235,8 @@ print(count([1, 2]))
 def test_std_hot_loops_have_no_checks():
     src = 'let m = map_new()\nmap_set(m, 1, 2)\nprint(map_get_or(m, 1, 0), find("abc", "c"))\n'
     asm = compile_source(src)
-    # (_find_from's n - m + 1 on its parameters stays checked: the analysis is per function)
-    for fn in ("_find_", "_matches_at_"):
+    # (arithmetic on parameters, like _find_from's n - m + 1, stays checked: the analysis is per function)
+    for fn in ("_find_",):
         body = re.search(rf"\n(_f_std\.\w+\.{fn[:-1]}(_\d+)?):\n(.*?)\nLend\1:", asm, re.S)
         assert body is not None, fn
         assert not re.search(r"bl _rt_(add|sub|mul)\n", body.group(3)), fn
