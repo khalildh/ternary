@@ -1,0 +1,5 @@
+# Found by tern/fuzz (seed 4, --features int,float,control,funcs); xfail in tests/test_fuzz_findings.py.
+# int(x) of a float |x| >= 2^127: interpreter 902307683291963216 (exact round, wrap to 40 trits),
+# compiled 279389256667889406 for every such x (saturating conversion). Wrong side: compiled.
+let x = 1000000000000000000000000000000000000000.0
+print(int(x))

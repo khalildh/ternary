@@ -1,0 +1,7 @@
+# Found by tern/fuzz (seed 1181, --preset default); xfail in tests/test_fuzz_findings.py.
+# interpreter: true false true true (nan compares equal to everything);
+# compiled: false true false false (IEEE). Wrong side: interpreter (float is IEEE f64).
+let big = 1000000000000000000000000000000000000000.0
+let inf = big * big * big * big * big * big * big * big
+let n = inf - inf
+print(n == n, n != n, n >= 0.0, n <= 0.0)
