@@ -1,0 +1,191 @@
+# Triadic memory on integer tensors (Overmann's Triadic Memory with sparse ternary codes; the
+# experiments are in triadic/README.md). A memory stores triples (x, y, z) of codes: length-n trit
+# vectors with p nonzero elements (+1 or -1). The cube is an int32 tensor C of shape (n*n, n): row
+# i*n + j holds the counters of the pairs (x_i, y_j).
+#
+#   write   C += (x ⊗ y)ᵀ (Q z)                    plain, one shot (erase writes -Q z)
+#   read    r  = (x ⊗ y) C                          r ≈ |x|·|y| · Q · z for a stored triple
+#   decode  the p largest |r| with their signs
+#   delta   C += (x ⊗ y)ᵀ d,  d = Q z − r / (|x|·|y|), stochastically rounded: writes only what the
+#           memory does not predict yet (updates replace, known facts write ~nothing)
+#
+# Every operation is a batch: X, Y, Z are (B, n) trit tensors, one triple per row, and reads and
+# writes are matrix products, so with TERN_DEVICE=gpu / auto they run on the GPU (exact, the same
+# integers as on the CPU). Q = 16 counter steps per write leaves room for fractional delta updates.
+
+let Q = 16
+
+# A random code: p distinct positions of 0..n-1, each +1 or -1, from the counter-based PRNG
+# (rand32 is the same stream in the interpreter and the compiled program).
+fn rand_code(n, p, seed, ctr) {
+    let score = rand32([n], seed, 2 * ctr)
+    let sgn = rand32([n], seed, 2 * ctr + 1)
+    let l = []
+    for _ in 0..n { push(l, 0) }
+    for _ in 0..p {
+        let i = targmax(score)
+        if sgn[i] < 2147483648 { l[i] = 1 } else { l[i] = -1 }
+        score[i] = -1
+    }
+    return l
+}
+
+# m codes as an (m, n) trit tensor; ctr0 offsets the PRNG counter so separate sets differ.
+fn rand_codes(m, n, p, seed, ctr0) {
+    let rows = []
+    for k in 0..m { push(rows, rand_code(n, p, seed, ctr0 + k)) }
+    return tensor(rows, "trit")
+}
+
+fn new_memory(n) { return zeros("int32", [n * n, n]) }
+
+# The (B, n*n) trit tensor of the pairs x ⊗ y, one row per triple.
+fn pairs(X: tensor[trit, 2], Y: tensor[trit, 2]) -> tensor[trit, 2] {
+    let b = len(X)
+    let n = shape(X)[1]
+    return reshape(reshape(X, [b, n, 1]) * reshape(Y, [b, 1, n]), [b, n * n])
+}
+
+fn read(C: tensor[int32, 2], X: tensor[trit, 2], Y: tensor[trit, 2]) -> tensor[int64, 2] {
+    return pairs(X, Y) @ C
+}
+
+# The p largest |r| of every row, with their signs, as an (B, n) trit tensor.
+fn decode(R: tensor[int64, 2], p) -> tensor[trit, 2] {
+    let n = shape(R)[1]
+    let rows = []
+    for b in 0..len(R) {
+        let r = R[b]
+        let a = abs(r)
+        let l = []
+        for _ in 0..n { push(l, 0) }
+        for _ in 0..p {
+            let i = targmax(a)
+            if r[i] > 0 { l[i] = 1 }
+            if r[i] < 0 { l[i] = -1 }
+            a[i] = -1
+        }
+        push(rows, l)
+    }
+    return tensor(rows, "trit")
+}
+
+# Plain writes of the triples (scale Q) or erases (scale -Q).
+fn write_scaled(C: tensor[int32, 2], X: tensor[trit, 2], Y: tensor[trit, 2], Z: tensor[trit, 2], scale) -> tensor[int32, 2] {
+    return cast(cast(C, "int64") + transpose(pairs(X, Y)) @ (cast(Z, "int64") * scale), "int32")
+}
+fn write(C, X, Y, Z) { return write_scaled(C, X, Y, Z, Q) }
+fn erase(C, X, Y, Z) { return write_scaled(C, X, Y, Z, 0 - Q) }
+
+# Delta-rule writes: d = Q z − r / k with k = |x|·|y| per row, rounded stochastically (up with
+# probability frac, from rand32(seed, ctr)), so small corrections are not lost.
+fn write_delta(C: tensor[int32, 2], X: tensor[trit, 2], Y: tensor[trit, 2], Z: tensor[trit, 2], seed, ctr) -> tensor[int32, 2] {
+    let P = pairs(X, Y)
+    let b = len(X)
+    let n = shape(X)[1]
+    let k = reshape(tsum(cast(abs(P), "int64")), [b, 1])                       # |x|·|y| per row
+    let num = cast(Z, "int64") * (k * Q) - P @ C                               # k · d, exact
+    let u = rand32([b, n], seed, ctr)
+    let d = floordiv(num + (u - floordiv(u, k) * k), k)                         # stochastic round of num / k
+    return cast(cast(C, "int64") + transpose(P) @ d, "int32")
+}
+
+# Rows of A equal to the rows of B (whole codes, positions and signs).
+fn count_equal(A: tensor[trit, 2], B: tensor[trit, 2]) {
+    let c = 0
+    for i in 0..len(A) {
+        if A[i] == B[i] { c = c + 1 }
+    }
+    return c
+}
+
+# Recall z from (x, y) and count exact matches.
+fn recall(C, X, Y, Z, p) { return count_equal(decode(read(C, X, Y), p), Z) }
+
+# ---------------------------------------------------------------- sparse reads and writes
+# A code has only p of its n positions set, so a triple touches only the p_x·p_y rows (x_i, y_j) of
+# the cube. The sparse versions gather / scatter just those rows (the C reference implementation's
+# loops), instead of multiplying by the whole (B, n*n) pair matrix: ~n²/p² times less work, the
+# same integers.
+
+# The p slots of every row: positions and signs as (p, B) int64 tensors (a row with fewer than p
+# nonzeros gets sign 0 in the spare slots).
+fn slots(X: tensor[trit, 2], p) {
+    let b = len(X)
+    let n = shape(X)[1]
+    let cols = []
+    for j in 0..n { push(cols, j) }
+    let col = reshape(tensor(cols, "int64"), [1, n])
+    let a = cast(abs(X), "int64")
+    let x = cast(X, "int64")
+    let pos = zeros("int64", [p, b])
+    let sgn = zeros("int64", [p, b])
+    for s in 0..p {
+        let i = targmax(a)                                         # (B): the largest remaining |x|
+        let hit = cast(eq(col, reshape(i, [b, 1])), "int64")        # (B, n) one-hot
+        pos[s] = i
+        sgn[s] = tsum(hit * x)
+        a = a - hit * 2                                             # 1 → -1: never picked again
+    }
+    return (pos, sgn)
+}
+
+# Cube rows and weights of the pairs: (B, px·py) int64 tensors idx = x_i·n + y_j, w = sx_i·sy_j.
+fn pair_rows(X: tensor[trit, 2], Y: tensor[trit, 2], p) {
+    let b = len(X)
+    let n = shape(X)[1]
+    let sx = slots(X, p)
+    let sy = slots(Y, p)
+    let idx = zeros("int64", [p * p, b])
+    let w = zeros("int64", [p * p, b])
+    for i in 0..p {
+        for j in 0..p {
+            idx[i * p + j] = sx.0[i] * n + sy.0[j]
+            w[i * p + j] = sx.1[i] * sy.1[j]
+        }
+    }
+    return (contiguous(transpose(idx)), contiguous(transpose(w)))
+}
+
+# r = Σ_pairs w · C[row]: a batched (1, p²) × (p², n) product per query.
+fn read_rows(C: tensor[int32, 2], idx: tensor[int64, 2], w: tensor[int64, 2]) -> tensor[int64, 2] {
+    let b = len(idx)
+    let k = shape(idx)[1]
+    let G = take(C, idx)                                             # (B, p², n) int32; @ sums exactly in int64
+    return reshape(reshape(w, [b, 1, k]) @ G, [b, shape(C)[1]])
+}
+fn read_sparse(C, X, Y, p) {
+    let r = pair_rows(X, Y, p)
+    return read_rows(C, r.0, r.1)
+}
+
+# C[row] += w · d for every pair of every triple (scatter_add sums repeated rows exactly).
+fn add_rows(C: tensor[int32, 2], idx: tensor[int64, 2], w: tensor[int64, 2], D: tensor[int64, 2]) -> tensor[int32, 2] {
+    let b = len(idx)
+    let k = shape(idx)[1]
+    let rows = []
+    for i in 0..b {
+        for _ in 0..k { push(rows, i) }
+    }
+    let src = take(D, tensor(rows, "int64")) * reshape(w, [b * k, 1])   # (B·p², n)
+    return scatter_add(C, reshape(idx, [b * k]), cast(src, "int32"))   # summed exactly, then saturated
+}
+fn write_sparse(C, X, Y, Z, p) {
+    let r = pair_rows(X, Y, p)
+    return add_rows(C, r.0, r.1, cast(Z, "int64") * Q)
+}
+fn erase_sparse(C, X, Y, Z, p) {
+    let r = pair_rows(X, Y, p)
+    return add_rows(C, r.0, r.1, cast(Z, "int64") * (0 - Q))
+}
+fn write_delta_sparse(C, X, Y, Z, p, seed, ctr) {
+    let r = pair_rows(X, Y, p)
+    let b = len(X)
+    let n = shape(X)[1]
+    let k = reshape(tsum(abs(r.1)), [b, 1])
+    let num = cast(Z, "int64") * (k * Q) - read_rows(C, r.0, r.1)
+    let u = rand32([b, n], seed, ctr)
+    let d = floordiv(num + (u - floordiv(u, k) * k), k)
+    return add_rows(C, r.0, r.1, d)
+}
+fn recall_sparse(C, X, Y, Z, p) { return count_equal(decode(read_sparse(C, X, Y, p), p), Z) }

@@ -1,0 +1,133 @@
+# Triadic memory demo (examples/triadic_memory.tern): store random triples of sparse ternary codes,
+# recall them, update some with the delta rule, erase some, and generalize through shared code
+# bits. Every line it prints is the same in the interpreter and the compiled program.
+#   usage: triadic_demo [n p triples [bench]]      defaults: 100 5 4000
+# With "bench" it also times batched reads (TERN_DEVICE=gpu / auto puts the products on the GPU).
+import triadic_memory as tm
+
+let a = args()
+let n = 100
+let p = 5
+let m = 4000
+if len(a) >= 3 {
+    n = parse_int(a[0])
+    p = parse_int(a[1])
+    m = parse_int(a[2])
+}
+let seed = 7
+let BATCH = 500
+
+# ---- store m triples, in batches
+let X = tm.rand_codes(m, n, p, seed, 0)
+let Y = tm.rand_codes(m, n, p, seed, m)
+let Z = tm.rand_codes(m, n, p, seed, 2 * m)
+let C = tm.new_memory(n)
+let lo = 0
+while lo < m {
+    let hi = min(lo + BATCH, m)
+    C = tm.write_sparse(C, X[lo..hi], Y[lo..hi], Z[lo..hi], p)
+    lo = hi
+}
+let c = min(50, m)
+let same_read = tm.read_sparse(C, X[0..c], Y[0..c], p) == tm.read(C, X[0..c], Y[0..c])
+let E = tm.new_memory(n)
+let same_write = tm.write_sparse(E, X[0..c], Y[0..c], Z[0..c], p) == tm.write(E, X[0..c], Y[0..c], Z[0..c])
+let k = min(500, m)
+print(format("n={} p={}: {} triples stored, capacity (n/p)^3 = {}", n, p, m, (n / p) * (n / p) * (n / p)))
+print(format("sparse read == dense read: {}, sparse write == dense write: {}", same_read, same_write))
+print(format("recall z from (x, y): {}/{} exact", tm.recall_sparse(C, X[0..k], Y[0..k], Z[0..k], p), k))
+
+# ---- update: give the first u triples a new z, with the delta rule (writes only the difference)
+let u = min(100, m)
+let Znew = tm.rand_codes(u, n, p, seed, 3 * m)
+C = tm.write_delta_sparse(C, X[0..u], Y[0..u], Znew, p, seed, 1)
+C = tm.write_delta_sparse(C, X[0..u], Y[0..u], Znew, p, seed, 2)
+let others = tm.recall_sparse(C, X[u..k], Y[u..k], Z[u..k], p)
+print(format("after updating {}: new z recalled {}/{}, old z {}/{}, the other triples {}/{}", u,
+    tm.recall_sparse(C, X[0..u], Y[0..u], Znew, p), u, tm.recall_sparse(C, X[0..u], Y[0..u], Z[0..u], p), u, others, k - u))
+
+# ---- erase the next u triples (subtract exactly what a plain write added)
+let e0 = u
+let e1 = min(2 * u, m)
+C = tm.erase_sparse(C, X[e0..e1], Y[e0..e1], Z[e0..e1], p)
+let r = tm.read_sparse(C, X[e0..e1], Y[e0..e1], p)
+print(format("after erasing {}: erased recalled {}/{}, largest |read| left {} (a stored triple reads {}), the rest {}/{}",
+    e1 - e0, tm.recall_sparse(C, X[e0..e1], Y[e0..e1], Z[e0..e1], p), e1 - e0, tmax(tmax(abs(r))), p * p * tm.Q,
+    tm.recall_sparse(C, X[e1..k], Y[e1..k], Z[e1..k], p), k - e1))
+
+# ---- generalization: 10 groups ("countries") of 20 members ("cities") whose codes share s of the
+# p positions; a group fact (rel, value) is stored for 15 members, then recalled for the other 5
+fn group_codes(groups, size, s, seed, ctr0) {
+    let rows = []
+    for g in 0..groups {
+        let shared = tm.rand_code(n, s, seed, ctr0 + g)
+        for i in 0..size {
+            let own = tm.rand_code(n, p, seed, ctr0 + groups + g * size + i)
+            let l = []
+            for j in 0..n { push(l, shared[j]) }
+            let added = 0
+            for j in 0..n {
+                if added < p - s {
+                    if own[j] != 0 {
+                        if l[j] == 0 {
+                            l[j] = own[j]
+                            added = added + 1
+                        }
+                    }
+                }
+            }
+            push(rows, l)
+        }
+    }
+    return tensor(rows, "trit")
+}
+for s in [0, 2, 3] {
+    let cities = group_codes(10, 20, s, seed + 1, 0)
+    let rel = tm.rand_codes(1, n, p, seed + 1, 1000)
+    let vals = tm.rand_codes(10, n, p, seed + 1, 2000)
+    let tv = []
+    let ti = []
+    let hv = []
+    let hidx = []
+    for g in 0..10 {
+        for i in 0..20 {
+            if i < 15 {
+                push(ti, g * 20 + i)
+                push(tv, g)
+            } else {
+                push(hidx, g * 20 + i)
+                push(hv, g)
+            }
+        }
+    }
+    let Xs = take(cities, tensor(ti, "int64"))
+    let Rs = take(rel, tensor(ti, "int64") * 0)
+    let Vs = take(vals, tensor(tv, "int64"))
+    let G = tm.write_sparse(tm.new_memory(n), Xs, Rs, Vs, p)
+    let Xh = take(cities, tensor(hidx, "int64"))
+    let Rh = take(rel, tensor(hidx, "int64") * 0)
+    let Vh = take(vals, tensor(hv, "int64"))
+    print(format("shared bits s={}: stored members {}/150, unseen members get the group fact {}/50", s,
+        tm.recall_sparse(G, Xs, Rs, Vs, p), tm.recall_sparse(G, Xh, Rh, Vh, p)))
+}
+
+# ---- timing (only with "bench": times differ between runs)
+if len(a) >= 4 {
+    if a[3] == "bench" {
+        let reps = 20
+        fn timed_read(sparse) {
+            let t0 = clock_ns()
+            for _ in 0..reps {
+                if sparse { let R = tm.read_sparse(C, X[0..k], Y[0..k], p) } else { let R = tm.read(C, X[0..k], Y[0..k]) }
+            }
+            return float(clock_ns() - t0) / 1000000000.0
+        }
+        let ds = timed_read(true)
+        let dd = timed_read(false)
+        print(format("bench: reads of {} queries x {}: sparse {} reads/s, dense {} reads/s", k, reps, float(reps * k) / ds, float(reps * k) / dd))
+        let t1 = clock_ns()
+        for _ in 0..reps { C = tm.write_sparse(C, X[0..k], Y[0..k], Z[0..k], p) }
+        let dw = float(clock_ns() - t1) / 1000000000.0
+        print(format("bench: sparse writes of {} triples x {}: {} writes/s", k, reps, float(reps * k) / dw))
+    }
+}
