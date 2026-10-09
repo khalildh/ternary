@@ -50,8 +50,7 @@ fn _rebuild(m, need) {
     prim.list_truncate(hashes, n)
     let index = m.index
     let mask = cap * 2 - 1
-    prim.list_truncate(index, 0)
-    prim.list_fill(index, cap * 2, 0)
+    prim.int_zeros(index, cap * 2)
     for i in 0..n {
         let h = hashes[i]
         let s = prim.bit_and(h, mask)
