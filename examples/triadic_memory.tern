@@ -50,24 +50,21 @@ fn read(C: tensor[int32, 2], X: tensor[trit, 2], Y: tensor[trit, 2]) -> tensor[i
     return pairs(X, Y) @ C
 }
 
-# The p largest |r| of every row, with their signs, as an (B, n) trit tensor.
+# Row offsets b * n of a (B, n) tensor, as a (B, 1) int64 column (to address its flattened elements).
+fn row_offsets(b, n) {
+    let l = []
+    for i in 0..b { push(l, i * n) }
+    return reshape(tensor(l, "int64"), [b, 1])
+}
+
+# The p largest |r| of every row, with their signs, as an (B, n) trit tensor (topk keeps equal values in
+# index order).
 fn decode(R: tensor[int64, 2], p) -> tensor[trit, 2] {
+    let b = len(R)
     let n = shape(R)[1]
-    let rows = []
-    for b in 0..len(R) {
-        let r = R[b]
-        let a = abs(r)
-        let l = []
-        for _ in 0..n { push(l, 0) }
-        for _ in 0..p {
-            let i = targmax(a)
-            if r[i] > 0 { l[i] = 1 }
-            if r[i] < 0 { l[i] = -1 }
-            a[i] = -1
-        }
-        push(rows, l)
-    }
-    return tensor(rows, "trit")
+    let at = topk(abs(R), p) + row_offsets(b, n)                               # flat positions, (B, p)
+    let sg = sign(take(reshape(R, [b * n]), at))
+    return cast(reshape(scatter_add(zeros("int64", [b * n]), reshape(at, [b * p]), reshape(sg, [b * p])), [b, n]), "trit")
 }
 
 # Plain writes of the triples (scale Q) or erases (scale -Q).
@@ -108,26 +105,13 @@ fn recall(C, X, Y, Z, p) { return count_equal(decode(read(C, X, Y), p), Z) }
 # loops), instead of multiplying by the whole (B, n*n) pair matrix: ~n²/p² times less work, the
 # same integers.
 
-# The p slots of every row: positions and signs as (p, B) int64 tensors (a row with fewer than p
+# The p slots of every row: positions and signs as (B, p) int64 tensors (a row with fewer than p
 # nonzeros gets sign 0 in the spare slots).
 fn slots(X: tensor[trit, 2], p) {
     let b = len(X)
     let n = shape(X)[1]
-    let cols = []
-    for j in 0..n { push(cols, j) }
-    let col = reshape(tensor(cols, "int64"), [1, n])
-    let a = cast(abs(X), "int64")
-    let x = cast(X, "int64")
-    let pos = zeros("int64", [p, b])
-    let sgn = zeros("int64", [p, b])
-    for s in 0..p {
-        let i = targmax(a)                                         # (B): the largest remaining |x|
-        let hit = cast(eq(col, reshape(i, [b, 1])), "int64")        # (B, n) one-hot
-        pos[s] = i
-        sgn[s] = tsum(hit * x)
-        a = a - hit * 2                                             # 1 → -1: never picked again
-    }
-    return (pos, sgn)
+    let pos = topk(abs(X), p)
+    return (pos, take(reshape(cast(X, "int64"), [b * n]), pos + row_offsets(b, n)))
 }
 
 # Cube rows and weights of the pairs: (B, px·py) int64 tensors idx = x_i·n + y_j, w = sx_i·sy_j
@@ -137,10 +121,10 @@ fn pair_rows(X: tensor[trit, 2], Y: tensor[trit, 2], p) {
     let n = shape(X)[1]
     let sx = slots(X, p)
     let sy = slots(Y, p)
-    let px = reshape(contiguous(transpose(sx.0)), [b, p, 1])
-    let py = reshape(contiguous(transpose(sy.0)), [b, 1, p])
-    let wx = reshape(contiguous(transpose(sx.1)), [b, p, 1])
-    let wy = reshape(contiguous(transpose(sy.1)), [b, 1, p])
+    let px = reshape(sx.0, [b, p, 1])
+    let py = reshape(sy.0, [b, 1, p])
+    let wx = reshape(sx.1, [b, p, 1])
+    let wy = reshape(sy.1, [b, 1, p])
     return (reshape(px * n + py, [b, p * p]), reshape(wx * wy, [b, p * p]))
 }
 

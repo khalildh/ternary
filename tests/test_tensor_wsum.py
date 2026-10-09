@@ -1,4 +1,4 @@
-"""take_wsum / scatter_wadd (docs/LANGUAGE.md §31, the triadic memory's sparse read and write): equal to
+"""take_wsum / scatter_wadd / topk (docs/LANGUAGE.md §31, the triadic memory's sparse read and write): equal to
 take + a weighted sum and to scatter_add of the weighted rows for every integer dtype (repeated rows,
 zero weights, saturation, wrapping), compiled == interpreted (and with TERN_THREADS=1), errors."""
 
@@ -90,3 +90,48 @@ def test_runtime_errors(src, msg, tmp_path):
 def test_checker_errors(src, msg):
     diags = check_source(src)
     assert diags and msg in diags[0].message, diags
+
+
+def test_topk_reference():
+    rng = np.random.default_rng(8)
+    for d in DTYPES:
+        lo, hi = (-1, 2) if d == "trit" else (-5, 6)                 # many ties
+        a = rng.integers(lo, hi, (7, 30)).astype(np.int64)
+        t = TT.cast(TT.Tensor(a, "int64"), d)
+        for k in (0, 1, 5, 30):
+            want = [sorted(range(30), key=lambda c: (-int(row[c]), c))[:k] for row in t.a.astype(np.int64)]
+            assert TT.topk(t, k).a.tolist() == want
+
+
+TOPK = """
+let r = floordiv(rand32([40, 300], 5, 6), 16777216) - 128
+let t = cast(r, "trit")
+let e = shl(tensor([5, -1, 2, 0], "int64"), tensor([0, 63, 0, 0], "int64"))
+print(topk(r, 10)[3], tsum(tsum(topk(r, 100))), tsum(tsum(topk(abs(t), 120))), topk(e, 4), topk(cast(r, "int16"), 300)[0][0..8])
+print(topk(reshape(r, [4, 10, 300]), 3)[2][7], topk(r[5], 2))
+"""
+
+
+@native
+def test_topk_compiled_equals_interpreted(tmp_path):
+    out = same(TOPK, tmp_path)
+    assert "error" not in out, out
+    assert compiled(TOPK, tmp_path, {"TERN_THREADS": "1"})[0] == out
+
+
+@pytest.mark.parametrize("src, msg", [
+    ('print(topk(tensor([[1, 2]], "int8"), 3))', "topk(): k = 3 outside 0..2"),
+    ('print(topk(tensor([[1, 2]], "int8"), -1))', "topk(): k = -1 outside 0..2"),
+])
+def test_topk_runtime_errors(src, msg, tmp_path):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+    if native.args[0]:
+        return
+    got, code = compiled(src, tmp_path)
+    assert code == 1 and got.endswith(out.split("error: ")[-1]), (got, out)
+
+
+def test_topk_checker_error():
+    diags = check_source('let a = topk(tensor([1.5], "float32"), 1)')
+    assert diags and "topk(): needs an integer tensor" in diags[0].message, diags

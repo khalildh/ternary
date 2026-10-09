@@ -793,6 +793,23 @@ def scatter_wadd(t, idx, w, src):
     return _fresh(_sat(acc, t.dtype), t.dtype)
 
 
+def topk(t, k):
+    """Indices (int64, shape (..., k)) of the k largest elements over the last axis, largest first; equal
+    values in index order. Integer tensors (not int128); 0 <= k <= the last dimension."""
+    _need(t, "topk()")
+    if not int_like(t.dtype) or t.dtype == W:
+        raise TernError(f"topk(): needs an integer tensor (not int128), got {type_name(t)}")
+    if t.rank < 1:
+        raise TernError("topk(): needs a tensor of rank >= 1")
+    n = t.a.shape[-1]
+    if not 0 <= k <= n:
+        raise TernError(f"topk(): k = {k} outside 0..{n}")
+    a = t.a.astype(I64)
+    cols = np.broadcast_to(np.arange(n, dtype=I64), a.shape)
+    order = np.lexsort((cols, ~a), axis=-1)             # ~a = -a - 1: descending without overflow
+    return _fresh(np.ascontiguousarray(order[..., :k]).astype(I64), "int64")
+
+
 def rand32(shape, seed, ctr):
     """Uniform 32-bit integers (int64 in [0, 2^32)) from the counter-based PRNG of the integer trainer:
     element i (row-major) is lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)."""
@@ -1202,6 +1219,6 @@ BUILTINS = {
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
-    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd,
+    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
 }
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

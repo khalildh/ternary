@@ -485,6 +485,9 @@ HINTS = [
                                   "`max(t, 0)` first."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    (r"topk\(\): k = ", "topk(t, k) picks k elements of every last-axis row: k must be in 0..shape(t)[-1]."),
+    (r"topk\(\): needs an integer tensor", "topk() ranks integers: cast a float tensor first (`cast(t, \"int64\")`, "
+     "after scaling), or use a narrower integer dtype than int128."),
     (r"(take_wsum|scatter_wadd)\(\): (table|t|indices|weights|src) must be a rank-2|differ in shape|"
      r"rows of idx, columns of t",
      "take_wsum(table, idx, w) and scatter_wadd(t, idx, w, src) take rank-2 integer tensors: table / t (R, n), "

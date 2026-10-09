@@ -1278,6 +1278,60 @@ tensor_t *rt_t_scatter_wadd(const tensor_t *t, const tensor_t *idx, const tensor
     return o;
 }
 
+// ---------------------------------------------------------------- topk
+// topk(t, k): indices of the k largest elements of every last-axis row, largest first, equal values in index
+// order (the top-p codes of examples/triadic_memory.tern: topk(abs(r), p)).
+
+typedef struct { const char *a; int64_t *o; int64_t n, k, d; } tk_t;
+
+typedef struct { int64_t v, i; } tk_pair;
+static int tk_cmp(const void *x, const void *y) {
+    const tk_pair *a = x, *b = y;
+    if (a->v != b->v) return a->v > b->v ? -1 : 1;
+    return a->i < b->i ? -1 : a->i > b->i;
+}
+
+static void tk_item(void *ctx, int64_t row) {
+    const tk_t *j = ctx;
+    int64_t es = esize(j->d), n = j->n, k = j->k;
+    const char *p = j->a + row * n * es;
+    int64_t *o = j->o + row * k;
+    if (k <= 64) {  // a sorted list of the best k so far; an element enters only if strictly larger
+        int64_t bv[64], bi[64], m = 0;
+        for (int64_t c = 0; c < n; c++) {
+            int64_t v = ld_i(j->d, p + c * es);
+            if (m == k && v <= bv[m - 1]) continue;
+            int64_t q = m < k ? m++ : k - 1;
+            while (q > 0 && bv[q - 1] < v) { bv[q] = bv[q - 1]; bi[q] = bi[q - 1]; q--; }
+            bv[q] = v;
+            bi[q] = c;
+        }
+        for (int64_t q = 0; q < k; q++) o[q] = bi[q];
+        return;
+    }
+    tk_pair *pr = malloc(sizeof(tk_pair) * (size_t)n);
+    if (!pr) FAIL("topk(): out of memory");
+    for (int64_t c = 0; c < n; c++) { pr[c].v = ld_i(j->d, p + c * es); pr[c].i = c; }
+    qsort(pr, (size_t)n, sizeof(tk_pair), tk_cmp);
+    for (int64_t q = 0; q < k; q++) o[q] = pr[q].i;
+    free(pr);
+}
+
+tensor_t *rt_t_topk(const tensor_t *t, int64_t k) {
+    if (is_f(t->dtype) || t->dtype == D_I128) FAIL("topk(): needs an integer tensor (not int128)");
+    if (t->rank < 1) FAIL("topk(): needs a tensor of rank >= 1");
+    int64_t n = t->shape[t->rank - 1], shape[TMAX];
+    if (k < 0 || k > n) FAIL("topk(): k = %lld outside 0..%lld", (long long)k, (long long)n);
+    memcpy(shape, t->shape, sizeof(int64_t) * (size_t)t->rank);
+    shape[t->rank - 1] = k;
+    tensor_t *o = t_new(D_I64, t->rank, shape, 0);
+    int64_t rows = n ? t->size / n : 0;
+    const tensor_t *a = dense(t);
+    tk_t j = {a->data, (int64_t *)o->data, n, k, t->dtype};
+    if (rows && k) rt_kernel_par(rows, rows * n * (k < 8 ? 1 : 2), &j, tk_item);
+    return o;
+}
+
 typedef struct { int64_t *v, n; uint32_t key; } rnd_t;
 
 static void rnd_item(void *ctx, int64_t it) {

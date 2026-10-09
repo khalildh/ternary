@@ -2205,6 +2205,15 @@ print(take_wsum(C, idx, w))   # expect: <tensor int64 [3, 3]: [[-99, -118, 130],
 print(scatter_wadd(C, idx, w, tensor([[1, 1, 1], [-1, 0, 1], [2, 2, 2]], "int64")))   # expect: <tensor int8 [3, 3]: [[12, 13, 14], [5, 20, 35], [99, 119, -128]]>
 ```
 
+`topk(t, k)` gives the indices (int64, shape `shape(t)[..-1] + [k]`) of the k largest elements of every
+last-axis row, largest first, equal values in index order; integer tensors, `0 <= k <=` the last dimension.
+The top-p code of a read is `topk(abs(r), p)`.
+
+```tern
+let a = tensor([[3, -7, 3, 9, 0], [1, 1, 1, 1, 1]], "int8")
+print(topk(a, 3), topk(abs(a), 2))   # expect: <tensor int64 [2, 3]: [[3, 0, 2], [0, 1, 2]]> <tensor int64 [2, 2]: [[3, 1], [0, 1]]>
+```
+
 **Reductions** over the last axis (rank r → rank r-1; a rank-1 tensor gives a scalar): `tsum`
 (integer dtypes sum into int64, wrapping), `tmax`, `tmin`, `targmax` (the first maximum, int64).
 The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
