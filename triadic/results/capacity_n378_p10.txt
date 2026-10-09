@@ -1,0 +1,10 @@
+n=378 p=10 (n/p)^3=50653  memory: binary 6.8MB, trit cube 13.5MB, counters int8 54.0MB
+       M noise | exact recall: binary  tern-counter  tern-trit | conflict cells
+   45000     0 |                 1.000         1.000      1.000 | 0.1161
+   45000     2 |                 1.000         1.000      1.000 | 0.1161
+   60000     0 |                 1.000         1.000      1.000 | 0.1816
+   60000     2 |                 0.997         1.000      1.000 | 0.1816
+   90000     0 |                 1.000         1.000      0.997 | 0.3196
+   90000     2 |                 0.577         0.980      0.807 | 0.3196
+
+[exited with code 0]
