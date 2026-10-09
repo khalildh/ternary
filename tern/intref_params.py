@@ -15,7 +15,10 @@ with one of two rules (phase2/train_intparams.py simulates both, plus the altern
 
 The gradient G is any integer array (its unit does not matter: it is normalized). The normalizer
 is the trit rule's (running mean of G^2 with beta = 1 - 2^-7, bias weight c, lag of one step,
-step 1 folds itself in first); for the embedding it is kept per row (one r2 per row, shared c).
+step 1 folds itself in first), or with lag = False the same running mean including this step's G
+(MLX's normalizer: |z| <= 2^16 / sqrt(1 - beta) = 11.3 2^16 however large G is); for the embedding
+it is kept per row (one r2 per row, shared c). gmul (Q16, <= 2^16) multiplies G first,
+G = rshr(G gmul, 16): a global gradient clip factor computed by the caller.
 
 Per element (flat index i; rows of the embedding are renormalized by powers of two):
 
@@ -138,20 +141,25 @@ def hashes(n, key):
     return lowbias32(idx + np.uint32(key)).astype(np.int64)
 
 
-def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881):
+def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ONE):
     """One step of `st` from the integer gradient G (same shape as st.P). Mutates st.
 
     lr:   step size in Q32 (lr * 2^32); lrwd: lr * weight decay in Q32 (applied as decoupled decay).
     lion: eta = 1/q in Q16 (q = momentum level size in normalized-gradient units; 2^17 means q = 0.5),
           b1, b2 = beta1, beta2 in Q16. sr ignores eta / b1 / b2 (it uses eta = 2^16).
+    lag:  True: the normalizer lags one step (the trit rule's); False: it includes this step.
+    gmul: Q16 multiplier in [0, 2^16] applied to G first (G = rshr(G gmul, 16)): global gradient clipping.
     """
     G = np.asarray(G, dtype=np.int64)
     if G.shape != st.P.shape:
         raise ValueError(f"gradient shape {G.shape}, parameter {st.P.shape}")
     if np.abs(G).max(initial=0) >= 1 << 31:
         raise ValueError("gradient must fit int32")
-    if not (0 <= lr < 1 << 31 and 0 <= lrwd < 1 << 31 and 0 < eta < 1 << 31 and 0 <= b1 <= ONE and 0 <= b2 <= ONE):
+    if not (0 <= lr < 1 << 31 and 0 <= lrwd < 1 << 31 and 0 < eta < 1 << 31 and 0 <= b1 <= ONE and 0 <= b2 <= ONE
+            and 0 <= gmul <= ONE):
         raise ValueError("hyper-parameter out of range")
+    if gmul != ONE:
+        G = (G * gmul + (1 << 15)) >> 16  # rshr(G gmul, 16)
     eta = eta if st.rule == "lion" else ONE
     emb = st.kind == "embed"
     rows = st.P.shape[0] if emb else 1
@@ -160,7 +168,7 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881):
 
     msq = st.norm.msq(Gr)
     st.t += 1
-    if st.t == 1:
+    if st.t == 1 or not lag:
         st.norm.fold(msq)
     KS = st.norm.mult(eta)
     K = np.array([k for k, _ in KS], dtype=np.int64)[:, None]
@@ -208,7 +216,7 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881):
     st.P = np.clip(Pn, -lim, lim).reshape(st.P.shape)
     if m_new is not None:
         st.m = m_new.astype(np.int8).reshape(st.P.shape)
-    if st.t >= 2:
+    if st.t >= 2 and lag:
         st.norm.fold(msq)
     return int(clipped.sum())
 

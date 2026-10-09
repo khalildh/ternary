@@ -56,10 +56,10 @@ static inline int64_t iabs(int64_t v) { return v < 0 ? -v : v; }
 static inline int64_t sgn(int64_t v) { return (v > 0) - (v < 0); }
 static inline int64_t bitlen(uint64_t a) { return a ? 64 - __builtin_clzll(a) : 0; }
 static inline int64_t sat16(int64_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : v; }
-// sat32, counting into *n
+// symmetric sat32 (+-(2^31 - 1), so the error quantizers accept every saturated value), counting into *n
 static inline int64_t satc(int64_t v, int64_t *n) {
     if (v > INT32_MAX) return ++*n, INT32_MAX;
-    if (v < INT32_MIN) return ++*n, INT32_MIN;
+    if (v < -INT32_MAX) return ++*n, -INT32_MAX;
     return v;
 }
 static inline int64_t rdivs(int64_t a, int64_t b) { return sgn(a) * ((iabs(a) + (b >> 1)) / b); }

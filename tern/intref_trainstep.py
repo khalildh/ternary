@@ -10,7 +10,8 @@ One training step (docs/integer_trainer.md), every value an integer:
     BitLinear  dy (Q24) -> iqerr8 -> matvec_t (weights before the update) -> ierr_rescale = dx
                dy -> iqerr3 -> outer_acc -> integer trit update (trainops.apply_update, which is
                trit_update_fused's math: 2-trit accumulator, normalizer, counter-based PRNG)
-    others     placeholder rule tern/intref_signsgd.py (sign-SGD; swappable)
+    others     integer SR rule tern/intref_params.py (normalizer without lag, global gradient-norm clipping,
+               the BitLinear scales as one tensor); or the sign-SGD placeholder tern/intref_signsgd.py
 
 The tern program examples/train_int.tern does exactly this, op by op, and must agree bit for bit
 (interpreter and compiled; phase2/check_train_int.py, tests/test_train_int.py).
@@ -68,8 +69,12 @@ class HP:
     eval_windows: int = 32      # validation windows of T tokens (a multiple of B)
     err_dw: int = 0             # weight-gradient errors: 0 int8 (iqerr8w + outer_acc8), 1 ternary (iqerr3 + outer_acc)
     params: int = 0             # non-ternary rule: 0 integer SR (tern/intref_params.py), 1 sign-SGD placeholder
-    lr: int = 402653            # integer SR step size, Q32: 1.5e-3 / 16 (phase2's AdamW peak 1.5e-3 diverged here)
+    lr: int = 6442451           # integer SR step size, Q32: 1.5e-3 (phase2's AdamW peak; stable with nolag)
     wd_div: int = 10            # embedding weight decay = 1 / wd_div (lrwd = lr / wd_div): 0.1
+    nolag: int = 1              # integer SR normalizer: 1 includes this step's mean square (MLX's), 0 lags one step
+    clip: int = 1               # 1: global gradient-norm clipping of the non-ternary gradients (clip_grad_norm(1.0))
+    scale_group: int = 1        # 1: all BitLinear scales one tensor (one normalizer) with dL/dscale; 0: per tensor, dot
+    scale_min: int = 1          # floor of the SR-trained BitLinear scales, Q24 (4096 = 2.4e-4 trained worse: MLX drives L0.o to ~0)
 
 
 ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
@@ -79,6 +84,8 @@ SR_ETA, SR_B1, SR_B2 = 1 << 16, 58982, 64881  # integer SR: eta fixed; b1, b2 un
 # and the scales' dot (~1e6) as they are; saturated to int32
 G_SHIFT_EMBED, G_SHIFT_GAIN, G_SHIFT_SCALE = 4, 0, 0
 I32MAX = (1 << 31) - 1
+Q19_DOTS = ("q", "k", "v", "gate", "up")  # idot(dy Q24, y Q11, 16): Q19; o, down: idot(Q24, Q16, 24): Q16
+CLIP_F = 8  # the clipping norm's unit: sum-loss gradients wrt the real parameters in Q8
 
 
 HP_KEYS = [f.name for f in fields(HP)]
@@ -152,10 +159,15 @@ class Trainer:
                 self.pst[i, k] = PR.ParamState(np.array([int(self.M[f"layers.{i}.{k}.scale"])]),
                                                sd(2 + L4 + 7 * i + j), "sr", f=PR.F_SCALE)
         self.pst["norm"] = PR.ParamState(self.M["norm"], sd(1 + L4), "sr", f=PR.F_GAIN)
+        # scale_group: every BitLinear scale in one tensor (7 i + j), seeded like the first scale's state
+        self.pst["scales"] = PR.ParamState(np.array([int(self.M[f"layers.{i}.{k}.scale"]) for i in range(self.M.n_layers)
+                                                     for k in LINEARS]), sd(2 + L4), "sr", f=PR.F_SCALE)
         self.train = Data(train_path)
         self.valid = Data(valid_path) if valid_path else None
         self.lcg = hp.data_seed
         self.t = 0
+        self.cap = None  # diagnostics (phase2/grad_compare.py): a dict to record gradients and updates in
+        self.exact_dx = False  # diagnostics: BitLinear dx without error quantization (not the program's step)
 
     # ------------------------------------------------------------------ data
     def batch(self):
@@ -195,8 +207,11 @@ class Trainer:
             ctr = CTR_STRIDE * t + 2 * j
             p = f"layers.{i}.{k}"
             W = M[p + ".codes"]
-            qe, m = B.iqerr8(dy, se, ctr + 1)
-            dxl = B.ierr_rescale(B._mm(qe, W), m, int(M[p + ".scale"]))
+            if self.exact_dx:
+                dxl = B.satc(R.rshr(R.rshr(B._mm(dy, W), 8) * int(M[p + ".scale"]), 16))
+            else:
+                qe, m = B.iqerr8(dy, se, ctr + 1)
+                dxl = B.ierr_rescale(B._mm(qe, W), m, int(M[p + ".scale"]))
             if hp.err_dw == ERR_DW_INT8:  # int8 x int8 weight gradient (outer_acc8), then trit_update
                 G = B._mm(B.iqerr8w(dy, a, se, ctr).T, q8)
             else:  # ternary errors, multiplication-free (outer_acc / trit_update_fused)
@@ -205,7 +220,14 @@ class Trainer:
                 if V.size and int(np.abs(V).max()) * N >= 1 << 31:
                     raise ValueError("trit update: gradient may overflow int32")
                 G = B._mm(tau.T, V)  # = outer_acc(tau, s, q8)
+            if self.cap is not None:
+                st = self.states[i, k]
+                self.cap[i, k] = dict(dy=np.array(dy), q8=np.array(q8), a=np.array(a), G=np.array(G), W=W.copy(),
+                                      acc=st.acc.copy(), dx=np.array(dxl))
             flips += TO.apply_update(W, self.states[i, k], G, eta, gamma)
+            if self.cap is not None:
+                st = self.states[i, k]
+                self.cap[i, k].update(W_new=W.copy(), K=st.K, S=st.S, eta=eta, gamma=gamma)
             return dxl
 
         for i in reversed(range(M.n_layers)):
@@ -245,6 +267,9 @@ class Trainer:
             dx = B.iaddc(dx, dxb)
         dEmb = B.iembed_bwd(dE, tokens.reshape(-1), dx)
         sat = B.sat_count()
+        if self.cap is not None:
+            self.cap.update(tokens=tokens, targets=targets, dEmb=dEmb, dE_head=np.array(dE), dgain=dict(dgain),
+                            dg_final=dg_final, dots=dict(dots), sc=sc, loss_sum=loss_sum)
         changed = self.update_params(t, sc, dEmb, dgain, dg_final, dots)
         return dict(loss_sum=loss_sum, tokens=N, flips=flips, sat=sat, changed=changed)
 
@@ -256,23 +281,40 @@ class Trainer:
         if hp.params == PARAMS_INT:
             lr = fdiv(hp.lr * sc, 65536)
             lrwd = fdiv(lr, hp.wd_div)
+            L = M.n_layers
+            ge = isat_shr(dEmb, G_SHIFT_EMBED)
+            gg = {(i, k): isat_shr(dgain[i, k], G_SHIFT_GAIN) for i in range(L) for k in GAINS}  # this order
+            gg["norm"] = isat_shr(dg_final, G_SHIFT_GAIN)
+            gs = np.array([scale_grad(dots[i, k], int(M[f"layers.{i}.{k}.scale"]), k) for i in range(L) for k in LINEARS])
+            gmul = clip_gmul(hp.B * hp.T, ge, list(gg.values()), gs) if hp.clip else 1 << 16
+            self.last_gmul = gmul
+            kw = dict(lag=hp.nolag == 0, gmul=gmul)
             st = self.pst["embed"]
-            clips = PR.update(st, isat_shr(dEmb, G_SHIFT_EMBED).reshape(st.P.shape), lr, lrwd, SR_ETA, SR_B1, SR_B2)
+            clips = PR.update(st, ge.reshape(st.P.shape), lr, lrwd, SR_ETA, SR_B1, SR_B2, **kw)
             M.E8[...] = st.P
             M.Escale[...] = st.e
             M.m["embed.scale"] = M.Escale  # IntModel keeps an int64 copy; save that
-            for i in range(M.n_layers):
+            for i in range(L):
                 for k in GAINS:
                     st = self.pst[i, k]
-                    clips += PR.update(st, isat_shr(dgain[i, k], G_SHIFT_GAIN), lr, 0, SR_ETA, SR_B1, SR_B2)
+                    clips += PR.update(st, gg[i, k], lr, 0, SR_ETA, SR_B1, SR_B2, **kw)
                     M[f"layers.{i}.{k}"][...] = st.P
-                for k in LINEARS:
-                    st = self.pst[i, k]
-                    clips += PR.update(st, isat_shr(np.array([dots[i, k]]), G_SHIFT_SCALE), lr, 0, SR_ETA, SR_B1, SR_B2)
-                    st.P[0] = clamp_scale(int(st.P[0]))
-                    M.m[f"layers.{i}.{k}.scale"] = np.array(int(st.P[0]), dtype=I64)
+                if not hp.scale_group:
+                    for k in LINEARS:
+                        st = self.pst[i, k]
+                        clips += PR.update(st, isat_shr(np.array([dots[i, k]]), G_SHIFT_SCALE), lr, 0, SR_ETA, SR_B1,
+                                           SR_B2, **kw)
+                        st.P[0] = clamp_scale(int(st.P[0]), hp.scale_min)
+                        M.m[f"layers.{i}.{k}.scale"] = np.array(int(st.P[0]), dtype=I64)
+            if hp.scale_group:
+                st = self.pst["scales"]
+                clips += PR.update(st, gs, lr, 0, SR_ETA, SR_B1, SR_B2, **kw)
+                for i in range(L):
+                    for j, k in enumerate(LINEARS):
+                        st.P[7 * i + j] = clamp_scale(int(st.P[7 * i + j]), hp.scale_min)
+                        M.m[f"layers.{i}.{k}.scale"] = np.array(int(st.P[7 * i + j]), dtype=I64)
             st = self.pst["norm"]
-            clips += PR.update(st, isat_shr(dg_final, G_SHIFT_GAIN), lr, 0, SR_ETA, SR_B1, SR_B2)
+            clips += PR.update(st, gg["norm"], lr, 0, SR_ETA, SR_B1, SR_B2, **kw)
             M["norm"][...] = st.P
             return clips
         rate = fdiv(hp.lr_embed * sc, 65536)
@@ -317,6 +359,36 @@ def isat_shr(x, k):
     return np.clip(R.rshr(x, k), -I32MAX, I32MAX)
 
 
-def clamp_scale(v):
-    """BitLinear weight scales stay in [1, 2^24 - 1] (ierr_rescale needs w < 2^24)."""
-    return int(min(PU.SCALE_MAX, max(1, v)))
+def scale_grad(dot, s, k):
+    """dL/dscale in Q16 (sum loss) of BitLinear site k from dot = scale dL/dscale (Q19 for q k v gate up, Q16
+    for o down) and the scale s (Q24): round(dot 2^(24 or 21) / s) with |dot| first saturated to 2^31 - 1,
+    the result saturated to +-(2^31 - 1). Rounding: half away from zero (sign * floor((|a| + s // 2) / s))."""
+    d = max(-I32MAX, min(I32MAX, int(dot)))
+    a = abs(d) << (21 if k in Q19_DOTS else 24)
+    g = (a + s // 2) // s
+    return max(-I32MAX, min(I32MAX, g if d >= 0 else -g))
+
+
+def clip_gmul(N, ge, gains, gs):
+    """Global gradient-norm clipping (MLX's clip_grad_norm(g, 1.0) of the mean-loss float gradients) in
+    integers: the squared norm of all non-ternary gradients in one unit (sum loss, wrt the real
+    parameters, Q8: CLIP_F), from the int32 gradients handed to the rule (embedding Q20, gains Q24,
+    scales Q16) with idot's exact rounded squares:
+        S2 = idot(ge, ge, 24) + sum_gains idot(g, g, 32) + idot(gs, gs, 16)   (sums saturate at 2^62)
+    the mean-loss norm exceeds 1 iff S2 > (N 2^8)^2; then gmul = floor(N 2^8 2^16 / isqrt(S2)) (Q16, < 2^16),
+    else 2^16. The rule multiplies every gradient by gmul (param_update's gmul)."""
+    S2 = 0
+    for x in [PU.idot(ge, ge, 24)] + [PU.idot(g, g, 32) for g in gains] + [PU.idot(gs, gs, 16)]:
+        S2 = PU.DOT_MAX if x > PU.DOT_MAX - S2 else S2 + x  # saturating at 2^62 (tern's int range)
+    nt = N << CLIP_F
+    if S2 <= nt * nt:
+        return 1 << 16
+    return fdiv(nt << 16, math.isqrt(S2))
+
+
+def clamp_scale(v, smin=1):
+    """BitLinear weight scales stay in [smin, 2^24 - 1] (ierr_rescale needs w < 2^24). With smin = 1 a scale
+    that shrinks to the bottom switches its layer off for good (its integer output rounds to 0, so its dot
+    is exactly 0); the smoke runs train better that way than with a floor (layer 0's o scale goes there,
+    as MLX's float scale goes to ~0 / negative), so the floor (HP.scale_min) defaults to 1."""
+    return int(min(PU.SCALE_MAX, max(smin, v)))
