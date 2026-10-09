@@ -43,6 +43,10 @@ let ERR_DW = cfg[13]                     # weight-gradient errors: 0 int8 (defau
 let PARAMS = cfg[14]                     # non-ternary rule: 0 integer SR (default), 1 sign-SGD placeholder
 let LR = cfg[15]                         # integer SR step size, Q32
 let WD_DIV = cfg[16]                     # embedding weight decay 1 / WD_DIV
+let NOLAG = cfg[17]                      # SR normalizer: 1 includes this step's mean square, 0 lags one step
+let CLIP = cfg[18]                       # 1: global gradient-norm clipping (clip_grad_norm(1.0) in integers)
+let SCALE_GROUP = cfg[19]                # 1: all BitLinear scales one tensor with dL/dscale; 0: per tensor, dot
+let SCALE_MIN = cfg[20]                  # floor of the SR-trained scales (Q24): a dead (all-zero) output never recovers
 
 let H = M.n_heads
 let D = len(M.norm)
@@ -98,6 +102,8 @@ while l0 < NL {
     l0 = l0 + 1
 }
 push(PS, pstate(1, SEED + (1001 + 4 * NL) * P32))
+let PS_SCALES = pstate(1, SEED + (1002 + 4 * NL) * P32)   # SCALE_GROUP: one state for all scales
+let SC_ALL = ints_zeros(7 * NL)                           # SCALE_GROUP: the scales, 7 l + j (Q24)
 l0 = 0
 while l0 < NL {
     let j0 = 0
@@ -105,6 +111,7 @@ while l0 < NL {
         push(PS, pstate(1, SEED + (1002 + 4 * NL + 7 * l0 + j0) * P32))
         let sv = ints_zeros(1)
         sv[0] = lin_of(M.layers[l0], j0).scale
+        SC_ALL[7 * l0 + j0] = sv[0]
         push(SCL, sv)
         j0 = j0 + 1
     }
@@ -221,8 +228,8 @@ fn lin(i, j, dy, h, t, eta, gamma) {
     return dxl
 }
 
-fn sr_hp(f, lr, lrwd) {
-    let h = ints_zeros(7)
+fn sr_hp(f, lr, lrwd, gmul) {
+    let h = ints_zeros(9)
     h[0] = 0            # rule sr
     h[1] = f
     h[2] = lr
@@ -230,37 +237,117 @@ fn sr_hp(f, lr, lrwd) {
     h[4] = 65536        # eta (fixed for sr)
     h[5] = 58982        # b1, b2: unused by sr
     h[6] = 64881
+    h[7] = NOLAG
+    h[8] = gmul         # global clipping factor, Q16
     return h
 }
 
-# The non-ternary parameters, integer SR (tern/intref_params.py): gradients in a per-call
-# fixed unit (isat_shr: dE >> 4, dg and dot as they are, saturated), the rule normalizes them.
+let I32MAX = 2147483647
+let DOT_MAX = 4611686018427387904        # 2^62: idot's clamp and the saturating sum's
+fn clamp32(v) {
+    return max(-I32MAX, min(I32MAX, v))
+}
+fn satadd(s, x) {
+    if x > DOT_MAX - s { return DOT_MAX }
+    return s + x
+}
+# floor(sqrt(n)), n >= 0 (Newton, as math.isqrt)
+fn isqrt(n) {
+    if n < 2 { return n }
+    let x = n
+    let y = fdiv(n + 1, 2)
+    while y < x {
+        x = y
+        y = fdiv(x + fdiv(n, x), 2)
+    }
+    return x
+}
+# dL/dscale in Q16 from dot = scale dL/dscale (Q19: q k v gate up; Q16: o down), rounded half away from zero
+fn scale_grad(dot, s, j) {
+    let d = clamp32(dot)
+    let sh = 2097152
+    if j == 3 | j == 6 { sh = 16777216 }
+    let a = d * sh
+    if d < 0 { a = -a }
+    let g = fdiv(a + fdiv(s, 2), s)
+    if d < 0 { g = -g }
+    return clamp32(g)
+}
+
+# The non-ternary parameters, integer SR (tern/intref_params.py): gradients in a fixed unit per kind
+# (isat_shr: dE >> 4, dg as is; scales dL/dscale Q16 with SCALE_GROUP, else dot), the rule normalizes
+# them. CLIP: one Q16 factor for all of them from their global norm (tern/intref_trainstep.py clip_gmul).
 fn update_params_int(t, sc, dE, dgains, dg_final, dots) {
     let lr = fdiv(LR * sc, 65536)
-    changed = changed + param_update(EMB.a, EMPTY, EMB.b, PS[0], isat_shr(dE, 4), sr_hp(0, lr, fdiv(lr, WD_DIV)))
-    iembed_put(M, EMB.a, EMB.b)
-    let hg = sr_hp(16, lr, 0)
-    let hs = sr_hp(24, lr, 0)
+    let ge = isat_shr(dE, 4)
+    let gg = []
     let i = 0
+    while i < 4 * NL {
+        push(gg, isat_shr(dgains[i], 0))
+        i = i + 1
+    }
+    let gn = isat_shr(dg_final, 0)
+    let gs = ints_zeros(7 * NL)
+    i = 0
     while i < NL {
-        let L = M.layers[i]
-        let k = 0
-        while k < 4 {
-            changed = changed + param_update(gain_of(L, k), EMPTY, EMPTY, PS[1 + 4 * i + k], isat_shr(dgains[4 * i + k], 0), hg)
-            k = k + 1
-        }
         let j = 0
         while j < 7 {
-            let g = ints_zeros(1)
-            g[0] = dots[7 * i + j]
-            let P = SCL[7 * i + j]
-            changed = changed + param_update(P, EMPTY, EMPTY, PS[2 + 4 * NL + 7 * i + j], isat_shr(g, 0), hs)
-            P[0] = iset_scale(lin_of(L, j), P[0])
+            gs[7 * i + j] = scale_grad(dots[7 * i + j], lin_of(M.layers[i], j).scale, j)
             j = j + 1
         }
         i = i + 1
     }
-    changed = changed + param_update(M.norm, EMPTY, EMPTY, PS[1 + 4 * NL], isat_shr(dg_final, 0), hg)
+    let gmul = 65536
+    if CLIP == 1 {
+        let s2 = satadd(0, idot(ge, ge, 24))
+        i = 0
+        while i < 4 * NL {
+            s2 = satadd(s2, idot(gg[i], gg[i], 32))
+            i = i + 1
+        }
+        s2 = satadd(s2, idot(gn, gn, 32))
+        s2 = satadd(s2, idot(gs, gs, 16))
+        let nt = N * 256
+        if s2 > nt * nt { gmul = fdiv(nt * 65536, isqrt(s2)) }
+    }
+    changed = changed + param_update(EMB.a, EMPTY, EMB.b, PS[0], ge, sr_hp(0, lr, fdiv(lr, WD_DIV), gmul))
+    iembed_put(M, EMB.a, EMB.b)
+    let hg = sr_hp(16, lr, 0, gmul)
+    let hs = sr_hp(24, lr, 0, gmul)
+    i = 0
+    while i < NL {
+        let L = M.layers[i]
+        let k = 0
+        while k < 4 {
+            changed = changed + param_update(gain_of(L, k), EMPTY, EMPTY, PS[1 + 4 * i + k], gg[4 * i + k], hg)
+            k = k + 1
+        }
+        if SCALE_GROUP == 0 {
+            let j = 0
+            while j < 7 {
+                let g = ints_zeros(1)
+                g[0] = dots[7 * i + j]
+                let P = SCL[7 * i + j]
+                changed = changed + param_update(P, EMPTY, EMPTY, PS[2 + 4 * NL + 7 * i + j], isat_shr(g, 0), hs)
+                P[0] = iset_scale(lin_of(L, j), max(SCALE_MIN, P[0]))
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    if SCALE_GROUP == 1 {
+        changed = changed + param_update(SC_ALL, EMPTY, EMPTY, PS_SCALES, gs, hs)
+        i = 0
+        while i < NL {
+            let j = 0
+            while j < 7 {
+                SC_ALL[7 * i + j] = iset_scale(lin_of(M.layers[i], j), max(SCALE_MIN, SC_ALL[7 * i + j]))
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+    changed = changed + param_update(M.norm, EMPTY, EMPTY, PS[1 + 4 * NL], gn, hg)
 }
 
 # Non-ternary parameters: PARAMS selects the rule (the swap point)

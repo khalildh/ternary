@@ -10,7 +10,9 @@ Everything is an `ints` vector, updated in place (like trit_update updates its t
         E   per-row Q32 scales of an embedding, or empty for a fixed-point tensor
         S   the pstate vector
         G   integer gradient, same length as P (|G| < 2^31)
-        hp  [rule (0 = sr, 1 = lion), f, lr, lrwd, eta, b1, b2]   (f unused for an embedding)
+        hp  [rule (0 = sr, 1 = lion), f, lr, lrwd, eta, b1, b2]   (f unused for an embedding), optionally
+            followed by [nolag, gmul]: nolag = 1 makes the normalizer include this step (no lag),
+            gmul (Q16, 0..2^16) multiplies the gradient first (global clipping); default [0, 65536]
 
 pstate layout: [t, c, seed, n_clip, n_up, n_down, r2_lo(0), r2_hi(0), r2_lo(1), ...] where r2 is
 an unsigned 128-bit running mean square (Q8) split in two 64-bit words, stored as signed int64
@@ -52,9 +54,12 @@ def pstate(groups, seed):
 
 def param_update(P, M, E, S, G, hp):
     p, m, e, s, g, h = (_ints(v, "param_update") for v in (P, M, E, S, G, hp))
-    if len(h) != 7:
-        raise TernError("param_update: hp = [rule, f, lr, lrwd, eta, b1, b2]")
-    rule, f, lr, lrwd, eta, b1, b2 = h
+    if len(h) not in (7, 9):
+        raise TernError("param_update: hp = [rule, f, lr, lrwd, eta, b1, b2] or [..., nolag, gmul]")
+    rule, f, lr, lrwd, eta, b1, b2 = h[:7]
+    nolag, gmul = h[7:] if len(h) == 9 else (0, 1 << 16)
+    if nolag not in (0, 1):
+        raise TernError("param_update: nolag must be 0 or 1")
     if rule not in (0, 1):
         raise TernError("param_update: rule must be 0 (sr) or 1 (lion)")
     rows = len(e)
@@ -78,7 +83,8 @@ def param_update(P, M, E, S, G, hp):
             st.m = ma.astype(np.int8).reshape(st.P.shape)
         st.t, st.norm.c = s[0], s[1]
         st.norm.r2 = [(s[HDR + 2 * k] & U64) | ((s[HDR + 2 * k + 1] & U64) << 64) for k in range(groups)]
-        clips = R.update(st, np.asarray(g, dtype=np.int64).reshape(st.P.shape), lr, lrwd, eta, b1, b2)
+        clips = R.update(st, np.asarray(g, dtype=np.int64).reshape(st.P.shape), lr, lrwd, eta, b1, b2,
+                         lag=nolag == 0, gmul=gmul)
     except ValueError as err:
         raise TernError(f"param_update: {err}") from None
     _set(P, st.P)
