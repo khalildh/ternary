@@ -409,3 +409,70 @@ def test_forward_tensor_compiled_matches_intref(tmp_path, seed):
     assert r.returncode == 0, r.stderr
     assert np.array_equal(np.load(tmp_path / "tern_tokens_tensor.npy"), tokens)
     assert np.array_equal(np.load(tmp_path / "tern_logits_tensor.npy"), logits)
+
+
+# ---------------------------------------------------------------- fusion (stage 3)
+
+FUSED = """
+let a = tensor([[1, -2, 3, 120], [-128, 7, -9, 64]], "int8")
+let b = tensor([5, -3, 2, 1], "int8")
+let w = cast(a, "int64")
+let q = cast(tensor([0.5, -1.75, 3.25, 100.0], "float64"), "q12")
+let f = tensor([[0.1, -2.5, 3.0, 1.0], [7.25, 0.0, -0.5, 2.0]], "float32")
+print(rshr(w * 77 - cast(b, "int64") * 3, 2) + 1)
+print(clamp(a * 2 + b, -50, 50) - b, -(a - b) * b, abs(a - 100) + sign(b))
+print(min(max(w, -5) * 3, 9) + floordiv(w, 4) - w / 3, shl(rshr(w, 1), 3) + 1)
+print(cast(cast(w * 1000, "int16") + 7, "int32") * 70000, cast(rshr(w, 2), "q12") * cast(b, "q12") + q)
+print(q * q - q / cast(tensor([2.0], "float64"), "q12") * 3, f * f + f / 2.0 - f, cast(f * 3.5 - 1.0, "int8") + a)
+let t = tensor(['+', '0', '-', '+'], "trit")
+print((t & -t) | rot t, t * t - t)
+"""
+
+
+@native
+def test_fused_equals_interpreted(tmp_path):
+    from tern.compiler import compile_source
+    assert compile_source(FUSED).count("bl _rt_t_fused") >= 8  # the chains above are fused
+    out = same(FUSED, tmp_path)
+    assert "error" not in out
+    for env in ({"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}, {"TERN_THREADS": "1"}):
+        assert compiled(FUSED, tmp_path, env)[0] == out
+
+
+@native
+@pytest.mark.parametrize("src", [
+    'let a = tensor([1, 2], "int64")\nlet z = (a + a) * 3 / (a - a) + 1\nprint(z)',
+    'let a = tensor([1, 2], "int64")\nlet c = tensor([1, 2, 3], "int64")\nlet z = rshr(a * 2, 1) + c * 5\nprint(z)',
+    'let a = tensor([1, 2], "int64")\nlet z = rshr(a * 2 + 1, a - 5) - 1\nprint(z)',
+    'let f = tensor([0.0], "float64")\nlet z = cast(f / f + 1.0, "int8") + tensor([1], "int8")\nprint(z)',
+])
+def test_fused_errors_at_the_failing_operator(src, tmp_path):
+    want = None
+    try:
+        Interpreter(out=lambda s: None).run(src)
+    except TernError as e:
+        want = str(e)
+    assert want is not None
+    build(src, tmp_path / "prog")
+    r = subprocess.run([str(tmp_path / "prog")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and r.stderr.strip() == f"error: {want}", (r.stderr, want)
+
+
+@native
+def test_fused_large_on_gpu_matches_cpu(tmp_path):
+    src = """
+let n = 300000
+let x = zeros("int32", [3, n])
+for i in 0..n {
+    x[0][i] = i * 7919 % 100003 - 50000
+    x[1][i] = i % 255 - 127
+    x[2][i] = abs(i % 17)
+}
+let y = clamp(rshr(cast(x[0], "int64") * cast(x[1], "int64") + 12345, cast(x[2], "int64")) - cast(x[0], "int64"),
+              -1000000, 1000000)
+print(tsum(y), tmax(y), tmin(y), y[12345], y[n - 1])
+"""
+    cpu = compiled(src, tmp_path)
+    gpu = compiled(src, tmp_path, {"TERN_DEVICE": "gpu", "TERN_GPU_LOG": "1"})
+    assert cpu[1] == 0 and cpu == gpu
+    assert cpu[0] == interpret(src)[0]

@@ -2122,7 +2122,13 @@ let y = zeros(d, [2])
 # error: the dtype must be a string literal
 ```
 
+**Fusion and devices** (compiled code; no change in results). An expression of several
+elementwise operations, e.g. `clamp(rshr(a * b + c, 16), lo, hi)`, compiles to **one pass** over
+the data with no intermediate tensors (`TERN_FUSE=0` at compile time turns this off, to compare).
+With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MIN` elements
+(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones; integer results
+are identical on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
+that do not broadcast) are reported at the operator that fails, as without fusion.
+
 Limits (for now): ranks 1 to 6; no elementwise comparisons / `where`, no concatenation (write
 into a view of a `zeros` result instead), no tensors in `parallel for` bodies or across tasks.
-Fused elementwise loops and GPU dispatch of elementwise work are in progress
-(`tern/README.md` "Tensors").

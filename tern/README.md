@@ -373,6 +373,33 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
   Accelerate's sgemm is not used: its summation order is unspecified, so it would break
   bit-identity (an opt-in fast float path is future work).
+- **Fusion** (`TensorGen.maybe_fuse`). A tree of at least two elementwise ops (`+ - * / & |`,
+  unary `-` / `rot`, `abs sign min max floordiv clamp rshr shl cast`) whose leaves are any other
+  expressions becomes one program in `.data` (`[n_in, n_ins, input dtypes, {op, dtype, a, b, c,
+  src dtype}...]`). The leaves are evaluated left to right (as unfused) and pushed; `rt_t_fused`
+  checks every op's broadcast in program order, then runs the program over the output in runs of
+  256 elements, applying each op to L1-resident scratch rows with the op's own dtype rounding /
+  saturation, so the bits equal the unfused ops'. It never fails: on a zero divisor, a negative
+  shift, nan into an integer, a broadcast mismatch or an empty result it returns NULL, and the
+  generated code then runs the same ops one by one from the stacked leaves, each call labelled
+  with its own operator's position, so the error (or the empty result) is exactly the unfused
+  one. `TERN_FUSE=0` at compile time disables fusion.
+- **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` (≥ 2^22
+  element-ops) a fused program of integer dtypes without division runs on Metal
+  (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL generated from the program at first use (cached;
+  `long` arithmetic with the same saturation / wrap / rshr helpers), one thread per output
+  element, inputs read in place through their strides (no-copy buffers over the GC pages), a
+  failing element sets a flag and the CPU path takes over. Floats stay on the CPU (Metal's float
+  division and conversions are not guaranteed to round like IEEE / numpy). Matrix products use
+  the existing Metal BitLinear kernels through `TERN_DEVICE` as before.
+- **Measured** (M-series, a shared and busy machine, best of 3-5): a 4-op int64 chain over 4M
+  elements 16 ms unfused → 6 ms fused (CPU, 8 threads) → 5 ms fused on the GPU (int64 multiply
+  is emulated on Apple GPUs, so integer elementwise work gains little there; worth it only when
+  the data is already on the GPU). 768-element add: ~0.3 µs per op. The tensor forward pass
+  (`phase0.check_forward_int_tensor`): 1.8-1.9x the time of the builtin version
+  (`forward_int.tern`: ~1.4 ms vs ~2.8 ms per decode step on a quiet machine; fusion saves ~25%
+  of the tensor version's time). The rest is op granularity: ~1000 small tensor ops per token
+  (each a runtime call, allocation and dispatch) where the builtins do ~15 calls per layer.
 - **Files.** `load_tensor` reads `.npy` (any rank, i1..i8 / u1..u4 / b1 / f4 / f8), `"f.npz#name"`
   (uncompressed zip entries, the file mmap'd once and kept: model weights load piece by piece)
   and `.t5` (`"f.t5#name"`); `save_tensor` writes `.npy`.

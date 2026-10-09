@@ -16,10 +16,14 @@ op codes) as immediates; a scalar operand of a tensor operator is first made a r
 the other operand's dtype (rt_t_scalar), which the runtime broadcasts.
 """
 
-C = None  # tern.compiler (or __main__ when run as a script): set by compiler.py once loaded
+import os
+
 from . import parser as P
 from .runtime import TernError
-from .tensor import FLOATS, INTS as INT_DTYPES, MAX_RANK, code, is_dtype, matmul_dtype, qbits
+from .tensor import FLOATS, MAX_RANK, code, is_dtype, matmul_dtype, qbits
+
+C = None  # tern.compiler (or __main__ when run as a script): set by compiler.py once loaded
+FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no fusion (for measuring)
 
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
@@ -27,6 +31,8 @@ FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
+UNARY_F = {"-": 16, "rot": 17, "abs": 18, "sign": 19}  # fused op codes (rt_tensor.c F_*); unfused: code - 16
+F_NEG, F_RSHR, F_SHL, F_CLAMP, F_CAST = 16, 32, 33, 40, 48
 
 
 def TensorT(d, r):
@@ -249,7 +255,6 @@ class TensorChecker:
 
     # -- the rules
     def tensor_rule(self, rule, data, args, pos, what):
-        known = [a for a in args if not isinstance(a, C.TVar)]
         infos = [tinfo(a) for a in args]
         if rule in ("binop",):
             a, b = args
@@ -494,3 +499,116 @@ class TensorGen:
         if name in REDUCE:
             return self.tcall("_rt_t_reduce", [args[0], ("imm", REDUCE[name])])
         return self.tcall("_rt_t_" + name, list(args))  # take, contiguous, shape, tensor_of, to_*
+
+    # -- fusion: a tree of elementwise tensor ops becomes one pass (rt_t_fused, tern/rt_tensor.c)
+    FUSE_MAX = 40  # inputs + instructions (rt_tensor.c FMAX)
+
+    def fuse_kind(self, node):
+        """(kind, code, operand nodes) if node is a fusable elementwise tensor op, else None."""
+        if not isinstance(node, (P.Binary, P.Unary, P.Call)) or id(node) not in self.ck.types:
+            return None
+        if not is_tensor(self.type(node)):
+            return None
+        match node:
+            case P.Binary(op=op, left=left, right=right) if op in ("+", "-", "*", "/", "&", "|"):
+                return ("bin", BINOPS[op], [left, right])
+            case P.Unary(op=op, operand=operand):
+                return ("un", UNARY_F[op], [operand])
+            case P.Call(func=P.Name(name=name), args=args) if (
+                    name not in self.ck.funcs and self.resolve(name) is None):
+                if name in ("abs", "sign") and len(args) == 1:
+                    return ("un", UNARY_F[name], args)
+                if name in ("min", "max", "floordiv") and len(args) == 2:
+                    return ("bin", BINOPS[name], args)
+                if name == "clamp":
+                    return ("clamp", F_CLAMP, args)
+                if name in ("rshr", "shl"):
+                    return ("shift", F_RSHR if name == "rshr" else F_SHL, args)
+                if name == "cast":
+                    return ("cast", F_CAST, args[:1])
+        return None
+
+    def maybe_fuse(self, node):
+        """Compile node as one fused pass if it is a tree of at least two elementwise tensor ops."""
+        if FUSE_OFF:
+            return False
+        k = self.fuse_kind(node)
+        if k is None or not any(self.fuse_kind(a) for a in k[2] if isinstance(a, P.Node)):
+            return False
+        leaves, ins = [], []  # leaves: (node, scalar dtype or None); ins: [op, dtype, a, b, c, src dtype, node]
+
+        def value(n, scalar_dtype):  # a slot reference: ("in", i) or ("t", k)
+            fk = self.fuse_kind(n)
+            if fk is None or len(leaves) + len(ins) >= self.FUSE_MAX - 2:
+                if is_tensor(self.type(n)):
+                    leaves.append((n, None))
+                    return ("in", len(leaves) - 1)
+                leaves.append((n, scalar_dtype))
+                return ("in", len(leaves) - 1)
+            kind, op, operands = fk
+            d = tinfo(self.type(n))[0]
+            if kind == "shift":
+                refs = [value(operands[0], d), value(operands[1], "int64")]
+            else:
+                refs = [value(a, d) for a in operands]
+            src = self.slot_dtype(refs[0], leaves, ins)
+            ins.append([op, code(d), *refs, *([None] * (3 - len(refs))), src, n])
+            return ("t", len(ins) - 1)
+
+        value(node, None)
+        n_in = len(leaves)
+
+        def slot(ref):
+            return -1 if ref is None else ref[1] if ref[0] == "in" else n_in + ref[1]
+        words = [n_in, len(ins)] + [self.leaf_code(n, sd) for n, sd in leaves]
+        for op, d, a, b, c, src, _ in ins:
+            words += [op, d, slot(a), slot(b), slot(c), src]
+        label = f"_tfz{len(self.copy_rows)}"
+        self.copy_rows.append((label, words))
+        for n, sd in leaves:
+            if sd is None:
+                self.expr(n)
+            else:
+                self.scalar_tensor(n, sd)
+            self.push()
+        done = self.new_label("fused")
+        self.emit(f"adrp x0, {label}@PAGE", f"add x0, x0, {label}@PAGEOFF", "mov x1, sp", "bl _rt_t_fused",
+                  f"cbnz x0, {done}")
+        # fallback (an error, or an empty result): the same ops one by one, each at its own position,
+        # so a failure is reported exactly as without fusion
+        depth = n_in
+
+        def load(ref, reg):
+            pos = slot(ref)  # stack slot index from the bottom (leaves first, then temps)
+            self.emit(f"ldr {reg}, [sp, #{16 * (depth - 1 - pos)}]")
+        for op, d, a, b, c, src, n in ins:
+            old = self.at(n.pos)
+            for ref, reg in ((a, "x0"), (b, "x1"), (c, "x2")):
+                if ref is not None:
+                    load(ref, reg)
+            if op in BINOPS.values():
+                self.emit(*C.mov_imm("x2", op), "bl _rt_t_binary")
+            elif op in UNARY_F.values():
+                self.emit(*C.mov_imm("x1", op - F_NEG), "bl _rt_t_unary")
+            elif op == F_CLAMP:
+                self.emit("bl _rt_t_clamp")
+            elif op in (F_RSHR, F_SHL):
+                self.emit("bl _rt_t_rshr" if op == F_RSHR else "bl _rt_t_shl")
+            else:
+                self.emit(*C.mov_imm("x1", d), "bl _rt_t_cast")
+            self.pos = old
+            self.push()
+            depth += 1
+        self.emit(f"add sp, sp, #{16 * len(ins)}")
+        self.label(done)
+        self.emit(f"add sp, sp, #{16 * n_in}")
+        return True
+
+    def slot_dtype(self, ref, leaves, ins):
+        if ref[0] == "in":
+            n, sd = leaves[ref[1]]
+            return self.leaf_code(n, sd)
+        return ins[ref[1]][1]
+
+    def leaf_code(self, n, sd):
+        return code(sd) if sd is not None else code(tinfo(self.type(n))[0])
