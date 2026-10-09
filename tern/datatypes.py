@@ -146,6 +146,14 @@ def nodes(node):
         yield from nodes(c)
 
 
+def own_nodes(node):
+    """nodes() without descending into nested function definitions."""
+    yield node
+    for c in children(node):
+        if not isinstance(c, P.Func):
+            yield from own_nodes(c)
+
+
 def pattern_vars(pat):
     """The PVar nodes of a pattern, in order."""
     if isinstance(pat, P.PVar):
@@ -178,6 +186,24 @@ def check_program(prog, env):
             witness = missing(env, [[normalize(env, n.pattern)]], 1, n.pos)
             if witness is not None:
                 raise TernError(f"refutable pattern in let: missing {witness[0]}", n.pos)
+    check_try(prog, None)
+
+
+def check_try(node, where):
+    """`expr?` returns from the innermost enclosing function: an error at the top level (where is
+    None) and in a parallel body (where is "parallel"), whose bodies are not functions."""
+    if isinstance(node, P.Try) and where != "fn":
+        raise TernError("'?' outside a function: it returns Err / None from the enclosing function"
+                        if where is None else "'?' inside a parallel body (it would return from it)", node.pos)
+    if isinstance(node, P.Func):  # falling off the end would return () where a value is expected
+        own = list(own_nodes(node.body))
+        tried = next((n for n in own if isinstance(n, P.Try)), None)
+        if tried is not None and not any(isinstance(n, P.Return) for n in own):
+            raise TernError(f"{node.name}() uses '?' but never returns a value: end it with "
+                            f"`return Ok(...)` or `return Some(...)`", tried.pos)
+    for c in children(node):
+        check_try(c, "fn" if isinstance(c, P.Func) else "parallel" if isinstance(c, (P.ParFor, P.ParReduce))
+                  else where)
 
 
 def check_annotations(node, env, params=()):

@@ -178,6 +178,23 @@ STD_BUILTINS = {
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
 }
+# the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
+def OptionT(t):
+    return ("adt", "Option", (t,))
+
+
+def ResultT(t, e):
+    return ("adt", "Result", (t, e))
+
+
+# non-failing variants of stdlib builtins (tern/rt_std.c): Err(message) / None instead of an error
+STD_BUILTINS.update({
+    "try_parse_int": ([STR], ResultT(INT, STR)), "try_parse_float": ([STR], ResultT(FLOAT, STR)),
+    "try_read_file": ([STR], ResultT(STR, STR)), "try_read_lines": ([STR], ResultT(ListT(STR), STR)),
+    "try_read_bytes": ([STR], ResultT(INTS, STR)), "try_find": ([STR, STR], OptionT(INT)),
+})
+# Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
+RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -345,7 +362,7 @@ class Checker:
         "ptr_null": ([], PTR), "ptr_is_null": ([PTR], LOGIC), "ptr_str": ([PTR], STR),
         **STD_BUILTINS,  # args, strings, files, math, random, time (tern/rt_std.c)
     }
-    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY}  # checked and lowered per argument type
+    POLYMORPHIC = {"int", "len", "push", "save_ints", "float", *NUMS, *STD_POLY, *RESULT_BUILTINS}  # checked and lowered per argument type
     CONC = {"chan": "_rt_chan_new", "send": "_rt_chan_send", "recv": "_rt_chan_recv", "try_recv": "_rt_chan_try_recv",
             "recv_timeout": "_rt_chan_recv_timeout", "close": "_rt_chan_close", "join": "_rt_task_join"}
     POLYMORPHIC |= set(CONC) | set(MAP_ARITY)
@@ -457,7 +474,9 @@ class Checker:
             self.pending.append(c)
 
     def attempt(self, c):
-        kind_, ts, extra, pos, _ = c
+        kind_, ts, extra, pos, what = c
+        if kind_ in ("try", "unwrap"):
+            return self.attempt_result(kind_, ts, pos, what)
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
@@ -511,6 +530,37 @@ class Checker:
                 self.unify(t[1], INT, pos)
             elif t != INTS:
                 raise TernError(f"save_ints() needs ints or a list of int, got {show_type(t)}", pos)
+        return True
+
+    def attempt_result(self, kind_, ts, pos, what):
+        """`x?` (ts: x, the function's return type, the result) and unwrap / expect (ts: x, the
+        result) once x is known to be an Option or a Result. For `?` an unknown x takes the
+        shape of the function's return type when that is known."""
+        t = find(ts[0])
+        if isinstance(t, TVar) and kind_ == "try":
+            r = find(ts[1])
+            if isinstance(r, tuple) and r[0] == "adt" and r[1] in ("Option", "Result"):
+                self.unify(t, OptionT(TVar()) if r[1] == "Option" else ResultT(TVar(), TVar()), pos)
+                t = find(t)
+        if isinstance(t, TVar):
+            return False
+        if not (isinstance(t, tuple) and t[0] == "adt" and t[1] in ("Option", "Result")):
+            raise TernError(f"{what} needs an Option or Result, got {show_type(t)}", pos)
+        self.unify(ts[-1], t[2][0], pos)
+        if kind_ == "unwrap":
+            if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
+                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+            return True
+        if t[1] == "Option":
+            want, why = OptionT(TVar()), "returns None, so the function must return an Option"
+        else:
+            want = ResultT(TVar(), t[2][1])
+            why = f"returns Err({show_type(t[2][1])}), so the function must return Result[_, {show_type(t[2][1])}]"
+        r = show_type(find(ts[1]))
+        try:
+            self.unify(ts[1], want, pos)
+        except TernError:
+            raise TernError(f"'?' on {show_type(t)} {why}, not {r}", pos) from None
         return True
 
     def solve(self, start=0):
@@ -1226,7 +1276,15 @@ class Checker:
         t = UNIT if value is None else self.expr(value)
         s = self.fstack[-1] if self.fstack else None
         if s is None or s.ret_ann is None:
-            self.unify(self.ret, t, pos)
+            ret = find(self.ret)
+            try:
+                self.unify(self.ret, t, pos)
+            except TernError:  # the return type came from a `?`: say so
+                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                        and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
+                    raise
+                raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
+                                f"return gives {show_type(t)}", pos) from None
             return
         want, got = show_type(self.ret), show_type(t)
         try:
@@ -1467,6 +1525,12 @@ class Checker:
                 return self.block(node)
             case P.ParReduce():
                 return self.par_reduce(node)
+            case P.Try(value=value, pos=pos):
+                if self.ret is None:
+                    raise TernError("'?' outside a function", pos)
+                result = TVar()
+                self.when_known("try", (self.expr(value), self.ret, result), None, pos, "'?'")
+                return result
         raise TernError(f"the compiler does not support {type(node).__name__} yet", node.pos)
 
     def value_call(self, func, args, pos):
@@ -1495,6 +1559,8 @@ class Checker:
             return self.number_call(name, args, pos)
         if name in STD_POLY:
             return self.std_call(name, args, pos)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args, pos)
         arity = {"int": 1, "len": 1, "push": 2, "save_ints": 2}[name]
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} arguments, got {len(args)}", pos)
@@ -1579,6 +1645,26 @@ class Checker:
             self.unify(ts[0], ts[1], pos)
         self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
         return ts[0]
+
+    def result_call(self, name, args, pos):
+        """try_get(list, i) -> Option; unwrap(x) / expect(x, msg) on an Option or Result; panic(msg)."""
+        arity = RESULT_BUILTINS[name]
+        if len(args) != arity:
+            raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
+        ts = [self.expr(a) for a in args]
+        if name == "panic":  # never returns: its value fits anywhere
+            self.unify(ts[0], STR, args[0].pos)
+            return TVar()
+        if name == "try_get":
+            elem = TVar()
+            self.unify(ts[0], ListT(elem), args[0].pos)
+            self.unify(ts[1], INT, args[1].pos)
+            return OptionT(elem)
+        if name == "expect":
+            self.unify(ts[1], STR, args[1].pos)
+        result = TVar()
+        self.when_known("unwrap", (ts[0], result), None, pos, f"{name}()")
+        return result
 
     def number_call(self, name, args, pos):
         """float(x), and the tfloat / rational / decimal constructors (tern/rt_numbers.c)."""
@@ -2524,6 +2610,12 @@ class CodeGen(DataGen):
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Try(value=value):  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
+                self.expr(value)
+                ok = self.new_label("tryok")
+                self.emit("ldr x9, [x0]", f"cbz x9, {ok}", f"b {self.epilogue}")
+                self.label(ok)
+                self.emit("ldr x0, [x0, #8]")
             case P.TupleIndex(obj=obj, index=index):
                 self.expr(obj)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
@@ -2836,6 +2928,8 @@ class CodeGen(DataGen):
             return self.map_call(name, args, node)
         if name in STD_POLY:
             return self.std_call(name, args)
+        if name in RESULT_BUILTINS:
+            return self.result_call(name, args)
         if name in Checker.POLYMORPHIC:
             t = self.type(args[0]) if name != "save_ints" else self.type(args[1])
             lowered = {
@@ -2988,6 +3082,35 @@ class CodeGen(DataGen):
             self.emit(*{"abs": ["cmp x0, #0", "cneg x0, x0, lt"],
                         "min": ["cmp x0, x1", "csel x0, x0, x1, lt"],
                         "max": ["cmp x0, x1", "csel x0, x0, x1, gt"]}[name])
+
+    def result_call(self, name, args):
+        """try_get / unwrap / expect / panic (see Checker.result_call): the Some / Ok value is the
+        field at offset 8 of a tag-0 object; a None / Err (tag 1) fails out of line."""
+        self.load_args(args)
+        if name == "panic":
+            self.emit("bl _rt_error")
+            return
+        if name == "try_get":
+            self.emit("bl _rt_try_get")
+            return
+        t = self.type(args[0])
+        fail = self.new_label("unwrapfail")
+        self.emit("ldr x9, [x0]", f"cbnz x9, {fail}", "ldr x0, [x0, #8]")
+        lines, self.lines = self.lines, []
+        self.label(fail)
+        if name == "expect":
+            self.emit("mov x0, x1")
+        elif t[1] == "Option":
+            self.string("unwrap() on None")
+        else:  # "unwrap() on " + the Err value as print writes it
+            symbol = self.helper("print", t)
+            self.emit("mov x1, x0", f"adrp x0, {symbol}@PAGE", f"add x0, x0, {symbol}@PAGEOFF", "bl _rt_show_via",
+                      "mov x1, x0")
+            self.string("unwrap() on ")
+            self.emit("bl _rt_str_cat")
+        self.emit("bl _rt_error")
+        self.cold += self.lines
+        self.lines = lines
 
     def show(self, t):
         """x0 = the print text of the t value in x0, as a str."""
