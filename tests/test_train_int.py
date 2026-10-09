@@ -48,7 +48,7 @@ def setup(tmp_path, steps, err_dw, B_=2, T=16, **kw):
 @pytest.mark.parametrize("err_dw,params,extra", [
     (S.ERR_DW_INT8, S.PARAMS_INT, {}), (S.ERR_DW_TERNARY, S.PARAMS_INT, {}), (S.ERR_DW_INT8, S.PARAMS_SIGNSGD, {}),
     (S.ERR_DW_INT8, S.PARAMS_INT, dict(nolag=0, clip=0, scale_group=0)),  # the earlier SR configuration
-    (S.ERR_DW_INT8, S.PARAMS_INT, dict(lr=8000000))])  # the largest lr the Q24 scales allow
+    (S.ERR_DW_INT8, S.PARAMS_INT, dict(lr=8000000, scale_min=200000))])  # scales held at a floor  # the largest lr the Q24 scales allow
 def test_reference_interpreter_compiled_bit_exact(tmp_path, err_dw, params, extra):
     m, hp, out, data = setup(tmp_path, 3, err_dw, params=params, lr_embed=65536, lr_gain=300, lr_scale=20000, **extra)
     ref_log, _, ref_st = C.run_reference(out, m, hp, data, data)

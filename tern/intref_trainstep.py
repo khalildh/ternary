@@ -74,7 +74,7 @@ class HP:
     nolag: int = 1              # integer SR normalizer: 1 includes this step's mean square (MLX's), 0 lags one step
     clip: int = 1               # 1: global gradient-norm clipping of the non-ternary gradients (clip_grad_norm(1.0))
     scale_group: int = 1        # 1: all BitLinear scales one tensor (one normalizer) with dL/dscale; 0: per tensor, dot
-    scale_min: int = 4096       # floor of the SR-trained BitLinear scales, Q24 (2.4e-4; 1 = the old 1-LSB clamp)
+    scale_min: int = 1          # floor of the SR-trained BitLinear scales, Q24 (4096 = 2.4e-4 trained worse: MLX drives L0.o to ~0)
 
 
 ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
@@ -387,7 +387,8 @@ def clip_gmul(N, ge, gains, gs):
 
 
 def clamp_scale(v, smin=1):
-    """BitLinear weight scales stay in [smin, 2^24 - 1] (ierr_rescale needs w < 2^24). A floor smin > 1 keeps
-    a shrinking scale from reaching the values where the layer's integer output rounds to zero: there its
-    dot (and dL/dscale) is exactly 0 and the scale can never recover (smoke run: layer 0's o scale)."""
+    """BitLinear weight scales stay in [smin, 2^24 - 1] (ierr_rescale needs w < 2^24). With smin = 1 a scale
+    that shrinks to the bottom switches its layer off for good (its integer output rounds to 0, so its dot
+    is exactly 0); the smoke runs train better that way than with a floor (layer 0's o scale goes there,
+    as MLX's float scale goes to ~0 / negative), so the floor (HP.scale_min) defaults to 1."""
     return int(min(PU.SCALE_MAX, max(smin, v)))
