@@ -287,6 +287,7 @@ class Checker:
         "tvec": ([ListT(TRIT)], TVEC), "tvec_of": ([INT], TVEC), "tvec_zeros": ([INT], TVEC),
         "tvec_get": ([TVEC, INT], TRIT), "tvec_len": ([TVEC], INT), "tvec_list": ([TVEC], ListT(TRIT)),
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
+        "tvec_dot": ([TVEC, TVEC], INT),
         "tvec_any": ([TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
@@ -3051,6 +3052,8 @@ class CodeGen(DataGen):
                     fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
                 if name in ARRAY_BUILTINS and n.args:
                     array_uses.add(id(n.args[0]))
+                if name == "tvec_dot":
+                    array_uses.update(id(a) for a in n.args)
         for n in nodes:
             if id(n) not in self.ck.types or id(n) in fn_names:
                 continue
@@ -3080,7 +3083,7 @@ class CodeGen(DataGen):
 
 
 REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
-ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any"}
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
 
 
 def load_program(src, path=None):
