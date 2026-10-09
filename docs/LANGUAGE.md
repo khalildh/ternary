@@ -46,7 +46,7 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    write `a % 2 != 0`). See the idioms for floor division / non-negative modulo.
 7. **Ints are 40 trits and wrap silently**: range ±6078832729528464400 (`INT_MAX`), about
    ±6.08e18 (a bit below i64). `INT_MAX + 1 == -INT_MAX`. Factorials overflow at 21!.
-   Don't write literals larger than `INT_MAX`.
+   A literal larger than `INT_MAX` is an error ("integer literal ... is out of range").
 8. **No implicit numeric conversion.** `1 + 1.5`, `1 == 1.0`, `rational(1, 2) + 1` are type
    errors. Convert explicitly: `float(n)`, `int(x)` (rounds to nearest, ties to even),
    `rational(n)`, `decimal(n)`, `tfloat(n)`. Float literals need digits on both sides of the
@@ -60,12 +60,15 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     `format("{} = {}", a, b)` formats. See tern/README.md "Standard library".
 11. **The compiler cannot `print` a list** (or a function, or `()`): loop and print elements.
     `print(len(l), l[0])` is fine.
-12. **No `for`, `break`, `continue`, lambdas, or string/float `match` patterns.** Use `while`
-    with an index, early `return` from a function to stop a loop, nested `fn` for closures.
-    Records, sum types and tuples exist (section 17); records are immutable: no `p.x = v`,
-    write `P { x: v, ..p }`.
+12. **No lambdas or string/float `match` patterns.** Use nested `fn` for closures. Loops:
+    `while`, `for i in lo..hi` (half-open, ints only), `for x in xs` (lists, ints, floats,
+    tvec, str bytes; `for (a, b) in pairs` destructures), with `break` / `continue` (§7).
+    There is no `enumerate`: loop over `0..len(xs)` and index. Records, sum types and tuples
+    exist (section 17); records are immutable: no `p.x = v`, write `P { x: v, ..p }`.
 13. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`), and `return` followed by a newline returns nothing.
+    A function with `return expr` must not reach the end of its body (a runtime error at the
+    call: "f() reached the end of its body without `return`...").
 14. **Define top-level functions before the code that calls them runs** (the interpreter binds
     a function when its `fn` statement executes; the compiler is more lenient). Functions may
     call functions defined later in the file as long as the call happens after both `fn`s ran.
@@ -80,8 +83,15 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 18. **Every variable has one type** in compiled code (`let x = 1` then `x = 1.5` is an error;
     a new `let x = 1.5` shadowing it is fine).
 19. **A missing value is `None`** (`Option`, section 17), not `unknown` (that is the logic
-    value) and not `0` / `""`. **No maps/dicts yet.** Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
+    value) and not `0` / `""`. **Maps and sets are builtins** (`map_new`, `map_set`, `map_get` →
+    Option, section 19), with no `{...}` literal and no `m[k]`. Float math (`sqrt exp log sin cos pow floor ...`), strings, files,
     args, random numbers and time are in the standard library (tern/README.md).
+20. **Runtime errors can't be caught.** There is no try / catch: an expected failure is a value.
+    `parse_int(s)` stops the program on bad input; `try_parse_int(s)` returns a `Result`
+    (`Ok(n)` / `Err(message)`), and `x?` passes an `Err` / `None` up to the caller. `?` works only
+    inside a function whose `return`s give the same kind (a `Result` with the **same error
+    type**, or an `Option`); there is no automatic error conversion: write `map_err(r, f)?`, and
+    `ok_or(o, err)?` to use an Option in a Result function. Section 19.
 
 ---------------------------------------------------------------------------------------------
 
@@ -126,18 +136,20 @@ print(7 / 2, 8 % 3, true & unknown)   # expect: 3 -1 unknown
 - **Trit literals**: `'-'`, `'0'`, `'+'` (single quotes, exactly one of these characters).
 - **Logic literals**: `true`, `unknown`, `false`.
 - **String literals**: `"..."` with no escapes; cannot contain `"`.
-- **Operators**: `<=> => == != <= >= << >> + - * / % & | < > = ( ) { } [ ] , ; . _`.
+- **Operators**: `<=> => == != <= >= << >> + - * / % & | < > = ( ) { } [ ] , ; . _ ?`.
 
 ## 4. Grammar
 
 ```text
 program    = { statement (NEWLINE | ";") } ;
-statement  = "let" NAME "=" expr
+statement  = "let" NAME [ ":" ty ] "=" expr
            | NAME "=" expr                      (assign an existing variable)
-           | "fn" NAME "(" [ NAME { "," NAME } ] ")" block
+           | "fn" NAME [ "[" NAME { "," NAME } "]" ] "(" [ param { "," param } ] ")" [ "->" ty ] block
            | "return" [ expr ]
            | if
            | "while" expr block
+           | "for" (NAME | "_" | "(" pattern "," pattern { "," pattern } ")") "in" expr [ ".." expr ] block
+           | "break" | "continue"                (inside a while / for body)
            | ["gpu"] "parallel" "for" NAME "in" expr ".." expr block
            | expr ;                              (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
@@ -150,13 +162,13 @@ sum        = prod { ("+" | "-") prod } ;
 prod       = shift { ("*" | "/" | "%") shift } ;
 shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | postfix ;
-postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
+postfix    = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME | "?" } ;
 primary    = INT | FLOAT | STRING | TRIT | "true" | "false" | "unknown" | NAME
            | "(" expr ")" | "[" [ args ] "]" | match | reduction ;
 reduction  = ["gpu"] "parallel" ("sum" | "min" | "max" | "all" | "any") NAME "in" expr ".." expr block ;
 args       = expr { "," expr } ;                (all on one line)
 match      = "match" expr "{" arm { ("," | NEWLINE) arm } [","] "}" ;
-arm        = pattern [ "if" expr ] "=>" ( expr | block ) ;
+arm        = pattern [ "if" expr ] "=>" ( expr | block | "break" | "continue" ) ;
 pattern    = TRIT | "true" | "false" | "unknown" | ["-"] INT | "_"
            | NAME                                (lowercase: binds)
            | CTOR [ "(" pattern { "," pattern } ")" ]
@@ -166,14 +178,16 @@ field_pat  = NAME [ ":" pattern ] ;
 typedecl   = "type" TYPE [ "[" NAME { "," NAME } "]" ] "="
              ( "{" NAME ":" ty { "," NAME ":" ty } "}" | [ "|" ] variant { "|" variant } ) ;
 variant    = CTOR [ "(" ty { "," ty } ")" ] ;
-ty         = NAME [ "[" ty { "," ty } "]" ] | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+ty         = NAME [ "." NAME ] [ "[" ty { "," ty } "]" ] | "_"
+           | "(" ty "," ty { "," ty } ")" | "fn" "(" [ ty { "," ty } ] ")" "->" ty ;
+param      = NAME [ ":" ty ] ;                  (annotations: section 18)
 
-Also: "let" pattern "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
+Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
 (record literal), "(" expr "," expr { "," expr } ")" (tuple), postfix "." INT (tuple index).
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
-`rot`, then call / index / field. So `a < b & c < d` means `(a < b) & (c < d)`, and
+`rot`, then call / index / field / `?` (so `-f(x)?` is `-(f(x)?)`). So `a < b & c < d` means `(a < b) & (c < d)`, and
 `x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize.
 
 `if` / `while` are statements, not expressions (`let y = if ...` is an error); `match` is an
@@ -192,14 +206,15 @@ expression and a `{ }` block used as a match arm evaluates to its last statement
 | `decimal` | `decimal(x)` | `3.305` | 28 significant digits, round-half-even |
 | `str` | `"text"` | `text` | opaque: print / paths only |
 | `list[T]` | `[1, 2]`, `[]` | `[1, 2]` (interpreter only) | homogeneous, mutable by `push`, reference semantics |
+| `map[K, V]`, `set[K]` | `map_new()`, `map_of([(k, v)])`, `set_of([k])` | `{"a": 1}` (interpreter only) | hash tables in insertion order, reference semantics (§18) |
 | `fn` | `fn name(...) { }` | — | first-class closures, generic |
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed immutable trit vector |
 | `trits`, `ints`, `floats` | from model builtins | — | packed trit matrix, int vector, float vector |
 | records | `load_model`, `quantize`, ... | — | fields with `.name`; only builtins create them |
 | `()` (unit) | a call to a function with no `return` value | `()` | can't be printed in compiled code |
 
-There are no type annotations: types are inferred (compiler) or checked at run time
-(interpreter).
+Types are inferred (compiler) or checked at run time (interpreter); optional annotations
+(`let x: int = ...`, `fn f(xs: list[str]) -> int`) document them and sharpen errors (section 18).
 
 ### trit vs logic
 
@@ -233,7 +248,13 @@ if t == '+' { print("greater") }           # expect: greater
 | `<=>` | trit | trit | trit | **error** | trit | error |
 
 Both operands must have the same type (no int/float mixing). Division by zero is a runtime
-error for every type in the interpreter; in compiled code float division by zero gives `inf`.
+error for every type except `float`, which follows IEEE 754: `1.0 / 0.0` is `inf`, `-1.0 / 0.0`
+is `-inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error).
+
+```tern
+let z = 0.0
+print(1.0 / z, -1.0 / z, 0.0 / z)   # expect: inf -inf nan
+```
 Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps true/false.
 
 ```tern
@@ -252,8 +273,10 @@ print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.333
 - `name = expr` assigns to the nearest existing binding (globals included, also from inside
   functions); assigning an undeclared name is "undefined name".
 - `if cond { } else if cond { } else { }` — `cond` must be logic `true`/`false`.
-- `while cond { }` — no `break`/`continue`; put the loop in a function and `return` to exit early.
-- `return expr` / `return` — only inside a function.
+- `while cond { }` — `cond` is tested before every iteration.
+- `for i in lo..hi { }`, `for x in collection { }`, `break`, `continue`: see below.
+- `return expr` / `return` — only inside a function. A function that has a `return expr` must
+  return on every path: reaching the end of its body is a runtime error, reported at the call.
 - An expression statement (usually a call) is evaluated and discarded.
 
 ```tern
@@ -274,6 +297,74 @@ while n != 1 {
     steps = steps + 1
 }
 print(steps)   # expect: 111
+```
+
+### for loops, break and continue
+
+- `for i in lo..hi { body }` runs body for i = lo, lo+1, ..., hi-1 (half-open; empty when
+  `lo >= hi`, there are no backwards ranges). `lo` and `hi` must be ints and are evaluated
+  once, before the first iteration (`lo` first): changing a variable used in `hi` inside the
+  body does not change the number of iterations.
+- `for x in c { body }` iterates a list, `ints`, `floats` (x is a float), `tvec` (x is a
+  trit) or `str` (x is a byte, an int 0..255, as `s[i]`). `c` is evaluated once and its
+  **length is taken when the loop starts**: elements `push`ed during the loop are not visited.
+  Element k is read when iteration k starts, so `xs[j] = v` on a later element is seen.
+- The loop variable is a new binding in every iteration (like a `let` in the body): a closure
+  created in the body captures that iteration's value, and assigning the variable changes
+  only the current iteration (the next one still gets the next element). `for _ in ...`
+  ignores the value.
+- `for (a, b) in pairs { }` destructures each element with a tuple pattern (section 17), as
+  `let (a, b) = element` at the top of the body.
+- `break` leaves the innermost enclosing `while` / `for`; `continue` goes to its next
+  iteration (for `while`, the condition is tested again). They are statements: they may sit
+  at any depth of `if`, blocks and `match` arms (`_ => break` is short for
+  `_ => { break }`) inside the loop body, where the match is a statement or the whole value of
+  a `let` / assignment / `return`, but not inside other expressions (`f(match ... { _ => {
+  break } })` is an error). They cannot leave a function (a `break` in a nested `fn` does not
+  reach a loop around its call), and they are errors directly in a `parallel for` / reduction
+  body (a sequential loop inside one may use them).
+- `for`, `in`, `break` and `continue` are not reserved words: `for` starts a loop only in the
+  form `for NAME in`, and `break` / `continue` only as a whole statement, so existing variables
+  with these names keep working (better avoided).
+
+```tern
+for i in 0..4 {
+    if i == 1 { continue }
+    print(i)
+}
+# expect: 0
+# expect: 2
+# expect: 3
+let xs = [3, -1, 4]
+let total = 0
+for x in xs {
+    push(xs, 0)           # not visited: the length was taken at loop start
+    if x < 0 { break }
+    total = total + x
+}
+print(total, len(xs))   # expect: 3 5
+let fs = []
+for i in 0..3 {
+    fn get() { return i * 10 }   # captures this iteration's i
+    push(fs, get)
+}
+print(fs[0](), fs[2]())   # expect: 0 20
+for c in "hi" { print(c) }
+# expect: 104
+# expect: 105
+for k in 0..9 {
+    match k <=> 2 {
+        '-' => continue
+        '0' => print("two")
+        '+' => break
+    }
+}
+# expect: two
+```
+
+```tern error
+fn stop() { break }
+# error: 'break' outside a loop
 ```
 
 ### Data-parallel loops and reductions
@@ -391,7 +482,8 @@ print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expe
 ```
 
 Recursion and mutual recursion work (`fn is_even(n)` calling `is_odd` defined after it), as
-long as the calls run after both `fn` statements.
+long as the calls run after both `fn` statements. Parameters and results can be annotated
+(`fn f[a](x: a, n: int) -> list[a]`, section 18); inference does the work either way.
 
 ## 10. Lists and strings
 
@@ -475,10 +567,17 @@ Core (interpreter and compiler):
 | `trit(l)` | logic → trit | inverse of `logic` |
 | `tfloat(x)`, `decimal(x)`, `rational(x)` | number or str → that type | see §11 |
 | `rational(a, b)` | int, int → rational | a/b reduced; b = 0 is an error |
-| `len(x)` | list / tvec / ints / floats → int | (str too, interpreter only) |
+| `len(x)` | list / map / set / tvec / ints / floats → int | (str too, interpreter only) |
 | `push(l, v)` | list[T], T → `()` | append in place |
+| `map_*`, `set_*` | | maps and sets, see §18 |
 | `INT_MAX` | int constant | 6078832729528464400 = (3^40 − 1)/2 |
 | `clock_ns()` | → int | monotonic nanoseconds (for timing) |
+| `unwrap(x)`, `expect(x, msg)` | Option[a] / Result[a, e] → a | the `Some` / `Ok` value; else a runtime error (section 20) |
+| `panic(msg)` | str → any type | runtime error with message `msg` |
+| `try_get(l, i)` | list[T], int → Option[T] | `Some(l[i])` or `None` (never fails) |
+| `try_parse_int(s)`, `try_parse_float(s)` | str → Result[int / float, str] | `Err(message)` instead of a runtime error |
+| `try_read_file`, `try_read_lines`, `try_read_bytes` | str → Result[str / list[str] / ints, str] | likewise for the file readers |
+| `try_find(s, sub)` | str, str → Option[int] | `find` without the -1 |
 | `tvec*` | | see §12 |
 
 Model / tensor builtins (ternary-weight LLM kernels; see `tern/README.md` and
@@ -503,18 +602,20 @@ Differences:
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print a list / fn / `()` | yes (`[1, 2]`, `()`) | compile error "print is not defined on list[int]" |
+| print a list / map / set / fn / `()` | yes (`[1, 2]`, `()`) | compile error "print is not defined on list[int]" |
 | `len("str")` | yes | error |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
-| float division by zero | "division by zero" error | `inf` / `nan` |
-| runtime error report | `file:line:col: message` | `error: message` on stderr, exit 1, no position |
-| int literal > `INT_MAX` | kept as written | wrapped (don't do this) |
+| runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | nested fn / fn-value calls | any arity | at most 8 arguments |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
+| `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |
+| `let` / `fn` annotations (section 18) | outermost shape, when reached | fully, before running |
 
-Rule of thumb: develop with `tern.check` (catches type errors everywhere at once), run with
-the interpreter for positioned runtime errors, and confirm with the compiler.
+Runtime errors have the same position in both (an imported module's errors name its file);
+`docs/debugging.md` covers lldb on compiled programs (`-g`). Rule of thumb: develop with
+`tern.check` (catches type errors everywhere at once), run with the interpreter, and confirm
+with the compiler.
 
 ```tern interp
 print([1, 2], ['+'], len("abc"))   # expect: [1, 2] ['+'] 3
@@ -544,6 +645,19 @@ if 1 <=> 2 { print("ordering is a trit") }
 let x = unknown
 if x { print("?") }
 # error: condition is unknown; use match to handle it
+```
+
+```tern error
+fn describe(n) {
+    if n > 0 { return "positive" }
+}
+print(describe(-1))
+# error: describe() reached the end of its body without `return`
+```
+
+```tern error
+print(9999999999999999999)
+# error: integer literal 9999999999999999999 is out of range
 ```
 
 ```tern error
@@ -732,11 +846,9 @@ fn kind(n) {
     if n % 5 == 0 { return 2 }
     return 0
 }
-let i = 9
-while i <= 11 {
+for i in 9..12 {
     let k = kind(i)
     if k == 0 { print(i) } else if k == 1 { print("Fizz") } else if k == 2 { print("Buzz") } else { print("FizzBuzz") }
-    i = i + 1
 }
 # expect: Fizz
 # expect: Buzz
@@ -850,8 +962,287 @@ let Some(x) = Some(1)
 # error: refutable pattern in let: missing None
 ```
 
+Section 19 covers `?`, `unwrap` / `expect` and the standard library's `try_` builtins.
+
 `==` / `!=` compare records, sum values and tuples structurally (not when a component is a list
 or function); `<` and `<=>` are not defined on them. `print` writes them as in source, with
 strings inside quoted. Types defined in a module are imported like functions
 (`from shapes import Shape, Circle`); see tern/README.md "User-defined types" for the
 representation in compiled code.
+
+## 18. Type annotations
+
+Annotations are optional: they document a type and turn a confusing inference error far away
+into a clear one where the annotation is. Inference still does the work, and an annotation is
+just a constraint unified with the inferred type, so a program means the same with or without
+its annotations.
+
+```tern
+fn mean(xs: list[float]) -> float {
+    let total: float = 0.0
+    let i = 0
+    while i < len(xs) {
+        total = total + xs[i]
+        i = i + 1
+    }
+    return total / float(len(xs))
+}
+fn apply_twice(f: fn(int) -> int, x: int) -> int { return f(f(x)) }
+fn inc(n) { return n + 1 }
+let pair: (str, float) = ("mean", mean([1.0, 2.0, 4.5]))
+let empty: list[str] = []          # the annotation alone gives [] its element type
+print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
+```
+
+Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` `tvec`
+`trits` `ints` `floats`, `list[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
+`fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
+module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
+this part" (`list[_]`). Any parameter, the result, and any `let` (also a pattern
+`let (a, b): (int, str) = ...`) may be annotated; unannotated parts stay inferred. The C types
+of `extern` declarations (`int32`, `float32`, `ptr`, ...) are only valid there.
+
+**Generic functions** declare their type parameters in brackets, like `type Pair[a, b]`:
+`fn first[a](xs: list[a], default: a) -> a`. The parameters are in scope in the body (and in
+nested functions), and they are *rigid*: the function must work for every type, so a body
+that treats an `a` as an int, or returns a `b` where an `a` is promised, is an error. Operators
+on a type parameter (`x + y` with `x: a`) are checked at each use, as for unannotated generic
+functions.
+
+```tern
+fn first[a](xs: list[a], default: a) -> a {
+    if len(xs) > 0 { return xs[0] }
+    return default
+}
+fn swap[a, b](p: (a, b)) -> (b, a) {
+    let (x, y) = p
+    return (y, x)
+}
+fn wrap_all[a](xs: list[a]) -> list[Option[a]] {
+    let out: list[Option[a]] = []
+    let i = 0
+    while i < len(xs) {
+        push(out, Some(xs[i]))
+        i = i + 1
+    }
+    return out
+}
+print(first([3, 4], 0), first([], "none"), swap((1, "x")).0, wrap_all([7])[0])   # expect: 3 none x Some(7)
+```
+
+Mismatches name the annotation and the inferred type: "x is annotated int but its value is
+str" (at the annotation), "f(): parameter n is annotated int but the argument is float" (at the
+argument), "f is annotated to return a but returns int" (at the returned value). `tern.check`
+reports them with hints.
+
+```tern error
+let n: int = "five"
+# error: n is annotated int but its value is str
+```
+
+```tern error compiled
+fn id[a](x: a) -> a { return 0 }
+# error: id is annotated to return a but returns int
+```
+
+The checker (compiler, `tern.check`) verifies annotations completely, before anything runs.
+The interpreter checks the cheap part when a `let` binds, a function is called and when it
+returns: the outermost shape of the value (an `int` is an int, a `list[int]` is a list, a
+tuple's items, a user type's name), not list elements, function signatures or type
+parameters. So `let xs: list[int] = ["a"]` is a checker error but runs in the interpreter;
+use `tern.check` to see every annotation error.
+
+## 19. Maps and sets
+
+`map[k, v]` (keys to values) and `set[k]` are hash tables with inferred, generic element types.
+There is no literal syntax: build them with builtins. Like lists they are **mutable references**:
+`let b = a` shares the map, and a function that calls `map_set` on its argument changes the
+caller's map.
+
+| builtin | result |
+|---|---|
+| `map_new()`, `set_new()` | an empty map / set |
+| `map_of([(k, v), ...])`, `set_of([k, ...])` | from a list (a repeated key keeps its first position, the last value) |
+| `map_set(m, k, v)` | `()`: insert, or replace the value of an existing key (which keeps its position) |
+| `map_get(m, k)` | `Some(v)` or `None` (the prelude `Option`) |
+| `map_get_or(m, k, default)` | the value, or `default` |
+| `map_has(m, k)`, `set_has(s, k)` | logic |
+| `map_remove(m, k)`, `set_remove(s, k)` | logic: `true` if the key was there |
+| `set_add(s, k)` | `()` (adding an element already there changes nothing) |
+| `map_keys(m)`, `map_values(m)`, `map_items(m)`, `set_items(s)` | new lists: keys, values, `(k, v)` tuples, elements |
+| `len(m)`, `len(s)` | number of entries |
+
+- **Order is insertion order**, in both implementations: `map_keys` / `map_values` /
+  `map_items` / `set_items` list entries in the order their keys were first added. Replacing a
+  value keeps the key's place; removing a key and adding it again moves it to the end. The order
+  never depends on hash values, so it is the same on every run and in compiled code.
+- **Keys** (and set elements) must be **hashable**: `int`, `trit`, `logic`, `str`, and tuples,
+  records and sum values whose components are all hashable (`(int, str)`, `Option[int]`, a
+  `Point`, a `Tree[str]`). Equal keys are `==`-equal (structural). Not hashable: `float` (a
+  classic trap: `0.1 + 0.2` is not `0.3`; use a scaled int or `str(x)`), `tfloat` / `rational` /
+  `decimal`, lists, maps, sets, functions and vectors. The compiler rejects other key types
+  statically; the interpreter when such a key is used. Values can be anything.
+- There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
+  (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
+- Tasks (tern/README.md "Tasks and channels"): a map or set crosses a task boundary (`spawn`
+  argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
+  tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
+  with its own lists). A spawned task may not capture a map or set (it would share mutable state).
+
+```tern
+fn word_counts(words) {
+    let m = map_new()
+    let i = 0
+    while i < len(words) {
+        map_set(m, words[i], map_get_or(m, words[i], 0) + 1)
+        i = i + 1
+    }
+    return m
+}
+let wc = word_counts(split("the cat and the hat and the bat", " "))
+print(len(wc), map_get(wc, "the"), map_get(wc, "dog"), map_has(wc, "cat"))   # expect: 5 Some(3) None true
+let items = map_items(wc)
+let i = 0
+while i < len(items) {
+    let (w, n) = items[i]
+    print(w, n)
+    i = i + 1
+}
+# expect: the 3
+# expect: cat 1
+# expect: and 2
+# expect: hat 1
+# expect: bat 1
+print(map_remove(wc, "cat"), map_remove(wc, "cat"), map_keys(wc)[1])   # expect: true false and
+
+type Point = { x: int, y: int }
+let seen = set_new()
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 0, y: 0 })
+print(len(seen), set_has(seen, Point { x: 0, y: 0 }), set_items(seen)[0])   # expect: 2 true Point { x: 1, y: 2 }
+let grid = map_of([((0, 0), '+'), ((0, 1), '-')])
+print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'))   # expect: '-' '0'
+```
+
+```tern error
+let prices = map_new()
+map_set(prices, 1.5, "a")
+# error: map key: float is not hashable
+```
+
+## 20. Recoverable errors: Result, Option and `?`
+
+A runtime error (a bad index, `parse_int("x")`, a missing file) stops the program: it cannot be
+caught. A failure the program should handle is a **value** instead: a `Result[a, e]` (`Ok(value)`
+or `Err(error)`) or an `Option[a]` (`Some(value)` or `None`), both from the prelude (section 17).
+The standard library has a non-failing `try_` variant wherever failure is an expected outcome;
+its `Err` carries exactly the message the failing builtin would report:
+
+| failing / sentinel | non-failing |
+|---|---|
+| `parse_int(s)`, `parse_float(s)` | `try_parse_int(s)`, `try_parse_float(s)` → `Result[int / float, str]` |
+| `read_file(p)`, `read_lines(p)`, `read_bytes(p)` | `try_read_file(p)`, `try_read_lines(p)`, `try_read_bytes(p)` → `Result[str / list[str] / ints, str]` |
+| `l[i]` (error when out of range) | `try_get(l, i)` → `Option[T]` |
+| `find(s, sub)` (-1 when absent) | `try_find(s, sub)` → `Option[int]` |
+| `env(name)` (`""` when unset) | `get_env(name)` → `Option[str]` |
+
+**`x?`** (postfix, binds like a call) is the value inside `Ok(v)` / `Some(v)`; on `Err(e)` /
+`None` it **returns that value from the enclosing function** at once, out of any loop or `match`.
+In a nested function it returns from that function only:
+
+```tern
+fn sum_all(strs) {
+    let total = 0
+    let i = 0
+    while i < len(strs) {
+        total = total + try_parse_int(strs[i])?
+        i = i + 1
+    }
+    return Ok(total)
+}
+print(sum_all(["1", "2", "0t+-"]), sum_all(["1", "x"]))   # expect: Ok(5) Err("parse_int(): cannot parse 'x'")
+
+fn first_even(l) {
+    let i = 0
+    while true {
+        let v = try_get(l, i)?
+        if v % 2 == 0 { return Some(v) }
+        i = i + 1
+    }
+    return None
+}
+print(first_even([1, 3, 4]), first_even([1, 3]))   # expect: Some(4) None
+
+fn half(n) { if n % 2 != 0 { return Err(n) }; return Ok(n / 2) }
+fn quarter(n) { return Ok(half(half(n)?)?) }
+print(quarter(8), quarter(6))   # expect: Ok(2) Err(3)
+```
+
+Rules (checked statically by the compiler and `tern.check`):
+
+- `?` is only allowed inside a function, not at the top level or directly in a `parallel` body
+  (both implementations report these before running), and a function that uses it must
+  `return` its value (`return Ok(...)`): falling off the end is an error.
+- On a `Result[a, e]`, every `return` of the function must give a `Result[_, e]` with the
+  **same** error type `e`; on an `Option`, an `Option`. There is no automatic conversion
+  between error types or between Option and Result: convert explicitly with `map_err(r, f)?`,
+  `ok_or(o, err)?` (Option → Result) or `ok(r)?` (Result → Option).
+- The interpreter checks only that `x` is an Option or a Result (when the `?` runs); a mismatch
+  with the function's other returns is a compile error but runs in the interpreter.
+
+```tern
+fn tag(e) { return "line 1: " + e }
+fn port(s) {
+    let n = map_err(try_parse_int(s), tag)?
+    if n < 1 | n > 65535 { return Err("line 1: port out of range") }
+    return Ok(n)
+}
+print(port("8080"), port("http"))   # expect: Ok(8080) Err("line 1: parse_int(): cannot parse 'http'")
+```
+
+```tern error
+let n = try_parse_int("1")?
+# error: '?' outside a function
+```
+
+```tern error compiled
+fn f(s) {
+    let n = try_parse_int(s)?
+    return n
+}
+print(f("1"))
+# error: this function returns Result[?, str] because it uses '?', but this return gives int
+```
+
+```tern error compiled
+fn f(s) {
+    if s == "" { return Err(0) }
+    return Ok(try_parse_int(s)?)
+}
+print(f("1"))
+# error: '?' on Result[int, str] returns Err(str), so the function must return Result[_, str], not Result[?, int]
+```
+
+**Unwrapping.** `unwrap(x)` and `expect(x, msg)` take an Option or a Result and give the inner
+value, or stop the program: `unwrap` with `unwrap() on None` / `unwrap() on Err(<error>)` (the
+error printed as `print` writes it, so in compiled code its type must be printable), `expect`
+with `msg`. `panic(msg)` stops the program with `msg`; it has any type, so it fits in a
+`match` arm. Use them where a failure is a bug, and `match`, `unwrap_or` / `result_or` or `?`
+where it is an outcome.
+
+```tern
+let r = try_parse_float("2.5")
+print(unwrap(r) * 2.0, expect(try_find("key=value", "="), "no '='"))   # expect: 5.0 3
+fn pick(o) { return match o { Some(x) => x, None => panic("pick: empty") } }
+print(pick(Some("ok")), unwrap_or(try_get([1, 2], 5), 0))   # expect: ok 0
+```
+
+```tern error
+print(unwrap(try_parse_int("12a")))
+# error: unwrap() on Err("parse_int(): cannot parse '12a'")
+```
+
+The failing builtins remain for programs where any error should simply stop with a message
+(scripts, tests). Runtime errors in compiled code exit with status 1 and print `error: message`
+on stderr, as every runtime error does.
