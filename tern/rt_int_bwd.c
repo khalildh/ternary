@@ -37,6 +37,7 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
     int64_t a_n, b_n, c_n, s_n, M, N, K, sam, sak, sbk, sbn, ldc;
 } rt_gemm_job;
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
+int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n);  // ihead_bwd's int32-split kernels (tern/metal/ihead.metal)
 #define GPU_MIN_HEAD ((int64_t)1 << 26)
 // The fused attention kernels (tern/metal/iattn.metal); 1 done, 0 not taken, -1 an input out of range
 int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T,
@@ -200,29 +201,46 @@ static void head_dE(void *ctx, size_t ci) {  // dE rows [r0, r1): w = rshr(dl a,
     }
 }
 
+#define HEAD_BWD_RANGE "ihead_bwd: unit a must be in [0, 2^24) and dlogits int32"
+
+static void check_dlogits(const ints_t *dl) {
+    for (int64_t i = 0; i < dl->len; i++)
+        if (iabs(dl->v[i]) >= (1LL << 31)) rt_error(HEAD_BWD_RANGE);
+}
+
 igrads_t *rt_ihead_bwd(const imodel_t *M, const ints_t *q, const ints_t *a, const ints_t *dlogits) {
     const i8mat_t *E = M->embed;
     int64_t T = a->len, D = tokens("ihead_bwd", q, T), V = tokens("ihead_bwd", dlogits, T);
     if (D != E->cols || V != E->rows) rt_error("ihead_bwd: shape mismatch");
     for (int64_t t = 0; t < T; t++)
-        if (a->v[t] < 0 || a->v[t] >= (1LL << 24)) rt_error("ihead_bwd: unit a must be in [0, 2^24) and dlogits int32");
-    for (int64_t i = 0; i < dlogits->len; i++)
-        if (iabs(dlogits->v[i]) >= (1LL << 31)) rt_error("ihead_bwd: unit a must be in [0, 2^24) and dlogits int32");
+        if (a->v[t] < 0 || a->v[t] >= (1LL << 24)) rt_error(HEAD_BWD_RANGE);
+    // On the GPU the kernels check the dlogits while loading them (bit 1 of the flags); errors are
+    // still raised in the CPU's order: a, dlogits, then q.
+    int gpu = rt_gpu_route(T * V * D, GPU_MIN_HEAD);
+    if (!gpu) check_dlogits(dlogits);
     for (int64_t i = 0; i < q->len; i++)
-        if (q->v[i] < -127 || q->v[i] > 127) rt_error("ihead_bwd: activations must be int8");
+        if (q->v[i] < -127 || q->v[i] > 127) {
+            if (gpu) check_dlogits(dlogits);
+            rt_error("ihead_bwd: activations must be int8");
+        }
     igrads_t *g = grads_new(T * D, V * D, 0);
-    if (rt_gpu_route(T * V * D, GPU_MIN_HEAD)) {
+    if (gpu) {
         // dh = sum_r rshr(dl[t][r] scale[r], 16) E[r]  and  dE[r] = sum_t rshr(dl[t][r] a[t], 16) q[t]
         rt_gemm_job jobs[2] = {
             {2, dlogits->v, E->q, E->scale, g->a->v, dlogits->len, V * D, T * D, V, T, D, V, V, 1, D, 1, D},
             {3, dlogits->v, q->v, a->v, g->b->v, dlogits->len, q->len, V * D, T, V, D, T, 1, V, D, 1, D},
         };
-        rt_gemm_gpu(jobs, 2);
-        int64_t n = 0;
-        for (int64_t i = 0; i < T * D; i++) g->a->v[i] = satc(rshr(g->a->v[i], 16), &n);
-        for (int64_t i = 0; i < V * D; i++) g->b->v[i] = rshr(g->b->v[i], 8);
-        sat_count += n;
-        return g;
+        int f = rt_head_bwd_gpu(jobs, 2);  // int32 multiply-adds, exact for terms below 2^37
+        if (f >= 0) {
+            if (f & 2) rt_error(HEAD_BWD_RANGE);
+            if (f & 1) rt_gemm_gpu(jobs, 2);  // wider terms: the int64 kernels
+            int64_t n = 0;
+            for (int64_t i = 0; i < T * D; i++) g->a->v[i] = satc(rshr(g->a->v[i], 16), &n);
+            for (int64_t i = 0; i < V * D; i++) g->b->v[i] = rshr(g->b->v[i], 8);
+            sat_count += n;
+            return g;
+        }
+        check_dlogits(dlogits);  // no GPU after all
     }
     head_job j = {E, q->v, a->v, dlogits->v, T, g->a->v, g->b->v, 0, 1};
     dispatch_queue_t qu = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);

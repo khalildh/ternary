@@ -53,11 +53,18 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   `format("{}", x)`, `split`/`join`; math, files, args/env/exit, random, time are builtins.
 - `rand_int`/`rand_float`/`shuffle` are OS-seeded (differ every run) unless the program calls
   `rand_seed(n)` or runs with `TERN_SEED=n`; `secure_int(lo, hi)` / `secure_bytes(n)` are never seedable.
-- Compiled code can't `print`/`str` a list (print elements). Functions return only via
+- Compiled code can't `print`/`str` a function or `()` (lists / maps / sets print: `["a"]`,
+  `{"k": 1}`, `{1, 2}`). Functions return only via
   `return expr`; every compiled call (to any function) passes at most 8 arguments.
 - `match` must be exhaustive (`_` for ints). `try_recv`/`recv_timeout` results: `r.ok` only as
   `match r.ok { true => r.value, unknown => ..., false => ... }`. Spawned tasks may not
   capture mutable variables or lists (pass them as arguments).
+- Tensors (§31): `tensor[int8, 2]` — dtype and rank static, shape at run time. Dtypes / shapes /
+  ranks are literals: `zeros("int8", [r, c])`, `cast(t, "int64")`, `load_tensor(p, "trit", 2)`.
+  `+ - * /` broadcast (scalar of the element type ok), `@` matmul (integer → int64), int8..int32
+  **saturate**, int64 wraps, integer `/` rounds to nearest (`floordiv` floors, `rshr` rounds half
+  up). Index / slice / transpose / reshape are views (writes show through). Reductions `tsum`
+  `tmax` `tmin` `targmax` are over the last axis. No elementwise comparisons yet.
 - User-defined types (§20), optional annotations `let x: int`, `fn f(n: int) -> str` (§21): `type P = { x: int }`, `type S = A(int) | B`, tuples `(a, b)`;
   records are immutable (`P { x: 1, ..p }`); in patterns Uppercase = constructor, lowercase
   binds. A missing value is `None` (`Option`), errors are `Err(e)` (`Result`), not `unknown`.

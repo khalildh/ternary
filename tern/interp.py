@@ -20,6 +20,7 @@ from . import parser as P
 from . import tasks
 from . import stdlib
 from . import tensors
+from . import tensor as TT
 from . import trainops
 from . import dp
 from . import tvec
@@ -90,6 +91,8 @@ def type_name(v):
         return "fn"
     if isinstance(v, maps.TMap):
         return "set" if v.is_set else "map"
+    if isinstance(v, TT.Tensor):
+        return TT.type_name(v)
     return TYPE_NAMES.get(type(v), type(v).__name__)
 
 
@@ -193,7 +196,7 @@ def builtins(out, argv=(), std=None):
             raise TernError(f"{name}() got {type_name(v)}")
         return v
 
-    return {
+    b = {
         "print": lambda *args: out(" ".join(show(a) for a in args)),
         "tern": lambda x: to_ternary(need("tern", x, int)),
         "sign": lambda x: trit((need("sign", x, int) > 0) - (x < 0)),
@@ -238,7 +241,29 @@ def builtins(out, argv=(), std=None):
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
         **stdlib.builtins(argv, std),  # args, strings, files, math, random, time (tern/stdlib.py)
+        **TT.BUILTINS,  # tensors (tern/tensor.py)
     }
+    return _tensor_overloads(b)
+
+
+def _tensor_overloads(b):
+    """len / abs / sign / min / max also take tensors (elementwise; len is the first dimension)."""
+    def over(name, f):
+        def g(*args):
+            if any(isinstance(a, TT.Tensor) for a in args):
+                try:
+                    return f(*args)
+                except TernError:
+                    raise
+            return old(*args)
+        old = b[name]
+        b[name] = g
+    over("len", TT.length)
+    over("abs", TT.t_abs)
+    over("sign", TT.t_sign)
+    over("min", lambda x, y: TT.t_minmax("min", x, y))
+    over("max", lambda x, y: TT.t_minmax("max", x, y))
+    return b
 
 
 ARRAYS = (list, tensors.IntVector, tensors.FloatVector, tvec.TVec)
@@ -262,6 +287,7 @@ class Interpreter:
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
         self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.rng = self.globals.vars["rand_seed"].__self__  # stdlib.Rng: per-task generators (tern/tasks.py)
         self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
         self.std_loaded = set()
         string_join = self.globals.vars["join"]
@@ -582,6 +608,11 @@ class Interpreter:
         """a[i] = v: same index rules as reading; the element type must match the container."""
         if type(i) is not int:
             raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if isinstance(obj, TT.Tensor):
+            try:
+                return TT.set_(obj, i, v)
+            except TernError as e:
+                raise TernError(e.msg, pos) from None
         if isinstance(obj, tensors.IntVector):
             if type(v) is not int:
                 raise TernError(f"cannot store {type_name(v)} in ints", pos)
@@ -623,6 +654,11 @@ class Interpreter:
         for v in (lo, hi):
             if type(v) is not int:
                 raise TernError(f"slice bounds must be ints, got {type_name(v)}", pos)
+        if isinstance(obj, TT.Tensor):
+            try:
+                return TT.slice_(obj, lo, hi)
+            except TernError as e:
+                raise TernError(e.msg, pos) from None
         if isinstance(obj, str):
             b = obj.encode()
             n = len(b)
@@ -765,6 +801,11 @@ class Interpreter:
     def index(self, obj, i, pos):
         if type(i) is not int:
             raise TernError(f"index must be an int, got {type_name(i)}", pos)
+        if isinstance(obj, TT.Tensor):
+            try:
+                return TT.get(obj, i)
+            except TernError as e:
+                raise TernError(e.msg, pos) from None
         if isinstance(obj, tvec.TVec):
             try:
                 return tvec.get(obj, i)
@@ -787,6 +828,11 @@ class Interpreter:
         return float(v) if isinstance(obj, np.ndarray) else v
 
     def unary(self, op, v, pos):
+        if isinstance(v, TT.Tensor):
+            try:
+                return TT.unary(op, v)
+            except TernError as e:
+                raise TernError(e.msg, pos) from None
         if op == "-" and isinstance(v, (float, tensors.FloatVector)):
             return tensors.FloatVector(-v.data) if isinstance(v, tensors.FloatVector) else -v
         if op == "-" and isinstance(v, numbers.Number):
@@ -803,6 +849,13 @@ class Interpreter:
 
     def binary(self, op, a, b, pos):
         ta, tb = type(a), type(b)
+        if ta is TT.Tensor or tb is TT.Tensor:
+            try:
+                return TT.binary(op, a, b)
+            except TernError as e:
+                raise TernError(e.msg, pos) from None
+        if op == "@":
+            raise TernError(f"'@' between {type_name(a)} and {type_name(b)} (matrix product of tensors)", pos)
         if ta in (tuple, D.Variant, D.RecordVal) or tb in (tuple, D.Variant, D.RecordVal):
             if op not in ("==", "!="):
                 raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
@@ -945,6 +998,9 @@ class Interpreter:
                     return isinstance(v, (D.Variant, D.RecordVal)) and v.tname == name
                 if name == "unit":
                     return v is None
+                if name == "tensor":
+                    d, r = t.args[0].name, t.args[1].name
+                    return TT.fits(v, None if d == "_" else d, int(r) if r.isdigit() else None)
                 if name in D.GROUND or name in D.CONTAINERS or name == "map":
                     return type_name(v) == ANN_NAMES.get(name, name)
         return True  # a type parameter or _

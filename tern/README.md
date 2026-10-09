@@ -223,7 +223,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except 
 
 **Float math.** `sqrt exp log sin cos tan floor ceil round` (float → float), `atan2(y, x)`, `pow(x, y)`, `abs` / `min` / `max` on floats, constants `PI` and `E` (shadowable, like `INT_MAX`). Domain and range errors give the IEEE result instead of raising: `sqrt(-1.0)` and `log(-1.0)` are nan, `log(0.0)` is -inf, `exp(1000.0)` is inf. `round` rounds ties to even (Python's `round`) and returns a float, like `floor` / `ceil`; `int(x)` converts. `min(a, b)` / `max(a, b)` return b only if it is strictly smaller / larger (Python's rule: `min(0.0, -0.0)` is `0.0`). `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` are single instructions in compiled code, hence exact. The others call macOS libm in compiled code; the interpreter uses Python's `math`, which on macOS calls the same libm functions (checked bit for bit in `tests/test_stdlib.py`), and where `math` would raise it calls libm through ctypes. On another platform the transcendental functions could differ in the last ulp.
 
-**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical for the same seed. Until the program calls `rand_seed`, the first draw seeds the state: from `TERN_SEED` (`rand_seed(int(TERN_SEED))`; a decimal int in the tern range, else the runtime error "TERN_SEED='x' is not an integer seed") or, if that is unset or empty, with 256 bits from the OS (`os.urandom` / `arc4random_buf`; compiled, under `pthread_once`). The test suite (`tests/conftest.py`) and the fuzzer set `TERN_SEED=0` so unseeded programs stay differential-testable. `secure_int(lo, hi)` (Python `secrets.randbelow`; C `arc4random_uniform` for ranges up to 2^32, else `arc4random_buf` with rejection) and `secure_bytes(n)` (an `ints` of bytes, like `read_bytes`) are separate and never seeded. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). One generator per program (per `Interpreter` instance).
+**Random numbers.** xoshiro256**, its state seeded with four splitmix64 outputs, implemented in both (`Rng` in `tern/stdlib.py`), so sequences are identical for the same seed. Until the program calls `rand_seed`, the first draw seeds the state: from `TERN_SEED` (`rand_seed(int(TERN_SEED))`; a decimal int in the tern range, else the runtime error "TERN_SEED='x' is not an integer seed") or, if that is unset or empty, with 256 bits from the OS (`os.urandom` / `arc4random_buf`; compiled, under `pthread_once`). The test suite (`tests/conftest.py`) and the fuzzer set `TERN_SEED=0` so unseeded programs stay differential-testable. `secure_int(lo, hi)` (Python `secrets.randbelow`; C `arc4random_uniform` for ranges up to 2^32, else `arc4random_buf` with rejection) and `secure_bytes(n)` (an `ints` of bytes, like `read_bytes`) are separate and never seeded. `rand_seed(n)`; `rand_int(lo, hi)` uniform in `[lo, hi]` inclusive (rejection sampling, no modulo bias; `lo > hi` is an error); `rand_float()` uniform in [0, 1) (top 53 bits); `shuffle(list)` in place, any element type (Fisher-Yates from the end: swap `l[i]` with `l[rand_int(0, i)]`). **One generator per task**: interpreted, `Rng.st` is the running task's `RngState` (the scheduler switches it in `_resume`); compiled, a thread-local pointer to the task's `rng_t` (main: a static one), so threads never share a state. `spawn` derives the child's state as `seed_state(h)` with `h = k * 0x9E3779B97F4A7C15` mixed with the parent's four state words through splitmix64's output function (`k`: the parent's spawn count, 1-based; `derive_state` / `rt_rng_child`), without drawing from the parent, so the parent's sequence, and every single-task program, is unchanged, and a seeded program's output does not depend on scheduling. An unseeded parent counts as holding the root state (TERN_SEED or the OS, computed once per program); a bad TERN_SEED leaves the child unseeded and its first draw reports the error. Considered and rejected: one shared generator under a lock (no race, but the numbers each task gets would depend on thread timing, so seeded programs would not be reproducible and could not match the interpreter); drawing the child's seed from the parent (changes the parent's sequence when it spawns); xoshiro jump() per spawn (O(k) jumps for the k-th child).
 
 **Time.** `clock_ns()` (monotonic ns), `now_unix()` (seconds since 1970, rounded down), `sleep_ms(n)` (a no-op for n ≤ 0).
 
@@ -324,6 +324,101 @@ The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.p
 ### Training loop (float-free)
 
 `examples/train_int.tern` trains the integer model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary errors for every BitLinear's weight gradient and the integer trit update, the integer SR rule (`param_update`, docs/integer_params.md) for embedding / gains / scales (or the earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so `examples/forward_int.tern` generates from it. New builtins: `load_u16`, `u16_len`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec `tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
+
+## Tensors: `tensor[dtype, rank]`
+
+First-class n-d arrays (docs/LANGUAGE.md §31), so model code needs ~25 general operations instead
+of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference semantics, numpy),
+`tern/rt_tensor.c` (compiled runtime), `tern/tensor_types.py` (the checker's type rules, mixed into
+`Checker`, and the lowering, mixed into `CodeGen`), `tests/test_tensors.py`.
+
+- **Types.** The ground type string `"tensor[int8, 2]"`: dtype and rank are static, the shape is a
+  run-time property. Results that depend on an argument's dtype / rank (`reshape`, `@`, reductions,
+  indexing, every binary op) are deferred constraints of kind `"tensor"` (argument types + result,
+  rule name), solved once the arguments are known and copied per instance of a generic function
+  like the other deferred constraints. Arithmetic `a op b` whose operand types are not known yet
+  (e.g. a global read in a function, checked before the main code) is deferred the same way
+  (rule `"arith"`): once one side is known to be a tensor it is a tensor op, otherwise both sides
+  are unified as before (and still undecided at the end, they are). `Checker.determined` keeps a
+  function monomorphic when such a pending result depends only on its environment. There are no
+  traits yet: tensor operators are special-cased in `TensorChecker`; the rules (`tensor_rule`) are
+  per operation and would move onto traits (`Add`, `MatMul` ...) as they are, with the dtype as an
+  associated type.
+- **Dtypes and Q formats.** trit (one int8 per element; packed (p, n) / T-MAC layouts are built
+  only for the kernels and cached), int8 / int16 / int32 saturating, int64 wrapping, qN (N = 1..31,
+  int32 storage, value raw / 2^N; a separate dtype per N rather than an int dtype with a scale
+  annotation, so `q * q` rescales by itself and mixing Q formats is a type error), float32 / float64.
+  Integers are computed in int64 (or __int128 for division) and saturated / wrapped when stored.
+  float32 ops are computed in double and rounded once, which is exactly IEEE float32 for + - * /;
+  float reductions and float `@` round to float32 at every step (`#pragma clang fp contract(off)`:
+  no FMA), matching numpy's float32 ops in the interpreter's sequential loops.
+- **Values.** A `tensor_t` (`rt_tensor.c`): dtype, rank, size, data pointer, buffer, shape and
+  strides (elements), rank ≤ 6. Views (index, slice, transpose, reshape of contiguous data) copy
+  the header and share the data and the `tbuf_t` buffer header, which holds a write version and the
+  packed-trit cache of the last 2-D trit view used in `@` (rebuilt when the view or the version
+  changes). Results are fresh and contiguous, so aliasing is the same in both implementations
+  (numpy views in the interpreter). Everything is GC-allocated (header scanned, payload atomic).
+- **Elementwise engine.** An op is a job over the broadcast output shape: per operand byte strides
+  (0 on broadcast axes); runs along the last axis are converted into int64 / double scratch rows of
+  256, computed, and stored back with the dtype's saturation / wrapping / rounding. Calls above
+  `TERN_PAR_MIN` split into fixed 64K-element chunks across `TERN_THREADS` workers
+  (`rt_kernel_par`); chunk boundaries depend only on the shape. Errors (division by zero, nan in a
+  cast, negative shifts) are checked before the workers start.
+- **Reductions** split across rows only (each row is reduced by one thread in index order), so
+  float sums are the same left fold for every thread count.
+- **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
+  may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
+  (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer
+  products → a threaded int64 loop (operands made dense int64 first when needed); floats → a
+  threaded loop summing over k in order. All give exactly the interpreter's integers / floats.
+  Accelerate's sgemm is not used: its summation order is unspecified, so it would break
+  bit-identity (an opt-in fast float path is future work).
+- **Fusion** (`TensorGen.maybe_fuse`). A tree of at least two elementwise ops (`+ - * / & |`,
+  unary `-` / `rot`, `abs sign min max floordiv clamp rshr shl cast`) whose leaves are any other
+  expressions becomes one program in `.data` (`[n_in, n_ins, input dtypes, {op, dtype, a, b, c,
+  src dtype}...]`). The leaves are evaluated left to right (as unfused) and pushed; `rt_t_fused`
+  checks every op's broadcast in program order, then runs the program over the output in runs of
+  256 elements, applying each op to L1-resident scratch rows with the op's own dtype rounding /
+  saturation, so the bits equal the unfused ops'. It never fails: on a zero divisor, a negative
+  shift, nan into an integer, a broadcast mismatch or an empty result it returns NULL, and the
+  generated code then runs the same ops one by one from the stacked leaves, each call labelled
+  with its own operator's position, so the error (or the empty result) is exactly the unfused
+  one. `TERN_FUSE=0` at compile time disables fusion.
+- **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` (≥ 2^22
+  element-ops) a fused program of integer dtypes without division runs on Metal
+  (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL generated from the program at first use (cached;
+  `long` arithmetic with the same saturation / wrap / rshr helpers), one thread per output
+  element, inputs read in place through their strides (no-copy buffers over the GC pages), a
+  failing element sets a flag and the CPU path takes over. Floats stay on the CPU (Metal's float
+  division and conversions are not guaranteed to round like IEEE / numpy). Matrix products use
+  the existing Metal BitLinear kernels through `TERN_DEVICE` as before.
+- **Measured** (M-series, a shared and busy machine, best of 3-5): a 4-op int64 chain over 4M
+  elements 16 ms unfused → 6 ms fused (CPU, 8 threads) → 5 ms fused on the GPU (int64 multiply
+  is emulated on Apple GPUs, so integer elementwise work gains little there; worth it only when
+  the data is already on the GPU). 768-element add: ~0.3 µs per op. The tensor forward pass
+  (`phase0.check_forward_int_tensor`): 1.8-1.9x the time of the builtin version
+  (`forward_int.tern`: ~1.4 ms vs ~2.8 ms per decode step on a quiet machine; fusion saves ~25%
+  of the tensor version's time). The rest is op granularity: ~1000 small tensor ops per token
+  (each a runtime call, allocation and dispatch) where the builtins do ~15 calls per layer.
+- **Files.** `load_tensor` reads `.npy` (any rank, i1..i8 / u1..u4 / b1 / f4 / f8), `"f.npz#name"`
+  (uncompressed zip entries, the file mmap'd once and kept: model weights load piece by piece)
+  and `.t5` (`"f.t5#name"`); `save_tensor` writes `.npy`.
+
+`examples/forward_int_tensor.tern` is the integer forward pass written with tensors; it produces
+the same logits and tokens as `examples/forward_int.tern` bit for bit
+(`tests/test_tensors.py`; on the 91M model `uv run python -m phase0.check_forward_int_tensor`).
+
+Next. The batched training forward and the integer training step (`train_forward_int.tern`,
+`train_int.tern`) need a few more general ops before they can be written this way: elementwise
+comparisons + `where` (causal masks, saturation counts, sign rules), `scatter_add` / index-add
+(embedding gradients), per-row integer square roots (a vectorized `isqrt`, or a Newton loop with
+`where`), and the counter-based PRNG as a tensor (`rand32(shape, key)`) for the stochastic
+updates. Autodiff (out of scope so far): every tensor op is known to the compiler, so a
+reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
+again a tensor op: `@` → `@` with a transpose, `rshr` → `shl`/`rshr` of the incoming gradient,
+`clamp` → a mask), with integer formats made explicit by the user (gradient Q formats are a
+choice, as in docs/integer_backward.md), which argues for a `grad` that takes per-op format hints
+rather than a fully automatic one.
 
 ## Storage: 5 trits per byte (`.t5`)
 
@@ -523,7 +618,7 @@ Not yet: deadlock detection in compiled code; a thread per task (no pool), so bl
 
 ## Compiled functions are generic
 
-The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show([1])`: print is not defined on list[int]).
+The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show(f)` for a function f: print is not defined on fn(int) -> int).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
 
@@ -608,7 +703,7 @@ fn area(s) {
 - **Exhaustiveness** is checked statically, before the program runs or compiles, by the same code for both (`tern/datatypes.py`, Maranget's usefulness algorithm with a witness): `non-exhaustive match: missing Some(None)`. Guarded arms do not count toward coverage. Trit / logic columns need all three values or a catch-all; integer columns need a catch-all. `let` patterns must be irrefutable (`refutable pattern in let: missing None`). Other static errors: unknown constructors, wrong arity, unknown record fields, a name bound twice in one pattern, patterns of different types in one column (`match patterns mix Option and Result`). The literal-only matches of before keep their parser checks and their code. Because guards are excluded, a match can never fall through at run time; the compiled code still has an error path ("no match arm").
 - A guard is a condition like `if`'s: it must be logic, and `unknown` is the run-time error "condition is unknown; use match to handle it" in both implementations.
 - `==` / `!=` are structural on records, sum values and tuples of the same type, and allowed when every component type supports `==` (int, trit, logic, float, str, tvec, tfloat / rational / decimal, other user types and tuples): so not with list or fn fields (a compile error; a run-time error in the interpreter). `<`, `<=>` ... are not defined on them.
-- `print` shows `Point { x: 1, y: 2 }`, `Some(Rect(1.0, 2.0))`, `None`, `(1, "s", '+')`: strings inside a value are quoted. The compiler rejects printing values that contain lists or functions (as for lists themselves).
+- `print` shows `Point { x: 1, y: 2 }`, `Some(Rect(1.0, 2.0))`, `None`, `(1, "s", '+')`: strings inside a value are quoted. Lists, maps and sets print the same way, nested anywhere (`["a"]`, `{"k": [1]}`, `{1, 2}`): compiled, a list goes through `rt_print_list` and a map / set through `rt_print_entries` (tern/rt.c, the live entries of the std `Map` record in insertion order), each item printed by its type's print helper. The compiler rejects printing values that contain functions or `()`.
 
 **Prelude** (in `tern/datatypes.py`, available to every program; a user definition of the same name wins): `type Option[a] = Some(a) | None`, `type Result[a, e] = Ok(a) | Err(e)`, and `unwrap_or(o, d)`, `is_some`, `is_none`, `map_option(o, f)`, `and_then(o, f)`, `ok_or(o, e)`, `is_ok`, `is_err`, `result_or(r, d)`, `map_result(r, f)`, `map_err(r, f)`, `and_then_result(r, f)`, `ok(r)` (→ Option). A missing value is `None`; `unknown` stays the logic value.
 

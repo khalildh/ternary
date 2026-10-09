@@ -129,6 +129,24 @@ def iloss_seq(logits, targets):
     return Record(loss=ints(lv), lmx=ints(lmx), lsum=ints(S), dlogits=ints(d))
 
 
+def ihead_loss(M, h, targets):
+    """iloss_seq(ihead_seq(M, h), targets), fused (the C runtime keeps the logits on the GPU)."""
+    E = _embed(M)
+    q = _rows("ihead_loss", arr("ihead_loss", h.fields["q"]), E.q.shape[1])
+    a = arr("ihead_loss", h.fields["a"])
+    t = arr("ihead_loss", targets)
+    if len(a) != len(q):
+        raise TernError("ihead_loss: one unit per row expected")
+    if len(t) != len(q):
+        raise TernError("ihead_loss: one target per row expected")
+    if np.abs(q).max(initial=0) > 127:
+        raise TernError("ihead_loss: activations must be int8")
+    if t.min() < 0 or t.max() >= E.q.shape[0]:
+        raise TernError("ihead_loss: target out of range")
+    lv, lmx, S, d = RT.loss(R.ihead(E.q, E.scale, q, a, exact=True), t)
+    return Record(loss=ints(lv), lmx=ints(lmx), lsum=ints(S), dlogits=ints(d.reshape(-1)))
+
+
 def save_ragged(path, rows):
     if not isinstance(path, str) or not isinstance(rows, list):
         raise TernError("save_ragged(path, list of ints)")
@@ -149,5 +167,5 @@ def load_ragged(path):
 
 
 BUILTINS = {f.__name__: f for f in (iembed_seq, inorm_seq, ibitlinear_seq, irope_seq, iattend_seq, iattn_probs,
-                                    ihead_seq, iloss_seq, save_ragged)}
+                                    ihead_seq, iloss_seq, ihead_loss, save_ragged)}
 __all__ = ["BUILTINS", "load_ragged", "Int8Matrix"]

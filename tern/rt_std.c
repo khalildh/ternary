@@ -659,47 +659,91 @@ MATH1(tan)
 MATH2(atan2)
 MATH2(pow)
 
-// ---- random numbers: xoshiro256** seeded by splitmix64 (as tern/stdlib.py's Rng). Until the
-// program calls rand_seed, the first draw seeds the state from the OS (arc4random_buf), or with
-// rand_seed(TERN_SEED) if that environment variable is set. One generator per process, shared
-// by all tasks (unsynchronized, as before). secure_int / secure_bytes use arc4random directly.
+// ---- random numbers: xoshiro256** seeded by splitmix64 (as tern/stdlib.py's Rng). Until a task
+// calls rand_seed, its first draw seeds its state from the default (root) state: rand_seed(TERN_SEED)
+// if that environment variable is set, else the OS (arc4random_buf), computed once per process.
+// secure_int / secure_bytes use arc4random directly.
+//
+// Every task has its own generator (rng_t, found through the thread-local `cur`; the main thread's
+// is main_rng), so tasks on different threads never race on it, and a seeded program draws the
+// same numbers however its tasks are scheduled, as interpreted. rt_spawn derives the new task's
+// state from the spawning task's current state and its spawn count (rt_rng_child: no draw, so the
+// parent's own sequence and a single-task program are unchanged); a parent that has not drawn yet
+// counts as holding the root state. tern/stdlib.py derive_state is the same function.
 
-static uint64_t rng[4];
-static int rng_ready;
-static pthread_once_t rng_once = PTHREAD_ONCE_INIT;
+typedef struct { uint64_t s[4]; int64_t ready, spawns; } rng_t;
+static rng_t main_rng;
+static __thread rng_t *cur;
+static uint64_t root[4];
+static int root_bad;  // TERN_SEED is not an integer: reported at a task's first draw
+static pthread_once_t root_once = PTHREAD_ONCE_INIT;
 
 static uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
 
+static uint64_t rng_mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+static void seed_state(uint64_t *s, uint64_t x) {
+    for (int i = 0; i < 4; i++) s[i] = rng_mix(x += 0x9E3779B97F4A7C15ULL);
+}
+
+static rng_t *rng_cur(void) { return cur ? cur : &main_rng; }
+
 int64_t rt_rand_seed(int64_t n) {
-    uint64_t x = (uint64_t)n;
-    for (int i = 0; i < 4; i++) {
-        uint64_t z = (x += 0x9E3779B97F4A7C15ULL);
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-        rng[i] = z ^ (z >> 31);
-    }
-    rng_ready = 1;
+    rng_t *r = rng_cur();
+    seed_state(r->s, (uint64_t)n);
+    r->ready = 1;
     return 0;
 }
 
-static void rng_default_seed(void) {
-    if (rng_ready) return;  // rand_seed already ran
+static void root_init(void) {
     const char *v = getenv("TERN_SEED");
     if (v && *v) {
         const char *d = v + (*v == '+' || *v == '-');
         int ok = *d != 0 && strlen(d) <= 19;
         for (const char *c = d; ok && *c; c++) ok = *c >= '0' && *c <= '9';
         long long n = ok ? strtoll(v, NULL, 10) : 0;
-        if (!ok || n > INT_MAX_T || n < -INT_MAX_T) FAIL("TERN_SEED='%s' is not an integer seed", v);
-        rt_rand_seed(n);
+        if (!ok || n > INT_MAX_T || n < -INT_MAX_T) root_bad = 1;
+        else seed_state(root, (uint64_t)n);
         return;
     }
-    do arc4random_buf(rng, sizeof rng); while (!(rng[0] | rng[1] | rng[2] | rng[3]));
-    rng_ready = 1;
+    do arc4random_buf(root, sizeof root); while (!(root[0] | root[1] | root[2] | root[3]));
 }
 
+static int root_state(uint64_t *s) {  // 0 if TERN_SEED is bad
+    pthread_once(&root_once, root_init);
+    if (root_bad) return 0;
+    memcpy(s, root, sizeof root);
+    return 1;
+}
+
+static void rng_default_seed(rng_t *r) {
+    if (!root_state(r->s)) FAIL("TERN_SEED='%s' is not an integer seed", getenv("TERN_SEED"));
+    r->ready = 1;
+}
+
+// The state of a task spawned now by the running one (k-th spawn): s[4]; returns 0 (unseeded)
+// only for a bad TERN_SEED, which the task's first draw then reports.
+int64_t rt_rng_child(uint64_t *s) {
+    rng_t *p = rng_cur();
+    uint64_t base[4], h = (uint64_t)++p->spawns * 0x9E3779B97F4A7C15ULL;
+    if (p->ready) memcpy(base, p->s, sizeof base);
+    else if (!root_state(base)) return 0;
+    for (int i = 0; i < 4; i++) h = rng_mix(h ^ base[i]);
+    seed_state(s, h);
+    return 1;
+}
+
+// A task's thread: draw from the state rt_rng_child made (kept by the caller, task_main's frame).
+void rt_rng_enter(void *r) { cur = r; }
+
 static uint64_t next(void) {
-    if (!rng_ready) pthread_once(&rng_once, rng_default_seed);
+    rng_t *r = rng_cur();
+    if (!r->ready) rng_default_seed(r);
+    uint64_t *rng = r->s;
     uint64_t result = rotl(rng[1] * 5, 7) * 9, t = rng[1] << 17;
     rng[2] ^= rng[0];
     rng[3] ^= rng[1];

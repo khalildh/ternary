@@ -26,7 +26,8 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 14 Builtins · 15 Modules · 16 C FFI · 17 Tasks and channels · 18 Parallel loops ·
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
-25 Environment variables · 26 Error messages · 27 Idioms
+25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
+31 Tensors
 
 ---------------------------------------------------------------------------------------------
 
@@ -73,8 +74,9 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 10. **Strings are UTF-8 bytes.** `len(s)` and `s[i]` count **bytes** (`s[i]` is an int
     0..255); `substr` offsets must fall on character boundaries. Build text with `+`, `str(x)`
     and `format("{} = {}", a, b)`. Escapes: `\n \t \r \\ \"` only.
-11. **The compiler cannot `print` (or `str`) a list, a function or `()`**: print elements in a
-    loop. `print(len(l), l[0])` is fine.
+11. **The compiler cannot `print` (or `str`) a function or `()`**, also not inside a list,
+    map or record. Lists, maps and sets print as `[1, 2]`, `{"a": 1}`, `{1, 2}` in both
+    implementations; strings inside any value are quoted (`["a", "b"]`).
 12. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`); `return` before a newline returns nothing. A function
     with a `return expr` must return on every path ("f() reached the end of its body without
@@ -94,8 +96,9 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
     the `}`; `let x = 1` then `x = 1.5` is an error (a new `let x = 1.5` shadowing it is fine).
 17. **No anonymous functions**: define a nested `fn` and pass its name. **Compiled code passes
     at most 8 arguments in every call** (top-level, nested and generic functions, closures,
-    constructors; `extern` declarations take at most 8 in both implementations): a call with
-    more is a compile error (the interpreter allows it). Group arguments in a list or record.
+    constructors, `spawn f(...)`; `extern` declarations take at most 8 in both
+    implementations): a call with more is a compile error (the interpreter allows it). Group
+    arguments in a list or record.
 18. **Channel receives return a three-way result**: `try_recv` / `recv_timeout` give `r` with
     `r.ok` ∈ {true, unknown (no message yet), false (closed)}; the compiler requires
     `match r.ok { ... }` and `r.value` only in its `true` arm (§17).
@@ -191,7 +194,7 @@ or         = and { "|" and } ;
 and        = cmp { "&" cmp } ;
 cmp        = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") sum ] ;   (no chaining)
 sum        = prod { ("+" | "-") prod } ;
-prod       = shift { ("*" | "/" | "%") shift } ;
+prod       = shift { ("*" | "/" | "%" | "@") shift } ;   (@: tensor matrix product, §31)
 shift      = unary { ("<<" | ">>") unary } ;
 unary      = ("-" | "rot") unary | "spawn" postfix | postfix ;     (spawn needs a call)
 postfix    = primary { "(" [ args ] ")" | "[" expr [ ".." expr ] "]" | "." NAME | "?" } ;
@@ -298,6 +301,7 @@ and `extern` declarations and in optional annotations (`let x: int = ...`,
 | `tvec` | `tvec([...])`, `tvec_of(n)` | `<tvec 3:+0->` | packed trit vector, a value (`v[i] = t` rebinds v), §13 |
 | `ints`, `floats` | `ints_zeros(n)`, `floats_zeros(n)`, kernels | `<ints [0, 0, 7] len 3>` | flat int / f64 vectors: `v[i]`, `v[i] = x`, `len`; `floats` also `+ - * /` elementwise with `floats` or a `float` (either side) |
 | `trits` | `load_trits`, `ints_trits` | — | packed trit matrix (model weights), §19 |
+| `tensor[dtype, rank]` | `tensor([...], "int8")`, `zeros("float32", [2, 3])`, `load_tensor` | `<tensor int8 [2]: [1, 2]>` | n-d array; dtype and rank static, shape at run time; `+ - * / @`, views, §31 |
 | `chan[T]`, `task[T]` | `chan()`, `spawn f(x)` | — | §17 |
 | `ptr` | from `extern` functions | — | opaque C pointer, §16 |
 | records, sum types, tuples | `type` declarations, `(a, b)`, `Some(x)` / `None`, `Ok` / `Err` | `Point { x: 1, y: 2 }`, `Some(1)`, `(1, "a")` | immutable, structural `==`, §20 |
@@ -336,7 +340,8 @@ if t == '+' { print("greater") }           # expect: greater
 | `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic | logic (same length) |
 | `<=>` | trit | trit | trit | **error** | trit | trit | error |
 
-Both operands must have the same type. Lists can't be compared (`==` on lists is an error).
+Both operands must have the same type (tensors also take a scalar of their element type, and `@`
+is the tensor matrix product: §31). Lists can't be compared (`==` on lists is an error).
 `floats` vectors support elementwise `+ - * /` with each other or with a `float` scalar on either side. Division by zero is a runtime
 error for every type except `float`, which follows IEEE 754 in both implementations:
 `1.0 / 0.0` is `inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error). Comparisons with
@@ -534,6 +539,18 @@ let sq = map([1, 2, 3, 4], square)
 print(fold(sq, 0, add), map([1, -2], is_pos)[1], map([1.5], square)[0])   # expect: 30 false 2.25
 ```
 
+**Builtins are function values too** when they take a fixed number of arguments: `map(words,
+len)`, `apply(abs, -3)`, `map(xs, str)`. Each use takes every type the builtin takes (compiled:
+a generic wrapper `fn(x) { return len(x) }` per use). Builtins with a variable number of
+arguments or several arities (`print`, `format`, `rational`, `join`) can't be values in compiled
+code ("print can't be used as a function value in compiled code"): define a `fn` that calls them.
+
+```tern
+fn apply(f, x) { return f(x) }
+let m = map_of([("a", 1)])
+print(map(["ab", "c"], len), map([[1], []], len), apply(len, m), map([-2, 3], abs), map([1, 2], str))   # expect: [2, 1] [1, 0] 1 [2, 3] ["1", "2"]
+```
+
 ## 10. Lists
 
 - `[a, b, c]` — elements share one type (compiled). `[]` gets its type from later use.
@@ -572,8 +589,8 @@ strings are NUL-terminated, so they cannot contain NUL bytes.
 - `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
 - `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);
   `substr(s, start, end)` is bytes `[start, end)`, both offsets on character boundaries.
-- `str(x)` — the text `print` writes, for every printable type (not lists / fns / `()` in
-  compiled code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
+- `str(x)` — the text `print` writes, for every printable type (not fns / `()` in compiled
+  code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
   `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors.
 - `split(s, sep)` (Python's `s.split(sep)`; empty sep is an error), `join(list_of_str, sep)`,
   `trim(s)` (ASCII whitespace), `starts_with`, `ends_with`, `contains` (logic),
@@ -693,7 +710,7 @@ shadowed. Model / training builtins are in §19.
 
 | builtin | semantics |
 |---|---|
-| `print(a, ...)` | values joined by one space, newline. Compiled: no lists / fns / `()`; one `print` is one whole line even across tasks |
+| `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
@@ -744,8 +761,31 @@ Like most languages, an unseeded program gets **different numbers on every run**
 seeds the generator from the OS. For a reproducible run, call `rand_seed(n)` (the same `n` gives
 the same sequence in the interpreter and compiled code), or set the environment variable
 `TERN_SEED=n`, which makes the default seed `rand_seed(n)` without changing the code
-(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins). One generator per
-program, shared by its tasks (the order in which tasks draw is up to the scheduler).
+(`TERN_SEED=5 ./prog`; an explicit `rand_seed` in the program still wins).
+
+**Each task has its own generator**, so a seeded program with tasks is reproducible too, with
+the same numbers interpreted and compiled, however the tasks are scheduled (and compiled tasks,
+which are threads, never race on a generator). `spawn` derives the new task's generator from
+the spawning task's *current* state and how many tasks it has spawned so far, without drawing
+from it: the spawner's own numbers don't change, and the k-th task spawned after the same draws
+always gets the same stream. A spawner that hasn't drawn yet counts as holding its default seed
+(`TERN_SEED` or the OS). `rand_seed(n)` in a task reseeds only that task's generator; tasks
+already spawned keep theirs. A program without tasks draws exactly as before.
+
+```tern
+fn roll(n) {
+    let s = 0
+    for i in 0..n { s = s * 7 + rand_int(1, 6) }
+    return s
+}
+rand_seed(3)
+let t1 = spawn roll(5)
+let t2 = spawn roll(5)
+let mine = rand_int(1, 6)              # main's stream: unchanged by the spawns
+let (a, b) = (join(t1), join(t2))
+rand_seed(3)
+print(mine == rand_int(1, 6), a != b)  # expect: true true
+```
 
 **Secure random** (the OS's cryptographic generator, `arc4random` / Python's `secrets`; never
 seedable, so runs always differ): `secure_int(lo, hi)` uniform in `[lo, hi]` inclusive, without
@@ -1004,7 +1044,7 @@ records with fields. Grouped; the linked docs give signatures, formats and error
 | BitLinear products | `matvec(W, x)` (multiplication-free), `matmul(W, X)` / `matmul_t(W, E)` for T vectors back to back; `matmul_cpu`, `matmul_gpu`, `matmul_t_cpu`, `matmul_t_gpu` force a device | `tern/README.md` "Batched products" |
 | float forward | `load_model` (`.embed .norm .n_heads .layers`, layer `.q .k ...` as `{w, scale}`), `row`, `fmatvec`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `rescale`, `rope`, `attend`, `silu`, `argmax`, `save_floats`; `floats` support elementwise `+ - * /` | `examples/forward.tern` |
 | integer decode | `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows` | `docs/integer_spec.md` |
-| batched training forward + tape | `iembed_seq`, `inorm_seq` (→ `{q, a, rms}`), `ibitlinear_seq`, `irope_seq`, `iattend_seq` (→ `{out, mx, sum}`), `iattn_probs`, `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `save_ragged` | `docs/integer_training.md` |
+| batched training forward + tape | `iembed_seq`, `inorm_seq` (→ `{q, a, rms}`), `ibitlinear_seq`, `irope_seq`, `iattend_seq` (→ `{out, mx, sum}`), `iattn_probs`, `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `ihead_loss` (the two fused), `save_ragged` | `docs/integer_training.md` |
 | integer backward | `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd` (gradients as `{a, b, c}`), `iaddc`, `isat_count`, `iqerr8`, `ierr_rescale`, `iqerr3` (→ `{e, s, scale}`) | `docs/integer_backward.md` |
 | BitLinear backward + trit update | `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state(W, seed)`, `trit_update`, `trit_update_fused` (mutate W, return flips), `acc_ints`, `train_stats`, `train_bench` | `docs/integer_update.md` |
 | non-ternary parameters | `pstate`, `param_update` (integer optimizer state and update for embeddings, gains, scales) | `docs/integer_params.md` |
@@ -1158,7 +1198,7 @@ print(pair.0, pair.1, apply_twice(inc, 5), len(empty))   # expect: mean 2.5 7 0
 ```
 
 Type syntax: `int` `trit` `logic` `float` `tfloat` `rational` `decimal` `str` `unit` (or `()`) `tvec`
-`trits` `ints` `floats`, `list[T]`, `map[K, V]`, `set[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
+`trits` `ints` `floats`, `tensor[int8, 2]` (a dtype and a rank, §31), `list[T]`, `map[K, V]`, `set[T]`, `chan[T]`, `task[T]`, tuples `(A, B)`, functions
 `fn(A, B) -> R`, user types `Point`, `Option[int]`, `Result[int, str]`, a type of an imported
 module `geometry.Point` (or `Point` after `from geometry import Point`), and `_` for "infer
 this part" (`list[_]`). Any parameter, the result, and any `let` (also a pattern
@@ -1245,8 +1285,9 @@ caller's map.
   classic trap: `0.1 + 0.2` is not `0.3`; use a scaled int or `str(x)`), `tfloat` / `rational` /
   `decimal`, lists, maps, sets, functions and vectors. The compiler rejects other key types
   statically; the interpreter when such a key is used. Values can be anything.
-- There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
-  (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
+- There is no `m[k]` indexing and no `==` on maps or sets. `print` / `str` / `format` show
+  them in insertion order as `{"a": 1, "b": [2]}` / `{1, 2}` (`{}` when empty; strings inside
+  quoted), nested in lists, records and other maps too, in both implementations.
 - Tasks (§17): a map or set crosses a task boundary (`spawn`
   argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
   tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
@@ -1292,6 +1333,14 @@ print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'))   # expect: 
 let prices = map_new()
 map_set(prices, 1.5, "a")
 # error: map key: float is not hashable
+```
+
+```tern
+type Inv = { owner: str, items: map[str, list[int]] }
+let m = map_of([("a", [1, 2]), ("b", [])])
+let tags = set_of(["x", "y"])
+print(m, tags, set_new(), str(map_new()))   # expect: {"a": [1, 2], "b": []} {"x", "y"} {} {}
+print([tags], Inv { owner: "me", items: m }, format("<{}>", Some(tags)))   # expect: [{"x", "y"}] Inv { owner: "me", items: {"a": [1, 2], "b": []} } <Some({"x", "y"})>
 ```
 
 ## 23. Recoverable errors: Result, Option and `?`
@@ -1578,17 +1627,17 @@ programs):
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print / `str` / `format` a list, map, set, fn or `()` | yes (`[1, 2]`, `{"a": 1}`, `<fn f>`, `()`) | compile error "print is not defined on list[int]" |
+| print / `str` / `format` a fn or `()` (also inside a list, map, ...) | yes (`<fn f>`, `()`) | compile error "print is not defined on fn(int) -> int" |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
+| `print` / `format` / `rational` / `join` as a function value (`apply(print, x)`) | allowed | compile error (other builtins are values in both) |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | any call with more than 8 arguments | allowed | compile error |
-| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack); both then stop with "stack overflow (recursion too deep)" (no position) |
+| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack), twice that in a spawned task (16 MB), a few thousand in a CPU `parallel` body (512 KB worker stacks); both then stop with "stack overflow (recursion too deep)" (no position, exit 1), in a task too |
 | `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
 | tasks | deterministic green threads, deadlock detected | OS threads, a deadlock hangs |
-| `rand_*` called from several tasks | one shared generator, drawn in the scheduler's (reproducible) order | one shared generator, unsynchronized: draws from several threads race; for reproducible output draw in one task and send the values |
 | record field annotations (`type P = { x: int }`) | not checked | checked |
 | `let` / `fn` annotations (§21) | outermost shape, when reached | fully, before running |
 | `?` in a function whose returns don't fit (`return 0`, another error type) | runs | compile error |
@@ -1625,12 +1674,13 @@ gpu parallel for i in 0..4 { v[i] = 1.5 }
 
 ```tern interp
 fn f(x) { return x }
-print([1, 2], ['+'], str([3]), f)   # expect: [1, 2] ['+'] [3] <fn f>
+print([1, 2], ['+'], str([3]), f, [f])   # expect: [1, 2] ['+'] [3] <fn f> [<fn f>]
 ```
 
 ```tern error compiled
-print([1, 2])
-# error: print is not defined on list[int]
+fn f(x) { return x + 1 }
+print([f])
+# error: print is not defined on fn(int) -> int
 ```
 
 ## 27. Environment variables
@@ -1664,7 +1714,8 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
-| `print is not defined on list[int]` / `on unit` | print elements; add `return` |
+| `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
+| `print can't be used as a function value in compiled code` | builtins with a variable number of arguments aren't values: pass a `fn` that calls it (§9) |
 | `stack overflow (recursion too deep)` | recursion tens of thousands deep: use a loop or an explicit stack (a list) |
 | `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |
@@ -2020,3 +2071,126 @@ let m = map_new()
 map_set(m, "a b", 1)              # ... and the std map code doesn't use it
 print(split("a b", " ")[0], map_get_or(m, "a b", 0), contains("a b", " "))   # expect: a b 1 true
 ```
+
+## 31. Tensors
+
+`tensor[dtype, rank]` is an n-dimensional array of one element type, for model code written with
+a few general operations instead of special builtins (`examples/forward_int_tensor.tern` is the
+integer forward pass of `examples/forward_int.tern` this way, bit for bit). The **dtype and the
+rank are static** (part of the type, checked by the compiler); the **shape is checked at run time**.
+Both implementations give identical bits for every operation (`tern/tensor.py` is the reference,
+`tern/rt_tensor.c` the compiled runtime).
+
+**dtypes** and what happens on overflow (integers are computed exactly, then brought back):
+
+| dtype | elements | overflow | `t[i]` gives |
+|---|---|---|---|
+| `trit` | -1 / 0 / +1 (one byte each) | saturates to [-1, 1]; `& \| rot` as on trits | trit |
+| `int8` `int16` `int32` | signed integers | **saturate** to the dtype's range | int |
+| `int64` | signed 64-bit | **wraps** (two's complement) | int (wrapped to 40 trits) |
+| `q1` .. `q31` | fixed point: int32 raw, value = raw / 2^N | saturate; `a * b` = rshr(a·b, N), `a / b` = round(a·2^N / b) | int (raw) |
+| `float32` `float64` | IEEE 754 in that precision (no fused multiply-add) | inf / nan | float |
+
+**Construction, conversion, files.** Dtypes, shapes and ranks are literals (they are part of the type).
+
+| builtin | result |
+|---|---|
+| `tensor(xs, "int8")` | from a list (rank 1), a list of lists (rank 2), ... of int / float / trit |
+| `zeros("float32", [rows, cols])` | zeros; the shape list literal's length is the rank |
+| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_*` flatten row-major |
+| `cast(t, "int16")` | convert: floats round half to even, then every conversion **saturates**; qN ↔ int / qM shifts (rounding half up); nan is an error |
+| `cast_sr(t, "int8", seed, ctr)` | float → integer dtype with **stochastic rounding**: up with probability frac, from the counter-based PRNG (`rnd32(i, key(seed, ctr))`, i the row-major index): reproducible, independent of threads |
+| `load_tensor(path, "int8", 2)` | `.npy`, `"f.npz#name"`, `.t5` / `"f.t5#name"`; integer data must fit the dtype; a 0-d array loads as shape [1] |
+| `save_tensor(path, t)` | `.npy` (trit as int8, qN as its raw int32) |
+
+**Shape and views.** Indexing, slices, `transpose` and `reshape` of contiguous data are **views**
+that share storage (writes through one are seen by the other); every other operation returns a
+new tensor. `t[i]` of a rank-1 tensor is an element, of a higher rank a view of one fewer
+dimension; `t[lo..hi]` slices the first axis; `t[i] = v` assigns an element (rank 1) or a whole
+row (a tensor, broadcast to the row's shape).
+
+| builtin | result |
+|---|---|
+| `shape(t)` (list of int), `len(t)` (first dimension) | |
+| `reshape(t, [a, -1])` | same elements, new shape (one -1 is inferred); a view when t is contiguous, else a copy |
+| `transpose(t)` / `transpose(t, [1, 0, 2])` | reversed / permuted axes (a view) |
+| `contiguous(t)` | a dense copy |
+| `take(table, idx)` | gather rows: shape `shape(idx) + shape(table)[1..]` (lookup tables, embeddings) |
+
+**Elementwise** (shapes **broadcast** from the last axis, numpy rules; a scalar of the element
+type broadcasts and is first cast to the dtype): `+ - * /` (integer `/` rounds to nearest, ties
+toward zero, like ints), unary `-`, `& | rot` (trit), `abs`, `sign`, `min(a, b)`, `max(a, b)`,
+`clamp(t, lo, hi)`, `floordiv(a, b)` (integers, floor), `rshr(t, s)` (integers: (v + 2^(s-1)) >> s,
+round half up; s an int or an integer tensor; s ≥ 64 gives 0), `shl(t, s)` (×2^s, saturating /
+wrapping), `rshr_sr(t, s, seed, ctr)` (stochastic: (v + random s-bit) >> s). `a == b`, `a != b`
+compare whole tensors (same shape and elements) and give logic.
+
+**Reductions** over the last axis (rank r → rank r-1; a rank-1 tensor gives a scalar): `tsum`
+(integer dtypes sum into int64, wrapping), `tmax`, `tmin`, `targmax` (the first maximum, int64).
+The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
+((x0 + x1) + x2) + ... rounded to the dtype at every step; max / min keep the first of equal
+values and replace only on a strict > / < (a nan is skipped unless it is first).
+
+**Matrix product `@`** (precedence of `*`): `(m, k) @ (k, n)`, `(m, k) @ (k)` → `(m)`, `(k) @ (k, n)`,
+`(k) @ (k)` → a scalar, and batched `(..., m, k) @ (..., k, n)` with broadcast batch axes. Integer
+dtypes (trit, int8 ... int64) give **int64** (exact, wrapping); float operands need the same dtype
+and give it, summed over k as a left fold; qN: cast first. It dispatches on dtypes and layout to
+the existing kernels, with identical results: `trit @ int8` runs the table-lookup NEON BitLinear
+kernel (a transposed trit view: the transposed kernel; with `TERN_DEVICE=gpu` / `auto`, large
+batches the Metal kernels), `int8 @ int8` vector products use SDOT, the rest a threaded int64 /
+float loop (every output computed by one thread in the fixed order).
+
+```tern
+let w = tensor([[1, 0, -1], [1, 1, 1]], "trit")
+let x = tensor([3, 4, 5], "int8")
+print(w @ x, shape(w)[1], len(w))      # expect: <tensor int64 [2]: [-2, 12]> 3 2
+let a = tensor([[1, 2, 3], [4, 5, 6]], "int32")
+print(a + tensor([10, 20, 30], "int32"), a * 2 - 1)   # expect: <tensor int32 [2, 3]: [[11, 22, 33], [14, 25, 36]]> <tensor int32 [2, 3]: [[1, 3, 5], [7, 9, 11]]>
+print(tensor([100, -100], "int8") * 2, tensor([9], "int64") / 2, floordiv(tensor([-7], "int64"), 2))   # expect: <tensor int8 [2]: [127, -128]> <tensor int64 [1]: [4]> <tensor int64 [1]: [-4]>
+print(tsum(a), tmax(a[1]), targmax(tensor([2, 7, 7], "int16")))   # expect: <tensor int64 [2]: [6, 15]> 6 1
+let t = transpose(a)                   # a view: writes show through
+t[0][1] = 40
+print(a[1], reshape(a, [3, 2])[2])     # expect: <tensor int32 [3]: [40, 5, 6]> <tensor int32 [2]: [5, 6]>
+let f = cast(tensor([0.5, 1.5, -2.5], "float64"), "int8")
+print(f, rshr(tensor([5, -5], "int64"), 1), cast(tensor([0.75], "float32"), "q8"))   # expect: <tensor int8 [3]: [0, 2, -2]> <tensor int64 [2]: [3, -2]> <tensor q8 [1]: [192]>
+let s = tensor([0.1, 0.2, 0.3], "float32")
+print(tsum(s), s @ s)                  # expect: 0.6000000238418579 0.14000001549720764
+```
+
+Type annotations write the dtype and the rank (`_` for either leaves the whole type inferred).
+Operations whose result depends on an argument's dtype or rank are checked once the argument's
+type is known, so generic functions work on tensors too:
+
+```tern
+fn sat(t: tensor[int64, _], bits: int) -> tensor[int64, _] {   # clamp to the signed bits-bit range
+    let m = 1
+    let i = 1
+    while i < bits { m = m * 2; i = i + 1 }
+    return clamp(t, -m, m - 1)
+}
+fn scale(t, k) { return t * k }      # one definition, used at two types below
+let v: tensor[int64, 1] = tensor([300, -300, 5], "int64")
+print(sat(v, 8), scale(v, 2)[0], scale(3, 4))   # expect: <tensor int64 [3]: [127, -128, 5]> 600 12
+```
+
+```tern error
+let a = tensor([1, 2], "int8") + tensor([1.0, 2.0], "float32")
+# error: dtypes differ
+```
+
+```tern error compiled
+let d = "int8"
+let y = zeros(d, [2])
+# error: the dtype must be a string literal
+```
+
+**Fusion and devices** (compiled code; no change in results). An expression of several
+elementwise operations, e.g. `clamp(rshr(a * b + c, 16), lo, hi)`, compiles to **one pass** over
+the data with no intermediate tensors (`TERN_FUSE=0` at compile time turns this off, to compare).
+With `TERN_DEVICE=gpu` a fused integer expression of at least `TERN_GPU_FUSED_MIN` elements
+(default 4096) runs as one Metal kernel, `auto` picks the GPU for large ones; integer results
+are identical on every device, float ones always run on the CPU. Errors (a zero divisor, shapes
+that do not broadcast) are reported at the operator that fails, as without fusion.
+
+Limits (for now): ranks 1 to 6; no elementwise comparisons / `where`, no concatenation (write
+into a view of a `zeros` result instead), no tensors in `parallel for` bodies or across tasks.

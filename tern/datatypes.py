@@ -50,8 +50,10 @@ PRELUDE_FILE = "<prelude>"  # the file name prelude positions carry (errors in i
 
 
 def library_pos(pos):
-    """Is pos in the prelude or a std module (tern/std)? Errors there are reported at the user's call."""
-    return len(pos) > 2 and (pos[2] == PRELUDE_FILE or str(pos[2]).startswith("tern/std/"))
+    """Is pos in the prelude or a std module (tern/std), or the call inside a builtin's function value
+    (compiler.builtin_values: (line, col, file, "builtin value"))? Errors there are reported at the
+    user's call."""
+    return len(pos) > 3 or len(pos) > 2 and (pos[2] == PRELUDE_FILE or str(pos[2]).startswith("tern/std/"))
 
 
 def short(name):
@@ -118,6 +120,19 @@ class TypeEnv:
             case P.TyFn(params=ps, ret=ret):
                 for i in [*ps, ret]:
                     self.check_type(i, params, annotation)
+            case P.TyName(name="tensor", args=args, pos=pos):
+                from .tensor import MAX_RANK, is_dtype
+                if len(args) != 2:
+                    raise TernError(f"type tensor takes 2 type arguments (a dtype and a rank), got {len(args)}", pos)
+                d, r = args
+                if not (isinstance(d, P.TyName) and not d.args and (is_dtype(d.name) or d.name == "_")):
+                    raise TernError(f"tensor dtype must be trit, int8, int16, int32, int64, q1..q31, float32 or "
+                                    f"float64, got {P.show_ty(d)}", d.pos)
+                if not (isinstance(r, P.TyName) and not r.args and (r.name.isdigit() and 1 <= int(r.name) <= MAX_RANK
+                                                                    or r.name == "_")):
+                    raise TernError(f"tensor rank must be 1..{MAX_RANK}, got {P.show_ty(r)}", r.pos)
+            case P.TyName(name=name, args=args, pos=pos) if name.isdigit():
+                raise TernError(f"{name} is not a type (a number is only a tensor's rank)", pos)
             case P.TyName(name=name, args=args, pos=pos):
                 for a in args:
                     self.check_type(a, params, annotation)

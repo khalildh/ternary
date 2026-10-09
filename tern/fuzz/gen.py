@@ -61,12 +61,14 @@ ORDERED = {"int", "float", "trit", "str", "tfloat", "rational", "decimal"}
 
 def is_printable(t):
     if isinstance(t, tuple):
-        if t[0] in ("list", "fn", "map", "set"):
+        if t[0] == "fn":
             return False
         if t[0] == "tvec":
             return True
         if t[0] == "tup":
             return all(is_printable(x) for x in t[1])
+        if t[0] == "map":  # lists, maps and sets print as [a], {k: v}, {k} (with printable items)
+            return is_printable(t[1]) and is_printable(t[2])
         return is_printable(t[1])
     return True
 

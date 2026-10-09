@@ -48,7 +48,7 @@ from phase0 import optim
 from phase0.data import DATA_DIR, TokenStream
 from phase0.model import PRESETS, ModelConfig, loss_fn
 from phase0.train import RUNS_DIR, FlipTracker, evaluate, peak_memory_gb
-from phase2.fused import LatentFreeState, fuse, make_model
+from phase2.fused import ROUNDINGS, LatentFreeState, fuse, make_model, round_levels
 
 RULES = ("sr", "ef", "lion", "adamw")
 TRIT_BITS = math.log2(243) / 5
@@ -90,6 +90,12 @@ class IntParam:
             st["P"] = mx.round(v / self.unit).astype(mx.int32)
             nrm = 1
         st["r2"] = mx.zeros((nrm,), mx.float32)
+        self.rounding = getattr(args, "rounding", "sr")
+        if self.rounding != "sr":
+            assert rule == "sr", "--rounding applies to the sr rule (docs/rounding.md)"
+        if self.rounding == "rtn-ef":
+            st["res"] = mx.zeros(v.shape, mx.float32)  # rounding remainder, in units of the LSB
+        st["n_same"] = mx.zeros((), mx.float32)  # elements whose update rounded to zero
         if rule in ("ef", "lion"):
             st["A"] = mx.zeros(v.shape, mx.int8)  # 2-trit accumulator / momentum, -4..4
         st["n_clip"] = mx.zeros((), mx.float32)  # values clipped at the integer range
@@ -115,8 +121,14 @@ class IntParam:
         unit = self.unit_of()
         wd = a.wd if self.kind == "embed" else 0.0
         decay = lr * wd * P  # real lr·wd·value, in units
-        if self.rule == "sr":
+        if self.rule == "sr" and self.rounding == "sr":
             P = P - sr(lr * gn / unit + decay)
+        elif self.rule == "sr":  # rounding study: deterministic variants of the same step
+            d, res = round_levels(-(lr * gn / unit + decay), self.rounding, st.get("res"),
+                                  getattr(a, "param_res_bits", 0))
+            if res is not None:
+                st["res"] = res
+            P = P + d
         elif self.rule == "ef":
             u = (1 - a.ef_gamma) * st["A"].astype(mx.float32) + 2 * (lr * gn / unit + decay)
             d = mx.where(u > 2, 1.0, mx.where(u < -2, -1.0, 0.0))
@@ -128,6 +140,7 @@ class IntParam:
             direction = mx.sign(a.beta1 * m + (1 - a.beta1) * gn)
             P = P - sr(lr * a.lion_mult * direction / unit + decay)
             st["A"] = mx.clip(sr((a.beta2 * m + (1 - a.beta2) * gn) / q), -4, 4).astype(mx.int8)
+        st["n_same"] = st["n_same"] + mx.sum(P == st["P"].astype(mx.float32))
         if self.kind == "embed":
             P = self._renorm(P)
         clipped = mx.abs(P) > self.qmax
@@ -139,7 +152,15 @@ class IntParam:
         rmax = mx.max(mx.abs(P), axis=1)
         up = rmax > self.qmax
         down = (rmax < self.qmax / 4) & (rmax > 0) & ~up
-        P = mx.where(up[:, None], sr(P / 2), mx.where(down[:, None], P * 2, P))
+        if self.rounding == "sr":
+            half = sr(P / 2)
+        elif self.rounding == "rtn-ef":  # (P + res)·e = (P + res)/2 · 2e: round that, keep the remainder
+            half, res = round_levels((P + st["res"]) / 2 - st["res"], "rtn-ef", st["res"],
+                                     getattr(self.args, "param_res_bits", 0))
+            st["res"] = mx.where(up[:, None], res, mx.where(down[:, None], st["res"] * 2, st["res"]))
+        else:
+            half, _ = round_levels(P / 2, self.rounding)
+        P = mx.where(up[:, None], half, mx.where(down[:, None], P * 2, P))
         st["e"] = mx.where(up, st["e"] * 2, mx.where(down, st["e"] / 2, st["e"]))
         st["n_up"] = st["n_up"] + mx.sum(up)
         st["n_down"] = st["n_down"] + mx.sum(down)
@@ -155,6 +176,8 @@ class IntParam:
         b += self.st["r2"].size * 8
         if self.rule in ("ef", "lion"):
             b += n * TRIT2_BITS / 8
+        if self.rounding == "rtn-ef":
+            b += n * (getattr(self.args, "param_res_bits", 0) or 32) / 8
         return b
 
     def stored_bytes(self):
@@ -197,7 +220,8 @@ class ExactParam:
 def setup(model, args, total, warmup):
     gamma = optim.cosine(args.gamma, total, warmup)
     lr_sched = optim.cosine(args.lr, total, warmup)
-    lf = LatentFreeState(model, "trit2", gamma, args.tau, args.beta)
+    lf = LatentFreeState(model, "trit2", gamma, args.tau, args.beta, getattr(args, "acc_rounding", "sr"),
+                         getattr(args, "res_bits", 0))
     ctx = fuse(model, lf)
     trit_set = {f"{n}.weight" for n in lf.names}
     floats = [(k, v) for k, v in tree_flatten(model.trainable_parameters()) if k not in trit_set]
@@ -220,7 +244,7 @@ def setup(model, args, total, warmup):
 
     model.update(tree_unflatten(dequant()))  # the model starts from the quantized values
     int_state = {k: ip.st for k, ip in ints.items()}
-    state = [model.state, opt.state, int_state, lf.acc, lf.g2, mx.random.state]
+    state = [model.state, opt.state, int_state, lf.acc, lf.g2, mx.random.state, *lf.state()]
 
     def loss_f(fparams, x, y):
         model.update(fparams)
@@ -250,6 +274,7 @@ def setup(model, args, total, warmup):
             trit, lf.acc[n], lf.g2[n] = ctx["new"][n]
             new_trits.append((f"{n}.weight", trit))
         model.update(tree_unflatten(new_trits))
+        lf.commit()
         return loss, [gf[k] for k in exact]
 
     if not exact:
@@ -269,8 +294,11 @@ def setup(model, args, total, warmup):
 
 
 def stats(ints):
-    out = {"nan": 0}
+    out = {"nan": 0, "same_embed": 0.0, "size_embed": 0, "same_small": 0.0, "size_small": 0}
     for k, ip in ints.items():
+        g = "embed" if ip.kind == "embed" else "small"
+        out[f"same_{g}"] += ip.st["n_same"].item()
+        out[f"size_{g}"] += ip.st["P"].size
         for s in ("n_clip", "n_up", "n_down"):
             out[s] = out.get(s, 0) + int(ip.st[s].item())
         out["nan"] += int(mx.sum(mx.isnan(ip.real())).item())
@@ -297,6 +325,13 @@ def main():
     p.add_argument("--mom-q", type=float, default=0.5, help="lion: momentum level size in ĝ units")
     p.add_argument("--beta1", type=float, default=0.9)
     p.add_argument("--beta2", type=float, default=0.99)
+    p.add_argument("--rounding", default="sr", choices=ROUNDINGS,
+                   help="sr rule: rounding of the update to the integer grid (docs/rounding.md)")
+    p.add_argument("--param-res-bits", type=int, default=0,
+                   help="--rounding rtn-ef: store the residual in steps of 2^-bits LSB (0: float32)")
+    p.add_argument("--acc-rounding", default="sr", choices=ROUNDINGS,
+                   help="rounding of the trit accumulator (docs/rounding.md)")
+    p.add_argument("--res-bits", type=int, default=0, help="--acc-rounding rtn-ef: residual bits (0: float32)")
     p.add_argument("--exact", action="store_true",
                    help="drive the sr / lion tensors with the exact integer reference (tern/intref_params.py)")
     p.add_argument("--gamma", type=float, default=3e-3)
@@ -339,17 +374,31 @@ def main():
           f"/int{args.embed_bits}/{args.embed_norm}, small={args.small_rule}, {total} steps")
 
     train_time, tokens, nonfinite = 0.0, 0, False
+    last = dict(step=0, embed=0.0, small=0.0, acc=0.0)
+
+    def same_fracs(step, s):
+        """Fractions of element updates since the last record that rounded to zero (value unchanged)."""
+        n = max(step - last["step"], 1)
+        acc = sum(v.item() for v in lf.nsame.values())
+        out = dict(acc_same_frac=(acc - last["acc"]) / (n_ternary * n))
+        for g in ("embed", "small"):
+            out[f"{g}_same_frac"] = (s[f"same_{g}"] - last[g]) / max(s[f"size_{g}"] * n, 1)
+            last[g] = s[f"same_{g}"]
+        last.update(step=step, acc=acc)
+        return out
 
     def record(step):
         val_loss = evaluate(model, val, args)
         s = stats(ints)
         fl = flips.update()
         row = dict(step=step, tokens=tokens, train_time_s=round(train_time, 2), val_loss=val_loss,
-                   flip_rate=fl["flip_rate"], zero_frac=fl["zero_frac"], **s)
+                   flip_rate=fl["flip_rate"], zero_frac=fl["zero_frac"], **same_fracs(step, s), **s)
         log.write(json.dumps(row) + "\n")
         log.flush()
         print(f"step {step:5d} | val {val_loss:.4f} | {train_time / 60:.1f} min | clip {s.get('n_clip', 0)} "
-              f"up {s.get('n_up', 0)} down {s.get('n_down', 0)} nan {s['nan']}", flush=True)
+              f"up {s.get('n_up', 0)} down {s.get('n_down', 0)} nan {s['nan']} | flips {fl['flip_rate']:.4%} "
+              f"same acc {row['acc_same_frac']:.1%} embed {row['embed_same_frac']:.1%} "
+              f"small {row['small_same_frac']:.1%}", flush=True)
         return val_loss, s
 
     record(0)
@@ -382,6 +431,7 @@ def main():
                      for ep in exact.values())
     summary = dict(
         run=args.name, embed_rule=args.embed_rule, small_rule=args.small_rule, embed_bits=args.embed_bits,
+        rounding=args.rounding, acc_rounding=args.acc_rounding,
         embed_norm=args.embed_norm, n_params=n_params, n_nonternary=n_float, steps=step, tokens=tokens,
         final_val_loss=final_val, nonfinite_loss=nonfinite, train_time_h=train_time / 3600,
         peak_mem_gb=peak_memory_gb(), stability=s,

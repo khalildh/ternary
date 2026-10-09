@@ -24,7 +24,7 @@ from phase0 import optim
 from phase0.data import DATA_DIR, TokenStream
 from phase0.model import PRESETS, ModelConfig
 from phase0.train import RUNS_DIR, FlipTracker, evaluate, peak_memory_gb
-from phase2.fused import FORMATS, make_model, setup
+from phase2.fused import FORMATS, ROUNDINGS, make_model, setup
 
 BITS = {"fp32": 32, "int8": 8, "int4": 4, "trit2": math.log2(9), "trit1": math.log2(3)}
 TRIT_BITS = math.log2(243) / 5  # 1.585: 5 trits per byte
@@ -45,6 +45,10 @@ def main():
                    help="ternarize e and x before the dW outer product (docs/dw_variants.md)")
     p.add_argument("--dw-every", type=int, default=1,
                    help="update each layer's trits every k steps, staggered (docs/dw_variants.md)")
+    p.add_argument("--acc-rounding", default="sr", choices=ROUNDINGS,
+                   help="rounding of the trit accumulator to its levels (docs/rounding.md)")
+    p.add_argument("--res-bits", type=int, default=0,
+                   help="rtn-ef: store the residual in steps of 2^-bits of a level (0: float32)")
     p.add_argument("--gamma", type=float, default=3e-3)
     p.add_argument("--tau", type=float, default=0.05)
     p.add_argument("--beta", type=float, default=0.99)
@@ -78,7 +82,8 @@ def main():
     train_step, state, lf, opt = setup(
         model, acc=args.acc, gamma=optim.cosine(args.gamma, total, warmup), tau=args.tau, beta=args.beta,
         lr=optim.cosine(args.lr, total, warmup), wd=args.wd, err_dw=args.err_dw, err_dx=args.err_dx,
-        dw_frac=args.dw_frac, dw_tern=args.dw_tern, dw_every=args.dw_every, **MODES[args.mode])
+        dw_frac=args.dw_frac, dw_tern=args.dw_tern, dw_every=args.dw_every, rounding=args.acc_rounding,
+        res_bits=args.res_bits, **MODES[args.mode])
     mx.eval(state)
     step_count = mx.zeros((), mx.float32)
     rng = np.random.default_rng(args.seed)
@@ -112,15 +117,24 @@ def main():
           f"mode={args.mode}, err_dw={args.err_dw}, err_dx={args.err_dx}, {total} steps")
 
     train_time, tokens = 0.0, 0
+    last = dict(step=0, same=0.0)
+
+    def acc_same_frac(step):
+        """Fraction of accumulator updates since the last record whose rounded level did not change."""
+        same = sum(v.item() for v in lf.nsame.values())
+        frac = (same - last["same"]) / max(n_ternary * (step - last["step"]), 1)
+        last.update(step=step, same=same)
+        return frac
 
     def record(step):
         val_loss = evaluate(model, val, args)
         row = dict(step=step, tokens=tokens, train_time_s=round(train_time, 2), val_loss=val_loss,
-                   val_ppl=math.exp(val_loss), peak_mem_gb=round(peak_memory_gb(), 3), **flips.update())
+                   val_ppl=math.exp(val_loss), peak_mem_gb=round(peak_memory_gb(), 3),
+                   acc_same_frac=acc_same_frac(step), **flips.update())
         log.write(json.dumps(row) + "\n")
         log.flush()
         print(f"step {step:5d} | val {val_loss:.4f} (ppl {row['val_ppl']:.2f}) | {train_time / 60:.1f} min "
-              f"| flips {row['flip_rate']:.4%} zeros {row['zero_frac']:.1%}")
+              f"| flips {row['flip_rate']:.4%} zeros {row['zero_frac']:.1%} acc same {row['acc_same_frac']:.1%}")
         return val_loss
 
     record(0)
@@ -142,12 +156,13 @@ def main():
     trit_paths = {f"{n}.weight" for n in lf.names}
     float_bytes = sum(v.nbytes for k, v in tree_flatten(model.trainable_parameters()) if k not in trit_paths)
     trit_bytes = sum(w.nbytes for w in model.ternary_weights().values())
-    acc_bytes = sum(a.nbytes for a in lf.acc.values())
+    acc_bytes = sum(a.nbytes for a in lf.acc.values()) + sum(r.nbytes for r in lf.res.values())
     opt_bytes = optim.state_bytes(opt)
     n_float = n_params - n_ternary
-    ideal_ternary = n_ternary * (TRIT_BITS + BITS[args.acc]) / 8
+    res_bits = (args.res_bits or 32) if args.acc_rounding == "rtn-ef" else 0
+    ideal_ternary = n_ternary * (TRIT_BITS + BITS[args.acc] + res_bits) / 8
     summary = dict(
-        run=args.name, mode=args.mode, acc=args.acc, err_dw=args.err_dw, err_dx=args.err_dx, n_params=n_params, n_ternary_params=n_ternary, steps=step,
+        run=args.name, mode=args.mode, acc=args.acc, acc_rounding=args.acc_rounding, res_bits=args.res_bits, err_dw=args.err_dw, err_dx=args.err_dx, n_params=n_params, n_ternary_params=n_ternary, steps=step,
         tokens=tokens, final_val_loss=final_val, final_val_ppl=math.exp(final_val), train_time_h=train_time / 3600,
         tokens_per_s=tokens / train_time, peak_mem_gb=peak_memory_gb(),
         bytes_per_param=dict(

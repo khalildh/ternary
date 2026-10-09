@@ -1,0 +1,862 @@
+"""First-class tensors (`tensor[dtype, rank]`): the interpreter's reference semantics.
+
+tern/rt_tensor.c implements the same operations for compiled code, bit for bit; this file is
+the spec (docs/LANGUAGE.md "Tensors" is the prose version). A Tensor wraps a numpy array (which
+may be a view: indexing, slices, transpose and reshape of contiguous data share storage, as in
+the C runtime) and its tern dtype name.
+
+dtypes and overflow (integers are computed exactly in int64, then brought back to the dtype):
+  trit                -1 / 0 / +1, one int8 per element; saturating (+ - * clamp to [-1, 1]);
+                      & | rot as on trits
+  int8 int16 int32    saturating: results clamp to the dtype's range
+  int64               wrapping (two's complement), like C / numpy
+  qN (N = 1..31)      fixed point: int32 storage, value = raw / 2^N, saturating;
+                      a * b = sat32(rshr(a b, N)), a / b = sat32(round(a 2^N / b))
+  float32 float64     IEEE 754 in that precision (no fused multiply-add)
+Integer `/` rounds to nearest, ties toward zero (as tern ints); floordiv floors.
+A scalar operand is first cast to the tensor's dtype (cast rules below), then broadcast.
+
+Fixed evaluation orders (results never depend on the thread count): float sums and float
+matmul are left folds over the reduced index ((x0 + x1) + x2 ...); integer sums wrap mod 2^64
+so any order gives the same bits; max / min / argmax keep the first of equal values and only
+replace on a strict > / < (so NaN is skipped unless it is first).
+"""
+
+import zipfile
+from functools import lru_cache
+
+import numpy as np
+
+from . import storage
+from .runtime import Trit, TernError, trit, truth, wrap
+
+I64 = np.int64
+FLOATS = ("float32", "float64")
+INTS = ("trit", "int8", "int16", "int32", "int64")
+NP = {"trit": np.int8, "int8": np.int8, "int16": np.int16, "int32": np.int32, "int64": np.int64,
+      "float32": np.float32, "float64": np.float64}
+RANGE = {"trit": (-1, 1), "int8": (-128, 127), "int16": (-32768, 32767), "int32": (-(1 << 31), (1 << 31) - 1),
+         "int64": (-(1 << 63), (1 << 63) - 1)}
+MAX_RANK = 6
+SHOW_MAX = 64  # elements printed; larger tensors print their dtype and shape only
+# dtype codes shared with tern/rt_tensor.c and the compiler (qN is 32 + N)
+CODES = {"trit": 0, "int8": 1, "int16": 2, "int32": 3, "int64": 4, "float32": 5, "float64": 6}
+
+
+def qbits(dtype):
+    """N for a qN dtype, else None."""
+    if dtype[:1] == "q" and dtype[1:].isdigit() and 1 <= int(dtype[1:]) <= 31 and str(int(dtype[1:])) == dtype[1:]:
+        return int(dtype[1:])
+    return None
+
+
+def is_dtype(d):
+    return d in NP or qbits(d) is not None
+
+
+def code(d):
+    return CODES[d] if d in CODES else 32 + qbits(d)
+
+
+def np_dtype(d):
+    return NP.get(d, np.int32)
+
+
+def is_float(d):
+    return d in FLOATS
+
+
+def int_like(d):
+    return not is_float(d)
+
+
+def rng(d):
+    return RANGE.get(d, RANGE["int32"])
+
+
+def check_dtype(d, what):
+    if not isinstance(d, str) or not is_dtype(d):
+        raise TernError(f"{what}: unknown dtype {d!r} (trit, int8, int16, int32, int64, q1..q31, float32, float64)")
+    return d
+
+
+class Tensor:
+    __slots__ = ("a", "dtype")
+
+    def __init__(self, a, dtype):
+        self.a, self.dtype = a, dtype
+
+    @property
+    def rank(self):
+        return self.a.ndim
+
+    def __str__(self):
+        shape = "[" + ", ".join(str(n) for n in self.a.shape) + "]"
+        if self.a.size > SHOW_MAX:
+            return f"<tensor {self.dtype} {shape}>"
+        return f"<tensor {self.dtype} {shape}: {_show(self.a, self.dtype)}>"
+
+    __repr__ = __str__
+
+
+def type_name(t):
+    return f"tensor[{t.dtype}, {t.rank}]"
+
+
+def _show(a, dtype):
+    if a.ndim == 0:
+        return repr(float(a)) if is_float(dtype) else str(int(a))
+    return "[" + ", ".join(_show(x, dtype) for x in a) + "]"
+
+
+def _need(x, what):
+    if not isinstance(x, Tensor):
+        from .interp import type_name as tn
+        raise TernError(f"{what} needs a tensor, got {tn(x)}")
+    return x
+
+
+def _need_int(x, what):
+    if type(x) is not int:
+        from .interp import type_name as tn
+        raise TernError(f"{what} needs an int, got {tn(x)}")
+    return x
+
+
+def _fresh(values, dtype):
+    """A new contiguous tensor holding int64 / float values already in the dtype's range."""
+    return Tensor(np.ascontiguousarray(np.asarray(values).astype(np_dtype(dtype))), dtype)
+
+
+# ------------------------------------------------------------------ integer helpers
+
+
+def _sat(v, dtype):
+    """int64 values (or Python ints in an object array) brought into dtype: clamp or wrap."""
+    if dtype == "int64":
+        if v.dtype == object:
+            return np.array([((int(x) + (1 << 63)) % (1 << 64)) - (1 << 63) for x in v.ravel()], dtype=I64).reshape(v.shape)
+        return v.astype(I64)
+    lo, hi = rng(dtype)
+    if v.dtype == object:
+        return np.array([min(max(int(x), lo), hi) for x in v.ravel()], dtype=I64).reshape(v.shape)
+    return np.clip(v, lo, hi)
+
+
+def rshr_raw(v, s):
+    """Round-half-up arithmetic right shift (v + 2^(s-1)) >> s of int64 v, computed without
+    overflow; s = 0 is v, s >= 64 is 0. s must be >= 0."""
+    v = np.asarray(v, dtype=I64)
+    s = np.asarray(s, dtype=I64)
+    if s.size and s.min() < 0:
+        raise TernError(f"rshr: negative shift {int(s.min())}")
+    sc = np.minimum(s, 63)
+    out = (v >> sc) + ((v >> np.maximum(sc - 1, 0)) & 1)
+    out = np.where(s == 0, v, out)
+    return np.where(s >= 64, 0, out).astype(I64)
+
+
+def _shl_raw(v, s, dtype):
+    v = np.asarray(v, dtype=I64)
+    s = np.asarray(s, dtype=I64)
+    if s.size and s.min() < 0:
+        raise TernError(f"shl: negative shift {int(s.min())}")
+    if dtype == "int64":
+        out = np.left_shift(v, np.minimum(s, 63))
+        return np.where(s >= 64, 0, out).astype(I64)
+    sc = np.minimum(s, 32)  # |v| < 2^31, so v << 32 still fits int64
+    return _sat(np.left_shift(v, sc), dtype)
+
+
+def _bdiv(a, b):
+    """Round-to-nearest (ties toward zero) quotient of Python ints."""
+    if b == 0:
+        raise TernError("division by zero")
+    q, r = divmod(abs(a), abs(b))
+    if 2 * r > abs(b):
+        q += 1
+    return q if (a < 0) == (b < 0) else -q
+
+
+def _fdiv(a, b):
+    if b == 0:
+        raise TernError("division by zero")
+    return a // b
+
+
+def _objmap(f, a, b):
+    a, b = np.broadcast_arrays(np.asarray(a, dtype=I64), np.asarray(b, dtype=I64))
+    out = np.empty(a.shape, dtype=object)
+    for i, (x, y) in enumerate(zip(a.ravel().tolist(), b.ravel().tolist())):
+        out.flat[i] = f(x, y)
+    return out
+
+
+# ------------------------------------------------------------------ casts
+
+
+def cast_array(a, src, dst):
+    """Values of array a (dtype src) converted to dst: integers saturate (int64 wraps only in
+    arithmetic, a cast into int64 saturates from floats), floats round half to even, qN
+    conversions shift by the difference of fraction bits (right shifts round half up)."""
+    if src == dst:
+        return a.copy()
+    if is_float(src):
+        x = a.astype(np.float64)
+        if is_float(dst):
+            return x.astype(np_dtype(dst))
+        if np.isnan(x).any():
+            raise TernError("cast: cannot convert nan to an integer dtype")
+        n = qbits(dst) or 0
+        y = np.rint(x * (2.0 ** n))
+        lo, hi = rng(dst)
+        big = y >= 9.223372036854775808e18
+        small = y <= -9.223372036854775808e18
+        mid = np.where(big | small, 0.0, y).astype(I64)
+        v = np.where(big, hi, np.where(small, lo, np.clip(mid, lo, hi)))
+        return v.astype(np_dtype(dst))
+    v = a.astype(I64)
+    ns = qbits(src) or 0
+    if is_float(dst):
+        x = v.astype(np.float64) * (2.0 ** -ns) if ns else v
+        return x.astype(np_dtype(dst))
+    nd = qbits(dst) or 0
+    if nd > ns:  # into a qN (int32): saturating, so clamping first changes nothing
+        v = _shl_raw(np.clip(v, *RANGE["int32"]), nd - ns, dst)
+    elif nd < ns:
+        v = rshr_raw(v, ns - nd)
+    lo, hi = rng(dst)
+    return np.clip(v, lo, hi).astype(np_dtype(dst))
+
+
+def scalar_array(x, dtype, what):
+    """A tern scalar as a 0-d array of dtype (the cast rules)."""
+    if isinstance(x, Trit):
+        x = x.v
+    if type(x) is float:
+        if not is_float(dtype):
+            if np.isnan(x):
+                raise TernError(f"{what}: cannot convert nan to {dtype}")
+            return cast_array(np.array(x), "float64", dtype)
+        return np.array(x, dtype=np_dtype(dtype))
+    if type(x) is int:
+        if is_float(dtype):
+            return np.array(x, dtype=I64).astype(np_dtype(dtype))
+        n = qbits(dtype) or 0
+        lo, hi = rng(dtype)
+        return np.array(min(max(x * (1 << n), lo), hi), dtype=np_dtype(dtype))
+    from .interp import type_name as tn
+    raise TernError(f"{what} between a {dtype} tensor and {tn(x)}")
+
+
+def _operand(x, dtype, what):
+    if isinstance(x, Tensor):
+        if x.dtype != dtype:
+            raise TernError(f"{what} between tensor[{dtype}, _] and {type_name(x)}: dtypes differ (convert with cast)")
+        return x.a
+    return scalar_array(x, dtype, what)
+
+
+def _broadcast_shape(shapes, what):
+    try:
+        return np.broadcast_shapes(*shapes)
+    except ValueError:
+        raise TernError(f"{what}: shapes {' and '.join(_fmt_shape(s) for s in shapes)} do not broadcast") from None
+
+
+def _fmt_shape(s):
+    return "[" + ", ".join(str(n) for n in s) + "]"
+
+
+# ------------------------------------------------------------------ elementwise
+
+
+def binary(op, x, y):
+    """x op y for + - * / & | (at least one operand a tensor), and == / != on two tensors."""
+    t = x if isinstance(x, Tensor) else y
+    d = t.dtype
+    what = f"'{op}'"
+    if op in ("==", "!="):
+        if not (isinstance(x, Tensor) and isinstance(y, Tensor)) or x.dtype != y.dtype:
+            from .interp import type_name as tn
+            raise TernError(f"'{op}' between {tn(x)} and {tn(y)}")
+        same = x.a.shape == y.a.shape and bool(np.array_equal(x.a, y.a))
+        return truth(same == (op == "=="))
+    if op == "@":
+        if not (isinstance(x, Tensor) and isinstance(y, Tensor)):
+            from .interp import type_name as tn
+            raise TernError(f"'@' between {tn(x)} and {tn(y)}")
+        return matmul(x, y)
+    a, b = _operand(x, d, what), _operand(y, d, what)
+    shape = _broadcast_shape([a.shape, b.shape], what)
+    if op in ("&", "|"):
+        if d != "trit":
+            raise TernError(f"{what} on tensors needs dtype trit, got {d}")
+        return _fresh(np.broadcast_to(np.minimum(a, b) if op == "&" else np.maximum(a, b), shape), d)
+    if op not in ("+", "-", "*", "/"):
+        raise TernError(f"{what} is not defined on tensors")
+    if is_float(d):
+        with np.errstate(all="ignore"):
+            r = {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}[op](a, b)
+        return _fresh(np.broadcast_to(r, shape), d)
+    a, b = np.broadcast_to(a.astype(I64), shape), np.broadcast_to(b.astype(I64), shape)
+    n = qbits(d)
+    if op == "/":
+        if n:
+            r = _objmap(lambda p, q: _bdiv(p << n, q), a, b)
+        else:
+            r = _objmap(_bdiv, a, b)
+        return _fresh(_sat(r, d), d)
+    r = {"+": np.add, "-": np.subtract, "*": np.multiply}[op](a, b)  # int64: wraps, others exact
+    if op == "*" and n:
+        r = rshr_raw(r, n)
+    return _fresh(_sat(r, d), d)
+
+
+def unary(op, t):
+    d = t.dtype
+    if op == "rot":
+        if d != "trit":
+            raise TernError(f"'rot' on tensors needs dtype trit, got {d}")
+        return _fresh((t.a.astype(I64) + 2) % 3 - 1, d)
+    if is_float(d):
+        return _fresh(-t.a, d)
+    return _fresh(_sat(-t.a.astype(I64), d), d)
+
+
+def t_abs(t):
+    d = t.dtype
+    if is_float(d):
+        return _fresh(np.abs(t.a), d)
+    return _fresh(_sat(np.abs(t.a.astype(I64)), d), d)
+
+
+def t_sign(t):
+    d = t.dtype
+    if qbits(d):
+        raise TernError(f"sign() is not defined on {d} tensors")
+    if is_float(d):
+        a = t.a
+        return _fresh(np.where(a > 0, 1, np.where(a < 0, -1, a)).astype(np_dtype(d)), d)
+    return _fresh(np.sign(t.a.astype(I64)), d)
+
+
+def t_minmax(name, x, y):
+    t = x if isinstance(x, Tensor) else y
+    d = t.dtype
+    a, b = _operand(x, d, f"{name}()"), _operand(y, d, f"{name}()")
+    shape = _broadcast_shape([a.shape, b.shape], f"{name}()")
+    r = np.where(b < a, b, a) if name == "min" else np.where(b > a, b, a)
+    return _fresh(np.broadcast_to(r, shape), d)
+
+
+def clamp(t, lo, hi):
+    _need(t, "clamp()")
+    d = t.dtype
+    lo_, hi_ = scalar_array(lo, d, "clamp()"), scalar_array(hi, d, "clamp()")
+    a = t.a
+    a = np.where(lo_ > a, lo_, a)
+    a = np.where(hi_ < a, hi_, a)
+    return _fresh(a, d)
+
+
+def _shift_amount(s, what):
+    if isinstance(s, Tensor):
+        if not int_like(s.dtype):
+            raise TernError(f"{what}: the shift must be an int or an integer tensor")
+        return s.a.astype(I64)
+    return np.asarray(_need_int(s, what), dtype=I64)
+
+
+def rshr(t, s):
+    _need(t, "rshr()")
+    if not int_like(t.dtype):
+        raise TernError(f"rshr() needs an integer tensor, got {type_name(t)}")
+    sa = _shift_amount(s, "rshr()")
+    shape = _broadcast_shape([t.a.shape, sa.shape], "rshr()")
+    return _fresh(_sat(np.broadcast_to(rshr_raw(t.a, sa), shape), t.dtype), t.dtype)
+
+
+def shl(t, s):
+    _need(t, "shl()")
+    if not int_like(t.dtype):
+        raise TernError(f"shl() needs an integer tensor, got {type_name(t)}")
+    sa = _shift_amount(s, "shl()")
+    shape = _broadcast_shape([t.a.shape, sa.shape], "shl()")
+    return _fresh(np.broadcast_to(_shl_raw(t.a, sa, t.dtype), shape), t.dtype)
+
+
+def floordiv(x, y):
+    t = x if isinstance(x, Tensor) else _need(y, "floordiv()")
+    d = t.dtype
+    if not int_like(d):
+        raise TernError(f"floordiv() needs integer tensors, got {type_name(t)}")
+    a, b = _operand(x, d, "floordiv()"), _operand(y, d, "floordiv()")
+    shape = _broadcast_shape([a.shape, b.shape], "floordiv()")
+    a, b = np.broadcast_to(a.astype(I64), shape), np.broadcast_to(b.astype(I64), shape)
+    return _fresh(_sat(_objmap(_fdiv, a, b), d), d)
+
+
+def take(table, idx):
+    _need(table, "take()")
+    _need(idx, "take()")
+    if not int_like(idx.dtype):
+        raise TernError(f"take(): indices must be an integer tensor, got {type_name(idx)}")
+    if idx.rank + table.rank - 1 > MAX_RANK:
+        raise TernError(f"take(): result rank above {MAX_RANK}")
+    i = idx.a.astype(I64)
+    n = table.a.shape[0]
+    if i.size and (i.min() < 0 or i.max() >= n):
+        bad = int(i.min()) if i.min() < 0 else int(i.max())
+        raise TernError(f"take(): index {bad} out of range for length {n}")
+    return _fresh(table.a[i], table.dtype)
+
+
+def cast(t, dtype):
+    _need(t, "cast()")
+    check_dtype(dtype, "cast()")
+    return Tensor(np.ascontiguousarray(cast_array(t.a, t.dtype, dtype)), dtype)
+
+
+def _key(seed, ctr):
+    from .intref_bwd import prng_key
+    return prng_key(seed, ctr)
+
+
+def _rnd(shape, seed, ctr):
+    from .intref_bwd import rnd32
+    return rnd32(np.arange(int(np.prod(shape))).reshape(shape), _key(seed, ctr)).astype(I64)
+
+
+def cast_sr(t, dtype, seed, ctr):
+    """Stochastic rounding of a float tensor into an integer dtype: floor(x 2^N) + 1 with
+    probability frac (u = rnd32(i, key(seed, ctr)) / 2^32 < frac, i the flat element index)."""
+    _need(t, "cast_sr()")
+    check_dtype(dtype, "cast_sr()")
+    _need_int(seed, "cast_sr()")
+    _need_int(ctr, "cast_sr()")
+    if not is_float(t.dtype) or is_float(dtype):
+        raise TernError(f"cast_sr() converts a float tensor to an integer dtype, got {type_name(t)} to {dtype}")
+    x = t.a.astype(np.float64)
+    if np.isnan(x).any():
+        raise TernError("cast_sr: cannot convert nan to an integer dtype")
+    y = x * (2.0 ** (qbits(dtype) or 0))
+    f = np.floor(y)
+    r = _rnd(x.shape, seed, ctr).astype(np.float64)
+    y = f + (r < (y - f) * 4294967296.0)
+    y = np.where(np.isinf(x), x, y)
+    return Tensor(np.ascontiguousarray(_float_to(y, dtype)), dtype)
+
+
+def _float_to(y, dtype):
+    lo, hi = rng(dtype)
+    big = y >= 9.223372036854775808e18
+    small = y <= -9.223372036854775808e18
+    mid = np.where(big | small, 0.0, y).astype(I64)
+    return np.where(big, hi, np.where(small, lo, np.clip(mid, lo, hi))).astype(np_dtype(dtype))
+
+
+def rshr_sr(t, s, seed, ctr):
+    """Stochastic right shift: (v + (rnd32(i, key) >> (32 - s))) >> s, 0 <= s <= 32."""
+    _need(t, "rshr_sr()")
+    for v in (s, seed, ctr):
+        _need_int(v, "rshr_sr()")
+    if not int_like(t.dtype):
+        raise TernError(f"rshr_sr() needs an integer tensor, got {type_name(t)}")
+    if not 0 <= s <= 32:
+        raise TernError(f"rshr_sr: shift {s} is not in 0..32")
+    v = t.a.astype(I64)
+    if s == 0:
+        return _fresh(v, t.dtype)
+    r = _rnd(v.shape, seed, ctr) >> (32 - s)
+    return _fresh(_sat((v + r) >> s, t.dtype), t.dtype)
+
+
+# ------------------------------------------------------------------ reductions (last axis)
+
+
+def _scalar(v, dtype):
+    if dtype == "trit":
+        return trit(int(v))
+    if is_float(dtype):
+        return float(v)
+    return wrap(int(v))
+
+
+def _reduced(r, dtype):
+    if r.ndim == 0:
+        return _scalar(r, dtype)
+    return _fresh(r, dtype)
+
+
+def tsum(t):
+    _need(t, "tsum()")
+    a = t.a
+    if is_float(t.dtype):
+        r = np.cumsum(a, axis=-1, dtype=a.dtype)[..., -1] if a.shape[-1] else np.zeros(a.shape[:-1], a.dtype)
+        return _reduced(r, t.dtype)
+    return _reduced(a.astype(I64).sum(axis=-1, dtype=I64), "int64")
+
+
+def _extreme(t, name):
+    _need(t, f"{name}()")
+    a = t.a
+    n = a.shape[-1]
+    if n == 0:
+        raise TernError(f"{name}() of an empty tensor")
+    m = a[..., 0].copy()
+    k = np.zeros(a.shape[:-1], dtype=I64)
+    for j in range(1, n):
+        x = a[..., j]
+        better = x > m if name in ("tmax", "targmax") else x < m
+        m = np.where(better, x, m)
+        k = np.where(better, j, k)
+    return (k, "int64") if name == "targmax" else (m, t.dtype)
+
+
+def tmax(t):
+    return _reduced(*_extreme(t, "tmax"))
+
+
+def tmin(t):
+    return _reduced(*_extreme(t, "tmin"))
+
+
+def targmax(t):
+    return _reduced(*_extreme(t, "targmax"))
+
+
+# ------------------------------------------------------------------ matmul
+
+
+def matmul_dtype(da, db):
+    """The result dtype of a @ b, or None if not allowed."""
+    if da in INTS and db in INTS:
+        return "int64"
+    if is_float(da) and da == db:
+        return da
+    return None
+
+
+def matmul(x, y):
+    d = matmul_dtype(x.dtype, y.dtype)
+    if d is None:
+        raise TernError(f"'@' between {type_name(x)} and {type_name(y)} (integer dtypes give int64; "
+                        f"floats need the same dtype; cast qN first)")
+    a, b = x.a, y.a
+    ka = a.shape[-1]
+    kb = b.shape[0] if b.ndim == 1 else b.shape[-2]
+    if ka != kb:
+        raise TernError(f"'@': shapes {_fmt_shape(a.shape)} and {_fmt_shape(b.shape)} do not match")
+    if a.ndim > 2 or b.ndim > 2:
+        la = a.shape[:-2] if a.ndim >= 2 else ()
+        lb = b.shape[:-2] if b.ndim >= 2 else ()
+        _broadcast_shape([la, lb], "'@'")
+    if d == "int64":
+        r = np.matmul(a.astype(I64), b.astype(I64))
+    else:
+        a2 = a[None, :] if a.ndim == 1 else a
+        b2 = b[:, None] if b.ndim == 1 else b
+        if ka == 0:
+            r = np.zeros(np.broadcast_shapes(a2.shape[:-1] + (1,), b2.shape[:-2] + (1,) + b2.shape[-1:]), a.dtype)
+            r = np.matmul(np.zeros(a2.shape, a.dtype), np.zeros(b2.shape, a.dtype))
+        else:
+            r = a2[..., :, 0:1] * b2[..., 0:1, :]
+            for k in range(1, ka):
+                r = r + a2[..., :, k:k + 1] * b2[..., k:k + 1, :]
+        if a.ndim == 1:
+            r = r[..., 0, :]
+        if b.ndim == 1:
+            r = r[..., 0]
+    return _reduced(np.asarray(r), d)
+
+
+# ------------------------------------------------------------------ construction and shape
+
+
+def _list_values(xs, depth, what):
+    """Nested list of ints / floats / trits -> (nested python list, shape)."""
+    if not isinstance(xs, list):
+        raise TernError(f"{what}: expected a list")
+    if depth == 1:
+        out = []
+        for v in xs:
+            if isinstance(v, Trit):
+                v = v.v
+            if type(v) not in (int, float):
+                from .interp import type_name as tn
+                raise TernError(f"{what}: elements must be int, float or trit, got {tn(v)}")
+            out.append(v)
+        return out, (len(xs),)
+    rows, shape = [], None
+    for x in xs:
+        r, s = _list_values(x, depth - 1, what)
+        if shape is not None and s != shape:
+            raise TernError(f"{what}: rows of different lengths")
+        shape = s
+        rows.append(r)
+    if shape is None:
+        shape = (0,) * (depth - 1)
+    return rows, (len(xs), *shape)
+
+
+def _depth(xs):
+    d = 0
+    while isinstance(xs, list):
+        d += 1
+        if not xs:
+            break
+        xs = xs[0]
+    return d
+
+
+def make(xs, dtype):
+    """tensor(xs, dtype): from a list (rank 1), a list of lists (rank 2), ..."""
+    check_dtype(dtype, "tensor()")
+    depth = _depth(xs)
+    if not 1 <= depth <= MAX_RANK:
+        raise TernError(f"tensor(): expected nested lists of rank 1..{MAX_RANK}")
+    vals, shape = _list_values(xs, depth, "tensor()")
+    flat = np.asarray(vals, dtype=object).reshape(-1) if vals else np.zeros(0, dtype=object)
+    out = np.empty(len(flat), dtype=np_dtype(dtype))
+    for i, v in enumerate(flat.tolist()):
+        out[i] = scalar_array(v, dtype, "tensor()")
+    return Tensor(out.reshape(shape), dtype)
+
+
+def zeros(dtype, shape):
+    check_dtype(dtype, "zeros()")
+    if not isinstance(shape, list) or not 1 <= len(shape) <= MAX_RANK:
+        raise TernError(f"zeros(): the shape must be a list of 1..{MAX_RANK} ints")
+    for n in shape:
+        if type(n) is not int or n < 0:
+            raise TernError(f"zeros(): bad dimension {n!r}")
+    return Tensor(np.zeros(shape, dtype=np_dtype(dtype)), dtype)
+
+
+def tensor_of(v):
+    from . import tensors as TS
+    from .tvec import TVec
+    if isinstance(v, TS.IntVector):
+        return Tensor(np.array(v.values, dtype=I64), "int64")
+    if isinstance(v, TS.FloatVector):
+        return Tensor(v.data.astype(np.float64).copy(), "float64")
+    if isinstance(v, TS.TritMatrix):
+        return Tensor(_trit_rows(v), "trit")
+    if isinstance(v, TVec):
+        return Tensor(np.array([v.get(i) for i in range(v.len)], dtype=np.int8), "trit")
+    from .interp import type_name as tn
+    raise TernError(f"tensor_of() needs ints, floats, trits or a tvec, got {tn(v)}")
+
+
+def _trit_rows(w):
+    out = np.zeros((len(w.rows), w.cols), dtype=np.int8)
+    for r, (p, n) in enumerate(w.rows):
+        for j in range(w.cols):
+            out[r, j] = ((p >> j) & 1) - ((n >> j) & 1)
+    return out
+
+
+def to_ints(t):
+    from . import tensors as TS
+    _need(t, "to_ints()")
+    if not int_like(t.dtype):
+        raise TernError(f"to_ints() needs an integer tensor, got {type_name(t)}")
+    return TS.IntVector(wrap(int(x)) for x in t.a.reshape(-1).tolist())
+
+
+def to_floats(t):
+    from . import tensors as TS
+    _need(t, "to_floats()")
+    if not is_float(t.dtype):
+        raise TernError(f"to_floats() needs a float tensor, got {type_name(t)}")
+    return TS.FloatVector(t.a.reshape(-1).astype(np.float64))
+
+
+def to_trits(t):
+    from . import tensors as TS
+    _need(t, "to_trits()")
+    if t.dtype != "trit" or t.rank != 2:
+        raise TernError(f"to_trits() needs a tensor[trit, 2], got {type_name(t)}")
+    rows = []
+    for row in t.a:
+        p = sum(1 << j for j, v in enumerate(row.tolist()) if v > 0)
+        n = sum(1 << j for j, v in enumerate(row.tolist()) if v < 0)
+        rows.append((p, n))
+    return TS.TritMatrix(rows, t.a.shape[1])
+
+
+def shape(t):
+    _need(t, "shape()")
+    return list(t.a.shape)
+
+
+def length(t):
+    return t.a.shape[0]
+
+
+def reshape(t, dims):
+    _need(t, "reshape()")
+    if not isinstance(dims, list) or not 1 <= len(dims) <= MAX_RANK:
+        raise TernError(f"reshape(): the shape must be a list of 1..{MAX_RANK} ints")
+    dims = [_need_int(n, "reshape()") for n in dims]
+    size = t.a.size
+    if dims.count(-1) > 1 or any(n < -1 for n in dims):
+        raise TernError(f"reshape(): bad shape {_fmt_shape(dims)}")
+    if -1 in dims:
+        known = int(np.prod([n for n in dims if n != -1]))
+        if known == 0 or size % known:
+            raise TernError(f"reshape(): cannot reshape {_fmt_shape(t.a.shape)} into {_fmt_shape(dims)}")
+        dims[dims.index(-1)] = size // known
+    if int(np.prod(dims)) != size:
+        raise TernError(f"reshape(): cannot reshape {_fmt_shape(t.a.shape)} into {_fmt_shape(dims)}")
+    a = t.a if t.a.flags.c_contiguous else np.ascontiguousarray(t.a)  # a view when contiguous
+    return Tensor(a.reshape(dims), t.dtype)
+
+
+def transpose(t, perm=None):
+    _need(t, "transpose()")
+    if perm is None:
+        return Tensor(t.a.transpose(), t.dtype)
+    if not isinstance(perm, list) or sorted(perm) != list(range(t.rank)):
+        raise TernError(f"transpose(): {perm!r} is not a permutation of the {t.rank} axes")
+    return Tensor(t.a.transpose(perm), t.dtype)
+
+
+def contiguous(t):
+    _need(t, "contiguous()")
+    return Tensor(np.ascontiguousarray(t.a).copy(), t.dtype)
+
+
+def get(t, i):
+    a = t.a
+    if not 0 <= i < a.shape[0]:
+        raise TernError(f"index {i} out of range for length {a.shape[0]}")
+    if a.ndim == 1:
+        return _scalar(a[i], t.dtype)
+    return Tensor(a[i], t.dtype)
+
+
+def slice_(t, lo, hi):
+    n = t.a.shape[0]
+    if not 0 <= lo <= hi <= n:
+        raise TernError(f"slice {lo}..{hi} out of range for length {n}")
+    return Tensor(t.a[lo:hi], t.dtype)
+
+
+def set_(t, i, v):
+    a = t.a
+    if not 0 <= i < a.shape[0]:
+        raise TernError(f"index {i} out of range for length {a.shape[0]}")
+    if a.ndim == 1:
+        if isinstance(v, Tensor):
+            raise TernError(f"element of {type_name(t)} must be a scalar, got {type_name(v)}")
+        if qbits(t.dtype) and type(v) is int:  # t[i] of a qN tensor is raw, both ways
+            a[i] = min(max(v, RANGE["int32"][0]), RANGE["int32"][1])
+        else:
+            a[i] = scalar_array(v, t.dtype, "tensor element assignment")
+        return
+    if not isinstance(v, Tensor) or v.dtype != t.dtype:
+        from .interp import type_name as tn
+        raise TernError(f"row of {type_name(t)} must be a tensor[{t.dtype}, {t.rank - 1}], got {tn(v)}")
+    try:
+        np.broadcast_shapes(v.a.shape, a[i].shape)
+        src = np.broadcast_to(v.a, a[i].shape)
+    except ValueError:
+        raise TernError(f"row assignment: shape {_fmt_shape(v.a.shape)} does not fit {_fmt_shape(a[i].shape)}") from None
+    a[i] = src.copy()
+
+
+# ------------------------------------------------------------------ files
+
+
+NPY_DTYPES = {"|i1": "int8", "<i2": "int16", "<i4": "int32", "<i8": "int64", "|u1": "uint8", "<u2": "uint16",
+              "<f4": "float32", "<f8": "float64", "|b1": "bool"}
+
+
+@lru_cache(maxsize=4)
+def _npz(path):
+    try:
+        return np.load(path)
+    except (OSError, ValueError, zipfile.BadZipFile) as e:
+        raise TernError(f"{path}: {e}") from None
+
+
+def _read(path):
+    """An array from .npy, 'f.npz#name' or 'f.t5#name' (or a single-tensor .t5)."""
+    if ".npz#" in path:
+        file, _, name = path.rpartition("#")
+        z = _npz(file)
+        if name + ".npy" not in z.files and name not in z.files:
+            raise TernError(f"{file} has no array {name!r}")
+        return np.asarray(z[name])
+    if ".t5" in path:
+        file, name = path, None
+        if ".t5#" in path:
+            file, _, name = path.rpartition("#")
+        try:
+            entries = storage.load(file)
+        except (OSError, ValueError) as e:
+            raise TernError(f"{file}: {e}") from None
+        if name is None:
+            if len(entries) != 1:
+                raise TernError(f"{file} holds {len(entries)} tensors; name one as {file}#<name>")
+            name = next(iter(entries))
+        if name not in entries:
+            raise TernError(f"{file} has no tensor {name!r}")
+        return entries[name][0]
+    try:
+        return np.load(path, allow_pickle=False)
+    except (OSError, ValueError) as e:
+        raise TernError(f"{path}: {e}") from None
+
+
+def load_tensor(path, dtype, rank):
+    """load_tensor(path, dtype, rank): .npy / .npz#name / .t5[#name]; integer data must fit the
+    dtype exactly (floats convert by the cast rules); a 0-d array loads as shape [1]."""
+    if not isinstance(path, str):
+        raise TernError("load_tensor() needs a path")
+    check_dtype(dtype, "load_tensor()")
+    _need_int(rank, "load_tensor()")
+    a = _read(path)
+    if a.ndim == 0:
+        a = a.reshape(1)
+    if a.ndim != rank:
+        raise TernError(f"load_tensor: {path} has rank {a.ndim}, expected {rank}")
+    if a.dtype.kind == "b":
+        a = a.astype(np.int8)
+    if a.dtype.kind in "iu":
+        v = a.astype(I64) if a.dtype != np.uint64 else a.astype(object)
+        if is_float(dtype):
+            return Tensor(np.ascontiguousarray(v.astype(np_dtype(dtype))), dtype)
+        lo, hi = rng(dtype)
+        if v.size and (v.min() < lo or v.max() > hi):
+            raise TernError(f"load_tensor: {path} has values outside the {dtype} range")
+        return Tensor(np.ascontiguousarray(v.astype(np_dtype(dtype))), dtype)
+    if a.dtype.kind == "f":
+        src = "float32" if a.dtype == np.float32 else "float64"
+        return Tensor(np.ascontiguousarray(cast_array(a, src, dtype)), dtype)
+    raise TernError(f"load_tensor: {path}: unsupported array dtype {a.dtype}")
+
+
+def save_tensor(path, t):
+    """.npy in the tensor's storage dtype (trit as int8, qN as int32)."""
+    _need(t, "save_tensor()")
+    try:
+        np.save(path, np.ascontiguousarray(t.a), allow_pickle=False)
+    except OSError as e:
+        raise TernError(f"cannot write {path}: {e}") from None
+
+
+def fits(t, dtype, rank):
+    return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
+
+
+BUILTINS = {
+    "tensor": make, "zeros": zeros, "tensor_of": tensor_of, "to_ints": to_ints, "to_floats": to_floats,
+    "to_trits": to_trits, "load_tensor": load_tensor, "save_tensor": save_tensor, "shape": shape,
+    "reshape": reshape, "transpose": transpose, "contiguous": contiguous, "rshr": rshr, "shl": shl,
+    "floordiv": floordiv, "clamp": clamp, "take": take, "cast": cast, "cast_sr": cast_sr, "rshr_sr": rshr_sr,
+    "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
+}
+# overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

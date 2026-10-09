@@ -79,6 +79,7 @@ from . import ffi
 from . import parser as P
 from . import std as STD
 from . import ranges as R
+from . import tensor_types as TTY
 from .kernels import MATVEC_KERNEL
 from .modules import Linker
 from .runtime import INT_MAX, TernError
@@ -98,6 +99,7 @@ RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, f
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
+RUNTIME_TENSOR_C = Path(__file__).with_name("rt_tensor.c")  # tensor[dtype, rank] (tern/tensor.py, tensor_types.py)
 
 INT, TRIT, STR, UNIT = "int", "trit", "str", "unit"
 LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a trit
@@ -176,6 +178,10 @@ FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, mat
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
 STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
 PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
+# what print / str / format take: the above, and user types, tuples, lists, maps and sets of them
+# (every component printable too: Checker.deep_allow; CodeGen.print_helper)
+PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set", "tensor")
+DEEP_KINDS = ("adt", "tup", "list", "map", "set")  # kinds whose components Checker.deep_allow checks
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
     "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
@@ -211,6 +217,9 @@ STD_BUILTINS.update({
 })
 # Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
 RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
+ARITH_OPS = {"+": (INT, FLOAT, FVEC, *NUMS, "tensor", STR), "-": (INT, FLOAT, FVEC, *NUMS, "tensor"),
+             "*": (INT, FLOAT, FVEC, *NUMS, "tensor"), "/": (INT, FLOAT, FVEC, *NUMS, "tensor"),
+             "&": (INT, TRIT, LOGIC, TVEC, "tensor"), "|": (INT, TRIT, LOGIC, TVEC, "tensor")}  # operand kinds
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -237,8 +246,10 @@ def find(t):
 
 
 def kind(t):
-    """'list' for list types, else the ground type (or a TVar if unresolved)."""
+    """'list' for list types, 'tensor' for tensor types, else the ground type (or a TVar if unresolved)."""
     t = find(t)
+    if isinstance(t, str) and t.startswith("tensor["):
+        return "tensor"
     return t[0] if isinstance(t, tuple) else t
 
 
@@ -320,7 +331,7 @@ class Scheme:
         self.qvars, self.type, self.constraints = qvars, type_, constraints
 
 
-class Checker:
+class Checker(TTY.TensorChecker):
     """Unification-based inference with let-polymorphism: a function's type is generalized once
     its definition group (a strongly connected component of the call graph of the top-level
     functions, or of a block's nested functions) is solved, and instantiated afresh at every use. The code generator
@@ -369,6 +380,7 @@ class Checker:
         "iattend_seq": ([INTS, INTS, INTS, INT, INT, INT], "iattn"),
         "iattn_probs": ([INTS, INTS, "iattn", INT, INT, INT], INTS),
         "ihead_seq": (["imodel", "inseq"], INTS), "iloss_seq": ([INTS, INTS], "iloss"),
+        "ihead_loss": (["imodel", "inseq", INTS], "iloss"),
         "save_ragged": ([STR, ListT(INTS)], UNIT),
         # integer backward ops (tern/rt_int_bwd.c, tern/intops_bwd.py); each lowers to `bl _rt_<name>`
         "ice_bwd": ([INTS, INTS, INT], INTS), "ihead_bwd": (["imodel", INTS, INTS, INTS], "igrads"),
@@ -459,6 +471,7 @@ class Checker:
         # annotations: the type parameters in scope (name -> TVar, rigid while their function is checked)
         self.tyvars = {}
         self.fn_tyvars = {}  # id(annotated Func) -> its type parameters (and its enclosing functions')
+        self.pretyped = {}  # id(argument node) -> its type, checked before the call's own rules ran
 
     # -- types
     def unify(self, a, b, pos):
@@ -506,13 +519,20 @@ class Checker:
 
     def attempt(self, c):
         kind_, ts, extra, pos, what = c
+        if kind_ == "done":  # (TensorChecker.solve_in_place)
+            return True
+        if kind_ == "tensor":
+            return self.tensor_attempt(c)
         if kind_ in ("try", "unwrap"):
             return self.attempt_result(kind_, ts, pos, what)
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
         if kind_ == "index":
-            if isinstance(t, tuple) and t[0] == "list":
+            if TTY.is_tensor(t):  # rank 1: an element; else a view of one fewer dimension
+                d, r = TTY.tinfo(t)
+                self.unify(ts[1], TTY.elem(d) if r == 1 else TTY.TensorT(d, r - 1), pos)
+            elif isinstance(t, tuple) and t[0] == "list":
                 self.unify(ts[1], t[1], pos)
             elif t == INTS:
                 self.unify(ts[1], INT, pos)
@@ -529,7 +549,7 @@ class Checker:
             else:
                 raise TernError(f"cannot index {show_type(t)}", pos)
         elif kind_ == "slice":  # obj[lo..hi]: the same type
-            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR):
+            if (isinstance(t, tuple) and t[0] == "list") or t in (INTS, FVEC, TVEC, STR) or TTY.is_tensor(t):
                 self.unify(ts[1], t, pos)
             else:
                 raise TernError(f"cannot slice {show_type(t)}", pos)
@@ -597,7 +617,7 @@ class Checker:
         self.unify(ts[-1], t[2][0], pos)
         if kind_ == "unwrap":
             if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
-                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+                self.allow(t[2][1], PRINTABLE_KINDS, pos, "unwrap() (it prints the error value)")
             return True
         if t[1] == "Option":
             want, why = OptionT(TVar()), "returns None, so the function must return an Option"
@@ -660,6 +680,7 @@ class Checker:
                 self.unify(old, new, pos)
         self.solve(mark[0])
         env = self.env_vars(mark, exclude, nodes)
+        self.determined(env, self.pending[mark[0]:])
         free = {}  # variables of the body's types (and of the instances it uses) the environment leaves free
         for t in [*fntypes, *self.type_log[mark[2]:]]:
             ftv(t, free)
@@ -760,6 +781,7 @@ class Checker:
             if key in self.boxed:
                 self.unify(old, new, pos)
         self.solve()
+        self.default_arith()
         if self.pending:
             raise TernError(f"cannot infer the type for {self.pending[0][4]}", self.pending[0][3])
         self.bind_std()
@@ -771,7 +793,7 @@ class Checker:
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
-            if k in ("adt", "tup"):  # print / == on a user type: every component must allow it
+            if k in ("adt", "tup") or allowed is PRINTABLE_KINDS and k in DEEP_KINDS:  # print / ==: every component too
                 self.deep_allow(t, allowed, pos, what, set())
 
         for t, pos, what in self.sendable_checks:
@@ -883,6 +905,8 @@ class Checker:
                     target = self.funcs[func.name][2]
         if target is None:
             raise TernError("spawn needs a function named by a fn statement: spawn f(args)", pos)
+        if len(call.args) > 8:  # rt_spawn takes the arguments in x0..x7, like every compiled call
+            raise TernError(f"{target.name}(): the compiler passes at most 8 arguments", call.args[8].pos)
         t = self.expr(call)
         for a in call.args:
             self.sendable_checks.append((self.types[id(a)], a.pos, "a spawn argument"))
@@ -932,6 +956,9 @@ class Checker:
                     return pm[name]
                 if name == "_":
                     return TVar()
+                if name == "tensor":  # tensor[dtype, rank]; a `_` part leaves the whole type inferred
+                    d, r = args[0].name, args[1].name
+                    return TVar() if "_" in (d, r) else TTY.TensorT(d, int(r))
                 if name == "map":
                     return ("map", self.conv(args[0], pm), self.conv(args[1], pm))
                 if name in D.CONTAINERS:
@@ -1011,6 +1038,10 @@ class Checker:
         t = find(t)
         if t[0] == "tup":
             return list(t[1])
+        if t[0] in ("list", "set"):
+            return [t[1]]
+        if t[0] == "map":
+            return [t[1], t[2]]
         if self.decl_types[t[1]][1] is not None:
             return [ft for _, ft in self.field_types(t)]
         return [ft for tag in range(len(self.decl_types[t[1]][2])) for ft in self.field_types(t, tag)]
@@ -1026,7 +1057,7 @@ class Checker:
                 continue
             if k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(c)} (in {show_type(t)})", pos)
-            if k in ("adt", "tup"):
+            if k in DEEP_KINDS:
                 self.deep_allow(c, allowed, pos, what, seen)
 
     def ctor_type(self, name, pos):
@@ -1508,6 +1539,19 @@ class Checker:
         self.unify(t, LOGIC, node.pos)
 
     def expr(self, node):
+        if id(node) in self.pretyped:  # argument types already checked (tensor overloads below)
+            return self.pretyped.pop(id(node))
+        if (isinstance(node, P.Call) and isinstance(node.func, P.Name) and node.func.name in TTY.OVERLOADS
+                and not self.bound(node.func.name) and node.func.name not in self.funcs):
+            ts = [self.expr(a) for a in node.args]
+            if self.maybe_tensor(*ts):
+                t = self.tensor_overload(node.func.name, ts, node.pos)
+            else:
+                self.pretyped.update({id(a): t for a, t in zip(node.args, ts)})
+                t = self._expr(node)
+            self.types[id(node)] = t
+            self.log(t)
+            return t
         t = self._expr(node)
         self.types[id(node)] = t
         self.log(t)
@@ -1597,26 +1641,33 @@ class Checker:
                 return self.lookup(name, pos, node)
             case P.Unary(op=op, operand=operand, pos=pos):
                 t = self.expr(operand)
-                self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS) if op == "-" else (INT, TRIT, TVEC), pos, f"'{op}'")
+                self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS, "tensor") if op == "-" else (INT, TRIT, TVEC, "tensor"),
+                           pos, f"'{op}'")
                 return t
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
+                if op == "@" or self.maybe_tensor(lt, rt):  # (tern/tensor_types.py)
+                    return self.tensor_binary(op, lt, rt, pos)
                 if op in ("+", "-", "*", "/") and {find(lt), find(rt)} == {FVEC, FLOAT}:
                     return FVEC  # elementwise with a scalar (either side), as in the interpreter
+                if op in ARITH_OPS and self.undecided(lt, rt):
+                    # x + 1 with x not known yet: x may still turn out to be a tensor (broadcasting the
+                    # scalar), so decide once it is known; unresolved at the end, both are one type
+                    return self.tensor_deferred("arith", (lt, rt), op, pos, f"'{op}'")
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
-                    self.allow(lt, (INT, TRIT, LOGIC, TVEC), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, TVEC, "tensor"), pos, f"'{op}'")
                 elif op in ("+", "-", "*", "/"):
-                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS) + ((STR,) if op == "+" else ()), pos, f"'{op}'")
+                    self.allow(lt, (INT, FLOAT, FVEC, *NUMS, "tensor") + ((STR,) if op == "+" else ()), pos, f"'{op}'")
                 else:
                     self.unify(lt, INT, pos)
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "print")
+                    self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "print")
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
                 return self.prim_call(name[5:], args, pos)
@@ -1638,6 +1689,8 @@ class Checker:
                 for a, (_, t) in zip(args, decl.params):
                     self.unify(self.expr(a), ffi.TYPES[t][0], a.pos)
                 return UNIT if decl.ret is None else ffi.TYPES[decl.ret][0]
+            case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in TTY.FNS and name not in self.funcs:
+                return self.tensor_call(name, args, pos)
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name in self.POLYMORPHIC and name not in self.funcs:
                 return self.polymorphic(name, args, pos)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.BUILTINS or name in self.funcs:
@@ -1723,7 +1776,7 @@ class Checker:
             self.allow(ts[0], (TRIT, FLOAT, *NUMS), pos, "int()")
             return INT
         if name == "len":
-            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY), pos, "len()")
+            self.allow(ts[0], ("list", INTS, FVEC, TVEC, STR, *MAPPY, "tensor"), pos, "len()")
             return INT
         if name == "push":
             self.unify(ts[0], ListT(ts[1]), pos)
@@ -1799,14 +1852,14 @@ class Checker:
                 raise TernError("format() needs a template string", pos)
             self.unify(self.expr(args[0]), STR, args[0].pos)
             for a in args[1:]:
-                self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "format()")
+                self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "format()")
             return STR
         arity = 2 if name in ("min", "max") else 1
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "str":
-            self.allow(ts[0], (*PRINTABLE, "adt", "tup"), pos, f"{name}()")
+            self.allow(ts[0], PRINTABLE_KINDS, pos, f"{name}()")
             return STR
         if name == "shuffle":
             self.unify(ts[0], ListT(TVar()), pos)
@@ -1817,7 +1870,7 @@ class Checker:
             return item
         if arity == 2:
             self.unify(ts[0], ts[1], pos)
-        self.allow(ts[0], (INT, FLOAT), pos, f"{name}()")
+        self.allow(ts[0], (INT, FLOAT, "tensor"), pos, f"{name}()")
         return ts[0]
 
     def result_call(self, name, args, pos):
@@ -2114,8 +2167,40 @@ class DataGen:
         self.string(s)
         self.emit("bl _rt_print_str")
 
+    def inner_printer(self, t):
+        """The function printing a t value (in x0) inside a compound value: strings are quoted."""
+        if isinstance(t, tuple):
+            return self.helper("print", t)
+        return "_rt_print_str_quoted" if t == STR else self.scalar_printer(t)
+
+    @staticmethod
+    def scalar_printer(t):
+        """rt_print_<t> for a non-compound printable type (a tensor type's name is not a symbol)."""
+        return "_rt_t_print" if TTY.is_tensor(t) else f"_rt_print_{t}"
+
+    def load_symbol(self, reg, symbol):
+        self.emit(f"adrp {reg}, {symbol}@PAGE", f"add {reg}, {reg}, {symbol}@PAGEOFF")
+
     def print_helper(self, t):
-        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`; strings inside are quoted."""
+        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`, `[a, b]`, `{k: v}`, `{k}`;
+        strings inside are quoted (as the interpreter's show_inner)."""
+        if t[0] == "list":  # rt_print_list(l, element printer), tern/rt.c
+            self.emit("mov x0, x19")
+            self.load_symbol("x1", self.inner_printer(t[1]))
+            self.emit("bl _rt_print_list")
+            return
+        if t[0] in ("map", "set"):  # the live entries of the std Map record (tern/std/map.tern)
+            rec = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
+            off = {f: o for o, f, _ in self.layout(rec)[0][1]}
+            self.emit(f"ldr x0, [x19, #{off['keys']}]", f"ldr x1, [x19, #{off['vals']}]",
+                      f"ldr x2, [x19, #{off['hashes']}]")
+            self.load_symbol("x3", self.inner_printer(t[1]))
+            if t[0] == "map":
+                self.load_symbol("x4", self.inner_printer(t[2]))
+            else:
+                self.emit("mov x4, #0")
+            self.emit("bl _rt_print_entries")
+            return
         shapes = self.layout(t)
         done = self.new_label("pdone")
         labels = [self.new_label("pctor") for _ in shapes]
@@ -2137,17 +2222,12 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
-                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
-                    # a list / map / fn field: the checker rejects printing it, so this is only
+                if isinstance(ft, tuple) and ft[0] not in DEEP_KINDS or ft == UNIT:
+                    # a fn / chan / unit field: the checker rejects printing it, so this is only
                     # reached on paths that never run (unwrap's Ok side of a Result[T, e])
                     self.print_str("...")
                     continue
-                if ft == STR:
-                    self.print_str('"')
-                self.emit(f"ldr x0, [x19, #{off}]")
-                self.emit(f"bl {self.helper('print', ft)}" if isinstance(ft, tuple) else f"bl _rt_print_{ft}")
-                if ft == STR:
-                    self.print_str('"')
+                self.emit(f"ldr x0, [x19, #{off}]", f"bl {self.inner_printer(ft)}")
             if record:
                 self.print_str(" }")
             elif fields:
@@ -2213,7 +2293,7 @@ class DataGen:
         self.label(done)
 
 
-class CodeGen(DataGen):
+class CodeGen(DataGen, TTY.TensorGen):
     def __init__(self, checker):
         self.ck = checker
         self.lines, self.data, self.strings = [], [], {}
@@ -3154,6 +3234,8 @@ class CodeGen(DataGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
+        if self.maybe_fuse(node):  # elementwise tensor expressions: one pass (tern/tensor_types.py)
+            return
         match node:
             case P.Literal(value=None):  # `()`: unit is 0
                 self.emit("mov x0, #0")
@@ -3169,6 +3251,10 @@ class CodeGen(DataGen):
                     self.expr(item)
                     self.emit("mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push")
                 self.emit("ldr x0, [sp], #16")
+            case P.Index(obj=obj, index=index) if TTY.is_tensor(self.type(obj)):
+                self.tensor_index(obj, index)
+            case P.Slice(obj=obj, lo=lo, hi=hi) if TTY.is_tensor(self.type(obj)):
+                self.tcall("_rt_t_slice", [obj, lo, hi])
             case P.Index(obj=obj, index=index):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
@@ -3239,6 +3325,8 @@ class CodeGen(DataGen):
                     self.check_defined(node, "x0")
                     if self.shares_tvec(node):
                         self.emit("str xzr, [x0, #24]")  # tvec_t.unique = 0 (tern/rt_tvec.c)
+            case P.Unary(op=op, operand=operand) if TTY.is_tensor(self.type(operand)):
+                self.tensor_unary(op, operand)
             case P.Unary(op="-", operand=operand):
                 self.expr(operand)
                 if self.type(operand) == FLOAT:
@@ -3257,6 +3345,9 @@ class CodeGen(DataGen):
                     self.emit("bl _rt_tvec_rot")
                 else:
                     self.emit("bl _rt_trot")
+            case P.Binary(op=op, left=left, right=right) if (
+                    op == "@" or TTY.is_tensor(self.type(left)) or TTY.is_tensor(self.type(right))):
+                self.tensor_binary(op, left, right, self.type(node))
             case P.Binary(op=op, left=left, right=right):
                 t = self.type(left)
                 if {t, self.type(right)} == {FVEC, FLOAT}:  # vector with a scalar: rt_fvec_scalar(op, a, b, scalar_left)
@@ -3292,7 +3383,8 @@ class CodeGen(DataGen):
                     else:
                         self.expr(a)
                     t = self.type(a)
-                    self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else f"bl _rt_print_{t}")
+                    self.emit(f"bl {self.helper('print', t)}" if isinstance(t, tuple) else
+                              f"bl {self.scalar_printer(t)}")
                 if staged:
                     self.emit(f"add sp, sp, #{16 * len(args)}")
                 self.emit("bl _rt_print_newline", *(["bl _rt_print_unlock"] if locked else []), "mov x0, #0")
@@ -3490,7 +3582,9 @@ class CodeGen(DataGen):
 
     def load_args(self, args):
         """Evaluate args left to right into x0..x(n-1)."""
-        complex_ = [i for i, a in enumerate(args)
+        if len(args) > 8:  # a safety net: every caller checks the limit with a better message first
+            raise TernError("the compiler passes at most 8 arguments", args[8].pos)
+        complex_ =[i for i, a in enumerate(args)
                     if not (self.simple(a) and (self.const(a) is not None
                                                 or not any(self.mutates(l) for l in args[i + 1:])))]
         for i in complex_:
@@ -3533,6 +3627,8 @@ class CodeGen(DataGen):
             if name in ("send", "close"):
                 self.emit("mov x0, #0")
             return
+        if name in TTY.FNS or (name in (*TTY.OVERLOADS, "len") and any(TTY.is_tensor(self.type(a)) for a in args)):
+            return self.tensor_builtin(name, args)
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):
             return self.number_call(name, args)
         if name in STD_POLY:
@@ -3770,7 +3866,8 @@ class CodeGen(DataGen):
             h = self.helper("print", t)
             self.emit("mov x1, x0", f"adrp x0, {h}@PAGE", f"add x0, x0, {h}@PAGEOFF", "bl _rt_show_via")
         elif t != STR:  # rt_print_<t> into a memory stream
-            self.emit("mov x1, x0", f"adrp x0, _rt_print_{t}@PAGE", f"add x0, x0, _rt_print_{t}@PAGEOFF", "bl _rt_show_via")
+            p = self.scalar_printer(t)
+            self.emit("mov x1, x0", f"adrp x0, {p}@PAGE", f"add x0, x0, {p}@PAGEOFF", "bl _rt_show_via")
 
     def std_may_fail(self, node):
         """Could node raise a stdlib error (a call to a stdlib builtin, a str index)?"""
@@ -3840,6 +3937,8 @@ class CodeGen(DataGen):
     def set_index(self, obj, index, value):
         """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c). For a tvec variable
         rt_tvec_set returns the tvec to store back into it (copy-on-write, see tvec_borrows)."""
+        if TTY.is_tensor(self.type(obj)):
+            return self.tensor_set(obj, index, value)
         fn = {INTS: "_rt_ints_set", FVEC: "_rt_fvec_set", TVEC: "_rt_tvec_set"}.get(self.type(obj), "_rt_list_set")
         if self.simple(obj) and self.simple(index) and not self.mutates(value):
             self.expr(value)
@@ -4049,9 +4148,77 @@ REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce
 ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
 
 
+# Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
+# function builtin_values() makes for each (a builtin missing here takes a variable number of
+# arguments or has several arities, e.g. print, format, rational, join: a compile error).
+POLY_ARITY = {"int": 1, "float": 1, "len": 1, "push": 2, "pop": 1, "str": 1, "abs": 1, "min": 2, "max": 2,
+              "shuffle": 1, "save_ints": 2, TFLOAT: 1, DECIMAL: 1}
+VALUE_PREFIX = "std.builtin_value."  # std.* names can't be spelled by user code
+
+
+def builtin_arity(name):
+    if name in ("join", RATIONAL):  # join(task) / join(parts, sep); rational(n) / rational(a, b)
+        return None
+    for table in (POLY_ARITY, MAP_ARITY, RESULT_BUILTINS):
+        if name in table:
+            return table[name]
+    if name in Checker.CONC:
+        return {"chan": 0, "send": 2, "recv": 1, "try_recv": 1, "recv_timeout": 2, "close": 1}[name]
+    if name in Checker.BUILTINS:
+        return len(Checker.BUILTINS[name][0])
+    return None
+
+
+def builtin_values(prog):
+    """Compiled code calls builtins directly (each lowered by its own rules), so a builtin used as a
+    value gets a wrapper: a generic top-level `fn std.builtin_value.len(a0) { return len(a0) }`,
+    instantiated per use like any function, so it takes every type the builtin takes. Only names
+    the program never binds itself (as a function, variable, parameter or pattern variable) are
+    rewritten; the interpreter's builtins are plain function values already."""
+    from .interp import TASK_BUILTINS, builtins
+    names = {k for k, v in builtins(lambda *_: None).items() if callable(v)} | set(TASK_BUILTINS) | {"print"}
+    bound, uses = set(), []
+    calls = {id(n.func) for n in D.nodes(prog) if isinstance(n, P.Call)}
+    for n in D.nodes(prog):
+        if isinstance(n, P.Name) and n.name in names and id(n) not in calls:
+            uses.append(n)
+        elif isinstance(n, (P.Let, P.Func, P.Assign, P.ExternFn)):
+            bound.add(n.name)
+            bound.update(getattr(n, "params", ()) if isinstance(n, P.Func) else ())
+        elif isinstance(n, P.Extern):
+            bound.update(d.name for d in n.fns)
+        elif isinstance(n, (P.For, P.ParFor, P.ParReduce)):
+            bound.add(n.var)
+        elif isinstance(n, P.LetPat):
+            bound.update(v.name for v in D.pattern_vars(n.pattern))
+        elif isinstance(n, P.Match):
+            for arm in n.arms:
+                if isinstance(arm.pattern, P.Node):
+                    bound.update(v.name for v in D.pattern_vars(arm.pattern))
+    wrappers = []
+    for n in uses:
+        if n.name in bound:
+            continue
+        arity = builtin_arity(n.name)
+        if arity is None:
+            raise TernError(f"{n.name} can't be used as a function value in compiled code (it takes a variable "
+                            f"number of arguments): wrap it in a fn", n.pos)
+        # one wrapper per use, at its position: a type error names the use (`apply(len, 5)`). The
+        # call inside is a library position (D.library_pos: 4 items), left out of the runtime
+        # position table, so a runtime error names the call of the value, as interpreted.
+        pos, ps = n.pos, [f"a{i}" for i in range(arity)]
+        lib = (*pos[:2], pos[2] if len(pos) > 2 else None, "builtin value")
+        call = P.Call(lib, P.Name(pos, n.name), [P.Name(pos, p) for p in ps])
+        n.name = f"{VALUE_PREFIX}{n.name}.{len(wrappers)}"
+        wrappers.append(P.Func(pos, n.name, ps, P.Block(pos, [P.Return(pos, call)])))
+    if not wrappers:
+        return prog
+    return P.Block(prog.pos, wrappers + prog.stmts)
+
+
 def load_program(src, path=None):
     """Parse, link imports, add the prelude and run the static checks of tern/datatypes.py."""
-    prog = D.with_prelude(STD.with_std(Linker().link(P.parse(src), path)))
+    prog = D.with_prelude(STD.with_std(builtin_values(Linker().link(P.parse(src), path))))
     D.check_program(prog, D.TypeEnv())
     return prog
 
@@ -4112,12 +4279,13 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
             RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
-            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C]
+            RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
 # files a runtime pulls in with #embed / #include, hashed into its cache key
-RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal"))}
+RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
+                RUNTIME_INT_TRAIN_C: [Path(__file__).with_name("rt_ifast.h")]}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
@@ -4227,5 +4395,8 @@ def render_error(e, path):
     return explain(e, src, e.file or path)
 
 
+TTY.C = sys.modules[__name__]  # (tensor_types uses the compiler's types and helpers)
+
 if __name__ == "__main__":
     main()
+
