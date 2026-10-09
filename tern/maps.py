@@ -1,30 +1,41 @@
-"""Maps and sets for the interpreter (the compiled counterpart is tern/rt_map.c).
+"""Maps and sets in the interpreter: argument checks and printing around the tern implementation.
 
-`map[k, v]` and `set[k]` are mutable reference values, like lists. Iteration order (map_keys,
-map_values, map_items, set_items) is insertion order: setting an existing key keeps its place,
-removing a key and adding it again moves it to the end. That is exactly Python's dict, so a
-TMap is a dict from a canonical key to (key, value).
+The hash map itself is written in tern (tern/std/map.tern) and shared with the compiler. Here:
 
-Keys must be hashable: int, trit, logic, str, and tuples / records / sum values whose components
-are all hashable. Floats are rejected (0.1 + 0.2 != 0.3 and nan != nan make float keys a trap),
-and so are tfloat / rational / decimal, lists, maps, sets, functions and vectors. The compiler
-checks the same rule statically (Checker.check_hashable).
+- `TMap`, the interpreter's map / set value: a handle on the std `Map` record (`rec`) that knows
+  whether it is a set, so `type_name`, `print`, `len` and `==` treat it as the builtin type;
+- the builtins' wrappers, which check what the compiler checks statically (a map where a map is
+  needed, hashable keys) and then call the std function;
+- `canon`, the key rules, used by those checks and by the prim.hash / prim.key_eq primitives.
+
+`map[k, v]` and `set[k]` are mutable reference values, like lists. Iteration order is insertion
+order (see tern/std/map.tern). Keys must be hashable: int, trit, logic, str, and tuples / records
+/ sum values whose components are all hashable. Floats are rejected (0.1 + 0.2 != 0.3 and
+nan != nan make float keys a trap), and so are tfloat / rational / decimal, lists, maps, sets,
+functions and vectors. The compiler checks the same rule statically (Checker.check_hashable).
 """
 
 from . import datatypes as D
-from .runtime import Logic, TernError, Trit, logic, show
+from .runtime import Logic, TernError, Trit, show
 
 
 class TMap:
-    __slots__ = ("d", "is_set")
+    __slots__ = ("rec", "is_set")
 
-    def __init__(self, is_set):
-        self.d, self.is_set = {}, is_set
+    def __init__(self, rec, is_set):
+        self.rec, self.is_set = rec, is_set
+
+    def entries(self):
+        f = self.rec.fields
+        return [(k, v) for k, v, h in zip(f["keys"], f["vals"], f["hashes"]) if h >= 0]
+
+    def __len__(self):
+        return self.rec.fields["meta"][0]
 
     def __str__(self):
         if self.is_set:
-            return "{" + ", ".join(D.show_inner(k) for k, _ in self.d.values()) + "}"
-        return "{" + ", ".join(f"{D.show_inner(k)}: {D.show_inner(v)}" for k, v in self.d.values()) + "}"
+            return "{" + ", ".join(D.show_inner(k) for k, _ in self.entries()) + "}"
+        return "{" + ", ".join(f"{D.show_inner(k)}: {D.show_inner(v)}" for k, v in self.entries()) + "}"
 
     __repr__ = __str__
 
@@ -58,90 +69,58 @@ def canon(v, what="map key"):
 def need(name, m, is_set):
     if not isinstance(m, TMap) or m.is_set != is_set:
         raise TernError(f"{name}() needs a {'set' if is_set else 'map'}, got {key_name(m)}")
-    return m
-
-
-def _some(v):
-    return D.Variant("Option", "Some", 0, (v,))
-
-
-NONE = D.Variant("Option", "None", 1, ())
-
-
-def map_of(items):
-    if not isinstance(items, list):
-        raise TernError(f"map_of() needs a list of (key, value) tuples, got {key_name(items)}")
-    m = TMap(False)
-    for it in items:
-        if not (isinstance(it, tuple) and len(it) == 2):
-            raise TernError(f"map_of() needs a list of (key, value) tuples, got an item {show(it)}")
-        map_set(m, it[0], it[1])
-    return m
-
-
-def set_of(items):
-    if not isinstance(items, list):
-        raise TernError(f"set_of() needs a list, got {key_name(items)}")
-    s = TMap(True)
-    for k in items:
-        set_add(s, k)
-    return s
-
-
-def map_set(m, k, v):
-    need("map_set", m, False)
-    c = canon(k)
-    old = m.d.get(c)
-    m.d[c] = (k if old is None else old[0], v)  # an existing key keeps its place (and first spelling)
-
-
-def map_get(m, k):
-    e = need("map_get", m, False).d.get(canon(k))
-    return NONE if e is None else _some(e[1])
-
-
-def map_get_or(m, k, default):
-    e = need("map_get_or", m, False).d.get(canon(k))
-    return default if e is None else e[1]
-
-
-def map_remove(m, k):
-    return logic(1 if need("map_remove", m, False).d.pop(canon(k), None) is not None else -1)
-
-
-def set_add(s, k):
-    need("set_add", s, True)
-    c = canon(k, "set element")
-    if c not in s.d:
-        s.d[c] = (k, None)
-
-
-def set_remove(s, k):
-    return logic(1 if need("set_remove", s, True).d.pop(canon(k, "set element"), None) is not None else -1)
+    return m.rec
 
 
 def copy(m, copy_value):
-    """A copy for a task boundary (tern/tasks.py): keys are immutable, values copied like messages."""
-    c = TMap(m.is_set)
-    c.d = {ck: (k, copy_value(v)) for ck, (k, v) in m.d.items()}
-    return c
+    """A copy for a task boundary (tern/tasks.py): the record's lists are copied, values like messages."""
+    f = m.rec.fields
+    fields = dict(f, keys=list(f["keys"]), vals=[copy_value(v) for v in f["vals"]], hashes=list(f["hashes"]),
+                  index=list(f["index"]), meta=list(f["meta"]))
+    return TMap(D.RecordVal(m.rec.tname, fields), m.is_set)
 
 
-BUILTINS = {
-    "map_new": lambda: TMap(False),
-    "set_new": lambda: TMap(True),
-    "map_of": map_of,
-    "set_of": set_of,
-    "map_set": map_set,
-    "map_get": map_get,
-    "map_get_or": map_get_or,
-    "map_has": lambda m, k: logic(1 if canon(k) in need("map_has", m, False).d else -1),
-    "map_remove": map_remove,
-    "map_keys": lambda m: [k for k, _ in need("map_keys", m, False).d.values()],
-    "map_values": lambda m: [v for _, v in need("map_values", m, False).d.values()],
-    "map_items": lambda m: [(k, v) for k, v in need("map_items", m, False).d.values()],
-    "set_add": set_add,
-    "set_has": lambda s, k: logic(1 if canon(k, "set element") in need("set_has", s, True).d else -1),
-    "set_remove": set_remove,
-    "set_items": lambda s: [k for k, _ in need("set_items", s, True).d.values()],
-}
+def builtins(std):
+    """The map / set builtins; std(module, fn) gives a Python callable running the std tern function."""
+
+    def call(fn, *args):
+        return std("map", fn)(*args)
+
+    def map_of(items):
+        if not isinstance(items, list):
+            raise TernError(f"map_of() needs a list of (key, value) tuples, got {key_name(items)}")
+        for it in items:
+            if not (isinstance(it, tuple) and len(it) == 2):
+                raise TernError(f"map_of() needs a list of (key, value) tuples, got an item {show(it)}")
+            canon(it[0])
+        return TMap(call("map_of", items), False)
+
+    def set_of(items):
+        if not isinstance(items, list):
+            raise TernError(f"set_of() needs a list, got {key_name(items)}")
+        for k in items:
+            canon(k, "set element")
+        return TMap(call("set_of", items), True)
+
+    def keyed(name, is_set):  # name(m, k, ...): m a map (set), k hashable
+        what = "set element" if is_set else "map key"
+
+        def f(m, k, *rest):
+            rec = need(name, m, is_set)
+            canon(k, what)
+            return call(name, rec, k, *rest)
+        return f
+
+    def listing(name, is_set):
+        return lambda m: call(name, need(name, m, is_set))
+
+    return {
+        "map_new": lambda: TMap(call("map_new"), False),
+        "set_new": lambda: TMap(call("set_new"), True),
+        "map_of": map_of,
+        "set_of": set_of,
+        **{name: keyed(name, False) for name in ("map_set", "map_get", "map_get_or", "map_has", "map_remove")},
+        **{name: keyed(name, True) for name in ("set_add", "set_has", "set_remove")},
+        **{name: listing(name, False) for name in ("map_keys", "map_values", "map_items")},
+        "set_items": listing("set_items", True),
+    }

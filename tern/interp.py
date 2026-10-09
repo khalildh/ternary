@@ -22,6 +22,7 @@ from . import trainops
 from . import dp
 from . import tvec
 from .modules import Linker
+from . import std as STD
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
 
@@ -133,7 +134,7 @@ def length(x):
     if isinstance(x, tvec.TVec):
         return x.len
     if isinstance(x, maps.TMap):
-        return len(x.d)
+        return len(x)
     raise TernError(f"len() got {type_name(x)}")
 
 
@@ -155,7 +156,12 @@ def floats_zeros(n):
     return tensors.FloatVector(np.zeros(n))
 
 
-def builtins(out, argv=()):
+def builtins(out, argv=(), std=None):
+    """std(module, fn): a callable running a std tern function (tern/std); None outside an interpreter."""
+    if std is None:
+        def std(module, fn):
+            raise TernError("the tern standard library needs an interpreter")
+
     def need(name, v, *types):
         if not isinstance(v, types) or isinstance(v, bool):
             raise TernError(f"{name}() got {type_name(v)}")
@@ -200,10 +206,10 @@ def builtins(out, argv=()):
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
         **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
-        **maps.BUILTINS,  # maps and sets (tern/maps.py)
+        **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
         **ffi.BUILTINS,  # ptr_null / ptr_is_null / ptr_str (tern/ffi.py)
-        **stdlib.builtins(argv),  # args, strings, files, math, random, time (tern/stdlib.py)
+        **stdlib.builtins(argv, std),  # args, strings, files, math, random, time (tern/stdlib.py)
     }
 
 
@@ -220,7 +226,10 @@ class Interpreter:
 
     def __init__(self, out=print, seed=None, argv=()):
         self.globals = Env()
-        self.globals.vars.update(builtins(out, argv))  # argv: what args() returns
+        self.globals.vars.update(builtins(out, argv, self.std_fn))  # argv: what args() returns
+        self.globals.vars.update(STD.interp_prims())  # prim.* for the std modules (tern/std)
+        self.std_loaded = set()
+        string_join = self.globals.vars["join"]
         self.builtin_values = {id(v) for v in self.globals.vars.values()}
         self.par_info = {}  # id(ParFor) -> parallel.ParInfo
         self.returns_value = {}  # id(Func) -> has `return expr` (falling off its end is an error)
@@ -230,12 +239,30 @@ class Interpreter:
         self.globals.vars.update({
             name: (lambda name: lambda *a: getattr(self.scheduler(), name)(*a))(name)
             for name in TASK_BUILTINS})
-        string_join = stdlib.join
         task_join = self.globals.vars["join"]
         # join(task) joins a task; join(parts, sep) is the standard library's string join
         self.globals.vars["join"] = lambda *a: string_join(*a) if len(a) == 2 else task_join(*a)
         self.types = D.TypeEnv()  # user-defined types, kept across run() calls (REPL)
         self.run(D.PRELUDE)
+
+    def std_fn(self, module, fn):
+        """A Python callable running the std tern function std.<module>.<fn> (tern/std), loading
+        the module the first time. Errors inside it are reported at the builtin's call site."""
+        if module not in self.std_loaded:
+            stmts = STD.parsed(module)
+            D.check_program(P.Block((0, 0), stmts), self.types)
+            self.globals.vars.update(D.constructor_values([s for s in stmts if isinstance(s, P.TypeDecl)]))
+            for s in stmts:
+                self.exec(s, self.globals)
+            self.std_loaded.add(module)
+        f = self.globals.vars[f"std.{module}.{fn}"]
+
+        def run(*args):
+            try:
+                return self.call(f, list(args), None)
+            except TernError as e:
+                raise TernError(e.msg) from None
+        return run
 
     def scheduler(self):
         if self.sched is None:

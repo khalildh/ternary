@@ -62,12 +62,17 @@ __asm__(
 
 // ---- copying lists across task boundaries
 
-void *rt_map_copy(const void *m);  // tern/rt_map.c
-
-// depth: how many levels of list to copy; 15 means a map or set (copied, its entries are immutable)
+// depth: how many levels of list to copy; 15 means a map or set: the record of 5 lists
+// Map { keys, vals, hashes, index, meta } of tern/std/map.tern, each list copied (the compiler
+// checks that its keys and values are immutable)
 static int64_t copy(int64_t v, int64_t depth) {
     if (depth <= 0 || !v) return v;
-    if (depth == 15) return (int64_t)rt_map_copy((const void *)v);
+    if (depth == 15) {
+        const int64_t *r = (const int64_t *)v;
+        int64_t *c = rt_alloc(5 * sizeof(int64_t));
+        for (int i = 0; i < 5; i++) c[i] = copy(r[i], 1);
+        return (int64_t)c;
+    }
     const list_t *l = (const list_t *)v;
     list_t *c = rt_alloc(sizeof *c);
     int64_t n = l->len;

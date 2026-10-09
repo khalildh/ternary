@@ -1,0 +1,108 @@
+# String utilities (split, join, replace, trim, starts_with, ends_with, contains, find,
+# try_find), written on the byte primitives of tern/std/__init__.py. Strings are UTF-8 bytes;
+# every offset is a byte offset. A match of a (valid UTF-8) pattern always starts and ends on a
+# character boundary, so the slices taken here are valid strings.
+
+# The byte offset of the first occurrence of sub (m bytes) in s (n bytes) at or after `from`,
+# or -1. An empty sub is found at `from`.
+fn _find_from(s, n, sub, m, from) {
+    if m == 0 { return from }
+    let first = prim.byte(sub, 0)
+    for i in from..n - m + 1 {  # (a for loop's counter needs no overflow check)
+        if prim.byte(s, i) == first {
+            if _matches_at(s, i + 1, sub, 1, m) { return i }
+        }
+    }
+    return -1
+}
+
+fn find(s, sub) { return _find_from(s, prim.str_len(s), sub, prim.str_len(sub), 0) }
+
+fn try_find(s, sub) {
+    let i = find(s, sub)
+    if i < 0 { return None }
+    return Some(i)
+}
+
+fn contains(s, sub) { return find(s, sub) >= 0 }
+
+# Do bytes j0..m of p appear in s at offset at (s[at] matching p[j0])?
+fn _matches_at(s, at, p, j0, m) {
+    for j in j0..m {
+        if prim.byte(s, at + j - j0) != prim.byte(p, j) { return false }
+    }
+    return true
+}
+
+fn starts_with(s, p) {
+    let m = prim.str_len(p)
+    if m > prim.str_len(s) { return false }
+    return _matches_at(s, 0, p, 0, m)
+}
+
+fn ends_with(s, p) {
+    let n = prim.str_len(s)
+    let m = prim.str_len(p)
+    if m > n { return false }
+    return _matches_at(s, n - m, p, 0, m)
+}
+
+fn split(s, sep) {
+    let m = prim.str_len(sep)
+    if m == 0 { prim.fail("split() separator is empty") }
+    let n = prim.str_len(s)
+    let out = []
+    let start = 0
+    let i = _find_from(s, n, sep, m, 0)
+    while i >= 0 {
+        prim.push(out, prim.str_slice(s, start, i))
+        start = i + m
+        i = _find_from(s, n, sep, m, start)
+    }
+    prim.push(out, prim.str_slice(s, start, n))
+    return out
+}
+
+fn join(parts, sep) {
+    let n = prim.len(parts)
+    if n == 0 { return "" }
+    let pieces = []
+    prim.list_fill(pieces, 2 * n - 1, sep)  # parts at the even places, separators between
+    for i in 0..n { pieces[2 * i] = parts[i] }
+    return prim.str_concat(pieces)
+}
+
+fn replace(s, old, new) {
+    let m = prim.str_len(old)
+    if m == 0 { prim.fail("replace() pattern is empty") }
+    let n = prim.str_len(s)
+    let pieces = []
+    let start = 0
+    let i = _find_from(s, n, old, m, 0)
+    while i >= 0 {
+        prim.push(pieces, prim.str_slice(s, start, i))
+        prim.push(pieces, new)
+        start = i + m
+        i = _find_from(s, n, old, m, start)
+    }
+    if start == 0 { return s }
+    prim.push(pieces, prim.str_slice(s, start, n))
+    return prim.str_concat(pieces)
+}
+
+# ASCII whitespace: space \t \n \r \f \v
+fn _is_space(b) { return b == 32 | (b >= 9 & b <= 13) }
+
+fn trim(s) {
+    let a = 0
+    let n = prim.str_len(s)
+    while a < n {
+        if _is_space(prim.byte(s, a)) == false { break }
+        a = a + 1
+    }
+    while n > a {
+        if _is_space(prim.byte(s, n - 1)) == false { break }
+        n = n - 1
+    }
+    return prim.str_slice(s, a, n)
+}

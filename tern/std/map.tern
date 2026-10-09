@@ -1,0 +1,199 @@
+# Maps and sets (map_new, map_set, ..., set_items): an insertion-ordered hash map, like CPython's
+# dict. The builtins of docs/LANGUAGE.md section 19 are bound to the functions below
+# (tern/std/__init__.py); a set is a map whose values are unused (0).
+#
+# Entries are appended to three parallel lists (keys, vals, hashes) in insertion order. Setting
+# an existing key updates its entry in place (it keeps its position); removing a key marks its
+# entry dead (hash -1) and leaves a tombstone (-1) in the index; listing walks the entries in
+# order and skips dead ones. So the order never depends on hash values.
+#
+# The index is an open-addressing table (linear probing) of 2^n slots: 0 empty, -1 tombstone,
+# else entry number + 1. When the entries reach their capacity they are compacted (dead ones
+# dropped) and the index is rebuilt with room for 2x the live entries; the index has twice as
+# many slots as the entry capacity, so a probe always finds an empty slot.
+#
+# meta is [live entries, entry capacity] (a record is immutable; its lists are not). The
+# compiled runtime copies a map across a task boundary as this record of 5 lists (tern/rt_conc.c).
+
+type Map[k, v] = { keys: list[k], vals: list[v], hashes: list[int], index: list[int], meta: list[int] }
+
+fn map_new() {
+    return Map { keys: [], vals: [], hashes: [], index: [], meta: [0, 0] }
+}
+
+# Compact the entries and rebuild the index with room for at least `need` live entries.
+fn _rebuild(m, need) {
+    let cap = 8
+    while cap < need * 2 { cap = cap * 2 }
+    let keys = m.keys
+    let vals = m.vals
+    let hashes = m.hashes
+    let n = 0
+    for i in 0..prim.len(keys) {
+        let h = hashes[i]
+        if h >= 0 {
+            if n != i {
+                keys[n] = keys[i]
+                vals[n] = vals[i]
+                hashes[n] = h
+            }
+            n = n + 1
+        }
+    }
+    prim.list_truncate(keys, n)
+    prim.list_truncate(vals, n)
+    prim.list_truncate(hashes, n)
+    let index = m.index
+    let mask = cap * 2 - 1
+    prim.list_truncate(index, 0)
+    prim.list_fill(index, cap * 2, 0)
+    for i in 0..n {
+        let s = prim.bit_and(hashes[i], mask)
+        while index[s] != 0 { s = prim.bit_and(s + 1, mask) }
+        index[s] = i + 1
+    }
+    m.meta[1] = cap
+}
+
+# The entry number of key k (hash h), or -1.
+fn _find(m, k, h) {
+    let index = m.index
+    let mask = prim.len(index) - 1
+    if mask < 0 { return -1 }
+    let hashes = m.hashes
+    let s = prim.bit_and(h, mask)
+    while true {
+        let x = index[s]
+        if x == 0 { return -1 }
+        if x > 0 {
+            if hashes[x - 1] == h {
+                if prim.key_eq(m.keys[x - 1], k) { return x - 1 }
+            }
+        }
+        s = prim.bit_and(s + 1, mask)
+    }
+    return -1
+}
+
+# Add a new entry for key k (hash h), known to be absent.
+fn _insert(m, k, h, v) {
+    let meta = m.meta
+    if prim.len(m.keys) == meta[1] { _rebuild(m, meta[0] + 1) }
+    let index = m.index
+    let mask = prim.len(index) - 1
+    let s = prim.bit_and(h, mask)
+    while index[s] > 0 { s = prim.bit_and(s + 1, mask) }  # the first empty or tombstone slot
+    index[s] = prim.len(m.keys) + 1
+    prim.push(m.keys, k)
+    prim.push(m.vals, v)
+    prim.push(m.hashes, h)
+    meta[0] = meta[0] + 1
+}
+
+fn map_set(m, k, v) {
+    let h = prim.hash(k)
+    let i = _find(m, k, h)
+    if i >= 0 {
+        m.vals[i] = v
+    } else {
+        _insert(m, k, h, v)
+    }
+}
+
+fn map_get(m, k) {
+    let i = _find(m, k, prim.hash(k))
+    if i < 0 { return None }
+    return Some(m.vals[i])
+}
+
+fn map_get_or(m, k, default) {
+    let i = _find(m, k, prim.hash(k))
+    if i < 0 { return default }
+    return m.vals[i]
+}
+
+fn map_has(m, k) { return _find(m, k, prim.hash(k)) >= 0 }
+
+fn map_remove(m, k) {
+    let h = prim.hash(k)
+    let index = m.index
+    let mask = prim.len(index) - 1
+    if mask < 0 { return false }
+    let hashes = m.hashes
+    let s = prim.bit_and(h, mask)
+    while true {
+        let x = index[s]
+        if x == 0 { return false }
+        if x > 0 {
+            if hashes[x - 1] == h {
+                if prim.key_eq(m.keys[x - 1], k) {
+                    index[s] = -1
+                    hashes[x - 1] = -1
+                    m.meta[0] = m.meta[0] - 1
+                    return true
+                }
+            }
+        }
+        s = prim.bit_and(s + 1, mask)
+    }
+    return false
+}
+
+fn map_len(m) { return m.meta[0] }
+
+fn map_keys(m) {
+    let out = []
+    let hashes = m.hashes
+    let keys = m.keys
+    for i in 0..prim.len(keys) {
+        if hashes[i] >= 0 { prim.push(out, keys[i]) }
+    }
+    return out
+}
+
+fn map_values(m) {
+    let out = []
+    let hashes = m.hashes
+    let vals = m.vals
+    for i in 0..prim.len(vals) {
+        if hashes[i] >= 0 { prim.push(out, vals[i]) }
+    }
+    return out
+}
+
+fn map_items(m) {
+    let out = []
+    let hashes = m.hashes
+    let keys = m.keys
+    let vals = m.vals
+    for i in 0..prim.len(keys) {
+        if hashes[i] >= 0 { prim.push(out, (keys[i], vals[i])) }
+    }
+    return out
+}
+
+fn map_of(items) {
+    let m = map_new()
+    for (k, v) in items { map_set(m, k, v) }
+    return m
+}
+
+# sets: maps whose values are unused
+fn set_new() { return map_new() }
+
+fn set_add(s, k) {
+    let h = prim.hash(k)
+    if _find(s, k, h) < 0 { _insert(s, k, h, 0) }
+}
+
+fn set_has(s, k) { return _find(s, k, prim.hash(k)) >= 0 }
+
+fn set_remove(s, k) { return map_remove(s, k) }
+
+fn set_items(s) { return map_keys(s) }
+
+fn set_of(items) {
+    let s = set_new()
+    for k in items { set_add(s, k) }
+    return s
+}
