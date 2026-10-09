@@ -159,3 +159,33 @@ def test_long_spin_does_not_delay_collections(tmp_path):
     r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert r.stdout == "responsive\n"
+
+
+def test_sleeping_task_does_not_delay_collections(tmp_path):
+    """sleep_ms is a safe state: a collection doesn't wait for a sleeping task to wake up."""
+    src = """
+fn nap(ms) {
+    sleep_ms(ms)
+    return 1
+}
+fn churn(n) {
+    let keep = []
+    for i in 0..n {
+        push(keep, [i, i])
+        if len(keep) > 1000 { keep = [] }
+    }
+    return len(keep)
+}
+let t = spawn nap(3000)
+sleep_ms(50)
+let t0 = clock_ns()
+churn(300000)
+let dt = clock_ns() - t0
+print(dt < 1500000000, join(t))
+"""
+    exe = tmp_path / "prog"
+    build(src, exe)
+    r = subprocess.run(["perl", "-e", "alarm 60; exec @ARGV", str(exe)], capture_output=True, text=True,
+                       env=dict(os.environ, TERN_GC_STATS="1"))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "true 1\n"
