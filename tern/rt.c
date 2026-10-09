@@ -599,6 +599,44 @@ void rt_print_ints(const ints_t *x) {
 typedef struct { int64_t len; double *v; } fvec_t;
 typedef struct { int64_t rows, cols; double *v; float *f; } fmat_t;  // f: f32 storage (v NULL) when the file is f32
 typedef struct { int64_t len, cap; int64_t *items; } list_t;
+
+// Lists, maps and sets as print / str show them (the interpreter's runtime.show and
+// maps.TMap): `[a, b]`, `{k: v, ...}`, `{k, ...}`, each item printed by the compiler's printer
+// for its type (strings inside quoted). Printing never allocates.
+typedef void (*printer_t)(int64_t);
+
+void rt_print_str_quoted(const char *s) {
+    putchar('"');
+    fputs(s, stdout);
+    putchar('"');
+}
+
+void rt_print_list(const list_t *l, printer_t p) {
+    putchar('[');
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) fputs(", ", stdout);
+        p(l->items[i]);
+    }
+    putchar(']');
+}
+
+// The std Map record's entries (tern/std/map.tern): parallel lists in insertion order, a dead
+// (removed) entry has hash -1. pv NULL: a set (no values).
+void rt_print_entries(const list_t *keys, const list_t *vals, const list_t *hashes, printer_t pk, printer_t pv) {
+    putchar('{');
+    int first = 1;
+    for (int64_t i = 0; i < keys->len; i++) {
+        if (hashes->items[i] < 0) continue;
+        if (!first) fputs(", ", stdout);
+        first = 0;
+        pk(keys->items[i]);
+        if (pv) {
+            fputs(": ", stdout);
+            pv(vals->items[i]);
+        }
+    }
+    putchar('}');
+}
 typedef struct { trits_t *w; double scale; } bitlinear_t;
 typedef struct { ints_t *ints; double scale; } quant_t;
 // Field order must match RECORDS in tern/compiler.py.

@@ -176,6 +176,10 @@ FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, mat
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
 STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
 PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
+# what print / str / format take: the above, and user types, tuples, lists, maps and sets of them
+# (every component printable too: Checker.deep_allow; CodeGen.print_helper)
+PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set")
+DEEP_KINDS = ("adt", "tup", "list", "map", "set")  # kinds whose components Checker.deep_allow checks
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
     "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
@@ -597,7 +601,7 @@ class Checker:
         self.unify(ts[-1], t[2][0], pos)
         if kind_ == "unwrap":
             if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
-                self.allow(t[2][1], (*PRINTABLE, "adt", "tup"), pos, "unwrap() (it prints the error value)")
+                self.allow(t[2][1], PRINTABLE_KINDS, pos, "unwrap() (it prints the error value)")
             return True
         if t[1] == "Option":
             want, why = OptionT(TVar()), "returns None, so the function must return an Option"
@@ -771,7 +775,7 @@ class Checker:
             k = kind(t)
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
-            if k in ("adt", "tup"):  # print / == on a user type: every component must allow it
+            if k in ("adt", "tup") or allowed is PRINTABLE_KINDS and k in DEEP_KINDS:  # print / ==: every component too
                 self.deep_allow(t, allowed, pos, what, set())
 
         for t, pos, what in self.sendable_checks:
@@ -1013,6 +1017,10 @@ class Checker:
         t = find(t)
         if t[0] == "tup":
             return list(t[1])
+        if t[0] in ("list", "set"):
+            return [t[1]]
+        if t[0] == "map":
+            return [t[1], t[2]]
         if self.decl_types[t[1]][1] is not None:
             return [ft for _, ft in self.field_types(t)]
         return [ft for tag in range(len(self.decl_types[t[1]][2])) for ft in self.field_types(t, tag)]
@@ -1028,7 +1036,7 @@ class Checker:
                 continue
             if k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(c)} (in {show_type(t)})", pos)
-            if k in ("adt", "tup"):
+            if k in DEEP_KINDS:
                 self.deep_allow(c, allowed, pos, what, seen)
 
     def ctor_type(self, name, pos):
@@ -1618,7 +1626,7 @@ class Checker:
                 return lt
             case P.Call(func=P.Name(name="print"), args=args):
                 for a in args:
-                    self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "print")
+                    self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "print")
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
                 return self.prim_call(name[5:], args, pos)
@@ -1800,14 +1808,14 @@ class Checker:
                 raise TernError("format() needs a template string", pos)
             self.unify(self.expr(args[0]), STR, args[0].pos)
             for a in args[1:]:
-                self.allow(self.expr(a), (*PRINTABLE, "adt", "tup"), a.pos, "format()")
+                self.allow(self.expr(a), PRINTABLE_KINDS, a.pos, "format()")
             return STR
         arity = 2 if name in ("min", "max") else 1
         if len(args) != arity:
             raise TernError(f"{name}() takes {arity} argument{'s' if arity > 1 else ''}, got {len(args)}", pos)
         ts = [self.expr(a) for a in args]
         if name == "str":
-            self.allow(ts[0], (*PRINTABLE, "adt", "tup"), pos, f"{name}()")
+            self.allow(ts[0], PRINTABLE_KINDS, pos, f"{name}()")
             return STR
         if name == "shuffle":
             self.unify(ts[0], ListT(TVar()), pos)
@@ -2115,8 +2123,35 @@ class DataGen:
         self.string(s)
         self.emit("bl _rt_print_str")
 
+    def inner_printer(self, t):
+        """The function printing a t value (in x0) inside a compound value: strings are quoted."""
+        if isinstance(t, tuple):
+            return self.helper("print", t)
+        return "_rt_print_str_quoted" if t == STR else f"_rt_print_{t}"
+
+    def load_symbol(self, reg, symbol):
+        self.emit(f"adrp {reg}, {symbol}@PAGE", f"add {reg}, {reg}, {symbol}@PAGEOFF")
+
     def print_helper(self, t):
-        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`; strings inside are quoted."""
+        """Print the value in x19: `Name(a, b)`, `T { f: a }`, `(a, b)`, `[a, b]`, `{k: v}`, `{k}`;
+        strings inside are quoted (as the interpreter's show_inner)."""
+        if t[0] == "list":  # rt_print_list(l, element printer), tern/rt.c
+            self.emit("mov x0, x19")
+            self.load_symbol("x1", self.inner_printer(t[1]))
+            self.emit("bl _rt_print_list")
+            return
+        if t[0] in ("map", "set"):  # the live entries of the std Map record (tern/std/map.tern)
+            rec = ("adt", "std.map.Map", (t[1], t[2] if t[0] == "map" else INT))
+            off = {f: o for o, f, _ in self.layout(rec)[0][1]}
+            self.emit(f"ldr x0, [x19, #{off['keys']}]", f"ldr x1, [x19, #{off['vals']}]",
+                      f"ldr x2, [x19, #{off['hashes']}]")
+            self.load_symbol("x3", self.inner_printer(t[1]))
+            if t[0] == "map":
+                self.load_symbol("x4", self.inner_printer(t[2]))
+            else:
+                self.emit("mov x4, #0")
+            self.emit("bl _rt_print_entries")
+            return
         shapes = self.layout(t)
         done = self.new_label("pdone")
         labels = [self.new_label("pctor") for _ in shapes]
@@ -2138,17 +2173,12 @@ class DataGen:
                     self.print_str(", ")
                 if f is not None:
                     self.print_str(f"{f}: ")
-                if isinstance(ft, tuple) and ft[0] not in ("adt", "tup"):
-                    # a list / map / fn field: the checker rejects printing it, so this is only
+                if isinstance(ft, tuple) and ft[0] not in DEEP_KINDS or ft == UNIT:
+                    # a fn / chan / unit field: the checker rejects printing it, so this is only
                     # reached on paths that never run (unwrap's Ok side of a Result[T, e])
                     self.print_str("...")
                     continue
-                if ft == STR:
-                    self.print_str('"')
-                self.emit(f"ldr x0, [x19, #{off}]")
-                self.emit(f"bl {self.helper('print', ft)}" if isinstance(ft, tuple) else f"bl _rt_print_{ft}")
-                if ft == STR:
-                    self.print_str('"')
+                self.emit(f"ldr x0, [x19, #{off}]", f"bl {self.inner_printer(ft)}")
             if record:
                 self.print_str(" }")
             elif fields:

@@ -410,7 +410,7 @@ def test_one_copy_per_instance():
 @pytest.mark.parametrize("src, msg", [
     ("fn id(x) { return x }\nprint(id(1) + id(\"s\"))", "type mismatch: int vs str"),
     ("fn twice(f, x) { return f(f(x)) }\nfn inc(x) { return x + 1 }\nprint(twice(inc, \"s\"))", "type mismatch"),
-    ("fn show(x) { print(x) }\nshow([1])", r"print is not defined on list\[int\]"),
+    ("fn show(x) { print(x) }\nfn g(y) { return y }\nshow([g])", r"print is not defined on fn"),
     ("fn first(xs) { return xs[0] }\nprint(first(5))", "cannot index int"),
     ("fn add(a, b) { return a + b }\nprint(add('+', '-'))", "'\\+' is not defined on trit"),
     ("fn fld(x) { return x.scale }\nprint(fld(1))", "int has no field 'scale'"),

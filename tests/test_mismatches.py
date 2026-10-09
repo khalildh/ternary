@@ -239,3 +239,75 @@ def test_stack_overflow_in_parallel_body(tmp_path):
            "parallel for i in 0..64 {\n    out[i] = r(5000000 + i)\n}\nprint(1)\n")
     out, err, code = both(src, tmp_path)
     assert (out, code) == ("", 1) and "error: stack overflow (recursion too deep)" in err, err
+
+
+# print / str / format of maps, sets and lists used to be a compile error ("print is not defined
+# on map[str, int]"); lists of strings printed Python's repr in the interpreter (['a'])
+PRINT_COLLECTIONS = r"""
+type R = { name: str, m: map[str, int] }
+type V = A(set[int]) | B
+type Tree = Node(list[Tree]) | Leaf(str)
+let m = map_new()
+map_set(m, "a", 1)
+map_set(m, "b", 2)
+let s = set_new()
+set_add(s, 3)
+set_add(s, -1)
+print(m)
+print(s)
+print(str(m), str(s), len(m), format("<{}|{}>", m, s))
+let e = map_new()
+map_set(e, 1, "x")
+print(map_remove(e, 1), e, set_new(), str(set_new()))
+let mm = map_new()
+map_set(mm, (1, "k"), [1, 2])
+map_set(mm, (2, "q\"x"), [])
+print(mm)
+let nest = map_new()
+map_set(nest, "in", m)
+map_set(nest, "empty", map_new())
+print(nest)
+print(R { name: "r", m: m }, A(s), B, Some(m), (m, s, "t"))
+print([m, m], [s], [[s]], str([e]))
+let big = map_new()
+for i in 0..40 { map_set(big, i, i * i) }
+for i in 0..40 {
+    if i % 3 != 0 { map_remove(big, i) }
+}
+map_set(big, 5, -5)
+print(big)
+let mf = map_new()
+map_set(mf, '+', 1.5)
+map_set(mf, '-', 2.0)
+let ml = map_new()
+map_set(ml, true, Some("q"))
+map_set(ml, unknown, None)
+print(mf, ml, map_of([("r", rational(1, 3))]), map_of([(1, tvec_of(5))]))
+print(["a", "b"], [1.5, 2.0], ['+', '0'], [true, unknown], [[1], []], [(1, "x")], [Some("a"), None])
+print(Node([Leaf("a"), Node([])]), [ints_zeros(2)], [floats_zeros(1)], [decimal(3)])
+let r: Result[int, map[str, int]] = Err(m)
+print(r)
+print(unwrap(r))
+"""
+
+
+def test_print_maps_sets_lists(tmp_path):
+    out, err, code = both(PRINT_COLLECTIONS, tmp_path)
+    assert code == 1 and 'unwrap() on Err({"a": 1, "b": 2})' in err, err
+    lines = out.splitlines()
+    assert lines[:4] == ['{"a": 1, "b": 2}', "{3, -1}", '{"a": 1, "b": 2} {3, -1} 2 <{"a": 1, "b": 2}|{3, -1}>',
+                         "true {} {} {}"]
+    assert lines[4] == '{(1, "k"): [1, 2], (2, "q"x"): []}'
+    assert lines[6] == ('R { name: "r", m: {"a": 1, "b": 2} } A({3, -1}) B Some({"a": 1, "b": 2}) '
+                        '({"a": 1, "b": 2}, {3, -1}, "t")')
+    assert lines[8] == ("{0: 0, 3: 9, 6: 36, 9: 81, 12: 144, 15: 225, 18: 324, 21: 441, 24: 576, 27: 729, "
+                        "30: 900, 33: 1089, 36: 1296, 39: 1521, 5: -5}")
+    assert lines[10] == """["a", "b"] [1.5, 2.0] ['+', '0'] [true, unknown] [[1], []] [(1, "x")] [Some("a"), None]"""
+
+
+def test_print_maps_in_tasks(tmp_path):
+    """print locks stdout once tasks exist; a map crossing a task boundary is a copy."""
+    src = ('fn work(m, k) {\n    map_set(m, k, len(m))\n    print(m)\n    return m\n}\n'
+           'let m = map_of([("a", 0)])\nlet t = spawn work(m, "b")\nlet r = join(t)\nprint(m, r, str([r]))\n')
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ('{"a": 0, "b": 1}\n{"a": 0} {"a": 0, "b": 1} [{"a": 0, "b": 1}]\n', 0), err

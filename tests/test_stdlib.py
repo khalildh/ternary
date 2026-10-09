@@ -364,7 +364,7 @@ def test_read_bytes_values_are_ints(tmp_path):
     ("print(sqrt(2))", "type mismatch"),
     ("print(min(1, 2.0))", "type mismatch"),
     ('print(abs("x"))', r"abs\(\) is not defined on str"),
-    ("print(str([1]))", r"str\(\) is not defined on list"),
+    ("fn g(y) { return y }\nprint(str([g]))", r"str\(\) is not defined on fn"),
     ('print(format(1))', "type mismatch"),
     ('print(join([1], ","))', "type mismatch"),
     ("print(rand_int(1))", r"rand_int\(\) takes 2 arguments"),

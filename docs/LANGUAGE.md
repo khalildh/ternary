@@ -73,8 +73,9 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 10. **Strings are UTF-8 bytes.** `len(s)` and `s[i]` count **bytes** (`s[i]` is an int
     0..255); `substr` offsets must fall on character boundaries. Build text with `+`, `str(x)`
     and `format("{} = {}", a, b)`. Escapes: `\n \t \r \\ \"` only.
-11. **The compiler cannot `print` (or `str`) a list, a function or `()`**: print elements in a
-    loop. `print(len(l), l[0])` is fine.
+11. **The compiler cannot `print` (or `str`) a function or `()`**, also not inside a list,
+    map or record. Lists, maps and sets print as `[1, 2]`, `{"a": 1}`, `{1, 2}` in both
+    implementations; strings inside any value are quoted (`["a", "b"]`).
 12. **A function returns only via `return expr`.** The last expression is *not* returned
     (`fn f(x) { x * 2 }` returns `()`); `return` before a newline returns nothing. A function
     with a `return expr` must return on every path ("f() reached the end of its body without
@@ -572,8 +573,8 @@ strings are NUL-terminated, so they cannot contain NUL bytes.
 - `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
 - `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);
   `substr(s, start, end)` is bytes `[start, end)`, both offsets on character boundaries.
-- `str(x)` — the text `print` writes, for every printable type (not lists / fns / `()` in
-  compiled code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
+- `str(x)` — the text `print` writes, for every printable type (not fns / `()` in compiled
+  code). `format(template, args...)` — each `{}` becomes the next argument's `str()`;
   `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors.
 - `split(s, sep)` (Python's `s.split(sep)`; empty sep is an error), `join(list_of_str, sep)`,
   `trim(s)` (ASCII whitespace), `starts_with`, `ends_with`, `contains` (logic),
@@ -693,7 +694,7 @@ shadowed. Model / training builtins are in §19.
 
 | builtin | semantics |
 |---|---|
-| `print(a, ...)` | values joined by one space, newline. Compiled: no lists / fns / `()`; one `print` is one whole line even across tasks |
+| `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
@@ -1245,8 +1246,9 @@ caller's map.
   classic trap: `0.1 + 0.2` is not `0.3`; use a scaled int or `str(x)`), `tfloat` / `rational` /
   `decimal`, lists, maps, sets, functions and vectors. The compiler rejects other key types
   statically; the interpreter when such a key is used. Values can be anything.
-- There is no `m[k]` indexing, no `==` on maps or sets, and compiled code can't `print` them
-  (loop over `map_items`); the interpreter prints `{"a": 1}` / `{1, 2}`.
+- There is no `m[k]` indexing and no `==` on maps or sets. `print` / `str` / `format` show
+  them in insertion order as `{"a": 1, "b": [2]}` / `{1, 2}` (`{}` when empty; strings inside
+  quoted), nested in lists, records and other maps too, in both implementations.
 - Tasks (§17): a map or set crosses a task boundary (`spawn`
   argument, `send`, a task's result) as a **copy**, like a list, wherever it sits (inside a list,
   tuple or record too); its values are copied as deeply as messages are (a map of lists arrives
@@ -1292,6 +1294,14 @@ print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'))   # expect: 
 let prices = map_new()
 map_set(prices, 1.5, "a")
 # error: map key: float is not hashable
+```
+
+```tern
+type Inv = { owner: str, items: map[str, list[int]] }
+let m = map_of([("a", [1, 2]), ("b", [])])
+let tags = set_of(["x", "y"])
+print(m, tags, set_new(), str(map_new()))   # expect: {"a": [1, 2], "b": []} {"x", "y"} {} {}
+print([tags], Inv { owner: "me", items: m }, format("<{}>", Some(tags)))   # expect: [{"x", "y"}] Inv { owner: "me", items: {"a": [1, 2], "b": []} } <Some({"x", "y"})>
 ```
 
 ## 23. Recoverable errors: Result, Option and `?`
@@ -1578,7 +1588,7 @@ programs):
 | | interpreter | compiler |
 |---|---|---|
 | type errors | at run time, when reached | at compile time, whole program, before anything runs |
-| print / `str` / `format` a list, map, set, fn or `()` | yes (`[1, 2]`, `{"a": 1}`, `<fn f>`, `()`) | compile error "print is not defined on list[int]" |
+| print / `str` / `format` a fn or `()` (also inside a list, map, ...) | yes (`<fn f>`, `()`) | compile error "print is not defined on fn(int) -> int" |
 | mixed-type lists, re-typing a variable | allowed | type error |
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
@@ -1625,12 +1635,13 @@ gpu parallel for i in 0..4 { v[i] = 1.5 }
 
 ```tern interp
 fn f(x) { return x }
-print([1, 2], ['+'], str([3]), f)   # expect: [1, 2] ['+'] [3] <fn f>
+print([1, 2], ['+'], str([3]), f, [f])   # expect: [1, 2] ['+'] [3] <fn f> [<fn f>]
 ```
 
 ```tern error compiled
-print([1, 2])
-# error: print is not defined on list[int]
+fn f(x) { return x + 1 }
+print([f])
+# error: print is not defined on fn(int) -> int
 ```
 
 ## 27. Environment variables
@@ -1664,7 +1675,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
-| `print is not defined on list[int]` / `on unit` | print elements; add `return` |
+| `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
 | `stack overflow (recursion too deep)` | recursion tens of thousands deep: use a loop or an explicit stack (a list) |
 | `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |
