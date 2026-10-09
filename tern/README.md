@@ -370,6 +370,22 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   cast, negative shifts) are checked before the workers start.
 - **Reductions** split across rows only (each row is reduced by one thread in index order), so
   float sums are the same left fold for every thread count.
+- **int128** (dtype code 7; exact wide sums, LANGUAGE.md §31 "Wide integers"). Chosen over a
+  two-limb API (`tsum_wide` returning (hi, lo) plus limb compare / shift / divide / isqrt
+  functions): the rule's quantities (a sum of squares, a Q8 mean square up to 2^70, its EMA, `r2 <<
+  32`, the isqrt argument, `2^(24+S)`) are each one value in one dtype, so the existing ops (`shl`,
+  `floordiv`, `isqrt`, `bitlen`, comparisons, `where`, casts) express the rule as written, with no new
+  function names and no carry handling in tern code. The cost is kept small by restriction: int128
+  ops run through one generic path (`wide()` in rt_tensor.c: the elementwise engine's broadcasting
+  and threading, `seg_wide` loading each operand in its own dtype into `__int128`, `st_w` storing
+  with wrap / saturation; Python ints in object arrays in tensor.py), are never fused and never go
+  to the GPU (`fuse_kind` refuses int128 nodes and operands), and the ops that make no sense for
+  them (`@`, floats / qN casts, files, iexp, to_ints, scatter_add, int128 indices) are errors in all
+  three places. The one fast path is the wide sum: `tsum(cast(x, "int128"))` with x of a narrower
+  integer dtype compiles to `rt_t_fused_reduce(prog of x, red = 4)` (an `u128` accumulator per row, x's
+  chain fused, the same row-per-thread order) or `rt_t_reduce(x, 4)` for a leaf, so the int128 copy
+  of x is never made. Tests: tests/test_tensor_wide.py (Python ints, ±2^127 extremes compiled ==
+  interpreted, fused == unfused, `TERN_THREADS` 1 / 3 / 10, errors).
 - **`@` dispatch.** `trit (m, k) @ int8 (k)` → `rt_matvec` (the T-MAC NEON kernel; `TERN_DEVICE`
   may route it to Metal), a transposed view of a dense trit matrix → `rt_matmul_t`, `trit @ int8
   (k, n)` → `rt_matmul` over the n columns; int8 / trit vector products → SDOT; other integer
@@ -474,8 +490,19 @@ cpu,gpu,auto] [--err-dw 1]`, `tests/test_train_int_tensor.py`): the same log, al
 all 28 trit-update state arrays as the reference, interpreted and compiled, for every thread count
 and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept**:
 `trit_update` / `trit_update_fused` / `train_state` (packed 2-trit accumulators and a u128 normalizer
-in an opaque state, with a NEON kernel; tern code since stage C) and `param_update` / `pstate` (per-row normalizers with
-128-bit sums, embedding row rescaling); both take the tensor gradients as `ints` (`to_ints`). Also
+in an opaque state, with a NEON kernel; tern code since stage C), which took the tensor gradients as `ints` (`to_ints`). The
+integer SR parameter rule (formerly the builtins `param_update` / `pstate`) is tensor code,
+`examples/int_params.tern`: its per-row and per-tensor normalizers (exact sums of squares, a Q8 mean
+square up to 2^70 and its running mean, `isqrt(((r2 << 32) / c) << 8)`) are int128 tensors; the gains and
+the per-tensor scales are batched as rows of one update each (a normalizer and a PRNG seed per row:
+the builtin states' streams), the embedding is one (V, D) update; the clipping factor's exact sums of
+squares too (no `idot` / `isat_shr`). Bit-exact (`tests/test_int_params_tensor.py` against
+tern/intref_params.py at ±(2^31 − 1) gradients, row halving and doubling, both lag modes; the trainer
+checks above). Speed (smoke step, 30 steps, 6 alternating runs, load 9–11, TERN_DEVICE=cpu): the params
+section 3.15 ms with the builtin, 3.17 ms in tensors; with the tensor view's rebuild (the embedding now
+stays a tensor: 0.28 → 0.06 ms) 3.43 → 3.23 ms. The embedding update is 6 passes over (V, D): the
+wide sum of squares, v (int64), rand32, max |v| per row, P' straight to int8 (halving and clipping
+from max |v|), max |P'| per row; the int128 normalizer ops on the V rows ~0.3 ms. Also
 glue: `load_u16`, `load_imodel` / `save_imodel` / `iembed_get` / `iembed_put` / `iset_scale` (the
 builtin model stays the master copy; the tensor view is rebuilt after each update, ~1 ms).
 
@@ -771,9 +798,12 @@ If the tensor trainer is the only trainer, these builtins (C in `tern/rt_int_tra
 
 Stay because the tensor trainer still calls them: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,
 `iset_scale` (the builtin model is the master copy; stage C "The model as tensors" lists what is missing),
-`load_u16`, `u16_len`, `save_ragged`, `pstate`,
-`param_update`, `idot` and `isat_shr` (on ints, in the clip / per-tensor-scale paths), `iupd_embed`,
-`iupd_gain`, `iupd_scale` (the sign-SGD placeholder rule). Stay as GPU primitives: the rt_metal.m host
+`load_u16`, `u16_len`, `save_ragged`, `iupd_embed`,
+`iupd_gain`, `iupd_scale` (the sign-SGD placeholder rule). No longer called by the tensor trainer:
+the trit update builtins (stage C, table above) and
+`pstate` / `param_update` (rt_int_params.c / intops_params.py; the rule is examples/int_params.tern) and
+`idot` / `isat_shr` (its clipping sums are int128 tensor sums); other users: examples/int_trainer.tern /
+train_int.tern (the builtin trainer), tests/test_int_params.py (builtin == reference), docs/gpu_training.md. Stay as GPU primitives: the rt_metal.m host
 functions `rt_tmm_gpu`, `rt_bl_res_gpu`, `rt_bl_glu_gpu`, `rt_bl_bwd_gpu`, `rt_iattn_gpu`, `rt_ihead_gpu`,
 `rt_head_bwd_gpu`, `rt_gemm_gpu`, `rt_gpu_route`, `rt_fuse_enabled` and their kernels (imma.metal,
 iattn.metal, ihead.metal), called by tern/rt_tensor_gpu.c; tensor `@` on the GPU (`tmm.metal`,
