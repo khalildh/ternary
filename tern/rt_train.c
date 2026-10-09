@@ -57,7 +57,7 @@ typedef struct rt_gemm_job {  // must match tern/rt_metal.m
 int rt_gemm_gpu(const rt_gemm_job *jobs, int n);
 int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs);
 int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int64_t in, int64_t *dw);
-#define GPU_MIN_MT ((int64_t)1 << 24)  // break-even work for TERN_DEVICE=auto (examples/bench_mma.tern, docs/gpu_training.md)
+#define GPU_MIN_MT ((int64_t)1 << 24)  // break-even work for TERN_DEVICE=auto (examples/bench_tgpu.tern, docs/gpu_training.md)
 #define GPU_MIN_O8 ((int64_t)1 << 25)
 
 static ints_t *ints_new(int64_t len) {

@@ -180,7 +180,7 @@ def test_batch_range_flags(tmp_path, dim, big, msg):
 
 
 @pytest.mark.parametrize("shape", [("37", "11"), ("5", "301"), ("130", "67"), ("64", "48")])
-def test_tern_gpu_ops_match_c(tmp_path, shape):
+def test_tern_gpu_ops_match_tensor_ops(tmp_path, shape):
     src = ROOT / "examples" / "bench_gpu_ops.tern"
     exe = tmp_path / "bench"
     build(src.read_text(), str(exe), str(src))
