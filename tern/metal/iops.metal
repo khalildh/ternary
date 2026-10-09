@@ -384,7 +384,7 @@ kernel void tu_final(device const ulong *P [[buffer(0)]], device uint *st [[buff
     }
 }
 
-struct tu_params { uint rows, cols, groups, ngroups; long K, S; uint key; int decay; };
+struct tu_params { uint rows, cols, groups, ngroups; long K, S; uint key; int decay; uint rowmajor, pad; };
 
 // one thread per (row, group of 3 columns sharing an index byte); flips into the slot's word 2
 kernel void tu_update(device uchar *W [[buffer(0)]], device char *ACC [[buffer(1)]], device const long *G [[buffer(2)]],
@@ -399,7 +399,8 @@ kernel void tu_update(device uchar *W [[buffer(0)]], device char *ACC [[buffer(1
             uint c = 3 * g + j;
             if (c >= p.cols) break;
             int p3 = j == 0 ? 1 : j == 1 ? 3 : 9;
-            device char *a = ACC + ((ulong)rb * p.cols + c) * 64 + rr;
+            // the accumulators in the builtin state's block-column order, or row-major (examples/trit_update.tern)
+            device char *a = p.rowmajor ? ACC + (ulong)r * p.cols + c : ACC + ((ulong)rb * p.cols + c) * 64 + rr;
             int gv = int(G[(ulong)r * p.cols + c]);
             long delta = sat32((long(gv) * p.K) >> p.S);
             int uu = int(sat32(long(int(*a) * p.decay) + delta));

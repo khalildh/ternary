@@ -179,6 +179,8 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
     # the int8 weight gradients of the step's BitLinears (sites US), for the trit update after the backward: its
     # tern code reads them on the CPU (outside the step's GPU batch). Each BitLinear's dx uses its weights before
     # its own update, and nothing else in the step reads them, so the order does not matter.
+    let QS = []      # queued in the GPU batch (trit_update.tern queue): flips and sums of squares in TU
+    let TU = ints_zeros(4 * 7 * NL)
     let US = []
     let UG = []      # from the GPU: ints (out x in)
     let UT = []      # from the tensor ops: tensors
@@ -226,8 +228,12 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
                     I.SAT[0] = I.SAT[0] + G.sat
                     c = lap(6, c)
                     if ERR_DW == 0 {
-                        push(US, site)
-                        push(UG, G.dw)
+                        if U.queue(PW[site], states[site], G.dw, eta, gamma, TU, site) {
+                            push(QS, site)
+                        } else {
+                            push(US, site)
+                            push(UG, G.dw)
+                        }
                     } else {
                         let (tau, s, _) = I.qerr3(dy, h.a, SEED_ERR, ctr)
                         flips = flips + U.update_fused(PW[site], states[site], tau, s, h.q, eta, gamma)
@@ -396,6 +402,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         for b in 0..BS { push(starts, next_start()) }
         let (tok, tgt) = load_batch(train_path, starts)
         isat_count()                         # resets the counter of the batch's kernels
+        QS = []
         US = []
         UG = []
         UT = []
@@ -481,6 +488,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
             flips = flips + U.update(W, states[US[k]], reshape(tensor_of(UG[k]), [shape(W)[0], shape(W)[1]]), eta, gamma)
         }
         for k in 0..len(UTS) { flips = flips + U.update(PW[UTS[k]], states[UTS[k]], UT[k], eta, gamma) }
+        for site in QS { flips = flips + U.finish(states[site], TU, site) }
         c = lap(7, c)
         let dEmb = scatter_add(dE, tok, cast(dx, "int64"))
         let sat = I.sat_count() + isat_count()

@@ -418,6 +418,7 @@ class Checker(TTY.TensorChecker):
         "tgpu_idot": ([INTS, INT, "tensor[int32, 2]", "tensor[int32, 2]", INT], INT),
         "tgpu_idot16": ([INTS, INT, "tensor[int32, 2]", "tensor[int16, 2]", INT], INT),
         "tgpu_sat32": (["tensor[int64, 2]"], "tensor[int32, 2]"),
+        "tgpu_trit_update": (["tensor[ptrit, 2]", "tensor[int8, 2]", INTS, INTS, INTS, INT], INT),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers

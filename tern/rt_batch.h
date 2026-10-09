@@ -16,6 +16,7 @@ void rt_batch_keep(const void *p);
 void rt_batch_out(const void *p, int bits);  // a queued result and the signed bits its op guarantees (0: none)
 void rt_batch_out_n(const void *p, int bits, int64_t bytes);  // the same for any data of `bytes` bytes
 int rt_batch_bound(const void *p);           // -1: not a queued result; else its bound (0: unknown)
+int rt_batch_writes(const void *lo, const void *hi);  // queued work writes some byte of [lo, hi)
 void rt_batch_defer(void (*fn)(void *ctx, int64_t arg, const uint32_t *slot), void *ctx, int64_t arg);
 
 // tern/metal/iops.metal
@@ -31,6 +32,6 @@ void rt_bq_norm_bwd(const int64_t *x, const int64_t *g, const int64_t *dy, int64
 void rt_bq_dot(const int64_t *a, const int64_t *b, int64_t n, int64_t shift, int64_t *dst, int64_t dst_n, int64_t k);
 void rt_bq_tu_stats(const int64_t *G, int64_t n);
 void rt_bq_tu_update(uint8_t *idx, int64_t idx_n, int8_t *acc, int64_t acc_n, const int64_t *G, int64_t rows,
-                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay);
+                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor);
 
 #define BATCH_MAX_N ((int64_t)1 << 31)  // elements a queued elementwise kernel takes (32-bit thread ids)

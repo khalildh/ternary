@@ -26,6 +26,8 @@ as well, never an error.
     tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb)  {dgate, dup: int32}: the SwiGLU backward
     tgpu_idot(dst, k, a, b, s) / tgpu_idot16 dst[k] = sum rshr(a_i b_i, s) clamped to +-2^62; 1 (0: not done)
     tgpu_sat32(x)                            int32: x (int64) saturated
+    tgpu_trit_update(W, acc, G, P, D, k)     one queued trit update step; 1 (0: not done, always here: the
+                                             interpreter's update is examples/trit_update.tern's tensor code)
 
 (q: the int8 values of a BitLinear / head input in an int64 tensor, a: their int64 units, as the tape's Norm
 records; L: the builtin model's BitLinear record, whose packed trits the kernels read; sat: the saturations
@@ -279,7 +281,11 @@ def tgpu_sat32(x):
     return _t(R.sat(_np(x), 32), "int32")
 
 
+def tgpu_trit_update(W, acc, G, P, D, k):
+    return 0
+
+
 BUILTINS = {f.__name__: f for f in (tgpu_bitlinear, tgpu_bitlinear_res, tgpu_bitlinear_glu, tgpu_bitlinear_bwd,
                                     tgpu_attend, tgpu_attn_bwd, tgpu_head_loss, tgpu_head_bwd, tgpu_norm,
                                     tgpu_norm_bwd, tgpu_rope, tgpu_rope_bwd, tgpu_addc, tgpu_glu_bwd, tgpu_idot,
-                                    tgpu_idot16, tgpu_sat32)}
+                                    tgpu_idot16, tgpu_sat32, tgpu_trit_update)}

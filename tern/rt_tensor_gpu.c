@@ -815,7 +815,7 @@ static int64_t dot_into(ints_t *dst, int64_t k, const tensor_t *a, const tensor_
     const int64_t *A = bin(a), *B = bin(b);  // (int32 / int16 dtypes: within +-2^31)
     rt_batch_op(1, "tgpu_idot: values must be within +-2^31", 0, NULL, 0, NULL, 0, NULL);
     rt_bq_dot(A, B, a->size, shift, dst->v, dst->len, k);
-    rt_batch_keep(dst->v);
+    rt_batch_out_n(dst->v + k, 0, 8);  // (written in place)
     return 1;
 }
 int64_t rt_tgpu_idot(ints_t *dst, int64_t k, const tensor_t *a, const tensor_t *b, int64_t shift) {
@@ -831,4 +831,38 @@ tensor_t *rt_tgpu_sat32(const tensor_t *x) {
         if (x->dtype == D_I64 && dense(x)) return bnarrow_copy(x, D_I32);  // (pending: no kernel)
     }
     return none2(D_I32);
+}
+
+// tgpu_trit_update(W, acc, G, P, D, k) -> 1 when queued: one step of the integer trit update
+// (examples/trit_update.tern step, docs/integer_update.md) of the ptrit matrix W (in place: its storage is the
+// trits_t the kernel updates) and its row-major int8 accumulators acc from the gradient G (ints, rows x cols),
+// with P = [K, S, gamma, seed, t] (the normalizer the caller computed from its state, the step t >= 2): the
+// builtin trainer's kernels (iops.metal tu_part / tu_final: the exact 128-bit sum of squares, and a gradient
+// outside int32 flagged; tu_update: trits, levels, the update's PRNG stream lowbias32(i + key(seed, t))). At the
+// batch's end D[4k] = the flips and D[4k + 1 .. 4k + 3] = the sum of squares in 32-bit limbs. 0: not done.
+static void tu_out(void *ctx, int64_t k, const uint32_t *slot) {
+    int64_t *d = ctx;
+    d[4 * k] = slot[2];
+    d[4 * k + 1] = slot[4];
+    d[4 * k + 2] = slot[5];
+    d[4 * k + 3] = (int64_t)slot[6] | (int64_t)slot[7] << 32;
+}
+trits_t *rt_t_ptrits(const tensor_t *t);  // tern/rt_tensor.c
+int64_t rt_tgpu_trit_update(const tensor_t *W, tensor_t *acc, const ints_t *G, const ints_t *P, ints_t *D, int64_t k) {
+    const trits_t *w = rt_t_ptrits(W);
+    if (!w || w->rows <= 0 || w->cols <= 0 || acc->dtype != D_I8 || !dense(acc) || acc->rank != 2 ||
+        acc->shape[0] != w->rows || acc->shape[1] != w->cols || G->len != w->rows * w->cols || P->len != 5 || k < 0 ||
+        4 * k + 3 >= D->len || G->len >= BATCH_MAX_N || !queue_ok())
+        return 0;
+    int64_t K = P->v[0], S = P->v[1], gamma = P->v[2], seed = P->v[3], t = P->v[4];
+    if (K < 0 || K >= ((int64_t)1 << 31) || S < 0 || S > 62 || gamma < 0 || gamma > 65536 || t < 2) return 0;
+    rt_batch_op(1, "trit_update: gradient must fit int32", 0, NULL, 0, NULL, 0, NULL);
+    rt_bq_tu_stats(G->v, G->len);
+    rt_bq_tu_update(w->idx, w->blocks * w->groups * 64, (int8_t *)acc->data, acc->size, G->v, w->rows, w->cols,
+                    w->groups, K, S, prng_key(seed, t), (int32_t)(65536 - gamma), 1);
+    rt_batch_defer(tu_out, D->v, k);
+    rt_batch_out_n(acc->data, 0, acc->size);  // written in place: the accumulators, the trits, D's four values
+    rt_batch_out_n(w->idx, 0, w->blocks * w->groups * 64);
+    rt_batch_out_n(D->v + 4 * k, 0, 32);
+    return 1;
 }

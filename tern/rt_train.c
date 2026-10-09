@@ -949,7 +949,7 @@ int64_t rt_trit_update_into(trits_t *w, tstate_t *st, const ints_t *G, int64_t e
         upd_t u;
         upd_params(st, eta, gamma, &u);
         rt_bq_tu_update(w->idx, w->blocks * w->groups * 64, st->acc, w->blocks * 64 * w->cols, G->v, w->rows, w->cols,
-                        w->groups, u.K, u.S, u.key, u.decay[LMAX + 1]);
+                        w->groups, u.K, u.S, u.key, u.decay[LMAX + 1], 0);
         st->pend_cnt = cnt;
         rt_batch_defer(tu_done, st, k);
         return 0;
