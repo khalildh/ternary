@@ -62,7 +62,8 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
 - Tensors (§31): `tensor[int8, 2]` — dtype and rank static, shape at run time. Dtypes / shapes /
   ranks are literals: `zeros("int8", [r, c])`, `cast(t, "int64")`, `load_tensor(p, "trit", 2)`.
   `+ - * /` broadcast (scalar of the element type ok), `@` matmul (integer → int64), int8..int32
-  **saturate**, int64 wraps, integer `/` rounds to nearest (`floordiv` floors, `rshr` rounds half
+  **saturate** at every op (to keep a tensor narrow, compute on `cast(t, "int64")` in one expression and
+  cast back: the casts fuse), int64 wraps, integer `/` rounds to nearest (`floordiv` floors, `rshr` rounds half
   up). Index / slice / transpose / reshape are views (writes show through). Reductions `tsum`
   `tmax` `tmin` `targmax` are over the last axis. `==` / `!=` compare **whole** tensors (logic);
   elementwise comparisons are functions `lt le gt ge eq ne` → a 0/1 trit mask, for `where(m, a, b)`

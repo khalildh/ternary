@@ -535,8 +535,78 @@ smoke shapes the BitLinear products stay on the CPU in both trainers (0.04-0.15 
 granularity, not devices: the forward, loss, norm and attention steps as many small tensor ops
 where the builtins run one fused loop.
 
+**Stage 5: narrow dtypes.** `examples/int_tensor.tern` stores every tensor in the narrowest dtype that
+provably holds it (the spec's widths, docs/integer_training.md, tern/intref_bwd.py), computes on
+`cast(t, "int64")` inside one fused expression and casts back at its end, so int64 values exist only
+in the fused pass's registers (narrow dtypes saturate per op; the casts keep each op exact):
+
+| tensor | dtype | why it fits |
+|---|---|---|
+| residuals x, x_mlp, attention output, g = SiLU·up | int32 | sat32 in the spec |
+| BitLinear inputs q (norms), quantized errors, q0 of the quantizers | int8 | absmax / [0, 127] |
+| q, k, v, gate, up (Q11); SiLU and SiLU' tables | int16 | 16-bit outputs (checked at load: `bits`, table ranges) |
+| int8 × trit / int8 × int8 sums (`cast(@, "int32")`) | int32 | ≤ 127·in; head ≤ 127·128·D (D < 2^17 checked) |
+| scores (masked = −2^31: never the row max, iexp → 0), row max | int32 | ≤ 2^24·√hd |
+| probabilities (Q15) | int32 | [0, 2^15]: 2^15 does not fit int16 |
+| logits (Q16), dlogits (Q24) | int32 | sat32; ≤ 2^24 |
+| gradients dx, dq, dk, dv, dP, quantizer input (Q24), x/rms in norm bwd | int32 | satc ±(2^31−1); ≤ √n·2^16 |
+| SiLU table index gate + 32768 | int32 | [0, 65535] |
+| u of `qerr8w` after its shift | int32 | ≤ 2^30 |
+| norm a / rms, row sums S, rand32 draws, dS, `rshr(dl·e, 16)` (< 2^41), `rshr(dl·a, 16)` (< 2^32), dW G, dE, gain grads | int64 | wider than 31 bits (or token sums) |
+
+New op support (interpreter semantics unchanged; `tests/test_tensor_narrow.py`):
+- **`@` of any integer dtypes without int64 copies**: both operands split into int8 limbs (v = Σ l_j
+  2^(7j), the top limb signed; per row of a as many limbs as its values need), the limb products by
+  SDOT in int32 lanes, combined in uint64 — the exact wrapping result; or, per row, in doubles when
+  K·max|a_row|·max|b| < 2^53 (every product and partial sum an exact integer, any order), chosen by a
+  cost model (small K, many limbs). Rows too wide for either use the int64 loop. `TERN_MM_LIMBS=0` /
+  `TERN_MM_F64=0` turn them off. The head backward (int64 × int8, 1G MACs each) went 65 → 13 ms.
+- **`cast(a @ b, d)`** (d trit .. int32, integer product): one call (`rt_t_matmul_to`) that computes
+  rows in int64 and stores them saturated, so no (m, n) int64 tensor is made (forward head: 32 MB
+  instead of 64 MB per step). It is a leaf of a fused chain.
+- **Fused passes over narrow data**: a widening integer cast is free (its slot is its operand's
+  row), inputs constant along a run (scalars, (n, 1) columns) are gathered once per run, products of
+  two slots whose values fit int32 are one 32 × 32 → 64 multiply, `rshr` / `shl` by a run-constant
+  shift are one loop, and the final cast to the stored dtype is left to the store's saturation. The
+  slot plan is made once per call. Typed reduction rows (int8 .. int64), so `tmax` of 8M int32
+  logits is 0.5 ms single-threaded instead of 9.
+- **`take`** threaded, typed copies of small rows (lookup tables) and indices of any integer dtype
+  read in place (it was single-threaded with a `memcpy` per element and an int64 copy of the indices).
+- RoPE in the program is one pass over whole rows (x·rc + swapped(x)·rs, the same integers) instead
+  of two passes over strided half rows; `addc` counts and clamps a saturating sum in two passes over
+  the int32 inputs without an int64 temporary.
+- Fixed with it: the GPU `tmm` route computed batch strides of int16 / int32 operands from the
+  original view instead of their dense int64 copy (wrong products for permuted views on `gpu` / `auto`).
+
+Bit-exactness: `phase2.check_train_int exact --prog tensor` (log, 71 model arrays, 28 trit-state
+arrays identical) under `TERN_THREADS` 1 / 4 / 10 × `TERN_DEVICE` cpu / gpu / auto and with `--err-dw 1`;
+`tests/test_train_int_tensor.py`; the 30-step smoke logs equal the builtin's; and the ops at the edges
+of their formats (int32 inputs at ±2^31, saturating gradients, int16 limits) against the spec with
+equal saturation counts, interpreted and compiled.
+
+Speed, the same smoke preset, 30 steps, 3 rounds alternated back to back (best), load average 9–13;
+the builtin's sections from the instrumented copy of `int_trainer.tern` (same log):
+
+| ms per step | builtin cpu | tensor cpu before | **tensor cpu** | builtin auto | **tensor auto** |
+|---|---:|---:|---:|---:|---:|
+| forward + head + loss | 12 | 37 | 23 | 10 | 22 |
+| head backward (+ final norm) | 80 | 75 | 15 | 6 | 10 |
+| norm backward | 4 | 11 | 9 | 4 | 8 |
+| attention backward | 3.5 | 17 | 9 | 2 | 10 |
+| BitLinear backward (quantizers, dx, int8 dW) | 28 | 27 | 24 | 21 | 21 |
+| trit update (+ `to_ints`) | 0.5 | 2.4 | 2.2 | 0.5 | 1.9 |
+| other elementwise (SwiGLU, residuals, idot) | 4.5 | 17 | 5 | 4 | 4 |
+| non-ternary params (+ scatter_add, `to_ints`) | 6.5 | 11 | 10 | 6 | 9 |
+| tensor view of the model | – | 1 | 1 | – | 1 |
+| **total** | **139** | **199** | **98** | **54** | **87** |
+
+(An earlier round at load 5–10: builtin 130, before 158, after 91.) On the CPU the tensor trainer is
+now 1.4× faster than the builtin one (2× faster than before), from the head backward and fewer,
+narrower passes; it still loses on the forward, norms and attention (many small ops per step where
+the builtins run one fused loop per row / head).
+
 Next: fusing across `let`s inside a function (the loss and the norms are chains of lets); a fused
-clamp-and-count; an elementwise prologue in `tmm` (the head backward's `rshr(dl * ES, 16) @ E8`
+clamp-and-count; a fusable `rand32`; an elementwise prologue in `tmm` (the head backward's `rshr(dl * ES, 16) @ E8`
 computes its scaled operand in a separate 8M-element pass, 2-3 ms, and dE copies a transposed
 64 MB operand first). Autodiff (out of scope so far): every tensor op is known to the compiler, so a
 reverse-mode pass could record the op tree per function and emit the adjoint ops (each op's VJP is
