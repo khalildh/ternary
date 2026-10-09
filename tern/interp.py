@@ -3,6 +3,7 @@
 import numpy as np
 
 import math
+import sys
 import time
 
 from . import datatypes as D
@@ -222,6 +223,13 @@ SCALARS = (int, float, Trit, Logic)
 # Task/channel builtins: bound per interpreter (they need its scheduler), not in builtins().
 TASK_BUILTINS = ("chan", "send", "recv", "try_recv", "recv_timeout", "close", "join")
 
+# Python frames while running a program: deep enough for tens of thousands of nested tern calls
+# (each takes a few frames; compiled code, 8 MB of stack, manages ~85000 for a small function).
+# Python 3.11+ runs Python-to-Python calls without growing the C stack, so this is safe.
+RECURSION_LIMIT = 400_000
+STACK_OVERFLOW = "stack overflow (recursion too deep)"
+
+
 class Interpreter:
     """seed: None runs tasks in a fixed FIFO order; an int picks a reproducible random schedule
     (see tern/tasks.py). argv: what args() returns."""
@@ -296,8 +304,15 @@ class Interpreter:
                 if isinstance(stmt, P.Extern):
                     for decl in stmt.fns:
                         self.globals.vars[decl.name] = ffi.bind(decl, stmt.lib, stmt.framework)
-            for stmt in stmts:
-                result = self.exec(stmt, self.globals)
+            limit = sys.getrecursionlimit()
+            sys.setrecursionlimit(max(limit, RECURSION_LIMIT))
+            try:
+                for stmt in stmts:
+                    result = self.exec(stmt, self.globals)
+            except RecursionError:  # as compiled (tern/rt.c): no position, the stack is gone
+                raise TernError(STACK_OVERFLOW) from None
+            finally:
+                sys.setrecursionlimit(limit)
         finally:
             if self.sched is not None:
                 self.sched.shutdown()
@@ -806,10 +821,10 @@ class Interpreter:
             return tritwise(min if op == "&" else max, a, b)
         if op in P.COMPARISONS:
             x, y = (a.v, b.v) if ta is Trit else (a, b)
-            c = (x > y) - (x < y)
-            if op == "<=>":
-                return trit(c)
-            return truth({"<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0, "==": c == 0, "!=": c != 0}[op])
+            if op == "<=>":  # nan <=> x is '0' (unordered), as compiled
+                return trit((x > y) - (x < y))
+            # IEEE for floats, as compiled: every comparison with nan is false except !=
+            return truth({"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "==": x == y, "!=": x != y}[op])
         if ta is Trit:
             raise TernError(f"'{op}' is not defined on trits", pos)
         if ta is float:

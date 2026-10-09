@@ -352,6 +352,8 @@ HINTS = [
     (r"return outside a function", "`return` is only allowed inside `fn`; at the top level just stop."),
     (r"is already defined", "`print` and `INT_MAX` can't be redefined, and top-level function names must be unique."),
     (r"is not callable", "only functions can be called; check that the name isn't shadowed by a variable."),
+    (r"stack overflow", "recursion too deep (tens of thousands of nested calls): rewrite it as a while loop, "
+                        "keeping pending work in a list used as a stack."),
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),

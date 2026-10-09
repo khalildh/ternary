@@ -337,9 +337,11 @@ if t == '+' { print("greater") }           # expect: greater
 | `<=>` | trit | trit | trit | **error** | trit | trit | error |
 
 Both operands must have the same type. Lists can't be compared (`==` on lists is an error).
-`floats` vectors support elementwise `+ - * /` with each other. Division by zero is a runtime
+`floats` vectors support elementwise `+ - * /` with each other or with a `float` scalar on either side. Division by zero is a runtime
 error for every type except `float`, which follows IEEE 754 in both implementations:
-`1.0 / 0.0` is `inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error). Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps
+`1.0 / 0.0` is `inf`, `0.0 / 0.0` is `nan` (`int()` of those is an error). Comparisons with
+`nan` are IEEE: all false except `!=` (`nan == nan` is false), and `nan <=> x` is `'0'`
+(unordered; test with `x != x`). `int(x)` of a huge float rounds exactly and wraps. Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps
 true/false.
 
 ```tern
@@ -352,6 +354,8 @@ print(INT_MAX + 1 == -INT_MAX, "ab" + "c", "a" < "b", "b" <=> "a")   # expect: t
 print(0.1 + 0.2, 1.0 / 3.0, float(7) / 2.0)  # expect: 0.30000000000000004 0.3333333333333333 3.5
 let z = 0.0
 print(1.0 / z, -1.0 / z, 0.0 / z)            # expect: inf -inf nan
+let n = 0.0 / z
+print(n == n, n != n, n < 1.0, n >= 1.0, n <=> 1.0)   # expect: false true false false '0'
 ```
 
 ## 7. Statements and control flow
@@ -1548,6 +1552,7 @@ programs):
 | calling a top-level fn before its `fn` line | "undefined name" | allowed |
 | runtime error report | `file:line:col: error: message`, source line, caret, hint | the same with `--run`; the bare executable prints `error: line:col: message` (exit 1) |
 | any call with more than 8 arguments | allowed | compile error |
+| recursion depth | ~75000 nested calls of a small function (Python frames; the limit is raised while running) | ~85000 (8 MB stack); both then stop with "stack overflow (recursion too deep)" (no position) |
 | `if r.ok`, `let ok = r.ok` on a recv result | runs (fails only if unknown) | compile error |
 | spawn sharing a mutable variable / list | runs (deterministic scheduler) | compile error |
 | `floats * float` in a function whose parameter types are unknown | allowed | type error (annotate `v: floats, k: float`) |
@@ -1628,6 +1633,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on list[int]` / `on unit` | print elements; add `return` |
+| `stack overflow (recursion too deep)` | recursion tens of thousands deep: use a loop or an explicit stack (a list) |
 | `the compiler passes at most 8 arguments` | every compiled call passes at most 8: group arguments in a list or record |
 | `unknown escape '\q' in string` | only `\n \t \r \\ \"` |
 | `a recv result's .ok may be unknown` | `match r.ok { true => r.value, unknown => .., false => .. }` |

@@ -194,3 +194,11 @@ def test_nine_arguments_is_a_compile_error(tmp_path, src):
     assert run(["tern", "prog.tern"], tmp_path)[::2] == ("1\n", 0)  # documented difference (§26)
     out, err, code = run(["tern.compiler", "prog.tern", "--run"], tmp_path)
     assert code == 1 and "at most 8 arguments" in err and "group them" in err
+
+
+# -- fuzz findings (tests/test_fuzz_findings.py): recursion too deep for either stack
+
+def test_stack_overflow_same_error(tmp_path):
+    src = "fn r(n) {\n    if n <= 0 { return 0 }\n    return r(n - 1) + 1\n}\nprint(r(20000))\nprint(r(5000000))\n"
+    out, err, code = both(src, tmp_path)
+    assert (out, code) == ("20000\n", 1) and "stack overflow (recursion too deep)" in err, err
