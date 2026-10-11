@@ -1,5 +1,5 @@
 // The integer trainer's big products on the Apple GPU's 8 x 8 simdgroup matrix units, bit-identical
-// to the CPU (tern/rt_int_train.c bl_chunk, tern/rt_train.c matvec_t_raw / outer8_rows). Embedded
+// to the CPU (tern/intref_train.py (the spec; the C builtin is retired) bl_chunk, tern/rt_train.c matvec_t_raw / outer8_rows). Embedded
 // into tern/rt_metal.m.
 //
 //   BitLinear forward  Y[t][r] = sum_c W[r][c] X[t][c]   (W ternary, X int8; then the rescale)
@@ -32,7 +32,7 @@
 using namespace metal;
 
 constant constexpr uint BM = 64, BN = 64, BK = 32, NT = 128;
-constant constexpr long ACC_MAX = 1L << 19;  // tern/rt_int_train.c: the rescale's accumulator bound
+constant constexpr long ACC_MAX = 1L << 19;  // tern/intref_train.py (the spec; the C builtin is retired): the rescale's accumulator bound
 
 struct cvt_params {
     uint R, L, Rp, Lp;
@@ -101,7 +101,7 @@ struct mma_params {
 // + X when has_x, iaddc; saturations counted in SAT); int32 partial sums of a K split (EPI_PART).
 enum { EPI_I64, EPI_RS, EPI_PART, EPI_RES, EPI_GLU, EPI_ER };
 
-constant constexpr long I32MAX = 2147483647, ER_ACC_MAX = 1L << 22;  // tern/rt_int_bwd.c ierr_rescale
+constant constexpr long I32MAX = 2147483647, ER_ACC_MAX = 1L << 22;  // tern/intref_bwd.py (the spec) ierr_rescale
 
 inline long rshr(long v, uint s) { return s > 0 ? (v + (1L << (s - 1))) >> s : v; }
 
@@ -243,7 +243,7 @@ kernel void mma_sum(device const uint *P [[buffer(0)]],
 }
 
 // ---- the BitLinear backward's error quantizers, feeding the products above (tern/rt_metal.m
-// rt_ilin_bwd_gpu, for tern/rt_int_bwd.c ibitlinear_bwd): iqerr8 (per-token int8 stochastic
+// rt_ilin_bwd_gpu, for tern/intref_bwd.py (the spec) ibitlinear_bwd): iqerr8 (per-token int8 stochastic
 // rounding, the errors of dx = W^T e) and iqerr8w (the token units folded in, one scale per call, the
 // errors of dW), with the CPU's counter-based PRNG draws lowbias32((uint32)(t n + i) + key), the keys
 // prng_key(seed, ctr + 1) and prng_key(seed, ctr) computed on the host. The quantized errors go

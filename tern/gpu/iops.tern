@@ -24,7 +24,7 @@ gpu fn rshr(v: int64, s: int64) -> int64 {  # round half up: (v + 2^(s-1)) >> s
 
 gpu fn sat32(v: int64) -> int64 { return clamp(v, -2147483648, 2147483647) }
 gpu fn sat16(v: int64) -> int64 { return clamp(v, -32768, 32767) }
-gpu fn satc(v: int64) -> int64 { return clamp(v, -2147483647, 2147483647) }  # symmetric (tern/rt_int_bwd.c satc)
+gpu fn satc(v: int64) -> int64 { return clamp(v, -2147483647, 2147483647) }  # symmetric (tern/intref_bwd.py (the spec) satc)
 gpu fn satc_n(v: int64) -> uint32 { return select(v > 2147483647 | v < -2147483647, 1, 0) }  # counted saturations
 
 gpu fn bitlen(a: uint64) -> int64 {
@@ -34,7 +34,7 @@ gpu fn bitlen(a: uint64) -> int64 {
 
 gpu fn sgn(v: int64) -> int64 { return select(v > 0, 1, select(v < 0, -1, 0)) }
 
-# floor(sqrt(a)) (tern/rt_int_train.c isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
+# floor(sqrt(a)) (tern/intref_train.py (the spec; the C builtin is retired) isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
 # start >= it; a float estimate raised by more than its error (2^-10 relative + 2) saves most steps
 gpu fn isqrt64(a: int64) -> int64 {
     if a <= 0 { return 0 }
@@ -137,7 +137,7 @@ gpu kernel ew(a: buf[int64], b: buf[int64], c: buf[int64], y: buf[int64], y2: bu
     add_sat(st, ns)
 }
 
-# ---- RoPE (tern/rt_int_train.c rope_rows, tern/rt_int_bwd.c rt_irope_bwd): row r at position r mod T
+# ---- RoPE (tern/intref_train.py (the spec; the C builtin is retired) rope_rows, tern/intref_bwd.py (the spec) rt_irope_bwd): row r at position r mod T
 
 gpu kernel rope(x: buf[int64], tab: buf[int64], y: buf[int64], n: uint32, D: uint32, T: uint32, hd: uint32,
                 hh: uint32, bwd: uint32, pad0: uint32, pad1: uint32, st: buf[atomic_uint32]) group 256 {
@@ -168,7 +168,7 @@ gpu kernel rope(x: buf[int64], tab: buf[int64], y: buf[int64], n: uint32, D: uin
     add_sat(st, ns)
 }
 
-# ---- RMSNorm + int8 quantization per row (tern/rt_int_train.c norm_row): one simdgroup per row (the
+# ---- RMSNorm + int8 quantization per row (tern/intref_train.py (the spec; the C builtin is retired) norm_row): one simdgroup per row (the
 # row's reductions by shuffles; the per-row scalars are computed by every lane alike)
 
 gpu fn eps2(s: int64) -> int64 { return bit_shr(int64(42950), 2 * s) }
@@ -216,7 +216,7 @@ gpu kernel norm_fwd(X: buf[int64], g: buf[int64], Q: buf[int64], A: buf[int64], 
     }
 }
 
-# ---- RMSNorm backward (tern/rt_int_bwd.c rt_inorm_bwd): one simdgroup per row; the gain gradient's
+# ---- RMSNorm backward (tern/intref_bwd.py (the spec) rt_inorm_bwd): one simdgroup per row; the gain gradient's
 # per-row terms go to C (rows x n), summed over rows by colsum_part / colsum
 
 gpu fn rdivs(a: int64, b: int64) -> int64 { return sgn(a) * quot(abs(a) + bit_shr(b, 1), b) }

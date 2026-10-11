@@ -19,7 +19,7 @@ inline long iabs(long v) { return v < 0 ? -v : v; }
 inline long sgn(long v) { return (v > 0) - (v < 0); }
 inline long sat32(long v) { return v < -2147483648L ? -2147483648L : v > 2147483647L ? 2147483647L : v; }
 inline long sat16(long v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : v; }
-inline long satc(long v, thread uint &n) {  // symmetric sat32, counted (tern/rt_int_bwd.c satc)
+inline long satc(long v, thread uint &n) {  // symmetric sat32, counted (tern/intref_bwd.py (the spec) satc)
     if (v > 2147483647L) return n++, 2147483647L;
     if (v < -2147483647L) return n++, -2147483647L;
     return v;
@@ -27,7 +27,7 @@ inline long satc(long v, thread uint &n) {  // symmetric sat32, counted (tern/rt
 inline long bitlen(ulong a) { return a ? 64 - long(clz(a)) : 0; }
 inline long sdiv(long a, long b) { return b ? a / b : 0; }  // arm64 sdiv: 0 for a zero divisor
 
-// floor(sqrt(a)) (tern/rt_int_train.c isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
+// floor(sqrt(a)) (tern/intref_train.py (the spec; the C builtin is retired) isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
 // start >= it; a float estimate raised by more than its error (2^-10 relative + 2) saves most steps
 inline long isqrt64(long a) {
     if (a <= 0) return 0;
@@ -153,7 +153,7 @@ kernel void ew(device const long *a [[buffer(0)]], device const long *b [[buffer
     add_sat(st, n);
 }
 
-// ---- RoPE (tern/rt_int_train.c rope_rows, tern/rt_int_bwd.c rt_irope_bwd): row r at position r mod T
+// ---- RoPE (tern/intref_train.py (the spec; the C builtin is retired) rope_rows, tern/intref_bwd.py (the spec) rt_irope_bwd): row r at position r mod T
 
 struct rope_params { uint n, D, T, hd, hh, bwd, pad0, pad1; };
 
@@ -178,7 +178,7 @@ kernel void rope(device const long *x [[buffer(0)]], device const long *tab [[bu
     add_sat(st, n);
 }
 
-// ---- RMSNorm + int8 quantization per row (tern/rt_int_train.c norm_row): one simdgroup per row (the
+// ---- RMSNorm + int8 quantization per row (tern/intref_train.py (the spec; the C builtin is retired) norm_row): one simdgroup per row (the
 // row's reductions by shuffles; the per-row scalars are computed by every lane alike)
 
 struct norm_params { uint n, rows; };
@@ -235,7 +235,7 @@ kernel void norm_fwd(device const long *X [[buffer(0)]], device const long *g [[
     }
 }
 
-// ---- RMSNorm backward (tern/rt_int_bwd.c rt_inorm_bwd): one simdgroup per row; the gain gradient's
+// ---- RMSNorm backward (tern/intref_bwd.py (the spec) rt_inorm_bwd): one simdgroup per row; the gain gradient's
 // per-row terms go to C (rows x n), summed over rows by colsum_part / colsum
 
 inline long rdivs(long a, long b) { return sgn(a) * sdiv(iabs(a) + (b >> 1), b); }

@@ -378,7 +378,26 @@ agents' jobs; ms per step from the trainer's `train_ns`, `auto`; smoke 20 / 10 s
 1's statistics pass; the builtin trainer = its last build before its deletion, the tensor trainer = this
 branch, alternated back to back; medians, runs in brackets; every run's log, model and trit states identical):
 
-@@BATCHSPEED@@
+Speed (both trainers compiled, `auto`, alternated back to back on the shared M4 Pro; ms per step, medians with
+the runs in brackets; every run's log, model and trit states identical across the two trainers):
+
+| preset | load | builtin (batched) | tensor before batching | tensor batched |
+|---|---|---:|---:|---:|
+| smoke 8 × 128, 20 steps | 3.6 | 24.5 | 41.0 | — |
+| smoke 8 × 128 (pending results, lazy weights) | 4 | 20.5 | | 20.7 [20.3, 20.7, 21.4] |
+| smoke 8 × 128 (+ conditional syncs, GPU trit update) | 7.6 | 22.2 | | 21.7 (1 round) |
+| smoke 8 × 128 | 14–16 | 55.3 [66.1, 66.6, 55.3, 29.8, 30.0] | | **31.5** [80.5, 72.7, 30.1, 29.9, 31.5] |
+| smoke 16 × 256, 10 steps | 3.5–3.8 | 73.8 | 118.8 | — |
+| smoke 16 × 256 | 16–20 | 142.5 | | **132.1** |
+| 91M 16 × 256, 3 steps (s/step) | 3.4–4 | 2.68 | 2.70 | — |
+| 91M 16 × 256, 3 steps (s/step) | 12–20 | **3.88** | | 6.00 |
+
+At smoke sizes the batched tensor trainer is at parity with the builtin one (both are bound by the same GPU
+kernels: 13–14 ms of GPU work per 8 × 128 step, the head backward and the attention backward first) and ahead
+under load. At 91M it was still behind in the last full measurement (taken before the first step's trit
+updates moved to the GPU: that step's 14 CPU updates cost ~0.9 s of the 3-step average, and the int64
+buffers of the GPU results raised the step's page faults, `sys` time 6–18 s vs 2–9 s); the 91M comparison after
+that change could not be measured on the loaded machine (load 25–58). To do: re-measure 91M on a quiet machine.
 
 **History** (the builtin trainer, when batches were added to it; main = main's binary with the fused epilogues;
 MLX = `phase2.train_fused --acc trit2 --preset smoke --bench 30` at the same batch size):
