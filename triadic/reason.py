@@ -11,6 +11,8 @@ Models (`--arch`):
          triadic FFN ((x⊗y) · C); the mixer is computed in its exact kernel form: S starts empty, so
          read(S_t; a, b) = Σ_{s<t} (a_s·a)(b_s·b) u_s with u_s the delta-rule write of step s
   attn   causal softmax attention + SwiGLU MLP (the standard transformer, as in DiscoLoop)
+  tripos as tri, but each token writes at address (its content code, a learned code of its position) and
+         queries both axes from the current token: lookups by position, by content, or both
   attn-tri  causal softmax attention + triadic FFN (the cube as the model's fact store, attention to gather)
 Looping (`--loops K`): the layer stack fθ runs K times with shared weights. `--phi`: DiscoLoop's hand-off
 between loops at every position, h <- h + α · softmax(norm(h) Wᵀ) W through the tied embedding W
@@ -93,7 +95,9 @@ def init(a, vocab, key):
     layers = []
     for _ in range(L):
         p = {"n1": jnp.ones(D), "n2": jnp.ones(D)}
-        if a.arch == "tri":
+        if a.arch in ("tri", "tripos"):
+            if a.arch == "tripos":
+                p["pk"] = nrm((5, H * dk), 1.0)          # one learned position code per slot and head
             p.update(wx=nrm((D, H * dk)), wy=nrm((D, H * dk)), wqx=nrm((D, H * dk)), wqy=nrm((D, H * dk)),
                      wv=nrm((D, D)), wb=nrm((D, H)), bb=jnp.zeros(H), on=jnp.ones(D // H), wo=nrm((D, D), out_std),
                      fx=nrm((D, fk)), fy=nrm((D, fk)), C=nrm((fk * fk, D), out_std))
@@ -114,8 +118,13 @@ def tri_mixer(p, h, a, mix):
     H, dk, dh = a.heads, a.dk, D // a.heads
     prev = jnp.concatenate([jnp.zeros((B, 1, D)), h[:, :-1]], 1)
     hd = lambda z, e: z.reshape(B, T, H, e)
-    kx, ky = code(hd(h @ p["wx"], dk), a.tern, mix), code(hd(prev @ p["wy"], dk), a.tern, mix)
-    qx, qy = code(hd(h @ p["wqx"], dk), a.tern, mix), code(hd(prev @ p["wqy"], dk), a.tern, mix)
+    if a.arch == "tripos":   # address (content, position): both query codes from the current token
+        kx = code(hd(h @ p["wx"], dk), a.tern, mix)
+        ky = code(jnp.broadcast_to(p["pk"][:T].reshape(1, T, H, dk), (B, T, H, dk)), a.tern, mix)
+        qx, qy = code(hd(h @ p["wqx"], dk), a.tern, mix), code(hd(h @ p["wqy"], dk), a.tern, mix)
+    else:                    # address (token t, token t-1)
+        kx, ky = code(hd(h @ p["wx"], dk), a.tern, mix), code(hd(prev @ p["wy"], dk), a.tern, mix)
+        qx, qy = code(hd(h @ p["wqx"], dk), a.tern, mix), code(hd(prev @ p["wqy"], dk), a.tern, mix)
     v = hd(h @ p["wv"], dh)
     beta = jax.nn.sigmoid(h @ p["wb"] + p["bb"])[..., None]                       # B,T,H,1
     us, outs = [], []
@@ -163,7 +172,7 @@ def forward(params, tok, a, mix, loops=None):
     for k in range(K):
         for p in params["layers"]:
             h = rmsnorm(x, p["n1"])
-            x = x + (tri_mixer(p, h, a, mix) if a.arch == "tri" else attn(p, h, a))
+            x = x + (tri_mixer(p, h, a, mix) if a.arch in ("tri", "tripos") else attn(p, h, a))
             h = rmsnorm(x, p["n2"])
             x = x + (mlp(p, h) if a.arch == "attn" else tri_ffn(p, h, a, mix))
         logits = rmsnorm(x, params["norm"]) @ W.T
@@ -180,7 +189,7 @@ def forward(params, tok, a, mix, loops=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--arch", default="tri", choices=["tri", "attn", "attn-tri"])
+    ap.add_argument("--arch", default="tri", choices=["tri", "tripos", "attn", "attn-tri"])
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--loops", type=int, default=2)
     ap.add_argument("--phi", default="none", choices=["none", "soft", "hard"])
