@@ -55,6 +55,8 @@ def test_matmul_gpu_equals_cpu_and_interpreter(tmp_path):
     assert log.count("matmul") >= 24  # trit x int8 through the BitLinear kernels (mm_*, matmul_t)
     for kind in ("int8 x int8", "int8 x int64", "int64 x int8", "int64 x int64", "(K split)"):
         assert kind in log
+    assert "the tensor @ kernels from tern/gpu/tmm.tern" in log  # written in tern; the hand-written ones agree:
+    assert run(tmp_path / "mm", TERN_DEVICE="gpu", TERN_GPU_KERNELS="metal")[0] == cpu
 
 
 FUSED_LAYOUTS = """

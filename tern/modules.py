@@ -66,7 +66,7 @@ class Module:
         # its own top-level definitions (name -> first position)
         self.defs = {}
         for s in prog.stmts:
-            if isinstance(s, DEFINITIONS):
+            if isinstance(s, DEFINITIONS) or (isinstance(s, P.GpuFunc) and s.kernel):  # (gpu fns: gpu code only)
                 for name in defined_names(s):
                     self.defs.setdefault(name, s.pos)
         self.externs = {d.name for s in prog.stmts if isinstance(s, P.Extern) for d in s.fns}
@@ -230,12 +230,30 @@ class Resolver:
                 s.value = self.expr(s.value, [])
             elif isinstance(s, P.TypeDecl):
                 self.type_decl(s)
+            elif isinstance(s, P.GpuFunc):
+                self.gpu_func(s)
             elif isinstance(s, P.LetPat):  # its variables are module members
                 s.value = self.expr(s.value, [])
                 self.ann(s.ann)
                 self.pattern(s.pattern, [], members=True)
             else:
                 self.expr(s, [])
+
+    def gpu_func(self, s):
+        """A gpu kernel / fn (tern/gpuk.py): its name and the calls of this file's gpu fns in its body get
+        the module's prefix; every other name in the body is a gpu builtin or local (not resolved)."""
+        fns = self.__dict__.setdefault("gpu_fns", {g.name for g in self.m.prog.stmts
+                                                   if isinstance(g, P.GpuFunc) and not g.kernel})
+
+        def walk(n):
+            if isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name in fns:
+                n.func.name = self.m.mangle(n.func.name)
+            for v in vars(n).values():
+                for c in v if isinstance(v, list) else [v]:
+                    if isinstance(c, P.Node):
+                        walk(c)
+        walk(s.body)
+        s.name = self.m.mangle(s.name)
 
     # -- user-defined types (tern/datatypes.py): type and constructor names are members too
     def type_ref(self, name):

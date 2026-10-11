@@ -75,6 +75,8 @@ import time
 from pathlib import Path
 
 from . import datatypes as D
+from . import gpuk
+from . import gpuk_msl
 from . import msl
 from . import parallel
 from . import ffi
@@ -444,6 +446,7 @@ class Checker(TTY.TensorChecker):
         self.types = {}  # id(expr node) -> type
         self.funcs = {}  # name -> (params, ret, node)
         self.externs = {}  # name -> P.ExternFn: C functions (tern/ffi.py)
+        self.gpu_prog = None  # the program's gpu kernels and fns (tern/gpuk.py)
         # constraints on types not known yet, as data so a generic function's can be copied per
         # instance: (kind, types, extra, pos, what); kind "allow" checks the kind of types[0]
         # against extra at the end, the others ("index", "field", "ints") wait for types[0]
@@ -545,6 +548,32 @@ class Checker(TTY.TensorChecker):
     def allow(self, t, allowed, pos, what):
         self.deferred.append(("allow", (t,), allowed, pos, what))
 
+    def gpu_kernel(self, name):
+        return bool(self.gpu_prog) and name in self.gpu_prog.fns and self.gpu_prog.fns[name].kernel
+
+    def launch(self, args, pos):
+        """launch(kernel, groups, args...): a gpu kernel (tern/gpuk.py) on groups threadgroups (an int or a
+        list of 1..3 ints); buffers take tensors of the matching dtype, scalars ints / floats."""
+        if not args or not isinstance(args[0], P.Name) or not self.gpu_kernel(args[0].name) or self.bound(args[0].name):
+            got = f" ({args[0].name} is not one)" if args and isinstance(args[0], P.Name) else ""
+            raise TernError(f"launch: the first argument must be a gpu kernel{got}", pos)
+        fn = self.gpu_prog.fns[args[0].name]
+        if len(args) < 2:
+            raise TernError(f"launch {fn.name}: give the threadgroups: launch({fn.name}, groups, ...)", pos)
+        self.when_known("gpuk_groups", (self.expr(args[1]),), fn.name, args[1].pos, "launch")
+        if len(args) - 2 != len(fn.params):
+            raise TernError(f"launch: kernel {fn.name} takes {len(fn.params)} arguments after the groups, got "
+                            f"{len(args) - 2}", pos)
+        for a, (p, t) in zip(args[2:], fn.params):
+            at = self.expr(a)
+            if isinstance(t, gpuk.Buf):
+                ok = gpuk.TENSOR_FOR[t.elem]
+                self.when_known("gpuk_buf", (at,), (ok, f"launch {fn.name}: {p} is {gpuk.show(t)}, which takes a tensor "
+                                                     f"of dtype {' or '.join(ok)}"), a.pos, "launch")
+            else:
+                self.unify(at, FLOAT if t == "float32" else INT, a.pos)
+        return UNIT
+
     def when_known(self, kind_, ts, extra, pos, what):
         """Apply a constraint on ts[0] now if its type is known, else once it becomes known."""
         c = (kind_, ts, extra, pos, what)
@@ -562,6 +591,18 @@ class Checker(TTY.TensorChecker):
         t = find(ts[0])
         if isinstance(t, TVar):
             return False
+        if kind_ == "gpuk_buf":
+            info = TTY.tinfo(t)
+            if info is None or info[0] not in extra[0]:
+                raise TernError(f"{extra[1]}, got {show_type(t)}", pos)
+            return True
+        if kind_ == "gpuk_groups":
+            if isinstance(t, tuple) and t[0] == "list":
+                self.unify(t[1], INT, pos)
+            elif t != INT:
+                raise TernError(f"launch {extra}: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis), "
+                                f"got {show_type(t)}", pos)
+            return True
         if kind_ == "index":
             if TTY.is_tensor(t):  # rank 1: an element; else a view of one fewer dimension
                 d, r = TTY.tinfo(t)
@@ -782,9 +823,16 @@ class Checker(TTY.TensorChecker):
                 if decl.name in self.externs or decl.name in ("print", "INT_MAX"):
                     raise TernError(f"{decl.name!r} is already defined", decl.pos)
                 self.externs[decl.name] = decl
+        gfuncs = [s for s in prog.stmts if isinstance(s, P.GpuFunc)]
+        self.gpu_prog = gpuk.check(gfuncs) if gfuncs else None  # gpu kernels (tern/gpuk.py): before anything else
+        for s in gfuncs:  # kernels are host names; gpu fns only gpu code sees
+            if [g.name for g in gfuncs].count(s.name) > 1 or s.kernel and (s.name in self.externs or s.name in (
+                    "print", "INT_MAX")):
+                raise TernError(f"{s.name!r} is already defined", s.pos)
         for s in prog.stmts:
             if isinstance(s, P.Func):
-                if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX"):  # user functions may shadow other builtins
+                if s.name in self.funcs or s.name in self.externs or s.name in ("print", "INT_MAX") or (
+                        self.gpu_kernel(s.name)):  # user functions may shadow other builtins
                     raise TernError(f"{s.name!r} is already defined", s.pos)
                 ft = self.fn_type(s)
                 self.funcs[s.name] = (list(ft[1]), ft[2], s)
@@ -809,7 +857,7 @@ class Checker(TTY.TensorChecker):
             self.release(group)
         self.scopes, self.defs, self.frames = [{}], [{}], [(0, None)]
         for s in prog.stmts:
-            if not isinstance(s, (P.Func, P.Extern)):
+            if not isinstance(s, (P.Func, P.Extern, P.GpuFunc)):
                 self.stmt(s)
         for key, old, new, pos in self.relets:  # a captured binding keeps one type
             if key in self.boxed:
@@ -1669,6 +1717,8 @@ class Checker(TTY.TensorChecker):
                 ot, result = self.expr(obj), TVar()
                 self.when_known("tindex", (ot, result), index, pos, f"tuple index .{index}")
                 return result
+            case P.Name(name=name, pos=pos) if self.gpu_kernel(name) and not self.bound(name):
+                raise TernError(f"{name} is a gpu kernel: run it with launch({name}, groups, ...)", pos)
             case P.Name(name=name, pos=pos):
                 if name in self.funcs and not self.bound(name):
                     return self.top_ref(name, node)  # a top-level function as a value
@@ -1707,6 +1757,10 @@ class Checker(TTY.TensorChecker):
                 return UNIT
             case P.Call(func=P.Name(name=name), args=args, pos=pos) if name.startswith("prim."):
                 return self.prim_call(name[5:], args, pos)
+            case P.Call(func=P.Name(name="launch"), args=args, pos=pos) if not self.bound("launch") and "launch" not in self.funcs:
+                return self.launch(args, pos)
+            case P.Call(func=P.Name(name=name) as fname) if self.gpu_kernel(name) and not self.bound(name):
+                return self.expr(fname)  # (the error: a gpu kernel / fn is not a host value)
             case P.Call(func=P.Name(name=name) as fname, args=args, pos=pos) if name in self.ctor_info and not self.bound(name):
                 ft = find(self.expr(fname))
                 if not (isinstance(ft, tuple) and ft[0] == "fn"):
@@ -1961,7 +2015,7 @@ def own_nodes(node):
                 if c.guard is not None:
                     yield from own_nodes(c.guard)
                 yield from own_nodes(c.body)
-            elif isinstance(c, P.Node) and not isinstance(c, P.Func):
+            elif isinstance(c, P.Node) and not isinstance(c, (P.Func, P.GpuFunc)):
                 yield from own_nodes(c)
 
 
@@ -2332,6 +2386,7 @@ class DataGen:
 class CodeGen(DataGen, TTY.TensorGen):
     def __init__(self, checker):
         self.ck = checker
+        self.gpu_src = None  # MSL of the program's gpu kernels (tern/gpuk_msl.py), made at the first launch
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
@@ -2495,7 +2550,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.ck.tvec_targets, self.ck.borrowed = tvec_borrows(prog, self.ck)
         globals_ = {}
         self.scopes = [globals_]
-        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern))], "Lmain_ret")
+        self.function("_main", [], [s for s in prog.stmts if not isinstance(s, (P.Func, P.Extern, P.GpuFunc))], "Lmain_ret")
         for _, _, node in self.ck.funcs.values():  # every non-generic function, used or not
             if not self.qvars(node):
                 self.instance(node, None)
@@ -3401,6 +3456,9 @@ class CodeGen(DataGen, TTY.TensorGen):
                     a, b, rc = self.operands(left, right)
                     self.normalize(a, b, rc)
                     self.binary(op, t)
+            case P.Call(func=P.Name(name="launch"), args=args) if (
+                    self.ck.gpu_prog and self.resolve("launch") is None and "launch" not in self.ck.funcs):
+                self.launch(args)
             case P.Call(func=P.Name(name="print"), args=args):
                 # an argument that may fail must fail before anything is printed, as in the interpreter
                 staged = len(args) > 1 and any(not self.simple(a) for a in args[1:])
@@ -4024,6 +4082,34 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.lines = lines
         self.emit("mov x0, #0")
 
+    def launch(self, args):
+        """rt_gpuk_launch(msl, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds
+        the tensors and scalar values, in the kernel's parameter order."""
+        fn = self.ck.gpu_prog.fns[args[0].name]
+        if self.gpu_src is None:
+            self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
+        codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}
+        sig = fn.name + ";" + ",".join(str(g) for g in fn.group) + "".join(
+            f";b:{p}" if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}" for p, t in fn.params)
+        rest = args[2:]
+        for a in rest:
+            self.expr(a)
+            self.push()
+        self.expr(args[1])
+        self.push()
+        n = len(rest)
+        size = (8 * n + 15) // 16 * 16
+        if size:
+            self.emit(f"sub sp, sp, #{size}")
+        for k in range(n):
+            self.emit(f"ldr x0, [sp, #{size + 16 * (n - k)}]", f"str x0, [sp, #{8 * k}]")
+        gt = find(self.type(args[1]))
+        self.string(self.gpu_src, "x0")
+        self.string("tk_" + gpuk_msl.ident(fn.name), "x1")
+        self.string(sig, "x2")
+        self.emit("mov x3, sp", f"ldr x4, [sp, #{size}]", f"mov x5, #{1 if gt != INT else 0}", "bl _rt_gpuk_launch",
+                  f"add sp, sp, #{size + 16 * (n + 1)}", "mov x0, #0")
+
     def par_for(self, s):
         """Snapshot the outside variables the body reads into a context array on the stack, then
         rt_par_for(desc, ctx, body, lo, hi) or rt_gpu_par_for(..., msl). The body is outlined as
@@ -4224,6 +4310,8 @@ def builtin_values(prog):
             bound.update(getattr(n, "params", ()) if isinstance(n, P.Func) else ())
         elif isinstance(n, P.Extern):
             bound.update(d.name for d in n.fns)
+        elif isinstance(n, P.GpuFunc) and n.kernel:  # a kernel (launch's argument) hides a builtin of its name
+            bound.add(n.name)
         elif isinstance(n, (P.For, P.ParFor, P.ParReduce)):
             bound.add(n.var)
         elif isinstance(n, P.LetPat):
@@ -4323,6 +4411,7 @@ OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
 # files a runtime pulls in with #embed / #include, hashed into its cache key
 RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
+                RUNTIME_BATCH_M: sorted(Path(__file__).with_name("metal").glob("iops*.metal")),
                 RUNTIME_INT_TRAIN_C: [Path(__file__).with_name("rt_ifast.h")]}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 

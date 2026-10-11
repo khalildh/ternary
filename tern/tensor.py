@@ -8,6 +8,12 @@ the C runtime) and its tern dtype name.
 dtypes and overflow (integers are computed exactly in int64, then brought back to the dtype):
   trit                -1 / 0 / +1, one int8 per element; saturating (+ - * clamp to [-1, 1]);
                       & | rot as on trits
+  ptrit               the same trits stored packed in the matmul kernels' layout (compiled: 3 per byte,
+                      rows interleaved in blocks of 64; here: an int8 array like trit). Rank 1 or 2.
+                      Indexing, slices, transpose (views), element / row / whole assignment (assign),
+                      cast, to_trits (a whole matrix: shared storage), packed(w) (shares w's storage),
+                      `@`, shape, len, print and save_tensor read it as it is; every other operation reads
+                      a ptrit operand as a trit copy and gives trit results (cast back to pack).
   int8 int16 int32    saturating: results clamp to the dtype's range
   int64               wrapping (two's complement), like C / numpy
   int128              wrapping, for exact wide sums (tsum(cast(x, "int128"))) and the scalar
@@ -37,16 +43,16 @@ from .runtime import Trit, TernError, trit, truth, wrap
 
 I64 = np.int64
 FLOATS = ("float32", "float64")
-INTS = ("trit", "int8", "int16", "int32", "int64")
-NP = {"trit": np.int8, "int8": np.int8, "int16": np.int16, "int32": np.int32, "int64": np.int64,
+INTS = ("trit", "ptrit", "int8", "int16", "int32", "int64")
+NP = {"trit": np.int8, "ptrit": np.int8, "int8": np.int8, "int16": np.int16, "int32": np.int32, "int64": np.int64,
       "float32": np.float32, "float64": np.float64, "int128": object}
-RANGE = {"trit": (-1, 1), "int8": (-128, 127), "int16": (-32768, 32767), "int32": (-(1 << 31), (1 << 31) - 1),
-         "int64": (-(1 << 63), (1 << 63) - 1), "int128": (-(1 << 127), (1 << 127) - 1)}
+RANGE = {"trit": (-1, 1), "ptrit": (-1, 1), "int8": (-128, 127), "int16": (-32768, 32767),
+         "int32": (-(1 << 31), (1 << 31) - 1), "int64": (-(1 << 63), (1 << 63) - 1), "int128": (-(1 << 127), (1 << 127) - 1)}
 W = "int128"  # the wide dtype: object arrays of Python ints, wrapped to 128 bits
 MAX_RANK = 6
 SHOW_MAX = 64  # elements printed; larger tensors print their dtype and shape only
 # dtype codes shared with tern/rt_tensor.c and the compiler (qN is 32 + N)
-CODES = {"trit": 0, "int8": 1, "int16": 2, "int32": 3, "int64": 4, "float32": 5, "float64": 6, "int128": 7}
+CODES = {"trit": 0, "int8": 1, "int16": 2, "int32": 3, "int64": 4, "float32": 5, "float64": 6, "int128": 7, "ptrit": 8}
 
 
 def qbits(dtype):
@@ -82,9 +88,22 @@ def rng(d):
 
 def check_dtype(d, what):
     if not isinstance(d, str) or not is_dtype(d):
-        raise TernError(f"{what}: unknown dtype {d!r} (trit, int8, int16, int32, int64, int128, q1..q31, float32, "
+        raise TernError(f"{what}: unknown dtype {d!r} (trit, ptrit, int8, int16, int32, int64, int128, q1..q31, float32, "
                         f"float64)")
     return d
+
+
+def unpk(x):
+    """A ptrit operand as the trit tensor every operation that is not layout-aware reads: a copy (as the
+    compiled runtime decodes the packed layout), so no result of such an operation aliases the ptrit."""
+    if isinstance(x, Tensor) and x.dtype == "ptrit":
+        return Tensor(x.a.copy(), "trit")
+    return x
+
+
+def _ptrit_rank(r, what):
+    if not 1 <= r <= 2:
+        raise TernError(f"{what}: a ptrit tensor has rank 1 or 2, got {r}")
 
 
 # ------------------------------------------------------------------ int128 (exact wide integers)
@@ -350,9 +369,11 @@ def _fmt_shape(s):
 
 def binary(op, x, y):
     """x op y for + - * / & | (at least one operand a tensor), and == / != on two tensors."""
+    what = f"'{op}'"
+    if op not in ("==", "!=", "@"):
+        x, y = unpk(x), unpk(y)
     t = x if isinstance(x, Tensor) else y
     d = t.dtype
-    what = f"'{op}'"
     if op in ("==", "!="):
         if not (isinstance(x, Tensor) and isinstance(y, Tensor)) or x.dtype != y.dtype:
             from .interp import type_name as tn
@@ -398,6 +419,7 @@ def binary(op, x, y):
 
 
 def unary(op, t):
+    t = unpk(t)
     d = t.dtype
     if op == "rot":
         if d != "trit":
@@ -525,6 +547,8 @@ def take(table, idx):
 def cast(t, dtype):
     _need(t, "cast()")
     check_dtype(dtype, "cast()")
+    if dtype == "ptrit":
+        _ptrit_rank(t.rank, "cast()")
     return Tensor(np.ascontiguousarray(cast_array(t.a, t.dtype, dtype)), dtype)
 
 
@@ -827,7 +851,7 @@ def rand32(shape, seed, ctr):
 
 
 def _scalar(v, dtype):
-    if dtype == "trit":
+    if dtype in ("trit", "ptrit"):
         return trit(int(v))
     if is_float(dtype):
         return float(v)
@@ -971,12 +995,14 @@ def make(xs, dtype):
     depth = _depth(xs)
     if not 1 <= depth <= MAX_RANK:
         raise TernError(f"tensor(): expected nested lists of rank 1..{MAX_RANK}")
+    if dtype == "ptrit":
+        _ptrit_rank(depth, "tensor()")
     vals, shape = _list_values(xs, depth, "tensor()")
     flat = np.asarray(vals, dtype=object).reshape(-1) if vals else np.zeros(0, dtype=object)
     out = np.empty(len(flat), dtype=np_dtype(dtype))
     for i, v in enumerate(flat.tolist()):
         out[i] = scalar_array(v, dtype, "tensor()")[()]
-    return Tensor(out.reshape(shape), dtype)
+    return Tensor(out.reshape(shape).copy() if dtype == "ptrit" else out.reshape(shape), dtype)
 
 
 def zeros(dtype, shape):
@@ -986,6 +1012,8 @@ def zeros(dtype, shape):
     for n in shape:
         if type(n) is not int or n < 0:
             raise TernError(f"zeros(): bad dimension {n!r}")
+    if dtype == "ptrit":
+        _ptrit_rank(len(shape), "zeros()")
     return Tensor(np.zeros(shape, dtype=np_dtype(dtype)), dtype)
 
 
@@ -997,7 +1025,7 @@ def tensor_of(v):
     if isinstance(v, TS.FloatVector):
         return Tensor(v.data.astype(np.float64).copy(), "float64")
     if isinstance(v, TS.TritMatrix):
-        return Tensor(_trit_rows(v), "trit")
+        return Tensor(v.arr.copy() if v.arr is not None else _trit_rows(v), "trit")
     if isinstance(v, TVec):
         return Tensor(np.array([v.get(i) for i in range(v.len)], dtype=np.int8), "trit")
     from .interp import type_name as tn
@@ -1029,11 +1057,25 @@ def to_floats(t):
     return TS.FloatVector(t.a.reshape(-1).astype(np.float64))
 
 
+def _whole(t):
+    """Does t cover a whole ptrit matrix, not transposed (itself, or a view of all of it: p[0..rows],
+    transpose(transpose(p)))? Its storage is then the kernel-layout matrix itself (compiled), so to_trits
+    shares it. (Every ptrit array is created owning its memory: zeros, tensor, cast, load_tensor, packed.)"""
+    root = t.a
+    while isinstance(root.base, np.ndarray):
+        root = root.base
+    return (t.rank == 2 and t.a.shape == root.shape and t.a.flags.c_contiguous
+            and t.a.__array_interface__["data"][0] == root.__array_interface__["data"][0])
+
+
 def to_trits(t):
     from . import tensors as TS
     _need(t, "to_trits()")
+    if t.dtype == "ptrit" and t.rank == 2:
+        a = t.a if _whole(t) else np.ascontiguousarray(t.a).copy()
+        return TS.TritMatrix(None, a.shape[1], a)
     if t.dtype != "trit" or t.rank != 2:
-        raise TernError(f"to_trits() needs a tensor[trit, 2], got {type_name(t)}")
+        raise TernError(f"to_trits() needs a tensor[trit, 2] or tensor[ptrit, 2], got {type_name(t)}")
     rows = []
     for row in t.a:
         p = sum(1 << j for j, v in enumerate(row.tolist()) if v > 0)
@@ -1082,6 +1124,44 @@ def transpose(t, perm=None):
 def contiguous(t):
     _need(t, "contiguous()")
     return Tensor(np.ascontiguousarray(t.a).copy(), t.dtype)
+
+
+def packed(w):
+    """packed(w): the tensor[ptrit, 2] that shares w's storage (a trits value, e.g. a weight matrix of
+    load_imodel): writes through either are seen by both, as the compiled runtime keeps one kernel-layout
+    matrix. Here w becomes backed by the tensor's int8 array (tern/tensors.py TritMatrix)."""
+    from . import tensors as TS
+    if not isinstance(w, TS.TritMatrix):
+        from .interp import type_name as tn
+        raise TernError(f"packed() needs trits, got {tn(w)}")
+    if w.arr is None:
+        w.arr = _trit_rows(w)
+        w._key = None
+    return Tensor(w.arr, "ptrit")
+
+
+def assign(dst, src):
+    """assign(dst, src): write src into dst's elements in place (dst may be a view; the writes show through
+    every view of its storage). src is a tensor of dst's dtype (trit and ptrit count as one), broadcast to
+    dst's shape, or a scalar of the element type."""
+    _need(dst, "assign()")
+    d = dst.dtype
+    if isinstance(src, Tensor):
+        if not (src.dtype == d or {src.dtype, d} == {"trit", "ptrit"}):
+            raise TernError(f"assign() between {type_name(dst)} and {type_name(src)}: dtypes differ (convert with "
+                            f"cast)")
+        try:
+            v = np.broadcast_to(src.a, dst.a.shape)
+        except ValueError:
+            raise TernError(f"assign(): shape {_fmt_shape(src.a.shape)} does not fit {_fmt_shape(dst.a.shape)}") \
+                from None
+        dst.a[...] = v.copy()
+        return None
+    if qbits(d) and type(src) is int:
+        dst.a[...] = min(max(src, RANGE["int32"][0]), RANGE["int32"][1])
+    else:
+        dst.a[...] = scalar_array(src, d, "assign()")
+    return None
 
 
 def get(t, i):
@@ -1176,6 +1256,8 @@ def load_tensor(path, dtype, rank):
     if dtype == W:
         raise TernError("load_tensor() is not defined on int128 tensors")
     _need_int(rank, "load_tensor()")
+    if dtype == "ptrit":
+        _ptrit_rank(rank, "load_tensor()")
     a = _read(path)
     if a.ndim == 0:
         a = a.reshape(1)
@@ -1211,6 +1293,19 @@ def fits(t, dtype, rank):
     return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
 
 
+def _reads_trits(f):
+    """f with its ptrit arguments read as trit copies (unpk)."""
+    def g(*args):
+        return f(*(unpk(a) for a in args))
+    g.__name__ = f.__name__
+    return g
+
+
+# layout-aware: they take ptrit tensors as they are (views, element access, `@`, conversions)
+_PTRIT_AWARE = {"tensor", "zeros", "tensor_of", "to_ints", "to_trits", "load_tensor", "save_tensor", "shape",
+                "transpose", "cast", "packed", "assign"}
+t_abs, t_sign, t_minmax = _reads_trits(t_abs), _reads_trits(t_sign), _reads_trits(t_minmax)
+
 BUILTINS = {
     "tensor": make, "zeros": zeros, "tensor_of": tensor_of, "to_ints": to_ints, "to_floats": to_floats,
     "to_trits": to_trits, "load_tensor": load_tensor, "save_tensor": save_tensor, "shape": shape,
@@ -1220,5 +1315,7 @@ BUILTINS = {
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
     "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
+    "packed": packed, "assign": assign,
 }
+BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==
