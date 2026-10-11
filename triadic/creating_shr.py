@@ -1,0 +1,229 @@
+# Sparse holographic representations (Overmann's SHR: a random p-of-n set per symbol, bundling = union, role binding =
+# a fixed random permutation per pathway, decoding = overlap with the lexicon) against a ternary version (a random sign
+# per element, bundling = signed sum, decoding = signed dot product).
+#
+#   python triadic/creating_shr.py bundle 1000 10 1000 5,10,20,40,80
+#   python triadic/creating_shr.py record 500 8 1000 4 4000,16000,32000,64000 3   # known roles: 3 or 2
+#   python triadic/creating_shr.py predict 300 10 64 6000
+import numpy as np, sys, math
+from creating import Memory
+
+rng = np.random.default_rng(0)
+
+
+def lexicon(L, n, p):
+    pos = np.sort(np.argsort(rng.random((L, n)), axis=1)[:, :p], axis=1)
+    sg = rng.choice([-1, 1], (L, p)).astype(np.int8)
+    return pos, sg
+
+
+def dense(pos, sg, n):
+    v = np.zeros(n, np.int32)
+    np.add.at(v, pos, sg)
+    return v
+
+
+def auto_threshold(n, p):  # his matching_threshold for auto-association (codec decoding uses it)
+    cap, T = round(math.log(2.0) * n * (n - 1) * (n - 2) / (p * (p - 1) * (p - 2))), 1
+    while T < p and cap**2 * math.comb(p, T) * math.comb(n - p, p - T) / math.comb(n, p) >= 1:
+        T += 1
+    return T
+
+
+def run_bundle():
+    n, p, L = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+    ks = [int(k) for k in sys.argv[5].split(',')]
+    trials = 200
+    T = auto_threshold(n, p)
+    pos, sg = lexicon(L, n, p)
+    pos2, _ = lexicon(L, 2 * n, p)  # binary at 2n: the bits of a 2-bit ternary position
+    onehot = np.zeros((L, n), np.int8)
+    onehot[np.arange(L)[:, None], pos] = 1
+    onehot2 = np.zeros((L, 2 * n), np.int8)
+    onehot2[np.arange(L)[:, None], pos2] = 1
+    signed = np.zeros((L, n), np.int8)
+    signed[np.arange(L)[:, None], pos] = sg
+    print(f"n = {n}, p = {p}, lexicon {L} symbols, {trials} bundles per k; his codec threshold T = {T}")
+    print("members recovered among the top k (all k recovered: fraction of bundles)")
+    print(f"{'k':>3} | his decode (overlap >= T): exact set | bin union, n | bin union, 2n | signed sum | sign of sum (trits)")
+    for k in ks:
+        acc = np.zeros(5)
+        allk = np.zeros(5)
+        for _ in range(trials):
+            S = rng.choice(L, k, replace=False)
+            U = onehot[S].max(0)
+            U2 = onehot2[S].max(0)
+            V = signed[S].astype(np.int32).sum(0)
+            ov = onehot @ U
+            dec = set(np.nonzero(ov >= T)[0])
+            acc[0] += dec == set(S)
+            allk[0] += dec == set(S)
+            for j, score in enumerate([ov, onehot2 @ U2, signed.astype(np.int32) @ V, signed.astype(np.int32) @ np.sign(V)]):
+                top = np.argsort(-score, kind='stable')[:k]
+                got = len(set(top) & set(S))
+                acc[j + 1] += got / k
+                allk[j + 1] += got == k
+        acc /= trials
+        allk /= trials
+        print(f"{k:>3} | {acc[0]:36.3f} | " + " | ".join(f"{a:.3f} ({b:.2f})" for a, b in zip(acc[1:], allk[1:])), flush=True)
+
+
+def run_record():
+    n, p, L, R = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    loads = [int(m) for m in sys.argv[6].split(',')]
+    known = int(sys.argv[7]) if len(sys.argv) > 7 else R - 1
+    Q = 300
+    pos, sg = lexicon(L, n, p)
+    perms = [rng.permutation(n) for _ in range(R)]
+    inv = [np.argsort(q) for q in perms]
+    signed = np.zeros((L, n), np.int32)
+    signed[np.arange(L)[:, None], pos] = sg
+    binary = (signed != 0).astype(np.int32)
+
+    def bind(fillers, roles, signs=True):  # bundle of role-permuted filler codes: dense vector over n
+        v = np.zeros(n, np.int32)
+        for f, r in zip(fillers, roles):
+            v[perms[r][pos[f]]] += sg[f] if signs else 1
+        return v
+
+    def unbind_decode(y, r, signs=True):  # y dense over n; undo role r's permutation, best lexicon match
+        u = y[perms[r]]  # u[i] = y[perm[i]]: the filler position i
+        return int(np.argmax((signed if signs else binary) @ u))
+
+    print(f"n = {n}, p = {p} per symbol, {R} roles (patterns of ~{R * p} bits), lexicon {L}; query = {known} of the "
+          f"{R} roles; accuracy of the missing filler, decoded after completion")
+    print(f"{'records':>7} | bin, his read | bin, single pass | counter, signed | trit cells, signed")
+    M_all = max(loads)
+    # Records whose role-bound fillers collide have fewer than R * p bits, and his kWTA (k = R * p) then returns
+    # nothing at low load; keep collision-free records so every variant stores exactly R * p bits.
+    recs = []
+    while len(recs) < M_all:
+        rec = rng.integers(0, L, R)
+        if np.count_nonzero(bind(rec, range(R), signs=False)) == R * p:
+            recs.append(rec)
+    recs = np.array(recs)
+    variants = ['bin', 'bin1', 'count', 'trit']
+    mems = {}
+    for v in variants:
+        if v.startswith('bin'):
+            m = Memory(n, R * p, 'bin')
+            mems[v] = m
+        else:
+            mems[v] = np.zeros((n * (n - 1) // 2, n), np.int16 if v == 'count' else np.int8)
+    shared_bin = mems['bin']
+    mems['bin1'] = shared_bin  # same memory, other read
+
+    def rows_of(v):  # pair rows and sign products of a signed dense pattern
+        idx = np.nonzero(v)[0]
+        i, j = np.triu_indices(len(idx), 1)
+        a, b = idx[j], idx[i]
+        return b + a * (a - 1) // 2, (np.sign(v[idx[i]]) * np.sign(v[idx[j]])).astype(np.int32)
+
+    done = 0
+    for M in loads:
+        for t in range(done, M):
+            pb = bind(recs[t], range(R), signs=False) > 0
+            shared_bin.write(np.nonzero(pb)[0], np.nonzero(pb)[0])
+            ps = np.sign(bind(recs[t], range(R)))
+            r_, w = rows_of(ps)
+            for v in ('count', 'trit'):
+                C = mems[v]
+                upd = C[r_].astype(np.int32) + w[:, None] * ps[None, :]
+                C[r_] = np.clip(upd, -1, 1) if v == 'trit' else upd
+        done = M
+        acc = {v: 0 for v in variants}
+        for t in rng.choice(M, Q, replace=False):
+            order = rng.permutation(R)
+            roles, miss = sorted(order[:known]), order[known]
+            qb = np.nonzero(bind(recs[t][roles], roles, signs=False) > 0)[0]
+            for v, refine in (('bin', True), ('bin1', False)):
+                Y = shared_bin.read(qb, refine)
+                y = np.zeros(n, np.int32)
+                y[Y] = 1
+                acc[v] += len(Y) > 0 and unbind_decode(y, miss, signs=False) == recs[t][miss]
+            qs = np.sign(bind(recs[t][roles], roles))
+            r_, w = rows_of(qs)
+            for v in ('count', 'trit'):
+                Rv = (w[:, None] * mems[v][r_].astype(np.int32)).sum(0)
+                top = np.argsort(-np.abs(Rv))[:R * p]
+                y = np.zeros(n, np.int32)
+                y[top] = np.sign(Rv[top])
+                acc[v] += unbind_decode(y, miss) == recs[t][miss]
+        print(f"{M:>7} | " + " | ".join(f"{acc[v] / Q:.3f}" for v in variants), flush=True)
+
+
+def run_predict():
+    """His predictor (context = current symbol -> next symbol) on a sequence whose transitions change halfway. With
+    probability 0.2 the next symbol is random (not scored). Variants: his OR writes; signed counters with plain writes;
+    signed counters / trit cells written with his residual, multiset(target, -prediction): only what was mispredicted
+    is written, wrongly predicted elements inhibited."""
+    n, p, L, steps = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    pjump = float(sys.argv[6]) if len(sys.argv) > 6 else 0.2
+    pos, sg = lexicon(L, n, p)
+    signed = np.zeros((L, n), np.int32)
+    signed[np.arange(L)[:, None], pos] = sg
+    f1 = rng.permutation(L)
+    f2 = f1.copy()
+    ch = rng.choice(L, L // 2, replace=False)
+    f2[ch] = rng.permutation(f1[ch])  # half of the successors change
+    variants = ['bin', 'count', 'count-res', 'trit-res', 'delta']
+    mem = {'bin': Memory(n, p, 'bin')}
+    for v in variants[1:]:
+        mem[v] = np.zeros((n * (n - 1) // 2, n), {'c': np.int16, 't': np.int8, 'd': np.float32}[v[0]])
+
+    def rows(s):
+        i, j = np.triu_indices(p, 1)
+        a, b = pos[s][j], pos[s][i]
+        return b + a * (a - 1) // 2, (sg[s][i] * sg[s][j]).astype(np.int32)
+
+    def predict_signed(C, s):
+        r_, w = rows(s)
+        Rv = (w[:, None] * C[r_].astype(np.float32)).sum(0)
+        top = np.argsort(-np.abs(Rv))[:p]
+        y = np.zeros(n, np.int32)
+        y[top] = np.sign(Rv[top]) * (Rv[top] != 0)
+        return y, Rv / len(r_)
+
+    windows = [(steps // 2 - 500, steps // 2), (steps // 2, steps // 2 + 100), (steps // 2 + 100, steps // 2 + 500),
+               (steps - 500, steps)]
+    hits = {v: np.zeros(steps, bool) for v in variants}
+    scored = np.zeros(steps, bool)
+    changed = np.zeros(steps, bool)
+    cur = rng.integers(L)
+    for t in range(steps):
+        f = f1 if t < steps // 2 else f2
+        jump = rng.random() < pjump
+        nxt = rng.integers(L) if jump else f[cur]
+        scored[t] = not jump
+        changed[t] = t >= steps // 2 and f1[cur] != f2[cur]
+        z = signed[nxt]
+        # his predictor
+        Y = mem['bin'].read(pos[cur])
+        if len(Y):
+            hits['bin'][t] = int(np.argmax((signed != 0).astype(np.int32)[:, Y].sum(1))) == nxt
+        mem['bin'].write(pos[cur], pos[nxt])
+        for v in variants[1:]:
+            C = mem[v]
+            y, est = predict_signed(C, cur)
+            hits[v][t] = y.any() and int(np.argmax(signed @ y)) == nxt
+            r_, w = rows(cur)
+            if v == 'delta':  # delta rule, step 0.25 of the error of the memory's estimate
+                C[r_] += 0.25 * w[:, None].astype(np.float32) * (z - est)[None, :]
+                continue
+            d = z - y if v.endswith('res') else z  # residual = multiset(target, -prediction)
+            upd = C[r_].astype(np.int32) + w[:, None] * d[None, :]
+            C[r_] = np.clip(upd, -1, 1) if v.startswith('trit') else upd
+        cur = nxt
+    print(f"n = {n}, p = {p}, {L} symbols, {steps} steps, random jumps {pjump}, half of the successors change at step {steps // 2}; "
+          "next-symbol accuracy on predictable steps")
+    print(f"{'window':>12} | " + " | ".join(f"{v:>9}" for v in variants))
+    for a, b in windows:
+        m = scored[a:b]
+        print(f"{a:>5}-{b:<6} | " + " | ".join(f"{hits[v][a:b][m].mean():9.3f}" for v in variants))
+    for a, b in windows[1:]:
+        for name, sel in (('changed', changed[a:b]), ('kept', ~changed[a:b])):
+            m = scored[a:b] & sel
+            print(f"{a:>5}-{b:<6} {name:>7} | " + " | ".join(f"{hits[v][a:b][m].mean():9.3f}" for v in variants))
+
+if __name__ == '__main__':
+    {'bundle': run_bundle, 'record': run_record, 'predict': run_predict}[sys.argv[1]]()

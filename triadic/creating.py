@@ -239,4 +239,5 @@ def run_except():
             print(f"  {name:<20} refine: {out[0]}   single pass: {out[1]}", flush=True)
 
 
-{'check': check, 'capacity': run_capacity, 'edit': run_edit, 'except': run_except}[sys.argv[1]]()
+if __name__ == '__main__':
+    {'check': check, 'capacity': run_capacity, 'edit': run_edit, 'except': run_except}[sys.argv[1]]()

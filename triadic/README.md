@@ -19,6 +19,7 @@ uv run --no-project --with numpy python triadic/twohop.py 400,800,1600,3200 10 2
 uv run --no-project --with jax --with optax --with numpy python triadic/reason.py --arch attn-tri --cot   # two-hop task
 uv run --no-project --with numpy python triadic/creating.py edit 300 10 10000,20000 0.1   # Overmann's TAM, ~3 min
 uv run --no-project --with numpy python triadic/creating_gen.py 2,4,6,8 4 bin,tcount,tdelta,ttrit9s  # generalization, ~3 min/s
+uv run --no-project --with numpy python triadic/creating_shr.py predict 300 10 64 6000 0.2  # SHRs: bundle | record | predict
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -957,6 +958,88 @@ held-out city -> country fact / stored city -> country fact / stored city -> own
   cells trained with a delta rule (or cross-block pairs only). Binary OR plus refinement trades generalization
   for exact one-shot storage. One seed, 300 queries per cell: differences under ~0.05 are noise. The delta rules
   were read single-pass; his refinement assumes 0/1 cells (section 29).
+
+## 31. Sparse holographic representations, binary and ternary (`creating_shr.py`)
+
+Overmann's SHR (`codec` in his `circuits.py`): a random p-of-n set per symbol; bundling is the union; a role is bound
+by a fixed random permutation per pathway (`permute` tag, which keeps signs); decoding returns every lexicon symbol
+whose overlap reaches T. Inhibitory pathways negate elements and merges cancel them, so the signals between his nodes
+are already signed sets, until `resolve_normal` drops the negatives at a memory. The ternary SHR gives each element a
+random sign; bundling is the signed sum, decoding the signed dot product. One seed throughout.
+
+**Bundle capacity** (`results/creating_shr_bundle.txt`; n = 1000, p = 10, lexicon of 1000, 200 bundles per k). Members
+recovered among the top k by overlap / dot product (in brackets: bundles with all k recovered):
+
+| k | his decode (overlap >= T = 7), exact set | bin union, n | bin union, 2n | signed sum | sign of the sum (trits) |
+|---|---|---|---|---|---|
+| 20 | 0.685 | 1.000 (1.00) | 1.000 (1.00) | 0.998 (0.97) | 0.999 (0.98) |
+| 40 | 0.000 | 1.000 (1.00) | 1.000 (1.00) | 0.968 (0.18) | 0.973 (0.23) |
+| 80 | 0.000 | 0.972 (0.10) | 1.000 (0.98) | 0.885 (0.00) | 0.884 (0.00) |
+| 160 | 0.000 | 0.645 (0.00) | 0.985 (0.12) | 0.782 (0.00) | 0.756 (0.00) |
+
+- **The binary union is the better bundle.** A member keeps its full overlap p in a union; in a signed sum the
+  other members add noise of either sign at its positions, so it can fall below a distractor. The signed bundle
+  wins only at k = 160 and only against binary of the same width; binary with the bits of a ternary vector (2n)
+  wins everywhere. Clipping the sum to trits costs nothing.
+- His fixed-threshold decode fails from k ~ 20 (exact set 0.69): with a large union, distractors reach overlap T too.
+  Decoding the top k needs k to be known.
+
+**Role-filler records in an auto-associative memory** (`results/creating_shr_record_k{2,3}.txt`; n = 500, p = 8,
+4 roles bound by permutation and bundled into a 32-bit pattern (records whose bound fillers collide are skipped:
+with fewer than 32 bits his kWTA, k = 32, returns nothing), stored auto-associatively (binary: his memory and read;
+signed: counter or trit cells, pairs weighted by their sign products). The query gives 2 or 3 roles; the completed
+pattern is unbound with the missing role's permutation and decoded against the lexicon. Accuracy of the missing filler:
+
+| records | query | bin, his read (7.8 MB) | bin, single pass | counter, signed (125 MB) | trit cells, signed (15.6 MB) |
+|---|---|---|---|---|---|
+| 8,000 | 3 roles / 2 roles | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 0.990 | 1.000 / 0.993 |
+| 16,000 | 3 roles / 2 roles | **1.000 / 0.993** | 1.000 / 0.993 | 1.000 / 0.810 | 0.927 / 0.610 |
+| 32,000 | 3 roles / 2 roles | 0.540 / 0.020 | 0.540 / 0.020 | **0.773 / 0.240** | 0.457 / 0.283 |
+| 64,000 | 3 roles / 2 roles | 0.000 / 0.000 | 0.000 / 0.000 | 0.077 / 0.017 | 0.213 / 0.127 |
+
+(Up to 8,000 records every variant is at 1.000 with 3 roles; his capacity formula gives ~2,700 exact 32-bit patterns,
+but completing a pattern from 16-24 of its bits is far more tolerant.)
+
+- Below capacity his binary memory is the best and the smallest: 1.000 / 0.993 at 16,000 records where trit cells
+  are at 0.93 / 0.61 with twice the bits.
+- Past capacity the signed memories degrade more gracefully (32,000: counters 0.77, binary 0.54; 64,000: trit cells
+  0.21 / 0.13, binary 0). Counting keeps evidence that OR saturates away. At equal memory binary would have about
+  twice the pairs (n ~ 630) and likely keep that lead; not run.
+- Holographic binding itself works the same in both: the permutation is lossless, and unbinding a completed pattern
+  recovers the filler whenever the completion is right.
+
+**His predictor with a signed residual** (`results/creating_shr_predict.txt`; n = 300, p = 10, 64 symbols; context =
+the current symbol, target = the next; at step 3000 half of the successors change; with probability 0.2 the next
+symbol is random, which is written but not scored). Variants: his predictor (OR writes); signed counters, plain writes;
+counters or trit cells written with his residual multiset(target, -prediction), i.e. unpredicted elements excite,
+wrongly predicted ones inhibit, correct ones write nothing; and the delta rule with step 0.25. Accuracy:
+
+| jumps | window | bin (his) | counter | counter, residual | trit cells, residual | delta 0.25 |
+|---|---|---|---|---|---|---|
+| 0 | before the change | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 0 | 100-500 after, changed successors | 0.603 | 0.080 | **1.000** | **1.000** | 0.942 |
+| 0 | end, changed successors | 0.604 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 0.2 | before the change | 0.121 | 1.000 | 0.818 | 0.815 | **1.000** |
+| 0.2 | first 100 after, changed | 0.000 | 0.000 | **0.535** | **0.535** | 0.093 |
+| 0.2 | 100-500 after, changed / kept | 0.007 / 0.136 | 0.000 / 1.000 | **0.803** / 0.802 | 0.789 / 0.802 | 0.743 / **0.994** |
+| 0.2 | end, changed / kept | 0.041 / 0.083 | 0.300 / 1.000 | 0.782 / 0.800 | 0.776 / 0.800 | **1.000 / 1.000** |
+
+- **His OR predictor cannot tell a transition seen 40 times from one seen once.** With 20% random transitions every
+  context collects ~9 random successors at equal strength and the read fails (0.12 before the change; 1.000 without
+  noise). Without noise it half-adapts to a change (0.60: old and new successor tie).
+- **The signed residual, written into trit cells, adapts fastest**: 1.000 on changed successors without noise, 0.535
+  in the first 100 steps after the change with noise, where nothing else passes 0.10. Trit cells do as well as
+  counters here. It is his own inhibition, fed into the memory instead of dropped.
+- But a full residual write overwrites: it remembers the last successor seen, so with noise it settles at ~0.80
+  (one minus the jump rate) on every transition. The delta rule with a small step averages: slower in the first 100
+  steps (0.09), then 1.000 on everything. A small step needs more than three cell levels (float here; trit9-s,
+  section 7, is the integer one).
+
+Summary: the ternary SHR is not a better code (binary unions bundle better; binary memory completes records better
+below capacity, at half the bits). Signs pay off where his circuits are already signed: feeding the inhibitory
+residual into trit or counter cells turns his predictor into an error-driven learner that tolerates noise and
+adapts to change, which OR writes cannot. Untested: trit9-s in the predictor (small steps with integer cells),
+binary at equal memory in the record test, bundles of bundles.
 
 
 ## Open
