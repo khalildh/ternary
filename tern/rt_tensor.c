@@ -3139,6 +3139,8 @@ typedef struct {
     // none): every instruction per element in registers, from the gathered input rows to the output slots'
     // rows; nonzero if an element failed
     int (*kern)(void *const *in, void *const *out, facc_t *acc, int64_t m);
+    int64_t n_mov, mov[FMAX];  // the inputs that move with the iteration (any nonzero stride): fz_range
+    int64_t ksc[FMAX];         // the native kernel's scalar inputs' values (fz_seg_k)
     fz_part_t *part;       // per item (flat mode with reductions)
     uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX], lane[FMAX];  // per slot, from fz_plan
     uint8_t c32[FMAX], in_rank0[FMAX];  // per instruction: on int32 lanes; per input: a scalar (rank 0)
@@ -3639,13 +3641,13 @@ static void fz_seg_k(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t 
     int64_t k = j->rank - 1, n_in = j->n_in;
     const int64_t *codes = j->prog + 2;
     int64_t tmp[SEG];
-    char rows[n_in][SEG * 8], orows[j->n_out][SEG * 8];  // (VLAs)
+    static _Thread_local char rows[FMAX][SEG * 8], orows[FOUT][SEG * 8];  // (gathered inputs, stored outputs)
     void *kin[FMAX], *kout[FOUT];
     facc_t acc[FOUT];
-    int64_t sc[FMAX];       // scalars: the value (the kernel reads its type's low bytes: little-endian)
     uint32_t rnd[FMAX][2];  // rand32: the first element's counter and the step (the kernel hashes them)
-    for (int64_t i = 0; i < n_in; i++)
-        if (j->in_rank0[i]) sc[i] = ld_i(j->in[i].d, j->in[i].p);
+    // scalars: their values (the kernel reads its type's low bytes: little-endian); other inputs that never
+    // move (a broadcast of one element) are gathered once
+    for (int64_t i = 0; i < n_in; i++) kin[i] = j->in_rank0[i] && j->in[i].d != D_RAND ? (void *)&j->ksc[i] : rows[i];
     for (int64_t o = 0; o < j->n_out; o++) {  // the folds' identities
         int64_t red = j->outs[4 * o + 2];
         acc[o].w = 0, acc[o].f = 0;
@@ -3656,10 +3658,7 @@ static void fz_seg_k(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t 
         for (int64_t i = 0; i < n_in; i++) {
             const opnd_t *o = &j->in[i];
             const char *p = ip[i] + s0 * o->st[k];
-            if (j->in_rank0[i]) {
-                kin[i] = &sc[i];
-                continue;
-            }
+            if (j->in_rank0[i] && o->d != D_RAND) continue;
             if (o->d == D_RAND) {  // (as gather_i)
                 rnd[i][0] = (uint32_t)(p - rand_base) + o->key, rnd[i][1] = (uint32_t)o->st[k];
                 kin[i] = rnd[i];
@@ -3721,13 +3720,13 @@ static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
     for (int64_t k = lo; k < hi && !j->failed;) {
         const char *ip[FMAX];
         char *opp[FOUT];
-        for (int64_t i = 0; i < j->n_in; i++) ip[i] = j->in[i].p;
+        for (int64_t i = 0; i < j->n_in; i++) ip[i] = j->in[i].p;  // (inputs that never move stay there)
         for (int64_t o = 0; o < j->n_out; o++) opp[o] = (char *)j->out[o].p;
         for (int64_t d = 0; d < r - 1; d++) {
-            for (int64_t i = 0; i < j->n_in; i++) ip[i] += idx[d] * j->in[i].st[d];
+            for (int64_t x = 0; x < j->n_mov; x++) ip[j->mov[x]] += idx[d] * j->in[j->mov[x]].st[d];
             for (int64_t o = 0; o < j->n_out; o++) opp[o] += idx[d] * j->out[o].st[d];
         }
-        for (int64_t i = 0; i < j->n_in; i++) ip[i] += j0 * j->in[i].st[r - 1];
+        for (int64_t x = 0; x < j->n_mov; x++) ip[j->mov[x]] += j0 * j->in[j->mov[x]].st[r - 1];
         for (int64_t o = 0; o < j->n_out; o++) opp[o] += j0 * j->out[o].st[r - 1];
         int64_t n = last - j0 < hi - k ? last - j0 : hi - k;
         (j->kern ? fz_seg_k : fz_seg)(j, ip, opp, n, j0 && j->has_red ? part : NULL);  // (only an item's first
@@ -3884,7 +3883,14 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
     j.size = 1;
     for (int64_t i = 0; i < j.rank; i++) j.size *= j.shape[i];
     if (!j.size || !j.rank) return 0;
-    for (int64_t i = 0; i < j.n_in; i++) j.in[i] = operand(in[i], j.rank, j.shape), j.in_rank0[i] = in[i]->rank == 0;
+    for (int64_t i = 0; i < j.n_in; i++) {
+        j.in[i] = operand(in[i], j.rank, j.shape), j.in_rank0[i] = in[i]->rank == 0;
+        int mv = 0;
+        for (int64_t d = 0; d < j.rank; d++) mv |= j.in[i].st[d] != 0;
+        if (mv) j.mov[j.n_mov++] = i;
+        if (j.in_rank0[i] && in[i]->dtype != D_RAND && !is_f(in[i]->dtype) && in[i]->dtype != D_PTRIT)
+            j.ksc[i] = ld_i(in[i]->dtype, in[i]->data);
+    }
     if (!stores_ok(&j, in)) return 0;
     tensor_t *made[FOUT];
     int64_t rr = j.rank - 1, rs[TMAX] = {1};
