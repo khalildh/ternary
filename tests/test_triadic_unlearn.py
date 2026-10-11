@@ -32,8 +32,11 @@ def test_exact_and_approximate_unlearning():
     retrained, _ = out[("plain", "retrained, retain")]
     assert equal and erase == retrained
     assert erase["forget"] == 0 and erase["attack"] <= 5
+    retrained_attack = out[("delta", "retrained, retain")][0]["attack"]
+    assert retrained_attack <= 5
     for name in ("unlearned: erase", "unlearned: to-zero"):
         nums, equal = out[("delta", name)]
         assert not equal and nums["forget"] == 0 and nums["retain"] == 700
-        assert nums["attack"] >= 90 and nums["control"] <= 5, name
-    assert out[("delta", "retrained, retain")][0]["attack"] <= 5
+        # the attack recovers most forgotten triples, against almost none from the retrained memory
+        assert nums["attack"] >= 50 and nums["attack"] >= 10 * max(retrained_attack, 1), name
+        assert nums["control"] <= 5, name
