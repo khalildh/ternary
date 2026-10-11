@@ -1,0 +1,11 @@
+n=100 p=5 seed=12: 6000 triples (75% of (n/p)^3 = 8000), forget 400, retain 5600; attack = one write at Q/4
+plain writes
+  trained on all       forget 391/400  retain 972/1000  (negated 0)  trace 1.003  noise 3.616  dist 0.094        attack 399/400  control 0/400
+  retrained, retain    forget 0/400  retain 985/1000  (negated 0)  trace 0.0  noise 2.646  dist 0.0 EQUAL  attack 0/400  control 0/400
+  unlearned: erase     forget 0/400  retain 985/1000  (negated 0)  trace 0.0  noise 2.646  dist 0.0 EQUAL  attack 0/400  control 0/400
+delta writes (3 passes)
+  trained on all       forget 400/400  retain 1000/1000  (negated 0)  trace 0.908  noise 1.851  dist 0.411        attack 400/400  control 0/400
+  retrained, retain    forget 0/400  retain 1000/1000  (negated 0)  trace -0.002  noise 3.099  dist 0.0 EQUAL  attack 0/400  control 0/400
+  unlearned: erase     forget 0/400  retain 1000/1000  (negated 0)  trace -0.095  noise 1.219  dist 0.374        attack 70/400  control 0/400
+  unlearned: to-zero   forget 1/400  retain 1000/1000  (negated 0)  trace 0.036  noise 0.476  dist 0.386        attack 400/400  control 0/400
+  unlearned: to-zero+R  forget 317/400  retain 1000/1000  (negated 0)  trace 0.323  noise 1.404  dist 0.354        attack 400/400  control 0/400
