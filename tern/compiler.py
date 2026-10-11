@@ -78,6 +78,7 @@ from . import datatypes as D
 from . import msl
 from . import parallel
 from . import ffi
+from . import fzk
 from . import parser as P
 from . import std as STD
 from . import ranges as R
@@ -2335,6 +2336,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
+        self.fzk = {}  # fused program label (_tfzN) -> its native kernel's C source (tfzkN), or None: tern/fzk.py
         self.preval = {}  # id(node) -> where its value already is (a fused block's outputs: TensorGen.fused_block)
         self.scopes = []
         self.frame_slots = 0
@@ -2523,7 +2525,13 @@ class CodeGen(DataGen, TTY.TensorGen):
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         out += [f"{label}: .quad {tag}" for label, tag in sorted(self.unit_ctors.items())]
-        out += [f"{label}: .quad {', '.join(map(str, words))}" for label, words in self.copy_rows]
+        for label, words in self.copy_rows:  # a fused program is preceded by its kernel's address (or 0)
+            if label in self.fzk:
+                out.append(f"    .quad {'_tfzk' + label[4:] if self.fzk[label] else 0}")
+            out.append(f"{label}: .quad {', '.join(map(str, words))}")
+        kernels = [c for c in self.fzk.values() if c]
+        if kernels:  # their C source, compiled by build (fzk_object)
+            out += [f"{FZK_PREFIX}{line}" for line in (fzk.HEADER + "\n".join(kernels)).splitlines()]
         return "\n".join(out) + "\n"
 
     # -- values crossing a task boundary
@@ -4363,6 +4371,31 @@ def runtime_object(src):
     return obj
 
 
+FZK_PREFIX = "// FZK "  # assembly comment lines carrying the fused programs' kernels (tern/fzk.py)
+
+
+def fzk_object(asm):
+    """The object file of the fused-program kernels in asm (tern/fzk.py), cached by a hash of their C, the
+    flags and clang; None if there are none."""
+    src = "\n".join(line[len(FZK_PREFIX):] for line in asm.splitlines() if line.startswith(FZK_PREFIX))
+    if not src:
+        return None
+    flags = CFLAGS + ["-ffp-contract=off"]
+    key = hashlib.sha256(src.encode() + " ".join(flags).encode() + _clang_version().encode()).hexdigest()[:20]
+    obj = RUNTIME_CACHE / f"fzk-{key}.o"
+    if not obj.exists():
+        RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
+        c = obj.with_name(f"{obj.name}.{os.getpid()}.c")
+        tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
+        c.write_text(src + "\n")
+        try:
+            subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(c)], check=True)
+        finally:
+            c.unlink(missing_ok=True)
+        os.replace(tmp, obj)
+    return obj
+
+
 @functools.cache
 def _clang_version():
     return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
@@ -4459,6 +4492,9 @@ def build(src, out, path=None, debug=False):
     The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
+    kernels = fzk_object(asm)  # the fused programs' native kernels (tern/fzk.py)
+    if kernels is not None:
+        objs.append(str(kernels))
     prog = load_program(src, path)  # imported modules' extern libraries too
     libs = ffi.link_flags(prog)
     entry = None if debug else binary_cache_path(asm, objs, libs)

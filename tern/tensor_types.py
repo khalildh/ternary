@@ -18,6 +18,7 @@ the other operand's dtype (rt_t_scalar), which the runtime broadcasts.
 
 import os
 
+from . import fzk
 from . import parser as P
 from .runtime import TernError
 from .tensor import CMPS, FLOATS, MAX_RANK, code, is_dtype, matmul_dtype, qbits
@@ -790,6 +791,9 @@ class TensorGen:
         words = b.words()
         label = f"_tfz{len(self.copy_rows)}"
         self.copy_rows.append((label, words))
+        last = len(b.leaves) + len(b.ins) - 1
+        kout = [(FO_NEW, last, words[-5])] if red is None else [(FO_RED, last, red[0])]
+        self.fzk[label] = fzk.kernel_c(f"tfzk{label[4:]}", words, kout, b.scalar_leaves())
         for leaf in b.leaves:
             self.emit_leaf(leaf)
         n_in = len(b.leaves)
@@ -908,11 +912,14 @@ class TensorGen:
             return False
         b, stmts, outs, stores, final = plan
         words = b.words()
+        prog = list(words)
         words += [len(outs)]
         for o in outs:
             words += [o["kind"], b.slot(o["ref"]), o["arg"], o.get("mark", 0)]
         label = f"_tfz{len(self.copy_rows)}"
         self.copy_rows.append((label, words))
+        kout = [(o["kind"], b.slot(o["ref"]), prog[2 + o["arg"]] if o["kind"] == FO_STORE else o["arg"]) for o in outs]
+        self.fzk[label] = fzk.kernel_c(f"tfzk{label[4:]}", prog, kout, b.scalar_leaves())
         self.push_scope()
         # the statements in order: ordinary lets bound, the leaves of the fused ones evaluated and pushed
         for s, leaves in stmts:
@@ -1174,6 +1181,10 @@ class FuseBuild:
 
     def slot(self, ref):
         return -1 if ref is None else ref[1] if ref[0] == "in" else len(self.leaves) + ref[1]
+
+    def scalar_leaves(self):
+        """The leaves that are scalars (rank-0 tensors made from a number): {index: value if constant, else None}."""
+        return {i: self.g.const(n) for i, (n, sd, kind) in enumerate(self.leaves) if sd is not None and kind is None}
 
     def slot_dtype(self, ref):
         if ref[0] == "in":

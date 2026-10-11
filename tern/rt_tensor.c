@@ -2045,10 +2045,14 @@ static void pk_set_elem(tensor_t *t, int64_t i, int64_t v) {
 
 // ptrit as an operand of a fused pass (opnd_t): read (gather_pk) and written (scatter_pk) in place
 static int8_t PK_DIG[27][3];  // digit k of byte b (b = 13 + t0 + 3 t1 + 9 t2)
-static void pk_dig_init(void) {
+static uint32_t PK_DIG4[27];  // the three digits of byte b as int8 bytes 0..2
+static void pk_dig_init(void) {  // (on the calling thread, before any pass reads the tables)
     static _Atomic int done;
     if (done) return;
-    for (int b = 0; b < 27; b++) PK_DIG[b][0] = (int8_t)(b % 3 - 1), PK_DIG[b][1] = (int8_t)(b / 3 % 3 - 1), PK_DIG[b][2] = (int8_t)(b / 9 - 1);
+    for (int b = 0; b < 27; b++) {
+        PK_DIG[b][0] = (int8_t)(b % 3 - 1), PK_DIG[b][1] = (int8_t)(b / 3 % 3 - 1), PK_DIG[b][2] = (int8_t)(b / 9 - 1);
+        PK_DIG4[b] = (uint32_t)(uint8_t)PK_DIG[b][0] | (uint32_t)(uint8_t)PK_DIG[b][1] << 8 | (uint32_t)(uint8_t)PK_DIG[b][2] << 16;
+    }
     done = 1;
 }
 
@@ -2115,6 +2119,45 @@ static void scatter_pk(const opnd_t *o, char *p, int64_t s, int64_t n, const int
         }
     }
 #undef PK_T
+}
+
+// The same into / from int8 rows (the fused kernels' rows, fz_seg_k): along a row, a byte's three digits are
+// one 4-byte write from PK_DIG4 (the row has room for the byte after the last element)
+static void gather_pk8(const opnd_t *o, const char *p, int64_t s, int64_t n, int8_t *v) {
+    const trits_t *w = o->pk;
+    int64_t r = (int64_t)((uintptr_t)p >> 32), c = (int64_t)((uintptr_t)p & 0xFFFFFFFFu);
+    if (s != 1) {
+        int64_t t[SEG];
+        gather_pk(o, p, s, n, t);
+        for (int64_t i = 0; i < n; i++) v[i] = (int8_t)t[i];
+        return;
+    }
+    const uint8_t *q = w->idx + (r >> 6) * w->groups * 64 + (r & 63);
+    int64_t i = 0;
+    for (; i < n && (c + i) % 3; i++) v[i] = PK_DIG[q[(c + i) / 3 * 64]][(c + i) % 3];
+    const uint8_t *b = q + (c + i) / 3 * 64;
+    for (; i + 3 <= n; i += 3, b += 64) memcpy(v + i, &PK_DIG4[*b], 4);
+    for (; i < n; i++) v[i] = PK_DIG[q[(c + i) / 3 * 64]][(c + i) % 3];
+}
+static void scatter_pk8(const opnd_t *o, char *p, int64_t s, int64_t n, const int8_t *v) {  // v: trits
+    const trits_t *w = o->pk;
+    int64_t r = (int64_t)((uintptr_t)p >> 32), c = (int64_t)((uintptr_t)p & 0xFFFFFFFFu);
+    if (s != 1) {
+        int64_t t[SEG];
+        for (int64_t i = 0; i < n; i++) t[i] = v[i];
+        scatter_pk(o, p, s, n, t);
+        return;
+    }
+    uint8_t *q = w->idx + (r >> 6) * w->groups * 64 + (r & 63);
+    int64_t i = 0;
+    for (; i < n && (c + i) % 3; i++) {
+        uint8_t *b = q + (c + i) / 3 * 64;
+        int k = (int)((c + i) % 3);
+        *b = (uint8_t)(*b + (v[i] - PK_DIG[*b][k]) * PK_P3[k]);
+    }
+    uint8_t *b = q + (c + i) / 3 * 64;
+    for (; i + 3 <= n; i += 3, b += 64) *b = (uint8_t)(13 + v[i] + 3 * v[i + 1] + 9 * v[i + 2]);
+    for (int k = 0; i < n; i++, k++) *b = (uint8_t)(*b + (v[i] - PK_DIG[*b][k]) * PK_P3[k]);
 }
 
 // a @ b with a ptrit operand the kernels take as it is (the whole matrix W or its transpose, the other
@@ -3092,6 +3135,10 @@ typedef struct {
     int rows, has_red;     // rows: work items of whole rows
     int64_t per;           // rows per item (rows mode)
     int64_t chunk;         // elements per item (fz_chunk)
+    // the program's native kernel (tern/fzk.py; the compiler puts its address just before the program, 0 if
+    // none): every instruction per element in registers, from the gathered input rows to the output slots'
+    // rows; nonzero if an element failed
+    int (*kern)(void *const *in, void *const *out, facc_t *acc, int64_t m);
     fz_part_t *part;       // per item (flat mode with reductions)
     uint8_t cst[FMAX], alias[FMAX], w32[FMAX], src[FMAX], lane[FMAX];  // per slot, from fz_plan
     uint8_t c32[FMAX], in_rank0[FMAX];  // per instruction: on int32 lanes; per input: a scalar (rank 0)
@@ -3123,6 +3170,12 @@ static int fz_needs_rows(const fz_t *j) {
     for (int64_t o = 0; o < j->n_out; o++)
         if ((j->outs[4 * o] == FO_RED && is_f(j->sd[o])) || j->out[o].d == D_PTRIT) return 1;  // ptrit: below
     return 0;
+}
+
+static int fzk_off(void) {  // TERN_FZK=0: the engine instead of the programs' native kernels (to compare)
+    static int off = -1;
+    if (off < 0) off = getenv("TERN_FZK") && !strcmp(getenv("TERN_FZK"), "0");
+    return off;
 }
 
 static int lanes_off(void) {  // TERN_LANES=0: every integer slot in int64 rows (to compare)
@@ -3556,6 +3609,107 @@ static int fz_op64(fz_t *j, const int64_t *c, frow_t *r, frow_t *A, frow_t *B, f
     return 1;
 }
 
+// The native kernel's element type by dtype (tern/fzk.py CTYPE): int8 for trits (also decoded ptrit), int16,
+// int32, uint32 for rand32, int64
+static int fzk_size(int64_t d) { return d == D_TRIT || d == D_I8 || d == D_PTRIT ? 1 : d == D_I16 ? 2 : d == D_I64 ? 8 : 4; }
+static void fzk_pack(int64_t d, const int64_t *v, void *row, int64_t m) {  // int64 values -> the kernel's type
+    switch (fzk_size(d)) {
+        case 1: { int8_t *r = row; for (int64_t i = 0; i < m; i++) r[i] = (int8_t)v[i]; break; }
+        case 2: { int16_t *r = row; for (int64_t i = 0; i < m; i++) r[i] = (int16_t)v[i]; break; }
+        case 8: memcpy(row, v, sizeof(int64_t) * (size_t)m); break;
+        default:
+            if (d == D_RAND) { uint32_t *r = row; for (int64_t i = 0; i < m; i++) r[i] = (uint32_t)v[i]; }
+            else { int32_t *r = row; for (int64_t i = 0; i < m; i++) r[i] = (int32_t)v[i]; }
+    }
+}
+static void fzk_unpack(int64_t d, const void *row, int64_t *v, int64_t m) {
+    switch (fzk_size(d)) {
+        case 1: { const int8_t *r = row; for (int64_t i = 0; i < m; i++) v[i] = r[i]; break; }
+        case 2: { const int16_t *r = row; for (int64_t i = 0; i < m; i++) v[i] = r[i]; break; }
+        case 8: memcpy(v, row, sizeof(int64_t) * (size_t)m); break;
+        default: { const int32_t *r = row; for (int64_t i = 0; i < m; i++) v[i] = r[i]; }
+    }
+}
+
+// fz_seg with the program's native kernel: an input that is a contiguous run of the kernel's type is read where
+// it is, any other (strided, broadcast, packed trits, rand32) gathered into a row of that type first; an output
+// stored contiguously in its dtype is written where it goes, any other (strided, packed trits) through a row
+// and store_i; reductions are folded by the kernel (exact integer folds: the same values as fz_seg's).
+static void fz_seg_k(fz_t *j, const char **ip, char **opp, int64_t n, fz_part_t *part) {
+    int64_t k = j->rank - 1, n_in = j->n_in;
+    const int64_t *codes = j->prog + 2;
+    int64_t tmp[SEG];
+    char rows[n_in][SEG * 8], orows[j->n_out][SEG * 8];  // (VLAs)
+    void *kin[FMAX], *kout[FOUT];
+    facc_t acc[FOUT];
+    int64_t sc[FMAX];       // scalars: the value (the kernel reads its type's low bytes: little-endian)
+    uint32_t rnd[FMAX][2];  // rand32: the first element's counter and the step (the kernel hashes them)
+    for (int64_t i = 0; i < n_in; i++)
+        if (j->in_rank0[i]) sc[i] = ld_i(j->in[i].d, j->in[i].p);
+    for (int64_t o = 0; o < j->n_out; o++) {  // the folds' identities
+        int64_t red = j->outs[4 * o + 2];
+        acc[o].w = 0, acc[o].f = 0;
+        acc[o].i = red == 1 ? (uint64_t)INT64_MIN : red == 2 ? (uint64_t)INT64_MAX : 0;
+    }
+    for (int64_t s0 = 0; s0 < n; s0 += SEG) {
+        int64_t m = n - s0 < SEG ? n - s0 : SEG;
+        for (int64_t i = 0; i < n_in; i++) {
+            const opnd_t *o = &j->in[i];
+            const char *p = ip[i] + s0 * o->st[k];
+            if (j->in_rank0[i]) {
+                kin[i] = &sc[i];
+                continue;
+            }
+            if (o->d == D_RAND) {  // (as gather_i)
+                rnd[i][0] = (uint32_t)(p - rand_base) + o->key, rnd[i][1] = (uint32_t)o->st[k];
+                kin[i] = rnd[i];
+                continue;
+            }
+            if (!o->pk && o->d == codes[i] && o->d != D_RAND && o->st[k] == fzk_size(o->d)) {
+                kin[i] = (void *)p;
+                continue;
+            }
+            kin[i] = rows[i];
+            if (s0 && j->cst[i]) continue;
+            if (o->pk && fzk_size(codes[i]) == 1) gather_pk8(o, p, o->st[k], m, (int8_t *)rows[i]);
+            else {
+                gather_i(o, k, p, m, tmp);
+                fzk_pack(codes[i], tmp, rows[i], m);
+            }
+        }
+        for (int64_t o = 0; o < j->n_out; o++) {
+            if (j->outs[4 * o] == FO_RED) { kout[o] = NULL; continue; }
+            int64_t os = j->out[o].st[k];
+            kout[o] = !j->out[o].pk && os == fzk_size(j->od[o]) ? opp[o] + s0 * os : orows[o];
+        }
+        if (j->kern(kin, kout, acc, m)) { j->failed = 1; return; }
+        for (int64_t o = 0; o < j->n_out; o++) {
+            if (kout[o] != orows[o]) continue;
+            int64_t os = j->out[o].st[k];
+            if (j->out[o].pk) {  // (the kernel stored trits: -1..1)
+                scatter_pk8(&j->out[o], opp[o] + s0 * os, os, m, (const int8_t *)orows[o]);
+                continue;
+            }
+            fzk_unpack(j->od[o], orows[o], tmp, m);
+            store_i(&j->out[o], k, opp[o] + s0 * os, m, tmp);
+        }
+    }
+    if (!j->has_red) return;
+    if (part) part->any = 1;
+    for (int64_t o = 0; o < j->n_out; o++) {
+        const int64_t *w = j->outs + 4 * o;
+        if (w[0] != FO_RED) continue;
+        if (part) {
+            part->at[o] = opp[o], part->v[o] = acc[o];
+            continue;
+        }
+        int64_t red = w[2];
+        if (red == 0) *(int64_t *)opp[o] = (int64_t)acc[o].i;
+        else if (red == 4) { i128 v = (i128)acc[o].w; memcpy(opp[o], &v, 16); }
+        else st_i(j->od[o], opp[o], (int64_t)acc[o].i);
+    }
+}
+
 static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
     int64_t r = j->rank, last = j->shape[r - 1];
     int64_t idx[TMAX] = {0};
@@ -3576,7 +3730,8 @@ static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
         for (int64_t i = 0; i < j->n_in; i++) ip[i] += j0 * j->in[i].st[r - 1];
         for (int64_t o = 0; o < j->n_out; o++) opp[o] += j0 * j->out[o].st[r - 1];
         int64_t n = last - j0 < hi - k ? last - j0 : hi - k;
-        fz_seg(j, ip, opp, n, j0 && j->has_red ? part : NULL);  // (only an item's first run can start mid-row)
+        (j->kern ? fz_seg_k : fz_seg)(j, ip, opp, n, j0 && j->has_red ? part : NULL);  // (only an item's first
+                                                                                        // run can start mid-row)
         k += n;
         j0 = 0;
         for (int64_t d = r - 2; d >= 0; d--) {
@@ -3589,7 +3744,8 @@ static void fz_range(fz_t *j, int64_t lo, int64_t hi, fz_part_t *part) {
 // Elements per work item: CHUNK for a pass of a few ops, fewer for longer programs (a pass of 30 ops over a
 // 128 x 128 tensor is 8 items, not 1), so the items' work stays about the same; from the program only.
 static int64_t fz_chunk(const fz_t *j) {
-    int64_t c = CHUNK * 4 / (j->n_ins + 2) / SEG * SEG;
+    if (j->kern) return CHUNK / 4;  // (a native kernel: about n_ins / 8 ns per element, items of ~10-50 us)
+    int64_t c =CHUNK * 4 / (j->n_ins + 2) / SEG * SEG;
     return c < 4 * SEG ? 4 * SEG : c > CHUNK ? CHUNK : c;
 }
 
@@ -3757,6 +3913,11 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
         }
     }
     fz_plan(&j);
+    j.kern = fzk_off() ? NULL : (int (*)(void *const *, void *const *, facc_t *, int64_t))(uintptr_t)prog[-1];
+    if (j.kern) {  // (the kernel reads and writes int64 rows)
+        memset(j.lane, 0, sizeof j.lane);
+        memset(j.c32, 0, sizeof j.c32);
+    }
     int any_pk = 0;  // (packed trits are read and written in place on the CPU only)
     for (int64_t i = 0; i < j.n_in; i++) any_pk |= in[i]->dtype == D_PTRIT;
     if (!any_pk && rt_t_gpu_fused(prog, outs, n_out, in, made, j.shape, j.rank)) {
@@ -3777,7 +3938,7 @@ static int fused_run(const int64_t *prog, const int64_t *outs, int64_t n_out, co
             if (!j.part) return 0;
         }
     }
-    rt_kernel_par(items, j.size * j.n_ins, &j, j.rows ? fzr_item : fz_item);
+    rt_kernel_par(items, j.kern ? j.size * (1 + j.n_ins / 8) : j.size * j.n_ins, &j, j.rows ? fzr_item : fz_item);
     if (j.part) {  // the pieces of rows begun in earlier items, in item order (exact integer folds)
         for (int64_t it = 0; it < items && !j.failed; it++) {
             fz_part_t *p = &j.part[it];
