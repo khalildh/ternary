@@ -148,11 +148,25 @@ def tri_ffn(p, h, a, mix):
     return math.sqrt(h.shape[-1]) * (xy @ p["C"])
 
 
+def quantize_vec(z, bits):
+    """Each vector (last axis) in `bits` bits per entry: 2 = ternary times the vector's mean |entry| (absmean,
+    as BitNet), more = symmetric uniform levels times max |entry|."""
+    if bits == 2:
+        sc = jnp.mean(jnp.abs(z), -1, keepdims=True) + 1e-12
+        return jnp.clip(jnp.round(z / sc), -1, 1) * sc
+    L = 2 ** (bits - 1) - 1
+    sc = jnp.max(jnp.abs(z), -1, keepdims=True) / L + 1e-12
+    return jnp.round(z / sc) * sc
+
+
 def attn(p, h, a):
     B, T, D = h.shape
     H, dh = a.heads, D // a.heads
     hd = lambda z: z.reshape(B, T, H, dh)
     q, k, v = hd(h @ p["wq"]), hd(h @ p["wk"]), hd(h @ p["wv"])
+    if getattr(a, "kv_bits", 0):   # the cache's keys and values stored in few bits, straight-through
+        k = k + jax.lax.stop_gradient(quantize_vec(k, a.kv_bits) - k)
+        v = v + jax.lax.stop_gradient(quantize_vec(v, a.kv_bits) - v)
     s = jnp.einsum("bthd,bshd->bhts", q, k) / math.sqrt(dh)
     s = jnp.where(jnp.tril(jnp.ones((T, T), bool)), s, -1e9)
     return jnp.einsum("bhts,bshd->bthd", jax.nn.softmax(s, -1), v).reshape(B, T, D) @ p["wo"]
@@ -222,6 +236,8 @@ def main():
     ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
     ap.add_argument("--ffns", help="per-layer FFNs, e.g. mlp,tri (overrides --arch)")
     ap.add_argument("--save", help="pickle the trained parameters and arguments to this file")
+    ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values stored in this many bits "
+                    "(2 = ternary), trained straight-through")
     a = ap.parse_args()
     resolve_layers(a)
 
@@ -267,7 +283,7 @@ def main():
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
-    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} "
+    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} "
            f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
