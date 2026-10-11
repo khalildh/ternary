@@ -920,7 +920,7 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
   origin (the last two `stride` slots), so index, slice and transpose are views and `p[i][j] = v`, row assignment
   and the new `assign(dst, src)` (any dtype: in-place write into a view) write through. **Every other operation**
   gets the ptrit operand decoded into a fresh trit tensor first: the compiler inserts `rt_t_unpack` for each
-  ptrit argument of a call not in `PTRIT_AWARE` (and for fused-chain leaves); the interpreter's builtins do the
+  ptrit argument of a call not in `PTRIT_AWARE` (fused passes read and write it in place, below); the interpreter's builtins do the
   same (`tensor.unpk`), so results are `trit`, and no result aliases the packed storage in either. Decoding is
   threaded by rows (the existing `trit_dec` loop) and the whole-matrix encode by rows (`pk_encode`).
 - **`@`** on a whole ptrit matrix or its transpose with int8 / trit vectors: below 32 vectors (64 for the
@@ -942,14 +942,43 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
   then an exact int128 comparison) follow docs/integer_update.md exactly. (Before int128 reached main this was
   base-2^16 digit lists in tern over two exact int64 sums: same results, same speed.) ~20 µs per step for all
   14 tensors.
-- **Per weight**: one fused pass for u = sat32(A (1 - γ) + floor(G K / 2^S)) (int32; the builtin saturates the
-  pressure to int32 before adding the decay, which changes u only where |u| > 2^30, beyond the threshold and the
-  clip, so trits and levels are the same), one for the new trits (`w - (gt(u, TH) - lt(u, -TH))`, trit
-  saturation is the clip), a fused count of the moved trits, `rand32` (the update's own stream: element i =
-  lowbias32(i + key(seed, t))), one pass for the new levels (floor((u 2^16 + r) / 2^32) clipped to ±4 equals the
-  spec's floor((u + (r >> 16)) / 2^16)), and the encode of the trits into the packed matrix (`assign`).
-  `update_fused` materializes G = τᵀ (s ⊙ x) with `@` (the builtin computed it in tiles) and runs the same step,
-  with the builtin's range checks.
+- **Per weight: one pass** (a `fused` block, LANGUAGE.md §31): W (ptrit, decoded per element in the pass), the int8
+  accumulators A and G are read once; u = A (1 - γ) + floor(G K / 2^S) clamped to ±2^30, the new trits
+  `w - (gt(u, TH) - lt(u, -TH))` (trit saturation is the clip), the moved mask, the new levels
+  floor((u' + floor(r / 2^16)) / 2^16) clipped to ±4 (u' = 0 where the trit moved, r = rand32 computed in the pass:
+  the spec's formula; `floordiv` by 2^16 is a shift) are computed in registers, A and W are written in place (W
+  re-encoded into its packed bytes), and three side reductions come out of the same pass: max(G, -1 - G) per row
+  (the int32 range check), Σ G² per row in int128 and the flip count. **Why one pass is exact**: the normalizer
+  lags a step (docs/integer_update.md step 2): (K, S) come from the mean square through step t - 1, so this
+  step's Σ G² is only needed afterwards (folded into r2 for the next step) and can be summed while the update is
+  applied. Step 1 has no running estimate and folds its own statistics in first: a statistics pass (range check
+  and Σ G²), then the update pass: **two passes on step 1, one from step 2 on** (as the C kernel). The range check
+  moves after the update; a gradient outside int32 stops the program (`panic`), so the weights it wrote are never
+  seen. (The clamp at ±2^30 instead of int32: the builtin saturates the pressure and then u to int32; any |u| >= 2^30
+  is far beyond the threshold (level 2) and rounds to the clip (level 4), so trits and levels are the same; the
+  narrower clamp keeps every value after it within int32.) `update_fused` materializes G = τᵀ (s ⊙ x) with `@`
+  (the builtin computed it in tiles) and runs the same step. In a GPU batch the trainer queues the step on the GPU
+  instead (`queue` / `finish`, `tgpu_trit_update`: the same one-pass rule as a Metal kernel).
+- **ptrit in fused passes** (rt_tensor.c `pk_operand`, `gather_pk` / `scatter_pk`, `gather_pk8` / `scatter_pk8`):
+  a ptrit operand is a *virtual pointer* (r << 32 | c) with strides (dr << 32 | dc) per axis, so the engine's
+  iteration needs no special case; a leaf decodes the digits of a run (along a row: one byte per three columns,
+  64 bytes apart, a 4-byte table write per byte), a store re-encodes them (a whole byte at once where the run covers
+  its three trits, else digit by digit, read-modify-write). **Byte ownership**: three trits of one matrix row share
+  a byte, so a pass with a ptrit store hands out work items of whole iteration rows (fz_needs_rows); a store whose
+  iteration rows are matrix columns (a transposed view) would share bytes between rows and runs op by op instead.
+  Within an item one thread goes through each row in column order, so the bytes it rewrites are its own and the
+  result never depends on the thread count (the reductions are exact integer folds over fixed pieces).
+- **Native kernels for fused programs** (`tern/fzk.py`): the engine runs a fused program one op at a time over
+  scratch rows of 256 int64s (~0.25 ns per op and element); the update is ~25 ops, 5 inputs, 2 stores and 4
+  reductions, so even as one pass that was ~3.5 ns per weight on one thread. The compiler now also writes each
+  integer fused program as a C function (shipped in the assembly as comment lines, compiled once and cached:
+  `fzk_object`), called by the engine per run (`fz_seg_k`): a 4-lane loop (clang ext vectors; `vmull_s32` for
+  int32 × int32 → int64, which clang does not form by itself) plus a scalar tail, every op in registers with
+  the engine's arithmetic, value ranges tracked per slot (literal constants and dtype bounds) so ops whose exact
+  results fit 32 bits run in int32 lanes and saturations that cannot trigger are dropped; contiguous inputs
+  and outputs are read and written in place, others through the engine's gathers and stores; reductions fold
+  in the loop. tests/test_fzk.py checks random programs (every integer dtype, extremes, broadcasts, rand32,
+  ptrit, stores, reductions, odd lengths) against the interpreter and the generic engine (`TERN_FZK=0`).
 - **Bit-exact**: `phase2.check_train_int exact --prog tensor` under `TERN_THREADS` 1 / 4 × `TERN_DEVICE` cpu /
   gpu / auto, with `--err-dw 1`, 3-12 steps (log, 71/71 model arrays, 28/28 trit states identical to the
   reference, interpreted and compiled); tests/test_train_int_tensor.py; tests/test_ptrit.py: the tern update ==
@@ -958,35 +987,28 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
   1 and 8 threads and with fused chains on the GPU; the 30-step smoke runs below give the same log and state file
   as before.
 
-- **Speed.** The trit update alone (scratch micro-benchmark: the smoke preset's 14 BitLinears, 30 steps,
-  int8-dW-sized gradients; the builtin timed with its `to_ints`): builtin 0.48-0.6 ms per step, tern 2.5 ms
-  (10 threads) / 3.2 ms (1 thread): ~5x. The NEON kernel does everything in one pass over each column block;
-  the tern version makes ~9 passes over the (rows, cols) data (range check, the int128 sum, decode, u, new
-  trits, the flip count, rand32, new levels, encode), each a fused-engine pass at ~0.25 ns per op and element
-  plus a runtime call; the normalizer's int128 scalars are ~20 µs. (Cut from 3.5 ms by one fused range check
-  instead of two, no int64 split of G², one clamp instead of two in u, the levels' formula with one shift less,
-  the accumulators stored without a copy, and `assign` encoding dense trits straight into the matrix.) In the
-  trainer (smoke 8 x 128, 30 steps, `TERN_TPROF=1`, binaries of main and of this branch alternated back to back,
-  medians with min in brackets; every run's log and state file equal):
+- **Speed.** The trit update alone (scratch micro-benchmark: the smoke preset's 14 BitLinears, 60 steps, gradients
+  |G| < 2^16, the builtin timed without its `to_ints`; load 2-5, alternating, medians): C kernel `trit_update`
+  0.39 ms per step (10 threads) / 0.46 (1 thread); tern one pass 0.64 / 1.02 (**1.6x** / 2.2x); before (main: ~9
+  passes) 2.3-2.5 / 3.2. Steps of the work: one fused block (passes merged) 2.4 → 1.1 ms; work items sized by the
+  program's length (small many-op passes on several threads) → 0.78; native kernels with 4 lanes, SMULL and the
+  int32 levels → 0.64. What is left against the C kernel: per call ~25 µs of tern scalar work per tensor
+  (the int128 normalizer, the (K, S) search, `fits` checks; ~0.1 ms for 14 tensors), and in the pass the int64
+  pressure (G K, the variable shift, the clamp; the C kernel does those in 64 bits too) and the separate range
+  check and Σ G² (the C kernel sums G² in its own NEON loop). In the trainer (smoke 8 × 128, 30 steps,
+  `TERN_TPROF=1`, binaries of main and of this branch alternated, 5 rounds, every run's log, model and state
+  file equal):
 
-  | ms per step | load | main | ptrit + tern update |
+  | ms per step | load | main | one-pass update |
   |---|---|---:|---:|
-  | step, cpu (6 rounds) | 6-7 | 77.5 (70.4) | 85.7 (75.5) |
-  | step, cpu (4 rounds) | 6-7 | 70.9 (66.7) | 77.4 (73.3) |
-  | step, cpu (5 rounds) | 5-6 | 81.3 (74.6) | 86.3 (76.8) |
-  | step, auto (5 rounds) | 6 | 85.4 (81.5) | 90.0 (86.9) |
-  | trit update section, cpu | 5-7 | 0.57-0.70 | 3.1-3.6 |
-  | trit update section, auto | 6 | 0.48 | 2.75 |
-  | tensor view (refresh) | 5-6 | 0.08 | 0.00 |
+  | step, cpu | 3-5 | 75.0 (73.1) | 68.9 (67.9) |
+  | trit update section, cpu | 3-5 | 2.36-2.46 | 0.81-0.88 |
+  | step, auto | 5 | 28.4 (28.2) | 28.0 (27.9) |
+  | trit update section, auto | 5 | 0.18-0.27 | 0.17-0.20 |
 
-  The trit update costs ~2.5-3 ms more per step (3-4 %); the rest of the difference is noise of this shared
-  machine: sections the change does not touch (loss, attention and norm backward) moved by as much, and a
-  variant of this branch with the model view decoded to dense trits as before (the 5-round row: 83.1 (79.4))
-  sits between the two. An earlier round against main before the int128 merge: cpu, load 7-10, 85.1 → 90.8
-  (update 0.61 → 3.2); auto, load 22-27, 46.8 → 50.6 (update 0.47 → 2.58). What would close the gap without a
-  builtin: a fusable `rand32` (one pass less, no int64 temporary), int32 lanes in the fused engine (u, the
-  masks and the levels are int32 / int8 values processed as int64), and a fused pass that writes two outputs
-  (the new trits and levels from one computation of u).
+  (cpu: the update section is the tern pass; the step also gains from the native kernels of the trainer's other
+  fused passes. auto: the trainer queues the update on the GPU in its batches, `tgpu_trit_update`, so the section
+  only queues it; the CPU pass is the cpu device's and the fallback.)
 
 **The model as tensors.** `examples/imodel_tensor.tern` loads the integer model (.npz of `load_imodel`) as plain
 tensors, BitLinear weights as ptrit (`load_tensor("m.npz#layers.0.q.codes", "ptrit", 2)`: packed once, then used
@@ -1026,9 +1048,12 @@ What remains in C, and why:
   rt_gpu_batch.m `rt_bq_*`): the `tgpu_*` entries run them. tern-gpu-lang may port the iops kernels to tern behind
   the same host interface.
 - **The trit update** builtins (`train_state`, `trit_update`, `trit_update_fused`, `trit_update_into`, `acc_ints`,
-  `train_stats`): the trainer uses examples/trit_update.tern (stage C); the data-parallel step (tern/dp.py,
-  rt_dp.c), examples/dp_train_layers.tern, tests/test_train_kernels.py, test_multicore.py, test_data_parallel.py
-  and tests/test_ptrit.py (its oracle) still use them.
+  `train_stats`): the trainer uses examples/trit_update.tern (stage C), now one fused pass over the weights per
+  step on the CPU (two on step 1) at ~1.6x the NEON kernel's time (a speed gap no longer a reason to keep it); the
+  data-parallel step (tern/dp.py, rt_dp.c), examples/dp_train_layers.tern, tests/test_train_kernels.py,
+  test_multicore.py, test_data_parallel.py and tests/test_ptrit.py (its oracle) still use them: once dp moves to
+  the tern update, the C kernel (`update_col64`, `tu_*`) can go, keeping trainops.py (or intref_trainstep.py's
+  update) as the test oracle.
 - **The parameter rule** builtins (`pstate`, `param_update`): the trainer uses examples/int_params.tern;
   tests/test_int_params.py checks them against the reference.
 - **Model I/O and the builtin model as master copy**: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,

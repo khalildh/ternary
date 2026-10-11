@@ -2165,9 +2165,10 @@ weight matrix: writes through either are seen by both); `to_trits(p)` of a whole
 own storage. Indexing, slices and `transpose` are views; `p[i][j] = v`, row assignment and `assign` write
 in place. Every other operation reads a ptrit operand as a `trit` tensor and gives trit
 results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them. Compiled, a fused
-elementwise chain (below) reads a ptrit operand's digits straight from the packed bytes (no decoded copy);
-a single operation outside a chain decodes a copy.
-`examples/trit_update.tern` (the integer trit update on ptrit weights) and `examples/imodel_tensor.tern`
+elementwise chain or `fused` block (below) reads a ptrit operand's digits straight from the packed bytes (no
+decoded copy) and an `assign` into a ptrit view in it writes them back in place; a single operation outside a
+chain decodes a copy. `examples/trit_update.tern` (the integer trit update on ptrit weights: one pass over the
+weights per step) and `examples/imodel_tensor.tern`
 (the integer model as tensors, loaded and saved in tern) use it.
 
 ```tern
@@ -2355,6 +2356,18 @@ block (below).
 `rand32(...)` fuses as an input that is never stored: each element is computed from its index as the pass
 runs (`rshr(rand32([r, c], seed, t), 16) + x` reads only x), with the same bits as the tensor it would have made,
 on the CPU and the GPU.
+
+On the CPU an integer fused program made of `+ - *`, `min` / `max` / `clamp`, comparisons, `where`, `abs`, `sign`,
+`rot`, `rshr` / `shl`, `floordiv` by a constant power of two and integer casts is also compiled to **native code**
+(a C loop over 4 lanes, built with the program: `tern/fzk.py`): every op of an element in registers, inputs read
+where they are, outputs written where they go, reductions folded in the loop: several times faster than the
+generic pass for long programs, the same results (`TERN_FZK=0` at run time uses the generic pass, to compare).
+Ranges are tracked per value, so write constants as literals (`clamp(x, -4, 4)`, `floordiv(r, 65536)`): a literal
+bound or shift lets the values after it be computed in 32 bits. **ptrit** operands are read and written in place
+inside fused passes and blocks: a leaf decodes each trit from its byte as the pass runs, and `assign(p, ...)` to
+a ptrit view re-encodes the trits into the packed bytes (three per byte; a pass that stores into a ptrit matrix
+gives each work item whole rows, so no two threads touch one byte, and is single-threaded per byte for views whose
+iteration rows are matrix columns: a transposed view's store runs op by op).
 
 **Several results from one pass: `fused { ... }`.** A `fused` block is an expression made of `let`s,
 `assign(dst, value)` calls and a final value (a tuple for several results). It means exactly what the same
