@@ -1,0 +1,6 @@
+mixers=tripos chunk=16 pairs=256 queries=16 fused=1 T=272 tern=0 seed=0 | params 115k | cube per head 8192 numbers | 6000 steps x 32
+step  1000 | loss 4.8639 | recall 0.008 | 782s
+step  2000 | loss 4.8605 | recall 0.008 | 1540s
+step  3000 | loss 4.8575 | recall 0.008 | 2292s
+step  4000 | loss 4.8549 | recall 0.007 | 3041s
+STOPPED at the last step above: still at chance, freed the CPU for the curriculum runs

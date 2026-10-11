@@ -1,0 +1,8 @@
+mixers=tripos chunk=0 pairs=256 queries=16 fused=1 T=272 tern=0 seed=0 | params 115k | cube per head 8192 numbers | 6000 steps x 32
+step  1000 | loss 4.8638 | recall 0.007 | 391s
+step  2000 | loss 4.8604 | recall 0.008 | 763s
+step  3000 | loss 4.8575 | recall 0.008 | 1133s
+step  4000 | loss 4.8549 | recall 0.007 | 1504s
+step  5000 | loss 4.8533 | recall 0.008 | 1869s
+step  6000 | loss 4.8529 | recall 0.007 | 2231s
+RESULT mixers=tripos chunk=0 pairs=256 fused=1 T=272 tern=0 seed=0 params=114658 recall=0.007 best=0.008 time=2231s
