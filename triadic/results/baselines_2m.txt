@@ -1,0 +1,10 @@
+RESULT mixer=attn ffn=mlp token_codes= params=3.34M peak=0.63GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.7809 time=16s
+RESULT mixer=delta ffn=mlp token_codes= params=3.35M peak=0.70GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.9140 time=23s
+RESULT mixer=delta ffn=tri token_codes= params=3.46M peak=0.76GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.8972 time=23s
+RESULT mixer=tri ffn=tri token_codes=all-embed params=4.77M peak=1.31GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=3.0025 time=43s
+RESULT mixer=tri-tern ffn=tri-tern token_codes=all-embed params=4.77M peak=1.30GB seed=0 tern_p=8 thresh=1.0 anneal=1.0 lr=0.001 tokens=2000896 val=3.1538 time=39s
+RESULT mixer=attn ffn=mlp token_codes= params=3.34M peak=0.63GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.7750 time=16s
+RESULT mixer=delta ffn=mlp token_codes= params=3.35M peak=0.70GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.9421 time=22s
+RESULT mixer=delta ffn=tri token_codes= params=3.46M peak=0.76GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.8798 time=23s
+RESULT mixer=tri ffn=tri token_codes=all-embed params=4.77M peak=1.31GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=2000896 val=2.9457 time=46s
+RESULT mixer=tri-tern ffn=tri-tern token_codes=all-embed params=4.77M peak=1.31GB seed=1 tern_p=8 thresh=1.0 anneal=1.0 lr=0.001 tokens=2000896 val=3.1715 time=43s

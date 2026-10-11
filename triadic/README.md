@@ -595,6 +595,25 @@ made of ice. Every day, Zib ate three green apples. Zib was very kind.", held-ou
 The model learns a new fact from one story in three reads, at +0.01 to +0.04 on general text.
 `tests/test_triadic_lm.py::test_teach_a_story`.
 
+## 24. Matched baselines at 2M tokens (`results/baselines_2m.txt`)
+
+dim 192, 4 layers, 4 heads, lr 1e-3, batch 8 × 256, 2M tokens (977 steps), chunk 32 for the memories, val on
+64k tokens. Parameters actually used (the all-embed models carry unused code tables): 3.26–3.46M, 1.69–1.89M
+without the embedding.
+
+| model | val, seeds 0 / 1 | time | peak |
+|---|---|---|---|
+| attention + MLP (transformer) | **2.78 / 2.78** | 16 s | 0.6 GB |
+| delta + MLP | 2.91 / 2.94 | 23 s | 0.7 GB |
+| delta + triadic FFN | 2.90 / 2.88 | 23 s | 0.8 GB |
+| all-triadic, float codes | 3.00 / 2.95 | 45 s | 1.3 GB |
+| all-triadic, ternary codes | 3.15 / 3.17 | 41 s | 1.3 GB |
+
+- Trained properly, attention wins: the memory layers' head start at 100k tokens (sections 9–16) was early
+  learning speed, and it reverses (delta + MLP 0.15 behind).
+- The triadic FFN is level with or slightly ahead of the MLP (with delta mixing).
+- The all-triadic model: 0.2 behind the transformer with float codes, 0.38 with ternary codes (ternary −0.18).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
