@@ -6,6 +6,7 @@
 #   python triadic/creating_shr.py record 500 8 1000 4 4000,16000,32000,64000 3   # known roles: 3 or 2
 #   python triadic/creating_shr.py predict 300 10 64 6000 0.2
 #   python triadic/creating_shr.py record 630 8 1000 4 16000,32000 3 binonly   # binary with the bits of 2-bit cells
+#   python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2
 #   python triadic/creating_shr.py nested 1000 10 1000 5,10 2,4,8,16
 import numpy as np, sys, math
 from creating import Memory
@@ -297,5 +298,91 @@ def run_predict():
             m = scored[a:b] & sel
             print(f"{a:>5}-{b:<6} {name:>7} | " + " | ".join(f"{hits[v][a:b][m].mean():9.3f}" for v in variants))
 
+def run_schedule():
+    """Accumulator step sizes for the trit predictor, scored by visit number after the change: on the k-th visit to a
+    context whose successor changed (and on visits to kept contexts). eta sets how many consistent errors flip a cell
+    (|u| > 2): eta 1 ~3, eta 1.5-2 two, eta 3 one (overwrite). 'confirm': eta 1, but eta 3 when this context's miss
+    repeats the successor of its previous miss (a confirmed change, not a random jump)."""
+    n, p, L, steps = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    pjump = float(sys.argv[6])
+    seeds = [int(x) for x in sys.argv[7].split(',')]
+    rules = [('trit-res', None), ('delta 0.25', None), ('eta 1', 1.0), ('eta 1.5', 1.5), ('eta 2', 2.0), ('eta 3', 3.0),
+             ('confirm', 'confirm')]
+    V = 6  # visits 1..5, 6 = 6th and later
+    tab = {r: np.zeros((2, V + 1, 2)) for r, _ in rules}  # [changed?, visit, (hits, count)]
+    before = {r: np.zeros(2) for r, _ in rules}
+    for seed in seeds:
+        g = np.random.default_rng(seed)
+        pos = np.sort(np.argsort(g.random((L, n)), axis=1)[:, :p], axis=1)
+        sg = g.choice([-1, 1], (L, p)).astype(np.int8)
+        signed = np.zeros((L, n), np.int32)
+        signed[np.arange(L)[:, None], pos] = sg
+        f1 = g.permutation(L)
+        f2 = f1.copy()
+        ch = g.choice(L, L // 2, replace=False)
+        f2[ch] = g.permutation(f1[ch])
+        ii, jj = np.triu_indices(p, 1)
+        prow = [(pos[s][ii] + pos[s][jj] * (pos[s][jj] - 1) // 2, (sg[s][ii] * sg[s][jj]).astype(np.int32))
+                for s in range(L)]
+        C = {r: np.zeros((n * (n - 1) // 2, n), np.float32 if r.startswith('delta') else np.int8) for r, _ in rules}
+        A = {r: np.zeros((n * (n - 1) // 2, n), np.int8) for r, e in rules if e is not None}
+        lastmiss = {r: -np.ones(L, int) for r, _ in rules}
+        visits = np.zeros(L, int)
+        cur = g.integers(L)
+        for t in range(steps):
+            f = f1 if t < steps // 2 else f2
+            jump = g.random() < pjump
+            nxt = g.integers(L) if jump else f[cur]
+            after = t >= steps // 2
+            if after:
+                visits[cur] += 1
+            z = signed[nxt]
+            r_, w = prow[cur]
+            for r, e in rules:
+                M = C[r]
+                Rv = (w[:, None] * M[r_].astype(np.float32)).sum(0)
+                top = np.argsort(-np.abs(Rv))[:p]
+                y = np.zeros(n, np.int32)
+                y[top] = np.sign(Rv[top]) * (Rv[top] != 0)
+                hit = y.any() and int(np.argmax(signed @ y)) == nxt
+                if not jump:
+                    if after:
+                        k = min(visits[cur], V)
+                        tab[r][int(f1[cur] != f2[cur]), k] += (hit, 1)
+                    elif t >= steps // 2 - 500:
+                        before[r] += (hit, 1)
+                est = Rv / len(r_)
+                if r == 'trit-res':
+                    M[r_] = np.clip(M[r_].astype(np.int32) + w[:, None] * (z - y)[None, :], -1, 1)
+                    continue
+                if r.startswith('delta'):
+                    M[r_] += 0.25 * w[:, None].astype(np.float32) * (z - est)[None, :]
+                    continue
+                if e == 'confirm':
+                    eta = 3.0 if (not hit and lastmiss[r][cur] == nxt) else 1.0
+                    lastmiss[r][cur] = -1 if hit else nxt
+                else:
+                    eta = e
+                u = (1 - TGAMMA) * A[r][r_] + eta * w[:, None] * (z - est)[None, :]
+                Wo = M[r_]
+                Wn = np.clip(Wo + (u > 2) - (u < -2), -1, 1).astype(np.int8)
+                u[Wn != Wo] = 0
+                M[r_] = Wn
+                A[r][r_] = np.clip(np.floor(u + g.random(u.shape)), -4, 4)
+            cur = nxt
+    print(f"n = {n}, p = {p}, {L} symbols, {steps} steps, random jumps {pjump}, seeds {seeds}; trit cells (-1..1) with a "
+          f"2-trit accumulator unless noted. Accuracy on the k-th visit to a context after the change at step {steps // 2}")
+    hdr = " ".join(f"{k:>5}" for k in ['1', '2', '3', '4', '5', '6+'])
+    print(f"{'rule':>11} | before | changed: {hdr} | kept: {hdr}")
+    for r, _ in rules:
+        cells = []
+        for c in (1, 0):
+            h = tab[r][c, 1:, 0] / np.maximum(tab[r][c, 1:, 1], 1)
+            cells.append(" ".join(f"{x:5.2f}" for x in h))
+        print(f"{r:>11} | {before[r][0] / before[r][1]:6.3f} | changed: {cells[0]} | kept: {cells[1]}", flush=True)
+    print("samples per visit (changed):", tab[rules[0][0]][1, 1:, 1].astype(int).tolist())
+
+
 if __name__ == '__main__':
-    {'bundle': run_bundle, 'nested': run_nested, 'record': run_record, 'predict': run_predict}[sys.argv[1]]()
+    {'bundle': run_bundle, 'nested': run_nested, 'record': run_record, 'predict': run_predict,
+     'schedule': run_schedule}[sys.argv[1]]()

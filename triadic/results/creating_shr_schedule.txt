@@ -1,0 +1,30 @@
+n = 300, p = 10, 64 symbols, 6000 steps, random jumps 0.0, seeds [0, 1, 2]; trit cells (-1..1) with a 2-trit accumulator unless noted. Accuracy on the k-th visit to a context after the change at step 3000
+       rule | before | changed:     1     2     3     4     5    6+ | kept:     1     2     3     4     5    6+
+   trit-res |  1.000 | changed:  0.00  1.00  1.00  1.00  1.00  1.00 | kept:  0.86  1.00  1.00  1.00  1.00  1.00
+ delta 0.25 |  1.000 | changed:  0.00  0.11  0.11  1.00  1.00  1.00 | kept:  0.93  1.00  1.00  1.00  1.00  1.00
+      eta 1 |  1.000 | changed:  0.00  0.00  0.00  0.97  1.00  1.00 | kept:  0.89  0.89  0.89  1.00  1.00  1.00
+    eta 1.5 |  1.000 | changed:  0.00  0.00  1.00  1.00  1.00  1.00 | kept:  0.89  0.93  1.00  1.00  1.00  1.00
+      eta 2 |  1.000 | changed:  0.00  0.00  1.00  1.00  1.00  1.00 | kept:  0.89  0.89  1.00  1.00  1.00  1.00
+      eta 3 |  1.000 | changed:  0.00  1.00  1.00  1.00  1.00  1.00 | kept:  0.89  1.00  1.00  1.00  1.00  1.00
+    confirm |  1.000 | changed:  0.00  0.00  1.00  1.00  1.00  1.00 | kept:  0.89  0.89  1.00  1.00  1.00  1.00
+samples per visit (changed): [37, 37, 37, 37, 37, 4873]
+n = 300, p = 10, 64 symbols, 6000 steps, random jumps 0.2, seeds [0, 1, 2]; trit cells (-1..1) with a 2-trit accumulator unless noted. Accuracy on the k-th visit to a context after the change at step 3000
+       rule | before | changed:     1     2     3     4     5    6+ | kept:     1     2     3     4     5    6+
+   trit-res |  0.795 | changed:  0.00  0.82  0.79  0.83  0.68  0.79 | kept:  0.79  0.84  0.82  0.84  0.77  0.81
+ delta 0.25 |  0.996 | changed:  0.00  0.00  0.30  0.81  0.93  1.00 | kept:  1.00  1.00  1.00  1.00  1.00  1.00
+      eta 1 |  0.997 | changed:  0.00  0.00  0.01  0.48  0.84  1.00 | kept:  1.00  1.00  1.00  1.00  1.00  1.00
+    eta 1.5 |  0.973 | changed:  0.00  0.00  0.67  0.91  0.93  0.97 | kept:  0.99  0.99  1.00  0.99  0.99  0.98
+      eta 2 |  0.935 | changed:  0.00  0.07  0.77  0.91  0.93  0.91 | kept:  0.99  0.96  0.97  0.96  0.91  0.93
+      eta 3 |  0.795 | changed:  0.00  0.82  0.79  0.83  0.68  0.79 | kept:  0.79  0.84  0.82  0.84  0.77  0.81
+    confirm |  0.997 | changed:  0.00  0.00  0.63  0.75  0.90  0.99 | kept:  1.00  1.00  1.00  1.00  1.00  1.00
+samples per visit (changed): [78, 73, 81, 69, 68, 3240]
+n = 300, p = 10, 64 symbols, 6000 steps, random jumps 0.4, seeds [0, 1, 2]; trit cells (-1..1) with a 2-trit accumulator unless noted. Accuracy on the k-th visit to a context after the change at step 3000
+       rule | before | changed:     1     2     3     4     5    6+ | kept:     1     2     3     4     5    6+
+   trit-res |  0.619 | changed:  0.02  0.70  0.63  0.67  0.68  0.62 | kept:  0.70  0.59  0.67  0.61  0.53  0.60
+ delta 0.25 |  0.960 | changed:  0.00  0.05  0.44  0.60  0.82  0.96 | kept:  1.00  0.95  0.98  0.96  0.95  0.97
+      eta 1 |  0.990 | changed:  0.00  0.00  0.11  0.41  0.68  0.97 | kept:  1.00  1.00  1.00  0.98  0.98  0.99
+    eta 1.5 |  0.878 | changed:  0.00  0.08  0.60  0.70  0.89  0.87 | kept:  0.88  0.87  0.93  0.88  0.84  0.91
+      eta 2 |  0.724 | changed:  0.05  0.23  0.73  0.71  0.88  0.73 | kept:  0.80  0.68  0.72  0.75  0.66  0.73
+      eta 3 |  0.619 | changed:  0.02  0.70  0.63  0.67  0.68  0.62 | kept:  0.70  0.59  0.67  0.61  0.53  0.60
+    confirm |  0.981 | changed:  0.00  0.02  0.51  0.52  0.75  0.97 | kept:  1.00  0.97  1.00  0.96  0.97  0.99
+samples per visit (changed): [62, 60, 63, 63, 56, 2465]

@@ -20,6 +20,7 @@ uv run --no-project --with jax --with optax --with numpy python triadic/reason.p
 uv run --no-project --with numpy python triadic/creating.py edit 300 10 10000,20000 0.1   # Overmann's TAM, ~3 min
 uv run --no-project --with numpy python triadic/creating_gen.py 2,4,6,8 4 bin,tcount,tdelta,ttrit9s  # generalization, ~3 min/s
 uv run --no-project --with numpy python triadic/creating_shr.py predict 300 10 64 6000 0.2  # SHRs: bundle | record | predict
+uv run --no-project --with numpy python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2   # trit predictor step rules
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1109,6 +1110,46 @@ Overall, for Overmann's architecture: keep binary SHRs and binary cells for stor
 memory everywhere tested); use signed cells for learning, where his circuits already produce the sign. A trit cell
 with a 2-trit accumulator, written with the prediction error, turns his predictor into a noise-tolerant learner that
 adapts to change, matching float.
+
+## 33. A step schedule for the trit predictor: confirm before overwriting (`creating_shr.py schedule`)
+
+Section 32's trit cells with an accumulator learn like the float delta rule but are the slowest right after a change.
+On the first visit to a context after a change, a real change and a random jump look the same (one surprising
+successor); the earliest a noise-robust rule can switch is the third visit, after the new successor has been seen
+twice. Rules for the accumulator step η (a cell flips when |u| > 2): η = 1 (~3 consistent errors), 1.5 and 2 (two),
+3 (one: the same as the full residual write of section 31); **confirm**: η = 1, but η = 3 when a context's miss repeats
+the successor of its previous miss (one symbol of state per context, cleared on a hit). Trit cells (-1, 0, +1), seeds
+0-2, accuracy on the k-th visit to a context after the change (`results/creating_shr_schedule.txt`):
+
+| jumps | rule | before the change | changed: visit 2 / 3 / 4 / 6+ | kept: visit 6+ |
+|---|---|---|---|---|
+| 0 | η = 1 | 1.000 | 0.00 / 0.00 / 0.97 / 1.00 | 1.00 |
+| 0 | η = 1.5, confirm | 1.000 | 0.00 / **1.00** / 1.00 / 1.00 | 1.00 |
+| 0 | η = 3 (overwrite) | 1.000 | **1.00** / 1.00 / 1.00 / 1.00 | 1.00 |
+| 0.2 | η = 1 | 0.997 | 0.00 / 0.01 / 0.48 / 1.00 | 1.00 |
+| 0.2 | η = 1.5 | 0.973 | 0.00 / 0.67 / 0.91 / 0.97 | 0.98 |
+| 0.2 | η = 2 | 0.935 | 0.07 / 0.77 / 0.91 / 0.91 | 0.93 |
+| 0.2 | η = 3 (overwrite) | 0.795 | 0.82 / 0.79 / 0.83 / 0.79 | 0.81 |
+| 0.2 | **confirm** | **0.997** | 0.00 / **0.63** / 0.75 / **0.99** | **1.00** |
+| 0.2 | delta 0.25 (float) | 0.996 | 0.00 / 0.30 / 0.81 / 1.00 | 1.00 |
+| 0.4 | η = 1 | 0.990 | 0.00 / 0.11 / 0.41 / 0.97 | 0.99 |
+| 0.4 | η = 1.5 | 0.878 | 0.08 / 0.60 / 0.70 / 0.87 | 0.91 |
+| 0.4 | η = 3 (overwrite) | 0.619 | 0.70 / 0.63 / 0.67 / 0.62 | 0.60 |
+| 0.4 | **confirm** | **0.981** | 0.02 / **0.51** / 0.52 / **0.97** | **0.99** |
+| 0.4 | delta 0.25 (float) | 0.960 | 0.05 / 0.44 / 0.60 / 0.96 | 0.97 |
+
+(60-80 changed samples per visit and noise level: differences under ~0.1 per visit are noise. Kept transitions below
+1.00 on the first visit at 0 jumps are contexts first seen after the change: without jumps the walk stays on one
+cycle of the old successor map.)
+
+- One fixed η trades speed for stability: each step toward overwriting adapts a visit earlier and loses accuracy
+  under noise everywhere (before the change at 40% noise: 0.990 / 0.878 / 0.619 for η = 1 / 1.5 / 3).
+- **confirm** gets both: as stable as η = 1 (0.997 / 0.981 before the change, 0.99-1.00 kept) and adapting on the
+  third visit like η = 1.5 at 20% noise (0.63 against 0.01 for η = 1). It is better than the float delta rule
+  on both counts at 40% noise. The extra state is one pending-surprise symbol per context, a small memory beside
+  the cube; integer throughout.
+- The third visit is the floor for any rule that ignores single surprises; confirm reaches it at 0 jumps (1.00) and
+  is held back with noise only because the confirming visit itself can be a jump.
 
 
 ## Open
