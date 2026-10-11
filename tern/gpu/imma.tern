@@ -1,5 +1,5 @@
 # The integer trainer's big products on the Apple GPU's 8 x 8 simdgroup matrix units, bit-identical to the
-# CPU (tern/rt_int_train.c bl_chunk, tern/rt_train.c matvec_t_raw / outer8_rows), and the BitLinear
+# CPU (tern/intref_train.py (the spec; the C builtin is retired) bl_chunk, tern/rt_train.c matvec_t_raw / outer8_rows), and the BitLinear
 # backward's error quantizers that feed them: tern/metal/imma.metal written as tern gpu kernels
 # (docs/LANGUAGE.md §32). Compiled to tern/metal/imma_tern.metal by
 # `uv run python -m tern.gpuk_msl tern/gpu/imma.tern -o tern/metal/imma_tern.metal`; tern/rt_metal.m uses
@@ -369,7 +369,7 @@ gpu kernel mma_sum(P: buf[uint32], C: buf[int64], n: uint32, parts: uint32) grou
 }
 
 # ---- the BitLinear backward's error quantizers, feeding the products above (tern/rt_metal.m
-# rt_ilin_bwd_gpu, for tern/rt_int_bwd.c ibitlinear_bwd): iqerr8 (per-token int8 stochastic rounding,
+# rt_ilin_bwd_gpu, for tern/intref_bwd.py (the spec) ibitlinear_bwd): iqerr8 (per-token int8 stochastic rounding,
 # the errors of dx = W^T e) and iqerr8w (the token units folded in, one scale per call, the errors of
 # dW), with the CPU's counter-based PRNG draws lowbias32((uint32)(t n + i) + key), the keys computed on
 # the host. The quantized errors go straight into the zero-padded half operands.

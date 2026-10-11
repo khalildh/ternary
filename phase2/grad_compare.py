@@ -207,7 +207,7 @@ def load_checkpoint(tr, src, at):
     """The trainer at step `at` from a compiled run: model, trit accumulators, normalizer (r2, c rebuilt
     from the saved rms), data LCG advanced. The non-ternary rules' states start fresh (they do not
     affect the gradients compared here)."""
-    from tern.intops_train import load_ragged
+    from tern.intops_step import load_ragged
 
     z = np.load(src / "model_out.npz")
     tr.M = R.IntModel({k: np.array(z[k]) for k in z.files})

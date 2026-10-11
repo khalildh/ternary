@@ -78,8 +78,11 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   Elementwise chains fuse only within one expression (not across `let`s or calls), and a `tsum` /
   `tmax` / `tmin` of a chain folds it without storing it; `rand32` fuses (never stored). Several results
   from ONE pass: `let (a, n) = fused { let u = ...; assign(dst, f(u)); (g(u), tsum(h(u))) }` (lets shared,
-  `assign` in place, reductions on the side; LANGUAGE.md §31). Integer model training with tensors:
-  `examples/int_tensor.tern`, `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`.
+  `assign` in place, reductions on the side; LANGUAGE.md §31). Integer model training with tensors
+  (the trainer): `examples/int_tensor.tern` (ops, `tgpu_*` GPU entry points), `examples/int_tensor_trainer.tern`
+  (`train()`, GPU batches), `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`, the
+  trit update `examples/trit_update.tern`. Inside `gpu_batch_begin()` .. `gpu_batch_end()` don't index results of
+  queued `tgpu_*` calls before the end.
 - GPU kernels (§32): `gpu kernel k(x: buf[int64], n: uint32) group 256 { ... }`, `launch(k, groups, ...)`.
   Inside, integers are fixed-width (`int64 uint32 ...`) and **wrap**; no implicit conversions (`int64(i)`),
   no integer `/` `%` `<<` `>>` (`floordiv` `quot` `floormod` `rem` `bit_shl` `bit_shr`); `shared` arrays +

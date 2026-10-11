@@ -1,8 +1,10 @@
-# The integer trainer's elementwise / quantizer ops: the C builtins (tern/rt_int_bwd.c, CPU)
-# against the tern versions in examples/int_gpu.tern (gpu parallel for -> Metal; with
-# TERN_PARALLEL=cpu the same loops run on the CPU cores): bit-exactness and time (best of REPS).
+# The integer trainer's elementwise / quantizer ops: the tensor ops of examples/int_tensor.tern (the
+# trainer's, on the CPU outside GPU batches) against the tern versions in examples/int_gpu.tern
+# (gpu parallel for -> Metal; with TERN_PARALLEL=cpu the same loops run on the CPU cores): bit-exactness and
+# time (best of REPS). Arguments: T n REPS (T tokens of width n)
 #   uv run python -m tern.compiler examples/bench_gpu_ops.tern --run -- 4096 768 5
 import int_gpu as G
+import int_tensor as I
 
 let argv = args()
 
@@ -23,15 +25,17 @@ fn same(a, b) {
     if len(a) != len(b) { return false }
     return parallel all i in 0..len(a) { a[i] == b[i] }
 }
+fn ints_of(t) { return to_ints(reshape(cast(t, "int64"), [-1])) }
 
 fn rnd(i, salt, lim) { return G.lowbias32(bit_and(i * 7919 + salt, 4294967295)) % (lim + 1) }
 
-# deterministic pseudo-random ints in [-lim, lim]
+# deterministic pseudo-random ints in [0, lim]
 fn fill(N, salt, lim) {
     let v = ints_zeros(N)
     parallel for i in 0..N { v[i] = rnd(i, salt, lim) }
     return v
 }
+fn t32(v) -> tensor[int32, 2] { return cast(reshape(tensor_of(v), [T, n]), "int32") }
 
 let N = T * n
 let e = fill(N, 1, 1000000000)
@@ -40,6 +44,10 @@ let b = fill(N, 3, 2000000000)
 let x8 = fill(N, 4, 4000000)
 let m = ints_zeros(T)
 parallel for t in 0..T { m[t] = abs(e[t]) + 1 }
+let e32 = t32(e)
+let a32 = t32(a)
+let b32 = t32(b)
+let x32 = t32(x8)
 
 fn best(ts) {
     let b = ts[0]
@@ -48,7 +56,7 @@ fn best(ts) {
 }
 
 fn report(name, tc, tg, ok) {
-    print(name, "T", T, "n", n, "C_us", best(tc) / 1000, "tern_us", best(tg) / 1000, "bit_exact", ok)
+    print(name, "T", T, "n", n, "tensor_us", best(tc) / 1000, "tern_us", best(tg) / 1000, "bit_exact", ok)
 }
 
 let tc = []
@@ -57,144 +65,150 @@ let ok = true
 let r = 0
 while r < REPS {
     let t0 = clock_ns()
-    let Q = iqerr8(e, T, 4294967297, 5)
+    let (q, qm) = I.qerr8(e32, 4294967297, 5)
     let t1 = clock_ns()
     let R = G.qerr8(e, T, 4294967297, 5)
     let t2 = clock_ns()
-    ok = ok & same(Q.a, R.0) & same(Q.b, R.1)
+    ok = ok & same(ints_of(q), R.0) & same(ints_of(qm), R.1)
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("iqerr8", tc, tg, ok)
+report("qerr8", tc, tg, ok)
 
 tc = []
 tg = []
 r = 0
 while r < REPS {
-    let s0 = isat_count()
+    I.sat_count()
     let t0 = clock_ns()
-    let y = iaddc(a, b)
+    let y = I.addc(a32, b32)
     let t1 = clock_ns()
-    let ns = isat_count() - s0
+    let ns = I.sat_count()
     let R = G.addc(a, b)
     let t2 = clock_ns()
-    ok = same(y, R.0) & ns == R.1
+    ok = same(ints_of(y), R.0) & ns == R.1
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("iaddc", tc, tg, ok)
+report("addc", tc, tg, ok)
 
 tc = []
 tg = []
 r = 0
 while r < REPS {
-    let s0 = isat_count()
+    I.sat_count()
     let t0 = clock_ns()
-    let y = imul_bwd(a, b, x8, 11, 11)
+    let (da, db) = I.mul_bwd(a32, b32, x32, 11, 11)
     let t1 = clock_ns()
-    let ns = isat_count() - s0
+    let ns = I.sat_count()
     let R = G.mul_bwd(a, b, x8, 11, 11)
     let t2 = clock_ns()
-    ok = same(y.a, R.0) & same(y.b, R.1) & ns == R.2
+    ok = same(ints_of(da), R.0) & same(ints_of(db), R.1) & ns == R.2
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("imul_bwd", tc, tg, ok)
+report("mul_bwd", tc, tg, ok)
 
+let mt = tensor_of(m)
 tc = []
 tg = []
 r = 0
 while r < REPS {
-    let s0 = isat_count()
+    I.sat_count()
     let t0 = clock_ns()
-    let y = ierr_rescale(x8, m, 3000000)
+    let y = I.err_rescale(x32, mt, 3000000)
     let t1 = clock_ns()
-    let ns = isat_count() - s0
+    let ns = I.sat_count()
     let R = G.err_rescale(x8, m, 3000000)
     let t2 = clock_ns()
-    ok = same(y, R.0) & ns == R.1
+    ok = same(ints_of(y), R.0) & ns == R.1
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("ierr_rescale", tc, tg, ok)
+report("err_rescale", tc, tg, ok)
 
 tc = []
 tg = []
 r = 0
 let units = ints_zeros(T)
 parallel for t in 0..T { units[t] = abs(rnd(t, 9, 16000000)) }
+let ut = tensor_of(units)
 while r < REPS {
     let t0 = clock_ns()
-    let y = iqerr8w(e, units, 4294967298, 7)
+    let y = I.qerr8w(e32, ut, 4294967298, 7)
     let t1 = clock_ns()
     let R = G.qerr8w(e, units, 4294967298, 7)
     let t2 = clock_ns()
-    ok = same(y, R)
+    ok = same(ints_of(y), R)
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("iqerr8w", tc, tg, ok)
+report("qerr8w", tc, tg, ok)
 
 let table = fill(65536, 11, 32000)
+let tab16 = cast(tensor_of(table), "int16")
+let a16 = cast(a32, "int16")   # (saturating, as the SiLU tables' index)
 tc = []
 tg = []
 r = 0
 while r < REPS {
     let t0 = clock_ns()
-    let y = isilu(a, table)
+    let y = take(tab16, cast(a16, "int32") + 32768)
     let t1 = clock_ns()
     let R = G.silu(a, table)
     let t2 = clock_ns()
-    ok = same(y, R)
+    ok = same(ints_of(y), R)
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("isilu", tc, tg, ok)
+report("silu", tc, tg, ok)
 
 tc = []
 tg = []
 r = 0
 while r < REPS {
-    let s0 = isat_count()
+    I.sat_count()
     let t0 = clock_ns()
-    let y = isilu_bwd(a, x8, table)
+    let y = I.silu_bwd(a16, x32, tab16)
     let t1 = clock_ns()
-    let ns = isat_count() - s0
+    let ns = I.sat_count()
     let R = G.silu_bwd(a, x8, table)
     let t2 = clock_ns()
-    ok = same(y, R.0) & ns == R.1
+    ok = same(ints_of(y), R.0) & ns == R.1
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("isilu_bwd", tc, tg, ok)
+report("silu_bwd", tc, tg, ok)
 
 let gains = ints_zeros(n)
 parallel for i in 0..n { gains[i] = 65536 + rnd(i, 12, 30000) }
+let gain_t = tensor_of(gains)
 let xs = fill(N, 13, 50000000)
+let xst = t32(xs)
 tc = []
 tg = []
 r = 0
 while r < REPS {
-    let s0 = isat_count()
+    I.sat_count()
     let t0 = clock_ns()
-    let y = inorm_bwd(xs, gains, b)
+    let (dx, dg) = I.norm_bwd(xst, gain_t, b32, I.inorm(xst, gain_t))
     let t1 = clock_ns()
-    let ns = isat_count() - s0
+    let ns = I.sat_count()
     let R = G.norm_bwd(xs, gains, b)
     let t2 = clock_ns()
-    ok = same(y.a, R.0) & same(y.b, R.1) & ns == R.2
+    ok = same(ints_of(dx), R.0) & same(ints_of(dg), R.1) & ns == R.2
     push(tc, t1 - t0)
     push(tg, t2 - t1)
     r = r + 1
 }
-report("inorm_bwd", tc, tg, ok)
+report("norm_bwd", tc, tg, ok)
 
 # attention backward: 16 positions per sequence (256 from 1024 tokens), 4 heads (12 when n is a
 # multiple of 24, as the 91M model's 12 x 64)
@@ -207,21 +221,23 @@ if n % 8 == 0 & T % AT == 0 {
     let kk = fill(N, 22, 30000)
     let vv = fill(N, 23, 30000)
     let dO = fill(N, 24, 2000000000)
+    let C = I.ctx_of(T / AT, AT, AH, n, zeros("int64", [AT, n / AH / 2, 2]), 1)
+    fn t16(v) -> tensor[int16, 2] { return cast(reshape(tensor_of(v), [T, n]), "int16") }
     tc = []
     tg = []
     r = 0
     while r < REPS {
-        let s0 = isat_count()
+        I.sat_count()
         let t0 = clock_ns()
-        let y = iattn_bwd(q, kk, vv, dO, n, AT, AH)
+        let (dq, dk, dv) = I.attn_bwd(t16(q), t16(kk), t16(vv), t32(dO), C)
         let t1 = clock_ns()
-        let ns = isat_count() - s0
+        let ns = I.sat_count()
         let R = G.attn_bwd(q, kk, vv, dO, n, AT, AH)
         let t2 = clock_ns()
-        ok = same(y.a, R.0) & same(y.b, R.1) & same(y.c, R.2) & ns == R.3
+        ok = same(ints_of(dq), R.0) & same(ints_of(dk), R.1) & same(ints_of(dv), R.2) & ns == R.3
         push(tc, t1 - t0)
         push(tg, t2 - t1)
         r = r + 1
     }
-    report("iattn_bwd", tc, tg, ok)
+    report("attn_bwd", tc, tg, ok)
 }

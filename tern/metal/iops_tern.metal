@@ -858,6 +858,8 @@ struct tu_update_p0 {
     long S;
     uint key;
     int decay;
+    uint rowmajor;
+    uint pad;
 };
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tu_update(device uchar *b_W [[buffer(0)]],
@@ -889,7 +891,7 @@ kernel void tu_update(device uchar *b_W [[buffer(0)]],
                 break;
             }
             int v223_p3 = ((i220 == long(0L)) ? int(1) : ((i220 == long(1L)) ? int(3) : int(9)));
-            ulong v224_ai = w_add(w_mul(w_add(w_mul(ulong(v216_rb), ulong(P0.cols)), ulong(v222_c)), 64UL), ulong(v217_rr));
+            ulong v224_ai = ((P0.rowmajor != uint(0)) ? w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v222_c)) : w_add(w_mul(w_add(w_mul(ulong(v216_rb), ulong(P0.cols)), ulong(v222_c)), 64UL), ulong(v217_rr)));
             int v225_gv = int(b_G[w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v222_c))]);
             const long t227 = f_sat32(w_shr(w_mul(long(v225_gv), P0.K), ulong(P0.S)), I);
             long v226_delta = t227;

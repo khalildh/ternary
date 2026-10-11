@@ -1,6 +1,6 @@
 // The tied int8 output head, the integer cross-entropy and the head's backward products of the
 // integer trainer (examples/train_int.tern) on the Apple GPU, bit-identical to the CPU
-// (tern/rt_int_train.c head_chunk / loss_row, tern/rt_int_bwd.c head_dh / head_dE). Embedded into
+// (tern/intref_train.py (the spec; the C builtin is retired) head_chunk / loss_row, tern/intref_bwd.py (the spec) head_dh / head_dE). Embedded into
 // tern/rt_metal.m.
 //
 //   dot[n][r]  = sum_c q[n][c] E[r][c]                         int8 x int8, int32 sums (the CPU's SDOT)
@@ -203,7 +203,7 @@ kernel void head_loss(device const int *L [[buffer(0)]],
     }
 }
 
-// ---- ihead_bwd's two products in exact float arithmetic (tern/rt_int_bwd.c rt_ihead_bwd)
+// ---- ihead_bwd's two products in exact float arithmetic (tern/intref_bwd.py (the spec) rt_ihead_bwd)
 //
 //   C[m * ldc + n] = sum_k u(m, k) B[k * sbk + n * sbn],  u(m, k) = rshr(A[m * sam + k * sak] S[k], 16)
 //   dh: A = dlogits (T x V), S = the embedding scales, B = E (V x D int8);
