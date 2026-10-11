@@ -644,6 +644,20 @@ model with the exact test a² · n · 256 > i² · 256k² · Σ a² and integer 
   "Bobo. Bobo loved to play with his friends." before, "Rib lived in a castle made of ice. Every day, Rib was
   very kind." after (the name's first sub-token is the part not learned).
 
+## 26. Width: dim 384 at 10M tokens (`results/scale_d384_10m.txt`)
+
+dim 384, 4 layers, 4 heads; the triadic FFN code size 56 (cube 56² × 384 ≈ 1.2M per layer, the MLP's
+3 × 384 × 1024). Params: transformer 10.2M, all-triadic ~9.8M used (11.3M with the unused code tables).
+
+| model | dim 192 | dim 384 |
+|---|---|---|
+| transformer | 2.107 | **2.017** (−0.09) |
+| all-triadic, two-trit codes | 2.374 | **2.229** (−0.145) |
+| gap | +0.27 | **+0.21** |
+
+The all-triadic model gains more from width than the transformer: the gap closes (one seed; 2M-token runs
+varied by ~0.03 between seeds). It is 1.8× slower per token (294 s vs 161 s for 10M tokens).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
