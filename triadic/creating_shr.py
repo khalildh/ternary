@@ -4,7 +4,9 @@
 #
 #   python triadic/creating_shr.py bundle 1000 10 1000 5,10,20,40,80
 #   python triadic/creating_shr.py record 500 8 1000 4 4000,16000,32000,64000 3   # known roles: 3 or 2
-#   python triadic/creating_shr.py predict 300 10 64 6000
+#   python triadic/creating_shr.py predict 300 10 64 6000 0.2
+#   python triadic/creating_shr.py record 630 8 1000 4 16000,32000 3 binonly   # binary with the bits of 2-bit cells
+#   python triadic/creating_shr.py nested 1000 10 1000 5,10 2,4,8,16
 import numpy as np, sys, math
 from creating import Memory
 
@@ -68,10 +70,61 @@ def run_bundle():
         print(f"{k:>3} | {acc[0]:36.3f} | " + " | ".join(f"{a:.3f} ({b:.2f})" for a, b in zip(acc[1:], allk[1:])), flush=True)
 
 
+def run_nested():
+    """Bundles of bundles: k2 groups of k1 symbols; a group is the bundle of its members, bound by its own random
+    permutation; the groups are bundled again. Query: unbind group g, decode its k1 members (top k1)."""
+    n, p, L = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+    k1s = [int(k) for k in sys.argv[5].split(',')]
+    k2s = [int(k) for k in sys.argv[6].split(',')]
+    trials = 200
+    G = max(k2s)
+    out = {}
+    for nn, name in ((n, 'n'), (2 * n, '2n')):
+        pos, sg = lexicon(L, nn, p)
+        binary = np.zeros((L, nn), np.int32)
+        binary[np.arange(L)[:, None], pos] = 1
+        signed = np.zeros((L, nn), np.int32)
+        signed[np.arange(L)[:, None], pos] = sg
+        perms = [rng.permutation(nn) for _ in range(G)]
+        out[name] = (binary, signed, perms)
+    print(f"n = {n}, p = {p}, lexicon {L}, {trials} trials; members of one group recovered among its top k1 after unbinding")
+    print(f"{'k1':>3} {'k2':>3} | bin union, n | bin union, 2n | signed sum | sign of sum (trits) | flat bundle of k1*k2, bin n")
+    for k1 in k1s:
+        for k2 in k2s:
+            acc = np.zeros(5)
+            for _ in range(trials):
+                S = rng.choice(L, k1 * k2, replace=False).reshape(k2, k1)
+                g = rng.integers(k2)
+                for j, (name, kind) in enumerate((('n', 'bin'), ('2n', 'bin'), ('n', 'sum'), ('n', 'trit'))):
+                    binary, signed, perms = out[name]
+                    nn = binary.shape[1]
+                    V = np.zeros(nn, np.int32)
+                    for h in range(k2):
+                        grp = (binary if kind == 'bin' else signed)[S[h]].sum(0)
+                        if kind == 'bin':
+                            grp = (grp > 0).astype(np.int32)
+                        V[perms[h]] += grp  # position i of the group goes to perm[i]
+                    if kind == 'bin':
+                        V = (V > 0).astype(np.int32)
+                    elif kind == 'trit':
+                        V = np.sign(V)
+                    u = V[perms[g]]
+                    score = (binary if kind == 'bin' else signed) @ u
+                    top = np.argsort(-score, kind='stable')[:k1]
+                    acc[j] += len(set(top) & set(S[g])) / k1
+                binary, _, _ = out['n']  # flat reference: one union of all k1*k2 symbols, top k1*k2
+                U = (binary[S.ravel()].sum(0) > 0).astype(np.int32)
+                top = np.argsort(-(binary @ U), kind='stable')[:k1 * k2]
+                acc[4] += len(set(top) & set(S.ravel())) / (k1 * k2)
+            acc /= trials
+            print(f"{k1:>3} {k2:>3} | " + " | ".join(f"{a:.3f}" for a in acc), flush=True)
+
+
 def run_record():
     n, p, L, R = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
     loads = [int(m) for m in sys.argv[6].split(',')]
     known = int(sys.argv[7]) if len(sys.argv) > 7 else R - 1
+    binonly = len(sys.argv) > 8 and sys.argv[8] == 'binonly'
     Q = 300
     pos, sg = lexicon(L, n, p)
     perms = [rng.permutation(n) for _ in range(R)]
@@ -92,7 +145,7 @@ def run_record():
 
     print(f"n = {n}, p = {p} per symbol, {R} roles (patterns of ~{R * p} bits), lexicon {L}; query = {known} of the "
           f"{R} roles; accuracy of the missing filler, decoded after completion")
-    print(f"{'records':>7} | bin, his read | bin, single pass | counter, signed | trit cells, signed")
+    print(f"{'records':>7} | bin, his read | bin, single pass" + ("" if binonly else " | counter, signed | trit cells, signed"))
     M_all = max(loads)
     # Records whose role-bound fillers collide have fewer than R * p bits, and his kWTA (k = R * p) then returns
     # nothing at low load; keep collision-free records so every variant stores exactly R * p bits.
@@ -102,7 +155,7 @@ def run_record():
         if np.count_nonzero(bind(rec, range(R), signs=False)) == R * p:
             recs.append(rec)
     recs = np.array(recs)
-    variants = ['bin', 'bin1', 'count', 'trit']
+    variants = ['bin', 'bin1'] if binonly else ['bin', 'bin1', 'count', 'trit']
     mems = {}
     for v in variants:
         if v.startswith('bin'):
@@ -124,6 +177,8 @@ def run_record():
         for t in range(done, M):
             pb = bind(recs[t], range(R), signs=False) > 0
             shared_bin.write(np.nonzero(pb)[0], np.nonzero(pb)[0])
+            if binonly:
+                continue
             ps = np.sign(bind(recs[t], range(R)))
             r_, w = rows_of(ps)
             for v in ('count', 'trit'):
@@ -141,6 +196,8 @@ def run_record():
                 y = np.zeros(n, np.int32)
                 y[Y] = 1
                 acc[v] += len(Y) > 0 and unbind_decode(y, miss, signs=False) == recs[t][miss]
+            if binonly:
+                continue
             qs = np.sign(bind(recs[t][roles], roles))
             r_, w = rows_of(qs)
             for v in ('count', 'trit'):
@@ -150,6 +207,9 @@ def run_record():
                 y[top] = np.sign(Rv[top])
                 acc[v] += unbind_decode(y, miss) == recs[t][miss]
         print(f"{M:>7} | " + " | ".join(f"{acc[v] / Q:.3f}" for v in variants), flush=True)
+
+
+TETA, TGAMMA = 1.0, 0.05
 
 
 def run_predict():
@@ -166,10 +226,13 @@ def run_predict():
     f2 = f1.copy()
     ch = rng.choice(L, L // 2, replace=False)
     f2[ch] = rng.permutation(f1[ch])  # half of the successors change
-    variants = ['bin', 'count', 'count-res', 'trit-res', 'delta']
+    variants = ['bin', 'count', 'count-res', 'trit-res', 'delta', 'trit3acc', 'trit9']
     mem = {'bin': Memory(n, p, 'bin')}
+    acc = {}
     for v in variants[1:]:
         mem[v] = np.zeros((n * (n - 1) // 2, n), {'c': np.int16, 't': np.int8, 'd': np.float32}[v[0]])
+        if v in ('trit3acc', 'trit9'):
+            acc[v] = np.zeros_like(mem[v])
 
     def rows(s):
         i, j = np.triu_indices(p, 1)
@@ -210,6 +273,15 @@ def run_predict():
             if v == 'delta':  # delta rule, step 0.25 of the error of the memory's estimate
                 C[r_] += 0.25 * w[:, None].astype(np.float32) * (z - est)[None, :]
                 continue
+            if v in ('trit3acc', 'trit9'):  # delta.py's trit rule: error into a 2-trit accumulator, the cell steps by 1
+                lev = 4 if v == 'trit9' else 1  # when it passes +-2; accumulator decay 0.05, stochastic rounding
+                u = (1 - TGAMMA) * acc[v][r_] + TETA * w[:, None] * (z - est)[None, :]
+                Wo = C[r_]
+                Wn = np.clip(Wo + (u > 2) - (u < -2), -lev, lev).astype(np.int8)
+                u[Wn != Wo] = 0
+                C[r_] = Wn
+                acc[v][r_] = np.clip(np.floor(u + rng.random(u.shape)), -4, 4)
+                continue
             d = z - y if v.endswith('res') else z  # residual = multiset(target, -prediction)
             upd = C[r_].astype(np.int32) + w[:, None] * d[None, :]
             C[r_] = np.clip(upd, -1, 1) if v.startswith('trit') else upd
@@ -226,4 +298,4 @@ def run_predict():
             print(f"{a:>5}-{b:<6} {name:>7} | " + " | ".join(f"{hits[v][a:b][m].mean():9.3f}" for v in variants))
 
 if __name__ == '__main__':
-    {'bundle': run_bundle, 'record': run_record, 'predict': run_predict}[sys.argv[1]]()
+    {'bundle': run_bundle, 'nested': run_nested, 'record': run_record, 'predict': run_predict}[sys.argv[1]]()

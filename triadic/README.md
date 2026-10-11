@@ -1019,27 +1019,96 @@ wrongly predicted ones inhibit, correct ones write nothing; and the delta rule w
 | 0 | before the change | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
 | 0 | 100-500 after, changed successors | 0.603 | 0.080 | **1.000** | **1.000** | 0.942 |
 | 0 | end, changed successors | 0.604 | 1.000 | 1.000 | 1.000 | 1.000 |
-| 0.2 | before the change | 0.121 | 1.000 | 0.818 | 0.815 | **1.000** |
-| 0.2 | first 100 after, changed | 0.000 | 0.000 | **0.535** | **0.535** | 0.093 |
-| 0.2 | 100-500 after, changed / kept | 0.007 / 0.136 | 0.000 / 1.000 | **0.803** / 0.802 | 0.789 / 0.802 | 0.743 / **0.994** |
-| 0.2 | end, changed / kept | 0.041 / 0.083 | 0.300 / 1.000 | 0.782 / 0.800 | 0.776 / 0.800 | **1.000 / 1.000** |
+| 0.2 | before the change | 0.079 | 1.000 | 0.784 | 0.782 | **1.000** |
+| 0.2 | first 100 after, changed | 0.119 | 0.000 | **0.452** | **0.452** | 0.119 |
+| 0.2 | 100-500 after, changed / kept | 0.047 / 0.053 | 0.000 / 1.000 | 0.759 / 0.828 | 0.759 / 0.828 | **0.765 / 1.000** |
+| 0.2 | end, changed / kept | 0.000 / 0.039 | 0.455 / 1.000 | 0.808 / 0.786 | 0.803 / 0.786 | **1.000 / 1.000** |
+
+(Section 32 adds two integer variants and a 0.4 jump rate to the same runs.)
 
 - **His OR predictor cannot tell a transition seen 40 times from one seen once.** With 20% random transitions every
-  context collects ~9 random successors at equal strength and the read fails (0.12 before the change; 1.000 without
+  context collects ~9 random successors at equal strength and the read fails (0.08 before the change; 1.000 without
   noise). Without noise it half-adapts to a change (0.60: old and new successor tie).
-- **The signed residual, written into trit cells, adapts fastest**: 1.000 on changed successors without noise, 0.535
-  in the first 100 steps after the change with noise, where nothing else passes 0.10. Trit cells do as well as
+- **The signed residual, written into trit cells, adapts fastest**: 1.000 on changed successors without noise, 0.452
+  in the first 100 steps after the change with noise, against 0.12 for everything else. Trit cells do as well as
   counters here. It is his own inhibition, fed into the memory instead of dropped.
 - But a full residual write overwrites: it remembers the last successor seen, so with noise it settles at ~0.80
   (one minus the jump rate) on every transition. The delta rule with a small step averages: slower in the first 100
-  steps (0.09), then 1.000 on everything. A small step needs more than three cell levels (float here; trit9-s,
-  section 7, is the integer one).
+  steps (0.12), then 1.000 on everything. Section 32 does the small step with integer cells.
 
 Summary: the ternary SHR is not a better code (binary unions bundle better; binary memory completes records better
 below capacity, at half the bits). Signs pay off where his circuits are already signed: feeding the inhibitory
 residual into trit or counter cells turns his predictor into an error-driven learner that tolerates noise and
-adapts to change, which OR writes cannot. Untested: trit9-s in the predictor (small steps with integer cells),
-binary at equal memory in the record test, bundles of bundles.
+adapts to change, which OR writes cannot. Section 32 runs the follow-ups (integer small steps, binary at equal memory,
+bundles of bundles).
+
+## 32. SHR follow-ups: integer small steps, equal memory, bundles of bundles (`creating_shr.py`)
+
+**The trit rule in his predictor** (`results/creating_shr_predict.txt`, same runs as section 31). The memory's error,
+z - estimate (estimate = read / number of pairs), times η = 1 goes into a 2-trit accumulator per cell (-4..4, decay
+0.05, stochastic rounding); when it passes ±2 the cell steps by one level and the accumulator resets (delta.py's trit
+rule without the pass schedule). `trit9`: 9-level cells; `trit3acc`: plain trit cells (-1, 0, +1) with the accumulator.
+Accuracy:
+
+| jumps | window | trit cells, residual (§31) | delta 0.25 (float) | trit3acc | trit9 |
+|---|---|---|---|---|---|
+| 0 | 100-500 after, changed | **1.000** | 0.942 | 0.938 | 0.938 |
+| 0.2 | before the change | 0.782 | **1.000** | **1.000** | **1.000** |
+| 0.2 | first 100 after, changed / kept | **0.452** / 0.891 | 0.119 / **1.000** | 0.024 / **1.000** | 0.048 / **1.000** |
+| 0.2 | 100-500 after, changed / kept | **0.759** / 0.828 | **0.765 / 1.000** | 0.694 / **1.000** | 0.694 / **1.000** |
+| 0.2 | end, changed / kept | 0.803 / 0.786 | **1.000 / 1.000** | **1.000 / 1.000** | **1.000 / 1.000** |
+| 0.4 | before the change | 0.613 | 0.974 | **0.993** | 0.974 |
+| 0.4 | 100-500 after, changed / kept | 0.525 / 0.589 | **0.689** / 0.938 | 0.549 / **1.000** | 0.566 / 0.973 |
+| 0.4 | end, changed / kept | 0.613 / 0.665 | 0.988 / 0.969 | **1.000 / 0.975** | **1.000** / 0.957 |
+
+(His OR predictor: 0.06-0.12 throughout at 0.4.)
+
+- **Integer ternary cells with an accumulator match the float delta rule**: 1.000 on everything by the end at 20%
+  noise, 0.975-1.000 at 40%, where the full-step residual settles at 0.61-0.67.
+- **Three cell levels are enough here**: trit3acc equals trit9 (equal at 0 and 0.2, slightly better at 0.4). The
+  averaging lives in the accumulator, not in the cell. With p = 10 a symbol's read sums 45 pair rows, so ±1 cells
+  already give a graded estimate. (In the generalization test, section 7, 9 levels were needed: there 15 siblings
+  push one cell the same way.)
+- The price is speed: the accumulator needs ~3 consistent errors before a cell moves, so the first 100 steps after a
+  change are the slowest of all (0.02-0.05 on changed transitions; full-step residual 0.45). A schedule (large η
+  on surprise, small when the prediction is stable) would combine the two; not tried.
+- State per cell: a trit and a 2-trit accumulator, 3 trits (~5 bits), all integer apart from the random numbers of
+  stochastic rounding.
+
+**Binary at equal memory in the record test** (`results/creating_shr_record_bin630.txt`). Section 31's trit cells at
+n = 500 use 2 bits per cell (15.6 MB); binary at n = 630 has the same bits. Accuracy of the missing filler, 3 roles /
+2 roles known:
+
+| records | bin n 500 (7.8 MB) | **bin n 630 (15.6 MB)** | trit cells n 500 (15.6 MB) | counters n 500 (125 MB) |
+|---|---|---|---|---|
+| 16,000 | 1.000 / 0.993 | **1.000 / 0.987** | 0.927 / 0.610 | 1.000 / 0.810 |
+| 32,000 | 0.540 / 0.020 | **1.000 / 0.970** | 0.457 / 0.283 | 0.773 / 0.240 |
+| 64,000 | 0.000 / 0.000 | **0.943** / 0.113 | 0.213 / **0.127** | 0.077 / 0.017 |
+
+At equal memory binary wins clearly (32,000 records: 1.000 / 0.970 against 0.457 / 0.283), and beats counters at
+8x the memory. Section 31's graceful degradation of the signed memories was a comparison at unequal memory.
+
+**Bundles of bundles** (`results/creating_shr_nested.txt`; n = 1000, p = 10, lexicon 1000). k2 groups of k1 symbols;
+each group is bundled, bound by its own permutation, and the groups are bundled again. Query: unbind one group and
+decode its top k1. Members recovered:
+
+| k1 | k2 | bin union, n | bin union, 2n | signed sum | sign of sum (trits) |
+|---|---|---|---|---|---|
+| 5 | 8 | 0.999 | 1.000 | 0.939 | 0.949 |
+| 5 | 16 | 0.693 | **0.999** | 0.683 | 0.710 |
+| 10 | 8 | 0.799 | **0.998** | 0.762 | 0.767 |
+| 10 | 16 | 0.079 | **0.807** | 0.465 | 0.417 |
+
+- The same as flat bundles (section 31): binary at the bits of a ternary vector wins every cell. A signed sum beats
+  binary of the same width only when the union saturates (160 symbols, 80% of the bits set: 0.47 against 0.08).
+- Nesting by permutation costs nothing beyond the total number of bundled symbols: unbinding scrambles the other
+  groups into noise. (The `flat` column of the results file scores members among the top k1·k2 of the whole bundle,
+  where the other groups' members count as hits; it is not comparable and is left out here.)
+
+Overall, for Overmann's architecture: keep binary SHRs and binary cells for storage and bundling (better at equal
+memory everywhere tested); use signed cells for learning, where his circuits already produce the sign. A trit cell
+with a 2-trit accumulator, written with the prediction error, turns his predictor into a noise-tolerant learner that
+adapts to change, matching float.
 
 
 ## Open
