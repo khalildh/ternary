@@ -1,0 +1,19 @@
+p = 10; revise 10% of the facts. Exact recall: revised -> new value / revised -> old value / untouched facts
+
+K = 10000 facts (capacity n=300: 20725)
+  bin, OR only           1.7MB | 0.000 / 0.000 / 1.000
+  bin, bit_clear         1.7MB | 0.853 / 0.000 / 0.663
+  bin378, bit_clear      3.4MB | 0.937 / 0.000 / 0.827
+  cnt2, decrement        3.4MB | 1.000 / 0.000 / 1.000
+  trit, -1 old           3.4MB | 0.807 / 0.000 / 0.637
+  trit, inhibit old      3.4MB | 0.337 / 0.000 / 0.400
+  int8, decrement       13.5MB | 1.000 / 0.000 / 1.000
+
+K = 20000 facts (capacity n=300: 20725)
+  bin, OR only           1.7MB | 0.000 / 0.000 / 1.000
+  bin, bit_clear         1.7MB | 0.677 / 0.000 / 0.473
+  bin378, bit_clear      3.4MB | 0.850 / 0.000 / 0.647
+  cnt2, decrement        3.4MB | 1.000 / 0.000 / 1.000
+  trit, -1 old           3.4MB | 0.767 / 0.000 / 0.430
+  trit, inhibit old      3.4MB | 0.110 / 0.000 / 0.063
+  int8, decrement       13.5MB | 0.987 / 0.000 / 0.993

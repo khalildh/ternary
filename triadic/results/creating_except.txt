@@ -1,0 +1,19 @@
+p = 10, 5000 defaults, an exception on every one. Exact recall of the default (A) / the exception (A + C)
+
+c = 2 context bits
+  bin                  refine: 1.000 / 0.000   single pass: 1.000 / 0.000
+  trit, no inhibition  refine: 1.000 / 0.000   single pass: 1.000 / 0.000
+  trit, inhibit B      refine: 0.317 / 0.000   single pass: 1.000 / 0.000
+  int8, inhibit B      refine: 1.000 / 0.000   single pass: 1.000 / 0.000
+
+c = 4 context bits
+  bin                  refine: 1.000 / 0.000   single pass: 1.000 / 0.000
+  trit, no inhibition  refine: 1.000 / 0.000   single pass: 1.000 / 0.000
+  trit, inhibit B      refine: 0.033 / 0.000   single pass: 0.997 / 0.910
+  int8, inhibit B      refine: 0.997 / 0.010   single pass: 1.000 / 0.897
+
+c = 6 context bits
+  bin                  refine: 1.000 / 0.140   single pass: 1.000 / 0.897
+  trit, no inhibition  refine: 1.000 / 0.167   single pass: 1.000 / 0.913
+  trit, inhibit B      refine: 0.000 / 0.000   single pass: 0.970 / 0.907
+  int8, inhibit B      refine: 0.987 / 0.610   single pass: 0.997 / 0.887

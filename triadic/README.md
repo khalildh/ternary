@@ -17,6 +17,7 @@ uv run --no-project --with numpy python triadic/delta.py 2,4,6 4 trit-s,trit9,tr
 uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or delta; a 4th arg = tiny smoke run
 uv run --no-project --with numpy python triadic/twohop.py 400,800,1600,3200 10 2,3 30 0   # multi-hop, 20 s
 uv run --no-project --with jax --with optax --with numpy python triadic/reason.py --arch attn-tri --cot   # two-hop task
+uv run --no-project --with numpy python triadic/creating.py edit 300 10 10000,20000 0.1   # Overmann's TAM, ~3 min
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -833,6 +834,84 @@ energy Σ_s sim(t, s)², which needs every stored token's keys: as much memory a
 - What could change that: cells stored in fewer bits (ternary cells are 2 bits against 16-bit caches: a cube
   per 16 tokens at 2 bits stores as many bits as attention), and larger sparse cubes (section 1's hand-built
   memory holds ~1,200 bits per association). Both untested here.
+
+## 29. Ternary cells in Overmann's Topological Associative Memory (`creating.py`)
+
+Overmann's "Creating Intelligence" (arXiv:2606.31819, 2026; code: the `creating-intelligence` package, MIT) builds
+its circuits (auto-associative, temporal, predictor, associator nodes) on one kernel, a **dyadic** memory: each
+pair of active bits of A addresses a hidden node whose bit row over B is OR-ed with B on a write. A read sums the
+query's pair rows, applies kWTA (k = p, threshold Tq(Tq-1)/2), then repeatedly drops the query bits that do not
+support the result until the bits form a clique that agrees on it. Learning only switches bits on. The circuit
+layer already sends signed sets (positive elements excite, negative ones inhibit; `resolve_normal`), but they are
+resolved before they reach the memory, which stores only excitation. `creating.py` ports his read
+(`check`: 400/400 reads identical to his Python backend, clean and noisy) and changes only the cell. n = 300,
+p = 10 (his capacity formula: 20,725 associations; default T = 7), 300 queries per cell, one seed.
+
+**Capacity** (`results/creating_capacity.txt`). With positive-only writes a trit or 2-bit-counter cell holds exactly
+what a bit holds, so the comparison at equal memory is binary with n = 378:
+
+| load | noise (bits of 10 replaced) | bin, n 300 (1.7 MB) | bin, n 378 (3.4 MB) | int8 counter, n 300 (13.5 MB) |
+|---|---|---|---|---|
+| 20k | 0 / 2 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 0.880 |
+| 30k | 0 / 2 | 1.000 / 0.990 | 1.000 / 1.000 | 0.890 / 0.040 |
+| 40k | 0 / 2 | 0.997 / 0.820 | 1.000 / 1.000 | 0.640 / 0.013 |
+
+(4 replaced bits: 0.000 everywhere, as designed: 6 correct bits are below T = 7.) As in section 1, binary wins at
+equal bits. Counters are worse here even at 8x the memory: his refinement test (each kept bit contributes at least
+|Y|(h-1)) assumes 0/1 cells, and counts from collisions break it.
+
+**Editing** (`results/creating_edit.txt`). Store K facts, then revise 10% to a new value; the old value is removed
+by bit_clear (the `Memory_delete` his C source mentions), by decrementing a counter, or by writing -1 (inhibition)
+into trit cells. Exact recall, revised -> new / revised -> old / untouched:
+
+| cell | memory | K = 10k | K = 20k |
+|---|---|---|---|
+| bin, OR only (his write) | 1.7 MB | 0.000 / 0.000 / 1.000 | 0.000 / 0.000 / 1.000 |
+| bin, bit_clear | 1.7 MB | 0.853 / 0.000 / 0.663 | 0.677 / 0.000 / 0.473 |
+| bin n 378, bit_clear | 3.4 MB | 0.937 / 0.000 / 0.827 | 0.850 / 0.000 / 0.647 |
+| **2-bit counter (0..3), binary read** | 3.4 MB | **1.000 / 0.000 / 1.000** | **1.000 / 0.000 / 1.000** |
+| trit, old value -1 (clipped add) | 3.4 MB | 0.807 / 0.000 / 0.637 | 0.767 / 0.000 / 0.430 |
+| trit, old value set to -1 (inhibit) | 3.4 MB | 0.337 / 0.000 / 0.400 | 0.110 / 0.000 / 0.063 |
+| int8 counter | 13.5 MB | 1.000 / 0.000 / 1.000 | 0.987 / 0.000 / 0.993 |
+
+- His memory cannot revise a fact: OR writes leave the old value, and the read of a revised fact fails (the old
+  and new values tie). bit_clear removes it but also clears bits that other facts share: a third to a half of
+  the untouched facts are lost.
+- A **2-bit saturating counter with his binary read** (cell > 0) revises perfectly at both loads: it counts
+  how many facts set a bit, so deleting one leaves the others. Same memory as a trit cell, and the read, the
+  refinement and the capacity table above are unchanged (cnt2 reads exactly as bin until a
+  delete).
+- Trit cells are no better than bit_clear (a ±1 cell cannot record that two facts share it), and inhibition is
+  worse: a -1 written into a shared cell actively votes against the other facts, and the refinement drops their
+  bits.
+
+**Exceptions** (`results/creating_except.txt`). Defaults with overrides: A -> B for 5000 facts, and A plus c context
+bits C -> B' for each, written only on the pairs that touch C (the pairs inside A keep the default). Signed cells can
+also write -B on those pairs. Exact recall, default (query A) / exception (query A + C):
+
+| c | read | bin | trit, no inhibition | trit, inhibit B | int8, inhibit B |
+|---|---|---|---|---|---|
+| 2 | single pass | 1.000 / 0.000 | 1.000 / 0.000 | 1.000 / 0.000 | 1.000 / 0.000 |
+| 4 | single pass | 1.000 / 0.000 | 1.000 / 0.000 | **0.997 / 0.910** | 1.000 / 0.897 |
+| 6 | single pass | 1.000 / 0.897 | 1.000 / 0.913 | 0.970 / 0.907 | 0.997 / 0.887 |
+| 4 | his refinement | 1.000 / 0.000 | 1.000 / 0.000 | 0.033 / 0.000 | 0.997 / 0.010 |
+| 6 | his refinement | 1.000 / 0.140 | 1.000 / 0.167 | 0.000 / 0.000 | 0.987 / 0.610 |
+
+- The vote is pair counting: 45 pairs inside A for B against 10c + c(c-1)/2 pairs touching C for B' (21 / 46 / 75
+  at c = 2 / 4 / 6). Without inhibition the exception needs c = 6 (75 > 45). Inhibition subtracts its pairs from B
+  as well, so **c = 4 suffices** (46 against 45 - 46): the one place where the third cell state does something a
+  bit cannot.
+- His refinement rejects such exceptions for every cell type: it keeps only query bits that all support the result,
+  and the A bits support B' only through their pairs with C. In trit cells it also breaks the defaults
+  (inhibition zeroes cells that other facts' refinements need). The refinement belongs to clique writes (every
+  pair of the pattern written); exceptions written on a subset of pairs need a single-pass read.
+
+Conclusion: in this architecture the useful upgrade is a 2-bit **counter**, not a ternary cell: equal memory,
+unchanged reads, exact forgetting and revision (what the integer delta rules of sections 3-7 need as well).
+Ternary belongs where his design is already signed: the excitatory/inhibitory element sets of the circuit layer
+(a sparse trit vector per signal), and inhibitory writes for exceptions, which need a single-pass read. Untested:
+a refinement that tolerates partial cliques, the trit9-s delta rule (section 7) on pair rows, and his circuits
+(temporal / predictor) with counter cells on a sequence task.
 
 
 ## Open
