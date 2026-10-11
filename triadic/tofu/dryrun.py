@@ -73,11 +73,13 @@ def main(argv=None):
     ap.add_argument("--answer-len", type=int, default=50)
     ap.add_argument("--gen-tokens", type=int, default=60, help="generated tokens per question assumed (max 200)")
     ap.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
+    ap.add_argument("--num-layers", type=int, default=16, help="fewer decoder layers for a shape-only check (slow CPUs)")
+    ap.add_argument("--qa", type=int, default=QA, help="sequences per author batch (TOFU: 20)")
     args = ap.parse_args(argv)
 
     from mlx_lm.models import llama
     mx.random.seed(0)
-    model = llama.Model(llama.ModelArgs(**LLAMA_32_1B))
+    model = llama.Model(llama.ModelArgs(**{**LLAMA_32_1B, "num_hidden_layers": args.num_layers}))
     model.set_dtype(getattr(mx, args.dtype))
     mx.eval(model.parameters())
     nparams = sum(v.size for _, v in __import__("mlx.utils", fromlist=["tree_flatten"]).tree_flatten(model.parameters()))
@@ -90,19 +92,17 @@ def main(argv=None):
     rng = np.random.default_rng(0)
     scale = 1.0 / args.p
 
-    tokens, loss, valid = fake_batch(rng, QA, args.prompt_len, args.answer_len, LLAMA_32_1B["vocab_size"])
-    print(f"author batch: {QA} sequences, padded length {tokens.shape[1]}, {int(valid.sum())} tokens")
+    tokens, loss, valid = fake_batch(rng, args.qa, args.prompt_len, args.answer_len, LLAMA_32_1B["vocab_size"])
+    print(f"author batch: {args.qa} sequences, padded length {tokens.shape[1]}, {int(valid.sum())} tokens")
     b, t_lower = timed(lambda: Batch(bb, keys, tokens, loss, valid))
     print(f"  frozen pass to layer {args.layer} + keys: {t_lower:.2f} s, rows touched {len(b.rows())}")
-    _, t_first = timed(lambda: write(bb, b, scale, 1, 1e-2))
     (_, _, before, after), t_w = timed(lambda: write(bb, b, scale, args.steps, 1e-2))
-    step = max(t_w - t_first / 2, 1e-9) / max(args.steps, 1) if args.steps > 1 else t_w
     step = t_w / args.steps
     print(f"  write, {args.steps} steps: {t_w:.2f} s ({step:.2f} s/step), loss {before:.3f} -> {after:.3f}")
 
     table = mx.zeros((args.n ** 2, bb.dim))
     mx.eval(table)
-    ev = fake_batch(rng, 16, args.prompt_len, args.answer_len, LLAMA_32_1B["vocab_size"])
+    ev = fake_batch(rng, min(16, args.qa), args.prompt_len, args.answer_len, LLAMA_32_1B["vocab_size"])
 
     def prob_batch():
         bt = Batch(bb, keys, *ev)
@@ -140,6 +140,9 @@ def main(argv=None):
     nq = sum(EVAL_Q.values())
     eval_s = EVAL_SEQS / 16 * t_prob + nq * args.gen_tokens / tok_s
     attack_s = QA * (t_lower / 2 + 10 * step / 2)   # 20 forget authors x half their QA pairs, 10 steps
+    if args.num_layers != 16 or args.qa != QA:
+        print("\nreduced model or batch: a shape and memory check only, no estimate")
+        return
     print("\nestimate on this machine:")
     print(f"  write, {AUTHORS} authors x {args.write_steps} steps: {write_s / 3600:.1f} h")
     print(f"  eval, one memory: {eval_s / 60:.0f} min (probabilities {EVAL_SEQS / 16 * t_prob / 60:.0f} min, "
