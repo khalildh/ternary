@@ -863,6 +863,37 @@ read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, an
   hybrid, or for a different memory (large sparse cubes, explicit writes), not for growing these cubes.
 - Untested: training with ternary cells (quantization-aware), which could recover part of the 2-bit loss.
 
+## 30. Training with ternary cube cells (`mqar.py --train-bits`)
+
+Section 29 quantized cubes trained in full precision. Here the completed chunk cubes are read from their
+quantized version during training as well (straight-through gradients, as BitNet trains ternary weights):
+2 bits = ternary cells times the cube's mean |cell|. Same task (fused MQAR, curriculum to 256 pairs, cube-only
+selection, 8k steps). Recall at 256 pairs, read with exact / 4-bit / ternary cubes (`results/mqar_qat_*.txt`):
+
+| chunk | trained with | exact | 4 bits | ternary | bits stored (vs attention's 16-bit cache) at the trained precision |
+|---|---|---|---|---|---|
+| 16 | full precision (s. 29) | 0.624 | 0.612 | 0.249 | |
+| 16 | **ternary** | 0.495 | 0.490 | **0.525** | 1.0x |
+| 32 | full precision (s. 29) | 0.671 | 0.640 | 0.297 | |
+| 32 | 4-bit | 0.699 | **0.675** | 0.310 | 1.06x |
+| 32 | **ternary** | 0.379 | 0.335 | **0.468** | 0.53x |
+| 64 | full precision (s. 29) | 0.256 | 0.227 | 0.163 | |
+| 64 | **ternary** | 0.387 | 0.372 | **0.359** | 0.29x |
+
+(Attention: 1.000 at 256 pairs, 1.0x. One full-precision cube: 0.122 at 0.47x.)
+
+- **Training for ternary cells recovers about half of the ternary loss**: 0.25 -> 0.53 (16-token chunks),
+  0.30 -> 0.47 (32), 0.16 -> 0.36 (64). The models adapt to ternary storage: read in ternary they do better
+  than read exactly.
+- For 64-token chunks ternary training beats full-precision training outright (0.36-0.39 vs 0.26): the
+  ternary cells seem to act as a regularizer when each cube holds many pairs.
+- **4-bit training is free** (0.675 at 4 bits vs 0.671 full precision).
+- **Per bit, cubes still lose to a full attention cache** (0.53 vs 1.00 at equal bits). But at small budgets
+  they hold more than a single cube: ternary cubes per 64 tokens recall 0.36 at 0.29x attention's bits, where
+  one full-precision cube recalls 0.12 at 0.47x. A fair low-budget baseline is attention restricted to the same
+  bits (a sliding window, or a 4-bit cache over fewer tokens): untested.
+- One seed per cell.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
