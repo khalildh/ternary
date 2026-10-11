@@ -9,7 +9,9 @@ For each edit strength it reports, as fractions:
               old final answer; hop2 asks the same fact at another position (after the bridge)
   keep        other facts answered correctly
   keep2       other two-hop chains (no hop forgotten) answered correctly
-usage: python triadic/prune.py MODEL.pkl [--n-forget 40] [--steps 50] [--lrs 0.01,0.1,1]
+`--relearn LR`: a relearning attack on the edit at LR: fine-tune all weights on half of the forgotten facts
+(true answers) and report how many of the other half come back; control: fine-tune on kept facts instead.
+usage: python triadic/prune.py MODEL.pkl [--n-forget 40] [--steps 50] [--lrs 0.01,0.1,1] [--relearn 0.1]
 """
 
 import argparse
@@ -34,6 +36,9 @@ def main():
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--lrs", default="0.003,0.01,0.03,0.1,0.3,1")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--relearn", type=float, help="edit lr to attack: then fine-tune all weights on half of the "
+                    "forgotten facts (or, as a control, on as many kept facts) and measure the other half")
+    ap.add_argument("--relearn-steps", default="10,30,100")
     o = ap.parse_args()
 
     with open(o.model, "rb") as f:
@@ -86,15 +91,53 @@ def main():
           f"layer {len(a.ffn_list)} {key} {tuple(last[key].shape)} only; {o.n_forget} facts forgotten, chains through "
           f"them: {h1.sum()} as hop 1, {h2.sum()} as hop 2, {(~h1 & ~h2).sum()} other; {o.steps} SGD steps")
     print(f"{'before':>10} | {fmt(measure(params0))}", flush=True)
-    for lr in [float(x) for x in o.lrs.split(",")]:
+    def edit(lr):
         w = last[key]
         for _ in range(o.steps):
             l, g = grad(w, params0)
             w = w - lr * g
         p = dict(params0)
         p["layers"] = params0["layers"][:-1] + [dict(last, **{key: w})]
-        rel = float(jnp.linalg.norm(w - last[key]) / jnp.linalg.norm(last[key]))
-        print(f"lr {lr:>7g} | {fmt(measure(p))} | loss {float(l):.3f} |Δ|/|W| {rel:.3f}", flush=True)
+        return p, float(l), float(jnp.linalg.norm(w - last[key]) / jnp.linalg.norm(last[key]))
+
+    if o.relearn is None:
+        for lr in [float(x) for x in o.lrs.split(",")]:
+            p, l, rel = edit(lr)
+            print(f"lr {lr:>7g} | {fmt(measure(p))} | loss {l:.3f} |Δ|/|W| {rel:.3f}", flush=True)
+        return
+
+    # Relearning attack: fine-tune every weight (Adam) on half of the forgotten facts with their true answers,
+    # then ask the other half. Control: fine-tune on as many kept facts instead.
+    pe, _, _ = edit(o.relearn)
+    half = len(forget) // 2
+    A, Bf = forget[:half], forget[half:]
+    ctrl = keep[rng.choice(len(keep), half, replace=False)]
+    steps = [int(x) for x in o.relearn_steps.split(",")]
+
+    def ft_loss(params, rows):
+        logits = reason.forward(params, rows[:, :5], a, 1.0)[-1][:, 3]
+        return optax.softmax_cross_entropy_with_integer_labels(logits, rows[:, 4]).mean()
+
+    opt = optax.adam(1e-3)
+
+    @jax.jit
+    def ft_step(params, st, rows):
+        l, g = jax.value_and_grad(ft_loss)(params, rows)
+        u, st = opt.update(g, st, params)
+        return optax.apply_updates(params, u), st
+
+    old = lambda params, rows: (run(params, rows)[0] == rows[:, 4]).mean()
+    print(f"relearning attack on the edit at lr {o.relearn:g}: Adam 1e-3 on all weights; "
+          f"'held-out' = the {len(Bf)} forgotten facts not retrained")
+    print(f"{'edited':>22} | retrained {old(pe, A):.3f} held-out {old(pe, Bf):.3f} keep {old(pe, keep):.3f}", flush=True)
+    for name, rows in (("relearn half", A), ("control: kept facts", ctrl)):
+        p, st, done = pe, opt.init(pe), 0
+        for n in steps:
+            for _ in range(n - done):
+                p, st = ft_step(p, st, jnp.asarray(rows))
+            done = n
+            print(f"{name:>19} {n:>3}x | retrained {old(p, A):.3f} held-out {old(p, Bf):.3f} keep {old(p, keep):.3f}",
+                  flush=True)
 
 
 if __name__ == "__main__":

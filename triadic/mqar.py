@@ -1,0 +1,161 @@
+"""Multi-query associative recall (MQAR, Arora et al. 2023, "Zoology") with attention, triadic and hybrid mixers.
+
+A sequence lists N key-value pairs "k1 v1 k2 v2 ... kN vN", then M of the keys again; at each queried key the
+model must output that key's value. Keys are distinct within a sequence, keys and values are drawn from their
+own vocabularies, and pairs are new in every sequence: everything is in context, nothing can be memorized.
+Loss and accuracy on the queried keys only. Growing N tests how much a fixed-size triadic cube per head
+(dk x dk x dh numbers) can hold against attention, which keeps every token.
+
+The triadic mixer (reason.py's delta-rule cube, addresses (t, t-1) for `tri` or (content, position) for
+`tripos`) is computed in parallel: the cube starts empty, so its writes u solve the triangular system
+(I + diag(β) A) u = β v with A[t, s] = (kx_s·kx_t)(ky_s·ky_t) for s < t, and the read at t is
+Σ_{s<=t} (kx_s·qx_t)(ky_s·qy_t) u_s, the same numbers as reason.py's step-by-step loop.
+
+usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000]
+"""
+
+import argparse
+import math
+import os
+import sys
+import time
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from reason import attn, code, mlp, rmsnorm  # noqa: E402
+
+
+def tri_mixer_parallel(p, h, a, kind):
+    B, T, D = h.shape
+    H, dk, dh = a.heads, a.dk, D // a.heads
+    hd = lambda z, e: z.reshape(B, T, H, e)
+    if kind == "tripos":
+        kx = code(hd(h @ p["wx"], dk), a.tern, 1.0)
+        ky = code(jnp.broadcast_to(p["pk"][:T].reshape(1, T, H, dk), (B, T, H, dk)), a.tern, 1.0)
+        qx, qy = code(hd(h @ p["wqx"], dk), a.tern, 1.0), code(hd(h @ p["wqy"], dk), a.tern, 1.0)
+    else:
+        prev = jnp.concatenate([jnp.zeros((B, 1, D)), h[:, :-1]], 1)
+        kx, ky = code(hd(h @ p["wx"], dk), a.tern, 1.0), code(hd(prev @ p["wy"], dk), a.tern, 1.0)
+        qx, qy = code(hd(h @ p["wqx"], dk), a.tern, 1.0), code(hd(prev @ p["wqy"], dk), a.tern, 1.0)
+    v = hd(h @ p["wv"], dh).transpose(0, 2, 1, 3)                                  # B,H,T,dh
+    beta = jax.nn.sigmoid(h @ p["wb"] + p["bb"]).transpose(0, 2, 1)[..., None]    # B,H,T,1
+    sim = lambda x1, x2, y1, y2: jnp.einsum("bthk,bshk->bhts", x1, x2) * jnp.einsum("bthk,bshk->bhts", y1, y2)
+    A = jnp.tril(sim(kx, kx, ky, ky), -1)                                          # [t, s], s < t
+    M = jnp.eye(T) + beta * A
+    u = jax.scipy.linalg.solve_triangular(M, beta * v, lower=True)                 # B,H,T,dh
+    out = jnp.einsum("bhts,bhsv->bhtv", jnp.tril(sim(qx, kx, qy, ky)), u)          # reads after each write
+    o = rmsnorm(out.transpose(0, 2, 1, 3), p["on"])
+    return o.reshape(B, T, D) @ p["wo"]
+
+
+def init(a, vocab, T, key):
+    D, H, L, dk = a.dim, a.heads, len(a.mixer_list), a.dk
+    ks = iter(jax.random.split(key, 64 * L + 8))
+    nrm = lambda shape, std=0.02: jax.random.normal(next(ks), shape) * std
+    out_std = 0.02 / math.sqrt(2 * L)
+    F = int(D * 8 / 3) // 32 * 32
+    layers = []
+    for mixer in a.mixer_list:
+        p = {"n1": jnp.ones(D), "n2": jnp.ones(D)}
+        if mixer in ("tri", "tripos"):
+            if mixer == "tripos":
+                p["pk"] = nrm((T, H * dk), 1.0)
+            p.update(wx=nrm((D, H * dk)), wy=nrm((D, H * dk)), wqx=nrm((D, H * dk)), wqy=nrm((D, H * dk)),
+                     wv=nrm((D, D)), wb=nrm((D, H)), bb=jnp.zeros(H), on=jnp.ones(D // H), wo=nrm((D, D), out_std))
+        else:
+            p.update(wq=nrm((D, D)), wk=nrm((D, D)), wv=nrm((D, D)), wo=nrm((D, D), out_std))
+        p.update(w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
+        layers.append(p)
+    return {"emb": nrm((vocab, D)), "pos": nrm((T, D)), "norm": jnp.ones(D), "layers": layers}
+
+
+def forward(params, tok, a):
+    W = params["emb"]
+    x = W[tok] + params["pos"][:tok.shape[1]]
+    for p, mixer in zip(params["layers"], a.mixer_list):
+        h = rmsnorm(x, p["n1"])
+        x = x + (tri_mixer_parallel(p, h, a, mixer) if mixer in ("tri", "tripos") else attn(p, h, a))
+        x = x + mlp(p, rmsnorm(x, p["n2"]))
+    return rmsnorm(x, params["norm"]) @ W.T
+
+
+def batch(rng, a, B):
+    """Tokens: 0 PAD, keys 1..K, values K+1..K+V. Returns tokens (B, T) and targets (B, T), -1 = no loss."""
+    K, V, N, M = a.keys, a.values, a.pairs, a.queries
+    keys = np.argsort(rng.random((B, K)), 1)[:, :N] + 1
+    vals = rng.integers(V, size=(B, N)) + K + 1
+    q = np.argsort(rng.random((B, N)), 1)[:, :M]
+    tok = np.concatenate([np.stack([keys, vals], 2).reshape(B, 2 * N), np.take_along_axis(keys, q, 1)], 1)
+    tgt = np.full(tok.shape, -1)
+    tgt[:, 2 * N:] = np.take_along_axis(vals, q, 1)
+    return jnp.asarray(tok, jnp.int32), jnp.asarray(tgt, jnp.int32)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mixers", default="attn,attn", help="per-layer mixers: attn, tri, tripos")
+    ap.add_argument("--pairs", type=int, default=16)
+    ap.add_argument("--queries", type=int, default=16)
+    ap.add_argument("--keys", type=int, default=128)
+    ap.add_argument("--values", type=int, default=128)
+    ap.add_argument("--dim", type=int, default=128)
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--dk", type=int, default=16)
+    ap.add_argument("--tern", action="store_true")
+    ap.add_argument("--steps", type=int, default=4000)
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    a.mixer_list = a.mixers.split(",")
+    T = 2 * a.pairs + a.queries
+    vocab = 1 + a.keys + a.values
+    rng = np.random.default_rng(a.seed)
+    params = init(a, vocab, T, jax.random.PRNGKey(a.seed))
+    n_params = sum(x.size for x in jax.tree_util.tree_leaves(params))
+    warm = min(200, a.steps // 10)
+    sched = optax.join_schedules([optax.linear_schedule(0.0, a.lr, warm), optax.cosine_decay_schedule(a.lr, a.steps - warm)], [warm])
+    opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(sched, weight_decay=0.1))
+    ost = opt.init(params)
+
+    def loss_fn(params, tok, tgt):
+        logits = forward(params, tok, a)
+        m = tgt >= 0
+        ce = optax.softmax_cross_entropy_with_integer_labels(logits, jnp.maximum(tgt, 0))
+        return (ce * m).sum() / m.sum()
+
+    @jax.jit
+    def step(params, ost, tok, tgt):
+        l, g = jax.value_and_grad(loss_fn)(params, tok, tgt)
+        u, ost = opt.update(g, ost, params)
+        return optax.apply_updates(params, u), ost, l
+
+    @jax.jit
+    def acc(params, tok, tgt):
+        m = tgt >= 0
+        return ((forward(params, tok, a).argmax(-1) == tgt) * m).sum() / m.sum()
+
+    erng = np.random.default_rng(10_000 + a.seed)
+    evals = [batch(erng, a, 256) for _ in range(4)]
+    cube = a.dk * a.dk * (a.dim // a.heads)
+    print(f"mixers={a.mixers} pairs={a.pairs} queries={a.queries} T={T} tern={int(a.tern)} seed={a.seed} | "
+          f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
+    t0, recent, best = time.time(), [], 0.0
+    for s in range(1, a.steps + 1):
+        params, ost, l = step(params, ost, *batch(rng, a, a.batch))
+        recent.append(float(l))
+        if s % a.eval_every == 0 or s == a.steps:
+            ac = float(np.mean([acc(params, *e) for e in evals]))
+            best = max(best, ac)
+            print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {ac:.3f} | {time.time() - t0:.0f}s", flush=True)
+    print(f"RESULT mixers={a.mixers} pairs={a.pairs} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
+          f"recall={ac:.3f} best={best:.3f} time={time.time() - t0:.0f}s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
