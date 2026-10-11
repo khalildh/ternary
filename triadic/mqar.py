@@ -15,6 +15,10 @@ The triadic mixer (reason.py's delta-rule cube, addresses (t, t-1) for `tri` or 
 a QUERY marker): recall becomes a lookup by content that one layer can learn, which isolates how many
 associations a mixer can hold. (Unfused MQAR needs an induction step: in a smoke test a 2-layer attention
 model stayed at chance-among-values for 12k steps, a 3-layer one reached 0.96 recall after ~5k.)
+`--chunk C` (tripos): a fresh cube every C tokens, so memory grows with the context (one dk x dk x dh cube per
+chunk, C times fewer states than attention's per-token keys and values). Writes stay within their chunk; a read
+queries every started chunk's cube and mixes the reads by a softmax (learned sharpness per head) over each
+chunk's key-match energy Σ_s sim(t, s)², so the query picks the cubes that hold its key.
 usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000] [--fused]
 """
 
@@ -49,9 +53,22 @@ def tri_mixer_parallel(p, h, a, kind):
     beta = jax.nn.sigmoid(h @ p["wb"] + p["bb"]).transpose(0, 2, 1)[..., None]    # B,H,T,1
     sim = lambda x1, x2, y1, y2: jnp.einsum("bthk,bshk->bhts", x1, x2) * jnp.einsum("bthk,bshk->bhts", y1, y2)
     A = jnp.tril(sim(kx, kx, ky, ky), -1)                                          # [t, s], s < t
+    C = a.chunk if kind == "tripos" else 0
+    if C:                                                                          # one cube per chunk: no
+        cid = jnp.arange(T) // C                                                   # writes across chunks
+        A = A * (cid[:, None] == cid[None, :])
     M = jnp.eye(T) + beta * A
     u = jax.scipy.linalg.solve_triangular(M, beta * v, lower=True)                 # B,H,T,dh
-    out = jnp.einsum("bhts,bhsv->bhtv", jnp.tril(sim(qx, kx, qy, ky)), u)          # reads after each write
+    Q = jnp.tril(sim(qx, kx, qy, ky))                                              # read weights [t, s]
+    if C:   # read every chunk's cube, weight the reads by a softmax over chunks of their key-match energy
+        oh = jax.nn.one_hot(cid, (T + C - 1) // C)                                 # S, chunks
+        R = jnp.einsum("bhts,sc,bhsv->bhtcv", Q, oh, u)                            # B,H,T,chunks,dh
+        E = jnp.einsum("bhts,sc->bhtc", Q * Q, oh)
+        live = jnp.arange(oh.shape[1])[None, :] <= cid[:, None]                    # [t, chunk]: started by t
+        w = jax.nn.softmax(jnp.where(live, p["ct"][:, None, None] * E, -1e9), -1)
+        out = jnp.einsum("bhtc,bhtcv->bhtv", w, R)
+    else:
+        out = jnp.einsum("bhts,bhsv->bhtv", Q, u)                                  # reads after each write
     o = rmsnorm(out.transpose(0, 2, 1, 3), p["on"])
     return o.reshape(B, T, D) @ p["wo"]
 
@@ -70,6 +87,8 @@ def init(a, vocab, T, key):
                 p["pk"] = nrm((T, H * dk), 1.0)
             p.update(wx=nrm((D, H * dk)), wy=nrm((D, H * dk)), wqx=nrm((D, H * dk)), wqy=nrm((D, H * dk)),
                      wv=nrm((D, D)), wb=nrm((D, H)), bb=jnp.zeros(H), on=jnp.ones(D // H), wo=nrm((D, D), out_std))
+            if mixer == "tripos" and a.chunk:
+                p["ct"] = jnp.full(H, 5.0)                    # sharpness of the softmax over chunk cubes
         else:
             p.update(wq=nrm((D, D)), wk=nrm((D, D)), wv=nrm((D, D)), wo=nrm((D, D), out_std))
         p.update(w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
@@ -122,6 +141,7 @@ def main():
     ap.add_argument("--dk", type=int, default=16)
     ap.add_argument("--tern", action="store_true")
     ap.add_argument("--fused", action="store_true", help="key and value embeddings added at one position per pair")
+    ap.add_argument("--chunk", type=int, default=0, help="tripos: a new cube every CHUNK tokens, reads softmax-weighted over cubes")
     ap.add_argument("--steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -159,7 +179,7 @@ def main():
     erng = np.random.default_rng(10_000 + a.seed)
     evals = [batch(erng, a, 256) for _ in range(4)]
     cube = a.dk * a.dk * (a.dim // a.heads)
-    print(f"mixers={a.mixers} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
+    print(f"mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
           f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
     t0, recent, best = time.time(), [], 0.0
     for s in range(1, a.steps + 1):
@@ -169,7 +189,7 @@ def main():
             ac = float(np.mean([acc(params, *e) for e in evals]))
             best = max(best, ac)
             print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {ac:.3f} | {time.time() - t0:.0f}s", flush=True)
-    print(f"RESULT mixers={a.mixers} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
+    print(f"RESULT mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
           f"recall={ac:.3f} best={best:.3f} time={time.time() - t0:.0f}s", flush=True)
 
 
