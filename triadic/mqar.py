@@ -109,9 +109,10 @@ def forward(params, tok, a):
     return rmsnorm(x, params["norm"]) @ W.T
 
 
-def batch(rng, a, B):
+def batch(rng, a, B, N=None):
     """Tokens: 0 PAD, keys 1..K, values K+1..K+V. Returns tokens (B, T) and targets (B, T), -1 = no loss."""
-    K, V, N, M = a.keys, a.values, a.pairs, a.queries
+    K, V, M = a.keys, a.values, a.queries
+    N = N or a.pairs
     keys = np.argsort(rng.random((B, K)), 1)[:, :N] + 1
     vals = rng.integers(V, size=(B, N)) + K + 1
     q = np.argsort(rng.random((B, N)), 1)[:, :M]
@@ -147,6 +148,8 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--curriculum", action="store_true", help="each batch draws its number of pairs from 8, 16, ..., "
+                    "--pairs; recall is reported per size")
     a = ap.parse_args()
     a.mixer_list = a.mixers.split(",")
     T = (1 if a.fused else 2) * a.pairs + min(a.queries, a.pairs)
@@ -176,21 +179,26 @@ def main():
         m = tgt >= 0
         return ((forward(params, tok, a).argmax(-1) == tgt) * m).sum() / m.sum()
 
+    sizes = [n for n in (8, 16, 32, 64, 128, 256, 512, 1024) if n < a.pairs] + [a.pairs] if a.curriculum else [a.pairs]
     erng = np.random.default_rng(10_000 + a.seed)
-    evals = [batch(erng, a, 256) for _ in range(4)]
+    evals = {n: [batch(erng, a, 256, n) for _ in range(2 if a.curriculum else 4)] for n in sizes}
     cube = a.dk * a.dk * (a.dim // a.heads)
     print(f"mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
           f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
     t0, recent, best = time.time(), [], 0.0
     for s in range(1, a.steps + 1):
-        params, ost, l = step(params, ost, *batch(rng, a, a.batch))
+        n = sizes[rng.integers(len(sizes))]
+        params, ost, l = step(params, ost, *batch(rng, a, a.batch, n))
         recent.append(float(l))
         if s % a.eval_every == 0 or s == a.steps:
-            ac = float(np.mean([acc(params, *e) for e in evals]))
+            per = {n: float(np.mean([acc(params, *e) for e in evals[n]])) for n in sizes}
+            ac = per[a.pairs]
             best = max(best, ac)
-            print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {ac:.3f} | {time.time() - t0:.0f}s", flush=True)
+            sz = " ".join(f"{n}:{v:.3f}" for n, v in per.items()) if a.curriculum else f"{ac:.3f}"
+            print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {sz} | {time.time() - t0:.0f}s", flush=True)
     print(f"RESULT mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
-          f"recall={ac:.3f} best={best:.3f} time={time.time() - t0:.0f}s", flush=True)
+          f"recall={ac:.3f} best={best:.3f} " + (" ".join(f"r{n}={v:.3f}" for n, v in per.items()) + " " if a.curriculum else "")
+          + f"time={time.time() - t0:.0f}s", flush=True)
 
 
 if __name__ == "__main__":
