@@ -1,0 +1,17 @@
+arch=attn mixers=attn,tripos ffns=tri,tri layers=2 loops=1 phi=none alpha=1 tern=0 cot=1 seed=0 | params 320k | vocab 210, train 4800 (atoms 1600, two-hop 3200), 15000 steps x 256
+step   1000 | loss 0.0009 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.725 | 121s
+step   2000 | loss 0.0009 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.610 | 217s
+step   3000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.351 | 316s
+step   4000 | loss 0.0020 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.961 | 410s
+step   5000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.977 | 505s
+step   6000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.964 | 601s
+step   7000 | loss 0.0002 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.749 | 696s
+step   8000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.888 | 789s
+step   9000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.979 | 882s
+step  10000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.958 | 975s
+step  11000 | loss 0.0011 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.510 | 1069s
+step  12000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.817 | 1164s
+step  13000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.971 | 1258s
+step  14000 | loss 0.0710 | acc per loop readout: atom 0.653 train_id 0.882 test_id 0.837 test_ood 0.089 | 1351s
+step  15000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.988 | 1444s
+RESULT arch=attn mixers=attn,tripos ffns=tri,tri layers=2 loops=1 phi=none alpha=1 tern=0 cot=1 seed=0 params=320101 atom=1.000 train_id=1.000 test_id=1.000 test_ood=0.988 time=1444s

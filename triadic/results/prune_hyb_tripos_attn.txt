@@ -1,0 +1,8 @@
+hyb_tripos_attn.pkl: mixers tripos,attn ffns tri,tri, editing layer 2 C (576, 128) only; 40 facts forgotten, chains through them: 184 as hop 1, 189 as hop 2, 6832 other; 50 SGD steps
+    before | forget 1.000 hop1 0.755 hop2 0.767 keep 1.000 keep2 0.770
+lr   0.003 | forget 1.000 hop1 0.755 hop2 0.767 keep 1.000 keep2 0.770 | loss 13.868 |Δ|/|W| 0.020
+lr    0.01 | forget 1.000 hop1 0.755 hop2 0.757 keep 1.000 keep2 0.771 | loss 11.467 |Δ|/|W| 0.071
+lr    0.03 | forget 0.975 hop1 0.750 hop2 0.688 keep 1.000 keep2 0.770 | loss 4.486 |Δ|/|W| 0.211
+lr     0.1 | forget 0.000 hop1 0.005 hop2 0.143 keep 1.000 keep2 0.770 | loss 0.659 |Δ|/|W| 0.353
+lr     0.3 | forget 0.000 hop1 0.005 hop2 0.037 keep 0.998 keep2 0.766 | loss 0.186 |Δ|/|W| 0.429
+lr       1 | forget 0.000 hop1 0.011 hop2 0.037 keep 0.996 keep2 0.760 | loss 0.097 |Δ|/|W| 0.510

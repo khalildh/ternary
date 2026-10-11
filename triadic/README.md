@@ -681,6 +681,50 @@ steps on (`results/reason_cot_tripos*.txt`, `reason_cot_tri_k1_s1.txt`):
 - Next: hybrids (attention in some layers, tripos in others; a triadic cube last as the editable fact store),
   and a long-context recall test (MQAR) where the cube's fixed size matters.
 
+## 26. Hybrids, and pruning facts from a final triadic cube (`--mixers/--ffns`, `prune.py`)
+
+Per-layer mixers and FFNs on section 24's CoT task (2 layers, 15k steps, seed 0); OOD median and range over
+the evaluations from 4k steps on (`results/reason_cot_{hyb_*,attn_mlp_*}.txt`):
+
+| mixers (layer 1, 2) | FFNs (layer 1, 2) | test_id | test_ood final | test_ood median (min-max) |
+|---|---|---|---|---|
+| attn, attn | mlp, mlp (standard transformer) | 0.997 | 0.015 | 0.183 (0.012-0.989) |
+| attn, attn | mlp, **tri** (cube only at the end) | 1.000 | 0.458 | 0.895 (0.054-0.995) |
+| attn, attn | tri, tri (attn-tri, section 24) | 1.000 | 0.920 | 0.994 (0.722-0.999) |
+| **attn, tripos** | tri, tri | 1.000 | **0.988** | **0.960** (0.089-0.995) |
+| tripos, attn | tri, tri | 0.998 | 0.171 | 0.197 (0.025-0.284) |
+
+- Attention first, the triadic mixer second works (median 0.96, final 0.99), as well as attention in both
+  layers: half the mixing is triadic. The reverse order fails (0.20): the first layer has to gather the
+  relation and the bridge, which is the lookup the triadic mixer learns badly (section 25).
+- The standard transformer reproduces section 24 exactly (0.015 final, median 0.183).
+- One triadic cube at the end already moves the median from 0.18 to 0.90 but still swings (final 0.46);
+  triadic FFNs in both layers are the stable ones.
+
+**Pruning** (`prune.py`): 40 facts are forgotten by retargeting them to PAD with 50 plain gradient steps on
+the last layer's value matrix only (the cube C, where a step is a delta-rule write (x⊗y)ᵀ·error, or the
+MLP's w2); everything else frozen. Chains through the forgotten facts: 184 use one as hop 1, 189 as hop 2
+(asked at another position, after the bridge). Smallest edit that forgets all 40 (`results/prune_*.txt`):
+
+| model | edited | lr | forget | hop 1 / hop 2 still old | other facts kept | other chains kept |
+|---|---|---|---|---|---|---|
+| attn, attn / mlp, mlp | w2 | 0.1 | 0.000 | 0.000 / 0.000 | 0.784 (was 1.000) | 0.559 (was 0.728) |
+| attn, attn / mlp, tri | C | 0.03 | 0.000 | 0.033 / 0.101 | **1.000** (1.000) | 0.842 (0.851) |
+| attn, attn / mlp, tri | C | 0.1 | 0.000 | 0.033 / 0.011 | **0.999** | 0.834 |
+| **attn, tripos / tri, tri** | C | 0.3 | 0.000 | 0.005 / 0.000 | **0.997** | **0.991** (0.996) |
+| tripos, attn / tri, tri | C | 0.1 | 0.000 | 0.005 / 0.143 | 1.000 | 0.770 (0.770) |
+
+- **A final triadic cube forgets facts surgically**: the 40 facts and the chains through them are gone, and
+  other facts and chains are kept (0.997-1.000 / within 0.01). Removing the same facts from a final MLP costs
+  22% of the other facts and 17 points of the other chains.
+- Chains break whether the forgotten fact is the first hop or the second: the second hop asks the fact at a
+  different position, so the edit removed the fact, not one position's answer.
+- The best model (attention then tripos, triadic FFNs) is both the best reasoner (OOD 0.99) and the cleanest
+  to prune (other chains 0.996 -> 0.991).
+- Not an exact erase: the facts were learned by gradient descent and are spread over both layers; the edit
+  only overrides them in the last cube. An exact erase needs facts written into the cube as explicit
+  triples (the `unlearning` branch). No relearning attack was tried here. One seed, 40 facts.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
