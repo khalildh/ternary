@@ -330,6 +330,20 @@ class ParReduce(Node):
 
 
 @dataclass
+class GpuFunc(Node):
+    """`gpu kernel name(p: T, ...) group N { body }` (kernel) or `gpu fn name(p: T, ...) -> R { body }`
+    (a device function kernels call): typed GPU code with fixed-width integers, threadgroup memory,
+    barriers, simdgroup operations and matrices; see tern/gpuk.py. Top level only."""
+    name: str
+    params: list  # names
+    anns: list  # per parameter its type (TyName), required
+    ret: Node | None  # gpu fn: the result type (None: no value)
+    body: Block
+    kernel: bool
+    group: list  # kernel: the threadgroup size [x] / [x, y] / [x, y, z]
+
+
+@dataclass
 class Import(Node):
     """`import a.b [as x]` (names None: binds x, default the last component, to the module) or
     `from a.b import f, g as h` (names: [(member, local name, pos)]). Top level only; resolved
@@ -579,6 +593,9 @@ class Parser:
             return Let(t.pos, name, self.expression(), ann)
         if self.at("keyword", "fn"):
             return self.func()
+        if self.at_word("gpu", 0) and (self.at_word("kernel", 1) or (self.toks[self.i + 1].kind == "keyword"
+                                                                     and self.toks[self.i + 1].value == "fn")):
+            return self.gpu_func()
         if self.at("keyword", "extern"):
             return self.extern()
         if self.at("keyword", "return"):
@@ -683,6 +700,41 @@ class Parser:
             self.arrow()
             ret = self.type_expr()
         return Func(pos, name, params, self.block(), tparams, anns if any(a is not None for a in anns) else None, ret)
+
+    def gpu_func(self):
+        """`gpu kernel name(p: T, ...) group N { body }` / `gpu fn name(p: T, ...) -> R { body }`."""
+        pos = self.advance().pos  # gpu
+        kernel = self.advance().value == "kernel"
+        what = "gpu kernel" if kernel else "gpu fn"
+        if self.depth:
+            raise TernError(f"'{what}' is only allowed at the top level of a file", pos)
+        name = self.expect("name").value
+        self.expect("op", "(")
+
+        def param():
+            p = self.expect("name")
+            if not self.at_op(":"):
+                raise TernError(f"{what} {name}(): parameter {p.value!r} needs a type (n: uint32, x: buf[int64])", p.pos)
+            return p.value, self.opt_ann()
+        ps = self.comma_list(")", param)
+        ret, group = None, []
+        if not kernel and (self.at_op("->") or (self.at_op("-") and self.toks[self.i + 1].kind == "op"
+                                                 and self.toks[self.i + 1].value == ">")):
+            self.arrow()
+            ret = self.type_expr()
+        if kernel:
+            if self.at("newline") and self.toks[self.i + 1].kind == "name" and self.toks[self.i + 1].value == "group":
+                self.advance()  # `group` may start the next line
+            if not self.at_word("group", 0):
+                raise TernError(f"gpu kernel {name}: expected `group N` (the threadgroup size) before the body",
+                                self.tok.pos)
+            self.advance()
+            if self.at_op("["):
+                self.advance()
+                group = self.comma_list("]", lambda: self.expect("int").value)
+            else:
+                group = [self.expect("int").value]
+        return GpuFunc(pos, name, [p for p, _ in ps], [a for _, a in ps], ret, self.block(), kernel, group)
 
     def at_word(self, word, ahead):
         """`parallel`, `gpu`, `for` and `in` are ordinary names except in this statement form."""
@@ -1069,7 +1121,7 @@ def check_jumps(prog):
                 expr(lo, ctx)
                 expr(hi, ctx)
                 stmts(body, "par")
-            case Func(body=body):
+            case Func(body=body) | GpuFunc(body=body):
                 stmts(body, "fn")
             case If(cond=cond, then=then, orelse=orelse):
                 expr(cond, ctx)

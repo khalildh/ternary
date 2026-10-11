@@ -127,6 +127,10 @@ def test_tensor_gpu_kernels_bit_exact(ops_exe, tmp_path, dims, T, Bn, mode, chan
     n = [int(line.split()[4]) for line in log.splitlines() if "tern: GPU batch of" in line]
     assert max(n) >= (40 if dim // heads <= 128 else 15), log
     assert "tern: head_bwd" not in log and "bitlinear (mma)" not in log  # (queued, not run one by one)
+    assert "GPU batch kernels from tern/gpu/iops.tern" in log  # the batch kernels written in tern
+    # the hand-written Metal kernels (TERN_GPU_KERNELS=metal) agree, batched and op by op
+    assert run(exe, *args, TERN_DEVICE="gpu", TERN_GPU_KERNELS="metal")[0] == cpu
+    assert run(exe, *args, TERN_DEVICE="gpu", TERN_GPU_BATCH="0", TERN_GPU_KERNELS="metal")[0] == cpu
     assert run(exe, *args, TERN_DEVICE="auto")[0] == cpu
     assert run(exe, *args, TERN_DEVICE="auto", TERN_GPU_BATCH="0")[0] == cpu
     # the GPU path's every 3rd call left to the tensor ops, in the middle of a batch
@@ -333,6 +337,9 @@ def test_mma_kernels_bit_exact(mma_exe, tmp_path, dims, T, mode):
     cpu, _ = run(mma_exe, *args, TERN_DEVICE="cpu")
     gpu, log = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1")
     assert gpu == cpu, (gpu, cpu)
+    assert "the matrix-unit kernels from tern/gpu/imma.tern" in log  # the kernels written in tern
+    hand, log2 = run(mma_exe, *args, TERN_DEVICE="gpu", TERN_METAL_LOG="1", TERN_GPU_KERNELS="metal")
+    assert hand == cpu and "from tern/gpu/imma.tern" not in log2  # the hand-written ones
     names = ("matmul_t (mma)", "outer_acc8 (mma)") if mode == 2 else (
         "bitlinear (mma)", "bitlinear_res (mma)", "matmul_t (mma)", "outer_acc8 (mma)", "matmul (mma)")
     for what in names:

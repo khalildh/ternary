@@ -497,6 +497,95 @@ HINTS = [
      "int128 tensors hold exact wide sums (`tsum(cast(x, \"int128\"))`) and the integer arithmetic on them; bring "
      "a result back with `cast(t, \"int64\")` (saturating) once it fits, before @, floats, files or to_ints."),
 ]
+HINTS += [  # gpu kernels (docs/LANGUAGE.md §32, tern/gpuk.py)
+    (r"integer / is not defined in a gpu kernel", "kernel integers are fixed-width: floordiv(a, b) floors, quot(a, b) "
+                                                  "truncates like C; both give 0 for a zero divisor."),
+    (r"% is not defined in a gpu kernel", "floormod(a, b) has the divisor's sign, rem(a, b) the dividend's (C's %); "
+                                          "both give 0 for a zero divisor."),
+    (r"is a ternary shift in tern: in a gpu kernel", "<< / >> multiply / divide by powers of 3; bit_shl(x, k) and "
+                                                     "bit_shr(x, k) shift the binary digits (k modulo the width; bit_shr "
+                                                     "is arithmetic on signed types)."),
+    (r"operand types differ \(|argument types differ \(|cannot (assign|store) a .* convert explicitly",
+     "gpu kernels have no implicit conversions: convert one side (int64(i), uint32(n), float32(x)); a literal takes "
+     "the type of the other operand."),
+    (r"the literal -?\d+ does not fit", "a literal takes the other operand's type and must fit it: convert the "
+                                        "other side to a wider type, or write a value in range."),
+    (r"an int literal where (float32|float16) is expected", "float literals have a decimal point: 2.0, not 2."),
+    (r"a float literal where", "convert explicitly: float32(x) makes a float, int64(f) truncates one."),
+    (r"race: ", "threads may not touch a location another thread wrote (or read, for a write) without a barrier() "
+                "between, in threadgroup memory; in device memory not at all within one launch (atomics excepted): "
+                "add the barrier, or split the work into two launches."),
+    (r"barrier (in divergent control flow|after some threads)", "every thread of the threadgroup must reach the same "
+                                                               "barrier(): move it out of the if / loop only some "
+                                                               "threads take, and return only after the last one."),
+    (r"needs every lane of the simdgroup active|a shuffle reads an inactive lane",
+     "64-bit simdgroup reductions and shuffles read every lane: call them where the whole simdgroup is active "
+     "(outside an `if` on lane_id), or reduce 32-bit values."),
+    (r"in divergent control flow \(every lane of a simdgroup", "simdgroup matrix operations are done by the whole "
+                                                              "simdgroup together: keep them out of control flow that "
+                                                              "depends on the lane."),
+    (r"must be the same in every lane of a simdgroup", "a matrix's offset, stride and array index are one value for "
+                                                       "the whole simdgroup: compute them from simd_id(), group_id() "
+                                                       "and loop counters, not lane_id()."),
+    (r"the float accumulator could leave the exact range", "flush the float accumulators into integers before they "
+                                                           "can pass 2^24: add int32(mat_elem(c, 0)) and "
+                                                           "int32(mat_elem(c, 1)) to integer sums and set c = "
+                                                           "mat_zeros() every 2^24 / max|a b| / 8 multiply-adds."),
+    (r"simdgroup matrices hold integers", "the matrix units are used exactly, on integers: convert integer data "
+                                          "with float16(x) / float32(x)."),
+    (r"is out of range \(a float converts to an integer", "clamp the float into the integer type's range before "
+                                                         "converting (clamp(f, -2147483648.0, 2147483647.0))."),
+    (r"before any thread stored it \(atomic_store first", "threadgroup atomics start undefined: one thread "
+                                                         "atomic_stores the initial value, then barrier(), then the "
+                                                         "updates."),
+    (r"simdgroup_barrier in divergent control flow", "every lane of the simdgroup must reach the same "
+                                                     "simdgroup_barrier(): move it out of lane-dependent control flow."),
+    (r"before any thread wrote it|before every element was written", "threadgroup memory starts undefined: write "
+                                                                     "every element that is read, then barrier()."),
+    (r"simdgroup operations need threadgroups of whole simdgroups", "use a threadgroup size that is a multiple of 32 "
+                                                                    "(group 64, group [32, 4])."),
+    (r"is a gpu kernel: run it with launch", "launch(k, groups, args...) runs a kernel: groups threadgroups (an int "
+                                             "or a list of up to 3), then its arguments: tensors for buffers, ints and "
+                                             "floats for scalars."),
+    (r"is a gpu fn: only gpu code can call it", "gpu fns are called from gpu kernels and gpu fns; on the host, write "
+                                                "an ordinary fn."),
+    (r"which takes a tensor of dtype", "buffers take tensors of the same width: buf[int64] an int64 tensor, "
+                                       "buf[int32] / buf[uint32] / buf[atomic_uint32] int32, buf[float16] int16 (the "
+                                       "bits), buf[int8] / buf[uint8] int8 or trit, buf[float32] float32."),
+    (r"must be contiguous \(contiguous\(t\)", "kernels index a buffer's elements in row-major order: pass "
+                                                 "contiguous(t) for a transposed or sliced view."),
+    (r"is not available in a gpu kernel", "gpu code calls gpu fns and the gpu builtins (docs/LANGUAGE.md §32): no "
+                                          "host builtins, printing or allocation; compute on the host before or "
+                                          "after the launch."),
+    (r"a gpu kernel sees only its parameters", "pass the value as a kernel parameter (a scalar or a buffer)."),
+    (r"shared arrays are declared at the top level of a kernel|arrays are declared at the top level of a body",
+     "declare shared / local / mats arrays at the start of the kernel's body; pass shared arrays to gpu fns as "
+     "parameters (b: shared[int64])."),
+    (r"cannot assign to '.+?' \(a parameter", "kernel parameters are read-only: `let n2 = n`, then change n2."),
+    (r"unknown is not a value in a gpu kernel", "logic in gpu code is true / false (comparisons and simd_any / "
+                                                "simd_all give those)."),
+    (r"mat_elem\(m, e\): e is a literal", "each lane holds two elements of an 8 x 8 matrix: row mat_row(), columns "
+                                           "mat_col() and mat_col() + 1, as mat_elem(m, 0) and mat_elem(m, 1)."),
+    (r"at most 1024 threads per threadgroup", "Apple GPUs run at most 1024 threads in a threadgroup: use more "
+                                              "threadgroups instead."),
+    (r"parameter types are int64 uint64 int32 uint32 float32", "kernel scalars are fixed-width (int64 uint64 int32 "
+                                                               "uint32 float32); arrays are buf[T] (device), and in "
+                                                               "gpu fns also shared[T], local[T], mat[T], mats[T]."),
+    (r"expected `group N`", "a kernel declares its threadgroup size: gpu kernel k(x: buf[int64]) group 256 { ... }"),
+    (r"'gpu (kernel|fn)' is only allowed at the top level", "declare gpu kernels and gpu fns at the top level of a "
+                                                            "file."),
+    (r"launch: kernel .+ takes \d+ arguments after the groups", "launch(k, groups, ...) passes the kernel's "
+                                                                "parameters in order after the threadgroup count."),
+    (r"launch .+: groups is an int or a list", "groups counts threadgroups per axis: launch(k, 4, ...), "
+                                               "launch(k, [8, 2], ...)."),
+    (r"launch: the first argument must be a gpu kernel", "launch's first argument names a gpu kernel declared in "
+                                                         "the program (or imported)."),
+    (r"Metal could not compile the kernel", "a compiler bug: TERN_GPU_LOG=1 prints the generated Metal; the "
+                                            "interpreter runs the kernel meanwhile."),
+    (r"no Metal device \(gpu kernels need the GPU\)", "run the program in the interpreter (python -m tern), which "
+                                                       "simulates the GPU, or on a Mac with Metal."),
+]
+
 HINTS = [(re.compile(p), h) for p, h in HINTS]
 
 # Source-line patterns that explain a syntax error when the message alone is ambiguous.
