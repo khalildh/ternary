@@ -67,7 +67,9 @@ def tri_mixer_parallel(p, h, a, kind):
         R = jnp.einsum("bhts,sc,bhsv->bhtcv", Q, oh, u)                            # B,H,T,chunks,dh
         if getattr(a, "qbits", 0):   # evaluation: earlier chunks are read from their stored, quantized cubes
             Sc = jnp.einsum("bshi,bshj,bhsv,sc->bhcijv", kx, ky, u, oh)            # every chunk's full cube
-            Rq = jnp.einsum("bhcijv,bthi,bthj->bhtcv", quantize(Sc, a.qbits), qx, qy)
+            Sq = quantize(Sc, a.qbits)
+            Sq = Sc + jax.lax.stop_gradient(Sq - Sc)                               # straight-through in training
+            Rq = jnp.einsum("bhcijv,bthi,bthj->bhtcv", Sq, qx, qy)
             done = jnp.arange(oh.shape[1])[None, :] < cid[:, None]                 # [t, chunk]: complete at t
             R = jnp.where(done[None, None, :, :, None], Rq, R)                     # own chunk: exact, causal
         if a.chunk_score == "keys":   # needs every stored token's keys: not memory-honest, kept for comparison
@@ -172,12 +174,15 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--train-bits", type=int, default=0, help="train with completed chunk cubes stored in this "
+                    "many bits per cell (2 = ternary), straight-through gradients")
     ap.add_argument("--eval-bits", default="", help="after training, recall with the chunk cubes stored in these "
                     "bits per cell, e.g. 8,4,3,2 (2 = ternary cells)")
     ap.add_argument("--curriculum", action="store_true", help="each batch draws its number of pairs from 8, 16, ..., "
                     "--pairs; recall is reported per size")
     a = ap.parse_args()
     a.mixer_list = a.mixers.split(",")
+    a.qbits = a.train_bits
     T = (1 if a.fused else 2) * a.pairs + min(a.queries, a.pairs)
     vocab = 2 + a.keys + a.values
     rng = np.random.default_rng(a.seed)
@@ -209,7 +214,7 @@ def main():
     erng = np.random.default_rng(10_000 + a.seed)
     evals = {n: [batch(erng, a, 256, n) for _ in range(2 if a.curriculum else 4)] for n in sizes}
     cube = a.dk * a.dk * (a.dim // a.heads)
-    print(f"mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
+    print(f"mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} train_bits={a.train_bits} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
           f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
     t0, recent, best = time.time(), [], 0.0
     for s in range(1, a.steps + 1):
@@ -222,12 +227,12 @@ def main():
             best = max(best, ac)
             sz = " ".join(f"{n}:{v:.3f}" for n, v in per.items()) if a.curriculum else f"{ac:.3f}"
             print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {sz} | {time.time() - t0:.0f}s", flush=True)
-    print(f"RESULT mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
+    print(f"RESULT mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} train_bits={a.train_bits} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
           f"recall={ac:.3f} best={best:.3f} " + (" ".join(f"r{n}={v:.3f}" for n, v in per.items()) + " " if a.curriculum else "")
           + f"time={time.time() - t0:.0f}s", flush=True)
     for bits in [int(b) for b in a.eval_bits.split(",") if b]:
         from types import SimpleNamespace
-        aq = SimpleNamespace(**vars(a), qbits=bits)
+        aq = SimpleNamespace(**{**vars(a), "qbits": bits})   # bits 0 = exact cubes
 
         @jax.jit
         def acc_q(params, tok, tgt):
