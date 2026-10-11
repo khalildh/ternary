@@ -18,7 +18,9 @@ model stayed at chance-among-values for 12k steps, a 3-layer one reached 0.96 re
 `--chunk C` (tripos): a fresh cube every C tokens, so memory grows with the context (one dk x dk x dh cube per
 chunk, C times fewer states than attention's per-token keys and values). Writes stay within their chunk; a read
 queries every started chunk's cube and mixes the reads by a softmax (learned sharpness per head) over each
-chunk's key-match energy Σ_s sim(t, s)², so the query picks the cubes that hold its key.
+cube's read energy |read|² (`--chunk-score read`, the default: computable from the cubes alone), so the query
+picks the cubes that hold its key. `--chunk-score keys` scores by the key-match energy Σ_s sim(t, s)² instead,
+which needs every stored token's keys (as much memory as attention): sections 28's first runs used it.
 usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000] [--fused]
 """
 
@@ -63,7 +65,10 @@ def tri_mixer_parallel(p, h, a, kind):
     if C:   # read every chunk's cube, weight the reads by a softmax over chunks of their key-match energy
         oh = jax.nn.one_hot(cid, (T + C - 1) // C)                                 # S, chunks
         R = jnp.einsum("bhts,sc,bhsv->bhtcv", Q, oh, u)                            # B,H,T,chunks,dh
-        E = jnp.einsum("bhts,sc->bhtc", Q * Q, oh)
+        if a.chunk_score == "keys":   # needs every stored token's keys: not memory-honest, kept for comparison
+            E = jnp.einsum("bhts,sc->bhtc", Q * Q, oh)
+        else:                         # from the cubes alone: how strongly each cube's read responds
+            E = jnp.sum(R * R, -1)
         live = jnp.arange(oh.shape[1])[None, :] <= cid[:, None]                    # [t, chunk]: started by t
         w = jax.nn.softmax(jnp.where(live, p["ct"][:, None, None] * E, -1e9), -1)
         out = jnp.einsum("bhtc,bhtcv->bhtv", w, R)
@@ -143,6 +148,8 @@ def main():
     ap.add_argument("--tern", action="store_true")
     ap.add_argument("--fused", action="store_true", help="key and value embeddings added at one position per pair")
     ap.add_argument("--chunk", type=int, default=0, help="tripos: a new cube every CHUNK tokens, reads softmax-weighted over cubes")
+    ap.add_argument("--chunk-score", default="read", choices=["read", "keys"],
+                    help="cube weights from each cube's read energy |read|² (cubes only), or from Σ sim² over the stored keys")
     ap.add_argument("--steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -183,7 +190,7 @@ def main():
     erng = np.random.default_rng(10_000 + a.seed)
     evals = {n: [batch(erng, a, 256, n) for _ in range(2 if a.curriculum else 4)] for n in sizes}
     cube = a.dk * a.dk * (a.dim // a.heads)
-    print(f"mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
+    print(f"mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
           f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
     t0, recent, best = time.time(), [], 0.0
     for s in range(1, a.steps + 1):
@@ -196,7 +203,7 @@ def main():
             best = max(best, ac)
             sz = " ".join(f"{n}:{v:.3f}" for n, v in per.items()) if a.curriculum else f"{ac:.3f}"
             print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {sz} | {time.time() - t0:.0f}s", flush=True)
-    print(f"RESULT mixers={a.mixers} chunk={a.chunk} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
+    print(f"RESULT mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
           f"recall={ac:.3f} best={best:.3f} " + (" ".join(f"r{n}={v:.3f}" for n, v in per.items()) + " " if a.curriculum else "")
           + f"time={time.time() - t0:.0f}s", flush=True)
 

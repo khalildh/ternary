@@ -7,4 +7,4 @@ step  5000 | loss 0.6907 | recall 8:1.000 16:0.989 32:0.879 64:0.821 128:0.720 2
 step  6000 | loss 0.6640 | recall 8:1.000 16:0.992 32:0.882 64:0.833 128:0.735 256:0.600 | 983s
 step  7000 | loss 0.6054 | recall 8:1.000 16:0.992 32:0.889 64:0.841 128:0.745 256:0.613 | 1133s
 step  8000 | loss 0.6388 | recall 8:1.000 16:0.992 32:0.891 64:0.841 128:0.749 256:0.618 | 1282s
-RESULT mixers=tripos chunk=32 pairs=256 fused=1 T=272 tern=0 seed=0 params=114660 recall=0.618 best=0.618 r8=1.000 r16=0.992 r32=0.891 r64=0.841 r128=0.749 r256=0.618 time=1282s
+RESULT mixers=tripos chunk=32 score=keys pairs=256 fused=1 T=272 tern=0 seed=0 params=114660 recall=0.618 best=0.618 r8=1.000 r16=0.992 r32=0.891 r64=0.841 r128=0.749 r256=0.618 time=1282s
