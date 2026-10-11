@@ -34,6 +34,8 @@ let FK = CFG[4]
 let MIX_TERN = CFG[5] == 1
 let FFN_TERN = CFG[6] == 1
 let THRESH = load_tensor(MP + "#thresh", "float32", 1)[0]
+let LEVELS = 1                             # code levels per sign (1: ternary; 4: two balanced trits, -4..4)
+if len(CFG) > 7 { LEVELS = CFG[7] }
 let DH = D / H
 let SQRT_D = sqrt(float(D))
 
@@ -86,14 +88,15 @@ fn rmsnorm(x: tensor[float32, 1], g: tensor[float32, 1]) -> tensor[float32, 1] {
     return x * (1.0 / sqrt(ms + 0.00001)) * g
 }
 
-# One code (train_memory.py sparse_ternary with THRESH, else l2norm): ternary keeps the signs where
-# |a| > THRESH * rms(a), scaled to unit norm; float codes are a / |a|.
+# One code (train_memory.py sparse_ternary with THRESH, else l2norm): sign(a) times the number of levels
+# i = 1..LEVELS with |a| > i · THRESH · rms(a) (LEVELS = 1: ternary), scaled to unit norm; float codes are a / |a|.
 fn code(a: tensor[float32, 1], tern) -> tensor[float32, 1] {
     if tern {
         let rms = sqrt(tsum(a * a) / float(len(a)) + 0.000000000001)
-        let m = cast(gt(abs(a), THRESH * rms), "float32")
-        let n = tsum(m)
-        return m * sign(a) * (1.0 / sqrt(max(n, 1.0)))
+        let m = zeros("float32", [len(a)])
+        for i in 1..LEVELS + 1 { m = m + cast(gt(abs(a), float(i) * THRESH * rms), "float32") }
+        let t = m * sign(a)
+        return t * (1.0 / sqrt(max(tsum(t * t), 1.0)))
     }
     return a * (1.0 / sqrt(tsum(a * a) + 0.000001))
 }
@@ -122,6 +125,7 @@ let QS = 1.0
 for _ in 0..INT_F { QS = QS * 2.0 }
 if INT_F > 0 {
     if MIX_TERN == false | FFN_TERN == false { panic("TRIADIC_INT needs a model with ternary codes (tri-tern)") }
+    if LEVELS != 1 { panic("TRIADIC_INT here takes ternary codes (code levels 1); examples/triadic_lm_int.tern takes any") }
 }
 let CTR = [0]          # the cast_sr counter: one stream for the whole run
 let SEED = 11

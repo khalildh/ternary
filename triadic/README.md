@@ -614,6 +614,36 @@ without the embedding.
 - The triadic FFN is level with or slightly ahead of the MLP (with delta mixing).
 - The all-triadic model: 0.2 behind the transformer with float codes, 0.38 with ternary codes (ternary −0.18).
 
+## 25. Scaling to 10M tokens, and two-trit codes (`--code-levels 4`)
+
+10M tokens (4883 steps), otherwise as section 24, seed 0 (`results/scale_10m.txt`):
+
+| model | 2M | 10M | gap to the transformer at 10M |
+|---|---|---|---|
+| attention + MLP (transformer) | 2.78 | **2.107** | — |
+| delta + triadic FFN | 2.89 | 2.187 | +0.08 (2M: +0.11) |
+| all-triadic, float codes | 2.98 | 2.293 | +0.19 (2M: +0.20) |
+| all-triadic, ternary codes | 3.16 | 2.644 | +0.54 (2M: +0.38) |
+| **all-triadic, two-trit codes (−4..4)** | 2.99 | **2.374** | **+0.27** |
+
+The float-code memories keep pace with the transformer; ternary codes fall further behind with training.
+Diagnosis at 2M (`results/ternary_diag_2m.txt`): annealing over half the run instead of all is worse (3.21);
+larger codes help a little (3.11, +40% params); ternary codes cost about the same in the mixing layer and the
+FFN (3.01 / 3.02 alone, 3.09 together); a lower threshold (k = 0.5) 3.09. The coarseness is the cost: **codes
+of two balanced trits** (sign · the number of thresholds k, 2k, 3k, 4k passed: −4..4, `--code-levels 4`,
+k = 0.5) match float codes at 2M (2.99) and recover most of the gap at 10M (2.374 vs ternary 2.644).
+
+In tern (`export_lm` records the levels; `triadic_lm.tern` and `triadic_lm_int.tern` take them, the integer
+model with the exact test a² · n · 256 > i² · 256k² · Σ a² and integer pair weights up to 16):
+
+- float: 20/20 greedy tokens equal to MLX, logits within 9.5e-6;
+- **integer only: held-out loss 2.5424 vs float 2.5431**: no measurable cost;
+- text: "Once upon a time, there was a little girl named Lily. >>> She loved to play with her toys. One day,
+  she found a big box in her room. She wanted to open it, but she was too small. Lily asked her mom, "Can";
+- teaching (η 0.1, 3 writes): story loss 4.47 → 0.68, held-out 2.543 → 2.549; "…a purple dragon named" >>>
+  "Bobo. Bobo loved to play with his friends." before, "Rib lived in a castle made of ice. Every day, Rib was
+  very kind." after (the name's first sub-token is the part not learned).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.

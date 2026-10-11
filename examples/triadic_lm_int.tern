@@ -9,8 +9,8 @@
 #   cubes (mixing layers, FFN)         int32 Q16 triadic memories: reads take_wsum over the ternary codes'
 #                                      active pairs, writes scatter_wadd of rshr_sr-rounded updates
 #   RMSNorm                            x · g / isqrt(mean x² + eps), integer division
-#   ternary codes                      sign(a) where a² · n > Σ a² (|a| > rms(a), THRESH = 1), exact
-#   code scales                        1 / sqrt(na · nb) in Q16 via isqrt
+#   codes                              sign(a) · #levels with a² · n · 256 > i² · THRESH² · 256 · Σ a², exact
+#   code scales                        1 / sqrt(Σ a² · Σ b²) in Q16 via isqrt
 #   sigmoid                            from iexp (Q16 -> Q30, the integer spec's exponential)
 #
 #   usage: triadic_lm_int dir [n_new]                  greedy generation from dir/prompt.npy: writes
@@ -35,7 +35,11 @@ let H = CFG[2]
 let DK = CFG[3]
 let FK = CFG[4]
 if CFG[5] != 1 | CFG[6] != 1 { panic("triadic_lm_int needs a model with ternary codes (tri-tern)") }
-if load_tensor(MP + "#thresh", "float32", 1)[0] != 1.0 { panic("triadic_lm_int needs THRESH = 1") }
+let THR = load_tensor(MP + "#thresh", "float32", 1)[0]
+let T8 = int(THR * THR * 256.0)            # THRESH² in 1/256 (the integer code test below)
+if float(T8) != THR * THR * 256.0 { panic("triadic_lm_int needs THRESH² a multiple of 1/256 (e.g. 1, 0.5)") }
+let LEVELS = 1
+if len(CFG) > 7 { LEVELS = CFG[7] }
 let DH = D / H
 let ONE = 65536
 let EPS32 = 42950                          # 1e-5 in Q32 (RMSNorm epsilon)
@@ -95,14 +99,18 @@ fn rmsnorm(x: tensor[int64, 1], g: tensor[int64, 1]) -> tensor[int64, 1] {
     return (x * g) / isqrt1(ms + EPS32)                         # Q32 / Q16 = Q16
 }
 
-# A ternary code of a Q16 vector: trits (int64 -1 / 0 / 1) where a² · n > Σ a².
+# A code of a Q16 vector: sign(a) times the number of levels i = 1..LEVELS with |a| > i · THRESH · rms(a), tested
+# exactly as a² · n · 256 > i² · T8 · Σ a² (LEVELS = 1: trits -1 / 0 / 1; 4: two balanced trits, -4..4).
 fn code(a: tensor[int64, 1]) -> tensor[int64, 1] {
-    let m = cast(gt(a * a * len(a), tsum(a * a)), "int64")
+    let lhs = a * a * (len(a) * 256)
+    let ss = tsum(a * a)
+    let m = zeros("int64", [len(a)])
+    for i in 1..LEVELS + 1 { m = m + cast(gt(lhs, i * i * T8 * ss), "int64") }
     return m * sign(a)
 }
 
-# Active pairs of two trit codes: cube rows i·n + j, weights sign_i·sign_j as (1, K), and the code scale
-# 1 / sqrt(na · nb) in Q16.
+# Active pairs of two codes: cube rows i·n + j, weights a_i·b_j as (1, K), and the code scale
+# 1 / sqrt(Σ a² · Σ b²) in Q16 (the unit-norm codes' product).
 type Pairs = { idx: tensor[int64, 2], w: tensor[int64, 2], k: int, s16: int }
 fn pairs(a: tensor[int64, 1], b: tensor[int64, 1]) -> Pairs {
     let av = to_ints(a)
@@ -112,12 +120,10 @@ fn pairs(a: tensor[int64, 1], b: tensor[int64, 1]) -> Pairs {
     let w = []
     let na = 0
     let nb = 0
-    for j in 0..n {
-        if bv[j] != 0 { nb = nb + 1 }
-    }
+    for j in 0..n { nb = nb + bv[j] * bv[j] }
     for i in 0..len(av) {
         if av[i] != 0 {
-            na = na + 1
+            na = na + av[i] * av[i]
             for j in 0..n {
                 if bv[j] != 0 {
                     push(idx, i * n + j)

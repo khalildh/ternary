@@ -2,3 +2,4 @@ RESULT mixer=attn ffn=mlp token_codes= params=3.34M peak=0.82GB seed=0 tern_p=8 
 RESULT mixer=delta ffn=tri token_codes= params=3.46M peak=0.76GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=10000384 val=2.1865 time=128s
 RESULT mixer=tri ffn=tri token_codes=all-embed params=4.77M peak=1.31GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=10000384 val=2.2932 time=199s
 RESULT mixer=tri-tern ffn=tri-tern token_codes=all-embed params=4.77M peak=1.30GB seed=0 tern_p=8 thresh=1.0 anneal=1.0 lr=0.001 tokens=10000384 val=2.6440 time=194s
+RESULT levels=4 mixer=tri-tern ffn=tri-tern token_codes=all-embed params=4.77M peak=1.30GB seed=0 tern_p=8 thresh=0.5 anneal=1.0 lr=0.001 tokens=10000384 val=2.3737 time=190s

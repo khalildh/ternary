@@ -32,6 +32,7 @@ def l2norm(x):
 
 
 C_INIT = 1.0   # scale of the triadic FFN cube at init (0: the layer starts as a no-op)
+LEVELS = 1     # code levels per sign with THRESH: 1 = ternary (-1, 0, 1); L: sign · #{i <= L : |x| > i·THRESH·rms}
 THRESH = 0.0   # > 0: ternarize by threshold (|x| > THRESH · rms(x)) instead of top-p
 
 
@@ -42,7 +43,7 @@ def sparse_ternary(x, p, alpha=1.0):
     a = mx.abs(x)
     if THRESH > 0:
         rms = mx.sqrt(mx.mean(x * x, axis=-1, keepdims=True) + 1e-12)
-        t = mx.where(a > THRESH * rms, mx.sign(x), 0.0)
+        t = mx.sign(x) * sum((a > (i + 1) * THRESH * rms).astype(x.dtype) for i in range(LEVELS))
         hard = t / mx.sqrt(mx.maximum(mx.sum(t * t, axis=-1, keepdims=True), 1.0))
     else:
         thr = mx.sort(a, axis=-1)[..., -p:-p + 1]
@@ -264,6 +265,7 @@ def main():
     ap.add_argument("--mem-gb", type=float, default=4.0, help="hard cap on MLX memory")
     ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
     ap.add_argument("--thresh", type=float, default=0.0, help="ternarize by |x| > k·rms(x) instead of top-p")
+    ap.add_argument("--code-levels", type=int, default=1, help="code levels per sign (1: ternary; 4: two balanced trits, -4..4)")
     ap.add_argument("--anneal", type=float, default=0.0, help="fraction of training to blend ternary codes in")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--seq-len", type=int, default=256)
@@ -273,8 +275,8 @@ def main():
     ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     a = ap.parse_args()
-    global THRESH, C_INIT, CHUNK
-    THRESH, C_INIT, CHUNK = a.thresh, a.ffn_c_init, a.chunk
+    global THRESH, C_INIT, CHUNK, LEVELS
+    THRESH, C_INIT, CHUNK, LEVELS = a.thresh, a.ffn_c_init, a.chunk, a.code_levels
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
@@ -313,7 +315,7 @@ def main():
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} ffn={a.ffn} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
     if a.save:
