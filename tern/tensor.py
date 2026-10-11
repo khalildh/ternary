@@ -768,7 +768,7 @@ def take_wsum(table, idx, w):
     """Weighted sums of gathered rows: out[b] = sum_k w[b, k] * table[idx[b, k]], an int64 (B, n) tensor
     (exact, wrapping). The sparse read of a triadic memory: take() and a product without the copy."""
     i, wv = _wsum_args("take_wsum", table, idx, w)
-    rows = table.a.astype(I64)[i]                                   # (B, K, n)
+    rows = table.a[i].astype(I64)                                   # (B, K, n): only the gathered rows
     with np.errstate(over="ignore"):
         out = (wv[:, :, None] * rows).sum(axis=1, dtype=I64)
     return _fresh(out.reshape(i.shape[0], table.a.shape[1]), "int64")
@@ -786,11 +786,16 @@ def scatter_wadd(t, idx, w, src):
     if tuple(src.a.shape) != want:
         raise TernError(f"scatter_wadd(): src has shape {_fmt_shape(src.a.shape)}, expected {_fmt_shape(want)} "
                         f"(rows of idx, columns of t)")
-    acc = t.a.astype(I64)
+    # Only the touched rows are widened, summed and saturated (the others are already in range): a sparse write
+    # into a large table costs its rows, not the table.
+    out = np.array(t.a, copy=True, order="C")
+    touched, at = np.unique(i.reshape(-1), return_inverse=True)
+    acc = out[touched].astype(I64)
     with np.errstate(over="ignore"):
         contrib = wv[:, :, None] * src.a.astype(I64)[:, None, :]      # (B, K, n)
-        np.add.at(acc, i.reshape(-1), contrib.reshape(-1, want[1]))
-    return _fresh(_sat(acc, t.dtype), t.dtype)
+        np.add.at(acc, at.reshape(-1), contrib.reshape(-1, want[1]))
+    out[touched] = _sat(acc, t.dtype)
+    return _fresh(out, t.dtype)
 
 
 def topk(t, k):

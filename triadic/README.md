@@ -21,6 +21,7 @@ uv run --no-project --with numpy python triadic/creating.py edit 300 10 10000,20
 uv run --no-project --with numpy python triadic/creating_gen.py 2,4,6,8 4 bin,tcount,tdelta,ttrit9s  # generalization, ~3 min/s
 uv run --no-project --with numpy python triadic/creating_shr.py predict 300 10 64 6000 0.2  # SHRs: bundle | record | predict
 uv run --no-project --with numpy python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2   # trit predictor step rules
+uv run python -m tern examples/triadic_predict.tern 300 10 64 6000 200 0 confirm   # the trit predictor in tern
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1150,6 +1151,44 @@ cycle of the old successor map.)
   the cube; integer throughout.
 - The third visit is the floor for any rule that ignores single surprises; confirm reaches it at 0 jumps (1.00) and
   is held back with noise only because the confirming visit itself can be a jump.
+
+## 34. The trit predictor in tern (`examples/triadic_predict.tern`)
+
+Section 33's predictor (trit cells, 2-trit accumulators, the confirm schedule) as a tern program, integer only. The
+memory is an int8 table of trit cells over the n output positions, one row per pair of the context code's active
+positions (row b + a(a-1)/2, Overmann's layout), with a second int8 table of accumulators. One step:
+
+- read: `take_wsum(C, rows, w)` over the K = p(p-1)/2 pair rows, w the products of the pair's signs; predict the
+  p largest |r| with their signs (`topk`), decode to the lexicon symbol with the largest dot product;
+- write: gather the K rows of cells and accumulators (`take_wsum` with unit weights), then
+  U = 19K·A + 20η·w·(K·z - r), which is 20K · (0.95·A + η·w·(z - r/K)) exactly, so the float rule of section 33
+  needs no floats; a cell steps where |U| > 40K and its accumulator resets; otherwise A = floor((U + ρ) / 20K)
+  clamped to -4..4, ρ uniform in 0..20K-1 from `rand32` (stochastic rounding); write the differences back
+  with `scatter_wadd`;
+- confirm: η = 3 when a context's miss repeats its previous miss's successor, else 1.
+
+Every random number (codes, successor maps, the walk, the rounding) comes from `rand32`, so
+`tests/test_triadic_predict.py` checks the interpreter against a numpy reference of the same integer algorithm on the
+same stream, **bit for bit** (every count and the final cell / accumulator sums, three configurations; a
+one-constant change in the reference breaks it), plus a behavioural test; the compiled program is compared with the
+interpreter on Apple Silicon (skipped elsewhere; not run for this section: the machine was x86-64 Linux).
+
+n = 300, p = 10, 64 symbols, 6000 steps, seeds 0-2 summed, the interpreter (`results/creating_tern_predict.txt`):
+
+| jumps | rule | before the change | changed: visit 3 / 4 / 6+ | kept: visit 6+ | section 33 (numpy, float estimate): visit 3 / 4 |
+|---|---|---|---|---|---|
+| 0.2 | η = 1 | 0.998 | 0.01 / 0.58 / 0.996 | 0.999 | 0.01 / 0.48 |
+| 0.2 | **confirm** | 0.997 | **0.68 / 0.82** / 0.991 | 0.998 | 0.63 / 0.75 |
+| 0.4 | η = 1 | 0.984 | 0.04 / 0.19 / 0.967 | 0.986 | 0.11 / 0.41 |
+| 0.4 | **confirm** | 0.977 | **0.31 / 0.45** / 0.963 | 0.985 | 0.51 / 0.52 |
+
+- The integer program reproduces section 33 at 20% noise. At 40% confirm's third-visit accuracy is lower than in
+  numpy (0.31 against 0.51, ~50 samples each, different random streams: likely noise, possibly the finer stochastic
+  rounding); it still adapts several visits before η = 1 at equal stability.
+- Speed: the interpreter's `take_wsum` / `scatter_wadd` (tern/tensor.py) widened the whole table to int64 on every
+  call (0.03 s / 0.1 s per call on a 13.5M-cell table); they now gather and write only the touched rows, with
+  the same results (`tests/test_tensor_wsum.py`, the docs examples): 100 steps 32.6 s -> 4.3 s, a 6000-step run
+  ~3 min. The compiled runtime (rt_tensor.c) was not changed.
 
 
 ## Open

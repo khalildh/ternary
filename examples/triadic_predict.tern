@@ -1,0 +1,198 @@
+# Overmann's predictor (creating-intelligence, `predictor`: context = the current symbol, target = the next) on a
+# dyadic memory with trit cells, learning from its prediction error with the latent-free trit rule and the confirm
+# schedule of triadic/README.md section 33. Integer only.
+#
+# Memory: every pair (a > b) of a context code's p active positions addresses row b + a(a-1)/2 of C, an int8 table
+# of trit cells (-1, 0, +1) over the n output positions; A holds a 2-trit accumulator (-4..4) per cell.
+#   read      r = Σ_pairs w · C[row]  (w = the product of the pair's two signs), K = p(p-1)/2 pairs
+#   predict   the p largest |r| with their signs, decoded to the lexicon symbol with the largest dot product
+#   write     U = 19K·A + 20η·w·(K·z - r)   (= 20K · (0.95·A + η·w·(z - r/K)), exactly)
+#             a cell steps by one where |U| > 40K, its accumulator resets; else A = floor(U/20K + rand), in -4..4
+#   confirm   η = 1, or 3 when this context's miss repeats the successor of its previous miss
+# The sequence: a fixed successor for each symbol, half of them changed half way; with probability jump/1000 the
+# next symbol is random instead (not scored). Every random number comes from rand32, so a numpy reference
+# (tests/test_triadic_predict.py) reproduces the run exactly.
+#
+#   uv run python -m tern examples/triadic_predict.tern 300 10 64 6000 200 0 confirm
+#   args: n p L steps jump-per-mille seed rule (confirm | eta1 | eta3)
+
+let a = args()
+let n = parse_int(a[0])
+let p = parse_int(a[1])
+let L = parse_int(a[2])
+let steps = parse_int(a[3])
+let jump = parse_int(a[4])
+let seed = parse_int(a[5])
+let rule = a[6]
+let K = p * (p - 1) / 2
+let S = 20 * K                                            # the accumulator's fixed-point scale
+
+# x mod m of every element (rand32 values are >= 0)
+fn tmod(x: tensor[int64, 2], m) -> tensor[int64, 2] { return x - floordiv(x, m) * m }
+
+# A random p-of-n code with signs, as a dense list of -1 / 0 / +1.
+fn rand_code(n, p, seed, ctr) {
+    let score = rand32([n], seed, 2 * ctr)
+    let sgn = rand32([n], seed, 2 * ctr + 1)
+    let l = []
+    for _ in 0..n { push(l, 0) }
+    for _ in 0..p {
+        let i = targmax(score)
+        if sgn[i] < 2147483648 { l[i] = 1 } else { l[i] = -1 }
+        score[i] = -1
+    }
+    return l
+}
+
+# A random permutation of 0..m-1: indices in decreasing order of random keys.
+fn rand_perm(m, seed, ctr) {
+    let key = rand32([m], seed, ctr)
+    let out = []
+    for _ in 0..m {
+        let i = targmax(key)
+        push(out, i)
+        key[i] = -1
+    }
+    return out
+}
+
+# The lexicon and, per symbol, its pair rows and weights: (K, 1) columns for gathering / writing the K rows, and
+# (1, K) rows for the weighted read.
+let codes = []
+let idxcol = []
+let idxrow = []
+let wcol = []
+let wrow = []
+for s in 0..L {
+    let c = rand_code(n, p, seed, s)
+    push(codes, c)
+    let ps = []
+    let sg = []
+    for i in 0..n {
+        if c[i] != 0 {
+            push(ps, i)
+            push(sg, c[i])
+        }
+    }
+    let rows = []
+    let ws = []
+    for j in 1..p {
+        for i in 0..j {
+            push(rows, ps[i] + ps[j] * (ps[j] - 1) / 2)
+            push(ws, sg[i] * sg[j])
+        }
+    }
+    let ri = tensor(rows, "int64")
+    let wi = tensor(ws, "int64")
+    push(idxcol, reshape(ri, [K, 1]))
+    push(idxrow, reshape(ri, [1, K]))
+    push(wcol, reshape(wi, [K, 1]))
+    push(wrow, reshape(wi, [1, K]))
+}
+let lex = tensor(codes, "int64")                          # (L, n)
+let ones = zeros("int64", [K, 1]) + 1
+
+# Successors: f1 a random permutation; f2 = f1 with the successors of L/2 symbols permuted among themselves.
+let f1 = rand_perm(L, seed, 1000)
+let f2 = []
+for s in 0..L { push(f2, f1[s]) }
+let pick = rand_perm(L, seed, 1001)
+let sub = rand_perm(L / 2, seed, 1002)
+for k in 0..L / 2 { f2[pick[k]] = f1[pick[sub[k]]] }
+
+let R = n * (n - 1) / 2
+let C = zeros("int8", [R, n])
+let A = zeros("int8", [R, n])
+
+# Scores: before the change (last 500 steps), and by visit number after it (1..5, 6 = later), changed / kept.
+let V = 6
+let hit_before = 0
+let n_before = 0
+let hc = []
+let nc = []
+let hk = []
+let nk = []
+for _ in 0..V {
+    push(hc, 0); push(nc, 0); push(hk, 0); push(nk, 0)
+}
+let visits = []
+let lastmiss = []
+for _ in 0..L {
+    push(visits, 0); push(lastmiss, -1)
+}
+
+let half = steps / 2
+let cur = 0
+let total_hits = 0
+for t in 0..steps {
+    let jumped = tmod(reshape(rand32([1], seed, 2000000 + t), [1, 1]), 1000)[0][0] < jump
+    let nxt = 0
+    if jumped {
+        nxt = tmod(reshape(rand32([1], seed, 3000000 + t), [1, 1]), L)[0][0]
+    } else {
+        if t < half { nxt = f1[cur] } else { nxt = f2[cur] }
+    }
+    let after = t >= half
+    if after { visits[cur] = visits[cur] + 1 }
+
+    # predict
+    let r = take_wsum(C, idxrow[cur], wrow[cur])          # (1, n)
+    let top = topk(abs(r), p)                             # (1, p)
+    let sg = sign(take(reshape(r, [n]), reshape(top, [p])))
+    let y = scatter_add(zeros("int64", [n]), reshape(top, [p]), sg)
+    let hit = false
+    if tsum(abs(y)) > 0 {
+        hit = targmax(reshape(lex @ reshape(y, [n, 1]), [L])) == nxt
+    }
+    if hit { total_hits = total_hits + 1 }
+    if -jumped {
+        if after {
+            let k = min(visits[cur], V) - 1
+            if f1[cur] != f2[cur] {
+                nc[k] = nc[k] + 1
+                if hit { hc[k] = hc[k] + 1 }
+            } else {
+                nk[k] = nk[k] + 1
+                if hit { hk[k] = hk[k] + 1 }
+            }
+        } else {
+            if t >= half - 500 {
+                n_before = n_before + 1
+                if hit { hit_before = hit_before + 1 }
+            }
+        }
+    }
+
+    # learn: the trit rule on the K rows of this context
+    let eta = 1
+    if rule == "eta3" { eta = 3 }
+    if rule == "confirm" {
+        if (-hit) & (lastmiss[cur] == nxt) { eta = 3 }
+        if hit { lastmiss[cur] = -1 } else { lastmiss[cur] = nxt }
+    }
+    let z = reshape(lex[nxt], [1, n])
+    let e = z * K - r                                     # K·z - r, (1, n)
+    let Wo = take_wsum(C, idxcol[cur], ones)              # (K, n) the cells
+    let Ao = take_wsum(A, idxcol[cur], ones)
+    let U = Ao * (19 * K) + wcol[cur] * e * (20 * eta)
+    let Wn = clamp(Wo + cast(gt(U, 2 * S), "int64") - cast(lt(U, -2 * S), "int64"), -1, 1)
+    let U2 = where(ne(Wn, Wo), 0, U)
+    let An = clamp(floordiv(U2 + tmod(rand32([K, n], seed, 4000000 + t), S), S), -4, 4)
+    C = scatter_wadd(C, idxcol[cur], ones, Wn - Wo)
+    A = scatter_wadd(A, idxcol[cur], ones, An - Ao)
+    cur = nxt
+}
+
+print(format("n {} p {} symbols {} steps {} jumps {}/1000 seed {} rule {}", n, p, L, steps, jump, seed, rule))
+print(format("before the change: {}/{}", hit_before, n_before))
+let lc = []
+let lk = []
+for k in 0..V {
+    push(lc, format("{}/{}", hc[k], nc[k]))
+    push(lk, format("{}/{}", hk[k], nk[k]))
+}
+print("changed by visit: " + join(lc, " "))
+print("kept by visit: " + join(lk, " "))
+let C64 = cast(C, "int64")
+print(format("hits {} cells nonzero {} sum {} accumulator sum {}", total_hits, tsum(tsum(abs(C64))), tsum(tsum(C64)),
+             tsum(tsum(cast(A, "int64")))))
