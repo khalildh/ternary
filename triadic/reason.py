@@ -6,7 +6,7 @@ relations; every entity has one neighbour per relation. Training: every fact of 
 nxt[nxt[e, r1], r2] (train_id). Tests: held-out ID two-hop questions (test_id) and OOD two-hop questions,
 whose facts were only ever seen alone (test_ood). Loss and accuracy on the answer position only.
 
-Models (`--arch`):
+Models (`--arch`, or per layer with `--mixers attn,tripos --ffns mlp,tri`):
   tri    triadic mixer (delta-rule cube keyed by tokens t and t-1, train_memory.py's TriadicMemory) +
          triadic FFN ((x⊗y) · C); the mixer is computed in its exact kernel form: S starts empty, so
          read(S_t; a, b) = Σ_{s<t} (a_s·a)(b_s·b) u_s with u_s the delta-rule write of step s
@@ -93,32 +93,31 @@ def init(a, vocab, key):
     nrm = lambda shape, std=0.02: jax.random.normal(next(ks), shape) * std
     out_std = 0.02 / math.sqrt(2 * L)
     layers = []
-    for _ in range(L):
+    for mixer, ffn in zip(a.mixer_list, a.ffn_list):
         p = {"n1": jnp.ones(D), "n2": jnp.ones(D)}
-        if a.arch in ("tri", "tripos"):
-            if a.arch == "tripos":
+        if mixer in ("tri", "tripos"):
+            if mixer == "tripos":
                 p["pk"] = nrm((5, H * dk), 1.0)          # one learned position code per slot and head
             p.update(wx=nrm((D, H * dk)), wy=nrm((D, H * dk)), wqx=nrm((D, H * dk)), wqy=nrm((D, H * dk)),
-                     wv=nrm((D, D)), wb=nrm((D, H)), bb=jnp.zeros(H), on=jnp.ones(D // H), wo=nrm((D, D), out_std),
-                     fx=nrm((D, fk)), fy=nrm((D, fk)), C=nrm((fk * fk, D), out_std))
+                     wv=nrm((D, D)), wb=nrm((D, H)), bb=jnp.zeros(H), on=jnp.ones(D // H), wo=nrm((D, D), out_std))
         else:
             p.update(wq=nrm((D, D)), wk=nrm((D, D)), wv=nrm((D, D)), wo=nrm((D, D), out_std))
-            if a.arch == "attn-tri":
-                p.update(fx=nrm((D, fk)), fy=nrm((D, fk)), C=nrm((fk * fk, D), out_std))
-            else:
-                F = int(D * 8 / 3) // 32 * 32
-                p.update(w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
+        if ffn == "tri":
+            p.update(fx=nrm((D, fk)), fy=nrm((D, fk)), C=nrm((fk * fk, D), out_std))
+        else:
+            F = int(D * 8 / 3) // 32 * 32
+            p.update(w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
         layers.append(p)
     return {"emb": nrm((vocab, D)), "pos": nrm((5 if a.cot else 4, D)), "norm": jnp.ones(D), "layers": layers,
             "gate_w": jnp.zeros(D), "gate_b": jnp.zeros(()), "phi_norm": jnp.ones(D)}
 
 
-def tri_mixer(p, h, a, mix):
+def tri_mixer(p, h, a, mix, kind):
     B, T, D = h.shape
     H, dk, dh = a.heads, a.dk, D // a.heads
     prev = jnp.concatenate([jnp.zeros((B, 1, D)), h[:, :-1]], 1)
     hd = lambda z, e: z.reshape(B, T, H, e)
-    if a.arch == "tripos":   # address (content, position): both query codes from the current token
+    if kind == "tripos":     # address (content, position): both query codes from the current token
         kx = code(hd(h @ p["wx"], dk), a.tern, mix)
         ky = code(jnp.broadcast_to(p["pk"][:T].reshape(1, T, H, dk), (B, T, H, dk)), a.tern, mix)
         qx, qy = code(hd(h @ p["wqx"], dk), a.tern, mix), code(hd(h @ p["wqy"], dk), a.tern, mix)
@@ -163,6 +162,15 @@ def mlp(p, h):
     return (jax.nn.silu(h @ p["w1"]) * (h @ p["w3"])) @ p["w2"]
 
 
+def resolve_layers(a):
+    """Per-layer mixer and FFN lists from --arch, overridden by --mixers / --ffns."""
+    mixer, ffn = {"tri": ("tri", "tri"), "tripos": ("tripos", "tri"), "attn": ("attn", "mlp"),
+                  "attn-tri": ("attn", "tri")}[a.arch]
+    a.mixer_list = a.mixers.split(",") if a.mixers else [mixer] * a.layers
+    a.ffn_list = a.ffns.split(",") if a.ffns else [ffn] * a.layers
+    assert len(a.mixer_list) == len(a.ffn_list) == a.layers, "--mixers / --ffns need one entry per layer"
+
+
 def forward(params, tok, a, mix, loops=None):
     """Logits at every position after each loop (list), so a loop's own readout can be inspected."""
     W = params["emb"]
@@ -170,11 +178,11 @@ def forward(params, tok, a, mix, loops=None):
     outs = []
     K = loops or a.loops
     for k in range(K):
-        for p in params["layers"]:
+        for p, mixer, ffn in zip(params["layers"], a.mixer_list, a.ffn_list):
             h = rmsnorm(x, p["n1"])
-            x = x + (tri_mixer(p, h, a, mix) if a.arch in ("tri", "tripos") else attn(p, h, a))
+            x = x + (tri_mixer(p, h, a, mix, mixer) if mixer in ("tri", "tripos") else attn(p, h, a))
             h = rmsnorm(x, p["n2"])
-            x = x + (mlp(p, h) if a.arch == "attn" else tri_ffn(p, h, a, mix))
+            x = x + (tri_ffn(p, h, a, mix) if ffn == "tri" else mlp(p, h))
         logits = rmsnorm(x, params["norm"]) @ W.T
         outs.append(logits)
         if k < K - 1 and a.phi != "none":                                          # DiscoLoop's Φ
@@ -211,7 +219,11 @@ def main():
     ap.add_argument("--wd", type=float, default=0.1)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
+    ap.add_argument("--ffns", help="per-layer FFNs, e.g. mlp,tri (overrides --arch)")
+    ap.add_argument("--save", help="pickle the trained parameters and arguments to this file")
     a = ap.parse_args()
+    resolve_layers(a)
 
     rng = np.random.default_rng(a.seed)
     data, vocab = make_data(a, rng)
@@ -255,7 +267,7 @@ def main():
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
-    tag = (f"arch={a.arch} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} "
+    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} "
            f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
@@ -273,6 +285,10 @@ def main():
                   flush=True)
     print(f"RESULT {tag} params={n_params} atom={r['train_atom'][-1]:.3f} train_id={r['train_id'][-1]:.3f} "
           f"test_id={r['test_id'][-1]:.3f} test_ood={r['test_ood'][-1]:.3f} time={time.time() - t0:.0f}s", flush=True)
+    if a.save:
+        import pickle
+        with open(a.save, "wb") as f:
+            pickle.dump({"params": jax.tree_util.tree_map(np.asarray, params), "args": vars(a)}, f)
 
 
 if __name__ == "__main__":
