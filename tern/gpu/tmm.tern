@@ -1,0 +1,322 @@
+# Exact integer matrix products of tensor `@` (tern/rt_tensor.c t_matmul_gpu) on the Apple GPU's float
+# matrix units, bit-identical to the CPU's int64 sums (wrapping modulo 2^64): tern/metal/tmm.metal written as
+# tern gpu kernels (docs/LANGUAGE.md §32). Compiled to tern/metal/tmm_tern.metal by
+# `uv run python -m tern.gpuk_msl tern/gpu/tmm.tern -o tern/metal/tmm_tern.metal`; tern/rt_metal.m uses them
+# in place of the hand-written ones (TERN_GPU_KERNELS=metal: the hand-written ones).
+#
+#   C[z][m][n] = sum_k A(z, m, k) B(z, k, n)          int64 out, dense (z: batch)
+#   A(z, m, k) = A[offA(z) + m sam + k sak], B(z, k, n) = B[offB(z) + k sbk + n sbn]
+#
+# A and B are int8 or int64, with any strides. Each int64 operand is split into pieces v = sum_i p_i 2^(w i),
+# the lower pieces unsigned w-bit, the top one signed; w = 13 against an int8 operand and 12 / 8 (A / B)
+# when both are int64, so every product of two pieces is below 2^20 and a sum of 16 of them below 2^24:
+# exact in float in any order (the simulation checks it). The products of the pieces are summed per K slice
+# of 16 on the 8 x 8 simdgroup matrices, spilled through threadgroup memory and added, shifted by
+# w_a i + w_b j, into int64 accumulators (int8 x int8: one piece each, spilled every 64 slices). The pieces
+# needed are taken per threadgroup and slice from the magnitudes actually loaded. 64 x 64 output tiles per
+# threadgroup of 256 threads (8 simdgroups of 16 x 32); the grid's z covers batches x K splits (tmm_sum adds
+# the split partials). The kernels are one per operand dtype pair (tmm_8_8, tmm_8_64, tmm_64_8, tmm_64_64).
+
+# piece i of v (w bits; the top piece np - 1 keeps the sign)
+gpu fn piece(v: int64, i: uint32, np: uint32, w: uint32) -> float32 {
+    let s = bit_shr(v, w * i)
+    if i + 1 < np { return float32(bit_and(s, bit_shl(int64(1), w) - 1)) }
+    return float32(s)
+}
+
+gpu fn pieces(bits: uint32, w: uint32) -> uint32 { return max(1, floordiv(bits + w, w)) }
+
+gpu fn pick(d: uint32, a: uint64, b: uint64, c: uint64, e: uint64) -> uint64 {
+    return select(d == 0, a, select(d == 1, b, select(d == 2, c, e)))
+}
+
+# the element offset of this threadgroup's batch in an operand with batch strides s0..s3
+gpu fn batch_off(nb: uint32, h0: uint64, h1: uint64, h2: uint64, h3: uint64, s0: uint64, s1: uint64, s2: uint64,
+                 s3: uint64, splits: uint32) -> uint64 {
+    let rest = floordiv(group_id(2), splits)
+    let off = uint64(0)
+    let d = nb
+    while d > 0 {
+        d = d - 1
+        let sh = uint32(pick(d, h0, h1, h2, h3))
+        off = off + uint64(floormod(rest, sh)) * pick(d, s0, s1, s2, s3)
+        rest = floordiv(rest, sh)
+    }
+    return off
+}
+
+gpu fn bits64(v: int64) -> uint64 { return uint64(bit_xor(v, bit_shr(v, 63))) }
+
+# the largest magnitude bit length in the threadgroup of the values ma (per thread), via red[base ..]
+gpu fn tg_bits(ma: uint64, red: shared[uint32], base: uint32) -> uint32 {
+    let b = simd_max(uint32(64 - clz(ma)))
+    if lane_id() == 0 { red[base + simd_id()] = b }
+    barrier()
+    let r: uint32 = 0
+    for s in uint32(0)..8 { r = max(r, red[base + s]) }
+    return r
+}
+
+# the A tile (64 x 16, As[mm][kk]) and the B tile (16 x 64, Bs[kk][nn]) of slice k0, piece p of np
+gpu fn a_index(e: uint32, kfast: logic) -> uint32 { return select(kfast, floormod(e, 16), floordiv(e, 64)) }
+gpu fn a_row(e: uint32, kfast: logic) -> uint32 { return select(kfast, floordiv(e, 16), floormod(e, 64)) }
+
+gpu fn load_a8(A: buf[int8], ao: uint64, As: shared[float32], k0: uint32, ke: uint32, M: uint32, sam: uint64,
+               sak: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = a_index(e, sak == 1)
+        let mm = a_row(e, sak == 1)
+        let v = float32(0.0)
+        if group_id(1) * 64 + mm < M & k0 + kk < ke {
+            v = float32(A[ao + uint64(group_id(1) * 64 + mm) * sam + uint64(k0 + kk) * sak])
+        }
+        As[mm * 16 + kk] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_a64(A: buf[int64], ao: uint64, As: shared[float32], k0: uint32, ke: uint32, M: uint32, sam: uint64,
+                sak: uint64, p: uint32, np: uint32, w: uint32) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = a_index(e, sak == 1)
+        let mm = a_row(e, sak == 1)
+        let v = int64(0)
+        if group_id(1) * 64 + mm < M & k0 + kk < ke { v = A[ao + uint64(group_id(1) * 64 + mm) * sam + uint64(k0 + kk) * sak] }
+        As[mm * 16 + kk] = piece(v, p, np, w)
+        e = e + 256
+    }
+}
+
+gpu fn bits_a64(A: buf[int64], ao: uint64, k0: uint32, ke: uint32, M: uint32, sam: uint64, sak: uint64) -> uint64 {
+    let e = local_index()
+    let ma = uint64(0)
+    while e < 1024 {
+        let kk = a_index(e, sak == 1)
+        let mm = a_row(e, sak == 1)
+        if group_id(1) * 64 + mm < M & k0 + kk < ke {
+            ma = bit_or(ma, bits64(A[ao + uint64(group_id(1) * 64 + mm) * sam + uint64(k0 + kk) * sak]))
+        }
+        e = e + 256
+    }
+    return ma
+}
+
+gpu fn load_b8(B: buf[int8], bo: uint64, Bs: shared[float32], k0: uint32, ke: uint32, N: uint32, sbk: uint64,
+               sbn: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = a_index(e, sbk == 1)
+        let nn = a_row(e, sbk == 1)
+        let v = float32(0.0)
+        if group_id(0) * 64 + nn < N & k0 + kk < ke {
+            v = float32(B[bo + uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn])
+        }
+        Bs[kk * 64 + nn] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_b64(B: buf[int64], bo: uint64, Bs: shared[float32], k0: uint32, ke: uint32, N: uint32, sbk: uint64,
+                sbn: uint64, p: uint32, np: uint32, w: uint32) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = a_index(e, sbk == 1)
+        let nn = a_row(e, sbk == 1)
+        let v = int64(0)
+        if group_id(0) * 64 + nn < N & k0 + kk < ke { v = B[bo + uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn] }
+        Bs[kk * 64 + nn] = piece(v, p, np, w)
+        e = e + 256
+    }
+}
+
+gpu fn bits_b64(B: buf[int64], bo: uint64, k0: uint32, ke: uint32, N: uint32, sbk: uint64, sbn: uint64) -> uint64 {
+    let e = local_index()
+    let mb = uint64(0)
+    while e < 1024 {
+        let kk = a_index(e, sbk == 1)
+        let nn = a_row(e, sbk == 1)
+        if group_id(0) * 64 + nn < N & k0 + kk < ke {
+            mb = bit_or(mb, bits64(B[bo + uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn]))
+        }
+        e = e + 256
+    }
+    return mb
+}
+
+# the products of the loaded tiles into the float accumulators; with spill, added (shifted) into acc
+gpu fn tile_mma(As: shared[float32], Bs: shared[float32], F: shared[float32], cs: mats[float32], am: mats[float32],
+                bm: mats[float32], acc: local[int64], shift: uint32, spill: logic) {
+    let sg = simd_id()
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 32
+    for k8 in uint32(0)..2 {
+        for mi in uint32(0)..2 { am[mi] = mat_load(As, (sm + 8 * mi) * 16 + 8 * k8, 16) }
+        for ni in uint32(0)..4 { bm[ni] = mat_load(Bs, 8 * k8 * 64 + sn + 8 * ni, 64) }
+        for mi in uint32(0)..2 {
+            for ni in uint32(0)..4 { cs[4 * mi + ni] = mat_mma(am[mi], bm[ni], cs[4 * mi + ni]) }
+        }
+    }
+    if spill {
+        for mi in uint32(0)..2 {
+            for ni in uint32(0)..4 {
+                mat_store(cs[4 * mi + ni], F, sg * 512 + 8 * mi * 32 + 8 * ni, 32)
+                cs[4 * mi + ni] = mat_zeros()
+            }
+        }
+        simdgroup_barrier()
+        for q in uint32(0)..16 { acc[q] = acc[q] + bit_shl(int64(int32(F[sg * 512 + q * 32 + lane_id()])), shift) }
+        simdgroup_barrier()
+    }
+}
+
+gpu fn store_c(C: buf[int64], acc: local[int64], M: uint32, N: uint32) {
+    let n = group_id(0) * 64 + floormod(simd_id(), 2) * 32 + lane_id()
+    if n < N {
+        let base = uint64(group_id(2)) * uint64(M) * uint64(N)  # this batch's output, or (split) its partials
+        for q in uint32(0)..16 {
+            let m = group_id(1) * 64 + floordiv(simd_id(), 2) * 16 + q
+            if m < M { C[base + uint64(m) * uint64(N) + uint64(n)] = acc[q] }
+        }
+    }
+}
+
+gpu kernel tmm_8_8(A: buf[int8], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                   splits: uint32, nb: uint32, pad0: uint32, pad1: uint32, sam: uint64, sak: uint64, sbk: uint64,
+                   sbn: uint64, h0: uint64, h1: uint64, h2: uint64, h3: uint64, a0: uint64, a1: uint64, a2: uint64,
+                   a3: uint64, b0: uint64, b1: uint64, b2: uint64, b3: uint64) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let acc = local("int64", 16)
+    let ao = batch_off(nb, h0, h1, h2, h3, a0, a1, a2, a3, splits)
+    let bo = batch_off(nb, h0, h1, h2, h3, b0, b1, b2, b3, splits)
+    let kb = floormod(group_id(2), splits) * kc
+    let ke = min(K, kb + kc)
+    let slice: uint32 = 0
+    let k0 = kb
+    while k0 < ke {
+        load_a8(A, ao, As, k0, ke, M, sam, sak)
+        load_b8(B, bo, Bs, k0, ke, N, sbk, sbn)
+        barrier()
+        tile_mma(As, Bs, F, cs, am, bm, acc, 0, floormod(slice, 64) == 63 | k0 + 16 >= ke)  # int8 x int8: 64 slices
+        barrier()
+        k0 = k0 + 16
+        slice = slice + 1
+    }
+    store_c(C, acc, M, N)
+}
+
+gpu kernel tmm_8_64(A: buf[int8], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                    splits: uint32, nb: uint32, pad0: uint32, pad1: uint32, sam: uint64, sak: uint64, sbk: uint64,
+                    sbn: uint64, h0: uint64, h1: uint64, h2: uint64, h3: uint64, a0: uint64, a1: uint64, a2: uint64,
+                    a3: uint64, b0: uint64, b1: uint64, b2: uint64, b3: uint64) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let red = shared("uint32", 16)
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let acc = local("int64", 16)
+    let ao = batch_off(nb, h0, h1, h2, h3, a0, a1, a2, a3, splits)
+    let bo = batch_off(nb, h0, h1, h2, h3, b0, b1, b2, b3, splits)
+    let kb = floormod(group_id(2), splits) * kc
+    let ke = min(K, kb + kc)
+    let k0 = kb
+    while k0 < ke {
+        let npb = pieces(tg_bits(bits_b64(B, bo, k0, ke, N, sbk, sbn), red, 8), 13)
+        load_a8(A, ao, As, k0, ke, M, sam, sak)
+        for pb in uint32(0)..npb {
+            load_b64(B, bo, Bs, k0, ke, N, sbk, sbn, pb, npb, 13)
+            barrier()
+            if 13 * pb < 64 { tile_mma(As, Bs, F, cs, am, bm, acc, 13 * pb, true) }
+            barrier()
+        }
+        k0 = k0 + 16
+    }
+    store_c(C, acc, M, N)
+}
+
+gpu kernel tmm_64_8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                    splits: uint32, nb: uint32, pad0: uint32, pad1: uint32, sam: uint64, sak: uint64, sbk: uint64,
+                    sbn: uint64, h0: uint64, h1: uint64, h2: uint64, h3: uint64, a0: uint64, a1: uint64, a2: uint64,
+                    a3: uint64, b0: uint64, b1: uint64, b2: uint64, b3: uint64) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let red = shared("uint32", 16)
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let acc = local("int64", 16)
+    let ao = batch_off(nb, h0, h1, h2, h3, a0, a1, a2, a3, splits)
+    let bo = batch_off(nb, h0, h1, h2, h3, b0, b1, b2, b3, splits)
+    let kb = floormod(group_id(2), splits) * kc
+    let ke = min(K, kb + kc)
+    let k0 = kb
+    while k0 < ke {
+        let npa = pieces(tg_bits(bits_a64(A, ao, k0, ke, M, sam, sak), red, 0), 13)
+        for pa in uint32(0)..npa {
+            load_a64(A, ao, As, k0, ke, M, sam, sak, pa, npa, 13)
+            if pa == 0 { load_b8(B, bo, Bs, k0, ke, N, sbk, sbn) }  # (stays loaded across A's pieces)
+            barrier()
+            if 13 * pa < 64 { tile_mma(As, Bs, F, cs, am, bm, acc, 13 * pa, true) }
+            barrier()
+        }
+        k0 = k0 + 16
+    }
+    store_c(C, acc, M, N)
+}
+
+gpu kernel tmm_64_64(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                     splits: uint32, nb: uint32, pad0: uint32, pad1: uint32, sam: uint64, sak: uint64, sbk: uint64,
+                     sbn: uint64, h0: uint64, h1: uint64, h2: uint64, h3: uint64, a0: uint64, a1: uint64, a2: uint64,
+                     a3: uint64, b0: uint64, b1: uint64, b2: uint64, b3: uint64) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let red = shared("uint32", 16)
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let acc = local("int64", 16)
+    let ao = batch_off(nb, h0, h1, h2, h3, a0, a1, a2, a3, splits)
+    let bo = batch_off(nb, h0, h1, h2, h3, b0, b1, b2, b3, splits)
+    let kb = floormod(group_id(2), splits) * kc
+    let ke = min(K, kb + kc)
+    let k0 = kb
+    while k0 < ke {
+        let ma = bits_a64(A, ao, k0, ke, M, sam, sak)
+        let mb = bits_b64(B, bo, k0, ke, N, sbk, sbn)
+        let npa = pieces(tg_bits(ma, red, 0), 12)
+        let npb = pieces(tg_bits(mb, red, 8), 8)
+        for pa in uint32(0)..npa {
+            load_a64(A, ao, As, k0, ke, M, sam, sak, pa, npa, 12)
+            for pb in uint32(0)..npb {
+                if pa == 0 | npb > 1 { load_b64(B, bo, Bs, k0, ke, N, sbk, sbn, pb, npb, 8) }
+                barrier()
+                let shift = 12 * pa + 8 * pb
+                if shift < 64 { tile_mma(As, Bs, F, cs, am, bm, acc, shift, true) }  # (higher products vanish mod 2^64)
+                barrier()
+            }
+        }
+        k0 = k0 + 16
+    }
+    store_c(C, acc, M, N)
+}
+
+# C[i] = sum over the splits s of P[(z splits + s) n + i] for each batch z (int64, wrapping)
+gpu kernel tmm_sum(P: buf[int64], C: buf[int64], n: uint32, splits: uint32, batches: uint32) group [256, 1] {
+    let x = global_id(0)
+    let z = global_id(1)
+    if x >= n | z >= batches { return }
+    let base = uint64(z) * uint64(splits) * uint64(n)
+    let s = int64(0)
+    for k in uint32(0)..splits { s = s + P[base + uint64(k) * uint64(n) + uint64(x)] }
+    C[uint64(z) * uint64(n) + uint64(x)] = s
+}

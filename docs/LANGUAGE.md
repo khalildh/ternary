@@ -27,7 +27,7 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
 25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
-31 Tensors
+31 Tensors · 32 GPU kernels
 
 ---------------------------------------------------------------------------------------------
 
@@ -970,6 +970,8 @@ Body rules (checked statically, the same in both implementations):
   `tvec_dot` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
   (float literals, unsupported builtins) or when the loop starts (outside float values), with the
   same message. Results are bit-identical to the CPU, wrap included.
+- Kernels that need threadgroup memory, barriers, simdgroup reductions or the matrix units are
+  `gpu kernel`s (§32).
 - The bit builtins (`bit_and` `bit_or` `bit_xor` `bit_shl` `bit_shr`, §14) work in bodies, so
   32-bit hashes (counter-based PRNGs) are plain tern with the same bits everywhere
   (`examples/int_gpu.tern`: lowbias32; the example below).
@@ -1726,6 +1728,7 @@ print([f])
 | `TERN_TGPU_SKIP` | tests: every k-th `tgpu_*` call the GPU would take is "not done" (the tensor-op fallbacks mid-run) |
 | `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
+| `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_RUNTIME_CACHE`, `TERN_BINARY_CACHE`, `TERN_NO_BINARY_CACHE` | compiler: where compiled runtime objects / linked executables are cached; `TERN_NO_BINARY_CACHE=1` always links (tern/README.md "Build caches") |
 
@@ -2120,6 +2123,7 @@ Both implementations give identical bits for every operation (`tern/tensor.py` i
 | dtype | elements | overflow | `t[i]` gives |
 |---|---|---|---|
 | `trit` | -1 / 0 / +1 (one byte each) | saturates to [-1, 1]; `& \| rot` as on trits | trit |
+| `ptrit` | the same trits **packed** in the matmul kernels' layout (rank 1 or 2; below) | read as `trit` | trit |
 | `int8` `int16` `int32` | signed integers | **saturate** to the dtype's range | int |
 | `int64` | signed 64-bit | **wraps** (two's complement) | int (wrapped to 40 trits) |
 | `int128` | signed 128-bit, for exact wide sums (below) | **wraps** | int (wrapped to 40 trits) |
@@ -2150,7 +2154,39 @@ row (a tensor, broadcast to the row's shape).
 | `reshape(t, [a, -1])` | same elements, new shape (one -1 is inferred); a view when t is contiguous, else a copy |
 | `transpose(t)` / `transpose(t, [1, 0, 2])` | reversed / permuted axes (a view) |
 | `contiguous(t)` | a dense copy |
+| `assign(dst, src)` | writes src (a tensor of dst's dtype, broadcast to dst's shape, or a scalar of the element type) into dst **in place**; dst may be a view (unit) |
 | `take(table, idx)` | gather rows: shape `shape(idx) + shape(table)[1..]` (lookup tables, embeddings) |
+
+**Packed trits: `ptrit`.** A `tensor[ptrit, 2]` holds a trit matrix in the layout the BitLinear kernels
+read (compiled: 3 trits per byte, rows interleaved in blocks of 64; the same storage as a `trits` value), so a
+model's weights can be tensors that `@` multiplies **without repacking**: `x @ transpose(w)` and `w @ x`
+(x int8 or trit) run the table-lookup NEON kernel, `e @ w` and `transpose(w) @ e` the transposed walk, and
+with `TERN_DEVICE=gpu` / `auto` the Metal BitLinear kernels, all on the packed bytes as they are. Make one
+with `cast(t, "ptrit")` (rank 1 or 2; values saturate to trits), `zeros` / `tensor` / `load_tensor` with
+dtype `"ptrit"`, or `packed(w)`, the ptrit tensor that **shares** the storage of `w: trits` (a `load_imodel`
+weight matrix: writes through either are seen by both); `to_trits(p)` of a whole ptrit matrix is likewise its
+own storage. Indexing, slices and `transpose` are views; `p[i][j] = v`, row assignment and `assign` write
+in place. Every other operation reads a ptrit operand as a `trit` tensor (a decoded copy) and gives trit
+results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them.
+`examples/trit_update.tern` (the integer trit update on ptrit weights) and `examples/imodel_tensor.tern`
+(the integer model as tensors, loaded and saved in tern) use it.
+
+```tern
+let w = cast(tensor([[1, 0, -1, 1], [0, 1, 1, -1], [-1, -1, 0, 0]], "trit"), "ptrit")
+let x = tensor([3, 4, 5, 6], "int8")
+print(w @ x, transpose(w) @ tensor([1, 2, 3], "int8"), w[1], w[2][0])
+# expect: <tensor int64 [3]: [4, 3, -7]> <tensor int64 [4]: [-2, -1, 1, -1]> <tensor ptrit [4]: [0, 1, 1, -1]> '-'
+let t = transpose(w)            # views: writes show through
+t[3][2] = '+'
+assign(w[0], tensor([0, 1, 0, 1], "trit"))
+print(w, w + w)
+# expect: <tensor ptrit [3, 4]: [[0, 1, 0, 1], [0, 1, 1, -1], [-1, -1, 0, 1]]> <tensor trit [3, 4]: [[0, 1, 0, 1], [0, 1, 1, -1], [-1, -1, 0, 1]]>
+```
+
+```tern error
+let z = zeros("ptrit", [2, 3, 4])
+# error: a ptrit tensor has rank 1 or 2
+```
 
 **Elementwise** (shapes **broadcast** from the last axis, numpy rules; a scalar of the element
 type broadcasts and is first cast to the dtype): `+ - * /` (integer `/` rounds to nearest, ties
@@ -2338,5 +2374,183 @@ the fused pass computes it, so the elementwise result is never stored: `tsum(iex
 unfused one (one thread per row, in index order), so the bits are the same. Fused expressions do
 not cross function calls or `let`s: write a chain you want fused as one expression.
 
-Limits (for now): ranks 1 to 6; no concatenation (write into a view of a `zeros` result instead),
+Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no concatenation (write into a view of a `zeros` result instead),
 no tensors in `parallel for` bodies or across tasks.
+
+## 32. GPU kernels (`gpu kernel`, `gpu fn`)
+
+`gpu parallel for` (§18) runs independent per-element work. For the kernels that need more —
+threadgroup (shared) memory, barriers, per-row reductions across a simdgroup, Apple's 8 × 8
+simdgroup matrix units, and exact control of where float partial sums become integers — tern has
+**gpu kernels**: typed GPU code launched over a grid of threadgroups. The trainer's batch kernels
+(`tern/gpu/iops.tern`) and the BitLinear forward on the matrix units (`tern/gpu/imma.tern`) are
+written this way.
+
+```
+gpu fn NAME(p: T, ...) -> R { body }                 # a device function (called from gpu code only)
+gpu kernel NAME(p: T, ...) group N { body }          # group N, [x, y] or [x, y, z]: threads per threadgroup
+launch(NAME, groups, arg, ...)                       # host: groups = an int or a list of 1-3 ints
+```
+
+**Semantics.** A launch runs the body once per thread of `groups` threadgroups of the declared
+size, then returns (the GPU has finished; tensors passed as buffers are written in place). The
+interpreter is the reference: it runs every thread of the launch in lockstep, statement by
+statement (each value is an array over the threads, control flow is masks), and stops with an
+error wherever a GPU's result could depend on the schedule or be undefined (below). Compiled, the
+kernel is Metal code (`tern/gpuk_msl.py`) and gives the **same bits** — every operation below is
+defined exactly, and the GPU does no bounds or race checks (test kernels in the interpreter).
+
+**Types.** Fixed width, no implicit conversions (unlike the rest of tern, integers here are binary
+two's complement and **wrap**):
+
+| type | |
+|---|---|
+| `int64 uint64 int32 uint32` | integers: `+ - *` and unary `-` wrap; comparisons; the builtins below |
+| `float32` | IEEE single precision, every operation rounded (no fused multiply-add) |
+| `int16 uint16 int8 uint8 float16` | storage only: buffer elements and locals, no arithmetic (convert first) |
+| `logic` | `true` / `false` only (`unknown` is not a value), from comparisons; `& | -` |
+| `buf[T]` | a kernel parameter: a device buffer (T a type above, or `atomic_uint32` / `atomic_int32`) |
+| `shared[T]`, `local[T]` | arrays: `let s = shared("int64", 256)` (threadgroup memory, at the top of a kernel's body; also of `atomic_uint32` / `atomic_int32`), `let l = local("uint32", 32)` (per thread, zeroed); gpu fns take them as parameters |
+| `mat[float16]`, `mat[float32]`, `mats[T]` | an 8 × 8 simdgroup matrix; `let c = mats("float32", 16)` an array of them (zeroed) |
+
+Kernel scalar parameters are `int64 uint64 int32 uint32 float32`. An int literal takes the type of
+the other operand and must fit it (`x + 1`, `i < n`); alone it is `int64` (`let k: uint32 = 0` picks
+another type), a float literal is `float32`. `let` and `=` keep a variable's type; parameters are
+read-only. Statements: `let`, `=`, `a[i] = v`, `if` / `else`, `while`, `for i in lo..hi` (the bounds'
+type), `break`, `continue`, `return` (in a kernel it ends the thread). Integer `/` and `%` are errors
+(tern's round and balance): use the builtins.
+
+| builtins (gpu code) | |
+|---|---|
+| `global_id(a)` `local_id(a)` `group_id(a)` `grid_groups(a)` `group_size(a)` (axis `a` = 0 default, 1, 2) `local_index()` `lane_id()` `simd_id()` | thread position (uint32); a simdgroup is 32 consecutive `local_index()`es |
+| `int64(x)` `uint32(x)` ... `float32(x)` `float16(x)` | conversions: integer → integer wraps (keeps the low bits); float → integer truncates toward zero and **must be in range** (an error otherwise); integer / float → float rounds to nearest even, so an integer converts exactly when \|x\| ≤ 2^24 (float32) / 2048 (float16) |
+| `abs min max clamp(x, lo, hi) select(c, a, b)` | (`select` evaluates both values; `abs` of the minimum wraps) |
+| `floordiv floormod quot rem` | floor / truncating (C) division and remainder; a zero divisor gives 0, MIN / -1 wraps |
+| `bit_and bit_or bit_xor bit_not bit_shl(x, k) bit_shr(x, k) clz(x)` | shift amounts modulo the width (as arm64); `bit_shr` is arithmetic on signed types |
+| `mulhi(a, b)` | int32 / uint32: the high 32 bits of the 64-bit product (with the plain `*`, a widening multiply) |
+| `sqrt(f)` | float32, correctly rounded |
+| `barrier()` | every thread of the threadgroup waits; threadgroup memory written before it is visible after it |
+| `simdgroup_barrier()` | the same for the threads of one simdgroup (e.g. a matrix `mat_store`d to threadgroup memory, then read by its lanes) |
+| `simd_sum simd_max simd_min simd_or simd_and simd_xor` | over the active lanes of the simdgroup (integers; `simd_or` / `simd_and` also logic), every lane gets the result; 64-bit ones need the whole simdgroup active |
+| `simd_shuffle_xor(v, m)` `simd_shuffle(v, lane)` `simd_broadcast_first(v)` `simd_is_first()` `simd_any(c)` `simd_all(c)` | lane exchange (reading an inactive lane is an error) |
+| `atomic_add atomic_or atomic_and atomic_min atomic_max(a, i, v)` `atomic_store(a, i, v)` `atomic_load(a, i)` | on atomic arrays (`buf[atomic_uint32]`, `shared("atomic_int32", n)`, ...). The read-modify-writes are order-free, so deterministic; concurrent `atomic_store`s must store one value, and `atomic_load` must not race with an atomic update (threadgroup atomics start undefined: `atomic_store`, then `barrier()`) |
+
+**Simdgroup matrices and the exactness rule.** `mat_load(a, off, stride)` loads the 8 × 8 matrix
+with element (i, j) = `a[off + i stride + j]` from a `buf` / `shared` array of float16 or float32
+(`mat_load_t`: the transpose, (i, j) = `a[off + j stride + i]`); `mat_mma(a, b, c)` is a · b + c
+into float32; `mat_store(c, a, off, stride)` stores; `mat_zeros()`. These are done by the whole
+simdgroup together (not in lane-dependent control flow; offsets and indices the same in every lane).
+Lane l holds the elements in row `mat_row()` and columns `mat_col()`, `mat_col() + 1`, read as
+`mat_elem(c, 0)` and `mat_elem(c, 1)` (Apple's layout). The matrix units multiply half or float
+inputs and add into float32 accumulators **in an unspecified order**; that is exact only on
+integers whose partial sums stay within 2^24. So matrices hold integers (loads check it) and
+`mat_mma` requires Σ_k |a_ik b_kj| + |c_ij| ≤ 2^24 for every element — the interpreter checks it
+and stops otherwise. A kernel that sums more terms **flushes**: adds each accumulator's elements
+into integers (`int32(mat_elem(c, 0))`) and restarts from `mat_zeros()` before the bound can be
+passed (for int8 × ternary products: every 2^24 / 128 = 131072 terms).
+
+**Errors** (the interpreter; on the GPU these are undefined): an index out of range; a **race** — a
+thread reading or writing a threadgroup-memory location another thread wrote, or writing one another
+thread read, since the last `barrier()`, or any two threads of the launch touching a device location
+one of them writes (atomics excepted); a `barrier()` not reached by every thread of its threadgroup
+(divergent, or after some returned); reading threadgroup memory nobody wrote; a 64-bit simdgroup
+operation or a shuffle over inactive lanes; a matrix operation in divergent control flow or with
+lane-dependent offsets; a float → integer conversion out of range; a matrix accumulator that could
+leave the exact range. Static rules (types, a kernel's simdgroup operations need a threadgroup size
+that is a multiple of 32, no recursion) are checked before
+anything runs, in both implementations.
+
+**Launching.** Buffers take tensors (contiguous, of the same element width: `buf[int64]` an int64
+tensor, `buf[int32]` / `buf[uint32]` / atomics int32, `buf[float16]` an int16 tensor holding the
+bits, `buf[int8]` / `buf[uint8]` int8 or trit, `buf[float32]` float32); scalars take ints (which
+must fit) and floats. Kernels are host names (`launch(k, ...)`, importable from modules); gpu fns
+are visible to gpu code only. A compiled launch needs a Metal device.
+
+```tern
+gpu fn rshr(v: int64, s: int64) -> int64 {          # round half up: (v + 2^(s-1)) >> s
+    if s > 0 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }
+    return v
+}
+
+# one threadgroup per row: each thread folds a strided part, the simdgroups combine by shuffles,
+# then two partial maxima meet in threadgroup memory
+gpu kernel row_max(x: buf[int64], out: buf[int64], n: uint32) group 64 {
+    let part = shared("int64", 2)
+    let t = local_index()
+    let m = int64(-4611686018427387904)
+    let i = t
+    while i < n {
+        m = max(m, rshr(x[group_id() * n + i], 1))
+        i = i + 64
+    }
+    let v = simd_max(m)
+    if simd_is_first() { part[simd_id()] = v }
+    barrier()
+    if t == 0 { out[group_id()] = max(part[0], part[1]) }
+}
+
+let x = zeros("int64", [3, 100])
+for r in 0..3 { for c in 0..100 { x[r][c] = (r + 1) * (c * 37 % 101) } }
+let m = zeros("int64", [3])
+launch(row_max, 3, x, m, 100)
+print(m, rshr(tmax(x), 1) == m)   # expect: <tensor int64 [3]: [25, 50, 75]> true
+```
+
+```tern
+# an 8 x 8 integer product on the matrix units: exact, because every partial sum is below 2^24
+gpu kernel to_half(x: buf[int64], h: buf[float16], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { h[i] = float16(x[i]) }
+}
+gpu kernel mm8(a: buf[float16], b: buf[float16], c: buf[int64]) group 32 {
+    let acc = mat_mma(mat_load(a, 0, 8), mat_load_t(b, 0, 8), mat_zeros())   # a b^T
+    let r = mat_row()
+    let k = mat_col()
+    c[r * 8 + k] = int64(int32(mat_elem(acc, 0)))
+    c[r * 8 + k + 1] = int64(int32(mat_elem(acc, 1)))
+}
+let A = zeros("int64", [8, 8])
+let B = zeros("int64", [8, 8])
+for i in 0..8 {
+    for j in 0..8 {
+        A[i][j] = i * 8 + j - 32
+        B[i][j] = (i * j) % 3
+    }
+}
+let ah = zeros("int16", [64])
+let bh = zeros("int16", [64])
+launch(to_half, 1, A, ah, 64)
+launch(to_half, 1, B, bh, 64)
+let C = zeros("int64", [8, 8])
+launch(mm8, 1, ah, bh, C)
+print(C == A @ transpose(B), C[7][1])   # expect: true 29
+```
+
+```tern error interp
+gpu kernel bad(x: buf[int64]) group 64 {
+    let s = shared("int64", 64)
+    let t = local_index()
+    s[t] = x[t]
+    if t < 32 { x[t] = s[t] + s[t + 32] }          # no barrier() between the write and the read
+}
+let x = zeros("int64", [64])
+launch(bad, 1, x)
+# error: race: reads s[32], written by thread 32 since the last barrier
+```
+
+```tern error
+gpu kernel half_of(x: buf[int64], n: uint32) group 32 {
+    let i = global_id()
+    if i < n { x[i] = x[i] / 2 }
+}
+# error: integer / is not defined in a gpu kernel
+```
+
+**Ahead of time.** `uv run python -m tern.gpuk_msl kernels.tern -o kernels.metal` compiles a file
+of gpu kernels / fns to Metal for a C host: a kernel is `kernel void NAME(...)`, its buffer
+parameters get buffer indices in order, and each run of consecutive scalar parameters is one
+`constant` struct (C layout, fields in order) at the index of its first scalar — so a hand-written
+kernel's `struct params { ulong n; uint op, pad; long s1, s2; }` is `n: uint64, op: uint32,
+pad: uint32, s1: int64, s2: int64`. The runtime's GPU kernels (`tern/gpu/*.tern`: the trainer's batch
+ops, matrix-unit products, head, attention, tensor `@`) are built this way (`TERN_GPU_KERNELS=metal`
+selects the hand-written originals instead; same bits).
