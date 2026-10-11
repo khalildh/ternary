@@ -1,0 +1,14 @@
+mixers=tripos pairs=64 queries=16 fused=1 T=80 tern=0 seed=0 | params 72k | cube per head 8192 numbers | 6000 steps x 32
+step   500 | loss 4.8651 | recall 0.010 | 42s
+step  1000 | loss 3.2680 | recall 0.236 | 79s
+step  1500 | loss 2.6050 | recall 0.362 | 115s
+step  2000 | loss 2.2436 | recall 0.460 | 151s
+step  2500 | loss 1.7715 | recall 0.569 | 187s
+step  3000 | loss 1.4301 | recall 0.624 | 223s
+step  3500 | loss 1.3341 | recall 0.650 | 259s
+step  4000 | loss 1.2796 | recall 0.672 | 296s
+step  4500 | loss 1.1746 | recall 0.697 | 332s
+step  5000 | loss 1.1105 | recall 0.708 | 369s
+step  5500 | loss 1.0633 | recall 0.720 | 405s
+step  6000 | loss 1.0592 | recall 0.721 | 441s
+RESULT mixers=tripos pairs=64 fused=1 T=80 tern=0 seed=0 params=71650 recall=0.721 best=0.721 time=441s
