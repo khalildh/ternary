@@ -812,6 +812,29 @@ Without the curriculum, at 64 pairs (6k steps): one cube 0.601, a cube per 32 to
 - Next: recall against equal memory (bits, counting ternary cells as 2 bits against 16-bit attention caches),
   larger chunks with larger sparse cubes, and the chunked mixer in the two-hop hybrid.
 
+**Correction: memory-honest cube selection.** The chunked runs above weighted the cubes by the key-match
+energy Σ_s sim(t, s)², which needs every stored token's keys: as much memory as attention. They are relabelled
+`score=keys`. With `--chunk-score read` (now the default) a cube's weight comes from its own read energy
+|read|², computable from the cubes alone. Same setup (`results/mqar_curr_tripos_c*_read.txt`):
+
+| tripos, cube-only selection | 8 | 16 | 32 | 64 | 128 | 256 | stored per head at 256 pairs |
+|---|---|---|---|---|---|---|---|
+| a cube per 16 tokens | 1.000 | 0.980 | 0.940 | 0.872 | 0.760 | 0.624 | 139,264 (8x attention) |
+| a cube per 32 tokens | 1.000 | 0.998 | 0.962 | 0.912 | 0.825 | **0.671** | 73,728 (4.2x) |
+| a cube per 64 tokens | 1.000 | 0.991 | 0.884 | 0.606 | 0.413 | 0.256 | 40,960 (2.4x) |
+| a cube per 128 tokens | 1.000 | 0.989 | 0.878 | 0.565 | 0.269 | 0.139 | 24,576 (1.4x) |
+
+- With selection from the cubes alone, a cube per 32 tokens does as well as with key selection (0.671 vs 0.618
+  at 256 pairs); a cube per 16 tokens loses (0.624 vs 0.918): with many small cubes, telling the right one
+  from its read energy is harder. Recall keeps growing with the number of cubes up to 32-token chunks.
+- **At memory comparable to attention's (128-token chunks, 1.4x) the cubes are no better than one cube**
+  (0.139 at 256 pairs vs attention's 1.000). These dense, learned cubes do not compress associations better
+  than attention's keys and values; growing them helps recall only at several times attention's memory.
+- What could change that: cells stored in fewer bits (ternary cells are 2 bits against 16-bit caches: a cube
+  per 16 tokens at 2 bits stores as many bits as attention), and larger sparse cubes (section 1's hand-built
+  memory holds ~1,200 bits per association). Both untested here.
+
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
