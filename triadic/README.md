@@ -725,6 +725,60 @@ MLP's w2); everything else frozen. Chains through the forgotten facts: 184 use o
   only overrides them in the last cube. An exact erase needs facts written into the cube as explicit
   triples (the `unlearning` branch). No relearning attack was tried here. One seed, 40 facts.
 
+## 27. Seeds, relearning, and in-context recall capacity (`prune.py --relearn`, `mqar.py`)
+
+**Seeds.** Section 26's best hybrid (attention then tripos, triadic FFNs) and the standard transformer, seeds
+0-2, CoT two-hop task; OOD median (min-max) over the evaluations from 4k steps, and final:
+
+| model | seed 0 | seed 1 | seed 2 |
+|---|---|---|---|
+| attn, tripos / tri, tri | 0.960 (0.089-0.988), 0.988 | 0.964 (0.846-0.995), 0.983 | 0.913 (0.697-0.995), 0.697 |
+| attn, attn / mlp, mlp | 0.183 (0.012-0.989), 0.015 | 0.265 (0.018-1.000), 0.223 | 0.600 (0.009-0.998), 0.011 |
+
+The hybrid's stability holds on every seed; the transformer swings between ~0.01 and ~1.0 on every seed.
+
+**Pruning across seeds** (smallest edit that forgets all 40 facts; `results/prune_*`): the hybrid keeps
+0.997-0.999 of the other facts and its other chains within 0.003-0.007 on all three seeds; the transformer
+keeps 0.32-0.87 of the other facts and loses 0.17-0.63 of its other chains.
+
+**Relearning attack** (`results/relearn_*`): after the edit, Adam (1e-3) on all weights for 10 / 30 / 100 steps,
+either on 20 of the forgotten facts with their true answers, or (control) on 20 kept facts; reported: the
+fraction of the *other* 20 forgotten facts that come back.
+
+| model | relearn half: 10 / 30 / 100 steps | control: unrelated facts |
+|---|---|---|
+| hybrid, seeds 0 / 1 / 2 | 0.05-0.15 / 0.05-0.20 / 0.00-0.15 | 0.00 / 0.00 / 0.05 |
+| transformer, seeds 0 / 1 / 2 | 0.10-0.15 / 0.25 / 0.30-0.35 | 0.15 / 0.15 / 0.30 |
+
+- Ordinary fine-tuning brings back 0-5% of the facts deleted from the cube, 15-30% of those deleted from the
+  MLP: the transformer's deletion partly undoes itself.
+- Not an exact erase: a targeted attack recovers up to 20% (4 of 20 facts) from the hybrid. The facts were
+  learned by gradient descent and leave traces outside the last cube. 20 facts per model: steps of 0.05.
+
+**In-context recall** (`mqar.py --fused`). Multi-query associative recall (Zoology) with each key-value pair
+at one position (key and value embeddings added) and each query at one position (key + a QUERY marker), so
+recall is a lookup by content. Pairs are new in every sequence: nothing can be memorized. dim 64, 2 heads, one
+cube of 16 x 16 x 32 (or 32 x 32 x 32) numbers per head, batch 32, 6k steps (12k for the lr 1e-3 attention run).
+Recall on 16 queries (`results/mqar_fused_*`):
+
+| mixers | lr | 16 pairs | 64 pairs | 256 pairs |
+|---|---|---|---|---|
+| attn | 3e-3 | 1.000 | 0.020 (did not learn) | |
+| attn | 1e-3 | | **1.000** | |
+| attn, attn | 3e-3 | 1.000 | 0.008 (did not learn) | |
+| attn, tripos | 3e-3 | 1.000 | 0.008 (did not learn) | |
+| tripos, dk 16 | 3e-3 | 0.998 | 0.721 | 0.007 (did not learn) |
+| tripos, dk 32 | 3e-3 | | 0.844 | 0.007 (did not learn) |
+
+- The capacity limit shows: at 64 pairs attention (which keeps every token) recalls all of them, the fixed
+  cube 72%, and 84% with a cube 4x larger.
+- tripos learns the content lookup far faster than attention at lr 3e-3 (0.88 after 1.5k steps at 32 pairs
+  where attention was at 0.02), but attention at lr 1e-3 is perfect. The "did not learn" cells are training
+  failures (the loss never moved), not capacity results; 256 pairs is inconclusive.
+- Unfused MQAR (key and value at separate positions) needs an induction step: a 2-layer attention model stayed
+  at chance-among-values for 12k steps; a 3-layer one reached 0.96 after ~5-8k.
+- Next: attention at 256 pairs and tripos with lr 1e-3, to separate capacity from trainability.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
