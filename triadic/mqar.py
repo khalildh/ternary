@@ -11,7 +11,11 @@ The triadic mixer (reason.py's delta-rule cube, addresses (t, t-1) for `tri` or 
 (I + diag(β) A) u = β v with A[t, s] = (kx_s·kx_t)(ky_s·ky_t) for s < t, and the read at t is
 Σ_{s<=t} (kx_s·qx_t)(ky_s·qy_t) u_s, the same numbers as reason.py's step-by-step loop.
 
-usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000]
+`--fused`: each pair is one position (key and value embeddings added) and each query one position (key +
+a QUERY marker): recall becomes a lookup by content that one layer can learn, which isolates how many
+associations a mixer can hold. (Unfused MQAR needs an induction step: in a smoke test a 2-layer attention
+model stayed at chance-among-values for 12k steps, a 3-layer one reached 0.96 recall after ~5k.)
+usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000] [--fused]
 """
 
 import argparse
@@ -75,7 +79,10 @@ def init(a, vocab, T, key):
 
 def forward(params, tok, a):
     W = params["emb"]
-    x = W[tok] + params["pos"][:tok.shape[1]]
+    if tok.ndim == 3:   # fused: two token ids per position, embeddings added
+        x = W[tok[..., 0]] + W[tok[..., 1]] + params["pos"][:tok.shape[1]]
+    else:
+        x = W[tok] + params["pos"][:tok.shape[1]]
     for p, mixer in zip(params["layers"], a.mixer_list):
         h = rmsnorm(x, p["n1"])
         x = x + (tri_mixer_parallel(p, h, a, mixer) if mixer in ("tri", "tripos") else attn(p, h, a))
@@ -89,6 +96,14 @@ def batch(rng, a, B):
     keys = np.argsort(rng.random((B, K)), 1)[:, :N] + 1
     vals = rng.integers(V, size=(B, N)) + K + 1
     q = np.argsort(rng.random((B, N)), 1)[:, :M]
+    if a.fused:   # "k1+v1 ... kN+vN | q1+QUERY ...": a lookup by content, no induction step needed
+        qmark = K + V + 1
+        pairs = np.stack([keys, vals], 2)
+        queries = np.stack([np.take_along_axis(keys, q, 1), np.full((B, q.shape[1]), qmark)], 2)
+        tok = np.concatenate([pairs, queries], 1)
+        tgt = np.full(tok.shape[:2], -1)
+        tgt[:, N:] = np.take_along_axis(vals, q, 1)
+        return jnp.asarray(tok, jnp.int32), jnp.asarray(tgt, jnp.int32)
     tok = np.concatenate([np.stack([keys, vals], 2).reshape(B, 2 * N), np.take_along_axis(keys, q, 1)], 1)
     tgt = np.full(tok.shape, -1)
     tgt[:, 2 * N:] = np.take_along_axis(vals, q, 1)
@@ -106,6 +121,7 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--dk", type=int, default=16)
     ap.add_argument("--tern", action="store_true")
+    ap.add_argument("--fused", action="store_true", help="key and value embeddings added at one position per pair")
     ap.add_argument("--steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -113,8 +129,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     a.mixer_list = a.mixers.split(",")
-    T = 2 * a.pairs + a.queries
-    vocab = 1 + a.keys + a.values
+    T = (1 if a.fused else 2) * a.pairs + min(a.queries, a.pairs)
+    vocab = 2 + a.keys + a.values
     rng = np.random.default_rng(a.seed)
     params = init(a, vocab, T, jax.random.PRNGKey(a.seed))
     n_params = sum(x.size for x in jax.tree_util.tree_leaves(params))
@@ -143,7 +159,7 @@ def main():
     erng = np.random.default_rng(10_000 + a.seed)
     evals = [batch(erng, a, 256) for _ in range(4)]
     cube = a.dk * a.dk * (a.dim // a.heads)
-    print(f"mixers={a.mixers} pairs={a.pairs} queries={a.queries} T={T} tern={int(a.tern)} seed={a.seed} | "
+    print(f"mixers={a.mixers} pairs={a.pairs} queries={a.queries} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} | "
           f"params {n_params / 1e3:.0f}k | cube per head {cube} numbers | {a.steps} steps x {a.batch}", flush=True)
     t0, recent, best = time.time(), [], 0.0
     for s in range(1, a.steps + 1):
@@ -153,7 +169,7 @@ def main():
             ac = float(np.mean([acc(params, *e) for e in evals]))
             best = max(best, ac)
             print(f"step {s:5d} | loss {np.mean(recent[-100:]):.4f} | recall {ac:.3f} | {time.time() - t0:.0f}s", flush=True)
-    print(f"RESULT mixers={a.mixers} pairs={a.pairs} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
+    print(f"RESULT mixers={a.mixers} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
           f"recall={ac:.3f} best={best:.3f} time={time.time() - t0:.0f}s", flush=True)
 
 
