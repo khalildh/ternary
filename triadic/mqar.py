@@ -65,6 +65,11 @@ def tri_mixer_parallel(p, h, a, kind):
     if C:   # read every chunk's cube, weight the reads by a softmax over chunks of their key-match energy
         oh = jax.nn.one_hot(cid, (T + C - 1) // C)                                 # S, chunks
         R = jnp.einsum("bhts,sc,bhsv->bhtcv", Q, oh, u)                            # B,H,T,chunks,dh
+        if getattr(a, "qbits", 0):   # evaluation: earlier chunks are read from their stored, quantized cubes
+            Sc = jnp.einsum("bshi,bshj,bhsv,sc->bhcijv", kx, ky, u, oh)            # every chunk's full cube
+            Rq = jnp.einsum("bhcijv,bthi,bthj->bhtcv", quantize(Sc, a.qbits), qx, qy)
+            done = jnp.arange(oh.shape[1])[None, :] < cid[:, None]                 # [t, chunk]: complete at t
+            R = jnp.where(done[None, None, :, :, None], Rq, R)                     # own chunk: exact, causal
         if a.chunk_score == "keys":   # needs every stored token's keys: not memory-honest, kept for comparison
             E = jnp.einsum("bhts,sc->bhtc", Q * Q, oh)
         else:                         # from the cubes alone: how strongly each cube's read responds
@@ -76,6 +81,18 @@ def tri_mixer_parallel(p, h, a, kind):
         out = jnp.einsum("bhts,bhsv->bhtv", Q, u)                                  # reads after each write
     o = rmsnorm(out.transpose(0, 2, 1, 3), p["on"])
     return o.reshape(B, T, D) @ p["wo"]
+
+
+def quantize(S, bits):
+    """Each cube (last three axes) stored in `bits` bits per cell: 2 = ternary cells times the cube's mean |cell|
+    (absmean, as BitNet), more bits = symmetric uniform levels times max |cell|."""
+    ax = (-3, -2, -1)
+    if bits == 2:
+        sc = jnp.mean(jnp.abs(S), ax, keepdims=True) + 1e-12
+        return jnp.clip(jnp.round(S / sc), -1, 1) * sc
+    L = 2 ** (bits - 1) - 1
+    sc = jnp.max(jnp.abs(S), ax, keepdims=True) / L + 1e-12
+    return jnp.round(S / sc) * sc
 
 
 def init(a, vocab, T, key):
@@ -155,6 +172,8 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--eval-bits", default="", help="after training, recall with the chunk cubes stored in these "
+                    "bits per cell, e.g. 8,4,3,2 (2 = ternary cells)")
     ap.add_argument("--curriculum", action="store_true", help="each batch draws its number of pairs from 8, 16, ..., "
                     "--pairs; recall is reported per size")
     a = ap.parse_args()
@@ -206,6 +225,16 @@ def main():
     print(f"RESULT mixers={a.mixers} chunk={a.chunk} score={a.chunk_score} pairs={a.pairs} fused={int(a.fused)} T={T} tern={int(a.tern)} seed={a.seed} params={n_params} "
           f"recall={ac:.3f} best={best:.3f} " + (" ".join(f"r{n}={v:.3f}" for n, v in per.items()) + " " if a.curriculum else "")
           + f"time={time.time() - t0:.0f}s", flush=True)
+    for bits in [int(b) for b in a.eval_bits.split(",") if b]:
+        from types import SimpleNamespace
+        aq = SimpleNamespace(**vars(a), qbits=bits)
+
+        @jax.jit
+        def acc_q(params, tok, tgt):
+            m = tgt >= 0
+            return ((forward(params, tok, aq).argmax(-1) == tgt) * m).sum() / m.sum()
+        per = {n: float(np.mean([acc_q(params, *e) for e in evals[n]])) for n in sizes}
+        print(f"QUANT bits={bits} " + " ".join(f"r{n}={v:.3f}" for n, v in per.items()), flush=True)
 
 
 if __name__ == "__main__":
