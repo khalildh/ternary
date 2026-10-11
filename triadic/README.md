@@ -894,6 +894,32 @@ selection, 8k steps). Recall at 256 pairs, read with exact / 4-bit / ternary cub
   bits (a sliding window, or a 4-bit cache over fewer tokens): untested.
 - One seed per cell.
 
+## 31. Cubes against attention at the same memory budget (`mqar.py --window / --kv-bits`)
+
+Attention given the same bits as the ternary-trained cubes of section 30, spent two ways: a sliding window of
+the last W tokens at 16 bits, or the full context with keys and values stored in fewer bits (trained
+straight-through, like the cubes). Same task (fused MQAR, curriculum to 256 pairs, 8k steps); recall at 256
+pairs; budget = bits per head relative to a full 16-bit attention cache (`results/mqar_budget_*.txt`):
+
+| budget | ternary-trained cubes (s. 30) | attention, 16-bit sliding window | attention, quantized cache, full context |
+|---|---|---|---|
+| 0.125x | | | **1.000** (2-bit / ternary keys and values) |
+| 0.25-0.29x | 0.359 (a cube per 64 tokens) | 0.278 (79 tokens) | **1.000** (4-bit, 0.25x) |
+| 0.53x | 0.468 (a cube per 32 tokens) | 0.530 (144 tokens) | |
+| 1.0x | 0.525 (a cube per 16 tokens) | 1.000 (full) | |
+
+- Against a 16-bit sliding window the cubes win at the smallest budget (0.36 vs 0.28) and lose above it:
+  the window sees a fraction of the pairs perfectly, the cubes all of them blurrily.
+- **But attention with a quantized cache beats everything**: with ternary keys and values it recalls 1.000 at
+  every size up to 256 pairs at 0.125x the bits, less memory than any cube setup tested (best 0.36-0.53).
+  Ternary storage helps attention's cache far more than it helps the cubes.
+- Conclusion of sections 27-31: for exact in-context recall, a ternary attention cache is the efficient memory;
+  learned triadic cubes, fixed, chunked or low-bit, do not compete. The triadic memory's demonstrated value in
+  this work is as a fact store (sections 24-27: stable generalization in reasoning, surgical and durable
+  deletion), next to attention, not as a replacement for its cache. Long context for a ternary model: attention
+  with ternary keys and values (cf. 2-bit KV-cache methods such as KIVI).
+- One seed per cell.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
