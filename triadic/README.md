@@ -652,6 +652,35 @@ to 15k steps (`results/reason_*.txt`):
 - Next: implicit runs with more inferred facts per fact (20 relations, 90% of the ID two-hop questions:
   18 per fact) and longer training, to reach the decomposition phase; several seeds for the CoT runs.
 
+## 25. A position-addressed triadic mixer (`--arch tripos`)
+
+Section 24's all-triadic model failed OOD even with CoT. Its mixer writes each token at address
+(token t, token t-1), so the second step (at the bridge "b") cannot ask for "the relation two slots back"
+without already knowing the token pair it is looking for. `tripos` writes each token at address
+(its content code, a learned code of its position) and takes both query codes from the current token,
+so the cube can be read by position, by content or both (the delta rule and the kernel form are unchanged).
+Same CoT setup as section 24, loops 1, 15k steps; OOD median and range over the evaluations from 4k
+steps on (`results/reason_cot_tripos*.txt`, `reason_cot_tri_k1_s1.txt`):
+
+| mixer | seed | codes | test_id | test_ood final | test_ood median (min-max) |
+|---|---|---|---|---|---|
+| tri (t, t-1), section 24 | 0 | float | 0.989 | 0.000 | 0.001 (0.000-0.003) |
+| tri (t, t-1) | 1 | float | 0.974 | 0.001 | 0.001 (0.000-0.004) |
+| **tripos** | 0 | float | 0.998 | 0.304 | 0.213 (0.027-0.350) |
+| **tripos** | 1 | float | 1.000 | **0.902** | **0.778** (0.117-0.902) |
+| tripos | 0 | ternary | 0.995 | 0.311 | 0.148 (0.067-0.311) |
+| attn-tri (attention + triadic FFN), section 24 | 0 | float | 1.000 | 0.920 | 0.994 (0.722-0.999) |
+
+- The (t, t-1) mixer's failure is real: 0.000-0.004 on both seeds.
+- Position addressing lets a triadic mixer apply facts at positions they were never trained at: 0.30 and 0.90
+  final OOD, against 0.001. With ternary codes too (0.31).
+- But it is seed-dependent and below attention (median 0.15-0.78 against 0.99), and all three runs were
+  still rising at the end (seed 0: 0.03 -> 0.35, ternary 0.02 -> 0.31): longer runs may close part of the gap.
+- A product of two similarities is a harder lookup to learn than attention's softmax over keys: to read by
+  position alone, the content query must overlap every content key.
+- Next: hybrids (attention in some layers, tripos in others; a triadic cube last as the editable fact store),
+  and a long-context recall test (MQAR) where the cube's fixed size matters.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.

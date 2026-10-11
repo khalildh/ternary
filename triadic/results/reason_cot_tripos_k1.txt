@@ -1,0 +1,17 @@
+arch=tripos layers=2 loops=1 phi=none alpha=1 tern=0 cot=1 seed=0 | params 321k | vocab 210, train 4800 (atoms 1600, two-hop 3200), 15000 steps x 256
+step   1000 | loss 0.0052 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.991 test_ood 0.090 | 123s
+step   2000 | loss 0.0009 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.991 test_ood 0.084 | 228s
+step   3000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.991 test_ood 0.054 | 332s
+step   4000 | loss 0.0003 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.993 test_ood 0.027 | 436s
+step   5000 | loss 0.0009 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.994 test_ood 0.110 | 540s
+step   6000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.995 test_ood 0.108 | 643s
+step   7000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.996 test_ood 0.080 | 746s
+step   8000 | loss 0.0056 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.996 test_ood 0.285 | 850s
+step   9000 | loss 0.0008 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.997 test_ood 0.277 | 955s
+step  10000 | loss 0.1636 | acc per loop readout: atom 0.989 train_id 1.000 test_id 0.998 test_ood 0.236 | 1062s
+step  11000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.998 test_ood 0.249 | 1168s
+step  12000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.999 test_ood 0.191 | 1272s
+step  13000 | loss 0.0003 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.997 test_ood 0.139 | 1377s
+step  14000 | loss 0.0011 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.998 test_ood 0.350 | 1482s
+step  15000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.998 test_ood 0.304 | 1584s
+RESULT arch=tripos layers=2 loops=1 phi=none alpha=1 tern=0 cot=1 seed=0 params=320969 atom=1.000 train_id=1.000 test_id=0.998 test_ood=0.304 time=1584s
