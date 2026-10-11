@@ -1,0 +1,8 @@
+attn_mlp_mlp_s2.pkl: mixers attn,attn ffns mlp,mlp, editing layer 2 w2 (320, 128) only; 40 facts forgotten, chains through them: 186 as hop 1, 195 as hop 2, 6825 other; 50 SGD steps
+    before | forget 1.000 hop1 0.677 hop2 0.687 keep 1.000 keep2 0.727
+lr   0.003 | forget 1.000 hop1 0.677 hop2 0.687 keep 1.000 keep2 0.727 | loss 13.731 |Δ|/|W| 0.036
+lr    0.01 | forget 1.000 hop1 0.677 hop2 0.687 keep 1.000 keep2 0.727 | loss 8.583 |Δ|/|W| 0.142
+lr    0.03 | forget 0.700 hop1 0.608 hop2 0.646 keep 0.992 keep2 0.724 | loss 2.185 |Δ|/|W| 0.321
+lr     0.1 | forget 0.000 hop1 0.000 hop2 0.041 keep 0.867 keep2 0.561 | loss 1.020 |Δ|/|W| 0.438
+lr     0.3 | forget 0.000 hop1 0.000 hop2 0.000 keep 0.754 keep2 0.479 | loss 0.785 |Δ|/|W| 0.532
+lr       1 | forget 0.000 hop1 0.000 hop2 0.000 keep 0.543 keep2 0.364 | loss 0.700 |Δ|/|W| 0.661
