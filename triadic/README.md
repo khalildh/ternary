@@ -835,6 +835,34 @@ energy Σ_s sim(t, s)², which needs every stored token's keys: as much memory a
   memory holds ~1,200 bits per association). Both untested here.
 
 
+## 29. Chunk cubes stored in fewer bits (`mqar.py --eval-bits`)
+
+Section 28's memory-honest chunked models (cube-only selection, curriculum to 256 pairs) retrained, then
+evaluated with every completed chunk's cube materialized and stored in fewer bits per cell (per cube: 2 bits =
+ternary cells times the mean |cell|; 3-8 bits = symmetric uniform levels times max |cell|); the current chunk is
+read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, and the bits each head stores at
+256 pairs against attention's 16-bit keys and values (17,408 numbers = 278,528 bits = 1x)
+(`results/mqar_quant_*.txt`):
+
+| chunk | exact | 8 bits | 4 bits | 3 bits | 2 bits (ternary) | bits stored at 4 / 2 bits per cell |
+|---|---|---|---|---|---|---|
+| 16 tokens | .872 / .760 / .624 | .872 / .761 / .624 | .866 / .751 / .612 | .819 / .703 / .554 | .633 / .428 / .249 | 2.0x / 1.0x |
+| 32 tokens | .912 / .825 / .671 | .912 / .825 / .672 | .901 / .819 / .640 | .864 / .758 / .583 | .749 / .539 / .297 | 1.06x / 0.53x |
+| 64 tokens | .606 / .413 / .256 | .607 / .414 / .256 | .573 / .380 / .227 | .484 / .307 / .181 | .519 / .299 / .163 | 0.59x / 0.29x |
+
+(Attention: 1.000 at every size, section 28.)
+
+- 8-bit cells are lossless and 4-bit cells nearly (-0.01 to -0.03); ternary cells cost a lot (0.62 -> 0.25 at
+  256 pairs for 16-token chunks) without training for them.
+- **At equal bits the cubes still lose to attention**: a cube per 32 tokens at 4 bits stores about as many
+  bits as attention's 16-bit cache and recalls 0.64 against 1.00; a cube per 16 tokens in ternary cells stores
+  exactly as many bits and recalls 0.25. And attention's cache itself quantizes to 4 bits in practice.
+- Conclusion for exact in-context recall: these dense learned cubes do not store associations more compactly
+  than attention, even with low-bit cells. Their strengths in this work are elsewhere (stable reasoning and
+  clean, durable fact deletion, sections 24-27); long-context recall is a job for attention layers in a
+  hybrid, or for a different memory (large sparse cubes, explicit writes), not for growing these cubes.
+- Untested: training with ternary cells (quantization-aware), which could recover part of the 2-bit loss.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
