@@ -1,4 +1,4 @@
-"""Interpreter builtins for the float-free trainer (examples/train_int.tern, docs/integer_trainer.md).
+"""Interpreter builtins for the float-free trainer (examples/int_tensor_trainer.tern, docs/integer_trainer.md).
 
 They call the reference (tern/intref_signsgd.py, numpy); tern/rt_int_step.c is the compiled
 version, bit for bit.
@@ -10,7 +10,11 @@ version, bit for bit.
     iupd_gain(g, dg, step)              placeholder gain update (in place on the ints); changed gains
     iupd_scale(L, dot, step)            placeholder BitLinear scale update (in place); the new scale
     save_imodel(path, M)                the model as a load_imodel .npz; returns the number of arrays
-    iqerr8w(e, a, seed, ctr)            int8 errors for the int8 x int8 weight gradient (intref_bwd.iqerr8w)
+    iembed_get(M) / iembed_put(M, q, e) the embedding as ints {a: int8 values, b: row scales}, and back
+    iset_scale(L, v)                    a BitLinear's scale, clamped to [1, 2^24)
+    isat_count()                        saturations counted since the last call (GPU batches in compiled code)
+    save_ragged(path, rows)             a list of ints as one int64 .npy (load_ragged reads it back)
+    gpu_batch_begin() / gpu_batch_end() no-ops (no GPU in the interpreter)
 """
 
 import os
@@ -55,18 +59,6 @@ def u16_len(path):
 def idot(a, b, shift):
     need_int("idot", shift)
     return _call("idot", PU.idot, arr("idot", a), arr("idot", b), shift)
-
-
-def idot_into(dst, k, a, b, shift):
-    """dst[k] = idot(a, b, shift) (in a GPU batch the compiled runtime queues it); returns unit."""
-    need_int("idot_into", k)
-    d = arr("idot_into", dst)
-    if not 0 <= k < len(d):
-        raise TernError(f"idot_into: index {k} out of range (length {len(d)})")
-    v = idot(a, b, shift)
-    dst.values[k] = v
-    dst.__dict__.pop("_np", None)
-    return None
 
 
 def gpu_batch_begin():
@@ -137,28 +129,6 @@ def save_imodel(path, M):
     return len(m)
 
 
-def iqerr8w(e, a, seed, ctr):
-    need_int("iqerr8w", seed)
-    need_int("iqerr8w", ctr)
-    av, ev = arr("iqerr8w", a), arr("iqerr8w", e)
-    if not av.size or ev.size % av.size:
-        raise TernError(f"iqerr8w: length {ev.size} is not a multiple of {av.size} tokens")
-    if av.min() < 0 or av.max() >= 1 << 31:
-        raise TernError("iqerr8w: units out of range")
-    if np.abs(ev).max(initial=0) >= 1 << 31:
-        raise TernError("iqerr8w: errors must fit int32")
-    return _ints(IB.iqerr8w(ev.reshape(av.size, -1), av, seed, ctr))
-
-
-def isat_shr(x, k):
-    from .intref_trainstep import isat_shr as f
-
-    need_int("isat_shr", k)
-    if not 0 <= k <= 62:
-        raise TernError("isat_shr: shift must be in 0..62")
-    return _ints(f(arr("isat_shr", x), k))
-
-
 def iembed_get(M):
     E = _embed(M)
     return Record(a=_ints(E.q.astype(np.int64)), b=_ints(E.scale), c=_ints(np.zeros(0, np.int64)))
@@ -186,7 +156,32 @@ def iset_scale(L, v):
     return L.fields["scale"]
 
 
+def isat_count():
+    """Saturations counted since the last call (in compiled code: by the kernels of GPU batches; the interpreter's
+    references count into the same counter, tern/intref_bwd.py SAT)."""
+    return IB.sat_count()
+
+
+def save_ragged(path, rows):
+    if not isinstance(path, str) or not isinstance(rows, list):
+        raise TernError("save_ragged(path, list of ints)")
+    a = [arr("save_ragged", r) for r in rows]
+    np.save(path, np.concatenate([[len(a)], [len(r) for r in a], *a]).astype(np.int64))
+
+
+def load_ragged(path):
+    """Read a save_ragged file back into a list of int64 arrays (Python side only)."""
+    z = np.load(path)
+    n = int(z[0])
+    lens = z[1:1 + n]
+    out, o = [], 1 + n
+    for ln in lens:
+        out.append(z[o:o + ln])
+        o += ln
+    return out
+
+
 BUILTINS = {f.__name__: f for f in (load_u16, u16_len, idot, iupd_embed, iupd_gain, iupd_scale, save_imodel,
-                                    isat_shr, iembed_get, iembed_put, iset_scale,
-                                    iqerr8w, idot_into, gpu_batch_begin, gpu_batch_end)}
-__all__ = ["BUILTINS", "Int8Matrix", "imodel_dict"]
+                                    iembed_get, iembed_put, iset_scale, isat_count, save_ragged, gpu_batch_begin,
+                                    gpu_batch_end)}
+__all__ = ["BUILTINS", "Int8Matrix", "imodel_dict", "load_ragged"]

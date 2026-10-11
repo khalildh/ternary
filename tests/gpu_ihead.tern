@@ -1,0 +1,94 @@
+# The head kernels written in tern (tern/gpu/ihead.tern) launched directly (appended to it by
+# tests/test_gpu_ihead.py): logits (int32 and int64), the loss row kernel (dlogits, max, sum; the loss
+# itself: interpreter == Metal), the backward products dh = rshr(dl S, 16) E and dE = rshr(dl^T a, 16) q,
+# whole and split over threadgroups, against tensor ops. Arguments: N V D mode (1: extremes)
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let N = num(argv[0])
+let V = num(argv[1])
+let D = num(argv[2])
+let mode = num(argv[3])
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn ints2(r, c, salt, lo, hi) {
+    let x = rand32([r, c], salt, 0)
+    return x - floordiv(x, hi - lo + 1) * (hi - lo + 1) + lo
+}
+
+fn ints1(n, salt, lo, hi) {
+    let x = rand32([n], salt, 0)
+    return x - floordiv(x, hi - lo + 1) * (hi - lo + 1) + lo
+}
+
+let Q = ints2(N, D, 1, -127, 127)
+let E = cast(ints2(V, D, 2, -128, 127), "int8")
+let Es = ints1(V, 3, 0, 33554431)
+let A = ints1(N, 4, 0, 16777215)
+if mode == 1 {
+    Q = ints2(N, D, 5, 0, 1) * 254 - 127
+    Es = Es + 33554432 * 31
+}
+let L = zeros("int32", [N, V])
+let L64 = zeros("int64", [N, V])
+let G = [cdiv(V, 64), cdiv(N, 64)]
+launch(head_logits_i32, G, Q, E, Es, A, L, N, V, D, 0)
+launch(head_logits_i64, G, Q, E, Es, A, L64, N, V, D, 0)
+let dot = Q @ transpose(cast(E, "int64"))
+let k = rshr(reshape(A, [N, 1]) * reshape(Es, [1, V]), 24)
+let want = clamp(rshr(dot * k, 16), -2147483648, 2147483647)
+check("head_logits_i64", L64 == want)
+check("head_logits_i32", cast(L, "int64") == want)
+
+let tgt = ints1(N, 6, 0, V - 1)
+let loss = zeros("int64", [N])
+let lmx = zeros("int64", [N])
+let lsum = zeros("int64", [N])
+let dl = zeros("int64", [N, V])
+launch(head_loss, N, L, tgt, loss, lmx, lsum, dl, N, V, D, 0)
+let m = tmax(want)
+let ex = iexp(want - reshape(m, [N, 1]))
+let S = tsum(ex)
+check("head_loss max, sum", lmx == m & lsum == S)
+let p2 = floordiv(ex * 16777216 + reshape(floordiv(S, 2), [N, 1]), reshape(S, [N, 1]))
+let onehot = zeros("int64", [N, V])
+for n in 0..N { onehot[n][tgt[n]] = 16777216 }
+check("head_loss dlogits", dl == p2 - onehot)
+print("loss", tsum(loss), tsum(lsum))
+
+# ---- the backward products (dl limited to the exact split range; mode 1: some beyond, flagged)
+let dlb = ints2(N, V, 7, -16777216, 16777216)
+let Esb = ints1(V, 8, 0, 4000000)
+let flag = zeros("int32", [1])
+let dh = zeros("int64", [N, D])
+launch(head_bwd_b8, [cdiv(D, 128), cdiv(N, 32), 1], dlb, E, dh, N, D, V, cdiv(V, 16) * 16, V, 1, D, 1, D, 0, Esb,
+       flag)
+let U = rshr(dlb * reshape(Esb, [1, V]), 16)
+check("head_bwd_b8 dh", dh == U @ cast(E, "int64") & flag[0] == 0)
+let Qd = ints2(N, D, 9, -127, 127)
+let dE = zeros("int64", [V, D])
+let z = 3
+let kc = cdiv(cdiv(N, 16), z) * 16
+let parts = zeros("int64", [z * V * D])
+launch(head_bwd_b64, [cdiv(D, 128), cdiv(V, 32), z], dlb, Qd, parts, V, D, N, kc, 1, V, D, 1, D, V * D, A, flag)
+launch(head_sum, cdiv(V * D, 256), parts, dE, V * D, z)
+let U2 = rshr(transpose(dlb) * reshape(A, [1, N]), 16)
+check("head_bwd_b64 dE split", dE == U2 @ Qd & flag[0] == 0)
+let big = contiguous(dlb)
+big[0][1] = 2147483648
+launch(head_bwd_b8, [cdiv(D, 128), cdiv(N, 32), 1], big, E, dh, N, D, V, cdiv(V, 16) * 16, V, 1, D, 1, D, 0, Esb,
+       flag)
+check("head_bwd flags", flag[0] == 2)

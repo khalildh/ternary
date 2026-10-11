@@ -1,0 +1,281 @@
+# The batch kernels written in tern (tern/gpu/iops.tern) launched directly, against the specs' formulas
+# (tern/intref.py, tern/intref_bwd.py, tern/intref_train.py) written below as int64 tensor ops (ref_*), and the
+# remaining builtins iadd / imul / isilu / idot (the hand-written tern/metal/iops.metal kernels compute the same
+# bits: tests/test_gpu_training.py batches).
+# tests/test_gpu_iops.py runs tern/gpu/iops.tern + this file in the interpreter (the kernels' reference
+# semantics) and compiled (Metal generated from tern): the outputs must be equal and every check `ok`.
+# Arguments: rows n mode (mode 1: extremes)
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let rows = num(argv[0])
+let n = num(argv[1])
+let mode = num(argv[2])
+let N = rows * n
+
+fn cdiv(a, b) {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    return q
+}
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 16))
+    let m = x % (lim + 1)
+    if m < 0 { m = m + lim + 1 }
+    return m
+}
+
+let I32 = 2147483647
+
+# values: mode 0 within +-3 10^6; mode 1 per row: +-(2^31 - 1), zeros, one value, +-2^40, small, random int32
+fn vals(len, w, salt, lim) {  # (len is a multiple of w: rows of w)
+    let x = rand32([len], salt, 0)
+    x = x - floordiv(x, 2 * lim + 1) * (2 * lim + 1) - lim
+    if mode == 1 {
+        let rows_ = len / w
+        let k = zeros("int64", [rows_, 1])
+        let one = zeros("int64", [rows_, w])
+        for r in 0..rows_ {
+            let m = r % 6
+            if m < 0 { m = m + 6 }
+            k[r][0] = m
+            let c = r % w
+            if c < 0 { c = c + w }
+            one[r][c] = -1000003
+        }
+        let x2 = reshape(x, [rows_, w])
+        let sgn = rand32([rows_, w], salt + 1, 0)
+        sgn = (sgn - floordiv(sgn, 2) * 2) * 2 - 1
+        let small = rand32([rows_, w], salt + 2, 0)
+        small = small - floordiv(small, 7) * 7 - 3
+        let jit = rand32([rows_, w], salt + 3, 0)
+        jit = jit - floordiv(jit, 4) * 4
+        let big = sgn * 1099511627776
+        let mid = (x2 - floordiv(x2, 65535) * 65535 - 32767) * 65537
+        let ext = sgn * (I32 - jit)
+        x2 = where(eq(k, 0), ext, where(eq(k, 1), 0, where(eq(k, 2), one, where(eq(k, 3), big, where(eq(k, 4), small,
+                   where(eq(k, 5), mid, x2))))))
+        x = reshape(x2, [len])
+    }
+    return contiguous(x)
+}
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+fn st_new() { return zeros("int32", [8]) }
+
+# ---- the references (the specs' integer formulas on int64 tensors)
+let LO32 = 0 - I32 - 1
+fn satc(v) { return clamp(v, 0 - I32, I32) }                         # symmetric int32 saturation
+fn nsat(v) { return tsum(cast(gt(abs(reshape(v, [-1])), I32), "int64")) }          # ... and how many it clipped
+fn col(v) { return reshape(v, [len(v), 1]) }
+fn rdivs(a, b) { return sign(a) * floordiv(abs(a) + floordiv(b, 2), b) }
+fn pow2t(s) { return shl(s * 0 + 1, s) }
+fn sil(x, tab) { return take(tab, clamp(x, -32768, 32767) + 32768) }  # isilu
+# RMSNorm + absmax int8 quantization per row (intref_train.inorm): (q, a, rms)
+fn ref_norm(X, g, rows, n) {
+    let x = reshape(X, [rows, n])
+    let v = clamp(rshr(x * g, 16), LO32, I32)
+    let m = tmax(abs(v))
+    let s = max(bitlen(tmax(abs(x))) - 24, 0)
+    let z = rshr(x, col(s))
+    let rms = shl(isqrt(shl(floordiv(tsum(z * z), n) + floordiv(s * 0 + 42950, pow2t(2 * s)), 14)), s)
+    let a = where(gt(m, 0), floordiv(shl(m, 31), 127 * rms), 0)
+    let R = col(where(gt(m, 0), floordiv(s * 0 + 545460846592, max(m, 1)), 0))
+    return (reshape(sign(v) * rshr(abs(v) * R, 32), [rows * n]), a, rms)
+}
+# RMSNorm backward (intref_bwd.inorm_bwd): (dx, dg, saturations)
+fn ref_norm_bwd(X, g, DY, rows, n) {
+    let x = reshape(X, [rows, n])
+    let dy = reshape(DY, [rows, n])
+    let s = max(bitlen(tmax(abs(x))) - 24, 0)
+    let z = rshr(x, col(s))
+    let r = isqrt(shl(floordiv(tsum(z * z), n) + floordiv(s * 0 + 42950, pow2t(2 * s)), 14))
+    let Rc = floordiv(s * 0 + 4611686018427387904, r)
+    let t = max(bitlen(Rc) - 39, 0)
+    let xh = rshr(z * col(floordiv(Rc, pow2t(t))), col(39 - t))
+    let gd = rshr(g * dy, 16)
+    let k = max(bitlen(tmax(abs(gd))) - 24, 0)
+    let c = tsum(xh * rshr(gd, col(k)))
+    let mu = where(le(k, 16), rdivs(c, shl(k * 0 + n, max(16 - k, 0))), shl(rdivs(c, k * 0 + n), max(k - 16, 0)))
+    let u = gd - rshr(xh * col(mu), 16)
+    let t2 = max(bitlen(tmax(abs(u))) + bitlen(Rc) - 62, 0)
+    let v = rshr(u * col(floordiv(Rc, pow2t(t2))), col(39 + s - t2))
+    return (reshape(satc(v), [rows * n]), tsum(transpose(rshr(dy * xh, 16))), nsat(v))
+}
+# RoPE of rows (NR / D of width D, row r at position r mod T), forward (intref.irope, saturated to int16) or
+# backward (intref_bwd.irope_bwd, satc): (y, saturations)
+fn ref_rope(xr, rt, NR, D, T, heads, bwd) {
+    let hd = D / heads
+    let hf = hd / 2
+    let xt = transpose(reshape(xr, [NR / (D * T), T, heads, hd]), [3, 0, 1, 2])     # (hd, B, T, H)
+    let cs = transpose(reshape(rt, [T, hf, 2]), [2, 1, 0])                        # (2, half, T)
+    let c = reshape(contiguous(cs[0]), [hf, 1, T, 1])
+    let sn = reshape(contiguous(cs[1]), [hf, 1, T, 1])
+    let x1 = xt[0..hf]
+    let x2 = xt[hf..2 * hf]
+    let o1 = rshr(x1 * c - x2 * sn, 14)
+    let o2 = rshr(x1 * sn + x2 * c, 14)
+    if bwd {
+        o1 = rshr(x1 * c + x2 * sn, 14)
+        o2 = rshr(x2 * c - x1 * sn, 14)
+    }
+    let y = contiguous(xt)                                                        # (an odd last element: as is)
+    for i in 0..hf {
+        y[i] = o1[i]
+        y[hf + i] = o2[i]
+    }
+    let n = 0
+    if bwd {
+        n = nsat(y)
+        y = satc(y)
+    } else {
+        y = clamp(y, -32768, 32767)
+    }
+    return (reshape(contiguous(transpose(y, [1, 2, 3, 0])), [NR]), n)
+}
+
+# ---- elementwise ops (ew) against iadd / iaddc / imul / isilu / isilu_bwd / imul_bwd / rshr
+let a = vals(N, n, 1, 3000000)
+let b = vals(N, n, 2, 3000000)
+let c = vals(N, n, 3, 40000)
+let tab = rand32([65536], 9, 0)
+tab = tab - floordiv(tab, 4000001) * 4000001 - 2000000
+let y = zeros("int64", [N])
+let y2 = zeros("int64", [N])
+let G = cdiv(N, 256)
+
+let st = st_new()
+launch(ew, G, a, b, a, y, y, N, 0, 0, 0, 0, st)
+check("iadd", y == tensor_of(iadd(to_ints(a), to_ints(b))))
+let r = satc(a + b)
+let cpu_sat = nsat(a + b)
+st = st_new()
+launch(ew, G, a, b, a, y, y, N, 1, 0, 0, 0, st)
+check("iaddc", y == r)
+check("iaddc sat", st[1] == cpu_sat)
+print("iaddc sat", cpu_sat)
+for shift in [0, 6, 13, 40] {
+    st = st_new()
+    launch(ew, G, a, b, a, y, y, N, 2, 0, shift, 0, st)
+    check("imul " + str(shift), y == tensor_of(imul(to_ints(a), to_ints(b), shift)))
+}
+st = st_new()
+launch(ew, G, a, a, tab, y, y, N, 3, 0, 0, 0, st)
+check("isilu", y == tensor_of(isilu(to_ints(a), to_ints(tab))))
+r = satc(rshr(sil(a, tab) * b, 14))
+cpu_sat = nsat(rshr(sil(a, tab) * b, 14))
+st = st_new()
+launch(ew, G, a, b, tab, y, y, N, 4, 0, 0, 0, st)
+check("isilu_bwd", y == r)
+check("isilu_bwd sat", st[1] == cpu_sat)
+for fs in [[0, 0], [6, 13], [62, 1]] {
+    let da = rshr(c * b, fs[1])
+    let db = rshr(c * a, fs[0])
+    cpu_sat = nsat(da) + nsat(db)
+    st = st_new()
+    launch(ew, G, a, b, c, y, y2, N, 5, 0, fs[0], fs[1], st)
+    check("imul_bwd " + str(fs[0]), y == satc(da) & y2 == satc(db) & st[1] == cpu_sat)
+}
+for s in [0, 1, 16, 63, 70] {  # (shift amounts modulo 64, as arm64: 70 acts as 6)
+    st = st_new()
+    launch(ew, G, b, b, b, y, y, N, 6, 0, s, 0, st)
+    let k = s % 64
+    if k < 0 { k = k + 64 }
+    let want = rshr(b, k)
+    check("satc_rshr " + str(s), y == clamp(want, 0 - I32, I32))
+    let cnt = tsum(cast(gt(abs(want), I32), "int64"))
+    check("satc_rshr sat " + str(s), st[1] == cnt)
+    launch(ew, G, b, b, b, y, y, N, 7, 0, s, 0, st)
+    check("rshr " + str(s), y == want)
+}
+let yy = contiguous(a)  # in place, as the host does (a == y)
+launch(ew, G, yy, yy, yy, yy, yy, N, 6, 0, 3, 0, st_new())
+check("in place", yy == clamp(rshr(a, 3), 0 - I32, I32))
+
+# ---- RMSNorm forward / backward against the spec (ref_norm, ref_norm_bwd)
+let X = vals(N, n, 4, 3000000)
+let g = rand32([n], 5, 0)
+g = g - floordiv(g, 131073) * 131073
+let Q = zeros("int64", [N])
+let A = zeros("int64", [rows])
+let RMS = zeros("int64", [rows])
+launch(norm_fwd, cdiv(rows, 8), X, g, Q, A, RMS, n, rows)
+let (hq, ha, hrms) = ref_norm(X, g, rows, n)
+check("norm_fwd q", Q == hq)
+check("norm_fwd a", A == ha)
+check("norm_fwd rms", RMS == hrms)
+let dy = vals(N, n, 6, 100000)
+let dx = zeros("int64", [N])
+let Cs = zeros("int64", [N])
+let chunks = cdiv(rows, 64)
+let Pp = zeros("int64", [chunks * n])
+let dg = zeros("int64", [n])
+let (gdx, gdg, gsat) = ref_norm_bwd(X, g, dy, rows, n)
+cpu_sat = gsat
+st = st_new()
+launch(norm_bwd, cdiv(rows, 8), X, g, dy, dx, Cs, n, rows, st)
+launch(colsum_part, [cdiv(n, 64), cdiv(chunks, 4)], Cs, Pp, rows, n, chunks, 0)
+launch(colsum, cdiv(n, 256), Pp, dg, rows, n, chunks, 0)
+check("norm_bwd dx", dx == gdx)
+check("norm_bwd dg", dg == gdg)
+check("norm_bwd sat", st[1] == cpu_sat)
+print("norm", tsum(Q), tsum(A), tsum(RMS), tsum(dx), tsum(dg), cpu_sat)
+
+# ---- RoPE forward / backward against the spec (ref_rope; rows = positions x batches)
+let heads = 2
+let D = n - n % 4
+if D == 0 { D = 4 }
+let T = 5
+let NR = cdiv(rows, T) * T * D
+let xr = vals(NR, D, 7, 30000)
+let half = D / heads / 2
+let rt = rand32([T * half * 2], 8, 0)
+rt = rt - floordiv(rt, 32769) * 32769 - 16384
+let yr = zeros("int64", [NR])
+launch(rope, cdiv(NR, 256), xr, rt, yr, NR, D, T, D / heads, half, 0, 0, 0, st_new())
+let (rf, _) = ref_rope(xr, rt, NR, D, T, heads, false)
+check("rope", yr == rf)
+let (rb, rsat) = ref_rope(xr, rt, NR, D, T, heads, true)
+cpu_sat = rsat
+st = st_new()
+launch(rope, cdiv(NR, 256), xr, rt, yr, NR, D, T, D / heads, half, 1, 0, 0, st)
+check("rope_bwd", yr == rb)
+check("rope_bwd sat", st[1] == cpu_sat)
+
+# ---- idot against idot (values within +-2^31: the CPU checks them)
+let ia = clamp(vals(N, n, 10, 2000000000), 0 - I32, I32)
+let ib = clamp(vals(N, n, 11, 2000000000), 0 - I32, I32)
+for shift in [0, 5, 31] {
+    let parts = cdiv(N, 4096)
+    if parts > 512 { parts = 512 }
+    if parts < 1 { parts = 1 }
+    let P2 = zeros("int64", [2 * parts])
+    let dst = zeros("int64", [3])
+    st = st_new()
+    launch(dot_part, parts, ia, ib, P2, N, 1, shift, parts, 0, st)
+    launch(dot_final, 1, P2, dst, N, 1, shift, parts, 0)
+    check("idot " + str(shift), dst[1] == idot(to_ints(ia), to_ints(ib), shift) & st[0] == 0)
+}
+let big = contiguous(ia)
+big[0] = 2147483649
+let P1 = zeros("int64", [2])
+st = st_new()
+launch(dot_part, 1, big, ib, P1, N, 0, 0, 1, 0, st)
+check("idot flag", st[0] == 1)
+
+# ---- range checks
+st = st_new()
+launch(check_range, cdiv(N, 256), a, N, 3, -100, 100, 4, 0, st)
+let outside = tsum(cast(gt(abs(a * 3), 100), "int64"))
+check("check_range", (st[0] == 4) == (outside > 0))

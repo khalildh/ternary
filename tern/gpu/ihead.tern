@@ -1,0 +1,401 @@
+# The tied int8 output head, the integer cross-entropy and the head's backward products of the integer
+# trainer on the Apple GPU, bit-identical to the CPU (tern/intref_train.py (the spec; the C builtin is retired) head_chunk / loss_row,
+# tern/intref_bwd.py (the spec) head_dh / head_dE): tern/metal/ihead.metal written as tern gpu kernels
+# (docs/LANGUAGE.md §32). Compiled to tern/metal/ihead_tern.metal by
+# `uv run python -m tern.gpuk_msl tern/gpu/ihead.tern -o tern/metal/ihead_tern.metal`; tern/rt_metal.m uses
+# these kernels in place of the hand-written ones (TERN_GPU_KERNELS=metal: the hand-written ones).
+#
+#   dot[n][r]  = sum_c q[n][c] E[r][c]                         int8 x int8, int32 sums (the CPU's SDOT)
+#   logit[n][r] = sat(rshr(dot * rshr(Es[r] a[n], 24), 16), 32)  Q16
+#   m = max_r logit, S = sum_r iexp(logit - m)                  lmx, lsum (int64 sums)
+#   loss[n] = iln(S) - (logit[n][t] - m)                        Q16
+#   dlogits[n][r] = ((iexp(logit - m) << 24) + S/2) / S - [r == t] 2^24     Q24
+
+gpu fn rshr_u(v: int64, s: uint32) -> int64 {
+    if s > 0 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }
+    return v
+}
+
+# ---- logits: Q (N x D, int8 values in int64) against E (V x D, int8), rescaled per (n, r). 64 x 64 tiles,
+# 8 simdgroups of 16 x 32 (2 x 4 blocks of 8 x 8); the float sums of int8 products are exact below 2^24, so
+# they are spilled through threadgroup memory into int32 sums every 64 slices of 16 (127 128 16 64 < 2^24)
+
+gpu fn logits_acc(Q: buf[int64], E: buf[int8], As: shared[float32], Bs: shared[float32], F: shared[float32],
+                  acc: local[int32], N: uint32, V: uint32, D: uint32) {
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let t = local_index()
+    let sg = simd_id()
+    let m0 = group_id(1) * 64
+    let n0 = group_id(0) * 64
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 32
+    let k0: uint32 = 0
+    let slice: uint32 = 0
+    while k0 < D {
+        let e = t
+        while e < 1024 {
+            let kk = floormod(e, 16)
+            let mm = floordiv(e, 16)
+            let m = m0 + mm
+            let k = k0 + kk
+            let a = float32(0.0)
+            if m < N & k < D { a = float32(int8(Q[uint64(m) * uint64(D) + uint64(k)])) }
+            As[mm * 16 + kk] = a
+            let n = n0 + mm
+            let b = float32(0.0)
+            if n < V & k < D { b = float32(E[uint64(n) * uint64(D) + uint64(k)]) }
+            Bs[kk * 64 + mm] = b
+            e = e + 256
+        }
+        barrier()
+        for k8 in uint32(0)..2 {
+            for mi in uint32(0)..2 { am[mi] = mat_load(As, (sm + 8 * mi) * 16 + 8 * k8, 16) }
+            for ni in uint32(0)..4 { bm[ni] = mat_load(Bs, 8 * k8 * 64 + sn + 8 * ni, 64) }
+            for mi in uint32(0)..2 {
+                for ni in uint32(0)..4 { cs[4 * mi + ni] = mat_mma(am[mi], bm[ni], cs[4 * mi + ni]) }
+            }
+        }
+        if floormod(slice, 64) == 63 | k0 + 16 >= D {
+            for mi in uint32(0)..2 {
+                for ni in uint32(0)..4 {
+                    mat_store(cs[4 * mi + ni], F, sg * 512 + 8 * mi * 32 + 8 * ni, 32)
+                    cs[4 * mi + ni] = mat_zeros()
+                }
+            }
+            simdgroup_barrier()
+            for q in uint32(0)..16 { acc[q] = acc[q] + int32(F[sg * 512 + q * 32 + lane_id()]) }
+            simdgroup_barrier()
+        }
+        barrier()
+        k0 = k0 + 16
+        slice = slice + 1
+    }
+}
+
+gpu fn logit_value(acc: int32, es: int64, a: int64) -> int64 {
+    let k = rshr_u(es * a, 24)
+    return clamp(rshr_u(int64(acc) * k, 16), -2147483648, 2147483647)
+}
+
+gpu kernel head_logits_i32(Q: buf[int64], E: buf[int8], Es: buf[int64], A: buf[int64], L: buf[int32], N: uint32,
+                           V: uint32, D: uint32, pad: uint32) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let acc = local("int32", 16)
+    logits_acc(Q, E, As, Bs, F, acc, N, V, D)
+    let n = group_id(0) * 64 + floormod(simd_id(), 2) * 32 + lane_id()
+    if n >= V { return }
+    let es = Es[n]
+    for q in uint32(0)..16 {
+        let m = group_id(1) * 64 + floordiv(simd_id(), 2) * 16 + q
+        if m >= N { break }
+        L[uint64(m) * uint64(V) + uint64(n)] = int32(logit_value(acc[q], es, A[m]))
+    }
+}
+
+gpu kernel head_logits_i64(Q: buf[int64], E: buf[int8], Es: buf[int64], A: buf[int64], L: buf[int64], N: uint32,
+                           V: uint32, D: uint32, pad: uint32) group 256 {
+    let As = shared("float32", 1024)
+    let Bs = shared("float32", 1024)
+    let F = shared("float32", 4096)
+    let acc = local("int32", 16)
+    logits_acc(Q, E, As, Bs, F, acc, N, V, D)
+    let n = group_id(0) * 64 + floormod(simd_id(), 2) * 32 + lane_id()
+    if n >= V { return }
+    let es = Es[n]
+    for q in uint32(0)..16 {
+        let m = group_id(1) * 64 + floordiv(simd_id(), 2) * 16 + q
+        if m >= N { break }
+        L[uint64(m) * uint64(V) + uint64(n)] = logit_value(acc[q], es, A[m])
+    }
+}
+
+# ---- the cross-entropy of one row per threadgroup
+
+# 64-bit product of two int32 values, from 32-bit multiplies
+gpu fn wmul(a: int32, b: int32) -> int64 {
+    return bit_or(bit_shl(int64(mulhi(a, b)), 32), int64(uint32(a * b)))
+}
+
+# iexp(l - m) for int32 l <= m, in 32-bit operations (tern/rt_ifast.h iexp4): nd = m - l clamped to
+# 41 LN2_S, z = nd // 45426 = (nd 1512779) >> 36, r = z LN2_S - nd in (-LN2_S, 0], every y in [0, 2^30]
+gpu fn iexp32(l: int32, m: int32) -> int32 {
+    let nd = min(uint32(m) - uint32(l), 1862466)
+    let z = bit_shr(mulhi(nd, 1512779), 4)
+    let r = int32(z * 45426) - int32(nd)
+    let y: int32 = 127494503
+    y = int32(bit_shr(wmul(y, r) + 32768, 16)) + 515997870
+    y = int32(bit_shr(wmul(y, r) + 32768, 16)) + 1070942615
+    y = int32(bit_shr(wmul(y, r) + 32768, 16)) + 1073682383
+    if z >= 31 { return 0 }
+    if z == 0 { return y }
+    return bit_shr(y + bit_shl(int32(1), z - 1), z)
+}
+
+# ln(S / 2^30) in Q16 for 0 < S < 2^62 (intref_train.iln)
+gpu fn iln(S: int64) -> int64 {
+    let c = local("int64", 7)
+    c[0] = -18698223
+    c[1] = 88789040
+    c[2] = -204391413
+    c[3] = 339031100
+    c[4] = -534050424
+    c[5] = 1073578290
+    c[6] = 1581
+    let k = 63 - clz(S)
+    let f = select(k >= 30, bit_shr(S, k - 30), bit_shl(S, 30 - k))
+    let u = f - bit_shl(int64(1), 30)
+    let y = c[0]
+    for i in uint32(1)..7 { y = rshr_u(y * u, 30) + c[i] }
+    return rshr_u((k - 30) * 744261118 + y, 14)
+}
+
+# S q modulo 2^64 from 32-bit pieces (q < 2^32)
+gpu fn mul_q(S: int64, q: uint32) -> int64 {
+    let lo = uint32(S)
+    let hi = mulhi(lo, q) + uint32(bit_shr(S, 32)) * q
+    return int64(bit_or(bit_shl(uint64(hi), 32), uint64(lo * q)))
+}
+
+# floor(num / S) for 0 <= num < 2^63, 0 < S, given rcp = 1 / float(S): a float estimate (clamped to [0, 2^31)),
+# refined once from the exact remainder, then corrected to the exact quotient
+gpu fn divp(num: int64, S: int64, rcp: float32) -> int64 {
+    let q = int64(min(float32(num) * rcp, 2147483647.0))
+    let r = num - mul_q(S, uint32(q))
+    q = max(q + int64(float32(r) * rcp), 0)
+    r = num - mul_q(S, uint32(q))
+    while r < 0 {
+        q = q - 1
+        r = r + S
+    }
+    while r >= S {
+        q = q + 1
+        r = r - S
+    }
+    return q
+}
+
+gpu kernel head_loss(L: buf[int32], tgt: buf[int64], loss: buf[int64], lmx: buf[int64], lsum: buf[int64],
+                     dl: buf[int64], N: uint32, V: uint32, D: uint32, pad: uint32) group 256 {
+    let red_m = shared("int32", 8)
+    let red_s = shared("int64", 256)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    let m = L[o]
+    let i = tid
+    while i < V {
+        m = max(m, L[o + uint64(i)])
+        i = i + 256
+    }
+    m = simd_max(m)
+    if lane_id() == 0 { red_m[simd_id()] = m }
+    barrier()
+    for s in uint32(0)..8 { m = max(m, red_m[s]) }
+    let S = int64(0)
+    i = tid
+    while i < V {
+        S = S + int64(iexp32(L[o + uint64(i)], m))
+        i = i + 256
+    }
+    red_s[tid] = S
+    barrier()
+    let w: uint32 = 128
+    while w > 0 {
+        if tid < w { red_s[tid] = red_s[tid] + red_s[tid + w] }
+        barrier()
+        w = bit_shr(w, 1)
+    }
+    S = red_s[0]
+    let h = bit_shr(S, 1)
+    let t = tgt[row]
+    let rcp = 1.0 / float32(S)
+    i = tid
+    while i < V {
+        let v = divp(bit_shl(int64(iexp32(L[o + uint64(i)], m)), 24) + h, S, rcp)
+        dl[o + uint64(i)] = select(int64(i) == t, v - 16777216, v)
+        i = i + 256
+    }
+    if tid == 0 {
+        lmx[row] = int64(m)
+        lsum[row] = S
+        loss[row] = iln(S) - (int64(L[o + uint64(t)]) - int64(m))
+    }
+}
+
+# ---- ihead_bwd's two products in exact float arithmetic (tern/intref_bwd.py (the spec) rt_ihead_bwd)
+#
+#   C[m ldc + n] = sum_k u(m, k) B[k sbk + n sbn],  u(m, k) = rshr(A[m sam + k sak] S[k], 16)
+#   dh: A = dlogits (T x V), S = the embedding scales, B = E (V x D int8);
+#   dE: A = dlogits read transposed (V x T), S = the units a, B = q (T x D, int8 values in int64).
+# Each u with |u| < 2^38 is split into three 13-bit pieces, u = u2 2^26 + u1 2^13 + u0, whose products with
+# the int8 b are summed in float over K slices of 16: every partial sum is an integer below 16 2^13 2^7 =
+# 2^24, so exact; per slice the three sums are added to int64 accumulators (through threadgroup memory).
+# A u outside that range sets bit 0 of `flag` (the host reruns the int64 kernels, whose results replace
+# these: the pieces of such a u are taken as 0 here, so the float sums stay exact); a dlogit outside
+# (-2^31, 2^31) sets bit 1 (the host raises ihead_bwd's range error). 32 x 128 output tiles, 8 simdgroups
+# of 16 x 32; threadgroup z sums k in [z kc, (z + 1) kc) into C + z cz (summed by head_sum).
+
+# A's tile as three float pieces Ap[pc][mm][kk] (32 x 16 each); returns the flag bits
+gpu fn bwd_load_a(A: buf[int64], S: buf[int64], Ap: shared[float32], k0: uint32, ke: uint32, M: uint32, sam: uint64,
+                  sak: uint64) -> uint32 {
+    let t = local_index()
+    let m0 = group_id(1) * 32
+    let bad: uint32 = 0
+    let e = t
+    while e < 512 {
+        let kk = floormod(e, 16)
+        let mm = floordiv(e, 16)
+        if sak != 1 {
+            mm = floormod(e, 32)
+            kk = floordiv(e, 32)
+        }
+        let m = m0 + mm
+        let k = k0 + kk
+        let u = int64(0)
+        if m < M & k < ke {
+            let x = A[uint64(m) * sam + uint64(k) * sak]
+            if x <= -2147483648 | x >= 2147483648 { bad = bit_or(bad, 2) }
+            u = bit_shr(x * S[k] + 32768, 16)
+            if u < -274877906944 | u >= 274877906944 {
+                bad = bit_or(bad, 1)
+                u = 0
+            }
+        }
+        Ap[mm * 16 + kk] = float32(bit_and(u, 8191))
+        Ap[512 + mm * 16 + kk] = float32(bit_and(bit_shr(u, 13), 8191))
+        Ap[1024 + mm * 16 + kk] = float32(bit_shr(u, 26))
+        e = e + 256
+    }
+    return bad
+}
+
+# the three pieces' products of this slice into acc (this lane: rows sm + q, column sn + lane)
+gpu fn bwd_step(Ap: shared[float32], Bs: shared[float32], F: shared[float32], acc: local[int64]) {
+    let cs = mats("float32", 8)
+    let am = mats("float32", 2)
+    let bm = mats("float32", 4)
+    let sg = simd_id()
+    let sm = floordiv(sg, 4) * 16
+    let sn = floormod(sg, 4) * 32
+    for pc in uint32(0)..3 {
+        if pc > 0 {
+            for k in uint32(0)..8 { cs[k] = mat_zeros() }
+        }
+        for k8 in uint32(0)..2 {
+            for mi in uint32(0)..2 { am[mi] = mat_load(Ap, pc * 512 + (sm + 8 * mi) * 16 + 8 * k8, 16) }
+            for ni in uint32(0)..4 { bm[ni] = mat_load(Bs, 8 * k8 * 128 + sn + 8 * ni, 128) }
+            for mi in uint32(0)..2 {
+                for ni in uint32(0)..4 { cs[4 * mi + ni] = mat_mma(am[mi], bm[ni], cs[4 * mi + ni]) }
+            }
+        }
+        for mi in uint32(0)..2 {
+            for ni in uint32(0)..4 { mat_store(cs[4 * mi + ni], F, sg * 512 + 8 * mi * 32 + 8 * ni, 32) }
+        }
+        simdgroup_barrier()
+        for q in uint32(0)..16 { acc[q] = acc[q] + bit_shl(int64(int32(F[sg * 512 + q * 32 + lane_id()])), 13 * pc) }
+        simdgroup_barrier()
+    }
+}
+
+gpu kernel head_bwd_b8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                       sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, cz: uint64, S: buf[int64],
+                       flag: buf[atomic_uint32]) group 256 {
+    let Ap = shared("float32", 1536)
+    let Bs = shared("float32", 2048)
+    let F = shared("float32", 4096)
+    let acc = local("int64", 16)
+    let t = local_index()
+    let kb = group_id(2) * kc
+    let ke = min(K, kb + kc)
+    let n0 = group_id(0) * 128
+    let bad: uint32 = 0
+    let k0 = kb
+    while k0 < ke {
+        bad = bit_or(bad, bwd_load_a(A, S, Ap, k0, ke, M, sam, sak))
+        let e = t
+        while e < 2048 {
+            let kk = floormod(e, 16)
+            let nn = floordiv(e, 16)
+            if sbk != 1 {
+                nn = floormod(e, 128)
+                kk = floordiv(e, 128)
+            }
+            let n = n0 + nn
+            let k = k0 + kk
+            let b = float32(0.0)
+            if n < N & k < ke { b = float32(B[uint64(k) * sbk + uint64(n) * sbn]) }
+            Bs[kk * 128 + nn] = b
+            e = e + 256
+        }
+        barrier()
+        bwd_step(Ap, Bs, F, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    if bad != 0 { atomic_or(flag, 0, bad) }
+    let n = n0 + floormod(simd_id(), 4) * 32 + lane_id()
+    if n < N {
+        for q in uint32(0)..16 {
+            let m = group_id(1) * 32 + floordiv(simd_id(), 4) * 16 + q
+            if m < M { C[uint64(group_id(2)) * cz + uint64(m) * ldc + uint64(n)] = acc[q] }
+        }
+    }
+}
+
+gpu kernel head_bwd_b64(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, kc: uint32,
+                        sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, cz: uint64, S: buf[int64],
+                        flag: buf[atomic_uint32]) group 256 {
+    let Ap = shared("float32", 1536)
+    let Bs = shared("float32", 2048)
+    let F = shared("float32", 4096)
+    let acc = local("int64", 16)
+    let t = local_index()
+    let kb = group_id(2) * kc
+    let ke = min(K, kb + kc)
+    let n0 = group_id(0) * 128
+    let bad: uint32 = 0
+    let k0 = kb
+    while k0 < ke {
+        bad = bit_or(bad, bwd_load_a(A, S, Ap, k0, ke, M, sam, sak))
+        let e = t
+        while e < 2048 {
+            let kk = floormod(e, 16)
+            let nn = floordiv(e, 16)
+            if sbk != 1 {
+                nn = floormod(e, 128)
+                kk = floordiv(e, 128)
+            }
+            let n = n0 + nn
+            let k = k0 + kk
+            let b = float32(0.0)
+            if n < N & k < ke { b = float32(B[uint64(k) * sbk + uint64(n) * sbn]) }
+            Bs[kk * 128 + nn] = b
+            e = e + 256
+        }
+        barrier()
+        bwd_step(Ap, Bs, F, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    if bad != 0 { atomic_or(flag, 0, bad) }
+    let n = n0 + floormod(simd_id(), 4) * 32 + lane_id()
+    if n < N {
+        for q in uint32(0)..16 {
+            let m = group_id(1) * 32 + floordiv(simd_id(), 4) * 16 + q
+            if m < M { C[uint64(group_id(2)) * cz + uint64(m) * ldc + uint64(n)] = acc[q] }
+        }
+    }
+}
+
+# C[i] = sum over the splits z of P[z n + i] (int64, wrapping like the CPU's sums)
+gpu kernel head_sum(P: buf[int64], C: buf[int64], n: uint32, splits: uint32) group 256 {
+    let i = global_id()
+    if i >= n { return }
+    let s = int64(0)
+    for z in uint32(0)..splits { s = s + P[uint64(z) * uint64(n) + uint64(i)] }
+    C[i] = s
+}

@@ -1,7 +1,9 @@
-// Float-free trainer support for compiled tern (examples/train_int.tern, docs/integer_trainer.md):
+// Float-free trainer support for compiled tern (examples/int_tensor_trainer.tern, docs/integer_trainer.md):
 // token windows from a raw uint16 file, the placeholder update rule of the non-ternary parameters
-// (spec: tern/intref_signsgd.py; interpreter: tern/intops_step.py) and writing the model back in
-// the load_imodel .npz format. Bit-exact with the interpreter. No floating point.
+// (spec: tern/intref_signsgd.py; interpreter: tern/intops_step.py), the builtin model's embedding and
+// scales (iembed_get / iembed_put / iset_scale), writing the model back in the load_imodel .npz format,
+// save_ragged, and the saturation counter of GPU batches (isat_count). Bit-exact with the interpreter. No
+// floating point.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -122,20 +124,6 @@ int64_t rt_idot(const ints_t *a, const ints_t *b, int64_t shift) {
         s += part[c];
     }
     return s > DOT_MAX ? DOT_MAX : s < -DOT_MAX ? -DOT_MAX : (int64_t)s;
-}
-
-// idot_into(dst, k, a, b, shift): dst[k] = idot(a, b, shift); returns unit. In a GPU batch the sum is
-// queued (tern/metal/iops.metal dot_part / dot_final: 128-bit sums) and dst[k] is written by the GPU.
-int64_t rt_idot_into(ints_t *dst, int64_t k, const ints_t *a, const ints_t *b, int64_t shift) {
-    if (k < 0 || k >= dst->len) FAIL("idot_into: index %lld out of range (length %lld)", (long long)k, (long long)dst->len);
-    if (rt_batch_on() && a->len == b->len && shift >= 0 && shift <= 62 && a->len < BATCH_MAX_N) {
-        rt_batch_op(1, "idot: values must be within +-2^31", 0, NULL, 0, NULL, 0, NULL);
-        rt_bq_dot(a->v, b->v, a->len, shift, dst->v, dst->len, k);
-        rt_batch_keep(dst->v);
-        return 0;
-    }
-    dst->v[k] = rt_idot(a, b, shift);
-    return 0;
 }
 
 int64_t rt_iupd_embed(imodel_t *M, const ints_t *dE, int64_t rate, int64_t seed, int64_t ctr) {
@@ -310,43 +298,6 @@ int64_t rt_save_imodel(const char *path, const imodel_t *M) {
     return n;
 }
 
-// ---------------------------------------------------------------- int8 errors for the weight gradient
-
-static inline int64_t bitlen64(uint64_t a) { return a ? 64 - __builtin_clzll(a) : 0; }
-
-// as tern/intref_bwd.py iqerr8w: u = e a (token weight folded in), shifted to 30 bits, int8
-// stochastic rounding against one global max
-ints_t *rt_iqerr8w(const ints_t *e, const ints_t *a, int64_t seed, int64_t ctr) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    int64_t T = a->len;
-    if (T <= 0 || e->len % T) FAIL("iqerr8w: length %lld is not a multiple of %lld tokens", (long long)e->len, (long long)T);
-    int64_t n = e->len / T, M = 0;
-    for (int64_t t = 0; t < T; t++)
-        if (a->v[t] < 0 || a->v[t] >= (1LL << 31)) rt_error("iqerr8w: units out of range");
-    for (int64_t i = 0; i < e->len; i++) {
-        if (iabs(e->v[i]) >= (1LL << 31)) rt_error("iqerr8w: errors must fit int32");
-        int64_t u = iabs(e->v[i] * a->v[i / n]);
-        M = u > M ? u : M;
-    }
-    int64_t k = bitlen64((uint64_t)M) - 30, m = 0;
-    if (k < 0) k = 0;
-    ints_t *q = rt_alloc_atomic(sizeof *q + sizeof(int64_t) * (e->len ? e->len : 1));
-    q->len = e->len;
-    q->v = (int64_t *)(q + 1);
-    for (int64_t i = 0; i < e->len; i++) {
-        q->v[i] = rshr(e->v[i] * a->v[i / n], k);
-        m = iabs(q->v[i]) > m ? iabs(q->v[i]) : m;
-    }
-    if (!m) m = 1;
-    uint32_t key = prng_key(seed, ctr);
-    for (int64_t i = 0; i < e->len; i++) {
-        int64_t v = iabs(q->v[i]) * 127, q0 = v / m, rem = v - q0 * m;
-        int64_t r = lowbias32((uint32_t)i + key);
-        q->v[i] = sgn(q->v[i]) * (q0 + (r * m < (rem << 32)));
-    }
-    return q;
-}
-
 // ---------------------------------------------------------------- the integer parameter rule's glue
 
 typedef struct { ints_t *a, *b, *c; } igrads_t;
@@ -356,15 +307,6 @@ static ints_t *ints_new(int64_t len) {
     x->len = len;
     x->v = (int64_t *)(x + 1);
     return x;
-}
-
-// sat32 without -2^31 of rshr(x, k): the gradient unit for param_update (tern/intref_trainstep.py isat_shr)
-ints_t *rt_isat_shr(const ints_t *x, int64_t k) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    if (k < 0 || k > 62) rt_error("isat_shr: shift must be in 0..62");
-    ints_t *y = ints_new(x->len);
-    for (int64_t i = 0; i < x->len; i++) y->v[i] = clamp(rshr(x->v[i], k), -INT32_MAX, INT32_MAX);
-    return y;
 }
 
 igrads_t *rt_iembed_get(const imodel_t *M) {
@@ -396,4 +338,45 @@ int64_t rt_iset_scale(ibitlinear_t *L, int64_t v) {
     rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     L->scale = clamp(v, 1, SCALE_MAX);
     return L->scale;
+}
+
+// ---------------------------------------------------------------- saturations of GPU batches
+
+static int64_t sat_count;  // saturations counted by queued kernels since the last isat_count()
+
+void rt_isat_add(int64_t n) { sat_count += n; }  // at a GPU batch's sync (tern/rt_gpu_batch.m)
+
+int64_t rt_isat_count(void) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
+    int64_t n = sat_count;
+    sat_count = 0;
+    return n;
+}
+
+// ---------------------------------------------------------------- saving a ragged list of ints
+
+// 1-D int64 .npy: [n, len_0 .. len_{n-1}, data...] (tern/intops_step.py load_ragged)
+void rt_save_ragged(const char *path, const list_t *rows) {
+    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
+    int64_t n = rows->len, total = 1 + n;
+    for (int64_t i = 0; i < n; i++) total += ((const ints_t *)rows->items[i])->len;
+    char header[128];
+    int len = snprintf(header, sizeof header, "{'descr': '<i8', 'fortran_order': False, 'shape': (%lld,), }",
+                       (long long)total);
+    int hl = (10 + len + 1 + 63) / 64 * 64 - 10;
+    memset(header + len, ' ', (size_t)(hl - len - 1));
+    header[hl - 1] = '\n';
+    FILE *f = fopen(path, "wb");
+    if (!f) FAIL("cannot write %s", path);
+    unsigned short h16 = (unsigned short)hl;
+    fwrite("\x93NUMPY\x01\x00", 1, 8, f);
+    fwrite(&h16, 2, 1, f);
+    fwrite(header, 1, (size_t)hl, f);
+    fwrite(&n, sizeof n, 1, f);
+    for (int64_t i = 0; i < n; i++) fwrite(&((const ints_t *)rows->items[i])->len, sizeof(int64_t), 1, f);
+    for (int64_t i = 0; i < n; i++) {
+        const ints_t *r = (const ints_t *)rows->items[i];
+        fwrite(r->v, sizeof(int64_t), (size_t)r->len, f);
+    }
+    fclose(f);
 }
