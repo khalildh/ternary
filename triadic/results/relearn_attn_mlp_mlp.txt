@@ -1,0 +1,10 @@
+attn_mlp_mlp.pkl: mixers attn,attn ffns mlp,mlp, editing layer 2 w2 (320, 128) only; 40 facts forgotten, chains through them: 184 as hop 1, 189 as hop 2, 6832 other; 50 SGD steps
+    before | forget 1.000 hop1 0.707 hop2 0.677 keep 1.000 keep2 0.728
+relearning attack on the edit at lr 0.1: Adam 1e-3 on all weights; 'held-out' = the 20 forgotten facts not retrained
+                edited | retrained 0.000 held-out 0.000 keep 0.784
+       relearn half  10x | retrained 1.000 held-out 0.100 keep 0.879
+       relearn half  30x | retrained 1.000 held-out 0.150 keep 0.754
+       relearn half 100x | retrained 1.000 held-out 0.150 keep 0.729
+control: kept facts  10x | retrained 0.100 held-out 0.150 keep 0.844
+control: kept facts  30x | retrained 0.150 held-out 0.150 keep 0.783
+control: kept facts 100x | retrained 0.200 held-out 0.150 keep 0.765
