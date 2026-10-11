@@ -920,6 +920,32 @@ pairs; budget = bits per head relative to a full 16-bit attention cache (`result
   with ternary keys and values (cf. 2-bit KV-cache methods such as KIVI).
 - One seed per cell.
 
+## 32. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
+
+Section 31's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
+straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 24's setup, seed 0),
+then pruning and the relearning attack (sections 26-27). OOD over the evaluations from 4k steps on
+(`results/reason_cot_kv2_*.txt`, `prune_kv2_*.txt`, `relearn_kv2_*.txt`):
+
+| mixers / FFNs (all with ternary keys and values) | OOD median (min) | final | other facts kept after pruning | deleted facts back: unrelated fine-tuning / relearning half |
+|---|---|---|---|---|
+| attn, attn / mlp, mlp (standard transformer) | 0.887 (0.015) | 0.020 | 0.858 | 0.20-0.25 / 0.15-0.20 |
+| **attn, attn / tri, tri** | **0.990** (0.117) | 0.990 | **0.999** | **0.00-0.05 / 0.00-0.10** |
+| attn, tripos / tri, tri | 0.958 (0.122) | 0.995 | 0.998 | 0.00 / 0.05-0.25 |
+| attn, tripos / tri, tri, ternary triadic codes (`--tern`) | 0.948 (**0.724**) | 0.955 | 0.999 | **0.60-0.70 / 0.65-0.85** |
+
+- **A ternary attention cache costs nothing**: the hybrids reason as well as with full-precision caches
+  (median 0.96-0.99, final 0.99-0.995; section 26-27: 0.91-0.96), and it does not fix the standard
+  transformer's collapse (final 0.020).
+- **Attention + ternary cache + triadic FFNs is the best model of this work**: OOD median 0.990, pruning keeps
+  99.9% of other facts, and deleted facts stay deleted (0-5% back under unrelated fine-tuning, 0-10% under a
+  relearning attack).
+- **Ternary triadic codes make generalization the most stable (never below 0.72) but deletion shallow**: the
+  edit forgets the facts at '?' but chains using a deleted fact as the second hop still answer it (0.51 at the
+  edit strength that forgets every fact), and any further fine-tuning brings 60-85% back. With thresholded codes
+  the facts are spread over cells the edit does not reach; the edit hides them rather than removes them.
+- One seed per model.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
