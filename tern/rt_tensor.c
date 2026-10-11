@@ -3975,6 +3975,9 @@ static int fallible(const fz_t *j, const tensor_t *const *in) {  // can an instr
     for (int64_t q = 0; q < j->n_ins; q++) {
         const int64_t *c = ins + 6 * q;
         int64_t op = c[0];
+        if ((op == OP_DIV || op == OP_FDIV) && !is_f(c[1]) && c[3] < j->n_in && in[c[3]]->rank == 0 &&
+            ld_i(in[c[3]]->dtype, in[c[3]]->data) != 0)
+            continue;  // (an integer division by a nonzero scalar cannot fail)
         if (op == OP_DIV || op == OP_FDIV || op == F_ISQRT || op == F_IEXP || (op == F_CAST && is_f(c[5]))) return 1;
         if (op == F_RSHR || op == F_SHL) {  // fine for a scalar shift >= 0
             if (c[3] >= j->n_in || in[c[3]]->rank != 0 || ld_i(in[c[3]]->dtype, in[c[3]]->data) < 0) return 1;

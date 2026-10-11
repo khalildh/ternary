@@ -159,16 +159,17 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     let (m, sq, flips) = fused {
         let w = cast(W, "trit")
         let g = cast(cast(G, "int32"), "int64")    # (G is range-checked below: the same values, 32-bit products)
-        # u: the decayed accumulator plus the normalized pressure, Q16 levels: sat32(A (1 - gamma) + floor(G K / 2^S)).
-        # (The builtin saturates the pressure to int32 first: with |A (1 - gamma)| <= 2^18 that changes u only
-        # where |u| > 2^30, far beyond the threshold (2) and the accumulator's clip (4): the same trits and levels.)
-        let u = cast(clamp(cast(A, "int64") * (ONE - gamma) + rshr(g * K - h, S), LO32, HI32), "int32")
+        # u: the decayed accumulator plus the normalized pressure, Q16 levels: A (1 - gamma) + floor(G K / 2^S),
+        # clamped to [-2^30, 2^30] (the builtin saturates the pressure, then u, to int32: either way |u| >= 2^30
+        # is far beyond the threshold (level 2) and rounds to the clip (level 4): the same trits and levels, and
+        # the levels below stay within int32)
+        let u = cast(clamp(cast(A, "int64") * (ONE - gamma) + rshr(g * K - h, S), -1073741824, 1073741824), "int32")
         let nt = w - (gt(u, TH) - lt(u, -TH))       # trits saturate: clip(w - d, -1, 1)
         let moved = ne(nt, w)
-        # reset where the trit moved, then stochastic rounding with r = rand32 >> 16:
-        # floor((u + floor(r / 2^16)) / 2^16) = floor((u 2^16 + r) / 2^32), clipped to -4..4
-        assign(A, cast(clamp(rshr(shl(cast(where(moved, 0, u), "int64"), 16) + rand32([R, C], s[S_SEED], t) - P32 / 2,
-                                  32), -4, 4), "int8"))
+        # reset where the trit moved, then stochastic rounding with r = rand32 (the spec's):
+        # floor((u + floor(r / 2^16)) / 2^16), clipped to -4..4 (floor division by powers of two: shifts)
+        let rh = cast(floordiv(rand32([R, C], s[S_SEED], t), 65536), "int32")
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, 65536), -4, 4), "int8"))
         assign(W, nt)
         (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
     }

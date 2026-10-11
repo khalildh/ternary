@@ -36,6 +36,28 @@ CTYPE = {D_TRIT: "int8_t", D_I8: "int8_t", D_I16: "int16_t", D_I32: "int32_t", D
 FZK_OFF = os.environ.get("TERN_FZK", "") == "0"
 
 HEADER = r"""#include <stdint.h>
+#include <arm_neon.h>
+typedef int8_t VB __attribute__((ext_vector_type(4)));
+typedef int16_t VS __attribute__((ext_vector_type(4)));
+typedef int32_t VI __attribute__((ext_vector_type(4)));
+typedef uint32_t VU __attribute__((ext_vector_type(4)));
+typedef int64_t VL __attribute__((ext_vector_type(4)));
+typedef uint64_t VUL __attribute__((ext_vector_type(4)));
+typedef int64_t VL2 __attribute__((ext_vector_type(2)));
+#define FZK_LD(T, p) ({ T t_; __builtin_memcpy(&t_, (p), sizeof t_); t_; })
+#define FZK_ST(p, T, v) ({ T t_ = (v); __builtin_memcpy((p), &t_, sizeof t_); })
+#define fzk_vclamp(v, lo, hi) ({ __typeof__(v) t_ = (v); t_ = t_ < (__typeof__(t_))(lo) ? (__typeof__(t_))(lo) : t_; \
+                                 t_ > (__typeof__(t_))(hi) ? (__typeof__(t_))(hi) : t_; })
+#define fzk_vclamp32 fzk_vclamp
+static inline VL fzk_wmul(VI a, VI b) {  // int32 x int32 -> int64 per lane (SMULL: clang does not form it here)
+    int32x4_t A = (int32x4_t)a, B = (int32x4_t)b;
+    VL2 lo = (VL2)vmull_s32(vget_low_s32(A), vget_low_s32(B)), hi = (VL2)vmull_high_s32(A, B);
+    return __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+}
+static inline VU fzk_vlowbias32(VU x) {
+    x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;
+    return x;
+}
 typedef struct { unsigned __int128 w; uint64_t i; double f; } fzk_acc;  // rt_tensor.c facc_t
 static inline int64_t fzk_rshr(int64_t v, int64_t s) { return s == 0 ? v : s >= 64 ? 0 : (v >> s) + ((v >> (s - 1)) & 1); }
 static inline uint32_t fzk_lowbias32(uint32_t x) {
@@ -90,6 +112,15 @@ def kernel_c(name, words, outs, scalars=None):
     def in32(r):
         return I32[0] <= r[0] and r[1] <= I32[1]
 
+    novec, vlines, vsplat, vtyp = [False], [], {}, {}
+    for i in range(n_in):
+        vtyp[i] = "VI" if in32(R[i]) else "VL"
+
+    def vcv(x, t):  # slot x's 4-lane value as t ("" once there is no vector loop)
+        if x not in vtyp:
+            return ""
+        return f"v{x}" if vtyp[x] == t else f"__builtin_convertvector(v{x}, {t})"
+
     def ty(s):
         return "int32_t" if in32(R[s]) else "int64_t"
 
@@ -112,6 +143,11 @@ def kernel_c(name, words, outs, scalars=None):
         elif op == 2:
             p = [x * y for x in ra for y in rb]
             ex = (min(p), max(p))
+        elif op == 8:  # floordiv by a constant power of two only: an arithmetic shift
+            if b not in known or known[b] <= 0 or known[b] & (known[b] - 1):
+                return None
+            fsh = known[b].bit_length() - 1
+            ex = (ra[0] >> fsh, ra[1] >> fsh)
         elif op in (4, 6):
             ex = (min(ra[0], rb[0]), min(ra[1], rb[1]))
         elif op in (5, 7):
@@ -191,6 +227,8 @@ def kernel_c(name, words, outs, scalars=None):
                         args.append(f"const int f{sl} = {' && '.join(fit)};")
                         e = f"FZK_SEL({e}, {gen})"  # (two loops: all scalars fit, or not)
                         flags.append(f"f{sl}")
+        elif op == 8:
+            e = f"({A} >> {fsh})"
         elif op in (4, 6):
             e = f"({B} < {A} ? {B} : {A})"
         elif op in (5, 7):
@@ -233,6 +271,7 @@ def kernel_c(name, words, outs, scalars=None):
             e = A
         else:  # comparisons: 0 / 1
             k = op - 56
+            cmp32 = None
             if in32(ra) and in32(rb):
                 e = f"(int32_t)((int32_t)s{a} {CMP[k]} (int32_t)s{b})"
             else:
@@ -247,8 +286,106 @@ def kernel_c(name, words, outs, scalars=None):
                     e = {0: f"({x} | hi{sl})", 1: f"({x} & !lo{sl})", 2: f"({x} | lo{sl})", 3: f"({x} & !hi{sl})",
                          4: f"({x} & !hi{sl} & !lo{sl})", 5: f"({x} | hi{sl} | lo{sl})"}[k]
                     e = f"(int32_t){e}"
+                    cmp32 = (sa, k)
                 else:
                     e = f"(int32_t)((int64_t)s{a} {CMP[op - 56]} (int64_t)s{b})"
+        # the same op on 4 lanes (clang ext vectors: VI 4 x int32, VL 4 x int64), the same values
+        if not novec[0]:
+            vt = "VI" if c32 else "VL"
+
+            def V(x):
+                return vcv(x, vt)
+            ve = None
+            if op in (32, 33) and b not in known and b not in scalars:
+                novec[0] = True  # (a shift by a tensor: the scalar loop only)
+            elif op == 21:
+                novec[0] = True
+            elif op == 0:
+                ve = f"({V(a)} + {V(b)})" if c32 else f"(VL)((VUL){V(a)} + (VUL){V(b)})"
+            elif op == 1:
+                ve = f"({V(a)} - {V(b)})" if c32 else f"(VL)((VUL){V(a)} - (VUL){V(b)})"
+            elif op == 2:
+                if c32:
+                    ve = f"({V(a)} * {V(b)})"
+                else:
+                    gen = f"(VL)((VUL){vcv(a, 'VL')} * (VUL){vcv(b, 'VL')})"
+                    if "FZK_SEL" in e or (in32(R[a]) and in32(R[b])):
+                        def w(x):  # an int32 operand (a scalar that fits: its hoisted int32 splat)
+                            return f"vw{x}" if x in scalars and not in32(R[x]) else vcv(x, "VI")
+                        for x in (a, b):
+                            if x in scalars and not in32(R[x]):
+                                vsplat[f"vw{x}"] = f"const VI vw{x} = (VI)(int32_t)s{x};"
+                        fast = f"fzk_wmul({w(a)}, {w(b)})"
+                        ve = f"FZK_SEL({fast}, {gen})" if "FZK_SEL" in e else fast
+                    else:
+                        ve = gen
+            elif op == 8:
+                ve = f"({V(a)} >> {fsh})"
+            elif op in (4, 6):
+                ve = f"({V(b)} < {V(a)} ? {V(b)} : {V(a)})"
+            elif op in (5, 7):
+                ve = f"({V(b)} > {V(a)} ? {V(b)} : {V(a)})"
+            elif op == 16:
+                ve = f"(-{V(a)})" if c32 else f"(VL)((VUL)0 - (VUL){V(a)})"
+            elif op == 17:
+                ve = f"(({V(a)} + 2) % 3 - 1)"
+            elif op == 18:
+                ve = f"({V(a)} < 0 ? -{V(a)} : {V(a)})" if c32 else f"({V(a)} < 0 ? (VL)((VUL)0 - (VUL){V(a)}) : {V(a)})"
+            elif op == 19:
+                ve = f"(({V(a)} < 0) - ({V(a)} > 0))"
+            elif op == 41:
+                ve = f"({vcv(a, vt)} != 0 ? {V(b)} : {V(c)})"
+            elif op == 40:
+                vlines.append(f"{vt} x{sl} = {V(b)} > {V(a)} ? {V(b)} : {V(a)};")
+                ve = f"({V(c)} < x{sl} ? {V(c)} : x{sl})"
+            elif op == 32:
+                lim = 32 if c32 else 64
+                if b in known:
+                    sh = known[b]
+                    ve = (V(a) if sh == 0 else f"(({vt})0)" if sh >= lim else
+                          f"(({V(a)} >> {sh}) + (({V(a)} >> {sh - 1}) & 1))")
+                else:
+                    amt = f"(s{b} < 0 ? 0 : s{b})"
+                    vsplat[f"bad{b}"] = f"bad |= s{b} < 0;"
+                    ve = (f"({amt} == 0 ? {V(a)} : {amt} >= {lim} ? ({vt})0 : "
+                          f"({V(a)} >> {amt}) + (({V(a)} >> ({amt} - 1)) & 1))")
+            elif op == 33:
+                sh = known.get(b)
+                amt = f"(s{b} < 0 ? 0 : s{b})" if sh is None else str(sh)
+                if sh is None:
+                    vsplat[f"bad{b}"] = f"bad |= s{b} < 0;"
+                A64 = vcv(a, "VL")
+                if d == D_I64:
+                    ve = (f"(VL)((VUL){A64} << {sh})" if sh is not None and sh < 64 else "((VL)0)" if sh is not None
+                          else f"({amt} >= 64 ? (VL)0 : (VL)((VUL){A64} << {amt}))")
+                else:
+                    ve = f"(VL)((VUL){A64} << ({amt} > 32 ? 32 : {amt}))"
+                vt = "VL"
+            elif op == 48:
+                ve = V(a)
+            else:  # comparisons: 0 / 1 (a vector comparison gives -1 / 0)
+                kk = op - 56
+                if in32(ra) and in32(rb):
+                    ve, vt = f"(-({vcv(a, 'VI')} {CMP[kk]} {vcv(b, 'VI')}))", "VI"
+                elif cmp32 is not None:  # the int32-against-int64-scalar form (above)
+                    sa_, k_ = cmp32
+                    x = f"(-({vcv(sa_, 'VI')} {CMP[k_]} (VI)c{sl}))"
+                    ve = {0: f"({x} | (VI)hi{sl})", 1: f"({x} & (VI)(!lo{sl}))", 2: f"({x} | (VI)lo{sl})",
+                          3: f"({x} & (VI)(!hi{sl}))", 4: f"({x} & (VI)(!hi{sl} & !lo{sl}))",
+                          5: f"({x} | (VI)(hi{sl} | lo{sl}))"}[k_]
+                    vt = "VI"
+                else:
+                    ve, vt = f"(-({vcv(a, 'VL')} {CMP[kk]} {vcv(b, 'VL')}))", "VL"
+            if not novec[0]:
+                if clamp:
+                    if vt == "VI":
+                        ve = f"fzk_vclamp32({ve}, {LO[d]}, {HI[d]})"
+                    else:
+                        ve = f"fzk_vclamp({ve}, {lit(LO[d])}, {lit(HI[d])})"
+                vtyp[sl] = "VI" if in32(val) else "VL"
+                if vt != vtyp[sl]:
+                    ve = f"__builtin_convertvector({ve}, {vtyp[sl]})"
+                vlines.append(f"{vtyp[sl]} v{sl} = {ve};")
         dt.append(d)
         R.append(val)
         if clamp and c32:
@@ -259,57 +396,91 @@ def kernel_c(name, words, outs, scalars=None):
     used = {w for q in range(n_ins) for w in words[2 + n_in + 6 * q + 2: 2 + n_in + 6 * q + 5] if w >= 0}
     used |= {sl for _, sl, _ in outs}
     pre, body, post = [], [], []
+    vpre, vbody, vpost = [], [], []
+    VT = {"int8_t": "VB", "int16_t": "VS", "int32_t": "VI", "int64_t": "VL", "uint32_t": "VU"}
     for i in range(n_in):
         if i not in used:
             continue
         t = CTYPE[codes[i]]
         if i in known:
             pre.insert(0, f"const int64_t s{i} = {lit(known[i])};")
+            vpre.append(f"const {vtyp[i]} v{i} = ({vtyp[i]})({'int32_t' if vtyp[i] == 'VI' else 'int64_t'})s{i};")
         elif i in scalars:
             pre.insert(0, f"const int64_t s{i} = (int64_t)(({t} *)in[{i}])[0];")
+            vpre.append(f"const {vtyp[i]} v{i} = ({vtyp[i]})({'int32_t' if vtyp[i] == 'VI' else 'int64_t'})s{i};")
         elif codes[i] == D_RAND:  # rand32: lowbias32(counter), the counter of element x = base + x * step
             pre.append(f"const uint32_t rb{i} = ((const uint32_t *)in[{i}])[0], rs{i} = ((const uint32_t *)in[{i}])[1];")
             body.append(f"int64_t s{i} = (int64_t)fzk_lowbias32(rb{i} + (uint32_t)x * rs{i});")
+            vbody.append(f"VL v{i} = __builtin_convertvector(fzk_vlowbias32((VU)rb{i} + ((VU)(uint32_t)x + "
+                         f"(VU){{0, 1, 2, 3}}) * (VU)rs{i}), VL);")
         else:
             pre.append(f"const {t} *restrict in{i} = (const {t} *)in[{i}];")
             body.append(f"{ty(i)} s{i} = in{i}[x];")
+            vt = VT[t]
+            vbody.append(f"{vtyp[i]} v{i} = __builtin_convertvector(FZK_LD({vt}, in{i} + x), {vtyp[i]});")
     body += lines
+    vbody += vlines
     for k, (kind, sl, arg) in enumerate(outs):
         if dt[sl] == D_I128:
             return None
+        v64 = vcv(sl, "VL")
         if kind == 2:  # a reduction folded here: exact integer sums / max / min of the slot's values
             if arg == 0:
                 pre.append(f"uint64_t r{k} = acc[{k}].i;")
                 body.append(f"r{k} += (uint64_t)(int64_t)s{sl};")
                 post.append(f"acc[{k}].i = r{k};")
+                vpre.append(f"VUL vr{k} = 0;")
+                vbody.append(f"vr{k} += (VUL){v64};")
+                vpost.append(f"r{k} += vr{k}[0] + vr{k}[1] + vr{k}[2] + vr{k}[3];")
             elif arg == 4:  # into int128: 32-bit halves summed in int64 (at most SEG terms per call: exact)
                 pre.append(f"int64_t h{k} = 0; uint64_t l{k} = 0;")
                 body.append(f"h{k} += (int64_t)s{sl} >> 32; l{k} += (uint64_t)(int64_t)s{sl} & 0xFFFFFFFFu;")
                 post.append(f"acc[{k}].w += (unsigned __int128)((__int128)h{k} << 32) + l{k};")
+                vpre.append(f"VL vh{k} = 0; VUL vl{k} = 0;")
+                vbody.append(f"vh{k} += {v64} >> 32; vl{k} += (VUL){v64} & 0xFFFFFFFFu;")
+                vpost.append(f"h{k} += vh{k}[0] + vh{k}[1] + vh{k}[2] + vh{k}[3];"
+                             f" l{k} += vl{k}[0] + vl{k}[1] + vl{k}[2] + vl{k}[3];")
             elif arg in (1, 2):
+                cmp = ">" if arg == 1 else "<"
                 pre.append(f"int64_t r{k} = (int64_t)acc[{k}].i;")
-                body.append(f"r{k} = (int64_t)s{sl} {'>' if arg == 1 else '<'} r{k} ? (int64_t)s{sl} : r{k};")
+                body.append(f"r{k} = (int64_t)s{sl} {cmp} r{k} ? (int64_t)s{sl} : r{k};")
                 post.append(f"acc[{k}].i = (uint64_t)r{k};")
+                vpre.append(f"VL vr{k} = (VL)r{k};")
+                vbody.append(f"vr{k} = {v64} {cmp} vr{k} ? {v64} : vr{k};")
+                vpost.append(f"for (int l_ = 0; l_ < 4; l_++) r{k} = vr{k}[l_] {cmp} r{k} ? vr{k}[l_] : r{k};")
             else:
                 return None
             continue
         if arg not in CTYPE or arg == D_RAND:
             return None
-        val = f"s{sl}" if LO[dt[sl]] >= LO[arg] and HI[dt[sl]] <= HI[arg] else \
-            f"fzk_clamp((int64_t)s{sl}, {lit(LO[arg])}, {lit(HI[arg])})"
+        fits = LO[dt[sl]] >= LO[arg] and HI[dt[sl]] <= HI[arg]
+        val = f"s{sl}" if fits else f"fzk_clamp((int64_t)s{sl}, {lit(LO[arg])}, {lit(HI[arg])})"
         pre.append(f"{CTYPE[arg]} *restrict o{k} = ({CTYPE[arg]} *)out[{k}];")
         body.append(f"o{k}[x] = ({CTYPE[arg]}){val};")
+        vv = f"v{sl}" if fits else f"fzk_vclamp({v64}, {lit(LO[arg])}, {lit(HI[arg])})"
+        if not fits:
+            vv = f"__builtin_convertvector({vv}, {VT[CTYPE[arg]]})"
+        else:
+            vv = f"__builtin_convertvector(v{sl}, {VT[CTYPE[arg]]})"
+        vbody.append(f"FZK_ST(o{k} + x, {VT[CTYPE[arg]]}, {vv});")
+
     # (an output never overlaps an input other than the same element: fused_run's stores_ok, fz_seg_k)
-    def loop(sel):
-        sub = [ln.replace("FZK_SEL(", f"FZK_{sel}(") for ln in body]
-        return ["#pragma clang loop vectorize(assume_safety)", "for (int64_t x = 0; x < m; x++) {",
-                *("    " + s for s in sub), "}"]
+    def loops(sel):
+        def s_(lines_):
+            return [ln.replace("FZK_SEL(", f"FZK_{sel}(") for ln in lines_]
+        out = []
+        if not novec[0]:
+            out += ["{", *("    " + ln for ln in s_(vpre)), "    for (; x + 4 <= m; x += 4) {",
+                    *("        " + ln for ln in s_(vbody)), "    }", *("    " + ln for ln in vpost), "}"]
+        out += ["for (; x < m; x++) {", *("    " + ln for ln in s_(body)), "}"]
+        return out
     if flags:  # the fast products when every scalar factor fits int32, else the general ones
-        loops = [f"if ({' && '.join(flags)}) {{", *("    " + s for s in loop("A")), "} else {",
-                 *("    " + s for s in loop("B")), "}"]
+        code = [f"if ({' && '.join(flags)}) {{", *("    " + ln for ln in loops("A")), "} else {",
+                *("    " + ln for ln in loops("B")), "}"]
     else:
-        loops = loop("A")
+        code = loops("A")
     nsc = len([1 for i in scalars if i in used])
-    return "\n".join([f"int {name}(void *const *in, void *const *out, fzk_acc *acc, int64_t m) {{", "    int bad = 0;",
-                      *("    " + a for a in pre[:nsc] + args + pre[nsc:]), *("    " + s for s in loops),
-                      *("    " + a for a in post), "    return bad;", "}"])
+    return "\n".join([f"int {name}(void *const *in, void *const *out, fzk_acc *acc, int64_t m) {{",
+                      "    int bad = 0;", "    int64_t x = 0;",
+                      *("    " + a for a in pre[:nsc] + args + pre[nsc:] + (list(vsplat.values()) if not novec[0] else [])),
+                      *("    " + ln for ln in code), *("    " + a for a in post), "    return bad;", "}"])
