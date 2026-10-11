@@ -233,17 +233,17 @@ fn load_data(c: Config) -> Data {
 # ------------------------------------------------------------------ results
 
 # one benchmark's numbers: named metrics, and named per-item lists (per-sequence losses, for paired tests)
-type Result = { metrics: list[(str, float)], series: list[(str, list[float])] }
+type BenchResult = { metrics: list[(str, float)], series: list[(str, list[float])] }
 
-fn _put(r: Result, k: str, v: float) { push(r.metrics, (k, v)) }
-fn _new() -> Result { return Result { metrics: [], series: [] } }
+fn _put(r: BenchResult, k: str, v: float) { push(r.metrics, (k, v)) }
+fn _new() -> BenchResult { return BenchResult { metrics: [], series: [] } }
 
 # ------------------------------------------------------------------ lm: held-out next-token prediction
 
 # position buckets for the loss by position: [lo, hi) while lo < T
 let _BUCKETS = [0, 16, 64, 256, 1024, 4096]
 
-fn bench_lm(M: Model, c: Config, D: Data) -> Result {
+fn bench_lm(M: Model, c: Config, D: Data) -> BenchResult {
     let r = _new()
     let T = _cap(M, c.len)
     let per_seq = []
@@ -302,7 +302,7 @@ fn _rand_tokens(n, lo, V) -> list[int] {
     return out
 }
 
-fn bench_induction(M: Model, c: Config) -> Result {
+fn bench_induction(M: Model, c: Config) -> BenchResult {
     let r = _new()
     let n_seqs = parse_int(opt(c, "induction-seqs", "16"))
     for L in [16, 64, 256] {
@@ -342,7 +342,7 @@ fn bench_induction(M: Model, c: Config) -> Result {
 
 # ------------------------------------------------------------------ recall: key-value pairs, then queries
 
-fn bench_recall(M: Model, c: Config) -> Result {
+fn bench_recall(M: Model, c: Config) -> BenchResult {
     let r = _new()
     let n_seqs = parse_int(opt(c, "recall-seqs", "16"))
     let span = M.vocab - c.tok_lo
@@ -393,7 +393,7 @@ fn bench_recall(M: Model, c: Config) -> Result {
 
 # ------------------------------------------------------------------ speed
 
-fn bench_speed(M: Model, c: Config, D: Data) -> Result {
+fn bench_speed(M: Model, c: Config, D: Data) -> BenchResult {
     let r = _new()
     let T = _cap(M, c.len)
     let tok = contiguous(D.tokens[0][0..T])
@@ -439,7 +439,7 @@ fn bench_speed(M: Model, c: Config, D: Data) -> Result {
 
 # ------------------------------------------------------------------ memory
 
-fn bench_memory(M: Model, c: Config) -> Result {
+fn bench_memory(M: Model, c: Config) -> BenchResult {
     let r = _new()
     _put(r, "memory.params", float(M.params))
     _put(r, "memory.weight_mib", float(M.weight_bits) / 8.0 / 1048576.0)
@@ -452,7 +452,7 @@ fn bench_memory(M: Model, c: Config) -> Result {
 
 # ------------------------------------------------------------------ consistency
 
-fn bench_consistency(M: Model, c: Config, D: Data) -> Result {
+fn bench_consistency(M: Model, c: Config, D: Data) -> BenchResult {
     let r = _new()
     let T = _cap(M, min(c.len, 64))
     let tok = contiguous(D.tokens[0][0..T])
@@ -486,7 +486,7 @@ fn _jnum(x: float) {
     return json.JFloat(x)
 }
 
-fn _record(M: Model, c: Config, D: Data, results: list[(str, Result, float)]) {
+fn _record(M: Model, c: Config, D: Data, results: list[(str, BenchResult, float)]) {
     let metrics = []
     let series = []
     let times = []

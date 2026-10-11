@@ -159,3 +159,12 @@ def test_compiled_equals_interpreter(tmp_path):
     (a,), (b,) = records(tmp_path / "i.jsonl"), records(tmp_path / "c.jsonl")
     strip = lambda r: {k: v for k, v in r["metrics"].items() if not k.startswith(TIMING)}  # noqa: E731
     assert strip(a) == strip(b) and a["series"] == b["series"] and a["data"] == b["data"]
+
+
+def test_files_type_check():
+    """The suite and its programs pass the compiler's checker on their own (the module too, not only through an
+    importer: a std module's type names must not clash with the prelude's)."""
+    files = [ROOT / "tern" / "std" / "modelbench.tern", *sorted(EX.glob("modelbench_*.tern"))]
+    r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,
+                       cwd=ROOT, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
