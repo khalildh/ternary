@@ -84,3 +84,15 @@ def test_quiet_detector_runs(tmp_path):
     r = json.loads(out.read_text())["ratios"]["tiny"]
     assert {"entropy", "logit_std", "update_0", "update_3"} <= set(r)
     assert all(lo <= pt <= hi for pt, lo, hi in r.values())
+
+
+def test_answer_position_loss_equals_masked_loss():
+    import mlx.core as mx
+    from triadic.tofu import data, memory
+    model, tok = data.load_model("tiny")
+    bb = memory.Backbone(model, 1)
+    keys = memory.Keys(bb.dim, 16, 2, 0)
+    b = memory.Batch(bb, keys, *data.qa_arrays(tok, [("Who is A?", "A river"), ("Where?", "Near the long harbor")]))
+    table = mx.random.normal((256, bb.dim)) * 0.1
+    full = memory.masked_ce(bb.upper(b.h + memory.read(table, b.idx, b.w, 0.5).astype(b.h.dtype)), b.tokens, b.loss_mask)
+    assert abs(memory.loss_with(bb, b, table, 0.5).item() - full.item()) < 1e-5

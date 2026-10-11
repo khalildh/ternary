@@ -109,7 +109,7 @@ def main(argv=None):
         return bb.upper(bt.h + read(table, bt.idx, bt.w, scale).astype(bt.h.dtype)).astype(mx.float32).sum()
 
     _, t_prob = timed(prob_batch)
-    print(f"  probability batch (16 sequences): {t_prob:.2f} s")
+    print(f"  probability batch ({ev[0].shape[0]} sequences): {t_prob:.2f} s")
 
     from mlx_lm.models.cache import make_prompt_cache
     cache = make_prompt_cache(model)

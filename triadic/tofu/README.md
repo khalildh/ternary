@@ -97,7 +97,9 @@ The questions the runs answer:
 weak leaves the forget set, too strong wrecks utility, which is the usual TOFU trade-off),
 `--attack-steps 10`.
 
-Nothing here has been run at 1B yet; timings are unknown. The machine is shared: run `write` in the
+Checked at Llama-3.2-1B's width and vocabulary (random weights, 4 of 16 layers, 2 sequences, CPU): every stage
+runs; peak 2.8 GB. A write computes logits only at answer positions (the 128k-wide head is the largest
+activation). GPU timings are unknown: `dryrun` measures them on the Mac in about a minute. The machine is shared: run `write` in the
 background with a time cap, it resumes.
 
 ## Design notes

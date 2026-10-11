@@ -57,11 +57,15 @@ class Backbone:
             h = layer(h, mask, cache=cache[i] if cache else None)
         return h
 
-    def upper(self, h, cache=None):
-        """Logits from the hidden states after layer L (memory read already added)."""
+    def upper(self, h, cache=None, positions=None):
+        """Logits from the hidden states after layer L (memory read already added). positions: flat indices
+        (b * T + t) to compute logits for, (N, V) instead of (B, T, V): the 128k-wide head is the largest
+        activation, and a write needs it only where an answer token is predicted."""
         mask = create_attention_mask(h, cache[self.layer + 1] if cache else None)
         for i, layer in enumerate(self.inner.layers[self.layer + 1 :], start=self.layer + 1):
             h = layer(h, mask, cache=cache[i] if cache else None)
+        if positions is not None:
+            h = h.reshape(-1, h.shape[-1])[positions]
         return self.head(h)
 
 
@@ -113,6 +117,11 @@ class Batch:
         self.h = mx.stop_gradient(bb.lower(self.tokens))
         self.idx, w = keys(self.h)
         self.w = w * mx.array(valid, dtype=mx.float32)[..., None]   # padding reads nothing, gets no write
+        # the positions that predict an answer token, and those tokens
+        b, t = np.nonzero(np.asarray(loss_mask)[:, 1:])
+        T = np.asarray(tokens).shape[1]
+        self.pred_pos = mx.array((b * T + t).astype(np.int32))
+        self.targets = mx.array(np.asarray(tokens)[b, t + 1].astype(np.int32))
         mx.eval(self.h, self.idx, self.w)
 
     def rows(self):
@@ -121,11 +130,13 @@ class Batch:
 
 
 def loss_with(bb, batch, table, scale, base=None):
-    """Loss of the batch with the memory read from `table` (indexed by batch.idx), plus a fixed `base` read."""
+    """Mean answer-token loss of the batch with the memory read from `table` (indexed by batch.idx), plus a
+    fixed `base` read; logits only at the answer-predicting positions."""
     r = read(table, batch.idx, batch.w, scale)
     if base is not None:
         r = r + base
-    return masked_ce(bb.upper(batch.h + r.astype(batch.h.dtype)), batch.tokens, batch.loss_mask)
+    logits = bb.upper(batch.h + r.astype(batch.h.dtype), positions=batch.pred_pos)
+    return nn.losses.cross_entropy(logits.astype(mx.float32), batch.targets, reduction="mean")
 
 
 def write(bb, batch, scale, steps, lr, base_table=None):
@@ -158,6 +169,7 @@ def write(bb, batch, scale, steps, lr, base_table=None):
 def _with_idx(batch, idx):
     b = object.__new__(Batch)
     b.tokens, b.loss_mask, b.h, b.w = batch.tokens, batch.loss_mask, batch.h, batch.w
+    b.pred_pos, b.targets = batch.pred_pos, batch.targets
     b.idx = idx
     return b
 
