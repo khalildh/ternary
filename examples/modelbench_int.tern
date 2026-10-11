@@ -1,0 +1,81 @@
+# The integer-only ternary transformer under the model benchmarks (tern/std/modelbench.tern, docs/modelbench.md).
+# The model is a load_imodel .npz: a float-free trainer checkpoint (examples/train_int_tensor.tern) or a float model
+# quantized by tern/intref.py quantize_model (phase0.check_forward_int).
+#
+#   uv run python -m tern.compiler examples/modelbench_int.tern --run -- data/int_train/model.npz --out bench.jsonl
+#
+# score: the trainer's batched integer forward (examples/int_tensor.tern), all positions in one pass.
+# decoder: the integer decode builtins with a growing KV cache (examples/forward_int.tern).
+# Logits are Q16 integers, divided by 65536.
+
+import modelbench as B
+from modelbench import Model, Decoder
+import int_tensor as I
+
+let cfg = B.config(args())
+let M = load_imodel(cfg.model)
+let E = iembed_get(M)
+let TM = I.model(M, E.a, E.b)
+let V = shape(TM.E8)[0]
+let D = TM.D
+let NL = len(TM.layers)
+let Q16 = 1.0 / 65536.0
+
+fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] {
+    let b = I.body(TM, M, I.ctx(TM, 1, len(tok)), tok)
+    return cast(I.head(TM, b.hf), "float32") * Q16
+}
+
+# ---- the decoder (examples/forward_int.tern)
+fn bitlinear(L, a) { return irescale(matvec(L.w, a.ints), L.scale * a.scale, L.shift, L.bits) }
+
+let KC = []
+let VC = []
+for _ in 0..NL {
+    push(KC, [])
+    push(VC, [])
+}
+let pos = 0
+
+fn reset() {
+    for l in 0..NL {
+        KC[l] = []
+        VC[l] = []
+    }
+    pos = 0
+}
+
+fn step(token: int) -> tensor[float32, 1] {
+    let x = iembed(M, token)
+    for l in 0..NL {
+        let L = M.layers[l]
+        let h = inorm(x, L.attn_norm)
+        push(KC[l], irope(bitlinear(L.k, h), pos, M.n_heads, M.rope))
+        push(VC[l], bitlinear(L.v, h))
+        let a = iattend(irope(bitlinear(L.q, h), pos, M.n_heads, M.rope), KC[l], VC[l], M.n_heads)
+        x = iadd(x, bitlinear(L.o, inorm(a, L.attn_subln)))
+        h = inorm(x, L.mlp_norm)
+        let g = imul(isilu(bitlinear(L.gate, h), M.silu), bitlinear(L.up, h), 6)
+        x = iadd(x, bitlinear(L.down, inorm(g, L.mlp_subln)))
+    }
+    pos = pos + 1
+    return cast(tensor_of(ihead(M, inorm(x, M.norm))), "float32") * Q16
+}
+
+# ---- size, in the model's own formats: trits at 5 per byte (.t5), the int8 embedding with a 32-bit scale per
+# row, norm gains and per-matrix scales as 32-bit integers. The constant tables (SiLU, RoPE) are not counted.
+let trits = 0
+let gains = len(TM.norm)
+for L in TM.layers {
+    for W in [L.q.w, L.k.w, L.v.w, L.o.w, L.gate.w, L.up.w, L.down.w] { trits = trits + len(W) * shape(W)[1] }
+    gains = gains + len(L.attn_norm) + len(L.attn_subln) + len(L.mlp_norm) + len(L.mlp_subln) + 7
+}
+let params = trits + V * D + V + gains
+let weight_bits = (trits + 4) / 5 * 8 + V * D * 8 + 32 * (V + gains)
+
+# the KV cache: per layer and token, k and v of D int16 values (Q11, docs/integer_spec.md)
+fn state_bits(n: int) -> int { return NL * n * 2 * D * 16 }
+
+let name = format("int-ternary-transformer d{} L{} H{}", D, NL, TM.H)
+B.run(Model { name: name, vocab: V, max_len: shape(TM.rope)[0], params: params, weight_bits: weight_bits,
+              state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

@@ -20,6 +20,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
+  `std/modelbench.tern`: the model benchmark suite (`docs/modelbench.md`; adapters `examples/modelbench_*.tern`).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.

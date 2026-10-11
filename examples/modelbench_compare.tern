@@ -1,0 +1,170 @@
+# Compare model benchmark results (the JSON lines of tern/std/modelbench.tern, docs/modelbench.md):
+#
+#   uv run python -m tern examples/modelbench_compare.tern a.jsonl [b.jsonl ...] [--base N]
+#
+# Every line of every file is one run (one model). Prints, as markdown:
+#   1. every metric for every run, side by side;
+#   2. paired differences against the base run (the first, or --base N, counted from 0): for each per-sequence
+#      series both runs have on the same evaluation data (same hash, same length), the mean of (run - base) over
+#      the sequences, its standard error and z = mean / se. Pairing removes the variance between sequences, so
+#      this is much more sensitive than comparing two means. |z| >= 2 is marked as a difference; lower is better
+#      for every series (losses).
+
+import json
+
+fn unwrap_or_panic(o, msg) {
+    return match o {
+        Some(x) => x
+        None => panic(msg)
+    }
+}
+
+let files = []
+let base = 0
+let argv = args()
+let i = 0
+while i < len(argv) {
+    if argv[i] == "--base" & i + 1 < len(argv) {
+        base = parse_int(argv[i + 1])
+        i = i + 2
+    } else {
+        push(files, argv[i])
+        i = i + 1
+    }
+}
+if len(files) == 0 { panic("usage: modelbench_compare.tern results.jsonl [more.jsonl ...] [--base N]") }
+
+let runs = []
+for f in files {
+    for line in read_lines(f) {
+        if trim(line) != "" {
+            match json.parse(line) {
+                Ok(v) => push(runs, v)
+                Err(e) => panic(format("{}: {}", f, e))
+            }
+        }
+    }
+}
+if len(runs) == 0 { panic("no runs in the given files") }
+if base < 0 | base >= len(runs) { panic(format("--base {}: there are {} runs", base, len(runs))) }
+
+fn field(v, k) { return unwrap_or_panic(json.get(v, k), format("a run without '{}'", k)) }
+fn sfield(v, k) { return unwrap_or_panic(json.as_str(field(v, k)), format("'{}' is not a string", k)) }
+fn members(v, k) { return unwrap_or_panic(json.as_members(field(v, k)), format("'{}' is not an object", k)) }
+fn data_hash(v) { return unwrap_or_panic(json.as_int(field(field(v, "data"), "hash")), "data.hash is not an int") }
+
+# a float with 4 decimals (or an integer when large), "-" for a missing value
+fn fmt(o) {
+    return match o {
+        None => "-"
+        Some(x) => fmt_num(x)
+    }
+}
+fn fmt_num(x: float) -> str {
+    if x != x { return "nan" }
+    if abs(x) >= 100000.0 { return str(int(x)) }
+    let neg = x < 0.0
+    let n = int(abs(x) * 10000.0)
+    let whole = n / 10000
+    if whole * 10000 > n { whole = whole - 1 }
+    let frac = str(n - whole * 10000)
+    while len(frac) < 4 { frac = "0" + frac }
+    let s = str(whole) + "." + frac
+    if neg & n > 0 { return "-" + s }
+    return s
+}
+
+fn metric(v, k) {
+    for (name, x) in members(v, "metrics") {
+        if name == k { return json.as_float(x) }
+    }
+    return None
+}
+fn series(v, k) {
+    for (name, x) in members(v, "series") {
+        if name == k {
+            let out = []
+            for e in unwrap_or_panic(json.as_list(x), "a series is not a list") {
+                push(out, unwrap_or(json.as_float(e), 0.0 / 0.0))
+            }
+            return Some(out)
+        }
+    }
+    return None
+}
+
+# ---- 1. all metrics side by side
+let names = []
+for r in runs {
+    for (k, _) in members(r, "metrics") {
+        if -has(names, k) { push(names, k) }
+    }
+}
+let header = ["metric"]
+let rule = ["---"]
+for j in 0..len(runs) {
+    push(header, format("{}: {}", j, sfield(runs[j], "model")))
+    push(rule, "---:")
+}
+print("| " + join(header, " | ") + " |")
+print("| " + join(rule, " | ") + " |")
+for k in names {
+    let cells = [k]
+    for r in runs { push(cells, fmt(metric(r, k))) }
+    print("| " + join(cells, " | ") + " |")
+}
+
+# ---- 2. paired differences against the base run
+let B = runs[base]
+print("")
+print(format("Paired differences against run {} ({}): mean of (run - base) per sequence, lower is better.", base, sfield(B, "model")))
+print("")
+print("| run | series | n | mean diff | se | z | verdict |")
+print("| --- | --- | ---: | ---: | ---: | ---: | --- |")
+for j in 0..len(runs) {
+    if j != base {
+        let R = runs[j]
+        if data_hash(R) != data_hash(B) {
+            print(format("| {}: {} | (all) | | | | | not comparable: different evaluation data |", j, sfield(R, "model")))
+        } else {
+            for (k, _) in members(B, "series") {
+                match (series(B, k), series(R, k)) {
+                    (Some(a), Some(b)) => {
+                        let n = len(a)
+                        let same_len = true
+                        if starts_with(k, "lm.") {
+                            match (metric(B, "lm.len"), metric(R, "lm.len")) {
+                                (Some(x), Some(y)) => { same_len = x == y }
+                                _ => {}
+                            }
+                        }
+                        if -same_len {
+                            print(format("| {}: {} | {} | | | | | not comparable: windows cut to another length (lm.len) |",
+                                         j, sfield(R, "model"), k))
+                        } else if n == len(b) & n > 1 {
+                            let d = []
+                            for t in 0..n { push(d, b[t] - a[t]) }
+                            let m = 0.0
+                            for x in d { m = m + x }
+                            m = m / float(n)
+                            let s = 0.0
+                            for x in d { s = s + (x - m) * (x - m) }
+                            let se = sqrt(s / float(n - 1) / float(n))
+                            let z = 0.0
+                            let verdict = "same"
+                            if se > 0.0 { z = m / se }
+                            if se == 0.0 & m != 0.0 { verdict = "always differs" }
+                            if z <= -2.0 { verdict = "better" }
+                            if z >= 2.0 { verdict = "worse" }
+                            if se == 0.0 & m < 0.0 { verdict = "better (every sequence)" }
+                            if se == 0.0 & m > 0.0 { verdict = "worse (every sequence)" }
+                            print(format("| {}: {} | {} | {} | {} | {} | {} | {} |", j, sfield(R, "model"), k, n,
+                                         fmt_num(m), fmt_num(se), fmt_num(z), verdict))
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
