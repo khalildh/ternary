@@ -24,6 +24,9 @@ The backbone never changes; only the memory does. Background: `triadic/README.md
 # deps not in pyproject: mlx-lm (models), datasets (TOFU), scipy (KS test), rouge-score (ROUGE-L)
 U="uv run --with mlx-lm --with datasets --with scipy --with rouge-score python -m triadic.tofu.run"
 
+# -1. dry run at Llama-3.2-1B's size, no downloads (~1 min on the GPU): time and memory of every stage
+uv run --with mlx-lm python -m triadic.tofu.dryrun
+
 # 0. check the metrics: OpenUnlearning's published fine-tuned / retain checkpoints, scored by this code.
 #    Their leaderboard (forget10): full 3.91e-22 / 0.60, retain90 1.0 / 0.59 (forget quality / utility)
 $U calibrate
@@ -45,6 +48,20 @@ set (`--exclude forget01` / `forget05` for the others). First try a quick pass:
 
 Smoke test without downloads (tiny random Llama, synthetic data; mechanics only):
 `uv run --with mlx-lm --with scipy --with rouge-score pytest -q -n0 tests/test_tofu_memory.py`.
+
+## The "quiet forget questions" check (`quiet.py`, no training)
+
+In the triadic memory, approximately unlearned triples were invisible to recall, but their addresses read
+quieter than in the retrained memory, which is what let a weak rewrite recover them (`triadic/README.md`
+section 23). `quiet.py` looks for the same signature in OpenUnlearning's published unlearned models: per decoder
+layer, how much the layer changes the residual stream on forget vs retain questions, and how flat the outputs
+are, against the retrained model (`..._retain90`, never saw the forget authors) and the fine-tuned one
+(`..._full`). Pick unlearned models from the Hugging Face collection "TOFU Unlearned Models"
+(huggingface.co/collections/open-unlearning):
+
+```sh
+uv run --with mlx-lm --with datasets python -m triadic.tofu.quiet --models open-unlearning/<model> [...]
+```
 
 ## Reading the table
 

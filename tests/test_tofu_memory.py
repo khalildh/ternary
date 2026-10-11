@@ -74,3 +74,13 @@ def test_metric_definitions():
     from triadic.tofu import metrics
     assert metrics.rouge_l_recall("The cats are running home", "cat running") == 0.4   # stemmed: cat, run
     assert metrics.ks_pvalue(np.arange(50.0), np.arange(50.0)) == 1.0
+
+
+def test_quiet_detector_runs(tmp_path):
+    from triadic.tofu import quiet
+    out = tmp_path / "q.json"
+    quiet.main(["--models", "tiny", "--data", "synthetic", "--learned", "tiny", "--retrained", "tiny", "--n", "10",
+                "--out", str(out)])
+    r = json.loads(out.read_text())["ratios"]["tiny"]
+    assert {"entropy", "logit_std", "update_0", "update_3"} <= set(r)
+    assert all(lo <= pt <= hi for pt, lo, hi in r.values())
