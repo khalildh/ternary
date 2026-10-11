@@ -779,6 +779,39 @@ Recall on 16 queries (`results/mqar_fused_*`):
   at chance-among-values for 12k steps; a 3-layer one reached 0.96 after ~5-8k.
 - Next: attention at 256 pairs and tripos with lr 1e-3, to separate capacity from trainability.
 
+## 28. Chunked cubes: triadic memory that grows with the context (`mqar.py --chunk C --curriculum`)
+
+A single cube holds a fixed amount (section 27). `--chunk C` starts a fresh tripos cube every C tokens: writes
+stay within their chunk, and a read queries every started cube and mixes the reads by a softmax (learned
+sharpness per head) over each cube's key-match energy Σ_s sim(t, s)², so the query picks the cubes that hold
+its key. With one chunk it equals the single cube exactly.
+
+Fused MQAR as in section 27 (1 layer, dim 64, 2 heads, dk 16, lr 1e-3). Without a curriculum nothing learned at
+256 pairs, attention included (`results/mqar_chunk_*_p256.txt`); with `--curriculum` each batch draws 8, 16,
+..., 256 pairs (8k steps). Recall at each size, and the numbers each head stores at 256 pairs (attention: a
+key and a value of 32 per token, 272 tokens; cubes: 16 x 16 x 32 each) (`results/mqar_curr_*.txt`):
+
+| mixer | 8 | 16 | 32 | 64 | 128 | 256 | stored per head at 256 pairs |
+|---|---|---|---|---|---|---|---|
+| attention | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 17,408 (1x) |
+| tripos, one cube | 1.000 | 0.988 | 0.870 | 0.553 | 0.265 | 0.122 | 8,192 (0.47x) |
+| tripos, a cube per 32 tokens | 1.000 | 0.992 | 0.891 | 0.841 | 0.749 | 0.618 | 73,728 (4.2x) |
+| **tripos, a cube per 16 tokens** | 0.999 | 0.996 | 0.988 | 0.979 | 0.963 | **0.918** | 139,264 (8x) |
+
+Without the curriculum, at 64 pairs (6k steps): one cube 0.601, a cube per 32 tokens 0.921, per 16 tokens
+0.995 (`results/mqar_chunk_*_p64.txt`); attention failed to break through in that schedule (0.015) but reached
+1.000 with a 12k-step one.
+
+- **Growing memory works**: a cube per 16 tokens keeps 0.92 recall at 256 pairs where one cube falls to 0.12;
+  the decline with length is slow (0.99 -> 0.92 from 32 to 256 pairs).
+- **But it is not cheaper than attention here**: a 16 x 16 x 32 cube per 16 tokens stores 8x attention's
+  per-token keys and values (break-even at C = dk²/2 = 128 tokens per cube). The result shows that a
+  triadic memory *can* keep up when it grows, not that it does so with less memory.
+- The single cube is capacity-limited, not undertrained: its recall at step 4k and 8k is the same within 0.03.
+- The curriculum fixes the training failures of section 27: attention reaches 1.000 at every size by step 4k.
+- Next: recall against equal memory (bits, counting ternary cells as 2 bits against 16-bit attention caches),
+  larger chunks with larger sparse cubes, and the chunked mixer in the two-hop hybrid.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
