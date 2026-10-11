@@ -10,6 +10,8 @@
 # Files come from `uv run python -m triadic.export_lm export runs/... data/check/triadic_lm`.
 #   usage: below ("modes")
 
+import bpe
+
 let argv = args()
 fn arg(i, d) {
     if i < len(argv) { return argv[i] }
@@ -17,7 +19,7 @@ fn arg(i, d) {
 }
 let DIR = arg(0, "data/check/triadic_lm")
 let N_NEW = 20
-if arg(1, "") != "learn" { N_NEW = parse_int(arg(1, "20")) }
+if arg(1, "") != "learn" & arg(1, "") != "teach" { N_NEW = parse_int(arg(1, "20")) }
 let MP = DIR + "/model.npz"
 
 fn w2(name) { return load_tensor(MP + "#" + name, "float32", 2) }
@@ -311,7 +313,39 @@ fn run_seqs(seqs: tensor[int64, 2], eta) {
 #   triadic_lm dir learn new.npy old.npy eta passes        loss on new / old text, write `new` into the
 #       last cube for `passes` passes, loss again; writes dir/tern_learn.npy (the losses) and dir/tern_c.npy
 
-if arg(1, "") == "learn" {
+# Greedy continuation of `ids` (fresh state), n tokens.
+fn continue_ids(ids, n) {
+    reset_state()
+    let next = 0
+    for t in 0..len(ids) { next = targmax(step(ids[t])) }
+    let out = []
+    for _ in 0..n {
+        push(out, next)
+        next = targmax(step(next))
+    }
+    return out
+}
+
+if arg(1, "") == "teach" {
+    #   triadic_lm dir teach "story" eta passes "probe" [tokenizer [held.npy]]: the story's loss, the probe's
+    #   continuation (and the loss on held-out sequences), then the story written into the last cube (online,
+    #   `passes` times), and all again
+    let tk = expect(bpe.load(arg(6, "data/tokenizer.json")), "cannot load the tokenizer")
+    let story = tensor([bpe.encode(tk, arg(2, ""))], "int64")
+    let eta = parse_float(arg(3, "0.1"))
+    let passes = parse_int(arg(4, "3"))
+    let probe = bpe.encode(tk, arg(5, ""))
+    let held_path = arg(7, "")
+    let held = zeros("int64", [1, 2])
+    if held_path != "" { held = load_tensor(held_path, "int64", 2) }
+    print(format("before: story loss {}", run_seqs(story, 0.0)))
+    if held_path != "" { print(format("  held-out text loss {}", run_seqs(held, 0.0))) }
+    print("  " + arg(5, "") + " >>> " + bpe.decode(tk, continue_ids(probe, 20)))
+    for k in 0..passes { let during = run_seqs(story, eta) }
+    print(format("after writing the story {} times: story loss {}", passes, run_seqs(story, 0.0)))
+    if held_path != "" { print(format("  held-out text loss {}", run_seqs(held, 0.0))) }
+    print("  " + arg(5, "") + " >>> " + bpe.decode(tk, continue_ids(probe, 20)))
+} else if arg(1, "") == "learn" {
     let NEW = load_tensor(arg(2, ""), "int64", 2)
     let OLD = load_tensor(arg(3, ""), "int64", 2)
     let eta = parse_float(arg(4, "0.1"))
@@ -331,20 +365,32 @@ if arg(1, "") == "learn" {
         save_tensor(DIR + "/tern_c.npy", LAYERS[NL - 1].c)
     }
 } else {
+    #   triadic_lm dir [n_new [text [tokenizer]]]: with a text prompt it is encoded with tern's BPE (default
+    #   data/tokenizer.json) and the continuation is printed as text
+    let text = arg(2, "")
     let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
+    let toks = []                                   # the tokenizer, loaded only for a text prompt
+    if text != "" {
+        push(toks, expect(bpe.load(arg(3, "data/tokenizer.json")), "cannot load the tokenizer"))
+        prompt = tensor(bpe.encode(toks[0], text), "int64")
+    }
     let total = len(prompt) + N_NEW
     let LOGITS = zeros("float32", [total, len(E)])
     let gen = []
     let next = 0
     for t in 0..total {
-        let tok = 0
-        if t < len(prompt) { tok = prompt[t] } else { tok = next }
-        if t >= len(prompt) { push(gen, tok) }
-        let lg = step(tok)
+        let tok_id = 0
+        if t < len(prompt) { tok_id = prompt[t] } else { tok_id = next }
+        if t >= len(prompt) { push(gen, tok_id) }
+        let lg = step(tok_id)
         LOGITS[t] = lg
         next = targmax(lg)
     }
-    print(format("prompt {} tokens, generated {}", len(prompt), gen))
+    if text != "" {
+        print(bpe.decode(toks[0], to_ints(prompt)) + " >>> " + bpe.decode(toks[0], gen))
+    } else {
+        print(format("prompt {} tokens, generated {}", len(prompt), gen))
+    }
     save_tensor(DIR + "/tern_tokens.npy", tensor(gen, "int64"))
     save_tensor(DIR + "/tern_logits.npy", LOGITS)
 }

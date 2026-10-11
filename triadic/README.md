@@ -565,6 +565,36 @@ by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
 
 14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
 
+## 23. Chunked training, a 2M-token model, text and teaching in tern
+
+**Chunkwise delta rule** (`train_memory.py --chunk C`, `chunked_delta`): the triadic cube is a delta memory
+whose keys are x ⊗ y, so within a chunk of C tokens the per-token corrections solve one triangular system,
+(I + strictly_lower(β K Kᵀ)) U = β (V − K S₀), inverted as the nilpotent product (I − N)(I + N²)(I + N⁴)…;
+outputs Q S₀ + lower(Q Kᵀ) U, state S₀ + Kᵀ U carried between chunks (8 steps per 256 tokens at C = 32 instead
+of 256). Equal to the per-token loop (`tests/test_triadic_chunk.py`: loss within 1e-5, gradients 0.2%).
+100k tokens: 23 s → 3 s, 3.8 → 1.3 GB.
+
+**A 2M-token model** (ternary codes everywhere, all-embed, C = 32): 40 s, val **3.14** (100k tokens: ~5.6). In
+tern it equals MLX: 20/20 greedy tokens, logits within 1.1e-5.
+
+**Text in tern** (`triadic_lm DIR n "prompt"`, tern's BPE `tern/std/bpe.tern`):
+
+> Once upon a time, there was a little girl named Lily. >>> She was very happy and wanted to play with her
+> friends. One day, Lily saw a big tree. The dog was sad. …
+
+**Teaching a story** (`triadic_lm DIR teach "story" eta passes "probe" tokenizer held.npy`): the story is written
+into the last cube online; story = "Once upon a time, there was a purple dragon named Zib. Zib lived in a castle
+made of ice. Every day, Zib ate three green apples. Zib was very kind.", held-out = 16 × 64 valid tokens.
+
+| | story loss | held-out loss | "…a purple dragon named" >>> |
+|---|---|---|---|
+| before | 4.54 | 3.257 | Spot. Tim loved to play with his friends. |
+| 3 writes, η 0.1 | 1.91 | 3.268 | Zib. Every day, a little girl named Lily. … |
+| 3 writes, η 0.3 | 0.60 | 3.298 | Zib. Zib lived in a castle made of ice. Every day, Zib was very |
+
+The model learns a new fact from one story in three reads, at +0.01 to +0.04 on general text.
+`tests/test_triadic_lm.py::test_teach_a_story`.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.

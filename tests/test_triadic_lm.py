@@ -183,3 +183,24 @@ def test_integer_only_learning(tmp_path):
                            timeout=400)
         assert c.returncode == 0, c.stderr
         assert c.stdout == r.stdout
+
+
+TOKENIZER = ROOT / "data" / "tokenizer.json"
+
+
+@needs_arm64
+@pytest.mark.skipif(not TOKENIZER.exists(), reason="needs data/tokenizer.json")
+def test_teach_a_story(tmp_path):
+    """`triadic_lm DIR teach`: writing a story into the last cube lowers its loss (compiled; BPE in tern)."""
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    exe = tmp_path / "triadic_lm"
+    build(PROG.read_text(), exe, PROG)
+    story = "Zib the purple dragon lived in a castle of ice. Zib ate green apples."
+    c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(out), "teach", story, "0.5", "3",
+                        "Zib the purple", str(TOKENIZER)], capture_output=True, text=True, timeout=400)
+    assert c.returncode == 0, c.stderr
+    losses = [float(line.split("story loss ")[1]) for line in c.stdout.splitlines() if "story loss" in line]
+    assert len(losses) == 2 and losses[1] < losses[0] - 0.5, c.stdout
