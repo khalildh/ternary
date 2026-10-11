@@ -1061,7 +1061,7 @@ Accuracy:
 | 0.4 | 100-500 after, changed / kept | 0.525 / 0.589 | **0.689** / 0.938 | 0.549 / **1.000** | 0.566 / 0.973 |
 | 0.4 | end, changed / kept | 0.613 / 0.665 | 0.988 / 0.969 | **1.000 / 0.975** | **1.000** / 0.957 |
 
-(His OR predictor: 0.06-0.12 throughout at 0.4.)
+(His OR predictor at 0.4: 0.05-0.08 overall, 0.000 on changed transitions.)
 
 - **Integer ternary cells with an accumulator match the float delta rule**: 1.000 on everything by the end at 20%
   noise, 0.975-1.000 at 40%, where the full-step residual settles at 0.61-0.67.
