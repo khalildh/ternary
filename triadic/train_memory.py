@@ -51,6 +51,42 @@ def sparse_ternary(x, p, alpha=1.0):
     return soft + alpha * mx.stop_gradient(hard - soft)
 
 
+CHUNK = 0   # > 0: the delta-rule recurrences run chunkwise (chunked_delta), C tokens per chunk
+
+
+def chunked_delta(q, k, v, beta, C):
+    """The delta-rule memory S_t = S_{t-1} + k_t (beta_t (v_t - S_{t-1}^T k_t))^T, o_t = S_t^T q_t (S starts at 0),
+    for all t at once per chunk of C tokens: within a chunk the corrections U solve
+    (I + strictly_lower(beta K K^T)) U = beta (V - K S0), outputs O = Q S0 + lower(Q K^T) U (diagonal included:
+    a token reads its own write), and S = S0 + K^T U carries to the next chunk. The unit lower-triangular inverse
+    is the product (I - N)(I + N^2)(I + N^4)... (N is nilpotent). q, k: (B, H, T, K); v: (B, H, T, V); beta:
+    (B, H, T, 1); T a multiple of C (a power of two)."""
+    B, H, T, K = k.shape
+    V = v.shape[-1]
+    n = T // C
+    ch = lambda a: a.reshape(B, H, n, C, a.shape[-1])
+    qc, kc, vc, bc = ch(q), ch(k), ch(v), ch(beta)
+    eye = mx.eye(C, dtype=k.dtype)
+    strict = mx.tril(mx.ones((C, C), dtype=k.dtype), -1)
+    P = -(bc * (kc @ mx.swapaxes(kc, -1, -2))) * strict                 # -N, (B, H, n, C, C)
+    R = eye + P                                                           # (I + N)^-1 = prod (I + (-N)^(2^j))
+    Pk = P
+    j = 2
+    while j < C:
+        Pk = Pk @ Pk
+        R = R @ (eye + Pk)
+        j *= 2
+    W, U0 = R @ (bc * kc), R @ (bc * vc)                                  # (I+N)^-1 beta K, (I+N)^-1 beta V
+    QK = (qc @ mx.swapaxes(kc, -1, -2)) * (strict + eye)                  # lower(Q K^T), diagonal included
+    S = mx.zeros((B, H, K, V), dtype=k.dtype)
+    outs = []
+    for i in range(n):
+        U = U0[:, :, i] - W[:, :, i] @ S                                  # this chunk's corrections
+        outs.append(qc[:, :, i] @ S + QK[:, :, i] @ U)
+        S = S + mx.swapaxes(kc[:, :, i], -1, -2) @ U
+    return mx.stack(outs, axis=2).reshape(B, H, T, V)
+
+
 class DeltaMemory(nn.Module):
     def __init__(self, cfg, out_std, tern_p=0):
         super().__init__()
@@ -71,6 +107,9 @@ class DeltaMemory(nn.Module):
         else:
             q, k = l2norm(q), l2norm(k)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]           # B,H,T,1
+        if CHUNK:
+            o = self.o_norm(chunked_delta(q, k, v, beta, CHUNK))
+            return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
         S = mx.zeros((B, self.h, self.dh, self.dh), dtype=x.dtype)               # key dim x value dim
         outs = []
         for t in range(T):
@@ -109,6 +148,10 @@ class TriadicMemory(nn.Module):
             kx, ky = code(heads(self.x_proj(x), self.dk)), code(heads(self.y_proj(prev), self.dk))
         v = heads(self.v_proj(x), self.dh)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]
+        if CHUNK:   # the cube as a delta memory whose keys are the flattened pairs x ⊗ y (dk² per head)
+            pair = lambda a, b: (a[..., :, None] * b[..., None, :]).reshape(B, self.h, T, self.dk * self.dk)
+            o = self.o_norm(chunked_delta(pair(qx, qy), pair(kx, ky), v, beta, CHUNK))
+            return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
         S = mx.zeros((B, self.h, self.dk, self.dk, self.dh), dtype=x.dtype)
         outs = []
         for t in range(T):
@@ -227,10 +270,11 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     a = ap.parse_args()
-    global THRESH, C_INIT
-    THRESH, C_INIT = a.thresh, a.ffn_c_init
+    global THRESH, C_INIT, CHUNK
+    THRESH, C_INIT, CHUNK = a.thresh, a.ffn_c_init, a.chunk
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
