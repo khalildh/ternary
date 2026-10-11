@@ -18,6 +18,7 @@ uv run --no-project --with numpy python triadic/stream.py 2,4 3 plain     # or d
 uv run --no-project --with numpy python triadic/twohop.py 400,800,1600,3200 10 2,3 30 0   # multi-hop, 20 s
 uv run --no-project --with jax --with optax --with numpy python triadic/reason.py --arch attn-tri --cot   # two-hop task
 uv run --no-project --with numpy python triadic/creating.py edit 300 10 10000,20000 0.1   # Overmann's TAM, ~3 min
+uv run --no-project --with numpy python triadic/creating_gen.py 2,4,6,8 4 bin,tcount,tdelta,ttrit9s  # generalization, ~3 min/s
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -912,6 +913,50 @@ Ternary belongs where his design is already signed: the excitatory/inhibitory el
 (a sparse trit vector per signal), and inhibitory writes for exceptions, which need a single-pass read. Untested:
 a refinement that tolerates partial cliques, the trit9-s delta rule (section 7) on pair rows, and his circuits
 (temporal / predictor) with counter cells on a sequence task.
+
+## 30. Generalization in Overmann's memory (`creating_gen.py`)
+
+Section 2's test (structured city codes, s shared country bits of p = 10; 10 countries x 20 cities, 5 held out per
+country; 50 country-level + 50 city-level relations; 15,000 facts) on the dyadic memory of section 29. A is the city
+code block-joined with the relation code (Overmann's `multiset_block_join`: 2 x 300 dims, 20 bits), B the value; every
+pair of A's 20 bits addresses a row over B (179,700 rows). Binary rules use his read (`bin`: with refinement, `bin1`:
+single pass); the others a single-pass top-p of |read| with signs. Delta rules: 4 passes, as in delta.py. Exact recall
+held-out city -> country fact / stored city -> country fact / stored city -> own fact (`results/creating_gen.txt`):
+
+| rule | s = 2 | s = 4 | s = 6 | s = 8 |
+|---|---|---|---|---|
+| bin, his read (OR writes, refinement) | 0.04 / 0.92 / 1.00 | 0.18 / 0.98 / 0.99 | 0.70 / 0.99 / 0.96 | 0.84 / 0.99 / 0.70 |
+| bin, single pass | 0.00 / 0.92 / 1.00 | 0.04 / 0.98 / 0.99 | 0.20 / 0.99 / 0.96 | 0.64 / 0.99 / 0.70 |
+| counters, binary codes, plain | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 | 0.00 / 0.01 / 0.00 |
+| counters, ternary codes, plain | 0.00 / 0.00 / 0.00 | 0.02 / 0.00 / 0.00 | 0.00 / 0.02 / 0.00 | 0.02 / 0.01 / 0.00 |
+| trit cells (sign of the above) | 0.04 / 0.04 / 0.00 | 0.08 / 0.02 / 0.00 | 0.04 / 0.09 / 0.00 | 0.04 / 0.10 / 0.00 |
+| counters, ternary codes, cross pairs only (= the triadic cube) | 0.84 / 0.97 / 0.00 | 1.00 / 1.00 / 0.00 | 1.00 / 1.00 / 0.00 | 1.00 / 1.00 / 0.00 |
+| delta, binary codes, float | **0.92** / 1.00 / 0.86 | **1.00** / 1.00 / 0.69 | **1.00** / 1.00 / 0.21 | **1.00** / 1.00 / 0.06 |
+| delta, ternary codes, float | **0.92** / 1.00 / 0.93 | **1.00** / 1.00 / 0.65 | **1.00** / 1.00 / 0.23 | **1.00** / 1.00 / 0.09 |
+| trit9-s, ternary codes, integer | 0.70 / 1.00 / **0.95** | **1.00** / 1.00 / **0.82** | **1.00** / 1.00 / **0.45** | **1.00** / 1.00 / 0.09 |
+
+- **His binary memory generalizes somewhat, more than the binary triadic cube** (section 2: 0.00 / 0.06 / 0.16 / 0.56)
+  and keeps the own facts. The refinement is what does it (0.70 against 0.20 at s = 6): it drops the held-out city's
+  identity bits, which match nothing, and answers from the country and relation bits that agree. That is
+  generalization by partial match. It needs large overlap (s >= 6 of 10).
+- **Plain counting fails outright here**, ternary codes and trit cells included, even on stored facts. The block
+  join also creates pairs inside a block: relation x relation pairs, written by all 150 facts of a relation, and
+  city x city pairs, written by all 100 facts of a city. Counters pile up on those hub pairs and drown the answer;
+  OR saturates them into a uniform background, which is why his memory is binary. Keeping only the cross pairs
+  (city bit x relation bit) turns the dyadic memory into the triadic cube and gives back section 2's counter
+  results exactly (0.84 / 1.00 / 1.00 / 1.00 held out, own facts 0.00).
+- **The delta rule gives his memory the triadic generalization** (0.92-1.00 held out at every s): its writes only
+  correct the error, so it learns to discount the hub pairs instead of piling onto them. But own facts suffer
+  more than in the triadic cube as overlap grows (s = 4: 0.65-0.82 against section 3's 1.00; s = 6: 0.21-0.45
+  against 0.79): the hub pairs cost capacity.
+- **Ternary codes add nothing over binary codes** under the float delta rule (within noise everywhere). The
+  ternary contribution is the integer rule: **trit9-s** (9-level cells, 2-trit accumulator, about one byte per
+  cell) is the best memorizer at s = 2-6 (0.95 / 0.82 / 0.45 against float's 0.86-0.93 / 0.65-0.69 / 0.21-0.23)
+  and generalizes like float at s >= 4 (0.70 at s = 2), as in section 7.
+- So yes, it can generalize like the triadic memory, but it needs the triadic memory's ingredients: counting
+  cells trained with a delta rule (or cross-block pairs only). Binary OR plus refinement trades generalization
+  for exact one-shot storage. One seed, 300 queries per cell: differences under ~0.05 are noise. The delta rules
+  were read single-pass; his refinement assumes 0/1 cells (section 29).
 
 
 ## Open
