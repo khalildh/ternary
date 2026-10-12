@@ -101,14 +101,18 @@ class ParamState:
     kind "embed": P int8 (rows x cols), e int64 per row (Q32). kind "fixed": P int32 Qf, any shape.
     """
 
-    def __init__(self, P, seed, rule="sr", f=None, e=None):
+    def __init__(self, P, seed, rule="sr", f=None, e=None, qmax=127, ebits=F_E):
         if rule not in ("lion", "sr"):
             raise ValueError(f"rule {rule!r}")
         self.P = np.array(P, dtype=np.int64)
         self.rule, self.seed = rule, seed & ((1 << 64) - 1)
         self.kind = "embed" if e is not None else "fixed"
+        # rows of qmax-bounded integers with a per-row scale e (real = P e / 2^ebits): the int8 embedding
+        # (qmax 127, ebits 32), or the int16 master weights of the integer hybrid (qmax 32512 = 127 * 256,
+        # ebits 40: the forward's int8 copy rshr(P, 8) has the scale e in Q32; tern/intref_hybrid.py)
+        self.qmax, self.ebits = qmax, ebits
         if self.kind == "embed":
-            if self.P.ndim != 2 or np.abs(self.P).max(initial=0) > QMAX8:
+            if self.P.ndim != 2 or np.abs(self.P).max(initial=0) > qmax:
                 raise ValueError("embedding: int8 rows x cols")
             self.e = np.array(e, dtype=np.int64)
             if self.e.shape != (self.P.shape[0],) or (self.e <= 0).any():
@@ -175,7 +179,9 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
     S = np.array([s for _, s in KS], dtype=np.int64)[:, None]
     z = sat32((Gr * K) >> S)  # |G * K| < 2^62
 
-    if emb:
+    if emb and st.qmax != QMAX8:  # the wide master (intref_hybrid): steps beyond 2^15 LSBs are clamped
+        L = np.minimum((lr << (16 + st.ebits - F_E)) // st.e[:, None], I32)
+    elif emb:
         L = (lr << 16) // st.e[:, None]
     else:
         L = np.full((1, 1), lr << (st.f - 16), dtype=np.int64)
@@ -196,18 +202,18 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
 
     if emb:
         vmax = np.abs(v).max(axis=1)
-        up = vmax > (QMAX8 << 16)
+        up = vmax > (st.qmax << 16)
         Pn = np.where(up[:, None], (v + (h & 0x1FFFF)) >> 17, (v + (h & 0xFFFF)) >> 16)
         st.e = np.where(up, st.e << 1, st.e)
         pmax = np.abs(Pn).max(axis=1)
-        down = ~up & (pmax > 0) & (pmax < QMAX8 // 4 + 1) & (st.e > 1)
+        down = ~up & (pmax > 0) & (pmax < st.qmax // 4 + 1) & (st.e > 1)
         Pn = np.where(down[:, None], Pn << 1, Pn)
         st.e = np.where(down, st.e >> 1, st.e)
         st.n_up += int(up.sum())
         st.n_down += int(down.sum())
         if (st.e >= 1 << 40).any():
             raise ValueError("embedding row scale overflow")
-        lim = QMAX8
+        lim = st.qmax
     else:
         Pn = (v + (h & 0xFFFF)) >> 16
         lim = I32
@@ -224,7 +230,7 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
 def real(st):
     """Float view for measurement only."""
     if st.kind == "embed":
-        return st.P * (st.e[:, None] / 2.0**F_E)
+        return st.P * (st.e[:, None] / 2.0**st.ebits)
     return st.P / 2.0**st.f
 
 
