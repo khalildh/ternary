@@ -22,6 +22,8 @@ or `learn` (a per-token gate 2·sigmoid(w·h + b), b initialized at 0, i.e. α =
 the answer c after b; facts as "e r PAD ? ans"), tested by generating b and then reading c.
 `--phi reset`: loop 2 restarts from the token embeddings with the last position ('?') replaced by the token loop 1
 answers there (argmax, straight-through): a CoT step without an extra position.
+`--phi requery` (implicit, 4-token rows): loop 2 restarts from "b r2 PAD ?" with b loop 1's answer (argmax,
+straight-through): the second hop asked as a fact, in the layout of `--aligned-atoms` facts.
 `--bridge-loss W` (implicit, loops >= 2): loop 1's readout is also trained to give the first hop (the bridge of a
 two-hop question, a fact's answer), so the hand-off passes a supervised intermediate token: an internal CoT.
 `--tern`: threshold-ternary codes (|x| > rms(x), train_memory.py's --thresh 1) in the triadic layers,
@@ -208,7 +210,12 @@ def forward(params, tok, a, mix, loops=None):
             x = x + (tri_ffn(p, h, a, mix) if ffn == "tri" else mlp(p, h))
         logits = rmsnorm(x, params["norm"]) @ W.T
         outs.append(logits)
-        if k < K - 1 and a.phi == "reset":   # restart from the tokens, the last one replaced by loop 1's answer
+        if k < K - 1 and a.phi == "requery":   # loop 2 asks the second hop as a fact: "bridge r2 PAD ?"
+            pr = jax.nn.softmax(logits[:, -1], -1)
+            pr = pr + jax.lax.stop_gradient(jax.nn.one_hot(jnp.argmax(pr, -1), W.shape[0]) - pr)
+            q = jnp.stack([tok[:, 0], tok[:, 2], jnp.full_like(tok[:, 0], PAD), tok[:, 3]], 1)   # placeholder, r2, PAD, ?
+            x = (W[q] + params["pos"]).at[:, 0].set(pr @ W + params["pos"][0])
+        elif k < K - 1 and a.phi == "reset":   # restart from the tokens, the last one replaced by loop 1's answer
             pr = jax.nn.softmax(logits[:, -1], -1)                                 # B, V at '?'
             pr = pr + jax.lax.stop_gradient(jax.nn.one_hot(jnp.argmax(pr, -1), W.shape[0]) - pr)
             x = (W[tok] + params["pos"]).at[:, -1].set(pr @ W + params["pos"][tok.shape[1] - 1])
@@ -227,7 +234,7 @@ def main():
     ap.add_argument("--arch", default="tri", choices=["tri", "tripos", "attn", "attn-tri"])
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--loops", type=int, default=2)
-    ap.add_argument("--phi", default="none", choices=["none", "soft", "hard", "reset"])
+    ap.add_argument("--phi", default="none", choices=["none", "soft", "hard", "reset", "requery"])
     ap.add_argument("--alpha", default="1", help="fixed hand-off weight, or 'learn'")
     ap.add_argument("--tern", action="store_true")
     ap.add_argument("--cot", action="store_true", help="chain of thought: write the bridge, then the answer")
