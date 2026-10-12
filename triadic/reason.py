@@ -311,8 +311,12 @@ def main():
         if s % a.eval_every == 0 or s == a.steps:
             r = {k: acc(k) for k in ("train_atom", "train_id", "test_id", "test_ood")}
             f = lambda v: "/".join(f"{x:.3f}" for x in v)
+            br = ""
+            if a.bridge_loss and not a.cot and a.loops > 1:   # does loop 1 give the bridge on held-out / OOD two-hop?
+                bridge = lambda name: float(np.mean(np.asarray(predict(params, data[name][:2000, :4]))[0] == data[name][:2000, 5]))
+                br = f" | loop-1 bridge: test_id {bridge('test_id'):.3f} test_ood {bridge('test_ood'):.3f}"
             print(f"step {s:6d} | loss {np.mean(recent[-200:]):.4f} | acc per loop readout: atom {f(r['train_atom'])} "
-                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])} | {time.time() - t0:.0f}s",
+                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])}{br} | {time.time() - t0:.0f}s",
                   flush=True)
     print(f"RESULT {tag} params={n_params} atom={r['train_atom'][-1]:.3f} train_id={r['train_id'][-1]:.3f} "
           f"test_id={r['test_id'][-1]:.3f} test_ood={r['test_ood'][-1]:.3f} time={time.time() - t0:.0f}s", flush=True)
