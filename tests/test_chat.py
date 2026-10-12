@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from chat.engine import RefBackend, TernBackend, TextStream, build_binary
-from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt
+from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
 from chat.sampling import Params, Sampler
 from chat.server import Chat, params_of, serve
 from test_int_forward import random_float_model
@@ -193,3 +193,17 @@ def test_compiled_equals_interpreter(model37, tmp_path):
     assert comp.info == interp.info
     for p in SETTINGS:
         assert tokens(comp.generate(PROMPT, p)) == tokens(interp.generate(PROMPT, p)), p
+
+
+def test_render_masks_and_prompt_consistency(tmp_path):
+    """Training rows (render, generation_prompt=False) put the loss on replies and the token after each; the prompt
+    the harness sends for a conversation is token for token the training row up to the reply."""
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    msgs = [{"role": "user", "content": "the cat"}, {"role": "assistant", "content": "a little sun"},
+            {"role": "user", "content": "play"}, {"role": "assistant", "content": "the sun"}]
+    ids, mask = render(tok, msgs, "Stories.", generation_prompt=False)
+    assert ids[0] == BOS and ids[-1] == BOS and mask[-1] == 1 and len(ids) == len(mask)
+    trained = tok.decode([t for t, m in zip(ids, mask) if m])
+    assert trained.replace("<|endoftext|>", "|") == " a little sun\nUser: the sun\n|"
+    prompt, _, _ = build_prompt(tok, msgs[:3], "chat", system="Stories.")
+    assert ids[:len(prompt)] == prompt and tok.decode(ids[len(prompt):]).startswith(" the sun")

@@ -1,10 +1,11 @@
 """Conversations -> prompt token ids.
 
-The models in this repo are base language models trained on TinyStories (phase0/data.py): there is no chat
-fine-tuning, so "chat" is a transcript the model continues. Two modes:
+A base model trained on TinyStories (phase0/data.py) only continues the transcript as a story; a model fine-tuned on
+dialogue with phase0/finetune_chat.py answers. Two modes:
 
-- chat: an optional system text, then turns as "User: ..." / "Assistant: ..." lines, ending with "Assistant:". The
-  reply stops at a stop token or when the model starts the next "User:" turn.
+- chat: an optional system text, then turns as "User: ..." / "Assistant: ..." lines, ending with "Assistant:" (render;
+  phase0/finetune_chat.py trains on the same format). The reply stops at <|endoftext|> or when the model starts the
+  next "User:" turn.
 - complete: the last user message is text to continue, as is.
 
 Every prompt starts with token 0 (<|endoftext|>, the separator between training stories), so the model starts fresh.
@@ -36,13 +37,40 @@ class Tokenizer:
         return [self.decode([i]) for i in ids]
 
 
-def chat_text(messages, system=""):
-    parts = [system.strip() + "\n\n"] if system.strip() else []
-    for m in messages:
-        who = "User" if m["role"] == "user" else "Assistant"
-        parts.append(f"{who}: {m['content'].strip()}\n")
-    parts.append("Assistant:")
-    return "".join(parts)
+def render(tok, messages, system="", generation_prompt=True):
+    """A conversation as token ids and a 0/1 mask over them: 1 where a fine-tuned model is trained to predict the
+    token (phase0/finetune_chat.py): every token of an assistant reply ("Assistant:" excluded) and what ends it (the
+    "User:" that hands the turn back, which the harness stops on, or <|endoftext|> after the last reply). Text segments are encoded
+    one by one, so the prompt the harness sends is token for token the training format.
+
+        <|endoftext|>{system}\n\nUser: {text}\nAssistant: {reply}\nUser: ...\nAssistant:
+
+    generation_prompt: end with "Assistant:" (inference); otherwise end with <|endoftext|> after a final reply."""
+    ids, mask = [BOS], [0]
+
+    def seg(text, m):
+        t = tok.encode(text)
+        ids.extend(t)
+        mask.extend([m] * len(t))
+
+    if system.strip():
+        seg(system.strip() + "\n\n", 0)
+    after_reply = False
+    for msg in messages:
+        if msg["role"] == "assistant":
+            seg("Assistant:", 0)
+            seg(" " + msg["content"].strip() + "\n", 1)
+            after_reply = True
+        else:
+            seg("User:", 1 if after_reply else 0)
+            seg(" " + msg["content"].strip() + "\n", 0)
+            after_reply = False
+    if generation_prompt:
+        seg("Assistant:", 0)
+    elif after_reply:
+        ids.append(BOS)
+        mask.append(1)
+    return ids, mask
 
 
 def build_prompt(tok, messages, mode="chat", system="", budget=None):
@@ -58,7 +86,7 @@ def build_prompt(tok, messages, mode="chat", system="", budget=None):
     if mode != "chat":
         raise ValueError(f"unknown mode {mode!r}")
     while True:
-        ids = [BOS] + tok.encode(chat_text(messages, system))
+        ids, _ = render(tok, messages, system)
         if budget is None or len(ids) <= budget or len(messages) <= 1:
             break
         messages = messages[1:]

@@ -9,9 +9,9 @@ uv run python -m chat --model data/int_train/model.npz        # then open http:/
 uv run python -m chat --model m.npz --backend ref --port 8001  # --tokenizer (default data/tokenizer.json), --host
 ```
 
-The models are base language models trained on TinyStories. Nothing here instruction-tunes them, so **Chat** mode
-shows a transcript (`User: ...` / `Assistant: ...`) that the model continues, and **Complete** mode continues your
-text as a story. Expect stories, not answers.
+**Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
+your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
+on dialogue first ([below](#fine-tuning-for-chat)).
 
 ## Pieces
 
@@ -36,6 +36,36 @@ Backends (`--backend`):
 
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
+
+## Fine-tuning for chat
+
+`phase0/finetune_chat.py` fine-tunes a `phase0.train` run (BitNet or latent-free; the run's own optimizer, cosine
+schedule, lr / 3 by default) on conversations, and writes a new run with `model_int.npz` for the harness:
+
+```sh
+uv run --with pyarrow python -m phase0.chat_data everyday smoltalk --max 50000   # -> data/chat/*.jsonl
+uv run python -m phase0.finetune_chat --checkpoint runs/ternary-bitnet \
+    --data data/chat/everyday.train_sft.jsonl data/chat/smoltalk.train.jsonl --steps 3000
+uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
+```
+
+- **Format**: `chat/prompts.py` `render` builds both the training rows and the harness's prompts, segment by segment, so
+  the two are the same tokens. The loss covers each assistant reply and what ends it: the `User:` that hands the turn
+  back (the harness stops there) or `<|endoftext|>` after the last reply. The prompt, system text and user turns get no
+  loss.
+- **Mix**: the dialogue files; story requests made from `data/train.bin` (`--story-requests 0.2`: "Tell me a story
+  about Lily." → a training story); plain story windows with the loss on every token (`--replay 0.1` of the rows) so
+  the model keeps its stories.
+- **Data**: `phase0/chat_data.py` turns any Hub dataset with a `messages` (role / content) or `conversations`
+  (ShareGPT) column into JSONL. Presets: `everyday` (HuggingFaceTB/everyday-conversations-llama3.1-2k, 2.2k short
+  chats) and `smoltalk` (HuggingFaceTB/smol-smoltalk, about 460k chats, used for SmolLM2-360M). Conversations longer
+  than `--seq-len` are cut. A row is dropped when no reply token fits.
+- Progress prints the masked validation loss and greedy replies to a few fixed questions every `--eval-every` steps.
+
+What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
+(children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
+pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
+this way yet. That needs a loss mask in the tern trainer.
 
 ## Sampling
 
