@@ -1,0 +1,49 @@
+# An exported attention model (triadic/export_attn.py: the transformer or the hybrid with ternary keys and
+# values and triadic FFNs) in tern on the GPU (examples/attn_model.tern).
+#
+#   attn_lm DIR                     the logits after every token of DIR/ref_tokens.npy, each row from an empty
+#                                   context, to DIR/tern_logits.npy (then `python -m triadic.export_attn compare DIR`);
+#                                   with --decode the rows go through token by token (the KV-cache path)
+#   attn_lm DIR "text" [n]          a greedy continuation of n tokens (default 40), text through tern's BPE
+
+import attn_model as A
+import bpe
+
+let argv = args()
+let DIR = "data/check/attn_lm"
+if len(argv) > 0 { DIR = argv[0] }
+let N = A.load(DIR + "/model.npz")
+
+let MODE = ""
+if len(argv) > 1 { MODE = argv[1] }
+if MODE != "" & MODE != "--decode" {
+    let tk = expect(bpe.load("data/tokenizer.json"), "cannot load data/tokenizer.json")
+    let n = 40
+    if len(argv) > 2 { n = parse_int(argv[2]) }
+    let ids = bpe.encode(tk, argv[1])
+    A.reset(N)
+    let lg = A.forward(N, tensor(ids, "int64"))
+    let next = targmax(lg[len(ids) - 1])
+    let out = []
+    for _ in 0..n {
+        push(out, next)
+        next = targmax(A.step(N, next))
+    }
+    print(argv[1] + " >>> " + bpe.decode(tk, out))
+} else {
+    let decode = MODE == "--decode"
+    let toks = load_tensor(DIR + "/ref_tokens.npy", "int64", 2)
+    let S = len(toks)
+    let T = shape(toks)[1]
+    let out = zeros("float32", [S, T, N.V])
+    for s in 0..S {
+        A.reset(N)
+        if decode {
+            for t in 0..T { out[s][t] = A.step(N, toks[s][t]) }
+        } else {
+            out[s] = A.forward(N, contiguous(toks[s]))
+        }
+    }
+    save_tensor(DIR + "/tern_logits.npy", out)
+    print(format("{}: {} x {} tokens -> {}/tern_logits.npy", A.describe(N), S, T, DIR))
+}

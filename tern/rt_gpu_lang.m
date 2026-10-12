@@ -227,6 +227,13 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
 }
 
 void rt_batch_sync(void);  // tern/rt_gpu_batch.m: a GPU batch's queued work first
+int rt_batch_on(void);
+int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32_t b2, const char *m2, uint32_t b3,
+                const char *m3);
+id<MTLComputeCommandEncoder> rt_batch_encoder(void);
+void rt_batch_keep(const void *p);
+void rt_batch_out_n(const void *p, int bits, int64_t bytes);
+id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off);  // tern/rt_metal.m
 
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     rt_batch_sync();
@@ -309,7 +316,26 @@ static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d ==
 
 static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *gk_pipes;
 
+static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name);
+
+// the pipelines by the addresses of the (constant) source and name strings the compiled program passes,
+// before hashing the source: a launch then costs no pass over the whole program's MSL
+static struct { const char *msl, *mname; void *pipe; } gk_recent[64];
+
 static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mname, const char *name) {
+    for (int i = 0; i < 64 && gk_recent[i].msl; i++)
+        if (gk_recent[i].msl == msl && gk_recent[i].mname == mname) return (__bridge id<MTLComputePipelineState>)gk_recent[i].pipe;
+    id<MTLComputePipelineState> p = gk_pipeline_new(msl, mname, name);
+    for (int i = 0; i < 64; i++)
+        if (!gk_recent[i].msl) {
+            gk_recent[i].msl = msl, gk_recent[i].mname = mname;
+            gk_recent[i].pipe = (__bridge void *)p;   // also held by gk_pipes
+            break;
+        }
+    return p;
+}
+
+static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name) {
     if (!gk_pipes) gk_pipes = [NSMutableDictionary new];
     NSString *key = [NSString stringWithFormat:@"%llx:%s", (unsigned long long)fnv1a(msl), mname];
     id<MTLComputePipelineState> p = gk_pipes[key];
@@ -392,10 +418,67 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
         }
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
-    rt_batch_sync();
+    // In a GPU batch (gpu_batch_begin with TERN_DEVICE=gpu / auto) the launch is queued into the batch's
+    // command buffer after a buffer barrier (it sees every earlier queued kernel's writes) and runs at the
+    // sync: gpu_batch_end, or a tensor op on a tensor a queued launch was given (all its buffers count as
+    // written). Launches back to back then cost one GPU round trip, not one each.
+    int batched = rt_batch_on();
+    if (!batched) rt_batch_sync();
     if (!gpu_init()) {
         snprintf(msg, sizeof msg, "launch %s: no Metal device (gpu kernels need the GPU)", name);
         rt_error(msg);
+    }
+    if (batched) {
+        @autoreleasepool {
+            id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
+            rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+            id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
+            [enc setComputePipelineState:pipe];
+            int index = 0;
+            unsigned char blob[512];
+            for (int k = 0; k < np;) {
+                if (ps[k].kind == 'b') {
+                    const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+                    size_t bytes = (size_t)t->size * gk_esize(t->dtype);
+                    NSUInteger off = 0;
+                    id<MTLBuffer> b = rt_metal_view(t->data, bytes, &off);   // one buffer object per range
+                    [enc setBuffer:b offset:off atIndex:index++];
+                    rt_batch_keep(t);
+                    rt_batch_out_n(t->data, 0, (int64_t)bytes);
+                    if (t->buf) t->buf[0]++;
+                    k++;
+                    continue;
+                }
+                size_t off = 0, align = 1;
+                for (; k < np && ps[k].kind == 's'; k++) {
+                    char c = ps[k].code;
+                    size_t sz = c == 'l' || c == 'L' ? 8 : 4;
+                    off = (off + sz - 1) / sz * sz;
+                    if (off + sz > sizeof blob) rt_error("launch: too many scalar parameters");
+                    if (c == 'f') {
+                        double d;
+                        memcpy(&d, &argv[k], 8);
+                        float f = (float)d;
+                        memcpy(blob + off, &f, 4);
+                    } else if (sz == 8) {
+                        memcpy(blob + off, &argv[k], 8);
+                    } else {
+                        uint32_t u = (uint32_t)argv[k];
+                        memcpy(blob + off, &u, 4);
+                    }
+                    off += sz;
+                    align = sz > align ? sz : align;
+                }
+                off = (off + align - 1) / align * align;
+                [enc setBytes:blob length:off atIndex:index++];
+            }
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)g[0], (NSUInteger)g[1], (NSUInteger)g[2])
+                threadsPerThreadgroup:MTLSizeMake(tx, ty, tz)];
+            if (gpu_log)
+                fprintf(stderr, "gpu: kernel %s queued, %lld x %lld x %lld groups of %u x %u x %u\n", name, (long long)g[0],
+                        (long long)g[1], (long long)g[2], tx, ty, tz);
+        }
+        return;
     }
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);

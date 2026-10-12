@@ -1048,7 +1048,7 @@ records with fields. Grouped; the linked docs give signatures, formats and error
 | integer decode | `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows` | `docs/integer_spec.md` |
 | GPU primitives on tensors (the trainer) | `tgpu_bitlinear(L, q, a)` (int16), `tgpu_bitlinear_res(L, q, a, x)` (int32), `tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)` → `{gate, up, g}`, `tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)` → `{dx, dw, sat}`, `tgpu_attend(q, k, v, T, H)` → `{out, mx, sum}`, `tgpu_attn_bwd(q, k, v, dO, T, H)` → `{dq, dk, dv, sat}`, `tgpu_head_loss(E, ES, q, a, tgt)` → `{loss, lmx, lsum, dlogits}`, `tgpu_head_bwd(E, ES, q, a, dl)` → `{dh, de, sat}`; only inside a GPU batch: `tgpu_norm(x, g)` → `{q, a, rms, q64}`, `tgpu_norm_bwd(x, g, dy)` → `{dx, dg}`, `tgpu_rope(x, tab, T, H)`, `tgpu_rope_bwd(dy, tab, T, H)`, `tgpu_addc(a, b)`, `tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb)` → `{dgate, dup}`, `tgpu_idot(dst, k, a, b, s)` / `tgpu_idot16` (`dst[k]`; 1 when queued), `tgpu_sat32(x)`, `tgpu_trit_update(W, acc, G, P, D, k)` (examples/trit_update.tern `queue`): the trainer's Metal kernels on tensors (q: int8 values as int64); the result, or **not done** (its first tensor has 0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take; interpreted: unless `TERN_DEVICE=gpu`), then the caller computes it with tensor ops | `examples/int_tensor.tern`, `docs/gpu_training.md` |
 | BitLinear backward kernels | `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_bench`; the trit update is tern code: `examples/trit_update.tern` (`state`, `update`, `update_fused`, `acc_ints`, `stats` on ptrit weights) | `docs/integer_update.md` |
-| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the `tgpu_*` calls (and `matvec_t`, `outer_acc8`) between them are queued into shared GPU command buffers (below); `isat_count()`: the saturations their kernels counted | `docs/gpu_training.md` "Batches" |
+| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the `tgpu_*` calls (and `matvec_t`, `outer_acc8`, gpu kernel `launch`es) between them are queued into shared GPU command buffers (below); `isat_count()`: the saturations their kernels counted | `docs/gpu_training.md` "Batches" |
 | non-ternary parameters | `pstate`, `param_update` (integer optimizer state and update for embeddings, gains, scales) | `docs/integer_params.md` |
 | data-parallel gradients | `bitlinear_grad_dp(W, E, s, X, workers)` → `{dx, g}` (W ptrit, E trit, s int64, X int8 tensors; dX = E W and G = Eᵀ (s X) as int64, from `workers` threads, the same bits for any worker count; then `U.update(W, st, r.g, eta, gamma)`), `bitlinear_grad_dp_gpu` (GPU as one more worker) | `docs/data_parallel.md` |
 
@@ -1079,7 +1079,7 @@ Float-free trainer (`docs/integer_trainer.md`, `examples/int_tensor_trainer.tern
 
 **GPU batches.** With `TERN_DEVICE=gpu` or `auto`, `gpu_batch_begin()` … `gpu_batch_end()` queues
 the `tgpu_*` calls (the tensor trainer's step, `examples/int_tensor.tern`; also
-`matvec_t` and `outer_acc8`) into shared GPU command buffers and returns their results at once; the
+`matvec_t`, `outer_acc8` and `launch` of gpu kernels, §32) into shared GPU command buffers and returns their results at once; the
 GPU runs them while the program goes on, and the program waits only when a value is needed: at
 `gpu_batch_end`, in a tensor op that reads elements queued work writes or that writes elements (a
 correct but slow way out of the batch; other tensor ops run on the CPU meanwhile), in another builtin
@@ -1091,6 +1091,9 @@ directly and would see it before the GPU wrote it (`len`, `shape` and passing re
 Saturations counted by queued kernels are added to `isat_count()`. A value a queued kernel cannot
 take (a rescale multiplier beyond 2^44, ...) is a runtime error at the next wait, at its call's
 position; output printed in between stays printed. Batches nest (the outermost `gpu_batch_end` waits).
+A queued `launch` counts every tensor it was given as written (a tensor op on any of them waits), and runs
+after the queued work before it (a buffer barrier between dispatches): a forward pass written as many small
+kernels costs one GPU round trip instead of one per launch (`examples/attn_model.tern`).
 
 ```tern
 let a = cast(tensor([[2147483000, 5], [7, -3]], "int64"), "int32")
@@ -2461,7 +2464,8 @@ launch(NAME, groups, arg, ...)                       # host: groups = an int or 
 ```
 
 **Semantics.** A launch runs the body once per thread of `groups` threadgroups of the declared
-size, then returns (the GPU has finished; tensors passed as buffers are written in place). The
+size, then returns (the GPU has finished; tensors passed as buffers are written in place; inside a GPU
+batch, §19, it is queued instead and the batch's next wait runs it). The
 interpreter is the reference: it runs every thread of the launch in lockstep, statement by
 statement (each value is an array over the threads, control flow is masks), and stops with an
 error wherever a GPU's result could depend on the schedule or be undefined (below). Compiled, the
