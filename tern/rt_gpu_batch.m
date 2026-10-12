@@ -284,6 +284,17 @@ __attribute__((noinline)) int rt_batch_op(uint32_t b0, const char *m0, uint32_t 
     return nops++;
 }
 
+// TERN_GPU_BATCH_PROF=1: the current op's name for the profile (a gpu kernel's, tern/rt_gpu_lang.m), kept
+void rt_batch_prof_name(const char *name) {
+    if (!batch_prof) return;
+    for (int i = 0; i < 64 && prof[i].name; i++)
+        if (!strcmp(prof[i].name, name)) {
+            prof_name = prof[i].name;
+            return;
+        }
+    prof_name = strdup(name);
+}
+
 id<MTLBuffer> rt_batch_slot(NSUInteger *off) {
     *off = (NSUInteger)(nops ? nops - 1 : 0) * SLOT_WORDS * 4;
     return slots;

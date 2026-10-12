@@ -357,6 +357,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_batch_prof_name(name);
         id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
         [enc setComputePipelineState:pipe];
         int index = 0;
