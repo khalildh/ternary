@@ -8,6 +8,7 @@
 #   python triadic/creating_shr.py record 630 8 1000 4 16000,32000 3 binonly   # binary with the bits of 2-bit cells
 #   python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2
 #   python triadic/creating_shr.py prob 300 10 64 8000 0.7 1 0,1,2
+#   python triadic/creating_shr.py prob2 300 10 64 8000 0.9:1:swap 0,1,2
 #   python triadic/creating_shr.py nested 1000 10 1000 5,10 2,4,8,16
 import numpy as np, sys, math
 from creating import Memory
@@ -547,6 +548,258 @@ def run_prob():
               f"kept: {cells[1]}", flush=True)
 
 
+class TritMem:
+    """Trit cells with 2-trit accumulators on pair rows (the predictor memory of sections 32-36), its own rng."""
+    def __init__(self, n, p, signed, prow, rng):
+        self.C = np.zeros((n * (n - 1) // 2, n), np.int8)
+        self.A = np.zeros_like(self.C)
+        self.n, self.p, self.signed, self.prow, self.g = n, p, signed, prow, rng
+
+    def read(self, cur):
+        r_, w = self.prow[cur]
+        Rv = (w[:, None] * self.C[r_].astype(np.float32)).sum(0)
+        top = np.argsort(-np.abs(Rv))[:self.p]
+        y = np.zeros(self.n, np.int32)
+        y[top] = np.sign(Rv[top]) * (Rv[top] != 0)
+        pred = int(np.argmax(self.signed @ y)) if y.any() else -1
+        return pred, Rv / len(r_)
+
+    def write(self, cur, nxt, est, eta):
+        r_, w = self.prow[cur]
+        u = (1 - TGAMMA) * self.A[r_] + eta * w[:, None] * (self.signed[nxt] - est)[None, :]
+        Wo = self.C[r_]
+        Wn = np.clip(Wo + (u > 2) - (u < -2), -1, 1).astype(np.int8)
+        u[Wn != Wo] = 0
+        self.C[r_] = Wn
+        self.A[r_] = np.clip(np.floor(u + self.g.random(u.shape)), -4, 4)
+
+
+class Streak:
+    """Pending surprise per context and how many times in a row it came (cleared by a hit)."""
+    def __init__(self, L):
+        self.pend, self.cnt = -np.ones(L, int), np.zeros(L, int)
+
+    def update(self, cur, nxt, hit):
+        if hit:
+            self.pend[cur], self.cnt[cur] = -1, 0
+        else:
+            self.cnt[cur] = self.cnt[cur] + 1 if self.pend[cur] == nxt else 1
+            self.pend[cur] = nxt
+        return self.cnt[cur]
+
+
+class Rule:
+    """One trit memory; eta(cur, nxt, hit) decides the step. Subclasses keep their own per-context state."""
+    def __init__(self, ctx):
+        self.mem = TritMem(*ctx['mem'], np.random.default_rng(ctx['rseed']))
+        self.L = ctx['L']
+
+    def predict(self, cur):
+        self.pred, self.est = self.mem.read(cur)
+        return self.pred
+
+    def learn(self, cur, nxt):
+        self.mem.write(cur, nxt, self.est, self.eta(cur, nxt, self.pred == nxt))
+
+
+class Fixed(Rule):
+    def __init__(self, ctx, e):
+        super().__init__(ctx)
+        self.e = e
+
+    def eta(self, cur, nxt, hit):
+        return self.e
+
+
+class Confirm(Rule):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.s = Streak(self.L)
+
+    def eta(self, cur, nxt, hit):
+        if self.s.update(cur, nxt, hit) >= 2:
+            self.s.cnt[cur] = 0
+            return 3.0
+        return 1.0
+
+
+class Novel(Rule):
+    """Section 35/36: eta 0.5; one-shot after `need` repeats in a context reliable when the streak began; a familiar
+    alternative (the surprise before the streak) needs `fam` repeats (novel: never, novel3: 3)."""
+    def __init__(self, ctx, fam):
+        super().__init__(ctx)
+        self.s, self.fam = Streak(self.L), fam
+        self.rel, self.prior = np.full(self.L, 16), np.zeros(self.L, int)
+        self.last, self.alt = -np.ones(self.L, int), -np.ones(self.L, int)
+
+    def eta(self, cur, nxt, hit):
+        if hit:
+            self.rel[cur] = min(self.rel[cur] + 1, 16)
+            self.s.update(cur, nxt, hit)
+            return 0.5
+        if self.s.cnt[cur] == 0 or self.s.pend[cur] != nxt:
+            self.prior[cur], self.alt[cur] = self.rel[cur], self.last[cur]
+        self.rel[cur] = max(self.rel[cur] - 3, 0)
+        self.last[cur] = nxt
+        c = self.s.update(cur, nxt, hit)
+        need = self.fam if self.alt[cur] == nxt else 2
+        if c >= need and self.prior[cur] >= 8:
+            self.s.cnt[cur] = 0
+            return 3.0
+        return 0.5
+
+
+class SPRT(Rule):
+    """eta 0.5; a leaky count of each context's successors (decay 1/16 per visit, +256 per observation) estimates
+    f(x), how often x follows it. A repeated surprise x makes the one-shot write after k repeats, the smallest k >= 2
+    with f(x)^k < eps: a chance run of k is unlikely (never seen / 10%: 2, 30%: 4, 40%: 5; at most 8). f(x) is taken
+    when the streak begins, before the streak's own observations."""
+    def __init__(self, ctx, eps=0.02):
+        super().__init__(ctx)
+        self.s, self.eps = Streak(self.L), eps
+        self.freq = np.zeros((self.L, self.L), np.int64)
+        self.need = np.full(self.L, 2)
+
+    def eta(self, cur, nxt, hit):
+        eta = 0.5
+        if not hit:
+            if self.s.cnt[cur] == 0 or self.s.pend[cur] != nxt:
+                tot = self.freq[cur].sum()
+                f = self.freq[cur][nxt] / tot if tot else 0.0
+                self.need[cur] = 2 if f <= 0 else min(8, max(2, int(np.ceil(np.log(self.eps) / np.log(f)))))
+            if self.s.update(cur, nxt, hit) >= self.need[cur]:
+                self.s.cnt[cur] = 0
+                eta = 3.0
+        else:
+            self.s.update(cur, nxt, hit)
+        self.freq[cur] -= self.freq[cur] >> 4
+        self.freq[cur][nxt] += 256
+        return eta
+
+
+class SPRTa(SPRT):
+    """SPRT with a false-alarm budget per visit: k is the smallest k >= 2 with sum over the context's other successors
+    (all but the current prediction) of f(y)^k < alpha, so the chance that any alternative runs k times in a row stays
+    below alpha per visit (q = 0.9 with one alternative: 3; 0.7: 5; three alternatives at 13%: 4; diverse noise: 2)."""
+    def __init__(self, ctx, alpha=0.005):
+        super().__init__(ctx)
+        self.alpha = alpha
+
+    def eta(self, cur, nxt, hit):
+        eta = 0.5
+        if not hit:
+            if self.s.cnt[cur] == 0 or self.s.pend[cur] != nxt:
+                fr = self.freq[cur].astype(np.float64)
+                if self.pred >= 0:
+                    fr[self.pred] = 0
+                tot = self.freq[cur].sum()
+                f = fr[fr > 0] / tot if tot else np.zeros(0)
+                k = 2
+                while k < 8 and (f ** k).sum() >= self.alpha:
+                    k += 1
+                self.need[cur] = k
+            if self.s.update(cur, nxt, hit) >= self.need[cur]:
+                self.s.cnt[cur] = 0
+                eta = 3.0
+        else:
+            self.s.update(cur, nxt, hit)
+        self.freq[cur] -= self.freq[cur] >> 4
+        self.freq[cur][nxt] += 256
+        return eta
+
+
+class Dual:
+    """A fast memory (eta 3: the last successor) and a slow one (eta 0.5) both learn always; each context predicts
+    with the one that was right more often there recently (leaky scores, s += 16·hit - s/8; ties: slow)."""
+    def __init__(self, ctx, decay=3, margin=0):
+        self.decay, self.margin = decay, margin
+        self.fast = TritMem(*ctx['mem'], np.random.default_rng(ctx['rseed']))
+        self.slow = TritMem(*ctx['mem'], np.random.default_rng(ctx['rseed'] + 1))
+        self.sf, self.ss = np.zeros(ctx['L'], int), np.zeros(ctx['L'], int)
+
+    def predict(self, cur):
+        self.pf, self.ef = self.fast.read(cur)
+        self.ps, self.es = self.slow.read(cur)
+        return self.pf if self.sf[cur] > self.ss[cur] + self.margin else self.ps
+
+    def learn(self, cur, nxt):
+        self.sf[cur] += 16 * (self.pf == nxt) - (self.sf[cur] >> self.decay)
+        self.ss[cur] += 16 * (self.ps == nxt) - (self.ss[cur] >> self.decay)
+        self.fast.write(cur, nxt, self.ef, 3.0)
+        self.slow.write(cur, nxt, self.es, 0.5)
+
+
+def run_prob2():
+    """Sections 37-: the probabilistic sequences of `prob` (main successor with probability q, else one of m
+    alternatives; half way half of the contexts change: 'new' main successor or 'swap' with the first alternative),
+    rules as objects with their own rng streams (adding a rule does not change the others' numbers).
+    argv: n p L steps settings seeds [rules]; settings = q:m:change[,...]."""
+    n, p, L, steps = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    settings = [(float(a), int(b), c) for a, b, c in (x.split(':') for x in sys.argv[6].split(','))]
+    seeds = [int(x) for x in sys.argv[7].split(',')]
+    makers = [('eta 0.5', lambda c: Fixed(c, 0.5)), ('eta 1', lambda c: Fixed(c, 1.0)), ('confirm', Confirm),
+              ('novel', lambda c: Novel(c, 99)), ('novel3', lambda c: Novel(c, 3)), ('sprt', SPRT),
+              ('dual', Dual), ('sprt-a', SPRTa), ('dual-h', lambda c: Dual(c, 4, 32))]
+    only = sys.argv[8].split(',') if len(sys.argv) > 8 else None   # run only these rules (same numbers as in the
+    makers = [(k, name, mk) for k, (name, mk) in enumerate(makers) if only is None or name in only]  # full run)
+    V = 6
+    for q, m, change in settings:
+        tab = {r: np.zeros((2, V + 1, 2)) for _, r, _ in makers}
+        before = {r: np.zeros(2) for _, r, _ in makers}
+        flips = {r: np.zeros(2) for _, r, _ in makers}
+        for seed in seeds:
+            g = np.random.default_rng(seed)
+            pos = np.sort(np.argsort(g.random((L, n)), axis=1)[:, :p], axis=1)
+            sg = g.choice([-1, 1], (L, p)).astype(np.int8)
+            signed = np.zeros((L, n), np.int32)
+            signed[np.arange(L)[:, None], pos] = sg
+            succ = np.array([g.choice(L, m + 2, replace=False) for _ in range(L)])
+            main1, alts = succ[:, 0].copy(), succ[:, 1:m + 1]
+            changed = np.zeros(L, bool)
+            changed[g.choice(L, L // 2, replace=False)] = True
+            main2, alts2 = np.where(changed, succ[:, m + 1], main1), alts.copy()
+            if change == 'swap':
+                main2 = np.where(changed, alts[:, 0], main1)
+                alts2[changed, 0] = main1[changed]
+            ii, jj = np.triu_indices(p, 1)
+            prow = [(pos[s][ii] + pos[s][jj] * (pos[s][jj] - 1) // 2, (sg[s][ii] * sg[s][jj]).astype(np.int32))
+                    for s in range(L)]
+            rules = {name: mk({'mem': (n, p, signed, prow), 'rseed': 1000 * seed + 10 * k, 'L': L})
+                     for k, name, mk in makers}
+            lastpred = {r: -np.ones(L, int) for _, r, _ in makers}
+            visits = np.zeros(L, int)
+            half = steps // 2
+            cur = g.integers(L)
+            for t in range(steps):
+                mainv, altv = (main1, alts) if t < half else (main2, alts2)
+                nxt = mainv[cur] if g.random() < q else altv[cur][g.integers(m)]
+                after = t >= half
+                if after:
+                    visits[cur] += 1
+                for r, rule in rules.items():
+                    pred = rule.predict(cur)
+                    good = pred == mainv[cur]
+                    if after:
+                        tab[r][int(changed[cur]), min(visits[cur], V)] += (good, 1)
+                    elif t >= half - 2000:
+                        before[r] += (good, 1)
+                        flips[r] += (lastpred[r][cur] >= 0 and pred != lastpred[r][cur], 1)
+                    lastpred[r][cur] = pred
+                    rule.learn(cur, nxt)
+                cur = nxt
+        print(f"\nq = {q}, {m} alternative(s), change: {change}; n = {n}, p = {p}, {L} symbols, {steps} steps, seeds "
+              f"{seeds}. Predicting the main successor:")
+        hdr = " ".join(f"{k:>5}" for k in ['1', '2', '3', '4', '5', '6+'])
+        print(f"{'rule':>8} | before | flip-flops | changed: {hdr} | kept: {hdr}")
+        for _, r, _ in makers:
+            cells = []
+            for c in (1, 0):
+                h = tab[r][c, 1:, 0] / np.maximum(tab[r][c, 1:, 1], 1)
+                cells.append(" ".join(f"{x:5.2f}" for x in h))
+            print(f"{r:>8} | {before[r][0] / before[r][1]:6.3f} | {flips[r][0] / flips[r][1]:10.3f} | changed: "
+                  f"{cells[0]} | kept: {cells[1]}", flush=True)
+
+
 if __name__ == '__main__':
     {'bundle': run_bundle, 'nested': run_nested, 'record': run_record, 'predict': run_predict,
-     'schedule': run_schedule, 'prob': run_prob}[sys.argv[1]]()
+     'schedule': run_schedule, 'prob': run_prob, 'prob2': run_prob2}[sys.argv[1]]()

@@ -1,0 +1,5 @@
+
+q = 0.6, 1 alternative(s), change: new; n = 300, p = 10, 64 symbols, 8000 steps, seeds [0, 1, 2]. Predicting the main successor:
+    rule | before | flip-flops | changed:     1     2     3     4     5    6+ | kept:     1     2     3     4     5    6+
+  sprt-a |  0.780 |      0.054 | changed:  0.00  0.00  0.06  0.06  0.15  0.78 | kept:  0.62  0.65  0.73  0.70  0.69  0.76
+  dual-h |  0.794 |      0.104 | changed:  0.00  0.07  0.08  0.19  0.33  0.78 | kept:  0.69  0.67  0.68  0.68  0.70  0.78

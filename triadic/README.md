@@ -25,6 +25,7 @@ uv run python -m tern examples/triadic_predict.tern 300 10 64 6000 200 0 confirm
 uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.7 1 0,1,2   # probabilistic successors
 uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.9 1 0,1,2 swap   # change to the former alternative
 uv run python -m tern examples/triadic_predict.tern 300 10 64 8000 0 0 novel3 900 1 swap
+uv run --no-project --with numpy python triadic/creating_shr.py prob2 300 10 64 8000 0.9:1:swap 0,1,2   # rule frontier
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1291,6 +1292,59 @@ no jumps, swap, seeds 0-2 (`results/creating_tern_predict_swap.txt`):
 | 0.7 | novel3 | 0.912 | 0.26 / 0.35 / 0.39 / 0.89 | 0.91 |
 
 The integer program reproduces the numpy result (80-90 changed samples per visit).
+
+## 37. More step rules: sequential tests and a fast + slow memory pair (`creating_shr.py prob2`)
+
+Section 36 left the question of how much a context's past alternatives should count as evidence. Four more rules,
+on the sequences of sections 35-36 (`prob2`: each rule now has its own random stream, so adding a rule does not
+change the others' numbers; the sequence and seeds are shared; seeds 0-2):
+
+- **sprt**: each context keeps a leaky count of its successors (decay 1/16 per visit, +256 per observation), an
+  estimate f(x) of how often x follows it. A repeated surprise x makes the one-shot write after k repeats, the
+  smallest k >= 2 with f(x)^k < 0.02, so a chance run of k is unlikely (never seen or 10%: 2; 30%: 4; 40%: 5; f taken
+  when the streak begins). Base η = 0.5.
+- **sprt-a**: the same, with a false-alarm budget per visit: the smallest k with Σ f(y)^k < 0.005 over all the
+  context's other successors (all but the current prediction), so that *any* alternative running k times by chance
+  stays rare (q = 0.9 with one alternative: 3; 0.7: 5; three alternatives at 13%: 4).
+- **dual**: a fast memory (η = 3, the last successor) and a slow one (η = 0.5) both learn on every visit; each context
+  predicts with the one that was right more often there recently (leaky scores s += 16·hit - s/8; ties: slow). The
+  complementary-learning-systems arrangement, at twice the memory.
+- **dual-h**: dual with hysteresis: scores over a longer window (decay 1/16), the fast memory chosen only when it is
+  ahead by two hits.
+
+Before the change (q = main successor probability; m alternatives), flip-flops at q = 0.7, and changed contexts on
+the third / fourth visit after the change (`results/creating_shr_prob2_*.txt`, `creating_shr_prob2b_*.txt`):
+
+| rule | before: q 0.9 / 0.7 / 0.6 / 0.6 m 3 / 0.8 m 60 | flip-flops q 0.7 | 3rd / 4th visit: 0.9 swap, 0.9 new, 0.8 m 60 new |
+|---|---|---|---|
+| η = 0.5 | 0.997 / **0.959** / **0.808** / **0.959** / 0.999 | **0.014** | 0.04/0.12, 0.02/0.23, 0.00/0.00 |
+| η = 1 | 0.989 / 0.880 / 0.708 / 0.856 / 0.999 | 0.047 | 0.13/0.53, 0.02/0.64, 0.00/0.55 |
+| confirm | 0.976 / 0.808 / 0.650 / 0.801 / 0.999 | 0.117 | **0.81/0.94, 0.72/0.85, 0.70/0.80** |
+| novel | **0.997 / 0.953 / 0.801** / 0.940 / **1.000** | 0.016 | 0.21/0.31, 0.68/0.79, 0.50/0.55 |
+| novel3 | 0.990 / 0.903 / 0.778 / 0.942 / 1.000 | 0.027 | 0.33/0.76, 0.68/0.79, 0.50/0.55 |
+| sprt | 0.971 / 0.860 / 0.738 / 0.730 / 0.998 | 0.033 | 0.65/0.88, 0.72/0.85, 0.70/0.80 |
+| sprt-a | 0.987 / 0.917 / 0.780 / 0.953 / 0.998 | 0.022 | 0.44/0.78, 0.42/0.69, 0.16/0.57 |
+| dual | 0.987 / 0.901 / 0.749 / 0.926 / 0.988 | 0.124 | 0.79/0.78, 0.75/0.79, 0.50/0.66 |
+| dual-h | 0.996 / 0.954 / 0.794 / 0.959 / 0.999 | 0.032 | 0.15/0.31, 0.09/0.33, 0.02/0.09 |
+
+(~70-90 changed samples per visit: differences under ~0.1 per visit and ~0.01-0.02 before the change are noise.)
+
+- **sprt tests each surprise on its own and is too eager**: with three 13% alternatives each needs only two repeats,
+  and over ~60 visits the false switches add up (0.730, worse than everything but confirm). Budgeting false alarms
+  over all alternatives (sprt-a) fixes it (0.953) and gives a single knob, α.
+- **dual switches as fast as confirm on near-deterministic contexts** (0.79 on the third visit after a swap) and holds
+  them (0.987), but its arbitration flips on noisy contexts (flip-flops 0.124 at q = 0.7, like confirm). Hysteresis
+  (dual-h) makes it as stable as η = 0.5 and as slow.
+- **No rule is best everywhere; the rules sit on one speed-stability frontier.** novel is the most stable
+  rule that still switches (0.68 on the third visit to a new successor at q = 0.9) but is blind to swaps; novel3 and
+  sprt-a cover swaps by the fourth visit at a cost of 0.01-0.05 in steady state; confirm and dual are the fastest and
+  the least stable.
+- The frontier is the classic one for change detection in a noisy stream: any rule that switches after k surprises
+  pays the chance of k surprises by noise. What moves a rule along it is how well it knows a context's noise: novel
+  remembers one alternative, sprt-a a leaky histogram of successors.
+
+Not ported to tern (sprt-a needs a per-context successor histogram, an L x L table here; in Overmann's terms an
+associative memory context -> successors, read as counts).
 
 
 ## Open
