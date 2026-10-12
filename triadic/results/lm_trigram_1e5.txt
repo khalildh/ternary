@@ -1,0 +1,15 @@
+train tokens 1e+05, n=256 p=8, test 50000 tokens (80% with a context seen in training)
+unigram                            | loss 5.879 | seen ctx 5.931 | unseen ctx 5.667 | top-1 0.077
+bigram counts (interp.)            | loss 4.304 | seen ctx 4.137 | unseen ctx 4.981 | top-1 nan
+trigram counts (interp. 0.20/0.50) | loss 4.174 | seen ctx 3.936 | unseen ctx 5.142 | top-1 nan
+random codes: 8192 distinct of 8192
+learned codes: 8192 distinct of 8192
+triadic, random codes, + unigram (0.40) | loss 5.220 | seen ctx 5.071 | unseen ctx 5.826 | top-1 0.227
+triadic, random codes, + bi/unigram (0.20/0.58, g=(4, 0.5)) | loss 4.222 | seen ctx 4.035 | unseen ctx 4.983 | top-1 nan
+                                     (79s)
+triadic, learned codes, + unigram (0.40) | loss 5.616 | seen ctx 5.586 | unseen ctx 5.739 | top-1 0.193
+triadic, learned codes, + bi/unigram (0.10/0.76, g=(4, 0)) | loss 4.245 | seen ctx 4.056 | unseen ctx 5.014 | top-1 nan
+                                     (33s)
+triadic, learned in / random out, + unigram (0.45) | loss 5.358 | seen ctx 5.284 | unseen ctx 5.658 | top-1 0.212
+triadic, learned in / random out, + bi/unigram (0.10/0.66, g=(4, 0.5)) | loss 4.270 | seen ctx 4.106 | unseen ctx 4.939 | top-1 nan
+                                     (28s)

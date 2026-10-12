@@ -1,0 +1,10 @@
+RESULT mixer=attn seed=0 tokens=100352 val=5.8209 time=1s
+RESULT mixer=delta seed=0 tokens=100352 val=5.3062 time=13s
+RESULT mixer=delta-tern seed=0 tokens=100352 val=6.1114 time=10s
+RESULT mixer=attn seed=1 tokens=100352 val=5.7500 time=1s
+RESULT mixer=delta seed=1 tokens=100352 val=5.1500 time=13s
+RESULT mixer=delta-tern seed=1 tokens=100352 val=6.4657 time=12s
+RESULT mixer=delta-tern seed=0 tokens=100352 val=5.7729 time=11s tern_p=16
+RESULT mixer=delta-tern seed=0 tokens=100352 val=6.0124 time=11s tern_p=24
+RESULT mixer=delta-tern seed=1 tokens=100352 val=9.4475 time=11s tern_p=16
+RESULT mixer=delta-tern seed=1 tokens=100352 val=5.6492 time=11s tern_p=24

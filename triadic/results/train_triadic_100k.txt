@@ -1,0 +1,11 @@
+RESULT mixer=tri seed=0 tern_p=8 anneal=0.0 tokens=100352 val=5.8753 time=37s
+RESULT mixer=tri-tern seed=0 tern_p=4 anneal=0.5 tokens=100352 val=6.5471 time=21s
+RESULT mixer=tri-tern seed=0 tern_p=4 anneal=0.0 tokens=100352 val=9.1403 time=18s
+RESULT mixer=delta-tern seed=0 tern_p=8 anneal=0.5 tokens=100352 val=nan time=11s
+RESULT mixer=tri seed=1 tern_p=8 anneal=0.0 tokens=100352 val=5.9428 time=19s
+RESULT mixer=tri-tern seed=1 tern_p=4 anneal=0.5 tokens=100352 val=nan time=26s
+RESULT mixer=tri-tern seed=1 tern_p=4 anneal=0.0 tokens=100352 val=9.0979 time=21s
+RESULT mixer=delta-tern seed=1 tern_p=8 anneal=0.5 tokens=100352 val=6.3291 time=12s
+# rerun of delta-tern seed 0 anneal 0.5 (the run above that gave nan): train loss 7.49 6.27 6.06 6.40 6.58 at steps 10-49
+RESULT mixer=delta-tern seed=0 tern_p=8 anneal=0.5 tokens=100352 val=6.5188 time=9s
+RESULT mixer=delta-tern seed=0 tern_p=8 anneal=0.5 lr=1e-3 tokens=100352 val=5.9944 time=9s

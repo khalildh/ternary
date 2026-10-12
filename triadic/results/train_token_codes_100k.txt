@@ -1,0 +1,21 @@
+RESULT mixer=tri-tern ffn=tri-tern token_codes=True params=4.74M peak=4.12GB seed=0 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=8.1297 time=65s
+RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=7.2333 time=49s
+RESULT mixer=tri-tern ffn=tri-tern token_codes=True params=4.74M peak=4.12GB seed=1 tern_p=8 thresh=1.0 anneal=0.5 lr=0.001 tokens=100352 val=8.0039 time=52s
+RESULT mixer=tri ffn=tri token_codes=True params=4.74M peak=4.12GB seed=1 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=100352 val=7.0957 time=36s
+# diagnosis runs, seed 0, tri mixer + tri FFN, float codes, lr 1e-3 (train loss at step 10 / val)
+# token codes nowhere:        7.75 / 5.85
+# token codes in mixer only:  7.67 / 5.88   (peak 4.07 GB)
+# token codes in FFN only:    8.90 / 6.97   (peak 2.67 GB)
+# FFN only, cube C init 0:    8.92 / 7.43
+# tables init std 0.02 (was 1): FFN only 8.90 / 6.67, both 8.87 / 7.24
+# FFN token code from the tied embedding (code(W · embedding)), seed 0, lr 1e-3 (train loss at step 10 / val)
+# embed (FFN only), float:            8.90 / 5.77
+# mix+embed, float:                   8.87 / 5.65
+# mix+embed, ternary (k=1, anneal):   8.88 / 7.38   peak 4.06 GB
+# mix+embed, seed 0, lr 1e-3, thresh 1 (train loss at step 10 / val)
+# all ternary, anneal over the whole run (1.0):  8.86 / 6.33
+# ternary mixer only (tables + queries), float FFN, anneal 0.5:  8.87 / 6.86
+# all-embed (mixer keys and FFN code = code(W · embedding)), seed 0, lr 1e-3 (train loss at step 10 / val), peak 3.83 GB
+# float:                      8.91 / 5.28
+# ternary, anneal 0.5:        8.92 / 6.10
+# ternary, anneal 1.0:        8.90 / 5.52

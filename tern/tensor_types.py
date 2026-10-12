@@ -29,7 +29,7 @@ FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
-       *CMPS}
+       "take_wsum", "scatter_wadd", "topk", *CMPS}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
@@ -254,7 +254,7 @@ class TensorChecker:
         what = f"{name}()"
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
-                 "scatter_add": 3, "rand32": 3, "assign": 2, **{c: 2 for c in CMPS}}.get(name, 1)
+                 "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS}}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -300,6 +300,10 @@ class TensorChecker:
             t = self.expr(args[0])
             n = self.shape_arg(args[1], what)
             return self.tensor_deferred("reshape", (t,), n, pos, what)
+        if name == "topk":
+            t = self.expr(args[0])
+            self.unify(self.expr(args[1]), C.INT, args[1].pos)
+            return self.tensor_deferred("topk", (t,), None, pos, what)
         if name == "rand32":
             n = self.shape_arg(args[0], what)
             for a in args[1:]:
@@ -328,6 +332,8 @@ class TensorChecker:
             return self.tensor_deferred("same", tuple(ts), "narrow" if name == "iexp" else "int", pos, what)
         if name == "scatter_add":
             return self.tensor_deferred("scatter", tuple(ts), None, pos, what)
+        if name in ("take_wsum", "scatter_wadd"):
+            return self.tensor_deferred("wsum", tuple(ts), name, pos, what)
         if name in ("rshr", "shl"):
             return self.tensor_deferred("shift", tuple(ts), None, pos, what)
         if name == "floordiv":
@@ -460,6 +466,22 @@ class TensorChecker:
             if is_float(s[0]):
                 raise TernError(f"{what}: the shift must be an int or an integer tensor, got {args[1]}", pos)
             return TensorT(t[0], max(t[1], s[1]))
+        if rule == "topk":
+            if isinstance(args[0], C.TVar):
+                return None
+            i = infos[0]
+            if i is None or is_float(i[0]) or i[0] == WIDE:
+                raise TernError(f"topk(): needs an integer tensor (not int128), got {C.show_type(args[0])}", pos)
+            return TensorT("int64", i[1])
+        if rule == "wsum":
+            if any(isinstance(a, C.TVar) for a in args):
+                return None
+            names = ("table" if data == "take_wsum" else "t", "indices", "weights", "src")
+            for k, info in enumerate(infos):
+                if info is None or is_float(info[0]) or info[0] == WIDE or info[1] != 2:
+                    raise TernError(f"{data}(): {names[k]} must be a rank-2 integer tensor (not int128), got "
+                                    f"{C.show_type(args[k])}", pos)
+            return TensorT("int64", 2) if data == "take_wsum" else args[0]
         if rule == "scatter":
             (dt, rt), i, sv = infos
             if i is None or is_float(i[0]):

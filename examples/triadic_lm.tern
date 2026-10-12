@@ -1,0 +1,400 @@
+# The trained all-triadic language model (triadic/README.md section 16: train_memory.py --mixer tri-tern
+# --ffn tri-tern --token-codes all-embed) in tern, float32, one token at a time.
+#
+# Per layer: a triadic memory as the mixing layer (per head a cube S, dk*dk x dh, written with the delta
+# rule and keys coded from the embeddings of tokens t and t-1, read with queries from the context), and
+# a triadic memory in place of the MLP ((x ⊗ y) · C, x coded from the token's embedding, y from the
+# context). The model is recurrent: a layer keeps only its cubes and the previous token's normed input,
+# so generation needs constant memory (no growing cache).
+#
+# Files come from `uv run python -m triadic.export_lm export runs/... data/check/triadic_lm`.
+#   usage: below ("modes")
+
+import bpe
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+let DIR = arg(0, "data/check/triadic_lm")
+let N_NEW = 20
+if arg(1, "") != "learn" & arg(1, "") != "teach" { N_NEW = parse_int(arg(1, "20")) }
+let MP = DIR + "/model.npz"
+
+fn w2(name) { return load_tensor(MP + "#" + name, "float32", 2) }
+fn w1(name) { return load_tensor(MP + "#" + name, "float32", 1) }
+
+let CFG = load_tensor(MP + "#cfg", "int64", 1)
+let D = CFG[0]
+let NL = CFG[1]
+let H = CFG[2]
+let DK = CFG[3]
+let FK = CFG[4]
+let MIX_TERN = CFG[5] == 1
+let FFN_TERN = CFG[6] == 1
+let THRESH = load_tensor(MP + "#thresh", "float32", 1)[0]
+let LEVELS = 1                             # code levels per sign (1: ternary; 4: two balanced trits, -4..4)
+if len(CFG) > 7 { LEVELS = CFG[7] }
+let DH = D / H
+let SQRT_D = sqrt(float(D))
+
+# A projection: float32 weights, and (TRIADIC_W8=1) their int8 copy with a scale per output row; the product
+# is then int8 weights x int8 activations (one absmax scale per vector), exact in int64, rescaled once.
+let W8 = has_env("TRIADIC_W8")
+type Lin = { w: tensor[float32, 2], q: tensor[int8, 2], s: tensor[float32, 1] }
+fn mk_lin(w: tensor[float32, 2]) -> Lin {
+    let rmax = max(tmax(abs(w)), 0.000000000000000000000000000001)
+    return Lin { w: w, q: cast(w * reshape(127.0 / rmax, [len(w), 1]), "int8"), s: rmax * (1.0 / 127.0) }
+}
+fn lin(name) { return mk_lin(w2(name)) }
+
+let E = w2("embed.weight")                 # (V, D), tied with the output head
+let E_KX = lin("embed_to_kx.weight")        # (H*DK, D): write key x of token t
+let E_KY = lin("embed_to_ky.weight")        # (H*DK, D): write key y of token t-1
+let E_F = lin("embed_to_f.weight")          # (FK, D): the FFN's x axis
+let NORM = w1("norm.weight")
+let HEAD = mk_lin(E)                      # the tied head as a projection: logits = h · Eᵀ
+
+type Layer = {
+    attn_norm: tensor[float32, 1], qx: Lin, qy: Lin, v: Lin,
+    b_w: Lin, b_b: tensor[float32, 1], o_norm: tensor[float32, 1], o: Lin,
+    mlp_norm: tensor[float32, 1], y: Lin, c: tensor[float32, 2]
+}
+let LAYERS = []
+for l in 0..NL {
+    let p = format("layers.{}.", l)
+    push(LAYERS, Layer {
+        attn_norm: w1(p + "attn_norm.weight"), qx: lin(p + "attn.qx_proj.weight"), qy: lin(p + "attn.qy_proj.weight"),
+        v: lin(p + "attn.v_proj.weight"), b_w: lin(p + "attn.b_proj.weight"), b_b: w1(p + "attn.b_proj.bias"),
+        o_norm: w1(p + "attn.o_norm.weight"), o: lin(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
+        y: lin(p + "mlp.y_proj.weight"), c: w2(p + "mlp.C")
+    })
+}
+
+# ---------------------------------------------------------------- the model's operations
+
+fn linear(x: tensor[float32, 1], L: Lin) -> tensor[float32, 1] {
+    if W8 {
+        let a = tmax(abs(x))
+        if a == 0.0 { return zeros("float32", [len(L.q)]) }
+        return cast(L.q @ cast(x * (127.0 / a), "int8"), "float32") * L.s * (a / 127.0)
+    }
+    return x @ transpose(L.w)
+}
+
+fn rmsnorm(x: tensor[float32, 1], g: tensor[float32, 1]) -> tensor[float32, 1] {   # nn.RMSNorm, eps 1e-5
+    let ms = tsum(x * x) / float(len(x))
+    return x * (1.0 / sqrt(ms + 0.00001)) * g
+}
+
+# One code (train_memory.py sparse_ternary with THRESH, else l2norm): sign(a) times the number of levels
+# i = 1..LEVELS with |a| > i · THRESH · rms(a) (LEVELS = 1: ternary), scaled to unit norm; float codes are a / |a|.
+fn code(a: tensor[float32, 1], tern) -> tensor[float32, 1] {
+    if tern {
+        let rms = sqrt(tsum(a * a) / float(len(a)) + 0.000000000001)
+        let m = zeros("float32", [len(a)])
+        for i in 1..LEVELS + 1 { m = m + cast(gt(abs(a), float(i) * THRESH * rms), "float32") }
+        let t = m * sign(a)
+        return t * (1.0 / sqrt(max(tsum(t * t), 1.0)))
+    }
+    return a * (1.0 / sqrt(tsum(a * a) + 0.000001))
+}
+
+# Codes of every head of a (H*DK) vector, as (H, DK).
+fn head_codes(a: tensor[float32, 1], tern) -> tensor[float32, 2] {
+    let out = zeros("float32", [H, DK])
+    let r = reshape(a, [H, DK])
+    for h in 0..H { out[h] = code(r[h], tern) }
+    return out
+}
+
+fn outer(a: tensor[float32, 1], b: tensor[float32, 1]) -> tensor[float32, 1] {
+    return reshape(reshape(a, [len(a), 1]) * reshape(b, [1, len(b)]), [len(a) * len(b)])
+}
+
+# ---------------------------------------------------------------- integer memories (TRIADIC_INT=F)
+# With TRIADIC_INT=F (> 0) every cube is an int32 triadic memory in fixed point (value = int / 2^F): the
+# codes are ternary, so a read is take_wsum over the active pairs (x_i, y_j) with weights sign_i·sign_j, and a
+# write is scatter_wadd of the update, stochastically rounded (cast_sr, a fixed PRNG stream) so small
+# corrections are not lost. The projections stay float32.
+
+let INT_F = 0
+if has_env("TRIADIC_INT") { INT_F = parse_int(env("TRIADIC_INT")) }
+let QS = 1.0
+for _ in 0..INT_F { QS = QS * 2.0 }
+if INT_F > 0 {
+    if MIX_TERN == false | FFN_TERN == false { panic("TRIADIC_INT needs a model with ternary codes (tri-tern)") }
+    if LEVELS != 1 { panic("TRIADIC_INT here takes ternary codes (code levels 1); examples/triadic_lm_int.tern takes any") }
+}
+let CTR = [0]          # the cast_sr counter: one stream for the whole run
+let SEED = 11
+
+# The active pairs of two ternary codes (values ±s or 0): cube rows i·n + j and weights sign_i·sign_j as
+# (1, K) int64 tensors, K, and the common scale |a_i|·|b_j|.
+type Pairs = { idx: tensor[int64, 2], w: tensor[int64, 2], k: int, scale: float }
+fn pairs(a: tensor[float32, 1], b: tensor[float32, 1]) -> Pairs {
+    let av = to_floats(a)
+    let bv = to_floats(b)
+    let n = len(bv)
+    let idx = []
+    let w = []
+    let sa = 0.0
+    let sb = 0.0
+    for i in 0..len(av) {
+        if av[i] != 0.0 {
+            sa = abs(av[i])
+            for j in 0..n {
+                if bv[j] != 0.0 {
+                    sb = abs(bv[j])
+                    push(idx, i * n + j)
+                    if (av[i] > 0.0) == (bv[j] > 0.0) { push(w, 1) } else { push(w, -1) }
+                }
+            }
+        }
+    }
+    if len(idx) == 0 { return Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, scale: 0.0 } }
+    return Pairs { idx: tensor([idx], "int64"), w: tensor([w], "int64"), k: len(idx), scale: sa * sb }
+}
+
+# Read: Σ_pairs w · cube[row] in real units (0 without pairs).
+fn read_int(cube: tensor[int32, 2], pr: Pairs) -> tensor[float32, 1] {
+    if pr.k == 0 { return zeros("float32", [shape(cube)[1]]) }
+    return cast(take_wsum(cube, pr.idx, pr.w)[0], "float32") * (pr.scale / QS)
+}
+# Write: cube[row] += w · scale · u for every pair (u in real units), stochastically rounded.
+fn write_int(cube: tensor[int32, 2], pr: Pairs, u: tensor[float32, 1]) -> tensor[int32, 2] {
+    if pr.k == 0 { return cube }
+    CTR[0] = CTR[0] + 1
+    let q = cast_sr(reshape(u * (pr.scale * QS), [1, len(u)]), "int64", SEED, CTR[0])
+    return scatter_wadd(cube, pr.idx, pr.w, q)
+}
+
+let CI = []            # the FFN cubes as integers (TRIADIC_INT), rounded once at load
+if INT_F > 0 {
+    for l in 0..NL { push(CI, cast(LAYERS[l].c * QS, "int32")) }
+}
+
+# ---------------------------------------------------------------- recurrent state
+
+let S = []         # S[l][h]: the cube of head h in layer l, (DK*DK, DH)
+let SI = []        # SI[l][h]: the same as an int32 cube (TRIADIC_INT)
+let HPREV = []     # HPREV[l]: the previous token's normed input to layer l's mixing layer
+for l in 0..NL {
+    let heads = []
+    let iheads = []
+    for h in 0..H {
+        push(heads, zeros("float32", [DK * DK, DH]))
+        push(iheads, zeros("int32", [DK * DK, DH]))
+    }
+    push(S, heads)
+    push(SI, iheads)
+    push(HPREV, zeros("float32", [D]))
+}
+let EPREV = [zeros("float32", [D])]   # the previous token's embedding (zeros before the first token)
+
+# The last layer's FFN code x ⊗ y (FK*FK) and the final residual x (D) of the latest step, for learning.
+let LAST_XY = [zeros("float32", [FK * FK])]
+let LAST_X = [zeros("float32", [D])]
+let LAST_PAIRS = [Pairs { idx: zeros("int64", [1, 1]), w: zeros("int64", [1, 1]), k: 0, scale: 0.0 }]
+
+fn reset_state() {
+    for l in 0..NL {
+        for h in 0..H {
+            S[l][h] = zeros("float32", [DK * DK, DH])
+            SI[l][h] = zeros("int32", [DK * DK, DH])
+        }
+        HPREV[l] = zeros("float32", [D])
+    }
+    EPREV[0] = zeros("float32", [D])
+}
+
+# One token: update the state, return the logits of the next token.
+fn step(token) {
+    let e = E[token]
+    let kx = head_codes(linear(e, E_KX), MIX_TERN)
+    let ky = head_codes(linear(EPREV[0], E_KY), MIX_TERN)
+    let f = code(linear(e, E_F), FFN_TERN)
+    EPREV[0] = contiguous(e)
+    let x = contiguous(e)
+    for l in 0..NL {
+        let L = LAYERS[l]
+        let h = rmsnorm(x, L.attn_norm)
+        let qx = head_codes(linear(h, L.qx), MIX_TERN)
+        let qy = head_codes(linear(HPREV[l], L.qy), MIX_TERN)
+        HPREV[l] = h
+        let v = reshape(linear(h, L.v), [H, DH])
+        let z = linear(h, L.b_w) + L.b_b
+        let o = zeros("float32", [H, DH])
+        for hh in 0..H {
+            let beta = 1.0 / (1.0 + exp(0.0 - z[hh]))
+            if INT_F > 0 {
+                let pk = pairs(kx[hh], ky[hh])
+                let icube = SI[l][hh]
+                icube = write_int(icube, pk, (v[hh] - read_int(icube, pk)) * beta)   # delta-rule write
+                SI[l][hh] = icube
+                o[hh] = rmsnorm(read_int(icube, pairs(qx[hh], qy[hh])), L.o_norm)
+                continue
+            }
+            let ab = outer(kx[hh], ky[hh])
+            let cube = S[l][hh]
+            let est = ab @ cube                                             # read(x, y)
+            let d = (v[hh] - est) * beta
+            cube = cube + reshape(ab, [DK * DK, 1]) @ reshape(d, [1, DH])   # delta-rule write
+            S[l][hh] = cube
+            o[hh] = rmsnorm(outer(qx[hh], qy[hh]) @ cube, L.o_norm)        # read with the queries
+        }
+        x = x + linear(reshape(o, [D]), L.o)
+        let h2 = rmsnorm(x, L.mlp_norm)
+        let y = code(linear(h2, L.y), FFN_TERN)
+        if INT_F > 0 {
+            let pf = pairs(f, y)
+            x = x + read_int(CI[l], pf) * SQRT_D
+            if l == NL - 1 { LAST_PAIRS[0] = pf }
+        } else {
+            let xy = outer(f, y)
+            x = x + (xy @ LAYERS[l].c) * SQRT_D
+            if l == NL - 1 { LAST_XY[0] = xy }
+        }
+    }
+    LAST_X[0] = x
+    return linear(rmsnorm(x, NORM), HEAD)
+}
+
+# Cross-entropy of `target` under the logits, and d loss / d logits (softmax - one-hot), float32.
+fn xent(lg: tensor[float32, 1], target) {
+    let m = tmax(lg)
+    let v = to_floats(lg)
+    let ex = floats_zeros(len(v))
+    let s = 0.0
+    for i in 0..len(v) {
+        ex[i] = exp(v[i] - m)
+        s = s + ex[i]
+    }
+    let p = tensor_of(ex) * (1.0 / s)
+    let d = cast(p, "float32")
+    d[target] = d[target] - 1.0
+    return (log(s) + m - v[target], d)
+}
+
+# The cube write for one token: SGD on the last layer's FFN cube C with the exact gradient of the token's
+# loss (the cube's output only reaches the final norm and the head):
+#   dh = dlogits · E, dx = RMSNorm backward of dh at the final residual x, C -= eta · sqrt(D) · (x ⊗ y)ᵀ dx
+fn write_cube(dlogits: tensor[float32, 1], eta) {
+    let x = LAST_X[0]
+    let gd = (dlogits @ E) * NORM
+    let r = 1.0 / sqrt(tsum(x * x) / float(D) + 0.00001)
+    let dx = (gd - x * (r * r * tsum(x * gd) / float(D))) * r
+    if INT_F > 0 {
+        CI[NL - 1] = write_int(CI[NL - 1], LAST_PAIRS[0], dx * (0.0 - eta * SQRT_D))
+        return
+    }
+    let L = LAYERS[NL - 1]
+    let c = L.c - reshape(LAST_XY[0], [FK * FK, 1]) @ reshape(dx * (eta * SQRT_D), [1, D])
+    LAYERS[NL - 1] = Layer { c: c, ..L }
+}
+
+# Mean loss over sequences (rows of a (n, T) token tensor), each from a fresh state; with eta > 0 the
+# cube is written after every token (online), so later tokens see the updated cube.
+fn run_seqs(seqs: tensor[int64, 2], eta) {
+    let total = 0.0
+    let count = 0
+    for i in 0..len(seqs) {
+        reset_state()
+        let row = seqs[i]
+        for t in 0..len(row) - 1 {
+            let res = xent(step(row[t]), row[t + 1])
+            total = total + res.0
+            count = count + 1
+            if eta > 0.0 { write_cube(res.1, eta) }
+        }
+    }
+    return total / float(count)
+}
+
+# ---------------------------------------------------------------- modes
+#   triadic_lm dir [n_new]                                greedy generation from dir/prompt.npy
+#   triadic_lm dir learn new.npy old.npy eta passes        loss on new / old text, write `new` into the
+#       last cube for `passes` passes, loss again; writes dir/tern_learn.npy (the losses) and dir/tern_c.npy
+
+# Greedy continuation of `ids` (fresh state), n tokens.
+fn continue_ids(ids, n) {
+    reset_state()
+    let next = 0
+    for t in 0..len(ids) { next = targmax(step(ids[t])) }
+    let out = []
+    for _ in 0..n {
+        push(out, next)
+        next = targmax(step(next))
+    }
+    return out
+}
+
+if arg(1, "") == "teach" {
+    #   triadic_lm dir teach "story" eta passes "probe" [tokenizer [held.npy]]: the story's loss, the probe's
+    #   continuation (and the loss on held-out sequences), then the story written into the last cube (online,
+    #   `passes` times), and all again
+    let tk = expect(bpe.load(arg(6, "data/tokenizer.json")), "cannot load the tokenizer")
+    let story = tensor([bpe.encode(tk, arg(2, ""))], "int64")
+    let eta = parse_float(arg(3, "0.1"))
+    let passes = parse_int(arg(4, "3"))
+    let probe = bpe.encode(tk, arg(5, ""))
+    let held_path = arg(7, "")
+    let held = zeros("int64", [1, 2])
+    if held_path != "" { held = load_tensor(held_path, "int64", 2) }
+    print(format("before: story loss {}", run_seqs(story, 0.0)))
+    if held_path != "" { print(format("  held-out text loss {}", run_seqs(held, 0.0))) }
+    print("  " + arg(5, "") + " >>> " + bpe.decode(tk, continue_ids(probe, 20)))
+    for k in 0..passes { let during = run_seqs(story, eta) }
+    print(format("after writing the story {} times: story loss {}", passes, run_seqs(story, 0.0)))
+    if held_path != "" { print(format("  held-out text loss {}", run_seqs(held, 0.0))) }
+    print("  " + arg(5, "") + " >>> " + bpe.decode(tk, continue_ids(probe, 20)))
+} else if arg(1, "") == "learn" {
+    let NEW = load_tensor(arg(2, ""), "int64", 2)
+    let OLD = load_tensor(arg(3, ""), "int64", 2)
+    let eta = parse_float(arg(4, "0.1"))
+    let passes = parse_int(arg(5, "1"))
+    let losses = floats_zeros(2 * passes + 2)
+    losses[0] = run_seqs(NEW, 0.0)
+    losses[1] = run_seqs(OLD, 0.0)
+    print(format("before: new {} old {}", losses[0], losses[1]))
+    for k in 0..passes {
+        let during = run_seqs(NEW, eta)
+        losses[2 * k + 2] = run_seqs(NEW, 0.0)
+        losses[2 * k + 3] = run_seqs(OLD, 0.0)
+        print(format("pass {}: while writing {}, after: new {} old {}", k + 1, during, losses[2 * k + 2], losses[2 * k + 3]))
+    }
+    save_tensor(DIR + "/tern_learn.npy", tensor_of(losses))
+    if INT_F > 0 { save_tensor(DIR + "/tern_c.npy", cast(CI[NL - 1], "float32") * (1.0 / QS)) } else {
+        save_tensor(DIR + "/tern_c.npy", LAYERS[NL - 1].c)
+    }
+} else {
+    #   triadic_lm dir [n_new [text [tokenizer]]]: with a text prompt it is encoded with tern's BPE (default
+    #   data/tokenizer.json) and the continuation is printed as text
+    let text = arg(2, "")
+    let prompt = load_tensor(DIR + "/prompt.npy", "int64", 1)
+    let toks = []                                   # the tokenizer, loaded only for a text prompt
+    if text != "" {
+        push(toks, expect(bpe.load(arg(3, "data/tokenizer.json")), "cannot load the tokenizer"))
+        prompt = tensor(bpe.encode(toks[0], text), "int64")
+    }
+    let total = len(prompt) + N_NEW
+    let LOGITS = zeros("float32", [total, len(E)])
+    let gen = []
+    let next = 0
+    for t in 0..total {
+        let tok_id = 0
+        if t < len(prompt) { tok_id = prompt[t] } else { tok_id = next }
+        if t >= len(prompt) { push(gen, tok_id) }
+        let lg = step(tok_id)
+        LOGITS[t] = lg
+        next = targmax(lg)
+    }
+    if text != "" {
+        print(bpe.decode(toks[0], to_ints(prompt)) + " >>> " + bpe.decode(toks[0], gen))
+    } else {
+        print(format("prompt {} tokens, generated {}", len(prompt), gen))
+    }
+    save_tensor(DIR + "/tern_tokens.npy", tensor(gen, "int64"))
+    save_tensor(DIR + "/tern_logits.npy", LOGITS)
+}

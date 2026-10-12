@@ -1376,6 +1376,194 @@ tensor_t *rt_t_scatter_add(const tensor_t *t, const tensor_t *idx, const tensor_
     return wd == t->dtype ? o : rt_t_cast(o, t->dtype);
 }
 
+// ---------------------------------------------------------------- take_wsum / scatter_wadd
+// The sparse read and write of a triadic memory (examples/triadic_memory.tern): rows of a table weighted
+// by integers, the table read in its own dtype in place (no gathered copy), sums exact in int64 (wrapping).
+
+static void wsum_check(const char *name, const tensor_t *table, const tensor_t *idx, const tensor_t *w) {
+    if (is_f(table->dtype) || table->dtype == D_I128 || table->rank != 2)
+        FAIL("%s(): the table must be a rank-2 integer tensor (not int128)", name);
+    if (is_f(idx->dtype) || idx->dtype == D_I128 || idx->rank != 2)
+        FAIL("%s(): indices must be a rank-2 integer tensor (not int128)", name);
+    if (is_f(w->dtype) || w->dtype == D_I128 || w->rank != 2)
+        FAIL("%s(): weights must be a rank-2 integer tensor (not int128)", name);
+    if (idx->shape[0] != w->shape[0] || idx->shape[1] != w->shape[1]) {
+        char a[160], b[160];
+        fmt_shape(a, sizeof a, idx->shape, idx->rank);
+        fmt_shape(b, sizeof b, w->shape, w->rank);
+        FAIL("%s(): indices %s and weights %s differ in shape", name, a, b);
+    }
+    int64_t n = table->shape[0];
+    if (idx->size) {
+        int64_t lo = min_value(idx), hi = max_value(idx);
+        if (lo < 0) FAIL("%s(): index %lld out of range for length %lld", name, (long long)lo, (long long)n);
+        if (hi >= n) FAIL("%s(): index %lld out of range for length %lld", name, (long long)hi, (long long)n);
+    }
+}
+
+// TERN_DEVICE=gpu / auto: tern/metal/twsum.metal (tern/rt_metal.m), the same integers
+int rt_gpu_route(int64_t work, int64_t min_work);
+int rt_take_wsum_gpu(const void *tab, int64_t es, int64_t R, const int64_t *idx, const int64_t *w, int64_t B,
+                     int64_t K, int64_t N, int64_t *out);
+int rt_scatter_wadd_gpu(void *o, int64_t es, int64_t R, const int64_t *rows, const int64_t *start, const int64_t *pair,
+                        int64_t U, const int64_t *w, const int64_t *src, int64_t B, int64_t K, int64_t N, int64_t lo,
+                        int64_t hi);
+#define GPU_MIN_WSUM ((int64_t)1 << 22)  // multiply-adds B * K * n under TERN_DEVICE=auto
+
+typedef struct { int64_t *o; const char *tb; const int64_t *ix, *wv; int64_t k, n, d; } tw_t;
+
+#define TW_ROW(T) { const T *x = (const T *)j->tb + r * j->n; \
+    for (int64_t c = 0; c < j->n; c++) o[c] = (int64_t)((uint64_t)o[c] + uw * (uint64_t)(int64_t)x[c]); }
+
+static void tw_item(void *ctx, int64_t b) {  // one output row: Σ_i w[b, i] · table[idx[b, i]]
+    const tw_t *j = ctx;
+    int64_t *o = j->o + b * j->n;
+    for (int64_t i = 0; i < j->k; i++) {
+        int64_t w = j->wv[b * j->k + i];
+        if (!w) continue;
+        int64_t r = j->ix[b * j->k + i];
+        uint64_t uw = (uint64_t)w;
+        switch (j->d) {
+            case D_TRIT: case D_I8: TW_ROW(int8_t) break;
+            case D_I16: TW_ROW(int16_t) break;
+            case D_I64: TW_ROW(int64_t) break;
+            default: TW_ROW(int32_t) break;
+        }
+    }
+}
+
+// take_wsum(table, idx, w): out[b] = Σ_i w[b, i] · table[idx[b, i]], an int64 (B, n) tensor
+tensor_t *rt_t_take_wsum(const tensor_t *table, const tensor_t *idx, const tensor_t *w) {
+    wsum_check("take_wsum", table, idx, w);
+    int64_t b = idx->shape[0], k = idx->shape[1], n = table->shape[1], shape[2] = {b, n};
+    tensor_t *o = t_new(D_I64, 2, shape, 1);
+    const tensor_t *ix = dense(rt_t_cast(idx, D_I64)), *wv = dense(rt_t_cast(w, D_I64)), *tb = dense(table);
+    if (b && n && k && rt_gpu_route(b * k * n, GPU_MIN_WSUM) &&
+        rt_take_wsum_gpu(tb->data, esize(table->dtype), table->shape[0], (const int64_t *)ix->data,
+                         (const int64_t *)wv->data, b, k, n, (int64_t *)o->data))
+        return o;
+    tw_t j = {(int64_t *)o->data, tb->data, (const int64_t *)ix->data, (const int64_t *)wv->data, k, n, table->dtype};
+    if (b && n) rt_kernel_par(b, b * k * n + 1, &j, tw_item);
+    return o;
+}
+
+typedef struct { char *o; const int64_t *rows, *start, *pair, *wv, *sv; int64_t n, k, d; } sw_t;
+
+static void sw_item(void *ctx, int64_t u) {  // one touched row: t[r] + Σ w · src[b] over its (b, i), saturated once
+    const sw_t *j = ctx;
+    int64_t r = j->rows[u], es = esize(j->d), acc[256];
+    char *orow = j->o + r * j->n * es;
+    for (int64_t c0 = 0; c0 < j->n; c0 += 256) {
+        int64_t m = j->n - c0 < 256 ? j->n - c0 : 256;
+        for (int64_t c = 0; c < m; c++) acc[c] = ld_i(j->d, orow + (c0 + c) * es);
+        for (int64_t q = j->start[u]; q < j->start[u + 1]; q++) {
+            int64_t p = j->pair[q];
+            uint64_t uw = (uint64_t)j->wv[p];
+            const int64_t *x = j->sv + (p / j->k) * j->n + c0;
+            for (int64_t c = 0; c < m; c++) acc[c] = (int64_t)((uint64_t)acc[c] + uw * (uint64_t)x[c]);
+        }
+        for (int64_t c = 0; c < m; c++) st_i(j->d, orow + (c0 + c) * es, acc[c]);
+    }
+}
+
+// scatter_wadd(t, idx, w, src): a copy of t with w[b, i] · src[b] added to row idx[b, i] for every (b, i)
+tensor_t *rt_t_scatter_wadd(const tensor_t *t, const tensor_t *idx, const tensor_t *w, const tensor_t *src) {
+    wsum_check("scatter_wadd", t, idx, w);
+    if (is_f(src->dtype) || src->dtype == D_I128 || src->rank != 2)
+        FAIL("scatter_wadd(): src must be a rank-2 integer tensor (not int128)");
+    int64_t b = idx->shape[0], k = idx->shape[1], n = t->shape[1], R = t->shape[0], want[2] = {b, n};
+    if (src->shape[0] != b || src->shape[1] != n) {
+        char a[160], c[160];
+        fmt_shape(a, sizeof a, src->shape, src->rank);
+        fmt_shape(c, sizeof c, want, 2);
+        FAIL("scatter_wadd(): src has shape %s, expected %s (rows of idx, columns of t)", a, c);
+    }
+    tensor_t *o = rt_t_cast(t, t->dtype);  // a fresh contiguous copy
+    int64_t np = b * k;
+    if (!np || !n) return o;
+    const tensor_t *ix = dense(rt_t_cast(idx, D_I64)), *wv = dense(rt_t_cast(w, D_I64)),
+                   *sv = dense(rt_t_cast(src, D_I64));
+    const int64_t *iv = (const int64_t *)ix->data;
+    // group the (b, i) pairs by row (a stable counting sort), so rows are summed independently
+    int64_t *cnt = calloc((size_t)R + 1, sizeof(int64_t)), *pair = malloc(sizeof(int64_t) * (size_t)np);
+    int64_t *rows = malloc(sizeof(int64_t) * (size_t)np), *start = malloc(sizeof(int64_t) * ((size_t)np + 1));
+    if (!cnt || !pair || !rows || !start) FAIL("scatter_wadd(): out of memory");
+    for (int64_t p = 0; p < np; p++) cnt[iv[p] + 1]++;
+    for (int64_t r = 0; r < R; r++) cnt[r + 1] += cnt[r];
+    for (int64_t p = 0; p < np; p++) pair[cnt[iv[p]]++] = p;  // cnt[r] is now the end of row r
+    int64_t u = 0, q = 0;
+    for (int64_t r = 0; r < R; r++) {
+        if (cnt[r] > q) { rows[u] = r; start[u++] = q; q = cnt[r]; }
+    }
+    start[u] = q;
+    int64_t lo = t->dtype == D_TRIT ? -1 : t->dtype == D_I8 ? -128 : t->dtype == D_I16 ? -32768
+               : t->dtype == D_I32 ? INT32_MIN : INT64_MIN;
+    int64_t hi = t->dtype == D_TRIT ? 1 : t->dtype == D_I8 ? 127 : t->dtype == D_I16 ? 32767
+               : t->dtype == D_I32 ? INT32_MAX : INT64_MAX;
+    if (!(rt_gpu_route(np * n, GPU_MIN_WSUM) &&
+          rt_scatter_wadd_gpu(o->data, esize(t->dtype), R, rows, start, pair, u, (const int64_t *)wv->data,
+                              (const int64_t *)sv->data, b, k, n, lo, hi))) {
+        sw_t j = {o->data, rows, start, pair, (const int64_t *)wv->data, (const int64_t *)sv->data, n, k, t->dtype};
+        rt_kernel_par(u, np * n + 1, &j, sw_item);
+    }
+    free(cnt); free(pair); free(rows); free(start);
+    return o;
+}
+
+// ---------------------------------------------------------------- topk
+// topk(t, k): indices of the k largest elements of every last-axis row, largest first, equal values in index
+// order (the top-p codes of examples/triadic_memory.tern: topk(abs(r), p)).
+
+typedef struct { const char *a; int64_t *o; int64_t n, k, d; } tk_t;
+
+typedef struct { int64_t v, i; } tk_pair;
+static int tk_cmp(const void *x, const void *y) {
+    const tk_pair *a = x, *b = y;
+    if (a->v != b->v) return a->v > b->v ? -1 : 1;
+    return a->i < b->i ? -1 : a->i > b->i;
+}
+
+static void tk_item(void *ctx, int64_t row) {
+    const tk_t *j = ctx;
+    int64_t es = esize(j->d), n = j->n, k = j->k;
+    const char *p = j->a + row * n * es;
+    int64_t *o = j->o + row * k;
+    if (k <= 64) {  // a sorted list of the best k so far; an element enters only if strictly larger
+        int64_t bv[64], bi[64], m = 0;
+        for (int64_t c = 0; c < n; c++) {
+            int64_t v = ld_i(j->d, p + c * es);
+            if (m == k && v <= bv[m - 1]) continue;
+            int64_t q = m < k ? m++ : k - 1;
+            while (q > 0 && bv[q - 1] < v) { bv[q] = bv[q - 1]; bi[q] = bi[q - 1]; q--; }
+            bv[q] = v;
+            bi[q] = c;
+        }
+        for (int64_t q = 0; q < k; q++) o[q] = bi[q];
+        return;
+    }
+    tk_pair *pr = malloc(sizeof(tk_pair) * (size_t)n);
+    if (!pr) FAIL("topk(): out of memory");
+    for (int64_t c = 0; c < n; c++) { pr[c].v = ld_i(j->d, p + c * es); pr[c].i = c; }
+    qsort(pr, (size_t)n, sizeof(tk_pair), tk_cmp);
+    for (int64_t q = 0; q < k; q++) o[q] = pr[q].i;
+    free(pr);
+}
+
+tensor_t *rt_t_topk(const tensor_t *t, int64_t k) {
+    if (is_f(t->dtype) || t->dtype == D_I128) FAIL("topk(): needs an integer tensor (not int128)");
+    if (t->rank < 1) FAIL("topk(): needs a tensor of rank >= 1");
+    int64_t n = t->shape[t->rank - 1], shape[TMAX];
+    if (k < 0 || k > n) FAIL("topk(): k = %lld outside 0..%lld", (long long)k, (long long)n);
+    memcpy(shape, t->shape, sizeof(int64_t) * (size_t)t->rank);
+    shape[t->rank - 1] = k;
+    tensor_t *o = t_new(D_I64, t->rank, shape, 0);
+    int64_t rows = n ? t->size / n : 0;
+    const tensor_t *a = dense(t);
+    tk_t j = {a->data, (int64_t *)o->data, n, k, t->dtype};
+    if (rows && k) rt_kernel_par(rows, rows * n * (k < 8 ? 1 : 2), &j, tk_item);
+    return o;
+}
+
 typedef struct { int64_t *v, n; uint32_t key; } rnd_t;
 
 static void rnd_item(void *ctx, int64_t it) {

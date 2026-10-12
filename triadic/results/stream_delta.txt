@@ -1,0 +1,10 @@
+n=300 p=10, 10 countries x 20 cities; replay passes 3; online writes: delta
+ s phase                              |     old own |     new own |    held-out
+ 2 A: old written plainly             | 0.30 (0.90) | 0.00 (0.01) | 0.78 (0.95)
+ 2 A: + 3 delta replay passes (old)   | 1.00 (1.00) | 0.00 (0.02) | 0.80 (0.97)
+ 2 B: new written online (delta)      | 0.76 (0.97) | 0.81 (0.98) | 0.88 (0.97)
+ 2 C: + 3 delta replay passes (all)   | 1.00 (1.00) | 1.00 (1.00) | 0.88 (0.96)
+ 4 A: old written plainly             | 0.00 (0.57) | 0.00 (0.02) | 0.90 (0.97)
+ 4 A: + 3 delta replay passes (old)   | 1.00 (1.00) | 0.00 (0.02) | 0.98 (1.00)
+ 4 B: new written online (delta)      | 0.33 (0.90) | 0.31 (0.84) | 0.98 (1.00)
+ 4 C: + 3 delta replay passes (all)   | 1.00 (1.00) | 1.00 (1.00) | 1.00 (1.00)

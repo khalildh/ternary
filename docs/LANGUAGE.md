@@ -2226,6 +2226,31 @@ print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3
 # expect: <tensor int64 [4, 2]: [[0, 0], [11, 22], [0, 0], [3, 4]]> true false
 ```
 
+**Weighted gather / scatter** (the sparse read and write of a triadic memory,
+`examples/triadic_memory.tern`): `take_wsum(table, idx, w)` is `out[b] = Σ_k w[b, k] · table[idx[b, k]]`,
+an int64 (B, n) tensor (exact, wrapping): `take` and a weighted sum without the gathered copy, the table read
+in its own dtype in place. `scatter_wadd(t, idx, w, src)` is a copy of t with `w[b, k] · src[b]` added to
+row `idx[b, k]` for every (b, k) (repeats add up; sums exact in int64, saturated to t's dtype once at the
+end, like `scatter_add`). table / t: (R, n); idx, w: (B, K); src: (B, n); all rank-2 integer tensors. With
+`TERN_DEVICE=gpu` (`auto`: from 2^22 multiply-adds) both run on the GPU (tern/metal/twsum.metal), bit-identical.
+
+```tern
+let C = tensor([[1, 2, 3], [10, 20, 30], [100, 120, -127]], "int8")
+let idx = tensor([[0, 2], [1, 1], [2, 0]], "int64")
+let w = tensor([[1, -1], [2, 3], [0, 5]], "int64")
+print(take_wsum(C, idx, w))   # expect: <tensor int64 [3, 3]: [[-99, -118, 130], [50, 100, 150], [5, 10, 15]]>
+print(scatter_wadd(C, idx, w, tensor([[1, 1, 1], [-1, 0, 1], [2, 2, 2]], "int64")))   # expect: <tensor int8 [3, 3]: [[12, 13, 14], [5, 20, 35], [99, 119, -128]]>
+```
+
+`topk(t, k)` gives the indices (int64, shape `shape(t)[..-1] + [k]`) of the k largest elements of every
+last-axis row, largest first, equal values in index order; integer tensors, `0 <= k <=` the last dimension.
+The top-p code of a read is `topk(abs(r), p)`.
+
+```tern
+let a = tensor([[3, -7, 3, 9, 0], [1, 1, 1, 1, 1]], "int8")
+print(topk(a, 3), topk(abs(a), 2))   # expect: <tensor int64 [2, 3]: [[3, 0, 2], [0, 1, 2]]> <tensor int64 [2, 2]: [[3, 1], [0, 1]]>
+```
+
 **Reductions** over the last axis (rank r → rank r-1; a rank-1 tensor gives a scalar): `tsum`
 (integer dtypes sum into int64, wrapping), `tmax`, `tmin`, `targmax` (the first maximum, int64).
 The order is **fixed**, so results never depend on `TERN_THREADS`: a float sum is the left fold
