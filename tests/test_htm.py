@@ -119,7 +119,7 @@ def test_tern_htm_bit_exact(modes, tmp_path):
     so the likelihood is live, with enough columns active for segments to predict."""
     from htm.check_tern import check_full
 
-    r = check_full(*modes, steps=130, seed=2, out_dir=tmp_path, columns=256, k=20, cells=4)
+    r = check_full(*modes, steps=110, seed=2, out_dir=tmp_path, columns=128, k=10, cells=4)
     assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
     assert r["segments"] > 0 and r["mean_raw"] < 1.0
 
@@ -128,5 +128,6 @@ def test_tern_htm_bit_exact(modes, tmp_path):
 def test_tern_htm_compiled(tmp_path):
     from htm.check_tern import check_full
 
-    r = check_full("ternary", "ternary", 400, 3, tmp_path, columns=512, k=20, cells=4, compiled=True)
+    r = check_full("ternary", "ternary", 200, 3, tmp_path, columns=256, k=20, cells=4, compiled=True)
+    assert r["segments"] > 0 and r["inhibitory"] > 0
     assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]

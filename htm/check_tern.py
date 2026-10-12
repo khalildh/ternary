@@ -15,6 +15,7 @@ of the temporal memory and the spatial pooler, must be identical.
 
 import argparse
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -42,8 +43,8 @@ def python_run(sp, xs):
 def run_program(program, argv, compiled):
     t0 = time.perf_counter()
     if compiled:
-        subprocess.run(["uv", "run", "python", "-m", "tern.compiler", str(program), "--run", "--", *map(str, argv)],
-                       check=True, cwd=ROOT)
+        subprocess.run([sys.executable, "-m", "tern.compiler", str(program), "--run", "--", *map(str, argv)],
+                       check=True, cwd=ROOT, timeout=1800)
     else:
         from tern.interp import Interpreter
 
