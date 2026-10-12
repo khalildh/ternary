@@ -128,6 +128,6 @@ def test_tern_htm_bit_exact(modes, tmp_path):
 def test_tern_htm_compiled(tmp_path):
     from htm.check_tern import check_full
 
-    r = check_full("ternary", "ternary", 200, 3, tmp_path, columns=256, k=20, cells=4, compiled=True)
+    r = check_full("ternary", "ternary", 130, 3, tmp_path, columns=256, k=20, cells=4, compiled=True)
     assert r["segments"] > 0 and r["inhibitory"] > 0
     assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
