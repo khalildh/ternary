@@ -202,8 +202,12 @@ def test_teach_a_story(tmp_path):
     exe = tmp_path / "triadic_lm"
     build(PROG.read_text(), exe, PROG)
     story = "Zib the purple dragon lived in a castle of ice. Zib ate green apples."
-    c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(out), "teach", story, "0.5", "3",
-                        "Zib the purple", str(TOKENIZER)], capture_output=True, text=True, timeout=400)
+    # GC stress pinned off: collecting on every allocation while tern parses the 8192-token tokenizer.json takes
+    # minutes; the memory's code is stress-tested by the tests above (tern/README.md, tests/conftest.py "pinned")
+    import os
+    c = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), str(out), "teach", story, "0.5", "3",
+                        "Zib the purple", str(TOKENIZER)], capture_output=True, text=True, timeout=700,
+                       env={**os.environ, "TERN_GC_STRESS": "0"})
     assert c.returncode == 0, c.stderr
     losses = [float(line.split("story loss ")[1]) for line in c.stdout.splitlines() if "story loss" in line]
     assert len(losses) == 2 and losses[1] < losses[0] - 0.5, c.stdout
