@@ -491,6 +491,12 @@ HINTS = [
                                                             "reshape it first, or assign into a view (`assign(t[i], row)`)."),
     (r"trit_update(_fused)?: gradient must fit int32", "the trit update takes gradients in [-2^31, 2^31): shift them "
                                                       "down (`rshr(g, k)`) before the update."),
+    (r"bitlinear_grad_dp(_gpu)?: the weights must be a whole ptrit matrix",
+     "pass the weight matrix itself (a tensor[ptrit, 2] from cast / load_tensor / packed), not a slice or transpose: "
+     "the workers read its packed storage."),
+    (r"bitlinear_grad_dp(_gpu)?: (errors have|activations of shape|\d+ scales for)",
+     "bitlinear_grad_dp(W, E, s, X, workers): W out x in (ptrit), E T x out (trit), s T scales (int64), X T x in "
+     "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
     (r"int128 converts only|not defined on int128|on tensor\[int128|\(not int128\)",

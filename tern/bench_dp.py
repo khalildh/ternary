@@ -38,14 +38,16 @@ fn median(v: ints) -> int {
     sort(l)
     return l[len(l) / 2]
 }
+fn grad(w, gpu) {
+    if gpu { return bitlinear_grad_dp_gpu(W, E, s, X, w) }
+    return bitlinear_grad_dp(W, E, s, X, w)
+}
 fn step(w, gpu) {
     if w == 0 {   # the reference: tensor ops
         let dx = E @ W
         let f = U.update(W, S, transpose(E) @ (cast(X, "int64") * reshape(s, [T, 1])), 2000, 100)
     } else {
-        let r = bitlinear_grad_dp(W, E, s, X, w)
-        if gpu { r = bitlinear_grad_dp_gpu(W, E, s, X, w) }
-        let f = U.update(W, S, r.g, 2000, 100)
+        let f = U.update(W, S, grad(w, gpu).g, 2000, 100)
     }
 }
 fn bench(w, gpu) -> int {

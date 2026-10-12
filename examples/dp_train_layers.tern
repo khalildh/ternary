@@ -118,13 +118,18 @@ while t < T {
 }
 let S_ONES = tensor_of(ones)
 
-# one layer's backward step: dX and G from the workers (reduced exactly), then the trit update of W in place
-# (W is a ptrit tensor sharing the trits' storage, so matvec_batch sees the new weights); returns dX
+# dX and G from the workers, reduced exactly (the gpu variant: the GPU as one more worker)
+fn grad(W: tensor[ptrit, 2], E: tensor[trit, 2], X: tensor[int8, 2], workers, gpu) {
+    if gpu { return bitlinear_grad_dp_gpu(W, E, S_ONES, X, workers) }
+    return bitlinear_grad_dp(W, E, S_ONES, X, workers)
+}
+
+# one layer's backward step: dX and G, then the trit update of W in place (W is a ptrit tensor sharing the
+# trits' storage, so matvec_batch sees the new weights); returns dX
 fn backward(W: tensor[ptrit, 2], st, e: ints, x: ints, workers, gpu) -> ints {
     let E = cast(reshape(tensor_of(e), [T, shape(W)[0]]), "trit")
     let X = cast(reshape(tensor_of(x), [T, shape(W)[1]]), "int8")
-    let r = bitlinear_grad_dp(W, E, S_ONES, X, workers)   # (the gpu variant: the GPU as one more worker)
-    if gpu { r = bitlinear_grad_dp_gpu(W, E, S_ONES, X, workers) }
+    let r = grad(W, E, X, workers, gpu)
     let flips = U.update(W, st, r.g, ETA, GAMMA)
     return to_ints(r.dx)
 }

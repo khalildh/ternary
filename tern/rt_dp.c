@@ -138,7 +138,7 @@ typedef struct {  // lives on the calling thread's stack: the collector sees its
     int nw, phase;
     int64_t sh[MAXW + 2];  // CPU shard w: tokens [sh[w], sh[w + 1]); GPU: [sh[nw], T)
     void *outer[MAXW];
-    int32_t *buf[MAXW], *col[MAXW];
+    int32_t *buf[MAXW], *col[MAXW];  // per worker: its panel gradient, its reduced columns
     int64_t c0, c1;
     const int64_t *gpu_g;  // GPU shard's dW^T [in][out] (int64) or NULL
     dispatch_semaphore_t gpu_done;
@@ -161,20 +161,28 @@ static void worker(void *ctx, size_t i) {
     default: {  // reduce the shards' panels into G's columns, whole groups of 3 columns per worker
         int64_t ng = (p->c1 - p->c0 + 2) / 3;
         int64_t g0 = ng * (int64_t)i / p->nw, g1 = ng * (int64_t)(i + 1) / p->nw;
-        int64_t c1 = p->c0 + 3 * g1 < p->c1 ? p->c0 + 3 * g1 : p->c1;
-        int32_t *g = p->col[i];
-        for (int64_t c = p->c0 + 3 * g0; c < c1; c++) {
-            int64_t off = (c - p->c0) * p->R;
-            memset(g, 0, sizeof(int32_t) * (size_t)p->R);
+        int64_t cs = p->c0 + 3 * g0, c1 = p->c0 + 3 * g1 < p->c1 ? p->c0 + 3 * g1 : p->c1, R = p->R, in = p->in;
+        int32_t *tile = p->col[i];  // this worker's columns cs .. c1 - 1, R rows each
+        for (int64_t c = cs; c < c1; c++) {
+            int64_t off = (c - p->c0) * R;
+            int32_t *g = tile + (c - cs) * R;
+            memset(g, 0, sizeof(int32_t) * (size_t)R);
             for (int k = 0; k < p->nw; k++)
                 if (p->outer[k]) {
                     const int32_t *b = p->buf[k] + off;
-                    for (int64_t r = 0; r < p->R; r++) g[r] += b[r];
+                    for (int64_t r = 0; r < R; r++) g[r] += b[r];
                 }
             if (p->gpu_g)
                 for (int64_t r = 0; r < p->out; r++) g[r] += (int32_t)p->gpu_g[c * p->out + r];
-            int64_t *G = p->g + c;
-            for (int64_t r = 0; r < p->out; r++) G[r * p->in] = g[r];
+        }
+        // into G's rows (row-major): a run of c1 - cs values per row, 16 rows at a time, so the tile's
+        // cache lines are reused across the 16 rows and every store is sequential
+        for (int64_t r0 = 0; r0 < p->out; r0 += 16) {
+            int64_t r1 = r0 + 16 < p->out ? r0 + 16 : p->out;
+            for (int64_t r = r0; r < r1; r++) {
+                int64_t *G = p->g + r * in + cs;
+                for (int64_t k = 0; k < c1 - cs; k++) G[k] = tile[k * R + r];
+            }
         }
     }
     }
@@ -198,8 +206,11 @@ static int64_t panel_width(const dp_t *p) {
 static void driver(void *ctx) {
     dp_t *p = ctx;
     run_phase(p, PH_PREP);
-    int64_t width = panel_width(p);
-    for (int i = 0; i < p->nw; i++) p->buf[i] = p->outer[i] ? xmalloc(sizeof(int32_t) * (size_t)(p->R * width)) : NULL;
+    int64_t width = panel_width(p), cmax = 3 * (((width + 2) / 3 + p->nw - 1) / p->nw);  // a worker's columns
+    for (int i = 0; i < p->nw; i++) {
+        p->buf[i] = p->outer[i] ? xmalloc(sizeof(int32_t) * (size_t)(p->R * width)) : NULL;
+        p->col[i] = xmalloc(sizeof(int32_t) * (size_t)(p->R * cmax));
+    }
     for (p->c0 = 0; p->c0 < p->in; p->c0 += width) {  // panels of columns (multiples of 3)
         p->c1 = p->c0 + width < p->in ? p->c0 + width : p->in;
         run_phase(p, PH_GRAD);
@@ -207,7 +218,7 @@ static void driver(void *ctx) {
         run_phase(p, PH_REDUCE);
     }
     for (int i = 0; i < p->nw; i++) {
-        free(p->buf[i]);
+        free(p->buf[i]), free(p->col[i]);
         if (p->outer[i]) rt_train_outer_free(p->outer[i]);
     }
 }
@@ -297,7 +308,6 @@ static tdpg_t *grad_dp(const tensor_t *W, const tensor_t *Et, const tensor_t *st
     p->dx = (int64_t *)dx->data, p->dx_obj = dx, p->g = (int64_t *)G->data, p->g_obj = G;
     int64_t tcpu = gpu ? T * workers / (workers + 1) : T;  // the GPU is one more equal worker
     for (int i = 0; i <= p->nw; i++) p->sh[i] = tcpu * i / p->nw;
-    for (int i = 0; i < p->nw; i++) p->col[i] = xmalloc(sizeof(int32_t) * (size_t)p->R);
     if (tcpu < T) {
         dispatch_group_t grp = dispatch_group_create();
         p->gpu_done = dispatch_semaphore_create(0);
@@ -315,7 +325,6 @@ static tdpg_t *grad_dp(const tensor_t *W, const tensor_t *Et, const tensor_t *st
         driver(p);
         rt_gc_leave_safe();
     }
-    for (int i = 0; i < p->nw; i++) free(p->col[i]);
     tdpg_t *r = rt_alloc(sizeof *r);
     r->dx = dx, r->g = G;
     return r;
