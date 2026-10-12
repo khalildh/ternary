@@ -16,7 +16,7 @@ converts between that and MLX's model, and checks tern against MLX:
   python -m triadic.hybrid_ref compare A.npy B.npy DIR      relative error per parameter tensor
   python -m triadic.hybrid_ref starts OUT --steps S [--seed 0 --batch-size 8 --seq-len 256]
         the window starts train_memory.py samples (np.random.default_rng(seed)), for tern to train on the same data
-  python -m triadic.hybrid_ref eval PARAMS.npy DIR [--eval-tokens 65536]   val loss of tern's parameters in MLX
+  python -m triadic.hybrid_ref val PARAMS.npy DIR [--eval-tokens 65536]   val loss of tern's parameters in MLX
 """
 
 import argparse
@@ -192,7 +192,14 @@ def main():
         st = np.stack([rng.integers(0, n - a.seq_len - 1, size=a.batch_size) for _ in range(a.steps)])
         np.save(out, st.reshape(-1).astype(np.int64))
         print(out, st.shape)
-    elif a.cmd == "eval":
+    elif a.cmd == "import":   # an MLX checkpoint (model.safetensors) as tern's flat params.npy
+        st, d, out = a.args
+        cfg = load_cfg(d)
+        m = model(cfg)
+        m.load_weights(st)
+        np.save(out, flatten(cfg, m.parameters()))
+        print(out)
+    elif a.cmd == "val":
         pv, d = a.args
         cfg = load_cfg(d)
         m = with_params(cfg, np.load(pv))
