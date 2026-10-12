@@ -22,6 +22,7 @@ uv run --no-project --with numpy python triadic/creating_gen.py 2,4,6,8 4 bin,tc
 uv run --no-project --with numpy python triadic/creating_shr.py predict 300 10 64 6000 0.2  # SHRs: bundle | record | predict
 uv run --no-project --with numpy python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2   # trit predictor step rules
 uv run python -m tern examples/triadic_predict.tern 300 10 64 6000 200 0 confirm   # the trit predictor in tern
+uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.7 1 0,1,2   # probabilistic successors
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1189,6 +1190,57 @@ n = 300, p = 10, 64 symbols, 6000 steps, seeds 0-2 summed, the interpreter (`res
   call (0.03 s / 0.1 s per call on a 13.5M-cell table); they now gather and write only the touched rows, with
   the same results (`tests/test_tensor_wsum.py`, the docs examples): 100 steps 32.6 s -> 4.3 s, a 6000-step run
   ~3 min. The compiled runtime (rt_tensor.c) was not changed.
+
+## 35. Probabilistic successors: when confirm fails, and a rule that knows its alternatives (`creating_shr.py prob`)
+
+Confirm (section 33) assumes one true successor that can change. Here context s is followed by its main successor with
+probability q, else by one of m fixed alternatives; half way, half of the contexts get a new main successor. The best
+prediction is always the main successor, so a prediction is scored right when it names it, whatever came. Also
+measured: flip-flops, how often a context's prediction switches between visits in the 2000 steps before the change.
+n = 300, p = 10, 64 symbols, 8000 steps, seeds 0-2 (`results/creating_shr_prob_<q>_<m>.txt`). Trit cells with
+accumulators except the delta rules; rules from section 33 plus:
+
+- **adaptive**: η = 0.5; the one-shot write (η = 3) of a repeated surprise only in a context that was reliable when the
+  surprises began: a score 0..16, +1 per hit, -3 per miss (it rises where more than 3/4 of the predictions hit), at
+  least 8; new contexts start at 0.
+- **novel**: adaptive with new contexts trusted (score 16), and no one-shot write when the repeated surprise is the
+  one this context produced before the streak: a familiar alternative is not news. State per context: the score,
+  the pending surprise and its count, the last surprise.
+
+Before the change / changed contexts on the third visit after it (flip-flops in brackets):
+
+| q, alternatives | delta 0.1 (float) | η = 0.5 | η = 1 | confirm | adaptive | **novel** |
+|---|---|---|---|---|---|---|
+| 1.0 | 1.000 / 0.93 | 1.000 / 0.00 | 1.000 / 0.00 | 1.000 / **1.00** | 1.000 / 0.07 | 1.000 / **1.00** |
+| 0.8, 60 (≈ 20% random jumps) | 1.000 / 0.00 | 0.997 / 0.00 | 0.997 / 0.00 | 0.997 / **0.57** | 0.994 / 0.31 | 0.996 / 0.47 |
+| 0.9, 1 | 0.997 / 0.29 | 0.994 / 0.02 | 0.988 / 0.03 | 0.974 (0.017) / **0.80** | 0.975 / 0.37 | **0.995 (0.001) / 0.78** |
+| 0.7, 1 | **0.965** / 0.11 | 0.955 / 0.00 | 0.885 / 0.00 | 0.799 (0.123) / **0.56** | 0.860 / 0.07 | **0.951 (0.018)** / 0.22 |
+| 0.6, 1 | **0.815** / 0.14 | 0.794 / 0.00 | 0.719 / 0.00 | 0.660 (0.158) / **0.32** | 0.749 / 0.00 | 0.786 (0.050) / 0.07 |
+| 0.6, 3 | **0.984** / 0.01 | 0.964 / 0.00 | 0.860 / 0.01 | 0.796 (0.116) / **0.34** | 0.941 / 0.07 | 0.933 (0.026) / 0.10 |
+
+(q = 1.0: without randomness the walk follows the cycles of the successor map, so most contexts it reaches after the
+change were never visited before: that row measures learning new contexts. Rows from separate runs share seeds but
+not random streams with sections 33-34; differences under ~0.03 before the change and ~0.1 per visit are noise.)
+
+- **Confirm flip-flops on probabilistic contexts.** Two consecutive alternatives (9% of visit pairs at q = 0.7) make a
+  one-shot write, the next two main successors write it back: 0.80 instead of 0.96 at q = 0.7, 0.66 instead of 0.79
+  at q = 0.6, and 7-8x the flip-flops of η = 0.5.
+- **The best fixed step depends on the context's entropy**: η = 1 for near-deterministic contexts, η = 0.5 (or the
+  float delta rule at 0.1) for probabilistic ones; no fixed step is good at both, and no fixed step adapts on the
+  third visit.
+- **A hit-rate gate alone (adaptive) is not the right signal**: a context that is 80% right with diverse noise (a real
+  change should switch it) and one that is 70% right with one recurring alternative (it should not switch) have
+  similar hit rates.
+- **novel** checks what the surprise is: a successor this context has produced before as a surprise is a familiar
+  alternative, a new one twice in a row is news. It is as stable as η = 0.5 wherever one alternative recurs
+  (0.995 / 0.951 / 0.786 at q = 0.9 / 0.7 / 0.6, flip-flops 0.001-0.050) and switches as fast as confirm on
+  near-deterministic contexts (0.78 at q = 0.9, 1.00 for new contexts at q = 1.0); with diverse noise (0.8 over 60) it
+  is a little slower than confirm (0.47 against 0.57).
+- Limits: it remembers one alternative per context, so with three alternatives it catches only some familiar
+  streaks (0.933 against 0.964 for η = 0.5); a real change to a successor that used to be the alternative is
+  learned slowly (not measured). A per-context set of seen successors would cover both; it would itself be an
+  associative memory (context -> seen successors), which his architecture already has. Not ported to tern
+  (examples/triadic_predict.tern implements confirm).
 
 
 ## Open

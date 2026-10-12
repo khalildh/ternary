@@ -7,6 +7,7 @@
 #   python triadic/creating_shr.py predict 300 10 64 6000 0.2
 #   python triadic/creating_shr.py record 630 8 1000 4 16000,32000 3 binonly   # binary with the bits of 2-bit cells
 #   python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2
+#   python triadic/creating_shr.py prob 300 10 64 8000 0.7 1 0,1,2
 #   python triadic/creating_shr.py nested 1000 10 1000 5,10 2,4,8,16
 import numpy as np, sys, math
 from creating import Memory
@@ -383,6 +384,142 @@ def run_schedule():
     print("samples per visit (changed):", tab[rules[0][0]][1, 1:, 1].astype(int).tolist())
 
 
+def run_prob():
+    """Probabilistic successors: context s is followed by its main successor with probability q, else by one of m fixed
+    alternatives (uniformly). Half way, half of the contexts get a new main successor. The best prediction is the main
+    successor; scored: predicting it (whatever came), before the change and by visit after it, and how often a
+    context's prediction switches in the 2000 steps before the change (flip-flops). Rules as in `schedule`, plus
+    confirm3: the one-shot write needs the same surprise three times in a row; adaptive: eta 0.5, and the one-shot
+    write only for a repeated surprise in a context that was reliable when the surprises began: a score 0..16, +1 per
+    hit, -3 per miss (it rises where more than 3/4 of the predictions hit), at least 8; novel: adaptive with new contexts
+    trusted (score 16), and no one-shot write when the repeated surprise is the one this context produced before the
+    streak (a familiar alternative, not news)."""
+    n, p, L, steps = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    q, m = float(sys.argv[6]), int(sys.argv[7])
+    seeds = [int(x) for x in sys.argv[8].split(',')]
+    rules = [('delta 0.25', None), ('delta 0.1', None), ('eta 0.5', 0.5), ('eta 1', 1.0), ('eta 1.5', 1.5),
+             ('eta 3', 3.0), ('confirm', 2), ('confirm3', 3), ('adaptive', 'adaptive'), ('novel', 'novel')]
+    V = 6
+    tab = {r: np.zeros((2, V + 1, 2)) for r, _ in rules}
+    before = {r: np.zeros(2) for r, _ in rules}
+    flips = {r: np.zeros(2) for r, _ in rules}
+    for seed in seeds:
+        g = np.random.default_rng(seed)
+        pos = np.sort(np.argsort(g.random((L, n)), axis=1)[:, :p], axis=1)
+        sg = g.choice([-1, 1], (L, p)).astype(np.int8)
+        signed = np.zeros((L, n), np.int32)
+        signed[np.arange(L)[:, None], pos] = sg
+        succ = np.array([g.choice(L, m + 2, replace=False) for _ in range(L)])  # main, m alternatives, new main
+        main1 = succ[:, 0].copy()
+        alts = succ[:, 1:m + 1]
+        changed = np.zeros(L, bool)
+        changed[g.choice(L, L // 2, replace=False)] = True
+        main2 = np.where(changed, succ[:, m + 1], main1)
+        ii, jj = np.triu_indices(p, 1)
+        prow = [(pos[s][ii] + pos[s][jj] * (pos[s][jj] - 1) // 2, (sg[s][ii] * sg[s][jj]).astype(np.int32))
+                for s in range(L)]
+        C = {r: np.zeros((n * (n - 1) // 2, n), np.float32 if r.startswith('delta') else np.int8) for r, _ in rules}
+        A = {r: np.zeros((n * (n - 1) // 2, n), np.int8) for r, e in rules if e is not None}
+        pend = {r: -np.ones(L, int) for r, _ in rules}      # pending surprise and how many times in a row
+        cnt = {r: np.zeros(L, int) for r, _ in rules}
+        lastpred = {r: -np.ones(L, int) for r, _ in rules}
+        rel = np.zeros(L, int)                              # adaptive: reliability 0..16 (hit +1, miss -3), and its
+        prior = np.zeros(L, int)                            # value when the current surprise streak began
+        relN = np.full(L, 16)                               # novel: the same score, new contexts trusted, and the
+        priorN = np.zeros(L, int)                           # surprise before the current streak (kept across hits)
+        lastalt = -np.ones(L, int)
+        altN = -np.ones(L, int)
+        visits = np.zeros(L, int)
+        half = steps // 2
+        cur = g.integers(L)
+        for t in range(steps):
+            mainv = main1 if t < half else main2
+            nxt = mainv[cur] if g.random() < q else alts[cur][g.integers(m)]
+            after = t >= half
+            if after:
+                visits[cur] += 1
+            z = signed[nxt]
+            r_, w = prow[cur]
+            for r, e in rules:
+                M = C[r]
+                Rv = (w[:, None] * M[r_].astype(np.float32)).sum(0)
+                top = np.argsort(-np.abs(Rv))[:p]
+                y = np.zeros(n, np.int32)
+                y[top] = np.sign(Rv[top]) * (Rv[top] != 0)
+                pred = int(np.argmax(signed @ y)) if y.any() else -1
+                good = pred == mainv[cur]
+                if after:
+                    k = min(visits[cur], V)
+                    tab[r][int(changed[cur]), k] += (good, 1)
+                elif t >= half - 2000:
+                    before[r] += (good, 1)
+                    flips[r] += (lastpred[r][cur] >= 0 and pred != lastpred[r][cur], 1)
+                lastpred[r][cur] = pred
+                est = Rv / len(r_)
+                if r.startswith('delta'):
+                    M[r_] += float(r.split()[1]) * w[:, None].astype(np.float32) * (z - est)[None, :]
+                    continue
+                hit = pred == nxt
+                if e == 'adaptive':                          # eta 0.5; one-shot on a repeated surprise in a context
+                    eta = 0.5                                # that was reliable (> ~75% hits) before the surprises
+                    if hit:
+                        rel[cur] = min(rel[cur] + 1, 16)
+                        pend[r][cur], cnt[r][cur] = -1, 0
+                    else:
+                        if cnt[r][cur] == 0:
+                            prior[cur] = rel[cur]
+                        rel[cur] = max(rel[cur] - 3, 0)
+                        cnt[r][cur] = cnt[r][cur] + 1 if pend[r][cur] == nxt else 1
+                        pend[r][cur] = nxt
+                        if cnt[r][cur] >= 2 and prior[cur] >= 8:
+                            eta, cnt[r][cur], prior[cur] = 3.0, 0, 0
+                elif e == 'novel':                           # adaptive, plus: not for a familiar alternative
+                    eta = 0.5
+                    if hit:
+                        relN[cur] = min(relN[cur] + 1, 16)
+                        pend[r][cur], cnt[r][cur] = -1, 0
+                    else:
+                        if cnt[r][cur] == 0:
+                            priorN[cur] = relN[cur]
+                            altN[cur] = lastalt[cur]
+                        relN[cur] = max(relN[cur] - 3, 0)
+                        lastalt[cur] = nxt
+                        cnt[r][cur] = cnt[r][cur] + 1 if pend[r][cur] == nxt else 1
+                        pend[r][cur] = nxt
+                        if cnt[r][cur] >= 2 and priorN[cur] >= 8 and altN[cur] != nxt:
+                            eta, cnt[r][cur] = 3.0, 0
+                elif isinstance(e, int):                       # confirm (2) / confirm3 (3)
+                    if hit:
+                        pend[r][cur], cnt[r][cur] = -1, 0
+                        eta = 1.0
+                    else:
+                        cnt[r][cur] = cnt[r][cur] + 1 if pend[r][cur] == nxt else 1
+                        pend[r][cur] = nxt
+                        eta = 3.0 if cnt[r][cur] >= e else 1.0
+                        if cnt[r][cur] >= e:
+                            cnt[r][cur] = 0
+                else:
+                    eta = e
+                u = (1 - TGAMMA) * A[r][r_] + eta * w[:, None] * (z - est)[None, :]
+                Wo = M[r_]
+                Wn = np.clip(Wo + (u > 2) - (u < -2), -1, 1).astype(np.int8)
+                u[Wn != Wo] = 0
+                M[r_] = Wn
+                A[r][r_] = np.clip(np.floor(u + g.random(u.shape)), -4, 4)
+            cur = nxt
+    print(f"n = {n}, p = {p}, {L} symbols, {steps} steps, main successor with probability {q}, else one of {m} "
+          f"alternatives; seeds {seeds}. Predicting the main successor:")
+    hdr = " ".join(f"{k:>5}" for k in ['1', '2', '3', '4', '5', '6+'])
+    print(f"{'rule':>11} | before | flip-flops | changed: {hdr} | kept: {hdr}")
+    for r, _ in rules:
+        cells = []
+        for c in (1, 0):
+            h = tab[r][c, 1:, 0] / np.maximum(tab[r][c, 1:, 1], 1)
+            cells.append(" ".join(f"{x:5.2f}" for x in h))
+        print(f"{r:>11} | {before[r][0] / before[r][1]:6.3f} | {flips[r][0] / flips[r][1]:10.3f} | changed: {cells[0]} | "
+              f"kept: {cells[1]}", flush=True)
+
+
 if __name__ == '__main__':
     {'bundle': run_bundle, 'nested': run_nested, 'record': run_record, 'predict': run_predict,
-     'schedule': run_schedule}[sys.argv[1]]()
+     'schedule': run_schedule, 'prob': run_prob}[sys.argv[1]]()
