@@ -944,7 +944,19 @@ then pruning and the relearning attack (sections 26-27). OOD over the evaluation
   edit forgets the facts at '?' but chains using a deleted fact as the second hop still answer it (0.51 at the
   edit strength that forgets every fact), and any further fine-tuning brings 60-85% back. With thresholded codes
   the facts are spread over cells the edit does not reach; the edit hides them rather than removes them.
-- One seed per model.
+
+**Seeds 1-2 of the recommended model** (attn, attn / tri, tri, ternary keys and values):
+
+| seed | OOD median (min) | final | other facts kept after pruning (lr 0.3) | deleted facts back: unrelated fine-tuning / relearning half |
+|---|---|---|---|---|
+| 0 | 0.990 (0.117) | 0.990 | 0.999 | 0.00-0.05 / 0.00-0.10 |
+| 1 | 0.978 (0.169) | 0.931 | 0.999 | 0.00-0.05 / 0.10-0.15 |
+| 2 | 0.972 (0.795) | 0.970 | 0.999 | 0.05 / 0.05-0.15 |
+
+All three seeds: OOD median 0.97-0.99, pruning keeps 99.9% of other facts, deleted facts mostly stay deleted
+(0-5% back under unrelated fine-tuning, up to 15% under a targeted relearning attack). Real-text run:
+`uv run python -m triadic.train_memory --mixer attn --ffn tri --kv-bits 2 --tokens 1e6 --lr 1e-3` (MLX, Apple
+Silicon; `--kv-bits` is not yet run).
 
 ## Open
 
