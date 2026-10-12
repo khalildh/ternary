@@ -1,0 +1,250 @@
+# Exact integer GEMM for the Apple GPU (no matrix units): the older outer_acc8 / head products and the int64
+# fallback of ihead_bwd: tern/metal/igemm.metal written as tern gpu kernels (docs/LANGUAGE.md §32). Compiled to
+# tern/metal/igemm_tern.metal by `uv run python -m tern.gpuk_msl tern/gpu/igemm.tern -o
+# tern/metal/igemm_tern.metal`; tern/rt_metal.m uses them in place of the hand-written ones
+# (TERN_GPU_KERNELS=metal: the hand-written ones).
+#
+#   C[m ldc + n] = sum_k a(m, k) B[k sbk + n sbn]      (int64 out)
+#   a(m, k) = A[m sam + k sak], or with a per-k scale S: rshr(A[...] S[k], 16)
+#
+# gemm_i8 (int8-valued A and B in int64, int32 products and sums: the CPU's SDOT), gemm_i8_b8 (int8 B),
+# gemm_s_b8 / gemm_s (scaled int64 A, int8 / int64 B, int64 sums) and their _g variants (run only when bit 0
+# of guard[0] is set: queued after ihead_bwd's float-split kernels, they replace a too-wide result). Integer
+# addition is associative, so any order gives the CPU's bits. 64 x 64 outputs per threadgroup of 256 threads
+# (4 x 4 each), K in slices of 16 through threadgroup memory (rows padded to 65).
+
+gpu fn tile_ix(e: uint32, kfast: logic, w: uint32) -> uint32 { return select(kfast, floormod(e, 16), floordiv(e, w)) }
+gpu fn tile_rc(e: uint32, kfast: logic, w: uint32) -> uint32 { return select(kfast, floordiv(e, 16), floormod(e, w)) }
+
+gpu fn a_value(A: buf[int64], S: buf[int64], m: uint32, k: uint32, sam: uint64, sak: uint64, scale: logic) -> int64 {
+    let x = A[uint64(m) * sam + uint64(k) * sak]
+    if scale { x = bit_shr(x * S[k] + 32768, 16) }
+    return x
+}
+
+# A's tile, As[kk][mm] (row stride 65)
+gpu fn load_a8(A: buf[int64], S: buf[int64], As: shared[int8], k0: uint32, M: uint32, K: uint32, sam: uint64,
+               sak: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sak == 1, 64)
+        let mm = tile_rc(e, sak == 1, 64)
+        let v = int8(0)
+        if group_id(1) * 64 + mm < M & k0 + kk < K { v = int8(a_value(A, S, group_id(1) * 64 + mm, k0 + kk, sam, sak, false)) }
+        As[kk * 65 + mm] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_a64(A: buf[int64], S: buf[int64], As: shared[int64], k0: uint32, M: uint32, K: uint32, sam: uint64,
+                sak: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sak == 1, 64)
+        let mm = tile_rc(e, sak == 1, 64)
+        let v = int64(0)
+        if group_id(1) * 64 + mm < M & k0 + kk < K { v = a_value(A, S, group_id(1) * 64 + mm, k0 + kk, sam, sak, true) }
+        As[kk * 65 + mm] = v
+        e = e + 256
+    }
+}
+
+# B's tile, Bs[kk][nn] (row stride 65), from int64 or int8 data, as int8 or int64
+gpu fn load_b64_8(B: buf[int64], Bs: shared[int8], k0: uint32, N: uint32, K: uint32, sbk: uint64, sbn: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sbk == 1, 64)
+        let nn = tile_rc(e, sbk == 1, 64)
+        let v = int8(0)
+        if group_id(0) * 64 + nn < N & k0 + kk < K { v = int8(B[uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn]) }
+        Bs[kk * 65 + nn] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_b8_8(B: buf[int8], Bs: shared[int8], k0: uint32, N: uint32, K: uint32, sbk: uint64, sbn: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sbk == 1, 64)
+        let nn = tile_rc(e, sbk == 1, 64)
+        let v = int8(0)
+        if group_id(0) * 64 + nn < N & k0 + kk < K { v = B[uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn] }
+        Bs[kk * 65 + nn] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_b8_64(B: buf[int8], Bs: shared[int64], k0: uint32, N: uint32, K: uint32, sbk: uint64, sbn: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sbk == 1, 64)
+        let nn = tile_rc(e, sbk == 1, 64)
+        let v = int64(0)
+        if group_id(0) * 64 + nn < N & k0 + kk < K { v = int64(B[uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn]) }
+        Bs[kk * 65 + nn] = v
+        e = e + 256
+    }
+}
+
+gpu fn load_b64_64(B: buf[int64], Bs: shared[int64], k0: uint32, N: uint32, K: uint32, sbk: uint64, sbn: uint64) {
+    let e = local_index()
+    while e < 1024 {
+        let kk = tile_ix(e, sbk == 1, 64)
+        let nn = tile_rc(e, sbk == 1, 64)
+        let v = int64(0)
+        if group_id(0) * 64 + nn < N & k0 + kk < K { v = B[uint64(k0 + kk) * sbk + uint64(group_id(0) * 64 + nn) * sbn] }
+        Bs[kk * 65 + nn] = v
+        e = e + 256
+    }
+}
+
+# this thread's 4 x 4 outputs (rows tm + 16 i, columns tn + 16 j): int32 sums of int8 tiles, int64 of int64 ones
+gpu fn step32(As: shared[int8], Bs: shared[int8], acc: local[int32]) {
+    let tm = floordiv(local_index(), 16)
+    let tn = floormod(local_index(), 16)
+    for kk in uint32(0)..16 {
+        for i in uint32(0)..4 {
+            let a = int32(As[kk * 65 + tm + 16 * i])
+            for j in uint32(0)..4 { acc[4 * i + j] = acc[4 * i + j] + a * int32(Bs[kk * 65 + tn + 16 * j]) }
+        }
+    }
+}
+
+gpu fn step64(As: shared[int64], Bs: shared[int64], acc: local[int64]) {
+    let tm = floordiv(local_index(), 16)
+    let tn = floormod(local_index(), 16)
+    for kk in uint32(0)..16 {
+        for i in uint32(0)..4 {
+            let a = As[kk * 65 + tm + 16 * i]
+            for j in uint32(0)..4 { acc[4 * i + j] = acc[4 * i + j] + a * Bs[kk * 65 + tn + 16 * j] }
+        }
+    }
+}
+
+gpu fn store32(C: buf[int64], acc: local[int32], M: uint32, N: uint32, ldc: uint64) {
+    for i in uint32(0)..4 {
+        let m = group_id(1) * 64 + floordiv(local_index(), 16) + 16 * i
+        if m < M {
+            for j in uint32(0)..4 {
+                let n = group_id(0) * 64 + floormod(local_index(), 16) + 16 * j
+                if n < N { C[uint64(m) * ldc + uint64(n)] = int64(acc[4 * i + j]) }
+            }
+        }
+    }
+}
+
+gpu fn store64(C: buf[int64], acc: local[int64], M: uint32, N: uint32, ldc: uint64) {
+    for i in uint32(0)..4 {
+        let m = group_id(1) * 64 + floordiv(local_index(), 16) + 16 * i
+        if m < M {
+            for j in uint32(0)..4 {
+                let n = group_id(0) * 64 + floormod(local_index(), 16) + 16 * j
+                if n < N { C[uint64(m) * ldc + uint64(n)] = acc[4 * i + j] }
+            }
+        }
+    }
+}
+
+gpu kernel gemm_i8(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                   sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64], guard: buf[uint32])
+        group 256 {
+    let As = shared("int8", 1040)
+    let Bs = shared("int8", 1040)
+    let acc = local("int32", 16)
+    let k0: uint32 = 0
+    while k0 < K {
+        load_a8(A, S, As, k0, M, K, sam, sak)
+        load_b64_8(B, Bs, k0, N, K, sbk, sbn)
+        barrier()
+        step32(As, Bs, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    store32(C, acc, M, N, ldc)
+}
+
+gpu kernel gemm_i8_b8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                      sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64],
+                      guard: buf[uint32]) group 256 {
+    let As = shared("int8", 1040)
+    let Bs = shared("int8", 1040)
+    let acc = local("int32", 16)
+    let k0: uint32 = 0
+    while k0 < K {
+        load_a8(A, S, As, k0, M, K, sam, sak)
+        load_b8_8(B, Bs, k0, N, K, sbk, sbn)
+        barrier()
+        step32(As, Bs, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    store32(C, acc, M, N, ldc)
+}
+
+gpu fn gemm_s8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, sam: uint64, sak: uint64,
+               sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64], As: shared[int64], Bs: shared[int64],
+               acc: local[int64]) {
+    let k0: uint32 = 0
+    while k0 < K {
+        load_a64(A, S, As, k0, M, K, sam, sak)
+        load_b8_64(B, Bs, k0, N, K, sbk, sbn)
+        barrier()
+        step64(As, Bs, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    store64(C, acc, M, N, ldc)
+}
+
+gpu fn gemm_s64(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, sam: uint64,
+                sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64], As: shared[int64], Bs: shared[int64],
+                acc: local[int64]) {
+    let k0: uint32 = 0
+    while k0 < K {
+        load_a64(A, S, As, k0, M, K, sam, sak)
+        load_b64_64(B, Bs, k0, N, K, sbk, sbn)
+        barrier()
+        step64(As, Bs, acc)
+        barrier()
+        k0 = k0 + 16
+    }
+    store64(C, acc, M, N, ldc)
+}
+
+gpu kernel gemm_s_b8(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                     sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64],
+                     guard: buf[uint32]) group 256 {
+    let As = shared("int64", 1040)
+    let Bs = shared("int64", 1040)
+    let acc = local("int64", 16)
+    gemm_s8(A, B, C, M, N, K, sam, sak, sbk, sbn, ldc, S, As, Bs, acc)
+}
+
+gpu kernel gemm_s(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                  sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64], guard: buf[uint32])
+        group 256 {
+    let As = shared("int64", 1040)
+    let Bs = shared("int64", 1040)
+    let acc = local("int64", 16)
+    gemm_s64(A, B, C, M, N, K, sam, sak, sbk, sbn, ldc, S, As, Bs, acc)
+}
+
+gpu kernel gemm_s_b8_g(A: buf[int64], B: buf[int8], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                       sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64],
+                       guard: buf[uint32]) group 256 {
+    let As = shared("int64", 1040)
+    let Bs = shared("int64", 1040)
+    let acc = local("int64", 16)
+    if bit_and(guard[0], 1) == 0 { return }
+    gemm_s8(A, B, C, M, N, K, sam, sak, sbk, sbn, ldc, S, As, Bs, acc)
+}
+
+gpu kernel gemm_s_g(A: buf[int64], B: buf[int64], C: buf[int64], M: uint32, N: uint32, K: uint32, pad: uint32,
+                    sam: uint64, sak: uint64, sbk: uint64, sbn: uint64, ldc: uint64, S: buf[int64], guard: buf[uint32])
+        group 256 {
+    let As = shared("int64", 1040)
+    let Bs = shared("int64", 1040)
+    let acc = local("int64", 16)
+    if bit_and(guard[0], 1) == 0 { return }
+    gemm_s64(A, B, C, M, N, K, sam, sak, sbk, sbn, ldc, S, As, Bs, acc)
+}

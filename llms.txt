@@ -18,7 +18,7 @@ reference before writing code.
 
 ## Docs
 
-- [Language reference](docs/LANGUAGE.md): complete, executable reference — pitfalls, syntax, grammar, types, operators, every builtin (strings, files, math, random and secure random, time, args), modules, C FFI, tasks and channels, parallel loops and reductions, model kernels, interpreter vs compiler, error messages, idiomatic programs
+- [Language reference](docs/LANGUAGE.md): complete, executable reference — pitfalls, syntax, grammar, types, operators, every builtin (strings, files, math, random and secure random, time, args), modules, C FFI, tasks and channels, parallel loops and reductions, GPU kernels (threadgroup memory, barriers, simdgroup ops and matrices, exact semantics), model kernels, interpreter vs compiler, error messages, idiomatic programs
 - [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, parallel loops on CPU / GPU, Metal matmul, multicore kernels, FFI and task runtimes, the standard library written in tern (tern/std)
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
@@ -28,7 +28,7 @@ reference before writing code.
 - [Integer parameter training](docs/integer_params.md): integer optimizer for embeddings, gains and scales (`pstate`, `param_update`)
 - [Data-parallel training step](docs/data_parallel.md): `bitlinear_backward_dp`, bit-identical across workers and the GPU
 - [Reproducibility](docs/reproducibility.md): measured: tern training bit-identical across CPU/GPU, threads and data-parallel splits; MLX float and latent-free ternary divergence under device, micro-batch and rerun changes (phase2/repro.py)
-- [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int.tern), PRNG streams, placeholder rule for non-ternary params, results
+- [Float-free trainer](docs/integer_trainer.md): the whole integer training step in tern (examples/train_int_tensor.tern: tensor ops, GPU batches), PRNG streams, placeholder rule for non-ternary params, results
 - [Training setup in tern](docs/tern_pipeline.md): BPE tokenizer (tern/std/bpe.tern), JSON parser, .npz writer, TinyStories encoding, model init and the end-to-end run (examples/train_tiny_end_to_end.tern)
 - [Cheaper weight gradients](docs/dw_variants.md): MLX study of token-subsampled, ternary and layer-skipped dW for latent-free training (phase2 `--dw-frac/--dw-tern/--dw-every`), results and caveats
 - [Rounding: SR vs round-to-nearest](docs/rounding.md): MLX study of balanced-ternary truncation (round to nearest), binary truncation and error feedback in place of stochastic rounding (phase2 `--acc-rounding/--rounding`); SR stays

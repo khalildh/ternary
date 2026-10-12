@@ -11,12 +11,17 @@ integers only, written in tern. It assembles the batched forward + tape
 | reference (the spec, numpy) | `tern/intref_trainstep.py` (`HP`, `Trainer.step`, `sched`, `lcg`) |
 | initialization | `tern/intref_init.py` (`init_model`; CLI `uv run python -m tern.intref_init`) |
 | non-ternary update | `tern/intref_params.py` (integer SR, docs/integer_params.md; default), `tern/intref_signsgd.py` (earlier sign-SGD placeholder, `params = 1`) |
-| tern program | `examples/train_int.tern` (interpreted and compiled) |
-| builtins | `tern/intops_step.py` (interpreter), `tern/rt_int_step.c` (compiled) |
+| tern program | `examples/train_int_tensor.tern` (arguments; the trainer: `examples/int_tensor_trainer.tern` `train()`), interpreted and compiled |
+| its ops | `examples/int_tensor.tern` (forward, loss, backward, error quantizers as tensor ops, with GPU entry points `tgpu_*`), `examples/trit_update.tern` (the trit update on ptrit weights), `examples/int_params.tern` (the integer SR rule) |
+| builtins it uses | data, model I/O, the placeholder rule, `save_ragged`, `isat_count`: `tern/intops_step.py` (interpreter), `tern/rt_int_step.c` (compiled) |
 | checks, runs, MLX comparison, generation | `phase2/check_train_int.py` |
 | one-step gradient / update comparison with MLX | `phase2/grad_compare.py` |
-| tests | `tests/test_train_int.py` |
-| the same trainer written with tensors | `examples/train_int_tensor.tern` (ops: `examples/int_tensor.tern`; bit-exact, `exact --prog tensor`, `tests/test_train_int_tensor.py`; speed: tern/README.md "Tensors") |
+| tests | `tests/test_train_int_tensor.py` (bit-exactness), `tests/test_train_int.py` (spec parts, learning) |
+
+The trainer was first written with model builtins (examples/train_int.tern / int_trainer.tern: `iembed_seq`,
+`inorm_seq`, `ibitlinear_seq`, `iqerr8`, ...); the tensor version replaced it and the builtins are retired
+(tern/README.md "Retiring builtins"). The op names below are the specs' (tern/intref*.py), which the tensor ops
+of examples/int_tensor.tern reproduce bit for bit.
 
 ## One step
 
@@ -24,13 +29,14 @@ integers only, written in tern. It assembles the batched forward + tape
 t ← t + 1;  s = t − 1;  sc = sched(s)  (Q16);  gamma = sc·GAMMA >> 16, eta = sc·ETA >> 16 (floors)
 batch      B starts from a Park–Miller LCG (state ← 48271·state mod 2^31−1, start = state mod (len − T − 1)),
            windows of T + 1 tokens read from the uint16 file (load_u16): tokens, targets (N = B·T rows)
-forward    iembed_seq, per layer inorm_seq / ibitlinear_seq / irope_seq / iattend_seq / iadd / isilu / imul,
-           final inorm_seq, ihead_seq, iloss_seq (per-token loss Q16, dlogits Q24 = p − onehot, shift 0)
-backward   ihead_bwd → inorm_bwd(final norm) → per layer, top down:
-             down BitLinear⁻ → inorm_bwd(mlp_subln) → imul_bwd, isilu_bwd → gate⁻ + up⁻ (iaddc)
-             → inorm_bwd(mlp_norm), dx += · → o⁻ → inorm_bwd(attn_subln) → iattn_bwd → irope_bwd (q, k)
-             → q⁻ + k⁻ + v⁻ → inorm_bwd(attn_norm), dx += ·
-           → iembed_bwd(head dE, tokens, dx)
+forward    embed, per layer inorm / BitLinear / RoPE / attend / residual add / SiLU · up (SwiGLU),
+           final inorm, head, loss (per-token loss Q16, dlogits Q24 = p − onehot, shift 0)
+           (examples/int_tensor.tern body, head_loss; spec tern/intref_train.py)
+backward   head_bwd → norm_bwd(final norm) → per layer, top down:
+             down BitLinear⁻ → norm_bwd(mlp_subln) → glu_bwd (mul_bwd, silu_bwd) → gate⁻ + up⁻ (addc)
+             → norm_bwd(mlp_norm), dx += · → o⁻ → norm_bwd(attn_subln) → attn_bwd → rope_bwd (q, k)
+             → q⁻ + k⁻ + v⁻ → norm_bwd(attn_norm), dx += ·
+           → scatter_add(head dE, tokens, dx)  (spec tern/intref_bwd.py)
 params     integer SR rule for embedding, gains, BitLinear scales (below): normalizer without lag,
            one global integer gradient-norm clip factor, all BitLinear scales one tensor
 ```
@@ -38,11 +44,13 @@ params     integer SR rule for embedding, gains, BitLinear scales (below): norma
 Each BitLinear⁻ (output gradient dy, int32 Q24, N × out; input h = {q int8, a Q24} from the tape):
 
 ```
-dx:  Q = iqerr8(dy, N, seed_err, ctr + 1);  dh = ierr_rescale(matvec_t(W, Q.a), Q.b, L.scale)
+dx:  (q, m) = qerr8(dy, seed_err, ctr + 1);  dh = err_rescale(q W, m, L.scale)
      (W before this step's update)
-dW (default, err_dw = 0):  q = iqerr8w(dy, h.a, seed_err, ctr);  G = outer_acc8(q, h.q, out);
-                           trit_update(W, S, G, eta, gamma)
-dW (err_dw = 1):           E = iqerr3(dy, h.a, seed_err, ctr);  trit_update_fused(W, S, E.e, E.s, h.q, eta, gamma)
+dW (default, err_dw = 0):  q = qerr8w(dy, h.a, seed_err, ctr);  G = qᵀ h.q (int8 × int8);
+                           U.update(W, S, G, eta, gamma)          (examples/trit_update.tern)
+dW (err_dw = 1):           (τ, s, _) = qerr3(dy, h.a, seed_err, ctr);  U.update_fused(W, S, τ, s, h.q, eta, gamma)
+(on the GPU: tgpu_bitlinear_bwd does dx and G in one command buffer; in a GPU batch the trit update is
+queued too: U.queue / U.finish, docs/gpu_training.md)
 ```
 
 ### Weight-gradient errors: int8 (default) or ternary
@@ -179,37 +187,42 @@ distribution, different values).
 
 ## Builtins
 
+The builtins the trainer uses (everything else is tensor code):
+
 | builtin | result | |
 |---|---|---|
 | `load_u16(path, start, count)` | ints | `count` uint16 elements from element `start` of a raw file (token windows) |
 | `u16_len(path)` | int | elements in the file |
-| `idot(a, b, shift)` | int | Σ rshr(a_i·b_i, shift), exact, clamped to ±2^62 |
-| `iqerr8w(e, a, seed, ctr)` | ints (int8) | int8 weight-gradient errors, one scale per call (above) |
 | `iupd_embed(M, dE, rate, seed, ctr)` | int | placeholder embedding update in place; values changed |
 | `iupd_gain(g, dg, step)` | int | placeholder gain update in place; gains changed |
 | `iupd_scale(L, dot, step)` | int | placeholder scale update in place; the new scale |
+| `iembed_get(M)`, `iembed_put(M, q, e)`, `iset_scale(L, v)` | | the builtin model (the master copy) and its embedding / scales |
 | `save_imodel(path, M)` | int | the model as a `load_imodel` .npz (uncompressed zip, CRC-32); arrays written |
+| `save_ragged(path, rows)` | | the trit-update states (a list of ints as one .npy) |
+| `isat_count()` | int | saturations counted by queued GPU kernels since the last call |
 
-The interpreter's `trit_update*` now also drop the dense-weight cache of `ibitlinear_seq`
-(tern/trainops.py `set_dense`), so a forward after an update sees the new trits.
+`idot(a, b, shift)` (Σ rshr(a_i·b_i, shift), exact, clamped to ±2^62) stays a builtin for other programs; the
+trainer's dots are tensor sums (`int_tensor.idot`, `dot_into`, on the GPU `tgpu_idot`).
 
 ## Checks
 
 **Bit-exactness** (`uv run python -m phase2.check_train_int exact --steps 5 --batch 4 [--err-dw 1]
-[--threads 1,2,4,10]`): a micro model (vocab 8192, dim 64, 2 layers, 4 heads, ffn 176), B × T =
+[--threads 1,2,4,10] [--devices cpu,gpu,auto]`): a micro model (vocab 8192, dim 64, 2 layers, 4 heads, ffn 176), B × T =
 4 × 32 windows of TinyStories, 5 steps + evaluation: the reference, the interpreter and the
 compiled program print identical per-step lines (loss sum, flips, saturations, changed
 parameters) and validation losses, save identical models (all 71 arrays: trits, embedding,
 gains, scales, tables) and identical trit-update states (accumulators, t, flips, rms, K, S of all
 14 BitLinears) — for int8 and for ternary weight-gradient errors, and for compiled runs at
-`TERN_THREADS` = 1, 2, 4, 10 (multicore kernels). `tests/test_train_int.py` repeats this on a
-synthetic stream (vocab 40) and checks that the loss falls over 30 steps.
+`TERN_THREADS` = 1, 2, 4, 10 (multicore kernels) and `TERN_DEVICE` = cpu, gpu, auto (docs/gpu_training.md).
+`tests/test_train_int_tensor.py` repeats this on a synthetic stream (vocab 40); `tests/test_train_int.py` checks
+that the loss falls over 30 steps.
 
 **Learning** (smoke preset: vocab 8192, dim 128, 2 layers, 4 heads, ffn 352; TinyStories; B × T =
 8 × 128, 600 steps = 0.6M tokens, warmup 60, cosine; validation = the first 32 windows of 128 tokens
 of valid.bin; every run uses the same batches, from the LCG starts).
 
-Integer runs use the compiled `examples/train_int.tern` with int8 dW errors:
+Integer runs use the compiled trainer with int8 dW errors (these results were measured with the builtin
+trainer, examples/train_int.tern, which computed the same integers):
 
     uv run python -m phase2.check_train_int train --steps 600 --batch 8 --seq 128 --warmup 60 \
         --eval-every 50 --eval-windows 32 [--params 1] [--lr N] [--nolag 0] [--clip 0] \

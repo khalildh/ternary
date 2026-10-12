@@ -138,6 +138,65 @@ Environment: `TERN_PARALLEL=seq` runs every parallel loop sequentially on one th
 
 `examples/parallel_train.tern` is a small integer training run written only with parallel loops, reductions and called functions: a ternary layer learns a hidden ternary teacher (GPU matvec via a called `neuron()` holding a nested `parallel sum`, an integer squared-error `parallel sum`, a per-weight gradient as a batch reduction nested in a `gpu parallel for`, a `parallel max` for scaling, and a stochastic ternary update drawing from a counter-based hash PRNG written in tern). The interpreter, `TERN_PARALLEL=seq`, `TERN_PARALLEL=cpu` and the GPU print the same losses and checksum (`-1243911632318380915`); `tests/test_parallel2.py` checks it.
 
+### GPU kernels: `gpu kernel` / `gpu fn`
+
+Typed GPU code for the kernels `gpu parallel for` can't express (threadgroup memory, barriers,
+simdgroup reductions and shuffles, atomics, the 8 × 8 simdgroup matrix units, fixed-width integers
+that wrap like C's); language reference: docs/LANGUAGE.md §32. Three modules, shared by the
+interpreter, the compiler and the ahead-of-time generator:
+
+- `tern/gpuk.py`: the checker. Every expression gets one fixed-width type (no implicit conversions;
+  a literal takes the other operand's type and must fit), `let` / `=` keep types, the builtins are
+  typed per argument. Records the types per node, the arrays declared (`shared` / `local` / `mats`),
+  the device buffers each kernel writes (const in Metal otherwise), the call graph (no recursion) and
+  whether a kernel uses simdgroup operations (then its threadgroup size must be a multiple of 32).
+- `tern/gpuk_sim.py`: the reference semantics. Python source is generated per gpu function and run
+  with every thread of the launch in lockstep: a value is a numpy array over the N threads in its
+  type's dtype (numpy's fixed-width arithmetic wraps like Metal's), control flow is masks (an `if`
+  runs both branches under complementary masks, a loop runs until no thread is active, `break` /
+  `continue` / `return` clear lanes from the mask), a gpu fn call passes the caller's mask.
+  Threadgroup memory is a (groups × n) array, simdgroup matrices (simdgroups × 8 × 8) float64 arrays
+  of integers. The lockstep order is one valid schedule; what would make the GPU's result depend on
+  the schedule is checked instead: every threadgroup / device array keeps, per element, the thread
+  that wrote it and the thread(s) that read it since the last barrier (device: in the launch), so a
+  read of another thread's write, or a write over another thread's read or write, is a "race"
+  error; a barrier must be reached by all threads of its threadgroup; 64-bit simdgroup reductions
+  and every shuffle need their lanes active; matrix operations need the whole simdgroup and uniform
+  operands; `mat_mma` checks Σ|a b| + |c| ≤ 2^24 per element (then any summation order is exact);
+  float → int conversions must be in range; threadgroup memory must be written before it is read.
+- `tern/gpuk_msl.py`: Metal. Signed `+ - *` go through the unsigned type (`as_type`), so they wrap and
+  the Metal compiler can't assume no overflow; shift amounts are masked; `floordiv` / `floormod` /
+  `quot` / `rem` use one hardware division plus a fix-up and give 0 for a zero divisor; every call is
+  hoisted into a temporary in evaluation order (so `select` and `&` evaluate both sides, and a
+  simdgroup operation runs with the same active lanes as in the simulation); 64-bit simdgroup
+  reductions and shuffles are butterflies of 32-bit shuffles; `#pragma METAL fp math_mode(safe)` and
+  `fp contract(off)` keep float32 operations IEEE-rounded and unfused, like numpy's. Kernel interface:
+  buffers get indices in parameter order; each run of consecutive scalar parameters is one `constant`
+  struct of C layout at the index of its first scalar; thread positions come in as attributes and go
+  to gpu fns as a `tern_ids` struct.
+
+Compiled programs: `launch(k, groups, args...)` evaluates its arguments onto the stack and calls
+`rt_gpuk_launch` (tern/rt_gpu_lang.m) with the program's MSL (its kernels prefixed `tk_` to stay clear
+of Metal's names), the kernel's name and a signature string (`name;tx,ty,tz;b:x;sI:n;...`). The runtime
+checks contiguity and scalar ranges (the interpreter's messages), compiles the library once per
+process (safe math), binds tensors in place (the heap windows of `rt_metal_heap_view`), packs scalar
+runs with `setBytes`, dispatches the threadgroups, waits, and bumps each buffer tensor's version (so
+cached packed copies of a tensor a kernel wrote are rebuilt). A GPU batch in progress is synced first.
+
+Ahead of time: `uv run python -m tern.gpuk_msl file.tern -o file.metal` (a file holding only gpu
+kernels and fns). The runtime's own kernels are built this way and checked in: `tern/gpu/*.tern` →
+`tern/metal/*_tern.metal`: iops (the GPU batch kernels: norms, RoPE, elementwise ops, idot, the trit update;
+rt_gpu_batch.m), imma (every matrix-unit kernel: the BitLinear forward and its fused epilogues, dx, dW, the
+error quantizers), ihead (head logits, loss, backward), iattn (attention), tmm (tensor `@`), igemm (int64
+GEMM fallbacks; all rt_metal.m). They keep the hand-written kernels' names and bindings, so the host code
+is unchanged; `TERN_GPU_KERNELS=metal` selects the hand-written originals, `=tern` the tern ones
+everywhere (default: all but ihead). Tests: tests/test_gpu_kernels.py (every operation on edge values,
+interpreter == Metal; the undefined-behavior errors; the static rules in both implementations),
+tests/test_gpu_{iops,imma,ihead,iattn,tmm,igemm}.py (each runtime kernel launched directly: interpreter ==
+Metal == the CPU builtins / tensor ops, and the generated .metal files up to date),
+tests/test_gpu_training.py and tests/test_tensor_gpu.py (through the runtime: tern == hand-written == CPU).
+Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
+
 ## Modules and imports
 
 ```
@@ -319,15 +378,46 @@ The spec is `tern/intref.py` (numpy); the interpreter's builtins (`tern/intops.p
 
 ### Batched, for training
 
-`examples/train_forward_int.tern` runs B sequences of T tokens through the model at once (sequence tensors are flat `ints` of B·T rows) and keeps the activation tape for the backward pass, then the integer cross-entropy and its gradient p − onehot: `iembed_seq`, `inorm_seq` (→ `{q, a, rms}` per row), `ibitlinear_seq` (multi-core), `irope_seq`, `iattend_seq` (causal, → `{out, mx, sum}`), `iattn_probs` (recomputes the probabilities from the tape), `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `save_ragged`. Spec `tern/intref_train.py`, interpreter `tern/intops_train.py`, compiled `tern/rt_int_train.c`; tape layout, formats and memory: `docs/integer_training.md`. `uv run python -m phase0.check_train_forward_int` checks intref_train == interpreter == compiled on the 91M model, batched == token-by-token decode logits, and times batch shapes.
+`examples/train_forward_int_tensor.tern` runs B sequences of T tokens through the model at once with tensor ops
+(`examples/int_tensor.tern`, below: "Tensors") and keeps the activation tape for the backward pass, then the
+integer cross-entropy and its gradient p − onehot; it saves the tape with `save_ragged`. Spec
+`tern/intref_train.py`; tape layout, formats and memory: `docs/integer_training.md`. `uv run python -m
+phase0.check_train_forward_int` checks intref_train == interpreter == compiled on the 91M model, batched ==
+token-by-token decode logits, and times batch shapes. (The batched builtins `iembed_seq`, `inorm_seq`,
+`ibitlinear_seq`, ... that did this before are retired: "Retiring builtins" below.)
 
 ### Training loop (float-free)
 
-`examples/train_int.tern` trains the integer model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary errors for every BitLinear's weight gradient and the integer trit update, the integer SR rule (`param_update`, docs/integer_params.md) for embedding / gains / scales (or the earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so `examples/forward_int.tern` generates from it. New builtins: `load_u16`, `u16_len`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec `tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
+`examples/train_int_tensor.tern` (the trainer: `examples/int_tensor_trainer.tern`, `train()`) trains the integer
+model end to end with integers only: batched forward + tape, integer backward, int8 (default) or ternary
+errors for every BitLinear's weight gradient and the integer trit update (`examples/trit_update.tern`), the
+integer SR rule (`examples/int_params.tern`, docs/integer_params.md) for embedding / gains / scales (or the
+earlier sign-SGD placeholder), evaluation and a `load_imodel` checkpoint (`save_imodel`), so
+`examples/forward_int.tern` generates from it. The forward and backward are tensor ops (`examples/int_tensor.tern`)
+with GPU entry points (`tgpu_*`, tern/rt_tensor_gpu.c); builtins it still uses: `load_u16`, `u16_len`,
+`iupd_embed`, `iupd_gain`, `iupd_scale` (the placeholder rule), `save_imodel`, `iembed_get`, `iembed_put`,
+`iset_scale`, `save_ragged`, `isat_count` (`tern/intops_step.py`, `tern/rt_int_step.c`). Spec
+`tern/intref_trainstep.py`, init `tern/intref_init.py`; checks, runs and the MLX comparison: `uv run python -m
+phase2.check_train_int {exact,train,mlx,generate}`; details and results: `docs/integer_trainer.md`.
 
 ### GPU batches: a training step in a few submissions
 
-`gpu_batch_begin()` / `gpu_batch_end()` (`tern/rt_gpu_batch.m`, docs/gpu_training.md "Batches") queue the trainer's builtins into shared command buffers instead of running them one by one. Each batch-aware builtin (the C side: `tern/rt_batch.h`) checks `rt_batch_on()`, allocates its results, opens an op (`rt_batch_op`: a status slot of 8 words and the call site's return addresses, plus the flag bit → CPU message pairs in the CPU's order of checks) and encodes its kernels: the ones in `tern/metal/iops.metal` (norms, RoPE, elementwise ops, 128-bit `idot` sums, the trit update, range checks) or the existing entry points of `tern/rt_metal.m`, which take the batch's command buffer (`cb_new`) and one shared compute encoder (concurrent dispatch, a buffer barrier before every dispatch) and bind the op's slot for their flags and saturation counts. Every 8 ops the command buffer is committed without waiting, so the GPU starts while the CPU encodes the rest. `rt_batch_sync()` (called by every other builtin of the trainer runtimes, by `rt_error` through `rt_error_hook`, and when the status table or 1 GB of queued results fill up) commits, waits, reports the first flagged op's error at its call site (`rt_error_traced`), adds the saturation counts and runs the deferred CPU work (the trit update's EMA and flip counts). Objects the queued kernels use are GC roots until then (`rt_gc_extra_roots`), and views of memory outside the heap are reused per range within a batch so Metal orders their users. `TERN_GPU_BATCH_PROF=1` runs one op per command buffer and prints the GPU time per builtin at exit.
+`gpu_batch_begin()` / `gpu_batch_end()` (`tern/rt_gpu_batch.m`, docs/gpu_training.md "Batches") queue the
+trainer's GPU work into shared command buffers instead of running it call by call. Each batch-aware entry (the
+`tgpu_*` of tern/rt_tensor_gpu.c; the C side: `tern/rt_batch.h`) checks `rt_batch_on()`, allocates its results,
+opens an op (`rt_batch_op`: a status slot of 8 words and the call site's return addresses, plus the flag bit →
+message pairs) and encodes its kernels: the ones in `tern/metal/iops.metal` (norms, RoPE, elementwise ops, 128-bit
+`idot` sums, the trit update, range checks) or the entry points of `tern/rt_metal.m`, which take the batch's
+command buffer (`cb_new`) and one shared compute encoder (concurrent dispatch, a buffer barrier before every
+dispatch) and bind the op's slot for their flags and saturation counts. The first command buffer of a batch is
+committed after 2 ops and later ones every 8, without waiting, so the GPU starts while the CPU encodes the rest.
+`rt_batch_sync()` (called by the trainer runtimes' other builtins, by a tensor op that touches data the batch
+writes, by `rt_error` through `rt_error_hook`, and when the status table or 1 GB of queued results fill up)
+commits, waits, reports the first flagged op's error at its call site (`rt_error_traced`), adds the saturation
+counts to `isat_count` and runs the deferred CPU work (the trit update's statistics and flip counts). Objects the
+queued kernels use are GC roots until then (`rt_gc_extra_roots`), and views of memory outside the heap are
+reused per range within a batch so Metal orders their users. `TERN_GPU_BATCH_PROF=1` runs one op per command
+buffer and prints the GPU time per entry at exit.
 
 ## Tensors: `tensor[dtype, rank]`
 
@@ -349,7 +439,7 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   per operation and would move onto traits (`Add`, `MatMul` ...) as they are, with the dtype as an
   associated type.
 - **Dtypes and Q formats.** trit (one int8 per element; packed (p, n) / T-MAC layouts are built
-  only for the kernels and cached), int8 / int16 / int32 saturating, int64 wrapping, qN (N = 1..31,
+  only for the kernels and cached), ptrit (trits stored in the T-MAC kernel layout itself: stage C below), int8 / int16 / int32 saturating, int64 wrapping, qN (N = 1..31,
   int32 storage, value raw / 2^N; a separate dtype per N rather than an int dtype with a scale
   annotation, so `q * q` rescales by itself and mixing Q formats is a type error), float32 / float64.
   Integers are computed in int64 (or __int128 for division) and saturated / wrapped when stored.
@@ -424,6 +514,59 @@ of a builtin per model step. Files: `tern/tensor.py` (interpreter, the reference
   generated code then runs the same ops one by one from the stacked leaves, each call labelled
   with its own operator's position, so the error (or the empty result) is exactly the unfused
   one. `TERN_FUSE=0` at compile time disables fusion.
+- **Fused blocks** (`fused { ... }`, LANGUAGE.md §31; `TensorGen.fused_block`, `rt_t_fused_multi`). The parser
+  makes the block a `P.Block(fused=True)` of lets, `assign` calls and a final value; the checker and the
+  interpreter treat it as an ordinary block expression (that is the semantics). The compiler plans it in two
+  phases: (1) which lets are fused (an elementwise tensor value, or a rand32, that nothing outside a fused
+  context reads; a let read by a leaf, e.g. `shape(u)` or `u @ x`, or not read at all, is computed as an
+  ordinary let), iterated to a fixed point, then the program built statement by statement (`FuseBuild`:
+  shared let values memoized by node, so computed once; constant scalars deduplicated), with the outputs:
+  final-tuple items that are elementwise expressions (FO_NEW), `assign(dst, v)` (FO_STORE into the leaf dst,
+  with `mark` = the number of instructions before it), `tsum` / `tmax` / `tmin` (and `tsum(cast(x,
+  "int128"))`) of elementwise expressions (FO_RED; outer reductions run after the pass on the small result);
+  other items are compiled after the pass, reading the outputs through `CodeGen.preval`. (2) Code: the
+  statements in order (ordinary lets bound, each fused statement's leaves evaluated and pushed), one call
+  `rt_t_fused_multi(prog, sp, outs)`, and the fallback: the instructions op by op with each store at its
+  mark (`rt_t_assign`), every op and store at its own source position. A block that cannot be one pass
+  (an `assign` of a scalar, a leaf after an `assign` that reads elements, more than 64 inputs + ops) is
+  compiled as an ordinary block. The runtime checks one iteration shape for all outputs (a store's
+  destination must have it), and that a store's destination shares no buffer with an input unless it is the
+  same view read only before the store's mark (and then the program has no op that can fail part way:
+  division, isqrt, iexp, float casts, shifts by a non-scalar), else 0 and the fallback. Work items are the
+  usual fixed 16K-element chunks; an integer reduction (exact: wrapping int64 / int128 sums, max, min) of a
+  row split over items keeps each item's piece of the row it begins mid-row in `fz_part_t`, combined in item
+  order afterwards (so a long rank-1 `tsum` uses every thread); float reductions use whole-row items
+  (`fz_needs_rows`, also the hook for stores that must not split a row). On the GPU a block is one kernel writing every output (stores through their strides;
+  `rt_t_gpu_fused` takes the output table). With integer reductions (also a plain `tsum` / `tmax` / `tmin` of
+  a chain) the kernel is dispatched as threadgroups of TG (a power of two, 32..256, from the row length)
+  threads, each threadgroup one tile of TG x V (V <= 16) elements of one row, thread t taking its elements t,
+  t + TG, ... (coalesced); each thread folds its values per reduction (int64 wrapping sums, max, min, the int128
+  sum as a lo / hi pair with carries), a tree over the threadgroup in threadgroup memory combines them, and
+  one partial per (row, tile) goes to a buffer that the host folds per row in tile order: exact integer
+  arithmetic, so the order does not matter and the bits are the CPU's. At most 6 accumulator words (int128: 2)
+  per kernel; float reductions stay on the CPU. An element that fails (a negative shift, iexp of a positive
+  value) skips the rest of its body (`continue`: every thread must reach the barriers) and sets the error flag:
+  the CPU path then runs the pass and reports it.
+- **int32 lanes** (`fz_plan`, `fz_exact`, `fz_op32`). The scratch rows are int64 for integers, so NEON processes
+  2 lanes per instruction, and has no 64 x 64 multiply. When a pass is planned, every integer slot gets a value
+  range: an input its dtype's (trit [-1, 1], int8 ..., int64 any, rand32 [0, 2^32)), a scalar input its value; an
+  instruction the interval of its exact result from its operands' (`fz_exact`: + - * min max abs where clamp,
+  shifts by a scalar, casts, comparisons [0, 1], ...), then its dtype's saturation (narrow) or wrap (int64: any). A
+  slot whose range fits int32 is held in an int32 row (`lane`); an instruction whose operands are lanes and whose
+  exact result fits int32 runs on them (`fz_op32`: plain int32 arithmetic that provably does not overflow, then
+  the narrow dtype's clamp: the same integers as the int64 path), others run on int64 rows (`fz_op64`, the former
+  loop), widening lane operands and narrowing a lane result; inputs are gathered straight into int32
+  (`gather_i32`) and lane results stored from int32 (`store_i32`). So `cast(clamp(rshr(cast(a, "int32") * 300 +
+  b, 4), -100, 100), "int8")` on int8 / int16 data runs entirely in int32, while `cast(x, "int64") * K` with an
+  int64 gradient stays in int64 until a clamp brings it back into int32. `TERN_LANES=0` at run time turns it
+  off (to compare). Measured (2048 x 2048, one thread, load 12-20, best of 9): an int8 / int16 chain of 5 ops
+  3.7 ms vs 15 ms, an int32 where-chain 6.4 vs 17 ms, a trit-update-like block (two outputs + a count) 11 vs 27
+  ms. Tests: tests/test_tensor_lanes.py (random chains over every integer dtype at its extremes, with lanes ==
+  without == unfused == interpreted).
+- **rand32 in fused passes**: a rand32 leaf is `rt_t_rand_lazy` (a header of dtype `D_RAND`: rand32's shape,
+  element strides, no data, the key in its `tbuf_t`), gathered as lowbias32(index + key) with the index from its
+  own strides (so it broadcasts like any input), on the GPU likewise; the fallback materializes it
+  (`rt_t_rand_mat`). A chain with a rand32 and one op is fused (`rshr(rand32(..), 16) + x`).
 - **GPU.** With `TERN_DEVICE=gpu` (≥ `TERN_GPU_FUSED_MIN` = 4096 elements) or `auto` a fused
   program of integer dtypes without division runs on Metal (`rt_gpu_lang.m` `rt_t_gpu_fused`): MSL
   generated from the program at first use (cached; `long` arithmetic with the same saturation /
@@ -490,7 +633,7 @@ cpu,gpu,auto] [--err-dw 1]`, `tests/test_train_int_tensor.py`): the same log, al
 all 28 trit-update state arrays as the reference, interpreted and compiled, for every thread count
 and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept**:
 `trit_update` / `trit_update_fused` / `train_state` (packed 2-trit accumulators and a u128 normalizer
-in an opaque state, with a NEON kernel), which takes the tensor gradients as `ints` (`to_ints`). The
+in an opaque state, with a NEON kernel; tern code since stage C), which took the tensor gradients as `ints` (`to_ints`). The
 integer SR parameter rule (formerly the builtins `param_update` / `pstate`) is tensor code,
 `examples/int_params.tern`: its per-row and per-tensor normalizers (exact sums of squares, a Q8 mean
 square up to 2^70 and its running mean, `isqrt(((r2 << 32) / c) << 8)`) are int128 tensors; the gains and
@@ -697,43 +840,231 @@ under load). That remaining gap is CPU work the builtins do in one C loop per ro
 SwiGLU backward, idot): the GPU norms / RoPE / element ops / idot that the gpu-step work adds will each be
 one more `tgpu_*` entry and one `if GPU` attempt in examples/int_tensor.tern.
 
-### Retiring builtins (stage B inventory)
+**Stage B: the tensor trainer in GPU batches.** The tensor trainer now runs each step's forward and backward
+(and each evaluation's forward) as one GPU batch (`gpu_batch_begin` / `gpu_batch_end`), as the builtin trainer did:
 
-If the tensor trainer is the only trainer, these builtins (C in `tern/rt_int_train.c`,
-`tern/rt_int_bwd.c`, `tern/rt_int_step.c`, `tern/rt_train.c`; interpreter twins in
-`tern/intops_train.py`, `tern/intops_bwd.py`, `tern/intops_fused.py`, `tern/intops_step.py`,
-`tern/trainops.py`) lose their trainer caller. The other users listed must move first (or keep them).
+- **Every `tgpu_*` entry is batch-aware** (tern/rt_tensor_gpu.c): in a batch it checks shapes, opens an op and
+  queues its kernels (the same as op by op), without routing by size (a batch always uses the GPU). New entries,
+  only inside a batch, for the iops.metal kernels of the builtin trainer's batches: `tgpu_norm` (RMSNorm + int8
+  quantization, → `{q, a, rms, q64}`), `tgpu_norm_bwd`, `tgpu_rope`, `tgpu_rope_bwd`, `tgpu_addc`, `tgpu_glu_bwd`
+  (SiLU, the product's backward and SiLU' in one op), `tgpu_idot` / `tgpu_idot16` (into an ints element),
+  `tgpu_sat32`, and `tgpu_trit_update` (examples/trit_update.tern's step on the ptrit storage and its
+  row-major accumulators: `queue` / `finish`; `tu_update` got a row-major layout flag). examples/int_tensor.tern
+  tries each first (`if GPU`), so outside batches nothing changes.
+- **Narrow results without conversions.** The kernels compute in int64; a narrow result (int8 q, int16 q / k / v
+  / gate / up, int32 residuals and gradients) is *pending* (`tbuf_t.wide`): it carries its int64 values, which the
+  entries read directly, and a tensor op that reads its elements narrows them on the CPU first (in the int64
+  buffer itself when the buffer is private). In the trainer nearly every such result (the whole tape) is only
+  read by later kernels, so nothing is converted; a queued narrowing kernel per result cost ~1.5 ms of GPU time
+  per smoke step.
+- **Tensor ops and batches.** A tensor op finishes an open batch only when queued work writes an element it reads
+  (the batch's results and in-place updates by address range, `rt_batch_writes`), or when it writes elements;
+  other CPU work runs while the GPU works (the trit update's int128 normalizer, for instance).
+- **Values a kernel cannot take.** Shapes are decided before queuing ("not done", after finishing the batch).
+  Values a queued kernel flags (a rescale multiplier scale · a ≥ 2^44, head units ≥ 2^24, a gradient beyond
+  int32 for the trit update) are a runtime error at the batch's end, where op by op the tensor ops compute them;
+  none occurs in the trainer's formats in practice (TERN_GPU_BATCH=0 runs op by op).
+- **Saturations** of queued kernels go to `isat_count()`; the trainer adds them to its own count.
+- **Memory.** The step's forward and backward are one function (`grads`), so the tape is garbage before the
+  parameter rule allocates: at 91M the heap stayed at ~15 GB instead of ~25 GB (the collector's target is twice
+  what it finds live, and fresh pages the GPU writes cost page faults).
+- Fixed with it: a batch op opened by a call whose kernels then did not take it (attention with head dims above
+  128) stayed open after the sync, so the next host function queued into a finished batch.
 
-| builtin (C / twin) | other users today |
+Bit-exact: `phase2.check_train_int exact` under cpu / gpu / auto, with `--err-dw 1`, 3–5 steps, interpreted and
+compiled (log, 71/71 model and 28/28 trit-state arrays); tests/test_train_int_tensor.py (also `TERN_GPU_BATCH=0`
+and `TERN_TGPU_SKIP=3` inside batches); tests/gpu_tensor_ops.tern (tests/test_gpu_training.py): a trainer-like
+layer forward and backward plus attention on given inputs, cpu == gpu op by op == gpu in one batch == auto ==
+the interpreter on 11 awkward shapes and edge values (saturations counted alike, saturated logits and the head
+backward's int64 fallback, head dot products beyond 2^24, every q·k pair 2^30, head dims 10–132).
+
+Speed (both trainers compiled, `auto`, alternated back to back on the shared M4 Pro; ms per step, medians with
+the runs in brackets; every run's log, model and trit states identical across the two trainers):
+
+| preset | load | builtin (batched) | tensor before batching | tensor batched |
+|---|---|---:|---:|---:|
+| smoke 8 × 128, 20 steps | 3.6 | 24.5 | 41.0 | — |
+| smoke 8 × 128 (pending results, lazy weights) | 4 | 20.5 | | 20.7 [20.3, 20.7, 21.4] |
+| smoke 8 × 128 (+ conditional syncs, GPU trit update) | 7.6 | 22.2 | | 21.7 (1 round) |
+| smoke 8 × 128 | 14–16 | 55.3 [66.1, 66.6, 55.3, 29.8, 30.0] | | **31.5** [80.5, 72.7, 30.1, 29.9, 31.5] |
+| smoke 16 × 256, 10 steps | 3.5–3.8 | 73.8 | 118.8 | — |
+| smoke 16 × 256 | 16–20 | 142.5 | | **132.1** |
+| 91M 16 × 256, 3 steps (s/step) | 3.4–4 | 2.68 | 2.70 | — |
+| 91M 16 × 256, 3 steps (s/step) | 12–20 | **3.88** | | 6.00 |
+
+At smoke sizes the batched tensor trainer is at parity with the builtin one (both are bound by the same GPU
+kernels: 13–14 ms of GPU work per 8 × 128 step, the head backward and the attention backward first) and ahead
+under load. At 91M it was still behind in the last full measurement (taken before the first step's trit
+updates moved to the GPU: that step's 14 CPU updates cost ~0.9 s of the 3-step average, and the int64
+buffers of the GPU results raised the step's page faults, `sys` time 6–18 s vs 2–9 s); the 91M comparison after
+that change could not be measured on the loaded machine (load 25–58). To do: re-measure 91M on a quiet machine.
+
+**Stage C: packed trits (`ptrit`) and the trit update in tern.** A `tensor[ptrit, 2]` is a trit matrix stored
+in the matmul kernels' own layout (LANGUAGE.md §31; `rt_tensor.c` "packed trits", `tensor.py`, `tensor_types.py`
+`PTRIT_AWARE`; tests/test_ptrit.py), and the integer trit update is tern code on it (`examples/trit_update.tern`),
+used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `train_state`.
+
+- **Layout: the kernel layout itself**, not a simple 2-bit / 5-per-byte format with a cached kernel copy. The
+  storage of a ptrit tensor *is* a `trits_t` (rt.c `trits_from`: byte `((r / 64) groups + c / 3) 64 + r % 64` =
+  13 + t0 + 3 t1 + 9 t2, 3 trits per byte, rows interleaved in blocks of 64, groups padded to 4), held in
+  `buf->pk`. Why: the weights change every training step (the update writes them in place), and every consumer
+  that matters reads that layout: the T-MAC matvec, the transposed walk (`matvec_t`), the Metal BitLinear kernels
+  and the trit update's NEON kernel. A separate simple layout would need its kernel copy rebuilt after every
+  update (a repack of every weight per step) and the two copies kept in sync by version checks; with one layout there is nothing to sync and `packed(w)` / `to_trits(p)`
+  share the storage with the builtins' `trits` values (the builtin model, `tgpu_*`, `save_imodel` see the tern
+  update at once). The cost moves to element access: an element is a base-3 digit of a byte (decode by
+  division / table, write by adding ±3^k), the layout is only for matrices (rank 1 = a row view of a 1-row
+  matrix), and the other operations read a decoded copy. Density: 8/3 = 2.67 bits per trit (5 per byte: 1.6);
+  memory is not the constraint (the int8 accumulators take 3x more).
+- **Views** are windows of the matrix: per axis a direction (matrix rows or columns, in `stride[0..1]`) and an
+  origin (the last two `stride` slots), so index, slice and transpose are views and `p[i][j] = v`, row assignment
+  and the new `assign(dst, src)` (any dtype: in-place write into a view) write through. **Every other operation**
+  gets the ptrit operand decoded into a fresh trit tensor first: the compiler inserts `rt_t_unpack` for each
+  ptrit argument of a call not in `PTRIT_AWARE` (fused passes read and write it in place, below); the interpreter's builtins do the
+  same (`tensor.unpk`), so results are `trit`, and no result aliases the packed storage in either. Decoding is
+  threaded by rows (the existing `trit_dec` loop) and the whole-matrix encode by rows (`pk_encode`).
+- **`@`** on a whole ptrit matrix or its transpose with int8 / trit vectors: below 32 vectors (64 for the
+  transposed products) the table-lookup kernels on the packed bytes (`rt_matmul` / `rt_matvec`: T-MAC NEON,
+  `rt_matvec_t`: the transposed walk, no transposed copy), on the GPU (`TERN_DEVICE=gpu`, `auto` from 2^27) the
+  Metal BitLinear kernels on the packed bytes; for larger batches on the CPU SDOT on a decoded copy, laid out so
+  the summed axis is contiguous (the matvec kernels build their tables per vector: at 1024 vectors SDOT is 3-4x
+  faster; at 1-16 vectors the kernels are 2-10x faster than decoding + SDOT, examples measured at 128-768 square).
+- **Accumulators: int8 tensors**, row-major, not packed. The update reads and rewrites every accumulator with
+  arithmetic each step (decay multiply, reset, stochastic rounding, clip), so a packed 2-trit format (two per
+  byte: 81 levels ≤ 256, or two ptrit planes) would add a decode and an encode pass per step to save 1 byte per
+  weight; the builtin's state was int8 too (in the kernel's block-column order: the tern state is in the logical
+  order, which is also what `acc_ints` reports). The state is a record `{acc: [tensor[int8, 2]], s: ints}`: the
+  step stores its new accumulator tensor into the list (no copy); `s` holds t, flips, rms, K, S, the seed, the
+  bias weight c and the running mean square r2.
+- **The 128-bit normalizer**: int128 tensors of one element (main's `int128` dtype, above): Σ G² is one fused
+  pass `tsum(cast(g * g, "int128"))` (G is range-checked first, so each G² < 2^62 is an int64), and the EMA,
+  the bias correction `floordiv(shl(r2, 32), c)`, rms = `isqrt` and the (K, S) search (S from the bit lengths,
+  then an exact int128 comparison) follow docs/integer_update.md exactly. (Before int128 reached main this was
+  base-2^16 digit lists in tern over two exact int64 sums: same results, same speed.) ~20 µs per step for all
+  14 tensors.
+- **Per weight: one pass** (a `fused` block, LANGUAGE.md §31): W (ptrit, decoded per element in the pass), the int8
+  accumulators A and G are read once; u = A (1 - γ) + floor(G K / 2^S) clamped to ±2^30, the new trits
+  `w - (gt(u, TH) - lt(u, -TH))` (trit saturation is the clip), the moved mask, the new levels
+  floor((u' + floor(r / 2^16)) / 2^16) clipped to ±4 (u' = 0 where the trit moved, r = rand32 computed in the pass:
+  the spec's formula; `floordiv` by 2^16 is a shift) are computed in registers, A and W are written in place (W
+  re-encoded into its packed bytes), and three side reductions come out of the same pass: max(G, -1 - G) per row
+  (the int32 range check), Σ G² per row in int128 and the flip count. **Why one pass is exact**: the normalizer
+  lags a step (docs/integer_update.md step 2): (K, S) come from the mean square through step t - 1, so this
+  step's Σ G² is only needed afterwards (folded into r2 for the next step) and can be summed while the update is
+  applied. Step 1 has no running estimate and folds its own statistics in first: a statistics pass (range check
+  and Σ G²), then the update pass: **two passes on step 1, one from step 2 on** (as the C kernel). The range check
+  moves after the update; a gradient outside int32 stops the program (`panic`), so the weights it wrote are never
+  seen. (The clamp at ±2^30 instead of int32: the builtin saturates the pressure and then u to int32; any |u| >= 2^30
+  is far beyond the threshold (level 2) and rounds to the clip (level 4), so trits and levels are the same; the
+  narrower clamp keeps every value after it within int32.) `update_fused` materializes G = τᵀ (s ⊙ x) with `@`
+  (the builtin computed it in tiles) and runs the same step. In a GPU batch the trainer queues the step on the GPU
+  instead (`queue` / `finish`, `tgpu_trit_update`: the same one-pass rule as a Metal kernel).
+- **ptrit in fused passes** (rt_tensor.c `pk_operand`, `gather_pk` / `scatter_pk`, `gather_pk8` / `scatter_pk8`):
+  a ptrit operand is a *virtual pointer* (r << 32 | c) with strides (dr << 32 | dc) per axis, so the engine's
+  iteration needs no special case; a leaf decodes the digits of a run (along a row: one byte per three columns,
+  64 bytes apart, a 4-byte table write per byte), a store re-encodes them (a whole byte at once where the run covers
+  its three trits, else digit by digit, read-modify-write). **Byte ownership**: three trits of one matrix row share
+  a byte, so a pass with a ptrit store hands out work items of whole iteration rows (fz_needs_rows); a store whose
+  iteration rows are matrix columns (a transposed view) would share bytes between rows and runs op by op instead.
+  Within an item one thread goes through each row in column order, so the bytes it rewrites are its own and the
+  result never depends on the thread count (the reductions are exact integer folds over fixed pieces).
+- **Native kernels for fused programs** (`tern/fzk.py`): the engine runs a fused program one op at a time over
+  scratch rows of 256 int64s (~0.25 ns per op and element); the update is ~25 ops, 5 inputs, 2 stores and 4
+  reductions, so even as one pass that was ~3.5 ns per weight on one thread. The compiler now also writes each
+  integer fused program as a C function (shipped in the assembly as comment lines, compiled once and cached:
+  `fzk_object`), called by the engine per run (`fz_seg_k`): a 4-lane loop (clang ext vectors; `vmull_s32` for
+  int32 × int32 → int64, which clang does not form by itself) plus a scalar tail, every op in registers with
+  the engine's arithmetic, value ranges tracked per slot (literal constants and dtype bounds) so ops whose exact
+  results fit 32 bits run in int32 lanes and saturations that cannot trigger are dropped; contiguous inputs
+  and outputs are read and written in place, others through the engine's gathers and stores; reductions fold
+  in the loop. tests/test_fzk.py checks random programs (every integer dtype, extremes, broadcasts, rand32,
+  ptrit, stores, reductions, odd lengths) against the interpreter and the generic engine (`TERN_FZK=0`).
+- **Bit-exact**: `phase2.check_train_int exact --prog tensor` under `TERN_THREADS` 1 / 4 × `TERN_DEVICE` cpu /
+  gpu / auto, with `--err-dw 1`, 3-12 steps (log, 71/71 model arrays, 28/28 trit states identical to the
+  reference, interpreted and compiled); tests/test_train_int_tensor.py; tests/test_ptrit.py: the tern update ==
+  `trit_update` / `trit_update_fused` step by step (flips, trits, accumulators, stats) at odd shapes, gradients
+  over the whole int32 range and a spike after small steps (saturating the pressure), interpreted, compiled with
+  1 and 8 threads and with fused chains on the GPU; the 30-step smoke runs below give the same log and state file
+  as before.
+
+- **Speed.** The trit update alone (scratch micro-benchmark: the smoke preset's 14 BitLinears, 60 steps, gradients
+  |G| < 2^16, the builtin timed without its `to_ints`; load 2-5, alternating, medians): C kernel `trit_update`
+  0.39 ms per step (10 threads) / 0.46 (1 thread); tern one pass 0.64 / 1.02 (**1.6x** / 2.2x); before (main: ~9
+  passes) 2.3-2.5 / 3.2. Steps of the work: one fused block (passes merged) 2.4 → 1.1 ms; work items sized by the
+  program's length (small many-op passes on several threads) → 0.78; native kernels with 4 lanes, SMULL and the
+  int32 levels → 0.64. What is left against the C kernel: per call ~25 µs of tern scalar work per tensor
+  (the int128 normalizer, the (K, S) search, `fits` checks; ~0.1 ms for 14 tensors), and in the pass the int64
+  pressure (G K, the variable shift, the clamp; the C kernel does those in 64 bits too) and the separate range
+  check and Σ G² (the C kernel sums G² in its own NEON loop). In the trainer (smoke 8 × 128, 30 steps,
+  `TERN_TPROF=1`, binaries of main and of this branch alternated, 5 rounds, every run's log, model and state
+  file equal):
+
+  | ms per step | load | main | one-pass update |
+  |---|---|---:|---:|
+  | step, cpu | 3-5 | 75.0 (73.1) | 68.9 (67.9) |
+  | trit update section, cpu | 3-5 | 2.36-2.46 | 0.81-0.88 |
+  | step, auto | 5 | 28.4 (28.2) | 28.0 (27.9) |
+  | trit update section, auto | 5 | 0.18-0.27 | 0.17-0.20 |
+
+  (cpu: the update section is the tern pass; the step also gains from the native kernels of the trainer's other
+  fused passes. auto: the trainer queues the update on the GPU in its batches, `tgpu_trit_update`, so the section
+  only queues it; the CPU pass is the cpu device's and the fallback.)
+
+**The model as tensors.** `examples/imodel_tensor.tern` loads the integer model (.npz of `load_imodel`) as plain
+tensors, BitLinear weights as ptrit (`load_tensor("m.npz#layers.0.q.codes", "ptrit", 2)`: packed once, then used
+by `@` as they are), and saves it through tern/std/npz.tern: the same 71 arrays as `save_imodel`
+(tests/test_ptrit.py; `of_builtin(M)` views a `load_imodel` model, sharing its trits). Compiled, saving the smoke
+model takes ~0.1 s; interpreted, ~70 s per million elements (npz.tern builds the bytes and the CRC one element
+at a time), so the trainer keeps `save_imodel` for now. The tensor trainer's model view already holds the packed
+weights themselves (`packed(L.w)`: no decode per refresh, the update writes them in place). What keeps the
+builtin model as the master copy: the fused GPU entries (`tgpu_bitlinear*`, `tgpu_bitlinear_bwd`) take a
+builtin BitLinear record (they would take `(ptrit, scale)`: the ptrit storage is the `trits_t` they read, so
+the C side is a field access); the parameter rule (examples/int_params.tern, tensor code now) still writes the
+gains and scales back into the builtin model (`iset_scale`, the gains' ints) and the trainer views them as
+tensors each step; and saving needs a native npz writer for tensors (e.g. `save_tensor("m.npz#name", t)`
+appending an entry, plus 0-d arrays for the scalars, which numpy 2 needs as such) to be fast in the interpreter.
+
+### Retiring builtins
+
+The tensor trainer is the trainer; the builtin trainer (examples/int_trainer.tern, train_int.tern) and the
+builtins only it, its kernel tests and its benchmarks used are deleted:
+
+| removed | what replaced it |
 |---|---|
-| `iembed_seq`, `inorm_seq`, `irope_seq`, `iattn_probs`, `ihead_seq`, `iloss_seq` (rt_int_train.c / intops_train.py) | examples/train_forward_int.tern + tests/test_int_train_forward.py (the builtin forward tape); `inorm_seq`, `ihead_seq`, `iloss_seq`: tests/gpu_head_loss.tern, gpu_train_ops.tern, gpu_fused.tern, gpu_mma.tern, examples/bench_head_loss.tern, bench_fused.tern, bench_mma.tern |
-| `ibitlinear_seq` (rt_int_train.c / intops_train.py) | train_forward_int.tern, tests/gpu_mma.tern, gpu_fused.tern, gpu_train_ops.tern, bench_mma.tern, bench_fused.tern; tern/tgpu.py (its interpreter reference) |
-| `ibitlinear_res`, `ibitlinear_glu`, `ibitlinear_bwd` (rt_int_train.c, rt_int_bwd.c / intops_fused.py) | tests/gpu_fused.tern, examples/bench_fused.tern; tern/tgpu.py (reference) |
-| `iattend_seq`, `iattn_bwd` | tests/gpu_attn.tern, examples/bench_gpu_attn.tern, bench_gpu_ops.tern, train_forward_int.tern; tern/tgpu.py (reference) |
-| `ihead_loss`, `ihead_bwd` | tests/gpu_head_loss.tern, gpu_train_ops.tern, examples/bench_head_loss.tern; tern/tgpu.py (reference); `ihead_bwd`: tests/test_int_backward.py |
-| `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iembed_bwd`, `iaddc`, `ice_bwd`, `isat_count` (rt_int_bwd.c / intops_bwd.py) | tests/test_int_backward.py (builtin == spec), examples/bench_gpu_ops.tern; `isat_count`: the gpu_*.tern tests and benches |
-| `iqerr8`, `iqerr3`, `ierr_rescale` (rt_int_bwd.c), `iqerr8w` (rt_int_step.c) | tests/test_int_backward.py, gpu_fused.tern, test_gpu_training.py, bench_fused.tern, bench_gpu_ops.tern; `iqerr8w`: phase2/grad_compare.py |
-| `iadd`, `imul`, `isilu` (rt_int.c / intops.py) | **stay**: the decode forward examples/forward_int.tern (generation, `check_train_int generate`, phase0 checks) and tests/test_int_forward.py |
-| `matvec_t`, `outer_acc8` (rt_train.c / trainops.py) | **stay** for the data-parallel step (tern/dp.py, rt_dp.c, tests/test_data_parallel.py), tests/test_train_kernels.py, test_multicore.py, tern/bench_train.py; GPU host halves `rt_matmul_t_gpu`, `rt_i8mm_gpu` keep tests/gpu_mma.tern |
-| examples/int_gpu.tern (the tern GPU loops: `qerr8`, `qerr8w`, `err_rescale`, `mul_bwd`, ...) | examples/bench_gpu_ops.tern, tests/test_gpu_training.py |
-| the trainer programs examples/int_trainer.tern, train_int.tern | examples/train_tiny_end_to_end.tern (calls `int_trainer.train`), phase2/check_train_int.py (`--prog builtin`, the default; `train`, `generate`), phase2/repro.py, tests/test_train_int.py, tests/test_train_int_tensor.py (reference via intref), examples/bench_fused.tern |
+| `iembed_seq`, `inorm_seq`, `ibitlinear_seq`, `irope_seq`, `iattend_seq`, `iattn_probs`, `ihead_seq`, `iloss_seq`, `ihead_loss` (tern/rt_int_train.c, 924 lines; tern/intops_train.py, 171) | the tensor ops of examples/int_tensor.tern and the `tgpu_*` entries; examples/train_forward_int.tern → train_forward_int_tensor.tern |
+| `ibitlinear_res`, `ibitlinear_glu`, `ibitlinear_bwd` (rt_int_train.c, rt_int_bwd.c; tern/intops_fused.py, 53) | `tgpu_bitlinear_res`, `tgpu_bitlinear_glu`, `tgpu_bitlinear_bwd` (the same kernels) |
+| `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd`, `iaddc`, `iqerr8`, `ierr_rescale`, `iqerr3` (tern/rt_int_bwd.c, 726 lines; tern/intops_bwd.py, 194) | examples/int_tensor.tern (`loss`, `head_bwd`, `scatter_add`, `norm_bwd`, `glu_bwd`, `rope_bwd`, `attn_bwd`, `addc`, `qerr8`, `err_rescale`, `qerr3`) and their `tgpu_*` entries |
+| `iqerr8w`, `isat_shr`, `idot_into` (tern/rt_int_step.c, tern/intops_step.py) | `qerr8w`, tensor clamps, `dot_into` / `tgpu_idot` |
+| the kernel tests tests/gpu_attn, gpu_head_loss, gpu_fused, gpu_train_ops, gpu_batch.tern; the benchmarks examples/bench_fused, bench_gpu_attn, bench_head_loss, bench_mma.tern | tests/gpu_tensor_ops.tern and tests/gpu_mma.tern on the `tgpu_*` entries (the same kernels); examples/bench_tgpu.tern |
 
-Stay because the tensor trainer still calls them: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,
-`iset_scale` (the builtin model is the master copy), `load_u16`, `u16_len`, `save_ragged`, `train_state`,
-`trit_update`, `trit_update_fused`, `acc_ints`, `train_stats` (the packed trit update), `iupd_embed`,
-`iupd_gain`, `iupd_scale` (the sign-SGD placeholder rule). No longer called by the tensor trainer:
-`pstate` / `param_update` (rt_int_params.c / intops_params.py; the rule is examples/int_params.tern) and
-`idot` / `isat_shr` (its clipping sums are int128 tensor sums); other users: examples/int_trainer.tern /
-train_int.tern (the builtin trainer), tests/test_int_params.py (builtin == reference), docs/gpu_training.md. Stay as GPU primitives: the rt_metal.m host
-functions `rt_tmm_gpu`, `rt_bl_res_gpu`, `rt_bl_glu_gpu`, `rt_bl_bwd_gpu`, `rt_iattn_gpu`, `rt_ihead_gpu`,
-`rt_head_bwd_gpu`, `rt_gemm_gpu`, `rt_gpu_route`, `rt_fuse_enabled` and their kernels (imma.metal,
-iattn.metal, ihead.metal), called by tern/rt_tensor_gpu.c; tensor `@` on the GPU (`tmm.metal`,
-`rt_matmul_gpu`); the fused-chain GPU path (rt_gpu_lang.m). Before deleting the builtins: tern/tgpu.py's
-interpreter references must call tern/intref_train.py / intref_bwd.py directly instead of the
-intops_* twins; the tests/gpu_*.tern kernel tests should test the `tgpu_*` entries (same kernels); the
-docs naming the builtins (docs/integer_training.md, integer_backward.md, integer_trainer.md,
-gpu_training.md, LANGUAGE.md §19) move to the tensor ops; the GPU-step agent's new primitives
-(norms, RoPE, element ops, idot, trit update) need `tgpu_*` entries too.
+In all ~2,100 lines of C and ~420 of Python. `save_ragged` and `isat_count` (now the counter of the GPU
+batches' saturations) moved to rt_int_step.c / intops_step.py; tern/tgpu.py computes its entries from the specs
+(tern/intref*.py) directly. The specs tern/intref*.py stay: they define every op and are what the tests compare
+against.
+
+What remains in C, and why:
+- **The GPU kernels and their host functions** (tern/metal/*.metal; rt_metal.m `rt_tmm_gpu`, `rt_bl_res_gpu`,
+  `rt_bl_glu_gpu`, `rt_bl_bwd_gpu`, `rt_iattn_gpu`, `rt_ihead_gpu`, `rt_head_bwd_gpu`, `rt_gemm_gpu`;
+  rt_gpu_batch.m `rt_bq_*`): the `tgpu_*` entries run them. tern-gpu-lang may port the iops kernels to tern behind
+  the same host interface.
+- **The trit update** builtins (`train_state`, `trit_update`, `trit_update_fused`, `trit_update_into`, `acc_ints`,
+  `train_stats`): the trainer uses examples/trit_update.tern (stage C), now one fused pass over the weights per
+  step on the CPU (two on step 1) at ~1.6x the NEON kernel's time (a speed gap no longer a reason to keep it); the
+  data-parallel step (tern/dp.py, rt_dp.c), examples/dp_train_layers.tern, tests/test_train_kernels.py,
+  test_multicore.py, test_data_parallel.py and tests/test_ptrit.py (its oracle) still use them: once dp moves to
+  the tern update, the C kernel (`update_col64`, `tu_*`) can go, keeping trainops.py (or intref_trainstep.py's
+  update) as the test oracle.
+- **The parameter rule** builtins (`pstate`, `param_update`): the trainer uses examples/int_params.tern;
+  tests/test_int_params.py checks them against the reference.
+- **Model I/O and the builtin model as master copy**: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,
+  `iset_scale`; data: `load_u16`, `u16_len`; `save_ragged`; the placeholder rule `iupd_embed`, `iupd_gain`,
+  `iupd_scale` (`--params 1`); `idot` (examples/trit_search.tern); `isat_count`.
+- **The decode forward** (rt_int.c / intops.py: `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`,
+  `ihead`, `iargmax`, ...): examples/forward_int.tern (generation, `check_train_int generate`, phase0 checks).
+- **`matvec_t`, `outer_acc8`** (rt_train.c / trainops.py): the data-parallel step, tests/test_train_kernels.py,
+  test_multicore.py, tests/gpu_mma.tern, tern/bench_train.py.
+- examples/int_gpu.tern (the tern GPU loops) stays as a `gpu parallel for` example, compared with the tensor ops
+  by examples/bench_gpu_ops.tern (tests/test_gpu_training.py).
 
 ## Storage: 5 trits per byte (`.t5`)
 

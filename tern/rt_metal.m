@@ -65,6 +65,26 @@ static const char tmm_source[] = {
 static const char mma_source[] = {
 #embed "metal/imma.metal"
     , 0};
+// the matrix-unit kernels written in tern (tern/gpu/imma.tern, compiled by tern/gpuk_msl.py)
+static const char mma_tern_source[] = {
+#embed "metal/imma_tern.metal"
+    , 0};
+// the head kernels written in tern (tern/gpu/ihead.tern)
+static const char head_tern_source[] = {
+#embed "metal/ihead_tern.metal"
+    , 0};
+// the attention kernels written in tern (tern/gpu/iattn.tern)
+static const char attn_tern_source[] = {
+#embed "metal/iattn_tern.metal"
+    , 0};
+// the tensor @ kernels written in tern (tern/gpu/tmm.tern)
+static const char tmm_tern_source[] = {
+#embed "metal/tmm_tern.metal"
+    , 0};
+// the integer GEMM kernels written in tern (tern/gpu/igemm.tern)
+static const char gemm_tern_source[] = {
+#embed "metal/igemm_tern.metal"
+    , 0};
 static const char twsum_source[] = {
 #embed "metal/twsum.metal"
     , 0};
@@ -186,6 +206,21 @@ static int metal_ready(void) {
         gemm_pso[3] = pipeline(glib, "gemm_s");
         gemm_pso[4] = pipeline(glib, "gemm_s_b8_g");
         gemm_pso[5] = pipeline(glib, "gemm_s_g");
+        const char *gwhich = getenv("TERN_GPU_KERNELS");
+        if (!(gwhich && !strcmp(gwhich, "metal"))) {  // the same kernels written in tern (tern/gpu/igemm.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:gemm_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/igemm_tern.metal");
+            }
+            static const char *gnames[6] = {"gemm_i8", "gemm_i8_b8", "gemm_s_b8", "gemm_s", "gemm_s_b8_g", "gemm_s_g"};
+            for (int k = 0; k < 6; k++) gemm_pso[k] = pipeline(tl, gnames[k]);
+            if (metal_log) fprintf(stderr, "tern: the integer GEMM kernels from tern/gpu/igemm.tern\n");
+        }
         id<MTLLibrary> alib = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_source]
                                                    options:opts
                                                      error:&err];
@@ -197,6 +232,23 @@ static int metal_ready(void) {
             static const char *names[2][3] = {{"attn_fwd_64", "attn_rows_64", "attn_cols_64"},
                                               {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
             for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(alib, names[i][k]);
+        }
+        const char *awhich = getenv("TERN_GPU_KERNELS");
+        if (!(awhich && !strcmp(awhich, "metal"))) {  // the same kernels written in tern (tern/gpu/iattn.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:attn_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/iattn_tern.metal");
+            }
+            static const char *tnames[2][3] = {{"attn_fwd_64", "attn_rows_64", "attn_cols_64"},
+                                               {"attn_fwd_128", "attn_rows_128", "attn_cols_128"}};
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 3; k++) attn_pso[i][k] = pipeline(tl, tnames[i][k]);
+            if (metal_log) fprintf(stderr, "tern: the attention kernels from tern/gpu/iattn.tern\n");
         }
         id<MTLLibrary> hlib = [device newLibraryWithSource:[NSString stringWithUTF8String:head_source]
                                                    options:opts
@@ -211,6 +263,24 @@ static int metal_ready(void) {
         head_pso[3] = pipeline(hlib, "head_bwd_b8");
         head_pso[4] = pipeline(hlib, "head_bwd_b64");
         head_pso[5] = pipeline(hlib, "head_sum");
+        const char *hwhich = getenv("TERN_GPU_KERNELS");
+        // the same kernels written in tern (tern/gpu/ihead.tern): with TERN_GPU_KERNELS=tern only, for now (the
+        // head backward is ~10% slower than the hand-written one: docs/gpu_training.md "Kernels written in tern")
+        if (hwhich && !strcmp(hwhich, "tern")) {
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:head_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/ihead_tern.metal");
+            }
+            static const char *hnames[6] = {"head_logits_i32", "head_logits_i64", "head_loss", "head_bwd_b8",
+                                            "head_bwd_b64", "head_sum"};
+            for (int k = 0; k < 6; k++) head_pso[k] = pipeline(tl, hnames[k]);
+            if (metal_log) fprintf(stderr, "tern: the head kernels from tern/gpu/ihead.tern\n");
+        }
         id<MTLLibrary> tlib = [device newLibraryWithSource:[NSString stringWithUTF8String:tmm_source]
                                                    options:opts
                                                      error:&err];
@@ -223,6 +293,21 @@ static int metal_ready(void) {
         tmm_pso[2] = pipeline(tlib, "tmm_64_8");
         tmm_pso[3] = pipeline(tlib, "tmm_64_64");
         tmm_pso[4] = pipeline(tlib, "tmm_sum");
+        const char *mwhich = getenv("TERN_GPU_KERNELS");
+        if (!(mwhich && !strcmp(mwhich, "metal"))) {  // the same kernels written in tern (tern/gpu/tmm.tern)
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:tmm_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/tmm_tern.metal");
+            }
+            static const char *mnames[5] = {"tmm_8_8", "tmm_8_64", "tmm_64_8", "tmm_64_64", "tmm_sum"};
+            for (int k = 0; k < 5; k++) tmm_pso[k] = pipeline(tl, mnames[k]);
+            if (metal_log) fprintf(stderr, "tern: the tensor @ kernels from tern/gpu/tmm.tern\n");
+        }
         id<MTLLibrary> mlib = [device newLibraryWithSource:[NSString stringWithUTF8String:mma_source]
                                                    options:opts
                                                      error:&err];
@@ -234,6 +319,22 @@ static int metal_ready(void) {
                                             "mma_part_km", "mma_sum", "mma_rs_res", "mma_rs_glu", "mma_er",
                                             "qe_rows", "qe_global", "qe_quant"};
         for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(mlib, mma_names[i]);
+        // the same kernels written in tern (tern/gpu/imma.tern): the default;
+        // TERN_GPU_KERNELS=metal keeps the hand-written ones (same names, bindings and bits)
+        const char *which = getenv("TERN_GPU_KERNELS");
+        if (!(which && !strcmp(which, "metal"))) {
+            MTLCompileOptions *topts = [MTLCompileOptions new];
+            topts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> tl = [device newLibraryWithSource:[NSString stringWithUTF8String:mma_tern_source]
+                                                     options:topts
+                                                       error:&err];
+            if (!tl) {
+                fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+                rt_error("metal: cannot compile tern/metal/imma_tern.metal");
+            }
+            for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(tl, mma_names[i]);
+            if (metal_log) fprintf(stderr, "tern: the matrix-unit kernels from tern/gpu/imma.tern\n");
+        }
         id<MTLLibrary> wlib = [device newLibraryWithSource:[NSString stringWithUTF8String:twsum_source]
                                                    options:opts
                                                      error:&err];
@@ -785,7 +886,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         int64_t t1 = now_ns();
         [cb commit];
         rt_metal_wait(cb);
-        const char *what = bwd ? "iattn_bwd" : "iattend_seq";
+        const char *what = bwd ? "attn_bwd" : "attend";
         if (cb.status != MTLCommandBufferStatusCompleted) {
             snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
             rt_error(errbuf);
@@ -864,7 +965,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)N, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             enc_done(enc);
         }
-        run(cb, logits ? "ihead_seq" : "ihead_loss", t0);
+        run(cb, logits ? "head_logits" : "head_loss", t0);
     }
     return 1;
 }
@@ -936,7 +1037,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
             }
         }
         if (batched(cb)) return 0;
-        run(cb, "ihead_bwd", t0);
+        run(cb, "head_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }
 }
@@ -1141,7 +1242,7 @@ static int mma_prepare(int64_t a_halfs, int64_t b_halfs) {
     return 1;
 }
 
-// The BitLinear forward's rescale (tern/rt_int_train.c rescale_rows): y = clamp(rshr(acc scale a[t],
+// The BitLinear forward's rescale (examples/int_tensor.tern bitlinear16 / residual): y = clamp(rshr(acc scale a[t],
 // shift), lo, hi); |acc| >= 2^19 sets flag bit 1.
 typedef struct { const int64_t *a; int64_t scale, shift, lo, hi; } rt_mma_rescale;
 
@@ -1167,7 +1268,7 @@ int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo,
                         (uint32_t)(Kp / MMA_BK), rs ? (uint32_t)rs->shift : 0, (uint64_t)N, 0,
                         rs ? rs->scale : 0, rs ? rs->lo : 0, rs ? rs->hi : 0};
         enc_mma(cb, rs ? MMA_RS : MMA_I64, &p, 1, yb, yo, ub, uo);
-        return (int)mma_run(cb, rs ? "ibitlinear_seq" : trans ? "matmul_t" : "matmul", t0);
+        return (int)mma_run(cb, rs ? "bitlinear" : trans ? "matmul_t" : "matmul", t0);
     }
 }
 
@@ -1226,7 +1327,7 @@ int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int6
 }
 
 // ---- fused epilogues: what follows a BitLinear product, in the product's kernel or command buffer
-// (tern/rt_int_train.c ibitlinear_res / ibitlinear_glu, tern/rt_int_bwd.c ibitlinear_bwd). Each returns
+// (tern/rt_tensor_gpu.c tgpu_bitlinear_res / _glu / _bwd; the spec: tern/intref.py, intref_bwd.py). Each returns
 // the kernels' flags (bit 0: an int8 operand out of range, bit 1: an accumulator beyond the rescale's
 // bound, bit 2: an error beyond int32), or -1 when not done (no GPU, TERN_METAL_MMA=0, sizes).
 
@@ -1267,7 +1368,7 @@ int rt_bl_res_gpu(const trits_t *w, const int64_t *x, int64_t T, const void *rs_
                         (uint32_t)(Kp / MMA_BK), (uint32_t)rs->shift, (uint64_t)N, 0, rs->scale, rs->lo, rs->hi, 0, 0};
         enc_mma_x(cb, MMA_RS_RES, &p, 1, mma_a, mma_b, vref(y, n), vref(rs->a, sizeof(int64_t) * (size_t)T),
                   vref(res, n), none, none);
-        return (int)mma_run(cb, "ibitlinear_res", t0);
+        return (int)mma_run(cb, "bitlinear_res", t0);
     }
 }
 
@@ -1292,7 +1393,7 @@ int rt_bl_glu_gpu(const trits_t *wg, const trits_t *wu, const int64_t *x, int64_
         p.shift = (uint32_t)rsu->shift, p.scale = rsu->scale, p.lo = rsu->lo, p.hi = rsu->hi, p.shift2 = (uint32_t)shift;
         enc_mma_x(cb, MMA_RS_GLU, &p, 1, mma_a, mma_b, vref(up, n), vref(rsu->a, sizeof(int64_t) * (size_t)T), gb,
                   vref(tab, sizeof(int64_t) * 65536), vref(g, n));
-        return (int)mma_run(cb, "ibitlinear_glu", t0);
+        return (int)mma_run(cb, "bitlinear_glu", t0);
     }
 }
 
@@ -1358,7 +1459,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
             enc_dw(cb, mma_a2, mma_b, out, in, Rp / MMA_BK, Lp, Np, cw.b, cw.o);
         }
         if (batched(cb)) return 0;  // saturations: in the op's slot
-        uint32_t f = mma_run(cb, "ibitlinear_bwd", t0);
+        uint32_t f = mma_run(cb, "bitlinear_bwd", t0);
         *nsat = *(volatile uint32_t *)mma_sat.contents;
         return (int)f;
     }
@@ -1435,7 +1536,7 @@ static int use_gpu(int64_t work) {
     return mode == DEV_GPU || (mode == DEV_AUTO && work >= AUTO_MIN_WORK && metal_ready());
 }
 
-// For the other runtimes (tern/rt_int_train.c, rt_int_bwd.c, rt_train.c): should a product of
+// For the other runtimes (tern/rt_tensor_gpu.c, rt_tensor.c, rt_train.c): should a product of
 // `work` multiply-adds go to the GPU? TERN_DEVICE=gpu: always (if there is a GPU); auto: when
 // work >= min_work (each caller's measured break-even, docs/gpu_training.md); cpu: never.
 int rt_gpu_route(int64_t work, int64_t min_work) {

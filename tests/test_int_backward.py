@@ -1,6 +1,7 @@
 """Integer backward of the non-BitLinear ops (tern/intref_bwd.py, the spec): per-op agreement with
-float autodiff (MLX on CPU), unbiasedness of the error quantizers, and the interpreter
-(tern/intops_bwd.py) and compiled code (tern/rt_int_bwd.c) against the reference, bit for bit."""
+float autodiff (MLX on CPU), unbiasedness of the error quantizers, and saturated gradients through the
+trainer's tensor ops (examples/int_tensor.tern), interpreted and compiled, against the spec (the tensor
+ops are checked op by op in tests/test_tensor_narrow.py and tests/test_gpu_training.py)."""
 
 import platform
 import shutil
@@ -195,25 +196,18 @@ def test_iaddc_counts_saturation():
     assert B.sat_count() == 2 and B.sat_count() == 0
 
 
-SAT_QUANT_SRC = '''let a = ints_zeros(4)
-let b = ints_zeros(4)
-a[0] = -2147483000
-b[0] = -2000
-a[1] = 2147483000
-b[1] = 5000
-a[2] = 7
-a[3] = -3
-let e = iaddc(a, b)
-let u = ints_zeros(2)
-u[0] = 1000
-u[1] = 16777215
-let q = iqerr8(e, 2, 5, 1)
-let w = iqerr8w(e, u, 5, 2)
-let t = iqerr3(e, u, 5, 3)
-print(e[0], e[1], isat_count())
-print(q.a[0], q.a[1], q.a[2], q.a[3], q.b[0], q.b[1])
-print(w[0], w[1], w[2], w[3])
-print(t.s[0], t.s[1], t.scale)
+SAT_QUANT_SRC = '''import int_tensor as I
+let a = cast(tensor([[-2147483000, 2147483000], [7, -3]], "int64"), "int32")
+let b = cast(tensor([[-2000, 5000], [0, 0]], "int64"), "int32")
+let e = I.addc(a, b)
+let u = tensor([1000, 16777215], "int64")
+let (q, m) = I.qerr8(e, 5, 1)
+let w = I.qerr8w(e, u, 5, 2)
+let (tau, s, pp) = I.qerr3(e, u, 5, 3)
+print(e[0][0], e[0][1], I.sat_count())
+print(q[0][0], q[0][1], q[1][0], q[1][1], m[0], m[1])
+print(w[0][0], w[0][1], w[1][0], w[1][1])
+print(s[0], s[1], pp)
 '''
 
 
@@ -229,20 +223,27 @@ def _sat_quant_ref():
     return "".join(" ".join(str(int(v)) for v in r) + "\n" for r in rows)
 
 
-def test_saturated_gradients_feed_the_quantizers():
-    """A gradient saturated at the negative end (-(2^31 - 1)) is accepted by iqerr8 / iqerr8w / iqerr3,
-    identically in the reference and the interpreter."""
+def _sat_quant_src(tmp_path):
+    shutil.copy(ROOT / "examples" / "int_tensor.tern", tmp_path / "int_tensor.tern")
+    (tmp_path / "sq.tern").write_text(SAT_QUANT_SRC)
+    return tmp_path / "sq.tern"
+
+
+def test_saturated_gradients_feed_the_quantizers(tmp_path):
+    """A gradient saturated at the negative end (-(2^31 - 1)) is accepted by the error quantizers (qerr8,
+    qerr8w, qerr3), identically in the reference and the interpreted tensor ops."""
     ref = _sat_quant_ref()
     assert ref.startswith(f"{-(2**31 - 1)} {2**31 - 1} 2")
     out = []
-    Interpreter(out=out.append).run(SAT_QUANT_SRC)
+    Interpreter(out=out.append).run_file(str(_sat_quant_src(tmp_path)))
     assert "".join(o if o.endswith("\n") else o + "\n" for o in out) == ref
 
 
 @native
 def test_saturated_gradients_feed_the_quantizers_compiled(tmp_path):
     from tern.compiler import build
-    build(SAT_QUANT_SRC, tmp_path / "prog")
+    src = _sat_quant_src(tmp_path)
+    build(src.read_text(), str(tmp_path / "prog"), str(src))
     r = subprocess.run(["perl", "-e", "alarm 60; exec @ARGV", str(tmp_path / "prog")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert r.stdout == _sat_quant_ref()
@@ -292,100 +293,6 @@ def test_iqerr3_unbiased():
     G = np.mean([(d[0] * d[1][:, None]).T @ x8 for d in draws], axis=0) * P / (B.S_MAX * 2.0**32)
     ref = (e / D24).T @ (x8 * a[:, None] / 2**24)
     assert relerr(G, ref) < 0.05
-
-
-# ------------------------------------------------------------------ interpreter / compiled == reference
-
-
-def _model(rng, vocab=13, dim=18, heads=3, ffn=10):
-    z = {"n_layers": np.array(1), "n_heads": np.array(heads),
-         "embed.weight": rng.normal(0, 0.5, (vocab, dim)), "norm.weight": rng.uniform(0.8, 1.2, dim)}
-    for n in ("attn_norm", "attn.subln", "mlp_norm"):
-        z[f"layers.0.{n}.weight"] = rng.uniform(0.8, 1.2, dim)
-    z["layers.0.mlp.subln.weight"] = rng.uniform(0.8, 1.2, ffn)
-    for n, shp in {"attn.q_proj": (dim, dim), "attn.k_proj": (dim, dim), "attn.v_proj": (dim, dim),
-                   "attn.o_proj": (dim, dim), "mlp.gate_proj": (ffn, dim), "mlp.up_proj": (ffn, dim),
-                   "mlp.down_proj": (dim, ffn)}.items():
-        z[f"layers.0.{n}.codes"] = rng.integers(-1, 2, shp).astype(np.int8)
-        z[f"layers.0.{n}.scale"] = np.array(0.1)
-    return R.quantize_model(z)
-
-
-def _ops_case(d, seed):
-    """Inputs on awkward shapes (incl. saturating values), the program, and the reference outputs."""
-    rng = np.random.default_rng(seed)
-    m = _model(rng)
-    np.savez(d / "m.npz", **m)
-    M = R.IntModel(m)
-    T, V, D, H, n, Ta = 5, 13, 18, 3, 37, 7  # attention / RoPE: 2 sequences of Ta tokens
-    big = lambda shape, f, sd: q(rng.normal(0, sd, shape), f)  # noqa: E731
-    inp = {
-        "L": big((T, V), 16, 4.0), "tg": rng.integers(0, V, T),
-        "hx": big((T, D), 16, 1.0), "dx": big((T, D), 24, 0.1),
-        "x": np.concatenate([big((T - 1, n), 16, 3.0), np.zeros((1, n), np.int64)]), "g": big(n, 16, 1.0),
-        "dy": big((T, n), 24, 0.2), "gate": rng.integers(-40000, 40000, T * n),
-        "sg": rng.integers(-32768, 32768, T * n), "up": rng.integers(-32768, 32768, T * n),
-        "dyf": np.concatenate([big(T * n - 2, 24, 0.5), [2**31 - 1, -2**31]]).reshape(T, n),
-        "Q": R.sat(big((2, Ta, D), 11, 2.0), 16), "K": R.sat(big((2, Ta, D), 11, 2.0), 16),
-        "V": R.sat(big((2, Ta, D), 11, 2.0), 16), "dO": big((2, Ta, D), 24, 0.3),
-        "e": np.concatenate([big((T - 1, n), 24, 0.05), np.zeros((1, n), np.int64)]),
-        "acc": rng.integers(-(1 << 21), 1 << 21, (T, n)), "dt": B.dsilu_table(),
-    }
-    inp["x"][0, :3] = [2**31 - 1, -2**31, 2**30]  # big residual: the pre-shift path
-    hq, ha = R.inorm(inp["hx"], M["norm"])
-    inp["hq"], inp["ha"] = hq, ha
-    for k, v in inp.items():
-        np.save(d / f"{k}.npy", np.asarray(v, np.int64).reshape(-1))
-    B.sat_count()
-    ref = [B.ice_bwd(inp["L"], inp["tg"]), B.ice_bwd(inp["L"], inp["tg"], 3)]
-    dh, dE = B.ihead_bwd(M.E8, M.Escale, hq, ha, B.ice_bwd(inp["L"], inp["tg"]))
-    ref += [dh, dE, B.iembed_bwd(dE, inp["tg"], inp["dx"]), *B.inorm_bwd(inp["x"], inp["g"], inp["dy"]),
-            B.isilu_bwd(inp["gate"], inp["dyf"].reshape(-1), inp["dt"]),
-            *B.imul_bwd(inp["sg"], inp["up"], inp["dyf"].reshape(-1), 11, 6),
-            B.irope_bwd(inp["dO"], np.arange(Ta)[None], H, M["rope"]),
-            *B.iattn_bwd(inp["Q"], inp["K"], inp["V"], inp["dO"], H),
-            B.iaddc(inp["x"], inp["dyf"])]
-    q8, m8 = B.iqerr8(inp["e"], 12345, 7)
-    tau, s3, P = B.iqerr3(inp["e"], ha, -98765, 9)
-    ref += [q8, m8, B.ierr_rescale(inp["acc"], m8, 200000), tau, s3, np.array([P, B.sat_count()])]
-    exprs = ["ice_bwd(L, tg, 0)", "ice_bwd(L, tg, 3)", "hb.a", "hb.b", "iembed_bwd(hb.b, tg, dx)", "nb.a", "nb.b",
-             "isilu_bwd(gate, dyf, dt)", "mb.a", "mb.b", "irope_bwd(dO, 18, 7, 3, M.rope)", "ab.a", "ab.b", "ab.c",
-             "iaddc(x, dyf)", "q8.a", "q8.b", "ierr_rescale(acc, q8.b, 200000)", "trits_ints(q3.e)", "q3.s"]
-    src = [f'let {k} = load_ints("{d}/{k}.npy")' for k in inp]
-    src += [f'let M = load_imodel("{d}/m.npz")', "let hb = ihead_bwd(M, hq, ha, ice_bwd(L, tg, 0))",
-            "let nb = inorm_bwd(x, g, dy)", "let mb = imul_bwd(sg, up, dyf, 11, 6)",
-            "let ab = iattn_bwd(Q, K, V, dO, 18, 7, 3)", "let q8 = iqerr8(e, 5, 12345, 7)",
-            "let q3 = iqerr3(e, ha, -98765, 9)"]
-    src += [f'save_ints("{d}/o{i}.npy", {ex})' for i, ex in enumerate(exprs)]
-    src += ["let last = [q3.scale, isat_count()]", f'save_ints("{d}/o{len(exprs)}.npy", last)']
-    return "\n".join(src) + "\n", ref
-
-
-def _check(d, ref):
-    for i, r in enumerate(ref):
-        got = np.load(d / f"o{i}.npy")
-        assert np.array_equal(got, np.asarray(r).reshape(-1)), i
-    assert ref[-1][1] > 0  # saturations were exercised (and counted identically)
-
-
-@pytest.mark.parametrize("seed", [0, 1])
-def test_interpreter_matches_reference(tmp_path, seed):
-    src, ref = _ops_case(tmp_path, seed)
-    B.sat_count()
-    Interpreter(out=lambda s: None).run(src)
-    _check(tmp_path, ref)
-
-
-@native
-@pytest.mark.parametrize("seed", [0, 1, 2])
-def test_compiled_matches_reference(tmp_path, seed):
-    from tern.compiler import build
-    src, ref = _ops_case(tmp_path, seed)
-    build(src, tmp_path / "prog")
-    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(tmp_path / "prog")], capture_output=True,
-                       text=True, timeout=150)
-    assert r.returncode == 0, r.stderr
-    _check(tmp_path, ref)
 
 
 def test_ierr_rescale_vs_float():

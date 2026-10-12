@@ -9,14 +9,12 @@ import time
 from . import datatypes as D
 from . import ffi
 from . import intops
-from . import intops_train
-from . import intops_bwd
 from . import intops_step
-from . import intops_fused
 from . import tgpu
 from . import maps
 from . import intops_params
 from . import numbers
+from . import gpuk_sim
 from . import parallel
 from . import parser as P
 from . import tasks
@@ -30,6 +28,29 @@ from .modules import Linker
 from . import std as STD
 from .runtime import (INT_MAX, UNKNOWN, TRUE, Logic, Trit, TernError, bdivmod, logic, rotate, show,
                       to_ternary, trit, tritwise, truth, wrap)
+
+
+class GpuRef:
+    """A `gpu kernel` / `gpu fn` as a host value: a kernel is launched with launch(k, groups, ...)
+    (tern/gpuk_sim.py runs it); a gpu fn is only callable from gpu code."""
+
+    def __init__(self, compiled, name, kernel):
+        self.compiled, self.name, self.kernel = compiled, name, kernel
+
+    def __repr__(self):
+        return f"<gpu {'kernel' if self.kernel else 'fn'} {self.name}>"
+
+
+def launch(k, groups, *args):
+    if not isinstance(k, GpuRef) or not k.kernel:
+        raise TernError(f"launch: the first argument must be a gpu kernel, got {type_name(k)}")
+    if type(groups) is int:
+        groups = [groups]
+    if not isinstance(groups, list):
+        raise TernError(f"launch {k.name}: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis), "
+                        f"got {type_name(groups)}")
+    k.compiled.launch(k.name, groups, list(args))
+    return None
 
 
 class Function:
@@ -211,6 +232,7 @@ def builtins(out, argv=(), std=None):
         "decimal": numbers.decimal,
         "len": length,
         "push": push,
+        "launch": launch,
         "ints_zeros": ints_zeros,
         "floats_zeros": floats_zeros,
         "abs": lambda x: abs(need("abs", x, int)),
@@ -236,10 +258,7 @@ def builtins(out, argv=(), std=None):
         **trainops.BUILTINS,
         **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
-        **intops_train.BUILTINS,  # batched integer forward for training (tern/intref_train.py)
-        **intops_bwd.BUILTINS,  # integer backward ops (tern/intref_bwd.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
-        **intops_fused.BUILTINS,  # fused BitLinear epilogues (tern/intops_fused.py; GPU kernels in compiled code)
         **tgpu.BUILTINS,  # the fused GPU primitives on tensors (tern/tgpu.py; tern/rt_tensor_gpu.c)
         **maps.builtins(std),  # maps and sets (tern/maps.py around tern/std/map.tern)
         **intops_params.BUILTINS,  # integer update of non-ternary params (tern/intref_params.py)
@@ -364,6 +383,12 @@ class Interpreter:
                 D.check_program(prog, self.types)  # declarations, patterns, exhaustiveness: before running
             self.globals.vars.update(D.constructor_values([s for s in prog.stmts if isinstance(s, P.TypeDecl)]))
             stmts = prog.stmts
+            gfuncs = [s for s in stmts if isinstance(s, P.GpuFunc)]
+            if gfuncs:  # gpu kernels are checked (types, rules) and bound before the program runs, as compiled
+                self.gpu = gpuk_sim.Compiled(gfuncs)
+                for g in gfuncs:  # (gpu fns are only visible to gpu code: they don't shadow host names)
+                    if g.kernel:
+                        self.globals.vars[g.name] = GpuRef(self.gpu, g.name, True)
             if not (prelude and _prelude_prog):
                 parallel.gpu_static_check(prog)  # floats / builtins a `gpu` loop can't run: before running, as compiled
                 if prelude:
@@ -418,6 +443,8 @@ class Interpreter:
                 env.lookup(name, pos).vars[name] = self.eval(value, env)
             case P.Func(name=name):
                 env.vars[name] = Function(node, env)
+            case P.GpuFunc():
+                pass  # (kernels are bound before the program runs)
             case P.Extern(pos=pos):
                 if env is not self.globals:
                     raise TernError("extern declarations must be at the top level", pos)
@@ -965,6 +992,9 @@ class Interpreter:
                 if e.pos is not None:  # raised in tern code the builtin called back (a comparator)
                     raise
                 raise TernError(str(e), pos) from None
+        if isinstance(f, GpuRef):
+            raise TernError(f"{f.name} is a gpu kernel: run it with launch({f.name}, groups, ...)" if f.kernel else
+                            f"{f.name} is a gpu fn: only gpu code can call it", pos)
         if not isinstance(f, Function):
             raise TernError(f"{type_name(f)} is not callable", pos)
         params = f.node.params
