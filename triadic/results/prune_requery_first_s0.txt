@@ -1,0 +1,8 @@
+requery_s0.pkl: mixers attn,attn ffns tri,tri, editing layer 2 C (576, 128) only; 40 facts forgotten, chains through them: 341 as hop 1, 353 as hop 2, 39307 other; 50 SGD steps
+    before | forget 1.000 hop1 1.000 hop2 1.000 keep 0.995 keep2 0.999
+lr   0.003 | forget 1.000 hop1 1.000 hop2 1.000 keep 0.995 keep2 0.999 | loss 13.087 |Δ|/|W| 0.029
+lr    0.01 | forget 1.000 hop1 0.997 hop2 1.000 keep 0.996 keep2 0.999 | loss 8.373 |Δ|/|W| 0.094
+lr    0.03 | forget 0.325 hop1 0.091 hop2 0.139 keep 0.995 keep2 0.999 | loss 2.275 |Δ|/|W| 0.203
+lr     0.1 | forget 0.000 hop1 0.000 hop2 0.000 keep 0.992 keep2 0.997 | loss 0.146 |Δ|/|W| 0.295
+lr     0.3 | forget 0.000 hop1 0.000 hop2 0.000 keep 0.983 keep2 0.988 | loss 0.038 |Δ|/|W| 0.338
+lr       1 | forget 0.000 hop1 0.000 hop2 0.000 keep 0.948 keep2 0.954 | loss 0.015 |Δ|/|W| 0.401

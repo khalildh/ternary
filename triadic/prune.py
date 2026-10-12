@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--relearn", type=float, help="edit lr to attack: then fine-tune all weights on half of the "
                     "forgotten facts (or, as a control, on as many kept facts) and measure the other half")
     ap.add_argument("--relearn-steps", default="10,30,100")
+    ap.add_argument("--readout", default="last", choices=["last", "first"], help="implicit models: retarget the "
+                    "facts at the last loop's readout, or at loop 1's (where --bridge-loss / requery models look facts up)")
     o = ap.parse_args()
 
     with open(o.model, "rb") as f:
@@ -91,7 +93,7 @@ def main():
     def loss_fn(w, params):
         p = dict(params)
         p["layers"] = params["layers"][:-1] + [dict(params["layers"][-1], **{key: w})]
-        logits = reason.forward(p, jnp.asarray(forget[:, :W]), a, 1.0)[-1][:, 3]
+        logits = reason.forward(p, jnp.asarray(forget[:, :W]), a, 1.0)[0 if o.readout == "first" else -1][:, 3]
         return optax.softmax_cross_entropy_with_integer_labels(logits, jnp.full(len(forget), reason.PAD)).mean()
 
     grad = jax.jit(jax.value_and_grad(loss_fn))

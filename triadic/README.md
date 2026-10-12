@@ -1027,6 +1027,41 @@ loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_imp
   first hop is supervised, as CoT supervises its written steps. It is not DiscoLoop's learned, unsupervised
   composition, which this work did not reproduce. One seed per row.
 
+## 35. Seeds and pruning for the implicit requery model (`prune.py --readout first`)
+
+Section 34's best configuration (aligned facts, bridge loss 1, `--phi requery`) on seeds 0-2, saved, then pruned
+(`results/reason_implicit_r18_requery_aligned_bridge_s*.txt`, `prune_requery*_s*.txt`). OOD two-hop over the
+evaluations from 4k steps:
+
+| seed | OOD median (min-max) | final | loop-1 OOD bridge, final | held-out ID, final |
+|---|---|---|---|---|
+| 0 | 0.908 (0.651-0.979) | 0.979 | 0.988 | 1.000 |
+| 1 | 0.940 (0.568-1.000) | 0.568 | 0.752 | 1.000 |
+| 2 | 0.900 (0.337-1.000) | 0.848 | 0.934 | 1.000 |
+
+Implicit OOD generalization holds on every seed (median 0.90-0.94; seed 0 reproduces section 34 exactly), but
+it is not stable: seed 1 ends on a dip (0.568), seed 2 dipped to 0.337 mid-training. The written-CoT model is
+steadier (section 32).
+
+**Pruning.** 40 facts retargeted to PAD by plain gradient steps on the last triadic cube only:
+
+- At the last loop's readout (as for CoT models) the edit goes wrong: forgetting the 40 facts at lr 0.03 leaves
+  only 0.07-0.27 of the other facts, while chains through the forgotten facts still give the old answer
+  (0.97-1.00). In this model a fact's final readout passes through loop 2's degenerate re-query "ans PAD PAD ?",
+  so the edit breaks that pass-through for every fact instead of the 40 lookups.
+- **At loop 1's readout** (`--readout first`), where the model looks facts up, at lr 0.1:
+
+| seed | forgotten facts | chains through them, hop 1 / hop 2 | other facts kept | other chains kept |
+|---|---|---|---|---|
+| 0 | 0.000 | **0.000 / 0.000** | 0.992 (0.995 before) | 0.997 (0.999) |
+| 1 | 0.000 | 0.003 / 0.000 | 0.840 (0.866) | 0.963 (0.978) |
+| 2 | 0.000 | **0.000 / 0.000** | 0.937 (0.955) | 0.981 (0.992) |
+
+- Deleting a fact breaks every implicit chain that uses it, as the first or the second hop: both hops go
+  through the same fact lookup, the second via the re-query. Cleaner than the CoT model (0.005-0.03 of chains
+  kept their old answer, section 32), at a cost of 0.3-2.6 points of other facts.
+- Pruning must target the lookup: the same edit at the wrong readout destroys the model and removes nothing.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
