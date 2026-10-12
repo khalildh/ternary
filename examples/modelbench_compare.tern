@@ -8,7 +8,10 @@
 #      series both runs have on the same evaluation data (same hash, same length), the mean of (run - base) over
 #      the sequences, its standard error and z = mean / se. Pairing removes the variance between sequences, so
 #      this is much more sensitive than comparing two means. |z| >= 2 is marked as a difference; lower is better
-#      for every series (losses).
+#      for every series (losses, task errors, KL). Also a 95% bootstrap interval of the mean difference (1000
+#      resamples of the sequences, percentile method; the stderr lm-evaluation-harness reports is bootstrapped too),
+#      which doesn't assume the differences are normal. Series of tasks / KL pair only when both runs used the same
+#      task file / reference (their `hash` metric).
 
 import json
 
@@ -74,6 +77,30 @@ fn fmt_num(x: float) -> str {
     return s
 }
 
+# 95% percentile bootstrap interval of the mean of d (fixed seed: the same table every time)
+fn bootstrap_ci(d: list[float]) -> (float, float) {
+    let n = len(d)
+    rand_seed(1000003 + n)
+    let means = []
+    for _ in 0..1000 {
+        let s = 0.0
+        for _ in 0..n { s = s + d[rand_int(0, n - 1)] }
+        push(means, s / float(n))
+    }
+    sort(means)
+    return (means[24], means[974])
+}
+
+# the part of a series name before its last '.', with the dot ("tasks.hella.err" -> "tasks.hella.")
+fn prefix(k: str) -> str {
+    let i = len(k) - 1
+    while i > 0 {
+        if k[i] == 46 { return substr(k, 0, i + 1) }
+        i = i - 1
+    }
+    return ""
+}
+
 fn metric(v, k) {
     for (name, x) in members(v, "metrics") {
         if name == k { return json.as_float(x) }
@@ -119,13 +146,13 @@ let B = runs[base]
 print("")
 print(format("Paired differences against run {} ({}): mean of (run - base) per sequence, lower is better.", base, sfield(B, "model")))
 print("")
-print("| run | series | n | mean diff | se | z | verdict |")
-print("| --- | --- | ---: | ---: | ---: | ---: | --- |")
+print("| run | series | n | mean diff | se | z | 95% CI (bootstrap) | verdict |")
+print("| --- | --- | ---: | ---: | ---: | ---: | --- | --- |")
 for j in 0..len(runs) {
     if j != base {
         let R = runs[j]
         if data_hash(R) != data_hash(B) {
-            print(format("| {}: {} | (all) | | | | | not comparable: different evaluation data |", j, sfield(R, "model")))
+            print(format("| {}: {} | (all) | | | | | | not comparable: different evaluation data |", j, sfield(R, "model")))
         } else {
             for (k, _) in members(B, "series") {
                 match (series(B, k), series(R, k)) {
@@ -138,9 +165,18 @@ for j in 0..len(runs) {
                                 _ => {}
                             }
                         }
+                        let hk = prefix(k) + "hash"
+                        let same_src = true
+                        match (metric(B, hk), metric(R, hk)) {
+                            (Some(x), Some(y)) => { same_src = x == y }
+                            _ => {}
+                        }
                         if -same_len {
-                            print(format("| {}: {} | {} | | | | | not comparable: windows cut to another length (lm.len) |",
+                            print(format("| {}: {} | {} | | | | | | not comparable: windows cut to another length (lm.len) |",
                                          j, sfield(R, "model"), k))
+                        } else if -same_src {
+                            print(format("| {}: {} | {} | | | | | | not comparable: another task file / reference ({}) |",
+                                         j, sfield(R, "model"), k, hk))
                         } else if n == len(b) & n > 1 {
                             let d = []
                             for t in 0..n { push(d, b[t] - a[t]) }
@@ -150,6 +186,7 @@ for j in 0..len(runs) {
                             let s = 0.0
                             for x in d { s = s + (x - m) * (x - m) }
                             let se = sqrt(s / float(n - 1) / float(n))
+                            if se <= 0.000000001 * max(abs(m), 1.0) { se = 0.0 }   # equal differences, up to rounding
                             let z = 0.0
                             let verdict = "same"
                             if se > 0.0 { z = m / se }
@@ -158,8 +195,9 @@ for j in 0..len(runs) {
                             if z >= 2.0 { verdict = "worse" }
                             if se == 0.0 & m < 0.0 { verdict = "better (every sequence)" }
                             if se == 0.0 & m > 0.0 { verdict = "worse (every sequence)" }
-                            print(format("| {}: {} | {} | {} | {} | {} | {} | {} |", j, sfield(R, "model"), k, n,
-                                         fmt_num(m), fmt_num(se), fmt_num(z), verdict))
+                            let (lo, hi) = bootstrap_ci(d)
+                            print(format("| {}: {} | {} | {} | {} | {} | {} | [{}, {}] | {} |", j, sfield(R, "model"), k, n,
+                                         fmt_num(m), fmt_num(se), fmt_num(z), fmt_num(lo), fmt_num(hi), verdict))
                         }
                     }
                     _ => {}
