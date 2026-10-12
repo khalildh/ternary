@@ -119,3 +119,37 @@ def test_checkpoint_resume(tmp_path, exe):
     ref("grad", a)
     tern_loss = float(run_exe(exe, "grad", a).split()[-1])
     assert abs(tern_loss - float(np.load(a / "mlx_loss.npy")[0])) < 1e-5
+
+
+AXPY = """
+gpu kernel axpy(x: buf[float32], y: buf[float32], a: float32, n: uint32) group 64 {
+    let i = global_id()
+    if i < n { y[i] = y[i] + a * x[i] }
+}
+let x = tensor([1.0, 2.0, 3.0], "float32")
+let y = zeros("float32", [3])
+gpu_batch_begin()
+launch(axpy, 1, x, y, 2.0, 3)
+launch(axpy, 1, y, y, 0.5, 3)
+print(tsum(y))
+launch(axpy, 1, x, y, 1.0, 3)
+gpu_batch_end()
+print(y)
+"""
+
+
+@needs_metal
+def test_launches_queued_in_a_batch(tmp_path):
+    """launch inside gpu_batch_begin .. gpu_batch_end is queued (TERN_DEVICE=gpu): the same results, in order, and a
+    CPU tensor op on a buffer a queued launch writes waits for it."""
+    import os
+    src = tmp_path / "axpy.tern"
+    src.write_text(AXPY)
+    exe = tmp_path / "axpy"
+    build(AXPY, exe, src)
+    env = dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_LOG="1")
+    c = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
+    assert c.returncode == 0, c.stderr
+    assert c.stderr.count("queued") == 3
+    r = subprocess.run([sys.executable, "-m", "tern", str(src)], capture_output=True, text=True, timeout=60, cwd=ROOT)
+    assert c.stdout == r.stdout == "18.0\n<tensor float32 [3]: [4.0, 8.0, 12.0]>\n"

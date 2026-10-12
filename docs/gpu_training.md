@@ -327,7 +327,8 @@ command buffers. The trainer (examples/int_tensor_trainer.tern `grads`) wraps ea
 
 **What is queued.** Every `tgpu_*` call of the step (the table in "What runs where": the BitLinears and their
 backward, the norms, RoPE, attention, adds, the SwiGLU backward, the head, idots, the trit updates of steps ≥ 2)
-and, from other code, `matvec_t` and `outer_acc8`. Inside a batch every entry uses the GPU
+and, from other code, `matvec_t` and `outer_acc8`, and every `launch` of a tern `gpu kernel` (LANGUAGE.md §32;
+the float32 hybrid trainer, examples/hybrid_train.tern, queues its whole step this way). Inside a batch every entry uses the GPU
 (no per-call overhead to amortize); the parameter rule, `scatter_add` and the data stay on the CPU (multicore). A
 smoke step is ~96 queued ops (a 91M step ~580, in chunks: see below).
 
