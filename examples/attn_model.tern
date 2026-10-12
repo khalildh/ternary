@@ -1,0 +1,483 @@
+# A float32 attention language model on the Apple GPU: the transformer of triadic/train_memory.py
+# (--mixer attn --ffn mlp) and the recommended hybrid (--mixer attn --ffn tri --kv-bits 2: attention whose
+# keys and values are stored ternary, a triadic memory in place of the MLP; triadic/README.md section 36).
+# Forward only, every product, norm, RoPE, the attention and the head as tern gpu kernels (docs/LANGUAGE.md
+# §32), float32 with every operation rounded (no fused multiply-add), so the interpreter's simulation and the
+# compiled Metal kernels give the same bits. The same code takes a whole sequence (score) and one token at a
+# time (decode): new tokens go through the layers together against a growing KV cache.
+#
+# Files come from `uv run python -m triadic.export_attn export runs/<name> data/check/attn_lm/<name>`.
+#
+#   import attn_model as A
+#   let N = A.load("data/check/attn_lm/<name>/model.npz")
+#   A.reset(N)
+#   let logits = A.forward(N, tokens)        # (len(tokens), V): the next-token logits after each token
+#
+# Per layer (pre-norm residual blocks, phase0/model.py):
+#   h = RMSNorm(x); q, k, v = h Wq, h Wk, h Wv; q, k rotated (RoPE, non-traditional, base 10000)
+#   kv_bits = 2: k and v per head vector become absmean ternary, sign · [|z| > mean|z| / 2] · mean|z|
+#     (more bits: symmetric uniform levels times max|z|); the cache holds them so
+#   x += softmax(q kᵀ / sqrt(dh)) v Wo (causal)
+#   h = RMSNorm(x); MLP: x += (silu(h Wg) * (h Wu)) Wd;  triadic FFN: x += sqrt(D) · (x' ⊗ y') · C with
+#     x' = l2norm(h Wx), y' = l2norm(h Wy), C a (dk², D) cube
+# logits = RMSNorm(x) Eᵀ (the head tied to the embedding)
+
+# ---------------------------------------------------------------- gpu kernels (float32)
+
+# e^x, float32: x = n ln2 + r (two-part ln2, n·ln2_hi exact), e^r by its Taylor series to degree 9
+# (r in [0, ln2): truncation below 1e-7 relative), times 2^n by squaring; 0 below -87
+gpu fn exp32(x: float32) -> float32 {
+    if x < -87.0 { return 0.0 }
+    let xc = min(x, 88.0)
+    let t = xc * 1.442695
+    let n = int32(t)
+    if float32(n) > t { n = n - 1 }
+    let r = (xc - float32(n) * 0.693145751953125) - float32(n) * 0.0000014286068
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666667 + r * (0.041666668 + r * (0.008333334 + r * (0.0013888889 + r * (0.0001984127 + r * (0.0000248016 + r * 0.0000027557))))))))
+    let b = 2.0
+    if n < 0 {
+        b = 0.5
+        n = 0 - n
+    }
+    let s = 1.0
+    while n > 0 {
+        if bit_and(n, 1) == 1 { s = s * b }
+        b = b * b
+        n = bit_shr(n, 1)
+    }
+    return p * s
+}
+
+# round half to even (|x| < 2^31)
+gpu fn round_even(x: float32) -> float32 {
+    let i = int32(x)
+    let f = float32(i)
+    let d = x - f
+    if d > 0.5 { return f + 1.0 }
+    if d < -0.5 { return f - 1.0 }
+    if d == 0.5 & floormod(i, 2) != 0 { return f + 1.0 }
+    if d == -0.5 & floormod(i, 2) != 0 { return f - 1.0 }
+    return f
+}
+
+# y[yoff + t N + n] = Σ_k x[xoff + t K + k] W[n][k], or y += alpha · Σ (add = 1): rows of x times a Linear's
+# weight W (N, K) (wt = 0), or times w (K, N) (wt = 1: W = wᵀ). Each sum runs over k in order, as a plain loop
+# would. Tiles of 32 rows x 64 columns per threadgroup (grid [N/64, T/32]), K in slices of 16 through
+# threadgroup memory; each thread computes 8 rows of one column.
+gpu kernel k_mm(x: buf[float32], w: buf[float32], y: buf[float32], T: uint32, N: uint32, K: uint32,
+                xoff: uint32, yoff: uint32, add: uint32, wt: uint32, alpha: float32) group 256 {
+    let Xs = shared("float32", 512)        # [k][t]: 16 x 32
+    let Ws = shared("float32", 1024)       # [k][n]: 16 x 64
+    let acc = local("float32", 8)
+    let li = local_index()
+    let tx = floormod(li, 64)
+    let ty = floordiv(li, 64)
+    let n0 = group_id(0) * 64
+    let t0 = group_id(1) * 32
+    let k0: uint32 = 0
+    while k0 < K {
+        for r in uint32(0)..2 {              # x: 32 rows x 16
+            let e = li + 256 * r
+            let tt = floordiv(e, 16)
+            let kk = e - tt * 16
+            let v = float32(0.0)
+            if t0 + tt < T & k0 + kk < K { v = x[xoff + (t0 + tt) * K + k0 + kk] }
+            Xs[kk * 32 + tt] = v
+        }
+        for r in uint32(0)..4 {              # W: 64 columns x 16
+            let e = li + 256 * r
+            let v = float32(0.0)
+            if wt == 0 {
+                let nn = floordiv(e, 16)
+                let kk = e - nn * 16
+                if n0 + nn < N & k0 + kk < K { v = w[(n0 + nn) * K + k0 + kk] }
+                Ws[kk * 64 + nn] = v
+            } else {
+                let kk = floordiv(e, 64)
+                let nn = e - kk * 64
+                if n0 + nn < N & k0 + kk < K { v = w[(k0 + kk) * N + n0 + nn] }
+                Ws[kk * 64 + nn] = v
+            }
+        }
+        barrier()
+        let kn = min(K - k0, 16)
+        for kk in uint32(0)..kn {
+            let b = Ws[kk * 64 + tx]
+            for j in uint32(0)..8 { acc[j] = acc[j] + Xs[kk * 32 + ty * 8 + j] * b }
+        }
+        barrier()
+        k0 = k0 + 16
+    }
+    let n = n0 + tx
+    if n < N {
+        for j in uint32(0)..8 {
+            let t = t0 + ty * 8 + j
+            if t < T {
+                let o = yoff + t * N + n
+                if add == 1 {
+                    y[o] = y[o] + alpha * acc[j]
+                } else {
+                    y[o] = acc[j]
+                }
+            }
+        }
+    }
+}
+
+# xy[t][i FK + j] = x[t][i] y[t][j] (the triadic FFN's pair code)
+gpu kernel k_outer(xc: buf[float32], yc: buf[float32], xy: buf[float32], T: uint32, FK: uint32) group 64 {
+    let idx = global_id()
+    if idx >= T * FK * FK { return }
+    let t = floordiv(idx, FK * FK)
+    let r = idx - t * FK * FK
+    let i = floordiv(r, FK)
+    let j = r - i * FK
+    xy[idx] = xc[t * FK + i] * yc[t * FK + j]
+}
+
+# y = x / sqrt(mean(x²) + eps) * g per row (nn.RMSNorm)
+gpu kernel k_rmsnorm(x: buf[float32], g: buf[float32], y: buf[float32], T: uint32, D: uint32, eps: float32) group 64 {
+    let t = global_id()
+    if t >= T { return }
+    let b = t * D
+    let ss = float32(0.0)
+    for k in uint32(0)..D { ss = ss + x[b + k] * x[b + k] }
+    let r = 1.0 / sqrt(ss / float32(D) + eps)
+    for k in uint32(0)..D { y[b + k] = x[b + k] * r * g[k] }
+}
+
+# x / sqrt(Σ x² + 1e-6) per row, in place (train_memory.py l2norm)
+gpu kernel k_l2norm(x: buf[float32], T: uint32, D: uint32) group 64 {
+    let t = global_id()
+    if t >= T { return }
+    let b = t * D
+    let ss = float32(0.0)
+    for k in uint32(0)..D { ss = ss + x[b + k] * x[b + k] }
+    let r = sqrt(ss + 0.000001)
+    for k in uint32(0)..D { x[b + k] = x[b + k] / r }
+}
+
+# RoPE (non-traditional: element i pairs with i + DH/2) on rows roff..roff+T of c, at positions p0..p0+T, in place;
+# cs, sn: (positions, DH/2) cos and sin tables
+gpu kernel k_rope(c: buf[float32], cs: buf[float32], sn: buf[float32], T: uint32, roff: uint32, p0: uint32,
+                  H: uint32, HALF: uint32, D: uint32) group 64 {
+    let idx = global_id()
+    if idx >= T * H * HALF { return }
+    let t = floordiv(idx, H * HALF)
+    let rest = idx - t * H * HALF
+    let h = floordiv(rest, HALF)
+    let i = rest - h * HALF
+    let b = (roff + t) * D + h * 2 * HALF + i
+    let tb = (p0 + t) * HALF + i
+    let a = c[b]
+    let z = c[b + HALF]
+    c[b] = a * cs[tb] - z * sn[tb]
+    c[b + HALF] = a * sn[tb] + z * cs[tb]
+}
+
+# the stored keys / values (train_memory.py quantize_vec), per head vector of rows roff..roff+T, in place:
+# bits 2: absmean ternary; more: round(z / s) · s with s = max|z| / L
+gpu kernel k_quant(c: buf[float32], T: uint32, roff: uint32, H: uint32, DH: uint32, bits: uint32, L: float32) group 64 {
+    let idx = global_id()
+    if idx >= T * H { return }
+    let t = floordiv(idx, H)
+    let h = idx - t * H
+    let b = (roff + t) * H * DH + h * DH
+    if bits == 2 {
+        let s = float32(0.0)
+        for j in uint32(0)..DH { s = s + abs(c[b + j]) }
+        let sc = s / float32(DH) + 0.000000000001
+        for j in uint32(0)..DH {
+            let r = c[b + j] / sc
+            let q = float32(0.0)
+            if r > 0.5 { q = 1.0 }
+            if r < -0.5 { q = -1.0 }
+            c[b + j] = q * sc
+        }
+    } else {
+        let m = float32(0.0)
+        for j in uint32(0)..DH { m = max(m, abs(c[b + j])) }
+        let sc = m / L + 0.000000000001
+        for j in uint32(0)..DH { c[b + j] = round_even(c[b + j] / sc) * sc }
+    }
+}
+
+# causal attention of T new queries (positions p0..p0+T) against the cache rows 0..p0+t: one threadgroup of 32
+# per (query, head) (grid T·H), lane l takes the keys s ≡ l (mod 32). Scores q·k / sqrt(dh); the maximum M
+# over all of them (lanes' maxima through threadgroup memory); each lane sums e^(s - M) and e^(s - M) v over
+# its keys; then the lanes' sums are added in lane order. o = Σ e^(s - M) v / Σ e^(s - M).
+gpu kernel k_attn(q: buf[float32], kc: buf[float32], vc: buf[float32], o: buf[float32], T: uint32, p0: uint32,
+                  H: uint32, DH: uint32, scale: float32) group 32 {
+    let ms = shared("float32", 32)
+    let ss = shared("float32", 32)
+    let accs = shared("float32", 4096)
+    let acc = local("float32", 128)
+    let lane = local_index()
+    let g = group_id()
+    let t = floordiv(g, H)
+    let h = g - t * H
+    let D = H * DH
+    let qb = t * D + h * DH
+    let n = p0 + t + 1
+    let m = float32(-1000000000000000000000000000000.0)
+    let s = lane
+    while s < n {
+        let kb = s * D + h * DH
+        let d = float32(0.0)
+        for j in uint32(0)..DH { d = d + q[qb + j] * kc[kb + j] }
+        m = max(m, d * scale)
+        s = s + 32
+    }
+    ms[lane] = m
+    barrier()
+    let M = ms[0]
+    for l in uint32(1)..32 { M = max(M, ms[l]) }
+    let sum = float32(0.0)
+    s = lane
+    while s < n {
+        let kb = s * D + h * DH
+        let d = float32(0.0)
+        for j in uint32(0)..DH { d = d + q[qb + j] * kc[kb + j] }
+        let p = exp32(d * scale - M)
+        sum = sum + p
+        for j in uint32(0)..DH { acc[j] = acc[j] + p * vc[kb + j] }
+        s = s + 32
+    }
+    ss[lane] = sum
+    for j in uint32(0)..DH { accs[lane * DH + j] = acc[j] }
+    barrier()
+    let tot = ss[0]
+    for l in uint32(1)..32 { tot = tot + ss[l] }
+    let j = lane
+    while j < DH {
+        let a = accs[j]
+        for l in uint32(1)..32 { a = a + accs[l * DH + j] }
+        o[qb + j] = a / tot
+        j = j + 32
+    }
+}
+
+# g = silu(g) * u (SwiGLU), in place
+gpu kernel k_swiglu(g: buf[float32], u: buf[float32], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    let a = g[i]
+    g[i] = a * (1.0 / (1.0 + exp32(0.0 - a))) * u[i]
+}
+
+gpu kernel k_copy(src: buf[float32], dst: buf[float32], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { dst[i] = src[i] }
+}
+
+# ---------------------------------------------------------------- the model
+
+type Layer = {
+    attn_norm: tensor[float32, 1], wq: tensor[float32, 2], wk: tensor[float32, 2], wv: tensor[float32, 2],
+    wo: tensor[float32, 2], mlp_norm: tensor[float32, 1],
+    w1: tensor[float32, 2], w2: tensor[float32, 2], w3: tensor[float32, 2]   # MLP: gate, up, down; tri: x, y, C
+}
+
+# ffn: "mlp" or "tri"; F: the MLP's width or the triadic code size dk; cache: per layer [keys, values] (cap, D);
+# pos: tokens in the cache
+type Net = {
+    D: int, NL: int, H: int, DH: int, F: int, ffn: str, kv_bits: int, V: int,
+    E: tensor[float32, 2], norm: tensor[float32, 1], layers: list[Layer],
+    cos: tensor[float32, 2], sin: tensor[float32, 2], kc: list[tensor[float32, 2]], vc: list[tensor[float32, 2]],
+    pos: list[int], cap: list[int], params: int
+}
+
+fn _cdiv(n, k) {   # ceil(n / k) (tern's / rounds to nearest)
+    let q = n / k
+    while q * k < n { q = q + 1 }
+    while q > 0 & (q - 1) * k >= n { q = q - 1 }
+    return q
+}
+
+let MAX_POS = 8192                     # RoPE table length (positions a context can reach)
+
+fn load(path: str) -> Net {
+    fn w2(name) { return load_tensor(path + "#" + name, "float32", 2) }
+    fn w1(name) { return load_tensor(path + "#" + name, "float32", 1) }
+    let cfg = load_tensor(path + "#cfg", "int64", 1)
+    let D = cfg[0]
+    let NL = cfg[1]
+    let H = cfg[2]
+    let ffn = "mlp"
+    if cfg[3] == 1 { ffn = "tri" }
+    let F = cfg[4]
+    let kv_bits = cfg[5]
+    let DH = D / H
+    if DH * H != D | DH > 128 | (DH / 2) * 2 != DH { panic(format("attn_model: head size {} (needs even, at most 128)", DH)) }
+    let E = w2("embed.weight")
+    let params = len(E) * D + D
+    let layers = []
+    for l in 0..NL {
+        let p = format("layers.{}.", l)
+        let L = Layer { attn_norm: w1(p + "attn_norm.weight"), wq: w2(p + "attn.q_proj.weight"),
+                        wk: w2(p + "attn.k_proj.weight"), wv: w2(p + "attn.v_proj.weight"),
+                        wo: w2(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
+                        w1: zeros("float32", [1, 1]), w2: zeros("float32", [1, 1]), w3: zeros("float32", [1, 1]) }
+        if ffn == "mlp" {
+            L = Layer { w1: w2(p + "mlp.gate_proj.weight"), w2: w2(p + "mlp.up_proj.weight"),
+                        w3: w2(p + "mlp.down_proj.weight"), ..L }
+        } else {
+            L = Layer { w1: w2(p + "mlp.x_proj.weight"), w2: w2(p + "mlp.y_proj.weight"), w3: w2(p + "mlp.C"), ..L }
+        }
+        params = params + 2 * D + 4 * D * D
+        for w in [L.w1, L.w2, L.w3] { params = params + len(w) * shape(w)[1] }
+        push(layers, L)
+    }
+    # RoPE tables: angle p · 10000^(-2i/dh), in float64, rounded to float32
+    let half = DH / 2
+    let cs = zeros("float64", [MAX_POS, half])
+    let sn = zeros("float64", [MAX_POS, half])
+    let inv = []
+    for i in 0..half { push(inv, exp(0.0 - log(10000.0) * float(2 * i) / float(DH))) }
+    for p in 0..MAX_POS {
+        for i in 0..half {
+            let a = float(p) * inv[i]
+            cs[p][i] = cos(a)
+            sn[p][i] = sin(a)
+        }
+    }
+    let kc = []
+    let vc = []
+    for _ in 0..NL {
+        push(kc, zeros("float32", [256, D]))
+        push(vc, zeros("float32", [256, D]))
+    }
+    return Net { D: D, NL: NL, H: H, DH: DH, F: F, ffn: ffn, kv_bits: kv_bits, V: len(E), E: E,
+                 norm: w1("norm.weight"), layers: layers, cos: cast(cs, "float32"), sin: cast(sn, "float32"),
+                 kc: kc, vc: vc, pos: [0], cap: [256], params: params }
+}
+
+# forget the context
+fn reset(N: Net) { N.pos[0] = 0 }
+
+# tokens in the cache
+fn position(N: Net) -> int { return N.pos[0] }
+
+# y (T, N) = x (T, K) Wᵀ, or y += it
+fn linear(x: tensor[float32, 2], w: tensor[float32, 2]) -> tensor[float32, 2] {
+    let T = len(x)
+    let n = len(w)
+    let y = zeros("float32", [T, n])
+    mm(x, w, y, 0, 0, 0, 1.0)
+    return y
+}
+
+# y[yoff..] (+)= x W: k_mm over rows of x (wt 0: w is (N, K), a Linear's weight; wt 1: w is (K, N))
+fn mm(x: tensor[float32, 2], w: tensor[float32, 2], y: tensor[float32, 2], yoff, add, wt, alpha) {
+    let T = len(x)
+    let n = len(w)
+    let k = shape(w)[1]
+    if wt == 1 {
+        n = shape(w)[1]
+        k = len(w)
+    }
+    launch(k_mm, [_cdiv(n, 64), _cdiv(T, 32)], x, w, y, T, n, k, 0, yoff, add, wt, alpha)
+}
+
+fn _rmsnorm(x: tensor[float32, 2], g: tensor[float32, 1]) -> tensor[float32, 2] {
+    let y = zeros("float32", [len(x), shape(x)[1]])
+    launch(k_rmsnorm, _cdiv(len(x), 64), x, g, y, len(x), shape(x)[1], 0.00001)
+    return y
+}
+
+# room for n tokens in every layer's cache (doubling; the cached rows are copied)
+fn _reserve(N: Net, n) {
+    if n <= N.cap[0] { return }
+    let cap = N.cap[0]
+    while cap < n { cap = cap * 2 }
+    if n > MAX_POS { panic(format("attn_model: {} positions, the RoPE table has {}", n, MAX_POS)) }
+    let keep = N.pos[0] * N.D
+    for l in 0..N.NL {
+        let k2 = zeros("float32", [cap, N.D])
+        let v2 = zeros("float32", [cap, N.D])
+        if keep > 0 {
+            launch(k_copy, _cdiv(keep, 64), N.kc[l], k2, keep)
+            launch(k_copy, _cdiv(keep, 64), N.vc[l], v2, keep)
+        }
+        N.kc[l] = k2
+        N.vc[l] = v2
+    }
+    N.cap[0] = cap
+}
+
+# The next-token logits (T, V) after each of the tokens, which follow the cached context (then cached too).
+fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
+    let T = len(tok)
+    let D = N.D
+    let H = N.H
+    let p0 = N.pos[0]
+    gpu_batch_begin()                  # with TERN_DEVICE=gpu / auto the launches below share command buffers
+    _reserve(N, p0 + T)
+    let x = zeros("float32", [T, D])
+    for t in 0..T { x[t] = N.E[tok[t]] }
+    let half = N.DH / 2
+    let L_q = 1.0
+    if N.kv_bits > 2 {
+        let m = 1
+        for _ in 0..N.kv_bits - 1 { m = m * 2 }
+        L_q = float(m - 1)
+    }
+    let scale = 1.0 / sqrt(float(N.DH))
+    for l in 0..N.NL {
+        let L = N.layers[l]
+        let kc = N.kc[l]
+        let vc = N.vc[l]
+        let h = _rmsnorm(x, L.attn_norm)
+        let q = linear(h, L.wq)
+        mm(h, L.wk, kc, p0 * D, 0, 0, 1.0)
+        mm(h, L.wv, vc, p0 * D, 0, 0, 1.0)
+        launch(k_rope, _cdiv(T * H * half, 64), q, N.cos, N.sin, T, 0, p0, H, half, D)
+        launch(k_rope, _cdiv(T * H * half, 64), kc, N.cos, N.sin, T, p0, p0, H, half, D)
+        if N.kv_bits > 0 {
+            launch(k_quant, _cdiv(T * H, 64), kc, T, p0, H, N.DH, N.kv_bits, L_q)
+            launch(k_quant, _cdiv(T * H, 64), vc, T, p0, H, N.DH, N.kv_bits, L_q)
+        }
+        let o = zeros("float32", [T, D])
+        launch(k_attn, T * H, q, kc, vc, o, T, p0, H, N.DH, scale)
+        mm(o, L.wo, x, 0, 1, 0, 1.0)
+        let h2 = _rmsnorm(x, L.mlp_norm)
+        if N.ffn == "mlp" {
+            let g = linear(h2, L.w1)
+            let u = linear(h2, L.w2)
+            launch(k_swiglu, _cdiv(T * N.F, 64), g, u, T * N.F)
+            mm(g, L.w3, x, 0, 1, 0, 1.0)
+        } else {
+            let xc = linear(h2, L.w1)
+            let yc = linear(h2, L.w2)
+            launch(k_l2norm, _cdiv(T, 64), xc, T, N.F)
+            launch(k_l2norm, _cdiv(T, 64), yc, T, N.F)
+            let xy = zeros("float32", [T, N.F * N.F])
+            launch(k_outer, _cdiv(T * N.F * N.F, 64), xc, yc, xy, T, N.F)
+            mm(xy, L.w3, x, 0, 1, 1, sqrt(float(D)))        # x += sqrt(D) · (x' ⊗ y') C
+        }
+    }
+    N.pos[0] = p0 + T
+    let logits = linear(_rmsnorm(x, N.norm), N.E)
+    gpu_batch_end()
+    return logits
+}
+
+# One token after the cached context: its next-token logits (V).
+fn step(N: Net, token: int) -> tensor[float32, 1] {
+    return forward(N, tensor([token], "int64"))[0]
+}
+
+# Inference state after n tokens, in bits: per layer and token the keys and values (kv_bits per entry and a
+# float32 scale per head vector, or float32 entries)
+fn state_bits(N: Net, n: int) -> int {
+    if N.kv_bits > 0 { return N.NL * n * 2 * (N.D * N.kv_bits + N.H * 32) }
+    return N.NL * n * 2 * N.D * 32
+}
+
+fn describe(N: Net) -> str {
+    let kind = "transformer"
+    if N.ffn == "tri" { kind = format("attn + triadic FFN (dk {})", N.F) }
+    let kv = "float KV"
+    if N.kv_bits == 2 { kv = "ternary KV" } else if N.kv_bits > 0 { kv = format("{}-bit KV", N.kv_bits) }
+    return format("{}, {}, d{} L{} H{}", kind, kv, N.D, N.NL, N.H)
+}

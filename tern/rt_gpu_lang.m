@@ -227,6 +227,13 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
 }
 
 void rt_batch_sync(void);  // tern/rt_gpu_batch.m: a GPU batch's queued work first
+int rt_batch_on(void);
+int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32_t b2, const char *m2, uint32_t b3,
+                const char *m3);
+id<MTLComputeCommandEncoder> rt_batch_encoder(void);
+void rt_batch_keep(const void *p);
+void rt_batch_out_n(const void *p, int bits, int64_t bytes);
+id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off);  // tern/rt_metal.m
 
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     rt_batch_sync();
@@ -309,7 +316,26 @@ static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d ==
 
 static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *gk_pipes;
 
+static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name);
+
+// the pipelines by the addresses of the (constant) source and name strings the compiled program passes,
+// before hashing the source: a launch then costs no pass over the whole program's MSL
+static struct { const char *msl, *mname; void *pipe; } gk_recent[64];
+
 static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mname, const char *name) {
+    for (int i = 0; i < 64 && gk_recent[i].msl; i++)
+        if (gk_recent[i].msl == msl && gk_recent[i].mname == mname) return (__bridge id<MTLComputePipelineState>)gk_recent[i].pipe;
+    id<MTLComputePipelineState> p = gk_pipeline_new(msl, mname, name);
+    for (int i = 0; i < 64; i++)
+        if (!gk_recent[i].msl) {
+            gk_recent[i].msl = msl, gk_recent[i].mname = mname;
+            gk_recent[i].pipe = (__bridge void *)p;   // also held by gk_pipes
+            break;
+        }
+    return p;
+}
+
+static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name) {
     if (!gk_pipes) gk_pipes = [NSMutableDictionary new];
     NSString *key = [NSString stringWithFormat:@"%llx:%s", (unsigned long long)fnv1a(msl), mname];
     id<MTLComputePipelineState> p = gk_pipes[key];

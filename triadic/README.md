@@ -1058,9 +1058,33 @@ then pruning and the relearning attack (sections 30-31). OOD over the evaluation
 | 2 | 0.972 (0.795) | 0.970 | 0.999 | 0.05 / 0.05-0.15 |
 
 All three seeds: OOD median 0.97-0.99, pruning keeps 99.9% of other facts, deleted facts mostly stay deleted
-(0-5% back under unrelated fine-tuning, up to 15% under a targeted relearning attack). Real-text run:
-`uv run python -m triadic.train_memory --mixer attn --ffn tri --kv-bits 2 --tokens 1e6 --lr 1e-3` (MLX, Apple
-Silicon; `--kv-bits` is not yet run).
+(0-5% back under unrelated fine-tuning, up to 15% under a targeted relearning attack).
+
+**On real text (TinyStories) it costs 0.19 nats/token against a matched transformer** (`results/hybrid_10m.txt`;
+section 25/26's setup: 4 layers, 4 heads, lr 1e-3, batch 8 × 256, val on 64k tokens, seed 0; the triadic FFN's
+code size 40, 56 at dim 384; MLX on the Apple GPU, wall time without checkpoints):
+
+| model (`train_memory.py --mixer attn ...`) | params | val 2M | val 10M | time 10M |
+|---|---|---|---|---|
+| transformer (`--ffn mlp`), dim 192 | 3.34M | **2.773** | **2.106** | 75 s |
+| **hybrid** (`--ffn tri --kv-bits 2`), dim 192 | 3.45M | 2.909 | 2.297 | 82 s |
+| ternary KV only (`--ffn mlp --kv-bits 2`), dim 192 | 3.34M | | 2.250 | 138 s |
+| triadic FFN only (`--ffn tri`), dim 192 | 3.45M | | 2.166 | 93 s |
+| transformer, dim 384 | 10.2M | | **2.018** | 166 s |
+| **hybrid**, dim 384 | 10.5M | | 2.227 | 179 s |
+
+- The gap: +0.14 at 2M, +0.19 at 10M (dim 192), +0.21 at dim 384. It does not close with training or width
+  (val at every 10% in the results file: in the 10M runs the hybrid is behind at every checkpoint).
+- **Most of it is the ternary cache**: ternary keys and values alone cost 0.144, the triadic FFN alone 0.060, both
+  0.191 (about additive). The two-hop task of sections 28-36 needed exact lookups that a 2-bit cache keeps; language
+  modelling uses the fine values of the cache, which absmean ternarization (one scale per head vector) loses.
+- The triadic FFN in place of the MLP costs 0.06 here (section 24 found it level with delta mixing at 2M).
+- The transformer reproduces sections 25-26 (2.106 / 2.018 vs 2.107 / 2.017).
+
+Checkpoints (every 10% and the final weights, with `--resume` state: weights, AdamW state, sampler):
+`runs/{hybrid,transformer}-d192-{2m,10m}`, `runs/{hybrid,transformer}-d384-10m`, `runs/attn-kv2-mlp-d192-10m`,
+`runs/attn-tri-d192-10m` (in the main checkout, not committed). The tern GPU evaluation of these models with
+modelbench, next to the bigram baseline, is in docs/modelbench.md ("Results: the recommended hybrid").
 
 ## 37. Implicit two-hop reasoning with enough inferred facts (DiscoLoop rerun)
 
