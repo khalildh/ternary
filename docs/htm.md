@@ -9,8 +9,8 @@ optimizer: a hidden permanence per synapse, "connected" once it crosses a thresh
 fixed steps. The ternary version adds what binary HTM lacks, *inhibitory* synapses.
 
 Code: `htm/core.py` (encoder, spatial pooler, temporal memory, likelihood), `htm/series.py` (the
-data), `htm/run.py` (the comparison), `htm/check_tern.py` + `examples/htm_sp.tern` (the spatial
-pooler in tern), `tests/test_htm.py`. This branch builds on the `anomaly-detection` branch: the
+data), `htm/run.py` (the comparison), `examples/htm.tern` (the whole detector in tern), `htm/check_tern.py` (its bit-exact check),
+`examples/htm_sp.tern` (the spatial pooler alone), `tests/test_htm.py`. This branch builds on the `anomaly-detection` branch: the
 online autoencoders of `anomaly/online.py` are the baselines.
 
 ## The three kinds of synapse
@@ -74,23 +74,23 @@ that threshold.
 
 ## Results
 
-`uv run python -m htm.run --tag noise02` (noise sd 0.02) and `--noise 0 --tag noise0`; ± is the sd over seeds.
+`uv run python -m htm.run --tag noise02` (noise sd 0.02) and `--noise 0 --tag noise0`; ± is the
+sd over 3 seeds. The recall and post-change columns are for noise 0.02; the noise-0 ones are
+in `runs/htm/noise0.log`.
 
 | detector | AUROC, noise 0.02 | AUROC, noise 0 | spike | order | stuck | warp | post-change FP |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | zscore | 0.609 ± 0.040 | 0.649 ± 0.041 | 100% | 42% | 20% | 35% | 1% |
 | ae-float | **0.981 ± 0.000** | **0.984 ± 0.001** | 32% | 48% | **88%** | **92%** | 7% |
 | ae-latentfree | 0.962 ± 0.007 | 0.961 ± 0.008 | 46% | 39% | 84% | 86% | 9% |
-| htm float / float, raw | 0.685 ± 0.056 | 0.627 ± 0.005 | 100% | 52% | 26% | 46% | 1% |
-| htm float / float, likelihood | 0.712 ± 0.003 | 0.703 ± 0.021 | 100% | 10% | 15% | 24% | 1% |
-| htm int / int, raw | 0.626 ± 0.024 | 0.597 ± 0.032 | 100% | **55%** | 27% | 24% | 2% |
-| htm int / int, likelihood | 0.706 ± 0.028 | 0.701 ± 0.058 | 94% | 7% | 32% | 26% | 0% |
-| htm int / ternary, raw | 0.632 ± 0.062 | 0.601 ± 0.049 | 100% | 50% | 31% | 44% | 2% |
-| htm int / ternary, likelihood | 0.701 ± 0.025 | 0.730 ± 0.061 | 94% | 3% | 32% | 29% | 0% |
-| htm ternary / ternary, raw | 0.625 ± 0.035 | 0.635 ± 0.036 | 100% | **55%** | 32% | 38% | 2% |
-| htm ternary / ternary, likelihood | 0.698 ± 0.044 | 0.778 ± 0.028 | 86% | 17% | 27% | 65% | 0% |
-
-The recall columns are for noise 0.02. The noise-0 recalls are in `runs/htm/noise0.log`.
+| htm float / float, raw | 0.698 ± 0.035 | 0.615 ± 0.057 | 100% | **52%** | 31% | 30% | 2% |
+| htm float / float, likelihood | 0.778 ± 0.027 | 0.685 ± 0.069 | 100% | 21% | 30% | 26% | 1% |
+| htm int / int, raw | 0.630 ± 0.061 | 0.626 ± 0.074 | 100% | 37% | 34% | 48% | 2% |
+| htm int / int, likelihood | 0.700 ± 0.022 | 0.671 ± 0.078 | 100% | 7% | 35% | 48% | 0% |
+| htm int / ternary, raw | 0.603 ± 0.040 | 0.626 ± 0.058 | 67% | 36% | 33% | 39% | 1% |
+| htm int / ternary, likelihood | 0.757 ± 0.046 | 0.714 ± 0.052 | 97% | 33% | 43% | 53% | 0% |
+| htm ternary / ternary, raw | 0.619 ± 0.064 | 0.585 ± 0.067 | 67% | 34% | 19% | 22% | 1% |
+| htm ternary / ternary, likelihood | 0.690 ± 0.020 | 0.639 ± 0.039 | 89% | 12% | 20% | 65% | 2% |
 
 The temporal memory at the end of the stream (noise 0.02, means). Synapse bytes are the
 permanence state only (4 B float, 1 B trit + accumulator); the index of the presynaptic cell
@@ -98,62 +98,94 @@ costs the same in every mode.
 
 | variant | segments | synapses | connected | inhibitory | synapse bytes |
 |---|---:|---:|---:|---:|---:|
-| float / float | 1982 | 38,413 | 27,751 | 0 | 154 KB |
-| int / int | 2543 | 55,457 | 42,104 | 0 | 55 KB |
-| int / ternary | 2332 | 64,527 | 35,396 | 16,823 | 65 KB |
-| ternary / ternary | 3299 | 91,178 | 49,576 | 23,327 | 91 KB |
+| float / float | 1899 | 36,251 | 25,865 | 0 | 145 KB |
+| int / int | 2649 | 58,907 | 45,509 | 0 | 59 KB |
+| int / ternary | 2322 | 64,273 | 35,722 | 16,689 | 64 KB |
+| ternary / ternary | 3444 | 94,157 | 50,597 | 23,224 | 94 KB |
+
+**How stable these numbers are.** An earlier run of this same benchmark used numpy's random
+generator in the HTM (before the switch to tern's counter PRNG, which makes the tern program
+bit-identical). Each HTM variant's AUROC moved by up to 0.14 between the two runs. Ternary /
+ternary with the likelihood at noise 0, for example, scored 0.778 then and 0.639 now. The sd
+over 3 seeds understates this. **Differences between the HTM variants smaller than ~0.1 are
+noise**; only the gaps to the autoencoders (≥ 0.18) and the per-kind patterns below held up in
+both runs.
 
 ### What it shows
 
-1. **Ternary HTM works.** Every integer and ternary variant learns the sequences and runs the
-   whole stream online. Its window AUROC is within seed noise of float HTM (0.60–0.78 against
-   0.63–0.71), on synapse state 1.7–2.8× smaller. The integer rule is a faithful stand-in for
-   float permanences.
-2. **Inhibitory synapses form, but they are not a clear win.** The ternary temporal memory
-   turns about a quarter of its synapses into vetoes, and the ternary pooler's columns get more
-   selective. At noise 0, ternary / ternary with the likelihood is the best HTM (0.778 ± 0.028
-   against 0.703 ± 0.021 for float), at the cost of spike recall: 67–86% against 100%. At noise
-   0.02 there is no difference. The ternary pooler is also less noise-tolerant: with noise
-   0.02, the overlap (Jaccard) of its winning columns from one cycle to the next is 0.90,
-   against 0.94 for float and int. That is the price of columns that can be vetoed.
+1. **Ternary HTM works.** The integer and ternary variants learn the sequences and run the whole
+   stream online. Their window AUROC is 0.59–0.76, against 0.62–0.78 for float HTM: within run
+   noise, on synapse state 1.5–2.5× smaller. The integer rule is a faithful stand-in for float
+   permanences.
+2. **Inhibitory synapses form, but they bring no measurable gain.** The ternary temporal memory
+   turns about a quarter of its synapses into vetoes. The best HTM variant changes from one
+   setting to the next: float with the likelihood at noise 0.02, int / ternary with the
+   likelihood at noise 0. The ternary *pooler* (ternary / ternary) is lowest or near-lowest
+   in AUROC in both settings, and catches 67–89% of spikes, where float and int / int HTM catch
+   all of them. Its columns are more selective and less noise-tolerant: with noise 0.02, the overlap (Jaccard) of its
+   winning columns from one cycle to the next is 0.90, against 0.94 for float and int.
 3. **HTM loses this benchmark to the online autoencoder.** The autoencoder reaches 0.96–0.98
-   window AUROC, HTM 0.6–0.78. HTM's weakness here is false bursts on *normal* data: the median
-   normal window held a raw score near 0.85 in a diagnostic run (int / int, noise 0.02). Two causes:
+   window AUROC, HTM 0.59–0.78. HTM's weakness here is false bursts on *normal* data: in a
+   diagnostic run (int / int, noise 0.02), the median normal window held a raw score near 0.85.
+   Two causes:
    - **Noise.** Encoder jitter changes a few winning columns, and the memory misses those.
    - **No resets.** HTM relearns a repeating sequence in the context of its previous pass, so
      bursts travel through the cycle; `test_temporal_memory_learns_a_sequence` shows this on a
      clean sequence.
 
-   Even the contextual "order" anomalies, HTM's selling point, are caught at most 55% of the
-   time at 1% false positives (by the raw score; the likelihood catches 3–17%).
-4. **The two are complementary.** HTM (and the z-score) catch every spike, because a value
-   outside the encoder's normal buckets activates columns nothing predicted. The autoencoders
-   catch only 32–46% of spikes: one bad value in a window of 48 barely moves the reconstruction
-   error. They catch stuck and warp anomalies far better (84–92% against 15–65%). HTM also
-   adapts to the change of regime with fewer false alarms (0–2% against 7–10%).
+   Even the contextual "order" anomalies, HTM's selling point, are caught at most 52% of the
+   time at 1% false positives (raw score; 7–33% by the likelihood).
+4. **The two are complementary.** HTM catches 67–100% of spikes (float and int / int HTM, and
+   the z-score, all of them), because a value outside the encoder's normal buckets activates
+   columns nothing predicted. The autoencoders catch only 32–46% of spikes: one bad value in a window of 48
+   barely moves the reconstruction error. They catch stuck and warp anomalies far better
+   (84–92% against 19–65%). HTM also adapts to the change of regime with fewer false alarms
+   (0–2% against 7–9%).
 
-## The spatial pooler in tern
+## HTM in tern
 
-`examples/htm_sp.tern` is the `int` / `ternary` spatial pooler with learning, integer only:
+`examples/htm.tern` is the whole `int` / `ternary` detector, learning online at every step:
 
-- overlap is a trit-matrix product, `W @ x` (−1 synapses subtract);
-- the k winners come from `targmax` with a fixed priority as the tie-break;
-- the accumulator rule is tensor ops on each winner's row: `acc += pot * (6x − 1)`, then step,
-  reset or saturate.
+- **Encoder:** the bucket index, rounded half to even.
+- **Spatial pooler:**
+  - overlap is a trit-matrix product, `W @ x`, where −1 synapses subtract;
+  - the k winners come from `targmax`, with a random key per column as the tie-break;
+  - the accumulator rule runs as tensor ops on each winner's row.
+- **Temporal memory:** synapses live in flat tensors that double when full, and segments in
+  lists:
+  - each segment's activity over all synapses is one `take` and two `scatter_add`s;
+  - per segment, synapses are reinforced, punished, grown and deleted; segments are created
+    and the least recently used one is reused.
+- **Anomaly:** the raw anomaly, and the likelihood from ring buffers (`tsum`) and an `erf`
+  approximation written in tern.
 
-`htm/check_tern.py` runs it from the Python pooler's initial state on the same inputs:
+Only the float HTM is Python-only.
+
+**Bit-identical to Python.** Every random choice in `htm/core.py` (the pooler's initial
+synapses, which candidate cells a segment grows synapses to, tie-breaks, the false-prediction
+pressure) comes from `CounterRNG`, which is tern's `rand32` counter PRNG. The draws happen in a
+fixed order, and the likelihood sums in tsum's order (a left fold). So the tern program makes
+the same decisions as Python, and `htm/check_tern.py` compares everything:
 
 ```
-$ uv run python -m htm.check_tern            # ternary, 1024 columns, k = 20, 500 steps
-winners identical every step: True   final trits identical: True   accumulators identical: True
-final synapses: 68058 connected (+1), 5852 inhibitory (-1)
+$ uv run python -m htm.check_tern --steps 150
+raw anomaly identical every step: True   likelihood identical: True   final TM synapses identical: True   final SP trits identical: True
 ```
 
-The same holds for `--mode int`, and the tests check both on small poolers. The interpreter is slow
-here: 43 s for 500 steps, against 0.2 s for numpy, partly because the background runs were
-sharing the CPU. **The compiled run (`--compiled`, and the Apple-Silicon-only test) has not
-been run**: the container is Linux x86. The temporal memory is Python only. Its segments grow
-and die, which needs a different data layout before it can move to tern.
+Over 2000 steps (seed 1), both modes are identical in every raw score, every likelihood and
+every final synapse: 13,034 synapses in `int` mode, and 14,749 in `ternary` mode, 1,429 of
+them inhibitory. `tests/test_htm.py` checks both modes on a small configuration (and the
+spatial pooler alone, `examples/htm_sp.tern`, against `--sp-only`). In the benchmark,
+`--detectors tern-ternary-ternary` runs the detector through tern instead of Python.
+
+**Speed.** The interpreter takes ~0.25 s per step, against ~5 ms for the Python/numpy
+version. Most of that is tree-walking the per-synapse learning loops. Restructuring the loops
+and an integer fast path for `targmax` / `tmax` / `tmin` in the interpreter (`tern/tensor.py`:
+numpy's first maximum, no nan to handle) made it 2.5× faster than the first version. The
+native build should be far faster, but **the compiled program has not been run**: this
+container is Linux x86, and the Apple-Silicon-only test (`test_tern_htm_compiled`) was
+skipped. `tern.check` does compile it, type checker and ARM64 code generation included:
+`uv run python -m htm.check_tern --compiled --steps 2000` on the Mac is the check.
 
 ## Caveats and next steps
 
@@ -164,14 +196,15 @@ and die, which needs a different data layout before it can move to tern.
   probability is 0.04. Neither was swept, and they set how quickly vetoes form.
 - An ensemble: HTM (or the z-score) for out-of-range spikes, the autoencoder for the rest. The
   per-kind recalls say they cover each other's misses.
-- The temporal memory in tern, and the compiled timing of the pooler.
+- The compiled run of `examples/htm.tern` and its timing; the float HTM in tern.
 
 ## Reproduce
 
 ```sh
 uv run python -m htm.run --tag noise02                 # ~15 min on 4 cores
 uv run python -m htm.run --noise 0 --tag noise0
-uv run python -m htm.check_tern [--mode int] [--compiled]
+uv run python -m htm.check_tern [--sp int --tm int] [--steps 2000] [--compiled]   # the whole detector in tern
+uv run python -m htm.check_tern --sp-only [--mode int]                             # the spatial pooler alone
 uv run pytest -q tests/test_htm.py
 ```
 
