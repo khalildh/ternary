@@ -32,7 +32,10 @@ Backends (`--backend`):
 - `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token), but
   it runs anywhere.
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
-- `auto` (default): `compiled` on ARM64 macOS, else `ref`.
+- `mlx`: an attention run of `triadic/train_memory.py` (`--model runs/hybrid-d384-10m`: the run directory, its
+  `args.json` and `model.safetensors`) in MLX, with the same sampler. No KV cache: each token re-runs the context
+  (at most the run's `seq_len`).
+- `auto` (default): `mlx` for a directory, else `compiled` on ARM64 macOS, else `ref`.
 
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.

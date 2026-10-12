@@ -11,6 +11,9 @@ A backend turns prompt token ids into a stream of events:
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
+- MLXRunBackend is an attention model of triadic/train_memory.py (a run directory: args.json, model.safetensors) in
+  MLX, with the same sampler on its logits (in 1/65536 units, as the integer model's). No KV cache: each token
+  re-runs the context, which is at most the training length.
 """
 
 import os
@@ -177,8 +180,61 @@ class RefBackend:
         yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
 
 
+class MLXRunBackend:
+    name = "mlx"
+
+    def __init__(self, run):
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+        from triadic import export_attn
+        self.mx = mx
+        self.m, args, cfg = export_attn.load(run)
+        self.vocab, self.max_len = cfg.vocab_size, args["seq_len"]
+        params = sum(v.size for _, v in tree_flatten(self.m.parameters()))
+        self.info = {"model": f"{Path(run).name}: {args['mixer']}+{args['ffn']} d{cfg.dim} L{cfg.n_layers} "
+                              f"H{cfg.n_heads} kv{args['kv_bits']}",
+                     "path": str(run), "vocab": self.vocab, "max_len": self.max_len, "dim": cfg.dim,
+                     "layers": cfg.n_layers, "heads": cfg.n_heads, "params": params}
+
+    def _logits(self, ctx):
+        mx = self.mx
+        lg = self.m(mx.array([ctx], dtype=mx.int32))[0, -1].astype(mx.float32)
+        return np.rint(np.array(lg, dtype=np.float64) * 65536.0).astype(np.int64)
+
+    def generate(self, prompt, params: Params, cancel=None):
+        sample = Sampler(params, self.vocab)
+        ctx = list(prompt)[max(0, len(prompt) - (self.max_len - 1)):]
+        t0 = time.perf_counter()
+        logits = self._logits(ctx)
+        yield {"type": "prefill", "tokens": len(ctx), "ms": int((time.perf_counter() - t0) * 1000)}
+        t1 = time.perf_counter()
+        n, reason = 0, "max"
+        while n < params.max_new:
+            if cancel is not None and cancel.is_set():
+                yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
+                return
+            tok = sample(logits, ctx)
+            if tok in params.stop:
+                reason = "stop"
+                break
+            yield {"type": "token", "id": tok}
+            n += 1
+            ctx.append(tok)
+            if len(ctx) >= self.max_len:
+                reason = "length"
+                break
+            if n < params.max_new:
+                logits = self._logits(ctx)
+        yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
+
+
 def open_backend(kind, model_path):
-    """kind: auto (compiled on ARM64 macOS, else the numpy reference), compiled, interp, ref."""
+    """kind: auto (compiled on ARM64 macOS, else the numpy reference; a directory: mlx), compiled, interp, ref,
+    mlx (a triadic/train_memory.py attention run directory)."""
+    if kind == "auto" and Path(model_path).is_dir():
+        kind = "mlx"
+    if kind == "mlx":
+        return MLXRunBackend(model_path)
     if kind == "auto":
         kind = "compiled" if native_ok() else "ref"
     if kind == "compiled":
