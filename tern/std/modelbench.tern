@@ -3,18 +3,26 @@
 #
 #   import modelbench as B
 #   let cfg = B.config(args())        # <model> [--data F] [--seqs N] [--len T] [--only lm,speed] [--out F.jsonl] ...
-#   B.run(B.Model { name: ..., score: my_score, decoder: Some(B.Decoder { reset: r, step: s }), ... }, cfg)
+#   B.run(Model { name: ..., score: my_score, decoder: Some(Decoder { reset: r, step: s }), ... }, cfg)  # from modelbench import Model, Decoder
 #
 # A model is a record of functions. `score(tokens)` gives the logits after each token of a fresh context
 # (teacher forcing: row t predicts token t + 1); a model that decodes token by token also gives a Decoder
 # (`reset()` then `step(token)` -> the next logits) and `B.score_of(decoder)` builds `score` from it. Logits are
 # float32 in natural-log units, unnormalized (integer models divide their fixed point out: Q16 / 65536.0).
 #
-# Benchmarks (each a named group of metrics; docs/modelbench.md has the definitions):
-#   lm           held-out next-token loss: nats, bits, perplexity, its standard error, top-1 / top-5, loss by position
+# Benchmarks (each a named group of metrics; docs/modelbench.md has the definitions and where each comes from):
+#   lm           held-out next-token loss: nats, bits, perplexity, its standard error, top-1 / top-5, loss by
+#                position, bits per byte (tokenizer-independent), calibration error
 #   induction    a random token sequence repeated: loss on the second copy (in-context copying)
-#   recall       key-value pairs, then queries: in-context associative recall
-#   speed        tokens / s of score and of the decoder, ms per token at the start and end of a context
+#   recall       key-value pairs, then queries: in-context associative recall (MQAR-like)
+#   needle       a key-value pair hidden in natural text at several depths and lengths, asked for at the end
+#                (needle-in-a-haystack / RULER retrieval); the longest context that still passes
+#   tasks        multiple-choice tasks scored by log-likelihood (lm-evaluation-harness style): HellaSwag, BLiMP
+#                minimal pairs or generic JSONL files given with --tasks; acc and length-normalized acc
+#   kl           KL divergence from a reference model's distribution (llama.cpp --kl-divergence): save a
+#                reference with --save-logprobs, compare with --kl-ref; same top token, delta p
+#   speed        prompt processing and generation tokens / s (llama-bench pp / tg), time to first token, time per
+#                output token and its p50 / p90 / p99, step time at the start and end of a context
 #   memory       parameters, weight storage bits, inference state at several context lengths
 #   consistency  score twice (bit-identical?), decoder vs score, a fingerprint of the logits
 #
@@ -23,9 +31,10 @@
 # hashes agree.
 
 import json
+import bpe
 
-let VERSION = "modelbench/1"
-let BENCHES = ["lm", "induction", "recall", "speed", "memory", "consistency"]
+let VERSION = "modelbench/2"
+let BENCHES = ["lm", "induction", "recall", "needle", "tasks", "kl", "speed", "memory", "consistency"]
 let LN2 = 0.6931471805599453
 
 type Decoder = { reset: fn() -> unit, step: fn(int) -> tensor[float32, 1] }
@@ -37,18 +46,23 @@ type Model = { name: str, vocab: int, max_len: int, params: int, weight_bits: in
                score: fn(tensor[int64, 1]) -> tensor[float32, 2], decoder: Option[Decoder] }
 
 # model: the adapter's model path; data: .bin (uint16 tokens, phase0/data.py) or .npy (int64 [N, T + 1]);
-# seqs x len: the evaluation windows; opts: --key value pairs the suite doesn't know (for the adapter, `opt`)
+# seqs x len: the evaluation windows; tokenizer: data/tokenizer.json (bits per byte, text tasks; "none": without);
+# tasks: multiple-choice JSONL files; kl_ref / save_logprobs: reference log-probabilities to compare with / to write;
+# opts: --key value pairs the suite doesn't know (for the adapter, `opt`)
 type Config = { model: str, name: str, data: str, seqs: int, len: int, out: str, only: list[str], seed: int,
-                reps: int, tok_lo: int, commit: str, opts: list[(str, str)] }
+                reps: int, tok_lo: int, commit: str, tokenizer: str, tasks: list[str], kl_ref: str,
+                save_logprobs: str, opts: list[(str, str)] }
 
 fn _usage() -> str {
     return "usage: <model> [--data data/valid.bin] [--seqs 64] [--len 256] [--only " + join(BENCHES, ",") +
-        "] [--out results.jsonl] [--name label] [--seed 1] [--reps 3] [--tok-lo 1] [--commit id] [--key value ...]"
+        "] [--out results.jsonl] [--name label] [--seed 1] [--reps 3] [--tok-lo 1] [--commit id]" +
+        " [--tokenizer data/tokenizer.json|none] [--tasks a.jsonl,b.jsonl] [--save-logprobs F] [--kl-ref F] [--key value ...]"
 }
 
 fn config(argv: list[str]) -> Config {
     let c = Config { model: "", name: "", data: "data/valid.bin", seqs: 64, len: 256, out: "", only: BENCHES, seed: 1,
-                     reps: 3, tok_lo: 1, commit: env("MODELBENCH_COMMIT"), opts: [] }
+                     reps: 3, tok_lo: 1, commit: env("MODELBENCH_COMMIT"), tokenizer: "data/tokenizer.json", tasks: [],
+                     kl_ref: "", save_logprobs: "", opts: [] }
     let opts = []
     let i = 0
     while i < len(argv) {
@@ -80,6 +94,14 @@ fn config(argv: list[str]) -> Config {
                 c = Config { tok_lo: parse_int(v), ..c }
             } else if a == "--commit" {
                 c = Config { commit: v, ..c }
+            } else if a == "--tokenizer" {
+                c = Config { tokenizer: v, ..c }
+            } else if a == "--tasks" {
+                c = Config { tasks: split(v, ","), ..c }
+            } else if a == "--kl-ref" {
+                c = Config { kl_ref: v, ..c }
+            } else if a == "--save-logprobs" {
+                c = Config { save_logprobs: v, ..c }
             } else {
                 push(opts, (substr(a, 2, len(a)), v))
             }
@@ -165,8 +187,31 @@ fn logsumexp(row: tensor[float32, 1]) -> float {
 # negative log-likelihood (nats) of target under the logits row, the number of logits above the target's and
 # the number equal to it (the target's own included)
 fn nll_rank(row: tensor[float32, 1], target) -> (float, int, int) {
+    let s = token_stats(row, target)
+    return (s.nll, s.above, s.equal)
+}
+
+# everything the benchmarks read from one row of logits: the target's NLL, its rank (logits above / equal to
+# it) and the model's confidence in its own top token, max softmax probability (for calibration)
+type Stats = { nll: float, above: int, equal: int, conf: float }
+
+fn token_stats(row: tensor[float32, 1], target) -> Stats {
+    let lse = logsumexp(row)
     let lt = row[target]
-    return (logsumexp(row) - lt, tsum(cast(gt(row, lt), "int64")), tsum(cast(eq(row, lt), "int64")))
+    return Stats { nll: lse - lt, above: tsum(cast(gt(row, lt), "int64")), equal: tsum(cast(eq(row, lt), "int64")),
+                   conf: exp(tmax(row) - lse) }
+}
+
+# log-softmax of a row (float32)
+fn log_softmax(row: tensor[float32, 1]) -> tensor[float32, 1] { return row - logsumexp(row) }
+
+# the q-quantile (0..1) of xs, nearest rank
+fn _quantile(xs: list[float], q: float) -> float {
+    let s = sorted(xs)
+    let n = len(s)
+    if n == 0 { return 0.0 }
+    let i = int(ceil(q * float(n))) - 1
+    return s[max(min(i, n - 1), 0)]
 }
 
 # top-k accuracy credit with ties broken uniformly at random: P(the target is among the first k), given
@@ -211,6 +256,27 @@ fn _secs(t0) -> float { return float(clock_ns() - t0) / 1000000000.0 }
 # tokens (phase0/data.py valid.bin), cut into consecutive disjoint windows from the start
 type Data = { tokens: tensor[int64, 2], path: str, hash: int }
 
+# The tokenizer, when there is one: the BPE (text tasks) and the bytes each token stands for (bits per byte;
+# a special token such as <|endoftext|> counts as 1 byte, a separator in the text)
+type Tok = { bpe: Option[bpe.Tokenizer], bytes: ints, path: str }
+
+fn load_tokenizer(c: Config) -> Tok {
+    if c.tokenizer == "none" | -file_exists(c.tokenizer) {
+        return Tok { bpe: None, bytes: ints_zeros(0), path: "" }
+    }
+    let t = match bpe.load(c.tokenizer) {
+        Ok(t) => t
+        Err(e) => panic(format("modelbench: tokenizer {}: {}", c.tokenizer, e))
+    }
+    let n = bpe.vocab_size(t)
+    let b = ints_zeros(n)
+    for i in 0..n {
+        b[i] = len(t.pieces[i])
+        if set_has(t.special_ids, i) { b[i] = 1 }
+    }
+    return Tok { bpe: Some(t), bytes: b, path: c.tokenizer }
+}
+
 fn load_data(c: Config) -> Data {
     let w = c.len + 1
     let t = zeros("int64", [c.seqs, w])
@@ -243,7 +309,10 @@ fn _new() -> BenchResult { return BenchResult { metrics: [], series: [] } }
 # position buckets for the loss by position: [lo, hi) while lo < T
 let _BUCKETS = [0, 16, 64, 256, 1024, 4096]
 
-fn bench_lm(M: Model, c: Config, D: Data) -> BenchResult {
+# calibration bins: the top token's probability in [k / 10, (k + 1) / 10)
+let _ECE_BINS = 10
+
+fn bench_lm(M: Model, c: Config, D: Data, K: Tok) -> BenchResult {
     let r = _new()
     let T = _cap(M, c.len)
     let per_seq = []
@@ -252,6 +321,12 @@ fn bench_lm(M: Model, c: Config, D: Data) -> BenchResult {
     let bcnt = ints_zeros(nb)
     let top1 = 0.0
     let top5 = 0.0
+    let total = 0.0
+    let bytes = 0
+    let has_bytes = len(K.bytes) >= M.vocab
+    let ecnt = ints_zeros(_ECE_BINS)
+    let econf = floats_zeros(_ECE_BINS)
+    let eacc = floats_zeros(_ECE_BINS)
     for i in 0..c.seqs {
         let row = D.tokens[i]
         let lg = M.score(contiguous(row[0..T]))
@@ -263,13 +338,21 @@ fn bench_lm(M: Model, c: Config, D: Data) -> BenchResult {
                 if t < _BUCKETS[b + 1] { break }
                 b = b + 1
             }
-            let (nll, above, equal) = nll_rank(lg[t], row[t + 1])
-            s = s + nll
-            bsum[b] = bsum[b] + nll
+            let target = row[t + 1]
+            let st = token_stats(lg[t], target)
+            s = s + st.nll
+            bsum[b] = bsum[b] + st.nll
             bcnt[b] = bcnt[b] + 1
-            top1 = top1 + topk(above, equal, 1)
-            top5 = top5 + topk(above, equal, 5)
+            let hit = topk(st.above, st.equal, 1)
+            top1 = top1 + hit
+            top5 = top5 + topk(st.above, st.equal, 5)
+            let e = min(int(floor(st.conf * float(_ECE_BINS))), _ECE_BINS - 1)
+            ecnt[e] = ecnt[e] + 1
+            econf[e] = econf[e] + st.conf
+            eacc[e] = eacc[e] + hit
+            if has_bytes { bytes = bytes + K.bytes[target] }
         }
+        total = total + s
         push(per_seq, s / float(T))
     }
     let nll = _mean(per_seq)
@@ -280,6 +363,17 @@ fn bench_lm(M: Model, c: Config, D: Data) -> BenchResult {
     _put(r, "lm.ppl", exp(nll))
     _put(r, "lm.top1", top1 / n)
     _put(r, "lm.top5", top5 / n)
+    if has_bytes & bytes > 0 {
+        _put(r, "lm.bpb", total / LN2 / float(bytes))             # bits per byte of the text the targets stand for
+        _put(r, "lm.byte_ppl", exp(total / float(bytes)))
+        _put(r, "lm.bytes_per_token", float(bytes) / n)
+    }
+    # expected calibration error: sum over bins of (bin share) |accuracy - mean confidence|
+    let ece = 0.0
+    for k in 0.._ECE_BINS {
+        if ecnt[k] > 0 { ece = ece + abs(eacc[k] - econf[k]) / n }
+    }
+    _put(r, "lm.ece", ece)
     _put(r, "lm.tokens", n)
     _put(r, "lm.len", float(T))          # below --len when the model's context is shorter: not comparable then
     for k in 0..nb {
@@ -391,49 +485,350 @@ fn bench_recall(M: Model, c: Config) -> BenchResult {
     return r
 }
 
-# ------------------------------------------------------------------ speed
+# ------------------------------------------------------------------ needle: retrieval from natural text (RULER-style)
+
+# all evaluation tokens in order (the windows are consecutive, so this is the text as it is in the file)
+fn _flat(D: Data) -> tensor[int64, 1] { return reshape(contiguous(D.tokens), [-1]) }
+
+# A sequence of L tokens: natural text from the evaluation data with the pair (k, v) inserted at depth% of it, and
+# k again as the last token: the model should answer v. k is drawn among tokens absent from that text when it can be.
+fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
+    let r = _new()
+    let flat = _flat(D)
+    let n_seqs = parse_int(opt(c, "needle-seqs", "8"))
+    let threshold = parse_float(opt(c, "needle-threshold", "0.5"))
+    let effective = 0
+    let failed = false
+    for L in [64, 256, 1024, 4096] {
+        if L <= _cap(M, L) & L <= len(flat) & M.vocab - c.tok_lo >= 2 {
+            rand_seed(c.seed * 1000 + 13 * L)
+            let nlls = []
+            let acc_all = 0.0
+            for depth in [10, 50, 90] {
+                let acc = 0.0
+                for _ in 0..n_seqs {
+                    let off = rand_int(0, len(flat) - L)
+                    let hay = to_ints(flat[off..off + L - 3])
+                    let seen = set_new()
+                    for x in hay { set_add(seen, x) }
+                    let k = rand_int(c.tok_lo, M.vocab - 1)
+                    let tries = 0
+                    while set_has(seen, k) & tries < 64 {
+                        k = rand_int(c.tok_lo, M.vocab - 1)
+                        tries = tries + 1
+                    }
+                    let v = rand_int(c.tok_lo, M.vocab - 1)
+                    let at = depth * (L - 3) / 100
+                    let seq = []
+                    for j in 0..at { push(seq, hay[j]) }
+                    push(seq, k)
+                    push(seq, v)
+                    for j in at..L - 3 { push(seq, hay[j]) }
+                    push(seq, k)
+                    let lg = M.score(tensor(seq, "int64"))
+                    _check_logits(M, lg, L)
+                    let st = token_stats(lg[L - 1], v)
+                    push(nlls, st.nll)
+                    acc = acc + topk(st.above, st.equal, 1)
+                }
+                _put(r, format("needle.{}.d{}.acc", L, depth), acc / float(n_seqs))
+                acc_all = acc_all + acc
+            }
+            let mean_acc = acc_all / float(3 * n_seqs)
+            _put(r, format("needle.{}.acc", L), mean_acc)
+            _put(r, format("needle.{}.nll", L), _mean(nlls))
+            push(r.series, (format("needle.{}.nll", L), nlls))
+            if mean_acc >= threshold & -failed {
+                effective = L
+            } else {
+                failed = true
+            }
+        }
+    }
+    # RULER's effective context length: the longest length passing the threshold, every shorter one passing too
+    _put(r, "needle.effective_len", float(effective))
+    return r
+}
+
+# ------------------------------------------------------------------ tasks: multiple choice by log-likelihood
+
+# one item: a context, the continuations to choose from, the right one
+type Item = { context: str, choices: list[str], gold: int }
+
+fn _jstr(v, k) {
+    return match json.get(v, k) {
+        Some(x) => unwrap_or(json.as_str(x), "")
+        None => ""
+    }
+}
+
+# A line of a task file in one of the formats it may come in:
+#   BLiMP          {"sentence_good": s, "sentence_bad": s}        -> no context, choices [good, bad], gold 0
+#   HellaSwag      {"ctx": s, "endings": [s...], "label": n}      -> choices " " + ending
+#   generic        {"context": s, "choices": [s...], "gold": n}   -> choices as given (include leading spaces)
+fn parse_item(line: str) -> Option[Item] {
+    let pv = json.parse(line)
+    if is_err(pv) { return None }
+    let v = unwrap(pv)
+    if _jstr(v, "sentence_good") != "" {
+        return Some(Item { context: "", choices: [_jstr(v, "sentence_good"), _jstr(v, "sentence_bad")], gold: 0 })
+    }
+    let ends = json.get(v, "endings")
+    let pre = " "
+    let ctx = _jstr(v, "ctx")
+    let label = json.get(v, "label")
+    if is_none(ends) {
+        ends = json.get(v, "choices")
+        pre = ""
+        ctx = _jstr(v, "context")
+        label = json.get(v, "gold")
+    }
+    let choices = []
+    match ends {
+        Some(e) => {
+            for x in unwrap_or(json.as_list(e), []) { push(choices, pre + unwrap_or(json.as_str(x), "")) }
+        }
+        None => { return None }
+    }
+    let gold = match label {
+        Some(l) => match json.as_int(l) {
+            Some(n) => n
+            None => parse_int(unwrap_or(json.as_str(l), "-1"))
+        }
+        None => -1
+    }
+    if gold < 0 | gold >= len(choices) { return None }
+    return Some(Item { context: ctx, choices: choices, gold: gold })
+}
+
+fn _basename(path: str) -> str {
+    let parts = split(path, "/")
+    let b = parts[len(parts) - 1]
+    for ext in [".jsonl", ".json"] {
+        if ends_with(b, ext) { return substr(b, 0, len(b) - len(ext)) }
+    }
+    return b
+}
+
+# log-likelihood of the continuation tokens after the context tokens (cut from the left to the model's context)
+fn _loglik(M: Model, ctx: list[int], cont: list[int]) -> float {
+    let seq = concat(ctx, cont)
+    let lo = 0
+    let n = len(seq)
+    if M.max_len > 0 & n - 1 > M.max_len { lo = n - 1 - M.max_len }
+    let lg = M.score(tensor(slice(seq, lo, n - 1), "int64"))
+    _check_logits(M, lg, n - 1 - lo)
+    let ll = 0.0
+    for j in len(ctx)..n {
+        if j - 1 - lo >= 0 { ll = ll - token_stats(lg[j - 1 - lo], seq[j]).nll }
+    }
+    return ll
+}
+
+# credit for picking `gold` by the largest score, ties split evenly
+fn _pick(scores: list[float], gold) -> float {
+    let best = scores[0]
+    for x in scores { best = max(best, x) }
+    if scores[gold] < best { return 0.0 }
+    let ties = 0
+    for x in scores {
+        if x == best { ties = ties + 1 }
+    }
+    return 1.0 / float(ties)
+}
+
+# acc: the choice of largest log-likelihood; acc_norm: of largest log-likelihood per byte of the choice
+# (lm-evaluation-harness, which normalizes by characters). An empty context starts from <|endoftext|>.
+fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
+    let r = _new()
+    if len(c.tasks) == 0 { return r }
+    let tk = match K.bpe {
+        Some(t) => t
+        None => panic("modelbench: --tasks needs a tokenizer (--tokenizer data/tokenizer.json)")
+    }
+    let eot = unwrap_or(bpe.token_id(tk, "<|endoftext|>"), 0)
+    let limit = parse_int(opt(c, "task-limit", "0"))
+    for path in c.tasks {
+        let name = "tasks." + _basename(path) + "."
+        let errs = []
+        let acc = 0.0
+        let accn = 0.0
+        let skipped = 0
+        for line in read_lines(path) {
+            if trim(line) != "" & (limit <= 0 | len(errs) < limit) {
+                match parse_item(line) {
+                    Some(it) => {
+                        let ctx = bpe.encode(tk, it.context)
+                        if len(ctx) == 0 { ctx = [eot] }
+                        let ll = []
+                        let lln = []
+                        for ch in it.choices {
+                            let x = _loglik(M, ctx, bpe.encode(tk, ch))
+                            push(ll, x)
+                            push(lln, x / float(max(len(ch), 1)))
+                        }
+                        let a = _pick(ll, it.gold)
+                        acc = acc + a
+                        accn = accn + _pick(lln, it.gold)
+                        push(errs, 1.0 - a)
+                    }
+                    None => { skipped = skipped + 1 }
+                }
+            }
+        }
+        let n = max(len(errs), 1)
+        _put(r, name + "acc", acc / float(n))
+        _put(r, name + "acc_norm", accn / float(n))
+        _put(r, name + "acc_se", _se(errs))
+        _put(r, name + "items", float(len(errs)))
+        _put(r, name + "skipped", float(skipped))
+        _put(r, name + "hash", float(hash_ints(read_bytes(path), 0)))   # results compare only on the same file
+        push(r.series, (name + "err", errs))
+    }
+    return r
+}
+
+# ------------------------------------------------------------------ kl: divergence from a reference model
+
+# The reference: the log-softmax of the first S windows (cut to T tokens), rows (S * T, V) float32 in an .npy,
+# and next to it F.meta = "hash T S V" of the evaluation data it was computed on.
+fn _kl_rows(M: Model, D: Data, S, T) -> tensor[float32, 2] {
+    let out = zeros("float32", [S * T, M.vocab])
+    for i in 0..S {
+        let lg = M.score(contiguous(D.tokens[i][0..T]))
+        _check_logits(M, lg, T)
+        for t in 0..T { out[i * T + t] = log_softmax(lg[t]) }
+    }
+    return out
+}
+
+fn bench_kl(M: Model, c: Config, D: Data) -> BenchResult {
+    let r = _new()
+    if c.kl_ref == "" & c.save_logprobs == "" { return r }
+    let S = min(parse_int(opt(c, "kl-seqs", "8")), c.seqs)
+    let T = _cap(M, c.len)
+    let meta = format("{} {} {} {}", D.hash, T, S, M.vocab)
+    let mine = _kl_rows(M, D, S, T)
+    if c.save_logprobs != "" {
+        save_tensor(c.save_logprobs, mine)
+        write_file(c.save_logprobs + ".meta", meta + "\n")
+    }
+    if c.kl_ref == "" { return r }
+    let want = trim(read_file(c.kl_ref + ".meta"))
+    if want != meta {
+        panic(format("modelbench: --kl-ref {} was saved for (data hash, len, seqs, vocab) = {}, this run is {}",
+                     c.kl_ref, want, meta))
+    }
+    let ref = load_tensor(c.kl_ref, "float32", 2)
+    let kls = []
+    let per_seq = []
+    let same = 0
+    let dp = 0.0
+    let dp2 = 0.0
+    for i in 0..S {
+        let s = 0.0
+        for t in 0..T {
+            let a = ref[i * T + t]
+            let b = mine[i * T + t]
+            let pa = to_floats(a)
+            let d = to_floats(a - b)
+            let kl = 0.0
+            for j in 0..len(pa) { kl = kl + exp(pa[j]) * d[j] }
+            push(kls, kl)
+            s = s + kl
+            if targmax(a) == targmax(b) { same = same + 1 }
+            let target = D.tokens[i][t + 1]
+            let x = exp(b[target]) - exp(a[target])
+            dp = dp + x
+            dp2 = dp2 + x * x
+        }
+        push(per_seq, s / float(T))
+    }
+    let n = float(S * T)
+    _put(r, "kl.mean", _mean(kls))
+    _put(r, "kl.median", _quantile(kls, 0.5))
+    _put(r, "kl.p99", _quantile(kls, 0.99))
+    _put(r, "kl.max", _quantile(kls, 1.0))
+    _put(r, "kl.same_top", float(same) / n)
+    _put(r, "kl.dp_mean", dp / n)                 # mean of p(target) - p_ref(target)
+    _put(r, "kl.dp_rms", sqrt(dp2 / n))
+    _put(r, "kl.tokens", n)
+    _put(r, "kl.hash", float(hash_ints(str_bytes(c.kl_ref), 0)))   # pair kl series only against the same reference
+    push(r.series, ("kl.kl", per_seq))
+    return r
+}
+
+# ------------------------------------------------------------------ speed (llama-bench pp / tg, TTFT, TPOT)
 
 fn bench_speed(M: Model, c: Config, D: Data) -> BenchResult {
     let r = _new()
-    let T = _cap(M, c.len)
-    let tok = contiguous(D.tokens[0][0..T])
-    M.score(tok)                                   # warm up (caches, lazily built tables)
+    let flat = _flat(D)
+    let P = min(parse_int(opt(c, "speed-prompt", "512")), len(flat))
+    let G = parse_int(opt(c, "speed-gen", "128"))
+    let total = _cap(M, P + G)
+    if total < P + G {
+        P = total / 2
+        G = total - P
+    }
+    let prompt = contiguous(flat[0..P])
+    # prompt processing through score (the batched path)
+    M.score(prompt)                                # warm up (caches, lazily built tables)
     let ts = []
     for _ in 0..c.reps {
         let t0 = clock_ns()
-        M.score(tok)
+        M.score(prompt)
         push(ts, _secs(t0))
     }
-    _put(r, "speed.score_tok_s", float(T) / max(_median(ts), 0.000000001))
+    _put(r, "speed.pp_tok_s", float(P) / max(_median(ts), 0.000000001))
     match M.decoder {
         Some(d) => {
-            let k = max(T / 10, 1)
-            let totals = []
+            # the prompt token by token (time to first token), then G greedy tokens (time per output token)
+            let k = max(min(P, G) / 10, 1)
+            let ttft = []
+            let gen = []
+            let tpot = []
+            let steps = []
             let firsts = []
             let lasts = []
             for _ in 0..c.reps {
                 d.reset()
-                let first = 0.0
-                let last = 0.0
                 let t0 = clock_ns()
-                for t in 0..T {
+                let lat = []
+                let lg = d.step(prompt[0])
+                for t in 1..P {
                     let t1 = clock_ns()
-                    d.step(tok[t])
-                    let dt = _secs(t1)
-                    if t < k { first = first + dt }
-                    if t >= T - k { last = last + dt }
+                    lg = d.step(prompt[t])
+                    push(lat, _secs(t1))
                 }
-                push(totals, _secs(t0))
-                push(firsts, first / float(k))
-                push(lasts, last / float(k))
+                push(ttft, _secs(t0))
+                push(firsts, _median(slice(lat, 0, min(k, len(lat)))))
+                let g0 = clock_ns()
+                let glat = []
+                for _ in 0..G {
+                    let t1 = clock_ns()
+                    lg = d.step(targmax(lg))
+                    let dt = _secs(t1)
+                    push(glat, dt)
+                    push(steps, dt)
+                }
+                let gs = _secs(g0)
+                push(gen, gs)
+                push(tpot, gs / float(max(G, 1)))
+                push(lasts, _median(slice(glat, max(len(glat) - k, 0), len(glat))))
             }
-            _put(r, "speed.decode_tok_s", float(T) / max(_median(totals), 0.000000001))
-            _put(r, "speed.decode_ms_first", 1000.0 * _median(firsts))
-            _put(r, "speed.decode_ms_last", 1000.0 * _median(lasts))
+            _put(r, "speed.ttft_ms", 1000.0 * _median(ttft))
+            _put(r, "speed.tg_tok_s", float(G) / max(_median(gen), 0.000000001))
+            _put(r, "speed.tpot_ms", 1000.0 * _median(tpot))
+            _put(r, "speed.tpot_p50_ms", 1000.0 * _quantile(steps, 0.5))
+            _put(r, "speed.tpot_p90_ms", 1000.0 * _quantile(steps, 0.9))
+            _put(r, "speed.tpot_p99_ms", 1000.0 * _quantile(steps, 0.99))
+            _put(r, "speed.step_ms_first", 1000.0 * _median(firsts))   # early in the prompt
+            _put(r, "speed.step_ms_last", 1000.0 * _median(lasts))     # at the end of the generation
         }
         None => {}
     }
-    _put(r, "speed.len", float(T))
+    _put(r, "speed.prompt", float(P))
+    _put(r, "speed.gen", float(G))
     return r
 }
 
@@ -486,7 +881,7 @@ fn _jnum(x: float) {
     return json.JFloat(x)
 }
 
-fn _record(M: Model, c: Config, D: Data, results: list[(str, BenchResult, float)]) {
+fn _record(M: Model, c: Config, D: Data, K: Tok, results: list[(str, BenchResult, float)]) {
     let metrics = []
     let series = []
     let times = []
@@ -505,7 +900,8 @@ fn _record(M: Model, c: Config, D: Data, results: list[(str, BenchResult, float)
         ("suite", json.JStr(VERSION)), ("model", json.JStr(name)), ("model_path", json.JStr(c.model)),
         ("commit", json.JStr(c.commit)), ("unix_time", json.JInt(now_unix())),
         ("data", json.JObj([("path", json.JStr(D.path)), ("hash", json.JInt(D.hash)), ("seqs", json.JInt(c.seqs)),
-                            ("len", json.JInt(c.len)), ("seed", json.JInt(c.seed)), ("tok_lo", json.JInt(c.tok_lo))])),
+                            ("len", json.JInt(c.len)), ("seed", json.JInt(c.seed)), ("tok_lo", json.JInt(c.tok_lo)),
+                            ("tokenizer", json.JStr(K.path))])),
         ("model_info", json.JObj([("vocab", json.JInt(M.vocab)), ("max_len", json.JInt(M.max_len)),
                                   ("params", json.JInt(M.params)), ("weight_bits", json.JInt(M.weight_bits))])),
         ("metrics", json.JObj(metrics)), ("series", json.JObj(series)), ("seconds", json.JObj(times)),
@@ -516,6 +912,7 @@ fn _record(M: Model, c: Config, D: Data, results: list[(str, BenchResult, float)
 # Returns the JSON record.
 fn run(M: Model, c: Config) {
     let D = load_data(c)
+    let K = load_tokenizer(c)
     let name = c.name
     if name == "" { name = M.name }
     print(format("# {} {}: {} (data {} hash {}, {} x {} tokens)", VERSION, name, c.model, D.path, D.hash, c.seqs, c.len))
@@ -524,11 +921,17 @@ fn run(M: Model, c: Config) {
         let t0 = clock_ns()
         let res = _new()
         if b == "lm" {
-            res = bench_lm(M, c, D)
+            res = bench_lm(M, c, D, K)
         } else if b == "induction" {
             res = bench_induction(M, c)
         } else if b == "recall" {
             res = bench_recall(M, c)
+        } else if b == "needle" {
+            res = bench_needle(M, c, D)
+        } else if b == "tasks" {
+            res = bench_tasks(M, c, K)
+        } else if b == "kl" {
+            res = bench_kl(M, c, D)
         } else if b == "speed" {
             res = bench_speed(M, c, D)
         } else if b == "memory" {
@@ -540,7 +943,7 @@ fn run(M: Model, c: Config) {
         for (k, v) in res.metrics { print(format("{} {}", k, v)) }
         push(results, (b, res, secs))
     }
-    let rec = _record(M, c, D, results)
+    let rec = _record(M, c, D, K, results)
     if c.out != "" { append_file(c.out, json.dump(rec) + "\n") }
     return rec
 }
