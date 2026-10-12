@@ -10,3 +10,8 @@ build/
 /data
 fuzz/scratch/
 fuzz/findings/*/prog
+
+# compiled tern programs next to their sources
+examples/bench_gpu_ops
+examples/train_tiny_end_to_end
+ecoc/golay_codewords
