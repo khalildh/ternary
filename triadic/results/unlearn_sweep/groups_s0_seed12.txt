@@ -1,0 +1,11 @@
+n=100 p=5 seed=12: groups of 20 cities sharing s=0 code positions, 200 cities (10 groups), 600 stored triples, forget 50 cities = 200 triples; attack = one write at Q/4
+plain writes
+  trained on all       forget own 38/150  forget group 20/50  retain own 94/300  retain group 42/100  unseen group 0/50  (negated 0)  trace 1.012  noise 4.637  dist 0.55        attack 107/200  control 118/200
+  retrained, retain    forget own 0/150  forget group 2/50  retain own 183/300  retain group 56/100  unseen group 0/50  (negated 1)  trace -0.013  noise 3.061  dist 0.0 EQUAL  attack 4/200  control 157/200
+  unlearned: erase     forget own 0/150  forget group 2/50  retain own 183/300  retain group 56/100  unseen group 0/50  (negated 1)  trace -0.013  noise 3.061  dist 0.0 EQUAL  attack 4/200  control 157/200
+delta writes (3 passes)
+  trained on all       forget own 55/150  forget group 27/50  retain own 126/300  retain group 48/100  unseen group 1/50  (negated 0)  trace 0.602  noise 2.775  dist 0.984        attack 121/200  control 134/200
+  retrained, retain    forget own 0/150  forget group 1/50  retain own 243/300  retain group 81/100  unseen group 2/50  (negated 0)  trace -0.022  noise 3.531  dist 0.0 EQUAL  attack 5/200  control 145/200
+  unlearned: erase     forget own 0/150  forget group 0/50  retain own 82/300  retain group 36/100  unseen group 0/50  (negated 25)  trace -0.423  noise 3.179  dist 0.94        attack 0/200  control 145/200
+  unlearned: to-zero   forget own 0/150  forget group 1/50  retain own 77/300  retain group 35/100  unseen group 1/50  (negated 0)  trace 0.025  noise 0.706  dist 0.947        attack 173/200  control 170/200
+  unlearned: to-zero+R  forget own 0/150  forget group 3/50  retain own 194/300  retain group 68/100  unseen group 1/50  (negated 0)  trace 0.144  noise 2.543  dist 0.731        attack 14/200  control 150/200

@@ -1741,6 +1741,124 @@ the top-p signs of the read decoded to the nearest code. Learning is unchanged.)
   run); top-1 accuracy only (no perplexity: the memory gives scores, not probabilities); the soft decode multiplies
   the 300-wide read by the 1001 x 300 lexicon (integer, but a dense product per prediction).
 
+## 51. Unlearning: exact for plain writes, and a relearning attack on the approximate ones (`examples/triadic_unlearn.tern`)
+
+Measured the way the LLM unlearning benchmarks (TOFU, MUSE) do: against the memory **retrained** on the
+retain set only. m random triples, the first f are forgotten. Plain writes are a sum, so erasing (writing
+−Q·z) is exact; delta writes (3 passes) depend on the state, so they can only be unlearned approximately:
+`erase` (the plain erase), `to-zero` (2 delta passes towards z = 0, ~ gradient ascent), `to-zero+R` (then one
+delta pass over the retain set, ~ GradDiff). Columns: forget / retain exact recall; trace = mean read along
+the forgotten z and noise = mean |read| at the forget queries, both as a fraction of a stored triple's;
+attack = forget recall after **one weak plain write (Q/4) of the forget set**; control = the same attack on
+fresh triples never stored. Interpreter, seed 11, one run; n = 100, p = 5, capacity (n/p)³ = 8000.
+
+m = 2000 (25 %), f = 200:
+
+| storage | memory | forget | retain | trace | noise | = retrained | attack | control |
+|---|---|---|---|---|---|---|---|---|
+| plain | retrained | 0 | 1000/1000 | 0.00 | 1.47 | | 6/200 | 9/200 |
+| plain | erase | 0 | 1000/1000 | 0.00 | 1.47 | **bit for bit** | **6/200** | 9/200 |
+| delta | retrained | 0 | 1000/1000 | 0.00 | 1.62 | | 3/200 | 3/200 |
+| delta | erase | 0 | 1000/1000 | −0.03 | 0.65 | | **200/200** | 3/200 |
+| delta | to-zero | 0 | 1000/1000 | 0.02 | 0.43 | | **200/200** | 3/200 |
+| delta | to-zero+R | **199/200** | 1000/1000 | 0.18 | 0.63 | | 200/200 | 2/200 |
+
+m = 6000 (75 %), f = 400 / m = 10000 (125 %), f = 800 (forget recall, retain recall of 1000, attack):
+
+| storage | memory | 75 %: forget / retain / attack | 125 %: forget / retain / attack |
+|---|---|---|---|
+| plain | trained on all | 393 / 978 / 399 | 605 / 780 / 760 |
+| plain | erase = retrained | 0 / 982 / **0** | 0 / 830 / **0** |
+| delta | trained on all | 400 / 1000 / 400 | 417 / 701 / 776 |
+| delta | retrained | 0 / 1000 / 0 | 0 / 822 / 0 |
+| delta | erase | 0 (1 recalled as −z) / 1000 / 0 | 0 (38 as −z) / 539 / 0 |
+| delta | to-zero | 0 / 1000 / **400** | 0 / 557 / **800** |
+| delta | to-zero+R | **335** / 1000 / 400 | 0 / 893 / 299 |
+
+(Controls 0 everywhere at 75 % and 125 %.)
+
+- **Plain writes unlearn exactly**: the erased memory equals the retrained one bit for bit, at every load, so
+  it inherits the retrained memory's resistance to relearning (attack 6 / 0 / 0, the same as never stored).
+- **Approximate unlearning looks perfect and is not.** Every method takes forget recall to 0 with retain
+  intact (at 25 %), yet one quarter-strength rewrite brings back **every** forgotten triple, while the same
+  write of never-stored triples recovers 0–3 %. The trace along z is ~0, so it is not the old content that
+  leaks: the forget addresses are **quieter** than in the retrained memory (noise 0.43–0.65 vs 1.62). Delta
+  training cancelled the crosstalk at the stored addresses, unlearning removed the content but not that
+  cancellation, and a weak write into a quiet spot decodes. A structural trace, invisible to output metrics:
+  the cube-level analogue of the LLM relearning and hidden-state findings ("Crossing the Margin Cliff",
+  PARS, 2026).
+- **Retain replay brings the forgotten facts back** (to-zero+R: 199/200 at 25 %, 335/400 at 75 %): delta
+  writes of the retain set undo the to-zero corrections on the shared cells.
+- Plain erase on a delta memory over-erases near and past capacity (trace −0.18 / −0.41, 38 triples recalled
+  as −z: a sign-flipped leak) and costs retain recall (539 vs 822 at 125 %); to-zero costs it too (557).
+- **The price of exactness was small here**: plain vs delta retain recall 978 vs 1000 at 75 %, and past
+  capacity plain did *better* (780 vs 701 trained on all). Delta's advantage is consolidation with
+  structured codes (sections 3–6), not random triples; the cost there is the next thing to measure.
+- One seed, random codes, a one-layer memory. Next: the same protocol on the language model's last cube
+  (section 19: plain online writes are exactly erasable; SGD writes are not), structured codes, more seeds.
+
+### 51b. Three seeds, and grouped facts (`triadic_unlearn.tern n p m f seed [s]`)
+
+Seeds 11-13, mean [min-max]. The delta writes now go in a seeded random order (the section 51 tables wrote
+batches in storage order), so single numbers moved a little; every conclusion of section 51 holds.
+
+**Random triples** (n = 100, p = 5), attack recall of the forgotten triples (retrained memory in brackets):
+
+| delta writes, unlearned by | 25 % load (200 forgotten) | 75 % load (400 forgotten) |
+|---|---|---|
+| erase | 197 [3] | 66 [0] |
+| to-zero | 200 [3] | 400 [0] |
+| to-zero + retain replay | 200 [3], and 197/200 recalled *before* any attack | 400 [0], 320/400 recalled before |
+
+Plain erase equals the retrained memory bit for bit on every seed (attack 8 and 0, as retrained).
+
+**Grouped facts.** 200 cities in 10 groups of 20, codes sharing s of p = 5 positions; each of the first 15
+cities of a group stores a group fact and 3 own facts (600 triples), the last 5 store nothing (unseen); 50
+cities (5 per group) are forgotten, all 200 of their triples. Recall (own of 300 retained, group of 100
+retained, unseen of 50; attack of 200):
+
+| s | memory | retained own | retained group | unseen group | attack |
+|---|---|---|---|---|---|
+| 0 | plain, erase = retrained | 179 | 48 | 0 | 2 |
+| 0 | delta, retrained | **246** | 78 | 1 | 2 |
+| 0 | delta, erase | 80 | 31 | 0 | 0 |
+| 0 | delta, to-zero | 78 | 28 | 1 | **166** |
+| 0 | delta, to-zero + replay | 199 | 64 | 1 | 11 |
+| 2 | plain, erase = retrained | 19 | 99 | 47 | 48 |
+| 2 | delta, retrained | **135** | 99 | 46 | 49 |
+| 2 | delta, erase | 8 | **0** | **0** | 0 |
+| 2 | delta, to-zero | 38 | **5** | **1** | **99** |
+| 2 | delta, to-zero + replay | 106 | 99 | 46 | 51 |
+| 3 | plain, erase = retrained | 1 | 100 | 50 | 50 |
+| 3 | delta, retrained | **58** | 100 | 50 | 50 |
+| 3 | delta, erase | 1 | **0** | **0** | 0 |
+| 3 | delta, to-zero | 18 | **2** | **0** | **70** |
+| 3 | delta, to-zero + replay | 47 | 100 | 50 | 50 |
+
+(Forget-set own facts: 0-1 recalled for every unlearned memory. With overlapping codes the retrained memory still
+answers the forgotten cities' group fact by generalization, 47-50 of 50, as a model that never saw them would;
+so do plain erase and to-zero + replay. The attack's floor is that: ~50 at s = 2-3.)
+
+- **The cost of exactness is real once codes overlap.** Own facts kept by the retrained memories, plain vs delta:
+  179 vs 246 at s = 0, **19 vs 135 at s = 2, 1 vs 58 at s = 3**. Plain sums cannot separate an individual's
+  facts from its group's (section 2); delta writes can, and they are what cannot be erased exactly. Group facts
+  and generalization are the same for both.
+- **Approximate unlearning over-forgets shared knowledge.** Erasing or zeroing 50 cities' facts in the delta
+  memory wipes the group facts of every other city (0-5 of 100 kept at s = 2-3, retrained: 99-100) and the
+  generalization to unseen cities (0-1 of 50, retrained: 46-50): the forgotten cities' group-fact writes
+  carried their whole group. Exact erase of plain writes keeps both, since it equals the retrained memory.
+- **The relearning leak of to-zero holds with structure**: 166 vs 2 recovered at s = 0, 99 vs 49 at s = 2,
+  70 vs 50 at s = 3.
+- **Retain replay (~ GradDiff) is the best approximate method here**: close to the retrained memory on every
+  column at s = 2-3 (attack 51 vs 49, 50 vs 50), a small leak at s = 0 (11 vs 2). On random triples, though, the
+  same replay relearns the forgotten facts outright (197/200, 320/400).
+- The control (one weak write of never-stored triples) recovers 130-190 of 200 in this lightly loaded memory:
+  read the attack against the retrained row, not the control.
+
+So the trade, in this memory: plain writes give unlearning that is exact, verifiable and leaves shared
+knowledge intact, at a large loss of individual facts when codes overlap; delta writes keep those facts, and no
+approximate method tried here removes them without either leaving a relearnable trace or destroying shared
+knowledge, except retain replay at s >= 2, which needs the whole retain set.
 
 ## Open
 
