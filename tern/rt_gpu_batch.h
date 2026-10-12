@@ -19,4 +19,7 @@ id<MTLComputeCommandEncoder> rt_batch_enc_peek(void);
 id<MTLCommandBuffer> rt_batch_cb(void);   // the batch's command buffer (made on first use); nil without a batch
 id<MTLBuffer> rt_batch_slot(NSUInteger *off);  // the current op's status slot (8 uint32 words)
 void rt_batch_keep(const void *p);        // keep the object holding p alive until the batch's work is done
+int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32_t b2, const char *m2, uint32_t b3,
+                const char *m3);          // open a queued op (its status slot)
+void rt_batch_out_once(const void *p, int64_t bytes);  // [p, p + bytes) may be written by queued work
 void rt_batch_sat_buffer(id<MTLBuffer> b, size_t n);  // n uint32 saturation counts, added at the sync

@@ -214,6 +214,15 @@ void rt_batch_out_n(const void *p, int bits, int64_t bytes) {
     if (bytes > 0) out_bytes += bytes;
 }
 
+// the same for a buffer a queued gpu kernel may write (tern/rt_gpu_lang.m launch): recorded once per batch, so
+// buffers used by many launches (a model's parameters, activations) count once against TERN_GPU_BATCH_MB
+void rt_batch_out_once(const void *p, int64_t bytes) {
+    if (!rt_batch_on()) return;
+    for (size_t i = nouts; i-- > 0;)
+        if (outs[i].p == p && outs[i].bytes == bytes) return;
+    rt_batch_out_n(p, 0, bytes);
+}
+
 void rt_batch_out(const void *p, int bits) {  // an ints result: its header {len, v} precedes the data
     int64_t len = rt_batch_on() ? ((const int64_t *)p)[-2] : 0;
     rt_batch_out_n(p, bits, 8 * len);

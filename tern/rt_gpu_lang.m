@@ -315,9 +315,17 @@ static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mnam
     id<MTLComputePipelineState> p = gk_pipes[key];
     if (p) return p;
     NSError *err = nil;
-    MTLCompileOptions *opts = [MTLCompileOptions new];
-    opts.mathMode = MTLMathModeSafe;
-    id<MTLLibrary> lib = [device newLibraryWithSource:@(msl) options:opts error:&err];
+    // one library per program source (all its kernels), compiled once
+    static NSMutableDictionary<NSNumber *, id<MTLLibrary>> *gk_libs;
+    if (!gk_libs) gk_libs = [NSMutableDictionary new];
+    NSNumber *lkey = @(fnv1a(msl));
+    id<MTLLibrary> lib = gk_libs[lkey];
+    if (!lib) {
+        MTLCompileOptions *opts = [MTLCompileOptions new];
+        opts.mathMode = MTLMathModeSafe;
+        lib = [device newLibraryWithSource:@(msl) options:opts error:&err];
+        if (lib) gk_libs[lkey] = lib;
+    }
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@(mname)] : nil;
     p = fn ? [device newComputePipelineStateWithFunction:fn error:&err] : nil;
     if (!p) {
@@ -329,6 +337,72 @@ static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mnam
     }
     gk_pipes[key] = p;
     return p;
+}
+
+typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
+
+#include "rt_gpu_batch.h"
+
+// A launch inside a GPU batch (gpu_batch_begin .. gpu_batch_end, tern/rt_gpu_batch.m): encoded into the batch's
+// command buffer after a buffer barrier (so it sees every earlier queued kernel's writes), not waited for. Every
+// buffer is bound in place (a heap window or a no-copy view, kept alive until the sync) and recorded as possibly
+// written, so a CPU op that touches it before the batch ends waits for the GPU first.
+static void gk_launch_batched(const char *msl, const char *mname, const char *name, const int64_t *argv,
+                              const gk_param_t *ps, int np, const int64_t *g, unsigned tx, unsigned ty, unsigned tz) {
+    char msg[512];
+    if (!gpu_init()) {
+        snprintf(msg, sizeof msg, "launch %s: no Metal device (gpu kernels need the GPU)", name);
+        rt_error(msg);
+    }
+    @autoreleasepool {
+        id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
+        rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
+        [enc setComputePipelineState:pipe];
+        int index = 0;
+        unsigned char blob[512];
+        for (int k = 0; k < np;) {
+            if (ps[k].kind == 'b') {
+                const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+                size_t bytes = (size_t)t->size * gk_esize(t->dtype);
+                NSUInteger off = 0;
+                id<MTLBuffer> b = rt_metal_view(t->data, bytes ? bytes : 1, &off);
+                [enc setBuffer:b offset:off atIndex:index++];
+                rt_batch_keep(t);
+                rt_batch_out_once(t->data, (int64_t)bytes);
+                if (t->buf) t->buf[0]++;
+                k++;
+                continue;
+            }
+            size_t o = 0, align = 1;
+            for (; k < np && ps[k].kind == 's'; k++) {
+                char c = ps[k].code;
+                size_t sz = c == 'l' || c == 'L' ? 8 : 4;
+                o = (o + sz - 1) / sz * sz;
+                if (o + sz > sizeof blob) rt_error("launch: too many scalar parameters");
+                if (c == 'f') {
+                    double d;
+                    memcpy(&d, &argv[k], 8);
+                    float f = (float)d;
+                    memcpy(blob + o, &f, 4);
+                } else if (sz == 8) {
+                    memcpy(blob + o, &argv[k], 8);
+                } else {
+                    uint32_t u = (uint32_t)argv[k];
+                    memcpy(blob + o, &u, 4);
+                }
+                o += sz;
+                align = sz > align ? sz : align;
+            }
+            o = (o + align - 1) / align * align;
+            [enc setBytes:blob length:o atIndex:index++];
+        }
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)g[0], (NSUInteger)g[1], (NSUInteger)g[2])
+            threadsPerThreadgroup:MTLSizeMake(tx, ty, tz)];
+        if (gpu_log)
+            fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, queued\n", name, (long long)g[0],
+                    (long long)g[1], (long long)g[2], tx, ty, tz);
+    }
 }
 
 void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
@@ -357,7 +431,7 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
     unsigned tx = 1, ty = 1, tz = 1;
     sscanf(sig, "%u,%u,%u", &tx, &ty, &tz);
     // parameters: check them, then bind (scalar runs packed into structs)
-    struct { char kind, code; const char *name; int nlen; } ps[64];
+    gk_param_t ps[64];
     int np = 0;
     for (const char *p = strchr(sig, ';'); p && np < 64; p = strchr(p + 1, ';')) {
         const char *q = p + 1, *c = strchr(q, ':'), *e = strchr(q, ';');
@@ -392,6 +466,10 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
         }
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
+    if (rt_batch_on()) {  // inside gpu_batch_begin .. gpu_batch_end: queued, not waited for
+        gk_launch_batched(msl, mname, name, argv, ps, np, g, tx, ty, tz);
+        return;
+    }
     rt_batch_sync();
     if (!gpu_init()) {
         snprintf(msg, sizeof msg, "launch %s: no Metal device (gpu kernels need the GPU)", name);
@@ -453,8 +531,8 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
         for (int k = 0; k < np; k++)
             if (ps[k].kind == 'b' && ((const gk_tensor_t *)argv[k])->buf) ((const gk_tensor_t *)argv[k])->buf[0]++;
         if (gpu_log)
-            fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u\n", name, (long long)g[0],
-                    (long long)g[1], (long long)g[2], tx, ty, tz);
+            fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
+                    (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
     }
 }
 

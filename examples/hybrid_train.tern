@@ -6,6 +6,16 @@
 
 import hybrid_model as HM
 
+extern {
+    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
+    fn rename(src: str, dst: str) -> int32
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+
+# GPU batches (one per step: the kernels queued, one wait) need TERN_DEVICE=gpu or auto; default to auto (read at the
+# first tensor op, so before any)
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+
 let argv = args()
 fn arg(i, d) {
     if i < len(argv) { return argv[i] }
@@ -105,11 +115,201 @@ if mode == "steps" {
     for s in 0..S {
         let tok = contiguous(toks[modn(s, len(toks))])
         let tgt = contiguous(tgts[modn(s, len(tgts))])
+        gpu_batch_begin()
         let L = HM.forward(X, P, tok, tgt)
         HM.backward(X, P, G, tok)
         HM.adamw(X, P, G, Mo, Vo, [HM.lr_at(s, lr, warm, total), 0.9, 0.999, 0.00000001, 0.1, 1.0])
+        gpu_batch_end()
         push(losses, format("{}", loss_mean(L)))
     }
     print("tern losses", join(losses, " "))
     save_tensor(dir + format("/tern_params_{}.npy", S), P)
 }
+
+# ---------------------------------------------------------------- training with checkpoints
+
+# key=value options after the run directory
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+fn fdiv(a, b) {   # floor(a / b), b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn pad5(n) {
+    let s = str(n)
+    while len(s) < 5 { s = "0" + s }
+    return s
+}
+
+# Train into RUN (runs/NAME): checkpoints RUN/step_NNNNN/params.npy (kept), RUN/resume/ (the latest parameters, AdamW
+# moments and state, overwritten), RUN/params.npy at the end, RUN/log.txt (train / val lines). A run that finds
+# RUN/resume/state.npy continues from it (resume=0 starts over), with the same results as without the stop.
+fn train(run) {
+    let data = opt("data", "data")
+    let resume = opt("resume", "1") == "1"
+    mkdir(run, 493)
+    mkdir(run + "/resume", 493)
+    let have = resume & file_exists(run + "/resume/state.npy")
+    let cfg = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 1, 8, 256], "int64"))
+    if have {
+        cfg = load_cfg(run)
+    } else {
+        if opt("init", "") != "" {
+            cfg = load_cfg(opt("init", ""))
+        } else {
+            cfg = HM.cfg_of(tensor([parse_int(opt("vocab", "8192")), parse_int(opt("dim", "192")),
+                                    parse_int(opt("layers", "4")), parse_int(opt("heads", "4")),
+                                    parse_int(opt("ffn_dk", "40")), parse_int(opt("kvq", "1")),
+                                    parse_int(opt("batch", "8")), parse_int(opt("seq", "256"))], "int64"))
+        }
+        save_tensor(run + "/cfg.npy", tensor([cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T], "int64"))
+    }
+    let B = cfg.B
+    let T = cfg.T
+    let N = B * T
+    let tokens = parse_int(opt("tokens", "2000000"))
+    let steps = fdiv(tokens + N - 1, N)
+    let warm = max(1, fdiv(steps, 10))
+    let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
+    let lr = parse_float(opt("lr", "0.001"))
+    let eval_tokens = parse_int(opt("eval_tokens", "65536"))
+    let stop = parse_int(opt("stop", "0"))
+    let train_path = data + "/train.bin"
+    let valid_path = data + "/valid.bin"
+    let starts_file = opt("starts", "")
+    let starts = zeros("int64", [0])
+    if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
+
+    let X = HM.ctx(cfg)
+    let n = HM.layout(cfg).total
+    let P = zeros("float32", [n])
+    let Mo = zeros("float32", [n])
+    let Vo = zeros("float32", [n])
+    let G = zeros("float32", [n])
+    let step0 = 0
+    let rng = parse_int(opt("seed", "0")) + 1         # Park-Miller LCG for the windows without a starts file
+    let train_ns = 0
+    let recent: list[float] = []                   # the train losses since the last train line
+    if have {
+        P = load_tensor(run + "/resume/params.npy", "float32", 1)
+        Mo = load_tensor(run + "/resume/adam_m.npy", "float32", 1)
+        Vo = load_tensor(run + "/resume/adam_v.npy", "float32", 1)
+        let st = load_tensor(run + "/resume/state.npy", "int64", 1)
+        step0 = st[0]
+        rng = st[1]
+        train_ns = st[2]
+        for v in to_floats(load_tensor(run + "/resume/recent.npy", "float64", 1)) { push(recent, v) }
+        print(format("resumed {} at step {}", run, step0))
+    } else {
+        if opt("init", "") != "" {
+            P = load_tensor(opt("init", "") + "/params.npy", "float32", 1)
+        } else {
+            P = HM.init_params(cfg, parse_int(opt("seed", "0")))
+        }
+        write_file(run + "/log.txt", "")
+    }
+    print(format("hybrid: {} params, {} steps x {} tokens, warmup {}, lr {}, checkpoints every {} steps", n, steps, N,
+                 warm, lr, every))
+
+    let n_starts = u16_len(train_path) - T - 1
+    fn next_start() {
+        rng = 48271 * rng
+        rng = rng - 2147483647 * fdiv(rng, 2147483647)
+        return rng - n_starts * fdiv(rng, n_starts)
+    }
+    # windows of T + 1 tokens at st -> (tokens, targets)
+    fn load_batch(path, st: list[int]) -> (tensor[int64, 1], tensor[int64, 1]) {
+        let tok = ints_zeros(N)
+        let tgt = ints_zeros(N)
+        for b in 0..B {
+            let w = load_u16(path, st[b], T + 1)
+            for i in 0..T {
+                tok[b * T + i] = w[i]
+                tgt[b * T + i] = w[i + 1]
+            }
+        }
+        return (tensor_of(tok), tensor_of(tgt))
+    }
+    # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows
+    fn evaluate() -> float {
+        let nb = max(1, fdiv(eval_tokens, N))
+        let tot = 0.0
+        for b in 0..nb {
+            let st = []
+            for i in 0..B { push(st, b * N + i * T) }
+            let (tok, tgt) = load_batch(valid_path, st)
+            gpu_batch_begin()
+            let L = HM.forward(X, P, tok, tgt)
+            gpu_batch_end()
+            tot = tot + loss_mean(L)
+        }
+        return tot / float(nb)
+    }
+    fn save_resume(s) {
+        let r = run + "/resume/"
+        save_tensor(r + "params.tmp.npy", P)
+        save_tensor(r + "adam_m.tmp.npy", Mo)
+        save_tensor(r + "adam_v.tmp.npy", Vo)
+        let rc = zeros("float64", [len(recent)])
+        for i in 0..len(recent) { rc[i] = recent[i] }
+        save_tensor(r + "recent.npy", rc)
+        save_tensor(r + "state.tmp.npy", tensor([s, rng, train_ns], "int64"))
+        rename(r + "params.tmp.npy", r + "params.npy")
+        rename(r + "adam_m.tmp.npy", r + "adam_m.npy")
+        rename(r + "adam_v.tmp.npy", r + "adam_v.npy")
+        rename(r + "state.tmp.npy", r + "state.npy")
+    }
+
+    let s = step0 + 1
+    while s <= steps {
+        let t0 = clock_ns()
+        let st = []
+        for b in 0..B {
+            if len(starts) > 0 {
+                push(st, starts[(s - 1) * B + b])
+            } else {
+                push(st, next_start())
+            }
+        }
+        let (tok, tgt) = load_batch(train_path, st)
+        gpu_batch_begin()
+        let L = HM.forward(X, P, tok, tgt)
+        HM.backward(X, P, G, tok)
+        HM.adamw(X, P, G, Mo, Vo, [HM.lr_at(s - 1, lr, warm, steps), 0.9, 0.999, 0.00000001, 0.1, 1.0])
+        gpu_batch_end()
+        let loss = loss_mean(L)
+        train_ns = train_ns + clock_ns() - t0
+        push(recent, loss)
+        if s % 10 == 0 | s == steps {
+            let k = min(10, len(recent))
+            let m = 0.0
+            for i in len(recent) - k..len(recent) { m = m + recent[i] }
+            m = m / float(k)
+            let secs = float(train_ns) / 1000000000.0
+            print(format("step {} | train {} | {}s | {} tok/s", s, m, int(secs), int(float(s * N) / secs)))
+            append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, m, secs))
+            recent = []
+        }
+        if s % every == 0 | s == steps | s == stop {
+            let v = evaluate()
+            let secs = float(train_ns) / 1000000000.0
+            print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
+            append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
+            mkdir(run + "/step_" + pad5(s), 493)
+            save_tensor(run + "/step_" + pad5(s) + "/params.npy", P)
+            save_resume(s)
+        }
+        if s == stop { return () }
+        s = s + 1
+    }
+    save_tensor(run + "/params.npy", P)
+}
+
+if mode == "train" { train(arg(1, "runs/hybrid-tern")) }

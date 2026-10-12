@@ -315,6 +315,55 @@ fn adamw(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], Mo: tensor[float3
            hp[5])
 }
 
+# ---------------------------------------------------------------- initialization
+
+# train_memory.py's initialization, in tern (the same distributions, not MLX's random numbers; triadic/hybrid_ref.py
+# init exports MLX's own): embedding and q / k / v N(0, 0.02²), o_proj and C N(0, out_std²) with out_std =
+# 0.02 / sqrt(2 NL), x / y projections U(-1 / sqrt(D), 1 / sqrt(D)) (nn.Linear), norm gains 1. Normals by Box-Muller
+# from the counter-based PRNG (rand32), so a seed gives the same parameters on every machine.
+fn init_params(c: Cfg, seed: int) -> tensor[float32, 1] {
+    let L = layout(c)
+    let n = L.total
+    let out = zeros("float64", [n])
+    let r = to_ints(rand32([n + 1], seed, 1))
+    let inv = 1.0 / 4294967296.0
+    let D = c.D
+    let out_std = 0.02 / sqrt(float(2 * c.NL))
+    # kind: 0 normal(std), 1 uniform(-std, std), 2 ones
+    fn fill(off: int, cnt: int, kind: int, std: float) {
+        let i = 0
+        while i < cnt {
+            let k = off + i
+            if kind == 2 {
+                out[k] = 1.0
+            } else {
+                if kind == 1 {
+                    out[k] = (2.0 * (float(r[k]) + 0.5) * inv - 1.0) * std
+                } else {
+                    let u1 = (float(r[k]) + 0.5) * inv
+                    let u2 = (float(r[k + 1]) + 0.5) * inv
+                    let m = sqrt(-2.0 * log(u1))
+                    out[k] = m * cos(6.283185307179586 * u2) * std
+                    if i + 1 < cnt { out[k + 1] = m * sin(6.283185307179586 * u2) * std }
+                    i = i + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    fill(0, c.V * D, 0, 0.02)
+    for l in 0..c.NL {
+        fill(at(L, l, L.an), D, 2, 0.0)
+        fill(at(L, l, L.qkv), 3 * D * D, 0, 0.02)
+        fill(at(L, l, L.wo), D * D, 0, out_std)
+        fill(at(L, l, L.mn), D, 2, 0.0)
+        fill(at(L, l, L.xy), 2 * c.F * D, 1, 1.0 / sqrt(float(D)))
+        fill(at(L, l, L.c), c.F * c.F * D, 0, out_std)
+    }
+    fill(L.norm, D, 2, 0.0)
+    return cast(out, "float32")
+}
+
 # MLX's schedule (train_memory.py): linear warmup from 0 over `warmup` steps, then cosine to lr / 10 over the rest;
 # s = the number of updates before this one
 fn lr_at(s: int, lr: float, warmup: int, steps: int) -> float {
