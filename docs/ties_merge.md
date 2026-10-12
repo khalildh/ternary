@@ -169,6 +169,30 @@ fixed in every fork, the joint model and the heals. Recall is shown as A / B.
   after TIES; fork A's from 25% to 15%. That is the best retention of any configuration, but
   the forks know too little for it to mean much (40 facts per fork, 2.5 points each).
 
+### Table 4: disjoint trit halves (`--partition`)
+
+Before forking, the trits are split at random into two halves. Fork A may only flip trits in
+its half and fork B only in the other, so the forks' trit deltas never overlap and every merge
+is an exact integer union: `base + d_A + d_B`, with no conflicts. Same settings as table 3
+(shared frozen name-separating embedding, tau 0.2). Recall is shown as A / B.
+
+| | norms + scales learn (`lr=0.01`) | trits only (`lr=0`) |
+|---|---|---|
+| fork A / fork B, own facts | 67.5% / 35.0% | 22.5% / 27.5% |
+| trits moved (each fork) / overlapping | 9–14% / 0% | 10–11% / 0% |
+| task (= the union) | 2.5% / 2.5%, general loss 12.0 | 2.5% / 2.5%, general loss 1.54 |
+| avg | 2.5% / 2.5%, general loss 13.5 | 17.5% / 25.0%, general loss 1.28 |
+| best after heal | 12.5% / 12.5% (avg) | 20.0% / 20.0% (task) |
+
+- **No overlap, and the merge still fails.** With trits as the only difference, the exact union
+  of the two forks' trit changes recalls 2.5% of each fork's facts and raises general loss from
+  1.24 to 1.54. That is worse than TIES on unconstrained forks (table 3: 15% / 37.5%). B's
+  changes don't overwrite A's weights; they change the activations that A's changes rely on,
+  and vice versa.
+- Restricting each fork to half the trits also makes the forks learn less (67.5% / 35% vs
+  97.5% / 85% in table 3).
+- Adding the float deltas (norms, scales) of both forks is catastrophic (general loss 12–13.5).
+
 ### Caveats and next steps
 
 These are tiny models with a short base run, so the fine-tunes move the weights a lot, which

@@ -197,9 +197,11 @@ def flat(model):
     return dict(tree_flatten(model.parameters()))
 
 
-def train(cfg, params, spec, next_batch, steps, label, log_every=100, freeze_embed=False):
-    """Fine-tune (or train from init if params is None) with fresh latent-free optimizer state."""
+def train(cfg, params, spec, next_batch, steps, label, log_every=100, freeze_embed=False, mask=None):
+    """Fine-tune (or train from init if params is None) with fresh latent-free optimizer state.
+    mask: {trit key: bool array}; trits outside it are held at their starting values."""
     model = build(cfg, params)
+    hold = {k: (mx.array(m), params[k]) for k, m in mask.items()} if mask else {}
     if freeze_embed:
         model.embed.freeze()
     opt = make_optimizer(spec, steps, max(1, steps // 10), model)
@@ -217,6 +219,10 @@ def train(cfg, params, spec, next_batch, steps, label, log_every=100, freeze_emb
     for i in range(1, steps + 1):
         loss = step(*next_batch())
         mx.eval(loss, state)
+        if hold:
+            cur = dict(tree_flatten(model.parameters()))
+            model.update(tree_unflatten([(k, mx.where(m, cur[k], v)) for k, (m, v) in hold.items()]))
+            mx.eval(model.parameters())
         recent.append(loss.item())
         if i % log_every == 0 or i == steps:
             print(f"  {label} step {i:5d} | loss {np.mean(recent):.4f} | {time.perf_counter() - t0:.0f}s")
@@ -353,6 +359,9 @@ def main():
     p.add_argument("--distinct-names", action="store_true",
                    help="before forking, give the invented names random embeddings at the norm of the other "
                         "tokens (the base never saw them as inputs; its tied head makes their rows ~identical)")
+    p.add_argument("--partition", action="store_true",
+                   help="fork A may only move a random half of the trits, fork B only the other half: "
+                        "the forks' trit deltas are disjoint and merge exactly (task = ties = union)")
     p.add_argument("--base", help="load the base from this .safetensors instead of training it")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="override a ternary-latentfree setting, e.g. --set gamma=0.03 --set lr=3e-3")
@@ -395,9 +404,15 @@ def main():
               f"| nll A {nll_a:.3f} B {nll_b:.3f}")
         (out / "results.json").write_text(json.dumps(results, indent=2))
 
-    def fine_tune(params, facts, steps, label, fact_frac=args.fact_frac, freeze_embed=args.freeze_embed):
+    def fine_tune(params, facts, steps, label, fact_frac=args.fact_frac, freeze_embed=args.freeze_embed, mask=None):
         return train(cfg, params, spec, batches(rng, general, facts, args, fact_frac), steps, label,
-                     freeze_embed=freeze_embed)
+                     freeze_embed=freeze_embed, mask=mask)
+
+    halves = {}
+    if args.partition:
+        prng = np.random.default_rng(args.seed + 2)
+        side = {k: prng.random(Transformer(cfg).ternary_weights()[k].shape) < 0.5 for k in sorted(trit_keys)}
+        halves = {"a": side, "b": {k: ~m for k, m in side.items()}}
 
     print(f"{args.preset}: {len(facts_a)} facts per fork, vocab {tok.get_vocab_size()}")
     def stage(label, file, make):
@@ -425,8 +440,8 @@ def main():
         E[ids] = v / np.linalg.norm(v, axis=1, keepdims=True) * np.linalg.norm(E[others], axis=1).mean()
         base = dict(base, **{"embed.weight": mx.array(E.astype(np.float32))})
         report("base, names", base)
-    fork_a = stage("fork A", "fork_a", lambda: fine_tune(base, fa, args.fork_steps, "fork A"))
-    fork_b = stage("fork B", "fork_b", lambda: fine_tune(base, fb, args.fork_steps, "fork B"))
+    fork_a = stage("fork A", "fork_a", lambda: fine_tune(base, fa, args.fork_steps, "fork A", mask=halves.get("a")))
+    fork_b = stage("fork B", "fork_b", lambda: fine_tune(base, fb, args.fork_steps, "fork B", mask=halves.get("b")))
     stage("joint", "joint", lambda: fine_tune(base, fab, 2 * args.fork_steps, "joint"))
 
     nb, na_, nb_ = to_np(base), to_np(fork_a), to_np(fork_b)
