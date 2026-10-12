@@ -197,9 +197,11 @@ def flat(model):
     return dict(tree_flatten(model.parameters()))
 
 
-def train(cfg, params, spec, next_batch, steps, label, log_every=100):
+def train(cfg, params, spec, next_batch, steps, label, log_every=100, freeze_embed=False):
     """Fine-tune (or train from init if params is None) with fresh latent-free optimizer state."""
     model = build(cfg, params)
+    if freeze_embed:
+        model.embed.freeze()
     opt = make_optimizer(spec, steps, max(1, steps // 10), model)
     opt.init(model.trainable_parameters())
     state = [model.state, opt.state, mx.random.state]
@@ -346,6 +348,11 @@ def main():
                    help="comma-separated merge methods, TRIT/FLOAT for different ones (see merge())")
     p.add_argument("--reuse", action="store_true",
                    help="load base, forks and joint from runs/<name>/*.safetensors where present")
+    p.add_argument("--freeze-embed", action="store_true",
+                   help="forks, joint and heals keep the base's (tied) embedding: the forks share it exactly")
+    p.add_argument("--distinct-names", action="store_true",
+                   help="before forking, give the invented names random embeddings at the norm of the other "
+                        "tokens (the base never saw them as inputs; its tied head makes their rows ~identical)")
     p.add_argument("--base", help="load the base from this .safetensors instead of training it")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="override a ternary-latentfree setting, e.g. --set gamma=0.03 --set lr=3e-3")
@@ -388,8 +395,9 @@ def main():
               f"| nll A {nll_a:.3f} B {nll_b:.3f}")
         (out / "results.json").write_text(json.dumps(results, indent=2))
 
-    def fine_tune(params, facts, steps, label, fact_frac=args.fact_frac):
-        return train(cfg, params, spec, batches(rng, general, facts, args, fact_frac), steps, label)
+    def fine_tune(params, facts, steps, label, fact_frac=args.fact_frac, freeze_embed=args.freeze_embed):
+        return train(cfg, params, spec, batches(rng, general, facts, args, fact_frac), steps, label,
+                     freeze_embed=freeze_embed)
 
     print(f"{args.preset}: {len(facts_a)} facts per fork, vocab {tok.get_vocab_size()}")
     def stage(label, file, make):
@@ -406,7 +414,17 @@ def main():
         base = dict(mx.load(args.base))
         report("base", base)
     else:
-        base = stage("base", "base", lambda: fine_tune(None, None, args.base_steps, "base"))
+        base = stage("base", "base", lambda: fine_tune(None, None, args.base_steps, "base", freeze_embed=False))
+    E = np.array(base["embed.weight"])
+    ids = [tok.token_to_id(n) for n in names]
+    V = E[ids] / np.linalg.norm(E[ids], axis=1, keepdims=True)
+    print(f"name embeddings: mean cosine {np.mean((V @ V.T)[np.triu_indices(len(ids), 1)]):.3f}")
+    if args.distinct_names:
+        others = np.setdiff1d(np.arange(len(E)), ids)
+        v = np.random.default_rng(args.seed + 1).standard_normal((len(ids), E.shape[1]))
+        E[ids] = v / np.linalg.norm(v, axis=1, keepdims=True) * np.linalg.norm(E[others], axis=1).mean()
+        base = dict(base, **{"embed.weight": mx.array(E.astype(np.float32))})
+        report("base, names", base)
     fork_a = stage("fork A", "fork_a", lambda: fine_tune(base, fa, args.fork_steps, "fork A"))
     fork_b = stage("fork B", "fork_b", lambda: fine_tune(base, fb, args.fork_steps, "fork B"))
     stage("joint", "joint", lambda: fine_tune(base, fab, 2 * args.fork_steps, "joint"))

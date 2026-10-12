@@ -137,10 +137,37 @@ There the trits and floats each fork moved are tied to each other.
    leaves 35% of A's facts. Merging the floats is worse than merging the trits: the floats
    (embeddings, norms, scales) moved far under AdamW at `lr=0.01`, and TIES' per-coordinate
    sign election makes vectors that belong to neither fork.
-4. **Freezing the floats doesn't help at this size.** Fine-tuning only the trits (`--set lr=0`,
-   with tau 0.05, 0.2, or 0.1 + gamma 0.03) can't store the facts. Recall stalls at 22.5%,
-   about what knowing each relation's value distribution gets you. At the default float
-   `lr=1.5e-3`, forks stall at 22–28% too, which is why the runs above use `lr=0.01`.
+4. **Freezing the floats (`--set lr=0`) was confounded.** In those runs the trits learned
+   nothing (recall 22.5%), but the shared embedding didn't separate the names. The invented
+   names never appear as inputs during base training, and the tied output head pushed all
+   their rows the same way, so their mean cosine is 0.997. The trits had no way to tell one name
+   from another. Table 3 redoes the test with the forks sharing one frozen embedding that does
+   separate the names (`--distinct-names --freeze-embed`).
+
+### Table 3: forks sharing one frozen embedding with distinct names
+
+`--distinct-names` gives the names random embedding rows at the mean norm of the other tokens,
+before forking; it costs the base 0.003 of general loss. `--freeze-embed` keeps that embedding
+fixed in every fork, the joint model and the heals. Recall is shown as A / B.
+
+| | norms + scales learn (`lr=0.01`), tau 0.2 | trits only (`lr=0`), tau 0.2 | `lr=0.01`, tau 0.05 |
+|---|---|---|---|
+| fork A / fork B, own facts | 97.5% / 85.0% | 25.0% / 40.0% | 77.5% / 82.5% |
+| joint | 100% / 100% | 70.0% / 82.5% | 50.0% / 62.5% |
+| trits moved (each fork) / in conflict | 13% / 1.2% | 12–14% / 1.2% | 49% / 12.8% |
+| avg | 22.5% / 22.5% | 22.5% / 27.5% | 22.5% / 17.5% |
+| task | 0% / 0% | 12.5% / 25.0% | 15.0% / 17.5% |
+| ties | 0% / 2.5% | 15.0% / 37.5% | 5.0% / 10.0% |
+| best after heal | 20.0% / 32.5% (task) | 17.5% / 35.0% (ties/a) | 30.0% / 27.5% (avg) |
+
+- **A shared, name-separating embedding is what lets the forks learn.** The forks reach 85–97.5%
+  with only norms, scales and trits learning, against 22.5% with the collapsed embedding. Trits
+  alone learn some of the facts (25% / 40%).
+- **Merging still loses most of the facts** whenever norms and scales also moved: ≤ 35% after
+  merging, with or without a heal.
+- **With trits as the only difference, TIES keeps more.** Fork B's recall goes from 40% to 37.5%
+  after TIES; fork A's from 25% to 15%. That is the best retention of any configuration, but
+  the forks know too little for it to mean much (40 facts per fork, 2.5 points each).
 
 ### Caveats and next steps
 
@@ -149,7 +176,7 @@ is the regime where merging is known to fail. Float LLM merging works on top of 
 pretrained bases, where fine-tuning deltas are small. Other caveats:
 
 - Each invented name is one new token of the synthetic word-level tokenizer, unseen by the
-  base, so its embedding row starts untrained.
+  base as input, so its embedding row is nearly the same as every other name's (table 3).
 - Recall is measured on 40 facts per fork, so one fact is 2.5 points.
 
 The real test is the TinyStories run on the Mac with these changes:
