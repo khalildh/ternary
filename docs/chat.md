@@ -62,9 +62,10 @@ uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
   than `--seq-len` are cut. A row is dropped when no reply token fits.
 - Progress prints the masked validation loss and greedy replies to a few fixed questions every `--eval-every` steps.
 
-What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
-(children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
-pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
+What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what pretraining taught it:
+from TinyStories, a children's vocabulary and no world facts, so general questions get simple, often wrong answers.
+Facts need a model pretrained on broader text: `phase0.train --corpus fineweb-edu` (docs/web_data.md). A run on
+another corpus fine-tunes with that corpus's tokenizer and replay text, and without story requests. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
 this way yet. That needs a loss mask in the tern trainer.
 
 ## Sampling

@@ -1,0 +1,160 @@
+"""Web-text pretraining corpora: download, train a BPE tokenizer, encode to data/<name>/{train,valid}.bin.
+
+TinyStories (phase0/data.py) teaches a small model grammar and simple stories, but no facts, code, reasoning or
+dialogue. Small open chat models (SmolLM2/3, OLMo, nanochat) pretrain on filtered web text instead, mostly
+FineWeb-Edu (Common Crawl pages a classifier rated educational), then fine-tune on conversations (SmolTalk:
+phase0/chat_data.py, phase0/finetune_chat.py). Corpora:
+
+  fineweb-edu   karpathy/fineweb-edu-100b-shuffle (the corpus of nanochat): FineWeb-Edu, shuffled, in 1823 parquet
+                shards of ~95 MB (~55M tokens). Training text comes from shards 0, 1, ... until --tokens; the
+                validation text from the last shard (1822), as nanochat does.
+
+The result is a corpus directory like data/ for TinyStories: tokenizer.json (byte-level BPE, <|endoftext|> = id 0,
+the separator between documents and the chat harness's BOS), train.bin and valid.bin (uint16 ids, so vocabularies up
+to 65536), and meta.json (source, shards, token counts). Downloaded shards stay in data/<name>/raw/ (--keep-raw 0
+deletes each one once encoded). Reading parquet needs pyarrow, which the project does not depend on:
+
+    uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --vocab-size 32768
+    uv run python -m phase0.train --corpus fineweb-edu --run ternary-bitnet ...
+    uv run python -m triadic.train_memory --corpus fineweb-edu ...
+"""
+
+import argparse
+import json
+import os
+import time
+import urllib.request
+
+import numpy as np
+from tokenizers import Tokenizer
+
+from .data import DATA_DIR, EOT, bpe_tokenizer
+
+SOURCES = {
+    "fineweb-edu": dict(
+        repo="karpathy/fineweb-edu-100b-shuffle",
+        url="https://huggingface.co/datasets/karpathy/fineweb-edu-100b-shuffle/resolve/main/shard_{:05d}.parquet",
+        shards=1823, column="text"),
+}
+BATCH_DOCS = 1024
+
+
+def count(s):
+    """'300M' / '2.5B' / '100000' -> an int."""
+    s = str(s).strip().upper()
+    mult = {"K": 10 ** 3, "M": 10 ** 6, "B": 10 ** 9}.get(s[-1:], 1)
+    return int(float(s[:-1] if mult > 1 else s) * mult)
+
+
+def shard(name, i, raw):
+    """The local path of shard i (downloaded once, through a .part file)."""
+    path = raw / f"shard_{i:05d}.parquet"
+    if not path.exists():
+        raw.mkdir(parents=True, exist_ok=True)
+        part, t0 = path.with_suffix(".part"), time.time()
+        print(f"downloading {name} shard {i} ...", end="", flush=True)
+        urllib.request.urlretrieve(SOURCES[name]["url"].format(i), part)
+        part.rename(path)
+        print(f" {path.stat().st_size / 1e6:.0f} MB in {time.time() - t0:.0f}s")
+    return path
+
+
+def parquet_docs(path, column):
+    """Lists of documents (strings) of one parquet file, a batch at a time (never the whole file in memory)."""
+    import pyarrow.parquet as pq
+    for b in pq.ParquetFile(path).iter_batches(batch_size=BATCH_DOCS, columns=[column]):
+        yield [t for t in b.column(0).to_pylist() if t and t.strip()]
+
+
+def take_bytes(batches, n_bytes):
+    """Documents of batches until n_bytes of text."""
+    seen = 0
+    for docs in batches:
+        for d in docs:
+            yield d
+            seen += len(d)
+            if seen >= n_bytes:
+                return
+
+
+def encode(tok, batches, out, n_tokens, label):
+    """Encode lists of documents (each followed by <|endoftext|>) to a uint16 file until n_tokens; the count."""
+    eot, n = tok.token_to_id(EOT), 0
+    with open(out, "wb") as f:
+        for docs in batches:
+            ids = [i for enc in tok.encode_batch(docs) for i in (*enc.ids, eot)]
+            ids = ids[:n_tokens - n]
+            np.asarray(ids, dtype=np.uint16).tofile(f)
+            n += len(ids)
+            print(f"\r{label}: {n / 1e6:.1f}M tokens", end="", flush=True)
+            if n >= n_tokens:
+                break
+    print()
+    return n
+
+
+def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_000, valid_tokens=4_000_000,
+          tokenizer_bytes=200_000_000, tokenizer=None):
+    """A corpus directory from document batches. train_batches / valid_batches: functions returning fresh iterators
+    over lists of documents (the training text is read twice: a prefix for the tokenizer, then all of it).
+    tokenizer: an existing tokenizer.json to use instead of training one. Returns (train tokens, valid tokens)."""
+    if not 256 < vocab_size <= 65536:
+        raise SystemExit(f"--vocab-size {vocab_size}: token files are uint16, so 257..65536")
+    out.mkdir(parents=True, exist_ok=True)
+    if tokenizer:
+        tok = Tokenizer.from_file(str(tokenizer))
+        tok.save(str(out / "tokenizer.json"))
+    else:
+        t0 = time.time()
+        tok = bpe_tokenizer(take_bytes(train_batches(), tokenizer_bytes), vocab_size, out / "tokenizer.json")
+        print(f"tokenizer: {tok.get_vocab_size()} tokens from {tokenizer_bytes / 1e6:.0f} MB in {time.time() - t0:.0f}s")
+    if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > 65536:
+        raise SystemExit(f"tokenizer: needs {EOT} = id 0 and at most 65536 tokens")
+    n_valid = encode(tok, valid_batches(), out / "valid.bin", valid_tokens, "valid")
+    n_train = encode(tok, train_batches(), out / "train.bin", tokens, "train")
+    return n_train, n_valid
+
+
+def prepare(name, tokens, valid_tokens, vocab_size, tokenizer_bytes, tokenizer=None, keep_raw=True):
+    src, out = SOURCES[name], DATA_DIR / name
+    raw, used = out / "raw", []
+    last = src["shards"] - 1
+
+    def train_batches():
+        for i in range(last):
+            used.append(i)
+            path = shard(name, i, raw)
+            yield from parquet_docs(path, src["column"])
+            if not keep_raw:
+                path.unlink()
+
+    def valid_batches():
+        return parquet_docs(shard(name, last, raw), src["column"])
+
+    n_train, n_valid = build(out, train_batches, valid_batches, vocab_size, tokens, valid_tokens, tokenizer_bytes,
+                             tokenizer)
+    meta = dict(source=src["repo"], train_shards=sorted(set(used)), valid_shard=last, train_tokens=n_train,
+                valid_tokens=n_valid, vocab_size=Tokenizer.from_file(str(out / "tokenizer.json")).get_vocab_size())
+    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    if n_train < tokens:
+        print(f"warning: only {n_train} training tokens (asked {tokens})")
+    print(f"{name}: {n_train / 1e6:.1f}M training, {n_valid / 1e6:.1f}M validation tokens -> {out}")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("corpus", choices=list(SOURCES))
+    p.add_argument("--tokens", default="300M", help="training tokens (e.g. 100M, 2B)")
+    p.add_argument("--valid-tokens", default="4M")
+    p.add_argument("--vocab-size", type=int, default=32768)
+    p.add_argument("--tokenizer-bytes", default="200M", help="text the tokenizer is trained on")
+    p.add_argument("--tokenizer", help="use this tokenizer.json instead of training one")
+    p.add_argument("--keep-raw", type=int, default=1, help="0: delete each downloaded shard once encoded")
+    a = p.parse_args(argv)
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "true")
+    prepare(a.corpus, count(a.tokens), count(a.valid_tokens), a.vocab_size, count(a.tokenizer_bytes), a.tokenizer,
+            bool(a.keep_raw))
+
+
+if __name__ == "__main__":
+    main()

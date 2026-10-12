@@ -1,0 +1,65 @@
+# Training corpora: TinyStories and web text
+
+TinyStories (`phase0/data.py`) is a corpus of simple children's stories: a small model learns grammar and narrative
+from it quickly, which makes it good for comparing architectures, but it has no facts, code, reasoning or dialogue.
+Small open chat models pretrain on filtered web text instead and then fine-tune on conversations:
+
+| model | pretraining | conversations |
+|---|---|---|
+| SmolLM2 / SmolLM3 (Hugging Face) | FineWeb-Edu and DCLM about 50/50, plus code (Stack v2) and math (FineMath) | SmolTalk |
+| OLMo 3 (AllenAI) | Dolma 3 (6T tokens, mostly Common Crawl filtered with DCLM's tools) | AllenAI's post-training sets |
+| nanochat (Karpathy) | FineWeb-Edu (a 100B-token shuffle, ~11B tokens used) | SmolTalk, MMLU, GSM8K |
+
+`phase0/web_data.py` prepares FineWeb-Edu the way nanochat uses it, for every trainer here; `phase0/chat_data.py` and
+`phase0/finetune_chat.py` (docs/chat.md) do the conversation step.
+
+## Corpora
+
+A corpus is a directory holding `tokenizer.json` (byte-level BPE, `<|endoftext|>` = id 0: the separator between
+documents and the chat harness's BOS), `train.bin` and `valid.bin` (uint16 token ids, so at most 65536 tokens).
+TinyStories is `data/` itself; the others are `data/<name>/`.
+
+```sh
+uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --vocab-size 32768
+```
+
+- **Source**: `karpathy/fineweb-edu-100b-shuffle`, FineWeb-Edu shuffled into 1823 parquet shards of ~95 MB. Training
+  text comes from shards 0, 1, ... until `--tokens`; validation text (`--valid-tokens`, 4M) from the last shard, 1822.
+  Shards are downloaded once to `data/fineweb-edu/raw/` (`--keep-raw 0` deletes each one once encoded).
+- **Tokenizer**: trained on the first `--tokenizer-bytes` (200 MB) of training text, or reused with `--tokenizer
+  path/tokenizer.json` (to compare corpora on one vocabulary). 32768 tokens by default. The embedding is
+  `vocab × dim`, so for very small models `--vocab-size 16384` keeps it from dominating the parameter count.
+- `data/fineweb-edu/meta.json` records the shards and token counts.
+
+## Training on a corpus
+
+Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes
+the vocabulary size from its tokenizer, and records the corpus in the run's `config.json` / `args.json`:
+
+```sh
+uv run python -m phase0.train --corpus fineweb-edu --run ternary-bitnet --preset 100m --tokens 300e6
+uv run python -m phase2.train --corpus fineweb-edu ...          # also phase2.train_fused, train_intparams, equal_memory
+uv run python -m triadic.train_memory --corpus fineweb-edu --mixer tri-tern --ffn tri-tern \
+    --token-codes all-embed --code-levels 4 --chunk 32 --tokens 10e6 --save runs/tri-web
+```
+
+Scripts that load a run (`phase0.finetune_chat`, `triadic.export_lm`, `triadic.continual`) use the run's corpus:
+its tokenizer, and for `finetune_chat` its `train.bin` for replay. Story requests (`--story-requests`) need
+TinyStories, so they default to 0 on any other corpus. The chat harness takes the tokenizer with `--tokenizer
+data/fineweb-edu/tokenizer.json` (`finetune_chat` prints the command).
+
+Losses are comparable only within a corpus and tokenizer: web text has a larger vocabulary and is much less
+predictable than TinyStories.
+
+## From web text to a chat model
+
+```sh
+uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M
+uv run python -m phase0.train --corpus fineweb-edu --run ternary-bitnet --tokens 300e6 --name web-bitnet
+uv run --with pyarrow python -m phase0.chat_data smoltalk --max 100000
+uv run python -m phase0.finetune_chat --checkpoint runs/web-bitnet --data data/chat/smoltalk.train.jsonl --steps 3000
+uv run python -m chat --model runs/web-bitnet-chat/model_int.npz --tokenizer data/fineweb-edu/tokenizer.json
+```
+
+Scale sets what to expect: nanochat's smallest chat model is ~560M parameters on ~11B tokens; SmolLM2-135M saw 2T.
+A ~100M model on a few hundred million tokens learns fluent English and the turn-taking format, but few facts.

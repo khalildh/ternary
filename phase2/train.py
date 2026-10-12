@@ -28,10 +28,9 @@ import mlx.core as mx
 import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
-from tokenizers import Tokenizer
 
 from phase0 import optim
-from phase0.data import DATA_DIR, TokenStream
+from phase0.data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from phase0.model import PRESETS, ModelConfig, Transformer, loss_fn
 from phase0.train import RUNS_DIR, FlipTracker, evaluate, peak_memory_gb
 
@@ -57,11 +56,13 @@ def main():
     p.add_argument("--eval-tokens", type=int, default=131072)
     p.add_argument("--log-every", type=int, default=1000)
     p.add_argument("--compute-dtype", default="bfloat16")
+    p.add_argument("--corpus", default=CORPUS, help=CORPUS_HELP)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--name", required=True)
     args = p.parse_args()
+    set_corpus(args.corpus)
 
-    vocab = Tokenizer.from_file(str(DATA_DIR / "tokenizer.json")).get_vocab_size()
+    vocab = vocab_size()
     cfg = ModelConfig(**PRESETS[args.preset], vocab_size=vocab, ternary=True, latent_free=True,
                       compute_dtype=args.compute_dtype)
     mx.random.seed(args.seed)

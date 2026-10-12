@@ -23,7 +23,7 @@ import mlx.optimizers as optim
 import numpy as np
 from mlx.utils import tree_flatten
 
-from phase0.data import TokenStream
+from phase0.data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from phase0.model import EPS, MLP, Attention, ModelConfig
 
 
@@ -301,16 +301,18 @@ def main():
     ap.add_argument("--seq-len", type=int, default=256)
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
+    ap.add_argument("--corpus", default=CORPUS, help=CORPUS_HELP)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values in this many bits (2 = ternary)")
     a = ap.parse_args()
+    set_corpus(a.corpus)
     global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS
     THRESH, C_INIT, CHUNK, LEVELS, KV_BITS = a.thresh, a.ffn_c_init, a.chunk, a.code_levels, a.kv_bits
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
-    cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
+    cfg = ModelConfig(vocab_size=vocab_size(), dim=a.dim, n_layers=a.layers, n_heads=a.heads,
                       ffn_dim=int(a.dim * 8 / 3) // 32 * 32, compute_dtype="float32")
     mx.random.seed(a.seed)
     model = LM(cfg, a.mixer, a.tern_p, a.dk, a.ffn, a.ffn_dk, a.token_codes)
