@@ -1,0 +1,722 @@
+# The integer-only (float-free) trainer of the recommended hybrid (attention with ternary K / V + triadic FFNs;
+# triadic/README.md section 53): forward, backward and the parameter rule with integers only, bit for bit the
+# reference tern/intref_hybrid.py (the spec; docs/integer_hybrid.md has the formats). Every op has two
+# implementations with the same integers: tensor code (the CPU path, below) and gpu kernels
+# (examples/hybrid_int_kernels.tern, the GPU path: X.gpu), chosen once per run. The driver is
+# examples/hybrid_int_train.tern.
+#
+# Parameters: matrices (E, per layer Wqkv, Wo, Wxy, C^T) as int16 masters P with Q32 row scales e and their
+# int8 copies W = rshr(P, 8) (what every product reads); gains Q16. All trained by the integer SR rule of
+# examples/int_params.tern (embed16 for the matrices: per-row normalizers; the gains: per tensor), with global
+# gradient-norm clipping and weight decay lr / 10.
+#
+# Activations: N = B T token rows (row b T + t is token t of window b); residual stream int32 Q16; norm outputs
+# int8 with Q24 units; q, k^, v^ int32 Q12; attention probabilities Q15; codes int8 with Q32 units; the pair
+# code int16; every activation gradient int32 Q24.
+
+import int_params as IP
+import hybrid_int_kernels as K
+
+let HI32 = 2147483647
+let LO32 = -HI32 - 1
+let EPS2 = 42950                         # RMSNorm epsilon (1e-5) in squared Q16 units
+let QKV_MAX = 1048575                    # q, k, v (Q12): +-(2^20 - 1)
+let P_MAX = 16777215                     # code projections (Q16): +-(2^24 - 1)
+let EPS_CODE = 4295                      # l2norm's epsilon 1e-6 in Q32
+let QMAX16 = 32512                       # int16 master bound
+let E_MAX = 536870912                    # row scale bound 2^29
+let LR = 4294967                         # 1e-3 in Q32
+let MASKED = -2305843009213693952        # the score of a future position
+
+# saturation counters: [0] activation and gain gradients (satc), [1] forward clamps, [2] weight gradients
+let SATS = ints_zeros(3)
+
+fn sat_counts() -> list[int] {
+    let r = [SATS[0], SATS[1], SATS[2]]
+    SATS[0] = 0
+    SATS[1] = 0
+    SATS[2] = 0
+    return r
+}
+
+# ---------------------------------------------------------------- helpers
+
+fn pow2(k) {
+    let p = 1
+    for _ in 0..k { p = p * 2 }
+    return p
+}
+fn ibitlen(a) { return bitlen(tensor([a], "int64"))[0] }
+fn col(v) { return reshape(v, [len(v), 1]) }
+fn pow2t(s: tensor[int64, 1]) -> tensor[int64, 1] { return shl(s * 0 + 1, s) }
+fn rdivs(a, b) { return sign(a) * floordiv(abs(a) + floordiv(b, 2), b) }   # (b a tensor)
+fn rdiv127(a) { return sign(a) * floordiv(abs(a) + 63, 127) }   # round(a / 127), ties away from 0
+fn fdiv(a, b) {   # floor(a / b), b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn isqrt_int(a) { return isqrt(tensor([a], "int64"))[0] }
+
+# v (int64) clamped to +-lim with the clipped elements counted in SATS[which]
+fn clampc(v, lim, which) {
+    let y = clamp(v, -lim, lim)
+    SATS[which] = SATS[which] + tsum(tsum(cast(gt(abs(reshape(v, [shape(v)[0], -1])), lim), "int64")))
+    return y
+}
+fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
+
+# ---------------------------------------------------------------- model, parameters, state
+
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int }
+
+fn cfg_of(c: tensor[int64, 1]) -> Cfg {
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7] }
+}
+fn cfg_vec(c: Cfg) -> tensor[int64, 1] { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64") }
+
+# a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state and gradient G (Q20)
+type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: tensor[int32, 2], st: IP.PState }
+# a gain vector (Q16, one row), its rule state and gradient (Q24)
+type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState }
+
+# matrices in the rule's order: E, then per layer qkv, o, xy, C^T; gains: per layer attn_norm, mlp_norm, then final
+fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
+fn gi(l, which) { return 2 * l + which }            # which: 0 attn_norm, 1 mlp_norm
+fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (tern/intref_hybrid.py rule_index)
+    if kind == "E" { return 0 }
+    if kind == "gf" { return 1 + 6 * c.NL }
+    let off = 0
+    if kind == "qkv" { off = 1 }
+    if kind == "o" { off = 2 }
+    if kind == "gm" { off = 3 }
+    if kind == "xy" { off = 4 }
+    if kind == "C" { off = 5 }
+    return 1 + 6 * l + off
+}
+fn mat_shape(c: Cfg, i) -> list[int] {
+    if i == 0 { return [c.V, c.D] }
+    let site = (i - 1) % 4
+    if site < 0 { site = site + 4 }
+    if site == 0 { return [3 * c.D, c.D] }
+    if site == 1 { return [c.D, c.D] }
+    if site == 2 { return [2 * c.F, c.D] }
+    return [c.D, c.F * c.F]
+}
+fn mat_kind(i) {
+    if i == 0 { return "E" }
+    let site = (i - 1) % 4
+    if site < 0 { site = site + 4 }
+    if site == 0 { return "qkv" }
+    if site == 1 { return "o" }
+    if site == 2 { return "xy" }
+    return "C"
+}
+fn n_mats(c: Cfg) { return 1 + 4 * c.NL }
+
+type Params = { mats: list[Mat], gains: list[Gain] }
+
+fn mat_with(m: Mat, st: IP.PState) -> Mat { return Mat { st: st, ..m } }       # (for importers)
+fn gain_with(g: Gain, st: IP.PState) -> Gain { return Gain { st: st, ..g } }
+fn params(mats: list[Mat], gains: list[Gain]) -> Params { return Params { mats: mats, gains: gains } }
+
+fn rseed(seed, k) { return seed + (1000 + k) * 4294967296 }
+
+fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
+    return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
+                 st: IP.pstate(shape(P)[0], [seed]) }
+}
+fn gain_of(g: tensor[int64, 1], seed) -> Gain {
+    return Gain { g: reshape(contiguous(g), [1, len(g)]), G: zeros("int64", [1, len(g)]), st: IP.pstate(1, [seed]) }
+}
+
+# A float matrix (rows, cols) as the int16 master and the Q32 row scale (initialization only, in float64):
+# e = max(round(rowmax / 127 2^32), 1), P = clip(round(w 2^40 / e), +-32512)
+fn quantize_rows(w: tensor[float64, 2]) -> (tensor[int16, 2], tensor[int64, 1]) {
+    let rmax = tmax(abs(w))
+    let e = max(cast(rmax * (4294967296.0 / 127.0), "int64"), 1)
+    let ef = cast(e, "float64") * (1.0 / 1099511627776.0)
+    return (cast(clamp(cast(w / col(ef), "int64"), -QMAX16, QMAX16), "int16"), e)
+}
+
+# The integer parameters from the float trainer's flat float32 parameters (examples/hybrid_model.tern layout)
+fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
+    let f = cast(flat, "float64")
+    let D = c.D
+    let F = c.F
+    let o = 0
+    let mats = []
+    let gains = []
+    fn take(n) -> tensor[float64, 1] {
+        let a = contiguous(f[o..o + n])
+        o = o + n
+        return a
+    }
+    fn mat(w: tensor[float64, 2], k) -> Mat {
+        let (pm, e) = quantize_rows(w)
+        return mat_of(pm, e, rseed(seed, k))
+    }
+    fn gain(k) -> Gain { return gain_of(cast(take(D) * 65536.0, "int64"), rseed(seed, k)) }
+    push(mats, mat(reshape(take(c.V * D), [c.V, D]), 0))
+    for l in 0..c.NL {
+        push(gains, gain(rule_k(c, "ga", l)))
+        push(mats, mat(reshape(take(3 * D * D), [3 * D, D]), rule_k(c, "qkv", l)))
+        push(mats, mat(reshape(take(D * D), [D, D]), rule_k(c, "o", l)))
+        push(gains, gain(rule_k(c, "gm", l)))
+        push(mats, mat(reshape(take(2 * F * D), [2 * F, D]), rule_k(c, "xy", l)))
+        push(mats, mat(contiguous(transpose(reshape(take(F * F * D), [F * F, D]))), rule_k(c, "C", l)))
+    }
+    push(gains, gain(rule_k(c, "gf", 0)))
+    return Params { mats: mats, gains: gains }
+}
+
+# RoPE tables: (T, D) cos for both halves of every head (rc), [-sin, sin] (rs) and [sin, -sin] (nrs), Q14,
+# from cos / sin of p 10000^(-2j / DH) in float64 (built once, as tern/intref_hybrid.py rope_table); swap: the
+# rows of (N H 2, DH / 2) with each head's halves exchanged
+type Rope = { rc: tensor[int64, 2], rs: tensor[int64, 2], nrs: tensor[int64, 2], swap: tensor[int64, 1],
+              tab: tensor[int64, 3] }
+
+fn rope_tables(c: Cfg) -> Rope {
+    let DH = c.D / c.H
+    let hd = DH / 2
+    let tab = zeros("int64", [c.T, hd, 2])
+    let rc = zeros("int64", [c.T, c.D])
+    let rs = zeros("int64", [c.T, c.D])
+    for p in 0..c.T {
+        for j in 0..hd {
+            let f = exp(-float(2 * j) / float(DH) * log(10000.0))
+            let a = float(p) * f
+            let cv = cast(tensor([cos(a) * 16384.0, sin(a) * 16384.0], "float64"), "int64")
+            tab[p][j][0] = cv[0]
+            tab[p][j][1] = cv[1]
+            for h in 0..c.H {
+                rc[p][h * DH + j] = cv[0]
+                rc[p][h * DH + hd + j] = cv[0]
+                rs[p][h * DH + j] = -cv[1]
+                rs[p][h * DH + hd + j] = cv[1]
+            }
+        }
+    }
+    let n = c.B * c.T * c.H * 2
+    let sw = zeros("int64", [n])
+    for i in 0..n {
+        if i % 2 == 0 { sw[i] = i + 1 } else { sw[i] = i - 1 }
+    }
+    return Rope { rc: rc, rs: rs, nrs: -rs, swap: sw, tab: tab }
+}
+
+# ---------------------------------------------------------------- buffers of one step
+
+type Ctx = {
+    cfg: Cfg, N: int, DH: int, gpu: logic, isq: int, sqd: int, rope: Rope, KP: int,
+    X: list[tensor[int32, 2]],                       # residual stream into layer l (l = NL: the final norm)
+    XM: list[tensor[int32, 2]],                      # after layer l's attention
+    HQ: list[tensor[int8, 2]], HA: list[tensor[int64, 1]],     # attn_norm output (int8, Q24 units)
+    QKV: list[tensor[int32, 2]],                     # q | k^ | v^ (Q12, after RoPE and ternarization)
+    PR: list[tensor[int32, 4]],                      # attention probabilities (B, H, T, T) Q15
+    O8: list[tensor[int8, 2]], OA: list[tensor[int64, 1]],     # attention output, int8
+    MQ: list[tensor[int8, 2]], MA: list[tensor[int64, 1]],     # mlp_norm output
+    PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
+    C8: list[tensor[int8, 2]], AC: list[tensor[int64, 2]], NC: list[tensor[int64, 2]],   # codes, units, norms
+    XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2), Q40 units
+    XYL: list[tensor[int8, 2]],                      # the pair codes as int8 limbs [hi | lo] (N, 2 KP) (GPU)
+    FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
+    LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
+    RAW: tensor[int32, 2]                            # scratch: the qkv projection before RoPE (N, 3D)
+}
+
+fn ctx(c: Cfg, gpu: logic) -> Ctx {
+    let N = c.B * c.T
+    let D = c.D
+    let F = c.F
+    let KP = fdiv(F * F + 31, 32) * 32
+    let X = []
+    let XM = []
+    let HQ = []
+    let HA = []
+    let QKV = []
+    let PR = []
+    let O8 = []
+    let OA = []
+    let MQ = []
+    let MA = []
+    let PC = []
+    let C8 = []
+    let AC = []
+    let NC = []
+    let XY = []
+    let AXY = []
+    let XYL = []
+    for l in 0..c.NL + 1 { push(X, zeros("int32", [N, D])) }
+    for l in 0..c.NL {
+        push(XM, zeros("int32", [N, D]))
+        push(HQ, zeros("int8", [N, D]))
+        push(HA, zeros("int64", [N]))
+        push(QKV, zeros("int32", [N, 3 * D]))
+        push(PR, zeros("int32", [c.B, c.H, c.T, c.T]))
+        push(O8, zeros("int8", [N, D]))
+        push(OA, zeros("int64", [N]))
+        push(MQ, zeros("int8", [N, D]))
+        push(MA, zeros("int64", [N]))
+        push(PC, zeros("int32", [N, 2 * F]))
+        push(C8, zeros("int8", [N, 2 * F]))
+        push(AC, zeros("int64", [N, 2]))
+        push(NC, zeros("int64", [N, 2]))
+        push(XY, zeros("int16", [N, F * F]))
+        push(AXY, zeros("int64", [N]))
+        if gpu { push(XYL, zeros("int8", [N, 2 * KP])) } else { push(XYL, zeros("int8", [0, 0])) }
+    }
+    return Ctx {
+        cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(D * 268435456),
+        rope: rope_tables(c), KP: KP,
+        X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
+        NC: NC, XY: XY, AXY: AXY, XYL: XYL,
+        FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
+        RAW: zeros("int32", [N, 3 * D])
+    }
+}
+
+# column block [lo, hi) of a (rows, cols) tensor: a view
+fn cols(t, lo, hi) { return transpose(transpose(t)[lo..hi]) }
+
+# ---------------------------------------------------------------- forward ops (CPU: tensor code)
+
+# x0 = rshr(E8[tok] e[tok], 16)
+fn embed(E: Mat, tok: tensor[int64, 1], out: tensor[int32, 2]) {
+    assign(out, cast(clampc(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16), HI32, 1), "int32"))
+}
+
+# RMSNorm with gains g + absmax int8 per row (tern/intref_train.py inorm): q, the unit a (Q24)
+fn inorm(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1]) {
+    let n = shape(x)[1]
+    let m = tmax(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)))
+    let s = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
+    let cs = col(s)
+    let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
+    let r: tensor[int64, 1] = isqrt((floordiv(ss, n) + floordiv(EPS2, pow2t(s * 2))) * 16384)
+    let rms = shl(r, s)
+    let pos = gt(m, 0)
+    let R = col(where(pos, floordiv(545460846592, max(m, 1)), 0))              # 127 / m in Q32
+    assign(q, cast(sign(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) *
+                   rshr(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)) * R, 32), "int8"))
+    assign(a, where(pos, floordiv(shl(m, 31), rms * 127), 0))
+}
+
+# out = clamp(rshr(acc rshr(a e, 24), s2), +-lim), acc = q8 W^T (exact); with res: clamp(res + ., +-(2^31 - 1))
+fn lin(q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[int32, 2], s2, lim, res: tensor[int32, 2],
+       has_res: logic) {
+    let acc = q8 @ transpose(M.W)
+    let y = clampc(rshr(acc * rshr(col(a) * M.e, 24), s2), lim, 1)
+    if has_res {
+        assign(out, cast(clampc(cast(res, "int64") + y, HI32, 1), "int32"))
+    } else {
+        assign(out, cast(y, "int32"))
+    }
+}
+
+# RoPE of the q and k parts of RAW (N, 3D, Q12) (rows of whole heads: x rc + swapped(x) rs, rshr 14, clamped
+# to +-(2^20 - 1)), then K and V ternary per head vector (S1 = sum |z|, keep 2 DH |z| > S1, s = round(S1 / DH)),
+# into QKV
+fn swapped(x, X: Ctx) {
+    let c = X.cfg
+    return reshape(take(reshape(x, [-1, X.DH / 2]), X.rope.swap), [c.B, c.T, shape(x)[1]])
+}
+fn rope_part(x, X: Ctx) {
+    let c = X.cfg
+    return reshape(clampc(rshr(cast(reshape(x, [c.B, c.T, -1]), "int64") * X.rope.rc + cast(swapped(x, X), "int64") *
+                               X.rope.rs, 14), QKV_MAX, 1), [X.N, -1])
+}
+fn ternary(z, X: Ctx) {
+    let c = X.cfg
+    let DH = X.DH
+    let v = reshape(z, [X.N, c.H, DH])
+    let S1 = reshape(tsum(abs(v)), [X.N, c.H, 1])
+    let keep = cast(gt(abs(v) * (2 * DH), S1), "int64")
+    return reshape(sign(v) * keep * floordiv(S1 * 2 + DH, 2 * DH), [X.N, c.D])
+}
+fn rope_tern(X: Ctx, l) {
+    let D = X.cfg.D
+    let raw = X.RAW
+    let out = X.QKV[l]
+    assign(cols(out, 0, D), cast(rope_part(contiguous(cols(raw, 0, D)), X), "int32"))
+    assign(cols(out, D, 2 * D), cast(ternary(rope_part(contiguous(cols(raw, D, 2 * D)), X), X), "int32"))
+    assign(cols(out, 2 * D, 3 * D), cast(ternary(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
+}
+
+fn heads(x, X: Ctx) { return transpose(reshape(x, [X.cfg.B, X.cfg.T, X.cfg.H, X.DH]), [0, 2, 1, 3]) }
+fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
+fn unheads(y, X: Ctx) { return reshape(contiguous(transpose(y, [0, 2, 1, 3])), [X.N, X.cfg.D]) }
+
+# causal softmax of the scores rshr(q k^ isq, 23) (Q16): Q15 probabilities (B, H, T, T)
+fn probs(X: Ctx, l) -> tensor[int64, 4] {
+    let c = X.cfg
+    let D = c.D
+    let qkv = X.QKV[l]
+    let qh = heads(cols(qkv, 0, D), X)
+    let kh = heads(cols(qkv, D, 2 * D), X)
+    let causal = ge(col(range_t(c.T)), range_t(c.T))
+    let s = where(causal, rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
+    let mx = reshape(tmax(s), [c.B, c.H, c.T, 1])
+    let S = reshape(tsum(iexp(s - mx)), [c.B, c.H, c.T, 1])
+    return floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S)
+}
+fn range_t(n) -> tensor[int64, 1] {
+    let t = zeros("int64", [n])
+    for i in 0..n { t[i] = i }
+    return t
+}
+
+# attention output O = rshr(p v^, 11) (Q16), quantized to int8 per row (absmax, unit (max << 8) / 127, Q24)
+fn attend(X: Ctx, l) {
+    let D = X.cfg.D
+    let p = probs(X, l)
+    assign(X.PR[l], cast(p, "int32"))
+    let O = clampc(unheads(rshr(p @ heads(cols(X.QKV[l], 2 * D, 3 * D), X), 11), X), HI32, 1)
+    quant(O, X.O8[l], X.OA[l])
+}
+fn quant(v: tensor[int64, 2], q: tensor[int8, 2], a: tensor[int64, 1]) {
+    let m = tmax(abs(v))
+    let R = col(where(gt(m, 0), floordiv(545460846592, max(m, 1)), 0))
+    assign(q, cast(sign(v) * rshr(abs(v) * R, 32), "int8"))
+    assign(a, floordiv(shl(m, 8), 127))
+}
+
+# the codes of the projections p (N, 2F) Q16: per half, c8 = absmax int8, n = isqrt(sum p^2 + 4295) (Q16),
+# unit (max << 32) / (127 n) (Q32); the pair code xy16 = c8x (x) c8y and its unit rshr(ac_x ac_y, 24) (Q40)
+fn codes(X: Ctx, l) {
+    let F = X.cfg.F
+    let N = X.N
+    for h in 0..2 {
+        let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
+        let m = tmax(abs(P))
+        let R = col(where(gt(m, 0), floordiv(545460846592, max(m, 1)), 0))
+        assign(cols(X.C8[l], h * F, h * F + F), cast(sign(P) * rshr(abs(P) * R, 32), "int8"))
+        let n = isqrt(tsum(P * P) + EPS_CODE)
+        assign(transpose(X.NC[l])[h], n)
+        assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n * 127))
+    }
+    let c8 = cast(X.C8[l], "int64")
+    assign(X.XY[l], cast(reshape(reshape(contiguous(cols(c8, 0, F)), [N, F, 1]) * reshape(contiguous(cols(c8, F, 2 * F)),
+                                                                                          [N, 1, F]), [N, F * F]), "int16"))
+    let ac = transpose(X.AC[l])
+    assign(X.AXY[l], rshr(ac[0] * ac[1], 24))
+}
+
+# x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = xy16 C8^T, a' = rshr(a_xy sqrt(D)_Q14, 14)
+fn cube(X: Ctx, l, M: Mat) {
+    let acc = X.XY[l] @ transpose(M.W)
+    let a2 = rshr(X.AXY[l] * X.sqd, 14)
+    let y = clampc(rshr(acc * rshr(col(a2) * M.e, 34), 22), HI32, 1)
+    assign(X.X[l + 1], cast(clampc(cast(X.XM[l], "int64") + y, HI32, 1), "int32"))
+}
+
+# ln(S / 2^30) in Q16 (examples/int_tensor.tern iln, tern/intref_train.py iln)
+fn iln(S: tensor[int64, 1]) -> tensor[int64, 1] {
+    let k = bitlen(S) - 1
+    let u = where(ge(k, 30), floordiv(S, pow2t(max(k - 30, 0))), shl(S, max(30 - k, 0))) - 1073741824
+    let y = rshr(u * -18698223, 30) + 88789040
+    y = rshr(y * u, 30) - 204391413
+    y = rshr(y * u, 30) + 339031100
+    y = rshr(y * u, 30) - 534050424
+    y = rshr(y * u, 30) + 1073578290
+    y = rshr(y * u, 30) + 1581
+    return rshr((k - 30) * 744261118 + y, 14)
+}
+
+# integer cross-entropy of the logits LOG (Q16) against tgt: per-token loss (Q16) into LOSS, dlogits = p - onehot
+# (Q24) into LOG in place (tern/intref_train.py loss)
+fn xent(X: Ctx, tgt: tensor[int64, 1]) {
+    let V = X.cfg.V
+    let lg = X.LOG
+    let lmx = cast(tmax(lg), "int64")
+    let S = tsum(iexp(cast(lg, "int64") - col(lmx)))
+    let rows = range_t(X.N) * V
+    let lt_ = cast(take(reshape(lg, [-1]), rows + tgt), "int64")
+    assign(X.LOSS, iln(S) - (lt_ - lmx))
+    let dl = floordiv(shl(iexp(cast(lg, "int64") - col(lmx)), 24) + col(floordiv(S, 2)), col(S)) -
+             shl(cast(eq(col(tgt), range_t(V)), "int64"), 24)
+    assign(lg, cast(dl, "int32"))
+}
+
+# The forward pass of tokens tok (N) with targets tgt: the tape in X, per-token losses in X.LOSS, dlogits in X.LOG
+fn forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    if X.gpu { gpu_forward(X, P, tok, tgt) } else { cpu_forward(X, P, tok, tgt) }
+}
+
+fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    let c = X.cfg
+    let D = c.D
+    let none = zeros("int32", [0, 0])
+    embed(P.mats[0], tok, X.X[0])
+    for l in 0..c.NL {
+        inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l])
+        lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
+        rope_tern(X, l)
+        attend(X, l)
+        lin(X.O8[l], X.OA[l], P.mats[mi(l, 1)], X.XM[l], 16, HI32, X.X[l], true)
+        inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l])
+        lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, P_MAX, none, false)
+        codes(X, l)
+        cube(X, l, P.mats[mi(l, 3)])
+    }
+    inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
+    lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
+    xent(X, tgt)
+}
+
+# ---------------------------------------------------------------- backward ops (CPU: tensor code)
+
+# per-row int8 SR of w (|w| < 2^62): w' = rshr(w, k), k = max(0, bitlen(max |w|) - 30), quantized against
+# m' = max |w'| (examples/int_tensor.tern qerr8): (q, m', k)
+fn rows_q8(w: tensor[int64, 2], seed, ctr) -> (tensor[int8, 2], tensor[int64, 1], tensor[int64, 1]) {
+    let k = max(bitlen(tmax(abs(w))) - 30, 0)
+    let w2 = rshr(w, col(k))
+    let m2 = tmax(abs(w2))
+    let mm = col(max(m2, 1))
+    let q0 = floordiv(abs(w2) * 127, mm)
+    let r = rand32([shape(w)[0], shape(w)[1]], seed, ctr)
+    return (cast(sign(w2) * where(lt(r * mm, shl(abs(w2) * 127 - q0 * mm, 32)), q0 + 1, q0), "int8"), m2, k)
+}
+
+# dX through a weight: w = dY e, int8 SR per row, acc = q W, dX = satc(rshr(acc c, 40 - k)) with
+# c = ((m' << 8) + 63) / 127, or for the cube (sqd > 0) c = (m' sqd + 127 2^5) / (127 2^6)
+fn lin_dx(dY: tensor[int32, 2], M: Mat, dX: tensor[int32, 2], seed, ctr, sqd) {
+    let (q, m2, k) = rows_q8(cast(dY, "int64") * M.e, seed, ctr)
+    let c = floordiv(shl(m2, 8) + 63, 127)
+    if sqd > 0 { c = floordiv(m2 * sqd + 4064, 8128) }
+    assign(dX, satc(rshr((q @ M.W) * col(c), col(40 - k))))
+}
+
+# the rule's gradient (Q20) of a weight from dY (N, out) and its input X8 (N, in) with units a (Q_A): u = dY a,
+# u' = rshr(u, k) (22 bits), int8 SR against M = max |u'| (one scale per call), G = q^T X8 (exact),
+# Gf = satc(rdivs(shift(G M', k + 20 - A - 24), 127)) with M' = M (cube: rshr(M sqd, 14))
+fn lin_dw(dY: tensor[int32, 2], a: tensor[int64, 1], X8, A, M: Mat, seed, ctr, sqd) {
+    let u = cast(dY, "int64") * col(a)
+    let k = max(0, ibitlen(tmax(tmax(abs(u)))) - 22)
+    let u2 = rshr(u, k)
+    let Mx = max(tmax(tmax(abs(u2))), 1)
+    let q0 = floordiv(abs(u2) * 127, Mx)
+    let r = rand32([shape(u)[0], shape(u)[1]], seed, ctr)
+    let q = cast(sign(u2) * where(lt(r * Mx, shl(abs(u2) * 127 - q0 * Mx, 32)), q0 + 1, q0), "int8")
+    let G = transpose(q) @ X8
+    let Mc = Mx
+    if sqd > 0 { Mc = fdiv(Mx * sqd + 8192, 16384) }
+    let s = k + 20 - A - 24
+    let z = G * Mc
+    if s >= 0 { z = shl(clamp(z, -1125899906842624, 1125899906842624), s) } else { z = rshr(z, -s) }
+    assign(M.G, cast(clampc(rdiv127(z), HI32, 2), "int32"))
+}
+
+# RMSNorm backward (tern/intref_bwd.py inorm_bwd, examples/int_tensor.tern norm_bwd): dx (Q24) into dx, plus
+# dres when has_res; the gain gradient (Q24 int64) into dg
+fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2], dx: tensor[int32, 2], dres: tensor[int32, 2],
+            has_res: logic, dg: tensor[int64, 1]) {
+    let n = shape(x)[1]
+    let hs = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
+    let cs = col(hs)
+    let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
+    let hr: tensor[int64, 1] = isqrt((floordiv(ss, n) + floordiv(EPS2, pow2t(hs * 2))) * 16384)
+    let Rc: tensor[int64, 1] = floordiv(4611686018427387904, hr)
+    let t = max(bitlen(Rc) - 39, 0)
+    let xh = cast(rshr(rshr(cast(x, "int64"), cs) * col(floordiv(Rc, pow2t(t))), col(39 - t)), "int32")
+    let k = col(max(bitlen(tmax(abs(rshr(cast(dy, "int64") * g, 16)))) - 24, 0))
+    let c = tsum(cast(xh, "int64") * rshr(rshr(cast(dy, "int64") * g, 16), k))
+    let k1 = reshape(k, [-1])
+    let nk = k1 * 0 + n
+    let mu = col(where(le(k1, 16), rdivs(c, shl(nk, max(16 - k1, 0))), shl(rdivs(c, nk), max(k1 - 16, 0))))
+    let t2 = max(bitlen(tmax(abs(rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)))) + bitlen(Rc) - 62, 0)
+    let f = col(floordiv(Rc, pow2t(t2)))
+    let sh = col(hs - t2 + 39)
+    let v = satc(rshr((rshr(cast(dy, "int64") * g, 16) - rshr(cast(xh, "int64") * mu, 16)) * f, sh))
+    if has_res {
+        assign(dx, satc(cast(dres, "int64") + cast(v, "int64")))
+    } else {
+        assign(dx, v)
+    }
+    assign(dg, tsum(transpose(rshr(cast(dy, "int64") * cast(xh, "int64"), 16))))
+}
+
+# causal attention backward (tern/intref_hybrid.py attn_bwd): dQ, dK^, dV^ (Q24) into DQKV's three parts
+fn attn_bwd(X: Ctx, l, dO: tensor[int32, 2], DQKV: tensor[int32, 2]) {
+    let c = X.cfg
+    let D = c.D
+    let qkv = X.QKV[l]
+    let qh = heads(cols(qkv, 0, D), X)
+    let kh = heads(cols(qkv, D, 2 * D), X)
+    let vh = heads(cols(qkv, 2 * D, 3 * D), X)
+    let dh = heads(dO, X)
+    let p = cast(X.PR[l], "int64")
+    let causal = ge(col(range_t(c.T)), range_t(c.T))
+    assign(cols(DQKV, 2 * D, 3 * D), satc(unheads(rshr(tr(p) @ dh, 15), X)))
+    let dP = cast(satc(where(causal, rshr(dh @ tr(vh), 12), 0)), "int64")
+    let rd = reshape(rshr(tsum(p * dP), 15), [c.B, c.H, c.T, 1])
+    let dS = rshr(rshr(p * (dP - rd), 15) * X.isq, 15)
+    assign(cols(DQKV, 0, D), satc(unheads(rshr(dS @ kh, 12), X)))
+    assign(cols(DQKV, D, 2 * D), satc(unheads(rshr(tr(dS) @ qh, 12), X)))
+}
+
+# RoPE backward on the q and k parts of DQKV (rotation by -theta), in place
+fn rope_bwd(X: Ctx, DQKV: tensor[int32, 2]) {
+    let c = X.cfg
+    let D = c.D
+    for part in 0..2 {
+        let dy = contiguous(cols(DQKV, part * D, part * D + D))
+        assign(cols(DQKV, part * D, part * D + D),
+               reshape(satc(rshr(cast(reshape(dy, [c.B, c.T, -1]), "int64") * X.rope.rc +
+                                 cast(swapped(dy, X), "int64") * X.rope.nrs, 14)), [X.N, D]))
+    }
+}
+
+# the codes' backward: from dXY (N, F^2, Q24) to the projections' gradient DP (N, 2F, Q24)
+fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
+    let F = X.cfg.F
+    let N = X.N
+    let d3 = reshape(cast(DXY, "int64"), [N, F, F])
+    let c8 = cast(X.C8[l], "int64")
+    let cx = contiguous(cols(c8, 0, F))
+    let cy = contiguous(cols(c8, F, 2 * F))
+    let sx = tsum(d3 * reshape(cy, [N, 1, F]))
+    let sy = tsum(transpose(d3, [0, 2, 1]) * reshape(cx, [N, 1, F]))
+    let ac = transpose(X.AC[l])
+    let nc = transpose(X.NC[l])
+    for h in 0..2 {
+        let g = satc(rshr(rshr(sx, 8) * col(ac[1]), 24))
+        if h == 1 { g = satc(rshr(rshr(sy, 8) * col(ac[0]), 24)) }
+        let gi = cast(g, "int64")
+        let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
+        let Rn = floordiv(4611686018427387904, nc[h])
+        let xh = rshr(P * col(Rn), 34)
+        let kk = max(bitlen(tmax(abs(gi))) - 24, 0)
+        let s = tsum(xh * rshr(gi, col(kk)))
+        let mu = rshr(s, 28 - kk)
+        let u = gi - rshr(xh * col(mu), 28)
+        let t2 = max(bitlen(tmax(abs(u))) + bitlen(Rn) - 62, 0)
+        assign(cols(DP, h * F, h * F + F), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))))
+    }
+}
+
+# Backward buffers
+type Bwd = { DX: tensor[int32, 2], DX2: tensor[int32, 2], DH: tensor[int32, 2], DO: tensor[int32, 2],
+             DQKV: tensor[int32, 2], DXY: tensor[int32, 2], DP: tensor[int32, 2], DE: tensor[int64, 2] }
+
+fn bwd_bufs(X: Ctx) -> Bwd {
+    let c = X.cfg
+    let N = X.N
+    return Bwd { DX: zeros("int32", [N, c.D]), DX2: zeros("int32", [N, c.D]), DH: zeros("int32", [N, c.D]),
+                 DO: zeros("int32", [N, c.D]), DQKV: zeros("int32", [N, 3 * c.D]), DXY: zeros("int32", [N, c.F * c.F]),
+                 DP: zeros("int32", [N, 2 * c.F]), DE: zeros("int64", [c.V, c.D]) }
+}
+
+# The rule's gradients (after forward): every Mat.G (Q20) and Gain.G (Q24); t = this step (PRNG counters)
+fn backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
+    if X.gpu { gpu_backward(X, P, Bw, tok, t, seed) } else { cpu_backward(X, P, Bw, tok, t, seed) }
+}
+
+fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
+    let c = X.cfg
+    let se = seed + 4294967296
+    let jh = 4 * c.NL
+    let E = P.mats[0]
+    let none = zeros("int32", [0, 0])
+    lin_dx(X.LOG, E, Bw.DH, se, 256 * t + 2 * jh, 0)
+    lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0)
+    norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0])
+    let l = c.NL - 1
+    while l >= 0 {
+        let j = 4 * l
+        # FFN
+        let MC = P.mats[mi(l, 3)]
+        lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), X.sqd)
+        lin_dw(Bw.DX, X.AXY[l], X.XY[l], 40, MC, se, 256 * t + 2 * (j + 3) + 1, X.sqd)
+        codes_bwd(X, l, Bw.DXY, Bw.DP)
+        let MXY = P.mats[mi(l, 2)]
+        lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
+        lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0)
+        norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0])
+        # attention
+        let MO = P.mats[mi(l, 1)]
+        lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
+        lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0)
+        attn_bwd(X, l, Bw.DO, Bw.DQKV)
+        rope_bwd(X, Bw.DQKV)
+        let MQKV = P.mats[mi(l, 0)]
+        lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
+        lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0)
+        norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0])
+        l = l - 1
+    }
+    for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
+    assign(Bw.DE, scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")))
+    assign(E.G, satc(cast(E.G, "int64") + rshr(Bw.DE, 4)))
+}
+
+# ---------------------------------------------------------------- the parameter rule (CPU, both paths)
+
+# exact sum of squares of a gradient tensor (int128, one element)
+fn sumsq(G) -> tensor[int128, 1] {
+    let rows = tsum(cast(cast(G, "int64") * cast(G, "int64"), "int128"))
+    return tsum(reshape(rows, [1, len(rows)]))
+}
+
+# MLX's clip_grad_norm(1.0) in integers: S2 = sum_mats (sum G^2) >> 24 + sum_gains (sum G^2) >> 32 (Q8 units of
+# the sum loss); gmul = floor(N 2^8 2^16 / isqrt(S2)) when S2 > (N 2^8)^2, else 2^16
+fn clip_gmul(X: Ctx, P: Params) -> int {
+    let S2 = zeros("int128", [1])
+    for m in P.mats { S2 = S2 + floordiv(sumsq(m.G), 16777216) }
+    for g in P.gains { S2 = S2 + floordiv(sumsq(g.G), 4294967296) }
+    let nt = X.N * 256
+    if tmax(cast(gt(S2, nt * nt), "int64")) == 0 { return 65536 }
+    return cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
+}
+
+# one update of every parameter from its gradient: lr (Q32) of this step, weight decay lr / 10; returns
+# [gmul, clipped values]
+fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
+    let gmul = 65536
+    if clip == 1 { gmul = clip_gmul(X, P) }
+    let lrwd = fdiv(lr, 10)
+    let clips = 0
+    for i in 0..len(P.mats) {
+        let m = P.mats[i]
+        let (st, p2, e2, cl) = IP.embed16(m.st, m.P, m.e, m.G, lr, lrwd, 1, gmul)
+        if tmax(e2) >= E_MAX { panic(format("matrix {}: a row scale reached 2^29 (|w| >= 16)", i)) }
+        assign(m.P, p2)
+        assign(m.e, e2)
+        assign(m.W, cast(rshr(cast(p2, "int64"), 8), "int8"))
+        P.mats[i] = Mat { st: st, ..m }
+        clips = clips + cl
+    }
+    for i in 0..len(P.gains) {
+        let g = P.gains[i]
+        let (st, v, h) = IP.update(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd, 1, gmul)
+        let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
+        clips = clips + tsum(tsum(gt(abs(pn), HI32)))
+        assign(g.g, clamp(pn, -HI32, HI32))
+        P.gains[i] = Gain { st: st, ..g }
+    }
+    return [gmul, clips]
+}
+
+# the schedule (tern/intref_trainstep.py sched): Q16 factor of step index s
+let COS = [65536, 65497, 65378, 65181, 64906, 64554, 64125, 63621, 63042, 62390, 61667, 60874, 60014, 59088, 58098,
+           57047, 55938, 54774, 53556, 52288, 50973, 49614, 48215, 46778, 45308, 43807, 42280, 40730, 39161, 37576,
+           35980, 34376, 32768, 31160, 29556, 27960, 26375, 24806, 23256, 21729, 20228, 18758, 17321, 15922, 14563,
+           13248, 11980, 10762, 9598, 8489, 7438, 6448, 5522, 4662, 3869, 3146, 2494, 1915, 1411, 982, 630, 355, 158,
+           39, 0]
+fn sched(s, total, warmup) {
+    if s < warmup { return fdiv((s + 1) * 65536, warmup) }
+    let f = min(fdiv((s - warmup) * 65536, max(1, total - warmup)), 65536)
+    let i = fdiv(f, 1024)
+    let cc = COS[64]
+    if i < 64 { cc = COS[i] - fdiv((COS[i] - COS[i + 1]) * (f - i * 1024), 1024) }
+    return 6554 + fdiv(58982 * cc, 65536)
+}
+
+# ---------------------------------------------------------------- the GPU path (examples/hybrid_int_kernels.tern)
+
+fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    panic("the GPU path is not written yet")
+}
+fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
+    panic("the GPU path is not written yet")
+}

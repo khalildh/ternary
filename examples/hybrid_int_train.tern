@@ -1,0 +1,328 @@
+# Train the hybrid (attention with ternary K / V + triadic FFNs) with integers only: examples/hybrid_int_model.tern
+# (tensor code on the CPU, gpu kernels on the GPU), the spec tern/intref_hybrid.py, docs/integer_hybrid.md.
+#
+#   hybrid_int_train steps DIR S [total warmup seed lr]   S steps on DIR's batches (DIR/cfg.npy, DIR/params.npy:
+#                                                        float parameters to quantize, DIR/tok.npy, DIR/tgt.npy);
+#                                                        prints one line per step, writes the state to DIR/tern/
+#   hybrid_int_train train RUN key=value ...             train with checkpoints (below)
+#
+# The device: TERN_DEVICE=gpu or auto (the default) runs the step's gpu kernels, TERN_DEVICE=cpu the tensor code.
+
+import hybrid_int_model as HM
+import hybrid_model as FM
+import int_params as IP
+
+extern {
+    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
+    fn rename(src: str, dst: str) -> int32
+    fn rmdir(path: str) -> int32
+    fn remove(path: str) -> int32
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn pad5(n) {
+    let s = str(n)
+    while len(s) < 5 { s = "0" + s }
+    return s
+}
+
+# ---------------------------------------------------------------- state files
+
+fn mat_name(c: HM.Cfg, i) {
+    if i == 0 { return "E" }
+    return format("{}.{}", fdiv(i - 1, 4), HM.mat_kind(i))
+}
+fn gain_name(c: HM.Cfg, i) {
+    if i == 2 * c.NL { return "gf" }
+    if i % 2 == 0 { return format("{}.ga", fdiv(i, 2)) }
+    return format("{}.gm", fdiv(i, 2))
+}
+
+fn save_rule(path, st) {
+    let hi = floordiv(st.r2, 4611686018427387904)
+    save_tensor(path + ".r2hi.npy", cast(hi, "int64"))
+    save_tensor(path + ".r2lo.npy", cast(st.r2 - hi * 4611686018427387904, "int64"))
+    save_tensor(path + ".ct.npy", tensor([st.c, st.t], "int64"))
+}
+fn load_rule(path, seed) -> IP.PState {
+    let hi = cast(load_tensor(path + ".r2hi.npy", "int64", 1), "int128")
+    let lo = cast(load_tensor(path + ".r2lo.npy", "int64", 1), "int128")
+    let ct = load_tensor(path + ".ct.npy", "int64", 1)
+    return IP.pstate_at(hi * 4611686018427387904 + lo, ct[0], ct[1], [seed])
+}
+
+# every integer of the parameters and the rule (dir/NAME.npy, NAME.e.npy, NAME.r2hi / r2lo / ct.npy)
+fn save_state(c: HM.Cfg, P: HM.Params, dir) {
+    mkdir(dir, 493)
+    for i in 0..len(P.mats) {
+        let m = P.mats[i]
+        let p = dir + "/" + mat_name(c, i)
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+        save_rule(p, m.st)
+    }
+    for i in 0..len(P.gains) {
+        let g = P.gains[i]
+        let p = dir + "/" + gain_name(c, i)
+        save_tensor(p + ".npy", contiguous(g.g[0]))
+        save_rule(p, g.st)
+    }
+}
+fn load_state(c: HM.Cfg, dir, seed) -> HM.Params {
+    let mats = []
+    let gains = []
+    for i in 0..HM.n_mats(c) {
+        let p = dir + "/" + mat_name(c, i)
+        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0)
+        push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
+    }
+    for i in 0..2 * c.NL + 1 {
+        let p = dir + "/" + gain_name(c, i)
+        let g = HM.gain_of(load_tensor(p + ".npy", "int64", 1), 0)
+        push(gains, HM.gain_with(g, load_rule(p, HM.rseed(seed, gain_k(c, i)))))
+    }
+    return HM.params(mats, gains)
+}
+fn mat_k(c: HM.Cfg, i) {
+    if i == 0 { return 0 }
+    return HM.rule_k(c, HM.mat_kind(i), fdiv(i - 1, 4))
+}
+fn gain_k(c: HM.Cfg, i) {
+    if i == 2 * c.NL { return HM.rule_k(c, "gf", 0) }
+    if i % 2 == 0 { return HM.rule_k(c, "ga", fdiv(i, 2)) }
+    return HM.rule_k(c, "gm", fdiv(i, 2))
+}
+
+# remove a state directory written by save_state (and the resume files)
+fn remove_state(c: HM.Cfg, dir) {
+    for i in 0..HM.n_mats(c) {
+        let p = dir + "/" + mat_name(c, i)
+        for suf in [".npy", ".e.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
+    }
+    for i in 0..2 * c.NL + 1 {
+        let p = dir + "/" + gain_name(c, i)
+        for suf in [".npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
+    }
+    remove(dir + "/recent.npy")
+    remove(dir + "/state.npy")
+    rmdir(dir)
+}
+
+fn ints_tensor(l: list[int]) -> tensor[int64, 1] {
+    let t = zeros("int64", [len(l)])
+    for i in 0..len(l) { t[i] = l[i] }
+    return t
+}
+
+fn loss_sum(X: HM.Ctx) -> int { return tsum(X.LOSS) }
+
+# one training step on (tok, tgt): forward, backward, update; returns [loss sum Q16, gmul, clips]
+fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int] {
+    gpu_batch_begin()
+    HM.forward(X, P, tok, tgt)
+    HM.backward(X, P, Bw, tok, t, seed)
+    gpu_batch_end()
+    let r = HM.update(X, P, lr, 1)
+    return [loss_sum(X), r[0], r[1]]
+}
+
+let mode = arg(0, "steps")
+if mode == "steps" {
+    let dir = arg(1, "")
+    let S = parse_int(arg(2, "3"))
+    let total = parse_int(arg(3, "10"))
+    let warm = parse_int(arg(4, "1"))
+    let seed = parse_int(arg(5, "0"))
+    let lr = parse_int(arg(6, str(HM.LR)))
+    let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
+    let X = HM.ctx(c, GPU)
+    let Bw = HM.bwd_bufs(X)
+    let toks = load_tensor(dir + "/tok.npy", "int64", 2)
+    let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
+    for s in 0..S {
+        let tok = contiguous(toks[s % len(toks)])
+        let tgt = contiguous(tgts[s % len(tgts)])
+        let lrs = fdiv(lr * HM.sched(s, total, warm), 65536)
+        let r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs)
+        let sc = HM.sat_counts()
+        print(format("step {} loss {} sat {} {} {} gmul {} clips {}", s + 1, r[0], sc[0], sc[1], sc[2], r[1], r[2]))
+    }
+    save_state(c, P, dir + "/" + opt("out", "tern"))
+}
+
+# ---------------------------------------------------------------- training with checkpoints
+
+# Train into RUN (runs/NAME): RUN/step_NNNNN/ (the integer parameters and rule states, every 10% and at the end,
+# kept), RUN/resume/ (the same plus state.npy = [step, data PRNG, train ns] and recent.npy, overwritten),
+# RUN/cfg.npy, RUN/log.txt (`train step tokens loss sec` every 10 steps, `val step tokens loss sec` at every
+# checkpoint). A run that finds RUN/resume/state.npy continues from it (resume=0 starts over) with the same
+# results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize, e.g. MLX's
+# initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
+# lr= (Q32), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
+fn train(run) {
+    let data = opt("data", "data")
+    let resume = opt("resume", "1") == "1"
+    mkdir(run, 493)
+    let have = resume & file_exists(run + "/resume.npy")
+    let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 1, 8, 256], "int64"))
+    if have {
+        c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
+    } else {
+        if opt("init", "") != "" {
+            c = HM.cfg_of(load_tensor(opt("init", "") + "/cfg.npy", "int64", 1))
+        } else {
+            c = HM.cfg_of(tensor([parse_int(opt("vocab", "8192")), parse_int(opt("dim", "192")),
+                                  parse_int(opt("layers", "4")), parse_int(opt("heads", "4")),
+                                  parse_int(opt("ffn_dk", "40")), 1, parse_int(opt("batch", "8")),
+                                  parse_int(opt("seq", "256"))], "int64"))
+        }
+        save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
+    }
+    let seed = parse_int(opt("seed", "0"))
+    let N = c.B * c.T
+    let tokens = parse_int(opt("tokens", "2000000"))
+    let steps = fdiv(tokens + N - 1, N)
+    let warm = max(1, fdiv(steps, 10))
+    let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
+    let lr = parse_int(opt("lr", str(HM.LR)))
+    let eval_tokens = parse_int(opt("eval_tokens", "65536"))
+    let stop = parse_int(opt("stop", "0"))
+    let train_path = data + "/train.bin"
+    let valid_path = data + "/valid.bin"
+    let starts_file = opt("starts", "")
+    let starts = zeros("int64", [0])
+    if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
+
+    let X = HM.ctx(c, GPU)
+    let Bw = HM.bwd_bufs(X)
+    let P = HM.params([], [])
+    let step0 = 0
+    let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
+    let train_ns = 0
+    let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
+    if have {
+        let rdir = run + "/resume_" + pad5(load_tensor(run + "/resume.npy", "int64", 1)[0])
+        P = load_state(c, rdir, seed)
+        let st = load_tensor(rdir + "/state.npy", "int64", 1)
+        step0 = st[0]
+        rng = st[1]
+        train_ns = st[2]
+        for v in to_ints(load_tensor(rdir + "/recent.npy", "int64", 1)) { push(recent, v) }
+        print(format("resumed {} at step {}", run, step0))
+    } else {
+        if opt("init", "") != "" {
+            P = HM.from_float(c, load_tensor(opt("init", "") + "/params.npy", "float32", 1), seed)
+        } else {
+            P = HM.from_float(c, FM.init_params(FM.cfg_of(HM.cfg_vec(c)), seed), seed)
+        }
+        write_file(run + "/log.txt", "")
+    }
+    print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), checkpoints every {} steps, {}",
+                 steps, N, warm, lr, every, env("TERN_DEVICE")))
+
+    let n_starts = u16_len(train_path) - c.T - 1
+    fn next_start() {
+        rng = 48271 * rng
+        rng = rng - 2147483647 * fdiv(rng, 2147483647)
+        return rng - n_starts * fdiv(rng, n_starts)
+    }
+    fn load_batch(path, st: list[int]) -> (tensor[int64, 1], tensor[int64, 1]) {
+        let tok = ints_zeros(N)
+        let tgt = ints_zeros(N)
+        for b in 0..c.B {
+            let w = load_u16(path, st[b], c.T + 1)
+            for i in 0..c.T {
+                tok[b * c.T + i] = w[i]
+                tgt[b * c.T + i] = w[i + 1]
+            }
+        }
+        return (tensor_of(tok), tensor_of(tgt))
+    }
+    # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
+    # the integer per-token losses, Q16 -> nats for the log)
+    fn evaluate() -> float {
+        let nb = max(1, fdiv(eval_tokens, N))
+        let tot = 0
+        for b in 0..nb {
+            let st = []
+            for i in 0..c.B { push(st, b * N + i * c.T) }
+            let (tok, tgt) = load_batch(valid_path, st)
+            gpu_batch_begin()
+            HM.forward(X, P, tok, tgt)
+            gpu_batch_end()
+            tot = tot + loss_sum(X)
+        }
+        return float(tot) / 65536.0 / float(nb * N)
+    }
+    # the resume state of step s in RUN/resume_NNNNN/, then RUN/resume.npy = [s] (written as .tmp and renamed:
+    # a stop at any point leaves a complete state), then the previous resume dir removed
+    fn save_resume(s) {
+        let r = run + "/resume_" + pad5(s)
+        save_state(c, P, r)
+        save_tensor(r + "/recent.npy", ints_tensor(recent))
+        save_tensor(r + "/state.npy", tensor([s, rng, train_ns], "int64"))
+        let old = -1
+        if file_exists(run + "/resume.npy") { old = load_tensor(run + "/resume.npy", "int64", 1)[0] }
+        save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
+        rename(run + "/resume.tmp.npy", run + "/resume.npy")
+        if old >= 0 & old != s { remove_state(c, run + "/resume_" + pad5(old)) }
+    }
+
+    let s = step0 + 1
+    while s <= steps {
+        let t0 = clock_ns()
+        let st = []
+        for b in 0..c.B {
+            if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
+        }
+        let (tok, tgt) = load_batch(train_path, st)
+        let r = step(X, P, Bw, tok, tgt, s, seed, fdiv(lr * HM.sched(s - 1, steps, warm), 65536))
+        train_ns = train_ns + clock_ns() - t0
+        push(recent, r[0])
+        if s % 10 == 0 | s == steps {
+            let k = min(10, len(recent))
+            let m = 0
+            for i in len(recent) - k..len(recent) { m = m + recent[i] }
+            let lm = float(m) / 65536.0 / float(k * N)
+            let secs = float(train_ns) / 1000000000.0
+            let sc = HM.sat_counts()
+            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
+                         int(float(s * N) / secs), r[1], sc[0], sc[1], sc[2]))
+            append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
+            recent = []
+        }
+        if s % every == 0 | s == steps | s == stop {
+            let v = evaluate()
+            let secs = float(train_ns) / 1000000000.0
+            print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
+            append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
+            save_state(c, P, run + "/step_" + pad5(s))
+            save_resume(s)
+        }
+        if s == stop { return () }
+        s = s + 1
+    }
+}
+
+if mode == "train" { train(arg(1, "runs/hybrid-int")) }

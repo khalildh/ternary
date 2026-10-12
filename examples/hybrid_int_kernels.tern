@@ -1,0 +1,6 @@
+# gpu kernels of the integer hybrid trainer (examples/hybrid_int_model.tern's GPU path)
+
+gpu kernel nop(x: buf[int64]) group 64 {
+    let i = global_id()
+    if i < 0 { x[0] = 0 }
+}

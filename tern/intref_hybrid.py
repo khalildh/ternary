@@ -119,6 +119,17 @@ def bitlen(a):
     return R.bitlen(a)
 
 
+def mm(a, b):
+    """Exact integer matrix product: in float64 (BLAS) when max|a| max|b| K < 2^53 bounds every partial sum,
+    else in int64."""
+    a, b = np.asarray(a, I64), np.asarray(b, I64)
+    if a.size == 0 or b.size == 0:
+        return B._mm(a, b)
+    if int(np.abs(a).max()) * int(np.abs(b).max()) * a.shape[-1] < 1 << 53:
+        return np.matmul(a.astype(np.float64), b.astype(np.float64)).astype(I64)
+    return B._mm(a, b)
+
+
 def shift(z, s):
     """z * 2^s for s >= 0 (z first clamped to +-2^50; the caller saturates), rshr(z, -s) otherwise."""
     z = np.asarray(z, dtype=I64)
@@ -248,7 +259,7 @@ def rope_table(T, DH):
 # ------------------------------------------------------------------ forward ops
 
 def embed(E8, e, tok):
-    return satc(rshr(E8[tok] * e[tok][:, None], 16))
+    return clampc(rshr(E8[tok] * e[tok][:, None], 16), I32MAX)
 
 
 def quant(v):
@@ -262,7 +273,7 @@ def quant(v):
 
 def lin(q8, a, W8, e, s2, lim, res=None):
     """rshr(acc rshr(a e, 24), s2) clamped to +-lim; with res: satc(res + .)."""
-    acc = B._mm(q8, np.asarray(W8).T)
+    acc = mm(q8, np.asarray(W8).T)
     mult = rshr(np.asarray(a, I64)[:, None] * np.asarray(e, I64)[None, :], 24)
     y = clampc(rshr(acc * mult, s2), lim)
     if res is not None:
@@ -305,7 +316,7 @@ def unheads(x, cfg):
 def probs(q, k, cfg):
     """Q15 causal attention probabilities (B, H, T, T) from q, k^ (Q12)."""
     qh, kh = heads(q, cfg), heads(k, cfg)
-    d = B._mm(qh, kh.transpose(0, 1, 3, 2))
+    d = mm(qh, kh.transpose(0, 1, 3, 2))
     S = rshr(d * isq(cfg.DH), 23)
     mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
     S = np.where(mask, S, np.iinfo(I64).min // 4)
@@ -317,7 +328,7 @@ def probs(q, k, cfg):
 
 def attend(q, k, v, cfg):
     p = probs(q, k, cfg)
-    return clampc(unheads(rshr(B._mm(p, heads(v, cfg)), 11), cfg), I32MAX)
+    return clampc(unheads(rshr(mm(p, heads(v, cfg)), 11), cfg), I32MAX)
 
 
 def codes(p, cfg):
@@ -344,7 +355,7 @@ def pair(c8, ac, cfg):
 
 
 def cube(xy, axy, C8, eC, xm, cfg):
-    acc = B._mm(xy, np.asarray(C8).T)
+    acc = mm(xy, np.asarray(C8).T)
     a2 = rshr(axy * sqd(cfg.D), 14)
     mult = rshr(a2[:, None] * np.asarray(eC, I64)[None, :], 34)
     y = clampc(rshr(acc * mult, 22), I32MAX)
@@ -369,7 +380,7 @@ def lin_dx(dY, e, W8, seed, ctr, cube_sqd=0):
         c = (m2 * cube_sqd + 127 * 32) // (127 * 64)
     else:
         c = ((m2 << 8) + 63) // 127
-    acc = B._mm(q, W8)
+    acc = mm(q, W8)
     return satc(rshr(acc * c[:, None], (40 - k)[:, None]))
 
 
@@ -389,7 +400,7 @@ def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
     rem = v - q0 * M
     r = B.rnd32(np.arange(T * n).reshape(T, n), B.prng_key(seed, ctr))
     q = np.sign(u) * (q0 + (r * M < (rem << 32)))
-    G = B._mm(q.T, X8)
+    G = mm(q.T, X8)
     Mc = rshr(M * cube_sqd, 14) if cube_sqd else M
     z = G * Mc
     out = B.rdivs(shift(z, k + F_GW - A - 24), 127)
@@ -401,13 +412,13 @@ def attn_bwd(q, k, v, dO, cfg):
     p = probs(q, k, cfg)
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
     mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
-    dV = satc(rshr(B._mm(p.transpose(0, 1, 3, 2), dh), 15))
-    dP = satc(np.where(mask, rshr(B._mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
+    dV = satc(rshr(mm(p.transpose(0, 1, 3, 2), dh), 15))
+    dP = satc(np.where(mask, rshr(mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
     rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
     dS = rshr(p * (dP - rd), 15)
     dS = rshr(dS * isq(cfg.DH), 15)
-    dQ = satc(rshr(B._mm(dS, kh), 12))
-    dK = satc(rshr(B._mm(dS.transpose(0, 1, 3, 2), qh), 12))
+    dQ = satc(rshr(mm(dS, kh), 12))
+    dK = satc(rshr(mm(dS.transpose(0, 1, 3, 2), qh), 12))
     return unheads(dQ, cfg), unheads(dK, cfg), unheads(dV, cfg)
 
 

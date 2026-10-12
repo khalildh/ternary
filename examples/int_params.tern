@@ -119,3 +119,29 @@ fn embed(st0: PState, E: tensor[int8, 2], e: tensor[int64, 1], G, lr, lrwd, nola
     if tmax(down) > 0 { p8 = cast(shl(cast(p8, "int64"), col(down)), "int8") }   # (values <= 31: no clipping)
     return (st, p8, e2, clips)
 }
+
+# The same rule on int16 master rows (the integer hybrid's weights, examples/hybrid_int_model.tern; spec:
+# tern/intref_params.py with qmax = 32512, ebits = 40): real = P e / 2^40, so the forward's int8 copy rshr(P, 8)
+# has the scale e in Q32. Steps are in Q16 LSBs of P: L = min(floor(lr 2^24 / e), 2^31 - 1) (a step beyond
+# 2^15 LSBs is clamped instead of rejected); rows are halved above 32512 and doubled when their new max |P'|
+# is 1..8128.
+fn embed16(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, lr, lrwd, nolag, gmul) -> (PState, tensor[int16, 2], tensor[int64, 1], int) {
+    let l = min(floordiv(lr * 16777216, e), 2147483647)
+    let (st, v, h) = update(st0, E, G, col(l), lrwd, nolag, gmul)
+    let vmax = tmax(abs(v))
+    let up = cast(gt(vmax, 2130706432), "int64")                        # 32512 2^16
+    let sh = col(up + 16)
+    let half = col(shl(up + 1, 15))
+    let p16 = cast(clamp(rshr(v + h - shl(rshr(h - half, sh), sh) - half, sh), -32512, 32512), "int16")
+    let clips = 0
+    if tmax(vmax) > 4261412864 {                                        # 32512 2^17: a halved row can still clip
+        clips = tsum(tsum(gt(abs(rshr(v + h - shl(rshr(h - half, sh), sh) - half, sh)), 32512)))
+    }
+    let e1 = shl(e, up)
+    let pmax = tmax(abs(cast(p16, "int64")))
+    let down = cast(gt(pmax, 0) & lt(pmax, 8129) & gt(e1, 1) & eq(up, 0), "int64")
+    let e2 = rshr(e1 - down, down)
+    if tmax(e2) >= 1099511627776 { panic("embedding row scale overflow") }
+    if tmax(down) > 0 { p16 = cast(shl(cast(p16, "int64"), col(down)), "int16") }
+    return (st, p16, e2, clips)
+}
