@@ -50,8 +50,12 @@ def make_data(a, rng):
     if a.cot:   # 5 inputs + the second target (-1: none): "e r PAD ? ans" and "e r1 r2 ? b c"
         atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], -1) for g in ("id", "ood") for e in range(E) for r in range(R)]
     else:
-        atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
-                 for e in range(E) for r in range(R)]   # 6th column: the first hop's result (for --bridge-loss)
+        if a.aligned_atoms:   # "e r PAD ?": the entity and relation where a two-hop question has them
+            atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
+                     for e in range(E) for r in range(R)]
+        else:                 # "PAD e r ?" (sections 24-34)
+            atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
+                     for e in range(E) for r in range(R)]   # 6th column: the first hop's result (for --bridge-loss)
 
     def twohop(g, e, r1, r2):
         b = nxt[g][e, r1]
@@ -245,6 +249,8 @@ def main():
     ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
     ap.add_argument("--ffns", help="per-layer FFNs, e.g. mlp,tri (overrides --arch)")
     ap.add_argument("--save", help="pickle the trained parameters and arguments to this file")
+    ap.add_argument("--aligned-atoms", action="store_true", help="implicit mode: facts as 'e r PAD ?' (aligned with "
+                    "two-hop 'e r1 r2 ?', as in the CoT format) instead of 'PAD e r ?'")
     ap.add_argument("--bridge-loss", type=float, default=0.0, help="weight of a loss making loop 1's readout predict "
                     "the first hop (the bridge of a two-hop question, the answer of a fact): an internal CoT")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values stored in this many bits "
@@ -298,7 +304,7 @@ def main():
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
-    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} bridge_loss={a.bridge_loss:g} "
+    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} bridge_loss={a.bridge_loss:g} aligned={int(a.aligned_atoms)} "
            f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
