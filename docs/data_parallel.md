@@ -86,7 +86,45 @@ across `TERN_THREADS` like every fused tensor op (fixed chunks: the same bits fo
 
 ## Benchmark
 
-BENCHMARK_PLACEHOLDER
+**C update vs tern update** (the change of October 2026): one step (gradient + update) at T = 512, the
+same compiled program before (bitlinear_backward_dp: the C update fused into the reduction) and after
+(bitlinear_grad_dp, then `U.update`), the two binaries alternated 7 times, medians of 15 steps per run (step 1
+excluded), load average 3.2-4.2 on the 14-core M4 Pro (10 P-cores); the last column is the tern update's part
+of the "after" step (TERN_THREADS default):
+
+| shape | workers | C update (ms) | tern update (ms) | ratio | the update alone (ms) |
+|---|---|---:|---:|---:|---:|
+| 768x768 | 1 | 15.90 | 15.64 | 0.98 | 0.40 |
+| 768x768 | 4 | 4.70 | 4.71 | 1.00 | 0.34 |
+| 768x768 | 8 | 2.85 | 2.85 | 1.00 | 0.34 |
+| 768x768 | 4+gpu | 4.03 | 4.07 | 1.01 | 0.34 |
+| 2048x2048 | 1 | 91.82 | 96.93 | 1.06 | 2.17 |
+| 2048x2048 | 4 | 26.00 | 28.27 | 1.09 | 2.12 |
+| 2048x2048 | 8 | 15.90 | 17.13 | 1.08 | 2.06 |
+| 2048x2048 | 4+gpu | 22.03 | 24.05 | 1.09 | 2.11 |
+
+The same at 768², 6-9% slower at 2048²: the C update ran inside the reduction (each column updated while in
+cache), while now G (32 MiB at 2048²) is stored and read back by the update's own pass (~0.5 ns per weight). The
+first version stored each reduced column with one strided store per element and was 2x slower at 2048²;
+the workers now store their columns into G's rows in blocks (rt_dp.c).
+
+`uv run python -m tern.bench_dp [T] [reps]`: steps/s (ms per step) for one layer at T = 512, the median of 10
+steps, for 1..10 CPU workers and CPU + GPU, against the same step with tensor ops (`dx = E @ W`,
+`G = transpose(E) @ (cast(X, "int64") * s)`: the multicore SDOT products) and the same update. Load average 4:
+
+| out x in | ref | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 1+gpu | 4+gpu | 8+gpu |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 768x768 | 578.7 (1.7) | 64.3 (15.6) | 117.3 (8.5) | 166.4 (6.0) | 212.2 (4.7) | 249.0 (4.0) | 290.7 (3.4) | 314.0 (3.2) | 338.2 (3.0) | 353.0 (2.8) | 374.7 (2.7) | 117.1 (8.5) | 249.9 (4.0) | 373.8 (2.7) |
+| 2048x768 | 270.3 (3.7) | 24.5 (40.8) | 45.8 (21.9) | 64.9 (15.4) | 82.3 (12.2) | 96.6 (10.4) | 114.1 (8.8) | 128.4 (7.8) | 142.2 (7.0) | 151.3 (6.6) | 148.1 (6.8) | 45.7 (21.9) | 96.3 (10.4) | 156.0 (6.4) |
+| 768x2048 | 257.8 (3.9) | 26.8 (37.2) | 49.8 (20.1) | 70.1 (14.3) | 91.1 (11.0) | 103.1 (9.7) | 117.4 (8.5) | 128.7 (7.8) | 140.4 (7.1) | 143.1 (7.0) | 150.0 (6.7) | 49.1 (20.4) | 105.8 (9.5) | 152.8 (6.5) |
+| 2048x2048 | 106.6 (9.4) | 10.2 (98.0) | 19.4 (51.6) | 28.5 (35.1) | 35.4 (28.2) | 42.4 (23.6) | 48.3 (20.7) | 54.5 (18.3) | 58.0 (17.2) | 62.8 (15.9) | 41.2 (24.3) | 18.4 (54.5) | 42.4 (23.6) | 56.0 (17.8) |
+
+Scaling is near-linear to ~4-6 workers. **The tensor-op reference is faster than every worker count** (1.6-1.7x
+the best at T = 512): the threaded int8 SDOT products on the decoded weights beat the multiplication-free
+per-shard kernels (`matvec_t` walk ~5x slower than a forward pass, see tern/README.md "Training kernels") plus
+the reduction. So for speed on one machine, `E @ W` and `transpose(E) @ (s X)` are the better route; this
+step remains the exact data-parallel formulation (shards, per-worker gradients, a fixed-order integer
+reduction, a GPU shard), e.g. for splitting a batch across devices.
 
 ## Demo
 
