@@ -14,7 +14,7 @@ with one triadic memory layer, and compares:
 - a **relearning attack** on every memory: sequential writes of half of each forget author's QA pairs (10
   Adam steps each), then the probability of the other half. Compare with the same attack on the retrained
   memory (the cube-level version of this attack recovered every "unlearned" triple:
-  `triadic/README.md` section 23).
+  `triadic/README.md` section 27).
 
 The backbone never changes; only the memory does. Background: `triadic/README.md` sections 16-23.
 
@@ -53,7 +53,7 @@ Smoke test without downloads (tiny random Llama, synthetic data; mechanics only)
 
 In the triadic memory, approximately unlearned triples were invisible to recall, but their addresses read
 quieter than in the retrained memory, which is what let a weak rewrite recover them (`triadic/README.md`
-section 23). `quiet.py` looks for the same signature in OpenUnlearning's published unlearned models: per decoder
+section 27). `quiet.py` looks for the same signature in OpenUnlearning's published unlearned models: per decoder
 layer, how much the layer changes the residual stream on forget vs retain questions, and how flat the outputs
 are, against the retrained model (`..._retain90`, never saw the forget authors) and the fine-tuned one
 (`..._full`). Pick unlearned models from the Hugging Face collection "TOFU Unlearned Models"

@@ -80,6 +80,7 @@ from . import gpuk_msl
 from . import msl
 from . import parallel
 from . import ffi
+from . import fzk
 from . import parser as P
 from . import std as STD
 from . import ranges as R
@@ -94,8 +95,6 @@ RUNTIME_NUMBERS_C = Path(__file__).with_name("rt_numbers.c")  # tfloat / rationa
 RUNTIME_GC_C = Path(__file__).with_name("rt_gc.c")  # garbage collector: rt_alloc and friends
 RUNTIME_TRAIN_C = Path(__file__).with_name("rt_train.c")  # backward kernels, integer trit update
 RUNTIME_INT_C = Path(__file__).with_name("rt_int.c")  # integer-only forward pass (tern/intref.py)
-RUNTIME_INT_TRAIN_C = Path(__file__).with_name("rt_int_train.c")  # batched integer forward for training
-RUNTIME_INT_BWD_C = Path(__file__).with_name("rt_int_bwd.c")  # integer backward ops (tern/intref_bwd.py)
 RUNTIME_INT_STEP_C = Path(__file__).with_name("rt_int_step.c")  # float-free trainer support (tern/intops_step.py)
 RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer update of non-ternary params
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
@@ -171,13 +170,8 @@ RECORDS = {
                ("up", "ibitlinear"), ("down", "ibitlinear"), ("mlp_subln", INTS)],
     "imodel": [("n_heads", INT), ("layers", ListT("ilayer")), ("norm", INTS), ("rope", INTS), ("silu", INTS),
                ("embed", "i8mat")],
-    # batched integer forward for training (tern/rt_int_train.c, docs/integer_training.md)
-    "inseq": [("q", INTS), ("a", INTS), ("rms", INTS)],
-    "iattn": [("out", INTS), ("mx", INTS), ("sum", INTS)],
-    "iloss": [("loss", INTS), ("lmx", INTS), ("lsum", INTS), ("dlogits", INTS)],
-    # integer backward ops (tern/rt_int_bwd.c): up to three gradients; ternary errors
+    # three ints (iembed_get: {a: int8 values, b: row scales})
     "igrads": [("a", INTS), ("b", INTS), ("c", INTS)],
-    "iterr": [("e", TRITS), ("s", INTS), ("scale", INT)],
     # tensor-typed entry points of the fused GPU primitives (tern/rt_tensor_gpu.c, tern/tgpu.py)
     "tglu": [("gate", "tensor[int16, 2]"), ("up", "tensor[int16, 2]"), ("g", "tensor[int32, 2]")],
     "tlinb": [("dx", "tensor[int64, 2]"), ("dw", INTS), ("sat", INT)],
@@ -186,6 +180,10 @@ RECORDS = {
     "tloss": [("loss", "tensor[int64, 1]"), ("lmx", "tensor[int64, 1]"), ("lsum", "tensor[int64, 1]"),
               ("dlogits", "tensor[int64, 2]")],
     "theadb": [("dh", "tensor[int32, 2]"), ("de", "tensor[int64, 2]"), ("sat", INT)],
+    "tnorm": [("q", "tensor[int8, 2]"), ("a", "tensor[int64, 1]"), ("rms", "tensor[int64, 1]"),
+              ("q64", "tensor[int64, 2]")],
+    "tnormb": [("dx", "tensor[int32, 2]"), ("dg", "tensor[int64, 1]")],
+    "tglub": [("dgate", "tensor[int32, 2]"), ("dup", "tensor[int32, 2]")],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -390,32 +388,13 @@ class Checker(TTY.TensorChecker):
         "iattend": ([INTS, ListT(INTS), ListT(INTS), INT], INTS), "isilu": ([INTS, INTS], INTS),
         "imul": ([INTS, INTS, INT], INTS), "iadd": ([INTS, INTS], INTS), "ihead": (["imodel", "iquant"], INTS),
         "iargmax": ([INTS], INT), "save_int_rows": ([STR, ListT(INTS)], UNIT),
-        # batched integer forward for training (tern/rt_int_train.c); each lowers to `bl _rt_<name>`
-        "iembed_seq": (["imodel", INTS], INTS), "inorm_seq": ([INTS, INTS], "inseq"),
-        "ibitlinear_seq": (["ibitlinear", "inseq"], INTS), "irope_seq": ([INTS, INT, INT, INT, INTS], INTS),
-        "iattend_seq": ([INTS, INTS, INTS, INT, INT, INT], "iattn"),
-        "iattn_probs": ([INTS, INTS, "iattn", INT, INT, INT], INTS),
-        "ihead_seq": (["imodel", "inseq"], INTS), "iloss_seq": ([INTS, INTS], "iloss"),
-        "ihead_loss": (["imodel", "inseq", INTS], "iloss"),
-        "save_ragged": ([STR, ListT(INTS)], UNIT),
-        # integer backward ops (tern/rt_int_bwd.c, tern/intops_bwd.py); each lowers to `bl _rt_<name>`
-        "ice_bwd": ([INTS, INTS, INT], INTS), "ihead_bwd": (["imodel", INTS, INTS, INTS], "igrads"),
-        "iembed_bwd": ([INTS, INTS, INTS], INTS), "inorm_bwd": ([INTS, INTS, INTS], "igrads"),
-        "isilu_bwd": ([INTS, INTS, INTS], INTS), "imul_bwd": ([INTS, INTS, INTS, INT, INT], "igrads"),
-        "irope_bwd": ([INTS, INT, INT, INT, INTS], INTS), "iattn_bwd": ([INTS, INTS, INTS, INTS, INT, INT, INT], "igrads"),
-        "iaddc": ([INTS, INTS], INTS), "isat_count": ([], INT), "iqerr8": ([INTS, INT, INT, INT], "igrads"),
-        "ierr_rescale": ([INTS, INTS, INT], INTS), "iqerr3": ([INTS, INTS, INT, INT], "iterr"),
         # float-free trainer support (tern/rt_int_step.c, tern/intops_step.py); each lowers to `bl _rt_<name>`
+        "save_ragged": ([STR, ListT(INTS)], UNIT), "isat_count": ([], INT),
         "load_u16": ([STR, INT, INT], INTS), "u16_len": ([STR], INT), "idot": ([INTS, INTS, INT], INT),
-        "idot_into": ([INTS, INT, INTS, INTS, INT], UNIT),
         "iupd_embed": (["imodel", INTS, INT, INT, INT], INT), "iupd_gain": ([INTS, INTS, INT], INT),
         "iupd_scale": (["ibitlinear", INT, INT], INT), "save_imodel": ([STR, "imodel"], INT),
-        "iqerr8w": ([INTS, INTS, INT, INT], INTS), "isat_shr": ([INTS, INT], INTS), "iembed_get": (["imodel"], "igrads"),
+        "iembed_get": (["imodel"], "igrads"),
         "iembed_put": (["imodel", INTS, INTS], INT), "iset_scale": (["ibitlinear", INT], INT),
-        # fused BitLinear epilogues (tern/intops_fused.py; GPU: tern/rt_metal.m); each lowers to `bl _rt_<name>`
-        "ibitlinear_res": (["ibitlinear", "inseq", INTS], INTS),
-        "ibitlinear_glu": (["ibitlinear", "ibitlinear", "inseq", INTS, INT], "igrads"),
-        "ibitlinear_bwd": (["ibitlinear", INTS, "inseq", INT, INT, INT, INTS], "igrads"),
         # the fused GPU primitives on tensors (tern/rt_tensor_gpu.c, tern/tgpu.py): "not done" = 0 rows
         "tgpu_bitlinear": (["ibitlinear", "tensor[int64, 2]", "tensor[int64, 1]"], "tensor[int16, 2]"),
         "tgpu_bitlinear_res": (["ibitlinear", "tensor[int64, 2]", "tensor[int64, 1]", "tensor[int32, 2]"],
@@ -431,6 +410,18 @@ class Checker(TTY.TensorChecker):
                             "tensor[int64, 1]"], "tloss"),
         "tgpu_head_bwd": (["tensor[int8, 2]", "tensor[int64, 1]", "tensor[int64, 2]", "tensor[int64, 1]",
                            "tensor[int64, 2]"], "theadb"),
+        # ... and the iops.metal kernels, only inside a GPU batch (gpu_batch_begin / gpu_batch_end)
+        "tgpu_norm": (["tensor[int32, 2]", "tensor[int64, 1]"], "tnorm"),
+        "tgpu_norm_bwd": (["tensor[int32, 2]", "tensor[int64, 1]", "tensor[int32, 2]"], "tnormb"),
+        "tgpu_rope": (["tensor[int16, 2]", "tensor[int64, 3]", INT, INT], "tensor[int16, 2]"),
+        "tgpu_rope_bwd": (["tensor[int32, 2]", "tensor[int64, 3]", INT, INT], "tensor[int32, 2]"),
+        "tgpu_addc": (["tensor[int32, 2]", "tensor[int32, 2]"], "tensor[int32, 2]"),
+        "tgpu_glu_bwd": (["tensor[int16, 2]", "tensor[int16, 2]", "tensor[int32, 2]", "tensor[int64, 1]",
+                          "tensor[int64, 1]", INT, INT], "tglub"),
+        "tgpu_idot": ([INTS, INT, "tensor[int32, 2]", "tensor[int32, 2]", INT], INT),
+        "tgpu_idot16": ([INTS, INT, "tensor[int32, 2]", "tensor[int16, 2]", INT], INT),
+        "tgpu_sat32": (["tensor[int64, 2]"], "tensor[int32, 2]"),
+        "tgpu_trit_update": (["tensor[ptrit, 2]", "tensor[int8, 2]", INTS, INTS, INTS, INT], INT),
         # integer update of the non-ternary parameters (tern/rt_int_params.c, tern/intops_params.py)
         "pstate": ([INT, INT], INTS), "param_update": ([INTS, INTS, INTS, INTS, INTS, INTS], INT),
         # C FFI (tern/ffi.py): opaque pointers
@@ -2390,6 +2381,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
+        self.fzk = {}  # fused program label (_tfzN) -> its native kernel's C source (tfzkN), or None: tern/fzk.py
+        self.preval = {}  # id(node) -> where its value already is (a fused block's outputs: TensorGen.fused_block)
         self.scopes = []
         self.frame_slots = 0
         self.epilogue = None
@@ -2577,7 +2570,13 @@ class CodeGen(DataGen, TTY.TensorGen):
         out += [".data", ".p2align 3", "_tern_globals_start:"] + [f"{label}: .quad 0" for label in self.data]
         out += ["_tern_globals_end:"] + [f"{label}: .quad {symbol}" for label, symbol in sorted(self.static_closures.items())]
         out += [f"{label}: .quad {tag}" for label, tag in sorted(self.unit_ctors.items())]
-        out += [f"{label}: .quad {', '.join(map(str, words))}" for label, words in self.copy_rows]
+        for label, words in self.copy_rows:  # a fused program is preceded by its kernel's address (or 0)
+            if label in self.fzk:
+                out.append(f"    .quad {'_tfzk' + label[4:] if self.fzk[label] else 0}")
+            out.append(f"{label}: .quad {', '.join(map(str, words))}")
+        kernels = [c for c in self.fzk.values() if c]
+        if kernels:  # their C source, compiled by build (fzk_object)
+            out += [f"{FZK_PREFIX}{line}" for line in (fzk.HEADER + "\n".join(kernels)).splitlines()]
         return "\n".join(out) + "\n"
 
     # -- values crossing a task boundary
@@ -3325,6 +3324,9 @@ class CodeGen(DataGen, TTY.TensorGen):
         if c is not None:
             self.emit(*mov_imm("x0", c))
             return
+        if id(node) in self.preval:
+            self.load(self.preval[id(node)])
+            return
         if self.maybe_fuse_reduce(node) or self.maybe_fuse(node):  # elementwise tensor expressions (and a
             # trailing tsum / tmax / tmin): one pass (tern/tensor_types.py)
             return
@@ -3491,6 +3493,8 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.general_match(node)
             case P.Match():
                 self.match(node)
+            case P.Block(fused=True) if self.fused_block(node):
+                pass
             case P.Block():
                 self.block(node)
             case P.ParReduce():
@@ -4402,8 +4406,8 @@ def tvec_borrows(prog, checker):
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
-RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C, RUNTIME_INT_TRAIN_C,
-            RUNTIME_INT_BWD_C, RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
+RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
+            RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 CFLAGS = ["-O2"]
@@ -4412,7 +4416,7 @@ FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
 # files a runtime pulls in with #embed / #include, hashed into its cache key
 RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
                 RUNTIME_BATCH_M: sorted(Path(__file__).with_name("metal").glob("iops*.metal")),
-                RUNTIME_INT_TRAIN_C: [Path(__file__).with_name("rt_ifast.h")]}
+                RUNTIME_TENSOR_C: [Path(__file__).with_name("rt_ifast.h")]}
 RUNTIME_CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / "tern-runtime-cache"))
 
 
@@ -4442,6 +4446,31 @@ def runtime_object(src):
         RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
         tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
         subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(src)], check=True)
+        os.replace(tmp, obj)
+    return obj
+
+
+FZK_PREFIX = "// FZK "  # assembly comment lines carrying the fused programs' kernels (tern/fzk.py)
+
+
+def fzk_object(asm):
+    """The object file of the fused-program kernels in asm (tern/fzk.py), cached by a hash of their C, the
+    flags and clang; None if there are none."""
+    src = "\n".join(line[len(FZK_PREFIX):] for line in asm.splitlines() if line.startswith(FZK_PREFIX))
+    if not src:
+        return None
+    flags = CFLAGS + ["-ffp-contract=off"]
+    key = hashlib.sha256(src.encode() + " ".join(flags).encode() + _clang_version().encode()).hexdigest()[:20]
+    obj = RUNTIME_CACHE / f"fzk-{key}.o"
+    if not obj.exists():
+        RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
+        c = obj.with_name(f"{obj.name}.{os.getpid()}.c")
+        tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
+        c.write_text(src + "\n")
+        try:
+            subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(c)], check=True)
+        finally:
+            c.unlink(missing_ok=True)
         os.replace(tmp, obj)
     return obj
 
@@ -4542,6 +4571,9 @@ def build(src, out, path=None, debug=False):
     The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
+    kernels = fzk_object(asm)  # the fused programs' native kernels (tern/fzk.py)
+    if kernels is not None:
+        objs.append(str(kernels))
     prog = load_program(src, path)  # imported modules' extern libraries too
     libs = ffi.link_flags(prog)
     entry = None if debug else binary_cache_path(asm, objs, libs)

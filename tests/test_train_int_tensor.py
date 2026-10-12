@@ -1,8 +1,8 @@
 """The integer training step written with tensors (examples/int_tensor.tern): the batched forward
 (examples/train_forward_int_tensor.tern) saves the training tape of tern/intref_train.py bit for bit,
 and the whole trainer (examples/train_int_tensor.tern) prints the same log and saves the same model
-and trit-update states as tern/intref_trainstep.py (and so as the builtin trainer,
-examples/train_int.tern), interpreted and compiled, for every thread count and device."""
+and trit-update states as tern/intref_trainstep.py, interpreted and compiled, for every thread count
+and device."""
 
 import os
 import subprocess
@@ -14,7 +14,7 @@ import pytest
 
 from test_train_int import native, setup  # (first: puts the repo root on sys.path for phase2)
 from phase2 import check_train_int as C  # noqa: E402
-from tern import intops_train  # noqa: E402
+from tern import intops_step  # noqa: E402
 from tern import intref as R  # noqa: E402
 from tern import intref_train as RT  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
@@ -23,7 +23,7 @@ from test_int_forward import random_float_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FWD = ROOT / "examples" / "train_forward_int_tensor.tern"
-PROG = C.PROGS["tensor"]
+PROG = C.PROG
 
 
 def forward_inputs(tmp_path, seed, B, T, vocab=150, **kw):
@@ -40,7 +40,7 @@ def forward_inputs(tmp_path, seed, B, T, vocab=150, **kw):
 
 
 def same_tape(path, ref):
-    got = intops_train.load_ragged(path)
+    got = intops_step.load_ragged(path)
     return len(got) == len(ref) and all(np.array_equal(a, b) for a, b in zip(got, ref))
 
 
@@ -75,10 +75,14 @@ def test_trainer_bit_exact(tmp_path, err_dw, params, extra):
     exe = C.build(out / "train_int_tensor", PROG)
     runs = [("interp", None), ("compiled", {"TERN_THREADS": "1"}), ("compiled", {"TERN_THREADS": "8"})]
     if err_dw == S.ERR_DW_INT8 and params == S.PARAMS_INT and not extra:
-        # the fused GPU primitives (tgpu_*: tern/rt_tensor_gpu.c, tern/tgpu.py), also with every 3rd call left to
-        # the tensor ops (TERN_TGPU_SKIP: the fallbacks in the middle of a run) and interpreted (tgpu.py)
+        # the fused GPU primitives (tgpu_*: tern/rt_tensor_gpu.c, tern/tgpu.py), each step one GPU batch (and
+        # without batches: TERN_GPU_BATCH=0), also with every 3rd call left to the tensor ops (TERN_TGPU_SKIP: the
+        # fallbacks in the middle of a run, and of a batch) and interpreted (tgpu.py)
         runs += [("compiled", {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}), ("compiled", {"TERN_DEVICE": "auto"}),
+                 ("compiled", {"TERN_DEVICE": "gpu", "TERN_GPU_BATCH": "0"}),
+                 ("compiled", {"TERN_DEVICE": "auto", "TERN_GPU_BATCH": "0"}),
                  ("compiled", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "3"}),
+                 ("compiled", {"TERN_DEVICE": "gpu", "TERN_GPU_BATCH": "0", "TERN_TGPU_SKIP": "3"}),
                  ("compiled", {"TERN_DEVICE": "gpu", "TERN_METAL_FUSE": "0"}),
                  ("interp", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "2"})]
     if err_dw == S.ERR_DW_TERNARY:

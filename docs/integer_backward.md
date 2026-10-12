@@ -2,10 +2,14 @@
 
 Stage 2 of float-free training. This is the "Backward" section of `docs/integer_training.md`,
 kept in its own file until the two are merged. The executable spec is `tern/intref_bwd.py`;
-the interpreter (`tern/intops_bwd.py`, which calls it) and compiled code (`tern/rt_int_bwd.c`)
-reproduce it **bit for bit**, which `tests/test_int_backward.py` checks on awkward shapes
-(T = 5 or 7, D = 18 with 3 heads of 6, n = 37, V = 13, saturating inputs, an all-zero row),
-including the saturation count. The BitLinear kernels themselves (dx = Wᵀe, dW = Σ e ⊗ x, the
+the trainer's tensor ops (`examples/int_tensor.tern`: `head_bwd`, `norm_bwd`, `glu_bwd` / `mul_bwd` /
+`silu_bwd`, `rope_bwd`, `attn_bwd`, `addc`, `qerr8`, `err_rescale`, `qerr8w`, `qerr3`; `scatter_add` for the
+embedding) and their GPU entry points (`tgpu_*`, docs/gpu_training.md) reproduce it **bit for bit**, interpreted
+and compiled (tests/test_tensor_narrow.py op by op against the spec, including the saturation counts;
+tests/test_gpu_training.py on awkward shapes and edge values; tests/test_int_backward.py: the spec against float
+autodiff and the quantizers' unbiasedness). The op names below are the spec's; they were first builtins of the
+same names (`ice_bwd`, `ihead_bwd`, `inorm_bwd`, `iaddc`, `iqerr8`, ...; retired, tern/README.md "Retiring
+builtins"). The BitLinear kernels themselves (dx = Wᵀe, dW = Σ e ⊗ x, the
 fused trit update) are `tern/trainops.py` / `tern/rt_train.c` (`docs/integer_update.md`).
 
 Forward values are in the formats of `docs/integer_spec.md`. Conventions are the same:
@@ -36,7 +40,8 @@ model at init (residual rms ≈ 0.05), the largest gradients are ~10 (12× headr
 residuals (rms 1–50) gradients are 10–1000× smaller, still 10^4–10^6 LSB.
 
 Saturations of int32 results (activation gradients, residual adds `iaddc`) are counted in a
-global counter, read and reset by `isat_count()` (`intref_bwd.sat_count()`).
+global counter (`intref_bwd.sat_count()`; in the trainer `int_tensor.sat_count()`, plus `isat_count()` for
+queued GPU kernels).
 
 ## Operations
 
@@ -152,8 +157,8 @@ errors of the exact value; the dW estimate within 5%).
 
 ## Consuming the training tape (docs/integer_training.md)
 
-The training forward (`tern/intref_train.py`, builtins `*_seq`) stores the tape below; every
-backward op takes exactly those fields (N = B·T rows, flat `ints` in tern). Per layer, top down,
+The training forward (`tern/intref_train.py`; in tern `int_tensor.body`) stores the tape below; every
+backward op takes exactly those fields (N = B·T rows). Per layer, top down,
 with `dx` the residual-stream gradient (Q24 int32) coming from the layer above (or from the final
 norm):
 

@@ -7,9 +7,13 @@
 #   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64
 #   let flips = update_fused(W, st, tau, s, x, eta, gamma)   # G = sum_t s_t tau[t] (x) x[t]
 #   acc_ints(st), stats(st)                       # as the builtins acc_ints / train_stats
+#   if queue(W, st, G, eta, gamma, D, k, final) { ... }   # in a GPU batch: the step queued (G: ints);
+#   let flips = finish(st, D, k)                  #   after gpu_batch_end, its statistics
 #
-# The normalizer is a running mean square of G with 128-bit sums: int128 tensors of one element (the exact
-# sum of the G^2 is one fused pass, tsum(cast(g * g, "int128"))).
+# The normalizer is a running mean square of G with 128-bit sums: int128 tensors of one element. Compiled, a
+# step is ONE pass over the weights (a `fused` block: W, the accumulators and G read once, the new trits and
+# levels written in place, the next step's sum of squares, the range check and the flip count on the side);
+# the first step takes two (its own statistics first): the normalizer lags a step, docs/integer_update.md.
 
 let P32 = 4294967296
 let HI32 = 2147483647
@@ -126,43 +130,96 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
         panic(format("{}: a gradient of shape {} for weights {}", what, shape(G), [R, C]))
     }
     if R * C >= 1073741824 { panic(format("{}: more than 2^30 weights", what)) }
-    # m: max |G| (as max(G, -1 - G): G must be in [-2^31, 2^31), so every G^2 < 2^62 is an int64); the sum of
-    # the G^2, up to 2^92: exact in int128 (one fused pass)
-    let sumsq = zeros("int128", [1])
-    if R * C > 0 {
-        let m = tmax(tmax(min(max(G, -1 - G), P32)))          # (bounded: no int64 value wraps into an int)
-        if m > HI32 { panic(format("{}: gradient must fit int32", what)) }
-        let g = reshape(G, [1, R * C])
-        sumsq = tsum(cast(g * g, "int128"))
-    }
     let s = st.s
     let t = s[S_T] + 1
     s[S_T] = t
-    if t == 1 { ema(st, sumsq) }      # no running estimate yet: this step's statistics first
+    if R * C == 0 {
+        if t == 1 { ema(st, zeros("int128", [1])) }
+        params(st, eta, gamma)
+        if t >= 2 { ema(st, zeros("int128", [1])) }
+        return 0
+    }
+    # m: max |G| as max(G, -1 - G), bounded (no int64 value wraps into an int): G must be in [-2^31, 2^31), so
+    # every G^2 < 2^62 is an int64; their sum, up to 2^92, is exact in int128
+    if t == 1 {   # no running estimate yet: this step's statistics first, a pass of its own (as the builtin's)
+        let (m1, sq1) = fused { (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(G * G, "int128"))) }
+        if m1 > HI32 { panic(format("{}: gradient must fit int32", what)) }
+        ema(st, tsum(reshape(sq1, [1, R])))   # (per-row int128 sums, then their sum)
+    }
+    # The normalizer lags a step (docs/integer_update.md): (K, S) come from the mean square through step t - 1,
+    # so this step's sum of squares is taken by the pass that applies the update, for the next step.
     params(st, eta, gamma)
     let K = st.s[S_K]
     let S = st.s[S_S]
     let h = 0                         # floor(v / 2^S) = rshr(v - 2^(S-1), S)
     if S > 0 { h = bit_shl(1, S - 1) }
-    let flips = 0
-    if R * C > 0 {
+    let A = st.acc[0]
+    # ONE pass over the weights: the packed trits, the int8 accumulators and G are read once; the new trits and
+    # levels are written in place; the range check, the sum of squares and the flip count are side reductions.
+    let (m, sq, flips) = fused {
         let w = cast(W, "trit")
-        # u: the decayed accumulator plus the normalized pressure, Q16 levels: sat32(A (1 - gamma) + floor(G K / 2^S)).
-        # (The builtin saturates the pressure to int32 first: with |A (1 - gamma)| <= 2^18 that changes u only where
-        # |u| > 2^30, far beyond the threshold (2) and the accumulator's clip (4): the same trits and levels.)
-        let u = cast(clamp(cast(st.acc[0], "int64") * (ONE - gamma) + rshr(G * K - h, S), LO32, HI32), "int32")
-        let nt = w - (gt(u, TH) - lt(u, -TH))         # trits saturate: clip(w - d, -1, 1)
-        flips = tsum(tsum(cast(ne(nt, w), "int64")))
-        # reset where the trit moved, then stochastic rounding with r = rand32 >> 16:
-        # floor((u + floor(r / 2^16)) / 2^16) = floor((u 2^16 + r) / 2^32), clipped to -4..4
-        let acc = st.acc
-        acc[0] = cast(clamp(rshr(shl(cast(where(ne(nt, w), 0, u), "int64"), 16) + rand32([R, C], s[S_SEED], t) - P32 / 2,
-                                 32), -4, 4), "int8")
+        let g = cast(cast(G, "int32"), "int64")    # (G is range-checked below: the same values, 32-bit products)
+        # u: the decayed accumulator plus the normalized pressure, Q16 levels: A (1 - gamma) + floor(G K / 2^S),
+        # clamped to [-2^30, 2^30] (the builtin saturates the pressure, then u, to int32: either way |u| >= 2^30
+        # is far beyond the threshold (level 2) and rounds to the clip (level 4): the same trits and levels, and
+        # the levels below stay within int32)
+        let u = cast(clamp(cast(A, "int64") * (ONE - gamma) + rshr(g * K - h, S), -1073741824, 1073741824), "int32")
+        let nt = w - (gt(u, TH) - lt(u, -TH))       # trits saturate: clip(w - d, -1, 1)
+        let moved = ne(nt, w)
+        # reset where the trit moved, then stochastic rounding with r = rand32 (the spec's):
+        # floor((u + floor(r / 2^16)) / 2^16), clipped to -4..4 (floor division by powers of two: shifts)
+        let rh = cast(floordiv(rand32([R, C], s[S_SEED], t), 65536), "int32")
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, 65536), -4, 4), "int8"))
         assign(W, nt)
+        (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
     }
-    if t >= 2 { ema(st, sumsq) }
+    # A gradient outside int32 stops the program, as the builtin's check before its update does (the weights
+    # just written are never seen).
+    if m > HI32 { panic(format("{}: gradient must fit int32", what)) }
+    if t >= 2 { ema(st, tsum(reshape(sq, [1, R]))) }
     s[S_FLIPS] = s[S_FLIPS] + flips
     return flips
+}
+
+# In a GPU batch (TERN_DEVICE=gpu / auto, gpu_batch_begin .. gpu_batch_end): the step queued as GPU kernels
+# (tgpu_trit_update: the integer update's kernels on the ptrit storage and these accumulators, the same bits),
+# G as ints (rows x cols, e.g. tgpu_bitlinear_bwd's dW). The kernels write the flips and the sum of squares into
+# D[4k .. 4k + 3] when the batch runs; finish(st, D, k) then folds them into the state. The first step's
+# normalizer needs this step's own sum of squares: it is summed here on the CPU, so only when G is final (`final`:
+# not the result of queued work), else false. False (nothing done) also outside a batch or in the interpreter:
+# then use update.
+fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k, final: logic) -> logic {
+    let s = st.s
+    let r2_0 = st.r2[0]                # (the state before a first step's statistics, to undo them)
+    let c0 = s[S_C]
+    if s[S_T] < 1 {
+        if -final { return false }
+        if len(G) != st.rows * st.cols | len(G) == 0 { return false }
+        let g = reshape(tensor_of(G), [1, len(G)])
+        if tmax(tmax(min(max(g, -1 - g), P32))) > HI32 { return false }   # (update raises the error)
+        ema(st, tsum(cast(g * g, "int128")))   # (undone below if the GPU does not take the call)
+    }
+    params(st, eta, gamma)             # (from the earlier steps' statistics, or the first step's own)
+    let P = ints_zeros(5)
+    P[0] = s[S_K]
+    P[1] = s[S_S]
+    P[2] = gamma
+    P[3] = s[S_SEED]
+    P[4] = s[S_T] + 1
+    if tgpu_trit_update(W, st.acc[0], G, P, D, k) != 1 {
+        let r2 = st.r2
+        r2[0] = r2_0
+        s[S_C] = c0
+        return false
+    }
+    s[S_T] = s[S_T] + 1
+    return true
+}
+fn finish(st: TState, D: ints, k) -> int {
+    let s = st.s
+    if s[S_T] >= 2 { ema(st, wide(D[4 * k + 1]) + shl(wide(D[4 * k + 2]), 32) + shl(wide(D[4 * k + 3]), 64)) }
+    s[S_FLIPS] = s[S_FLIPS] + D[4 * k]
+    return D[4 * k]
 }
 
 fn acc_ints(st: TState) -> ints { return to_ints(st.acc[0]) }

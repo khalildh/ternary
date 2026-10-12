@@ -1,0 +1,9 @@
+--thresh 1.0 --anneal 0.5: params=4.77M peak=1.30GB val=3.2140 time=39s 
+--thresh 0.5 --anneal 1.0: params=4.77M peak=1.30GB val=3.0900 time=39s 
+--thresh 1.0 --anneal 1.0 --dk 24 --ffn-dk 56: params=6.74M peak=1.94GB val=3.1102 time=74s 
+--thresh 0.5 --anneal 0.5: params=4.77M peak=1.30GB val=3.1053 time=38s 
+--mixer tri-tern --ffn tri: val=3.0126 time=38s 
+--mixer tri --ffn tri-tern: val=3.0222 time=39s 
+--thresh 0.5 --code-levels 2: val=3.0199 time=38s 
+--thresh 0.5 --code-levels 4: val=2.9896 time=39s 
+--thresh 0.25 --code-levels 4: val=3.0010 time=39s 

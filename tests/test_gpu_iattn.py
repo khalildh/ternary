@@ -1,7 +1,7 @@
 """The attention kernels written in tern (tern/gpu/iattn.tern -> tern/metal/iattn_tern.metal, used by tern/rt_metal.m
 in place of the hand-written tern/metal/iattn.metal): the generated Metal is current; each kernel launched
 directly (tests/gpu_iattn.tern) on awkward shapes (odd head dims, T not a multiple of 16, both tile sizes)
-and extremes: interpreter == Metal == the CPU builtins iattend_seq / iattn_bwd, saturation counts included.
+and extremes: interpreter == Metal == the spec (intref_train.attend, intref_bwd.iattn_bwd as int64 tensor ops), saturation counts included.
 Through the runtime: tests/test_gpu_training.py test_attention_kernels_bit_exact (tern == hand-written == CPU)."""
 
 import subprocess

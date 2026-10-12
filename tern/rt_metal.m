@@ -65,9 +65,6 @@ static const char tmm_source[] = {
 static const char mma_source[] = {
 #embed "metal/imma.metal"
     , 0};
-static const char twsum_source[] = {
-#embed "metal/twsum.metal"
-    , 0};
 // the matrix-unit kernels written in tern (tern/gpu/imma.tern, compiled by tern/gpuk_msl.py)
 static const char mma_tern_source[] = {
 #embed "metal/imma_tern.metal"
@@ -87,6 +84,9 @@ static const char tmm_tern_source[] = {
 // the integer GEMM kernels written in tern (tern/gpu/igemm.tern)
 static const char gemm_tern_source[] = {
 #embed "metal/igemm_tern.metal"
+    , 0};
+static const char twsum_source[] = {
+#embed "metal/twsum.metal"
     , 0};
 
 // ---- device choice
@@ -319,16 +319,6 @@ static int metal_ready(void) {
                                             "mma_part_km", "mma_sum", "mma_rs_res", "mma_rs_glu", "mma_er",
                                             "qe_rows", "qe_global", "qe_quant"};
         for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(mlib, mma_names[i]);
-        id<MTLLibrary> wlib = [device newLibraryWithSource:[NSString stringWithUTF8String:twsum_source]
-                                                   options:opts
-                                                     error:&err];
-        if (!wlib) {
-            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
-            rt_error("metal: cannot compile tern/metal/twsum.metal");
-        }
-        static const char *tw_names[8] = {"take_wsum_8", "take_wsum_16", "take_wsum_32", "take_wsum_64",
-                                          "scatter_wadd_8", "scatter_wadd_16", "scatter_wadd_32", "scatter_wadd_64"};
-        for (int i = 0; i < 8; i++) tw_pso[i] = pipeline(wlib, tw_names[i]);
         // the same kernels written in tern (tern/gpu/imma.tern): the default;
         // TERN_GPU_KERNELS=metal keeps the hand-written ones (same names, bindings and bits)
         const char *which = getenv("TERN_GPU_KERNELS");
@@ -345,6 +335,16 @@ static int metal_ready(void) {
             for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(tl, mma_names[i]);
             if (metal_log) fprintf(stderr, "tern: the matrix-unit kernels from tern/gpu/imma.tern\n");
         }
+        id<MTLLibrary> wlib = [device newLibraryWithSource:[NSString stringWithUTF8String:twsum_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!wlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/twsum.metal");
+        }
+        static const char *tw_names[8] = {"take_wsum_8", "take_wsum_16", "take_wsum_32", "take_wsum_64",
+                                          "scatter_wadd_8", "scatter_wadd_16", "scatter_wadd_32", "scatter_wadd_64"};
+        for (int i = 0; i < 8; i++) tw_pso[i] = pipeline(wlib, tw_names[i]);
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -886,7 +886,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
         int64_t t1 = now_ns();
         [cb commit];
         rt_metal_wait(cb);
-        const char *what = bwd ? "iattn_bwd" : "iattend_seq";
+        const char *what = bwd ? "attn_bwd" : "attend";
         if (cb.status != MTLCommandBufferStatusCompleted) {
             snprintf(errbuf, sizeof errbuf, "%s: GPU command failed: %s", what, cb.error.localizedDescription.UTF8String);
             rt_error(errbuf);
@@ -965,7 +965,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)N, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             enc_done(enc);
         }
-        run(cb, logits ? "ihead_seq" : "ihead_loss", t0);
+        run(cb, logits ? "head_logits" : "head_loss", t0);
     }
     return 1;
 }
@@ -1037,7 +1037,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
             }
         }
         if (batched(cb)) return 0;
-        run(cb, "ihead_bwd", t0);
+        run(cb, "head_bwd", t0);
         return (int)*(volatile uint32_t *)head_flag.contents;
     }
 }
@@ -1242,7 +1242,7 @@ static int mma_prepare(int64_t a_halfs, int64_t b_halfs) {
     return 1;
 }
 
-// The BitLinear forward's rescale (tern/rt_int_train.c rescale_rows): y = clamp(rshr(acc scale a[t],
+// The BitLinear forward's rescale (examples/int_tensor.tern bitlinear16 / residual): y = clamp(rshr(acc scale a[t],
 // shift), lo, hi); |acc| >= 2^19 sets flag bit 1.
 typedef struct { const int64_t *a; int64_t scale, shift, lo, hi; } rt_mma_rescale;
 
@@ -1268,7 +1268,7 @@ int rt_tmm_gpu(const trits_t *w, const int64_t *x, int64_t T, int trans, int lo,
                         (uint32_t)(Kp / MMA_BK), rs ? (uint32_t)rs->shift : 0, (uint64_t)N, 0,
                         rs ? rs->scale : 0, rs ? rs->lo : 0, rs ? rs->hi : 0};
         enc_mma(cb, rs ? MMA_RS : MMA_I64, &p, 1, yb, yo, ub, uo);
-        return (int)mma_run(cb, rs ? "ibitlinear_seq" : trans ? "matmul_t" : "matmul", t0);
+        return (int)mma_run(cb, rs ? "bitlinear" : trans ? "matmul_t" : "matmul", t0);
     }
 }
 
@@ -1327,7 +1327,7 @@ int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int6
 }
 
 // ---- fused epilogues: what follows a BitLinear product, in the product's kernel or command buffer
-// (tern/rt_int_train.c ibitlinear_res / ibitlinear_glu, tern/rt_int_bwd.c ibitlinear_bwd). Each returns
+// (tern/rt_tensor_gpu.c tgpu_bitlinear_res / _glu / _bwd; the spec: tern/intref.py, intref_bwd.py). Each returns
 // the kernels' flags (bit 0: an int8 operand out of range, bit 1: an accumulator beyond the rescale's
 // bound, bit 2: an error beyond int32), or -1 when not done (no GPU, TERN_METAL_MMA=0, sizes).
 
@@ -1368,7 +1368,7 @@ int rt_bl_res_gpu(const trits_t *w, const int64_t *x, int64_t T, const void *rs_
                         (uint32_t)(Kp / MMA_BK), (uint32_t)rs->shift, (uint64_t)N, 0, rs->scale, rs->lo, rs->hi, 0, 0};
         enc_mma_x(cb, MMA_RS_RES, &p, 1, mma_a, mma_b, vref(y, n), vref(rs->a, sizeof(int64_t) * (size_t)T),
                   vref(res, n), none, none);
-        return (int)mma_run(cb, "ibitlinear_res", t0);
+        return (int)mma_run(cb, "bitlinear_res", t0);
     }
 }
 
@@ -1393,7 +1393,7 @@ int rt_bl_glu_gpu(const trits_t *wg, const trits_t *wu, const int64_t *x, int64_
         p.shift = (uint32_t)rsu->shift, p.scale = rsu->scale, p.lo = rsu->lo, p.hi = rsu->hi, p.shift2 = (uint32_t)shift;
         enc_mma_x(cb, MMA_RS_GLU, &p, 1, mma_a, mma_b, vref(up, n), vref(rsu->a, sizeof(int64_t) * (size_t)T), gb,
                   vref(tab, sizeof(int64_t) * 65536), vref(g, n));
-        return (int)mma_run(cb, "ibitlinear_glu", t0);
+        return (int)mma_run(cb, "bitlinear_glu", t0);
     }
 }
 
@@ -1459,7 +1459,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
             enc_dw(cb, mma_a2, mma_b, out, in, Rp / MMA_BK, Lp, Np, cw.b, cw.o);
         }
         if (batched(cb)) return 0;  // saturations: in the op's slot
-        uint32_t f = mma_run(cb, "ibitlinear_bwd", t0);
+        uint32_t f = mma_run(cb, "bitlinear_bwd", t0);
         *nsat = *(volatile uint32_t *)mma_sat.contents;
         return (int)f;
     }
@@ -1536,7 +1536,7 @@ static int use_gpu(int64_t work) {
     return mode == DEV_GPU || (mode == DEV_AUTO && work >= AUTO_MIN_WORK && metal_ready());
 }
 
-// For the other runtimes (tern/rt_int_train.c, rt_int_bwd.c, rt_train.c): should a product of
+// For the other runtimes (tern/rt_tensor_gpu.c, rt_tensor.c, rt_train.c): should a product of
 // `work` multiply-adds go to the GPU? TERN_DEVICE=gpu: always (if there is a GPU); auto: when
 // work >= min_work (each caller's measured break-even, docs/gpu_training.md); cpu: never.
 int rt_gpu_route(int64_t work, int64_t min_work) {

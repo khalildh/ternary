@@ -1314,8 +1314,8 @@ BUILTINS = {
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
-    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
     "packed": packed, "assign": assign,
+    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

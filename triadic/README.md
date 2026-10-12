@@ -565,7 +565,100 @@ by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
 
 14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
 
-## 23. Unlearning: exact for plain writes, and a relearning attack on the approximate ones (`examples/triadic_unlearn.tern`)
+## 23. Chunked training, a 2M-token model, text and teaching in tern
+
+**Chunkwise delta rule** (`train_memory.py --chunk C`, `chunked_delta`): the triadic cube is a delta memory
+whose keys are x ⊗ y, so within a chunk of C tokens the per-token corrections solve one triangular system,
+(I + strictly_lower(β K Kᵀ)) U = β (V − K S₀), inverted as the nilpotent product (I − N)(I + N²)(I + N⁴)…;
+outputs Q S₀ + lower(Q Kᵀ) U, state S₀ + Kᵀ U carried between chunks (8 steps per 256 tokens at C = 32 instead
+of 256). Equal to the per-token loop (`tests/test_triadic_chunk.py`: loss within 1e-5, gradients 0.2%).
+100k tokens: 23 s → 3 s, 3.8 → 1.3 GB.
+
+**A 2M-token model** (ternary codes everywhere, all-embed, C = 32): 40 s, val **3.14** (100k tokens: ~5.6). In
+tern it equals MLX: 20/20 greedy tokens, logits within 1.1e-5.
+
+**Text in tern** (`triadic_lm DIR n "prompt"`, tern's BPE `tern/std/bpe.tern`):
+
+> Once upon a time, there was a little girl named Lily. >>> She was very happy and wanted to play with her
+> friends. One day, Lily saw a big tree. The dog was sad. …
+
+**Teaching a story** (`triadic_lm DIR teach "story" eta passes "probe" tokenizer held.npy`): the story is written
+into the last cube online; story = "Once upon a time, there was a purple dragon named Zib. Zib lived in a castle
+made of ice. Every day, Zib ate three green apples. Zib was very kind.", held-out = 16 × 64 valid tokens.
+
+| | story loss | held-out loss | "…a purple dragon named" >>> |
+|---|---|---|---|
+| before | 4.54 | 3.257 | Spot. Tim loved to play with his friends. |
+| 3 writes, η 0.1 | 1.91 | 3.268 | Zib. Every day, a little girl named Lily. … |
+| 3 writes, η 0.3 | 0.60 | 3.298 | Zib. Zib lived in a castle made of ice. Every day, Zib was very |
+
+The model learns a new fact from one story in three reads, at +0.01 to +0.04 on general text.
+`tests/test_triadic_lm.py::test_teach_a_story`.
+
+## 24. Matched baselines at 2M tokens (`results/baselines_2m.txt`)
+
+dim 192, 4 layers, 4 heads, lr 1e-3, batch 8 × 256, 2M tokens (977 steps), chunk 32 for the memories, val on
+64k tokens. Parameters actually used (the all-embed models carry unused code tables): 3.26–3.46M, 1.69–1.89M
+without the embedding.
+
+| model | val, seeds 0 / 1 | time | peak |
+|---|---|---|---|
+| attention + MLP (transformer) | **2.78 / 2.78** | 16 s | 0.6 GB |
+| delta + MLP | 2.91 / 2.94 | 23 s | 0.7 GB |
+| delta + triadic FFN | 2.90 / 2.88 | 23 s | 0.8 GB |
+| all-triadic, float codes | 3.00 / 2.95 | 45 s | 1.3 GB |
+| all-triadic, ternary codes | 3.15 / 3.17 | 41 s | 1.3 GB |
+
+- Trained properly, attention wins: the memory layers' head start at 100k tokens (sections 9–16) was early
+  learning speed, and it reverses (delta + MLP 0.15 behind).
+- The triadic FFN is level with or slightly ahead of the MLP (with delta mixing).
+- The all-triadic model: 0.2 behind the transformer with float codes, 0.38 with ternary codes (ternary −0.18).
+
+## 25. Scaling to 10M tokens, and two-trit codes (`--code-levels 4`)
+
+10M tokens (4883 steps), otherwise as section 24, seed 0 (`results/scale_10m.txt`):
+
+| model | 2M | 10M | gap to the transformer at 10M |
+|---|---|---|---|
+| attention + MLP (transformer) | 2.78 | **2.107** | — |
+| delta + triadic FFN | 2.89 | 2.187 | +0.08 (2M: +0.11) |
+| all-triadic, float codes | 2.98 | 2.293 | +0.19 (2M: +0.20) |
+| all-triadic, ternary codes | 3.16 | 2.644 | +0.54 (2M: +0.38) |
+| **all-triadic, two-trit codes (−4..4)** | 2.99 | **2.374** | **+0.27** |
+
+The float-code memories keep pace with the transformer; ternary codes fall further behind with training.
+Diagnosis at 2M (`results/ternary_diag_2m.txt`): annealing over half the run instead of all is worse (3.21);
+larger codes help a little (3.11, +40% params); ternary codes cost about the same in the mixing layer and the
+FFN (3.01 / 3.02 alone, 3.09 together); a lower threshold (k = 0.5) 3.09. The coarseness is the cost: **codes
+of two balanced trits** (sign · the number of thresholds k, 2k, 3k, 4k passed: −4..4, `--code-levels 4`,
+k = 0.5) match float codes at 2M (2.99) and recover most of the gap at 10M (2.374 vs ternary 2.644).
+
+In tern (`export_lm` records the levels; `triadic_lm.tern` and `triadic_lm_int.tern` take them, the integer
+model with the exact test a² · n · 256 > i² · 256k² · Σ a² and integer pair weights up to 16):
+
+- float: 20/20 greedy tokens equal to MLX, logits within 9.5e-6;
+- **integer only: held-out loss 2.5424 vs float 2.5431**: no measurable cost;
+- text: "Once upon a time, there was a little girl named Lily. >>> She loved to play with her toys. One day,
+  she found a big box in her room. She wanted to open it, but she was too small. Lily asked her mom, "Can";
+- teaching (η 0.1, 3 writes): story loss 4.47 → 0.68, held-out 2.543 → 2.549; "…a purple dragon named" >>>
+  "Bobo. Bobo loved to play with his friends." before, "Rib lived in a castle made of ice. Every day, Rib was
+  very kind." after (the name's first sub-token is the part not learned).
+
+## 26. Width: dim 384 at 10M tokens (`results/scale_d384_10m.txt`)
+
+dim 384, 4 layers, 4 heads; the triadic FFN code size 56 (cube 56² × 384 ≈ 1.2M per layer, the MLP's
+3 × 384 × 1024). Params: transformer 10.2M, all-triadic ~9.8M used (11.3M with the unused code tables).
+
+| model | dim 192 | dim 384 |
+|---|---|---|
+| transformer | 2.107 | **2.017** (−0.09) |
+| all-triadic, two-trit codes | 2.374 | **2.229** (−0.145) |
+| gap | +0.27 | **+0.21** |
+
+The all-triadic model gains more from width than the transformer: the gap closes (one seed; 2M-token runs
+varied by ~0.03 between seeds). It is 1.8× slower per token (294 s vs 161 s for 10M tokens).
+
+## 27. Unlearning: exact for plain writes, and a relearning attack on the approximate ones (`examples/triadic_unlearn.tern`)
 
 Measured the way the LLM unlearning benchmarks (TOFU, MUSE) do: against the memory **retrained** on the
 retain set only. m random triples, the first f are forgotten. Plain writes are a sum, so erasing (writing
@@ -621,10 +714,10 @@ m = 6000 (75 %), f = 400 / m = 10000 (125 %), f = 800 (forget recall, retain rec
 - One seed, random codes, a one-layer memory. Next: the same protocol on the language model's last cube
   (section 19: plain online writes are exactly erasable; SGD writes are not), structured codes, more seeds.
 
-### 23b. Three seeds, and grouped facts (`triadic_unlearn.tern n p m f seed [s]`)
+### 27b. Three seeds, and grouped facts (`triadic_unlearn.tern n p m f seed [s]`)
 
-Seeds 11-13, mean [min-max]. The delta writes now go in a seeded random order (the section 23 tables wrote
-batches in storage order), so single numbers moved a little; every conclusion of section 23 holds.
+Seeds 11-13, mean [min-max]. The delta writes now go in a seeded random order (the section 27 tables wrote
+batches in storage order), so single numbers moved a little; every conclusion of section 27 holds.
 
 **Random triples** (n = 100, p = 5), attack recall of the forgotten triples (retrained memory in brackets):
 

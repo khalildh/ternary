@@ -30,20 +30,23 @@ needs_arm64 = pytest.mark.skipif(
 )
 
 
-def make_run(tmp, tern):
-    """A small random all-triadic model saved like train_memory.py --save."""
+def make_run(tmp, tern, levels=1):
+    """A small random all-triadic model saved like train_memory.py --save (levels: code levels per sign)."""
     sys.path.insert(0, str(ROOT))
     import triadic.train_memory as T
     from phase0.model import ModelConfig
     args = {"mixer": "tri-tern" if tern else "tri", "ffn": "tri-tern" if tern else "tri", "token_codes": "all-embed",
             "thresh": 1.0 if tern else 0.0, "ffn_c_init": 1.0, "dim": 64, "layers": 2, "heads": 2, "dk": 8,
-            "ffn_dk": 12, "tern_p": 8}
-    T.THRESH, T.C_INIT = args["thresh"], 1.0
+            "ffn_dk": 12, "tern_p": 8, "code_levels": levels}
+    if levels > 1:
+        args["thresh"] = 0.5
+    T.THRESH, T.C_INIT, T.LEVELS = args["thresh"], 1.0, levels
     mx.random.seed(3)
     m = T.LM(ModelConfig(vocab_size=8192, dim=64, n_layers=2, n_heads=2, ffn_dim=160, compute_dtype="float32"),
              args["mixer"], 8, 8, args["ffn"], 12, "all-embed")
     for layer in m.layers:  # a cube with some weight, so the FFN matters at init
         layer.mlp.C = mx.random.normal(layer.mlp.C.shape) * 0.05
+    T.LEVELS = 1
     run = tmp / "run"
     run.mkdir()
     m.save_weights(str(run / "model.safetensors"))
@@ -183,3 +186,46 @@ def test_integer_only_learning(tmp_path):
                            timeout=400)
         assert c.returncode == 0, c.stderr
         assert c.stdout == r.stdout
+
+
+TOKENIZER = ROOT / "data" / "tokenizer.json"
+
+
+@needs_arm64
+@pytest.mark.skipif(not TOKENIZER.exists(), reason="needs data/tokenizer.json")
+def test_teach_a_story(tmp_path):
+    """`triadic_lm DIR teach`: writing a story into the last cube lowers its loss (compiled; BPE in tern)."""
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True)
+    X.export(run, out, prompt=np.arange(4), new=1)
+    exe = tmp_path / "triadic_lm"
+    build(PROG.read_text(), exe, PROG)
+    story = "Zib the purple dragon lived in a castle of ice. Zib ate green apples."
+    c = subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), str(out), "teach", story, "0.5", "3",
+                        "Zib the purple", str(TOKENIZER)], capture_output=True, text=True, timeout=400)
+    assert c.returncode == 0, c.stderr
+    losses = [float(line.split("story loss ")[1]) for line in c.stdout.splitlines() if "story loss" in line]
+    assert len(losses) == 2 and losses[1] < losses[0] - 0.5, c.stdout
+
+
+def test_two_trit_codes(tmp_path):
+    """Codes of two balanced trits (code levels 4, -4..4): tern equals MLX; the integer-only model is close."""
+    import triadic.export_lm as X
+    out = tmp_path / "out"
+    run = make_run(tmp_path, True, levels=4)
+    X.export(run, out, prompt=np.random.default_rng(1).integers(0, 8192, 12), new=6)
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), str(out), "6"], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    same, err = X.compare(out)
+    assert same == 6 and err < 1e-4, (same, err)
+    seqs = np.random.default_rng(7).integers(0, 8192, (2, 12))
+    np.save(out / "seqs.npy", seqs)
+    m, _ = X.load(run)
+    want = X.seq_losses(m, seqs)
+    r = subprocess.run([sys.executable, "-m", "tern", str(INT_PROG), str(out), "eval", str(out / "seqs.npy")],
+                       capture_output=True, text=True, timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    got = float(r.stdout.split("mean loss ")[1].split()[0])
+    assert abs(got - want) < 0.1, (got, want)

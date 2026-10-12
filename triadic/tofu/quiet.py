@@ -1,5 +1,5 @@
 """Does approximate unlearning leave forget questions unusually "quiet"? (The LLM version of the triadic-memory
-finding, triadic/README.md section 23: unlearned triples were invisible to recall but their addresses read
+finding, triadic/README.md section 27: unlearned triples were invisible to recall but their addresses read
 quieter than in the retrained memory, which is what let a weak rewrite recover them.)
 
 For each model, on TOFU forget and retain questions (answer tokens, OpenUnlearning's prompt format), the mean of

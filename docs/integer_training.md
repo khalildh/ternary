@@ -9,9 +9,8 @@ token-by-token decode logits exactly.
 | implementation | file |
 |---|---|
 | reference (the spec, numpy) | `tern/intref_train.py` (`forward`, `attend`, `attn_probs`, `loss`, `iln`, `recompute`) |
-| interpreter builtins | `tern/intops_train.py` (call the reference) |
-| compiled builtins | `tern/rt_int_train.c` (multi-core via GCD `dispatch_apply`, bit-exact) |
-| demo | `examples/train_forward_int.tern` |
+| tern | `examples/int_tensor.tern` (`body`, `forward`, `head_loss`: tensor ops, multicore; `tgpu_*` GPU entry points), interpreted and compiled, bit-exact |
+| demo | `examples/train_forward_int_tensor.tern` (saves the tape) |
 | check | `uv run python -m phase0.check_train_forward_int` (intref_train == interpreter == compiled on the 91M model, speed) |
 | tests | `tests/test_int_train_forward.py` |
 
@@ -142,27 +141,18 @@ loss  = iln(lsum) − (l_target − lmx)               Q16 nats  (= −log p_tar
 - Probabilities below 2^−25 round to 0 in Q24; Σ_j p_j differs from 2^24 by at most V/2
   units (rounding), i.e. ≤ 2.4e-4 at V = 8192.
 
-## Builtins
+## The ops
 
-All sequence tensors are flat `ints` (N rows, see Batch layout); records are new compiler record
-types (`RECORDS` in `tern/compiler.py`).
-
-| builtin | result | |
-|---|---|---|
-| `iembed_seq(M, tokens)` | ints N·D (Q16) | `iembed` per token |
-| `inorm_seq(x, g)` | `inseq {q: ints N·n, a: ints N, rms: ints N}` | `inorm` per row, plus rms |
-| `ibitlinear_seq(L, h)` | ints N·out | `irescale(matvec(L.w, q_t), L.scale·a_t, L.shift, L.bits)` per row; multi-core |
-| `irope_seq(x, D, T, n_heads, table)` | ints | `irope` of row r (width D) at position r mod T |
-| `iattend_seq(Q, K, V, D, T, n_heads)` | `iattn {out: ints N·D, mx: ints N·H, sum: ints N·H}` | causal attention, per sequence; multi-core |
-| `iattn_probs(Q, K, A, D, T, n_heads)` | ints B·H·T·T (Q15) | recomputed probabilities from the tape (A = the `iattn`), 0 above the diagonal; layout (b, h, t, t') |
-| `ihead_seq(M, h)` | ints N·V (Q16) | tied head per row; multi-core |
-| `iloss_seq(logits, targets)` | `iloss {loss: ints N, lmx: ints N, lsum: ints N, dlogits: ints N·V}` | integer cross-entropy |
-| `ihead_loss(M, h, targets)` | `iloss` | `iloss_seq(ihead_seq(M, h), targets)` fused: on the GPU the logits never leave it (docs/gpu_training.md) |
-| `save_ragged(path, list of ints)` | unit | 1-D int64 `.npy`: [n, len_0 … len_{n−1}, data…] (`intops_train.load_ragged`) |
-
-`isilu`, `imul`, `iadd` of the decode path are elementwise and work on whole sequences as is.
-
-`TERN_PROF_INT_TRAIN=1` prints the time spent in each of these builtins (compiled programs) at exit.
+The forward is written with tensor ops in `examples/int_tensor.tern` (LANGUAGE.md §31): `embed`, `inorm` (→
+`Norm {q: int8, a, rms, ...}`), `bitlinear16` / `residual` / `glu` (the BitLinears with their epilogues), `rope`,
+`attend` (→ `(out, mx, sum)`), `probs` (the probabilities, recomputed from q and k), `head`, `loss` (→
+`Loss {loss, lmx, lsum, dlogits}`), `head_loss` (the two, fused on the GPU), each the integers of the spec above,
+stored in the narrowest dtype that holds them. With `TERN_DEVICE=gpu` / `auto` the ops with a GPU kernel try
+their `tgpu_*` entry point first (docs/gpu_training.md). `save_ragged(path, list of ints)` saves the tape as one
+1-D int64 `.npy`: [n, len_0 … len_{n−1}, data…] (`tern.intops_step.load_ragged` reads it). They replaced the
+batched builtins `iembed_seq`, `inorm_seq`, `ibitlinear_seq`, `irope_seq`, `iattend_seq`, `iattn_probs`,
+`ihead_seq`, `iloss_seq`, `ihead_loss` (tern/README.md "Retiring builtins"); the speed figures below were
+measured with those.
 
 ## Consistency and speed
 
@@ -210,5 +200,5 @@ were available on average. Every intermediate is an int64 `ints` (8 bytes per el
 ## Training loop
 
 The full training step built on this forward pass (backward, error conversion, trit update,
-non-ternary parameters, data, schedule, evaluation, checkpoint) is `examples/train_int.tern`,
+non-ternary parameters, data, schedule, evaluation, checkpoint) is `examples/train_int_tensor.tern`,
 specified by `tern/intref_trainstep.py`: see `docs/integer_trainer.md`.

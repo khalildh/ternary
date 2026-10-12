@@ -52,7 +52,7 @@ def set_dense(w, d):
         w.arr[...] = d
         return
     w.rows[:] = [(_mask(r == 1), _mask(r == -1)) for r in d]
-    w.__dict__.pop("_dense", None)  # forward caches (tern/intops_train.py) are stale now
+    w.__dict__.pop("_dense", None)  # dense caches (tern/tgpu.py) are stale now
 
 
 def from_dense(d):

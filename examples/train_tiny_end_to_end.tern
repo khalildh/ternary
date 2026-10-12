@@ -2,7 +2,7 @@
 #   1. tokenize TinyStories with the byte-level BPE tokenizer loaded from data/tokenizer.json
 #      (tern/std/bpe.tern; byte-identical to phase0/data.py's train.bin / valid.bin),
 #   2. initialize the integer ternary model (examples/int_init.tern, writes the load_imodel .npz),
-#   3. train it float-free (examples/int_trainer.tern), evaluating on the validation set, and
+#   3. train it float-free (examples/int_tensor_trainer.tern), evaluating on the validation set, and
 #      save the trained model and trit states.
 #
 #   uv run python -m tern.compiler examples/train_tiny_end_to_end.tern --run -- out=runs/e2e steps=200
@@ -22,7 +22,7 @@
 import bpe
 import tinystories
 import int_init
-import int_trainer
+import int_tensor_trainer
 
 let opts = map_new()
 for a in args() {
@@ -81,5 +81,5 @@ let hp = [iopt("batch", 8), iopt("seq", 128), steps, iopt("warmup", 60), seed + 
 let cfg = ints_zeros(len(hp))
 for i in 0..len(hp) { cfg[i] = hp[i] }
 let t2 = clock_ns()
-int_trainer.train(load_imodel(init_path), cfg, train_bin, valid_bin, int_init.dsilu_table(), out + "/model_out.npz", out + "/state_out.npy")
+int_tensor_trainer.train(load_imodel(init_path), cfg, train_bin, valid_bin, int_init.dsilu_table(), out + "/model_out.npz", out + "/state_out.npy")
 print(format("trained {} steps in {} ms; saved {}/model_out.npz", steps, (clock_ns() - t2) / 1000000, out))

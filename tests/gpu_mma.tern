@@ -1,7 +1,8 @@
 # The ternary and int8 products on the GPU's matrix units (tern/metal/imma.metal): BitLinear forward
-# (ibitlinear_seq, with its rescale on the GPU), matvec_t (dx = W^T e), outer_acc8 (dW, int32 sums), and
-# the plain matmul / matmul_t. Run with TERN_DEVICE=cpu / gpu (and TERN_METAL_MMA=0: the older
-# kernels); the printed checksums must match (tests/test_gpu_training.py). Arguments: model.npz T mode
+# (tgpu_bitlinear / tgpu_bitlinear_res through examples/int_tensor.tern, with the rescale on the GPU),
+# matvec_t (dx = W^T e), outer_acc8 (dW, int32 sums), and the plain matmul / matmul_t. Run with
+# TERN_DEVICE=cpu / gpu (and TERN_METAL_MMA=0: the older kernels; TERN_PATH must contain examples/); the
+# printed checksums must match (tests/test_gpu_training.py). Arguments: model.npz T mode
 #   mode 0: random activations, errors in [-128, 127]
 #   mode 1: extremes: activation rows of all +127 or all -127, error rows of all 127, all -128 or
 #           random (with a model whose BitLinear scales are large: the rescale saturates)
@@ -9,6 +10,8 @@
 #           flushed mid-row; columns of all +1 / all -1 times rows of 127 / -128) and outer_acc8 over
 #           T = 1100 and 140000 tokens (> 1024 = 2^24 / 2^14 terms per flush; products 127 * 127 odd,
 #           (-128)^2 = 2^14 at the flush boundary; at 140000 tokens the int32 sums wrap, like SDOT's)
+import int_tensor as I
+
 let argv = args()
 fn num(s) {
     let n = 0
@@ -73,22 +76,29 @@ if mode < 2 {
     let D = len(M.norm)
     let L = M.layers[0]
     let F = len(L.mlp_subln)
-    let h = inorm_seq(acts(T, D, 1), L.attn_norm)
-    let hm = inorm_seq(acts(T, F, 2), L.mlp_subln)
+    let EMB = iembed_get(M)
+    let TL = I.model(M, EMB.a, EMB.b).layers[0]
+    fn norm(v, n, g) { return I.inorm(cast(reshape(tensor_of(v), [T, n]), "int32"), tensor_of(g)) }
+    let h = norm(acts(T, D, 1), D, L.attn_norm)
+    let hm = norm(acts(T, F, 2), F, L.mlp_subln)
     let lins = [L.q, L.gate, L.down]
     let hs = [h, h, hm]
     let k = 0
     while k < 3 {
         let B = lins[k]
-        let y = ibitlinear_seq(B, hs[k])
-        check("ibitlinear_seq", y)
+        let hq = to_ints(reshape(hs[k].q, [-1]))
+        let y = EMB.b
+        if k == 0 { y = to_ints(reshape(cast(I.bitlinear16(TL.q, B, hs[k]), "int64"), [-1])) }
+        if k == 1 { y = to_ints(reshape(cast(I.bitlinear16(TL.gate, B, hs[k]), "int64"), [-1])) }
+        if k == 2 { y = to_ints(reshape(cast(I.residual(zeros("int32", [T, D]), TL.down, B, hs[k]), "int64"), [-1])) }
+        check("bitlinear", y)
         let rows = len(y) / T
-        let cols = len(hs[k].q) / T
+        let cols = len(hq) / T
         let e = errors(T, rows, 3 + k)
         check("matvec_t", matvec_t(B.w, e))
-        check("outer_acc8", outer_acc8(e, hs[k].q, rows))
+        check("outer_acc8", outer_acc8(e, hq, rows))
         check("outer_acc8 e e", outer_acc8(e, errors(T, cols, 9 + k), rows))
-        check("matmul", matmul(B.w, hs[k].q))
+        check("matmul", matmul(B.w, hq))
         check("matmul_t", matmul_t(B.w, e))
         k = k + 1
     }

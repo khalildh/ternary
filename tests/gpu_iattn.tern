@@ -1,6 +1,7 @@
 # The attention kernels written in tern (tern/gpu/iattn.tern) launched directly (appended to it by
-# tests/test_gpu_iattn.py), against the CPU builtins iattend_seq and iattn_bwd (outputs, row statistics,
-# gradients, saturation counts). Arguments: B T D H mode (1: extremes: int16 q, k, v at the limits, dO
+# tests/test_gpu_iattn.py), against the spec (tern/intref_train.py attend, tern/intref_bwd.py iattn_bwd: written
+# below as int64 tensor ops, as examples/int_tensor.tern computes them; outputs, row statistics, gradients,
+# saturation counts). Arguments: B T D H mode (1: extremes: int16 q, k, v at the limits, dO
 # near +-2^31: saturations)
 
 let argv = args()
@@ -54,9 +55,27 @@ if hd <= 64 {
 } else {
     launch(attn_fwd_128, G, q, k, v, out, mx, sum, bad, T, D, H, hd, nt, 0, isq)
 }
-let r = iattend_seq(to_ints(q), to_ints(k), to_ints(v), D, T, H)
-check("attn_fwd out", out == tensor_of(r.out))
-check("attn_fwd stats", mx == tensor_of(r.mx) & sum == tensor_of(r.sum) & bad[0] == 0)
+# ---- the reference: causal softmax attention per (sequence, head), probabilities Q15 recomputed for the backward
+let I32 = 2147483647
+let N = B * T
+fn heads(x) { return transpose(reshape(x, [B, T, H, hd]), [0, 2, 1, 3]) }          # (B, H, T, hd)
+fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
+fn rows(y) { return reshape(contiguous(transpose(y, [0, 2, 1, 3])), [n]) }      # back to (B, T, H, hd)
+fn bth(a) { return reshape(contiguous(transpose(a, [0, 2, 1])), [N * H]) }
+let ar = rand32([T], 0, 0) * 0
+for i in 0..T { ar[i] = i }
+let causal = ge(reshape(ar, [T, 1]), ar)
+let qh = heads(q)
+let kh = heads(k)
+let vh = heads(v)
+let s = where(causal, rshr((qh @ tr(kh)) * isq, 21), -2147483648)
+let rmx = tmax(s)
+let mx4 = reshape(rmx, [B, H, T, 1])
+let rS = tsum(iexp(s - mx4))
+let S4 = reshape(rS, [B, H, T, 1])
+let p = floordiv(shl(iexp(s - mx4), 15) + floordiv(S4, 2), S4)
+check("attn_fwd out", out == rows(clamp(rshr(p @ vh, 10), -I32 - 1, I32)))
+check("attn_fwd stats", mx == bth(rmx) & sum == bth(rS) & bad[0] == 0)
 
 let dQ = zeros("int64", [n])
 let dK = zeros("int64", [n])
@@ -72,11 +91,18 @@ if hd <= 64 {
     launch(attn_rows_128, G, q, k, v, dO, dQ, stats, bad, T, D, H, hd, nt, 0, isq, sat1)
     launch(attn_cols_128, G, q, k, v, dO, dK, dV, stats, T, D, H, hd, nt, 0, isq, sat2, bad)
 }
-let s0 = isat_count()
-let g = iattn_bwd(to_ints(q), to_ints(k), to_ints(v), to_ints(dO), D, T, H)
-let cpu_sat = isat_count() - s0
-check("attn_rows dQ", dQ == tensor_of(g.a))
-check("attn_cols dK, dV", dK == tensor_of(g.b) & dV == tensor_of(g.c) & bad[0] == 0)
+fn nsat(x) { return tsum(cast(gt(abs(reshape(x, [-1])), I32), "int64")) }
+let dh = heads(dO)
+let gv = rshr(tr(p) @ dh, 15)
+let dP0 = where(causal, rshr(dh @ tr(vh), 11), 0)
+let dP = clamp(dP0, -I32, I32)
+let rd = reshape(rshr(tsum(p * dP), 15), [B, H, T, 1])
+let dS = rshr(rshr(p * (dP - rd), 15) * isq, 15)
+let gq = rshr(dS @ kh, 11)
+let gk = rshr(tr(dS) @ qh, 11)
+let cpu_sat = nsat(gv) + nsat(dP0) + nsat(gq) + nsat(gk)
+check("attn_rows dQ", dQ == rows(clamp(gq, -I32, I32)))
+check("attn_cols dK, dV", dK == rows(clamp(gk, -I32, I32)) & dV == rows(clamp(gv, -I32, I32)) & bad[0] == 0)
 let gpu_sat = tsum(cast(sat1, "int64")) + tsum(cast(sat2, "int64"))
 check("saturations", gpu_sat == cpu_sat)
 print("attn", tsum(out), tsum(dQ), tsum(dK), tsum(dV), cpu_sat)

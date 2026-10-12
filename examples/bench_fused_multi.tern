@@ -1,0 +1,39 @@
+# A fused block against the same work as separate fused expressions (docs/LANGUAGE.md §31 "Several results
+# from one pass"): a 5-op chain with rand32, two outputs (int8 levels, int32 values) and a count. Compiled:
+#   uv run python -m tern.compiler examples/bench_fused_multi.tern -o /tmp/bfm && /tmp/bfm
+# prints per shape the best of R runs in us: separate (rand32 + three fused expressions: four passes), block
+# (one pass). Both give the same tensors (checked).
+
+fn best(xs) {
+    let b = xs[0]
+    for x in xs { if x < b { b = x } }
+    return b / 1000
+}
+
+let P = 2147483648
+let R = 15
+for shp in [[352, 128], [1024, 1024], [2048, 2048]] {
+    let rows = shp[0]
+    let cols = shp[1]
+    let x = cast(rshr(rand32([rows, cols], 1, 1), 1) - 1073741824, "int32")
+    let ts = []
+    let tb = []
+    let ok = true
+    for k in 0..R {
+        let t0 = clock_ns()
+        let r = rand32([rows, cols], 9, k)
+        let a1 = cast(clamp(rshr(cast(x, "int64") * 3 + r - P, 24), -4, 4), "int8")
+        let a2 = cast(rshr(cast(x, "int64") * 3 + r - P, 8), "int32")
+        let an = tsum(tsum(cast(gt(cast(x, "int64") * 3 + r - P, 0), "int64")))
+        let t1 = clock_ns()
+        let (b1, b2, bn) = fused {
+            let u = cast(x, "int64") * 3 + rand32([rows, cols], 9, k) - P
+            (cast(clamp(rshr(u, 24), -4, 4), "int8"), cast(rshr(u, 8), "int32"), tsum(tsum(cast(gt(u, 0), "int64"))))
+        }
+        let t2 = clock_ns()
+        push(ts, t1 - t0)
+        push(tb, t2 - t1)
+        ok = ok & a1 == b1 & a2 == b2 & an == bn
+    }
+    print(format("{}x{}: separate {} us, block {} us, same {}", rows, cols, best(ts), best(tb), ok))
+}
