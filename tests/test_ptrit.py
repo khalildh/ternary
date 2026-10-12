@@ -3,7 +3,7 @@ kernels' layout (3 trits per byte, rows interleaved in blocks of 64), read and w
 Interpreter == compiled for every element value and position at odd sizes (block and byte-group edges), views
 (rows, slices, transposes) and writes through them, assignment, conversions, sharing with the builtin `trits`
 values, `@` on the kernels, every thread count and device; and the integer trit update written with them
-(examples/trit_update.tern) == the builtin trit_update / trit_update_fused."""
+(examples/trit_update.tern) == the spec, tern/intref_update.py, step by step."""
 
 import os
 import subprocess
@@ -209,78 +209,113 @@ def test_ptrit_errors():
 
 # ---------------------------------------------------------------- the trit update written with ptrit tensors
 
+# Every step's inputs and results are saved (save_ints) into the directory {o}; the test replays the same steps
+# with tern/intref_update.py (the spec) and compares the flips, trits, accumulators and statistics after each.
 TU = """
 import trit_update as U
 
 fn rnd_trits(R, C, seed) -> tensor[trit, 2] { return cast(floordiv(rand32([R, C], seed, 1), 1431655766) - 1, "trit") }
 
-fn eq(a: ints, b: ints) {
-    if len(a) != len(b) { return false }
-    for i in 0..len(a) {
-        if a[i] != b[i] { return false }
-    }
-    return true
-}
+fn put(name, v: ints) { save_ints("{o}/" + name + ".npy", v) }
 
 # gradients: a scale per step (1: the whole int32 range; a spike after small steps saturates the pressure)
-fn check(R, C, scales, fused) {
+fn check(k, R, C, scales, fused) {
     let w0 = rnd_trits(R, C, R * 7 + C)
-    let wb = to_trits(w0)
     let wt = cast(w0, "ptrit")
     let seed = 123456789 + R * 4294967296
-    let sb = train_state(wb, seed)
     let st = U.state(wt, seed)
-    let ok = true
+    put(format("{}_w0", k), to_ints(cast(w0, "int8")))
+    let fl = ints_zeros(len(scales))
     for t in 1..len(scales) + 1 {
         let eta = 7864 * t
         let gamma = 200 * t
-        let fb = 0
-        let ft = 0
+        let p = format("{}_{}_", k, t)
         if fused {
             let T = 5 + t
             let tau = cast(floordiv(rand32([T, R], 8, t), 1431655766) - 1, "trit")
             let s = floordiv(rand32([T], 9, t), 8388608 * scales[t - 1]) - 256 / scales[t - 1]
             let x = cast(floordiv(rand32([T, C], 10, t), 33554432) - 64, "int8")
-            fb = trit_update_fused(wb, sb, to_trits(tau), to_ints(s), to_ints(x), eta, gamma)
-            ft = U.update_fused(wt, st, tau, s, x, eta, gamma)
+            put(p + "tau", to_ints(cast(tau, "int8")))
+            put(p + "s", to_ints(s))
+            put(p + "x", to_ints(x))
+            fl[t - 1] = U.update_fused(wt, st, tau, s, x, eta, gamma)
         } else {
             let G = (rand32([R, C], 77, t) - 2147483648) / scales[t - 1]
-            fb = trit_update(wb, sb, to_ints(G), eta, gamma)
-            ft = U.update(wt, st, G, eta, gamma)
+            put(p + "g", to_ints(G))
+            fl[t - 1] = U.update(wt, st, G, eta, gamma)
         }
-        ok = ok & fb == ft & eq(trits_ints(wb), to_ints(cast(wt, "int8"))) & eq(acc_ints(sb), U.acc_ints(st)) &
-             eq(train_stats(sb), U.stats(st))
+        put(p + "w", to_ints(cast(wt, "int8")))
+        put(p + "a", U.acc_ints(st))
+        put(p + "st", U.stats(st))
     }
-    print(R, C, fused, ok, U.stats(st))
+    put(format("{}_flips", k), fl)
+    print(R, C, fused, U.stats(st))
 }
 
-check(5, 7, [1, 1, 1, 1], false)
-check(64, 3, [1000, 1000, 1000], false)
-check(130, 67, [30, 30, 30, 30, 30], false)
-check(1, 1, [1, 1, 1], false)
-check(100, 200, [100000000, 100000000, 100000000], false)
-check(66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false)
-check(65, 70, [1, 1, 2, 4], true)
-check(3, 300, [1, 8, 1], true)
+check(0, 5, 7, [1, 1, 1, 1], false)
+check(1, 64, 3, [1000, 1000, 1000], false)
+check(2, 130, 67, [30, 30, 30, 30, 30], false)
+check(3, 1, 1, [1, 1, 1], false)
+check(4, 100, 200, [100000000, 100000000, 100000000], false)
+check(5, 66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false)
+check(6, 65, 70, [1, 1, 2, 4], true)
+check(7, 3, 300, [1, 8, 1], true)
 """
+TU_CASES = [(5, 7, 4, False), (64, 3, 3, False), (130, 67, 5, False), (1, 1, 3, False), (100, 200, 3, False),
+            (66, 129, 6, False), (65, 70, 4, True), (3, 300, 3, True)]  # rows, cols, steps, fused
 
 
-def test_trit_update_tern_equals_builtin_interpreter(monkeypatch):
+def tu_check(o):
+    """Replay every step of TU's saved inputs with the spec (tern/intref_update.py), against its saved results:
+    step by step, full-range gradients, the spike (case 5, step 4: a full-range gradient after small ones), step
+    1's two-pass path (every case), the fused gradient from (tau, s, x). Returns the number of flips seen."""
+    from tern import intref_update as IU
+    np = pytest.importorskip("numpy")
+    ld = lambda name: np.load(o / f"{name}.npy")
+    total = 0
+    for k, (R, C, steps, fused) in enumerate(TU_CASES):
+        W = ld(f"{k}_w0").reshape(R, C).astype(np.int8)
+        st = IU.TrainState(R, C, 123456789 + R * 4294967296)
+        flips = ld(f"{k}_flips")
+        for t in range(1, steps + 1):
+            p = f"{k}_{t}_"
+            if fused:
+                T = 5 + t
+                G = IU.outer_grad(ld(p + "tau").reshape(T, R), ld(p + "s"), ld(p + "x").reshape(T, C))
+            else:
+                G = ld(p + "g").reshape(R, C)
+            f = IU.apply_update(W, st, G, 7864 * t, 200 * t)
+            assert flips[t - 1] == f, (k, t, "flips")
+            assert np.array_equal(ld(p + "w").reshape(R, C), W), (k, t, "trits")
+            assert np.array_equal(ld(p + "a").reshape(R, C), st.acc), (k, t, "accumulators")
+            assert ld(p + "st").tolist() == st.stats(), (k, t, "stats")
+            total += f
+    assert np.abs(ld("5_4_g")).max() > 1 << 30 and np.abs(ld("5_3_g")).max() < 1 << 12  # the spike
+    return total
+
+
+def test_trit_update_tern_equals_spec_interpreter(tmp_path, monkeypatch):
     monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
-    out, code = interpret(TU)
+    out, code = interpret(TU.replace("{o}", str(tmp_path)))
     assert code == 0, out
-    lines = out.splitlines()
-    assert len(lines) == 8 and all(" true <ints" in line for line in lines), out
+    assert len(out.splitlines()) == len(TU_CASES)
+    assert tu_check(tmp_path) > 1000
 
 
 @native
-def test_trit_update_tern_equals_builtin_compiled(tmp_path, monkeypatch):
+def test_trit_update_tern_equals_spec_compiled(tmp_path, monkeypatch):
     monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
-    want, code = interpret(TU)
+    o = tmp_path / "o"
+    o.mkdir()
+    src = TU.replace("{o}", str(o))
+    want, code = interpret(src)
     assert code == 0, want
     for env in ({"TERN_THREADS": "1"}, {"TERN_THREADS": "8"}, {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}):
-        got, code = compiled(TU, tmp_path, env)
+        for f in o.glob("*.npy"):
+            f.unlink()
+        got, code = compiled(src, tmp_path, env)
         assert code == 0 and got == want, (env, got)
+        tu_check(o)
 
 
 def test_trit_update_errors(monkeypatch):
