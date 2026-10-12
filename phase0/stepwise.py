@@ -5,8 +5,9 @@ would otherwise have to compute silently, as `triadic/reason.py --cot` writes th
 
 - add / sub / two-step: "Lily has 3 apples. Tom gives her 4 more. ..." -> "Lily starts with 3 apples. ... 3 + 4 = 7."
 - times: "There are 3 boxes. Each box has 4 toys. ..." -> "3 boxes with 4 toys each. 3 x 4 = 12."
-- hop: two-hop facts among distractors: "Ben is Mia's brother. Ben has a cat named Tom. ... What is the name of
-  Mia's brother's cat?" -> "Mia's brother is Ben. Ben's cat is Tom." (the bridge, then the answer)
+- hop: two-hop facts next to a parallel distractor chain: "Ben is Mia's brother. Ben has a cat named Tom. Sam is
+  Zoe's brother. Sam has a cat named Pip. ... What is the name of Mia's brother's cat?" -> "Mia's brother is Ben.
+  Ben's cat is Tom." (the bridge, then the answer)
 - compare: "Sam is taller than Ann. Ann is taller than Joe. Who is the tallest?" -> the order, then the answer.
 - time: "Lily woke up at 7 o'clock. She played for 2 hours. ..." -> "7 + 2 = 9."
 
@@ -33,7 +34,7 @@ BOXES = [("boxes", "box"), ("bags", "bag"), ("baskets", "basket"), ("jars", "jar
 PETS = ["cat", "dog", "bird", "fish", "bunny"]
 PET_NAMES = ["Spot", "Fluffy", "Buddy", "Coco", "Rex", "Daisy", "Pip", "Milo", "Bella", "Sunny"]
 KIN = [("brother", "sister"), ("friend", "friend"), ("cousin", "cousin")]
-COLORS = ["red", "blue", "green", "yellow", "pink", "purple", "orange", "white"]
+COLORS = ["red", "blue", "green", "yellow", "pink", "purple", "brown", "white"]
 ADJ = [("taller", "tallest"), ("faster", "fastest"), ("older", "oldest"), ("bigger", "biggest")]
 ASK = ["", "Think step by step. ", "Can you help me? ", "Please explain. "]
 
@@ -80,22 +81,24 @@ def times(rng):
 
 
 def hop(rng):
-    """Two-hop: kin of a person, then that kin's pet (or its color). Distractor facts about others."""
+    """Two-hop: a person's kin, then that kin's pet (its name, or its ball's color). A parallel distractor chain (the
+    same relation of another person, whose kin has a pet of the same kind with its own ball) makes the bridge needed:
+    without it both answers are equally likely."""
     a, b, c, d = rng.sample(NAMES, 4)
-    rel = rng.choice(KIN)[0 if PRONOUN[b] == "him" else 1]
+    kin = rng.choice(KIN)
+    rel, rel2 = (kin[0 if PRONOUN[x] == "him" else 1] for x in (b, d))
     pet, pn, pn2 = rng.choice(PETS), *rng.sample(PET_NAMES, 2)
-    color = rng.choice(COLORS)
-    facts = [f"{b} is {a}'s {rel}.", f"{b} has a {pet} named {pn}.", f"{c} has a {pet} named {pn2}.",
-             f"{d} is {c}'s friend."]
+    color, color2 = rng.sample(COLORS, 2)
+    facts = [f"{b} is {a}'s {rel}.", f"{d} is {c}'s {rel2}.", f"{b} has a {pet} named {pn}.",
+             f"{d} has a {pet} named {pn2}."]
+    steps = [f"{a}'s {rel} is {b}.", f"{b}'s {pet} is {pn}."]
     if rng.random() < 0.5:
-        facts.append(f"{pn} has a {color} ball.")
+        facts += [f"{pn} has a {color} ball.", f"{pn2} has a {color2} ball."]
         rng.shuffle(facts)
         q = " ".join(facts) + f" What color is the ball of {a}'s {rel}'s {pet}?"
-        steps = [f"{a}'s {rel} is {b}.", f"{b}'s {pet} is {pn}.", f"{pn} has a {color} ball."]
-        return q, steps, f"the ball is {color}.", color
+        return q, steps + [f"{pn} has a {color} ball."], f"the ball is {color}.", color
     rng.shuffle(facts)
     q = " ".join(facts) + f" What is the name of {a}'s {rel}'s {pet}?"
-    steps = [f"{a}'s {rel} is {b}.", f"{b}'s {pet} is {pn}."]
     return q, steps, f"the {pet} is named {pn}.", pn
 
 
