@@ -983,6 +983,50 @@ ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy p
   questions as well as two.
 - Chain of thought remains the way to OOD composition (section 32: 0.97-0.99).
 
+## 34. Implicit two-hop that generalizes OOD: aligned facts, a supervised first hop, and a re-asked second hop
+
+Section 33's setup (attention with ternary keys and values + triadic FFNs, 18 trained two-hop questions per ID
+fact, 2 loops, 30k steps, no generated tokens). Three changes, tested step by step; `loop-1 bridge` = how often
+loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_implicit_r18_*`):
+
+- `--bridge-loss W`: loop 1's readout is also trained to give the first hop (the bridge; a fact's answer).
+- `--aligned-atoms`: facts written "e r PAD ?", like two-hop questions "e r1 r2 ?" (sections 24-33 wrote
+  "PAD e r ?", so an OOD entity's first hop used a layout its facts were never trained in).
+- `--phi requery`: loop 2 restarts from "b r2 PAD ?" with b loop 1's answer (argmax, straight-through): the
+  second hop asked as a fact. (`reset`: loop 2 restarts from the question with '?' replaced by b.)
+
+| facts | hand-off | bridge loss | held-out ID | OOD | loop-1 bridge, OOD |
+|---|---|---|---|---|---|
+| "PAD e r ?" | none / soft / hard (s. 33) | 0 | 0.94-0.95 | 0.004-0.018 | |
+| "PAD e r ?" | none | 1 | 0.965 | 0.015 | |
+| "PAD e r ?" | soft | 1 | 0.997 | 0.005 | |
+| "PAD e r ?" | hard | 1 | 0.993 | 0.010 | 0.556 |
+| "PAD e r ?" | reset | 1 / 0.3 / 0 | 1.000 / 1.000 / 0.915 | 0.008 / 0.019 / 0.011 | 0.16 / 0.05 at 20k |
+| "e r PAD ?" | none (1 / 2 loops) | 0 | 0.921 / 0.959 | 0.004 / 0.001 | |
+| "e r PAD ?" | soft | 1 | 0.993 | 0.010 | 0.949 |
+| "e r PAD ?" | reset | 1 | 1.000 | 0.008 | 0.98 at 20k |
+| "PAD e r ?" | requery | 1 | 0.986 | 0.012 | 0.071 |
+| "e r PAD ?" | requery | 0 | 0.976 | 0.000 | |
+| "e r PAD ?" | requery | 0.3 | 1.000 | 0.864 | 0.922 |
+| **"e r PAD ?"** | **requery** | **1** | **1.000** | **0.979** | **0.988** |
+
+(Section 34's first commit message swapped the soft and hard rows; the table above is right.)
+
+- **Each change fixes one step.** Supervising loop 1 makes in-distribution composition perfect (0.99-1.00) but
+  nothing else. Aligning the fact format makes the first hop generalize: loop 1 finds the OOD bridge 88-98% of the
+  time (unaligned: 5-56%, and falling during training as it specializes to ID entities). Re-asking the second hop
+  in the fact layout makes the second hop generalize: OOD accuracy then follows loop 1's bridge accuracy
+  (0.979 of 0.988).
+- **With all three, implicit reasoning matches written CoT on OOD questions** (0.979; CoT 0.97-0.99, section 32)
+  without generating a token: the intermediate answer lives in the hand-off between loops.
+- Each piece is necessary: no bridge loss -> 0.000 OOD (the model decomposes on its own in distribution, 0.976,
+  but not in a way that transfers); unaligned facts -> 0.012; additive (soft/hard) or reset hand-offs -> 0.005-0.019.
+  The OOD failure of every earlier implicit model came from asking a hop in a layout its facts were never
+  trained in.
+- What this is: a structured internal CoT. The hand-off is designed (it knows the question layout), and the
+  first hop is supervised, as CoT supervises its written steps. It is not DiscoLoop's learned, unsupervised
+  composition, which this work did not reproduce. One seed per row.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
