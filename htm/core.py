@@ -28,9 +28,43 @@ program examples/htm_sp.tern reproduces it bit for bit (htm/check_tern.py). No b
         raw_anomaly = tm.step(cols, learn=True)
 """
 
+import math
+
 import numpy as np
 
+from tern.intref_bwd import prng_key, rnd32
+
 MODES = ("float", "int", "ternary")
+TWO32 = 1 << 32
+
+
+class CounterRNG:
+    """tern's counter-based PRNG (`rand32(shape, seed, ctr)`, the integer trainer's stream):
+    draw(n) is rand32([n], seed, ctr) with ctr counting the draws from 0. Every random choice of
+    the HTM comes from here, in a fixed order, so examples/htm.tern makes the same ones."""
+
+    def __init__(self, seed):
+        self.seed, self.ctr = seed, 0
+
+    def draw(self, n):
+        out = rnd32(np.arange(n), prng_key(self.seed, self.ctr))
+        self.ctr += 1
+        return out
+
+
+def erf(x):
+    """Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7): the same float operations as in
+    examples/htm.tern, which has `exp` but no `erf`."""
+    sign = 1.0 if x >= 0 else -1.0
+    x = abs(x)
+    t = 1.0 / (1.0 + 0.3275911 * x)
+    y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-x * x)
+    return sign * y
+
+
+def fold_sum(a):
+    """Left-fold sum ((a0 + a1) + a2) + ..., the order of tern's `tsum` (numpy's sum is pairwise)."""
+    return float(np.cumsum(a)[-1]) if len(a) else 0.0
 
 
 class ScalarEncoder:
@@ -60,23 +94,25 @@ class SpatialPooler:
     int / ternary learning on a winner's potential synapses: acc += INC where the input bit is
     active, acc -= DEC where it is not; acc >= tau steps the trit up, acc <= -tau steps it down
     (floor 0 for int, -1 for ternary), and the accumulator resets to 0; otherwise it saturates at
-    +-tau. Ties in overlap go to the column with the larger fixed priority (a permutation)."""
+    +-tau. Ties in overlap go to the column with the larger fixed random key (then the lower index)."""
 
     INC, DEC, TAU = 5, 1, 10  # the classic increment / decrement ratio 0.05 / 0.01, as integers
 
     def __init__(self, n_in, columns=1024, k=20, potential=0.8, mode="ternary", seed=0):
         if mode not in MODES:
             raise ValueError(mode)
-        rng = np.random.default_rng(seed)
+        rng = CounterRNG(seed)
+        draw = lambda: rng.draw(columns * n_in).reshape(columns, n_in)
         self.n_in, self.columns, self.k, self.mode = n_in, columns, k, mode
-        self.pot = (rng.random((columns, n_in)) < potential).astype(np.int8)
-        self.prio = rng.permutation(columns).astype(np.int64)
+        self.pot = (draw() < int(potential * TWO32)).astype(np.int8)
+        self.prio = rng.draw(columns)  # tie-break: a random 32-bit key per column
+        r = draw()
         if mode == "float":
-            self.perm = np.where(self.pot == 1, 0.5 + rng.uniform(-0.1, 0.1, (columns, n_in)), 0.0)
+            self.perm = np.where(self.pot == 1, 0.5 + (r / TWO32 * 0.2 - 0.1), 0.0)
             self.inc, self.dec = 0.05, 0.01
         else:
-            self.w = (self.pot * (rng.random((columns, n_in)) < 0.5)).astype(np.int8)
-            self.acc = (self.pot * rng.integers(-self.TAU + 1, self.TAU, (columns, n_in))).astype(np.int8)
+            self.w = (self.pot * (r < TWO32 // 2)).astype(np.int8)
+            self.acc = (self.pot * (draw() % (2 * self.TAU - 1) - (self.TAU - 1))).astype(np.int8)
             self.floor = 0 if mode == "int" else -1
 
     def overlap(self, x):
@@ -85,7 +121,7 @@ class SpatialPooler:
         return self.w.astype(np.int64) @ x.astype(np.int64)
 
     def winners(self, overlap):
-        score = overlap * self.columns + self.prio
+        score = overlap * TWO32 + self.prio
         return np.sort(np.argsort(-score, kind="stable")[: self.k])
 
     def learn(self, x, win):
@@ -129,7 +165,7 @@ class TemporalMemory:
                  mode="ternary", pred_dec_prob=0.04, seed=0):
         if mode not in MODES:
             raise ValueError(mode)
-        self.rng = np.random.default_rng(seed + 7)
+        self.rng = CounterRNG(seed + 7)
         self.columns, self.cpc, self.mode = columns, cells, mode
         self.n_cells = columns * cells
         self.act_th, self.min_th, self.max_new, self.max_syn, self.max_seg = act_th, min_th, max_new, max_syn, max_seg
@@ -190,7 +226,7 @@ class TemporalMemory:
         n = min(n, len(cand), self.max_syn - len(syns))
         if n <= 0:
             return
-        pick = self.rng.choice(len(cand), n, replace=False)
+        pick = np.argsort(self.rng.draw(len(cand)), kind="stable")[:n]  # n of them at random
         self._grow_syn_arrays(n)
         idx = np.arange(self.n_syn, self.n_syn + n)
         self.syn_seg[idx] = seg
@@ -237,7 +273,7 @@ class TemporalMemory:
             self.syn_perm[syns] = np.clip(p, 0, 1)
             self.syn_alive[syns[p <= 0]] = False
             return
-        hit = on & (self.rng.random(len(syns)) < self.pred_dec_prob)
+        hit = on & (self.rng.draw(len(syns)) < int(self.pred_dec_prob * TWO32))
         if not hit.any():
             return
         floor = -1 if self.mode == "ternary" else 0
@@ -312,17 +348,16 @@ class TemporalMemory:
             else:
                 counts = np.array([len(self.cell_segs[base + i]) for i in range(self.cpc)])
                 least = np.flatnonzero(counts == counts.min())
-                cell = base + int(least[self.rng.integers(len(least))])
+                cell = base + int(least[int(self.rng.draw(1)[0]) % len(least)])
                 winners.append(cell)
                 if learn and len(prev_winners):
                     s = self._new_segment(cell)
                     self._grow(s, prev_winners, self.max_new)
 
         if learn:
-            for c, segs in match_by_col.items():
-                if c not in active_set:
-                    for s in segs:
-                        self._punish(s, prev_active)
+            for s in self.matching_segs.tolist():  # ascending: the order of the random draws
+                if int(seg_col[s]) not in active_set:
+                    self._punish(s, prev_active)
 
         self.active = active
         self.winners = np.unique(np.asarray(winners, np.int64))
@@ -351,17 +386,19 @@ class AnomalyLikelihood:
         self.n = 0
 
     def update(self, raw):
-        from math import erf, sqrt
-
         self.raw[self.n % len(self.raw)] = raw
         self.n += 1
-        m = self.raw[: min(self.n, len(self.raw))].mean()
-        hist = self.avg[: min(self.n - 1, len(self.avg))]
+        k = min(self.n, len(self.raw))
+        m = fold_sum(self.raw[:k]) / k
+        h = min(self.n - 1, len(self.avg))
+        hist = self.avg[:h].copy()
         self.avg[(self.n - 1) % len(self.avg)] = m
-        if len(hist) < 100:
+        if h < 100:
             return 0.5
-        mu, sd = hist.mean(), max(hist.std(), 0.01)
-        return 0.5 * (1 + erf((m - mu) / (sd * sqrt(2))))
+        mu = fold_sum(hist) / h
+        d = hist - mu
+        sd = max(math.sqrt(fold_sum(d * d) / h), 0.01)
+        return 0.5 * (1 + erf((m - mu) / (sd * math.sqrt(2.0))))
 
 
 class HTM:

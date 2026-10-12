@@ -70,14 +70,15 @@ def test_temporal_memory_learns_a_sequence(mode):
 
 
 def test_inhibitory_synapses_only_in_ternary_tm():
-    # A B C D, then A B X D: C was predicted after A B but X came; repeated many times
+    # learn A B C D, then the world changes to A B X D: the segments that predict C after A B
+    # are now always wrong; in ternary mode their synapses go past 0 to -1 (vetoes)
     rng = np.random.default_rng(1)
     A, B, C, D, X = (np.sort(rng.choice(256, 10, replace=False)) for _ in range(5))
     counts = {}
     for mode in ("int", "ternary"):
         tm = TemporalMemory(256, cells=4, act_th=6, min_th=4, max_new=10, mode=mode, pred_dec_prob=1.0)
         for i in range(60):
-            for p in (A, B, C if i % 2 else X, D):
+            for p in (A, B, C if i < 30 else X, D):
                 tm.step(p)
         counts[mode] = tm.stats()["inhibitory"]
     assert counts["int"] == 0 and counts["ternary"] > 0
@@ -110,3 +111,22 @@ def test_tern_spatial_pooler_bit_exact(mode, tmp_path):
 def test_tern_spatial_pooler_compiled(tmp_path):
     r = check("ternary", columns=128, k=6, steps=60, seed=4, out_dir=tmp_path, compiled=True)
     assert r["same_winners"] and r["same_trits"] and r["same_acc"]
+
+
+@pytest.mark.parametrize("modes", [("int", "int"), ("ternary", "ternary")])
+def test_tern_htm_bit_exact(modes, tmp_path):
+    """examples/htm.tern, the whole detector with learning, against htm.core.HTM: past 100 steps
+    so the likelihood is live, with enough columns active for segments to predict."""
+    from htm.check_tern import check_full
+
+    r = check_full(*modes, steps=130, seed=2, out_dir=tmp_path, columns=256, k=20, cells=4)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
+    assert r["segments"] > 0 and r["mean_raw"] < 1.0
+
+
+@native
+def test_tern_htm_compiled(tmp_path):
+    from htm.check_tern import check_full
+
+    r = check_full("ternary", "ternary", 400, 3, tmp_path, columns=512, k=20, cells=4, compiled=True)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]

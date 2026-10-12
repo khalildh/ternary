@@ -817,6 +817,10 @@ def _extreme(t, name):
     n = a.shape[-1]
     if n == 0:
         raise TernError(f"{name}() of an empty tensor")
+    if not is_float(t.dtype) and t.dtype != W:  # no nan: numpy's first max / min is the same
+        if name == "targmax":
+            return np.argmax(a, axis=-1).astype(I64), "int64"
+        return (a.max(axis=-1) if name == "tmax" else a.min(axis=-1)), t.dtype
     m = a[..., 0].copy()
     k = np.zeros(a.shape[:-1], dtype=I64)
     for j in range(1, n):

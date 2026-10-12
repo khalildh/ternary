@@ -1,7 +1,7 @@
 # HTM spatial pooler with trit synapses (htm/core.py, modes "int" and "ternary"), integer only.
 # Each column's synapses are a row of trits W plus an int8 accumulator row; one step:
 #   overlap = W @ x                    (trit x 0/1 input: inhibitory -1 synapses subtract)
-#   winners = the k largest overlap * columns + prio   (prio: a fixed permutation, the tie-break)
+#   winners = the k largest overlap * 2^32 + prio   (prio: a fixed random 32-bit key per column)
 #   for each winner: acc += pot * (6x - 1)  (+5 where the input bit is on, -1 where off)
 #       acc >= TAU: trit up one notch (max +1);  acc <= -TAU: trit down (min `floor`)
 #       a trit that moved resets its accumulator to 0; the others saturate at +-TAU
@@ -40,7 +40,7 @@ fn learn(i: int, x64: tensor[int64, 1]) {
 
 for t in 0..steps {
     let x = xs[t]
-    let score = (W @ x) * columns + prio
+    let score = (W @ x) * 4294967296 + prio
     let x64 = cast(x, "int64")
     for j in 0..k {
         let i = targmax(score)

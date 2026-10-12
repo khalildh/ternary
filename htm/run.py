@@ -8,6 +8,9 @@ htm/series.py; scores before `burn_in` are not evaluated. Detectors:
   ae-latentfree 48 values (fp32, or ternary with an fp32 bottleneck): `self` policy
   htm-<sp>-<tm> HTM (htm/core.py), spatial pooler / temporal memory synapses float, int or
                 ternary; scored by the raw anomaly and by the anomaly likelihood
+  tern-<sp>-<tm> the same HTM run by examples/htm.tern (int / ternary only): the tern interpreter,
+                or the native build with --compiled. Bit-identical scores to htm-<sp>-<tm>
+                (htm/check_tern.py), so only worth running to time it or to use tern alone.
 
 Metrics, after burn-in, per window of two motifs (an anomalous motif and the next one; a
 normal window: two motifs of normal steps), a window scored by its maximum:
@@ -19,6 +22,7 @@ normal window: two motifs of normal steps), a window scored by its maximum:
 
     uv run python -m htm.run                                  # all detectors, 3 seeds (~15 min on 4 cores)
     uv run python -m htm.run --detectors zscore htm-int-ternary --seeds 0 --steps 8000
+    uv run python -m htm.run --detectors tern-ternary-ternary --compiled   # the detector in tern
 """
 
 import argparse
@@ -34,7 +38,8 @@ from .series import KINDS, MOTIF, make_series
 
 RUNS = Path(__file__).resolve().parent.parent / "runs" / "htm"
 HTM_VARIANTS = ["htm-float-float", "htm-int-int", "htm-int-ternary", "htm-ternary-ternary"]
-DETECTORS = ["zscore", "ae-float", "ae-latentfree"] + HTM_VARIANTS
+TERN_VARIANTS = ["tern-int-int", "tern-int-ternary", "tern-ternary-ternary"]
+DETECTORS = ["zscore", "ae-float", "ae-latentfree"] + HTM_VARIANTS + TERN_VARIANTS
 
 
 def auroc(scores, labels):
@@ -53,6 +58,18 @@ def zscore_scores(x, window=500):
         if len(h) >= 20:
             out[t] = abs(x[t] - h.mean()) / (h.std() + 1e-6)
     return out
+
+
+def tern_htm_scores(x, sp_mode, tm_mode, seed, compiled):
+    import tempfile
+
+    from .check_tern import FULL, run_program
+
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        np.save(d / "values.npy", x)
+        run_program(FULL, [d / "values.npy", d, sp_mode, tm_mode, seed], compiled)
+        return dict(raw=np.load(d / "tern_raw.npy"), likelihood=np.load(d / "tern_lik.npy")), {}
 
 
 def htm_scores(x, sp_mode, tm_mode, seed):
@@ -132,6 +149,9 @@ def run_one(job):
         scores, info = dict(score=zscore_scores(s.x)), {}
     elif det.startswith("ae-"):
         scores, info = ae_scores(s.x, det[3:], seed)
+    elif det.startswith("tern-"):
+        _, sp_mode, tm_mode = det.split("-")
+        scores, info = tern_htm_scores(s.x, sp_mode, tm_mode, seed, args["compiled"])
     else:
         _, sp_mode, tm_mode = det.split("-")
         scores, info = htm_scores(s.x, sp_mode, tm_mode, seed)
@@ -187,10 +207,13 @@ def main():
     p.add_argument("--burn-in", type=int, default=3000)
     p.add_argument("--change-at", type=int, default=12000)
     p.add_argument("--noise", type=float, default=0.02, help="sd of the noise added to every value")
+    p.add_argument("--compiled", action="store_true", help="tern-* detectors: native build (Apple Silicon)")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--tag", default="main")
     args = p.parse_args()
-    a = dict(steps=args.steps, burn_in=args.burn_in, change_at=args.change_at, noise=args.noise)
+    a = dict(steps=args.steps, burn_in=args.burn_in, change_at=args.change_at, noise=args.noise, compiled=args.compiled)
+    if args.detectors == DETECTORS:  # by default the tern runs are left out: identical to htm-*, and slow interpreted
+        args.detectors = [d for d in DETECTORS if not d.startswith("tern-")]
     jobs = [(d, s, a) for d in args.detectors for s in args.seeds]
     rows = []
     t0 = time.perf_counter()
