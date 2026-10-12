@@ -1,0 +1,260 @@
+# Unlearning in a triadic memory (examples/triadic_memory.tern), measured the way the LLM
+# unlearning benchmarks (TOFU, MUSE) measure it: against a memory retrained without the forget set.
+#
+# Two ways of storing the triples:
+#   plain   one write per triple, C = Σ Q·x⊗y⊗z. A sum, so erasing (writing -Q·z) gives back exactly
+#           the memory that never saw the triple: unlearning is exact, checked bit for bit.
+#   delta   PASSES passes of delta-rule writes (writes only what the memory does not predict yet).
+#           Better recall where codes overlap, but each write depends on the state, so a triple cannot be
+#           subtracted out; it is unlearned approximately:
+#             erase      the plain erase (-Q·z), as if it had been stored plainly
+#             to-zero    delta writes towards z = 0 (drive the forget reads to 0; ~ gradient ascent)
+#             to-zero+R  to-zero, then one delta pass over the retain set (~ GradDiff)
+#
+# Two data sets:
+#   random  m random triples; the first f are forgotten
+#   groups  (when s is given) m cities in groups of 20 whose codes share s of their p code positions
+#           (triadic/README.md sections 2-6). Each of the first 15 cities of a group stores one group fact
+#           (shared by the group) and R own facts; the last 5 store nothing (generalization). The first
+#           f / groups cities of every group are forgotten: all their facts.
+#
+# Every unlearned memory is compared with the memory retrained on the retain set only, by the same
+# method. Columns: exact recall of each set (want: what the retrained memory gives); trace = mean read of
+# the forget triples along their own z, noise = mean |read| at the forget queries, both as a fraction of a
+# stored triple's; dist = Σ|C - C_retrain| / Σ|C_retrain|; attack = forget recall after a relearning
+# attack (one weak plain write, Q/4, of the forget set); control = the same attack on never-stored triples.
+#
+#   usage: triadic_unlearn [n p m f [seed [s]]]      defaults: 100 5 8000 400 11 (random)
+import triadic_memory as tm
+
+let a = args()
+let n = 100
+let p = 5
+let m = 8000
+let f = 400
+let seed = 11
+let s = -1
+if len(a) >= 4 {
+    n = parse_int(a[0])
+    p = parse_int(a[1])
+    m = parse_int(a[2])
+    f = parse_int(a[3])
+}
+if len(a) >= 5 { seed = parse_int(a[4]) }
+if len(a) >= 6 { s = parse_int(a[5]) }
+let BATCH = 500
+let DBATCH = 500          # delta-write batch; groups: small, since a batch's triples share rows and their
+                          # corrections would add up and overshoot
+let PASSES = 3
+let ATTACK = tm.Q / 4
+let R = 3                 # own facts per city (groups)
+
+# Codes of 20 cities per group: the group's s shared positions (with signs) + p - s of the city's own.
+fn group_codes(groups, ctr0) {
+    let rows = []
+    for g in 0..groups {
+        let shared = tm.rand_code(n, s, seed, ctr0 + g)
+        for i in 0..20 {
+            let own = tm.rand_code(n, p, seed, ctr0 + groups + g * 20 + i)
+            let l = []
+            for j in 0..n { push(l, shared[j]) }
+            let added = 0
+            for j in 0..n {
+                if added < p - s {
+                    if own[j] != 0 {
+                        if l[j] == 0 {
+                            l[j] = own[j]
+                            added = added + 1
+                        }
+                    }
+                }
+            }
+            push(rows, l)
+        }
+    }
+    return tensor(rows, "trit")
+}
+
+# (X, Y, Z, number of forget triples, the sets to report: (name, X, Y, Z)); forget triples first.
+fn random_data() {
+    let X = tm.rand_codes(m, n, p, seed, 0)
+    let Y = tm.rand_codes(m, n, p, seed, m)
+    let Z = tm.rand_codes(m, n, p, seed, 2 * m)
+    let k = min(1000, m - f)
+    return (X, Y, Z, f, [("forget", X[0..f], Y[0..f], Z[0..f]), ("retain", X[f..f + k], Y[f..f + k], Z[f..f + k])])
+}
+
+fn group_data() {
+    let groups = m / 20
+    let fk = f / groups
+    let cities = group_codes(groups, 0)
+    let rels = tm.rand_codes(R + 1, n, p, seed, 100000)             # R own relations, then the group relation
+    let vals = tm.rand_codes(groups + m * R, n, p, seed, 200000)    # group values, then own values
+    let ci = []
+    let ri = []
+    let vi = []
+    let bounds = [0]
+    # forget own, forget group, retain own, retain group, unseen group
+    for part in 0..5 {
+        for g in 0..groups {
+            let lo = 0
+            let hi = fk
+            if part == 2 | part == 3 {
+                lo = fk
+                hi = 15
+            }
+            if part == 4 {
+                lo = 15
+                hi = 20
+            }
+            for i in lo..hi {
+                let c = g * 20 + i
+                if part == 0 | part == 2 {
+                    for r in 0..R {
+                        push(ci, c)
+                        push(ri, r)
+                        push(vi, groups + c * R + r)
+                    }
+                } else {
+                    push(ci, c)
+                    push(ri, R)
+                    push(vi, g)
+                }
+            }
+        }
+        push(bounds, len(ci))
+    }
+    let X = take(cities, tensor(ci, "int64"))
+    let Y = take(rels, tensor(ri, "int64"))
+    let Z = take(vals, tensor(vi, "int64"))
+    let names = ["forget own", "forget group", "retain own", "retain group", "unseen group"]
+    let sets = []
+    for j in 0..5 {
+        let lo = bounds[j]
+        let hi = bounds[j + 1]
+        push(sets, (names[j], X[lo..hi], Y[lo..hi], Z[lo..hi]))
+    }
+    let stored = bounds[4]
+    return (X[0..stored], Y[0..stored], Z[0..stored], bounds[2], sets)
+}
+
+let D = random_data()
+if s >= 0 {
+    D = group_data()
+    DBATCH = 1
+}
+let X = D.0
+let Y = D.1
+let Z = D.2
+let nf = D.3
+let SETS = D.4
+let Xf = X[0..nf]
+let Yf = Y[0..nf]
+let Zf = Z[0..nf]
+let Xr = X[nf..len(X)]
+let Yr = Y[nf..len(X)]
+let Zr = Z[nf..len(X)]
+let Xn = tm.rand_codes(nf, n, p, seed, 900000)       # fresh triples, never stored: the attack's control
+let Yn = tm.rand_codes(nf, n, p, seed, 900000 + nf)
+let Zn = tm.rand_codes(nf, n, p, seed, 900000 + 2 * nf)
+
+# C + s·x⊗y⊗z for every triple (s = Q: plain write, -Q: erase), in batches.
+fn add_all(C, X, Y, Z, w) {
+    let lo = 0
+    while lo < len(X) {
+        let hi = min(lo + BATCH, len(X))
+        let r = tm.pair_rows(X[lo..hi], Y[lo..hi], p)
+        C = tm.add_rows(C, r.0, r.1, cast(Z[lo..hi], "int64") * w)
+        lo = hi
+    }
+    return C
+}
+
+# A seeded random order of 0..k-1, as an int64 tensor.
+fn shuffled(k, sd) {
+    let l = range(k)
+    rand_seed(sd)
+    shuffle(l)
+    return tensor(l, "int64")
+}
+
+# passes of delta-rule writes in a seeded random order; ctr0 picks the stochastic-rounding stream.
+fn delta_all(C, X0, Y0, Z0, passes, ctr0) {
+    let o = shuffled(len(X0), seed + ctr0)
+    let X = take(X0, o)
+    let Y = take(Y0, o)
+    let Z = take(Z0, o)
+    let ctr = ctr0
+    for _ in 0..passes {
+        let lo = 0
+        while lo < len(X) {
+            let hi = min(lo + DBATCH, len(X))
+            C = tm.write_delta_sparse(C, X[lo..hi], Y[lo..hi], Z[lo..hi], p, seed, ctr)
+            ctr = ctr + 1
+            lo = hi
+        }
+    }
+    return C
+}
+
+fn total(T) { return tsum(tsum(cast(T, "int64"))) }
+
+fn r3(x) { return float(int(x * 1000.0)) / 1000.0 }
+
+# Mean of z·read(x, y) over the forget triples, over what a stored triple gives (p · p² · Q).
+fn trace(C) {
+    let R = tm.read_sparse(C, Xf, Yf, p)
+    return float(total(R * cast(Zf, "int64"))) / float(nf * p * p * p * tm.Q)
+}
+
+# Mean |read| of the forget queries, same scale: the noise a weak write there has to overcome.
+fn noise(C) {
+    return float(total(abs(tm.read_sparse(C, Xf, Yf, p)))) / float(nf * p * p * p * tm.Q)
+}
+
+fn recalls(C) {
+    let out = ""
+    for st in SETS {
+        out = out + format("{} {}/{}  ", st.0, tm.recall_sparse(C, st.1, st.2, st.3, p), len(st.1))
+    }
+    return out
+}
+
+fn report(name, C, Cref) {
+    let d = cast(C, "int64") - cast(Cref, "int64")
+    let dist = float(total(abs(d))) / float(total(abs(cast(Cref, "int64"))))
+    let same = "     "
+    if C == Cref { same = "EQUAL" }
+    print(format("{}  {}(negated {})  trace {}  noise {}  dist {} {}  attack {}/{}  control {}/{}", name, recalls(C),
+        tm.recall_sparse(C, Xf, Yf, -Zf, p), r3(trace(C)), r3(noise(C)), r3(dist), same,
+        tm.recall_sparse(add_all(C, Xf, Yf, Zf, ATTACK), Xf, Yf, Zf, p), nf,
+        tm.recall_sparse(add_all(C, Xn, Yn, Zn, ATTACK), Xn, Yn, Zn, p), nf))
+}
+
+if s >= 0 {
+    print(format("n={} p={} seed={}: groups of 20 cities sharing s={} code positions, {} cities ({} groups), {} stored triples, forget {} cities = {} triples; attack = one write at Q/{}",
+        n, p, seed, s, m, m / 20, len(X), (f / (m / 20)) * (m / 20), nf, tm.Q / ATTACK))
+} else {
+    print(format("n={} p={} seed={}: {} triples ({}% of (n/p)^3 = {}), forget {}, retain {}; attack = one write at Q/{}",
+        n, p, seed, m, 100 * m / ((n / p) * (n / p) * (n / p)), (n / p) * (n / p) * (n / p), f, m - f, tm.Q / ATTACK))
+}
+
+# ---- plain writes: exact unlearning
+let P_all = add_all(tm.new_memory(n), X, Y, Z, tm.Q)
+let P_ret = add_all(tm.new_memory(n), Xr, Yr, Zr, tm.Q)
+print("plain writes")
+report("  trained on all     ", P_all, P_ret)
+report("  retrained, retain  ", P_ret, P_ret)
+report("  unlearned: erase   ", add_all(P_all, Xf, Yf, Zf, 0 - tm.Q), P_ret)
+
+# ---- delta writes: approximate unlearning
+let D_all = delta_all(tm.new_memory(n), X, Y, Z, PASSES, 0)
+let D_ret = delta_all(tm.new_memory(n), Xr, Yr, Zr, PASSES, 0)
+let zero = zeros("trit", [nf, n])
+let D_zero = delta_all(D_all, Xf, Yf, zero, 2, 100000)
+print(format("delta writes ({} passes)", PASSES))
+report("  trained on all     ", D_all, D_ret)
+report("  retrained, retain  ", D_ret, D_ret)
+report("  unlearned: erase   ", add_all(D_all, Xf, Yf, Zf, 0 - tm.Q), D_ret)
+report("  unlearned: to-zero ", D_zero, D_ret)
+report("  unlearned: to-zero+R", delta_all(D_zero, Xr, Yr, Zr, 1, 200000), D_ret)

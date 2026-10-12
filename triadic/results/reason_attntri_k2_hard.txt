@@ -1,0 +1,17 @@
+arch=attn-tri layers=2 loops=2 phi=hard alpha=learn tern=0 seed=0 | params 319k | vocab 210, train 4800 (atoms 1600, two-hop 3200), 15000 steps x 256
+step   1000 | loss 0.2356 | acc per loop readout: atom 0.876/0.949 train_id 0.721/0.949 test_id 0.086/0.133 test_ood 0.007/0.005 | 189s
+step   2000 | loss 0.0727 | acc per loop readout: atom 0.957/0.989 train_id 0.821/0.987 test_id 0.102/0.163 test_ood 0.003/0.005 | 368s
+step   3000 | loss 0.0619 | acc per loop readout: atom 0.938/0.979 train_id 0.814/0.990 test_id 0.117/0.169 test_ood 0.004/0.004 | 551s
+step   4000 | loss 0.0177 | acc per loop readout: atom 0.983/1.000 train_id 0.911/1.000 test_id 0.126/0.202 test_ood 0.003/0.003 | 779s
+step   5000 | loss 0.0014 | acc per loop readout: atom 0.999/1.000 train_id 0.975/1.000 test_id 0.134/0.184 test_ood 0.003/0.002 | 957s
+step   6000 | loss 0.1004 | acc per loop readout: atom 0.943/0.982 train_id 0.832/0.980 test_id 0.133/0.209 test_ood 0.001/0.004 | 1135s
+step   7000 | loss 0.0011 | acc per loop readout: atom 0.997/1.000 train_id 0.965/1.000 test_id 0.158/0.237 test_ood 0.003/0.002 | 1314s
+step   8000 | loss 0.2796 | acc per loop readout: atom 0.873/0.945 train_id 0.768/0.951 test_id 0.120/0.203 test_ood 0.000/0.000 | 1491s
+step   9000 | loss 0.0647 | acc per loop readout: atom 0.956/0.983 train_id 0.867/0.991 test_id 0.145/0.254 test_ood 0.000/0.001 | 1665s
+step  10000 | loss 0.0012 | acc per loop readout: atom 0.999/1.000 train_id 0.978/1.000 test_id 0.172/0.269 test_ood 0.001/0.002 | 1843s
+step  11000 | loss 0.0010 | acc per loop readout: atom 1.000/1.000 train_id 0.996/1.000 test_id 0.189/0.247 test_ood 0.001/0.001 | 2015s
+step  12000 | loss 0.0086 | acc per loop readout: atom 0.988/0.996 train_id 0.900/0.992 test_id 0.166/0.271 test_ood 0.002/0.002 | 2193s
+step  13000 | loss 0.0657 | acc per loop readout: atom 0.943/0.973 train_id 0.862/0.983 test_id 0.162/0.264 test_ood 0.004/0.003 | 2371s
+step  14000 | loss 0.0599 | acc per loop readout: atom 0.968/0.988 train_id 0.864/0.992 test_id 0.188/0.309 test_ood 0.002/0.003 | 2556s
+step  15000 | loss 0.0222 | acc per loop readout: atom 0.991/0.997 train_id 0.923/0.998 test_id 0.191/0.331 test_ood 0.002/0.003 | 2742s
+RESULT arch=attn-tri layers=2 loops=2 phi=hard alpha=learn tern=0 seed=0 params=319105 atom=0.997 train_id=0.998 test_id=0.331 test_ood=0.003 time=2742s

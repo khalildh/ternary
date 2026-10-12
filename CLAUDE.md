@@ -20,6 +20,10 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
+  `std/modelbench.tern`: the model benchmark suite (`docs/modelbench.md`; adapters `examples/modelbench_*.tern`).
+- `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
+  `docs/chat.md`): server, backends (compiled / interpreted `examples/chat_int.tern`, numpy reference), client.
+  Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.
@@ -27,6 +31,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   forward passes, integer training (the trainer: `train_int_tensor.tern` / `int_tensor_trainer.tern` on the
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
+  `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
+  `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

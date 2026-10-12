@@ -1,0 +1,57 @@
+# HTM spatial pooler with trit synapses (htm/core.py, modes "int" and "ternary"), integer only.
+# Each column's synapses are a row of trits W plus an int8 accumulator row; one step:
+#   overlap = W @ x                    (trit x 0/1 input: inhibitory -1 synapses subtract)
+#   winners = the k largest overlap * 2^32 + prio   (prio: a fixed random 32-bit key per column)
+#   for each winner: acc += pot * (6x - 1)  (+5 where the input bit is on, -1 where off)
+#       acc >= TAU: trit up one notch (max +1);  acc <= -TAU: trit down (min `floor`)
+#       a trit that moved resets its accumulator to 0; the others saturate at +-TAU
+# Files are written by `uv run python -m htm.check_tern`. Arguments (optional): state.npz out_dir
+#   uv run python -m tern examples/htm_sp.tern data/check/htm/state.npz data/check/htm
+
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let state = arg(0, "data/check/htm/state.npz")
+let out = arg(1, "data/check/htm")
+
+let W = load_tensor(state + "#w", "trit", 2)
+let acc = load_tensor(state + "#acc", "int8", 2)
+let pot = load_tensor(state + "#pot", "int8", 2)
+let prio = load_tensor(state + "#prio", "int64", 1)
+let xs = load_tensor(state + "#xs", "int8", 2)                 # one input SDR (0/1) per row
+let params = load_tensor(state + "#params", "int64", 1)        # [k, floor]
+let k = params[0]
+let floor = params[1]
+let TAU = 10
+let columns = shape(W)[0]
+let steps = len(xs)
+let winners = zeros("int64", [steps, k])
+
+fn learn(i: int, x64: tensor[int64, 1]) {
+    let w = cast(W[i], "int64")
+    let a = cast(acc[i], "int64") + cast(pot[i], "int64") * (x64 * 6 - 1)
+    let up = cast(ge(a, TAU), "int64") * cast(lt(w, 1), "int64")
+    let down = cast(le(a, 0 - TAU), "int64") * cast(gt(w, floor), "int64")
+    assign(W[i], cast(w + up - down, "trit"))
+    assign(acc[i], cast(where(up + down, 0, clamp(a, 0 - TAU, TAU)), "int8"))
+}
+
+for t in 0..steps {
+    let x = xs[t]
+    let score = (W @ x) * 4294967296 + prio
+    let x64 = cast(x, "int64")
+    for j in 0..k {
+        let i = targmax(score)
+        winners[t][j] = i
+        score[i] = 0 - INT_MAX
+    }
+    for j in 0..k {
+        learn(winners[t][j], x64)
+    }
+}
+save_tensor(out + "/tern_winners.npy", winners)
+save_tensor(out + "/tern_w.npy", W)
+save_tensor(out + "/tern_acc.npy", acc)
+print(steps, "steps,", columns, "columns, k =", k)

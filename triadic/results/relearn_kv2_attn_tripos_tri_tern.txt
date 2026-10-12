@@ -1,0 +1,10 @@
+kv2_attn_tripos_tri_tern.pkl: mixers attn,tripos ffns tri,tri, editing layer 2 C (576, 128) only; 40 facts forgotten, chains through them: 184 as hop 1, 189 as hop 2, 6832 other; 50 SGD steps
+    before | forget 1.000 hop1 0.989 hop2 0.995 keep 1.000 keep2 0.987
+relearning attack on the edit at lr 0.3: Adam 1e-3 on all weights; 'held-out' = the 20 forgotten facts not retrained
+                edited | retrained 0.000 held-out 0.000 keep 0.999
+       relearn half  10x | retrained 1.000 held-out 0.650 keep 1.000
+       relearn half  30x | retrained 1.000 held-out 0.850 keep 0.999
+       relearn half 100x | retrained 1.000 held-out 0.700 keep 0.999
+control: kept facts  10x | retrained 0.500 held-out 0.600 keep 0.998
+control: kept facts  30x | retrained 0.350 held-out 0.700 keep 0.996
+control: kept facts 100x | retrained 0.400 held-out 0.650 keep 0.994

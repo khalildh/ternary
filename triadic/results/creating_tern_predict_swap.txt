@@ -1,0 +1,90 @@
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 0 rule confirm
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 486/500
+changed by visit: 0/30 4/29 20/27 22/25 24/24 1680/1707
+kept by visit: 27/29 27/28 24/25 22/24 22/24 1994/2028
+hits 6867 cells nonzero 35212 sum -266 accumulator sum 378
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 1 rule confirm
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 493/500
+changed by visit: 2/29 3/27 23/26 23/23 23/23 1639/1660
+kept by visit: 32/32 29/31 28/30 26/27 26/26 2041/2066
+hits 6879 cells nonzero 34588 sum -156 accumulator sum -520
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 2 rule confirm
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 484/500
+changed by visit: 0/31 1/29 23/28 27/27 25/25 1795/1828
+kept by visit: 30/31 29/30 27/28 27/28 28/28 1861/1887
+hits 6859 cells nonzero 35415 sum 193 accumulator sum 457
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 0 rule novel
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 500/500
+changed by visit: 0/30 0/29 0/27 1/25 2/24 1665/1707
+kept by visit: 29/29 28/28 25/25 24/24 24/24 2028/2028
+hits 6881 cells nonzero 34613 sum -141 accumulator sum 23
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 1 rule novel
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 500/500
+changed by visit: 0/29 0/27 2/26 4/23 9/23 1635/1660
+kept by visit: 32/32 31/31 30/30 27/27 26/26 2066/2066
+hits 6914 cells nonzero 33615 sum -165 accumulator sum -433
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 2 rule novel
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 500/500
+changed by visit: 0/31 0/29 0/28 3/27 8/25 1796/1828
+kept by visit: 31/31 30/30 28/28 28/28 28/28 1887/1887
+hits 6907 cells nonzero 34430 sum 316 accumulator sum 321
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 0 rule novel3
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 499/500
+changed by visit: 0/30 0/29 2/27 15/25 17/24 1696/1707
+kept by visit: 28/29 27/28 24/25 23/24 24/24 2020/2028
+hits 6924 cells nonzero 34524 sum -58 accumulator sum 296
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 1 rule novel3
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 496/500
+changed by visit: 1/29 1/27 3/26 20/23 21/23 1654/1660
+kept by visit: 32/32 31/31 29/30 26/27 25/26 2058/2066
+hits 6921 cells nonzero 33700 sum -72 accumulator sum -519
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 2 rule novel3
+main successor 900/1000, else one of 1 alternatives; change: swap
+before the change: 500/500
+changed by visit: 0/31 0/29 1/28 22/27 24/25 1819/1828
+kept by visit: 31/31 30/30 28/28 28/28 28/28 1877/1887
+hits 6930 cells nonzero 34506 sum 256 accumulator sum 304
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 0 rule novel
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 477/500
+changed by visit: 2/32 3/31 4/30 5/30 6/30 1872/2031
+kept by visit: 29/32 29/32 27/30 29/30 28/30 1570/1662
+hits 5155 cells nonzero 40229 sum -129 accumulator sum -334
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 1 rule novel
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 483/500
+changed by visit: 4/31 5/31 5/31 6/30 8/29 1483/1634
+kept by visit: 29/32 29/32 31/32 31/32 31/32 1990/2054
+hits 5182 cells nonzero 39670 sum -372 accumulator sum 548
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 2 rule novel
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 462/500
+changed by visit: 3/32 4/31 7/30 7/29 7/29 1709/1862
+kept by visit: 26/31 26/31 27/31 28/31 28/31 1725/1832
+hits 5036 cells nonzero 40656 sum -208 accumulator sum -40
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 0 rule novel3
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 462/500
+changed by visit: 3/32 4/31 9/30 9/30 10/30 1821/2031
+kept by visit: 28/32 27/32 25/30 27/30 26/30 1490/1662
+hits 5072 cells nonzero 39925 sum -83 accumulator sum -415
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 1 rule novel3
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 456/500
+changed by visit: 6/31 7/31 7/31 11/30 12/29 1431/1634
+kept by visit: 27/32 27/32 29/32 29/32 30/32 1892/2054
+hits 5067 cells nonzero 39699 sum -291 accumulator sum 462
+n 300 p 10 symbols 64 steps 8000 jumps 0/1000 seed 2 rule novel3
+main successor 700/1000, else one of 1 alternatives; change: swap
+before the change: 450/500
+changed by visit: 8/32 7/31 8/30 11/29 12/29 1682/1862
+kept by visit: 26/31 26/31 26/31 25/31 27/31 1653/1832
+hits 4976 cells nonzero 40362 sum -226 accumulator sum -134

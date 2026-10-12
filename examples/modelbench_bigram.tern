@@ -1,0 +1,64 @@
+# A counted bigram model under the model benchmarks (tern/std/modelbench.tern, docs/modelbench.md): the reference
+# floor that every trained model should beat, needing nothing but the training tokens. Witten-Bell interpolation
+# with an add-one unigram:
+#   p(w | v) = (c(v, w) + n(v) p1(w)) / (c(v) + n(v)),   p1(w) = (c(w) + 1) / (N + V)
+# n(v) = the number of distinct tokens seen after v. No parameter to tune.
+#
+#   uv run python -m tern.compiler examples/modelbench_bigram.tern --run -- data/train.bin --train-tokens 10000000
+#
+# The model path is a .bin of uint16 tokens (phase0/data.py train.bin); its first --train-tokens tokens are counted
+# (default 1000000). --vocab (default 8192).
+
+import modelbench as B
+from modelbench import Model, Decoder
+
+let cfg = B.config(args())
+let V = parse_int(B.opt(cfg, "vocab", "8192"))
+let N = min(parse_int(B.opt(cfg, "train-tokens", "1000000")), u16_len(cfg.model))
+let toks = load_u16(cfg.model, 0, N)
+
+let uni = ints_zeros(V)             # c(w)
+let ctx = ints_zeros(V)             # c(v): bigrams starting with v
+let pair = map_new()                # v * V + w -> c(v, w)
+let next = []                       # next[v]: the distinct w seen after v
+for _ in 0..V { push(next, []) }
+for i in 0..N {
+    let w = toks[i]
+    uni[w] = uni[w] + 1
+    if i > 0 {
+        let v = toks[i - 1]
+        ctx[v] = ctx[v] + 1
+        let k = v * V + w
+        let c = map_get_or(pair, k, 0)
+        if c == 0 { push(next[v], w) }
+        map_set(pair, k, c + 1)
+    }
+}
+
+let p1 = floats_zeros(V)
+let log_p1 = zeros("float32", [V])
+for w in 0..V {
+    p1[w] = float(uni[w] + 1) / float(N + V)
+    log_p1[w] = log(p1[w])
+}
+
+fn row(v) -> tensor[float32, 1] {
+    if v < 0 { return contiguous(log_p1) }
+    let n = len(next[v])
+    if n == 0 { return contiguous(log_p1) }
+    let z = float(ctx[v] + n)
+    let out = log_p1 + log(float(n) / z)
+    for w in next[v] { out[w] = log((float(map_get_or(pair, v * V + w, 0)) + float(n) * p1[w]) / z) }
+    return out
+}
+
+fn reset() { }                                  # the state is the last token, which step is given
+fn step(t: int) -> tensor[float32, 1] { return row(t) }
+
+let dec = Decoder { reset: reset, step: step }
+let n_pairs = 0
+for v in 0..V { n_pairs = n_pairs + len(next[v]) }
+fn state_bits(n: int) -> int { return 16 }   # the previous token
+B.run(Model { name: format("bigram (Witten-Bell) {} tokens", N), vocab: V, max_len: 0, params: V + n_pairs,
+              weight_bits: 32 * V + 64 * n_pairs, state_bits: state_bits, score: B.score_of(dec),
+              decoder: Some(dec) }, cfg)

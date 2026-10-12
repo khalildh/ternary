@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ternary Chat</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #3d5afe; --accent-ink: #ffffff; --user: #eceefb; --gen: #fff4d6; --err: #b3261e;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+    --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+  --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+       display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto 1fr auto; height: 100dvh; }
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+         border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+#model { color: var(--muted); font-size: 13px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis;
+         white-space: nowrap; flex: 1; min-width: 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; cursor: pointer; font: inherit;
+              font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+#toggle-settings, #mode2 { display: none; }
+main { overflow-y: auto; padding: 20px 16px; }
+#log { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.msg { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.msg.user { background: var(--user); align-self: flex-end; max-width: 85%; }
+.msg.assistant { background: var(--panel); border: 1px solid var(--line); align-self: flex-start; }
+.msg.doc { background: var(--panel); border: 1px solid var(--line); font-family: Georgia, serif; font-size: 16px; }
+.msg.doc .gen { background: var(--gen); border-radius: 3px; }
+.msg.error { color: var(--err); border-color: var(--err); }
+.meta { font-size: 12px; color: var(--muted); margin-top: 6px; font-family: var(--mono); white-space: normal;
+        display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.meta button { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+.cursor::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.empty { color: var(--muted); text-align: center; margin-top: 12vh; }
+.empty b { color: var(--ink); }
+footer { grid-column: 1; padding: 12px 16px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+form { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+           padding: 9px 12px; resize: none; width: 100%; }
+#input { flex: 1; min-height: 42px; max-height: 40vh; }
+.btn { font: inherit; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent);
+       color: var(--accent-ink); padding: 9px 16px; cursor: pointer; white-space: nowrap; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn:disabled { opacity: .5; cursor: default; }
+aside { grid-row: 2 / 4; grid-column: 2; border-left: 1px solid var(--line); background: var(--panel);
+        overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+aside > * { flex-shrink: 0; }
+#mode2 { align-self: flex-start; }
+aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+label .row { display: flex; justify-content: space-between; }
+label .row span:last-child { font-family: var(--mono); color: var(--muted); }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+input[type=number], input[type=text] { font: inherit; color: var(--ink); background: var(--bg);
+       border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; width: 100%; }
+.hint { font-size: 12px; color: var(--muted); margin: 0; }
+@media (max-width: 820px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  #toggle-settings { display: inline-block; }
+  #mode2 { display: inline-flex; }
+  aside { display: none; position: fixed; inset: 53px 0 0 auto; width: min(320px, 100vw); z-index: 2;
+          box-shadow: -8px 0 24px rgba(0,0,0,.15); }
+  aside.open { display: flex; }
+  header .seg { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ternary Chat</h1>
+  <span id="model">connecting…</span>
+  <div class="seg" id="mode" role="group" aria-label="Mode">
+    <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
+    <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
+  </div>
+  <button class="btn ghost" id="toggle-settings" type="button">Settings</button>
+</header>
+
+<main><div id="log"></div></main>
+
+<footer>
+  <form id="form">
+    <textarea id="input" rows="1" placeholder="Message the model…  (Enter to send, Shift+Enter for a new line)"></textarea>
+    <button class="btn" id="send" type="submit">Send</button>
+  </form>
+</footer>
+
+<aside id="settings">
+  <div class="seg" id="mode2" role="group" aria-label="Mode">
+    <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
+    <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
+  </div>
+  <h2>Sampling</h2>
+  <label><div class="row"><span>Temperature</span><span id="temp-v"></span></div>
+    <input type="range" id="temp" min="0" max="2" step="0.05"></label>
+  <label><div class="row"><span>Top-k</span><span id="top_k-v"></span></div>
+    <input type="range" id="top_k" min="0" max="200" step="1"></label>
+  <label><div class="row"><span>Top-p</span><span id="top_p-v"></span></div>
+    <input type="range" id="top_p" min="0.05" max="1" step="0.01"></label>
+  <label><div class="row"><span>Repetition penalty (nats)</span><span id="penalty-v"></span></div>
+    <input type="range" id="penalty" min="0" max="3" step="0.05"></label>
+  <label><div class="row"><span>Max new tokens</span><span id="max_new-v"></span></div>
+    <input type="range" id="max_new" min="8" max="512" step="8"></label>
+  <label>Seed <input type="number" id="seed" placeholder="random"></label>
+  <p class="hint">Temperature 0 is greedy. Top-k 0 keeps every token. The same seed and settings repeat a reply exactly.</p>
+  <h2>Chat</h2>
+  <label>System text <textarea id="system" rows="3" placeholder="Optional text before the conversation"></textarea></label>
+  <p class="hint" id="about"></p>
+  <button class="btn ghost" id="clear" type="button">Clear conversation</button>
+  <button class="btn ghost" id="reset" type="button">Reset settings</button>
+</aside>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SLIDERS = ["temp", "top_k", "top_p", "penalty", "max_new"];
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("ternchat." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("ternchat." + k, JSON.stringify(v)); } catch {} },
+};
+let info = null, defaults = {}, mode = store.get("mode", "chat"), messages = store.get("messages", []);
+let controller = null;
+
+function setMode(m) {
+  mode = m; store.set("mode", m);
+  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
+  $("input").placeholder = m === "chat" ? "Message the model…  (Enter to send, Shift+Enter for a new line)"
+                                        : "Text for the model to continue…  (Enter to generate)";
+  render();
+}
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { if (!controller) setMode(b.dataset.mode); });
+
+function loadSettings() {
+  const s = store.get("settings", {});
+  for (const k of SLIDERS) { $(k).value = s[k] ?? defaults[k]; showValue(k); }
+  $("seed").value = s.seed ?? "";
+  $("system").value = s.system ?? "";
+}
+function saveSettings() {
+  const s = { seed: $("seed").value, system: $("system").value };
+  for (const k of SLIDERS) s[k] = Number($(k).value);
+  store.set("settings", s);
+}
+function showValue(k) { $(k + "-v").textContent = $(k).value; }
+for (const k of SLIDERS) $(k).oninput = () => { showValue(k); saveSettings(); };
+$("seed").oninput = saveSettings; $("system").oninput = saveSettings;
+$("reset").onclick = () => { store.set("settings", {}); loadSettings(); };
+$("clear").onclick = () => { if (controller) controller.abort(); messages = []; store.set("messages", messages); render(); };
+$("toggle-settings").onclick = () => $("settings").classList.toggle("open");
+
+function params() {
+  const p = {};
+  for (const k of SLIDERS) p[k] = Number($(k).value);
+  if ($("seed").value !== "") p.seed = Number($("seed").value);
+  return p;
+}
+
+// ---- rendering
+function metaLine(m, i) {
+  const el = document.createElement("div");
+  el.className = "meta";
+  const s = m.stats || {};
+  const bits = [];
+  if (s.tokens != null) bits.push(`${s.tokens} tok`);
+  if (s.tok_s) bits.push(`${s.tok_s} tok/s`);
+  if (s.prefill_ms != null) bits.push(`prompt ${s.prompt_tokens} tok, ${s.prefill_ms} ms`);
+  if (s.seed != null) bits.push(`seed ${s.seed}`);
+  if (s.reason) bits.push(s.reason === "max" ? "hit max tokens" : s.reason === "length" ? "context full" : s.reason);
+  for (const b of bits) { const sp = document.createElement("span"); sp.textContent = b; el.append(sp); }
+  if (!controller && i === messages.length - 1) {
+    const again = document.createElement("button");
+    again.textContent = "regenerate"; again.type = "button";
+    again.onclick = () => { messages.pop(); run(); };
+    el.append(again);
+  }
+  const copy = document.createElement("button");
+  copy.textContent = "copy"; copy.type = "button";
+  copy.onclick = () => navigator.clipboard?.writeText(m.content);
+  el.append(copy);
+  return el;
+}
+
+function render() {
+  const log = $("log");
+  log.replaceChildren();
+  const shown = messages.filter(m => (m.mode || "chat") === mode);
+  if (!shown.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.innerHTML = mode === "chat"
+      ? "<b>Chat with a ternary-weight model.</b><br>It is a small base model trained on children's stories, so it plays along with a transcript; it is not instruction-tuned."
+      : "<b>Story completion.</b><br>Write the opening of a story and the model continues it.";
+    log.append(e);
+    return;
+  }
+  messages.forEach((m, i) => {
+    if ((m.mode || "chat") !== mode || (m.mode === "complete" && m.role === "user")) return;  // a completion shows its prompt
+    const el = document.createElement("div");
+    if (m.mode === "complete" && m.role === "assistant") {
+      el.className = "msg doc";
+      const gen = document.createElement("span");
+      gen.className = "gen" + (m.streaming ? " cursor" : "");
+      gen.textContent = m.content;
+      el.append(document.createTextNode(m.prompt), gen);
+    } else {
+      el.className = `msg ${m.role}` + (m.error ? " error" : "");
+      const body = document.createElement("span");
+      if (m.streaming) body.className = "cursor";
+      body.textContent = m.content;
+      el.append(body);
+    }
+    if (m.role === "assistant" && !m.streaming) el.append(metaLine(m, i));
+    log.append(el);
+  });
+  const main = document.querySelector("main");
+  main.scrollTop = main.scrollHeight;
+}
+
+// ---- generation: POST /api/generate, read server-sent events
+async function run() {
+  const history = messages.filter(m => (m.mode || "chat") === mode && !m.error);
+  const reply = { role: "assistant", content: "", mode, streaming: true, stats: {} };
+  if (mode === "complete") reply.prompt = history[history.length - 1].content;
+  messages.push(reply);
+  controller = new AbortController();
+  $("send").textContent = "Stop"; $("send").classList.add("ghost");
+  render();
+  try {
+    const res = await fetch("/api/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+      body: JSON.stringify({ mode, system: $("system").value, params: params(),
+                             messages: history.map(({ role, content }) => ({ role, content })) }),
+    });
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 2);
+        if (!line.startsWith("data: ")) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === "delta") reply.content += ev.text;
+        else if (ev.type === "start") Object.assign(reply.stats, { seed: ev.seed, prompt_tokens: ev.prompt_tokens });
+        else if (ev.type === "prefill") Object.assign(reply.stats, { prefill_ms: ev.ms, prompt_tokens: ev.tokens });
+        else if (ev.type === "done") Object.assign(reply.stats, { tokens: ev.tokens, tok_s: ev.tok_s, reason: ev.reason });
+        else if (ev.type === "error") { reply.error = true; reply.content += (reply.content ? "\n" : "") + "error: " + ev.message; }
+        render();
+      }
+    }
+  } catch (e) {
+    if (e.name === "AbortError") reply.stats.reason = "stopped";
+    else { reply.error = true; reply.content += "\nerror: " + e.message; }
+  }
+  reply.streaming = false;
+  controller = null;
+  $("send").textContent = "Send"; $("send").classList.remove("ghost");
+  store.set("messages", messages.map(({ streaming, ...m }) => m));
+  render();
+}
+
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  if (controller) { controller.abort(); return; }
+  const text = $("input").value;
+  if (!text.trim() || !info) return;
+  messages.push({ role: "user", content: mode === "chat" ? text.trim() : text, mode });
+  $("input").value = ""; grow();
+  run();
+};
+$("input").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
+};
+function grow() { const t = $("input"); t.style.height = "auto"; t.style.height = t.scrollHeight + "px"; }
+$("input").oninput = grow;
+
+fetch("/api/info").then(r => r.json()).then(i => {
+  info = i; defaults = i.defaults;
+  $("model").textContent = `${i.model} · ${(i.params / 1e6).toFixed(1)}M params · context ${i.max_len} · ${i.backend}`;
+  $("about").textContent = `Model file ${i.path}; tokenizer ${i.tokenizer} (${i.vocab} tokens).`;
+  loadSettings(); setMode(mode);
+}).catch(e => { $("model").textContent = "server not reachable: " + e.message; });
+render();
+</script>
+</body>
+</html>

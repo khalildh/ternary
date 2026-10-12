@@ -1,0 +1,7 @@
+n = 500, p = 8 per symbol, 4 roles (patterns of ~32 bits), lexicon 1000; query = 2 of the 4 roles; accuracy of the missing filler, decoded after completion
+records | bin, his read | bin, single pass | counter, signed | trit cells, signed
+   4000 | 1.000 | 1.000 | 1.000 | 0.997
+   8000 | 1.000 | 1.000 | 0.990 | 0.993
+  16000 | 0.993 | 0.993 | 0.810 | 0.610
+  32000 | 0.020 | 0.020 | 0.240 | 0.283
+  64000 | 0.000 | 0.000 | 0.017 | 0.127

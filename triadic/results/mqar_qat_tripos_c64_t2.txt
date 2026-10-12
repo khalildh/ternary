@@ -1,0 +1,9 @@
+mixers=tripos chunk=64 score=read train_bits=2 pairs=256 queries=16 fused=1 T=272 tern=0 seed=0 | params 115k | cube per head 8192 numbers | 8000 steps x 32
+step  2000 | loss 1.9425 | recall 8:0.997 16:0.978 32:0.826 64:0.457 128:0.259 256:0.164 | 437s
+step  4000 | loss 1.4941 | recall 8:1.000 16:0.995 32:0.952 64:0.689 128:0.472 256:0.311 | 805s
+step  6000 | loss 1.1453 | recall 8:1.000 16:0.998 32:0.966 64:0.733 128:0.518 256:0.345 | 1189s
+step  8000 | loss 1.0450 | recall 8:1.000 16:0.998 32:0.969 64:0.745 128:0.535 256:0.359 | 1553s
+RESULT mixers=tripos chunk=64 score=read train_bits=2 pairs=256 fused=1 T=272 tern=0 seed=0 params=114660 recall=0.359 best=0.359 r8=1.000 r16=0.998 r32=0.969 r64=0.745 r128=0.535 r256=0.359 time=1553s
+QUANT bits=0 r8=1.000 r16=0.998 r32=0.969 r64=0.779 r128=0.588 r256=0.387
+QUANT bits=4 r8=1.000 r16=0.998 r32=0.969 r64=0.765 r128=0.573 r256=0.372
+QUANT bits=2 r8=1.000 r16=0.998 r32=0.969 r64=0.745 r128=0.535 r256=0.359

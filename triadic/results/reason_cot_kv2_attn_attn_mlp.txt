@@ -1,0 +1,17 @@
+arch=attn mixers=attn,attn ffns=mlp,mlp layers=2 loops=1 phi=none alpha=1 tern=0 kv_bits=2 cot=1 seed=0 | params 405k | vocab 210, train 4800 (atoms 1600, two-hop 3200), 15000 steps x 256
+step   1000 | loss 0.0049 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.933 | 80s
+step   2000 | loss 0.0014 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.807 | 154s
+step   3000 | loss 0.0009 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.999 test_ood 0.077 | 227s
+step   4000 | loss 0.0109 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 302s
+step   5000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 378s
+step   6000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.836 | 454s
+step   7000 | loss 0.0003 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.999 test_ood 0.086 | 528s
+step   8000 | loss 0.0002 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.997 test_ood 0.015 | 603s
+step   9000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 676s
+step  10000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.996 | 750s
+step  11000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.278 | 822s
+step  12000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.958 | 895s
+step  13000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.939 | 971s
+step  14000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.123 | 1044s
+step  15000 | loss 0.0002 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.020 | 1118s
+RESULT arch=attn mixers=attn,attn ffns=mlp,mlp layers=2 loops=1 phi=none alpha=1 tern=0 kv_bits=2 cot=1 seed=0 params=405249 atom=1.000 train_id=1.000 test_id=1.000 test_ood=0.020 time=1118s

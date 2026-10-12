@@ -1,0 +1,432 @@
+# HTM anomaly detector with trit synapses, end to end: scalar encoder, spatial pooler, temporal
+# memory (segments grow, are reused and die; synapses grow and die), raw anomaly, anomaly
+# likelihood, with learning at every step. The same algorithm as htm/core.py in modes "int" and
+# "ternary" (docs/htm.md), and the same random choices: every one comes from rand32 (tern's
+# counter-based PRNG), drawn in a fixed order, so the scores are identical to the Python ones
+# (htm/check_tern.py). Synapses: a trit (+1 connected, 0 not, -1 inhibitory) and a small
+# accumulator; a trit steps one notch when its accumulator reaches +-tau.
+#
+# Arguments: values.npy out_dir [sp_mode tm_mode seed columns k cells]
+#   uv run python -m tern examples/htm.tern data/check/htm/values.npy data/check/htm ternary ternary 0
+# Writes out_dir/tern_raw.npy, tern_lik.npy (one score per value) and the final synapses.
+
+let argv = args()
+fn arg(i: int, default: str) -> str {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let values = load_tensor(arg(0, "data/check/htm/values.npy"), "float64", 1)
+let out = arg(1, "data/check/htm")
+let sp_mode = arg(2, "ternary")
+let tm_mode = arg(3, "ternary")
+let seed = parse_int(arg(4, "0"))
+let C = parse_int(arg(5, "1024"))      # columns
+let K = parse_int(arg(6, "20"))        # winning columns per step
+let CPC = parse_int(arg(7, "8"))       # cells per column
+if (sp_mode != "int" & sp_mode != "ternary") | (tm_mode != "int" & tm_mode != "ternary") {
+    panic("modes: int or ternary (the float HTM is Python only)")
+}
+
+fn fmod(a: int, m: int) -> int {
+    let r = a % m                       # balanced remainder: bring it into [0, m)
+    if r < 0 { return r + m }
+    return r
+}
+fn fdiv(a: int, m: int) -> int {
+    return (a - fmod(a, m)) / m
+}
+
+# ------------------------------------------------------------------ encoder
+let N_IN = 170                          # 130 buckets of 41 active bits over [-0.25, 1.25]
+let W_ON = 41
+fn encode(v: float) -> tensor[int8, 1] {
+    let f = (min(max(v, -0.25), 1.25) + 0.25) / 1.5
+    let b = int(f * float(N_IN - W_ON))  # rounds half to even, like Python's round
+    let x = zeros("int8", [N_IN])
+    assign(x[b..b + W_ON], 1)
+    return x
+}
+
+# ------------------------------------------------------------------ spatial pooler
+let TWO32 = 4294967296
+let SP_TAU = 10
+let sp_floor = 0
+if sp_mode == "ternary" { sp_floor = -1 }
+let pot = cast(lt(rand32([C, N_IN], seed, 0), 3435973836), "int8")      # 80% potential pool
+let prio = rand32([C], seed, 1)                                           # tie-break keys
+let SW = cast(cast(pot, "int64") * cast(lt(rand32([C, N_IN], seed, 2), 2147483648), "int64"), "trit")
+let r3 = rand32([C, N_IN], seed, 3)
+let SACC = cast(cast(pot, "int64") * (r3 - floordiv(r3, 19) * 19 - 9), "int8")
+
+fn sp_learn(i: int, x64: tensor[int64, 1]) {
+    let w = cast(SW[i], "int64")
+    let a = cast(SACC[i], "int64") + cast(pot[i], "int64") * (x64 * 6 - 1)   # +5 on, -1 off
+    let up = cast(ge(a, SP_TAU), "int64") * cast(lt(w, 1), "int64")
+    let down = cast(le(a, 0 - SP_TAU), "int64") * cast(gt(w, sp_floor), "int64")
+    assign(SW[i], cast(w + up - down, "trit"))
+    assign(SACC[i], cast(where(up + down, 0, clamp(a, 0 - SP_TAU, SP_TAU)), "int8"))
+}
+
+fn sp_step(x: tensor[int8, 1]) -> list[int] {
+    let score = (SW @ x) * TWO32 + prio
+    let win = []
+    for j in 0..K {
+        let i = targmax(score)
+        push(win, i)
+        score[i] = 0 - INT_MAX
+    }
+    let x64 = cast(x, "int64")
+    for i in win { sp_learn(i, x64) }
+    sort(win)
+    return win
+}
+
+# ------------------------------------------------------------------ temporal memory
+let N_CELLS = C * CPC
+let ACT_TH = 13
+let MIN_TH = 10
+let MAX_NEW = 20
+let MAX_SYN = 32
+let MAX_SEG = 32
+let TAU = 3
+let PRED_TH = 171798691                  # 0.04 * 2^32: the false-prediction pressure probability
+let tm_floor = 0
+if tm_mode == "ternary" { tm_floor = -1 }
+let tm_seed = seed + 7
+let tm_ctr = 0
+fn draw(n: int) -> tensor[int64, 1] {
+    let r = rand32([n], tm_seed, tm_ctr)
+    tm_ctr = tm_ctr + 1
+    return r
+}
+
+# synapses: flat arrays with a capacity that doubles
+let cap = 4096
+let syn_seg = zeros("int64", [cap])
+let syn_pre = zeros("int64", [cap])
+let syn_alive = zeros("int8", [cap])
+let syn_w = zeros("int8", [cap])
+let syn_acc = zeros("int8", [cap])
+let n_syn = 0
+fn grow_arrays(need: int) {
+    while n_syn + need > cap {
+        let a = zeros("int64", [2 * cap])
+        assign(a[0..cap], syn_seg)
+        syn_seg = a
+        let b = zeros("int64", [2 * cap])
+        assign(b[0..cap], syn_pre)
+        syn_pre = b
+        let c = zeros("int8", [2 * cap])
+        assign(c[0..cap], syn_alive)
+        syn_alive = c
+        let d = zeros("int8", [2 * cap])
+        assign(d[0..cap], syn_w)
+        syn_w = d
+        let e = zeros("int8", [2 * cap])
+        assign(e[0..cap], syn_acc)
+        syn_acc = e
+        cap = 2 * cap
+    }
+}
+
+# segments
+let seg_cap = 1024
+let seg_cell = zeros("int64", [seg_cap])   # for the vectorized column of every segment
+let seg_cell_l = []                        # the same, for scalar access
+let seg_last = []
+let seg_syns = []
+let cell_segs = []
+for i in 0..N_CELLS { push(cell_segs, []) }
+let n_seg = 0
+let t = 0
+let active = zeros("int8", [N_CELLS])
+let winners = []
+let active_segs = []
+let matching_segs = []
+let potential = zeros("int64", [0])
+let predicted = zeros("int64", [C])
+
+fn alive_syns(s: int) -> list[int] {
+    let out = []
+    for i in seg_syns[s] {
+        if syn_alive[i] != 0 { push(out, i) }
+    }
+    return out
+}
+
+fn new_segment(cell: int) -> int {
+    let segs = cell_segs[cell]
+    if len(segs) >= MAX_SEG {            # reuse the least recently used one
+        let s = segs[0]
+        for q in segs {
+            if seg_last[q] < seg_last[s] { s = q }
+        }
+        for i in seg_syns[s] { syn_alive[i] = 0 }
+        seg_syns[s] = []
+        seg_last[s] = t
+        return s
+    }
+    let s = n_seg
+    if s >= seg_cap {
+        let a = zeros("int64", [2 * seg_cap])
+        assign(a[0..seg_cap], seg_cell)
+        seg_cell = a
+        seg_cap = 2 * seg_cap
+    }
+    seg_cell[s] = cell
+    push(seg_cell_l, cell)
+    push(seg_last, t)
+    push(seg_syns, [])
+    push(segs, s)
+    n_seg = n_seg + 1
+    return s
+}
+
+let mark = ints_zeros(N_CELLS)            # presynaptic cells of the segment being grown
+fn grow(s: int, cands: list[int], n: int) {
+    let syns = alive_syns(s)
+    seg_syns[s] = syns
+    let pres = []
+    for i in syns { push(pres, syn_pre[i]) }
+    for c in pres { mark[c] = 1 }
+    let cand = []
+    for c in cands {
+        if mark[c] == 0 { push(cand, c) }
+    }
+    for c in pres { mark[c] = 0 }
+    let m = min(min(n, len(cand)), MAX_SYN - len(syns))
+    if m <= 0 { return () }
+    let neg = 0 - draw(len(cand))        # keys >= 0: the largest of -key is the smallest key
+    grow_arrays(m)
+    for j in 0..m {                      # the m smallest keys (ties: lower index), in that order
+        let best = targmax(neg)
+        neg[best] = 0 - INT_MAX
+        let i = n_syn
+        syn_seg[i] = s
+        syn_pre[i] = cand[best]
+        syn_alive[i] = 1
+        syn_w[i] = 0
+        syn_acc[i] = 0
+        n_syn = n_syn + 1
+        push(syns, i)
+    }
+}
+
+fn adapt(s: int, prev: tensor[int8, 1]) {          # reinforce a correct / best matching segment
+    seg_last[s] = t
+    for i in alive_syns(s) {
+        let on = prev[syn_pre[i]] != 0
+        let w = syn_w[i]
+        let a = syn_acc[i] - 1
+        if on { a = syn_acc[i] + 1 }
+        let up = a >= TAU & w < 1
+        let down = a <= 0 - TAU & w > 0
+        let dead = a <= 0 - TAU & w == 0 & -on
+        if up { w = w + 1 }
+        if down { w = w - 1 }
+        if up | down {
+            a = 0
+        } else {
+            a = min(max(a, 0 - TAU), TAU)
+        }
+        syn_w[i] = w
+        syn_acc[i] = a
+        if dead { syn_alive[i] = 0 }
+    }
+}
+
+fn punish(s: int, prev: tensor[int8, 1]) {         # the segment predicted a column that stayed off
+    let syns = alive_syns(s)
+    if len(syns) == 0 { return () }
+    let r = draw(len(syns))
+    let any = false
+    for j in 0..len(syns) {
+        if prev[syn_pre[syns[j]]] != 0 & r[j] < PRED_TH { any = true }
+    }
+    if -any { return () }
+    for j in 0..len(syns) {
+        let i = syns[j]
+        let a = syn_acc[i]
+        if prev[syn_pre[i]] != 0 & r[j] < PRED_TH { a = a - 1 }
+        let w = syn_w[i]
+        let down = a <= 0 - TAU & w > tm_floor
+        let dead = a <= 0 - TAU & w == 0 & tm_floor == 0
+        if down {
+            w = w - 1
+            a = 0
+        } else {
+            a = max(a, 0 - TAU)
+        }
+        syn_w[i] = w
+        syn_acc[i] = a
+        if dead { syn_alive[i] = 0 }
+    }
+}
+
+fn nonzero(mask: tensor[int64, 1]) -> list[int] {   # ascending indices of the nonzero entries
+    let m = contiguous(mask)
+    let out = []
+    let k = tsum(m)
+    for j in 0..k {
+        let i = targmax(m)
+        push(out, i)
+        m[i] = 0
+    }
+    return out
+}
+
+fn segment_activity() {
+    let on = cast(take(active, syn_pre[0..n_syn]), "int64") * cast(syn_alive[0..n_syn], "int64")
+    let w = cast(syn_w[0..n_syn], "int64")
+    let segs = syn_seg[0..n_syn]
+    let act = scatter_add(zeros("int64", [n_seg]), segs, on * w)          # -1 synapses subtract
+    potential = scatter_add(zeros("int64", [n_seg]), segs, on * cast(ge(w, 0), "int64"))
+    let is_act = cast(ge(act, ACT_TH), "int64")
+    active_segs = nonzero(is_act)
+    matching_segs = nonzero(cast(ge(potential, MIN_TH), "int64"))
+    let seg_col = floordiv(seg_cell[0..n_seg], CPC)
+    predicted = scatter_add(zeros("int64", [C]), seg_col, is_act)
+}
+
+fn tm_step(cols: list[int]) -> float {
+    t = t + 1
+    let n_pred = 0
+    for c in cols {
+        if predicted[c] > 0 { n_pred = n_pred + 1 }
+    }
+    let anomaly = 1.0 - float(n_pred) / float(max(1, len(cols)))
+
+    let prev = active
+    let prev_win = winners
+    active = zeros("int8", [N_CELLS])
+    let win = []
+    let pos = ints_zeros(C)                # 1 + the position of an active column in cols, else 0
+    for j in 0..len(cols) { pos[cols[j]] = j + 1 }
+    let act_by = []
+    let match_by = []
+    for j in 0..len(cols) {
+        push(act_by, [])
+        push(match_by, [])
+    }
+    for s in active_segs {                 # ascending, so every bucket is ascending too
+        let j = pos[fdiv(seg_cell_l[s], CPC)]
+        if j > 0 { push(act_by[j - 1], s) }
+    }
+    let punish_list = []
+    for s in matching_segs {
+        let j = pos[fdiv(seg_cell_l[s], CPC)]
+        if j > 0 {
+            push(match_by[j - 1], s)
+        } else {
+            push(punish_list, s)
+        }
+    }
+    for jc in 0..len(cols) {
+        let c = cols[jc]
+        let segs = act_by[jc]
+        if len(segs) > 0 {
+            for s in segs {
+                let cell = seg_cell_l[s]
+                active[cell] = 1
+                push(win, cell)
+                adapt(s, prev)
+                grow(s, prev_win, MAX_NEW - potential[s])
+            }
+            continue
+        }
+        let base = c * CPC
+        assign(active[base..base + CPC], 1)            # burst
+        let best = -1
+        for s in match_by[jc] {
+            if best < 0 {
+                best = s
+            } else {
+                if potential[s] > potential[best] { best = s }
+            }
+        }
+        if best >= 0 {
+            push(win, seg_cell_l[best])
+            adapt(best, prev)
+            grow(best, prev_win, MAX_NEW - potential[best])
+        } else {
+            let fewest = len(cell_segs[base])
+            for i in 1..CPC { fewest = min(fewest, len(cell_segs[base + i])) }
+            let least = []
+            for i in 0..CPC {
+                if len(cell_segs[base + i]) == fewest { push(least, base + i) }
+            }
+            let cell = least[fmod(draw(1)[0], len(least))]
+            push(win, cell)
+            if len(prev_win) > 0 {
+                let s = new_segment(cell)
+                grow(s, prev_win, MAX_NEW)
+            }
+        }
+    }
+    for s in punish_list { punish(s, prev) }
+    sort(win)
+    winners = []
+    for c in win {
+        if len(winners) == 0 {
+            push(winners, c)
+        } else {
+            if winners[len(winners) - 1] != c { push(winners, c) }
+        }
+    }
+    segment_activity()
+    return anomaly
+}
+
+# ------------------------------------------------------------------ anomaly likelihood
+let SHORT = 10
+let LONG = 1000
+let raw_buf = zeros("float64", [SHORT])
+let avg_buf = zeros("float64", [LONG])
+let n_lik = 0
+fn erf(x0: float) -> float {             # Abramowitz & Stegun 7.1.26, as htm.core.erf
+    let sign = 1.0
+    if x0 < 0.0 { sign = -1.0 }
+    let x = abs(x0)
+    let t1 = 1.0 / (1.0 + 0.3275911 * x)
+    let y = 1.0 - (((((1.061405429 * t1 - 1.453152027) * t1) + 1.421413741) * t1 - 0.284496736) * t1 + 0.254829592) * t1 * exp((0.0 - x) * x)
+    return sign * y
+}
+fn likelihood(raw: float) -> float {
+    raw_buf[fmod(n_lik, SHORT)] = raw
+    n_lik = n_lik + 1
+    let k = min(n_lik, SHORT)
+    let m = tsum(raw_buf[0..k]) / float(k)
+    let h = min(n_lik - 1, LONG)
+    let result = 0.5
+    if h >= 100 {
+        let hist = avg_buf[0..h]
+        let mu = tsum(hist) / float(h)
+        let d = hist - mu
+        let sd = max(sqrt(tsum(d * d) / float(h)), 0.01)
+        result = 0.5 * (1.0 + erf((m - mu) / (sd * sqrt(2.0))))
+    }
+    avg_buf[fmod(n_lik - 1, LONG)] = m
+    return result
+}
+
+# ------------------------------------------------------------------ run
+let T = len(values)
+let raw_out = zeros("float64", [T])
+let lik_out = zeros("float64", [T])
+for i in 0..T {
+    let cols = sp_step(encode(values[i]))
+    let raw = tm_step(cols)
+    raw_out[i] = raw
+    lik_out[i] = likelihood(raw)
+}
+save_tensor(out + "/tern_raw.npy", raw_out)
+save_tensor(out + "/tern_lik.npy", lik_out)
+save_tensor(out + "/tern_syn_w.npy", syn_w[0..n_syn])
+save_tensor(out + "/tern_syn_acc.npy", syn_acc[0..n_syn])
+save_tensor(out + "/tern_syn_alive.npy", syn_alive[0..n_syn])
+save_tensor(out + "/tern_syn_pre.npy", syn_pre[0..n_syn])
+save_tensor(out + "/tern_sp_w.npy", SW)
+let n_alive = tsum(cast(syn_alive[0..n_syn], "int64"))
+let w_alive = cast(syn_w[0..n_syn], "int64") * cast(syn_alive[0..n_syn], "int64")
+print(T, "steps;", n_seg, "segments,", n_alive, "synapses,", tsum(cast(eq(w_alive, 1), "int64")), "connected,",
+      tsum(cast(eq(w_alive, -1), "int64")), "inhibitory")

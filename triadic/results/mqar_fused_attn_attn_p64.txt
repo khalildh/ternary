@@ -1,0 +1,14 @@
+mixers=attn,attn pairs=64 queries=16 fused=1 T=80 tern=0 seed=0 | params 116k | cube per head 8192 numbers | 6000 steps x 32
+step   500 | loss 4.8718 | recall 0.008 | 50s
+step  1000 | loss 4.8643 | recall 0.008 | 95s
+step  1500 | loss 4.8614 | recall 0.008 | 140s
+step  2000 | loss 4.8588 | recall 0.008 | 186s
+step  2500 | loss 4.8570 | recall 0.006 | 231s
+step  3000 | loss 4.8557 | recall 0.009 | 277s
+step  3500 | loss 4.8542 | recall 0.008 | 323s
+step  4000 | loss 4.8535 | recall 0.008 | 369s
+step  4500 | loss 4.8529 | recall 0.007 | 415s
+step  5000 | loss 4.8527 | recall 0.006 | 459s
+step  5500 | loss 4.8523 | recall 0.007 | 504s
+step  6000 | loss 4.8524 | recall 0.008 | 548s
+RESULT mixers=attn,attn pairs=64 fused=1 T=80 tern=0 seed=0 params=116160 recall=0.008 best=0.009 time=548s

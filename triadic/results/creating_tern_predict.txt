@@ -1,0 +1,60 @@
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 0 rule confirm
+before the change: 382/384
+changed by visit: 0/24 0/24 15/25 19/23 17/18 998/1006
+kept by visit: 26/26 27/27 27/27 25/25 24/25 1138/1143
+hits 4581 cells nonzero 30618 sum -252 accumulator sum 127
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 1 rule confirm
+before the change: 400/402
+changed by visit: 0/22 0/24 17/25 15/19 20/22 981/991
+kept by visit: 27/27 26/26 28/28 29/29 28/28 1149/1149
+hits 4608 cells nonzero 30187 sum -77 accumulator sum 130
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 2 rule confirm
+before the change: 398/398
+changed by visit: 0/28 0/28 19/25 21/25 26/27 1060/1070
+kept by visit: 28/28 27/27 26/26 29/29 24/24 1059/1061
+hits 4585 cells nonzero 30523 sum 111 accumulator sum -96
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 0 rule eta1
+before the change: 382/384
+changed by visit: 0/24 0/24 0/25 12/23 15/18 1002/1006
+kept by visit: 26/26 27/27 27/27 25/25 25/25 1142/1143
+hits 4526 cells nonzero 31218 sum -268 accumulator sum -67
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 1 rule eta1
+before the change: 402/402
+changed by visit: 0/22 0/24 1/25 12/19 17/22 985/991
+kept by visit: 27/27 26/26 28/28 29/29 28/28 1149/1149
+hits 4552 cells nonzero 30557 sum -57 accumulator sum -33
+n 300 p 10 symbols 64 steps 6000 jumps 200/1000 seed 2 rule eta1
+before the change: 398/398
+changed by visit: 0/28 0/28 0/25 15/25 25/27 1069/1070
+kept by visit: 28/28 27/27 26/26 29/29 24/24 1059/1061
+hits 4527 cells nonzero 31002 sum 162 accumulator sum 73
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 0 rule confirm
+before the change: 264/273
+changed by visit: 0/15 0/20 4/16 7/16 16/22 755/775
+kept by visit: 21/21 21/22 25/25 18/18 21/21 868/874
+hits 3379 cells nonzero 37961 sum -161 accumulator sum 42
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 1 rule confirm
+before the change: 299/302
+changed by visit: 0/14 0/15 4/19 9/15 13/21 694/720
+kept by visit: 16/17 23/25 21/22 20/20 21/21 864/876
+hits 3379 cells nonzero 35997 sum 85 accumulator sum -660
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 2 rule confirm
+before the change: 303/311
+changed by visit: 0/23 0/18 8/17 8/22 12/19 753/792
+kept by visit: 23/23 20/20 17/17 18/19 20/22 778/798
+hits 3338 cells nonzero 38206 sum 78 accumulator sum 352
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 0 rule eta1
+before the change: 267/273
+changed by visit: 0/15 0/20 0/16 1/16 10/22 755/775
+kept by visit: 21/21 22/22 25/25 18/18 21/21 869/874
+hits 3344 cells nonzero 38562 sum -166 accumulator sum -312
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 1 rule eta1
+before the change: 300/302
+changed by visit: 0/14 0/15 1/19 3/15 10/21 698/720
+kept by visit: 17/17 24/25 22/22 20/20 21/21 867/876
+hits 3368 cells nonzero 36395 sum 113 accumulator sum -563
+n 300 p 10 symbols 64 steps 6000 jumps 400/1000 seed 2 rule eta1
+before the change: 305/311
+changed by visit: 0/23 0/18 1/17 6/22 12/19 759/792
+kept by visit: 23/23 20/20 17/17 19/19 21/22 777/798
+hits 3312 cells nonzero 39254 sum 68 accumulator sum 489
