@@ -7,7 +7,7 @@
 #   let st = state(W, seed)                       # accumulators (all 0) + normalizer + PRNG seed
 #   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64
 #   let flips = update_fused(W, st, tau, s, x, eta, gamma)   # G = sum_t s_t tau[t] (x) x[t]
-#   acc_ints(st), stats(st)                       # as the builtins acc_ints / train_stats
+#   acc_ints(st), stats(st)                       # the levels row-major; [t, flips, rms (Q8), K, S]
 #   if queue(W, st, G, eta, gamma, D, k, final) { ... }   # in a GPU batch: the step queued (G: ints);
 #   let flips = finish(st, D, k)                  #   after gpu_batch_end, its statistics
 #
