@@ -84,6 +84,25 @@ uv run python -m phase0.finetune_chat --checkpoint runs/hybrid-d384-10m \
 uv run python -m phase0.stepwise eval runs/hybrid-d384-10m-chat-steps --n 40
 ```
 
+`hybrid-d384-10m` (attention + triadic FFNs, 10.5M params, 10M TinyStories tokens), 3000 steps of 16 x 256 tokens
+(about 4 minutes), stepwise 0.6 / everyday 0.4 / story requests 0.2 / replay 0.1; greedy accuracy on 40 fresh problems
+per family:
+
+| family | base | direct answers | step by step |
+|---|---:|---:|---:|
+| add | 0 | 0.25 | 0.65 |
+| sub | 0 | 0.05 | 0.475 |
+| two_step | 0 | 0.15 | 0.40 |
+| times | 0 | 0.85 | 1.00 |
+| hop | 0 | 0.55 | 0.60 |
+| compare | 0.10 | 0.475 | 0.70 |
+| time | 0 | 0.725 | 1.00 |
+| mean | 0.014 | 0.436 | 0.689 |
+
+Writing the steps helps most where there is something to compute (arithmetic). Two-hop questions stay near chance
+(0.5: the distractor chain's answer) either way; the step-by-step model writes a bridge, often the wrong one. Small
+talk got worse: at this size the dialogue share doesn't teach turn-taking in 3000 steps.
+
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
 (children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
 pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
