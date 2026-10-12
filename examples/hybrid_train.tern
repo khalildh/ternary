@@ -1,0 +1,115 @@
+# Train the hybrid (attention with ternary K / V + triadic FFNs; examples/hybrid_model.tern) in tern on the GPU.
+#
+#   hybrid_train grad DIR                 loss and gradient of batch 0 of DIR (triadic/hybrid_ref.py init / batch):
+#                                         DIR/tern_grad.npy, prints the loss
+#   hybrid_train steps DIR S LR WARMUP TOTAL   S AdamW steps on DIR's batches: DIR/tern_params_S.npy, the losses
+
+import hybrid_model as HM
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+
+fn load_cfg(dir) -> HM.Cfg {
+    return HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+}
+
+fn modn(a, n) {   # a mod n in 0..n (tern's % is balanced)
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn loss_mean(L: tensor[float32, 1]) -> float { return tsum(cast(L, "float64")) / float(len(L)) }
+
+let mode = arg(0, "grad")
+if mode == "grad" {
+    let dir = arg(1, "")
+    let cfg = load_cfg(dir)
+    let X = HM.ctx(cfg)
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let toks = load_tensor(dir + "/tok.npy", "int64", 2)
+    let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
+    let G = zeros("float32", [len(P)])
+    let tok = contiguous(toks[0])
+    let tgt = contiguous(tgts[0])
+    let L = HM.forward(X, P, tok, tgt)
+    HM.backward(X, P, G, tok)
+    print("tern loss", loss_mean(L))
+    save_tensor(dir + "/tern_grad.npy", G)
+}
+if mode == "fd" {
+    # finite differences: per parameter tensor, the directional derivative (L(P + h d) - L(P - h d)) / 2h against
+    # G · d, for d = G's own direction and a random unit direction (exact only with KVQ = 0: the ternary codes are
+    # piecewise constant, their straight-through gradient is not the function's)
+    let dir = arg(1, "")
+    let h = parse_float(arg(2, "0.01"))
+    let cfg = load_cfg(dir)
+    let X = HM.ctx(cfg)
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let tok = contiguous(load_tensor(dir + "/tok.npy", "int64", 2)[0])
+    let tgt = contiguous(load_tensor(dir + "/tgt.npy", "int64", 2)[0])
+    let G = zeros("float32", [len(P)])
+    HM.forward(X, P, tok, tgt)
+    HM.backward(X, P, G, tok)
+    let L = HM.layout(cfg)
+    let D = cfg.D
+    let groups = [[0, cfg.V * D]]
+    for l in 0..cfg.NL {
+        let sizes = [D, 3 * D * D, D * D, D, 2 * cfg.F * D, cfg.F * cfg.F * D]
+        let offs = [L.an, L.qkv, L.wo, L.mn, L.xy, L.c]
+        for k in 0..6 { push(groups, [HM.at(L, l, offs[k]), sizes[k]]) }
+    }
+    push(groups, [L.norm, D])
+    let worst = 0.0
+    for gi in 0..len(groups) {
+        let off = groups[gi][0]
+        let n = groups[gi][1]
+        let g = cast(G[off..off + n], "float64")
+        for which in 0..2 {
+            let d = g
+            if which == 1 { d = cast(rand32([n], 5, gi), "float64") * (1.0 / 4294967296.0) - 0.5 }
+            d = d * (1.0 / sqrt(tsum(d * d)))
+            let base = contiguous(P[off..off + n])
+            assign(P[off..off + n], cast(cast(base, "float64") + d * h, "float32"))
+            let lp = loss_mean(HM.forward(X, P, tok, tgt))
+            assign(P[off..off + n], cast(cast(base, "float64") - d * h, "float32"))
+            let lm = loss_mean(HM.forward(X, P, tok, tgt))
+            assign(P[off..off + n], base)
+            let fd = (lp - lm) / (2.0 * h)
+            let an = tsum(g * d)
+            let rel = abs(fd - an) / max(abs(an), 0.0000001)
+            if rel > worst { worst = rel }
+            print(format("group {} dir {}: fd {} grad {} rel {}", gi, which, fd, an, rel))
+        }
+    }
+    print("worst rel", worst)
+}
+if mode == "steps" {
+    let dir = arg(1, "")
+    let S = parse_int(arg(2, "1"))
+    let lr = parse_float(arg(3, "0.001"))
+    let warm = parse_int(arg(4, "1"))
+    let total = parse_int(arg(5, "10"))
+    let cfg = load_cfg(dir)
+    let X = HM.ctx(cfg)
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let toks = load_tensor(dir + "/tok.npy", "int64", 2)
+    let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
+    let G = zeros("float32", [len(P)])
+    let Mo = zeros("float32", [len(P)])
+    let Vo = zeros("float32", [len(P)])
+    let losses = []
+    for s in 0..S {
+        let tok = contiguous(toks[modn(s, len(toks))])
+        let tgt = contiguous(tgts[modn(s, len(tgts))])
+        let L = HM.forward(X, P, tok, tgt)
+        HM.backward(X, P, G, tok)
+        HM.adamw(X, P, G, Mo, Vo, [HM.lr_at(s, lr, warm, total), 0.9, 0.999, 0.00000001, 0.1, 1.0])
+        push(losses, format("{}", loss_mean(L)))
+    }
+    print("tern losses", join(losses, " "))
+    save_tensor(dir + format("/tern_params_{}.npy", S), P)
+}

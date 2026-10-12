@@ -15,3 +15,4 @@ fuzz/findings/*/prog
 examples/bench_gpu_ops
 examples/train_tiny_end_to_end
 ecoc/golay_codewords
+examples/hybrid_train
