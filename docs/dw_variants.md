@@ -90,7 +90,7 @@ ternary variant it ranges from 7% to 22%. Raw logs: `runs/dw/<variant>/log.jsonl
 
 - **Do not port anything yet on this evidence.**
 - **Ternary codes for dW** are the most interesting lead, and the integer trainer already has
-  half of it: `err_dw = 1` uses stochastic ternary errors (iqerr3 → trit_update_fused,
+  half of it: `err_dw = 1` uses stochastic ternary errors (qerr3 → the trit update's `update_fused`,
   multiplication-free) with int8 x.
   - Ternarizing x as well (thresholded, as here) would make `outer_acc8` a pure trit-by-trit
     add/subtract over about 37% of the products, a natural fit for the tvec kernels.

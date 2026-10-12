@@ -196,7 +196,7 @@ this conversion is owned here:
 
     weight gradient (trit update):
       E = iqerr3(dy, a, seed, ctr)            {e: trits N × out, s: ints N in 0..258, scale: P}
-      G = outer_acc(E.e, E.s, h.q)            int32 out × in  (or trit_update_fused(W, S, E.e, E.s, h.q, eta, gamma))
+      G = outer_acc(E.e, E.s, h.q)            int32 out × in  (or examples/trit_update.tern update_fused(W, st, E.e, E.s, h.q, eta, gamma))
       dW_real ≈ G · P / (258 · 2^32)          unbiased; the trit update needs only G (scale-invariant)
     input gradient:
       Q = iqerr8(dy, N, seed, ctr')           {a: int8 N × out, b: per-token max m (Q24)}

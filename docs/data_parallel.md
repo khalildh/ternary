@@ -1,37 +1,50 @@
 # Data parallelism for the BitLinear training step
 
-`bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` → dX: one BitLinear layer's
-backward step and integer trit update, with the batch split across `workers` CPU threads.
-`bitlinear_backward_dp_gpu(...)` (same arguments) adds the GPU as one more worker.
-`ints_trits(v, cols)` builds a trits matrix from −1/0/1 ints (the inverse of `trits_ints`),
-so programs can make error matrices.
+One BitLinear layer's backward step with the batch split across CPU workers (and the GPU):
 
-**Definition** (tern/dp.py, the interpreter): `dX = matvec_t(W, E)` with the weights *before*
-the update, then `trit_update_fused(W, S, E, s, X, eta, gamma)`. `workers` must be in
-[1, 256] and does not change the result. The compiled runtime (tern/rt_dp.c) is
-**bit-identical** to this for every worker count, with or without the GPU: trits,
-accumulators, `train_stats` and dX (tests/test_data_parallel.py).
+```tern
+import trit_update as U                            # examples/trit_update.tern
+let r = bitlinear_grad_dp(W, E, s, X, workers)     # {dx: E W (T x in), g: G (out x in)}, both int64
+let flips = U.update(W, st, r.g, eta, gamma)       # the integer trit update, in place on W
+```
+
+`bitlinear_grad_dp(W, E, s, X, workers)` takes the weights W as `tensor[ptrit, 2]` (out × in, the
+whole matrix: its storage is the kernels' packed layout), the errors E as `tensor[trit, 2]` (T × out),
+the per-token scales s as `tensor[int64, 1]` and the activations X as `tensor[int8, 2]` (T × in). It
+returns dX = E·W (with the weights as they are, i.e. before the update) and the weight gradient
+G = Σ_t s_t e_t ⊗ x_t, computed by `workers` CPU threads and reduced exactly.
+`bitlinear_grad_dp_gpu(...)` (same arguments) adds the GPU as one more worker. The update is the
+trainer's tern code, `examples/trit_update.tern` `update` (docs/integer_update.md: one fused pass over the
+ptrit weights and int8 accumulators, two on step 1), on the same W: so the update is written once, in tern,
+for the trainer and the data-parallel step alike. `ints_trits(v, cols)` builds a trits matrix from −1/0/1
+ints (the inverse of `trits_ints`).
+
+**Definition** (tern/dp.py, the interpreter): `dx = E @ W`, `g = Eᵀ @ (s·X)` (int64), after the range
+checks below. `workers` must be in [1, 256] and does not change the result. The compiled runtime
+(tern/rt_dp.c) is **bit-identical** to this for every worker count, with or without the GPU: dX and G, and
+so the trits, accumulators and statistics after the update (tests/test_data_parallel.py, against the
+update's spec tern/intref_update.py after every step).
 
 ## How it is computed
 
 1. The T tokens are cut into contiguous shards `[T·w/W, T·(w+1)/W)` (uneven sizes are fine;
-   with T < W some shards are empty and those workers only help with the update).
+   with T < W some shards are empty and those workers only help with the reduction).
 2. Each worker computes its shard's rows of dX = Wᵀe (matvec_t kernel) and prepares its
    shard for the outer-product kernel (Eᵀ packed, digit tables of s·x).
 3. Columns are processed in **panels**. Per panel, every worker writes its shard's gradient
    `dW_w = Σ_{t∈shard} s_t e_t ⊗ x_t` (outer_acc tiles, int32) into its own buffer. Barrier.
-   Then the workers split the panel's columns (in whole groups of 3: three columns share one
-   index byte of W) and, per column, add the shards' contributions and apply the fused
-   integer update (`update_col64`) to that column.
+   Then the workers split the panel's columns (in whole groups of 3) and, per column, add the
+   shards' contributions in shard order (then the GPU shard's) and store the column of G.
 4. Exactness: all sums are integer. Every partial sum is bounded by `max|s·x| · T`, which is
-   checked `< 2³¹` up front (the same check as `trit_update_fused`), so int32 never
-   overflows and addition order is irrelevant. The normalizer's Σg² is a u128 per worker,
-   added at the end. K, S and the PRNG key are computed once per step (on one thread), and
-   the update's random number depends only on (seed, t, weight index) — so the per-weight
-   arithmetic is the single-worker one.
-5. Step 1 has no running mean-square estimate (docs/integer_update.md): a statistics pass
-   (gradient + reduction, no update) runs first; with one panel the shard buffers are kept
-   and reused, with several the gradient is recomputed (as the fused kernel does).
+   checked `< 2³¹` up front, so int32 never overflows and addition order is irrelevant: G is
+   the same for every worker count, and the update (a function of W, its state and G only)
+   gives the same trits, levels and statistics.
+
+Until October 2026 the reduction fed each reduced column straight into the C update kernel
+(`update_col64`, with a statistics pass first on step 1); it now stores the column, and the tern
+update takes the whole G. The results are the same bits: `examples/dp_train_layers.tern` prints the
+same losses, flip count (5965) and checksum (367983293) for 1, 2, 4, 8 workers and 2 + GPU as with
+the C update.
 
 **GPU worker.** The last shard (an equal share, T/(W+1) tokens) goes to the GPU through
 tern/rt_metal.m's public `rt_matmul_t_gpu` (its dX rows) and `rt_matmul_gpu` (its gradient:
@@ -40,27 +53,27 @@ int8 vectors; when some s·x is not int8, three balanced base-32 digits, one mat
 recombined exactly). rt_metal.m is unchanged. The GPU work runs on the calling thread
 while the CPU workers run on GCD threads; the CPU side waits for it only before the first
 reduction. Worker threads never allocate from the garbage collector (only the calling thread
-does, for the GPU's inputs and outputs), and every heap object they touch is rooted in a
+does, for the GPU's inputs and outputs and the results), and every heap object they touch is rooted in a
 stack-allocated record of the calling thread. While it waits for the workers, the calling
 thread is GC-safe (`rt_gc_enter_safe` / `rt_gc_leave_safe`), so other tasks (tern/rt_conc.c)
 can allocate and collect meanwhile: the collector does not move objects, and the objects the
-workers write (W's index bytes, accumulators, dX) hold no pointers. Tested with a concurrently
+workers write (dX, G) hold no pointers. Tested with a concurrently
 allocating task, also under `TERN_GC_STRESS=1`.
 
-## Memory (peak extra, beyond the inputs and the dX result)
+## Memory (peak extra, beyond the inputs)
 
 | what | size |
 |---|---|
+| the results | dX (`T·in·8` B) and G (`out·in·8` B), int64 tensors |
 | panel gradient buffers (all workers) | ≤ `TERN_DP_PANEL_MB` (default 32 MiB), but at least 3 columns × 64·⌈out/64⌉ × 4 B per worker |
 | per worker: shard prep | `out·⌈T_w/3⌉` B (packed Eᵀ) + `in·⌈T_w/3⌉·8·D/2` B (digit tables, D = 2 or 4) + `T_w·out` B (matvec_t) |
 | per worker: one column | `64·⌈out/64⌉ · 4` B |
-| shared | E as int8 (`T·out` B), X as int8 (`T·in` B) |
 | GPU worker | its dWᵀ as int64 (`in·out·8` B) plus one matmul result of the same size, its E/V as ints |
 
 Example 2048×2048, T = 512, 8 CPU workers: ≈ 32 MiB of panel buffers (2 panels of 1024
-columns) + ≈ 0.5 MiB per worker + 2 MiB shared; the GPU worker adds 2 × 32 MiB. So never more
-than one layer's gradient per worker, and with the default budget much less: the panel
-buffers stay at 32 MiB whatever the layer size.
+columns) + ≈ 0.5 MiB per worker, and the 32 MiB G the update reads; the GPU worker adds 2 × 32 MiB.
+(The C update consumed each column as it was reduced, so G was never stored; the tern update reads it in one
+pass, as the trainer's update does.)
 
 ## Interaction with kernel threading (TERN_THREADS)
 
@@ -68,25 +81,12 @@ Kernels may also be multi-threaded internally (tern/rt.c `rt_kernel_par`). Data 
 runs the serial inner loops (the `rt_train_*` hooks at the end of tern/rt_train.c) and calls
 `rt_kernel_serial(1)` at the start of every worker item, so a kernel called from a worker
 never spawns threads of its own: one level of parallelism, no oversubscription. (rt_dp.c has
-a weak no-op `rt_kernel_serial` for runtimes without it.)
+a weak no-op `rt_kernel_serial` for runtimes without it.) The update after it is a tensor pass, split
+across `TERN_THREADS` like every fused tensor op (fixed chunks: the same bits for any thread count).
 
 ## Benchmark
 
-`uv run python -m tern.bench_dp [T] [reps]` — steps/s for one layer at T = 512 (best of 10
-steps), 1..10 CPU workers and CPU + GPU, against the single-threaded matvec_t +
-trit_update_fused. Measured on a 14-core M-series machine (10 P + 4 E) under heavy load from
-other jobs (load average 60+), so the figures are noisy and understate scaling:
-
-| out x in | ref | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 1+gpu | 4+gpu | 8+gpu |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 768x768 | 32.3 | 31.9 | 60.4 | 63.1 | 71.3 | 97.4 | 127.2 | 140.1 | 148.2 | 139.6 | 151.6 | 51.6 | 114.1 | 123.8 |
-| 2048x768 | 11.1 | 10.7 | 23.0 | 39.0 | 46.4 | 54.1 | 54.0 | 14.5 | 16.8 | 14.8 | 13.6 | 14.3 | 10.9 | 16.0 |
-| 768x2048 | 4.4 | 2.8 | 11.0 | 9.7 | 21.4 | 27.1 | 22.5 | 21.1 | 24.4 | 54.1 | 22.5 | 20.8 | 32.5 | 36.4 |
-| 2048x2048 | 4.7 | 4.7 | 10.5 | 15.5 | 15.7 | 16.6 | 17.0 | 20.7 | 19.3 | 18.7 | 15.3 | 6.5 | 3.5 | 19.5 |
-
-One worker matches the reference (same kernels); scaling is near-linear to ~4–6 workers
-where the machine had free cores, then limited by the competing load. The GPU worker gives
-a modest gain at best here: it takes an equal shard, and the shared GPU was busy too.
+BENCHMARK_PLACEHOLDER
 
 ## Demo
 

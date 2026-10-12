@@ -61,17 +61,18 @@ fall behind as training goes on (2.622, ~40% more noise-driven flips) although t
 better at 1M tokens. So the trainer defaults to int8 errors for dW and keeps ternary ones as
 `err_dw = 1`:
 
-- **int8 (`iqerr8w` → `outer_acc8` → `trit_update`)**: dW = Σ_t (m_t a_t) e_t ⊗ q_t needs the
+- **int8 (`iqerr8w` → `outer_acc8` → the trit update)**: dW = Σ_t (m_t a_t) e_t ⊗ q_t needs the
   per-token weight inside an int8 × int8 product, so `iqerr8w` folds it in first, u = e·a (exact,
   < 2^62), shifts u to 30 bits (k = max(0, bitlen(max|u|) − 30)) and stochastically rounds
   127·u/max|u| to int8 against **one scale per call**: E[q] = 127·u/max|u|, so
   dW_real ≈ outer_acc8(q, h.q)·max|u|·2^k / (127·2^48), unbiased. `outer_acc8` uses SDOT
-  multiplies (int8 × int8) and materializes G (out × in int32), consumed by `trit_update`.
+  multiplies (int8 × int8) and materializes G (out × in int32), consumed by the trit update
+  (examples/trit_update.tern `update`).
   Tokens with a small weight m_t·a_t get fewer int8 levels than with a per-token scale (still
   unbiased; MLX's int8 simulation quantizes per token).
-- **ternary (`iqerr3` → `trit_update_fused`)**: trits per element plus an integer per-token scale
-  s_t ∈ [0, 258]: multiplication-free (table lookups), fused with the update so G is never
-  materialized; noisier.
+- **ternary (`iqerr3` → `update_fused`)**: trits per element plus an integer per-token scale
+  s_t ∈ [0, 258]: multiplication-free (table lookups in the builtin kernels; the tensor trainer forms G with
+  `@`, as `update_fused` does); noisier.
 
 ### PRNG streams
 
@@ -82,7 +83,7 @@ Every random draw is `lowbias32((i + key) mod 2^32)` with `key = prng_key(seed, 
 | dW errors (`iqerr8w` or `iqerr3`) of BitLinear j = 7·layer + site (q k v o gate up down = 0..6) | seed_err = run_seed + 2^32 | 256·t + 2j | t·n + j (iqerr3: T·n + t for token scales) |
 | dx errors (`iqerr8`) | seed_err | 256·t + 2j + 1 | t·n + j |
 | embedding update | seed_err | 256·t + 255 | flat element |
-| trit update of BitLinear j | run_seed + (2 + j)·2^32 (`train_state`) | the state's own step | flat weight |
+| trit update of BitLinear j | run_seed + (2 + j)·2^32 (`U.state`) | the state's own step | flat weight |
 
 No two calls of a run share (seed, ctr); the domains differ in the seed's high word. The stride 256
 allows 18 layers. The interpreter, compiled program and reference use the same draws, so they agree bit
@@ -340,6 +341,6 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   A per-step rescale of G (or folding the factor into eta) would make it exactly scale-free.
 - **Checkpoint**: `save_imodel` writes the model only; the trit accumulators and normalizer state
   are saved separately (`state_out.npy`) but not reloadable yet, so training cannot resume.
-- `bitlinear_backward_dp` (docs/data_parallel.md) uses the same ternary errors for dx and dW; this
-  trainer's dx uses int8 errors, so it calls matvec_t and the update separately (both multicore
-  via `TERN_THREADS`).
+- `bitlinear_grad_dp` (docs/data_parallel.md) uses the same ternary errors for dx and dW; this
+  trainer's dx uses int8 errors, so it computes dx and G with its own ops (multicore via `TERN_THREADS`)
+  and runs the same tern update.

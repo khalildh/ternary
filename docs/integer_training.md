@@ -187,7 +187,7 @@ were available on average. Every intermediate is an int64 `ints` (8 bytes per el
 
 ## Open problems
 
-- **Error quantization for the BitLinear backward kernels.** `outer_acc` / `trit_update_fused` /
+- **Error quantization for the BitLinear backward kernels.** `outer_acc` /
   `matvec_t` (tern/rt_train.c) take ternary or int8 errors with an integer scale per token;
   `dlogits` (int32 Q24) and the backpropagated errors need a per-token quantization step
   (absmax int8 or stochastic ternary + scale) that does not exist yet.

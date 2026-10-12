@@ -35,7 +35,7 @@ Apple M4 Pro, machine shared with other jobs.
   (loss sum, flips, saturations, changed parameters, eval), all 71 model arrays (1,558,124
   values) and all 28 trit-update state arrays (accumulators, t, flips, rms, K, S).
 - The trainer has no gradient-accumulation option, so the batch-split comparison on the tern
-  side uses the data-parallel BitLinear step (`bitlinear_backward_dp`, docs/data_parallel.md).
+  side uses the data-parallel BitLinear step (`bitlinear_grad_dp` + the tern trit update, docs/data_parallel.md).
   It is run through `examples/dp_train_layers.tern`: a 3-layer ternary net, 100 steps of
   T = 128, with the batch sharded over 1, 2, 4 or 8 CPU workers, and 2 workers plus the GPU.
   Each shard's gradient is summed into the update.

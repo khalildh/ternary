@@ -159,7 +159,7 @@ scales; only its rounding changes.
 ## What a working variant would save in the integer trainer, and what it would cost
 
 - **Saved (SR → RTN/EF):** the per-element `lowbias32((i + key) mod 2³²)` hash: 2 32-bit
-  multiplies, 3 xor-shifts and an add per weight per step, in `trit_update*` and in
+  multiplies, 3 xor-shifts and an add per weight per step, in the trit update (examples/trit_update.tern) and in
   `param_update`.
   - RTN becomes `(u + 0x8000) >> 16`: one add and one shift. In balanced ternary it is a plain
     truncation.

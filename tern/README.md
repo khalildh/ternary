@@ -242,7 +242,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except 
 | `== != < <= > >=`, `<=>` | logic / trit; bytewise order, which for UTF-8 is code point order |
 | `len(s)`, `s[i]` | length in bytes; byte at i (`0 <= i < len`, else an error) |
 | `substr(s, start, end)` | bytes `[start, end)`; `0 <= start <= end <= len`, both on character boundaries |
-| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tstate, tfloat, rational, decimal, records, sum values, tuples) |
+| `str(x)` | the text `print` writes for x, for every printable type (int, trit, logic, str, float, tvec, ints, floats, trits, tfloat, rational, decimal, records, sum values, tuples) |
 | `format(template, args...)` | each `{}` is replaced by the next argument's `str()` text; `{{` / `}}` are literal braces; too few / many arguments or a lone brace are errors |
 | `split(s, sep)` | list of str, like Python's `s.split(sep)` (`split("", ",")` is `[""]`); an empty sep is an error |
 | `join(list, sep)`, `trim(s)` | joined str; `s` without leading / trailing ASCII whitespace (space, `\t \n \r \f \v`) |
@@ -631,9 +631,10 @@ the error quantizers with these ops; `examples/train_forward_int_tensor.tern` (t
 (`uv run python -m phase2.check_train_int exact --prog tensor [--threads 1,2,4,10] [--devices
 cpu,gpu,auto] [--err-dw 1]`, `tests/test_train_int_tensor.py`): the same log, all 71 model arrays and
 all 28 trit-update state arrays as the reference, interpreted and compiled, for every thread count
-and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept**:
+and device, fused and unfused, int8 and ternary dW errors, both parameter rules. **Builtins kept** then:
 `trit_update` / `trit_update_fused` / `train_state` (packed 2-trit accumulators and a u128 normalizer
-in an opaque state, with a NEON kernel; tern code since stage C), which took the tensor gradients as `ints` (`to_ints`). The
+in an opaque state, with a NEON kernel), which took the tensor gradients as `ints` (`to_ints`); tern code since
+stage C, deleted since ("Retiring builtins"). The
 integer SR parameter rule (formerly the builtins `param_update` / `pstate`) is tensor code,
 `examples/int_params.tern`: its per-row and per-tensor normalizers (exact sums of squares, a Q8 mean
 square up to 2^70 and its running mean, `isqrt(((r2 << 32) / c) << 8)`) are int128 tensors; the gains and
@@ -795,7 +796,7 @@ tensor trainer calls the builtin trainer's fused Metal kernels through tensor-ty
 tensors"; LANGUAGE.md §19): BitLinear forward (`tgpu_bitlinear`), with the residual add
 (`tgpu_bitlinear_res`) and the SwiGLU product (`tgpu_bitlinear_glu`), the whole BitLinear backward
 (`tgpu_bitlinear_bwd`: both error quantizers, dx with its rescale and the q / k / v and gate / up sums,
-the int8 dW handed to `trit_update` as ints), attention forward / backward, head + loss and head
+the int8 dW handed to the trit update), attention forward / backward, head + loss and head
 backward. Each routes like the builtin, widens its narrow inputs to the int64 the kernels read (one
 vectorized pass, int64 tensors in place; the int8 BitLinear inputs once per norm, `Norm.q64`),
 narrows the results, and returns "not done" (0 rows) whenever the GPU doesn't take the call, so the
@@ -902,14 +903,15 @@ that change could not be measured on the loaded machine (load 25–58). To do: r
 **Stage C: packed trits (`ptrit`) and the trit update in tern.** A `tensor[ptrit, 2]` is a trit matrix stored
 in the matmul kernels' own layout (LANGUAGE.md §31; `rt_tensor.c` "packed trits", `tensor.py`, `tensor_types.py`
 `PTRIT_AWARE`; tests/test_ptrit.py), and the integer trit update is tern code on it (`examples/trit_update.tern`),
-used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `train_state`.
+used by the tensor trainer (and the data-parallel step) instead of the C builtins `trit_update` /
+`trit_update_fused` / `train_state` (since deleted: "Retiring builtins").
 
 - **Layout: the kernel layout itself**, not a simple 2-bit / 5-per-byte format with a cached kernel copy. The
   storage of a ptrit tensor *is* a `trits_t` (rt.c `trits_from`: byte `((r / 64) groups + c / 3) 64 + r % 64` =
   13 + t0 + 3 t1 + 9 t2, 3 trits per byte, rows interleaved in blocks of 64, groups padded to 4), held in
   `buf->pk`. Why: the weights change every training step (the update writes them in place), and every consumer
   that matters reads that layout: the T-MAC matvec, the transposed walk (`matvec_t`), the Metal BitLinear kernels
-  and the trit update's NEON kernel. A separate simple layout would need its kernel copy rebuilt after every
+  and (until it was deleted) the C trit update's NEON kernel. A separate simple layout would need its kernel copy rebuilt after every
   update (a repack of every weight per step) and the two copies kept in sync by version checks; with one layout there is nothing to sync and `packed(w)` / `to_trits(p)`
   share the storage with the builtins' `trits` values (the builtin model, `tgpu_*`, `save_imodel` see the tern
   update at once). The cost moves to element access: an element is a base-3 digit of a byte (decode by
@@ -982,7 +984,7 @@ used by the tensor trainer instead of `trit_update` / `trit_update_fused` / `tra
 - **Bit-exact**: `phase2.check_train_int exact --prog tensor` under `TERN_THREADS` 1 / 4 × `TERN_DEVICE` cpu /
   gpu / auto, with `--err-dw 1`, 3-12 steps (log, 71/71 model arrays, 28/28 trit states identical to the
   reference, interpreted and compiled); tests/test_train_int_tensor.py; tests/test_ptrit.py: the tern update ==
-  `trit_update` / `trit_update_fused` step by step (flips, trits, accumulators, stats) at odd shapes, gradients
+  the spec tern/intref_update.py step by step (flips, trits, accumulators, stats) at odd shapes, gradients
   over the whole int32 range and a spike after small steps (saturating the pressure), interpreted, compiled with
   1 and 8 threads and with fused chains on the GPU; the 30-step smoke runs below give the same log and state file
   as before.
@@ -1036,8 +1038,11 @@ builtins only it, its kernel tests and its benchmarks used are deleted:
 | `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd`, `iaddc`, `iqerr8`, `ierr_rescale`, `iqerr3` (tern/rt_int_bwd.c, 726 lines; tern/intops_bwd.py, 194) | examples/int_tensor.tern (`loss`, `head_bwd`, `scatter_add`, `norm_bwd`, `glu_bwd`, `rope_bwd`, `attn_bwd`, `addc`, `qerr8`, `err_rescale`, `qerr3`) and their `tgpu_*` entries |
 | `iqerr8w`, `isat_shr`, `idot_into` (tern/rt_int_step.c, tern/intops_step.py) | `qerr8w`, tensor clamps, `dot_into` / `tgpu_idot` |
 | the kernel tests tests/gpu_attn, gpu_head_loss, gpu_fused, gpu_train_ops, gpu_batch.tern; the benchmarks examples/bench_fused, bench_gpu_attn, bench_head_loss, bench_mma.tern | tests/gpu_tensor_ops.tern and tests/gpu_mma.tern on the `tgpu_*` entries (the same kernels); examples/bench_tgpu.tern |
+| the trit update: `train_state`, `trit_update`, `trit_update_fused`, `trit_update_into`, `acc_ints`, `train_stats` and the `tstate` type (tern/rt_train.c: the NEON kernel `update_col64`, the multicore and fused-gradient drivers, the GPU-batch path of `trit_update_into`; tern/trainops.py), `bitlinear_backward_dp[_gpu]` (C update inside) | examples/trit_update.tern (`state`, `update`, `update_fused`, `acc_ints`, `stats`; `queue` / `finish` → `tgpu_trit_update` in GPU batches); `bitlinear_grad_dp[_gpu]` → `{dx, g}` + `U.update` (docs/data_parallel.md); the spec moved to tern/intref_update.py |
 
-In all ~2,100 lines of C and ~420 of Python. `save_ragged` and `isat_count` (now the counter of the GPU
+In all ~2,100 lines of C and ~420 of Python for the builtin trainer's ops; then the trit update: rt_train.c
+1,178 → 750 lines, rt_dp.c 369 → 332 (it now stores the reduced gradient instead of updating), trainops.py
+311 → 136 (its update math, 129 lines, became the spec tern/intref_update.py). `save_ragged` and `isat_count` (now the counter of the GPU
 batches' saturations) moved to rt_int_step.c / intops_step.py; tern/tgpu.py computes its entries from the specs
 (tern/intref*.py) directly. The specs tern/intref*.py stay: they define every op and are what the tests compare
 against.
@@ -1047,13 +1052,12 @@ What remains in C, and why:
   `rt_bl_glu_gpu`, `rt_bl_bwd_gpu`, `rt_iattn_gpu`, `rt_ihead_gpu`, `rt_head_bwd_gpu`, `rt_gemm_gpu`;
   rt_gpu_batch.m `rt_bq_*`): the `tgpu_*` entries run them. tern-gpu-lang may port the iops kernels to tern behind
   the same host interface.
-- **The trit update** builtins (`train_state`, `trit_update`, `trit_update_fused`, `trit_update_into`, `acc_ints`,
-  `train_stats`): the trainer uses examples/trit_update.tern (stage C), now one fused pass over the weights per
-  step on the CPU (two on step 1) at ~1.6x the NEON kernel's time (a speed gap no longer a reason to keep it); the
-  data-parallel step (tern/dp.py, rt_dp.c), examples/dp_train_layers.tern, tests/test_train_kernels.py,
-  test_multicore.py, test_data_parallel.py and tests/test_ptrit.py (its oracle) still use them: once dp moves to
-  the tern update, the C kernel (`update_col64`, `tu_*`) can go, keeping trainops.py (or intref_trainstep.py's
-  update) as the test oracle.
+- **The trit update's GPU kernels** (`tu_part`, `tu_final`, `tu_update`: tern/gpu/iops.tern → iops_tern.metal,
+  hand-written twin iops.metal; host rt_gpu_batch.m `rt_bq_tu_*`, entry `tgpu_trit_update`): the trainer queues its
+  update in GPU batches through them (examples/trit_update.tern `queue`); they never used the C update. Their
+  `rowmajor = 0` mode (the deleted C state's block-column accumulator order) is now unused.
+- **The data-parallel gradients** (rt_dp.c, `bitlinear_grad_dp`): CPU threads (GCD) each running the serial
+  kernels on a token shard, plus a GPU shard, reduced exactly; the update after it is the tern one.
 - **The parameter rule** builtins (`pstate`, `param_update`): the trainer uses examples/int_params.tern;
   tests/test_int_params.py checks them against the reference.
 - **Model I/O and the builtin model as master copy**: `load_imodel`, `save_imodel`, `iembed_get`, `iembed_put`,
@@ -1061,8 +1065,12 @@ What remains in C, and why:
   `iupd_scale` (`--params 1`); `idot` (examples/trit_search.tern); `isat_count`.
 - **The decode forward** (rt_int.c / intops.py: `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`,
   `ihead`, `iargmax`, ...): examples/forward_int.tern (generation, `check_train_int generate`, phase0 checks).
-- **`matvec_t`, `outer_acc8`** (rt_train.c / trainops.py): the data-parallel step, tests/test_train_kernels.py,
-  test_multicore.py, tests/gpu_mma.tern, tern/bench_train.py.
+- **`matvec_t`, `outer_acc8`** (rt_train.c / trainops.py): tests/test_train_kernels.py, test_multicore.py,
+  tests/gpu_mma.tern, tern/bench_train.py, and as GPU-batch entries (rt_gpu_batch.m). The data-parallel step
+  does not call these builtins: its workers run the same kernels' serial raw loops (`rt_train_matvec_t_raw`,
+  `rt_train_outer_*`) on their shards, which tensor `@` cannot express (`@` threads a whole product itself; the
+  shards, the per-worker gradients and their fixed-order reduction are the data-parallel step). The `@` route is
+  measured against it as the reference column of `python -m tern.bench_dp`.
 - examples/int_gpu.tern (the tern GPU loops) stays as a `gpu parallel for` example, compared with the tensor ops
   by examples/bench_gpu_ops.tern (tests/test_gpu_training.py).
 
@@ -1120,7 +1128,7 @@ Memory from `malloc` is not scanned: a malloc'd block must never be the only ref
 
 **Per-thread allocation caches.** A single-threaded program allocates straight from the global per-class free lists, without locks or atomics (the common case is inlined into `rt_alloc`). Once a task has been spawned, every mutator thread has its own cache: per size class (scanned / atomic), a free list of slots that belong to it alone. A small allocation pops that list: no lock, no atomic, no bitmap write; only a relaxed load of `rt_gc_stop`, so allocating code still stops promptly for a collection. When the list is empty the thread takes the heap lock and refills it with a whole page: the next page the last sweep left partly free (the sweep threads each such page's dead slots into a list of its own and queues the page per class) or a fresh one. The page's list becomes the cache and all of its allocation bits are set with a few word writes (every slot is either in use or on that list), so no other thread can hand those slots out and the critical section is O(1) per page (e.g. 1024 allocations of the 16-byte class, 341 of 48 bytes). Large objects (over 8 KB) are allocated globally under the lock, as before. Bytes handed out from a cache are counted in a per-thread counter that is merged into the global count (which triggers collections) on every slow-path allocation, so the trigger sees allocation at most a page late per thread and class; with several threads the minimum heap target is 8 MB per thread (up to 64 MB), which cuts the number of stop-the-world pauses. A collection is still stop-the-world: before marking, the collector empties every thread's cache, clearing the allocation bits of the cached slots, so they are free (not counted live, a stale pointer to one cannot retain it, and a page whose slots were all cached is freed whole), and the sweep rebuilds the free lists; a thread that exits gives its cache back to the global free lists. Under `TERN_GC_STRESS=1` every allocation takes the slow path and collects, and a refill takes two slots, so each collection also empties a non-empty cache (a missed flush is caught by the stress tests). Measured with 10 tasks building lists, strings and records: 8x the throughput of the global-lock allocator. Not GC: `str(int)` / `str(float)` go through `snprintf`, which takes a process-wide libc locale lock, so tasks formatting numbers in a hot loop still contend there.
 
-## Training kernels: the BitLinear backward pass and the integer trit update
+## Training kernels: the BitLinear backward pass
 
 Builtins for float-free training of y = W x (W: out × in trits, x: int8 per token, T tokens), in `tern/rt_train.c` (NEON intrinsics) and `tern/trainops.py` (numpy reference, bit-exact; `tests/test_train_kernels.py`). Token batches are flat `ints`, token-major.
 
@@ -1131,14 +1139,14 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 | `matvec_t(W, E)` | dX[t] = Wᵀ e[t], int8 e, walking W's forward layout transposed (no copy) |
 | `outer_acc(E, s, X)` | dW = Σ_t s_t e_t ⊗ x_t (out × in, row-major), E: trits T × out, s: int per token, X: int8 |
 | `outer_acc8(E, X, out)` | the same with int8 errors (no scale), via SDOT: **uses multiplies**, a comparison point |
-| `train_state(W, seed)` | 2-trit accumulators (int8 levels −4..4) + running normalizer + PRNG seed |
-| `trit_update(W, S, G, eta, gamma)` | one integer update step from a materialized gradient; mutates W in place; returns flips |
-| `trit_update_fused(W, S, E, s, X, eta, gamma)` | the same step with G = outer_acc(E, s, X) computed tile by tile, never materialized |
-| `acc_ints(S)`, `trits_ints(W)`, `train_stats(S)` | inspection: accumulators / trits row-major; [t, flips, rms Q8, K, S] |
+| `trits_ints(W)` | inspection: the trits row-major |
+
+The integer trit update is tern code, `examples/trit_update.tern` (docs/integer_update.md; its C builtins
+`train_state`, `trit_update`, `trit_update_fused`, `acc_ints`, `train_stats` are deleted: "Retiring builtins").
 
 **dx = Wᵀ e.** Two routes: a transposed copy in the lookup layout fed to the forward kernel (same speed as the forward pass), or `matvec_t`, which decodes each index byte into ± masks with TBL and accumulates (e & plus) − (e & minus): the reduction runs across bytes, so no table trick, and it is ~5× slower. Keep the copy if 2 bits/weight more memory is acceptable.
 
-**dW = Σ s_t e_t ⊗ x_t.** For input column c, dW[:, c] = Eᵀ(out × T, ternary) · v_c with v_c[t] = s_t x_t[c]: Eᵀ is packed like a forward weight matrix (3 tokens per index byte, rows in blocks of 64), v_c is split into balanced base-16 digits (2 when all s·x fit int8, 4 for int16) and each column is the forward kernel over T/3 groups, with int32 output tiles of 64 rows. The fused update consumes those tiles directly (`docs/integer_update.md`).
+**dW = Σ s_t e_t ⊗ x_t.** For input column c, dW[:, c] = Eᵀ(out × T, ternary) · v_c with v_c[t] = s_t x_t[c]: Eᵀ is packed like a forward weight matrix (3 tokens per index byte, rows in blocks of 64), v_c is split into balanced base-16 digits (2 when all s·x fit int8, 4 for int16) and each column is the forward kernel over T/3 groups, with int32 output tiles of 64 rows. The data-parallel step (tern/rt_dp.c) runs this kernel per token shard and reduces the tiles exactly.
 
 `uv run python -m tern.bench_train --threads 1` (single thread, M4 Pro; GOPS = 2·out·in·T / time):
 
@@ -1150,14 +1158,12 @@ Builtins for float-free training of y = W x (W: out × in trits, x: int8 per tok
 | dW: `outer_acc` (int8 x) | 180 µs (6.6) | 198 µs (95) | 2.16 ms (280) | 6.07 ms (265) | 5.73 ms (281) |
 | dW: `outer_acc`, int16 s·x | 283 µs (4.2) | 315 µs (60) | 4.31 ms (140) | 11.5 ms (141) | 11.3 ms (142) |
 | dW: `outer_acc8` (SDOT) | 95 µs (12.5) | 93 µs (202) | 1.52 ms (396) | 4.55 ms (354) | 4.18 ms (385) |
-| fused gradient + update | 593 µs (2.0) | 610 µs (31) | 2.54 ms (238) | 6.76 ms (238) | 6.83 ms (236) |
-| unfused: `outer_acc` → ints → `trit_update` | 1.57 ms | 1.78 ms | 4.02 ms | 11.9 ms | 10.9 ms |
 
-At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate and the fused update adds ~20% on top; at small T every dW kernel is bound by writing / updating out·in outputs (~0.3 ns per weight for the gradient, ~0.7 ns for the update).
+At T ≥ a few hundred tokens the ternary dW kernel runs at the forward kernel's rate; at small T every dW kernel is bound by writing out·in outputs (~0.3 ns per weight). (The deleted C update added ~20% on top at T = 512, ~0.7 ns per weight.)
 
 ### Multicore kernels (`TERN_THREADS`)
 
-The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` in `tern/rt.c`), and the results are **bit-identical to the single-threaded run for every thread count**: items are independent (disjoint outputs, private scratch), and every statistic is an exact integer sum kept per item and added in item order over item boundaries fixed by the shape (at most 64 chunks), never by the thread count. No reduction saturates (sums of squares are u128, flip counts int64). What is split:
+The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` in `tern/rt.c`), and the results are **bit-identical to the single-threaded run for every thread count**: items are independent (disjoint outputs, private scratch), and every statistic is an exact integer sum kept per item and added in item order over item boundaries fixed by the shape (at most 64 chunks), never by the thread count. No reduction saturates. What is split:
 
 | kernel | items |
 |---|---|
@@ -1165,7 +1171,6 @@ The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` 
 | `matvec_batch` | token ranges (T ≥ 4 × threads, private tables), else (token, row-block range) pairs |
 | `matvec_t` | ranges of 3-column groups of dX |
 | `outer_acc`, `outer_acc8` | input-column ranges / 4-row output ranges |
-| `trit_update`, `trit_update_fused` | ranges of whole 3-column groups (the 3 columns share each index byte, so a group never straddles two threads); the PRNG is a hash of (seed, step, weight index), so the visiting order is irrelevant; the running mean square is reduced over ≤ 64 fixed chunks |
 | `ihead`, `fmatvec` (output heads) | 256-row ranges |
 | `iattend` | heads (only with many cached keys) |
 
@@ -1181,10 +1186,8 @@ The integer kernels split their work across CPU cores with GCD (`rt_kernel_par` 
 | dx: `matvec_t` (walk) | 58 µs (serial) | 787 → 139 µs (5.7×) | 25.1 → 2.50 ms (10×) | 58.0 → 8.71 ms (6.7×) | 56.6 → 8.36 ms (6.8×) |
 | dW: `outer_acc` (int8 x) | 400 → 79 µs (5.1×) | 431 → 93 µs (4.6×) | 4.74 → 0.63 ms (7.6×) | 11.9 → 2.49 ms (4.8×) | 11.2 → 3.34 ms (3.3×) |
 | dW: `outer_acc8` (SDOT) | 210 → 64 µs (3.3×) | 210 → 57 µs (3.7×) | 3.55 → 0.51 ms (7.0×) | 9.24 → 2.30 ms (4.0×) | 8.15 → 2.19 ms (3.7×) |
-| fused gradient + update | 1.29 → 0.24 ms (5.5×) | 1.39 → 0.22 ms (6.4×) | 5.86 → 0.74 ms (7.9×) | 14.4 → 2.66 ms (5.4×) | 11.9 → 1.63 ms (7.3×) |
-| unfused (`outer_acc` → ints → `trit_update`) | 3.2 → 1.0 ms (3.3×) | 3.5 → 1.1 ms (3.2×) | 7.0 → 1.26 ms (5.6×) | 17.6 → 7.0 ms (2.5×) | 17.8 → 6.3 ms (2.8×) |
 
-The unfused figure includes the benchmark's own serial dW^T → row-major copy into the gradient `ints`. Decoding (one token at a time) is dominated by T = 1 matvecs of 5-30 µs, which stay single-threaded; only the output heads (`fmatvec`, `ihead`, parallel before this change too) and long-context `iattend` split. Same machine and load, best of 8 runs: `examples/forward.tern` 326 tokens/s at `TERN_THREADS=1`, 523 at 10; `examples/forward_int.tern` 450 → 535 tokens/s.
+Decoding (one token at a time) is dominated by T = 1 matvecs of 5-30 µs, which stay single-threaded; only the output heads (`fmatvec`, `ihead`, parallel before this change too) and long-context `iattend` split. Same machine and load, best of 8 runs: `examples/forward.tern` 326 tokens/s at `TERN_THREADS=1`, 523 at 10; `examples/forward_int.tern` 450 → 535 tokens/s.
 
 ## Calling C: `extern` (unsafe)
 
@@ -1256,7 +1259,7 @@ Captured variables that are never assigned and hold scalars, strings, channels o
 
 **GC with threads** (`tern/rt_gc.c`): stop-the-world at safepoints. Each thread has a record (stack top, a spilled-register buffer, and its task object as a root while it starts and runs). Once a second thread exists, small allocations come from per-thread caches and everything else takes a global heap lock (single-threaded programs never lock; see "Per-thread allocation caches" in the Memory section). A thread is *safe* (scannable, promising not to touch heap pointers) while it waits: for the heap lock, on a channel, for a join or for the print lock; it spills its callee-saved registers with `setjmp` into its record and publishes its stack pointer first. A collecting thread holds the heap lock, raises `rt_gc_stop`, waits until every other thread is safe, and scans each one's stack from its published stack pointer to its top plus its registers; a thread leaves the safe state only by taking the heap lock, i.e. after the collection. Compiled `while` / `for` loops in programs that spawn poll `rt_gc_stop` at the back-edge (three instructions; elided or batched where provably unneeded, see "Compiler optimizations"), so a long non-allocating loop in one task does not stall a collection in another. Runtime locks are never held while waiting for a collection. Runtime C threads that never allocate (e.g. data-parallel workers) need nothing; a C thread that is not a task but calls `rt_alloc` is adopted as a mutator for good, and must then wrap every blocking wait in `rt_gc_enter_safe()` / `rt_gc_leave_safe()`, or a collection would wait for it forever. `TERN_GC_STRESS=1` (a collection at every allocation, stopping every thread) is exercised with dozens of allocating threads.
 
-Not yet: deadlock detection in compiled code; a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint; opaque runtime values (`tstate`, model records, FFI `ptr`) cross task boundaries uncopied and unchecked; copying a very long recursive value (a linked list of 100k+ nodes) recurses in C and in Python.
+Not yet: deadlock detection in compiled code; a thread per task (no pool), so blocked tasks cost a thread each (fine for thousands); `select` over several channels; bounded channels; the model builtins (`matvec` scratch, the RoPE cache in `rt.c`) are not thread-safe, so tasks should not call them concurrently; a long recursion without loops or allocation does not reach a safepoint; opaque runtime values (model records, FFI `ptr`) cross task boundaries uncopied and unchecked; copying a very long recursive value (a linked list of 100k+ nodes) recurses in C and in Python.
 
 ## Not yet
 

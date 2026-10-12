@@ -1,13 +1,15 @@
 # Integer latent-free trit update
 
 The float rule in `phase2/train.py` (`trit_update`, accumulator format `trit2`: levels −4..4,
-threshold at level 2), restated with integers only. It is implemented three times, bit-exactly:
-`tern/trainops.py` (numpy / Python ints, the interpreter's builtins), `tern/rt_train.c`
-(compiled: `trit_update` from a materialized gradient, `trit_update_fused` straight from the
-gradient kernel's output tiles) and `examples/trit_update.tern` (tern tensor code on `ptrit` weights and
-int8 accumulators, both modes; the tensor trainer's: tern/README.md "Stage C"). `tests/test_train_kernels.py`
-checks the first two against a scalar Python transcription of this page, tests/test_ptrit.py the tern one
-against the builtins.
+threshold at level 2), restated with integers only. It is implemented once, in tern:
+`examples/trit_update.tern` (tensor code on `ptrit` weights and int8 accumulators, interpreted and compiled;
+the tensor trainer's and the data-parallel step's update: tern/README.md "Stage C", docs/data_parallel.md), plus
+its GPU kernels behind `tgpu_trit_update` (tern/gpu/iops.tern `tu_*`, in GPU batches). The spec is
+`tern/intref_update.py` (numpy / Python ints): `tests/test_train_kernels.py` checks it against a scalar Python
+transcription of this page and against the float rule, tests/test_ptrit.py and tests/test_data_parallel.py
+check the tern update against it after every step. (The C builtins `train_state`, `trit_update`,
+`trit_update_fused`, `trit_update_into`, `acc_ints`, `train_stats` and their NEON kernel `update_col64` were
+deleted in October 2026, once nothing used them: tern/README.md "Retiring builtins".)
 
 ## The float rule being replaced
 
@@ -84,10 +86,10 @@ arithmetic shift (floor); `sat32(v)` clamps to [−2³¹, 2³¹ − 1].
 
    `floor((u + r)/2¹⁶)` is computed as `(u >> 16) + (((u & 0xFFFF) + r) >> 16)` so it cannot
    overflow. The random number depends only on (seed, t, i): the result is independent of the
-   order the kernel visits weights, which is what makes the fused, unfused and interpreted
-   versions bit-identical — and the multicore ones (`TERN_THREADS`, tern/README.md): threads
-   own whole 3-column groups, and `sumsq` / flip counts are exact integer sums of per-chunk
-   partials over at most 64 chunks fixed by the shape, so no thread count changes a bit.
+   order the kernel visits weights, which is what makes the interpreted, compiled, GPU and
+   multicore (`TERN_THREADS`) versions bit-identical: the tensor pass splits into chunks fixed by the
+   shape (a ptrit store's chunks own whole index bytes), and `sumsq` / flip counts are exact integer
+   sums (int128 / int64), so no thread count changes a bit.
 
 6. After the per-weight pass (t ≥ 2 only): fold `msq` into `r2`, `c` as in step 2.
 
@@ -95,16 +97,15 @@ arithmetic shift (floor); `sat32(v)` clamps to [−2³¹, 2³¹ − 1].
 gradient statistics: `S2 = Σ G²` is only folded in after the per-weight pass. So from step 2 on the
 whole step is **one pass**: read w, A and G per weight, apply 5., write w and A, and accumulate `S2`
 (and the flip count) as the pass goes; step 1 alone needs a statistics pass first (step 2's "fold
-its own msq in first"), then the update pass. The C kernels do this (`trit_update_fused`: the
-gradient tiles feed both; `trit_update` from a materialized G still takes a statistics pass for its
-range check), and so does `examples/trit_update.tern`: one `fused` block per step that reads the
+its own msq in first"), then the update pass. `examples/trit_update.tern` does this: one `fused` block
+per step that reads the
 packed trits, the int8 accumulators and G, writes the new trits (re-encoded in place) and levels, and
 returns per-row max(G, −1 − G) (the int32 range check, after the update: a failure stops the program),
 the int128 Σ G² and the flip count. Its u is clamped to ±2³⁰ instead of int32 (any |u| ≥ 2³⁰ moves the
 trit and rounds to the clip either way), so the level arithmetic stays in 32 bits.
 
-`trit_update*` return the number of trits that moved; `train_stats(S)` returns
-`[t, total flips, rms (Q8), K, S]` of the last step.
+`update` / `update_fused` return the number of trits that moved; `stats(st)` returns
+`[t, total flips, rms (Q8), K, S]` of the last step, `acc_ints(st)` the levels row-major.
 
 ## Where it differs from the float rule
 
@@ -128,7 +129,8 @@ rounded accumulator is unbiased.
 Per weight per step: one 32×32→64 multiply (G·K), one small multiply (A·(ONE − γ), |A| ≤ 4,
 could be a 9-entry table), a hash with two 32-bit multiplies, and compares / adds. All of it is
 O(out·in) per step, independent of the token count T; the O(out·in·T) gradient itself is
-multiplication-free (table lookups, see `tern/rt_train.c`). In the NEON version
-(`update_col64`) 16 weights of one column are updated per iteration: trits are decoded from
-and re-encoded into the forward layout's index bytes in place (TBL, then ±1/±3/±9 per digit),
-so the forward kernel sees the new weights with no repacking.
+multiplication-free (table lookups, see `tern/rt_train.c`). The tern update's pass is one native fused
+kernel over the weights (4 lanes; the ptrit operand's trits are decoded from and re-encoded into the
+forward layout's index bytes in place), so the forward kernel sees the new weights with no repacking; it
+took ~1.6× the time of the deleted NEON kernel (`update_col64`, 16 weights per iteration) on the trainer's
+shapes, a small part of a step (tern/README.md "Stage C").

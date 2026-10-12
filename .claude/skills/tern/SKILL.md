@@ -81,7 +81,9 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
   `assign` in place, reductions on the side; LANGUAGE.md §31). Integer model training with tensors
   (the trainer): `examples/int_tensor.tern` (ops, `tgpu_*` GPU entry points), `examples/int_tensor_trainer.tern`
   (`train()`, GPU batches), `examples/train_int_tensor.tern`, the parameter rule `examples/int_params.tern`, the
-  trit update `examples/trit_update.tern`. Inside `gpu_batch_begin()` .. `gpu_batch_end()` don't index results of
+  trit update `examples/trit_update.tern` (`U.state` / `U.update` on ptrit weights: the only trit update, no C
+  builtins; data-parallel: `let r = bitlinear_grad_dp(W, E, s, X, workers)` → `{dx, g}`, then
+  `U.update(W, st, r.g, eta, gamma)`, docs/data_parallel.md). Inside `gpu_batch_begin()` .. `gpu_batch_end()` don't index results of
   queued `tgpu_*` calls before the end.
 - GPU kernels (§32): `gpu kernel k(x: buf[int64], n: uint32) group 256 { ... }`, `launch(k, groups, ...)`.
   Inside, integers are fixed-width (`int64 uint32 ...`) and **wrap**; no implicit conversions (`int64(i)`),
