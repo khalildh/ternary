@@ -1,0 +1,74 @@
+rule count, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1997 | news, first 2k: 0.1561 | news, 2k-10k: 0.1748 | news, 10k-end: 0.1803
+rule leaky, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1889 | news, first 2k: 0.1569 | news, 2k-10k: 0.1618 | news, 10k-end: 0.1713
+rule or, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.0180 | news, first 2k: 0.0114 | news, 2k-10k: 0.0154 | news, 10k-end: 0.0134
+rule eta05, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1287 | news, first 2k: 0.0815 | news, 2k-10k: 0.0840 | news, 10k-end: 0.0972
+rule eta1, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1299 | news, first 2k: 0.0830 | news, 2k-10k: 0.0858 | news, 10k-end: 0.0950
+rule confirm, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1313 | news, first 2k: 0.0861 | news, 2k-10k: 0.0868 | news, 10k-end: 0.0922
+rule novel, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1274 | news, first 2k: 0.0914 | news, 2k-10k: 0.0844 | news, 10k-end: 0.0972
+rule sprt-a, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1325 | news, first 2k: 0.0815 | news, 2k-10k: 0.0836 | news, 10k-end: 0.0945
+rule dual, order 1, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1307 | news, first 2k: 0.0944 | news, 2k-10k: 0.0917 | news, 10k-end: 0.1012
+rule count, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1843 | news, first 2k: 0.1508 | news, 2k-10k: 0.1718 | news, 10k-end: 0.1874
+rule leaky, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1809 | news, first 2k: 0.1394 | news, 2k-10k: 0.1608 | news, 10k-end: 0.1860
+rule or, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.0630 | news, first 2k: 0.0419 | news, 2k-10k: 0.0419 | news, 10k-end: 0.0482
+rule eta05, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1600 | news, first 2k: 0.1059 | news, 2k-10k: 0.1029 | news, 10k-end: 0.1158
+rule eta1, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1616 | news, first 2k: 0.1127 | news, 2k-10k: 0.1094 | news, 10k-end: 0.1185
+rule confirm, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1507 | news, first 2k: 0.1021 | news, 2k-10k: 0.1006 | news, 10k-end: 0.1101
+rule novel, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1496 | news, first 2k: 0.0960 | news, 2k-10k: 0.0978 | news, 10k-end: 0.1083
+rule sprt-a, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1461 | news, first 2k: 0.0914 | news, 2k-10k: 0.0978 | news, 10k-end: 0.1049
+rule dual, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1646 | news, first 2k: 0.1081 | news, 2k-10k: 0.1108 | news, 10k-end: 0.1261
+rule cbackoff, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens; two-word prediction used 0.792
+wiki, last 20k: 0.2136 | news, first 2k: 0.1676 | news, 2k-10k: 0.1913 | news, 10k-end: 0.2007
+rule backoff:eta1:0.25, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens; two-word prediction used 0.612
+wiki, last 20k: 0.1490 | news, first 2k: 0.0952 | news, 2k-10k: 0.0951 | news, 10k-end: 0.1068
+rule backoff:eta1:0.5, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens; two-word prediction used 0.119
+wiki, last 20k: 0.1331 | news, first 2k: 0.0914 | news, 2k-10k: 0.0888 | news, 10k-end: 0.0976
+rule backoff:eta1:0.75, order 2, V 1000 (+UNK), 120000 wiki + 65721 news tokens; two-word prediction used 0.008
+wiki, last 20k: 0.1303 | news, first 2k: 0.0861 | news, 2k-10k: 0.0876 | news, 10k-end: 0.0951
+rule eta1, order 1, V 1000 (+UNK), n 500, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1314 | news, first 2k: 0.0937 | news, 2k-10k: 0.0872 | news, 10k-end: 0.0964
+rule eta1, order 2, V 1000 (+UNK), n 500, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1567 | news, first 2k: 0.0960 | news, 2k-10k: 0.1059 | news, 10k-end: 0.1163
+rule dual, order 2, V 1000 (+UNK), n 500, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1611 | news, first 2k: 0.1005 | news, 2k-10k: 0.1055 | news, 10k-end: 0.1223
+rule eta1, order 1, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1428 | news, first 2k: 0.0982 | news, 2k-10k: 0.1084 | news, 10k-end: 0.1190
+rule eta1, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1932 | news, first 2k: 0.1386 | news, 2k-10k: 0.1549 | news, 10k-end: 0.1644
+rule eta05, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.2013 | news, first 2k: 0.1569 | news, 2k-10k: 0.1697 | news, 10k-end: 0.1842
+rule dual, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1983 | news, first 2k: 0.1561 | news, 2k-10k: 0.1687 | news, 10k-end: 0.1839
+rule or, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1380 | news, first 2k: 0.1120 | news, 2k-10k: 0.1206 | news, 10k-end: 0.1313
+rule eta05, order 1, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1711 | news, first 2k: 0.1401 | news, 2k-10k: 0.1454 | news, 10k-end: 0.1632
+rule confirm, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1768 | news, first 2k: 0.1356 | news, 2k-10k: 0.1378 | news, 10k-end: 0.1444
+rule novel, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1838 | news, first 2k: 0.1455 | news, 2k-10k: 0.1561 | news, 10k-end: 0.1693
+rule sprt-a, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 0; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1831 | news, first 2k: 0.1447 | news, 2k-10k: 0.1576 | news, 10k-end: 0.1648
+rule eta05, order 2, V 1000 (+UNK), n 300, soft decode, 120000 wiki + 65721 news tokens, seed 1; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.2046 | news, first 2k: 0.1599 | news, 2k-10k: 0.1761 | news, 10k-end: 0.1846
+rule eta1, order 2, V 1000 (+UNK), n 300, 120000 wiki + 65721 news tokens, seed 1; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1618 | news, first 2k: 0.1059 | news, 2k-10k: 0.1157 | news, 10k-end: 0.1229
+rule count, order 2, V 1000 (+UNK), n 300, 120000 wiki + 65721 news tokens, seed 1; UNK share wiki 0.259 news 0.358
+wiki, last 20k: 0.1843 | news, first 2k: 0.1508 | news, 2k-10k: 0.1718 | news, 10k-end: 0.1874

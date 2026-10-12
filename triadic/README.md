@@ -26,6 +26,7 @@ uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8
 uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.9 1 0,1,2 swap   # change to the former alternative
 uv run python -m tern examples/triadic_predict.tern 300 10 64 8000 0 0 novel3 900 1 swap
 uv run --no-project --with numpy python triadic/creating_shr.py prob2 300 10 64 8000 0.9:1:swap 0,1,2   # rule frontier
+uv run --no-project --with numpy python triadic/creating_text.py run <corpus> eta05 2 1000 120000 0 300 soft   # real text, section 38
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1345,6 +1346,60 @@ the third / fourth visit after the change (`results/creating_shr_prob2_*.txt`, `
 
 Not ported to tern (sprt-a needs a per-context successor histogram, an L x L table here; in Overmann's terms an
 associative memory context -> successors, read as counts).
+
+## 38. Real text: next-word prediction on Wikipedia, then news (`creating_text.py`)
+
+Off the toy task. Overmann's predictor on English, word by word, online (each word is predicted, then learned):
+120k tokens of Wikipedia prose followed by 66k tokens of news, a domain shift. The text comes with the gensim wheel's
+test data (`creating_text.py prep`: the shortened enwiki dump with the markup stripped, and the Lee news corpus;
+the machine had no other text source). Tokens: lowercase words and punctuation; the 1000 most frequent Wikipedia
+words, everything else one UNK symbol (21% of Wikipedia tokens, 39% of news). Each symbol a random ternary code,
+n = 300, p = 10. Context: the last word, or the last two block-joined (Overmann's `multiset_block_join`: 20 bits,
+190 pairs over a 600-wide address space). Scored: top-1 accuracy on known targets; no model predicts UNK (it is
+still learned and used as context). One seed unless noted (`results/creating_text.txt`). Windows: the last 20k
+Wikipedia tokens / news tokens 10k to the end.
+
+| model | 1 word | 2 words |
+|---|---|---|
+| counts, argmax | **0.200 / 0.180** | 0.184 / 0.187 |
+| counts, leaky (decay 1/16 per context visit) | 0.189 / 0.171 | 0.181 / 0.186 |
+| counts, backoff (2 words if seen twice, else 1) | | **0.214 / 0.201** |
+| his OR memory | 0.018 / 0.013 | 0.063 / 0.048 |
+| trit, η = 1 | 0.130 / 0.095 | 0.162 / 0.119 |
+| trit, η = 0.5 | 0.129 / 0.097 | 0.160 / 0.116 |
+| trit, confirm / novel / sprt-a | 0.131 / 0.092, 0.127 / 0.097, 0.133 / 0.095 | 0.151 / 0.110, 0.150 / 0.108, 0.146 / 0.105 |
+| trit, dual | 0.131 / 0.101 | 0.165 / 0.126 |
+| trit, η = 1, n = 500 | 0.131 / 0.096 | 0.157 / 0.116 |
+| trit, η = 1, two-word memory if confident, else one-word (θ 0.25 / 0.5 / 0.75) | | 0.149 / 0.107, 0.133 / 0.098, 0.130 / 0.095 |
+| **soft decode**: his OR memory | | 0.138 / 0.131 |
+| soft decode: trit, η = 1 | 0.143 / 0.119 | 0.193 / 0.164 |
+| **soft decode: trit, η = 0.5** | 0.171 / 0.163 | **0.201 / 0.184** (seed 1: 0.205 / 0.185) |
+| soft decode: trit, dual | | 0.198 / 0.184 |
+| soft decode: trit, confirm / novel / sprt-a | | 0.177 / 0.144, 0.184 / 0.169, 0.183 / 0.165 |
+
+(Soft decode: a word's score is its code's dot product with the whole read, argmax over the lexicon, instead of
+the top-p signs of the read decoded to the nearest code. Learning is unchanged.)
+
+- **His OR memory fails on text** (0.018): a frequent word is followed by hundreds of different words, its rows fill
+  with ones and the read is noise. Trit cells with accumulators learn it (0.13-0.16 with the same decode).
+- **The readout was the bottleneck, not the memory.** Decoding only the read's top-p signs, every trit memory was
+  0.04-0.07 behind counts, and a wider memory did not help (n = 500: 0.131 against 0.130). Scoring words against the
+  whole read (soft decode) lifts the best memory to **0.201 / 0.184, the level of exact two-word counts** and
+  0.013-0.017 behind count backoff, in a memory of 179,700 x 300 trits (plus accumulators) that never stores a count.
+  The successor distribution was in the read; the top-p code threw it away.
+- **With a graded readout the slow step wins**: η = 0.5 over η = 1 (0.201 against 0.193), and every one-shot rule
+  costs (confirm 0.177, novel 0.184, sprt-a 0.183). Text is a probabilistic stream, where sections 35-37 found the
+  slow step best; the change-detection rules buy nothing on it.
+- **Two-word contexts help the memory more than counts** (0.171 -> 0.201 soft, where counts go 0.200 -> 0.184),
+  and **the block join is its own backoff**: of the 190 pairs of a two-word context, 45 lie inside the last word's
+  block (the one-word context), 45 inside the previous word's and 100 across. A read always mixes one-word and
+  two-word evidence, so an explicit fallback to a one-word memory gated by the read's confidence only loses
+  (0.130-0.149 against 0.162).
+- **The domain shift**: in the first 2k news tokens the soft η = 0.5 memory (0.157) is level with counts (0.151 two
+  words, 0.156 one word); the memory adapts to new text as fast as counting does, without a rule for it.
+- Limits: one corpus pair, 1000-word vocabulary, one seed for most rows (seed 1 matches seed 0 within 0.004 where
+  run); top-1 accuracy only (no perplexity: the memory gives scores, not probabilities); the soft decode multiplies
+  the 300-wide read by the 1001 x 300 lexicon (integer, but a dense product per prediction).
 
 
 ## Open
