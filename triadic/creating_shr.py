@@ -393,12 +393,16 @@ def run_prob():
     write only for a repeated surprise in a context that was reliable when the surprises began: a score 0..16, +1 per
     hit, -3 per miss (it rises where more than 3/4 of the predictions hit), at least 8; novel: adaptive with new contexts
     trusted (score 16), and no one-shot write when the repeated surprise is the one this context produced before the
-    streak (a familiar alternative, not news)."""
+    streak (a familiar alternative, not news); novel3: novel, but a familiar alternative switches after three surprises
+    in a row. argv[9] = 'swap': the change makes the first alternative the main successor (and the old main the
+    alternative) instead of a new symbol."""
     n, p, L, steps = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
     q, m = float(sys.argv[6]), int(sys.argv[7])
     seeds = [int(x) for x in sys.argv[8].split(',')]
+    swap = len(sys.argv) > 9 and sys.argv[9] == 'swap'   # the change: a new main successor, or main <-> alternative
     rules = [('delta 0.25', None), ('delta 0.1', None), ('eta 0.5', 0.5), ('eta 1', 1.0), ('eta 1.5', 1.5),
-             ('eta 3', 3.0), ('confirm', 2), ('confirm3', 3), ('adaptive', 'adaptive'), ('novel', 'novel')]
+             ('eta 3', 3.0), ('confirm', 2), ('confirm3', 3), ('adaptive', 'adaptive'), ('novel', 'novel'),
+             ('novel3', 'novel3')]
     V = 6
     tab = {r: np.zeros((2, V + 1, 2)) for r, _ in rules}
     before = {r: np.zeros(2) for r, _ in rules}
@@ -415,6 +419,10 @@ def run_prob():
         changed = np.zeros(L, bool)
         changed[g.choice(L, L // 2, replace=False)] = True
         main2 = np.where(changed, succ[:, m + 1], main1)
+        alts2 = alts.copy()
+        if swap:  # changed contexts: the first alternative becomes the main successor and the old main its alternative
+            main2 = np.where(changed, alts[:, 0], main1)
+            alts2[changed, 0] = main1[changed]
         ii, jj = np.triu_indices(p, 1)
         prow = [(pos[s][ii] + pos[s][jj] * (pos[s][jj] - 1) // 2, (sg[s][ii] * sg[s][jj]).astype(np.int32))
                 for s in range(L)]
@@ -429,12 +437,14 @@ def run_prob():
         priorN = np.zeros(L, int)                           # surprise before the current streak (kept across hits)
         lastalt = -np.ones(L, int)
         altN = -np.ones(L, int)
+        relN3, priorN3, lastalt3, altN3 = np.full(L, 16), np.zeros(L, int), -np.ones(L, int), -np.ones(L, int)
         visits = np.zeros(L, int)
         half = steps // 2
         cur = g.integers(L)
         for t in range(steps):
             mainv = main1 if t < half else main2
-            nxt = mainv[cur] if g.random() < q else alts[cur][g.integers(m)]
+            altv = alts if t < half else alts2
+            nxt = mainv[cur] if g.random() < q else altv[cur][g.integers(m)]
             after = t >= half
             if after:
                 visits[cur] += 1
@@ -488,6 +498,22 @@ def run_prob():
                         pend[r][cur] = nxt
                         if cnt[r][cur] >= 2 and priorN[cur] >= 8 and altN[cur] != nxt:
                             eta, cnt[r][cur] = 3.0, 0
+                elif e == 'novel3':                          # novel, but a familiar alternative may still switch
+                    eta = 0.5                                # after three surprises in a row
+                    if hit:
+                        relN3[cur] = min(relN3[cur] + 1, 16)
+                        pend[r][cur], cnt[r][cur] = -1, 0
+                    else:
+                        if cnt[r][cur] == 0:
+                            priorN3[cur] = relN3[cur]
+                            altN3[cur] = lastalt3[cur]
+                        relN3[cur] = max(relN3[cur] - 3, 0)
+                        lastalt3[cur] = nxt
+                        cnt[r][cur] = cnt[r][cur] + 1 if pend[r][cur] == nxt else 1
+                        pend[r][cur] = nxt
+                        need = 3 if altN3[cur] == nxt else 2
+                        if cnt[r][cur] >= need and priorN3[cur] >= 8:
+                            eta, cnt[r][cur] = 3.0, 0
                 elif isinstance(e, int):                       # confirm (2) / confirm3 (3)
                     if hit:
                         pend[r][cur], cnt[r][cur] = -1, 0
@@ -508,7 +534,8 @@ def run_prob():
                 A[r][r_] = np.clip(np.floor(u + g.random(u.shape)), -4, 4)
             cur = nxt
     print(f"n = {n}, p = {p}, {L} symbols, {steps} steps, main successor with probability {q}, else one of {m} "
-          f"alternatives; seeds {seeds}. Predicting the main successor:")
+          f"alternatives; seeds {seeds}; change: {'main <-> alternative' if swap else 'a new main successor'}. "
+          "Predicting the main successor:")
     hdr = " ".join(f"{k:>5}" for k in ['1', '2', '3', '4', '5', '6+'])
     print(f"{'rule':>11} | before | flip-flops | changed: {hdr} | kept: {hdr}")
     for r, _ in rules:

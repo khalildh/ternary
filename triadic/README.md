@@ -23,6 +23,8 @@ uv run --no-project --with numpy python triadic/creating_shr.py predict 300 10 6
 uv run --no-project --with numpy python triadic/creating_shr.py schedule 300 10 64 6000 0.2 0,1,2   # trit predictor step rules
 uv run python -m tern examples/triadic_predict.tern 300 10 64 6000 200 0 confirm   # the trit predictor in tern
 uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.7 1 0,1,2   # probabilistic successors
+uv run --no-project --with numpy python triadic/creating_shr.py prob 300 10 64 8000 0.9 1 0,1,2 swap   # change to the former alternative
+uv run python -m tern examples/triadic_predict.tern 300 10 64 8000 0 0 novel3 900 1 swap
 uv run python triadic/lm_trigram.py 1e6          # needs data/ (symlink) and MLX for the checkpoint
 uv run python -m triadic.train_memory --mixer delta --tokens 1e5   # attn | delta | delta-tern
 ```
@@ -1241,6 +1243,54 @@ not random streams with sections 33-34; differences under ~0.03 before the chang
   learned slowly (not measured). A per-context set of seen successors would cover both; it would itself be an
   associative memory (context -> seen successors), which his architecture already has. Not ported to tern
   (examples/triadic_predict.tern implements confirm).
+
+## 36. A change to the former alternative; novel in tern (`creating_shr.py prob ... swap`, `examples/triadic_predict.tern`)
+
+Section 35's novel refuses the one-shot write when the repeated surprise is the context's familiar alternative. Its
+blind spot: a real change *to* that alternative. Test: at the change, the changed contexts swap, so the first
+alternative becomes the main successor and the old main the alternative. **novel3**: novel, but a familiar
+alternative may still switch, after three misses in a row instead of two. Numpy, seeds 0-2, before the change /
+changed contexts on visits 3, 4, 5 after it (`results/creating_shr_prob_<q>_<m>_{swap,new}.txt`):
+
+| change | q, alternatives | η = 0.5 | confirm | novel | **novel3** |
+|---|---|---|---|---|---|
+| swap | 0.9, 1 | 0.995 / 0.02 0.14 0.20 | 0.975 / **0.88 0.92 0.98** | **0.997** / 0.26 0.31 0.42 | 0.990 / 0.32 **0.90 0.91** |
+| swap | 0.7, 1 | **0.956** / 0.09 0.16 0.27 | 0.804 / 0.57 0.75 0.83 | **0.951** / 0.10 0.18 0.23 | 0.905 / 0.18 0.28 0.38 |
+| swap | 0.8, 60 | 0.997 / 0.00 0.01 0.17 | 0.996 / 0.56 0.70 0.83 | 0.994 / 0.42 0.51 0.74 | 0.994 / 0.42 0.51 0.75 |
+| swap | 0.6, 3 | 0.960 / 0.03 0.14 0.23 | 0.810 / 0.49 0.63 0.73 | 0.943 / 0.12 0.20 0.32 | 0.942 / 0.13 0.22 0.31 |
+| new | 0.9, 1 | 0.995 / 0.00 0.21 0.33 | 0.975 / 0.80 0.82 0.92 | **0.997 / 0.77 0.81 0.90** | 0.990 / 0.77 0.81 0.90 |
+| new | 0.7, 1 | 0.956 / 0.00 0.07 0.23 | 0.804 / 0.46 0.60 0.68 | **0.951** / 0.17 0.17 0.32 | 0.905 / 0.17 0.17 0.32 |
+
+- **The blind spot is real**: a near-deterministic context (q = 0.9) that swaps to its former alternative is learned
+  by novel at the slow rate (0.42 on the fifth visit, confirm 0.98), since every repeated surprise is the familiar one.
+- **novel3 recovers it one visit later** (0.90 on the fourth visit) and stays nearly as stable as novel at q = 0.9
+  (0.990 against 0.997; confirm 0.975).
+- **It pays on stochastic contexts**: at q = 0.7 three alternatives in a row (2.7% of visit triples) now switch, so
+  0.905 instead of 0.951 before the change. For a context whose main successor is only 70% likely a swap to a 30%
+  alternative is itself a weak signal: novel's slow adaptation there (0.23 by the fifth visit, as η = 0.5) is arguably
+  the right answer, and novel3 trades 0.05 of steady-state accuracy for 0.15 faster switching.
+- With diverse noise (0.8 over 60) or several alternatives (0.6 over 3) the former alternative is rarely the
+  remembered one, and novel = novel3. On a change to a new successor ("new") novel3 switches as novel does.
+- No rule dominates; the remaining choice is how much a context's past alternative should count as evidence.
+  A per-context count of how often each successor was seen (a small associative memory) would let the threshold
+  depend on how rare the alternative was, which neither rule can.
+
+**In tern.** `examples/triadic_predict.tern` now has probabilistic successors (main with probability q/1000, else one of
+m alternatives), the swap change, and the rules eta05, novel and novel3 (η in halves: U = 19K·A + 10·η2·w·(K·z − r),
+the same integers as before for η = 1 and 3). Old arguments give bit-identical output; `tests/test_triadic_predict.py`
+compares seven configurations (confirm, η = 1, 3, 0.5, novel and novel3, swap and new changes, with and without random
+jumps) with the numpy reference bit for bit. Full size in the interpreter, n = 300, p = 10, 64 symbols, 8000 steps,
+no jumps, swap, seeds 0-2 (`results/creating_tern_predict_swap.txt`):
+
+| q | rule | before the change | changed: visit 3 / 4 / 5 / 6+ | kept: 6+ |
+|---|---|---|---|---|
+| 0.9 | confirm | 0.975 | **0.81 / 0.96 / 1.00** / 0.98 | 0.99 |
+| 0.9 | novel | **1.000** | 0.02 / 0.11 / 0.26 / 0.98 | 1.00 |
+| 0.9 | novel3 | 0.997 | 0.07 / **0.76 / 0.86** / 0.99 | 1.00 |
+| 0.7 | novel | **0.948** | 0.18 / 0.20 / 0.24 / 0.92 | 0.95 |
+| 0.7 | novel3 | 0.912 | 0.26 / 0.35 / 0.39 / 0.89 | 0.91 |
+
+The integer program reproduces the numpy result (80-90 changed samples per visit).
 
 
 ## Open
