@@ -192,7 +192,8 @@ def open_backend(kind, model_path):
 
 class TextStream:
     """Generated token ids -> text deltas. Holds back an incomplete UTF-8 character (byte-level BPE splits them
-    across tokens) and any tail that could be the start of a stop string; reports a stop string when one appears."""
+    across tokens), trailing whitespace and any tail that could be the start of a stop string; reports a stop string
+    when one appears. A reply never ends in whitespace."""
 
     def __init__(self, decode, stop_strings=(), strip_leading=False):
         self.decode, self.stops = decode, [s for s in stop_strings if s]
@@ -211,10 +212,10 @@ class TextStream:
             i = text.find(s, max(0, len(self.sent) - len(s)))
             if i >= 0:
                 self.stopped = True
-                return self._emit(text[:i])
+                return self._emit(text[:i].rstrip())
         if text.endswith("�"):
             return ""
-        hold = 0
+        hold = len(text) - len(text.rstrip())          # trailing whitespace: shown once text follows it
         for s in self.stops:
             for k in range(min(len(s) - 1, len(text)), 0, -1):
                 if text.endswith(s[:k]):
@@ -223,10 +224,10 @@ class TextStream:
         return self._emit(text[:len(text) - hold])
 
     def flush(self):
-        """The text held back, at the end of a reply that did not stop on a stop string."""
+        """The text held back, at the end of a reply that did not stop on a stop string (trailing whitespace dropped)."""
         if self.stopped:
             return ""
-        return self._emit(self._text())
+        return self._emit(self._text().rstrip())
 
     def _emit(self, text):
         # decoded text only grows (byte-level BPE; an incomplete character is held back above)

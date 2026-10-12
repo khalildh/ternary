@@ -113,6 +113,9 @@ def test_text_stream(tmp_path):
     s = TextStream(tok.decode, CHAT_STOPS, strip_leading=True)
     text = "".join(s.push(t) for t in tok.encode("  a cat\nUse"))
     assert text == "a cat" and s.flush() == "\nUse"
+    # whitespace inside a reply comes out once text follows it; at the end it is dropped
+    s = TextStream(tok.decode, CHAT_STOPS, strip_leading=True)
+    assert "".join(s.push(t) for t in tok.encode(" the cat\n\nsat\n")) == "the cat\n\nsat" and s.flush() == ""
 
 
 def test_prompt_budget(tmp_path):
