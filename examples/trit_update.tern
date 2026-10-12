@@ -104,7 +104,7 @@ fn update(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma) -> i
 }
 
 # The same with G = sum_t s_t tau[t] (x) x[t] (tau: ternary errors (T, rows), s: per-token scales (T), x:
-# int8 activations (T, cols)), as trit_update_fused: |s| <= 2^15, every s_t x_t[c] an int16, |G| < 2^31.
+# int8 activations (T, cols)), with the deleted builtin trit_update_fused's checks: |s| <= 2^15, every s_t x_t[c] an int16, |G| < 2^31.
 fn update_fused(W: tensor[ptrit, 2], st: TState, tau: tensor[trit, 2], s: tensor[int64, 1], x: tensor[int8, 2], eta,
                 gamma) -> int {
     let T = shape(tau)[0]

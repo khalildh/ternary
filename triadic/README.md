@@ -1877,4 +1877,4 @@ knowledge, except retain replay at s >= 2, which needs the whole retain set.
 - One seed per cell so far; replicate trit9-s and float delta at s = 6.
 - Per-plane scale instead of 9-level cells.
 - trit9-s in the streaming setup (online writes with its accumulator, then replay).
-- Port trit9-s to tern: the trit rule already exists as `trit_update` (`tern/rt_train.c`).
+- Port trit9-s to tern: the trit rule already exists in tern, `examples/trit_update.tern` (`update` on ptrit weights; the C builtin `trit_update` is deleted).
