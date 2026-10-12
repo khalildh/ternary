@@ -1,6 +1,6 @@
 """Interpreter builtins for the integer update of non-ternary parameters (tern/intref_params.py).
 
-Everything is an `ints` vector, updated in place (like trit_update updates its trits):
+Everything is an `ints` vector, updated in place (like the trit update updates its trits):
 
     pstate(groups, seed)                 normalizer + PRNG state for one tensor (groups = rows for
                                          an embedding, 1 for a fixed-point tensor)

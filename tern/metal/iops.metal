@@ -351,7 +351,7 @@ kernel void dot_final(device const long *P [[buffer(0)]], device long *dst [[buf
     }
 }
 
-// ---- the integer trit update (tern/rt_train.c rt_trit_update, update_col)
+// ---- the integer trit update (examples/trit_update.tern step, docs/integer_update.md)
 
 // tu_part: per threadgroup the u128 sum of squares of G (P: 2 ulongs each), flag bit 1 for a value
 // outside int32; tu_final: one threadgroup, the sum into the slot's words 4..7
@@ -399,7 +399,7 @@ kernel void tu_update(device uchar *W [[buffer(0)]], device char *ACC [[buffer(1
             uint c = 3 * g + j;
             if (c >= p.cols) break;
             int p3 = j == 0 ? 1 : j == 1 ? 3 : 9;
-            // the accumulators in the builtin state's block-column order, or row-major (examples/trit_update.tern)
+            // the accumulators row-major (examples/trit_update.tern; rowmajor = 0: the deleted C state's block-column order, unused)
             device char *a = p.rowmajor ? ACC + (ulong)r * p.cols + c : ACC + ((ulong)rb * p.cols + c) * 64 + rr;
             int gv = int(G[(ulong)r * p.cols + c]);
             long delta = sat32((long(gv) * p.K) >> p.S);

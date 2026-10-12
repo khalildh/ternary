@@ -1,7 +1,8 @@
-"""Backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py).
+"""Backward kernels (tern/rt_train.c, tern/trainops.py) and the integer trit update's spec.
 
-compiled == interpreted == numpy reference, bit-exact; the fused update against the unfused
-one (and against an independent scalar Python version of docs/integer_update.md)."""
+Kernels: compiled == interpreted == numpy, bit-exact. The update's spec (tern/intref_update.py, the
+oracle of the tern update examples/trit_update.tern: tests/test_ptrit.py, tests/test_data_parallel.py)
+against an independent scalar Python version of docs/integer_update.md and the float rule."""
 
 import math
 import platform
@@ -11,6 +12,7 @@ import subprocess
 import numpy as np
 import pytest
 
+from tern import intref_update as IU
 from tern import trainops
 from tern.compiler import build
 from tern.interp import Interpreter
@@ -48,18 +50,10 @@ def program(d, o, steps, rows):
              f'save_ints("{o}/dx_copy.npy", matvec_batch(transpose_trits(W), Ei))',
              f'save_ints("{o}/wt.npy", trits_ints(transpose_trits(W)))',
              f'save_ints("{o}/dw.npy", outer_acc(E, s, X))',
-             f'save_ints("{o}/dw8.npy", outer_acc8(Ei, X, {rows}))',
-             f'let W1 = load_trits("{d}/w.npy")', 'let S1 = train_state(W1, 987654321987)',
-             f'let W2 = load_trits("{d}/w.npy")', 'let S2 = train_state(W2, 987654321987)']
+             f'save_ints("{o}/dw8.npy", outer_acc8(Ei, X, {rows}))']
     for k in range(steps):
-        lines += [f'let E{k} = load_trits("{d}/e{k}.npy")', f'let s{k} = load_ints("{d}/s{k}.npy")',
-                  f'let X{k} = load_ints("{d}/x{k}.npy")',
-                  f'let a{k} = trit_update(W1, S1, outer_acc(E{k}, s{k}, X{k}), {ETA}, {GAMMA})',
-                  f'let b{k} = trit_update_fused(W2, S2, E{k}, s{k}, X{k}, {ETA}, {GAMMA})',
-                  f'print(a{k}, b{k})',
-                  f'save_ints("{o}/w1_{k}.npy", trits_ints(W1))', f'save_ints("{o}/w2_{k}.npy", trits_ints(W2))',
-                  f'save_ints("{o}/a1_{k}.npy", acc_ints(S1))', f'save_ints("{o}/a2_{k}.npy", acc_ints(S2))',
-                  f'save_ints("{o}/st1_{k}.npy", train_stats(S1))', f'save_ints("{o}/st2_{k}.npy", train_stats(S2))']
+        lines += [f'save_ints("{o}/g{k}.npy", outer_acc(load_trits("{d}/e{k}.npy"), load_ints("{d}/s{k}.npy"), '
+                  f'load_ints("{d}/x{k}.npy")))']
     return "\n".join(lines) + "\n"
 
 
@@ -148,16 +142,23 @@ def check_all(d, o, data, rows, cols, steps):
     assert ld("wt").tolist() == w.T.reshape(-1).tolist()
     assert ld("dw").tolist() == (e.T @ (s[:, None] * x)).reshape(-1).tolist()
     assert ld("dw8").tolist() == (ei.T @ x).reshape(-1).tolist()
-    ref = ScalarRef(data["w"], 987654321987)
-    total = 0
     for k, (ek, sk, xk) in enumerate(data["steps"]):
-        G = (ek.T.astype(np.int64) @ (sk[:, None] * xk.astype(np.int64))).tolist()
-        flips, (t, K, S, rms) = ref.step(G, ETA, GAMMA)
+        assert ld(f"g{k}").tolist() == IU.outer_grad(ek, sk, xk).reshape(-1).tolist()
+
+
+def check_spec(data, rows, cols):
+    """intref_update (numpy) == the scalar transcription, step after step, on the case's gradients."""
+    ref = ScalarRef(data["w"], 987654321987)
+    W, st = data["w"].copy(), IU.TrainState(rows, cols, 987654321987)
+    total = 0
+    for ek, sk, xk in data["steps"]:
+        G = IU.outer_grad(ek, sk, xk)
+        flips, (t, K, S, rms) = ref.step(G.tolist(), ETA, GAMMA)
         total += flips
-        for which in "12":
-            assert ld(f"w{which}_{k}").reshape(rows, cols).tolist() == ref.w, (k, which)
-            assert ld(f"a{which}_{k}").reshape(rows, cols).tolist() == ref.acc, (k, which)
-            assert ld(f"st{which}_{k}").tolist() == [t, total, rms, K, S]
+        assert IU.apply_update(W, st, G, ETA, GAMMA) == flips
+        assert W.tolist() == ref.w and st.acc.tolist() == ref.acc
+        assert st.stats() == [t, total, rms, K, S]
+    return total
 
 
 CASES = [  # rows (out), cols (in), T, steps, scale_max, extreme
@@ -176,9 +177,10 @@ def test_interp_vs_numpy(rows, cols, T, steps, smax, extreme, tmp_path):
     rng = np.random.default_rng(rows * 1000 + cols * 10 + T)
     data = make_case(tmp_path, rows, cols, T, steps, rng, smax, extreme)
     (tmp_path / "i").mkdir()
-    out = run_interp(program(tmp_path, tmp_path / "i", steps, rows))
+    run_interp(program(tmp_path, tmp_path / "i", steps, rows))
     check_all(tmp_path, tmp_path / "i", data, rows, cols, steps)
-    assert all(a == b for a, b in (line.split() for line in out))
+    flips = check_spec(data, rows, cols)
+    assert flips > 0 or rows * cols < 10  # the update does something
 
 
 @needs_arm64
@@ -187,11 +189,8 @@ def test_compiled_vs_numpy(rows, cols, T, steps, smax, extreme, tmp_path):
     rng = np.random.default_rng(rows * 1000 + cols * 10 + T)
     data = make_case(tmp_path, rows, cols, T, steps, rng, smax, extreme)
     (tmp_path / "c").mkdir()
-    out = run_compiled(program(tmp_path, tmp_path / "c", steps, rows), tmp_path)
+    run_compiled(program(tmp_path, tmp_path / "c", steps, rows), tmp_path)
     check_all(tmp_path, tmp_path / "c", data, rows, cols, steps)
-    flips = [line.split() for line in out]
-    assert all(a == b for a, b in flips)
-    assert any(a != "0" for a, _ in flips) or rows * cols < 10  # the update does something
 
 
 @needs_arm64
@@ -246,9 +245,8 @@ def test_errors():
     E = trainops.from_dense(np.ones((1, 2), np.int8))
     with pytest.raises(TernError):  # s * x beyond int16
         trainops.outer_acc(E, IntVector([1000]), IntVector([100, 1, 1]))
-    S = trainops.train_state(W, 1)
-    with pytest.raises(TernError):
-        trainops.trit_update(W, S, IntVector([0] * 6), 1, 70000)
+    with pytest.raises(IU.UpdateError, match="gamma must be in"):
+        IU.apply_update(np.zeros((2, 3), np.int8), IU.TrainState(2, 3, 1), np.zeros((2, 3), np.int64), 1, 70000)
 
 
 @needs_arm64
@@ -262,7 +260,7 @@ def test_compiled_errors(tmp_path):
 
 
 def test_prng_deterministic_and_uniformish():
-    v = trainops.lowbias32(np.arange(1 << 16, dtype=np.uint32) + np.uint32(12345)) >> np.uint32(16)
+    v = IU.lowbias32(np.arange(1 << 16, dtype=np.uint32) + np.uint32(12345)) >> np.uint32(16)
     assert [int(a) for a in v[:5]] == [lowbias32(i + 12345) >> 16 for i in range(5)]
     hist = np.bincount((v >> np.uint32(12)).astype(np.int64), minlength=16)
     assert hist.min() > 0.9 * (1 << 12) and hist.max() < 1.1 * (1 << 12)
@@ -275,11 +273,11 @@ def test_integer_update_tracks_float_math():
     rng = np.random.default_rng(7)
     rows, cols, eta, gamma = 256, 256, 3 * (1 << 16) // 2, 6554
     W = rng.integers(-1, 2, (rows, cols)).astype(np.int8)
-    st = trainops.TrainState(rows, cols, 5)
+    st = IU.TrainState(rows, cols, 5)
     st.acc[:] = rng.integers(-4, 5, (rows, cols))
     A0, W0 = st.acc.astype(np.float64), W.copy()
     G = rng.normal(0, 3000, (rows, cols)).round().astype(np.int64)
-    trainops.apply_update(W, st, G, eta, gamma)
+    IU.apply_update(W, st, G, eta, gamma)
     rms = math.sqrt((G.astype(np.float64) ** 2).mean())
     assert abs(st.rms_q / 256 / rms - 1) < 1e-3
     u = (1 - gamma / 65536) * A0 + eta / 65536 * G / rms

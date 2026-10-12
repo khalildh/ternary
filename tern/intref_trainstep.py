@@ -8,8 +8,8 @@ One training step (docs/integer_trainer.md), every value an integer:
                mlp_subln, SwiGLU, gate/up BitLinears, mlp_norm, o BitLinear, attn_subln, attention,
                RoPE, q/k/v BitLinears, attn_norm -> iembed_bwd       (tern/intref_bwd.py)
     BitLinear  dy (Q24) -> iqerr8 -> matvec_t (weights before the update) -> ierr_rescale = dx
-               dy -> iqerr3 -> outer_acc -> integer trit update (trainops.apply_update, which is
-               trit_update_fused's math: 2-trit accumulator, normalizer, counter-based PRNG)
+               dy -> iqerr3 -> outer_acc -> integer trit update (intref_update.apply_update, the
+               trit update's spec: 2-trit accumulator, normalizer, counter-based PRNG)
     others     integer SR rule tern/intref_params.py (normalizer without lag, global gradient-norm clipping,
                the BitLinear scales as one tensor); or the sign-SGD placeholder tern/intref_signsgd.py
 
@@ -20,7 +20,7 @@ PRNG streams. Every random draw is lowbias32((i + key) mod 2^32), key = prng_key
     error quantizers   seed_err = run_seed + 2^32; ctr = 256 t + 2 j (iqerr3), 256 t + 2 j + 1
                        (iqerr8), j = 7 layer + site (q k v o gate up down = 0..6); needs n_layers <= 18
     embedding update   seed_err, ctr = 256 t + 255
-    trit update        train_state(W, seed) with seed = run_seed + (2 + j) 2^32: the update keys on
+    trit update        TrainState(rows, cols, seed) with seed = run_seed + (2 + j) 2^32: the update keys on
                        (seed, its own step counter), docs/integer_update.md
 so no two quantizer calls of a run share (seed, ctr), and domains differ in the seed's high word.
 
@@ -40,7 +40,7 @@ from . import intref_bwd as B
 from . import intref_params as PR
 from . import intref_signsgd as PU
 from . import intref_train as RT
-from . import trainops as TO
+from . import intref_update as IU
 from .intref import I64
 
 LINEARS = ("q", "k", "v", "o", "gate", "up", "down")
@@ -145,7 +145,7 @@ class Trainer:
         for i in range(self.M.n_layers):
             for jj, k in enumerate(LINEARS):
                 W = self.M[f"layers.{i}.{k}.codes"]
-                self.states[i, k] = TO.TrainState(*W.shape, seed_tensor(hp, 7 * i + jj))
+                self.states[i, k] = IU.TrainState(*W.shape, seed_tensor(hp, 7 * i + jj))
         # integer SR states (tern/intref_params.py): embedding (per-row normalizer), gains, scales;
         # seeds run_seed + (1000 + k) 2^32, k = 0 embedding, 1 + 4 i + g gains, 1 + 4 L final norm,
         # 2 + 4 L + 7 i + j scales
@@ -213,9 +213,9 @@ class Trainer:
             else:
                 qe, m = B.iqerr8(dy, se, ctr + 1)
                 dxl = B.ierr_rescale(B._mm(qe, W), m, int(M[p + ".scale"]))
-            if hp.err_dw == ERR_DW_INT8:  # int8 x int8 weight gradient (outer_acc8), then trit_update
+            if hp.err_dw == ERR_DW_INT8:  # int8 x int8 weight gradient (outer_acc8), then the trit update
                 G = B._mm(B.iqerr8w(dy, a, se, ctr).T, q8)
-            else:  # ternary errors, multiplication-free (outer_acc / trit_update_fused)
+            else:  # ternary errors, multiplication-free (outer_acc, then the trit update)
                 tau, s, _ = B.iqerr3(dy, a, se, ctr)
                 V = s[:, None] * q8
                 if V.size and int(np.abs(V).max()) * N >= 1 << 31:
@@ -225,7 +225,7 @@ class Trainer:
                 st = self.states[i, k]
                 self.cap[i, k] = dict(dy=np.array(dy), q8=np.array(q8), a=np.array(a), G=np.array(G), W=W.copy(),
                                       acc=st.acc.copy(), dx=np.array(dxl))
-            flips += TO.apply_update(W, self.states[i, k], G, eta, gamma)
+            flips += IU.apply_update(W, self.states[i, k], G, eta, gamma)
             if self.cap is not None:
                 st = self.states[i, k]
                 self.cap[i, k].update(W_new=W.copy(), K=st.K, S=st.S, eta=eta, gamma=gamma)

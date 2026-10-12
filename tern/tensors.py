@@ -19,7 +19,7 @@ from .runtime import TernError
 class TritMatrix:
     """rows: list of (p, n) int bitmasks. A matrix shared with a `ptrit` tensor (packed(w), to_trits of a
     whole ptrit matrix: tern/tensor.py) is backed by that tensor's int8 array `arr` instead: the rows are
-    derived from it (recomputed when its bytes change), and writes go to it (trainops.set_dense), so the
+    derived from it (recomputed when its bytes change), and the tensor's writes (the trit update) change it, so the
     tensor and the builtins see one matrix, as the compiled runtime's shared kernel layout does."""
 
     def __init__(self, rows, cols, arr=None):

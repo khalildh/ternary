@@ -90,7 +90,7 @@ class Env:
 TYPE_NAMES = {Trit: "trit", Logic: "logic", int: "int", float: "float", str: "str", list: "list", Function: "fn",
               tensors.TritMatrix: "trits", tensors.IntVector: "ints", tensors.FloatVector: "floats",
               tensors.FloatMatrix: "float matrix", tensors.Record: "record", tvec.TVec: "tvec",
-              trainops.TrainState: "tstate", intops.Int8Matrix: "int8 matrix", ffi.Ptr: "ptr",
+              intops.Int8Matrix: "int8 matrix", ffi.Ptr: "ptr",
               tasks.Channel: "chan", tasks.Task: "task", tasks.Recv: "recv result",
               **{t: t.NAME for t in numbers.TYPES}}
 

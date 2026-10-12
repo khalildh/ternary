@@ -46,7 +46,7 @@ import math
 
 import numpy as np
 
-from .trainops import BETA_SHIFT, M32, lowbias32
+from .intref_update import BETA_SHIFT, M32, lowbias32
 
 ONE = 1 << 16
 MLEV = 4  # momentum levels -4..4 (two balanced trits)

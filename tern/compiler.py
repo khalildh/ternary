@@ -110,7 +110,6 @@ LOGIC = "logic"  # Kleene truth value; same -1 / 0 / +1 register encoding as a t
 TRITS, INTS = "trits", "ints"  # packed trit matrix, int vector (pointers to runtime structs)
 FLOAT, FVEC, FMAT = "float", "floats", "fmatrix"  # f64 (raw bits in a slot), float vector / matrix
 TVEC = "tvec"  # packed (p, n) trit vector: pointer to a tvec_t in tern/rt_tvec.c
-TSTATE = "tstate"  # trit-update training state: pointer to a tstate_t in tern/rt_train.c
 TFLOAT, RATIONAL, DECIMAL = "tfloat", "rational", "decimal"  # pointers to a num_t in tern/rt_numbers.c
 NUMS = (TFLOAT, RATIONAL, DECIMAL)
 NUM_KIND = {TFLOAT: 0, RATIONAL: 1, DECIMAL: 2}  # num_t.kind
@@ -190,7 +189,7 @@ RECORDS = {
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
 STD_POLY = {"str", "format", "shuffle", "abs", "min", "max", "pop"}
-PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, TSTATE, *NUMS)
+PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS)
 # what print / str / format take: the above, and user types, tuples, lists, maps and sets of them
 # (every component printable too: Checker.deep_allow; CodeGen.print_helper)
 PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set", "tensor")
@@ -373,12 +372,10 @@ class Checker(TTY.TensorChecker):
         # backward kernels and the integer trit update (tern/rt_train.c, tern/trainops.py)
         "matvec_batch": ([TRITS, INTS], INTS), "transpose_trits": ([TRITS], TRITS),
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
-        "outer_acc8": ([INTS, INTS, INT], INTS), "train_state": ([TRITS, INT], TSTATE),
-        "trit_update": ([TRITS, TSTATE, INTS, INT, INT], INT),
+        "outer_acc8": ([INTS, INTS, INT], INTS),
         # GPU batches (tern/rt_gpu_batch.m): queue the batch-aware builtins into one command buffer
         "gpu_batch_begin": ([], UNIT), "gpu_batch_end": ([], UNIT),
-        "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
-        "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
+        "trits_ints": ([TRITS], INTS),
         "train_bench": ([INT, INT, INT, INT, INT], INT),
         # data-parallel BitLinear gradients: dX and the reduced G (tern/rt_dp.c, tern/dp.py)
         **{f"bitlinear_grad_dp{g}": (["tensor[ptrit, 2]", "tensor[trit, 2]", "tensor[int64, 1]", "tensor[int8, 2]", INT],

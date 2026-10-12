@@ -1,7 +1,8 @@
 # The integer latent-free trit update (docs/integer_update.md) written with tensor ops: the trits are a
 # `ptrit` tensor (packed in the matmul kernels' layout, LANGUAGE.md §31), updated in place, so the forward
-# and backward products read the new weights with no repacking. Bit-identical to the builtins trit_update /
-# trit_update_fused (tern/rt_train.c, tern/trainops.py): same flips, accumulators, trits and statistics.
+# and backward products read the new weights with no repacking. Bit-identical to the spec, tern/intref_update.py
+# (tests/test_ptrit.py: same flips, accumulators, trits and statistics after every step). The data-parallel step
+# (bitlinear_grad_dp, docs/data_parallel.md) feeds `update` its reduced gradient.
 #
 #   let st = state(W, seed)                       # accumulators (all 0) + normalizer + PRNG seed
 #   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64

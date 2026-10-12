@@ -108,7 +108,7 @@ def _condition(m, *_):
 
 TYPE_PARAM = re.compile(r"^[a-z]\w*$")
 KNOWN_TYPES = {"int", "trit", "logic", "float", "tfloat", "rational", "decimal", "str", "unit", "tvec", "trits",
-               "ints", "floats", "fmatrix", "tstate"}
+               "ints", "floats", "fmatrix"}
 
 
 def _annotation_hint(want, got, tail):

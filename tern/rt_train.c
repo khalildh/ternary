@@ -1,14 +1,13 @@
-// Integer, multiplication-free backward kernels for a BitLinear layer y = W x, and the fused
-// latent-free trit update; linked next to rt.c. Reference semantics: tern/trainops.py
-// (bit-exact; tests/test_train_kernels.py checks it). Integer update math: docs/integer_update.md.
+// Integer, multiplication-free backward kernels for a BitLinear layer y = W x; linked next to rt.c.
+// Reference semantics: tern/trainops.py (bit-exact; tests/test_train_kernels.py checks it). The trit
+// update itself is tern code (examples/trit_update.tern, docs/integer_update.md); the data-parallel
+// step (tern/rt_dp.c) runs these kernels per worker through the hooks at the end.
 //
 //   matvec_batch(W, X)  Y[t] = W X[t] for T tokens, forward table-lookup kernel per token
 //   transpose_trits(W)  W^T as a new trits value (the "transposed copy" route to dx = W^T e)
 //   matvec_t(W, E)      dx[t] = W^T e[t], walking W's forward layout transposed (no copy)
 //   outer_acc(E, s, X)  dW = sum_t s_t e_t (x) x_t, E ternary (T x out): table lookups over tokens
 //   outer_acc8(E, X)    dW = sum_t e_t (x) x_t, E int8 (T x out): SDOT, i.e. WITH multiplies
-//   trit_update(W, S, G, eta, gamma)              update from a materialized gradient
-//   trit_update_fused(W, S, E, s, X, eta, gamma)  outer_acc tiles fed straight to the update
 //
 // outer_acc formulation: for an input column c, dW[:, c] = E^T (out x T, ternary) . v_c with
 // v_c[t] = s_t x_t[c]. E^T is packed like a forward weight matrix (3 tokens per index byte,
@@ -658,22 +657,7 @@ ints_t *rt_outer_acc8(const ints_t *E, const ints_t *X, int64_t out) {
     return y;
 }
 
-// ---------------------------------------------------------------- the integer trit update
-
-typedef unsigned __int128 u128;
-
-typedef struct {
-    int64_t rows, cols, t, flips;  // shape, steps taken, total flips
-    int64_t rms_q, K, S;           // normalizer of the last step: rms (Q8), multiplier, shift
-    uint64_t seed, c;              // PRNG seed; bias weight (EMA of 2^32)
-    uint64_t r2_lo, r2_hi;         // running mean square, Q8, EMA (u128)
-    int8_t *acc;                   // levels -4..4, layout [block][col][64]
-} tstate_t;
-
-#define LEVEL_ONE 65536  // Q16 level units
-#define THRESH (2 * LEVEL_ONE)
-#define LMAX 4
-#define BETA_SHIFT 7  // beta = 1 - 2^-7
+// ---------------------------------------------------------------- benchmark harness
 
 static inline uint32_t lowbias32(uint32_t x) {
     x ^= x >> 16;
@@ -684,346 +668,13 @@ static inline uint32_t lowbias32(uint32_t x) {
     return x;
 }
 
-static inline int32_t sat32(int64_t v) { return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v; }
-
-tstate_t *rt_train_state(const trits_t *w, int64_t seed) {
-    tstate_t *s = rt_alloc(sizeof *s);
-    s->rows = w->rows, s->cols = w->cols, s->seed = (uint64_t)seed;
-    s->acc = rt_alloc_atomic_zeroed((size_t)(w->blocks * 64 * w->cols ? w->blocks * 64 * w->cols : 1));
-    return s;
-}
-
-static u128 r2_get(const tstate_t *s) { return (u128)s->r2_hi << 64 | s->r2_lo; }
-
-static void ema_update(tstate_t *s, u128 sumsq) {
-    u128 msq = (sumsq << 8) / (u128)(s->rows * s->cols);
-    u128 r2 = r2_get(s);
-    r2 = r2 - (r2 >> BETA_SHIFT) + (msq >> BETA_SHIFT);
-    s->r2_lo = (uint64_t)r2, s->r2_hi = (uint64_t)(r2 >> 64);
-    s->c = s->c - (s->c >> BETA_SHIFT) + (((uint64_t)1 << 32) >> BETA_SHIFT);
-}
-
-static uint64_t isqrt128(u128 n) {  // floor(sqrt(n)), n < 2^126
-    u128 r = 0, bit = (u128)1 << 124;
-    while (bit > n) bit >>= 2;
-    while (bit) {
-        if (n >= r + bit) n -= r + bit, r = (r >> 1) + bit;
-        else r >>= 1;
-        bit >>= 2;
-    }
-    return (uint64_t)r;
-}
-
-typedef struct { int64_t K, S; uint32_t key; int32_t decay[2 * LMAX + 1]; } upd_t;
-
-static void upd_params(tstate_t *s, int64_t eta, int64_t gamma, upd_t *u) {
-    if (eta < 0 || eta >= (int64_t)1 << 31) rt_error("trit_update: eta must be in [0, 2^31)");
-    if (gamma < 0 || gamma > LEVEL_ONE) rt_error("trit_update: gamma must be in [0, 65536]");
-    u128 rhat = s->c ? (r2_get(s) << 32) / s->c : 0;
-    int64_t rms = (int64_t)isqrt128(rhat << 8);
-    int64_t K = 0, S = 0;
-    if (rms && eta)
-        for (S = 62; S >= 0; S--) {
-            u128 k = ((u128)eta << (S + 8)) / (u128)rms;
-            if (k < ((u128)1 << 31)) { K = (int64_t)k; break; }
-        }
-    if (S < 0) S = 0;
-    s->rms_q = rms, s->K = K, s->S = S;
-    u->K = K, u->S = S;
-    u->key = lowbias32((uint32_t)s->seed ^ lowbias32((uint32_t)s->t)) ^ (uint32_t)(s->seed >> 32);
-    for (int a = -LMAX; a <= LMAX; a++) u->decay[a + LMAX] = a * (LEVEL_ONE - (int32_t)gamma);
-}
-
-// Update the n valid rows of column c in row block b, given their gradients g[0..n).
-static int64_t update_col(tstate_t *st, trits_t *w, const upd_t *u, int64_t b, int64_t c, const int32_t *g,
-                          int n) {
-    uint8_t *wb = w->idx + (b * w->groups + c / 3) * 64;
-    int k = (int)(c % 3), p3 = POW3[k];
-    int8_t *a = st->acc + (b * w->cols + c) * 64;
-    uint32_t i0 = (uint32_t)(b * 64 * w->cols + c), di = (uint32_t)w->cols;
-    int64_t flips = 0;
-    for (int r = 0; r < n; r++) {
-        int32_t uu = sat32((int64_t)u->decay[a[r] + LMAX] + sat32(((int64_t)g[r] * u->K) >> u->S));
-        int t = DIG[wb[r]][k], d = (uu > THRESH) - (uu < -THRESH), nt = t - d;
-        nt = nt > 1 ? 1 : nt < -1 ? -1 : nt;
-        if (nt != t) wb[r] = (uint8_t)(wb[r] + (nt - t) * p3), uu = 0, flips++;
-        int32_t rnd = (int32_t)(lowbias32(i0 + (uint32_t)r * di + u->key) >> 16);
-        int32_t lvl = (uu >> 16) + (((uu & 0xFFFF) + rnd) >> 16);  // floor((u + rnd) / 2^16)
-        a[r] = (int8_t)(lvl > LMAX ? LMAX : lvl < -LMAX ? -LMAX : lvl);
-    }
-    return flips;
-}
-
-// The same for a full block (64 rows), 16 rows at a time with NEON; bit-identical to update_col.
-static int64_t update_col64(tstate_t *st, trits_t *w, const upd_t *u, int64_t b, int64_t c, const int32_t *g) {
-    uint8_t *wb = w->idx + (b * w->groups + c / 3) * 64;
-    int k = (int)(c % 3);
-    int8_t *a = st->acc + (b * w->cols + c) * 64;
-    const uint8x16x2_t dtab = vld1q_u8_x2(DIGT[k]);
-    const int32x2_t K = vdup_n_s32((int32_t)u->K);
-    const int64x2_t S = vdupq_n_s64(-u->S);
-    const int32x4_t D = vdupq_n_s32(u->decay[LMAX + 1]), TH = vdupq_n_s32(THRESH), NTH = vdupq_n_s32(-THRESH);
-    const int32x4_t LO = vdupq_n_s32(-LMAX), HI = vdupq_n_s32(LMAX), M16 = vdupq_n_s32(0xFFFF);
-    const uint32_t di = (uint32_t)w->cols;
-    uint32x4_t idx = vaddq_u32(vmulq_n_u32((uint32x4_t){0, 1, 2, 3}, di),
-                               vdupq_n_u32((uint32_t)(b * 64 * w->cols + c) + u->key));
-    const uint32x4_t step = vdupq_n_u32(4 * di);
-    int64_t flips = 0;
-    for (int s = 0; s < 4; s++) {
-        int8x16_t A = vld1q_s8(a + 16 * s);
-        int16x8_t A16[2] = {vmovl_s8(vget_low_s8(A)), vmovl_high_s8(A)};
-        int32x4_t U[4];
-        for (int q = 0; q < 4; q++) {
-            int32x4_t G = vld1q_s32(g + 16 * s + 4 * q);
-            int64x2_t lo = vshlq_s64(vmull_s32(vget_low_s32(G), K), S), hi = vshlq_s64(vmull_high_s32(G, vcombine_s32(K, K)), S);
-            int32x4_t delta = vqmovn_high_s64(vqmovn_s64(lo), hi);
-            int32x4_t A32 = q % 2 ? vmovl_high_s16(A16[q / 2]) : vmovl_s16(vget_low_s16(A16[q / 2]));
-            U[q] = vqaddq_s32(vmulq_s32(A32, D), delta);  // decay[A] = A * (2^16 - gamma)
-        }
-        // d = [u > TH] - [u < -TH] as int8 (masks are -1)
-        int16x8_t d16[2];
-        for (int h = 0; h < 2; h++) {
-            int32x4_t d0 = vsubq_s32(vreinterpretq_s32_u32(vcltq_s32(U[2 * h], NTH)), vreinterpretq_s32_u32(vcgtq_s32(U[2 * h], TH)));
-            int32x4_t d1 = vsubq_s32(vreinterpretq_s32_u32(vcltq_s32(U[2 * h + 1], NTH)),
-                                     vreinterpretq_s32_u32(vcgtq_s32(U[2 * h + 1], TH)));
-            d16[h] = vmovn_high_s32(vmovn_s32(d0), d1);
-        }
-        int8x16_t d = vmovn_high_s16(vmovn_s16(d16[0]), d16[1]);
-        uint8x16_t wv = vld1q_u8(wb + 16 * s);
-        int8x16_t t = vreinterpretq_s8_u8(vqtbl2q_u8(dtab, wv));
-        int8x16_t nt = vmaxq_s8(vminq_s8(vsubq_s8(t, d), vdupq_n_s8(1)), vdupq_n_s8(-1));
-        int8x16_t dt = vsubq_s8(nt, t);  // -1, 0, 1
-        int8x16_t step3 = k == 0 ? dt : k == 1 ? vaddq_s8(dt, vshlq_n_s8(dt, 1)) : vaddq_s8(dt, vshlq_n_s8(dt, 3));
-        vst1q_u8(wb + 16 * s, vreinterpretq_u8_s8(vaddq_s8(vreinterpretq_s8_u8(wv), step3)));
-        uint8x16_t moved = vmvnq_u8(vceqq_s8(nt, t));
-        flips += vaddvq_u8(vandq_u8(moved, vdupq_n_u8(1)));
-        int16x8_t m16[2] = {vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(moved))), vreinterpretq_s16_u16(vmovl_high_u8(moved))};
-        int32x4_t L[4];
-        for (int q = 0; q < 4; q++) {
-            uint32x4_t keep = vceqq_s32(q % 2 ? vmovl_high_s16(m16[q / 2]) : vmovl_s16(vget_low_s16(m16[q / 2])), vdupq_n_s32(0));
-            int32x4_t uu = vandq_s32(U[q], vreinterpretq_s32_u32(keep));
-            uint32x4_t x = idx;  // lowbias32(i + key)
-            x = veorq_u32(x, vshrq_n_u32(x, 16));
-            x = vmulq_n_u32(x, 0x7feb352dU);
-            x = veorq_u32(x, vshrq_n_u32(x, 15));
-            x = vmulq_n_u32(x, 0x846ca68bU);
-            x = veorq_u32(x, vshrq_n_u32(x, 16));
-            idx = vaddq_u32(idx, step);
-            int32x4_t rnd = vreinterpretq_s32_u32(vshrq_n_u32(x, 16));
-            int32x4_t lvl = vaddq_s32(vshrq_n_s32(uu, 16), vshrq_n_s32(vaddq_s32(vandq_s32(uu, M16), rnd), 16));
-            L[q] = vmaxq_s32(vminq_s32(lvl, HI), LO);
-        }
-        int16x8_t l16a = vmovn_high_s32(vmovn_s32(L[0]), L[1]), l16b = vmovn_high_s32(vmovn_s32(L[2]), L[3]);
-        vst1q_s8(a + 16 * s, vmovn_high_s16(vmovn_s16(l16a), l16b));
-    }
-    return flips;
-}
-
-static void check_state(const tstate_t *s, const trits_t *w, const char *what) {
-    if (s->rows != w->rows || s->cols != w->cols)
-        FAIL("%s: state for %lldx%lld, weights %lldx%lld", what, (long long)s->rows, (long long)s->cols,
-             (long long)w->rows, (long long)w->cols);
-}
-
-// Parallel update: items are ranges of whole column groups (3 columns share each index byte,
-// so a group is never split between threads), at most UPD_PARTS of them, sized from the
-// shape only. Statistics are exact integer sums (u128 sums of squares, flip counts) kept per
-// item and added in item order: no saturation anywhere, so the result is the single-thread
-// one for any thread count. The PRNG is a hash of (seed, step, weight index): order-free.
-#define UPD_PARTS 64
-
-static u128 sumsq64(const int32_t *g, int n) {  // exact sum of squares (each < 2^62)
-    uint64x2_t hi = vdupq_n_u64(0), lo = vdupq_n_u64(0);
-    const uint64x2_t m32 = vdupq_n_u64(0xFFFFFFFF);
-    int r = 0;
-    for (; r + 4 <= n; r += 4) {  // split squares into 32-bit halves: lane sums stay < 2^38
-        int32x4_t v = vld1q_s32(g + r);
-        uint64x2_t a = vreinterpretq_u64_s64(vmull_s32(vget_low_s32(v), vget_low_s32(v)));
-        uint64x2_t b = vreinterpretq_u64_s64(vmull_high_s32(v, v));
-        hi = vaddq_u64(hi, vaddq_u64(vshrq_n_u64(a, 32), vshrq_n_u64(b, 32)));
-        lo = vaddq_u64(lo, vaddq_u64(vandq_u64(a, m32), vandq_u64(b, m32)));
-    }
-    u128 tot = ((u128)vaddvq_u64(hi) << 32) + vaddvq_u64(lo);
-    for (; r < n; r++) tot += (uint64_t)((int64_t)g[r] * g[r]);
-    return tot;
-}
-
-typedef struct {
-    trits_t *w;
-    tstate_t *st;
-    const upd_t *u;
-    const ints_t *G;    // trit_update: the materialized gradient (row-major)
-    const outer_t *o;   // fused: tiles computed on the fly
-    int64_t per;        // columns per item (a multiple of 3), or G elements per item (stats)
-    u128 *sumsq;        // per item
-    int64_t *flips;     // per item
-    int64_t *bad;       // per item (trit_update stats: gradient outside int32)
-} upd_job;
-
-static void tu_stats(void *p, int64_t i) {  // trit_update: range check + sum of squares of G
-    const upd_job *j = p;
-    int64_t i0 = i * j->per, i1 = i0 + j->per < j->G->len ? i0 + j->per : j->G->len, bad = 0;
-    u128 s = 0;
-    for (int64_t k = i0; k < i1; k++) {
-        int64_t v = j->G->v[k];
-        bad |= v < INT32_MIN || v > INT32_MAX;
-        s += (uint64_t)(v * v);
-    }
-    j->sumsq[i] = s, j->bad[i] = bad;
-}
-
-static void tu_item(void *p, int64_t i) {
-    const upd_job *j = p;
-    trits_t *w = j->w;
-    int64_t c1 = (i + 1) * j->per < w->cols ? (i + 1) * j->per : w->cols, flips = 0;
-    int32_t g[64];
-    for (int64_t c = i * j->per; c < c1; c++)
-        for (int64_t b = 0; b < w->blocks; b++) {
-            int n = (int)(w->rows - b * 64 < 64 ? w->rows - b * 64 : 64);
-            for (int r = 0; r < n; r++) g[r] = (int32_t)j->G->v[(b * 64 + r) * w->cols + c];
-            flips += n == 64 ? update_col64(j->st, w, j->u, b, c, g) : update_col(j->st, w, j->u, b, c, g, n);
-        }
-    j->flips[i] = flips;
-}
-
-static int64_t upd_cols_per(int64_t cols) { return 3 * rt_kernel_part((cols + 2) / 3, 1, UPD_PARTS); }
-
-int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    init_dig();
-    check_state(st, w, "trit_update");
-    if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
-                                          (long long)(w->rows * w->cols));
-    u128 part[UPD_PARTS];
-    int64_t flip[UPD_PARTS], bad[UPD_PARTS];
-    upd_job j = {w, st, NULL, G, NULL, rt_kernel_part(G->len, 1, UPD_PARTS), part, flip, bad};
-    int64_t n = G->len ? (G->len + j.per - 1) / j.per : 0;
-    rt_kernel_par(n, G->len / 2, &j, tu_stats);
-    u128 sumsq = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (bad[i]) rt_error("trit_update: gradient must fit int32");
-        sumsq += part[i];
-    }
-    st->t++;
-    if (st->t == 1) ema_update(st, sumsq);
-    upd_t u;
-    upd_params(st, eta, gamma, &u);
-    j.u = &u, j.per = upd_cols_per(w->cols);
-    n = (w->cols + j.per - 1) / j.per;
-    rt_kernel_par(n, w->rows * w->cols * 2, &j, tu_item);
-    int64_t flips = 0;
-    for (int64_t i = 0; i < n; i++) flips += flip[i];
-    if (st->t >= 2) ema_update(st, sumsq);
-    st->flips += flips;
-    return flips;
-}
-
-// The fused step: outer_acc tiles (64 rows of one column) go straight into the update.
-static void fu_stats(void *p, int64_t i) {  // first step: sum of squares only
-    const upd_job *j = p;
-    const outer_t *o = j->o;
-    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
-    int32_t g[64];
-    u128 s = 0;
-    int64_t c1 = (i + 1) * j->per < o->in ? (i + 1) * j->per : o->in;
-    for (int64_t c = i * j->per; c < c1; c++) {
-        outer_tables(o, c, tab);
-        for (int64_t b = 0; b < o->blocks; b++) {
-            outer_tile(o, tab, b, g);
-            s += sumsq64(g, (int)(o->out - b * 64 < 64 ? o->out - b * 64 : 64));
-        }
-    }
-    free(tab);
-    j->sumsq[i] = s;
-}
-
-static void fu_item(void *p, int64_t i) {
-    const upd_job *j = p;
-    const outer_t *o = j->o;
-    int8_t *tab = xmalloc((size_t)(o->groups * 32 * o->D));
-    int32_t g[64];
-    u128 s = 0;
-    int64_t flips = 0, c1 = (i + 1) * j->per < o->in ? (i + 1) * j->per : o->in;
-    for (int64_t c = i * j->per; c < c1; c++) {
-        outer_tables(o, c, tab);
-        for (int64_t b = 0; b < o->blocks; b++) {
-            outer_tile(o, tab, b, g);
-            int n = (int)(o->out - b * 64 < 64 ? o->out - b * 64 : 64);
-            s += sumsq64(g, n);
-            flips += n == 64 ? update_col64(j->st, j->w, j->u, b, c, g) : update_col(j->st, j->w, j->u, b, c, g, n);
-        }
-    }
-    free(tab);
-    j->sumsq[i] = s, j->flips[i] = flips;
-}
-
-static int64_t fused_raw(trits_t *w, tstate_t *st, const outer_t *o, int64_t eta, int64_t gamma) {
-    u128 part[UPD_PARTS];
-    int64_t flip[UPD_PARTS];
-    upd_job j = {w, st, NULL, NULL, o, upd_cols_per(o->in), part, flip, NULL};
-    int64_t n = (o->in + j.per - 1) / j.per, work = o->in * OA_NS(o);
-    st->t++;
-    if (st->t == 1) {  // no running estimate yet: one stats-only pass
-        rt_kernel_par(n, work, &j, fu_stats);
-        u128 sumsq = 0;
-        for (int64_t i = 0; i < n; i++) sumsq += part[i];
-        ema_update(st, sumsq);
-    }
-    upd_t u;
-    upd_params(st, eta, gamma, &u);
-    j.u = &u;
-    rt_kernel_par(n, work + o->in * o->out * 2, &j, fu_item);
-    u128 sumsq = 0;
-    int64_t flips = 0;
-    for (int64_t i = 0; i < n; i++) sumsq += part[i], flips += flip[i];
-    if (st->t >= 2) ema_update(st, sumsq);
-    st->flips += flips;
-    return flips;
-}
-
-int64_t rt_trit_update_fused(trits_t *w, tstate_t *st, const trits_t *E, const ints_t *s, const ints_t *X,
-                             int64_t eta, int64_t gamma) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    init_dig();
-    check_state(st, w, "trit_update_fused");
-    if (E->cols != w->rows)
-        FAIL("trit_update_fused: errors have %lld outputs, weights %lld rows", (long long)E->cols, (long long)w->rows);
-    outer_t o;
-    outer_from_args(&o, E, s, X, w->cols, "trit_update_fused");
-    int64_t flips = fused_raw(w, st, &o, eta, gamma);
-    outer_free(&o);
-    return flips;
-}
-
-ints_t *rt_acc_ints(const tstate_t *s) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    ints_t *y = ints_new(s->rows * s->cols);
-    for (int64_t r = 0; r < s->rows; r++)
-        for (int64_t c = 0; c < s->cols; c++) y->v[r * s->cols + c] = s->acc[((r / 64) * s->cols + c) * 64 + r % 64];
-    return y;
-}
-
-ints_t *rt_train_stats(const tstate_t *s) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
-    ints_t *y = ints_new(5);
-    y->v[0] = s->t, y->v[1] = s->flips, y->v[2] = s->rms_q, y->v[3] = s->K, y->v[4] = s->S;
-    return y;
-}
-
-void rt_print_tstate(const tstate_t *s) {
-    printf("<tstate %lldx%lld step %lld>", (long long)s->rows, (long long)s->cols, (long long)s->t);
-}
-
-// ---------------------------------------------------------------- benchmark harness
-
 static int64_t now_ns(void) { return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // train_bench(op, out, in, T, iters): best of iters batches (>= 1 ms each), ns per call of the raw kernel on random data (inputs
 // prepared once, outside the timing; outputs left in the kernel's own format).
 // op: 0 forward matvec_batch (W out x in, T tokens), 1 dx via transposed copy (matvec_batch on
 // W^T), 2 dx via matvec_t (walk), 3 outer_acc (ternary E, int8 x, unit scale), 4 outer_acc
-// with int16 s*x (4 digits), 5 outer_acc8 (SDOT), 6 fused update (ternary E), 7 unfused:
-// outer_acc + materialized trit_update. Includes per-call table building, not packing.
+// with int16 s*x (4 digits), 5 outer_acc8 (SDOT). Includes per-call table building, not packing.
 int64_t rt_train_bench(int64_t op, int64_t out, int64_t in, int64_t T, int64_t iters) {
     init_dig();
     uint32_t seed = 12345;
@@ -1040,13 +691,10 @@ int64_t rt_train_bench(int64_t op, int64_t out, int64_t in, int64_t T, int64_t i
     int64_t *y = xmalloc(sizeof(int64_t) * (size_t)(T * (out > in ? out : in) + 64));
     outer_t o = {0};
     outer8_t p8 = {0};
-    tstate_t *st = NULL;
     int32_t *dwt = NULL;
-    ints_t *G = NULL;
     if (op >= 3 && op != 5) outer_prepare(&o, et, s, x, T, out, in, "train_bench");
     if (op == 5) outer8_prepare(&p8, e, x, T, out, in);
     if (op >= 3) dwt = xcalloc(sizeof(int32_t) * (size_t)((o.blocks + 1) * 64 * in + p8.out4 * p8.in4));
-    if (op >= 6) st = rt_train_state(w, 1), G = ints_new(out * in);
     int64_t best = INT64_MAX, reps = 1;
     for (int64_t it = -1; it < iters; it++) {  // it = -1: warm-up, sizes batches to >= 1 ms
         int64_t t0 = now_ns();
@@ -1056,15 +704,6 @@ int64_t rt_train_bench(int64_t op, int64_t out, int64_t in, int64_t T, int64_t i
             case 2: matvec_t_raw(w, e, T, y); break;
             case 3: case 4: outer_raw(&o, dwt); break;
             case 5: outer8_raw(p8.at, p8.bt, p8.out4, p8.in4, p8.Tp, dwt); break;
-            case 6: fused_raw(w, st, &o, 1 << 14, 200); break;
-            case 7: {
-                outer_raw(&o, dwt);
-                int64_t R = o.blocks * 64;
-                for (int64_t r = 0; r < out; r++)
-                    for (int64_t c = 0; c < in; c++) G->v[r * in + c] = dwt[c * R + r];
-                rt_trit_update(w, st, G, 1 << 14, 200);
-                break;
-            }
             default: rt_error("train_bench: unknown op");
         }
         int64_t dt = now_ns() - t0;
@@ -1079,7 +718,7 @@ int64_t rt_train_bench(int64_t op, int64_t out, int64_t in, int64_t T, int64_t i
 }
 
 // ---------------------------------------------------------------- hooks for tern/rt_dp.c
-// Data parallelism (bitlinear_backward_dp) runs these from worker threads: each is
+// Data parallelism (bitlinear_grad_dp) runs these from worker threads: each is
 // single-threaded, allocates only with malloc (never the collector) and never fails (the
 // caller validates everything first). Call rt_train_dp_init() on the calling thread before
 // starting workers (lazy tables).
@@ -1088,8 +727,6 @@ void rt_train_dp_init(void) {
     init_dig();
     build_luts(NULL, 0, NULL);
 }
-
-int8_t *rt_train_dense(const trits_t *w) { return trits_dense(w); }  // malloc'd rows x cols
 
 void rt_train_matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t *dx) { matvec_t_raw(w, e8, T, dx); }
 
@@ -1110,28 +747,4 @@ void rt_train_outer_cols(const void *op, int64_t c0, int64_t c1, int32_t *dwt) {
         for (int64_t b = 0; b < o->blocks; b++) outer_tile(o, tab, b, dwt + (c - c0) * o->blocks * 64 + b * 64);
     }
     free(tab);
-}
-
-_Static_assert(sizeof(upd_t) <= 128, "rt_dp.c reserves 128 bytes for upd_t");
-int64_t rt_train_step_begin(tstate_t *st) { return ++st->t; }
-void rt_train_ema(tstate_t *st, u128 sumsq) { ema_update(st, sumsq); }
-void rt_train_params(tstate_t *st, int64_t eta, int64_t gamma, void *u) { upd_params(st, eta, gamma, u); }
-void rt_train_step_end(tstate_t *st, u128 sumsq, int64_t flips) {
-    if (st->t >= 2) ema_update(st, sumsq);
-    st->flips += flips;
-}
-u128 rt_train_sumsq(const int32_t *g, int64_t rows) {  // exact sum of squares of one gradient column
-    u128 s = 0;
-    for (int64_t b = 0; b * 64 < rows; b++) s += sumsq64(g + b * 64, (int)(rows - b * 64 < 64 ? rows - b * 64 : 64));
-    return s;
-}
-// update column c (all row blocks) from its gradient g[R]; returns flips. Columns 3k..3k+2
-// share index bytes: concurrent callers must own whole groups of 3 columns.
-int64_t rt_train_update_col(trits_t *w, tstate_t *st, const void *u, int64_t c, const int32_t *g) {
-    int64_t flips = 0;
-    for (int64_t b = 0; b < w->blocks; b++) {
-        int n = (int)(w->rows - b * 64 < 64 ? w->rows - b * 64 : 64);
-        flips += n == 64 ? update_col64(st, w, u, b, c, g + b * 64) : update_col(st, w, u, b, c, g + b * 64, n);
-    }
-    return flips;
 }

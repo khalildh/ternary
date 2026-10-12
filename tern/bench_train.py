@@ -20,8 +20,7 @@ from .compiler import build
 
 OPS = {0: "forward W x (matvec_batch)", 1: "dx: W^T copy + fwd kernel", 2: "dx: matvec_t (walk)",
        3: "dW: outer_acc, ternary e, int8 x", 4: "dW: outer_acc, int16 s*x (4 digits)",
-       5: "dW: outer_acc8 int8 e (SDOT, multiplies)", 6: "fused outer_acc + update",
-       7: "unfused outer_acc + trit_update"}
+       5: "dW: outer_acc8 int8 e (SDOT, multiplies)"}  # (the trit update is tern code: tern/bench_dp.py)
 SHAPES = [(768, 768), (2048, 768), (768, 2048)]  # (out, in)
 TOKENS = [1, 16, 512]
 

@@ -253,7 +253,7 @@ def test_saturated_gradients_feed_the_quantizers_compiled(tmp_path):
 
 
 def test_prng_key_matches_trit_update():
-    from tern.trainops import lowbias32 as lb
+    from tern.intref_update import lowbias32 as lb
 
     seed, t = 0x123456789ABCDEF0, 77
     assert B.prng_key(seed, t) == lb((seed & B.M32) ^ lb(t)) ^ (seed >> 32)

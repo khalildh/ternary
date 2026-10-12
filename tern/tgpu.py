@@ -88,7 +88,7 @@ def _counted(f, *args):
 
 
 def _weights(L):
-    """The BitLinear's trits as a dense int8 matrix (cached until a trit update changes them: trainops.set_dense)."""
+    """The BitLinear's trits as a dense int8 matrix (a ptrit tensor's array when shared with one, else cached)."""
     w = L.fields.get("w") if isinstance(L, Record) else None
     if not isinstance(w, TritMatrix):
         raise TernError("tgpu: expected an integer BitLinear (load_imodel)")

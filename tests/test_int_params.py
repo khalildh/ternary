@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from tern import intref_params as R
-from tern import trainops
+from tern import intref_update as IU
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
@@ -29,7 +29,7 @@ def scalar_lion(P, m, G, K, S, L, key, lrwd=0, b1=58982, b2=64881, base=0):
         z = max(-(1 << 31), min((1 << 31) - 1, (g * K) >> S))
         c = b1 * mm * 65536 + (65536 - b1) * z
         vm = b2 * mm * 65536 + (65536 - b2) * z
-        h = trainops.lowbias32((base + j + key) & 0xFFFFFFFF)
+        h = IU.lowbias32((base + j + key) & 0xFFFFFFFF)
         outm.append(max(-4, min(4, (vm + ((h >> 17) << 17)) >> 32)))
         d = (c > 0) - (c < 0)
         v = (p << 16) - d * L - ((p * lrwd) >> 16)
@@ -41,14 +41,14 @@ def test_normalizer_matches_trit_rule():
     rng = np.random.default_rng(0)
     G = rng.integers(-(1 << 20), 1 << 20, size=(8, 16))
     st = R.ParamState(np.zeros((8, 16)), seed=5, f=16)
-    ts = trainops.TrainState(8, 16, 5)
+    ts = IU.TrainState(8, 16, 5)
     W = np.zeros((8, 16), np.int8)
     for k in range(3):
         g = G * (k + 1)
-        trainops.apply_update(W, ts, g, 1 << 17, 0)
+        IU.apply_update(W, ts, g, 1 << 17, 0)
         R.update(st, g, LR)
         assert (st.norm.r2[0], st.norm.c) == (ts.r2, ts.c)
-    assert R.step_key(st.seed, 3) == trainops.upd_params(ts, 1, 0)[2]
+    assert R.step_key(st.seed, 3) == IU.upd_params(ts, 1, 0)[2]
 
 
 @pytest.mark.parametrize("rule", ["lion", "sr"])
@@ -74,7 +74,7 @@ def test_fixed_point_matches_scalar_transcription(rule):
             eP = []
             for j, (p, g) in enumerate(zip(P, G.tolist())):
                 z = max(-(1 << 31), min((1 << 31) - 1, (g * K) >> S))
-                h = trainops.lowbias32((j + key) & 0xFFFFFFFF)
+                h = IU.lowbias32((j + key) & 0xFFFFFFFF)
                 eP.append(((p << 16) - ((z * LR) >> 16) + (h & 0xFFFF)) >> 16)
         assert st.P.tolist() == eP
 

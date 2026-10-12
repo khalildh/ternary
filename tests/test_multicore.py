@@ -1,8 +1,8 @@
 """Multicore kernels (rt_kernel_par in tern/rt.c): every kernel gives bit-identical results for
 any TERN_THREADS. Each program runs with TERN_THREADS=1 (the single-threaded path) and with
-2, 3, 4, 8 threads and TERN_PAR_MIN=0 (parallelize even tiny calls); every output (results,
-trits, accumulators, update statistics, flip counts) must be byte-identical, and the
-single-threaded run must match numpy."""
+2, 3, 4, 8 threads and TERN_PAR_MIN=0 (parallelize even tiny calls); every output must be
+byte-identical, and the single-threaded run must match numpy. (The trit update, tern code on
+tensors, is checked at TERN_THREADS 1 and 8 by tests/test_ptrit.py.)"""
 
 import os
 import platform
@@ -21,7 +21,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 THREADS = [2, 3, 4, 8]
-ETA, GAMMA = 1 << 16, 6554
 
 
 def run(exe, threads, par_min=None):
@@ -87,7 +86,6 @@ def test_train_kernels(rows, cols, T, tmp_path):
     x1 = x[:1].copy()
     for k, v in dict(w=w, x=x, e=e, ei=ei, s=s, s16=s16, xv=x1).items():
         np.save(d / f"{k}.npy", v)
-    steps = 3
     lines = [f'let W = load_trits("{d}/w.npy")', f'let X = load_ints("{d}/x.npy")',
              f'let E = load_trits("{d}/e.npy")', f'let s = load_ints("{d}/s.npy")',
              f'let s16 = load_ints("{d}/s16.npy")', f'let Ei = load_ints("{d}/ei.npy")',
@@ -98,23 +96,8 @@ def test_train_kernels(rows, cols, T, tmp_path):
              'save_ints("{o}/dxc.npy", matvec_batch(transpose_trits(W), Ei))',
              'save_ints("{o}/dw.npy", outer_acc(E, s, X))',
              'save_ints("{o}/dw16.npy", outer_acc(E, s16, X))',
-             f'save_ints("{{o}}/dw8.npy", outer_acc8(Ei, X, {rows}))',
-             f'let W1 = load_trits("{d}/w.npy")', 'let S1 = train_state(W1, 987654321987)',
-             f'let W2 = load_trits("{d}/w.npy")', 'let S2 = train_state(W2, 987654321987)']
-    for k in range(steps):
-        Tk = int(rng.integers(1, T + 1))
-        np.save(d / f"e{k}.npy", rng.integers(-1, 2, (Tk, rows)).astype(np.int8))
-        np.save(d / f"s{k}.npy", rng.integers(-200, 201, Tk).astype(np.int64) if k == 1 else np.ones(Tk, np.int64))
-        np.save(d / f"x{k}.npy", rng.integers(-128, 128, (Tk, cols)).astype(np.int8))
-        lines += [f'let E{k} = load_trits("{d}/e{k}.npy")', f'let s{k} = load_ints("{d}/s{k}.npy")',
-                  f'let X{k} = load_ints("{d}/x{k}.npy")',
-                  f'print(trit_update(W1, S1, outer_acc(E{k}, s{k}, X{k}), {ETA}, {GAMMA}))',
-                  f'print(trit_update_fused(W2, S2, E{k}, s{k}, X{k}, {ETA}, {GAMMA}))']
-        for i in "12":
-            lines += [f'save_ints("{{o}}/w{i}_{k}.npy", trits_ints(W{i}))',
-                      f'save_ints("{{o}}/a{i}_{k}.npy", acc_ints(S{i}))',
-                      f'save_ints("{{o}}/st{i}_{k}.npy", train_stats(S{i}))']
-    o, out = check_threads("\n".join(lines) + "\n", tmp_path)
+             f'save_ints("{{o}}/dw8.npy", outer_acc8(Ei, X, {rows}))']
+    o, _ = check_threads("\n".join(lines) + "\n", tmp_path)
     ld = lambda n: np.load(o / f"{n}.npy").tolist()
     w64, x64, ei64 = w.astype(np.int64), x.astype(np.int64), ei.astype(np.int64)
     assert ld("mv") == (w64 @ x64[0]).tolist()
@@ -123,13 +106,9 @@ def test_train_kernels(rows, cols, T, tmp_path):
     assert ld("dw") == (e.T.astype(np.int64) @ x64).reshape(-1).tolist()
     assert ld("dw16") == (e.T.astype(np.int64) @ (s16[:, None] * x64)).reshape(-1).tolist()
     assert ld("dw8") == (ei64.T @ x64).reshape(-1).tolist()
-    for k in range(steps):  # fused == unfused (independently checked in test_train_kernels.py)
-        assert ld(f"w1_{k}") == ld(f"w2_{k}") and ld(f"a1_{k}") == ld(f"a2_{k}") and ld(f"st1_{k}") == ld(f"st2_{k}")
-    flips = out.split()
-    assert flips[0::2] == flips[1::2]
 
 
-def test_large_update_and_matvec(tmp_path):
+def test_large_kernels(tmp_path):
     """Shapes big enough that the default threshold parallelizes (768 x 768 class)."""
     rng = np.random.default_rng(5)
     rows, cols, T = 770, 767, 33
@@ -148,15 +127,7 @@ let s = load_ints("{d}/s.npy")
 save_ints("{{o}}/mv.npy", matvec(W, load_ints("{d}/xv.npy")))
 save_ints("{{o}}/fwd.npy", matvec_batch(W, X))
 save_ints("{{o}}/dx.npy", matvec_t(W, load_ints("{d}/ei.npy")))
-let S = train_state(W, 42)
-let k = 0
-while k < 3 {{
-    print(trit_update_fused(W, S, E, s, X, {ETA}, {GAMMA}))
-    k = k + 1
-}}
-save_ints("{{o}}/w.npy", trits_ints(W))
-save_ints("{{o}}/a.npy", acc_ints(S))
-save_ints("{{o}}/st.npy", train_stats(S))
+save_ints("{{o}}/dw.npy", outer_acc(E, s, X))
 """
     check_threads(src, tmp_path)
 

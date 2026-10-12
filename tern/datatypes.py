@@ -18,7 +18,7 @@ from . import parser as P
 from .runtime import Logic, TernError, Trit, show
 
 # ground type names usable in annotations (the compiler's names for them)
-GROUND = {"int", "float", "str", "trit", "logic", "unit", "tvec", "ints", "trits", "floats", "fmatrix", "tstate",
+GROUND = {"int", "float", "str", "trit", "logic", "unit", "tvec", "ints", "trits", "floats", "fmatrix",
           "tfloat", "rational", "decimal"}
 # built-in type constructors with one type argument: list[T], chan[T], task[T], set[T] (and map[K, V])
 CONTAINERS = ("list", "chan", "task", "set")

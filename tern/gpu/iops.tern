@@ -389,7 +389,7 @@ gpu kernel dot_final(P: buf[int64], dst: buf[int64], n: uint64, k: uint64, shift
     }
 }
 
-# ---- the integer trit update (tern/rt_train.c rt_trit_update, update_col)
+# ---- the integer trit update (examples/trit_update.tern step, docs/integer_update.md)
 
 # tu_part: per threadgroup the u128 sum of squares of G (P: 2 ulongs each), flag bit 1 for a value
 # outside int32; tu_final: one threadgroup, the sum into the slot's words 4..7
@@ -449,7 +449,8 @@ gpu kernel tu_final(P: buf[uint64], st: buf[uint32], n: uint64, k: uint64, shift
 }
 
 # one thread per (row, group of 3 columns sharing an index byte); flips into the slot's word 2
-# (the accumulators in the builtin state's block-column order, or with rowmajor != 0 row-major: examples/trit_update.tern)
+# (the accumulators row-major, rowmajor != 0: examples/trit_update.tern; rowmajor = 0, the block-column order of the
+# deleted C builtin state, is unused)
 gpu kernel tu_update(W: buf[uint8], ACC: buf[int8], G: buf[int64], rows: uint32, cols: uint32, groups: uint32,
                      ngroups: uint32, K: int64, S: int64, key: uint32, decay: int32, rowmajor: uint32, pad: uint32,
                      st: buf[atomic_uint32])
