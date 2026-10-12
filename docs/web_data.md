@@ -30,6 +30,8 @@ uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --voca
   path/tokenizer.json` (to compare corpora on one vocabulary). 32768 tokens by default. The embedding is
   `vocab × dim`, so for very small models `--vocab-size 16384` keeps it from dominating the parameter count.
 - `data/fineweb-edu/meta.json` records the shards and token counts.
+- Cost, measured: 300M training tokens (6 shards) took 2.4 min with 1.1 GB peak memory, and writes 577 MB of
+  tokens plus 675 MB of cached shards; one shard is ~55M tokens at 32768 tokens of vocabulary.
 
 ## Training on a corpus
 
