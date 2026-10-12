@@ -107,6 +107,7 @@ class Spawn(Node):
 @dataclass
 class Block(Node):
     stmts: list
+    fused: bool = False  # `fused { ... }`: an expression whose elementwise tensor work runs as one pass
 
 
 @dataclass
@@ -364,6 +365,7 @@ class Parser:
         self.toks = tokenize(src, file)
         self.i = 0
         self.depth = 0  # block nesting; imports only at depth 0
+        self.head = False  # parsing an if / while / for / match header: `fused {` there is a name and a block
 
     # -- helpers
     @property
@@ -608,7 +610,7 @@ class Parser:
             return self.if_statement()
         if self.at("keyword", "while"):
             self.advance()
-            return While(t.pos, self.expression(), self.block())
+            return While(t.pos, self.head_expression(), self.block())
         if t.kind == "name" and self.toks[self.i + 1].kind == "op" and self.toks[self.i + 1].value == "=":
             self.i += 2
             return Assign(t.pos, t.value, self.expression())
@@ -667,11 +669,11 @@ class Parser:
         else:
             var = self.advance().value  # a name, or _
         self.advance()  # in
-        lo = self.expression()
+        lo = self.head_expression()
         hi = None
         if self.at_op(".."):
             self.advance()
-            hi = self.expression()
+            hi = self.head_expression()
         if not self.at_op("{"):
             raise TernError(f"expected '{{' after the for header, got {self.tok.value!r}", self.tok.pos)
         body = self.block()
@@ -858,9 +860,17 @@ class Parser:
             self.expect("op", ")")
         return Import(t.pos, path, None, names)
 
+    def head_expression(self):
+        """An expression followed by a `{` block (an if / while / for / match header)."""
+        old, self.head = self.head, True
+        try:
+            return self.expression()
+        finally:
+            self.head = old
+
     def if_statement(self):
         pos = self.expect("keyword", "if").pos
-        cond, then, orelse = self.expression(), self.block(), None
+        cond, then, orelse = self.head_expression(), self.block(), None
         if self.at("keyword", "else"):
             self.advance()
             orelse = self.if_statement() if self.at("keyword", "if") else self.block()
@@ -940,6 +950,9 @@ class Parser:
             return LogicLit(t.pos, LOGIC_WORDS[t.value])
         if t.kind == "name" and self.at_reduce():
             return self.par_reduce()
+        if (t.kind == "name" and t.value == "fused" and not self.head and self.toks[self.i + 1].kind == "op"
+                and self.toks[self.i + 1].value == "{"):
+            return self.fused_block()
         if t.kind == "name" and self.at_record_lit():
             return self.record_lit()
         if t.kind == "name":
@@ -947,23 +960,11 @@ class Parser:
             return Name(t.pos, t.value)
         if self.at_op("("):
             self.advance()
-            if self.at_op(")"):  # `()`: the unit value
-                self.advance()
-                return Literal(t.pos, None)
-            e = self.expression()
-            if self.at_op(","):  # a tuple (a, b, ...), trailing comma allowed
-                items = [e]
-                while self.at_op(",") and not self.peek_op(1, ")"):
-                    self.advance()
-                    items.append(self.expression())
-                if self.at_op(","):
-                    self.advance()
-                if len(items) < 2:
-                    raise TernError("a tuple needs at least two items: write (a, b), or (a) for grouping", t.pos)
-                self.expect("op", ")")
-                return TupleLit(t.pos, items)
-            self.expect("op", ")")
-            return e
+            old, self.head = self.head, False
+            try:
+                return self.paren(t)
+            finally:
+                self.head = old
         if self.at_op("["):
             self.advance()
             return ListLit(t.pos, self.items("]"))
@@ -971,9 +972,49 @@ class Parser:
             return self.match()
         raise TernError(f"unexpected {t.value if t.value is not None else t.kind!r}", t.pos)
 
+    def fused_block(self):
+        """`fused { let ...; assign(dst, v); value }` (LANGUAGE.md §31): a block expression of `let`s, `assign`
+        calls and a final value, whose elementwise tensor work the compiler runs as one pass."""
+        self.advance()  # fused
+        old, self.head = self.head, False
+        try:
+            b = self.block()
+        finally:
+            self.head = old
+        for i, s in enumerate(b.stmts):
+            if isinstance(s, Let) or (isinstance(s, Call) and isinstance(s.func, Name) and s.func.name == "assign"):
+                continue
+            if i == len(b.stmts) - 1 and not isinstance(s, (Assign, SetIndex, LetPat, If, While, For, Return, Break,
+                                                             Continue, Func, ParFor, Import)):
+                continue
+            raise TernError("a fused block holds `let name = ...`, `assign(dst, value)` calls and a final value",
+                            s.pos)
+        b.fused = True
+        return b
+
+    def paren(self, t):
+        """After `(`: unit, a parenthesized expression or a tuple."""
+        if self.at_op(")"):  # `()`: the unit value
+            self.advance()
+            return Literal(t.pos, None)
+        e = self.expression()
+        if self.at_op(","):  # a tuple (a, b, ...), trailing comma allowed
+            items = [e]
+            while self.at_op(",") and not self.peek_op(1, ")"):
+                self.advance()
+                items.append(self.expression())
+            if self.at_op(","):
+                self.advance()
+            if len(items) < 2:
+                raise TernError("a tuple needs at least two items: write (a, b), or (a) for grouping", t.pos)
+            self.expect("op", ")")
+            return TupleLit(t.pos, items)
+        self.expect("op", ")")
+        return e
+
     def match(self):
         pos = self.advance().pos
-        subject = self.expression()
+        subject = self.head_expression()
         self.expect("op", "{")
         arms = []
         self.skip_inline_newlines()

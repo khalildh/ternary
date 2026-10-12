@@ -1,5 +1,5 @@
 # Fused, tiled causal attention of the integer trainer on the Apple GPU: the forward `iattend_seq`
-# (tern/rt_int_train.c att_head) and the backward `iattn_bwd` (tern/rt_int_bwd.c attn_head), bit-identical
+# (tern/intref_train.py (the spec; the C builtin is retired) att_head) and the backward `iattn_bwd` (tern/intref_bwd.py (the spec) attn_head), bit-identical
 # to the CPU: tern/metal/iattn.metal written as tern gpu kernels (docs/LANGUAGE.md §32). Compiled to
 # tern/metal/iattn_tern.metal by `uv run python -m tern.gpuk_msl tern/gpu/iattn.tern -o
 # tern/metal/iattn_tern.metal`; tern/rt_metal.m uses these kernels in place of the hand-written ones

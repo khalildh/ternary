@@ -1046,12 +1046,9 @@ records with fields. Grouped; the linked docs give signatures, formats and error
 | BitLinear products | `matvec(W, x)` (multiplication-free), `matmul(W, X)` / `matmul_t(W, E)` for T vectors back to back; `matmul_cpu`, `matmul_gpu`, `matmul_t_cpu`, `matmul_t_gpu` force a device | `tern/README.md` "Batched products" |
 | float forward | `load_model` (`.embed .norm .n_heads .layers`, layer `.q .k ...` as `{w, scale}`), `row`, `fmatvec`, `rmsnorm`, `quantize` (→ `{ints, scale}`), `rescale`, `rope`, `attend`, `silu`, `argmax`, `save_floats`; `floats` support elementwise `+ - * /` | `examples/forward.tern` |
 | integer decode | `load_imodel`, `iembed`, `inorm`, `irescale`, `irope`, `iattend`, `isilu`, `imul`, `iadd`, `ihead`, `iargmax`, `save_int_rows` | `docs/integer_spec.md` |
-| batched training forward + tape | `iembed_seq`, `inorm_seq` (→ `{q, a, rms}`), `ibitlinear_seq`, `irope_seq`, `iattend_seq` (→ `{out, mx, sum}`), `iattn_probs`, `ihead_seq`, `iloss_seq` (→ `{loss, lmx, lsum, dlogits}`), `ihead_loss` (the two fused), `save_ragged` | `docs/integer_training.md` |
-| fused BitLinear (trainer) | `ibitlinear_res(L, h, x)` = `iadd(x, ibitlinear_seq(L, h))`; `ibitlinear_glu(Lg, Lu, h, table, s)` → `{a: gate, b: up, c: imul(isilu(gate, table), up, s)}`; `ibitlinear_bwd(L, dy, h, seed, ctr, dw, prev)` → `{a: dx, b: dW}` (`iqerr8` → `matvec_t` → `ierr_rescale` [+ `prev`], and with `dw` ≠ 0 `iqerr8w` → `outer_acc8`); same results as those ops, one GPU call each | `docs/gpu_training.md` |
-| fused GPU primitives on tensors (tensor trainer) | `tgpu_bitlinear(L, q, a)` (int16), `tgpu_bitlinear_res(L, q, a, x)` (int32), `tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)` → `{gate, up, g}`, `tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)` → `{dx, dw, sat}`, `tgpu_attend(q, k, v, T, H)` → `{out, mx, sum}`, `tgpu_attn_bwd(q, k, v, dO, T, H)` → `{dq, dk, dv, sat}`, `tgpu_head_loss(E, ES, q, a, tgt)` → `{loss, lmx, lsum, dlogits}`, `tgpu_head_bwd(E, ES, q, a, dl)` → `{dh, de, sat}`: the fused builtins' GPU kernels on tensors (q: int8 values as int64); the result, or **not done** (its first tensor has 0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take; interpreted: unless `TERN_DEVICE=gpu`), then the caller computes it with tensor ops | `examples/int_tensor.tern`, tern/README.md "Tensors" |
-| integer backward | `ice_bwd`, `ihead_bwd`, `iembed_bwd`, `inorm_bwd`, `isilu_bwd`, `imul_bwd`, `irope_bwd`, `iattn_bwd` (gradients as `{a, b, c}`), `iaddc`, `isat_count`, `iqerr8`, `ierr_rescale`, `iqerr3` (→ `{e, s, scale}`) | `docs/integer_backward.md` |
+| GPU primitives on tensors (the trainer) | `tgpu_bitlinear(L, q, a)` (int16), `tgpu_bitlinear_res(L, q, a, x)` (int32), `tgpu_bitlinear_glu(Lg, Lu, q, a, table, s)` → `{gate, up, g}`, `tgpu_bitlinear_bwd(L, dy, q, a, seed, ctr, dw, prev)` → `{dx, dw, sat}`, `tgpu_attend(q, k, v, T, H)` → `{out, mx, sum}`, `tgpu_attn_bwd(q, k, v, dO, T, H)` → `{dq, dk, dv, sat}`, `tgpu_head_loss(E, ES, q, a, tgt)` → `{loss, lmx, lsum, dlogits}`, `tgpu_head_bwd(E, ES, q, a, dl)` → `{dh, de, sat}`; only inside a GPU batch: `tgpu_norm(x, g)` → `{q, a, rms, q64}`, `tgpu_norm_bwd(x, g, dy)` → `{dx, dg}`, `tgpu_rope(x, tab, T, H)`, `tgpu_rope_bwd(dy, tab, T, H)`, `tgpu_addc(a, b)`, `tgpu_glu_bwd(gate, up, dy, silu, dsilu, fa, fb)` → `{dgate, dup}`, `tgpu_idot(dst, k, a, b, s)` / `tgpu_idot16` (`dst[k]`; 1 when queued), `tgpu_sat32(x)`, `tgpu_trit_update(W, acc, G, P, D, k)` (examples/trit_update.tern `queue`): the trainer's Metal kernels on tensors (q: int8 values as int64); the result, or **not done** (its first tensor has 0 rows: on the CPU, below the size where the GPU wins, shapes or values the kernels don't take; interpreted: unless `TERN_DEVICE=gpu`), then the caller computes it with tensor ops | `examples/int_tensor.tern`, `docs/gpu_training.md` |
 | BitLinear backward + trit update | `matvec_batch`, `transpose_trits`, `matvec_t`, `outer_acc`, `outer_acc8`, `train_state(W, seed)`, `trit_update`, `trit_update_fused` (mutate W, return flips), `trit_update_into(W, S, G, eta, gamma, cnt, k)` (`trit_update`, flips added to `cnt[k]`), `acc_ints`, `train_stats`, `train_bench` | `docs/integer_update.md` |
-| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the trainer's builtins between them are queued into shared GPU command buffers (below) | `docs/gpu_training.md` "Batches" |
+| GPU batches | `gpu_batch_begin()`, `gpu_batch_end()`: the `tgpu_*` calls (and `trit_update_into`) between them are queued into shared GPU command buffers (below); `isat_count()`: the saturations their kernels counted | `docs/gpu_training.md` "Batches" |
 | non-ternary parameters | `pstate`, `param_update` (integer optimizer state and update for embeddings, gains, scales) | `docs/integer_params.md` |
 | data-parallel step | `bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)` → dX (= `matvec_t` before + `trit_update_fused`, bit-identical for any worker count), `bitlinear_backward_dp_gpu` (GPU as one more worker) | `docs/data_parallel.md` |
 
@@ -1078,33 +1075,33 @@ let y = matvec(W, x)
 print(y[0], y[1], len(matmul(W, x)), matvec_t(W, y)[2])   # expect: -2 12 2 14
 ```
 
-Float-free trainer (`docs/integer_trainer.md`, `examples/train_int.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iqerr8w`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `isat_shr`, `iembed_get`, `iembed_put`, `iset_scale`, `idot_into(dst, k, a, b, shift)` (`dst[k] = idot(a, b, shift)`); integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`). With `TERN_DEVICE=gpu` (or `auto`: only products large enough to win) `ibitlinear_seq`, `matvec_t`, `outer_acc8`, `ihead_seq` and `ihead_bwd` run their products on the GPU, bit-identical (`docs/gpu_training.md`).
+Float-free trainer (`docs/integer_trainer.md`, `examples/int_tensor_trainer.tern`): `load_u16(path, start, count)`, `u16_len(path)`, `idot`, `iupd_embed`, `iupd_gain`, `iupd_scale`, `save_imodel(path, M)`, `iembed_get`, `iembed_put`, `iset_scale`, `save_ragged(path, rows)`; integer non-ternary parameter rule: `pstate`, `param_update` (`docs/integer_params.md`). With `TERN_DEVICE=gpu` (or `auto`: only products large enough to win) `matvec_t` and `outer_acc8` run their products on the GPU, bit-identical (`docs/gpu_training.md`); the trainer's forward and backward are tensor ops (`examples/int_tensor.tern`) with the `tgpu_*` entry points above.
 
 **GPU batches.** With `TERN_DEVICE=gpu` or `auto`, `gpu_batch_begin()` … `gpu_batch_end()` queues
-the batch-aware builtins (the integer trainer's step: `inorm_seq`, `ibitlinear_seq` and the fused
-BitLinear builtins, `irope_seq`, `iattend_seq`, `iadd`, `isilu`, `imul`, `ihead_loss`, `ihead_bwd`,
-`inorm_bwd`, `imul_bwd`, `isilu_bwd`, `iaddc`, `iattn_bwd`, `irope_bwd`, `matvec_t`, `outer_acc8`,
-`idot_into`, `trit_update_into`) into shared GPU command buffers and waits only when a value is
-needed: at `gpu_batch_end`, in any other builtin (`isat_count`, `idot`, `param_update`, …), or at an
-error. Results are the same integers as without a batch; with `TERN_DEVICE=cpu`, in the interpreter
-and on other threads the pair does nothing. Inside a batch, **don't read or write the elements of a
-queued builtin's result (or of an array a queued builtin reads or writes) until `gpu_batch_end`**:
-compiled code reads memory directly and would see it before the GPU wrote it (pass the results on
-to other builtins instead; `len` is fine). A range error of a queued builtin is reported at the
-next wait with the CPU's message and position, before any later error; output printed in between
-stays printed. Batches nest (the outermost `gpu_batch_end` waits).
+the `tgpu_*` calls (the tensor trainer's step, `examples/int_tensor.tern`; also `trit_update_into`,
+`matvec_t` and `outer_acc8`) into shared GPU command buffers and returns their results at once; the
+GPU runs them while the program goes on, and the program waits only when a value is needed: at
+`gpu_batch_end`, in a tensor op that reads elements queued work writes or that writes elements (a
+correct but slow way out of the batch; other tensor ops run on the CPU meanwhile), in another builtin
+(`isat_count`, `idot`, …), or at an error. Results are the same
+integers as without a batch; with `TERN_DEVICE=cpu`, in the interpreter and on other threads the pair
+does nothing (and the batch-only entries are "not done"). Inside a batch, **don't index a queued
+result or the ints a queued call writes until `gpu_batch_end`**: compiled element access reads memory
+directly and would see it before the GPU wrote it (`len`, `shape` and passing results on are fine).
+Saturations counted by queued kernels are added to `isat_count()`. A value a queued kernel cannot
+take (a rescale multiplier beyond 2^44, ...) is a runtime error at the next wait, at its call's
+position; output printed in between stays printed. Batches nest (the outermost `gpu_batch_end` waits).
 
 ```tern
-let a = ints_zeros(4)
-let b = ints_zeros(4)
-a[0] = 2147483000
-b[0] = 1000
+let a = cast(tensor([[2147483000, 5], [7, -3]], "int64"), "int32")
+let b = cast(tensor([[1000, 6], [0, 0]], "int64"), "int32")
 let d = ints_zeros(1)
 gpu_batch_begin()
-let c = iaddc(a, b)                   # queued (with TERN_DEVICE=gpu / auto)
-idot_into(d, 0, c, c, 0)
-gpu_batch_end()                       # c and d are written now
-print(c[0], d[0], isat_count())       # expect: 2147483647 4611686014132420609 1
+let c = tgpu_addc(a, b)                # queued with TERN_DEVICE=gpu / auto, else "not done" (0 rows)
+let done = tgpu_idot(d, 0, a, b, 0)    # d[0], when queued
+gpu_batch_end()                        # c and d are written now
+if len(c) == 0 { c = cast(clamp(cast(a, "int64") + cast(b, "int64"), -2147483647, 2147483647), "int32") }
+print(c[0][0], c[0][1], len(c), done == 1 | d[0] == 0)   # expect: 2147483647 11 2 true
 ```
 
 ## 20. User-defined types, tuples and pattern matching
@@ -2166,9 +2163,12 @@ with `cast(t, "ptrit")` (rank 1 or 2; values saturate to trits), `zeros` / `tens
 dtype `"ptrit"`, or `packed(w)`, the ptrit tensor that **shares** the storage of `w: trits` (a `load_imodel`
 weight matrix: writes through either are seen by both); `to_trits(p)` of a whole ptrit matrix is likewise its
 own storage. Indexing, slices and `transpose` are views; `p[i][j] = v`, row assignment and `assign` write
-in place. Every other operation reads a ptrit operand as a `trit` tensor (a decoded copy) and gives trit
-results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them.
-`examples/trit_update.tern` (the integer trit update on ptrit weights) and `examples/imodel_tensor.tern`
+in place. Every other operation reads a ptrit operand as a `trit` tensor and gives trit
+results (`p + p` is `tensor[trit, 2]`: `cast` back to pack); ptrit and trit mix freely in them. Compiled, a fused
+elementwise chain or `fused` block (below) reads a ptrit operand's digits straight from the packed bytes (no
+decoded copy) and an `assign` into a ptrit view in it writes them back in place; a single operation outside a
+chain decodes a copy. `examples/trit_update.tern` (the integer trit update on ptrit weights: one pass over the
+weights per step) and `examples/imodel_tensor.tern`
 (the integer model as tensors, loaded and saved in tern) use it.
 
 ```tern
@@ -2346,8 +2346,76 @@ Comparisons, `where`, `isqrt`, `bitlen` and `iexp` fuse too (`where(gt(x, 0), x,
 the GPU except `isqrt`). A `tsum` / `tmax` / `tmin` of an elementwise expression folds each row as
 the fused pass computes it, so the elementwise result is never stored: `tsum(iexp(l - m))`,
 `tmax(abs(v))`, `tsum(gt(abs(v), c))` (a count) cost one read of their inputs. The fold order is the
-unfused one (one thread per row, in index order), so the bits are the same. Fused expressions do
-not cross function calls or `let`s: write a chain you want fused as one expression.
+unfused one (float sums: one thread per row, in index order; integer sums, max and min are exact in any
+order), so the bits are the same. Values that provably fit 32 bits (from the dtypes, the scalars and each op's
+range) are computed in 32-bit lanes, twice as many per instruction, with the same results: keep tensors in
+the narrowest dtype that holds them. Fused expressions do
+not cross function calls or `let`s: write a chain you want fused as one expression, or several in a `fused`
+block (below).
+
+`rand32(...)` fuses as an input that is never stored: each element is computed from its index as the pass
+runs (`rshr(rand32([r, c], seed, t), 16) + x` reads only x), with the same bits as the tensor it would have made,
+on the CPU and the GPU.
+
+On the CPU an integer fused program made of `+ - *`, `min` / `max` / `clamp`, comparisons, `where`, `abs`, `sign`,
+`rot`, `rshr` / `shl`, `floordiv` by a constant power of two and integer casts is also compiled to **native code**
+(a C loop over 4 lanes, built with the program: `tern/fzk.py`): every op of an element in registers, inputs read
+where they are, outputs written where they go, reductions folded in the loop: several times faster than the
+generic pass for long programs, the same results (`TERN_FZK=0` at run time uses the generic pass, to compare).
+Ranges are tracked per value, so write constants as literals (`clamp(x, -4, 4)`, `floordiv(r, 65536)`): a literal
+bound or shift lets the values after it be computed in 32 bits. **ptrit** operands are read and written in place
+inside fused passes and blocks: a leaf decodes each trit from its byte as the pass runs, and `assign(p, ...)` to
+a ptrit view re-encodes the trits into the packed bytes (three per byte; a pass that stores into a ptrit matrix
+gives each work item whole rows, so no two threads touch one byte, and is single-threaded per byte for views whose
+iteration rows are matrix columns: a transposed view's store runs op by op).
+
+**Several results from one pass: `fused { ... }`.** A `fused` block is an expression made of `let`s,
+`assign(dst, value)` calls and a final value (a tuple for several results). It means exactly what the same
+statements mean in order in a block of their own (the interpreter runs them so; the names are local to it);
+compiled, all of its elementwise tensor work is **one pass** over the elements, however many lets share
+intermediate values (each computed once), with these results:
+
+- an elementwise expression in the final value (or a `let` name): a new tensor;
+- `assign(dst, value)`: the value written into `dst` in place (any view, e.g. `transpose(y)`), as the pass
+  computes it;
+- `tsum` / `tmax` / `tmin` of an elementwise expression in the final value: a reduction over the last axis
+  computed on the side, as above (`tsum(cast(x, "int128"))` too); an outer reduction (`tsum(tsum(..))`) runs
+  after the pass on the small result.
+
+The results must have one shape (a reduction: its argument's), else, and on any error, the block runs op by op
+with errors at their operator. Reductions are exact and fixed in order whatever `TERN_THREADS`: integer sums,
+max and min are combined from fixed pieces of the rows, float sums keep the left fold of each row. Anything else
+in the block (a call, `@`, `shape(u)`) is computed before the pass from the values it needs; an `assign` into
+what the block reads is in the pass only when it is the same view, read before the assign. With
+`TERN_DEVICE=gpu` / `auto` a block of integer results (and integer reductions) is one Metal kernel. The trit update
+writes its accumulators and trits and counts the flips this way:
+
+```tern
+let acc = tensor([[3, -2, 0], [1, 4, -4]], "int8")
+let w = tensor([[1, 0, -1], [0, 1, 1]], "trit")
+let g = tensor([[90000, -5000, 200000], [-150000, 30000, 0]], "int64")
+let (nacc, flips, sumsq) = fused {
+    let u = cast(acc, "int64") * 32768 + g             # shared: computed once per element
+    let nt = w - (gt(u, 131072) - lt(u, -131072))
+    let moved = ne(nt, w)                               # the old trits: read before the assign
+    assign(w, nt)                                       # in place (w is read above as the same view)
+    (cast(clamp(rshr(where(moved, 0, u), 16), -4, 4), "int8"), tsum(tsum(cast(moved, "int64"))),
+     tsum(cast(g * g, "int128")))
+}
+print(nacc, flips, sumsq)
+# expect: <tensor int8 [2, 3]: [[0, -1, 3], [-2, 0, -2]]> 2 <tensor int128 [2]: [48125000000, 23400000000]>
+print(w)
+# expect: <tensor trit [2, 3]: [[0, 0, -1], [0, 0, 1]]>
+let (r, m) = fused { let x = rand32([4], 7, 1); (rshr(x, 28), tmax(x)) }
+print(r, m == tmax(rand32([4], 7, 1)))
+# expect: <tensor int64 [4]: [2, 14, 5, 9]> true
+```
+
+```tern error
+let r = fused { print(1)
+    2 }
+# error: a fused block holds
+```
 
 Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no concatenation (write into a view of a `zeros` result instead),
 no tensors in `parallel for` bodies or across tasks.

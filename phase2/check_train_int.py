@@ -1,9 +1,7 @@
 """Float-free training of the integer ternary transformer: checks and runs (docs/integer_trainer.md).
 
-    # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int.tern
-    uv run python -m phase2.check_train_int exact --steps 3
-    # the same for the trainer written with tensors (examples/train_int_tensor.tern)
-    uv run python -m phase2.check_train_int exact --steps 3 --prog tensor
+    # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int_tensor.tern
+    uv run python -m phase2.check_train_int exact --steps 3 [--devices cpu,gpu,auto] [--threads 1,4]
     # learning run of the compiled trainer (smoke preset on TinyStories), val loss at intervals
     uv run python -m phase2.check_train_int train --preset smoke --steps 2000 --name int-smoke
     # a phase2/max_model.py family size on the GPU, with the peak memory (docs/equal_memory.md, "Approximate tern run")
@@ -35,12 +33,11 @@ sys.path.insert(0, str(ROOT))
 from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
-from tern.intops_train import load_ragged  # noqa: E402
+from tern.intops_step import load_ragged  # noqa: E402
 
 DATA = ROOT / "data"
 RUNS = ROOT / "runs"
-PROG = ROOT / "examples" / "train_int.tern"
-PROGS = {"builtin": PROG, "tensor": ROOT / "examples" / "train_int_tensor.tern"}  # same arguments and output
+PROG = ROOT / "examples" / "train_int_tensor.tern"  # the trainer (tensor ops, examples/int_tensor_trainer.tern)
 
 
 def prepare(out, m, hp):
@@ -88,7 +85,7 @@ def build(exe, prog=PROG):
 
 
 def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG, rusage=None):
-    """Run examples/train_int.tern (or prog, e.g. PROGS["tensor"]; mode "interp" or "compiled"); returns its stdout.
+    """Run the trainer (or another program with its arguments; mode "interp" or "compiled"); returns its stdout.
     With rusage (a dict), the run goes through /usr/bin/time -l and rusage gets its maximum resident set size
     (max_rss_bytes) and peak memory footprint (peak_footprint_bytes)."""
     args = tern_args(out, train, valid)
@@ -167,7 +164,7 @@ def cmd_exact(a):
     ref_log, _, ref_st = run_reference(out, m, hp, train, valid)
     print(f"reference: {time.time() - t0:.1f} s")
     ok = True
-    prog = PROGS[a.prog]
+    prog = PROG
     for mode in a.modes.split(","):
         envs = [None]
         if mode == "compiled" and a.threads:
@@ -232,8 +229,8 @@ def cmd_train(a):
     (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
     env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
     load0, t0, rusage = os.getloadavg(), time.time(), {}
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, prog=PROGS[a.prog],
-                   env=env, rusage=rusage)
+    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, env=env,
+                   rusage=rusage)
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
     n_params = sum(int(np.asarray(v).size) for k, v in m.items()  # as tern/intref_init.py counts
@@ -385,9 +382,6 @@ def main():
         q.add_argument("--seed", type=int, default=0)
         q.add_argument("--name", required=True)
     t = sub.choices["train"]
-    for q in (e, t):
-        q.add_argument("--prog", default="builtin", choices=PROGS,
-                       help="the trainer: builtin (train_int.tern) or tensor (train_int_tensor.tern)")
     t.add_argument("--lr-embed", type=int, default=S.HP.lr_embed)
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)

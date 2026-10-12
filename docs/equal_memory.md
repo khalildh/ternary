@@ -341,7 +341,8 @@ evaluation also stays within the budget.
 
 **Exploratory, not part of the pre-registered experiment.** This section uses one seed and an
 approximate time budget, and the methods differ in the ways listed below. It asks one question: how
-does tern's float-free trainer (`examples/train_int.tern`, the builtin trainer, main's default;
+does tern's float-free trainer (`examples/train_int.tern`, the builtin trainer, main's default then; now
+retired for `examples/train_int_tensor.tern`, which computes the same integers;
 docs/integer_trainer.md) compare with the MLX `lf-fused` prototype and the baselines at the
 0.5 GB sizes? The trainer ran compiled, on the GPU with `TERN_DEVICE=auto` (docs/gpu_training.md,
 bit-identical to the CPU).

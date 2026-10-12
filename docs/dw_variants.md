@@ -86,7 +86,7 @@ ternary variant it ranges from 7% to 22%. Raw logs: `runs/dw/<variant>/log.jsonl
   inconclusive band. Halving the tokens made the ternary g noisier without changing the flip
   rate.
 
-## Recommendation for the tern integer trainer (`examples/train_int.tern`)
+## Recommendation for the tern integer trainer (then `examples/train_int.tern`; now `examples/train_int_tensor.tern`)
 
 - **Do not port anything yet on this evidence.**
 - **Ternary codes for dW** are the most interesting lead, and the integer trainer already has

@@ -1,15 +1,16 @@
 # Integer trainer ops written in tern as `gpu parallel for` loops / reductions (compiled to Metal
-# by tern/msl.py), bit-identical to the C builtins of tern/rt_int_bwd.c (docs/gpu_training.md):
+# by tern/msl.py) on ints, bit-identical to the trainer's tensor ops (examples/int_tensor.tern; the spec
+# is tern/intref_bwd.py), docs/gpu_training.md:
 #
-#   qerr8(e, T, seed, ctr)      -> (q, m)          iqerr8: int8 stochastic rounding per token
-#   addc(a, b)                  -> (y, saturations) iaddc: sat32(a + b)
-#   mul_bwd(a, b, dy, fa, fb)   -> (da, db, saturations)  imul_bwd
-#   err_rescale(acc, m, ws)     -> (y, saturations) ierr_rescale
+#   qerr8(e, T, seed, ctr)      -> (q, m)          int8 stochastic rounding per token
+#   addc(a, b)                  -> (y, saturations) sat32(a + b), symmetric
+#   mul_bwd(a, b, dy, fa, fb)   -> (da, db, saturations)
+#   err_rescale(acc, m, ws)     -> (y, saturations)
+#   qerr8w, silu, silu_bwd, norm_bwd, attn_bwd (below)
 #
 # The counter-based PRNG (lowbias32, prng_key) is tern too, with the binary bit builtins
-# (bit_and / bit_xor / bit_shl / bit_shr). The C versions also add their saturations to
-# isat_count(); these return the count instead. Inputs are assumed in range (the C versions
-# check |e| < 2^31 etc.); see examples/bench_gpu_ops.tern for the comparison against C.
+# (bit_and / bit_xor / bit_shl / bit_shr). The saturation counts are returned. Inputs are assumed in
+# range (|e| < 2^31 etc.); see examples/bench_gpu_ops.tern for the comparison against the tensor ops.
 
 # floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
 fn fdiv(a, b) {
@@ -25,7 +26,7 @@ fn mul32(x, c) {
     return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
 }
 
-# lowbias32 (C. Wellons) on uint32, as tern/rt_int_bwd.c
+# lowbias32 (C. Wellons) on uint32, as tern/intref_bwd.py
 fn lowbias32(x) {
     let y = bit_xor(x, bit_shr(x, 16))
     y = mul32(y, 2146121005)
@@ -117,7 +118,7 @@ fn bitlen(a) {
     return k
 }
 
-# iqerr8w: u = e a (per-token unit a folded in), shifted to 30 bits, int8 stochastic rounding
+# qerr8w: u = e a (per-token unit a folded in), shifted to 30 bits, int8 stochastic rounding
 # against the global max
 fn qerr8w(e, a, seed, ctr) {
     let n = fdiv(len(e), len(a))
@@ -148,7 +149,7 @@ fn silu_bwd(x, dy, table) {
     return (y, ns)
 }
 
-# floor(sqrt(a)), Newton from above (as rt_int_bwd.c isqrt64), 0 <= a < 2^62
+# floor(sqrt(a)), Newton from above (as tern/intref.py isqrt), 0 <= a < 2^62
 fn isqrt(a) {
     if a <= 0 { return 0 }
     let x = bit_shl(1, fdiv(bitlen(a) + 1, 2))
@@ -163,7 +164,7 @@ fn isqrt(a) {
 # signed division rounding half away from zero (b > 0)
 fn rdivs(a, b) { return int(sign(a)) * fdiv(abs(a) + bit_shr(b, 1), b) }
 
-# RMSNorm backward, one row t of n (rt_int_bwd.c rt_inorm_bwd), in per-row stages so every stage
+# RMSNorm backward, one row t of n (tern/intref_bwd.py inorm_bwd), in per-row stages so every stage
 # is one GPU thread per row; xhat and g dy are recomputed from the row's scalars.
 fn nb_shift(x, t, n) {
     let mx = 0
@@ -239,10 +240,10 @@ fn norm_bwd(x, g, dy) {
 }
 
 # ------------------------------------------------------------------ causal attention backward
-# iattn_bwd (rt_int_bwd.c attn_head) as data-parallel stages over the B H T T probability matrix:
+# attn_bwd (tern/intref_bwd.py iattn_bwd) as data-parallel stages over the B H T T probability matrix:
 # one GPU thread per (sequence, head, t, u) score, per (sequence, head, t) row, or per output.
 
-# exp(d / 2^16) in Q30 for d <= 0 (rt_int_bwd.c iexp)
+# exp(d / 2^16) in Q30 for d <= 0 (tern/intref.py iexp)
 fn iexp(d) {
     let z = fdiv(0 - d, 45426)
     let r = d + z * 45426

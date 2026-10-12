@@ -3,10 +3,10 @@ tern/rt_gpu_batch.m in place of the hand-written tern/metal/iops.metal):
 
 - the generated Metal is up to date with its tern source;
 - each kernel launched directly (tests/gpu_iops.tern) on awkward shapes and extreme values: the
-  interpreter's simulation == the compiled Metal == the CPU builtins (ew ops, norms forward and
+  interpreter's simulation == the compiled Metal == the specs' formulas (int64 tensor ops; ew ops, norms forward and
   backward with the column sums, RoPE forward and backward, idot, range checks, saturation counts);
-- in GPU batches (tests/gpu_batch.tern, the trainer's ops) the tern kernels == the hand-written ones
-  (TERN_GPU_KERNELS=metal) == the CPU: test_gpu_training.py test_gpu_batch_bit_exact runs both.
+- in GPU batches (tests/gpu_tensor_ops.tern, the trainer's ops) the tern kernels == the hand-written ones
+  (TERN_GPU_KERNELS=metal) == the CPU: test_gpu_training.py test_tensor_gpu_kernels_bit_exact runs both.
 """
 
 import os
@@ -65,7 +65,7 @@ def test_iops_kernels_interpreter_metal_cpu(driver, rows, n, mode):
 
 @pytest.mark.parametrize("rows,n,mode", [(130, 1056, 1), (515, 333, 0), (64, 4096, 1)])
 def test_iops_kernels_metal_cpu_large(driver, rows, n, mode):
-    """Larger shapes compiled only (the interpreter's host loops are slow): Metal == the CPU builtins."""
+    """Larger shapes compiled only (the interpreter's host loops are slow): Metal == the specs' formulas."""
     needs_gpu()
     exe = driver.with_name("drv")
     if not exe.exists():

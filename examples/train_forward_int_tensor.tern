@@ -1,4 +1,4 @@
-# The batched integer forward pass for training (examples/train_forward_int.tern) written with tensors
+# The batched integer forward pass for training written with tensors
 # (examples/int_tensor.tern): B sequences of T tokens through the whole model, keeping the activation
 # tape, then the integer cross-entropy. It saves the same tape as the builtin version, bit for bit
 # (tests/test_train_int_tensor.py; tern/intref_train.py is the spec).
@@ -28,7 +28,7 @@ let t1 = clock_ns()
 let L = I.loss(F.logits, targets, C)
 let t2 = clock_ns()
 
-# The tape as train_forward_int.tern saves it: per layer the stored fields of LAYER_TAPE, then
+# The tape: per layer the stored fields of LAYER_TAPE, then
 # FINAL_TAPE and LOSS_TAPE (tern/intref_train.py), each flattened
 let tape = []
 fn keep(h: I.Norm) {
