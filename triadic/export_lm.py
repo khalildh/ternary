@@ -31,7 +31,7 @@ def load(run):
     args = json.load(open(run / "args.json"))
     assert args["mixer"] in ("tri", "tri-tern") and args["ffn"] in ("tri", "tri-tern"), args
     assert args["token_codes"] == "all-embed", args
-    T.THRESH, T.C_INIT = args["thresh"], args["ffn_c_init"]
+    T.THRESH, T.C_INIT, T.LEVELS = args["thresh"], args["ffn_c_init"], args.get("code_levels", 1)
     cfg = ModelConfig(vocab_size=8192, dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
                       ffn_dim=int(args["dim"] * 8 / 3) // 32 * 32, compute_dtype="float32")
     m = T.LM(cfg, args["mixer"], args["tern_p"], args["dk"], args["ffn"], args["ffn_dk"], args["token_codes"])
@@ -53,7 +53,8 @@ def export(run, out, prompt=None, new=NEW):
     w = {k: np.array(v.astype(mx.float32)) for k, v in tree_flatten(m.parameters())
          if not k.startswith("code_") and not any(u in k for u in unused)}
     cfg = np.array([args["dim"], args["layers"], args["heads"], args["dk"], args["ffn_dk"],
-                    1 if args["mixer"] == "tri-tern" else 0, 1 if args["ffn"] == "tri-tern" else 0], dtype=np.int64)
+                    1 if args["mixer"] == "tri-tern" else 0, 1 if args["ffn"] == "tri-tern" else 0,
+                    args.get("code_levels", 1)], dtype=np.int64)
     np.savez(out / "model.npz", cfg=cfg, thresh=np.array([args["thresh"]], dtype=np.float32), **w)
     if prompt is None:
         prompt = np.array(TokenStream("valid").tokens[:PROMPT], dtype=np.int64)

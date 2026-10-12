@@ -1,0 +1,2 @@
+RESULT levels=1 mixer=attn ffn=mlp token_codes= params=10.23M peak=1.17GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=10000384 val=2.0172 time=161s
+RESULT levels=4 mixer=tri-tern ffn=tri-tern token_codes=all-embed params=11.30M peak=1.71GB seed=0 tern_p=8 thresh=0.5 anneal=1.0 lr=0.001 tokens=10000384 val=2.2286 time=294s

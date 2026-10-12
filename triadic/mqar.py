@@ -20,7 +20,7 @@ chunk, C times fewer states than attention's per-token keys and values). Writes 
 queries every started chunk's cube and mixes the reads by a softmax (learned sharpness per head) over each
 cube's read energy |read|² (`--chunk-score read`, the default: computable from the cubes alone), so the query
 picks the cubes that hold its key. `--chunk-score keys` scores by the key-match energy Σ_s sim(t, s)² instead,
-which needs every stored token's keys (as much memory as attention): sections 28's first runs used it.
+which needs every stored token's keys (as much memory as attention): README section 32's first runs used it.
 usage: python triadic/mqar.py --mixers attn,tripos --pairs 32 [--queries 16] [--steps 4000] [--fused]
 """
 

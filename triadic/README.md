@@ -567,7 +567,100 @@ by `scatter_wadd` with `rshr_sr`). η 0.1, two passes:
 
 14 s compiled (the float version: 18 s, its softmax is a scalar loop). `test_integer_only_learning`.
 
-## 23. Multi-hop recall by looping reads (`twohop.py`)
+## 23. Chunked training, a 2M-token model, text and teaching in tern
+
+**Chunkwise delta rule** (`train_memory.py --chunk C`, `chunked_delta`): the triadic cube is a delta memory
+whose keys are x ⊗ y, so within a chunk of C tokens the per-token corrections solve one triangular system,
+(I + strictly_lower(β K Kᵀ)) U = β (V − K S₀), inverted as the nilpotent product (I − N)(I + N²)(I + N⁴)…;
+outputs Q S₀ + lower(Q Kᵀ) U, state S₀ + Kᵀ U carried between chunks (8 steps per 256 tokens at C = 32 instead
+of 256). Equal to the per-token loop (`tests/test_triadic_chunk.py`: loss within 1e-5, gradients 0.2%).
+100k tokens: 23 s → 3 s, 3.8 → 1.3 GB.
+
+**A 2M-token model** (ternary codes everywhere, all-embed, C = 32): 40 s, val **3.14** (100k tokens: ~5.6). In
+tern it equals MLX: 20/20 greedy tokens, logits within 1.1e-5.
+
+**Text in tern** (`triadic_lm DIR n "prompt"`, tern's BPE `tern/std/bpe.tern`):
+
+> Once upon a time, there was a little girl named Lily. >>> She was very happy and wanted to play with her
+> friends. One day, Lily saw a big tree. The dog was sad. …
+
+**Teaching a story** (`triadic_lm DIR teach "story" eta passes "probe" tokenizer held.npy`): the story is written
+into the last cube online; story = "Once upon a time, there was a purple dragon named Zib. Zib lived in a castle
+made of ice. Every day, Zib ate three green apples. Zib was very kind.", held-out = 16 × 64 valid tokens.
+
+| | story loss | held-out loss | "…a purple dragon named" >>> |
+|---|---|---|---|
+| before | 4.54 | 3.257 | Spot. Tim loved to play with his friends. |
+| 3 writes, η 0.1 | 1.91 | 3.268 | Zib. Every day, a little girl named Lily. … |
+| 3 writes, η 0.3 | 0.60 | 3.298 | Zib. Zib lived in a castle made of ice. Every day, Zib was very |
+
+The model learns a new fact from one story in three reads, at +0.01 to +0.04 on general text.
+`tests/test_triadic_lm.py::test_teach_a_story`.
+
+## 24. Matched baselines at 2M tokens (`results/baselines_2m.txt`)
+
+dim 192, 4 layers, 4 heads, lr 1e-3, batch 8 × 256, 2M tokens (977 steps), chunk 32 for the memories, val on
+64k tokens. Parameters actually used (the all-embed models carry unused code tables): 3.26–3.46M, 1.69–1.89M
+without the embedding.
+
+| model | val, seeds 0 / 1 | time | peak |
+|---|---|---|---|
+| attention + MLP (transformer) | **2.78 / 2.78** | 16 s | 0.6 GB |
+| delta + MLP | 2.91 / 2.94 | 23 s | 0.7 GB |
+| delta + triadic FFN | 2.90 / 2.88 | 23 s | 0.8 GB |
+| all-triadic, float codes | 3.00 / 2.95 | 45 s | 1.3 GB |
+| all-triadic, ternary codes | 3.15 / 3.17 | 41 s | 1.3 GB |
+
+- Trained properly, attention wins: the memory layers' head start at 100k tokens (sections 9–16) was early
+  learning speed, and it reverses (delta + MLP 0.15 behind).
+- The triadic FFN is level with or slightly ahead of the MLP (with delta mixing).
+- The all-triadic model: 0.2 behind the transformer with float codes, 0.38 with ternary codes (ternary −0.18).
+
+## 25. Scaling to 10M tokens, and two-trit codes (`--code-levels 4`)
+
+10M tokens (4883 steps), otherwise as section 24, seed 0 (`results/scale_10m.txt`):
+
+| model | 2M | 10M | gap to the transformer at 10M |
+|---|---|---|---|
+| attention + MLP (transformer) | 2.78 | **2.107** | — |
+| delta + triadic FFN | 2.89 | 2.187 | +0.08 (2M: +0.11) |
+| all-triadic, float codes | 2.98 | 2.293 | +0.19 (2M: +0.20) |
+| all-triadic, ternary codes | 3.16 | 2.644 | +0.54 (2M: +0.38) |
+| **all-triadic, two-trit codes (−4..4)** | 2.99 | **2.374** | **+0.27** |
+
+The float-code memories keep pace with the transformer; ternary codes fall further behind with training.
+Diagnosis at 2M (`results/ternary_diag_2m.txt`): annealing over half the run instead of all is worse (3.21);
+larger codes help a little (3.11, +40% params); ternary codes cost about the same in the mixing layer and the
+FFN (3.01 / 3.02 alone, 3.09 together); a lower threshold (k = 0.5) 3.09. The coarseness is the cost: **codes
+of two balanced trits** (sign · the number of thresholds k, 2k, 3k, 4k passed: −4..4, `--code-levels 4`,
+k = 0.5) match float codes at 2M (2.99) and recover most of the gap at 10M (2.374 vs ternary 2.644).
+
+In tern (`export_lm` records the levels; `triadic_lm.tern` and `triadic_lm_int.tern` take them, the integer
+model with the exact test a² · n · 256 > i² · 256k² · Σ a² and integer pair weights up to 16):
+
+- float: 20/20 greedy tokens equal to MLX, logits within 9.5e-6;
+- **integer only: held-out loss 2.5424 vs float 2.5431**: no measurable cost;
+- text: "Once upon a time, there was a little girl named Lily. >>> She loved to play with her toys. One day,
+  she found a big box in her room. She wanted to open it, but she was too small. Lily asked her mom, "Can";
+- teaching (η 0.1, 3 writes): story loss 4.47 → 0.68, held-out 2.543 → 2.549; "…a purple dragon named" >>>
+  "Bobo. Bobo loved to play with his friends." before, "Rib lived in a castle made of ice. Every day, Rib was
+  very kind." after (the name's first sub-token is the part not learned).
+
+## 26. Width: dim 384 at 10M tokens (`results/scale_d384_10m.txt`)
+
+dim 384, 4 layers, 4 heads; the triadic FFN code size 56 (cube 56² × 384 ≈ 1.2M per layer, the MLP's
+3 × 384 × 1024). Params: transformer 10.2M, all-triadic ~9.8M used (11.3M with the unused code tables).
+
+| model | dim 192 | dim 384 |
+|---|---|---|
+| transformer | 2.107 | **2.017** (−0.09) |
+| all-triadic, two-trit codes | 2.374 | **2.229** (−0.145) |
+| gap | +0.27 | **+0.21** |
+
+The all-triadic model gains more from width than the transformer: the gap closes (one seed; 2M-token runs
+varied by ~0.03 between seeds). It is 1.8× slower per token (294 s vs 161 s for 10M tokens).
+
+## 27. Multi-hop recall by looping reads (`twohop.py`)
 
 DiscoLoop (Fu et al., NeurIPS 2026, https://hengyuf.github.io/discoloop/) found that a looped transformer's
 hidden state after loop 1 decodes to the bridge entity but is not its clean embedding, and that adding the
@@ -608,7 +701,7 @@ cleanup (p largest magnitudes with signs); **soft α** DiscoLoop's Φ, r̂ + α 
   about what training learns; this only shows that the hand-off representation decides multi-hop recall from
   a shared memory). The relations are given, not found by a mixer.
 
-## 24. Trained looped models and chain of thought on DiscoLoop's two-hop task (`reason.py`)
+## 28. Trained looped models and chain of thought on DiscoLoop's two-hop task (`reason.py`)
 
 DiscoLoop's symbolic task, trained (JAX on CPU, single-thread runs). Two graphs of 100 entities (ID, OOD)
 sharing 8 relations, one neighbour per entity and relation. Training: all 1600 facts of both graphs and half
@@ -652,24 +745,24 @@ to 15k steps (`results/reason_*.txt`):
 - Next: implicit runs with more inferred facts per fact (20 relations, 90% of the ID two-hop questions:
   18 per fact) and longer training, to reach the decomposition phase; several seeds for the CoT runs.
 
-## 25. A position-addressed triadic mixer (`--arch tripos`)
+## 29. A position-addressed triadic mixer (`--arch tripos`)
 
-Section 24's all-triadic model failed OOD even with CoT. Its mixer writes each token at address
+Section 28's all-triadic model failed OOD even with CoT. Its mixer writes each token at address
 (token t, token t-1), so the second step (at the bridge "b") cannot ask for "the relation two slots back"
 without already knowing the token pair it is looking for. `tripos` writes each token at address
 (its content code, a learned code of its position) and takes both query codes from the current token,
 so the cube can be read by position, by content or both (the delta rule and the kernel form are unchanged).
-Same CoT setup as section 24, loops 1, 15k steps; OOD median and range over the evaluations from 4k
+Same CoT setup as section 28, loops 1, 15k steps; OOD median and range over the evaluations from 4k
 steps on (`results/reason_cot_tripos*.txt`, `reason_cot_tri_k1_s1.txt`):
 
 | mixer | seed | codes | test_id | test_ood final | test_ood median (min-max) |
 |---|---|---|---|---|---|
-| tri (t, t-1), section 24 | 0 | float | 0.989 | 0.000 | 0.001 (0.000-0.003) |
+| tri (t, t-1), section 28 | 0 | float | 0.989 | 0.000 | 0.001 (0.000-0.003) |
 | tri (t, t-1) | 1 | float | 0.974 | 0.001 | 0.001 (0.000-0.004) |
 | **tripos** | 0 | float | 0.998 | 0.304 | 0.213 (0.027-0.350) |
 | **tripos** | 1 | float | 1.000 | **0.902** | **0.778** (0.117-0.902) |
 | tripos | 0 | ternary | 0.995 | 0.311 | 0.148 (0.067-0.311) |
-| attn-tri (attention + triadic FFN), section 24 | 0 | float | 1.000 | 0.920 | 0.994 (0.722-0.999) |
+| attn-tri (attention + triadic FFN), section 28 | 0 | float | 1.000 | 0.920 | 0.994 (0.722-0.999) |
 
 - The (t, t-1) mixer's failure is real: 0.000-0.004 on both seeds.
 - Position addressing lets a triadic mixer apply facts at positions they were never trained at: 0.30 and 0.90
@@ -681,23 +774,23 @@ steps on (`results/reason_cot_tripos*.txt`, `reason_cot_tri_k1_s1.txt`):
 - Next: hybrids (attention in some layers, tripos in others; a triadic cube last as the editable fact store),
   and a long-context recall test (MQAR) where the cube's fixed size matters.
 
-## 26. Hybrids, and pruning facts from a final triadic cube (`--mixers/--ffns`, `prune.py`)
+## 30. Hybrids, and pruning facts from a final triadic cube (`--mixers/--ffns`, `prune.py`)
 
-Per-layer mixers and FFNs on section 24's CoT task (2 layers, 15k steps, seed 0); OOD median and range over
+Per-layer mixers and FFNs on section 28's CoT task (2 layers, 15k steps, seed 0); OOD median and range over
 the evaluations from 4k steps on (`results/reason_cot_{hyb_*,attn_mlp_*}.txt`):
 
 | mixers (layer 1, 2) | FFNs (layer 1, 2) | test_id | test_ood final | test_ood median (min-max) |
 |---|---|---|---|---|
 | attn, attn | mlp, mlp (standard transformer) | 0.997 | 0.015 | 0.183 (0.012-0.989) |
 | attn, attn | mlp, **tri** (cube only at the end) | 1.000 | 0.458 | 0.895 (0.054-0.995) |
-| attn, attn | tri, tri (attn-tri, section 24) | 1.000 | 0.920 | 0.994 (0.722-0.999) |
+| attn, attn | tri, tri (attn-tri, section 28) | 1.000 | 0.920 | 0.994 (0.722-0.999) |
 | **attn, tripos** | tri, tri | 1.000 | **0.988** | **0.960** (0.089-0.995) |
 | tripos, attn | tri, tri | 0.998 | 0.171 | 0.197 (0.025-0.284) |
 
 - Attention first, the triadic mixer second works (median 0.96, final 0.99), as well as attention in both
   layers: half the mixing is triadic. The reverse order fails (0.20): the first layer has to gather the
-  relation and the bridge, which is the lookup the triadic mixer learns badly (section 25).
-- The standard transformer reproduces section 24 exactly (0.015 final, median 0.183).
+  relation and the bridge, which is the lookup the triadic mixer learns badly (section 29).
+- The standard transformer reproduces section 28 exactly (0.015 final, median 0.183).
 - One triadic cube at the end already moves the median from 0.18 to 0.90 but still swings (final 0.46);
   triadic FFNs in both layers are the stable ones.
 
@@ -725,9 +818,9 @@ MLP's w2); everything else frozen. Chains through the forgotten facts: 184 use o
   only overrides them in the last cube. An exact erase needs facts written into the cube as explicit
   triples (the `unlearning` branch). No relearning attack was tried here. One seed, 40 facts.
 
-## 27. Seeds, relearning, and in-context recall capacity (`prune.py --relearn`, `mqar.py`)
+## 31. Seeds, relearning, and in-context recall capacity (`prune.py --relearn`, `mqar.py`)
 
-**Seeds.** Section 26's best hybrid (attention then tripos, triadic FFNs) and the standard transformer, seeds
+**Seeds.** Section 30's best hybrid (attention then tripos, triadic FFNs) and the standard transformer, seeds
 0-2, CoT two-hop task; OOD median (min-max) over the evaluations from 4k steps, and final:
 
 | model | seed 0 | seed 1 | seed 2 |
@@ -779,14 +872,14 @@ Recall on 16 queries (`results/mqar_fused_*`):
   at chance-among-values for 12k steps; a 3-layer one reached 0.96 after ~5-8k.
 - Next: attention at 256 pairs and tripos with lr 1e-3, to separate capacity from trainability.
 
-## 28. Chunked cubes: triadic memory that grows with the context (`mqar.py --chunk C --curriculum`)
+## 32. Chunked cubes: triadic memory that grows with the context (`mqar.py --chunk C --curriculum`)
 
-A single cube holds a fixed amount (section 27). `--chunk C` starts a fresh tripos cube every C tokens: writes
+A single cube holds a fixed amount (section 31). `--chunk C` starts a fresh tripos cube every C tokens: writes
 stay within their chunk, and a read queries every started cube and mixes the reads by a softmax (learned
 sharpness per head) over each cube's key-match energy Σ_s sim(t, s)², so the query picks the cubes that hold
 its key. With one chunk it equals the single cube exactly.
 
-Fused MQAR as in section 27 (1 layer, dim 64, 2 heads, dk 16, lr 1e-3). Without a curriculum nothing learned at
+Fused MQAR as in section 31 (1 layer, dim 64, 2 heads, dk 16, lr 1e-3). Without a curriculum nothing learned at
 256 pairs, attention included (`results/mqar_chunk_*_p256.txt`); with `--curriculum` each batch draws 8, 16,
 ..., 256 pairs (8k steps). Recall at each size, and the numbers each head stores at 256 pairs (attention: a
 key and a value of 32 per token, 272 tokens; cubes: 16 x 16 x 32 each) (`results/mqar_curr_*.txt`):
@@ -808,7 +901,7 @@ Without the curriculum, at 64 pairs (6k steps): one cube 0.601, a cube per 32 to
   per-token keys and values (break-even at C = dk²/2 = 128 tokens per cube). The result shows that a
   triadic memory *can* keep up when it grows, not that it does so with less memory.
 - The single cube is capacity-limited, not undertrained: its recall at step 4k and 8k is the same within 0.03.
-- The curriculum fixes the training failures of section 27: attention reaches 1.000 at every size by step 4k.
+- The curriculum fixes the training failures of section 31: attention reaches 1.000 at every size by step 4k.
 - Next: recall against equal memory (bits, counting ternary cells as 2 bits against 16-bit attention caches),
   larger chunks with larger sparse cubes, and the chunked mixer in the two-hop hybrid.
 
@@ -835,9 +928,9 @@ energy Σ_s sim(t, s)², which needs every stored token's keys: as much memory a
   memory holds ~1,200 bits per association). Both untested here.
 
 
-## 29. Chunk cubes stored in fewer bits (`mqar.py --eval-bits`)
+## 33. Chunk cubes stored in fewer bits (`mqar.py --eval-bits`)
 
-Section 28's memory-honest chunked models (cube-only selection, curriculum to 256 pairs) retrained, then
+Section 32's memory-honest chunked models (cube-only selection, curriculum to 256 pairs) retrained, then
 evaluated with every completed chunk's cube materialized and stored in fewer bits per cell (per cube: 2 bits =
 ternary cells times the mean |cell|; 3-8 bits = symmetric uniform levels times max |cell|); the current chunk is
 read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, and the bits each head stores at
@@ -850,7 +943,7 @@ read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, an
 | 32 tokens | .912 / .825 / .671 | .912 / .825 / .672 | .901 / .819 / .640 | .864 / .758 / .583 | .749 / .539 / .297 | 1.06x / 0.53x |
 | 64 tokens | .606 / .413 / .256 | .607 / .414 / .256 | .573 / .380 / .227 | .484 / .307 / .181 | .519 / .299 / .163 | 0.59x / 0.29x |
 
-(Attention: 1.000 at every size, section 28.)
+(Attention: 1.000 at every size, section 32.)
 
 - 8-bit cells are lossless and 4-bit cells nearly (-0.01 to -0.03); ternary cells cost a lot (0.62 -> 0.25 at
   256 pairs for 16-token chunks) without training for them.
@@ -859,25 +952,25 @@ read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, an
   exactly as many bits and recalls 0.25. And attention's cache itself quantizes to 4 bits in practice.
 - Conclusion for exact in-context recall: these dense learned cubes do not store associations more compactly
   than attention, even with low-bit cells. Their strengths in this work are elsewhere (stable reasoning and
-  clean, durable fact deletion, sections 24-27); long-context recall is a job for attention layers in a
+  clean, durable fact deletion, sections 28-31); long-context recall is a job for attention layers in a
   hybrid, or for a different memory (large sparse cubes, explicit writes), not for growing these cubes.
 - Untested: training with ternary cells (quantization-aware), which could recover part of the 2-bit loss.
 
-## 30. Training with ternary cube cells (`mqar.py --train-bits`)
+## 34. Training with ternary cube cells (`mqar.py --train-bits`)
 
-Section 29 quantized cubes trained in full precision. Here the completed chunk cubes are read from their
+Section 33 quantized cubes trained in full precision. Here the completed chunk cubes are read from their
 quantized version during training as well (straight-through gradients, as BitNet trains ternary weights):
 2 bits = ternary cells times the cube's mean |cell|. Same task (fused MQAR, curriculum to 256 pairs, cube-only
 selection, 8k steps). Recall at 256 pairs, read with exact / 4-bit / ternary cubes (`results/mqar_qat_*.txt`):
 
 | chunk | trained with | exact | 4 bits | ternary | bits stored (vs attention's 16-bit cache) at the trained precision |
 |---|---|---|---|---|---|
-| 16 | full precision (s. 29) | 0.624 | 0.612 | 0.249 | |
+| 16 | full precision (s. 33) | 0.624 | 0.612 | 0.249 | |
 | 16 | **ternary** | 0.495 | 0.490 | **0.525** | 1.0x |
-| 32 | full precision (s. 29) | 0.671 | 0.640 | 0.297 | |
+| 32 | full precision (s. 33) | 0.671 | 0.640 | 0.297 | |
 | 32 | 4-bit | 0.699 | **0.675** | 0.310 | 1.06x |
 | 32 | **ternary** | 0.379 | 0.335 | **0.468** | 0.53x |
-| 64 | full precision (s. 29) | 0.256 | 0.227 | 0.163 | |
+| 64 | full precision (s. 33) | 0.256 | 0.227 | 0.163 | |
 | 64 | **ternary** | 0.387 | 0.372 | **0.359** | 0.29x |
 
 (Attention: 1.000 at 256 pairs, 1.0x. One full-precision cube: 0.122 at 0.47x.)
@@ -894,14 +987,14 @@ selection, 8k steps). Recall at 256 pairs, read with exact / 4-bit / ternary cub
   bits (a sliding window, or a 4-bit cache over fewer tokens): untested.
 - One seed per cell.
 
-## 31. Cubes against attention at the same memory budget (`mqar.py --window / --kv-bits`)
+## 35. Cubes against attention at the same memory budget (`mqar.py --window / --kv-bits`)
 
-Attention given the same bits as the ternary-trained cubes of section 30, spent two ways: a sliding window of
+Attention given the same bits as the ternary-trained cubes of section 34, spent two ways: a sliding window of
 the last W tokens at 16 bits, or the full context with keys and values stored in fewer bits (trained
 straight-through, like the cubes). Same task (fused MQAR, curriculum to 256 pairs, 8k steps); recall at 256
 pairs; budget = bits per head relative to a full 16-bit attention cache (`results/mqar_budget_*.txt`):
 
-| budget | ternary-trained cubes (s. 30) | attention, 16-bit sliding window | attention, quantized cache, full context |
+| budget | ternary-trained cubes (s. 34) | attention, 16-bit sliding window | attention, quantized cache, full context |
 |---|---|---|---|
 | 0.125x | | | **1.000** (2-bit / ternary keys and values) |
 | 0.25-0.29x | 0.359 (a cube per 64 tokens) | 0.278 (79 tokens) | **1.000** (4-bit, 0.25x) |
@@ -913,18 +1006,18 @@ pairs; budget = bits per head relative to a full 16-bit attention cache (`result
 - **But attention with a quantized cache beats everything**: with ternary keys and values it recalls 1.000 at
   every size up to 256 pairs at 0.125x the bits, less memory than any cube setup tested (best 0.36-0.53).
   Ternary storage helps attention's cache far more than it helps the cubes.
-- Conclusion of sections 27-31: for exact in-context recall, a ternary attention cache is the efficient memory;
+- Conclusion of sections 31-35: for exact in-context recall, a ternary attention cache is the efficient memory;
   learned triadic cubes, fixed, chunked or low-bit, do not compete. The triadic memory's demonstrated value in
-  this work is as a fact store (sections 24-27: stable generalization in reasoning, surgical and durable
+  this work is as a fact store (sections 28-31: stable generalization in reasoning, surgical and durable
   deletion), next to attention, not as a replacement for its cache. Long context for a ternary model: attention
   with ternary keys and values (cf. 2-bit KV-cache methods such as KIVI).
 - One seed per cell.
 
-## 32. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
+## 36. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
 
-Section 31's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
-straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 24's setup, seed 0),
-then pruning and the relearning attack (sections 26-27). OOD over the evaluations from 4k steps on
+Section 35's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
+straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 28's setup, seed 0),
+then pruning and the relearning attack (sections 30-31). OOD over the evaluations from 4k steps on
 (`results/reason_cot_kv2_*.txt`, `prune_kv2_*.txt`, `relearn_kv2_*.txt`):
 
 | mixers / FFNs (all with ternary keys and values) | OOD median (min) | final | other facts kept after pruning | deleted facts back: unrelated fine-tuning / relearning half |
@@ -935,7 +1028,7 @@ then pruning and the relearning attack (sections 26-27). OOD over the evaluation
 | attn, tripos / tri, tri, ternary triadic codes (`--tern`) | 0.948 (**0.724**) | 0.955 | 0.999 | **0.60-0.70 / 0.65-0.85** |
 
 - **A ternary attention cache costs nothing**: the hybrids reason as well as with full-precision caches
-  (median 0.96-0.99, final 0.99-0.995; section 26-27: 0.91-0.96), and it does not fix the standard
+  (median 0.96-0.99, final 0.99-0.995; section 30-31: 0.91-0.96), and it does not fix the standard
   transformer's collapse (final 0.020).
 - **Attention + ternary cache + triadic FFNs is the best model of this work**: OOD median 0.990, pruning keeps
   99.9% of other facts, and deleted facts stay deleted (0-5% back under unrelated fine-tuning, 0-10% under a
@@ -958,11 +1051,11 @@ All three seeds: OOD median 0.97-0.99, pruning keeps 99.9% of other facts, delet
 `uv run python -m triadic.train_memory --mixer attn --ffn tri --kv-bits 2 --tokens 1e6 --lr 1e-3` (MLX, Apple
 Silicon; `--kv-bits` is not yet run).
 
-## 33. Implicit two-hop reasoning with enough inferred facts (DiscoLoop rerun)
+## 37. Implicit two-hop reasoning with enough inferred facts (DiscoLoop rerun)
 
-Section 24's implicit runs never left the memorization phase (4 trained two-hop questions per ID fact). Rerun
+Section 28's implicit runs never left the memorization phase (4 trained two-hop questions per ID fact). Rerun
 with 20 relations and 90% of the ID two-hop questions trained: 36,000 two-hop questions, 18 per ID fact
-(Wang et al.'s grokking regime), 4,000 facts, 30k steps at lr 1e-3, on section 32's model (attention with
+(Wang et al.'s grokking regime), 4,000 facts, 30k steps at lr 1e-3, on section 36's model (attention with
 ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy per loop readout at 30k steps
 (`results/reason_implicit_r18_*.txt`):
 
@@ -973,7 +1066,7 @@ ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy p
 | 2, soft Φ (learned gate) | 0.234 / 0.995 | 0.164 / 0.977 | 0.163 / 0.948 | 0.007 / 0.006 |
 | 2, hard (argmax, straight-through) | 0.191 / 0.987 | 0.155 / 0.977 | 0.153 / 0.947 | 0.000 / 0.004 |
 
-- **With enough inferred facts the model composes in distribution**: held-out ID two-hop 0.94-0.95 (section 24:
+- **With enough inferred facts the model composes in distribution**: held-out ID two-hop 0.94-0.95 (section 28:
   0.32-0.36), reached by 10k steps.
 - **But nothing generalizes OOD** (0.4-1.8%, chance ~0.5%), loops or not, with or without DiscoLoop's hand-off:
   composing facts only seen alone is not learned implicitly here. DiscoLoop's OOD result does not reproduce in
@@ -981,23 +1074,23 @@ ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy p
 - The loops are not used one hop per loop: after loop 1 the model knows only ~20% of the single facts (DiscoLoop's
   loop 1 answers every fact), so the two loops act as one deeper network, and one loop already composes ID
   questions as well as two.
-- Chain of thought remains the way to OOD composition (section 32: 0.97-0.99).
+- Chain of thought remains the way to OOD composition (section 36: 0.97-0.99).
 
-## 34. Implicit two-hop that generalizes OOD: aligned facts, a supervised first hop, and a re-asked second hop
+## 38. Implicit two-hop that generalizes OOD: aligned facts, a supervised first hop, and a re-asked second hop
 
-Section 33's setup (attention with ternary keys and values + triadic FFNs, 18 trained two-hop questions per ID
+Section 37's setup (attention with ternary keys and values + triadic FFNs, 18 trained two-hop questions per ID
 fact, 2 loops, 30k steps, no generated tokens). Three changes, tested step by step; `loop-1 bridge` = how often
 loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_implicit_r18_*`):
 
 - `--bridge-loss W`: loop 1's readout is also trained to give the first hop (the bridge; a fact's answer).
-- `--aligned-atoms`: facts written "e r PAD ?", like two-hop questions "e r1 r2 ?" (sections 24-33 wrote
+- `--aligned-atoms`: facts written "e r PAD ?", like two-hop questions "e r1 r2 ?" (sections 28-37 wrote
   "PAD e r ?", so an OOD entity's first hop used a layout its facts were never trained in).
 - `--phi requery`: loop 2 restarts from "b r2 PAD ?" with b loop 1's answer (argmax, straight-through): the
   second hop asked as a fact. (`reset`: loop 2 restarts from the question with '?' replaced by b.)
 
 | facts | hand-off | bridge loss | held-out ID | OOD | loop-1 bridge, OOD |
 |---|---|---|---|---|---|
-| "PAD e r ?" | none / soft / hard (s. 33) | 0 | 0.94-0.95 | 0.004-0.018 | |
+| "PAD e r ?" | none / soft / hard (s. 37) | 0 | 0.94-0.95 | 0.004-0.018 | |
 | "PAD e r ?" | none | 1 | 0.965 | 0.015 | |
 | "PAD e r ?" | soft | 1 | 0.997 | 0.005 | |
 | "PAD e r ?" | hard | 1 | 0.993 | 0.010 | 0.556 |
@@ -1010,14 +1103,14 @@ loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_imp
 | "e r PAD ?" | requery | 0.3 | 1.000 | 0.864 | 0.922 |
 | **"e r PAD ?"** | **requery** | **1** | **1.000** | **0.979** | **0.988** |
 
-(Section 34's first commit message swapped the soft and hard rows; the table above is right.)
+(Section 38's first commit message swapped the soft and hard rows; the table above is right.)
 
 - **Each change fixes one step.** Supervising loop 1 makes in-distribution composition perfect (0.99-1.00) but
   nothing else. Aligning the fact format makes the first hop generalize: loop 1 finds the OOD bridge 88-98% of the
   time (unaligned: 5-56%, and falling during training as it specializes to ID entities). Re-asking the second hop
   in the fact layout makes the second hop generalize: OOD accuracy then follows loop 1's bridge accuracy
   (0.979 of 0.988).
-- **With all three, implicit reasoning matches written CoT on OOD questions** (0.979; CoT 0.97-0.99, section 32)
+- **With all three, implicit reasoning matches written CoT on OOD questions** (0.979; CoT 0.97-0.99, section 36)
   without generating a token: the intermediate answer lives in the hand-off between loops.
 - Each piece is necessary: no bridge loss -> 0.000 OOD (the model decomposes on its own in distribution, 0.976,
   but not in a way that transfers); unaligned facts -> 0.012; additive (soft/hard) or reset hand-offs -> 0.005-0.019.
@@ -1027,9 +1120,9 @@ loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_imp
   first hop is supervised, as CoT supervises its written steps. It is not DiscoLoop's learned, unsupervised
   composition, which this work did not reproduce. One seed per row.
 
-## 35. Seeds and pruning for the implicit requery model (`prune.py --readout first`)
+## 39. Seeds and pruning for the implicit requery model (`prune.py --readout first`)
 
-Section 34's best configuration (aligned facts, bridge loss 1, `--phi requery`) on seeds 0-2, saved, then pruned
+Section 38's best configuration (aligned facts, bridge loss 1, `--phi requery`) on seeds 0-2, saved, then pruned
 (`results/reason_implicit_r18_requery_aligned_bridge_s*.txt`, `prune_requery*_s*.txt`). OOD two-hop over the
 evaluations from 4k steps:
 
@@ -1039,9 +1132,9 @@ evaluations from 4k steps:
 | 1 | 0.940 (0.568-1.000) | 0.568 | 0.752 | 1.000 |
 | 2 | 0.900 (0.337-1.000) | 0.848 | 0.934 | 1.000 |
 
-Implicit OOD generalization holds on every seed (median 0.90-0.94; seed 0 reproduces section 34 exactly), but
+Implicit OOD generalization holds on every seed (median 0.90-0.94; seed 0 reproduces section 38 exactly), but
 it is not stable: seed 1 ends on a dip (0.568), seed 2 dipped to 0.337 mid-training. The written-CoT model is
-steadier (section 32).
+steadier (section 36).
 
 **Pruning.** 40 facts retargeted to PAD by plain gradient steps on the last triadic cube only:
 
@@ -1059,16 +1152,16 @@ steadier (section 32).
 
 - Deleting a fact breaks every implicit chain that uses it, as the first or the second hop: both hops go
   through the same fact lookup, the second via the re-query. Cleaner than the CoT model (0.005-0.03 of chains
-  kept their old answer, section 32), at a cost of 0.3-2.6 points of other facts.
+  kept their old answer, section 36), at a cost of 0.3-2.6 points of other facts.
 - Pruning must target the lookup: the same edit at the wrong readout destroys the model and removes nothing.
 
-## 36. Chain of thought and loops together on the recommended model
+## 40. Chain of thought and loops together on the recommended model
 
-Section 32's model (attention with ternary keys and values + triadic FFNs) with written CoT as before, plus 2 loops
+Section 36's model (attention with ternary keys and values + triadic FFNs) with written CoT as before, plus 2 loops
 of the layer stack and DiscoLoop's hand-off between them (soft, learned gate; or hard argmax), same setup and seeds
 (`results/reason_cot_kv2_loop_*.txt`). OOD two-hop median / worst / final over the evaluations from 4k steps:
 
-| seed | CoT alone (s. 32) | CoT + 2 loops, soft | CoT + 2 loops, hard |
+| seed | CoT alone (s. 36) | CoT + 2 loops, soft | CoT + 2 loops, hard |
 |---|---|---|---|
 | 0 | 0.990 / 0.117 / 0.990 | 0.989 / **0.792** / 0.992 | **0.996** / 0.599 / 0.992 |
 | 1 | 0.978 / 0.169 / 0.931 | 0.974 / 0.051 / **0.997** | |

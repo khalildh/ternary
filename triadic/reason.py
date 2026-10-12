@@ -55,7 +55,7 @@ def make_data(a, rng):
         if a.aligned_atoms:   # "e r PAD ?": the entity and relation where a two-hop question has them
             atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
                      for e in range(E) for r in range(R)]
-        else:                 # "PAD e r ?" (sections 24-34)
+        else:                 # "PAD e r ?" (README sections 28-38)
             atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
                      for e in range(E) for r in range(R)]   # 6th column: the first hop's result (for --bridge-loss)
 
