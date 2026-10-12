@@ -76,3 +76,21 @@ def test_tern_scorer_compiled(tmp_path):
     subprocess.run([str(exe), str(tmp_path / "m.npz"), str(tmp_path / "s.npy")], check=True, timeout=120,
                    capture_output=True)
     np.testing.assert_allclose(np.load(tmp_path / "s.npy"), reference_scores(arrays), rtol=1e-12, atol=0)
+
+
+def test_online_stream_and_self_training(tmp_path):
+    import argparse
+
+    from anomaly.online import DriftStream, run_stream
+
+    st = DriftStream(0, 1000, kind="fault", anom_rate=0.5)
+    x, y = st.batch(0, 64)
+    assert x.shape == (64, 32) and 0 < y.sum() < 64
+    assert np.allclose(x[np.ix_(y == 1, st.fault)], 0.5, atol=0.2)
+    assert DriftStream(0, 1000).theta(499) < DriftStream(0, 1000).theta(500) - 1.5  # the abrupt jump
+
+    args = argparse.Namespace(stream=3000, batch=32, minibatch=64, updates=1, replay=512, warmup=200,
+                              warmup_epochs=3, hidden=32, float_layers=[1, 2], anom_rate=0.1, flag_rate=0.1,
+                              window=500, drift_at=0.5, eval_window=1000, kind="fault")
+    r = run_stream("latentfree", "self", 0, args)
+    assert len(r["auroc_windows"]) == 3 and 0 <= r["contamination"] < 0.1  # the filter rejects faults

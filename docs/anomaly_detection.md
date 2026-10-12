@@ -7,7 +7,7 @@ Ternary detectors would be attractive on small devices: the weights take ~1.6 bi
 needs no multiplications.
 
 Code: `anomaly/` (`data.py` tasks, `model.py` autoencoder, `run.py` training / metrics / tables,
-`check_tern.py` the tern cross-check), `examples/anomaly_score.tern`, `tests/test_anomaly.py`.
+`check_tern.py` the tern cross-check, `online.py` the streaming detector), `examples/anomaly_score.tern`, `tests/test_anomaly.py`.
 
 ## Setup
 
@@ -141,6 +141,104 @@ against the reference on random models, interpreted, and compiled on Apple Silic
 compiled test and `--compiled` were not run for this write-up**: the container is Linux x86, so
 the interpreter path is the only one verified here.
 
+## Online, self-improving detection (`anomaly/online.py`)
+
+The offline study trains once on a clean normal set. Real deployments get a stream instead.
+The data drifts, nobody labels it, and the detector should get better as it runs. The setup:
+
+- **Stream.** The `synth` manifold made non-stationary: its output map rotates a quarter turn
+  over the stream (gradual drift) and jumps by another quarter turn halfway through (an abrupt
+  change to a different manifold). 24,000 samples arrive in batches of 32.
+- **Detector.** The recommended hybrid: ternary wide layers with an fp32 bottleneck (`--float-layers 1 2`)
+  for `bitnet` / `latentfree`, and all-fp32 for `float`. h = 128, settings from the offline
+  defaults. Step sizes are constant: a stream has no end to anneal toward. Warm-up: 300 clean
+  normal samples, 20 epochs.
+- **Test-then-train.** Each batch is scored by the current model *before* any update that
+  includes it (prequential evaluation). The detector flags samples above the (1 − flag rate)
+  quantile of the last 1000 scores: an adaptive threshold, no labels. It then takes 4
+  optimizer steps on minibatches of 128 drawn from a FIFO replay buffer (2048 samples, so old
+  data ages out with the drift).
+- **Update policy:** what enters the buffer.
+  - `static`: nothing; the warmed-up model stays frozen (the baseline).
+  - `all`: every sample (naive online learning).
+  - `self`: only samples the detector did *not* flag (self-training on its own decisions).
+  - `oracle`: only true normals, an upper bound that needs labels nobody has.
+- **Anomalies.**
+  - `rare`: 3% of samples, the `synth` kind. Each is a different off-manifold point, so they
+    are diverse and can't be learned. Flag rate 5%.
+  - `fault8` / `fault20`: a recurring, learnable failure: four fixed sensors stuck near one value,
+    in 8% / 20% of samples. Flag rate 10% / 25%.
+
+3 seeds each; ± is the sd over seeds.
+
+```sh
+uv run python -m anomaly.online --tag rare --kind shuffle --anom-rate 0.03 --flag-rate 0.05 --plot
+uv run python -m anomaly.online --tag fault8 --kind fault --anom-rate 0.08 --flag-rate 0.1 --plot
+uv run python -m anomaly.online --tag fault20 --kind fault --anom-rate 0.2 --flag-rate 0.25 --plot   # ~10 min each, CPU
+```
+
+**Prequential AUROC over the whole stream**
+
+| scenario | method | static | all | self | oracle |
+|---|---|---:|---:|---:|---:|
+| rare 3% | float | 0.476 ± 0.008 | **0.929 ± 0.002** | 0.922 ± 0.001 | 0.928 ± 0.001 |
+| | bitnet | 0.465 ± 0.004 | **0.886 ± 0.005** | 0.880 ± 0.006 | 0.884 ± 0.004 |
+| | latentfree | 0.469 ± 0.004 | **0.878 ± 0.010** | 0.872 ± 0.007 | 0.874 ± 0.008 |
+| fault 8% | float | 0.591 ± 0.009 | 0.916 ± 0.001 | 0.910 ± 0.003 | 0.925 ± 0.002 |
+| | bitnet | 0.589 ± 0.008 | 0.880 ± 0.002 | 0.876 ± 0.001 | 0.895 ± 0.001 |
+| | latentfree | 0.596 ± 0.011 | 0.879 ± 0.001 | 0.877 ± 0.003 | 0.893 ± 0.003 |
+| fault 20% | float | 0.593 ± 0.004 | 0.878 ± 0.004 | **0.889 ± 0.003** | 0.918 ± 0.001 |
+| | bitnet | 0.592 ± 0.004 | 0.837 ± 0.009 | **0.850 ± 0.004** | 0.883 ± 0.002 |
+| | latentfree | 0.599 ± 0.007 | 0.833 ± 0.001 | **0.852 ± 0.003** | 0.885 ± 0.001 |
+
+**By phase (latentfree; AUROC per window of 2000 samples), flags and training contamination**
+
+| scenario | policy | first | pre-change | post-change | last | precision | recall | anomalies trained on |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| rare 3% | static | 0.834 | 0.457 | 0.186 | 0.231 | 0.02 | 0.03 | 0% |
+| | all | 0.861 | 0.951 | 0.530 | 0.961 | 0.23 | 0.36 | 3.1% |
+| | self | 0.857 | 0.949 | 0.486 | 0.964 | 0.22 | 0.35 | 2.1% |
+| fault 20% | static | 0.921 | 0.768 | 0.498 | 0.546 | 0.36 | 0.48 | 0% |
+| | all | 0.887 | 0.898 | 0.589 | 0.891 | 0.55 | 0.65 | 19.9% |
+| | self | 0.909 | 0.932 | 0.541 | 0.936 | 0.59 | 0.70 | 7.8% |
+| | oracle | 0.925 | 0.955 | 0.634 | 0.941 | 0.63 | 0.76 | 0% |
+
+All 36 cells per scenario, for every method, are printed by the run and saved in
+`runs/anomaly/online_<tag>.json`. The plot (`online_<tag>.png`) shows the windowed AUROC over
+time, one panel per method.
+
+What it shows:
+
+1. **Self-improvement is what makes a detector usable under drift.** The frozen model decays as the
+   manifold rotates and collapses at the abrupt change. It ends at 0.23, *below* chance: the same
+   effect as `ptq` above, where a model that no longer reconstructs ranks by ‖x‖². Every
+   updating policy recovers within ~4000 samples after the change and ends at 0.96–0.998
+   (rare). That holds for the ternary hybrids as for float.
+2. **With rare, diverse anomalies, training on everything is fine.** `all` ≈ `self` ≈ `oracle`,
+   within 0.007. The model can't learn to reconstruct anomalies that are each different, so 3%
+   contamination does no harm. The filter still drops contamination from 3.1% to 0.8–2.1%.
+3. **With a recurring fault, naive online learning learns the fault as normal, and
+   self-training resists it.** At 20% faults, `all` trains on 19.9% anomalies and falls 0.04–0.05
+   below the oracle. `self` cuts that to 5.5–7.8% and recovers 27–37% of the gap over the whole
+   stream. For latentfree, the last window is 0.891 for `all`, 0.936 for `self` and 0.941 for
+   the oracle. At 8% faults the effect is small: `self` cuts contamination to 2–3%, but its
+   overall AUROC is within 0.006 of `all`, slightly below.
+4. **The price of self-training is slower recovery from an abrupt change.** In every scenario
+   and method, `self` has the lowest post-change window of the updating policies (e.g. 0.486 vs
+   0.530 for `all`). Right after a change, the most-changed samples have the highest scores,
+   and those are exactly the ones it refuses to learn from. One fix to try: when the flag rate
+   jumps far above its target, treat it as a change and accept everything for a while.
+5. **Ternary vs float online.** Float is best throughout, and the ternary hybrids trail it by
+   0.03–0.05. Latent-free and BitNet are tied (within 0.01 everywhere), and latent-free
+   holds less training state: 8.45 B per weight against 12 for AdamW. That matters most for
+   on-device learning; with the trit storage of `phase2/fused.py` it would be ~2 B. A stream
+   pass of 24,000 samples with 4 updates per batch takes ~14 s (float) to ~18 s (latentfree)
+   here, on CPU.
+
+Not done yet: the online update itself in tern (the integer trit update of
+`examples/trit_update.tern` driving the detector of `examples/anomaly_score.tern`), a
+change-detection guard for point 4, and a real-data stream.
+
 ## Conclusions
 
 1. On easy (near-linear) anomaly benchmarks, ternary-trained detectors match float at 1/20 of the
@@ -152,6 +250,9 @@ the interpreter path is the only one verified here.
 4. Post-hoc ternarization fails badly on small detectors (below chance on synth), so
    ternary-aware training is necessary.
 5. Latent-free vs BitNet is a wash here, within seed noise, either way depending on the setup.
+6. Online, the detector must keep learning: a frozen one falls below chance under drift. Self-training
+   on its own unflagged samples guards against recurring anomalies being learned as normal, at the cost
+   of slower recovery after an abrupt change.
 
 ## Caveats and next steps
 
