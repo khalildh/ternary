@@ -668,7 +668,6 @@ typedef struct {
     uint64_t seed, c;              // PRNG seed; bias weight (EMA of 2^32)
     uint64_t r2_lo, r2_hi;         // running mean square, Q8, EMA (u128)
     int8_t *acc;                   // levels -4..4, layout [block][col][64]
-    ints_t *pend_cnt;              // trit_update_into queued in a GPU batch: its counter (until the sync)
 } tstate_t;
 
 #define LEVEL_ONE 65536  // Q16 level units
@@ -917,46 +916,6 @@ int64_t rt_trit_update(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, i
     if (st->t >= 2) ema_update(st, sumsq);
     st->flips += flips;
     return flips;
-}
-
-// trit_update_into(W, S, G, eta, gamma, cnt, k): trit_update, its flips added to cnt[k]; returns unit.
-// In a GPU batch (tern/rt_batch.h) from the state's second step on, the update is queued: the gradient's
-// check and sum of squares and the update itself on the GPU (tern/metal/iops.metal tu_*); the
-// normalizer (K, S) depends only on earlier steps, so it is computed now; the flips and the running
-// mean square are applied at the sync (tu_done). The first step needs this step's statistics first,
-// and a state with a queued update waits for it: both run the CPU path.
-static void tu_done(void *ctx, int64_t k, const uint32_t *slot) {
-    tstate_t *st = ctx;
-    u128 sumsq = (u128)slot[4] | (u128)slot[5] << 32 | (u128)slot[6] << 64 | (u128)slot[7] << 96;
-    if (st->t >= 2) ema_update(st, sumsq);
-    st->flips += slot[2];
-    st->pend_cnt->v[k] += slot[2];
-    st->pend_cnt = NULL;
-}
-
-int64_t rt_trit_update_into(trits_t *w, tstate_t *st, const ints_t *G, int64_t eta, int64_t gamma, ints_t *cnt,
-                            int64_t k) {
-    init_dig();
-    if (k < 0 || k >= cnt->len) FAIL("trit_update_into: index %lld out of range (length %lld)", (long long)k,
-                                     (long long)cnt->len);
-    if (rt_batch_on() && st->t >= 1 && !st->pend_cnt && G->len < BATCH_MAX_N && w->rows && w->cols) {
-        check_state(st, w, "trit_update");
-        if (G->len != w->rows * w->cols) FAIL("trit_update: gradient length %lld, expected %lld", (long long)G->len,
-                                              (long long)(w->rows * w->cols));
-        rt_batch_op(1, "trit_update: gradient must fit int32", 0, NULL, 0, NULL, 0, NULL);
-        rt_bq_tu_stats(G->v, G->len);
-        st->t++;
-        upd_t u;
-        upd_params(st, eta, gamma, &u);
-        rt_bq_tu_update(w->idx, w->blocks * w->groups * 64, st->acc, w->blocks * 64 * w->cols, G->v, w->rows, w->cols,
-                        w->groups, u.K, u.S, u.key, u.decay[LMAX + 1], 0);
-        st->pend_cnt = cnt;
-        rt_batch_defer(tu_done, st, k);
-        return 0;
-    }
-    rt_batch_sync();
-    cnt->v[k] += rt_trit_update(w, st, G, eta, gamma);
-    return 0;
 }
 
 // The fused step: outer_acc tiles (64 rows of one column) go straight into the update.

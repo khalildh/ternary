@@ -2,7 +2,7 @@
 //
 // Inside a batch, with TERN_DEVICE=gpu or auto, the batch-aware entry points (tern/rt_tensor_gpu.c's tgpu_*:
 // the integer trainer's step: RMSNorm, BitLinear and its fused epilogues, RoPE, attention, residual adds, the
-// head and loss, their backward, idot, the trit update; also trit_update_into, matvec_t, outer_acc8) do not
+// head and loss, their backward, idot, the trit update; also matvec_t, outer_acc8) do not
 // run: they encode their GPU kernels into ONE shared command buffer (one compute encoder, a buffer barrier
 // between dispatches, so every kernel sees the previous ones' writes) and return results whose contents are
 // written later. The work is committed and waited for only when the CPU needs it: gpu_batch_end, isat_count,

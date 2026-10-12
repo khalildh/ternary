@@ -375,7 +375,6 @@ class Checker(TTY.TensorChecker):
         "matvec_t": ([TRITS, INTS], INTS), "outer_acc": ([TRITS, INTS, INTS], INTS),
         "outer_acc8": ([INTS, INTS, INT], INTS), "train_state": ([TRITS, INT], TSTATE),
         "trit_update": ([TRITS, TSTATE, INTS, INT, INT], INT),
-        "trit_update_into": ([TRITS, TSTATE, INTS, INT, INT, INTS, INT], UNIT),
         # GPU batches (tern/rt_gpu_batch.m): queue the batch-aware builtins into one command buffer
         "gpu_batch_begin": ([], UNIT), "gpu_batch_end": ([], UNIT),
         "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),

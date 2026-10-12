@@ -264,19 +264,6 @@ def trit_update(w, st, g, eta, gamma):
     return flips
 
 
-def trit_update_into(w, st, g, eta, gamma, cnt, k):
-    """trit_update, its flips added to cnt[k]; returns unit (queued in a compiled GPU batch)."""
-    if not isinstance(cnt, IntVector):
-        raise TernError("trit_update_into: expected ints for the counters")
-    need_int(k, "trit_update_into")
-    if not 0 <= k < len(cnt.values):
-        raise TernError(f"trit_update_into: index {k} out of range (length {len(cnt.values)})")
-    flips = trit_update(w, st, g, eta, gamma)
-    cnt.values[k] += flips
-    cnt.__dict__.pop("_np", None)
-    return None
-
-
 def trit_update_fused(w, st, E, s, x, eta, gamma):
     W = dense(w)
     check_state(st, W, "trit_update_fused")
@@ -307,5 +294,5 @@ def train_bench(*_):
 
 
 BUILTINS = {f.__name__: f for f in (
-    matvec_batch, transpose_trits, matvec_t, outer_acc, outer_acc8, train_state, trit_update, trit_update_into,
+    matvec_batch, transpose_trits, matvec_t, outer_acc, outer_acc8, train_state, trit_update,
     trit_update_fused, acc_ints, trits_ints, train_stats, train_bench)}
