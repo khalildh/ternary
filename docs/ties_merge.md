@@ -214,3 +214,34 @@ If facts still don't survive:
 
 - merge with fact replay during the heal (a distillation-style heal from the forks' outputs);
 - keep the merged trits but distill the floats.
+
+## Merging through a memory instead (`phase2/memory_merge.py`)
+
+The alternative that does merge: the forks never change the model. Each fork's facts go into a
+triadic memory read after a middle layer of one frozen backbone (the design of `triadic/tofu` on
+the `unlearning` branch). Every entity's facts are one write, computed against the empty memory
+and stored as int32 fixed point. A fork's memory is the integer sum of its writes, the merged
+memory is A + B, and merged − A equals B bit for bit. Writes are either trained (`adam`: Adam on
+the rows the answer positions read) or `plain` (no training: add the answer token's
+output-embedding direction to those rows). The script also measures the loss on general sentences
+with each memory.
+
+```sh
+uv run --with mlx-lm python -m phase2.memory_merge --model mlx-community/SmolLM2-135M-Instruct
+uv run --with mlx-lm python -m phase2.memory_merge --model tiny-random --entities 10   # mechanics
+```
+
+The pretrained run needs Hugging Face access, which the cloud session where this was written did
+not have. On a randomly initialized 4-layer Llama (meaningless language, mechanics only), recall
+of fork A / fork B's facts:
+
+| facts per fork | writes | each entity alone | memory A / memory B | merged A + B | general loss: empty → merged |
+|---|---|---|---|---|---|
+| 40 | adam | 100% | 95.0% / 80.0% | 72.5% / 75.0% | 5.62 → 6.00 |
+| 40 | plain | 100% | 90.0% / 82.5% | 70.0% / 65.0% | 5.62 → 6.61 |
+| 200 | adam | 100% | 52.5% / 60.5% | 42.0% / 38.5% | 6.06 → 6.30 |
+| 200 | plain | 100% | 76.5% / 69.5% | 54.0% / 56.5% | 6.06 → 6.68 |
+
+The merge itself is exact; what it loses is the memory's capacity. The merged memory holds both
+forks' facts, so it carries twice the load, and independent writes interfere more as the load
+grows. The memory also raises the loss on unrelated text, because every token reads it.
