@@ -20,6 +20,7 @@ uv run python -m tern.compiler examples/tokenize.tern --run -- \
 | JSON parser | `tern/std/json.tern` | reading tokenizer.json in Python |
 | byte-level BPE tokenizer | `tern/std/bpe.tern`, `tern/std/unicode_classes.tern` | HF `tokenizers` (encode / decode) |
 | TinyStories → uint16 tokens | `examples/tinystories.tern`, `examples/tokenize.tern` | `phase0/data.py` `encode_split` |
+| training a BPE tokenizer | `examples/bpe_train.tern`, `examples/train_tokenizer.tern` | HF `BpeTrainer` (same tokenizer.json; docs/web_data.md) |
 | web text (FineWeb-Edu) → uint16 tokens | the same, driven by `phase0/web_data.py --encoder tern` (docs/web_data.md) | HF `encode_batch` |
 | .npz writer | `tern/std/npz.tern` | `np.savez` |
 | integer model init | `examples/int_init.tern` | `tern/intref_init.py`, the DSILU table of `tern/intref_bwd.py` |
@@ -57,6 +58,8 @@ let tok = expect(bpe.load("data/tokenizer.json"), "no tokenizer")
 let ids = bpe.encode(tok, "Once upon a time")        # list[int]
 bpe.encode_bytes(tok, b, lo, hi, out)                 # bytes b[lo..hi), special tokens split out
 bpe.encode_ordinary(tok, b, lo, hi, out)              # no special-token matching
+bpe.next_piece(tok, b, i, hi)                         # the pre-tokenizer: end of the piece at i
+bpe.splitter()                                        # a Tokenizer with only the character classes
 print(bpe.decode(tok, ids))                           # HF decode: specials skipped, lossy UTF-8
 ```
 

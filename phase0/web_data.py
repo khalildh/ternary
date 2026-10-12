@@ -9,10 +9,11 @@ phase0/chat_data.py, phase0/finetune_chat.py). Corpora:
                 shards of ~95 MB (~55M tokens). Training text comes from shards 0, 1, ... until --tokens; the
                 validation text from the last shard (1822), as nanochat does.
 
-Tokenizing is done in tern by default (--encoder tern): examples/tokenize.tern with examples/tinystories.tern and
-tern/std/bpe.tern, token for token the HF encoder (tests/test_web_data.py), ~85 MB/s on 8 workers. Python reads the
-parquet shards (the download and parquet decompression stay in Python) and hands tern the text in pieces of
-<|endoftext|>-separated documents. --encoder python encodes with HF `tokenizers` instead (other platforms).
+The tokenizer is trained and the text tokenized in tern by default (--encoder tern): examples/train_tokenizer.tern
+(examples/bpe_train.tern: HF's BpeTrainer step for step, the same tokenizer.json) and examples/tokenize.tern
+(tern/std/bpe.tern: token for token the HF encoder, ~85 MB/s on 8 workers); tests/test_web_data.py. Python only
+downloads and reads the parquet shards (tern has no networking or parquet decompression) and hands tern the text as
+files of <|endoftext|>-separated documents. --encoder python uses HF `tokenizers` for both (other platforms).
 
 The result is a corpus directory like data/ for TinyStories: tokenizer.json (byte-level BPE, <|endoftext|> = id 0,
 the separator between documents and the chat harness's BOS), train.bin and valid.bin (uint16 ids, so vocabularies up
@@ -48,9 +49,12 @@ SOURCES = {
 }
 BATCH_DOCS = 1024
 ROOT = Path(__file__).resolve().parent.parent
-TOKENIZE = ROOT / "examples" / "tokenize.tern"
-TOKENIZE_SOURCES = [TOKENIZE, ROOT / "examples" / "tinystories.tern", ROOT / "tern" / "std" / "bpe.tern",
-                    ROOT / "tern" / "std" / "unicode_classes.tern", ROOT / "tern" / "std" / "json.tern"]
+_LIB = [ROOT / "examples" / "tinystories.tern", ROOT / "tern" / "std" / "bpe.tern",
+        ROOT / "tern" / "std" / "unicode_classes.tern", ROOT / "tern" / "std" / "json.tern"]
+PROGRAMS = {   # the tern programs web_data runs, with the sources they are built from
+    "tokenize": [ROOT / "examples" / "tokenize.tern", *_LIB],
+    "train_tokenizer": [ROOT / "examples" / "train_tokenizer.tern", ROOT / "examples" / "bpe_train.tern", *_LIB],
+}
 PIECE_BYTES = 256 << 20      # text handed to tern at a time
 BYTES_PER_TOKEN = 5.0        # to size the last piece (FineWeb-Edu at 32768 tokens: ~4.6)
 
@@ -121,22 +125,43 @@ def native_ok():
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
-def tokenize_binary(out=ROOT / "build" / "tokenize"):
-    """Compile examples/tokenize.tern unless the binary is newer than its sources."""
+def tern_binary(name):
+    """build/<name>: examples/<name>.tern compiled, unless the binary is newer than its sources."""
     from tern.compiler import build
-    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in TOKENIZE_SOURCES):
+    out, sources = ROOT / "build" / name, PROGRAMS[name]
+    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in sources):
         out.parent.mkdir(parents=True, exist_ok=True)
-        print(f"compiling {TOKENIZE.relative_to(ROOT)} ...", flush=True)
+        print(f"compiling {sources[0].relative_to(ROOT)} ...", flush=True)
         tmp = out.with_name(f"{out.name}.{os.getpid()}")      # (concurrent builds: each renames its own)
-        build(TOKENIZE.read_text(), str(tmp), str(TOKENIZE))
+        build(sources[0].read_text(), str(tmp), str(sources[0]))
         tmp.replace(out)
     return out
+
+
+def run_tern(name, *args):
+    exe = tern_binary(name)
+    r = subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:
+        raise SystemExit(f"{exe} failed ({r.returncode}): {r.stdout[-500:]}{r.stderr[-500:]}")
+    return r.stdout
+
+
+def train_tokenizer_tern(docs, vocab_size, out, workers=None):
+    """bpe_tokenizer in tern (examples/train_tokenizer.tern): the same tokenizer.json, from an iterable of documents
+    written to a text file first."""
+    with tempfile.TemporaryDirectory() as tmp:
+        txt = Path(tmp) / "text.txt"
+        with open(txt, "w", encoding="utf-8") as t:
+            for d in docs:
+                t.write(d + EOT)
+        run_tern("train_tokenizer", txt, out, vocab_size, workers or os.cpu_count() or 8)
+    return Tokenizer.from_file(str(out))
 
 
 def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
     """encode() in tern: documents are written to a text file in pieces (each followed by <|endoftext|>), which the
     compiled examples/tokenize.tern encodes; the pieces' tokens are appended to out until n_tokens."""
-    exe, workers = tokenize_binary(), workers or os.cpu_count() or 8
+    workers = workers or os.cpu_count() or 8
     n, it, more = 0, iter(batches), True
     with tempfile.TemporaryDirectory() as tmp, open(out, "wb") as f:
         txt, piece = Path(tmp) / "piece.txt", Path(tmp) / "piece.bin"
@@ -153,10 +178,7 @@ def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
                     more = False
             if nb == 0:
                 break
-            r = subprocess.run([str(exe), str(tok_path), str(txt), str(piece), str(workers)], capture_output=True,
-                               text=True, timeout=3600)
-            if r.returncode != 0:
-                raise SystemExit(f"{exe} failed ({r.returncode}): {r.stdout[-500:]}{r.stderr[-500:]}")
+            run_tern("tokenize", tok_path, txt, piece, workers)
             ids = np.fromfile(piece, dtype=np.uint16)[:n_tokens - n]
             ids.tofile(f)
             n += len(ids)
@@ -170,7 +192,7 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
     """A corpus directory from document batches. train_batches / valid_batches: functions returning fresh iterators
     over lists of documents (the training text is read twice: a prefix for the tokenizer, then all of it).
     tokenizer: an existing tokenizer.json to use instead of training one. encoder: "python" (HF tokenizers) or "tern"
-    (encode_tern; the same tokens). Returns (train tokens, valid tokens)."""
+    (train_tokenizer_tern and encode_tern: the same tokenizer.json and tokens). Returns (train tokens, valid tokens)."""
     if not 256 < vocab_size <= 65536:
         raise SystemExit(f"--vocab-size {vocab_size}: token files are uint16, so 257..65536")
     out.mkdir(parents=True, exist_ok=True)
@@ -179,8 +201,9 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
         tok.save(str(out / "tokenizer.json"))
     else:
         t0 = time.time()
-        tok = bpe_tokenizer(take_bytes(train_batches(), tokenizer_bytes), vocab_size, out / "tokenizer.json")
-        print(f"tokenizer: {tok.get_vocab_size()} tokens from {tokenizer_bytes / 1e6:.0f} MB "
+        train = train_tokenizer_tern if encoder == "tern" else bpe_tokenizer
+        tok = train(take_bytes(train_batches(), tokenizer_bytes), vocab_size, out / "tokenizer.json")
+        print(f"tokenizer ({encoder}): {tok.get_vocab_size()} tokens from {tokenizer_bytes / 1e6:.0f} MB "
               f"in {time.time() - t0:.0f}s")
     if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > 65536:
         raise SystemExit(f"tokenizer: needs {EOT} = id 0 and at most 65536 tokens")

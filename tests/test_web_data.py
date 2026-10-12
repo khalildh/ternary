@@ -1,6 +1,8 @@
 """Training corpora (phase0/data.py corpus_dir / set_corpus, phase0/web_data.py build): a corpus directory from
 document batches, without the network (the download and parquet reading are the only untested parts)."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -67,14 +69,46 @@ def test_missing_corpus(data_dir):
 
 @pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
 def test_tern_encoder_matches_python(data_dir, monkeypatch):
-    """encoder="tern" (examples/tokenize.tern, compiled) writes the same files as HF tokenizers, also when the text
-    goes to tern in several pieces and the token budget ends inside one; documents are normalized by doc()."""
+    """encoder="tern" (examples/train_tokenizer.tern and examples/tokenize.tern, compiled) writes the same files as
+    HF tokenizers: the same tokenizer.json and tokens, also when the text goes to tern in several pieces
+    and the token budget ends inside one; documents are normalized by doc()."""
     docs = DOCS + [W.doc("  Ünïcödé — “quotes”, emoji 🙂, tabs\t and <|endoftext|> inside.\n\n")] * 3
     monkeypatch.setattr(W, "PIECE_BYTES", 3000)
     W.build(data_dir / "py", batches(docs), batches(docs[:50]), vocab_size=400, tokens=4100, tokenizer_bytes=6000)
-    W.build(data_dir / "tern", batches(docs), batches(docs[:50]), tokens=4100, encoder="tern",
-            tokenizer=data_dir / "py" / "tokenizer.json")
+    W.build(data_dir / "tern", batches(docs), batches(docs[:50]), vocab_size=400, tokens=4100, tokenizer_bytes=6000,
+            encoder="tern")
     for f in ("train.bin", "valid.bin"):
         assert (data_dir / "py" / f).read_bytes() == (data_dir / "tern" / f).read_bytes(), f
+    tok = [json.loads((data_dir / d / "tokenizer.json").read_text()) for d in ("py", "tern")]
+    assert tok[0] == tok[1]                     # (HF writes it indented, tern compact)
     assert len((data_dir / "tern" / "train.bin").read_bytes()) == 2 * 4100
     assert "<|endoftext|>" not in docs[-1] and docs[-1].startswith("Ünïcödé")
+
+
+@pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
+@pytest.mark.parametrize("vocab", [300, 700])
+def test_tern_trainer_matches_hf(tmp_path, vocab):
+    """examples/bpe_train.tern is HF's BpeTrainer: the same tokenizer.json on text with repeated
+    letters ("aaaa": overlapping pairs), digits, punctuation, Unicode, whitespace runs, and a vocabulary larger than
+    the text supports (the trainer stops when no pair is left)."""
+    rng = np.random.default_rng(1)
+    words = ["aaaa", "aaa", "banana", "Ünïcödé", "🙂🙂", "   ", "\n\n", "x1", "2024", "it's", "—", "ab", "ba"]
+    docs = [" ".join(rng.choice(words, rng.integers(1, 30))) for _ in range(200)] + DOCS[:40]
+    docs = [d for d in map(W.doc, docs) if d]
+    D.bpe_tokenizer(docs, vocab, tmp_path / "hf.json")
+    W.train_tokenizer_tern(docs, vocab, tmp_path / "tern.json")
+    assert json.load(open(tmp_path / "tern.json")) == json.load(open(tmp_path / "hf.json"))
+
+
+@pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
+def test_tern_trainer_interpreted_equals_compiled(tmp_path):
+    """The interpreter (the reference semantics) writes the same tokenizer.json as the compiled trainer."""
+    import subprocess
+    import sys
+    txt = tmp_path / "t.txt"
+    txt.write_text("".join(d + D.EOT for d in DOCS[:60]))
+    r = subprocess.run([sys.executable, "-m", "tern", str(W.PROGRAMS["train_tokenizer"][0]), str(txt),
+                        str(tmp_path / "i.json"), "330", "2"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    W.run_tern("train_tokenizer", txt, tmp_path / "c.json", 330, 2)
+    assert (tmp_path / "i.json").read_bytes() == (tmp_path / "c.json").read_bytes()

@@ -29,7 +29,15 @@ uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --voca
 - **Tokenizer**: trained on the first `--tokenizer-bytes` (200 MB) of training text, or reused with `--tokenizer
   path/tokenizer.json` (to compare corpora on one vocabulary). 32768 tokens by default. The embedding is
   `vocab × dim`, so for very small models `--vocab-size 16384` keeps it from dominating the parameter count.
-- **Encoding is tern** (`--encoder tern`, the default on ARM64 macOS): Python reads the parquet shards and writes
+- **Training the tokenizer is tern** (`--encoder tern`): `examples/train_tokenizer.tern` (`examples/bpe_train.tern`)
+  is HF's `BpeTrainer` (tokenizers 0.23) step for step: the same word counts (the GPT-2 pre-tokenizer of
+  `bpe.tern`, `bpe.next_piece`), the same alphabet order, the same lazy merge queue (highest count first, ties to
+  the smaller pair of ids, each entry carrying the words where its pair formed), the same `Word::merge`. So it
+  writes the same `tokenizer.json` (compact instead of indented): checked in tests (overlapping pairs, Unicode,
+  whitespace runs, a vocabulary the text can't fill, interpreter = compiled) and on the real corpus (200 MB, 32768
+  tokens: all 32511 merges equal). It takes 3.3 s on 200 MB with 8 workers counting words (HF: 5.5 s on the same
+  documents), 1.6 GB peak.
+- **Encoding is tern** too: Python reads the parquet shards and writes
   the documents as text pieces (256 MB, each document followed by `<|endoftext|>`), which the compiled
   `examples/tokenize.tern` (`examples/tinystories.tern`, `tern/std/bpe.tern`; built to `build/tokenize` on first
   use) encodes on all cores. Its tokens are HF's, byte for byte (`tests/test_web_data.py`; checked on the real
@@ -38,12 +46,12 @@ uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --voca
 - Documents are stripped, and a literal `<|endoftext|>` inside one becomes a space (`web_data.doc`), so both
   encoders see the same documents.
 - `data/fineweb-edu/meta.json` records the shards, token counts and encoder.
-- Cost, measured: 300M training tokens (6 shards) take 22 s to encode in tern once the shards are downloaded (peak
-  3.6 GB; downloading is ~13 s per shard, the tokenizer 18 s), and write 577 MB of tokens plus 675 MB of cached
-  shards; one shard is ~55M tokens at 32768 tokens of vocabulary.
+- Cost, measured: with the shards downloaded, the whole preparation of 300M training tokens (6 shards) takes 18.5 s
+  (tokenizer 4 s, encoding the rest; peak 3.6 GB), and writes 577 MB of tokens plus 675 MB of cached shards;
+  downloading is ~13 s per shard, and one shard is ~55M tokens at 32768 tokens of vocabulary.
 
-What stays in Python: the HTTPS download and parquet decoding (tern has no networking or Snappy/Zstd), and training
-the tokenizer (HF `tokenizers`' BPE trainer; tern applies tokenizers but does not train them yet).
+What stays in Python: the HTTPS download and parquet decoding (tern has no networking or Snappy/Zstd), and moving
+documents from parquet into text files for tern.
 
 ## Training on a corpus
 
