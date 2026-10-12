@@ -20,6 +20,7 @@ uv run python -m tern.compiler examples/tokenize.tern --run -- \
 | JSON parser | `tern/std/json.tern` | reading tokenizer.json in Python |
 | byte-level BPE tokenizer | `tern/std/bpe.tern`, `tern/std/unicode_classes.tern` | HF `tokenizers` (encode / decode) |
 | TinyStories → uint16 tokens | `examples/tinystories.tern`, `examples/tokenize.tern` | `phase0/data.py` `encode_split` |
+| web text (FineWeb-Edu) → uint16 tokens | the same, driven by `phase0/web_data.py --encoder tern` (docs/web_data.md) | HF `encode_batch` |
 | .npz writer | `tern/std/npz.tern` | `np.savez` |
 | integer model init | `examples/int_init.tern` | `tern/intref_init.py`, the DSILU table of `tern/intref_bwd.py` |
 | trainer | `examples/int_tensor_trainer.tern` (`train()`; `examples/train_int_tensor.tern` is its command line) | the cfg.npy / dsilu.npy files of `phase2/check_train_int.py` |

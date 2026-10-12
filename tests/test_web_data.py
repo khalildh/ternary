@@ -63,3 +63,18 @@ def test_missing_corpus(data_dir):
     with pytest.raises(SystemExit, match=r"'nope': tokenizer.json, train.bin, valid.bin missing .*phase0.web_data nope"):
         D.set_corpus("nope")
     assert D.CORPUS == "tinystories" and D.corpus_dir() == data_dir and D.corpus_dir("web") == data_dir / "web"
+
+
+@pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
+def test_tern_encoder_matches_python(data_dir, monkeypatch):
+    """encoder="tern" (examples/tokenize.tern, compiled) writes the same files as HF tokenizers, also when the text
+    goes to tern in several pieces and the token budget ends inside one; documents are normalized by doc()."""
+    docs = DOCS + [W.doc("  Ünïcödé — “quotes”, emoji 🙂, tabs\t and <|endoftext|> inside.\n\n")] * 3
+    monkeypatch.setattr(W, "PIECE_BYTES", 3000)
+    W.build(data_dir / "py", batches(docs), batches(docs[:50]), vocab_size=400, tokens=4100, tokenizer_bytes=6000)
+    W.build(data_dir / "tern", batches(docs), batches(docs[:50]), tokens=4100, encoder="tern",
+            tokenizer=data_dir / "py" / "tokenizer.json")
+    for f in ("train.bin", "valid.bin"):
+        assert (data_dir / "py" / f).read_bytes() == (data_dir / "tern" / f).read_bytes(), f
+    assert len((data_dir / "tern" / "train.bin").read_bytes()) == 2 * 4100
+    assert "<|endoftext|>" not in docs[-1] and docs[-1].startswith("Ünïcödé")

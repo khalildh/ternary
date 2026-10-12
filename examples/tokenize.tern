@@ -1,5 +1,6 @@
 # Tokenize a TinyStories text file to a uint16 token file, in tern (phase0/data.py's
-# encode_split; byte-identical output).
+# encode_split; byte-identical output). phase0/web_data.py runs it on web text (FineWeb-Edu)
+# written in the same format: documents separated by <|endoftext|>.
 #   uv run python -m tern.compiler examples/tokenize.tern --run -- \
 #       data/tokenizer.json data/TinyStoriesV2-GPT4-valid.txt build/valid.bin [workers] [max_bytes]
 

@@ -29,9 +29,21 @@ uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --voca
 - **Tokenizer**: trained on the first `--tokenizer-bytes` (200 MB) of training text, or reused with `--tokenizer
   path/tokenizer.json` (to compare corpora on one vocabulary). 32768 tokens by default. The embedding is
   `vocab × dim`, so for very small models `--vocab-size 16384` keeps it from dominating the parameter count.
-- `data/fineweb-edu/meta.json` records the shards and token counts.
-- Cost, measured: 300M training tokens (6 shards) took 2.4 min with 1.1 GB peak memory, and writes 577 MB of
-  tokens plus 675 MB of cached shards; one shard is ~55M tokens at 32768 tokens of vocabulary.
+- **Encoding is tern** (`--encoder tern`, the default on ARM64 macOS): Python reads the parquet shards and writes
+  the documents as text pieces (256 MB, each document followed by `<|endoftext|>`), which the compiled
+  `examples/tokenize.tern` (`examples/tinystories.tern`, `tern/std/bpe.tern`; built to `build/tokenize` on first
+  use) encodes on all cores. Its tokens are HF's, byte for byte (`tests/test_web_data.py`; checked on the real
+  corpus: a 20M-token train prefix and all of valid.bin), and it is about twice as fast as HF's multithreaded
+  `encode_batch` (43 MB of FineWeb-Edu text: 0.52 s vs 1.1 s, 85 MB/s). `--encoder python` uses HF `tokenizers`.
+- Documents are stripped, and a literal `<|endoftext|>` inside one becomes a space (`web_data.doc`), so both
+  encoders see the same documents.
+- `data/fineweb-edu/meta.json` records the shards, token counts and encoder.
+- Cost, measured: 300M training tokens (6 shards) take 22 s to encode in tern once the shards are downloaded (peak
+  3.6 GB; downloading is ~13 s per shard, the tokenizer 18 s), and write 577 MB of tokens plus 675 MB of cached
+  shards; one shard is ~55M tokens at 32768 tokens of vocabulary.
+
+What stays in Python: the HTTPS download and parquet decoding (tern has no networking or Snappy/Zstd), and training
+the tokenizer (HF `tokenizers`' BPE trainer; tern applies tokenizers but does not train them yet).
 
 ## Training on a corpus
 
