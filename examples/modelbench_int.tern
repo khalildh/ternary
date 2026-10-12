@@ -5,12 +5,13 @@
 #   uv run python -m tern.compiler examples/modelbench_int.tern --run -- data/int_train/model.npz --out bench.jsonl
 #
 # score: the trainer's batched integer forward (examples/int_tensor.tern), all positions in one pass.
-# decoder: the integer decode builtins with a growing KV cache (examples/forward_int.tern).
+# decoder: the integer decode builtins with a growing KV cache (examples/int_decode.tern).
 # Logits are Q16 integers, divided by 65536.
 
 import modelbench as B
 from modelbench import Model, Decoder
 import int_tensor as I
+import int_decode as Dec
 
 let cfg = B.config(args())
 let M = load_imodel(cfg.model)
@@ -26,41 +27,10 @@ fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] {
     return cast(I.head(TM, b.hf), "float32") * Q16
 }
 
-# ---- the decoder (examples/forward_int.tern)
-fn bitlinear(L, a) { return irescale(matvec(L.w, a.ints), L.scale * a.scale, L.shift, L.bits) }
-
-let KC = []
-let VC = []
-for _ in 0..NL {
-    push(KC, [])
-    push(VC, [])
-}
-let pos = 0
-
-fn reset() {
-    for l in 0..NL {
-        KC[l] = []
-        VC[l] = []
-    }
-    pos = 0
-}
-
-fn step(token: int) -> tensor[float32, 1] {
-    let x = iembed(M, token)
-    for l in 0..NL {
-        let L = M.layers[l]
-        let h = inorm(x, L.attn_norm)
-        push(KC[l], irope(bitlinear(L.k, h), pos, M.n_heads, M.rope))
-        push(VC[l], bitlinear(L.v, h))
-        let a = iattend(irope(bitlinear(L.q, h), pos, M.n_heads, M.rope), KC[l], VC[l], M.n_heads)
-        x = iadd(x, bitlinear(L.o, inorm(a, L.attn_subln)))
-        h = inorm(x, L.mlp_norm)
-        let g = imul(isilu(bitlinear(L.gate, h), M.silu), bitlinear(L.up, h), 6)
-        x = iadd(x, bitlinear(L.down, inorm(g, L.mlp_subln)))
-    }
-    pos = pos + 1
-    return cast(tensor_of(ihead(M, inorm(x, M.norm))), "float32") * Q16
-}
+# ---- the decoder: examples/int_decode.tern (a growing KV cache)
+let S = Dec.new(M)
+fn reset() { Dec.reset(S) }
+fn step(token: int) -> tensor[float32, 1] { return cast(tensor_of(Dec.step(S, token)), "float32") * Q16 }
 
 # ---- size, in the model's own formats: trits at 5 per byte (.t5), the int8 embedding with a 32-bit scale per
 # row, norm gains and per-matrix scales as 32-bit integers. The constant tables (SiLU, RoPE) are not counted.

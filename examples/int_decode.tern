@@ -1,0 +1,57 @@
+# Token-by-token decoding of the integer-only ternary transformer (a load_imodel .npz) with a growing KV cache: the
+# decoder of examples/forward_int.tern as a module, shared by examples/modelbench_int.tern and examples/chat_int.tern.
+#
+#   import int_decode as D
+#   let S = D.new(load_imodel(path))
+#   let logits = D.step(S, token)        # ints: the next token's integer logits, Q16 (docs/integer_spec.md)
+#   D.reset(S)                           # forget the context
+#
+# Formats: residual x int32 Q16; q, k, v, gate, up int16 Q11; o, down int32 Q16; logits int32 Q16.
+
+type State[m] = { M: m, KC: list[list[ints]], VC: list[list[ints]], pos: ints }
+
+fn new(M) {
+    let KC = []
+    let VC = []
+    for _ in 0..len(M.layers) {
+        push(KC, [])
+        push(VC, [])
+    }
+    return State { M: M, KC: KC, VC: VC, pos: ints_zeros(1) }
+}
+
+fn reset(S) {
+    for l in 0..len(S.M.layers) {
+        S.KC[l] = []
+        S.VC[l] = []
+    }
+    S.pos[0] = 0
+}
+
+# the number of tokens fed since the last reset
+fn position(S) -> int { return S.pos[0] }
+
+# the longest context: the positions of the RoPE table (a pair per position and head-dimension pair)
+fn max_len(M) -> int { return len(M.rope) / len(M.norm) * M.n_heads }
+
+# int8 x trits -> int32, then one integer multiplier (weight scale * activation unit) and a shift
+fn _bitlinear(L, a) { return irescale(matvec(L.w, a.ints), L.scale * a.scale, L.shift, L.bits) }
+
+fn step(S, token: int) -> ints {
+    let M = S.M
+    let pos = S.pos[0]
+    let x = iembed(M, token)
+    for l in 0..len(M.layers) {
+        let L = M.layers[l]
+        let h = inorm(x, L.attn_norm)
+        push(S.KC[l], irope(_bitlinear(L.k, h), pos, M.n_heads, M.rope))
+        push(S.VC[l], _bitlinear(L.v, h))
+        let a = iattend(irope(_bitlinear(L.q, h), pos, M.n_heads, M.rope), S.KC[l], S.VC[l], M.n_heads)
+        x = iadd(x, _bitlinear(L.o, inorm(a, L.attn_subln)))
+        h = inorm(x, L.mlp_norm)
+        let g = imul(isilu(_bitlinear(L.gate, h), M.silu), _bitlinear(L.up, h), 6)   # Q11 * Q11 -> Q16
+        x = iadd(x, _bitlinear(L.down, inorm(g, L.mlp_subln)))
+    }
+    S.pos[0] = pos + 1
+    return ihead(M, inorm(x, M.norm))                     # tied int8 head
+}

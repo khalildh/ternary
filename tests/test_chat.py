@@ -1,0 +1,195 @@
+"""The chat harness (chat/, docs/chat.md): examples/chat_int.tern and the numpy reference draw the same tokens for the
+same seed, text streams hold back partial characters and stop strings, prompts fit the context, and the HTTP API
+serves the client, server-sent events and the OpenAI-style endpoint."""
+
+import json
+import subprocess
+import sys
+import threading
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from chat.engine import RefBackend, TernBackend, TextStream, build_binary
+from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt
+from chat.sampling import Params, Sampler
+from chat.server import Chat, params_of, serve
+from test_int_forward import random_float_model
+from test_train_int import native
+from tern import intref as R
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPT = [0, 5, 9, 3]
+SETTINGS = [
+    Params(max_new=24, temp=0.0),                                                         # greedy
+    Params(max_new=24, temp=1.3, top_k=10, top_p=0.9, penalty=1.5, seed=5),
+    Params(max_new=24, temp=2.0, top_k=0, seed=9, stop=(3,)),
+    Params(max_new=24, temp=1.0, top_k=37, penalty=0.25, penalty_window=4, seed=1),
+    Params(max_new=24, temp=0.7, top_p=0.5, seed=2),
+]
+
+
+def tiny_tokenizer(path, vocab=300):
+    from tokenizers import Tokenizer as T, decoders, models, pre_tokenizers, trainers
+    tok = T(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.decoder = decoders.ByteLevel()
+    tok.train_from_iterator(["Once upon a time there was a little cat. The cat liked to play in the sun."] * 20,
+                            trainers.BpeTrainer(vocab_size=vocab, special_tokens=["<|endoftext|>"],
+                                                initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    tok.save(str(path))
+    return Tokenizer(path)
+
+
+@pytest.fixture
+def model37(tmp_path):
+    path = tmp_path / "m.npz"
+    np.savez(path, **R.quantize_model(random_float_model(4, vocab=37)))
+    return path
+
+
+def tokens(events):
+    return [e["id"] for e in events if e["type"] == "token"]
+
+
+def test_interpreter_equals_reference(model37):
+    """The tern sampler and chat/sampling.py draw the same tokens: greedy, top-k, top-p, penalty, stop tokens."""
+    tern, ref = TernBackend(model37, compiled=False), RefBackend(model37)
+    assert tern.info == ref.info
+    for p in SETTINGS:
+        a, b = list(tern.generate(PROMPT, p)), list(ref.generate(PROMPT, p))
+        assert tokens(a) == tokens(b), p
+        assert a[0]["type"] == "prefill" and a[0]["tokens"] == len(PROMPT)
+        assert a[-1]["reason"] == b[-1]["reason"] and a[-1]["tokens"] == len(tokens(a))
+
+
+def test_reference_decoder_is_the_reference(model37):
+    """Greedy generation equals tern/intref.py generate (which the integer forward tests pin to tern)."""
+    M = R.IntModel(dict(np.load(model37)))
+    want, _ = R.generate(M, PROMPT, 16)
+    got = tokens(RefBackend(model37).generate(PROMPT, Params(max_new=16, temp=0.0, stop=())))
+    assert got == list(want)
+
+
+def test_sampler_settings():
+    V = 50
+    lg = np.arange(V) * 65536          # logit i = i nats
+    # top-k 1 is greedy at any temperature; a penalty can move the argmax
+    assert Sampler(Params(temp=5.0, top_k=1, seed=0), V)(lg, []) == V - 1
+    assert Sampler(Params(temp=0.0, penalty=2.0), V)(lg, [V - 1, V - 2]) == V - 3
+    # top-k 3 at a high temperature: only the three largest are ever drawn
+    s = Sampler(Params(temp=50.0, top_k=3, seed=1), V)
+    assert {s(lg, []) for _ in range(200)} == {V - 1, V - 2, V - 3}
+    # top-p keeps the smallest head reaching p: with weights e^i, p = 0.5 keeps the top token only
+    s = Sampler(Params(temp=1.0, top_k=0, top_p=0.5, seed=2), V)
+    assert {s(lg, []) for _ in range(50)} == {V - 1}
+    # the same seed repeats a draw
+    a, b = Sampler(Params(temp=1.0, top_k=0, seed=7), V), Sampler(Params(temp=1.0, top_k=0, seed=7), V)
+    assert [a(lg * 0, []) for _ in range(20)] == [b(lg * 0, []) for _ in range(20)]
+
+
+def test_length_and_long_prompts(model37):
+    """A prompt longer than the context keeps its end; generation stops when the context is full."""
+    ref = RefBackend(model37)
+    ref.max_len = 12
+    ev = list(ref.generate(list(range(1, 30)), Params(max_new=50, temp=0.0, stop=())))
+    assert ev[0]["tokens"] == 11 and ev[-1]["reason"] == "length" and ev[-1]["tokens"] == 2   # the last one is not fed
+
+
+def test_text_stream(tmp_path):
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    ids = tok.encode("The cat é sat.\nUser: hi")
+    s = TextStream(tok.decode, CHAT_STOPS)
+    out = []
+    for t in ids:
+        out.append(s.push(t))
+        assert "�" not in out[-1]                  # a split UTF-8 character is held back
+        if s.stopped:
+            break
+    assert s.stopped and "".join(out) == "The cat é sat." and s.flush() == ""
+    # a held-back prefix of a stop string comes out at the end when the stop never completes
+    s = TextStream(tok.decode, CHAT_STOPS, strip_leading=True)
+    text = "".join(s.push(t) for t in tok.encode("  a cat\nUse"))
+    assert text == "a cat" and s.flush() == "\nUse"
+
+
+def test_prompt_budget(tmp_path):
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    msgs = [{"role": "user", "content": "the cat " * 10}, {"role": "assistant", "content": "a sun " * 10},
+            {"role": "user", "content": "play"}]
+    ids, stops, strip = build_prompt(tok, msgs, "chat", system="Stories.")
+    assert ids[0] == BOS and tok.decode(ids[1:]).endswith("User: play\nAssistant:") and stops == CHAT_STOPS
+    assert tok.decode(ids[1:]).startswith("Stories.\n\nUser: the cat")
+    short, _, _ = build_prompt(tok, msgs, "chat", budget=len(tok.encode("User: play\nAssistant:")) + 1)
+    assert tok.decode(short[1:]) == "User: play\nAssistant:"            # the oldest turns went first
+    ids, stops, strip = build_prompt(tok, msgs, "complete")
+    assert tok.decode(ids[1:]) == "play" and stops == () and not strip
+
+
+def post(url, body):
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode()
+
+
+def sse(text):
+    return [json.loads(line[6:]) for line in text.split("\n\n") if line.startswith("data: {")]
+
+
+def test_server(tmp_path):
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    np.savez(tmp_path / "m.npz", **R.quantize_model(random_float_model(7, vocab=tok.vocab)))
+    chat = Chat(RefBackend(tmp_path / "m.npz"), tok)
+    httpd = serve(chat, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        with urllib.request.urlopen(base + "/") as r:
+            assert b"Ternary Chat" in r.read()
+        info = json.loads(urllib.request.urlopen(base + "/api/info").read())
+        assert info["vocab"] == tok.vocab and info["backend"] == "reference-numpy" and "temp" in info["defaults"]
+        req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"max_new": 12, "seed": 4}}
+        ev = sse(post(base + "/api/generate", req))
+        assert [e["type"] for e in ev[:2]] == ["start", "prefill"] and ev[0]["seed"] == 4 and ev[-1]["type"] == "done"
+        text = "".join(e["text"] for e in ev if e["type"] == "delta")
+        again = "".join(e["text"] for e in sse(post(base + "/api/generate", req)) if e["type"] == "delta")
+        assert text == again                                      # the same seed repeats the reply
+        ids, _, _ = build_prompt(tok, req["messages"], "chat")
+        p = params_of(req["params"], tok.vocab)                 # the defaults, max_new and seed
+        s = TextStream(tok.decode, CHAT_STOPS, strip_leading=True)
+        want = ""
+        for t in tokens(chat.backend.generate(ids, p)):
+            want += s.push(t)
+            if s.stopped:
+                break
+        assert text == want + s.flush()
+        r = json.loads(post(base + "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}],
+                                                             "max_tokens": 5, "seed": 1}))
+        assert r["object"] == "chat.completion" and r["usage"]["completion_tokens"] <= 5
+        chunks = sse(post(base + "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}],
+                                                          "max_tokens": 5, "seed": 1, "stream": True}))
+        assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks) == \
+            r["choices"][0]["message"]["content"]
+        tk = json.loads(post(base + "/api/tokenize", {"text": "the cat"}))
+        assert tk["ids"] == tok.encode("the cat") and "".join(tk["pieces"]) == "the cat"
+    finally:
+        httpd.shutdown()
+
+
+def test_files_type_check():
+    files = [ROOT / "examples" / "chat_int.tern", ROOT / "examples" / "int_decode.tern"]
+    r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,
+                       cwd=ROOT, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@native
+def test_compiled_equals_interpreter(model37, tmp_path):
+    """The compiled program draws the interpreter's tokens and streams them through a pseudo-terminal."""
+    binary = build_binary(tmp_path / "chat_int")
+    comp, interp = TernBackend(model37, compiled=True, binary=binary), TernBackend(model37, compiled=False)
+    assert comp.info == interp.info
+    for p in SETTINGS:
+        assert tokens(comp.generate(PROMPT, p)) == tokens(interp.generate(PROMPT, p)), p
