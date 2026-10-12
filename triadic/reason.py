@@ -20,6 +20,8 @@ between loops at every position, h <- h + α · softmax(norm(h) Wᵀ) W through 
 or `learn` (a per-token gate 2·sigmoid(w·h + b), b initialized at 0, i.e. α = 1).
 `--cot`: chain of thought instead: "e r1 r2 ? b c", trained with teacher forcing (the bridge b at '?',
 the answer c after b; facts as "e r PAD ? ans"), tested by generating b and then reading c.
+`--bridge-loss W` (implicit, loops >= 2): loop 1's readout is also trained to give the first hop (the bridge of a
+two-hop question, a fact's answer), so the hand-off passes a supervised intermediate token: an internal CoT.
 `--tern`: threshold-ternary codes (|x| > rms(x), train_memory.py's --thresh 1) in the triadic layers,
 annealed in over the first `--anneal` fraction of training, evaluated fully ternary.
 
@@ -46,13 +48,14 @@ def make_data(a, rng):
     if a.cot:   # 5 inputs + the second target (-1: none): "e r PAD ? ans" and "e r1 r2 ? b c"
         atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], -1) for g in ("id", "ood") for e in range(E) for r in range(R)]
     else:
-        atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r]) for g in ("id", "ood") for e in range(E) for r in range(R)]
+        atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
+                 for e in range(E) for r in range(R)]   # 6th column: the first hop's result (for --bridge-loss)
 
     def twohop(g, e, r1, r2):
         b = nxt[g][e, r1]
         if a.cot:
             return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + b, off[g] + nxt[g][b, r2])
-        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][b, r2])
+        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][b, r2], off[g] + b)
 
     allid = [twohop("id", e, r1, r2) for e in range(E) for r1 in range(R) for r2 in range(R)]
     perm = rng.permutation(len(allid))
@@ -236,6 +239,8 @@ def main():
     ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
     ap.add_argument("--ffns", help="per-layer FFNs, e.g. mlp,tri (overrides --arch)")
     ap.add_argument("--save", help="pickle the trained parameters and arguments to this file")
+    ap.add_argument("--bridge-loss", type=float, default=0.0, help="weight of a loss making loop 1's readout predict "
+                    "the first hop (the bridge of a two-hop question, the answer of a fact): an internal CoT")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values stored in this many bits "
                     "(2 = ternary), trained straight-through")
     a = ap.parse_args()
@@ -255,8 +260,12 @@ def main():
             ce = optax.softmax_cross_entropy_with_integer_labels
             m = batch[:, 5] >= 0
             return (ce(logits[:, 3], batch[:, 4]).sum() + (ce(logits[:, 4], jnp.maximum(batch[:, 5], 0)) * m).sum()) / (len(batch) + m.sum())
-        logits = forward(params, batch[:, :4], a, mix)[-1][:, -1]
-        return optax.softmax_cross_entropy_with_integer_labels(logits, batch[:, 4]).mean()
+        outs = forward(params, batch[:, :4], a, mix)
+        ce = optax.softmax_cross_entropy_with_integer_labels
+        loss = ce(outs[-1][:, -1], batch[:, 4]).mean()
+        if a.bridge_loss and len(outs) > 1:   # loop 1's readout must give the first hop: the bridge, or a fact's answer
+            loss = loss + a.bridge_loss * ce(outs[0][:, -1], batch[:, 5]).mean()
+        return loss
 
     @jax.jit
     def step(params, ost, batch, mix):
@@ -283,7 +292,7 @@ def main():
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
-    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} "
+    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} bridge_loss={a.bridge_loss:g} "
            f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
