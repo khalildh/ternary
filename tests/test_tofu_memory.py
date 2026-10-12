@@ -23,7 +23,11 @@ def test_independent_erase_is_exact(tmp_path):
     erase, retrained = res["unlearned: erase"], res["retrained (retain authors only)"]
     assert erase["note"] == "bit-identical to retrained"
     assert erase["forget_quality"] == 1.0
-    assert {k: v for k, v in erase.items() if k != "note"} == {k: v for k, v in retrained.items() if k != "note"}
+    # the memories are bit-identical, so every metric of them is too; the relearning attack trains on the GPU,
+    # which is not bit-reproducible from run to run (seen: 0.0427719239 vs 0.0427719265): equal up to rounding
+    noisy = {"note", "attack_prob"}
+    assert {k: v for k, v in erase.items() if k not in noisy} == {k: v for k, v in retrained.items() if k not in noisy}
+    assert erase["attack_prob"] == pytest.approx(retrained["attack_prob"], rel=1e-4)
 
 
 def test_sequential_subtract_is_not_exact(tmp_path):
