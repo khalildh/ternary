@@ -1,0 +1,17 @@
+arch=attn mixers=attn,attn ffns=tri,tri layers=2 loops=2 phi=soft alpha=learn tern=0 kv_bits=2 bridge_loss=0 aligned=0 cot=1 seed=2 | params 319k | vocab 210, train 4800 (atoms 1600, two-hop 3200), 15000 steps x 256
+step   1000 | loss 0.0465 | acc per loop readout: atom 0.961 train_id 0.997 test_id 0.995 test_ood 0.791 | 158s
+step   2000 | loss 0.0083 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.987 | 306s
+step   3000 | loss 0.0008 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.984 | 453s
+step   4000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.889 | 599s
+step   5000 | loss 0.0003 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.476 | 745s
+step   6000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 0.999 test_ood 1.000 | 892s
+step   7000 | loss 0.0007 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 1036s
+step   8000 | loss 0.0043 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 1180s
+step   9000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 1330s
+step  10000 | loss 0.0004 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.999 | 1477s
+step  11000 | loss 0.0002 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.886 | 1627s
+step  12000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 1776s
+step  13000 | loss 0.0006 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.999 | 1924s
+step  14000 | loss 0.0003 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 0.995 | 2072s
+step  15000 | loss 0.0005 | acc per loop readout: atom 1.000 train_id 1.000 test_id 1.000 test_ood 1.000 | 2220s
+RESULT arch=attn mixers=attn,attn ffns=tri,tri layers=2 loops=2 phi=soft alpha=learn tern=0 kv_bits=2 bridge_loss=0 aligned=0 cot=1 seed=2 params=319233 atom=1.000 train_id=1.000 test_id=1.000 test_ood=1.000 time=2220s

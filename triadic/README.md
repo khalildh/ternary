@@ -1062,6 +1062,25 @@ steadier (section 32).
   kept their old answer, section 32), at a cost of 0.3-2.6 points of other facts.
 - Pruning must target the lookup: the same edit at the wrong readout destroys the model and removes nothing.
 
+## 36. Chain of thought and loops together on the recommended model
+
+Section 32's model (attention with ternary keys and values + triadic FFNs) with written CoT as before, plus 2 loops
+of the layer stack and DiscoLoop's hand-off between them (soft, learned gate; or hard argmax), same setup and seeds
+(`results/reason_cot_kv2_loop_*.txt`). OOD two-hop median / worst / final over the evaluations from 4k steps:
+
+| seed | CoT alone (s. 32) | CoT + 2 loops, soft | CoT + 2 loops, hard |
+|---|---|---|---|
+| 0 | 0.990 / 0.117 / 0.990 | 0.989 / **0.792** / 0.992 | **0.996** / 0.599 / 0.992 |
+| 1 | 0.978 / 0.169 / 0.931 | 0.974 / 0.051 / **0.997** | |
+| 2 | 0.972 / 0.795 / 0.970 | **1.000** / 0.476 / **1.000** | |
+
+- Loops on top of CoT keep the medians (0.97-1.00) and end higher on every seed (final 0.992-1.000 vs
+  0.931-0.990), but do not remove the dips (worst 0.05-0.79, as with CoT alone 0.12-0.80).
+- The gain is small: CoT already turns each hop into a fact lookup, so the loops have little left to do on a
+  two-hop task. Combining them should matter for longer chains, where loops could do the lookups inside each
+  written step (untested; needs 3-hop data).
+- Held-out ID 1.000 everywhere. One seed for the hard hand-off.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
