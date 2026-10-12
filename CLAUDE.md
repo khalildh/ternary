@@ -28,6 +28,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
+  `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

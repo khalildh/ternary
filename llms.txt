@@ -36,6 +36,7 @@ reference before writing code.
 - [Golay output codes on MNIST](docs/golay_ecoc.md): ternary Golay ECOC vs one-hot, random-code and binary controls under input / weight noise and ternary quantization (ecoc/train_mnist.py); results and conclusion
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Anomaly detection](docs/anomaly_detection.md): ternary-weight autoencoders (float vs post-hoc ternary vs BitNet vs latent-free) as one-class detectors on digits, breast cancer, a nonlinear synthetic task and MNIST (anomaly/); online self-training detection on a drifting stream (anomaly/online.py); the detector run in tern (examples/anomaly_score.tern)
+- [HTM with ternary synapses](docs/htm.md): Hierarchical Temporal Memory with float / integer / ternary (inhibitory) synapses vs online autoencoders and a z-score on a time series with contextual anomalies (htm/); the spatial pooler in tern (examples/htm_sp.tern), bit-exact
 - [Equal-memory experiment](docs/equal_memory.md): Phase 3 design, fairness rules, pre-registered verdict rule and results: float AdamW vs BitNet vs latent-free ternary at a fixed memory budget and wall-clock time (phase2/run_equal_memory.py)
 - [Merging](docs/merging.md): the pre-merge check (`scripts/check.py`) and branch procedure
 
