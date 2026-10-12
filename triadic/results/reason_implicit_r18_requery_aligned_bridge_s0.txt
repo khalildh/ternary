@@ -1,0 +1,17 @@
+arch=attn mixers=attn,attn ffns=tri,tri layers=2 loops=2 phi=requery alpha=1 tern=0 kv_bits=2 bridge_loss=1 aligned=1 cot=0 seed=0 | params 321k | vocab 222, train 40000 (atoms 4000, two-hop 36000), 30000 steps x 256
+step   2000 | loss 0.4081 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/0.999 test_ood 0.011/0.085 | loop-1 bridge: test_id 1.000 test_ood 0.268 | 224s
+step   4000 | loss 0.1511 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/0.999 test_ood 0.008/0.651 | loop-1 bridge: test_id 0.999 test_ood 0.810 | 442s
+step   6000 | loss 0.0856 | acc per loop readout: atom 1.000/1.000 train_id 0.021/0.999 test_id 0.029/1.000 test_ood 0.007/0.861 | loop-1 bridge: test_id 1.000 test_ood 0.934 | 663s
+step   8000 | loss 0.0504 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.007/0.889 | loop-1 bridge: test_id 1.000 test_ood 0.946 | 884s
+step  10000 | loss 0.0494 | acc per loop readout: atom 1.000/1.000 train_id 0.021/0.998 test_id 0.029/1.000 test_ood 0.008/0.915 | loop-1 bridge: test_id 1.000 test_ood 0.952 | 1107s
+step  12000 | loss 0.0528 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.908 | loop-1 bridge: test_id 1.000 test_ood 0.953 | 1325s
+step  14000 | loss 0.0438 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.007/0.873 | loop-1 bridge: test_id 1.000 test_ood 0.932 | 1545s
+step  16000 | loss 0.0428 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.007/0.907 | loop-1 bridge: test_id 1.000 test_ood 0.944 | 1769s
+step  18000 | loss 0.0311 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.007/0.908 | loop-1 bridge: test_id 1.000 test_ood 0.955 | 2000s
+step  20000 | loss 0.0252 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.937 | loop-1 bridge: test_id 1.000 test_ood 0.969 | 2225s
+step  22000 | loss 0.0318 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.954 | loop-1 bridge: test_id 1.000 test_ood 0.981 | 2451s
+step  24000 | loss 0.0495 | acc per loop readout: atom 1.000/1.000 train_id 0.021/0.999 test_id 0.029/0.999 test_ood 0.008/0.898 | loop-1 bridge: test_id 1.000 test_ood 0.951 | 2678s
+step  26000 | loss 0.0421 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.930 | loop-1 bridge: test_id 1.000 test_ood 0.966 | 2897s
+step  28000 | loss 0.0266 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.916 | loop-1 bridge: test_id 1.000 test_ood 0.959 | 3116s
+step  30000 | loss 0.0065 | acc per loop readout: atom 1.000/1.000 train_id 0.021/1.000 test_id 0.029/1.000 test_ood 0.009/0.979 | loop-1 bridge: test_id 1.000 test_ood 0.988 | 3334s
+RESULT arch=attn mixers=attn,attn ffns=tri,tri layers=2 loops=2 phi=requery alpha=1 tern=0 kv_bits=2 bridge_loss=1 aligned=1 cot=0 seed=0 params=320641 atom=1.000 train_id=1.000 test_id=1.000 test_ood=0.979 time=3334s

@@ -549,7 +549,7 @@ def run_prob():
 
 
 class TritMem:
-    """Trit cells with 2-trit accumulators on pair rows (the predictor memory of sections 32-36), its own rng."""
+    """Trit cells with 2-trit accumulators on pair rows (the predictor memory of sections 40-44), its own rng."""
     def __init__(self, n, p, signed, prow, rng):
         self.C = np.zeros((n * (n - 1) // 2, n), np.int8)
         self.A = np.zeros_like(self.C)
@@ -624,7 +624,7 @@ class Confirm(Rule):
 
 
 class Novel(Rule):
-    """Section 35/36: eta 0.5; one-shot after `need` repeats in a context reliable when the streak began; a familiar
+    """Section 43/44: eta 0.5; one-shot after `need` repeats in a context reliable when the streak began; a familiar
     alternative (the surprise before the streak) needs `fam` repeats (novel: never, novel3: 3)."""
     def __init__(self, ctx, fam):
         super().__init__(ctx)
@@ -730,7 +730,7 @@ class Dual:
 
 
 def run_prob2():
-    """Sections 37-: the probabilistic sequences of `prob` (main successor with probability q, else one of m
+    """Sections 45-: the probabilistic sequences of `prob` (main successor with probability q, else one of m
     alternatives; half way half of the contexts change: 'new' main successor or 'swap' with the first alternative),
     rules as objects with their own rng streams (adding a rule does not change the others' numbers).
     argv: n p L steps settings seeds [rules]; settings = q:m:change[,...]."""

@@ -20,6 +20,12 @@ between loops at every position, h <- h + α · softmax(norm(h) Wᵀ) W through 
 or `learn` (a per-token gate 2·sigmoid(w·h + b), b initialized at 0, i.e. α = 1).
 `--cot`: chain of thought instead: "e r1 r2 ? b c", trained with teacher forcing (the bridge b at '?',
 the answer c after b; facts as "e r PAD ? ans"), tested by generating b and then reading c.
+`--phi reset`: loop 2 restarts from the token embeddings with the last position ('?') replaced by the token loop 1
+answers there (argmax, straight-through): a CoT step without an extra position.
+`--phi requery` (implicit, 4-token rows): loop 2 restarts from "b r2 PAD ?" with b loop 1's answer (argmax,
+straight-through): the second hop asked as a fact, in the layout of `--aligned-atoms` facts.
+`--bridge-loss W` (implicit, loops >= 2): loop 1's readout is also trained to give the first hop (the bridge of a
+two-hop question, a fact's answer), so the hand-off passes a supervised intermediate token: an internal CoT.
 `--tern`: threshold-ternary codes (|x| > rms(x), train_memory.py's --thresh 1) in the triadic layers,
 annealed in over the first `--anneal` fraction of training, evaluated fully ternary.
 
@@ -46,13 +52,18 @@ def make_data(a, rng):
     if a.cot:   # 5 inputs + the second target (-1: none): "e r PAD ? ans" and "e r1 r2 ? b c"
         atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], -1) for g in ("id", "ood") for e in range(E) for r in range(R)]
     else:
-        atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r]) for g in ("id", "ood") for e in range(E) for r in range(R)]
+        if a.aligned_atoms:   # "e r PAD ?": the entity and relation where a two-hop question has them
+            atoms = [(off[g] + e, rel0 + r, PAD, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
+                     for e in range(E) for r in range(R)]
+        else:                 # "PAD e r ?" (sections 24-34)
+            atoms = [(PAD, off[g] + e, rel0 + r, Q, off[g] + nxt[g][e, r], off[g] + nxt[g][e, r]) for g in ("id", "ood")
+                     for e in range(E) for r in range(R)]   # 6th column: the first hop's result (for --bridge-loss)
 
     def twohop(g, e, r1, r2):
         b = nxt[g][e, r1]
         if a.cot:
             return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + b, off[g] + nxt[g][b, r2])
-        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][b, r2])
+        return (off[g] + e, rel0 + r1, rel0 + r2, Q, off[g] + nxt[g][b, r2], off[g] + b)
 
     allid = [twohop("id", e, r1, r2) for e in range(E) for r1 in range(R) for r2 in range(R)]
     perm = rng.permutation(len(allid))
@@ -148,11 +159,25 @@ def tri_ffn(p, h, a, mix):
     return math.sqrt(h.shape[-1]) * (xy @ p["C"])
 
 
+def quantize_vec(z, bits):
+    """Each vector (last axis) in `bits` bits per entry: 2 = ternary times the vector's mean |entry| (absmean,
+    as BitNet), more = symmetric uniform levels times max |entry|."""
+    if bits == 2:
+        sc = jnp.mean(jnp.abs(z), -1, keepdims=True) + 1e-12
+        return jnp.clip(jnp.round(z / sc), -1, 1) * sc
+    L = 2 ** (bits - 1) - 1
+    sc = jnp.max(jnp.abs(z), -1, keepdims=True) / L + 1e-12
+    return jnp.round(z / sc) * sc
+
+
 def attn(p, h, a):
     B, T, D = h.shape
     H, dh = a.heads, D // a.heads
     hd = lambda z: z.reshape(B, T, H, dh)
     q, k, v = hd(h @ p["wq"]), hd(h @ p["wk"]), hd(h @ p["wv"])
+    if getattr(a, "kv_bits", 0):   # the cache's keys and values stored in few bits, straight-through
+        k = k + jax.lax.stop_gradient(quantize_vec(k, a.kv_bits) - k)
+        v = v + jax.lax.stop_gradient(quantize_vec(v, a.kv_bits) - v)
     s = jnp.einsum("bthd,bshd->bhts", q, k) / math.sqrt(dh)
     s = jnp.where(jnp.tril(jnp.ones((T, T), bool)), s, -1e9)
     return jnp.einsum("bhts,bshd->bthd", jax.nn.softmax(s, -1), v).reshape(B, T, D) @ p["wo"]
@@ -185,7 +210,16 @@ def forward(params, tok, a, mix, loops=None):
             x = x + (tri_ffn(p, h, a, mix) if ffn == "tri" else mlp(p, h))
         logits = rmsnorm(x, params["norm"]) @ W.T
         outs.append(logits)
-        if k < K - 1 and a.phi != "none":                                          # DiscoLoop's Φ
+        if k < K - 1 and a.phi == "requery":   # loop 2 asks the second hop as a fact: "bridge r2 PAD ?"
+            pr = jax.nn.softmax(logits[:, -1], -1)
+            pr = pr + jax.lax.stop_gradient(jax.nn.one_hot(jnp.argmax(pr, -1), W.shape[0]) - pr)
+            q = jnp.stack([tok[:, 0], tok[:, 2], jnp.full_like(tok[:, 0], PAD), tok[:, 3]], 1)   # placeholder, r2, PAD, ?
+            x = (W[q] + params["pos"]).at[:, 0].set(pr @ W + params["pos"][0])
+        elif k < K - 1 and a.phi == "reset":   # restart from the tokens, the last one replaced by loop 1's answer
+            pr = jax.nn.softmax(logits[:, -1], -1)                                 # B, V at '?'
+            pr = pr + jax.lax.stop_gradient(jax.nn.one_hot(jnp.argmax(pr, -1), W.shape[0]) - pr)
+            x = (W[tok] + params["pos"]).at[:, -1].set(pr @ W + params["pos"][tok.shape[1] - 1])
+        elif k < K - 1 and a.phi != "none":                                        # DiscoLoop's Φ
             pr = jax.nn.softmax(rmsnorm(x, params["phi_norm"]) @ W.T, -1)
             if a.phi == "hard":
                 pr = pr + jax.lax.stop_gradient(jax.nn.one_hot(jnp.argmax(pr, -1), W.shape[0]) - pr)
@@ -200,7 +234,7 @@ def main():
     ap.add_argument("--arch", default="tri", choices=["tri", "tripos", "attn", "attn-tri"])
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--loops", type=int, default=2)
-    ap.add_argument("--phi", default="none", choices=["none", "soft", "hard"])
+    ap.add_argument("--phi", default="none", choices=["none", "soft", "hard", "reset", "requery"])
     ap.add_argument("--alpha", default="1", help="fixed hand-off weight, or 'learn'")
     ap.add_argument("--tern", action="store_true")
     ap.add_argument("--cot", action="store_true", help="chain of thought: write the bridge, then the answer")
@@ -222,6 +256,12 @@ def main():
     ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
     ap.add_argument("--ffns", help="per-layer FFNs, e.g. mlp,tri (overrides --arch)")
     ap.add_argument("--save", help="pickle the trained parameters and arguments to this file")
+    ap.add_argument("--aligned-atoms", action="store_true", help="implicit mode: facts as 'e r PAD ?' (aligned with "
+                    "two-hop 'e r1 r2 ?', as in the CoT format) instead of 'PAD e r ?'")
+    ap.add_argument("--bridge-loss", type=float, default=0.0, help="weight of a loss making loop 1's readout predict "
+                    "the first hop (the bridge of a two-hop question, the answer of a fact): an internal CoT")
+    ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values stored in this many bits "
+                    "(2 = ternary), trained straight-through")
     a = ap.parse_args()
     resolve_layers(a)
 
@@ -239,8 +279,12 @@ def main():
             ce = optax.softmax_cross_entropy_with_integer_labels
             m = batch[:, 5] >= 0
             return (ce(logits[:, 3], batch[:, 4]).sum() + (ce(logits[:, 4], jnp.maximum(batch[:, 5], 0)) * m).sum()) / (len(batch) + m.sum())
-        logits = forward(params, batch[:, :4], a, mix)[-1][:, -1]
-        return optax.softmax_cross_entropy_with_integer_labels(logits, batch[:, 4]).mean()
+        outs = forward(params, batch[:, :4], a, mix)
+        ce = optax.softmax_cross_entropy_with_integer_labels
+        loss = ce(outs[-1][:, -1], batch[:, 4]).mean()
+        if a.bridge_loss and len(outs) > 1:   # loop 1's readout must give the first hop: the bridge, or a fact's answer
+            loss = loss + a.bridge_loss * ce(outs[0][:, -1], batch[:, 5]).mean()
+        return loss
 
     @jax.jit
     def step(params, ost, batch, mix):
@@ -267,7 +311,7 @@ def main():
         pr = np.concatenate([np.asarray(predict(params, d[i:i + 1000, :4])) for i in range(0, len(d), 1000)], 1)
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
-    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} "
+    tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} bridge_loss={a.bridge_loss:g} aligned={int(a.aligned_atoms)} "
            f"cot={int(a.cot)} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
@@ -280,8 +324,12 @@ def main():
         if s % a.eval_every == 0 or s == a.steps:
             r = {k: acc(k) for k in ("train_atom", "train_id", "test_id", "test_ood")}
             f = lambda v: "/".join(f"{x:.3f}" for x in v)
+            br = ""
+            if a.bridge_loss and not a.cot and a.loops > 1:   # does loop 1 give the bridge on held-out / OOD two-hop?
+                bridge = lambda name: float(np.mean(np.asarray(predict(params, data[name][:2000, :4]))[0] == data[name][:2000, 5]))
+                br = f" | loop-1 bridge: test_id {bridge('test_id'):.3f} test_ood {bridge('test_ood'):.3f}"
             print(f"step {s:6d} | loss {np.mean(recent[-200:]):.4f} | acc per loop readout: atom {f(r['train_atom'])} "
-                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])} | {time.time() - t0:.0f}s",
+                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])}{br} | {time.time() - t0:.0f}s",
                   flush=True)
     print(f"RESULT {tag} params={n_params} atom={r['train_atom'][-1]:.3f} train_id={r['train_id'][-1]:.3f} "
           f"test_id={r['test_id'][-1]:.3f} test_ood={r['test_ood'][-1]:.3f} time={time.time() - t0:.0f}s", flush=True)

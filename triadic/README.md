@@ -844,7 +844,253 @@ energy Σ_s sim(t, s)², which needs every stored token's keys: as much memory a
   per 16 tokens at 2 bits stores as many bits as attention), and larger sparse cubes (section 1's hand-built
   memory holds ~1,200 bits per association). Both untested here.
 
-## 29. Ternary cells in Overmann's Topological Associative Memory (`creating.py`)
+## 29. Chunk cubes stored in fewer bits (`mqar.py --eval-bits`)
+
+Section 28's memory-honest chunked models (cube-only selection, curriculum to 256 pairs) retrained, then
+evaluated with every completed chunk's cube materialized and stored in fewer bits per cell (per cube: 2 bits =
+ternary cells times the mean |cell|; 3-8 bits = symmetric uniform levels times max |cell|); the current chunk is
+read exactly. No quantization-aware training. Recall at 64 / 128 / 256 pairs, and the bits each head stores at
+256 pairs against attention's 16-bit keys and values (17,408 numbers = 278,528 bits = 1x)
+(`results/mqar_quant_*.txt`):
+
+| chunk | exact | 8 bits | 4 bits | 3 bits | 2 bits (ternary) | bits stored at 4 / 2 bits per cell |
+|---|---|---|---|---|---|---|
+| 16 tokens | .872 / .760 / .624 | .872 / .761 / .624 | .866 / .751 / .612 | .819 / .703 / .554 | .633 / .428 / .249 | 2.0x / 1.0x |
+| 32 tokens | .912 / .825 / .671 | .912 / .825 / .672 | .901 / .819 / .640 | .864 / .758 / .583 | .749 / .539 / .297 | 1.06x / 0.53x |
+| 64 tokens | .606 / .413 / .256 | .607 / .414 / .256 | .573 / .380 / .227 | .484 / .307 / .181 | .519 / .299 / .163 | 0.59x / 0.29x |
+
+(Attention: 1.000 at every size, section 28.)
+
+- 8-bit cells are lossless and 4-bit cells nearly (-0.01 to -0.03); ternary cells cost a lot (0.62 -> 0.25 at
+  256 pairs for 16-token chunks) without training for them.
+- **At equal bits the cubes still lose to attention**: a cube per 32 tokens at 4 bits stores about as many
+  bits as attention's 16-bit cache and recalls 0.64 against 1.00; a cube per 16 tokens in ternary cells stores
+  exactly as many bits and recalls 0.25. And attention's cache itself quantizes to 4 bits in practice.
+- Conclusion for exact in-context recall: these dense learned cubes do not store associations more compactly
+  than attention, even with low-bit cells. Their strengths in this work are elsewhere (stable reasoning and
+  clean, durable fact deletion, sections 24-27); long-context recall is a job for attention layers in a
+  hybrid, or for a different memory (large sparse cubes, explicit writes), not for growing these cubes.
+- Untested: training with ternary cells (quantization-aware), which could recover part of the 2-bit loss.
+
+## 30. Training with ternary cube cells (`mqar.py --train-bits`)
+
+Section 29 quantized cubes trained in full precision. Here the completed chunk cubes are read from their
+quantized version during training as well (straight-through gradients, as BitNet trains ternary weights):
+2 bits = ternary cells times the cube's mean |cell|. Same task (fused MQAR, curriculum to 256 pairs, cube-only
+selection, 8k steps). Recall at 256 pairs, read with exact / 4-bit / ternary cubes (`results/mqar_qat_*.txt`):
+
+| chunk | trained with | exact | 4 bits | ternary | bits stored (vs attention's 16-bit cache) at the trained precision |
+|---|---|---|---|---|---|
+| 16 | full precision (s. 29) | 0.624 | 0.612 | 0.249 | |
+| 16 | **ternary** | 0.495 | 0.490 | **0.525** | 1.0x |
+| 32 | full precision (s. 29) | 0.671 | 0.640 | 0.297 | |
+| 32 | 4-bit | 0.699 | **0.675** | 0.310 | 1.06x |
+| 32 | **ternary** | 0.379 | 0.335 | **0.468** | 0.53x |
+| 64 | full precision (s. 29) | 0.256 | 0.227 | 0.163 | |
+| 64 | **ternary** | 0.387 | 0.372 | **0.359** | 0.29x |
+
+(Attention: 1.000 at 256 pairs, 1.0x. One full-precision cube: 0.122 at 0.47x.)
+
+- **Training for ternary cells recovers about half of the ternary loss**: 0.25 -> 0.53 (16-token chunks),
+  0.30 -> 0.47 (32), 0.16 -> 0.36 (64). The models adapt to ternary storage: read in ternary they do better
+  than read exactly.
+- For 64-token chunks ternary training beats full-precision training outright (0.36-0.39 vs 0.26): the
+  ternary cells seem to act as a regularizer when each cube holds many pairs.
+- **4-bit training is free** (0.675 at 4 bits vs 0.671 full precision).
+- **Per bit, cubes still lose to a full attention cache** (0.53 vs 1.00 at equal bits). But at small budgets
+  they hold more than a single cube: ternary cubes per 64 tokens recall 0.36 at 0.29x attention's bits, where
+  one full-precision cube recalls 0.12 at 0.47x. A fair low-budget baseline is attention restricted to the same
+  bits (a sliding window, or a 4-bit cache over fewer tokens): untested.
+- One seed per cell.
+
+## 31. Cubes against attention at the same memory budget (`mqar.py --window / --kv-bits`)
+
+Attention given the same bits as the ternary-trained cubes of section 30, spent two ways: a sliding window of
+the last W tokens at 16 bits, or the full context with keys and values stored in fewer bits (trained
+straight-through, like the cubes). Same task (fused MQAR, curriculum to 256 pairs, 8k steps); recall at 256
+pairs; budget = bits per head relative to a full 16-bit attention cache (`results/mqar_budget_*.txt`):
+
+| budget | ternary-trained cubes (s. 30) | attention, 16-bit sliding window | attention, quantized cache, full context |
+|---|---|---|---|
+| 0.125x | | | **1.000** (2-bit / ternary keys and values) |
+| 0.25-0.29x | 0.359 (a cube per 64 tokens) | 0.278 (79 tokens) | **1.000** (4-bit, 0.25x) |
+| 0.53x | 0.468 (a cube per 32 tokens) | 0.530 (144 tokens) | |
+| 1.0x | 0.525 (a cube per 16 tokens) | 1.000 (full) | |
+
+- Against a 16-bit sliding window the cubes win at the smallest budget (0.36 vs 0.28) and lose above it:
+  the window sees a fraction of the pairs perfectly, the cubes all of them blurrily.
+- **But attention with a quantized cache beats everything**: with ternary keys and values it recalls 1.000 at
+  every size up to 256 pairs at 0.125x the bits, less memory than any cube setup tested (best 0.36-0.53).
+  Ternary storage helps attention's cache far more than it helps the cubes.
+- Conclusion of sections 27-31: for exact in-context recall, a ternary attention cache is the efficient memory;
+  learned triadic cubes, fixed, chunked or low-bit, do not compete. The triadic memory's demonstrated value in
+  this work is as a fact store (sections 24-27: stable generalization in reasoning, surgical and durable
+  deletion), next to attention, not as a replacement for its cache. Long context for a ternary model: attention
+  with ternary keys and values (cf. 2-bit KV-cache methods such as KIVI).
+- One seed per cell.
+
+## 32. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
+
+Section 31's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
+straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 24's setup, seed 0),
+then pruning and the relearning attack (sections 26-27). OOD over the evaluations from 4k steps on
+(`results/reason_cot_kv2_*.txt`, `prune_kv2_*.txt`, `relearn_kv2_*.txt`):
+
+| mixers / FFNs (all with ternary keys and values) | OOD median (min) | final | other facts kept after pruning | deleted facts back: unrelated fine-tuning / relearning half |
+|---|---|---|---|---|
+| attn, attn / mlp, mlp (standard transformer) | 0.887 (0.015) | 0.020 | 0.858 | 0.20-0.25 / 0.15-0.20 |
+| **attn, attn / tri, tri** | **0.990** (0.117) | 0.990 | **0.999** | **0.00-0.05 / 0.00-0.10** |
+| attn, tripos / tri, tri | 0.958 (0.122) | 0.995 | 0.998 | 0.00 / 0.05-0.25 |
+| attn, tripos / tri, tri, ternary triadic codes (`--tern`) | 0.948 (**0.724**) | 0.955 | 0.999 | **0.60-0.70 / 0.65-0.85** |
+
+- **A ternary attention cache costs nothing**: the hybrids reason as well as with full-precision caches
+  (median 0.96-0.99, final 0.99-0.995; section 26-27: 0.91-0.96), and it does not fix the standard
+  transformer's collapse (final 0.020).
+- **Attention + ternary cache + triadic FFNs is the best model of this work**: OOD median 0.990, pruning keeps
+  99.9% of other facts, and deleted facts stay deleted (0-5% back under unrelated fine-tuning, 0-10% under a
+  relearning attack).
+- **Ternary triadic codes make generalization the most stable (never below 0.72) but deletion shallow**: the
+  edit forgets the facts at '?' but chains using a deleted fact as the second hop still answer it (0.51 at the
+  edit strength that forgets every fact), and any further fine-tuning brings 60-85% back. With thresholded codes
+  the facts are spread over cells the edit does not reach; the edit hides them rather than removes them.
+
+**Seeds 1-2 of the recommended model** (attn, attn / tri, tri, ternary keys and values):
+
+| seed | OOD median (min) | final | other facts kept after pruning (lr 0.3) | deleted facts back: unrelated fine-tuning / relearning half |
+|---|---|---|---|---|
+| 0 | 0.990 (0.117) | 0.990 | 0.999 | 0.00-0.05 / 0.00-0.10 |
+| 1 | 0.978 (0.169) | 0.931 | 0.999 | 0.00-0.05 / 0.10-0.15 |
+| 2 | 0.972 (0.795) | 0.970 | 0.999 | 0.05 / 0.05-0.15 |
+
+All three seeds: OOD median 0.97-0.99, pruning keeps 99.9% of other facts, deleted facts mostly stay deleted
+(0-5% back under unrelated fine-tuning, up to 15% under a targeted relearning attack). Real-text run:
+`uv run python -m triadic.train_memory --mixer attn --ffn tri --kv-bits 2 --tokens 1e6 --lr 1e-3` (MLX, Apple
+Silicon; `--kv-bits` is not yet run).
+
+## 33. Implicit two-hop reasoning with enough inferred facts (DiscoLoop rerun)
+
+Section 24's implicit runs never left the memorization phase (4 trained two-hop questions per ID fact). Rerun
+with 20 relations and 90% of the ID two-hop questions trained: 36,000 two-hop questions, 18 per ID fact
+(Wang et al.'s grokking regime), 4,000 facts, 30k steps at lr 1e-3, on section 32's model (attention with
+ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy per loop readout at 30k steps
+(`results/reason_implicit_r18_*.txt`):
+
+| loops, hand-off | facts (loop 1 / 2) | train two-hop (1 / 2) | held-out ID two-hop (1 / 2) | OOD two-hop (1 / 2) |
+|---|---|---|---|---|
+| 1 | 0.984 | 0.970 | 0.938 | 0.012 |
+| 2, none | 0.189 / 0.981 | 0.176 / 0.979 | 0.147 / 0.943 | 0.016 / 0.018 |
+| 2, soft Φ (learned gate) | 0.234 / 0.995 | 0.164 / 0.977 | 0.163 / 0.948 | 0.007 / 0.006 |
+| 2, hard (argmax, straight-through) | 0.191 / 0.987 | 0.155 / 0.977 | 0.153 / 0.947 | 0.000 / 0.004 |
+
+- **With enough inferred facts the model composes in distribution**: held-out ID two-hop 0.94-0.95 (section 24:
+  0.32-0.36), reached by 10k steps.
+- **But nothing generalizes OOD** (0.4-1.8%, chance ~0.5%), loops or not, with or without DiscoLoop's hand-off:
+  composing facts only seen alone is not learned implicitly here. DiscoLoop's OOD result does not reproduce in
+  this setup (2-layer block, 0.32M parameters, 30k steps, one seed).
+- The loops are not used one hop per loop: after loop 1 the model knows only ~20% of the single facts (DiscoLoop's
+  loop 1 answers every fact), so the two loops act as one deeper network, and one loop already composes ID
+  questions as well as two.
+- Chain of thought remains the way to OOD composition (section 32: 0.97-0.99).
+
+## 34. Implicit two-hop that generalizes OOD: aligned facts, a supervised first hop, and a re-asked second hop
+
+Section 33's setup (attention with ternary keys and values + triadic FFNs, 18 trained two-hop questions per ID
+fact, 2 loops, 30k steps, no generated tokens). Three changes, tested step by step; `loop-1 bridge` = how often
+loop 1's readout at '?' is the bridge of a two-hop question (`results/reason_implicit_r18_*`):
+
+- `--bridge-loss W`: loop 1's readout is also trained to give the first hop (the bridge; a fact's answer).
+- `--aligned-atoms`: facts written "e r PAD ?", like two-hop questions "e r1 r2 ?" (sections 24-33 wrote
+  "PAD e r ?", so an OOD entity's first hop used a layout its facts were never trained in).
+- `--phi requery`: loop 2 restarts from "b r2 PAD ?" with b loop 1's answer (argmax, straight-through): the
+  second hop asked as a fact. (`reset`: loop 2 restarts from the question with '?' replaced by b.)
+
+| facts | hand-off | bridge loss | held-out ID | OOD | loop-1 bridge, OOD |
+|---|---|---|---|---|---|
+| "PAD e r ?" | none / soft / hard (s. 33) | 0 | 0.94-0.95 | 0.004-0.018 | |
+| "PAD e r ?" | none | 1 | 0.965 | 0.015 | |
+| "PAD e r ?" | soft | 1 | 0.997 | 0.005 | |
+| "PAD e r ?" | hard | 1 | 0.993 | 0.010 | 0.556 |
+| "PAD e r ?" | reset | 1 / 0.3 / 0 | 1.000 / 1.000 / 0.915 | 0.008 / 0.019 / 0.011 | 0.16 / 0.05 at 20k |
+| "e r PAD ?" | none (1 / 2 loops) | 0 | 0.921 / 0.959 | 0.004 / 0.001 | |
+| "e r PAD ?" | soft | 1 | 0.993 | 0.010 | 0.949 |
+| "e r PAD ?" | reset | 1 | 1.000 | 0.008 | 0.98 at 20k |
+| "PAD e r ?" | requery | 1 | 0.986 | 0.012 | 0.071 |
+| "e r PAD ?" | requery | 0 | 0.976 | 0.000 | |
+| "e r PAD ?" | requery | 0.3 | 1.000 | 0.864 | 0.922 |
+| **"e r PAD ?"** | **requery** | **1** | **1.000** | **0.979** | **0.988** |
+
+(Section 34's first commit message swapped the soft and hard rows; the table above is right.)
+
+- **Each change fixes one step.** Supervising loop 1 makes in-distribution composition perfect (0.99-1.00) but
+  nothing else. Aligning the fact format makes the first hop generalize: loop 1 finds the OOD bridge 88-98% of the
+  time (unaligned: 5-56%, and falling during training as it specializes to ID entities). Re-asking the second hop
+  in the fact layout makes the second hop generalize: OOD accuracy then follows loop 1's bridge accuracy
+  (0.979 of 0.988).
+- **With all three, implicit reasoning matches written CoT on OOD questions** (0.979; CoT 0.97-0.99, section 32)
+  without generating a token: the intermediate answer lives in the hand-off between loops.
+- Each piece is necessary: no bridge loss -> 0.000 OOD (the model decomposes on its own in distribution, 0.976,
+  but not in a way that transfers); unaligned facts -> 0.012; additive (soft/hard) or reset hand-offs -> 0.005-0.019.
+  The OOD failure of every earlier implicit model came from asking a hop in a layout its facts were never
+  trained in.
+- What this is: a structured internal CoT. The hand-off is designed (it knows the question layout), and the
+  first hop is supervised, as CoT supervises its written steps. It is not DiscoLoop's learned, unsupervised
+  composition, which this work did not reproduce. One seed per row.
+
+## 35. Seeds and pruning for the implicit requery model (`prune.py --readout first`)
+
+Section 34's best configuration (aligned facts, bridge loss 1, `--phi requery`) on seeds 0-2, saved, then pruned
+(`results/reason_implicit_r18_requery_aligned_bridge_s*.txt`, `prune_requery*_s*.txt`). OOD two-hop over the
+evaluations from 4k steps:
+
+| seed | OOD median (min-max) | final | loop-1 OOD bridge, final | held-out ID, final |
+|---|---|---|---|---|
+| 0 | 0.908 (0.651-0.979) | 0.979 | 0.988 | 1.000 |
+| 1 | 0.940 (0.568-1.000) | 0.568 | 0.752 | 1.000 |
+| 2 | 0.900 (0.337-1.000) | 0.848 | 0.934 | 1.000 |
+
+Implicit OOD generalization holds on every seed (median 0.90-0.94; seed 0 reproduces section 34 exactly), but
+it is not stable: seed 1 ends on a dip (0.568), seed 2 dipped to 0.337 mid-training. The written-CoT model is
+steadier (section 32).
+
+**Pruning.** 40 facts retargeted to PAD by plain gradient steps on the last triadic cube only:
+
+- At the last loop's readout (as for CoT models) the edit goes wrong: forgetting the 40 facts at lr 0.03 leaves
+  only 0.07-0.27 of the other facts, while chains through the forgotten facts still give the old answer
+  (0.97-1.00). In this model a fact's final readout passes through loop 2's degenerate re-query "ans PAD PAD ?",
+  so the edit breaks that pass-through for every fact instead of the 40 lookups.
+- **At loop 1's readout** (`--readout first`), where the model looks facts up, at lr 0.1:
+
+| seed | forgotten facts | chains through them, hop 1 / hop 2 | other facts kept | other chains kept |
+|---|---|---|---|---|
+| 0 | 0.000 | **0.000 / 0.000** | 0.992 (0.995 before) | 0.997 (0.999) |
+| 1 | 0.000 | 0.003 / 0.000 | 0.840 (0.866) | 0.963 (0.978) |
+| 2 | 0.000 | **0.000 / 0.000** | 0.937 (0.955) | 0.981 (0.992) |
+
+- Deleting a fact breaks every implicit chain that uses it, as the first or the second hop: both hops go
+  through the same fact lookup, the second via the re-query. Cleaner than the CoT model (0.005-0.03 of chains
+  kept their old answer, section 32), at a cost of 0.3-2.6 points of other facts.
+- Pruning must target the lookup: the same edit at the wrong readout destroys the model and removes nothing.
+
+## 36. Chain of thought and loops together on the recommended model
+
+Section 32's model (attention with ternary keys and values + triadic FFNs) with written CoT as before, plus 2 loops
+of the layer stack and DiscoLoop's hand-off between them (soft, learned gate; or hard argmax), same setup and seeds
+(`results/reason_cot_kv2_loop_*.txt`). OOD two-hop median / worst / final over the evaluations from 4k steps:
+
+| seed | CoT alone (s. 32) | CoT + 2 loops, soft | CoT + 2 loops, hard |
+|---|---|---|---|
+| 0 | 0.990 / 0.117 / 0.990 | 0.989 / **0.792** / 0.992 | **0.996** / 0.599 / 0.992 |
+| 1 | 0.978 / 0.169 / 0.931 | 0.974 / 0.051 / **0.997** | |
+| 2 | 0.972 / 0.795 / 0.970 | **1.000** / 0.476 / **1.000** | |
+
+- Loops on top of CoT keep the medians (0.97-1.00) and end higher on every seed (final 0.992-1.000 vs
+  0.931-0.990), but do not remove the dips (worst 0.05-0.79, as with CoT alone 0.12-0.80).
+- The gain is small: CoT already turns each hop into a fact lookup, so the loops have little left to do on a
+  two-hop task. Combining them should matter for longer chains, where loops could do the lookups inside each
+  written step (untested; needs 3-hop data).
+- Held-out ID 1.000 everywhere. One seed for the hard hand-off.
+
+## 37. Ternary cells in Overmann's Topological Associative Memory (`creating.py`)
 
 Overmann's "Creating Intelligence" (arXiv:2606.31819, 2026; code: the `creating-intelligence` package, MIT) builds
 its circuits (auto-associative, temporal, predictor, associator nodes) on one kernel, a **dyadic** memory: each
@@ -922,10 +1168,10 @@ Ternary belongs where his design is already signed: the excitatory/inhibitory el
 a refinement that tolerates partial cliques, the trit9-s delta rule (section 7) on pair rows, and his circuits
 (temporal / predictor) with counter cells on a sequence task.
 
-## 30. Generalization in Overmann's memory (`creating_gen.py`)
+## 38. Generalization in Overmann's memory (`creating_gen.py`)
 
 Section 2's test (structured city codes, s shared country bits of p = 10; 10 countries x 20 cities, 5 held out per
-country; 50 country-level + 50 city-level relations; 15,000 facts) on the dyadic memory of section 29. A is the city
+country; 50 country-level + 50 city-level relations; 15,000 facts) on the dyadic memory of section 37. A is the city
 code block-joined with the relation code (Overmann's `multiset_block_join`: 2 x 300 dims, 20 bits), B the value; every
 pair of A's 20 bits addresses a row over B (179,700 rows). Binary rules use his read (`bin`: with refinement, `bin1`:
 single pass); the others a single-pass top-p of |read| with signs. Delta rules: 4 passes, as in delta.py. Exact recall
@@ -964,9 +1210,9 @@ held-out city -> country fact / stored city -> country fact / stored city -> own
 - So yes, it can generalize like the triadic memory, but it needs the triadic memory's ingredients: counting
   cells trained with a delta rule (or cross-block pairs only). Binary OR plus refinement trades generalization
   for exact one-shot storage. One seed, 300 queries per cell: differences under ~0.05 are noise. The delta rules
-  were read single-pass; his refinement assumes 0/1 cells (section 29).
+  were read single-pass; his refinement assumes 0/1 cells (section 37).
 
-## 31. Sparse holographic representations, binary and ternary (`creating_shr.py`)
+## 39. Sparse holographic representations, binary and ternary (`creating_shr.py`)
 
 Overmann's SHR (`codec` in his `circuits.py`): a random p-of-n set per symbol; bundling is the union; a role is bound
 by a fixed random permutation per pathway (`permute` tag, which keeps signs); decoding returns every lexicon symbol
@@ -1031,7 +1277,7 @@ wrongly predicted ones inhibit, correct ones write nothing; and the delta rule w
 | 0.2 | 100-500 after, changed / kept | 0.047 / 0.053 | 0.000 / 1.000 | 0.759 / 0.828 | 0.759 / 0.828 | **0.765 / 1.000** |
 | 0.2 | end, changed / kept | 0.000 / 0.039 | 0.455 / 1.000 | 0.808 / 0.786 | 0.803 / 0.786 | **1.000 / 1.000** |
 
-(Section 32 adds two integer variants and a 0.4 jump rate to the same runs.)
+(Section 40 adds two integer variants and a 0.4 jump rate to the same runs.)
 
 - **His OR predictor cannot tell a transition seen 40 times from one seen once.** With 20% random transitions every
   context collects ~9 random successors at equal strength and the read fails (0.08 before the change; 1.000 without
@@ -1041,23 +1287,23 @@ wrongly predicted ones inhibit, correct ones write nothing; and the delta rule w
   counters here. It is his own inhibition, fed into the memory instead of dropped.
 - But a full residual write overwrites: it remembers the last successor seen, so with noise it settles at ~0.80
   (one minus the jump rate) on every transition. The delta rule with a small step averages: slower in the first 100
-  steps (0.12), then 1.000 on everything. Section 32 does the small step with integer cells.
+  steps (0.12), then 1.000 on everything. Section 40 does the small step with integer cells.
 
 Summary: the ternary SHR is not a better code (binary unions bundle better; binary memory completes records better
 below capacity, at half the bits). Signs pay off where his circuits are already signed: feeding the inhibitory
 residual into trit or counter cells turns his predictor into an error-driven learner that tolerates noise and
-adapts to change, which OR writes cannot. Section 32 runs the follow-ups (integer small steps, binary at equal memory,
+adapts to change, which OR writes cannot. Section 40 runs the follow-ups (integer small steps, binary at equal memory,
 bundles of bundles).
 
-## 32. SHR follow-ups: integer small steps, equal memory, bundles of bundles (`creating_shr.py`)
+## 40. SHR follow-ups: integer small steps, equal memory, bundles of bundles (`creating_shr.py`)
 
-**The trit rule in his predictor** (`results/creating_shr_predict.txt`, same runs as section 31). The memory's error,
+**The trit rule in his predictor** (`results/creating_shr_predict.txt`, same runs as section 39). The memory's error,
 z - estimate (estimate = read / number of pairs), times η = 1 goes into a 2-trit accumulator per cell (-4..4, decay
 0.05, stochastic rounding); when it passes ±2 the cell steps by one level and the accumulator resets (delta.py's trit
 rule without the pass schedule). `trit9`: 9-level cells; `trit3acc`: plain trit cells (-1, 0, +1) with the accumulator.
 Accuracy:
 
-| jumps | window | trit cells, residual (§31) | delta 0.25 (float) | trit3acc | trit9 |
+| jumps | window | trit cells, residual (§39) | delta 0.25 (float) | trit3acc | trit9 |
 |---|---|---|---|---|---|
 | 0 | 100-500 after, changed | **1.000** | 0.942 | 0.938 | 0.938 |
 | 0.2 | before the change | 0.782 | **1.000** | **1.000** | **1.000** |
@@ -1082,7 +1328,7 @@ Accuracy:
 - State per cell: a trit and a 2-trit accumulator, 3 trits (~5 bits), all integer apart from the random numbers of
   stochastic rounding.
 
-**Binary at equal memory in the record test** (`results/creating_shr_record_bin630.txt`). Section 31's trit cells at
+**Binary at equal memory in the record test** (`results/creating_shr_record_bin630.txt`). Section 39's trit cells at
 n = 500 use 2 bits per cell (15.6 MB); binary at n = 630 has the same bits. Accuracy of the missing filler, 3 roles /
 2 roles known:
 
@@ -1093,7 +1339,7 @@ n = 500 use 2 bits per cell (15.6 MB); binary at n = 630 has the same bits. Accu
 | 64,000 | 0.000 / 0.000 | **0.943** / 0.113 | 0.213 / **0.127** | 0.077 / 0.017 |
 
 At equal memory binary wins clearly (32,000 records: 1.000 / 0.970 against 0.457 / 0.283), and beats counters at
-8x the memory. Section 31's graceful degradation of the signed memories was a comparison at unequal memory.
+8x the memory. Section 39's graceful degradation of the signed memories was a comparison at unequal memory.
 
 **Bundles of bundles** (`results/creating_shr_nested.txt`; n = 1000, p = 10, lexicon 1000). k2 groups of k1 symbols;
 each group is bundled, bound by its own permutation, and the groups are bundled again. Query: unbind one group and
@@ -1106,7 +1352,7 @@ decode its top k1. Members recovered:
 | 10 | 8 | 0.799 | **0.998** | 0.762 | 0.767 |
 | 10 | 16 | 0.079 | **0.807** | 0.465 | 0.417 |
 
-- The same as flat bundles (section 31): binary at the bits of a ternary vector wins every cell. A signed sum beats
+- The same as flat bundles (section 39): binary at the bits of a ternary vector wins every cell. A signed sum beats
   binary of the same width only when the union saturates (160 symbols, 80% of the bits set: 0.47 against 0.08).
 - Nesting by permutation costs nothing beyond the total number of bundled symbols: unbinding scrambles the other
   groups into noise. (The `flat` column of the results file scores members among the top k1·k2 of the whole bundle,
@@ -1117,13 +1363,13 @@ memory everywhere tested); use signed cells for learning, where his circuits alr
 with a 2-trit accumulator, written with the prediction error, turns his predictor into a noise-tolerant learner that
 adapts to change, matching float.
 
-## 33. A step schedule for the trit predictor: confirm before overwriting (`creating_shr.py schedule`)
+## 41. A step schedule for the trit predictor: confirm before overwriting (`creating_shr.py schedule`)
 
-Section 32's trit cells with an accumulator learn like the float delta rule but are the slowest right after a change.
+Section 40's trit cells with an accumulator learn like the float delta rule but are the slowest right after a change.
 On the first visit to a context after a change, a real change and a random jump look the same (one surprising
 successor); the earliest a noise-robust rule can switch is the third visit, after the new successor has been seen
 twice. Rules for the accumulator step η (a cell flips when |u| > 2): η = 1 (~3 consistent errors), 1.5 and 2 (two),
-3 (one: the same as the full residual write of section 31); **confirm**: η = 1, but η = 3 when a context's miss repeats
+3 (one: the same as the full residual write of section 39); **confirm**: η = 1, but η = 3 when a context's miss repeats
 the successor of its previous miss (one symbol of state per context, cleared on a hit). Trit cells (-1, 0, +1), seeds
 0-2, accuracy on the k-th visit to a context after the change (`results/creating_shr_schedule.txt`):
 
@@ -1157,16 +1403,16 @@ cycle of the old successor map.)
 - The third visit is the floor for any rule that ignores single surprises; confirm reaches it at 0 jumps (1.00) and
   is held back with noise only because the confirming visit itself can be a jump.
 
-## 34. The trit predictor in tern (`examples/triadic_predict.tern`)
+## 42. The trit predictor in tern (`examples/triadic_predict.tern`)
 
-Section 33's predictor (trit cells, 2-trit accumulators, the confirm schedule) as a tern program, integer only. The
+Section 41's predictor (trit cells, 2-trit accumulators, the confirm schedule) as a tern program, integer only. The
 memory is an int8 table of trit cells over the n output positions, one row per pair of the context code's active
 positions (row b + a(a-1)/2, Overmann's layout), with a second int8 table of accumulators. One step:
 
 - read: `take_wsum(C, rows, w)` over the K = p(p-1)/2 pair rows, w the products of the pair's signs; predict the
   p largest |r| with their signs (`topk`), decode to the lexicon symbol with the largest dot product;
 - write: gather the K rows of cells and accumulators (`take_wsum` with unit weights), then
-  U = 19K·A + 20η·w·(K·z - r), which is 20K · (0.95·A + η·w·(z - r/K)) exactly, so the float rule of section 33
+  U = 19K·A + 20η·w·(K·z - r), which is 20K · (0.95·A + η·w·(z - r/K)) exactly, so the float rule of section 41
   needs no floats; a cell steps where |U| > 40K and its accumulator resets; otherwise A = floor((U + ρ) / 20K)
   clamped to -4..4, ρ uniform in 0..20K-1 from `rand32` (stochastic rounding); write the differences back
   with `scatter_wadd`;
@@ -1180,14 +1426,14 @@ interpreter on Apple Silicon (skipped elsewhere; not run for this section: the m
 
 n = 300, p = 10, 64 symbols, 6000 steps, seeds 0-2 summed, the interpreter (`results/creating_tern_predict.txt`):
 
-| jumps | rule | before the change | changed: visit 3 / 4 / 6+ | kept: visit 6+ | section 33 (numpy, float estimate): visit 3 / 4 |
+| jumps | rule | before the change | changed: visit 3 / 4 / 6+ | kept: visit 6+ | section 41 (numpy, float estimate): visit 3 / 4 |
 |---|---|---|---|---|---|
 | 0.2 | η = 1 | 0.998 | 0.01 / 0.58 / 0.996 | 0.999 | 0.01 / 0.48 |
 | 0.2 | **confirm** | 0.997 | **0.68 / 0.82** / 0.991 | 0.998 | 0.63 / 0.75 |
 | 0.4 | η = 1 | 0.984 | 0.04 / 0.19 / 0.967 | 0.986 | 0.11 / 0.41 |
 | 0.4 | **confirm** | 0.977 | **0.31 / 0.45** / 0.963 | 0.985 | 0.51 / 0.52 |
 
-- The integer program reproduces section 33 at 20% noise. At 40% confirm's third-visit accuracy is lower than in
+- The integer program reproduces section 41 at 20% noise. At 40% confirm's third-visit accuracy is lower than in
   numpy (0.31 against 0.51, ~50 samples each, different random streams: likely noise, possibly the finer stochastic
   rounding); it still adapts several visits before η = 1 at equal stability.
 - Speed: the interpreter's `take_wsum` / `scatter_wadd` (tern/tensor.py) widened the whole table to int64 on every
@@ -1195,14 +1441,14 @@ n = 300, p = 10, 64 symbols, 6000 steps, seeds 0-2 summed, the interpreter (`res
   the same results (`tests/test_tensor_wsum.py`, the docs examples): 100 steps 32.6 s -> 4.3 s, a 6000-step run
   ~3 min. The compiled runtime (rt_tensor.c) was not changed.
 
-## 35. Probabilistic successors: when confirm fails, and a rule that knows its alternatives (`creating_shr.py prob`)
+## 43. Probabilistic successors: when confirm fails, and a rule that knows its alternatives (`creating_shr.py prob`)
 
-Confirm (section 33) assumes one true successor that can change. Here context s is followed by its main successor with
+Confirm (section 41) assumes one true successor that can change. Here context s is followed by its main successor with
 probability q, else by one of m fixed alternatives; half way, half of the contexts get a new main successor. The best
 prediction is always the main successor, so a prediction is scored right when it names it, whatever came. Also
 measured: flip-flops, how often a context's prediction switches between visits in the 2000 steps before the change.
 n = 300, p = 10, 64 symbols, 8000 steps, seeds 0-2 (`results/creating_shr_prob_<q>_<m>.txt`). Trit cells with
-accumulators except the delta rules; rules from section 33 plus:
+accumulators except the delta rules; rules from section 41 plus:
 
 - **adaptive**: η = 0.5; the one-shot write (η = 3) of a repeated surprise only in a context that was reliable when the
   surprises began: a score 0..16, +1 per hit, -3 per miss (it rises where more than 3/4 of the predictions hit), at
@@ -1224,7 +1470,7 @@ Before the change / changed contexts on the third visit after it (flip-flops in 
 
 (q = 1.0: without randomness the walk follows the cycles of the successor map, so most contexts it reaches after the
 change were never visited before: that row measures learning new contexts. Rows from separate runs share seeds but
-not random streams with sections 33-34; differences under ~0.03 before the change and ~0.1 per visit are noise.)
+not random streams with sections 41-42; differences under ~0.03 before the change and ~0.1 per visit are noise.)
 
 - **Confirm flip-flops on probabilistic contexts.** Two consecutive alternatives (9% of visit pairs at q = 0.7) make a
   one-shot write, the next two main successors write it back: 0.80 instead of 0.96 at q = 0.7, 0.66 instead of 0.79
@@ -1246,9 +1492,9 @@ not random streams with sections 33-34; differences under ~0.03 before the chang
   associative memory (context -> seen successors), which his architecture already has. Not ported to tern
   (examples/triadic_predict.tern implements confirm).
 
-## 36. A change to the former alternative; novel in tern (`creating_shr.py prob ... swap`, `examples/triadic_predict.tern`)
+## 44. A change to the former alternative; novel in tern (`creating_shr.py prob ... swap`, `examples/triadic_predict.tern`)
 
-Section 35's novel refuses the one-shot write when the repeated surprise is the context's familiar alternative. Its
+Section 43's novel refuses the one-shot write when the repeated surprise is the context's familiar alternative. Its
 blind spot: a real change *to* that alternative. Test: at the change, the changed contexts swap, so the first
 alternative becomes the main successor and the old main the alternative. **novel3**: novel, but a familiar
 alternative may still switch, after three misses in a row instead of two. Numpy, seeds 0-2, before the change /
@@ -1294,10 +1540,10 @@ no jumps, swap, seeds 0-2 (`results/creating_tern_predict_swap.txt`):
 
 The integer program reproduces the numpy result (80-90 changed samples per visit).
 
-## 37. More step rules: sequential tests and a fast + slow memory pair (`creating_shr.py prob2`)
+## 45. More step rules: sequential tests and a fast + slow memory pair (`creating_shr.py prob2`)
 
-Section 36 left the question of how much a context's past alternatives should count as evidence. Four more rules,
-on the sequences of sections 35-36 (`prob2`: each rule now has its own random stream, so adding a rule does not
+Section 44 left the question of how much a context's past alternatives should count as evidence. Four more rules,
+on the sequences of sections 43-44 (`prob2`: each rule now has its own random stream, so adding a rule does not
 change the others' numbers; the sequence and seeds are shared; seeds 0-2):
 
 - **sprt**: each context keeps a leaky count of its successors (decay 1/16 per visit, +256 per observation), an
@@ -1347,7 +1593,7 @@ the third / fourth visit after the change (`results/creating_shr_prob2_*.txt`, `
 Not ported to tern (sprt-a needs a per-context successor histogram, an L x L table here; in Overmann's terms an
 associative memory context -> successors, read as counts).
 
-## 38. Real text: next-word prediction on Wikipedia, then news (`creating_text.py`)
+## 46. Real text: next-word prediction on Wikipedia, then news (`creating_text.py`)
 
 Off the toy task. Overmann's predictor on English, word by word, online (each word is predicted, then learned):
 120k tokens of Wikipedia prose followed by 66k tokens of news, a domain shift. The text comes with the gensim wheel's
@@ -1388,7 +1634,7 @@ the top-p signs of the read decoded to the nearest code. Learning is unchanged.)
   0.013-0.017 behind count backoff, in a memory of 179,700 x 300 trits (plus accumulators) that never stores a count.
   The successor distribution was in the read; the top-p code threw it away.
 - **With a graded readout the slow step wins**: η = 0.5 over η = 1 (0.201 against 0.193), and every one-shot rule
-  costs (confirm 0.177, novel 0.184, sprt-a 0.183). Text is a probabilistic stream, where sections 35-37 found the
+  costs (confirm 0.177, novel 0.184, sprt-a 0.183). Text is a probabilistic stream, where sections 43-45 found the
   slow step best; the change-detection rules buy nothing on it.
 - **Two-word contexts help the memory more than counts** (0.171 -> 0.201 soft, where counts go 0.200 -> 0.184),
   and **the block join is its own backoff**: of the 190 pairs of a two-word context, 45 lie inside the last word's

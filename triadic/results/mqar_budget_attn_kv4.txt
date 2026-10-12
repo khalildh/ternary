@@ -1,0 +1,6 @@
+mixers=attn chunk=0 score=read train_bits=0 window=0 kv_bits=4 pairs=256 queries=16 fused=1 T=272 tern=0 seed=0 | params 106k | cube per head 8192 numbers | 8000 steps x 32
+step  2000 | loss 0.0100 | recall 8:1.000 16:1.000 32:1.000 64:1.000 128:1.000 256:0.999 | 175s
+step  4000 | loss 0.0028 | recall 8:1.000 16:1.000 32:1.000 64:1.000 128:1.000 256:1.000 | 316s
+step  6000 | loss 0.0013 | recall 8:1.000 16:1.000 32:1.000 64:1.000 128:1.000 256:1.000 | 461s
+step  8000 | loss 0.0010 | recall 8:1.000 16:1.000 32:1.000 64:1.000 128:1.000 256:1.000 | 596s
+RESULT mixers=attn chunk=0 score=read train_bits=0 window=0 kv_bits=4 pairs=256 fused=1 T=272 tern=0 seed=0 params=105792 recall=1.000 best=1.000 r8=1.000 r16=1.000 r32=1.000 r64=1.000 r128=1.000 r256=1.000 time=596s
