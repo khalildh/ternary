@@ -1,11 +1,11 @@
 """Float-free training of the integer ternary transformer: checks and runs (docs/integer_trainer.md).
 
-    # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int.tern
-    uv run python -m phase2.check_train_int exact --steps 3
-    # the same for the trainer written with tensors (examples/train_int_tensor.tern)
-    uv run python -m phase2.check_train_int exact --steps 3 --prog tensor
+    # bit-exactness: tern/intref_trainstep.py == interpreter == compiled examples/train_int_tensor.tern
+    uv run python -m phase2.check_train_int exact --steps 3 [--devices cpu,gpu,auto] [--threads 1,4]
     # learning run of the compiled trainer (smoke preset on TinyStories), val loss at intervals
     uv run python -m phase2.check_train_int train --preset smoke --steps 2000 --name int-smoke
+    # a phase2/max_model.py family size on the GPU, with the peak memory (docs/equal_memory.md, "Approximate tern run")
+    uv run python -m phase2.check_train_int train --family 320 --batch 1 --seq 512 --eval-windows 256 --device auto ...
     # the MLX phase2 fused trainer on the same preset, batches and validation windows
     uv run python -m phase2.check_train_int mlx --preset smoke --steps 2000 --name mlx-smoke
     # greedy text from the trained checkpoint with examples/forward_int.tern
@@ -33,12 +33,11 @@ sys.path.insert(0, str(ROOT))
 from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
-from tern.intops_train import load_ragged  # noqa: E402
+from tern.intops_step import load_ragged  # noqa: E402
 
 DATA = ROOT / "data"
 RUNS = ROOT / "runs"
-PROG = ROOT / "examples" / "train_int.tern"
-PROGS = {"builtin": PROG, "tensor": ROOT / "examples" / "train_int_tensor.tern"}  # same arguments and output
+PROG = ROOT / "examples" / "train_int_tensor.tern"  # the trainer (tensor ops, examples/int_tensor_trainer.tern)
 
 
 def prepare(out, m, hp):
@@ -85,21 +84,30 @@ def build(exe, prog=PROG):
     return exe
 
 
-def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG):
-    """Run examples/train_int.tern (or prog, e.g. PROGS["tensor"]; mode "interp" or "compiled"); returns its stdout."""
+def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG, rusage=None):
+    """Run the trainer (or another program with its arguments; mode "interp" or "compiled"); returns its stdout.
+    With rusage (a dict), the run goes through /usr/bin/time -l and rusage gets its maximum resident set size
+    (max_rss_bytes) and peak memory footprint (peak_footprint_bytes)."""
     args = tern_args(out, train, valid)
     if mode == "interp":
         cmd = [sys.executable, "-m", "tern", str(prog), *args]
     else:
         exe = exe or build(Path(out) / Path(prog).stem, prog)
         cmd = [str(exe), *args]
+    cmd = ["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd]
+    if rusage is not None:
+        cmd = ["/usr/bin/time", "-l", *cmd]
     log = Path(out) / f"log_{mode}.txt"
     with open(log, "w") as f:  # streamed, so long runs can be followed
-        r = subprocess.run(["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd], stdout=f, stderr=subprocess.PIPE,
-                           text=True, cwd=ROOT, env=env)
+        r = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
     text = log.read_text()
     if r.returncode:
         raise RuntimeError(f"{mode} run failed ({r.returncode}):\n{text[-2000:]}\n{r.stderr[-4000:]}")
+    if rusage is not None:
+        for key, pat in (("max_rss_bytes", "maximum resident set size"), ("peak_footprint_bytes", "peak memory footprint")):
+            for line in r.stderr.splitlines():
+                if line.strip().endswith(pat):
+                    rusage[key] = int(line.split()[0])
     return text
 
 
@@ -156,7 +164,7 @@ def cmd_exact(a):
     ref_log, _, ref_st = run_reference(out, m, hp, train, valid)
     print(f"reference: {time.time() - t0:.1f} s")
     ok = True
-    prog = PROGS[a.prog]
+    prog = PROG
     for mode in a.modes.split(","):
         envs = [None]
         if mode == "compiled" and a.threads:
@@ -197,19 +205,38 @@ def summarize(steps, evals, train_ns, wall):
                   max_flips=e.get("max_flips"), max_flips_t=e.get("max_flips_t")) for e in evals])
 
 
+def model_dims(a):
+    """The preset's dims, or phase2/max_model.py's family(d) with --family d, then --dim/--layers/--heads/--ffn."""
+    c = dict(I.PRESETS[a.preset])
+    if getattr(a, "family", None):
+        from phase2.max_model import family
+
+        c = family(a.family)
+    for k, v in (("dim", "dim"), ("n_layers", "layers"), ("n_heads", "heads"), ("ffn_dim", "ffn")):
+        if getattr(a, v, None):
+            c[k] = getattr(a, v)
+    return c
+
+
 def cmd_train(a):
-    c = I.PRESETS[a.preset]
+    c = model_dims(a)
     m = I.init_model(a.vocab, c["dim"], c["n_layers"], c["n_heads"], c["ffn_dim"], a.seed)
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
               err_dw=a.err_dw, params=a.params, lr=a.lr, nolag=a.nolag, clip=a.clip, scale_group=a.scale_group,
               scale_min=a.scale_min)
     out = prepare(RUNS / a.name, m, hp)
-    (out / "config.json").write_text(json.dumps(dict(vars(a), hp=vars(hp)), indent=2, default=str))
-    t0 = time.time()
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, prog=PROGS[a.prog])
+    (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
+    env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
+    load0, t0, rusage = os.getloadavg(), time.time(), {}
+    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, env=env,
+                   rusage=rusage)
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
+    n_params = sum(int(np.asarray(v).size) for k, v in m.items()  # as tern/intref_init.py counts
+                   if k.endswith((".codes", "embed.q", "norm")) or "_norm" in k or "subln" in k)
+    summary.update(n_params=n_params, dims=c, device=a.device or os.environ.get("TERN_DEVICE", "cpu"), load_start=load0,
+                   load_end=os.getloadavg(), **rusage)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     for e in summary["val"]:
         print(f"step {e['step']:5d} | val {e['val_loss']:.4f}")
@@ -355,9 +382,6 @@ def main():
         q.add_argument("--seed", type=int, default=0)
         q.add_argument("--name", required=True)
     t = sub.choices["train"]
-    for q in (e, t):
-        q.add_argument("--prog", default="builtin", choices=PROGS,
-                       help="the trainer: builtin (train_int.tern) or tensor (train_int_tensor.tern)")
     t.add_argument("--lr-embed", type=int, default=S.HP.lr_embed)
     t.add_argument("--lr-gain", type=int, default=S.HP.lr_gain)
     t.add_argument("--lr-scale", type=int, default=S.HP.lr_scale)
@@ -369,6 +393,12 @@ def main():
                    help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
     t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
     t.add_argument("--timeout", type=int, default=10800)
+    t.add_argument("--family", type=int, help="phase2/max_model.py's family(d): n_layers = n_heads = d/64, ffn 8d/3")
+    t.add_argument("--dim", type=int)
+    t.add_argument("--layers", type=int)
+    t.add_argument("--heads", type=int)
+    t.add_argument("--ffn", type=int)
+    t.add_argument("--device", help="TERN_DEVICE for the run (cpu, gpu, auto)")
     t.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     x = sub.choices["mlx"]
     x.add_argument("--gamma", type=float, default=3e-3)

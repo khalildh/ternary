@@ -33,6 +33,7 @@ def l2norm(x):
 
 C_INIT = 1.0   # scale of the triadic FFN cube at init (0: the layer starts as a no-op)
 KV_BITS = 0    # > 0: attention keys (after RoPE) and values stored in this many bits (2 = ternary), straight-through
+LEVELS = 1     # code levels per sign with THRESH: 1 = ternary (-1, 0, 1); L: sign · #{i <= L : |x| > i·THRESH·rms}
 THRESH = 0.0   # > 0: ternarize by threshold (|x| > THRESH · rms(x)) instead of top-p
 
 
@@ -43,7 +44,7 @@ def sparse_ternary(x, p, alpha=1.0):
     a = mx.abs(x)
     if THRESH > 0:
         rms = mx.sqrt(mx.mean(x * x, axis=-1, keepdims=True) + 1e-12)
-        t = mx.where(a > THRESH * rms, mx.sign(x), 0.0)
+        t = mx.sign(x) * sum((a > (i + 1) * THRESH * rms).astype(x.dtype) for i in range(LEVELS))
         hard = t / mx.sqrt(mx.maximum(mx.sum(t * t, axis=-1, keepdims=True), 1.0))
     else:
         thr = mx.sort(a, axis=-1)[..., -p:-p + 1]
@@ -81,6 +82,42 @@ class KVQuantAttention(Attention):
         return self.o_proj(o)
 
 
+CHUNK = 0   # > 0: the delta-rule recurrences run chunkwise (chunked_delta), C tokens per chunk
+
+
+def chunked_delta(q, k, v, beta, C):
+    """The delta-rule memory S_t = S_{t-1} + k_t (beta_t (v_t - S_{t-1}^T k_t))^T, o_t = S_t^T q_t (S starts at 0),
+    for all t at once per chunk of C tokens: within a chunk the corrections U solve
+    (I + strictly_lower(beta K K^T)) U = beta (V - K S0), outputs O = Q S0 + lower(Q K^T) U (diagonal included:
+    a token reads its own write), and S = S0 + K^T U carries to the next chunk. The unit lower-triangular inverse
+    is the product (I - N)(I + N^2)(I + N^4)... (N is nilpotent). q, k: (B, H, T, K); v: (B, H, T, V); beta:
+    (B, H, T, 1); T a multiple of C (a power of two)."""
+    B, H, T, K = k.shape
+    V = v.shape[-1]
+    n = T // C
+    ch = lambda a: a.reshape(B, H, n, C, a.shape[-1])
+    qc, kc, vc, bc = ch(q), ch(k), ch(v), ch(beta)
+    eye = mx.eye(C, dtype=k.dtype)
+    strict = mx.tril(mx.ones((C, C), dtype=k.dtype), -1)
+    P = -(bc * (kc @ mx.swapaxes(kc, -1, -2))) * strict                 # -N, (B, H, n, C, C)
+    R = eye + P                                                           # (I + N)^-1 = prod (I + (-N)^(2^j))
+    Pk = P
+    j = 2
+    while j < C:
+        Pk = Pk @ Pk
+        R = R @ (eye + Pk)
+        j *= 2
+    W, U0 = R @ (bc * kc), R @ (bc * vc)                                  # (I+N)^-1 beta K, (I+N)^-1 beta V
+    QK = (qc @ mx.swapaxes(kc, -1, -2)) * (strict + eye)                  # lower(Q K^T), diagonal included
+    S = mx.zeros((B, H, K, V), dtype=k.dtype)
+    outs = []
+    for i in range(n):
+        U = U0[:, :, i] - W[:, :, i] @ S                                  # this chunk's corrections
+        outs.append(qc[:, :, i] @ S + QK[:, :, i] @ U)
+        S = S + mx.swapaxes(kc[:, :, i], -1, -2) @ U
+    return mx.stack(outs, axis=2).reshape(B, H, T, V)
+
+
 class DeltaMemory(nn.Module):
     def __init__(self, cfg, out_std, tern_p=0):
         super().__init__()
@@ -101,6 +138,9 @@ class DeltaMemory(nn.Module):
         else:
             q, k = l2norm(q), l2norm(k)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]           # B,H,T,1
+        if CHUNK:
+            o = self.o_norm(chunked_delta(q, k, v, beta, CHUNK))
+            return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
         S = mx.zeros((B, self.h, self.dh, self.dh), dtype=x.dtype)               # key dim x value dim
         outs = []
         for t in range(T):
@@ -139,6 +179,10 @@ class TriadicMemory(nn.Module):
             kx, ky = code(heads(self.x_proj(x), self.dk)), code(heads(self.y_proj(prev), self.dk))
         v = heads(self.v_proj(x), self.dh)
         beta = mx.sigmoid(self.b_proj(x)).transpose(0, 2, 1)[..., None]
+        if CHUNK:   # the cube as a delta memory whose keys are the flattened pairs x ⊗ y (dk² per head)
+            pair = lambda a, b: (a[..., :, None] * b[..., None, :]).reshape(B, self.h, T, self.dk * self.dk)
+            o = self.o_norm(chunked_delta(pair(qx, qy), pair(kx, ky), v, beta, CHUNK))
+            return self.o_proj(o.transpose(0, 2, 1, 3).reshape(B, T, D))
         S = mx.zeros((B, self.h, self.dk, self.dk, self.dh), dtype=x.dtype)
         outs = []
         for t in range(T):
@@ -251,17 +295,19 @@ def main():
     ap.add_argument("--mem-gb", type=float, default=4.0, help="hard cap on MLX memory")
     ap.add_argument("--dk", type=int, default=16, help="key code size per axis for tri / tri-tern")
     ap.add_argument("--thresh", type=float, default=0.0, help="ternarize by |x| > k·rms(x) instead of top-p")
+    ap.add_argument("--code-levels", type=int, default=1, help="code levels per sign (1: ternary; 4: two balanced trits, -4..4)")
     ap.add_argument("--anneal", type=float, default=0.0, help="fraction of training to blend ternary codes in")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--seq-len", type=int, default=256)
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--eval-tokens", type=int, default=1 << 14)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values in this many bits (2 = ternary)")
     a = ap.parse_args()
-    global THRESH, C_INIT, KV_BITS
-    THRESH, C_INIT, KV_BITS = a.thresh, a.ffn_c_init, a.kv_bits
+    global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS
+    THRESH, C_INIT, CHUNK, LEVELS, KV_BITS = a.thresh, a.ffn_c_init, a.chunk, a.code_levels, a.kv_bits
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=8192, dim=a.dim, n_layers=a.layers, n_heads=a.heads,
@@ -300,7 +346,7 @@ def main():
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
-    print(f"RESULT mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
 
     if a.save:

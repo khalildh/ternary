@@ -1,11 +1,13 @@
 # Integer latent-free trit update
 
 The float rule in `phase2/train.py` (`trit_update`, accumulator format `trit2`: levels −4..4,
-threshold at level 2), restated with integers only. It is implemented twice, bit-exactly:
-`tern/trainops.py` (numpy / Python ints, the interpreter's builtins) and `tern/rt_train.c`
+threshold at level 2), restated with integers only. It is implemented three times, bit-exactly:
+`tern/trainops.py` (numpy / Python ints, the interpreter's builtins), `tern/rt_train.c`
 (compiled: `trit_update` from a materialized gradient, `trit_update_fused` straight from the
-gradient kernel's output tiles). `tests/test_train_kernels.py` checks both against a third,
-scalar Python transcription of this page.
+gradient kernel's output tiles) and `examples/trit_update.tern` (tern tensor code on `ptrit` weights and
+int8 accumulators, both modes; the tensor trainer's: tern/README.md "Stage C"). `tests/test_train_kernels.py`
+checks the first two against a scalar Python transcription of this page, tests/test_ptrit.py the tern one
+against the builtins.
 
 ## The float rule being replaced
 
@@ -88,6 +90,18 @@ arithmetic shift (floor); `sat32(v)` clamps to [−2³¹, 2³¹ − 1].
    partials over at most 64 chunks fixed by the shape, so no thread count changes a bit.
 
 6. After the per-weight pass (t ≥ 2 only): fold `msq` into `r2`, `c` as in step 2.
+
+**Passes over the weights.** Because of the lag, step t's update needs nothing from step t's own
+gradient statistics: `S2 = Σ G²` is only folded in after the per-weight pass. So from step 2 on the
+whole step is **one pass**: read w, A and G per weight, apply 5., write w and A, and accumulate `S2`
+(and the flip count) as the pass goes; step 1 alone needs a statistics pass first (step 2's "fold
+its own msq in first"), then the update pass. The C kernels do this (`trit_update_fused`: the
+gradient tiles feed both; `trit_update` from a materialized G still takes a statistics pass for its
+range check), and so does `examples/trit_update.tern`: one `fused` block per step that reads the
+packed trits, the int8 accumulators and G, writes the new trits (re-encoded in place) and levels, and
+returns per-row max(G, −1 − G) (the int32 range check, after the update: a failure stops the program),
+the int128 Σ G² and the flip count. Its u is clamped to ±2³⁰ instead of int32 (any |u| ≥ 2³⁰ moves the
+trit and rounds to the clip either way), so the level arithmetic stays in 32 bits.
 
 `trit_update*` return the number of trits that moved; `train_stats(S)` returns
 `[t, total flips, rms (Q8), K, S]` of the last step.

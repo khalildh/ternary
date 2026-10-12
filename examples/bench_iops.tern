@@ -1,0 +1,74 @@
+# GPU time per batch op of the kernels written in tern (tern/gpu/iops.tern, tern/gpu/imma.tern, iattn.tern,
+# ihead.tern) and the hand-written ones (tern/metal/*.metal), through the trainer's tgpu_* entry points
+# (examples/int_tensor.tern) in GPU batches: run compiled with
+#   TERN_DEVICE=gpu TERN_GPU_BATCH_PROF=1 [TERN_GPU_KERNELS=metal] ./bench_iops model.npz T reps
+# (the profile, printed at exit, has the GPU time per entry point; each op is its own command buffer).
+# docs/gpu_training.md "Kernels written in tern" has the numbers. T: a multiple of 256 (sequences of 256).
+import int_tensor as I
+import trit_update as U
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let reps = num(argv[2])
+let EMB = iembed_get(M)
+let TM = I.model(M, EMB.a, EMB.b)
+let C = I.ctx(TM, T / 256, 256)
+let L = TM.layers[0]
+let Bl = M.layers[0]
+let D = TM.D
+let F = len(Bl.mlp_subln)
+
+fn fill(r, c, salt, lim) -> tensor[int32, 2] {
+    let x = rand32([r, c], salt, 0)
+    return cast(x - floordiv(x, lim) * lim, "int32")
+}
+
+let x = fill(T, D, 1, 3000000)
+let e = fill(T, D, 2, 1000000)
+let f = fill(T, F, 3, 30000)
+let f16 = cast(fill(T, F, 4, 30000), "int16")
+let qa = cast(fill(T, D, 6, 20000), "int16")
+let ka = cast(fill(T, D, 7, 20000), "int16")
+let va = cast(fill(T, D, 8, 20000), "int16")
+let dOa = fill(T, D, 9, 2000000)
+let tgt = zeros("int64", [T])  # (targets 0)
+let G = to_ints(cast(fill(F, D, 5, 100000), "int64"))
+let W = packed(Bl.gate.w)
+let st = U.state(W, 5)
+U.update(W, st, cast(reshape(tensor_of(G), [F, D]), "int64"), 30000, 600)  # (the first update: its statistics)
+let DD = ints_zeros(4)
+let TU = ints_zeros(4)
+let NONE64 = zeros("int64", [0, 0])
+let total = 0
+for r in 0..reps {
+    gpu_batch_begin()
+    let a = I.addc(x, e)
+    let h = I.inorm(x, L.attn_norm)                       # norm_fwd
+    let yb = I.bitlinear16(L.gate, Bl.gate, h)           # mma_to_half, mma_trits, mma_rs (tern/gpu/imma.tern)
+    let yr = I.residual(x, L.o, Bl.o, h)                  # mma_rs_res
+    let (g1, g2, g3) = I.glu(TM, L, Bl, h)                # mma_rs, mma_rs_glu
+    let gw = tgpu_bitlinear_bwd(Bl.gate, f, h.q64, h.a, 7, r, 1, NONE64)  # qe_*, mma_er, dW
+    let (ao, amx, asum) = I.attend(qa, ka, va, C)        # attn_fwd (tern/gpu/iattn.tern)
+    let (dq, dk, dv) = I.attn_bwd(qa, ka, va, dOa, C)     # attn_rows, attn_cols
+    let lo = I.head_loss(TM, h, tgt, C)                   # head_logits_i32, head_loss (ihead)
+    let (dh, dE) = I.head_bwd(TM, h, lo)                  # head_bwd_b8, head_bwd_b64
+    let q = I.rope(qa, C)
+    let qb = I.rope_bwd(e, C)
+    let (dg1, dg2) = I.glu_bwd(TM, f16, f16, f, TM.silu, TM.silu64)   # ew: SiLU, the product's and SiLU' backward (SiLU table as stand-in)
+    let (nb, ndg) = I.norm_bwd(x, L.attn_norm, e, h)       # norm_bwd, colsum_part, colsum
+    I.dot_into(DD, 0, x, e, 16)                            # dot_part, dot_final
+    U.queue(W, st, gw.dw, 30000 + r, 600, TU, 0, false)   # tu_part, tu_final, tu_update
+    gpu_batch_end()
+    U.finish(st, TU, 0)
+    total = total + tsum(tsum(cast(a, "int64"))) + tsum(tsum(cast(yb, "int64"))) + tsum(tsum(cast(yr, "int64"))) +
+            tsum(tsum(cast(g3, "int64"))) + tsum(tsum(cast(ao, "int64"))) + tsum(tsum(cast(dq, "int64"))) +
+            tsum(lo.loss) + tsum(tsum(cast(dh, "int64"))) + tsum(tsum(cast(q, "int64"))) +
+            tsum(tsum(cast(qb, "int64"))) + tsum(tsum(cast(dg1, "int64"))) + tsum(tsum(cast(nb, "int64"))) + DD[0]
+}
+print(total, st.s[1])

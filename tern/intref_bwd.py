@@ -1,7 +1,7 @@
 """Integer-only backward pass of the non-BitLinear ops, and the BitLinear error quantizers.
 
 The exact reference (the spec) for stage 2 of float-free training; docs/integer_backward.md is
-the prose version. tern/intops_bwd.py (interpreter) and tern/rt_int_bwd.c (compiled) reproduce
+the prose version. examples/int_tensor.tern (tensor ops, interpreted and compiled) reproduces
 it bit for bit (tests/test_int_backward.py).
 
 Every op takes forward values in the formats of docs/integer_spec.md (tern/intref.py) and an

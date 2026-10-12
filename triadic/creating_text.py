@@ -1,8 +1,8 @@
 # Overmann's predictor on real text: next-word prediction, online (each word is predicted, then learned), on English
 # Wikipedia prose followed by news (a domain shift). Trit cells with 2-trit accumulators and the step rules of
-# triadic/README.md sections 41-45, his binary OR memory, and count baselines.
+# triadic/README.md sections 45-49, his binary OR memory, and count baselines.
 #
-#   python triadic/creating_text.py prep <gensim wheel> <out dir>      # extract the two corpora (see section 46)
+#   python triadic/creating_text.py prep <gensim wheel> <out dir>      # extract the two corpora (see section 50)
 #   python triadic/creating_text.py run <corpus dir> <rule> <order> [V] [wiki tokens] [seed] [n] [soft]
 #   rules: or, eta05, eta1, confirm, novel, sprt-a, dual, count, leaky (count baselines); order: 1 or 2 context words
 #   backoff: rule backoff:<eta1|confirm|eta05>:<theta> (order ignored): one- and two-word memories, the two-word
@@ -149,7 +149,7 @@ class Novel(MemRule):
 
 
 class SPRTa(MemRule):
-    """Section 45's sprt-a: k repeats, the smallest k >= 2 with Σ f(y)^k < alpha over the context's other successors
+    """Section 49's sprt-a: k repeats, the smallest k >= 2 with Σ f(y)^k < alpha over the context's other successors
     (leaky counts, decay 1/16 per visit)."""
     def __init__(self, mem, alpha=0.005):
         super().__init__(mem)

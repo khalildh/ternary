@@ -1,0 +1,103 @@
+# The integer model (the .npz of load_imodel / save_imodel, docs/integer_trainer.md) as plain tensors, loaded
+# and saved in tern: BitLinear weights are ptrit tensors (packed in the matmul kernels' layout, so `@` and the
+# trit update use them as they are), everything else integer tensors.
+#
+#   import imodel_tensor as IM
+#   let M = IM.load("data/int_train/init.npz")
+#   IM.save("model.npz", M)                 # the same arrays as save_imodel (int8 codes / embedding, else int64)
+#   let T = IM.of_builtin(B)                # the view of a load_imodel model: its trits shared (packed), the rest copied
+#
+# Saving goes through tern/std/npz.tern (CRC-32 and the zip records in tern, one loop step per element).
+
+import npz
+
+# scale: a 1-element tensor (the trainer changes it in place); shift, bits: the output format
+type ILin = { w: tensor[ptrit, 2], scale: tensor[int64, 1], shift: int, bits: int }
+type ILayer = { attn_norm: tensor[int64, 1], q: ILin, k: ILin, v: ILin, o: ILin, attn_subln: tensor[int64, 1],
+                mlp_norm: tensor[int64, 1], gate: ILin, up: ILin, down: ILin, mlp_subln: tensor[int64, 1] }
+type IModel = { n_heads: int, layers: list[ILayer], norm: tensor[int64, 1], rope: tensor[int64, 1],
+                silu: tensor[int64, 1], embed_q: tensor[int8, 2], embed_scale: tensor[int64, 1] }
+
+let LINEARS = ["q", "k", "v", "o", "gate", "up", "down"]
+let NORMS = ["attn_norm", "attn_subln", "mlp_norm", "mlp_subln"]
+
+fn _scalar(path, name) { return load_tensor(path + "#" + name, "int64", 1)[0] }
+fn _vec(path, name) -> tensor[int64, 1] { return load_tensor(path + "#" + name, "int64", 1) }
+
+fn _lin(path, p) -> ILin {
+    return ILin { w: load_tensor(path + "#" + p + ".codes", "ptrit", 2), scale: _vec(path, p + ".scale"),
+                  shift: _scalar(path, p + ".shift"), bits: _scalar(path, p + ".bits") }
+}
+
+fn load(path) -> IModel {
+    let layers = []
+    for i in 0.._scalar(path, "n_layers") {
+        let p = format("layers.{}.", i)
+        push(layers, ILayer { attn_norm: _vec(path, p + "attn_norm"), q: _lin(path, p + "q"), k: _lin(path, p + "k"),
+                              v: _lin(path, p + "v"), o: _lin(path, p + "o"), attn_subln: _vec(path, p + "attn_subln"),
+                              mlp_norm: _vec(path, p + "mlp_norm"), gate: _lin(path, p + "gate"),
+                              up: _lin(path, p + "up"), down: _lin(path, p + "down"),
+                              mlp_subln: _vec(path, p + "mlp_subln") })
+    }
+    return IModel { n_heads: _scalar(path, "n_heads"), layers: layers, norm: _vec(path, "norm"), rope: _vec(path, "rope"),
+                    silu: _vec(path, "silu"), embed_q: load_tensor(path + "#embed.q", "int8", 2),
+                    embed_scale: _vec(path, "embed.scale") }
+}
+
+fn lin_of(L: ILayer, k) -> ILin {
+    return match k { 0 => L.q, 1 => L.k, 2 => L.v, 3 => L.o, 4 => L.gate, 5 => L.up, _ => L.down }
+}
+fn norm_of(L: ILayer, k) -> tensor[int64, 1] {
+    return match k { 0 => L.attn_norm, 1 => L.attn_subln, 2 => L.mlp_norm, _ => L.mlp_subln }
+}
+
+fn _one(x) -> ints {
+    let v = ints_zeros(1)
+    v[0] = x
+    return v
+}
+
+fn save(path, M: IModel) {
+    let w = npz.create(path)
+    npz.add(w, "n_layers", 8, [], _one(len(M.layers)))
+    npz.add(w, "n_heads", 8, [], _one(M.n_heads))
+    npz.add(w, "embed.q", 1, shape(M.embed_q), to_ints(M.embed_q))
+    npz.add(w, "embed.scale", 8, shape(M.embed_scale), to_ints(M.embed_scale))
+    npz.add(w, "norm", 8, shape(M.norm), to_ints(M.norm))
+    npz.add(w, "rope", 8, shape(M.rope), to_ints(M.rope))
+    npz.add(w, "silu", 8, shape(M.silu), to_ints(M.silu))
+    for i in 0..len(M.layers) {
+        let L = M.layers[i]
+        let p = format("layers.{}.", i)
+        for k in 0..4 { npz.add(w, p + NORMS[k], 8, shape(norm_of(L, k)), to_ints(norm_of(L, k))) }
+        for k in 0..7 {
+            let B = lin_of(L, k)
+            let q = p + LINEARS[k]
+            npz.add(w, q + ".codes", 1, shape(B.w), to_ints(cast(B.w, "int8")))
+            npz.add(w, q + ".scale", 8, [], to_ints(B.scale))
+            npz.add(w, q + ".shift", 8, [], _one(B.shift))
+            npz.add(w, q + ".bits", 8, [], _one(B.bits))
+        }
+    }
+    npz.close(w)
+}
+
+# The tensor view of a builtin model M (load_imodel): the trits are M's own storage (packed: writes through either
+# are seen by both), the other parameters copies.
+fn _blin(B) -> ILin { return ILin { w: packed(B.w), scale: tensor_of(_one(B.scale)), shift: B.shift, bits: B.bits } }
+
+fn of_builtin(M) -> IModel {
+    let layers = []
+    for i in 0..len(M.layers) {
+        let L = M.layers[i]
+        push(layers, ILayer { attn_norm: tensor_of(L.attn_norm), q: _blin(L.q), k: _blin(L.k), v: _blin(L.v),
+                              o: _blin(L.o), attn_subln: tensor_of(L.attn_subln), mlp_norm: tensor_of(L.mlp_norm),
+                              gate: _blin(L.gate), up: _blin(L.up), down: _blin(L.down),
+                              mlp_subln: tensor_of(L.mlp_subln) })
+    }
+    let E = iembed_get(M)
+    let D = len(M.norm)
+    return IModel { n_heads: M.n_heads, layers: layers, norm: tensor_of(M.norm), rope: tensor_of(M.rope),
+                    silu: tensor_of(M.silu), embed_q: cast(reshape(tensor_of(E.a), [len(E.b), D]), "int8"),
+                    embed_scale: tensor_of(E.b) }
+}

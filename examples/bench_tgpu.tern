@@ -1,0 +1,118 @@
+# Per-call time of the trainer's ops on layer 0 of a model (examples/int_tensor.tern), each called on its own:
+# the BitLinear forward of q, gate and down (with the residual add for down), the SwiGLU pair, the BitLinear
+# backward (error quantizers, dx, int8 dW), matvec_t / outer_acc8 (the builtins of the data-parallel step),
+# attention forward / backward, head + loss and head backward. Run with TERN_DEVICE=cpu (the tensor ops) and
+# gpu / auto (the tgpu_* entry points: tern/rt_tensor_gpu.c, the Metal kernels), and TERN_METAL_MMA=0 /
+# TERN_METAL_FUSE=0 for the older or unfused GPU paths (docs/gpu_training.md). A GPU batch (the trainer's
+# step) queues the same kernels without a wait per call: see TERN_GPU_BATCH_PROF in docs/gpu_training.md.
+# Arguments: model.npz T B reps (N = B T tokens in B sequences). Prints the best of `reps` calls in
+# microseconds per op, then a checksum (equal on every device).
+#   uv run python -m tern.compiler examples/bench_tgpu.tern --run -- data/int_train/init.npz 128 8 5
+import int_tensor as I
+
+let argv = args()
+fn num(s) {
+    let n = 0
+    for c in s { n = n * 10 + c - 48 }
+    return n
+}
+let M = load_imodel(argv[0])
+let T = num(argv[1])
+let Bn = num(argv[2])
+let reps = num(argv[3])
+let N = Bn * T
+let EMB = iembed_get(M)
+let TM = I.model(M, EMB.a, EMB.b)
+let C = I.ctx(TM, Bn, T)
+let D = TM.D
+let L = TM.layers[0]
+let Bl = M.layers[0]
+let F = len(Bl.mlp_subln)
+let V = len(EMB.b)
+
+fn rnd(i, salt, lim) {
+    let x = bit_and(i * 2654435761 + salt * 40503, 4294967295)
+    x = bit_xor(x, bit_shr(x, 13))
+    x = bit_and(x * 40503, 4294967295)
+    let m = x % (lim + 1)  # balanced remainder
+    if m < 0 { m = m + lim + 1 }
+    return m  # 0..lim
+}
+fn fill(n, salt, lim, off) {
+    let v = ints_zeros(n)
+    parallel for i in 0..n { v[i] = rnd(i, salt, lim) - off }
+    return v
+}
+fn t32(v, c) -> tensor[int32, 2] { return cast(reshape(tensor_of(v), [N, c]), "int32") }
+fn t16(v, c) -> tensor[int16, 2] { return cast(reshape(tensor_of(v), [N, c]), "int16") }
+fn sum(t) { return tsum(tsum(cast(reshape(t, [N, -1]), "int64") * (cast(reshape(t, [N, -1]), "int64") * 0 + 3) + 1)) }
+
+let x = t32(fill(N * D, 1, 6000000, 3000000), D)
+let h = I.inorm(x, L.attn_norm)
+let hm = I.inorm(t32(fill(N * F, 2, 6000000, 3000000), F), L.mlp_subln)
+let dyd = t32(fill(N * D, 3, 33554430, 16777215), D)
+let dyf = t32(fill(N * F, 4, 33554430, 16777215), F)
+let q = t16(fill(N * D, 5, 4094, 2047), D)
+let k = t16(fill(N * D, 6, 4094, 2047), D)
+let v = t16(fill(N * D, 7, 4094, 2047), D)
+let tg = ints_zeros(N)
+parallel for i in 0..N { tg[i] = rnd(i, 8, V - 1) }
+let tgt = tensor_of(tg)
+let NONE64 = zeros("int64", [0, 0])
+
+let names = ["q fwd", "gate fwd", "down fwd + residual", "gate + up + SwiGLU", "q bwd", "gate bwd", "down bwd",
+             "matvec_t gate", "outer_acc8 gate", "attend", "attn_bwd", "head + loss", "head bwd"]
+let best = []
+for _ in names { push(best, INT_MAX) }
+let check = 0
+fn lap(i, t0) {
+    let t = clock_ns()
+    best[i] = min(best[i], t - t0)
+    return t
+}
+# the BitLinear backward as the trainer calls it: the fused GPU entry, else the tensor ops
+fn bwd(TL: I.TLin, B, dy: tensor[int32, 2], hh: I.Norm, ctr) -> tensor[int64, 2] {
+    if I.GPU {
+        let G = tgpu_bitlinear_bwd(B, dy, hh.q64, hh.a, 4294967297, ctr, 1, NONE64)
+        if len(G.dx) > 0 { return G.dx }
+    }
+    let (d, gw) = I.lin_bwd(TL, dy, hh, 4294967297, ctr)
+    return cast(d, "int64")
+}
+let e8 = fill(N * F, 9, 255, 128)
+let hq = to_ints(reshape(h.q, [-1]))
+for r in 0..reps {
+    let t = clock_ns()
+    let y0 = I.bitlinear16(L.q, Bl.q, h)
+    t = lap(0, t)
+    let y1 = I.bitlinear16(L.gate, Bl.gate, h)
+    t = lap(1, t)
+    let y2 = I.residual(x, L.down, Bl.down, hm)
+    t = lap(2, t)
+    let (g0, g1, g2) = I.glu(TM, L, Bl, h)
+    t = lap(3, t)
+    let b0 = bwd(L.q, Bl.q, dyd, h, 1)
+    t = lap(4, t)
+    let b1 = bwd(L.gate, Bl.gate, dyf, h, 3)
+    t = lap(5, t)
+    let b2 = bwd(L.down, Bl.down, dyd, hm, 5)
+    t = lap(6, t)
+    let mt = matvec_t(Bl.gate.w, e8)
+    t = lap(7, t)
+    let oa = outer_acc8(e8, hq, F)
+    t = lap(8, t)
+    let (ao, amx, asum) = I.attend(q, k, v, C)
+    t = lap(9, t)
+    let (dq, dk, dv) = I.attn_bwd(q, k, v, dyd, C)
+    t = lap(10, t)
+    let Lo = I.head_loss(TM, h, tgt, C)
+    t = lap(11, t)
+    let (dh, dE) = I.head_bwd(TM, h, Lo)
+    lap(12, t)
+    if r == 0 {
+        check = sum(y0) + sum(y1) + sum(y2) + sum(g0) + sum(g1) + sum(g2) + sum(b0) + sum(b1) + sum(b2) + sum(ao) +
+                sum(dq) + sum(dk) + sum(dv) + tsum(Lo.loss) + sum(dh) + tsum(tsum(dE)) + mt[len(mt) / 3] + oa[len(oa) / 7]
+    }
+}
+for i in 0..len(names) { print(names[i], "us", best[i] / 1000) }
+print("N", N, "D", D, "F", F, "V", V, "checksum", check)

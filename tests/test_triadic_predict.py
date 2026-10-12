@@ -1,5 +1,5 @@
 """examples/triadic_predict.tern (Overmann's predictor on trit cells with the trit rule and the confirm / novel
-schedules, triadic/README.md sections 40-44): the interpreter's output equals a numpy reference of the same integer algorithm on
+schedules, triadic/README.md sections 44-48): the interpreter's output equals a numpy reference of the same integer algorithm on
 the same rand32 stream, bit for bit; the predictor learns, adapts to the change and ignores random jumps; compiled
 output equals interpreted."""
 

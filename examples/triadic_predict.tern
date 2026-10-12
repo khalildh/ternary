@@ -1,6 +1,6 @@
 # Overmann's predictor (creating-intelligence, `predictor`: context = the current symbol, target = the next) on a
 # dyadic memory with trit cells, learning from its prediction error with the latent-free trit rule and the step
-# schedules of triadic/README.md sections 41-44 (confirm, novel). Integer only.
+# schedules of triadic/README.md sections 45-48 (confirm, novel). Integer only.
 #
 # Memory: every pair (a > b) of a context code's p active positions addresses row b + a(a-1)/2 of C, an int8 table
 # of trit cells (-1, 0, +1) over the n output positions; A holds a 2-trit accumulator (-4..4) per cell.

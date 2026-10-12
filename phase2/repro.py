@@ -18,7 +18,7 @@ gradient of the full batch's mean loss in exact arithmetic. `--kind float` is th
 model (no ternary layers) with AdamW on everything. Not compiled (mx.compile), so every
 condition runs the same op graph apart from the batch split.
 
-tern side: the compiled examples/train_int.tern on the smoke preset (phase2/check_train_int.py's
+tern side: the compiled trainer (examples/train_int_tensor.tern) on the smoke preset (phase2/check_train_int.py's
 setup), under TERN_DEVICE = cpu / auto / gpu and TERN_THREADS = 1 / 10, comparing the per-step
 log, all model arrays and all trit-update states; plus examples/dp_train_layers.tern (the
 data-parallel BitLinear step, docs/data_parallel.md) at 1, 2, 4, 8 workers and 2 + GPU.
@@ -243,7 +243,7 @@ def cmd_tern(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.steps,
               eval_windows=8)
     out = C.prepare(OUT / a.name, m, hp)
-    exe = C.build(out / "train_int")
+    exe = C.build(out / "train_int_tensor")
     conds = [("cpu, 1 thread", "cpu", "1"), ("cpu, 10 threads", "cpu", "10"), ("auto, 10 threads", "auto", "10"),
              ("gpu, 10 threads", "gpu", "10"), ("cpu, 10 threads, rerun", "cpu", "10"),
              ("gpu, 10 threads, rerun", "gpu", "10")]
