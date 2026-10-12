@@ -958,6 +958,31 @@ All three seeds: OOD median 0.97-0.99, pruning keeps 99.9% of other facts, delet
 `uv run python -m triadic.train_memory --mixer attn --ffn tri --kv-bits 2 --tokens 1e6 --lr 1e-3` (MLX, Apple
 Silicon; `--kv-bits` is not yet run).
 
+## 33. Implicit two-hop reasoning with enough inferred facts (DiscoLoop rerun)
+
+Section 24's implicit runs never left the memorization phase (4 trained two-hop questions per ID fact). Rerun
+with 20 relations and 90% of the ID two-hop questions trained: 36,000 two-hop questions, 18 per ID fact
+(Wang et al.'s grokking regime), 4,000 facts, 30k steps at lr 1e-3, on section 32's model (attention with
+ternary keys and values + triadic FFNs), answering directly (no CoT). Accuracy per loop readout at 30k steps
+(`results/reason_implicit_r18_*.txt`):
+
+| loops, hand-off | facts (loop 1 / 2) | train two-hop (1 / 2) | held-out ID two-hop (1 / 2) | OOD two-hop (1 / 2) |
+|---|---|---|---|---|
+| 1 | 0.984 | 0.970 | 0.938 | 0.012 |
+| 2, none | 0.189 / 0.981 | 0.176 / 0.979 | 0.147 / 0.943 | 0.016 / 0.018 |
+| 2, soft Φ (learned gate) | 0.234 / 0.995 | 0.164 / 0.977 | 0.163 / 0.948 | 0.007 / 0.006 |
+| 2, hard (argmax, straight-through) | 0.191 / 0.987 | 0.155 / 0.977 | 0.153 / 0.947 | 0.000 / 0.004 |
+
+- **With enough inferred facts the model composes in distribution**: held-out ID two-hop 0.94-0.95 (section 24:
+  0.32-0.36), reached by 10k steps.
+- **But nothing generalizes OOD** (0.4-1.8%, chance ~0.5%), loops or not, with or without DiscoLoop's hand-off:
+  composing facts only seen alone is not learned implicitly here. DiscoLoop's OOD result does not reproduce in
+  this setup (2-layer block, 0.32M parameters, 30k steps, one seed).
+- The loops are not used one hop per loop: after loop 1 the model knows only ~20% of the single facts (DiscoLoop's
+  loop 1 answers every fact), so the two loops act as one deeper network, and one loop already composes ID
+  questions as well as two.
+- Chain of thought remains the way to OOD composition (section 32: 0.97-0.99).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
