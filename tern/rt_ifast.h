@@ -1,5 +1,5 @@
-// Fast exact versions of two integer primitives of the trainer's cross-entropy (tern/rt_int_train.c
-// loss_row): the same bits as the plain C (and as tern/intref.py), checked by tests/test_ifast.py
+// Fast exact versions of two integer primitives of the trainer's cross-entropy (tern/rt_tensor.c: the
+// fused iexp and division passes): the same bits as the plain C (and as tern/intref.py), checked by tests/test_ifast.py
 // (tests/ifast_check.c): rdiv against the hardware division on extreme and random divisors,
 // exhaustively over the loss's numerators for the smallest and largest row sums; iexp4 against
 // intref.iexp on its whole domain.

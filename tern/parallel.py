@@ -406,8 +406,11 @@ def analyze(node, resolve=None, resolve_global=None):
 
 
 def walk(node):
-    """Every node under node (itself first), pre-order: the order the compiler checks a body in."""
+    """Every node under node (itself first), pre-order: the order the compiler checks a body in.
+    A gpu kernel / fn's body is typed GPU code (tern/gpuk.py): not descended into."""
     yield node
+    if isinstance(node, P.GpuFunc):
+        return
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):

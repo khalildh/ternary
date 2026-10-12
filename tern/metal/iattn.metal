@@ -1,6 +1,6 @@
 // Fused, tiled causal attention of the integer trainer (examples/train_int.tern) for the Apple GPU:
-// the forward `iattend_seq` (tern/rt_int_train.c att_head) and the backward `iattn_bwd`
-// (tern/rt_int_bwd.c attn_head), bit-identical to the CPU. Embedded into tern/rt_metal.m.
+// the forward `iattend_seq` (tern/intref_train.py (the spec; the C builtin is retired) att_head) and the backward `iattn_bwd`
+// (tern/intref_bwd.py (the spec) attn_head), bit-identical to the CPU. Embedded into tern/rt_metal.m.
 //
 // Exactness. Every quantity is the CPU's integer formula on the same integers:
 //   s    = rshr(q.k * isq, 21)                       scores (Q16), int64
@@ -37,7 +37,7 @@ struct attn_params {
 constant constexpr uint BQ = 16, BK = 16, NT = 256;
 constant constexpr long LN2_S = 45426, LMIN = -9223372036854775807L - 1;
 constant constexpr long EXP_C0 = 127494503, EXP_C1 = 515997870, EXP_C2 = 1070942615, EXP_C3 = 1073682383;
-// gradients saturate symmetrically (rt_int_bwd.c satc: +-(2^31 - 1)); the forward output as sat(v, 32)
+// gradients saturate symmetrically (intref_bwd.py satc: +-(2^31 - 1)); the forward output as sat(v, 32)
 constant constexpr long SAT_HI = 2147483647L, SAT_LO = -2147483647L;
 
 static inline long rshr(long v, uint s) { return s > 0 ? (v + (1L << (s - 1))) >> s : v; }

@@ -13,7 +13,8 @@ committed, before the first real run.
 Status (2026-10-09): one run was done, at the **0.5 GB budget only**, with **one seed per
 method**, at the user's request. The pre-registered 3-seed rule therefore cannot be applied,
 and the result is a single-seed reading; see Results. The 2 GB and 1 GB budgets and the
-remaining seeds have not been run.
+remaining seeds have not been run. An exploratory, approximate run of tern's integer trainer at
+the 0.5 GB sizes is in "Approximate tern run".
 
 Code:
 
@@ -335,6 +336,134 @@ any result.
 Harness note: in these runs lf-fused's *evaluation* peak (batch 4) was 0.56 GB, above the
 budget. Evaluation does not affect training, but the default `--eval-batch` is now 1, so that
 evaluation also stays within the budget.
+
+## Approximate tern run: the integer latent-free trainer at 0.5 GB sizes (2026-10-09)
+
+**Exploratory, not part of the pre-registered experiment.** This section uses one seed and an
+approximate time budget, and the methods differ in the ways listed below. It asks one question: how
+does tern's float-free trainer (`examples/train_int.tern`, the builtin trainer, main's default then; now
+retired for `examples/train_int_tensor.tern`, which computes the same integers;
+docs/integer_trainer.md) compare with the MLX `lf-fused` prototype and the baselines at the
+0.5 GB sizes? The trainer ran compiled, on the GPU with `TERN_DEVICE=auto` (docs/gpu_training.md,
+bit-identical to the CPU).
+
+Commands. `--family d` gives phase2/max_model.py's `family(d)`, `--device` sets TERN_DEVICE, and
+the run goes through `/usr/bin/time -l` for the memory peak:
+
+```sh
+uv run python -m phase2.check_train_int train --device auto --seq 512 --eval-windows 256 \
+    --family 320 --batch 1 --steps 4700 --warmup 235 --eval-every 470 --name em-tern-d320-b1
+#   --family 256 --batch 1 --steps 7700 --warmup 385 --eval-every 770 --name em-tern-d256-b1
+#   --family 320 --batch 8 --steps 940  --warmup 47  --eval-every 94  --name em-tern-d320-b8
+```
+
+| method | d | params | batch | tokens in run | train time | tokens/s | final val loss | peak memory (footprint / max RSS) |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| MLX float-adamw | 256 | 5.3M | 1 × 512 | 19.6M | 300 s | 65,200 | **2.259** | 0.366 GB (MLX training peak) |
+| MLX bitnet | 256 | 5.3M | 1 × 512 | 18.7M | 300 s | 62,200 | **2.276** | 0.403 GB |
+| MLX lf-fused | 320 | 8.7M | 1 × 512 | 10.9M | 300 s | 36,400 | **3.168** | 0.401 GB |
+| tern integer lf | 320 | 8.7M | 1 × 512 | 2.41M | 258 s | 9,300 | **3.151** | 1.25 / 1.10 GB |
+| tern integer lf | 256 | 5.3M | 1 × 512 | 3.94M | 336 s | 11,700 | **3.140** (≈3.155 at 300 s) | 0.74 / 0.59 GB |
+| tern integer lf | 320 | 8.7M | 8 × 512 | 3.85M | 300 s | 12,800 | **3.025** | 4.88 / 4.51 GB |
+
+Val loss vs training time. Tern's times are step / steps × train time, because the trainer reports
+only its total training time; this assumes a constant speed. The MLX values come from the 30-s
+rows of the MLX logs, interpolated:
+
+| time | tern d=320, b1 | tern d=256, b1 | tern d=320, b8 | MLX lf-fused | MLX float-adamw | MLX bitnet |
+|---:|---|---|---|---:|---:|---:|
+| ~30 s | 4.36 (26 s) | 4.21 (34 s) | 4.20 | 3.656 | 2.979 | 3.145 |
+| ~60 s | 4.03 (52 s) | 3.87 (67 s) | 4.02 | 3.493 | 2.761 | 2.919 |
+| ~100 s | 3.70 (103 s) | 3.55 (101 s) | 3.92 (90 s) | 3.39 | 2.63 | 2.78 |
+| ~150 s | 3.37 (155 s) | 3.40 (134 s) | 3.73 | 3.30 | 2.50 | 2.60 |
+| ~200 s | 3.22 (207 s) | 3.26 (202 s) | 3.27 (210 s) | 3.23 | 2.39 | 2.45 |
+| ~250 s | 3.15 (258 s, end) | 3.21 (235 s) | 3.13 (240 s) | 3.20 | 2.31 | 2.35 |
+| ~300 s | — | 3.15 (303 s) | 3.03 | 3.168 | 2.259 | 2.276 |
+
+At equal tokens, from the MLX logs:
+
+| tokens | tern | MLX lf-fused | MLX float-adamw | MLX bitnet |
+|---:|---|---:|---:|---:|
+| 2.41M | 3.151 (d=320, b1) | 3.475 | 2.960 | 3.087 |
+| 3.85M | 3.025 (d=320, b8) | 3.364 | 2.818 | 2.896 |
+| 3.94M | 3.140 (d=256, b1) | 3.361 | 2.809 | 2.889 |
+
+**Conditions.** The runs went one after another, about 17 minutes in all, evaluation included.
+
+- The 1-minute load was 5.6–6.2 for the d=320 b1 run.
+- During the d=256 run it rose to 31, which is why that run took 336 s instead of the planned
+  ~300 s.
+- The b8 run started at load 31 and ended at 5.
+- Other agents shared the GPU, so the speeds are approximate.
+- The MLX runs had a load of 2.6–4.9.
+
+Raw outputs: `runs/em-tern-*/` in the worktree that ran them. Each run directory has log_compiled.txt,
+summary.json and config.json, and they are git-ignored.
+
+**What is the same, and what differs**
+
+- **Same:**
+  - the model family and dims. Parameter counts are 8,672,320 and 5,314,560, against MLX's 8,672,355
+    and 5,314,595: MLX also counts the scalar scales.
+  - the TinyStories train.bin and tokenizer, sequence 512, and batch 1 × 512 for the main runs;
+  - **the validation tokens and the metric.** The trainer's `evaluate` reads windows j·512 … j·512 + 512
+    of valid.bin for j < 256, which are exactly phase0's `sequential(·, 512, 131072)` windows. It
+    reports the mean per-token cross-entropy in nats, here computed by the integer forward (Q16
+    per-token losses). This is the loss of the trained integer model itself, so no conversion is
+    needed. The integer and float forwards agree to about 1e-4 (docs/integer_trainer.md). At init
+    the values are 9.085 for tern and 9.083 for MLX, from different random draws.
+- **Different:**
+  - **The update rules.** The tern trainer is the integer version of lf-fused: a trit2 accumulator
+    with int8 stochastic dW and dx errors. Its embedding, gains and scales use the integer SR rule
+    (normalized SGD with stochastic rounding) where MLX lf-fused uses fp32 AdamW. It also uses
+    integer init (the same distribution with different draws), integer compute instead of bf16,
+    and an int8 embedding.
+  - **Hyperparameters.** These are the trainer's defaults, not tuned: gamma 3e-3 (Q16 197), eta
+    0.12 (Q16 7864, so tau 0.05), SR lr 1.5e-3 (Q32 6442451), embedding weight decay lr/10, nolag,
+    global clipping, one scale group, and int8 dW errors. MLX lf-fused uses gamma 3e-3, tau 0.05,
+    beta 0.99, and AdamW lr 1.5e-3 with wd 0.1. Both use warmup + cosine to 10 %.
+  - **The time budget is approximate.** The schedule is step-based. The step count came from a
+    40-step throughput probe (d=320 b1: 8,060 tokens/s; d=256 b1: 13,200; d=320 b8: 12,800).
+    Warmup is 5 % of the steps, and the cosine ends at the last step. Load changes moved the actual
+    training times to 258, 336 and 300 s. MLX's schedule is indexed by elapsed time and always
+    ends at exactly 300 s.
+  - **Training time includes data loading.** The tern step reads its windows inside `train_step`;
+    MLX excludes batch construction. Evaluation is excluded in both.
+  - **Data order.** The tern trainer draws its batch starts with its Park–Miller LCG; MLX uses
+    `np.random.default_rng(seed)`. The tokens come from the same file but are different windows.
+  - **Memory is not comparable.** The tern number is the process's peak footprint (and max RSS)
+    from `/usr/bin/time -l`. It includes the runtime and every int64 array: every tern tensor is
+    int64, which is a known separate issue. The MLX number is MLX's own allocator peak. Tern is
+    over the 0.5 GB budget in every run: 2.5–3× at batch 1, and 9.8× at batch 8.
+
+**Reading (one seed; MLX run-to-run noise alone has been up to 0.36, so take this as approximate)**
+
+- **Against MLX lf-fused at the same size (d=320, batch 1), tern ends about level: 3.151 vs
+  3.168.** The two get there differently:
+  - tern is about 4× slower (9,300 vs 36,400 tokens/s), so it saw only 2.4M tokens against 10.9M;
+  - tern is much better per token. At 2.41M tokens, MLX lf-fused was at 3.475, so tern is 0.32
+    lower. At 3.9M tokens the margin is 0.22–0.34.
+
+  The integer trainer does not lose anything to MLX's prototype. Per token it looks better, most
+  likely from the SR rule or the int8 error noise acting as a regularizer. One seed cannot tell
+  these apart. Its curve was also still falling faster at the end: 0.05–0.10 nats/min over the
+  last minute, against 0.035 for MLX lf-fused.
+- **The bigger model does not help here either.** d=256 reached 3.140 in 336 s, or about 3.155
+  at 300 s, on 1.6× more tokens. That is the same as d=320 within noise. As in the MLX run, at
+  this budget the extra parameters of the equal-memory size buy nothing, because the run is
+  token-limited.
+- **A larger batch helps tern.** At 8 × 512 the GPU trainer runs 1.4× faster (12,800 tokens/s),
+  and the loss reached **3.025**, the best of the three. The MLX lf-fused prototype also gained
+  from batch 4 at d=384 (see "Batch size"). Batch 1 does not use tern's GPU trainer well, since
+  each step still pays fixed per-step costs (the trit update, the parameter rule and dispatch).
+- **Far from the baselines.** Tern is 0.75–0.9 nats behind float-adamw (2.259) and bitnet
+  (2.276) at 5 minutes. About half of that gap is per-token quality: at equal tokens (3.9M), tern
+  is 0.21–0.33 behind float and 0.13–0.25 behind bitnet. The rest is throughput: float-adamw sees
+  5–8× more tokens in 5 minutes. Matching the baselines would need both a faster step and better
+  per-token learning.
+- **Monitoring.** 2–4 of the 28–35 BitLinear scales reached the floor (switched-off layers,
+  `scales_at_min`) in every run. Saturations were rare: 17, 724 and 923 in total. There was no
+  divergence.
 
 ## Known limitations
 

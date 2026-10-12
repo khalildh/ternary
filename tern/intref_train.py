@@ -4,7 +4,7 @@ The exact numpy reference (the spec) for stage 1 of integer training; prose and 
 layout: docs/integer_training.md. It reuses the formats and operations of tern/intref.py
 (the decode-path spec) unchanged, so row t of a sequence gets exactly the integers that
 `intref.Decoder.step` computes for position t (tests/test_int_train_forward.py).
-tern/intops_train.py (interpreter builtins) and tern/rt_int_train.c (compiled) reproduce it
+examples/int_tensor.tern (tensor ops, interpreted and compiled) reproduces it
 bit for bit (phase0/check_train_forward_int.py).
 
     forward(M, tokens[B, T], targets=None) -> Tape
@@ -34,7 +34,7 @@ LN_DEGREE = 6
 
 def _ln_coeffs(degree=LN_DEGREE):
     """Q30 coefficients (highest first) of a polynomial for ln(1 + u), u in [0, 1): least
-    squares on Chebyshev nodes; built offline, pinned in LN_COEFFS and tern/rt_int_train.c."""
+    squares on Chebyshev nodes; built offline, pinned in LN_COEFFS and examples/int_tensor.tern iln."""
     n = 128
     t = np.cos((2 * np.arange(n) + 1) * np.pi / (2 * n))
     u = (t + 1) / 2
