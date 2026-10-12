@@ -17,3 +17,5 @@ examples/train_tiny_end_to_end
 examples/attn_lm
 examples/modelbench_attn
 ecoc/golay_codewords
+examples/modelbench_bigram
+examples/modelbench_int
