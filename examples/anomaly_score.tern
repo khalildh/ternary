@@ -1,0 +1,42 @@
+# Anomaly scores from a trained ternary autoencoder (anomaly/): four BitLinear layers with packed
+# trit weights, int8 activations per row, relu after layers 0 and 2; the score of a sample is its
+# mean squared reconstruction error. Multiplication-free products (int8 x trit -> int64), floats
+# only for the per-row activation scales and the error.
+# Files are written by `uv run python -m anomaly.check_tern`. Arguments (optional): model.npz scores.npy
+#   uv run python -m tern examples/anomaly_score.tern data/check/anomaly/model.npz
+
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let model_path = arg(0, "data/check/anomaly/model.npz")
+let out_path = arg(1, "data/check/anomaly/tern_scores.npy")
+
+let X = load_tensor(model_path + "#x", "float64", 2)            # standardized samples, one per row
+let scales = load_tensor(model_path + "#scales", "float64", 1)  # one absmean scale per layer
+let W = [
+    load_tensor(model_path + "#w0", "ptrit", 2),
+    load_tensor(model_path + "#w1", "ptrit", 2),
+    load_tensor(model_path + "#w2", "ptrit", 2),
+    load_tensor(model_path + "#w3", "ptrit", 2),
+]
+
+# One BitLinear on every row of x: x ~= q / s with q = round(x * s), s = 127 / max|x|, then
+# y = (q @ w^T) * scale / s. The same arithmetic as phase0.model.Linear, in float64.
+fn bitlinear(x: tensor[float64, 2], w: tensor[ptrit, 2], scale: float) -> tensor[float64, 2] {
+    let n = len(x)
+    let s = reshape(127.0 / max(tmax(abs(x)), 0.00001), [n, 1])
+    let q = cast(x * s, "int8")
+    return cast(q @ transpose(w), "float64") * (scale / s)
+}
+
+let h = X
+for l in 0..4 {
+    h = bitlinear(h, W[l], scales[l])
+    if l == 0 | l == 2 { h = max(h, 0.0) }
+}
+let d = h - X
+let score = tsum(d * d) / float(shape(X)[1])
+save_tensor(out_path, score)
+print(len(score), "scores; first:", score[0])
