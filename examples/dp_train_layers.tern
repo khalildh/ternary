@@ -5,10 +5,13 @@
 # A student network (3 ternary layers, ReLU between them) learns a fixed random ternary
 # teacher's outputs on random int8 inputs. Errors are integers, computed simply: the output
 # error is sign(student - teacher) where they differ by more than a margin; hidden errors are
-# sign(W^T e) where the ReLU was active. Each layer's backward step and integer trit update is
-# bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers): the batch is split across
-# `workers` threads (and the GPU in the _gpu variant), and the result is bit-identical for
-# every worker count, so the final checksum printed for each run must be the same.
+# sign(W^T e) where the ReLU was active. Each layer's backward step is
+# bitlinear_grad_dp(W, E, s, X, workers): dX and the weight gradient G, with the batch split across
+# `workers` threads (and the GPU in the _gpu variant) and the shards' gradients summed exactly, then the
+# integer trit update written in tern (examples/trit_update.tern) on the same packed weights. The result is
+# bit-identical for every worker count, so the final checksum printed for each run must be the same.
+
+import trit_update as U
 
 let D0 = 48
 let D1 = 96
@@ -113,6 +116,18 @@ while t < T {
     ones[t] = 1
     t = t + 1
 }
+let S_ONES = tensor_of(ones)
+
+# one layer's backward step: dX and G from the workers (reduced exactly), then the trit update of W in place
+# (W is a ptrit tensor sharing the trits' storage, so matvec_batch sees the new weights); returns dX
+fn backward(W: tensor[ptrit, 2], st, e: ints, x: ints, workers, gpu) -> ints {
+    let E = cast(reshape(tensor_of(e), [T, shape(W)[0]]), "trit")
+    let X = cast(reshape(tensor_of(x), [T, shape(W)[1]]), "int8")
+    let r = bitlinear_grad_dp(W, E, S_ONES, X, workers)   # (the gpu variant: the GPU as one more worker)
+    if gpu { r = bitlinear_grad_dp_gpu(W, E, S_ONES, X, workers) }
+    let flips = U.update(W, st, r.g, ETA, GAMMA)
+    return to_ints(r.dx)
+}
 
 # one training run with `workers` CPU workers (+ the GPU when gpu is true); returns the checksum
 fn train(workers, gpu) {
@@ -121,9 +136,12 @@ fn train(workers, gpu) {
     let W1 = ints_trits(perturb(r, A1, 50), D0)
     let W2 = ints_trits(perturb(r, A2, 50), D1)
     let W3 = ints_trits(perturb(r, A3, 50), D2)
-    let S1 = train_state(W1, 11)
-    let S2 = train_state(W2, 22)
-    let S3 = train_state(W3, 33)
+    let P1 = packed(W1)
+    let P2 = packed(W2)
+    let P3 = packed(W3)
+    let S1 = U.state(P1, 11)
+    let S2 = U.state(P2, 22)
+    let S3 = U.state(P3, 33)
     let t0 = clock_ns()
     let step = 0
     let window = 0
@@ -136,21 +154,11 @@ fn train(workers, gpu) {
         let a2 = act(h2)
         let y = matvec_batch(W3, a2)
         let loss = ints_zeros(1)
-        let E3 = ints_trits(out_error(y, target, loss), D3)
+        let e3 = out_error(y, target, loss)
         window = window + loss[0]
-        if gpu {
-            let dx3 = bitlinear_backward_dp_gpu(W3, S3, E3, ones, a2, ETA, GAMMA, workers)
-            let E2 = ints_trits(hidden_error(dx3, h2), D2)
-            let dx2 = bitlinear_backward_dp_gpu(W2, S2, E2, ones, a1, ETA, GAMMA, workers)
-            let E1 = ints_trits(hidden_error(dx2, h1), D1)
-            let dx1 = bitlinear_backward_dp_gpu(W1, S1, E1, ones, X, ETA, GAMMA, workers)
-        } else {
-            let dx3 = bitlinear_backward_dp(W3, S3, E3, ones, a2, ETA, GAMMA, workers)
-            let E2 = ints_trits(hidden_error(dx3, h2), D2)
-            let dx2 = bitlinear_backward_dp(W2, S2, E2, ones, a1, ETA, GAMMA, workers)
-            let E1 = ints_trits(hidden_error(dx2, h1), D1)
-            let dx1 = bitlinear_backward_dp(W1, S1, E1, ones, X, ETA, GAMMA, workers)
-        }
+        let dx3 = backward(P3, S3, e3, a2, workers, gpu)
+        let dx2 = backward(P2, S2, hidden_error(dx3, h2), a1, workers, gpu)
+        let dx1 = backward(P1, S1, hidden_error(dx2, h1), X, workers, gpu)
         step = step + 1
         if step % 10 == 0 {
             print("  steps", step - 9, "..", step, " mean |y - target| x100:", window * 100 / (10 * T * D3))
@@ -158,7 +166,7 @@ fn train(workers, gpu) {
         }
     }
     let ms = (clock_ns() - t0) / 1000000
-    let flips = train_stats(S1)[1] + train_stats(S2)[1] + train_stats(S3)[1]
+    let flips = U.stats(S1)[1] + U.stats(S2)[1] + U.stats(S3)[1]
     let c = checksum(W3, checksum(W2, checksum(W1, 0)))
     print("workers", workers, "gpu", gpu, " flips", flips, " checksum", c, " ms", ms)
     return c

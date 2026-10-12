@@ -1,24 +1,20 @@
-// Data parallelism for the BitLinear training step, bit-identical to one worker.
-// Reference semantics: tern/dp.py (= matvec_t then trit_update_fused). Design and memory:
-// docs/data_parallel.md.
+// Data parallelism for the BitLinear training step: the gradients, split across workers and reduced
+// exactly. Reference semantics: tern/dp.py. Design and memory: docs/data_parallel.md.
 //
-//   bitlinear_backward_dp(W, S, E, s, X, eta, gamma, workers)      -> dX (T x in)
-//   bitlinear_backward_dp_gpu(W, S, E, s, X, eta, gamma, workers)  -> the same, GPU as one more worker
-//   ints_trits(v, cols)                                             -> trits (inverse of trits_ints)
+//   bitlinear_grad_dp(W, E, s, X, workers)      -> {dx: E W (T x in), g: G = sum_t s_t E[t] (x) X[t] (out x in)}
+//   bitlinear_grad_dp_gpu(W, E, s, X, workers)  -> the same, the GPU as one more worker
+//   ints_trits(v, cols)                          -> trits (inverse of trits_ints)
 //
-// The T tokens are split into contiguous shards, one per worker. Each CPU worker computes
-// dX for its shard (W^T e, matvec_t kernel) and its shard's integer gradient
-// dW_w = sum_{t in shard} s_t e_t (x) x_t with the outer_acc kernel, one panel of columns
-// at a time into its own int32 buffer. After a barrier, the workers split the panel's
-// columns (whole groups of 3: three columns share an index byte of W) and, per column, add
-// the shards' contributions (exact int32: every partial sum is bounded by max|s x| * T,
-// which is checked < 2^31 up front) and apply the fused integer trit update
-// (tern/rt_train.c hooks; counter-based PRNG, so visiting order is irrelevant). The sum of
-// squares for the normalizer is a u128 per worker, added at the end: exact. Step 1 needs the
-// whole gradient's mean square before updating (docs/integer_update.md), so it runs a
-// statistics pass first (recomputing the panels if there is more than one, like the fused
-// kernel). Hence: same gradient, same K/S/key, same per-weight arithmetic -> same trits,
-// accumulators and stats for every worker count.
+// W: tensor[ptrit, 2] (out x in, the whole matrix: its storage is the kernels' trits_t), E: tensor[trit, 2]
+// (T x out), s: tensor[int64, 1] (T), X: tensor[int8, 2] (T x in). The update is the caller's: tern code,
+// examples/trit_update.tern `update(W, st, r.g, eta, gamma)` on the same ptrit W.
+//
+// The T tokens are split into contiguous shards, one per worker. Each CPU worker computes dX for its shard
+// (W^T e, matvec_t kernel) and its shard's integer gradient dW_w = sum_{t in shard} s_t e_t (x) x_t with the
+// outer_acc kernel, one panel of columns at a time into its own int32 buffer. After a barrier, the workers
+// split the panel's columns (whole groups of 3) and, per column, add the shards' contributions (exact int32:
+// every partial sum is bounded by max|s x| * T, which is checked < 2^31 up front) and store the column of G.
+// Integer sums: the same G for every worker count.
 //
 // GPU worker (the _gpu variant): the last shard goes to the GPU via tern/rt_metal.m's public
 // rt_matmul_t_gpu (its dX) and rt_matmul_gpu (its gradient: dW^T = X^T E as a matmul with
@@ -31,9 +27,10 @@
 // allocated (and is kept reachable, rooted in the stack-allocated dp_t) by the calling thread,
 // which alone calls rt_alloc (GPU path). While it waits for the workers the calling thread is
 // GC-safe (rt_gc_enter_safe / rt_gc_leave_safe, tern/rt_gc.c), so other tasks can collect;
-// the objects the workers write hold no pointers, and the collector does not move objects. Kernels run single-threaded inside each worker (rt_train.c's raw entry
-// points), so this composes with TERN_THREADS kernel threading without oversubscription:
-// data parallelism uses the per-worker serial kernels, never the threaded ones.
+// the objects the workers write hold no pointers, and the collector does not move objects. Kernels run
+// single-threaded inside each worker (rt_train.c's raw entry points), so this composes with TERN_THREADS
+// kernel threading without oversubscription: data parallelism uses the per-worker serial kernels, never the
+// threaded ones.
 
 #include <dispatch/dispatch.h>
 #include <stdint.h>
@@ -43,8 +40,15 @@
 
 typedef struct { int64_t rows, cols, blocks, groups; uint8_t *idx; } trits_t;  // must match rt.c
 typedef struct { int64_t len; int64_t *v; } ints_t;                           // must match rt.c
-typedef struct { int64_t rows, cols, t; } tstate_head;                       // prefix of rt_train.c's tstate_t
-typedef unsigned __int128 u128;
+#define TMAX 6
+typedef struct {  // must match rt_tensor.c
+    int64_t dtype, rank, size;
+    char *data;
+    void *buf;
+    int64_t shape[TMAX], stride[TMAX];
+} tensor_t;
+enum { D_TRIT, D_I8, D_I16, D_I32, D_I64 };
+typedef struct { tensor_t *dx, *g; } tdpg_t;  // tern/compiler.py RECORDS "tdpg"
 
 void rt_error(const char *msg);
 void *rt_alloc(size_t n);
@@ -54,20 +58,18 @@ ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
 void rt_gc_enter_safe(void);
 void rt_gc_leave_safe(void);
+void rt_batch_sync(void);
+tensor_t *rt_t_new(int64_t dtype, int64_t rank, const int64_t *shape);  // tern/rt_tensor.c
+tensor_t *rt_t_contiguous(const tensor_t *t);
+void rt_t_ready(const tensor_t *t);
+trits_t *rt_t_ptrits(const tensor_t *t);
 
 // tern/rt_train.c hooks (single-threaded, malloc only)
 void rt_train_dp_init(void);
-int8_t *rt_train_dense(const trits_t *w);
 void rt_train_matvec_t_raw(const trits_t *w, const int8_t *e8, int64_t T, int64_t *dx);
 void *rt_train_outer_new(const int8_t *E, const int64_t *s, const int8_t *x, int64_t T, int64_t out, int64_t in);
 void rt_train_outer_free(void *o);
 void rt_train_outer_cols(const void *o, int64_t c0, int64_t c1, int32_t *dwt);
-int64_t rt_train_step_begin(void *st);
-void rt_train_ema(void *st, u128 sumsq);
-void rt_train_params(void *st, int64_t eta, int64_t gamma, void *u);
-void rt_train_step_end(void *st, u128 sumsq, int64_t flips);
-u128 rt_train_sumsq(const int32_t *g, int64_t rows);
-int64_t rt_train_update_col(trits_t *w, void *st, const void *u, int64_t c, const int32_t *g);
 
 // Kernel threading (TERN_THREADS, tern/rt.c): rt_kernel_serial(1) makes this thread run the
 // kernels inline. Weak no-op fallback for runtimes without it; rt.c's definition wins.
@@ -124,16 +126,15 @@ trits_t *rt_ints_trits(const ints_t *v, int64_t cols) {
 
 // ---------------------------------------------------------------- the parallel step
 
-enum { PH_PREP, PH_GRAD, PH_STATS, PH_UPDATE };
+enum { PH_PREP, PH_GRAD, PH_REDUCE };
 
 typedef struct {  // lives on the calling thread's stack: the collector sees its heap pointers
-    trits_t *w;
-    void *st;
-    const void *E, *sv, *X, *dx_obj;  // roots (heap objects the workers read / write)
-    int64_t T, out, in, R, eta, gamma;
+    const trits_t *w;
+    const tensor_t *E, *sv, *X, *dx_obj, *g_obj;  // roots (heap objects the workers read / write)
+    int64_t T, out, in, R;
     const int8_t *e8, *x8;
     const int64_t *s;
-    int64_t *dx;
+    int64_t *dx, *g;
     int nw, phase;
     int64_t sh[MAXW + 2];  // CPU shard w: tokens [sh[w], sh[w + 1]); GPU: [sh[nw], T)
     void *outer[MAXW];
@@ -141,9 +142,6 @@ typedef struct {  // lives on the calling thread's stack: the collector sees its
     int64_t c0, c1;
     const int64_t *gpu_g;  // GPU shard's dW^T [in][out] (int64) or NULL
     dispatch_semaphore_t gpu_done;
-    uint64_t u[16];  // rt_train.c upd_t
-    u128 sumsq[MAXW];
-    int64_t flips[MAXW];
 } dp_t;
 
 static void worker(void *ctx, size_t i) {
@@ -160,7 +158,7 @@ static void worker(void *ctx, size_t i) {
     case PH_GRAD:
         if (p->outer[i]) rt_train_outer_cols(p->outer[i], p->c0, p->c1, p->buf[i]);
         break;
-    default: {  // reduce the shards' panels and (PH_UPDATE) update, whole groups of 3 columns
+    default: {  // reduce the shards' panels into G's columns, whole groups of 3 columns per worker
         int64_t ng = (p->c1 - p->c0 + 2) / 3;
         int64_t g0 = ng * (int64_t)i / p->nw, g1 = ng * (int64_t)(i + 1) / p->nw;
         int64_t c1 = p->c0 + 3 * g1 < p->c1 ? p->c0 + 3 * g1 : p->c1;
@@ -175,8 +173,8 @@ static void worker(void *ctx, size_t i) {
                 }
             if (p->gpu_g)
                 for (int64_t r = 0; r < p->out; r++) g[r] += (int32_t)p->gpu_g[c * p->out + r];
-            p->sumsq[i] += rt_train_sumsq(g, p->out);
-            if (p->phase == PH_UPDATE) p->flips[i] += rt_train_update_col(p->w, p->st, p->u, c, g);
+            int64_t *G = p->g + c;
+            for (int64_t r = 0; r < p->out; r++) G[r * p->in] = g[r];
         }
     }
     }
@@ -186,22 +184,6 @@ static void worker(void *ctx, size_t i) {
 static void run_phase(dp_t *p, int phase) {
     p->phase = phase;
     dispatch_apply_f((size_t)p->nw, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), p, worker);
-}
-
-static u128 collect_sumsq(dp_t *p) {
-    u128 s = 0;
-    for (int i = 0; i < p->nw; i++) s += p->sumsq[i], p->sumsq[i] = 0;
-    return s;
-}
-
-// panels of columns (multiples of 3); reduce = PH_STATS or PH_UPDATE
-static void panels(dp_t *p, int64_t width, int reduce, int recompute) {
-    for (p->c0 = 0; p->c0 < p->in; p->c0 += width) {
-        p->c1 = p->c0 + width < p->in ? p->c0 + width : p->in;
-        if (recompute) run_phase(p, PH_GRAD);
-        if (p->gpu_done) dispatch_semaphore_wait(p->gpu_done, DISPATCH_TIME_FOREVER), p->gpu_done = NULL;
-        run_phase(p, reduce);
-    }
 }
 
 static int64_t panel_width(const dp_t *p) {
@@ -217,36 +199,17 @@ static void driver(void *ctx) {
     dp_t *p = ctx;
     run_phase(p, PH_PREP);
     int64_t width = panel_width(p);
-    int one = width >= p->in;  // the whole layer in one panel: buffers survive between passes
     for (int i = 0; i < p->nw; i++) p->buf[i] = p->outer[i] ? xmalloc(sizeof(int32_t) * (size_t)(p->R * width)) : NULL;
-    if (rt_train_step_begin(p->st) == 1) {  // no running estimate yet: statistics pass first
-        panels(p, width, PH_STATS, 1);
-        rt_train_ema(p->st, collect_sumsq(p));
-        rt_train_params(p->st, p->eta, p->gamma, p->u);
-        panels(p, width, PH_UPDATE, !one);
-    } else {
-        rt_train_params(p->st, p->eta, p->gamma, p->u);
-        panels(p, width, PH_UPDATE, 1);
+    for (p->c0 = 0; p->c0 < p->in; p->c0 += width) {  // panels of columns (multiples of 3)
+        p->c1 = p->c0 + width < p->in ? p->c0 + width : p->in;
+        run_phase(p, PH_GRAD);
+        if (p->gpu_done) dispatch_semaphore_wait(p->gpu_done, DISPATCH_TIME_FOREVER), p->gpu_done = NULL;
+        run_phase(p, PH_REDUCE);
     }
-    int64_t flips = 0;
-    for (int i = 0; i < p->nw; i++) flips += p->flips[i];
-    rt_train_step_end(p->st, collect_sumsq(p), flips);
     for (int i = 0; i < p->nw; i++) {
         free(p->buf[i]);
         if (p->outer[i]) rt_train_outer_free(p->outer[i]);
     }
-}
-
-static int8_t *int8_of(const ints_t *x, const char *what) {
-    int8_t *d = xmalloc((size_t)x->len);
-    for (int64_t i = 0; i < x->len; i++) {
-        if (x->v[i] < -128 || x->v[i] > 127) {
-            free(d);
-            FAIL("%s: activations must be int8", what);
-        }
-        d[i] = (int8_t)x->v[i];
-    }
-    return d;
 }
 
 // the GPU shard (calling thread): dX rows and the shard's dW^T [in][out] (malloc'd int64)
@@ -285,54 +248,53 @@ static int64_t *gpu_shard(dp_t *p, int64_t t0) {
     return g;
 }
 
-static ints_t *backward_dp(trits_t *w, void *st, const trits_t *E, const ints_t *s, const ints_t *X, int64_t eta,
-                           int64_t gamma, int64_t workers, int gpu) {
-    const char *what = gpu ? "bitlinear_backward_dp_gpu" : "bitlinear_backward_dp";
-    const tstate_head *h = st;
-    if (h->rows != w->rows || h->cols != w->cols)
-        FAIL("%s: state for %lldx%lld, weights %lldx%lld", what, (long long)h->rows, (long long)h->cols,
-             (long long)w->rows, (long long)w->cols);
+static int dense(const tensor_t *t) {  // row-major contiguous
+    for (int64_t i = t->rank - 1, st = 1; i >= 0; i--) {
+        if (t->shape[i] != 1 && t->stride[i] != st) return 0;
+        st *= t->shape[i];
+    }
+    return 1;
+}
+static const tensor_t *in_dense(const tensor_t *t) {  // (a pending GPU result written first)
+    rt_t_ready(t);
+    return dense(t) ? t : rt_t_contiguous(t);
+}
+
+static tdpg_t *grad_dp(const tensor_t *W, const tensor_t *Et, const tensor_t *st, const tensor_t *Xt, int64_t workers,
+                       int gpu) {
+    const char *what = gpu ? "bitlinear_grad_dp_gpu" : "bitlinear_grad_dp";
+    rt_batch_sync();  // queued GPU work (it may write W) first
+    const trits_t *w = rt_t_ptrits(W);
+    if (!w) FAIL("%s: the weights must be a whole ptrit matrix (not a view)", what);
     if (workers < 1 || workers > MAXW) FAIL("%s: workers must be in [1, %d]", what, MAXW);
-    if (E->cols != w->rows)
-        FAIL("%s: errors have %lld outputs, weights %lld rows", what, (long long)E->cols, (long long)w->rows);
-    int64_t T = E->rows, out = w->rows, in = w->cols;
+    int64_t T = Et->shape[0], out = w->rows, in = w->cols;
+    if (Et->shape[1] != out)
+        FAIL("%s: errors have %lld outputs, weights %lld rows", what, (long long)Et->shape[1], (long long)out);
     if (T == 0) FAIL("%s: no tokens", what);
-    if (s->len != T) FAIL("%s: %lld scales for %lld tokens", what, (long long)s->len, (long long)T);
-    if (X->len != T * in)
-        FAIL("%s: activations have length %lld, expected %lld tokens x %lld", what, (long long)X->len, (long long)T,
-             (long long)in);
-    if (eta < 0 || eta >= (int64_t)1 << 31) FAIL("%s: eta must be in [0, 2^31)", what);
-    if (gamma < 0 || gamma > 65536) FAIL("%s: gamma must be in [0, 65536]", what);
-    int8_t *x8 = int8_of(X, what);
-    int64_t maxv = 0;
-    for (int64_t t = 0; t < T; t++) {
-        if (s->v[t] < -32768 || s->v[t] > 32768) {
-            free(x8);
-            FAIL("%s: scale too large (|s * x| must fit int16)", what);
-        }
-        for (int64_t c = 0; c < in; c++) {
-            int64_t v = s->v[t] * x8[t * in + c];
-            if (v < -32768 || v > 32767) {
-                free(x8);
-                FAIL("%s: s * x does not fit int16", what);
-            }
-            if ((v < 0 ? -v : v) > maxv) maxv = v < 0 ? -v : v;
-        }
-    }
-    if (maxv * T >= (int64_t)1 << 31) {
-        free(x8);
-        FAIL("%s: gradient may overflow int32", what);
-    }
-    rt_train_dp_init();
+    if (st->shape[0] != T) FAIL("%s: %lld scales for %lld tokens", what, (long long)st->shape[0], (long long)T);
+    if (Xt->shape[0] != T || Xt->shape[1] != in)
+        FAIL("%s: activations of shape [%lld, %lld], expected [%lld, %lld]", what, (long long)Xt->shape[0],
+             (long long)Xt->shape[1], (long long)T, (long long)in);
     dp_t dp;
     memset(&dp, 0, sizeof dp);
     dp_t *p = &dp;
-    p->E = E, p->sv = s, p->X = X;
-    p->w = w, p->st = st, p->T = T, p->out = out, p->in = in, p->R = (out + 63) / 64 * 64;
-    p->eta = eta, p->gamma = gamma, p->x8 = x8, p->s = s->v, p->nw = (int)workers;
-    p->e8 = rt_train_dense(E);
-    ints_t *dx = ints_new(T * in);
-    p->dx = dx->v, p->dx_obj = dx;
+    p->E = in_dense(Et), p->sv = in_dense(st), p->X = in_dense(Xt);
+    p->e8 = (const int8_t *)p->E->data, p->s = (const int64_t *)p->sv->data, p->x8 = (const int8_t *)p->X->data;
+    int64_t maxv = 0;
+    for (int64_t t = 0; t < T; t++) {
+        if (p->s[t] < -32768 || p->s[t] > 32768) FAIL("%s: scale too large (|s * x| must fit int16)", what);
+        for (int64_t c = 0; c < in; c++) {
+            int64_t v = p->s[t] * p->x8[t * in + c];
+            if (v < -32768 || v > 32767) FAIL("%s: s * x does not fit int16", what);
+            if ((v < 0 ? -v : v) > maxv) maxv = v < 0 ? -v : v;
+        }
+    }
+    if (maxv * T >= (int64_t)1 << 31) FAIL("%s: gradient may overflow int32", what);
+    rt_train_dp_init();
+    p->w = w, p->T = T, p->out = out, p->in = in, p->R = (out + 63) / 64 * 64, p->nw = (int)workers;
+    tensor_t *dx = rt_t_new(D_I64, 2, (int64_t[]){T, in}), *G = rt_t_new(D_I64, 2, (int64_t[]){out, in});
+    memset(dx->data, 0, sizeof(int64_t) * (size_t)(T * in));
+    p->dx = (int64_t *)dx->data, p->dx_obj = dx, p->g = (int64_t *)G->data, p->g_obj = G;
     int64_t tcpu = gpu ? T * workers / (workers + 1) : T;  // the GPU is one more equal worker
     for (int i = 0; i <= p->nw; i++) p->sh[i] = tcpu * i / p->nw;
     for (int i = 0; i < p->nw; i++) p->col[i] = xmalloc(sizeof(int32_t) * (size_t)p->R);
@@ -354,16 +316,17 @@ static ints_t *backward_dp(trits_t *w, void *st, const trits_t *E, const ints_t 
         rt_gc_leave_safe();
     }
     for (int i = 0; i < p->nw; i++) free(p->col[i]);
-    free((void *)p->e8), free(x8);
-    return dx;
+    tdpg_t *r = rt_alloc(sizeof *r);
+    r->dx = dx, r->g = G;
+    return r;
 }
 
-ints_t *rt_bitlinear_backward_dp(trits_t *w, void *st, const trits_t *E, const ints_t *s, const ints_t *X,
-                                 int64_t eta, int64_t gamma, int64_t workers) {
-    return backward_dp(w, st, E, s, X, eta, gamma, workers, 0);
+tdpg_t *rt_bitlinear_grad_dp(const tensor_t *W, const tensor_t *E, const tensor_t *s, const tensor_t *X,
+                             int64_t workers) {
+    return grad_dp(W, E, s, X, workers, 0);
 }
 
-ints_t *rt_bitlinear_backward_dp_gpu(trits_t *w, void *st, const trits_t *E, const ints_t *s, const ints_t *X,
-                                     int64_t eta, int64_t gamma, int64_t workers) {
-    return backward_dp(w, st, E, s, X, eta, gamma, workers, 1);
+tdpg_t *rt_bitlinear_grad_dp_gpu(const tensor_t *W, const tensor_t *E, const tensor_t *s, const tensor_t *X,
+                                 int64_t workers) {
+    return grad_dp(W, E, s, X, workers, 1);
 }

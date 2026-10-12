@@ -1,9 +1,10 @@
-"""Data parallelism for the BitLinear training step (tern/rt_dp.c, tern/dp.py).
+"""Data parallelism for the BitLinear training step (tern/rt_dp.c, tern/dp.py) with the tern trit update.
 
-The headline property: N training steps with W = 1, 2, 3, 4, 5, 8 CPU workers, and with the
-GPU as one more worker, leave the trits, accumulators and stats BIT-IDENTICAL after every
-step, to each other and to the single-worker reference (tern/trainops.py:
-matvec_t + trit_update_fused); dX too. Uneven shards, T < W, T = 1, int16 scales (multi-digit
+The headline property: N training steps (bitlinear_grad_dp: dX and the gradient G from W = 1, 2, 3, 4, 5, 8
+CPU workers, and with the GPU as one more worker, reduced exactly; then examples/trit_update.tern's update on
+the same ptrit weights) leave the trits, accumulators and stats BIT-IDENTICAL after every step, to each other
+and to the single-worker reference (dX = E W with the weights before the update, G = E^T (s X), then
+tern/intref_update.py's step: the spec); dX and G too. Uneven shards, T < W, T = 1, int16 scales (multi-digit
 paths on CPU and GPU), extreme activations / hyper-parameters, several column panels."""
 
 import functools
@@ -11,11 +12,12 @@ import os
 import platform
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from tern import trainops
+from tern import intref_update as IU
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
@@ -25,9 +27,15 @@ needs_arm64 = pytest.mark.skipif(
     reason="needs clang on Apple Silicon",
 )
 
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 SEED = 0x1234_5678_9ABC
 CPU_WORKERS = (1, 2, 3, 4, 5, 8)
 GPU_WORKERS = (1, 2, 4)
+
+
+@pytest.fixture(autouse=True)
+def _tern_path(monkeypatch):
+    monkeypatch.setenv("TERN_PATH", str(EXAMPLES))  # import trit_update
 
 
 def run_exe(exe, **env):
@@ -51,20 +59,21 @@ def make_case(rng, out, n_in, T, steps, smax=1, xlo=-128, xhi=128, density=0.6):
     for _ in range(steps):
         E = (rng.integers(-1, 2, (T, out)) * (rng.random((T, out)) < density)).astype(np.int8)
         s = rng.integers(-smax, smax + 1, T) if smax > 1 else np.ones(T, np.int64)
-        X = rng.integers(xlo, xhi, (T, n_in)).astype(np.int64)
+        X = rng.integers(xlo, xhi, (T, n_in)).astype(np.int8)
         data.append((E, s.astype(np.int64), X))
     return W, data
 
 
 def reference(W, data, eta, gamma):
-    """Single-worker reference after every step: (trits, acc, stats, dx)."""
-    w = trainops.from_dense(W)
-    st = trainops.TrainState(*W.shape, SEED)
+    """Single-worker reference after every step: (trits, acc, stats, dx, G)."""
+    W = W.copy()
+    st = IU.TrainState(*W.shape, SEED)
     res = []
     for E, s, X in data:
-        dx = np.asarray(trainops.matvec_t(w, trainops.out(E)).values)
-        trainops.trit_update_fused(w, st, trainops.from_dense(E), trainops.out(s), trainops.out(X), eta, gamma)
-        res.append((trainops.dense(w).copy(), st.acc.copy(), np.array([st.t, st.flips, st.rms_q, st.K, st.S]), dx))
+        dx = E.astype(np.int64) @ W.astype(np.int64)
+        G = IU.outer_grad(E, s, X)
+        IU.apply_update(W, st, G, eta, gamma)
+        res.append((W.copy(), st.acc.copy(), np.array(st.stats()), dx, G))
     return res
 
 
@@ -85,18 +94,20 @@ let task = spawn churn(300000, done)"""
 
 def program(d, o, steps, eta, gamma, configs, churn=False):
     """churn: a concurrent task allocates all along (the collector runs while workers do)."""
-    lines = [CHURN] if churn else []
+    lines = ["import trit_update as U"] + ([CHURN] if churn else [])
     for k in range(steps):
-        lines += [f'let E{k} = load_trits("{d}/e{k}.npy")', f'let s{k} = load_ints("{d}/s{k}.npy")',
-                  f'let X{k} = load_ints("{d}/x{k}.npy")']
+        lines += [f'let E{k} = load_tensor("{d}/e{k}.npy", "trit", 2)', f'let s{k} = load_tensor("{d}/s{k}.npy", "int64", 1)',
+                  f'let X{k} = load_tensor("{d}/x{k}.npy", "int8", 2)']
     for name, fn, w in configs:
-        lines += [f'let W_{name} = load_trits("{d}/w.npy")', f"let S_{name} = train_state(W_{name}, {SEED})"]
+        lines += [f'let W_{name} = load_tensor("{d}/w.npy", "ptrit", 2)', f"let S_{name} = U.state(W_{name}, {SEED})"]
         for k in range(steps):
-            lines += [f"let dx_{name}_{k} = {fn}(W_{name}, S_{name}, E{k}, s{k}, X{k}, {eta}, {gamma}, {w})",
-                      f'save_ints("{o}/{name}_{k}_w.npy", trits_ints(W_{name}))',
-                      f'save_ints("{o}/{name}_{k}_a.npy", acc_ints(S_{name}))',
-                      f'save_ints("{o}/{name}_{k}_s.npy", train_stats(S_{name}))',
-                      f'save_ints("{o}/{name}_{k}_dx.npy", dx_{name}_{k})']
+            lines += [f"let r_{name}_{k} = {fn}(W_{name}, E{k}, s{k}, X{k}, {w})",
+                      f"let f_{name}_{k} = U.update(W_{name}, S_{name}, r_{name}_{k}.g, {eta}, {gamma})",
+                      f'save_ints("{o}/{name}_{k}_w.npy", to_ints(cast(W_{name}, "int8")))',
+                      f'save_ints("{o}/{name}_{k}_a.npy", U.acc_ints(S_{name}))',
+                      f'save_ints("{o}/{name}_{k}_s.npy", U.stats(S_{name}))',
+                      f'save_ints("{o}/{name}_{k}_dx.npy", to_ints(r_{name}_{k}.dx))',
+                      f'save_ints("{o}/{name}_{k}_g.npy", to_ints(r_{name}_{k}.g))']
     if churn:
         lines.append("print(recv(done))")
     return "\n".join(lines)
@@ -107,21 +118,19 @@ def check_case(tmp_path, W, data, eta, gamma, gpu, churn=False, **env):
     d.mkdir(), o.mkdir()
     np.save(d / "w.npy", W)
     for k, (E, s, X) in enumerate(data):
-        np.save(d / f"e{k}.npy", E), np.save(d / f"s{k}.npy", s), np.save(d / f"x{k}.npy", X.reshape(-1))
-    configs = [(f"c{w}", "bitlinear_backward_dp", w) for w in CPU_WORKERS]
+        np.save(d / f"e{k}.npy", E), np.save(d / f"s{k}.npy", s), np.save(d / f"x{k}.npy", X)
+    configs = [(f"c{w}", "bitlinear_grad_dp", w) for w in CPU_WORKERS]
     if gpu:
-        configs += [(f"g{w}", "bitlinear_backward_dp_gpu", w) for w in GPU_WORKERS]
+        configs += [(f"g{w}", "bitlinear_grad_dp_gpu", w) for w in GPU_WORKERS]
     build(program(d, o, len(data), eta, gamma, configs, churn), tmp_path / "prog")
     r = run_exe(tmp_path / "prog", **env)
     assert r.returncode == 0, r.stderr
     ref = reference(W, data, eta, gamma)
     for name, _, _ in configs:
-        for k, (tw, ta, ts, tdx) in enumerate(ref):
-            got = [np.load(o / f"{name}_{k}_{x}.npy") for x in "wasx"[:3]] + [np.load(o / f"{name}_{k}_dx.npy")]
-            assert np.array_equal(got[0].reshape(tw.shape), tw), (name, k, "trits")
-            assert np.array_equal(got[1].reshape(ta.shape), ta), (name, k, "acc")
-            assert np.array_equal(got[2], ts), (name, k, "stats", got[2], ts)
-            assert np.array_equal(got[3], tdx), (name, k, "dx")
+        for k, want in enumerate(ref):
+            for x, tw in zip(("w", "a", "s", "dx", "g"), want):
+                got = np.load(o / f"{name}_{k}_{x}.npy")
+                assert np.array_equal(got.reshape(tw.shape), tw), (name, k, x)
     return ref
 
 
@@ -149,7 +158,7 @@ def test_bit_identical_across_workers(case, tmp_path, tmp_path_factory):
 
 @needs_arm64
 def test_bit_identical_many_panels(tmp_path, tmp_path_factory):
-    """Columns in several panels (TERN_DP_PANEL_MB=1), so step 1 recomputes the gradient."""
+    """Columns in several panels (TERN_DP_PANEL_MB=1)."""
     W, data = make_case(np.random.default_rng(7), 200, 700, 64, 3)
     gpu = has_gpu(str(tmp_path_factory.mktemp("probe")))
     ref = check_case(tmp_path, W, data, 1 << 16, 6554, gpu, TERN_DP_PANEL_MB="1")
@@ -171,70 +180,82 @@ def interp(src):
     return out
 
 
+SMALL = """import trit_update as U
+let W = cast(tensor([[1, 0, -1, 0], [0, -1, 0, 1], [1, 1, 0, 0]], "int8"), "ptrit")
+let st = U.state(W, 99)
+let E = cast(tensor([[1, 0, 0], [0, -1, 0]], "int8"), "trit")
+let X = tensor([[5, 0, 0, 0], [0, 0, -7, 9]], "int8")
+let s = tensor([1, -2], "int64")
+let r = bitlinear_grad_dp(W, E, s, X, 3)
+print(r.dx)
+print(r.g)
+let f = U.update(W, st, r.g, 200000, 10)
+print(f, U.stats(st), cast(W, "int8"))
+let q = bitlinear_grad_dp_gpu(W, E, s, X, 2)
+print(q.dx == E @ W, q.g == transpose(E) @ (cast(X, "int64") * reshape(s, [2, 1])))
+"""
+
+
 def test_interpreter_reference_and_ints_trits():
-    lines = [
-        "let W = ints_trits(ints_zeros(6), 3)",
-        "let tw = trits_ints(W)",
-        "print(tw[0], tw[5])",
-        "let v = ints_zeros(6)",
-        "v[0] = 1",
-        "v[4] = -1",
-        "let E = ints_trits(v, 2)",
-        "let te = trits_ints(E)",
-        "print(te[0], te[1], te[4])",
-        "let S = train_state(W, 5)",
-        "let X = ints_zeros(9)",
-        "X[1] = 100",
-        "let s = ints_zeros(3)",
-        "s[0] = 1", "s[1] = 1", "s[2] = 1",
-        "let dx = bitlinear_backward_dp(W, S, E, s, X, 65536, 0, 4)",
-        "print(dx[1], train_stats(S)[0])",
-    ]
-    assert interp("\n".join(lines))[:2] == ["0 0", "1 0 -1"]
-    with pytest.raises(TernError, match="workers must be in"):
-        interp("\n".join(lines[:-1] + ["bitlinear_backward_dp(W, S, E, s, X, 65536, 0, 0)"]))
+    out = interp(SMALL)
+    assert out[0] == "<tensor int64 [2, 4]: [[1, 0, -1, 0], [0, 1, 0, -1]]>"
+    assert out[1] == "<tensor int64 [3, 4]: [[5, 0, 0, 0], [0, 0, -14, 18], [0, 0, 0, 0]]>"
+    assert out[3] == "true true"
+    lines = ["let W = ints_trits(ints_zeros(6), 3)", "let tw = trits_ints(W)", "print(tw[0], tw[5])",
+             "let v = ints_zeros(6)", "v[0] = 1", "v[4] = -1", "let E = ints_trits(v, 2)", "let te = trits_ints(E)",
+             "print(te[0], te[1], te[4])"]
+    assert interp("\n".join(lines)) == ["0 0", "1 0 -1"]
     with pytest.raises(TernError, match="not -1, 0 or 1"):
         interp("let v = ints_zeros(2)\nv[0] = 2\nlet W = ints_trits(v, 2)")
 
 
+ERRORS = [("bitlinear_grad_dp(W, E, s, X, 0)", "workers must be in"),
+          ("bitlinear_grad_dp(W, E, s, X, 257)", "workers must be in"),
+          ("bitlinear_grad_dp(W, transpose(E), s, X, 2)", "errors have"),
+          ("bitlinear_grad_dp(W, E[0..0], s[0..0], X[0..0], 2)", "no tokens"),
+          ("bitlinear_grad_dp(W, E, tensor([1], \"int64\"), X, 2)", "1 scales for 2 tokens"),
+          ("bitlinear_grad_dp(W, E, s, transpose(X), 2)", "activations of shape [4, 2], expected [2, 4]"),
+          ("bitlinear_grad_dp(W, E, tensor([40000, 1], \"int64\"), X, 2)", "scale too large"),
+          ("bitlinear_grad_dp(W, E, tensor([300, 1], \"int64\"), tensor([[127, 0, 0, 0], [0, 0, 0, 0]], \"int8\"), 2)",
+           "s * x does not fit int16"),
+          ("bitlinear_grad_dp(W[0..2], E, s, X, 2)", "the weights must be a whole ptrit matrix"),
+          ("bitlinear_grad_dp_gpu(transpose(transpose(W)), E, s, X, 0)", "bitlinear_grad_dp_gpu: workers must be in"),
+          ("ints_trits(ints_zeros(5), 3)", "not a multiple")]
+
+
 @needs_arm64
 def test_compiled_matches_interpreter_and_errors(tmp_path):
-    src = "\n".join([
-        "let v = ints_zeros(12)", "v[0] = 1", "v[5] = -1", "v[7] = 1",
-        "let W = ints_trits(v, 4)", "let S = train_state(W, 99)",
-        "let e = ints_zeros(6)", "e[0] = 1", "e[4] = -1", "let E = ints_trits(e, 3)",
-        "let X = ints_zeros(8)", "X[0] = 5", "X[3] = -7", "X[6] = 9",
-        "let s = ints_zeros(2)", "s[0] = 1", "s[1] = -2",
-        "let dx = bitlinear_backward_dp(W, S, E, s, X, 200000, 10, 3)",
-        "print(dx[0], dx[1], dx[2], dx[3], dx[4], dx[5], dx[6], dx[7])",
-        "let st = train_stats(S)", "print(st[0], st[1], st[2], st[3], st[4])",
-        "let t = trits_ints(W)", "print(t[0], t[5], t[7], t[11])",
-    ])
-    build(src, tmp_path / "prog")
+    build(SMALL, tmp_path / "prog")
     r = run_exe(tmp_path / "prog")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == interp(src)
-    for bad, msg in [("bitlinear_backward_dp(W, S, E, s, X, 1, 1, 0)", "workers must be in"),
-                     ("bitlinear_backward_dp(W, S, E, s, X, -1, 1, 2)", "eta must be in"),
-                     ("bitlinear_backward_dp(W, S, W, s, X, 1, 1, 2)", "errors have"),
-                     ("ints_trits(X, 3)", "not a multiple")]:
-        build(src + f"\nlet z = {bad}", tmp_path / "bad")
+    assert r.stdout.splitlines() == interp(SMALL)
+    for bad, msg in ERRORS:
+        build(SMALL + f"\nlet z = {bad}", tmp_path / "bad")
         r = run_exe(tmp_path / "bad")
-        assert r.returncode != 0 and msg in r.stderr, r.stderr
-        with pytest.raises(TernError, match=msg):
-            interp(src + f"\nlet z = {bad}")
+        assert r.returncode != 0 and msg in r.stderr, (bad, r.stderr)
+        with pytest.raises(TernError, match=msg.replace("[", r"\[").replace("*", r"\*")):
+            interp(SMALL + f"\nlet z = {bad}")
+
+
+def test_gradient_overflow_check():
+    big = ('let W = zeros("ptrit", [1, 1])\nlet E = cast(zeros("int8", [70000, 1]) + 1, "trit")\n'
+           'let X = zeros("int8", [70000, 1]) + 127\nlet s = zeros("int64", [70000]) + 256\n'
+           "let r = bitlinear_grad_dp(W, E, s, X, 1)")
+    with pytest.raises(TernError, match="gradient may overflow int32"):
+        interp(big)
 
 
 @needs_arm64
 def test_demo_checksums_identical(tmp_path):
     """examples/dp_train_layers.tern: the loss goes down and every worker count (and the GPU
     worker) ends with the same trits."""
-    from pathlib import Path
-    src = (Path(__file__).parent.parent / "examples" / "dp_train_layers.tern").read_text()
-    build(src, tmp_path / "demo")
+    path = EXAMPLES / "dp_train_layers.tern"
+    build(path.read_text(), tmp_path / "demo", str(path))
     r = run_exe(tmp_path / "demo")
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
     assert lines[-1] == "identical checksums for every worker count: true"
+    # the checksum of the C update this step replaced (and of intref_update: the same trits)
+    assert all(" checksum 367983293 " in ln for ln in lines if ln.startswith("workers"))
     losses = [int(ln.split()[-1]) for ln in lines if ln.startswith("  steps")]
     assert losses[-1] < losses[0] * 0.8

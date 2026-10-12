@@ -184,6 +184,8 @@ RECORDS = {
               ("q64", "tensor[int64, 2]")],
     "tnormb": [("dx", "tensor[int32, 2]"), ("dg", "tensor[int64, 1]")],
     "tglub": [("dgate", "tensor[int32, 2]"), ("dup", "tensor[int32, 2]")],
+    # the data-parallel BitLinear gradients (tern/rt_dp.c, tern/dp.py)
+    "tdpg": [("dx", "tensor[int64, 2]"), ("g", "tensor[int64, 2]")],
 }
 FLOAT_CONSTS = {"PI": 3.141592653589793, "E": 2.718281828459045}  # math.pi, math.e
 # stdlib builtins checked and lowered per argument type (tern/stdlib.py, tern/rt_std.c)
@@ -379,8 +381,9 @@ class Checker(TTY.TensorChecker):
         "trit_update_fused": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT], INT),
         "acc_ints": ([TSTATE], INTS), "trits_ints": ([TRITS], INTS), "train_stats": ([TSTATE], INTS),
         "train_bench": ([INT, INT, INT, INT, INT], INT),
-        # data-parallel BitLinear backward + update (tern/rt_dp.c, tern/dp.py)
-        **{f"bitlinear_backward_dp{g}": ([TRITS, TSTATE, TRITS, INTS, INTS, INT, INT, INT], INTS) for g in ("", "_gpu")},
+        # data-parallel BitLinear gradients: dX and the reduced G (tern/rt_dp.c, tern/dp.py)
+        **{f"bitlinear_grad_dp{g}": (["tensor[ptrit, 2]", "tensor[trit, 2]", "tensor[int64, 1]", "tensor[int8, 2]", INT],
+                                     "tdpg") for g in ("", "_gpu")},
         "ints_trits": ([INTS, INT], TRITS),
         # integer-only forward pass (tern/rt_int.c); each lowers to `bl _rt_<name>`
         "load_imodel": ([STR], "imodel"), "iembed": (["imodel", INT], INTS), "inorm": ([INTS, INTS], "iquant"),
