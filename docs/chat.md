@@ -63,7 +63,26 @@ uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
   (ShareGPT) column into JSONL. Presets: `everyday` (HuggingFaceTB/everyday-conversations-llama3.1-2k, 2.2k short
   chats) and `smoltalk` (HuggingFaceTB/smol-smoltalk, about 460k chats, used for SmolLM2-360M). Conversations longer
   than `--seq-len` are cut. A row is dropped when no reply token fits.
+- **Weights**: `--data a.jsonl:0.6 b.jsonl:0.4` draws the conversations of each file in that proportion (default 1
+  each); each file gives up to `--val` held-out conversations.
 - Progress prints the masked validation loss and greedy replies to a few fixed questions every `--eval-every` steps.
+- **train_memory.py runs**: `--checkpoint runs/hybrid-d384-10m` (a directory with `args.json`) fine-tunes the MLX
+  model with its AdamW (lr / 3, `--seq-len` at most the run's) and writes `runs/<run>-chat/` (`model.safetensors`,
+  `args.json`), which the `mlx` backend serves.
+
+### Step-by-step answers
+
+`phase0/stepwise.py` generates small word problems in TinyStories words whose replies show their work and end with
+"So <answer>": addition, subtraction, two steps, multiplication, two-hop facts among distractors (the bridge written
+first, as `triadic/reason.py --cot`), comparisons, time. `--direct` writes the same problems with the answer alone,
+the ablation. `eval` gives the greedy final-answer accuracy per family on fresh problems:
+
+```sh
+uv run python -m phase0.stepwise gen --n 30000 --out data/chat/stepwise.jsonl
+uv run python -m phase0.finetune_chat --checkpoint runs/hybrid-d384-10m \
+    --data data/chat/stepwise.jsonl:0.6 data/chat/everyday.train_sft.jsonl:0.4 --steps 3000 --name hybrid-d384-10m-chat-steps
+uv run python -m phase0.stepwise eval runs/hybrid-d384-10m-chat-steps --n 40
+```
 
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
 (children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
