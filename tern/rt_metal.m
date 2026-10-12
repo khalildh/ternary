@@ -85,6 +85,9 @@ static const char tmm_tern_source[] = {
 static const char gemm_tern_source[] = {
 #embed "metal/igemm_tern.metal"
     , 0};
+static const char twsum_source[] = {
+#embed "metal/twsum.metal"
+    , 0};
 
 // ---- device choice
 
@@ -151,7 +154,7 @@ static int metal_log;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[6], attn_pso[2][3],
-    head_pso[6], mma_pso[13], tmm_pso[5];  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
+    head_pso[6], mma_pso[13], tmm_pso[5], tw_pso[8];  // tw: take_wsum, scatter_wadd for 1 / 2 / 4 / 8-byte tables  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
 static id<MTLBuffer> bad_flag, idx_t_scratch;  // int8 check flag; transposed weights (grow-only)
 static size_t page_size;
 
@@ -332,6 +335,16 @@ static int metal_ready(void) {
             for (int i = 0; i < 13; i++) mma_pso[i] = pipeline(tl, mma_names[i]);
             if (metal_log) fprintf(stderr, "tern: the matrix-unit kernels from tern/gpu/imma.tern\n");
         }
+        id<MTLLibrary> wlib = [device newLibraryWithSource:[NSString stringWithUTF8String:twsum_source]
+                                                   options:opts
+                                                     error:&err];
+        if (!wlib) {
+            fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+            rt_error("metal: cannot compile tern/metal/twsum.metal");
+        }
+        static const char *tw_names[8] = {"take_wsum_8", "take_wsum_16", "take_wsum_32", "take_wsum_64",
+                                          "scatter_wadd_8", "scatter_wadd_16", "scatter_wadd_32", "scatter_wadd_64"};
+        for (int i = 0; i < 8; i++) tw_pso[i] = pipeline(wlib, tw_names[i]);
         bad_flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
         metal_state = 1;
         if (metal_log)
@@ -550,6 +563,72 @@ static void run(id<MTLCommandBuffer> cb, const char *what, int64_t t0) {
     if (metal_log)
         fprintf(stderr, "tern: %s %.1f us (encode %.1f us, GPU %.1f us)\n", what, (now_ns() - t0) / 1e3,
                 (t1 - t0) / 1e3, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+}
+
+// ---- take_wsum / scatter_wadd (tern/metal/twsum.metal): the triadic memory's sparse read and write,
+// called by tern/rt_tensor.c with dense operands (es: the table's element size, 1 / 2 / 4 / 8 bytes).
+// 0 when not taken (no Metal, sizes past the kernels' 32-bit grid); then the CPU computes them.
+
+static int tw_slot(int64_t es) { return es == 1 ? 0 : es == 2 ? 1 : es == 4 ? 2 : 3; }
+
+int rt_take_wsum_gpu(const void *tab, int64_t es, int64_t R, const int64_t *idx, const int64_t *w, int64_t B,
+                     int64_t K, int64_t N, int64_t *out) {
+    const int64_t lim = (int64_t)1 << 31;
+    if (B >= lim || K >= lim || N >= lim || !metal_ready()) return 0;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        struct { uint32_t B, K, N, pad; } p = {(uint32_t)B, (uint32_t)K, (uint32_t)N, 0};
+        NSUInteger o0, o1, o2, o3;
+        id<MTLBuffer> tb = view(tab, (size_t)(es * R * N), &o0), ib = view(idx, sizeof(int64_t) * (size_t)(B * K), &o1);
+        id<MTLBuffer> wb = view(w, sizeof(int64_t) * (size_t)(B * K), &o2), ob = view(out, sizeof(int64_t) * (size_t)(B * N), &o3);
+        id<MTLCommandBuffer> cb = cb_plain();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
+        [enc setComputePipelineState:tw_pso[tw_slot(es)]];
+        [enc setBuffer:tb offset:o0 atIndex:0];
+        [enc setBuffer:ib offset:o1 atIndex:1];
+        [enc setBuffer:wb offset:o2 atIndex:2];
+        [enc setBuffer:ob offset:o3 atIndex:3];
+        [enc setBytes:&p length:sizeof p atIndex:4];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)N, (NSUInteger)B, 1)
+            threadsPerThreadgroup:MTLSizeMake(N < 256 ? (NSUInteger)N : 256, 1, 1)];
+        enc_done(enc);
+        char what[96] = "take_wsum";
+        if (metal_log) snprintf(what, sizeof what, "take_wsum (%lld, %lld) x %lld", (long long)B, (long long)K, (long long)N);
+        run(cb, what, t0);
+    }
+    return 1;
+}
+
+int rt_scatter_wadd_gpu(void *o, int64_t es, int64_t R, const int64_t *rows, const int64_t *start, const int64_t *pair,
+                        int64_t U, const int64_t *w, const int64_t *src, int64_t B, int64_t K, int64_t N, int64_t lo,
+                        int64_t hi) {
+    const int64_t lim = (int64_t)1 << 31;
+    if (U >= lim || K >= lim || N >= lim || !metal_ready()) return 0;
+    @autoreleasepool {
+        int64_t t0 = now_ns();
+        struct { uint32_t U, K, N, pad; int64_t lo, hi; } p = {(uint32_t)U, (uint32_t)K, (uint32_t)N, 0, lo, hi};
+        NSUInteger o0, o1, o2, o3, o4, o5;
+        id<MTLBuffer> ob = view(o, (size_t)(es * R * N), &o0), rb = view(rows, sizeof(int64_t) * (size_t)U, &o1);
+        id<MTLBuffer> sb = view(start, sizeof(int64_t) * (size_t)(U + 1), &o2), pb = view(pair, sizeof(int64_t) * (size_t)(B * K), &o3);
+        id<MTLBuffer> wb = view(w, sizeof(int64_t) * (size_t)(B * K), &o4), xb = view(src, sizeof(int64_t) * (size_t)(B * N), &o5);
+        id<MTLCommandBuffer> cb = cb_plain();
+        id<MTLComputeCommandEncoder> enc = enc_new(cb);
+        [enc setComputePipelineState:tw_pso[4 + tw_slot(es)]];
+        [enc setBuffer:ob offset:o0 atIndex:0];
+        [enc setBuffer:rb offset:o1 atIndex:1];
+        [enc setBuffer:sb offset:o2 atIndex:2];
+        [enc setBuffer:pb offset:o3 atIndex:3];
+        [enc setBuffer:wb offset:o4 atIndex:4];
+        [enc setBuffer:xb offset:o5 atIndex:5];
+        [enc setBytes:&p length:sizeof p atIndex:6];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)N, (NSUInteger)U, 1)
+            threadsPerThreadgroup:MTLSizeMake(N < 256 ? (NSUInteger)N : 256, 1, 1)];
+        enc_done(enc);
+        char what[96] = "scatter_wadd";
+        if (metal_log) snprintf(what, sizeof what, "scatter_wadd %lld rows x %lld", (long long)U, (long long)N);
+        run(cb, what, t0);
+    }
+    return 1;
 }
 
 // ---- GPU builtins

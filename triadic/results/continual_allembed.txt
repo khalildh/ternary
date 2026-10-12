@@ -1,0 +1,14 @@
+20 new sequences (5120 tokens), 3 passes, one sequence per update
+method              lr | new stories | original val | other unseen
+before                 |       5.589 |        5.632 |        5.610
+cubes            3e-01 |       5.337 |        5.588 |        5.569
+cubes            1e+00 |       5.048 |        5.566 |        5.542
+cubes            3e+00 |       4.849 |        5.568 |        5.549
+cubes            1e+01 |       4.846 |        5.599 |        5.585
+cubes+replay     1e+00 |       5.236 |        5.536 |        5.515
+cubes+replay     3e+00 |       5.036 |        5.479 |        5.467
+cubes+replay     1e+01 |       4.953 |        5.454 |        5.421
+all              1e-04 |       4.075 |        5.487 |        5.468
+all              3e-04 |       3.706 |        5.245 |        5.231
+all              1e-03 |       3.949 |        5.630 |        5.636
+peak MLX memory 0.51 GB

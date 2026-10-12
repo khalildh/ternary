@@ -768,6 +768,72 @@ def scatter_add(t, idx, src):
     return _fresh(_sat(acc, t.dtype), t.dtype)
 
 
+def _wsum_args(name, table, idx, w):
+    _need(table, f"{name}()")
+    _need(idx, f"{name}()")
+    _need(w, f"{name}()")
+    if not int_like(table.dtype) or table.dtype == W or table.rank != 2:
+        raise TernError(f"{name}(): the table must be a rank-2 integer tensor (not int128), got {type_name(table)}")
+    for what, t in (("indices", idx), ("weights", w)):
+        if not int_like(t.dtype) or t.dtype == W or t.rank != 2:
+            raise TernError(f"{name}(): {what} must be a rank-2 integer tensor (not int128), got {type_name(t)}")
+    if tuple(idx.a.shape) != tuple(w.a.shape):
+        raise TernError(f"{name}(): indices {_fmt_shape(idx.a.shape)} and weights {_fmt_shape(w.a.shape)} "
+                        f"differ in shape")
+    i = idx.a.astype(I64)
+    n = table.a.shape[0]
+    if i.size and (i.min() < 0 or i.max() >= n):
+        bad = int(i.min()) if i.min() < 0 else int(i.max())
+        raise TernError(f"{name}(): index {bad} out of range for length {n}")
+    return i, w.a.astype(I64)
+
+
+def take_wsum(table, idx, w):
+    """Weighted sums of gathered rows: out[b] = sum_k w[b, k] * table[idx[b, k]], an int64 (B, n) tensor
+    (exact, wrapping). The sparse read of a triadic memory: take() and a product without the copy."""
+    i, wv = _wsum_args("take_wsum", table, idx, w)
+    rows = table.a.astype(I64)[i]                                   # (B, K, n)
+    with np.errstate(over="ignore"):
+        out = (wv[:, :, None] * rows).sum(axis=1, dtype=I64)
+    return _fresh(out.reshape(i.shape[0], table.a.shape[1]), "int64")
+
+
+def scatter_wadd(t, idx, w, src):
+    """A copy of t with w[b, k] * src[b] added to row idx[b, k] for every (b, k) (repeats add up): integer
+    sums exact in int64 (wrapping), stored with t's saturation once at the end. The sparse write of a
+    triadic memory: scatter_add() of weighted rows without building them."""
+    i, wv = _wsum_args("scatter_wadd", t, idx, w)
+    _need(src, "scatter_wadd()")
+    if not int_like(src.dtype) or src.dtype == W or src.rank != 2:
+        raise TernError(f"scatter_wadd(): src must be a rank-2 integer tensor (not int128), got {type_name(src)}")
+    want = (i.shape[0], t.a.shape[1])
+    if tuple(src.a.shape) != want:
+        raise TernError(f"scatter_wadd(): src has shape {_fmt_shape(src.a.shape)}, expected {_fmt_shape(want)} "
+                        f"(rows of idx, columns of t)")
+    acc = t.a.astype(I64)
+    with np.errstate(over="ignore"):
+        contrib = wv[:, :, None] * src.a.astype(I64)[:, None, :]      # (B, K, n)
+        np.add.at(acc, i.reshape(-1), contrib.reshape(-1, want[1]))
+    return _fresh(_sat(acc, t.dtype), t.dtype)
+
+
+def topk(t, k):
+    """Indices (int64, shape (..., k)) of the k largest elements over the last axis, largest first; equal
+    values in index order. Integer tensors (not int128); 0 <= k <= the last dimension."""
+    _need(t, "topk()")
+    if not int_like(t.dtype) or t.dtype == W:
+        raise TernError(f"topk(): needs an integer tensor (not int128), got {type_name(t)}")
+    if t.rank < 1:
+        raise TernError("topk(): needs a tensor of rank >= 1")
+    n = t.a.shape[-1]
+    if not 0 <= k <= n:
+        raise TernError(f"topk(): k = {k} outside 0..{n}")
+    a = t.a.astype(I64)
+    cols = np.broadcast_to(np.arange(n, dtype=I64), a.shape)
+    order = np.lexsort((cols, ~a), axis=-1)             # ~a = -a - 1: descending without overflow
+    return _fresh(np.ascontiguousarray(order[..., :k]).astype(I64), "int64")
+
+
 def rand32(shape, seed, ctr):
     """Uniform 32-bit integers (int64 in [0, 2^32)) from the counter-based PRNG of the integer trainer:
     element i (row-major) is lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)."""
@@ -1249,6 +1315,7 @@ BUILTINS = {
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
     "packed": packed, "assign": assign,
+    "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==
