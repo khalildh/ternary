@@ -383,21 +383,139 @@ gpu kernel imm2(A: buf[int8], B: buf[int8], C: buf[int32], R: buf[int32], RA: bu
     add_cnt(SAT, select(mode == 2, uint32(0), uint32(1)), nsat)
 }
 
-# the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
-# x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
-gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32], N: uint32,
-                    D: uint32, SAT: buf[atomic_uint32]) group 256 {
-    let i = global_id()
+# The cube's forward without the pair code: acc[n, d] = sum_i x_ni sum_j y_nj C8[d, i F + j] (x, y the int8 codes
+# CC[n, i], CC[n, F + j]), the same integers as the pair code's product xy16 C8^T; then x' = clamp(xm + clamp(rshr(acc
+# rshr(A2[n] e[d], 34), 22))) (SAT[1]). A threadgroup: 32 rows n x 64 columns d (4 simdgroups of 16 x 32); the y and x
+# tiles once through threadgroup memory, then per i the slice C8[d, i F .. i F + F) as B (prefetched into registers):
+# z = y . C8 on the matrix units (|z| <= F 127^2 < 2^24, exact), acc += x_ni z (int32 partials over G i's, then int64).
+# icube's helpers: the prefetched slice into threadgroup memory; the next slice (i) into registers; acc32 += x_i z
+gpu fn icube_ld(Bs: shared[float16], rb: local[int32], jj: uint32, ch: uint32, F8: uint32) {
+    if jj < F8 {
+        for q in uint32(0)..32 { Bs[(ch + 2 * q) * 72 + jj] = float16(rb[q]) }
+    }
+}
+gpu fn icube_pf(W: buf[int8], rb: local[int32], i: uint32, F: uint32, FF: uint32, d0: uint32, D: uint32, jj: uint32,
+                ch: uint32, jok: logic) {
+    if i < F {
+        for q in uint32(0)..32 {
+            let c = ch + 2 * q
+            let v = int32(0)
+            if jok & d0 + c < D { v = int32(W[(d0 + c) * FF + i * F + jj]) }
+            rb[q] = v
+        }
+    }
+}
+gpu fn icube_add(cs: mats[float32], Xs: shared[int32], a32: local[int32], sm: uint32, i: uint32) {
+    for bi in uint32(0)..2 {
+        let x = Xs[(sm + 8 * bi + mat_row()) * 64 + i]
+        for bj in uint32(0)..4 {
+            let b = 4 * bi + bj
+            a32[2 * b] = a32[2 * b] + x * int32(mat_elem(cs[b], 0))
+            a32[2 * b + 1] = a32[2 * b + 1] + x * int32(mat_elem(cs[b], 1))
+            cs[b] = mat_zeros()
+        }
+    }
+}
+
+gpu kernel icube(CC: buf[int8], W: buf[int8], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32],
+                 SAT: buf[atomic_uint32], N: uint32, D: uint32, F: uint32) group 128 {
+    let Ys = shared("float16", 2304)                    # 32 (n) x 72 (j)
+    let Xs = shared("int32", 2048)                      # 32 (n) x 64 (i)
+    let Bs = shared("float16", 4608)                    # 64 (d) x 72 (j)
+    let cs = mats("float32", 8)
+    let ct = mats("float32", 8)
+    let am = mats("float16", 2)
+    let bm = mats("float16", 4)
+    let acc = local("int64", 16)
+    let a32 = local("int32", 16)
+    let rb = local("int32", 32)
+    let t = local_index()
+    let sg = simd_id()
+    let n0 = group_id(1) * 32
+    let d0 = group_id(0) * 64
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 32
+    let F8 = floordiv(F + 7, 8) * 8
+    let nk = floordiv(F8, 8)
+    let FF = F * F
+    let G = floordiv(uint32(1048), F) - 2                 # i's per int32 partial (+ 2): G 127^3 F < 2^31
+    let g: uint32 = 0
+    for q in uint32(0)..16 {                            # the x and y tiles
+        let e1 = t + 128 * q
+        let r = floordiv(e1, 64)
+        let j = floormod(e1, 64)
+        let xv = int32(0)
+        let yv = int32(0)
+        if n0 + r < N & j < F {
+            xv = int32(CC[(n0 + r) * 2 * F + j])
+            yv = int32(CC[(n0 + r) * 2 * F + F + j])
+        }
+        Xs[r * 64 + j] = xv
+        Ys[r * 72 + j] = float16(yv)
+    }
+    # B mapping: j = t mod 64 (lanes along a row of C8), column c = t / 64 + 2 q (q < 32)
+    let jj = floormod(t, 64)
+    let ch = floordiv(t, 64)
+    let jok = jj < F
+    icube_pf(W, rb, 0, F, FF, d0, D, jj, ch, jok)
+    # two accumulator sets: the products of i go into set i mod 2 while set (i - 1) mod 2 is scaled and added
+    let i: uint32 = 0
+    while i < F {
+        icube_ld(Bs, rb, jj, ch, F8)
+        barrier()
+        icube_pf(W, rb, i + 1, F, FF, d0, D, jj, ch, jok)
+        for k8 in uint32(0)..nk {
+            for bi in uint32(0)..2 { am[bi] = mat_load(Ys, (sm + 8 * bi) * 72 + 8 * k8, 72) }
+            for bj in uint32(0)..4 { bm[bj] = mat_load_t(Bs, (sn + 8 * bj) * 72 + 8 * k8, 72) }
+            for bi in uint32(0)..2 {
+                for bj in uint32(0)..4 { cs[4 * bi + bj] = mat_mma(am[bi], bm[bj], cs[4 * bi + bj]) }
+            }
+        }
+        if i > 0 { icube_add(ct, Xs, a32, sm, i - 1) }
+        barrier()
+        i = i + 1
+        if i < F {
+            icube_ld(Bs, rb, jj, ch, F8)
+            barrier()
+            icube_pf(W, rb, i + 1, F, FF, d0, D, jj, ch, jok)
+            for k8 in uint32(0)..nk {
+                for bi in uint32(0)..2 { am[bi] = mat_load(Ys, (sm + 8 * bi) * 72 + 8 * k8, 72) }
+                for bj in uint32(0)..4 { bm[bj] = mat_load_t(Bs, (sn + 8 * bj) * 72 + 8 * k8, 72) }
+                for bi in uint32(0)..2 {
+                    for bj in uint32(0)..4 { ct[4 * bi + bj] = mat_mma(am[bi], bm[bj], ct[4 * bi + bj]) }
+                }
+            }
+            icube_add(cs, Xs, a32, sm, i - 1)
+            barrier()
+            i = i + 1
+        }
+        g = g + 2
+        if g >= G {
+            g = 0
+            for e in uint32(0)..16 {
+                acc[e] = acc[e] + int64(a32[e])
+                a32[e] = 0
+            }
+        }
+    }
+    if floormod(F, 2) == 0 { icube_add(ct, Xs, a32, sm, F - 1) } else { icube_add(cs, Xs, a32, sm, F - 1) }
+    for e in uint32(0)..16 { acc[e] = acc[e] + int64(a32[e]) }
     let ns: uint32 = 0
-    if i < N * D {
-        let n = floordiv(i, D)
-        let d = floormod(i, D)
-        let acc = 128 * int64(PART[i]) + int64(PART[N * D + i])
-        let y = rshr(acc * rshr(A2[n] * e[d], 34), 22)
-        ns = clampn(y, 2147483647)
-        y = int64(XM[i]) + clamp(y, -2147483647, 2147483647)
-        ns = ns + clampn(y, 2147483647)
-        X[i] = int32(clamp(y, -2147483647, 2147483647))
+    for bi in uint32(0)..2 {
+        let n = n0 + sm + 8 * bi + mat_row()
+        for bj in uint32(0)..4 {
+            for h in uint32(0)..2 {
+                let d = d0 + sn + 8 * bj + mat_col() + h
+                if n < N & d < D {
+                    let i = n * D + d
+                    let y = rshr(acc[2 * (4 * bi + bj) + h] * rshr(A2[n] * e[d], 34), 22)
+                    ns = ns + clampn(y, 2147483647)
+                    y = int64(XM[i]) + clamp(y, -2147483647, 2147483647)
+                    ns = ns + clampn(y, 2147483647)
+                    X[i] = int32(clamp(y, -2147483647, 2147483647))
+                }
+            }
+        }
     }
     add_cnt(SAT, 1, ns)
 }
@@ -903,20 +1021,23 @@ gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], 
 }
 
 # the pair code as int8 limbs: XYL[n, k] = hi, XYL[n, KP + k] = lo of c8x_i c8y_j (k = i F + j; hi = rshr(., 7),
-# lo = . - 128 hi), one thread per (n, k < F^2) (the padding columns stay 0)
+# lo = . - 128 hi): a simdgroup per row n, lane j (F <= 64: two passes), i in turn (the padding columns stay 0)
 gpu kernel pair(C8: buf[int8], XYL: buf[int8], N: uint32, F: uint32, KP: uint32) group 256 {
-    let g = global_id()
-    if g >= N * F * F { return }
-    let n = floordiv(g, F * F)
-    let k = floormod(g, F * F)
-    let i = floordiv(k, F)
-    let j = floormod(k, F)
-    let o = uint64(n) * uint64(2 * F)
-    let xy = int64(C8[o + uint64(i)]) * int64(C8[o + uint64(F + j)])
-    let hi = rshr(xy, 7)
-    let b = uint64(n) * uint64(2 * KP)
-    XYL[b + uint64(k)] = int8(hi)
-    XYL[b + uint64(KP + k)] = int8(xy - 128 * hi)
+    let n = floordiv(global_id(), 32)
+    if n >= N { return }
+    let o = n * 2 * F
+    let b = n * 2 * KP
+    let j = lane_id()
+    while j < F {
+        let y = int32(C8[o + F + j])
+        for i in uint32(0)..F {
+            let xy = int32(C8[o + i]) * y
+            let hi = bit_shr(xy + 64, 7)
+            XYL[b + i * F + j] = int8(hi)
+            XYL[b + KP + i * F + j] = int8(xy - 128 * hi)
+        }
+        j = j + 32
+    }
 }
 
 # the integer cross-entropy of each row of the logits L (N x V, Q16), one threadgroup per row: the per-token loss

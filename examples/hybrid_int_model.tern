@@ -277,7 +277,6 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
-    part = max(part, 2 * N * c.D)                     # the cube's two limb partials
     let SQM = []
     for i in 0..1 + 4 * c.NL { push(SQM, zeros("int64", [2 * mat_shape(c, i)[0]])) }
     let SQG = []
@@ -826,17 +825,11 @@ fn glin(X: Ctx, q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[in
          [X.N, m, n, n, 0, 1, sl[2], 24, sl[0], sl[1], 1, cdiv(n, 32), 0, n, 1, 0, 1, n, 0, m, 1, 0])
 }
 
-# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = 128 (hi C8^T) + lo C8^T over the pair code's
-# limbs: a 2-way K split (hi | lo columns of XYL, int32 partials each) and the epilogue cube_epi
+# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = sum_i x_i sum_j y_j C8[., i F + j]
+# (examples/hybrid_int_kernels.tern icube)
 fn gcube(X: Ctx, l, MC: Mat) {
-    let N = X.N
-    let D = X.cfg.D
-    let F = X.cfg.F
-    let K2 = 2 * X.KP
-    let z1 = zeros("int64", [1])
-    gemm(X, Op { A: flat8(X.XYL[l]), B: flat8(MC.W), C: X.G.PART, R: zeros("int32", [1]), RA: z1, CE: z1, RK: z1 },
-         [N, D, K2, F * F, X.KP, 0, 0, 0, 0, 0, 2, fdiv(X.KP, 32), 0, K2, 1, 0, 1, F * F, 0, D, 1, N * D])
-    launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
+    launch(K.icube, [cdiv(X.cfg.D, 64), cdiv(X.N, 32)], flat8(X.C8[l]), flat8(MC.W), X.G.A2[l], MC.e, X.XM[l], X.X[l + 1],
+           X.G.SAT, X.N, X.cfg.D, X.cfg.F)
 }
 
 # the column tile of the attention products over d (examples/hybrid_int_kernels.tern amm): 48 when it divides DH
@@ -873,7 +866,7 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], X.MA[l], D, N)
         glin(X, X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd)
-        launch(K.pair, cdiv(N * F * F, 256), X.C8[l], X.XYL[l], N, F, X.KP)
+        launch(K.pair, cdiv(N * 32, 256), X.C8[l], X.XYL[l], N, F, X.KP)
         gcube(X, l, P.mats[mi(l, 3)])
     }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.FQ, X.FA, D, N)
