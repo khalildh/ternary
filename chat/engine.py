@@ -139,6 +139,29 @@ def run_info(run, args):
             "heads": args["heads"]}
 
 
+def is_tern_run(run):
+    """A run directory of examples/hybrid_train.tern (cfg.npy and the flat parameters), not of train_memory.py."""
+    run = Path(run)
+    return (run / "cfg.npy").exists() and not (run / "args.json").exists()
+
+
+def run_tokenizer(run):
+    """The tokenizer a run was trained with: a tern run's copy (RUN/tokenizer.json), a Python run's corpus
+    (args.json / config.json "corpus"), else TinyStories' (None for a model file)."""
+    run = Path(run)
+    if not run.is_dir():
+        return None
+    if (run / "tokenizer.json").exists():
+        return run / "tokenizer.json"
+    for f in ("args.json", "config.json"):
+        if (run / f).exists():
+            corpus = json.load(open(run / f)).get("corpus")
+            if corpus:
+                from phase0.data import tokenizer_path
+                return tokenizer_path(corpus)
+    return None
+
+
 def export_run(run, cache=ROOT / "build" / "chat_attn_models"):
     """The examples/attn_model.tern model file of a run directory, exported once per weights file into cache."""
     run = Path(run).resolve()
@@ -162,12 +185,14 @@ class AttnBackend(TernBackend):
 
     def __init__(self, model, compiled=None, binary=None, max_len=None, cache=ROOT / "build" / "chat_attn_models"):
         model = Path(model)
-        self.run_args = json.load(open(model / "args.json")) if model.is_dir() else None
+        tern_run = is_tern_run(model)       # examples/hybrid_train.tern's: chat_attn.tern reads it as it is
+        self.run_args = json.load(open(model / "args.json")) if model.is_dir() and not tern_run else None
         if max_len is None:
-            max_len = self.run_args["seq_len"] if self.run_args else 256
+            max_len = (self.run_args["seq_len"] if self.run_args else
+                       int(np.load(model / "cfg.npy")[7]) if tern_run else 256)
         self.args = ("--max-len", str(max_len))
         self.run = model
-        super().__init__(export_run(model, cache) if model.is_dir() else model, compiled, binary)
+        super().__init__(export_run(model, cache) if model.is_dir() and not tern_run else model, compiled, binary)
 
     def _info(self):
         n = self._run_info()
@@ -299,7 +324,7 @@ def open_backend(kind, model_path):
     if kind == "mlx":
         return MLXRunBackend(model_path)
     if kind == "auto":
-        kind = "compiled" if native_ok() else ("mlx" if run else "ref")
+        kind = "compiled" if native_ok() or is_tern_run(model_path) else ("mlx" if run else "ref")
         if kind == "mlx":
             return MLXRunBackend(model_path)
     if kind in ("compiled", "interp"):

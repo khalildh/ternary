@@ -328,6 +328,53 @@ fn load(path: str) -> Net {
         for w in [L.w1, L.w2, L.w3] { params = params + len(w) * shape(w)[1] }
         push(layers, L)
     }
+    return _net(cfg, E, w1("norm.weight"), layers, params)
+}
+
+# A hybrid trained in tern (examples/hybrid_train.tern train RUN): RUN/cfg.npy ([V, D, NL, H, F, KVQ, B, T]) and the
+# flat float32 parameters P in examples/hybrid_model.tern's order (the names above: q, k, v and x, y stacked)
+fn from_hybrid(hcfg: tensor[int64, 1], P: tensor[float32, 1]) -> Net {
+    let V = hcfg[0]
+    let D = hcfg[1]
+    let NL = hcfg[2]
+    let F = hcfg[4]
+    let kv_bits = 0
+    if hcfg[5] == 1 { kv_bits = 2 }
+    let cfg = tensor([D, NL, hcfg[3], 1, F, kv_bits], "int64")
+    let ls = 2 * D + 4 * D * D + 2 * F * D + F * F * D
+    let total = V * D + NL * ls + D
+    if len(P) != total { panic(format("attn_model: {} parameters, the hybrid config has {}", len(P), total)) }
+    fn m(off, r, c) { return reshape(contiguous(P[off..off + r * c]), [r, c]) }
+    fn v(off, n) { return contiguous(P[off..off + n]) }
+    let layers = []
+    for l in 0..NL {
+        let o = V * D + l * ls
+        let q = o + D
+        let x = q + 4 * D * D + D
+        push(layers, Layer { attn_norm: v(o, D), wq: m(q, D, D), wk: m(q + D * D, D, D), wv: m(q + 2 * D * D, D, D),
+                             wo: m(q + 3 * D * D, D, D), mlp_norm: v(q + 4 * D * D, D), w1: m(x, F, D),
+                             w2: m(x + F * D, F, D), w3: m(x + 2 * F * D, F * F, D) })
+    }
+    return _net(cfg, m(0, V, D), v(V * D + NL * ls, D), layers, total)
+}
+
+# The hybrid of a tern run directory: RUN/params.npy (the end of training), else RUN/resume/params.npy (the latest
+# checkpoint of a run still training)
+fn load_run(run: str) -> Net {
+    let p = run + "/params.npy"
+    if -file_exists(p) { p = run + "/resume/params.npy" }
+    if -file_exists(p) { panic("attn_model: no " + run + "/params.npy or " + run + "/resume/params.npy") }
+    return from_hybrid(load_tensor(run + "/cfg.npy", "int64", 1), load_tensor(p, "float32", 1))
+}
+
+fn _net(cfg: tensor[int64, 1], E: tensor[float32, 2], norm: tensor[float32, 1], layers: list[Layer], params: int) -> Net {
+    let D = cfg[0]
+    let NL = cfg[1]
+    let H = cfg[2]
+    let ffn = "mlp"
+    if cfg[3] == 1 { ffn = "tri" }
+    let DH = D / H
+    if DH * H != D | DH > 128 | (DH / 2) * 2 != DH { panic(format("attn_model: head size {} (needs even, at most 128)", DH)) }
     # RoPE tables: angle p · 10000^(-2i/dh), in float64, rounded to float32
     let half = DH / 2
     let cs = zeros("float64", [MAX_POS, half])
@@ -347,8 +394,8 @@ fn load(path: str) -> Net {
         push(kc, zeros("float32", [256, D]))
         push(vc, zeros("float32", [256, D]))
     }
-    return Net { D: D, NL: NL, H: H, DH: DH, F: F, ffn: ffn, kv_bits: kv_bits, V: len(E), E: E,
-                 norm: w1("norm.weight"), layers: layers, cos: cast(cs, "float32"), sin: cast(sn, "float32"),
+    return Net { D: D, NL: NL, H: H, DH: DH, F: cfg[4], ffn: ffn, kv_bits: cfg[5], V: len(E), E: E,
+                 norm: norm, layers: layers, cos: cast(cs, "float32"), sin: cast(sn, "float32"),
                  kc: kc, vc: vc, pos: [0], cap: [256], params: params }
 }
 

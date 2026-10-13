@@ -1,0 +1,27 @@
+# The loss of one window (args: RUN, then T + 1 token ids) by the trainer's forward pass (examples/hybrid_model.tern)
+# and by examples/attn_model.tern reading the run (load_run): tests/test_tern_train.py
+import hybrid_model as HM
+import attn_model as A
+
+let argv = args()
+let run = argv[0]
+let cv = load_tensor(run + "/cfg.npy", "int64", 1)
+cv[6] = 1
+let c = HM.cfg_of(cv)
+let T = c.T
+let ids = []
+for i in 1..len(argv) { push(ids, parse_int(argv[i])) }
+let tok = tensor(slice(ids, 0, T), "int64")
+let tgt = tensor(slice(ids, 1, T + 1), "int64")
+let X = HM.ctx(c)
+let L = HM.forward(X, load_tensor(run + "/params.npy", "float32", 1), tok, tgt)
+print("trainer", tsum(cast(L, "float64")) / float(T))
+let N = A.load_run(run)
+let lg = cast(A.forward(N, tok), "float64")
+let tot = 0.0
+for t in 0..T {
+    let row = lg[t]
+    let m = tmax(row)
+    tot = tot + m + log(tsum(exp(row - m))) - row[ids[t + 1]]
+}
+print("attn_model", tot / float(T))
