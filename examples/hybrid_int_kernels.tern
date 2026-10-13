@@ -1676,6 +1676,16 @@ gpu kernel rowsq64(G: buf[int64], SQ: buf[int64], n: uint32, gmul: int64) group 
     }
 }
 
+# max over a threadgroup of 64 threads (non-negative values), in every thread
+gpu fn tg_max2(red: shared[int64], v: int64) -> int64 {
+    let m = simd_max(v)
+    if lane_id() == 0 { red[simd_id()] = m }
+    barrier()
+    let r = max(red[0], red[1])
+    barrier()
+    return r
+}
+
 # max over the threadgroup's 256 threads (non-negative values), in every thread
 gpu fn tg_max(red: shared[int64], v: int64) -> int64 {
     let m = simd_max(v)
@@ -1758,6 +1768,72 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
         WT[j * ldt + r] = float16(w8)
         q = q + 1
         j = j + 256
+    }
+    let tc = simd_sum(nclip)
+    if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }
+    if t == 0 {
+        let e2 = bit_shr(e1, down)
+        e[r] = e2
+        if e2 >= 536870912 { atomic_or(FL, 1, 1) }
+    }
+}
+
+# rule16 for rows of n <= 512: threadgroups of 64
+gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], K: buf[int64],
+                  S: buf[int64], L: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, gmul: int64,
+                  lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 64 {
+    let red = shared("int64", 8)
+    let es = shared("int64", 1)                   # e[r], read by thread 0 only (it writes it back)
+    let vl = local("int64", 8)
+    let tmp = local("int64", 2)
+    let r = group_id()
+    let t = local_index()
+    let Kr = K[r]
+    let Sr = S[r]
+    let Lr = L[r]
+    if t == 0 { es[0] = e[r] }
+    let vmax = int64(0)
+    let q: uint32 = 0
+    let j = t
+    while j < n {
+        let i = r * n + j
+        rule_elem(int64(G[i]), int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, tmp)
+        M[i] = int16(tmp[0])
+        vl[q] = tmp[1]
+        vmax = max(vmax, abs(tmp[1]))
+        q = q + 1
+        j = j + 64
+    }
+    let up = select(tg_max2(red, vmax) > 2130706432, int64(1), int64(0))
+    let sh = 16 + up
+    let mask = bit_shl(int64(1), sh) - 1
+    let pmax = int64(0)
+    let nclip: uint32 = 0
+    q = 0
+    j = t
+    while j < n {
+        let p = bit_shr(vl[q] + bit_and(int64(lowbias32(r * n + j + key)), mask), sh)
+        nclip = nclip + select(abs(p) > 32512, uint32(1), uint32(0))
+        p = clamp(p, -32512, 32512)
+        vl[q] = p
+        pmax = max(pmax, abs(p))
+        q = q + 1
+        j = j + 64
+    }
+    pmax = tg_max2(red, pmax)
+    let e1 = bit_shl(es[0], up)
+    let down = select(pmax > 0 & pmax < 8129 & e1 > 1 & up == 0, int64(1), int64(0))
+    q = 0
+    j = t
+    while j < n {
+        let p = bit_shl(vl[q], down)
+        P[r * n + j] = int16(p)
+        let w8 = int32(rshr(p, 8))
+        W[r * n + j] = int8(w8)
+        WH[r * ldh + j] = float16(w8)
+        WT[j * ldt + r] = float16(w8)
+        q = q + 1
+        j = j + 64
     }
     let tc = simd_sum(nclip)
     if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }

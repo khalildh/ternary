@@ -1069,8 +1069,13 @@ fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
         let n = shape(m.P)[1]
         let (st, k, s) = rule_scalars(m.st, sq128(G.SQM[i]), n)
         let L = min(floordiv(m.e * 0 + lr * 16777216, m.e), 2147483647)
-        launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s, L,
-               G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
+        if n <= 512 {
+            launch(K.rule16s, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
+                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
+        } else {
+            launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
+                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
+        }
         P.mats[i] = Mat { st: st, ..m }
     }
     for i in 0..len(P.gains) {
