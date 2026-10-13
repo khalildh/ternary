@@ -153,6 +153,27 @@ def check_strict(answer, text):
     return norm == target or norm.endswith(" " + target)
 
 
+STEP_WS = " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f"
+STEP_SPLIT = re.compile(r"(?<=[.!?])[ \t\n\r\x0b\x0c\x1c-\x1f]+")
+
+
+def step_score(text, facts):
+    """(matched, steps): the reply's step sentences (its text before the first "So the answer is", ASCII whitespace
+    trimmed, split after . ! ? followed by whitespace) and how many are one of `facts` (the question's supporting
+    facts), word for word. examples/grpo.tern computes the same on bytes."""
+    steps = [x for x in STEP_SPLIT.split(text.split("So the answer is")[0].strip(STEP_WS)) if x]
+    return sum(x in facts for x in steps), len(steps)
+
+
+def step_reward(answer, text, facts, lam):
+    """grpo.tern's reward with step=lam: correct + lam * the share of the steps that are supporting facts, given only
+    when the answer is correct (check_strict)."""
+    if not check_strict(answer, text):
+        return 0.0
+    m, n = step_score(text, facts)
+    return 1.0 + (lam * (m / n) if n else 0.0)
+
+
 def task_files(split):
     return {int(re.match(r"qa(\d+)_", p.name).group(1)): p for p in sorted(BABI.glob(f"qa*_{split}.txt"))}
 

@@ -6,6 +6,7 @@
 #   grpo sample DIR OUT [key=value ...] the first iteration's replies only (no update): OUT/samples.txt
 #   grpo pggrad DIR                     the policy gradient of DIR/pg_* sequences (tests): DIR/tern_grad.npy
 #   grpo rewards DIR                    the rewards of DIR/rw_* token sequences (tests)
+#   grpo steps DIR                      the step counts of DIR/rw_* token sequences (tests)
 #
 # One iteration: B questions (questions=16, taken in order from DIR's list), G replies each (group=8) sampled from
 # the current parameters at temperature temp=1.0 over the whole vocabulary (top-k off), at most max_new=80 tokens,
@@ -24,6 +25,16 @@
 # (attn_model rewind). Each reply's draws are seeded rand_seed(seed + its number), number = (iteration B + question)
 # G + reply, so a reply is exactly what examples/chat_attn.tern (and chat/'s MLX backend) generates for its prompt
 # with --seed that number, --temp 1.0 --top-k 0 (tests/test_grpo.py).
+#
+# v2 options (both off by default, so the run above stays reproducible):
+#   dynamic=K   dynamic sampling (DAPO): sample K questions at a time (K > questions), score them, and train on the
+#               first B=questions groups whose rewards are not all equal (all right or all wrong, with step=0 all
+#               equal); while fewer are kept, sample K more, at most rounds=4 times. Questions are taken in order
+#               (each one once), and reply seeds follow the question's position in that order as above.
+#   step=λ      step reward: reward = correct + λ · (the share of the reply's step sentences that are, byte for byte,
+#               supporting facts of the question: DIR/q_facts, from babi_rl prep) when the answer is correct, else 0.
+#               Steps: the reply's text before the first "So the answer is", ASCII whitespace trimmed, split after
+#               . ! ? followed by whitespace (phase0.babi.step_score). OUT/steps.txt: `it q g matched steps`.
 #
 # Other options: iters=1000000, minutes=0 (stop starting iterations after that many minutes; 0 = no limit),
 # every=0 (save OUT/params.npy every K iterations), seed=0, start=0 (the first question's index),
@@ -137,9 +148,8 @@ fn find_at(h: list[int], n: list[int]) -> int {
 # Python's str.split() whitespace among the ASCII bytes
 fn is_space(b: int) -> logic { return b == 32 | (b >= 9 & b <= 13) | (b >= 28 & b <= 31) }
 
-# The reply's text (the bytes of its tokens up to the first "\nUser:" / "\nAssistant:", as the chat harness cuts it)
-# with whitespace runs made one space, trimmed, ASCII lowercased
-fn normalized(vocab: Ragged, toks: list[int]) -> list[int] {
+# The reply's text: the bytes of its tokens up to the first "\nUser:" / "\nAssistant:", as the chat harness cuts it
+fn reply_bytes(vocab: Ragged, toks: list[int]) -> list[int] {
     let b = []
     for t in toks {
         for k in vocab.off[t]..vocab.off[t + 1] { push(b, vocab.flat[k]) }
@@ -149,9 +159,15 @@ fn normalized(vocab: Ragged, toks: list[int]) -> list[int] {
         let i = find_at(b, s)
         if i >= 0 & i < end { end = i }
     }
+    return b[0..end]
+}
+
+# The reply's text with whitespace runs made one space, trimmed, ASCII lowercased
+fn normalized(vocab: Ragged, toks: list[int]) -> list[int] {
+    let b = reply_bytes(vocab, toks)
     let out = []
     let gap = false
-    for i in 0..end {
+    for i in 0..len(b) {
         let c = b[i]
         if is_space(c) {
             gap = len(out) > 0
@@ -176,6 +192,75 @@ fn strict(vocab: Ragged, toks: list[int], target: list[int]) -> int {
     if k == 0 { return 1 }
     if s[k - 1] == 32 { return 1 }
     return 0
+}
+
+# ---------------------------------------------------------------- the step reward (phase0.babi.step_score)
+
+let SO = bytes_of("So the answer is")
+
+fn sentence_end(c: int) -> logic { return c == 46 | c == 33 | c == 63 }
+
+# A question's supporting facts: DIR/q_facts row qi, the sentences' bytes separated by "\n"
+fn facts_of(fs: Ragged, qi: int) -> list[list[int]] {
+    let out = []
+    let cur = []
+    for c in row(fs, qi) {
+        if c == 10 {
+            push(out, cur)
+            cur = []
+        } else {
+            push(cur, c)
+        }
+    }
+    if len(cur) > 0 { push(out, cur) }
+    return out
+}
+
+# [matched, steps]: the reply's step sentences (its text before the first "So the answer is", ASCII whitespace
+# trimmed, split after . ! ? followed by whitespace) and how many of them are one of the facts, byte for byte
+fn step_count(vocab: Ragged, toks: list[int], facts: list[list[int]]) -> list[int] {
+    let b = reply_bytes(vocab, toks)
+    let hi = find_at(b, SO)
+    if hi < 0 { hi = len(b) }
+    let lo = 0
+    while lo < hi {
+        if -is_space(b[lo]) { break }
+        lo = lo + 1
+    }
+    while hi > lo {
+        if -is_space(b[hi - 1]) { break }
+        hi = hi - 1
+    }
+    let pieces = []
+    let cur = []
+    let prev = 0
+    let i = lo
+    while i < hi {
+        let c = b[i]
+        if is_space(c) & sentence_end(prev) {
+            push(pieces, cur)
+            cur = []
+            prev = 0
+            while i < hi {
+                if -is_space(b[i]) { break }
+                i = i + 1
+            }
+        } else {
+            push(cur, c)
+            prev = c
+            i = i + 1
+        }
+    }
+    if len(cur) > 0 { push(pieces, cur) }
+    let ok = 0
+    for x in pieces {
+        let hit = false
+        for f in facts {
+            if list_eq(x, f) { hit = true }
+        }
+        if hit { ok = ok + 1 }
+    }
+    return [ok, len(pieces)]
 }
 
 # ---------------------------------------------------------------- sampling
@@ -328,6 +413,13 @@ fn grpo(dir: str, out: str, train: logic) {
     let warm = parse_int(opt("warmup", "5"))
     let max_new = parse_int(opt("max_new", "80"))
     let rw = opt("reward", "strict")
+    let dyn = parse_int(opt("dynamic", "0"))
+    let max_rounds = parse_int(opt("rounds", "4"))
+    let lam = parse_float(opt("step", "0.0"))
+    let per = Bq
+    if dyn > 0 { per = dyn }
+    let fs = Ragged { flat: zeros("int64", [0]), off: zeros("int64", [1]) }
+    if lam != 0.0 { fs = ragged(dir, "q_facts") }
     let hp = [parse_float(opt("b1", "0.9")), parse_float(opt("b2", "0.95")), parse_float(opt("clip", "1.0"))]
     let o = CG.options(["grpo", "--temp", opt("temp", "1.0"), "--top-k", "0", "--top-p", "1.0", "--stop", "0",
                         "--max-new", str(max_new)])
@@ -337,15 +429,21 @@ fn grpo(dir: str, out: str, train: logic) {
     let Mo = zeros("float32", [n])
     let Vo = zeros("float32", [n])
     let WD = HM.decay_of(cfg, parse_float(opt("wd", "0.0")))
-    let M = A.slots(N, Bq * Gs, cfg.T)
+    let M = A.slots(N, per * Gs, cfg.T)
     let S = CG.sampler(o, N.V)
     write_file(out + "/samples.txt", "")
+    if lam != 0.0 { write_file(out + "/steps.txt", "") }
     if train {
         write_file(out + "/log.txt", "")
         print(format("grpo: {} params, {} questions x {} replies, lr {}, warmup {}, {} questions in {}", n, Bq, Gs, lr,
                      warm, nq, dir))
+        if dyn > 0 | lam != 0.0 {
+            print(format("dynamic sampling {} questions per round (0: off, at most {} rounds), step reward {}", dyn,
+                         max_rounds, lam))
+        }
     }
     let t_start = clock_ns()
+    let drawn = 0
     let updates = 0
     let it = 0
     while it < iters {
@@ -354,64 +452,98 @@ fn grpo(dir: str, out: str, train: logic) {
         let b = Batch { seqs: [], plen: [], adv: [] }
         let rsum = 0
         let groups = 0
+        let kept = 0
+        let sampled = 0
         let rlen = 0
         let nstop = 0
+        let nsteps = 0
+        let nmatched = 0
         let lines = []
-        let prompts = []
-        let qids = []
-        let seeds = []
-        for q in 0..Bq {
-            let qi = (start + it * Bq + q) % nq
-            if qi < 0 { qi = qi + nq }
-            push(qids, qi)
-            push(prompts, row(qs, qi))
-            for g in 0..Gs { push(seeds, seed + (it * Bq + q) * Gs + g) }
-        }
-        let reps = rollouts(N, M, S, prompts, Gs, seeds, max_new, cfg.T)
-        for q in 0..Bq {
-            let qi = qids[q]
-            let prompt = prompts[q]
-            let target = row(tg, qi)
-            let rs = []
-            for g in 0..Gs {
-                let r = reps[q * Gs + g]
-                let v = 0
-                if rw == "parity" {
-                    if len(r.toks) > 0 {
-                        if r.toks[0] % 2 != 0 { v = 1 }
-                    }
-                } else {
-                    v = strict(vocab, r.toks, target)
-                }
-                push(rs, v)
-                rsum = rsum + v
-                rlen = rlen + len(r.toks)
-                let st = 0
-                if r.stopped {
-                    st = 1
-                    nstop = nstop + 1
-                }
-                let ts = []
-                for t in r.toks { push(ts, str(t)) }
-                push(lines, format("{} {} {} {} {} {}\n", it, qi, g, v, st, join(ts, " ")))
+        let slines = []
+        let rounds = 0
+        # without dynamic sampling one round of B questions, all groups with a signal kept; with it rounds of K
+        # questions until B groups are kept (or the cap)
+        while rounds == 0 | (dyn > 0 & kept < Bq & rounds < max_rounds) {
+            let prompts = []
+            let qids = []
+            let seeds = []
+            for q in 0..per {
+                let c = drawn + q
+                let qi = (start + c) % nq
+                if qi < 0 { qi = qi + nq }
+                push(qids, qi)
+                push(prompts, row(qs, qi))
+                for g in 0..Gs { push(seeds, seed + c * Gs + g) }
             }
-            let tot = 0
-            for v in rs { tot = tot + v }
-            if tot > 0 & tot < Gs {
-                groups = groups + 1
-                let mean = float(tot) / float(Gs)
+            drawn = drawn + per
+            rounds = rounds + 1
+            sampled = sampled + per
+            let reps = rollouts(N, M, S, prompts, Gs, seeds, max_new, cfg.T)
+            for q in 0..per {
+                let qi = qids[q]
+                let prompt = prompts[q]
+                let target = row(tg, qi)
+                let facts = []
+                if lam != 0.0 { facts = facts_of(fs, qi) }
+                let rs = []
                 for g in 0..Gs {
                     let r = reps[q * Gs + g]
-                    let sq = []
-                    for t in prompt { push(sq, t) }
-                    for t in r.toks { push(sq, t) }
-                    if r.stopped { push(sq, o.stop[0]) }
-                    push(b.seqs, sq)
-                    push(b.plen, len(prompt))
-                    push(b.adv, float(rs[g]) - mean)
+                    let v = 0
+                    if rw == "parity" {
+                        if len(r.toks) > 0 {
+                            if r.toks[0] % 2 != 0 { v = 1 }
+                        }
+                    } else {
+                        v = strict(vocab, r.toks, target)
+                    }
+                    let total = float(v)
+                    if lam != 0.0 {
+                        let sc = step_count(vocab, r.toks, facts)
+                        if v == 1 {
+                            nmatched = nmatched + sc[0]
+                            nsteps = nsteps + sc[1]
+                            if sc[1] > 0 { total = total + lam * (float(sc[0]) / float(sc[1])) }
+                        }
+                        push(slines, format("{} {} {} {} {}\n", it, qi, g, sc[0], sc[1]))
+                    }
+                    push(rs, total)
+                    rsum = rsum + v
+                    rlen = rlen + len(r.toks)
+                    let st = 0
+                    if r.stopped {
+                        st = 1
+                        nstop = nstop + 1
+                    }
+                    let ts = []
+                    for t in r.toks { push(ts, str(t)) }
+                    push(lines, format("{} {} {} {} {} {}\n", it, qi, g, v, st, join(ts, " ")))
+                }
+                let tot = 0.0
+                let mixed = false
+                for x in rs {
+                    tot = tot + x
+                    if x != rs[0] { mixed = true }
+                }
+                if mixed {
+                    groups = groups + 1
+                }
+                if mixed & (dyn == 0 | kept < Bq) {
+                    kept = kept + 1
+                    let mean = tot / float(Gs)
+                    for g in 0..Gs {
+                        let r = reps[q * Gs + g]
+                        let sq = []
+                        for t in prompt { push(sq, t) }
+                        for t in r.toks { push(sq, t) }
+                        if r.stopped { push(sq, o.stop[0]) }
+                        push(b.seqs, sq)
+                        push(b.plen, len(prompt))
+                        push(b.adv, rs[g] - mean)
+                    }
                 }
             }
         }
+        if lam != 0.0 { append_file(out + "/steps.txt", join(slines, "")) }
         append_file(out + "/samples.txt", join(lines, ""))
         let t1 = clock_ns()
         let nll = 0.0
@@ -428,11 +560,15 @@ fn grpo(dir: str, out: str, train: logic) {
             gnorm = sqrt(float(X0.NRM[0]))
         }
         let t2 = clock_ns()
-        let nr = Bq * Gs
-        let line = format("it {} reward {} groups {} len {} stop {} nll {} gnorm {} lr {} sample_s {} train_s {}", it,
-                          float(rsum) / float(nr), float(groups) / float(Bq), float(rlen) / float(nr),
-                          float(nstop) / float(nr), nll, gnorm, lr_t, float(t1 - t0) / 1000000000.0,
-                          float(t2 - t1) / 1000000000.0)
+        let nr = sampled * Gs
+        let line = format("it {} reward {} groups {} len {} stop {} nll {} gnorm {} lr {}", it,
+                          float(rsum) / float(nr), float(groups) / float(sampled), float(rlen) / float(nr),
+                          float(nstop) / float(nr), nll, gnorm, lr_t)
+        if dyn > 0 | lam != 0.0 {
+            line = line + format(" kept {} prompts {} step_share {}", kept, sampled,
+                                 float(nmatched) / float(max(nsteps, 1)))
+        }
+        line = line + format(" sample_s {} train_s {}", float(t1 - t0) / 1000000000.0, float(t2 - t1) / 1000000000.0)
         print(line)
         if train {
             append_file(out + "/log.txt", line + "\n")
@@ -481,4 +617,18 @@ if mode == "rewards" {
     let out = []
     for i in 0..rows(rt) { push(out, str(strict(vocab, row(rt, i), row(tg, rq[i])))) }
     print("rewards", join(out, " "))
+}
+if mode == "steps" {
+    # step_count of token sequences DIR/rw_tok (+ _off) against the supporting facts of questions DIR/rw_q (tests)
+    let dir = arg(1, "")
+    let vocab = ragged(dir, "vocab")
+    let fs = ragged(dir, "q_facts")
+    let rt = ragged(dir, "rw_tok")
+    let rq = load_tensor(dir + "/rw_q.npy", "int64", 1)
+    let out = []
+    for i in 0..rows(rt) {
+        let sc = step_count(vocab, row(rt, i), facts_of(fs, rq[i]))
+        push(out, format("{}/{}", sc[0], sc[1]))
+    }
+    print("steps", join(out, " "))
 }

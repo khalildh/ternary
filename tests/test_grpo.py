@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("mlx.core")
 
-from phase0.babi import check, check_strict  # noqa: E402
+from phase0.babi import check, check_strict, step_reward, step_score  # noqa: E402
 from phase0.babi_rl import (load_ragged, read_samples, save_ragged, write_model, write_questions,  # noqa: E402
                             write_vocab)
 from tern.compiler import build  # noqa: E402
@@ -97,6 +97,53 @@ def test_tern_reward_is_check_strict(tmp_path):
     want = [int(check_strict(answers[q], reply_text(tok, r))) for r, q in zip(rows, qs)]
     assert got == want
     assert 20 < sum(want) < len(want) - 20
+
+
+def test_step_score():
+    facts = ["Mia went to the kitchen.", "Mia took the apple."]
+    assert step_score("Mia went to the kitchen. Mia took the apple. So the answer is kitchen.", facts) == (2, 2)
+    assert step_score(" Mia took the apple.\n Mia went home! So the answer is x.", facts) == (1, 2)
+    assert step_score("Mia went to the kitchen.So the answer is kitchen.", facts) == (1, 1)
+    assert step_score("Mia went to the kitchen.Mia took the apple. So the answer is x.", facts) == (0, 1)
+    assert step_score("So the answer is kitchen.", facts) == (0, 0)
+    assert step_score("Mia went to the kitchen. so the answer is kitchen.", facts) == (1, 2)   # case-sensitive split
+    assert step_reward("kitchen", "Mia went to the kitchen. Mia left. So the answer is kitchen.", facts, 0.5) == 1.25
+    assert step_reward("kitchen", "So the answer is kitchen.", facts, 0.5) == 1.0
+    assert step_reward("garden", "Mia went to the kitchen. So the answer is kitchen.", facts, 0.5) == 0.0
+
+
+@needs_tok
+def test_tern_step_score_is_step_score(tmp_path, exe):
+    """grpo.tern's step counts (on the reply's bytes, cut at "\nUser:") equal phase0.babi.step_score on the decoded
+    text, over hand-written and randomly assembled replies, interpreted and compiled."""
+    from chat.prompts import Tokenizer
+    from phase0.babi_rl import reply_text
+    tok = Tokenizer(TOKENIZER)
+    facts = [["Mia went to the kitchen.", "Mia took the apple."], ["Omar is in the park."], []]
+    write_questions(tmp_path, [[0]] * len(facts), ["kitchen", "park", "yes"], [1] * len(facts), facts)
+    write_vocab(tmp_path, tok)
+    texts = [" Mia went to the kitchen. Mia took the apple. So the answer is kitchen.",
+             " Mia took the apple.\n\tMia went home! So the answer is kitchen.\nUser: Mia went to the kitchen.",
+             " Omar is in the park.  Omar is in the park? So the answer is park.", "So the answer is yes.", "",
+             "Mia went to the kitchen.So the answer is", " Omar is in the park. so the answer is park.",
+             " Omar is in the  park. So the answer is park.", " \u00e9t\u00e9. Mia took the apple. ."]
+    pieces = [" Mia", " went", " to", " the", " kitchen", ".", " Mia took the apple.", " Omar is in the park.", "\n",
+              "  ", "?", "!", " So the answer is", " park", "\nUser:", "\t", " Mia went to the kitchen.", "So"]
+    rng = random.Random(4)
+    for _ in range(150):
+        texts.append("".join(rng.choice(pieces) for _ in range(rng.randint(1, 9))))
+    rows, qs = [], []
+    for t in texts:
+        for q in range(len(facts)):
+            rows.append(tok.encode(t))
+            qs.append(q)
+    save_ragged(tmp_path, "rw_tok", rows)
+    np.save(tmp_path / "rw_q.npy", np.array(qs, np.int64))
+    want = ["%d/%d" % step_score(reply_text(tok, r), facts[q]) for r, q in zip(rows, qs)]
+    out = interp("steps", tmp_path)
+    assert out.split()[1:] == want
+    assert run([exe, "steps", tmp_path]) == out
+    assert sum(w.split("/")[0] != "0" for w in want) > 30 and sum(w.endswith("/0") for w in want) > 10
 
 
 def attn_dir(tmp, prompts, seq_len=64):
@@ -205,3 +252,45 @@ def test_loop_interpreter_equals_compiled(tmp_path, exe):
     assert not np.array_equal(np.load(c / "params.npy"), np.load(d / "params.npy"))
     assert any(float(ln.split()[5]) > 0 for ln in strip(c))           # some group was not degenerate
     assert len(load_ragged(d, "q_tok")) == 3
+
+
+def tiny_v2_dir(d):
+    """tiny_loop_dir with tokens that write sentences ("a", "b", "c", ". ") and supporting facts for the step reward."""
+    ref("init", d, *SMALL)
+    rng = np.random.default_rng(6)
+    facts = [["a.", "b."], ["ab.", "c."], ["a."]]
+    write_questions(d, [rng.integers(1, 70, int(n)).tolist() for n in (5, 8, 3)], ["x"] * 3, [1] * 3, facts)
+    vocab = [[46, 32] if i % 4 == 0 else [97 + i % 3] for i in range(70)]
+    save_ragged(d, "vocab", vocab)
+    return d, facts, vocab
+
+
+def test_dynamic_sampling_and_step_reward_loop(tmp_path, exe):
+    """dynamic=K and step=λ: interpreted and compiled agree bit for bit; tern's step counts equal step_score; each
+    iteration samples rounds of K questions in order until B groups with unequal rewards are kept."""
+    d, facts, vocab = tiny_v2_dir(tmp_path / "m")
+    opts = ["questions=2", "group=4", "iters=3", "max_new=6", "lr=0.01", "warmup=1", "reward=parity", "seed=2",
+            "dynamic=3", "rounds=2", "step=0.5"]
+    run([exe, "grpo", d, tmp_path / "c", *opts])
+    interp("grpo", d, tmp_path / "i", *opts, t=900)
+    c, i = tmp_path / "c", tmp_path / "i"
+    for f in ("samples.txt", "steps.txt", "params.npy"):
+        assert (c / f).read_bytes() == (i / f).read_bytes(), f
+    strip = lambda p: [ln.split(" sample_s")[0] for ln in (p / "log.txt").read_text().splitlines()]
+    assert strip(c) == strip(i) and len(strip(c)) == 3
+    samples = read_samples(c)
+    steps = [tuple(map(int, ln.split())) for ln in (c / "steps.txt").read_text().splitlines()]
+    assert len(steps) == len(samples)
+    for r, s in zip(samples, steps):
+        text = b"".join(bytes(vocab[t]) for t in r["ids"]).decode()
+        assert s[:3] == (r["it"], r["q"], r["g"]) and s[3:] == step_score(text, facts[r["q"]])
+    assert any(s[3] > 0 for s in steps)
+    drawn = 0
+    for ln in strip(c):
+        f = ln.split()
+        kept, prompts = int(f[f.index("kept") + 1]), int(f[f.index("prompts") + 1])
+        assert prompts in (3, 6) and kept <= 2 and (kept == 2 or prompts == 6)
+        it = int(f[1])
+        qs = [r["q"] for r in samples if r["it"] == it and r["g"] == 0]
+        assert qs == [(drawn + k) % 3 for k in range(prompts)]          # questions in order, each round K more
+        drawn += prompts
