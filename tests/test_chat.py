@@ -235,6 +235,19 @@ def test_server_models_and_evals(tmp_path):
         httpd.shutdown()
 
 
+def test_model_defaults(tmp_path):
+    """RUN/chat_defaults.json sets a model's own default settings over DEFAULTS (unknown keys ignored); requests
+    without a setting use the model's."""
+    from chat.server import DEFAULTS, model_defaults
+    (tmp_path / "run").mkdir()
+    assert model_defaults(tmp_path / "run") == DEFAULTS and model_defaults(None) == DEFAULTS
+    (tmp_path / "run" / "chat_defaults.json").write_text(json.dumps({"temp": 0.0, "penalty": 0.0, "bogus": 1}))
+    d = model_defaults(tmp_path / "run" / "m.npz")
+    assert d == {**DEFAULTS, "temp": 0.0, "penalty": 0.0}
+    p = params_of({"top_k": 5}, 100, d)
+    assert (p.temp, p.penalty, p.top_k) == (0.0, 0.0, 5)
+
+
 def test_files_type_check():
     files = [ROOT / "examples" / f for f in ("chat_int.tern", "int_decode.tern", "chat_gen.tern", "chat_attn.tern")]
     r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,

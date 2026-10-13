@@ -273,6 +273,26 @@ is `rename` on the answer, and the SFT data, model and baseline have to be regen
 
 ## Sampling
 
+Defaults: temperature 0.8, top-k 40, top-p 0.95, penalty 0.3 over 64 tokens, 128 new tokens. A model's run directory
+can set its own in `chat_defaults.json` (any of those keys; the client shows them, marks settings that differ, and
+**Reset to defaults** goes back). The task-tuned runs use greedy decoding with the penalty: a sweep of 8 settings
+(fresh questions; each sampled reply its own seed) found temperature only hurts their accuracy:
+
+| setting | `chat-steps`, stepwise (140) | `tern-grpo-babi`, bAbI held-out strict (300) |
+|---|---:|---:|
+| greedy | 0.671 | 0.550 |
+| greedy, penalty 0.3 | **0.679** | 0.553 |
+| temp 0.3 | 0.621 | 0.543 |
+| temp 0.5 | 0.614 | 0.557 |
+| temp 0.5, penalty 0.3 | 0.607 | 0.560 |
+| temp 0.8 | 0.529 | 0.530 |
+| temp 0.8, penalty 0.3 (the general default) | 0.529 | 0.553 |
+| temp 1.0, no top-k / top-p | 0.414 | 0.537 |
+
+(top-k 40 / top-p 0.95 unless noted; standard errors ~0.04 and ~0.029.) Arithmetic falls steadily with temperature;
+bAbI is flat within noise, and the penalty cuts replies that repeat a sentence (greedy 15% → 13%). The base and story
+models keep the general default, since greedy decoding loops on open-ended text.
+
 All of it runs on the Q16 integer logits:
 
 1. **penalty**: subtract `round(penalty * 65536)` once from every token among the last `penalty_window` tokens of the
