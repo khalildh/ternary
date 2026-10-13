@@ -240,7 +240,8 @@ type Ctx = {
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
                A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
                MM: tensor[int64, 1], KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
-               CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1] }
+               CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
+               SQM: list[tensor[int64, 1]], SQG: list[tensor[int64, 1]], FL: tensor[int32, 1] }
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
@@ -260,7 +261,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
                        A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
                        MM: zeros("int64", [0]), KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
-                       SAT: zeros("int32", [0]) }
+                       SAT: zeros("int32", [0]), SQM: [], SQG: [], FL: zeros("int32", [0]) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
@@ -271,12 +272,17 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         part = max(part, sp[0] * mn[0] * mn[1])
     }
     part = max(part, 2 * N * c.D)                     # the cube's two limb partials
+    let SQM = []
+    for i in 0..1 + 4 * c.NL { push(SQM, zeros("int64", [2 * mat_shape(c, i)[0]])) }
+    let SQG = []
+    for i in 0..2 * c.NL + 1 { push(SQG, zeros("int64", [2])) }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
                    O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
                    Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]),
                    KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
-                   UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]) }
+                   UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]),
+                   SQM: SQM, SQG: SQG, FL: zeros("int32", [2]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -726,6 +732,7 @@ fn clip_gmul(X: Ctx, P: Params) -> int {
 # one update of every parameter from its gradient: lr (Q32) of this step, weight decay lr / 10; returns
 # [gmul, clipped values]
 fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
+    if X.gpu { return gpu_update(X, P, lr, clip) }
     let gmul = 65536
     if clip == 1 { gmul = clip_gmul(X, P) }
     let lrwd = fdiv(lr, 10)
@@ -936,4 +943,80 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let vb = cdiv(c.V, 64)
     launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
     launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+}
+
+# ---------------------------------------------------------------- the rule on the GPU
+
+# The integers of `update`: the rows' sums of squares on the GPU (rowsq, exact 128-bit), the per-row normalizer
+# scalars on the CPU with int_params.tern's fold and mult (int128), the elementwise rule and the rows' halving /
+# doubling on the GPU (rule16 for the matrices, rule32 for the gains), one threadgroup per row.
+fn gsq(X: Ctx, P: Params, gmul) {
+    for i in 0..len(P.mats) {
+        let m = P.mats[i]
+        launch(K.rowsq, shape(m.G)[0], flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul)
+    }
+    for i in 0..len(P.gains) {
+        let g = P.gains[i]
+        launch(K.rowsq64, 1, reshape(g.G, [-1]), X.G.SQG[i], shape(g.G)[1], gmul)
+    }
+}
+
+# the rows' 128-bit sums from the (low 64 bits, high) pairs of rowsq
+fn sq128(SQ: tensor[int64, 1]) -> tensor[int128, 1] {
+    let v = transpose(reshape(SQ, [-1, 2]))
+    let lo = contiguous(v[0])
+    return shl(cast(contiguous(v[1]), "int128"), 64) + cast(lo, "int128") + shl(cast(lt(lo, 0), "int128"), 64)
+}
+fn total(v: tensor[int128, 1]) -> tensor[int128, 1] { return tsum(reshape(v, [1, len(v)])) }
+
+# the step's normalizer of one tensor (int_params.tern update_m with nolag = 1): (state, K, S) per row
+fn rule_scalars(st0: IP.PState, sums: tensor[int128, 1], n) -> (IP.PState, tensor[int64, 1], tensor[int64, 1]) {
+    let st = IP.fold(IP.pstate_at(st0.r2, st0.c, st0.t + 1, st0.seeds), floordiv(shl(sums, 8), n))
+    let (k, s) = IP.mult(st)
+    return (st, k, s)
+}
+
+fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
+    let G = X.G
+    gpu_batch_begin()
+    gsq(X, P, 65536)
+    gpu_batch_end()
+    let gmul = 65536
+    if clip == 1 {
+        let S2 = zeros("int128", [1])
+        for i in 0..len(P.mats) { S2 = S2 + floordiv(total(sq128(G.SQM[i])), 16777216) }
+        for i in 0..len(P.gains) { S2 = S2 + floordiv(total(sq128(G.SQG[i])), 4294967296) }
+        let nt = X.N * 256
+        if tmax(cast(gt(S2, nt * nt), "int64")) != 0 {
+            gmul = cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
+        }
+    }
+    if gmul != 65536 {
+        gpu_batch_begin()
+        gsq(X, P, gmul)
+        gpu_batch_end()
+    }
+    let lrwd = fdiv(lr, 10)
+    assign(G.FL, 0)
+    gpu_batch_begin()
+    for i in 0..len(P.mats) {
+        let m = P.mats[i]
+        let n = shape(m.P)[1]
+        let (st, k, s) = rule_scalars(m.st, sq128(G.SQM[i]), n)
+        let L = min(floordiv(m.e * 0 + lr * 16777216, m.e), 2147483647)
+        launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s, L,
+               G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd)
+        P.mats[i] = Mat { st: st, ..m }
+    }
+    for i in 0..len(P.gains) {
+        let g = P.gains[i]
+        let n = shape(g.g)[1]
+        let (st, k, s) = rule_scalars(g.st, sq128(G.SQG[i]), n)
+        launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), k, s, G.FL, n,
+               prng_key(st.seeds[0], st.t), gmul, lr, lrwd)
+        P.gains[i] = Gain { st: st, ..g }
+    }
+    gpu_batch_end()
+    if G.FL[1] != 0 { panic("a matrix row scale reached 2^29 (|w| >= 16)") }
+    return [gmul, G.FL[0]]
 }
