@@ -70,3 +70,14 @@ def test_answer_names_are_renamed(names):
                     assert w in story, (task, ex)
             assert all(f in ex["question"] for f in ex["facts"])
     assert seen > 100                                        # task 5 has name answers
+
+
+def test_faithfulness_supporting_facts():
+    from phase0.babi import faithfulness
+    q = "Enzo went to the kitchen. Then he moved to the garden. Mia left. Where is Enzo?"
+    facts = ["Then he moved to the garden."]
+    rows = [{"question": q, "facts": facts, "reply": "Then he moved to the garden. So the answer is garden."},
+            {"question": q, "facts": facts, "reply": "Mia left. Then he moved to the garden. So the answer is garden."},
+            {"question": q, "facts": facts, "reply": "So the answer is garden."}]
+    assert faithfulness(rows) == {"replies": 3, "unknown_name": 0.0, "exact_steps": 0.667, "fact_share": 0.5,
+                                  "fact_steps": 0.333}

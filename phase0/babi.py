@@ -234,7 +234,7 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
             ok, sok, tot = ok + good, sok + sgood, tot + 1
             if out_f:
                 out_f.write(json.dumps({"task": task, "question": ex["question"], "answer": ex["answer"],
-                                        "reply": text.strip()}) + "\n")
+                                        "facts": ex["facts"], "reply": text.strip()}) + "\n")
             if tot <= show:
                 print(f"  [qa{task}] {'OK ' if good else 'BAD'} Q: {ex['question'][-160:]}\n          A: {text.strip()}")
         res[task], strict[task] = ok / max(tot, 1), sok / max(tot, 1)
@@ -251,8 +251,12 @@ SENT = re.compile(r"(?<=[.!?])\s+")
 def faithfulness(rows):
     """Of replies (dicts with question and reply, from evaluate's dump): the share whose steps (the sentences before
     "So the answer is") name someone not in the story (a capitalized word that occurs in the story in no case), and
-    the share whose steps are all sentences of the story, word for word (and there is at least one step)."""
+    the share whose steps are all sentences of the story, word for word (and there is at least one step). With the
+    supporting facts in the rows (dumps since grpo v2): fact_share, the mean share of a reply's steps that are supporting
+    facts (step_score, what grpo.tern's step=λ rewards; 0 without steps), and fact_steps, the share whose steps are all
+    supporting facts."""
     unknown = exact = 0
+    share = all_facts = 0.0
     for r in rows:
         story = r["question"]
         words = set(re.findall(r"[A-Za-z]+", story.lower()))
@@ -260,8 +264,15 @@ def faithfulness(rows):
         steps = [x for x in SENT.split(r["reply"].split("So the answer is")[0].strip()) if x]
         unknown += any(w.lower() not in words for x in steps for w in re.findall(r"\b[A-Z][a-z]+", x))
         exact += bool(steps) and all(x in sents for x in steps)
-    return {"replies": len(rows), "unknown_name": round(unknown / max(len(rows), 1), 3),
-            "exact_steps": round(exact / max(len(rows), 1), 3)}
+        if "facts" in r:
+            m, n = step_score(r["reply"], r["facts"])
+            share += m / n if n else 0.0
+            all_facts += bool(n) and m == n
+    out = {"replies": len(rows), "unknown_name": round(unknown / max(len(rows), 1), 3),
+           "exact_steps": round(exact / max(len(rows), 1), 3)}
+    if rows and all("facts" in r for r in rows):
+        out.update(fact_share=round(share / len(rows), 3), fact_steps=round(all_facts / len(rows), 3))
+    return out
 
 
 def main():
