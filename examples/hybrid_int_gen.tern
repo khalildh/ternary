@@ -1,0 +1,156 @@
+# Text from an integer-only hybrid checkpoint (examples/hybrid_int_decode.tern: incremental decoding with a ternary
+# K / V cache, integers only; docs/integer_hybrid.md "Decoding").
+#
+#   hybrid_int_gen CKPT key=value ...      CKPT = RUN/step_NNNNN (the config: RUN/cfg.npy, or cfg=PATH)
+#
+#   text="Once upon a time"   the prompt (data/tokenizer.json's BPE), after <|endoftext|> (id 0); or ids=0,412,9
+#   n=64                      new tokens per row (fewer when the context fills)
+#   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
+#   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
+#   tmax=T                    the cache's positions (default: the trained window T)
+#   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
+#                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling
+#   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
+#   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
+#                             (row 0), `end <stop | max | length> <n> <ms>`
+#
+# The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
+# the same integers.
+
+import hybrid_int_decode as Dec
+import bpe
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn ids_of(s: str) -> list[int] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
+    }
+    return out
+}
+fn ms(t0) { return (clock_ns() - t0) / 1000000 }
+
+if len(argv) < 1 {
+    print("usage: hybrid_int_gen RUN/step_NNNNN [text=...|ids=...] [n=64] [temp=0.8] [topk=40] [seed=1] [rows=1]")
+    exit(2)
+}
+let CK = argv[0]
+let c = Dec.load_cfg(opt("cfg", CK + "/.."))
+let P = Dec.load_params(c, CK)
+let R = parse_int(opt("rows", "1"))
+let TMAX = parse_int(opt("tmax", str(c.T)))
+
+let tk_list = []
+fn tokenizer() {
+    if len(tk_list) == 0 { push(tk_list, expect(bpe.load(opt("tokenizer", "data/tokenizer.json")), "cannot load the tokenizer")) }
+    return tk_list[0]
+}
+
+let prompt = [0]
+if opt("ids", "") != "" {
+    prompt = ids_of(opt("ids", ""))
+} else {
+    for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
+}
+let L = len(prompt)
+if L > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
+
+let D = Dec.new(c, P, R, TMAX, GPU)
+
+fn row_ids(t) -> tensor[int64, 1] {
+    let v = []
+    for r in 0..R { push(v, t) }
+    return tensor(v, "int64")
+}
+
+if opt("check", "") != "" {
+    let pre = opt("check", "")
+    let out = zeros("int32", [L, c.V])
+    let rows_agree = true
+    let t0 = clock_ns()
+    for t in 0..L {
+        let lg = Dec.step(D, row_ids(prompt[t]))
+        assign(out[t], lg[0])
+        for r in 1..R { rows_agree = rows_agree & lg[r] == lg[0] }
+    }
+    let t1 = clock_ns()
+    let tl = Dec.train_logits(c, P, tensor(prompt, "int64"), GPU)
+    save_tensor(pre + "_dec.npy", out)
+    save_tensor(pre + "_train.npy", tl)
+    print(format("check {} positions, {} rows (agree: {}): decoder == training forward: {} (decode {} ms, device {})",
+                 L, R, rows_agree, out == tl, (t1 - t0) / 1000000, env("TERN_DEVICE")))
+    exit(0)
+}
+
+let n = parse_int(opt("n", "64"))
+let temp = Dec.q16(opt("temp", "0.8"))
+let top_k = parse_int(opt("topk", "40"))
+let seed = parse_int(opt("seed", "1"))
+let stream = opt("stream", "0") == "1"
+let stop = ids_of(opt("stop", "0"))
+
+let t0 = clock_ns()
+let lg = zeros("int32", [R, c.V])
+for t in 0..L { lg = Dec.step(D, row_ids(prompt[t])) }
+let prefill_ms = ms(t0)
+if stream { print(format("prefill {} {}", L, prefill_ms)) }
+
+let outs = []
+for r in 0..R { push(outs, []) }
+let done = []
+for r in 0..R { push(done, false) }
+let made = 0
+let why = "max"
+let t1 = clock_ns()
+while made < n {
+    let pos = Dec.position(D)
+    let nxt = []
+    for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
+    made = made + 1
+    let all_done = true
+    for r in 0..R {
+        if -done[r] {
+            if has(stop, nxt[r]) { done[r] = true } else { push(outs[r], nxt[r]) }
+        }
+        all_done = all_done & done[r]
+    }
+    if stream {
+        if done[0] {
+            why = "stop"
+            break
+        }
+        print(format("t {}", nxt[0]))
+    }
+    if all_done | made == n { break }
+    if pos >= TMAX {
+        why = "length"
+        break
+    }
+    lg = Dec.step(D, tensor(nxt, "int64"))
+}
+let gen_ns = clock_ns() - t1
+if stream {
+    print(format("end {} {} {}", why, len(outs[0]), gen_ns / 1000000))
+    exit(0)
+}
+
+let tk = tokenizer()
+for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
+let steps = max(made - 1, 1)                       # forward steps after the prefill
+let tps = R * steps * 1000000000 / max(gen_ns, 1)
+print(format("d{} L{} H{} F{}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; KV cache {} bytes/token ({} with packed trits; float16 K/V {}, float32 {})",
+             c.D, c.NL, c.H, c.F, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, Dec.kv_bytes(c),
+             Dec.kv_bytes_packed(c), 4 * c.NL * c.D, 8 * c.NL * c.D))

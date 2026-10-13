@@ -503,7 +503,17 @@ fn forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     if X.gpu { gpu_forward(X, P, tok, tgt) } else { cpu_forward(X, P, tok, tgt) }
 }
 
+# The logits (Q16) of tokens tok (N) into X.LOG, with the tape in X (the forward without the loss)
+fn logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
+    if X.gpu { gpu_logits(X, P, tok) } else { cpu_logits(X, P, tok) }
+}
+
 fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    cpu_logits(X, P, tok)
+    xent(X, tgt)
+}
+
+fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     let c = X.cfg
     let D = c.D
     let none = zeros("int32", [0, 0])
@@ -521,7 +531,6 @@ fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
     }
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
-    xent(X, tgt)
 }
 
 # ---------------------------------------------------------------- backward ops (CPU: tensor code)
@@ -829,6 +838,11 @@ fn gcube(X: Ctx, l, MC: Mat) {
 }
 
 fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    gpu_logits(X, P, tok)
+    launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
+}
+
+fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     let c = X.cfg
     let N = X.N
     let D = c.D
@@ -856,7 +870,6 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
     }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.FQ, X.FA, D, N)
     glin(X, X.FQ, X.FA, E, X.LOG, none, [16, HI32, 0])
-    launch(K.xent, N, X.LOG, tgt, X.LOSS, c.V)
 }
 
 # dX through a weight (examples/hybrid_int_kernels.tern qrow + imm mode 2): dY (N x out), M.W (out x in) into dX

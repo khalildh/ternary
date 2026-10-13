@@ -522,7 +522,7 @@ class Trainer:
         fq, fa, _ = RT.inorm(x, self.g("gf"))
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
         lv, _, _, dl = RT.loss(logits, tgt)
-        return dict(layers=tape, x=x, fq=fq, fa=fa, loss=lv, dlogits=dl)
+        return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl)
 
     # -------------------------------------------------------------- backward: the rule's gradients
     def backward(self, f, tok, t):

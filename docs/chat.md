@@ -34,6 +34,12 @@ Backends (`--backend`):
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
 - `auto` (default): `compiled` on ARM64 macOS, else `ref`.
 
+**The integer hybrid**: `--model RUN/step_NNNNN` (a checkpoint directory of `examples/hybrid_int_train.tern`, with
+`RUN/cfg.npy`) opens the hybrid instead: `compiled` / `interp` run `examples/hybrid_int_gen.tern` (built into
+`build/hybrid_int_gen`), `ref` its spec `tern/intref_hybrid_decode.py`. Its sampler is integer (temperature in Q16,
+top-k; top-p and the penalty are not used) and draws from the trainer's counter-based PRNG, so the backends give the
+same reply for a seed (docs/integer_hybrid.md "Decoding").
+
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
 

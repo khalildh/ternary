@@ -1,0 +1,192 @@
+"""Incremental decoding of the integer-only hybrid (tern/intref_hybrid.py): the spec of examples/hybrid_int_decode.tern.
+
+One token per step and row, with a cache of the ternary keys and values: per layer, position and head the trits
+sign(k^) (int8: -1 / 0 / +1) and the scale s (|k^| = s where kept, Q12, < 2^20), the same for v^. The step computes
+row t of the training forward (tern/intref_hybrid.py Trainer.forward) exactly: every op of the forward is per row
+except attention, and there q . k^_j = s_j (q . sign(k^_j)) and sum_j p_j v^_j = sum_j (p_j s_j) sign(v^_j) are the
+same integers. So the logits of a prompt equal the training forward's, position by position (tests/test_hybrid_decode.py).
+
+Sampling is integer too (no float after loading): temperature tq in Q16 (0: greedy, the first maximum), top-k
+(0: all): the k largest logits (ties in index order), weights w = rshr(iexp(floor(((l - l_max) << 16) / tq)), 10)
+(Q20), S = sum w, u = (r S) >> 24 with r = rand32's 32-bit draw >> 8 (element `row` of the counter-based PRNG,
+key prng_key(seed, ctr), ctr = the position of the drawn token), the token is the first whose running sum of w
+exceeds u.
+
+CLI: uv run python -m tern.intref_hybrid_decode RUN/step_NNNNN --ids 0,1,2 --n 20 [--temp 0.8 --top-k 40 --seed 1]
+"""
+
+import os
+
+import numpy as np
+
+from . import intref as R
+from . import intref_bwd as B
+from . import intref_hybrid as H
+from . import intref_train as RT
+
+I64 = np.int64
+
+
+def load_params(d, cfg=None):
+    """Parameters of a checkpoint directory (examples/hybrid_int_train.tern save_state): {name: P, name.e: e, gains}."""
+    if cfg is None:
+        cfg = H.Cfg.load(os.path.dirname(os.path.abspath(d)))
+    par = {}
+    for n, _, _ in H.mat_names(cfg):
+        par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
+        par[n + ".e"] = np.load(os.path.join(d, n + ".e.npy")).astype(I64)
+    for n in H.gain_names(cfg):
+        par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
+    return cfg, par
+
+
+def train_logits(cfg, par, tok):
+    """The training forward's logits (Q16, (T, V)) of one window tok (T tokens)."""
+    T = len(tok)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T)
+    tr = H.Trainer(c, par)
+    tok = np.asarray(tok, I64)
+    return tr.forward(tok, np.zeros(T, I64))["logits"]
+
+
+class Decoder:
+    """R rows (independent sequences, all at the same position) of at most tmax tokens."""
+
+    def __init__(self, cfg, par, rows=1, tmax=None):
+        self.cfg, self.R = cfg, rows
+        self.tmax = tmax or cfg.T
+        self.table = H.rope_table(self.tmax, cfg.DH)
+        self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
+        self.e = {n: par[n + ".e"] for n, _, _ in H.mat_names(cfg)}
+        self.g = {n: par[n] for n in H.gain_names(cfg)}
+        self.c = Cfg1(cfg, rows)
+        shp = (cfg.NL, self.tmax, rows, cfg.H, cfg.DH)
+        self.KT, self.VT = np.zeros(shp, np.int8), np.zeros(shp, np.int8)
+        self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
+        self.pos = 0
+
+    def rope_at(self, x):
+        """RoPE of rows (R, D) Q12 at the current position."""
+        cfg = self.cfg
+        hd = cfg.DH // 2
+        v = x.reshape(self.R, cfg.H, cfg.DH)
+        c, s = self.table[self.pos, :, 0], self.table[self.pos, :, 1]
+        x1, x2 = v[..., :hd], v[..., hd:]
+        o = np.concatenate([H.rshr(x1 * c - x2 * s, 14), H.rshr(x1 * s + x2 * c, 14)], axis=-1)
+        return H.clampc(o, H.QKV_MAX).reshape(self.R, cfg.D)
+
+    def step(self, tok):
+        """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
+        cfg, D, Hh, DH, t = self.cfg, self.cfg.D, self.cfg.H, self.cfg.DH, self.pos
+        assert t < self.tmax
+        tok = np.asarray(tok, I64).reshape(self.R)
+        x = H.embed(self.W8["E"], self.e["E"], tok)
+        for l in range(cfg.NL):
+            hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"])
+            qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
+            q = self.rope_at(qkv[:, :D])
+            k = H.ternary(self.rope_at(qkv[:, D:2 * D]), self.c)
+            v = H.ternary(qkv[:, 2 * D:], self.c)
+            for z, Tc, Sc in ((k, self.KT, self.KS), (v, self.VT, self.VS)):
+                zh = z.reshape(self.R, Hh, DH)
+                Tc[l, t] = np.sign(zh)
+                Sc[l, t] = np.abs(zh).max(axis=-1)
+            # scores of the t + 1 cached keys: (R, H, t + 1)
+            qh = q.reshape(self.R, Hh, DH)
+            kt = self.KT[l, :t + 1].astype(I64)            # (t + 1, R, H, DH)
+            d = np.einsum("rhd,jrhd->rhj", qh, kt) * self.KS[l, :t + 1].astype(I64).transpose(1, 2, 0)
+            S = H.rshr(d * H.isq(DH), 23)
+            mx = S.max(axis=-1, keepdims=True)
+            e = R.iexp(S - mx)
+            Ss = e.sum(axis=-1, keepdims=True)
+            p = ((e << 15) + (Ss >> 1)) // Ss
+            pw = p * self.VS[l, :t + 1].astype(I64).transpose(1, 2, 0)
+            O = np.einsum("rhj,jrhd->rhd", pw, self.VT[l, :t + 1].astype(I64))
+            O = H.clampc(H.rshr(O, 11).reshape(self.R, D), H.I32MAX)
+            o8, ao = H.quant(O)
+            xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
+            mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"])
+            pp = H.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, H.P_MAX)
+            c8, ac, _ = H.codes(pp, cfg)
+            xy, axy = H.pair(c8, ac, cfg)
+            x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg)
+        fq, fa, _ = RT.inorm(x, self.g["gf"])
+        self.pos += 1
+        return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
+
+    def kv_bytes_per_token(self):
+        """Cache bytes per token and row as stored here: int8 trits + an int32 scale per head, for k and v."""
+        return 2 * self.cfg.NL * (self.cfg.D + 4 * self.cfg.H)
+
+
+class Cfg1:
+    """The shape fields H.ternary reads, for R rows."""
+
+    def __init__(self, cfg, rows):
+        self.H, self.DH = cfg.H, cfg.DH
+
+
+def sample(logits, temp, top_k, seed, ctr, row=0):
+    """The integer sampler (module docstring): temp Q16 (0 = greedy), top_k (0 = all)."""
+    lg = np.asarray(logits, I64)
+    if temp <= 0:
+        return int(np.argmax(lg))
+    V = len(lg)
+    k = V if top_k <= 0 or top_k >= V else top_k
+    idx = np.argsort(-lg, kind="stable")[:k]
+    lv = lg[idx]
+    s = ((lv - lv[0]) << 16) // temp
+    w = R.rshr(R.iexp(s), 10)
+    S = int(w.sum())
+    r = int(B.rnd32(np.array([row]), B.prng_key(seed, ctr))[0]) >> 8
+    u = (r * S) >> 24
+    j = int(np.argmax(np.cumsum(w) > u))
+    return int(idx[j])
+
+
+def q16(s):
+    """A decimal string ("0.8") as Q16, as examples/hybrid_int_decode.tern q16: round half up, 12 digits at most."""
+    whole, _, frac = s.partition(".")
+    frac = frac[:12]
+    num, den = int(frac or 0), 10 ** len(frac)
+    return int(whole or 0) * 65536 + (num * 65536 * 2 + den) // (den * 2)
+
+
+def generate(dec, prompts, n, temp=0, top_k=0, seed=0):
+    """Continue the prompts (R lists of the same length) by n tokens each: the R lists of new ids."""
+    R_ = dec.R
+    P = np.asarray(prompts, I64).reshape(R_, -1)
+    lg = None
+    for t in range(P.shape[1]):
+        lg = dec.step(P[:, t])
+    out = [[] for _ in range(R_)]
+    for i in range(n):
+        nxt = np.array([sample(lg[r], temp, top_k, seed, dec.pos, r) for r in range(R_)], I64)
+        for r in range(R_):
+            out[r].append(int(nxt[r]))
+        if i == n - 1 or dec.pos >= dec.tmax:
+            break
+        lg = dec.step(nxt)
+    return out
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="integer hybrid decoding (the reference)")
+    ap.add_argument("ckpt")
+    ap.add_argument("--ids", default="0")
+    ap.add_argument("--n", type=int, default=20)
+    ap.add_argument("--temp", type=int, default=0, help="Q16 (65536 = 1.0); 0 = greedy")
+    ap.add_argument("--top-k", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--rows", type=int, default=1)
+    a = ap.parse_args()
+    cfg, par = load_params(a.ckpt)
+    ids = [int(x) for x in a.ids.split(",")]
+    dec = Decoder(cfg, par, rows=a.rows)
+    for r, o in enumerate(generate(dec, [ids] * a.rows, a.n, a.temp, a.top_k, a.seed)):
+        print(r, ",".join(map(str, o)))
+
+
+if __name__ == "__main__":
+    main()
