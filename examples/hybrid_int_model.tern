@@ -897,7 +897,7 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A
     let ch = cdiv(N, 32)
     launch(K.ucol_part, [cdiv(out, 64), cdiv(ch, 4)], dY, a, G.UM, out, N, ch)
     launch(K.ucol, cdiv(out, 64), G.UM, G.KM, out, ch, sqd)
-    launch(K.uquant, cdiv(N * out, 256), dY, a, G.KM, G.Q8, out, N, key)
+    launch(K.uquant, [cdiv(out, 256), N], dY, a, G.KM, G.Q8, out, N, key)
     let sp = split_of(out, in8, N)
     gemm(X, Op { A: G.Q8, B: flat8(X8), C: G.PART, R: zeros("int32", [1]), RA: zeros("int64", [1]), CE: zeros("int64", [1]),
                  RK: zeros("int64", [1]) },
