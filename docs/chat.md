@@ -103,6 +103,25 @@ Writing the steps helps most where there is something to compute (arithmetic). T
 (0.5: the distractor chain's answer) either way; the step-by-step model writes a bridge, often the wrong one. Small
 talk got worse: at this size the dialogue share doesn't teach turn-taking in 3000 steps.
 
+### bAbI with new names
+
+`phase0/babi.py` turns bAbI's 20 tasks (the original release with supporting facts:
+`s3.amazonaws.com/text-datasets/babi_tasks_1-20_v1-2.tar.gz` into `data/babi/`) into the same step-by-step format
+(its supporting facts, then "So the answer is X."), with each story's names replaced from a pool of ~360 names and
+made-up ones; ~15% of the names (Brandon among them) are held out of training. bAbI itself has 24 names, so a model
+tuned on them writes those names instead of copying the question's.
+
+`hybrid-d384-10m`, 6000 steps (babi 0.6 / everyday 0.4), greedy accuracy on 50 test questions per task (1000 per
+cell; standard error of a mean about 0.016):
+
+| fine-tuned on | test with bAbI's names | test with held-out names |
+|---|---:|---:|
+| bAbI's names | 0.541 | 0.412 |
+| new names | 0.502 | 0.483 |
+
+With bAbI's names the model loses 13 points on new names and writes "Sandra" where the story says "Enzo"; with the
+pool it loses 2. Accuracy is low overall at this size and training (the run sees under a third of the data once).
+
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
 (children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
 pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
