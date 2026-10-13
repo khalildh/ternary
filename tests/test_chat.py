@@ -248,6 +248,44 @@ def test_model_defaults(tmp_path):
     assert (p.temp, p.penalty, p.top_k) == (0.0, 0.0, 5)
 
 
+def test_calculator(tmp_path):
+    """With calc, a reply's "a op b =" stops generation, the result is written (a tool event, then its text) and the
+    model continues from the longer context; without it the model's own digits stay."""
+    from chat.server import calculate
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+
+    class Scripted:              # writes "We add. 2 + 2 = 5. So it is 5." and, after a written result, ". So it is 4."
+        name, info = "scripted", {"vocab": tok.vocab, "max_len": 512, "model": "scripted", "path": None}
+
+        def __init__(self):
+            self.calls = []
+
+        def generate(self, ids, p):
+            self.calls.append((len(ids), p.seed))
+            if not hasattr(self, "n0"):
+                self.n0 = len(ids)
+            done = tok.decode(list(ids)[self.n0:])
+            rest = ". So it is 4." if done.endswith("= 4") else "We add. 2 + 2 = 5. So it is 5."[len(done):]
+            yield {"type": "prefill", "tokens": len(ids), "ms": 1}
+            out = tok.encode(rest)[:p.max_new]
+            for t in out:
+                yield {"type": "token", "id": t}
+            yield {"type": "end", "reason": "stop", "tokens": len(out), "ms": 1}
+
+    assert [calculate(t) for t in ("2 + 2 =", "9 - 3 =", "3 x 4 =", "12 / 4 =", "7 / 2 =", "2 + 2")] == \
+        ["4", "6", "12", "3", None, None]
+    req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"temp": 0, "seed": 3}}
+    for calc, want in ((False, "We add. 2 + 2 = 5. So it is 5."), (True, "We add. 2 + 2 = 4. So it is 4.")):
+        b = Scripted()
+        chat = Chat(b, tok, name="s")
+        ev = list(chat.events({**req, "params": {**req["params"], "calc": calc}}))
+        assert "".join(e["text"] for e in ev if e["type"] == "delta") == want
+        tools = [e for e in ev if e["type"] == "tool"]
+        assert tools == ([{"type": "tool", "name": "calc", "result": "4", "text": " 4"}] if calc else [])
+        assert [s for _, s in b.calls] == ([3, 4] if calc else [3])          # a restart draws with the next seed
+        assert sum(e["type"] == "prefill" for e in ev) == 1 and ev[-1]["type"] == "done"
+
+
 def test_files_type_check():
     files = [ROOT / "examples" / f for f in ("chat_int.tern", "int_decode.tern", "chat_gen.tern", "chat_attn.tern")]
     r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,

@@ -293,6 +293,21 @@ can set its own in `chat_defaults.json` (any of those keys; the client shows the
 bAbI is flat within noise, and the penalty cuts replies that repeat a sentence (greedy 15% → 13%). The base and story
 models keep the general default, since greedy decoding loops on open-ended text.
 
+**Calculator** (`"calc": true`, the client's Calculator box; on by default for `chat-steps`): when a reply's text
+ends with an equation of whole numbers, `a op b =` (+, -, x, ×, *, and / when exact), the server stops the
+generation, writes the result (a `tool` event `{"name": "calc", "result", "text"}`, then the text as deltas) and
+generates on from the longer context, a new prefill and seed + 1 for each restart. The step-by-step model sets
+problems up right almost always but knows few sums by heart (it writes "3 + 4 = 9"); with the calculator, greedy,
+20 fresh problems per family:
+
+| | add | sub | two-step | times | hop | compare | time | mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| model's own sums | 0.45 | 0.30 | 0.15 | 1.0 | 0.45 | 0.65 | 1.0 | 0.571 |
+| calculator | 1.0 | 1.0 | 0.90 | 1.0 | 0.45 | 0.65 | 1.0 | 0.857 |
+
+The client shows a reply that ends "So ..." as its working (grey) and its answer (bold), calculator results
+highlighted.
+
 All of it runs on the Q16 integer logits:
 
 1. **penalty**: subtract `round(penalty * 65536)` once from every token among the last `penalty_window` tokens of the
