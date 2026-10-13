@@ -9,6 +9,21 @@ hybrid with ternary keys and values and triadic FFNs: a run directory), which te
 uv run python -m chat --model data/int_train/model.npz        # then open http://127.0.0.1:8000
 uv run python -m chat --model m.npz --backend ref --port 8001  # --tokenizer (default data/tokenizer.json), --host
 uv run python -m chat --model runs/hybrid-d384-10m-chat-steps  # a train_memory.py run, in tern
+uv run python -m chat --model runs/tern-web                     # a run trained in tern (examples/hybrid_train.tern)
+```
+
+The tokenizer defaults to the run's: a tern run's copy (`RUN/tokenizer.json`), a Python run's corpus (`args.json` /
+`config.json` `"corpus"`, docs/web_data.md), else `data/tokenizer.json`
+(with several `--model`s, the first one's: they share one tokenizer).
+
+Give `--model` several times to serve several models: the client's dropdown chooses one (each is opened on first
+use and kept; the conversation stays, so the same question can go to each model), and API requests can name one
+(`"model"`). Its **Benchmarks** panel shows the chosen model's newest result of each evaluation: `phase0.stepwise eval`
+and `phase0.babi eval` append theirs to the run's `evals.jsonl` (`chat/evals.py`), and modelbench lines in `--bench`
+(default `runs/bench.jsonl`) count when their `--name` is the run's name.
+
+```sh
+uv run python -m chat --model runs/tern-grpo-babi --model runs/hybrid-d384-10m-babi-names --model runs/hybrid-d384-10m-chat-steps
 ```
 
 **Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
@@ -20,7 +35,7 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 | file | role |
 |---|---|
 | `examples/chat_int.tern` | generation in tern with the integer model: reads prompt token ids, samples, prints a line per token |
-| `examples/chat_attn.tern` | the same for a `train_memory.py` attention run (its export), on the GPU |
+| `examples/chat_attn.tern` | the same for a `train_memory.py` attention run (its export) or a run trained in tern, on the GPU; `--text` for a text prompt from the command line |
 | `examples/chat_gen.tern` | the two programs' options, sampler and generation loop (the protocol in its header) |
 | `examples/int_decode.tern` | the decoder with a KV cache as a module (`D.new`, `D.step`, `D.reset`); `modelbench_int.tern` uses it too |
 | `examples/attn_model.tern` | the attention models' GPU forward with a KV cache (`A.load`, `A.forward`, `A.step`) |
@@ -39,12 +54,16 @@ Backends (`--backend`):
   `build/chat_attn_models/` (`triadic/export_attn.py`; a new export when the weights file changes). The prompt goes
   through `examples/attn_model.tern`'s GPU kernels at once, then one token at a time against the KV cache
   (`TERN_DEVICE=auto`: each forward pass's launches share command buffers). The context is the run's `seq_len`.
+  A run of `examples/hybrid_train.tern` (`cfg.npy` and the flat parameters, no `args.json`) needs no export:
+  `attn_model.tern`'s `load_run` reads `RUN/params.npy` (or the latest checkpoint, `RUN/resume/params.npy`) as
+  views of the flat tensor; the context is the training window `T`. Its logits give the trainer's loss to float32
+  rounding (`tests/test_tern_train.py`; on a FineWeb-Edu run, 6.217409048 vs 6.217409153 on a 256-token window).
 - `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token, and
   for a run directory simulates the GPU kernels), but it runs anywhere.
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
 - `mlx`: a run directory in MLX, the reference for `chat_attn.tern`, with the same sampler. No KV cache: each token
   re-runs the context (at most the run's `seq_len`).
-- `auto` (default): `compiled` on ARM64 macOS, else `ref` (`mlx` for a directory).
+- `auto` (default): `compiled` on ARM64 macOS, else `ref` (`mlx` for a directory; a tern run has no MLX model).
 
 For a run, `chat_attn.tern` and `mlx` both round the float32 logits to 1/65536 for the sampler; their logits agree to
 1e-4 (`tests/test_attn_model.py`), so they draw the same tokens for the same seed unless a draw lands within that of
@@ -369,6 +388,41 @@ at λ = 0.5 it is a third of the answer's weight at most, so faithful steps with
 
 ## Sampling
 
+Defaults: temperature 0.8, top-k 40, top-p 0.95, penalty 0.3 over 64 tokens, 128 new tokens. A model's run directory
+can set its own in `chat_defaults.json` (any of those keys; the client shows them, marks settings that differ, and
+**Reset to defaults** goes back). The task-tuned runs use greedy decoding with the penalty: a sweep of 8 settings
+(fresh questions; each sampled reply its own seed) found temperature only hurts their accuracy:
+
+| setting | `chat-steps`, stepwise (140) | `tern-grpo-babi`, bAbI held-out strict (300) |
+|---|---:|---:|
+| greedy | 0.671 | 0.550 |
+| greedy, penalty 0.3 | **0.679** | 0.553 |
+| temp 0.3 | 0.621 | 0.543 |
+| temp 0.5 | 0.614 | 0.557 |
+| temp 0.5, penalty 0.3 | 0.607 | 0.560 |
+| temp 0.8 | 0.529 | 0.530 |
+| temp 0.8, penalty 0.3 (the general default) | 0.529 | 0.553 |
+| temp 1.0, no top-k / top-p | 0.414 | 0.537 |
+
+(top-k 40 / top-p 0.95 unless noted; standard errors ~0.04 and ~0.029.) Arithmetic falls steadily with temperature;
+bAbI is flat within noise, and the penalty cuts replies that repeat a sentence (greedy 15% → 13%). The base and story
+models keep the general default, since greedy decoding loops on open-ended text.
+
+**Calculator** (`"calc": true`, the client's Calculator box; on by default for `chat-steps`): when a reply's text
+ends with an equation of whole numbers, `a op b =` (+, -, x, ×, *, and / when exact), the server stops the
+generation, writes the result (a `tool` event `{"name": "calc", "result", "text"}`, then the text as deltas) and
+generates on from the longer context, a new prefill and seed + 1 for each restart. The step-by-step model sets
+problems up right almost always but knows few sums by heart (it writes "3 + 4 = 9"); with the calculator, greedy,
+20 fresh problems per family:
+
+| | add | sub | two-step | times | hop | compare | time | mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| model's own sums | 0.45 | 0.30 | 0.15 | 1.0 | 0.45 | 0.65 | 1.0 | 0.571 |
+| calculator | 1.0 | 1.0 | 0.90 | 1.0 | 0.45 | 0.65 | 1.0 | 0.857 |
+
+The client shows a reply that ends "So ..." as its working (grey) and its answer (bold), calculator results
+highlighted.
+
 All of it runs on the Q16 integer logits:
 
 1. **penalty**: subtract `round(penalty * 65536)` once from every token among the last `penalty_window` tokens of the
@@ -398,8 +452,9 @@ curl -N localhost:8000/api/generate -d '{"mode": "chat", "system": "",
 ```
 
 It returns server-sent events, each a JSON object: `start` (`prompt_tokens`, `seed`), `prefill` (`tokens`, `ms`),
-`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info`:
-the model, its size and context, the backend and default settings. `POST /api/tokenize {"text"}`: ids and pieces.
+`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info[?model=NAME]`:
+the model, its size and context, the backend and default settings, the models to choose from and the model's
+evaluations. `/api/generate` takes `"model": NAME` (default: the first `--model`). `POST /api/tokenize {"text"}`: ids and pieces.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

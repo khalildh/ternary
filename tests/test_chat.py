@@ -183,6 +183,109 @@ def test_server(tmp_path):
         httpd.shutdown()
 
 
+def test_server_models_and_evals(tmp_path):
+    """Several models: /api/info?model= opens one on first use and lists the others, /api/generate takes `model`, and
+    each model's newest evaluation per suite (RUN/evals.jsonl, modelbench lines matching the run) comes with it."""
+    from chat import evals
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    paths = []
+    for i, seed in enumerate((7, 8)):
+        (tmp_path / f"run{i}").mkdir()
+        paths.append(tmp_path / f"run{i}" / "m.npz")
+        np.savez(paths[-1], **R.quantize_model(random_float_model(seed, vocab=tok.vocab)))
+    opened = []
+    chat = Chat(RefBackend(paths[0]), tok, name="a", bench_files=[tmp_path / "bench.jsonl"],
+                models={"b": lambda: opened.append("b") or RefBackend(paths[1])})
+    evals.record(tmp_path / "run1", "babi.heldout", {"strict_mean": 0.4, "mean": 0.5}, n=50,
+                 headline=("strict_mean", "mean"))
+    newest = evals.record(tmp_path / "run1", "babi.heldout", {"strict_mean": 0.6, "mean": 0.7}, n=50,
+                          headline=("strict_mean",))
+    (tmp_path / "bench.jsonl").write_text(json.dumps({"model": "run1", "model_path": str(paths[1]), "unix_time": 1,
+                                                      "metrics": {"lm.nll": 2.5}}) + "\n")
+    httpd = serve(chat, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        info = json.loads(urllib.request.urlopen(base + "/api/info").read())
+        assert info["id"] == "a" and info["models"] == ["a", "b"] and info["evals"] == [] and opened == []
+        info = json.loads(urllib.request.urlopen(base + "/api/info?model=b").read())
+        assert info["id"] == "b" and opened == ["b"] and info["path"] == str(paths[1])
+        by_suite = {e["suite"]: e for e in info["evals"]}
+        assert by_suite["babi.heldout"]["metrics"] == newest["metrics"]       # the newest of the suite
+        assert by_suite["babi.heldout"]["headline"] == ["strict_mean"] and by_suite["modelbench"]["metrics"]["lm.nll"] == 2.5
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(base + "/api/info?model=nope")
+        req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"max_new": 8, "seed": 3, "temp": 0}}
+        text = {m: "".join(e["text"] for e in sse(post(base + "/api/generate", {**req, "model": m}))
+                           if e["type"] == "delta") for m in ("a", "b")}
+        ids, _, _ = build_prompt(tok, req["messages"], "chat")
+        for m, path in zip("ab", paths):                                     # each reply is its own model's
+            s, want = TextStream(tok.decode, CHAT_STOPS, strip_leading=True), ""
+            for t in tokens(RefBackend(path).generate(ids, params_of(req["params"], tok.vocab))):
+                want += s.push(t)
+                if s.stopped:
+                    break
+            assert text[m] == want + s.flush()
+        assert opened == ["b"]                                               # opened once
+        bad = sse(post(base + "/api/generate", {**req, "model": "nope"}))
+        assert bad[-1]["type"] == "error" and "nope" in bad[-1]["message"]
+        models = json.loads(urllib.request.urlopen(base + "/v1/models").read())
+        assert [m["id"] for m in models["data"]] == ["a", "b"]
+    finally:
+        httpd.shutdown()
+
+
+def test_model_defaults(tmp_path):
+    """RUN/chat_defaults.json sets a model's own default settings over DEFAULTS (unknown keys ignored); requests
+    without a setting use the model's."""
+    from chat.server import DEFAULTS, model_defaults
+    (tmp_path / "run").mkdir()
+    assert model_defaults(tmp_path / "run") == DEFAULTS and model_defaults(None) == DEFAULTS
+    (tmp_path / "run" / "chat_defaults.json").write_text(json.dumps({"temp": 0.0, "penalty": 0.0, "bogus": 1}))
+    d = model_defaults(tmp_path / "run" / "m.npz")
+    assert d == {**DEFAULTS, "temp": 0.0, "penalty": 0.0}
+    p = params_of({"top_k": 5}, 100, d)
+    assert (p.temp, p.penalty, p.top_k) == (0.0, 0.0, 5)
+
+
+def test_calculator(tmp_path):
+    """With calc, a reply's "a op b =" stops generation, the result is written (a tool event, then its text) and the
+    model continues from the longer context; without it the model's own digits stay."""
+    from chat.server import calculate
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+
+    class Scripted:              # writes "We add. 2 + 2 = 5. So it is 5." and, after a written result, ". So it is 4."
+        name, info = "scripted", {"vocab": tok.vocab, "max_len": 512, "model": "scripted", "path": None}
+
+        def __init__(self):
+            self.calls = []
+
+        def generate(self, ids, p):
+            self.calls.append((len(ids), p.seed))
+            if not hasattr(self, "n0"):
+                self.n0 = len(ids)
+            done = tok.decode(list(ids)[self.n0:])
+            rest = ". So it is 4." if done.endswith("= 4") else "We add. 2 + 2 = 5. So it is 5."[len(done):]
+            yield {"type": "prefill", "tokens": len(ids), "ms": 1}
+            out = tok.encode(rest)[:p.max_new]
+            for t in out:
+                yield {"type": "token", "id": t}
+            yield {"type": "end", "reason": "stop", "tokens": len(out), "ms": 1}
+
+    assert [calculate(t) for t in ("2 + 2 =", "9 - 3 =", "3 x 4 =", "12 / 4 =", "7 / 2 =", "2 + 2")] == \
+        ["4", "6", "12", "3", None, None]
+    req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"temp": 0, "seed": 3}}
+    for calc, want in ((False, "We add. 2 + 2 = 5. So it is 5."), (True, "We add. 2 + 2 = 4. So it is 4.")):
+        b = Scripted()
+        chat = Chat(b, tok, name="s")
+        ev = list(chat.events({**req, "params": {**req["params"], "calc": calc}}))
+        assert "".join(e["text"] for e in ev if e["type"] == "delta") == want
+        tools = [e for e in ev if e["type"] == "tool"]
+        assert tools == ([{"type": "tool", "name": "calc", "result": "4", "text": " 4"}] if calc else [])
+        assert [s for _, s in b.calls] == ([3, 4] if calc else [3])          # a restart draws with the next seed
+        assert sum(e["type"] == "prefill" for e in ev) == 1 and ev[-1]["type"] == "done"
+
+
 def test_files_type_check():
     files = [ROOT / "examples" / f for f in ("chat_int.tern", "int_decode.tern", "chat_gen.tern", "chat_attn.tern")]
     r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,

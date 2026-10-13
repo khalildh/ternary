@@ -25,7 +25,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `docs/chat.md`): server, backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
   Corpora: TinyStories (`phase0/data.py`, in `data/`) or web text (`phase0/web_data.py`: FineWeb-Edu in
-  `data/fineweb-edu/`); trainers take `--corpus` (`docs/web_data.md`).
+  `data/fineweb-edu/`); trainers take `--corpus` (tern trainers `corpus=`: `examples/corpus.tern`; `docs/web_data.md`).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.

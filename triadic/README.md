@@ -1901,6 +1901,8 @@ uv run python -m triadic.hybrid_ref starts runs/hybrid-tern-init-d192/starts_10m
 ./examples/hybrid_train train runs/hybrid-tern-d192-10m init=runs/hybrid-tern-init-d192 \
     starts=runs/hybrid-tern-init-d192/starts_10m.npy tokens=10000000 lr=0.001
 ./examples/hybrid_train train runs/my-run dim=192 layers=4 heads=4 ffn_dk=40 tokens=2000000 seed=1   # all in tern
+./examples/hybrid_train train runs/my-web corpus=fineweb-edu tokens=2000000 lr=0.002   # another corpus (docs/web_data.md)
+./build/chat_attn runs/my-web --text "Once upon a time"         # generate from a run (examples/chat_attn.tern)
 uv run python -m triadic.hybrid_ref val runs/hybrid-tern-d192-10m/params.npy runs/hybrid-tern-d192-10m  # in MLX
 ```
 
@@ -2168,11 +2170,57 @@ the hybrid comes within 0.01 of float K / V at 2M tokens, in MLX and in the inte
   is in 0..4) and was 0.018 better than the absmean one, within the noise: the same ternary run gave 2.904 and
   2.930 on two MLX runs (GPU nondeterminism), so differences below ~0.03 at 2M are not resolved.
 - MLX: `train_memory.py --mixer attn --ffn tri --kv-levels 4 --kv-scale max` (`--kv-levels 1 --kv-scale-k 1` is
-  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default, bit for bit
+  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default then (now `kvq=1`; 4 is the default since §55), bit for bit
   unchanged; L > 1: M = max |z| per head vector, ẑ = sign(z) ((2L|z| + M) // 2M) ((2M + L) // 2L); `tern/intref_hybrid.py
   levels`, the gpu kernel `rope_tern`); run `runs/hybrid-int-kv4-d192-2m` (98 s on a loaded machine). Tests:
   `tests/test_hybrid_int.py -k two_trit` (reference == interpreter tensor code == gpu simulation == Metal).
 - Not done: 10M / d384, where the ternary cache cost 0.144 / more; the 2M gap may understate it.
+  (Done since: d384 10M, val 2.079 two trits vs 2.200 ternary; `kvq=4` is now the trainer's default.)
+
+## 55. Fork and merge the trained hybrid: averaging keeps part of both skills, adding the cube does not help
+
+Can two copies of a trained model, each fine-tuned on its own data, be merged into one that keeps both skills, and
+does the triadic FFN merge more easily (by addition, as triadic memories do) than attention? Base: the integer d384
+two-trit run at 10M TinyStories tokens (`runs/hybrid-int-kv4-d384-10m/step_04883`). Fork A: 1.5M tokens of
+FineWeb-Edu web text; fork B: 1.5M tokens of bAbI question answering; both on TinyStories' 8192-token vocabulary
+(`triadic/fork_merge_data.py`), `hybrid_int_train train RUN from=BASE data=... tokens=1500000 lr=1288490` (3e-4
+peak, cosine to 3e-5; seeds 1, 2; ~90 s each). Merges (`hybrid_int_train merge OUT BASE A B emb= att= ffn= gain=`):
+BASE + w (ΔA + ΔB) per group, w in %, in real values P·e, requantized to the larger row scale (98.3% of rows have
+equal scales in all three, where the merge is the int16 masters' own; at w = 100, 94 entries clip). Val loss on
+262144 tokens of each domain (`hybrid_int_train eval STATE data=DIR`); single seed, no reruns.
+
+| model | TinyStories | web | bAbI | web gain kept | bAbI gain kept |
+|---|---|---|---|---|---|
+| base | **2.044** | 6.984 | 5.098 | | |
+| fork A (web) | 2.660 | **4.710** | 4.913 | 100% | |
+| fork B (bAbI) | 3.364 | 8.832 | **0.977** | | 100% |
+| average (all groups w = 50) | 2.470 | 6.043 | 1.881 | 41% | 78% |
+| task arithmetic (all w = 100) | 5.340 | 6.850 | 2.187 | 6% | 71% |
+| all w = 70 | 3.206 | 6.118 | **1.601** | 38% | **85%** |
+| attention averaged, cube + xy added (att 50, ffn 100) | 3.343 | 6.044 | 1.857 | 41% | 79% |
+| attention added, FFN averaged (att 100, ffn 50) | 3.134 | 6.344 | 2.074 | 28% | 73% |
+| only the FFN deltas averaged (rest = base) | 2.124 | 6.602 | 3.597 | 17% | 36% |
+| only the attention deltas averaged | 2.109 | 7.033 | 4.598 | -2% | 12% |
+| only E and the gains averaged | 2.113 | 6.993 | 3.804 | 0% | 31% |
+
+- **Plain averaging is the best merge here** and keeps most of the easy skill (bAbI, 78%) but under half of the
+  hard one (web, 41%); it forgets TinyStories less than either fork (2.47 vs 2.66 / 3.36). No merge comes close to
+  either fork on its own domain: merging costs 1.3 nats on web and 0.9 on bAbI against the forks.
+- **Task arithmetic fails** (as TIES merging did in the earlier triadic-memory experiments): adding both full task vectors wrecks
+  TinyStories (5.34) and keeps almost none of the web gain.
+- **The cube does not merge additively.** Summing the FFN deltas (cube + xy at w = 100) instead of averaging them
+  gives the same web and bAbI losses as the plain average and forgets TinyStories more (3.34 vs 2.47). Adding the
+  attention deltas is worse still (web 28%). So the FFN tolerates addition a little better than attention, but
+  addition buys nothing over averaging: the exact-sum merge of triadic memories (counts of independent writes)
+  does not carry over to a trained cube, whose fine-tuning deltas are learned jointly with the rest of the network.
+- The task vectors are nearly orthogonal, the cube's most (cosine ΔA·ΔB: cube 0.055, xy 0.12, attention 0.14,
+  embedding 0.35; |Δ| / |W| 0.11-0.23), so the merge loss is not sign conflict between the forks; it is that each
+  fork's gain needs its whole delta. Each group's averaged delta alone keeps little (FFN 17% / 36%, attention ~0,
+  E + gains 0 / 31%), much less than the sum of the parts in the full average: the skills are spread across
+  groups and work together.
+- Runs: `runs/fork-merge/` (data `web/`, `babi/`, forks `fork-web/`, `fork-babi/`, merges `m-*`). Not done: other
+  seeds / lr, smaller fine-tunes (whose deltas would interfere less), merges of the momentum state, TIES / DARE
+  sparsified deltas on this model.
 
 ## Open
 

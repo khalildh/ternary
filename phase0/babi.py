@@ -205,8 +205,10 @@ def generate(out, names="train", direct=False, seed=0, max_tokens=240):
 
 def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     """Greedy accuracy per task on n test questions of each task, renamed with `names`: qaN with check (the answer's
-    words in the last sentence), sqaN with check_strict (and their means). dump: a JSONL file of every reply
-    (task, question, answer, reply), for `faith`."""
+    words in the last sentence), sqaN with check_strict (and their means), and the faithfulness of the steps; recorded
+    in RUN/evals.jsonl (suite babi.<names>, chat/evals.py). dump: a JSONL file of every reply (task, question,
+    answer, reply), for `faith`."""
+    from chat import evals
     from chat.engine import MLXRunBackend
     from chat.prompts import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
@@ -215,6 +217,7 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     rng, nm = random.Random(seed), Names(names, vocabulary())
     res, strict = {}, {}
     out_f = open(dump, "w") if dump else None
+    rows = []
     for task, path in task_files("test").items():
         items = read_task(path)
         random.Random(task).shuffle(items)
@@ -232,9 +235,11 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
                 text = text.split(s)[0]
             good, sgood = check(ex["answer"], text), check_strict(ex["answer"], text)
             ok, sok, tot = ok + good, sok + sgood, tot + 1
+            row = {"task": task, "question": ex["question"], "answer": ex["answer"], "facts": ex["facts"],
+                   "reply": text.strip()}
+            rows.append(row)
             if out_f:
-                out_f.write(json.dumps({"task": task, "question": ex["question"], "answer": ex["answer"],
-                                        "facts": ex["facts"], "reply": text.strip()}) + "\n")
+                out_f.write(json.dumps(row) + "\n")
             if tot <= show:
                 print(f"  [qa{task}] {'OK ' if good else 'BAD'} Q: {ex['question'][-160:]}\n          A: {text.strip()}")
         res[task], strict[task] = ok / max(tot, 1), sok / max(tot, 1)
@@ -242,6 +247,12 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     print(json.dumps({"run": str(run), "names": names, "n": n, "mean": round(mean, 3), "strict_mean": round(smean, 3),
                       **{f"qa{k}": round(v, 3) for k, v in res.items()},
                       **{f"sqa{k}": round(v, 3) for k, v in strict.items()}}), flush=True)
+    faith = faithfulness(rows)
+    evals.record(run, f"babi.{names}", {"strict_mean": smean, "mean": mean, "unknown_name": faith["unknown_name"],
+                                        "exact_steps": faith["exact_steps"],
+                                        **{f"strict.qa{k}": v for k, v in strict.items()},
+                                        **{f"qa{k}": v for k, v in res.items()}},
+                 n=n, headline=("strict_mean", "mean", "unknown_name", "exact_steps"))
     return res
 
 

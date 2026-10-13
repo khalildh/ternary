@@ -1,8 +1,10 @@
 """The chat harness's HTTP server: the browser client (chat/static/index.html) and a JSON API.
 
     GET  /                       the client
-    GET  /api/info               model, backend, tokenizer, default settings
-    POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...}}
+    GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
+                                 the model's latest evaluations (`evals`, chat/evals.py)
+    POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
+                                  model: NAME (optional; default the first)}
                                  -> server-sent events, one JSON object each:
                                     {"type": "start", "prompt_tokens", "seed"}, {"type": "prefill", "tokens", "ms"},
                                     {"type": "delta", "text"}, {"type": "done", "reason", "tokens", "ms", "tok_s"},
@@ -10,77 +12,161 @@
     POST /api/tokenize           {text} -> {ids, pieces}
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
-One reply is generated at a time (a lock); a client that disconnects stops its generation.
+One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
+first use and kept open.
 """
 
 import json
+import re
+from dataclasses import replace
 import secrets
 import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
+from . import evals
 from .engine import TextStream
 from .prompts import build_prompt
 from .sampling import Params
 
 STATIC = Path(__file__).resolve().parent / "static"
-DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64}
+DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
+            "calc": False}
+EQUATION = re.compile(r"(\d+) ?([-+x×*/]) ?(\d+) ?=$")
 
 
-def params_of(d, vocab):
+def calculate(text):
+    """The calculator: when a reply's text ends with "a op b =" (whole numbers; + - x × * /), the result as text
+    (division only when exact), else None."""
+    m = EQUATION.search(text)
+    if not m:
+        return None
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    if op == "/":
+        return str(a // b) if b and a % b == 0 else None
+    return str({"+": a + b, "-": a - b}.get(op, a * b))
+DEFAULTS_FILE = "chat_defaults.json"   # in a run directory: that model's own default settings (over DEFAULTS)
+
+
+def model_defaults(path):
+    """DEFAULTS, with the settings of RUN/chat_defaults.json for a model in (or at) run directory RUN."""
+    p = Path(path) if path else None
+    f = (p if p.is_dir() else p.parent) / DEFAULTS_FILE if p else None
+    try:
+        own = json.loads(f.read_text()) if f else {}
+    except (OSError, ValueError):
+        own = {}
+    return {**DEFAULTS, **{k: v for k, v in own.items() if k in DEFAULTS}}
+
+
+def params_of(d, vocab, defaults=DEFAULTS):
     """Settings from a request, clamped to sane ranges; a missing seed is drawn here so the reply can be repeated."""
-    g = {**DEFAULTS, **{k: v for k, v in (d or {}).items() if v is not None}}
+    g = {**defaults, **{k: v for k, v in (d or {}).items() if v is not None}}
     seed = g.get("seed")
-    return Params(max_new=max(1, min(int(g["max_new"]), 4096)), temp=max(0.0, float(g["temp"])),
+    p = Params(max_new=max(1, min(int(g["max_new"]), 4096)), temp=max(0.0, float(g["temp"])),
                   top_k=max(0, min(int(g["top_k"]), vocab)), top_p=min(1.0, max(0.01, float(g["top_p"]))),
                   penalty=float(g["penalty"]), penalty_window=max(0, int(g["penalty_window"])),
                   seed=int(seed) if seed not in (None, "") else secrets.randbelow(1 << 31))
+    p.calc = bool(g.get("calc"))          # the calculator (Chat._generate); not a sampler setting
+    return p
 
 
 class Chat:
-    """A backend and a tokenizer: requests -> events."""
+    """Backends and a tokenizer: requests -> events. `backend` is the default model; `models` maps the names of
+    others the client can choose to functions that open them (called once, on first use). `bench_files`: modelbench
+    result files searched for each model's evaluations."""
 
-    def __init__(self, backend, tok):
-        if tok.vocab > backend.info["vocab"]:
-            raise ValueError(f"the tokenizer has {tok.vocab} tokens, the model {backend.info['vocab']}")
-        self.backend, self.tok = backend, tok
-        self.lock = threading.Lock()
+    def __init__(self, backend, tok, models=None, name=None, bench_files=()):
+        self.tok, self.bench_files = tok, list(bench_files)
+        self.default = name or model_name(backend.info.get("path") or backend.info["model"])
+        self.openers = {self.default: lambda: backend, **(models or {})}
+        self.backends = {}
+        self.lock, self.open_lock = threading.Lock(), threading.Lock()
+        self.backend = self.get(self.default)
 
-    def info(self):
-        return {**self.backend.info, "backend": self.backend.name, "tokenizer": self.tok.path, "defaults": DEFAULTS}
+    def get(self, name=None):
+        """The backend of the model `name` (default: the first), opened on first use."""
+        name = name or self.default
+        if name not in self.openers:
+            raise ValueError(f"no model {name!r} (have {', '.join(self.openers)})")
+        with self.open_lock:
+            if name not in self.backends:
+                b = self.openers[name]()
+                if self.tok.vocab > b.info["vocab"]:
+                    raise ValueError(f"the tokenizer has {self.tok.vocab} tokens, the model {b.info['vocab']}")
+                self.backends[name] = b
+            return self.backends[name]
+
+    def info(self, name=None):
+        name = name or self.default
+        b = self.get(name)
+        path = b.info.get("path")
+        return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": model_defaults(path), "id": name,
+                "models": list(self.openers), "evals": evals.latest(path, self.bench_files) if path else []}
 
     def events(self, req):
-        p = params_of(req.get("params"), self.backend.info["vocab"])
-        max_len = self.backend.info["max_len"]
+        backend = self.get(req.get("model"))
+        p = params_of(req.get("params"), backend.info["vocab"], model_defaults(backend.info.get("path")))
+        max_len = backend.info["max_len"]
         p.max_new = min(p.max_new, max_len - 1)
         ids, stops, strip = build_prompt(self.tok, req.get("messages", []), req.get("mode", "chat"),
                                          req.get("system", ""), budget=max_len - p.max_new)
         yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed}
         stream = TextStream(self.tok.decode, stops, strip)
         with self.lock:
-            gen = self.backend.generate(ids, p)
-            t_gen = time.perf_counter()
+            yield from self._generate(backend, ids, p, stream, max_len)
+
+    def _generate(self, backend, ids, p, stream, max_len):
+        """Generation, with the calculator (p.calc): when the reply's text ends with an equation "a op b =", the
+        backend's generation stops, the result is written into the reply (a `tool` event, then its text) and
+        generation starts again on the longer context (each restart a new prefill, seed p.seed + restart)."""
+        ctx, n, part, t_gen = list(ids), 0, 0, time.perf_counter()
+        while True:
+            q = replace(p, max_new=min(p.max_new - n, max_len - 1 - len(ctx)),
+                        seed=None if p.seed is None else p.seed + part)
+            if q.max_new <= 0:
+                yield self._done("max" if n >= p.max_new else "length", n, t_gen)
+                return
+            gen, forced = backend.generate(ctx, q), None
             try:
                 for ev in gen:
                     if ev["type"] == "token":
+                        ctx.append(ev["id"])
+                        n += 1
                         delta = stream.push(ev["id"])
                         if delta:
                             yield {"type": "delta", "text": delta}
                         if stream.stopped:
-                            yield self._done("stop", len(stream.ids), t_gen)
+                            yield self._done("stop", n, t_gen)
                             return
-                    elif ev["type"] == "prefill":
+                        if p.calc and (result := calculate(self.tok.decode(stream.ids).rstrip())):
+                            forced = result
+                            break
+                    elif ev["type"] == "prefill" and part == 0:
                         t_gen = time.perf_counter()
                         yield ev
                     elif ev["type"] == "end":
                         tail = stream.flush()
                         if tail:
                             yield {"type": "delta", "text": tail}
-                        yield self._done(ev["reason"], ev["tokens"], t_gen, ev["ms"])
+                        yield self._done(ev["reason"], n, t_gen, ev["ms"] if part == 0 else None)
+                        return
             finally:
                 gen.close()
+            if forced is None:
+                return
+            text = " " + forced
+            yield {"type": "tool", "name": "calc", "result": forced, "text": text}
+            for t in self.tok.encode(text):
+                ctx.append(t)
+                n += 1
+                delta = stream.push(t)
+                if delta:
+                    yield {"type": "delta", "text": delta}
+            part += 1
 
     @staticmethod
     def _done(reason, n, t_gen, ms=None):
@@ -101,10 +187,17 @@ class Chat:
         return "".join(text), done, start
 
 
-def openai_request(body):
+def model_name(path):
+    """A model's name in the client: its run directory's name, or parent/file for a file."""
+    p = Path(path)
+    return p.name if (p.is_dir() or not p.suffix) and not p.name.startswith("step_") else f"{p.parent.name}/{p.name}"
+
+
+def openai_request(body, chat=None):
     """/v1/chat/completions -> an /api/generate request (system messages become the system text)."""
     msgs = body.get("messages", [])
-    return {"mode": "chat", "system": "\n".join(m["content"] for m in msgs if m.get("role") == "system"),
+    model = body.get("model") if chat is not None and body.get("model") in chat.openers else None
+    return {"mode": "chat", "model": model, "system": "\n".join(m["content"] for m in msgs if m.get("role") == "system"),
             "messages": [m for m in msgs if m.get("role") in ("user", "assistant")],
             "params": {"max_new": body.get("max_tokens") or body.get("max_completion_tokens"),
                        "temp": body.get("temperature"), "top_p": body.get("top_p"), "seed": body.get("seed"),
@@ -143,7 +236,8 @@ def make_handler(chat: Chat):
             self.wfile.flush()
 
         def do_GET(self):
-            path = self.path.split("?")[0]
+            path, _, query = self.path.partition("?")
+            q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
             if path in ("/", "/index.html"):
                 data = (STATIC / "index.html").read_bytes()
                 self.send_response(200)
@@ -152,10 +246,14 @@ def make_handler(chat: Chat):
                 self.end_headers()
                 self.wfile.write(data)
             elif path == "/api/info":
-                self._json(chat.info())
+                try:
+                    self._json(chat.info(unquote(q.get("model", "")) or None))
+                except Exception as e:                       # noqa: BLE001 - an unknown model, or one that failed to open
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 400)
             elif path == "/v1/models":
-                self._json({"object": "list", "data": [{"id": chat.info()["model"], "object": "model",
-                                                        "owned_by": "ternary"}]})
+                self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
+                                                       for m in chat.openers]})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -190,8 +288,8 @@ def make_handler(chat: Chat):
                 self._json({"error": str(e)}, 500)
 
         def _openai(self, body):
-            req = openai_request(body)
-            model, created = chat.info()["model"], int(time.time())
+            req = openai_request(body, chat)
+            model, created = req["model"] or chat.default, int(time.time())
             cid = "chatcmpl-" + secrets.token_hex(8)
             finish = {"stop": "stop", "max": "length", "length": "length"}
             if not body.get("stream"):

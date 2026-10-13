@@ -398,6 +398,40 @@ fn load(path: str) -> Net {
     return net_of([cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5]], w2("embed.weight"), w1("norm.weight"), layers)
 }
 
+# A hybrid trained in tern (examples/hybrid_train.tern train RUN): RUN/cfg.npy ([V, D, NL, H, F, KVQ, B, T]) and the
+# flat float32 parameters P in examples/hybrid_model.tern's order (the names above: q, k, v and x, y stacked)
+fn from_hybrid(hcfg: tensor[int64, 1], P: tensor[float32, 1]) -> Net {
+    let V = hcfg[0]
+    let D = hcfg[1]
+    let NL = hcfg[2]
+    let F = hcfg[4]
+    let kv_bits = 0
+    if hcfg[5] == 1 { kv_bits = 2 }
+    let ls = 2 * D + 4 * D * D + 2 * F * D + F * F * D
+    let total = V * D + NL * ls + D
+    if len(P) != total { panic(format("attn_model: {} parameters, the hybrid config has {}", len(P), total)) }
+    fn m(off, r, c) { return reshape(contiguous(P[off..off + r * c]), [r, c]) }
+    fn v(off, n) { return contiguous(P[off..off + n]) }
+    let layers = []
+    for l in 0..NL {
+        let q = V * D + l * ls + D
+        let x = q + 4 * D * D + D
+        push(layers, layer_of(v(q - D, D), v(q + 4 * D * D, D),
+                              [m(q, D, D), m(q + D * D, D, D), m(q + 2 * D * D, D, D), m(q + 3 * D * D, D, D),
+                               m(x, F, D), m(x + F * D, F, D), m(x + 2 * F * D, F * F, D)]))
+    }
+    return net_of([D, NL, hcfg[3], 1, F, kv_bits], m(0, V, D), v(V * D + NL * ls, D), layers)
+}
+
+# The hybrid of a tern run directory: RUN/params.npy (the end of training), else RUN/resume/params.npy (the latest
+# checkpoint of a run still training)
+fn load_run(run: str) -> Net {
+    let p = run + "/params.npy"
+    if -file_exists(p) { p = run + "/resume/params.npy" }
+    if -file_exists(p) { panic("attn_model: no " + run + "/params.npy or " + run + "/resume/params.npy") }
+    return from_hybrid(load_tensor(run + "/cfg.npy", "int64", 1), load_tensor(p, "float32", 1))
+}
+
 # A layer of its weights: the norm gains and ws = [q, k, v, o, w1, w2, w3] (MLP: gate, up, down; tri: x, y, C).
 # Any tensors of these shapes do, views too (examples/grpo.tern runs the model on views of the trainer's flat
 # parameters, so its updates show through).

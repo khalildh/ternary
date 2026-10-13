@@ -104,7 +104,7 @@ def test_adamw_steps_track_mlx(tmp_path, exe):
 @pytest.mark.skipif(not (ROOT / "data" / "train.bin").exists(), reason="needs data/train.bin")
 def test_checkpoint_resume(tmp_path, exe):
     opts = ["dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=1280", "ckpt_every=8",
-            "eval_tokens=128", f"data={ROOT / 'data'}"]
+            "eval_tokens=128", f"data={ROOT / 'data'}", "vocab=8192"]   # (vocab=: no tokenizer load)
     a, b = tmp_path / "a", tmp_path / "b"
     run_exe(exe, "train", a, *opts)
     run_exe(exe, "train", b, *opts, "stop=12")
