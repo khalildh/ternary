@@ -17,6 +17,8 @@ first use and kept open.
 """
 
 import json
+import re
+from dataclasses import replace
 import secrets
 import threading
 import time
@@ -31,7 +33,21 @@ from .prompts import build_prompt
 from .sampling import Params
 
 STATIC = Path(__file__).resolve().parent / "static"
-DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64}
+DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
+            "calc": False}
+EQUATION = re.compile(r"(\d+) ?([-+x×*/]) ?(\d+) ?=$")
+
+
+def calculate(text):
+    """The calculator: when a reply's text ends with "a op b =" (whole numbers; + - x × * /), the result as text
+    (division only when exact), else None."""
+    m = EQUATION.search(text)
+    if not m:
+        return None
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    if op == "/":
+        return str(a // b) if b and a % b == 0 else None
+    return str({"+": a + b, "-": a - b}.get(op, a * b))
 DEFAULTS_FILE = "chat_defaults.json"   # in a run directory: that model's own default settings (over DEFAULTS)
 
 
@@ -50,10 +66,12 @@ def params_of(d, vocab, defaults=DEFAULTS):
     """Settings from a request, clamped to sane ranges; a missing seed is drawn here so the reply can be repeated."""
     g = {**defaults, **{k: v for k, v in (d or {}).items() if v is not None}}
     seed = g.get("seed")
-    return Params(max_new=max(1, min(int(g["max_new"]), 4096)), temp=max(0.0, float(g["temp"])),
+    p = Params(max_new=max(1, min(int(g["max_new"]), 4096)), temp=max(0.0, float(g["temp"])),
                   top_k=max(0, min(int(g["top_k"]), vocab)), top_p=min(1.0, max(0.01, float(g["top_p"]))),
                   penalty=float(g["penalty"]), penalty_window=max(0, int(g["penalty_window"])),
                   seed=int(seed) if seed not in (None, "") else secrets.randbelow(1 << 31))
+    p.calc = bool(g.get("calc"))          # the calculator (Chat._generate); not a sampler setting
+    return p
 
 
 class Chat:
@@ -99,27 +117,56 @@ class Chat:
         yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed}
         stream = TextStream(self.tok.decode, stops, strip)
         with self.lock:
-            gen = backend.generate(ids, p)
-            t_gen = time.perf_counter()
+            yield from self._generate(backend, ids, p, stream, max_len)
+
+    def _generate(self, backend, ids, p, stream, max_len):
+        """Generation, with the calculator (p.calc): when the reply's text ends with an equation "a op b =", the
+        backend's generation stops, the result is written into the reply (a `tool` event, then its text) and
+        generation starts again on the longer context (each restart a new prefill, seed p.seed + restart)."""
+        ctx, n, part, t_gen = list(ids), 0, 0, time.perf_counter()
+        while True:
+            q = replace(p, max_new=min(p.max_new - n, max_len - 1 - len(ctx)),
+                        seed=None if p.seed is None else p.seed + part)
+            if q.max_new <= 0:
+                yield self._done("max" if n >= p.max_new else "length", n, t_gen)
+                return
+            gen, forced = backend.generate(ctx, q), None
             try:
                 for ev in gen:
                     if ev["type"] == "token":
+                        ctx.append(ev["id"])
+                        n += 1
                         delta = stream.push(ev["id"])
                         if delta:
                             yield {"type": "delta", "text": delta}
                         if stream.stopped:
-                            yield self._done("stop", len(stream.ids), t_gen)
+                            yield self._done("stop", n, t_gen)
                             return
-                    elif ev["type"] == "prefill":
+                        if p.calc and (result := calculate(self.tok.decode(stream.ids).rstrip())):
+                            forced = result
+                            break
+                    elif ev["type"] == "prefill" and part == 0:
                         t_gen = time.perf_counter()
                         yield ev
                     elif ev["type"] == "end":
                         tail = stream.flush()
                         if tail:
                             yield {"type": "delta", "text": tail}
-                        yield self._done(ev["reason"], ev["tokens"], t_gen, ev["ms"])
+                        yield self._done(ev["reason"], n, t_gen, ev["ms"] if part == 0 else None)
+                        return
             finally:
                 gen.close()
+            if forced is None:
+                return
+            text = " " + forced
+            yield {"type": "tool", "name": "calc", "result": forced, "text": text}
+            for t in self.tok.encode(text):
+                ctx.append(t)
+                n += 1
+                delta = stream.push(t)
+                if delta:
+                    yield {"type": "delta", "text": delta}
+            part += 1
 
     @staticmethod
     def _done(reason, n, t_gen, ms=None):
