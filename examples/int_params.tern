@@ -128,6 +128,20 @@ fn embed(st0: PState, E: tensor[int8, 2], e: tensor[int64, 1], G, lr, lrwd, nola
 fn embed16(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, lr, lrwd, nolag, gmul) -> (PState, tensor[int16, 2], tensor[int64, 1], int) {
     let l = min(floordiv(lr * 16777216, e), 2147483647)
     let (st, v, h) = update(st0, E, G, col(l), lrwd, nolag, gmul)
+    let (p16, e2, clips) = finish16(v, h, e)
+    return (st, p16, e2, clips)
+}
+
+# embed16 with momentum (the "srm" rule): hp = [lr, lrwd, nolag, gmul], M the rows' momentum (updated in place)
+fn embed16m(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, hp: list[int], M: tensor[int16, 2]) -> (PState, tensor[int16, 2], tensor[int64, 1], int) {
+    let l = min(floordiv(hp[0] * 16777216, e), 2147483647)
+    let (st, v, h) = update_m(st0, E, G, col(l), hp[1], hp[2], hp[3], M)
+    let (p16, e2, clips) = finish16(v, h, e)
+    return (st, p16, e2, clips)
+}
+
+# int16 rows from the new values v (Q16 LSBs) and hashes h: rounding, halving / doubling, the row scales
+fn finish16(v: tensor[int64, 2], h: tensor[int64, 2], e: tensor[int64, 1]) -> (tensor[int16, 2], tensor[int64, 1], int) {
     let vmax = tmax(abs(v))
     let up = cast(gt(vmax, 2130706432), "int64")                        # 32512 2^16
     let sh = col(up + 16)
@@ -143,5 +157,29 @@ fn embed16(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, lr, lrwd, n
     let e2 = rshr(e1 - down, down)
     if tmax(e2) >= 1099511627776 { panic("embedding row scale overflow") }
     if tmax(down) > 0 { p16 = cast(shl(cast(p16, "int64"), col(down)), "int16") }
-    return (st, p16, e2, clips)
+    return (p16, e2, clips)
+}
+
+# The "srm" rule (tern/intref_params.py): `update` with momentum on the normalized gradient z (Q16): M (int16, Q11)
+# becomes clamp(M + floor((clamp(rshr(z, 5)) - M + ((h >> 16) mod 8)) / 8), +-32767) in place (momentum 7/8,
+# stochastically rounded with 3 bits of the step's hash, independent of the value's rounding bits h mod 2^16), and
+# the step is floor(M L / 2^11) instead of floor(z L / 2^16)
+fn update_m(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul, M: tensor[int16, 2]) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
+    let g = cast(G, "int32")
+    if gmul != ONE { g = cast(rshr(cast(G, "int64") * gmul, 16), "int32") }
+    let m = floordiv(shl(tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128")), 8), shape(G)[1])
+    let st = PState { r2: st0.r2, c: st0.c, t: st0.t + 1, seeds: st0.seeds }
+    let first = st.t == 1
+    if first | (nolag == 1) { st = fold(st, m) }
+    let (k, s) = mult(st)
+    let sh = col(max(s, 1))
+    let half = col(shl(s * 0 + 1, max(s, 1) - 1))
+    let h = hashes(st, shape(P)[0], shape(P)[1])
+    let mn = clamp(cast(M, "int64") + floordiv(clamp(rshr(clamp(rshr(cast(g, "int64") * col(k) - half, sh), -2147483648,
+                                                                  2147483647), 5), -32767, 32767) - cast(M, "int64") +
+                                               floordiv(h, 65536) - floordiv(h, 524288) * 8, 8), -32767, 32767)
+    assign(M, cast(mn, "int16"))
+    let v = shl(cast(P, "int64"), 16) - floordiv(mn * L, 2048) - rshr(cast(P, "int64") * lrwd - 32768, 16)
+    if (-first) & (nolag == 0) { st = fold(st, m) }
+    return (st, v, h)
 }

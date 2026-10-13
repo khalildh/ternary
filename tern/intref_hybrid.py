@@ -15,8 +15,9 @@ Parameters (every trainable tensor uses the integer SR rule of tern/intref_param
                and a per-row scale e (Q32, < 2^29): real = P e / 2^40; the forward and backward products use
                the int8 copy W8 = rshr(P, 8) (|W8| <= 127, real = W8 e / 2^32)
     gains      attn_norm, mlp_norm, final norm: int32 Q16
-The rule: per-row normalizer (per tensor for gains) without lag, global gradient-norm clipping, decoupled
-weight decay lr / 10 on every tensor (MLX's AdamW applies weight decay 0.1 to all), stochastic rounding.
+The rule ("srm"): per-row normalizer (per tensor for gains) without lag, momentum 7/8 on the normalized gradient
+(int16 Q11 per parameter), global gradient-norm clipping, decoupled weight decay lr / 10 on every tensor (MLX's
+AdamW applies weight decay 0.1 to all), stochastic rounding; peak lr 2e-3.
 
 Forward (per layer l; formats in brackets):
     x0    = rshr(E8[tok] e[tok], 16)                                     [Q16 int32]
@@ -93,7 +94,7 @@ W_BITS = 22             # dW error quantizer: u shifted to 22 bits
 CLIP_F = 8              # clipping norm unit (sum loss, Q8), as tern/intref_trainstep.py
 CTR_STRIDE = 256
 SITES = ("qkv", "o", "xy", "C")
-LR = 4294967            # 1e-3 in Q32 (the float trainer's peak lr)
+LR = 8589935            # 2e-3 in Q32 (the rule's peak lr; the float trainer's AdamW peaks at 1e-3)
 WD_DIV = 10
 
 
@@ -454,15 +455,15 @@ def codes_bwd(dXY, c8, ac, p, n, cfg):
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
-    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1):
+    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm"):
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.table = rope_table(cfg.T, cfg.DH)
         self.st = {}
         for n, rows, cols in mat_names(cfg):
             assert par[n].shape == (rows, cols)
-            self.st[n] = PR.ParamState(par[n], self.rseed(n), "sr", e=par[n + ".e"], qmax=QMAX16, ebits=40)
+            self.st[n] = PR.ParamState(par[n], self.rseed(n), rule, e=par[n + ".e"], qmax=QMAX16, ebits=40)
         for n in gain_names(cfg):
-            self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), "sr", f=16)
+            self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
         self.t = 0
         self.last = {}
 
@@ -625,6 +626,8 @@ class Trainer:
             out[n + ".r2hi"] = np.array([r >> 62 for r in r2], I64)
             out[n + ".r2lo"] = np.array([r - ((r >> 62) << 62) for r in r2], I64)
             out[n + ".ct"] = np.array([st.norm.c, st.t], I64)
+            if st.rule == "srm":
+                out[n + ".m"] = st.m.reshape(-1).astype(I64)
         return out
 
 

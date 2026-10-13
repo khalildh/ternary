@@ -11,6 +11,9 @@ with one of two rules (phase2/train_intparams.py simulates both, plus the altern
 
     "sr"    stateless normalized SGD with stochastic rounding (the chosen rule: matches fp32
             AdamW at 1M tokens on the 100m preset with ~1 byte of state per parameter)
+    "srm"   "sr" with momentum: m = m + (z - m) / 8 on the normalized gradient z (int16 Q11, stochastic
+            rounding from 3 bits of the step's hash), the step lr m (the integer hybrid trainer's rule,
+            tern/intref_hybrid.py: momentum closes its gap to AdamW, docs/integer_hybrid.md)
     "lion"  2-trit momentum m (-4..4, one level = 1/eta_m of a normalized gradient), sign step
 
 The gradient G is any integer array (its unit does not matter: it is normalized). The normalizer
@@ -102,7 +105,7 @@ class ParamState:
     """
 
     def __init__(self, P, seed, rule="sr", f=None, e=None, qmax=127, ebits=F_E):
-        if rule not in ("lion", "sr"):
+        if rule not in ("lion", "sr", "srm"):
             raise ValueError(f"rule {rule!r}")
         self.P = np.array(P, dtype=np.int64)
         self.rule, self.seed = rule, seed & ((1 << 64) - 1)
@@ -121,7 +124,8 @@ class ParamState:
             if f is None or not 16 <= f <= 40:
                 raise ValueError("fixed point: 16 <= f <= 40")
             self.f = f
-        self.m = np.zeros(self.P.shape, np.int8)  # 2-trit momentum (unused by "sr")
+        # momentum: 2 trits (lion), int16 Q11 normalized-gradient units (srm); unused by "sr"
+        self.m = np.zeros(self.P.shape, np.int16 if rule == "srm" else np.int8)
         self.norm = Normalizer(self.P.shape[0] if self.kind == "embed" else 1)
         self.t = 0
         self.n_clip = self.n_up = self.n_down = 0
@@ -195,6 +199,11 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
         vm = b2 * m * ONE + (ONE - b2) * z
         m_new = np.clip((vm + ((h >> 17) << 17)) >> 32, -MLEV, MLEV)
         d = np.sign(c) * L
+    elif st.rule == "srm":  # momentum 7/8 on the normalized gradient, int16 Q11, stochastically rounded (3 bits)
+        zq = np.clip((z + 16) >> 5, -32767, 32767)
+        m = st.m.reshape(rows, -1).astype(np.int64)
+        m_new = np.clip(m + ((zq - m + ((h >> 16) & 7)) >> 3), -32767, 32767)
+        d = (m_new * L) >> 11
     else:
         m_new = None
         d = (z * L) >> 16
@@ -221,7 +230,7 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
     st.n_clip += int(clipped.sum())
     st.P = np.clip(Pn, -lim, lim).reshape(st.P.shape)
     if m_new is not None:
-        st.m = m_new.astype(np.int8).reshape(st.P.shape)
+        st.m = m_new.astype(st.m.dtype).reshape(st.P.shape)
     if st.t >= 2 and lag:
         st.norm.fold(msq)
     return int(clipped.sum())

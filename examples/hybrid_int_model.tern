@@ -7,8 +7,8 @@
 #
 # Parameters: matrices (E, per layer Wqkv, Wo, Wxy, C^T) as int16 masters P with Q32 row scales e and their
 # int8 copies W = rshr(P, 8) (what every product reads); gains Q16. All trained by the integer SR rule of
-# examples/int_params.tern (embed16 for the matrices: per-row normalizers; the gains: per tensor), with global
-# gradient-norm clipping and weight decay lr / 10.
+# examples/int_params.tern with momentum ("srm": embed16m for the matrices, per-row normalizers; update_m for the
+# gains, per tensor), with global gradient-norm clipping and weight decay lr / 10.
 #
 # Activations: N = B T token rows (row b T + t is token t of window b); residual stream int32 Q16; norm outputs
 # int8 with Q24 units; q, k^, v^ int32 Q12; attention probabilities Q15; codes int8 with Q32 units; the pair
@@ -25,7 +25,7 @@ let P_MAX = 16777215                     # code projections (Q16): +-(2^24 - 1)
 let EPS_CODE = 4295                      # l2norm's epsilon 1e-6 in Q32
 let QMAX16 = 32512                       # int16 master bound
 let E_MAX = 536870912                    # row scale bound 2^29
-let LR = 4294967                         # 1e-3 in Q32
+let LR = 8589935                         # 2e-3 in Q32 (the rule's peak lr)
 let MASKED = -2305843009213693952        # the score of a future position
 
 # saturation counters: [0] activation and gain gradients (satc), [1] forward clamps, [2] weight gradients
@@ -79,10 +79,12 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64") }
 
-# a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state and gradient G (Q20)
-type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: tensor[int32, 2], st: IP.PState }
-# a gain vector (Q16, one row), its rule state and gradient (Q24)
-type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState }
+# a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state, momentum M (int16 Q11) and gradient
+# G (Q20)
+type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: tensor[int32, 2], st: IP.PState,
+             M: tensor[int16, 2] }
+# a gain vector (Q16, one row), its rule state, momentum and gradient (Q24)
+type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor[int16, 2] }
 
 # matrices in the rule's order: E, then per layer qkv, o, xy, C^T; gains: per layer attn_norm, mlp_norm, then final
 fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
@@ -128,10 +130,11 @@ fn rseed(seed, k) { return seed + (1000 + k) * 4294967296 }
 
 fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
     return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
-                 st: IP.pstate(shape(P)[0], [seed]) }
+                 st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]) }
 }
 fn gain_of(g: tensor[int64, 1], seed) -> Gain {
-    return Gain { g: reshape(contiguous(g), [1, len(g)]), G: zeros("int64", [1, len(g)]), st: IP.pstate(1, [seed]) }
+    return Gain { g: reshape(contiguous(g), [1, len(g)]), G: zeros("int64", [1, len(g)]), st: IP.pstate(1, [seed]),
+                  M: zeros("int16", [1, len(g)]) }
 }
 
 # A float matrix (rows, cols) as the int16 master and the Q32 row scale (initialization only, in float64):
@@ -725,7 +728,7 @@ fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
     let clips = 0
     for i in 0..len(P.mats) {
         let m = P.mats[i]
-        let (st, p2, e2, cl) = IP.embed16(m.st, m.P, m.e, m.G, lr, lrwd, 1, gmul)
+        let (st, p2, e2, cl) = IP.embed16m(m.st, m.P, m.e, m.G, [lr, lrwd, 1, gmul], m.M)
         if tmax(e2) >= E_MAX { panic(format("matrix {}: a row scale reached 2^29 (|w| >= 16)", i)) }
         assign(m.P, p2)
         assign(m.e, e2)
@@ -735,7 +738,7 @@ fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
     }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
-        let (st, v, h) = IP.update(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd, 1, gmul)
+        let (st, v, h) = IP.update_m(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd, 1, gmul, g.M)
         let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
         clips = clips + tsum(tsum(gt(abs(pn), HI32)))
         assign(g.g, clamp(pn, -HI32, HI32))

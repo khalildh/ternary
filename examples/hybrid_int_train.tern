@@ -78,12 +78,14 @@ fn save_state(c: HM.Cfg, P: HM.Params, dir) {
         let p = dir + "/" + mat_name(c, i)
         save_tensor(p + ".npy", m.P)
         save_tensor(p + ".e.npy", m.e)
+        save_tensor(p + ".m.npy", m.M)
         save_rule(p, m.st)
     }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
         save_tensor(p + ".npy", contiguous(g.g[0]))
+        save_tensor(p + ".m.npy", g.M)
         save_rule(p, g.st)
     }
 }
@@ -93,11 +95,13 @@ fn load_state(c: HM.Cfg, dir, seed) -> HM.Params {
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0)
+        assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
         push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
     }
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
         let g = HM.gain_of(load_tensor(p + ".npy", "int64", 1), 0)
+        assign(g.M, load_tensor(p + ".m.npy", "int16", 2))
         push(gains, HM.gain_with(g, load_rule(p, HM.rseed(seed, gain_k(c, i)))))
     }
     return HM.params(mats, gains)
@@ -116,11 +120,11 @@ fn gain_k(c: HM.Cfg, i) {
 fn remove_state(c: HM.Cfg, dir) {
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        for suf in [".npy", ".e.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
+        for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
-        for suf in [".npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
+        for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     remove(dir + "/recent.npy")
     remove(dir + "/state.npy")
@@ -160,8 +164,8 @@ if mode == "steps" {
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
     let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
     for s in 0..S {
-        let tok = contiguous(toks[s % len(toks)])
-        let tgt = contiguous(tgts[s % len(tgts)])
+        let tok = contiguous(toks[s - len(toks) * fdiv(s, len(toks))])   # (s mod len: tern % is balanced)
+        let tgt = contiguous(tgts[s - len(tgts) * fdiv(s, len(tgts))])
         let lrs = fdiv(lr * HM.sched(s, total, warm), 65536)
         let r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs)
         let sc = HM.sat_counts(X)
