@@ -76,7 +76,8 @@ type Ctx = {
     DX: tensor[float32, 1], DX2: tensor[float32, 1], DHB: tensor[float32, 1], DQKV: tensor[float32, 1],
     DO: tensor[float32, 1], DP: tensor[float32, 1], DXY: tensor[float32, 1], DC: tensor[float32, 1],
     W: list[tensor[float32, 1]],             # scratch: split-K partials (grown on demand); [1]: column sums
-    NRM: tensor[float32, 1]                  # Σ G² for the clipping
+    NRM: tensor[float32, 1],                 # Σ G² for the clipping
+    ONE: tensor[float32, 1]                  # N ones: the weights of the mean loss
 }
 
 fn rope_table(T: int, DH: int) -> tensor[float32, 1] {
@@ -134,8 +135,16 @@ fn ctx(c: Cfg) -> Ctx {
         HF: fzeros(N * D), RF: fzeros(N), LOG: fzeros(N * c.V), LOSS: fzeros(N),
         DX: fzeros(N * D), DX2: fzeros(N * D), DHB: fzeros(N * D), DQKV: fzeros(N * 3 * D), DO: fzeros(N * D),
         DP: fzeros(c.B * c.H * c.T * c.T), DXY: fzeros(N * F * F), DC: fzeros(N * 2 * F),
-        W: [fzeros(16), fzeros(cdiv(N, 64) * D), fzeros(cdiv(layout(c).total, 4096))], NRM: fzeros(1)
+        W: [fzeros(16), fzeros(cdiv(N, 64) * D), fzeros(cdiv(layout(c).total, 4096))], NRM: fzeros(1),
+        ONE: fzeros(N) + 1.0
     }
+}
+
+# X for windows of T <= X.cfg.T tokens (the batch rows padded to a length, as in finetune_chat.py): the same buffers
+# (every kernel indexes them by N and T, so the first B T rows are used) and RoPE table (by position)
+fn with_T(X: Ctx, T: int) -> Ctx {
+    if T > X.cfg.T { panic(format("windows of {} tokens, the buffers hold {}", T, X.cfg.T)) }
+    return Ctx { cfg: Cfg { T: T, ..X.cfg }, N: X.cfg.B * T, ..X }
 }
 
 # ---------------------------------------------------------------- the matrix product
@@ -178,6 +187,14 @@ fn mm(X: Ctx, a: Mat, b: Mat, c: Mat, r: tensor[float32, 1], shp: list[int], alp
 # The forward pass of tokens tok (N, int64) with targets tgt: every activation kept in X, the logits' gradient of
 # the mean loss in X.LOG; returns the per-row losses (X.LOSS, read after the GPU work is done)
 fn forward(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int64, 1]) -> tensor[float32, 1] {
+    return forward_w(X, P, tok, tgt, X.ONE, 1.0 / float(X.N))
+}
+
+# forward for the weighted loss scale · Σ_n w[n] ce[n] (w: N float32 weights, any reals; scale chosen by the caller:
+# finetune_chat.py's masked loss is scale = 1 / max(Σ w, 1), w = 1 and scale = 1 / N the mean loss, bit for bit).
+# X.LOG gets that loss's gradient (backward is the same); returns the unweighted per-row losses ce (X.LOSS).
+fn forward_w(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int64, 1], w: tensor[float32, 1],
+             scale: float) -> tensor[float32, 1] {
     let c = X.cfg
     let L = X.lay
     let N = X.N
@@ -215,7 +232,7 @@ fn forward(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int
     }
     launch(K.norm_fwd, cdiv(N, 64), X.X[c.NL], P, X.HF, X.RF, N, D, L.norm)
     mm(X, mat(X.HF, 0, D, 1), mat(P, 0, 1, D), mat(X.LOG, 0, c.V, 1), X.LOG, [N, c.V, D, 1, 1, 0, 0], 1.0)
-    launch(K.xent, N, X.LOG, tgt, X.LOSS, c.V, 1.0 / float(N))
+    launch(K.xent, N, X.LOG, tgt, w, X.LOSS, c.V, scale)
     return X.LOSS
 }
 
@@ -241,7 +258,8 @@ fn norm_back(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], goff: int, t:
     launch(K.norm_bwd, cdiv(N, 64), x, P, r, dy, rr, dx, N, D, res, goff)
 }
 
-# The gradient of the mean loss (after forward) into G (every entry written)
+# The gradient of the loss (the mean loss after forward, the weighted one after forward_w) into G (every entry
+# written)
 fn backward(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[int64, 1]) {
     let c = X.cfg
     let L = X.lay
@@ -315,6 +333,31 @@ fn adamw(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], Mo: tensor[float3
            hp[5])
 }
 
+# phase0/optim.py's AdamW (finetune_chat.py): hp = [lr, b1, b2, eps, max_norm, t] with t the update's number from 1;
+# WD the weight decay per element (decay_of)
+fn adamw_bc(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], Mo: tensor[float32, 1], Vo: tensor[float32, 1],
+            WD: tensor[float32, 1], hp: list[float]) {
+    let n = len(P)
+    let parts = cdiv(n, 4096)
+    launch(K.sumsq_part, parts, G, X.W[2], n)
+    launch(K.sum_final, 1, X.W[2], X.NRM, parts)
+    launch(K.adamw_bc, cdiv(n, 256), P, G, Mo, Vo, X.NRM, WD, n, hp[0], hp[1], 1.0 - hp[1], hp[2], 1.0 - hp[2], hp[3],
+           hp[4], 1.0 - pow(hp[1], hp[5]), 1.0 - pow(hp[2], hp[5]))
+}
+
+# wd on every matrix, 0 on the norm gains (the parameters with one axis, which MLX's AdamW does not decay)
+fn decay_of(c: Cfg, wd: float) -> tensor[float32, 1] {
+    let L = layout(c)
+    let out = zeros("float32", [L.total]) + wd
+    let none = zeros("float32", [c.D])
+    for l in 0..c.NL {
+        assign(out[at(L, l, L.an)..at(L, l, L.an) + c.D], none)
+        assign(out[at(L, l, L.mn)..at(L, l, L.mn) + c.D], none)
+    }
+    assign(out[L.norm..L.norm + c.D], none)
+    return out
+}
+
 # ---------------------------------------------------------------- initialization
 
 # train_memory.py's initialization, in tern (the same distributions, not MLX's random numbers; triadic/hybrid_ref.py
@@ -372,4 +415,12 @@ fn lr_at(s: int, lr: float, warmup: int, steps: int) -> float {
     let k = min(s - warmup, ds)
     let decay = 0.5 * (1.0 + cos(3.141592653589793 / float(ds) * float(k)))
     return lr * 0.1 + decay * (lr - lr * 0.1)
+}
+
+# phase0/optim.py's cosine (finetune_chat.py's schedule): (s + 1) / warmup of lr during the warmup, then cosine from lr
+# to lr / 10 over the rest; s = the number of updates before this one
+fn lr_cos(s: int, lr: float, warmup: int, steps: int) -> float {
+    if s < warmup { return lr * (float(s + 1) / float(warmup)) }
+    let f = min(float(s - warmup) / float(max(1, steps - warmup)), 1.0)
+    return lr * (0.1 + 0.9 * (0.5 * (1.0 + cos(3.141592653589793 * f))))
 }

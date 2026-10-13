@@ -70,6 +70,33 @@ uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
   model with its AdamW (lr / 3, `--seq-len` at most the run's) and writes `runs/<run>-chat/` (`model.safetensors`,
   `args.json`), which the `mlx` backend serves.
 
+### Fine-tuning in tern
+
+The hybrid of a train_memory.py run (attention with ternary K / V + triadic FFNs) fine-tunes in tern with the same
+loss, optimizer and schedule (`examples/hybrid_train.tern sft`; triadic/README.md section 52). `finetune_chat.py
+--dump-batches DIR` writes the start (`cfg.npy`, `params.npy`: the run's weights in tern's flat layout, `hp.npy`: lr,
+warmup, steps) and every step's batch (`batches/{x,y,w}_NNNNN.npy`: tokens, targets, loss weights of the padded rows),
+so both trainers see the same data; `--dump-only` writes them without training in MLX (the rows depend only on
+`--seed`):
+
+```sh
+uv run python -m phase0.finetune_chat --checkpoint runs/hybrid-d384-10m \
+    --data data/chat/stepwise.jsonl:0.6 data/chat/everyday.train_sft.jsonl:0.4 --steps 3000 \
+    --dump-batches runs/tern-sft-d384 --dump-only                   # ~80 kB per step at 16 x 256
+uv run python -m tern.compiler examples/hybrid_train.tern
+./examples/hybrid_train sft runs/tern-sft-d384 runs/tern-sft-d384/tern every=500   # OUT/params.npy, losses.npy
+uv run python -m triadic.hybrid_ref export runs/tern-sft-d384/tern/params.npy runs/tern-sft-d384 \
+    runs/hybrid-d384-10m runs/tern-sft-d384-chat                                       # model.safetensors, args.json
+uv run python -m chat --model runs/tern-sft-d384-chat
+```
+
+Without `--dump-only` MLX trains too and also writes its per-step losses (`DIR/mlx_losses.npy`) and step times
+(`mlx_ns.npy`). Over 40 steps of the mix above tern's losses follow MLX's within MLX's own compiled-vs-uncompiled
+noise (at most 7.5e-3, step 1 to 5e-8); tern runs at about half MLX's speed (19k vs 39k tokens/s at d384). The
+weights are general (`forward_w`: any real per-token weights, the normalizer given by the caller), so the same
+trainer can take advantages for policy-gradient fine-tuning. Not in tern yet: the validation loss and sample replies
+(evaluate the exported run with the MLX tools).
+
 ### Step-by-step answers
 
 `phase0/stepwise.py` generates small word problems in TinyStories words whose replies show their work and end with
@@ -106,7 +133,7 @@ talk got worse: at this size the dialogue share doesn't teach turn-taking in 300
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
 (children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
 pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
-this way yet. That needs a loss mask in the tern trainer.
+this way yet. That needs a loss mask in the integer trainer (the float hybrid trainer has one: "Fine-tuning in tern").
 
 ## Sampling
 

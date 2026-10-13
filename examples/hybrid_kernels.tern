@@ -485,8 +485,10 @@ gpu kernel codes_bwd(PXY: buf[float32], NS: buf[float32], DC: buf[float32], N: u
 # ---------------------------------------------------------------- the head: cross-entropy and its gradient
 
 # Per row n of the logits L (N x V), one threadgroup: the loss logsumexp - L[tgt] into LOSS[n] and, in place, the
-# gradient of the mean loss (softmax - onehot) · inv_n.
-gpu kernel xent(L: buf[float32], tgt: buf[int64], LOSS: buf[float32], V: uint32, inv_n: float32) group 256 {
+# gradient of the weighted loss scale · Σ_n W[n] LOSS[n]: (softmax - onehot) · (W[n] · scale). W = 1, scale = 1 / N
+# is the mean loss (1 · scale is scale exactly); weights may be any reals (loss masks, advantages).
+gpu kernel xent(L: buf[float32], tgt: buf[int64], W: buf[float32], LOSS: buf[float32], V: uint32,
+                scale: float32) group 256 {
     let red = shared("float32", 256)
     let ly_s = shared("float32", 1)
     let n = group_id()
@@ -510,12 +512,13 @@ gpu kernel xent(L: buf[float32], tgt: buf[int64], LOSS: buf[float32], V: uint32,
     let tot = tg_sum(red, s)
     if t == 0 { LOSS[n] = mx + flog(tot) - ly_s[0] }
     let inv = 1.0 / tot
+    let wn = W[n] * scale
     j = t
     while j < V {
         let p = fexp(L[b + uint64(j)] - mx) * inv
         let g = p
         if j == y { g = p - 1.0 }
-        L[b + uint64(j)] = g * inv_n
+        L[b + uint64(j)] = g * wn
         j = j + 256
     }
 }
@@ -570,4 +573,24 @@ gpu kernel adamw(Pm: buf[float32], G: buf[float32], Mm: buf[float32], Vm: buf[fl
     Mm[i] = m
     Vm[i] = v
     Pm[i] = p - lr * m / (sqrt(v) + eps)
+}
+
+# phase0/optim.py's AdamW (finetune_chat.py's optimizer: bias-corrected, weight decay per element) after
+# clip_grad_norm(max_norm): g = G · min(max_norm / (|G| + 1e-6), 1), m = b1 m + (1 - b1) g, v = b2 v + (1 - b2) g²,
+# p = p (1 - lr WD[i]) - lr (m / bc1) / (sqrt(v / bc2) + eps) with bc1 = 1 - b1^t, bc2 = 1 - b2^t (t = this update's
+# number, from 1). WD: the decay per element (wd on matrices, 0 on the norm gains: MLX decays only ndim >= 2).
+gpu kernel adamw_bc(Pm: buf[float32], G: buf[float32], Mm: buf[float32], Vm: buf[float32], NRM: buf[float32],
+                    WD: buf[float32], n: uint32, lr: float32, b1: float32, omb1: float32, b2: float32, omb2: float32,
+                    eps: float32, max_norm: float32, bc1: float32, bc2: float32) group 256 {
+    let i = global_id()
+    if i >= n { return }
+    let tn = sqrt(NRM[0])
+    let c = min(max_norm / (tn + 0.000001), 1.0)
+    let g = G[i] * c
+    let m = b1 * Mm[i] + omb1 * g
+    let v = b2 * Vm[i] + omb2 * (g * g)
+    Mm[i] = m
+    Vm[i] = v
+    let p = Pm[i] * (1.0 - lr * WD[i])
+    Pm[i] = p - lr * (m / bc1) / (sqrt(v / bc2) + eps)
 }
