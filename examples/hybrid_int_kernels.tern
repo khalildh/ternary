@@ -252,6 +252,154 @@ gpu kernel imm(A: buf[int8], B: buf[int8], C: buf[int32], R: buf[int32], RA: buf
     add_cnt(SAT, select(mode == 2, uint32(0), uint32(1)), nsat)
 }
 
+# the tile elements of slice k0 into registers (examples: imm2)
+gpu fn imm_ld(A: buf[int8], B: buf[int8], ra: local[int32], rb: local[int32], k0: uint32, m0: uint32, n0: uint32,
+              M: uint32, N: uint32, K: uint32, Kb: uint32, kp: uint32, aoff: uint32, sam: uint32, sak: uint32,
+              boff: uint32, sbk: uint32, sbn: uint32, am0: uint32, ak0: uint32, amq: uint32, akq: uint32,
+              bk0: uint32, bn0: uint32, bkq: uint32, bnq: uint32) {
+    for q in uint32(0)..16 {
+        let mm = am0 + q * amq
+        let kk = ak0 + q * akq
+        let v = int32(0)
+        if m0 + mm < M & k0 + kk < K { v = int32(A[aoff + (m0 + mm) * sam + (k0 + kk) * sak]) }
+        ra[q] = v
+        let k = k0 + bk0 + q * bkq
+        let nn = bn0 + q * bnq
+        let kb = k
+        if kp > 0 & k >= kp { kb = k - kp }
+        let w = int32(0)
+        if n0 + nn < N & k < K & kb < Kb { w = int32(B[boff + kb * sbk + (n0 + nn) * sbn]) }
+        rb[q] = w
+    }
+}
+
+gpu kernel imm2(A: buf[int8], B: buf[int8], C: buf[int32], R: buf[int32], RA: buf[int64], CE: buf[int64],
+               RK: buf[int64], SAT: buf[atomic_uint32],
+               M: uint32, N: uint32, K: uint32, Kb: uint32, kp: uint32, mode: uint32, beta: uint32, splits: uint32,
+               kc: uint32, s1: int64, s2: int64, lim: int64,
+               aoff: uint32, sam: uint32, sak: uint32, boff: uint32, sbk: uint32, sbn: uint32,
+               coff: uint32, scm: uint32, scn: uint32, csp: uint32) group 128 {
+    let As = shared("float16", 2560)
+    let Bs = shared("float16", 2560)
+    let cs = mats("float32", 16)
+    let am = mats("float16", 4)
+    let bm = mats("float16", 4)
+    let acc = local("int32", 32)
+    let t = local_index()
+    let sg = simd_id()
+    let m0 = group_id(1) * 64
+    let n0 = group_id(0) * 64
+    let sm = floordiv(sg, 2) * 32
+    let sn = floormod(sg, 2) * 32
+    let sp = group_id(2)
+    let slices = floordiv(K + 31, 32)
+    let s0 = sp * kc
+    let s1e = min(slices, s0 + kc)
+    let akf = sak == 1
+    let bnf = sbn == 1
+    # this thread's tile elements: A (m, k) = (am0 + q amq, ak0 + q akq), B (k, n) = (bk0 + q bkq, bn0 + q bnq), q < 16;
+    # in threadgroup memory as As[m 40 + k] (A k-contiguous) or As[k 72 + m], Bs[k 72 + n] (B n-contiguous) or
+    # Bs[n 40 + k]: every store and every 8 x 8 load without bank conflicts
+    let am0 = select(akf, floordiv(t, 32), floormod(t, 64))
+    let ak0 = select(akf, floormod(t, 32), floordiv(t, 64))
+    let amq = select(akf, uint32(4), uint32(0))
+    let akq = select(akf, uint32(0), uint32(2))
+    let bk0 = select(bnf, floordiv(t, 64), floormod(t, 32))
+    let bn0 = select(bnf, floormod(t, 64), floordiv(t, 32))
+    let bkq = select(bnf, uint32(2), uint32(0))
+    let bnq = select(bnf, uint32(0), uint32(4))
+    let ra = local("int32", 16)
+    let rb = local("int32", 16)
+    let run: uint32 = 0
+    for s in s0..s1e {
+        let k0 = s * 32
+        if s == s0 {
+            imm_ld(A, B, ra, rb, k0, m0, n0, M, N, K, Kb, kp, aoff, sam, sak, boff, sbk, sbn, am0, ak0, amq, akq, bk0, bn0, bkq, bnq)
+        }
+        for q in uint32(0)..16 {
+            As[select(akf, (am0 + q * amq) * 40 + ak0 + q * akq, (ak0 + q * akq) * 72 + am0 + q * amq)] = float16(ra[q])
+            Bs[select(bnf, (bk0 + q * bkq) * 72 + bn0 + q * bnq, (bn0 + q * bnq) * 40 + bk0 + q * bkq)] = float16(rb[q])
+        }
+        barrier()
+        if s + 1 < s1e {
+            imm_ld(A, B, ra, rb, k0 + 32, m0, n0, M, N, K, Kb, kp, aoff, sam, sak, boff, sbk, sbn, am0, ak0, amq, akq, bk0, bn0, bkq, bnq)
+        }
+        for k8 in uint32(0)..4 {
+            if akf {
+                for i in uint32(0)..4 { am[i] = mat_load(As, (sm + 8 * i) * 40 + 8 * k8, 40) }
+            } else {
+                for i in uint32(0)..4 { am[i] = mat_load_t(As, 8 * k8 * 72 + sm + 8 * i, 72) }
+            }
+            if bnf {
+                for j in uint32(0)..4 { bm[j] = mat_load(Bs, 8 * k8 * 72 + sn + 8 * j, 72) }
+            } else {
+                for j in uint32(0)..4 { bm[j] = mat_load_t(Bs, (sn + 8 * j) * 40 + 8 * k8, 40) }
+            }
+            for i in uint32(0)..4 {
+                for j in uint32(0)..4 { cs[4 * i + j] = mat_mma(am[i], bm[j], cs[4 * i + j]) }
+            }
+        }
+        barrier()
+        run = run + 1
+        if run == 32 | s + 1 == s1e {
+            run = 0
+            for b in uint32(0)..16 {
+                acc[2 * b] = acc[2 * b] + int32(mat_elem(cs[b], 0))
+                acc[2 * b + 1] = acc[2 * b + 1] + int32(mat_elem(cs[b], 1))
+                cs[b] = mat_zeros()
+            }
+        }
+    }
+    let nsat: uint32 = 0
+    for i in uint32(0)..4 {
+        let m = m0 + sm + 8 * i + mat_row()
+        for j in uint32(0)..4 {
+            for e in uint32(0)..2 {
+                let n = n0 + sn + 8 * j + mat_col() + e
+                if m < M & n < N {
+                    let ci = coff + m * scm + n * scn
+                    let a = int64(acc[(4 * i + j) * 2 + e])
+                    if mode == 0 {
+                        C[ci + sp * csp] = int32(a)
+                    } else if mode == 1 {
+                        let y = rshr(a * rshr(RA[m] * CE[n], s1), s2)
+                        nsat = nsat + clampn(y, lim)
+                        y = clamp(y, 0 - lim, lim)
+                        if beta == 1 {
+                            y = int64(R[ci]) + y
+                            nsat = nsat + clampn(y, 2147483647)
+                            y = clamp(y, -2147483647, 2147483647)
+                        }
+                        C[ci] = int32(y)
+                    } else {
+                        let y = rshr(a * RA[m], 40 - RK[m])
+                        nsat = nsat + clampn(y, 2147483647)
+                        C[ci] = int32(clamp(y, -2147483647, 2147483647))
+                    }
+                }
+            }
+        }
+    }
+    add_cnt(SAT, select(mode == 2, uint32(0), uint32(1)), nsat)
+}
+
+type Gop = { A: tensor[int8, 1], B: tensor[int8, 1], C: tensor[int32, 1], R: tensor[int32, 1], RA: tensor[int64, 1],
+             CE: tensor[int64, 1], RK: tensor[int64, 1], SAT: tensor[int32, 1] }
+fn gop(A: tensor[int8, 1], B: tensor[int8, 1], C: tensor[int32, 1], R: tensor[int32, 1], RA: tensor[int64, 1],
+       CE: tensor[int64, 1], RK: tensor[int64, 1], SAT: tensor[int32, 1]) -> Gop {
+    return Gop { A: A, B: B, C: C, R: R, RA: RA, CE: CE, RK: RK, SAT: SAT }
+}
+fn gemm2(o: Gop, d: list[int]) {
+    launch(imm2, [cdivh(d[1], 64), cdivh(d[0], 64), d[10]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, o.SAT,
+           d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[10], d[11], d[7], d[8], d[9],
+           d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20], d[21])
+}
+fn cdivh(a, b) {                       # ceil(a / b), a >= 0, b > 0 (tern's / rounds to nearest)
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+
 # the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
 # x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
 gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32], N: uint32,
