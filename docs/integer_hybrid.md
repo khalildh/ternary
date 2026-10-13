@@ -180,6 +180,7 @@ valid tokens (triadic/README.md section 53 has the curves):
 | d192, 10M tokens | **2.297** | 2.293 | 2.297 |
 | d384 (F 56), 10M tokens | **2.200** | 2.226 | 2.227 |
 
-Speed (M4 Pro, idle GPU): 39k tokens/s at d192, 16k at d384 (float tern: 60k / 23.5k; MLX 115-121k / 56k).
+Speed (M4 Pro, idle GPU): 68k tokens/s at d192, 33k at d384 (39k / 20k before the GEMMs read halves from device memory
+and the attention, quantizer and norm kernels were rewritten; float tern: 60k / 23.5k; MLX 115-121k / 56k).
 Checkpoints: `runs/hybrid-int-d192-2m`, `runs/hybrid-int-d192-10m`, `runs/hybrid-int-d384-10m` (`step_NNNNN/` every
 10% and at the end, `resume_NNNNN/` + `resume.npy`); ablations `runs/hybrid-int-exp-*`.
