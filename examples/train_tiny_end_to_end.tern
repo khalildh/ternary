@@ -10,6 +10,8 @@
 # Arguments (key=value, all optional):
 #   out=build/e2e          output directory (must exist): valid.bin, train.bin, init.npz,
 #                          model_out.npz, state_out.npy
+#   corpus=NAME            train on a prepared corpus instead (data/NAME/: tokenizer.json, train.bin, valid.bin;
+#                          phase0/web_data.py, docs/web_data.md); then nothing is tokenized
 #   tokenizer=data/tokenizer.json   train_txt=data/TinyStoriesV2-GPT4-train.txt
 #   valid_txt=data/TinyStoriesV2-GPT4-valid.txt
 #   train_bytes=67108864   how much of the training text to tokenize (0: all of it, ~35 s)
@@ -20,6 +22,7 @@
 #   lr=6442451 (integer SR step, Q32) err_dw=0 nolag=1 clip=1 scale_group=1 scale_min=1 (HP defaults)
 
 import bpe
+import corpus as C
 import tinystories
 import int_init
 import int_tensor_trainer
@@ -53,11 +56,20 @@ let seed = iopt("seed", 0)
 
 # ------------------------------------------------------------------ 1. tokenize
 let t0 = clock_ns()
-let tok = expect(bpe.load(opt("tokenizer", "data/tokenizer.json")), "cannot load the tokenizer")
+# corpus=NAME: a prepared corpus (examples/corpus.tern: its tokenizer and token files, nothing to tokenize)
+let cdir = ""
+if opt("corpus", "") != "" { cdir = C.check(C.dir(opt("corpus", ""))) }
+let tpath = opt("tokenizer", "data/tokenizer.json")
+if cdir != "" { tpath = cdir + "/tokenizer.json" }
+let tok = expect(bpe.load(tpath), "cannot load the tokenizer")
 let vocab = bpe.vocab_size(tok)
 let train_bin = out + "/train.bin"
 let valid_bin = out + "/valid.bin"
-if iopt("retokenize", 0) == 1 | file_exists(train_bin) == false | file_exists(valid_bin) == false {
+if cdir != "" {
+    train_bin = cdir + "/train.bin"
+    valid_bin = cdir + "/valid.bin"
+    print(format("corpus {}: {} train tokens, {} valid", cdir, u16_len(train_bin), u16_len(valid_bin)))
+} else if iopt("retokenize", 0) == 1 | file_exists(train_bin) == false | file_exists(valid_bin) == false {
     let workers = iopt("workers", 8)
     let (nv, bv) = tinystories.encode_file(tok, opt("valid_txt", "data/TinyStoriesV2-GPT4-valid.txt"), valid_bin, workers, 0)
     let (nt, bt) = tinystories.encode_file(tok, opt("train_txt", "data/TinyStoriesV2-GPT4-train.txt"), train_bin, workers, iopt("train_bytes", 67108864))

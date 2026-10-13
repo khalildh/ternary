@@ -6,7 +6,8 @@
 #   hybrid_train wgrad DIR                the same for the weighted loss Σ w ce / max(Σ w, 1) with weights DIR/w.npy
 #   hybrid_train sft DIR OUT [S] [every=K]   fine-tune (finetune_chat.py's loss and AdamW) on the batches of DIR:
 #                                         OUT/params.npy, OUT/losses.npy (see "fine-tuning" below)
-#   hybrid_train train RUN [key=value ...]   train with checkpoints (see "training with checkpoints")
+#   hybrid_train train RUN [key=value ...]   train with checkpoints on a corpus (corpus=NAME; see "training with
+#                                         checkpoints")
 
 import hybrid_model as HM
 import corpus as C
@@ -176,8 +177,14 @@ fn pad5(n) {
 # Train into RUN (runs/NAME): checkpoints RUN/step_NNNNN/params.npy (kept), RUN/resume/ (the latest parameters, AdamW
 # moments and state, overwritten), RUN/params.npy at the end, RUN/log.txt (train / val lines). A run that finds
 # RUN/resume/state.npy continues from it (resume=0 starts over), with the same results as without the stop.
+# The data: corpus=NAME (examples/corpus.tern; default $TERN_CORPUS, else tinystories) or data=DIR; the vocabulary
+# defaults to the corpus tokenizer's. RUN/data.txt and RUN/tokenizer.json record them (examples/chat_attn.tern RUN).
 fn train(run) {
     let resume = opt("resume", "1") == "1"
+    let parts = split(run, "/")
+    for i in 1..len(parts) {      # the parent directories (runs/)
+        if parts[i - 1] != "" { mkdir(join(slice(parts, 0, i), "/"), 493) }
+    }
     mkdir(run, 493)
     mkdir(run + "/resume", 493)
     let have = resume & file_exists(run + "/resume/state.npy")
@@ -201,7 +208,7 @@ fn train(run) {
         save_tensor(run + "/cfg.npy", tensor([cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T], "int64"))
     }
     if cfg.V < vocab { panic(format("the model has {} tokens, the tokenizer of {} {}", cfg.V, data, vocab)) }
-    # the run keeps its corpus and tokenizer (examples/chat_hybrid.tern and the chat harness read them)
+    # the run keeps its corpus and tokenizer (examples/chat_attn.tern and the chat harness read them)
     write_file(run + "/data.txt", data + "\n")
     write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json"))
     let B = cfg.B
@@ -272,7 +279,7 @@ fn train(run) {
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows
     fn evaluate() -> float {
-        let nb = max(1, fdiv(eval_tokens, N))
+        let nb = max(1, min(fdiv(eval_tokens, N), fdiv(u16_len(valid_path) - 1, N)))   # (a small valid.bin: all of it)
         let tot = 0.0
         for b in 0..nb {
             let st = []

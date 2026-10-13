@@ -20,8 +20,11 @@ let N = A.load_run(run)
 let lg = cast(A.forward(N, tok), "float64")
 let tot = 0.0
 for t in 0..T {
-    let row = lg[t]
-    let m = tmax(row)
-    tot = tot + m + log(tsum(exp(row - m))) - row[ids[t + 1]]
+    let row = to_floats(lg[t])
+    let m = row[0]
+    for x in row { m = max(m, x) }
+    let s = 0.0
+    for x in row { s = s + exp(x - m) }
+    tot = tot + m + log(s) - row[ids[t + 1]]
 }
 print("attn_model", tot / float(T))

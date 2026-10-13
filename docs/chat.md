@@ -9,7 +9,11 @@ hybrid with ternary keys and values and triadic FFNs: a run directory), which te
 uv run python -m chat --model data/int_train/model.npz        # then open http://127.0.0.1:8000
 uv run python -m chat --model m.npz --backend ref --port 8001  # --tokenizer (default data/tokenizer.json), --host
 uv run python -m chat --model runs/hybrid-d384-10m-chat-steps  # a train_memory.py run, in tern
+uv run python -m chat --model runs/tern-web                     # a run trained in tern (examples/hybrid_train.tern)
 ```
+
+The tokenizer defaults to the run's: a tern run's copy (`RUN/tokenizer.json`), a Python run's corpus (`args.json` /
+`config.json` `"corpus"`, docs/web_data.md), else `data/tokenizer.json`.
 
 **Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
 your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
@@ -20,7 +24,7 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 | file | role |
 |---|---|
 | `examples/chat_int.tern` | generation in tern with the integer model: reads prompt token ids, samples, prints a line per token |
-| `examples/chat_attn.tern` | the same for a `train_memory.py` attention run (its export), on the GPU |
+| `examples/chat_attn.tern` | the same for a `train_memory.py` attention run (its export) or a run trained in tern, on the GPU; `--text` for a text prompt from the command line |
 | `examples/chat_gen.tern` | the two programs' options, sampler and generation loop (the protocol in its header) |
 | `examples/int_decode.tern` | the decoder with a KV cache as a module (`D.new`, `D.step`, `D.reset`); `modelbench_int.tern` uses it too |
 | `examples/attn_model.tern` | the attention models' GPU forward with a KV cache (`A.load`, `A.forward`, `A.step`) |
@@ -39,12 +43,16 @@ Backends (`--backend`):
   `build/chat_attn_models/` (`triadic/export_attn.py`; a new export when the weights file changes). The prompt goes
   through `examples/attn_model.tern`'s GPU kernels at once, then one token at a time against the KV cache
   (`TERN_DEVICE=auto`: each forward pass's launches share command buffers). The context is the run's `seq_len`.
+  A run of `examples/hybrid_train.tern` (`cfg.npy` and the flat parameters, no `args.json`) needs no export:
+  `attn_model.tern`'s `load_run` reads `RUN/params.npy` (or the latest checkpoint, `RUN/resume/params.npy`) as
+  views of the flat tensor; the context is the training window `T`. Its logits give the trainer's loss to float32
+  rounding (`tests/test_tern_train.py`; on a FineWeb-Edu run, 6.217409048 vs 6.217409153 on a 256-token window).
 - `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token, and
   for a run directory simulates the GPU kernels), but it runs anywhere.
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
 - `mlx`: a run directory in MLX, the reference for `chat_attn.tern`, with the same sampler. No KV cache: each token
   re-runs the context (at most the run's `seq_len`).
-- `auto` (default): `compiled` on ARM64 macOS, else `ref` (`mlx` for a directory).
+- `auto` (default): `compiled` on ARM64 macOS, else `ref` (`mlx` for a directory; a tern run has no MLX model).
 
 For a run, `chat_attn.tern` and `mlx` both round the float32 logits to 1/65536 for the sampler; their logits agree to
 1e-4 (`tests/test_attn_model.py`), so they draw the same tokens for the same seed unless a draw lands within that of

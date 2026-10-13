@@ -20,6 +20,8 @@
 # Sampling works on the Q16 integer logits, so it is exact up to exp: chat/sampling.py is the same sampler in
 # Python, and tests/test_chat.py checks that both draw the same tokens.
 
+import bpe
+
 type Options = {
     prompt: list[int], max_new: int, temp: float, top_k: int, top_p: float, pen_q: int,
     pen_window: int, stop: list[int]
@@ -146,12 +148,31 @@ fn sample(S: Sampler, logits: ints, ctx: list[int]) -> int {
 # step(token): the logits (V Q16 ints) after feeding token; prefill(tokens): the logits after feeding them all (a
 # model may take them together; the default feeds them one by one with step).
 fn generate_with(o: Options, L: int, step: fn(int) -> ints, prefill: fn(list[int]) -> ints) {
+    let (n, reason, ms) = _loop(o, o.prompt, L, step, prefill, true)
+    print(format("end {} {} {}", reason, n, ms))
+}
+
+# The same for a text prompt (encoded with tok after <|endoftext|>, the start of a document): prints the prompt and
+# its continuation as text, then [tokens, reason, ms]
+fn generate_text(o: Options, L: int, step: fn(int) -> ints, prefill: fn(list[int]) -> ints, tok: bpe.Tokenizer,
+                 text: str) {
+    let out = []
+    let (n, reason, ms) = _loop(Options { prompt: concat([0], bpe.encode(tok, text)), ..o }, out, L, step, prefill,
+                                false)
+    print(text + bpe.decode(tok, out))
+    print(format("[{} tokens, {}, {} ms]", n, reason, ms))
+}
+
+# feeds o.prompt and samples; lines: print the prefill and t lines, else push the tokens to out (the prompt list
+# when lines). Returns (generated tokens, reason, ms)
+fn _loop(o: Options, out: list[int], L: int, step: fn(int) -> ints, prefill: fn(list[int]) -> ints,
+         lines: logic) -> (int, str, int) {
     let ctx = []
     for j in max(0, len(o.prompt) - (L - 1))..len(o.prompt) { push(ctx, o.prompt[j]) }
     let t0 = clock_ns()
     let logits = prefill(ctx)
     let S = sampler(o, len(logits))
-    print(format("prefill {} {}", len(ctx), (clock_ns() - t0) / 1000000))
+    if lines { print(format("prefill {} {}", len(ctx), (clock_ns() - t0) / 1000000)) }
     let t1 = clock_ns()
     let n = 0
     let reason = "max"
@@ -161,7 +182,11 @@ fn generate_with(o: Options, L: int, step: fn(int) -> ints, prefill: fn(list[int
             reason = "stop"
             break
         }
-        print(format("t {}", tok))
+        if lines {
+            print(format("t {}", tok))
+        } else {
+            push(out, tok)
+        }
         n = n + 1
         push(ctx, tok)
         if len(ctx) >= L {
@@ -170,7 +195,7 @@ fn generate_with(o: Options, L: int, step: fn(int) -> ints, prefill: fn(list[int
         }
         if n < o.max_new { logits = step(tok) }
     }
-    print(format("end {} {} {}", reason, n, (clock_ns() - t1) / 1000000))
+    return (n, reason, (clock_ns() - t1) / 1000000)
 }
 
 fn generate(o: Options, L: int, step: fn(int) -> ints) {

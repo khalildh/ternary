@@ -8,6 +8,10 @@
 #   TERN_DEVICE=auto ./build/chat_attn DIR/model.npz --max-len 256 --prompt 1,45,302 --max-new 64 --seed 7
 #   ./build/chat_attn DIR/model.npz --max-len 256 --info
 #   ./build/chat_attn runs/<name> --prompt 0,45,302           # a run of examples/hybrid_train.tern (attn_model load_run)
+#   ./build/chat_attn runs/<name> --text "The history of" --max-new 60 --seed 1   # text in and out
+#
+# --text STR: the prompt as text, encoded with --tokenizer (default: RUN/tokenizer.json, which hybrid_train.tern
+# keeps in a run), printed with its continuation (chat_gen.tern generate_text).
 #
 # --max-len (256): the context, the run's training seq_len (RoPE is not checked beyond it). Options, the sampler
 # and the output lines (prefill, t, end): examples/chat_gen.tern, shared with examples/chat_int.tern; the sampler
@@ -17,6 +21,7 @@
 
 import attn_model as A
 import chat_gen as G
+import bpe
 
 let argv = args()
 if len(argv) < 1 {
@@ -56,4 +61,10 @@ fn prefill(toks: list[int]) -> ints {
     return q16(lg[len(toks) - 1])
 }
 
-G.generate_with(G.options(argv), L, step, prefill)
+if G.flag(argv, "text") {
+    let tpath = G.opt(argv, "tokenizer", argv[0] + "/tokenizer.json")
+    let tok = expect(bpe.load(tpath), "cannot load the tokenizer " + tpath + " (--tokenizer PATH)")
+    G.generate_text(G.options(argv), L, step, prefill, tok, G.opt(argv, "text", ""))
+} else {
+    G.generate_with(G.options(argv), L, step, prefill)
+}

@@ -1901,6 +1901,8 @@ uv run python -m triadic.hybrid_ref starts runs/hybrid-tern-init-d192/starts_10m
 ./examples/hybrid_train train runs/hybrid-tern-d192-10m init=runs/hybrid-tern-init-d192 \
     starts=runs/hybrid-tern-init-d192/starts_10m.npy tokens=10000000 lr=0.001
 ./examples/hybrid_train train runs/my-run dim=192 layers=4 heads=4 ffn_dk=40 tokens=2000000 seed=1   # all in tern
+./examples/hybrid_train train runs/my-web corpus=fineweb-edu tokens=2000000 lr=0.002   # another corpus (docs/web_data.md)
+./build/chat_attn runs/my-web --text "Once upon a time"         # generate from a run (examples/chat_attn.tern)
 uv run python -m triadic.hybrid_ref val runs/hybrid-tern-d192-10m/params.npy runs/hybrid-tern-d192-10m  # in MLX
 ```
 
