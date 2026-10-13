@@ -164,7 +164,7 @@ if mode == "steps" {
         let tgt = contiguous(tgts[s % len(tgts)])
         let lrs = fdiv(lr * HM.sched(s, total, warm), 65536)
         let r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs)
-        let sc = HM.sat_counts()
+        let sc = HM.sat_counts(X)
         print(format("step {} loss {} sat {} {} {} gmul {} clips {}", s + 1, r[0], sc[0], sc[1], sc[2], r[1], r[2]))
     }
     save_state(c, P, dir + "/" + opt("out", "tern"))
@@ -306,7 +306,7 @@ fn train(run) {
             for i in len(recent) - k..len(recent) { m = m + recent[i] }
             let lm = float(m) / 65536.0 / float(k * N)
             let secs = float(train_ns) / 1000000000.0
-            let sc = HM.sat_counts()
+            let sc = HM.sat_counts(X)
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
                          int(float(s * N) / secs), r[1], sc[0], sc[1], sc[2]))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))

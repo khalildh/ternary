@@ -31,7 +31,11 @@ let MASKED = -2305843009213693952        # the score of a future position
 # saturation counters: [0] activation and gain gradients (satc), [1] forward clamps, [2] weight gradients
 let SATS = ints_zeros(3)
 
-fn sat_counts() -> list[int] {
+fn sat_counts(X: Ctx) -> list[int] {
+    if X.gpu {
+        for k in 0..3 { SATS[k] = SATS[k] + X.G.SAT[k] }
+        assign(X.G.SAT, 0)
+    }
     let r = [SATS[0], SATS[1], SATS[2]]
     SATS[0] = 0
     SATS[1] = 0
@@ -222,7 +226,50 @@ type Ctx = {
     XYL: list[tensor[int8, 2]],                      # the pair codes as int8 limbs [hi | lo] (N, 2 KP) (GPU)
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
-    RAW: tensor[int32, 2]                            # scratch: the qkv projection before RoPE (N, 3D)
+    RAW: tensor[int32, 2],                           # scratch: the qkv projection before RoPE (N, 3D)
+    G: GBufs                                         # the GPU path's scratch (empty on the CPU)
+}
+
+# scratch of the GPU path: scores S (B H T T, int64), dP (int32), dS' (int64), the attention output before its
+# quantization (N x D), the cube's row factors A2 per layer, the quantizers' row factors / shifts, quantized
+# errors (N x max out), the dW quantizer's row max / min and [k, M, M'], the dW GEMM's partial sums, the norm
+# backward's gain terms (N x D), and the saturation counters (3 x uint32 atomics)
+type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
+               A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
+               MM: tensor[int64, 1], KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
+               SAT: tensor[int32, 1] }
+
+fn cdiv(a, b) { return fdiv(a + b - 1, b) }
+
+# the K split of a dW GEMM (M x N outputs, K terms): [splits, slices per split]
+fn split_of(M, N, K) -> list[int] {
+    let tiles = cdiv(M, 64) * cdiv(N, 64)
+    let slices = cdiv(K, 32)
+    let sp = 1
+    if tiles < 80 { sp = max(1, min(cdiv(160, tiles), slices)) }
+    let kc = cdiv(slices, sp)
+    return [cdiv(slices, kc), kc]
+}
+
+fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
+    if -gpu {
+        return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
+                       A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
+                       MM: zeros("int64", [0]), KM: zeros("int64", [0]), PART: zeros("int32", [0]),
+                       CT: zeros("int64", [0, 0]), SAT: zeros("int32", [0]) }
+    }
+    let BHTT = c.B * c.H * c.T * c.T
+    let A2 = []
+    for l in 0..c.NL { push(A2, zeros("int64", [N])) }
+    let part = 0
+    for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP]] {
+        let sp = split_of(mn[0], mn[1], N)
+        part = max(part, sp[0] * mn[0] * mn[1])
+    }
+    return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
+                   O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
+                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]), KM: zeros("int64", [3]),
+                   PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), SAT: zeros("int32", [3]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -272,7 +319,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
-        RAW: zeros("int32", [N, 3 * D])
+        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu)
     }
 }
 
@@ -714,9 +761,158 @@ fn sched(s, total, warmup) {
 
 # ---------------------------------------------------------------- the GPU path (examples/hybrid_int_kernels.tern)
 
-fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
-    panic("the GPU path is not written yet")
+# host side of the counter-based PRNG (examples/int_gpu.tern): the per-call key of (seed, ctr)
+fn mul32(x, c) {
+    let lo = bit_and(x, 65535)
+    let hi = bit_shr(x, 16)
+    return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
 }
+fn lowbias32(x) {
+    let y = bit_xor(x, bit_shr(x, 16))
+    y = mul32(y, 2146121005)
+    y = bit_xor(y, bit_shr(y, 15))
+    y = mul32(y, 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+fn prng_key(seed, ctr) {
+    let lo = bit_and(seed, 4294967295)
+    return bit_xor(lowbias32(bit_xor(lo, lowbias32(bit_and(ctr, 4294967295)))), bit_and(bit_shr(seed, 32), 4294967295))
+}
+
+# One integer GEMM (hybrid_int_kernels.tern imm). d = [M, N, K, Kb, kp, mode, beta, s1, s2, lim, splits, kc,
+# aoff, sam, sak, boff, sbk, sbn, coff, scm, scn, csp]
+type Op = { A: tensor[int8, 1], B: tensor[int8, 1], C: tensor[int32, 1], R: tensor[int32, 1], RA: tensor[int64, 1],
+            CE: tensor[int64, 1], RK: tensor[int64, 1] }
+
+fn flat8(t) -> tensor[int8, 1] { return reshape(t, [-1]) }
+fn flat32(t) -> tensor[int32, 1] { return reshape(t, [-1]) }
+
+fn gemm(X: Ctx, o: Op, d: list[int]) {
+    launch(K.imm, [cdiv(d[1], 64), cdiv(d[0], 64), d[10]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, X.G.SAT,
+           d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[10], d[11], d[7], d[8], d[9],
+           d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20], d[21])
+}
+
+# y = clamp(rshr(acc rshr(a e, 24), s2), +-lim) [+ res] of q8 (N x n) and M.W (out x n) into out (N x out)
+fn glin(X: Ctx, q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[int32, 2], res: tensor[int32, 2], sl: list[int]) {
+    let n = shape(q8)[1]
+    let m = shape(M.W)[0]
+    gemm(X, Op { A: flat8(q8), B: flat8(M.W), C: flat32(out), R: flat32(res), RA: a, CE: M.e, RK: zeros("int64", [1]) },
+         [X.N, m, n, n, 0, 1, sl[2], 24, sl[0], sl[1], 1, cdiv(n, 32), 0, n, 1, 0, 1, n, 0, m, 1, 0])
+}
+
+fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    let c = X.cfg
+    let N = X.N
+    let D = c.D
+    let F = c.F
+    let T = c.T
+    let BH = c.B * c.H
+    let G = X.G
+    let E = P.mats[0]
+    let none = zeros("int32", [1, 1])
+    launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
+    for l in 0..c.NL {
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, X.HQ[l], X.HA[l], D, N)
+        glin(X, X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
+        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, N, T, c.H, X.DH, G.SAT)
+        launch(K.scores, [cdiv(T, 16), cdiv(T, 16), BH], X.QKV[l], G.S, T, c.H, X.DH, X.isq)
+        launch(K.softmax, cdiv(BH * T, 64), G.S, reshape(X.PR[l], [-1]), BH * T, T)
+        launch(K.pv, [cdiv(T, 16), BH], reshape(X.PR[l], [-1]), X.QKV[l], G.O32, T, c.H, X.DH, G.SAT)
+        launch(K.quant, cdiv(N * 32, 256), G.O32, X.O8[l], X.OA[l], D, N)
+        glin(X, X.O8[l], X.OA[l], P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], X.MA[l], D, N)
+        glin(X, X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
+        launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd)
+        launch(K.pair, cdiv(N * F * F, 256), X.C8[l], X.XYL[l], N, F, X.KP)
+        let MC = P.mats[mi(l, 3)]
+        let K2 = 2 * X.KP
+        gemm(X, Op { A: flat8(X.XYL[l]), B: flat8(MC.W), C: flat32(X.X[l + 1]), R: flat32(X.XM[l]), RA: G.A2[l], CE: MC.e,
+                     RK: zeros("int64", [1]) },
+             [N, D, K2, F * F, X.KP, 1, 1, 34, 22, HI32, 1, cdiv(K2, 32), 0, K2, 1, 0, 1, F * F, 0, D, 1, 0])
+    }
+    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.FQ, X.FA, D, N)
+    glin(X, X.FQ, X.FA, E, X.LOG, none, [16, HI32, 0])
+    launch(K.xent, N, X.LOG, tgt, X.LOSS, c.V)
+}
+
+# dX through a weight (examples/hybrid_int_kernels.tern qrow + imm mode 2): dY (N x out), M.W (out x in) into dX
+fn gdx(X: Ctx, dY: tensor[int32, 2], M: Mat, dX: tensor[int32, 2], key, sqd) {
+    let out = shape(M.W)[0]
+    let n = shape(M.W)[1]
+    let G = X.G
+    launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.Q8, G.RC, G.RK, out, X.N, key, sqd)
+    gemm(X, Op { A: G.Q8, B: flat8(M.W), C: flat32(dX), R: zeros("int32", [1]), RA: G.RC, CE: M.e, RK: G.RK },
+         [X.N, n, out, out, 0, 2, 0, 0, 0, 0, 1, cdiv(out, 32), 0, out, 1, 0, n, 1, 0, n, 1, 0])
+}
+
+# the rule's gradient of a weight (umax_rows, umax_all, uquant, imm mode 0, dw_conv) from dY (N x out) and the
+# input X8 (N x in8, units a in Q_A) into M.G (out x cols); X8 limbs (in8 != cols): in8 = 2 kp columns
+fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A, M: Mat, key, sqd) {
+    let out = shape(M.G)[0]
+    let cols = shape(M.G)[1]
+    let in8 = shape(X8)[1]
+    let kp = 0
+    if in8 != cols { kp = fdiv(in8, 2) }
+    let G = X.G
+    let N = X.N
+    launch(K.umax_rows, cdiv(N * 32, 256), dY, a, G.MM, out, N)
+    launch(K.umax_all, 1, G.MM, G.KM, N, sqd)
+    launch(K.uquant, cdiv(N * out, 256), dY, a, G.KM, G.Q8, out, N, key)
+    let sp = split_of(out, in8, N)
+    gemm(X, Op { A: G.Q8, B: flat8(X8), C: G.PART, R: zeros("int32", [1]), RA: zeros("int64", [1]), CE: zeros("int64", [1]),
+                 RK: zeros("int64", [1]) },
+         [out, in8, N, N, 0, 0, 0, 0, 0, 0, sp[0], sp[1], 0, 1, out, 0, in8, 1, 0, in8, 1, out * in8])
+    launch(K.dw_conv, cdiv(out * cols, 256), G.PART, G.KM, flat32(M.G), out, cols, in8, sp[0], kp, A, G.SAT)
+}
+
+# RMSNorm backward (norm_bwd + colsum): dx [+ dres] into dx, the gain gradient (saturated) into g.G
+fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tensor[int32, 2], dx: tensor[int32, 2], dres: tensor[int32, 2], res) {
+    let D = X.cfg.D
+    launch(K.norm_bwd, cdiv(X.N * 32, 256), x, g.g, dy, dres, dx, X.G.CT, D, X.N, res, X.G.SAT)
+    launch(K.colsum, cdiv(D, 64), X.G.CT, g.G, X.N, D, X.G.SAT)
+}
+
 fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
-    panic("the GPU path is not written yet")
+    let c = X.cfg
+    let N = X.N
+    let D = c.D
+    let T = c.T
+    let BH = c.B * c.H
+    let G = X.G
+    let se = seed + 4294967296
+    let jh = 4 * c.NL
+    let E = P.mats[0]
+    gdx(X, X.LOG, E, Bw.DH, prng_key(se, 256 * t + 2 * jh), 0)
+    gdw(X, X.LOG, X.FA, X.FQ, 24, E, prng_key(se, 256 * t + 2 * jh + 1), 0)
+    gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
+    let l = c.NL - 1
+    while l >= 0 {
+        let j = 4 * l
+        let MC = P.mats[mi(l, 3)]
+        gdx(X, Bw.DX, MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
+        gdw(X, Bw.DX, X.AXY[l], X.XYL[l], 40, MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
+        launch(K.codes_bwd, cdiv(N, 64), Bw.DXY, X.C8[l], X.AC[l], X.NC[l], X.PC[l], Bw.DP, N, c.F, G.SAT)
+        let MXY = P.mats[mi(l, 2)]
+        gdx(X, Bw.DP, MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
+        gdw(X, Bw.DP, X.MA[l], X.MQ[l], 24, MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0)
+        gnorm_bwd(X, X.XM[l], P.gains[gi(l, 1)], Bw.DH, Bw.DX2, Bw.DX, 1)
+        let MO = P.mats[mi(l, 1)]
+        gdx(X, Bw.DX2, MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
+        gdw(X, Bw.DX2, X.OA[l], X.O8[l], 24, MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0)
+        let PRf = reshape(X.PR[l], [-1])
+        launch(K.dp, [cdiv(T, 16), cdiv(T, 16), BH], Bw.DO, X.QKV[l], G.DPS, T, c.H, X.DH, G.SAT)
+        launch(K.dsoft, cdiv(BH * T, 64), PRf, G.DPS, G.DS, BH * T, T, X.isq)
+        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, X.QKV[l], Bw.DQKV, T, c.H, X.DH, 0, 3 * D, D, G.SAT)
+        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, X.QKV[l], Bw.DQKV, T, c.H, X.DH, 1, 3 * D, 0, G.SAT)
+        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, Bw.DO, Bw.DQKV, T, c.H, X.DH, 2, D, 0, G.SAT)
+        launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, N, T, c.H, X.DH, G.SAT)
+        let MQKV = P.mats[mi(l, 0)]
+        gdx(X, Bw.DQKV, MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
+        gdw(X, Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, prng_key(se, 256 * t + 2 * j + 1), 0)
+        gnorm_bwd(X, X.X[l], P.gains[gi(l, 0)], Bw.DH, Bw.DX, Bw.DX2, 1)
+        l = l - 1
+    }
+    launch(K.escatter, cdiv(D, 64), Bw.DX, tok, Bw.DE, N, D)
+    launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
 }
