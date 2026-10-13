@@ -55,6 +55,12 @@ were the same 720 tokens. Decoding speed there (200 tokens, a shared machine, so
 time leaves most of the GPU idle in `attn_model.tern`'s kernels (tiles of 32 rows for one row; the triadic FFN's
 3136-long sums in one pass over 6 threadgroups); that is where tern's decoding would get faster.
 
+**The integer hybrid**: `--model RUN/step_NNNNN` (a checkpoint directory of `examples/hybrid_int_train.tern`, with
+`RUN/cfg.npy`) opens the hybrid instead: `compiled` / `interp` run `examples/hybrid_int_gen.tern` (built into
+`build/hybrid_int_gen`), `ref` its spec `tern/intref_hybrid_decode.py`. Its sampler is integer (temperature in Q16,
+top-k; top-p and the penalty are not used) and draws from the trainer's counter-based PRNG, so the backends give the
+same reply for a seed (docs/integer_hybrid.md "Decoding").
+
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
 
@@ -167,9 +173,10 @@ cell; standard error of a mean about 0.016):
 With bAbI's names the model loses 13 points on new names and writes "Sandra" where the story says "Enzo"; with the
 pool it loses 2. Accuracy is low overall at this size and training (the run sees under a third of the data once).
 
-What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what TinyStories taught it
-(children's vocabulary, no world facts), so general questions get simple, often wrong answers. Facts need a model
-pretrained on broader text. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
+What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what pretraining taught it:
+from TinyStories, a children's vocabulary and no world facts, so general questions get simple, often wrong answers.
+Facts need a model pretrained on broader text: `phase0.train --corpus fineweb-edu` (docs/web_data.md). A run on
+another corpus fine-tunes with that corpus's tokenizer and replay text, and without story requests. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
 this way yet. That needs a loss mask in the integer trainer (the float hybrid trainer has one: "Fine-tuning in tern").
 
 ### RL on bAbI (GRPO-style, in tern)

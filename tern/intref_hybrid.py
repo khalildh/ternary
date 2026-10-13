@@ -1,0 +1,689 @@
+"""The integer-only (float-free) trainer of the recommended hybrid: the exact reference (the spec).
+
+The model is triadic/README.md section 36's hybrid (attention whose keys and values are ternary, trained
+straight-through, plus triadic FFNs), as the float32 tern trainer examples/hybrid_train.tern computes it;
+here every value of a training step is an integer in a fixed-point format (docs/integer_hybrid.md has the
+format table and the bounds). examples/hybrid_int_train.tern computes exactly these integers, on the CPU
+(tensor ops) and on the GPU (gpu kernels): the tests compare all of them bit for bit.
+
+Notation: Qf = value * 2^f; rshr(v, s) = (v + 2^(s-1)) >> s (floor shift, round half up); satc = symmetric
+saturation to +-(2^31 - 1), counted. N = B T token rows (row b T + t is token t of window b).
+
+Parameters (every trainable tensor uses the integer SR rule of tern/intref_params.py, docs/integer_params.md):
+    matrices   E (V, D) tied embedding / head, per layer Wqkv (3D, D), Wo (D, D), Wxy (2F, D), C (D, F^2)
+               (the cube stored transposed: one row per output column d): an int16 master P (|P| <= 32512)
+               and a per-row scale e (Q32, < 2^29): real = P e / 2^40; the forward and backward products use
+               the int8 copy W8 = rshr(P, 8) (|W8| <= 127, real = W8 e / 2^32)
+    gains      attn_norm, mlp_norm, final norm: int32 Q16
+The rule ("srm"): per-row normalizer (per tensor for gains) without lag, momentum 7/8 on the normalized gradient
+(int16 Q11 per parameter), global gradient-norm clipping, decoupled weight decay lr / 10 on every tensor (MLX's
+AdamW applies weight decay 0.1 to all), stochastic rounding; peak lr 2e-3.
+
+Forward (per layer l; formats in brackets):
+    x0    = rshr(E8[tok] e[tok], 16)                                     [Q16 int32]
+    h     = inorm(x, g_attn)            int8 q, unit a (Q24)              (intref_train.inorm)
+    qkv   = lin(h, Wqkv) -> Q12, clamped to +-(2^20 - 1)                 (lin: below)
+    q, k  = rope(q), rope(k)            Q14 table, Q12, clamped +-(2^20 - 1)
+    k^, v^ = ternary(k), ternary(v)     per head vector: S1 = sum |z|, keep 2 dh |z| > S1,
+                                        s = (2 S1 + dh) // (2 dh), z^ = sign(z) keep s       [Q12]
+                                        (KVQ = L > 1: levels(z, L), integers -L..L times M / L, below)
+    attention: d = q . k^ (int64), S = rshr(d isq, 23) [Q16], causal integer softmax p [Q15],
+               O = rshr(p @ v^, 11)                                       [Q16]
+    o8, a_o = quant(O)                  absmax int8 per row, a_o = (max << 8) // 127 [Q24]
+    xm    = satc(x + lin(o8, Wo) -> Q16)
+    hm    = inorm(xm, g_mlp)
+    p     = lin(hm, Wxy) -> Q16, clamped +-(2^24 - 1)                     (x | y projections)
+    codes: per half (x, y): c8 = absmax int8 of p, n = isqrt(sum p^2 + 4295) [Q16: sqrt(sum p^2 + 1e-6)],
+           unit ac = (max |p| << 32) // (127 n) [Q32]: the l2-normalized code is c8 ac / 2^32
+    xy16  = c8x (x) c8y  (int16, N x F^2), a_xy = rshr(ac_x ac_y, 24) [Q40]
+    out   = sqrt(D) xy16 C8^T: acc (int64), a' = rshr(a_xy SQD, 14), SQD = isqrt(D << 28) [Q14 sqrt(D)],
+            y = rshr(acc rshr(a' e_d, 34), 22)                            [Q16]
+    x'    = satc(xm + y)
+    final: hf = inorm(x, g_final), logits = lin(hf, E) -> Q16, integer cross-entropy (intref_train.loss:
+           per-token loss Q16, dlogits = p - onehot Q24)
+    lin(q8, a, W8, e) = clamp(rshr(acc rshr(a e, 24), s2)), acc = q8 @ W8^T exact (s2 = 20 to Q12, 16 to Q16)
+
+Backward (sum loss; every activation gradient Q24 int32, satc):
+    dX through a weight (dY (N, out) Q24, W8, e):   w = dY e (exact, < 2^60), per row k = max(0, bitlen(max|w|)
+        - 30), w' = rshr(w, k), q8 = SR-int8 of w' against m' = max|w'| (intref_bwd.iqerr8), acc = q8 @ W8,
+        c = ((m' << 8) + 63) // 127 (for the cube: (m' SQD + 127 2^5) // (127 2^6)), dX = satc(rshr(acc c, 40 - k))
+    dW (the rule's gradient: sum loss wrt the real weight, Q20 int32):   u = dY a (exact); per output channel r
+        (column of u): k_r = max(0, bitlen(max_t |u_tr|) - 22), u' = rshr(u, k_r), q8 = SR-int8 against M_r =
+        max_t |u'_tr| (one scale per channel), G = q8^T @ X8 (exact; X8 = h q / o8 / xy16), M'_r = M_r (cube:
+        rshr(M_r SQD, 14)), z = G M'_r, s_r = k_r + 20 - A - 24 (A = 24 for h / o8, 40 for xy16),
+        Gf = satc(rdivs(shift(z, s_r), 127)) with shift(z, s) = clamp(z, +-2^50) << s for s >= 0, rshr(z, -s)
+        otherwise
+    head: dh_f = dX(dlogits, E), dE_head = dW(dlogits, hf)
+    norms: intref_bwd.inorm_bwd (dx Q24, gain gradient Q24 int64 -> satc)
+    cube: dXY = dX(dx, C) with sqrt(D) [Q24], dC = dW(dx, xy16)
+    codes: dcx_i = satc(rshr(rshr(sum_j dXY_ij c8y_j, 8) ac_y, 24)), dcy likewise; l2norm backward per half
+        (Rn = 2^62 // n, xh = rshr(p Rn, 34) [Q28], k = max(0, bitlen(max|dc|) - 24), mu = rshr(sum xh rshr(dc, k),
+        28 - k), u = dc - rshr(xh mu, 28), t2 = max(0, bitlen(max|u|) + bitlen(Rn) - 62),
+        dp = satc(rshr(u (Rn >> t2), 46 - t2)))
+    attention: dV^ = rshr(p^T dO, 15), dP = satc(rshr(dO v^T, 12)), rd = rshr(sum p dP, 15),
+        dS = rshr(p (dP - rd), 15), dS' = rshr(dS isq, 15), dQ = satc(rshr(dS' k^, 12)),
+        dK^ = satc(rshr(dS'^T q, 12)); straight-through: dk = dK^, dv = dV^; rope_bwd (intref_bwd.irope_bwd)
+    embedding: dE = satc(dE_head + rshr(scatter_add(dx0), 4))
+
+PRNG streams (every draw lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)):
+    error quantizers: seed + 2^32, ctr = 256 t + 2 j (dX) / 2 j + 1 (dW), j = 4 l + site (Wqkv 0, Wo 1, Wxy 2,
+                      C 3), the head j = 4 L
+    the rule:         seed + (1000 + k) 2^32 keyed on its own step: k = 0 E, 1 + 6 l + (g_attn 0, Wqkv 1, Wo 2,
+                      g_mlp 3, Wxy 4, C 5), 1 + 6 L the final norm
+"""
+
+import math
+import os
+
+import numpy as np
+
+from . import intref as R
+from . import intref_bwd as B
+from . import intref_params as PR
+from . import intref_train as RT
+from .intref_trainstep import lcg, sched
+
+I64 = np.int64
+I32MAX = (1 << 31) - 1
+QMAX16 = 32512          # int16 master bound: 127 * 256, so rshr(P, 8) is in [-127, 127]
+E_MAX = 1 << 29         # row scale bound (rowmax < 16 real): keeps every product of the step below 2^63
+QKV_MAX = (1 << 20) - 1  # q, k, v (Q12): +-256 real
+P_MAX = (1 << 24) - 1   # code projections (Q16): +-256 real
+EPS_CODE = 4295         # 1e-6 in Q32 (l2norm's epsilon)
+F_GW = 20               # weight gradients handed to the rule: Q20
+F_GG = 24               # gain gradients: Q24
+W_BITS = 22             # dW error quantizer: u shifted to 22 bits
+CLIP_F = 8              # clipping norm unit (sum loss, Q8), as tern/intref_trainstep.py
+CTR_STRIDE = 256
+SITES = ("qkv", "o", "xy", "C")
+LR = 8589935            # 2e-3 in Q32 (the rule's peak lr; the float trainer's AdamW peaks at 1e-3)
+WD_DIV = 10
+
+
+def rshr(v, s):
+    return R.rshr(v, s)
+
+
+def satc(v):
+    return B.satc(v)
+
+
+SAT = {"fwd": 0}
+
+
+def clampc(v, lim):
+    """clamp to +-lim, counting clipped elements (forward saturations)."""
+    v = np.asarray(v, dtype=I64)
+    SAT["fwd"] += int(np.count_nonzero(np.abs(v) > lim))
+    return np.clip(v, -lim, lim)
+
+
+def bitlen(a):
+    return R.bitlen(a)
+
+
+def mm(a, b):
+    """Exact integer matrix product: in float64 (BLAS) when max|a| max|b| K < 2^53 bounds every partial sum,
+    else in int64."""
+    a, b = np.asarray(a, I64), np.asarray(b, I64)
+    if a.size == 0 or b.size == 0:
+        return B._mm(a, b)
+    if int(np.abs(a).max()) * int(np.abs(b).max()) * a.shape[-1] < 1 << 53:
+        return np.matmul(a.astype(np.float64), b.astype(np.float64)).astype(I64)
+    return B._mm(a, b)
+
+
+def shift(z, s):
+    """z * 2^s for s >= 0 (z first clamped to +-2^50; the caller saturates), rshr(z, -s) otherwise."""
+    z = np.asarray(z, dtype=I64)
+    if s >= 0:
+        return np.clip(z, -(1 << 50), 1 << 50) << s
+    return rshr(z, -s)
+
+
+def sqd(D):
+    return math.isqrt(D << 28)  # sqrt(D) in Q14
+
+
+def isq(dh):
+    return math.isqrt((1 << 30) // dh)  # 2^15 / sqrt(dh)
+
+
+# ------------------------------------------------------------------ the model
+
+class Cfg:
+    def __init__(self, V, D, NL, H, F, KVQ, B, T):
+        self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
+        self.N = B * T
+        self.DH = D // H
+        assert D % H == 0 and self.DH % 2 == 0 and 1 <= KVQ <= 13 and T <= 1024 and D <= 512 and F <= 64
+        assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
+
+    @staticmethod
+    def load(d):
+        return Cfg(*[int(x) for x in np.load(os.path.join(d, "cfg.npy"))])
+
+    def vec(self):
+        return np.array([self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T], dtype=I64)
+
+
+def mat_names(cfg):
+    """(name, rows, cols) of every matrix in the rule's order (E first, then per layer qkv o xy C)."""
+    D, F = cfg.D, cfg.F
+    out = [("E", cfg.V, D)]
+    for l in range(cfg.NL):
+        out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
+    return out
+
+
+def gain_names(cfg):
+    return [f"{l}.{g}" for l in range(cfg.NL) for g in ("ga", "gm")] + ["gf"]
+
+
+def rule_index(cfg, name):
+    """k of the rule's PRNG seed seed + (1000 + k) 2^32."""
+    if name == "E":
+        return 0
+    if name == "gf":
+        return 1 + 6 * cfg.NL
+    l, kind = name.split(".")
+    return 1 + 6 * int(l) + {"ga": 0, "qkv": 1, "o": 2, "gm": 3, "xy": 4, "C": 5}[kind]
+
+
+def quantize_rows(w):
+    """A float matrix (rows, cols) as the int16 master and the Q32 row scale (initialization only):
+    e = max(round(rowmax / 127 2^32), 1), P = clip(round(w 2^40 / e), +-32512)."""
+    w = np.asarray(w, dtype=np.float64)
+    rmax = np.abs(w).max(axis=1)
+    e = np.maximum(np.round(rmax / 127.0 * 2.0**32), 1).astype(I64)
+    P = np.clip(np.round(w / (e[:, None] / 2.0**40)), -QMAX16, QMAX16).astype(I64)
+    return P, e
+
+
+def from_float(cfg, flat):
+    """Integer parameters from the float trainer's flat float32 parameters (examples/hybrid_model.tern layout,
+    MLX's initialization or any checkpoint): {name: P (int16 values), name.e: scales, gains Q16}."""
+    flat = np.asarray(flat, dtype=np.float32).astype(np.float64)
+    V, D, NL, F = cfg.V, cfg.D, cfg.NL, cfg.F
+    o = 0
+
+    def take(n):
+        nonlocal o
+        a = flat[o:o + n]
+        o += n
+        return a
+
+    par = {}
+    par["E"], par["E.e"] = quantize_rows(take(V * D).reshape(V, D))
+    for l in range(NL):
+        par[f"{l}.ga"] = np.round(take(D) * 65536).astype(I64)
+        par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(3 * D * D).reshape(3 * D, D))
+        par[f"{l}.o"], par[f"{l}.o.e"] = quantize_rows(take(D * D).reshape(D, D))
+        par[f"{l}.gm"] = np.round(take(D) * 65536).astype(I64)
+        par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(2 * F * D).reshape(2 * F, D))
+        par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
+    par["gf"] = np.round(take(D) * 65536).astype(I64)
+    assert o == len(flat)
+    return par
+
+
+def to_float(cfg, par):
+    """The integer parameters as the float trainer's flat layout (real values; for MLX evaluation only)."""
+    out = [real_mat(par, "E").reshape(-1)]
+    for l in range(cfg.NL):
+        out += [par[f"{l}.ga"] / 65536.0, real_mat(par, f"{l}.qkv").reshape(-1), real_mat(par, f"{l}.o").reshape(-1),
+                par[f"{l}.gm"] / 65536.0, real_mat(par, f"{l}.xy").reshape(-1), real_mat(par, f"{l}.C").T.reshape(-1)]
+    out.append(par["gf"] / 65536.0)
+    return np.concatenate(out).astype(np.float32)
+
+
+def real_mat(par, n):
+    return w8(par[n]) * (par[n + ".e"][:, None] / 2.0**32)
+
+
+def w8(P):
+    """The forward's int8 copy of an int16 master."""
+    return rshr(P, 8)
+
+
+def rope_table(T, DH):
+    """(T, DH / 2, 2) Q14 cos / sin of p 10000^(-2j / DH) (built once, in float64 with libm, as tern does)."""
+    hd = DH // 2
+    t = np.zeros((T, hd, 2), dtype=I64)
+    for p in range(T):
+        for j in range(hd):
+            f = math.exp(-float(2 * j) / float(DH) * math.log(10000.0))
+            a = float(p) * f
+            t[p, j, 0] = round(math.cos(a) * 16384.0)
+            t[p, j, 1] = round(math.sin(a) * 16384.0)
+    return t
+
+
+# ------------------------------------------------------------------ forward ops
+
+def embed(E8, e, tok):
+    return clampc(rshr(E8[tok] * e[tok][:, None], 16), I32MAX)
+
+
+def quant(v):
+    """Absmax int8 of the rows of a Q16 tensor: q, unit a (Q24: real = q a / 2^24)."""
+    v = np.asarray(v, dtype=I64)
+    m = np.abs(v).max(axis=-1)
+    Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
+    q = np.sign(v) * ((np.abs(v) * Rq[:, None] + (I64(1) << 31)) >> 32)
+    return q, (m << 8) // 127
+
+
+def lin(q8, a, W8, e, s2, lim, res=None):
+    """rshr(acc rshr(a e, 24), s2) clamped to +-lim; with res: satc(res + .)."""
+    acc = mm(q8, np.asarray(W8).T)
+    mult = rshr(np.asarray(a, I64)[:, None] * np.asarray(e, I64)[None, :], 24)
+    y = clampc(rshr(acc * mult, s2), lim)
+    if res is not None:
+        y = clampc(np.asarray(res, I64) + y, I32MAX)
+    return y
+
+
+def rope(x, cfg, table):
+    """RoPE on Q12 rows (N, D) (halves of every head), clamped to +-(2^20 - 1)."""
+    N, D = x.shape
+    H, DH, T = cfg.H, cfg.DH, cfg.T
+    hd = DH // 2
+    v = x.reshape(N, H, DH)
+    tb = table[np.arange(N) % T]  # (N, hd, 2)
+    c, s = tb[:, None, :, 0], tb[:, None, :, 1]
+    x1, x2 = v[..., :hd], v[..., hd:]
+    o = np.concatenate([rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14)], axis=-1)
+    return clampc(o, QKV_MAX).reshape(N, D)
+
+
+def ternary(z, cfg):
+    """quantize_vec(z, 2) per head vector: S1 = sum |z|, z^ = sign(z) [2 dh |z| > S1] s, s = round(S1 / dh)."""
+    N, D = z.shape
+    DH = cfg.DH
+    v = z.reshape(N, cfg.H, DH)
+    S1 = np.abs(v).sum(axis=-1, keepdims=True)
+    keep = 2 * DH * np.abs(v) > S1
+    s = (2 * S1 + DH) // (2 * DH)
+    return (np.sign(v) * keep * s).reshape(N, D)
+
+
+def levels(z, cfg):
+    """KVQ = L > 1 (L = 4: two balanced trits per entry): per head vector M = max |z|, n = sign(z) round(L |z| / M)
+    (half up: (2 L |z| + M) // (2 M), in 0..L), z^ = n s with s = round(M / L) = (2 M + L) // (2 L); M = 0 gives 0.
+    MLX: train_memory.py --kv-levels L --kv-scale max."""
+    N, D = z.shape
+    L, DH = cfg.KVQ, cfg.DH
+    v = z.reshape(N, cfg.H, DH)
+    M = np.abs(v).max(axis=-1, keepdims=True)
+    n = (2 * L * np.abs(v) + M) // np.maximum(2 * M, 1)
+    s = (2 * M + L) // (2 * L)
+    return (np.sign(v) * n * s).reshape(N, D)
+
+
+def kv_quant(z, cfg):
+    return ternary(z, cfg) if cfg.KVQ == 1 else levels(z, cfg)
+
+
+def heads(x, cfg):
+    return x.reshape(cfg.B, cfg.T, cfg.H, cfg.DH).transpose(0, 2, 1, 3)
+
+
+def unheads(x, cfg):
+    return x.transpose(0, 2, 1, 3).reshape(cfg.N, cfg.D)
+
+
+def probs(q, k, cfg):
+    """Q15 causal attention probabilities (B, H, T, T) from q, k^ (Q12)."""
+    qh, kh = heads(q, cfg), heads(k, cfg)
+    d = mm(qh, kh.transpose(0, 1, 3, 2))
+    S = rshr(d * isq(cfg.DH), 23)
+    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    S = np.where(mask, S, np.iinfo(I64).min // 4)
+    mx = S.max(axis=-1, keepdims=True)
+    e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
+    Ss = e.sum(axis=-1, keepdims=True)
+    return ((e << 15) + (Ss >> 1)) // Ss
+
+
+def attend(q, k, v, cfg):
+    p = probs(q, k, cfg)
+    return clampc(unheads(rshr(mm(p, heads(v, cfg)), 11), cfg), I32MAX)
+
+
+def codes(p, cfg):
+    """(c8 (N, 2F) int8, ac (N, 2) Q32, n (N, 2) Q16) of the code projections p (N, 2F) Q16."""
+    F = cfg.F
+    c8 = np.zeros(p.shape, I64)
+    ac = np.zeros((p.shape[0], 2), I64)
+    n = np.zeros((p.shape[0], 2), I64)
+    for h in range(2):
+        P = p[:, h * F:(h + 1) * F]
+        m = np.abs(P).max(axis=-1)
+        Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
+        c8[:, h * F:(h + 1) * F] = np.sign(P) * ((np.abs(P) * Rq[:, None] + (I64(1) << 31)) >> 32)
+        nn = R.isqrt((P * P).sum(axis=-1) + EPS_CODE)
+        n[:, h] = nn
+        ac[:, h] = (m << 32) // (127 * nn)
+    return c8, ac, n
+
+
+def pair(c8, ac, cfg):
+    F = cfg.F
+    xy = (c8[:, :F, None] * c8[:, None, F:]).reshape(-1, F * F)
+    return xy, rshr(ac[:, 0] * ac[:, 1], 24)
+
+
+def cube(xy, axy, C8, eC, xm, cfg):
+    acc = mm(xy, np.asarray(C8).T)
+    a2 = rshr(axy * sqd(cfg.D), 14)
+    mult = rshr(a2[:, None] * np.asarray(eC, I64)[None, :], 34)
+    y = clampc(rshr(acc * mult, 22), I32MAX)
+    return clampc(np.asarray(xm, I64) + y, I32MAX)
+
+
+# ------------------------------------------------------------------ backward ops
+
+def rows_q8(w, seed, ctr):
+    """Per-row int8 SR of w (|w| < 2^62): (q8, m', k)."""
+    m = np.abs(w).max(axis=-1)
+    k = np.maximum(bitlen(m) - 30, 0)
+    w2 = rshr(w, k[:, None])
+    q, m2 = B.iqerr8(w2, seed, ctr)
+    return q, m2, k
+
+
+def lin_dx(dY, e, W8, seed, ctr, cube_sqd=0):
+    w = np.asarray(dY, I64) * np.asarray(e, I64)[None, :]
+    q, m2, k = rows_q8(w, seed, ctr)
+    if cube_sqd:
+        c = (m2 * cube_sqd + 127 * 32) // (127 * 64)
+    else:
+        c = ((m2 << 8) + 63) // 127
+    acc = mm(q, W8)
+    return satc(rshr(acc * c[:, None], (40 - k)[:, None]))
+
+
+SAT_G = {"n": 0}
+
+
+def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
+    """The rule's gradient (Q20 int32) of a weight from dY (N, out) Q24 and its input X8 (N, in) with units a: the
+    errors u = dY a quantized to int8 with one scale per output channel (column r of u, row r of the gradient)."""
+    u = np.asarray(dY, I64) * np.asarray(a, I64)[:, None]
+    T, n = u.shape
+    k = np.maximum(bitlen(np.abs(u).max(axis=0)) - W_BITS, 0)
+    u = rshr(u, k[None, :])
+    M = np.maximum(np.abs(u).max(axis=0), 1)
+    v = np.abs(u) * 127
+    q0 = v // M[None, :]
+    rem = v - q0 * M[None, :]
+    r = B.rnd32(np.arange(T * n).reshape(T, n), B.prng_key(seed, ctr))
+    q = np.sign(u) * (q0 + (r * M[None, :] < (rem << 32)))
+    G = mm(q.T, X8)
+    Mc = rshr(M * cube_sqd, 14) if cube_sqd else M
+    z = G * Mc[:, None]
+    sh = k + F_GW - A - 24
+    z = np.where(sh[:, None] >= 0, np.clip(z, -(1 << 50), 1 << 50) << np.maximum(sh, 0)[:, None],
+                 rshr(z, np.maximum(-sh, 0)[:, None]))
+    out = B.rdivs(z, 127)
+    SAT_G["n"] += int(np.count_nonzero(np.abs(out) > I32MAX))
+    return np.clip(out, -I32MAX, I32MAX)
+
+
+def attn_bwd(q, k, v, dO, cfg):
+    p = probs(q, k, cfg)
+    qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
+    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    dV = satc(rshr(mm(p.transpose(0, 1, 3, 2), dh), 15))
+    dP = satc(np.where(mask, rshr(mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
+    rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
+    dS = rshr(p * (dP - rd), 15)
+    dS = rshr(dS * isq(cfg.DH), 15)
+    dQ = satc(rshr(mm(dS, kh), 12))
+    dK = satc(rshr(mm(dS.transpose(0, 1, 3, 2), qh), 12))
+    return unheads(dQ, cfg), unheads(dK, cfg), unheads(dV, cfg)
+
+
+def rope_bwd(dy, cfg, table):
+    pos = np.arange(cfg.T)[None, :]
+    return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
+
+
+def codes_bwd(dXY, c8, ac, p, n, cfg):
+    F = cfg.F
+    d3 = np.asarray(dXY, I64).reshape(-1, F, F)
+    cx, cy = c8[:, :F], c8[:, F:]
+    sx = (d3 * cy[:, None, :]).sum(axis=-1)
+    sy = (d3 * cx[:, :, None]).sum(axis=-2)
+    dc = np.concatenate([satc(rshr(rshr(sx, 8) * ac[:, 1:2], 24)), satc(rshr(rshr(sy, 8) * ac[:, 0:1], 24))], axis=-1)
+    dp = np.zeros(dc.shape, I64)
+    for h in range(2):
+        P = p[:, h * F:(h + 1) * F]
+        g = dc[:, h * F:(h + 1) * F]
+        Rn = (I64(1) << 62) // n[:, h]
+        xh = rshr(P * Rn[:, None], 34)
+        kk = np.maximum(bitlen(np.abs(g).max(axis=-1)) - 24, 0)
+        s = (xh * rshr(g, kk[:, None])).sum(axis=-1)
+        mu = rshr(s, 28 - kk)
+        u = g - rshr(xh * mu[:, None], 28)
+        t2 = np.maximum(bitlen(np.abs(u).max(axis=-1)) + bitlen(Rn) - 62, 0)
+        dp[:, h * F:(h + 1) * F] = satc(rshr(u * (Rn >> t2)[:, None], (46 - t2)[:, None]))
+    return dp
+
+
+# ------------------------------------------------------------------ the trainer
+
+class Trainer:
+    """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
+
+    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm"):
+        self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
+        self.table = rope_table(cfg.T, cfg.DH)
+        self.st = {}
+        for n, rows, cols in mat_names(cfg):
+            assert par[n].shape == (rows, cols)
+            self.st[n] = PR.ParamState(par[n], self.rseed(n), rule, e=par[n + ".e"], qmax=QMAX16, ebits=40)
+        for n in gain_names(cfg):
+            self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
+        self.t = 0
+        self.last = {}
+
+    def rseed(self, name):
+        return self.seed + ((1000 + rule_index(self.cfg, name)) << 32)
+
+    def W8(self, n):
+        return w8(self.st[n].P)
+
+    def e(self, n):
+        return self.st[n].e
+
+    def g(self, n):
+        return self.st[n].P.reshape(-1)
+
+    def params(self):
+        out = {}
+        for n, _, _ in mat_names(self.cfg):
+            out[n], out[n + ".e"] = self.st[n].P.copy(), self.st[n].e.copy()
+        for n in gain_names(self.cfg):
+            out[n] = self.st[n].P.reshape(-1).copy()
+        return out
+
+    # -------------------------------------------------------------- forward with the tape
+    def forward(self, tok, tgt):
+        cfg = self.cfg
+        D, F = cfg.D, cfg.F
+        x = embed(self.W8("E"), self.e("E"), tok)
+        tape = []
+        for l in range(cfg.NL):
+            L = {"x": x}
+            hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"))
+            L["hq"], L["ha"] = hq, ha
+            qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
+            q = rope(qkv[:, :D], cfg, self.table)
+            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
+            v = kv_quant(qkv[:, 2 * D:], cfg)
+            L["q"], L["k"], L["v"] = q, k, v
+            O = attend(q, k, v, cfg)
+            o8, ao = quant(O)
+            L["o8"], L["ao"] = o8, ao
+            xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
+            L["xm"] = xm
+            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"))
+            L["mq"], L["ma"] = mq, ma
+            p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
+            c8, ac, nn = codes(p, cfg)
+            xy, axy = pair(c8, ac, cfg)
+            L.update(p=p, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
+            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg)
+            tape.append(L)
+        fq, fa, _ = RT.inorm(x, self.g("gf"))
+        logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
+        lv, _, _, dl = RT.loss(logits, tgt)
+        return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl)
+
+    # -------------------------------------------------------------- backward: the rule's gradients
+    def backward(self, f, tok, t):
+        cfg = self.cfg
+        D = cfg.D
+        se = self.seed + (1 << 32)
+        ctr = lambda j, w: CTR_STRIDE * t + 2 * j + w  # noqa: E731
+        G = {}
+        jh = 4 * cfg.NL
+        dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
+        G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
+        dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh)
+        G["gf"] = satc(dg)
+        S = sqd(D)
+        for l in reversed(range(cfg.NL)):
+            L = f["layers"][l]
+            j = 4 * l
+            # FFN: x' = xm + sqrt(D) xy C
+            dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
+            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
+            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg)
+            dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+            G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm)
+            G[f"{l}.gm"] = satc(dg)
+            dx = satc(dx + dxb)
+            # attention: xm = x + O Wo^T
+            dO = lin_dx(dx, self.e(f"{l}.o"), self.W8(f"{l}.o"), se, ctr(j + 1, 0))
+            G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
+            dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
+            dq, dk = rope_bwd(dq, cfg, self.table), rope_bwd(dk, cfg, self.table)
+            dqkv = np.concatenate([dq, dk, dv], axis=-1)
+            dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
+            G[f"{l}.qkv"] = lin_dw(dqkv, L["ha"], L["hq"], 24, se, ctr(j, 1))
+            dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha)
+            G[f"{l}.ga"] = satc(dg)
+            dx = satc(dx + dxb)
+        dEin = np.zeros((cfg.V, D), I64)
+        np.add.at(dEin, tok, dx)
+        G["E"] = satc(G["E"] + rshr(dEin, 4))
+        return G
+
+    # -------------------------------------------------------------- the rule
+    def clip_gmul(self, G):
+        """MLX's clip_grad_norm(1.0) of the mean-loss gradients, in integers: S2 = sum over the weights of
+        (sum G^2) >> 24 plus over the gains of (sum G^2) >> 32 (Q8 units), exact."""
+        S2 = 0
+        for n, _, _ in mat_names(self.cfg):
+            S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GW - 2 * CLIP_F)
+        for n in gain_names(self.cfg):
+            S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GG - 2 * CLIP_F)
+        nt = self.cfg.N << CLIP_F
+        if S2 <= nt * nt:
+            return 1 << 16, S2
+        return (nt << 16) // math.isqrt(S2), S2
+
+    def update(self, G, t):
+        sc = sched(t - 1, self.steps, self.warmup)
+        lr = (self.lr * sc) >> 16
+        lrwd = lr // WD_DIV
+        gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
+        clips = 0
+        for n, _, _ in mat_names(self.cfg):
+            st = self.st[n]
+            clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul)
+            if (st.e >= E_MAX).any():
+                raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
+        for n in gain_names(self.cfg):
+            st = self.st[n]
+            clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd, lag=False, gmul=gmul)
+        return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
+
+    def step(self, tok, tgt):
+        self.t += 1
+        t = self.t
+        B.sat_count()
+        SAT["fwd"] = 0
+        SAT_G["n"] = 0
+        f = self.forward(tok, tgt)
+        G = self.backward(f, tok, t)
+        info = self.update(G, t)
+        info.update(loss=int(f["loss"].sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
+        self.last = dict(f=f, G=G)
+        return info
+
+    def evaluate(self, valid, eval_tokens):
+        """train_memory.py's val: the first eval_tokens of valid as batches of B consecutive windows; the sum
+        of per-token losses (Q16) and the token count."""
+        cfg = self.cfg
+        nb = max(1, eval_tokens // cfg.N)
+        tot = 0
+        for b in range(nb):
+            w = np.stack([np.asarray(valid[b * cfg.N + i * cfg.T:b * cfg.N + i * cfg.T + cfg.T + 1], I64)
+                          for i in range(cfg.B)])
+            f = self.forward(w[:, :-1].reshape(-1), w[:, 1:].reshape(-1))
+            tot += int(f["loss"].sum())
+        return tot, nb * cfg.N
+
+    # -------------------------------------------------------------- state for comparisons
+    def state(self):
+        """Every integer of the training state: parameters and rule states (r2 split into hi / lo at 2^62)."""
+        out = self.params()
+        for n, st in self.st.items():
+            r2 = st.norm.r2
+            out[n + ".r2hi"] = np.array([r >> 62 for r in r2], I64)
+            out[n + ".r2lo"] = np.array([r - ((r >> 62) << 62) for r in r2], I64)
+            out[n + ".ct"] = np.array([st.norm.c, st.t], I64)
+            if st.rule == "srm":
+                out[n + ".m"] = st.m.reshape(-1).astype(I64)
+        return out
+
+
+def batches_from(path_tok, path_tgt):
+    return np.load(path_tok), np.load(path_tgt)
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="the integer hybrid trainer's reference: S steps on DIR's batches")
+    ap.add_argument("cmd", choices=["steps", "rope"])
+    ap.add_argument("dir")
+    ap.add_argument("--steps", type=int, default=3)
+    ap.add_argument("--total", type=int, default=10)
+    ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--lr", type=int, default=LR)
+    ap.add_argument("--out", default="ref_state.npz")
+    a = ap.parse_args()
+    cfg = Cfg.load(a.dir)
+    if a.cmd == "rope":
+        np.save(os.path.join(a.dir, a.out), rope_table(cfg.T, cfg.DH))
+        return
+    par = from_float(cfg, np.load(os.path.join(a.dir, "params.npy")))
+    tr = Trainer(cfg, par, seed=a.seed, steps=a.total, warmup=a.warmup, lr=a.lr)
+    toks, tgts = np.load(os.path.join(a.dir, "tok.npy")), np.load(os.path.join(a.dir, "tgt.npy"))
+    lines = []
+    for s in range(a.steps):
+        info = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {info['loss']} sat {info['sat']} {info['sat_fwd']} {info['sat_g']} "
+                     f"gmul {info['gmul']} clips {info['clips']}")
+        print(lines[-1])
+    np.savez(os.path.join(a.dir, a.out), **tr.state())
+
+
+if __name__ == "__main__":
+    main()

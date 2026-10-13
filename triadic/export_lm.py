@@ -21,7 +21,7 @@ import mlx.core as mx
 import numpy as np
 
 import triadic.train_memory as T
-from phase0.data import TokenStream
+from phase0.data import TokenStream, set_corpus, vocab_size
 from phase0.model import ModelConfig
 
 PROMPT, NEW = 32, 20
@@ -32,7 +32,8 @@ def load(run):
     assert args["mixer"] in ("tri", "tri-tern") and args["ffn"] in ("tri", "tri-tern"), args
     assert args["token_codes"] == "all-embed", args
     T.THRESH, T.C_INIT, T.LEVELS = args["thresh"], args["ffn_c_init"], args.get("code_levels", 1)
-    cfg = ModelConfig(vocab_size=8192, dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
+    set_corpus(args.get("corpus"))
+    cfg = ModelConfig(vocab_size=vocab_size(), dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
                       ffn_dim=int(args["dim"] * 8 / 3) // 32 * 32, compute_dtype="float32")
     m = T.LM(cfg, args["mixer"], args["tern_p"], args["dk"], args["ffn"], args["ffn_dk"], args["token_codes"])
     m.load_weights(str(run / "model.safetensors"))

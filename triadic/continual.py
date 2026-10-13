@@ -24,7 +24,7 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 import numpy as np
 
-from phase0.data import TokenStream
+from phase0.data import TokenStream, set_corpus, vocab_size
 from phase0.model import ModelConfig
 import triadic.train_memory as T
 
@@ -38,7 +38,8 @@ a = ap.parse_args()
 
 args = json.load(open(os.path.join(a.dir, "args.json")))
 T.THRESH, T.C_INIT = args["thresh"], args["ffn_c_init"]
-cfg = ModelConfig(vocab_size=8192, dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
+set_corpus(args.get("corpus"))
+cfg = ModelConfig(vocab_size=vocab_size(), dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
                   ffn_dim=int(args["dim"] * 8 / 3) // 32 * 32, compute_dtype="float32")
 L = args["seq_len"]
 

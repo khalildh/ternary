@@ -323,6 +323,24 @@ save_tensor("{tmp_path}/outq.npy", cast(f, "q4"))
 
 
 @native
+def test_reload_a_changed_file(tmp_path):
+    """load_tensor reads a file saved again, or replaced by a rename, anew (compiled: the runtime keeps files
+    mapped for .npz entries loaded one by one, and reuses a mapping only while the file is unchanged)."""
+    src = f"""
+extern fn rename(src: str, dst: str) -> int32
+let p = "{tmp_path}/x.npy"
+save_tensor(p, tensor([1], "int64"))
+print(load_tensor(p, "int64", 1)[0])
+save_tensor("{tmp_path}/tmp.npy", tensor([2, 5], "int64"))
+rename("{tmp_path}/tmp.npy", p)
+print(load_tensor(p, "int64", 1))
+save_tensor(p, tensor([3, 4], "int64"))
+print(load_tensor(p, "int64", 1), load_tensor(p, "int64", 1)[1])
+"""
+    assert same(src, tmp_path) == "1\n<tensor int64 [2]: [2, 5]>\n<tensor int64 [2]: [3, 4]> 4\n"
+
+
+@native
 def test_reductions_do_not_depend_on_threads(tmp_path):
     src = """
 let n = 300000

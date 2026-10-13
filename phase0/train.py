@@ -20,10 +20,9 @@ import mlx.nn as nn
 import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten
-from tokenizers import Tokenizer
 
 from . import optim
-from .data import DATA_DIR, TokenStream
+from .data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from .model import PRESETS, ModelConfig, Transformer, loss_fn
 
 RUNS = {
@@ -105,12 +104,14 @@ def main():
     p.add_argument("--eval-tokens", type=int, default=1 << 19)
     p.add_argument("--log-every", type=int, default=25)
     p.add_argument("--compute-dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
+    p.add_argument("--corpus", default=CORPUS, help=CORPUS_HELP)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--bench", type=int, default=0, help="time N steps, print throughput, write nothing")
     p.add_argument("--name", help="run directory name (default: --run)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="override a run setting, e.g. --set tau=0.1 --set flip=soft")
     args = p.parse_args()
+    set_corpus(args.corpus)
 
     spec = dict(RUNS[args.run])
     for item in args.set:
@@ -118,7 +119,7 @@ def main():
         if key not in spec:
             p.error(f"--set {key}: {args.run} has no setting {key!r} (has {', '.join(spec)})")
         spec[key] = type(spec[key])(value) if not isinstance(spec[key], bool) else value == "True"
-    vocab = Tokenizer.from_file(str(DATA_DIR / "tokenizer.json")).get_vocab_size()
+    vocab = vocab_size()
     cfg = ModelConfig(**PRESETS[args.preset], vocab_size=vocab, ternary=spec["ternary"],
                       latent_free=spec.get("latent_free", False), compute_dtype=args.compute_dtype)
 

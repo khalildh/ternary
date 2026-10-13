@@ -1,0 +1,374 @@
+# Train a byte-level BPE tokenizer in tern: HF tokenizers' BpeTrainer (tokenizers 0.23,
+# models/bpe/trainer.rs and word.rs) step for step, so the tokenizer.json is the one
+# phase0/data.py's bpe_tokenizer writes for the same text: the same vocabulary and merges
+# (tests/test_web_data.py). The text is a file of documents separated by <|endoftext|> (the
+# format of examples/tinystories.tern; phase0/web_data.py writes web text in it).
+#
+# 1. Words: each document (stripped) is split by bpe.next_piece, the GPT-2 pre-tokenizer of
+#    tern/std/bpe.tern, and the pieces are counted. Chunks of the file are counted by `workers`
+#    tasks, each into its own table; the tables are then added up.
+# 2. Vocabulary: <|endoftext|> = 0, then the 256 byte-level characters in code point order.
+# 3. Merges: the pair with the highest count (summed over words, times each word's count) is
+#    merged next, ties to the smaller pair of ids. As in HF, the queue is lazy: an entry whose
+#    count is stale is pushed again with the current count, and each entry carries the words
+#    where its pair was (newly) formed, the only words its merge visits. A merge whose result
+#    is already a token reuses that id (no new token); the stored merges then keep a pair's last
+#    position, as HF's serialization does.
+
+import bpe
+import json
+import tinystories as TS
+from json import JNull, JBool, JInt, JStr, JArr, JObj
+
+let EOT = "<|endoftext|>"
+let NV = 65536                # pair key a * NV + b (token files are uint16: ids < 65536)
+let SHIFT = 4294967296        # heap key count * SHIFT + (SHIFT - 1 - pair): count < 1.4e9
+let HASH_P = 9007199254740881
+
+# ------------------------------------------------------------------ word counts
+
+# distinct words (byte strings) with counts: a hash table chained through `next`
+type Words = { head: map[int, int], next: list[int], wb: list[int], wpos: list[int], count: list[int] }
+
+fn words_new() { return Words { head: map_new(), next: [], wb: [], wpos: [0], count: [] } }
+
+fn n_words(W) { return len(W.count) }
+
+# count c more of the word b[a..e)
+fn add_word(W, b, a, e, c) {
+    let h = e - a
+    for k in a..e { h = (h * 257 + b[k]) % HASH_P }
+    let ent = map_get_or(W.head, h, -1)
+    while ent >= 0 {
+        let w0 = W.wpos[ent]
+        if W.wpos[ent + 1] - w0 == e - a {
+            let same = true
+            for k in 0..e - a {
+                if W.wb[w0 + k] != b[a + k] {
+                    same = false
+                    break
+                }
+            }
+            if same {
+                W.count[ent] = W.count[ent] + c
+                return
+            }
+        }
+        ent = W.next[ent]
+    }
+    push(W.next, map_get_or(W.head, h, -1))
+    map_set(W.head, h, len(W.count))
+    for k in a..e { push(W.wb, b[k]) }
+    push(W.wpos, len(W.wb))
+    push(W.count, c)
+}
+
+# add the words of V to W
+fn add_words(W, V) {
+    for i in 0..n_words(V) { add_word(W, V.wb, V.wpos[i], V.wpos[i + 1], V.count[i]) }
+}
+
+# count the pieces of the documents in b[lo..hi) (separated by sep, each stripped)
+fn count_docs(sp, b, lo, hi, sep, spaces, W) {
+    let s = lo
+    while s < hi {
+        let e = TS.find_sep(b, s, hi, sep)
+        let next = e + len(sep)
+        if e < 0 {
+            e = hi
+            next = hi
+        }
+        let (a, z) = TS.strip(b, s, e, spaces)
+        let i = a
+        while i < z {
+            let j = bpe.next_piece(sp, b, i, z)
+            add_word(W, b, i, j, 1)
+            i = j
+        }
+        s = next
+    }
+}
+
+# worker w of `workers`: counts chunks w, w + workers, ... into one table and sends it
+# (ctx: the separator, bpe.py_spaces() and bpe.splitter(), each task's own copy)
+fn count_worker(path, w, workers, n_chunks, size, ctx, results) {
+    let (sep, spaces, sp) = ctx
+    let W = words_new()
+    let k = w
+    while k < n_chunks {
+        let lo = TS.boundary(path, k * TS.CHUNK, size, sep)
+        let hi = TS.boundary(path, (k + 1) * TS.CHUNK, size, sep)
+        let b = read_bytes_at(path, lo, hi - lo)
+        count_docs(sp, b, 0, len(b), sep, spaces, W)
+        k = k + workers
+    }
+    send(results, W)
+}
+
+# the words of the text file (its first max_bytes bytes, in whole 8 MiB chunks, if > 0):
+# (words, text bytes counted)
+fn count_file(path, workers, max_bytes) {
+    let size = file_size(path)
+    let limit = size
+    if max_bytes > 0 { limit = min(size, max_bytes) }
+    let n_chunks = 1
+    while n_chunks * TS.CHUNK < limit { n_chunks = n_chunks + 1 }
+    let nw = max(1, min(workers, n_chunks))
+    let results = chan()
+    let tasks = []
+    let ctx = (str_bytes(EOT), bpe.py_spaces(), bpe.splitter())
+    for w in 0..nw { push(tasks, spawn count_worker(path, w, nw, n_chunks, size, ctx, results)) }
+    let W = recv(results)
+    for w in 1..nw { add_words(W, recv(results)) }
+    for t in tasks { join(t) }
+    return (W, min(size, n_chunks * TS.CHUNK))
+}
+
+# ------------------------------------------------------------------ byte-level characters
+
+# GPT-2's bytes_to_unicode: the code point standing for byte x
+fn byte_cps() {
+    let cp = ints_zeros(256)
+    let n = 0
+    for x in 0..256 {
+        if (x >= 33 & x <= 126) | (x >= 161 & x <= 172) | (x >= 174 & x <= 255) {
+            cp[x] = x
+        } else {
+            cp[x] = 256 + n
+            n = n + 1
+        }
+    }
+    return cp
+}
+
+fn utf8(cp) {
+    let out = []
+    if cp < 128 {
+        push(out, cp)
+    } else {
+        # (byte-level code points are < 324: two bytes)
+        let hi = TS.floor_div(cp, 64)
+        push(out, 192 + hi)
+        push(out, 128 + cp - 64 * hi)
+    }
+    return bytes_str(ints_of_list(out))
+}
+
+# ------------------------------------------------------------------ the merge queue
+
+# a binary max-heap of keys with a payload (the words of the entry) each
+type Heap = { keys: list[int], pos: list[ints] }
+
+fn heap_swap(H, i, j) {
+    let k = H.keys[i]
+    H.keys[i] = H.keys[j]
+    H.keys[j] = k
+    let p = H.pos[i]
+    H.pos[i] = H.pos[j]
+    H.pos[j] = p
+}
+
+fn hpush(H, key, pos) {
+    push(H.keys, key)
+    push(H.pos, pos)
+    let i = len(H.keys) - 1
+    while i > 0 {
+        let p = TS.floor_div(i - 1, 2)
+        if H.keys[p] >= H.keys[i] { break }
+        heap_swap(H, i, p)
+        i = p
+    }
+}
+
+# remove the top entry: (key, words)
+fn hpop(H) {
+    let top = (H.keys[0], H.pos[0])
+    let n = len(H.keys) - 1
+    heap_swap(H, 0, n)
+    pop(H.keys)
+    pop(H.pos)
+    let i = 0
+    while true {
+        let l = 2 * i + 1
+        if l >= n { break }
+        let c = l
+        if l + 1 < n {
+            if H.keys[l + 1] > H.keys[l] { c = l + 1 }
+        }
+        if H.keys[c] <= H.keys[i] { break }
+        heap_swap(H, i, c)
+        i = c
+    }
+    return top
+}
+
+fn key_of(count, pair) {
+    if count >= 1400000000 { panic("bpe_train: a pair count over 1.4e9 (the heap key would overflow)") }
+    return count * SHIFT + (SHIFT - 1 - pair)
+}
+
+fn ints_of_list(l) {
+    let v = ints_zeros(len(l))
+    for i in 0..len(l) { v[i] = l[i] }
+    return v
+}
+
+# ------------------------------------------------------------------ training
+
+# the pair counts change by d * count where pair (x, y) changes by d (one occurrence) in word iw;
+# words where a pair is newly formed are collected per pair in upd
+fn change(pc, upd, x, y, d, iw, count) {
+    let p = x * NV + y
+    map_set(pc, p, map_get_or(pc, p, 0) + d * count)
+    if d > 0 {
+        match map_get(upd, p) {
+            Some(l) => { if l[len(l) - 1] != iw { push(l, iw) } }
+            None => { map_set(upd, p, [iw]) }
+        }
+    }
+}
+
+# HF's Word::merge: replace each (c1, c2) of the word, left to right, by r
+fn merge_word(sym, c1, c2, r, iw, count, pc, upd) {
+    let n = len(sym)
+    let out = []
+    let k = 0
+    while k < n {
+        if sym[k] == c1 & k + 1 < n {
+            if sym[k + 1] == c2 {
+                if len(out) > 0 {
+                    let prev = out[len(out) - 1]
+                    change(pc, upd, prev, c1, -1, iw, count)
+                    change(pc, upd, prev, r, 1, iw, count)
+                }
+                push(out, r)
+                k = k + 2
+                if k < n {
+                    change(pc, upd, c2, sym[k], -1, iw, count)
+                    change(pc, upd, r, sym[k], 1, iw, count)
+                }
+                continue
+            }
+        }
+        push(out, sym[k])
+        k = k + 1
+    }
+    return ints_of_list(out)
+}
+
+# Train on the words W up to vocab_size tokens: (token strings by id, merges as (a, b) id pairs)
+fn train_words(W, vocab_size) {
+    if vocab_size > NV { panic(format("bpe_train: vocab_size {} > {}", vocab_size, NV)) }
+    let cps = byte_cps()
+    # ids: <|endoftext|>, then the byte-level characters by code point
+    let order = []
+    for x in 0..256 { push(order, (cps[x], x)) }
+    sort_by(order, fn_cmp_first)
+    let tokens = [EOT]
+    let vocab = map_new()
+    map_set(vocab, EOT, 0)
+    let byte_id = ints_zeros(256)
+    for (cp, x) in order {
+        byte_id[x] = len(tokens)
+        map_set(vocab, utf8(cp), len(tokens))
+        push(tokens, utf8(cp))
+    }
+    # the words as symbols, and the pair counts and their words
+    let nw = n_words(W)
+    let syms = []
+    let pc = map_new()
+    let upd = map_new()
+    for iw in 0..nw {
+        let a = W.wpos[iw]
+        let s = ints_zeros(W.wpos[iw + 1] - a)
+        for k in 0..len(s) { s[k] = byte_id[W.wb[a + k]] }
+        push(syms, s)
+        for k in 0..len(s) - 1 { change(pc, upd, s[k], s[k + 1], 1, iw, W.count[iw]) }
+    }
+    let H = Heap { keys: [], pos: [] }
+    for (p, l) in map_items(upd) {
+        let c = map_get_or(pc, p, 0)
+        if c > 0 { hpush(H, key_of(c, p), ints_of_list(l)) }
+    }
+    let merges = []
+    while len(tokens) < vocab_size & len(H.keys) > 0 {
+        let (key, pos) = hpop(H)
+        let count = TS.floor_div(key, SHIFT)
+        let p = SHIFT - 1 - (key - count * SHIFT)
+        let now = map_get_or(pc, p, 0)
+        if count != now {
+            hpush(H, key_of(max(now, 0), p), pos)
+            continue
+        }
+        if count < 1 { break }
+        let a = TS.floor_div(p, NV)
+        let b = p - a * NV
+        let s = tokens[a] + tokens[b]
+        let r = map_get_or(vocab, s, len(tokens))
+        if r == len(tokens) {
+            push(tokens, s)
+            map_set(vocab, s, r)
+        }
+        push(merges, (a, b))
+        let changed = map_new()
+        for iw in pos { syms[iw] = merge_word(syms[iw], a, b, r, iw, W.count[iw], pc, changed) }
+        for (q, l) in map_items(changed) {
+            let c = map_get_or(pc, q, 0)
+            if c > 0 { hpush(H, key_of(c, q), ints_of_list(l)) }
+        }
+    }
+    return (tokens, merges)
+}
+
+fn fn_cmp_first(x, y) { return x.0 <=> y.0 }
+
+# ------------------------------------------------------------------ tokenizer.json
+
+fn flag(b) { return JBool(b) }
+
+fn tokenizer_json(tokens, merges) {
+    # a pair merged more than once keeps its last position (HF stores merges by pair)
+    let last = map_new()
+    for i in 0..len(merges) {
+        let (a, b) = merges[i]
+        map_set(last, a * NV + b, i)
+    }
+    let ml = []
+    for i in 0..len(merges) {
+        let (a, b) = merges[i]
+        if map_get_or(last, a * NV + b, -1) == i { push(ml, JArr([JStr(tokens[a]), JStr(tokens[b])])) }
+    }
+    let vocab = []
+    for i in 0..len(tokens) { push(vocab, (tokens[i], JInt(i))) }
+    let byte_level = fn_byte_level(false)
+    return JObj([
+        ("version", JStr("1.0")), ("truncation", JNull), ("padding", JNull),
+        ("added_tokens", JArr([JObj([
+            ("id", JInt(0)), ("content", JStr(EOT)), ("single_word", flag(false)), ("lstrip", flag(false)),
+            ("rstrip", flag(false)), ("normalized", flag(false)), ("special", flag(true))
+        ])])),
+        ("normalizer", JNull), ("pre_tokenizer", byte_level), ("post_processor", JNull),
+        ("decoder", fn_byte_level(true)),
+        ("model", JObj([
+            ("type", JStr("BPE")), ("dropout", JNull), ("unk_token", JNull), ("continuing_subword_prefix", JNull),
+            ("end_of_word_suffix", JNull), ("fuse_unk", flag(false)), ("byte_fallback", flag(false)),
+            ("ignore_merges", flag(false)), ("vocab", JObj(vocab)), ("merges", JArr(ml))
+        ]))
+    ])
+}
+
+fn fn_byte_level(prefix_space) {
+    return JObj([
+        ("type", JStr("ByteLevel")), ("add_prefix_space", flag(prefix_space)), ("trim_offsets", flag(true)),
+        ("use_regex", flag(true))
+    ])
+}
+
+# Train on the text file txt (its first max_bytes bytes, if > 0) and write tokenizer.json to
+# out: (vocabulary size, number of merges, distinct words, text bytes)
+fn train_file(txt, out, vocab_size, workers, max_bytes) {
+    let (words, nb) = count_file(txt, workers, max_bytes)
+    let (tokens, merges) = train_words(words, vocab_size)
+    write_file(out, json.dump(tokenizer_json(tokens, merges)))
+    return (len(tokens), len(merges), n_words(words), nb)
+}

@@ -43,7 +43,7 @@ from mlx.utils import tree_flatten
 from chat.prompts import BOS, Tokenizer, render
 from tern import intref
 
-from .data import DATA_DIR
+from .data import corpus_dir, tokenizer_path
 from .model import ModelConfig, Transformer, ternary_codes
 from .train import RUNS_DIR, make_optimizer
 
@@ -162,10 +162,12 @@ def main(argv=None):
     p.add_argument("--checkpoint", required=True, help="a phase0.train run directory (config.json, model.safetensors)")
     p.add_argument("--data", nargs="*", default=[],
                    help="JSONL conversation files, each optionally path:weight (its share of the conversations drawn)")
-    p.add_argument("--tokenizer", default=str(DATA_DIR / "tokenizer.json"))
-    p.add_argument("--stories-bin", default=str(DATA_DIR / "train.bin"), help="stories for requests and replay")
-    p.add_argument("--story-requests", type=float, default=0.2, help="fraction of conversations that are story requests")
-    p.add_argument("--replay", type=float, default=0.1, help="fraction of batch rows that are plain story windows")
+    p.add_argument("--tokenizer", help="default: the tokenizer of the run's corpus (--corpus of phase0.train)")
+    p.add_argument("--stories-bin", help="pretraining text for replay (and, on tinystories, story requests); "
+                                         "default: train.bin of the run's corpus")
+    p.add_argument("--story-requests", type=float, default=None,
+                   help="fraction of conversations that are story requests (default 0.2 on tinystories, else 0)")
+    p.add_argument("--replay", type=float, default=0.1, help="fraction of batch rows that are plain pretraining windows")
     p.add_argument("--steps", type=int, default=2000)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--seq-len", type=int, default=512)
@@ -191,6 +193,11 @@ def main(argv=None):
     else:
         config = json.loads((run / "config.json").read_text())
         spec = dict(config["spec"], schedule="cosine")
+    corpus = config.get("corpus") or "tinystories"
+    args.tokenizer = args.tokenizer or str(tokenizer_path(corpus))
+    args.stories_bin = args.stories_bin or str(corpus_dir(corpus) / "train.bin")
+    if args.story_requests is None:
+        args.story_requests = 0.2 if corpus == "tinystories" else 0.0
     spec["lr"] = args.lr if args.lr is not None else spec["lr"] / 3
     for item in args.set:
         key, value = item.split("=", 1)
@@ -217,12 +224,12 @@ def main(argv=None):
         files.append((c[n:], weight))
     convs = [c for f, _ in files for c in f]
     stories = Stories(args.stories_bin, tok, args.seq_len - 32) if Path(args.stories_bin).exists() else None
-    if not convs and stories is None:
-        raise SystemExit("no data: give --data files or a --stories-bin")
+    if not convs and (stories is None or not args.story_requests):
+        raise SystemExit("no data: give --data files (or, on tinystories, a --stories-bin for story requests)")
     n_val = len(val_convs)
     train_convs = convs
     val_rows = [r for s, m in val_convs if (r := example(tok, s, m, args.seq_len))]
-    if stories is not None:
+    if stories is not None and args.story_requests:
         vr = random.Random(args.seed + 1)
         val_rows += [r for _ in range(max(8, n_val // 4)) if (r := example(tok, *stories.request(vr), args.seq_len))]
     print(f"{len(train_convs)} training conversations, {len(val_rows)} validation; spec {spec}")
@@ -232,7 +239,7 @@ def main(argv=None):
             w = stories.window(rng, args.seq_len + 1)
             return w, [1] * len(w)
         while True:
-            if stories is not None and (not train_convs or rng.random() < args.story_requests):
+            if stories is not None and args.story_requests and (not train_convs or rng.random() < args.story_requests):
                 conv = stories.request(rng)
             else:
                 conv = rng.choice(rng.choices([f for f, _ in files], [w for _, w in files])[0])

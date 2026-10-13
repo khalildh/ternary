@@ -18,10 +18,9 @@ import time
 import mlx.core as mx
 import numpy as np
 from mlx.utils import tree_flatten
-from tokenizers import Tokenizer
 
 from phase0 import optim
-from phase0.data import DATA_DIR, TokenStream
+from phase0.data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from phase0.model import PRESETS, ModelConfig
 from phase0.train import RUNS_DIR, FlipTracker, evaluate, peak_memory_gb
 from phase2.fused import FORMATS, ROUNDINGS, make_model, setup
@@ -62,14 +61,16 @@ def main():
     p.add_argument("--eval-every", type=int, default=40)
     p.add_argument("--eval-tokens", type=int, default=131072)
     p.add_argument("--compute-dtype", default="bfloat16")
+    p.add_argument("--corpus", default=CORPUS, help=CORPUS_HELP)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--bench", type=int, default=0, help="run N steps, print peak memory and speed, write nothing")
     p.add_argument("--name")
     args = p.parse_args()
+    set_corpus(args.corpus)
     if not args.bench and not args.name:
         p.error("--name is required unless --bench")
 
-    vocab = Tokenizer.from_file(str(DATA_DIR / "tokenizer.json")).get_vocab_size()
+    vocab = vocab_size()
     cfg = ModelConfig(**PRESETS[args.preset], vocab_size=vocab, ternary=True, latent_free=True,
                       compute_dtype=args.compute_dtype)
     model = make_model(cfg, args.seed)  # same init as phase2/train.py for the same seed
