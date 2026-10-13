@@ -1,0 +1,29 @@
+# The float32 attention models of triadic/train_memory.py under the model benchmarks (tern/std/modelbench.tern,
+# docs/modelbench.md), on the Apple GPU (examples/attn_model.tern): the transformer (--ffn mlp) and the
+# recommended hybrid (--ffn tri --kv-bits 2: ternary keys and values, triadic FFNs). The model is the
+# model.npz of `python -m triadic.export_attn export runs/<name> DIR`.
+#
+#   uv run python -m tern.compiler examples/modelbench_attn.tern -o examples/modelbench_attn
+#   TERN_DEVICE=auto ./examples/modelbench_attn DIR/model.npz --name hybrid-d192-10m --out runs/bench.jsonl
+#
+# TERN_DEVICE=auto (or gpu) lets a forward pass queue its kernel launches into shared command buffers
+# (gpu_batch_begin / end); without it every launch waits for the GPU (the same numbers, slower).
+# score: every token of the sequence at once; decoder: one token at a time against the KV cache.
+
+import modelbench as B
+from modelbench import Model, Decoder
+import attn_model as A
+
+let cfg = B.config(args())
+let N = A.load(cfg.model)
+
+fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] {
+    A.reset(N)
+    return A.forward(N, tok)
+}
+fn reset() { A.reset(N) }
+fn step(token: int) -> tensor[float32, 1] { return A.step(N, token) }
+fn state_bits(n: int) -> int { return A.state_bits(N, n) }
+
+B.run(Model { name: A.describe(N), vocab: N.V, max_len: A.MAX_POS, params: N.params, weight_bits: 32 * N.params,
+              state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

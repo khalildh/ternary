@@ -8,6 +8,9 @@ differs between two runs, and the results can be compared exactly.
 - `tern/std/modelbench.tern`: the suite. It is a std module, so `import modelbench` works from any program.
 - `examples/modelbench_int.tern`: the integer ternary transformer (any `load_imodel` .npz).
 - `examples/modelbench_bigram.tern`: a counted bigram model. It is the floor every trained model should beat.
+- `examples/modelbench_attn.tern`: the float32 attention models of `triadic/train_memory.py` (the transformer, and
+  the hybrid with ternary keys / values and triadic FFNs) on the Apple GPU (`examples/attn_model.tern`, tern gpu
+  kernels; exported by `triadic/export_attn.py`). Run it with `TERN_DEVICE=auto` (GPU batches, much faster).
 - `examples/modelbench_compare.tern`: tables, and paired differences between runs.
 - `tests/test_modelbench.py`: the suite's numbers agree with numpy given the same logits (bigram: 1e-6;
   integer model against `tern/intref.py`: 1e-9; bits per byte, calibration, task accuracies, KL), and compiled
@@ -161,6 +164,46 @@ then write a tern forward pass as the adapter's decoder. Ternary checkpoints alr
 (`phase0.check_forward_int` quantizes them to the `load_imodel` format of `modelbench_int.tern`, and
 `examples/forward.tern` runs them with float activations). A float-weight model needs its own. The point
 is that the scoring code stays in tern, the same for every model.
+
+## Results: the recommended hybrid (triadic/README.md section 36)
+
+The hybrid (attention with ternary keys and values + triadic FFNs, `train_memory.py --mixer attn --ffn tri
+--kv-bits 2`), the matched transformer and the ablations, each trained on 10M TinyStories tokens (seed 0, MLX), in
+tern on the GPU (`examples/modelbench_attn.tern`, logits within 3e-5 of MLX, 2e-4 for the dim-384 hybrid), against
+the bigram counted on 10M training tokens. Standard configuration (64 × 256 tokens of `data/valid.bin`,
+`data.hash` 87059188); records in `triadic/results/modelbench_attn_10m.jsonl`.
+
+```sh
+uv run python -m triadic.export_attn export runs/hybrid-d192-10m data/check/attn_lm/hybrid-d192-10m
+uv run python -m tern.compiler examples/modelbench_attn.tern
+TERN_DEVICE=auto ./examples/modelbench_attn data/check/attn_lm/hybrid-d192-10m/model.npz --name hybrid-d192-10m --out runs/bench.jsonl
+```
+
+| model | params | loss | ppl | top-1 | top-5 | bits/byte | induction gain (L 16 / 64) | recall@64 nll | needle acc (64-4096) | prompt tok/s | gen tok/s | KV state @1024 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| bigram, 10M tokens | 0.39M | 3.601 | 36.6 | 0.263 | 0.540 | 1.276 | 0.00 / 0.00 | 13.56 | 0 | 20.8k (CPU) | 31k (CPU) | 2 B |
+| transformer d192 | 3.34M | **2.091** | **8.09** | **0.516** | **0.787** | **0.741** | 0.48 / 0.25 | 12.45 | 0 | 38.1k | 395 | 6.0 MiB |
+| hybrid d192 | 3.45M | 2.279 | 9.77 | 0.490 | 0.761 | 0.808 | 0.04 / 0.12 | 12.71 | 0 | 35.9k | 300 | 0.5 MiB |
+| ternary KV only d192 | 3.34M | 2.238 | 9.38 | 0.494 | 0.764 | 0.793 | 0.35 / 0.15 | 12.40 | 0 | 29.0k | 178 | 0.5 MiB |
+| triadic FFN only d192 | 3.45M | 2.151 | 8.59 | 0.509 | 0.777 | 0.762 | 0.14 / 0.13 | 12.49 | 0 | 27.8k | 154 | 6.0 MiB |
+| transformer d384 | 10.2M | **1.998** | **7.37** | **0.530** | **0.799** | **0.708** | 0.41 / 0.27 | 12.54 | 0 | 19.4k | 206 | 12 MiB |
+| hybrid d384 | 10.5M | 2.212 | 9.14 | 0.496 | 0.767 | 0.784 | 0.29 / 0.16 | 12.56 | 0 | 19.1k | 155 | 0.9 MiB |
+
+- Every trained model beats the bigram by far (1.3-1.6 nats/token; a 123-step ternary BitNet checkpoint scored
+  4.40, behind the bigram's 3.60: it was undertrained; properly trained models are far ahead).
+- Paired against the transformer on the same windows, the hybrid is worse by 0.188 ± 0.007 nats/token (z = 27) at
+  dim 192 and by 0.214 at dim 384 (0.121 ± 0.007 against the dim-192 transformer). The ternary cache costs
+  0.147 ± 0.007 alone, the triadic FFN 0.060.
+- The synthetic in-context tasks are out of reach for 4-layer TinyStories models: no model recalls a random key's
+  value (recall and needle accuracy 0 everywhere) and the copy gain on a repeated random sequence is under half a
+  nat. The ternary cache cuts the KV state 12× (2 bits per entry + a float32 scale per head vector, against
+  float32), which matters for long contexts these models do not use.
+- Speed: float32 tern gpu kernels, one GPU batch per forward pass. Prompt processing is batched over the 512
+  tokens; generation is one forward pass of ~70 small kernels per token (2.5-6.5 ms, dominated by the GPU round
+  trip and launch overheads at these sizes, not by arithmetic). Timings are noisy (a GPU shared with other jobs):
+  compare speeds loosely.
+- Loss here (2.09-2.28) is below the training script's val (2.11-2.30) because the windows differ (the first 64
+  windows of 257 tokens vs 32 batches of 8 × 256).
 
 ## Sources
 

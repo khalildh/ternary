@@ -1,0 +1,375 @@
+# The recommended hybrid (triadic/README.md section 36): attention whose keys and values are ternary (2 bits,
+# straight-through) and triadic FFNs ((x ⊗ y) · C with float codes x, y), as triadic/train_memory.py --mixer attn
+# --ffn tri --kv-bits 2, in float32 on the GPU: forward, backward and AdamW, every step a sequence of the gpu
+# kernels of examples/hybrid_kernels.tern (one GPU batch per step). The driver is examples/hybrid_train.tern;
+# triadic/README.md "Training the hybrid in tern" has the design.
+#
+# Parameters, gradients and the AdamW moments are each ONE flat float32 tensor in this order (names as in MLX's
+# model, triadic/hybrid_ref.py converts):
+#   embed.weight (V, D)                                    tied with the output head
+#   per layer l: attn_norm.weight (D)
+#                attn.{q,k,v}_proj.weight (3D, D)          stacked: one product for q, k and v
+#                attn.o_proj.weight (D, D)
+#                mlp_norm.weight (D)
+#                mlp.{x,y}_proj.weight (2F, D)             stacked
+#                mlp.C (F², D)                             the triadic FFN's cube
+#   norm.weight (D)
+#
+# Activations: a batch is N = B T token rows (row b T + t is token t of window b); attention works on (B, H, T, DH)
+# views of the (N, 3D) q | k | v rows.
+
+import hybrid_kernels as K
+
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int }
+
+# the config from ints [V, D, NL, H, F, KVQ, B, T] (cfg.npy)
+fn cfg_of(c: tensor[int64, 1]) -> Cfg {
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7] }
+}
+
+# where each parameter starts in the flat tensors
+type Layout = { emb: int, layer0: int, lsize: int, an: int, qkv: int, wo: int, mn: int, xy: int, c: int, norm: int,
+                total: int }
+
+fn layout(c: Cfg) -> Layout {
+    let D = c.D
+    let an = 0
+    let qkv = an + D
+    let wo = qkv + 3 * D * D
+    let mn = wo + D * D
+    let xy = mn + D
+    let cc = xy + 2 * c.F * D
+    let ls = cc + c.F * c.F * D
+    let l0 = c.V * D
+    let norm = l0 + c.NL * ls
+    return Layout { emb: 0, layer0: l0, lsize: ls, an: an, qkv: qkv, wo: wo, mn: mn, xy: xy, c: cc, norm: norm,
+                    total: norm + D }
+}
+
+# start of layer l's parameter at relative offset rel
+fn at(L: Layout, l: int, rel: int) -> int { return L.layer0 + l * L.lsize + rel }
+
+fn cdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    if q * b >= a + b { q = q - 1 }
+    return q
+}
+
+fn fzeros(n: int) -> tensor[float32, 1] { return zeros("float32", [n]) }
+
+# ---------------------------------------------------------------- buffers of one step
+
+type Ctx = {
+    cfg: Cfg, lay: Layout, N: int, DH: int,
+    cs: tensor[float32, 1],                  # RoPE (T, DH): cos (DH / 2) then sin (DH / 2) per position
+    X: list[tensor[float32, 1]],             # residual stream into layer l (l = NL: into the final norm)
+    XM: list[tensor[float32, 1]],            # after layer l's attention
+    HA: list[tensor[float32, 1]], RA: list[tensor[float32, 1]],   # attn_norm output, its 1 / rms per row
+    QKV: list[tensor[float32, 1]], QKVQ: list[tensor[float32, 1]], # q | k | v, then RoPE'd and ternary
+    PA: list[tensor[float32, 1]],            # attention probabilities (B H, T, T)
+    O: list[tensor[float32, 1]],             # attention output (N, D)
+    HM: list[tensor[float32, 1]], RM: list[tensor[float32, 1]],   # mlp_norm
+    PXY: list[tensor[float32, 1]], CXY: list[tensor[float32, 1]], NS: list[tensor[float32, 1]],  # codes
+    XY: list[tensor[float32, 1]],            # pair codes x ⊗ y (N, F²)
+    HF: tensor[float32, 1], RF: tensor[float32, 1], LOG: tensor[float32, 1], LOSS: tensor[float32, 1],
+    DX: tensor[float32, 1], DX2: tensor[float32, 1], DHB: tensor[float32, 1], DQKV: tensor[float32, 1],
+    DO: tensor[float32, 1], DP: tensor[float32, 1], DXY: tensor[float32, 1], DC: tensor[float32, 1],
+    W: list[tensor[float32, 1]],             # scratch: split-K partials (grown on demand); [1]: column sums
+    NRM: tensor[float32, 1]                  # Σ G² for the clipping
+}
+
+fn rope_table(T: int, DH: int) -> tensor[float32, 1] {
+    let hd = DH / 2
+    let t = zeros("float64", [T * DH])
+    for p in 0..T {
+        for j in 0..hd {
+            let f = exp(-float(2 * j) / float(DH) * log(10000.0))
+            let a = float(p) * f
+            t[p * DH + j] = cos(a)
+            t[p * DH + hd + j] = sin(a)
+        }
+    }
+    return cast(t, "float32")
+}
+
+fn ctx(c: Cfg) -> Ctx {
+    let N = c.B * c.T
+    let D = c.D
+    let F = c.F
+    let X = []
+    let XM = []
+    let HA = []
+    let RA = []
+    let QKV = []
+    let QKVQ = []
+    let PA = []
+    let O = []
+    let HM = []
+    let RM = []
+    let PXY = []
+    let CXY = []
+    let NS = []
+    let XY = []
+    for l in 0..c.NL + 1 { push(X, fzeros(N * D)) }
+    for l in 0..c.NL {
+        push(XM, fzeros(N * D))
+        push(HA, fzeros(N * D))
+        push(RA, fzeros(N))
+        push(QKV, fzeros(N * 3 * D))
+        push(QKVQ, fzeros(N * 3 * D))
+        push(PA, fzeros(c.B * c.H * c.T * c.T))
+        push(O, fzeros(N * D))
+        push(HM, fzeros(N * D))
+        push(RM, fzeros(N))
+        push(PXY, fzeros(N * 2 * F))
+        push(CXY, fzeros(N * 2 * F))
+        push(NS, fzeros(N * 2))
+        push(XY, fzeros(N * F * F))
+    }
+    return Ctx {
+        cfg: c, lay: layout(c), N: N, DH: D / c.H, cs: rope_table(c.T, D / c.H),
+        X: X, XM: XM, HA: HA, RA: RA, QKV: QKV, QKVQ: QKVQ, PA: PA, O: O, HM: HM, RM: RM, PXY: PXY, CXY: CXY,
+        NS: NS, XY: XY,
+        HF: fzeros(N * D), RF: fzeros(N), LOG: fzeros(N * c.V), LOSS: fzeros(N),
+        DX: fzeros(N * D), DX2: fzeros(N * D), DHB: fzeros(N * D), DQKV: fzeros(N * 3 * D), DO: fzeros(N * D),
+        DP: fzeros(c.B * c.H * c.T * c.T), DXY: fzeros(N * F * F), DC: fzeros(N * 2 * F),
+        W: [fzeros(16), fzeros(cdiv(N, 64) * D), fzeros(cdiv(layout(c).total, 4096))], NRM: fzeros(1)
+    }
+}
+
+# ---------------------------------------------------------------- the matrix product
+
+# A matrix operand: element (z, i, j) at buf[off + (z / nb2) b1 + (z mod nb2) b2 + i s0 + j s1]
+type Mat = { buf: tensor[float32, 1], off: int, s0: int, s1: int, b1: int, b2: int }
+
+fn mat(buf: tensor[float32, 1], off: int, s0: int, s1: int) -> Mat {
+    return Mat { buf: buf, off: off, s0: s0, s1: s1, b1: 0, b2: 0 }
+}
+
+# C = [R +] alpha · A B for shp = [M, N, K, batches, nb2, mode, beta] (hybrid_kernels.tern fmm). A single product with
+# few output tiles and a long K is split over K (fixed splits, summed in order by fsum).
+fn mm(X: Ctx, a: Mat, b: Mat, c: Mat, r: tensor[float32, 1], shp: list[int], alpha: float) {
+    let M = shp[0]
+    let N = shp[1]
+    let Kd = shp[2]
+    let nb = shp[3]
+    let tiles = cdiv(M, 64) * cdiv(N, 64) * nb
+    let splits = 1
+    if nb == 1 & shp[5] == 0 & tiles < 80 & Kd >= 1024 {
+        splits = min(cdiv(160, tiles), cdiv(Kd, 256))
+    }
+    if splits <= 1 {
+        launch(K.fmm, [cdiv(N, 64), cdiv(M, 64), nb], a.buf, b.buf, c.buf, r, M, N, Kd, shp[4], shp[5], shp[6], 1, Kd,
+               a.off, a.s0, a.s1, a.b1, a.b2, b.off, b.s0, b.s1, b.b1, b.b2, c.off, c.s0, c.s1, c.b1, c.b2, 0, alpha)
+        return ()
+    }
+    let kc = cdiv(cdiv(Kd, splits), 16) * 16
+    splits = cdiv(Kd, kc)
+    if len(X.W[0]) < splits * M * N { X.W[0] = fzeros(splits * M * N) }
+    let w = X.W[0]
+    launch(K.fmm, [cdiv(N, 64), cdiv(M, 64), splits], a.buf, b.buf, w, w, M, N, Kd, 1, 0, 0, splits, kc,
+           a.off, a.s0, a.s1, 0, 0, b.off, b.s0, b.s1, 0, 0, 0, N, 1, 0, 0, M * N, 1.0)
+    launch(K.fsum, cdiv(M * N, 256), w, c.buf, r, M, N, splits, shp[6], c.off, c.s0, c.s1, alpha)
+}
+
+# ---------------------------------------------------------------- forward
+
+# The forward pass of tokens tok (N, int64) with targets tgt: every activation kept in X, the logits' gradient of
+# the mean loss in X.LOG; returns the per-row losses (X.LOSS, read after the GPU work is done)
+fn forward(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int64, 1]) -> tensor[float32, 1] {
+    let c = X.cfg
+    let L = X.lay
+    let N = X.N
+    let D = c.D
+    let F = c.F
+    let T = c.T
+    let H = c.H
+    let DH = X.DH
+    let BH = c.B * H
+    let TT = T * T
+    launch(K.gather, cdiv(N * D, 256), P, tok, X.X[0], N, D)
+    for l in 0..c.NL {
+        launch(K.norm_fwd, cdiv(N, 64), X.X[l], P, X.HA[l], X.RA[l], N, D, at(L, l, L.an))
+        mm(X, mat(X.HA[l], 0, D, 1), mat(P, at(L, l, L.qkv), 1, D), mat(X.QKV[l], 0, 3 * D, 1), X.QKV[l],
+           [N, 3 * D, D, 1, 1, 0, 0], 1.0)
+        launch(K.rope_quant, cdiv(N * H, 64), X.QKV[l], X.QKVQ[l], X.cs, N, T, H, DH, c.KVQ)
+        let q = X.QKVQ[l]
+        mm(X, Mat { buf: q, off: 0, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH },
+           Mat { buf: q, off: D, s0: 1, s1: 3 * D, b1: T * 3 * D, b2: DH },
+           Mat { buf: X.PA[l], off: 0, s0: T, s1: 1, b1: H * TT, b2: TT }, X.PA[l], [T, T, DH, BH, H, 1, 0],
+           1.0 / sqrt(float(DH)))
+        launch(K.softmax_causal, cdiv(BH * T, 64), X.PA[l], BH * T, T)
+        mm(X, Mat { buf: X.PA[l], off: 0, s0: T, s1: 1, b1: H * TT, b2: TT },
+           Mat { buf: q, off: 2 * D, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH },
+           Mat { buf: X.O[l], off: 0, s0: D, s1: 1, b1: T * D, b2: DH }, X.O[l], [T, DH, T, BH, H, 2, 0], 1.0)
+        mm(X, mat(X.O[l], 0, D, 1), mat(P, at(L, l, L.wo), 1, D), mat(X.XM[l], 0, D, 1), X.X[l], [N, D, D, 1, 1, 0, 1],
+           1.0)
+        launch(K.norm_fwd, cdiv(N, 64), X.XM[l], P, X.HM[l], X.RM[l], N, D, at(L, l, L.mn))
+        mm(X, mat(X.HM[l], 0, D, 1), mat(P, at(L, l, L.xy), 1, D), mat(X.PXY[l], 0, 2 * F, 1), X.PXY[l],
+           [N, 2 * F, D, 1, 1, 0, 0], 1.0)
+        launch(K.codes, cdiv(N, 64), X.PXY[l], X.CXY[l], X.NS[l], N, F)
+        launch(K.outer, cdiv(N * F * F, 256), X.CXY[l], X.XY[l], N, F)
+        mm(X, mat(X.XY[l], 0, F * F, 1), mat(P, at(L, l, L.c), D, 1), mat(X.X[l + 1], 0, D, 1), X.XM[l],
+           [N, D, F * F, 1, 1, 0, 1], sqrt(float(D)))
+    }
+    launch(K.norm_fwd, cdiv(N, 64), X.X[c.NL], P, X.HF, X.RF, N, D, L.norm)
+    mm(X, mat(X.HF, 0, D, 1), mat(P, 0, 1, D), mat(X.LOG, 0, c.V, 1), X.LOG, [N, c.V, D, 1, 1, 0, 0], 1.0)
+    launch(K.xent, N, X.LOG, tgt, X.LOSS, c.V, 1.0 / float(N))
+    return X.LOSS
+}
+
+# ---------------------------------------------------------------- backward
+
+# RMSNorm's backward: dX = [dRes +] norm'(dY); the gain's gradient into G at goff
+# (t = [x, r, dy, dres, dx]: the norm's input, its 1 / rms rows, the output's gradient, the residual's or [], dX)
+fn norm_back(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], goff: int, t: list[tensor[float32, 1]]) {
+    let x = t[0]
+    let r = t[1]
+    let dy = t[2]
+    let dres = t[3]
+    let dx = t[4]
+    let N = X.N
+    let D = X.cfg.D
+    let res = 1
+    if len(dres) == 0 { res = 0 }
+    let ch = cdiv(N, 64)
+    launch(K.colsum_part, [cdiv(D, 64), ch], x, r, dy, X.W[1], N, D)
+    launch(K.colsum_final, cdiv(D, 64), X.W[1], G, D, ch, goff)
+    let rr = dres
+    if res == 0 { rr = dy }
+    launch(K.norm_bwd, cdiv(N, 64), x, P, r, dy, rr, dx, N, D, res, goff)
+}
+
+# The gradient of the mean loss (after forward) into G (every entry written)
+fn backward(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[int64, 1]) {
+    let c = X.cfg
+    let L = X.lay
+    let N = X.N
+    let D = c.D
+    let F = c.F
+    let T = c.T
+    let H = c.H
+    let DH = X.DH
+    let BH = c.B * H
+    let TT = T * T
+    let none = fzeros(0)
+    # head: logits = HF Eᵀ
+    mm(X, mat(X.LOG, 0, 1, c.V), mat(X.HF, 0, D, 1), mat(G, 0, D, 1), G, [c.V, D, N, 1, 1, 0, 0], 1.0)
+    mm(X, mat(X.LOG, 0, c.V, 1), mat(P, 0, D, 1), mat(X.DHB, 0, D, 1), X.DHB, [N, D, c.V, 1, 1, 0, 0], 1.0)
+    norm_back(X, P, G, L.norm, [X.X[c.NL], X.RF, X.DHB, none, X.DX])
+    let l = c.NL - 1
+    while l >= 0 {
+        # FFN: X[l+1] = XM + sqrt(D) (x ⊗ y) C
+        let sd = sqrt(float(D))
+        mm(X, mat(X.XY[l], 0, 1, F * F), mat(X.DX, 0, D, 1), mat(G, at(L, l, L.c), D, 1), G, [F * F, D, N, 1, 1, 0, 0],
+           sd)
+        mm(X, mat(X.DX, 0, D, 1), mat(P, at(L, l, L.c), 1, D), mat(X.DXY, 0, F * F, 1), X.DXY, [N, F * F, D, 1, 1, 0, 0],
+           sd)
+        launch(K.outer_bwd, cdiv(N * 2 * F, 64), X.CXY[l], X.DXY, X.DC, N, F)
+        launch(K.codes_bwd, cdiv(N, 64), X.PXY[l], X.NS[l], X.DC, N, F)
+        mm(X, mat(X.DC, 0, 1, 2 * F), mat(X.HM[l], 0, D, 1), mat(G, at(L, l, L.xy), D, 1), G, [2 * F, D, N, 1, 1, 0, 0],
+           1.0)
+        mm(X, mat(X.DC, 0, 2 * F, 1), mat(P, at(L, l, L.xy), D, 1), mat(X.DHB, 0, D, 1), X.DHB, [N, D, 2 * F, 1, 1, 0, 0],
+           1.0)
+        norm_back(X, P, G, at(L, l, L.mn), [X.XM[l], X.RM[l], X.DHB, X.DX, X.DX2])
+        # attention: XM = X + O Woᵀ
+        mm(X, mat(X.DX2, 0, 1, D), mat(X.O[l], 0, D, 1), mat(G, at(L, l, L.wo), D, 1), G, [D, D, N, 1, 1, 0, 0], 1.0)
+        mm(X, mat(X.DX2, 0, D, 1), mat(P, at(L, l, L.wo), D, 1), mat(X.DO, 0, D, 1), X.DO, [N, D, D, 1, 1, 0, 0], 1.0)
+        let q = X.QKVQ[l]
+        let dq = X.DQKV
+        mm(X, Mat { buf: X.DO, off: 0, s0: D, s1: 1, b1: T * D, b2: DH },
+           Mat { buf: q, off: 2 * D, s0: 1, s1: 3 * D, b1: T * 3 * D, b2: DH },
+           Mat { buf: X.DP, off: 0, s0: T, s1: 1, b1: H * TT, b2: TT }, X.DP, [T, T, DH, BH, H, 1, 0], 1.0)
+        mm(X, Mat { buf: X.PA[l], off: 0, s0: 1, s1: T, b1: H * TT, b2: TT },
+           Mat { buf: X.DO, off: 0, s0: D, s1: 1, b1: T * D, b2: DH },
+           Mat { buf: dq, off: 2 * D, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH }, dq, [T, DH, T, BH, H, 3, 0], 1.0)
+        launch(K.softmax_bwd, cdiv(BH * T, 64), X.PA[l], X.DP, BH * T, T, 1.0 / sqrt(float(DH)))
+        mm(X, Mat { buf: X.DP, off: 0, s0: T, s1: 1, b1: H * TT, b2: TT },
+           Mat { buf: q, off: D, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH },
+           Mat { buf: dq, off: 0, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH }, dq, [T, DH, T, BH, H, 2, 0], 1.0)
+        mm(X, Mat { buf: X.DP, off: 0, s0: 1, s1: T, b1: H * TT, b2: TT },
+           Mat { buf: q, off: 0, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH },
+           Mat { buf: dq, off: D, s0: 3 * D, s1: 1, b1: T * 3 * D, b2: DH }, dq, [T, DH, T, BH, H, 3, 0], 1.0)
+        launch(K.rope_bwd, cdiv(N * H, 64), dq, X.cs, N, T, H, DH)
+        mm(X, mat(dq, 0, 1, 3 * D), mat(X.HA[l], 0, D, 1), mat(G, at(L, l, L.qkv), D, 1), G, [3 * D, D, N, 1, 1, 0, 0],
+           1.0)
+        mm(X, mat(dq, 0, 3 * D, 1), mat(P, at(L, l, L.qkv), D, 1), mat(X.DHB, 0, D, 1), X.DHB, [N, D, 3 * D, 1, 1, 0, 0],
+           1.0)
+        norm_back(X, P, G, at(L, l, L.an), [X.X[l], X.RA[l], X.DHB, X.DX2, X.DX])
+        l = l - 1
+    }
+    launch(K.scatter_rows, cdiv(D, 64), G, tok, X.DX, N, D, 0)
+}
+
+# ---------------------------------------------------------------- AdamW
+
+# hp = [lr, b1, b2, eps, wd, max_norm]: P, Mo, Vo updated in place from G
+fn adamw(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], Mo: tensor[float32, 1], Vo: tensor[float32, 1],
+         hp: list[float]) {
+    let n = len(P)
+    let parts = cdiv(n, 4096)
+    launch(K.sumsq_part, parts, G, X.W[2], n)
+    launch(K.sum_final, 1, X.W[2], X.NRM, parts)
+    launch(K.adamw, cdiv(n, 256), P, G, Mo, Vo, X.NRM, n, hp[0], hp[1], 1.0 - hp[1], hp[2], 1.0 - hp[2], hp[3], hp[4],
+           hp[5])
+}
+
+# ---------------------------------------------------------------- initialization
+
+# train_memory.py's initialization, in tern (the same distributions, not MLX's random numbers; triadic/hybrid_ref.py
+# init exports MLX's own): embedding and q / k / v N(0, 0.02²), o_proj and C N(0, out_std²) with out_std =
+# 0.02 / sqrt(2 NL), x / y projections U(-1 / sqrt(D), 1 / sqrt(D)) (nn.Linear), norm gains 1. Normals by Box-Muller
+# from the counter-based PRNG (rand32), so a seed gives the same parameters on every machine.
+fn init_params(c: Cfg, seed: int) -> tensor[float32, 1] {
+    let L = layout(c)
+    let n = L.total
+    let out = zeros("float64", [n])
+    let r = to_ints(rand32([n + 1], seed, 1))
+    let inv = 1.0 / 4294967296.0
+    let D = c.D
+    let out_std = 0.02 / sqrt(float(2 * c.NL))
+    # kind: 0 normal(std), 1 uniform(-std, std), 2 ones
+    fn fill(off: int, cnt: int, kind: int, std: float) {
+        let i = 0
+        while i < cnt {
+            let k = off + i
+            if kind == 2 {
+                out[k] = 1.0
+            } else {
+                if kind == 1 {
+                    out[k] = (2.0 * (float(r[k]) + 0.5) * inv - 1.0) * std
+                } else {
+                    let u1 = (float(r[k]) + 0.5) * inv
+                    let u2 = (float(r[k + 1]) + 0.5) * inv
+                    let m = sqrt(-2.0 * log(u1))
+                    out[k] = m * cos(6.283185307179586 * u2) * std
+                    if i + 1 < cnt { out[k + 1] = m * sin(6.283185307179586 * u2) * std }
+                    i = i + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    fill(0, c.V * D, 0, 0.02)
+    for l in 0..c.NL {
+        fill(at(L, l, L.an), D, 2, 0.0)
+        fill(at(L, l, L.qkv), 3 * D * D, 0, 0.02)
+        fill(at(L, l, L.wo), D * D, 0, out_std)
+        fill(at(L, l, L.mn), D, 2, 0.0)
+        fill(at(L, l, L.xy), 2 * c.F * D, 1, 1.0 / sqrt(float(D)))
+        fill(at(L, l, L.c), c.F * c.F * D, 0, out_std)
+    }
+    fill(L.norm, D, 2, 0.0)
+    return cast(out, "float32")
+}
+
+# MLX's schedule (train_memory.py): linear warmup from 0 over `warmup` steps, then cosine to lr / 10 over the rest;
+# s = the number of updates before this one
+fn lr_at(s: int, lr: float, warmup: int, steps: int) -> float {
+    if s < warmup { return float(s) * (lr / float(warmup)) }
+    let ds = steps - warmup
+    let k = min(s - warmup, ds)
+    let decay = 0.5 * (1.0 + cos(3.141592653589793 / float(ds) * float(k)))
+    return lr * 0.1 + decay * (lr - lr * 0.1)
+}

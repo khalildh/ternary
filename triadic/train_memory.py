@@ -10,9 +10,17 @@ Mixers (the sequence-mixing layer of each block; the MLP, norms and embedding ar
 
 All weights float, AdamW, cosine schedule. Prints val loss on fixed valid batches.
 usage: python -m triadic.train_memory --mixer delta-tern [--tokens 1e5] [--seed 0]
+
+Checkpoints (with --save DIR): every --ckpt-every of training (default 10%) the weights go to
+DIR/step_NNNNN/model.safetensors and the val loss is measured; DIR/resume/ holds the latest weights,
+the AdamW state and the data sampler's state, so --resume continues a stopped run (same batches,
+same schedule). At the end: DIR/model.safetensors, DIR/args.json and DIR/curve.json (train loss every
+10 steps, val loss at every checkpoint, wall time without the checkpoints).
 """
 
 import argparse
+import json
+import os
 import math
 import time
 from functools import partial
@@ -306,6 +314,9 @@ def main():
     ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values in this many bits (2 = ternary)")
+    ap.add_argument("--ckpt-every", type=float, default=0.1, help="with --save: checkpoint every this fraction of training")
+    ap.add_argument("--resume", action="store_true", help="with --save: continue from DIR/resume/ if it is there")
+    ap.add_argument("--stop-after", type=int, default=0, help="stop after this many steps (to test --resume)")
     a = ap.parse_args()
     set_corpus(a.corpus)
     global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS
@@ -323,6 +334,25 @@ def main():
     sched = optim.join_schedules([optim.linear_schedule(0, a.lr, warmup),
                                   optim.cosine_decay(a.lr, steps - warmup, a.lr * 0.1)], [warmup])
     opt = optim.AdamW(learning_rate=sched, weight_decay=0.1)
+    opt.init(model.trainable_parameters())
+
+    train, rng = TokenStream("train"), np.random.default_rng(a.seed)
+    start, t_prev, recent0 = 1, 0.0, []
+    curve = {"train": [], "val": []}       # train: [step, mean loss of the last 10]; val: [step, tokens, loss, s]
+    res_dir = os.path.join(a.save, "resume") if a.save else None
+    if a.save and a.resume and os.path.exists(os.path.join(res_dir, "state.json")):
+        st = json.load(open(os.path.join(res_dir, "state.json")))
+        model.load_weights(os.path.join(res_dir, "model.safetensors"))
+        for key, arr in mx.load(os.path.join(res_dir, "opt.safetensors")).items():   # in place: keep the tree's shape
+            *path, last = key.split(".")
+            node = opt.state
+            for p in path:
+                node = node[int(p)] if isinstance(node, list) else node[p]
+            node[int(last) if isinstance(node, list) else last] = arr
+        rng.bit_generator.state = st["rng"]
+        start, t_prev, curve, recent0 = st["step"] + 1, st["time"], st["curve"], st.get("recent", [])
+        mx.eval(model.parameters(), opt.state)
+        print(f"resumed {a.save} at step {st['step']}", flush=True)
 
     state = [model.state, opt.state, mx.random.state]
 
@@ -338,25 +368,56 @@ def main():
         return float(np.mean([loss_fn(model, x, y).item()
                               for x, y in val.sequential(a.batch_size, a.seq_len, a.eval_tokens)]))
 
-    train, rng = TokenStream("train"), np.random.default_rng(a.seed)
+    every = max(1, round(a.ckpt_every * steps)) if a.ckpt_every > 0 else steps
+
+    def checkpoint(s, elapsed):
+        """The weights at step s (kept in DIR/step_NNNNN), the val loss, and the resume state (overwritten)."""
+        v = evaluate()
+        curve["val"].append([s, s * a.batch_size * a.seq_len, round(v, 5), round(elapsed, 1)])
+        print(f"checkpoint step {s} | val {v:.4f}", flush=True)
+        d = os.path.join(a.save, f"step_{s:05d}")
+        os.makedirs(d, exist_ok=True)
+        model.save_weights(os.path.join(d, "model.safetensors"))
+        os.makedirs(res_dir, exist_ok=True)
+        model.save_weights(os.path.join(res_dir, "model.safetensors"))
+        mx.save_safetensors(os.path.join(res_dir, "opt.safetensors"), dict(tree_flatten(opt.state)))
+        with open(os.path.join(res_dir, "state.json"), "w") as f:
+            json.dump({"step": s, "rng": rng.bit_generator.state, "time": elapsed, "curve": curve, "recent": recent[-10:]}, f)
+        return v
+
+    if a.save:
+        os.makedirs(a.save, exist_ok=True)
+        with open(os.path.join(a.save, "args.json"), "w") as f:
+            json.dump(vars(a), f, indent=1)
     print(f"{a.mixer}: {n_params / 1e6:.2f}M params, {steps} steps x {a.batch_size * a.seq_len} tokens", flush=True)
-    t0, recent = time.perf_counter(), []
-    for s in range(1, steps + 1):
+    t0, recent, v_end = time.perf_counter() - t_prev, list(recent0), None
+    for s in range(start, steps + 1):
         alpha = mx.array(min(1.0, s / (a.anneal * steps)) if a.anneal > 0 else 1.0)
         loss = step(*train.sample(rng, a.batch_size, a.seq_len), alpha)
         mx.eval(loss, state)
         recent.append(loss.item())
         if s % 10 == 0 or s == steps:
+            curve["train"].append([s, round(float(np.mean(recent[-10:])), 4)])
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
+        if a.save and (s % every == 0 or s == steps):
+            t_ck = time.perf_counter()
+            v = checkpoint(s, t_ck - t0)
+            t0 += time.perf_counter() - t_ck           # the wall time counts training, not checkpoints
+            if s == steps:
+                v_end = v
+        if a.stop_after and a.stop_after <= s < steps:
+            print(f"stopped at step {s}", flush=True)
+            return
+    train_time = time.perf_counter() - t0
+    if v_end is None:
+        v_end = evaluate()
     print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
-          f"val={evaluate():.4f} time={time.perf_counter() - t0:.0f}s", flush=True)
+          f"val={v_end:.4f} time={train_time:.0f}s", flush=True)
 
     if a.save:
-        import json, os
-        os.makedirs(a.save, exist_ok=True)
         model.save_weights(os.path.join(a.save, "model.safetensors"))
-        with open(os.path.join(a.save, "args.json"), "w") as f:
-            json.dump(vars(a), f, indent=1)
+        with open(os.path.join(a.save, "curve.json"), "w") as f:
+            json.dump({"val_loss": v_end, "time": round(train_time, 1), "params": n_params, **curve}, f)
 
 
 if __name__ == "__main__":
