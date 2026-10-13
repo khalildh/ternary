@@ -86,6 +86,20 @@ order, as for the trit rule.
 Bounds: |G| < 2³¹ and K < 2³¹, so |G·K| < 2⁶². |z|, L < 2³¹, so |z·L| < 2⁶². |P| < 2³¹, so
 |P·lrwd| < 2⁶². Per-row mean squares and `r2` are u128 (Python ints in the reference).
 
+### With momentum: `srm` (the integer hybrid trainer's rule)
+
+`rule = "srm"` (`tern/intref_params.py`; tern: `examples/int_params.tern` `update_m` / `embed16m`) adds momentum on
+the normalized gradient, kept per parameter as int16 in Q11 normalized-gradient units:
+
+    M'  = clamp(M + floor((clamp(rshr(z, 5), +-32767) - M + ((h >> 16) mod 8)) / 8), +-32767)   (momentum 7/8)
+    d   = floor(M' L / 2^11)                     instead of floor(z L / 2^16)
+
+The 3 random bits for the momentum's rounding are bits 16..18 of the same hash whose low 16 bits round P. The
+integer hybrid trainer (docs/integer_hybrid.md) uses it on every tensor, with int16 master rows (`qmax` 32512,
+`ebits` 40 in the reference; `embed16m` in tern) for its weight matrices: on the hybrid, normalized SGD without
+momentum trails AdamW by 0.15 nats at 2M tokens (in float as well), with momentum it matches (docs/integer_hybrid.md
+"The rule").
+
 ### The Lion variant (implemented, not chosen)
 
 `rule = "lion"` in the reference and builtins keeps a 2-trit momentum `m` ∈ −4..4 (level

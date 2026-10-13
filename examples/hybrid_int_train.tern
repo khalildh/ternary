@@ -182,7 +182,7 @@ if mode == "steps" {
 # checkpoint). A run that finds RUN/resume/state.npy continues from it (resume=0 starts over) with the same
 # results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize, e.g. MLX's
 # initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
-# lr= (Q32), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# lr= (Q32; default 2e-3 192 / dim), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 fn train(run) {
     let data = opt("data", "data")
@@ -209,7 +209,7 @@ fn train(run) {
     let steps = fdiv(tokens + N - 1, N)
     let warm = max(1, fdiv(steps, 10))
     let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
-    let lr = parse_int(opt("lr", str(HM.LR)))
+    let lr = parse_int(opt("lr", str(fdiv(HM.LR * 192, c.D))))      # 2e-3 at d192, scaled as 1 / width (1e-3 at d384)
     let eval_tokens = parse_int(opt("eval_tokens", "65536"))
     let stop = parse_int(opt("stop", "0"))
     let train_path = data + "/train.bin"

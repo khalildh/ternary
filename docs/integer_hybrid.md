@@ -1,0 +1,166 @@
+# The integer-only hybrid trainer
+
+The recommended hybrid of triadic/README.md section 36 (attention whose keys and values are ternary, trained
+straight-through, plus triadic FFNs) trained with **integers only**: every value of a training step (forward,
+backward, parameter update, optimizer state) is an integer in a fixed-point format below; no float is computed
+after initialization. The float32 trainer (examples/hybrid_train.tern, triadic/README.md section 52) is the model it
+reproduces; this one answers whether the hybrid trains without floats, and how close it gets.
+
+| part | file |
+|---|---|
+| the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
+| tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (31 kernels) |
+| tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
+| tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
+| one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
+| tests | `tests/test_hybrid_int.py` |
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern
+# MLX's seed-0 initialization (quantized at load) and train_memory.py's windows, as the float runs:
+./examples/hybrid_int_train train runs/hybrid-int-d192-10m init=runs/hybrid-tern-init-d192 \
+    starts=runs/hybrid-tern-init-d192/starts_10m.npy tokens=10000000
+./examples/hybrid_int_train train runs/my-run dim=192 tokens=2000000 seed=1      # tern's own initialization
+uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4   # gradients vs MLX
+```
+
+`TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
+code. Every path computes the same integers.
+
+## Formats
+
+Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, ties up); satc = symmetric saturation to
+±(2^31 − 1), counted; N = B·T token rows. "SR" = stochastic rounding from the counter-based PRNG.
+
+| tensor | format | how |
+|---|---|---|
+| matrices E (V, D, tied head), per layer W_qkv (3D, D), W_o (D, D), W_xy (2F, D), Cᵀ (D, F²) | **int16 master** P, \|P\| ≤ 32512, and a **per-row scale** e (Q32, < 2^29): real = P·e/2^40 | the cube stored transposed: one row (and one scale) per output column |
+| what the products read | the **int8 copy** W8 = rshr(P, 8) (\|W8\| ≤ 127, real = W8·e/2^32) | updated with P |
+| gains (attn_norm, mlp_norm, final norm) | int32 Q16 | |
+| momentum (every parameter) | int16 Q11, units of the normalized gradient | the `srm` rule |
+| rule state per row (per tensor for gains) | running mean square r2 (int128, Q8), bias weight c, step t | `tern/intref_params.py` Normalizer |
+| residual stream x, x_m | int32 Q16 | embedding: rshr(E8[tok]·e, 16) |
+| norm outputs h, h_m, h_f | int8 per row (absmax) + unit a (Q24) | `intref_train.inorm` (isqrt RMS, ε = 1e-5) |
+| q, k, v | int32 **Q12**, clamped to ±(2^20 − 1) (±256) | rshr(acc·rshr(a·e, 24), 20), acc = h8·W8ᵀ (int8 × int8, exact) |
+| RoPE | Q14 cos / sin table (T, DH/2, 2), MLX's halves | rshr(x1 c − x2 s, 14), clamped ±(2^20 − 1) |
+| ternary k̂, v̂ | int32 Q12 values ±s / 0 per head vector | S1 = Σ\|z\|, keep 2·DH·\|z\| > S1 (exact; MLX: \|z/s\| > 0.5), s = round(S1/DH) |
+| scores | Q16 int64 | rshr((q·k̂)·isq, 23), isq = isqrt(2^30 / DH) |
+| attention probabilities | Q15 (int32) | integer causal softmax: iexp (Q30), exact division |
+| attention output O | int32 Q16, then int8 per row + unit (max << 8)/127 (Q24) | rshr(p·v̂, 11) |
+| code projections p | int32 Q16, clamped ±(2^24 − 1) | rshr(acc·rshr(a·e, 24), 16) |
+| codes x, y | int8 per half-row (absmax of p) + unit ac (Q32) = max\|p\|·2^32 / (127·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
+| pair code x ⊗ y | int16 = x8·y8 (exact), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units |
+| FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^33) |
+| logits | int32 Q16 | rshr(acc·rshr(a·e, 24), 16) |
+| loss | Q16 per token; dlogits = p − onehot, Q24 | `intref_train.loss` (iexp, iln) |
+| activation gradients (dlogits, dh, dx, dO, dq, dk, dv, dXY, dc, dp) | **int32 Q24**, satc (counted) | sum loss |
+| dX through a weight | int8 SR errors of w = dY·e per **row** (token), 30-bit pre-shift; acc = q·W8; dX = satc(rshr(acc·c, 40 − k)) | c = ((m' << 8) + 63)/127 (cube: with √D) |
+| weight gradients (the rule's input) | **int32 Q20**, sum loss wrt the real weight | int8 SR errors of u = dY·a with one scale per **output channel** (22-bit pre-shift), G = qᵀ·X8 exact, rescaled per row: satc(rdivs(shift(G·M_r, k_r + 20 − A − 24), 127)) |
+| gain gradients | int32 Q24 (satc of `inorm_bwd`'s int64 sums) | |
+| codes' backward | dc Q24 from dXY·(other code) with its unit; the l2norm's backward with the reciprocal 2^62/n (Q28 x̂), dynamic shifts | `intref_hybrid.codes_bwd` |
+| attention backward | dP = rshr(dO·v̂, 12), rd, dS = rshr(p(dP − rd), 15), dS' = rshr(dS·isq, 15), dQ = rshr(dS'·k̂, 12), dK̂ = rshr(dS'ᵀ·q, 12), dV̂ = rshr(pᵀ·dO, 15) | straight-through: dk = dK̂, dv = dV̂ |
+| embedding gradient | satc(G_head + rshr(scatter of dx, 4)) (Q20) | |
+| clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
+
+Bounds (asserted in the spec, counted where saturation is possible): D ≤ 512, T ≤ 1024, F ≤ 64, N ≤ 2^14,
+V ≤ 2^15; every product of the step stays below 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at
+every update). Every int8 × int8 product sums at most 1024 terms per float accumulator on the matrix units (|·| < 2^24,
+exact) before it is added into int32 accumulators; int32 sums are exact for K < 2^17. The cube's int16 pair code runs
+as two int8 limbs: a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64.
+
+### PRNG streams
+
+Every draw is `lowbias32((i + key) mod 2^32)`, `key = prng_key(seed, ctr)`, i the flat index of the element:
+
+| draw | seed | ctr |
+|---|---|---|
+| dX errors of site j (j = 4 l + {qkv 0, o 1, xy 2, C 3}; the head j = 4 L) | run seed + 2^32 | 256 t + 2 j |
+| dW errors of site j | run seed + 2^32 | 256 t + 2 j + 1 |
+| the rule of tensor k (k = 0 E; 1 + 6 l + {attn_norm 0, qkv 1, o 2, mlp_norm 3, xy 4, C 5}; 1 + 6 L final norm) | run seed + (1000 + k)·2^32 | the tensor's own step |
+
+## The rule: integer SR with momentum (`srm`)
+
+Every trainable tensor uses the integer parameter rule of `docs/integer_params.md` ("sr": normalized SGD with
+stochastic rounding, the int128 running mean square without lag, global clipping), extended with **momentum**:
+
+    z  = sat32((g K) >> S)                     the normalized gradient (Q16), g = rshr(G gmul, 16)
+    M' = clamp(M + floor((clamp(rshr(z, 5)) - M + ((h >> 16) mod 8)) / 8), +-32767)     momentum 7/8, int16 Q11
+    v  = (P << 16) - floor(M' L / 2^11) - floor(P lrwd / 2^16)
+    P' = floor((v + (h mod 2^16)) / 2^16)       (rows: halved above 32512, doubled below 8129, e adjusted)
+
+with the per-row normalizer for matrices (per tensor for gains), L = min(⌊lr·2^24/e⌋, 2^31 − 1) Q16 LSBs of the int16
+master (gains: L = lr), decoupled weight decay lr/10 on every tensor (as MLX's AdamW), lr peak 2e-3 (Q32 8589935)
+on the integer trainer's schedule (linear warmup over 10%, cosine to 0.1). State per parameter: int16 master + int8
+copy + int16 momentum = 5 bytes (AdamW: 12), plus 16 bytes of normalizer and 8 of scale per row.
+
+Why momentum (the rule of `integer_params.md` has none): the float model trained with the SR rule's float
+equivalent trails AdamW, and the integer runs trailed it the same way; momentum closes the gap (MLX, float, d192,
+same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/hybrid-tern-init-d192 --rule R --lr L --b1 B`):
+
+| rule (float simulation) | val @ 2M |
+|---|---|
+| AdamW lr 1e-3 (MLX's, no bias correction) | 2.909 |
+| SR, per-row normalizer, lr 1e-3 (`integer_params.md`'s rule) | 3.057 |
+| SR, per-element normalizer | 3.007 |
+| SR + momentum 0.9, lr 1e-3 / 2e-3 / 3e-3 | 2.983 / 2.896 / 2.921 |
+| **SR + momentum 7/8, lr 2e-3** (chosen) / 1.5e-3 / 2.5e-3 | **2.879** / 2.910 / 2.895 |
+| SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
+
+## Implementations
+
+**Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
+passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
+`examples/int_tensor.tern`.
+
+**GPU**: 31 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
+on the GPU, the per-row int128 normalizer scalars on the CPU with `int_params.tern`'s own `fold` / `mult`, the
+update one threadgroup per row; a second batch for the clipped first steps):
+
+- `imm`: the integer GEMM on the 8 × 8 simdgroup matrix units: int8 operands (any strides) through threadgroup
+  memory as halves, 64 × 64 tiles of 4 simdgroups, K slices of 32, float accumulators flushed into int32 every 1024
+  terms; epilogues: raw / K-split partials, the forward rescale (+ residual), the dX rescale.
+- attention: tiled scores and P·v̂ (int64 sums), a row softmax with iexp and exact division, the backward as dP,
+  the softmax backward, and three tiled products (dQ, dK̂, dV̂).
+- norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair limbs,
+  the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
+  channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rule16`,
+  `rule32`).
+
+Integer sums are associative, so every kernel's result is independent of its schedule; the interpreter simulates the
+kernels and stops on races, divergent barriers and matrix-unit sums that could leave the exact range (the tests run
+it). The run is reproducible bit for bit and its results do not depend on the device.
+
+## Checks
+
+`tests/test_hybrid_int.py`:
+
+- 3 steps (a 10-step schedule, warmup 2: clipping and the cosine both act) on small shapes (V 70, D 32, 2 layers,
+  2 heads, F 6, 2 × 20 tokens): reference == interpreter (tensor code) == interpreter (the gpu kernels' simulation)
+  == compiled CPU == compiled GPU == `auto`: the per-step lines (loss, saturation counts, clipping factor, clipped
+  values) and all 79 state arrays (int16 masters, scales, momentum, normalizer r2 / c / t, gains).
+- one step at the full d192 shape (V 8192, 4 layers, F 40, 8 × 256): reference == GPU, all 147 arrays.
+- `train` stopped at a checkpoint and resumed == not stopped: every checkpoint file byte for byte, the log lines.
+
+## Diagnosis of the integer-vs-float gap
+
+`triadic/hybrid_int_compare.py` runs one step in both: MLX autodiff of the float model on the dequantized integer
+parameters, and the reference's integer gradients; per tensor the cosine, norm ratio, sign agreement, averaged over
+error seeds. The investigation, in order:
+
+1. **A bug**: the codes' backward multiplied the x code's gradient by the x code's unit instead of y's; cosines
+   fell layer by layer (0.99 → 0.94). Found by comparing every activation gradient with MLX probes; fixed, the
+   integer backward with exact products then matches float autodiff to cos ≥ 0.9996 everywhere.
+2. **Forward quantization costs nothing**: the trained integer weights evaluated in the float model give the same
+   val loss as the integer forward (2.3505 vs 2.3511 on the first 10M run).
+3. **The rule**: SR without momentum trails AdamW by 0.15 nats at 2M in float as well (table above); momentum fixes it.
+4. **dW error noise**: with one int8 scale per call (the integer transformer trainer's `iqerr8w`), single draws of
+   the q / k gradients (30× smaller than v's in the same W_qkv) had cos 0.973–0.991 to their expectation, and 5100 of
+   the 8192 embedding rows got no gradient at all in a step; one scale per output channel gives cos ≥ 0.998 for every
+   tensor and a gradient for every row (median row cosine 0.9999). The dX quantizers' noise is harmless (exact dX
+   products change nothing).
+5. No saturations in any run; the normalizer has no lag.
+
+## Results
+
+(triadic/README.md section 53 has the runs and speed.)
