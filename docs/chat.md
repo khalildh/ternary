@@ -32,7 +32,10 @@ Backends (`--backend`):
 - `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token), but
   it runs anywhere.
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
-- `auto` (default): `compiled` on ARM64 macOS, else `ref`.
+- `mlx`: an attention run of `triadic/train_memory.py` (`--model runs/hybrid-d384-10m`: the run directory, its
+  `args.json` and `model.safetensors`) in MLX, with the same sampler. No KV cache: each token re-runs the context
+  (at most the run's `seq_len`).
+- `auto` (default): `mlx` for a directory, else `compiled` on ARM64 macOS, else `ref`.
 
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
@@ -60,7 +63,64 @@ uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
   (ShareGPT) column into JSONL. Presets: `everyday` (HuggingFaceTB/everyday-conversations-llama3.1-2k, 2.2k short
   chats) and `smoltalk` (HuggingFaceTB/smol-smoltalk, about 460k chats, used for SmolLM2-360M). Conversations longer
   than `--seq-len` are cut. A row is dropped when no reply token fits.
+- **Weights**: `--data a.jsonl:0.6 b.jsonl:0.4` draws the conversations of each file in that proportion (default 1
+  each); each file gives up to `--val` held-out conversations.
 - Progress prints the masked validation loss and greedy replies to a few fixed questions every `--eval-every` steps.
+- **train_memory.py runs**: `--checkpoint runs/hybrid-d384-10m` (a directory with `args.json`) fine-tunes the MLX
+  model with its AdamW (lr / 3, `--seq-len` at most the run's) and writes `runs/<run>-chat/` (`model.safetensors`,
+  `args.json`), which the `mlx` backend serves.
+
+### Step-by-step answers
+
+`phase0/stepwise.py` generates small word problems in TinyStories words whose replies show their work and end with
+"So <answer>": addition, subtraction, two steps, multiplication, two-hop facts among distractors (the bridge written
+first, as `triadic/reason.py --cot`), comparisons, time. `--direct` writes the same problems with the answer alone,
+the ablation. `eval` gives the greedy final-answer accuracy per family on fresh problems:
+
+```sh
+uv run python -m phase0.stepwise gen --n 30000 --out data/chat/stepwise.jsonl
+uv run python -m phase0.finetune_chat --checkpoint runs/hybrid-d384-10m \
+    --data data/chat/stepwise.jsonl:0.6 data/chat/everyday.train_sft.jsonl:0.4 --steps 3000 --name hybrid-d384-10m-chat-steps
+uv run python -m phase0.stepwise eval runs/hybrid-d384-10m-chat-steps --n 40
+```
+
+`hybrid-d384-10m` (attention + triadic FFNs, 10.5M params, 10M TinyStories tokens), 3000 steps of 16 x 256 tokens
+(about 4 minutes), stepwise 0.6 / everyday 0.4 / story requests 0.2 / replay 0.1; greedy accuracy on 40 fresh problems
+per family:
+
+| family | base | direct answers | step by step |
+|---|---:|---:|---:|
+| add | 0 | 0.25 | 0.65 |
+| sub | 0 | 0.05 | 0.475 |
+| two_step | 0 | 0.15 | 0.40 |
+| times | 0 | 0.85 | 1.00 |
+| hop | 0 | 0.55 | 0.60 |
+| compare | 0.10 | 0.475 | 0.70 |
+| time | 0 | 0.725 | 1.00 |
+| mean | 0.014 | 0.436 | 0.689 |
+
+Writing the steps helps most where there is something to compute (arithmetic). Two-hop questions stay near chance
+(0.5: the distractor chain's answer) either way; the step-by-step model writes a bridge, often the wrong one. Small
+talk got worse: at this size the dialogue share doesn't teach turn-taking in 3000 steps.
+
+### bAbI with new names
+
+`phase0/babi.py` turns bAbI's 20 tasks (the original release with supporting facts:
+`s3.amazonaws.com/text-datasets/babi_tasks_1-20_v1-2.tar.gz` into `data/babi/`) into the same step-by-step format
+(its supporting facts, then "So the answer is X."), with each story's names replaced from a pool of ~360 names and
+made-up ones; ~15% of the names (Brandon among them) are held out of training. bAbI itself has 24 names, so a model
+tuned on them writes those names instead of copying the question's.
+
+`hybrid-d384-10m`, 6000 steps (babi 0.6 / everyday 0.4), greedy accuracy on 50 test questions per task (1000 per
+cell; standard error of a mean about 0.016):
+
+| fine-tuned on | test with bAbI's names | test with held-out names |
+|---|---:|---:|
+| bAbI's names | 0.541 | 0.412 |
+| new names | 0.502 | 0.483 |
+
+With bAbI's names the model loses 13 points on new names and writes "Sandra" where the story says "Enzo"; with the
+pool it loses 2. Accuracy is low overall at this size and training (the run sees under a third of the data once).
 
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what pretraining taught it:
 from TinyStories, a children's vocabulary and no world facts, so general questions get simple, often wrong answers.
