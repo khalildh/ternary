@@ -181,9 +181,10 @@ def generate(out, names="train", direct=False, seed=0, max_tokens=240):
     print(f"wrote {n} conversations to {out} ({dropped} too long), names {names}, direct {direct}")
 
 
-def evaluate(run, n=50, names="heldout", seed=7, show=1):
+def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     """Greedy accuracy per task on n test questions of each task, renamed with `names`: qaN with check (the answer's
-    words in the last sentence), sqaN with check_strict (and their means)."""
+    words in the last sentence), sqaN with check_strict (and their means). dump: a JSONL file of every reply
+    (task, question, answer, reply), for `faith`."""
     from chat.engine import MLXRunBackend
     from chat.prompts import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
@@ -191,6 +192,7 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1):
     b = MLXRunBackend(run)
     rng, nm = random.Random(seed), Names(names, vocabulary())
     res, strict = {}, {}
+    out_f = open(dump, "w") if dump else None
     for task, path in task_files("test").items():
         items = read_task(path)
         random.Random(task).shuffle(items)
@@ -208,6 +210,9 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1):
                 text = text.split(s)[0]
             good, sgood = check(ex["answer"], text), check_strict(ex["answer"], text)
             ok, sok, tot = ok + good, sok + sgood, tot + 1
+            if out_f:
+                out_f.write(json.dumps({"task": task, "question": ex["question"], "answer": ex["answer"],
+                                        "reply": text.strip()}) + "\n")
             if tot <= show:
                 print(f"  [qa{task}] {'OK ' if good else 'BAD'} Q: {ex['question'][-160:]}\n          A: {text.strip()}")
         res[task], strict[task] = ok / max(tot, 1), sok / max(tot, 1)
@@ -218,9 +223,28 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1):
     return res
 
 
+SENT = re.compile(r"(?<=[.!?])\s+")
+
+
+def faithfulness(rows):
+    """Of replies (dicts with question and reply, from evaluate's dump): the share whose steps (the sentences before
+    "So the answer is") name someone not in the story (a capitalized word that occurs in the story in no case), and
+    the share whose steps are all sentences of the story, word for word (and there is at least one step)."""
+    unknown = exact = 0
+    for r in rows:
+        story = r["question"]
+        words = set(re.findall(r"[A-Za-z]+", story.lower()))
+        sents = set(SENT.split(story.strip()))
+        steps = [x for x in SENT.split(r["reply"].split("So the answer is")[0].strip()) if x]
+        unknown += any(w.lower() not in words for x in steps for w in re.findall(r"\b[A-Z][a-z]+", x))
+        exact += bool(steps) and all(x in sents for x in steps)
+    return {"replies": len(rows), "unknown_name": round(unknown / max(len(rows), 1), 3),
+            "exact_steps": round(exact / max(len(rows), 1), 3)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["gen", "eval"])
+    ap.add_argument("mode", choices=["gen", "eval", "faith"])
     ap.add_argument("run", nargs="?")
     ap.add_argument("--names", choices=["train", "heldout", "orig"], default=None,
                     help="gen: train (default) or orig; eval: heldout (default), train or orig")
@@ -228,11 +252,14 @@ def main():
     ap.add_argument("--out", default="data/chat/babi.jsonl")
     ap.add_argument("--n", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--dump", help="eval: every reply to this JSONL file; faith: read such a file (the run argument)")
     a = ap.parse_args()
-    if a.mode == "gen":
+    if a.mode == "faith":
+        print(json.dumps(faithfulness([json.loads(x) for x in open(a.run)])))
+    elif a.mode == "gen":
         generate(a.out, a.names or "train", a.direct, a.seed)
     else:
-        evaluate(a.run, a.n, a.names or "heldout")
+        evaluate(a.run, a.n, a.names or "heldout", dump=a.dump)
 
 
 if __name__ == "__main__":

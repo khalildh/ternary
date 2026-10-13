@@ -2024,10 +2024,23 @@ uncompiled (`hybrid_ref.py sft`) on the same batches differ by up to 5.5e-3 (mea
 size, so entries with gradients near zero follow rounding). Speed on the same batches (loaded machine): tern 19.0k
 tokens/s, MLX 38.6k (compiled; first step excluded).
 
+**Policy gradient (RL on bAbI, `examples/grpo.tern`).** One tern process samples with the parameters it trains:
+`grpo.tern net_of` builds `examples/attn_model.tern`'s model on *views* of the flat vector (`embed.weight` reshaped,
+q / k / v the three D-row blocks of the stacked projection, x / y of theirs, C as stored; `attn_model.layer_of` /
+`net_of` take any tensors), so AdamW's in-place updates are what the next iteration samples, with no copy.
+Replies are decoded together: a prompt is prefilled once (`forward`), forked into G KV-cache slots
+(`attn_model.slots` / `fork`), and every step feeds one token per running reply as one pass (`step_slots`: RoPE at
+per-row positions, rows scattered into the slots, `k_attn_rows` with the same arithmetic as `k_attn`), so each reply's
+logits are the bits a single-sequence decode gives. The update is `forward_w` with the advantage on the reply's
+tokens and scale = 1 / (reply tokens of the batch), over chunks of `cfg.B` rows (`with_rows`: a partly filled
+batch), the gradients summed on the GPU, then `adamw_bc`. Checks (`tests/test_grpo.py`): the gradient against
+`hybrid_ref.py pggrad` (MLX) within 1e-5 (rel L2), interpreter vs compiled bit for bit (gradient, and two whole
+iterations), the sampled replies equal to chat_attn's and MLX's for each reply's seed. docs/chat.md "RL on bAbI" has
+the run.
+
 **Not done yet**: an integer version (above); the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of
-storing it (N F² floats per layer); tern inference of the trained checkpoints through hybrid-mlx's
-`examples/attn_model.tern` once it is on main.
+storing it (N F² floats per layer).
 
 ## Open
 

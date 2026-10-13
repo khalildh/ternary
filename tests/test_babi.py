@@ -38,3 +38,13 @@ def test_reply_is_supporting_facts_then_answer():
     story, q, a, sup = items[0]
     assert ex["reply"] == " ".join(story[i] for i in sup) + f" So the answer is {a}."
     assert check(ex["answer"], ex["reply"])
+
+
+def test_faithfulness():
+    from phase0.babi import faithfulness
+    q = "Enzo went to the kitchen. Then he moved to the garden. Mia left. Where is Enzo?"
+    rows = [{"question": q, "reply": "Enzo went to the kitchen. Then he moved to the garden. So the answer is garden."},
+            {"question": q, "reply": "Enzo went to the garden. So the answer is garden."},       # not a story sentence
+            {"question": q, "reply": "Enzoo went to the kitchen. So the answer is kitchen."},    # a name not in the story
+            {"question": q, "reply": "So the answer is garden."}]                               # no steps
+    assert faithfulness(rows) == {"replies": 4, "unknown_name": 0.25, "exact_steps": 0.25}
