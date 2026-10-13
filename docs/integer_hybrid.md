@@ -26,6 +26,10 @@ uv run python -m tern.compiler examples/hybrid_int_train.tern
 uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4   # gradients vs MLX
 ```
 
+New runs use the two-trit K / V cache (cfg KVQ = 4, values −4..4: 0.12 nats better than ternary at d384 10M,
+2.079 vs 2.200 val), also over an `init=` dir's cfg; `kvq=1` trains the ternary cache. A resumed run, the decoder and
+the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep working.
+
 `TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
 code. Every path computes the same integers.
 

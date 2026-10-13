@@ -2163,7 +2163,7 @@ the hybrid comes within 0.01 of float K / V at 2M tokens, in MLX and in the inte
   is in 0..4) and was 0.018 better than the absmean one, within the noise: the same ternary run gave 2.904 and
   2.930 on two MLX runs (GPU nondeterminism), so differences below ~0.03 at 2M are not resolved.
 - MLX: `train_memory.py --mixer attn --ffn tri --kv-levels 4 --kv-scale max` (`--kv-levels 1 --kv-scale-k 1` is
-  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default, bit for bit
+  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default then (now `kvq=1`; 4 is the default since §55), bit for bit
   unchanged; L > 1: M = max |z| per head vector, ẑ = sign(z) ((2L|z| + M) // 2M) ((2M + L) // 2L); `tern/intref_hybrid.py
   levels`, the gpu kernel `rope_tern`); run `runs/hybrid-int-kv4-d192-2m` (98 s on a loaded machine). Tests:
   `tests/test_hybrid_int.py -k two_trit` (reference == interpreter tensor code == gpu simulation == Metal).
