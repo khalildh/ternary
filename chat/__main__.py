@@ -3,6 +3,7 @@
     uv run python -m chat --model data/int_train/model.npz              # then open http://127.0.0.1:8000
     uv run python -m chat --model m.npz --backend interp --port 8001    # backends: auto compiled interp ref mlx
     uv run python -m chat --model runs/hybrid-d384-10m                  # a triadic/train_memory.py attention run
+    uv run python -m chat --model runs/hybrid-d384-10m --backend mlx    # the same run in MLX (the reference)
 
 The model is a load_imodel .npz (an integer trainer checkpoint, or a float model quantized by
 phase0.check_forward_int); the tokenizer is data/tokenizer.json. docs/chat.md has the details.
@@ -22,7 +23,8 @@ def main(argv=None):
     p.add_argument("--model", default=str(ROOT / "data" / "int_train" / "model.npz"))
     p.add_argument("--tokenizer", default=str(ROOT / "data" / "tokenizer.json"))
     p.add_argument("--backend", default="auto", choices=["auto", "compiled", "interp", "ref", "mlx"],
-                   help="auto: compiled tern on ARM64 macOS, else the numpy reference; mlx for a run directory")
+                   help="auto: compiled tern on ARM64 macOS, else the numpy reference (mlx for a run directory); "
+                        "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     a = p.parse_args(argv)
