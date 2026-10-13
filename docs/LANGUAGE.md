@@ -2538,6 +2538,30 @@ bits, `buf[int8]` / `buf[uint8]` int8 or trit, `buf[float32]` float32); scalars 
 must fit) and floats. Kernels are host names (`launch(k, ...)`, importable from modules); gpu fns
 are visible to gpu code only. A compiled launch needs a Metal device.
 
+**Launches in a GPU batch.** A launch waits for the GPU (~0.2-0.4 ms per launch). Between
+`gpu_batch_begin()` and `gpu_batch_end()` (§19; with `TERN_DEVICE=gpu` or `auto`) a compiled launch is
+**queued** instead: encoded after a buffer barrier (it sees every earlier queued kernel's writes), its
+tensors bound in place and kept alive, and the program waits once, at `gpu_batch_end` (or at the first
+CPU tensor op that touches a buffer a queued launch was given). The results are the same bits. As for
+the `tgpu_*` entries, don't index a buffer a queued launch writes before the batch ends (compiled
+element access reads memory directly); tensor ops are safe. The interpreter runs every launch at once.
+A training step of many small kernels is one batch: `examples/hybrid_train.tern` (~150 launches per
+step, 2x faster batched) and `examples/attn_model.tern` (a forward pass).
+
+```tern
+gpu kernel axpy(x: buf[float32], y: buf[float32], a: float32, n: uint32) group 64 {
+    let i = global_id()
+    if i < n { y[i] = y[i] + a * x[i] }
+}
+let x = tensor([1.0, 2.0, 3.0], "float32")
+let y = zeros("float32", [3])
+gpu_batch_begin()
+launch(axpy, 1, x, y, 2.0, 3)            # queued (compiled, TERN_DEVICE=gpu / auto)
+launch(axpy, 1, y, y, 0.5, 3)            # sees the first launch's writes
+gpu_batch_end()                          # written now
+print(y)                                 # expect: <tensor float32 [3]: [3.0, 6.0, 9.0]>
+```
+
 ```tern
 gpu fn rshr(v: int64, s: int64) -> int64 {          # round half up: (v + 2^(s-1)) >> s
     if s > 0 { return bit_shr(v + bit_shl(int64(1), s - 1), s) }

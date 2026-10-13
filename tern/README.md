@@ -181,7 +181,15 @@ of Metal's names), the kernel's name and a signature string (`name;tx,ty,tz;b:x;
 checks contiguity and scalar ranges (the interpreter's messages), compiles the library once per
 process (safe math), binds tensors in place (the heap windows of `rt_metal_heap_view`), packs scalar
 runs with `setBytes`, dispatches the threadgroups, waits, and bumps each buffer tensor's version (so
-cached packed copies of a tensor a kernel wrote are rebuilt). A GPU batch in progress is synced first.
+cached packed copies of a tensor a kernel wrote are rebuilt). A GPU batch in progress is synced first —
+except for the launch itself: inside `gpu_batch_begin` .. `gpu_batch_end` (`rt_batch_on`) a launch is
+queued (`gk_launch_batched`): a batch op is opened, the kernel is encoded on the batch's encoder after a
+buffer barrier, tensors are bound through `rt_metal_view` (kept alive until the sync) and recorded once per
+batch as possibly written (`rt_batch_out_once`, so a CPU tensor op on them syncs first), scalars by
+`setBytes`; nothing waits. A program's MSL is compiled into one library, once (per source hash); pipelines
+per kernel. `TERN_GPU_LOG=1` prints each launch with its GPU time (or "queued"); `TERN_GPU_BATCH_PROF=1`
+times queued launches per kernel name. The float32 hybrid trainer (examples/hybrid_kernels.tern,
+hybrid_model.tern, hybrid_train.tern; triadic/README.md section 52) is ~150 launches per step in one batch.
 
 Ahead of time: `uv run python -m tern.gpuk_msl file.tern -o file.metal` (a file holding only gpu
 kernels and fns). The runtime's own kernels are built this way and checked in: `tern/gpu/*.tern` →
