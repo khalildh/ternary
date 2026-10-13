@@ -1,0 +1,61 @@
+# examples/hybrid_int_kernels.tern immh against tensor @ on odd shapes the hybrid tests' small models don't reach: a
+# K of 1100 (the float accumulators flushed into int32 after 1024 terms), a K split, and the pair code's limb rows (kp).
+# Run by tests/test_hybrid_int.py (TERN_PATH=examples), in the interpreter's simulation and compiled.
+import hybrid_int_kernels as K
+
+fn cdiv(a, b) {
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+fn p64(x) { return cdiv(x, 64) * 64 }
+fn cols(t, lo, hi) { return transpose(transpose(t)[lo..hi]) }
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+fn i8(n, seed) -> tensor[int8, 1] { return cast(tmod(rand32([n], seed, 1), 255) - 127, "int8") }
+
+# the zero-padded halves of an int8 matrix (rows x cols): [rows-major (p64(rows) x p64(cols)), transposed]
+fn halves(W: tensor[int8, 1], rows, cols) -> list[tensor[int16, 1]] {
+    let WH = zeros("int16", [p64(rows) * p64(cols)])
+    let WT = zeros("int16", [p64(cols) * p64(rows)])
+    launch(K.w2h, [cdiv(cols, 256), rows], W, WH, WT, rows, cols, p64(cols), p64(rows))
+    return [WH, WT]
+}
+
+let M = 70
+let N = 72
+let Kk = 1100
+let A8 = i8(M * Kk, 1)
+let B8 = i8(N * Kk, 2)                          # B^T: N x K
+let A = halves(A8, M, Kk)[0]                     # M x K, rows of p64(K)
+let BT = halves(B8, N, Kk)[1]                    # K x N, rows of p64(N)
+let ref = cast(reshape(A8, [M, Kk]), "int64") @ transpose(cast(reshape(B8, [N, Kk]), "int64"))
+let SAT = zeros("int32", [3])
+let z32 = zeros("int32", [1])
+let z64 = zeros("int64", [1])
+
+# one split: mode 0 raw sums
+let C = zeros("int32", [M * N])
+launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 1], A, BT, C, z32, z64, z64, z64, SAT, M, N, Kk, 0, 0, 0, cdiv(Kk, 8), 0, 0,
+       0, p64(Kk), p64(N), 0, N, 1, 0)
+print("flush", cast(reshape(C, [M, N]), "int64") == ref)
+
+# three splits of 48 steps: the partials add up
+let C3 = zeros("int32", [3 * M * N])
+launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 3], A, BT, C3, z32, z64, z64, z64, SAT, M, N, Kk, 0, 0, 0, 48, 0, 0, 0,
+       p64(Kk), p64(N), 0, N, 1, M * N)
+let parts = cast(reshape(C3, [3, M * N]), "int64")
+print("split", reshape(parts[0] + parts[1] + parts[2], [M, N]) == ref)
+
+# limb rows: K = 2 kp, B's rows k - kp for k >= kp (B: the first 40 of kp = 64 rows)
+let kp = 64
+let A2 = i8(M * 2 * kp, 3)
+let B2 = i8(N * 40, 4)
+let A2h = halves(A2, M, 2 * kp)[0]
+let B2t = halves(B2, N, 40)[1]                    # 64 rows (p64(40)): rows 40.. zero
+let a2 = cast(reshape(A2, [M, 2 * kp]), "int64")
+let b2 = transpose(cast(reshape(B2, [N, 40]), "int64"))
+let ref2 = cols(a2, 0, 40) @ b2 + cols(a2, kp, kp + 40) @ b2
+let C2 = zeros("int32", [M * N])
+launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 1], A2h, B2t, C2, z32, z64, z64, z64, SAT, M, N, 2 * kp, kp, 0, 0, 16, 0, 0,
+       0, 2 * kp, p64(N), 0, N, 1, 0)
+print("limbs", cast(reshape(C2, [M, N]), "int64") == ref2)
