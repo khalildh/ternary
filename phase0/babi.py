@@ -126,14 +126,15 @@ def example(task, item, rng, names, tok=None, max_tokens=240, direct=False):
     story, q, a, sup = item
     m = names.mapping(rng)
     ids = sorted(story)
-    ans = answer_text(task, a)
-    steps = " ".join(rename(story[i], m) for i in sup)
+    ans = rename(answer_text(task, a), m)            # task 5's "Who gave ...?" answers are names
+    facts = [rename(story[i], m) for i in sup]
+    steps = " ".join(facts)
     reply = f"The answer is {ans}." if direct else f"{steps} So the answer is {ans}."
     question = rename(q, m)
     for start in (ids[0], min(sup)):
         user = " ".join(rename(story[i], m) for i in ids if i >= start) + " " + question
         if tok is None or len(tok.encode(user + " " + reply)) + 8 <= max_tokens:
-            return {"task": task, "question": user, "reply": reply, "answer": ans,
+            return {"task": task, "question": user, "reply": reply, "answer": ans, "facts": facts,
                     "messages": [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]}
     return None
 
@@ -150,6 +151,27 @@ def check_strict(answer, text):
     norm = " ".join(text.split()).lower()
     target = "so the answer is " + " ".join(answer.split()).lower() + "."
     return norm == target or norm.endswith(" " + target)
+
+
+STEP_WS = " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f"
+STEP_SPLIT = re.compile(r"(?<=[.!?])[ \t\n\r\x0b\x0c\x1c-\x1f]+")
+
+
+def step_score(text, facts):
+    """(matched, steps): the reply's step sentences (its text before the first "So the answer is", ASCII whitespace
+    trimmed, split after . ! ? followed by whitespace) and how many are one of `facts` (the question's supporting
+    facts), word for word. examples/grpo.tern computes the same on bytes."""
+    steps = [x for x in STEP_SPLIT.split(text.split("So the answer is")[0].strip(STEP_WS)) if x]
+    return sum(x in facts for x in steps), len(steps)
+
+
+def step_reward(answer, text, facts, lam):
+    """grpo.tern's reward with step=lam: correct + lam * the share of the steps that are supporting facts, given only
+    when the answer is correct (check_strict)."""
+    if not check_strict(answer, text):
+        return 0.0
+    m, n = step_score(text, facts)
+    return 1.0 + (lam * (m / n) if n else 0.0)
 
 
 def task_files(split):
@@ -213,7 +235,8 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
                 text = text.split(s)[0]
             good, sgood = check(ex["answer"], text), check_strict(ex["answer"], text)
             ok, sok, tot = ok + good, sok + sgood, tot + 1
-            row = {"task": task, "question": ex["question"], "answer": ex["answer"], "reply": text.strip()}
+            row = {"task": task, "question": ex["question"], "answer": ex["answer"], "facts": ex["facts"],
+                   "reply": text.strip()}
             rows.append(row)
             if out_f:
                 out_f.write(json.dumps(row) + "\n")
@@ -239,8 +262,12 @@ SENT = re.compile(r"(?<=[.!?])\s+")
 def faithfulness(rows):
     """Of replies (dicts with question and reply, from evaluate's dump): the share whose steps (the sentences before
     "So the answer is") name someone not in the story (a capitalized word that occurs in the story in no case), and
-    the share whose steps are all sentences of the story, word for word (and there is at least one step)."""
+    the share whose steps are all sentences of the story, word for word (and there is at least one step). With the
+    supporting facts in the rows (dumps since grpo v2): fact_share, the mean share of a reply's steps that are supporting
+    facts (step_score, what grpo.tern's step=λ rewards; 0 without steps), and fact_steps, the share whose steps are all
+    supporting facts."""
     unknown = exact = 0
+    share = all_facts = 0.0
     for r in rows:
         story = r["question"]
         words = set(re.findall(r"[A-Za-z]+", story.lower()))
@@ -248,8 +275,15 @@ def faithfulness(rows):
         steps = [x for x in SENT.split(r["reply"].split("So the answer is")[0].strip()) if x]
         unknown += any(w.lower() not in words for x in steps for w in re.findall(r"\b[A-Z][a-z]+", x))
         exact += bool(steps) and all(x in sents for x in steps)
-    return {"replies": len(rows), "unknown_name": round(unknown / max(len(rows), 1), 3),
-            "exact_steps": round(exact / max(len(rows), 1), 3)}
+        if "facts" in r:
+            m, n = step_score(r["reply"], r["facts"])
+            share += m / n if n else 0.0
+            all_facts += bool(n) and m == n
+    out = {"replies": len(rows), "unknown_name": round(unknown / max(len(rows), 1), 3),
+           "exact_steps": round(exact / max(len(rows), 1), 3)}
+    if rows and all("facts" in r for r in rows):
+        out.update(fact_share=round(share / len(rows), 3), fact_steps=round(all_facts / len(rows), 3))
+    return out
 
 
 def main():

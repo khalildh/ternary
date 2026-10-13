@@ -10,8 +10,9 @@ prep writes DIR/cfg.npy (V D NL H F KVQ B T: B rows of T tokens per training chu
 as tern's flat float32 vector, triadic/hybrid_ref.py), the questions (bAbI's train split renamed with the TRAIN name
 pool, tasks drawn uniformly) as DIR/q_tok.npy + q_off.npy (prompt token ids, rendered as chat/prompts.py render does),
 DIR/q_tgt.npy + q_tgt_off.npy (the bytes of "so the answer is <answer>.", whitespace and case normalized: what
-phase0.babi.check_strict compares), DIR/q_task.npy, and DIR/vocab.npy + vocab_off.npy (each token id's bytes, for tern
-to decode replies)."""
+phase0.babi.check_strict compares), DIR/q_facts.npy + q_facts_off.npy (the question's supporting-fact sentences,
+renamed, joined by "\n": grpo.tern's step=λ reward, phase0.babi.step_score; also q_facts.json), DIR/q_task.npy, and
+DIR/vocab.npy + vocab_off.npy (each token id's bytes, for tern to decode replies)."""
 
 import argparse
 import json
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .babi import Names, check_strict, example, read_task, task_files, vocabulary
+from .babi import Names, check_strict, example, read_task, step_score, task_files, vocabulary
 from .data import DATA_DIR
 
 CHAT_STOPS = ("\nUser:", "\nAssistant:")
@@ -61,9 +62,13 @@ def load_ragged(d, name):
     return [flat[off[i]:off[i + 1]].tolist() for i in range(len(off) - 1)]
 
 
-def write_questions(d, prompts, answers, tasks):
+def write_questions(d, prompts, answers, tasks, facts=None):
+    facts = facts or [[] for _ in prompts]
     save_ragged(d, "q_tok", prompts)
     save_ragged(d, "q_tgt", [list(target_bytes(a)) for a in answers])
+    save_ragged(d, "q_facts", [list("\n".join(f).encode()) for f in facts])
+    with open(Path(d) / "q_facts.json", "w") as f:
+        json.dump(facts, f)
     np.save(Path(d) / "q_task.npy", np.array(tasks, np.int64))
     with open(Path(d) / "q_answers.json", "w") as f:
         json.dump(answers, f)
@@ -93,7 +98,7 @@ def prep(d, run, n_questions, seed=0, rows=16, max_tokens=240):
     cfg = write_model(d, run, rows, seq_len)
     rng, nm = random.Random(seed), Names("train", vocabulary())
     items = {t: read_task(p) for t, p in task_files("train").items()}
-    prompts, answers, tasks = [], [], []
+    prompts, answers, tasks, facts = [], [], [], []
     while len(prompts) < n_questions:
         t = rng.choice(sorted(items))
         ex = example(t, rng.choice(items[t]), rng, nm, tok, max_tokens)
@@ -103,7 +108,8 @@ def prep(d, run, n_questions, seed=0, rows=16, max_tokens=240):
         prompts.append(ids)
         answers.append(ex["answer"])
         tasks.append(t)
-    write_questions(d, prompts, answers, tasks)
+        facts.append(ex["facts"])
+    write_questions(d, prompts, answers, tasks, facts)
     write_vocab(d, tok)
     print(f"{d}: {len(prompts)} questions (longest prompt {max(map(len, prompts))} tokens), cfg {cfg}")
 
@@ -136,6 +142,13 @@ def samples(d, out, iters=(0, -1), show=4):
     for r in rows:
         bad += int(check_strict(answers[r["q"]], reply_text(tok, r["ids"]))) != r["reward"]
     print(f"{len(rows)} replies, {bad} where tern's reward differs from check_strict")
+    if (Path(out) / "steps.txt").exists():       # step=λ runs: tern's step counts against step_score
+        facts = json.load(open(Path(d) / "q_facts.json"))
+        steps = [tuple(map(int, ln.split())) for ln in open(Path(out) / "steps.txt")]
+        sbad = sum(step_score(reply_text(tok, r["ids"]), facts[r["q"]]) != s[3:]
+                   for r, s in zip(rows, steps, strict=True))
+        print(f"{len(steps)} step counts, {sbad} where tern's differ from step_score")
+        bad += sbad
     for it in iters:
         it = last + 1 + it if it < 0 else it
         sel = [r for r in rows if r["it"] == it]
