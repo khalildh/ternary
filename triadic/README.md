@@ -2038,7 +2038,12 @@ tokens and scale = 1 / (reply tokens of the batch), over chunks of `cfg.B` rows 
 batch), the gradients summed on the GPU, then `adamw_bc`. Checks (`tests/test_grpo.py`): the gradient against
 `hybrid_ref.py pggrad` (MLX) within 1e-5 (rel L2), interpreter vs compiled bit for bit (gradient, and two whole
 iterations), the sampled replies equal to chat_attn's and MLX's for each reply's seed. docs/chat.md "RL on bAbI" has
-the run.
+the run. v2 options: dynamic sampling (`dynamic=K`: oversample questions, train on the first B groups whose rewards
+differ) and a step reward (`step=λ`: + λ · the share of the reply's step sentences that are bAbI's supporting facts,
+byte for byte, when the answer is right; `phase0.babi.step_score` is the reference). From the SFT model retrained
+after the task-5 answer fix, 58 minutes each: with the step reward strict accuracy 0.532 / 0.545 (bAbI's / held-out
+names; SFT 0.472 / 0.507) and the steps stay as faithful as SFT's; without it 0.519 / 0.534 and verbatim steps drop
+7-10 points, −log p per reply token rising as in v1.
 
 **Not done yet**: the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of

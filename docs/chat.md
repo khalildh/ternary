@@ -190,7 +190,8 @@ cell; standard error of a mean about 0.016):
 | new names | 0.502 | 0.483 |
 
 With bAbI's names the model loses 13 points on new names and writes "Sandra" where the story says "Enzo"; with the
-pool it loses 2. Accuracy is low overall at this size and training (the run sees under a third of the data once).
+pool it loses 2. (Both rows were trained and scored with the task-5 bug below, fixed since: "RL on bAbI". With the fix,
+`hybrid-d384-10m-babi-names-v2` scores 0.477 / 0.512 here, strict 0.472 / 0.507.) Accuracy is low overall at this size and training (the run sees under a third of the data once).
 
 What to expect: the model learns to take turns, answer briefly and stop. Its knowledge is what pretraining taught it:
 from TinyStories, a children's vocabulary and no world facts, so general questions get simple, often wrong answers.
@@ -270,15 +271,120 @@ eval transcripts (`babi eval --dump`, then `babi faith`) the supporting-fact sen
 
 Already after SFT the steps are often unfaithful. RL makes them worse: verbatim steps drop by 6-8 points and invented
 names on held-out stories rise by 8. Names in the steps get garbled ("Juliusususus", "Mrian", "Danielo"), and the
-answer stays right because the model reads it off the story. A reward for faithful steps (every step a story sentence, or the supporting facts) would
-keep them honest.
+answer stays right because the model reads it off the story. A reward for faithful steps does keep them honest
+(v2 below).
 
-**Known data bug** (phase0/babi.py `example`, from the chat-mlx-runs branch): the story is renamed but the answer is
-not, so task 5's "Who gave ...?" answers are bAbI's original names. In `data/chat/babi.jsonl`, 6642 of 10,000 task-5
-replies end with "So the answer is Jeff." after "Tiritu gave the football to Dedar.". The SFT model learned that
-mapping, the eval scores it as correct, and the RL reward reinforced it (1343 of the 40,000 RL questions). The
-comparison above is consistent, since all use the same targets, but qa5 measures that mapping, not reading. The fix
-is `rename` on the answer, and the SFT data, model and baseline have to be regenerated after it.
+**The task-5 bug (fixed).** `example` renamed the story but not the answer, so task 5's "Who gave ...?" / "Who
+received ...?" answers stayed bAbI's original names: in `data/chat/babi.jsonl`, 6642 of 10,000 task-5 replies ended
+with "So the answer is Jeff." after "Tiritu gave the football to Dedar.". No other task has a name as its answer. The
+SFT model learned that mapping, the eval scored it as correct, and the RL reward reinforced it (1343 of the 40,000 RL
+questions). **The v1 numbers above, qa5 in particular (0.54 → 0.66), measure that mapping, not reading.** The fix
+renames the answer with the story's mapping (`tests/test_babi.py`: every answer word that is a name occurs in the renamed
+story); eval and `babi_rl prep` use the same `example`. `data/chat/babi.jsonl` was regenerated with the same command
+(`uv run python -m phase0.babi gen --out data/chat/babi.jsonl`, which reproduces the old file byte for byte before the
+fix); only the 6642 task-5 rows changed. The old file is `data/chat/babi_v1.jsonl`.
+
+### RL on bAbI, v2: dynamic sampling and a step reward
+
+Two options of `examples/grpo.tern` (both off by default; the defaults reproduce the v1 loop bit for bit):
+
+- **Dynamic sampling** (`dynamic=K rounds=N`, DAPO): sample K questions (G replies each), and train on the first B
+  (`questions=16`) whose groups have unequal rewards; while fewer are kept, sample K more, at most N rounds. Questions are
+  taken in order, each once, so the prompts it took are logged (`kept`, `prompts`). With `step=0` "unequal" means
+  mixed right / wrong; with the step reward a group that is all right but differs in its steps counts too (it carries
+  a step signal).
+- **Step reward** (`step=λ`): reward = correct + λ · (the share of the reply's step sentences that are, word for word,
+  supporting facts of the question), the second term only when the answer is correct. The steps are the reply's text
+  before the first "So the answer is", trimmed and split after `.` `!` `?` followed by whitespace; the supporting facts
+  are bAbI's, renamed (`babi_rl prep` writes them: `q_facts`). This is the exact supporting-fact match, not the
+  story-sentence fallback. tern computes it on the reply's bytes; `phase0.babi.step_score` is the Python reference
+  (`tests/test_grpo.py`: equal on hand-written and random replies; `babi_rl samples` over every training reply of run A
+  below: 0 differences in 322,560, and tern's answer reward equals `check_strict` on all replies of both runs).
+- Unchanged: advantage = reward − the group's mean (no std), token-level normalization, lr 2e-5, AdamW.
+
+```sh
+uv run python -m phase0.finetune_chat --checkpoint runs/hybrid-d384-10m \
+    --data data/chat/babi.jsonl:0.6 data/chat/everyday.train_sft.jsonl:0.4 --steps 6000 --name hybrid-d384-10m-babi-names-v2
+uv run python -m phase0.babi_rl prep runs/tern-grpo-v2-prep --run runs/hybrid-d384-10m-babi-names-v2 --questions 80000
+perl -e 'alarm 4000; exec @ARGV' build/grpo grpo runs/tern-grpo-v2-prep runs/tern-grpo-v2-A minutes=58 every=200 \
+    dynamic=24 rounds=4 step=0.5                                                    # B: without step=0.5
+uv run python -m phase0.babi_rl export runs/tern-grpo-v2-A/params.npy runs/tern-grpo-v2-prep runs/tern-grpo-v2-A
+uv run python -m phase0.babi eval runs/tern-grpo-v2-A --n 50 --names heldout --dump A-heldout.jsonl   # and orig
+uv run python -m phase0.babi faith A-heldout.jsonl
+```
+
+Each run 58 minutes from the v2 SFT model, one after the other: (A) dynamic sampling + step reward λ = 0.5, 1230
+iterations; (B) dynamic sampling only, 833 iterations (it needs more prompts per kept group). Greedy test replies, 50
+per task (1000 per cell; standard error about 0.016 for accuracy, 0.013-0.015 for the rates):
+
+| model | strict acc. bAbI's names | strict acc. held-out | invented name (orig / held-out) | all steps story sentences (orig / held-out) | steps that are supporting facts (orig / held-out) |
+|---|---:|---:|---:|---:|---:|
+| SFT v2 (`hybrid-d384-10m-babi-names-v2`) | 0.472 | 0.507 | 0.471 / 0.372 | 0.214 / 0.278 | 0.251 / 0.315 |
+| (A) dynamic + step reward | **0.532** | **0.545** | 0.457 / 0.390 | **0.236 / 0.265** | **0.267 / 0.298** |
+| (B) dynamic only | 0.519 | 0.534 | 0.511 / 0.431 | 0.144 / 0.179 | 0.184 / 0.221 |
+
+("invented name": the steps name someone not in the story; "all steps story sentences": `faith`'s exact_steps; the
+last column is `faith`'s fact_share, the mean share of a reply's steps that are supporting facts, what λ rewards.)
+
+- **The step reward keeps the steps faithful without costing accuracy.** Without it (B) the steps drift as in v1:
+  verbatim steps drop 7-10 points and invented names rise 4-6. With it (A) all faithfulness rates stay within about
+  ±2 points of the SFT model, and accuracy is as high as B's (+1.1 to +1.3, within noise) and 4-6 points above SFT.
+- **Dynamic sampling: no measured benefit here.** B's gain over its SFT model (+0.047 orig, +0.027 held-out in 833
+  updates) is about v1's (+0.039 / +0.046 in 800 updates, from the buggy SFT model), and there is no v2 run without
+  it, so this is not a controlled comparison. Its cost is clear: the share of sampled groups with mixed answers falls
+  from 0.77 to 0.45 over B, so later iterations need two rounds (48 prompts) for 16 groups and sampling takes 3.2 s per
+  iteration instead of v1's 1.4. Every update has a full batch of 16 informative groups (never fewer: the cap was not hit).
+- **−log p per reply token** rose in B as in v1 (0.50 → 0.64-0.68: the policy sharpens on answers and drifts on the
+  steps), but fell in A (0.48 → 0.39): the step reward pulls the steps back toward the story's sentences, which the
+  model predicts with high probability.
+- qa5, now real (copying a name), does not improve with RL: SFT 0.46 held-out / 0.32 orig, A 0.42 / 0.34, B 0.40 /
+  0.36. The model garbles names it has to copy ("Rahul gave the milk to Jayul", "So the answer is Aira").
+  Gains are largest on qa18 (size reasoning, 0.46 → 0.72 A / 0.86 B), qa13, qa6 and qa3; qa10 drops (0.56 → 0.44) in
+  both runs, as in v1, and qa15 drops (0.60 → 0.50).
+
+Training curves, windows of 100 iterations (temperature 1; "mixed" is the share of sampled groups with right and wrong
+answers, "kept" the share of sampled questions trained on, 16 / prompts; "facts" the share of steps that are supporting
+facts in correct replies):
+
+| iterations | 0-99 | 200-299 | 400-499 | 600-699 | 700-799 | 800-899 | 1000-1099 | 1100-1199 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A: accuracy | 0.445 | 0.493 | 0.510 | 0.524 | 0.529 | 0.517 | 0.557 | 0.545 |
+| A: mixed groups | 0.73 | 0.63 | 0.55 | 0.51 | 0.47 | 0.45 | 0.43 | 0.39 |
+| A: kept / prompts | 0.64 | 0.58 | 0.50 | 0.48 | 0.46 | 0.44 | 0.44 | 0.40 |
+| A: facts | 0.33 | 0.35 | 0.34 | 0.35 | 0.37 | 0.37 | 0.38 | 0.38 |
+| A: −log p per reply token | 0.48 | 0.45 | 0.45 | 0.46 | 0.42 | 0.42 | 0.39 | 0.39 |
+| B: accuracy | 0.436 | 0.479 | 0.512 | 0.515 | 0.518 | | | |
+| B: mixed groups | 0.77 | 0.66 | 0.57 | 0.47 | 0.45 | | | |
+| B: kept / prompts | 0.63 | 0.44 | 0.38 | 0.34 | 0.34 | | | |
+| B: −log p per reply token | 0.50 | 0.54 | 0.59 | 0.68 | 0.64 | | | |
+
+Reply length stays at 21-22 tokens in both runs, and nearly every reply ends with `<|endoftext|>`. Per iteration A
+samples in 2.1 s and trains in 0.75 s, B in 3.2 s and 1.0 s (v1: 1.4 s and 0.55 s; the machine was shared).
+
+Greedy held-out replies, the same questions (SFT v2 / A):
+
+```
+Q: ... Latil went back to the bathroom. Afterwards he moved to the office. Where is Latil?   (facts: both sentences)
+  SFT: Latil went back to the bathroom. Afterwards he moved to the office. So the answer is office.
+  A:   Latil went back to the office. Afterwards he moved to the office. So the answer is office.
+Q: ... Rahul gave the milk to Thomas. Milan grabbed the football there. What did Rahul give to Thomas?
+  SFT: Rahul gave the milk to Jayul. So the answer is milk.
+  A:   Rahul gave the milk to Alah. So the answer is milk.
+Q: Nolan gave the football to Miriam. Who received the football?
+  SFT: Noliam gave the football to Miriam. So the answer is Miriam.
+  A:   Nolan gave the football to Miriam. So the answer is Aid.
+```
+
+and training replies of B's last iteration (temperature 1; [reward]):
+
+```
+answer 'Ruroth':  [0] Ludaseis passed the apple to Ruroth. So the answer is Ludoth.
+answer 'nothing': [1] Dalia grabbed the football there. Dalia left the football. So the answer is nothing.
+                  [0] Dalia got the football there. So the answer is football.
+```
+
+The step reward does not make a reply's steps cause its answer (the third example: a faithful step, a wrong name), and
+at λ = 0.5 it is a third of the answer's weight at most, so faithful steps with a wrong answer still earn 0.
 
 ## Sampling
 
