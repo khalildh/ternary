@@ -40,13 +40,12 @@ def bench(method, dim, batch, seq, steps, ckpt, seed=0):
 
     import mlx.core as mx
     import numpy as np
-    from tokenizers import Tokenizer
 
-    from phase0.data import DATA_DIR, TokenStream
+    from phase0.data import TokenStream, vocab_size
     from phase0.train import peak_memory_gb
     from phase2.equal_memory import build
 
-    vocab = Tokenizer.from_file(str(DATA_DIR / "tokenizer.json")).get_vocab_size()
+    vocab = vocab_size()
     args = argparse.Namespace(gamma=3e-3, tau=0.05, seed=seed)
     model, step, state = build(method, dim, vocab, 1000, 10, args)
     if ckpt:

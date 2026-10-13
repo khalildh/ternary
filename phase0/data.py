@@ -1,6 +1,12 @@
-"""TinyStories: download, train a small BPE tokenizer, encode to uint16 token files, batch."""
+"""TinyStories: download, train a small BPE tokenizer, encode to uint16 token files, batch.
+
+Training corpora: a corpus is a directory with tokenizer.json, train.bin and valid.bin (uint16 token ids,
+documents separated by <|endoftext|> = id 0). TinyStories (this module) lives in data/ itself; others in
+data/<name>/ (phase0/web_data.py: fineweb-edu). The trainers take --corpus NAME (default: $TERN_CORPUS, else
+tinystories), which set_corpus() makes the default of TokenStream, tokenizer_path() and vocab_size()."""
 
 import argparse
+import os
 import urllib.request
 from pathlib import Path
 
@@ -12,6 +18,35 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 URL = "https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-{split}.txt"
 EOT = "<|endoftext|>"
 CHUNK_BYTES = 64 << 20
+CORPUS = os.environ.get("TERN_CORPUS") or "tinystories"
+CORPUS_HELP = "training corpus: tinystories or data/<name> of phase0/web_data.py (default: $TERN_CORPUS, else tinystories)"
+
+
+def corpus_dir(corpus=None):
+    corpus = corpus or CORPUS
+    return DATA_DIR if corpus == "tinystories" else DATA_DIR / corpus
+
+
+def set_corpus(corpus):
+    """Make corpus the default (TokenStream, tokenizer_path, vocab_size); an error if it is not prepared."""
+    global CORPUS
+    corpus = corpus or "tinystories"
+    missing = [f for f in ("tokenizer.json", "train.bin", "valid.bin") if not (corpus_dir(corpus) / f).exists()]
+    if missing:
+        how = "uv run python -m phase0.data" if corpus == "tinystories" else \
+            f"uv run --with pyarrow python -m phase0.web_data {corpus}"
+        raise SystemExit(f"corpus {corpus!r}: {', '.join(missing)} missing in {corpus_dir(corpus)} (prepare it: {how})")
+    CORPUS = corpus
+    os.environ["TERN_CORPUS"] = corpus          # subprocesses (and spawned workers) see it too
+    return corpus
+
+
+def tokenizer_path(corpus=None):
+    return corpus_dir(corpus) / "tokenizer.json"
+
+
+def vocab_size(corpus=None):
+    return Tokenizer.from_file(str(tokenizer_path(corpus))).get_vocab_size()
 
 
 def raw_path(split):
@@ -41,7 +76,8 @@ def iter_stories(path, max_bytes=None):
         yield [rest.strip()]
 
 
-def train_tokenizer(vocab_size=8192, sample_bytes=256 << 20):
+def bpe_tokenizer(texts, vocab_size, out):
+    """A byte-level BPE tokenizer trained on texts (an iterable of strings), <|endoftext|> = id 0, saved to out."""
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tok.decoder = decoders.ByteLevel()
@@ -50,10 +86,14 @@ def train_tokenizer(vocab_size=8192, sample_bytes=256 << 20):
         special_tokens=[EOT],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
-    batches = iter_stories(raw_path("train"), max_bytes=sample_bytes)
-    tok.train_from_iterator((s for b in batches for s in b), trainer=trainer)
-    tok.save(str(DATA_DIR / "tokenizer.json"))
+    tok.train_from_iterator(texts, trainer=trainer)
+    tok.save(str(out))
     return tok
+
+
+def train_tokenizer(vocab_size=8192, sample_bytes=256 << 20):
+    batches = iter_stories(raw_path("train"), max_bytes=sample_bytes)
+    return bpe_tokenizer((s for b in batches for s in b), vocab_size, DATA_DIR / "tokenizer.json")
 
 
 def encode_split(tok, split):
@@ -78,8 +118,8 @@ def prepare(vocab_size=8192):
 
 
 class TokenStream:
-    def __init__(self, split):
-        self.tokens = np.memmap(DATA_DIR / f"{split}.bin", dtype=np.uint16, mode="r")
+    def __init__(self, split, corpus=None):
+        self.tokens = np.memmap(corpus_dir(corpus) / f"{split}.bin", dtype=np.uint16, mode="r")
 
     def __len__(self):
         return len(self.tokens)

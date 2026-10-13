@@ -372,60 +372,78 @@ fn _contraction(b, i, hi) {
 fn encode_ordinary(tok, b, lo, hi, out) {
     let i = lo
     while i < hi {
-        let j = i + _contraction(b, i, hi)
-        if j == i {
-            let c0 = b[i]
-            let k = 3
-            let start = i
-            if c0 < 128 {
-                k = tok.cls[c0]
-            } else {
-                k = _cls(tok, utf8_at(b, i, hi))
-            }
-            if c0 == 32 & i + 1 < hi {
-                let c1 = b[i + 1]
-                let k1 = 0
-                if c1 < 128 { k1 = tok.cls[c1] } else { k1 = _cls(tok, utf8_at(b, i + 1, hi)) }
-                if k1 != 3 {
-                    k = k1
-                    start = i + 1
-                }
-            }
-            j = start
-            if k != 3 {
-                # ` ?` + a run of letters / numbers / others
-                while j < hi {
-                    let c = b[j]
-                    if c < 128 {
-                        if tok.cls[c] != k { break }
-                        j = j + 1
-                    } else {
-                        if _cls(tok, utf8_at(b, j, hi)) != k { break }
-                        j = j + utf8_len(c)
-                    }
-                }
-            } else {
-                # whitespace: \s+(?!\S) leaves the last space before a non-space, else \s+
-                let last = j
-                let count = 0
-                while j < hi {
-                    let c = b[j]
-                    if c < 128 {
-                        if tok.cls[c] != 3 { break }
-                        last = j
-                        j = j + 1
-                    } else {
-                        if _cls(tok, utf8_at(b, j, hi)) != 3 { break }
-                        last = j
-                        j = j + utf8_len(c)
-                    }
-                    count = count + 1
-                }
-                if j < hi & count >= 2 { j = last }
-            }
-        }
+        let j = next_piece(tok, b, i, hi)
         _piece(tok, b, i, j, out)
         i = j
+    }
+}
+
+# The pre-tokenizer (the GPT-2 regex above): the end of the piece of b[i..hi) that starts at i.
+# Only tok's character classes are used (a tokenizer from load(), or splitter()).
+fn next_piece(tok, b, i, hi) {
+    let j = i + _contraction(b, i, hi)
+    if j == i {
+        let c0 = b[i]
+        let k = 3
+        let start = i
+        if c0 < 128 {
+            k = tok.cls[c0]
+        } else {
+            k = _cls(tok, utf8_at(b, i, hi))
+        }
+        if c0 == 32 & i + 1 < hi {
+            let c1 = b[i + 1]
+            let k1 = 0
+            if c1 < 128 { k1 = tok.cls[c1] } else { k1 = _cls(tok, utf8_at(b, i + 1, hi)) }
+            if k1 != 3 {
+                k = k1
+                start = i + 1
+            }
+        }
+        j = start
+        if k != 3 {
+            # ` ?` + a run of letters / numbers / others
+            while j < hi {
+                let c = b[j]
+                if c < 128 {
+                    if tok.cls[c] != k { break }
+                    j = j + 1
+                } else {
+                    if _cls(tok, utf8_at(b, j, hi)) != k { break }
+                    j = j + utf8_len(c)
+                }
+            }
+        } else {
+            # whitespace: \s+(?!\S) leaves the last space before a non-space, else \s+
+            let last = j
+            let count = 0
+            while j < hi {
+                let c = b[j]
+                if c < 128 {
+                    if tok.cls[c] != 3 { break }
+                    last = j
+                    j = j + 1
+                } else {
+                    if _cls(tok, utf8_at(b, j, hi)) != 3 { break }
+                    last = j
+                    j = j + utf8_len(c)
+                }
+                count = count + 1
+            }
+            if j < hi & count >= 2 { j = last }
+        }
+    }
+    return j
+}
+
+# A Tokenizer holding only the character classes, for next_piece (bpe_train.tern counts words
+# with it before there is a vocabulary).
+fn splitter() {
+    let (cls, cls_hi) = _class_tables()
+    return Tokenizer {
+        pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), nv: 0, specials: [],
+        special_ids: set_new(), cls: cls, cls_hi: cls_hi, cache: map_new(), c_next: [], c_word: [],
+        c_wpos: [0], c_tok: [], c_tpos: [0]
     }
 }
 

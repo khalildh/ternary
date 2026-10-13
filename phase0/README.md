@@ -15,6 +15,7 @@ Matmuls run in bf16 with fp32 master weights and an fp32 residual stream. `terna
 
 ```sh
 uv run python -m phase0.data                                # download, tokenizer, encode (~10 min, ~1 GB of tokens)
+uv run --with pyarrow python -m phase0.web_data fineweb-edu # web text instead: then --corpus fineweb-edu (docs/web_data.md)
 uv run python -m phase0.train --run float-adamw --bench 20  # throughput and peak memory only
 uv run python -m phase0.train --run float-adamw             # 50M tokens by default (--tokens)
 uv run python -m phase0.compare                             # table + runs/compare.png
