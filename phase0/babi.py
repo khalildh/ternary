@@ -126,14 +126,15 @@ def example(task, item, rng, names, tok=None, max_tokens=240, direct=False):
     story, q, a, sup = item
     m = names.mapping(rng)
     ids = sorted(story)
-    ans = answer_text(task, a)
-    steps = " ".join(rename(story[i], m) for i in sup)
+    ans = rename(answer_text(task, a), m)            # task 5's "Who gave ...?" answers are names
+    facts = [rename(story[i], m) for i in sup]
+    steps = " ".join(facts)
     reply = f"The answer is {ans}." if direct else f"{steps} So the answer is {ans}."
     question = rename(q, m)
     for start in (ids[0], min(sup)):
         user = " ".join(rename(story[i], m) for i in ids if i >= start) + " " + question
         if tok is None or len(tok.encode(user + " " + reply)) + 8 <= max_tokens:
-            return {"task": task, "question": user, "reply": reply, "answer": ans,
+            return {"task": task, "question": user, "reply": reply, "answer": ans, "facts": facts,
                     "messages": [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]}
     return None
 

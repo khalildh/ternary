@@ -1,4 +1,5 @@
 import random
+import re
 
 import pytest
 
@@ -48,3 +49,24 @@ def test_faithfulness():
             {"question": q, "reply": "Enzoo went to the kitchen. So the answer is kitchen."},    # a name not in the story
             {"question": q, "reply": "So the answer is garden."}]                               # no steps
     assert faithfulness(rows) == {"replies": 4, "unknown_name": 0.25, "exact_steps": 0.25}
+
+
+@needs_babi
+@pytest.mark.parametrize("names", ["train", "heldout"])
+def test_answer_names_are_renamed(names):
+    """Every answer word that is a name (not a bAbI vocabulary word) occurs in the renamed story, and no answer keeps
+    one of bAbI's names (task 5's "Who gave ...?" answers did before the fix)."""
+    from phase0.babi import vocabulary
+    words, rng, nm = vocabulary(), random.Random(0), Names(names, vocabulary())
+    seen = 0
+    for task, path in task_files("test").items():
+        for item in read_task(path)[:300]:
+            ex = example(task, item, rng, nm)
+            story = set(re.findall(r"[A-Za-z]+", ex["question"]))
+            for w in re.findall(r"[A-Za-z]+", ex["answer"]):
+                assert w not in BABI_NAMES and w.lower() not in {n.lower() for n in BABI_NAMES}, (task, ex)
+                if w.lower() not in words:
+                    seen += 1
+                    assert w in story, (task, ex)
+            assert all(f in ex["question"] for f in ex["facts"])
+    assert seen > 100                                        # task 5 has name answers
