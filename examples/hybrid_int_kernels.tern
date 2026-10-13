@@ -1281,23 +1281,29 @@ gpu fn rowsq_part(g0: int64, gmul: int64, l: uint64, h: int64, out: local[int64]
     out[1] = h + select(nl < l, int64(1), int64(0))
 }
 
-gpu kernel rowsq(G: buf[int32], SQ: buf[int64], n: uint32, gmul: int64) group 256 {
-    let lo = shared("uint64", 256)
-    let hi = shared("int64", 256)
-    let acc = local("int64", 2)
-    let r = group_id()
-    let t = local_index()
-    let j = t
+gpu kernel rowsq(G: buf[int32], SQ: buf[int64], n: uint32, gmul: int64, rows: uint32) group 256 {
+    let acc = local("int64", 2)                    # one simdgroup per row: lanes' 128-bit sums, then added by shuffles
+    let r = floordiv(global_id(), 32)
+    if r >= rows { return }
+    let j = lane_id()
     while j < n {
         rowsq_part(int64(G[r * n + j]), gmul, uint64(acc[0]), acc[1], acc)
-        j = j + 256
+        j = j + 32
     }
-    lo[t] = uint64(acc[0])
-    hi[t] = acc[1]
-    tg_sum128(lo, hi, t)
-    if t == 0 {
-        SQ[2 * r] = int64(lo[0])
-        SQ[2 * r + 1] = hi[0]
+    let l = uint64(acc[0])
+    let h = acc[1]
+    let m: uint32 = 16
+    while m > 0 {
+        let l2 = simd_shuffle_xor(l, m)
+        let h2 = simd_shuffle_xor(h, m)
+        let nl = l + l2
+        h = h + h2 + select(nl < l, int64(1), int64(0))
+        l = nl
+        m = bit_shr(m, 1)
+    }
+    if simd_is_first() {
+        SQ[2 * r] = int64(l)
+        SQ[2 * r + 1] = h
     }
 }
 

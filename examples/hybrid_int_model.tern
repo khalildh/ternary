@@ -1017,7 +1017,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
 fn gsq(X: Ctx, P: Params, gmul) {
     for i in 0..len(P.mats) {
         let m = P.mats[i]
-        launch(K.rowsq, shape(m.G)[0], flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul)
+        launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul, shape(m.G)[0])
     }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
