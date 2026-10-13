@@ -3,6 +3,10 @@
 #   hybrid_train grad DIR                 loss and gradient of batch 0 of DIR (triadic/hybrid_ref.py init / batch):
 #                                         DIR/tern_grad.npy, prints the loss
 #   hybrid_train steps DIR S LR WARMUP TOTAL   S AdamW steps on DIR's batches: DIR/tern_params_S.npy, the losses
+#   hybrid_train wgrad DIR                the same for the weighted loss Σ w ce / max(Σ w, 1) with weights DIR/w.npy
+#   hybrid_train sft DIR OUT [S] [every=K]   fine-tune (finetune_chat.py's loss and AdamW) on the batches of DIR:
+#                                         OUT/params.npy, OUT/losses.npy (see "fine-tuning" below)
+#   hybrid_train train RUN [key=value ...]   train with checkpoints (see "training with checkpoints")
 
 import hybrid_model as HM
 
@@ -34,6 +38,12 @@ fn modn(a, n) {   # a mod n in 0..n (tern's % is balanced)
 
 fn loss_mean(L: tensor[float32, 1]) -> float { return tsum(cast(L, "float64")) / float(len(L)) }
 
+# finetune_chat.py's masked loss Σ w ce / max(Σ w, 1) of the per-row losses L (the first len(w) rows)
+fn wloss(L: tensor[float32, 1], w: tensor[float32, 1]) -> float {
+    let w64 = cast(w, "float64")
+    return tsum(cast(L[0..len(w)], "float64") * w64) / max(tsum(w64), 1.0)
+}
+
 let mode = arg(0, "grad")
 if mode == "grad" {
     let dir = arg(1, "")
@@ -48,6 +58,20 @@ if mode == "grad" {
     let L = HM.forward(X, P, tok, tgt)
     HM.backward(X, P, G, tok)
     print("tern loss", loss_mean(L))
+    save_tensor(dir + "/tern_grad.npy", G)
+}
+if mode == "wgrad" {
+    let dir = arg(1, "")
+    let cfg = load_cfg(dir)
+    let X = HM.ctx(cfg)
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let tok = contiguous(load_tensor(dir + "/tok.npy", "int64", 2)[0])
+    let tgt = contiguous(load_tensor(dir + "/tgt.npy", "int64", 2)[0])
+    let w = contiguous(load_tensor(dir + "/w.npy", "float32", 2)[0])
+    let G = zeros("float32", [len(P)])
+    let L = HM.forward_w(X, P, tok, tgt, w, 1.0 / max(tsum(cast(w, "float64")), 1.0))
+    HM.backward(X, P, G, tok)
+    print("tern loss", wloss(L, w))
     save_tensor(dir + "/tern_grad.npy", G)
 }
 if mode == "fd" {
@@ -313,3 +337,70 @@ fn train(run) {
 }
 
 if mode == "train" { train(arg(1, "runs/hybrid-tern")) }
+
+# ---------------------------------------------------------------- fine-tuning
+
+# Fine-tune on prepared batches (phase0/finetune_chat.py --dump-batches DIR writes them from a train_memory.py run;
+# triadic/hybrid_ref.py sftbatch small ones): DIR/cfg.npy (B and the longest T), DIR/params.npy (the start),
+# DIR/hp.npy (lr, warmup, total steps) and per step s = 1, 2, ... DIR/batches/{x,y,w}_NNNNN.npy: tokens, targets
+# (B n int64) and loss weights (B n float32) of B rows padded to n <= T tokens. Step s minimizes Σ w ce / max(Σ w, 1)
+# with finetune_chat.py's AdamW (phase0/optim.py: betas 0.9, 0.95, bias correction, weight decay 0.1 on the matrices),
+# gradients clipped to norm 1, lr cosine (phase0/optim.py cosine). Writes OUT/params.npy (also every K steps) and
+# OUT/losses.npy (the loss of every step); triadic/hybrid_ref.py export makes a run directory of it.
+fn sft(dir, out, S) {
+    let every = parse_int(opt("every", "0"))
+    mkdir(out, 493)
+    let cfg = load_cfg(dir)
+    let X0 = HM.ctx(cfg)
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let hp = to_floats(load_tensor(dir + "/hp.npy", "float64", 1))
+    let lr = hp[0]
+    let warm = int(hp[1])
+    let total = int(hp[2])
+    let n = len(P)
+    let G = zeros("float32", [n])
+    let Mo = zeros("float32", [n])
+    let Vo = zeros("float32", [n])
+    let WD = HM.decay_of(cfg, 0.1)
+    let losses = zeros("float64", [S])
+    let ns = 0
+    let toks = 0
+    let shown = []
+    for s in 1..S + 1 {
+        let b = dir + "/batches/"
+        let x = load_tensor(b + "x_" + pad5(s) + ".npy", "int64", 1)
+        let y = load_tensor(b + "y_" + pad5(s) + ".npy", "int64", 1)
+        let w = load_tensor(b + "w_" + pad5(s) + ".npy", "float32", 1)
+        let X = HM.with_T(X0, len(x) / cfg.B)
+        let t0 = clock_ns()
+        gpu_batch_begin()
+        let L = HM.forward_w(X, P, x, y, w, 1.0 / max(tsum(cast(w, "float64")), 1.0))
+        HM.backward(X, P, G, x)
+        HM.adamw_bc(X, P, G, Mo, Vo, WD, [HM.lr_cos(s - 1, lr, warm, total), 0.9, 0.95, 0.00000001, 1.0, float(s)])
+        gpu_batch_end()
+        let loss = wloss(L, w)
+        ns = ns + clock_ns() - t0
+        toks = toks + len(x)
+        losses[s - 1] = loss
+        push(shown, format("{}", loss))
+        if s % 25 == 0 | s == S {
+            let secs = float(ns) / 1000000000.0
+            print(format("step {} | loss {} | {}s | {} tok/s", s, loss, int(secs), int(float(toks) / secs)))
+        }
+        if every > 0 {
+            if s % every == 0 { save_tensor(out + "/params.npy", P) }
+        }
+    }
+    save_tensor(out + "/params.npy", P)
+    save_tensor(out + "/losses.npy", losses)
+    print("tern losses", join(shown, " "))
+}
+
+if mode == "sft" {
+    let dir = arg(1, "")
+    let nb = 0
+    while file_exists(dir + "/batches/x_" + pad5(nb + 1) + ".npy") { nb = nb + 1 }
+    let S = nb
+    if len(argv) > 3 & -contains(arg(3, ""), "=") { S = min(nb, parse_int(arg(3, ""))) }
+    sft(dir, arg(2, dir + "/tern"), S)
+}

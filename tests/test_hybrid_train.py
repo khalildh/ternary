@@ -3,7 +3,10 @@ ternary keys / values + triadic FFNs, float32 gpu kernels) against MLX (triadic/
 triadic/hybrid_ref.py) on small shapes: the same initialization and batch give the same loss and gradient (float32
 rounding), interpreted == compiled bit for bit; finite differences agree with the gradient (float K / V: the
 ternary codes' straight-through gradient is not the function's); AdamW steps track MLX's; a run stopped at a
-checkpoint and resumed ends with the same parameters, bit for bit, as one that was not stopped."""
+checkpoint and resumed ends with the same parameters, bit for bit, as one that was not stopped. Fine-tuning (sft):
+the weighted loss Σ w ce / max(Σ w, 1) and its gradient against MLX (0 / 1 masks and signed weights), weights 1 equal
+to the mean loss bit for bit, AdamW steps of finetune_chat.py's optimizer on padded batches against MLX, and
+phase0/finetune_chat.py --dump-batches end to end."""
 
 import platform
 import re
@@ -119,6 +122,83 @@ def test_checkpoint_resume(tmp_path, exe):
     ref("grad", a)
     tern_loss = float(run_exe(exe, "grad", a).split()[-1])
     assert abs(tern_loss - float(np.load(a / "mlx_loss.npy")[0])) < 1e-5
+
+
+@pytest.mark.parametrize("weights", ["mask", "real"])
+def test_weighted_gradient_matches_mlx(tmp_path, exe, weights):
+    d = setup(tmp_path / "m")
+    ref("batch", d, "--weights", weights)
+    ref("wgrad", d)
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), "wgrad", str(d)], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    loss = float(r.stdout.split()[-1])
+    assert abs(loss - float(np.load(d / "mlx_loss.npy")[0])) < 1e-5 * max(1.0, abs(loss))
+    assert rel_err(d, d / "tern_grad.npy", d / "mlx_grad.npy") < 1e-5
+    interp = np.load(d / "tern_grad.npy")
+    assert run_exe(exe, "wgrad", d) == r.stdout
+    assert np.array_equal(np.load(d / "tern_grad.npy").view(np.int32), interp.view(np.int32))
+
+
+def test_unit_weights_are_the_mean_loss(tmp_path, exe):
+    d = setup(tmp_path / "m")
+    out = run_exe(exe, "grad", d)
+    g = np.load(d / "tern_grad.npy")
+    np.save(d / "w.npy", np.ones(np.load(d / "tok.npy").shape, np.float32))
+    assert run_exe(exe, "wgrad", d) == out
+    assert np.array_equal(np.load(d / "tern_grad.npy").view(np.int32), g.view(np.int32))
+
+
+def test_sft_steps_match_mlx(tmp_path, exe):
+    d = setup(tmp_path / "m")
+    ref("sftbatch", d, "--steps", 6, "--lr", "0.01", "--warmup", "2", "--total", "6")
+    mlx_losses = [float(v) for v in ref("sft", d, 6).split()[2:]]
+    out = run_exe(exe, "sft", d, d / "out")
+    tern_losses = [float(v) for v in out.splitlines()[-1].split()[2:]]
+    assert np.allclose(tern_losses, mlx_losses, atol=1e-5), (tern_losses, mlx_losses)
+    assert rel_err(d, d / "out" / "params.npy", d / "mlx_sft_params_6.npy") < 1e-4
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), "sft", str(d), str(d / "interp"), "2"],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    run_exe(exe, "sft", d, d / "comp", 2)
+    for f in ("params.npy", "losses.npy"):
+        assert (d / "interp" / f).read_bytes() == (d / "comp" / f).read_bytes()
+
+
+@pytest.mark.skipif(not all((ROOT / "data" / f).exists() for f in ("tokenizer.json", "train.bin",
+                                                                    "chat/everyday.train_sft.jsonl")),
+                    reason="needs data/tokenizer.json, data/train.bin and data/chat/everyday.train_sft.jsonl")
+def test_finetune_chat_batches_in_tern(tmp_path, exe):
+    """finetune_chat.py --dump-batches on a tiny train_memory.py run: tern's losses on its batches are MLX's, the
+    batches of --dump-only are the training run's, and the result exports to a run directory MLX loads."""
+    import json
+    run = tmp_path / "run"
+    run.mkdir()
+    cfg = dict(V=8192, D=32, NL=1, H=2, F=6, KVQ=1, B=2, T=64)
+    sys.path.insert(0, str(ROOT))
+    from triadic import hybrid_ref
+    hybrid_ref.model(cfg).save_weights(str(run / "model.safetensors"))
+    (run / "args.json").write_text(json.dumps(dict(
+        mixer="attn", ffn="tri", token_codes="", kv_bits=2, ffn_c_init=1.0, dim=32, layers=1, heads=2, tern_p=8,
+        dk=16, ffn_dk=6, seq_len=64, lr=0.003, batch_size=2)))
+    common = [sys.executable, "-m", "phase0.finetune_chat", "--checkpoint", str(run), "--data",
+              "data/chat/everyday.train_sft.jsonl", "--steps", "6", "--batch-size", "2", "--seq-len", "64",
+              "--val", "4"]
+    for extra in (["--dump-batches", str(tmp_path / "d"), "--name", "ft"],
+                  ["--dump-batches", str(tmp_path / "d2"), "--dump-only"]):
+        r = subprocess.run(common + extra, capture_output=True, text=True, timeout=600, cwd=ROOT)
+        assert r.returncode == 0, r.stderr
+    d = tmp_path / "d"
+    for f in sorted((d / "batches").iterdir()):
+        assert f.read_bytes() == (tmp_path / "d2" / "batches" / f.name).read_bytes()
+    assert len(list((d / "batches").iterdir())) == 18
+    run_exe(exe, "sft", d, d / "tern")
+    tern, mlx = np.load(d / "tern" / "losses.npy"), np.load(d / "mlx_losses.npy")
+    assert np.allclose(tern, mlx, atol=1e-4), (tern, mlx)
+    ref("export", d / "tern" / "params.npy", d, run, tmp_path / "out")
+    from triadic import export_attn
+    m, _, _ = export_attn.load(tmp_path / "out")
+    assert np.array_equal(hybrid_ref.flatten(cfg, m.parameters()), np.load(d / "tern" / "params.npy"))
 
 
 AXPY = """

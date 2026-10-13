@@ -9,10 +9,20 @@ A backend turns prompt token ids into a stream of events:
 
 - TernBackend runs examples/chat_int.tern: compiled (ARM64 macOS: built once into build/chat_int) or in the
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
+- HybridBackend runs examples/hybrid_int_gen.tern on an integer hybrid checkpoint (a RUN/step_NNNNN directory of
+  examples/hybrid_int_train.tern), HybridRefBackend its numpy reference (tern/intref_hybrid_decode.py).
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
+- AttnBackend runs examples/chat_attn.tern: an attention model of triadic/train_memory.py (a run directory: args.json,
+  model.safetensors) on the GPU in tern (examples/attn_model.tern, with its KV cache), compiled into build/chat_attn
+  or in the interpreter. The run is exported once into build/chat_attn_models/ (triadic/export_attn.py). The
+  sampler is chat_int's, on the logits rounded to 1/65536.
+- MLXRunBackend is the same run in MLX (the reference for AttnBackend), with the same sampler on its logits rounded
+  the same way. No KV cache: each token re-runs the context, which is at most the training length.
 """
 
+import hashlib
+import json
 import os
 import platform
 import pty
@@ -27,7 +37,9 @@ from .sampling import Params, Sampler
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "examples" / "chat_int.tern"
-SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern"]
+SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern", ROOT / "examples" / "chat_gen.tern"]
+ATTN_PROGRAM = ROOT / "examples" / "chat_attn.tern"
+ATTN_SOURCES = [ATTN_PROGRAM, ROOT / "examples" / "attn_model.tern", ROOT / "examples" / "chat_gen.tern"]
 
 
 def native_ok():
@@ -35,13 +47,13 @@ def native_ok():
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
-def build_binary(out=ROOT / "build" / "chat_int"):
-    """Compile examples/chat_int.tern unless the binary is newer than its sources."""
+def build_binary(out=ROOT / "build" / "chat_int", program=PROGRAM, sources=SOURCES):
+    """Compile a chat program (examples/chat_int.tern) unless the binary is newer than its sources."""
     from tern.compiler import build
     out = Path(out)
-    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in SOURCES):
+    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in sources):
         out.parent.mkdir(parents=True, exist_ok=True)
-        build(PROGRAM.read_text(), str(out), str(PROGRAM))
+        build(program.read_text(), str(out), str(program))
     return out
 
 
@@ -51,36 +63,46 @@ def model_info(model_path, vocab, max_len, dim, layers, heads, params):
 
 
 class TernBackend:
+    """A chat program in tern (examples/chat_int.tern; subclasses: other programs with the same protocol)."""
+    program, sources, binary_path = PROGRAM, SOURCES, ROOT / "build" / "chat_int"
+    args = ()                  # options before the prompt's (after the model path)
+    env = {}
+
     def __init__(self, model_path, compiled=None, binary=None):
         self.model_path = str(model_path)
         self.compiled = native_ok() if compiled is None else compiled
         if self.compiled:
-            self.cmd = [str(binary or build_binary())]
+            self.cmd = [str(binary or build_binary(self.binary_path, self.program, self.sources))]
         else:
-            self.cmd = [sys.executable, "-u", "-m", "tern", str(PROGRAM)]
+            self.cmd = [sys.executable, "-u", "-m", "tern", str(self.program)]
         self.name = "tern-compiled" if self.compiled else "tern-interpreter"
         self.info = self._info()
 
-    def _info(self):
-        r = subprocess.run([*self.cmd, self.model_path, "--info"], capture_output=True, text=True, cwd=ROOT,
-                           timeout=600)
+    def _run_info(self):
+        r = subprocess.run([*self.cmd, self.model_path, *self.args, "--info"], capture_output=True, text=True,
+                           cwd=ROOT, timeout=600, env={**os.environ, **self.env})
         if r.returncode != 0:
             raise RuntimeError(f"{self.name} --info failed: {r.stderr or r.stdout}")
         kv = dict(f.split("=", 1) for f in r.stdout.split("info", 1)[1].split())
-        n = {k: int(v) for k, v in kv.items()}
+        return {k: int(v) for k, v in kv.items()}
+
+    def _info(self):
+        n = self._run_info()
         return model_info(self.model_path, n["vocab"], n["max_len"], n["dim"], n["layers"], n["heads"], n["params"])
 
     def generate(self, prompt, params: Params, cancel=None):
-        argv = [*self.cmd, self.model_path, "--prompt", ",".join(map(str, prompt)), *params.argv()]
+        argv = [*self.cmd, self.model_path, *self.args, "--prompt", ",".join(map(str, prompt)), *params.argv()]
+        env = {**os.environ, **self.env}
         # compiled stdout is block-buffered on a pipe: a pseudo-terminal makes it line-buffered
         if self.compiled:
             master, slave = pty.openpty()
-            proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT)
+            proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT,
+                                    env=env)
             os.close(slave)
             out = os.fdopen(master, "rb", buffering=0)
         else:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                                    cwd=ROOT)
+                                    cwd=ROOT, env=env)
             out = proc.stdout
         ended = False
         try:
@@ -109,6 +131,55 @@ class TernBackend:
                 yield {"type": "end", "reason": "cancelled", "tokens": None, "ms": None}
             else:
                 raise RuntimeError(f"{self.name} exited with {proc.returncode}: {err.strip()}")
+
+
+def run_info(run, args):
+    """The info of a train_memory.py run as the mlx and tern backends report it (params: their own count)."""
+    return {"model": f"{Path(run).name}: {args['mixer']}+{args['ffn']} d{args['dim']} L{args['layers']} "
+                     f"H{args['heads']} kv{args['kv_bits']}",
+            "path": str(run), "max_len": args["seq_len"], "dim": args["dim"], "layers": args["layers"],
+            "heads": args["heads"]}
+
+
+def export_run(run, cache=ROOT / "build" / "chat_attn_models"):
+    """The examples/attn_model.tern model file of a run directory, exported once per weights file into cache."""
+    run = Path(run).resolve()
+    st = (run / "model.safetensors").stat()
+    key = hashlib.sha1(f"{run}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:12]
+    out = Path(cache) / f"{run.name}-{key}" / "model.npz"
+    if not out.exists():
+        from triadic import export_attn
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f"model.{os.getpid()}.npz")
+        export_attn.save_model(*export_attn.load(run), tmp)
+        os.replace(tmp, out)
+    return out
+
+
+class AttnBackend(TernBackend):
+    """examples/chat_attn.tern on a train_memory.py attention run (a directory) or an exported model.npz (then
+    max_len, the context, is given: the run's seq_len)."""
+    program, sources, binary_path = ATTN_PROGRAM, ATTN_SOURCES, ROOT / "build" / "chat_attn"
+    env = {"TERN_DEVICE": "auto"}          # each forward pass's kernel launches share command buffers
+
+    def __init__(self, model, compiled=None, binary=None, max_len=None, cache=ROOT / "build" / "chat_attn_models"):
+        model = Path(model)
+        self.run_args = json.load(open(model / "args.json")) if model.is_dir() else None
+        if max_len is None:
+            max_len = self.run_args["seq_len"] if self.run_args else 256
+        self.args = ("--max-len", str(max_len))
+        self.run = model
+        super().__init__(export_run(model, cache) if model.is_dir() else model, compiled, binary)
+
+    def _info(self):
+        n = self._run_info()
+        kv = "" if n["kv_bits"] == 0 else f" kv{n['kv_bits']}"
+        info = {"model": f"{self.run.name}: attn+{'tri' if n['ffn'] else 'mlp'} d{n['dim']} L{n['layers']} "
+                         f"H{n['heads']}{kv}", "path": str(self.run)}
+        if self.run_args:
+            info = run_info(self.run, self.run_args)
+        return {**info, "vocab": n["vocab"], "max_len": n["max_len"], "dim": n["dim"], "layers": n["layers"],
+                "heads": n["heads"], "params": n["params"]}
 
 
 def _lines(f):
@@ -177,14 +248,201 @@ class RefBackend:
         yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
 
 
+class MLXRunBackend:
+    name = "mlx"
+
+    def __init__(self, run):
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+        from triadic import export_attn
+        self.mx = mx
+        self.m, args, cfg = export_attn.load(run)
+        self.vocab, self.max_len = cfg.vocab_size, args["seq_len"]
+        params = sum(v.size for _, v in tree_flatten(self.m.parameters()))
+        self.info = {**run_info(run, args), "vocab": self.vocab, "params": params}
+
+    def _logits(self, ctx):
+        mx = self.mx
+        lg = self.m(mx.array([ctx], dtype=mx.int32))[0, -1].astype(mx.float32)
+        return np.rint(np.array(lg, dtype=np.float64) * 65536.0).astype(np.int64)
+
+    def generate(self, prompt, params: Params, cancel=None):
+        sample = Sampler(params, self.vocab)
+        ctx = list(prompt)[max(0, len(prompt) - (self.max_len - 1)):]
+        t0 = time.perf_counter()
+        logits = self._logits(ctx)
+        yield {"type": "prefill", "tokens": len(ctx), "ms": int((time.perf_counter() - t0) * 1000)}
+        t1 = time.perf_counter()
+        n, reason = 0, "max"
+        while n < params.max_new:
+            if cancel is not None and cancel.is_set():
+                yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
+                return
+            tok = sample(logits, ctx)
+            if tok in params.stop:
+                reason = "stop"
+                break
+            yield {"type": "token", "id": tok}
+            n += 1
+            ctx.append(tok)
+            if len(ctx) >= self.max_len:
+                reason = "length"
+                break
+            if n < params.max_new:
+                logits = self._logits(ctx)
+        yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
+
+
+def run_stream(name, compiled, argv, cancel=None):
+    """Run a model program that prints the event lines (prefill / t / end) and yield the events."""
+    # compiled stdout is block-buffered on a pipe: a pseudo-terminal makes it line-buffered
+    if compiled:
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT)
+        os.close(slave)
+        out = os.fdopen(master, "rb", buffering=0)
+    else:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                cwd=ROOT)
+        out = proc.stdout
+    ended = False
+    try:
+        for line in _lines(out):
+            if cancel is not None and cancel.is_set():
+                break
+            f = line.split()
+            if not f:
+                continue
+            if f[0] == "t":
+                yield {"type": "token", "id": int(f[1])}
+            elif f[0] == "prefill":
+                yield {"type": "prefill", "tokens": int(f[1]), "ms": int(f[2])}
+            elif f[0] == "end":
+                ended = True
+                yield {"type": "end", "reason": f[1], "tokens": int(f[2]), "ms": int(f[3])}
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        out.close()
+        err = proc.stderr.read().decode(errors="replace")
+        proc.stderr.close()
+    if not ended:
+        if cancel is not None and cancel.is_set():
+            yield {"type": "end", "reason": "cancelled", "tokens": None, "ms": None}
+        else:
+            raise RuntimeError(f"{name} exited with {proc.returncode}: {err.strip()}")
+
+
+
+HYBRID_PROGRAM = ROOT / "examples" / "hybrid_int_gen.tern"
+HYBRID_SOURCES = [HYBRID_PROGRAM] + [ROOT / "examples" / f for f in ("hybrid_int_decode.tern", "hybrid_int_model.tern",
+                                                                     "hybrid_int_kernels.tern", "int_params.tern")]
+
+
+def is_hybrid(path):
+    """An integer hybrid checkpoint: RUN/step_NNNNN (examples/hybrid_int_train.tern) with RUN/cfg.npy."""
+    p = Path(path)
+    return p.is_dir() and (p / "E.npy").exists() and (p.parent / "cfg.npy").exists()
+
+
+def hybrid_info(ckpt):
+    cfg = np.load(Path(ckpt).parent / "cfg.npy").astype(int)
+    V, D, NL, H, F, KVQ, _, T = (int(x) for x in cfg)
+    params = V * D + NL * (3 * D * D + D * D + 2 * F * D + D * F * F) + (2 * NL + 1) * D
+    info = model_info(ckpt, V, T, D, NL, H, params)
+    kv = "ternary" if KVQ == 1 else f"{2 * KVQ + 1}-level"
+    info["model"] = f"int-hybrid ({kv} K/V, triadic FFN) d{D} L{NL} H{H} F{F}"
+    return info
+
+
+def hybrid_seed(params: Params):
+    return params.seed if params.seed is not None else int.from_bytes(os.urandom(4), "little")
+
+
+class HybridBackend:
+    """examples/hybrid_int_gen.tern (stream=1) on an integer hybrid checkpoint: incremental decoding with the
+    ternary K / V cache and the integer sampler (temperature, top-k; top-p and the penalty are not used)."""
+
+    def __init__(self, ckpt, compiled=None, binary=None):
+        self.model_path = str(ckpt)
+        self.compiled = native_ok() if compiled is None else compiled
+        if self.compiled:
+            self.cmd = [str(binary or build_binary(ROOT / "build" / "hybrid_int_gen", HYBRID_PROGRAM, HYBRID_SOURCES))]
+        else:
+            self.cmd = [sys.executable, "-u", "-m", "tern", str(HYBRID_PROGRAM)]
+        self.name = "tern-hybrid-compiled" if self.compiled else "tern-hybrid-interpreter"
+        self.info = hybrid_info(self.model_path)
+
+    def generate(self, prompt, params: Params, cancel=None):
+        prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
+        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
+                f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1"]
+        return run_stream(self.name, self.compiled, argv, cancel)
+
+
+class HybridRefBackend:
+    """The numpy reference of the hybrid decoder and sampler (tern/intref_hybrid_decode.py): the same tokens."""
+    name = "reference-numpy-hybrid"
+
+    def __init__(self, ckpt):
+        from tern import intref_hybrid_decode as HD
+        self.HD = HD
+        self.cfg, self.par = HD.load_params(str(ckpt))
+        self.info = hybrid_info(str(ckpt))
+
+    def generate(self, prompt, params: Params, cancel=None):
+        HD, T = self.HD, self.info["max_len"]
+        prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
+        tq = HD.q16(f"{float(params.temp):.6f}")
+        seed = hybrid_seed(params)
+        dec = HD.Decoder(self.cfg, self.par)
+        t0 = time.perf_counter()
+        for t in prompt:
+            logits = dec.step([t])[0]
+        yield {"type": "prefill", "tokens": len(prompt), "ms": int((time.perf_counter() - t0) * 1000)}
+        t1 = time.perf_counter()
+        n, reason = 0, "max"
+        while n < params.max_new:
+            if cancel is not None and cancel.is_set():
+                yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
+                return
+            tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
+            if tok in params.stop:
+                reason = "stop"
+                break
+            yield {"type": "token", "id": tok}
+            n += 1
+            if n == params.max_new:
+                break
+            if dec.pos >= T:
+                reason = "length"
+                break
+            logits = dec.step([tok])[0]
+        yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
+
+
 def open_backend(kind, model_path):
-    """kind: auto (compiled on ARM64 macOS, else the numpy reference), compiled, interp, ref."""
+    """kind: auto (compiled on ARM64 macOS, else the numpy reference, or mlx for a run directory), compiled, interp
+    (tern: examples/chat_int.tern, or examples/chat_attn.tern for a triadic/train_memory.py attention run
+    directory), ref (an integer model), mlx (a run directory). An integer hybrid checkpoint (RUN/step_NNNNN with E.npy,
+    RUN/cfg.npy) opens HybridBackend (compiled, interp) or HybridRefBackend (ref)."""
+    if is_hybrid(model_path):
+        if kind == "auto":
+            kind = "compiled" if native_ok() else "ref"
+        if kind == "ref":
+            return HybridRefBackend(model_path)
+        return HybridBackend(model_path, compiled=kind == "compiled")
+    run = Path(model_path).is_dir()
+    if kind == "mlx":
+        return MLXRunBackend(model_path)
     if kind == "auto":
-        kind = "compiled" if native_ok() else "ref"
-    if kind == "compiled":
-        return TernBackend(model_path, compiled=True)
-    if kind == "interp":
-        return TernBackend(model_path, compiled=False)
+        kind = "compiled" if native_ok() else ("mlx" if run else "ref")
+        if kind == "mlx":
+            return MLXRunBackend(model_path)
+    if kind in ("compiled", "interp"):
+        return (AttnBackend if run else TernBackend)(model_path, compiled=kind == "compiled")
     if kind == "ref":
         return RefBackend(model_path)
     raise ValueError(f"unknown backend {kind!r}")

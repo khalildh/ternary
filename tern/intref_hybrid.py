@@ -26,6 +26,7 @@ Forward (per layer l; formats in brackets):
     q, k  = rope(q), rope(k)            Q14 table, Q12, clamped +-(2^20 - 1)
     k^, v^ = ternary(k), ternary(v)     per head vector: S1 = sum |z|, keep 2 dh |z| > S1,
                                         s = (2 S1 + dh) // (2 dh), z^ = sign(z) keep s       [Q12]
+                                        (KVQ = L > 1: levels(z, L), integers -L..L times M / L, below)
     attention: d = q . k^ (int64), S = rshr(d isq, 23) [Q16], causal integer softmax p [Q15],
                O = rshr(p @ v^, 11)                                       [Q16]
     o8, a_o = quant(O)                  absmax int8 per row, a_o = (max << 8) // 127 [Q24]
@@ -155,7 +156,7 @@ class Cfg:
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.N = B * T
         self.DH = D // H
-        assert D % H == 0 and self.DH % 2 == 0 and KVQ == 1 and T <= 1024 and D <= 512 and F <= 64
+        assert D % H == 0 and self.DH % 2 == 0 and 1 <= KVQ <= 13 and T <= 1024 and D <= 512 and F <= 64
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
 
     @staticmethod
@@ -305,6 +306,23 @@ def ternary(z, cfg):
     keep = 2 * DH * np.abs(v) > S1
     s = (2 * S1 + DH) // (2 * DH)
     return (np.sign(v) * keep * s).reshape(N, D)
+
+
+def levels(z, cfg):
+    """KVQ = L > 1 (L = 4: two balanced trits per entry): per head vector M = max |z|, n = sign(z) round(L |z| / M)
+    (half up: (2 L |z| + M) // (2 M), in 0..L), z^ = n s with s = round(M / L) = (2 M + L) // (2 L); M = 0 gives 0.
+    MLX: train_memory.py --kv-levels L --kv-scale max."""
+    N, D = z.shape
+    L, DH = cfg.KVQ, cfg.DH
+    v = z.reshape(N, cfg.H, DH)
+    M = np.abs(v).max(axis=-1, keepdims=True)
+    n = (2 * L * np.abs(v) + M) // np.maximum(2 * M, 1)
+    s = (2 * M + L) // (2 * L)
+    return (np.sign(v) * n * s).reshape(N, D)
+
+
+def kv_quant(z, cfg):
+    return ternary(z, cfg) if cfg.KVQ == 1 else levels(z, cfg)
 
 
 def heads(x, cfg):
@@ -503,8 +521,8 @@ class Trainer:
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
             q = rope(qkv[:, :D], cfg, self.table)
-            k = ternary(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
-            v = ternary(qkv[:, 2 * D:], cfg)
+            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
+            v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
             O = attend(q, k, v, cfg)
             o8, ao = quant(O)
@@ -522,7 +540,7 @@ class Trainer:
         fq, fa, _ = RT.inorm(x, self.g("gf"))
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
         lv, _, _, dl = RT.loss(logits, tgt)
-        return dict(layers=tape, x=x, fq=fq, fa=fa, loss=lv, dlogits=dl)
+        return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl)
 
     # -------------------------------------------------------------- backward: the rule's gradients
     def backward(self, f, tok, t):
