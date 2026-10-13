@@ -10,9 +10,9 @@ prep writes DIR/cfg.npy (V D NL H F KVQ B T: B rows of T tokens per training chu
 as tern's flat float32 vector, triadic/hybrid_ref.py), the questions (bAbI's train split renamed with the TRAIN name
 pool, tasks drawn uniformly) as DIR/q_tok.npy + q_off.npy (prompt token ids, rendered as chat/prompts.py render does),
 DIR/q_tgt.npy + q_tgt_off.npy (the bytes of "so the answer is <answer>.", whitespace and case normalized: what
-phase0.babi.check_strict compares), DIR/q_facts.npy + q_facts_off.npy (the question's supporting-fact sentences, renamed,
-joined by "\n": grpo.tern's step=λ reward, phase0.babi.step_score), DIR/q_task.npy, and DIR/vocab.npy + vocab_off.npy (each token id's bytes, for tern
-to decode replies)."""
+phase0.babi.check_strict compares), DIR/q_facts.npy + q_facts_off.npy (the question's supporting-fact sentences,
+renamed, joined by "\n": grpo.tern's step=λ reward, phase0.babi.step_score; also q_facts.json), DIR/q_task.npy, and
+DIR/vocab.npy + vocab_off.npy (each token id's bytes, for tern to decode replies)."""
 
 import argparse
 import json
