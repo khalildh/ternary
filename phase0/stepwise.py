@@ -166,7 +166,8 @@ def check(p, text):
 
 
 def evaluate(run, n=40, seed=12345, show=2):
-    """Greedy final-answer accuracy per family of a train_memory run (chat MLX backend), on fresh problems."""
+    """Greedy final-answer accuracy per family of a train_memory run (chat MLX backend), on fresh problems; recorded
+    in RUN/evals.jsonl (suite stepwise, chat/evals.py)."""
     from chat.engine import MLXRunBackend
     from chat.prompts import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
@@ -191,6 +192,8 @@ def evaluate(run, n=40, seed=12345, show=2):
         res[fam] = ok / n
     res["mean"] = sum(res.values()) / len(FAMILIES)
     print(json.dumps({"run": str(run), "n": n, **{k: round(v, 3) for k, v in res.items()}}))
+    from chat import evals
+    evals.record(run, "stepwise", res, n=n)
     return res
 
 

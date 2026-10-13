@@ -10,11 +10,12 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
 | tests | `tests/test_hybrid_int.py` |
+| decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
 
 ```sh
 uv run python -m tern.compiler examples/hybrid_int_train.tern
@@ -180,6 +181,75 @@ valid tokens (triadic/README.md section 53 has the curves):
 | d192, 10M tokens | **2.297** | 2.293 | 2.297 |
 | d384 (F 56), 10M tokens | **2.200** | 2.226 | 2.227 |
 
-Speed (M4 Pro, idle GPU): 39k tokens/s at d192, 16k at d384 (float tern: 60k / 23.5k; MLX 115-121k / 56k).
+Speed (M4 Pro, idle GPU): 68k tokens/s at d192, 33k at d384 (39k / 20k before the GEMMs read halves from device memory
+and the attention, quantizer and norm kernels were rewritten; float tern: 60k / 23.5k; MLX 115-121k / 56k).
 Checkpoints: `runs/hybrid-int-d192-2m`, `runs/hybrid-int-d192-10m`, `runs/hybrid-int-d384-10m` (`step_NNNNN/` every
 10% and at the end, `resume_NNNNN/` + `resume.npy`); ablations `runs/hybrid-int-exp-*`.
+
+## Decoding
+
+Text from a checkpoint, integers only, one token per step with a cache of the ternary keys and values, on the CPU
+(tensor code) or the GPU (gpu kernels, one GPU batch per step):
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_gen
+./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 text="Once upon a time" n=100 temp=0.8 topk=40 seed=1 rows=4
+./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 ids=0,412,9 check=/tmp/c   # decoder vs training forward
+uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883                    # the chat harness (docs/chat.md)
+```
+
+**The step** is row t of the training forward (`HM.logits`, the trainer's own forward without the loss): every op
+is per row except attention, and the cache keeps the attention's integers exactly. A quantized head vector is s times
+integers −L..L (KVQ = L; ternary L = 1: ±s or 0; two trits L = 4) whose largest |n| is L, so the cache holds per
+layer, position and head the levels n (int8; the trits sign(k̂) for L = 1) and one int32 scale s = max|k̂| / L each;
+the scores read s_j (q · n_j) = q · k̂_j and the output Σ_j (p_j s_j) n'_j = Σ_j p_j v̂_j. RoPE is applied
+at the step's position (the table extends past the trained window T only with `tmax=`). R rows decode together (the
+same position, a PRNG element each). GPU: the trainer's kernels with R rows, plus `kv_put` (cache write),
+`dec_attn` (scores, integer softmax and P·v̂ over the cache, a threadgroup per row and head) and, below 16 rows,
+`cube_dec` (the cube's product as one simdgroup per output instead of nearly empty matrix-unit tiles).
+
+**The sampler** (integers; `Dec.sample`): temperature tq in Q16 (`temp=0.8` is parsed to 52429 with integers; 0:
+greedy, the first maximum), top-k (0: all): over the k largest logits (ties in index order)
+w = rshr(iexp(⌊((l − l_max) << 16) / tq⌋), 10) (Q20), S = Σw, u = (r S) >> 24 with r = `rand32([R], seed, ctr)[row] >> 8`
+(the trainer's counter-based PRNG, ctr = the drawn token's position); the token is the first whose running sum of w
+exceeds u. Seedable and independent of the device.
+
+**Exactness** (`tests/test_hybrid_decode.py` on small shapes; the checkpoints below by hand): the decoder's logits for a
+prompt equal the training forward's position by position, bit for bit (KVQ 1 and 4), in the reference, the interpreter (tensor code
+and the gpu kernels' simulation, 1 and 3 rows), compiled on the CPU and the GPU (1, 5 and 17 rows: both cube paths);
+the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
+TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
+ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.
+
+**KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
+the same and packed levels take 4 bits):
+
+| | d192 (H 4) | d384 (H 4) |
+|---|---|---|
+| as stored: int8 trits + int32 scale per head vector | 1664 B | 3200 B |
+| trits packed at 2 bits (+ scales) | 512 B | 896 B |
+| float16 K / V | 3072 B | 6144 B |
+| float32 K / V | 6144 B | 12288 B |
+
+**Speed** (M4 Pro shared with a training run and other agents: rough; tokens/s over 200 new tokens, sampling with
+top-k 40 included):
+
+| | 1 row | 8 rows | 32 rows |
+|---|---|---|---|
+| d192 CPU | 410 | 635 | 949 |
+| d192 GPU | 739 | 4750 | 9644 |
+| d384 CPU | 547 | 1288 | 2025 |
+| d384 GPU | 443 | 2485 | 5845 |
+
+One GPU step is ~55 launches in one batch, so a single row is bound by the batch's latency (~1.5-2 ms); rows are
+nearly free up to a few dozen.
+
+Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8, top-k 40, seed 7):
+
+> d192: Max loved to play and run in the park. One day, Max saw a big tree with many leaves. He picked it up and
+> played with it. Max climbed the tree to get a big tree. He went up and down the tree and saw a small bird. The bird
+> was sad. Max wanted to help the bird. ...
+
+> d384: Max loved to play in the park. One day, Max saw a big tree with a big, red ball. Max wanted to run to the
+> ball, but the ball was stuck in a tree. He asked his friend, a small bird. The bird said, "Hi, Max! Do you want to
+> help me?" ...

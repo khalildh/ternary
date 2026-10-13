@@ -70,7 +70,14 @@ fn sampler(o: Options, V: int) -> Sampler {
 }
 
 # The next token given the integer logits (Q16) and the context so far.
-fn sample(S: Sampler, logits: ints, ctx: list[int]) -> int {
+fn sample(S: Sampler, logits: ints, ctx: list[int]) -> int { return _sample(S, logits, ctx, -1.0) }
+
+# The same with the uniform draw u in [0, 1) given (sample takes rand_float(), the one draw a sample makes, and none
+# when greedy): a reply's draws can be taken from its own seed in advance, so many replies can be sampled
+# interleaved (examples/grpo.tern) and each still gets the tokens it gets alone.
+fn sample_u(S: Sampler, logits: ints, ctx: list[int], u: float) -> int { return _sample(S, logits, ctx, u) }
+
+fn _sample(S: Sampler, logits: ints, ctx: list[int], u: float) -> int {
     let o = S.o
     let V = S.V
     let lg = ints_zeros(V)
@@ -129,7 +136,8 @@ fn sample(S: Sampler, logits: ints, ctx: list[int]) -> int {
             total = total + w[i]
         }
     }
-    let r = rand_float() * total
+    let r = 0.0
+    if u < 0.0 { r = rand_float() * total } else { r = u * total }
     let acc = 0.0
     let last = best
     for i in 0..V {

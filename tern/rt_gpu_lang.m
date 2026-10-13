@@ -383,7 +383,15 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
-        rt_batch_prof_name(name);
+        static int prof_grid = -1;  // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid
+        if (prof_grid < 0) prof_grid = getenv("TERN_GPU_BATCH_PROF") && !strcmp(getenv("TERN_GPU_BATCH_PROF"), "2");
+        if (prof_grid) {
+            char pn[160];
+            snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1], (long long)g[2]);
+            rt_batch_prof_name(pn);
+        } else {
+            rt_batch_prof_name(name);
+        }
         id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
         [enc setComputePipelineState:pipe];
         int index = 0;

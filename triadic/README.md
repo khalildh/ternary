@@ -2026,10 +2026,23 @@ uncompiled (`hybrid_ref.py sft`) on the same batches differ by up to 5.5e-3 (mea
 size, so entries with gradients near zero follow rounding). Speed on the same batches (loaded machine): tern 19.0k
 tokens/s, MLX 38.6k (compiled; first step excluded).
 
+**Policy gradient (RL on bAbI, `examples/grpo.tern`).** One tern process samples with the parameters it trains:
+`grpo.tern net_of` builds `examples/attn_model.tern`'s model on *views* of the flat vector (`embed.weight` reshaped,
+q / k / v the three D-row blocks of the stacked projection, x / y of theirs, C as stored; `attn_model.layer_of` /
+`net_of` take any tensors), so AdamW's in-place updates are what the next iteration samples, with no copy.
+Replies are decoded together: a prompt is prefilled once (`forward`), forked into G KV-cache slots
+(`attn_model.slots` / `fork`), and every step feeds one token per running reply as one pass (`step_slots`: RoPE at
+per-row positions, rows scattered into the slots, `k_attn_rows` with the same arithmetic as `k_attn`), so each reply's
+logits are the bits a single-sequence decode gives. The update is `forward_w` with the advantage on the reply's
+tokens and scale = 1 / (reply tokens of the batch), over chunks of `cfg.B` rows (`with_rows`: a partly filled
+batch), the gradients summed on the GPU, then `adamw_bc`. Checks (`tests/test_grpo.py`): the gradient against
+`hybrid_ref.py pggrad` (MLX) within 1e-5 (rel L2), interpreter vs compiled bit for bit (gradient, and two whole
+iterations), the sampled replies equal to chat_attn's and MLX's for each reply's seed. docs/chat.md "RL on bAbI" has
+the run.
+
 **Not done yet**: the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of
-storing it (N F² floats per layer); tern inference of the trained checkpoints through hybrid-mlx's
-`examples/attn_model.tern` once it is on main.
+storing it (N F² floats per layer).
 
 ## 53. Training the hybrid with integers only (`examples/hybrid_int_train.tern`)
 
@@ -2129,6 +2142,34 @@ later binary (the rule moved onto the GPU) under another `TERN_DEVICE`.
 of a possible ~3); the attention kernels on the matrix units (ternary K̂ makes q·k̂ an add-only product); tern
 inference of the integer checkpoints (the forward is the integer model's; a generation loop as
 `examples/triadic_lm_int.tern`'s).
+
+## 54. Two trits per K / V entry close most of the cache's cost (`--kv-levels 4`, `kvq=4`)
+
+Section 36 measured the ternary cache as most of the hybrid's gap to the transformer. With **two balanced trits
+per entry** (K after RoPE and V as integers in -4..4 times one scale per head vector, straight-through as before)
+the hybrid comes within 0.01 of float K / V at 2M tokens, in MLX and in the integer trainer (d192, TinyStories, the
+2M runs' init, windows and val; one seed each):
+
+| K / V cache (hybrid: attention + triadic FFN) | bits / entry | MLX val @ 2M | integer tern val @ 2M |
+|---|---|---|---|
+| ternary, absmean scale (the default) | log2 3 = 1.58 | 2.904 (2.909 earlier; 2.930 rerun) | 2.890 |
+| **two trits, -4..4, scale max \|z\| / 4** | log2 9 = 3.17 | **2.770** | **2.771** |
+| two trits, -4..4, scale mean \|z\| / 2 | 3.17 | 2.788 | |
+| full precision (float32 in MLX) | 32 | 2.765 | |
+| transformer (MLP FFN, float K / V), for reference | 32 | 2.773 | |
+
+(+ one scale per 48-entry head vector in every quantized row.)
+
+- Two trits recover 0.13 of the ternary cache's 0.14 at 2M; the triadic FFN with a full-precision cache is level
+  with the transformer at 2M (it cost 0.06 at 10M, section 36). The max scale needs no clipping (n = round(4 |z| / M)
+  is in 0..4) and was 0.018 better than the absmean one, within the noise: the same ternary run gave 2.904 and
+  2.930 on two MLX runs (GPU nondeterminism), so differences below ~0.03 at 2M are not resolved.
+- MLX: `train_memory.py --mixer attn --ffn tri --kv-levels 4 --kv-scale max` (`--kv-levels 1 --kv-scale-k 1` is
+  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default, bit for bit
+  unchanged; L > 1: M = max |z| per head vector, ẑ = sign(z) ((2L|z| + M) // 2M) ((2M + L) // 2L); `tern/intref_hybrid.py
+  levels`, the gpu kernel `rope_tern`); run `runs/hybrid-int-kv4-d192-2m` (98 s on a loaded machine). Tests:
+  `tests/test_hybrid_int.py -k two_trit` (reference == interpreter tensor code == gpu simulation == Metal).
+- Not done: 10M / d384, where the ternary cache cost 0.144 / more; the 2M gap may understate it.
 
 ## Open
 

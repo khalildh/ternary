@@ -13,7 +13,18 @@ uv run python -m chat --model runs/tern-web                     # a run trained 
 ```
 
 The tokenizer defaults to the run's: a tern run's copy (`RUN/tokenizer.json`), a Python run's corpus (`args.json` /
-`config.json` `"corpus"`, docs/web_data.md), else `data/tokenizer.json`.
+`config.json` `"corpus"`, docs/web_data.md), else `data/tokenizer.json`
+(with several `--model`s, the first one's: they share one tokenizer).
+
+Give `--model` several times to serve several models: the client's dropdown chooses one (each is opened on first
+use and kept; the conversation stays, so the same question can go to each model), and API requests can name one
+(`"model"`). Its **Benchmarks** panel shows the chosen model's newest result of each evaluation: `phase0.stepwise eval`
+and `phase0.babi eval` append theirs to the run's `evals.jsonl` (`chat/evals.py`), and modelbench lines in `--bench`
+(default `runs/bench.jsonl`) count when their `--name` is the run's name.
+
+```sh
+uv run python -m chat --model runs/tern-grpo-babi --model runs/hybrid-d384-10m-babi-names --model runs/hybrid-d384-10m-chat-steps
+```
 
 **Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
 your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
@@ -62,6 +73,12 @@ were the same 720 tokens. Decoding speed there (200 tokens, a shared machine, so
 (6 ms per token, the GPU forward: greedy is no faster), MLX re-running the context 300-360 tokens/s. One token at a
 time leaves most of the GPU idle in `attn_model.tern`'s kernels (tiles of 32 rows for one row; the triadic FFN's
 3136-long sums in one pass over 6 threadgroups); that is where tern's decoding would get faster.
+
+**The integer hybrid**: `--model RUN/step_NNNNN` (a checkpoint directory of `examples/hybrid_int_train.tern`, with
+`RUN/cfg.npy`) opens the hybrid instead: `compiled` / `interp` run `examples/hybrid_int_gen.tern` (built into
+`build/hybrid_int_gen`), `ref` its spec `tern/intref_hybrid_decode.py`. Its sampler is integer (temperature in Q16,
+top-k; top-p and the penalty are not used) and draws from the trainer's counter-based PRNG, so the backends give the
+same reply for a seed (docs/integer_hybrid.md "Decoding").
 
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
@@ -181,7 +198,124 @@ Facts need a model pretrained on broader text: `phase0.train --corpus fineweb-ed
 another corpus fine-tunes with that corpus's tokenizer and replay text, and without story requests. The integer trainer's checkpoints (`examples/train_int_tensor.tern`) can't be fine-tuned
 this way yet. That needs a loss mask in the integer trainer (the float hybrid trainer has one: "Fine-tuning in tern").
 
+### RL on bAbI (GRPO-style, in tern)
+
+`examples/grpo.tern` trains the hybrid with verifiable rewards in **one tern process**: it samples replies with the
+parameters it updates, scores them, and takes the policy-gradient step on the GPU. Python (`phase0/babi_rl.py`) only
+prepares the input: the run's weights in the trainer's flat layout, bAbI *train* questions renamed with the training
+name pool (tasks drawn uniformly), each question's target bytes and each token's bytes.
+
+```sh
+uv run python -m phase0.babi_rl prep runs/tern-grpo-prep --run runs/hybrid-d384-10m-babi-names --questions 40000
+uv run python -m tern.compiler examples/grpo.tern -o build/grpo
+perl -e 'alarm 2700; exec @ARGV' build/grpo grpo runs/tern-grpo-prep runs/tern-grpo-babi minutes=42 lr=0.00002 every=200
+uv run python -m phase0.babi_rl export runs/tern-grpo-babi/params.npy runs/tern-grpo-prep runs/tern-grpo-babi
+uv run python -m phase0.babi eval runs/tern-grpo-babi --n 50 --names heldout     # and --names orig
+uv run python -m phase0.babi_rl samples runs/tern-grpo-prep runs/tern-grpo-babi  # replies as text
+```
+
+- **Iteration**: 16 questions × 8 replies, sampled at temperature 1 over the whole vocabulary (max 80 tokens,
+  ending at `<|endoftext|>`). **Reward** 1 iff the reply ends with exactly "So the answer is <answer>." (case and
+  whitespace normalized; `phase0.babi.check_strict`, computed in tern on the reply's bytes). The older `check`
+  only asks for the answer's words in the last sentence, which listing every room would pass. **Advantage** =
+  reward − the group's mean, *not* divided by the group's std; groups with equal rewards are skipped.
+- **Step**: plain REINFORCE with the group baseline, on-policy (one gradient step per sampled batch, no ratio,
+  clipping or KL term): the gradient of (1 / R) Σ_replies A Σ_{reply tokens} −log p, with R the reply tokens
+  (`<|endoftext|>` included) of all non-degenerate groups of the iteration (a token-level mean, not GRPO's per-sequence
+  mean). This is `hybrid_model.tern`'s weighted loss with weight A on reply tokens and 0 on the prompt, accumulated
+  over chunks of 16 rows. Then finetune_chat's AdamW (0.9 / 0.95, bias correction, weight decay 0, clip 1.0),
+  lr 2e-5 after 5 warm-up iterations.
+- **Sampling with the trained weights**: `attn_model.tern` runs on *views* of the trainer's flat parameter vector, so
+  there is no copy between update and sampling. Each prompt is prefilled once and forked into 8 KV-cache slots, and
+  all 128 replies decode together, one forward pass per token step (`attn_model step_slots`). Reply j draws from its
+  own seed, so it is the reply chat_attn.tern or the MLX backend gives with `--seed` j (tests/test_grpo.py).
+  An iteration takes ~1.4 s sampling + ~0.55 s training (d384); decoding the replies one at a time took 22 s.
+
+Run `runs/tern-grpo-babi` from `hybrid-d384-10m-babi-names` (lr 2e-5; a 6-minute run at lr 1e-5 and one at 3e-5
+gave similar training rewards). It ran 912 iterations (~14,600 questions, 117k replies) in 30 minutes, then the
+harness's background-task limit killed it. The evaluated parameters are the iteration-800 save. Training reward
+over windows of 100 iterations:
+
+| iterations | 0-99 | 200-299 | 400-499 | 600-699 | 800-899 |
+|---|---:|---:|---:|---:|---:|
+| mean reward (temperature 1) | 0.444 | 0.453 | 0.491 | 0.503 | 0.522 |
+| groups with signal | 0.76 | 0.64 | 0.59 | 0.56 | 0.48 |
+| reply tokens | 22.1 | 24.6 | 21.9 | 21.9 | 21.7 |
+| −log p per reply token | 0.52 | 0.57 | 0.58 | 0.66 | 0.62 |
+
+Greedy test accuracy, 50 questions per task (`babi eval`; standard error of a mean about 0.016), strict checker:
+
+| model | bAbI's names | held-out names |
+|---|---:|---:|
+| SFT (`hybrid-d384-10m-babi-names`) | 0.496 | 0.480 |
+| + GRPO, 800 iterations | **0.535** | **0.526** |
+
+On held-out names the biggest gains are qa4 (two-arg relations) 0.48 → 0.68, qa12 (conjunction) 0.56 → 0.70,
+qa5 (three-arg relations) 0.54 → 0.66 and qa14 (time) 0.12 → 0.24. qa10 (indefinite knowledge) drops
+0.56 → 0.44, and qa19 (path finding) stays near 0 (0.04 → 0.02). The gain on held-out names (+0.046) is as large
+as on the names the reward never used, so RL on training questions transfers to unseen names. The loose and strict
+accuracies are equal after RL, since the strict reward removes the extra words some SFT replies had (qa19: loose
+0.10, strict 0.04).
+
+**Reward hacking and faithfulness.** On the reward itself there is no hacking: over all 117k training replies tern's
+reward equals `check_strict` on the decoded text. Comparing the first 100 iterations with iterations 800+, replies
+with more than one "the answer is" went 0.3% → 0.9%, length stayed at ~80 characters and every reply ended with
+`<|endoftext|>`. The steps are a different matter, because the reward only checks the final answer. In the greedy
+eval transcripts (`babi eval --dump`, then `babi faith`) the supporting-fact sentences drift:
+
+| greedy test replies (1000 each) | SFT, bAbI's names | SFT, held-out | GRPO, bAbI's names | GRPO, held-out |
+|---|---:|---:|---:|---:|
+| steps name someone not in the story | 0.324 | 0.367 | 0.350 | 0.448 |
+| steps are all story sentences, word for word | 0.273 | 0.258 | 0.191 | 0.203 |
+
+Already after SFT the steps are often unfaithful. RL makes them worse: verbatim steps drop by 6-8 points and invented
+names on held-out stories rise by 8. Names in the steps get garbled ("Juliusususus", "Mrian", "Danielo"), and the
+answer stays right because the model reads it off the story. A reward for faithful steps (every step a story sentence, or the supporting facts) would
+keep them honest.
+
+**Known data bug** (phase0/babi.py `example`, from the chat-mlx-runs branch): the story is renamed but the answer is
+not, so task 5's "Who gave ...?" answers are bAbI's original names. In `data/chat/babi.jsonl`, 6642 of 10,000 task-5
+replies end with "So the answer is Jeff." after "Tiritu gave the football to Dedar.". The SFT model learned that
+mapping, the eval scores it as correct, and the RL reward reinforced it (1343 of the 40,000 RL questions). The
+comparison above is consistent, since all use the same targets, but qa5 measures that mapping, not reading. The fix
+is `rename` on the answer, and the SFT data, model and baseline have to be regenerated after it.
+
 ## Sampling
+
+Defaults: temperature 0.8, top-k 40, top-p 0.95, penalty 0.3 over 64 tokens, 128 new tokens. A model's run directory
+can set its own in `chat_defaults.json` (any of those keys; the client shows them, marks settings that differ, and
+**Reset to defaults** goes back). The task-tuned runs use greedy decoding with the penalty: a sweep of 8 settings
+(fresh questions; each sampled reply its own seed) found temperature only hurts their accuracy:
+
+| setting | `chat-steps`, stepwise (140) | `tern-grpo-babi`, bAbI held-out strict (300) |
+|---|---:|---:|
+| greedy | 0.671 | 0.550 |
+| greedy, penalty 0.3 | **0.679** | 0.553 |
+| temp 0.3 | 0.621 | 0.543 |
+| temp 0.5 | 0.614 | 0.557 |
+| temp 0.5, penalty 0.3 | 0.607 | 0.560 |
+| temp 0.8 | 0.529 | 0.530 |
+| temp 0.8, penalty 0.3 (the general default) | 0.529 | 0.553 |
+| temp 1.0, no top-k / top-p | 0.414 | 0.537 |
+
+(top-k 40 / top-p 0.95 unless noted; standard errors ~0.04 and ~0.029.) Arithmetic falls steadily with temperature;
+bAbI is flat within noise, and the penalty cuts replies that repeat a sentence (greedy 15% → 13%). The base and story
+models keep the general default, since greedy decoding loops on open-ended text.
+
+**Calculator** (`"calc": true`, the client's Calculator box; on by default for `chat-steps`): when a reply's text
+ends with an equation of whole numbers, `a op b =` (+, -, x, ×, *, and / when exact), the server stops the
+generation, writes the result (a `tool` event `{"name": "calc", "result", "text"}`, then the text as deltas) and
+generates on from the longer context, a new prefill and seed + 1 for each restart. The step-by-step model sets
+problems up right almost always but knows few sums by heart (it writes "3 + 4 = 9"); with the calculator, greedy,
+20 fresh problems per family:
+
+| | add | sub | two-step | times | hop | compare | time | mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| model's own sums | 0.45 | 0.30 | 0.15 | 1.0 | 0.45 | 0.65 | 1.0 | 0.571 |
+| calculator | 1.0 | 1.0 | 0.90 | 1.0 | 0.45 | 0.65 | 1.0 | 0.857 |
+
+The client shows a reply that ends "So ..." as its working (grey) and its answer (bold), calculator results
+highlighted.
 
 All of it runs on the Q16 integer logits:
 
@@ -212,8 +346,9 @@ curl -N localhost:8000/api/generate -d '{"mode": "chat", "system": "",
 ```
 
 It returns server-sent events, each a JSON object: `start` (`prompt_tokens`, `seed`), `prefill` (`tokens`, `ms`),
-`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info`:
-the model, its size and context, the backend and default settings. `POST /api/tokenize {"text"}`: ids and pieces.
+`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info[?model=NAME]`:
+the model, its size and context, the backend and default settings, the models to choose from and the model's
+evaluations. `/api/generate` takes `"model": NAME` (default: the first `--model`). `POST /api/tokenize {"text"}`: ids and pieces.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

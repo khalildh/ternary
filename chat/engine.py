@@ -9,6 +9,8 @@ A backend turns prompt token ids into a stream of events:
 
 - TernBackend runs examples/chat_int.tern: compiled (ARM64 macOS: built once into build/chat_int) or in the
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
+- HybridBackend runs examples/hybrid_int_gen.tern on an integer hybrid checkpoint (a RUN/step_NNNNN directory of
+  examples/hybrid_int_train.tern), HybridRefBackend its numpy reference (tern/intref_hybrid_decode.py).
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
 - AttnBackend runs examples/chat_attn.tern: an attention model of triadic/train_memory.py (a run directory: args.json,
@@ -316,10 +318,147 @@ class MLXRunBackend:
         yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
 
 
+def run_stream(name, compiled, argv, cancel=None):
+    """Run a model program that prints the event lines (prefill / t / end) and yield the events."""
+    # compiled stdout is block-buffered on a pipe: a pseudo-terminal makes it line-buffered
+    if compiled:
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT)
+        os.close(slave)
+        out = os.fdopen(master, "rb", buffering=0)
+    else:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                cwd=ROOT)
+        out = proc.stdout
+    ended = False
+    try:
+        for line in _lines(out):
+            if cancel is not None and cancel.is_set():
+                break
+            f = line.split()
+            if not f:
+                continue
+            if f[0] == "t":
+                yield {"type": "token", "id": int(f[1])}
+            elif f[0] == "prefill":
+                yield {"type": "prefill", "tokens": int(f[1]), "ms": int(f[2])}
+            elif f[0] == "end":
+                ended = True
+                yield {"type": "end", "reason": f[1], "tokens": int(f[2]), "ms": int(f[3])}
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        out.close()
+        err = proc.stderr.read().decode(errors="replace")
+        proc.stderr.close()
+    if not ended:
+        if cancel is not None and cancel.is_set():
+            yield {"type": "end", "reason": "cancelled", "tokens": None, "ms": None}
+        else:
+            raise RuntimeError(f"{name} exited with {proc.returncode}: {err.strip()}")
+
+
+
+HYBRID_PROGRAM = ROOT / "examples" / "hybrid_int_gen.tern"
+HYBRID_SOURCES = [HYBRID_PROGRAM] + [ROOT / "examples" / f for f in ("hybrid_int_decode.tern", "hybrid_int_model.tern",
+                                                                     "hybrid_int_kernels.tern", "int_params.tern")]
+
+
+def is_hybrid(path):
+    """An integer hybrid checkpoint: RUN/step_NNNNN (examples/hybrid_int_train.tern) with RUN/cfg.npy."""
+    p = Path(path)
+    return p.is_dir() and (p / "E.npy").exists() and (p.parent / "cfg.npy").exists()
+
+
+def hybrid_info(ckpt):
+    cfg = np.load(Path(ckpt).parent / "cfg.npy").astype(int)
+    V, D, NL, H, F, KVQ, _, T = (int(x) for x in cfg)
+    params = V * D + NL * (3 * D * D + D * D + 2 * F * D + D * F * F) + (2 * NL + 1) * D
+    info = model_info(ckpt, V, T, D, NL, H, params)
+    kv = "ternary" if KVQ == 1 else f"{2 * KVQ + 1}-level"
+    info["model"] = f"int-hybrid ({kv} K/V, triadic FFN) d{D} L{NL} H{H} F{F}"
+    return info
+
+
+def hybrid_seed(params: Params):
+    return params.seed if params.seed is not None else int.from_bytes(os.urandom(4), "little")
+
+
+class HybridBackend:
+    """examples/hybrid_int_gen.tern (stream=1) on an integer hybrid checkpoint: incremental decoding with the
+    ternary K / V cache and the integer sampler (temperature, top-k; top-p and the penalty are not used)."""
+
+    def __init__(self, ckpt, compiled=None, binary=None):
+        self.model_path = str(ckpt)
+        self.compiled = native_ok() if compiled is None else compiled
+        if self.compiled:
+            self.cmd = [str(binary or build_binary(ROOT / "build" / "hybrid_int_gen", HYBRID_PROGRAM, HYBRID_SOURCES))]
+        else:
+            self.cmd = [sys.executable, "-u", "-m", "tern", str(HYBRID_PROGRAM)]
+        self.name = "tern-hybrid-compiled" if self.compiled else "tern-hybrid-interpreter"
+        self.info = hybrid_info(self.model_path)
+
+    def generate(self, prompt, params: Params, cancel=None):
+        prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
+        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
+                f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1"]
+        return run_stream(self.name, self.compiled, argv, cancel)
+
+
+class HybridRefBackend:
+    """The numpy reference of the hybrid decoder and sampler (tern/intref_hybrid_decode.py): the same tokens."""
+    name = "reference-numpy-hybrid"
+
+    def __init__(self, ckpt):
+        from tern import intref_hybrid_decode as HD
+        self.HD = HD
+        self.cfg, self.par = HD.load_params(str(ckpt))
+        self.info = hybrid_info(str(ckpt))
+
+    def generate(self, prompt, params: Params, cancel=None):
+        HD, T = self.HD, self.info["max_len"]
+        prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
+        tq = HD.q16(f"{float(params.temp):.6f}")
+        seed = hybrid_seed(params)
+        dec = HD.Decoder(self.cfg, self.par)
+        t0 = time.perf_counter()
+        for t in prompt:
+            logits = dec.step([t])[0]
+        yield {"type": "prefill", "tokens": len(prompt), "ms": int((time.perf_counter() - t0) * 1000)}
+        t1 = time.perf_counter()
+        n, reason = 0, "max"
+        while n < params.max_new:
+            if cancel is not None and cancel.is_set():
+                yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
+                return
+            tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
+            if tok in params.stop:
+                reason = "stop"
+                break
+            yield {"type": "token", "id": tok}
+            n += 1
+            if n == params.max_new:
+                break
+            if dec.pos >= T:
+                reason = "length"
+                break
+            logits = dec.step([tok])[0]
+        yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
+
+
 def open_backend(kind, model_path):
     """kind: auto (compiled on ARM64 macOS, else the numpy reference, or mlx for a run directory), compiled, interp
     (tern: examples/chat_int.tern, or examples/chat_attn.tern for a triadic/train_memory.py attention run
-    directory), ref (an integer model), mlx (a run directory)."""
+    directory), ref (an integer model), mlx (a run directory). An integer hybrid checkpoint (RUN/step_NNNNN with E.npy,
+    RUN/cfg.npy) opens HybridBackend (compiled, interp) or HybridRefBackend (ref)."""
+    if is_hybrid(model_path):
+        if kind == "auto":
+            kind = "compiled" if native_ok() else "ref"
+        if kind == "ref":
+            return HybridRefBackend(model_path)
+        return HybridBackend(model_path, compiled=kind == "compiled")
     run = Path(model_path).is_dir()
     if kind == "mlx":
         return MLXRunBackend(model_path)

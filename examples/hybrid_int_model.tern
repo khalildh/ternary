@@ -226,7 +226,7 @@ type Ctx = {
     PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
     C8: list[tensor[int8, 2]], AC: list[tensor[int64, 2]], NC: list[tensor[int64, 2]],   # codes, units, norms
     XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2), Q40 units
-    XYL: list[tensor[int8, 2]],                      # the pair codes as int8 limbs [hi | lo] (N, 2 KP) (GPU)
+    XYL: list[tensor[int8, 2]],                      # (unused)
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
     RAW: tensor[int32, 2],                           # scratch: the qkv projection before RoPE (N, 3D)
@@ -237,49 +237,89 @@ type Ctx = {
 # quantization (N x D), the cube's row factors A2 per layer, the quantizers' row factors / shifts, quantized
 # errors (N x max out), the dW quantizer's per-channel max / min (UM) and [k, M, M'] (KM), the dW GEMM's partial
 # sums, the norm backward's gain terms (N x D) and their column partials (CP), the saturation counters (3 x uint32
-# atomics), the rule's row sums of squares (SQM, SQG) and flags (FL)
+# atomics), the rule's row sums of squares (SQM, SQG) and flags (FL). The GEMMs' operands as halves, zero-padded
+# (examples/hybrid_int_kernels.tern immh): the norm / attention outputs AH[3 l + {0 attn_norm, 1 O, 2 mlp_norm}] and
+# FH (p64(N) x p64(D)), the pair codes' limbs XH[l] (p64(N) x 2 KP), the dX GEMM's quantized errors QH (p64(N) x
+# p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
+# p64(in)) and WT[i] (transposed: p64(in) x p64(out), the cube's KP x p64(D)), made from the int8 copies once (sync)
+# and kept by the rule
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
-               A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
+               A2: list[tensor[int64, 1]], SKV: list[tensor[int64, 1]], KN: list[tensor[int8, 1]], Z32: tensor[int32, 1], Z64: tensor[int64, 1],
+               RC: tensor[int64, 1], RK: tensor[int64, 1], QH: tensor[int16, 1], QT: tensor[int16, 1],
+               AH: list[tensor[int16, 1]], FH: tensor[int16, 1], XH: list[tensor[int16, 1]],
+               WH: list[tensor[int16, 1]], WT: list[tensor[int16, 1]], sync: list[int],
                KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
                CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
                SQM: list[tensor[int64, 1]], SQG: list[tensor[int64, 1]], FL: tensor[int32, 1] }
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
-# the K split of a dW GEMM (M x N outputs, K terms): [splits, slices per split]
+fn p8(x) { return cdiv(x, 8) * 8 }
+fn p64(x) { return cdiv(x, 64) * 64 }
+
+# the K split of a dW GEMM (M x N outputs, K terms): [splits, steps of 8 per split]
 fn split_of(M, N, K) -> list[int] {
     let tiles = cdiv(M, 64) * cdiv(N, 64)
-    let slices = cdiv(K, 32)
+    let steps = cdiv(K, 8)
     let sp = 1
-    if tiles < 80 { sp = max(1, min(cdiv(160, tiles), slices)) }
-    let kc = cdiv(slices, sp)
-    return [cdiv(slices, kc), kc]
+    if tiles < 80 { sp = max(1, min(cdiv(160, tiles), steps)) }
+    let kc = cdiv(steps, sp)
+    return [cdiv(steps, kc), kc]
+}
+
+# the transposed half copy's rows of matrix i (the cube's: KP, its limb rows' period)
+fn wt_rows(c: Cfg, KP, i) {
+    if i > 0 & mat_kind(i) == "C" { return KP }
+    return p64(mat_shape(c, i)[1])
 }
 
 fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
-                       A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
+                       A2: [], SKV: [], KN: [], Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [0]),
+                       RK: zeros("int64", [0]), QH: zeros("int16", [0]), QT: zeros("int16", [0]), AH: [],
+                       FH: zeros("int16", [0]), XH: [], WH: [], WT: [], sync: [0],
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
                        SAT: zeros("int32", [0]), SQM: [], SQG: [], FL: zeros("int32", [0]) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
-    for l in 0..c.NL { push(A2, zeros("int64", [N])) }
-    let part = 0
+    let SKV = []
+    let KN = []
+    for l in 0..c.NL {
+        push(A2, zeros("int64", [N]))
+        push(SKV, zeros("int64", [2 * N * c.H]))
+        push(KN, zeros("int8", [2 * N * c.D]))
+    }
+    let part = 2 * N * c.D                            # the cube's two limb partials
     for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP]] {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
-    part = max(part, 2 * N * c.D)                     # the cube's two limb partials
+    let NP = p64(N)
+    let AH = []
+    let XH = []
+    for l in 0..c.NL {
+        for k in 0..3 { push(AH, zeros("int16", [NP * p64(c.D)])) }
+        push(XH, zeros("int16", [NP * 2 * KP]))
+    }
+    let WH = []
+    let WT = []
+    for i in 0..1 + 4 * c.NL {
+        let sh = mat_shape(c, i)
+        push(WH, zeros("int16", [p64(sh[0]) * p64(sh[1])]))
+        push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
+    }
+    let mo = p64(max(c.V, 3 * c.D))
     let SQM = []
     for i in 0..1 + 4 * c.NL { push(SQM, zeros("int64", [2 * mat_shape(c, i)[0]])) }
     let SQG = []
     for i in 0..2 * c.NL + 1 { push(SQG, zeros("int64", [2])) }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
-                   O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
-                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
+                   O32: zeros("int32", [N, c.D]), A2: A2, SKV: SKV, KN: KN, Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [N]), RK: zeros("int64", [N]),
+                   QH: zeros("int16", [NP * mo]), QT: zeros("int16", [mo * NP]), AH: AH, FH: zeros("int16", [NP * p64(c.D)]),
+                   XH: XH, WH: WH, WT: WT, sync: [0], KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]),
                    SQM: SQM, SQG: SQG, FL: zeros("int32", [2]) }
@@ -324,7 +364,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(NC, zeros("int64", [N, 2]))
         push(XY, zeros("int16", [N, F * F]))
         push(AXY, zeros("int64", [N]))
-        if gpu { push(XYL, zeros("int8", [N, 2 * KP])) } else { push(XYL, zeros("int8", [0, 0])) }
+        push(XYL, zeros("int8", [0, 0]))
     }
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(D * 268435456),
@@ -375,8 +415,8 @@ fn lin(q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[int32, 2], 
 }
 
 # RoPE of the q and k parts of RAW (N, 3D, Q12) (rows of whole heads: x rc + swapped(x) rs, rshr 14, clamped
-# to +-(2^20 - 1)), then K and V ternary per head vector (S1 = sum |z|, keep 2 DH |z| > S1, s = round(S1 / DH)),
-# into QKV
+# to +-(2^20 - 1)), then K and V ternary per head vector (S1 = sum |z|, keep 2 DH |z| > S1, s = round(S1 / DH);
+# KVQ > 1: levels), into QKV
 fn swapped(x, X: Ctx) {
     let c = X.cfg
     return reshape(take(reshape(x, [-1, X.DH / 2]), X.rope.swap), [c.B, c.T, shape(x)[1]])
@@ -394,13 +434,27 @@ fn ternary(z, X: Ctx) {
     let keep = cast(gt(abs(v) * (2 * DH), S1), "int64")
     return reshape(sign(v) * keep * floordiv(S1 * 2 + DH, 2 * DH), [X.N, c.D])
 }
+# KVQ = L > 1 (L = 4: two balanced trits per entry): per head vector M = max |z|, n = round(L |z| / M) (half up,
+# 0..L), z^ = sign(z) n round(M / L); M = 0 gives 0 (tern/intref_hybrid.py levels)
+fn levels(z, X: Ctx) {
+    let c = X.cfg
+    let L = c.KVQ
+    let v = reshape(z, [X.N * c.H, X.DH])
+    let M = col(tmax(abs(v)))
+    let n = floordiv(abs(v) * (2 * L) + M, max(M * 2, 1))
+    return reshape(sign(v) * n * floordiv(M * 2 + L, 2 * L), [X.N, c.D])
+}
+fn kv_quant(z, X: Ctx) {
+    if X.cfg.KVQ == 1 { return ternary(z, X) }
+    return levels(z, X)
+}
 fn rope_tern(X: Ctx, l) {
     let D = X.cfg.D
     let raw = X.RAW
     let out = X.QKV[l]
     assign(cols(out, 0, D), cast(rope_part(contiguous(cols(raw, 0, D)), X), "int32"))
-    assign(cols(out, D, 2 * D), cast(ternary(rope_part(contiguous(cols(raw, D, 2 * D)), X), X), "int32"))
-    assign(cols(out, 2 * D, 3 * D), cast(ternary(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
+    assign(cols(out, D, 2 * D), cast(kv_quant(rope_part(contiguous(cols(raw, D, 2 * D)), X), X), "int32"))
+    assign(cols(out, 2 * D, 3 * D), cast(kv_quant(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
 }
 
 fn heads(x, X: Ctx) { return transpose(reshape(x, [X.cfg.B, X.cfg.T, X.cfg.H, X.DH]), [0, 2, 1, 3]) }
@@ -503,7 +557,17 @@ fn forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     if X.gpu { gpu_forward(X, P, tok, tgt) } else { cpu_forward(X, P, tok, tgt) }
 }
 
+# The logits (Q16) of tokens tok (N) into X.LOG, with the tape in X (the forward without the loss)
+fn logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
+    if X.gpu { gpu_logits(X, P, tok) } else { cpu_logits(X, P, tok) }
+}
+
 fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    cpu_logits(X, P, tok)
+    xent(X, tgt)
+}
+
+fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     let c = X.cfg
     let D = c.D
     let none = zeros("int32", [0, 0])
@@ -521,7 +585,6 @@ fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
     }
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
-    xent(X, tgt)
 }
 
 # ---------------------------------------------------------------- backward ops (CPU: tensor code)
@@ -795,40 +858,65 @@ fn prng_key(seed, ctr) {
 
 # One integer GEMM (hybrid_int_kernels.tern imm). d = [M, N, K, Kb, kp, mode, beta, s1, s2, lim, splits, kc,
 # aoff, sam, sak, boff, sbk, sbn, coff, scm, scn, csp]
-type Op = { A: tensor[int8, 1], B: tensor[int8, 1], C: tensor[int32, 1], R: tensor[int32, 1], RA: tensor[int64, 1],
+type Op = { A: tensor[int16, 1], B: tensor[int16, 1], C: tensor[int32, 1], R: tensor[int32, 1], RA: tensor[int64, 1],
             CE: tensor[int64, 1], RK: tensor[int64, 1] }
 
 fn flat8(t) -> tensor[int8, 1] { return reshape(t, [-1]) }
 fn flat32(t) -> tensor[int32, 1] { return reshape(t, [-1]) }
 
+# C = A B on the matrix units (examples/hybrid_int_kernels.tern immh): A (M x K, rows of lda) and B (K x N, rows of
+# ldb) the zero-padded halves; d = [M, N, K, kp, mode, beta, splits, kc, s1, s2, lim, lda, ldb, coff, scm, scn, csp]
 fn gemm(X: Ctx, o: Op, d: list[int]) {
-    launch(K.imm, [cdiv(d[1], 64), cdiv(d[0], 64), d[10]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, X.G.SAT,
-           d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[10], d[11], d[7], d[8], d[9],
-           d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20], d[21])
+    launch(K.immh, [cdiv(d[1], 64), cdiv(d[0], 64), d[6]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, X.G.SAT,
+           d[0], d[1], d[2], d[3], d[4], d[5], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16])
 }
 
-# y = clamp(rshr(acc rshr(a e, 24), s2), +-lim) [+ res] of q8 (N x n) and M.W (out x n) into out (N x out)
-fn glin(X: Ctx, q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[int32, 2], res: tensor[int32, 2], sl: list[int]) {
-    let n = shape(q8)[1]
+# y = clamp(rshr(acc rshr(a e, 24), s2), +-lim) [+ res] of the halves ah (N x n, rows of p64(n)) and matrix i (out x n)
+# into out (N x out)
+fn glin(X: Ctx, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, out: tensor[int32, 2], res: tensor[int32, 2],
+        sl: list[int]) {
+    let n = shape(M.W)[1]
     let m = shape(M.W)[0]
-    gemm(X, Op { A: flat8(q8), B: flat8(M.W), C: flat32(out), R: flat32(res), RA: a, CE: M.e, RK: zeros("int64", [1]) },
-         [X.N, m, n, n, 0, 1, sl[2], 24, sl[0], sl[1], 1, cdiv(n, 32), 0, n, 1, 0, 1, n, 0, m, 1, 0])
+    gemm(X, Op { A: ah, B: X.G.WT[i], C: flat32(out), R: flat32(res), RA: a, CE: M.e, RK: X.G.Z64 },
+         [X.N, m, n, 0, 1, sl[2], 1, cdiv(n, 8), 24, sl[0], sl[1], p64(n), p64(m), 0, m, 1, 0])
 }
 
-# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = 128 (hi C8^T) + lo C8^T over the pair code's
-# limbs: a 2-way K split (hi | lo columns of XYL, int32 partials each) and the epilogue cube_epi
+# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = 128 (hi C8^T) + lo C8^T over the pair code's limbs:
+# a 2-way K split (hi | lo columns of XH, int32 partials each) and the epilogue cube_epi
 fn gcube(X: Ctx, l, MC: Mat) {
     let N = X.N
     let D = X.cfg.D
-    let F = X.cfg.F
-    let K2 = 2 * X.KP
-    let z1 = zeros("int64", [1])
-    gemm(X, Op { A: flat8(X.XYL[l]), B: flat8(MC.W), C: X.G.PART, R: zeros("int32", [1]), RA: z1, CE: z1, RK: z1 },
-         [N, D, K2, F * F, X.KP, 0, 0, 0, 0, 0, 2, fdiv(X.KP, 32), 0, K2, 1, 0, 1, F * F, 0, D, 1, N * D])
+    let z1 = X.G.Z64
+    gemm(X, Op { A: X.G.XH[l], B: X.G.WT[mi(l, 3)], C: X.G.PART, R: X.G.Z32, RA: z1, CE: z1, RK: z1 },
+         [N, D, 2 * X.KP, X.KP, 0, 0, 2, fdiv(X.KP, 8), 0, 0, 0, 2 * X.KP, p64(D), 0, D, 1, N * D])
     launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
 }
 
+# the matrices' half copies from their int8 copies (once: the rule keeps them)
+fn gpu_sync(X: Ctx, P: Params) {
+    if X.G.sync[0] == 1 { return () }
+    for i in 0..len(P.mats) {
+        let W = P.mats[i].W
+        let r = shape(W)[0]
+        let n = shape(W)[1]
+        launch(K.w2h, [cdiv(n, 256), r], flat8(W), X.G.WH[i], X.G.WT[i], r, n, p64(n), p64(r))
+    }
+    X.G.sync[0] = 1
+}
+
+# the column tile of the attention products over d (examples/hybrid_int_kernels.tern amm): 48 when it divides DH
+# better than 64
+fn attn_cw(X: Ctx) {
+    if X.DH % 48 == 0 & X.DH % 64 != 0 { return 48 }
+    return 64
+}
+
 fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    gpu_logits(X, P, tok)
+    launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
+}
+
+fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     let c = X.cfg
     let N = X.N
     let D = c.D
@@ -838,43 +926,49 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
     let G = X.G
     let E = P.mats[0]
     let none = zeros("int32", [1, 1])
+    let cw = attn_cw(X)
+    let ld = p64(D)
+    gpu_sync(X, P)
     launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
     for l in 0..c.NL {
-        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, X.HQ[l], X.HA[l], D, N)
-        glin(X, X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, N, T, c.H, X.DH, G.SAT)
-        launch(K.scores, [cdiv(T, 16), cdiv(T, 16), BH], X.QKV[l], G.S, T, c.H, X.DH, X.isq)
-        launch(K.softmax, cdiv(BH * T, 64), G.S, reshape(X.PR[l], [-1]), BH * T, T)
-        launch(K.pv, [cdiv(T, 16), BH], reshape(X.PR[l], [-1]), X.QKV[l], G.O32, T, c.H, X.DH, G.SAT)
-        launch(K.quant, cdiv(N * 32, 256), G.O32, X.O8[l], X.OA[l], D, N)
-        glin(X, X.O8[l], X.OA[l], P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
-        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], X.MA[l], D, N)
-        glin(X, X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, N, ld)
+        glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
+        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
+               c.KVQ, G.SAT)
+        let PRf = reshape(X.PR[l], [-1])
+        launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH, 0,
+               X.isq)
+        launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T)
+        launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw)
+        launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
+        glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, N, ld)
+        glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd)
-        launch(K.pair, cdiv(N * F * F, 256), X.C8[l], X.XYL[l], N, F, X.KP)
+        launch(K.pair, cdiv(N * 32, 256), X.C8[l], G.XH[l], N, F, X.KP)
         gcube(X, l, P.mats[mi(l, 3)])
     }
-    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.FQ, X.FA, D, N)
-    glin(X, X.FQ, X.FA, E, X.LOG, none, [16, HI32, 0])
-    launch(K.xent, N, X.LOG, tgt, X.LOSS, c.V)
+    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, N, ld)
+    glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HI32, 0])
 }
 
-# dX through a weight (examples/hybrid_int_kernels.tern qrow + imm mode 2): dY (N x out), M.W (out x in) into dX
-fn gdx(X: Ctx, dY: tensor[int32, 2], M: Mat, dX: tensor[int32, 2], key, sqd) {
+# dX through matrix i (examples/hybrid_int_kernels.tern qrow + immh mode 2): dY (N x out), M.W (out x in) into dX
+fn gdx(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tensor[int32, 2], key, sqd) {
     let out = shape(M.W)[0]
     let n = shape(M.W)[1]
     let G = X.G
-    launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.Q8, G.RC, G.RK, out, X.N, key, sqd)
-    gemm(X, Op { A: G.Q8, B: flat8(M.W), C: flat32(dX), R: zeros("int32", [1]), RA: G.RC, CE: M.e, RK: G.RK },
-         [X.N, n, out, out, 0, 2, 0, 0, 0, 0, 1, cdiv(out, 32), 0, out, 1, 0, n, 1, 0, n, 1, 0])
+    launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, sqd, p64(out))
+    gemm(X, Op { A: G.QH, B: G.WH[i], C: flat32(dX), R: G.Z32, RA: G.RC, CE: M.e, RK: G.RK },
+         [X.N, n, out, 0, 2, 0, 1, cdiv(out, 8), 0, 0, 0, p64(out), p64(n), 0, n, 1, 0])
 }
 
-# the rule's gradient of a weight (ucol_part, ucol, uquant, imm mode 0, dw_conv) from dY (N x out) and the input X8
-# (N x in8, units a in Q_A) into M.G (out x cols); X8 limbs (in8 != cols): in8 = 2 kp columns
-fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A, M: Mat, key, sqd) {
+# the rule's gradient of a weight (ucol_part, ucol, uquant, immh mode 0, dw_conv) from dY (N x out) and the input as
+# halves XH (N x in8, rows of p64(in8); units a in Q_A; ia = [in8, A]) into M.G (out x cols); limbs (in8 != cols): in8 = 2 kp columns
+fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], ia: list[int], M: Mat, key, sqd) {
+    let in8 = ia[0]
+    let A = ia[1]
     let out = shape(M.G)[0]
     let cols = shape(M.G)[1]
-    let in8 = shape(X8)[1]
     let kp = 0
     if in8 != cols { kp = fdiv(in8, 2) }
     let G = X.G
@@ -882,11 +976,10 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A
     let ch = cdiv(N, 32)
     launch(K.ucol_part, [cdiv(out, 64), cdiv(ch, 4)], dY, a, G.UM, out, N, ch)
     launch(K.ucol, cdiv(out, 64), G.UM, G.KM, out, ch, sqd)
-    launch(K.uquant, cdiv(N * out, 256), dY, a, G.KM, G.Q8, out, N, key)
+    launch(K.uquant, [cdiv(out, 256), N], dY, a, G.KM, G.QT, out, N, key, p64(N))
     let sp = split_of(out, in8, N)
-    gemm(X, Op { A: G.Q8, B: flat8(X8), C: G.PART, R: zeros("int32", [1]), RA: zeros("int64", [1]), CE: zeros("int64", [1]),
-                 RK: zeros("int64", [1]) },
-         [out, in8, N, N, 0, 0, 0, 0, 0, 0, sp[0], sp[1], 0, 1, out, 0, in8, 1, 0, in8, 1, out * in8])
+    gemm(X, Op { A: G.QT, B: XH, C: G.PART, R: G.Z32, RA: G.Z64, CE: G.Z64, RK: G.Z64 },
+         [out, in8, N, 0, 0, 0, sp[0], sp[1], 0, 0, 0, p64(N), p64(in8), 0, in8, 1, out * in8])
     launch(K.dw_conv, cdiv(out * cols, 256), G.PART, G.KM, flat32(M.G), out, cols, in8, sp[0], kp, A, G.SAT)
 }
 
@@ -909,40 +1002,42 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let se = seed + 4294967296
     let jh = 4 * c.NL
     let E = P.mats[0]
-    gdx(X, X.LOG, E, Bw.DH, prng_key(se, 256 * t + 2 * jh), 0)
-    gdw(X, X.LOG, X.FA, X.FQ, 24, E, prng_key(se, 256 * t + 2 * jh + 1), 0)
+    gdx(X, X.LOG, 0, E, Bw.DH, prng_key(se, 256 * t + 2 * jh), 0)
+    gdw(X, X.LOG, X.FA, G.FH, [D, 24], E, prng_key(se, 256 * t + 2 * jh + 1), 0)
     gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
     let l = c.NL - 1
     while l >= 0 {
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
-        gdx(X, Bw.DX, MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
-        gdw(X, Bw.DX, X.AXY[l], X.XYL[l], 40, MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
+        gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
+        gdw(X, Bw.DX, X.AXY[l], G.XH[l], [2 * X.KP, 40], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
         let MXY = P.mats[mi(l, 2)]
-        gdx(X, Bw.DP, MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
-        gdw(X, Bw.DP, X.MA[l], X.MQ[l], 24, MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0)
+        gdx(X, Bw.DP, mi(l, 2), MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
+        gdw(X, Bw.DP, X.MA[l], G.AH[3 * l + 2], [D, 24], MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0)
         gnorm_bwd(X, X.XM[l], P.gains[gi(l, 1)], Bw.DH, Bw.DX2, Bw.DX, 1)
         let MO = P.mats[mi(l, 1)]
-        gdx(X, Bw.DX2, MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
-        gdw(X, Bw.DX2, X.OA[l], X.O8[l], 24, MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0)
+        gdx(X, Bw.DX2, mi(l, 1), MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
+        gdw(X, Bw.DX2, X.OA[l], G.AH[3 * l + 1], [D, 24], MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0)
         let PRf = reshape(X.PR[l], [-1])
-        launch(K.dp, [cdiv(T, 16), cdiv(T, 16), BH], Bw.DO, X.QKV[l], G.DPS, T, c.H, X.DH, G.SAT)
-        launch(K.dsoft, cdiv(BH * T, 64), PRf, G.DPS, G.DS, BH * T, T, X.isq)
-        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, X.QKV[l], Bw.DQKV, T, c.H, X.DH, 0, 3 * D, D, G.SAT)
-        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, X.QKV[l], Bw.DQKV, T, c.H, X.DH, 1, 3 * D, 0, G.SAT)
-        launch(K.attn_out, [cdiv(T, 16), BH], G.DS, PRf, Bw.DO, Bw.DQKV, T, c.H, X.DH, 2, D, 0, G.SAT)
+        let ag = [cdiv(X.DH, 64), cdiv(T, 32), BH]
+        launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1, 0)
+        launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq)
+        launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1)
+        launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2)
+        launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3)
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]
-        gdx(X, Bw.DQKV, MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
-        gdw(X, Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, prng_key(se, 256 * t + 2 * j + 1), 0)
+        gdx(X, Bw.DQKV, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
+        gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0)
         gnorm_bwd(X, X.X[l], P.gains[gi(l, 0)], Bw.DH, Bw.DX, Bw.DX2, 1)
         l = l - 1
     }
     let vb = cdiv(c.V, 64)
     launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
     launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+    gsq(X, P, 65536)                                  # the rule's row sums of squares (gpu_update), in this batch
 }
 
 # ---------------------------------------------------------------- the rule on the GPU
@@ -953,7 +1048,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
 fn gsq(X: Ctx, P: Params, gmul) {
     for i in 0..len(P.mats) {
         let m = P.mats[i]
-        launch(K.rowsq, shape(m.G)[0], flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul)
+        launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul, shape(m.G)[0])
     }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
@@ -977,10 +1072,7 @@ fn rule_scalars(st0: IP.PState, sums: tensor[int128, 1], n) -> (IP.PState, tenso
 }
 
 fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
-    let G = X.G
-    gpu_batch_begin()
-    gsq(X, P, 65536)
-    gpu_batch_end()
+    let G = X.G                                       # (the rows' sums of squares: from gpu_backward)
     let gmul = 65536
     if clip == 1 {
         let S2 = zeros("int128", [1])
@@ -1004,8 +1096,13 @@ fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
         let n = shape(m.P)[1]
         let (st, k, s) = rule_scalars(m.st, sq128(G.SQM[i]), n)
         let L = min(floordiv(m.e * 0 + lr * 16777216, m.e), 2147483647)
-        launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s, L,
-               G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd)
+        if n <= 512 {
+            launch(K.rule16s, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
+                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
+        } else {
+            launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
+                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
+        }
         P.mats[i] = Mat { st: st, ..m }
     }
     for i in 0..len(P.gains) {

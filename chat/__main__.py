@@ -5,6 +5,7 @@
     uv run python -m chat --model runs/hybrid-d384-10m                  # a triadic/train_memory.py attention run
     uv run python -m chat --model runs/hybrid-d384-10m --backend mlx    # the same run in MLX (the reference)
     uv run python -m chat --model runs/tern-web                         # a run of examples/hybrid_train.tern
+    uv run python -m chat --model runs/a --model runs/b                 # several: the client's dropdown chooses
 
 The model is a load_imodel .npz (an integer trainer checkpoint, or a float model quantized by
 phase0.check_forward_int) or a run directory; the tokenizer is the run's (its corpus), else data/tokenizer.json.
@@ -17,28 +18,39 @@ from pathlib import Path
 
 from .engine import open_backend, run_tokenizer
 from .prompts import ROOT, Tokenizer
-from .server import Chat, serve
+from .server import Chat, model_name, serve
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default=str(ROOT / "data" / "int_train" / "model.npz"))
-    p.add_argument("--tokenizer", default=None,
-                   help="default: the run's (a tern run's tokenizer.json, a Python run's corpus), else data/tokenizer.json")
+    p.add_argument("--model", action="append", help="a model to serve; repeat it for several (the first is the "
+                   "default, the others open on first use). Default: data/int_train/model.npz")
+    p.add_argument("--tokenizer", default=None, help="default: the first model's (a tern run's tokenizer.json, a "
+                   "Python run's corpus), else data/tokenizer.json")
     p.add_argument("--backend", default="auto", choices=["auto", "compiled", "interp", "ref", "mlx"],
                    help="auto: compiled tern on ARM64 macOS, else the numpy reference (mlx for a run directory); "
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--bench", default=str(ROOT / "runs" / "bench.jsonl"),
+                   help="modelbench results shown with each model (docs/modelbench.md --out)")
     a = p.parse_args(argv)
-    a.tokenizer = str(a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json")
-    for f in (a.model, a.tokenizer):
+    models = a.model or [str(ROOT / "data" / "int_train" / "model.npz")]
+    a.tokenizer = str(a.tokenizer or run_tokenizer(models[0]) or ROOT / "data" / "tokenizer.json")
+    for f in (*models, a.tokenizer):
         if not Path(f).exists():
             sys.exit(f"not found: {f}")
-    chat = Chat(open_backend(a.backend, a.model), Tokenizer(a.tokenizer))
+    names = {}
+    for m in models:
+        n = model_name(m)
+        names[n if n not in names else f"{n} ({len(names)})"] = m
+    (first, path0), *rest = names.items()
+    chat = Chat(open_backend(a.backend, path0), Tokenizer(a.tokenizer), name=first,
+                models={n: (lambda m=m: open_backend(a.backend, m)) for n, m in rest}, bench_files=[a.bench])
     info = chat.info()
     httpd = serve(chat, a.host, a.port)
-    print(f"{info['model']} ({info['params']:,} params, context {info['max_len']}) on {info['backend']}")
+    print(f"{info['model']} ({info['params']:,} params, context {info['max_len']}) on {info['backend']}"
+          + (f"; {len(rest)} more to choose from" if rest else ""))
     print(f"chat: http://{a.host}:{httpd.server_address[1]}/")
     try:
         httpd.serve_forever()

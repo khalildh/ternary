@@ -29,6 +29,8 @@ header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; pad
 header h1 { font-size: 16px; margin: 0; font-weight: 600; }
 #model { color: var(--muted); font-size: 13px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis;
          white-space: nowrap; flex: 1; min-width: 0; }
+#model-select { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                border-radius: 8px; padding: 4px 8px; max-width: 280px; min-width: 0; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; cursor: pointer; font: inherit;
               font-size: 13px; }
@@ -70,6 +72,27 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 input[type=number], input[type=text] { font: inherit; color: var(--ink); background: var(--bg);
        border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; width: 100%; }
 .hint { font-size: 12px; color: var(--muted); margin: 0; }
+.h2row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.btn.small { padding: 3px 10px; font-size: 12px; border-radius: 8px; }
+.work { color: var(--muted); border-left: 3px solid var(--line); padding: 0 0 0 10px; margin: 0 0 6px; }
+.work .tag { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
+.answer { font-weight: 600; }
+.calc { background: var(--gen); color: var(--ink); border-radius: 3px; padding: 0 2px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; }
+label.check input { accent-color: var(--accent); }
+label .row span.changed { color: var(--accent); font-weight: 600; }
+#evals { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.eval { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.eval .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.eval .suite { font-weight: 600; }
+.eval .head { font-family: var(--mono); display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.eval .head b { font-weight: 600; }
+.eval .when { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.eval details { margin-top: 4px; }
+.eval summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.eval table { border-collapse: collapse; font-family: var(--mono); font-size: 11px; margin-top: 4px; width: 100%; }
+.eval td { padding: 1px 4px; border-bottom: 1px solid var(--line); }
+.eval td:last-child { text-align: right; }
 @media (max-width: 820px) {
   body { grid-template-columns: minmax(0, 1fr); }
   #toggle-settings { display: inline-block; }
@@ -78,12 +101,15 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
           box-shadow: -8px 0 24px rgba(0,0,0,.15); }
   aside.open { display: flex; }
   header .seg { display: none; }
+  #model { display: none; }
+  #model-select { flex: 1; max-width: none; }
 }
 </style>
 </head>
 <body>
 <header>
   <h1>Ternary Chat</h1>
+  <select id="model-select" aria-label="Model" hidden></select>
   <span id="model">connecting…</span>
   <div class="seg" id="mode" role="group" aria-label="Mode">
     <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
@@ -106,7 +132,11 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
     <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
     <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
   </div>
-  <h2>Sampling</h2>
+  <h2>Benchmarks</h2>
+  <div id="evals"><p class="hint">No results yet.</p></div>
+  <div class="h2row"><h2>Sampling</h2>
+    <button class="btn ghost small" id="reset-sampling" type="button" disabled>Reset to defaults</button></div>
+  <p class="hint" id="defaults-note"></p>
   <label><div class="row"><span>Temperature</span><span id="temp-v"></span></div>
     <input type="range" id="temp" min="0" max="2" step="0.05"></label>
   <label><div class="row"><span>Top-k</span><span id="top_k-v"></span></div>
@@ -118,12 +148,15 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
   <label><div class="row"><span>Max new tokens</span><span id="max_new-v"></span></div>
     <input type="range" id="max_new" min="8" max="512" step="8"></label>
   <label>Seed <input type="number" id="seed" placeholder="random"></label>
+  <label class="check"><input type="checkbox" id="calc"> <span>Calculator <span id="calc-v"></span></span></label>
+  <p class="hint">When the reply writes an equation such as "3 + 4 =", the server writes the result (highlighted)
+    and the model continues from it.</p>
   <p class="hint">Temperature 0 is greedy. Top-k 0 keeps every token. The same seed and settings repeat a reply exactly.</p>
   <h2>Chat</h2>
   <label>System text <textarea id="system" rows="3" placeholder="Optional text before the conversation"></textarea></label>
   <p class="hint" id="about"></p>
   <button class="btn ghost" id="clear" type="button">Clear conversation</button>
-  <button class="btn ghost" id="reset" type="button">Reset settings</button>
+  <button class="btn ghost" id="reset" type="button">Reset all settings</button>
 </aside>
 
 <script>
@@ -146,20 +179,46 @@ function setMode(m) {
 }
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { if (!controller) setMode(b.dataset.mode); });
 
+// Settings are kept as the changes from the model's defaults, so a model with other defaults gets its own.
 function loadSettings() {
   const s = store.get("settings", {});
   for (const k of SLIDERS) { $(k).value = s[k] ?? defaults[k]; showValue(k); }
   $("seed").value = s.seed ?? "";
   $("system").value = s.system ?? "";
+  $("calc").checked = s.calc ?? !!defaults.calc; showCalc();
+  const d = SLIDERS.map(k => `${LABELS[k]} ${defaults[k]}`).join(", ") + `, calculator ${defaults.calc ? "on" : "off"}`;
+  $("defaults-note").textContent = `Defaults${info && info.id ? " for " + info.id : ""}: ${d}.`;
 }
 function saveSettings() {
   const s = { seed: $("seed").value, system: $("system").value };
-  for (const k of SLIDERS) s[k] = Number($(k).value);
+  for (const k of SLIDERS) if (Number($(k).value) !== Number(defaults[k])) s[k] = Number($(k).value);
+  if ($("calc").checked !== !!defaults.calc) s.calc = $("calc").checked;
   store.set("settings", s);
 }
-function showValue(k) { $(k + "-v").textContent = $(k).value; }
+function calcChanged() { return $("calc").checked !== !!defaults.calc; }
+function showCalc() {
+  $("calc-v").textContent = calcChanged() ? `(default ${defaults.calc ? "on" : "off"})` : "";
+  $("calc-v").className = calcChanged() ? "changed" : "";
+  updateReset();
+}
+function updateReset() {
+  $("reset-sampling").disabled = !SLIDERS.some(j => Number($(j).value) !== Number(defaults[j])) && $("seed").value === ""
+    && !calcChanged();
+}
+$("calc").onchange = () => { saveSettings(); showCalc(); };
+const LABELS = { temp: "temperature", top_k: "top-k", top_p: "top-p", penalty: "penalty", max_new: "max tokens" };
+function showValue(k) {
+  const v = $(k + "-v"), changed = Number($(k).value) !== Number(defaults[k]);
+  v.textContent = $(k).value + (changed ? ` (default ${defaults[k]})` : "");
+  v.classList.toggle("changed", changed);
+  updateReset();
+}
 for (const k of SLIDERS) $(k).oninput = () => { showValue(k); saveSettings(); };
-$("seed").oninput = saveSettings; $("system").oninput = saveSettings;
+$("seed").oninput = () => { saveSettings(); showValue(SLIDERS[0]); }; $("system").oninput = saveSettings;
+$("reset-sampling").onclick = () => {
+  const s = store.get("settings", {});
+  store.set("settings", { system: s.system ?? "" }); loadSettings();
+};
 $("reset").onclick = () => { store.set("settings", {}); loadSettings(); };
 $("clear").onclick = () => { if (controller) controller.abort(); messages = []; store.set("messages", messages); render(); };
 $("toggle-settings").onclick = () => $("settings").classList.toggle("open");
@@ -168,6 +227,7 @@ function params() {
   const p = {};
   for (const k of SLIDERS) p[k] = Number($(k).value);
   if ($("seed").value !== "") p.seed = Number($("seed").value);
+  p.calc = $("calc").checked;
   return p;
 }
 
@@ -181,6 +241,7 @@ function metaLine(m, i) {
   if (s.tok_s) bits.push(`${s.tok_s} tok/s`);
   if (s.prefill_ms != null) bits.push(`prompt ${s.prompt_tokens} tok, ${s.prefill_ms} ms`);
   if (s.seed != null) bits.push(`seed ${s.seed}`);
+  if (s.tools) bits.push(`calculator ×${s.tools}`);
   if (s.reason) bits.push(s.reason === "max" ? "hit max tokens" : s.reason === "length" ? "context full" : s.reason);
   for (const b of bits) { const sp = document.createElement("span"); sp.textContent = b; el.append(sp); }
   if (!controller && i === messages.length - 1) {
@@ -220,10 +281,7 @@ function render() {
       el.append(document.createTextNode(m.prompt), gen);
     } else {
       el.className = `msg ${m.role}` + (m.error ? " error" : "");
-      const body = document.createElement("span");
-      if (m.streaming) body.className = "cursor";
-      body.textContent = m.content;
-      el.append(body);
+      el.append(...replyNodes(m));
     }
     if (m.role === "assistant" && !m.streaming) el.append(metaLine(m, i));
     log.append(el);
@@ -232,19 +290,53 @@ function render() {
   main.scrollTop = main.scrollHeight;
 }
 
+// A reply that ends "So ...": the text before it shown as its working, the rest as the answer; calculator results
+// (m.calc: [offset, length] in m.content) highlighted.
+function textNodes(m, from, to) {
+  const out = [];
+  let at = from;
+  for (const [o, n] of (m.calc || []).filter(([o]) => o >= from && o < to)) {
+    if (o > at) out.push(document.createTextNode(m.content.slice(at, o)));
+    const c = document.createElement("span");
+    c.className = "calc"; c.title = "written by the calculator";
+    c.textContent = m.content.slice(o, Math.min(o + n, to));
+    out.push(c); at = Math.min(o + n, to);
+  }
+  if (at < to) out.push(document.createTextNode(m.content.slice(at, to)));
+  return out;
+}
+function replyNodes(m) {
+  const t = m.content;
+  let cut = -1;
+  if (m.role === "assistant" && !m.error) for (const x of t.matchAll(/(?:^|[.!?]\s+)(So\b)/g)) cut = x.index + x[0].length - 2;
+  const parts = [];
+  if (cut > 0) {
+    const w = document.createElement("div"); w.className = "work";
+    const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = "working";
+    w.append(tag, ...textNodes(m, 0, cut));
+    const a = document.createElement("span"); a.className = "answer"; a.append(...textNodes(m, cut, t.length));
+    parts.push(w, a);
+  } else {
+    const b = document.createElement("span"); b.append(...textNodes(m, 0, t.length)); parts.push(b);
+  }
+  if (m.streaming) parts[parts.length - 1].classList.add("cursor");
+  return parts;
+}
+
 // ---- generation: POST /api/generate, read server-sent events
 async function run() {
   const history = messages.filter(m => (m.mode || "chat") === mode && !m.error);
-  const reply = { role: "assistant", content: "", mode, streaming: true, stats: {} };
+  const reply = { role: "assistant", content: "", mode, streaming: true, stats: {}, calc: [] };
   if (mode === "complete") reply.prompt = history[history.length - 1].content;
   messages.push(reply);
   controller = new AbortController();
+  $("model-select").disabled = true;
   $("send").textContent = "Stop"; $("send").classList.add("ghost");
   render();
   try {
     const res = await fetch("/api/generate", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode, system: $("system").value, params: params(),
+      body: JSON.stringify({ mode, model: info.id, system: $("system").value, params: params(),
                              messages: history.map(({ role, content }) => ({ role, content })) }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -261,6 +353,7 @@ async function run() {
         if (ev.type === "delta") reply.content += ev.text;
         else if (ev.type === "start") Object.assign(reply.stats, { seed: ev.seed, prompt_tokens: ev.prompt_tokens });
         else if (ev.type === "prefill") Object.assign(reply.stats, { prefill_ms: ev.ms, prompt_tokens: ev.tokens });
+        else if (ev.type === "tool") { reply.calc.push([reply.content.length, ev.text.length]); reply.stats.tools = (reply.stats.tools || 0) + 1; }
         else if (ev.type === "done") Object.assign(reply.stats, { tokens: ev.tokens, tok_s: ev.tok_s, reason: ev.reason });
         else if (ev.type === "error") { reply.error = true; reply.content += (reply.content ? "\n" : "") + "error: " + ev.message; }
         render();
@@ -272,6 +365,7 @@ async function run() {
   }
   reply.streaming = false;
   controller = null;
+  $("model-select").disabled = false;
   $("send").textContent = "Send"; $("send").classList.remove("ghost");
   store.set("messages", messages.map(({ streaming, ...m }) => m));
   render();
@@ -292,12 +386,81 @@ $("input").onkeydown = (e) => {
 function grow() { const t = $("input"); t.style.height = "auto"; t.style.height = t.scrollHeight + "px"; }
 $("input").oninput = grow;
 
-fetch("/api/info").then(r => r.json()).then(i => {
+// ---- models and their benchmarks
+const fmt = (v) => typeof v !== "number" ? String(v) : Number.isInteger(v) ? String(v)
+  : Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toFixed(3);
+function renderEvals(list) {
+  const box = $("evals");
+  box.replaceChildren();
+  if (!list || !list.length) {
+    const p = document.createElement("p"); p.className = "hint";
+    p.textContent = "No results recorded for this model (phase0.stepwise / phase0.babi eval write RUN/evals.jsonl).";
+    box.append(p); return;
+  }
+  for (const e of list) {
+    const card = document.createElement("div"); card.className = "eval";
+    const top = document.createElement("div"); top.className = "top";
+    const name = document.createElement("span"); name.className = "suite"; name.textContent = e.suite;
+    const when = document.createElement("span"); when.className = "when";
+    when.textContent = [e.time ? new Date(e.time * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "",
+                        e.n != null ? `n ${e.n}` : "", e.commit || ""].filter(Boolean).join(" · ");
+    top.append(name, when);
+    const head = document.createElement("div"); head.className = "head";
+    const m = e.metrics || {};
+    for (const k of e.headline || []) {
+      const sp = document.createElement("span");
+      const b = document.createElement("b"); b.textContent = fmt(m[k]);
+      sp.append(k + " ", b); head.append(sp);
+    }
+    card.append(top, head);
+    const rest = Object.keys(m).filter(k => !(e.headline || []).includes(k) && typeof m[k] !== "object");
+    if (rest.length) {
+      const det = document.createElement("details");
+      const sum = document.createElement("summary"); sum.textContent = `${rest.length} more`;
+      const tbl = document.createElement("table");
+      for (const k of rest) {
+        const tr = document.createElement("tr");
+        const a = document.createElement("td"); a.textContent = k;
+        const b = document.createElement("td"); b.textContent = fmt(m[k]);
+        tr.append(a, b); tbl.append(tr);
+      }
+      det.append(sum, tbl); card.append(det);
+    }
+    box.append(card);
+  }
+}
+function showInfo(i) {
   info = i; defaults = i.defaults;
-  $("model").textContent = `${i.model} · ${(i.params / 1e6).toFixed(1)}M params · context ${i.max_len} · ${i.backend}`;
-  $("about").textContent = `Model file ${i.path}; tokenizer ${i.tokenizer} (${i.vocab} tokens).`;
+  $("model").textContent = `${(i.params / 1e6).toFixed(1)}M params · context ${i.max_len} · ${i.backend}`;
+  $("model").title = i.model;
+  $("about").textContent = `Model ${i.model}: ${i.path}; tokenizer ${i.tokenizer} (${i.vocab} tokens).`;
+  const sel = $("model-select");
+  sel.replaceChildren(...(i.models || [i.id]).map(m => { const o = document.createElement("option"); o.value = o.textContent = m; return o; }));
+  sel.value = i.id; sel.hidden = false;
+  renderEvals(i.evals);
+}
+async function loadModel(name) {
+  $("model").textContent = name ? `loading ${name}…` : "connecting…";
+  $("model-select").disabled = true;
+  try {
+    const r = await fetch("/api/info" + (name ? "?model=" + encodeURIComponent(name) : ""));
+    const i = await r.json();
+    if (!r.ok) throw new Error(i.error || r.statusText);
+    showInfo(i); store.set("model", i.id);
+    return true;
+  } catch (e) {
+    $("model").textContent = (name ? `could not open ${name}: ` : "server not reachable: ") + e.message;
+    if (info) $("model-select").value = info.id;
+    return false;
+  } finally { $("model-select").disabled = false; }
+}
+$("model-select").onchange = async (e) => { if (!controller && await loadModel(e.target.value)) loadSettings(); };
+
+(async () => {
+  const want = store.get("model", null);
+  if (!(want && await loadModel(want)) && !(await loadModel(null))) return;
   loadSettings(); setMode(mode);
-}).catch(e => { $("model").textContent = "server not reachable: " + e.message; });
+})();
 render();
 </script>
 </body>

@@ -103,6 +103,43 @@ def test_interpreter_gpu_kernels_match_reference(tmp_path):
     check_state(state, d / "tern")
 
 
+def test_interpreter_gpu_kernels_head_dim_48(tmp_path):
+    """The simulation at a head size of 48 (the d192 model's: the attention products' 48-column tiles) and 40 positions
+    (two 32-row tiles, the causal masks inside a tile)."""
+    d = make_dir(tmp_path / "m", cfg=[70, 96, 1, 2, 6, 1, 2, 40], batches=1, seed=4)
+    lines, state = reference(d, 1, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "1", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+GEMM_CHECK = ROOT / "tests" / "hybrid_int_gemm_check.tern"
+GEMM_OUT = "flush true\nsplit true\nlimbs true\n"
+
+
+def test_gemm_kernel_simulated():
+    """The GEMM kernel (immh) against tensor @ in the simulation: a K past the float accumulators' flush, a K split,
+    the pair code's limb rows."""
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    assert run([sys.executable, "-m", "tern", str(GEMM_CHECK)], env) == GEMM_OUT
+
+
+@needs_metal
+def test_gemm_kernel_compiled(tmp_path):
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    exe = tmp_path / "gemm_check"
+    old = os.environ.get("TERN_PATH")
+    os.environ["TERN_PATH"] = env["TERN_PATH"]
+    try:
+        build(GEMM_CHECK.read_text(), exe, GEMM_CHECK)
+    finally:
+        if old is None:
+            del os.environ["TERN_PATH"]
+        else:
+            os.environ["TERN_PATH"] = old
+    assert run([str(exe)], env) == GEMM_OUT
+
+
 @needs_metal
 @pytest.mark.parametrize("device", ["cpu", "gpu", "auto"])
 def test_compiled_matches_reference(tmp_path, exe, device):
@@ -123,6 +160,29 @@ def test_full_size_step(tmp_path, exe):
     out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "1", "10", "2"], {"TERN_DEVICE": "gpu"})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_two_trit_kv_interpreter(tmp_path, device):
+    """KVQ = 4 (K and V in -4..4 times max |z| / 4 per head vector: two balanced trits per entry): the tensor code
+    and the gpu kernels' simulation against the reference."""
+    d = make_dir(tmp_path / "m", cfg=SMALL[:5] + [4] + SMALL[6:], seed=5)
+    lines, state = reference(d, 2, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "10", "2"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+def test_two_trit_kv_compiled(tmp_path, exe):
+    """KVQ = 4 compiled on Metal; and the levels differ from the ternary default (the losses change)."""
+    d = make_dir(tmp_path / "m", cfg=SMALL[:5] + [4] + SMALL[6:], seed=6)
+    lines, state = reference(d, 3, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+    d1 = make_dir(tmp_path / "t", seed=6)
+    assert reference(d1, 3, 10, 2)[0] != lines
 
 
 @needs_metal

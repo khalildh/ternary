@@ -270,6 +270,92 @@ gpu kernel k_copy(src: buf[float32], dst: buf[float32], n: uint32) group 64 {
     if i < n { dst[i] = src[i] }
 }
 
+# dst[doff + i] = src[soff + i], i < n
+gpu kernel k_copy_at(src: buf[float32], dst: buf[float32], n: uint32, soff: uint32, doff: uint32) group 64 {
+    let i = global_id()
+    if i < n { dst[doff + i] = src[soff + i] }
+}
+
+# k_rope on rows 0..T of c, row t at position pos[t]
+gpu kernel k_rope_rows(c: buf[float32], cs: buf[float32], sn: buf[float32], pos: buf[int64], T: uint32, H: uint32,
+                       HALF: uint32, D: uint32) group 64 {
+    let idx = global_id()
+    if idx >= T * H * HALF { return }
+    let t = floordiv(idx, H * HALF)
+    let rest = idx - t * H * HALF
+    let h = floordiv(rest, HALF)
+    let i = rest - h * HALF
+    let b = t * D + h * 2 * HALF + i
+    let tb = uint32(pos[t]) * HALF + i
+    let a = c[b]
+    let z = c[b + HALF]
+    c[b] = a * cs[tb] - z * sn[tb]
+    c[b + HALF] = a * sn[tb] + z * cs[tb]
+}
+
+# dst row row[t] = src row t (D columns)
+gpu kernel k_put_rows(src: buf[float32], dst: buf[float32], row: buf[int64], T: uint32, D: uint32) group 64 {
+    let idx = global_id()
+    if idx >= T * D { return }
+    let t = floordiv(idx, D)
+    let j = idx - t * D
+    dst[uint32(row[t]) * D + j] = src[idx]
+}
+
+# k_attn for T queries of different sequences: query t against the cache rows base[t] .. base[t] + n[t], the same
+# arithmetic in the same order (so a sequence's logits do not depend on what it is decoded with)
+gpu kernel k_attn_rows(q: buf[float32], kc: buf[float32], vc: buf[float32], o: buf[float32], base: buf[int64],
+                       cnt: buf[int64], H: uint32, DH: uint32, scale: float32) group 32 {
+    let ms = shared("float32", 32)
+    let ss = shared("float32", 32)
+    let accs = shared("float32", 4096)
+    let acc = local("float32", 128)
+    let lane = local_index()
+    let g = group_id()
+    let t = floordiv(g, H)
+    let h = g - t * H
+    let D = H * DH
+    let qb = t * D + h * DH
+    let r0 = uint32(base[t])
+    let n = uint32(cnt[t])
+    let m = float32(-1000000000000000000000000000000.0)
+    let s = lane
+    while s < n {
+        let kb = (r0 + s) * D + h * DH
+        let d = float32(0.0)
+        for j in uint32(0)..DH { d = d + q[qb + j] * kc[kb + j] }
+        m = max(m, d * scale)
+        s = s + 32
+    }
+    ms[lane] = m
+    barrier()
+    let M = ms[0]
+    for l in uint32(1)..32 { M = max(M, ms[l]) }
+    let sum = float32(0.0)
+    s = lane
+    while s < n {
+        let kb = (r0 + s) * D + h * DH
+        let d = float32(0.0)
+        for j in uint32(0)..DH { d = d + q[qb + j] * kc[kb + j] }
+        let p = exp32(d * scale - M)
+        sum = sum + p
+        for j in uint32(0)..DH { acc[j] = acc[j] + p * vc[kb + j] }
+        s = s + 32
+    }
+    ss[lane] = sum
+    for j in uint32(0)..DH { accs[lane * DH + j] = acc[j] }
+    barrier()
+    let tot = ss[0]
+    for l in uint32(1)..32 { tot = tot + ss[l] }
+    let j = lane
+    while j < DH {
+        let a = accs[j]
+        for l in uint32(1)..32 { a = a + accs[l * DH + j] }
+        o[qb + j] = a / tot
+        j = j + 32
+    }
+}
+
 # ---------------------------------------------------------------- the model
 
 type Layer = {
@@ -300,35 +386,16 @@ fn load(path: str) -> Net {
     fn w2(name) { return load_tensor(path + "#" + name, "float32", 2) }
     fn w1(name) { return load_tensor(path + "#" + name, "float32", 1) }
     let cfg = load_tensor(path + "#cfg", "int64", 1)
-    let D = cfg[0]
-    let NL = cfg[1]
-    let H = cfg[2]
-    let ffn = "mlp"
-    if cfg[3] == 1 { ffn = "tri" }
-    let F = cfg[4]
-    let kv_bits = cfg[5]
-    let DH = D / H
-    if DH * H != D | DH > 128 | (DH / 2) * 2 != DH { panic(format("attn_model: head size {} (needs even, at most 128)", DH)) }
-    let E = w2("embed.weight")
-    let params = len(E) * D + D
     let layers = []
-    for l in 0..NL {
+    for l in 0..cfg[1] {
         let p = format("layers.{}.", l)
-        let L = Layer { attn_norm: w1(p + "attn_norm.weight"), wq: w2(p + "attn.q_proj.weight"),
-                        wk: w2(p + "attn.k_proj.weight"), wv: w2(p + "attn.v_proj.weight"),
-                        wo: w2(p + "attn.o_proj.weight"), mlp_norm: w1(p + "mlp_norm.weight"),
-                        w1: zeros("float32", [1, 1]), w2: zeros("float32", [1, 1]), w3: zeros("float32", [1, 1]) }
-        if ffn == "mlp" {
-            L = Layer { w1: w2(p + "mlp.gate_proj.weight"), w2: w2(p + "mlp.up_proj.weight"),
-                        w3: w2(p + "mlp.down_proj.weight"), ..L }
-        } else {
-            L = Layer { w1: w2(p + "mlp.x_proj.weight"), w2: w2(p + "mlp.y_proj.weight"), w3: w2(p + "mlp.C"), ..L }
-        }
-        params = params + 2 * D + 4 * D * D
-        for w in [L.w1, L.w2, L.w3] { params = params + len(w) * shape(w)[1] }
-        push(layers, L)
+        let ff = ["mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight"]
+        if cfg[3] == 1 { ff = ["mlp.x_proj.weight", "mlp.y_proj.weight", "mlp.C"] }
+        push(layers, layer_of(w1(p + "attn_norm.weight"), w1(p + "mlp_norm.weight"),
+                              [w2(p + "attn.q_proj.weight"), w2(p + "attn.k_proj.weight"), w2(p + "attn.v_proj.weight"),
+                               w2(p + "attn.o_proj.weight"), w2(p + ff[0]), w2(p + ff[1]), w2(p + ff[2])]))
     }
-    return _net(cfg, E, w1("norm.weight"), layers, params)
+    return net_of([cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5]], w2("embed.weight"), w1("norm.weight"), layers)
 }
 
 # A hybrid trained in tern (examples/hybrid_train.tern train RUN): RUN/cfg.npy ([V, D, NL, H, F, KVQ, B, T]) and the
@@ -340,7 +407,6 @@ fn from_hybrid(hcfg: tensor[int64, 1], P: tensor[float32, 1]) -> Net {
     let F = hcfg[4]
     let kv_bits = 0
     if hcfg[5] == 1 { kv_bits = 2 }
-    let cfg = tensor([D, NL, hcfg[3], 1, F, kv_bits], "int64")
     let ls = 2 * D + 4 * D * D + 2 * F * D + F * F * D
     let total = V * D + NL * ls + D
     if len(P) != total { panic(format("attn_model: {} parameters, the hybrid config has {}", len(P), total)) }
@@ -348,14 +414,13 @@ fn from_hybrid(hcfg: tensor[int64, 1], P: tensor[float32, 1]) -> Net {
     fn v(off, n) { return contiguous(P[off..off + n]) }
     let layers = []
     for l in 0..NL {
-        let o = V * D + l * ls
-        let q = o + D
+        let q = V * D + l * ls + D
         let x = q + 4 * D * D + D
-        push(layers, Layer { attn_norm: v(o, D), wq: m(q, D, D), wk: m(q + D * D, D, D), wv: m(q + 2 * D * D, D, D),
-                             wo: m(q + 3 * D * D, D, D), mlp_norm: v(q + 4 * D * D, D), w1: m(x, F, D),
-                             w2: m(x + F * D, F, D), w3: m(x + 2 * F * D, F * F, D) })
+        push(layers, layer_of(v(q - D, D), v(q + 4 * D * D, D),
+                              [m(q, D, D), m(q + D * D, D, D), m(q + 2 * D * D, D, D), m(q + 3 * D * D, D, D),
+                               m(x, F, D), m(x + F * D, F, D), m(x + 2 * F * D, F * F, D)]))
     }
-    return _net(cfg, m(0, V, D), v(V * D + NL * ls, D), layers, total)
+    return net_of([D, NL, hcfg[3], 1, F, kv_bits], m(0, V, D), v(V * D + NL * ls, D), layers)
 }
 
 # The hybrid of a tern run directory: RUN/params.npy (the end of training), else RUN/resume/params.npy (the latest
@@ -367,14 +432,31 @@ fn load_run(run: str) -> Net {
     return from_hybrid(load_tensor(run + "/cfg.npy", "int64", 1), load_tensor(p, "float32", 1))
 }
 
-fn _net(cfg: tensor[int64, 1], E: tensor[float32, 2], norm: tensor[float32, 1], layers: list[Layer], params: int) -> Net {
+# A layer of its weights: the norm gains and ws = [q, k, v, o, w1, w2, w3] (MLP: gate, up, down; tri: x, y, C).
+# Any tensors of these shapes do, views too (examples/grpo.tern runs the model on views of the trainer's flat
+# parameters, so its updates show through).
+fn layer_of(attn_norm: tensor[float32, 1], mlp_norm: tensor[float32, 1], ws: list[tensor[float32, 2]]) -> Layer {
+    return Layer { attn_norm: attn_norm, wq: ws[0], wk: ws[1], wv: ws[2], wo: ws[3], mlp_norm: mlp_norm,
+                   w1: ws[4], w2: ws[5], w3: ws[6] }
+}
+
+# The model of its layers: cfg = [D, NL, H, ffn (0 mlp, 1 tri), F, kv_bits], the embedding (V, D) and the final
+# norm's gain; the RoPE tables and an empty KV cache.
+fn net_of(cfg: list[int], E: tensor[float32, 2], norm: tensor[float32, 1], layers: list[Layer]) -> Net {
     let D = cfg[0]
     let NL = cfg[1]
     let H = cfg[2]
     let ffn = "mlp"
     if cfg[3] == 1 { ffn = "tri" }
+    let F = cfg[4]
+    let kv_bits = cfg[5]
     let DH = D / H
     if DH * H != D | DH > 128 | (DH / 2) * 2 != DH { panic(format("attn_model: head size {} (needs even, at most 128)", DH)) }
+    let params = len(E) * D + D
+    for L in layers {
+        params = params + 2 * D + 4 * D * D
+        for w in [L.w1, L.w2, L.w3] { params = params + len(w) * shape(w)[1] }
+    }
     # RoPE tables: angle p · 10000^(-2i/dh), in float64, rounded to float32
     let half = DH / 2
     let cs = zeros("float64", [MAX_POS, half])
@@ -394,13 +476,20 @@ fn _net(cfg: tensor[int64, 1], E: tensor[float32, 2], norm: tensor[float32, 1], 
         push(kc, zeros("float32", [256, D]))
         push(vc, zeros("float32", [256, D]))
     }
-    return Net { D: D, NL: NL, H: H, DH: DH, F: cfg[4], ffn: ffn, kv_bits: cfg[5], V: len(E), E: E,
+    return Net { D: D, NL: NL, H: H, DH: DH, F: F, ffn: ffn, kv_bits: kv_bits, V: len(E), E: E,
                  norm: norm, layers: layers, cos: cast(cs, "float32"), sin: cast(sn, "float32"),
                  kc: kc, vc: vc, pos: [0], cap: [256], params: params }
 }
 
 # forget the context
 fn reset(N: Net) { N.pos[0] = 0 }
+
+# keep the first n tokens of the context (n <= position): what follows them is written over, so several
+# continuations of one prompt share its prefill
+fn rewind(N: Net, n: int) {
+    if n < 0 | n > N.pos[0] { panic(format("attn_model: rewind to {} of {} tokens", n, N.pos[0])) }
+    N.pos[0] = n
+}
 
 # tokens in the cache
 fn position(N: Net) -> int { return N.pos[0] }
@@ -452,6 +541,37 @@ fn _reserve(N: Net, n) {
     N.cap[0] = cap
 }
 
+# x += the layer's FFN (the second half of a block), x: (T, D)
+fn _ffn(N: Net, L: Layer, x: tensor[float32, 2]) {
+    let T = len(x)
+    let h2 = _rmsnorm(x, L.mlp_norm)
+    if N.ffn == "mlp" {
+        let g = linear(h2, L.w1)
+        let u = linear(h2, L.w2)
+        launch(k_swiglu, _cdiv(T * N.F, 64), g, u, T * N.F)
+        mm(g, L.w3, x, 0, 1, 0, 1.0)
+    } else {
+        let xc = linear(h2, L.w1)
+        let yc = linear(h2, L.w2)
+        launch(k_l2norm, _cdiv(T, 64), xc, T, N.F)
+        launch(k_l2norm, _cdiv(T, 64), yc, T, N.F)
+        let xy = zeros("float32", [T, N.F * N.F])
+        launch(k_outer, _cdiv(T * N.F * N.F, 64), xc, yc, xy, T, N.F)
+        mm(xy, L.w3, x, 0, 1, 1, sqrt(float(N.D)))        # x += sqrt(D) · (x' ⊗ y') C
+    }
+}
+
+# levels of the kv_bits > 2 quantization
+fn _levels(N: Net) -> float {
+    let L_q = 1.0
+    if N.kv_bits > 2 {
+        let m = 1
+        for _ in 0..N.kv_bits - 1 { m = m * 2 }
+        L_q = float(m - 1)
+    }
+    return L_q
+}
+
 # The next-token logits (T, V) after each of the tokens, which follow the cached context (then cached too).
 fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
     let T = len(tok)
@@ -463,12 +583,7 @@ fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
     let x = zeros("float32", [T, D])
     for t in 0..T { x[t] = N.E[tok[t]] }
     let half = N.DH / 2
-    let L_q = 1.0
-    if N.kv_bits > 2 {
-        let m = 1
-        for _ in 0..N.kv_bits - 1 { m = m * 2 }
-        L_q = float(m - 1)
-    }
+    let L_q = _levels(N)
     let scale = 1.0 / sqrt(float(N.DH))
     for l in 0..N.NL {
         let L = N.layers[l]
@@ -487,21 +602,7 @@ fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
         let o = zeros("float32", [T, D])
         launch(k_attn, T * H, q, kc, vc, o, T, p0, H, N.DH, scale)
         mm(o, L.wo, x, 0, 1, 0, 1.0)
-        let h2 = _rmsnorm(x, L.mlp_norm)
-        if N.ffn == "mlp" {
-            let g = linear(h2, L.w1)
-            let u = linear(h2, L.w2)
-            launch(k_swiglu, _cdiv(T * N.F, 64), g, u, T * N.F)
-            mm(g, L.w3, x, 0, 1, 0, 1.0)
-        } else {
-            let xc = linear(h2, L.w1)
-            let yc = linear(h2, L.w2)
-            launch(k_l2norm, _cdiv(T, 64), xc, T, N.F)
-            launch(k_l2norm, _cdiv(T, 64), yc, T, N.F)
-            let xy = zeros("float32", [T, N.F * N.F])
-            launch(k_outer, _cdiv(T * N.F * N.F, 64), xc, yc, xy, T, N.F)
-            mm(xy, L.w3, x, 0, 1, 1, sqrt(float(D)))        # x += sqrt(D) · (x' ⊗ y') C
-        }
+        _ffn(N, L, x)
     }
     N.pos[0] = p0 + T
     let logits = linear(_rmsnorm(x, N.norm), N.E)
@@ -512,6 +613,88 @@ fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
 # One token after the cached context: its next-token logits (V).
 fn step(N: Net, token: int) -> tensor[float32, 1] {
     return forward(N, tensor([token], "int64"))[0]
+}
+
+# ---------------------------------------------------------------- many sequences decoded together
+
+# S sequences ("slots") of at most cap tokens each, with their own KV caches: per layer (S cap, D) keys and values,
+# slot s in rows s cap .. s cap + cap; pos[s] tokens cached. A step feeds one token to each of any set of slots as
+# ONE forward pass (rows), which gives each slot the bits forward / step give a single sequence. Used to sample many
+# replies at once (examples/grpo.tern): prefill a prompt with forward, fork it into slots, then step_slots.
+type Slots = { S: int, cap: int, kc: list[tensor[float32, 2]], vc: list[tensor[float32, 2]], pos: list[int] }
+
+fn slots(N: Net, S: int, cap: int) -> Slots {
+    if cap > MAX_POS { panic(format("attn_model: {} positions, the RoPE table has {}", cap, MAX_POS)) }
+    let kc = []
+    let vc = []
+    for _ in 0..N.NL {
+        push(kc, zeros("float32", [S * cap, N.D]))
+        push(vc, zeros("float32", [S * cap, N.D]))
+    }
+    let pos = []
+    for _ in 0..S { push(pos, 0) }
+    return Slots { S: S, cap: cap, kc: kc, vc: vc, pos: pos }
+}
+
+# slot s continues the context in N's own cache (its position(N) tokens, copied)
+fn fork(N: Net, M: Slots, s: int) {
+    let n = N.pos[0]
+    if n > M.cap { panic(format("attn_model: fork of {} tokens into slots of {}", n, M.cap)) }
+    if n > 0 {
+        for l in 0..N.NL {
+            launch(k_copy_at, _cdiv(n * N.D, 64), N.kc[l], M.kc[l], n * N.D, 0, s * M.cap * N.D)
+            launch(k_copy_at, _cdiv(n * N.D, 64), N.vc[l], M.vc[l], n * N.D, 0, s * M.cap * N.D)
+        }
+    }
+    M.pos[s] = n
+}
+
+# One token for each slot in ids (distinct): the next-token logits (len(ids), V), row i for slot ids[i]
+fn step_slots(N: Net, M: Slots, ids: list[int], tokens: list[int]) -> tensor[float32, 2] {
+    let T = len(ids)
+    let D = N.D
+    let H = N.H
+    let pos = zeros("int64", [T])
+    let row = zeros("int64", [T])
+    let base = zeros("int64", [T])
+    let cnt = zeros("int64", [T])
+    for i in 0..T {
+        let s = ids[i]
+        if M.pos[s] >= M.cap { panic(format("attn_model: slot {} is full ({} tokens)", s, M.cap)) }
+        pos[i] = M.pos[s]
+        base[i] = s * M.cap
+        row[i] = s * M.cap + M.pos[s]
+        cnt[i] = M.pos[s] + 1
+    }
+    gpu_batch_begin()
+    let x = zeros("float32", [T, D])
+    for t in 0..T { x[t] = N.E[tokens[t]] }
+    let half = N.DH / 2
+    let L_q = _levels(N)
+    let scale = 1.0 / sqrt(float(N.DH))
+    for l in 0..N.NL {
+        let L = N.layers[l]
+        let h = _rmsnorm(x, L.attn_norm)
+        let q = linear(h, L.wq)
+        let k = linear(h, L.wk)
+        let v = linear(h, L.wv)
+        launch(k_rope_rows, _cdiv(T * H * half, 64), q, N.cos, N.sin, pos, T, H, half, D)
+        launch(k_rope_rows, _cdiv(T * H * half, 64), k, N.cos, N.sin, pos, T, H, half, D)
+        if N.kv_bits > 0 {
+            launch(k_quant, _cdiv(T * H, 64), k, T, 0, H, N.DH, N.kv_bits, L_q)
+            launch(k_quant, _cdiv(T * H, 64), v, T, 0, H, N.DH, N.kv_bits, L_q)
+        }
+        launch(k_put_rows, _cdiv(T * D, 64), k, M.kc[l], row, T, D)
+        launch(k_put_rows, _cdiv(T * D, 64), v, M.vc[l], row, T, D)
+        let o = zeros("float32", [T, D])
+        launch(k_attn_rows, T * H, q, M.kc[l], M.vc[l], o, base, cnt, H, N.DH, scale)
+        mm(o, L.wo, x, 0, 1, 0, 1.0)
+        _ffn(N, L, x)
+    }
+    for s in ids { M.pos[s] = M.pos[s] + 1 }
+    let logits = linear(_rmsnorm(x, N.norm), N.E)
+    gpu_batch_end()
+    return logits
 }
 
 # Inference state after n tokens, in bits: per layer and token the keys and values (kv_bits per entry and a

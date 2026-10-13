@@ -41,6 +41,9 @@ def l2norm(x):
 
 C_INIT = 1.0   # scale of the triadic FFN cube at init (0: the layer starts as a no-op)
 KV_BITS = 0    # > 0: attention keys (after RoPE) and values stored in this many bits (2 = ternary), straight-through
+KV_LEVELS = 0  # > 0: K and V as integers in -L..L times a per-vector scale (4 = two balanced trits), straight-through
+KV_SCALE = "absmean"   # with KV_LEVELS: scale = KV_SCALE_K · mean |z| ("absmean") or max |z| / L ("max")
+KV_SCALE_K = 0.5
 LEVELS = 1     # code levels per sign with THRESH: 1 = ternary (-1, 0, 1); L: sign · #{i <= L : |x| > i·THRESH·rms}
 THRESH = 0.0   # > 0: ternarize by threshold (|x| > THRESH · rms(x)) instead of top-p
 
@@ -74,6 +77,17 @@ def quantize_vec(z, bits):
     return z + mx.stop_gradient(q - z)
 
 
+def quantize_levels(z, L):
+    """Each vector (last axis) as integers in -L..L times one scale (L = 4: two balanced trits per entry), the scale
+    KV_SCALE_K · mean |z| or max |z| / L; L = 1 with KV_SCALE_K = 1 is quantize_vec(z, 2). Straight-through."""
+    if KV_SCALE == "max":
+        sc = mx.max(mx.abs(z), axis=-1, keepdims=True) / L + 1e-12
+    else:
+        sc = KV_SCALE_K * mx.mean(mx.abs(z), axis=-1, keepdims=True) + 1e-12
+    q = mx.clip(mx.round(z / sc), -L, L) * sc
+    return z + mx.stop_gradient(q - z)
+
+
 class KVQuantAttention(Attention):
     """phase0's attention with the cache's keys (after RoPE) and values stored in KV_BITS bits per entry."""
 
@@ -82,7 +96,8 @@ class KVQuantAttention(Attention):
         heads = lambda a: a.reshape(B, T, self.n_heads, -1).transpose(0, 2, 1, 3)
         q, k, v = heads(self.q_proj(x)), heads(self.k_proj(x)), heads(self.v_proj(x))
         q, k = self.rope(q), self.rope(k)
-        k, v = quantize_vec(k, KV_BITS), quantize_vec(v, KV_BITS)
+        quant = (lambda z: quantize_levels(z, KV_LEVELS)) if KV_LEVELS else (lambda z: quantize_vec(z, KV_BITS))
+        k, v = quant(k), quant(v)
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0 / math.sqrt(q.shape[-1]), mask="causal")
         o = o.transpose(0, 2, 1, 3).reshape(B, T, D)
         if self.subln is not None:
@@ -226,7 +241,7 @@ class Block(nn.Module):
         super().__init__()
         self.attn_norm = nn.RMSNorm(cfg.dim, eps=EPS)
         tp = tern_p if mixer.endswith("-tern") else 0
-        if mixer == "attn": self.attn = (KVQuantAttention if KV_BITS else Attention)(cfg, mx.float32, out_std)
+        if mixer == "attn": self.attn = (KVQuantAttention if KV_BITS or KV_LEVELS else Attention)(cfg, mx.float32, out_std)
         elif mixer.startswith("tri"): self.attn = TriadicMemory(cfg, out_std, dk, tp)
         else: self.attn = DeltaMemory(cfg, out_std, tp)
         self.mixer = mixer
@@ -314,13 +329,17 @@ def main():
     ap.add_argument("--chunk", type=int, default=0, help="delta-rule recurrences chunkwise, C tokens per chunk (0: per token)")
     ap.add_argument("--save", help="directory to save the trained weights and arguments into")
     ap.add_argument("--kv-bits", type=int, default=0, help="attention keys and values in this many bits (2 = ternary)")
+    ap.add_argument("--kv-levels", type=int, default=0, help="attention K and V as integers in -L..L times a per-vector scale (4: two trits)")
+    ap.add_argument("--kv-scale", default="absmean", choices=["absmean", "max"], help="with --kv-levels: k·mean|z| or max|z|/L")
+    ap.add_argument("--kv-scale-k", type=float, default=0.5, help="with --kv-levels and --kv-scale absmean: the k")
     ap.add_argument("--ckpt-every", type=float, default=0.1, help="with --save: checkpoint every this fraction of training")
     ap.add_argument("--resume", action="store_true", help="with --save: continue from DIR/resume/ if it is there")
     ap.add_argument("--stop-after", type=int, default=0, help="stop after this many steps (to test --resume)")
     a = ap.parse_args()
     set_corpus(a.corpus)
-    global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS
+    global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS, KV_LEVELS, KV_SCALE, KV_SCALE_K
     THRESH, C_INIT, CHUNK, LEVELS, KV_BITS = a.thresh, a.ffn_c_init, a.chunk, a.code_levels, a.kv_bits
+    KV_LEVELS, KV_SCALE, KV_SCALE_K = a.kv_levels, a.kv_scale, a.kv_scale_k
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
 
     cfg = ModelConfig(vocab_size=vocab_size(), dim=a.dim, n_layers=a.layers, n_heads=a.heads,
@@ -411,7 +430,7 @@ def main():
     train_time = time.perf_counter() - t0
     if v_end is None:
         v_end = evaluate()
-    print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
+    print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} kv_levels={a.kv_levels} kv_scale={a.kv_scale}:{a.kv_scale_k} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={v_end:.4f} time={train_time:.0f}s", flush=True)
 
     if a.save:

@@ -98,14 +98,14 @@ static int batch_log, batch_prof;
 static const char *prof_name;
 static double t_begin;            // TERN_METAL_LOG: when the batch began
 
-// TERN_GPU_BATCH_PROF=1: GPU time per builtin, printed at exit
-static struct { const char *name; double us; int64_t n; } prof[64];
+// TERN_GPU_BATCH_PROF=1: GPU time per builtin, printed at exit (2: per gpu kernel and grid)
+static struct { const char *name; double us; int64_t n; } prof[256];
 static void prof_dump(void) {
-    for (int i = 0; i < 64 && prof[i].name; i++)
+    for (int i = 0; i < 256 && prof[i].name; i++)
         fprintf(stderr, "%-24s %6lld ops %10.1f us\n", prof[i].name, (long long)prof[i].n, prof[i].us);
 }
 static void prof_op(const char *name, double us) {
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 256; i++) {
         if (!prof[i].name) prof[i].name = name;
         if (!strcmp(prof[i].name, name)) {
             prof[i].us += us, prof[i].n++;
@@ -142,7 +142,7 @@ int64_t rt_gpu_batch_begin(void) {
         sat_bufs = [NSMutableArray new];
         pending = [NSMutableArray new];
         batch_log = getenv("TERN_METAL_LOG") && *getenv("TERN_METAL_LOG") == '1';
-        batch_prof = getenv("TERN_GPU_BATCH_PROF") && *getenv("TERN_GPU_BATCH_PROF") == '1';
+        batch_prof = getenv("TERN_GPU_BATCH_PROF") && *getenv("TERN_GPU_BATCH_PROF") >= '1';
         if (batch_prof) atexit(prof_dump);
         if (getenv("TERN_GPU_BATCH_MB")) max_bytes = (int64_t)atoi(getenv("TERN_GPU_BATCH_MB")) << 20;
         if (getenv("TERN_GPU_BATCH_CHUNK")) chunk_ops = atoi(getenv("TERN_GPU_BATCH_CHUNK"));
@@ -287,7 +287,7 @@ __attribute__((noinline)) int rt_batch_op(uint32_t b0, const char *m0, uint32_t 
 // TERN_GPU_BATCH_PROF=1: the current op's name for the profile (a gpu kernel's, tern/rt_gpu_lang.m), kept
 void rt_batch_prof_name(const char *name) {
     if (!batch_prof) return;
-    for (int i = 0; i < 64 && prof[i].name; i++)
+    for (int i = 0; i < 256 && prof[i].name; i++)
         if (!strcmp(prof[i].name, name)) {
             prof_name = prof[i].name;
             return;
