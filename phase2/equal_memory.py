@@ -55,10 +55,9 @@ import mlx.nn as nn
 import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten
-from tokenizers import Tokenizer
 
 from phase0 import optim
-from phase0.data import DATA_DIR, TokenStream
+from phase0.data import TokenStream, CORPUS, CORPUS_HELP, corpus_dir, set_corpus, vocab_size
 from phase0.model import ModelConfig, Transformer, loss_fn
 from phase0.train import RUNS, RUNS_DIR
 from phase2.fused import make_model, setup
@@ -164,7 +163,7 @@ def evaluate(model, val, args):
 
 
 def data_info():
-    files = {f: DATA_DIR / f for f in ("train.bin", "valid.bin", "tokenizer.json")}
+    files = {f: corpus_dir() / f for f in ("train.bin", "valid.bin", "tokenizer.json")}
     return {k: dict(bytes=p.stat().st_size) for k, p in files.items()}
 
 
@@ -181,18 +180,20 @@ def main():
     p.add_argument("--eval-every-s", type=float, default=30.0, help="evaluate every this many seconds of training")
     p.add_argument("--eval-tokens", type=int, default=131072)
     p.add_argument("--eval-batch", type=int, default=1)
+    p.add_argument("--corpus", default=CORPUS, help=CORPUS_HELP)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--bench", type=int, default=0, help="run N steps on real data, print s/step and peak, write nothing")
     p.add_argument("--out-dir", default=str(OUT_DIR))
     p.add_argument("--name")
     args = p.parse_args()
+    set_corpus(args.corpus)
     if not args.bench and not args.name:
         p.error("--name is required unless --bench")
 
     start_state = machine_state()
     if args.budget:
         mx.set_memory_limit(int(args.budget * 1e9))
-    vocab = Tokenizer.from_file(str(DATA_DIR / "tokenizer.json")).get_vocab_size()
+    vocab = vocab_size()
     tokens_per_step = args.batch_size * args.seq_len
     prog = {"p": mx.array(0.0, mx.float32)}
     model, step, state, sched = build(args.method, args.dim, vocab, prog, args)

@@ -19,7 +19,7 @@ CHAT_STOPS = ("\nUser:", "\nAssistant:")
 
 
 class Tokenizer:
-    """data/tokenizer.json (byte-level BPE, vocabulary 8192)."""
+    """A corpus's tokenizer.json: data/tokenizer.json (TinyStories, byte-level BPE, 8192 tokens) or data/<corpus>/."""
 
     def __init__(self, path):
         from tokenizers import Tokenizer as T
