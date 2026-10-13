@@ -1007,6 +1007,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let vb = cdiv(c.V, 64)
     launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
     launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+    gsq(X, P, 65536)                                  # the rule's row sums of squares (gpu_update), in this batch
 }
 
 # ---------------------------------------------------------------- the rule on the GPU
@@ -1041,10 +1042,7 @@ fn rule_scalars(st0: IP.PState, sums: tensor[int128, 1], n) -> (IP.PState, tenso
 }
 
 fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
-    let G = X.G
-    gpu_batch_begin()
-    gsq(X, P, 65536)
-    gpu_batch_end()
+    let G = X.G                                       # (the rows' sums of squares: from gpu_backward)
     let gmul = 65536
     if clip == 1 {
         let S2 = zeros("int128", [1])
