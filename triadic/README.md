@@ -1908,7 +1908,7 @@ uv run python -m triadic.hybrid_ref val runs/hybrid-tern-d192-10m/params.npy run
 like `examples/int_tensor_trainer.tern`. Float makes MLX a direct reference: the same initialization and batch give
 the same loss and gradient to float32 rounding, and a whole run can be compared step for step, so every piece is
 checked against the model the results of sections 24-36 come from. The hybrid's parameters are all float in MLX
-(only K and V are ternarized, by the forward pass); an integer version would need its own spec (fixed-point
+(only K and V are ternarized, by the forward pass); an integer version (section 53) needs its own spec (fixed-point
 formats for softmax, l2 norms, the cube, a trit or SR rule for every float parameter) and would answer a different
 question (can the hybrid train without floats), worth doing next on this base: the integer trainer's pieces (the
 `tgpu_*` attention, norms, head; `int_params.tern`'s SR rule for the float parameters; a trit rule for ternary
@@ -1997,10 +1997,107 @@ first 64k valid tokens, as `train_memory.py`; MLX: hybrid-mlx's runs, `runs/hybr
   fused multiply-add) and the simdgroup matrix units integer-only, so that the interpreter defines every bit; MLX
   uses both. The other kernels are ~20%, the CPU waits once per step.
 
-**Not done yet**: an integer version (above); the matrix units for float products (would need a float mode for
+**Not done yet**: the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of
 storing it (N F² floats per layer); tern inference of the trained checkpoints through hybrid-mlx's
 `examples/attn_model.tern` once it is on main.
+
+## 53. Training the hybrid with integers only (`examples/hybrid_int_train.tern`)
+
+The hybrid of section 52 trained **float-free**: every value of a step (forward, backward, the update, the optimizer
+state) is an integer in a fixed-point format, no float is computed after initialization, and the reference
+(`tern/intref_hybrid.py`), the interpreter, the compiled program on the CPU and its gpu kernels on the GPU agree bit
+for bit. It reaches the float trainer's loss: **2.890 / 2.297 / 2.200 at 2M / 10M / d384 10M tokens** against float
+tern's 2.892 / 2.293 / 2.226 and MLX's 2.909 / 2.297 / 2.227. The spec, format table and bounds:
+`docs/integer_hybrid.md`.
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern
+./examples/hybrid_int_train train runs/hybrid-int-d192-10m init=runs/hybrid-tern-init-d192 \
+    starts=runs/hybrid-tern-init-d192/starts_10m.npy tokens=10000000        # MLX's init (quantized), MLX's windows
+./examples/hybrid_int_train train runs/hybrid-int-d384-10m init=runs/hybrid-tern-init-d384 \
+    starts=runs/hybrid-tern-init-d192/starts_10m.npy tokens=10000000
+uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4     # gradients vs MLX
+uv run python -m triadic.hybrid_rule_sim runs/hybrid-tern-init-d192 --rule srm --lr 2e-3        # the rule in float
+```
+
+**Formats** (`docs/integer_hybrid.md` has every one with its bounds):
+
+| tensor | format |
+|---|---|
+| weights (E tied, W_qkv, W_o, W_xy, the cube Cᵀ) | int16 master + Q32 row scale; products read the int8 copy rshr(P, 8) |
+| gains | Q16; momentum: int16 Q11 per parameter; normalizer: int128 per row |
+| residual stream, attention output, code projections, logits | int32 Q16 |
+| norm outputs, attention output, codes (x, y) | int8 per row + unit (Q24, codes Q32: the l2norm is only the unit) |
+| q, k, v; ternary k̂, v̂ | int32 Q12 (±256), k̂ / v̂ = ±round(mean \|z\|) where 2·DH·\|z\| > Σ\|z\| |
+| scores, probabilities | Q16, Q15 (integer softmax with iexp, exact division) |
+| pair code x ⊗ y | int16 (x8·y8, exact), as two int8 limbs on the matrix units |
+| activation gradients | int32 Q24; dX through a weight from int8 SR errors per token |
+| weight gradients | int32 Q20 (sum loss) from int8 SR errors with **one scale per output channel** |
+| loss | Q16 per token, dlogits Q24 |
+
+Products are int8 × int8 on the simdgroup matrix units (partial sums < 2^24, flushed into int32 every 1024 terms),
+the rest int64 arithmetic; 32 gpu kernels, one GPU batch per step plus the rule.
+
+**The rule.** Every tensor uses the integer SR rule of `docs/integer_params.md` (per-row normalizer without lag,
+global clipping, weight decay lr / 10) with one addition, **momentum** 7/8 on the normalized gradient (int16, SR),
+at lr 2e-3 · 192 / D (2e-3 at d192, 1e-3 at d384: the float simulation's best at both widths; at d384 the d192 lr
+gives 2.329 in float, 2.377 integer). Without momentum the rule trails AdamW in float as well (MLX, the same model and windows, val @ 2M: AdamW
+2.909, the SR rule in float 3.057, + momentum 2.879; at 10M 2.281 vs AdamW's 2.297), and the integer runs trailed
+the same way (3.080 at 2M). Ternary weights are not used anywhere: K and V are ternary activations (trained
+straight-through), so no trit rule is needed.
+
+**Diagnosis of the gap** (`triadic/hybrid_int_compare.py`: one step in MLX autodiff on the dequantized integer
+parameters vs the integer gradients, per tensor): (1) a bug in the codes' backward (the x code's gradient scaled by
+x's unit instead of y's) made the cosines fall layer by layer to 0.94; found by comparing every activation
+gradient, fixed: with exact products the integer backward matches float autodiff to cos ≥ 0.9996. (2) The
+trained integer weights evaluated in the float model give the integer forward's loss (2.3505 vs 2.3511): forward
+quantization costs nothing. (3) The rule: momentum, above. (4) The dW errors: with one int8 scale per call (the
+integer transformer trainer's `iqerr8w`) a single draw of the q / k gradients (30× smaller than v's in the same
+W_qkv) had cos 0.97–0.99 to its expectation and 5100 of 8192 embedding rows got no gradient in a step; one scale per
+output channel: cos ≥ 0.998 everywhere, every row (10M: 2.351 → 2.297). No saturations in any run.
+
+**Runs** (TinyStories, batch 8 × 256, MLX's seed-0 initialization quantized at load, MLX's windows; val = the first
+64k valid tokens, as section 52):
+
+| tokens | 0.2M | 0.4M | 0.6M | 0.8M | 1.0M | 1.2M | 1.4M | 1.6M | 1.8M | 2.0M |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MLX, 2M run | 4.046 | 3.627 | 3.407 | 3.266 | 3.153 | 3.069 | 2.999 | 2.957 | 2.929 | 2.909 |
+| tern float, 2M run | 4.027 | 3.624 | 3.390 | 3.256 | 3.135 | 3.048 | 2.983 | 2.939 | 2.911 | 2.892 |
+| **tern integer, 2M run** | 4.176 | 3.716 | 3.479 | 3.317 | 3.204 | 3.101 | 3.017 | 2.955 | 2.915 | **2.890** |
+| integer, one dW scale per call | 4.212 | 3.752 | 3.511 | 3.352 | 3.222 | 3.119 | 3.042 | 2.977 | 2.940 | 2.916 |
+| integer, no momentum (lr 1e-3 / 3e-3; CPU) | 4.728 | 4.039 | 3.765 | 3.541 | 3.408 | 3.283 | 3.207 | 3.142 | 3.102 | 3.080 / 3.041 |
+
+| tokens | 1M | 2M | 3M | 4M | 5M | 6M | 7M | 8M | 9M | 10M |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MLX, 10M run | 3.295 | 2.908 | 2.714 | 2.601 | 2.510 | 2.443 | 2.382 | 2.342 | 2.314 | 2.297 |
+| tern float, 10M run | 3.299 | 2.902 | 2.720 | 2.598 | 2.510 | 2.445 | 2.381 | 2.339 | 2.308 | 2.293 |
+| **tern integer, 10M run** | 3.420 | 2.994 | 2.806 | 2.663 | 2.568 | 2.494 | 2.412 | 2.361 | 2.318 | **2.297** |
+| integer, one dW scale per call | 3.451 | 3.033 | 2.841 | 2.714 | 2.618 | 2.539 | 2.469 | 2.412 | 2.371 | 2.351 |
+| MLX, d384 (F 56), 10M | 3.264 | 2.927 | 2.737 | 2.601 | 2.495 | 2.415 | 2.337 | 2.290 | 2.248 | 2.227 |
+| tern float, d384 (F 56), 10M | 3.251 | 2.934 | 2.732 | 2.599 | 2.495 | 2.411 | 2.337 | 2.285 | 2.246 | 2.226 |
+| **tern integer, d384 (F 56), 10M** | 3.313 | 2.918 | 2.728 | 2.587 | 2.482 | 2.396 | 2.316 | 2.262 | 2.223 | **2.200** |
+| integer, d384, lr 2e-3 (d192's) | 3.386 | 3.100 | 2.928 | 2.814 | 2.709 | 2.601 | 2.517 | 2.450 | 2.401 | 2.377 |
+
+The integer runs start slower (a normalized rule's warmup, not AdamW's early 3-6x steps: MLX's AdamW has no bias
+correction) and catch up in the cosine's low-lr phase; at d384 the integer run ends 0.026 below float. Runs: `runs/hybrid-int-d192-2m`, `-d192-10m`, `-d384-10m` (`step_NNNNN/` every 10% and at the
+end: every integer of the parameters and the rule; `resume_NNNNN/` + `resume.npy`), the ablations
+`runs/hybrid-int-exp-*`. A rerun gives the same integers on any device.
+
+**Speed** (M4 Pro, idle GPU): **39k tokens/s at d192** (2M tokens in 51 s; float tern 60k, MLX 115-121k), 16k at
+d384 (float tern 23.5k on a loaded machine, MLX 56k). Per step at d192 the GPU spends ~45% in the int8 GEMMs (1.3-2
+TMAC/s: the tiles are loaded element by element), ~20% in attention (int64 tiles), the rest in the quantizers,
+cross-entropy and norms; the parameter rule runs on the GPU too, its per-row int128 scalars on the CPU.
+
+**Checks** (`tests/test_hybrid_int.py`): 3 steps on small shapes, reference == interpreter (tensor code) ==
+interpreter (the gpu kernels' simulation, which stops on races and inexact matrix sums) == compiled CPU == GPU ==
+`auto` (losses, saturation counts, all 79 state arrays); one full-size d192 step, reference == GPU; a run stopped and
+resumed == one that was not, byte for byte.
+
+**Not done yet**: the GEMM at the matrix units' speed (the int8 tiles are loaded element by element; ~1.5 TMAC/s
+of a possible ~3); the attention kernels on the matrix units (ternary K̂ makes q·k̂ an add-only product); tern
+inference of the integer checkpoints (the forward is the integer model's; a generation loop as
+`examples/triadic_lm_int.tern`'s).
 
 ## Open
 

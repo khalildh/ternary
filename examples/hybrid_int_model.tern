@@ -235,11 +235,12 @@ type Ctx = {
 
 # scratch of the GPU path: scores S (B H T T, int64), dP (int32), dS' (int64), the attention output before its
 # quantization (N x D), the cube's row factors A2 per layer, the quantizers' row factors / shifts, quantized
-# errors (N x max out), the dW quantizer's row max / min and [k, M, M'], the dW GEMM's partial sums, the norm
-# backward's gain terms (N x D), and the saturation counters (3 x uint32 atomics)
+# errors (N x max out), the dW quantizer's per-channel max / min (UM) and [k, M, M'] (KM), the dW GEMM's partial
+# sums, the norm backward's gain terms (N x D) and their column partials (CP), the saturation counters (3 x uint32
+# atomics), the rule's row sums of squares (SQM, SQG) and flags (FL)
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
                A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
-               MM: tensor[int64, 1], KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
+               KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
                CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
                SQM: list[tensor[int64, 1]], SQG: list[tensor[int64, 1]], FL: tensor[int32, 1] }
 
@@ -259,7 +260,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
                        A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
-                       MM: zeros("int64", [0]), KM: zeros("int64", [0]), PART: zeros("int32", [0]),
+                       KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
                        SAT: zeros("int32", [0]), SQM: [], SQG: [], FL: zeros("int32", [0]) }
     }
@@ -278,8 +279,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     for i in 0..2 * c.NL + 1 { push(SQG, zeros("int64", [2])) }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
                    O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
-                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]),
-                   KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
+                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]),
                    SQM: SQM, SQG: SQG, FL: zeros("int32", [2]) }

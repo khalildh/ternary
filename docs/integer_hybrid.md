@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (31 kernels) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -90,8 +90,9 @@ stochastic rounding, the int128 running mean square without lag, global clipping
     P' = floor((v + (h mod 2^16)) / 2^16)       (rows: halved above 32512, doubled below 8129, e adjusted)
 
 with the per-row normalizer for matrices (per tensor for gains), L = min(⌊lr·2^24/e⌋, 2^31 − 1) Q16 LSBs of the int16
-master (gains: L = lr), decoupled weight decay lr/10 on every tensor (as MLX's AdamW), lr peak 2e-3 (Q32 8589935)
-on the integer trainer's schedule (linear warmup over 10%, cosine to 0.1). State per parameter: int16 master + int8
+master (gains: L = lr), decoupled weight decay lr/10 on every tensor (as MLX's AdamW), lr peak 2e-3 · 192 / D
+(Q32: 8589935 at d192, 4294967 at d384; the float simulation's best at both widths) on the integer trainer's schedule
+(linear warmup over 10%, cosine to 0.1). State per parameter: int16 master + int8
 copy + int16 momentum = 5 bytes (AdamW: 12), plus 16 bytes of normalizer and 8 of scale per row.
 
 Why momentum (the rule of `integer_params.md` has none): the float model trained with the SR rule's float
@@ -106,6 +107,7 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 | SR + momentum 0.9, lr 1e-3 / 2e-3 / 3e-3 | 2.983 / 2.896 / 2.921 |
 | **SR + momentum 7/8, lr 2e-3** (chosen) / 1.5e-3 / 2.5e-3 | **2.879** / 2.910 / 2.895 |
 | SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
+| d384 (F 56): SR + momentum 7/8 lr 2e-3 / **1e-3**, 10M (val @ 10M; AdamW: 2.227) | 2.329 / **2.184** |
 
 ## Implementations
 
@@ -113,7 +115,7 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 31 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
+**GPU**: 32 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
 on the GPU, the per-row int128 normalizer scalars on the CPU with `int_params.tern`'s own `fold` / `mult`, the
 update one threadgroup per row; a second batch for the clipped first steps):
 
@@ -163,4 +165,15 @@ error seeds. The investigation, in order:
 
 ## Results
 
-(triadic/README.md section 53 has the runs and speed.)
+TinyStories, batch 8 × 256, MLX's seed-0 initialization (quantized at load) and MLX's windows, val = the first 64k
+valid tokens (triadic/README.md section 53 has the curves):
+
+| run | integer | float tern (section 52) | MLX |
+|---|---|---|---|
+| d192, 2M tokens | **2.890** | 2.892 | 2.909 |
+| d192, 10M tokens | **2.297** | 2.293 | 2.297 |
+| d384 (F 56), 10M tokens | **2.200** | 2.226 | 2.227 |
+
+Speed (M4 Pro, idle GPU): 39k tokens/s at d192, 16k at d384 (float tern: 60k / 23.5k; MLX 115-121k / 56k).
+Checkpoints: `runs/hybrid-int-d192-2m`, `runs/hybrid-int-d192-10m`, `runs/hybrid-int-d384-10m` (`step_NNNNN/` every
+10% and at the end, `resume_NNNNN/` + `resume.npy`); ablations `runs/hybrid-int-exp-*`.

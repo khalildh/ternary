@@ -1040,11 +1040,6 @@ gpu kernel egrad(DE: buf[int64], GE: buf[int32], n: uint32, SAT: buf[atomic_uint
     add_cnt(SAT, 0, ns)
 }
 
-# zero an int32 buffer
-gpu kernel zero32(Z: buf[int32], n: uint32) group 256 {
-    let i = global_id()
-    if i < n { Z[i] = 0 }
-}
 
 # ---------------------------------------------------------------- the parameter rule (examples/int_params.tern srm)
 #
