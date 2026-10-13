@@ -1,0 +1,484 @@
+# RL with verifiable rewards (GRPO-style) for the hybrid (attention with ternary K / V + triadic FFNs) in ONE tern
+# process: it samples replies with the model it trains, scores them, and takes the policy-gradient step on the GPU.
+# The input directory comes from `uv run python -m phase0.babi_rl prep DIR --run RUN` (docs/chat.md "RL on bAbI").
+#
+#   grpo grpo DIR OUT [key=value ...]   train: OUT/params.npy (and every K iterations), OUT/log.txt, OUT/samples.txt
+#   grpo sample DIR OUT [key=value ...] the first iteration's replies only (no update): OUT/samples.txt
+#   grpo pggrad DIR                     the policy gradient of DIR/pg_* sequences (tests): DIR/tern_grad.npy
+#   grpo rewards DIR                    the rewards of DIR/rw_* token sequences (tests)
+#
+# One iteration: B questions (questions=16, taken in order from DIR's list), G replies each (group=8) sampled from
+# the current parameters at temperature temp=1.0 over the whole vocabulary (top-k off), at most max_new=80 tokens,
+# ending at <|endoftext|>; reward 1 if the reply ends with exactly "So the answer is <answer>." (case and ASCII
+# whitespace normalized: phase0.babi.check_strict), else 0. Advantage = reward - the group's mean (not divided by
+# its std); groups whose rewards are all equal are skipped. The step is plain REINFORCE with the group baseline,
+# on-policy (one gradient step per sampled batch, no ratio or clipping, no KL term): the gradient of
+#     (1 / R) Σ_replies A Σ_{reply tokens t} -log p(t)
+# with R the number of reply tokens (each reply's <|endoftext|> included) of all non-degenerate groups of the
+# iteration: hybrid_model.tern's weighted loss with weight A on the reply's tokens, 0 on the prompt, accumulated
+# over chunks of DIR's cfg B rows. Then finetune_chat.py's AdamW (betas b1=0.9, b2=0.95, bias correction, wd=0.0 on
+# the matrices, gradient norm clipped to clip=1.0), lr=2e-5 after a linear warmup of warmup=5 iterations.
+#
+# Sampling: the model is examples/attn_model.tern on VIEWS of the trainer's flat parameter vector (no copy: every
+# update shows through), with its KV cache; a question's prompt is prefilled once and each reply continues it
+# (attn_model rewind). Each reply's draws are seeded rand_seed(seed + its number), number = (iteration B + question)
+# G + reply, so a reply is exactly what examples/chat_attn.tern (and chat/'s MLX backend) generates for its prompt
+# with --seed that number, --temp 1.0 --top-k 0 (tests/test_grpo.py).
+#
+# Other options: iters=1000000, minutes=0 (stop starting iterations after that many minutes; 0 = no limit),
+# every=0 (save OUT/params.npy every K iterations), seed=0, start=0 (the first question's index),
+# reward=strict (parity: 1 if the reply's first token is odd, a test reward that a random model earns).
+
+import hybrid_model as HM
+import attn_model as A
+import chat_gen as CG
+
+extern {
+    fn mkdir(path: str, mode: int32) -> int32
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+# acc = g, or acc += g
+gpu kernel k_acc(g: buf[float32], acc: buf[float32], n: uint32, first: uint32) group 256 {
+    let i = global_id()
+    if i >= n { return }
+    if first == 1 {
+        acc[i] = g[i]
+    } else {
+        acc[i] = acc[i] + g[i]
+    }
+}
+
+# ---------------------------------------------------------------- the sampling model on the trainer's parameters
+
+# attn_model's Net on views of P (hybrid_model.tern's layout): q / k / v are the rows of the stacked (3D, D) block,
+# x / y those of the (2F, D) one, C is (F², D) in both
+fn net_of(c: HM.Cfg, P: tensor[float32, 1]) -> A.Net {
+    let L = HM.layout(c)
+    let D = c.D
+    let F = c.F
+    fn m(off: int, rows: int) -> tensor[float32, 2] { return reshape(P[off..off + rows * D], [rows, D]) }
+    let layers = []
+    for l in 0..c.NL {
+        let qkv = HM.at(L, l, L.qkv)
+        let xy = HM.at(L, l, L.xy)
+        let an = HM.at(L, l, L.an)
+        let mn = HM.at(L, l, L.mn)
+        push(layers, A.layer_of(P[an..an + D], P[mn..mn + D],
+                                [m(qkv, D), m(qkv + D * D, D), m(qkv + 2 * D * D, D), m(HM.at(L, l, L.wo), D),
+                                 m(xy, F), m(xy + F * D, F), m(HM.at(L, l, L.c), F * F)]))
+    }
+    let kv = 0
+    if c.KVQ == 1 { kv = 2 }
+    return A.net_of([D, c.NL, c.H, 1, F, kv], m(0, c.V), P[L.norm..L.norm + D], layers)
+}
+
+# float32 logits -> Q16 ints (examples/chat_attn.tern)
+fn q16(lg: tensor[float32, 1]) -> ints {
+    return to_ints(cast(cast(lg, "float64") * 65536.0, "int64"))
+}
+
+# ---------------------------------------------------------------- data
+
+type Ragged = { flat: tensor[int64, 1], off: tensor[int64, 1] }
+
+fn ragged(dir: str, name: str) -> Ragged {
+    return Ragged { flat: load_tensor(dir + "/" + name + ".npy", "int64", 1),
+                    off: load_tensor(dir + "/" + name + "_off.npy", "int64", 1) }
+}
+
+fn rows(r: Ragged) -> int { return len(r.off) - 1 }
+
+fn row(r: Ragged, i: int) -> list[int] {
+    let out = []
+    for k in r.off[i]..r.off[i + 1] { push(out, r.flat[k]) }
+    return out
+}
+
+# ---------------------------------------------------------------- the reward (phase0.babi.check_strict on bytes)
+
+fn bytes_of(s: str) -> list[int] {
+    let out = []
+    for i in 0..len(s) { push(out, s[i]) }
+    return out
+}
+
+let STOPS = [bytes_of("\nUser:"), bytes_of("\nAssistant:")]
+
+fn find_at(h: list[int], n: list[int]) -> int {
+    let i = 0
+    while i + len(n) <= len(h) {
+        let j = 0
+        while j < len(n) {
+            if h[i + j] != n[j] { break }
+            j = j + 1
+        }
+        if j == len(n) { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+# Python's str.split() whitespace among the ASCII bytes
+fn is_space(b: int) -> logic { return b == 32 | (b >= 9 & b <= 13) | (b >= 28 & b <= 31) }
+
+# The reply's text (the bytes of its tokens up to the first "\nUser:" / "\nAssistant:", as the chat harness cuts it)
+# with whitespace runs made one space, trimmed, ASCII lowercased
+fn normalized(vocab: Ragged, toks: list[int]) -> list[int] {
+    let b = []
+    for t in toks {
+        for k in vocab.off[t]..vocab.off[t + 1] { push(b, vocab.flat[k]) }
+    }
+    let end = len(b)
+    for s in STOPS {
+        let i = find_at(b, s)
+        if i >= 0 & i < end { end = i }
+    }
+    let out = []
+    let gap = false
+    for i in 0..end {
+        let c = b[i]
+        if is_space(c) {
+            gap = len(out) > 0
+        } else {
+            if gap { push(out, 32) }
+            gap = false
+            if c >= 65 & c <= 90 { c = c + 32 }
+            push(out, c)
+        }
+    }
+    return out
+}
+
+# 1 if the normalized reply is the target ("so the answer is <answer>.") or ends with " " + target
+fn strict(vocab: Ragged, toks: list[int], target: list[int]) -> int {
+    let s = normalized(vocab, toks)
+    let k = len(s) - len(target)
+    if k < 0 { return 0 }
+    for i in 0..len(target) {
+        if s[k + i] != target[i] { return 0 }
+    }
+    if k == 0 { return 1 }
+    if s[k - 1] == 32 { return 1 }
+    return 0
+}
+
+# ---------------------------------------------------------------- sampling
+
+type Reply = { toks: list[int], stopped: logic }
+
+# G replies to each prompt, all decoded together (attn_model slots: each prompt prefilled once, forked into G
+# slots); reply j (= prompt index G + g) draws from its own seed seeds[j], as chat_gen.generate_with would alone:
+# sample, stop at a stop token (not kept), at max_new tokens, or when the context reaches L
+fn rollouts(N: A.Net, M: A.Slots, S: CG.Sampler, prompts: list[list[int]], G: int, seeds: list[int], max_new: int,
+            L: int) -> list[Reply] {
+    let R = len(prompts) * G
+    let ctx = []
+    let toks = []
+    let lg = []
+    let U = []
+    let state = []                     # 0 running, 1 stopped by a stop token, 2 ended otherwise
+    for p in 0..len(prompts) {
+        A.reset(N)
+        let lg0 = q16(A.forward(N, tensor(prompts[p], "int64"))[len(prompts[p]) - 1])
+        for g in 0..G {
+            let j = p * G + g
+            A.fork(N, M, j)
+            let c = []
+            for t in prompts[p] { push(c, t) }
+            push(ctx, c)
+            push(toks, [])
+            push(lg, lg0)
+            rand_seed(seeds[j])
+            let u = []
+            for _ in 0..max_new { push(u, rand_float()) }
+            push(U, u)
+            push(state, 0)
+        }
+    }
+    let running = R
+    if max_new <= 0 {
+        for j in 0..R { state[j] = 2 }
+        running = 0
+    }
+    while running > 0 {
+        let ids = []
+        let next = []
+        for j in 0..R {
+            if state[j] == 0 {
+                let n = len(toks[j])
+                let tok = CG.sample_u(S, lg[j], ctx[j], U[j][n])
+                if has(S.o.stop, tok) {
+                    state[j] = 1
+                } else {
+                    push(toks[j], tok)
+                    push(ctx[j], tok)
+                    if len(ctx[j]) >= L | n + 1 >= max_new {
+                        state[j] = 2
+                    } else {
+                        push(ids, j)
+                        push(next, tok)
+                    }
+                }
+                if state[j] != 0 { running = running - 1 }
+            }
+        }
+        if len(ids) > 0 {
+            let lgs = A.step_slots(N, M, ids, next)
+            for i in 0..len(ids) { lg[ids[i]] = q16(lgs[i]) }
+        }
+    }
+    let out = []
+    for j in 0..R { push(out, Reply { toks: toks[j], stopped: state[j] == 1 }) }
+    return out
+}
+
+# ---------------------------------------------------------------- the policy gradient
+
+# The sequences of one update: tokens (prompt, reply, and the stop token if the reply ended with it), prompt
+# lengths, advantages
+type Batch = { seqs: list[list[int]], plen: list[int], adv: list[float] }
+
+# The gradient of (1 / R) Σ_s adv_s Σ_{reply tokens of s} -log p into Gacc (R: the reply tokens of all sequences),
+# in chunks of X0.cfg.B rows padded to the chunk's longest; returns [R, Σ -log p over the reply tokens, the loss]
+fn pg_grad(X0: HM.Ctx, P: tensor[float32, 1], G: tensor[float32, 1], Gacc: tensor[float32, 1], b: Batch) -> list[float] {
+    let R = 0
+    for s in 0..len(b.seqs) { R = R + len(b.seqs[s]) - b.plen[s] }
+    let scale = 1.0 / float(max(R, 1))
+    let nll = 0.0
+    let obj = 0.0
+    let s0 = 0
+    let first = 1
+    while s0 < len(b.seqs) {
+        let nb = min(X0.cfg.B, len(b.seqs) - s0)
+        let T = 1
+        for s in s0..s0 + nb { T = max(T, len(b.seqs[s]) - 1) }
+        let x = zeros("int64", [nb * T])
+        let y = zeros("int64", [nb * T])
+        let w = zeros("float32", [nb * T])
+        let m = zeros("float32", [nb * T])
+        for r in 0..nb {
+            let q = b.seqs[s0 + r]
+            for j in 0..len(q) - 1 {
+                x[r * T + j] = q[j]
+                y[r * T + j] = q[j + 1]
+                if j + 1 >= b.plen[s0 + r] {
+                    w[r * T + j] = b.adv[s0 + r]
+                    m[r * T + j] = 1.0
+                }
+            }
+        }
+        let X = HM.with_rows(X0, nb, T)
+        gpu_batch_begin()
+        let L = HM.forward_w(X, P, x, y, w, scale)
+        HM.backward(X, P, G, x)
+        launch(k_acc, (len(G) + 255) / 256 + 1, G, Gacc, len(G), first)
+        gpu_batch_end()
+        let ce = cast(L[0..nb * T], "float64")
+        nll = nll + tsum(ce * cast(m, "float64"))
+        obj = obj + tsum(ce * cast(w, "float64")) * scale
+        first = 0
+        s0 = s0 + nb
+    }
+    return [float(R), nll, obj]
+}
+
+# ---------------------------------------------------------------- the loop
+
+fn pad(s: str, n: int) -> str {
+    let out = s
+    while len(out) < n { out = out + " " }
+    return out
+}
+
+fn grpo(dir: str, out: str, train: logic) {
+    mkdir(out, 493)
+    let cfg = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let X0 = HM.ctx(cfg)
+    let N = net_of(cfg, P)
+    let qs = ragged(dir, "q_tok")
+    let tg = ragged(dir, "q_tgt")
+    let vocab = ragged(dir, "vocab")
+    let nq = rows(qs)
+    let Bq = parse_int(opt("questions", "16"))
+    let Gs = parse_int(opt("group", "8"))
+    let iters = parse_int(opt("iters", "1000000"))
+    if -train { iters = 1 }
+    let minutes = parse_float(opt("minutes", "0"))
+    let every = parse_int(opt("every", "0"))
+    let seed = parse_int(opt("seed", "0"))
+    let start = parse_int(opt("start", "0"))
+    let lr = parse_float(opt("lr", "0.00002"))
+    let warm = parse_int(opt("warmup", "5"))
+    let max_new = parse_int(opt("max_new", "80"))
+    let rw = opt("reward", "strict")
+    let hp = [parse_float(opt("b1", "0.9")), parse_float(opt("b2", "0.95")), parse_float(opt("clip", "1.0"))]
+    let o = CG.options(["grpo", "--temp", opt("temp", "1.0"), "--top-k", "0", "--top-p", "1.0", "--stop", "0",
+                        "--max-new", str(max_new)])
+    let n = len(P)
+    let G = zeros("float32", [n])
+    let Gacc = zeros("float32", [n])
+    let Mo = zeros("float32", [n])
+    let Vo = zeros("float32", [n])
+    let WD = HM.decay_of(cfg, parse_float(opt("wd", "0.0")))
+    let M = A.slots(N, Bq * Gs, cfg.T)
+    let S = CG.sampler(o, N.V)
+    write_file(out + "/samples.txt", "")
+    if train {
+        write_file(out + "/log.txt", "")
+        print(format("grpo: {} params, {} questions x {} replies, lr {}, warmup {}, {} questions in {}", n, Bq, Gs, lr,
+                     warm, nq, dir))
+    }
+    let t_start = clock_ns()
+    let updates = 0
+    let it = 0
+    while it < iters {
+        if minutes > 0.0 & float(clock_ns() - t_start) / 60000000000.0 >= minutes { break }
+        let t0 = clock_ns()
+        let b = Batch { seqs: [], plen: [], adv: [] }
+        let rsum = 0
+        let groups = 0
+        let rlen = 0
+        let nstop = 0
+        let lines = []
+        let prompts = []
+        let qids = []
+        let seeds = []
+        for q in 0..Bq {
+            let qi = (start + it * Bq + q) % nq
+            if qi < 0 { qi = qi + nq }
+            push(qids, qi)
+            push(prompts, row(qs, qi))
+            for g in 0..Gs { push(seeds, seed + (it * Bq + q) * Gs + g) }
+        }
+        let reps = rollouts(N, M, S, prompts, Gs, seeds, max_new, cfg.T)
+        for q in 0..Bq {
+            let qi = qids[q]
+            let prompt = prompts[q]
+            let target = row(tg, qi)
+            let rs = []
+            for g in 0..Gs {
+                let r = reps[q * Gs + g]
+                let v = 0
+                if rw == "parity" {
+                    if len(r.toks) > 0 {
+                        if r.toks[0] % 2 != 0 { v = 1 }
+                    }
+                } else {
+                    v = strict(vocab, r.toks, target)
+                }
+                push(rs, v)
+                rsum = rsum + v
+                rlen = rlen + len(r.toks)
+                let st = 0
+                if r.stopped {
+                    st = 1
+                    nstop = nstop + 1
+                }
+                let ts = []
+                for t in r.toks { push(ts, str(t)) }
+                push(lines, format("{} {} {} {} {} {}\n", it, qi, g, v, st, join(ts, " ")))
+            }
+            let tot = 0
+            for v in rs { tot = tot + v }
+            if tot > 0 & tot < Gs {
+                groups = groups + 1
+                let mean = float(tot) / float(Gs)
+                for g in 0..Gs {
+                    let r = reps[q * Gs + g]
+                    let sq = []
+                    for t in prompt { push(sq, t) }
+                    for t in r.toks { push(sq, t) }
+                    if r.stopped { push(sq, o.stop[0]) }
+                    push(b.seqs, sq)
+                    push(b.plen, len(prompt))
+                    push(b.adv, float(rs[g]) - mean)
+                }
+            }
+        }
+        append_file(out + "/samples.txt", join(lines, ""))
+        let t1 = clock_ns()
+        let nll = 0.0
+        let gnorm = 0.0
+        let lr_t = 0.0
+        if train & len(b.seqs) > 0 {
+            let res = pg_grad(X0, P, G, Gacc, b)
+            nll = res[1] / res[0]
+            updates = updates + 1
+            lr_t = lr * min(1.0, float(updates) / float(max(warm, 1)))
+            gpu_batch_begin()
+            HM.adamw_bc(X0, P, Gacc, Mo, Vo, WD, [lr_t, hp[0], hp[1], 0.00000001, hp[2], float(updates)])
+            gpu_batch_end()
+            gnorm = sqrt(float(X0.NRM[0]))
+        }
+        let t2 = clock_ns()
+        let nr = Bq * Gs
+        let line = format("it {} reward {} groups {} len {} stop {} nll {} gnorm {} lr {} sample_s {} train_s {}", it,
+                          float(rsum) / float(nr), float(groups) / float(Bq), float(rlen) / float(nr),
+                          float(nstop) / float(nr), nll, gnorm, lr_t, float(t1 - t0) / 1000000000.0,
+                          float(t2 - t1) / 1000000000.0)
+        print(line)
+        if train {
+            append_file(out + "/log.txt", line + "\n")
+            if every > 0 {
+                if (it + 1) % every == 0 { save_tensor(out + "/params.npy", P) }
+            }
+        }
+        it = it + 1
+    }
+    if train {
+        save_tensor(out + "/params.npy", P)
+        print(format("done: {} iterations, {} updates, {}s", it, updates, (clock_ns() - t_start) / 1000000000))
+    }
+}
+
+let mode = arg(0, "grpo")
+if mode == "grpo" { grpo(arg(1, ""), arg(2, ""), true) }
+if mode == "sample" { grpo(arg(1, ""), arg(2, ""), false) }
+if mode == "pggrad" {
+    let dir = arg(1, "")
+    let cfg = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let X0 = HM.ctx(cfg)
+    let sq = ragged(dir, "pg_tok")
+    let pl = load_tensor(dir + "/pg_plen.npy", "int64", 1)
+    let ad = load_tensor(dir + "/pg_adv.npy", "float64", 1)
+    let b = Batch { seqs: [], plen: [], adv: [] }
+    for s in 0..rows(sq) {
+        push(b.seqs, row(sq, s))
+        push(b.plen, pl[s])
+        push(b.adv, ad[s])
+    }
+    let G = zeros("float32", [len(P)])
+    let Gacc = zeros("float32", [len(P)])
+    let res = pg_grad(X0, P, G, Gacc, b)
+    save_tensor(dir + "/tern_grad.npy", Gacc)
+    print("tern tokens", int(res[0]), "nll", res[1], "loss", res[2])
+}
+if mode == "rewards" {
+    # check_strict of token sequences DIR/rw_tok (+ _off) against the targets of questions DIR/rw_q (tests)
+    let dir = arg(1, "")
+    let vocab = ragged(dir, "vocab")
+    let tg = ragged(dir, "q_tgt")
+    let rt = ragged(dir, "rw_tok")
+    let rq = load_tensor(dir + "/rw_q.npy", "int64", 1)
+    let out = []
+    for i in 0..rows(rt) { push(out, str(strict(vocab, row(rt, i), row(tg, rq[i])))) }
+    print("rewards", join(out, " "))
+}
