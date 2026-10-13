@@ -72,6 +72,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 input[type=number], input[type=text] { font: inherit; color: var(--ink); background: var(--bg);
        border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; width: 100%; }
 .hint { font-size: 12px; color: var(--muted); margin: 0; }
+.h2row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.btn.small { padding: 3px 10px; font-size: 12px; border-radius: 8px; }
+label .row span.changed { color: var(--accent); font-weight: 600; }
 #evals { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
 .eval { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .eval .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -125,7 +128,9 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
   </div>
   <h2>Benchmarks</h2>
   <div id="evals"><p class="hint">No results yet.</p></div>
-  <h2>Sampling</h2>
+  <div class="h2row"><h2>Sampling</h2>
+    <button class="btn ghost small" id="reset-sampling" type="button" disabled>Reset to defaults</button></div>
+  <p class="hint" id="defaults-note"></p>
   <label><div class="row"><span>Temperature</span><span id="temp-v"></span></div>
     <input type="range" id="temp" min="0" max="2" step="0.05"></label>
   <label><div class="row"><span>Top-k</span><span id="top_k-v"></span></div>
@@ -142,7 +147,7 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
   <label>System text <textarea id="system" rows="3" placeholder="Optional text before the conversation"></textarea></label>
   <p class="hint" id="about"></p>
   <button class="btn ghost" id="clear" type="button">Clear conversation</button>
-  <button class="btn ghost" id="reset" type="button">Reset settings</button>
+  <button class="btn ghost" id="reset" type="button">Reset all settings</button>
 </aside>
 
 <script>
@@ -165,20 +170,33 @@ function setMode(m) {
 }
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { if (!controller) setMode(b.dataset.mode); });
 
+// Settings are kept as the changes from the model's defaults, so a model with other defaults gets its own.
 function loadSettings() {
   const s = store.get("settings", {});
   for (const k of SLIDERS) { $(k).value = s[k] ?? defaults[k]; showValue(k); }
   $("seed").value = s.seed ?? "";
   $("system").value = s.system ?? "";
+  const d = SLIDERS.map(k => `${LABELS[k]} ${defaults[k]}`).join(", ");
+  $("defaults-note").textContent = `Defaults${info && info.id ? " for " + info.id : ""}: ${d}.`;
 }
 function saveSettings() {
   const s = { seed: $("seed").value, system: $("system").value };
-  for (const k of SLIDERS) s[k] = Number($(k).value);
+  for (const k of SLIDERS) if (Number($(k).value) !== Number(defaults[k])) s[k] = Number($(k).value);
   store.set("settings", s);
 }
-function showValue(k) { $(k + "-v").textContent = $(k).value; }
+const LABELS = { temp: "temperature", top_k: "top-k", top_p: "top-p", penalty: "penalty", max_new: "max tokens" };
+function showValue(k) {
+  const v = $(k + "-v"), changed = Number($(k).value) !== Number(defaults[k]);
+  v.textContent = $(k).value + (changed ? ` (default ${defaults[k]})` : "");
+  v.classList.toggle("changed", changed);
+  $("reset-sampling").disabled = !SLIDERS.some(j => Number($(j).value) !== Number(defaults[j])) && $("seed").value === "";
+}
 for (const k of SLIDERS) $(k).oninput = () => { showValue(k); saveSettings(); };
-$("seed").oninput = saveSettings; $("system").oninput = saveSettings;
+$("seed").oninput = () => { saveSettings(); showValue(SLIDERS[0]); }; $("system").oninput = saveSettings;
+$("reset-sampling").onclick = () => {
+  const s = store.get("settings", {});
+  store.set("settings", { system: s.system ?? "" }); loadSettings();
+};
 $("reset").onclick = () => { store.set("settings", {}); loadSettings(); };
 $("clear").onclick = () => { if (controller) controller.abort(); messages = []; store.set("messages", messages); render(); };
 $("toggle-settings").onclick = () => $("settings").classList.toggle("open");
@@ -381,7 +399,7 @@ async function loadModel(name) {
     return false;
   } finally { $("model-select").disabled = false; }
 }
-$("model-select").onchange = (e) => { if (!controller) loadModel(e.target.value); };
+$("model-select").onchange = async (e) => { if (!controller && await loadModel(e.target.value)) loadSettings(); };
 
 (async () => {
   const want = store.get("model", null);

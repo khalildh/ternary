@@ -32,11 +32,23 @@ from .sampling import Params
 
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64}
+DEFAULTS_FILE = "chat_defaults.json"   # in a run directory: that model's own default settings (over DEFAULTS)
 
 
-def params_of(d, vocab):
+def model_defaults(path):
+    """DEFAULTS, with the settings of RUN/chat_defaults.json for a model in (or at) run directory RUN."""
+    p = Path(path) if path else None
+    f = (p if p.is_dir() else p.parent) / DEFAULTS_FILE if p else None
+    try:
+        own = json.loads(f.read_text()) if f else {}
+    except (OSError, ValueError):
+        own = {}
+    return {**DEFAULTS, **{k: v for k, v in own.items() if k in DEFAULTS}}
+
+
+def params_of(d, vocab, defaults=DEFAULTS):
     """Settings from a request, clamped to sane ranges; a missing seed is drawn here so the reply can be repeated."""
-    g = {**DEFAULTS, **{k: v for k, v in (d or {}).items() if v is not None}}
+    g = {**defaults, **{k: v for k, v in (d or {}).items() if v is not None}}
     seed = g.get("seed")
     return Params(max_new=max(1, min(int(g["max_new"]), 4096)), temp=max(0.0, float(g["temp"])),
                   top_k=max(0, min(int(g["top_k"]), vocab)), top_p=min(1.0, max(0.01, float(g["top_p"]))),
@@ -73,13 +85,13 @@ class Chat:
     def info(self, name=None):
         name = name or self.default
         b = self.get(name)
-        return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": DEFAULTS, "id": name,
-                "models": list(self.openers), "evals": evals.latest(b.info["path"], self.bench_files)
-                if b.info.get("path") else []}
+        path = b.info.get("path")
+        return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": model_defaults(path), "id": name,
+                "models": list(self.openers), "evals": evals.latest(path, self.bench_files) if path else []}
 
     def events(self, req):
         backend = self.get(req.get("model"))
-        p = params_of(req.get("params"), backend.info["vocab"])
+        p = params_of(req.get("params"), backend.info["vocab"], model_defaults(backend.info.get("path")))
         max_len = backend.info["max_len"]
         p.max_new = min(p.max_new, max_len - 1)
         ids, stops, strip = build_prompt(self.tok, req.get("messages", []), req.get("mode", "chat"),
