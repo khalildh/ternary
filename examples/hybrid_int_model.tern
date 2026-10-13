@@ -908,8 +908,7 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
         launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], X.QKV[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH, 0,
                X.isq)
         launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T)
-        launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.Z64, X.QKV[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, 0,
-               cw)
+        launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, X.QKV[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw)
         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, N, ld)

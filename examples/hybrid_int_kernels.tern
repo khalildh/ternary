@@ -35,16 +35,31 @@ gpu fn lowbias32(v: uint32) -> uint32 {
     return bit_xor(x, bit_shr(x, 16))
 }
 
-# floor(sqrt(a)): integer Newton from above (a float estimate raised by more than its error)
+# floor(a / b) for a >= 0, b >= 0 (0 for b = 0, as quot): two float estimates, then exact (no 64-bit division)
+gpu fn udiv(a: int64, b: int64) -> int64 {
+    if b == 0 { return 0 }
+    let q = int64(float32(a) / float32(b))
+    let r = a - q * b
+    q = q + int64(float32(r) / float32(b))
+    r = a - q * b
+    while r < 0 {
+        q = q - 1
+        r = r + b
+    }
+    while r >= b {
+        q = q + 1
+        r = r - b
+    }
+    return q
+}
+
+# floor(sqrt(a)) for 0 <= a < 2^62: a float estimate, one Newton step, then exact
 gpu fn isqrt64(a: int64) -> int64 {
     if a <= 0 { return 0 }
-    let f = sqrt(float32(a))
-    let x = int64(f + f * 0.0009765625) + 2
-    while true {
-        let y = bit_shr(x + quot(a, x), 1)
-        if y >= x { return x }
-        x = y
-    }
+    let x = int64(sqrt(float32(a))) + 1
+    x = bit_shr(x + udiv(a, x), 1)
+    while x * x > a { x = x - 1 }
+    while (x + 1) * (x + 1) <= a { x = x + 1 }
     return x
 }
 
@@ -134,10 +149,10 @@ gpu kernel norm_fwd(X: buf[int32], g: buf[int64], Q: buf[float16], A: buf[int64]
         i = i + 32
     }
     ss = simd_sum(ss)
-    let ms = quot(ss, int64(n)) + bit_shr(int64(42950), 2 * s)
+    let ms = udiv(ss, int64(n)) + bit_shr(int64(42950), 2 * s)
     let rms = bit_shl(isqrt64(bit_shl(ms, 14)), s)
-    if lane == 0 { A[row] = select(m != 0, quot(bit_shl(m, 31), 127 * rms), 0) }
-    let R = select(m != 0, quot(bit_shl(int64(127), 32), m), 0)
+    if lane == 0 { A[row] = select(m != 0, udiv(bit_shl(m, 31), 127 * rms), 0) }
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
     i = lane
     while i < n {
         let v = clamp(rshr(int64(X[o + uint64(i)]) * g[i], 16), -2147483648, 2147483647)
@@ -292,7 +307,7 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], SKV: buf
             let o = base + uint64(part * D)
             let S1 = int64(0)
             for j in uint32(0)..DH { S1 = S1 + abs(int64(QKV[o + uint64(j)])) }
-            let sc = quot(2 * S1 + int64(DH), 2 * int64(DH))
+            let sc = udiv(2 * S1 + int64(DH), 2 * int64(DH))
             SKV[2 * i + part - 1] = sc
             for j in uint32(0)..DH {
                 let z = int64(QKV[o + uint64(j)])
@@ -459,12 +474,12 @@ gpu kernel attn_s(X: buf[int32], QKV: buf[int32], SKV: buf[int64], S: buf[int64]
     add_cnt(SAT, 0, ns)
 }
 
-# mode 0: O[n, h DH + d] = satc(rshr(sum_{j <= i} (P_ij s_j) t_jd, 11)) (t, s of v^; counted in SAT[1]); mode 1: dQ =
-# satc(rshr(sum_{j <= i} (dS'_ij s_j) t_jd, 12)) into DQKV's q part (t, s of k^). A threadgroup: 32 rows i x cw
-# columns d of one head, simdgroup g the rows 8 g .. 8 g + 7; j in slices of 32. Each simdgroup splits its 8 x 32 slice
-# of P s or dS' s into the 11-bit pieces its largest magnitude needs, one at a time through its own threadgroup memory.
-gpu kernel attn_v(P: buf[int32], DS: buf[int64], QKV: buf[int32], SKV: buf[int64], O: buf[int32],
-                  SAT: buf[atomic_uint32], T: uint32, H: uint32, DH: uint32, mode: uint32, cw: uint32) group 128 {
+# O[n, h DH + d] = satc(rshr(sum_{j <= i} (P_ij s_j) t_jd, 11)) (t, s of v^; counted in SAT[1]). A threadgroup: 32
+# rows i x cw columns d of one head, simdgroup g the rows 8 g .. 8 g + 7; j in slices of 32. Each simdgroup splits its
+# 8 x 32 slice of P s into the 11-bit pieces its largest magnitude needs, one at a time through its own threadgroup
+# memory.
+gpu kernel attn_v(P: buf[int32], QKV: buf[int32], SKV: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], T: uint32,
+                  H: uint32, DH: uint32, cw: uint32) group 128 {
     let Ap = shared("float16", 1280)                   # per simdgroup: 8 (i) x 40 (j)
     let Bt = shared("float16", 2304)                   # 32 (j) x 72 (d)
     let cs = mats("float32", 8)
@@ -484,9 +499,8 @@ gpu kernel attn_v(P: buf[int32], DS: buf[int64], QKV: buf[int32], SKV: buf[int64
     let nb = floordiv(cw + 7, 8)
     let rowb = b * T
     let bTT = bh * T * T
-    let part = select(mode == 0, uint32(2), uint32(1))
-    let bb = rowb * 3 * D + part * D + h * DH + d0
-    let sko = 2 * h + select(mode == 0, uint32(1), uint32(0))
+    let bb = rowb * 3 * D + 2 * D + h * DH + d0
+    let sko = 2 * h + 1
     let rs = i0 + 8 * sg                               # this simdgroup's first row
     let pb = sg * 320
     let khi = min(T, i0 + 32)
@@ -509,7 +523,7 @@ gpu kernel attn_v(P: buf[int32], DS: buf[int64], QKV: buf[int32], SKV: buf[int64
             let r = rs + q
             let v = int64(0)
             if r < T & j <= r {
-                if mode == 0 { v = int64(P[bTT + r * T + j]) * sj } else { v = DS[bTT + r * T + j] * sj }
+                v = int64(P[bTT + r * T + j]) * sj
             }
             av[q] = v
             m = max(m, mag(v))
@@ -547,14 +561,14 @@ gpu kernel attn_v(P: buf[int32], DS: buf[int64], QKV: buf[int32], SKV: buf[int64
         for e in uint32(0)..2 {
             let c = 8 * jb + mat_col() + e
             if jb < nb & c < cw & d0 + c < DH & r < T {
-                let y = rshr(acc[2 * jb + e], select(mode == 0, int64(11), int64(12)))
+                let y = rshr(acc[2 * jb + e], 11)
                 ns = ns + clampn(y, 2147483647)
                 let yc = int32(clamp(y, -2147483647, 2147483647))
-                if mode == 0 { O[(rowb + r) * D + h * DH + d0 + c] = yc } else { O[(rowb + r) * 3 * D + h * DH + d0 + c] = yc }
+                O[(rowb + r) * D + h * DH + d0 + c] = yc
             }
         }
     }
-    add_cnt(SAT, select(mode == 0, uint32(1), uint32(0)), ns)
+    add_cnt(SAT, 1, ns)
 }
 
 # The sums over keys / queries of the attention backward and P v^, on the ALUs (int64, exact): out(r, d) = sum_k A(r, k)
@@ -714,8 +728,8 @@ gpu kernel quant(O: buf[int32], Q: buf[float16], A: buf[int64], n: uint32, rows:
         i = i + 32
     }
     m = simd_max(m)
-    if lane_id() == 0 { A[row] = quot(bit_shl(m, 8), 127) }
-    let R = select(m != 0, quot(bit_shl(int64(127), 32), m), 0)
+    if lane_id() == 0 { A[row] = udiv(bit_shl(m, 8), 127) }
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
     i = lane_id()
     while i < n {
         let v = int64(O[o + uint64(i)])
@@ -742,14 +756,14 @@ gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], 
             m = max(m, abs(p))
             ss = ss + p * p
         }
-        let R = select(m != 0, quot(bit_shl(int64(127), 32), m), 0)
+        let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
         for j in uint32(0)..F {
             let p = int64(PC[o + uint64(j)])
             let a = bit_shr(abs(p) * R + bit_shl(int64(1), 31), 32)
             C8[o + uint64(j)] = int8(select(p < 0, 0 - a, a))
         }
         let nn = isqrt64(ss + 4295)
-        let ac = quot(bit_shl(m, 32), 127 * nn)
+        let ac = udiv(bit_shl(m, 32), 127 * nn)
         NC[uint64(2 * n + h)] = nn
         AC[uint64(2 * n + h)] = ac
         acs[h] = ac
@@ -977,7 +991,7 @@ gpu kernel dw_conv(PART: buf[int32], KM: buf[int64], GF: buf[int32], rows: uint3
 
 # RMSNorm backward (tern/intref_bwd.py inorm_bwd; tern/gpu/iops.tern norm_bwd), one simdgroup per row: dx =
 # satc(.) [+ dres, satc] into DX; the gain gradient's per-row terms rshr(dy xh, 16) into CT (rows x n)
-gpu fn rdivs(a: int64, b: int64) -> int64 { return sgn(a) * quot(abs(a) + bit_shr(b, 1), b) }
+gpu fn rdivs(a: int64, b: int64) -> int64 { return sgn(a) * udiv(abs(a) + bit_shr(b, 1), b) }
 
 gpu kernel norm_bwd(X: buf[int32], g: buf[int64], DY: buf[int32], DRES: buf[int32], DX: buf[int32], CT: buf[int64],
                     n: uint32, rows: uint32, res: uint32, SAT: buf[atomic_uint32]) group 256 {
@@ -1001,31 +1015,37 @@ gpu kernel norm_bwd(X: buf[int32], g: buf[int64], DY: buf[int32], DRES: buf[int3
         i = i + 32
     }
     ss = simd_sum(ss)
-    let ms = quot(ss, int64(n)) + bit_shr(int64(42950), 2 * s)
+    let ms = udiv(ss, int64(n)) + bit_shr(int64(42950), 2 * s)
     let r = isqrt64(bit_shl(ms, 14))
-    let R = quot(bit_shl(int64(1), 62), r)
+    let R = udiv(bit_shl(int64(1), 62), r)
     let tt = max(bitlen(uint64(R)) - 39, 0)
     let Rt = bit_shr(R, tt)
+    let xl = local("int64", 16)                      # this lane's x^ and g dy (n <= 512)
+    let gl = local("int64", 16)
     let mg = int64(0)
+    let q: uint32 = 0
     i = lane
     while i < n {
         let p = o + uint64(i)
+        let dy = int64(DY[p])
         let xh = rshr(rshr(int64(X[p]), s) * Rt, 39 - tt)
-        let gd = rshr(g[i] * int64(DY[p]), 16)
+        let gd = rshr(g[i] * dy, 16)
+        xl[q] = xh
+        gl[q] = gd
         mg = max(mg, abs(gd))
-        CT[p] = rshr(int64(DY[p]) * xh, 16)
+        CT[p] = rshr(dy * xh, 16)
         i = i + 32
+        q = q + 1
     }
     mg = simd_max(mg)
     let k = max(bitlen(uint64(mg)) - 24, 0)
     let c = int64(0)
+    q = 0
     i = lane
     while i < n {
-        let p = o + uint64(i)
-        let xh = rshr(rshr(int64(X[p]), s) * Rt, 39 - tt)
-        let gd = rshr(g[i] * int64(DY[p]), 16)
-        c = c + xh * rshr(gd, k)
+        c = c + xl[q] * rshr(gl[q], k)
         i = i + 32
+        q = q + 1
     }
     c = simd_sum(c)
     let mu = int64(0)
@@ -1035,25 +1055,23 @@ gpu kernel norm_bwd(X: buf[int32], g: buf[int64], DY: buf[int32], DRES: buf[int3
         mu = int64(uint64(rdivs(c, int64(n))) * bit_shl(uint64(1), k - 16))
     }
     let mu2 = int64(0)
+    q = 0
     i = lane
     while i < n {
-        let p = o + uint64(i)
-        let xh = rshr(rshr(int64(X[p]), s) * Rt, 39 - tt)
-        let gd = rshr(g[i] * int64(DY[p]), 16)
-        mu2 = max(mu2, abs(gd - rshr(xh * mu, 16)))
+        mu2 = max(mu2, abs(gl[q] - rshr(xl[q] * mu, 16)))
         i = i + 32
+        q = q + 1
     }
     mu2 = simd_max(mu2)
     let t2 = max(bitlen(uint64(mu2)) + bitlen(uint64(R)) - 62, 0)
     let Rs = bit_shr(R, t2)
     let sh = 39 + s - t2
     let ns: uint32 = 0
+    q = 0
     i = lane
     while i < n {
         let p = o + uint64(i)
-        let xh = rshr(rshr(int64(X[p]), s) * Rt, 39 - tt)
-        let gd = rshr(g[i] * int64(DY[p]), 16)
-        let v = rshr((gd - rshr(xh * mu, 16)) * Rs, sh)
+        let v = rshr((gl[q] - rshr(xl[q] * mu, 16)) * Rs, sh)
         ns = ns + clampn(v, 2147483647)
         v = clamp(v, -2147483647, 2147483647)
         if res == 1 {
@@ -1063,6 +1081,7 @@ gpu kernel norm_bwd(X: buf[int32], g: buf[int64], DY: buf[int32], DRES: buf[int3
         }
         DX[p] = int32(v)
         i = i + 32
+        q = q + 1
     }
     add_cnt(SAT, 0, ns)
 }
@@ -1178,7 +1197,7 @@ gpu kernel l2bwd(DP: buf[int32], PC: buf[int32], NC: buf[int64], N: uint32, F: u
         let n = floordiv(g, 2)
         let h = floormod(g, 2)
         let o = n * 2 * F + h * F
-        let Rn = quot(bit_shl(int64(1), 62), NC[g])
+        let Rn = udiv(bit_shl(int64(1), 62), NC[g])
         let gmax = int64(0)
         for a in uint32(0)..F { gmax = max(gmax, abs(int64(DP[o + a]))) }
         let kk = max(bitlen(uint64(gmax)) - 24, 0)
