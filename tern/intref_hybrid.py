@@ -46,11 +46,12 @@ Backward (sum loss; every activation gradient Q24 int32, satc):
     dX through a weight (dY (N, out) Q24, W8, e):   w = dY e (exact, < 2^60), per row k = max(0, bitlen(max|w|)
         - 30), w' = rshr(w, k), q8 = SR-int8 of w' against m' = max|w'| (intref_bwd.iqerr8), acc = q8 @ W8,
         c = ((m' << 8) + 63) // 127 (for the cube: (m' SQD + 127 2^5) // (127 2^6)), dX = satc(rshr(acc c, 40 - k))
-    dW (the rule's gradient: sum loss wrt the real weight, Q20 int32):   u = dY a (exact), k = max(0,
-        bitlen(max|u|) - 22) over the whole call, u' = rshr(u, k), q8 = SR-int8 against M = max|u'| (one scale
-        per call), G = q8^T @ X8 (exact; X8 = h q / o8 / xy16), M' = M (cube: rshr(M SQD, 14)),
-        z = G M', s = k + 20 - A - 24 (A = 24 for h / o8, 40 for xy16), Gf = satc(rdivs(shift(z, s), 127))
-        with shift(z, s) = clamp(z, +-2^50) << s for s >= 0, rshr(z, -s) otherwise
+    dW (the rule's gradient: sum loss wrt the real weight, Q20 int32):   u = dY a (exact); per output channel r
+        (column of u): k_r = max(0, bitlen(max_t |u_tr|) - 22), u' = rshr(u, k_r), q8 = SR-int8 against M_r =
+        max_t |u'_tr| (one scale per channel), G = q8^T @ X8 (exact; X8 = h q / o8 / xy16), M'_r = M_r (cube:
+        rshr(M_r SQD, 14)), z = G M'_r, s_r = k_r + 20 - A - 24 (A = 24 for h / o8, 40 for xy16),
+        Gf = satc(rdivs(shift(z, s_r), 127)) with shift(z, s) = clamp(z, +-2^50) << s for s >= 0, rshr(z, -s)
+        otherwise
     head: dh_f = dX(dlogits, E), dE_head = dW(dlogits, hf)
     norms: intref_bwd.inorm_bwd (dx Q24, gain gradient Q24 int64 -> satc)
     cube: dXY = dX(dx, C) with sqrt(D) [Q24], dC = dW(dx, xy16)
@@ -389,22 +390,25 @@ SAT_G = {"n": 0}
 
 
 def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
-    """The rule's gradient (Q20 int32) of a weight from dY (N, out) Q24 and its input X8 (N, in) with units a."""
+    """The rule's gradient (Q20 int32) of a weight from dY (N, out) Q24 and its input X8 (N, in) with units a: the
+    errors u = dY a quantized to int8 with one scale per output channel (column r of u, row r of the gradient)."""
     u = np.asarray(dY, I64) * np.asarray(a, I64)[:, None]
     T, n = u.shape
-    M0 = int(np.abs(u).max()) if u.size else 0
-    k = max(0, int(bitlen(M0)) - W_BITS)
-    u = rshr(u, k)
-    M = max(int(np.abs(u).max()) if u.size else 0, 1)
+    k = np.maximum(bitlen(np.abs(u).max(axis=0)) - W_BITS, 0)
+    u = rshr(u, k[None, :])
+    M = np.maximum(np.abs(u).max(axis=0), 1)
     v = np.abs(u) * 127
-    q0 = v // M
-    rem = v - q0 * M
+    q0 = v // M[None, :]
+    rem = v - q0 * M[None, :]
     r = B.rnd32(np.arange(T * n).reshape(T, n), B.prng_key(seed, ctr))
-    q = np.sign(u) * (q0 + (r * M < (rem << 32)))
+    q = np.sign(u) * (q0 + (r * M[None, :] < (rem << 32)))
     G = mm(q.T, X8)
     Mc = rshr(M * cube_sqd, 14) if cube_sqd else M
-    z = G * Mc
-    out = B.rdivs(shift(z, k + F_GW - A - 24), 127)
+    z = G * Mc[:, None]
+    sh = k + F_GW - A - 24
+    z = np.where(sh[:, None] >= 0, np.clip(z, -(1 << 50), 1 << 50) << np.maximum(sh, 0)[:, None],
+                 rshr(z, np.maximum(-sh, 0)[:, None]))
+    out = B.rdivs(z, 127)
     SAT_G["n"] += int(np.count_nonzero(np.abs(out) > I32MAX))
     return np.clip(out, -I32MAX, I32MAX)
 

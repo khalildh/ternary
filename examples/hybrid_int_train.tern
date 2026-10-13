@@ -225,8 +225,10 @@ fn train(run) {
     let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
     let train_ns = 0
     let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
+    let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
     if have {
-        let rdir = run + "/resume_" + pad5(load_tensor(run + "/resume.npy", "int64", 1)[0])
+        last_resume = load_tensor(run + "/resume.npy", "int64", 1)[0]
+        let rdir = run + "/resume_" + pad5(last_resume)
         P = load_state(c, rdir, seed)
         let st = load_tensor(rdir + "/state.npy", "int64", 1)
         step0 = st[0]
@@ -286,11 +288,10 @@ fn train(run) {
         save_state(c, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
         save_tensor(r + "/state.npy", tensor([s, rng, train_ns], "int64"))
-        let old = -1
-        if file_exists(run + "/resume.npy") { old = load_tensor(run + "/resume.npy", "int64", 1)[0] }
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
-        if old >= 0 & old != s { remove_state(c, run + "/resume_" + pad5(old)) }
+        if last_resume >= 0 & last_resume != s { remove_state(c, run + "/resume_" + pad5(last_resume)) }
+        last_resume = s
     }
 
     let s = step0 + 1

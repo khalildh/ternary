@@ -240,7 +240,7 @@ type Ctx = {
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
                A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
                MM: tensor[int64, 1], KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
-               CP: tensor[int64, 1], SAT: tensor[int32, 1] }
+               CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1] }
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
@@ -259,7 +259,8 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
                        A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
                        MM: zeros("int64", [0]), KM: zeros("int64", [0]), PART: zeros("int32", [0]),
-                       CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), SAT: zeros("int32", [0]) }
+                       CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
+                       SAT: zeros("int32", [0]) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
@@ -272,9 +273,10 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     part = max(part, 2 * N * c.D)                     # the cube's two limb partials
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
                    O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
-                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]), KM: zeros("int64", [3]),
+                   Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]),
+                   KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
-                   SAT: zeros("int32", [3]) }
+                   UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -540,23 +542,23 @@ fn lin_dx(dY: tensor[int32, 2], M: Mat, dX: tensor[int32, 2], seed, ctr, sqd) {
 }
 
 # the rule's gradient (Q20) of a weight from dY (N, out) and its input X8 (N, in) with units a (Q_A): u = dY a,
-# u' = rshr(u, k) (22 bits), int8 SR against M = max |u'| (one scale per call), G = q^T X8 (exact),
-# Gf = satc(rdivs(shift(G M', k + 20 - A - 24), 127)) with M' = M (cube: rshr(M sqd, 14))
+# per output channel r (column of u): u' = rshr(u, k_r) (22 bits), int8 SR against M_r = max_t |u'_tr|, G = q^T X8
+# (exact), Gf = satc(rdivs(shift(G M'_r, k_r + 20 - A - 24), 127)) with M'_r = M_r (cube: rshr(M_r sqd, 14))
 fn lin_dw(dY: tensor[int32, 2], a: tensor[int64, 1], X8, A, M: Mat, seed, ctr, sqd) {
     let u = cast(dY, "int64") * col(a)
-    let k = max(0, ibitlen(tmax(tmax(abs(u)))) - 22)
+    let k = max(bitlen(tmax(abs(transpose(u)))) - 22, 0)
     let u2 = rshr(u, k)
-    let Mx = max(tmax(tmax(abs(u2))), 1)
+    let Mx = max(tmax(abs(transpose(u2))), 1)
     let q0 = floordiv(abs(u2) * 127, Mx)
     let r = rand32([shape(u)[0], shape(u)[1]], seed, ctr)
     let q = cast(sign(u2) * where(lt(r * Mx, shl(abs(u2) * 127 - q0 * Mx, 32)), q0 + 1, q0), "int8")
     let G = transpose(q) @ X8
     let Mc = Mx
-    if sqd > 0 { Mc = fdiv(Mx * sqd + 8192, 16384) }
-    let s = k + 20 - A - 24
-    let z = G * Mc
-    if s >= 0 { z = shl(clamp(z, -1125899906842624, 1125899906842624), s) } else { z = rshr(z, -s) }
-    assign(M.G, cast(clampc(rdiv127(z), HI32, 2), "int32"))
+    if sqd > 0 { Mc = floordiv(Mx * sqd + 8192, 16384) }
+    let s = col(k + (20 - A - 24))
+    let z = G * col(Mc)
+    let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
+    assign(M.G, cast(clampc(rdiv127(zs), HI32, 2), "int32"))
 }
 
 # RMSNorm backward (tern/intref_bwd.py inorm_bwd, examples/int_tensor.tern norm_bwd): dx (Q24) into dx, plus
@@ -860,8 +862,8 @@ fn gdx(X: Ctx, dY: tensor[int32, 2], M: Mat, dX: tensor[int32, 2], key, sqd) {
          [X.N, n, out, out, 0, 2, 0, 0, 0, 0, 1, cdiv(out, 32), 0, out, 1, 0, n, 1, 0, n, 1, 0])
 }
 
-# the rule's gradient of a weight (umax_rows, umax_all, uquant, imm mode 0, dw_conv) from dY (N x out) and the
-# input X8 (N x in8, units a in Q_A) into M.G (out x cols); X8 limbs (in8 != cols): in8 = 2 kp columns
+# the rule's gradient of a weight (ucol_part, ucol, uquant, imm mode 0, dw_conv) from dY (N x out) and the input X8
+# (N x in8, units a in Q_A) into M.G (out x cols); X8 limbs (in8 != cols): in8 = 2 kp columns
 fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A, M: Mat, key, sqd) {
     let out = shape(M.G)[0]
     let cols = shape(M.G)[1]
@@ -870,8 +872,9 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A
     if in8 != cols { kp = fdiv(in8, 2) }
     let G = X.G
     let N = X.N
-    launch(K.umax_rows, cdiv(N * 32, 256), dY, a, G.MM, out, N)
-    launch(K.umax_all, 1, G.MM, G.KM, N, sqd)
+    let ch = cdiv(N, 32)
+    launch(K.ucol_part, [cdiv(out, 64), cdiv(ch, 4)], dY, a, G.UM, out, N, ch)
+    launch(K.ucol, cdiv(out, 64), G.UM, G.KM, out, ch, sqd)
     launch(K.uquant, cdiv(N * out, 256), dY, a, G.KM, G.Q8, out, N, key)
     let sp = split_of(out, in8, N)
     gemm(X, Op { A: G.Q8, B: flat8(X8), C: G.PART, R: zeros("int32", [1]), RA: zeros("int64", [1]), CE: zeros("int64", [1]),

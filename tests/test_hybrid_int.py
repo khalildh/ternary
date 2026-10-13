@@ -1,0 +1,156 @@
+"""The integer-only (float-free) hybrid trainer (examples/hybrid_int_train.tern, hybrid_int_model.tern,
+hybrid_int_kernels.tern; docs/integer_hybrid.md) against its spec tern/intref_hybrid.py: over several training steps
+on small shapes the reference, the interpreter (tensor code, and the simulation of the gpu kernels with its race and
+matrix-unit exactness checks), the compiled program on the CPU and on the GPU (Metal) print the same per-step lines
+(loss, saturation counts, clipping factor) and end with the same parameters and rule states (int16 masters, row
+scales, momentum, normalizers), bit for bit; one step at the full d192 shape; a run stopped at a checkpoint and
+resumed ends bit for bit like one that was not stopped."""
+
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import intref_hybrid as IH
+from tern.compiler import build
+
+ROOT = Path(__file__).resolve().parent.parent
+PROG = ROOT / "examples" / "hybrid_int_train.tern"
+on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+SMALL = [70, 32, 2, 2, 6, 1, 2, 20]   # V D NL H F KVQ B T
+
+
+def make_dir(d, cfg=SMALL, batches=3, seed=0):
+    """cfg.npy, random float parameters in the float trainer's flat layout (examples/hybrid_model.tern), random
+    batches tok.npy / tgt.npy."""
+    d.mkdir(parents=True, exist_ok=True)
+    V, D, NL, H, F, _, B, T = cfg
+    rng = np.random.default_rng(seed)
+    parts = [rng.normal(0, 0.05, V * D)]
+    for _ in range(NL):
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.05, 3 * D * D), rng.normal(0, 0.02, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D), rng.normal(0, 0.02, F * F * D)]
+    parts.append(1 + rng.normal(0, 0.1, D))
+    np.save(d / "cfg.npy", np.array(cfg, dtype=np.int64))
+    np.save(d / "params.npy", np.concatenate(parts).astype(np.float32))
+    w = rng.integers(0, V, size=(batches, B * T + 1))
+    np.save(d / "tok.npy", w[:, :-1].astype(np.int64))
+    np.save(d / "tgt.npy", w[:, 1:].astype(np.int64))
+    return d
+
+
+def reference(d, steps, total, warmup):
+    """The reference's step lines and final state (tern/intref_hybrid.py)."""
+    cfg = IH.Cfg.load(d)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        i = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+def check_state(ref, out):
+    for k, v in ref.items():
+        got = np.load(out / (k + ".npy")).astype(np.int64).reshape(-1)
+        assert np.array_equal(got, np.asarray(v, dtype=np.int64).reshape(-1)), k
+
+
+def run(cmd, env=None, t=600):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=t, cwd=ROOT, env=dict(os.environ, **(env or {})))
+    assert r.returncode == 0, r.stderr[-3000:]
+    return r.stdout
+
+
+def lines_of(out):
+    return [ln for ln in out.splitlines() if ln.startswith("step ")]
+
+
+@pytest.fixture(scope="module")
+def exe(tmp_path_factory):
+    if not on_metal:
+        pytest.skip("needs clang and Metal on Apple Silicon")
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_train"
+    build(PROG.read_text(), p, PROG)
+    return p
+
+
+def test_interpreter_matches_reference(tmp_path):
+    """The tensor code (TERN_DEVICE=cpu) in the interpreter: 3 steps of a 10-step schedule (warmup 2, so clipping
+    and the cosine both act)."""
+    d = make_dir(tmp_path / "m")
+    lines, state = reference(d, 3, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": "cpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_interpreter_gpu_kernels_match_reference(tmp_path):
+    """The gpu kernels in the interpreter's simulation (TERN_DEVICE=gpu: it stops on any race, divergent barrier or
+    matrix sum that could leave the exact range)."""
+    d = make_dir(tmp_path / "m", seed=1)
+    lines, state = reference(d, 2, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu", "auto"])
+def test_compiled_matches_reference(tmp_path, exe, device):
+    """Compiled: the tensor code on the CPU, the gpu kernels on Metal (one GPU batch per step), and `auto`."""
+    d = make_dir(tmp_path / "m", seed=2)
+    lines, state = reference(d, 3, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+def test_full_size_step(tmp_path, exe):
+    """One step at the trained shape (vocab 8192, dim 192, 4 layers, F 40, 8 x 256 tokens) on the GPU: the formats'
+    bounds at full size (the head's 8192-term sums, the cube's 1600-term pair code, the K splits of the dW products)."""
+    d = make_dir(tmp_path / "m", cfg=[8192, 192, 4, 4, 40, 1, 8, 256], batches=1, seed=3)
+    lines, state = reference(d, 1, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "1", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+def test_checkpoint_resume(tmp_path, exe):
+    """train mode on a synthetic token stream: a run stopped at a checkpoint and resumed writes the same checkpoints,
+    log lines and final state, bit for bit, as one that was not stopped."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=1280", "ckpt_every=8",
+            "eval_tokens=128", f"data={data}"]
+    a, b = tmp_path / "a", tmp_path / "b"
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "train"]
+    run(cmd + [str(a)] + opts, env)
+    run(cmd + [str(b)] + opts + ["stop=12"], env)
+    assert (b / "resume.npy").exists() and not (b / "step_00020").exists()
+    out = run(cmd + [str(b)] + opts, env)
+    assert "resumed" in out
+    for step in ("step_00016", "step_00020"):
+        fa = sorted(p.name for p in (a / step).iterdir())
+        assert fa == sorted(p.name for p in (b / step).iterdir()) and len(fa) == 6 * 9 + 5 * 5
+        for f in fa:
+            assert (a / step / f).read_bytes() == (b / step / f).read_bytes(), (step, f)
+    strip = lambda ls: [" ".join(ln.split()[:4]) for ln in ls]       # (the times differ)
+    va = (a / "log.txt").read_text().splitlines()
+    vb = [ln for ln in (b / "log.txt").read_text().splitlines() if not ln.startswith("val 12 ")]
+    assert strip(va) == strip(vb)
+    assert len(list(b.glob("resume_*"))) == 1                     # older resume states are removed

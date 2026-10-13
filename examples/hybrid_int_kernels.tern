@@ -588,73 +588,52 @@ gpu kernel qrow(DY: buf[int32], e: buf[int64], Q: buf[int8], RC: buf[int64], RK:
     }
 }
 
-# dW's quantizer, pass 1: per row t of u = dY a_t, its max and min into MM[2 t], MM[2 t + 1] (one simdgroup per row)
-gpu kernel umax_rows(DY: buf[int32], a: buf[int64], MM: buf[int64], n: uint32, rows: uint32) group 256 {
-    let row = floordiv(global_id(), 32)
-    if row >= rows { return }
-    let o = uint64(row) * uint64(n)
-    let at = a[row]
+# dW's quantizer (one scale per output channel = column c of u = dY a_t), pass 1: the max and min of u over chunks of
+# 32 rows into UM[2 (z out + c)], UM[2 (z out + c) + 1] (thread (column, chunk))
+gpu kernel ucol_part(DY: buf[int32], a: buf[int64], UM: buf[int64], out: uint32, rows: uint32, chunks: uint32)
+        group [64, 4] {
+    let c = global_id(0)
+    let z = global_id(1)
+    if c >= out | z >= chunks { return }
     let umax = int64(-4611686018427387904)
     let umin = int64(4611686018427387904)
-    let i = lane_id()
-    while i < n {
-        let u = int64(DY[o + uint64(i)]) * at
+    for t in z * 32..min(rows, z * 32 + 32) {
+        let u = int64(DY[t * out + c]) * a[t]
         umax = max(umax, u)
         umin = min(umin, u)
-        i = i + 32
     }
-    umax = simd_max(umax)
-    umin = simd_min(umin)
-    if lane_id() == 0 {
-        MM[uint64(2 * row)] = umax
-        MM[uint64(2 * row + 1)] = umin
-    }
+    UM[2 * (z * out + c)] = umax
+    UM[2 * (z * out + c) + 1] = umin
 }
 
-# pass 2 (one threadgroup): k = max(0, bitlen(max |u|) - 22), M = max(max |rshr(u, k)|, 1) and M' (cube: rshr(M sqd,
-# 14)) into KM = [k, M, M']
-gpu kernel umax_all(MM: buf[int64], KM: buf[int64], rows: uint32, sqd: int64) group 256 {
-    let red = shared("int64", 16)
-    let t = local_index()
+# pass 2 (thread per column c): k = max(0, bitlen(max |u|) - 22), M = max(max |rshr(u, k)|, 1) and M' (cube: rshr(M
+# sqd, 14)) into KM[3 c .. 3 c + 2]
+gpu kernel ucol(UM: buf[int64], KM: buf[int64], out: uint32, chunks: uint32, sqd: int64) group 64 {
+    let c = global_id()
+    if c >= out { return }
     let umax = int64(-4611686018427387904)
     let umin = int64(4611686018427387904)
-    let r = t
-    while r < rows {
-        umax = max(umax, MM[uint64(2 * r)])
-        umin = min(umin, MM[uint64(2 * r + 1)])
-        r = r + 256
+    for z in uint32(0)..chunks {
+        umax = max(umax, UM[2 * (z * out + c)])
+        umin = min(umin, UM[2 * (z * out + c) + 1])
     }
-    umax = simd_max(umax)
-    umin = simd_min(umin)
-    if lane_id() == 0 {
-        red[simd_id()] = umax
-        red[8 + simd_id()] = umin
-    }
-    barrier()
-    if t == 0 {
-        for s in uint32(1)..8 {
-            umax = max(umax, red[s])
-            umin = min(umin, red[8 + s])
-        }
-        umax = max(umax, red[0])
-        umin = min(umin, red[8])
-        let k = max(bitlen(uint64(max(umax, 0 - umin))) - 22, 0)
-        let M = max(max(rshr(umax, k), 0 - rshr(umin, k)), 1)
-        KM[0] = k
-        KM[1] = M
-        KM[2] = select(sqd > 0, rshr(M * sqd, 14), M)
-    }
+    let k = max(bitlen(uint64(max(umax, 0 - umin))) - 22, 0)
+    let M = max(max(rshr(umax, k), 0 - rshr(umin, k)), 1)
+    KM[3 * c] = k
+    KM[3 * c + 1] = M
+    KM[3 * c + 2] = select(sqd > 0, rshr(M * sqd, 14), M)
 }
 
-# pass 3: q = sign(u') (floor(127 |u'| / M) + [r M < rem 2^32]), u' = rshr(dY a_t, k), r = lowbias32((t n + j + key)
-# mod 2^32), one thread per element
+# pass 3: q = sign(u') (floor(127 |u'| / M_c) + [r M_c < rem 2^32]), u' = rshr(dY a_t, k_c), r = lowbias32((t n + c +
+# key) mod 2^32), one thread per element
 gpu kernel uquant(DY: buf[int32], a: buf[int64], KM: buf[int64], Q: buf[int8], n: uint32, rows: uint32, key: uint32)
         group 256 {
     let i = global_id()
     if i >= n * rows { return }
     let t = floordiv(i, n)
-    let k = KM[0]
-    let M = KM[1]
+    let c = i - t * n
+    let k = KM[3 * c]
+    let M = KM[3 * c + 1]
     let u = rshr(int64(DY[i]) * a[t], k)
     let v = abs(u) * 127
     let q0 = divq(v, M)
@@ -665,7 +644,8 @@ gpu kernel uquant(DY: buf[int32], a: buf[int64], KM: buf[int64], Q: buf[int8], n
 }
 
 # the rule's gradient from the raw GEMM sums: G = sum of the splits' partials (cube, kp > 0: 128 G[., k] + G[., kp +
-# k] of the limb columns), z = G M', s = k + 20 - A - 24, Gf = satc(rdivs(shift(z, s), 127)) into GF (rows x cols)
+# k] of the limb columns), z = G M'_r, s_r = k_r + 20 - A - 24 (row r's channel scale KM[3 r ..]), Gf = satc(rdivs(
+# shift(z, s_r), 127)) into GF (rows x cols)
 gpu kernel dw_conv(PART: buf[int32], KM: buf[int64], GF: buf[int32], rows: uint32, cols: uint32, ldp: uint32,
                    splits: uint32, kp: uint32, A: int64, SAT: buf[atomic_uint32]) group 256 {
     let i = global_id()
@@ -675,15 +655,15 @@ gpu kernel dw_conv(PART: buf[int32], KM: buf[int64], GF: buf[int32], rows: uint3
         let c = floormod(i, cols)
         let G = int64(0)
         for sp in uint32(0)..splits {
-            let b = uint64(sp) * uint64(rows) * uint64(ldp) + uint64(r) * uint64(ldp)
+            let b = sp * rows * ldp + r * ldp
             if kp > 0 {
-                G = G + 128 * int64(PART[b + uint64(c)]) + int64(PART[b + uint64(kp + c)])
+                G = G + 128 * int64(PART[b + c]) + int64(PART[b + kp + c])
             } else {
-                G = G + int64(PART[b + uint64(c)])
+                G = G + int64(PART[b + c])
             }
         }
-        let z = G * KM[2]
-        let s = KM[0] + 20 - A - 24
+        let z = G * KM[3 * r + 2]
+        let s = KM[3 * r] + 20 - A - 24
         if s >= 0 {
             z = bit_shl(clamp(z, -1125899906842624, 1125899906842624), s)
         } else {
