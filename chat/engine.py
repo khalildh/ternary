@@ -11,11 +11,16 @@ A backend turns prompt token ids into a stream of events:
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
-- MLXRunBackend is an attention model of triadic/train_memory.py (a run directory: args.json, model.safetensors) in
-  MLX, with the same sampler on its logits (in 1/65536 units, as the integer model's). No KV cache: each token
-  re-runs the context, which is at most the training length.
+- AttnBackend runs examples/chat_attn.tern: an attention model of triadic/train_memory.py (a run directory: args.json,
+  model.safetensors) on the GPU in tern (examples/attn_model.tern, with its KV cache), compiled into build/chat_attn
+  or in the interpreter. The run is exported once into build/chat_attn_models/ (triadic/export_attn.py). The
+  sampler is chat_int's, on the logits rounded to 1/65536.
+- MLXRunBackend is the same run in MLX (the reference for AttnBackend), with the same sampler on its logits rounded
+  the same way. No KV cache: each token re-runs the context, which is at most the training length.
 """
 
+import hashlib
+import json
 import os
 import platform
 import pty
@@ -30,7 +35,9 @@ from .sampling import Params, Sampler
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "examples" / "chat_int.tern"
-SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern"]
+SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern", ROOT / "examples" / "chat_gen.tern"]
+ATTN_PROGRAM = ROOT / "examples" / "chat_attn.tern"
+ATTN_SOURCES = [ATTN_PROGRAM, ROOT / "examples" / "attn_model.tern", ROOT / "examples" / "chat_gen.tern"]
 
 
 def native_ok():
@@ -38,13 +45,13 @@ def native_ok():
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
-def build_binary(out=ROOT / "build" / "chat_int"):
-    """Compile examples/chat_int.tern unless the binary is newer than its sources."""
+def build_binary(out=ROOT / "build" / "chat_int", program=PROGRAM, sources=SOURCES):
+    """Compile a chat program (examples/chat_int.tern) unless the binary is newer than its sources."""
     from tern.compiler import build
     out = Path(out)
-    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in SOURCES):
+    if not out.exists() or out.stat().st_mtime < max(p.stat().st_mtime for p in sources):
         out.parent.mkdir(parents=True, exist_ok=True)
-        build(PROGRAM.read_text(), str(out), str(PROGRAM))
+        build(program.read_text(), str(out), str(program))
     return out
 
 
@@ -54,36 +61,46 @@ def model_info(model_path, vocab, max_len, dim, layers, heads, params):
 
 
 class TernBackend:
+    """A chat program in tern (examples/chat_int.tern; subclasses: other programs with the same protocol)."""
+    program, sources, binary_path = PROGRAM, SOURCES, ROOT / "build" / "chat_int"
+    args = ()                  # options before the prompt's (after the model path)
+    env = {}
+
     def __init__(self, model_path, compiled=None, binary=None):
         self.model_path = str(model_path)
         self.compiled = native_ok() if compiled is None else compiled
         if self.compiled:
-            self.cmd = [str(binary or build_binary())]
+            self.cmd = [str(binary or build_binary(self.binary_path, self.program, self.sources))]
         else:
-            self.cmd = [sys.executable, "-u", "-m", "tern", str(PROGRAM)]
+            self.cmd = [sys.executable, "-u", "-m", "tern", str(self.program)]
         self.name = "tern-compiled" if self.compiled else "tern-interpreter"
         self.info = self._info()
 
-    def _info(self):
-        r = subprocess.run([*self.cmd, self.model_path, "--info"], capture_output=True, text=True, cwd=ROOT,
-                           timeout=600)
+    def _run_info(self):
+        r = subprocess.run([*self.cmd, self.model_path, *self.args, "--info"], capture_output=True, text=True,
+                           cwd=ROOT, timeout=600, env={**os.environ, **self.env})
         if r.returncode != 0:
             raise RuntimeError(f"{self.name} --info failed: {r.stderr or r.stdout}")
         kv = dict(f.split("=", 1) for f in r.stdout.split("info", 1)[1].split())
-        n = {k: int(v) for k, v in kv.items()}
+        return {k: int(v) for k, v in kv.items()}
+
+    def _info(self):
+        n = self._run_info()
         return model_info(self.model_path, n["vocab"], n["max_len"], n["dim"], n["layers"], n["heads"], n["params"])
 
     def generate(self, prompt, params: Params, cancel=None):
-        argv = [*self.cmd, self.model_path, "--prompt", ",".join(map(str, prompt)), *params.argv()]
+        argv = [*self.cmd, self.model_path, *self.args, "--prompt", ",".join(map(str, prompt)), *params.argv()]
+        env = {**os.environ, **self.env}
         # compiled stdout is block-buffered on a pipe: a pseudo-terminal makes it line-buffered
         if self.compiled:
             master, slave = pty.openpty()
-            proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT)
+            proc = subprocess.Popen(argv, stdout=slave, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=ROOT,
+                                    env=env)
             os.close(slave)
             out = os.fdopen(master, "rb", buffering=0)
         else:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                                    cwd=ROOT)
+                                    cwd=ROOT, env=env)
             out = proc.stdout
         ended = False
         try:
@@ -112,6 +129,55 @@ class TernBackend:
                 yield {"type": "end", "reason": "cancelled", "tokens": None, "ms": None}
             else:
                 raise RuntimeError(f"{self.name} exited with {proc.returncode}: {err.strip()}")
+
+
+def run_info(run, args):
+    """The info of a train_memory.py run as the mlx and tern backends report it (params: their own count)."""
+    return {"model": f"{Path(run).name}: {args['mixer']}+{args['ffn']} d{args['dim']} L{args['layers']} "
+                     f"H{args['heads']} kv{args['kv_bits']}",
+            "path": str(run), "max_len": args["seq_len"], "dim": args["dim"], "layers": args["layers"],
+            "heads": args["heads"]}
+
+
+def export_run(run, cache=ROOT / "build" / "chat_attn_models"):
+    """The examples/attn_model.tern model file of a run directory, exported once per weights file into cache."""
+    run = Path(run).resolve()
+    st = (run / "model.safetensors").stat()
+    key = hashlib.sha1(f"{run}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:12]
+    out = Path(cache) / f"{run.name}-{key}" / "model.npz"
+    if not out.exists():
+        from triadic import export_attn
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f"model.{os.getpid()}.npz")
+        export_attn.save_model(*export_attn.load(run), tmp)
+        os.replace(tmp, out)
+    return out
+
+
+class AttnBackend(TernBackend):
+    """examples/chat_attn.tern on a train_memory.py attention run (a directory) or an exported model.npz (then
+    max_len, the context, is given: the run's seq_len)."""
+    program, sources, binary_path = ATTN_PROGRAM, ATTN_SOURCES, ROOT / "build" / "chat_attn"
+    env = {"TERN_DEVICE": "auto"}          # each forward pass's kernel launches share command buffers
+
+    def __init__(self, model, compiled=None, binary=None, max_len=None, cache=ROOT / "build" / "chat_attn_models"):
+        model = Path(model)
+        self.run_args = json.load(open(model / "args.json")) if model.is_dir() else None
+        if max_len is None:
+            max_len = self.run_args["seq_len"] if self.run_args else 256
+        self.args = ("--max-len", str(max_len))
+        self.run = model
+        super().__init__(export_run(model, cache) if model.is_dir() else model, compiled, binary)
+
+    def _info(self):
+        n = self._run_info()
+        kv = "" if n["kv_bits"] == 0 else f" kv{n['kv_bits']}"
+        info = {"model": f"{self.run.name}: attn+{'tri' if n['ffn'] else 'mlp'} d{n['dim']} L{n['layers']} "
+                         f"H{n['heads']}{kv}", "path": str(self.run)}
+        if self.run_args:
+            info = run_info(self.run, self.run_args)
+        return {**info, "vocab": n["vocab"], "max_len": n["max_len"], "dim": n["dim"], "layers": n["layers"],
+                "heads": n["heads"], "params": n["params"]}
 
 
 def _lines(f):
@@ -191,10 +257,7 @@ class MLXRunBackend:
         self.m, args, cfg = export_attn.load(run)
         self.vocab, self.max_len = cfg.vocab_size, args["seq_len"]
         params = sum(v.size for _, v in tree_flatten(self.m.parameters()))
-        self.info = {"model": f"{Path(run).name}: {args['mixer']}+{args['ffn']} d{cfg.dim} L{cfg.n_layers} "
-                              f"H{cfg.n_heads} kv{args['kv_bits']}",
-                     "path": str(run), "vocab": self.vocab, "max_len": self.max_len, "dim": cfg.dim,
-                     "layers": cfg.n_layers, "heads": cfg.n_heads, "params": params}
+        self.info = {**run_info(run, args), "vocab": self.vocab, "params": params}
 
     def _logits(self, ctx):
         mx = self.mx
@@ -229,18 +292,18 @@ class MLXRunBackend:
 
 
 def open_backend(kind, model_path):
-    """kind: auto (compiled on ARM64 macOS, else the numpy reference; a directory: mlx), compiled, interp, ref,
-    mlx (a triadic/train_memory.py attention run directory)."""
-    if kind == "auto" and Path(model_path).is_dir():
-        kind = "mlx"
+    """kind: auto (compiled on ARM64 macOS, else the numpy reference, or mlx for a run directory), compiled, interp
+    (tern: examples/chat_int.tern, or examples/chat_attn.tern for a triadic/train_memory.py attention run
+    directory), ref (an integer model), mlx (a run directory)."""
+    run = Path(model_path).is_dir()
     if kind == "mlx":
         return MLXRunBackend(model_path)
     if kind == "auto":
-        kind = "compiled" if native_ok() else "ref"
-    if kind == "compiled":
-        return TernBackend(model_path, compiled=True)
-    if kind == "interp":
-        return TernBackend(model_path, compiled=False)
+        kind = "compiled" if native_ok() else ("mlx" if run else "ref")
+        if kind == "mlx":
+            return MLXRunBackend(model_path)
+    if kind in ("compiled", "interp"):
+        return (AttnBackend if run else TernBackend)(model_path, compiled=kind == "compiled")
     if kind == "ref":
         return RefBackend(model_path)
     raise ValueError(f"unknown backend {kind!r}")

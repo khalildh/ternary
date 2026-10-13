@@ -2,11 +2,13 @@
 
 A browser chat client for the integer-only ternary transformer: the model the benchmark suite measures with
 `examples/modelbench_int.tern` (any `load_imodel` .npz: a float-free trainer checkpoint, or a float model quantized
-by `phase0.check_forward_int`).
+by `phase0.check_forward_int`), and for the attention models of `triadic/train_memory.py` (the transformer and the
+hybrid with ternary keys and values and triadic FFNs: a run directory), which tern runs on the GPU.
 
 ```sh
 uv run python -m chat --model data/int_train/model.npz        # then open http://127.0.0.1:8000
 uv run python -m chat --model m.npz --backend ref --port 8001  # --tokenizer (default data/tokenizer.json), --host
+uv run python -m chat --model runs/hybrid-d384-10m-chat-steps  # a train_memory.py run, in tern
 ```
 
 **Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
@@ -17,8 +19,11 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 
 | file | role |
 |---|---|
-| `examples/chat_int.tern` | generation in tern: reads prompt token ids, samples, prints a line per token (protocol in its header) |
+| `examples/chat_int.tern` | generation in tern with the integer model: reads prompt token ids, samples, prints a line per token |
+| `examples/chat_attn.tern` | the same for a `train_memory.py` attention run (its export), on the GPU |
+| `examples/chat_gen.tern` | the two programs' options, sampler and generation loop (the protocol in its header) |
 | `examples/int_decode.tern` | the decoder with a KV cache as a module (`D.new`, `D.step`, `D.reset`); `modelbench_int.tern` uses it too |
+| `examples/attn_model.tern` | the attention models' GPU forward with a KV cache (`A.load`, `A.forward`, `A.step`) |
 | `chat/engine.py` | backends (below) and `TextStream`: token ids to text deltas, holding back split UTF-8 characters and stop strings |
 | `chat/sampling.py` | the tern sampler in Python, for the reference backend |
 | `chat/prompts.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
@@ -28,14 +33,27 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 Backends (`--backend`):
 
 - `compiled`: `examples/chat_int.tern` built into `build/chat_int` (rebuilt when its sources change; ARM64 macOS).
-  One process per reply. Its stdout is a pseudo-terminal, so tokens arrive as they are printed.
-- `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token), but
-  it runs anywhere.
+  One process per reply. Its stdout is a pseudo-terminal, so tokens arrive as they are printed. For a run directory
+  (`--model runs/hybrid-d384-10m`: a `triadic/train_memory.py` attention run, its `args.json` and
+  `model.safetensors`): `examples/chat_attn.tern` built into `build/chat_attn`, on the run exported once into
+  `build/chat_attn_models/` (`triadic/export_attn.py`; a new export when the weights file changes). The prompt goes
+  through `examples/attn_model.tern`'s GPU kernels at once, then one token at a time against the KV cache
+  (`TERN_DEVICE=auto`: each forward pass's launches share command buffers). The context is the run's `seq_len`.
+- `interp`: the same program in the interpreter. Slow on a real vocabulary (it loops over 8192 logits per token, and
+  for a run directory simulates the GPU kernels), but it runs anywhere.
 - `ref`: the integer reference in numpy (`tern/intref.py` `Decoder`) with `chat/sampling.py`. It needs no compiler.
-- `mlx`: an attention run of `triadic/train_memory.py` (`--model runs/hybrid-d384-10m`: the run directory, its
-  `args.json` and `model.safetensors`) in MLX, with the same sampler. No KV cache: each token re-runs the context
-  (at most the run's `seq_len`).
-- `auto` (default): `mlx` for a directory, else `compiled` on ARM64 macOS, else `ref`.
+- `mlx`: a run directory in MLX, the reference for `chat_attn.tern`, with the same sampler. No KV cache: each token
+  re-runs the context (at most the run's `seq_len`).
+- `auto` (default): `compiled` on ARM64 macOS, else `ref` (`mlx` for a directory).
+
+For a run, `chat_attn.tern` and `mlx` both round the float32 logits to 1/65536 for the sampler; their logits agree to
+1e-4 (`tests/test_attn_model.py`), so they draw the same tokens for the same seed unless a draw lands within that of
+a boundary. `tests/test_chat.py` checks every sampler setting on a small random hybrid; on
+`runs/hybrid-d384-10m-chat-steps`, 3 prompts x (greedy, temp 0.8 / top-k 40 / top-p 0.95 / penalty 0.3) x 120 tokens
+were the same 720 tokens. Decoding speed there (200 tokens, a shared machine, so noisy): tern about 150 tokens/s
+(6 ms per token, the GPU forward: greedy is no faster), MLX re-running the context 300-360 tokens/s. One token at a
+time leaves most of the GPU idle in `attn_model.tern`'s kernels (tiles of 32 rows for one row; the triadic FFN's
+3136-long sums in one pass over 6 threadgroups); that is where tern's decoding would get faster.
 
 Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
 is generated at a time.
@@ -68,7 +86,7 @@ uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
 - Progress prints the masked validation loss and greedy replies to a few fixed questions every `--eval-every` steps.
 - **train_memory.py runs**: `--checkpoint runs/hybrid-d384-10m` (a directory with `args.json`) fine-tunes the MLX
   model with its AdamW (lr / 3, `--seq-len` at most the run's) and writes `runs/<run>-chat/` (`model.safetensors`,
-  `args.json`), which the `mlx` backend serves.
+  `args.json`), which the harness serves (in tern, or with `--backend mlx`).
 
 ### Step-by-step answers
 
@@ -141,8 +159,8 @@ All of it runs on the Q16 integer logits:
 5. draw `r = rand_float() * total` with tern's generator (xoshiro256**, `--seed` → `rand_seed`), and walk the vocabulary
    in order to the first cumulative weight above `r`.
 
-`chat/sampling.py` does the same float operations in the same order with tern's generator (`tern/stdlib.py`), so all
-three backends give the same reply for the same seed and settings. `tests/test_chat.py` checks this for the
+`chat/sampling.py` does the same float operations in the same order with tern's generator (`tern/stdlib.py`), so the
+integer model's three backends give the same reply for the same seed and settings. `tests/test_chat.py` checks this for the
 interpreter against `ref`, and on ARM64 macOS for the compiled program against the interpreter. The compiled program's
 `exp` is the C library's, so a different libm could change a draw in a last-bit tie. Every reply reports its seed (a
 random one when none is set), and the client's Seed field repeats it.
