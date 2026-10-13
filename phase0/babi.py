@@ -144,6 +144,14 @@ def check(answer, text):
     return all(w in re.findall(r"[a-z]+", last) for w in re.findall(r"[a-z]+", answer.lower()))
 
 
+def check_strict(answer, text):
+    """The reply ends with exactly "So the answer is <answer>." (whitespace and case normalized): the RL reward
+    (examples/grpo.tern computes the same on bytes), which listing several candidates cannot pass."""
+    norm = " ".join(text.split()).lower()
+    target = "so the answer is " + " ".join(answer.split()).lower() + "."
+    return norm == target or norm.endswith(" " + target)
+
+
 def task_files(split):
     return {int(re.match(r"qa(\d+)_", p.name).group(1)): p for p in sorted(BABI.glob(f"qa*_{split}.txt"))}
 
@@ -174,18 +182,19 @@ def generate(out, names="train", direct=False, seed=0, max_tokens=240):
 
 
 def evaluate(run, n=50, names="heldout", seed=7, show=1):
-    """Greedy accuracy per task on n test questions of each task, renamed with `names`."""
+    """Greedy accuracy per task on n test questions of each task, renamed with `names`: qaN with check (the answer's
+    words in the last sentence), sqaN with check_strict (and their means)."""
     from chat.engine import MLXRunBackend
     from chat.prompts import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     b = MLXRunBackend(run)
     rng, nm = random.Random(seed), Names(names, vocabulary())
-    res = {}
+    res, strict = {}, {}
     for task, path in task_files("test").items():
         items = read_task(path)
         random.Random(task).shuffle(items)
-        ok = tot = 0
+        ok = sok = tot = 0
         for item in items:
             if tot == n:
                 break
@@ -197,14 +206,15 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1):
             text = tok.decode(out)
             for s in CHAT_STOPS:
                 text = text.split(s)[0]
-            good = check(ex["answer"], text)
-            ok, tot = ok + good, tot + 1
+            good, sgood = check(ex["answer"], text), check_strict(ex["answer"], text)
+            ok, sok, tot = ok + good, sok + sgood, tot + 1
             if tot <= show:
                 print(f"  [qa{task}] {'OK ' if good else 'BAD'} Q: {ex['question'][-160:]}\n          A: {text.strip()}")
-        res[task] = ok / max(tot, 1)
-    mean = sum(res.values()) / len(res)
-    print(json.dumps({"run": str(run), "names": names, "n": n, "mean": round(mean, 3),
-                      **{f"qa{k}": round(v, 3) for k, v in res.items()}}), flush=True)
+        res[task], strict[task] = ok / max(tot, 1), sok / max(tot, 1)
+    mean, smean = sum(res.values()) / len(res), sum(strict.values()) / len(strict)
+    print(json.dumps({"run": str(run), "names": names, "n": n, "mean": round(mean, 3), "strict_mean": round(smean, 3),
+                      **{f"qa{k}": round(v, 3) for k, v in res.items()},
+                      **{f"sqa{k}": round(v, 3) for k, v in strict.items()}}), flush=True)
     return res
 
 

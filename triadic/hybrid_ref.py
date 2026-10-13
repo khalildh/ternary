@@ -14,6 +14,10 @@ converts between that and MLX's model, and checks tern against MLX:
         MLX's loss and gradient on batch 0 (DIR/mlx_grad.npy, DIR/mlx_loss.npy)
   python -m triadic.hybrid_ref wgrad DIR
         the same for finetune_chat.py's weighted loss Σ w ce / max(Σ w, 1) with the weights DIR/w.npy
+  python -m triadic.hybrid_ref pggrad DIR
+        the policy gradient of examples/grpo.tern: (1 / R) Σ_s adv_s Σ_{reply tokens of s} ce for the sequences
+        DIR/pg_tok.npy + pg_tok_off.npy (ragged), prompt lengths DIR/pg_plen.npy, advantages DIR/pg_adv.npy, R the
+        reply tokens of all of them (DIR/mlx_grad.npy, DIR/mlx_loss.npy)
   python -m triadic.hybrid_ref sftbatch DIR [--steps S --lr LR --warmup W --total N]
         S fine-tuning batches (examples/hybrid_train.tern sft's input, as finetune_chat.py --dump-batches writes):
         random tokens, rows padded to varying lengths <= T, 0 / 1 weights; DIR/hp.npy
@@ -211,6 +215,26 @@ def main():
         x, y = (mx.array(np.load(os.path.join(d, f))[0].reshape(B, T)) for f in ("tok.npy", "tgt.npy"))
         w = mx.array(np.load(os.path.join(d, "w.npy"))[0].reshape(B, T))
         loss, g = nn.value_and_grad(m, masked_loss)(m, x, y, w)
+        np.save(os.path.join(d, "mlx_grad.npy"), flatten(cfg, g))
+        np.save(os.path.join(d, "mlx_loss.npy"), np.array([loss.item()], dtype=np.float64))
+        print("mlx loss", loss.item())
+    elif a.cmd == "pggrad":
+        d = a.args[0]
+        cfg = load_cfg(d)
+        m = with_params(cfg, np.load(os.path.join(d, "params.npy")))
+        flat, off = np.load(os.path.join(d, "pg_tok.npy")), np.load(os.path.join(d, "pg_tok_off.npy"))
+        seqs = [flat[off[i]:off[i + 1]] for i in range(len(off) - 1)]
+        plen, adv = np.load(os.path.join(d, "pg_plen.npy")), np.load(os.path.join(d, "pg_adv.npy"))
+        T = max(len(q) for q in seqs) - 1
+        x, y, w = (np.zeros((len(seqs), T), t) for t in (np.int64, np.int64, np.float32))
+        for i, q in enumerate(seqs):
+            x[i, :len(q) - 1], y[i, :len(q) - 1] = q[:-1], q[1:]
+            w[i, plen[i] - 1:len(q) - 1] = adv[i]
+        R = float(sum(len(q) - p for q, p in zip(seqs, plen)))
+
+        def pg_loss(model, x, y, w):
+            return (nn.losses.cross_entropy(model(x), y, reduction="none") * w).sum() / R
+        loss, g = nn.value_and_grad(m, pg_loss)(m, mx.array(x), mx.array(y), mx.array(w))
         np.save(os.path.join(d, "mlx_grad.npy"), flatten(cfg, g))
         np.save(os.path.join(d, "mlx_loss.npy"), np.array([loss.item()], dtype=np.float64))
         print("mlx loss", loss.item())

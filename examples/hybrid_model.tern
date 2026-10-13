@@ -147,6 +147,12 @@ fn with_T(X: Ctx, T: int) -> Ctx {
     return Ctx { cfg: Cfg { T: T, ..X.cfg }, N: X.cfg.B * T, ..X }
 }
 
+# X for B <= X.cfg.B windows of T <= X.cfg.T tokens (a partly filled batch: examples/grpo.tern's last chunk)
+fn with_rows(X: Ctx, B: int, T: int) -> Ctx {
+    if B > X.cfg.B | T > X.cfg.T { panic(format("{} windows of {} tokens, the buffers hold {} of {}", B, T, X.cfg.B, X.cfg.T)) }
+    return Ctx { cfg: Cfg { B: B, T: T, ..X.cfg }, N: B * T, ..X }
+}
+
 # ---------------------------------------------------------------- the matrix product
 
 # A matrix operand: element (z, i, j) at buf[off + (z / nb2) b1 + (z mod nb2) b2 + i s0 + j s1]
