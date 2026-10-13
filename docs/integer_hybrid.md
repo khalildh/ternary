@@ -144,6 +144,10 @@ it). The run is reproducible bit for bit and its results do not depend on the de
 - one step at the full d192 shape (V 8192, 4 layers, F 40, 8 × 256): reference == GPU, all 147 arrays.
 - `train` stopped at a checkpoint and resumed == not stopped: every checkpoint file byte for byte, the log lines.
 
+Reproducibility across versions: the first checkpoint of the d192 10M run (`step_00488`, 147 arrays) reproduced
+byte for byte by a later binary (the rule moved from tensor code to gpu kernels) with `TERN_DEVICE=gpu` instead of
+`auto`.
+
 ## Diagnosis of the integer-vs-float gap
 
 `triadic/hybrid_int_compare.py` runs one step in both: MLX autodiff of the float model on the dequantized integer
@@ -161,7 +165,9 @@ error seeds. The investigation, in order:
    the 8192 embedding rows got no gradient at all in a step; one scale per output channel gives cos ≥ 0.998 for every
    tensor and a gradient for every row (median row cosine 0.9999). The dX quantizers' noise is harmless (exact dX
    products change nothing).
-5. No saturations in any run; the normalizer has no lag.
+5. Saturations: none at d192; at d384 a handful of activation gradients (732 in 4883 steps). With d192's lr at
+   d384 the raw k projection outgrew Q12's ±256 in the last layer late in the run (forward clamps, up to ~1600 per
+   step), another sign that lr was too high there. The normalizer has no lag.
 
 ## Results
 

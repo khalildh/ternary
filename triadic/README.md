@@ -2055,7 +2055,8 @@ trained integer weights evaluated in the float model give the integer forward's 
 quantization costs nothing. (3) The rule: momentum, above. (4) The dW errors: with one int8 scale per call (the
 integer transformer trainer's `iqerr8w`) a single draw of the q / k gradients (30× smaller than v's in the same
 W_qkv) had cos 0.97–0.99 to its expectation and 5100 of 8192 embedding rows got no gradient in a step; one scale per
-output channel: cos ≥ 0.998 everywhere, every row (10M: 2.351 → 2.297). No saturations in any run.
+output channel: cos ≥ 0.998 everywhere, every row (10M: 2.351 → 2.297). No saturations at d192 (a few
+activation gradients at d384).
 
 **Runs** (TinyStories, batch 8 × 256, MLX's seed-0 initialization quantized at load, MLX's windows; val = the first
 64k valid tokens, as section 52):
@@ -2092,7 +2093,8 @@ cross-entropy and norms; the parameter rule runs on the GPU too, its per-row int
 **Checks** (`tests/test_hybrid_int.py`): 3 steps on small shapes, reference == interpreter (tensor code) ==
 interpreter (the gpu kernels' simulation, which stops on races and inexact matrix sums) == compiled CPU == GPU ==
 `auto` (losses, saturation counts, all 79 state arrays); one full-size d192 step, reference == GPU; a run stopped and
-resumed == one that was not, byte for byte.
+resumed == one that was not, byte for byte; the first checkpoint of the d192 10M run reproduced byte for byte by a
+later binary (the rule moved onto the GPU) under another `TERN_DEVICE`.
 
 **Not done yet**: the GEMM at the matrix units' speed (the int8 tiles are loaded element by element; ~1.5 TMAC/s
 of a possible ~3); the attention kernels on the matrix units (ternary K̂ makes q·k̂ an add-only product); tern
