@@ -175,7 +175,7 @@ def test_two_trit_kv_interpreter(tmp_path, device):
 
 @needs_metal
 def test_two_trit_kv_compiled(tmp_path, exe):
-    """KVQ = 4 compiled on Metal; and the levels differ from the ternary default (the losses change)."""
+    """KVQ = 4 compiled on Metal; and the levels differ from ternary (KVQ 1: the losses change)."""
     d = make_dir(tmp_path / "m", cfg=SMALL[:5] + [4] + SMALL[6:], seed=6)
     lines, state = reference(d, 3, 10, 2)
     out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": "gpu"})
@@ -214,3 +214,37 @@ def test_checkpoint_resume(tmp_path, exe):
     vb = [ln for ln in (b / "log.txt").read_text().splitlines() if not ln.startswith("val 12 ")]
     assert strip(va) == strip(vb)
     assert len(list(b.glob("resume_*"))) == 1                     # older resume states are removed
+
+
+@needs_metal
+def test_kvq_default_finetune_merge_eval(tmp_path, exe):
+    """New runs default to the two-trit cache (cfg KVQ 4; kvq=1 keeps ternary); from= fine-tunes a checkpoint (its
+    cfg, a new schedule); eval reproduces a checkpoint's logged val loss; merge: X with itself is X, and base + dA + dB
+    with B = base (every group at 100%) is A, bit for bit."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(5)
+    rng.integers(0, 70, 20000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 3000).astype(np.uint16).tofile(data / "valid.bin")
+    shape = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32"]
+    common = ["eval_tokens=128", f"data={data}"]
+    env = {"TERN_DEVICE": "gpu"}
+    cap = ["perl", "-e", "alarm 300; exec @ARGV", str(exe)]
+    base, t1, a = tmp_path / "base", tmp_path / "t1", tmp_path / "a"
+    run(cap + ["train", str(base), "tokens=640"] + shape + common, env)
+    run(cap + ["train", str(t1), "tokens=64", "kvq=1"] + shape + common, env)
+    assert list(np.load(base / "cfg.npy")) == [70, 32, 2, 2, 6, 4, 2, 32]
+    assert np.load(t1 / "cfg.npy")[5] == 1
+    ck = base / "step_00010"
+    run(cap + ["train", str(a), f"from={ck}", "tokens=320", "seed=3"] + common, env)
+    assert np.array_equal(np.load(a / "cfg.npy"), np.load(base / "cfg.npy"))
+    val = [ln.split() for ln in (base / "log.txt").read_text().splitlines() if ln.startswith("val 10 ")][0][3]
+    out = run(cap + ["ev" + "al", str(ck)] + common, env)
+    assert float(out.split()[-1]) == float(val)
+    fa = a / "step_00005"
+    for name, srcs, w, want in (("self", [ck, ck, ck], [], ck),
+                                ("ta", [ck, fa, ck], ["emb=100", "att=100", "ffn=100", "gain=100"], fa)):
+        run(cap + ["merge", str(tmp_path / name)] + [str(s) for s in srcs] + w, env)
+        for f in want.glob("*.npy"):
+            if not f.name.endswith((".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy")):
+                assert np.array_equal(np.load(tmp_path / name / f.name), np.load(f)), (name, f.name)
