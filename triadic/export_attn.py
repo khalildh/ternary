@@ -20,7 +20,7 @@ import numpy as np
 from mlx.utils import tree_flatten
 
 import triadic.train_memory as T
-from phase0.data import TokenStream
+from phase0.data import TokenStream, vocab_size
 from phase0.model import ModelConfig
 
 
@@ -30,7 +30,7 @@ def load(run, weights=None):
     args = json.load(open(run / "args.json"))
     assert args["mixer"] == "attn" and args["ffn"] in ("mlp", "tri") and not args["token_codes"], args
     T.KV_BITS, T.C_INIT = args["kv_bits"], args["ffn_c_init"]
-    cfg = ModelConfig(vocab_size=8192, dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
+    cfg = ModelConfig(vocab_size=vocab_size(args.get("corpus")), dim=args["dim"], n_layers=args["layers"], n_heads=args["heads"],
                       ffn_dim=int(args["dim"] * 8 / 3) // 32 * 32, compute_dtype="float32")
     m = T.LM(cfg, "attn", args["tern_p"], args["dk"], args["ffn"], args["ffn_dk"], "")
     m.load_weights(str(weights or run / "model.safetensors"))
@@ -60,7 +60,7 @@ def export(run, out, seqs=4, length=128, weights=None, tokens=None):
     m, args, cfg = load(run, weights)
     w, c = save_model(m, args, cfg, out / "model.npz")
     if tokens is None:
-        tokens = np.asarray(TokenStream("valid").tokens[:seqs * length]).reshape(seqs, length)
+        tokens = np.asarray(TokenStream("valid", args.get("corpus")).tokens[:seqs * length]).reshape(seqs, length)
     toks = np.asarray(tokens, dtype=np.int64)
     np.save(out / "ref_tokens.npy", toks)
     np.save(out / "mlx_logits.npy", logits(m, toks))

@@ -1,0 +1,37 @@
+# Training corpora for the tern trainers, as phase0/data.py (docs/web_data.md): a corpus is a directory holding
+# tokenizer.json (byte-level BPE, <|endoftext|> = id 0), train.bin and valid.bin (uint16 token ids). TinyStories is
+# data/ itself, the others data/NAME/ (phase0/web_data.py writes data/fineweb-edu/). The default corpus is
+# $TERN_CORPUS, else tinystories.
+
+import bpe
+
+fn default_name() -> str {
+    if has_env("TERN_CORPUS") & env("TERN_CORPUS") != "" { return env("TERN_CORPUS") }
+    return "tinystories"
+}
+
+fn dir(name: str) -> str {
+    if name == "tinystories" { return "data" }
+    return "data/" + name
+}
+
+# the corpus directory d, or a stop naming the missing files and how to make them
+fn check(d: str) -> str {
+    let missing = []
+    for f in ["tokenizer.json", "train.bin", "valid.bin"] {
+        if -file_exists(d + "/" + f) { push(missing, f) }
+    }
+    if len(missing) > 0 {
+        let name = d
+        if starts_with(d, "data/") { name = substr(d, 5, len(d)) }
+        let how = "uv run python -m phase0.data"
+        if d != "data" { how = "uv run --with pyarrow python -m phase0.web_data " + name }
+        panic(format("corpus {}: {} missing (prepare it with: {})", d, join(missing, ", "), how))
+    }
+    return d
+}
+
+# the vocabulary size of d's tokenizer
+fn vocab(d: str) -> int {
+    return bpe.vocab_size(expect(bpe.load(d + "/tokenizer.json"), "cannot load " + d + "/tokenizer.json"))
+}

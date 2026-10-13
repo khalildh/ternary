@@ -73,6 +73,37 @@ data/fineweb-edu/tokenizer.json` (`finetune_chat` prints the command).
 Losses are comparable only within a corpus and tokenizer: web text has a larger vocabulary and is much less
 predictable than TinyStories.
 
+## Training in tern
+
+The tern trainers take the corpus the same way (`examples/corpus.tern`: `corpus=NAME`, default `$TERN_CORPUS`, else
+`tinystories`; the vocabulary from its tokenizer), with no Python in the run:
+
+```sh
+uv run python -m tern.compiler examples/hybrid_train.tern -o build/hybrid_train
+./build/hybrid_train train runs/tern-web corpus=fineweb-edu tokens=2000000 lr=0.002      # dim= layers= heads= ...
+uv run python -m tern.compiler examples/chat_attn.tern -o build/chat_attn
+./build/chat_attn runs/tern-web --text "The history of the printing press" --max-new 60 --seed 1
+uv run python -m chat --model runs/tern-web                                              # the browser chat
+```
+
+- `examples/hybrid_train.tern train RUN corpus=NAME` (the hybrid: ternary K / V attention + triadic FFNs, float32 on
+  the GPU; triadic/README.md section 52): `data=DIR` names a corpus directory directly. The run keeps its corpus
+  (`RUN/data.txt`, which a resumed run reuses) and a copy of the tokenizer (`RUN/tokenizer.json`). Validation uses at most the whole `valid.bin`.
+- `examples/chat_attn.tern RUN` generates from it (`examples/attn_model.tern` `load_run`, the KV cache), from token
+  ids for the chat harness or from `--text`; `uv run python -m chat --model RUN` serves it (docs/chat.md).
+- `examples/train_tiny_end_to_end.tern corpus=NAME` trains the integer model (docs/tern_pipeline.md) on the corpus's
+  token files instead of tokenizing TinyStories; `uv run python -m chat --model OUT/model_out.npz --tokenizer
+  data/NAME/tokenizer.json` chats with it.
+
+Measured on FineWeb-Edu (300M tokens prepared, vocabulary 32768; one seed, a shared machine): the default hybrid
+(d192, 4 layers, 8.17M parameters, 6.3M of them the embedding; B × T = 8 × 256) trained on 2M tokens in 129 s
+(15.5k tokens/s) to a validation loss of 6.43 at lr 2e-3. (`triadic.train_memory` at lr 1e-3 on the same 2M tokens:
+transformer 6.58, all-triadic 6.71; the learning rates differ, so this is not a comparison.) At that scale it
+writes words in roughly the right places and no sense:
+
+> The history of the printing press of the New States of the U. (I), his country of the National most time, a very
+> common to be the most used as that these, but the first way in the early time.
+
 ## From web text to a chat model
 
 ```sh
