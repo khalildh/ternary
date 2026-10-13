@@ -88,8 +88,7 @@ uv run python -m chat --model runs/tern-web                                     
 
 - `examples/hybrid_train.tern train RUN corpus=NAME` (the hybrid: ternary K / V attention + triadic FFNs, float32 on
   the GPU; triadic/README.md section 52): `data=DIR` names a corpus directory directly. The run keeps its corpus
-  (`RUN/data.txt`, which a resumed run reuses) and a copy of the tokenizer (`RUN/tokenizer.json`), and stops if the
-  model's vocabulary is smaller than the tokenizer's. Validation uses at most the whole `valid.bin`.
+  (`RUN/data.txt`, which a resumed run reuses) and a copy of the tokenizer (`RUN/tokenizer.json`). Validation uses at most the whole `valid.bin`.
 - `examples/chat_attn.tern RUN` generates from it (`examples/attn_model.tern` `load_run`, the KV cache), from token
   ids for the chat harness or from `--text`; `uv run python -m chat --model RUN` serves it (docs/chat.md).
 - `examples/train_tiny_end_to_end.tern corpus=NAME` trains the integer model (docs/tern_pipeline.md) on the corpus's
