@@ -6,48 +6,17 @@
 #   ./build/chat_int data/int_train/model.npz --prompt 1,45,302 --max-new 64 --temp 0.8 --top-k 40 --seed 7
 #   ./build/chat_int data/int_train/model.npz --info
 #
-# Options: --prompt (comma-separated ids, at least one), --max-new (128), --temp (0.8; 0 = greedy), --top-k (40;
-# 0 = all), --top-p (1.0 = off), --penalty (0.0: nats subtracted once from the logit of every token among the
-# last --penalty-window (64) tokens of the context), --seed (OS-seeded when absent), --stop (comma-separated ids
-# that end the reply; default 0, <|endoftext|>; a stop token is not printed).
-#
-# Output, one line each, flushed as it is produced:
-#   info vocab=V max_len=L dim=D layers=N heads=H params=P     (--info, then exit)
-#   prefill <prompt tokens> <ms>
-#   t <id>                                                    (every generated token)
-#   end <stop | max | length> <generated tokens> <ms>         (length: the context reached max_len)
-#
-# Sampling works on the Q16 integer logits, so it is exact up to exp: chat/sampling.py is the same sampler in
-# Python, and tests/test_chat.py checks that both draw the same tokens.
+# Options, the sampler and the output lines (prefill, t, end): examples/chat_gen.tern, shared with
+# examples/chat_attn.tern. --info prints, and exits:
+#   info vocab=V max_len=L dim=D layers=N heads=H params=P
 
 import int_decode as Dec
+import chat_gen as G
 
 let argv = args()
 if len(argv) < 1 {
     print("usage: chat_int <model.npz> [--info] [--prompt ids] [--max-new n] [--temp t] [--top-k k] [--top-p p] ...")
     exit(2)
-}
-
-fn opt(name: str, default: str) -> str {
-    for i in 1..len(argv) - 1 {
-        if argv[i] == "--" + name { return argv[i + 1] }
-    }
-    return default
-}
-
-fn flag(name: str) -> logic {
-    for i in 1..len(argv) {
-        if argv[i] == "--" + name { return true }
-    }
-    return false
-}
-
-fn ids(s: str) -> list[int] {
-    let out = []
-    for p in split(s, ",") {
-        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
-    }
-    return out
 }
 
 let M = load_imodel(argv[0])
@@ -56,7 +25,7 @@ let V = len(iembed_get(M).b)         # a scale per embedding row
 let D = len(M.norm)
 let L = Dec.max_len(M)
 
-if flag("info") {
+if G.flag(argv, "info") {
     let trits = 0
     let gains = D
     for Ly in M.layers {
@@ -68,116 +37,6 @@ if flag("info") {
     exit(0)
 }
 
-let prompt = ids(opt("prompt", "0"))
-let max_new = parse_int(opt("max-new", "128"))
-let temp = parse_float(opt("temp", "0.8"))
-let top_k = parse_int(opt("top-k", "40"))
-let top_p = parse_float(opt("top-p", "1.0"))
-let pen_q = int(parse_float(opt("penalty", "0.0")) * 65536.0)
-let pen_window = parse_int(opt("penalty-window", "64"))
-let stop = ids(opt("stop", "0"))
-if flag("seed") { rand_seed(parse_int(opt("seed", "0"))) }
+fn step(tok: int) -> ints { return Dec.step(S, tok) }
 
-# ---- the sampler (chat/sampling.py is the same in Python)
-let stamp = ints_zeros(V)       # stamp[t] == draw number: t already penalized in this draw
-let draws = ints_zeros(1)
-
-# The next token given the integer logits (Q16) and the context so far.
-fn sample(logits: ints, ctx: list[int]) -> int {
-    let lg = ints_zeros(V)
-    for i in 0..V { lg[i] = logits[i] }
-    draws[0] = draws[0] + 1
-    if pen_q != 0 {
-        for j in max(0, len(ctx) - pen_window)..len(ctx) {
-            let t = ctx[j]
-            if stamp[t] != draws[0] {
-                stamp[t] = draws[0]
-                lg[t] = lg[t] - pen_q
-            }
-        }
-    }
-    let best = 0
-    for i in 1..V {
-        if lg[i] > lg[best] { best = i }
-    }
-    if temp <= 0.0 { return best }
-    let thr = lg[best] - INT_MAX
-    if top_k > 0 & top_k < V {
-        let vals = []
-        for i in 0..V { push(vals, lg[i]) }
-        sort(vals)
-        thr = vals[V - top_k]
-    }
-    let s = 1.0 / (65536.0 * temp)
-    let w = floats_zeros(V)
-    let total = 0.0
-    for i in 0..V {
-        if lg[i] >= thr {
-            w[i] = exp(float(lg[i] - lg[best]) * s)
-            total = total + w[i]
-        }
-    }
-    if top_p < 1.0 {
-        let ws = []
-        for i in 0..V {
-            if w[i] > 0.0 { push(ws, w[i]) }
-        }
-        sort(ws)
-        let cum = 0.0
-        let cut = 0.0
-        let j = len(ws) - 1
-        while j >= 0 {
-            cum = cum + ws[j]
-            if cum >= top_p * total {
-                cut = ws[j]
-                break
-            }
-            j = j - 1
-        }
-        total = 0.0
-        for i in 0..V {
-            if w[i] < cut { w[i] = 0.0 }
-            total = total + w[i]
-        }
-    }
-    let r = rand_float() * total
-    let acc = 0.0
-    let last = best
-    for i in 0..V {
-        if w[i] > 0.0 {
-            acc = acc + w[i]
-            last = i
-            if r < acc { return i }
-        }
-    }
-    return last
-}
-
-# ---- generate
-let ctx = []
-let t0 = clock_ns()
-let logits = ints_zeros(V)
-for j in max(0, len(prompt) - (L - 1))..len(prompt) {     # a prompt longer than the context keeps its end
-    logits = Dec.step(S, prompt[j])
-    push(ctx, prompt[j])
-}
-print(format("prefill {} {}", len(ctx), (clock_ns() - t0) / 1000000))
-let t1 = clock_ns()
-let n = 0
-let reason = "max"
-while n < max_new {
-    let tok = sample(logits, ctx)
-    if has(stop, tok) {
-        reason = "stop"
-        break
-    }
-    print(format("t {}", tok))
-    n = n + 1
-    push(ctx, tok)
-    if Dec.position(S) >= L {
-        reason = "length"
-        break
-    }
-    if n < max_new { logits = Dec.step(S, tok) }
-}
-print(format("end {} {} {}", reason, n, (clock_ns() - t1) / 1000000))
+G.generate(G.options(argv), L, step)

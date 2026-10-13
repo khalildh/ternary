@@ -1,0 +1,183 @@
+# The generation end of the chat harness (chat/, docs/chat.md) as a module: the options, the sampler and the
+# generation loop shared by examples/chat_int.tern (the integer transformer) and examples/chat_attn.tern (the
+# attention models of triadic/train_memory.py). A program loads its model, answers --info itself, and hands
+# generate() a step function: the next-token logits (Q16 ints: 1/65536 nats) after feeding one more token.
+#
+#   import chat_gen as G
+#   let o = G.options(args())
+#   G.generate(o, max_len, step)
+#
+# Options: --prompt (comma-separated ids, at least one), --max-new (128), --temp (0.8; 0 = greedy), --top-k (40;
+# 0 = all), --top-p (1.0 = off), --penalty (0.0: nats subtracted once from the logit of every token among the
+# last --penalty-window (64) tokens of the context), --seed (OS-seeded when absent), --stop (comma-separated ids
+# that end the reply; default 0, <|endoftext|>; a stop token is not printed).
+#
+# Output, one line each, flushed as it is produced:
+#   prefill <prompt tokens> <ms>
+#   t <id>                                                    (every generated token)
+#   end <stop | max | length> <generated tokens> <ms>         (length: the context reached max_len)
+#
+# Sampling works on the Q16 integer logits, so it is exact up to exp: chat/sampling.py is the same sampler in
+# Python, and tests/test_chat.py checks that both draw the same tokens.
+
+type Options = {
+    prompt: list[int], max_new: int, temp: float, top_k: int, top_p: float, pen_q: int,
+    pen_window: int, stop: list[int]
+}
+
+# the value after --name, or default
+fn opt(argv: list[str], name: str, default: str) -> str {
+    for i in 1..len(argv) - 1 {
+        if argv[i] == "--" + name { return argv[i + 1] }
+    }
+    return default
+}
+
+fn flag(argv: list[str], name: str) -> logic {
+    for i in 1..len(argv) {
+        if argv[i] == "--" + name { return true }
+    }
+    return false
+}
+
+fn _ids(s: str) -> list[int] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
+    }
+    return out
+}
+
+# The options after argv[0] (the model); --seed seeds tern's generator.
+fn options(argv: list[str]) -> Options {
+    if flag(argv, "seed") { rand_seed(parse_int(opt(argv, "seed", "0"))) }
+    return Options { prompt: _ids(opt(argv, "prompt", "0")), max_new: parse_int(opt(argv, "max-new", "128")),
+                     temp: parse_float(opt(argv, "temp", "0.8")), top_k: parse_int(opt(argv, "top-k", "40")),
+                     top_p: parse_float(opt(argv, "top-p", "1.0")),
+                     pen_q: int(parse_float(opt(argv, "penalty", "0.0")) * 65536.0),
+                     pen_window: parse_int(opt(argv, "penalty-window", "64")), stop: _ids(opt(argv, "stop", "0")) }
+}
+
+# ---- the sampler (chat/sampling.py is the same in Python)
+
+# stamp[t] == draws[0]: t already penalized in this draw
+type Sampler = { o: Options, V: int, stamp: ints, draws: list[int] }
+
+fn sampler(o: Options, V: int) -> Sampler {
+    return Sampler { o: o, V: V, stamp: ints_zeros(V), draws: [0] }
+}
+
+# The next token given the integer logits (Q16) and the context so far.
+fn sample(S: Sampler, logits: ints, ctx: list[int]) -> int {
+    let o = S.o
+    let V = S.V
+    let lg = ints_zeros(V)
+    for i in 0..V { lg[i] = logits[i] }
+    S.draws[0] = S.draws[0] + 1
+    if o.pen_q != 0 {
+        for j in max(0, len(ctx) - o.pen_window)..len(ctx) {
+            let t = ctx[j]
+            if S.stamp[t] != S.draws[0] {
+                S.stamp[t] = S.draws[0]
+                lg[t] = lg[t] - o.pen_q
+            }
+        }
+    }
+    let best = 0
+    for i in 1..V {
+        if lg[i] > lg[best] { best = i }
+    }
+    if o.temp <= 0.0 { return best }
+    let thr = lg[best] - INT_MAX
+    if o.top_k > 0 & o.top_k < V {
+        let vals = []
+        for i in 0..V { push(vals, lg[i]) }
+        sort(vals)
+        thr = vals[V - o.top_k]
+    }
+    let s = 1.0 / (65536.0 * o.temp)
+    let w = floats_zeros(V)
+    let total = 0.0
+    for i in 0..V {
+        if lg[i] >= thr {
+            w[i] = exp(float(lg[i] - lg[best]) * s)
+            total = total + w[i]
+        }
+    }
+    if o.top_p < 1.0 {
+        let ws = []
+        for i in 0..V {
+            if w[i] > 0.0 { push(ws, w[i]) }
+        }
+        sort(ws)
+        let cum = 0.0
+        let cut = 0.0
+        let j = len(ws) - 1
+        while j >= 0 {
+            cum = cum + ws[j]
+            if cum >= o.top_p * total {
+                cut = ws[j]
+                break
+            }
+            j = j - 1
+        }
+        total = 0.0
+        for i in 0..V {
+            if w[i] < cut { w[i] = 0.0 }
+            total = total + w[i]
+        }
+    }
+    let r = rand_float() * total
+    let acc = 0.0
+    let last = best
+    for i in 0..V {
+        if w[i] > 0.0 {
+            acc = acc + w[i]
+            last = i
+            if r < acc { return i }
+        }
+    }
+    return last
+}
+
+# ---- generate
+
+# Feeds the prompt (a longer one than the context keeps its end) and prints a line per generated token.
+# step(token): the logits (V Q16 ints) after feeding token; prefill(tokens): the logits after feeding them all (a
+# model may take them together; the default feeds them one by one with step).
+fn generate_with(o: Options, L: int, step: fn(int) -> ints, prefill: fn(list[int]) -> ints) {
+    let ctx = []
+    for j in max(0, len(o.prompt) - (L - 1))..len(o.prompt) { push(ctx, o.prompt[j]) }
+    let t0 = clock_ns()
+    let logits = prefill(ctx)
+    let S = sampler(o, len(logits))
+    print(format("prefill {} {}", len(ctx), (clock_ns() - t0) / 1000000))
+    let t1 = clock_ns()
+    let n = 0
+    let reason = "max"
+    while n < o.max_new {
+        let tok = sample(S, logits, ctx)
+        if has(o.stop, tok) {
+            reason = "stop"
+            break
+        }
+        print(format("t {}", tok))
+        n = n + 1
+        push(ctx, tok)
+        if len(ctx) >= L {
+            reason = "length"
+            break
+        }
+        if n < o.max_new { logits = step(tok) }
+    }
+    print(format("end {} {} {}", reason, n, (clock_ns() - t1) / 1000000))
+}
+
+fn generate(o: Options, L: int, step: fn(int) -> ints) {
+    fn each(toks: list[int]) -> ints {
+        let lg = ints_zeros(0)
+        for t in toks { lg = step(t) }
+        return lg
+    }
+    generate_with(o, L, step, each)
+}

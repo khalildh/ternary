@@ -22,7 +22,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
   `std/modelbench.tern`: the model benchmark suite (`docs/modelbench.md`; adapters `examples/modelbench_*.tern`).
 - `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
-  `docs/chat.md`): server, backends (compiled / interpreted `examples/chat_int.tern`, numpy reference), client.
+  `docs/chat.md`): server, backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
