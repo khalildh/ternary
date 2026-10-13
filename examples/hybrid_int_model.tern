@@ -240,7 +240,7 @@ type Ctx = {
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
                A2: list[tensor[int64, 1]], RC: tensor[int64, 1], RK: tensor[int64, 1], Q8: tensor[int8, 1],
                MM: tensor[int64, 1], KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
-               SAT: tensor[int32, 1] }
+               CP: tensor[int64, 1], SAT: tensor[int32, 1] }
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
@@ -259,7 +259,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
                        A2: [], RC: zeros("int64", [0]), RK: zeros("int64", [0]), Q8: zeros("int8", [0]),
                        MM: zeros("int64", [0]), KM: zeros("int64", [0]), PART: zeros("int32", [0]),
-                       CT: zeros("int64", [0, 0]), SAT: zeros("int32", [0]) }
+                       CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), SAT: zeros("int32", [0]) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
@@ -269,10 +269,12 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
+    part = max(part, 2 * N * c.D)                     # the cube's two limb partials
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
                    O32: zeros("int32", [N, c.D]), A2: A2, RC: zeros("int64", [N]), RK: zeros("int64", [N]),
                    Q8: zeros("int8", [N * max(c.V, 3 * c.D)]), MM: zeros("int64", [2 * N]), KM: zeros("int64", [3]),
-                   PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), SAT: zeros("int32", [3]) }
+                   PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
+                   SAT: zeros("int32", [3]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -804,6 +806,19 @@ fn glin(X: Ctx, q8: tensor[int8, 2], a: tensor[int64, 1], M: Mat, out: tensor[in
          [X.N, m, n, n, 0, 1, sl[2], 24, sl[0], sl[1], 1, cdiv(n, 32), 0, n, 1, 0, 1, n, 0, m, 1, 0])
 }
 
+# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = 128 (hi C8^T) + lo C8^T over the pair code's
+# limbs: a 2-way K split (hi | lo columns of XYL, int32 partials each) and the epilogue cube_epi
+fn gcube(X: Ctx, l, MC: Mat) {
+    let N = X.N
+    let D = X.cfg.D
+    let F = X.cfg.F
+    let K2 = 2 * X.KP
+    let z1 = zeros("int64", [1])
+    gemm(X, Op { A: flat8(X.XYL[l]), B: flat8(MC.W), C: X.G.PART, R: zeros("int32", [1]), RA: z1, CE: z1, RK: z1 },
+         [N, D, K2, F * F, X.KP, 0, 0, 0, 0, 0, 2, fdiv(X.KP, 32), 0, K2, 1, 0, 1, F * F, 0, D, 1, N * D])
+    launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
+}
+
 fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     let c = X.cfg
     let N = X.N
@@ -828,11 +843,7 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
         glin(X, X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd)
         launch(K.pair, cdiv(N * F * F, 256), X.C8[l], X.XYL[l], N, F, X.KP)
-        let MC = P.mats[mi(l, 3)]
-        let K2 = 2 * X.KP
-        gemm(X, Op { A: flat8(X.XYL[l]), B: flat8(MC.W), C: flat32(X.X[l + 1]), R: flat32(X.XM[l]), RA: G.A2[l], CE: MC.e,
-                     RK: zeros("int64", [1]) },
-             [N, D, K2, F * F, X.KP, 1, 1, 34, 22, HI32, 1, cdiv(K2, 32), 0, K2, 1, 0, 1, F * F, 0, D, 1, 0])
+        gcube(X, l, P.mats[mi(l, 3)])
     }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.FQ, X.FA, D, N)
     glin(X, X.FQ, X.FA, E, X.LOG, none, [16, HI32, 0])
@@ -873,7 +884,9 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], X8: tensor[int8, 2], A
 fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tensor[int32, 2], dx: tensor[int32, 2], dres: tensor[int32, 2], res) {
     let D = X.cfg.D
     launch(K.norm_bwd, cdiv(X.N * 32, 256), x, g.g, dy, dres, dx, X.G.CT, D, X.N, res, X.G.SAT)
-    launch(K.colsum, cdiv(D, 64), X.G.CT, g.G, X.N, D, X.G.SAT)
+    let ch = cdiv(X.N, 32)
+    launch(K.colsum_part, [cdiv(D, 64), cdiv(ch, 4)], X.G.CT, X.G.CP, X.N, D, ch)
+    launch(K.colsum, cdiv(D, 64), X.G.CP, g.G, ch, D, X.G.SAT)
 }
 
 fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
@@ -895,7 +908,8 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let MC = P.mats[mi(l, 3)]
         gdx(X, Bw.DX, MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
         gdw(X, Bw.DX, X.AXY[l], X.XYL[l], 40, MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
-        launch(K.codes_bwd, cdiv(N, 64), Bw.DXY, X.C8[l], X.AC[l], X.NC[l], X.PC[l], Bw.DP, N, c.F, G.SAT)
+        launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
+        launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
         let MXY = P.mats[mi(l, 2)]
         gdx(X, Bw.DP, MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
         gdw(X, Bw.DP, X.MA[l], X.MQ[l], 24, MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0)
@@ -916,6 +930,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         gnorm_bwd(X, X.X[l], P.gains[gi(l, 0)], Bw.DH, Bw.DX, Bw.DX2, 1)
         l = l - 1
     }
-    launch(K.escatter, cdiv(D, 64), Bw.DX, tok, Bw.DE, N, D)
+    let vb = cdiv(c.V, 64)
+    launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
     launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
 }
