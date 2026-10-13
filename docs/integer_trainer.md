@@ -336,6 +336,11 @@ At ~20 tokens/s, phase2's 5M-token run would take ~3 days; the MLX trainer does 
   the fused kernels.
 - **iqerr8w** uses one scale per call (needed for a plain int8 × int8 kernel); a kernel taking a
   per-token integer weight (as `outer_acc` does for ternary errors) would allow per-token int8.
+  A scale per **output channel** (a column of the errors = a row of G) also keeps the product a plain int8 × int8
+  one (the scale factors out of G's row). The integer hybrid trainer (docs/integer_hybrid.md) found the per-call
+  scale to be its main source of gradient noise: outputs with small gradients (q / k next to v in one stacked
+  projection, rare-token rows of the tied embedding) got few or no int8 levels; per channel, every gradient's single
+  draw was at cos ≥ 0.998 to its expectation and the 10M-token val loss went from 2.351 to 2.297. Not tried here.
 - **Normalizer and P.** With ternary errors, `G` carries a per-call factor P (iqerr3) and with
   int8 errors max|u|·2^k; the trit update's EMA normalizer mixes steps with different factors.
   A per-step rescale of G (or folding the factor into eta) would make it exactly scale-free.

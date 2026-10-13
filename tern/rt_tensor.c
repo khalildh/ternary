@@ -3224,26 +3224,40 @@ tensor_t *rt_t_matmul_to(const tensor_t *a, const tensor_t *b, int64_t d) {
 
 // ---------------------------------------------------------------- files: .npy, .npz#name, .t5[#name]
 
-typedef struct { char path[1024]; const unsigned char *data; size_t size; } mapping_t;
+// a mapping is reused only while the file is the same: device, inode, size and modification time (a file saved again
+// or replaced by a rename is mapped anew, as the interpreter reads it anew)
+typedef struct { char path[1024]; const unsigned char *data; size_t size; dev_t dev; ino_t ino; struct timespec mt; } mapping_t;
 static mapping_t maps[8];
 static int n_maps;
 
 static const unsigned char *map_file(const char *path, size_t *size) {
-    for (int i = 0; i < n_maps; i++)
-        if (!strcmp(maps[i].path, path)) { *size = maps[i].size; return maps[i].data; }
     int fd = open(path, O_RDONLY);
     if (fd < 0) FAIL("cannot open %s", path);
     struct stat st;
     fstat(fd, &st);
+    for (int i = 0; i < n_maps; i++)
+        if (!strcmp(maps[i].path, path) && maps[i].dev == st.st_dev && maps[i].ino == st.st_ino &&
+            maps[i].size == (size_t)st.st_size && maps[i].mt.tv_sec == st.st_mtimespec.tv_sec &&
+            maps[i].mt.tv_nsec == st.st_mtimespec.tv_nsec) {
+            close(fd);
+            *size = maps[i].size;
+            return maps[i].data;
+        }
     void *p = st.st_size ? mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : (void *)"";
     close(fd);
     if (p == MAP_FAILED) FAIL("cannot read %s", path);
     *size = (size_t)st.st_size;
     if (strlen(path) < sizeof maps[0].path) {  // files stay mapped (model weights are loaded piece by piece)
-        mapping_t *m = &maps[n_maps < 8 ? n_maps++ : 7];
+        mapping_t *m = NULL;
+        for (int i = 0; i < n_maps && !m; i++)
+            if (!strcmp(maps[i].path, path)) m = &maps[i];  // (the stale mapping is left mapped: data may point into it)
+        if (!m) m = &maps[n_maps < 8 ? n_maps++ : 7];
         strcpy(m->path, path);
         m->data = p;
         m->size = *size;
+        m->dev = st.st_dev;
+        m->ino = st.st_ino;
+        m->mt = st.st_mtimespec;
     }
     return p;
 }
