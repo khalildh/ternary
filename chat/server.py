@@ -1,8 +1,10 @@
 """The chat harness's HTTP server: the browser client (chat/static/index.html) and a JSON API.
 
     GET  /                       the client
-    GET  /api/info               model, backend, tokenizer, default settings
-    POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...}}
+    GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
+                                 the model's latest evaluations (`evals`, chat/evals.py)
+    POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
+                                  model: NAME (optional; default the first)}
                                  -> server-sent events, one JSON object each:
                                     {"type": "start", "prompt_tokens", "seed"}, {"type": "prefill", "tokens", "ms"},
                                     {"type": "delta", "text"}, {"type": "done", "reason", "tokens", "ms", "tok_s"},
@@ -10,7 +12,8 @@
     POST /api/tokenize           {text} -> {ids, pieces}
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
-One reply is generated at a time (a lock); a client that disconnects stops its generation.
+One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
+first use and kept open.
 """
 
 import json
@@ -20,7 +23,9 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
+from . import evals
 from .engine import TextStream
 from .prompts import build_prompt
 from .sampling import Params
@@ -40,27 +45,49 @@ def params_of(d, vocab):
 
 
 class Chat:
-    """A backend and a tokenizer: requests -> events."""
+    """Backends and a tokenizer: requests -> events. `backend` is the default model; `models` maps the names of
+    others the client can choose to functions that open them (called once, on first use). `bench_files`: modelbench
+    result files searched for each model's evaluations."""
 
-    def __init__(self, backend, tok):
-        if tok.vocab > backend.info["vocab"]:
-            raise ValueError(f"the tokenizer has {tok.vocab} tokens, the model {backend.info['vocab']}")
-        self.backend, self.tok = backend, tok
-        self.lock = threading.Lock()
+    def __init__(self, backend, tok, models=None, name=None, bench_files=()):
+        self.tok, self.bench_files = tok, list(bench_files)
+        self.default = name or model_name(backend.info.get("path") or backend.info["model"])
+        self.openers = {self.default: lambda: backend, **(models or {})}
+        self.backends = {}
+        self.lock, self.open_lock = threading.Lock(), threading.Lock()
+        self.backend = self.get(self.default)
 
-    def info(self):
-        return {**self.backend.info, "backend": self.backend.name, "tokenizer": self.tok.path, "defaults": DEFAULTS}
+    def get(self, name=None):
+        """The backend of the model `name` (default: the first), opened on first use."""
+        name = name or self.default
+        if name not in self.openers:
+            raise ValueError(f"no model {name!r} (have {', '.join(self.openers)})")
+        with self.open_lock:
+            if name not in self.backends:
+                b = self.openers[name]()
+                if self.tok.vocab > b.info["vocab"]:
+                    raise ValueError(f"the tokenizer has {self.tok.vocab} tokens, the model {b.info['vocab']}")
+                self.backends[name] = b
+            return self.backends[name]
+
+    def info(self, name=None):
+        name = name or self.default
+        b = self.get(name)
+        return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": DEFAULTS, "id": name,
+                "models": list(self.openers), "evals": evals.latest(b.info["path"], self.bench_files)
+                if b.info.get("path") else []}
 
     def events(self, req):
-        p = params_of(req.get("params"), self.backend.info["vocab"])
-        max_len = self.backend.info["max_len"]
+        backend = self.get(req.get("model"))
+        p = params_of(req.get("params"), backend.info["vocab"])
+        max_len = backend.info["max_len"]
         p.max_new = min(p.max_new, max_len - 1)
         ids, stops, strip = build_prompt(self.tok, req.get("messages", []), req.get("mode", "chat"),
                                          req.get("system", ""), budget=max_len - p.max_new)
         yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed}
         stream = TextStream(self.tok.decode, stops, strip)
         with self.lock:
-            gen = self.backend.generate(ids, p)
+            gen = backend.generate(ids, p)
             t_gen = time.perf_counter()
             try:
                 for ev in gen:
@@ -101,10 +128,17 @@ class Chat:
         return "".join(text), done, start
 
 
-def openai_request(body):
+def model_name(path):
+    """A model's name in the client: its run directory's name, or parent/file for a file."""
+    p = Path(path)
+    return p.name if (p.is_dir() or not p.suffix) and not p.name.startswith("step_") else f"{p.parent.name}/{p.name}"
+
+
+def openai_request(body, chat=None):
     """/v1/chat/completions -> an /api/generate request (system messages become the system text)."""
     msgs = body.get("messages", [])
-    return {"mode": "chat", "system": "\n".join(m["content"] for m in msgs if m.get("role") == "system"),
+    model = body.get("model") if chat is not None and body.get("model") in chat.openers else None
+    return {"mode": "chat", "model": model, "system": "\n".join(m["content"] for m in msgs if m.get("role") == "system"),
             "messages": [m for m in msgs if m.get("role") in ("user", "assistant")],
             "params": {"max_new": body.get("max_tokens") or body.get("max_completion_tokens"),
                        "temp": body.get("temperature"), "top_p": body.get("top_p"), "seed": body.get("seed"),
@@ -143,7 +177,8 @@ def make_handler(chat: Chat):
             self.wfile.flush()
 
         def do_GET(self):
-            path = self.path.split("?")[0]
+            path, _, query = self.path.partition("?")
+            q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
             if path in ("/", "/index.html"):
                 data = (STATIC / "index.html").read_bytes()
                 self.send_response(200)
@@ -152,10 +187,14 @@ def make_handler(chat: Chat):
                 self.end_headers()
                 self.wfile.write(data)
             elif path == "/api/info":
-                self._json(chat.info())
+                try:
+                    self._json(chat.info(unquote(q.get("model", "")) or None))
+                except Exception as e:                       # noqa: BLE001 - an unknown model, or one that failed to open
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 400)
             elif path == "/v1/models":
-                self._json({"object": "list", "data": [{"id": chat.info()["model"], "object": "model",
-                                                        "owned_by": "ternary"}]})
+                self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
+                                                       for m in chat.openers]})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -190,8 +229,8 @@ def make_handler(chat: Chat):
                 self._json({"error": str(e)}, 500)
 
         def _openai(self, body):
-            req = openai_request(body)
-            model, created = chat.info()["model"], int(time.time())
+            req = openai_request(body, chat)
+            model, created = req["model"] or chat.default, int(time.time())
             cid = "chatcmpl-" + secrets.token_hex(8)
             finish = {"stop": "stop", "max": "length", "length": "length"}
             if not body.get("stream"):

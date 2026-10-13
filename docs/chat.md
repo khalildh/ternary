@@ -11,6 +11,16 @@ uv run python -m chat --model m.npz --backend ref --port 8001  # --tokenizer (de
 uv run python -m chat --model runs/hybrid-d384-10m-chat-steps  # a train_memory.py run, in tern
 ```
 
+Give `--model` several times to serve several models: the client's dropdown chooses one (each is opened on first
+use and kept; the conversation stays, so the same question can go to each model), and API requests can name one
+(`"model"`). Its **Benchmarks** panel shows the chosen model's newest result of each evaluation: `phase0.stepwise eval`
+and `phase0.babi eval` append theirs to the run's `evals.jsonl` (`chat/evals.py`), and modelbench lines in `--bench`
+(default `runs/bench.jsonl`) count when their `--name` is the run's name.
+
+```sh
+uv run python -m chat --model runs/tern-grpo-babi --model runs/hybrid-d384-10m-babi-names --model runs/hybrid-d384-10m-chat-steps
+```
+
 **Chat** mode shows the conversation as a transcript (`User: ...` / `Assistant: ...`) and **Complete** mode continues
 your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
 on dialogue first ([below](#fine-tuning-for-chat)).
@@ -292,8 +302,9 @@ curl -N localhost:8000/api/generate -d '{"mode": "chat", "system": "",
 ```
 
 It returns server-sent events, each a JSON object: `start` (`prompt_tokens`, `seed`), `prefill` (`tokens`, `ms`),
-`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info`:
-the model, its size and context, the backend and default settings. `POST /api/tokenize {"text"}`: ids and pieces.
+`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info[?model=NAME]`:
+the model, its size and context, the backend and default settings, the models to choose from and the model's
+evaluations. `/api/generate` takes `"model": NAME` (default: the first `--model`). `POST /api/tokenize {"text"}`: ids and pieces.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

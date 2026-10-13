@@ -183,6 +183,58 @@ def test_server(tmp_path):
         httpd.shutdown()
 
 
+def test_server_models_and_evals(tmp_path):
+    """Several models: /api/info?model= opens one on first use and lists the others, /api/generate takes `model`, and
+    each model's newest evaluation per suite (RUN/evals.jsonl, modelbench lines matching the run) comes with it."""
+    from chat import evals
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    paths = []
+    for i, seed in enumerate((7, 8)):
+        (tmp_path / f"run{i}").mkdir()
+        paths.append(tmp_path / f"run{i}" / "m.npz")
+        np.savez(paths[-1], **R.quantize_model(random_float_model(seed, vocab=tok.vocab)))
+    opened = []
+    chat = Chat(RefBackend(paths[0]), tok, name="a", bench_files=[tmp_path / "bench.jsonl"],
+                models={"b": lambda: opened.append("b") or RefBackend(paths[1])})
+    evals.record(tmp_path / "run1", "babi.heldout", {"strict_mean": 0.4, "mean": 0.5}, n=50,
+                 headline=("strict_mean", "mean"))
+    newest = evals.record(tmp_path / "run1", "babi.heldout", {"strict_mean": 0.6, "mean": 0.7}, n=50,
+                          headline=("strict_mean",))
+    (tmp_path / "bench.jsonl").write_text(json.dumps({"model": "run1", "model_path": str(paths[1]), "unix_time": 1,
+                                                      "metrics": {"lm.nll": 2.5}}) + "\n")
+    httpd = serve(chat, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        info = json.loads(urllib.request.urlopen(base + "/api/info").read())
+        assert info["id"] == "a" and info["models"] == ["a", "b"] and info["evals"] == [] and opened == []
+        info = json.loads(urllib.request.urlopen(base + "/api/info?model=b").read())
+        assert info["id"] == "b" and opened == ["b"] and info["path"] == str(paths[1])
+        by_suite = {e["suite"]: e for e in info["evals"]}
+        assert by_suite["babi.heldout"]["metrics"] == newest["metrics"]       # the newest of the suite
+        assert by_suite["babi.heldout"]["headline"] == ["strict_mean"] and by_suite["modelbench"]["metrics"]["lm.nll"] == 2.5
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(base + "/api/info?model=nope")
+        req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"max_new": 8, "seed": 3, "temp": 0}}
+        text = {m: "".join(e["text"] for e in sse(post(base + "/api/generate", {**req, "model": m}))
+                           if e["type"] == "delta") for m in ("a", "b")}
+        ids, _, _ = build_prompt(tok, req["messages"], "chat")
+        for m, path in zip("ab", paths):                                     # each reply is its own model's
+            s, want = TextStream(tok.decode, CHAT_STOPS, strip_leading=True), ""
+            for t in tokens(RefBackend(path).generate(ids, params_of(req["params"], tok.vocab))):
+                want += s.push(t)
+                if s.stopped:
+                    break
+            assert text[m] == want + s.flush()
+        assert opened == ["b"]                                               # opened once
+        bad = sse(post(base + "/api/generate", {**req, "model": "nope"}))
+        assert bad[-1]["type"] == "error" and "nope" in bad[-1]["message"]
+        models = json.loads(urllib.request.urlopen(base + "/v1/models").read())
+        assert [m["id"] for m in models["data"]] == ["a", "b"]
+    finally:
+        httpd.shutdown()
+
+
 def test_files_type_check():
     files = [ROOT / "examples" / f for f in ("chat_int.tern", "int_decode.tern", "chat_gen.tern", "chat_attn.tern")]
     r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,
