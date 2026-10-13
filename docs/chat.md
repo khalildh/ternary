@@ -314,21 +314,25 @@ uv run python -m phase0.babi faith A-heldout.jsonl
 ```
 
 Each run 58 minutes from the v2 SFT model, one after the other: (A) dynamic sampling + step reward λ = 0.5, 1230
-iterations; (B) dynamic sampling only, 833 iterations (it needs more prompts per kept group). Greedy test replies, 50
+iterations; (B) dynamic sampling only, 833 iterations (it needs more prompts per kept group, and other jobs loaded the
+machine more during B). For the ablation at equal updates, A was rerun to iteration 833 (`iters=833`: the same binary,
+seed and questions; its log and samples are identical to A's first 833 iterations, bit for bit). Greedy test replies, 50
 per task (1000 per cell; standard error about 0.016 for accuracy, 0.013-0.015 for the rates):
 
 | model | strict acc. bAbI's names | strict acc. held-out | invented name (orig / held-out) | all steps story sentences (orig / held-out) | steps that are supporting facts (orig / held-out) |
 |---|---:|---:|---:|---:|---:|
 | SFT v2 (`hybrid-d384-10m-babi-names-v2`) | 0.472 | 0.507 | 0.471 / 0.372 | 0.214 / 0.278 | 0.251 / 0.315 |
-| (A) dynamic + step reward | **0.532** | **0.545** | 0.457 / 0.390 | **0.236 / 0.265** | **0.267 / 0.298** |
-| (B) dynamic only | 0.519 | 0.534 | 0.511 / 0.431 | 0.144 / 0.179 | 0.184 / 0.221 |
+| (A) dynamic + step reward, 1230 iterations | **0.532** | **0.545** | 0.457 / 0.390 | **0.236 / 0.265** | 0.267 / 0.298 |
+| (A) dynamic + step reward, 833 iterations | 0.517 | 0.538 | **0.440** / 0.390 | 0.230 / 0.257 | **0.282 / 0.308** |
+| (B) dynamic only, 833 iterations | 0.519 | 0.534 | 0.511 / 0.431 | 0.144 / 0.179 | 0.184 / 0.221 |
 
 ("invented name": the steps name someone not in the story; "all steps story sentences": `faith`'s exact_steps; the
 last column is `faith`'s fact_share, the mean share of a reply's steps that are supporting facts, what λ rewards.)
 
 - **The step reward keeps the steps faithful without costing accuracy.** Without it (B) the steps drift as in v1:
   verbatim steps drop 7-10 points and invented names rise 4-6. With it (A) all faithfulness rates stay within about
-  ±2 points of the SFT model, and accuracy is as high as B's (+1.1 to +1.3, within noise) and 4-6 points above SFT.
+  ±2 points of the SFT model. At equal updates (833) accuracy is the same as B's (−0.002 / +0.004); A's 1230 iterations
+  add 1-1.5 points more, within noise. Both are 3-5 points above SFT.
 - **Dynamic sampling: no measured benefit here.** B's gain over its SFT model (+0.047 orig, +0.027 held-out in 833
   updates) is about v1's (+0.039 / +0.046 in 800 updates, from the buggy SFT model), and there is no v2 run without
   it, so this is not a controlled comparison. Its cost is clear: the share of sampled groups with mixed answers falls

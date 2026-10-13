@@ -249,7 +249,8 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
                       **{f"sqa{k}": round(v, 3) for k, v in strict.items()}}), flush=True)
     faith = faithfulness(rows)
     evals.record(run, f"babi.{names}", {"strict_mean": smean, "mean": mean, "unknown_name": faith["unknown_name"],
-                                        "exact_steps": faith["exact_steps"],
+                                        "exact_steps": faith["exact_steps"], "fact_share": faith["fact_share"],
+                                        "fact_steps": faith["fact_steps"],
                                         **{f"strict.qa{k}": v for k, v in strict.items()},
                                         **{f"qa{k}": v for k, v in res.items()}},
                  n=n, headline=("strict_mean", "mean", "unknown_name", "exact_steps"))
