@@ -1,12 +1,13 @@
 # Incremental decoding of the integer-only hybrid (examples/hybrid_int_model.tern; docs/integer_hybrid.md
 # "Decoding"): one token per step for R rows (independent sequences at the same position), with a cache of the
-# ternary keys and values, on the CPU (tensor code) or the GPU (gpu kernels, one GPU batch per step), integers
+# ternary (KVQ = 1) or multi-level (KVQ = L > 1, e.g. two trits: L = 4) keys and values, on the CPU (tensor code) or the GPU (gpu kernels, one GPU batch per step), integers
 # only. Bit for bit the spec tern/intref_hybrid_decode.py, and every step's logits are the training forward's
 # (HM.logits) row for that position.
 #
-# The cache, per layer: KC, VC (Tmax, R, D) int8 trits sign(k^), sign(v^) and KS, VS (Tmax, R, H) int32 scales
-# (k^ = s sign(k^): a ternarized head vector is +-s or 0). Attention reads q . k^_j = s_j (q . sign(k^_j)) and
-# sum_j p_j v^_j = sum_j (p_j s_j) sign(v^_j): the training forward's integers.
+# The cache, per layer: KC, VC (Tmax, R, D) int8 levels n in -L..L (L = 1: the trits sign(k^)) and KS, VS (Tmax, R, H)
+# int32 scales s with k^ = s n (a quantized head vector is s times integers -L..L whose largest |n| is L, or 0: s =
+# max |k^| / L). Attention reads q . k^_j = s_j (q . n_j) and sum_j p_j v^_j = sum_j (p_j s_j) n'_j: the training
+# forward's integers.
 #
 # The sampler (integers): temperature tq in Q16 (0: greedy, the first maximum), top-k (0: all): over the k largest
 # logits (ties in index order) w = rshr(iexp(floor(((l - l_max) << 16) / tq)), 10) (Q20), S = sum w, u = (r S) >> 24
@@ -18,7 +19,7 @@ import hybrid_int_kernels as K
 
 type Dec = {
     c: HM.Cfg, P: HM.Params, X: HM.Ctx, R: int, Tmax: int, gpu: logic,
-    KC: list[tensor[int8, 3]], VC: list[tensor[int8, 3]],      # trits (Tmax, R, D) per layer
+    KC: list[tensor[int8, 3]], VC: list[tensor[int8, 3]],      # levels (Tmax, R, D) per layer
     KS: list[tensor[int32, 3]], VS: list[tensor[int32, 3]],    # scales (Tmax, R, H) per layer
     rc: tensor[int64, 2], rs: tensor[int64, 2],                # RoPE (Tmax, D): cos, [-sin, sin] (CPU)
     tabs: list[tensor[int64, 3]],                              # RoPE per position (1, DH / 2, 2) (GPU)
@@ -78,10 +79,22 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
 fn reset(d: Dec) { d.pos[0] = 0 }
 fn position(d: Dec) -> int { return d.pos[0] }
 
-# the cache's bytes per token (all layers, one row): as stored (int8 trits, int32 scales), and with the trits packed
-# at 2 bits
+# the cache's bytes per token (all layers, one row): as stored (int8 levels, int32 scales), and with the levels
+# packed (2 bits for trits, 4 for up to 15 levels)
 fn kv_bytes(c: HM.Cfg) -> int { return 2 * c.NL * (c.D + 4 * c.H) }
-fn kv_bytes_packed(c: HM.Cfg) -> int { return 2 * c.NL * (HM.fdiv(c.D + 3, 4) + 4 * c.H) }
+fn kv_bits(c: HM.Cfg) -> int {
+    if c.KVQ == 1 { return 2 }
+    if c.KVQ <= 7 { return 4 }
+    return 8
+}
+fn kv_bytes_packed(c: HM.Cfg) -> int { return 2 * c.NL * (HM.fdiv(c.D * kv_bits(c) + 7, 8) + 4 * c.H) }
+
+# the cache entries of quantized head vectors z (R, H, DH): levels n (int8) into N, scales s = max |z| / L into S
+fn put(z: tensor[int64, 3], L, N: tensor[int8, 2], S: tensor[int32, 2], d: Dec) {
+    let s = floordiv(tmax(abs(z)), L)
+    assign(S, cast(s, "int32"))
+    assign(N, cast(reshape(floordiv(z, reshape(max(s, 1), [d.R, d.c.H, 1])), [d.R, d.c.D]), "int8"))
+}
 
 # Feed tok (R ids) at the next position: the logits (R, V) Q16 of the next token (the decoder's buffer: read it
 # before the next step)
@@ -120,13 +133,11 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l])
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
         let q = rope_at(d, contiguous(HM.cols(X.RAW, 0, D)), p)
-        let k = reshape(HM.ternary(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p), X), [R, H, DH])
-        let v = reshape(HM.ternary(cast(contiguous(HM.cols(X.RAW, 2 * D, 3 * D)), "int64"), X), [R, H, DH])
-        assign(d.KC[l][p], cast(reshape(sign(k), [R, D]), "int8"))
-        assign(d.VC[l][p], cast(reshape(sign(v), [R, D]), "int8"))
-        assign(d.KS[l][p], cast(tmax(abs(k)), "int32"))
-        assign(d.VS[l][p], cast(tmax(abs(v)), "int32"))
-        # scores (R, H, 1, L), the integer softmax, O = rshr(sum_j (p_j s_j) sign(v^_j), 11)
+        let k = reshape(HM.kv_quant(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p), X), [R, H, DH])
+        let v = reshape(HM.kv_quant(cast(contiguous(HM.cols(X.RAW, 2 * D, 3 * D)), "int64"), X), [R, H, DH])
+        put(k, c.KVQ, d.KC[l][p], d.KS[l][p], d)
+        put(v, c.KVQ, d.VC[l][p], d.VS[l][p], d)
+        # scores (R, H, 1, L), the integer softmax, O = rshr(sum_j (p_j s_j) n'_j, 11)
         let kt = cast(reshape(d.KC[l][0..L], [L, R, H, DH]), "int64")
         let s = rshr((reshape(q, [R, H, 1, DH]) @ transpose(kt, [1, 2, 3, 0])) * scales(d.KS[l], L, d) * X.isq, 23)
         let mx = reshape(tmax(s), [R, H, 1, 1])
@@ -165,8 +176,8 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
     for l in 0..c.NL {
         launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, X.HQ[l], X.HA[l], D, R)
         HM.glin(X, X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, none, [20, HM.QKV_MAX, 0])
-        launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], R, 1, H, X.DH, G.SAT)
-        launch(K.kv_put, HM.cdiv(R * H, 64), X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], R, p, H, X.DH)
+        launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], R, 1, H, X.DH, c.KVQ, G.SAT)
+        launch(K.kv_put, HM.cdiv(R * H, 64), X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], R, p, H, X.DH, c.KVQ)
         launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT)
         launch(K.quant, HM.cdiv(R * 32, 256), G.O32, X.O8[l], X.OA[l], D, R)
         HM.glin(X, X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])

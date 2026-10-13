@@ -151,6 +151,6 @@ let tk = tokenizer()
 for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
 let steps = max(made - 1, 1)                       # forward steps after the prefill
 let tps = R * steps * 1000000000 / max(gen_ns, 1)
-print(format("d{} L{} H{} F{}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; KV cache {} bytes/token ({} with packed trits; float16 K/V {}, float32 {})",
-             c.D, c.NL, c.H, c.F, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, Dec.kv_bytes(c),
+print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
+             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, Dec.kv_bytes(c),
              Dec.kv_bytes_packed(c), 4 * c.NL * c.D, 8 * c.NL * c.D))

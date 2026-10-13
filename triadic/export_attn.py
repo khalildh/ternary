@@ -43,16 +43,22 @@ def logits(m, tokens):
     return np.array(m(mx.array(np.asarray(tokens, dtype=np.int32)), 1.0).astype(mx.float32))
 
 
+def save_model(m, args, cfg, path):
+    """The model file of examples/attn_model.tern: the weights and cfg. Returns (tensors, cfg)."""
+    w = {k: np.array(v.astype(mx.float32)) for k, v in tree_flatten(m.parameters())}
+    tri = args["ffn"] == "tri"
+    c = np.array([args["dim"], args["layers"], args["heads"], 1 if tri else 0,
+                  args["ffn_dk"] if tri else cfg.ffn_dim, args["kv_bits"]], dtype=np.int64)
+    np.savez(path, cfg=c, **w)
+    return w, c
+
+
 def export(run, out, seqs=4, length=128, weights=None, tokens=None):
     """tokens: the reference windows (seqs, len) instead of the first valid tokens."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     m, args, cfg = load(run, weights)
-    w = {k: np.array(v.astype(mx.float32)) for k, v in tree_flatten(m.parameters())}
-    tri = args["ffn"] == "tri"
-    c = np.array([args["dim"], args["layers"], args["heads"], 1 if tri else 0,
-                  args["ffn_dk"] if tri else cfg.ffn_dim, args["kv_bits"]], dtype=np.int64)
-    np.savez(out / "model.npz", cfg=c, **w)
+    w, c = save_model(m, args, cfg, out / "model.npz")
     if tokens is None:
         tokens = np.asarray(TokenStream("valid").tokens[:seqs * length]).reshape(seqs, length)
     toks = np.asarray(tokens, dtype=np.int64)

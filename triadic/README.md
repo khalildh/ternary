@@ -1939,11 +1939,11 @@ projections) and the integer triadic reads / writes of `examples/triadic_lm_int.
   parameter) after `clip_grad_norm(1.0)`, and its schedule (linear warmup over 10% from 0, cosine to lr / 10),
   the norm and the update on the GPU: the step never leaves the GPU until the loss is read.
 
-**Kernels** (`examples/hybrid_kernels.tern`, 20 gpu kernels): one general float matrix product (`fmm`: any
+**Kernels** (`examples/hybrid_kernels.tern`, 21 gpu kernels): one general float matrix product (`fmm`: any
 offsets and strides, batches over (b, h), an optional residual, causal tile skipping, split-K with an in-order
 sum for the weight gradients), RMSNorm forward / backward and its gain's column sums, RoPE + ternary K / V and
 RoPE's backward, the causal softmax and its backward, the codes, the pair code and their backward, the
-cross-entropy, the embedding gather / scatter, the grad-norm reduction and AdamW. exp and log are tern gpu fns
+cross-entropy, the embedding gather / scatter, the grad-norm reduction and AdamW (MLX's, and phase0/optim.py's for fine-tuning). exp and log are tern gpu fns
 (range reduction and polynomials). Every float operation is IEEE float32 without fused multiply-adds and every
 sum has a fixed order (no atomics), so the interpreter's simulation and the GPU give the same bits and a run is
 reproducible bit for bit. `launch` now queues inside `gpu_batch_begin` .. `gpu_batch_end` (tern/rt_gpu_lang.m):
@@ -1997,10 +1997,50 @@ first 64k valid tokens, as `train_memory.py`; MLX: hybrid-mlx's runs, `runs/hybr
   fused multiply-add) and the simdgroup matrix units integer-only, so that the interpreter defines every bit; MLX
   uses both. The other kernels are ~20%, the CPU waits once per step.
 
+**Fine-tuning (sft) and weighted losses.** `forward_w(X, P, tok, tgt, w, scale)` (`hybrid_model.tern`) makes the
+head's gradient that of scale · Σ_n w_n ce_n: per-token weights w (float32, any reals: a 0 / 1 loss mask, or
+advantages of either sign for policy-gradient training) and a normalizer chosen by the caller (scale = 1 / max(Σ w, 1)
+is `finetune_chat.py`'s masked loss; `forward` is w = 1, scale = 1 / N, the same bits as before). It returns the
+unweighted per-token losses; `backward` is unchanged. `hybrid_train sft DIR OUT` runs `finetune_chat.py`'s training
+on batches it wrote (`--dump-batches DIR`, docs/chat.md "Fine-tuning in tern"): the masked loss, phase0/optim.py's
+AdamW (`adamw_bc`: betas 0.9 / 0.95, bias correction, weight decay 0.1 on matrices only, `decay_of`), clip 1.0, its
+cosine (`lr_cos`), rows padded to a multiple of 64 (`with_T`: the buffers of the longest T, used for shorter
+batches). `hybrid_ref.py export` writes the result as a train_memory.py run directory.
+
+| check (`tests/test_hybrid_train.py`) | result |
+|---|---|
+| weighted loss and gradient vs MLX, small shapes, 0 / 1 mask and signed real weights | loss to 1e-7, gradients within 7e-7 (rel L2) |
+| weights 1 vs the mean loss | bit for bit |
+| 6 sft steps vs MLX (`hybrid_ref.py sftbatch / sft`, two padded lengths) | losses to 1e-6, parameters within 2e-6 |
+| interpreter vs compiled, sft | bit for bit |
+| `finetune_chat.py --dump-batches` end to end (tiny run): tern's losses vs MLX's; `--dump-only` batches | to 1e-4; identical |
+| d384 (`runs/hybrid-d384-10m`), batch 1's weighted gradient | loss 4.6230688 both, gradients within 2.5e-5 |
+
+On `runs/hybrid-d384-10m` with the documented mix (stepwise 0.6 / everyday 0.4, 16 x 256, lr 3.3e-4, 40 steps) the
+per-step losses equal MLX's at step 1 (5e-8) and stay within 2e-5 at step 2, 3e-4 by step 4, then drift to at most
+7.5e-3 (mean 1.8e-3) over 40 steps. That is MLX's own float noise: MLX compiled (finetune_chat.py) against MLX
+uncompiled (`hybrid_ref.py sft`) on the same batches differ by up to 5.5e-3 (mean 1.7e-3). After 2 steps 19 of the
+10.5M parameters differ by more than lr / 10 (Adam's first steps move each parameter by ~lr whatever its gradient's
+size, so entries with gradients near zero follow rounding). Speed on the same batches (loaded machine): tern 19.0k
+tokens/s, MLX 38.6k (compiled; first step excluded).
+
+**Policy gradient (RL on bAbI, `examples/grpo.tern`).** One tern process samples with the parameters it trains:
+`grpo.tern net_of` builds `examples/attn_model.tern`'s model on *views* of the flat vector (`embed.weight` reshaped,
+q / k / v the three D-row blocks of the stacked projection, x / y of theirs, C as stored; `attn_model.layer_of` /
+`net_of` take any tensors), so AdamW's in-place updates are what the next iteration samples, with no copy.
+Replies are decoded together: a prompt is prefilled once (`forward`), forked into G KV-cache slots
+(`attn_model.slots` / `fork`), and every step feeds one token per running reply as one pass (`step_slots`: RoPE at
+per-row positions, rows scattered into the slots, `k_attn_rows` with the same arithmetic as `k_attn`), so each reply's
+logits are the bits a single-sequence decode gives. The update is `forward_w` with the advantage on the reply's
+tokens and scale = 1 / (reply tokens of the batch), over chunks of `cfg.B` rows (`with_rows`: a partly filled
+batch), the gradients summed on the GPU, then `adamw_bc`. Checks (`tests/test_grpo.py`): the gradient against
+`hybrid_ref.py pggrad` (MLX) within 1e-5 (rel L2), interpreter vs compiled bit for bit (gradient, and two whole
+iterations), the sampled replies equal to chat_attn's and MLX's for each reply's seed. docs/chat.md "RL on bAbI" has
+the run.
+
 **Not done yet**: the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of
-storing it (N F² floats per layer); tern inference of the trained checkpoints through hybrid-mlx's
-`examples/attn_model.tern` once it is on main.
+storing it (N F² floats per layer).
 
 ## 53. Training the hybrid with integers only (`examples/hybrid_int_train.tern`)
 
@@ -2100,6 +2140,34 @@ later binary (the rule moved onto the GPU) under another `TERN_DEVICE`.
 of a possible ~3); the attention kernels on the matrix units (ternary K̂ makes q·k̂ an add-only product); tern
 inference of the integer checkpoints (the forward is the integer model's; a generation loop as
 `examples/triadic_lm_int.tern`'s).
+
+## 54. Two trits per K / V entry close most of the cache's cost (`--kv-levels 4`, `kvq=4`)
+
+Section 36 measured the ternary cache as most of the hybrid's gap to the transformer. With **two balanced trits
+per entry** (K after RoPE and V as integers in -4..4 times one scale per head vector, straight-through as before)
+the hybrid comes within 0.01 of float K / V at 2M tokens, in MLX and in the integer trainer (d192, TinyStories, the
+2M runs' init, windows and val; one seed each):
+
+| K / V cache (hybrid: attention + triadic FFN) | bits / entry | MLX val @ 2M | integer tern val @ 2M |
+|---|---|---|---|
+| ternary, absmean scale (the default) | log2 3 = 1.58 | 2.904 (2.909 earlier; 2.930 rerun) | 2.890 |
+| **two trits, -4..4, scale max \|z\| / 4** | log2 9 = 3.17 | **2.770** | **2.771** |
+| two trits, -4..4, scale mean \|z\| / 2 | 3.17 | 2.788 | |
+| full precision (float32 in MLX) | 32 | 2.765 | |
+| transformer (MLP FFN, float K / V), for reference | 32 | 2.773 | |
+
+(+ one scale per 48-entry head vector in every quantized row.)
+
+- Two trits recover 0.13 of the ternary cache's 0.14 at 2M; the triadic FFN with a full-precision cache is level
+  with the transformer at 2M (it cost 0.06 at 10M, section 36). The max scale needs no clipping (n = round(4 |z| / M)
+  is in 0..4) and was 0.018 better than the absmean one, within the noise: the same ternary run gave 2.904 and
+  2.930 on two MLX runs (GPU nondeterminism), so differences below ~0.03 at 2M are not resolved.
+- MLX: `train_memory.py --mixer attn --ffn tri --kv-levels 4 --kv-scale max` (`--kv-levels 1 --kv-scale-k 1` is
+  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default, bit for bit
+  unchanged; L > 1: M = max |z| per head vector, ẑ = sign(z) ((2L|z| + M) // 2M) ((2M + L) // 2L); `tern/intref_hybrid.py
+  levels`, the gpu kernel `rope_tern`); run `runs/hybrid-int-kv4-d192-2m` (98 s on a loaded machine). Tests:
+  `tests/test_hybrid_int.py -k two_trit` (reference == interpreter tensor code == gpu simulation == Metal).
+- Not done: 10M / d384, where the ternary cache cost 0.144 / more; the 2M gap may understate it.
 
 ## Open
 

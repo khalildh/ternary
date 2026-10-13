@@ -274,10 +274,10 @@ gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int
 # ---------------------------------------------------------------- attention
 
 # One thread per (row n, head h) of RAW (N x 3D, Q12): q and k RoPE'd (Q14 table (T, DH / 2, 2)), clamped to
-# +-(2^20 - 1); k and v ternary per head vector: S1 = sum |z|, z^ = sign(z) [2 DH |z| > S1] round(S1 / DH); into
-# QKV (N x 3D)
+# +-(2^20 - 1); k and v ternary per head vector: S1 = sum |z|, z^ = sign(z) [2 DH |z| > S1] round(S1 / DH) (KVQ = 1),
+# or in -L..L (KVQ = L > 1): M = max |z|, z^ = sign(z) ((2 L |z| + M) // (2 M)) ((2 M + L) // (2 L)); into QKV (N x 3D)
 gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], N: uint32, T: uint32, H: uint32, DH: uint32,
-                     SAT: buf[atomic_uint32]) group 64 {
+                     KVQ: uint32, SAT: buf[atomic_uint32]) group 64 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * H {
@@ -306,12 +306,24 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], N: uint3
         for j in uint32(0)..DH { QKV[vo + uint64(j)] = RAW[vo + uint64(j)] }
         for part in uint32(1)..3 {
             let o = base + uint64(part * D)
-            let S1 = int64(0)
-            for j in uint32(0)..DH { S1 = S1 + abs(int64(QKV[o + uint64(j)])) }
-            let sc = quot(2 * S1 + int64(DH), 2 * int64(DH))
-            for j in uint32(0)..DH {
-                let z = int64(QKV[o + uint64(j)])
-                QKV[o + uint64(j)] = int32(select(2 * int64(DH) * abs(z) > S1, sgn(z) * sc, 0))
+            if KVQ == 1 {
+                let S1 = int64(0)
+                for j in uint32(0)..DH { S1 = S1 + abs(int64(QKV[o + uint64(j)])) }
+                let sc = quot(2 * S1 + int64(DH), 2 * int64(DH))
+                for j in uint32(0)..DH {
+                    let z = int64(QKV[o + uint64(j)])
+                    QKV[o + uint64(j)] = int32(select(2 * int64(DH) * abs(z) > S1, sgn(z) * sc, 0))
+                }
+            } else {
+                let L = int64(KVQ)
+                let M = int64(0)
+                for j in uint32(0)..DH { M = max(M, abs(int64(QKV[o + uint64(j)]))) }
+                let sc = quot(2 * M + L, 2 * L)
+                let den = max(2 * M, int64(1))
+                for j in uint32(0)..DH {
+                    let z = int64(QKV[o + uint64(j)])
+                    QKV[o + uint64(j)] = int32(sgn(z) * quot(2 * L * abs(z) + M, den) * sc)
+                }
             }
         }
     }
@@ -1226,12 +1238,13 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], K: buf[int64], S:
 
 # ---------------------------------------------------------------- decoding (examples/hybrid_int_decode.tern)
 #
-# The ternary K / V cache of R rows (sequences) at position pos: per layer KC, VC (Tmax, R, D) int8 trits sign(k^),
-# sign(v^) and KS, VS (Tmax, R, H) int32 scales (|k^| = s where kept), so k^ = s sign(k^) exactly.
+# The K / V cache of R rows (sequences) at position pos: per layer KC, VC (Tmax, R, D) int8 levels n (KVQ = L: -L..L;
+# L = 1: the trits sign(k^)) and KS, VS (Tmax, R, H) int32 scales s, with k^ = s n exactly: a quantized head vector
+# is s times integers -L..L and its largest |n| is L (or it is 0), so s = max |k^| / L and n = k^ / s.
 
 # k^ and v^ of QKV (R x 3D, after rope_tern) into the cache at pos, one thread per (row n, head h)
 gpu kernel kv_put(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32], VS: buf[int32], R: uint32,
-                  pos: uint32, H: uint32, DH: uint32) group 64 {
+                  pos: uint32, H: uint32, DH: uint32, L: uint32) group 64 {
     let i = global_id()
     if i >= R * H { return }
     let n = floordiv(i, H)
@@ -1242,21 +1255,23 @@ gpu kernel kv_put(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32],
     let mk = int64(0)
     let mv = int64(0)
     for j in uint32(0)..DH {
-        let k = int64(QKV[src + uint64(j)])
-        let v = int64(QKV[src + uint64(D + j)])
-        KC[dst + uint64(j)] = int8(sgn(k))
-        VC[dst + uint64(j)] = int8(sgn(v))
-        mk = max(mk, abs(k))
-        mv = max(mv, abs(v))
+        mk = max(mk, abs(int64(QKV[src + uint64(j)])))
+        mv = max(mv, abs(int64(QKV[src + uint64(D + j)])))
+    }
+    let sk = quot(mk, int64(L))
+    let sv = quot(mv, int64(L))
+    for j in uint32(0)..DH {
+        KC[dst + uint64(j)] = int8(select(sk > 0, quot(int64(QKV[src + uint64(j)]), sk), 0))
+        VC[dst + uint64(j)] = int8(select(sv > 0, quot(int64(QKV[src + uint64(D + j)]), sv), 0))
     }
     let so = (uint64(pos) * uint64(R) + uint64(n)) * uint64(H) + uint64(h)
-    KS[so] = int32(mk)
-    VS[so] = int32(mv)
+    KS[so] = int32(sk)
+    VS[so] = int32(sv)
 }
 
 # attention of the query rows of QKV (R x 3D) over the L cached positions, one threadgroup per (row n, head h):
-# S_j = rshr((q . sign(k^_j)) s_j isq, 23) (= the training forward's rshr((q . k^_j) isq, 23)), the integer softmax
-# p_j (Q15, exact division), O = rshr(sum_j (p_j s'_j) sign(v^_j), 11) (Q16, counted clamp) into O (R x D)
+# S_j = rshr((q . n_j) s_j isq, 23) (= the training forward's rshr((q . k^_j) isq, 23)), the integer softmax
+# p_j (Q15, exact division), O = rshr(sum_j (p_j s'_j) n'_j, 11) (Q16, counted clamp) into O (R x D)
 gpu kernel dec_attn(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32], VS: buf[int32], O: buf[int32],
                     R: uint32, L: uint32, H: uint32, DH: uint32, isq: int64, SAT: buf[atomic_uint32]) group 64 {
     let Qs = shared("int64", 512)

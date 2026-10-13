@@ -1,4 +1,5 @@
-"""Fine-tune a trained ternary model (a phase0.train run: BitNet or latent-free) to answer in chat.
+"""Fine-tune a trained ternary model (a phase0.train run: BitNet or latent-free; or an attention run of
+triadic/train_memory.py) to answer in chat.
 
 The data is conversations rendered exactly as the chat harness renders them (chat/prompts.py render), with the loss
 only on the assistant's replies and the token that ends each one. Three sources are mixed:
@@ -10,7 +11,13 @@ only on the assistant's replies and the token that ends each one. Three sources 
   forgetting.
 
 The result is a new run directory (model.safetensors, config.json) and model_int.npz, the integer model the harness
-serves:
+serves. A train_memory.py run (a directory with args.json) gives a train_memory.py run directory next to it
+(model.safetensors, args.json), which the harness serves in MLX (--model <dir>); step-by-step data:
+phase0/stepwise.py.
+
+--dump-batches DIR (a train_memory.py run) also writes the start and every step's batch for the trainer in tern
+(examples/hybrid_train.tern sft DIR OUT: the same loss, optimizer and schedule) and MLX's per-step losses
+(DIR/mlx_losses.npy); with --dump-only it writes the batches without training (docs/chat.md "Fine-tuning in tern").
 
     uv run --with pyarrow python -m phase0.chat_data everyday smoltalk
     uv run python -m phase0.finetune_chat --checkpoint runs/ternary-bitnet \\
@@ -44,7 +51,17 @@ STORY_REQUESTS = ["Tell me a story.", "Can you tell me a story?", "Tell me a sho
                   "I want to hear a story.", "Please tell me a bedtime story.", "Tell me a story for kids."]
 NAMED_REQUESTS = ["Tell me a story about {}.", "Can you tell me a story about {}?", "Write a story about {}.",
                   "Tell me a story where {} is the main character."]
-SAMPLE_PROMPTS = ["Hi! How are you?", "What is your name?", "What color is the sky?", "Tell me a story about a dog."]
+SAMPLE_PROMPTS = ["Hi! How are you?", "What is your name?", "What color is the sky?", "Tell me a story about a dog.",
+                  "Tom has 3 apples. Mia gives him 4 more. How many apples does Tom have now?"]
+
+
+def data_arg(arg):
+    """"path" or "path:weight" -> (path, weight)."""
+    path, _, w = arg.rpartition(":")
+    try:
+        return (path, float(w)) if path else (arg, 1.0)
+    except ValueError:
+        return arg, 1.0
 
 
 def load_conversations(paths):
@@ -126,7 +143,7 @@ def export_int(model, cfg):
     return intref.quantize_model(arrays)
 
 
-def reply(model, tok, prompt, max_new=60):
+def reply(model, tok, prompt, max_new=90):
     """Greedy reply of the float model (full recompute; for the progress samples)."""
     ids, _ = render(tok, [{"role": "user", "content": prompt}])
     out = []
@@ -143,7 +160,8 @@ def reply(model, tok, prompt, max_new=60):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--checkpoint", required=True, help="a phase0.train run directory (config.json, model.safetensors)")
-    p.add_argument("--data", nargs="*", default=[], help="JSONL conversation files")
+    p.add_argument("--data", nargs="*", default=[],
+                   help="JSONL conversation files, each optionally path:weight (its share of the conversations drawn)")
     p.add_argument("--tokenizer", help="default: the tokenizer of the run's corpus (--corpus of phase0.train)")
     p.add_argument("--stories-bin", help="pretraining text for replay (and, on tinystories, story requests); "
                                          "default: train.bin of the run's corpus")
@@ -160,38 +178,56 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--name", help="output run directory name (default: <checkpoint>-chat)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a run setting")
+    p.add_argument("--dump-batches", metavar="DIR", help="write the start and the batches for the tern trainer")
+    p.add_argument("--dump-only", action="store_true", help="with --dump-batches: only write them, no training")
     args = p.parse_args(argv)
 
     run = Path(args.checkpoint)
-    config = json.loads((run / "config.json").read_text())
+    memory_run = (run / "args.json").exists()   # triadic/train_memory.py
+    mx.random.seed(args.seed)
+    if memory_run:
+        from triadic import export_attn
+        model, config, cfg = export_attn.load(run)
+        spec = {"optimizer": "adamw", "schedule": "cosine", "lr": config["lr"], "wd": 0.1}   # train_memory's AdamW
+        args.seq_len = min(args.seq_len, config["seq_len"])
+    else:
+        config = json.loads((run / "config.json").read_text())
+        spec = dict(config["spec"], schedule="cosine")
     corpus = config.get("corpus") or "tinystories"
     args.tokenizer = args.tokenizer or str(tokenizer_path(corpus))
     args.stories_bin = args.stories_bin or str(corpus_dir(corpus) / "train.bin")
     if args.story_requests is None:
         args.story_requests = 0.2 if corpus == "tinystories" else 0.0
-    spec = dict(config["spec"], schedule="cosine")
     spec["lr"] = args.lr if args.lr is not None else spec["lr"] / 3
     for item in args.set:
         key, value = item.split("=", 1)
         if key not in spec:
             p.error(f"--set {key}: the run has no setting {key!r} (has {', '.join(spec)})")
         spec[key] = type(spec[key])(value) if not isinstance(spec[key], bool) else value == "True"
-    cfg = ModelConfig(**config["model"])
-    mx.random.seed(args.seed)
-    model = Transformer(cfg)
-    model.load_weights(str(run / "model.safetensors"))
+    if not memory_run:
+        cfg = ModelConfig(**config["model"])
+        model = Transformer(cfg)
+        model.load_weights(str(run / "model.safetensors"))
     tok = Tokenizer(args.tokenizer)
     if tok.vocab != cfg.vocab_size:
         raise SystemExit(f"tokenizer has {tok.vocab} tokens, the model {cfg.vocab_size}")
 
     rng = random.Random(args.seed)
-    convs = load_conversations(args.data)
-    rng.shuffle(convs)
+    files = []   # (training conversations, weight) per --data file; each gives its share of the validation set
+    val_convs = []
+    for arg in args.data:
+        path, weight = data_arg(arg)
+        c = load_conversations([path])
+        rng.shuffle(c)
+        n = min(args.val, len(c) // 10)
+        val_convs += c[:n]
+        files.append((c[n:], weight))
+    convs = [c for f, _ in files for c in f]
     stories = Stories(args.stories_bin, tok, args.seq_len - 32) if Path(args.stories_bin).exists() else None
     if not convs and (stories is None or not args.story_requests):
         raise SystemExit("no data: give --data files (or, on tinystories, a --stories-bin for story requests)")
-    n_val = min(args.val, len(convs) // 10)
-    val_convs, train_convs = convs[:n_val], convs[n_val:]
+    n_val = len(val_convs)
+    train_convs = convs
     val_rows = [r for s, m in val_convs if (r := example(tok, s, m, args.seq_len))]
     if stories is not None and args.story_requests:
         vr = random.Random(args.seed + 1)
@@ -206,12 +242,25 @@ def main(argv=None):
             if stories is not None and args.story_requests and (not train_convs or rng.random() < args.story_requests):
                 conv = stories.request(rng)
             else:
-                conv = rng.choice(train_convs)
+                conv = rng.choice(rng.choices([f for f, _ in files], [w for _, w in files])[0])
             r = example(tok, *conv, args.seq_len)
             if r:
                 return r
 
-    opt = make_optimizer(spec, args.steps, min(args.warmup, max(1, args.steps // 10)), model)
+    warmup = min(args.warmup, max(1, args.steps // 10))
+    dump = args.dump_batches
+    if dump:
+        if not memory_run:
+            p.error("--dump-batches needs a train_memory.py run (the tern trainer is the hybrid's)")
+        from triadic import hybrid_ref
+        hcfg = hybrid_ref.cfg_of_run(run, args.batch_size, args.seq_len)
+        hybrid_ref.save_sft(dump, hcfg, hybrid_ref.flatten(hcfg, model.parameters()), spec["lr"], warmup, args.steps)
+        if args.dump_only:   # (sample_row is the only user of rng from here: a training run draws the same rows)
+            for step in range(1, args.steps + 1):
+                hybrid_ref.save_batch(dump, step, *batch([sample_row() for _ in range(args.batch_size)], args.seq_len))
+            print(f"wrote {args.steps} batches to {dump}")
+            return
+    opt = make_optimizer(spec, args.steps, warmup, model)
     opt.init(model.trainable_parameters())
     state = [model.state, opt.state, mx.random.state]
 
@@ -238,11 +287,17 @@ def main(argv=None):
 
     print(f"step     0 | val {evaluate():.4f}")
     samples()
-    t0, recent = time.perf_counter(), []
+    t0, recent, step_losses, step_ns = time.perf_counter(), [], [], []
     for step in range(1, args.steps + 1):
-        loss, gnorm = train_step(*batch([sample_row() for _ in range(args.batch_size)], args.seq_len))
+        xyw = batch([sample_row() for _ in range(args.batch_size)], args.seq_len)
+        if dump:
+            hybrid_ref.save_batch(dump, step, *xyw)
+        ts = time.perf_counter_ns()
+        loss, gnorm = train_step(*xyw)
         mx.eval(loss, gnorm, state)
+        step_ns.append((time.perf_counter_ns() - ts, xyw[0].size))
         recent.append(loss.item())
+        step_losses.append(recent[-1])
         if not math.isfinite(recent[-1]):
             raise SystemExit(f"step {step}: loss is {recent[-1]}")
         if step % 25 == 0:
@@ -253,9 +308,18 @@ def main(argv=None):
             print(f"step {step:5d} | val {evaluate():.4f}", flush=True)
             samples()
 
-    out = RUNS_DIR / (args.name or run.name + "-chat")
+    if dump:   # per step: the loss, nanoseconds and tokens (padded) of the step
+        np.save(Path(dump) / "mlx_losses.npy", np.array(step_losses))
+        np.save(Path(dump) / "mlx_ns.npy", np.array(step_ns, dtype=np.int64))
+    out = (run.parent if memory_run else RUNS_DIR) / (args.name or run.name + "-chat")
     out.mkdir(parents=True, exist_ok=True)
     model.save_weights(str(out / "model.safetensors"))
+    if memory_run:
+        ft = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+        (out / "args.json").write_text(json.dumps(dict(config, save=str(out), finetune_chat=dict(ft, spec=spec)),
+                                                  indent=1))
+        print(f"saved {out}/model.safetensors and args.json\nchat: uv run python -m chat --model {out}")
+        return
     (out / "config.json").write_text(json.dumps(dict(config, spec=spec, finetune_chat=vars(args)), indent=2))
     np.savez(out / "model_int.npz", **export_int(model, cfg))
     print(f"saved {out}/model.safetensors and model_int.npz\n"

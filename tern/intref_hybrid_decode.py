@@ -1,7 +1,8 @@
 """Incremental decoding of the integer-only hybrid (tern/intref_hybrid.py): the spec of examples/hybrid_int_decode.tern.
 
-One token per step and row, with a cache of the ternary keys and values: per layer, position and head the trits
-sign(k^) (int8: -1 / 0 / +1) and the scale s (|k^| = s where kept, Q12, < 2^20), the same for v^. The step computes
+One token per step and row, with a cache of the quantized keys and values: per layer, position and head the levels
+n (int8, -L..L for KVQ = L; L = 1: the trits sign(k^)) and the scale s with k^ = s n (Q12, < 2^20; the largest |n| of
+a nonzero head vector is L, so s = max |k^| / L), the same for v^. The step computes
 row t of the training forward (tern/intref_hybrid.py Trainer.forward) exactly: every op of the forward is per row
 except attention, and there q . k^_j = s_j (q . sign(k^_j)) and sum_j p_j v^_j = sum_j (p_j s_j) sign(v^_j) are the
 same integers. So the logits of a prompt equal the training forward's, position by position (tests/test_hybrid_decode.py).
@@ -85,12 +86,13 @@ class Decoder:
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"])
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
             q = self.rope_at(qkv[:, :D])
-            k = H.ternary(self.rope_at(qkv[:, D:2 * D]), self.c)
-            v = H.ternary(qkv[:, 2 * D:], self.c)
+            k = H.kv_quant(self.rope_at(qkv[:, D:2 * D]), self.c)
+            v = H.kv_quant(qkv[:, 2 * D:], self.c)
             for z, Tc, Sc in ((k, self.KT, self.KS), (v, self.VT, self.VS)):
                 zh = z.reshape(self.R, Hh, DH)
-                Tc[l, t] = np.sign(zh)
-                Sc[l, t] = np.abs(zh).max(axis=-1)
+                s = np.abs(zh).max(axis=-1) // cfg.KVQ
+                Tc[l, t] = zh // np.maximum(s, 1)[..., None]
+                Sc[l, t] = s
             # scores of the t + 1 cached keys: (R, H, t + 1)
             qh = q.reshape(self.R, Hh, DH)
             kt = self.KT[l, :t + 1].astype(I64)            # (t + 1, R, H, DH)
@@ -115,7 +117,7 @@ class Decoder:
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
 
     def kv_bytes_per_token(self):
-        """Cache bytes per token and row as stored here: int8 trits + an int32 scale per head, for k and v."""
+        """Cache bytes per token and row as stored here: int8 levels + an int32 scale per head, for k and v."""
         return 2 * self.cfg.NL * (self.cfg.D + 4 * self.cfg.H)
 
 
@@ -123,7 +125,7 @@ class Cfg1:
     """The shape fields H.ternary reads, for R rows."""
 
     def __init__(self, cfg, rows):
-        self.H, self.DH = cfg.H, cfg.DH
+        self.H, self.DH, self.KVQ = cfg.H, cfg.DH, cfg.KVQ
 
 
 def sample(logits, temp, top_k, seed, ctr, row=0):

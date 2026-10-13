@@ -1,6 +1,7 @@
 """The chat harness (chat/, docs/chat.md): examples/chat_int.tern and the numpy reference draw the same tokens for the
-same seed, text streams hold back partial characters and stop strings, prompts fit the context, and the HTTP API
-serves the client, server-sent events and the OpenAI-style endpoint."""
+same seed, examples/chat_attn.tern (an attention run in tern) draws MLX's tokens, text streams hold back partial
+characters and stop strings, prompts fit the context, and the HTTP API serves the client, server-sent events and the
+OpenAI-style endpoint."""
 
 import json
 import subprocess
@@ -12,7 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from chat.engine import RefBackend, TernBackend, TextStream, build_binary
+from chat.engine import (ATTN_PROGRAM, ATTN_SOURCES, AttnBackend, RefBackend, TernBackend, TextStream, build_binary,
+                         open_backend)
 from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
 from chat.sampling import Params, Sampler
 from chat.server import Chat, params_of, serve
@@ -182,7 +184,7 @@ def test_server(tmp_path):
 
 
 def test_files_type_check():
-    files = [ROOT / "examples" / "chat_int.tern", ROOT / "examples" / "int_decode.tern"]
+    files = [ROOT / "examples" / f for f in ("chat_int.tern", "int_decode.tern", "chat_gen.tern", "chat_attn.tern")]
     r = subprocess.run([sys.executable, "-m", "tern.check", *map(str, files)], capture_output=True, text=True,
                        cwd=ROOT, timeout=600)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -210,3 +212,64 @@ def test_render_masks_and_prompt_consistency(tmp_path):
     assert trained.replace("<|endoftext|>", "|") == " a little sun\nUser: the sun\n|"
     prompt, _, _ = build_prompt(tok, msgs[:3], "chat", system="Stories.")
     assert ids[:len(prompt)] == prompt and tok.decode(ids[len(prompt):]).startswith(" the sun")
+
+
+@pytest.fixture(scope="module")
+def attn_run(tmp_path_factory):
+    """A small random hybrid (ternary keys and values, triadic FFNs) saved like a train_memory.py run, and
+    examples/chat_attn.tern compiled."""
+    pytest.importorskip("mlx.core")
+    from test_attn_model import make_run
+    tmp = tmp_path_factory.mktemp("attn")
+    run = make_run(tmp, "tri", 2)
+    args = json.loads((run / "args.json").read_text())
+    (run / "args.json").write_text(json.dumps({**args, "seq_len": 256}))
+    return run, build_binary(tmp / "chat_attn", ATTN_PROGRAM, ATTN_SOURCES), tmp / "cache"
+
+
+@native
+def test_attn_equals_mlx(attn_run):
+    """examples/chat_attn.tern (attn_model.tern's GPU kernels with the KV cache, the shared sampler) draws the mlx
+    backend's tokens for every setting: their logits agree to 1e-4 (tests/test_attn_model.py), which leaves a draw
+    on the same seed alone unless r lands within that of a boundary; greedy is the same argmax."""
+    from chat.engine import MLXRunBackend
+    run, binary, cache = attn_run
+    tern, mlx = AttnBackend(run, compiled=True, binary=binary, cache=cache), MLXRunBackend(run)
+    assert tern.info == mlx.info
+    for p in SETTINGS:
+        a, b = list(tern.generate(PROMPT, p)), list(mlx.generate(PROMPT, p))
+        assert tokens(a) == tokens(b), p
+        assert a[0]["tokens"] == len(PROMPT) and a[-1]["reason"] == b[-1]["reason"]
+    # a context of 6: a longer prompt keeps its end, and generation stops when the context is full
+    short = AttnBackend(run, compiled=True, binary=binary, max_len=6, cache=cache)
+    mlx.max_len = 6
+    p = Params(max_new=50, temp=0.0, stop=())
+    a, b = list(short.generate(list(range(1, 30)), p)), list(mlx.generate(list(range(1, 30)), p))
+    assert tokens(a) == tokens(b) and a[0]["tokens"] == 5 and a[-1]["reason"] == "length" and len(tokens(a)) == 1
+
+
+@native
+def test_attn_interpreter_equals_compiled(attn_run):
+    """The interpreter (the kernels simulated) draws the compiled program's tokens."""
+    run, binary, cache = attn_run
+    comp, interp = (AttnBackend(run, compiled=True, binary=binary, cache=cache),
+                    AttnBackend(run, compiled=False, cache=cache))
+    assert comp.info == interp.info
+    for p in [Params(max_new=3, temp=0.0), Params(max_new=3, temp=1.3, top_k=10, top_p=0.9, penalty=1.5, seed=5)]:
+        assert tokens(comp.generate(PROMPT, p)) == tokens(interp.generate(PROMPT, p)), p
+
+
+def test_open_backend_kinds(attn_run, monkeypatch):
+    """A run directory: tern (examples/chat_attn.tern) for compiled / interp and auto on ARM64 macOS, else mlx."""
+    import chat.engine as E
+    run, _, _ = attn_run
+    opened = []
+    monkeypatch.setattr(E, "AttnBackend", lambda m, compiled: opened.append(("tern", compiled)))
+    monkeypatch.setattr(E, "MLXRunBackend", lambda m: opened.append(("mlx", None)))
+    for kind in ("compiled", "interp", "mlx"):
+        open_backend(kind, run)
+    monkeypatch.setattr(E, "native_ok", lambda: False)
+    open_backend("auto", run)
+    monkeypatch.setattr(E, "native_ok", lambda: True)
+    open_backend("auto", run)
+    assert opened == [("tern", True), ("tern", False), ("mlx", None), ("mlx", None), ("tern", True)]

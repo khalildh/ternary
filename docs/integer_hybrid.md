@@ -198,9 +198,10 @@ uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883               
 ```
 
 **The step** is row t of the training forward (`HM.logits`, the trainer's own forward without the loss): every op
-is per row except attention, and the cache keeps the attention's integers exactly. A ternarized head vector is ±s or
-0, so the cache holds per layer, position and head the trits sign(k̂) and sign(v̂) (int8) and one int32 scale s each;
-the scores read s_j (q · sign(k̂_j)) = q · k̂_j and the output Σ_j (p_j s_j) sign(v̂_j) = Σ_j p_j v̂_j. RoPE is applied
+is per row except attention, and the cache keeps the attention's integers exactly. A quantized head vector is s times
+integers −L..L (KVQ = L; ternary L = 1: ±s or 0; two trits L = 4) whose largest |n| is L, so the cache holds per
+layer, position and head the levels n (int8; the trits sign(k̂) for L = 1) and one int32 scale s = max|k̂| / L each;
+the scores read s_j (q · n_j) = q · k̂_j and the output Σ_j (p_j s_j) n'_j = Σ_j p_j v̂_j. RoPE is applied
 at the step's position (the table extends past the trained window T only with `tmax=`). R rows decode together (the
 same position, a PRNG element each). GPU: the trainer's kernels with R rows, plus `kv_put` (cache write),
 `dec_attn` (scores, integer softmax and P·v̂ over the cache, a threadgroup per row and head) and, below 16 rows,
@@ -213,13 +214,14 @@ w = rshr(iexp(⌊((l − l_max) << 16) / tq⌋), 10) (Q20), S = Σw, u = (r S) >
 exceeds u. Seedable and independent of the device.
 
 **Exactness** (`tests/test_hybrid_decode.py` on small shapes; the checkpoints below by hand): the decoder's logits for a
-prompt equal the training forward's position by position, bit for bit, in the reference, the interpreter (tensor code
+prompt equal the training forward's position by position, bit for bit (KVQ 1 and 4), in the reference, the interpreter (tensor code
 and the gpu kernels' simulation, 1 and 3 rows), compiled on the CPU and the GPU (1, 5 and 17 rows: both cube paths);
 the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
 TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
 ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.
 
-**KV cache per token** (all 4 layers, one sequence):
+**KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
+the same and packed levels take 4 bits):
 
 | | d192 (H 4) | d384 (H 4) |
 |---|---|---|

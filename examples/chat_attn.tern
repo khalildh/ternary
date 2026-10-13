@@ -1,0 +1,50 @@
+# Text generation with an attention model of triadic/train_memory.py (the transformer, or the hybrid with ternary
+# keys and values and triadic FFNs) on the Apple GPU: the model end of the chat harness (chat/, docs/chat.md) for
+# a run directory. The model is examples/attn_model.tern with its KV cache: the prompt goes through the layers at
+# once, then one token at a time. The model file comes from
+# `uv run python -m triadic.export_attn export runs/<name> DIR` (the harness exports into build/ itself).
+#
+#   uv run python -m tern.compiler examples/chat_attn.tern -o build/chat_attn
+#   TERN_DEVICE=auto ./build/chat_attn DIR/model.npz --max-len 256 --prompt 1,45,302 --max-new 64 --seed 7
+#   ./build/chat_attn DIR/model.npz --max-len 256 --info
+#
+# --max-len (256): the context, the run's training seq_len (RoPE is not checked beyond it). Options, the sampler
+# and the output lines (prefill, t, end): examples/chat_gen.tern, shared with examples/chat_int.tern; the sampler
+# takes the float32 logits rounded to 1/65536 (half to even), as the mlx backend does. --info prints, and exits:
+#   info vocab=V max_len=L dim=D layers=N heads=H params=P ffn=0|1 (mlp | triadic) ffn_width=F kv_bits=B
+# TERN_DEVICE=auto queues each forward pass's kernel launches into shared command buffers (the same logits).
+
+import attn_model as A
+import chat_gen as G
+
+let argv = args()
+if len(argv) < 1 {
+    print("usage: chat_attn <model.npz> [--max-len n] [--info] [--prompt ids] [--max-new n] [--temp t] ...")
+    exit(2)
+}
+
+let N = A.load(argv[0])
+let L = min(parse_int(G.opt(argv, "max-len", "256")), A.MAX_POS)
+
+if G.flag(argv, "info") {
+    let tri = 0
+    if N.ffn == "tri" { tri = 1 }
+    print(format("info vocab={} max_len={} dim={} layers={} heads={} params={} ffn={} ffn_width={} kv_bits={}", N.V, L,
+                 N.D, N.NL, N.H, N.params, tri, N.F, N.kv_bits))
+    exit(0)
+}
+
+# float32 logits -> Q16 ints
+fn q16(lg: tensor[float32, 1]) -> ints {
+    return to_ints(cast(cast(lg, "float64") * 65536.0, "int64"))
+}
+
+fn step(tok: int) -> ints { return q16(A.step(N, tok)) }
+
+fn prefill(toks: list[int]) -> ints {
+    A.reset(N)
+    let lg = A.forward(N, tensor(toks, "int64"))
+    return q16(lg[len(toks) - 1])
+}
+
+G.generate_with(G.options(argv), L, step, prefill)

@@ -24,20 +24,22 @@ SMALL = [70, 32, 2, 2, 6, 1, 1, 16]   # V D NL H F KVQ B T
 PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]
 
 
-@pytest.fixture(scope="module")
-def ckpt(tmp_path_factory):
-    """RUN/cfg.npy and RUN/step_00001 with the integer parameters of a random float model (as the trainer saves)."""
+@pytest.fixture(scope="module", params=[1, 4], ids=["kvq1", "kvq4"])
+def ckpt(tmp_path_factory, request):
+    """RUN/cfg.npy and RUN/step_00001 with the integer parameters of a random float model (as the trainer saves);
+    K / V ternary (KVQ 1) or two-trit (KVQ 4: levels -4..4)."""
     run = tmp_path_factory.mktemp("hyb")
-    V, D, NL, H, F, _, _, T = SMALL
+    cfgv = SMALL[:5] + [request.param] + SMALL[6:]
+    V, D, NL, H, F, _, _, T = cfgv
     rng = np.random.default_rng(3)
     parts = [rng.normal(0, 0.3, V * D)]
     for _ in range(NL):
         parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.15, 3 * D * D), rng.normal(0, 0.05, D * D),
                   1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D), rng.normal(0, 0.05, F * F * D)]
     parts.append(1 + rng.normal(0, 0.1, D))
-    cfg = IH.Cfg(*SMALL)
+    cfg = IH.Cfg(*cfgv)
     par = IH.from_float(cfg, np.concatenate(parts).astype(np.float32))
-    np.save(run / "cfg.npy", np.array(SMALL, dtype=np.int64))
+    np.save(run / "cfg.npy", np.array(cfgv, dtype=np.int64))
     d = run / "step_00001"
     d.mkdir()
     for n, _, _ in IH.mat_names(cfg):
@@ -70,8 +72,9 @@ def test_reference_decoder_is_the_training_forward(ckpt):
     rows = np.stack([dec.step([t, t]) for t in PROMPT])          # (T, rows, V)
     assert np.array_equal(rows[:, 0], full) and np.array_equal(rows[:, 1], full)
     assert len(np.unique(full)) > 100                           # not degenerate
-    # the cache really is ternary: trits and one scale per head vector
-    assert set(np.unique(dec.KT)) <= {-1, 0, 1} and dec.KS.max() > 0
+    # the cache really holds levels -L..L (L = 1: trits) and one scale per head vector
+    L = cfg.KVQ
+    assert set(np.unique(dec.KT)) <= set(range(-L, L + 1)) and np.abs(dec.KT).max() == L and dec.KS.max() > 0
 
 
 def check(cmd, ckpt, tmp_path, dev, tag, rows=1):
