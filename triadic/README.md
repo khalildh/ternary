@@ -2141,6 +2141,34 @@ of a possible ~3); the attention kernels on the matrix units (ternary K̂ makes 
 inference of the integer checkpoints (the forward is the integer model's; a generation loop as
 `examples/triadic_lm_int.tern`'s).
 
+## 54. Two trits per K / V entry close most of the cache's cost (`--kv-levels 4`, `kvq=4`)
+
+Section 36 measured the ternary cache as most of the hybrid's gap to the transformer. With **two balanced trits
+per entry** (K after RoPE and V as integers in -4..4 times one scale per head vector, straight-through as before)
+the hybrid comes within 0.01 of float K / V at 2M tokens, in MLX and in the integer trainer (d192, TinyStories, the
+2M runs' init, windows and val; one seed each):
+
+| K / V cache (hybrid: attention + triadic FFN) | bits / entry | MLX val @ 2M | integer tern val @ 2M |
+|---|---|---|---|
+| ternary, absmean scale (the default) | log2 3 = 1.58 | 2.904 (2.909 earlier; 2.930 rerun) | 2.890 |
+| **two trits, -4..4, scale max \|z\| / 4** | log2 9 = 3.17 | **2.770** | **2.771** |
+| two trits, -4..4, scale mean \|z\| / 2 | 3.17 | 2.788 | |
+| full precision (float32 in MLX) | 32 | 2.765 | |
+| transformer (MLP FFN, float K / V), for reference | 32 | 2.773 | |
+
+(+ one scale per 48-entry head vector in every quantized row.)
+
+- Two trits recover 0.13 of the ternary cache's 0.14 at 2M; the triadic FFN with a full-precision cache is level
+  with the transformer at 2M (it cost 0.06 at 10M, section 36). The max scale needs no clipping (n = round(4 |z| / M)
+  is in 0..4) and was 0.018 better than the absmean one, within the noise: the same ternary run gave 2.904 and
+  2.930 on two MLX runs (GPU nondeterminism), so differences below ~0.03 at 2M are not resolved.
+- MLX: `train_memory.py --mixer attn --ffn tri --kv-levels 4 --kv-scale max` (`--kv-levels 1 --kv-scale-k 1` is
+  `--kv-bits 2`). Integer: `hybrid_int_train train RUN ... kvq=4` (cfg's KVQ = L: 1 ternary, the default, bit for bit
+  unchanged; L > 1: M = max |z| per head vector, ẑ = sign(z) ((2L|z| + M) // 2M) ((2M + L) // 2L); `tern/intref_hybrid.py
+  levels`, the gpu kernel `rope_tern`); run `runs/hybrid-int-kv4-d192-2m` (98 s on a loaded machine). Tests:
+  `tests/test_hybrid_int.py -k two_trit` (reference == interpreter tensor code == gpu simulation == Metal).
+- Not done: 10M / d384, where the ternary cache cost 0.144 / more; the 2M gap may understate it.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
