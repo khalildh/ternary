@@ -182,7 +182,7 @@ if mode == "steps" {
 # checkpoint). A run that finds RUN/resume/state.npy continues from it (resume=0 starts over) with the same
 # results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize, e.g. MLX's
 # initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
-# lr= (Q32; default 2e-3 192 / dim), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 1 ternary, 4 two trits), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 fn train(run) {
     let data = opt("data", "data")
@@ -200,6 +200,11 @@ fn train(run) {
                                   parse_int(opt("layers", "4")), parse_int(opt("heads", "4")),
                                   parse_int(opt("ffn_dk", "40")), 1, parse_int(opt("batch", "8")),
                                   parse_int(opt("seq", "256"))], "int64"))
+        }
+        if opt("kvq", "") != "" {
+            let cv = HM.cfg_vec(c)
+            cv[5] = parse_int(opt("kvq", ""))
+            c = HM.cfg_of(cv)
         }
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     }
