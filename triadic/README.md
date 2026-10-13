@@ -1939,11 +1939,11 @@ projections) and the integer triadic reads / writes of `examples/triadic_lm_int.
   parameter) after `clip_grad_norm(1.0)`, and its schedule (linear warmup over 10% from 0, cosine to lr / 10),
   the norm and the update on the GPU: the step never leaves the GPU until the loss is read.
 
-**Kernels** (`examples/hybrid_kernels.tern`, 20 gpu kernels): one general float matrix product (`fmm`: any
+**Kernels** (`examples/hybrid_kernels.tern`, 21 gpu kernels): one general float matrix product (`fmm`: any
 offsets and strides, batches over (b, h), an optional residual, causal tile skipping, split-K with an in-order
 sum for the weight gradients), RMSNorm forward / backward and its gain's column sums, RoPE + ternary K / V and
 RoPE's backward, the causal softmax and its backward, the codes, the pair code and their backward, the
-cross-entropy, the embedding gather / scatter, the grad-norm reduction and AdamW. exp and log are tern gpu fns
+cross-entropy, the embedding gather / scatter, the grad-norm reduction and AdamW (MLX's, and phase0/optim.py's for fine-tuning). exp and log are tern gpu fns
 (range reduction and polynomials). Every float operation is IEEE float32 without fused multiply-adds and every
 sum has a fixed order (no atomics), so the interpreter's simulation and the GPU give the same bits and a run is
 reproducible bit for bit. `launch` now queues inside `gpu_batch_begin` .. `gpu_batch_end` (tern/rt_gpu_lang.m):
@@ -1996,6 +1996,33 @@ first 64k valid tokens, as `train_memory.py`; MLX: hybrid-mlx's runs, `runs/hybr
   the matrix products (~75% of the step at ~2 TFLOPS): tern's gpu kernels keep float32 operations unfused (no
   fused multiply-add) and the simdgroup matrix units integer-only, so that the interpreter defines every bit; MLX
   uses both. The other kernels are ~20%, the CPU waits once per step.
+
+**Fine-tuning (sft) and weighted losses.** `forward_w(X, P, tok, tgt, w, scale)` (`hybrid_model.tern`) makes the
+head's gradient that of scale · Σ_n w_n ce_n: per-token weights w (float32, any reals: a 0 / 1 loss mask, or
+advantages of either sign for policy-gradient training) and a normalizer chosen by the caller (scale = 1 / max(Σ w, 1)
+is `finetune_chat.py`'s masked loss; `forward` is w = 1, scale = 1 / N, the same bits as before). It returns the
+unweighted per-token losses; `backward` is unchanged. `hybrid_train sft DIR OUT` runs `finetune_chat.py`'s training
+on batches it wrote (`--dump-batches DIR`, docs/chat.md "Fine-tuning in tern"): the masked loss, phase0/optim.py's
+AdamW (`adamw_bc`: betas 0.9 / 0.95, bias correction, weight decay 0.1 on matrices only, `decay_of`), clip 1.0, its
+cosine (`lr_cos`), rows padded to a multiple of 64 (`with_T`: the buffers of the longest T, used for shorter
+batches). `hybrid_ref.py export` writes the result as a train_memory.py run directory.
+
+| check (`tests/test_hybrid_train.py`) | result |
+|---|---|
+| weighted loss and gradient vs MLX, small shapes, 0 / 1 mask and signed real weights | loss to 1e-7, gradients within 7e-7 (rel L2) |
+| weights 1 vs the mean loss | bit for bit |
+| 6 sft steps vs MLX (`hybrid_ref.py sftbatch / sft`, two padded lengths) | losses to 1e-6, parameters within 2e-6 |
+| interpreter vs compiled, sft | bit for bit |
+| `finetune_chat.py --dump-batches` end to end (tiny run): tern's losses vs MLX's; `--dump-only` batches | to 1e-4; identical |
+| d384 (`runs/hybrid-d384-10m`), batch 1's weighted gradient | loss 4.6230688 both, gradients within 2.5e-5 |
+
+On `runs/hybrid-d384-10m` with the documented mix (stepwise 0.6 / everyday 0.4, 16 x 256, lr 3.3e-4, 40 steps) the
+per-step losses equal MLX's at step 1 (5e-8) and stay within 2e-5 at step 2, 3e-4 by step 4, then drift to at most
+7.5e-3 (mean 1.8e-3) over 40 steps. That is MLX's own float noise: MLX compiled (finetune_chat.py) against MLX
+uncompiled (`hybrid_ref.py sft`) on the same batches differ by up to 5.5e-3 (mean 1.7e-3). After 2 steps 19 of the
+10.5M parameters differ by more than lr / 10 (Adam's first steps move each parameter by ~lr whatever its gradient's
+size, so entries with gradients near zero follow rounding). Speed on the same batches (loaded machine): tern 19.0k
+tokens/s, MLX 38.6k (compiled; first step excluded).
 
 **Not done yet**: the matrix units for float products (would need a float mode for
 `mat_mma` whose rounding the interpreter can define); fusing the pair code x ⊗ y into the cube's products instead of

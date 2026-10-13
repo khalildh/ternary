@@ -15,6 +15,10 @@ serves. A train_memory.py run (a directory with args.json) gives a train_memory.
 (model.safetensors, args.json), which the harness serves in MLX (--model <dir>); step-by-step data:
 phase0/stepwise.py.
 
+--dump-batches DIR (a train_memory.py run) also writes the start and every step's batch for the trainer in tern
+(examples/hybrid_train.tern sft DIR OUT: the same loss, optimizer and schedule) and MLX's per-step losses
+(DIR/mlx_losses.npy); with --dump-only it writes the batches without training (docs/chat.md "Fine-tuning in tern").
+
     uv run --with pyarrow python -m phase0.chat_data everyday smoltalk
     uv run python -m phase0.finetune_chat --checkpoint runs/ternary-bitnet \\
         --data data/chat/everyday.train_sft.jsonl data/chat/smoltalk.train.jsonl --steps 3000
@@ -174,6 +178,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--name", help="output run directory name (default: <checkpoint>-chat)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a run setting")
+    p.add_argument("--dump-batches", metavar="DIR", help="write the start and the batches for the tern trainer")
+    p.add_argument("--dump-only", action="store_true", help="with --dump-batches: only write them, no training")
     args = p.parse_args(argv)
 
     run = Path(args.checkpoint)
@@ -241,7 +247,20 @@ def main(argv=None):
             if r:
                 return r
 
-    opt = make_optimizer(spec, args.steps, min(args.warmup, max(1, args.steps // 10)), model)
+    warmup = min(args.warmup, max(1, args.steps // 10))
+    dump = args.dump_batches
+    if dump:
+        if not memory_run:
+            p.error("--dump-batches needs a train_memory.py run (the tern trainer is the hybrid's)")
+        from triadic import hybrid_ref
+        hcfg = hybrid_ref.cfg_of_run(run, args.batch_size, args.seq_len)
+        hybrid_ref.save_sft(dump, hcfg, hybrid_ref.flatten(hcfg, model.parameters()), spec["lr"], warmup, args.steps)
+        if args.dump_only:   # (sample_row is the only user of rng from here: a training run draws the same rows)
+            for step in range(1, args.steps + 1):
+                hybrid_ref.save_batch(dump, step, *batch([sample_row() for _ in range(args.batch_size)], args.seq_len))
+            print(f"wrote {args.steps} batches to {dump}")
+            return
+    opt = make_optimizer(spec, args.steps, warmup, model)
     opt.init(model.trainable_parameters())
     state = [model.state, opt.state, mx.random.state]
 
@@ -268,11 +287,17 @@ def main(argv=None):
 
     print(f"step     0 | val {evaluate():.4f}")
     samples()
-    t0, recent = time.perf_counter(), []
+    t0, recent, step_losses, step_ns = time.perf_counter(), [], [], []
     for step in range(1, args.steps + 1):
-        loss, gnorm = train_step(*batch([sample_row() for _ in range(args.batch_size)], args.seq_len))
+        xyw = batch([sample_row() for _ in range(args.batch_size)], args.seq_len)
+        if dump:
+            hybrid_ref.save_batch(dump, step, *xyw)
+        ts = time.perf_counter_ns()
+        loss, gnorm = train_step(*xyw)
         mx.eval(loss, gnorm, state)
+        step_ns.append((time.perf_counter_ns() - ts, xyw[0].size))
         recent.append(loss.item())
+        step_losses.append(recent[-1])
         if not math.isfinite(recent[-1]):
             raise SystemExit(f"step {step}: loss is {recent[-1]}")
         if step % 25 == 0:
@@ -283,6 +308,9 @@ def main(argv=None):
             print(f"step {step:5d} | val {evaluate():.4f}", flush=True)
             samples()
 
+    if dump:   # per step: the loss, nanoseconds and tokens (padded) of the step
+        np.save(Path(dump) / "mlx_losses.npy", np.array(step_losses))
+        np.save(Path(dump) / "mlx_ns.npy", np.array(step_ns, dtype=np.int64))
     out = (run.parent if memory_run else RUNS_DIR) / (args.name or run.name + "-chat")
     out.mkdir(parents=True, exist_ok=True)
     model.save_weights(str(out / "model.safetensors"))
