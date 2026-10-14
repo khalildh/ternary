@@ -1260,9 +1260,14 @@ gpu kernel egrad(DE: buf[int64], GE: buf[int32], n: uint32, SAT: buf[atomic_uint
 
 # ---------------------------------------------------------------- the parameter rule (examples/int_params.tern srm)
 #
-# The per-row scalars of the rule's normalizer (int128) stay on the CPU (examples/hybrid_int_model.tern
-# gpu_update, with int_params.tern's fold and mult); these kernels give it the rows' exact sums of squares and
-# apply the update, one threadgroup per row.
+# The whole rule runs on the GPU, in the step's batch (examples/hybrid_int_model.tern gpu_update): rowsq (the rows'
+# exact sums of squares, queued by the backward), rclip (the global clipping factor gmul from them), rnorm (every
+# row's normalizer: int_params.tern fold and mult on the int128 running mean square r2, kept on the GPU as two
+# limbs) and the update, one threadgroup per row (rule16 / rule16s / rule32; in a clipped step, gmul != 2^16, they
+# sum the squares of their row's clipped gradient themselves and run its normalizer in their first thread). The
+# rows of all tensors share the buffers SQ (row sums: low 64 bits, high), R2 (r2 mod 2^62, r2 >> 62: the
+# checkpoints' r2lo / r2hi) and KS (K, S) at their tensor's row offset ro; TB has 6 ints per tensor: [ro, rows,
+# clipping shift, n, c, 0] (c: the tensor's bias weight after this step's fold, written by the host every step).
 
 # 128-bit sums: (lo, hi) limbs, two's complement; the threadgroup's 256 values in lo[], hi[] are summed into lo[0],
 # hi[0] (tern/gpu/iops.tern tg_sum128)
@@ -1281,8 +1286,40 @@ gpu fn tg_sum128(lo: shared[uint64], hi: shared[int64], t: uint32) {
     }
 }
 
-# row r of G (rows x n): sum of g^2, g = G (gmul = 2^16) or rshr(G gmul, 16), as 128 bits into SQ[2 r] (low 64 bits)
-# and SQ[2 r + 1] (high); G int32 (matrices) or int64 (gains: rowsq64)
+# the threadgroup's 128-bit sum of every thread's (acc[0]: low 64 bits, acc[1]: high) into w[0] (high), w[1] (low) of
+# thread 0; nsg simdgroups, sl / sh: their partials
+gpu fn tg_sum128s(acc: local[int64], sl: shared[uint64], sh: shared[int64], nsg: uint32, w: local[uint64]) {
+    let l = uint64(acc[0])
+    let h = acc[1]
+    let m: uint32 = 16
+    while m > 0 {
+        let l2 = simd_shuffle_xor(l, m)
+        let h2 = simd_shuffle_xor(h, m)
+        let nl = l + l2
+        h = h + h2 + select(nl < l, int64(1), int64(0))
+        l = nl
+        m = bit_shr(m, 1)
+    }
+    if lane_id() == 0 {
+        sl[simd_id()] = l
+        sh[simd_id()] = h
+    }
+    barrier()
+    if local_index() == 0 {
+        let tl: uint64 = 0
+        let th: int64 = 0
+        for k in uint32(0)..nsg {
+            let nl = tl + sl[k]
+            th = th + sh[k] + select(nl < tl, int64(1), int64(0))
+            tl = nl
+        }
+        w[0] = uint64(th)
+        w[1] = tl
+    }
+}
+
+# row r of G (rows x n): sum of g^2, g = G (gmul = 2^16) or rshr(G gmul, 16), as 128 bits into SQ[2 (ro + r)] (low 64
+# bits) and SQ[2 (ro + r) + 1] (high); G int32 (matrices) or int64 (gains: rowsq64)
 gpu fn rowsq_part(g0: int64, gmul: int64, l: uint64, h: int64, out: local[int64]) {
     let g = g0
     if gmul != 65536 { g = rshr(g * gmul, 16) }
@@ -1291,7 +1328,7 @@ gpu fn rowsq_part(g0: int64, gmul: int64, l: uint64, h: int64, out: local[int64]
     out[1] = h + select(nl < l, int64(1), int64(0))
 }
 
-gpu kernel rowsq(G: buf[int32], SQ: buf[int64], n: uint32, gmul: int64, rows: uint32) group 256 {
+gpu kernel rowsq(G: buf[int32], SQ: buf[int64], n: uint32, gmul: int64, rows: uint32, ro: uint32) group 256 {
     let acc = local("int64", 2)                    # one simdgroup per row: lanes' 128-bit sums, then added by shuffles
     let r = floordiv(global_id(), 32)
     if r >= rows { return }
@@ -1312,12 +1349,12 @@ gpu kernel rowsq(G: buf[int32], SQ: buf[int64], n: uint32, gmul: int64, rows: ui
         m = bit_shr(m, 1)
     }
     if simd_is_first() {
-        SQ[2 * r] = int64(l)
-        SQ[2 * r + 1] = h
+        SQ[2 * (ro + r)] = int64(l)
+        SQ[2 * (ro + r) + 1] = h
     }
 }
 
-gpu kernel rowsq64(G: buf[int64], SQ: buf[int64], n: uint32, gmul: int64) group 256 {
+gpu kernel rowsq64(G: buf[int64], SQ: buf[int64], n: uint32, gmul: int64, ro: uint32) group 256 {
     let lo = shared("uint64", 256)
     let hi = shared("int64", 256)
     let acc = local("int64", 2)
@@ -1332,28 +1369,182 @@ gpu kernel rowsq64(G: buf[int64], SQ: buf[int64], n: uint32, gmul: int64) group 
     hi[t] = acc[1]
     tg_sum128(lo, hi, t)
     if t == 0 {
-        SQ[2 * r] = int64(lo[0])
-        SQ[2 * r + 1] = hi[0]
+        SQ[2 * (ro + r)] = int64(lo[0])
+        SQ[2 * (ro + r) + 1] = hi[0]
     }
 }
 
-# max over a threadgroup of 64 threads (non-negative values), in every thread
-gpu fn tg_max2(red: shared[int64], v: int64) -> int64 {
-    let m = simd_max(v)
-    if lane_id() == 0 { red[simd_id()] = m }
-    barrier()
-    let r = max(red[0], red[1])
-    barrier()
-    return r
+# floor((h 2^64 + l) / d), 0 < d <= 2^32, into w[0] (high limb), w[1] (low): by 32-bit digits (remainders < d)
+gpu fn div_small(h: uint64, l: uint64, d: uint64, w: local[uint64]) {
+    let qh = quot(h, d)
+    let r = h - qh * d
+    let cur = bit_or(bit_shl(r, 32), bit_shr(l, 32))
+    let q1 = quot(cur, d)
+    r = cur - q1 * d
+    cur = bit_or(bit_shl(r, 32), bit_and(l, 4294967295))
+    w[0] = qh
+    w[1] = bit_or(bit_shl(q1, 32), quot(cur, d))
 }
 
-# max over the threadgroup's 256 threads (non-negative values), in every thread
-gpu fn tg_max(red: shared[int64], v: int64) -> int64 {
+# floor(sqrt(h 2^64 + l)) (< 2^64): digit by digit
+gpu fn isqrt128(h0: uint64, l0: uint64) -> uint64 {
+    let xh = h0
+    let xl = l0
+    let rh: uint64 = 0
+    let rl: uint64 = 0
+    let bh: uint64 = 0                               # the largest power of 4 <= x
+    let bl: uint64 = 0
+    if xh != 0 {
+        bh = bit_shl(uint64(1), bit_and(63 - int64(clz(xh)), -2))
+    } else if xl != 0 {
+        bl = bit_shl(uint64(1), bit_and(63 - int64(clz(xl)), -2))
+    }
+    while bh != 0 | bl != 0 {
+        let tl = rl + bl                             # t = res + bit
+        let th = rh + bh + select(tl < rl, uint64(1), uint64(0))
+        let nl = bit_or(bit_shr(rl, 1), bit_shl(rh, 63))
+        let nh = bit_shr(rh, 1)
+        if xh > th | (xh == th & xl >= tl) {
+            xh = xh - th - select(xl < tl, uint64(1), uint64(0))
+            xl = xl - tl
+            rl = nl + bl
+            rh = nh + bh + select(rl < nl, uint64(1), uint64(0))
+        } else {
+            rl = nl
+            rh = nh
+        }
+        bl = bit_or(bit_shr(bl, 2), bit_shl(bh, 62))
+        bh = bit_shr(bh, 2)
+    }
+    return rl
+}
+
+# floor(2^e / d) for d > 0 and a quotient < 2^32 (e <= 127): restoring division
+gpu fn kdiv(e: int64, d: uint64) -> int64 {
+    let ah: uint64 = 0
+    let al: uint64 = 0
+    if e >= 64 { ah = bit_shl(uint64(1), e - 64) } else { al = bit_shl(uint64(1), e) }
+    let q: int64 = 0
+    let i: int64 = 31
+    while i >= 0 {
+        let tl = bit_shl(d, i)
+        let th: uint64 = 0
+        if i > 0 { th = bit_shr(d, 64 - i) }
+        if ah > th | (ah == th & al >= tl) {
+            ah = ah - th - select(al < tl, uint64(1), uint64(0))
+            al = al - tl
+            q = q + bit_shl(int64(1), i)
+        }
+        i = i - 1
+    }
+    return q
+}
+
+# The step's normalizer of row i (int_params.tern update_m with nolag: fold, then mult) from its sum of squares
+# (sh 2^64 + sl), its row length n and the tensor's bias weight c after the fold (0 < c <= 2^32): r2 = r2 - floor(r2 /
+# 2^7) + floor(floor(sum 2^8 / n) / 2^7) in R2[2 i] (mod 2^62), R2[2 i + 1] (>> 62); rms = isqrt(floor(r2 2^32 / c)
+# 2^8); S = min(bitlen(rms - 1) + 6, 62), K = floor(2^(24 + S) / rms) (both 0 for rms = 0) into o[0] (K), o[1] (S)
+gpu fn rnorm_row(sh: uint64, sl: uint64, R2: buf[int64], i: uint32, n: uint64, c: uint64, o: local[int64],
+                 w: local[uint64]) {
+    div_small(bit_or(bit_shl(sh, 8), bit_shr(sl, 56)), bit_shl(sl, 8), n, w)
+    let mh = w[0]
+    let ml = w[1]
+    let lo = uint64(R2[2 * i])
+    let hi = uint64(R2[2 * i + 1])
+    let rl = bit_or(lo, bit_shl(hi, 62))
+    let rh = bit_shr(hi, 2)
+    let dl = bit_or(bit_shr(rl, 7), bit_shl(rh, 57))           # floor(r2 / 2^7)
+    let dh = bit_shr(rh, 7)
+    let al = bit_or(bit_shr(ml, 7), bit_shl(mh, 57))           # floor(m / 2^7)
+    let ah = bit_shr(mh, 7)
+    let xl = rl - dl
+    let xh = rh - dh - select(rl < dl, uint64(1), uint64(0))
+    let yl = xl + al
+    let yh = xh + ah + select(yl < xl, uint64(1), uint64(0))
+    R2[2 * i] = int64(bit_and(yl, 4611686018427387903))
+    R2[2 * i + 1] = int64(bit_or(bit_shl(yh, 2), bit_shr(yl, 62)))
+    div_small(bit_or(bit_shl(yh, 32), bit_shr(yl, 32)), bit_shl(yl, 32), c, w)
+    let qh = w[0]
+    let ql = w[1]
+    let rms = isqrt128(bit_or(bit_shl(qh, 8), bit_shr(ql, 56)), bit_shl(ql, 8))
+    if rms == 0 {
+        o[0] = 0
+        o[1] = 0
+    } else {
+        let s = min(bitlen(rms - 1) + 6, 62)
+        o[0] = kdiv(s + 24, rms)
+        o[1] = s
+    }
+}
+
+# MLX's clip_grad_norm(1.0) in integers from the rows' sums (one threadgroup): S2 = sum over tensors of floor(their
+# sum / 2^k) (k = 24 matrices, 32 gains), GM[0] = gmul = floor(nt 2^16 / isqrt(S2)) when S2 > nt^2 (and clip != 0),
+# else 2^16; FL zeroed for the rule kernels
+gpu kernel rclip(SQ: buf[int64], TB: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], ntens: uint32, nt: int64,
+                 clip: uint32) group 256 {
+    let lo = shared("uint64", 256)
+    let hi = shared("int64", 256)
+    let s2 = local("uint64", 2)                      # thread 0: S2 (high, low)
+    let t = local_index()
+    for i in uint32(0)..ntens {
+        let ro = TB[6 * i]
+        let rows = TB[6 * i + 1]
+        let l: uint64 = 0
+        let h: int64 = 0
+        let j = int64(t)
+        while j < rows {
+            let nl = l + uint64(SQ[2 * (ro + j)])
+            h = h + SQ[2 * (ro + j) + 1] + select(nl < l, int64(1), int64(0))
+            l = nl
+            j = j + 256
+        }
+        lo[t] = l
+        hi[t] = h
+        tg_sum128(lo, hi, t)
+        if t == 0 {
+            let k = TB[6 * i + 2]
+            let th = uint64(hi[0])
+            let tl = bit_or(bit_shr(lo[0], k), bit_shl(th, 64 - k))
+            th = bit_shr(th, k)
+            let nl = s2[1] + tl
+            s2[0] = s2[0] + th + select(nl < s2[1], uint64(1), uint64(0))
+            s2[1] = nl
+        }
+    }
+    if t == 0 {
+        let gmul: int64 = 65536
+        let nn = uint64(nt) * uint64(nt)
+        if clip != 0 & (s2[0] > 0 | s2[1] > nn) {
+            gmul = int64(quot(uint64(nt) * 65536, isqrt128(s2[0], s2[1])))
+        }
+        GM[0] = gmul
+        atomic_store(FL, 0, 0)
+        atomic_store(FL, 1, 0)
+    }
+}
+
+# every row's normalizer (rnorm_row) into KS[2 r] (K), KS[2 r + 1] (S), one thread per row of all tensors (RI: the
+# row's tensor); a clipped step leaves it to the rule kernels
+gpu kernel rnorm(SQ: buf[int64], R2: buf[int64], KS: buf[int64], RI: buf[int32], TB: buf[int64], GM: buf[int64],
+                 rows: uint32) group 64 {
+    let o = local("int64", 2)
+    let w = local("uint64", 2)
+    let r = global_id()
+    if r >= rows { return }
+    if GM[0] != 65536 { return }
+    let i = uint32(RI[r])
+    rnorm_row(uint64(SQ[2 * r + 1]), uint64(SQ[2 * r]), R2, r, uint64(TB[6 * i + 3]), uint64(TB[6 * i + 4]), o, w)
+    KS[2 * r] = o[0]
+    KS[2 * r + 1] = o[1]
+}
+
+# max over the threadgroup's nsg simdgroups (non-negative values), in every thread
+gpu fn tg_maxn(red: shared[int64], v: int64, nsg: uint32) -> int64 {
     let m = simd_max(v)
     if lane_id() == 0 { red[simd_id()] = m }
     barrier()
     let r = red[0]
-    for s in uint32(1)..8 { r = max(r, red[s]) }
+    for s in uint32(1)..nsg { r = max(r, red[s]) }
     barrier()
     return r
 }
@@ -1365,28 +1556,56 @@ gpu fn rule_elem(G0: int64, M0: int64, p: int64, h: int64, K: int64, S: int64, L
     if gmul != 65536 { g = rshr(g * gmul, 16) }
     let z = clamp(bit_shr(g * K, S), -2147483648, 2147483647)
     let zq = clamp(rshr(z, 5), -32767, 32767)
-    let mn = clamp(M0 + floordiv(zq - M0 + bit_and(bit_shr(h, 16), 7), 8), -32767, 32767)
+    let mn = clamp(M0 + bit_shr(zq - M0 + bit_and(bit_shr(h, 16), 7), 3), -32767, 32767)
     out[0] = mn
-    out[1] = bit_shl(p, 16) - floordiv(mn * L, 2048) - floordiv(p * lrwd, 65536)
+    out[1] = bit_shl(p, 16) - bit_shr(mn * L, 11) - bit_shr(p * lrwd, 16)
 }
 
-# examples/int_params.tern embed16m on row r of an int16 master (rows x n, n <= 4096): K, S (the normalizer's
-# multiplier and shift), L (the step size in Q16 LSBs) per row, key = prng_key(the tensor's seed, its step); the
-# momentum M, the master P, its int8 copy W and the row scale e in place. FL: [0] clipped values, [1] |= 1 when a row
-# scale reaches 2^29
-gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], K: buf[int64],
-                  S: buf[int64], L: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, gmul: int64,
-                  lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 256 {
-    let red = shared("int64", 8)
-    let es = shared("int64", 1)                   # e[r], read by thread 0 only (it writes it back)
-    let vl = local("int64", 16)
-    let tmp = local("int64", 2)
+# thread 0 of row r's threadgroup: its normalizer K, S (from KS, or in a clipped step from the threadgroup's sum w),
+# into ks[0], ks[1]
+gpu fn row_ks(clipped: logic, w: local[uint64], R2: buf[int64], KS: buf[int64], i: uint32, n: uint32, c: int64,
+              ks: shared[int64], o: local[int64]) {
+    if clipped {
+        rnorm_row(w[0], w[1], R2, i, uint64(n), uint64(c), o, w)
+        ks[0] = o[0]
+        ks[1] = o[1]
+    } else {
+        ks[0] = KS[2 * i]
+        ks[1] = KS[2 * i + 1]
+    }
+}
+
+# examples/int_params.tern embed16m on row r = group_id() of an int16 master (rows x n, n <= 32 nt): the step size
+# L = min(floor(lr 2^24 / e), 2^31 - 1) in Q16 LSBs, key = prng_key(the tensor's seed, its step); the momentum M, the
+# master P, its int8 copy W (and the GEMMs' half copies WH, WT) and the row scale e in place. nt threads per group.
+# FL: [0] clipped values, [1] |= 1 when a row scale reaches 2^29
+gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
+                KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
+                lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32, nt: uint32,
+                red: shared[int64], ks: shared[int64], sl: shared[uint64], sh: shared[int64], vl: local[int64],
+                tmp: local[int64], w: local[uint64]) {
     let r = group_id()
     let t = local_index()
-    let Kr = K[r]
-    let Sr = S[r]
-    let Lr = L[r]
-    if t == 0 { es[0] = e[r] }
+    let nsg = bit_shr(nt, 5)
+    let gmul = GM[0]
+    if gmul != 65536 {                               # a clipped step: the row's sum of squares of the clipped gradient
+        let j = t
+        while j < n {
+            rowsq_part(int64(G[r * n + j]), gmul, uint64(tmp[0]), tmp[1], tmp)
+            j = j + nt
+        }
+        tg_sum128s(tmp, sl, sh, nsg, w)
+    }
+    if t == 0 {
+        row_ks(gmul != 65536, w, R2, KS, ro + r, n, c, ks, tmp)
+        let er = e[r]
+        ks[2] = min(floordiv(lr * 16777216, er), 2147483647)
+        ks[3] = er
+    }
+    barrier()
+    let Kr = ks[0]
+    let Sr = ks[1]
+    let Lr = ks[2]
     let vmax = int64(0)
     let q: uint32 = 0
     let j = t
@@ -1397,26 +1616,26 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
         vl[q] = tmp[1]
         vmax = max(vmax, abs(tmp[1]))
         q = q + 1
-        j = j + 256
+        j = j + nt
     }
-    let up = select(tg_max(red, vmax) > 2130706432, int64(1), int64(0))
-    let sh = 16 + up
-    let mask = bit_shl(int64(1), sh) - 1
+    let up = select(tg_maxn(red, vmax, nsg) > 2130706432, int64(1), int64(0))
+    let sh16 = 16 + up
+    let mask = bit_shl(int64(1), sh16) - 1
     let pmax = int64(0)
     let nclip: uint32 = 0
     q = 0
     j = t
     while j < n {
-        let p = bit_shr(vl[q] + bit_and(int64(lowbias32(r * n + j + key)), mask), sh)
+        let p = bit_shr(vl[q] + bit_and(int64(lowbias32(r * n + j + key)), mask), sh16)
         nclip = nclip + select(abs(p) > 32512, uint32(1), uint32(0))
         p = clamp(p, -32512, 32512)
         vl[q] = p
         pmax = max(pmax, abs(p))
         q = q + 1
-        j = j + 256
+        j = j + nt
     }
-    pmax = tg_max(red, pmax)
-    let e1 = bit_shl(es[0], up)
+    pmax = tg_maxn(red, pmax, nsg)
+    let e1 = bit_shl(ks[3], up)
     let down = select(pmax > 0 & pmax < 8129 & e1 > 1 & up == 0, int64(1), int64(0))
     q = 0
     j = t
@@ -1428,7 +1647,7 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
         WH[r * ldh + j] = float16(w8)
         WT[j * ldt + r] = float16(w8)
         q = q + 1
-        j = j + 256
+        j = j + nt
     }
     let tc = simd_sum(nclip)
     if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }
@@ -1437,85 +1656,63 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
         e[r] = e2
         if e2 >= 536870912 { atomic_or(FL, 1, 1) }
     }
+}
+
+gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
+                  KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
+                  lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 256 {
+    let red = shared("int64", 8)
+    let ks = shared("int64", 4)                      # K, S, L, e[r] (thread 0 writes them; it writes e[r] back)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
+    let vl = local("int64", 32)                      # n <= 8192
+    let tmp = local("int64", 2)
+    let w = local("uint64", 2)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w)
 }
 
 # rule16 for rows of n <= 512: threadgroups of 64
-gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], K: buf[int64],
-                  S: buf[int64], L: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, gmul: int64,
-                  lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 64 {
+gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
+                   KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
+                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 64 {
     let red = shared("int64", 8)
-    let es = shared("int64", 1)                   # e[r], read by thread 0 only (it writes it back)
+    let ks = shared("int64", 4)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
     let vl = local("int64", 8)
     let tmp = local("int64", 2)
-    let r = group_id()
-    let t = local_index()
-    let Kr = K[r]
-    let Sr = S[r]
-    let Lr = L[r]
-    if t == 0 { es[0] = e[r] }
-    let vmax = int64(0)
-    let q: uint32 = 0
-    let j = t
-    while j < n {
-        let i = r * n + j
-        rule_elem(int64(G[i]), int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, tmp)
-        M[i] = int16(tmp[0])
-        vl[q] = tmp[1]
-        vmax = max(vmax, abs(tmp[1]))
-        q = q + 1
-        j = j + 64
-    }
-    let up = select(tg_max2(red, vmax) > 2130706432, int64(1), int64(0))
-    let sh = 16 + up
-    let mask = bit_shl(int64(1), sh) - 1
-    let pmax = int64(0)
-    let nclip: uint32 = 0
-    q = 0
-    j = t
-    while j < n {
-        let p = bit_shr(vl[q] + bit_and(int64(lowbias32(r * n + j + key)), mask), sh)
-        nclip = nclip + select(abs(p) > 32512, uint32(1), uint32(0))
-        p = clamp(p, -32512, 32512)
-        vl[q] = p
-        pmax = max(pmax, abs(p))
-        q = q + 1
-        j = j + 64
-    }
-    pmax = tg_max2(red, pmax)
-    let e1 = bit_shl(es[0], up)
-    let down = select(pmax > 0 & pmax < 8129 & e1 > 1 & up == 0, int64(1), int64(0))
-    q = 0
-    j = t
-    while j < n {
-        let p = bit_shl(vl[q], down)
-        P[r * n + j] = int16(p)
-        let w8 = int32(rshr(p, 8))
-        W[r * n + j] = int8(w8)
-        WH[r * ldh + j] = float16(w8)
-        WT[j * ldt + r] = float16(w8)
-        q = q + 1
-        j = j + 64
-    }
-    let tc = simd_sum(nclip)
-    if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }
-    if t == 0 {
-        let e2 = bit_shr(e1, down)
-        e[r] = e2
-        if e2 >= 536870912 { atomic_or(FL, 1, 1) }
-    }
+    let w = local("uint64", 2)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 64, red, ks, sl, sh, vl, tmp, w)
 }
 
 # the rule on a gain vector (one row of n Q16 values, `fixed` with f = 16: L = lr): P' = clamp(floor((v + (h mod
 # 2^16)) / 2^16), +-(2^31 - 1)), clipped values counted in FL[0]
-gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], K: buf[int64], S: buf[int64], FL: buf[atomic_uint32],
-                  n: uint32, key: uint32, gmul: int64, lr: int64, lrwd: int64) group 256 {
+gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], KS: buf[int64], GM: buf[int64],
+                  FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64, lr: int64, lrwd: int64) group 256 {
+    let ks = shared("int64", 2)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
     let tmp = local("int64", 2)
+    let w = local("uint64", 2)
     let t = local_index()
+    let gmul = GM[0]
+    if gmul != 65536 {
+        let j = t
+        while j < n {
+            rowsq_part(G[j], gmul, uint64(tmp[0]), tmp[1], tmp)
+            j = j + 256
+        }
+        tg_sum128s(tmp, sl, sh, 8, w)
+    }
+    if t == 0 { row_ks(gmul != 65536, w, R2, KS, ro, n, c, ks, tmp) }
+    barrier()
+    let Kr = ks[0]
+    let Sr = ks[1]
     let nclip: uint32 = 0
     let j = t
     while j < n {
         let h = int64(lowbias32(j + key))
-        rule_elem(G[j], int64(M[j]), P[j], h, K[0], S[0], lr, gmul, lrwd, tmp)
+        rule_elem(G[j], int64(M[j]), P[j], h, Kr, Sr, lr, gmul, lrwd, tmp)
         M[j] = int16(tmp[0])
         let p = bit_shr(tmp[1] + bit_and(h, 65535), 16)
         nclip = nclip + select(abs(p) > 2147483647, uint32(1), uint32(0))

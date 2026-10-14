@@ -233,11 +233,15 @@ type Ctx = {
     G: GBufs                                         # the GPU path's scratch (empty on the CPU)
 }
 
+# the GPU rule's buffers (rule_bufs)
+type RuleBufs = { SQ: tensor[int64, 1], R2: tensor[int64, 1], KS: tensor[int64, 1], RI: tensor[int32, 1],
+                  TB: tensor[int64, 1], GM: tensor[int64, 1], RO: list[int], R: int }
+
 # scratch of the GPU path: scores S (B H T T, int64), dP (int32), dS' (int64), the attention output before its
 # quantization (N x D), the cube's row factors A2 per layer, the quantizers' row factors / shifts, quantized
 # errors (N x max out), the dW quantizer's per-channel max / min (UM) and [k, M, M'] (KM), the dW GEMM's partial
 # sums, the norm backward's gain terms (N x D) and their column partials (CP), the saturation counters (3 x uint32
-# atomics), the rule's row sums of squares (SQM, SQG) and flags (FL). The GEMMs' operands as halves, zero-padded
+# atomics), the rule's buffers (rule_bufs) and flags (FL). The GEMMs' operands as halves, zero-padded
 # (examples/hybrid_int_kernels.tern immh): the norm / attention outputs AH[3 l + {0 attn_norm, 1 O, 2 mlp_norm}] and
 # FH (p64(N) x p64(D)), the pair codes' limbs XH[l] (p64(N) x 2 KP), the dX GEMM's quantized errors QH (p64(N) x
 # p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
@@ -250,7 +254,8 @@ type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1],
                WH: list[tensor[int16, 1]], WT: list[tensor[int16, 1]], sync: list[int],
                KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
                CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
-               SQM: list[tensor[int64, 1]], SQG: list[tensor[int64, 1]], FL: tensor[int32, 1] }
+               FL: tensor[int32, 1],
+               RB: RuleBufs }
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
@@ -281,7 +286,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
                        FH: zeros("int16", [0]), XH: [], WH: [], WT: [], sync: [0],
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
-                       SAT: zeros("int32", [0]), SQM: [], SQG: [], FL: zeros("int32", [0]) }
+                       SAT: zeros("int32", [0]), FL: zeros("int32", [0]), RB: rule_bufs(c, false) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
@@ -312,17 +317,13 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
     }
     let mo = p64(max(c.V, 3 * c.D))
-    let SQM = []
-    for i in 0..1 + 4 * c.NL { push(SQM, zeros("int64", [2 * mat_shape(c, i)[0]])) }
-    let SQG = []
-    for i in 0..2 * c.NL + 1 { push(SQG, zeros("int64", [2])) }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
                    O32: zeros("int32", [N, c.D]), A2: A2, SKV: SKV, KN: KN, Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [N]), RK: zeros("int64", [N]),
                    QH: zeros("int16", [NP * mo]), QT: zeros("int16", [mo * NP]), AH: AH, FH: zeros("int16", [NP * p64(c.D)]),
                    XH: XH, WH: WH, WT: WT, sync: [0], KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]),
-                   SQM: SQM, SQG: SQG, FL: zeros("int32", [2]) }
+                   FL: zeros("int32", [2]), RB: rule_bufs(c, true) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -796,6 +797,20 @@ fn clip_gmul(X: Ctx, P: Params) -> int {
 # [gmul, clipped values]
 fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
     if X.gpu { return gpu_update(X, P, lr, clip) }
+    return cpu_update(X, P, lr, clip)
+}
+
+# update in two halves, for a step that is one GPU batch: update_queue inside the batch (after the backward; on the
+# CPU path nothing), update_result after it (on the CPU path the whole update)
+fn update_queue(X: Ctx, P: Params, lr, clip) {
+    if X.gpu { gpu_update_queue(X, P, lr, clip) }
+}
+fn update_result(X: Ctx, P: Params, lr, clip) -> list[int] {
+    if X.gpu { return gpu_update_result(X) }
+    return cpu_update(X, P, lr, clip)
+}
+
+fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
     let gmul = 65536
     if clip == 1 { gmul = clip_gmul(X, P) }
     let lrwd = fdiv(lr, 10)
@@ -892,7 +907,7 @@ fn gcube(X: Ctx, l, MC: Mat) {
     launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
 }
 
-# the matrices' half copies from their int8 copies (once: the rule keeps them)
+# the matrices' half copies from their int8 copies and the rule states' r2 (once: the rule keeps them)
 fn gpu_sync(X: Ctx, P: Params) {
     if X.G.sync[0] == 1 { return () }
     for i in 0..len(P.mats) {
@@ -901,6 +916,7 @@ fn gpu_sync(X: Ctx, P: Params) {
         let n = shape(W)[1]
         launch(K.w2h, [cdiv(n, 256), r], flat8(W), X.G.WH[i], X.G.WT[i], r, n, p64(n), p64(r))
     }
+    rule_push(X, P)
     X.G.sync[0] = 1
 }
 
@@ -1042,78 +1058,155 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
 
 # ---------------------------------------------------------------- the rule on the GPU
 
-# The integers of `update`: the rows' sums of squares on the GPU (rowsq, exact 128-bit), the per-row normalizer
-# scalars on the CPU with int_params.tern's fold and mult (int128), the elementwise rule and the rows' halving /
-# doubling on the GPU (rule16 for the matrices, rule32 for the gains), one threadgroup per row.
+# The integers of `update`, all on the GPU and queued in the step's batch after the backward (no CPU work between
+# the backward and the update, and none after it but reading two counters): the rows' sums of squares (rowsq, exact
+# 128-bit, queued by the backward), the clipping factor (rclip), every row's normalizer (rnorm: int_params.tern's
+# fold and mult on the int128 running mean square, kept on the GPU as two int64 limbs in RB.R2), the elementwise rule
+# and the rows' halving / doubling (rule16 for the matrices, rule32 for the gains), one threadgroup per row. The host
+# keeps each tensor's bias weight c and step t (the same for all its rows, independent of the data); the states' r2
+# in P are stale on the GPU path until rule_pull (before a checkpoint is written).
+#
+# RB: per row of every tensor (matrices, then gains; tensor i's rows from RO[i]): SQ its sum of squares (low 64 bits,
+# high), R2 its r2 (mod 2^62, >> 62), KS its K and S, RI its tensor; TB 6 ints per tensor [RO, rows, clipping shift,
+# n, c, 0]; GM the step's gmul.
+fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
+    let nm = n_mats(c)
+    let nt = nm + 2 * c.NL + 1
+    let RO = []
+    if -gpu {
+        return RuleBufs { SQ: zeros("int64", [0]), R2: zeros("int64", [0]), KS: zeros("int64", [0]), RI: zeros("int32", [0]),
+                          TB: zeros("int64", [0]), GM: zeros("int64", [1]), RO: RO, R: 0 }
+    }
+    let TB = zeros("int64", [6 * nt])
+    let R = 0
+    for i in 0..nt {
+        let rows = 1
+        let n = c.D
+        let k = 32
+        if i < nm {
+            rows = mat_shape(c, i)[0]
+            n = mat_shape(c, i)[1]
+            k = 24
+        }
+        if n > 8192 { panic("the GPU rule: rows of at most 8192 values") }
+        push(RO, R)
+        TB[6 * i] = R
+        TB[6 * i + 1] = rows
+        TB[6 * i + 2] = k
+        TB[6 * i + 3] = n
+        R = R + rows
+    }
+    let RI = zeros("int32", [R])
+    for i in 0..nt {
+        for r in RO[i]..RO[i] + TB[6 * i + 1] { RI[r] = i }
+    }
+    return RuleBufs { SQ: zeros("int64", [2 * R]), R2: zeros("int64", [2 * R]), KS: zeros("int64", [2 * R]), RI: RI,
+                      TB: TB, GM: zeros("int64", [1]), RO: RO, R: R }
+}
+
+# the rows' sums of squares into RB.SQ (in the backward's batch)
 fn gsq(X: Ctx, P: Params, gmul) {
+    let RB = X.G.RB
     for i in 0..len(P.mats) {
         let m = P.mats[i]
-        launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), X.G.SQM[i], shape(m.G)[1], gmul, shape(m.G)[0])
+        launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), RB.SQ, shape(m.G)[1], gmul, shape(m.G)[0], RB.RO[i])
     }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
-        launch(K.rowsq64, 1, reshape(g.G, [-1]), X.G.SQG[i], shape(g.G)[1], gmul)
+        launch(K.rowsq64, 1, reshape(g.G, [-1]), RB.SQ, shape(g.G)[1], gmul, RB.RO[len(P.mats) + i])
     }
 }
 
-# the rows' 128-bit sums from the (low 64 bits, high) pairs of rowsq
-fn sq128(SQ: tensor[int64, 1]) -> tensor[int128, 1] {
-    let v = transpose(reshape(SQ, [-1, 2]))
-    let lo = contiguous(v[0])
-    return shl(cast(contiguous(v[1]), "int128"), 64) + cast(lo, "int128") + shl(cast(lt(lo, 0), "int128"), 64)
-}
-fn total(v: tensor[int128, 1]) -> tensor[int128, 1] { return tsum(reshape(v, [1, len(v)])) }
+# the (r2 mod 2^62, r2 >> 62) limbs of tensor i's rows in RB.R2: a (2, rows) view
+fn r2_limbs(X: Ctx, i, rows) { return transpose(reshape(X.G.RB.R2, [-1, 2])[X.G.RB.RO[i]..X.G.RB.RO[i] + rows]) }
 
-# the step's normalizer of one tensor (int_params.tern update_m with nolag = 1): (state, K, S) per row
-fn rule_scalars(st0: IP.PState, sums: tensor[int128, 1], n) -> (IP.PState, tensor[int64, 1], tensor[int64, 1]) {
-    let st = IP.fold(IP.pstate_at(st0.r2, st0.c, st0.t + 1, st0.seeds), floordiv(shl(sums, 8), n))
-    let (k, s) = IP.mult(st)
-    return (st, k, s)
+# the states' r2 to the GPU (once, with the weights' half copies: gpu_sync)
+fn rule_push(X: Ctx, P: Params) {
+    for i in 0..len(P.mats) + len(P.gains) {
+        let st = rule_state(P, i)
+        let v = r2_limbs(X, i, len(st.r2))
+        let hi = floordiv(st.r2, 4611686018427387904)
+        assign(v[0], cast(st.r2 - hi * 4611686018427387904, "int64"))
+        assign(v[1], cast(hi, "int64"))
+    }
+}
+
+# the GPU's r2 back into the states of P (for a checkpoint; after the batch)
+fn rule_pull(X: Ctx, P: Params) {
+    if -X.gpu { return () }
+    if X.G.sync[0] == 0 { return () }                 # (no step yet: the states are current)
+    let nm = len(P.mats)
+    for i in 0..nm + len(P.gains) {
+        let st = rule_state(P, i)
+        let v = r2_limbs(X, i, len(st.r2))
+        let r2 = shl(cast(contiguous(v[1]), "int128"), 62) + cast(contiguous(v[0]), "int128")
+        let s2 = IP.pstate_at(r2, st.c, st.t, st.seeds)
+        if i < nm { P.mats[i] = Mat { st: s2, ..P.mats[i] } } else { P.gains[i - nm] = Gain { st: s2, ..P.gains[i - nm] } }
+    }
+}
+
+fn rule_state(P: Params, i) -> IP.PState {
+    if i < len(P.mats) { return P.mats[i].st }
+    return P.gains[i - len(P.mats)].st
+}
+
+# the step's c and t of a state (int_params.tern fold: c - floor(c / 2^7) + 2^25, the same for every row)
+fn rule_step(st: IP.PState) -> IP.PState {
+    let c = st.c - fdiv(st.c, 128) + 33554432
+    if c > 4294967296 { panic("rule state: c > 2^32") }
+    return IP.pstate_at(st.r2, c, st.t + 1, st.seeds)
+}
+
+# queue the update (in the step's batch, after the backward); gpu_update_result reads gmul and the clipped values
+# after the batch
+fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
+    let G = X.G
+    let RB = G.RB
+    let nm = len(P.mats)
+    let ng = len(P.gains)
+    let lrwd = fdiv(lr, 10)
+    for i in 0..nm {
+        let m = P.mats[i]
+        P.mats[i] = Mat { st: rule_step(m.st), ..m }
+        RB.TB[6 * i + 4] = P.mats[i].st.c
+    }
+    for i in 0..ng {
+        let g = P.gains[i]
+        P.gains[i] = Gain { st: rule_step(g.st), ..g }
+        RB.TB[6 * (nm + i) + 4] = P.gains[i].st.c
+    }
+    let cl = 0
+    if clip == 1 { cl = 1 }
+    launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
+    launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
+    for i in 0..nm {
+        let m = P.mats[i]
+        let n = shape(m.P)[1]
+        let rows = shape(m.P)[0]
+        let key = prng_key(m.st.seeds[0], m.st.t)
+        if n <= 512 {
+            launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
+        } else {
+            launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
+        }
+    }
+    for i in 0..ng {
+        let g = P.gains[i]
+        launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), RB.R2, RB.KS, RB.GM, G.FL,
+               shape(g.g)[1], prng_key(g.st.seeds[0], g.st.t), RB.RO[nm + i], g.st.c, lr, lrwd)
+    }
+}
+
+fn gpu_update_result(X: Ctx) -> list[int] {
+    if X.G.FL[1] != 0 { panic("a matrix row scale reached 2^29 (|w| >= 16)") }
+    return [X.G.RB.GM[0], X.G.FL[0]]
 }
 
 fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
-    let G = X.G                                       # (the rows' sums of squares: from gpu_backward)
-    let gmul = 65536
-    if clip == 1 {
-        let S2 = zeros("int128", [1])
-        for i in 0..len(P.mats) { S2 = S2 + floordiv(total(sq128(G.SQM[i])), 16777216) }
-        for i in 0..len(P.gains) { S2 = S2 + floordiv(total(sq128(G.SQG[i])), 4294967296) }
-        let nt = X.N * 256
-        if tmax(cast(gt(S2, nt * nt), "int64")) != 0 {
-            gmul = cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
-        }
-    }
-    if gmul != 65536 {
-        gpu_batch_begin()
-        gsq(X, P, gmul)
-        gpu_batch_end()
-    }
-    let lrwd = fdiv(lr, 10)
-    assign(G.FL, 0)
     gpu_batch_begin()
-    for i in 0..len(P.mats) {
-        let m = P.mats[i]
-        let n = shape(m.P)[1]
-        let (st, k, s) = rule_scalars(m.st, sq128(G.SQM[i]), n)
-        let L = min(floordiv(m.e * 0 + lr * 16777216, m.e), 2147483647)
-        if n <= 512 {
-            launch(K.rule16s, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
-                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
-        } else {
-            launch(K.rule16, shape(m.P)[0], flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, k, s,
-                   L, G.FL, n, prng_key(st.seeds[0], st.t), gmul, lrwd, G.WH[i], G.WT[i], p64(n), p64(shape(m.P)[0]))
-        }
-        P.mats[i] = Mat { st: st, ..m }
-    }
-    for i in 0..len(P.gains) {
-        let g = P.gains[i]
-        let n = shape(g.g)[1]
-        let (st, k, s) = rule_scalars(g.st, sq128(G.SQG[i]), n)
-        launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), k, s, G.FL, n,
-               prng_key(st.seeds[0], st.t), gmul, lr, lrwd)
-        P.gains[i] = Gain { st: st, ..g }
-    }
+    gpu_update_queue(X, P, lr, clip)
     gpu_batch_end()
-    if G.FL[1] != 0 { panic("a matrix row scale reached 2^29 (|w| >= 16)") }
-    return [gmul, G.FL[0]]
+    return gpu_update_result(X)
 }

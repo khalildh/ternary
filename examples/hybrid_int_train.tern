@@ -34,6 +34,7 @@ fn opt(key, d) {
     }
     return d
 }
+let CLIP = parse_int(opt("clip", "1"))           # clip=0: no gradient clipping (tests)
 fn fdiv(a, b) {
     let q = a / b
     if q * b > a { q = q - 1 }
@@ -70,8 +71,10 @@ fn load_rule(path, seed) -> IP.PState {
     return IP.pstate_at(hi * 4611686018427387904 + lo, ct[0], ct[1], [seed])
 }
 
-# every integer of the parameters and the rule (dir/NAME.npy, NAME.e.npy, NAME.r2hi / r2lo / ct.npy)
-fn save_state(c: HM.Cfg, P: HM.Params, dir) {
+# every integer of the parameters and the rule (dir/NAME.npy, NAME.e.npy, NAME.r2hi / r2lo / ct.npy; the GPU path's
+# rule states first fetched from the GPU)
+fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
+    HM.rule_pull(X, P)
     mkdir(dir, 493)
     for i in 0..len(P.mats) {
         let m = P.mats[i]
@@ -139,14 +142,23 @@ fn ints_tensor(l: list[int]) -> tensor[int64, 1] {
 
 fn loss_sum(X: HM.Ctx) -> int { return tsum(X.LOSS) }
 
-# one training step on (tok, tgt): forward, backward, update; returns [loss sum Q16, gmul, clips]
-fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int] {
+# One training step on (tok, tgt): forward, backward and update as one GPU batch (the gpu path: no CPU work in
+# between), in two halves: step_begin queues it (the CPU can prepare the next batch meanwhile), step_end waits and
+# returns [loss sum Q16, gmul, clips]
+fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
     gpu_batch_begin()
     HM.forward(X, P, tok, tgt)
     HM.backward(X, P, Bw, tok, t, seed)
+    HM.update_queue(X, P, lr, CLIP)
+}
+fn step_end(X: HM.Ctx, P: HM.Params, lr) -> list[int] {
     gpu_batch_end()
-    let r = HM.update(X, P, lr, 1)
+    let r = HM.update_result(X, P, lr, CLIP)
     return [loss_sum(X), r[0], r[1]]
+}
+fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int] {
+    step_begin(X, P, Bw, tok, tgt, t, seed, lr)
+    return step_end(X, P, lr)
 }
 
 let mode = arg(0, "steps")
@@ -171,7 +183,7 @@ if mode == "steps" {
         let sc = HM.sat_counts(X)
         print(format("step {} loss {} sat {} {} {} gmul {} clips {}", s + 1, r[0], sc[0], sc[1], sc[2], r[1], r[2]))
     }
-    save_state(c, P, dir + "/" + opt("out", "tern"))
+    save_state(c, X, P, dir + "/" + opt("out", "tern"))
 }
 
 # a state directory's cfg.npy: its own (a merge's output) or its run's (RUN/step_NNNNN -> RUN/cfg.npy)
@@ -305,7 +317,7 @@ fn train(run) {
     # a stop at any point leaves a complete state), then the previous resume dir removed
     fn save_resume(s) {
         let r = run + "/resume_" + pad5(s)
-        save_state(c, P, r)
+        save_state(c, X, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
         save_tensor(r + "/state.npy", tensor([s, rng, train_ns], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
@@ -342,7 +354,7 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
-            save_state(c, P, run + "/step_" + pad5(s))
+            save_state(c, X, P, run + "/step_" + pad5(s))
             save_resume(s)
         }
         if s == stop { return () }
