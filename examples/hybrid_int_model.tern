@@ -233,7 +233,7 @@ type Ctx = {
     MQ: list[tensor[int8, 2]], MA: list[tensor[int64, 1]],     # mlp_norm output
     PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
     C8: list[tensor[int8, 2]], AC: list[tensor[int64, 2]], NC: list[tensor[int64, 2]],   # codes, units, norms
-    XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2), Q40 units
+    XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2; the CPU path only), Q40 units
     XYL: list[tensor[int8, 2]],                      # (unused)
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
@@ -247,8 +247,9 @@ type Ctx = {
 # sums, the norm backward's gain terms (N x D) and their column partials (CP), the saturation counters (3 x uint32
 # atomics), the rule's row sums of squares (SQM, SQG) and flags (FL). The GEMMs' operands as halves, zero-padded
 # (examples/hybrid_int_kernels.tern immh): the norm / attention outputs AH[3 l + {0 attn_norm, 1 O, 2 mlp_norm}] and
-# FH (p64(N) x p64(D)), the pair codes' limbs XH[l] (p64(N) x 2 KP), the dX GEMM's quantized errors QH (p64(N) x
-# p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
+# FH (p64(N) x p64(D)), the pair codes XH[l] (p64(N) x 2 KP: limbs; in one pass (CQ <= 45) rows of p64(KP); one
+# buffer for every layer, written by `pair` / `pair1` before the layer's cube forward and again before its dW: N F^2
+# halves per layer are too many to keep), the dX GEMM's quantized errors QH (p64(N) x p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
 # p64(in)) and WT[i] (transposed: p64(in) x p64(out), the cube's KP x p64(D)), made from the int8 copies once (sync)
 # and kept by the rule
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
@@ -309,9 +310,10 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     let NP = p64(N)
     let AH = []
     let XH = []
+    let xh = zeros("int16", [NP * 2 * KP])
     for l in 0..c.NL {
         for k in 0..3 { push(AH, zeros("int16", [NP * p64(c.D)])) }
-        push(XH, zeros("int16", [NP * 2 * KP]))
+        push(XH, xh)
     }
     let WH = []
     let WT = []
@@ -339,6 +341,17 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     let D = c.D
     let F = c.F
     let KP = fdiv(F * F + 31, 32) * 32
+    # the bounds of tern/intref_hybrid.py Cfg (the formats' proofs there; the gpu kernels' per-thread arrays:
+    # norm_bwd D <= 1024, rule16 the cube's rows of F^2 <= 8192; the attention's flat B H T T indices in 32 bits)
+    if D > 1024 | F > 90 | c.T > 1024 | N > 16384 | c.V > 32768 | c.B * c.H * c.T * c.T >= 2147483648 {
+        panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 1024, B T <= 16384, V <= 32768): {}",
+                     to_ints(cfg_vec(c))))
+    }
+    # the codes' levels: the cube's row factor a' e < 2^63 (a' <= (2^40 / CQ^2 + 1) sqrt(D), e < 2^29): CQ >= 43 at
+    # D = 768, 46 at D = 1024
+    if bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(D * 268435456) + isqrt_int(D * 268435456), 14) >= 17179869184 {
+        panic(format("hybrid_int: codeq {} too small for dim {} (the cube's row factor)", c.CQ, D))
+    }
     let X = []
     let XM = []
     let HQ = []
@@ -371,7 +384,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(C8, zeros("int8", [N, 2 * F]))
         push(AC, zeros("int64", [N, 2]))
         push(NC, zeros("int64", [N, 2]))
-        push(XY, zeros("int16", [N, F * F]))
+        if gpu { push(XY, zeros("int16", [0, F * F])) } else { push(XY, zeros("int16", [N, F * F])) }   # (CPU only)
         push(AXY, zeros("int64", [N]))
         push(XYL, zeros("int8", [0, 0]))
     }
@@ -947,7 +960,7 @@ fn gpu_sync(X: Ctx, P: Params) {
     X.G.sync[0] = 1
 }
 
-# the column tile of the attention products over d (examples/hybrid_int_kernels.tern amm): 48 when it divides DH
+# the column tile of the attention products over d (examples/hybrid_int_kernels.tern attn_v): 48 when it divides DH
 # better than 64
 fn attn_cw(X: Ctx) {
     if X.DH % 48 == 0 & X.DH % 64 != 0 { return 48 }
@@ -1061,6 +1074,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
         gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
+        gpair(X, l, N)                                                      # (XH is shared by the layers)
         gdw(X, Bw.DX, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)

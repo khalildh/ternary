@@ -7,6 +7,9 @@
 # between the first separator at or after k * CHUNK and the first one at or after (k + 1) * CHUNK,
 # so the chunks tile the text exactly. Chunks are encoded by `workers` tasks at a time (each with
 # its own copy of the tokenizer and cache) and written in order.
+#
+# Special tokens other than <|endoftext|> (e.g. chat templates: <|user|>, <|end|>) inside a story
+# are encoded as their ids, never split, as HF's encode does (phase0/mix_data.py's chat source).
 
 import bpe
 
@@ -74,8 +77,57 @@ fn strip(b, s, e, spaces) {
     return (a, z)
 }
 
+# 1 for the first bytes of the tokenizer's special tokens other than <|endoftext|> (none: all 0)
+fn special_firsts(tok) {
+    let first = ints_zeros(256)
+    for (sp, id) in tok.specials {
+        if bytes_str(sp) != EOT { first[sp[0]] = 1 }
+    }
+    return first
+}
+
+# a story b[a..z): its special tokens as their ids, the text between them as ordinary text
+# (bpe.encode_bytes, with a quick skip of bytes no special token starts with)
+fn encode_story(tok, b, a, z, first, out) {
+    let seg = a
+    let i = a
+    while i < z {
+        let hit = 0
+        if first[b[i]] == 1 {
+            for (sp, id) in tok.specials {
+                if hit == 0 & b[i] == sp[0] & i + len(sp) <= z {
+                    let same = true
+                    for k in 1..len(sp) {
+                        if b[i + k] != sp[k] {
+                            same = false
+                            break
+                        }
+                    }
+                    if same {
+                        bpe.encode_ordinary(tok, b, seg, i, out)
+                        push(out, id)
+                        hit = len(sp)
+                    }
+                }
+            }
+        }
+        if hit > 0 {
+            i = i + hit
+            seg = i
+        } else {
+            i = i + 1
+        }
+    }
+    bpe.encode_ordinary(tok, b, seg, z, out)
+}
+
 # the tokens of the stories in b[lo..hi), each followed by eot
 fn encode_stories(tok, b, lo, hi, sep, eot, spaces, out) {
+    let first = special_firsts(tok)
+    let any = false
+    for x in 0..256 {
+        if first[x] == 1 { any = true }
+    }
     let s = lo
     while s < hi {
         let e = find_sep(b, s, hi, sep)
@@ -86,7 +138,11 @@ fn encode_stories(tok, b, lo, hi, sep, eot, spaces, out) {
         }
         let (a, z) = strip(b, s, e, spaces)
         if z > a {
-            bpe.encode_ordinary(tok, b, a, z, out)
+            if any {
+                encode_story(tok, b, a, z, first, out)
+            } else {
+                bpe.encode_ordinary(tok, b, a, z, out)
+            }
             push(out, eot)
         }
         s = next

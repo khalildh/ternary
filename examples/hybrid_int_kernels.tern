@@ -341,7 +341,8 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], SKV: buf
     add_cnt(SAT, 1, ns)
 }
 
-# causal integer softmax per row (one simdgroup per row (bh, i)): P (Q15, int32; 0 above the diagonal)
+# causal integer softmax per row (one simdgroup per row (bh, i)): P (Q15, int32) for j <= i (above the diagonal P stays
+# as allocated, 0: no kernel reads it)
 gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32) group 256 {
     let r = floordiv(global_id(), 32)
     if r >= rows { return }
@@ -366,10 +367,8 @@ gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32) group 
     Ss = simd_sum(Ss)
     let h = bit_shr(Ss, 1)
     j = lane
-    while j < T {
-        let p = int64(0)
-        if j <= i { p = divq(bit_shl(int64(P[o + uint64(j)]), 15) + h, Ss) }
-        P[o + uint64(j)] = int32(p)
+    while j <= i {
+        P[o + uint64(j)] = int32(divq(bit_shl(int64(P[o + uint64(j)]), 15) + h, Ss))
         j = j + 32
     }
 }
@@ -1048,8 +1047,8 @@ gpu kernel norm_bwd(X: buf[int32], g: buf[int64], DY: buf[int32], DRES: buf[int3
     let R = udiv(bit_shl(int64(1), 62), r)
     let tt = max(bitlen(uint64(R)) - 39, 0)
     let Rt = bit_shr(R, tt)
-    let xl = local("int64", 16)                      # this lane's x^ and g dy (n <= 512)
-    let gl = local("int64", 16)
+    let xl = local("int64", 32)                      # this lane's x^ and g dy (n <= 1024)
+    let gl = local("int64", 32)
     let mg = int64(0)
     let q: uint32 = 0
     i = lane
@@ -1138,7 +1137,7 @@ gpu kernel colsum(CP: buf[int64], G: buf[int64], chunks: uint32, n: uint32, SAT:
 }
 
 # softmax backward per row (one simdgroup per row (bh, i)): rd = rshr(sum_{j <= i} p dP, 15), dS' = rshr(rshr(p (dP -
-# rd), 15) isq, 15) into DS (int64; 0 above the diagonal, where p = 0)
+# rd), 15) isq, 15) into DS (int64) for j <= i (above the diagonal p = 0, and attn_r reads no DS there)
 gpu kernel dsoft(P: buf[int32], DPS: buf[int32], DS: buf[int64], rows: uint32, T: uint32, isq: int64) group 256 {
     let r = floordiv(global_id(), 32)
     if r >= rows { return }
@@ -1153,10 +1152,8 @@ gpu kernel dsoft(P: buf[int32], DPS: buf[int32], DS: buf[int64], rows: uint32, T
     }
     rd = rshr(simd_sum(rd), 15)
     j = lane
-    while j < T {
-        let v = int64(0)
-        if j <= i { v = rshr(rshr(int64(P[o + uint64(j)]) * (int64(DPS[o + uint64(j)]) - rd), 15) * isq, 15) }
-        DS[o + uint64(j)] = v
+    while j <= i {
+        DS[o + uint64(j)] = rshr(rshr(int64(P[o + uint64(j)]) * (int64(DPS[o + uint64(j)]) - rd), 15) * isq, 15)
         j = j + 32
     }
 }
@@ -1388,8 +1385,9 @@ gpu fn rule_elem(G0: int64, M0: int64, p: int64, h: int64, K: int64, S: int64, L
     out[1] = bit_shl(p, 16) - floordiv(mn * L, 2048) - floordiv(p * lrwd, 65536)
 }
 
-# examples/int_params.tern embed16m on row r of an int16 master (rows x n, n <= 4096): K, S (the normalizer's
-# multiplier and shift), L (the step size in Q16 LSBs) per row, key = prng_key(the tensor's seed, its step); the
+# examples/int_params.tern embed16m on row r of an int16 master (rows x n, n <= 8192: the cube's F^2 up to F = 90): K,
+# S (the normalizer's multiplier and shift), L (the step size in Q16 LSBs) per row, key = prng_key(the tensor's seed, its
+# step); the
 # momentum M, the master P, its int8 copy W and the row scale e in place. FL: [0] clipped values, [1] |= 1 when a row
 # scale reaches 2^29
 gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], K: buf[int64],
@@ -1397,7 +1395,7 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
                   lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 256 {
     let red = shared("int64", 8)
     let es = shared("int64", 1)                   # e[r], read by thread 0 only (it writes it back)
-    let vl = local("int64", 16)
+    let vl = local("int64", 32)
     let tmp = local("int64", 2)
     let r = group_id()
     let t = local_index()

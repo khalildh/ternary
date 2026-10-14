@@ -53,6 +53,81 @@ uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --voca
 What stays in Python: the HTTPS download and parquet decoding (tern has no networking or Snappy/Zstd), and moving
 documents from parquet into text files for tern.
 
+## Mixed corpus (`data/mix`)
+
+`phase0/mix_data.py` builds `data/mix`: ~1B training tokens from eight sources, a 32768-token tokenizer trained (in
+tern) on the mixture, with the chat template's special tokens. Python downloads and reads parquet; tern trains the
+tokenizer and encodes everything.
+
+```sh
+uv run --with pyarrow python -m phase0.mix_data fetch      # text per source: data/mix/text/<source>.{train,valid}.txt
+uv run --with pyarrow python -m phase0.mix_data vocab --sizes 16384,32768,49152,65535   # candidate tokenizers
+uv run --with pyarrow python -m phase0.mix_data build --vocab 32768
+./build/hybrid_int_train train runs/mix data=data/mix ...           # or --corpus mix for the Python trainers
+```
+
+| source | HF dataset | license | share | train tokens | bytes/token (mix) | (FineWeb 32768) | (TinyStories 8192) |
+|---|---|---|---|---|---|---|---|
+| fineweb-edu | karpathy/fineweb-edu-100b-shuffle | odc-by | 23.25% | 232.5M | 4.52 | 4.61 | 3.13 |
+| python | Avelina/python-edu-cleaned (SmolLM python-edu with contents) | odc-by; files under their repos' licenses | 23.25% | 232.5M | 3.31 | 2.01 | 1.85 |
+| math | HuggingFaceTB/finemath, finemath-4plus | odc-by | 18.6% | 186.0M | 3.51 | 3.17 | 2.31 |
+| cosmopedia | HuggingFaceTB/smollm-corpus, cosmopedia-v2 | odc-by | 11.16% | 111.6M | 5.06 | 5.02 | 3.27 |
+| wikipedia | wikimedia/wikipedia, 20231101.en | cc-by-sa-3.0, gfdl | 7.44% | 74.4M | 4.41 | 4.47 | 2.88 |
+| gutenberg | manu/project_gutenberg, en | public domain (US) | 6.51% | 65.3M | 3.83 | 3.70 | 3.12 |
+| tinystories | TinyStoriesV2-GPT4 (data/) | cdla-sharing-1.0 | 2.79% | 27.9M | 4.05 | 3.96 | 4.10 |
+| chat | HuggingFaceTB/smoltalk (6 subsets) | apache-2.0 / odc-by | 7% | 70.0M | 4.59 | 4.11* | 3.00* |
+
+(bytes/token: UTF-8 bytes of the held-out documents over their tokens; * the other tokenizers split the template
+tokens into ~5 pieces each.)
+
+- **Files**: `train.bin` (1.00B tokens, 2.0 GB), `valid.bin` (4.1M, mixed in the same shares), `valid_<source>.bin`
+  (each source's held-out documents, ~1.1M tokens: per-domain evaluation), `tokenizer.json`, `meta.json` (sources,
+  files, licenses, token counts, shares, bytes/token, special token ids), `vocab/report.json` (the vocabulary
+  comparison below), `text/chat.sft_heldout.txt` (2000 conversations reserved for evaluating post-training).
+- **Held out**: validation documents are the first documents of each source's stream (FineWeb-Edu: shard 1822;
+  TinyStories: its valid file), never in train; exact duplicates of a held-out document are dropped from train.
+- **Order**: each source's documents are shuffled (seed 0) and spread evenly through `train.bin` (a document's position
+  is its source-relative offset plus a random fraction of its length), so every prefix has the target mix: the shares
+  of the first 1% of tokens are within 0.007 of the totals. Gutenberg books (~87k tokens each) are the coarsest
+  grain: the first 1M tokens may hold none.
+- **Cleaning** (light): documents are stripped, CRLF becomes LF, documents under 50 characters (Python 100, Wikipedia
+  500, Gutenberg 20000) are dropped, Gutenberg keeps the text between the `*** START` / `*** END` markers,
+  `<|endoftext|>` or a template token inside a document becomes a space.
+- **Chat** documents are conversations in the template `<|system|>…<|end|><|user|>…<|end|><|assistant|>…<|end|>`
+  (system turn only if present), from smoltalk's train splits: smol-magpie-ultra, smol-constraints, smol-rewrite,
+  smol-summarize, everyday-conversations, self-oss-instruct, drawn in proportion to their size. Left out:
+  metamathqa-50k, numina-cot-100k and openhermes-100k (GSM8K / MetaMathQA are reserved for post-training and
+  evaluation), longalign, apigen-80k, and the subsets with unclear licenses.
+- **Special tokens**: `<|endoftext|>` 0, `<|system|>` 1, `<|user|>` 2, `<|assistant|>` 3, `<|end|>` 4, `<|think|>` 5,
+  `<|/think|>` 6, `<|reserved_0|>` … `<|reserved_9|>` 7–16; they count toward the 32768. The tern trainer takes them
+  as `examples/train_tokenizer.tern`'s 6th argument (HF's `BpeTrainer(special_tokens=[...])`: same ids, same
+  tokenizer.json), and `examples/tokenize.tern` encodes a special token inside a document as its id, as HF's
+  encoder does (`tests/test_web_data.py`). The tokenizer's training text has the template tokens replaced by
+  newlines, so their pieces (`<|`, `|>`) are not counted as words.
+- **Checked** on the real corpus: HF's trainer on the same 295 MB sample writes the same tokenizer.json, and HF's
+  encoder gives the same tokens on every valid file and a 20 MB train prefix of each source.
+
+**Vocabulary size.** Tokenizers trained on the same balanced 295 MB sample, measured on the held-out text and on a
+different 455 MB mixed sample (~110M tokens; "rare" = fewer than 1000 occurrences per 110M tokens, tokens a run of
+that length barely learns):
+
+| V | fineweb | python | math | cosmo | wiki | gutenberg | tinystories | chat | mixed sample | rare tokens | text in rare tokens | embedding (V × 768) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16384 | 4.19 | 3.12 | 3.34 | 4.69 | 4.04 | 3.60 | 3.92 | 4.35 | 3.76 | 4605 (28%) | 2.8% | 12.6M |
+| 32768 | 4.52 | 3.31 | 3.51 | 5.06 | 4.41 | 3.83 | 4.05 | 4.59 | 4.00 (+6.4%) | 22326 (68%) | 8.8% | 25.2M |
+| 49152 | 4.66 | 3.39 | 3.59 | 5.21 | 4.59 | 3.93 | 4.09 | 4.67 | 4.11 (+2.7%) | 39282 (80%) | 10.9% | 37.7M |
+| 65535 | 4.74 | 3.44 | 3.63 | 5.29 | 4.70 | 4.00 | 4.10 | 4.71 | 4.17 (+1.5%) | 55989 (85%) | 11.8% | 50.3M |
+
+Compression gains flatten after 32768 (+6.4% bytes/token from 16384, then +2.7% and +1.5%) while rare tokens and the
+embedding keep growing, so the corpus uses 32768. 16384 is the alternative for runs of ~100M tokens or small models:
+6% more tokens per text for half the embedding and a third of the rare tokens.
+
+Cost, measured (shared machine): fetching 3.4 GB of parquet (plus the 6 FineWeb-Edu shards already in
+`data/fineweb-edu/raw`) and writing 4.6 GB of text ~5 min (mostly download, ~9 MB/s); each tokenizer 5–9 s on 295 MB
+(peak 2.7 GB); tokenizing all sources and writing the mix ~70 s (pieces of 384 MB: `tokenize.tern`'s memory grows
+with its input, ~10 GB for 1.3 GB of text). Disk: `data/mix` 13 GB (raw 3.4 GB, text 4.6 GB, per-source tokens
+2.3 GB, samples 0.7 GB, the corpus 2.0 GB).
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes
