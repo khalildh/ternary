@@ -46,9 +46,9 @@ fn lin_check(R, n, N, seed) -> logic {
     return ok
 }
 
-# the cube: codes of PC (R x 2F), then X = XM + cube
-fn cube_check(R, D, F, seed) -> logic {
-    let X = HM.ctx(HM.cfg_of(tensor([10, D, 1, 1, F, 1, R, 1], "int64")), false)
+# the cube: codes of PC (R x 2F) on the levels -CQ..CQ, then X = XM + cube
+fn cube_check(R, D, F, CQ, seed) -> logic {
+    let X = HM.ctx(HM.cfg_of(tensor([10, D, 1, 1, F, 1, R, 1, CQ], "int64")), false)
     assign(X.PC[0], cast(rnd(R, 2 * F, 2000001, seed) - 1000000, "int32"))
     assign(X.XM[0], cast(rnd(R, D, 2000001, seed + 1) - 1000000, "int32"))
     let M = HM.mat_of(cast(rnd(D, F * F, 65025, seed + 2) - 32512, "int16"), reshape(rnd(1, D, 1000000, seed + 3) + 3000000, [D]), 0)
@@ -60,12 +60,12 @@ fn cube_check(R, D, F, seed) -> logic {
     let out = zeros("int32", [R, D])
     let rb = 4
     if R == 1 { rb = 1 }
-    launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb)], X.PC[0], PW, M.e, X.XM[0], out, SAT, R, D, F, J, rb, X.sqd)
+    launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb)], X.PC[0], PW, M.e, X.XM[0], out, SAT, R, D, F, J, rb, X.sqd, CQ)
     return out == X.X[1]
 }
 
 print("lin", lin_check(1, 1000, 20, 1), lin_check(5, 1001, 13, 2), lin_check(3, 36, 9, 3))
-print("cube", cube_check(1, 9, 40, 4), cube_check(6, 10, 37, 5))
+print("cube", cube_check(1, 9, 40, 127, 4), cube_check(6, 10, 37, 127, 5), cube_check(5, 12, 90, 45, 6), cube_check(1, 8, 21, 45, 7))
 
 # the sampler: rows of 300 logits with many ties (7 values; all equal; distinct), several k and temperatures
 let V = 300
@@ -92,3 +92,13 @@ for temp in [0, 3000, 52429, 262144] {
     }
 }
 print("sample", n, same)
+
+# a 32768 vocabulary: the radix select over 32768 logits (ties: 2001 values), k up to 1024
+let V2 = 32768
+let LOG2 = cast(reshape(rnd(1, V2, 2001, 10) * 300 - 300000, [1, V2]), "int32")
+let same2 = true
+for tk in [[0, 0], [52429, 40], [262144, 1024], [3000, 1]] {
+    launch(K.dn_sample, 1, LOG2, TOK, OUT, V2, tk[0], tk[1], HM.prng_key(4, 99), 1, 0)
+    same2 = same2 & OUT[0][0] == Dec.sample(LOG2[0], tk[0], tk[1], 4, 99, 0)
+}
+print("sample32k", same2)

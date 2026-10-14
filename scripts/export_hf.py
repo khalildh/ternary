@@ -90,7 +90,10 @@ def load_cfg(ckpt):
     trainer and decoder compute wider models in int64, and --check compares the result)."""
     v = [int(x) for x in np.load(os.path.join(os.path.dirname(os.path.abspath(ckpt)), "cfg.npy"))]
     c = IH.Cfg.__new__(IH.Cfg)
-    c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T = v
+    c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T = v[:8]
+    c.CQ = v[8] if len(v) > 8 else 127
+    if c.CQ != 127:
+        raise SystemExit(f"codes with {c.CQ} levels (cfg codeq): inthybrid.py implements 127 only")
     c.N, c.DH = c.B * c.T, c.D // c.H
     return c
 

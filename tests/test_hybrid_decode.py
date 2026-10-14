@@ -24,13 +24,16 @@ SMALL = [70, 32, 2, 2, 6, 1, 1, 16]   # V D NL H F KVQ B T
 PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]
 
 
-@pytest.fixture(scope="module", params=[1, 4], ids=["kvq1", "kvq4"])
+@pytest.fixture(scope="module", params=[(1, 70, 127), (4, 70, 127), (4, 9000, 45)], ids=["kvq1", "kvq4", "cq45_v9000"])
 def ckpt(tmp_path_factory, request):
     """RUN/cfg.npy and RUN/step_00001 with the integer parameters of a random float model (as the trainer saves);
-    K / V ternary (KVQ 1) or two-trit (KVQ 4: levels -4..4)."""
+    K / V ternary (KVQ 1) or two-trit (KVQ 4: levels -4..4); the third: codes of 45 levels (codeq, cfg.npy's 9th
+    entry) and a vocabulary past 8192."""
     run = tmp_path_factory.mktemp("hyb")
-    cfgv = SMALL[:5] + [request.param] + SMALL[6:]
-    V, D, NL, H, F, _, _, T = cfgv
+    kvq, V, cq = request.param
+    cfgv = [V] + SMALL[1:5] + [kvq] + SMALL[6:] + ([cq] if cq != 127 else [])
+    _, D, NL, H, F = cfgv[:5]
+    T = cfgv[7]
     rng = np.random.default_rng(3)
     parts = [rng.normal(0, 0.3, V * D)]
     for _ in range(NL):
@@ -95,29 +98,29 @@ def test_interpreter(ckpt, tmp_path, dev, rows):
 
 
 # 33 rows: the trainer's kernels (matrix-unit GEMMs); below, the matrix-vector step
-@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 9), ("gpu", 17), ("gpu", 33)])
+@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 6), ("gpu", 9), ("gpu", 17), ("gpu", 33)])
 def test_compiled(exe, ckpt, tmp_path, dev, rows):
     check([str(exe)], ckpt, tmp_path, dev, f"comp_{dev}", rows)
 
 
-LONG = [(i * 37 + 11) % 70 for i in range(270)]
-
-
-# a prompt past 256 positions (tmax 300: RoPE beyond the window T): the GPU attention's threads take several cached
-# positions each; the decoder's logits == the training forward's on the window of 270
+# a prompt past 256 positions (RoPE beyond the window T): the GPU attention's threads take several cached positions
+# each; the decoder's logits == the training forward's. Interpreted 270 positions (tmax 300), compiled 1000 (tmax
+# 1024, the matrix-vector step's limit)
 @pytest.mark.parametrize("how", ["interp", "compiled"])
 def test_long_context(ckpt, tmp_path, request, how):
+    n, tmax = (270, 300) if how == "interp" else (1000, 1024)
+    toks = [(i * 37 + 11) % 70 for i in range(n)]
     cmd = ["uv", "run", "python", "-m", "tern", str(PROG)] if how == "interp" else [str(request.getfixturevalue("exe"))]
     pre = tmp_path / "long"
-    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, LONG)), "tmax=300", f"check={pre}", "rows=1"],
+    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, toks)), f"tmax={tmax}", f"check={pre}", "rows=1"],
               env={"TERN_DEVICE": "gpu"})
     assert "decoder == training forward: true" in out, out
     cfg, par = HD.load_params(str(ckpt))
-    assert np.array_equal(np.load(f"{pre}_dec.npy"), HD.train_logits(cfg, par, LONG))
+    assert np.array_equal(np.load(f"{pre}_dec.npy"), HD.train_logits(cfg, par, toks))
 
 
 KCHECK = ROOT / "tests" / "hybrid_decode_kernels_check.tern"
-KCHECK_OUT = "lin true true true\ncube true true\nsample 80 true\n"
+KCHECK_OUT = "lin true true true\ncube true true true true\nsample 80 true\nsample32k true\n"
 KENV = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
 
 

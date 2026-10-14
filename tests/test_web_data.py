@@ -101,6 +101,36 @@ def test_tern_trainer_matches_hf(tmp_path, vocab):
 
 
 @pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
+def test_tern_trainer_specials_match_hf(tmp_path):
+    """Special tokens after <|endoftext|> (train_tokenizer.tern's 6th argument) are ids 1, 2, ... and count toward
+    the vocabulary, as HF's BpeTrainer(special_tokens=[...]) does; the encoder splits them out whole."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+    specials = ["<|user|>", "<|end|>", "<|reserved_0|>"]
+    docs = [d for d in map(W.doc, DOCS[:120]) if d]
+    hf = Tokenizer(models.BPE())
+    hf.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    hf.decoder = decoders.ByteLevel()
+    hf.train_from_iterator(docs, trainer=trainers.BpeTrainer(
+        vocab_size=350, special_tokens=[D.EOT, *specials], initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    hf.save(str(tmp_path / "hf.json"))
+    txt = tmp_path / "t.txt"
+    txt.write_text("".join(d + D.EOT for d in docs))
+    W.run_tern("train_tokenizer", txt, tmp_path / "tern.json", 350, 2, 0, ",".join(specials))
+    tern = json.load(open(tmp_path / "tern.json"))
+    assert tern == json.load(open(tmp_path / "hf.json"))
+    assert [t["id"] for t in tern["added_tokens"]] == [0, 1, 2, 3] and len(tern["model"]["vocab"]) == 350
+    assert hf.encode("<|user|>the river<|end|>").ids[0] == 1
+    # examples/tokenize.tern: special tokens inside a document are their ids, the text between them ordinary text
+    chats = ["<|user|>the river<|end|><|assistant|> flows, 3 miles<|end|>", "a <|reserved_0|>< |end|><|user|",
+             "<|end|>", "  <|user|>x  <|end|>\n", "<<|user|>|>"] + docs[:5]
+    txt.write_text("".join(d + D.EOT for d in chats))
+    W.run_tern("tokenize", tmp_path / "tern.json", txt, tmp_path / "t.bin", 2)
+    want = [i for e in hf.encode_batch([c.strip() for c in chats]) for i in (*e.ids, 0)]
+    assert np.fromfile(tmp_path / "t.bin", dtype=np.uint16).tolist() == want
+    assert want[0] == 1 and want.count(1) == 3 and want.count(3) == 1      # <|user|> and <|reserved_0|> whole
+
+
+@pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
 def test_tern_trainer_interpreted_equals_compiled(tmp_path):
     """The interpreter (the reference semantics) writes the same tokenizer.json as the compiled trainer."""
     import subprocess

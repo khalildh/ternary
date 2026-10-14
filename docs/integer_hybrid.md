@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels; 3 more for decoding) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (33 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -25,6 +25,19 @@ uv run python -m tern.compiler examples/hybrid_int_train.tern
 ./examples/hybrid_int_train train runs/my-run dim=192 tokens=2000000 seed=1      # tern's own initialization
 uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4   # gradients vs MLX
 ```
+
+A 1024-token window and a 32768-token vocabulary at d768 (12 layers, 8 heads, F 80; 4 × 1024 = 4096 tokens per step):
+
+```sh
+./examples/hybrid_int_train train runs/NAME dim=768 layers=12 heads=8 ffn_dk=80 vocab=32768 seq=1024 batch=4 \
+    tokens=64000000 seed=1 data=data/fineweb-edu
+```
+
+The attention keeps B·H·T² Q15 probabilities per layer (128 MB per layer at batch 4) plus the scores and their
+gradients: peak footprint 7-10 GB at batch 4 (10.4 GB over a 2M-token run with 10 checkpoints); batch 8 would add
+~4 GB. Speed (M4 Pro, shared with other GPU work): 2.1-2.7k tokens/s, ~0.85× the per-token speed at seq 256 with the same
+vocabulary; attention is ~30% of the step (`attn_r`, the backward's int64 sums, is the largest part), the cube's GEMMs
+most of the rest.
 
 New runs use the two-trit K / V cache (cfg KVQ = 4, values −4..4: 0.12 nats better than ternary at d384 10M,
 2.079 vs 2.200 val), also over an `init=` dir's cfg; `kvq=1` trains the ternary cache. A resumed run, the decoder and
@@ -54,9 +67,9 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | attention probabilities | Q15 (int32) | integer causal softmax: iexp (Q30), exact division |
 | attention output O | int32 Q16, then int8 per row + unit (max << 8)/127 (Q24) | rshr(p·v̂, 11) |
 | code projections p | int32 Q16, clamped ±(2^24 − 1) | rshr(acc·rshr(a·e, 24), 16) |
-| codes x, y | int8 per half-row (absmax of p) + unit ac (Q32) = max\|p\|·2^32 / (127·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
-| pair code x ⊗ y | int16 = x8·y8 (exact), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units |
-| FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^33) |
+| codes x, y | int8 per half-row (absmax of p on the levels −CQ..CQ; CQ = 127, or cfg's `codeq`) + unit ac (Q32) = max\|p\|·2^32 / (CQ·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
+| pair code x ⊗ y | int16 = x8·y8 (exact, \|·\| ≤ CQ²), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units; CQ ≤ 45: one half each ([below](#codes-of-45-levels-codeq)) |
+| FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^34) |
 | logits | int32 Q16 | rshr(acc·rshr(a·e, 24), 16) |
 | loss | Q16 per token; dlogits = p − onehot, Q24 | `intref_train.loss` (iexp, iln) |
 | activation gradients (dlogits, dh, dx, dO, dq, dk, dv, dXY, dc, dp) | **int32 Q24**, satc (counted) | sum loss |
@@ -68,11 +81,21 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | embedding gradient | satc(G_head + rshr(scatter of dx, 4)) (Q20) | |
 | clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
 
-Bounds (asserted in the spec, counted where saturation is possible): D ≤ 512, T ≤ 1024, F ≤ 64, N ≤ 2^14,
-V ≤ 2^15; every product of the step stays below 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at
-every update). Every int8 × int8 product sums at most 1024 terms per float accumulator on the matrix units (|·| < 2^24,
-exact) before it is added into int32 accumulators; int32 sums are exact for K < 2^17. The cube's int16 pair code runs
-as two int8 limbs: a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64.
+Bounds (asserted in the spec, `tern/intref_hybrid.Cfg`, with the proofs; the model refuses other shapes; counted where
+saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 1024, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
+2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at every update). Every int8 × int8 product sums at
+most 1024 terms per float accumulator on the matrix units (|·| < 2^24, exact) before it is added into int32 accumulators;
+int32 sums are exact for K < 2^17 (the head's dX sums V = 2^15 terms). The cube's int16 pair code runs as two int8 limbs:
+a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's sums over T keys are
+bounded by the rows' probability mass (Σ_j p_j ≤ 2^15 + T/2), so O and dQ do not grow with T; dK̂ (a column sum of dS'·q)
+does: ≤ 2^62 at T = 1024. With Q15 probabilities a uniform row over 1024 keys has p = 32 ± ½ per key: that rounding moves
+O by about the int8 quantization of O that follows.
+With CQ ≤ 45 the pair code runs in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24),
+int32 sums of at most 8192 terms (< 2^31: F² ≤ 8100, d768 F80: 6400; the dC GEMM's K split covers ≤ 8192 tokens). CQ
+enters the bounds through the units: ac ≤ 2^32/CQ, a_xy ≤ 2^40/CQ², so the cube's row factor a'·e < 2^63 needs CQ ≥ 30
+/ 39 / 43 / 46 at D = 192 / 512 / 768 / 1024 (asserted in `Cfg` and the model's `ctx`): `codeq=45` runs at d768, not at
+d1024. The products acc·rshr(a'·e, 34) and the codes' backward do not grow as CQ shrinks (acc ∝ CQ², the units ∝ 1/CQ²);
+u = dY·a_xy < 2^71/CQ² (2^60 at CQ 45).
 
 ### PRNG streams
 
@@ -114,13 +137,38 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 | SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
 | d384 (F 56): SR + momentum 7/8 lr 2e-3 / **1e-3**, 10M (val @ 10M; AdamW: 2.227) | 2.329 / **2.184** |
 
+## Codes of 45 levels (`codeq`)
+
+`codeq=45` (a new run's cfg.npy gets a 9th entry CQ; without it CQ = 127, and every result above is unchanged bit for
+bit) quantizes the codes to −45..45 instead of −127..127. The pair code x8·y8 then fits half precision exactly
+(\|·\| ≤ 2025 ≤ 2048), so the GPU reads it as one half per pair (`pair1`) instead of two int8 limbs: the cube's forward
+is one GEMM with the forward epilogue (residual included) instead of a 2-way K split plus `cube_epi`, and the dC GEMM
+reads K = F² columns instead of 2·F². The float accumulators are flushed every 64 terms instead of 1024 (`immh`'s `fl`).
+The decoder reads CQ from the run's cfg.npy (the codes kernel takes it; `cube_dec` is exact for any CQ).
+`tests/test_hybrid_codeq.py`: reference == interpreter (tensor code, the kernels' simulation) == compiled CPU == GPU
+(small shapes, one d192 step), the GEMM at its bound, the decoder (1 and 17 rows).
+
+Quality and speed (single seed, shared machine; `runs/` in the worktree of the change):
+
+| | CQ 127 | CQ 45 |
+|---|---|---|
+| d192 2M (MLX init, `starts_2m`, kvq 4), val @ 2M | 2.7707 (= `runs/hybrid-int-kv4-d192-2m` bit for bit) | 2.7722 |
+| d192 2M, ms / step (steps 100-977, load ~35-55) | 50.2 | 39.0 |
+| d768 L12 H8 F80 (tern init seed 1), ms / step (steps 10-40), run 1: 127 then 45 (load 21 -> 11) | 661 | 550 |
+| same, run 2: 45 then 127 (load 17 -> 36) | 739 | 635 |
+
+The 45 levels cost 0.0015 nats at d192 2M; the d768 step is 16-20% faster (the cube's products are only part of it).
+At the 1024-token config (d768 L12 F80, V 32768, batch 4 x 1024) 7 alternating 40-step runs of each, with another
+d768 trainer sharing the GPU, gave ms / step (steps 10-40) min / median 1079 / 2176 (CQ 45) vs 1218 / 1959 (CQ 127):
+too noisy to measure; one step of it (2 layers) equals the reference bit for bit with either CQ.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 32 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
+**GPU**: 33 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
 on the GPU, the per-row int128 normalizer scalars on the CPU with `int_params.tern`'s own `fold` / `mult`, the
 update one threadgroup per row; a second batch for the clipped first steps):
 
@@ -129,7 +177,7 @@ update one threadgroup per row; a second batch for the clipped first steps):
   terms; epilogues: raw / K-split partials, the forward rescale (+ residual), the dX rescale.
 - attention: tiled scores and P·v̂ (int64 sums), a row softmax with iexp and exact division, the backward as dP,
   the softmax backward, and three tiled products (dQ, dK̂, dV̂).
-- norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair limbs,
+- norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair code (limbs or one pass),
   the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
   channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rule16`,
   `rule32`).
@@ -147,6 +195,11 @@ it). The run is reproducible bit for bit and its results do not depend on the de
   == compiled CPU == compiled GPU == `auto`: the per-step lines (loss, saturation counts, clipping factor, clipped
   values) and all 79 state arrays (int16 masters, scales, momentum, normalizer r2 / c / t, gains).
 - one step at the full d192 shape (V 8192, 4 layers, F 40, 8 × 256): reference == GPU, all 147 arrays.
+- past the d192 shape: T 320 with V 9000 (tensor code and the kernels' simulation), the d768 width (D 768, head size 96,
+  F 80: C rows of 6400) in the simulation, compiled CPU and GPU at T 1024 / V 12000 and at d768 / F 80. (The norm
+  backward's and the rule's per-thread arrays covered D ≤ 512 and F² ≤ 4096 before: the d768 F 80 run
+  `runs/hybrid-int-d768-l12-120m` trained with GPU writes past them, so its norm gradients and cube updates are not the
+  spec's.)
 - `train` stopped at a checkpoint and resumed == not stopped: every checkpoint file byte for byte, the log lines.
 
 Reproducibility across versions: the first checkpoint of the d192 10M run (`step_00488`, 147 arrays) reproduced
@@ -213,7 +266,7 @@ a row over many threads (`examples/hybrid_int_kernels.tern` `dn_*`): `dn_norm` /
 the int8 activations as words of 4), `dn_lin` (matrix-vector: the matrices packed once as int32 words of 4 int8, a
 simdgroup per output reading its row once for 4 rows), `dn_attn` (RoPE, quantization and the cache write of the step's
 position fused with the scores, integer softmax and P·v̂ over the cache, the levels as words; a threadgroup per row
-and head), `dn_cube` (the codes, then the cube's product); the sampler runs on the GPU too (`dn_sample`, greedy or
+and head), `dn_cube` (the codes on the levels −CQ..CQ, then the cube's product); the sampler runs on the GPU too (`dn_sample`, greedy or
 top-k ≤ 1024: a radix select of the k-th logit), so up to 16 steps go in one GPU batch and only the token ids are read
 back. From 33 rows: the trainer's GEMM kernels plus `kv_put` and `dec_attn` (and, when the matrix-vector step can't run
 — Tmax > 1024 or D > 1024 — below 16 rows `cube_dec`).
@@ -226,8 +279,8 @@ exceeds u. Seedable and independent of the device.
 
 **Exactness** (`tests/test_hybrid_decode.py` on small shapes; the checkpoints below by hand): the decoder's logits for a
 prompt equal the training forward's position by position, bit for bit (KVQ 1 and 4), in the reference, the interpreter (tensor code
-and the gpu kernels' simulation, 1, 3 and 6 rows; 270 positions), compiled on the CPU and the GPU (1, 5, 9, 17 and 33 rows:
-both GPU paths; `tests/hybrid_decode_kernels_check.tern` the `dn_*` kernels on larger shapes and the GPU sampler on ties);
+and the gpu kernels' simulation, 1, 3 and 6 rows; 270 positions), compiled on the CPU and the GPU (1, 5, 6, 9, 17 and 33
+rows: both GPU paths; 1000 positions), also with codeq 45 and V = 9000; `tests/hybrid_decode_kernels_check.tern` the `dn_*` kernels on larger shapes and the GPU sampler on ties);
 the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
 TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
 ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.

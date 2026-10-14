@@ -7,7 +7,9 @@
 # 1. Words: each document (stripped) is split by bpe.next_piece, the GPT-2 pre-tokenizer of
 #    tern/std/bpe.tern, and the pieces are counted. Chunks of the file are counted by `workers`
 #    tasks, each into its own table; the tables are then added up.
-# 2. Vocabulary: <|endoftext|> = 0, then the 256 byte-level characters in code point order.
+# 2. Vocabulary: <|endoftext|> = 0, then any further special tokens (train_file_specials: ids
+#    1, 2, ..., as HF's BpeTrainer(special_tokens=[...]) puts them; they count toward vocab_size),
+#    then the 256 byte-level characters in code point order.
 # 3. Merges: the pair with the highest count (summed over words, times each word's count) is
 #    merged next, ties to the smaller pair of ids. As in HF, the queue is lazy: an entry whose
 #    count is stale is pushed again with the current count, and each entry carries the words
@@ -257,16 +259,22 @@ fn merge_word(sym, c1, c2, r, iw, count, pc, upd) {
 }
 
 # Train on the words W up to vocab_size tokens: (token strings by id, merges as (a, b) id pairs)
-fn train_words(W, vocab_size) {
+fn train_words(W, vocab_size) { return train_words_specials(W, vocab_size, [EOT]) }
+
+# the same with the special tokens `specials` (EOT first) at ids 0, 1, ...
+fn train_words_specials(W, vocab_size, specials) {
     if vocab_size > NV { panic(format("bpe_train: vocab_size {} > {}", vocab_size, NV)) }
     let cps = byte_cps()
-    # ids: <|endoftext|>, then the byte-level characters by code point
+    # ids: the special tokens (<|endoftext|> first), then the byte-level characters by code point
     let order = []
     for x in 0..256 { push(order, (cps[x], x)) }
     sort_by(order, fn_cmp_first)
-    let tokens = [EOT]
+    let tokens = []
     let vocab = map_new()
-    map_set(vocab, EOT, 0)
+    for sp in specials {
+        map_set(vocab, sp, len(tokens))
+        push(tokens, sp)
+    }
     let byte_id = ints_zeros(256)
     for (cp, x) in order {
         byte_id[x] = len(tokens)
@@ -326,7 +334,10 @@ fn fn_cmp_first(x, y) { return x.0 <=> y.0 }
 
 fn flag(b) { return JBool(b) }
 
-fn tokenizer_json(tokens, merges) {
+fn tokenizer_json(tokens, merges) { return tokenizer_json_specials(tokens, merges, 1) }
+
+# the tokenizer.json; tokens[0..n_specials) are the special (added) tokens
+fn tokenizer_json_specials(tokens, merges, n_specials) {
     # a pair merged more than once keeps its last position (HF stores merges by pair)
     let last = map_new()
     for i in 0..len(merges) {
@@ -341,12 +352,16 @@ fn tokenizer_json(tokens, merges) {
     let vocab = []
     for i in 0..len(tokens) { push(vocab, (tokens[i], JInt(i))) }
     let byte_level = fn_byte_level(false)
+    let added = []
+    for i in 0..n_specials {
+        push(added, JObj([
+            ("id", JInt(i)), ("content", JStr(tokens[i])), ("single_word", flag(false)), ("lstrip", flag(false)),
+            ("rstrip", flag(false)), ("normalized", flag(false)), ("special", flag(true))
+        ]))
+    }
     return JObj([
         ("version", JStr("1.0")), ("truncation", JNull), ("padding", JNull),
-        ("added_tokens", JArr([JObj([
-            ("id", JInt(0)), ("content", JStr(EOT)), ("single_word", flag(false)), ("lstrip", flag(false)),
-            ("rstrip", flag(false)), ("normalized", flag(false)), ("special", flag(true))
-        ])])),
+        ("added_tokens", JArr(added)),
         ("normalizer", JNull), ("pre_tokenizer", byte_level), ("post_processor", JNull),
         ("decoder", fn_byte_level(true)),
         ("model", JObj([
@@ -367,8 +382,16 @@ fn fn_byte_level(prefix_space) {
 # Train on the text file txt (its first max_bytes bytes, if > 0) and write tokenizer.json to
 # out: (vocabulary size, number of merges, distinct words, text bytes)
 fn train_file(txt, out, vocab_size, workers, max_bytes) {
+    return train_file_specials(txt, out, vocab_size, workers, max_bytes, [])
+}
+
+# the same with further special tokens after <|endoftext|> (ids 1, 2, ...). The text should not
+# contain them (the word counts are those of HF's trainer, which does not split them out).
+fn train_file_specials(txt, out, vocab_size, workers, max_bytes, extra) {
+    let specials = [EOT]
+    for sp in extra { push(specials, sp) }
     let (words, nb) = count_file(txt, workers, max_bytes)
-    let (tokens, merges) = train_words(words, vocab_size)
-    write_file(out, json.dump(tokenizer_json(tokens, merges)))
+    let (tokens, merges) = train_words_specials(words, vocab_size, specials)
+    write_file(out, json.dump(tokenizer_json_specials(tokens, merges, len(specials))))
     return (len(tokens), len(merges), n_words(words), nb)
 }

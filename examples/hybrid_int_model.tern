@@ -72,12 +72,20 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 
 # ---------------------------------------------------------------- model, parameters, state
 
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int }
+# cfg.npy: [V, D, NL, H, F, KVQ, B, T] and optionally CQ (absent: 127), the codes' levels (|c8| <= CQ; CQ <= 45: the
+# GPU's cube products read the pair code in one pass, see one_pass)
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7] }
+    let cq = 127
+    if len(c) > 8 { cq = c[8] }
+    if cq < 1 | cq > 127 { panic(format("codeq {} out of 1..127", cq)) }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq }
 }
-fn cfg_vec(c: Cfg) -> tensor[int64, 1] { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64") }
+fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if c.CQ != 127 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ], "int64") }
+    return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64")
+}
 
 # a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state, momentum M (int16 Q11) and gradient
 # G (Q20)
@@ -225,7 +233,7 @@ type Ctx = {
     MQ: list[tensor[int8, 2]], MA: list[tensor[int64, 1]],     # mlp_norm output
     PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
     C8: list[tensor[int8, 2]], AC: list[tensor[int64, 2]], NC: list[tensor[int64, 2]],   # codes, units, norms
-    XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2), Q40 units
+    XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2; the CPU path only), Q40 units
     XYL: list[tensor[int8, 2]],                      # (unused)
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
@@ -239,8 +247,9 @@ type Ctx = {
 # sums, the norm backward's gain terms (N x D) and their column partials (CP), the saturation counters (3 x uint32
 # atomics), the rule's row sums of squares (SQM, SQG) and flags (FL). The GEMMs' operands as halves, zero-padded
 # (examples/hybrid_int_kernels.tern immh): the norm / attention outputs AH[3 l + {0 attn_norm, 1 O, 2 mlp_norm}] and
-# FH (p64(N) x p64(D)), the pair codes' limbs XH[l] (p64(N) x 2 KP), the dX GEMM's quantized errors QH (p64(N) x
-# p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
+# FH (p64(N) x p64(D)), the pair codes XH[l] (p64(N) x 2 KP: limbs; in one pass (CQ <= 45) rows of p64(KP); one
+# buffer for every layer, written by `pair` / `pair1` before the layer's cube forward and again before its dW: N F^2
+# halves per layer are too many to keep), the dX GEMM's quantized errors QH (p64(N) x p64(out)), the dW GEMM's transposed ones QT (p64(out) x p64(N)), and the matrices' int8 copies WH[i] (p64(out) x
 # p64(in)) and WT[i] (transposed: p64(in) x p64(out), the cube's KP x p64(D)), made from the int8 copies once (sync)
 # and kept by the rule
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
@@ -297,12 +306,14 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
+    part = max(part, max(split_of(c.D, p64(KP), N)[0], cdiv(cdiv(N, 8), 1024)) * c.D * p64(KP))   # one-pass cube dW
     let NP = p64(N)
     let AH = []
     let XH = []
+    let xh = zeros("int16", [NP * 2 * KP])
     for l in 0..c.NL {
         for k in 0..3 { push(AH, zeros("int16", [NP * p64(c.D)])) }
-        push(XH, zeros("int16", [NP * 2 * KP]))
+        push(XH, xh)
     }
     let WH = []
     let WT = []
@@ -330,6 +341,17 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     let D = c.D
     let F = c.F
     let KP = fdiv(F * F + 31, 32) * 32
+    # the bounds of tern/intref_hybrid.py Cfg (the formats' proofs there; the gpu kernels' per-thread arrays:
+    # norm_bwd D <= 1024, rule16 the cube's rows of F^2 <= 8192; the attention's flat B H T T indices in 32 bits)
+    if D > 1024 | F > 90 | c.T > 1024 | N > 16384 | c.V > 32768 | c.B * c.H * c.T * c.T >= 2147483648 {
+        panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 1024, B T <= 16384, V <= 32768): {}",
+                     to_ints(cfg_vec(c))))
+    }
+    # the codes' levels: the cube's row factor a' e < 2^63 (a' <= (2^40 / CQ^2 + 1) sqrt(D), e < 2^29): CQ >= 43 at
+    # D = 768, 46 at D = 1024
+    if bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(D * 268435456) + isqrt_int(D * 268435456), 14) >= 17179869184 {
+        panic(format("hybrid_int: codeq {} too small for dim {} (the cube's row factor)", c.CQ, D))
+    }
     let X = []
     let XM = []
     let HQ = []
@@ -362,7 +384,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(C8, zeros("int8", [N, 2 * F]))
         push(AC, zeros("int64", [N, 2]))
         push(NC, zeros("int64", [N, 2]))
-        push(XY, zeros("int16", [N, F * F]))
+        if gpu { push(XY, zeros("int16", [0, F * F])) } else { push(XY, zeros("int16", [N, F * F])) }   # (CPU only)
         push(AXY, zeros("int64", [N]))
         push(XYL, zeros("int8", [0, 0]))
     }
@@ -495,19 +517,20 @@ fn quant(v: tensor[int64, 2], q: tensor[int8, 2], a: tensor[int64, 1]) {
     assign(a, floordiv(shl(m, 8), 127))
 }
 
-# the codes of the projections p (N, 2F) Q16: per half, c8 = absmax int8, n = isqrt(sum p^2 + 4295) (Q16),
-# unit (max << 32) / (127 n) (Q32); the pair code xy16 = c8x (x) c8y and its unit rshr(ac_x ac_y, 24) (Q40)
+# the codes of the projections p (N, 2F) Q16: per half, c8 = absmax on the levels -CQ..CQ (int8), n = isqrt(sum p^2
+# + 4295) (Q16), unit (max << 32) / (CQ n) (Q32); the pair code xy16 = c8x (x) c8y and its unit rshr(ac_x ac_y, 24) (Q40)
 fn codes(X: Ctx, l) {
     let F = X.cfg.F
     let N = X.N
+    let cq = X.cfg.CQ
     for h in 0..2 {
         let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
         let m = tmax(abs(P))
-        let R = col(where(gt(m, 0), floordiv(545460846592, max(m, 1)), 0))
+        let R = col(where(gt(m, 0), floordiv(cq * 4294967296, max(m, 1)), 0))
         assign(cols(X.C8[l], h * F, h * F + F), cast(sign(P) * rshr(abs(P) * R, 32), "int8"))
         let n = isqrt(tsum(P * P) + EPS_CODE)
         assign(transpose(X.NC[l])[h], n)
-        assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n * 127))
+        assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n * cq))
     }
     let c8 = cast(X.C8[l], "int64")
     assign(X.XY[l], cast(reshape(reshape(contiguous(cols(c8, 0, F)), [N, F, 1]) * reshape(contiguous(cols(c8, F, 2 * F)),
@@ -866,9 +889,35 @@ fn flat32(t) -> tensor[int32, 1] { return reshape(t, [-1]) }
 
 # C = A B on the matrix units (examples/hybrid_int_kernels.tern immh): A (M x K, rows of lda) and B (K x N, rows of
 # ldb) the zero-padded halves; d = [M, N, K, kp, mode, beta, splits, kc, s1, s2, lim, lda, ldb, coff, scm, scn, csp]
+# and optionally the flush interval in steps of 8 terms (default 128: int8 x int8 terms; 8 for the one-pass pair code)
 fn gemm(X: Ctx, o: Op, d: list[int]) {
+    let fl = 128
+    if len(d) > 17 { fl = d[17] }
     launch(K.immh, [cdiv(d[1], 64), cdiv(d[0], 64), d[6]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, X.G.SAT,
-           d[0], d[1], d[2], d[3], d[4], d[5], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16])
+           d[0], d[1], d[2], d[3], d[4], d[5], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], fl)
+}
+
+# The cube's products read the pair code xy16 (|.| <= CQ^2) in one pass (one half column per pair, exact for |.| <= 2048)
+# when CQ <= 45, as two int8 limbs otherwise. One pass: terms |xy16 C8| <= 2025 127 < 2^18, so the float accumulators
+# are flushed every 64 terms (< 2^24), and an int32 sum holds at most 8192 terms (< 2^31): F^2 <= 8192 for the forward,
+# the dW GEMM's K split covers at most 8192 tokens.
+fn one_pass(X: Ctx) -> logic { return X.cfg.CQ <= 45 & X.KP <= 8192 }
+fn pair_cols(X: Ctx) -> int {             # XH's row stride: p64(KP) (one pass), or 2 KP (limbs hi | lo)
+    if one_pass(X) { return p64(X.KP) }
+    return 2 * X.KP
+}
+fn pair_kp(X: Ctx) -> int {               # the dW GEMM's limb offset (0: one pass)
+    if one_pass(X) { return 0 }
+    return X.KP
+}
+
+# the pair code of rows rows of C8 into XH[l]: one pass (pair1) or limbs (pair)
+fn gpair(X: Ctx, l, rows) {
+    if one_pass(X) {
+        launch(K.pair1, cdiv(rows * 32, 256), X.C8[l], X.G.XH[l], rows, X.cfg.F, pair_cols(X))
+    } else {
+        launch(K.pair, cdiv(rows * 32, 256), X.C8[l], X.G.XH[l], rows, X.cfg.F, X.KP)
+    }
 }
 
 # y = clamp(rshr(acc rshr(a e, 24), s2), +-lim) [+ res] of the halves ah (N x n, rows of p64(n)) and matrix i (out x n)
@@ -881,12 +930,19 @@ fn glin(X: Ctx, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, out: tenso
          [X.N, m, n, 0, 1, sl[2], 1, cdiv(n, 8), 24, sl[0], sl[1], p64(n), p64(m), 0, m, 1, 0])
 }
 
-# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = 128 (hi C8^T) + lo C8^T over the pair code's limbs:
-# a 2-way K split (hi | lo columns of XH, int32 partials each) and the epilogue cube_epi
+# the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = xy16 C8^T: one pass, the GEMM's forward epilogue
+# (mode 1, a' = A2 as the row unit); or acc = 128 (hi C8^T) + lo C8^T over the pair code's limbs: a 2-way K split (hi |
+# lo columns of XH, int32 partials each) and the epilogue cube_epi
 fn gcube(X: Ctx, l, MC: Mat) {
     let N = X.N
     let D = X.cfg.D
     let z1 = X.G.Z64
+    if one_pass(X) {
+        gemm(X, Op { A: X.G.XH[l], B: X.G.WT[mi(l, 3)], C: flat32(X.X[l + 1]), R: flat32(X.XM[l]), RA: X.G.A2[l],
+                     CE: MC.e, RK: z1 },
+             [N, D, X.KP, 0, 1, 1, 1, fdiv(X.KP, 8), 34, 22, HI32, pair_cols(X), p64(D), 0, D, 1, 0, 8])
+        return ()
+    }
     gemm(X, Op { A: X.G.XH[l], B: X.G.WT[mi(l, 3)], C: X.G.PART, R: X.G.Z32, RA: z1, CE: z1, RK: z1 },
          [N, D, 2 * X.KP, X.KP, 0, 0, 2, fdiv(X.KP, 8), 0, 0, 0, 2 * X.KP, p64(D), 0, D, 1, N * D])
     launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
@@ -904,7 +960,7 @@ fn gpu_sync(X: Ctx, P: Params) {
     X.G.sync[0] = 1
 }
 
-# the column tile of the attention products over d (examples/hybrid_int_kernels.tern amm): 48 when it divides DH
+# the column tile of the attention products over d (examples/hybrid_int_kernels.tern attn_v): 48 when it divides DH
 # better than 64
 fn attn_cw(X: Ctx) {
     if X.DH % 48 == 0 & X.DH % 64 != 0 { return 48 }
@@ -944,8 +1000,8 @@ fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, N, ld)
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
-        launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd)
-        launch(K.pair, cdiv(N * 32, 256), X.C8[l], G.XH[l], N, F, X.KP)
+        launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
+        gpair(X, l, N)
         gcube(X, l, P.mats[mi(l, 3)])
     }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, N, ld)
@@ -963,7 +1019,9 @@ fn gdx(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tensor[int32, 2], key, sqd) 
 }
 
 # the rule's gradient of a weight (ucol_part, ucol, uquant, immh mode 0, dw_conv) from dY (N x out) and the input as
-# halves XH (N x in8, rows of p64(in8); units a in Q_A; ia = [in8, A]) into M.G (out x cols); limbs (in8 != cols): in8 = 2 kp columns
+# halves XH (N x in8, rows of p64(in8); units a in Q_A; ia = [in8, A] or [in8, A, kp]) into M.G (out x cols); limbs
+# (in8 != cols, or kp > 0): in8 = 2 kp columns; the cube's one-pass pair code (ia = [p64(KP), 40, 0]): terms < 2^18,
+# flushed every 64 terms, at most 8192 tokens per K split
 fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], ia: list[int], M: Mat, key, sqd) {
     let in8 = ia[0]
     let A = ia[1]
@@ -971,6 +1029,11 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], 
     let cols = shape(M.G)[1]
     let kp = 0
     if in8 != cols { kp = fdiv(in8, 2) }
+    let fl = 128
+    if len(ia) > 2 {
+        kp = ia[2]
+        if kp == 0 { fl = 8 }
+    }
     let G = X.G
     let N = X.N
     let ch = cdiv(N, 32)
@@ -978,8 +1041,9 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], 
     launch(K.ucol, cdiv(out, 64), G.UM, G.KM, out, ch, sqd)
     launch(K.uquant, [cdiv(out, 256), N], dY, a, G.KM, G.QT, out, N, key, p64(N))
     let sp = split_of(out, in8, N)
+    if fl == 8 & sp[1] > 1024 { sp = [cdiv(cdiv(N, 8), 1024), 1024] }
     gemm(X, Op { A: G.QT, B: XH, C: G.PART, R: G.Z32, RA: G.Z64, CE: G.Z64, RK: G.Z64 },
-         [out, in8, N, 0, 0, 0, sp[0], sp[1], 0, 0, 0, p64(N), p64(in8), 0, in8, 1, out * in8])
+         [out, in8, N, 0, 0, 0, sp[0], sp[1], 0, 0, 0, p64(N), p64(in8), 0, in8, 1, out * in8, fl])
     launch(K.dw_conv, cdiv(out * cols, 256), G.PART, G.KM, flat32(M.G), out, cols, in8, sp[0], kp, A, G.SAT)
 }
 
@@ -1010,7 +1074,8 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
         gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
-        gdw(X, Bw.DX, X.AXY[l], G.XH[l], [2 * X.KP, 40], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
+        gpair(X, l, N)                                                      # (XH is shared by the layers)
+        gdw(X, Bw.DX, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
         let MXY = P.mats[mi(l, 2)]
