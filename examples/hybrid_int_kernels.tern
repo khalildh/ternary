@@ -1659,18 +1659,21 @@ gpu kernel cube_dec(C8: buf[int8], W: buf[int8], A2: buf[int64], e: buf[int64], 
     add_cnt(SAT, 1, ns)
 }
 
-# ---------------------------------------------------------------- decoding below 16 rows: fused kernels of many threads
+# ---------------------------------------------------------------- decoding below 33 rows: kernels of many threads
 #
-# A step of a few rows is latency: each dependent dispatch costs several microseconds, and a thread per row or head
-# vector (rope_tern, kv_put, codes, norm_fwd's simdgroup per row) is a long serial loop of loads. So a layer is five
-# dispatches, each spreading its rows over many threads (sums of integers and maxima: order free, the same integers):
+# A step of a few rows is latency: each dependent dispatch costs microseconds, and a thread per row or head vector
+# (rope_tern, kv_put, codes, norm_fwd's simdgroup per row) is a long serial loop of loads; the matrix units' 64 x 64
+# tiles are nearly empty and few. So a layer is seven dispatches, each spreading its rows over many threads (sums of
+# integers and maxima: order free, the same integers as the trainer's kernels):
 #
-#   dn_lin  (x3, and the head)  norm_fwd / quant of the rows, recomputed by every threadgroup into threadgroup memory,
-#                               then a matrix-vector product: one simdgroup per output, 4 rows at a time (or 1)
-#   dn_attn                     rope_tern + kv_put of the step's position, then dec_attn over the cache, a threadgroup
-#                               per (row, head)
-#   dn_cube                     codes of the rows (per threadgroup), then the cube's product, one simdgroup per output
+#   dn_norm, dn_quant   norm_fwd / quant, a threadgroup per row: the int8 values as words (QW) and the units
+#   dn_lin  (x3, head)  the matrix-vector product: one simdgroup per output reading its row of W once for 4 rows (or 1)
+#   dn_attn             rope_tern + kv_put of the step's position, then dec_attn over the cache, a threadgroup per
+#                       (row, head)
+#   dn_cube             codes of the rows (a simdgroup per row and half), then the cube, one simdgroup per output
 #
+# (Recomputing the norms inside every threadgroup of dn_lin instead, from statistics the producing kernels gather
+# with atomics, saves 37 dispatches but costs more: many threadgroups each pay the staging's latency.)
 # The matrices are int32 words of 4 int8 (dn_pack; the cube's rows i F + j with j padded to J = ceil(F / 4) words per
 # i), the int8 activations words too; the cache holds the levels as words (Tmax, R, D / 4). Sums: int32 per lane
 # (|.| <= 127^2 per term, at most K / 32 terms), int64 across lanes; the cube in int64.

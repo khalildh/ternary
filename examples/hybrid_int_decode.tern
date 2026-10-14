@@ -13,6 +13,10 @@
 # logits (ties in index order) w = rshr(iexp(floor(((l - l_max) << 16) / tq)), 10) (Q20), S = sum w, u = (r S) >> 24
 # with r = rand32([R], seed, ctr)[row] >> 8 (the trainer's counter-based PRNG; ctr = the drawn token's position):
 # the first token whose running sum of w exceeds u.
+#
+# GPU below MV_ROWS rows: mv_step (examples/hybrid_int_kernels.tern dn_*: matrix-vector kernels, the cache as words
+# of 4 levels), the sampler on the GPU too (dn_sample: greedy or top-k <= 1024) so that steps_sampled runs up to CHUNK
+# steps per GPU batch and reads back only the tokens. From MV_ROWS rows: gpu_step, the trainer's GEMMs.
 
 import hybrid_int_model as HM
 import hybrid_int_kernels as K
@@ -197,10 +201,12 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
 }
 
-# from this many rows the cube runs as the trainer's (matrix-unit GEMM on the pair code's limbs), below as cube_dec
+# gpu_step (when mv_step can't run: Tmax > 1024, ...): from this many rows the cube runs as the trainer's (matrix-unit
+# GEMM on the pair code's limbs), below as cube_dec
 let CUBE_GEMM_ROWS = 16
-# below this many rows the GPU step is mv_step (matrix-vector kernels), from it gpu_step (the trainer's GEMMs)
-let MV_ROWS = 16
+# below this many rows the GPU step is mv_step (matrix-vector kernels: faster than the GEMMs' few tiles up to ~32 rows),
+# from it gpu_step (the trainer's GEMMs)
+let MV_ROWS = 33
 
 # the rows per simdgroup of the matrix-vector kernels: 1 for one row, else 4
 fn rb(d: Dec) {

@@ -88,14 +88,14 @@ def check(cmd, ckpt, tmp_path, dev, tag, rows=1):
         assert np.array_equal(np.load(f"{pre}_{k}.npy"), ref), (tag, k)
 
 
-# GPU below 16 rows: the matrix-vector step (dn_* kernels; 1 row, or groups of 4 rows: 6 = 4 + 2)
+# GPU below 33 rows: the matrix-vector step (dn_* kernels; 1 row, or groups of 4 rows: 6 = 4 + 2)
 @pytest.mark.parametrize("dev,rows", [("cpu", 1), ("cpu", 3), ("gpu", 1), ("gpu", 3), ("gpu", 6)])
 def test_interpreter(ckpt, tmp_path, dev, rows):
     check(["uv", "run", "python", "-m", "tern", str(PROG)], ckpt, tmp_path, dev, f"interp_{dev}", rows)
 
 
-# 17 rows: the trainer's kernels (matrix-unit GEMMs); below 16 the matrix-vector step
-@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 9), ("gpu", 17)])
+# 33 rows: the trainer's kernels (matrix-unit GEMMs); below, the matrix-vector step
+@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 9), ("gpu", 17), ("gpu", 33)])
 def test_compiled(exe, ckpt, tmp_path, dev, rows):
     check([str(exe)], ckpt, tmp_path, dev, f"comp_{dev}", rows)
 
