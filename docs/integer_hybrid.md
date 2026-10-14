@@ -26,6 +26,19 @@ uv run python -m tern.compiler examples/hybrid_int_train.tern
 uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4   # gradients vs MLX
 ```
 
+A 1024-token window and a 32768-token vocabulary at d768 (12 layers, 8 heads, F 80; 4 × 1024 = 4096 tokens per step):
+
+```sh
+./examples/hybrid_int_train train runs/NAME dim=768 layers=12 heads=8 ffn_dk=80 vocab=32768 seq=1024 batch=4 \
+    tokens=64000000 seed=1 data=data/fineweb-edu
+```
+
+The attention keeps B·H·T² Q15 probabilities per layer (128 MB per layer at batch 4) plus the scores and their
+gradients: peak footprint 7-10 GB at batch 4 (10.4 GB over a 2M-token run with 10 checkpoints); batch 8 would add
+~4 GB. Speed (M4 Pro, shared with other GPU work): 2.1-2.7k tokens/s, ~0.85× the per-token speed at seq 256 with the same
+vocabulary; attention is ~30% of the step (`attn_r`, the backward's int64 sums, is the largest part), the cube's GEMMs
+most of the rest.
+
 New runs use the two-trit K / V cache (cfg KVQ = 4, values −4..4: 0.12 nats better than ternary at d384 10M,
 2.079 vs 2.200 val), also over an `init=` dir's cfg; `kvq=1` trains the ternary cache. A resumed run, the decoder and
 the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep working.
@@ -56,7 +69,7 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | code projections p | int32 Q16, clamped ±(2^24 − 1) | rshr(acc·rshr(a·e, 24), 16) |
 | codes x, y | int8 per half-row (absmax of p) + unit ac (Q32) = max\|p\|·2^32 / (127·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
 | pair code x ⊗ y | int16 = x8·y8 (exact), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units |
-| FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^33) |
+| FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^34) |
 | logits | int32 Q16 | rshr(acc·rshr(a·e, 24), 16) |
 | loss | Q16 per token; dlogits = p − onehot, Q24 | `intref_train.loss` (iexp, iln) |
 | activation gradients (dlogits, dh, dx, dO, dq, dk, dv, dXY, dc, dp) | **int32 Q24**, satc (counted) | sum loss |
@@ -68,11 +81,15 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | embedding gradient | satc(G_head + rshr(scatter of dx, 4)) (Q20) | |
 | clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
 
-Bounds (asserted in the spec, counted where saturation is possible): D ≤ 512, T ≤ 1024, F ≤ 64, N ≤ 2^14,
-V ≤ 2^15; every product of the step stays below 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at
-every update). Every int8 × int8 product sums at most 1024 terms per float accumulator on the matrix units (|·| < 2^24,
-exact) before it is added into int32 accumulators; int32 sums are exact for K < 2^17. The cube's int16 pair code runs
-as two int8 limbs: a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64.
+Bounds (asserted in the spec, `tern/intref_hybrid.Cfg`, with the proofs; the model refuses other shapes; counted where
+saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 1024, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
+2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at every update). Every int8 × int8 product sums at
+most 1024 terms per float accumulator on the matrix units (|·| < 2^24, exact) before it is added into int32 accumulators;
+int32 sums are exact for K < 2^17 (the head's dX sums V = 2^15 terms). The cube's int16 pair code runs as two int8 limbs:
+a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's sums over T keys are
+bounded by the rows' probability mass (Σ_j p_j ≤ 2^15 + T/2), so O and dQ do not grow with T; dK̂ (a column sum of dS'·q)
+does: ≤ 2^62 at T = 1024. With Q15 probabilities a uniform row over 1024 keys has p = 32 ± ½ per key: that rounding moves
+O by about the int8 quantization of O that follows.
 
 ### PRNG streams
 
@@ -147,6 +164,11 @@ it). The run is reproducible bit for bit and its results do not depend on the de
   == compiled CPU == compiled GPU == `auto`: the per-step lines (loss, saturation counts, clipping factor, clipped
   values) and all 79 state arrays (int16 masters, scales, momentum, normalizer r2 / c / t, gains).
 - one step at the full d192 shape (V 8192, 4 layers, F 40, 8 × 256): reference == GPU, all 147 arrays.
+- past the d192 shape: T 320 with V 9000 (tensor code and the kernels' simulation), the d768 width (D 768, head size 96,
+  F 80: C rows of 6400) in the simulation, compiled CPU and GPU at T 1024 / V 12000 and at d768 / F 80. (The norm
+  backward's and the rule's per-thread arrays covered D ≤ 512 and F² ≤ 4096 before: the d768 F 80 run
+  `runs/hybrid-int-d768-l12-120m` trained with GPU writes past them, so its norm gradients and cube updates are not the
+  spec's.)
 - `train` stopped at a checkpoint and resumed == not stopped: every checkpoint file byte for byte, the log lines.
 
 Reproducibility across versions: the first checkpoint of the d192 10M run (`step_00488`, 147 arrays) reproduced
