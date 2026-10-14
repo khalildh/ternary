@@ -33,9 +33,10 @@ Forward (per layer l; formats in brackets):
     xm    = satc(x + lin(o8, Wo) -> Q16)
     hm    = inorm(xm, g_mlp)
     p     = lin(hm, Wxy) -> Q16, clamped +-(2^24 - 1)                     (x | y projections)
-    codes: per half (x, y): c8 = absmax int8 of p, n = isqrt(sum p^2 + 4295) [Q16: sqrt(sum p^2 + 1e-6)],
-           unit ac = (max |p| << 32) // (127 n) [Q32]: the l2-normalized code is c8 ac / 2^32
-    xy16  = c8x (x) c8y  (int16, N x F^2), a_xy = rshr(ac_x ac_y, 24) [Q40]
+    codes: per half (x, y): c8 = absmax of p on the levels -CQ..CQ (CQ = 127: int8; cfg's 9th entry, default 127),
+           n = isqrt(sum p^2 + 4295) [Q16: sqrt(sum p^2 + 1e-6)],
+           unit ac = (max |p| << 32) // (CQ n) [Q32]: the l2-normalized code is c8 ac / 2^32
+    xy16  = c8x (x) c8y  (int16, |.| <= CQ^2, N x F^2), a_xy = rshr(ac_x ac_y, 24) [Q40]
     out   = sqrt(D) xy16 C8^T: acc (int64), a' = rshr(a_xy SQD, 14), SQD = isqrt(D << 28) [Q14 sqrt(D)],
             y = rshr(acc rshr(a' e_d, 34), 22)                            [Q16]
     x'    = satc(xm + y)
@@ -152,19 +153,27 @@ def isq(dh):
 # ------------------------------------------------------------------ the model
 
 class Cfg:
-    def __init__(self, V, D, NL, H, F, KVQ, B, T):
+    """[V, D, NL, H, F, KVQ, B, T] and optionally CQ (cfg.npy's 9th entry; absent = 127): the codes' levels, |c8| <= CQ.
+    CQ <= 45 keeps the pair code |c8x c8y| <= 2025 exact in half precision, so the GPU's cube products read it in one
+    pass instead of two int8 limbs (the integers are the same either way)."""
+
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
+        self.CQ = CQ
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and 1 <= KVQ <= 13 and T <= 1024 and D <= 512 and F <= 64
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
+        # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
+        assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(D)) >> 14) * E_MAX < 1 << 63
 
     @staticmethod
     def load(d):
         return Cfg(*[int(x) for x in np.load(os.path.join(d, "cfg.npy"))])
 
     def vec(self):
-        return np.array([self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T], dtype=I64)
+        v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T] + ([self.CQ] if self.CQ != 127 else [])
+        return np.array(v, dtype=I64)
 
 
 def mat_names(cfg):
@@ -352,7 +361,7 @@ def attend(q, k, v, cfg):
 
 
 def codes(p, cfg):
-    """(c8 (N, 2F) int8, ac (N, 2) Q32, n (N, 2) Q16) of the code projections p (N, 2F) Q16."""
+    """(c8 (N, 2F) int8, |c8| <= CQ, ac (N, 2) Q32, n (N, 2) Q16) of the code projections p (N, 2F) Q16."""
     F = cfg.F
     c8 = np.zeros(p.shape, I64)
     ac = np.zeros((p.shape[0], 2), I64)
@@ -360,11 +369,11 @@ def codes(p, cfg):
     for h in range(2):
         P = p[:, h * F:(h + 1) * F]
         m = np.abs(P).max(axis=-1)
-        Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
+        Rq = np.where(m > 0, (I64(cfg.CQ) << 32) // np.maximum(m, 1), 0)
         c8[:, h * F:(h + 1) * F] = np.sign(P) * ((np.abs(P) * Rq[:, None] + (I64(1) << 31)) >> 32)
         nn = R.isqrt((P * P).sum(axis=-1) + EPS_CODE)
         n[:, h] = nn
-        ac[:, h] = (m << 32) // (127 * nn)
+        ac[:, h] = (m << 32) // (cfg.CQ * nn)
     return c8, ac, n
 
 

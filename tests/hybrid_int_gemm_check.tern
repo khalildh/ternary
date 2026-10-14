@@ -36,13 +36,13 @@ let z64 = zeros("int64", [1])
 # one split: mode 0 raw sums
 let C = zeros("int32", [M * N])
 launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 1], A, BT, C, z32, z64, z64, z64, SAT, M, N, Kk, 0, 0, 0, cdiv(Kk, 8), 0, 0,
-       0, p64(Kk), p64(N), 0, N, 1, 0)
+       0, p64(Kk), p64(N), 0, N, 1, 0, 128)
 print("flush", cast(reshape(C, [M, N]), "int64") == ref)
 
 # three splits of 48 steps: the partials add up
 let C3 = zeros("int32", [3 * M * N])
 launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 3], A, BT, C3, z32, z64, z64, z64, SAT, M, N, Kk, 0, 0, 0, 48, 0, 0, 0,
-       p64(Kk), p64(N), 0, N, 1, M * N)
+       p64(Kk), p64(N), 0, N, 1, M * N, 128)
 let parts = cast(reshape(C3, [3, M * N]), "int64")
 print("split", reshape(parts[0] + parts[1] + parts[2], [M, N]) == ref)
 
@@ -57,5 +57,5 @@ let b2 = transpose(cast(reshape(B2, [N, 40]), "int64"))
 let ref2 = cols(a2, 0, 40) @ b2 + cols(a2, kp, kp + 40) @ b2
 let C2 = zeros("int32", [M * N])
 launch(K.immh, [cdiv(N, 64), cdiv(M, 64), 1], A2h, B2t, C2, z32, z64, z64, z64, SAT, M, N, 2 * kp, kp, 0, 0, 16, 0, 0,
-       0, 2 * kp, p64(N), 0, N, 1, 0)
+       0, 2 * kp, p64(N), 0, N, 1, 0, 128)
 print("limbs", cast(reshape(C2, [M, N]), "int64") == ref2)

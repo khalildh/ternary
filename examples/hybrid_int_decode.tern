@@ -52,7 +52,12 @@ fn load_params(c: HM.Cfg, dir) -> HM.Params {
     return HM.params(mats, gains)
 }
 
-fn with_bt(c: HM.Cfg, B, T) -> HM.Cfg { return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, B, T], "int64")) }
+fn with_bt(c: HM.Cfg, B, T) -> HM.Cfg {
+    let v = HM.cfg_vec(c)
+    v[6] = B
+    v[7] = T
+    return HM.cfg_of(v)
+}
 
 # a decoder of R rows and at most Tmax positions (RoPE beyond the trained window T is extrapolation)
 fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
@@ -156,7 +161,8 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
 }
 
-# from this many rows the cube runs as the trainer's (matrix-unit GEMM on the pair code's limbs), below as cube_dec
+# from this many rows the cube runs as the trainer's (matrix-unit GEMM on the pair code: one pass or limbs), below as
+# cube_dec
 let CUBE_GEMM_ROWS = 16
 
 fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
@@ -186,12 +192,12 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])
         launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.XM[l], P.gains[HM.gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, R, ld)
         HM.glin(X, G.AH[3 * l + 2], X.MA[l], HM.mi(l, 2), P.mats[HM.mi(l, 2)], X.PC[l], none, [16, HM.P_MAX, 0])
-        launch(K.codes, HM.cdiv(R, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], R, F, X.sqd)
+        launch(K.codes, HM.cdiv(R, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], R, F, X.sqd, c.CQ)
         let MC = P.mats[HM.mi(l, 3)]
         if R < CUBE_GEMM_ROWS {
             launch(K.cube_dec, HM.cdiv(R * D, 8), X.C8[l], MC.W, G.A2[l], MC.e, X.XM[l], X.X[l + 1], R, D, F, G.SAT)
         } else {
-            launch(K.pair, HM.cdiv(R * 32, 256), X.C8[l], G.XH[l], R, F, X.KP)
+            HM.gpair(X, l, R)
             HM.gcube(X, l, MC)
         }
     }

@@ -1,8 +1,9 @@
 # gpu kernels of the integer hybrid trainer (examples/hybrid_int_model.tern's GPU path; docs/LANGUAGE.md §32).
 # Every kernel computes the integers of the tensor code (and of tern/intref_hybrid.py) exactly: integer
 # arithmetic only (int64 wraps like the CPU's, but no bound of the spec lets it), sums of integers (order free),
-# and the 8 x 8 simdgroup matrix units only on int8 values whose partial sums stay below 2^24 (flushed into
-# integers every 1024 terms), so the interpreter's simulation and the GPU give the same bits.
+# and the 8 x 8 simdgroup matrix units only on values whose partial sums stay below 2^24 (int8 x int8 terms flushed
+# into integers every 1024 terms; the one-pass pair code's terms, |.| <= 45^2 127, every 64), so the interpreter's
+# simulation and the GPU give the same bits.
 #
 # Saturation counters (SAT, 3 x uint32 atomics, as examples/hybrid_int_model.tern SATS): [0] activation and
 # gain gradients, [1] forward clamps, [2] weight gradients.
@@ -164,7 +165,8 @@ gpu kernel norm_fwd(X: buf[int32], g: buf[int64], Q: buf[float16], A: buf[int64]
 
 # ---------------------------------------------------------------- the integer GEMM on the matrix units (halves)
 #
-#   acc(m, n) = sum_k A[m lda + k] B[kb ldb + n]   (int8 values held as halves: exact; |acc| <= 127^2 K < 2^31)
+#   acc(m, n) = sum_k A[m lda + k] B[kb ldb + n]   (int8 values held as halves: exact; |acc| <= 127^2 K < 2^31; the
+#   cube's one-pass pair code: |A| <= 2025, exact in half, |acc| <= 2025 127 K < 2^31 for K <= 8192 per split)
 #   kb = k, or k - kp for k >= kp (kp > 0: the pair code's lo limb rows read B again)
 #   mode 0: C = acc (int32, a K split's partial at + split csp); 1: C = clamp(rshr(acc rshr(RA[m] CE[n], s1), s2),
 #   +-lim) [+ R then clamp +-(2^31 - 1)], counted in SAT[1]; 2: C = satc(rshr(acc RA[m], 40 - RK[m])), SAT[0]
@@ -173,11 +175,12 @@ gpu kernel norm_fwd(X: buf[int32], g: buf[int64], Q: buf[float16], A: buf[int64]
 # 0: A has a multiple of 64 rows, B a multiple of 64 columns (ldb), and both are zero beyond K up to a multiple of 8.
 # 64 x 64 output tiles of 4 simdgroups (32 x 32 each: 4 x 4 blocks of 8 x 8), each simdgroup loading its blocks
 # straight from device memory (no threadgroup memory, no barriers); split z covers k in [z kc 8, (z + 1) kc 8); every
-# 128 steps of 8 (1024 terms of |.| <= 127^2: partial sums below 2^24) the float accumulators are added into int32.
+# fl steps of 8 the float accumulators are added into int32: fl = 128 for int8 x int8 (1024 terms of |.| <= 127^2:
+# partial sums below 2^24), fl = 8 for the one-pass pair code (64 terms of |.| <= 2025 127 < 2^18).
 gpu kernel immh(A: buf[float16], B: buf[float16], C: buf[int32], R: buf[int32], RA: buf[int64], CE: buf[int64],
                 RK: buf[int64], SAT: buf[atomic_uint32], M: uint32, N: uint32, K: uint32, kp: uint32, mode: uint32,
                 beta: uint32, kc: uint32, s1: int64, s2: int64, lim: int64, lda: uint32, ldb: uint32, coff: uint32,
-                scm: uint32, scn: uint32, csp: uint32) group 128 {
+                scm: uint32, scn: uint32, csp: uint32, fl: uint32) group 128 {
     let cs = mats("float32", 16)
     let am = mats("float16", 4)
     let bm = mats("float16", 4)
@@ -198,7 +201,7 @@ gpu kernel immh(A: buf[float16], B: buf[float16], C: buf[int32], R: buf[int32], 
         }
         k = k + 8
         run = run + 1
-        if run == 128 | k >= k1 {
+        if run == fl | k >= k1 {
             run = 0
             for b in uint32(0)..16 {
                 acc[2 * b] = acc[2 * b] + int32(mat_elem(cs[b], 0))
@@ -749,11 +752,11 @@ gpu kernel quant(O: buf[int32], Q: buf[float16], A: buf[int64], n: uint32, rows:
     }
 }
 
-# the codes of each row of PC (N x 2F, Q16), one thread per row: per half c8 = absmax int8 into C8, n = isqrt(sum
-# p^2 + 4295) into NC, the unit (max << 32) / (127 n) into AC; the pair code's unit rshr(ac_x ac_y, 24) into AXY
-# and the cube's row factor rshr(AXY sqd, 14) into A2
+# the codes of each row of PC (N x 2F, Q16), one thread per row: per half c8 = absmax on the levels -cq..cq (int8) into
+# C8, n = isqrt(sum p^2 + 4295) into NC, the unit (max << 32) / (cq n) into AC; the pair code's unit rshr(ac_x ac_y,
+# 24) into AXY and the cube's row factor rshr(AXY sqd, 14) into A2
 gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], AXY: buf[int64], A2: buf[int64],
-                 N: uint32, F: uint32, sqd: int64) group 64 {
+                 N: uint32, F: uint32, sqd: int64, cq: int64) group 64 {
     let n = global_id()
     if n >= N { return }
     let acs = local("int64", 2)
@@ -766,14 +769,14 @@ gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], 
             m = max(m, abs(p))
             ss = ss + p * p
         }
-        let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
+        let R = select(m != 0, udiv(bit_shl(cq, 32), m), 0)
         for j in uint32(0)..F {
             let p = int64(PC[o + uint64(j)])
             let a = bit_shr(abs(p) * R + bit_shl(int64(1), 31), 32)
             C8[o + uint64(j)] = int8(select(p < 0, 0 - a, a))
         }
         let nn = isqrt64(ss + 4295)
-        let ac = udiv(bit_shl(m, 32), 127 * nn)
+        let ac = udiv(bit_shl(m, 32), cq * nn)
         NC[uint64(2 * n + h)] = nn
         AC[uint64(2 * n + h)] = ac
         acs[h] = ac
@@ -799,6 +802,21 @@ gpu kernel pair(C8: buf[int8], XYL: buf[float16], N: uint32, F: uint32, KP: uint
             XYL[b + i * F + j] = float16(hi)
             XYL[b + KP + i * F + j] = float16(xy - 128 * hi)
         }
+        j = j + 32
+    }
+}
+
+# the pair code in one pass (codes of at most 45 levels: |c8x c8y| <= 2025, exact in half): XY[n ld + k] = c8x_i c8y_j
+# (k = i F + j; ld = p64(KP)), a simdgroup per row n as pair (the padding columns stay 0)
+gpu kernel pair1(C8: buf[int8], XY: buf[float16], N: uint32, F: uint32, ld: uint32) group 256 {
+    let n = floordiv(global_id(), 32)
+    if n >= N { return }
+    let o = n * 2 * F
+    let b = n * ld
+    let j = lane_id()
+    while j < F {
+        let y = int32(C8[o + F + j])
+        for i in uint32(0)..F { XY[b + i * F + j] = float16(int32(C8[o + i]) * y) }
         j = j + 32
     }
 }

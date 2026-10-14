@@ -44,7 +44,7 @@ def load_params(d, cfg=None):
 def train_logits(cfg, par, tok):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens)."""
     T = len(tok)
-    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
     tr = H.Trainer(c, par)
     tok = np.asarray(tok, I64)
     return tr.forward(tok, np.zeros(T, I64))["logits"]
