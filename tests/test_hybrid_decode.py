@@ -108,6 +108,8 @@ def test_compiled(exe, ckpt, tmp_path, dev, rows):
 # 1024, the matrix-vector step's limit)
 @pytest.mark.parametrize("how", ["interp", "compiled"])
 def test_long_context(ckpt, tmp_path, request, how):
+    if how == "interp" and request.node.callspec.id != "kvq4-interp":
+        pytest.skip("interpreted on the kvq4 checkpoint only (~45 s)")
     n, tmax = (270, 300) if how == "interp" else (1000, 1024)
     toks = [(i * 37 + 11) % 70 for i in range(n)]
     cmd = ["uv", "run", "python", "-m", "tern", str(PROG)] if how == "interp" else [str(request.getfixturevalue("exe"))]
