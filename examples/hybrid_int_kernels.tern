@@ -1831,6 +1831,15 @@ gpu kernel dn_lin(QW: buf[int32], A: buf[int64], W: buf[int32], e: buf[int64], Y
         if rb == 1 {
             let q0 = uint64(r0) * uint64(KW)
             let a0: int32 = 0
+            while w + 96 < KW {
+                let u0 = W[wo + uint64(w)]
+                let u1 = W[wo + uint64(w + 32)]
+                let u2 = W[wo + uint64(w + 64)]
+                let u3 = W[wo + uint64(w + 96)]
+                a0 = a0 + dotw(u0, QW[q0 + uint64(w)]) + dotw(u1, QW[q0 + uint64(w + 32)]) +
+                     dotw(u2, QW[q0 + uint64(w + 64)]) + dotw(u3, QW[q0 + uint64(w + 96)])
+                w = w + 128
+            }
             while w < KW {
                 a0 = a0 + dotw(W[wo + uint64(w)], QW[q0 + uint64(w)])
                 w = w + 32
@@ -1953,15 +1962,24 @@ gpu kernel dn_cube(PC: buf[int32], W: buf[int32], e: buf[int64], XM: buf[int32],
         let a2 = int64(0)
         let a3 = int64(0)
         if rb == 1 {
+            # four words in flight per lane
+            while w + 96 < KW {
+                let u0 = W[wo + uint64(w)]
+                let u1 = W[wo + uint64(w + 32)]
+                let u2 = W[wo + uint64(w + 64)]
+                let u3 = W[wo + uint64(w + 96)]
+                let i1 = floordiv(w + 32, J)
+                let i2 = floordiv(w + 64, J)
+                let i3 = floordiv(w + 96, J)
+                a0 = a0 + int64(XS[i] * dotw(u0, YS[w - i * J]) + XS[i1] * dotw(u1, YS[w + 32 - i1 * J])) +
+                     int64(XS[i2] * dotw(u2, YS[w + 64 - i2 * J]) + XS[i3] * dotw(u3, YS[w + 96 - i3 * J]))
+                w = w + 128
+                i = floordiv(w, J)
+            }
             while w < KW {
-                a0 = a0 + int64(XS[i] * dotw(W[wo + uint64(w)], YS[jw]))
+                a0 = a0 + int64(XS[i] * dotw(W[wo + uint64(w)], YS[w - i * J]))
                 w = w + 32
-                jw = jw + ra
-                i = i + qa
-                if jw >= J {
-                    jw = jw - J
-                    i = i + 1
-                }
+                i = floordiv(w, J)
             }
         } else {
             let x1 = min(uint32(1), nr - 1) * F
@@ -2169,4 +2187,153 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], KW: buf[int32], VW: buf[int
         O[uint64(n) * uint64(D) + uint64(h * DH + t)] = int32(clamp(y, -2147483647, 2147483647))
     }
     add_cnt(SAT, 1, ns)
+}
+
+# The sampler (examples/hybrid_int_decode.tern sample) of row g = group_id() of the logits LOG (R x V, Q16), one
+# threadgroup per row. tq <= 0: the first maximum. Else the k largest (ties in index order; k <= 1024): a radix select
+# of the k-th value tau (the order-preserving uint32(l) xor 2^31 a byte at a time, high first), then the elements > tau
+# and the first ones (index order) = tau, placed by scans of per-thread counts; their weights w = rshr(iexp(floor(((l -
+# l_max) << 16) / tq)), 10), S = sum w, u = ((lowbias32(g + key) >> 8) S) >> 24 (rand32's element g, key =
+# prng_key(seed, ctr)); the token is the candidate whose running sum in (value desc, index) order passes u: prefix <= u
+# < prefix + w, the prefix over every pair of candidates. Into TOK[g] (the next step's input) and OUT[slot R + g].
+gpu kernel dn_sample(LOG: buf[int32], TOK: buf[int64], OUT: buf[int64], V: uint32, tq: int64, k: uint32, key: uint32,
+                     R: uint32, slot: uint32) group 256 {
+    let hist = shared("atomic_int32", 256)
+    let cnt = shared("int64", 256)
+    let base = shared("int64", 256)
+    let sel = shared("int64", 2)
+    let CL = shared("int64", 1024)
+    let CI = shared("int64", 1024)
+    let CW = shared("int64", 1024)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let g = group_id()
+    let t = local_index()
+    let o = uint64(g) * uint64(V)
+    let chunk = floordiv(V + 255, 256)
+    let lo = min(t * chunk, V)
+    let hi = min(lo + chunk, V)
+    let mx = int64(-4611686018427387904)
+    for i in lo..hi { mx = max(mx, int64(LOG[o + uint64(i)])) }
+    mx = red_max(mx, r1)
+    if tq <= 0 {
+        let first = int64(V)
+        for i in lo..hi {
+            if int64(LOG[o + uint64(i)]) == mx & first == int64(V) { first = int64(i) }
+        }
+        first = 0 - red_max(0 - first, r2)
+        if t == 0 {
+            TOK[g] = first
+            OUT[uint64(slot) * uint64(R) + uint64(g)] = first
+        }
+        return
+    }
+    # tau, the k-th largest; need: its rank among the elements = tau
+    let need = int64(k)
+    let pref: uint32 = 0
+    let mask: uint32 = 0
+    for pass in uint32(0)..4 {
+        let sh = 24 - 8 * pass
+        atomic_store(hist, t, 0)
+        barrier()
+        for i in lo..hi {
+            let u = bit_xor(uint32(LOG[o + uint64(i)]), uint32(2147483648))
+            if bit_and(u, mask) == pref { atomic_add(hist, bit_and(bit_shr(u, sh), 255), 1) }
+        }
+        barrier()
+        if t == 0 {
+            let acc = int64(0)
+            let b: uint32 = 255
+            let c = int64(atomic_load(hist, b))
+            while acc + c < need {
+                acc = acc + c
+                b = b - 1
+                c = int64(atomic_load(hist, b))
+            }
+            sel[0] = int64(b)
+            sel[1] = acc
+        }
+        barrier()
+        need = need - sel[1]
+        pref = bit_or(pref, bit_shl(uint32(sel[0]), sh))
+        mask = bit_or(mask, bit_shl(uint32(255), sh))
+        barrier()
+    }
+    let tau = int64(int32(bit_xor(pref, uint32(2147483648))))
+    # the elements = tau before this thread's chunk (a scan), then the candidates before it (another)
+    let eq = int64(0)
+    for i in lo..hi {
+        if int64(LOG[o + uint64(i)]) == tau { eq = eq + 1 }
+    }
+    cnt[t] = eq
+    barrier()
+    if t == 0 {
+        let a = int64(0)
+        for q in uint32(0)..256 {
+            base[q] = a
+            a = a + cnt[q]
+        }
+    }
+    barrier()
+    let eb = base[t]
+    let er = eb
+    let cc = int64(0)
+    for i in lo..hi {
+        let l = int64(LOG[o + uint64(i)])
+        if l > tau { cc = cc + 1 }
+        if l == tau {
+            if er < need { cc = cc + 1 }
+            er = er + 1
+        }
+    }
+    cnt[t] = cc
+    barrier()
+    if t == 0 {
+        let a = int64(0)
+        for q in uint32(0)..256 {
+            base[q] = a
+            a = a + cnt[q]
+        }
+    }
+    barrier()
+    let cp = base[t]
+    er = eb
+    for i in lo..hi {
+        let l = int64(LOG[o + uint64(i)])
+        let take = l > tau
+        if l == tau {
+            take = er < need
+            er = er + 1
+        }
+        if take {
+            CL[cp] = l
+            CI[cp] = int64(i)
+            CW[cp] = rshr(iexp(floordiv(bit_shl(l - mx, 16), tq)), 10)
+            cp = cp + 1
+        }
+    }
+    barrier()
+    let ws = int64(0)
+    let c = t
+    while c < k {
+        ws = ws + CW[c]
+        c = c + 256
+    }
+    let S = red_sum(ws, r3)
+    let u = bit_shr(int64(bit_shr(lowbias32(g + key), 8)) * S, 24)
+    c = t
+    while c < k {
+        let lc = CL[c]
+        let ic = CI[c]
+        let pre = int64(0)
+        for q in uint32(0)..k {
+            if CL[q] > lc | (CL[q] == lc & CI[q] < ic) { pre = pre + CW[q] }
+        }
+        if pre <= u & u < pre + CW[c] {
+            TOK[g] = ic
+            OUT[uint64(slot) * uint64(R) + uint64(g)] = ic
+        }
+        c = c + 256
+    }
 }

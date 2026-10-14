@@ -42,6 +42,11 @@ fn ids_of(s: str) -> list[int] {
     return out
 }
 fn ms(t0) { return (clock_ns() - t0) / 1000000 }
+fn ints_of(t: tensor[int64, 1]) -> list[int] {
+    let out = []
+    for r in 0..len(t) { push(out, t[r]) }
+    return out
+}
 
 if len(argv) < 1 {
     print("usage: hybrid_int_gen RUN/step_NNNNN [text=...|ids=...] [n=64] [temp=0.8] [topk=40] [seed=1] [rows=1]")
@@ -103,8 +108,9 @@ let stream = opt("stream", "0") == "1"
 let stop = ids_of(opt("stop", "0"))
 
 let t0 = clock_ns()
-let lg = zeros("int32", [R, c.V])
-for t in 0..L { lg = Dec.step(D, row_ids(prompt[t])) }
+let feed = []
+for t in 0..L { push(feed, row_ids(prompt[t])) }
+let lg = Dec.feed(D, feed)
 let prefill_ms = ms(t0)
 if stream { print(format("prefill {} {}", L, prefill_ms)) }
 
@@ -115,10 +121,29 @@ for r in 0..R { push(done, false) }
 let made = 0
 let why = "max"
 let t1 = clock_ns()
+# the GPU samples (examples/hybrid_int_decode.tern steps_sampled): up to CHUNK steps per GPU batch, the tokens read
+# back after it; else the CPU samples after every step. The same tokens.
+let on_gpu = Dec.gpu_samples(D, temp, top_k)
+let queue = []
 while made < n {
     let pos = Dec.position(D)
     let nxt = []
-    for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
+    if on_gpu {
+        if len(queue) == 0 {
+            if made == 0 {
+                push(queue, ints_of(Dec.gpu_sample(D, temp, top_k, seed)))
+            } else {
+                let ch = min(Dec.CHUNK, min(n - made, TMAX - pos))
+                let tk = Dec.steps_sampled(D, ch, temp, top_k, seed)
+                for s in 0..ch { push(queue, ints_of(tk[s])) }
+            }
+        }
+        nxt = queue[0]
+        queue = slice(queue, 1, len(queue))
+        pos = Dec.position(D) - len(queue)
+    } else {
+        for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
+    }
     made = made + 1
     let all_done = true
     for r in 0..R {
@@ -139,7 +164,7 @@ while made < n {
         why = "length"
         break
     }
-    lg = Dec.step(D, tensor(nxt, "int64"))
+    if -on_gpu { lg = Dec.step(D, tensor(nxt, "int64")) }
 }
 let gen_ns = clock_ns() - t1
 if stream {

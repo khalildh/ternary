@@ -28,6 +28,7 @@ type Dec = {
     KW: list[tensor[int32, 3]], VW: list[tensor[int32, 3]],    # (mv) the levels as words of 4 (Tmax, R, D / 4)
     PW: list[tensor[int32, 2]],                                # (mv) the matrices as words of 4 int8 (dn_pack)
     QW: tensor[int32, 2], QA: tensor[int64, 1],                # (mv) int8 activations as words (R, D / 4), units
+    TOK: tensor[int64, 1], OUT: tensor[int64, 2],              # (mv) the GPU sampler's tokens: next input, (CHUNK, R)
     none: tensor[int32, 2]
 }
 
@@ -103,10 +104,14 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
     }
     return Dec { c: c, P: P, X: X, R: R, Tmax: Tmax, gpu: gpu, KC: KC, VC: VC, KS: KS, VS: VS, rc: rt.rc, rs: rt.rs,
                  tabs: tabs, pos: [0], mv: mv, KW: KW, VW: VW, PW: PW,
-                 QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]), none: zeros("int32", [1, 1]) }
+                 QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]),
+                 TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]) }
 }
 
 fn reset(d: Dec) { d.pos[0] = 0 }
+
+# the most steps of one GPU batch of sampled steps (steps_sampled)
+let CHUNK = 16
 fn position(d: Dec) -> int { return d.pos[0] }
 
 # the cache's bytes per token (all layers, one row): as stored (int8 levels, int32 scales), and with the levels
@@ -286,6 +291,50 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
     launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, R, ld)
     HM.glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HM.HI32, 0])
     gpu_batch_end()
+}
+
+# Feed the R x n ids toks[t] (n steps), on the GPU in one batch (mv; else step by step); the logits of the last
+fn feed(d: Dec, toks: list[tensor[int64, 1]]) -> tensor[int32, 2] {
+    if d.mv { gpu_batch_begin() }
+    for t in toks { let lg = step(d, t) }
+    if d.mv { gpu_batch_end() }
+    return d.X.LOG
+}
+
+# k of the sampler: top_k, or V for 0 (all) and beyond
+fn eff_k(V, top_k) -> int {
+    if top_k > 0 & top_k < V { return top_k }
+    return V
+}
+
+# whether the GPU samples (gpu_sample, steps_sampled): the matrix-vector path, greedy or top-k <= 1024
+fn gpu_samples(d: Dec, temp, top_k) -> logic { return d.mv & (temp <= 0 | eff_k(d.c.V, top_k) <= 1024) }
+
+fn sample_launch(d: Dec, slot, temp, top_k, seed) {
+    launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
+           HM.prng_key(seed, d.pos[0]), d.R, slot)
+}
+
+# sample (below) on the GPU: the tokens (R) drawn from the current logits (ctr = the position), kept on the GPU as
+# the next input
+fn gpu_sample(d: Dec, temp, top_k, seed) -> tensor[int64, 1] {
+    gpu_batch_begin()
+    sample_launch(d, 0, temp, top_k, seed)
+    gpu_batch_end()
+    return contiguous(d.OUT[0])
+}
+
+# n steps in one GPU batch (n <= CHUNK), each feeding the last sampled tokens and sampling the next on the GPU: the
+# n x R tokens drawn (as gpu_sample after each step)
+fn steps_sampled(d: Dec, n, temp, top_k, seed) -> tensor[int64, 2] {
+    if n > CHUNK { panic(format("hybrid_int_decode: at most {} sampled steps per batch", CHUNK)) }
+    gpu_batch_begin()
+    for s in 0..n {
+        let lg = step(d, d.TOK)
+        sample_launch(d, s, temp, top_k, seed)
+    }
+    gpu_batch_end()
+    return contiguous(d.OUT[0..n])
 }
 
 # The training forward's logits (Q16, (T, V)) of one window of T tokens (HM.logits with B = 1), on the CPU or GPU

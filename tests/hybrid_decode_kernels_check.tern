@@ -1,0 +1,94 @@
+# The decoder's GPU kernels (examples/hybrid_int_kernels.tern dn_*) on shapes the decoding tests' small models don't
+# reach, against the tensor code: dn_norm / dn_quant + dn_lin with long rows (the unrolled loop of 4 words, 1 row and
+# 4-row groups with a partial last one), dn_cube with a large F, and the sampler dn_sample against
+# examples/hybrid_int_decode.tern sample on logits full of ties. Run by tests/test_hybrid_decode.py (TERN_PATH=examples),
+# in the interpreter's simulation and compiled.
+import hybrid_int_kernels as K
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+fn tmod(x: tensor[int64, 2], m) -> tensor[int64, 2] { return x - floordiv(x, m) * m }
+fn rnd(r, c, m, seed) -> tensor[int64, 2] { return tmod(reshape(rand32([r * c], seed, 1), [r, c]), m) }
+
+let SAT = zeros("int32", [3])
+let none = zeros("int32", [1, 1])
+
+# matrix-vector products: norm (gains) or quant of rows of n, then out = lin(...) [+ res]
+fn lin_check(R, n, N, seed) -> logic {
+    let x = cast(rnd(R, n, 2000001, seed) - 1000000, "int32")
+    let g = rnd(1, n, 131072, seed + 1)
+    let M = HM.mat_of(cast(rnd(N, n, 65025, seed + 2) - 32512, "int16"), reshape(rnd(1, N, 1000000, seed + 3) + 3000000, [N]), 0)
+    let res = cast(rnd(R, N, 2000001, seed + 4) - 1000000, "int32")
+    let kw = HM.cdiv(n, 4)
+    let PW = zeros("int32", [N, kw])
+    launch(K.dn_pack, HM.cdiv(N * kw, 256), M.W, PW, N, n, n, kw)
+    let QW = zeros("int32", [R, kw])
+    let QA = zeros("int64", [R])
+    let rb = 4
+    if R == 1 { rb = 1 }
+    let ok = true
+    for mode in 0..2 {
+        let q8 = zeros("int8", [R, n])
+        let a = zeros("int64", [R])
+        if mode == 0 {
+            HM.inorm(x, reshape(g, [n]), q8, a)
+            launch(K.dn_norm, R, x, g, QW, QA, n, kw)
+        } else {
+            HM.quant(cast(x, "int64"), q8, a)
+            launch(K.dn_quant, R, x, QW, QA, n, kw)
+        }
+        let ref = zeros("int32", [R, N])
+        HM.lin(q8, a, M, ref, 16, HM.HI32, res, mode == 1)
+        let out = zeros("int32", [R, N])
+        launch(K.dn_lin, [HM.cdiv(N, 8), HM.cdiv(R, rb)], QW, QA, PW, M.e, out, res, SAT, R, N, kw, 16, HM.HI32, mode, rb)
+        ok = ok & out == ref & QA == a
+    }
+    return ok
+}
+
+# the cube: codes of PC (R x 2F), then X = XM + cube
+fn cube_check(R, D, F, seed) -> logic {
+    let X = HM.ctx(HM.cfg_of(tensor([10, D, 1, 1, F, 1, R, 1], "int64")), false)
+    assign(X.PC[0], cast(rnd(R, 2 * F, 2000001, seed) - 1000000, "int32"))
+    assign(X.XM[0], cast(rnd(R, D, 2000001, seed + 1) - 1000000, "int32"))
+    let M = HM.mat_of(cast(rnd(D, F * F, 65025, seed + 2) - 32512, "int16"), reshape(rnd(1, D, 1000000, seed + 3) + 3000000, [D]), 0)
+    HM.codes(X, 0)
+    HM.cube(X, 0, M)
+    let J = HM.cdiv(F, 4)
+    let PW = zeros("int32", [D, F * J])
+    launch(K.dn_pack, HM.cdiv(D * F * J, 256), M.W, PW, D, F * F, F, F * J)
+    let out = zeros("int32", [R, D])
+    let rb = 4
+    if R == 1 { rb = 1 }
+    launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb)], X.PC[0], PW, M.e, X.XM[0], out, SAT, R, D, F, J, rb, X.sqd)
+    return out == X.X[1]
+}
+
+print("lin", lin_check(1, 1000, 20, 1), lin_check(5, 1001, 13, 2), lin_check(3, 36, 9, 3))
+print("cube", cube_check(1, 9, 40, 4), cube_check(6, 10, 37, 5))
+
+# the sampler: rows of 300 logits with many ties (7 values; all equal; distinct), several k and temperatures
+let V = 300
+let R = 4
+let lg = zeros("int64", [R, V])
+assign(lg[0], reshape((rnd(1, V, 7, 6) - 3) * 70000, [V]))
+assign(lg[1], reshape(rnd(1, V, 1, 7) + 5, [V]))
+assign(lg[2], reshape(rnd(1, V, 4000001, 8) - 2000000, [V]))
+assign(lg[3], reshape((rnd(1, V, 3, 9) - 1) * 9000 - 1000000, [V]))
+let LOG = cast(lg, "int32")
+let TOK = zeros("int64", [R])
+let OUT = zeros("int64", [2, R])
+let same = true
+let n = 0
+for temp in [0, 3000, 52429, 262144] {
+    for k in [1, 5, 40, 299, 300] {
+        let ctr = 17 + k
+        launch(K.dn_sample, R, LOG, TOK, OUT, V, temp, k, HM.prng_key(9, ctr), R, 1)
+        for r in 0..R {
+            let want = Dec.sample(LOG[r], temp, k, 9, ctr, r)
+            same = same & OUT[1][r] == want & TOK[r] == want
+            n = n + 1
+        }
+    }
+}
+print("sample", n, same)

@@ -88,15 +88,50 @@ def check(cmd, ckpt, tmp_path, dev, tag, rows=1):
         assert np.array_equal(np.load(f"{pre}_{k}.npy"), ref), (tag, k)
 
 
-@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("cpu", 3), ("gpu", 1), ("gpu", 3)])
+# GPU below 16 rows: the matrix-vector step (dn_* kernels; 1 row, or groups of 4 rows: 6 = 4 + 2)
+@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("cpu", 3), ("gpu", 1), ("gpu", 3), ("gpu", 6)])
 def test_interpreter(ckpt, tmp_path, dev, rows):
     check(["uv", "run", "python", "-m", "tern", str(PROG)], ckpt, tmp_path, dev, f"interp_{dev}", rows)
 
 
-# 17 rows: the GPU's cube as the trainer's matrix-unit GEMM (below 16 rows: cube_dec)
-@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 17)])
+# 17 rows: the trainer's kernels (matrix-unit GEMMs); below 16 the matrix-vector step
+@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 5), ("gpu", 9), ("gpu", 17)])
 def test_compiled(exe, ckpt, tmp_path, dev, rows):
     check([str(exe)], ckpt, tmp_path, dev, f"comp_{dev}", rows)
+
+
+LONG = [(i * 37 + 11) % 70 for i in range(270)]
+
+
+# a prompt past 256 positions (tmax 300: RoPE beyond the window T): the GPU attention's threads take several cached
+# positions each; the decoder's logits == the training forward's on the window of 270
+@pytest.mark.parametrize("how", ["interp", "compiled"])
+def test_long_context(ckpt, tmp_path, request, how):
+    cmd = ["uv", "run", "python", "-m", "tern", str(PROG)] if how == "interp" else [str(request.getfixturevalue("exe"))]
+    pre = tmp_path / "long"
+    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, LONG)), "tmax=300", f"check={pre}", "rows=1"],
+              env={"TERN_DEVICE": "gpu"})
+    assert "decoder == training forward: true" in out, out
+    cfg, par = HD.load_params(str(ckpt))
+    assert np.array_equal(np.load(f"{pre}_dec.npy"), HD.train_logits(cfg, par, LONG))
+
+
+KCHECK = ROOT / "tests" / "hybrid_decode_kernels_check.tern"
+KCHECK_OUT = "lin true true true\ncube true true\nsample 80 true\n"
+KENV = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+
+
+# the decoder's kernels on shapes the small models don't reach (long rows, a large F), the GPU sampler on ties
+def test_decode_kernels_simulated():
+    assert run(["uv", "run", "python", "-m", "tern", str(KCHECK)], KENV) == KCHECK_OUT
+
+
+def test_decode_kernels_compiled(tmp_path):
+    if not on_metal:
+        pytest.skip("needs clang and Metal on Apple Silicon")
+    exe = tmp_path / "kcheck"
+    run(["uv", "run", "python", "-m", "tern.compiler", str(KCHECK), "-o", str(exe)], KENV)
+    assert run([str(exe)], KENV) == KCHECK_OUT
 
 
 def ref_tokens(ckpt, n, temp, top_k, seed, rows):
@@ -118,10 +153,12 @@ def test_sampler(ckpt, exe):
     assert len(set(ref[0])) > 3 and ref[0] != ref[1]
     greedy = ref_tokens(ckpt, 12, 0, 0, 0, 1)
     assert greedy[0] == ref_tokens(ckpt, 12, 0, 7, 99, 1)[0]
-    for dev in ("cpu", "gpu"):
+    for dev in ("cpu", "gpu"):             # gpu: the sampler on the GPU (dn_sample), several steps per batch
         assert streamed([str(exe)], ckpt, dev, 12, "4.0", 5, 11, 3) == ref[0], dev
         assert streamed([str(exe)], ckpt, dev, 12, "0", 0, 0, 1) == greedy[0], dev
-    assert streamed(["uv", "run", "python", "-m", "tern", str(PROG)], ckpt, "cpu", 12, "4.0", 5, 11, 3) == ref[0]
+    interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
+    assert streamed(interp, ckpt, "cpu", 12, "4.0", 5, 11, 3) == ref[0]
+    assert streamed(interp, ckpt, "gpu", 12, "4.0", 5, 11, 3) == ref[0]
 
 
 def test_chat_backends(ckpt, exe):
