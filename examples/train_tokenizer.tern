@@ -1,7 +1,8 @@
 # Train a byte-level BPE tokenizer on a text file of <|endoftext|>-separated documents, in tern
 # (examples/bpe_train.tern; the tokenizer.json HF tokenizers' BpeTrainer writes for the same text).
 #   uv run python -m tern.compiler examples/train_tokenizer.tern --run -- \
-#       text.txt out/tokenizer.json [vocab_size [workers [max_bytes]]]
+#       text.txt out/tokenizer.json [vocab_size [workers [max_bytes [specials]]]]
+# specials: comma-separated special tokens after <|endoftext|> (ids 1, 2, ...), e.g. <|user|>,<|end|>
 # phase0/web_data.py runs it (--encoder tern) on the first --tokenizer-bytes of the corpus.
 
 import bpe_train
@@ -16,8 +17,12 @@ let out = arg(1, "build/tokenizer.json")
 let vocab_size = parse_int(arg(2, "8192"))
 let workers = parse_int(arg(3, "8"))
 let max_bytes = parse_int(arg(4, "0"))
+let specials = []
+for sp in split(arg(5, ""), ",") {
+    if len(sp) > 0 { push(specials, sp) }
+}
 
 let t0 = clock_ns()
-let (nv, nm, nw, nb) = bpe_train.train_file(txt, out, vocab_size, workers, max_bytes)
+let (nv, nm, nw, nb) = bpe_train.train_file_specials(txt, out, vocab_size, workers, max_bytes, specials)
 let ms = max(1, (clock_ns() - t0) / 1000000)
 print(format("{}: {} tokens, {} merges from {} distinct words in {} bytes, {} ms", out, nv, nm, nw, nb, ms))
