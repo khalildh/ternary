@@ -92,20 +92,31 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_rule(p, g.st)
     }
 }
-fn load_state(c: HM.Cfg, dir, seed) -> HM.Params {
+fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# the parameters of a state directory; with opt = false only the parameters (int16 masters, row scales, gains),
+# with a fresh optimizer: momentum 0 and new rule states (normalizers, step counts), as a new run's
+fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0)
-        assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
-        push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
+        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
+                          HM.rseed(seed, mat_k(c, i)))
+        if opt {
+            assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
+            m = HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i))))
+        }
+        push(mats, m)
     }
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
-        let g = HM.gain_of(load_tensor(p + ".npy", "int64", 1), 0)
-        assign(g.M, load_tensor(p + ".m.npy", "int16", 2))
-        push(gains, HM.gain_with(g, load_rule(p, HM.rseed(seed, gain_k(c, i)))))
+        let g = HM.gain_of(load_tensor(p + ".npy", "int64", 1), HM.rseed(seed, gain_k(c, i)))
+        if opt {
+            assign(g.M, load_tensor(p + ".m.npy", "int16", 2))
+            g = HM.gain_with(g, load_rule(p, HM.rseed(seed, gain_k(c, i))))
+        }
+        push(gains, g)
     }
     return HM.params(mats, gains)
 }
@@ -130,6 +141,7 @@ fn remove_state(c: HM.Cfg, dir) {
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     remove(dir + "/recent.npy")
+    remove(dir + "/recent_n.npy")
     remove(dir + "/state.npy")
     rmdir(dir)
 }
@@ -194,6 +206,45 @@ fn cfg_path(dir) {
     return substr(dir, 0, i) + "/cfg.npy"
 }
 
+# ---------------------------------------------------------------- loss masks (SFT)
+
+# A data dir may hold DIR/train.mask.bin / DIR/valid.mask.bin next to train.bin / valid.bin: one byte per token,
+# mask[j] = 1 when token j is a trained target (the loss of predicting it from the tokens before it counts), 0 when
+# not (phase0/sft_data.py). A masked target enters the model as -1: loss 0, dlogits 0 (HM.xent, the xent kernel).
+# Without the files every target counts, as before.
+fn mask_of(path) {
+    let m = substr(path, 0, len(path) - 4) + ".mask.bin"
+    if -file_exists(m) { return "" }
+    if file_size(m) != u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
+    return m
+}
+fn if_str(c: logic, a: str, b: str) -> str {
+    if c { return a }
+    return b
+}
+
+# the B windows of T + 1 tokens at st[b] of path into tok (inputs) and tgt (targets, -1 where mpath's mask is 0):
+# the number of targets that count
+fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
+    let n = 0
+    for b in 0..B {
+        let w = load_u16(path, st[b], T + 1)
+        for i in 0..T {
+            tok[b * T + i] = w[i]
+            tgt[b * T + i] = w[i + 1]
+        }
+        if mpath != "" {
+            let m = read_bytes_at(mpath, st[b], T + 1)
+            for i in 0..T {
+                if m[i + 1] == 0 { tgt[b * T + i] = -1 } else { n = n + 1 }
+            }
+        } else {
+            n = n + T
+        }
+    }
+    return n
+}
+
 # ---------------------------------------------------------------- training with checkpoints
 
 # Train into RUN (runs/NAME): RUN/step_NNNNN/ (the integer parameters and rule states, every 10% and at the end,
@@ -205,8 +256,10 @@ fn cfg_path(dir) {
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
-# from=STATE (fine-tune: start from a checkpoint's integer state, e.g. RUN/step_04883, with its cfg and rule states;
-# the lr schedule restarts over tokens=)
+# from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the shape options
+# and kvq= / codeq= are ignored) and a fresh optimizer: momentum 0, new rule states; from_opt=1 keeps the checkpoint's
+# momentum and rule states; the lr schedule (cos or wsd) restarts over tokens=). A data dir with train.mask.bin /
+# valid.mask.bin (SFT, phase0/sft_data.py) trains and evaluates only the unmasked targets (loss masks, above).
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 #
 # Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
@@ -314,6 +367,7 @@ fn train(run) {
     let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
     let train_ns = 0
     let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
+    let recent_n: list[int] = []                    # their target counts (N; with a mask the unmasked targets)
     let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
     let src = ""                                    # the state to start from (resumed or branched)
     if have {
@@ -328,6 +382,11 @@ fn train(run) {
         rng = st[1]
         train_ns = st[2]
         for v in to_ints(load_tensor(src + "/recent.npy", "int64", 1)) { push(recent, v) }
+        if file_exists(src + "/recent_n.npy") {
+            for v in to_ints(load_tensor(src + "/recent_n.npy", "int64", 1)) { push(recent_n, v) }
+        } else {
+            for _ in recent { push(recent_n, c.B * c.T) }
+        }
     } else if src != "" {
         step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
         if step0 < 0 { panic("branch=: RUN/step_NNNNN or RUN/resume_NNNNN") }
@@ -368,6 +427,8 @@ fn train(run) {
     let stop = parse_int(opt("stop", "0"))
     let train_path = data + "/train.bin"
     let valid_path = data + "/valid.bin"
+    let train_mask = mask_of(train_path)            # SFT: DIR/train.mask.bin, DIR/valid.mask.bin ("" without)
+    let valid_mask = mask_of(valid_path)
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
@@ -381,7 +442,9 @@ fn train(run) {
         if -have { write_file(run + "/log.txt", "") }
     } else {
         if opt("from", "") != "" {
-            P = load_state(c, opt("from", ""), seed)
+            P = load_params(c, opt("from", ""), seed, opt("from_opt", "0") == "1")
+            print(format("fine-tuning {} (cfg {}), {}", opt("from", ""), to_ints(HM.cfg_vec(c)),
+                         if_str(opt("from_opt", "0") == "1", "its optimizer state", "a fresh optimizer")))
         } else if opt("init", "") != "" {
             P = HM.from_float(c, load_tensor(opt("init", "") + "/params.npy", "float32", 1), seed)
         } else {
@@ -393,6 +456,10 @@ fn train(run) {
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, checkpoints every {} steps, {}",
                  steps, N, warm, lr, sname, every, env("TERN_DEVICE")))
+    if train_mask != "" | valid_mask != "" {
+        print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
+                     if_str(valid_mask != "", valid_mask, "none")))
+    }
 
     # batches: the next batch is read while the GPU runs the current one, into ints (TI, GI, reused) and then new
     # tensors in BT[k], BG[k] (k: 0, 1 training, 2, 3 evaluation; the current batch's tensors stay untouched; writing
@@ -401,20 +468,15 @@ fn train(run) {
     let GI = ints_zeros(N)
     let BT = [zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0])]
     let BG = [zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0])]
+    let BN = [N, N, N, N]                           # the batches' target counts (masked: the unmasked ones)
     let n_starts = u16_len(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
         return rng - n_starts * fdiv(rng, n_starts)
     }
-    fn fill(path, st: list[int], k) {
-        for b in 0..c.B {
-            let w = load_u16(path, st[b], c.T + 1)
-            for i in 0..c.T {
-                TI[b * c.T + i] = w[i]
-                GI[b * c.T + i] = w[i + 1]
-            }
-        }
+    fn fill(path, mpath, st: list[int], k) {
+        BN[k] = fill_window(path, mpath, st, c.B, c.T, TI, GI)
         BT[k] = tensor_of(TI)
         BG[k] = tensor_of(GI)
     }
@@ -424,28 +486,30 @@ fn train(run) {
         for b in 0..c.B {
             if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
         }
-        fill(train_path, st, k)
+        fill(train_path, train_mask, st, k)
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
     # the integer per-token losses, Q16 -> nats for the log)
     fn fill_valid(b, k) {
         let st = []
         for i in 0..c.B { push(st, b * N + i * c.T) }
-        fill(valid_path, st, k)
+        fill(valid_path, valid_mask, st, k)
     }
     fn evaluate() -> float {
         let nb = max(1, fdiv(eval_tokens, N))
         let tot = 0
+        let cnt = 0
         fill_valid(0, 2)
         for b in 0..nb {
             let k = 2 + b - 2 * fdiv(b, 2)
+            cnt = cnt + BN[k]
             gpu_batch_begin()
             HM.forward(X, P, BT[k], BG[k])
             if b + 1 < nb { fill_valid(b + 1, 5 - k) }
             gpu_batch_end()
             tot = tot + loss_sum(X)
         }
-        return float(tot) / 65536.0 / float(nb * N)
+        return float(tot) / 65536.0 / float(max(1, cnt))          # (the mean over the unmasked targets)
     }
     # the resume state of step s in RUN/resume_NNNNN/, then RUN/resume.npy = [s] (written as .tmp and renamed:
     # a stop at any point leaves a complete state), then the previous resume dir removed
@@ -453,6 +517,7 @@ fn train(run) {
         let r = run + "/resume_" + pad5(s)
         save_state(c, X, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
+        save_tensor(r + "/recent_n.npy", ints_tensor(recent_n))
         save_tensor(r + "/state.npy", tensor([s, rs, train_ns], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
@@ -469,23 +534,32 @@ fn train(run) {
         let f = 0
         if len(sc) > 0 { f = wsd_factor(sc, s - 1) } else { f = HM.sched(s - 1, steps, warm) }
         let lrs = fdiv(lr * f, 65536)
+        let n_cur = BN[cur]
         step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs)
         let rs = rng                                # the data PRNG after this step (for its resume state)
         if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
         let r = step_end(X, P, lrs)
         train_ns = train_ns + clock_ns() - t0
         push(recent, r[0])
+        push(recent_n, n_cur)
         if s % 10 == 0 | s == steps {
             let k = min(10, len(recent))
             let m = 0
-            for i in len(recent) - k..len(recent) { m = m + recent[i] }
-            let lm = float(m) / 65536.0 / float(k * N)
+            let cnt = 0
+            for i in len(recent) - k..len(recent) {
+                m = m + recent[i]
+                cnt = cnt + recent_n[i]
+            }
+            let lm = float(m) / 65536.0 / float(max(1, cnt))     # (the mean over the trained targets)
             let secs = float(train_ns) / 1000000000.0
             let sat = HM.sat_counts(X)
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
                          int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
-            if s % 10 == 0 { recent = [] }               # (kept at a session end: an extended run logs the same)
+            if s % 10 == 0 {
+                recent = []
+                recent_n = []
+            }               # (kept at a session end: an extended run logs the same)
         }
         if s % every == 0 | s == steps | s == stop {
             let v = evaluate()
@@ -513,25 +587,28 @@ if mode == "eval" {
     let P = load_state(c, dir, 0)
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
+    let mpath = mask_of(path)
     let N = c.B * c.T
     let nb = max(1, fdiv(parse_int(opt("eval_tokens", "65536")), N))
     let tot = 0
+    let cnt = 0
+    let tok = ints_zeros(N)
+    let tgt = ints_zeros(N)
     for b in 0..nb {
-        let tok = ints_zeros(N)
-        let tgt = ints_zeros(N)
-        for r in 0..c.B {
-            let w = load_u16(path, b * N + r * c.T, c.T + 1)
-            for i in 0..c.T {
-                tok[r * c.T + i] = w[i]
-                tgt[r * c.T + i] = w[i + 1]
-            }
-        }
+        let st = []
+        for r in 0..c.B { push(st, b * N + r * c.T) }
+        cnt = cnt + fill_window(path, mpath, st, c.B, c.T, tok, tgt)
         gpu_batch_begin()
         HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
         gpu_batch_end()
         tot = tot + loss_sum(X)
     }
-    print(format("eval {} {} {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(nb * N)))
+    if mpath != "" {        # the mean over the unmasked targets (valid.mask.bin)
+        print(format("eval {} {} {} masked {} of {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt)),
+                     cnt, nb * N))
+    } else {
+        print(format("eval {} {} {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt))))
+    }
 }
 
 # hybrid_int_train merge OUT BASE A B emb= att= ffn= gain= (percent; default 50): OUT = BASE + w (dA + dB) / 100

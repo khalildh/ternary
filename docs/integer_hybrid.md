@@ -14,7 +14,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
-| tests | `tests/test_hybrid_int.py` |
+| tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data) |
 | decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
 
 ```sh
@@ -61,6 +61,43 @@ parent's data order and step count and ends where the parent would with `tokens`
 decay (bit for bit, `tests/test_hybrid_int.py`); pass the parent's `data=` (and `starts=`) again. A resume that
 changes a decay already under way prints a note. The default `sched=cos` is unchanged (and its runs have no
 `sched.npy`).
+
+### Fine-tuning with a loss mask (SFT)
+
+A data dir may hold **loss masks** next to its tokens: `train.mask.bin` / `valid.mask.bin`, one byte per token of
+`train.bin` / `valid.bin` (same length), `mask[j] = 1` when token j is a trained target (the loss of predicting it
+from the tokens before it counts), 0 when not. A masked target enters the model as −1 (`intref_hybrid.IGNORE`): its
+loss is 0 and its dlogits row is 0 (the spec's `masked_loss`, the tensor code's `xent`, the `xent` kernel), so the
+gradients are those of the sum loss over the trained targets only. Without mask files every result is unchanged bit
+for bit. The train and val lines (and `eval`, which then also prints `masked N of M`) report the mean loss over the
+unmasked targets. Windows are drawn as in pretraining.
+
+Normalization: the gradients stay **sum-loss** gradients over the trained targets, and clipping keeps its threshold
+in units of the full N = B·T tokens, i.e. the loss is normalized by the full token count, not by the batch's count of
+trained targets. The rule divides every row by its running RMS, so a constant factor does not matter, and this keeps
+the integer step exactly as it is (no per-step integer rescale of every gradient); a batch with few trained targets
+moves the weights in proportion, instead of having its noisy gradient scaled up to a full batch's. A batch with no
+trained target (loss 0, every gradient 0) is an ordinary step: momentum, weight decay and the normalizer's decay.
+
+`from=STATE` fine-tunes a checkpoint: its cfg (shape options, `kvq=`, `codeq=` are ignored), its parameters, and a
+**fresh optimizer** (momentum 0, new rule states, as a new run; `from_opt=1` keeps the checkpoint's momentum and
+rule states); `tokens=`, `lr=`, `sched=`, `data=` are the new run's.
+
+The SFT data (`phase0/sft_data.py`, the mixed corpus's tokenizer): the conversations of
+`data/mix/text/chat.train.txt` (`<|system|>…<|end|><|user|>…<|end|><|assistant|>…<|end|>…<|endoftext|>`, ids 1-4
+and 0) with mask 1 on each assistant reply from the token after `<|assistant|>` through its `<|end|>` (0 on system /
+user turns, on the `<|assistant|>` marker, which the chat prompt supplies, and on `<|endoftext|>`), shuffled with
+whole documents of `data/mix/train.bin` (10% of the tokens, `--pretrain`, mask 1) against forgetting; valid is the
+held-out conversations (`chat.sft_heldout.txt`), chat only. `tests/test_hybrid_sft.py`: the mask semantics in the spec
+(an all-ones mask == no mask, bit for bit), reference == interpreter (tensor code, kernels' simulation) == compiled CPU
+== GPU on masked batches (one with no trained target), `train` / `eval` with masks, `from=`, the builder.
+
+```sh
+uv run python -m phase0.sft_data --out data/sft-mix            # ~73M chat + ~8M pretraining tokens; --chat-tokens 2M: a sample
+./examples/hybrid_int_train train runs/sft-mix-d768 from=runs/mix-d768-l12/step_03662 data=data/sft-mix \
+    tokens=20000000 lr=268435 sched=wsd decay=0.2 seed=2
+./examples/hybrid_int_train eval runs/sft-mix-d768/step_04883 data=data/sft-mix    # the masked val loss
+```
 
 New runs use the two-trit K / V cache (cfg KVQ = 4, values −4..4: 0.12 nats better than ternary at d384 10M,
 2.079 vs 2.200 val), also over an `init=` dir's cfg; `kvq=1` trains the ternary cache. A resumed run, the decoder and
