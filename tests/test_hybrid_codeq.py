@@ -180,3 +180,33 @@ def test_decode_interpreter(ckpt, tmp_path, dev):
 @pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 17)])
 def test_decode_compiled(gen, ckpt, tmp_path, dev, rows):
     dec_check([str(gen)], ckpt, tmp_path, dev, f"comp_{dev}", rows)
+
+
+# ---------------------------------------------------------------- the d768 width
+
+WIDE = [200, 768, 1, 8, 80, 4, 1, 32]   # D 768, F 80: the one-pass pair code's 6400 columns
+
+
+def test_wide_simulated(tmp_path):
+    d = make_cq(tmp_path / "m", cfg=WIDE, batches=1, seed=12)
+    lines, state = reference(d, 1, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "1", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+def test_wide_compiled(tmp_path, exe):
+    d = make_cq(tmp_path / "m", cfg=WIDE[:6] + [2, 64], batches=2, seed=13)
+    lines, state = reference(d, 2, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "2", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_bounds():
+    """codeq 45 is admitted at d768 (the 1024-token config) and refused at d1024 (the cube's row factor needs 46)."""
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 1024, 45)
+    IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024, 46)
+    with pytest.raises(AssertionError):
+        IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024, 45)
