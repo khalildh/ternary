@@ -1701,28 +1701,23 @@ gpu kernel dn_pack(W: buf[int8], P: buf[int32], rows: uint32, cols: uint32, seg:
     P[i] = pack4(v[0], v[1], v[2], v[3])
 }
 
-# the maximum / sum of v over a threadgroup of 8 simdgroups (red: 8 elements, free again on return); _of: over the
-# simdgroups s0 .. s0 + ns - 1 (every thread calls it)
-gpu fn red_max_of(v: int64, red: shared[int64], s0: uint32, ns: uint32) -> int64 {
+# the maximum / sum of v over a threadgroup of 8 simdgroups (red: 8 elements, one array per call)
+gpu fn red_max(v: int64, red: shared[int64]) -> int64 {
     let m = simd_max(v)
     if simd_is_first() { red[simd_id()] = m }
     barrier()
-    let r = red[s0]
-    for k in uint32(1)..ns { r = max(r, red[s0 + k]) }
-    barrier()
+    let r = red[0]
+    for k in uint32(1)..8 { r = max(r, red[k]) }
     return r
 }
-gpu fn red_sum_of(v: int64, red: shared[int64], s0: uint32, ns: uint32) -> int64 {
+gpu fn red_sum(v: int64, red: shared[int64]) -> int64 {
     let m = simd_sum(v)
     if simd_is_first() { red[simd_id()] = m }
     barrier()
-    let r = red[s0]
-    for k in uint32(1)..ns { r = r + red[s0 + k] }
-    barrier()
+    let r = red[0]
+    for k in uint32(1)..8 { r = r + red[k] }
     return r
 }
-gpu fn red_max(v: int64, red: shared[int64]) -> int64 { return red_max_of(v, red, 0, 8) }
-gpu fn red_sum(v: int64, red: shared[int64]) -> int64 { return red_sum_of(v, red, 0, 8) }
 
 # norm_fwd, one threadgroup per row: the int8 values as words into QW (R x KW), the unit (Q24) into A
 gpu kernel dn_norm(X: buf[int32], g: buf[int64], QW: buf[int32], A: buf[int64], n: uint32, KW: uint32) group 256 {
@@ -2035,7 +2030,10 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], KW: buf[int32], VW: buf[int
     let Lv = shared("int32", 256)
     let Ps = shared("int64", 1024)
     let Op = shared("int64", 1024)
-    let red = shared("int64", 8)
+    let rk = shared("int64", 8)
+    let rv = shared("int64", 8)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
     let g = group_id()
     let n = floordiv(g, H)
     let h = floormod(g, H)
@@ -2058,28 +2056,29 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], KW: buf[int32], VW: buf[int
         zk = clamp(zk, -1048575, 1048575)
         zv = int64(RAW[base + uint64(2 * D + t)])
     }
+    # rope_tern's statistic of the k and v head vectors in one pass: KVQ = 1 S1 = sum |z|, else M = max |z|
+    let ck = select(KVQ == 1, simd_sum(abs(zk)), simd_max(abs(zk)))
+    let cv = select(KVQ == 1, simd_sum(abs(zv)), simd_max(abs(zv)))
+    if simd_is_first() {
+        rk[simd_id()] = ck
+        rv[simd_id()] = cv
+    }
+    barrier()
+    let Sk = rk[0]
+    let Sv = rv[0]
+    for k in uint32(1)..8 {
+        Sk = select(KVQ == 1, Sk + rk[k], max(Sk, rk[k]))
+        Sv = select(KVQ == 1, Sv + rv[k], max(Sv, rv[k]))
+    }
     let Lq = int64(KVQ)
     let dh = int64(DH)
-    let S1k = int64(0)
-    let S1v = int64(0)
-    let Mk = int64(0)
-    let Mv = int64(0)
-    if KVQ == 1 {
-        S1k = red_sum(abs(zk), red)
-        S1v = red_sum(abs(zv), red)
-    } else {
-        Mk = red_max(abs(zk), red)
-        Mv = red_max(abs(zv), red)
-    }
-    let sck = select(KVQ == 1, udiv(2 * S1k + dh, 2 * dh), udiv(2 * Mk + Lq, 2 * Lq))
-    let scv = select(KVQ == 1, udiv(2 * S1v + dh, 2 * dh), udiv(2 * Mv + Lq, 2 * Lq))
-    let hk = int64(int32(kv_level(zk, KVQ, S1k, Mk, sck, dh) * sck))
-    let hv = int64(int32(kv_level(zv, KVQ, S1v, Mv, scv, dh) * scv))
-    let sk = quot(red_max(abs(hk), red), Lq)
-    let sv = quot(red_max(abs(hv), red), Lq)
+    let sk = select(KVQ == 1, udiv(2 * Sk + dh, 2 * dh), udiv(2 * Sk + Lq, 2 * Lq))
+    let sv = select(KVQ == 1, udiv(2 * Sv + dh, 2 * dh), udiv(2 * Sv + Lq, 2 * Lq))
+    # kv_put's entry of z^ = m sc: the scale quot(max |z^|, L) is sc and the levels are m (the largest |m| is L when sc
+    # > 0: the trit of max |z| is kept, round(L M / M) = L; sc = 0 makes every m 0)
     if t < DH {
-        Lk[t] = int32(select(sk > 0, quot(hk, sk), 0))
-        Lv[t] = int32(select(sv > 0, quot(hv, sv), 0))
+        Lk[t] = int32(kv_level(zk, KVQ, Sk, Sk, sk, dh))
+        Lv[t] = int32(kv_level(zv, KVQ, Sv, Sv, sv, dh))
     }
     barrier()
     let co = ((uint64(pos) * uint64(R) + uint64(n)) * uint64(H) + uint64(h)) * uint64(HW)
@@ -2114,14 +2113,14 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], KW: buf[int32], VW: buf[int
         m = max(m, s)
         j = j + 256
     }
-    m = red_max(m, red)
+    m = red_max(m, r1)
     let ss = int64(0)
     j = t
     while j < L {
         ss = ss + iexp(Ps[j] - m)
         j = j + 256
     }
-    ss = red_sum(ss, red)
+    ss = red_sum(ss, r2)
     let half = bit_shr(ss, 1)
     j = t
     while j < L {
