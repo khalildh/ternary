@@ -25,6 +25,7 @@ type Dec = {
     tabs: list[tensor[int64, 3]],                              # RoPE per position (1, DH / 2, 2) (GPU)
     pos: list[int],                                            # [the next position]
     mv: logic,                                                 # GPU below MV_ROWS rows: the matrix-vector kernels
+    KW: list[tensor[int32, 3]], VW: list[tensor[int32, 3]],    # (mv) the levels as words of 4 (Tmax, R, D / 4)
     PW: list[tensor[int32, 2]],                                # (mv) the matrices as words of 4 int8 (dn_pack)
     QW: tensor[int32, 2], QA: tensor[int64, 1],                # (mv) int8 activations as words (R, D / 4), units
     QO: tensor[int32, 2], XC: tensor[int32, 2], YW: tensor[int32, 2],   # (mv) q (R, D), the codes (R, F), (R, J)
@@ -67,20 +68,26 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
     if gpu {
         for p in 0..Tmax { push(tabs, contiguous(rt.tab[p..p + 1])) }
     }
+    let mv = gpu & R < MV_ROWS & Tmax <= 1024 & X.DH <= 256 & X.DH % 4 == 0
     let KC = []
     let VC = []
     let KS = []
     let VS = []
+    let KW = []
+    let VW = []
     for l in 0..c.NL {
-        push(KC, zeros("int8", [Tmax, R, c.D]))
-        push(VC, zeros("int8", [Tmax, R, c.D]))
+        if mv {
+            push(KW, zeros("int32", [Tmax, R, c.D / 4]))
+            push(VW, zeros("int32", [Tmax, R, c.D / 4]))
+        } else {
+            push(KC, zeros("int8", [Tmax, R, c.D]))
+            push(VC, zeros("int8", [Tmax, R, c.D]))
+        }
         push(KS, zeros("int32", [Tmax, R, c.H]))
         push(VS, zeros("int32", [Tmax, R, c.H]))
     }
-    let mv = gpu & R < MV_ROWS
     let PW = []
     if mv {
-        if Tmax > 1024 | X.DH > 256 { panic("hybrid_int_decode: the GPU decoder takes at most 1024 positions, heads of 256") }
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
@@ -96,7 +103,7 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
         gpu_batch_end()
     }
     return Dec { c: c, P: P, X: X, R: R, Tmax: Tmax, gpu: gpu, KC: KC, VC: VC, KS: KS, VS: VS, rc: rt.rc, rs: rt.rs,
-                 tabs: tabs, pos: [0], mv: mv, PW: PW, QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]),
+                 tabs: tabs, pos: [0], mv: mv, KW: KW, VW: VW, PW: PW, QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]),
                  QO: zeros("int32", [R, c.D]), XC: zeros("int32", [R, c.F]), YW: zeros("int32", [R, HM.cdiv(c.F, 4)]),
                  none: zeros("int32", [1, 1]) }
 }
@@ -192,11 +199,17 @@ let CUBE_GEMM_ROWS = 16
 # below this many rows the GPU step is mv_step (matrix-vector kernels), from it gpu_step (the trainer's GEMMs)
 let MV_ROWS = 16
 
+# the rows per simdgroup of the matrix-vector kernels: 1 for one row, else 4
+fn rb(d: Dec) {
+    if d.R == 1 { return 1 }
+    return 4
+}
+
 # the matrix-vector product of matrix i (out x D) and the activation words: out (R x out) [+ res]
 fn mvlin(d: Dec, i, out: tensor[int32, 2], res: tensor[int32, 2], s2, lim, beta) {
     let n = shape(d.P.mats[i].W)[0]
-    launch(K.dn_lin, [HM.cdiv(n, 8), HM.cdiv(d.R, 8)], d.QW, d.QA, d.PW[i], d.P.mats[i].e, out, res, d.X.G.SAT, d.R, n,
-           HM.cdiv(d.c.D, 4), s2, lim, beta)
+    launch(K.dn_lin, [HM.cdiv(n, 8), HM.cdiv(d.R, rb(d))], d.QW, d.QA, d.PW[i], d.P.mats[i].e, out, res, d.X.G.SAT, d.R,
+           n, HM.cdiv(d.c.D, 4), s2, lim, beta, rb(d))
 }
 
 fn mv_step(d: Dec, tok: tensor[int64, 1]) {
@@ -216,17 +229,17 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     for l in 0..c.NL {
         launch(K.dn_norm, R, X.X[l], P.gains[HM.gi(l, 0)].g, d.QW, d.QA, D, kw)
         mvlin(d, HM.mi(l, 0), X.RAW, d.none, 20, HM.QKV_MAX, 0)
-        launch(K.dn_rope_kv, R * H, X.RAW, d.QO, d.tabs[p], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.SAT, R, p, H, X.DH,
+        launch(K.dn_rope_kv, R * H, X.RAW, d.QO, d.tabs[p], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.SAT, R, p, H, X.DH,
                c.KVQ)
-        launch(K.dn_attn, R * H, d.QO, d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, G.SAT, R, p + 1, H, X.DH, X.isq)
+        launch(K.dn_attn, R * H, d.QO, d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT, R, p + 1, H, X.DH, X.isq)
         launch(K.dn_quant, R, G.O32, d.QW, d.QA, D, kw)
         mvlin(d, HM.mi(l, 1), X.XM[l], X.X[l], 16, HM.HI32, 1)
         launch(K.dn_norm, R, X.XM[l], P.gains[HM.gi(l, 1)].g, d.QW, d.QA, D, kw)
         mvlin(d, HM.mi(l, 2), X.PC[l], d.none, 16, HM.P_MAX, 0)
         launch(K.dn_codes, R, X.PC[l], d.XC, d.YW, G.A2[l], c.F, J, X.sqd)
         let MC = P.mats[HM.mi(l, 3)]
-        launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, 8)], d.XC, d.YW, G.A2[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l],
-               X.X[l + 1], G.SAT, R, D, c.F, J)
+        launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], d.XC, d.YW, G.A2[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l],
+               X.X[l + 1], G.SAT, R, D, c.F, J, rb(d))
     }
     launch(K.dn_norm, R, X.X[c.NL], P.gains[2 * c.NL].g, d.QW, d.QA, D, kw)
     mvlin(d, 0, X.LOG, d.none, 16, HM.HI32, 0)
