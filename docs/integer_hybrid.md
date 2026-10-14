@@ -193,7 +193,7 @@ Checkpoints: `runs/hybrid-int-d192-2m`, `runs/hybrid-int-d192-10m`, `runs/hybrid
 ## Decoding
 
 Text from a checkpoint, integers only, one token per step with a cache of the ternary keys and values, on the CPU
-(tensor code) or the GPU (gpu kernels, one GPU batch per step):
+(tensor code) or the GPU (gpu kernels, up to 16 sampled steps per GPU batch):
 
 ```sh
 uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_gen
@@ -208,9 +208,15 @@ integers −L..L (KVQ = L; ternary L = 1: ±s or 0; two trits L = 4) whose large
 layer, position and head the levels n (int8; the trits sign(k̂) for L = 1) and one int32 scale s = max|k̂| / L each;
 the scores read s_j (q · n_j) = q · k̂_j and the output Σ_j (p_j s_j) n'_j = Σ_j p_j v̂_j. RoPE is applied
 at the step's position (the table extends past the trained window T only with `tmax=`). R rows decode together (the
-same position, a PRNG element each). GPU: the trainer's kernels with R rows, plus `kv_put` (cache write),
-`dec_attn` (scores, integer softmax and P·v̂ over the cache, a threadgroup per row and head) and, below 16 rows,
-`cube_dec` (the cube's product as one simdgroup per output instead of nearly empty matrix-unit tiles).
+same position, a PRNG element each). GPU below 33 rows (`mv_step`): seven dispatches per layer of kernels that spread
+a row over many threads (`examples/hybrid_int_kernels.tern` `dn_*`): `dn_norm` / `dn_quant` (a threadgroup per row,
+the int8 activations as words of 4), `dn_lin` (matrix-vector: the matrices packed once as int32 words of 4 int8, a
+simdgroup per output reading its row once for 4 rows), `dn_attn` (RoPE, quantization and the cache write of the step's
+position fused with the scores, integer softmax and P·v̂ over the cache, the levels as words; a threadgroup per row
+and head), `dn_cube` (the codes, then the cube's product); the sampler runs on the GPU too (`dn_sample`, greedy or
+top-k ≤ 1024: a radix select of the k-th logit), so up to 16 steps go in one GPU batch and only the token ids are read
+back. From 33 rows: the trainer's GEMM kernels plus `kv_put` and `dec_attn` (and, when the matrix-vector step can't run
+— Tmax > 1024 or D > 1024 — below 16 rows `cube_dec`).
 
 **The sampler** (integers; `Dec.sample`): temperature tq in Q16 (`temp=0.8` is parsed to 52429 with integers; 0:
 greedy, the first maximum), top-k (0: all): over the k largest logits (ties in index order)
@@ -220,7 +226,8 @@ exceeds u. Seedable and independent of the device.
 
 **Exactness** (`tests/test_hybrid_decode.py` on small shapes; the checkpoints below by hand): the decoder's logits for a
 prompt equal the training forward's position by position, bit for bit (KVQ 1 and 4), in the reference, the interpreter (tensor code
-and the gpu kernels' simulation, 1 and 3 rows), compiled on the CPU and the GPU (1, 5 and 17 rows: both cube paths);
+and the gpu kernels' simulation, 1, 3 and 6 rows; 270 positions), compiled on the CPU and the GPU (1, 5, 9, 17 and 33 rows:
+both GPU paths; `tests/hybrid_decode_kernels_check.tern` the `dn_*` kernels on larger shapes and the GPU sampler on ties);
 the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
 TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
 ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.
@@ -235,18 +242,21 @@ the same and packed levels take 4 bits):
 | float16 K / V | 3072 B | 6144 B |
 | float32 K / V | 6144 B | 12288 B |
 
-**Speed** (M4 Pro shared with a training run and other agents: rough; tokens/s over 200 new tokens, sampling with
-top-k 40 included):
+**Speed** (M4 Pro shared with training runs and other agents: rough; tokens/s over 200 new tokens, prompt "Once upon a
+time", temp 0.8, top-k 40, sampling included; GPU: the matrix-vector step and the GPU sampler):
 
 | | 1 row | 8 rows | 32 rows |
 |---|---|---|---|
-| d192 CPU | 410 | 635 | 949 |
-| d192 GPU | 739 | 4750 | 9644 |
-| d384 CPU | 547 | 1288 | 2025 |
-| d384 GPU | 443 | 2485 | 5845 |
+| d768 L12 GPU (95M) | 600 | 2250 | 2550-2850 |
+| d768 L12 CPU | 125 | 410 | 800 |
+| d384 GPU (KVQ 4) | 1950-2000 | 10600-10800 | 17700-18100 |
+| d384 CPU | 550-640 | 1500 | 2400 |
+| d192 GPU (before the matrix-vector step) | 739 | 4750 | 9644 |
 
-One GPU step is ~55 launches in one batch, so a single row is bound by the batch's latency (~1.5-2 ms); rows are
-nearly free up to a few dozen.
+Before the matrix-vector step (the trainer's GEMMs, `cube_dec` below 16 rows, one batch per step with the sampler on
+the CPU), d768 GPU was 110-115 / 400-420 / 1800-1950 and d384 GPU 445 / 2400 / 6400-7000, back to back on the same
+machine: single-stream d768 went from 8.8 ms to 1.65 ms per token. One row is latency (~85 dispatches, each a few
+microseconds, plus the ~95 MB of int8 weights read once per step); rows are nearly free up to a few.
 
 Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8, top-k 40, seed 7):
 

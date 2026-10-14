@@ -1,6 +1,6 @@
 # Incremental decoding of the integer-only hybrid (examples/hybrid_int_model.tern; docs/integer_hybrid.md
 # "Decoding"): one token per step for R rows (independent sequences at the same position), with a cache of the
-# ternary (KVQ = 1) or multi-level (KVQ = L > 1, e.g. two trits: L = 4) keys and values, on the CPU (tensor code) or the GPU (gpu kernels, one GPU batch per step), integers
+# ternary (KVQ = 1) or multi-level (KVQ = L > 1, e.g. two trits: L = 4) keys and values, on the CPU (tensor code) or the GPU (gpu kernels, one GPU batch per step or up to CHUNK sampled steps), integers
 # only. Bit for bit the spec tern/intref_hybrid_decode.py, and every step's logits are the training forward's
 # (HM.logits) row for that position.
 #
