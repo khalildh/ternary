@@ -1,0 +1,1 @@
+RESULT levels=1 mixer=attn ffn=mlp token_codes= params=34.61M peak=2.01GB seed=0 tern_p=8 thresh=0.0 anneal=0.0 lr=0.001 tokens=10000384 val=2.4126 time=452s
