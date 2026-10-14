@@ -41,7 +41,8 @@ Forward (per layer l; formats in brackets):
             y = rshr(acc rshr(a' e_d, 34), 22)                            [Q16]
     x'    = satc(xm + y)
     final: hf = inorm(x, g_final), logits = lin(hf, E) -> Q16, integer cross-entropy (intref_train.loss:
-           per-token loss Q16, dlogits = p - onehot Q24)
+           per-token loss Q16, dlogits = p - onehot Q24); a target < 0 (IGNORE: masked, SFT) has loss 0 and
+           dlogits 0, so the sum loss and every gradient are over the other targets (clipping still in units of N)
     lin(q8, a, W8, e) = clamp(rshr(acc rshr(a e, 24), s2)), acc = q8 @ W8^T exact (s2 = 20 to Q12, 16 to Q16)
 
 Backward (sum loss; every activation gradient Q24 int32, satc):
@@ -515,6 +516,27 @@ def codes_bwd(dXY, c8, ac, p, n, cfg):
     return dp
 
 
+# ------------------------------------------------------------------ the loss with a mask (SFT)
+
+IGNORE = -1     # a target that does not count (masked): loss 0, dlogits 0
+
+
+def masked_targets(tgt, mask):
+    """The targets with the masked ones (mask 0) replaced by IGNORE."""
+    return np.where(np.asarray(mask) != 0, np.asarray(tgt, I64), IGNORE).astype(I64)
+
+
+def masked_loss(logits, tgt):
+    """intref_train.loss at the targets >= 0; a negative target (IGNORE) has loss 0 and a zero dlogits row (so it
+    adds nothing to any gradient). All targets >= 0: exactly intref_train.loss."""
+    t = np.asarray(tgt, I64)
+    keep = t >= 0
+    lv, _, _, dl = RT.loss(logits, np.where(keep, t, 0))
+    if keep.all():
+        return lv, dl
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
+
+
 # ------------------------------------------------------------------ the trainer
 
 class Trainer:
@@ -582,7 +604,7 @@ class Trainer:
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"))
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
-        lv, _, _, dl = RT.loss(logits, tgt)
+        lv, dl = masked_loss(logits, tgt)
         return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl)
 
     # -------------------------------------------------------------- backward: the rule's gradients
@@ -665,22 +687,27 @@ class Trainer:
         f = self.forward(tok, tgt)
         G = self.backward(f, tok, t)
         info = self.update(G, t)
-        info.update(loss=int(f["loss"].sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
+        info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
         self.last = dict(f=f, G=G)
         return info
 
-    def evaluate(self, valid, eval_tokens):
+    def evaluate(self, valid, eval_tokens, mask=None):
         """train_memory.py's val: the first eval_tokens of valid as batches of B consecutive windows; the sum
-        of per-token losses (Q16) and the token count."""
+        of per-token losses (Q16) and the token count (with a mask, mask[j] per token j: only the targets j with
+        mask[j] != 0, and their count)."""
         cfg = self.cfg
         nb = max(1, eval_tokens // cfg.N)
-        tot = 0
+        tot = n = 0
         for b in range(nb):
-            w = np.stack([np.asarray(valid[b * cfg.N + i * cfg.T:b * cfg.N + i * cfg.T + cfg.T + 1], I64)
-                          for i in range(cfg.B)])
-            f = self.forward(w[:, :-1].reshape(-1), w[:, 1:].reshape(-1))
+            st = [b * cfg.N + i * cfg.T for i in range(cfg.B)]
+            w = np.stack([np.asarray(valid[s:s + cfg.T + 1], I64) for s in st])
+            tgt = w[:, 1:]
+            if mask is not None:
+                tgt = masked_targets(tgt, np.stack([np.asarray(mask[s + 1:s + cfg.T + 1]) for s in st]))
+            f = self.forward(w[:, :-1].reshape(-1), tgt.reshape(-1))
             tot += int(f["loss"].sum())
-        return tot, nb * cfg.N
+            n += int((tgt >= 0).sum())
+        return tot, n
 
     # -------------------------------------------------------------- state for comparisons
     def state(self):

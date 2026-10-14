@@ -821,7 +821,8 @@ gpu kernel pair1(C8: buf[int8], XY: buf[float16], N: uint32, F: uint32, ld: uint
 }
 
 # the integer cross-entropy of each row of the logits L (N x V, Q16), one threadgroup per row: the per-token loss
-# (Q16) into LOSS, the dlogits p - onehot (Q24) into L in place (tern/intref_train.py loss)
+# (Q16) into LOSS, the dlogits p - onehot (Q24) into L in place (tern/intref_train.py loss); a target < 0 (masked):
+# loss 0, dlogits 0
 gpu kernel xent(L: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32) group 256 {
     let red_m = shared("int64", 8)
     let red_s = shared("int64", 8)
@@ -829,6 +830,15 @@ gpu kernel xent(L: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32) gro
     let row = group_id()
     let tid = local_index()
     let o = uint64(row) * uint64(V)
+    if tgt[row] < 0 {                                   # a masked target (SFT): loss 0, dlogits 0 (the whole group)
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
     let y = uint32(tgt[row])
     let m = int64(-4611686018427387904)
     let i = tid

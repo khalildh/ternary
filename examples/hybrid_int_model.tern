@@ -562,18 +562,27 @@ fn iln(S: tensor[int64, 1]) -> tensor[int64, 1] {
 }
 
 # integer cross-entropy of the logits LOG (Q16) against tgt: per-token loss (Q16) into LOSS, dlogits = p - onehot
-# (Q24) into LOG in place (tern/intref_train.py loss)
+# (Q24) into LOG in place (tern/intref_train.py loss); a target < 0 (masked, SFT: tern/intref_hybrid.py masked_loss)
+# has loss 0 and a zero dlogits row
 fn xent(X: Ctx, tgt: tensor[int64, 1]) {
     let V = X.cfg.V
     let lg = X.LOG
+    let masked = tsum(cast(lt(tgt, 0), "int64")) > 0
+    let tg = tgt
+    if masked { tg = where(lt(tgt, 0), 0, tgt) }
     let lmx = cast(tmax(lg), "int64")
     let S = tsum(iexp(cast(lg, "int64") - col(lmx)))
     let rows = range_t(X.N) * V
-    let lt_ = cast(take(reshape(lg, [-1]), rows + tgt), "int64")
+    let lt_ = cast(take(reshape(lg, [-1]), rows + tg), "int64")
     assign(X.LOSS, iln(S) - (lt_ - lmx))
     let dl = floordiv(shl(iexp(cast(lg, "int64") - col(lmx)), 24) + col(floordiv(S, 2)), col(S)) -
-             shl(cast(eq(col(tgt), range_t(V)), "int64"), 24)
+             shl(cast(eq(col(tg), range_t(V)), "int64"), 24)
     assign(lg, cast(dl, "int32"))
+    if masked {
+        let keep = ge(tgt, 0)
+        assign(X.LOSS, where(keep, X.LOSS, 0))
+        assign(lg, where(col(keep), lg, 0))
+    }
 }
 
 # The forward pass of tokens tok (N) with targets tgt: the tape in X, per-token losses in X.LOSS, dlogits in X.LOG
