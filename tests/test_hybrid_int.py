@@ -248,3 +248,47 @@ def test_kvq_default_finetune_merge_eval(tmp_path, exe):
         for f in want.glob("*.npy"):
             if not f.name.endswith((".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy")):
                 assert np.array_equal(np.load(tmp_path / name / f.name), np.load(f)), (name, f.name)
+
+
+def same_files(a, b):
+    fa = sorted(p.name for p in a.iterdir())
+    assert fa == sorted(p.name for p in b.iterdir()) and fa, (a, b)
+    for f in fa:
+        assert (a / f).read_bytes() == (b / f).read_bytes(), (a, f)
+
+
+@needs_metal
+def test_wsd_extend_and_branch(tmp_path, exe):
+    """sched=wsd (warmup-stable-decay): a stable run stopped and resumed with a larger tokens= ends bit for bit like one
+    trained with that tokens= from the start (checkpoints, log); a decay branched from a stable checkpoint (step_NNNNN:
+    the data PRNG replayed; resume_NNNNN: its saved state) into a new run equals the run trained with that decay at its
+    end, and the parent run is left alone."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(6)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "ckpt_every=4", "eval_tokens=128",
+            f"data={data}", "sched=wsd", "warmup_tokens=192"]
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "train"]
+    a, b, c, d, e = (tmp_path / x for x in "abcde")
+    run(cmd + [str(a), "tokens=1280"] + opts, env)                          # 20 steps of 64 tokens, stable
+    run(cmd + [str(b), "tokens=768"] + opts, env)                           # 12 steps ...
+    run(cmd + [str(e), f"branch={b / 'resume_00012'}", "decay_tokens=512", "ckpt_every=4", "eval_tokens=128", f"data={data}"], env)
+    out = run(cmd + [str(b), "tokens=1280"] + opts, env)                    # ... extended to 20
+    assert "resumed" in out
+    for step in ("step_00016", "step_00020"):
+        same_files(a / step, b / step)
+    strip = lambda p: [" ".join(ln.split()[:4]) for ln in p.read_text().splitlines() if not ln.startswith(("val 12 ", "train 12 "))]
+    assert strip(a / "log.txt") == strip(b / "log.txt")
+    run(cmd + [str(c), "tokens=1280", "decay_tokens=512"] + opts, env)      # decayed over steps 13..20
+    a_files = sorted(p.name for p in a.iterdir())
+    run(cmd + [str(d), f"branch={a / 'step_00012'}", "decay_tokens=512", "ckpt_every=4", "eval_tokens=128", f"data={data}"], env)
+    assert sorted(p.name for p in a.iterdir()) == a_files
+    for step in ("step_00016", "step_00020"):
+        same_files(c / step, d / step)
+        same_files(c / step, e / step)
+        assert (a / step / "E.npy").read_bytes() != (c / step / "E.npy").read_bytes()
+    sc = np.load(d / "sched.npy").tolist()
+    assert sc == np.load(c / "sched.npy").tolist() and sc[:2] == [1, 3] and sc[4:] == [8, 6554, 0, 20]

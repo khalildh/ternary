@@ -197,24 +197,72 @@ fn cfg_path(dir) {
 # ---------------------------------------------------------------- training with checkpoints
 
 # Train into RUN (runs/NAME): RUN/step_NNNNN/ (the integer parameters and rule states, every 10% and at the end,
-# kept), RUN/resume/ (the same plus state.npy = [step, data PRNG, train ns] and recent.npy, overwritten),
-# RUN/cfg.npy, RUN/log.txt (`train step tokens loss sec` every 10 steps, `val step tokens loss sec` at every
-# checkpoint). A run that finds RUN/resume/state.npy continues from it (resume=0 starts over) with the same
-# results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize, e.g. MLX's
-# initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
+# kept), RUN/resume_NNNNN/ (the same plus state.npy = [step, data PRNG, train ns] and recent.npy; the previous one is
+# removed) and RUN/resume.npy = [NNNNN], RUN/cfg.npy, RUN/log.txt (`train step tokens loss sec` every 10 steps,
+# `val step tokens loss sec` at every checkpoint). A run that finds RUN/resume.npy continues from it (resume=0
+# starts over) with the same results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize,
+# e.g. MLX's initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
-# cfg; 1 ternary; a resumed run keeps its cfg.npy), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# cfg; 1 ternary; a resumed run keeps its cfg.npy), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim=
+# layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's integer state, e.g. RUN/step_04883, with its cfg and rule states;
 # the lr schedule restarts over tokens=)
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
+#
+# Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
+# a cosine to 0.1 lr at tokens= (HM.sched). sched=wsd (warmup-stable-decay, for a base model trained over many
+# sessions): the same warmup (10% of the first session's tokens=, or warmup_tokens=), then lr constant; decay_tokens=N
+# (or decay=F, a fraction of tokens=) decays it to lr_min (a fraction of lr, default 0.1) over the last N tokens
+# (decay_shape=linear, the default, or cos); without a decay the run stays stable to its end. A wsd run keeps its
+# schedule in RUN/sched.npy ([1, warmup, lr, seed, decay steps, lr_min Q16, shape, steps]; options given on a resume
+# replace its entries): resumed with a larger tokens= it continues the stable phase as if it had been started with
+# that tokens=, bit for bit. branch=STATE (RUN/step_NNNNN or RUN/resume_NNNNN of a wsd run) starts a new run that
+# continues STATE with a decay of decay_tokens= (the parent's schedule, data order and step count): it ends where the
+# parent would with tokens = its step's tokens + decay_tokens and that decay, bit for bit, and leaves the parent alone.
+
+# a wsd schedule: [1, warmup, lr, seed, decay steps, lr_min Q16, shape (0 linear, 1 cos), steps]
+fn wsd_factor(sc: list[int], i) {
+    let warm = sc[1]
+    let ds = sc[4]
+    let steps = sc[7]
+    if i < warm { return fdiv((i + 1) * 65536, warm) }               # (HM.sched's warmup)
+    if ds <= 0 | i < steps - ds { return 65536 }
+    let f = fdiv((i - (steps - ds) + 1) * 65536, ds)                    # progress, Q16: 2^16 at the last step
+    let lmin = sc[5]
+    if sc[6] == 1 {
+        let k = fdiv(f, 1024)
+        let cc = HM.COS[64]
+        if k < 64 { cc = HM.COS[k] - fdiv((HM.COS[k] - HM.COS[k + 1]) * (f - k * 1024), 1024) }
+        return lmin + fdiv((65536 - lmin) * cc, 65536)
+    }
+    return 65536 - fdiv((65536 - lmin) * f, 65536)
+}
+
+# the last number of a path (RUN/step_00120 -> 120), -1 without one
+fn path_num(p) {
+    let i = len(p)
+    while i > 0 & p[i - 1] >= 48 & p[i - 1] <= 57 { i = i - 1 }
+    if i == len(p) { return -1 }
+    return parse_int(substr(p, i, len(p)))
+}
+fn parent_dir(p) {
+    let i = len(p) - 1
+    while i > 0 & p[i] != 47 { i = i - 1 }
+    return substr(p, 0, i)
+}
+
 fn train(run) {
     let data = opt("data", "data")
     let resume = opt("resume", "1") == "1"
+    let branch = opt("branch", "")
     mkdir(run, 493)
     let have = resume & file_exists(run + "/resume.npy")
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
     if have {
         c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
+    } else if branch != "" {
+        c = HM.cfg_of(load_tensor(cfg_path(branch), "int64", 1))
+        save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     } else {
         if opt("from", "") != "" {
             c = HM.cfg_of(load_tensor(cfg_path(opt("from", "")), "int64", 1))
@@ -233,13 +281,84 @@ fn train(run) {
         }
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     }
-    let seed = parse_int(opt("seed", "0"))
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
     let warm = max(1, fdiv(steps, 10))
-    let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
     let lr = parse_int(opt("lr", str(fdiv(HM.LR * 192, c.D))))      # 2e-3 at d192, scaled as 1 / width (1e-3 at d384)
+    let seed = parse_int(opt("seed", "0"))
+    # the schedule: cos (HM.sched over tokens=), or wsd (sc, kept in RUN/sched.npy)
+    let sc: list[int] = []
+    let sched_file = run + "/sched.npy"
+    if branch != "" & -have { sched_file = parent_dir(branch) + "/sched.npy" }
+    if (have | branch != "") & file_exists(sched_file) {
+        for v in to_ints(load_tensor(sched_file, "int64", 1)) { push(sc, v) }
+        if opt("tokens", "") == "" { steps = sc[7] }                  # (a resume without tokens=: the kept steps)
+        warm = sc[1]
+        lr = parse_int(opt("lr", str(sc[2])))
+        seed = parse_int(opt("seed", str(sc[3])))
+    } else if branch != "" {
+        panic("branch=: the parent run has no sched.npy (a sched=wsd run)")
+    } else if opt("sched", "cos") == "wsd" {
+        if opt("warmup_tokens", "") != "" { warm = max(1, fdiv(parse_int(opt("warmup_tokens", "")) + N - 1, N)) }
+        sc = [1, warm, lr, seed, 0, 6554, 0, steps]
+    } else if opt("sched", "cos") != "cos" {
+        panic("sched=cos or sched=wsd")
+    }
+    let step0 = 0
+    let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
+    let train_ns = 0
+    let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
+    let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
+    let src = ""                                    # the state to start from (resumed or branched)
+    if have {
+        last_resume = load_tensor(run + "/resume.npy", "int64", 1)[0]
+        src = run + "/resume_" + pad5(last_resume)
+    } else if branch != "" {
+        src = branch
+    }
+    if src != "" & file_exists(src + "/state.npy") {
+        let st = load_tensor(src + "/state.npy", "int64", 1)
+        step0 = st[0]
+        rng = st[1]
+        train_ns = st[2]
+        for v in to_ints(load_tensor(src + "/recent.npy", "int64", 1)) { push(recent, v) }
+    } else if src != "" {
+        step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
+        if step0 < 0 { panic("branch=: RUN/step_NNNNN or RUN/resume_NNNNN") }
+        for _ in 0..step0 * c.B {
+            rng = 48271 * rng
+            rng = rng - 2147483647 * fdiv(rng, 2147483647)
+        }
+    }
+    if len(sc) > 0 {
+        # the decay (options replace the kept entries); a branch decays over decay_tokens after its state's step
+        let ds = sc[4]
+        if opt("decay_tokens", "") != "" { ds = fdiv(parse_int(opt("decay_tokens", "")) + N - 1, N) }
+        if opt("decay", "") != "" {                  # a fraction of tokens= (a branch: of its state's tokens)
+            let base = tokens
+            if branch != "" & -have { base = step0 * N }
+            ds = fdiv(int(parse_float(opt("decay", "")) * float(base)) + N - 1, N)
+        }
+        if opt("lr_min", "") != "" { sc[5] = int(parse_float(opt("lr_min", "")) * 65536.0) }
+        if opt("decay_shape", "") == "cos" { sc[6] = 1 }
+        if opt("decay_shape", "") == "linear" { sc[6] = 0 }
+        if branch != "" & -have {
+            if ds <= 0 { panic("branch=: give decay_tokens= or decay=") }
+            steps = step0 + ds
+        }
+        if have & sc[4] > 0 & step0 > sc[7] - sc[4] & (ds != sc[4] | steps != sc[7]) {
+            print(format("note: the decay had started at step {}; the steps from {} follow the new schedule",
+                         sc[7] - sc[4] + 1, step0 + 1))
+        }
+        sc[2] = lr
+        sc[3] = seed
+        sc[4] = ds
+        sc[7] = steps
+        save_tensor(run + "/sched.npy", ints_tensor(sc))
+    }
+    let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
+    if branch != "" & len(sc) > 0 { every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(sc[4])))))) }
     let eval_tokens = parse_int(opt("eval_tokens", "65536"))
     let stop = parse_int(opt("stop", "0"))
     let train_path = data + "/train.bin"
@@ -251,21 +370,10 @@ fn train(run) {
     let X = HM.ctx(c, GPU)
     let Bw = HM.bwd_bufs(X)
     let P = HM.params([], [])
-    let step0 = 0
-    let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
-    let train_ns = 0
-    let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
-    let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
-    if have {
-        last_resume = load_tensor(run + "/resume.npy", "int64", 1)[0]
-        let rdir = run + "/resume_" + pad5(last_resume)
-        P = load_state(c, rdir, seed)
-        let st = load_tensor(rdir + "/state.npy", "int64", 1)
-        step0 = st[0]
-        rng = st[1]
-        train_ns = st[2]
-        for v in to_ints(load_tensor(rdir + "/recent.npy", "int64", 1)) { push(recent, v) }
-        print(format("resumed {} at step {}", run, step0))
+    if src != "" {
+        P = load_state(c, src, seed)
+        if have { print(format("resumed {} at step {}", run, step0)) } else { print(format("branched {} at step {}", src, step0)) }
+        if -have { write_file(run + "/log.txt", "") }
     } else {
         if opt("from", "") != "" {
             P = load_state(c, opt("from", ""), seed)
@@ -276,18 +384,24 @@ fn train(run) {
         }
         write_file(run + "/log.txt", "")
     }
-    print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), checkpoints every {} steps, {}",
-                 steps, N, warm, lr, every, env("TERN_DEVICE")))
+    let sname = "cos"
+    if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
+    print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, checkpoints every {} steps, {}",
+                 steps, N, warm, lr, sname, every, env("TERN_DEVICE")))
 
+    # batches: two token / target buffers each for training and evaluation, so that the next batch is read while the
+    # GPU runs the current one (a buffer a queued step reads is not written)
+    let BT = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]
+    let BG = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]
     let n_starts = u16_len(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
         return rng - n_starts * fdiv(rng, n_starts)
     }
-    fn load_batch(path, st: list[int]) -> (tensor[int64, 1], tensor[int64, 1]) {
-        let tok = ints_zeros(N)
-        let tgt = ints_zeros(N)
+    fn fill(path, st: list[int], k) {
+        let tok = BT[k]
+        let tgt = BG[k]
         for b in 0..c.B {
             let w = load_u16(path, st[b], c.T + 1)
             for i in 0..c.T {
@@ -295,19 +409,31 @@ fn train(run) {
                 tgt[b * c.T + i] = w[i + 1]
             }
         }
-        return (tensor_of(tok), tensor_of(tgt))
+    }
+    # the windows of step s (drawn from the data PRNG without a starts file) into buffer k
+    fn fill_train(s, k) {
+        let st = []
+        for b in 0..c.B {
+            if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
+        }
+        fill(train_path, st, k)
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
     # the integer per-token losses, Q16 -> nats for the log)
+    fn fill_valid(b, k) {
+        let st = []
+        for i in 0..c.B { push(st, b * N + i * c.T) }
+        fill(valid_path, st, k)
+    }
     fn evaluate() -> float {
         let nb = max(1, fdiv(eval_tokens, N))
         let tot = 0
+        fill_valid(0, 2)
         for b in 0..nb {
-            let st = []
-            for i in 0..c.B { push(st, b * N + i * c.T) }
-            let (tok, tgt) = load_batch(valid_path, st)
+            let k = 2 + b - 2 * fdiv(b, 2)
             gpu_batch_begin()
-            HM.forward(X, P, tok, tgt)
+            HM.forward(X, P, BT[k], BG[k])
+            if b + 1 < nb { fill_valid(b + 1, 5 - k) }
             gpu_batch_end()
             tot = tot + loss_sum(X)
         }
@@ -315,11 +441,11 @@ fn train(run) {
     }
     # the resume state of step s in RUN/resume_NNNNN/, then RUN/resume.npy = [s] (written as .tmp and renamed:
     # a stop at any point leaves a complete state), then the previous resume dir removed
-    fn save_resume(s) {
+    fn save_resume(s, rs) {
         let r = run + "/resume_" + pad5(s)
         save_state(c, X, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
-        save_tensor(r + "/state.npy", tensor([s, rng, train_ns], "int64"))
+        save_tensor(r + "/state.npy", tensor([s, rs, train_ns], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
         if last_resume >= 0 & last_resume != s { remove_state(c, run + "/resume_" + pad5(last_resume)) }
@@ -327,14 +453,18 @@ fn train(run) {
     }
 
     let s = step0 + 1
+    let ns0 = train_ns                              # (tokens / s of this session)
+    let cur = 0
+    if s <= steps { fill_train(s, cur) }
     while s <= steps {
         let t0 = clock_ns()
-        let st = []
-        for b in 0..c.B {
-            if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
-        }
-        let (tok, tgt) = load_batch(train_path, st)
-        let r = step(X, P, Bw, tok, tgt, s, seed, fdiv(lr * HM.sched(s - 1, steps, warm), 65536))
+        let f = 0
+        if len(sc) > 0 { f = wsd_factor(sc, s - 1) } else { f = HM.sched(s - 1, steps, warm) }
+        let lrs = fdiv(lr * f, 65536)
+        step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs)
+        let rs = rng                                # the data PRNG after this step (for its resume state)
+        if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
+        let r = step_end(X, P, lrs)
         train_ns = train_ns + clock_ns() - t0
         push(recent, r[0])
         if s % 10 == 0 | s == steps {
@@ -343,11 +473,11 @@ fn train(run) {
             for i in len(recent) - k..len(recent) { m = m + recent[i] }
             let lm = float(m) / 65536.0 / float(k * N)
             let secs = float(train_ns) / 1000000000.0
-            let sc = HM.sat_counts(X)
+            let sat = HM.sat_counts(X)
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
-                         int(float(s * N) / secs), r[1], sc[0], sc[1], sc[2]))
+                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
-            recent = []
+            if s % 10 == 0 { recent = [] }               # (kept at a session end: an extended run logs the same)
         }
         if s % every == 0 | s == steps | s == stop {
             let v = evaluate()
@@ -355,9 +485,10 @@ fn train(run) {
             print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
             save_state(c, X, P, run + "/step_" + pad5(s))
-            save_resume(s)
+            save_resume(s, rs)
         }
         if s == stop { return () }
+        cur = 1 - cur
         s = s + 1
     }
 }
