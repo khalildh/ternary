@@ -203,8 +203,8 @@ fn cfg_path(dir) {
 # starts over) with the same results as without the stop. Options: init=DIR (float params.npy + cfg.npy to quantize,
 # e.g. MLX's initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
-# cfg; 1 ternary; a resumed run keeps its cfg.npy), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim=
-# layers= heads= ffn_dk= batch= seq=
+# cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
+# products in one pass on the GPU), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's integer state, e.g. RUN/step_04883, with its cfg and rule states;
 # the lr schedule restarts over tokens=)
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
@@ -278,6 +278,11 @@ fn train(run) {
             let cv = HM.cfg_vec(c)
             cv[5] = parse_int(opt("kvq", "4"))
             c = HM.cfg_of(cv)
+            if opt("codeq", "") != "" {            # the codes' levels (default 127; 45: one-pass cube products)
+                let cq = parse_int(opt("codeq", "127"))
+                let v = tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, cq], "int64")
+                c = HM.cfg_of(v)
+            }
         }
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     }

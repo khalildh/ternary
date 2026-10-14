@@ -373,7 +373,7 @@ def is_hybrid(path):
 
 def hybrid_info(ckpt):
     cfg = np.load(Path(ckpt).parent / "cfg.npy").astype(int)
-    V, D, NL, H, F, KVQ, _, T = (int(x) for x in cfg)
+    V, D, NL, H, F, KVQ, _, T = (int(x) for x in cfg[:8])          # (cfg[8]: the codes' levels, if not 127)
     params = V * D + NL * (3 * D * D + D * D + 2 * F * D + D * F * F) + (2 * NL + 1) * D
     info = model_info(ckpt, V, T, D, NL, H, params)
     kv = "ternary" if KVQ == 1 else f"{2 * KVQ + 1}-level"

@@ -1,0 +1,52 @@
+# examples/hybrid_int_kernels.tern pair1 + immh with the one-pass pair code (codes of at most 45 levels, cfg codeq):
+# xy16 = c8x_i c8y_j (|.| <= 2025) as halves in one column each, against tensor @: K = F^2 = 1369 (flushed every
+# 64 terms, fl = 8; once with every term at its bound), a row stride p64(KP) > KP (F = 9) and three K splits. Run by
+# tests/test_hybrid_codeq.py (TERN_PATH=examples), in the interpreter's simulation and compiled.
+import hybrid_int_kernels as K
+
+fn cdiv(a, b) {
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+fn p64(x) { return cdiv(x, 64) * 64 }
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+fn i8(n, seed, q) -> tensor[int8, 1] { return cast(tmod(rand32([n], seed, 1), 2 * q + 1) - q, "int8") }
+
+# rows n of the codes (M x 2F, levels -45..45) and W (N x F^2, int8): xy16 W^T via pair1 + immh vs tensor @
+fn check(M, N, F, splits, seed, ext) {
+    let KK = F * F
+    let KP = cdiv(KK, 32) * 32
+    let ld = p64(KP)
+    let C8 = i8(M * 2 * F, seed, 45)
+    let W = i8(N * KK, seed + 1, 127)
+    if ext {                                            # every term at the bound 45 45 127: 64 terms < 2^24
+        C8 = zeros("int8", [M * 2 * F]) + 45
+        W = zeros("int8", [N * KK]) + 127
+    }
+    let XY = zeros("int16", [p64(M) * ld])
+    launch(K.pair1, cdiv(M * 32, 256), C8, XY, M, F, ld)
+    let WH = zeros("int16", [p64(N) * p64(KK)])
+    let WT = zeros("int16", [KP * p64(N)])
+    launch(K.w2h, [cdiv(KK, 256), N], W, WH, WT, N, KK, p64(KK), p64(N))
+    let c = cast(reshape(C8, [M, 2 * F]), "int64")
+    let cx = reshape(contiguous(transpose(transpose(c)[0..F])), [M, F, 1])
+    let cy = reshape(contiguous(transpose(transpose(c)[F..2 * F])), [M, 1, F])
+    let ref = reshape(cx * cy, [M, KK]) @ transpose(cast(reshape(W, [N, KK]), "int64"))
+    let kc = cdiv(cdiv(KP, 8), splits)
+    let C = zeros("int32", [splits * M * N])
+    let SAT = zeros("int32", [3])
+    let z32 = zeros("int32", [1])
+    let z64 = zeros("int64", [1])
+    launch(K.immh, [cdiv(N, 64), cdiv(M, 64), splits], XY, WT, C, z32, z64, z64, z64, SAT, M, N, KP, 0, 0, 0, kc, 0, 0,
+           0, ld, p64(N), 0, N, 1, M * N, 8)
+    let parts = cast(reshape(C, [splits, M * N]), "int64")
+    let tot = parts[0]
+    for s in 1..splits { tot = tot + parts[s] }
+    return reshape(tot, [M, N]) == ref
+}
+
+print("onepass", check(70, 72, 37, 1, 5, false))
+print("bound", check(70, 72, 37, 1, 6, true))
+print("stride", check(66, 40, 9, 1, 7, false))
+print("split", check(20, 70, 37, 3, 9, false))
