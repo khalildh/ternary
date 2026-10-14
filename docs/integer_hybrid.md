@@ -158,6 +158,9 @@ Quality and speed (single seed, shared machine; `runs/` in the worktree of the c
 | same, run 2: 45 then 127 (load 17 -> 36) | 739 | 635 |
 
 The 45 levels cost 0.0015 nats at d192 2M; the d768 step is 16-20% faster (the cube's products are only part of it).
+At the 1024-token config (d768 L12 F80, V 32768, batch 4 x 1024) 7 alternating 40-step runs of each, with another
+d768 trainer sharing the GPU, gave ms / step (steps 10-40) min / median 1079 / 2176 (CQ 45) vs 1218 / 1959 (CQ 127):
+too noisy to measure; one step of it (2 layers) equals the reference bit for bit with either CQ.
 
 ## Implementations
 
