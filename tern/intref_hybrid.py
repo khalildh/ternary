@@ -152,11 +152,40 @@ def isq(dh):
 # ------------------------------------------------------------------ the model
 
 class Cfg:
+    """The shape. Its bounds (asserted; examples/hybrid_int_model.tern ctx checks the same) keep every integer of the
+    step exact: D <= 1024, F <= 90, T <= 1024, N = B T <= 2^14, V <= 2^15, DH <= 128, KVQ <= 13, NL <= 31.
+
+    Proofs (|.| bounds; e < 2^29, gains |g| < 2^4 real, h / o8 / q8 int8 <= 127, codes c8 <= 127, xy16 <= 127^2):
+      matrix-unit partial sums: every int8 x int8 GEMM flushes its float accumulators every 1024 terms
+          (127^2 1024 < 2^24, exact); the int32 accumulators hold 127^2 K: K = V = 2^15 (head dX) -> 2^29, K = N
+          (dW) -> 2^28, K = F^2 = 8100 per limb (cube) -> 2^27 < 2^31.
+      lin: a = (m << 31) / (127 rms) <= sqrt(D) |g| 2^24 / 127 (m / rms <= sqrt(D) |g|); acc rshr(a e, 24) <=
+          127^2 D sqrt(D) |g| 2^29 / 127 <= 2^55 at D = 1024.
+      cube: |acc| <= 127^3 F^2 < 2^34 (F <= 90); a' = rshr(a_xy sqrt(D), 14) < 2^26 sqrt(D) <= 2^31 (ac < 2^32 / 127),
+          a' e < 2^60, acc rshr(a' e, 34) < 2^60. dX: c = m' sqrt(D) / 2^6 / 127 <= 2^36, acc c <= 127^2 D 2^36 <= 2^60.
+          dW: G <= 127 127^2 N <= 2^35, z = G M' <= 2^35 rshr(2^22 sqrt(D), 14) = 2^62.
+      codes: sum p^2 <= 2^48 F < 2^55; dc: sum_b dXY c8 <= 2^31 127 F < 2^44.5, >> 8, times ac < 2^25.1: < 2^61.6;
+          l2norm backward: sum xh rshr(dc, k) <= 2^28 2^24 F < 2^58.5.
+      norms: |x^| <= sqrt(D) (Q16: < 2^21), sum x^ g dy <= D 2^40 = 2^50; gain terms over N rows <= 2^36 N <= 2^50.
+      head: dX acc c <= 127^2 V 2^31 = 2^60; xent: sum of iexp over V keys <= 2^30 V = 2^45, p = (ex << 24) / S < 2^55.
+      attention (per head; |q|, |k^|, |v^| <= 2^20, k^ = s m with levels |m| <= KVQ; isq = 2^15 / sqrt(DH)): scores
+          q . k^ isq <= 2^40 DH 2^15 / sqrt(DH) <= 2^58.5 (DH <= 128); the probabilities (Q15): sum_j e_j <= 2^30 T =
+          2^40, (e << 15) < 2^45, sum_j p_j <= 2^15 + T / 2 (rounding); O = sum_j p_j v^_j <= (2^15 + T / 2) 2^20 (the
+          row's mass, any T); dP = dO . v^ <= 2^31 2^20 DH <= 2^58; rd <= 2^31 (2^15 + T / 2) < 2^47; dS <= 2^32.1,
+          dS' = rshr(dS isq, 15) <= 2^32.1 / sqrt(DH) and sum_j |dS'_ij| <= that + T (the row's mass again), so dQ =
+          sum_j dS'_ij k^_j <= 2^53; dK^ = sum_{i >= j} dS'_ij q_i <= 2^32.1 2^20 T / sqrt(DH) (a column has no mass
+          bound) <= 2^62 at T = 1024 for any DH >= 2 (2^57 at DH 96); dV^ = sum_i p_ij dO_i <= 2^15 2^31 T = 2^56.
+      On the matrix units the attention products split their wide operand into 11-bit pieces against the levels
+      (|.| <= KVQ): every 32-term slice sums to <= 32 2^11 13 < 2^20 and is added into int64 (any T). The Q15
+      probabilities over 1024 keys: a uniform row is p = 32 +- 1/2 per key; that rounding moves O by about
+      2^-16 sqrt(T / 12) |v| (~0.5% of a uniform row's |O|), the size of the int8 quantization of O that follows."""
+
     def __init__(self, V, D, NL, H, F, KVQ, B, T):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.N = B * T
         self.DH = D // H
-        assert D % H == 0 and self.DH % 2 == 0 and 1 <= KVQ <= 13 and T <= 1024 and D <= 512 and F <= 64
+        assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
+        assert T <= 1024 and D <= 1024 and F <= 90
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
 
     @staticmethod

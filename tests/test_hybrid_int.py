@@ -113,6 +113,59 @@ def test_interpreter_gpu_kernels_head_dim_48(tmp_path):
     check_state(state, d / "tern")
 
 
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_interpreter_long_window_large_vocab(tmp_path, device):
+    """A window past 256 positions (320: ten 32-row tiles, the causal masks between and inside them; the probabilities'
+    sums over more keys) and a vocabulary past 8192 (9000): the tensor code and the gpu kernels' simulation against
+    the reference."""
+    d = make_dir(tmp_path / "m", cfg=[9000, 32, 1, 2, 6, 4, 1, 320], batches=2, seed=8)
+    lines, state = reference(d, 2, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "10", "2"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+WIDE = [200, 768, 1, 8, 80, 4, 1, 32]   # the d768 model's width: D 768, 8 heads of 96, F 80 (C rows of 6400)
+
+
+def test_interpreter_gpu_kernels_wide(tmp_path):
+    """The simulation at the d768 width: the norm backward's per-lane arrays over 768 columns and the rule's over the
+    cube's rows of F^2 = 6400 (both overflowed before: the simulation stops on an index out of range, the GPU wrote past
+    them silently), head size 96."""
+    d = make_dir(tmp_path / "m", cfg=WIDE, batches=1, seed=9)
+    lines, state = reference(d, 1, 10, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "1", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("cfg,steps", [([12000, 96, 2, 2, 8, 4, 1, 1024], 2), (WIDE[:6] + [2, 64], 2)],
+                         ids=["T1024-V12000", "d768-F80"])
+def test_compiled_long_window_and_wide(tmp_path, exe, device, cfg, steps):
+    """Compiled, CPU and GPU: a 1024-token window with a vocabulary past 8192 (the attention products' sums over 1024
+    keys, the head's and cross-entropy's over 12000 classes), and the d768 width (F 80)."""
+    d = make_dir(tmp_path / "m", cfg=cfg, batches=steps, seed=10)
+    lines, state = reference(d, steps, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), str(steps), "10", "2"],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_shape_bounds():
+    """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model and refuse what they don't
+    cover."""
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 1024)
+    IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024)
+    for bad in ([32768, 768, 12, 8, 80, 4, 4, 2048], [32768, 1536, 12, 12, 80, 4, 4, 1024],
+                [32768, 768, 12, 8, 96, 4, 4, 1024], [65536, 768, 12, 8, 80, 4, 4, 1024],
+                [32768, 768, 12, 8, 80, 4, 32, 1024]):
+        with pytest.raises(AssertionError):
+            IH.Cfg(*bad)
+
+
 GEMM_CHECK = ROOT / "tests" / "hybrid_int_gemm_check.tern"
 GEMM_OUT = "flush true\nsplit true\nlimbs true\n"
 
