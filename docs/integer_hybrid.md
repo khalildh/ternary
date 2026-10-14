@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels; 3 more for decoding) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (33 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -54,8 +54,8 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | attention probabilities | Q15 (int32) | integer causal softmax: iexp (Q30), exact division |
 | attention output O | int32 Q16, then int8 per row + unit (max << 8)/127 (Q24) | rshr(p·v̂, 11) |
 | code projections p | int32 Q16, clamped ±(2^24 − 1) | rshr(acc·rshr(a·e, 24), 16) |
-| codes x, y | int8 per half-row (absmax of p) + unit ac (Q32) = max\|p\|·2^32 / (127·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
-| pair code x ⊗ y | int16 = x8·y8 (exact), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units |
+| codes x, y | int8 per half-row (absmax of p on the levels −CQ..CQ; CQ = 127, or cfg's `codeq`) + unit ac (Q32) = max\|p\|·2^32 / (CQ·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
+| pair code x ⊗ y | int16 = x8·y8 (exact, \|·\| ≤ CQ²), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units; CQ ≤ 45: one half each ([below](#codes-of-45-levels-codeq)) |
 | FFN output | Q16: rshr(acc·rshr(a'·e, 34), 22), a' = rshr(a_xy·√D_Q14, 14) | acc = xy16·C8ᵀ (int64, \|acc\| < 2^33) |
 | logits | int32 Q16 | rshr(acc·rshr(a·e, 24), 16) |
 | loss | Q16 per token; dlogits = p − onehot, Q24 | `intref_train.loss` (iexp, iln) |
@@ -72,7 +72,11 @@ Bounds (asserted in the spec, counted where saturation is possible): D ≤ 512, 
 V ≤ 2^15; every product of the step stays below 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at
 every update). Every int8 × int8 product sums at most 1024 terms per float accumulator on the matrix units (|·| < 2^24,
 exact) before it is added into int32 accumulators; int32 sums are exact for K < 2^17. The cube's int16 pair code runs
-as two int8 limbs: a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64.
+as two int8 limbs: a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. With CQ ≤ 45 it runs
+in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24), int32 sums of at most 8192 terms
+(< 2^31: F² ≤ 8192, the dC GEMM's K split covers ≤ 8192 tokens). CQ enters the bounds through the units: ac ≤ 2^32/CQ,
+a_xy ≤ 2^40/CQ², so the cube's row factor a'·e < 2^63 needs CQ ≥ 39 at D = 512 (30 at D = 192; asserted in `Cfg`); the products
+acc·rshr(a'·e, 34), dY·a_xy and the codes' backward are independent of CQ (acc ∝ CQ², the units ∝ 1/CQ²).
 
 ### PRNG streams
 
@@ -114,13 +118,35 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 | SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
 | d384 (F 56): SR + momentum 7/8 lr 2e-3 / **1e-3**, 10M (val @ 10M; AdamW: 2.227) | 2.329 / **2.184** |
 
+## Codes of 45 levels (`codeq`)
+
+`codeq=45` (a new run's cfg.npy gets a 9th entry CQ; without it CQ = 127, and every result above is unchanged bit for
+bit) quantizes the codes to −45..45 instead of −127..127. The pair code x8·y8 then fits half precision exactly
+(\|·\| ≤ 2025 ≤ 2048), so the GPU reads it as one half per pair (`pair1`) instead of two int8 limbs: the cube's forward
+is one GEMM with the forward epilogue (residual included) instead of a 2-way K split plus `cube_epi`, and the dC GEMM
+reads K = F² columns instead of 2·F². The float accumulators are flushed every 64 terms instead of 1024 (`immh`'s `fl`).
+The decoder reads CQ from the run's cfg.npy (the codes kernel takes it; `cube_dec` is exact for any CQ).
+`tests/test_hybrid_codeq.py`: reference == interpreter (tensor code, the kernels' simulation) == compiled CPU == GPU
+(small shapes, one d192 step), the GEMM at its bound, the decoder (1 and 17 rows).
+
+Quality and speed (single seed, shared machine; `runs/` in the worktree of the change):
+
+| | CQ 127 | CQ 45 |
+|---|---|---|
+| d192 2M (MLX init, `starts_2m`, kvq 4), val @ 2M | 2.7707 (= `runs/hybrid-int-kv4-d192-2m` bit for bit) | 2.7722 |
+| d192 2M, ms / step (steps 100-977, load ~35-55) | 50.2 | 39.0 |
+| d768 L12 H8 F80 (tern init seed 1), ms / step (steps 10-40), run 1: 127 then 45 (load 21 -> 11) | 661 | 550 |
+| same, run 2: 45 then 127 (load 17 -> 36) | 739 | 635 |
+
+The 45 levels cost 0.0015 nats at d192 2M; the d768 step is 16-20% faster (the cube's products are only part of it).
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 32 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
+**GPU**: 33 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
 on the GPU, the per-row int128 normalizer scalars on the CPU with `int_params.tern`'s own `fold` / `mult`, the
 update one threadgroup per row; a second batch for the clipped first steps):
 
@@ -129,7 +155,7 @@ update one threadgroup per row; a second batch for the clipped first steps):
   terms; epilogues: raw / K-split partials, the forward rescale (+ residual), the dX rescale.
 - attention: tiled scores and P·v̂ (int64 sums), a row softmax with iexp and exact division, the backward as dP,
   the softmax backward, and three tiled products (dQ, dK̂, dV̂).
-- norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair limbs,
+- norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair code (limbs or one pass),
   the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
   channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rule16`,
   `rule32`).
