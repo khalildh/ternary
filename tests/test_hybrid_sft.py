@@ -180,3 +180,63 @@ def test_train_with_masks(tmp_path, exe):
         assert "fine-tuning" in out and "loss masks" in out
         assert np.array_equal(np.load(ft / "cfg.npy"), np.load(a / "cfg.npy"))
         assert np.load(ft / "step_00005" / "E.ct.npy")[1] == want
+
+
+# ---------------------------------------------------------------- the data builder
+
+def test_chat_mask():
+    """1 from the token after <|assistant|> through its <|end|>; 0 on system / user turns, the marker, <|endoftext|>."""
+    from phase0 import sft_data as SD
+    assert (SD.EOT_ID, SD.SYSTEM, SD.USER, SD.ASSISTANT, SD.END) == (0, 1, 2, 3, 4)
+    ids = [1, 50, 51, 4, 2, 60, 4, 3, 70, 71, 72, 4, 2, 61, 4, 3, 73, 4, 0, 2, 62, 4, 3, 74]
+    want = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1]
+    assert SD.chat_mask(np.array(ids, np.uint16)).tolist() == want
+
+
+TOKENIZER = ROOT / "data" / "mix" / "tokenizer.json"
+
+
+@pytest.mark.skipif(not TOKENIZER.exists(), reason="needs data/mix/tokenizer.json")
+def test_sft_data_build(tmp_path):
+    """A tiny build: the conversations tokenized as the mix (special tokens atomic), the masks exactly the assistant
+    replies with their <|end|>, the pretraining documents whole with mask 1, valid = the held-out conversations."""
+    from tokenizers import Tokenizer
+    from phase0 import sft_data as SD
+    convs = [("<|system|>Be brief.<|end|><|user|>Hi there<|end|><|assistant|>Hello! How can I help?<|end|>"
+              "<|user|>Add 2 and 3.<|end|><|assistant|>5<|end|>"),
+             "<|user|>Name a colour.<|end|><|assistant|>Blue.<|end|>"] * 5
+    (tmp_path / "chat.txt").write_text("<|endoftext|>".join(convs) + "<|endoftext|>")
+    (tmp_path / "held.txt").write_text(convs[1] + "<|endoftext|>")
+    rng = np.random.default_rng(0)
+    pre = np.concatenate([np.append(rng.integers(20, 30000, int(n)), 0) for n in rng.integers(5, 40, 200)])
+    pre.astype(np.uint16).tofile(tmp_path / "pre.bin")
+    meta = SD.build(tmp_path / "out", tmp_path / "chat.txt", tmp_path / "held.txt", tmp_path / "pre.bin", TOKENIZER,
+                    pretrain_frac=0.25, seed=1)
+    tok = Tokenizer.from_file(str(TOKENIZER))
+    ids = np.fromfile(tmp_path / "out" / "train.bin", np.uint16)
+    m = np.fromfile(tmp_path / "out" / "train.mask.bin", np.uint8)
+    assert len(ids) == len(m) == meta["train"]["tokens"] and ids[-1] == 0
+    n_chat = meta["train"]["chat_tokens"]
+    assert 0.2 < meta["train"]["pretrain_tokens"] / (n_chat + meta["train"]["pretrain_tokens"]) < 0.3
+    replies, pre_docs, chats = [], 0, 0
+    ends = np.flatnonzero(ids == 0)
+    for a, b in zip(np.concatenate([[-1], ends[:-1]]), ends):
+        d, dm = ids[a + 1:b + 1], m[a + 1:b + 1]
+        if d[0] in (SD.SYSTEM, SD.USER):                       # a conversation
+            chats += 1
+            assert tok.decode(d.tolist(), skip_special_tokens=False) in [c + "<|endoftext|>" for c in convs]
+            on = np.flatnonzero(dm)
+            runs = np.split(on, np.flatnonzero(np.diff(on) != 1) + 1)
+            for r in runs:
+                assert d[r[0] - 1] == SD.ASSISTANT and d[r[-1]] == SD.END and not np.isin(d[r[:-1]], SD.MARKERS).any()
+                replies.append(tok.decode(d[r].tolist(), skip_special_tokens=False))
+            assert dm.sum() == sum(len(r) for r in runs) and dm[-1] == 0
+        else:                                                    # a pretraining document, wholly trained
+            pre_docs += 1
+            assert dm.all() and any(np.array_equal(d, pre[x + 1:x + 1 + len(d)]) for x in np.flatnonzero(pre == 0)[:-1])
+    assert chats == 10 and pre_docs == meta["train"]["pretrain_docs"] > 0
+    assert sorted(set(replies)) == ["5<|end|>", "Blue.<|end|>", "Hello! How can I help?<|end|>"]
+    vi = np.fromfile(tmp_path / "out" / "valid.bin", np.uint16)
+    vm = np.fromfile(tmp_path / "out" / "valid.mask.bin", np.uint8)
+    assert tok.decode(vi[vm == 1].tolist(), skip_special_tokens=False) == "Blue.<|end|>"
+    assert tok.decode(vi.tolist(), skip_special_tokens=False) == convs[1] + "<|endoftext|>"
