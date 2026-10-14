@@ -1068,7 +1068,8 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
 #
 # RB: per row of every tensor (matrices, then gains; tensor i's rows from RO[i]): SQ its sum of squares (low 64 bits,
 # high), R2 its r2 (mod 2^62, >> 62), KS its K and S, RI its tensor; TB 6 ints per tensor [RO, rows, clipping shift,
-# n, c, 0]; GM the step's gmul.
+# n, c, 0] (c: folded on the GPU by rclip); GM the step's gmul. (A tensor element written by the host inside a GPU
+# batch ends the batch: the step's queue writes none.)
 fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
     let nm = n_mats(c)
     let nt = nm + 2 * c.NL + 1
@@ -1128,6 +1129,7 @@ fn rule_push(X: Ctx, P: Params) {
         let hi = floordiv(st.r2, 4611686018427387904)
         assign(v[0], cast(st.r2 - hi * 4611686018427387904, "int64"))
         assign(v[1], cast(hi, "int64"))
+        X.G.RB.TB[6 * i + 4] = st.c                   # (rclip folds it every step, as the host its copy)
     }
 }
 
@@ -1168,12 +1170,10 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
     for i in 0..nm {
         let m = P.mats[i]
         P.mats[i] = Mat { st: rule_step(m.st), ..m }
-        RB.TB[6 * i + 4] = P.mats[i].st.c
     }
     for i in 0..ng {
         let g = P.gains[i]
         P.gains[i] = Gain { st: rule_step(g.st), ..g }
-        RB.TB[6 * (nm + i) + 4] = P.gains[i].st.c
     }
     let cl = 0
     if clip == 1 { cl = 1 }
@@ -1187,8 +1187,11 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
         if n <= 512 {
             launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
                    RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
-        } else {
+        } else if n <= 4096 {
             launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
+        } else {
+            launch(K.rule16l, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
                    RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
         }
     }

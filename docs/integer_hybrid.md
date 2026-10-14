@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (32 kernels; 3 more for decoding) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (36 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -25,6 +25,29 @@ uv run python -m tern.compiler examples/hybrid_int_train.tern
 ./examples/hybrid_int_train train runs/my-run dim=192 tokens=2000000 seed=1      # tern's own initialization
 uv run python -m triadic.hybrid_int_compare runs/hybrid-tern-init-d192 --batch 2 --seeds 4   # gradients vs MLX
 ```
+
+### A base model over many sessions: warmup-stable-decay
+
+`sched=wsd` replaces the cosine with warmup (10% of the first session's `tokens=`, or `warmup_tokens=`), then a
+constant lr; `decay_tokens=N` (or `decay=F`, a fraction of `tokens=`) decays it to `lr_min` (a fraction of lr,
+default 0.1; `decay_shape=linear`, the default, or `cos`) over the last N tokens. The schedule is kept in
+`RUN/sched.npy`. Without a decay the run stays in the stable phase, so it can be extended and branched:
+
+```sh
+B=./examples/hybrid_int_train
+$B train runs/base sched=wsd dim=384 ffn_dk=56 tokens=100000000     # night 1: stable to 100M (stop / rerun: resumes)
+$B train runs/base tokens=200000000                                # night 2: continues, stable to 200M
+# a usable model from any stable checkpoint (here 100M): a 10M-token decay in its own run dir
+$B train runs/base-100m-d10m branch=runs/base/step_48829 decay_tokens=10000000
+$B eval runs/base-100m-d10m/step_53712                             # its last step: 48829 + 10M / 2048
+```
+
+Extending equals a run started with the larger `tokens=` (bit for bit: the stable steps do not depend on it); a
+branch (`branch=RUN/step_NNNNN` or `RUN/resume_NNNNN`, into a new run dir; the parent is only read) continues the
+parent's data order and step count and ends where the parent would with `tokens` = its step's tokens + N and that
+decay (bit for bit, `tests/test_hybrid_int.py`); pass the parent's `data=` (and `starts=`) again. A resume that
+changes a decay already under way prints a note. The default `sched=cos` is unchanged (and its runs have no
+`sched.npy`).
 
 New runs use the two-trit K / V cache (cfg KVQ = 4, values −4..4: 0.12 nats better than ternary at d384 10M,
 2.079 vs 2.200 val), also over an `init=` dir's cfg; `kvq=1` trains the ternary cache. A resumed run, the decoder and
@@ -120,9 +143,11 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 32 gpu kernels; a step is one GPU batch (forward + backward), then the rule (rows' 128-bit sums of squares
-on the GPU, the per-row int128 normalizer scalars on the CPU with `int_params.tern`'s own `fold` / `mult`, the
-update one threadgroup per row; a second batch for the clipped first steps):
+**GPU**: 36 gpu kernels; a step is one GPU batch: forward, backward and the whole rule, with no CPU work in between
+(the rows' 128-bit sums of squares, the clipping factor, every row's normalizer with the int128 running mean square
+kept on the GPU as two int64 limbs, the update one threadgroup per row; the host only folds each tensor's step count
+and reads gmul and the clip count after the batch). The driver reads the next batch's windows while the GPU runs the
+step:
 
 - `imm`: the integer GEMM on the 8 × 8 simdgroup matrix units: int8 operands (any strides) through threadgroup
   memory as halves, 64 × 64 tiles of 4 simdgroups, K slices of 32, float accumulators flushed into int32 every 1024
@@ -131,8 +156,9 @@ update one threadgroup per row; a second batch for the clipped first steps):
   the softmax backward, and three tiled products (dQ, dK̂, dV̂).
 - norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair limbs,
   the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
-  channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rule16`,
-  `rule32`).
+  channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rclip`, `rnorm`,
+  `rule16`, `rule32`; in a clipped step the rule kernels sum their row's clipped squares and run its normalizer
+  themselves).
 
 Integer sums are associative, so every kernel's result is independent of its schedule; the interpreter simulates the
 kernels and stops on races, divergent barriers and matrix-unit sums that could leave the exact range (the tests run
@@ -148,6 +174,13 @@ it). The run is reproducible bit for bit and its results do not depend on the de
   values) and all 79 state arrays (int16 masters, scales, momentum, normalizer r2 / c / t, gains).
 - one step at the full d192 shape (V 8192, 4 layers, F 40, 8 × 256): reference == GPU, all 147 arrays.
 - `train` stopped at a checkpoint and resumed == not stopped: every checkpoint file byte for byte, the log lines.
+- `sched=wsd`: stopped and extended with a larger `tokens=` == trained with it from the start; a decay branched from
+  a `step_` or `resume_` checkpoint == the run with that decay at its end (checkpoint files byte for byte).
+
+The GPU rule handles rows of up to 8192 values (C's rows are F²): before the rule moved wholly to the GPU, rows of
+more than 4096 values (F 80, as in `runs/hybrid-int-d768-l12-120m`) overflowed `rule16`'s per-thread array and the
+GPU path diverged from the spec from the second step (found comparing the CPU and GPU paths at F 80; that run's
+checkpoints are not reproducible by the spec).
 
 Reproducibility across versions: the first checkpoint of the d192 10M run (`step_00488`, 147 arrays) reproduced
 byte for byte by a later binary (the rule moved from tensor code to gpu kernels) with `TERN_DEVICE=gpu` instead of

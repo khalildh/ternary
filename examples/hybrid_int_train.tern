@@ -389,10 +389,13 @@ fn train(run) {
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, checkpoints every {} steps, {}",
                  steps, N, warm, lr, sname, every, env("TERN_DEVICE")))
 
-    # batches: two token / target buffers each for training and evaluation, so that the next batch is read while the
-    # GPU runs the current one (a buffer a queued step reads is not written)
-    let BT = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]
-    let BG = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]
+    # batches: the next batch is read while the GPU runs the current one, into ints (TI, GI, reused) and then new
+    # tensors in BT[k], BG[k] (k: 0, 1 training, 2, 3 evaluation; the current batch's tensors stay untouched; writing
+    # a tensor's elements would end the GPU batch)
+    let TI = ints_zeros(N)
+    let GI = ints_zeros(N)
+    let BT = [zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0])]
+    let BG = [zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0]), zeros("int64", [0])]
     let n_starts = u16_len(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
@@ -400,15 +403,15 @@ fn train(run) {
         return rng - n_starts * fdiv(rng, n_starts)
     }
     fn fill(path, st: list[int], k) {
-        let tok = BT[k]
-        let tgt = BG[k]
         for b in 0..c.B {
             let w = load_u16(path, st[b], c.T + 1)
             for i in 0..c.T {
-                tok[b * c.T + i] = w[i]
-                tgt[b * c.T + i] = w[i + 1]
+                TI[b * c.T + i] = w[i]
+                GI[b * c.T + i] = w[i + 1]
             }
         }
+        BT[k] = tensor_of(TI)
+        BG[k] = tensor_of(GI)
     }
     # the windows of step s (drawn from the data PRNG without a starts file) into buffer k
     fn fill_train(s, k) {

@@ -1267,7 +1267,7 @@ gpu kernel egrad(DE: buf[int64], GE: buf[int32], n: uint32, SAT: buf[atomic_uint
 # sum the squares of their row's clipped gradient themselves and run its normalizer in their first thread). The
 # rows of all tensors share the buffers SQ (row sums: low 64 bits, high), R2 (r2 mod 2^62, r2 >> 62: the
 # checkpoints' r2lo / r2hi) and KS (K, S) at their tensor's row offset ro; TB has 6 ints per tensor: [ro, rows,
-# clipping shift, n, c, 0] (c: the tensor's bias weight after this step's fold, written by the host every step).
+# clipping shift, n, c, 0] (c: the tensor's bias weight, folded by rclip every step).
 
 # 128-bit sums: (lo, hi) limbs, two's complement; the threadgroup's 256 values in lo[], hi[] are summed into lo[0],
 # hi[0] (tern/gpu/iops.tern tg_sum128)
@@ -1479,7 +1479,8 @@ gpu fn rnorm_row(sh: uint64, sl: uint64, R2: buf[int64], i: uint32, n: uint64, c
 
 # MLX's clip_grad_norm(1.0) in integers from the rows' sums (one threadgroup): S2 = sum over tensors of floor(their
 # sum / 2^k) (k = 24 matrices, 32 gains), GM[0] = gmul = floor(nt 2^16 / isqrt(S2)) when S2 > nt^2 (and clip != 0),
-# else 2^16; FL zeroed for the rule kernels
+# else 2^16; FL zeroed for the rule kernels; every tensor's bias weight folded, TB[6 i + 4] = c - floor(c / 2^7) + 2^25
+# (int_params.tern fold: the host folds its own copy the same way)
 gpu kernel rclip(SQ: buf[int64], TB: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], ntens: uint32, nt: int64,
                  clip: uint32) group 256 {
     let lo = shared("uint64", 256)
@@ -1502,6 +1503,8 @@ gpu kernel rclip(SQ: buf[int64], TB: buf[int64], GM: buf[int64], FL: buf[atomic_
         hi[t] = h
         tg_sum128(lo, hi, t)
         if t == 0 {
+            let c = TB[6 * i + 4]
+            TB[6 * i + 4] = c - bit_shr(c, 7) + 33554432
             let k = TB[6 * i + 2]
             let th = uint64(hi[0])
             let tl = bit_or(bit_shr(lo[0], k), bit_shl(th, 64 - k))
@@ -1665,7 +1668,21 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
     let ks = shared("int64", 4)                      # K, S, L, e[r] (thread 0 writes them; it writes e[r] back)
     let sl = shared("uint64", 8)
     let sh = shared("int64", 8)
-    let vl = local("int64", 32)                      # n <= 8192
+    let vl = local("int64", 16)                      # n <= 4096
+    let tmp = local("int64", 2)
+    let w = local("uint64", 2)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w)
+}
+
+# rule16 for rows of 4096 < n <= 8192 (C's rows at F > 64)
+gpu kernel rule16l(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
+                   KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
+                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 256 {
+    let red = shared("int64", 8)
+    let ks = shared("int64", 4)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
+    let vl = local("int64", 32)
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
     rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w)
