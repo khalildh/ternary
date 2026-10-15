@@ -37,5 +37,5 @@ def test_round_trip_compiled_nets_is_exact(tmp_path):
     assert (tmp_path / "select_dec.tern").read_text() == (
         "fn select(a: int) -> int {\n    return match a > 4 { true => 10, _ => 12 }\n}\n")
     for row in rows:   # every unit read as an idiom: no leftover relus, products of relus or tables
-        idioms = row.split("|")[6]
+        idioms = row.split("|")[-2]
         assert not re.search(r"\b(relu|relu_mul|other|table)\b", idioms), row

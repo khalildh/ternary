@@ -11,8 +11,10 @@
 import wire
 import decompile as dc
 import wire_cases as cases
+import trit_train as tt
 from wire import w_new, w_input, w_const, w_compile
 from decompile import dc_in, dc_in_vals
+from trit_train import TrainOpts
 
 let argv = args()
 let outdir = "build/wire_decompile"
@@ -34,27 +36,133 @@ fn stat_str(m) -> str {
 
 # Decompile, write the files, print one table row.
 fn run(name: str, raw, ins, check_limit: int) {
+    let d = decompile_write(name, raw, ins, check_limit)
+    let (layers, units, weights) = dc.dc_net_stats(raw)
+    let mode = "intervals"
+    if d.exact { mode = "exact" }
+    print(format("| {} | {} / {} / {} | {} | {} / {} | {} |", pad(name, 10), layers, units, weights, mode, d.lines, d.ops, stat_str(d.stats)))
+}
+
+fn decompile_write(name: str, raw, ins, check_limit: int) {
     let d = dc.dc_decompile(raw, ins, name, dc.dc_opts())
     write_file(outdir + "/" + name + "_dec.tern", d.source)
     write_file(outdir + "/" + name + "_net.txt", dc.dc_dump(raw, ins))
     let pts = dc.dc_points(ins, check_limit, 11)
     let want = dc.dc_eval(raw, pts)
     write_file(outdir + "/check_" + name + ".tern", dc.dc_check_source(d, name + "_dec", pts, want))
-    let (layers, units, weights) = dc.dc_net_stats(raw)
-    let mode = "intervals"
-    if d.exact { mode = "exact" }
-    print(format("| {} | {} / {} / {} | {} | {} / {} | {} | {} |", pad(name, 10), layers, units, weights, mode, d.lines, d.ops, len(pts), stat_str(d.stats)))
+    return d
 }
 
 fn header() {
-    print("| net | layers / units / weights | ranges | lines / ops | points | idioms |")
-    print("|---|---|---|---|---|---|")
+    print("| net | layers / units / weights | ranges | lines / ops | idioms |")
+    print("|---|---|---|---|---|")
 }
+
+fn agree(a: list[list[int]], b: list[list[int]]) -> int {
+    let n = 0
+    for i in 0..len(a) {
+        if list_eq(a[i], b[i]) { n = n + 1 }
+    }
+    return n
+}
+
+fn pct(a: int, b: int) -> str {
+    let t = 1000 * a / b
+    let w = 0
+    while (w + 1) * 10 <= t { w = w + 1 }
+    return str(w) + "." + str(t - 10 * w) + "%"
+}
+
+fn size(d) -> str { return str(d.lines) + " / " + str(d.ops) }
 
 if tier == "a" | tier == "all" {
     print("tier a: nets compiled by wire.tern")
     header()
     for cs in cases.compiled_cases() {
         run(cs.name, dc.dc_from_net(w_compile(cs.c), cs.outs), cs.ins, 4096)
+    }
+}
+
+# Tier b: compiled nets with k weights flipped at random, then retrained (greedy trit
+# coordinate descent) back toward the compiled program on the whole domain.
+if tier == "b" | tier == "all" {
+    print("tier b: compiled nets, perturbed and retrained")
+    print("| net | flips | perturbed net = program | decompiled (lines / ops) | idioms | retrained: wrong points | decompiled (lines / ops) | idioms |")
+    print("|---|---|---|---|---|---|---|---|")
+    let bcases = [cases.case_select(), cases.case_max3(), cases.case_clamp_pick(), cases.case_kleene(), cases.case_lookup(), cases.case_gcd(3)]
+    for cs in bcases {
+        let net = w_compile(cs.c)
+        let pts = dc.dc_points(cs.ins, 4096, 1)
+        let want = dc.dc_eval(dc.dc_from_net(net, cs.outs), pts)
+        for k in [1, 3, 6] {
+            let pnet = tt.tt_perturb(net, k, 100 + k)
+            let praw = dc.dc_from_net(pnet, cs.outs)
+            let same = agree(dc.dc_eval(praw, pts), want)
+            let pname = cs.name + "_p" + str(k)
+            let dp = decompile_write(pname, praw, cs.ins, 4096)
+            let r = tt.tt_train(pnet, pts, want, cs.outs, tt.tt_opts(20000, 7 + k))
+            let rname = cs.name + "_p" + str(k) + "_rt"
+            let dr = decompile_write(rname, dc.dc_from_net(r.net, cs.outs), cs.ins, 4096)
+            print(format("| {} | {} | {} | {} | {} | {} | {} | {} |", cs.name, k, pct(same, len(pts)), size(dp), stat_str(dp.stats), r.wrong, size(dr), stat_str(dr.stats)))
+        }
+    }
+}
+
+# Tier c: small nets trained from scratch (trit coordinate descent with annealing) on toy
+# tasks, decompiled as trained and after pruning weights that change no output on the domain.
+fn task_want(task: str, pts: list[list[int]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for p in pts {
+        if task == "max3" {
+            push(out, [max(p[0], max(p[1], p[2]))])
+        } else if task == "sort3" {
+            # stable rank of each input: smaller ones, plus equal ones before it
+            let r: list[int] = []
+            for i in 0..3 {
+                let k = 0
+                for j in 0..3 {
+                    if p[j] < p[i] { k = k + 1 }
+                    if p[j] == p[i] & j < i { k = k + 1 }
+                }
+                push(r, k)
+            }
+            push(out, r)
+        } else if task == "absdiff" {
+            push(out, [abs(p[0] - p[1])])
+        } else {
+            # piecewise: 0 below 0, then 2x up to 4, then 12 - x
+            push(out, [min(2 * max(p[0], 0), 12 - p[0])])
+        }
+    }
+    return out
+}
+
+if tier == "c" | tier == "all" {
+    print("tier c: trained from scratch")
+    print("| task | net (layers / units / weights) | wrong points | decompiled (lines / ops) | idioms | pruned net | decompiled (lines / ops) | idioms |")
+    print("|---|---|---|---|---|---|---|---|")
+    let tasks = [
+        ("max3", [dc_in("a", 0, 4), dc_in("b", 0, 4), dc_in("c", 0, 4)], [6, 6], 1),
+        ("sort3", [dc_in("a", 0, 3), dc_in("b", 0, 3), dc_in("c", 0, 3)], [8], 3),
+        ("absdiff", [dc_in("a", 0, 7), dc_in("b", 0, 7)], [4], 1),
+        ("piecewise", [dc_in("x", -6, 12)], [4, 4], 1),
+    ]
+    let evals = 60000
+    if len(argv) > 2 { evals = parse_int(argv[2]) }
+    for tk in tasks {
+        let (name, ins, widths, nout) = tk
+        let pts = dc.dc_points(ins, 4096, 1)
+        let want = task_want(name, pts)
+        let (net0, outs) = tt.tt_new_net(len(ins), widths, nout, 20, 5)
+        let o = TrainOpts { max_evals: evals, kick: 3, plateau: 10, seed: 7, temp: 2.0 }
+        let r = tt.tt_train(net0, pts, want, outs, o)
+        let raw = dc.dc_from_net(r.net, outs)
+        let d = decompile_write(name + "_tr", raw, ins, 4096)
+        let pnet = tt.tt_prune(r.net, pts, outs)
+        let praw = dc.dc_from_net(pnet, outs)
+        let dp = decompile_write(name + "_pr", praw, ins, 4096)
+        let (l1, u1, w1) = dc.dc_net_stats(raw)
+        let (l2, u2, w2) = dc.dc_net_stats(praw)
+        print(format("| {} | {} / {} / {} | {} / {} | {} | {} | {} / {} / {} | {} | {} |", name, l1, u1, w1, r.wrong, len(pts), size(d), stat_str(d.stats), l2, u2, w2, size(dp), stat_str(dp.stats)))
     }
 }

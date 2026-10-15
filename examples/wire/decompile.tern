@@ -243,6 +243,9 @@ type DState = {
     keys: map[str, int],
     ins: list[InSpec],
     mode: list[int],                 # [1 if exact, number of points]
+    cost: list[int],                 # nonlinear atoms in the atom's tree (a V counts 1)
+    flags: list[int],                # 1: a V in its tree, 2: a product in its tree
+    vw: list[int],                   # the wire of a V atom (-1 for other atoms)
 }
 
 fn _iv_mul(a: int, b: int) -> int {
@@ -260,7 +263,7 @@ fn _clampbig(x: int) -> int { return max(-DC_BIG, min(DC_BIG, x)) }
 fn dc_state(ins: list[InSpec], exact_limit: int) -> DState {
     let D = DState {
         kind: [], l: [], g: [], lo: [], hi: [], glo: [], ghi: [], sup: [], vec: [],
-        keys: map_new(), ins: ins, mode: [0, 1],
+        keys: map_new(), ins: ins, mode: [0, 1], cost: [], flags: [], vw: [],
     }
     let npts = dc_domain_size(ins)
     if npts <= exact_limit {
@@ -278,6 +281,9 @@ fn dc_state(ins: list[InSpec], exact_limit: int) -> DState {
         push(D.glo, 0)
         push(D.ghi, 0)
         push(D.sup, bit_shl(1, i))
+        push(D.cost, 0)
+        push(D.flags, 0)
+        push(D.vw, -1)
         if D.mode[0] == 1 {
             let r = _in_size(s)
             let after = npts / (before * r)
@@ -296,6 +302,18 @@ fn a_vec(D: DState, x: Aff) -> tensor[int64, 1] {
     let v = zeros("int64", [D.mode[1]]) + x.k
     for tc in x.t { v = v + D.vec[tc.0] * tc.1 }
     return v
+}
+
+fn a_cost(D: DState, x: Aff) -> int {
+    let c = 0
+    for tc in x.t { c = min(DC_BIG, c + D.cost[tc.0]) }
+    return c
+}
+
+fn a_flags(D: DState, x: Aff) -> int {
+    let f = 0
+    for tc in x.t { f = bit_or(f, D.flags[tc.0]) }
+    return f
 }
 
 fn a_sup(D: DState, x: Aff) -> int {
@@ -426,6 +444,16 @@ fn _new_atom(D: DState, kind: int, l: Aff, g: Aff, key: str) -> int {
     push(D.l, l)
     push(D.g, g)
     push(D.sup, bit_or(a_sup(D, l), a_sup(D, g)))
+    push(D.vw, -1)
+    if kind == 4 {
+        push(D.cost, 1)
+        push(D.flags, 1)
+    } else {
+        push(D.cost, min(DC_BIG, 1 + a_cost(D, l) + a_cost(D, g)))
+        let f = bit_or(a_flags(D, l), a_flags(D, g))
+        if kind == 2 | kind == 3 { f = bit_or(f, 2) }
+        push(D.flags, f)
+    }
     let lo = 0
     let hi = 0
     let glo = 0
@@ -540,12 +568,6 @@ fn mk_p(D: DState, l: Aff, g: Aff) -> Aff {
     let cl = a_content(l, true)
     if l.t[0].1 < 0 { cl = -cl }
     let l1 = a_div(l, cl)
-    if g1.t[0].1 < 0 {
-        # l relu(g) = l relu(-g) + l g
-        let ng = a_scale(g1, -1)
-        let p = _atom_for(D, 3, l1, ng, "P" + a_key(l1) + "*" + a_key(ng))
-        return a_scale(a_add(a_atom(p, 1), mk_mul(D, l1, g1), 1), cl * cg)
-    }
     let p = _atom_for(D, 3, l1, g1, "P" + a_key(l1) + "*" + a_key(g1))
     return a_atom(p, cl * cg)
 }
@@ -558,8 +580,177 @@ fn mk_reglu(D: DState, l: Aff, g: Aff) -> Aff {
     return mk_p(D, l, g)
 }
 
-fn mk_v(D: DState, x: Aff) -> int {
-    return _new_atom(D, 4, x, a_const(0), "")
+fn mk_v(D: DState, x: Aff, w: int) -> int {
+    let a = _new_atom(D, 4, x, a_const(0), "")
+    D.vw[a] = w
+    return a
+}
+
+# ---- semantic simplification (exact mode) -------------------------------------------------
+
+let DC_GRID = 4096
+
+# The grid over the inputs in sup (the other inputs at their first value): indices into the
+# domain vectors, and the values of the sup inputs at each grid point (the last varies fastest).
+fn _grid(D: DState, sup: list[int]) -> (list[int], list[list[int]]) {
+    let n = len(D.ins)
+    let stride: list[int] = []
+    for i in 0..n { push(stride, 1) }
+    let i = n - 2
+    while i >= 0 {
+        stride[i] = stride[i + 1] * _in_size(D.ins[i + 1])
+        i = i - 1
+    }
+    let idx = [0]
+    let rows: list[list[int]] = [[]]
+    for j in sup {
+        let vs = _in_values(D.ins[j])
+        let nidx: list[int] = []
+        let nrows: list[list[int]] = []
+        for q in 0..len(idx) {
+            for d in 0..len(vs) {
+                push(nidx, idx[q] + d * stride[j])
+                let r = rows[q][0..len(rows[q])]
+                push(r, vs[d])
+                push(nrows, r)
+            }
+        }
+        idx = nidx
+        rows = nrows
+    }
+    return (idx, rows)
+}
+
+# An affine form over the sup inputs through the first grid point and its neighbours (the
+# caller checks it on the whole domain).
+fn _fit_affine(D: DState, sup: list[int], rows: list[list[int]], f: list[int]) -> Option[Aff] {
+    let x = a_const(f[0])
+    let step = len(rows)
+    for p in 0..len(sup) {
+        let size = len(_in_values(D.ins[sup[p]]))
+        step = step / size
+        if size > 1 {
+            let dv = rows[step][p] - rows[0][p]
+            let df = f[step] - f[0]
+            if df % dv != 0 { return None }
+            let al = df / dv
+            x = a_add(x, a_atom(sup[p], al), 1)
+            x = a_add(x, a_const(-al * rows[0][p]), 1)
+        }
+    }
+    return Some(x)
+}
+
+# Directions h to try: each input, and the sum and difference of each pair.
+fn _directions(sup: list[int]) -> list[list[(int, int)]] {
+    let out: list[list[(int, int)]] = []
+    for j in sup { push(out, [(j, 1)]) }
+    for p in 0..len(sup) {
+        for q in p + 1..len(sup) {
+            push(out, [(sup[p], 1), (sup[q], -1)])
+            push(out, [(sup[p], 1), (sup[q], 1)])
+        }
+    }
+    return out
+}
+
+# f as a function of h on the grid: (h values, f values) sorted by h, or empty lists if f is
+# not a function of h or the h values are not consecutive integers.
+fn _as_function_of(sup: list[int], h: list[(int, int)], rows: list[list[int]], f: list[int]) -> (list[int], list[int]) {
+    let m: map[int, int] = map_new()
+    for q in 0..len(rows) {
+        let hv = 0
+        for tc in h {
+            for p in 0..len(sup) {
+                if sup[p] == tc.0 { hv = hv + tc.1 * rows[q][p] }
+            }
+        }
+        match map_get(m, hv) {
+            Some(v) => {
+                if v != f[q] { return ([], []) }
+            }
+            None => map_set(m, hv, f[q])
+        }
+    }
+    let hs = sorted(map_keys(m))
+    let gs: list[int] = []
+    for i in 0..len(hs) {
+        if i > 0 {
+            if hs[i] != hs[i - 1] + 1 { return ([], []) }
+        }
+        push(gs, unwrap(map_get(m, hs[i])))
+    }
+    return (hs, gs)
+}
+
+# Kinks of the piecewise-linear interpolation: (h, change of slope)
+fn _kinks(hs: list[int], gs: list[int]) -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    for i in 1..len(hs) - 1 {
+        let c = (gs[i + 1] - gs[i]) - (gs[i] - gs[i - 1])
+        if c != 0 { push(out, (hs[i], c)) }
+    }
+    return out
+}
+
+# g0 + s (h - h0) + sum c relu(h - k): the canonical form of a function of one direction
+fn _pl_build(D: DState, h: list[(int, int)], hs: list[int], gs: list[int]) -> Aff {
+    let hx = Aff { t: h, k: 0 }
+    let s1 = 0
+    if len(hs) > 1 { s1 = gs[1] - gs[0] }
+    let x = a_add(a_const(gs[0] - s1 * hs[0]), hx, s1)
+    for kc in _kinks(hs, gs) { x = a_add(x, mk_relu(D, a_withk(hx, -kc.0)), kc.1) }
+    return x
+}
+
+# Exact mode: a unit's value r, if its tree has no named value, may be re-expressed from its
+# values on the domain: as an affine form of its inputs, or as a piecewise-linear function of
+# one input (or of a sum / difference of two) with no more relus than r has nonlinear atoms
+# (fewer, when r has no products). The new form is checked on the whole domain.
+fn dc_semantic(D: DState, r: Aff) -> Aff {
+    if D.mode[0] != 1 | a_isconst(r) { return r }
+    let fl = a_flags(D, r)
+    if bit_and(fl, 1) != 0 { return r }
+    let sc = a_cost(D, r)
+    if sc == 0 { return r }
+    let sup = _sup_list(D, a_sup(D, r))
+    let size = 1
+    for j in sup { size = size * _in_size(D.ins[j]) }
+    if size > DC_GRID | len(sup) == 0 { return r }
+    let fv = a_vec(D, r)
+    let all = to_ints(fv)
+    let (idx, rows) = _grid(D, sup)
+    let f: list[int] = []
+    for q in idx { push(f, all[q]) }
+    match _fit_affine(D, sup, rows, f) {
+        Some(x) => {
+            if a_vec(D, x) == fv { return x }
+        }
+        None => ()
+    }
+    let limit = sc
+    if bit_and(fl, 2) == 0 { limit = sc - 1 }
+    let bh: list[(int, int)] = []
+    let bhs: list[int] = []
+    let bgs: list[int] = []
+    let bk = DC_BIG
+    for h in _directions(sup) {
+        let (hs, gs) = _as_function_of(sup, h, rows, f)
+        if len(hs) > 1 {
+            let k = len(_kinks(hs, gs))
+            if k < bk {
+                bk = k
+                bh = h
+                bhs = hs
+                bgs = gs
+            }
+        }
+    }
+    if bk <= limit {
+        let x = _pl_build(D, bh, bhs, bgs)
+        if a_vec(D, x) == fv { return x }
+    }
+    return r
 }
 
 # ---- reading nets -----------------------------------------------------------------------
@@ -709,7 +900,7 @@ fn dc_lift(D: DState, raw: Raw, named: list[int]) -> Lift {
     for cv in raw.consts { cur[cv.0] = a_add(cur[cv.0], a_const(cv.1), 1) }
     fn rd(w: int) -> Aff {
         if named[w] == 1 & len(cur[w].t) >= 2 {
-            if vat[w] < 0 { vat[w] = mk_v(D, cur[w]) }
+            if vat[w] < 0 { vat[w] = mk_v(D, cur[w], w) }
             return a_atom(vat[w], 1)
         }
         return cur[w]
@@ -725,6 +916,7 @@ fn dc_lift(D: DState, raw: Raw, named: list[int]) -> Lift {
                 let (lo, hi) = a_range(D, r)
                 if lo == hi { r = a_const(lo) }
             }
+            r = dc_semantic(D, r)
             push(res, r)
             let deps: list[int] = []
             if a_isconst(r) == false {
@@ -787,11 +979,22 @@ fn dc_names(raw: Raw, lf: Lift) -> list[int] {
 
 # A rendered piece c * s. A bit c * [cond] from a step of h at t also keeps h, t and
 # rise (cond is h >= t; else cond is h < t and alt is h >= t, preferred in selects).
-type Item = { c: int, s: str, p: int, cond: str, alt: str, h: Aff, t: int, rise: logic }
+# atom >= 0: the item is c * that atom in its plain form, shared through a `let` when the
+# emitted text uses it twice or more.
+type Item = { c: int, s: str, p: int, cond: str, alt: str, h: Aff, t: int, rise: logic, atom: int }
 
-type RState = { D: DState, names: list[str], stats: map[str, int] }
+type RState = { D: DState, names: list[str], stats: map[str, int], mute: list[int], req: list[int] }
 
-fn _stat(R: RState, k: str) { map_set(R.stats, k, map_get_or(R.stats, k, 0) + 1) }
+fn _stat(R: RState, k: str) {
+    if R.mute[0] == 0 { map_set(R.stats, k, map_get_or(R.stats, k, 0) + 1) }
+}
+
+fn _stats_save(R: RState) -> list[(str, int)] { return map_items(R.stats) }
+
+fn _stats_restore(R: RState, saved: list[(str, int)]) {
+    for k in map_keys(R.stats) { map_remove(R.stats, k) }
+    for kv in saved { map_set(R.stats, kv.0, kv.1) }
+}
 
 fn _wrap(s: str, p: int, maxp: int) -> str {
     if p > maxp { return "(" + s + ")" }
@@ -813,13 +1016,7 @@ fn _parts(R: RState, x: Aff) -> (list[Item], Aff) {
     let D = R.D
     let res = x
     let items: list[Item] = []
-    # 1. relu pieces with a slope (max / min / abs / relu), latest atom first
-    while true {
-        let (a, c) = _next_unbounded(D, res)
-        if a < 0 { break }
-        res = _relu_piece(R, res, a, c, items)
-    }
-    # 2. products, latest first
+    # 1. products (selects take their arms from the rest), latest first
     let prods: list[int] = []
     for tc in res.t {
         if D.kind[tc.0] == 2 | D.kind[tc.0] == 3 { push(prods, tc.0) }
@@ -830,6 +1027,12 @@ fn _parts(R: RState, x: Aff) -> (list[Item], Aff) {
         let c = a_coef(res, a)
         if c != 0 { res = _product(R, res, a, c, items) }
         i = i - 1
+    }
+    # 2. relu pieces with a slope (max / min / abs / relu), latest atom first
+    while true {
+        let (a, c) = _next_unbounded(D, res)
+        if a < 0 { break }
+        res = _relu_piece(R, res, a, c, items)
     }
     # 3. step functions of one argument
     while true {
@@ -890,7 +1093,11 @@ fn _next_unbounded(D: DState, res: Aff) -> (int, int) {
     return (best, bc)
 }
 
-fn _item(c: int, s: str, p: int) -> Item { return Item { c: c, s: s, p: p, cond: "", alt: "", h: a_const(0), t: 0, rise: false } }
+fn _atom_item(R: RState, c: int, a: int) -> Item {
+    return Item { c: c, s: "", p: P_ATOM, cond: "", alt: "", h: a_const(0), t: 0, rise: false, atom: a }
+}
+
+fn _item(c: int, s: str, p: int) -> Item { return Item { c: c, s: s, p: p, cond: "", alt: "", h: a_const(0), t: 0, rise: false, atom: -1 } }
 
 fn _call2(f: str, a: str, b: str) -> str { return f + "(" + a + ", " + b + ")" }
 
@@ -948,7 +1155,7 @@ fn _relu_piece(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
         return rest_max
     }
     _stat(R, "relu")
-    push(items, _item(c, _call2("max", render_aff(R, g, P_TOP), "0"), P_ATOM))
+    push(items, _atom_item(R, c, a))
     return rest
 }
 
@@ -965,9 +1172,14 @@ fn _cond_of(R: RState, g: Aff) -> (str, Item) {
     let none = _item(0, "", 0)
     let (lo, hi) = a_range(R.D, g)
     if lo < 0 | hi > 1 { return ("", none) }
+    R.mute[0] = R.mute[0] + 1
     let (items, res) = _parts(R, g)
+    R.mute[0] = R.mute[0] - 1
     if len(items) == 1 & a_isconst(res) & res.k == 0 {
-        if items[0].c == 1 & items[0].cond != "" { return (items[0].cond, items[0]) }
+        if items[0].c == 1 & items[0].cond != "" {
+            if R.mute[0] == 0 { _parts(R, g) }
+            return (items[0].cond, items[0])
+        }
     }
     let (s, p) = _assemble(R, items, res, P_SUM)
     return (_wrap(s, p, P_SUM) + " == 1", none)
@@ -1026,11 +1238,29 @@ fn _product(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
             return a_add(rest, y, -1)
         }
         _stat(R, "mul")
-        push(items, _item(c, render_aff(R, l, P_PROD) + " * " + render_aff(R, g, P_PROD), P_PROD))
+        push(items, _atom_item(R, c, a))
         return rest
     }
+    # l relu(g) - l relu(-g) = l * g
+    let ng = a_scale(g, -1)
+    match map_get(D.keys, "P" + a_key(l) + "*" + a_key(ng)) {
+        Some(b) => {
+            if a_coef(rest, b) == -c {
+                _stat(R, "mul")
+                let gg = g
+                let cc = c
+                if g.t[0].1 < 0 {
+                    gg = ng
+                    cc = -c
+                }
+                push(items, _item(cc, render_aff(R, l, P_PROD) + " * " + render_aff(R, gg, P_PROD), P_PROD))
+                return a_add(rest, a_atom(b, -c), -1)
+            }
+        }
+        None => ()
+    }
     _stat(R, "relu_mul")
-    push(items, _item(c, render_aff(R, l, P_PROD) + " * max(" + render_aff(R, g, P_TOP) + ", 0)", P_PROD))
+    push(items, _atom_item(R, c, a))
     return rest
 }
 
@@ -1070,21 +1300,21 @@ fn _rel(R: RState, h: Aff, op: str, t: int) -> str {
 }
 
 fn _bit_item(R: RState, c: int, cond: str) -> Item {
-    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: "", h: a_const(0), t: 0, rise: false }
+    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: "", h: a_const(0), t: 0, rise: false, atom: -1 }
 }
 
 # c * [h >= t] (rise) or c * [h < t] with alt = "h >= t" (preferred in selects)
 fn _step_item(R: RState, c: int, h: Aff, t: int, rise: logic) -> Item {
     if rise {
         let cond = _rel(R, h, ">=", t)
-        return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: "", h: h, t: t, rise: true }
+        return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: "", h: h, t: t, rise: true, atom: -1 }
     }
     let cond = _rel(R, h, "<", t)
-    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: _rel(R, h, ">=", t), h: h, t: t, rise: false }
+    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: _rel(R, h, ">=", t), h: h, t: t, rise: false, atom: -1 }
 }
 
 fn _bit_item_alt(R: RState, c: int, cond: str, alt: str) -> Item {
-    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: alt, h: a_const(0), t: 0, rise: false }
+    return Item { c: c, s: "bit(" + cond + ")", p: P_ATOM, cond: cond, alt: alt, h: a_const(0), t: 0, rise: false, atom: -1 }
 }
 
 # A step-like family (with its fold) -> items; returns the rest.
@@ -1099,7 +1329,7 @@ fn _steps(R: RState, res0: Aff, grp: list[(int, int)], items: list[Item]) -> Aff
         # not a step function (only when a slope was left): plain relus
         for tc in grp {
             _stat(R, "relu")
-            push(items, _item(tc.1, _call2("max", render_aff(R, D.g[tc.0], P_TOP), "0"), P_ATOM))
+            push(items, _atom_item(R, tc.1, tc.0))
         }
         return res
     }
@@ -1214,9 +1444,9 @@ type Elem = { c: int, atom: int, s: str, p: int }
 fn _elem_text(R: RState, e: Elem, ctx: int) -> str {
     if e.atom >= 0 {
         let a = e.atom
-        if R.D.kind[a] == 4 { return "@v" + str(a) + "." + str(ctx) + "@" }
         if R.D.kind[a] == 0 { return R.names[a] }
-        return "?"
+        if R.D.kind[a] != 4 & has(R.req, a) == false { push(R.req, a) }
+        return "@v" + str(a) + "." + str(ctx) + "@"
     }
     return _wrap(e.s, e.p, ctx)
 }
@@ -1226,13 +1456,8 @@ fn _assemble(R: RState, items: list[Item], res: Aff, maxp: int) -> (str, int) {
     let elems: list[Elem] = []
     for tc in res.t {
         let a = tc.0
-        if D.kind[a] == 0 | D.kind[a] == 4 {
-            push(elems, Elem { c: tc.1, atom: a, s: "", p: P_ATOM })
-        } else {
-            # leftovers (not expected): their plain definitions
-            _stat(R, "other")
-            push(elems, Elem { c: tc.1, atom: -1, s: _atom_plain(R, a), p: P_PROD })
-        }
+        if D.kind[a] != 0 & D.kind[a] != 4 { _stat(R, "other") }
+        push(elems, Elem { c: tc.1, atom: a, s: "", p: P_ATOM })
     }
     # one bit and a constant: bit(cond) or a select of two constants
     let onebit = false
@@ -1248,7 +1473,7 @@ fn _assemble(R: RState, items: list[Item], res: Aff, maxp: int) -> (str, int) {
         let s = "match " + items[0].cond + " { true => " + str(k + c) + ", _ => " + str(k) + " }"
         return (s, P_MATCH)
     }
-    for it in items { push(elems, Elem { c: it.c, atom: -1, s: it.s, p: it.p }) }
+    for it in items { push(elems, Elem { c: it.c, atom: it.atom, s: it.s, p: it.p }) }
     let posf: list[Elem] = []
     for e in elems {
         if e.c > 0 { push(posf, e) }
@@ -1299,12 +1524,13 @@ fn _assemble(R: RState, items: list[Item], res: Aff, maxp: int) -> (str, int) {
     return (out, P_SUM)
 }
 
-fn _atom_plain(R: RState, a: int) -> str {
+# The plain text of a relu / product atom: max(g, 0), l * g, l * max(g, 0)
+fn _atom_plain(R: RState, a: int) -> (str, int) {
     let D = R.D
     let k = D.kind[a]
-    if k == 1 { return _call2("max", render_aff(R, D.g[a], P_TOP), "0") }
-    if k == 2 { return render_aff(R, D.l[a], P_PROD) + " * " + render_aff(R, D.g[a], P_PROD) }
-    return render_aff(R, D.l[a], P_PROD) + " * max(" + render_aff(R, D.g[a], P_TOP) + ", 0)"
+    if k == 1 { return (_call2("max", render_aff(R, D.g[a], P_TOP), "0"), P_ATOM) }
+    if k == 2 { return (render_aff(R, D.l[a], P_PROD) + " * " + render_aff(R, D.g[a], P_PROD), P_PROD) }
+    return (render_aff(R, D.l[a], P_PROD) + " * max(" + render_aff(R, D.g[a], P_TOP) + ", 0)", P_PROD)
 }
 
 # ---- emitting ---------------------------------------------------------------------------
@@ -1386,24 +1612,47 @@ fn dc_lift_check(raw: Raw, ins: list[InSpec], pts: list[list[int]], opts: Opts) 
     return ok
 }
 
-# Decompile a net into the source text of `fn fname(inputs) -> int` (one output) or
-# `-> list[int]` (several), valid on the declared domain.
-fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
-    let an = dc_analyze(raw, ins, opts)
-    let D = an.0
-    let lf = an.1
+# The atoms referenced by placeholders @v<atom>.<ctx>@ in a text, with repeats
+fn _refs(s: str) -> list[int] {
+    let out: list[int] = []
+    let parts = split(s, "@v")
+    for i in 1..len(parts) {
+        let q = parts[i]
+        let dot = find(q, ".")
+        if dot > 0 {
+            match try_parse_int(substr(q, 0, dot)) {
+                Ok(v) => push(out, v)
+                Err(e) => ()
+            }
+        }
+    }
+    return out
+}
+
+type Rendered = {
+    stats: map[str, int],
+    vtext: list[str],
+    vprec: list[int],
+    otext: list[str],
+    cnt: list[int],
+    tabs: list[str],
+}
+
+# Stage 3 (and 4): texts of the named values and outputs, and how often each named value is
+# referenced from live text.
+fn _render_all(D: DState, lf: Lift, ins: list[InSpec], opts: Opts, fname: str) -> Rendered {
     let names: list[str] = []
     for a in 0..len(ins) { push(names, ins[a].name) }
-    let R = RState { D: D, names: names, stats: map_new() }
-    # texts of named values (V atoms) and outputs; tables for small-domain leftovers
+    let R = RState { D: D, names: names, stats: map_new(), mute: [0], req: [] }
     let tabsrc: list[str] = []
     let vtext: list[str] = []
     let vprec: list[int] = []
     let nat = len(D.kind)
     for a in 0..nat {
         if D.kind[a] == 4 {
+            let saved = _stats_save(R)
             let (s, p) = render_p(R, D.l[a], P_TOP)
-            let tb = _try_table(R, D.l[a], s, opts, fname, tabsrc)
+            let tb = _try_table(R, D.l[a], s, opts, fname, tabsrc, saved)
             if tb != "" {
                 push(vtext, tb)
                 push(vprec, P_ATOM)
@@ -1418,32 +1667,78 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     }
     let otext: list[str] = []
     for x in lf.outs {
+        let saved = _stats_save(R)
         let s = render_aff(R, x, P_TOP)
-        let tb = _try_table(R, x, s, opts, fname, tabsrc)
+        let tb = _try_table(R, x, s, opts, fname, tabsrc, saved)
         if tb != "" { s = tb }
         push(otext, s)
     }
-    # live named values, reference counts
+    # plain relu / product atoms referenced from the texts (each rendered once)
+    let qi = 0
+    while qi < len(R.req) {
+        let a = R.req[qi]
+        let (s, p) = _atom_plain(R, a)
+        vtext[a] = s
+        vprec[a] = p
+        qi = qi + 1
+    }
     let cnt: list[int] = []
     for a in 0..nat { push(cnt, 0) }
     for s in otext {
-        for a in 0..nat {
-            if D.kind[a] == 4 { cnt[a] = cnt[a] + len(split(s, "@v" + str(a) + ".")) - 1 }
-        }
+        for b in _refs(s) { cnt[b] = cnt[b] + 1 }
     }
     let a = nat - 1
     while a >= 0 {
-        if D.kind[a] == 4 & cnt[a] > 0 {
-            for b in 0..a {
-                if D.kind[b] == 4 { cnt[b] = cnt[b] + len(split(vtext[a], "@v" + str(b) + ".")) - 1 }
-            }
+        if vtext[a] != "" & cnt[a] > 0 {
+            for b in _refs(vtext[a]) { cnt[b] = cnt[b] + 1 }
         }
         a = a - 1
     }
+    return Rendered { stats: R.stats, vtext: vtext, vprec: vprec, otext: otext, cnt: cnt, tabs: tabsrc }
+}
+
+# Decompile a net into the source text of `fn fname(inputs) -> int` (one output) or
+# `-> list[int]` (several), valid on the declared domain. Wires used twice or more become
+# `let`s; a let referenced once in the emitted text is un-named and the net decompiled
+# again (up to 3 times), so idioms can see through it.
+fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
+    assert(len(ins) == len(raw.inputs), "decompile: one InSpec per net input")
+    let D1 = dc_state(ins, opts.exact_limit)
+    let zero: list[int] = []
+    for w in 0..raw.n { push(zero, 0) }
+    let named = dc_names(raw, dc_lift(D1, raw, zero))
+    let it = 0
+    while it < 3 {
+        let D = dc_state(ins, opts.exact_limit)
+        let lf = dc_lift(D, raw, named)
+        let rr = _render_all(D, lf, ins, opts, fname)
+        let changed = false
+        for a in 0..len(D.kind) {
+            if D.kind[a] == 4 & rr.cnt[a] == 1 {
+                if named[D.vw[a]] == 1 {
+                    named[D.vw[a]] = 0
+                    changed = true
+                }
+            }
+        }
+        if changed == false { return _emit(D, rr, ins, fname) }
+        it = it + 1
+    }
+    let D = dc_state(ins, opts.exact_limit)
+    let lf = dc_lift(D, raw, named)
+    return _emit(D, _render_all(D, lf, ins, opts, fname), ins, fname)
+}
+
+fn _emit(D: DState, rr: Rendered, ins: list[InSpec], fname: str) -> Decomp {
+    let nat = len(D.kind)
+    let otext = rr.otext
+    let vtext = rr.vtext
+    let vprec = rr.vprec
+    let cnt = rr.cnt
     # inline values used once, latest first
-    a = nat - 1
+    let a = nat - 1
     while a >= 0 {
-        if D.kind[a] == 4 & cnt[a] == 1 {
+        if vtext[a] != "" & cnt[a] == 1 {
             let ph = "@v" + str(a) + "."
             let done = false
             for i in 0..len(otext) {
@@ -1454,7 +1749,7 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
             }
             let b = a + 1
             while done == false & b < nat {
-                if D.kind[b] == 4 & cnt[b] > 0 & contains(vtext[b], ph) {
+                if vtext[b] != "" & cnt[b] > 0 & contains(vtext[b], ph) {
                     vtext[b] = _subst_v(vtext[b], a, vtext[a], vprec[a])
                     done = true
                 }
@@ -1467,7 +1762,7 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     let lets: list[(int, str)] = []
     let k = 0
     for b in 0..nat {
-        if D.kind[b] == 4 & cnt[b] >= 2 {
+        if vtext[b] != "" & cnt[b] >= 2 {
             k = k + 1
             push(lets, (b, "v" + str(k)))
         }
@@ -1492,18 +1787,18 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     let params: list[str] = []
     for s in ins { push(params, s.name + ": int") }
     let bodytxt = join(body, "\n")
-    let tabtxt = join(tabsrc, "\n")
+    let tabtxt = join(rr.tabs, "\n")
     let src = ""
     if contains(bodytxt, "bit(") | contains(tabtxt, "bit(") {
         src = src + "fn bit(c: logic) -> int {\n    if c { return 1 }\n    return 0\n}\n\n"
     }
-    if len(tabsrc) > 0 { src = src + tabtxt + "\n" }
+    if len(rr.tabs) > 0 { src = src + tabtxt + "\n" }
     src = src + "fn " + fname + "(" + join(params, ", ") + ") -> " + ret + " {\n" + bodytxt + "\n}\n"
     let ops = dc_ops(bodytxt) + dc_ops(tabtxt)
-    let lines = len(body) + _table_lines(tabsrc)
+    let lines = len(body) + _table_lines(rr.tabs)
     return Decomp {
         fname: fname, source: src, nout: nout, ins: ins, lines: lines, ops: ops,
-        stats: R.stats, exact: D.mode[0] == 1,
+        stats: rr.stats, exact: D.mode[0] == 1,
     }
 }
 
@@ -1578,7 +1873,10 @@ fn _atom_at(D: DState, a: int, p: list[int], memo: map[int, int]) -> int {
     return v
 }
 
-type Tree = Leaf(int) | Split(int, int, Tree, Tree)       # input, threshold: x <= t ? left : right
+# A decision tree over the support inputs x_0 .. x_n-1 (positions in the support list):
+# Leaf(p, c, k) returns c * x_p + k (c = 0: the constant k); Split(p, q, t, l, r) is
+# x_p - x_q <= t ? l : r (q = -1: x_p <= t).
+type Tree = Leaf(int, int, int) | Split(int, int, int, Tree, Tree)
 
 fn _distinct(vs: list[int]) -> int {
     let s = set_new()
@@ -1586,75 +1884,131 @@ fn _distinct(vs: list[int]) -> int {
     return len(s)
 }
 
-# Decision tree over points (rows of input values) with values: greedy splits that
-# minimize the distinct values on both sides.
-fn _tree(rows: list[list[int]], vals: list[int], vars: list[int]) -> Tree {
-    if _distinct(vals) == 1 { return Leaf(vals[0]) }
-    let best = DC_BIG
-    let bv = -1
-    let bt = 0
-    for vi in 0..len(vars) {
-        let cs = set_new()
-        for r in rows { set_add(cs, r[vi]) }
-        let cuts = sorted(set_items(cs))
-        for ci in 0..len(cuts) - 1 {
-            let t = cuts[ci]
-            let lv: list[int] = []
-            let rv: list[int] = []
-            for i in 0..len(rows) {
-                if rows[i][vi] <= t {
-                    push(lv, vals[i])
-                } else {
-                    push(rv, vals[i])
-                }
+# The best leaf for the rows: (p, c, k, distinct values left); a leaf fits when distinct is 1.
+fn _leaf_fit(rows: list[list[int]], vals: list[int], nv: int) -> (int, int, int, int) {
+    let bp = 0
+    let bc = 0
+    let bk = vals[0]
+    let bd = _distinct(vals)
+    if bd == 1 { return (bp, bc, bk, bd) }
+    for p in 0..nv {
+        for c in [1, -1] {
+            let ds: list[int] = []
+            for i in 0..len(rows) { push(ds, vals[i] - c * rows[i][p]) }
+            let d = _distinct(ds)
+            if d < bd {
+                bp = p
+                bc = c
+                bk = ds[0]
+                bd = d
             }
-            let sc = _distinct(lv) + _distinct(rv)
+        }
+    }
+    return (bp, bc, bk, bd)
+}
+
+fn _side(rows: list[list[int]], p: int, q: int, t: int, i: int) -> logic {
+    let v = rows[i][p]
+    if q >= 0 { v = v - rows[i][q] }
+    return v <= t
+}
+
+# Greedy: the split (x_p <= t, or x_p - x_q <= t for t in -1, 0) that leaves the fewest
+# distinct values after the best leaf on each side.
+fn _tree(rows: list[list[int]], vals: list[int], nv: int) -> Tree {
+    let (lp, lc, lk, ld) = _leaf_fit(rows, vals, nv)
+    if ld == 1 { return Leaf(lp, lc, lk) }
+    let cands: list[(int, int, int)] = []
+    for p in 0..nv {
+        let cs = set_new()
+        for r in rows { set_add(cs, r[p]) }
+        let cuts = sorted(set_items(cs))
+        for ci in 0..len(cuts) - 1 { push(cands, (p, -1, cuts[ci])) }
+        for q in p + 1..nv {
+            push(cands, (p, q, -1))
+            push(cands, (p, q, 0))
+            push(cands, (q, p, -1))
+        }
+    }
+    let best = DC_BIG
+    let bsp = cands[0]
+    for sp in cands {
+        let (p, q, t) = sp
+        let lr: list[list[int]] = []
+        let lv: list[int] = []
+        let rr: list[list[int]] = []
+        let rv: list[int] = []
+        for i in 0..len(rows) {
+            if _side(rows, p, q, t, i) {
+                push(lr, rows[i])
+                push(lv, vals[i])
+            } else {
+                push(rr, rows[i])
+                push(rv, vals[i])
+            }
+        }
+        if len(lr) > 0 & len(rr) > 0 {
+            let sc = _leaf_fit(lr, lv, nv).3 + _leaf_fit(rr, rv, nv).3
             if sc < best {
                 best = sc
-                bv = vi
-                bt = t
+                bsp = sp
             }
         }
     }
+    let (p, q, t) = bsp
     let lr: list[list[int]] = []
-    let lvals: list[int] = []
+    let lv: list[int] = []
     let rr: list[list[int]] = []
-    let rvals: list[int] = []
+    let rv: list[int] = []
     for i in 0..len(rows) {
-        if rows[i][bv] <= bt {
+        if _side(rows, p, q, t, i) {
             push(lr, rows[i])
-            push(lvals, vals[i])
+            push(lv, vals[i])
         } else {
             push(rr, rows[i])
-            push(rvals, vals[i])
+            push(rv, vals[i])
         }
     }
-    return Split(bv, bt, _tree(lr, lvals, vars), _tree(rr, rvals, vars))
+    return Split(p, q, t, _tree(lr, lv, nv), _tree(rr, rv, nv))
+}
+
+fn _leaf_text(names: list[str], p: int, c: int, k: int) -> str {
+    if c == 0 { return str(k) }
+    let x = names[p]
+    if c == -1 { x = "-" + x }
+    if k > 0 { return x + " + " + str(k) }
+    if k < 0 { return x + " - " + str(-k) }
+    return x
 }
 
 fn _tree_lines(t: Tree, names: list[str], ind: str, out: list[str]) {
     match t {
-        Leaf(v) => push(out, ind + "return " + str(v))
-        Split(vi, th, l, r) => {
-            push(out, ind + "if " + names[vi] + " <= " + str(th) + " {")
+        Leaf(p, c, k) => push(out, ind + "return " + _leaf_text(names, p, c, k))
+        Split(p, q, th, l, r) => {
+            let cond = names[p] + " <= " + str(th)
+            if q >= 0 {
+                cond = names[p] + " <= " + names[q]
+                if th == -1 { cond = names[p] + " < " + names[q] }
+            }
+            push(out, ind + "if " + cond + " {")
             _tree_lines(l, names, ind + "    ", out)
             push(out, ind + "}")
-            _tree_lines(r, names, ind + "", out)
+            _tree_lines(r, names, ind, out)
         }
     }
 }
 
 # If x depends on few inputs and its truth table is smaller than the rendered text s,
 # add a helper function to tabs and return its call; else "".
-fn _try_table(R: RState, x: Aff, s: str, opts: Opts, fname: str, tabs: list[str]) -> str {
-    if opts.tables == false { return "" }
+fn _try_table(R: RState, x: Aff, s: str, opts: Opts, fname: str, tabs: list[str], saved: list[(str, int)]) -> str {
+    let est = dc_ops(s) + 3 * len(_refs(s))      # a shared atom counts as 3 operations
+    if opts.tables == false | est <= 8 { return "" }
     let D = R.D
     let sup = _sup_list(D, a_sup(D, x))
     if len(sup) == 0 { return "" }
     let size = 1
     for i in sup { size = size * _in_size(D.ins[i]) }
     if size > opts.table_limit { return "" }
-    if contains(s, "@v") { return "" }
     let vals = _table_values(D, x, sup)
     # rows over the support only, in the same order as _table_values
     let rows: list[list[int]] = [[]]
@@ -1671,11 +2025,12 @@ fn _try_table(R: RState, x: Aff, s: str, opts: Opts, fname: str, tabs: list[str]
     }
     let names: list[str] = []
     for i in sup { push(names, D.ins[i].name) }
-    let tr = _tree(rows, vals, sup)
+    let tr = _tree(rows, vals, len(sup))
     let lines: list[str] = []
     _tree_lines(tr, names, "    ", lines)
     let ops_tab = dc_ops(join(lines, "\n")) + len(lines)
-    if ops_tab >= dc_ops(s) { return "" }
+    if ops_tab >= est { return "" }
+    _stats_restore(R, saved)
     _stat(R, "table")
     let tname = fname + "_t" + str(len(tabs) + 1)
     let params: list[str] = []
@@ -1752,14 +2107,21 @@ fn dc_dump(raw: Raw, ins: list[InSpec]) -> str {
     return join(lines, "\n") + "\n"
 }
 
+# (layers, units, nonzero weights), counting only units whose left and gate rows are nonzero
 fn dc_net_stats(raw: Raw) -> (int, int, int) {
     let units = 0
     let w = 0
+    let layers = 0
     for step in raw.steps {
+        let live = 0
         for u in step {
-            units = units + 1
-            w = w + len(u.left) + len(u.gate)
+            if len(u.left) > 0 & len(u.gate) > 0 {
+                live = live + 1
+                w = w + len(u.left) + len(u.gate)
+            }
         }
+        units = units + live
+        if live > 0 { layers = layers + 1 }
     }
-    return (len(raw.steps), units, w)
+    return (layers, units, w)
 }
