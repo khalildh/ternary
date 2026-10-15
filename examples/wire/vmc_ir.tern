@@ -55,6 +55,7 @@ fn pe_str(P: Pe, e: int) -> str {
     if e < 0 { return "-" }
     let op = P.op[e]
     if op == "const" { return str(P.v[e]) }
+    if op == "label" { return format("L{}", P.v[e]) }
     if op == "reg" {
         if P.v[e] == -3 { return "rv" }
         if P.v[e] == -4 { return "sp" }

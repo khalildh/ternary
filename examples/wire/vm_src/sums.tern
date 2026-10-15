@@ -1,0 +1,56 @@
+type Tree = Leaf | Node(Tree, int, Tree)
+fn insert(t: Tree, v: int) -> Tree {
+    return match t {
+        Leaf => Node(Leaf, v, Leaf)
+        Node(l, x, r) if v < x => Node(insert(l, v), x, r)
+        Node(l, x, r) => Node(l, x, insert(r, v))
+    }
+}
+fn total(t: Tree) -> int {
+    return match t {
+        Leaf => 0
+        Node(l, x, r) => total(l) + x + total(r)
+    }
+}
+fn inorder(t: Tree, out: list[int]) {
+    match t {
+        Leaf => {}
+        Node(l, x, r) => {
+            inorder(l, out)
+            push(out, x)
+            inorder(r, out)
+        }
+    }
+}
+let t = Leaf
+for v in [5, 2, 8, 1, 9, 3] { t = insert(t, v) }
+let xs: list[int] = []
+inorder(t, xs)
+print(total(t), xs)
+print(insert(insert(Leaf, 2), 1))
+type Shape = Circle(int) | Rect(int, int) | Empty
+fn area(s: Shape) -> int {
+    return match s {
+        Circle(r) => 3 * r * r
+        Rect(w, h) => w * h
+        Empty => 0
+    }
+}
+print(area(Circle(2)), area(Rect(3, 4)), area(Empty), Rect(1, 2), Empty, Circle(5) == Circle(5), Circle(5) == Empty)
+fn safe_div(a: int, b: int) -> Result[int, str] {
+    if b == 0 { return Err("division by zero") }
+    return Ok(a / b)
+}
+fn find(xs: list[int], x: int) -> Option[int] {
+    for i in 0..len(xs) {
+        if xs[i] == x { return Some(i) }
+    }
+    return None
+}
+print(safe_div(7, 2), safe_div(1, 0), result_or(safe_div(1, 0), -1), unwrap(safe_div(9, 3)))
+print(find([4, 5, 6], 5), find([4], 9), unwrap_or(find([4], 9), -1), is_some(find([1], 1)), is_none(None))
+fn fn_half(x: int) -> Option[int] {
+    if x % 2 == 0 { return Some(x / 2) }
+    return None
+}
+print(map_option(Some(3), abs), and_then(Some(4), fn_half), ok_or(None, "none"))

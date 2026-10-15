@@ -7,6 +7,7 @@ tests/test_compiler.py does for the native compiler: every program in examples/w
 a template, print exactly the same through the step machine as through the tern interpreter, including the
 runtime error's message and position."""
 
+import os
 import platform
 import re
 import shutil
@@ -50,9 +51,13 @@ def test_vmc_interpreted():
 
 
 SRC = WIRE / "vm_src"
-FLAGS = {"err_stack.tern": ["--stack", "300"]}
-# where tern and the wire VM differ on purpose (docs/wire_vm.md): tern ints wrap at 40 trits, the VM stops
-DIFFERS = {"err_overflow.tern"}
+# err_stack recurses forever: a small stack reaches the error in a few hundred steps; gc allocates far more than
+# a small heap holds (the collector keeps it bounded)
+FLAGS = {"err_stack.tern": ["--stack", "600"], "gc.tern": ["--heap", "3000"]}
+# the long differential runs (minutes each in the interpreter): TERN_WIRE_VM_FULL=1 runs them too
+FAST = {"control.tern", "defbefore.tern", "err_div.tern", "err_index.tern", "err_stack.tern", "err_store.tern",
+        "logic.tern", "noret.tern", "records.tern", "sums.tern", "trits.tern", "match.tern", "wrap.tern"}
+FULL = os.environ.get("TERN_WIRE_VM_FULL") == "1"
 
 
 def run_tern(path):
@@ -66,24 +71,27 @@ def run_tern(path):
 
 def run_vm(path, *flags):
     r = subprocess.run([sys.executable, "-m", "tern", str(WIRE / "vmc_main.tern"), str(path), *flags],
-                       capture_output=True, text=True, timeout=900, cwd=ROOT)
+                       capture_output=True, text=True, timeout=3600, cwd=ROOT)
     assert "Traceback" not in r.stderr and "assertion failed" not in r.stderr, r.stderr
     return r.stdout.splitlines()
 
 
-@pytest.mark.parametrize("name", sorted(p.name for p in SRC.glob("*.tern") if p.name not in DIFFERS))
+@pytest.mark.parametrize("name", sorted(p.name for p in SRC.glob("*.tern")))
 def test_source_program_equals_interpreter(name):
+    if name not in FAST and not FULL:
+        pytest.skip("a long run: TERN_WIRE_VM_FULL=1")
     path = (SRC / name).relative_to(ROOT)
     assert run_vm(path, *FLAGS.get(name, [])) == run_tern(path)
 
 
-def test_overflow_stops_instead_of_wrapping():
-    path = (SRC / "err_overflow.tern").relative_to(ROOT)
+def test_ints_wrap_like_tern(tmp_path):
+    # tern ints are balanced 40-trit numbers: the step machine wraps bit for bit, across INT_MAX
+    path = tmp_path / "wrap.tern"
+    path.write_text("let m = INT_MAX\nprint(m + 1, -m - 1, m * 2, m + m + m)\nlet x = 1000000000\n"
+                    "print(x * x, x * x * x, (x * x) * (x * x))\n")
     want = run_tern(path)
-    got = run_vm(path)
-    assert got[0] == want[0] == "6402373705728000"
-    assert want[1] == "-1540621287943610238"               # tern: wrapped at 40 trits
-    assert "error: integer overflow" in got[1] and got[1].startswith(f"{path}:4:")
+    assert want[0].startswith("-6078832729528464400 6078832729528464400 -1")
+    assert run_vm(path) == want
 
 
 TEMPLATE = """fn gcd(a, b) {
@@ -116,6 +124,8 @@ print(xs[IDX])
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_random_inputs_equal_interpreter(tmp_path, seed):
+    if seed > 1 and not FULL:
+        pytest.skip("a long run: TERN_WIRE_VM_FULL=1")
     import random
     rng = random.Random(seed)
     xs = [rng.randint(-60, 60) or 1 for _ in range(2 * rng.randint(2, 4))]
@@ -127,7 +137,7 @@ def test_random_inputs_equal_interpreter(tmp_path, seed):
 
 def test_vm_demo_quick():
     out = interpret_demo()
-    assert "gcd: 6 layers, 25 ops, 82 trit weights" in out
+    assert "gcd: 6 layers, 27 ops, 86 trit weights" in out
     assert "gcd: all 64 pairs in 1..8: 196 steps, equal" in out
     assert "fib: n = 0..19: 190 steps, equal; F(100) stops at step" in out and "integer overflow" in out
     assert "unrolled 100 steps: 400 layers, 1200 ops, 3800 trit weights" in out

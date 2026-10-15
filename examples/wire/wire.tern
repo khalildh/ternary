@@ -87,8 +87,10 @@ fn _depth_of(c: Circuit, terms: list[(int, int)]) -> int {
 
 # One operation from normalized terms (distinct wires, trit coefficients).
 fn _op(c: Circuit, left: list[(int, int)], gate: list[(int, int)]) -> int {
-    for t in concat(left, gate) {
-        assert(t.1 >= -1 & t.1 <= 1 & t.1 != 0, "wire: coefficient is not a nonzero trit")
+    for side in [left, gate] {
+        for t in side {
+            assert(t.1 >= -1 & t.1 <= 1 & t.1 != 0, "wire: coefficient is not a nonzero trit")
+        }
     }
     let d = 1 + max(_depth_of(c, left), _depth_of(c, gate))
     return _wire(c, 2, left, gate, d, 0)

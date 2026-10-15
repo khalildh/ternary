@@ -1,0 +1,36 @@
+fn describe(n: int) -> str {
+    return match n {
+        0 => "zero"
+        1 => "one"
+        x if x < 0 => "negative"
+        x if x % 2 == 0 => "even"
+        _ => "odd"
+    }
+}
+for n in [-3, 0, 1, 4, 7] { print(n, describe(n)) }
+fn kleene(a: logic) -> int {
+    return match a {
+        true => 1
+        unknown => 0
+        false => -1
+    }
+}
+print(kleene(true), kleene(unknown), kleene(false), kleene(true & unknown), kleene(false | unknown), kleene(-unknown))
+fn sign(t: trit) -> str {
+    return match t {
+        '-' => "below"
+        '0' => "equal"
+        '+' => "above"
+    }
+}
+for p in [(1, 2), (2, 2), (5, 3)] { print(sign(p.0 <=> p.1)) }
+let total = 0
+for i in 0..10 {
+    let v = match i % 3 {
+        0 => { total = total + 1; 10 }
+        1 => 20
+        _ => 30
+    }
+    total = total + v
+}
+print(total)

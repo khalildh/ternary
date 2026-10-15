@@ -95,7 +95,13 @@ type SLayer = {
     col: tensor[int64, 1],
     coef: tensor[int64, 1],
     idx: tensor[int64, 1], n: int,
+    dense: logic,                  # small layers: l = ml @ v[cols], g = mg @ v[cols] (fewer tensor calls)
+    cols: tensor[int64, 1],
+    ml: tensor[int64, 2],
+    mg: tensor[int64, 2],
 }
+
+let DENSE_MAX = 65536             # a layer runs dense when its two matrices have at most this many entries
 
 # The compiled step machine.
 type Prog = {
@@ -214,6 +220,16 @@ fn vm_sel(m: Vm, cond: int, on: int, off: int, lo: int, hi: int) -> int {
 # clamp(a, lo, hi) = a - relu(a - hi) + relu(lo - a), declared [lo, hi]
 fn vm_clamp(m: Vm, a: int, lo: int, hi: int) -> int {
     let c = m.c
+    let x = a
+    let y = a
+    if lo <= 0 & hi >= 0 & max(hi, -lo) > IMAX / 4 {
+        # wide bounds: relu(a - hi) = relu(relu(a) - hi), so a - hi stays within the machine's range
+        x = w_reglu(c, [], 1, [(a, 1)], 0)
+        y = w_reglu(c, [], 1, [(a, -1)], 0)
+        let r2 = w_lin(c, [(a, 1), (w_reglu(c, [], 1, [(x, 1)], -hi), -1), (w_reglu(c, [], 1, [(y, 1)], lo), 1)], 0)
+        vm_declare(m, r2, lo, hi)
+        return r2
+    }
     let r = w_lin(c, [(a, 1), (w_reglu(c, [], 1, [(a, 1)], -hi), -1), (w_reglu(c, [], 1, [(a, -1)], lo), 1)], 0)
     vm_declare(m, r, lo, hi)
     return r
@@ -489,8 +505,7 @@ fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wap: list[int], wan
             nz = nz + len(c.left[w]) + len(c.gate[w])
         }
         ops = ops + len(by[d])
-        push(layers, SLayer { row: tensor(lr, "int64"), col: tensor(lc, "int64"), coef: tensor(lk, "int64"),
-                              idx: tensor(by[d], "int64"), n: nd })
+        push(layers, _slayer(lr, lc, lk, by[d], nd))
     }
     # |v| <= wmax keeps every row sum within int64: rmax * wmax < 2^63; and wmax <= INT_MAX (tern ints)
     let wmax = INT_MAX
@@ -701,7 +716,39 @@ fn _read(kv: Kv, mem: map[int, int], mode: int, a: int, p: int, q: int) -> int {
 }
 
 # One layer without a check (static mode: proven overflow-free).
+fn _slayer(lr: list[int], lc: list[int], lk: list[int], idx: list[int], nd: int) -> SLayer {
+    let pos = map_new()
+    let cols: list[int] = []
+    for x in lc {
+        if map_get_or(pos, x, -1) < 0 {
+            map_set(pos, x, len(cols))
+            push(cols, x)
+        }
+    }
+    let u = len(cols)
+    let dense = 2 * nd * u <= DENSE_MAX & u > 0
+    let ml = reshape(tensor([0], "int64"), [1, 1])
+    let mg = ml
+    if dense {
+        let flat: list[int] = []
+        for k in 0..2 * nd * u { push(flat, 0) }
+        for k in 0..len(lr) {
+            let at = lr[k] * u + map_get_or(pos, lc[k], 0)
+            flat[at] = flat[at] + lk[k]
+        }
+        let t = tensor(flat, "int64")
+        ml = reshape(t[0..nd * u], [nd, u])
+        mg = reshape(t[nd * u..2 * nd * u], [nd, u])
+    }
+    return SLayer { row: tensor(lr, "int64"), col: tensor(lc, "int64"), coef: tensor(lk, "int64"),
+                    idx: tensor(idx, "int64"), n: nd, dense: dense, cols: tensor(cols, "int64"), ml: ml, mg: mg }
+}
+
 fn _layer_fast(l: SLayer, v: tensor[int64, 1]) -> tensor[int64, 1] {
+    if l.dense {
+        let x = take(v, l.cols)
+        return scatter_add(v, l.idx, (l.ml @ x) * max(l.mg @ x, 0))
+    }
     let lg = scatter_add(zeros("int64", [2 * l.n]), l.row, take(v, l.col) * l.coef)
     return scatter_add(v, l.idx, lg[0..l.n] * max(lg[l.n..2 * l.n], 0))
 }
@@ -725,7 +772,10 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     let st = tensor(s0, "int64")
     let prev = st
     let base = scatter_add(zeros("int64", [P.nw]), P.cwires, P.cvals)
-    let wslots = concat(concat(concat(P.wam, P.wap), P.wan), concat(P.wks, P.wv))
+    let wslots: list[int] = []
+    for part in [P.wam, P.wap, P.wan, P.wks, P.wv] {
+        for x in part { push(wslots, x) }
+    }
     let wsel = tensor(wslots, "int64")
     let watch = tensor(o.watch, "int64")
     let trace: list[list[int]] = []
@@ -752,6 +802,9 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
         }
     }
     let nrd = len(rd)
+    let rat: list[int] = []
+    for d in 0..nl + 1 { push(rat, -1) }
+    for j in 0..nrd { rat[rd[j]] = j }
     while true {
         let v = scatter_add(base, P.state, st)
         let ri = 0
@@ -762,19 +815,27 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
                 ri = 1
             }
         }
-        for d in 1..nl + 1 {
-            if ovf < 0 {
-                if P.stat {
-                    v = _layer_fast(P.layers[d - 1], v)
-                } else {
+        if P.stat {
+            # proven in range: no per-layer check
+            for d in 1..nl + 1 {
+                v = _layer_fast(P.layers[d - 1], v)
+                let j = rat[d]
+                if j >= 0 {
+                    v = _reads(v, kv, mem, o.mode, ra[j], rq[j], rn[j], rr[j])
+                    reads = reads + len(ra[j])
+                }
+            }
+        } else {
+            for d in 1..nl + 1 {
+                if ovf < 0 {
                     let nv = _layer(P.layers[d - 1], v, P.wmax)
                     if len(nv) == 0 { ovf = d } else { v = nv }
-                }
-                if ri < nrd & ovf < 0 {
-                    if rd[ri] == d {
-                        v = _reads(v, kv, mem, o.mode, ra[ri], rq[ri], rn[ri], rr[ri])
-                        reads = reads + len(ra[ri])
-                        ri = ri + 1
+                    if ri < nrd & ovf < 0 {
+                        if rd[ri] == d {
+                            v = _reads(v, kv, mem, o.mode, ra[ri], rq[ri], rn[ri], rr[ri])
+                            reads = reads + len(ra[ri])
+                            ri = ri + 1
+                        }
                     }
                 }
             }

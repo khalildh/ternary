@@ -335,6 +335,11 @@ fn _getloc(L: Low, b: int) -> int { return map_get_or(L.loc[len(L.loc) - 1], b, 
 
 # a new variable binding b holding the value x
 fn bind_var(L: Low, b: int, x: int, t: int, node: int) {
+    let g = map_get_or(L.gaddr, b, -1)
+    if g >= 0 {
+        st(L, pconst(L.P, g), x, node)
+        return
+    }
     if L.I.bcap[b] {
         let box = alloc(L, 1, node)
         st(L, box, x, node)
@@ -511,6 +516,7 @@ fn var_value(L: Low, e: int, t: int) -> int {
     let I = L.I
     let b = map_get_or(I.nbind, e, -1)
     if b < 0 {
+        if A.s[e] == "INT_MAX" { return pconst_i(L.P, IMAX) }
         # a constructor without arguments: a static object
         return ctor_value(L, A.s[e], [], t, e)
     }
@@ -1659,9 +1665,14 @@ fn lower_program(I: Inf, A: Ast, top: list[int]) -> Lowered {
         if bad(Ld) { break }
     }
     if bad(Ld) { return Lowered { L: Ld, err: Ld.errs[0], el: Ld.eline[0], ec: Ld.ecol[0], k: 0, nglob: ng, entry: 0 } }
+    return Lowered { L: Ld, err: "", el: 0, ec: 0, k: 0, nglob: ng, entry: 0 }
+}
+
+# Register allocation (after vmc_fuse): the registers the step net needs.
+fn finish(low: Lowered) -> Lowered {
     let k = 1
-    for r in Ld.ranges { k = max(k, regalloc(Ld, r.0, r.1, r.2)) }
-    return Lowered { L: Ld, err: "", el: 0, ec: 0, k: k, nglob: ng, entry: 0 }
+    for r in low.L.ranges { k = max(k, regalloc(low.L, r.0, r.1, r.2)) }
+    return Lowered { k: k, ..low }
 }
 
 # ---- register allocation ------------------------------------------------------------------------------
@@ -1683,7 +1694,9 @@ fn _uses(P: Pe, I: Ins) -> list[int] {
     _pe_regs(P, I.x, out)
     _pe_regs(P, I.y, out)
     _pe_regs(P, I.z, out)
-    for a in I.args { _pe_regs(P, a, out) }
+    if I.op != "blk" {
+        for a in I.args { _pe_regs(P, a, out) }
+    }
     for a in I.bx { _pe_regs(P, a, out) }
     return out
 }
@@ -1694,14 +1707,25 @@ fn _defs(I: Ins) -> list[int] {
     return []
 }
 
+fn _pe_labels(P: Pe, e: int) -> list[int] {
+    if e < 0 { return [] }
+    if P.op[e] == "label" { return [P.v[e]] }
+    let out: list[int] = []
+    for x in [P.a[e], P.b[e], P.c[e]] {
+        for l in _pe_labels(P, x) { push(out, l) }
+    }
+    return out
+}
+
 fn _succs(L: Low, i: int, end: int) -> list[int] {
     let I = L.code[i]
     let o = I.op
     if o == "jmp" { return [L.labels[I.lab]] }
     if o == "br" { return [L.labels[I.lab], L.labels[I.lab2]] }
     if o == "blk" {
-        if I.lab2 >= 0 { return [L.labels[I.lab], L.labels[I.lab2]] }
-        return [L.labels[I.lab]]
+        let out: list[int] = []
+        for l in _pe_labels(L.P, I.x) { push(out, L.labels[l]) }
+        return out
     }
     if o == "ret" | o == "halt" | o == "trap" { return [] }
     if o == "mul" { return [i + 1, L.labels[I.lab]] }
@@ -1763,10 +1787,31 @@ fn regalloc(L: Low, start: int, end: int, npar: int) -> int {
             i = i - 1
         }
     }
+    # a fused block's dead destinations are dropped; the others are written in parallel: they interfere
+    for i in 0..n {
+        let I = L.code[start + i]
+        if I.op == "blk" {
+            let ds: list[int] = []
+            let vs: list[int] = []
+            for j in 0..len(I.args) {
+                if map_get_or(live_out[i], I.args[j], 0) == 1 {
+                    push(ds, I.args[j])
+                    push(vs, I.bx[j])
+                }
+            }
+            L.code[start + i] = Ins { args: ds, bx: vs, ..I }
+            defs[i] = ds
+        }
+    }
     # interference
     let adj = map_new()
     let regs = map_new()
     for i in 0..n {
+        for a in defs[i] {
+            for b in defs[i] {
+                if a != b { _edge(adj, a, b) }
+            }
+        }
         for r in uses[i] { map_set(regs, r, 1) }
         for d in defs[i] {
             map_set(regs, d, 1)
@@ -1779,7 +1824,12 @@ fn regalloc(L: Low, start: int, end: int, npar: int) -> int {
     # live at entry: the parameters (precolored) interfere with each other
     let color = map_new()
     for r in 0..npar { map_set(color, r, r) }
-    let order = sorted(map_keys(regs))
+    let order: list[int] = []
+    let rmax = -1
+    for r in map_keys(regs) { rmax = max(rmax, r) }
+    for r in 0..rmax + 1 {
+        if map_get_or(regs, r, 0) == 1 { push(order, r) }
+    }
     let k = npar
     for r in order {
         if map_get_or(color, r, -1) < 0 {
@@ -1795,13 +1845,22 @@ fn regalloc(L: Low, start: int, end: int, npar: int) -> int {
             k = max(k, cc + 1)
         }
     }
-    # rewrite
-    let seen = map_new()
+    # rewrite (copy on rename: expression nodes can be shared between instances)
+    let memo = map_new()
     for i in start..end {
-        let I = L.code[i]
-        for e in [I.x, I.y, I.z] { _pe_rename(P, e, color, seen) }
-        for e in I.args { _pe_rename(P, e, color, seen) }
-        for e in I.bx { _pe_rename(P, e, color, seen) }
+        let I0 = L.code[i]
+        let nx = _pe_copy(P, I0.x, color, memo)
+        let ny = _pe_copy(P, I0.y, color, memo)
+        let nz = _pe_copy(P, I0.z, color, memo)
+        let nargs: list[int] = []
+        if I0.op == "blk" {
+            nargs = I0.args
+        } else {
+            for e in I0.args { push(nargs, _pe_copy(P, e, color, memo)) }
+        }
+        let nbx: list[int] = []
+        for e in I0.bx { push(nbx, _pe_copy(P, e, color, memo)) }
+        let I = Ins { x: nx, y: ny, z: nz, args: nargs, bx: nbx, ..I0 }
         let d = I.d
         if d >= 0 { d = map_get_or(color, d, d) }
         let live: list[int] = []
@@ -1832,15 +1891,24 @@ fn _edge(adj: map[int, list[int]], a: int, b: int) {
     }
 }
 
-fn _pe_rename(P: Pe, e: int, color: map[int, int], seen: map[int, int]) {
-    if e < 0 { return }
-    if map_get_or(seen, e, 0) == 1 { return }
-    map_set(seen, e, 1)
+fn _pe_copy(P: Pe, e: int, color: map[int, int], memo: map[int, int]) -> int {
+    if e < 0 { return e }
+    let m = map_get_or(memo, e, -1)
+    if m >= 0 { return m }
+    let r = e
     if P.op[e] == "reg" {
-        if P.v[e] >= 0 { P.v[e] = map_get_or(color, P.v[e], P.v[e]) }
-        return
+        if P.v[e] >= 0 {
+            let c = map_get_or(color, P.v[e], P.v[e])
+            if c != P.v[e] { r = R.pe(P, "reg", P.dom[e], c, -1, -1, -1) }
+        }
+    } else {
+        if P.op[e] != "const" & P.op[e] != "label" {
+            let a = _pe_copy(P, P.a[e], color, memo)
+            let b = _pe_copy(P, P.b[e], color, memo)
+            let c = _pe_copy(P, P.c[e], color, memo)
+            if a != P.a[e] | b != P.b[e] | c != P.c[e] { r = R.pe(P, P.op[e], P.dom[e], P.v[e], a, b, c) }
+        }
     }
-    _pe_rename(P, P.a[e], color, seen)
-    _pe_rename(P, P.b[e], color, seen)
-    _pe_rename(P, P.c[e], color, seen)
+    map_set(memo, e, r)
+    return r
 }

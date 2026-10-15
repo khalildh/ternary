@@ -1,0 +1,6 @@
+fn g() -> int { return h() + 1 }
+print(1)
+fn h() -> int { return 2 }
+print(g())
+print(k(3))
+fn k(x: int) -> int { return x }

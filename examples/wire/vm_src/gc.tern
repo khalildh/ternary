@@ -1,0 +1,16 @@
+# allocates far more than the heap holds: the collector keeps it bounded (run with a small --heap)
+fn churn(n: int) -> int {
+    let keep: list[int] = []
+    let total = 0
+    for i in 0..n {
+        let tmp = [i, i + 1, i + 2]
+        let pair = (tmp, [i])
+        total = total + pair.0[2] + pair.1[0]
+        if i % 50 == 0 { push(keep, i) }
+    }
+    return total + len(keep)
+}
+print(churn(400))
+let s = ""
+for i in 0..60 { s = str(i) + "," }
+print(s)

@@ -17,6 +17,7 @@ import vmc_parse as Q
 import vmc_types as Y
 import vmc_lower as W
 import vmc_gen
+import vmc_fuse
 import vmc_lib
 from vmc_parse import Ast
 from vmc_lower import Lowered
@@ -24,6 +25,8 @@ from vmc_gen import Gen, Out
 
 let STACK = 1048576          # stack cells (frames of K + 1 cells: deeper than tern's interpreter allows)
 let HEAP = 1048576           # heap cells (collected when full)
+
+let FUSE = [true]             # vmc_fuse on (set FUSE[0] = false to compare)
 
 type Comp = { err: str, el: int, ec: int, low: Lowered }
 
@@ -156,7 +159,8 @@ fn _compile(src: str, chunks: list[str], prelude: logic) -> Comp {
     if I.err != "" { return _fail(I.err, I.el, I.ec) }
     let low = W.lower_program(I, A, p.top)
     if low.err != "" { return Comp { err: low.err, el: low.el, ec: low.ec, low: low } }
-    return Comp { err: "", el: 0, ec: 0, low: low }
+    if FUSE[0] { vmc_fuse.fuse(low.L) }
+    return Comp { err: "", el: 0, ec: 0, low: W.finish(low) }
 }
 
 fn build(C: Comp, stack: int, heap: int) -> Gen { return vmc_gen.gen(C.low, stack, heap) }

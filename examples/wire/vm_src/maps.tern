@@ -1,0 +1,12 @@
+let m = map_new()
+let words = ["the", "cat", "the", "dog", "the", "cat"]
+for w in words { map_set(m, w, map_get_or(m, w, 0) + 1) }
+print(m, len(m), map_get(m, "the"), map_get(m, "cow"), map_has(m, "dog"), map_has(m, "cow"))
+print(map_keys(m), map_values(m), map_items(m))
+print(map_remove(m, "cat"), map_remove(m, "cat"), m)
+let s = set_new()
+for x in [3, 1, 3, 2, 1] { set_add(s, x) }
+print(s, len(s), set_has(s, 2), set_has(s, 5), set_items(s), set_remove(s, 1), s)
+let grid = map_of([((0, 0), '+'), ((0, 1), '-')])
+print(map_get_or(grid, (0, 1), '0'), map_get_or(grid, (5, 5), '0'), grid)
+print(set_of(["x", "y"]), set_new(), str(map_new()))

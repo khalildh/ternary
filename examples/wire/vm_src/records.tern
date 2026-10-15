@@ -1,0 +1,28 @@
+type Point = { x: int, y: int }
+type Line = { a: Point, b: Point, name: str }
+fn shift(p: Point, dx: int) -> Point { return Point { x: p.x + dx, ..p } }
+fn length2(l: Line) -> int {
+    let dx = l.b.x - l.a.x
+    let dy = l.b.y - l.a.y
+    return dx * dx + dy * dy
+}
+let p = Point { x: 1, y: 2 }
+let q = shift(p, 10)
+print(p, q, p == q, p == Point { x: 1, y: 2 }, q.x)
+let l = Line { a: p, b: q, name: "pq" }
+print(l, length2(l))
+let Point { x, y } = q
+let (u, v) = (x * 2, y * 3)
+print(x, y, u, v)
+fn quadrant(p: Point) -> int {
+    return match p {
+        Point { x: 0, y: 0 } => 0
+        Point { x, y } if x > 0 & y > 0 => 1
+        Point { x, .. } if x < 0 => 2
+        _ => 3
+    }
+}
+print(quadrant(Point { x: 0, y: 0 }), quadrant(p), quadrant(Point { x: -4, y: 9 }), quadrant(Point { x: 3, y: -1 }))
+let t = (1, "two", true)
+let (a, b, c) = t
+print(t, a, b, c, t.1, (t.0, t.2) == (1, true))

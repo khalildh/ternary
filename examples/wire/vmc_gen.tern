@@ -126,6 +126,7 @@ fn _pw(C: Ctx, i: int, e: int) -> int {
     let a = pw(C, i, P.a[e])
     let d = P.dom[e]
     if o == "neg" { return xw.neg(X, a) }
+    if o == "isunk" { return xw.bit_logic(X, xw.is_unknown(X, _clamp1(C, a))) }
     if o == "abs" { return xw.absv(X, a) }
     if o == "sel" {
         let cb = xw.is_true(X, _clamp1(C, a))
@@ -307,6 +308,18 @@ fn gen(low: Lowered, stack: int, heap: int) -> Gen {
             push(terms[d], (val, 1))
             push(writers[d], (gi, 1))
             push(seq, (gi, 1))
+        }
+        if o == "blk" {
+            for j in 0..len(I.args) {
+                let d = NV + I.args[j]
+                push(terms[d], (_gpw(C, i, I.bx[j]), 1))
+                push(writers[d], (gi, 1))
+            }
+            push(pcterms, (_gpw(C, i, I.x), 1))
+            if I.z >= 0 {
+                vm.vm_trap(m, _and(C, xw.is_true(C.X, _clamp1(C, pw(C, i, I.z))), gi), W.ERR_UNKNOWN, w_const(c, 0),
+                           w_const(c, 0))
+            }
         }
         if o == "br" {
             let x = _clamp1(C, pw(C, i, I.x))
@@ -611,6 +624,9 @@ fn listing(low: Lowered) -> list[str] {
             s = s + ")"
         }
         if I.op == "emit" | I.op == "trap" | I.op == "trapif" { s = s + format(" k={}", I.k) }
+        if I.op == "blk" {
+            for j in 0..len(I.args) { s = s + format(" r{}={}", I.args[j], R.pe_str(P, I.bx[j])) }
+        }
         push(out, s)
     }
     return out

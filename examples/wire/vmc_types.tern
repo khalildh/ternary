@@ -146,6 +146,7 @@ type Inf = {
     fcaps: list[list[int]],       # captured bindings (closures)
     flib: list[logic],            # from the prelude / library
     fpb: list[list[int]],         # the parameters' bindings
+    fcons: list[list[(str, int, int, int)]],   # deferred constraints in its scheme (instantiated with it)
     ftop: map[str, int],
     bname: list[str],             # bindings: variables and functions
     bty: list[int],
@@ -444,6 +445,11 @@ fn _inst(I: Inf, f: int, node: int) -> int {
     }
     map_set(I.ninst, node, fresh)
     map_set(I.nfn, node, f)
+    for q in I.fcons[f] {
+        let b = q.2
+        if b >= 0 { b = subst(I.T, b, m) }
+        _defer(I, q.0, subst(I.T, q.1, m), b, q.3)
+    }
     return subst(I.T, I.fty[f], m)
 }
 
@@ -622,6 +628,7 @@ fn _expr(I: Inf, e: int) -> int {
             }
             return I.bty[b]
         }
+        if name == "INT_MAX" { return _t(I, "int") }
         if map_get_or(I.ctors, name, -1) >= 0 {
             let (res, args) = _ctor_type(I, name, e)
             if len(args) == 0 { return res }
@@ -944,6 +951,7 @@ fn stmt(I: Inf, s: int) {
         return
     }
     if k == "type" {
+        if len(I.cur) == 1 & len(I.scopes) == 2 { return }        # a top-level type: declared up front
         _err(I, "a nested type is not in the wire VM subset", s)
         return
     }
@@ -964,6 +972,7 @@ fn _new_fn(I: Inf, name: str, n: int, parent: int, lib: logic) -> int {
     push(I.fcaps, [])
     push(I.flib, lib)
     push(I.fpb, [])
+    push(I.fcons, [])
     return len(I.fname) - 1
 }
 
@@ -1103,7 +1112,7 @@ fn infer(A: Ast, top: list[int], lib_top: list[int]) -> Inf {
     let I = Inf {
         A: A, T: T, recs: map_new(), rparams: [], rfields: [], rftys: [], rname: [], sums: map_new(), sparams: [],
         sctors: [], scargs: [], sname: [], ctors: map_new(), fname: [], fnode: [], fparent: [], fty: [], fvars: [],
-        fcaps: [], flib: [], fpb: [], ftop: map_new(), bname: [], bty: [], bowner: [], bglobal: [], bcap: [], bfn: [],
+        fcaps: [], flib: [], fpb: [], fcons: [], ftop: map_new(), bname: [], bty: [], bowner: [], bglobal: [], bcap: [], bfn: [],
         bassigned: [], scopes: [], sowner: [], ntype: map_new(), nbind: map_new(), ninst: map_new(), nfn: map_new(),
         pk: [], pa: [], pb: [], pnode: [], cur: [0], errs: [], eline: [], ecol: [], globals: [], err: "", el: 0,
         ec: 0,
@@ -1119,6 +1128,7 @@ fn infer(A: Ast, top: list[int], lib_top: list[int]) -> Inf {
     push(I.fcaps, [])
     push(I.flib, false)
     push(I.fpb, [])
+    push(I.fcons, [])
     # the global scope: top-level functions (the user's win over the library's) and variables
     push(I.scopes, map_new())
     push(I.sowner, 0)
@@ -1194,21 +1204,49 @@ fn infer(A: Ast, top: list[int], lib_top: list[int]) -> Inf {
         if map_get_or(reach, f, 0) == 1 { push(fs, f) }
     }
     for comp in _sccs(fs, edges) {
+        let before = map_new()
+        for q in I.pnode { map_set(before, q, 1) }
         for f in comp { _fn_body(I, f) }
         if bad(I) { return _done(I) }
         solve(I, false)
-        # generalize: variables not in a global's type or a pending constraint
+        # generalize: variables not in a global's type or a pending constraint of another scope; the
+        # component's own pending constraints (indexing a parameter of a still unknown type, ...) move into
+        # its functions' schemes and are solved anew at every use
         let env = map_new()
         for b in I.globals { free_vars(T, I.bty[b], env) }
+        let mine: list[(str, int, int, int)] = []
+        let cvars = map_new()
+        let k = 0
+        while k < len(I.pk) {
+            let fv = map_new()
+            free_vars(T, I.pa[k], fv)
+            if I.pb[k] >= 0 { free_vars(T, I.pb[k], fv) }
+            let local = map_get_or(before, I.pnode[k], 0) == 0
+            for v in map_keys(fv) {
+                if map_get_or(env, v, 0) == 1 { local = false }
+            }
+            if local {
+                push(mine, (I.pk[k], I.pa[k], I.pb[k], I.pnode[k]))
+                for v in map_keys(fv) { map_set(cvars, v, 1) }
+                _drop(I, k)
+            } else {
+                k = k + 1
+            }
+        }
         for x in I.pa { free_vars(T, x, env) }
+        for x in I.pb {
+            if x >= 0 { free_vars(T, x, env) }
+        }
         for f in comp {
             let fv = map_new()
             free_vars(T, I.fty[f], fv)
+            for v in map_keys(cvars) { map_set(fv, v, 1) }
             let vs: list[int] = []
             for v in map_keys(fv) {
                 if map_get_or(env, v, 0) == 0 { push(vs, v) }
             }
             I.fvars[f] = vs
+            I.fcons[f] = mine
         }
     }
     # main
