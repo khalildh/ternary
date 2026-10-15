@@ -193,13 +193,14 @@ def test_train_eval_with_images(tmp_path, exe):
     run(CAP + [str(exe), "train", str(plain), f"data={tmp_path / 'pd'}", "tokens=640"] + shape, env)
     data = write_vlm_data(tmp_path / "vd", np.random.default_rng(2))
     base = plain / "step_00010"
-    for fr in ("0", "1"):
+    for fr in ("0", "1"):         # (the frozen run with batch=1: from= takes the batch's shape)
         out = run(CAP + [str(exe), "train", str(tmp_path / ("v" + fr)), f"from={base}", f"data={data}", "tokens=320",
-                         f"freeze={fr}", "eval_tokens=128", "lr=4000000"], env)
+                         f"freeze={fr}", "eval_tokens=128", "lr=4000000"] + (["batch=1"] if fr == "1" else []), env)
         assert "no image projector, initialized" in out and "images: train" in out
         assert ("frozen" in out) == (fr == "1")
-        cfg = np.load(tmp_path / ("v" + fr) / "cfg.npy")
-        assert cfg.tolist() == np.load(plain / "cfg.npy").tolist() + [127, DI]
+        cfg = np.load(tmp_path / ("v" + fr) / "cfg.npy").tolist()
+        want = np.load(plain / "cfg.npy").tolist() + [127, DI]
+        assert cfg == want[:6] + [1 if fr == "1" else 2] + want[7:]
     ck = tmp_path / "v1" / "step_00005"
     for f in sorted(base.glob("*.npy")):
         if not f.name.endswith((".r2hi.npy", ".r2lo.npy", ".ct.npy", ".m.npy")):

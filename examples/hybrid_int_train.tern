@@ -345,10 +345,13 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
-# from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the shape options
-# and kvq= / codeq= are ignored) and a fresh optimizer: momentum 0, new rule states; from_opt=1 keeps the checkpoint's
-# momentum and rule states; the lr schedule (cos or wsd) restarts over tokens=). A data dir with train.mask.bin /
-# valid.mask.bin (SFT, phase0/sft_data.py) trains and evaluates only the unmasked targets (loss masks, above).
+# from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
+# options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
+# rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
+# tokens=). A data dir with train.mask.bin / valid.mask.bin (SFT, phase0/sft_data.py) trains and evaluates only the
+# unmasked targets (loss masks, above). A data dir with train.img.bin (images, phase0/vlm_data.py) gives a model without
+# a projector one (cfg DI = the store's width; proj initialized by HM.init_proj from the run's seed); freeze=1 trains
+# only the projector (docs/vlm.md).
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 #
 # Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
@@ -410,6 +413,12 @@ fn train(run) {
     } else {
         if opt("from", "") != "" {
             c = HM.cfg_of(load_tensor(cfg_path(opt("from", "")), "int64", 1))
+            if opt("batch", "") != "" | opt("seq", "") != "" {     # the batch's shape (no parameter) may change
+                let cv = HM.cfg_vec(c)
+                cv[6] = parse_int(opt("batch", str(c.B)))
+                cv[7] = parse_int(opt("seq", str(c.T)))
+                c = HM.cfg_of(cv)
+            }
         } else if opt("init", "") != "" {
             c = HM.cfg_of(load_tensor(opt("init", "") + "/cfg.npy", "int64", 1))
         } else {
@@ -696,7 +705,8 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 # ---------------------------------------------------------------- evaluation and merging of checkpoints
 
 # hybrid_int_train eval STATE data=DIR eval_tokens=N: the val loss (nats per token) of a state on DIR/valid.bin,
-# as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows)
+# as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
+# the image rows too (noimg=1, or a model without a projector: without them)
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
@@ -705,6 +715,12 @@ if mode == "eval" {
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)
     let ipath = img_of(path)
+    if ipath != "" & (c.DI == 0 | opt("noimg", "0") == "1") {
+        # without the image rows (a model without a projector, or noimg=1): the placeholders' embeddings only, the
+        # loss of a blind model
+        print(format("eval: {} without its images", path))
+        ipath = ""
+    }
     let N = c.B * c.T
     let nb = max(1, fdiv(parse_int(opt("eval_tokens", "65536")), N))
     let tot = 0
