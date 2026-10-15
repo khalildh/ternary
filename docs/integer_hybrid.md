@@ -15,6 +15,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
 | tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data) |
+| activation dumps and the spliced LM loss for sparse autoencoders (`acts`, `splice`: [sae.md](sae.md)) | `examples/hybrid_int_train.tern`; `sae/`; `tests/test_sae.py` |
 | decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
 
 ```sh

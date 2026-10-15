@@ -595,16 +595,31 @@ fn logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     if X.gpu { gpu_logits(X, P, tok) } else { cpu_logits(X, P, tok) }
 }
 
+# The layers of a model (X.cfg.NL of them) on the residual stream X.X[0]: emb = true embeds tok into it first (false:
+# the caller wrote X.X[0], e.g. the residual stream after some layer of a larger model, with P that model's later
+# layers: examples/hybrid_int_train.tern `splice`); head = true then runs the final norm and the logits into X.LOG
+# (false: stop at X.X[NL], e.g. a model's first layers: `acts`). run(X, P, tok, true, true) == logits(X, P, tok).
+fn run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
+    if X.gpu { gpu_run(X, P, tok, emb, head) } else { cpu_run(X, P, tok, emb, head) }
+}
+
+# the loss of X.LOG (after run with head) against tgt: per-token losses (Q16) into X.LOSS, dlogits into X.LOG
+fn loss(X: Ctx, tgt: tensor[int64, 1]) {
+    if X.gpu { launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V) } else { xent(X, tgt) }
+}
+
 fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     cpu_logits(X, P, tok)
     xent(X, tgt)
 }
 
-fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
+fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { cpu_run(X, P, tok, true, true) }
+
+fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let c = X.cfg
     let D = c.D
     let none = zeros("int32", [0, 0])
-    embed(P.mats[0], tok, X.X[0])
+    if emb { embed(P.mats[0], tok, X.X[0]) }
     for l in 0..c.NL {
         inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l])
         lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
@@ -616,6 +631,7 @@ fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
         codes(X, l)
         cube(X, l, P.mats[mi(l, 3)])
     }
+    if -head { return () }
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
 }
@@ -997,7 +1013,9 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
     launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
 }
 
-fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
+fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { gpu_run(X, P, tok, true, true) }
+
+fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let c = X.cfg
     let N = X.N
     let D = c.D
@@ -1010,7 +1028,7 @@ fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
     let cw = attn_cw(X)
     let ld = p64(D)
     gpu_sync(X, P)
-    launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
+    if emb { launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT) }
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
@@ -1029,6 +1047,7 @@ fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) {
         gpair(X, l, N)
         gcube(X, l, P.mats[mi(l, 3)])
     }
+    if -head { return () }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, N, ld)
     glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HI32, 0])
 }
