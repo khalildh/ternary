@@ -16,6 +16,7 @@ compared with a standard non-negative TopK SAE at the same m and k. The codes ca
 | interpretability: sign coherence, monosemanticity proxies, sparse probing, absorption (no LLM); autointerp (LLM) | `sae/interp.py`, `sae/autointerp.py`; docs/sae_interp.md |
 | codes in the triadic sims' format, a memory demo | `sae/triadic.py` |
 | tests | `tests/test_sae.py` |
+| transcoders (an FFN's input → output; sparse triadic FFNs): `acts site=ffn_out`, `in=` | `sae/transcoder.py`; docs/transcoder.md |
 
 ## The activation dump
 
@@ -29,6 +30,7 @@ gpu kernels with `TERN_DEVICE=auto`/`gpu`, tensor code with `cpu`; no head) and 
 | `resid` (default) | the residual stream after block L (X[L+1]) | `fmt=i16s` (default): int16 + per-row shift, real = x · 2^(xs − 16) (the row's max keeps 15 bits: 2 bytes per value); `fmt=int32`: the Q16 integers, real = x / 2^16 (exact) |
 | `mid` | after layer L's attention (XM[L], the triadic FFN's residual input) | same |
 | `ffn_in` | the FFN's normed input (mlp_norm's int8 output) | int8 + per-row Q24 unit, real = x · xa / 2^24 (exact) |
+| `ffn_out` | the FFN's contribution X[L+1] − XM[L], with its input rows (`in_` / `ina_`) and, fmt int32, XM[L] (`mid_`) | as resid; docs/transcoder.md |
 
 Per shard of `shard_windows` windows (default 256 windows = 262144 rows at T 1024): `x_NNNNN.npy`, `xs_` / `xa_`
 (units), `tok_` (int32 token ids), `off_` (int64 offsets in the bin: the context of any row can be read back),
