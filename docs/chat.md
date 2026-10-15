@@ -141,6 +141,20 @@ positions such as the first, far above the rest).
   multiple of the median |value| of the whole stream (log-scaled bars, >= 100x in the warm colour), with the
   positions that carry them (at least half the dimension's largest); and position 0's residual norm over the median
   of the others'. Clicking a dimension selects its layer and first position.
+### Tuned lens
+
+The logit lens reads an early layer through the final norm and head as if the remaining layers were not there, which
+for early layers is often far from the model's own prediction. The *tuned lens* (`chat/tuned_lens.py`,
+[tuned_lens.md](tuned_lens.md)) first maps the residual through a per-layer affine translator trained to make that
+reading match the model's final distribution. Train one per model (it is saved next to it as `tuned_lens.npz`):
+
+```sh
+uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+```
+
+When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
+measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
+held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
 
 ## Pieces
 
@@ -618,6 +632,9 @@ final norm, the head).
 `GET /api/inspect/sinks?trace=ID[&top=K]` (heads and outliers, `chat/sinks.py`): `{heads: [{layer, head, sink, prev,
 self, dist, kind: "sink" | "previous-token" | "self" | "mixed"}], massive: [{layer, median_abs, dims: [{dim,
 max_abs, ratio, positions}]}], pos0_norm_ratio: [per layer], thresholds, T, n_layers, heads_per_layer}`.
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens). `GET /api/tuned?model=NAME`: the model's tuned lens
+(`available`, and per layer `logit_kl` / `tuned_kl`); when it has one, the summary's layers also carry `tuned_top`,
+`tuned_p`, `tuned_next_p` and the position `tuned` (the top 8 per layer).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the
