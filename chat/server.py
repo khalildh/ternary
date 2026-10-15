@@ -37,6 +37,8 @@
                                  --claude; chat/claude.py)
     POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
                                  patching heatmaps, Patchscopes-lite
+    POST /api/explain/score | scan | test | bundles | notes, GET /api/explain/notes   explanation tests of one unit
+                                 (chat/explain.py, docs/explanations.md): scores, the corpus reference, the verdict
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -481,6 +483,14 @@ def openai_request(body, chat=None):
                        "top_k": body.get("top_k"), "penalty": body.get("presence_penalty")}}
 
 
+EXPLAIN_POST = tuple(f"/api/explain/{op}" for op in ("score", "scan", "test", "bundles", "notes"))   # ---- explain
+
+
+def explain_mod():
+    from . import explain
+    return explain
+
+
 def make_handler(chat: Chat):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -576,6 +586,9 @@ def make_handler(chat: Chat):
                     self._json({"tokens": tr.ids, "pieces": chat.tok.pieces(tr.ids)})
                 except KeyError as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
+            elif path == "/api/explain/notes":              # ---- explain: stored explanations (chat/explain.py)
+                self._explain(lambda: explain_mod().api_get(chat, path, {k: unquote(v.replace("+", " "))
+                                                                         for k, v in q.items()}))
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -623,6 +636,8 @@ def make_handler(chat: Chat):
                     self._openai(body)
                 elif path == "/api/claude":                    # ---- claude: Ask Claude (chat/claude.py)
                     self._claude(body)
+                elif path in EXPLAIN_POST:                     # ---- explain: explanation tests (chat/explain.py)
+                    self._explain(lambda: explain_mod().api(chat, path, body))
                 else:
                     self._json({"error": "not found"}, 404)
             except (BrokenPipeError, ConnectionResetError):
@@ -630,6 +645,14 @@ def make_handler(chat: Chat):
             except Exception as e:                           # noqa: BLE001
                 traceback.print_exc()
                 self._json({"error": str(e)}, 500)
+
+        def _explain(self, f):                         # ---- explain
+            try:
+                self._json(f())
+            except ApiError as e:
+                self._api_error(e)
+            except (KeyError, IndexError, ValueError) as e:
+                self._json({"error": str(e).strip("'\"")}, 400)
 
         def _api_error(self, e):
             self._json({"error": str(e), **({"hint": e.hint} if e.hint else {})}, e.status)
