@@ -1,17 +1,34 @@
-"""Sparse autoencoders with TopK and ternary codes (MLX; docs/sae.md).
+"""Sparse autoencoders with TopK and ternary codes (MLX; docs/sae.md, docs/sae_research.md).
 
 Variants (same dictionary size m and sparsity k):
 
 - ``topk``: the TopK SAE of Gao et al. 2024. pre = W_enc (x - b_dec) + b_enc; the k largest pre-activations kept
   (no ReLU before the selection), then clamped at 0 (non-negative codes); x_hat = W_dec^T z + b_dec with unit-norm
   decoder rows (renormalized after every step, the gradient's component along each row removed first); b_dec
-  initialized to the data mean, W_enc = W_dec^T.
+  initialized to the data mean (or geometric median), W_enc = W_dec^T.
 - ``trit``: the k largest |pre| kept as their signs: z in {-1, 0, +1}^m with exactly k nonzeros (a learned sparse
   ternary hypervector / SDR); x_hat = s D^T z + b_dec with a per-token scale s: ``scale=ls`` the closed-form least
   squares s = <D^T z, x - b_dec> / |D^T z|^2 (clamped at 0), or ``scale=learned`` s = softplus(w_s . (x - b_dec) + b_s).
-  The backward goes straight through the sign (dz / dpre = 1 on the k selected entries).
+  The backward goes straight through the sign (dz / dpre = 1 / t on the k selected entries, t = the row's mean
+  selected |pre|).
 - ``trit2``: the same with two levels per sign: |z| = 2 where |pre| > 1.5 x the mean |pre| of the row's k selected
   entries, else 1 (z in {-2, -1, 0, 1, 2}).
+
+Options (Config; docs/sae_research.md for why):
+
+- ``select="batch"``: BatchTopK (Bussmann et al. 2024): training keeps the B k largest scores of the batch (pre for
+  topk, |pre| for trit), so the per-row count varies around k; inference keeps the scores above ``theta``, an EMA of
+  the training batches' cut.
+- ``gain`` (trit / trit2): a learned per-latent gain g: x_hat = s D^T (g * z) + b_dec. The codes stay ternary; a latent
+  whose direction is needed with a smaller weight than the row's common scale s no longer hurts whenever it fires.
+- ``pre_norm`` (trit / trit2): the selection is on |pre_i| / rms_i, rms an EMA of each latent's RMS pre-activation
+  (no gradient). The forward of a ternary SAE does not depend on a latent's encoder norm, so nothing stops the norms
+  from drifting apart and the small ones from never being selected again; this removes that degree of freedom.
+- ``matryoshka=(m_1, .., m_J)``: the loss averages the reconstruction FVU of the codes' first m_j latents and of all
+  of them (Bussmann et al. 2025, Nabeshima 2025): early latents learn general features, and a code's prefix is a
+  coarser code of the same row.
+- training only (sae/train.py): ``alpha`` < 1 makes the trit forward use the signed magnitudes
+  alpha level + (1 - alpha) |pre| / t (annealed to the signs), and the trainer can resample dead latents.
 
 AuxK (Gao et al.): the residual x - x_hat (no gradient) is reconstructed from the k_aux most active dead latents
 (no activation in the last ``dead_tokens`` training tokens), with weight ``aux_coef`` in the loss; the codes used
@@ -29,6 +46,7 @@ import mlx.nn as nn
 import numpy as np
 
 KINDS = ("topk", "trit", "trit2")
+BUFFERS = ("theta", "rms")      # state kept with the parameters but not trained (no gradient reaches them)
 
 
 @dataclass
@@ -41,15 +59,23 @@ class Config:
     k_aux: int = 0              # 0: d / 2
     aux_coef: float = 1.0 / 32
     norm: float = 1.0           # inputs are multiplied by this first (unit mean squared norm per dimension)
+    select: str = "token"       # "token" (the k largest per row) or "batch" (BatchTopK)
+    gain: bool = False          # trit / trit2: a learned per-latent gain
+    pre_norm: bool = False      # trit / trit2: select on |pre| / (the latent's running RMS pre)
+    matryoshka: tuple = ()      # nested prefix sizes m_1 < .. < m_J < m with their own reconstruction losses
 
     def __post_init__(self):
         assert self.kind in KINDS and self.scale in ("ls", "learned") and 0 < self.k <= self.m
+        assert self.select in ("token", "batch")
+        self.matryoshka = tuple(int(v) for v in self.matryoshka)
+        assert all(0 < a < b for a, b in zip(self.matryoshka, self.matryoshka[1:] + (self.m,))), self.matryoshka
         if self.k_aux <= 0:
             self.k_aux = min(self.m, max(1, self.d // 2))
 
 
 def init_params(cfg, mean=None, seed=0):
-    """W_dec unit rows (m, d), W_enc = W_dec^T, b_dec = the (normalized) data mean."""
+    """W_dec unit rows (m, d), W_enc = W_dec^T, b_dec = `mean` (the normalized data's mean or geometric median), the
+    variant's extra parameters and buffers."""
     rng = np.random.default_rng(seed)
     W = rng.normal(size=(cfg.m, cfg.d)).astype(np.float32)
     W /= np.linalg.norm(W, axis=1, keepdims=True)
@@ -58,7 +84,27 @@ def init_params(cfg, mean=None, seed=0):
     if cfg.kind != "topk" and cfg.scale == "learned":
         p["w_s"] = mx.zeros((cfg.d,))
         p["b_s"] = mx.array([math.log(math.e - 1.0)])          # softplus(b_s) = 1
+    if cfg.kind != "topk" and cfg.gain:
+        p["log_g"] = mx.zeros((cfg.m,))                         # g = exp(sqrt(d) log_g) (gain())
+    if cfg.select == "batch":
+        p["theta"] = mx.zeros(())                               # set from the first training batch's cut
+    if cfg.kind != "topk" and cfg.pre_norm:
+        p["rms"] = mx.zeros((cfg.m,))                           # set from the first training batch
     return p
+
+
+def geometric_median(x, iters=50):
+    """Weiszfeld's iteration for argmin_y sum_i |x_i - y| over the rows of x (numpy (n, d)), from the mean."""
+    x = np.asarray(x, np.float64)
+    y = x.mean(axis=0)
+    for _ in range(iters):
+        w = 1.0 / np.maximum(np.linalg.norm(x - y, axis=1), 1e-9)
+        y2 = (w[:, None] * x).sum(axis=0) / w.sum()
+        done = np.linalg.norm(y2 - y) <= 1e-7 * max(np.linalg.norm(y), 1.0)
+        y = y2
+        if done:
+            break
+    return y
 
 
 def topk_idx(score, k, nb=32):
@@ -83,6 +129,27 @@ def topk_mask(score, k):
     return mx.put_along_axis(mx.zeros_like(score), idx, mx.ones(idx.shape, score.dtype), axis=-1), idx
 
 
+def batch_cut(score, k, cap=4):
+    """BatchTopK's cut: the (B k)-th largest entry of score (B, m), found among each row's cap k largest (exact
+    unless a row holds more than cap k of the batch's B k largest; then the cut is a little lower)."""
+    B, m = score.shape
+    c = min(m, cap * k)
+    cand = mx.take_along_axis(score, topk_idx(score, c), axis=-1).reshape(-1)
+    return mx.sort(cand)[-B * k]
+
+
+def select(p, cfg, score, train):
+    """(mask (B, m) 0/1, idx (B, k) or None, the batch's cut or None). token: the k largest per row; batch: in training
+    the B k largest of the batch, at inference the entries above theta."""
+    if cfg.select == "token":
+        mask, idx = topk_mask(score, cfg.k)
+        return mask, idx, None
+    if train:
+        cut = batch_cut(score, cfg.k)
+        return (score >= cut).astype(score.dtype), None, cut
+    return (score > p["theta"]).astype(score.dtype), None, None
+
+
 def levels(pre, mask, kind):
     """The ternary codes' values on the selected entries: sign(pre), and for trit2 |z| = 2 where |pre| > 1.5 x the
     row's mean selected |pre|."""
@@ -90,16 +157,19 @@ def levels(pre, mask, kind):
     if kind == "trit":
         return sg * mask
     a = mx.abs(pre) * mask
-    t = a.sum(axis=-1, keepdims=True) / mx.maximum(mask.sum(axis=-1, keepdims=True), 1.0)
-    return sg * mask * mx.where(a > 1.5 * t, 2.0, 1.0)
+    return sg * mask * mx.where(a > 1.5 * mean_sel(pre, mask), 2.0, 1.0)
+
+
+def mean_sel(pre, mask):
+    """t: the row's mean selected |pre| (no gradient)."""
+    return mx.stop_gradient((mx.abs(pre) * mask).sum(axis=-1, keepdims=True) /
+                            mx.maximum(mask.sum(axis=-1, keepdims=True), 1.0)) + 1e-6
 
 
 def ste(pre, mask):
     """The straight-through term (0 forward): dz / dpre = 1 / t on the selected entries, t = the row's mean selected
     |pre| (no gradient), so the gradient does not depend on the encoder's overall scale (the forward doesn't)."""
-    t = mx.stop_gradient((mx.abs(pre) * mask).sum(axis=-1, keepdims=True) /
-                         mx.maximum(mask.sum(axis=-1, keepdims=True), 1.0)) + 1e-6
-    r = pre / t
+    r = pre / mean_sel(pre, mask)
     return (r - mx.stop_gradient(r)) * mask
 
 
@@ -108,23 +178,51 @@ def ls_scale(u, xc):
     return mx.maximum((u * xc).sum(axis=-1, keepdims=True) / ((u * u).sum(axis=-1, keepdims=True) + 1e-8), 0.0)
 
 
-def forward(p, cfg, x):
-    """x (B, d) normalized -> dict(x_hat, z (dense codes), pre, mask, s)."""
+def preacts(p, cfg, x):
+    """(x - b_dec, pre, raw pre): pre = W_enc (x - b_dec) + b_enc, with pre_norm divided by the running RMS."""
     xc = x - p["b_dec"]
-    pre = xc @ p["W_enc"] + p["b_enc"]
+    raw = xc @ p["W_enc"] + p["b_enc"]
+    if "rms" in p:
+        return xc, raw / (mx.stop_gradient(p["rms"]) + 1e-6), raw
+    return xc, raw, raw
+
+
+def gain(p, cfg):
+    """The per-latent gain g = exp(sqrt(d) log_g), or 1. (The sqrt(d): Adam moves a parameter by about the learning
+    rate per step, a relative step of lr sqrt(d) for the decoder's entries (~1 / sqrt(d)); so the same for g.)"""
+    return mx.exp(math.sqrt(cfg.d) * p["log_g"]) if "log_g" in p else 1.0
+
+
+def decode(p, cfg, z, xc, prefix=None):
+    """(x_hat - b_dec, s) of dense codes z (B, m), from the first `prefix` latents only if given."""
+    W = p["W_dec"]
+    if "log_g" in p:
+        z = z * gain(p, cfg)
+    if prefix is not None:
+        z, W = z[:, :prefix], W[:prefix]
+    u = z @ W
     if cfg.kind == "topk":
-        mask, idx = topk_mask(mx.stop_gradient(pre), cfg.k)
+        return u, None
+    s = ls_scale(u, xc) if cfg.scale == "ls" else nn.softplus(xc @ p["w_s"][:, None] + p["b_s"])
+    return s * u, s
+
+
+def forward(p, cfg, x, alpha=None, train=False):
+    """x (B, d) normalized -> dict(x_hat, z (dense codes), pre, raw (pre before pre_norm), mask, idx (token select),
+    s, cut (batch select, training), xc). alpha (trit / trit2, training; None = 1): the forward's codes are
+    alpha level + (1 - alpha) sign |pre| / t on the selected entries; the backward is the same for any alpha."""
+    xc, pre, raw = preacts(p, cfg, x)
+    if cfg.kind == "topk":
+        mask, idx, cut = select(p, cfg, mx.stop_gradient(pre), train)
         z = mx.maximum(pre, 0.0) * mask
-        return dict(x_hat=z @ p["W_dec"] + p["b_dec"], z=z, pre=pre, mask=mask, idx=idx, s=None)
-    mask, idx = topk_mask(mx.stop_gradient(mx.abs(pre)), cfg.k)
-    q = mx.stop_gradient(levels(pre, mask, cfg.kind))
-    z = q + ste(pre, mask)
-    u = z @ p["W_dec"]
-    if cfg.scale == "ls":
-        s = ls_scale(u, xc)
     else:
-        s = nn.softplus(xc @ p["w_s"][:, None] + p["b_s"])
-    return dict(x_hat=s * u + p["b_dec"], z=z, pre=pre, mask=mask, idx=idx, s=s)
+        mask, idx, cut = select(p, cfg, mx.stop_gradient(mx.abs(pre)), train)
+        q = levels(pre, mask, cfg.kind)
+        if alpha is not None:
+            q = alpha * q + (1.0 - alpha) * pre * mask / mean_sel(pre, mask)
+        z = mx.stop_gradient(q) + ste(pre, mask)
+    y, s = decode(p, cfg, z, xc)
+    return dict(x_hat=y + p["b_dec"], z=z, pre=pre, raw=raw, mask=mask, idx=idx, s=s, cut=cut, xc=xc)
 
 
 def aux_loss(p, cfg, x, f, dead):
@@ -132,6 +230,7 @@ def aux_loss(p, cfg, x, f, dead):
     e = mx.stop_gradient(x - f["x_hat"])
     pre = f["pre"]
     big = mx.array(-1e30, pre.dtype)
+    g = gain(p, cfg)
     if cfg.kind == "topk":
         score = mx.where(dead, mx.stop_gradient(pre), big)
         mask, _ = topk_mask(score, cfg.k_aux)
@@ -142,19 +241,28 @@ def aux_loss(p, cfg, x, f, dead):
         mask, _ = topk_mask(score, cfg.k_aux)
         mask = mask * dead
         q = mx.stop_gradient(mx.where(pre >= 0, 1.0, -1.0) * mask)
-        u = (q + ste(pre, mask)) @ p["W_dec"]
+        u = ((q + ste(pre, mask)) * g) @ p["W_dec"]
         e_hat = ls_scale(u, e) * u
     return ((e - e_hat) ** 2).sum(axis=-1).mean() / mx.maximum((e * e).sum(axis=-1).mean(), 1e-12)
 
 
-def loss_fn(p, cfg, x, var, dead, use_aux):
-    """(loss, (fvu of the batch, the forward's mask)): MSE / var (var = the data's mean squared deviation per row)."""
-    f = forward(p, cfg, x)
+def loss_fn(p, cfg, x, var, dead, use_aux, alpha=None):
+    """(loss, (fvu of the batch, the forward's mask, the batch cut or 0, the batch's mean raw pre^2 per latent)):
+    MSE / var (var = the data's mean squared deviation per row); with matryoshka the mean of the prefixes' and the
+    whole code's FVU."""
+    f = forward(p, cfg, x, alpha, train=True)
     fvu = ((x - f["x_hat"]) ** 2).sum(axis=-1).mean() / var
     loss = fvu
+    if cfg.matryoshka:
+        for m_j in cfg.matryoshka:
+            y, _ = decode(p, cfg, f["z"], f["xc"], prefix=m_j)
+            loss = loss + ((f["xc"] - y) ** 2).sum(axis=-1).mean() / var
+        loss = loss / (len(cfg.matryoshka) + 1)
     if use_aux:
         loss = loss + cfg.aux_coef * aux_loss(p, cfg, x, f, dead)
-    return loss, (fvu, f["mask"])
+    cut = f["cut"] if f["cut"] is not None else mx.zeros(())
+    ms = mx.stop_gradient((f["raw"] ** 2).mean(axis=0)) if "rms" in p else mx.zeros(())
+    return loss, (fvu, f["mask"], mx.stop_gradient(cut), ms)
 
 
 def project_grad(p, g):
@@ -171,17 +279,16 @@ def renorm(p):
 
 
 def encode(p, cfg, x):
-    """Sparse codes of raw (unnormalized) rows x (numpy (B, d)): (idx (B, k) int32 sorted, values (B, k) float32 ->
-    topk: the activations (>= 0); trit / trit2: the levels +-1 / +-2), scores (B, k) (the activation or |pre|), the
-    per-row scale s (trit) or None."""
+    """Sparse codes of raw (unnormalized) rows x (numpy (B, d)): (idx (B, w) int32 sorted, values (B, w) float32 ->
+    topk: the activations (>= 0); trit / trit2: the levels +-1 / +-2), scores (B, w) (the activation or |pre|), the
+    per-row scale s (trit) or None. w = k; with select=batch w = 4 k, the rows' active latents (those above theta)
+    first by score, the rest of the w entries with value and score 0."""
     xx = mx.array(np.asarray(x, np.float32) * cfg.norm)
     f = forward(p, cfg, xx)
-    idx = f["idx"]
+    sc = f["z"] if cfg.kind == "topk" else mx.abs(f["pre"]) * f["mask"]
+    idx = f["idx"] if f["idx"] is not None else topk_idx(sc, min(cfg.m, 4 * cfg.k))
     vals = mx.take_along_axis(f["z"], idx, axis=-1)
-    if cfg.kind == "topk":
-        score = vals
-    else:
-        score = mx.take_along_axis(mx.abs(f["pre"]), idx, axis=-1)
+    score = mx.take_along_axis(sc, idx, axis=-1)
     mx.eval(idx, vals, score)
     idx, vals, score = np.array(idx), np.array(vals), np.array(score)
     o = np.argsort(idx, axis=1)
@@ -205,6 +312,6 @@ def save(path, p, cfg, extra=None):
 def load(path):
     z = np.load(path)
     meta = json.loads(bytes(z["config"]).decode())
-    cfg = Config(**{k: meta[k] for k in Config.__dataclass_fields__})
+    cfg = Config(**{k: meta[k] for k in Config.__dataclass_fields__ if k in meta})
     p = {k: mx.array(z[k]) for k in z.files if k != "config"}
     return p, cfg, meta

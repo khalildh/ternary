@@ -95,9 +95,64 @@ def lr_at(step, steps, lr, warmup=0.01, decay=0.2):
     return lr
 
 
+def anneal_at(step, steps, anneal):
+    """trit: alpha (the forward's weight on the levels vs the signed magnitudes) at a step: 0 -> 1 linearly over the
+    first `anneal` fraction of the steps, then 1; None without annealing."""
+    if anneal <= 0:
+        return None
+    return min(1.0, step / max(1.0, anneal * steps))
+
+
+def resample(P, opt, S, cfg, x, dead, rng):
+    """Re-initialize the dead latents (Bricken et al. 2023): each a residual x - x_hat of the batch (rows drawn with
+    probability proportional to the squared error), as decoder row and encoder column (scaled to the alive latents'
+    mean encoder norm), b_enc 0, their Adam moments zeroed, their rms (pre_norm) from the batch. Returns the count."""
+    di = np.nonzero(np.array(dead))[0]
+    if len(di) == 0:
+        return 0
+    f = SM.forward(P, cfg, x)
+    e = np.array(x - f["x_hat"], np.float64)
+    w = (e * e).sum(axis=1)
+    rows = rng.choice(len(e), size=len(di), p=w / w.sum())
+    D = e[rows]
+    D = (D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-12)).astype(np.float32)
+    We = np.array(P["W_enc"])
+    alive = np.ones(cfg.m, bool)
+    alive[di] = False
+    nrm = float(np.linalg.norm(We[:, alive], axis=0).mean()) if alive.any() else 1.0
+    Wd = np.array(P["W_dec"])
+    Wd[di] = D
+    We[:, di] = D.T * nrm
+    be = np.array(P["b_enc"])
+    be[di] = 0.0
+    P["W_dec"], P["W_enc"], P["b_enc"] = mx.array(Wd), mx.array(We), mx.array(be)
+    if "rms" in P:
+        raw = np.array((x - P["b_dec"]) @ P["W_enc"][:, mx.array(di)])
+        r = np.array(P["rms"])
+        r[di] = np.sqrt((raw.astype(np.float64) ** 2).mean(axis=0)).astype(np.float32)
+        P["rms"] = mx.array(r)
+    if "log_g" in P:
+        lg = np.array(P["log_g"])
+        lg[di] = float(np.median(lg[alive])) if alive.any() else 0.0
+        P["log_g"] = mx.array(lg)
+    dm = mx.array(~alive)
+    for name, axis in (("W_dec", 0), ("W_enc", 1), ("b_enc", 0), ("log_g", 0)):
+        if name not in opt.state:
+            continue
+        sel = dm[:, None] if (axis == 0 and opt.state[name]["m"].ndim == 2) else (dm[None, :] if axis == 1 else dm)
+        for mom in ("m", "v"):
+            opt.state[name][mom] = mx.where(sel, 0.0, opt.state[name][mom])
+    S["since"] = mx.where(dm, 0, S["since"])
+    return len(di)
+
+
 def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0, scale="ls", aux_coef=1.0 / 32,
-          k_aux=0, dead_tokens=10_000_000, log_every=100, log=None, sample=None, quiet=False):
-    """Train an SAE on source (Rows or DumpRows) for `steps` batches: (params, cfg, history)."""
+          k_aux=0, dead_tokens=10_000_000, log_every=100, log=None, sample=None, quiet=False, select="token",
+          gain=False, pre_norm=False, matryoshka=(), anneal=0.0, b_dec="mean", resample_every=0):
+    """Train an SAE on source (Rows or DumpRows) for `steps` batches: (params, cfg, history). Options: sae/model.py
+    Config (select, gain, pre_norm, matryoshka); anneal: trit codes from signed magnitudes to the levels over that
+    fraction of the steps; b_dec: "mean" or "median" (geometric) init; resample_every: re-initialize the dead
+    latents every that many steps (0: never; not in the last 20% of the steps)."""
     rng = np.random.default_rng(seed)
     if sample is None:
         sample = source.sample(min(65536, 16 * batch), rng) if isinstance(source, DumpRows) else \
@@ -106,8 +161,12 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
     xs = sample * norm
     mean = xs.mean(axis=0)
     var = float(np.mean(np.sum((xs - mean) ** 2, axis=1)))
-    cfg = SM.Config(d=d, m=m, k=k, kind=kind, scale=scale, k_aux=k_aux, aux_coef=aux_coef, norm=norm)
-    P = dict(SM.init_params(cfg, mean, seed))
+    cfg = SM.Config(d=d, m=m, k=k, kind=kind, scale=scale, k_aux=k_aux, aux_coef=aux_coef, norm=norm, select=select,
+                    gain=gain, pre_norm=pre_norm, matryoshka=tuple(matryoshka))
+    P = dict(SM.init_params(cfg, SM.geometric_median(xs).astype(np.float32) if b_dec == "median" else mean, seed))
+    if "rms" in P:                                 # the initial per-latent RMS pre-activation
+        x0 = mx.array(xs[:min(len(xs), 4096)].astype(np.float32))
+        P["rms"] = mx.sqrt((((x0 - P["b_dec"]) @ P["W_enc"] + P["b_enc"]) ** 2).mean(axis=0))
     lr = lr if lr else 2e-4 / math.sqrt(m / 2 ** 14)
     opt = optim.Adam(learning_rate=lr, eps=6.25e-10)
     opt.init(P)
@@ -115,33 +174,47 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
     S = {"since": mx.zeros((m,), mx.int32), "fvu": mx.zeros(())}   # tokens since each latent last fired; fvu sum
     state = [P, opt.state, S]
 
-    def step_fn(x, use_aux):
+    def step_fn(x, use_aux, alpha):
         dead = (S["since"] >= dead_tokens).astype(mx.float32)
-        (loss, (fvu, mask)), g = vg(P, cfg, x, var, dead, use_aux)
+        (loss, (fvu, mask, cut, ms)), g = vg(P, cfg, x, var, dead, use_aux, alpha)
         g = SM.project_grad(P, g)
         P.update(SM.renorm(opt.apply_gradients(g, P)))
+        if "theta" in P:                           # BatchTopK's inference threshold: an EMA of the batch cut
+            P["theta"] = mx.where(P["theta"] == 0, cut, 0.99 * P["theta"] + 0.01 * cut)
+        if "rms" in P:
+            P["rms"] = mx.sqrt(0.99 * P["rms"] ** 2 + 0.01 * ms)
         S["since"] = mx.where(mask.sum(axis=0) > 0, 0, mx.minimum(S["since"] + batch, 2 ** 30))
         S["fvu"] = S["fvu"] + fvu
         return loss
 
-    steps_c = {b: mx.compile(lambda x, b=b: step_fn(x, b), inputs=state, outputs=state) for b in (False, True)}
+    annealed = anneal > 0 and kind != "topk"
+    steps_c = {b: mx.compile(lambda x, al, b=b: step_fn(x, b, al if annealed else None), inputs=state,
+                             outputs=state) for b in (False, True)}
     hist = []
     t0 = time.time()
     it = source.batches(batch, rng)
     n_acc = 0
     use_aux = False
+    resampled = 0
     for step in range(steps):
         x = mx.array(next(it) * norm)
         opt.learning_rate = lr_at(step, steps, lr)
-        loss = steps_c[use_aux](x)
+        al = anneal_at(step, steps, anneal) if annealed else 1.0
+        loss = steps_c[use_aux](x, mx.array(al, mx.float32))
         mx.eval(state, loss)
         n_acc += 1
+        if resample_every and (step + 1) % resample_every == 0 and step < 0.8 * steps:
+            resampled += resample(P, opt, S, cfg, x, S["since"] >= dead_tokens, rng)
         if step % 20 == 0:                         # AuxK once some latent is dead (checked every 20 steps)
             use_aux = aux_coef > 0 and bool((S["since"] >= dead_tokens).any().item())
         if (step + 1) % log_every == 0 or step + 1 == steps:
             h = dict(step=step + 1, tokens=(step + 1) * batch, fvu=S["fvu"].item() / n_acc, loss=loss.item(),
                      dead=float((S["since"] >= dead_tokens).astype(mx.float32).mean().item()),
                      lr=opt.learning_rate.item(), sec=time.time() - t0)
+            if annealed:
+                h["alpha"] = al
+            if resample_every:
+                h["resampled"] = resampled
             S["fvu"] = mx.zeros(())
             n_acc = 0
             hist.append(h)
@@ -150,7 +223,9 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
                     fh.write(json.dumps(h) + "\n")
             if not quiet:
                 print(f"step {h['step']} | fvu {h['fvu']:.4f} | dead {h['dead']:.3f} | lr {h['lr']:.2e} | "
-                      f"{h['tokens'] / max(h['sec'], 1e-9):.0f} tok/s", flush=True)
+                      f"{h['tokens'] / max(h['sec'], 1e-9):.0f} tok/s" +
+                      (f" | alpha {al:.2f}" if annealed else "") +
+                      (f" | resampled {resampled}" if resample_every else ""), flush=True)
     return dict(P), cfg, hist
 
 
@@ -184,6 +259,15 @@ def main(argv=None):
     ap.add_argument("--aux-coef", type=float, default=1.0 / 32)
     ap.add_argument("--k-aux", type=int, default=0, help="default d / 2")
     ap.add_argument("--dead-tokens", type=int, default=10_000_000, help="dead: no activation in this many tokens")
+    ap.add_argument("--select", choices=("token", "batch"), default="token",
+                    help="the k largest per row, or BatchTopK (the B k largest per batch; inference: a threshold)")
+    ap.add_argument("--gain", action="store_true", help="trit: a learned per-latent gain")
+    ap.add_argument("--pre-norm", action="store_true", help="trit: select on |pre| / the latent's running RMS")
+    ap.add_argument("--matryoshka", default="", help="nested prefix sizes, e.g. 1024,4096 (a loss per prefix)")
+    ap.add_argument("--anneal", type=float, default=0.0,
+                    help="trit: signed magnitudes annealed to the levels over this fraction of the steps")
+    ap.add_argument("--b-dec", choices=("mean", "median"), default="mean", help="b_dec init (geometric median)")
+    ap.add_argument("--resample-every", type=int, default=0, help="re-initialize dead latents every N steps")
     ap.add_argument("--min-pos", type=int, default=0, help="train and evaluate on positions >= this")
     ap.add_argument("--mix", type=int, default=2, help="shards shuffled together")
     ap.add_argument("--eval-rows", type=int, default=65536)
@@ -197,6 +281,7 @@ def main(argv=None):
     shards, ev = split_dump(dump, Dump(a.eval_acts) if a.eval_acts else None, a.min_pos)
     ev = ev.subset(np.arange(min(len(ev), a.eval_rows)))
     steps = a.tokens // a.batch if a.tokens else a.steps
+    mat = tuple(int(v) for v in a.matryoshka.split(",") if v)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     log = Path(str(out) + ".log.jsonl")
@@ -204,9 +289,12 @@ def main(argv=None):
     print(f"sae {a.kind}: m {a.m} k {a.k}, {steps} steps x {a.batch} rows of {dump.D} ({dump.site} layer "
           f"{dump.layer}, {dump.rows} rows in {dump.n_shards} shards; held out {len(ev)})", flush=True)
     p, cfg, hist = train(DumpRows(dump, shards, a.min_pos, a.mix), dump.D, a.m, a.k, a.kind, steps, a.batch, a.lr,
-                         a.seed, a.scale, a.aux_coef, a.k_aux, a.dead_tokens, a.log_every, log)
+                         a.seed, a.scale, a.aux_coef, a.k_aux, a.dead_tokens, a.log_every, log, select=a.select,
+                         gain=a.gain, pre_norm=a.pre_norm, matryoshka=mat, anneal=a.anneal, b_dec=a.b_dec,
+                         resample_every=a.resample_every)
     extra = dict(acts=str(a.acts), layer=dump.layer, site=dump.site, min_pos=a.min_pos, steps=steps, batch=a.batch,
-                 checkpoint=dump.meta.get("checkpoint"))
+                 checkpoint=dump.meta.get("checkpoint"), anneal=a.anneal, b_dec_init=a.b_dec,
+                 resample_every=a.resample_every, dead_tokens=a.dead_tokens)
     SM.save(out, p, cfg, extra)
     met = MT.evaluate(p, cfg, ev)
     met["train_dead"] = hist[-1]["dead"] if hist else None

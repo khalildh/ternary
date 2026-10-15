@@ -146,11 +146,12 @@ def mlx_cpu():
     mx.set_default_device(mx.cpu)
 
 
-def fit(kind, signed, m=96, steps=3000, seed=1):
+def fit(kind, signed, m=96, steps=3000, seed=1, **kw):
     from sae import synth
     from sae import train as T
     rows, D = synth.sparse_data(20000, 32, 48, 3, signed=signed, seed=seed)
-    p, cfg, _ = T.train(rows, 32, m, 3, kind=kind, steps=steps, batch=256, lr=1e-3, quiet=True, dead_tokens=20000)
+    p, cfg, _ = T.train(rows, 32, m, 3, kind=kind, steps=steps, batch=256, lr=1e-3, quiet=True, dead_tokens=20000,
+                        **kw)
     ev, _ = synth.sparse_data(4000, 32, 48, 3, signed=signed, seed=seed)    # (the same dictionary, new rows)
     return p, cfg, D, ev
 
@@ -176,6 +177,54 @@ def test_sae_recovers_synthetic_dictionary(kind, signed, fvu):
         assert set(np.unique(vals)) <= allowed and met["exactly_k"] and met["l0"] == 3
         assert (s >= 0).all() and set(met["levels"]) <= {"1", "2"}
     np.testing.assert_allclose(np.linalg.norm(np.array(p["W_dec"]), axis=1), 1.0, atol=1e-4)
+
+
+OPTIONS = [("topk", dict(select="batch"), 0.06), ("topk", dict(matryoshka=(24, 48), b_dec="median"), 0.05),
+           ("trit", dict(pre_norm=True, anneal=0.5), 0.1), ("trit", dict(gain=True, resample_every=300), 0.2),
+           ("trit2", dict(pre_norm=True, anneal=0.5, gain=True), 0.2), ("trit", dict(select="batch"), 0.25)]
+
+
+@pytest.mark.parametrize("kind,kw,fvu", OPTIONS, ids=lambda v: str(v) if not isinstance(v, dict) else
+                         "-".join(f"{k}={x}" for k, x in v.items()))
+def test_sae_options_recover_synthetic_dictionary(kind, kw, fvu):
+    """The options (BatchTopK, Matryoshka prefixes, geometric-median b_dec, trit's pre_norm / annealing / gain /
+    resampling) still find every atom of the synthetic data; BatchTopK's inference threshold gives about k nonzeros
+    per row; a save / load round trip keeps the buffers (theta, rms) and the options."""
+    import tempfile
+    from sae import metrics as MT
+    from sae import model as SM
+    from sae import synth
+    p, cfg, D, ev = fit(kind, kind != "topk", steps=2000, **kw)
+    # (exactly 3 atoms per row: a batch-level k only hurts the ternary codes here)
+    assert synth.recovered(D, np.array(p["W_dec"])) >= (0.85 if kind != "topk" and "select" in kw else 0.95)
+    met = MT.evaluate(p, cfg, ev)
+    assert met["fvu"] < fvu, met
+    if kw.get("select") == "batch":
+        assert float(p["theta"]) > 0 and 2.5 < met["l0"] < 3.5, met
+    else:
+        assert met["l0"] == 3 if kind != "topk" else met["l0"] <= 3
+    with tempfile.TemporaryDirectory() as td:
+        SM.save(f"{td}/s.npz", p, cfg)
+        q, c2, _ = SM.load(f"{td}/s.npz")
+    assert c2 == cfg and set(q) == set(p)
+    np.testing.assert_array_equal(SM.reconstruct(p, cfg, ev.x[:64]), SM.reconstruct(q, c2, ev.x[:64]))
+
+
+def test_batch_cut_and_geometric_median():
+    """BatchTopK's cut is the batch's (B k)-th largest score; Weiszfeld's geometric median ignores far outliers
+    (the mean does not); an SAE saved before the options existed loads with their defaults."""
+    import mlx.core as mx
+    from sae import model as SM
+    z = mx.random.normal((64, 16384), key=mx.random.key(1))
+    for k in (8, 32):
+        want = np.sort(np.array(z).reshape(-1))[-64 * k]
+        assert float(SM.batch_cut(z, k)) == want
+    rng = np.random.default_rng(0)
+    x = np.concatenate([rng.normal(size=(1000, 4)), 1e4 + rng.normal(size=(30, 4))])
+    assert np.abs(SM.geometric_median(x)).max() < 0.2 and np.abs(x.mean(axis=0)).max() > 100
+    cfg = SM.Config(d=4, m=8, k=2, kind="trit")
+    meta = {k: v for k, v in vars(cfg).items() if k not in ("select", "gain", "pre_norm", "matryoshka")}
+    assert SM.Config(**meta) == cfg
 
 
 def test_sae_save_load_and_learned_scale(tmp_path):
