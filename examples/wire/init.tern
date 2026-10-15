@@ -1,0 +1,393 @@
+# Compiled circuits as initialization (docs/wire_init.md): a one-hidden-layer ternary ReGLU MLP
+#
+#     h = (Wl x) * relu(Wg x)        z = Wo h           Wl, Wg: (H, D) trits, Wo: (3, H) trits
+#
+# on three small integers x = (a, b, c, 1, 3) (a, b, c in -3..3; the constant inputs 1 and 3 give
+# every unit a bias in -4..4 with trit weights), trained with the integer latent-free trit update
+# (examples/trit_update.tern: needs TERN_PATH=examples) on a multiclass hinge loss, full batch,
+# integers only. Some hidden units can start as circuits compiled with examples/wire/wire.tern.
+#
+# Tasks (3 classes each, all 343 inputs):
+#   TASK_ARGMAX: the index of the largest of a, b, c (ties: the first).
+#   TASK_BAND:   the band of s = a + b + c: 1 for -3..-1, 2 for 0..2, 0 otherwise.
+# Each has a 7-unit exact circuit (6 comparator ReLUs + 1 bias unit) with its readout; each task's
+# circuit is (by symmetry) nearly useless for the other one, which makes it the control.
+
+import wire
+import trit_update as U
+from wire import Circuit, w_new, w_input, w_reglu, w_lin
+
+let TASK_ARGMAX = 0
+let TASK_BAND = 1
+let D = 5                         # input columns: a, b, c, 1, 3
+let V_RANDOM = 0                  # all units random trits
+let V_RELEVANT = 1                # units 0..6: the task's circuit, the rest random
+let V_CONTROL = 2                 # units 0..6: the other task's circuit, the rest random
+let V_EXACT = 3                   # units 0..6: the task's circuit, the rest zero
+let V_FROZEN = 4                  # as V_RELEVANT, but the circuit's trits never train (zero gradient)
+
+fn task_name(t: int) -> str { if t == TASK_ARGMAX { return "argmax" }; return "band" }
+fn variant_name(v: int) -> str {
+    return match v {
+        0 => "random"
+        1 => "relevant"
+        2 => "control"
+        3 => "exact"
+        _ => "frozen"
+    }
+}
+
+# ---------------------------------------------------------------- data
+
+type Data = { x: tensor[int64, 2], y: list[int], onehot: tensor[int64, 2], n: int }
+
+fn label(task: int, a: int, b: int, c: int) -> int {
+    if task == TASK_ARGMAX {
+        if a >= b & a >= c { return 0 }
+        if b >= c { return 1 }
+        return 2
+    }
+    let s = a + b + c
+    if s >= -3 & s <= -1 { return 1 }
+    if s >= 0 & s <= 2 { return 2 }
+    return 0
+}
+
+fn dataset(task: int) -> Data {
+    let xs: list[list[int]] = []
+    let ys: list[int] = []
+    let oh: list[list[int]] = []
+    for a in -3..4 {
+        for b in -3..4 {
+            for c in -3..4 {
+                push(xs, [a, b, c, 1, 3])
+                let y = label(task, a, b, c)
+                push(ys, y)
+                let o = [0, 0, 0]
+                o[y] = 1
+                push(oh, o)
+            }
+        }
+    }
+    return Data { x: tensor(xs, "int64"), y: ys, onehot: tensor(oh, "int64"), n: len(ys) }
+}
+
+# ---------------------------------------------------------------- circuits (wire.tern)
+
+# relu(sum of gate terms + k), left = the constant 1: one comparator half
+fn _r(c: Circuit, gate: list[(int, int)], k: int) -> int { return w_reglu(c, [], 1, gate, k) }
+
+# The argmax circuit: [p >= q] = relu(p - q + 1) - relu(p - q) for the pairs (a, b), (a, c), (b, c);
+#   z_a = [a>=b] + [a>=c],  z_b = [b>a] + [b>=c] = 1 - [a>=b] + [b>=c],  z_c = 2 - [a>=c] - [b>=c]
+# the winner scores 2, every other class at most 1.
+fn argmax_circuit() -> (Circuit, list[int]) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let d = w_input(c)
+    let u1 = _r(c, [(a, 1), (b, -1)], 1)
+    let u2 = _r(c, [(a, 1), (b, -1)], 0)
+    let u3 = _r(c, [(a, 1), (d, -1)], 1)
+    let u4 = _r(c, [(a, 1), (d, -1)], 0)
+    let u5 = _r(c, [(b, 1), (d, -1)], 1)
+    let u6 = _r(c, [(b, 1), (d, -1)], 0)
+    let z0 = w_lin(c, [(u1, 1), (u2, -1), (u3, 1), (u4, -1)], 0)
+    let z1 = w_lin(c, [(u1, -1), (u2, 1), (u5, 1), (u6, -1)], 1)
+    let z2 = w_lin(c, [(u3, -1), (u4, 1), (u5, -1), (u6, 1)], 2)
+    return (c, [z0, z1, z2])
+}
+
+# The band circuit: g_t = [s >= t] = relu(s - t + 1) - relu(s - t) for t = -3, 0, 3 (s = a + b + c);
+#   z_0 = 1 - g_-3 + g_3,  z_1 = g_-3 - g_0,  z_2 = g_0 - g_3   (the class scores 1, the others 0)
+fn band_circuit() -> (Circuit, list[int]) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let d = w_input(c)
+    let s = [(a, 1), (b, 1), (d, 1)]
+    let g: list[(int, int)] = []          # (relu(s - t + 1), relu(s - t)) per threshold
+    for t in [-3, 0, 3] {
+        push(g, (_r(c, s, 1 - t), _r(c, s, -t)))
+    }
+    let z0 = w_lin(c, [(g[0].0, -1), (g[0].1, 1), (g[2].0, 1), (g[2].1, -1)], 1)
+    let z1 = w_lin(c, [(g[0].0, 1), (g[0].1, -1), (g[1].0, -1), (g[1].1, 1)], 0)
+    let z2 = w_lin(c, [(g[1].0, 1), (g[1].1, -1), (g[2].0, -1), (g[2].1, 1)], 0)
+    return (c, [z0, z1, z2])
+}
+
+fn task_circuit(task: int) -> (Circuit, list[int]) {
+    if task == TASK_ARGMAX { return argmax_circuit() }
+    return band_circuit()
+}
+
+# A block of hidden units: rows of Wl, Wg (U x D) and the readout columns (3 x U), plus the
+# constant the readout was shifted by (the circuit's outputs = z + shift; argmax ignores it).
+type Block = { wl: list[list[int]], wg: list[list[int]], wo: list[list[int]], shift: int }
+
+# a bias in -4..4 as balanced-ternary trits on the constant inputs 1 and 3
+fn _bias(row: list[int], k: int) {
+    assert(k >= -4 & k <= 4, "wire_init: unit bias outside -4..4")
+    let r = k % 3
+    row[3] = r
+    row[4] = (k - r) / 3
+}
+
+# One affine form of the circuit (terms over input wires and constant cells) as a row over x.
+fn _form(c: Circuit, terms: list[(int, int)]) -> list[int] {
+    let row = [0, 0, 0, 0, 0]
+    let k = 0
+    for t in terms {
+        let (w, coef) = t
+        if c.kind[w] == 0 {
+            let col = -1
+            for i in 0..3 {
+                if c.inputs[i] == w { col = i }
+            }
+            row[col] = coef
+        } else {
+            assert(c.kind[w] == 1, "wire_init: a hidden unit reads an operation (circuit deeper than 2 layers)")
+            k = k + coef * c.cval[w]
+        }
+    }
+    _bias(row, k)
+    return row
+}
+
+# Compile a two-layer circuit (ReGLU units over the inputs, then affine readouts of them) into a
+# block: every depth-1 operation is a hidden unit; the readouts' constants go to one extra bias
+# unit (h = 1), shifted by a common constant so that its readout weights are trits.
+fn to_block(c: Circuit, outs: list[int]) -> Block {
+    let units: list[int] = []
+    for w in 0..wire.w_size(c) {
+        if c.kind[w] == 2 & c.depth[w] == 1 { push(units, w) }
+    }
+    let nu = len(units)
+    let wl: list[list[int]] = []
+    let wg: list[list[int]] = []
+    for w in units {
+        push(wl, _form(c, c.left[w]))
+        push(wg, _form(c, c.gate[w]))
+    }
+    let wo: list[list[int]] = []
+    let biases: list[int] = []
+    for o in outs {
+        assert(c.depth[o] == 2, "wire_init: a readout is not at depth 2")
+        assert(len(c.gate[o]) == 1 & c.gate[o][0].0 == 0 & c.gate[o][0].1 == 1, "wire_init: a readout is gated")
+        let col: list[int] = []
+        for i in 0..nu { push(col, 0) }
+        let k = 0
+        for t in c.left[o] {
+            let (w, coef) = t
+            if c.kind[w] == 1 {
+                k = k + coef * c.cval[w]
+            } else {
+                let j = -1
+                for i in 0..nu {
+                    if units[i] == w { j = i }
+                }
+                assert(j >= 0, "wire_init: a readout reads an input directly")
+                col[j] = coef
+            }
+        }
+        push(wo, col)
+        push(biases, k)
+    }
+    let lo = biases[0]
+    let hi = biases[0]
+    for k in biases {
+        lo = min(lo, k)
+        hi = max(hi, k)
+    }
+    let shift = floordiv_int(lo + hi + 1, 2)
+    for j in 0..len(outs) {
+        let b = biases[j] - shift
+        assert(b >= -1 & b <= 1, "wire_init: readout biases span more than 2")
+        push(wo[j], b)
+    }
+    push(wl, [0, 0, 0, 1, 0])           # the bias unit: 1 * relu(1)
+    push(wg, [0, 0, 0, 1, 0])
+    return Block { wl: wl, wg: wg, wo: wo, shift: shift }
+}
+
+fn floordiv_int(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn block_of(task: int) -> Block {
+    let (c, outs) = task_circuit(task)
+    return to_block(c, outs)
+}
+
+# ---------------------------------------------------------------- the net
+
+type Net = { wl: tensor[ptrit, 2], wg: tensor[ptrit, 2], wo: tensor[ptrit, 2], h: int }
+
+fn _rt() -> int { return rand_int(-1, 1) }
+
+# Hidden width h; variant V_*; the random part depends only on (h, seed), so every variant of a
+# seed shares it (paired comparison); units 0..U-1 are overwritten by the block (if any).
+fn make_net(task: int, variant: int, h: int, seed: int) -> Net {
+    rand_seed(seed)
+    let wl: list[list[int]] = []
+    let wg: list[list[int]] = []
+    let wo: list[list[int]] = [[], [], []]
+    for k in 0..h {
+        let rl: list[int] = []
+        let rg: list[int] = []
+        for j in 0..D {
+            push(rl, _rt())
+            push(rg, _rt())
+        }
+        push(wl, rl)
+        push(wg, rg)
+        for o in 0..3 { push(wo[o], _rt()) }
+    }
+    if variant == V_EXACT {
+        for k in 0..h {
+            wl[k] = [0, 0, 0, 0, 0]
+            wg[k] = [0, 0, 0, 0, 0]
+            for o in 0..3 { wo[o][k] = 0 }
+        }
+    }
+    if variant != V_RANDOM {
+        let bt = task
+        if variant == V_CONTROL { bt = 1 - task }
+        let b = block_of(bt)
+        assert(len(b.wl) <= h, "wire_init: block wider than the net")
+        for k in 0..len(b.wl) {
+            wl[k] = b.wl[k]
+            wg[k] = b.wg[k]
+            for o in 0..3 { wo[o][k] = b.wo[o][k] }
+        }
+    }
+    return Net {
+        wl: cast(tensor(wl, "trit"), "ptrit"), wg: cast(tensor(wg, "trit"), "ptrit"),
+        wo: cast(tensor(wo, "trit"), "ptrit"), h: h,
+    }
+}
+
+# ---------------------------------------------------------------- forward, loss, backward
+
+type Fwd = { l: tensor[int64, 2], g: tensor[int64, 2], hid: tensor[int64, 2], z: tensor[int64, 2] }
+
+fn forward(net: Net, x: tensor[int64, 2]) -> Fwd {
+    let l = x @ transpose(net.wl)
+    let g = x @ transpose(net.wg)
+    let hid = l * max(g, 0)
+    return Fwd { l: l, g: g, hid: hid, z: hid @ transpose(net.wo) }
+}
+
+# Multiclass hinge loss, margin 1: sum over examples and wrong classes j of max(0, 1 + z_j - z_y).
+# Returns (total loss, errors dL/dz (N, 3), correct count): correct = z_y above every other score.
+fn hinge(z: tensor[int64, 2], d: Data) -> (int, tensor[int64, 2], int) {
+    let other = 1 - d.onehot
+    let zy = reshape(tsum(z * d.onehot), [d.n, 1])
+    let m = (1 + z - zy) * other
+    let viol = cast(gt(m, 0), "int64")
+    let e = viol - d.onehot * reshape(tsum(viol), [d.n, 1])
+    let wrong = tsum(tmax(cast(ge(z - zy, 0), "int64") * other))
+    return (tsum(tsum(max(m, 0))), e, d.n - wrong)
+}
+
+type Grads = { wl: tensor[int64, 2], wg: tensor[int64, 2], wo: tensor[int64, 2] }
+
+# The exact gradient of sum(e * z) for fixed e (piecewise: relu'(g) = [g > 0]).
+fn backward(net: Net, x: tensor[int64, 2], f: Fwd, e: tensor[int64, 2]) -> Grads {
+    let dh = e @ net.wo
+    let dl = dh * max(f.g, 0)
+    let dg = dh * f.l * cast(gt(f.g, 0), "int64")
+    return Grads { wl: transpose(dl) @ x, wg: transpose(dg) @ x, wo: transpose(e) @ f.hid }
+}
+
+# ---------------------------------------------------------------- measurements
+
+# Trits of units 0..u-1 (their Wl, Wg rows and Wo columns) equal to the reference net's.
+fn block_agree(net: Net, ref: Net, u: int) -> int {
+    let a = tsum(tsum(cast(eq(net.wl[0..u], ref.wl[0..u]), "int64")))
+    let b = tsum(tsum(cast(eq(net.wg[0..u], ref.wg[0..u]), "int64")))
+    let c = tsum(tsum(cast(eq(transpose(net.wo)[0..u], transpose(ref.wo)[0..u]), "int64")))
+    return a + b + c
+}
+
+# Units among 0..u-1 that compute the same function as in the reference net (on every input).
+fn same_units(f: Fwd, f0: Fwd, u: int) -> int {
+    let ht = transpose(f.hid)
+    let h0 = transpose(f0.hid)
+    let n = 0
+    for k in 0..u {
+        if ht[k] == h0[k] { n = n + 1 }
+    }
+    return n
+}
+
+# Accuracy (count) of units 0..u-1 alone, read out by their current Wo columns, on data d.
+fn block_correct(net: Net, f: Fwd, u: int, d: Data) -> int {
+    let zb = contiguous(transpose(transpose(f.hid)[0..u])) @ contiguous(transpose(net.wo)[0..u])
+    let (loss, e, ok) = hinge(zb, d)
+    return ok
+}
+
+# ---------------------------------------------------------------- training
+
+type Hyper = { steps: int, eta: int, gamma: int, h: int, every: int }
+
+fn hyper(steps: int, eta: int, gamma: int, h: int, every: int) -> Hyper {
+    return Hyper { steps: steps, eta: eta, gamma: gamma, h: h, every: every }
+}
+
+# One run. Returns, per logged step (0, every, 2 every, ..., steps): [step, loss, correct,
+# block trit agreement, same-function units, block correct on its own task, flips so far, dead units
+# (h = 0 on every input: a dead unit gets no gradient through its gate or its left form)].
+fn run(task: int, variant: int, seed: int, hp: Hyper) -> list[list[int]] {
+    let d = dataset(task)
+    let net = make_net(task, variant, hp.h, seed)
+    let ref = make_net(task, variant, hp.h, seed)
+    let u = 0
+    let bd = d
+    if variant != V_RANDOM {
+        u = 7
+        if variant == V_CONTROL { bd = dataset(1 - task) }
+    }
+    let f0 = forward(ref, d.x)
+    let sl = U.state(net.wl, seed * 8 + 1)
+    let sg = U.state(net.wg, seed * 8 + 2)
+    let so = U.state(net.wo, seed * 8 + 3)
+    let log: list[list[int]] = []
+    let flips = 0
+    for t in 0..hp.steps + 1 {
+        let f = forward(net, d.x)
+        let (loss, e, ok) = hinge(f.z, d)
+        if t % hp.every == 0 {
+            let agree = 0
+            let same = 0
+            let bok = 0
+            if u > 0 {
+                agree = block_agree(net, ref, u)
+                same = same_units(f, f0, u)
+                bok = block_correct(net, f, u, bd)
+            }
+            let dead = tsum(cast(eq(tmax(abs(transpose(f.hid))), 0), "int64"))
+            push(log, [t, loss, ok, agree, same, bok, flips, dead])
+        }
+        if t < hp.steps {
+            let gr = backward(net, d.x, f, e)
+            if variant == V_FROZEN {
+                assign(gr.wl[0..u], 0)
+                assign(gr.wg[0..u], 0)
+                assign(transpose(gr.wo)[0..u], 0)
+            }
+            # the pressure gain decays linearly to 0 (the update is scale-free: with a constant gain the
+            # trits keep flipping at the same rate however small the gradient gets, and never settle)
+            let eta = hp.eta * (hp.steps - t) / hp.steps
+            flips = flips + U.update(net.wl, sl, gr.wl, eta, hp.gamma)
+            flips = flips + U.update(net.wg, sg, gr.wg, eta, hp.gamma)
+            flips = flips + U.update(net.wo, so, gr.wo, eta, hp.gamma)
+        }
+    }
+    return log
+}
+
+# Trits in a block of u units (Wl and Wg rows of D, Wo columns of 3).
+fn block_trits(u: int) -> int { return u * (2 * D + 3) }

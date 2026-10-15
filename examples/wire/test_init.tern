@@ -1,0 +1,198 @@
+# Tests of examples/wire/init.tern (needs TERN_PATH=examples, for trit_update):
+#   TERN_PATH=examples uv run python -m tern.test examples/wire/test_init.tern
+import init as I
+from init import Net
+import trit_update as U
+import wire
+from wire import w_ref
+
+# the circuit's outputs on (a, b, c), from the reference evaluator
+fn ref_outs(task: int, a: int, b: int, c: int) -> list[int] {
+    let (circ, outs) = I.task_circuit(task)
+    let v = w_ref(circ, [a, b, c])
+    return [v[outs[0]], v[outs[1]], v[outs[2]]]
+}
+
+fn test_blocks_compute_their_circuits() {
+    for task in [I.TASK_ARGMAX, I.TASK_BAND] {
+        let d = I.dataset(task)
+        let b = I.block_of(task)
+        assert_eq(len(b.wl), 7)
+        assert_eq(len(b.wo[0]), 7)
+        let net = I.make_net(task, I.V_EXACT, 7, 1)
+        let f = I.forward(net, d.x)
+        let (circ, outs) = I.task_circuit(task)
+        let i = 0
+        for a in -3..4 {
+            for bb in -3..4 {
+                for c in -3..4 {
+                    let v = w_ref(circ, [a, bb, c])
+                    for o in 0..3 { assert_eq(f.z[i][o] + b.shift, v[outs[o]]) }
+                    i = i + 1
+                }
+            }
+        }
+        let (loss, e, ok) = I.hinge(f.z, d)
+        assert_eq(loss, 0)
+        assert_eq(ok, 343)
+    }
+}
+
+fn test_circuits_match_the_labels() {
+    # the compiled circuit's argmax is the label (the readout margin is at least 1)
+    for task in [I.TASK_ARGMAX, I.TASK_BAND] {
+        for a in -3..4 {
+            for b in -3..4 {
+                for c in [-3, 0, 2] {
+                    let z = ref_outs(task, a, b, c)
+                    let y = I.label(task, a, b, c)
+                    for o in 0..3 {
+                        if o != y { assert(z[y] >= z[o] + 1, "circuit margin") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn test_variants_share_the_random_part() {
+    let r = I.make_net(I.TASK_ARGMAX, I.V_RANDOM, 12, 5)
+    let rel = I.make_net(I.TASK_ARGMAX, I.V_RELEVANT, 12, 5)
+    let ctl = I.make_net(I.TASK_ARGMAX, I.V_CONTROL, 12, 5)
+    let ex = I.make_net(I.TASK_BAND, I.V_EXACT, 12, 5)
+    assert(cast(r.wl[7..12], "trit") == cast(rel.wl[7..12], "trit"), "same random units")
+    assert(cast(r.wg[7..12], "trit") == cast(ctl.wg[7..12], "trit"), "same random units")
+    assert(contiguous(transpose(cast(r.wo, "trit"))[7..12]) == contiguous(transpose(cast(rel.wo, "trit"))[7..12]),
+           "same readout")
+    # the control block is the other task's circuit
+    let band = I.make_net(I.TASK_BAND, I.V_EXACT, 7, 1)
+    assert(cast(ctl.wl[0..7], "trit") == cast(band.wl, "trit"), "control = band circuit")
+    assert(cast(ex.wl[7..12], "trit") == zeros("trit", [5, 5]), "exact: the rest is zero")
+    assert_eq(I.block_agree(rel, rel, 7), I.block_trits(7))
+}
+
+# W with entry (i, j) set to v
+fn with_entry(w: tensor[ptrit, 2], i: int, j: int, v: int) -> tensor[ptrit, 2] {
+    let t = cast(w, "int64")
+    let row = t[i]
+    row[j] = v
+    return cast(cast(t, "trit"), "ptrit")
+}
+
+# L = sum(c * z) for a fixed integer c: linear in Wl and in Wo, piecewise linear in Wg
+fn lin_loss(net: Net, x: tensor[int64, 2], c: tensor[int64, 2]) -> int {
+    return tsum(tsum(I.forward(net, x).z * c))
+}
+
+fn step_to(w: int) -> int {
+    if w == 1 { return -1 }
+    return 1
+}
+
+fn test_gradient_matches_finite_differences() {
+    let d = I.dataset(I.TASK_ARGMAX)
+    let rows: list[int] = []
+    for k in 0..9 { push(rows, k * 37 + 5) }
+    let x = take(d.x, tensor(rows, "int64"))
+    let checked_g = 0
+    for seed in 3..13 {
+        checked_g = checked_g + fd_check(I.make_net(I.TASK_ARGMAX, I.V_RANDOM, 4, seed), x, seed)
+    }
+    assert(checked_g >= 25, "few gate entries checked")
+}
+
+# Every weight moved by one step (staying a trit): the change of L equals the gradient entry
+# (exactly, for Wl and Wo; for Wg where no example's gate crosses 0). Returns the Wg entries checked.
+fn fd_check(net: Net, x: tensor[int64, 2], seed: int) -> int {
+    let nx = shape(x)[0]
+    let cc = cast(floordiv(cast(rand32([nx, 3], seed, 1), "int64"), 1431655766), "int64") - 1     # -1, 0, 1
+    let f = I.forward(net, x)
+    let g = I.backward(net, x, f, cc)
+    let l0 = lin_loss(net, x, cc)
+    let checked_g = 0
+    for i in 0..4 {
+        for j in 0..I.D {
+            let w = cast(net.wl, "int64")[i][j]
+            let dl = step_to(w)
+            let nl = Net { wl: with_entry(net.wl, i, j, w + dl), ..net }
+            assert_eq(lin_loss(nl, x, cc) - l0, dl * g.wl[i][j])
+            let wg = cast(net.wg, "int64")[i][j]
+            let dg = step_to(wg)
+            let ng = Net { wg: with_entry(net.wg, i, j, wg + dg), ..net }
+            let before = gt(transpose(f.g)[i], 0)
+            let after = gt(transpose(I.forward(ng, x).g)[i], 0)
+            if before == after {
+                assert_eq(lin_loss(ng, x, cc) - l0, dg * g.wg[i][j])
+                checked_g = checked_g + 1
+            }
+        }
+        for o in 0..3 {
+            let w = cast(net.wo, "int64")[o][i]
+            let dl = step_to(w)
+            let no = Net { wo: with_entry(net.wo, o, i, w + dl), ..net }
+            assert_eq(lin_loss(no, x, cc) - l0, dl * g.wo[o][i])
+        }
+    }
+    return checked_g
+}
+
+fn test_hinge_errors_are_its_gradient() {
+    let d = I.dataset(I.TASK_BAND)
+    let net = I.make_net(I.TASK_BAND, I.V_RANDOM, 9, 2)
+    let z = I.forward(net, d.x).z
+    let (l0, e, ok) = I.hinge(z, d)
+    # away from the kinks (no margin term at exactly 0 or -1 after the step) the hinge is linear:
+    # moving one score by +1 changes the loss by its error
+    let checked = 0
+    for k in 0..40 {
+        let i = k * 7
+        for o in 0..3 {
+            let z2 = contiguous(z)
+            let row = z2[i]
+            row[o] = z[i][o] + 1
+            let (l1, e1, ok1) = I.hinge(z2, d)
+            let y = d.y[i]
+            let kink = false
+            for j in 0..3 {
+                if j != y {
+                    let m = 1 + z[i][j] - z[i][y]
+                    if m == 0 | m == -1 | m == 1 { kink = true }
+                }
+            }
+            if -kink {
+                assert_eq(l1 - l0, e[i][o])
+                checked = checked + 1
+            }
+        }
+    }
+    assert(checked > 30, "few scores checked")
+}
+
+fn test_exact_init_is_a_fixed_point() {
+    let log = I.run(I.TASK_ARGMAX, I.V_EXACT, 1, I.hyper(20, 2048, 200, 21, 10))
+    for row in log {
+        assert_eq(row[1], 0)
+        assert_eq(row[2], 343)
+        assert_eq(row[3], I.block_trits(7))
+        assert_eq(row[4], 7)
+        assert_eq(row[6], 0)
+    }
+}
+
+fn test_training_reduces_the_loss() {
+    let log = I.run(I.TASK_ARGMAX, I.V_RANDOM, 2, I.hyper(30, 4096, 200, 12, 30))
+    assert(log[1][1] < log[0][1] / 2, "loss did not halve in 30 steps")
+    assert(log[1][2] > log[0][2], "accuracy did not improve")
+    assert(log[1][6] > 0, "no trit moved")
+}
+
+fn test_update_follows_the_gradient_sign() {
+    # one big consistent gradient moves trits down its sign (latent-free: trits and int8 levels only)
+    let w = cast(tensor([[0, 1, -1], [1, 0, 0]], "trit"), "ptrit")
+    let st = U.state(w, 9)
+    let gr = tensor([[1000, 1000, -1000], [-1000, 1000, 0]], "int64")
+    let flips = 0
+    for t in 0..8 { flips = flips + U.update(w, st, gr, 65536, 0) }
+    assert(cast(w, "trit") == tensor([[-1, -1, 1], [1, -1, 0]], "trit"), "trits moved against the gradient")
+    assert_eq(flips, 6)
+}

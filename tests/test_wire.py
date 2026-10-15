@@ -21,7 +21,8 @@ native = pytest.mark.skipif(
 
 
 def tern_test(*flags):
-    r = subprocess.run([sys.executable, "-m", "tern.test", *flags, str(WIRE)],
+    # test_wire.tern only: test_init.tern (compiled circuits as initialization) is tests/test_wire_init.py's
+    r = subprocess.run([sys.executable, "-m", "tern.test", *flags, str(WIRE / "test_wire.tern")],
                        capture_output=True, text=True, timeout=600, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "0 failed" in r.stdout

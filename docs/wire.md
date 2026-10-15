@@ -56,7 +56,11 @@ print(w_run(net, [5])[r])     # 10: a 4-layer net with 16 trit weights
 
 `uv run python -m tern examples/wire/demo.tern` prints the size of a few nets (a conditional,
 Kleene logic, max of 16, gcd unrolled 20 steps, a polynomial);
-`uv run python -m tern.test examples/wire/` runs the tests.
+`uv run python -m tern.test examples/wire/test_wire.tern` runs the tests.
+
+Compiled circuits as the initialization of a trained ternary net (experiment, results):
+[docs/wire_init.md](wire_init.md) (`examples/wire/init.tern`, `init_experiment.tern`, `test_init.tern`; these
+import `examples/trit_update.tern`, so run them with `TERN_PATH=examples`).
 
 ## Limits and next steps
 
