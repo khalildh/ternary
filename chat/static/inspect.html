@@ -126,6 +126,24 @@ table.lens td { padding: 2px 3px; border-bottom: 1px solid var(--line); white-sp
                 text-overflow: ellipsis; }
 table.lens td:first-child { color: var(--muted); width: 34px; }
 .vlab { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+/* sinks */
+.sk-grid { display: grid; gap: 2px; width: max-content; font-family: var(--mono); font-size: 10px; }
+.sk-grid .lab { color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.sk-grid .lab.l { justify-content: flex-end; padding-right: 4px; }
+.sk-cell { width: 22px; height: 22px; border: 1px solid var(--line); border-radius: 4px; padding: 0; cursor: pointer;
+           font: inherit; font-size: 11px; line-height: 20px; text-align: center; color: var(--ink); }
+.sk-cell:hover { border-color: var(--accent); }
+.sk-cell.sel { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.sk-scale { display: inline-block; width: 60px; height: 10px; border-radius: 2px; vertical-align: -1px; margin: 0 4px;
+            border: 1px solid var(--line); }
+.sk-layer { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px; padding: 4px 0;
+            border-bottom: 1px solid var(--line); }
+.sk-layer:last-child { border-bottom: 0; }
+.sk-layer .ln { font-family: var(--mono); font-size: 11px; color: var(--muted); padding-top: 1px; }
+.sk-layer .bar { grid-template-columns: 120px minmax(0, 1fr) 52px; cursor: pointer; }
+.sk-layer .bar:hover .lab { color: var(--accent); }
+.sk-layer .p0 { font-size: 11px; color: var(--muted); }
+/* /sinks */
 @media (max-width: 980px) {
   .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
   .sticky { position: static; }
@@ -197,6 +215,24 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
         <div class="hchips" id="hchips" style="margin-bottom:6px"></div>
         <div class="attext" id="attext"></div>
       </div>
+      <!-- sinks -->
+      <div class="card" id="sk-card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Heads and outliers</h2>
+          <span class="hint" id="sk-status" style="margin:0"></span>
+        </div>
+        <div class="scrollx"><div class="sk-grid" id="sk-grid"></div></div>
+        <div class="legend" id="sk-legend" style="margin-top:8px"></div>
+        <p class="hint">Layers down, heads across; each cell shaded by the head's mean share of attention on position 0
+          (over the queries after it). Heads above the threshold are attention sinks, which park attention on the first
+          token when they have nothing to read. Click a cell to show that head in the attention view.</p>
+        <h2 style="margin-top:12px">Massive activations</h2>
+        <div id="sk-massive"></div>
+        <p class="hint">Per layer, the residual stream's dimensions with the largest |value| over the positions, as a
+          multiple of the median |value| (log scale; ≥ 100× in the warm colour), with the positions that carry them.
+          Click one to select its layer and position.</p>
+      </div>
+      <!-- /sinks -->
     </div>
     <div class="col">
       <div class="card" id="posbox"><h2>Position</h2></div>
@@ -641,6 +677,94 @@ async function drawPos() {
     vecCanvas(d.ffn, L, d.ffn_width, fl, P),
     el("p", { className: "hint", textContent: "Each row scaled to its own largest value: blue positive, red negative." }));
 }
+
+// ---- sinks: attention sinks, previous-token heads, massive activations (chat/sinks.py, /api/inspect/sinks)
+let skData = null, skFor = null;
+const SK_MARK = { "previous-token": "‹", self: "•" };
+const skRatio = (r) => r == null ? "–" : "×" + (r >= 1000 ? (r / 1000).toFixed(1) + "k" : r >= 10 ? r.toFixed(0) : r.toFixed(1));
+async function drawSinks() {
+  if (!trace) return;
+  if (skFor !== trace.trace) {
+    const want = trace;
+    skFor = trace.trace; skData = null;
+    $("sk-status").textContent = "loading…"; $("sk-status").className = "hint";
+    try {
+      const d = await api(`/api/inspect/sinks?trace=${trace.trace}&top=8`);
+      if (want !== trace) return;
+      skData = d; $("sk-status").textContent = "";
+    } catch (e) {
+      if (want === trace) { $("sk-status").textContent = e.message; $("sk-status").className = "hint err"; skFor = null; }
+      return;
+    }
+  }
+  if (skData) { drawSinkGrid(); drawMassive(); }
+}
+function drawSinkGrid() {
+  const d = skData, P = palette(), H = d.heads_per_layer, thr = d.thresholds.sink;
+  const g = $("sk-grid");
+  g.style.gridTemplateColumns = `30px repeat(${H}, 22px)`;
+  const kids = [el("span", {})];
+  for (let h = 0; h < H; h++) kids.push(el("span", { className: "lab", textContent: h }));
+  const counts = { sink: 0, "previous-token": 0, self: 0, mixed: 0 };
+  for (let l = 0; l < d.n_layers; l++) {
+    kids.push(el("span", { className: "lab l", textContent: "L" + l }));
+    for (let h = 0; h < H; h++) {
+      const e = d.heads[l * H + h], s = e.sink ?? 0;
+      counts[e.kind]++;
+      const c = el("button", { type: "button", className: "sk-cell" + (l === sel.layer && h === sel.head ? " sel" : ""),
+        textContent: SK_MARK[e.kind] || "", "aria-label": `layer ${l} head ${h}: ${e.kind}` });
+      c.style.background = rgbs(seq(P, s));
+      if (s > 0.6) c.style.color = css("--accent-ink");
+      if (e.kind === "sink") c.style.borderColor = css("--accent");
+      const f = (v) => v == null ? "–" : pct(v);
+      c.onmousemove = (ev) => tip(ev, [el("div", { className: "mono", textContent: `layer ${l} · head ${h} · ${e.kind}` }),
+        el("div", { textContent: `on position 0: ${f(e.sink)} · previous token: ${f(e.prev)} · self: ${f(e.self)}` }),
+        el("div", { textContent: `mean distance: ${e.dist == null ? "–" : e.dist.toFixed(2)} tokens` })]);
+      c.onmouseleave = () => tip();
+      c.onclick = () => { select({ layer: l, head: h }); $("heads").closest(".card").scrollIntoView({ block: "nearest", behavior: "smooth" }); };
+      kids.push(c);
+    }
+  }
+  g.replaceChildren(...kids);
+  $("sk-legend").replaceChildren(
+    el("span", {}, "share on position 0: 0", el("span", { className: "sk-scale", style: `background:linear-gradient(90deg,${rgbs(seq(P, 0))},${rgbs(seq(P, 1))})` }), "1"),
+    el("span", { textContent: `sink (> ${pct(thr)}): ${counts.sink}` }),
+    el("span", { textContent: `‹ previous-token: ${counts["previous-token"]}` }),
+    el("span", { textContent: `• self: ${counts.self}` }),
+    el("span", { textContent: `mixed: ${counts.mixed}` }));
+}
+function drawMassive() {
+  const d = skData, SHOW = 4;
+  let top = 1;
+  for (const m of d.massive) for (const x of m.dims) if (x.ratio > top) top = x.ratio;
+  const lt = Math.log10(Math.max(top, 10));
+  $("sk-massive").replaceChildren(...d.massive.map((m) => {
+    const r0 = d.pos0_norm_ratio[m.layer];
+    const rows = m.dims.slice(0, SHOW).map((x) => {
+      const ps = x.positions.slice(0, 3).map(t => `@${t}`).join(",") + (x.positions.length > 3 ? "…" : "");
+      const w = x.ratio ? Math.max(0, Math.log10(Math.max(x.ratio, 1)) / lt) : 0;
+      const b = el("div", { className: "bar" },
+        el("span", { className: "lab", textContent: `d${x.dim} ${ps}` }),
+        el("div", { className: "track" }, el("div", { className: "fill", style: `width:${w * 100}%;${x.ratio >= 100 ? "background:var(--neg)" : ""}` })),
+        el("span", { className: "num", textContent: skRatio(x.ratio) }));
+      b.onmousemove = (ev) => tip(ev, [el("div", { className: "mono", textContent: `layer ${m.layer} · dim ${x.dim}: max |value| ${num(x.max_abs)}` }),
+        el("div", { textContent: `${skRatio(x.ratio)} the median |value| (${num(m.median_abs)})` }),
+        el("div", { className: "mono", textContent: "at " + x.positions.slice(0, 6).map(t => `${t} ${JSON.stringify(piece(trace.tokens[t]))}`).join(", ") + (x.positions.length > 6 ? ", …" : "") })]);
+      b.onmouseleave = () => tip();
+      b.onclick = () => { if (x.positions.length) select({ layer: m.layer, pos: x.positions[0] }); };
+      return b;
+    });
+    return el("div", { className: "sk-layer" }, el("div", { className: "ln", textContent: "L" + m.layer }),
+      el("div", {}, el("div", { className: "p0", textContent: `position 0's norm: ${skRatio(r0)} the others' median` }),
+        el("div", { className: "bars" }, ...rows)));
+  }));
+}
+{ // redraw with the views: wrap drawAll / select (other views keep theirs)
+  const _drawAll = drawAll, _select = select;
+  drawAll = function () { _drawAll(); drawSinks(); };
+  select = function (p) { _select(p); drawSinks(); };
+}
+// ---- /sinks
 
 addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (arch) renderArch(arch); if (trace) drawAll(); });
