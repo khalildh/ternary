@@ -285,8 +285,10 @@ def test_trace_features_and_graph(tmp_path, monkeypatch):
 
         for name, want in (("sae_only", 400), ("bare", 404)):
             t2 = json.loads(post(base + "/api/inspect", {"model": name, "text": "the cat"}))["trace"]
-            code, e = status(lambda t2=t2: post(base + "/api/graph", {"trace": t2, "pos": 1}))
+            code, e = status(lambda t2=t2: post(base + "/api/graph", {"trace": t2, "pos": 1, "kind": "features"}))
             assert code == want and e.get("hint") and ("transcoders" in e["error"]) == (name == "sae_only")
+            # without transcoders the default is a native-neuron graph (chat/neuron_graph.py, tests/test_neuron_graph.py)
+            assert json.loads(post(base + "/api/graph", {"trace": t2, "pos": 1}))["source"] == "neurons"
         assert status(lambda: post(base + "/api/graph", {"trace": tid, "pos": T}))[0] == 400
         assert status(lambda: post(base + "/api/graph", {"trace": "gone", "pos": 0}))[0] == 400
         # the existing views are untouched: a trace's details still come by its id

@@ -123,6 +123,76 @@ Node ids: `emb.{pos}`, `f.{layer}.{pos}.{feature}`, `err.{layer}.{pos}`, `logit.
 (with `pieces`, a callable from a list of ids to their strings), `L{layer}/{feature}`, `err L{layer}`,
 `logit 'piece'`. A layer without a transcoder has its whole FFN output in its error nodes.
 
+## Native-neuron graphs
+
+`chat/neuron_graph.py` builds the same graphs over the model's own FFN units, with no dictionary, as Cammarata 2026
+("Neural Networks Are Already Clean", https://already-clean.goodfire.com/) does for MLP neurons: no transcoder, so no
+reconstruction loss and no FFN error nodes. It reuses this module's frozen linear model, influence and pruning.
+
+```python
+from chat import neuron_graph as NG
+g = NG.neuron_graph(backend, ids, pos=-1, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200,
+                    pieces=tok_pieces, group="none")    # or "unit"; the JSON above, with "neuron" nodes
+```
+
+**Integer transformer.** A node is a neuron (layer, position, unit) with `h = SiLU(gate) up != 0`. Frozen for the
+prompt, besides the table above: the `mlp_norm` scale of the FFN input and the `mlp_subln` scale of the hidden vector
+(per-position diagonals, `gain / rms`), the int8 quantizations (identity in real units), and each neuron's gate factor
+`sigma = h / up_lin`, `up_lin = Wup (s2_t mid_t)` its linear pre-activation (`sigma` is `SiLU(gate)` up to the int8
+rounding of the FFN input and the integer roundings: median relative difference 0.6%, 90th percentile 3-4% on the
+tests' model). So `h = sigma up_lin` is linear in `mid[l]`, and writes `h s3_tu Wdown[:, u]` into `x[l+1]`. A neuron's
+in-edges are contributions to its `up` (times `sigma`: they sum to `h`), its out-edges go through the frozen
+`subln` and `down`. The error node of `(l, t)` holds only the quantization gaps: the attention's, as above, and the
+FFN's (its true output minus the neurons' writes: the int8 roundings of `subln` / `down`). Both poles are nodes: a
+neuron with `h < 0` (half of them under SiLU) is labelled `L{l}/n{u}−`, a positive one `L{l}/n{u}+`; node fields
+`unit`, `pole` (`+` / `-`), `activation` (`h`), `gate` (the actual `SiLU(gate)`), `up` (the actual `up`), `pre`
+(`up_lin`), `frozen_gate` (`sigma`), `has_inputs`.
+
+**Hybrid.** The FFN is the triadic cube, bilinear in two families of quantized codes. With the codes frozen its output
+is a constant of the prompt, and it decomposes exactly into the pairs `(i, j)` of active codes. A node is a code unit
+(`x_i` or `y_j`, `unit` `i` or `F + j`, `half`) carrying half of each of its pairs (the symmetric split of a bilinear
+term: the units' writes sum to the cube's output up to its final rounding, at most 2^-16 per element, in the error
+node). Its activation is the real code `c8 ac / 2^32` (signed), its write and so its influence on the target exact. Its
+in-edges are a straight-through proxy: a frozen gate `sigma = c / p_lin` (`p_lin` the code projection's linear
+pre-activation through the frozen `mlp_norm`) makes the code linear in `mid[l]` at the trace, so the totals are exact,
+but the quantizer and the code's l2 norm are not linear off the trace: those edges carry `"approx": true` and the
+nodes `approx_inputs`. `neuron_graph(..., inputs=False)` gives the output-side attribution only (every unit a source:
+which units drive the logit, exactly). Ablating a unit removes its whole pairs (both halves), so it moves the logit
+by more than its node's share.
+
+Exact (float64 roundoff, `tests/test_neuron_graph.py`): every target's direct contributions sum to its value (a
+neuron's row to its activation, the logit's to its linear value); the nodes' activations are the trace's
+(`Trace.ffn`; the hybrid's codes); the linear replacement (`replay`) with every source at its actual value reproduces
+every `x[l]` and `mid[l]`, and without the gaps it is off by them (`stats.attn_gap`, `stats.ffn_gap`); the rows'
+total effects (`total_effects`: direct and through the later neurons) are the replacement's response to removing a
+node. Approximate, measured on the tests' random models (int D 64, 2 layers; hybrid D 32, F 6; 12 tokens):
+
+| | int | hybrid KVQ 1 / 4 |
+|---|---|---|
+| attention gap, per layer | 0.7 - 1.0% | 0.7 - 0.9% |
+| FFN quantization gap, per layer | 1.0 - 1.2% | 0.002% |
+| replacement score / completeness | 0.995 / 0.998 | 0.999 / 0.9995 |
+| ablation of the 30 top-influence nodes one at a time vs the graph's total effect: correlation (median true / predicted) | 0.92 (0.81) | 0.76 - 0.78 (1.0 - 1.2) |
+
+The ablation zeroes `h` (the codes `c8`) in a mirror of the reference forward (`NG.ablate`) where every norm,
+quantization and the attention patterns respond; the graph freezes them. `stats.negative_pole` sums the total
+effects of the negative-activation nodes and of the positive ones.
+
+Neuron counts are large (T x width per layer), so rows are computed in order of estimated influence (the logit's
+first), in batches, until `max_rows` or the memory cap `max_entries` (default 2^25 adjacency entries: about 400 MB,
+rows in float64 and their normalized magnitudes in float32); neurons without a row stay sources (the totals stay exact)
+and are not pruned for lacking in-edges. The edges are scored on the kept nodes' columns only. Timing (this sandbox,
+4 cores, shared): integer transformer D 256, 4 layers, FFN 1024, 64 tokens: 261,731 neurons, 127 rows under the
+default cap, about 7.5 s (rows 6-7 s, mostly writing the 400 MB adjacency; pruning 0.1-0.2 s), peak RSS 0.6 GB;
+output-side only 0.3 s. Hybrid D 256, F 64, 4 layers, 64 tokens: 32,520 code units, 1,020 rows, 8.5 s.
+
+`group="unit"` merges the nodes of one (layer, unit) across positions into a supernode `n.{layer}.u{unit}`
+(activations, influences and edge weights summed; `positions`). The JSON adds `source: "neurons"`, `group`,
+`unit_kind` (`mlp` / `code`), `units` (per unit in the graph: `acts` at every position, the tokens its write promotes /
+suppresses through the frozen final norm and head) and `stats.neurons`, `neuron_rows`, `ffn_gap`, `negative_pole`,
+`seconds`. Node ids `n.{layer}.{pos}.{unit}`. The server's `POST /api/graph` takes `kind: "neurons" | "features"`
+(default neurons when the model has no `ffn.*` transcoders) and `group`.
+
 ## Limits
 
 - Only models with a numpy reference (the integer transformer, the integer hybrid); attention runs of

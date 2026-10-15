@@ -38,6 +38,13 @@ def main(argv=None):
                    "(`claude -p`) with only the inspector's MCP tools (docs/chat.md, Ask Claude); off by default")
     p.add_argument("--claude-timeout", type=float, default=300.0, help="seconds an Ask Claude answer may take")
     p.add_argument("--claude-model", default=None, help="the model Claude Code uses (default: its own default)")
+    # ---- explain: the windows of the explanation tests' quick scan (chat/explain.py, docs/explanations.md)
+    p.add_argument("--text", default=None, help="a text file: windows of it are the reference corpus of the "
+                   "explanation tests (/api/explain/*) when the model has no scan file")
+    p.add_argument("--corpus", default=None, help="a prepared corpus (tinystories, data/<name>): the same, from random "
+                   "windows of its valid.bin")
+    p.add_argument("--explain-windows", type=int, default=128, help="windows for the explanation tests' quick scan")
+    p.add_argument("--explain-len", type=int, default=64, help="tokens per window (BOS included)")
     a = p.parse_args(argv)
     models = a.model or [str(ROOT / "data" / "int_train" / "model.npz")]
     a.tokenizer = str(a.tokenizer or run_tokenizer(models[0]) or ROOT / "data" / "tokenizer.json")
@@ -54,6 +61,10 @@ def main(argv=None):
     info = chat.info()
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")
+    if a.text or a.corpus:                          # ---- explain
+        from .explain import configure
+        ex = configure(chat, a.text, a.corpus, a.explain_windows, a.explain_len)
+        print(f"explanation tests: {len(ex.windows)} windows from {ex.source}")
     httpd = serve(chat, a.host, a.port)
     if a.claude:                                    # ---- claude: Ask Claude (chat/claude.py)
         from .claude import Claude
