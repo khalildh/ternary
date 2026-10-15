@@ -173,24 +173,19 @@ for jj in 0..2 * J {
 }
 let SIGN = tensor(SIGNS, "int64")          # (2J, 1)
 
-# The read-in's gradient: the box-smoothed discrete derivative of Phi(u') = -[the module gives an answer (a nonzero
-# output) and the model's argmax is right, with module inputs u'], everything downstream (module, read-out, head)
-# frozen and run exactly, over the examples the model gets wrong with the module silent (where the rest of the
-# model answers alone, every silent u' would count as right and push u out of the module's range): (2, B)
+# The read-in's gradient: the box-smoothed discrete derivative of Phi(u') = -[the module's answer, read out (the
+# argmax of Hr Rout M(u'), the head's direct path left out; all-equal logits are no answer), is right], the module,
+# read-out and head frozen and run exactly: (2, B). The direct path is left out because the head learns to combine
+# it with the module's output, which makes a wrong module answer look right on some examples.
 fn grad_u(W: list[tensor[ptrit, 2]], u: tensor[int64, 2], F: G.Feats) -> tensor[int64, 2] {
     let B = shape(u)[1]
-    let lq = W[2] @ F.q                                                         # the logits with y = 0
-    let lqt = contiguous(transpose(lq))
-    let alone = cast(eq(targmax(lqt), TGT[0]), "int64") * cast(gt(tmax(lqt), tmin(lqt)), "int64")
-    let need = reshape(alone * -1 + 1, [1, B])
     let g = zeros("int64", [2, B])
     for i in 0..2 {
         let up = reshape(reshape(u, [2, 1, B]) + OFF[i], [2, 2 * J * B])
-        let y = G.run_module(MOD, up)                                            # (K, 2J B)
-        let lg = reshape(W[3] @ (W[1] @ y), [L.V, 2 * J, B]) + reshape(lq, [L.V, 1, B])
-        let answered = gt(tmax(contiguous(transpose(abs(reshape(y, [K, 2 * J, B])), [1, 2, 0]))), 0)
-        let right = eq(targmax(contiguous(transpose(lg, [1, 2, 0]))), TGT)       # (2J, B)
-        let phi = cast(right, "int64") * cast(answered, "int64") * need * -1
+        let lg = reshape(W[3] @ (W[1] @ G.run_module(MOD, up)), [L.V, 2 * J, B])
+        let lt = contiguous(transpose(lg, [1, 2, 0]))                          # (2J, B, V)
+        let answered = gt(tmax(lt), tmin(lt))
+        let phi = cast(eq(targmax(lt), TGT), "int64") * cast(answered, "int64") * -1
         g[i] = tsum(contiguous(transpose(phi * SIGN)))
     }
     return g

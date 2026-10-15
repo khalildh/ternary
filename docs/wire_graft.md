@@ -41,9 +41,9 @@ takes milliseconds in the interpreter.
 ## The task
 
 `[a, PLUS, b, EQ]` with a, b in 0..15; the next token after EQ is the number token a + b (31 answers, vocabulary 33).
-A tiny trit model fails at it (below: ≤ 19% of the training pairs, ≤ 3% of held-out pairs), and the answer
+A tiny trit model fails at it (below: ≤ 25% of the training pairs, held-out at chance), and the answer
 needs a nonlinear map of two values at other positions into a one-hot over 31 tokens. The module: `s = a + b`, then
-`[s == j]` for j in 0..30 (`w_onehot`: `R(j) - 2R(j+1) + R(j+2)`, `R(m) = relu(s - m + 1)`): 132 wires, 3 layers.
+`[s == j]` for j in 0..30 (`w_onehot`: `R(j) - 2R(j+1) + R(j+2)`, `R(m) = relu(s - m + 1)`): 133 wires, 3 layers.
 The same graft gives `max(a, b)` and `|a - b|` (in the tests).
 
 ## Design
@@ -78,8 +78,8 @@ Residual dims (D = 195 for N = 16, 8 code trits per token):
 
 - **Read-in: a value row of the index-read head.** The module's input i is `r_i · x_src`, a trit row over the
   attended token's embedding (VAL and CODE; bias-free, like every BitLinear): one more value row of head i,
-  whose output projection writes it to the input wire's dim. Hand-set, `r_i = e_VAL` (so u = (a − 8, b − 8)). Reading at the source
-  position and moving the number with the head keeps the read-in per token (the same token, the same value)
+  whose output projection writes it to the input wire's dim. Hand-set, `r_i = e_VAL` (so u = (a − 8, b − 8)).
+  Reading at the source position and moving the number with the head keeps the read-in per token (the same token, the same value)
   instead of making one projection disentangle two tokens' features at the query position.
 
 - **Read-out: the down projection of the last block.** `RES += Rout · y` for the 31 output wires y, with Rout
@@ -96,7 +96,7 @@ BitLinear's scale). The module runs at every position, like any FFN; only the EQ
 - the argmax after EQ is a + b, and the logits are exactly the one-hot of a + b;
 - every module wire, read back from the residual stream at EQ, equals the reference evaluator `w_ref` on
   (a − 8, b − 8);
-- the attention probabilities at EQ are exactly one-hot on positions 0 / 2, the slots hold a and b and their code
+- the attention probabilities at EQ are exactly one-hot on positions 0 / 2, the slots hold a − 8 and b − 8 and their code
   trits bit for bit;
 - the factored form used for training (`G.factored`: read-in, module, read-out, head) gives the residual
   forward's logits exactly;
@@ -114,9 +114,9 @@ everywhere), so the read-in gets a box-smoothed discrete derivative through ever
 read-out, head; frozen, run exactly as a black box on shifted inputs):
 
     g_i = Σ_{j=1..J} Φ(u + j e_i) − Φ(u − j e_i)
-    Φ(u') = −[the module answers (a nonzero output) and the argmax is right, given module inputs u']
+    Φ(u') = −[argmax(Hr · Rout · M(u')) is the answer]     (all-equal logits: no answer)
 
-over the examples the model gets wrong with the module silent. J = 32 (the answer range), so a step costs
+the module's answer as the read-out and head read it, without the head's direct path. J = 32 (the answer range), so a step costs
 2 · 2J extra evaluations of the (tiny) module, read-out and head per example; `G_rin[i] = Σ_b g_i(b) · x_i(b)`
 then goes to the trit update like any gradient. At the exact read-in g = 0, so the read-in stays put once
 found. Read-out and head get the ordinary softmax cross-entropy gradient.
@@ -128,10 +128,12 @@ What did not work first, and why (each a property of trit weights moving in step
   cheaper than a confident wrong answer): read-in accuracy stayed at 0-15%. The correctness indicator (or the
   target logit alone, which is the same with the hand-set read-out) points toward the answer whenever it is
   within J.
-- **Correctness alone, with a learned read-out.** The trained head also answers some examples without the
-  module (its direct path from the slots); for those, every u' that silences the module counts as right, up to 32
-  times per example, and pushes u out of the module's range. Hence the two conditions: the module must answer,
-  and only examples that need the module count.
+- **The whole model's correctness, with a learned read-out.** The trained head also has a direct path (Hq, from
+  the slots): it answers some examples alone (then every u' that silences the module counts as right, up to 32
+  times per example, pushing u out of the module's range), and it learns to combine with the module's output, so
+  a wrong module answer plus the direct path can come out right. Through a learned read-out the read-in's
+  gradient then had the wrong sign on half the examples and the read-in was not found in 150 steps. Φ now scores
+  the module's answer through the read-out alone.
 - **One read-in at the query position over both slots.** The module sees only u0 + u1, so both rows got the same
   gradient and flipped together (the weight on a jumps by 2): 0-15%. Reading at the source position, one row per
   head, each sees one token, removes the symmetry.
@@ -143,7 +145,28 @@ What did not work first, and why (each a property of trit weights moving in step
 
 Results (N = 16, 191 train / 65 held-out pairs, chance ≈ 3%):
 
-RESULTS_TABLE
+| mode | trained (trits) | result |
+|---|---|---|
+| `handset` | none | 191 / 191 train, 65 / 65 held-out (exact) |
+| `readin`: read-in only, hand-set read-out / head | 18 | **100% train and held-out** on 4 / 4 seeds, by step 50, 75, 50, 125; the learned read-in is exactly `e_VAL` for both heads (every code weight 0), then the gradient is 0 and nothing moves |
+| `readout`: read-out + head, hand-set read-in | 3040 | 100% train by step 25, 97-98% held-out (63-64 / 65: the head's direct path guesses a few held-out pairs) |
+| `staged`: `readout` 125 steps, then the read-in re-randomized and trained alone through the *learned* read-out / head | 3040, then 18 | read-in found in < 50 steps: 100% train, 97% held-out (= the read-out's) |
+| `route`: read-in, read-out, head (no direct path) all from random | 2002 | 16-31% train, 11-22% held-out in steps 25-300: not solved |
+| `module`: as `route` plus the head's direct path | 3058 | ≤ 26% train, ≤ 2% held-out in 200 steps (the direct path memorizes): not solved |
+| `ffn`: no module, a trainable 32-unit ReGLU layer + read-out + head | 5119 | ≤ 25% train (max 47 / 191), ≤ 9% held-out (max 6 / 65) in 600 steps (eta 6000 or 26000) |
+| `linear`: no module, head only | 1056 | ≤ 24% train, ≤ 9% held-out in 600 steps |
+
+So with the module grafted, the trit update finds the routing into it (18 trits) and what its outputs mean (the
+read-out), separately or one after the other, and the model is exact on held-out pairs, which the baselines
+without the module do not approach (their held-out accuracy is chance: they can only memorize). Learning both
+at once from scratch (`route`, `module`) does not work yet: the read-in's signal comes through the read-out
+(Φ is "the read-out says the answer"), so with a random read-out it is noise, and the read-out's own gradient is
+noise while the module's inputs are garbage.
+
+Caveats: one split, one embedding seed, full-batch steps; the baselines are untuned tiny trit models trained with
+the same update (a larger model could fit the 191 training pairs, but nothing in them teaches the held-out
+sums except addition itself). Timings (interpreter, x86 container): a module step takes ~0.3 s with J = 8 and ~2 s with
+J = 32 (the surrogate's 4 · 32 shifted module runs dominate); 5-10× more while other jobs shared the machine.
 
 ## What remains for the real model
 
@@ -166,7 +189,7 @@ RESULTS_TABLE
   the constants from ONE would shrink it).
 - **Training at scale.** The read-in surrogate costs 2·J module evaluations per input per step (cheap: the module
   is tiny next to the model), and it needs a meaningful read-out first (with read-out and head random, the
-  surrogate gradient is noise: see `module` above). A schedule that trains the read-out on a hand-set or
+  surrogate gradient is noise: `route` / `module` above; `staged` works). A schedule that trains the read-out on a hand-set or
   previously found read-in, or a module output the head already understands (e.g. writing into the answer tokens'
   unembedding directions), is the next step. Tokens other than EQ also run the module (harmless here; a gate on
   an "is a question" feature, `w_select`, would make it inert elsewhere).

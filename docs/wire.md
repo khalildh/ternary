@@ -66,3 +66,5 @@ Kleene logic, max of 16, gcd unrolled 20 steps, a polynomial);
   are very sparse, so a sparse or gathered layout is the next step for large circuits.
 - Comparisons are step functions: their gradient is 0 almost everywhere, so a compiled net
   would be fine-tuned with trit updates, not backprop through the decisions.
+- Grafting a compiled module into a ternary transformer (the residual stream as the wire vector, attention as
+  the index read, and learning the read-in / read-out with the trit update): [wire_graft.md](wire_graft.md).
