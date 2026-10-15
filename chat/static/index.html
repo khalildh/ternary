@@ -59,6 +59,7 @@ textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px 
 .btn { font: inherit; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent);
        color: var(--accent-ink); padding: 9px 16px; cursor: pointer; white-space: nowrap; }
 .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+a.btn { text-decoration: none; font-size: 13px; padding: 5px 12px; border-radius: 8px; }
 .btn:disabled { opacity: .5; cursor: default; }
 aside { grid-row: 2 / 4; grid-column: 2; border-left: 1px solid var(--line); background: var(--panel);
         overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
@@ -104,6 +105,13 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   #model { display: none; }
   #model-select { flex: 1; max-width: none; }
 }
+/* claude */
+#ask-claude-narrow { display: none; text-decoration: none; text-align: center; }
+@media (max-width: 480px) {
+  #ask-claude { display: none; }
+  #ask-claude-narrow:not([hidden]) { display: block; }
+}
+/* claude end */
 </style>
 </head>
 <body>
@@ -115,6 +123,10 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
     <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
     <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
   </div>
+  <a class="btn ghost" id="open-inspect" href="/inspect" target="_blank" title="The model's architecture and activations">Inspect</a>
+  <!-- claude -->
+  <a class="btn ghost" id="ask-claude" href="/inspect#claude" target="_blank" hidden title="Ask Claude Code about the model and the latest reply (opens the inspector)">Claude</a>
+  <!-- claude end -->
   <button class="btn ghost" id="toggle-settings" type="button">Settings</button>
 </header>
 
@@ -132,6 +144,9 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
     <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
     <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
   </div>
+  <!-- claude: on a phone the entry point is here (the header is full) -->
+  <a class="btn ghost small" id="ask-claude-narrow" href="/inspect#claude" target="_blank" hidden>Ask Claude about the latest reply</a>
+  <!-- claude end -->
   <h2>Benchmarks</h2>
   <div id="evals"><p class="hint">No results yet.</p></div>
   <div class="h2row"><h2>Sampling</h2>
@@ -250,6 +265,13 @@ function metaLine(m, i) {
     again.onclick = () => { messages.pop(); run(); };
     el.append(again);
   }
+  if (!m.error) {
+    const insp = document.createElement("button");
+    insp.textContent = "inspect"; insp.type = "button";
+    insp.title = "See the model's activations on this conversation";
+    insp.onclick = () => { store.set("inspect", { model: info && info.id, index: i }); window.open("/inspect", "_blank"); };
+    el.append(insp);
+  }
   const copy = document.createElement("button");
   copy.textContent = "copy"; copy.type = "button";
   copy.onclick = () => navigator.clipboard?.writeText(m.content);
@@ -354,7 +376,7 @@ async function run() {
         else if (ev.type === "start") Object.assign(reply.stats, { seed: ev.seed, prompt_tokens: ev.prompt_tokens });
         else if (ev.type === "prefill") Object.assign(reply.stats, { prefill_ms: ev.ms, prompt_tokens: ev.tokens });
         else if (ev.type === "tool") { reply.calc.push([reply.content.length, ev.text.length]); reply.stats.tools = (reply.stats.tools || 0) + 1; }
-        else if (ev.type === "done") Object.assign(reply.stats, { tokens: ev.tokens, tok_s: ev.tok_s, reason: ev.reason });
+        else if (ev.type === "done") { Object.assign(reply.stats, { tokens: ev.tokens, tok_s: ev.tok_s, reason: ev.reason }); if (ev.context) reply.ids = ev.context; }
         else if (ev.type === "error") { reply.error = true; reply.content += (reply.content ? "\n" : "") + "error: " + ev.message; }
         render();
       }
@@ -462,6 +484,14 @@ $("model-select").onchange = async (e) => { if (!controller && await loadModel(e
   loadSettings(); setMode(mode);
 })();
 render();
+// ---- claude: the Ask Claude entry point (shown when the server runs with --claude)
+fetch("/api/info").then(r => r.json()).then(i => { $("ask-claude").hidden = $("ask-claude-narrow").hidden = !i.claude; }).catch(() => {});
+$("ask-claude").onclick = $("ask-claude-narrow").onclick = () => {
+  let k = -1;
+  messages.forEach((m, i) => { if (m.role === "assistant" && !m.error) k = i; });
+  if (k >= 0) store.set("inspect", { model: info && info.id, index: k });     // the inspector traces the latest reply
+};
+// ---- claude end
 </script>
 </body>
 </html>

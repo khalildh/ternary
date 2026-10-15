@@ -174,3 +174,20 @@ def test_chat_backends(ckpt, exe):
     toks = lambda b: [e["id"] for e in b.generate(PROMPT[:6], p) if e["type"] == "token"]  # noqa: E731
     ref = toks(HybridRefBackend(ckpt))
     assert ref and toks(HybridBackend(ckpt, compiled=True, binary=exe)) == ref
+
+
+def test_inspector_trace(ckpt):
+    """The chat inspector's trace of a hybrid checkpoint (the training forward with its tape) has the decoder's
+    logits, position by position, and its architecture lists every matrix."""
+    from chat import inspector as I
+    from chat.engine import HybridRefBackend
+    b = HybridRefBackend(ckpt)
+    tr = I.trace(b, PROMPT)
+    dec = HD.Decoder(b.cfg, b.par)
+    want = np.stack([dec.step([t])[0] for t in PROMPT])
+    assert np.array_equal(np.rint(tr.logits * 65536).astype(np.int64), want)
+    assert np.array_equal(tr.lens[-1], tr.logits)
+    assert all(np.allclose(a.sum(-1), 1, atol=1e-3) for a in tr.attn)
+    arch = I.architecture(b)
+    names = {t["name"] for L in arch["layers"] for blk in L["blocks"] for t in blk["tensors"]}
+    assert {n for n, _, _ in IH.mat_names(b.cfg) if n != "E"} <= names
