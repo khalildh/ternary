@@ -1355,9 +1355,8 @@ fn _subst_name(s: str, v: int, name: str) -> str {
 
 fn _indent_lines(s: str) -> int { return len(split(s, "\n")) }
 
-# Decompile a net into the source text of `fn fname(inputs) -> int` (one output) or
-# `-> list[int]` (several), valid on the declared domain.
-fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
+# Stages 1 and 2: the atoms and the outputs as affine forms over them.
+fn dc_analyze(raw: Raw, ins: list[InSpec], opts: Opts) -> (DState, Lift) {
     assert(len(ins) == len(raw.inputs), "decompile: one InSpec per net input")
     let D1 = dc_state(ins, opts.exact_limit)
     let zero: list[int] = []
@@ -1366,6 +1365,33 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     let named = dc_names(raw, lf1)
     let D = dc_state(ins, opts.exact_limit)
     let lf = dc_lift(D, raw, named)
+    return (D, lf)
+}
+
+# How many points the lifted forms (before rendering) get right: a check of stages 1-2.
+fn dc_lift_check(raw: Raw, ins: list[InSpec], pts: list[list[int]], opts: Opts) -> int {
+    let an = dc_analyze(raw, ins, opts)
+    let D = an.0
+    let lf = an.1
+    let want = dc_eval(raw, pts)
+    let ok = 0
+    for i in 0..len(pts) {
+        let memo: map[int, int] = map_new()
+        let same = true
+        for k in 0..len(lf.outs) {
+            if _aff_at(D, lf.outs[k], pts[i], memo) != want[i][k] { same = false }
+        }
+        if same { ok = ok + 1 }
+    }
+    return ok
+}
+
+# Decompile a net into the source text of `fn fname(inputs) -> int` (one output) or
+# `-> list[int]` (several), valid on the declared domain.
+fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
+    let an = dc_analyze(raw, ins, opts)
+    let D = an.0
+    let lf = an.1
     let names: list[str] = []
     for a in 0..len(ins) { push(names, ins[a].name) }
     let R = RState { D: D, names: names, stats: map_new() }

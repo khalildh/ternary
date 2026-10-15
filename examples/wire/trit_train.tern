@@ -1,0 +1,273 @@
+# Train ternary ReGLU nets (wire Nets: every layer v[idx] = (Wl @ v) * relu(Wg @ v)) with a
+# simple latent-free trit update: greedy coordinate descent over the weights. Each step sets
+# one weight to the trit that lowers the L1 error over all training points (equal error is
+# accepted with a small probability, to move along plateaus); a sweep with no improvement
+# kicks a few random weights. The best net seen is kept. Used for tiers b and c of the
+# decompiler evaluation (decompile_eval.tern, docs/wire_decompile.md).
+import wire
+from wire import Net, Layer
+
+type TrainOpts = { max_evals: int, kick: int, plateau: int, seed: int }
+
+type TrainResult = { net: Net, loss: int, evals: int, wrong: int }
+
+fn tt_opts(max_evals: int, seed: int) -> TrainOpts {
+    return TrainOpts { max_evals: max_evals, kick: 3, plateau: 10, seed: seed }
+}
+
+fn tt_copy(net: Net) -> Net {
+    let ls: list[Layer] = []
+    for l in net.layers {
+        push(ls, Layer { wl: contiguous(l.wl), wg: contiguous(l.wg), idx: l.idx })
+    }
+    return Net { n: net.n, layers: ls, inputs: net.inputs, cwires: net.cwires, cvals: net.cvals }
+}
+
+# A fresh net: wire 0 the constant 1, then the inputs, then `widths` hidden units per layer
+# and a last layer of nout outputs; every unit reads every wire before its layer. Weights are
+# random trits, nonzero with probability density/100. Returns the net and its output wires.
+fn tt_new_net(nin: int, widths: list[int], nout: int, density: int, seed: int) -> (Net, list[int]) {
+    rand_seed(seed)
+    let n = 1 + nin + nout
+    for w in widths { n = n + w }
+    let ins: list[int] = []
+    for i in 0..nin { push(ins, 1 + i) }
+    let avail = 1 + nin
+    let layers: list[Layer] = []
+    let sizes: list[int] = []
+    for w in widths { push(sizes, w) }
+    push(sizes, nout)
+    let outs: list[int] = []
+    for d in 0..len(sizes) {
+        let rows = sizes[d]
+        let wl: list[list[int]] = []
+        let wg: list[list[int]] = []
+        let idx: list[int] = []
+        for r in 0..rows {
+            let a: list[int] = []
+            let b: list[int] = []
+            for j in 0..n {
+                let x = 0
+                let y = 0
+                if j < avail {
+                    if rand_int(0, 99) < density { x = rand_int(0, 1) * 2 - 1 }
+                    if rand_int(0, 99) < density { y = rand_int(0, 1) * 2 - 1 }
+                }
+                push(a, x)
+                push(b, y)
+            }
+            push(wl, a)
+            push(wg, b)
+            push(idx, avail + r)
+            if d == len(sizes) - 1 { push(outs, avail + r) }
+        }
+        push(layers, Layer { wl: tensor(wl, "trit"), wg: tensor(wg, "trit"), idx: tensor(idx, "int64") })
+        avail = avail + rows
+    }
+    let net = Net {
+        n: n, layers: layers, inputs: tensor(ins, "int64"),
+        cwires: tensor([0], "int64"), cvals: tensor([1], "int64"),
+    }
+    return (net, outs)
+}
+
+# The wires readable by each layer: inputs, constants and outputs of earlier layers.
+fn tt_avail(net: Net) -> list[list[int]] {
+    let seen: list[int] = []
+    for w in to_ints(net.inputs) { push(seen, w) }
+    for w in to_ints(net.cwires) { push(seen, w) }
+    let out: list[list[int]] = []
+    for l in net.layers {
+        push(out, sorted(seen))
+        for w in to_ints(l.idx) {
+            if has(seen, w) == false { push(seen, w) }
+        }
+    }
+    return out
+}
+
+# v before the first layer, for points (rows of input values)
+fn tt_start(net: Net, pts: list[list[int]]) -> tensor[int64, 2] {
+    let np = len(pts)
+    let nin = len(net.inputs)
+    let xs: list[list[int]] = []
+    for i in 0..nin {
+        let col: list[int] = []
+        for p in pts { push(col, p[i]) }
+        push(xs, col)
+    }
+    let v = zeros("int64", [net.n, np])
+    if nin > 0 { v = scatter_add(v, net.inputs, tensor(xs, "int64")) }
+    let nc = len(net.cwires)
+    let cs = zeros("int64", [nc, np]) + reshape(net.cvals, [nc, 1])
+    return scatter_add(v, net.cwires, cs)
+}
+
+fn tt_layer(l: Layer, v: tensor[int64, 2]) -> tensor[int64, 2] {
+    return scatter_add(v, l.idx, (l.wl @ v) * max(l.wg @ v, 0))
+}
+
+# cache[d] = v before layer d; cache[len(layers)] = the final v
+fn tt_cache(net: Net, v0: tensor[int64, 2]) -> list[tensor[int64, 2]] {
+    let cache = [v0]
+    let v = v0
+    for l in net.layers {
+        v = tt_layer(l, v)
+        push(cache, v)
+    }
+    return cache
+}
+
+fn tt_run_from(net: Net, cache: list[tensor[int64, 2]], d: int) -> tensor[int64, 2] {
+    let v = cache[d]
+    for i in d..len(net.layers) { v = tt_layer(net.layers[i], v) }
+    return v
+}
+
+fn tt_loss(v: tensor[int64, 2], outs: list[int], target: tensor[int64, 2]) -> int {
+    let s = 0
+    for k in 0..len(outs) { s = s + tsum(abs(v[outs[k]] - target[k])) }
+    return s
+}
+
+fn tt_wrong(v: tensor[int64, 2], outs: list[int], target: tensor[int64, 2]) -> int {
+    let bad = zeros("int64", [shape(target)[1]])
+    for k in 0..len(outs) { bad = bad + cast(ne(v[outs[k]], target[k]), "int64") }
+    return tsum(cast(gt(bad, 0), "int64"))
+}
+
+# target[k][p]: the wanted value of output k at point p
+fn tt_target(want: list[list[int]], nout: int) -> tensor[int64, 2] {
+    let rows: list[list[int]] = []
+    for k in 0..nout {
+        let r: list[int] = []
+        for w in want { push(r, w[k]) }
+        push(rows, r)
+    }
+    return tensor(rows, "int64")
+}
+
+fn _get(net: Net, d: int, m: int, r: int, j: int) -> int {
+    if m == 0 { return int(net.layers[d].wl[r][j]) }
+    return int(net.layers[d].wg[r][j])
+}
+
+fn _set(net: Net, d: int, m: int, r: int, j: int, x: int) {
+    if m == 0 {
+        net.layers[d].wl[r][j] = sign(x)
+    } else {
+        net.layers[d].wg[r][j] = sign(x)
+    }
+}
+
+# Flip k random weights (on readable wires) to another trit.
+fn tt_perturb(net: Net, k: int, seed: int) -> Net {
+    rand_seed(seed)
+    let out = tt_copy(net)
+    let av = tt_avail(out)
+    for i in 0..k {
+        let d = rand_int(0, len(out.layers) - 1)
+        let rows = len(out.layers[d].idx)
+        let r = rand_int(0, rows - 1)
+        let j = av[d][rand_int(0, len(av[d]) - 1)]
+        let m = rand_int(0, 1)
+        let old = _get(out, d, m, r, j)
+        let x = old
+        while x == old { x = rand_int(-1, 1) }
+        _set(out, d, m, r, j, x)
+    }
+    return out
+}
+
+# Greedy coordinate descent on trits; returns the best net found.
+fn tt_train(net0: Net, pts: list[list[int]], want: list[list[int]], outs: list[int], o: TrainOpts) -> TrainResult {
+    rand_seed(o.seed)
+    let net = tt_copy(net0)
+    let target = tt_target(want, len(outs))
+    let v0 = tt_start(net, pts)
+    let cache = tt_cache(net, v0)
+    let nl = len(net.layers)
+    let cur = tt_loss(cache[nl], outs, target)
+    let best = tt_copy(net)
+    let best_loss = cur
+    let av = tt_avail(net)
+    let pos: list[(int, int, int, int)] = []
+    for d in 0..nl {
+        for r in 0..len(net.layers[d].idx) {
+            for j in av[d] {
+                push(pos, (d, 0, r, j))
+                push(pos, (d, 1, r, j))
+            }
+        }
+    }
+    let evals = 0
+    while evals < o.max_evals & best_loss > 0 {
+        shuffle(pos)
+        let improved = false
+        for p in pos {
+            if evals >= o.max_evals | cur == 0 { break }
+            let (d, m, r, j) = p
+            let old = _get(net, d, m, r, j)
+            let keep = old
+            for x in [-1, 0, 1] {
+                if x != old {
+                    _set(net, d, m, r, j, x)
+                    let l = tt_loss(tt_run_from(net, cache, d), outs, target)
+                    evals = evals + 1
+                    let take = l < cur
+                    if l == cur { take = rand_int(0, 99) < o.plateau }
+                    if take {
+                        if l < cur { improved = true }
+                        cur = l
+                        keep = x
+                        cache = tt_cache(net, v0)
+                    }
+                    _set(net, d, m, r, j, keep)
+                }
+            }
+            if cur < best_loss {
+                best_loss = cur
+                best = tt_copy(net)
+            }
+        }
+        if improved == false & cur > 0 {
+            # kick: a few random flips from the best net
+            net = tt_perturb(best, o.kick, rand_int(0, 1000000))
+            rand_seed(o.seed + evals)
+            cache = tt_cache(net, v0)
+            cur = tt_loss(cache[nl], outs, target)
+        }
+    }
+    let vb = tt_cache(best, v0)[nl]
+    return TrainResult { net: best, loss: best_loss, evals: evals, wrong: tt_wrong(vb, outs, target) }
+}
+
+# Remove units and weights that do not change any output on the points (greedy: set each
+# weight to 0 when the outputs stay the same), for a smaller net to decompile.
+fn tt_prune(net0: Net, pts: list[list[int]], outs: list[int]) -> Net {
+    let net = tt_copy(net0)
+    let v0 = tt_start(net, pts)
+    let cache = tt_cache(net, v0)
+    let nl = len(net.layers)
+    let ref = zeros("int64", [len(outs), len(pts)])
+    for k in 0..len(outs) { ref[k] = cache[nl][outs[k]] }
+    let av = tt_avail(net)
+    for d in 0..nl {
+        for r in 0..len(net.layers[d].idx) {
+            for m in 0..2 {
+                for j in av[d] {
+                    let old = _get(net, d, m, r, j)
+                    if old != 0 {
+                        _set(net, d, m, r, j, 0)
+                        if tt_loss(tt_run_from(net, cache, d), outs, ref) == 0 {
+                            cache = tt_cache(net, v0)
+                        } else {
+                            _set(net, d, m, r, j, old)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return net
+}
