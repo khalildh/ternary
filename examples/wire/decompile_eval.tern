@@ -1,0 +1,60 @@
+# Decompile nets and write, for each, the emitted program and a program that checks it
+# against the net (docs/wire_decompile.md):
+#
+#     uv run python -m tern examples/wire/decompile_eval.tern OUTDIR [a|b|c|all]
+#     for f in OUTDIR/check_*.tern; do uv run python -m tern $f; done    # fidelity per net
+#
+# OUTDIR/<name>_dec.tern is the decompiled function, OUTDIR/<name>_net.txt the raw net (one
+# line per unit), OUTDIR/check_<name>.tern prints "fidelity ok/n" on the domain (every point,
+# or a seeded sample of a large domain). Tier a: nets compiled by wire.tern; b: compiled nets
+# with perturbed or retrained weights; c: nets trained from scratch on toy tasks.
+import wire
+import decompile as dc
+import wire_cases as cases
+from wire import w_new, w_input, w_const, w_compile
+from decompile import dc_in, dc_in_vals
+
+let argv = args()
+let outdir = "build/wire_decompile"
+if len(argv) > 0 { outdir = argv[0] }
+let tier = "a"
+if len(argv) > 1 { tier = argv[1] }
+
+fn pad(s: str, n: int) -> str {
+    let out = s
+    while len(out) < n { out = out + " " }
+    return out
+}
+
+fn stat_str(m) -> str {
+    let parts: list[str] = []
+    for kv in map_items(m) { push(parts, kv.0 + " " + str(kv.1)) }
+    return join(parts, ", ")
+}
+
+# Decompile, write the files, print one table row.
+fn run(name: str, raw, ins, check_limit: int) {
+    let d = dc.dc_decompile(raw, ins, name, dc.dc_opts())
+    write_file(outdir + "/" + name + "_dec.tern", d.source)
+    write_file(outdir + "/" + name + "_net.txt", dc.dc_dump(raw, ins))
+    let pts = dc.dc_points(ins, check_limit, 11)
+    let want = dc.dc_eval(raw, pts)
+    write_file(outdir + "/check_" + name + ".tern", dc.dc_check_source(d, name + "_dec", pts, want))
+    let (layers, units, weights) = dc.dc_net_stats(raw)
+    let mode = "intervals"
+    if d.exact { mode = "exact" }
+    print(format("| {} | {} / {} / {} | {} | {} / {} | {} | {} |", pad(name, 10), layers, units, weights, mode, d.lines, d.ops, len(pts), stat_str(d.stats)))
+}
+
+fn header() {
+    print("| net | layers / units / weights | ranges | lines / ops | points | idioms |")
+    print("|---|---|---|---|---|---|")
+}
+
+if tier == "a" | tier == "all" {
+    print("tier a: nets compiled by wire.tern")
+    header()
+    for cs in cases.compiled_cases() {
+        run(cs.name, dc.dc_from_net(w_compile(cs.c), cs.outs), cs.ins, 4096)
+    }
+}
