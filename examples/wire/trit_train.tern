@@ -1,18 +1,20 @@
 # Train ternary ReGLU nets (wire Nets: every layer v[idx] = (Wl @ v) * relu(Wg @ v)) with a
 # simple latent-free trit update: greedy coordinate descent over the weights. Each step sets
-# one weight to the trit that lowers the L1 error over all training points (equal error is
+# one weight to the trit that lowers the error (L1 plus 8 per wrong point) over all training points (equal error is
 # accepted with a small probability, to move along plateaus); a sweep with no improvement
 # kicks a few random weights. The best net seen is kept. Used for tiers b and c of the
 # decompiler evaluation (decompile_eval.tern, docs/wire_decompile.md).
 import wire
 from wire import Net, Layer
 
-type TrainOpts = { max_evals: int, kick: int, plateau: int, seed: int }
+# temp > 0: also accept a worse step with probability exp(-(increase) / T), T falling
+# linearly from temp to 0 over the run (simulated annealing); temp 0 is greedy.
+type TrainOpts = { max_evals: int, kick: int, plateau: int, seed: int, temp: float }
 
 type TrainResult = { net: Net, loss: int, evals: int, wrong: int }
 
 fn tt_opts(max_evals: int, seed: int) -> TrainOpts {
-    return TrainOpts { max_evals: max_evals, kick: 3, plateau: 10, seed: seed }
+    return TrainOpts { max_evals: max_evals, kick: 3, plateau: 10, seed: seed, temp: 0.0 }
 }
 
 fn tt_copy(net: Net) -> Net {
@@ -124,10 +126,12 @@ fn tt_run_from(net: Net, cache: list[tensor[int64, 2]], d: int) -> tensor[int64,
     return v
 }
 
+# L1 error (each point's error capped at 10^6, against overflow) plus 8 per point with any
+# output wrong (so that exact points count most)
 fn tt_loss(v: tensor[int64, 2], outs: list[int], target: tensor[int64, 2]) -> int {
     let s = 0
-    for k in 0..len(outs) { s = s + tsum(abs(v[outs[k]] - target[k])) }
-    return s
+    for k in 0..len(outs) { s = s + tsum(min(abs(clamp(v[outs[k]], -1000000, 1000000) - target[k]), 1000000)) }
+    return s + 8 * tt_wrong(v, outs, target)
 }
 
 fn tt_wrong(v: tensor[int64, 2], outs: list[int], target: tensor[int64, 2]) -> int {
@@ -216,6 +220,10 @@ fn tt_train(net0: Net, pts: list[list[int]], want: list[list[int]], outs: list[i
                     evals = evals + 1
                     let take = l < cur
                     if l == cur { take = rand_int(0, 99) < o.plateau }
+                    if l > cur & o.temp > 0.0 {
+                        let tt_ = o.temp * (1.0 - float(evals) / float(o.max_evals))
+                        if tt_ > 0.0 { take = rand_float() < exp(-float(l - cur) / tt_) }
+                    }
                     if take {
                         if l < cur { improved = true }
                         cur = l

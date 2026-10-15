@@ -45,7 +45,7 @@ fn test_polynomial_and_ladders() {
 }
 
 fn test_select_of_values_is_max() {
-    has_line(source_of(cases.case_max3()), "return max(c, max(b, a))")
+    has_line(source_of(cases.case_max3()), "return max(c, max(a, b))")
     has_line(source_of(cases.case_clamp_pick()), "min(max(x, 0), 9)")
 }
 
