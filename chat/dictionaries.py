@@ -1,23 +1,32 @@
-"""Sparse dictionaries of the integer models' activations (docs/dictionaries.md): TopK sparse autoencoders (Gao et al.
-2024) on the residual stream and TopK transcoders (Dunefsky et al. 2024) of the FFNs, trained in numpy on activations
-of the numpy references (chat/inspector.py trace), with their dashboards (what each feature reads from the text and
-writes to the logits) and a splicing forward that measures what a dictionary costs the model.
+"""Sparse dictionaries of the integer models' activations for the chat harness (docs/dictionaries.md): an adapter
+over sae/ (docs/sae.md) that brings its SAEs (TopK, BatchTopK, Matryoshka, the ternary-code trit / trit2 and binary
+kinds) to the models the inspector traces (the integer transformer and the integer hybrid), adds TopK transcoders of
+the FFNs, a splicing forward that measures what a dictionary costs the model, and per-feature dashboards.
 
-Sites:
-    resid.{l}  an SAE of the residual stream after layer l (Trace.x[l + 1])
-    ffn.{l}    a transcoder of layer l's FFN: input Trace.mid[l] (the residual after attention), target the FFN's
-               output Trace.x[l + 1] - Trace.mid[l]
-in the traces' real units (the Q16 integers / 2^16).
+Sites (real units: the traces' Q16 integers / 2^16):
+    resid.{l}  an SAE of the residual stream after layer l (Trace.x[l + 1]; sae/'s dump site "resid", layer l)
+    mid.{l}    an SAE of the residual after layer l's attention (Trace.mid[l]; sae/'s dump site "mid", layer l)
+    ffn.{l}    a transcoder of layer l's FFN: input Trace.mid[l], target Trace.x[l + 1] - Trace.mid[l]
 
-A dictionary: pre = (x - pre_bias) W_enc + b_enc, acts = the k largest of ReLU(pre) (the others 0),
-reconstruction = acts W_dec + b_dec. Files: <model dir>/dictionaries/<site>.npz (the arrays) and <site>.json (metrics,
-features); <model dir> is the model's path if it is a directory (a hybrid checkpoint), else its parent.
+Files: <model dir>/dictionaries/*.npz in sae/model.py's format (the parameters in sae/'s normalized units plus a
+"config" json array: sae.model.load reads every SAE written here; a transcoder has kind "transcoder" there and is
+read by this module only), each with an optional <stem>.json (metrics and feature dashboards). <model dir> is the
+model's path if it is a directory (a hybrid checkpoint), else its parent. sae/train.py's outputs can be added with
+`python -m chat.dictionaries add`.
+
+encode / decode are numpy (MLX is not everywhere): sae/model.py's inference forward (forward with train=False)
+restated; tests/test_dictionaries.py checks them against sae.model where MLX is installed. Training goes to
+sae/train.py when MLX is installed (every kind and option), else to a numpy TopK trainer (topk SAEs, transcoders).
 
     uv run python -m chat.dictionaries train --model m.npz --text story.txt --sites all --width 512 --k 16
+    uv run python -m chat.dictionaries add --model runs/hyb/step_02000 --sae runs/sae/l6-trit-k32.npz --text t.txt
 """
 
 import argparse
 import json
+import math
+import os
+import shutil
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -34,15 +43,27 @@ N_EXAMPLES = 8
 CTX_BEFORE = 19            # an example's context: up to 24 tokens, ending a few after the max
 CTX_AFTER = 4
 AUX_COEF = 1 / 32
+CODES = ("topk", "trit", "trit2", "binary")      # sae/model.py KINDS
+SITE_KINDS = ("resid", "mid", "ffn")
+SAE_SITE = {"resid": "resid", "mid": "mid"}      # our site kind -> sae/'s dump site
+
+
+def mlx_available():
+    """sae/model.py and sae/train.py need MLX (Apple Silicon); False where it is missing or broken."""
+    try:
+        import mlx.core  # noqa: F401
+        return True
+    except (ImportError, OSError):
+        return False
 
 
 # ------------------------------------------------------------------ sites and files
 
 def parse_site(site):
-    """(kind of site "resid" | "ffn", layer)."""
-    a, _, l = site.partition(".")
-    if a not in ("resid", "ffn") or not l.isdigit():
-        raise ValueError(f"bad site {site!r}: resid.L or ffn.L")
+    """(kind of site "resid" | "mid" | "ffn", layer)."""
+    a, _, l = str(site).partition(".")
+    if a not in SITE_KINDS or not l.isdigit():
+        raise ValueError(f"bad site {site!r}: resid.L, mid.L or ffn.L")
     return a, int(l)
 
 
@@ -59,19 +80,50 @@ def dict_dir(model_path):
     return model_dir(model_path) / "dictionaries"
 
 
+def site_of_config(cfg):
+    """Our site of an sae/ config (its dump "site" and "layer"; ours as "dict_site"), or None (e.g. ffn_in)."""
+    if cfg.get("dict_site"):
+        return cfg["dict_site"]
+    if cfg.get("kind") == "transcoder" and cfg.get("layer") is not None:
+        return f"ffn.{int(cfg['layer'])}"
+    s, l = cfg.get("site", "resid"), cfg.get("layer")
+    if l is None or s not in SAE_SITE.values():
+        return None
+    return f"{s}.{int(l)}"
+
+
+def read_config(path):
+    """The config json of an sae/-format .npz (or {} for the legacy layout: arrays k, kind, site)."""
+    with np.load(path) as z:
+        if "config" in z.files:
+            return json.loads(bytes(z["config"]).decode())
+        if "site" in z.files:
+            return {"dict_site": str(z["site"]), "kind": str(z["kind"]), "k": int(z["k"])}
+    return {}
+
+
 def find(model_path):
-    """{site: path of its .npz} of the dictionaries saved for a model ({} if none)."""
+    """{site: path} of the dictionaries in <model dir>/dictionaries/ (sae/'s .npz format, or the legacy layout):
+    the site from the file name if it is one (resid.3.npz), else from the config (sae/'s site and layer). Several
+    for a site: the one named after it, else the newest. {} if none."""
     d = dict_dir(model_path)
     if not d.is_dir():
         return {}
-    out = {}
+    cand = {}
     for f in sorted(d.glob("*.npz")):
         try:
             parse_site(f.stem)
+            site, named = f.stem, True
         except ValueError:
-            continue
-        out[f.stem] = f
-    return dict(sorted(out.items(), key=lambda kv: (parse_site(kv[0])[1], parse_site(kv[0])[0] != "resid")))
+            try:
+                site, named = site_of_config(read_config(f)), False
+            except (OSError, ValueError, KeyError):
+                continue
+            if site is None:
+                continue
+        cand.setdefault(site, []).append((named, f.stat().st_mtime, f))
+    out = {s: max(v, key=lambda t: (t[0], t[1]))[2] for s, v in cand.items()}
+    return dict(sorted(out.items(), key=lambda kv: (parse_site(kv[0])[1], SITE_KINDS.index(parse_site(kv[0])[0]))))
 
 
 # ------------------------------------------------------------------ the dictionary
@@ -88,56 +140,219 @@ def topk_relu(pre, k):
     return out
 
 
+def _topk_mask(score, k):
+    if k >= score.shape[1]:
+        return np.ones_like(score)
+    idx = np.argpartition(-score, k - 1, axis=1)[:, :k]
+    mask = np.zeros_like(score)
+    np.put_along_axis(mask, idx, 1.0, axis=1)
+    return mask
+
+
+def _softplus(v):
+    return np.logaddexp(0.0, v)
+
+
+SAE_FIELDS = ("d", "m", "k", "kind", "scale", "k_aux", "aux_coef", "norm", "select", "gain", "pre_norm", "matryoshka")
+
+
 class Dictionary:
-    """A TopK SAE (kind "sae") or transcoder ("transcoder") of one site."""
+    """A sparse dictionary of one site: an SAE of any sae/ kind (kind "sae"; code: topk, trit, trit2, binary) or a
+    TopK transcoder (kind "transcoder", code topk).
+
+    In real units (sae/'s normalization folded in), for every code:
+        pre(x)    = (x - pre_bias) W_enc + b_enc               (the selection score's pre-activation)
+        encode(x) = acts (T, F)                                (k nonzeros a row; BatchTopK: those above theta)
+        decode(a) = a W_dec + b_dec                            (exact: W_dec's rows are unit vectors)
+    topk: acts = the k largest of ReLU(pre) (exactly sae/'s TopK). trit / trit2 / binary: acts = s g z, the code z
+    (levels(x): +-1 / +-2 / 1 on the k largest |pre| or pre) times the row's scale s (least squares, or learned) and
+    the per-latent gain g: signed, not ReLU(pre); W_enc / b_enc give the selection score, not the acts.
+    p / cfg: the parameters (sae/'s normalized units) and config, as sae.model.save writes them."""
 
     def __init__(self, site, kind, k, W_enc, b_enc, W_dec, b_dec, pre_bias, meta=None):
-        self.site, self.kind, self.k = site, kind, int(k)
+        """A TopK dictionary in real units (the contract's arrays)."""
+        p = {"W_enc": W_enc, "b_enc": b_enc, "W_dec": W_dec, "b_dec": b_dec}
+        if kind == "transcoder" or not np.array_equal(np.asarray(pre_bias), np.asarray(b_dec)):
+            p["pre_bias"] = pre_bias
+        W_enc = np.asarray(W_enc)
+        cfg = {"d": int(W_enc.shape[0]), "m": int(W_enc.shape[1]), "k": int(k),
+               "kind": "transcoder" if kind == "transcoder" else "topk", "norm": 1.0, "norm_out": 1.0,
+               "d_out": int(np.asarray(W_dec).shape[1])}
+        self._setup(p, cfg, site, meta)
+
+    @classmethod
+    def from_sae(cls, p, cfg, site=None, meta=None):
+        """From sae/'s parameters (numpy or MLX arrays, normalized units) and config (dict or sae.model.Config)."""
+        if not isinstance(cfg, dict):
+            from dataclasses import asdict
+            cfg = asdict(cfg)
+        d = cls.__new__(cls)
+        d._setup({n: np.array(v) for n, v in p.items()}, dict(cfg), site or site_of_config(cfg), meta)
+        return d
+
+    def _setup(self, p, cfg, site, meta):
+        self.p = {n: np.asarray(v, np.float32) for n, v in p.items()}
+        self.cfg = cfg
+        cfg.setdefault("scale", "ls")
+        cfg.setdefault("select", "token")
+        self.site = site
         self.layer = parse_site(site)[1] if site else None
-        self.W_enc, self.b_enc = np.asarray(W_enc, np.float32), np.asarray(b_enc, np.float32)
-        self.W_dec, self.b_dec = np.asarray(W_dec, np.float32), np.asarray(b_dec, np.float32)
-        self.pre_bias = np.asarray(pre_bias, np.float32)
-        self.d_in, self.F = self.W_enc.shape
-        self.d_out = self.W_dec.shape[1]
-        assert self.W_dec.shape[0] == self.F and self.b_enc.shape == (self.F,)
-        assert self.b_dec.shape == (self.d_out,) and self.pre_bias.shape == (self.d_in,)
+        self.code = "topk" if cfg["kind"] == "transcoder" else cfg["kind"]
+        if self.code not in CODES:
+            raise ValueError(f"unknown dictionary kind {cfg['kind']!r}")
+        self.kind = "transcoder" if cfg["kind"] == "transcoder" else "sae"
+        self.k = int(cfg["k"])
+        self.norm = float(cfg.get("norm", 1.0))
+        self.norm_out = float(cfg.get("norm_out", self.norm))
+        P = self.p
+        self.d_in, self.F = P["W_enc"].shape
+        self.d_out = P["W_dec"].shape[1]
+        r = P["rms"] + 1e-6 if "rms" in P else np.ones(self.F, np.float32)
+        pb = P.get("pre_bias", P["b_dec"])
+        # real units: pre' = pre_n / norm_out (so topk's acts are z / norm_out), x_hat = x_hat_n / norm_out
+        self.W_enc = (P["W_enc"] * (self.norm / self.norm_out) / r).astype(np.float32)
+        self.b_enc = (P["b_enc"] / (self.norm_out * r)).astype(np.float32)
+        self.pre_bias = (pb / self.norm).astype(np.float32)
+        self.W_dec = P["W_dec"]
+        self.b_dec = (P["b_dec"] / self.norm_out).astype(np.float32)
         self.meta = meta if meta is not None else {}
+
+    @property
+    def signed(self):
+        return self.code in ("trit", "trit2")
+
+    # the inference forward of sae/model.py (forward, train=False), in numpy
+    def _forward(self, x):
+        P, cfg = self.p, self.cfg
+        xn = np.asarray(x, np.float32) * np.float32(self.norm)
+        xc = xn - P.get("pre_bias", P["b_dec"])
+        pre = xc @ P["W_enc"] + P["b_enc"]
+        if "rms" in P:
+            pre = pre / (P["rms"] + 1e-6)
+        if self.code in ("topk", "binary"):
+            score = pre
+        else:
+            score = np.abs(pre)
+            if "one_sided" in P:
+                score = np.where(P["one_sided"] > 0, np.maximum(pre, 0), score)
+        mask = (score > P["theta"]).astype(np.float32) if cfg.get("select") == "batch" else _topk_mask(score, self.k)
+        if self.code == "topk":
+            z = np.maximum(pre, 0) * mask
+        elif self.code == "binary":
+            z = mask
+        else:
+            sg = np.where(pre >= 0, 1.0, -1.0).astype(np.float32)
+            if "one_sided" in P:
+                sg = np.where(P["one_sided"] > 0, 1.0, sg).astype(np.float32)
+            z = sg * mask
+            if self.code == "trit2":
+                a = np.abs(pre) * mask
+                t = a.sum(-1, keepdims=True) / np.maximum(mask.sum(-1, keepdims=True), 1.0) + 1e-6
+                z = z * np.where(a > 1.5 * t, 2.0, 1.0)
+        g = np.exp(math.sqrt(self.d_in) * P["log_g"]) if "log_g" in P else None
+        zz = z * g if g is not None else z
+        u = zz @ P["W_dec"]
+        if self.code == "topk":
+            s = None
+            y = u
+        else:
+            if cfg.get("scale", "ls") == "ls":
+                s = np.maximum((u * xc).sum(-1, keepdims=True) / ((u * u).sum(-1, keepdims=True) + 1e-8), 0.0)
+            else:
+                s = _softplus(xc @ P["w_s"][:, None] + P["b_s"])
+            y = s * u
+        acts = (zz if s is None else s * zz) / np.float32(self.norm_out)
+        return z, acts.astype(np.float32), ((y + P["b_dec"]) / np.float32(self.norm_out)).astype(np.float32)
 
     def pre(self, x):
         return (np.asarray(x, np.float32) - self.pre_bias) @ self.W_enc + self.b_enc
 
     def encode(self, x):
-        """acts (T, F): exactly the top k of ReLU(pre) (fewer nonzeros only where fewer are positive)."""
-        return topk_relu(self.pre(x), self.k)
+        """acts (T, F) in real units: decode(encode(x)) is the reconstruction."""
+        return self._forward(x)[1]
+
+    def gate(self, x):
+        """(acts, gate) with acts = gate * pre(x) exactly (every normalization and offset is folded into W_enc, b_enc,
+        pre_bias): topk: gate = the 0/1 selection; trit / trit2 / binary: gate = s g |z| / (norm_out |pre|) on the
+        selected entries (sign(pre) z / |pre| for the levels), 0 elsewhere. Per token: frozen, it makes the
+        encoder linear for attribution."""
+        acts = self._forward(x)[1]
+        pre = self.pre(x)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            g = np.where(acts != 0, acts / pre, 0.0).astype(np.float32)
+        return acts, g
+
+    def levels(self, x):
+        """sae/'s codes z (T, F): topk the normalized activations, trit +-1, trit2 +-1 / +-2, binary 1."""
+        return self._forward(x)[0]
 
     def decode(self, acts):
         return np.asarray(acts, np.float32) @ self.W_dec + self.b_dec
 
     def __call__(self, x):
-        return self.decode(self.encode(x))
+        return self._forward(x)[2]
+
+    def config(self):
+        """The config as sae.model.save writes it (sae/'s fields plus site, layer, dict_site)."""
+        c = dict(self.cfg)
+        if self.site:
+            a, l = parse_site(self.site)
+            c.update(site=SAE_SITE.get(a, a), layer=l, dict_site=self.site)
+        return c
 
     def save(self, path):
-        """path: <site>.npz (the .json next to it: the meta, if any)."""
+        """path: .npz in sae/model.py's format (and <stem>.json: the meta, if any)."""
         path = Path(path)
         _with_site(self)
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(path, W_enc=self.W_enc, b_enc=self.b_enc, W_dec=self.W_dec, b_dec=self.b_dec,
-                 pre_bias=self.pre_bias, k=np.array(self.k), kind=np.array(self.kind), site=np.array(self.site))
+        arrs = dict(self.p)
+        arrs["config"] = np.frombuffer(json.dumps(self.config()).encode(), dtype=np.uint8)
+        np.savez(path, **arrs)
         if self.meta:
-            meta = {"site": self.site, "kind": self.kind, "layer": self.layer, "d_in": self.d_in, "d_out": self.d_out,
-                    "F": self.F, "k": self.k, **self.meta}
+            meta = {"site": self.site, "kind": self.kind, "code": self.code, "layer": self.layer, "d_in": self.d_in,
+                    "d_out": self.d_out, "F": self.F, "k": self.k, **self.meta}
             path.with_suffix(".json").write_text(json.dumps(meta, separators=(",", ":")))
         return path
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, site=None):
+        """An .npz of sae/model.py's format (written by sae/train.py or here) or the legacy layout; meta: <stem>.json,
+        else the config and sae/train.py's <file>.metrics.json / .splice.json as metrics."""
         path = Path(path)
-        z = np.load(path)
+        z = dict(np.load(path))
         j = path.with_suffix(".json")
-        meta = json.loads(j.read_text()) if j.exists() else {}
-        return cls(str(z["site"]), str(z["kind"]), int(z["k"]), z["W_enc"], z["b_enc"], z["W_dec"], z["b_dec"],
-                   z["pre_bias"], meta)
+        meta = json.loads(j.read_text()) if j.exists() else None
+        if "config" in z:
+            cfg = json.loads(bytes(z.pop("config")).decode())
+            try:
+                st = site or (path.stem if parse_site(path.stem) else None)
+            except ValueError:
+                st = site
+            d = cls.from_sae(z, cfg, st or site_of_config(cfg), meta)
+        else:
+            d = cls(site or str(z["site"]), str(z["kind"]), int(z["k"]), z["W_enc"], z["b_enc"], z["W_dec"],
+                    z["b_dec"], z["pre_bias"], meta)
+        if meta is None:
+            d.meta = sae_meta(path, d)
+        return d
 
+
+def sae_meta(path, d):
+    """The meta of an sae/ file without our .json: its config and sae/train.py's metrics (fvu, l0, dead ->
+    dead_frac) and sae/splice.py's delta (-> delta_nll), where present."""
+    m = {}
+    mp = Path(str(path) + ".metrics.json")
+    if mp.exists():
+        met = json.loads(mp.read_text())
+        m.update(fvu=met.get("fvu"), l0=met.get("l0"), dead_frac=met.get("dead"))
+    sp = Path(str(path) + ".splice.json")
+    if sp.exists():
+        m["delta_nll"] = json.loads(sp.read_text()).get("delta")
+    out = {"site": d.site, "kind": d.kind, "code": d.code, "layer": d.layer, "d_in": d.d_in, "d_out": d.d_out,
+           "F": d.F, "k": d.k, "config": d.cfg}
+    if m:
+        out["metrics"] = m
+    return out
 
 # ------------------------------------------------------------------ models: parameters, traces, splicing
 
@@ -196,6 +411,8 @@ def site_io(tr, site):
         raise ValueError(f"site {site}: the model has {tr.n_layers} layers")
     if a == "resid":
         return tr.x[l + 1], tr.x[l + 1]
+    if a == "mid":
+        return tr.mid[l], tr.mid[l]
     return tr.mid[l], tr.x[l + 1] - tr.mid[l]
 
 
@@ -205,9 +422,9 @@ def _to_q16(v):
 
 def spliced_logits(backend, ids, site, fn, with_target=False):
     """Real logits (T, V) of the reference forward with the activation at site replaced: resid.l: the residual after
-    layer l becomes fn(it); ffn.l: layer l's FFN output becomes fn(the FFN's input, the residual after attention)
-    (with_target: fn(input, the clean output)). fn works in real units, (T, d) -> (T, d), so fn = dictionary.__call__
-    splices a dictionary in either case; its result is rounded to the residual's Q16 integers (identity: the clean
+    layer l becomes fn(it); mid.l: the residual after layer l's attention becomes fn(it); ffn.l: layer l's FFN
+    output becomes fn(the FFN's input, the residual after attention) (with_target: fn(input, the clean output)).
+    fn works in real units, (T, d) -> (T, d), so fn = dictionary.__call__ splices a dictionary in either case; its result is rounded to the residual's Q16 integers (identity: the clean
     logits exactly)."""
     a, l = parse_site(site)
     ids = [int(t) for t in ids][-int(backend.info["max_len"]):]
@@ -215,7 +432,7 @@ def spliced_logits(backend, ids, site, fn, with_target=False):
     def hook(where, x, mid=None, clean=None):
         if where != a:
             return clean if where == "ffn" else x
-        if a == "resid":
+        if a in ("resid", "mid"):
             return _to_q16(fn(x / Q16))
         out = fn(mid / Q16, clean / Q16) if with_target else fn(mid / Q16)
         return _to_q16(out)
@@ -227,7 +444,8 @@ def spliced_logits(backend, ids, site, fn, with_target=False):
 
 
 def _int_forward(M, ids, layer, hook):
-    """tern/intref.py forward_seq; at layer `layer` the FFN output and the residual after it pass through hook."""
+    """tern/intref.py forward_seq; at layer `layer` the residual after attention, the FFN output and the residual
+    after the layer pass through hook."""
     tokens = np.asarray(ids)
     T = len(tokens)
     pos = np.arange(T)
@@ -240,6 +458,8 @@ def _int_forward(M, ids, layer, hook):
         V = M.linear(i, "v", q8, a)
         att = R.iattend_seq(Q, K, V, M.n_heads)
         x = R.iadd(x, M.linear(i, "o", *R.inorm(att, M[pre + "attn_subln"])))
+        if i == layer:
+            x = R.sat(hook("mid", x), 32)
         q8, a = R.inorm(x, M[pre + "mlp_norm"])
         g = R.imul(R.isilu(M.linear(i, "gate", q8, a), M["silu"]), M.linear(i, "up", q8, a), R.MUL_SHIFT)
         y = M.linear(i, "down", *R.inorm(g, M[pre + "mlp_subln"]))
@@ -264,6 +484,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
     table = _rope_table(T, c.DH)
+
     def W8(n):
         return IH.w8(par[n])
 
@@ -277,6 +498,8 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))
         xm = IH.lin(o8, ao, W8(f"{l}.o"), par[f"{l}.o.e"], 16, IH.I32MAX, res=x)
+        if l == layer:
+            xm = IH.clampc(hook("mid", xm), IH.I32MAX)
         mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"].reshape(-1))
         p = IH.lin(mq, ma, W8(f"{l}.xy"), par[f"{l}.xy.e"], 16, IH.P_MAX)
         c8, ac, _ = IH.codes(p, c)
@@ -372,15 +595,17 @@ class _Adam:
             params[n] -= (lr * (self.m[n] / c1) / (np.sqrt(self.v[n] / c2) + self.eps)).astype(params[n].dtype)
 
 
-def train(inputs, targets, kind, F, k, steps, lr=1e-3, batch=256, seed=0, site=None, aux_k=None,
-          dead_steps=50, log=None):
-    """A TopK dictionary (kind "sae": targets are the inputs; "transcoder") trained with Adam on the normalized
-    mean squared error (the FVU of a batch), decoder rows kept at unit norm (the gradient's component along each row
-    removed, then renormalized), W_enc initialized to W_dec^T, and the AuxK loss (1/32 of how well the aux_k largest
-    pre-activations of the dead latents, unfired for dead_steps steps, reconstruct the error) reviving dead latents.
-    Trained on inputs and targets scaled to unit mean squared norm per dimension; the scales are folded into the
-    saved encoder and biases, so acts are in the targets' units and W_dec's rows stay unit vectors. Deterministic per
-    seed. site: the dictionary's (set it, or dictionary.site / .layer, before evaluate, dashboards or save).
+
+
+def train_numpy(inputs, targets, kind, F, k, steps, lr=1e-3, batch=256, seed=0, site=None, aux_k=None,
+                dead_steps=50, log=None):
+    """The numpy trainer (no MLX): a TopK dictionary (kind "sae": targets are the inputs; "transcoder") trained
+    with Adam on the normalized mean squared error (the FVU of a batch), decoder rows kept at unit norm (the
+    gradient's component along each row removed, then renormalized), W_enc initialized to W_dec^T, and the AuxK loss
+    (1/32 of how well the aux_k largest pre-activations of the dead latents, unfired for dead_steps steps,
+    reconstruct the error) reviving dead latents: sae/model.py's topk without its warmup and BatchTopK. Trained on
+    inputs and targets scaled to unit mean squared value per dimension (norm = 1 / that scale, in sae/'s format).
+    Deterministic per seed. site: the dictionary's (needed by evaluate, dashboards, save).
     log: called as log(step, fvu, dead fraction) every 100 steps."""
     if kind not in ("sae", "transcoder"):
         raise ValueError(f"kind {kind!r}: sae or transcoder")
@@ -452,11 +677,54 @@ def train(inputs, targets, kind, F, k, steps, lr=1e-3, batch=256, seed=0, site=N
         P["W_dec"] /= np.maximum(np.linalg.norm(P["W_dec"], axis=1, keepdims=True), 1e-12)
         if log and (step % 100 == 0 or step == steps - 1):
             log(step, float((err ** 2).sum(1).mean() / var), float((since >= dead_steps).mean()))
-    # fold the scales: acts' = sy acts, recon' = sy recon
-    pre_bias = (P["b_dec"] if kind == "sae" else pre_bias_fixed)
-    d = Dictionary(site, kind, k, P["W_enc"] * (sy / sx), P["b_enc"] * sy, P["W_dec"], P["b_dec"] * sy,
-                   pre_bias * sx)
+    # sae/'s format: the normalized parameters, norm = 1 / sx (inputs), norm_out = 1 / sy (targets)
+    cfg = {"d": d_in, "m": F, "k": k, "kind": "topk" if kind == "sae" else "transcoder", "scale": "ls",
+           "k_aux": aux_k, "aux_coef": AUX_COEF, "norm": 1.0 / sx, "select": "token", "gain": False,
+           "pre_norm": False, "matryoshka": [], "trainer": "chat.dictionaries numpy", "steps": steps, "batch": B}
+    if kind == "transcoder":
+        P["pre_bias"] = pre_bias_fixed
+        cfg.update(d_out=d_out, norm_out=1.0 / sy)
+    return Dictionary.from_sae(P, cfg, site)
+
+
+
+def train(inputs, targets, kind, F, k, steps, lr=None, batch=256, seed=0, site=None, code="topk", trainer="auto",
+          log=None, **sae_opts):
+    """A Dictionary trained on collected activations. kind "sae" (targets are the inputs) goes to sae/train.py's
+    train when MLX is installed (trainer "auto" or "sae": every code, topk / trit / trit2 / binary, and its options
+    sae_opts: select, gain, pre_norm, matryoshka, anneal, b_dec, resample_every, dead_tokens, ...; lr default sae/'s,
+    2e-4 / sqrt(F / 2^14)), else (or trainer "numpy") to train_numpy (code topk only; deterministic per seed; lr
+    default 1e-3). kind "transcoder" always trains in numpy (sae/ has no transcoders). site: the dictionary's (needed
+    by evaluate, dashboards, save)."""
+    if kind not in ("sae", "transcoder"):
+        raise ValueError(f"kind {kind!r}: sae or transcoder")
+    if code not in CODES:
+        raise ValueError(f"code {code!r}: one of {', '.join(CODES)}")
+    use_sae = kind == "sae" and (trainer == "sae" or (trainer == "auto" and mlx_available()))
+    if trainer == "sae" and not use_sae:
+        raise ValueError("sae/train.py trains SAEs only (kind sae)")
+    if not use_sae:
+        if code != "topk" or sae_opts:
+            raise ValueError(f"code {code} / options {sorted(sae_opts)} need sae/train.py (MLX): the numpy trainer "
+                             "has TopK only")
+        nlog = (lambda step, f, dead: log(step, f, dead)) if log else None
+        return train_numpy(inputs, targets, kind, F, k, steps, lr=lr or 1e-3, batch=batch, seed=seed, site=site,
+                           log=nlog)
+    from sae import train as ST
+    X = np.asarray(inputs, np.float32)
+    B = min(batch, len(X))
+    p, cfg, hist = ST.train(ST.Rows(X), X.shape[1], F, k, kind=code, steps=steps, batch=B, lr=lr, seed=seed,
+                            quiet=log is None, log_every=max(1, min(100, steps)), **sae_opts)
+    c = dict(_asdict(cfg), trainer="sae/train.py", steps=steps, batch=B)
+    d = Dictionary.from_sae(p, c, site)
+    if log and hist:
+        log(steps - 1, hist[-1]["fvu"], hist[-1]["dead"])
     return d
+
+
+def _asdict(cfg):
+    from dataclasses import asdict
+    return asdict(cfg)
 
 
 def _with_site(d):
@@ -491,51 +759,69 @@ def evaluate(backend, dictionary, windows, data=None):
 
 # ------------------------------------------------------------------ dashboards
 
+def _examples(sel, rows, vals, sign, windows, starts, win_of, n):
+    """Up to n contexts of the largest sign * act among entries sel (one feature's), not overlapping."""
+    act_at = dict(zip(rows[sel].tolist(), vals[sel].tolist()))
+    ex, taken = [], []
+    for j in sel[np.argsort(-sign * vals[sel], kind="stable")]:
+        if sign * vals[j] <= 0:
+            break
+        r = rows[j]
+        w, p = int(win_of[r]), int(r - starts[win_of[r]])
+        if any(w == w2 and abs(p - p2) < CTX_AFTER for w2, p2 in taken):
+            continue
+        taken.append((w, p))
+        s, e = max(0, p - CTX_BEFORE), min(len(windows[w]), p + CTX_AFTER + 1)
+        seg = [act_at.get(int(starts[w]) + i, 0.0) for i in range(s, e)]
+        ex.append({"ids": windows[w][s:e], "acts": [round(float(v), 5) for v in seg], "max_pos": p - s})
+        if len(ex) == n:
+            break
+    return ex
+
+
 def dashboards(backend, dictionary, windows, data=None, n_examples=N_EXAMPLES):
     """dictionary.meta["features"]: per feature its density (share of tokens it is active on), mean activation (when
     active), max activation, the tokens whose logits its decoder row raises / lowers most (top_logits / bottom_logits:
-    [token id, W_dec row . the token's real embedding row]) and its top-activating contexts (examples: ids, the
-    feature's act per token, max_pos). Returns the list."""
+    [token id, W_dec row . the token's real embedding row]), its top-activating contexts (examples: ids, the
+    feature's act per token, max_pos) and the tokens it is most often active on (top_tokens: [token id, count]), as
+    sae/features.py reports them. A signed code (trit, trit2) has two polarities: density, mean_act and max_act count
+    both (|act|), examples are the largest + acts, neg_density / neg_examples the - side's (whose logit effects are
+    the + side's negated). Returns the list."""
     d = _with_site(dictionary)
     windows = [[int(t) for t in w][-int(backend.info["max_len"]):] for w in windows]
     if data is None:
         data = collect(backend, windows, [d.site])[d.site]
     X = data[0]
     starts = np.cumsum([0] + [len(w) for w in windows])
+    toks = np.concatenate([np.asarray(w, np.int64) for w in windows]) if windows else np.zeros(0, np.int64)
     rows, feats, vals = encode_sparse(d, X)                   # k nonzeros a row
     N = len(X)
     count = np.bincount(feats, minlength=d.F)
-    total = np.bincount(feats, weights=vals, minlength=d.F)
+    neg = np.bincount(feats[vals < 0], minlength=d.F)
+    total = np.bincount(feats, weights=np.abs(vals), minlength=d.F)
     mx = np.zeros(d.F)
-    np.maximum.at(mx, feats, vals)
+    np.maximum.at(mx, feats, np.abs(vals))
     (ti, tv), (bi, bv) = logit_effects(backend, d)
-    order = np.lexsort((-vals, feats))                         # by feature, then largest act first
+    order = np.argsort(feats, kind="stable")
     bounds = np.searchsorted(feats[order], np.arange(d.F + 1))
     win_of = np.searchsorted(starts, np.arange(N), side="right") - 1
     out = []
     for f in range(d.F):
-        ex, taken = [], []
-        mine = order[bounds[f]:bounds[f + 1]]
-        act_at = dict(zip(rows[mine].tolist(), vals[mine].tolist()))
-        for j in mine:
-            r = rows[j]
-            w, p = int(win_of[r]), int(r - starts[win_of[r]])
-            if any(w == w2 and abs(p - p2) < CTX_AFTER for w2, p2 in taken):
-                continue
-            taken.append((w, p))
-            s, e = max(0, p - CTX_BEFORE), min(len(windows[w]), p + CTX_AFTER + 1)
-            seg = [act_at.get(int(starts[w]) + i, 0.0) for i in range(s, e)]
-            ex.append({"ids": windows[w][s:e], "acts": [round(float(v), 5) for v in seg], "max_pos": p - s})
-            if len(ex) == n_examples:
-                break
-        out.append({"id": f, "density": float(count[f] / max(N, 1)),
-                    "mean_act": float(total[f] / count[f]) if count[f] else 0.0, "max_act": float(mx[f]),
-                    "top_logits": [[int(t), round(float(v), 5)] for t, v in zip(ti[f], tv[f])],
-                    "bottom_logits": [[int(t), round(float(v), 5)] for t, v in zip(bi[f], bv[f])],
-                    "examples": ex})
+        sel = order[bounds[f]:bounds[f + 1]]
+        tk, tc = np.unique(toks[rows[sel]], return_counts=True) if len(sel) else (np.zeros(0, int), np.zeros(0, int))
+        o = np.argsort(-tc, kind="stable")[:8]
+        e = {"id": f, "density": float(count[f] / max(N, 1)),
+             "mean_act": float(total[f] / count[f]) if count[f] else 0.0, "max_act": float(mx[f]),
+             "top_logits": [[int(t), round(float(v), 5)] for t, v in zip(ti[f], tv[f])],
+             "bottom_logits": [[int(t), round(float(v), 5)] for t, v in zip(bi[f], bv[f])],
+             "examples": _examples(sel, rows, vals, 1, windows, starts, win_of, n_examples),
+             "top_tokens": [[int(tk[i]), int(tc[i])] for i in o]}
+        if d.signed:
+            e["neg_density"] = float(neg[f] / max(N, 1))
+            e["neg_examples"] = _examples(sel, rows, vals, -1, windows, starts, win_of, n_examples)
+        out.append(e)
     d.meta["features"] = out
     return out
-
 
 # ------------------------------------------------------------------ the CLI
 
@@ -562,43 +848,16 @@ def corpus_windows(corpus, n, T, seed=0, split="valid"):
     return [tok[s:s + T].astype(np.int64).tolist() for s in starts], d / "tokenizer.json"
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m chat.dictionaries", description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True)
-    t = sub.add_parser("train", help="collect activations, train, evaluate, build dashboards, save")
-    t.add_argument("--model", required=True, help="an integer model .npz or an integer hybrid checkpoint RUN/step_N")
-    t.add_argument("--tokenizer", default=None, help="for --text (default: the run's / corpus's / data/tokenizer.json)")
-    src = t.add_mutually_exclusive_group(required=True)
-    src.add_argument("--text", help="a text file: its tokens, cut into windows")
-    src.add_argument("--corpus", help="a prepared corpus (tinystories, data/<name>): random windows of valid.bin")
-    t.add_argument("--sites", default="all", help="resid.0,ffn.1,... or all")
-    t.add_argument("--kind", default=None, choices=["sae", "transcoder"],
-                   help="default: sae for resid sites, transcoder for ffn sites")
-    t.add_argument("--width", type=int, default=None, help="latents F (default 8 x the model's width)")
-    t.add_argument("--k", type=int, default=32, help="active latents per token (TopK)")
-    t.add_argument("--windows", type=int, default=64, help="windows to collect (an eighth, at least one, held out "
-                   "for evaluation and dashboards)")
-    t.add_argument("--len", type=int, default=None, help="window length (default: min(128, the context))")
-    t.add_argument("--steps", type=int, default=2000)
-    t.add_argument("--lr", type=float, default=1e-3)
-    t.add_argument("--batch", type=int, default=256)
-    t.add_argument("--seed", type=int, default=0)
-    t.add_argument("--out", default=None, help="default: <model dir>/dictionaries")
-    a = p.parse_args(argv)
 
-    from .engine import open_backend, run_tokenizer
+
+def _windows_of(a, backend):
+    """(windows, T) of the CLI's --text / --corpus options."""
+    from .engine import run_tokenizer
     from .prompts import BOS, ROOT, Tokenizer
-    backend = open_backend("ref", a.model)
-    _kind(backend)
-    L = n_layers(backend)
-    T = a.len or min(128, int(backend.info["max_len"]))
-    T = min(T, int(backend.info["max_len"]))
+    T = min(a.len or min(128, int(backend.info["max_len"])), int(backend.info["max_len"]))
     if a.text:
         tokp = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"
-        tok = Tokenizer(tokp)
-        ids = [BOS] + tok.encode(Path(a.text).read_text())
-        windows = text_windows(ids, a.windows, T)
+        windows = text_windows([BOS] + Tokenizer(tokp).encode(Path(a.text).read_text()), a.windows, T)
     else:
         windows, _ = corpus_windows(a.corpus, a.windows, T, a.seed)
     if not windows:
@@ -606,32 +865,134 @@ def main(argv=None):
     vocab = int(backend.info["vocab"])
     if max(max(w) for w in windows) >= vocab:
         raise SystemExit(f"token ids past the model's vocabulary ({vocab}): the wrong --tokenizer?")
+    return windows, T
+
+
+def _split(windows):
+    """(training, held-out) windows: an eighth (at least one) held out; one window serves both."""
     n_eval = max(1, len(windows) // 8) if len(windows) > 1 else 0
-    train_w, eval_w = windows[:len(windows) - n_eval], (windows[len(windows) - n_eval:] or windows)
+    return windows[:len(windows) - n_eval], (windows[len(windows) - n_eval:] or windows)
+
+
+def _finish(backend, d, eval_w, ev, all_w, all_x, extra, path):
+    """Evaluate, dashboards, save; print a line."""
+    m = evaluate(backend, d, eval_w, data=ev)
+    d.meta = {**extra, "metrics": {k_: m[k_] for k_ in ("fvu", "l0", "dead_frac", "delta_nll")}, "nll": m["nll"]}
+    dashboards(backend, d, all_w, data=(all_x, None))
+    d.save(path)
+    print(f"{d.site} ({d.kind} {d.code}, F {d.F}, k {d.k}): fvu {m['fvu']:.4f}  l0 {m['l0']:.1f}  "
+          f"dead {m['dead_frac']:.3f}  delta nll {m['delta_nll']:+.4f} (clean {m['nll']:.4f})  -> {path}", flush=True)
+    return m
+
+
+def _add_source(t):
+    t.add_argument("--model", required=True, help="an integer model .npz or an integer hybrid checkpoint RUN/step_N")
+    t.add_argument("--tokenizer", default=None, help="for --text (default: the run's / data/tokenizer.json)")
+    src = t.add_mutually_exclusive_group(required=True)
+    src.add_argument("--text", help="a text file: its tokens, cut into windows")
+    src.add_argument("--corpus", help="a prepared corpus (tinystories, data/<name>): random windows of valid.bin")
+    t.add_argument("--windows", type=int, default=64, help="windows to collect (an eighth, at least one, held out "
+                   "for the metrics)")
+    t.add_argument("--len", type=int, default=None, help="window length (default: min(128, the context))")
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--out", default=None, help="default: <model dir>/dictionaries")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="python -m chat.dictionaries", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    t = sub.add_parser("train", help="collect activations, train (sae/train.py, or numpy), evaluate, dashboards, save")
+    _add_source(t)
+    t.add_argument("--sites", default="all", help="resid.0,mid.1,ffn.1,... or all (resid and ffn of every layer)")
+    t.add_argument("--kind", default=None, choices=["sae", "transcoder"],
+                   help="default: sae for resid / mid sites, transcoder for ffn sites")
+    t.add_argument("--code", default="topk", choices=CODES, help="the SAEs' code (sae/model.py kind; not topk: MLX)")
+    t.add_argument("--trainer", default="auto", choices=["auto", "sae", "numpy"],
+                   help="auto: sae/train.py if MLX is installed, else numpy (transcoders: numpy)")
+    t.add_argument("--width", type=int, default=None, help="latents F (default 8 x the model's width)")
+    t.add_argument("--k", type=int, default=32, help="active latents per token")
+    t.add_argument("--steps", type=int, default=2000)
+    t.add_argument("--lr", type=float, default=None, help="default: sae/'s 2e-4 / sqrt(F / 2^14), numpy 1e-3")
+    t.add_argument("--batch", type=int, default=256)
+    t.add_argument("--select", choices=("token", "batch"), default=None, help="sae/: BatchTopK")
+    t.add_argument("--gain", action="store_true", help="sae/ trit: a learned per-latent gain")
+    t.add_argument("--pre-norm", action="store_true", help="sae/ trit: select on |pre| / the latent's running RMS")
+    t.add_argument("--anneal", type=float, default=None, help="sae/ trit: anneal the codes over this fraction")
+    t.add_argument("--matryoshka", default="", help="sae/: nested prefix sizes, e.g. 128,512")
+    t.add_argument("--dead-tokens", type=int, default=None, help="sae/: dead after this many tokens unfired")
+    a_ = sub.add_parser("add", help="add an SAE of sae/train.py (a .npz) to the model's dictionaries: evaluate, "
+                        "dashboards; linked (or --copy) as <site>.npz")
+    _add_source(a_)
+    a_.add_argument("--sae", required=True, help="an sae/train.py output (.npz)")
+    a_.add_argument("--site", default=None, help="default: from its config (dump site resid / mid, layer)")
+    a_.add_argument("--copy", action="store_true", help="copy the file instead of a symbolic link")
+    a = p.parse_args(argv)
+
+    from .engine import open_backend
+    backend = open_backend("ref", a.model)
+    _kind(backend)
+    L = n_layers(backend)
+    out = Path(a.out) if a.out else dict_dir(a.model)
+    windows, T = _windows_of(a, backend)
+    train_w, eval_w = _split(windows)
+
+    if a.cmd == "add":
+        cfg = read_config(a.sae)
+        site = a.site or site_of_config(cfg)
+        if site is None:
+            raise SystemExit(f"{a.sae}: no site in its config (dump site {cfg.get('site')!r}): give --site")
+        if parse_site(site)[1] >= L or parse_site(site)[0] == "ffn" and cfg.get("kind") != "transcoder":
+            raise SystemExit(f"site {site}: not an SAE site of this {L}-layer model")
+        dst = out / f"{site}.npz"
+        out.mkdir(parents=True, exist_ok=True)
+        if Path(a.sae).resolve() != dst.resolve():
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            if a.copy:
+                shutil.copyfile(a.sae, dst)
+            else:
+                os.symlink(Path(a.sae).resolve(), dst)
+        d = Dictionary.load(dst, site=site)
+        if d.d_in != int(backend.info["dim"]):
+            raise SystemExit(f"{a.sae}: d {d.d_in}, the model's width {backend.info['dim']}")
+        print(f"evaluating {a.sae} as {site} on {len(eval_w)} held-out windows of {T} tokens", flush=True)
+        ev = collect(backend, eval_w, [site])[site]
+        allx = collect(backend, eval_w + train_w, [site])[site][0]
+        extra = {"source": str(a.sae), "config": d.cfg}
+        d.meta = {}
+        _finish(backend, d, eval_w, ev, eval_w + train_w, allx, extra, dst)
+        return 0
+
     sites = all_sites(L) if a.sites == "all" else [s.strip() for s in a.sites.split(",") if s.strip()]
     for s in sites:
         if parse_site(s)[1] >= L:
             raise SystemExit(f"site {s}: the model has {L} layers")
-    out = Path(a.out) if a.out else dict_dir(a.model)
     D = int(backend.info["dim"])
     F = a.width or 8 * D
+    opts = {k_: v for k_, v in (("select", a.select), ("anneal", a.anneal), ("dead_tokens", a.dead_tokens)) if v}
+    if a.gain:
+        opts["gain"] = True
+    if a.pre_norm:
+        opts["pre_norm"] = True
+    if a.matryoshka:
+        opts["matryoshka"] = tuple(int(v) for v in a.matryoshka.split(","))
     print(f"collecting {len(train_w)} + {len(eval_w)} windows of {T} tokens, sites {', '.join(sites)}", flush=True)
     tr_data, ev_data = collect(backend, train_w, sites), collect(backend, eval_w, sites)
     for s in sites:
-        kind = a.kind or ("sae" if s.startswith("resid") else "transcoder")
+        kind = a.kind or ("transcoder" if s.startswith("ffn") else "sae")
         X, Y = tr_data[s]
 
         def log(step, f, dead, s=s):
             print(f"  {s} step {step:5d}  fvu {f:.4f}  dead {dead:.3f}", flush=True)
 
-        d = train(X, Y, kind, F, a.k, a.steps, lr=a.lr, batch=a.batch, seed=a.seed, site=s, log=log)
-        m = evaluate(backend, d, eval_w, data=ev_data[s])
-        d.meta = {"tokens_trained": a.steps * min(a.batch, len(X)), "tokens_collected": len(X),
-                  "metrics": {k_: m[k_] for k_ in ("fvu", "l0", "dead_frac", "delta_nll")}, "nll": m["nll"]}
-        dashboards(backend, d, eval_w + train_w, data=(np.concatenate([ev_data[s][0], X]), None))
-        path = d.save(out / f"{s}.npz")
-        print(f"{s} ({kind}, F {d.F}, k {d.k}): fvu {m['fvu']:.4f}  l0 {m['l0']:.1f}  dead {m['dead_frac']:.3f}  "
-              f"delta nll {m['delta_nll']:+.4f} (clean {m['nll']:.4f})  -> {path}", flush=True)
+        d = train(X, Y, kind, F, a.k, a.steps, lr=a.lr, batch=a.batch, seed=a.seed, site=s,
+                  code=a.code if kind == "sae" else "topk", trainer=a.trainer, log=log,
+                  **(opts if kind == "sae" else {}))
+        extra = {"tokens_trained": a.steps * min(a.batch, len(X)), "tokens_collected": len(X),
+                 "trainer": d.cfg.get("trainer")}
+        _finish(backend, d, eval_w, ev_data[s], eval_w + train_w, np.concatenate([ev_data[s][0], X]), extra,
+                out / f"{s}.npz")
     return 0
 
 
