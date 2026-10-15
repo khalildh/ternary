@@ -18,6 +18,7 @@
                                  and a `trace` id for the details:
     GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
     GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
+    GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (chat/numerics.py)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -36,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import evals, inspector
+from . import evals, inspector, numerics
 from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
@@ -135,6 +136,7 @@ class Chat:
         if any(not 0 <= t < backend.info["vocab"] for t in ids):
             raise ValueError("a token id is out of the vocabulary")
         tr = inspector.trace(backend, ids)
+        tr.model = name                                  # for the numerics (/api/inspect/numerics)
         tid = secrets.token_hex(6)
         with self.trace_lock:
             self.traces[tid] = tr
@@ -296,6 +298,15 @@ def make_handler(chat: Chat):
                 try:
                     self._json(self._inspect_get(path, {k: unquote(v) for k, v in q.items()}))
                 except (KeyError, IndexError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
+                except Exception as e:                       # noqa: BLE001
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 500)
+            elif path == "/api/inspect/numerics":
+                try:
+                    tr = chat.trace(unquote(q.get("trace", "")))
+                    self._json(numerics.of_trace(tr, chat.get(getattr(tr, "model", None))))
+                except (KeyError, ValueError) as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()

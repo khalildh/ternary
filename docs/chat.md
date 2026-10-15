@@ -61,6 +61,28 @@ logits equal the decoders'). Attention runs of `triadic/train_memory.py` and run
 reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
 trace covers at most the model's context (the end of a longer one).
 
+### Numerics
+
+The **Numerics** card (Activations; `chat/numerics.py`) shows where the integer-only arithmetic loses information on
+the inspected context. It re-runs the reference forward with every saturation and rounding instrumented (its logits
+are the reference's bit for bit: `tests/test_numerics.py`) and draws a sites x positions heatmap of one measure:
+
+- **saturation**, at every clip: the embedding, each norm's gain (int32), q / k / v / gate / up (int16 Q11; the
+  hybrid's q / k / v and RoPE: +-(2^20 - 1), its code projections: +-(2^24 - 1)), RoPE, the attention output, o /
+  down (int32), `SiLU(gate) * up`, the residual adds and the logits: the entries clipped, and the *headroom*
+  log2(limit / max |value before the clip|) in bits (negative: clipped);
+- **quantization**, at every absmax rounding (the int8 input of every linear and of the head, the hybrid's int8
+  attention output and its codes on -CQ..CQ): the relative RMS error |v - q max / Q| / |v| of the rounded vector v
+  (the gain-scaled norm input: the norm's 1/rms is one factor per vector), the crest factor max |v| / rms(v) (one
+  huge entry leaves the rest few levels) and the share of nonzero entries that round to 0;
+- **softmax underflow**: the share of the causal attention probabilities that are 0 in Q15 (keys not attended to at
+  all), per layer and query;
+- the hybrid's **K / V cache**: the relative error of the ternary (or level) keys and values against the projections
+  and their share of zeros (the API also has the per-head scales and the levels' histogram).
+
+The summary line names the clipped sites (in red), the least headroom, the worst quantization error and the softmax
+underflow.
+
 ## Pieces
 
 | file | role |
@@ -76,6 +98,7 @@ trace covers at most the model's context (the end of a longer one).
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
 | `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
+| `chat/numerics.py` | the inspector's integer numerics: saturation headroom, quantization loss, softmax underflow, K / V quantization |
 | `chat/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
 
 Backends (`--backend`):
@@ -499,6 +522,12 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
 `GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+`GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
+size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
+zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:
+{rel_err: [T], zero_frac: [T], scale: [T][H], hist}}]}, summary: {total_clipped, clipped_sites,
+worst_headroom_bits, worst_headroom_site, worst_quant_site, softmax_zero_frac}}` (`layer` null: the embedding, the
+final norm, the head).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the
