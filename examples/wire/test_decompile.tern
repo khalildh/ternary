@@ -1,0 +1,88 @@
+# The decompiler on nets compiled by wire.tern: the emitted source is the small program the
+# net was built from, and the lifted forms agree with the net on the whole domain.
+# (tests/test_wire_decompile.py also runs every emitted program against its net.)
+import wire
+import decompile as dc
+import wire_cases as cases
+import trit_train as tt
+from wire import w_compile, w_new, w_input, w_const
+from decompile import Opts
+
+fn source_of(cs) -> str {
+    let raw = dc.dc_from_net(w_compile(cs.c), cs.outs)
+    return dc.dc_decompile(raw, cs.ins, cs.name, dc.dc_opts()).source
+}
+
+fn has_line(src: str, line: str) {
+    assert(contains(src, line), "missing: " + line + "\nin:\n" + src)
+}
+
+fn test_select_constant_arms() {
+    has_line(source_of(cases.case_select()), "    return match a > 4 { true => 10, _ => 12 }\n")
+}
+
+fn test_comparisons_min_max_abs_product() {
+    let src = source_of(cases.case_compare())
+    has_line(src, "return [bit(x >= y), bit(x > y), bit(x <= y), bit(x < y), bit(x == y), int(x <=> y), min(x, y), max(x, y), abs(x), x * y]")
+    has_line(src, "fn bit(c: logic) -> int {")
+}
+
+fn test_kleene_logic() {
+    has_line(source_of(cases.case_kleene()), "return [min(p, q), max(p, q), -p, max(min(p, q), -r)]")
+}
+
+fn test_max_tree_with_interval_ranges() {
+    has_line(source_of(cases.case_max8()), "return max(max(max(a, b), max(c, d)), max(max(e, f), max(g, h)))")
+}
+
+fn test_lookup_table() {
+    has_line(source_of(cases.case_lookup()), "return match i { 0 => 28, 1 => -44, 3 => 60, 4 => 7, _ => 0 }")
+}
+
+fn test_polynomial_and_ladders() {
+    has_line(source_of(cases.case_poly()), "return 3 * x * x - 10 * x * y + 7")
+    has_line(source_of(cases.case_affine()), "return [9 * a - 5 * b + 42, 1000 * a, -81 * b]")
+}
+
+fn test_select_of_values_is_max() {
+    has_line(source_of(cases.case_max3()), "return max(c, max(a, b))")
+    has_line(source_of(cases.case_clamp_pick()), "min(max(x, 0), 9)")
+}
+
+fn test_unrolled_gcd_names_shared_values() {
+    let src = source_of(cases.case_gcd(3))
+    has_line(src, "    let v1 = match a > b { true => a - b, _ => a }\n")
+    has_line(src, "    return match v3 > v4 { true => v3 - v4, _ => v3 }\n")
+}
+
+fn test_lift_agrees_with_net() {
+    for cs in [cases.case_gcd(4), cases.case_lookup(), cases.case_kleene()] {
+        let raw = dc.dc_from_net(w_compile(cs.c), cs.outs)
+        let pts = dc.dc_points(cs.ins, 4096, 1)
+        assert_eq(dc.dc_lift_check(raw, cs.ins, pts, dc.dc_opts()), len(pts))
+    }
+}
+
+fn test_lift_agrees_with_perturbed_net() {
+    let cs = cases.case_max3()
+    let net = tt.tt_perturb(w_compile(cs.c), 4, 3)
+    let raw = dc.dc_from_net(net, cs.outs)
+    let pts = dc.dc_points(cs.ins, 4096, 1)
+    assert_eq(dc.dc_lift_check(raw, cs.ins, pts, dc.dc_opts()), len(pts))
+}
+
+fn test_interval_mode_matches_exact_mode_on_compiled_nets() {
+    let cs = cases.case_compare()
+    let raw = dc.dc_from_net(w_compile(cs.c), cs.outs)
+    let o = Opts { exact_limit: 0, table_limit: 256, tables: true }
+    let a = dc.dc_decompile(raw, cs.ins, "f", o).source
+    let b = dc.dc_decompile(raw, cs.ins, "f", dc.dc_opts()).source
+    assert_eq(a, b)
+}
+
+fn test_plain_layers() {
+    # out = (x - y) * relu(1): one unit over wires [1, x, y, out]
+    let raw = dc.dc_from_layers(4, [1, 2], [(0, 1)], [([[0, 1, -1, 0]], [[1, 0, 0, 0]], [3])], [3])
+    let d = dc.dc_decompile(raw, [dc.dc_in("x", 0, 3), dc.dc_in("y", 0, 3)], "f", dc.dc_opts())
+    has_line(d.source, "return x - y")
+}

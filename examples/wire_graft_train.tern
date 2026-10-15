@@ -1,0 +1,325 @@
+# Learning to route through a grafted exact module (docs/wire_graft.md, experiment #2 part b).
+#
+# The toy task of examples/wire/graft.tern: [a, PLUS, b, EQ] -> a + b, a, b in 0..15 (31 answers). Frozen: the
+# embedding and the two index-read attention heads (keys / queries). At the EQ position they give Xq (32 model
+# dims: the constant, the EQ token's embedding, its position, and slots holding a's and b's [value, 8 code
+# trits]); the heads' read-in rows see the attended token's embedding Xa / Xb ([value, 8 code trits]). From
+# random trits, the project's latent-free trit update (examples/trit_update.tern, docs/integer_update.md) trains,
+# with integer gradients only:
+#
+#   module   u_i = Rin[i] . X_i (2 numbers), y = M(u) the frozen wire module (one-hot of u0 + u1, 31 outputs),
+#            logits = Hq Xq + Hr (Rout y): read-in, read-out and head all trained
+#   route    the same without the direct head path (Hq = 0): Rin, Rout, Hr trained
+#   readin   only Rin trained (read-out and head hand-set): can the update find the module's inputs?
+#   readout  only Rout, Hq, Hr trained (read-in hand-set): can it learn what the module's outputs mean?
+#   staged   readout for steps / 2, then the read-in re-randomized and trained alone through that learned
+#            read-out and head (frozen)
+#   ffn      no module: a trainable ReGLU layer of HID units on Xq (Wl, Wg: (HID, 32)), its outputs
+#            absmax-scaled to +-8 per position (as the real model's BitLinear inputs), then Rout, Hq, Hr
+#   linear   logits = Hq Xq (no hidden layer)
+#   handset  no training: the hand-set read-in / read-out / head (the exact model; 100%)
+#
+# Rout, Hq, Hr get the softmax cross-entropy gradient. The module's step functions have zero derivative almost
+# everywhere, so the read-in's gradient is a box-smoothed discrete derivative through everything downstream (the
+# module, read-out and head, frozen, run exactly on shifted inputs): g_i = sum_{j=1..J} Phi(u + j e_i) -
+# Phi(u - j e_i), Phi(u') = -[the answer is right given module inputs u']. Not the cross-entropy: with a one-hot
+# answer every wrong output costs about the same, and the softmax normalizer's part of the gradient pushes u out of
+# the module's range (where the outputs are all 0) instead of toward the answer.
+#
+# 75% of the 256 pairs train (every sum appears at least once), 25% are held out.
+#
+#   uv run python -m tern examples/wire_graft_train.tern [mode] [steps] [eta] [seed] [J]
+#   (defaults: module 300 26000 1 32). Prints the train / held-out accuracy every 25 steps.
+
+import wire.graft as G
+import trit_update as U
+
+let argv = args()
+fn if_then(c: logic, a: int, b: int) -> int {
+    if c { return a }
+    return b
+}
+fn arg(i: int, d: str) -> str {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+let MODE = arg(0, "module")
+let STEPS0 = parse_int(arg(1, "300"))
+let STEPS = if_then(MODE == "handset", 0, STEPS0)
+let ETA = parse_int(arg(2, "26000"))
+let SEED = parse_int(arg(3, "1"))
+let J = parse_int(arg(4, "32"))
+let GAMMA = 100
+let N = 16
+let HID = 32
+let EVERY = 25
+let ONE15 = 32768
+
+let M = G.build_add(N, 8, 1)          # the frozen embedding (seed 1) and attention
+let L = M.lay
+let K = L.K
+let DR = K
+let MOD = G.module_of(M)
+
+fn zmat(r: int, c: int) -> list[list[int]] {
+    let m: list[list[int]] = []
+    for i in 0..r {
+        let row: list[int] = []
+        for j in 0..c { push(row, 0) }
+        push(m, row)
+    }
+    return m
+}
+
+# ---- data
+let SEQS = G.add_batch(M)
+let FALL = G.features(M, SEQS)
+let TR: list[int] = []
+let TE: list[int] = []
+let RND = to_ints(rand32([N * N], 77, 1))
+for i in 0..N * N {
+    let s = SEQS[i][0] + SEQS[i][2]
+    if s == 0 | s == 2 * N - 2 | RND[i] % 10 < 4 {      # balanced %: about 3 in 4 train
+        push(TR, i)
+    } else {
+        push(TE, i)
+    }
+}
+
+fn targets(idx: list[int]) -> list[int] {
+    let t: list[int] = []
+    for i in idx { push(t, SEQS[i][0] + SEQS[i][2]) }
+    return t
+}
+
+# one-hot targets (V, B) in Q15
+fn onehot15(t: list[int]) -> tensor[int64, 2] {
+    let m = zmat(L.V, len(t))
+    for b in 0..len(t) { m[t[b]][b] = ONE15 }
+    return tensor(m, "int64")
+}
+
+let XTR = G.select(FALL, TR)
+let XTE = G.select(FALL, TE)
+let TTR = targets(TR)
+let TTE = targets(TE)
+let YTR = onehot15(TTR)
+let TGT = reshape(tensor(TTR, "int64"), [1, len(TTR)])
+
+# random sparse trits: 2/9 nonzero
+fn rand_trits(r: int, c: int, ctr: int) -> tensor[ptrit, 2] {
+    let v = to_ints(rand32([r * c], SEED, ctr))
+    let m = zmat(r, c)
+    for i in 0..r {
+        for j in 0..c {
+            let x = v[i * c + j]
+            if x % 3 == 0 { m[i][j] = (x / 3) % 3 }
+        }
+    }
+    return cast(tensor(m, "trit"), "ptrit")
+}
+
+# ---- loss gradient: integer softmax (iexp, Q15) minus the one-hot target
+fn dlogits(lg: tensor[int64, 2], y15: tensor[int64, 2]) -> tensor[int64, 2] {
+    let lt = contiguous(transpose(lg))
+    let B = shape(lt)[0]
+    let z = clamp(lt - reshape(tmax(lt), [B, 1]), -64, 0)
+    let p = iexp(shl(z, 16))
+    let p15 = floordiv(shl(p, 15), reshape(tsum(p), [B, 1]))
+    return contiguous(transpose(p15)) - y15
+}
+
+fn accuracy(lg: tensor[int64, 2], t: list[int]) -> int {
+    let am = to_ints(targmax(contiguous(transpose(lg))))
+    let ok = 0
+    for b in 0..len(t) {
+        if am[b] == t[b] { ok = ok + 1 }
+    }
+    return ok
+}
+
+# bring a gradient into the update's int32 range (a per-tensor power-of-two shift)
+fn fit32(g: tensor[int64, 2]) -> tensor[int64, 2] {
+    let m = tmax(tmax(abs(g)))
+    let k = 0
+    while bit_shr(m, k) >= 1073741824 { k = k + 1 }
+    if k == 0 { return g }
+    return rshr(g, k)
+}
+
+# ---- the module path
+
+# offsets (2, 2J, 1): row i perturbs input i by +1..+J, then -1..-J
+fn offsets(i: int) -> tensor[int64, 3] {
+    let o: list[list[list[int]]] = []
+    for r in 0..2 {
+        let rows: list[list[int]] = []
+        for jj in 0..2 * J {
+            let v = 0
+            if r == i {
+                v = jj + 1
+                if jj >= J { v = J - jj - 1 }
+            }
+            push(rows, [v])
+        }
+        push(o, rows)
+    }
+    return tensor(o, "int64")
+}
+let OFF = [offsets(0), offsets(1)]
+let SIGNS: list[list[int]] = []
+for jj in 0..2 * J {
+    if jj < J { push(SIGNS, [1]) } else { push(SIGNS, [-1]) }
+}
+let SIGN = tensor(SIGNS, "int64")          # (2J, 1)
+
+# The read-in's gradient: the box-smoothed discrete derivative of Phi(u') = -[the module's answer, read out (the
+# argmax of Hr Rout M(u'), the head's direct path left out; all-equal logits are no answer), is right], the module,
+# read-out and head frozen and run exactly: (2, B). The direct path is left out because the head learns to combine
+# it with the module's output, which makes a wrong module answer look right on some examples.
+fn grad_u(W: list[tensor[ptrit, 2]], u: tensor[int64, 2], F: G.Feats) -> tensor[int64, 2] {
+    let B = shape(u)[1]
+    let g = zeros("int64", [2, B])
+    for i in 0..2 {
+        let up = reshape(reshape(u, [2, 1, B]) + OFF[i], [2, 2 * J * B])
+        let lg = reshape(W[3] @ (W[1] @ G.run_module(MOD, up)), [L.V, 2 * J, B])
+        let lt = contiguous(transpose(lg, [1, 2, 0]))                          # (2J, B, V)
+        let answered = gt(tmax(lt), tmin(lt))
+        let phi = cast(eq(targmax(lt), TGT), "int64") * cast(answered, "int64") * -1
+        g[i] = tsum(contiguous(transpose(phi * SIGN)))
+    }
+    return g
+}
+
+fn module_logits(W: list[tensor[ptrit, 2]], F: G.Feats) -> tensor[int64, 2] {
+    return W[2] @ F.q + W[3] @ (W[1] @ G.run_module(MOD, G.read_in(W[0], F)))
+}
+
+# W = [Rin, Rout, Hq, Hr] -> gradients in the same order
+fn module_grads(W: list[tensor[ptrit, 2]], F: G.Feats) -> list[tensor[int64, 2]] {
+    let u = G.read_in(W[0], F)
+    let y = G.run_module(MOD, u)
+    let xr = W[1] @ y
+    let d = dlogits(W[2] @ F.q + W[3] @ xr, YTR)
+    let gr = transpose(W[3]) @ d
+    let gu = grad_u(W, u, F)
+    let grin = zeros("int64", [2, shape(F.a)[0]])
+    grin[0] = F.a @ gu[0]
+    grin[1] = F.b @ gu[1]
+    return [grin, gr @ transpose(y), d @ transpose(F.q), d @ transpose(xr)]
+}
+
+# ---- the ffn path: W = [Wl, Wg, Rout, Hq, Hr]
+
+fn absmax8(a: tensor[int64, 2]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let B = shape(a)[1]
+    let mx = reshape(max(tmax(abs(contiguous(transpose(a)))), 1), [1, B])
+    return (a * 8 / mx, mx)
+}
+
+fn ffn_logits(W: list[tensor[ptrit, 2]], F: G.Feats) -> tensor[int64, 2] {
+    let X = F.q
+    let (h, mx) = absmax8((W[0] @ X) * max(W[1] @ X, 0))
+    return W[3] @ X + W[4] @ (W[2] @ h)
+}
+
+fn ffn_grads(W: list[tensor[ptrit, 2]], F: G.Feats) -> list[tensor[int64, 2]] {
+    let X = F.q
+    let zl = W[0] @ X
+    let zg = W[1] @ X
+    let (h, mx) = absmax8(zl * max(zg, 0))
+    let xr = W[2] @ h
+    let d = dlogits(W[3] @ X + W[4] @ xr, YTR)
+    let gr = transpose(W[4]) @ d
+    let ga = (transpose(W[2]) @ gr) * 8 / mx
+    let gl = ga * max(zg, 0)
+    let gg = ga * zl * cast(gt(zg, 0), "int64")
+    return [gl @ transpose(X), gg @ transpose(X), gr @ transpose(h), d @ transpose(X), d @ transpose(xr)]
+}
+
+# ---- the linear path: W = [Hq]
+fn linear_logits(W: list[tensor[ptrit, 2]], F: G.Feats) -> tensor[int64, 2] { return W[0] @ F.q }
+fn linear_grads(W: list[tensor[ptrit, 2]], F: G.Feats) -> list[tensor[int64, 2]] {
+    return [dlogits(W[0] @ F.q, YTR) @ transpose(F.q)]
+}
+
+fn logits(W: list[tensor[ptrit, 2]], X: G.Feats) -> tensor[int64, 2] {
+    if MODE == "ffn" { return ffn_logits(W, X) }
+    if MODE == "linear" { return linear_logits(W, X) }
+    return module_logits(W, X)
+}
+
+fn grads(W: list[tensor[ptrit, 2]], X: G.Feats) -> list[tensor[int64, 2]] {
+    if MODE == "ffn" { return ffn_grads(W, X) }
+    if MODE == "linear" { return linear_grads(W, X) }
+    return module_grads(W, X)
+}
+
+fn report(t: int, W: list[tensor[ptrit, 2]], flips: int) {
+    let a = accuracy(logits(W, XTR), TTR)
+    let b = accuracy(logits(W, XTE), TTE)
+    print(format("{} step {}: train {}/{} ({}%), held-out {}/{} ({}%), flips {}", MODE, t, a, len(TTR),
+                 a * 100 / len(TTR), b, len(TTE), b * 100 / len(TTE), flips))
+}
+
+# which of W the steps train (the rest stays as initialized)
+let TRAIN: list[int] = []
+let W: list[tensor[ptrit, 2]] = []
+let HS = G.handset(M)
+let HSW = [cast(HS.rin, "ptrit"), cast(HS.rout, "ptrit"), cast(HS.hq, "ptrit"), cast(HS.hr, "ptrit")]
+if MODE == "handset" {
+    W = HSW
+} else {
+    if MODE == "module" | MODE == "route" | MODE == "readin" | MODE == "readout" | MODE == "staged" {
+        W = [rand_trits(2, G.read_dims(L), 1), rand_trits(DR, K, 2), rand_trits(L.V, L.RES, 3), rand_trits(L.V, DR, 4)]
+        TRAIN = [0, 1, 2, 3]
+        if MODE == "readin" {               # read-out and head hand-set: learn only where the module's inputs are
+            W = [W[0], HSW[1], HSW[2], HSW[3]]
+            TRAIN = [0]
+        }
+        if MODE == "route" {                # no direct head path: the answer has to go through the module
+            W = [W[0], W[1], HSW[2], W[3]]
+            TRAIN = [0, 1, 3]
+        }
+        if MODE == "readout" | MODE == "staged" {   # read-in hand-set: learn what the module's outputs mean
+            W = [HSW[0], W[1], W[2], W[3]]
+            TRAIN = [1, 2, 3]
+        }
+    } else {
+        if MODE == "ffn" {
+            W = [rand_trits(HID, L.RES, 1), rand_trits(HID, L.RES, 2), rand_trits(DR, HID, 3),
+                 rand_trits(L.V, L.RES, 4), rand_trits(L.V, DR, 5)]
+            TRAIN = [0, 1, 2, 3, 4]
+        } else {
+            if MODE != "linear" { panic("mode: module, route, readin, readout, staged, ffn, linear or handset") }
+            W = [rand_trits(L.V, L.RES, 1)]
+            TRAIN = [0]
+        }
+    }
+}
+fn fn_size(w: tensor[ptrit, 2]) -> int { return shape(w)[0] * shape(w)[1] }
+let NTRAIN = 0
+for i in TRAIN { NTRAIN = NTRAIN + fn_size(W[i]) }
+print(format("{}: {} train / {} held-out pairs, {} trained trit weights", MODE, len(TTR), len(TTE), NTRAIN))
+
+report(0, W, 0)
+let st: list[U.TState] = []
+for i in 0..len(W) { push(st, U.state(W[i], SEED * 100 + i)) }
+let flips = 0
+let HALF = STEPS / 2
+for t in 1..STEPS + 1 {
+    if MODE == "staged" & t == HALF + 1 {   # then forget the read-in and find it through the learned read-out
+        W[0] = rand_trits(2, G.read_dims(L), 1)
+        st[0] = U.state(W[0], SEED * 100)
+        TRAIN = [0]
+        print(format("staged: read-out and head frozen, read-in re-randomized at step {}", HALF))
+        report(HALF, W, 0)
+    }
+    let gs = grads(W, XTR)
+    for i in TRAIN { flips = flips + U.update(W[i], st[i], fit32(gs[i]), ETA, GAMMA) }
+    if t % EVERY == 0 {
+        report(t, W, flips)
+        flips = 0
+    }
+}
+if MODE == "module" | MODE == "route" | MODE == "readin" | MODE == "staged" { print(format("read-in: {}", W[0])) }

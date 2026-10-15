@@ -1,0 +1,647 @@
+# tprog: ternary transformer programs (docs/wire_transformer_programs.md).
+#
+# A tiny transformer constrained so that it can be read back as code, in the spirit of "Learning
+# Transformer Programs" (Friedman et al., 2023) and RASP: the residual stream is a set of
+# categorical variables (one-hot blocks), every weight is a trit, every activation an integer.
+#
+#   variables  tok (0..V-1), pos (0..N-1), then one per attention head
+#   head h     reads ONE query variable q and ONE key variable k (chosen in training);
+#              score(i, j) = onehot(q_i) P_h onehot(k_j)    P_h: a trit matrix (the query
+#              projection; the key projection is the identity on the one-hot), so the score of a
+#              (query value, key value) pair is the trit P_h[q][k]
+#              copy head : hard attention, the first key with the maximal score; copies its tok
+#              count head: the number of keys with the maximal score (selector width, RASP): sum
+#                          aggregation of the value 1 over the hard-attention set
+#   mlp        H ReGLU units over two chosen variables a, b:
+#              u = (Wl [onehot(a), onehot(b), 1]) * relu(Wg [onehot(a), onehot(b), 1])
+#   readout    logits = sum over the heads' variables of W_v onehot(v) + Wo u (not tok or pos
+#              directly: a shortcut that traps the search); the prediction is the first maximal logit
+#
+# Training (`train`) is a flip search on trits: propose a change (one or two trits, or a structured
+# change of a table row / column / MLP unit), keep it when the integer loss (multiclass hinge
+# summed over the wrong classes) on the training set does not grow, or by simulated annealing; the
+# variable choices are enumerated. Hard attention and argmax have no gradient, so the project's
+# gradient-driven trit update does not apply as is (the documented simplification).
+#
+# Decompiling (`prune`, `simplify`, `emit`): weights that change no prediction on the task's whole
+# (finite) input space are zeroed, every head's score table is replaced by the simplest rule from a
+# small library (k == q + c, k <= q + c, ...) that leaves every prediction unchanged, the readout
+# (with the MLP) becomes a lookup table over the fewest variables its predictions depend on, matched
+# against a few formulas (up to 4 exceptions), and the result is printed as a tern program;
+# tprog_verify.tern runs those programs against the models.
+
+# ---------------------------------------------------------------- architecture and model
+
+type Arch = {
+    V: int,                 # vocabulary
+    N: int,                 # sequence length
+    C: int,                 # output classes
+    kinds: list[int],       # per head: 0 copy, 1 count
+    layers: list[int],      # per head: its layer (1, 2, ...)
+    H: int,                 # MLP width (0: no MLP)
+    d: int,                 # every one-hot block is padded to d = max(V, N + 1)
+    op: list[int],          # offset of each head's P (d x d)
+    ou: list[int],          # offset of each variable's readout block (C x d)
+    om: list[int],          # MLP: la, lb (H x d), lc (H), ga, gb (H x d), gc (H), o (C x H); om[7] = the total
+    beta: int,              # 0: hard attention; > 0: copy heads use softmax(beta * score) (the comparison)
+    rv0: int,               # the readout reads the variables rv0.. (heads; 2: all of them)
+}
+
+# ch: per head (q var, k var), then the MLP's (a, b). w: every trit, laid out by the offsets.
+type Model = { arch: Arch, ch: list[int], w: list[int] }
+
+let KIND_COPY = 0
+let KIND_COUNT = 1
+
+fn mk_arch(V: int, N: int, C: int, kinds: list[int], layers: list[int], H: int) -> Arch {
+    let d = max(V, N + 1)
+    let o = 0
+    let op: list[int] = []
+    for h in 0..len(kinds) {
+        push(op, o)
+        o = o + d * d
+    }
+    let ou: list[int] = []
+    for v in 0..2 + len(kinds) {
+        push(ou, o)
+        o = o + C * d
+    }
+    let om: list[int] = []
+    for size in [H * d, H * d, H, H * d, H * d, H, C * H] {
+        push(om, o)
+        o = o + size
+    }
+    push(om, o)
+    return Arch { V: V, N: N, C: C, kinds: kinds, layers: layers, H: H, d: d, op: op, ou: ou, om: om, beta: 0, rv0: 2 }
+}
+
+fn nheads(a: Arch) -> int { return len(a.kinds) }
+fn nvars(a: Arch) -> int { return 2 + len(a.kinds) }
+fn nweights(a: Arch) -> int { return a.om[7] }
+
+# The domain of a variable: tok V, pos N, a copy head V (it copies tok), a count head 0..N.
+fn dom(a: Arch, v: int) -> int {
+    if v == 0 { return a.V }
+    if v == 1 { return a.N }
+    if a.kinds[v - 2] == KIND_COPY { return a.V }
+    return a.N + 1
+}
+
+# The variables head h may read: tok, pos and the heads of earlier layers.
+fn allowed(a: Arch, h: int) -> list[int] {
+    let out = [0, 1]
+    for g in 0..nheads(a) {
+        if a.layers[g] < a.layers[h] { push(out, 2 + g) }
+    }
+    return out
+}
+
+fn new_model(a: Arch) -> Model {
+    let ch: list[int] = []
+    for h in 0..nheads(a) {
+        push(ch, 1)
+        push(ch, 1)
+    }
+    push(ch, 0)
+    push(ch, 1)
+    let w: list[int] = []
+    for i in 0..nweights(a) { push(w, 0) }
+    return Model { arch: a, ch: ch, w: w }
+}
+
+fn copy_model(m: Model) -> Model {
+    return Model { arch: m.arch, ch: m.ch[0..len(m.ch)], w: m.w[0..len(m.w)] }
+}
+
+# ---------------------------------------------------------------- forward (tensors)
+
+fn mat(w: list[int], off: int, r: int, c: int) -> tensor[int64, 2] {
+    return reshape(tensor(w[off..off + r * c], "int64"), [r, c])
+}
+
+fn vec(w: list[int], off: int, n: int) -> tensor[int64, 1] {
+    return tensor(w[off..off + n], "int64")
+}
+
+# 0..d-1 as tensors, made once
+let _AR: list[tensor[int64, 1]] = []
+for d in 0..17 { push(_AR, tensor(range(max(d, 1)), "int64")[0..d]) }
+
+# (B, N) values -> (B, N, d) one-hot
+fn onehot(vals: tensor[int64, 2], d: int) -> tensor[int64, 3] {
+    let s = shape(vals)
+    return cast(eq(reshape(vals, [s[0], s[1], 1]), _AR[d]), "int64")
+}
+
+# The scores of head h: (B, N queries, N keys).
+fn scores(m: Model, h: int, vals: list[tensor[int64, 2]]) -> tensor[int64, 3] {
+    let d = m.arch.d
+    let Q = onehot(vals[m.ch[2 * h]], d)
+    let K = onehot(vals[m.ch[2 * h + 1]], d)
+    return (Q @ mat(m.w, m.arch.op[h], d, d)) @ transpose(K, [0, 2, 1])
+}
+
+fn head(m: Model, h: int, vals: list[tensor[int64, 2]]) -> tensor[int64, 2] {
+    let S = scores(m, h, vals)
+    let s = shape(S)
+    if m.arch.kinds[h] == KIND_COPY {
+        let sel = onehot(targmax(S), s[1])                 # the first key with the maximal score
+        return reshape(sel @ reshape(vals[0], [s[0], s[1], 1]), [s[0], s[1]])
+    }
+    let mx = reshape(tmax(S), [s[0], s[1], 1])
+    return tsum(cast(eq(S, mx), "int64"))                  # selector width
+}
+
+# Every variable's values on tokens X (B, N): tok, pos, then each head, layer by layer.
+fn variables(m: Model, X: tensor[int64, 2]) -> list[tensor[int64, 2]] {
+    let s = shape(X)
+    let P = reshape(tensor(range(s[1]), "int64"), [1, s[1]]) + zeros("int64", [s[0], s[1]])
+    let vals = [X, P]
+    for h in 0..nheads(m.arch) { push(vals, X) }
+    let L = 0
+    for l in m.arch.layers { L = max(L, l) }
+    for l in 1..L + 1 {
+        for h in 0..nheads(m.arch) {
+            if m.arch.layers[h] == l { vals[2 + h] = head(m, h, vals) }
+        }
+    }
+    return vals
+}
+
+# The MLP's hidden units (B, N, H).
+fn mlp(m: Model, vals: list[tensor[int64, 2]]) -> tensor[int64, 3] {
+    let a = m.arch
+    let d = a.d
+    let A = onehot(vals[m.ch[2 * nheads(a)]], d)
+    let Bv = onehot(vals[m.ch[2 * nheads(a) + 1]], d)
+    let l = A @ transpose(mat(m.w, a.om[0], a.H, d)) + Bv @ transpose(mat(m.w, a.om[1], a.H, d)) +
+        vec(m.w, a.om[2], a.H)
+    let g = A @ transpose(mat(m.w, a.om[3], a.H, d)) + Bv @ transpose(mat(m.w, a.om[4], a.H, d)) +
+        vec(m.w, a.om[5], a.H)
+    return l * max(g, 0)
+}
+
+fn logits(m: Model, vals: list[tensor[int64, 2]]) -> tensor[int64, 3] {
+    let a = m.arch
+    let d = a.d
+    let s = shape(vals[0])
+    let z = zeros("int64", [s[0], s[1], a.C])
+    for v in a.rv0..nvars(a) {                             # the readout reads heads and the MLP
+        z = z + onehot(vals[v], d) @ transpose(mat(m.w, a.ou[v], a.C, d))
+    }
+    if a.H > 0 { z = z + mlp(m, vals) @ transpose(mat(m.w, a.om[6], a.C, a.H)) }
+    return z
+}
+
+# ---- soft attention (the less constrained variant, Arch.beta > 0)
+# Every variable is a distribution over its values in units of QS (a hard value is QS at its
+# one-hot); a copy head attends with weights softmax(beta * score) (iexp: the integer exponential
+# of docs/integer_spec.md; scores of QS-unit vectors are in Q16, iexp's unit) and mixes the
+# copied tok vectors; count heads stay hard. Logits are in QS units.
+
+let QS = 256
+
+fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] {
+    let a = m.arch
+    let d = a.d
+    let s = shape(X)
+    let P = reshape(tensor(range(s[1]), "int64"), [1, s[1]]) + zeros("int64", [s[0], s[1]])
+    let reps = [onehot(X, d) * QS, onehot(P, d) * QS]
+    for h in 0..nheads(a) { push(reps, reps[0]) }
+    let L = 0
+    for l in a.layers { L = max(L, l) }
+    for l in 1..L + 1 {
+        for h in 0..nheads(a) {
+            if a.layers[h] == l {
+                let S = (reps[m.ch[2 * h]] @ mat(m.w, a.op[h], d, d)) @ transpose(reps[m.ch[2 * h + 1]], [0, 2, 1])
+                let mx = reshape(tmax(S), [s[0], s[1], 1])
+                if a.kinds[h] == KIND_COPY {
+                    let e = iexp((S - mx) * a.beta)
+                    let alpha = floordiv(e * QS, reshape(tsum(e), [s[0], s[1], 1]))
+                    reps[2 + h] = floordiv(alpha @ reps[0], QS)
+                } else {
+                    reps[2 + h] = onehot(tsum(cast(eq(S, mx), "int64")), d) * QS
+                }
+            }
+        }
+    }
+    let z = zeros("int64", [s[0], s[1], a.C])
+    for v in a.rv0..nvars(a) { z = z + reps[v] @ transpose(mat(m.w, a.ou[v], a.C, d)) }
+    if a.H > 0 {
+        let A = reps[m.ch[2 * nheads(a)]]
+        let Bv = reps[m.ch[2 * nheads(a) + 1]]
+        let lu = A @ transpose(mat(m.w, a.om[0], a.H, d)) + Bv @ transpose(mat(m.w, a.om[1], a.H, d)) +
+            vec(m.w, a.om[2], a.H) * QS
+        let g = A @ transpose(mat(m.w, a.om[3], a.H, d)) + Bv @ transpose(mat(m.w, a.om[4], a.H, d)) +
+            vec(m.w, a.om[5], a.H) * QS
+        z = z + floordiv(lu * max(g, 0), QS) @ transpose(mat(m.w, a.om[6], a.C, a.H))
+    }
+    return z
+}
+
+# The logits and their unit (1 hard, QS soft).
+fn model_logits(m: Model, X: tensor[int64, 2]) -> (tensor[int64, 3], int) {
+    if m.arch.beta > 0 { return (soft_logits(m, X), QS) }
+    return (logits(m, variables(m, X)), 1)
+}
+
+# The same weights with hard attention.
+fn hardened(m: Model) -> Model { return Model { arch: Arch { beta: 0, ..m.arch }, ch: m.ch, w: m.w } }
+
+fn predict(m: Model, X: tensor[int64, 2]) -> tensor[int64, 2] {
+    let (z, _) = model_logits(m, X)
+    return targmax(z)
+}
+
+# (loss, correct positions, correct sequences) on tokens X, targets Y (B, N).
+fn evaluate(m: Model, X: tensor[int64, 2], Y: tensor[int64, 2]) -> (int, int, int) {
+    let (z, unit) = model_logits(m, X)
+    let OY = onehot(Y, m.arch.C)
+    let zy = reshape(tsum(z * OY), [shape(Y)[0], shape(Y)[1], 1])
+    # multiclass hinge summed over the wrong classes (Weston-Watkins): near zero weights every trit
+    # gets a signal, unlike the max-over-classes hinge
+    let loss = tsum(tsum(tsum(max(z - zy + unit, 0) * (1 - OY)))) / unit
+    let ok = cast(eq(targmax(z), Y), "int64")
+    return (loss, tsum(tsum(ok)), tsum(tmin(ok)))
+}
+
+# ---------------------------------------------------------------- tasks
+
+# Every input of a task (the whole finite input space).
+fn all_inputs(task: str, V: int, N: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    let total = 1
+    for i in 0..N { total = total * V }
+    for code in 0..total {
+        let xs: list[int] = []
+        let c = code
+        for i in 0..N {
+            push(xs, fmod(c, V))
+            c = (c - xs[i]) / V
+        }
+        if task != "sort" | distinct(xs) { push(out, xs) }
+    }
+    return out
+}
+
+fn if_neg(r: int) -> int {
+    if r < 0 { return 1 }
+    return 0
+}
+
+fn distinct(xs: list[int]) -> logic {
+    for i in 0..len(xs) {
+        for j in 0..i {
+            if xs[i] == xs[j] { return false }
+        }
+    }
+    return true
+}
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn target(task: str, xs: list[int]) -> list[int] {
+    let n = len(xs)
+    let out: list[int] = []
+    if task == "reverse" {
+        for i in 0..n { push(out, xs[n - 1 - i]) }
+    }
+    if task == "hist" {
+        for i in 0..n {
+            let c = 0
+            for j in 0..n {
+                if xs[j] == xs[i] { c = c + 1 }
+            }
+            push(out, c)
+        }
+    }
+    if task == "sort" {
+        out = sorted(xs)
+    }
+    if task == "nsum" {
+        for i in 0..n { push(out, fmod(xs[i] + xs[fmod(i - 1, n)], 3)) }
+    }
+    return out
+}
+
+# The architecture for a task. "full": the same for every task, two layers (layer 1: a copy head and
+# a count head, layer 2: a copy head) and a 4-unit MLP; "min": the fewest heads the task needs (as
+# LTP and RASP programs fix them per task); "last": min with the readout reading the last layer only
+# (differs from min for sort); "soft": min with softmax attention in the copy heads.
+# V, N and C are the task's.
+fn task_arch(task: str, size: str) -> Arch {
+    let V = 4
+    let N = 4
+    let C = 4
+    if task == "hist" { C = 5 }
+    if task == "sort" {
+        V = 6
+        C = 6
+    }
+    if task == "nsum" {
+        V = 3
+        N = 5
+        C = 3
+    }
+    if size == "full" { return mk_arch(V, N, C, [KIND_COPY, KIND_COUNT, KIND_COPY], [1, 1, 2], 4) }
+    if size == "soft" { return Arch { beta: 1, ..task_arch(task, "min") } }
+    if task == "hist" { return mk_arch(V, N, C, [KIND_COUNT], [1], 0) }
+    if task == "sort" {
+        let a = mk_arch(V, N, C, [KIND_COUNT, KIND_COPY], [1, 2], 0)
+        if size == "last" { return Arch { rv0: 3, ..a } }      # the readout reads layer 2 only
+        return a
+    }
+    if task == "nsum" { return mk_arch(V, N, C, [KIND_COPY], [1], 4) }
+    return mk_arch(V, N, C, [KIND_COPY], [1], 0)
+}
+
+fn to_tensor(rows: list[list[int]]) -> tensor[int64, 2] { return tensor(rows, "int64") }
+
+fn targets(task: str, xs: list[list[int]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for x in xs { push(out, target(task, x)) }
+    return out
+}
+
+# ---------------------------------------------------------------- training: flip search
+
+# fix_choices(true): proposals leave the variable choices alone (they are searched outside).
+let _fixed = [false]
+fn fix_choices(b: logic) { _fixed[0] = b }
+# best_of(k): each search step draws k proposals and offers the best one.
+let _bestof = [1]
+fn best_of(k: int) { _bestof[0] = k }
+
+fn _set(ws: list[int], i: int) {
+    ws[i] = fmod(ws[i] + rand_int(1, 2) + 1, 3) - 1          # another trit
+}
+
+# A structured proposal for a part (the shapes a lookup-table program uses): a score-table row
+# becomes one-hot or a prefix / suffix of +1s (query value -> the key values it selects), a readout
+# column one-hot (variable value -> the class it votes for), an MLP unit an AND detector of one
+# (a, b) pair voting for one class.
+fn structured(c: Model, part: int) {
+    let a = c.arch
+    let ws = c.w
+    let nh = nheads(a)
+    if part <= nh {
+        let h = part - 1
+        let r = rand_int(0, dom(a, c.ch[2 * h]) - 1)
+        let dk = dom(a, c.ch[2 * h + 1])
+        let b = rand_int(0, dk - 1)
+        let shape_ = rand_int(0, 2)
+        for k in 0..a.d {
+            let v = 0
+            if k < dk {
+                if shape_ == 0 & k == b { v = 1 }
+                if shape_ == 1 & k <= b { v = 1 }
+                if shape_ == 2 & k >= b { v = 1 }
+            }
+            ws[a.op[h] + r * a.d + k] = v
+        }
+        return
+    }
+    if part <= nh + nvars(a) - a.rv0 {
+        let v = a.rv0 + part - 1 - nh
+        let j = rand_int(0, dom(a, v) - 1)
+        let cls = rand_int(-1, a.C - 1)                  # -1: the column votes for nothing
+        for r in 0..a.C {
+            let x = 0
+            if r == cls { x = 1 }
+            ws[a.ou[v] + r * a.d + j] = x
+        }
+        return
+    }
+    let u = rand_int(0, a.H - 1)
+    let i = rand_int(0, dom(a, c.ch[2 * nh]) - 1)
+    let j = rand_int(0, dom(a, c.ch[2 * nh + 1]) - 1)
+    let cls = rand_int(0, a.C - 1)
+    for k in 0..a.d {
+        ws[a.om[0] + u * a.d + k] = 0
+        ws[a.om[1] + u * a.d + k] = 0
+        ws[a.om[3] + u * a.d + k] = 0
+        ws[a.om[4] + u * a.d + k] = 0
+    }
+    ws[a.om[2] + u] = 1                                  # left: 1
+    ws[a.om[3] + u * a.d + i] = 1                        # gate: [a == i] + [b == j] - 1
+    ws[a.om[4] + u * a.d + j] = 1
+    ws[a.om[5] + u] = -1
+    for r in 0..a.C {
+        let x = 0
+        if r == cls { x = 1 }
+        ws[a.om[6] + r * a.H + u] = x
+    }
+}
+
+# One proposal: pick a part (a variable choice, a head's score table, a readout block, the MLP),
+# then change one or two trits of it (inside the variables' domains) or the choice.
+fn mutate(m: Model) -> Model {
+    let c = copy_model(m)
+    let a = m.arch
+    let ws = c.w
+    let nh = nheads(a)
+    let nro = nvars(a) - a.rv0
+    let nparts = 1 + nh + nro                              # choices, score tables, readout blocks
+    if a.H > 0 { nparts = nparts + 1 }
+    let part = rand_int(0, nparts - 1)
+    if _fixed[0] {
+        part = rand_int(1, nparts - 1)
+    }
+    if part == 0 {
+        let nch = len(c.ch)
+        if a.H == 0 { nch = 2 * nh }
+        let i = rand_int(0, nch - 1)
+        let opts = [0, 1]
+        if i < 2 * nh {
+            opts = allowed(a, i / 2)
+        } else {
+            opts = range(nvars(a))
+        }
+        let chs = c.ch
+        chs[i] = opts[rand_int(0, len(opts) - 1)]
+        return c
+    }
+    if rand_int(0, 1) == 0 {
+        structured(c, part)
+        return c
+    }
+    let k = rand_int(1, 2)
+    for t in 0..k {
+        if part <= nh {
+            let h = part - 1
+            let r = rand_int(0, dom(a, c.ch[2 * h]) - 1)
+            let col = rand_int(0, dom(a, c.ch[2 * h + 1]) - 1)
+            _set(ws, a.op[h] + r * a.d + col)
+        } else {
+            if part <= nh + nro {
+                let v = a.rv0 + part - 1 - nh
+                _set(ws, a.ou[v] + rand_int(0, a.C - 1) * a.d + rand_int(0, dom(a, v) - 1))
+            } else {
+                _set(ws, rand_int(a.om[0], a.om[7] - 1))
+            }
+        }
+    }
+    return c
+}
+
+# Flip search from m for at most `steps` proposals: a proposal is kept when the loss does not grow,
+# or, with probability exp(-growth / temp), when it does (temp falls linearly from temp0 to 0:
+# simulated annealing); returns the best model seen. Stops at zero loss.
+fn search(m: Model, X: tensor[int64, 2], Y: tensor[int64, 2], steps: int, temp0: float) -> Model {
+    let cur = m
+    let (loss, _, _) = evaluate(cur, X, Y)
+    let best = cur
+    let bl = loss
+    let s = 0
+    while s < steps & bl > 0 {
+        let c = mutate(cur)
+        let (loss2, _, _) = evaluate(c, X, Y)
+        for t in 1.._bestof[0] {                          # best of several proposals
+            let c2 = mutate(cur)
+            let (l2, _, _) = evaluate(c2, X, Y)
+            if l2 < loss2 {
+                c = c2
+                loss2 = l2
+            }
+        }
+        let take = loss2 <= loss
+        if -take & temp0 > 0.0 {
+            let temp = temp0 * float(steps - s) / float(steps)
+            take = rand_float() < exp(float(loss - loss2) / temp)
+        }
+        if take {
+            cur = c
+            loss = loss2
+            if loss < bl {
+                best = cur
+                bl = loss
+            }
+        }
+        s = s + 1
+    }
+    return best
+}
+
+# Every assignment of the variable choices: each head's (q, k) from the variables it may read, the
+# MLP's (a, b) with a <= b (its inputs are symmetric); [0, 1] for the MLP when there is none.
+fn choice_sets(a: Arch) -> list[list[int]] {
+    let sets: list[list[int]] = [[]]
+    for h in 0..nheads(a) {
+        let next: list[list[int]] = []
+        for s in sets {
+            for q in allowed(a, h) {
+                for k in allowed(a, h) { push(next, concat(s, [q, k])) }
+            }
+        }
+        sets = next
+    }
+    let out: list[list[int]] = []
+    for s in sets {
+        if a.H == 0 {
+            push(out, concat(s, [0, 1]))
+        } else {
+            for x in 0..nvars(a) {
+                for y in x..nvars(a) { push(out, concat(s, [x, y])) }
+            }
+        }
+    }
+    return out
+}
+
+let MAX_SETS = 48
+
+# Training: every assignment of the variable choices (at most MAX_SETS of them) gets a short flip
+# search (`probe` proposals) from zero weights; the `keep` best continue for `steps` steps (each the
+# best of best_of(k) proposals); the lowest loss wins.
+# (LTP samples its discrete choices with Gumbel-softmax; here they are few enough to enumerate.)
+fn train(a: Arch, X: tensor[int64, 2], Y: tensor[int64, 2], probe: int, keep: int, steps: int, temp0: float,
+         seed: int) -> Model {
+    fix_choices(true)
+    let bo = _bestof[0]                                   # the long searches only
+    best_of(1)
+    let sets = choice_sets(a)
+    rand_seed(seed)
+    shuffle(sets)
+    if len(sets) > MAX_SETS { sets = sets[0..MAX_SETS] }       # too many: a random sample
+    let found: list[(int, int, Model)] = []
+    for i in 0..len(sets) {
+        rand_seed(seed + i)
+        let m = new_model(a)
+        let c = m.ch
+        for j in 0..len(c) { c[j] = sets[i][j] }
+        let r = search(m, X, Y, probe, temp0)
+        let (loss, _, _) = evaluate(r, X, Y)
+        push(found, (loss, i, r))
+    }
+    fn by_loss(x: (int, int, Model), y: (int, int, Model)) -> trit { return cmp_then(x.0 <=> y.0, x.1 <=> y.1) }
+    sort_by(found, by_loss)
+    best_of(bo)
+    let best = found[0].2
+    let bl = found[0].0
+    for t in 0..min(keep, len(found)) {
+        if bl > 0 {
+            rand_seed(seed + 1000 + t)
+            let r = search(found[t].2, X, Y, steps, temp0)
+            let (loss, _, _) = evaluate(r, X, Y)
+            if loss < bl {
+                bl = loss
+                best = r
+            }
+        }
+    }
+    fix_choices(false)
+    return best
+}
+
+# ---------------------------------------------------------------- pruning
+
+# Zero every trit whose removal leaves every prediction on X unchanged.
+fn prune(m: Model, X: tensor[int64, 2]) -> Model {
+    let p = predict(m, X)
+    let c = copy_model(m)
+    let ws = c.w
+    for i in 0..len(ws) {
+        if ws[i] != 0 {
+            let old = ws[i]
+            ws[i] = 0
+            if predict(c, X) != p { ws[i] = old }
+        }
+    }
+    return c
+}
+
+# ---------------------------------------------------------------- save / load
+
+fn ints_line(xs: list[int]) -> str {
+    let parts: list[str] = []
+    for x in xs { push(parts, str(x)) }
+    return join(parts, " ")
+}
+
+fn parse_line(s: str) -> list[int] {
+    let out: list[int] = []
+    for p in split(s, " ") {
+        if len(p) > 0 { push(out, parse_int(p)) }
+    }
+    return out
+}
+
+fn save_model(path: str, m: Model) {
+    let a = m.arch
+    let text = ints_line([a.V, a.N, a.C, a.H, a.beta, a.rv0]) + "\n" + ints_line(a.kinds) + "\n" + ints_line(a.layers) + "\n" +
+        ints_line(m.ch) + "\n" + ints_line(m.w) + "\n"
+    write_file(path, text)
+}
+
+fn load_model(path: str) -> Model {
+    let ls = read_lines(path)
+    let h = parse_line(ls[0])
+    let a = mk_arch(h[0], h[1], h[2], parse_line(ls[1]), parse_line(ls[2]), h[3])
+    if len(h) > 4 { a = Arch { beta: h[4], ..a } }
+    if len(h) > 5 { a = Arch { rv0: h[5], ..a } }
+    return Model { arch: a, ch: parse_line(ls[3]), w: parse_line(ls[4]) }
+}

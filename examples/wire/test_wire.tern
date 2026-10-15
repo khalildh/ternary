@@ -1,0 +1,210 @@
+# Each circuit is checked three ways on every input: the plain tern expression, the reference
+# evaluator (w_ref, one wire at a time) and the compiled trit-weight net (w_run), on every wire.
+import wire
+from wire import w_new, w_input, w_const, w_compile, w_ref, w_run
+
+# w_run and w_ref agree on every wire; returns the reference values.
+fn both(c, net, xs: list[int]) -> list[int] {
+    let r = w_ref(c, xs)
+    let v = w_run(net, xs)
+    for w in 0..len(r) {
+        assert_eq(v[w], r[w])
+    }
+    return r
+}
+
+fn grid(lo: int, hi: int) -> list[int] {
+    let out: list[int] = []
+    for x in lo..hi { push(out, x) }
+    return out
+}
+
+fn test_affine_with_any_coefficients() {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let ks = [-100, -13, -9, -4, -2, 2, 3, 5, 10, 40, 81, 1000]
+    let outs: list[int] = []
+    for k in ks { push(outs, wire.w_scale(c, a, k)) }
+    let lin = wire.w_lin(c, [(a, 7), (b, -5), (a, 2)], 42)   # 9a - 5b + 42
+    let twice = wire.w_add(c, a, a)
+    let net = w_compile(c)
+    for x in [-7, -1, 0, 1, 2, 13, 1000000007] {
+        for y in [-3, 0, 4] {
+            let r = both(c, net, [x, y])
+            for i in 0..len(ks) { assert_eq(r[outs[i]], ks[i] * x) }
+            assert_eq(r[lin], 9 * x - 5 * y + 42)
+            assert_eq(r[twice], 2 * x)
+        }
+    }
+}
+
+fn test_multiply_two_wires() {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let p = wire.w_mul(c, a, b)
+    let net = w_compile(c)
+    for x in grid(-6, 7) {
+        for y in [-1000, -5, -1, 0, 1, 3, 77] {
+            assert_eq(both(c, net, [x, y])[p], x * y)
+        }
+    }
+}
+
+fn bit(l: logic) -> int { if l { return 1 }; return 0 }
+
+fn sgn(t: trit) -> int { return match t { '-' => -1, '0' => 0, '+' => 1 } }
+
+fn test_comparisons_exact_without_ranges() {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let ge = wire.w_ge(c, a, b)
+    let gt = wire.w_gt(c, a, b)
+    let le = wire.w_le(c, a, b)
+    let lt = wire.w_lt(c, a, b)
+    let eq = wire.w_eq(c, a, b)
+    let cmp = wire.w_cmp(c, a, b)
+    let net = w_compile(c)
+    let vals = [-1000000000000, -3, -2, -1, 0, 1, 2, 3, 999999999999, 1000000000000]
+    for x in vals {
+        for y in vals {
+            let r = both(c, net, [x, y])
+            assert_eq(r[ge], bit(x >= y))
+            assert_eq(r[gt], bit(x > y))
+            assert_eq(r[le], bit(x <= y))
+            assert_eq(r[lt], bit(x < y))
+            assert_eq(r[eq], bit(x == y))
+            assert_eq(r[cmp], sgn(x <=> y))
+        }
+    }
+}
+
+fn test_select_min_max_abs() {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let sel = wire.w_select(c, wire.w_gt(c, a, w_const(c, 4)), w_const(c, 10), w_const(c, 12))
+    let pick = wire.w_select(c, wire.w_lt(c, a, b), a, b)
+    let mn = wire.w_min(c, a, b)
+    let mx = wire.w_max(c, a, b)
+    let ab = wire.w_abs(c, a)
+    let net = w_compile(c)
+    for x in grid(-8, 9) {
+        for y in [-9, -2, 0, 3, 8] {
+            let r = both(c, net, [x, y])
+            let want = 12
+            if x > 4 { want = 10 }
+            assert_eq(r[sel], want)
+            assert_eq(r[pick], min(x, y))
+            assert_eq(r[mn], min(x, y))
+            assert_eq(r[mx], max(x, y))
+            assert_eq(r[ab], abs(x))
+        }
+    }
+}
+
+fn lv(l: logic) -> int { return match l { true => 1, unknown => 0, false => -1 } }
+
+fn test_kleene_logic_matches_tern() {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let and_ = wire.w_and(c, a, b)
+    let or_ = wire.w_or(c, a, b)
+    let not_ = wire.w_not(c, a)
+    let net = w_compile(c)
+    for p in [true, unknown, false] {
+        for q in [true, unknown, false] {
+            let r = both(c, net, [lv(p), lv(q)])
+            assert_eq(r[and_], lv(p & q))
+            assert_eq(r[or_], lv(p | q))
+            assert_eq(r[not_], lv(-p))
+        }
+    }
+}
+
+fn test_max_of_list_is_a_tree() {
+    let c = w_new()
+    let ins: list[int] = []
+    for i in 0..8 { push(ins, w_input(c)) }
+    let m = wire.w_max_list(c, ins)
+    let net = w_compile(c)
+    assert_eq(len(net.layers), 6)            # 3 levels of max, 2 layers each
+    rand_seed(7)
+    for trial in 0..40 {
+        let xs: list[int] = []
+        for i in 0..8 { push(xs, rand_int(-50, 50)) }
+        let want = xs[0]
+        for x in xs { want = max(want, x) }
+        assert_eq(both(c, net, xs)[m], want)
+    }
+}
+
+fn test_table_lookup() {
+    let c = w_new()
+    let i = w_input(c)
+    let vals = [28, -44, 0, 60, 7]
+    let table: list[int] = []
+    for v in vals { push(table, w_const(c, v)) }
+    let r = wire.w_index(c, i, table)
+    let net = w_compile(c)
+    assert_eq(len(net.layers), 3)
+    for x in grid(-3, 9) {
+        let want = 0
+        if x >= 0 & x < len(vals) { want = vals[max(0, min(x, len(vals) - 1))] }
+        assert_eq(both(c, net, [x])[r], want)
+    }
+}
+
+# gcd by repeated subtraction, unrolled: a = a > b ? a - b : a ; b = b > a ? b - a : b
+fn gcd_circuit(steps: int) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    for s in 0..steps {
+        let ab = wire.w_gt(c, a, b)
+        let ba = wire.w_gt(c, b, a)
+        let a2 = wire.w_select(c, ab, wire.w_sub(c, a, b), a)
+        let b2 = wire.w_select(c, ba, wire.w_sub(c, b, a), b)
+        a = a2
+        b = b2
+    }
+    return (c, a)
+}
+
+fn gcd(a: int, b: int) -> int {
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = abs(t)
+    }
+    return abs(a)
+}
+
+fn test_unrolled_gcd() {
+    let (c, out) = gcd_circuit(12)
+    let net = w_compile(c)
+    for x in grid(1, 13) {
+        for y in grid(1, 13) {
+            assert_eq(both(c, net, [x, y])[out], gcd(x, y))
+        }
+    }
+}
+
+fn test_weights_are_trits() {
+    let c = w_new()
+    let a = w_input(c)
+    wire.w_scale(c, wire.w_mul(c, a, wire.w_addk(c, a, 5)), 1000)
+    for w in 0..wire.w_size(c) {
+        for t in concat(c.left[w], c.gate[w]) {
+            assert(t.1 == 1 | t.1 == -1, "coefficient is not +-1")
+        }
+    }
+    let net = w_compile(c)
+    for l in net.layers {
+        assert(tmax(tmax(abs(cast(l.wl, "int64")))) <= 1, "trit")
+    }
+    assert_eq(both(c, net, [6])[wire.w_size(c) - 1], 6 * 11 * 1000)
+}
