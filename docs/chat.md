@@ -32,6 +32,8 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 
 **Inspect** (the header's link, or **inspect** under a reply) opens the inspector, `/inspect`, in a new tab
 ([below](#inspector)): the model's architecture and weights, and its activations on a reply's conversation.
+Claude Code can drive the models and the inspector through an MCP server, and answer questions in the inspector
+([below](#claude-code)).
 
 ## Inspector
 
@@ -60,6 +62,68 @@ they are the served model's whatever the backend (`tests/test_chat.py`, `tests/t
 logits equal the decoders'). Attention runs of `triadic/train_memory.py` and runs trained in tern have no numpy
 reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
 trace covers at most the model's context (the end of a longer one).
+
+## Claude Code
+
+Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
+
+**MCP server.** `chat/mcp_server.py` is an MCP server (stdio, JSON-RPC 2.0, no `mcp` package) over the chat server's
+HTTP API, so it shares the server's open models and cached traces with the browser: a trace id from the inspector
+works in Claude, and the other way round. The repo's `.mcp.json` registers it as `ternary-inspector`, so `claude`
+started in this repo has its tools while a chat server runs (on port 8000; else `--url` / `$TERNCHAT_URL`):
+
+```sh
+uv run python -m chat --model data/int_train/model.npz &        # the chat server
+claude                                                         # /mcp lists ternary-inspector
+uv run python -m chat.mcp_server --url http://127.0.0.1:8001   # by hand, for another client
+```
+
+| tool | endpoint | returns |
+|---|---|---|
+| `list_models` | `GET /api/info` | the models and the default |
+| `model_info(model)` | `GET /api/info?model=` | size, backend, tokenizer, defaults, evaluations |
+| `generate(model, messages \| prompt, mode, system, params)` | `POST /api/generate` (SSE) | the text, stop reason, token counts, seed, `context` ids |
+| `tokenize(text)` | `POST /api/tokenize` | ids and pieces |
+| `architecture(model)` | `GET /api/arch` | blocks and tensors with their statistics (no histograms) |
+| `tensor_weights(model, name, size)` | `GET /api/weights` | shape, statistics, a block-mean matrix of at most size x size (nested lists) |
+| `inspect(model, text \| ids \| messages)` | `POST /api/inspect` | the trace id; per position the token, surprisal, top-3 next tokens; per layer the metrics' means; the logit lens' top token per layer at the last position |
+| `attention(trace, layer, query_pos, top_k)` | `GET /api/inspect/attn` | per head the top-k attended positions (tokens, weights) and entropy |
+| `position(trace, pos)` | `GET /api/inspect/pos` | the logit lens' top 5 per layer, residual and FFN norms per layer |
+
+The tools are one table (`TOOLS` in `chat/mcp_server.py`: name, description, input schema, HTTP method and path, how
+the arguments map, the formatter); a new endpoint is one row. Rows marked `requires` (direct logit attribution,
+numerics, sinks, patching, tuned lens, dictionaries, attribution graphs) are listed only when the server has their
+endpoint: `tools/list` probes each once and hides it when the server answers 404. Results are compact JSON (no
+base64 arrays); one larger than 24k characters is trimmed (lists cut) with a `_note`.
+
+**Ask Claude.** With `--claude` the inspector's header has **Ask Claude** (and the chat's header **Claude**, which
+opens the inspector on the latest reply): a panel where you ask about what you are looking at ("why does layer 1
+predict ' the' here?"). The selection (model, trace, layer, position and its token, head, tensor) goes with each
+question; the answer streams in with its tool calls (click one to see its arguments and result); later questions
+continue the conversation (**New** starts another), and **Stop** ends a run. "layer L, position P" in an answer is a
+link that selects that cell.
+
+```sh
+uv run python -m chat --model data/int_train/model.npz --claude   # --claude-timeout 300, --claude-model sonnet
+```
+
+The server runs Claude Code headless (`chat/claude.py`; the `claude` CLI must be installed and logged in):
+
+```sh
+claude -p "<the selection and the question>" --output-format stream-json --verbose --include-partial-messages \
+  --mcp-config <a generated config: python -m chat.mcp_server --url <this server>> --strict-mcp-config \
+  --tools "" --allowedTools "mcp__ternary-inspector__*" \
+  --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch --permission-mode dontAsk \
+  --append-system-prompt "<what the inspector is>" [--resume <session id>]
+```
+
+It is off by default because it spends your Claude usage and runs a process on your machine for whoever can reach
+the server, which has no authentication: the server listens on 127.0.0.1 only (keep it so with `--claude`), and
+Claude gets nothing but the inspector's read-only tools: no built-in tools (`--tools ""`, and the shell, file and web
+tools denied by name too), only the generated MCP config (`--strict-mcp-config`), and anything not allowed is refused
+rather than asked (`dontAsk`). The browser's text is one argv element (no shell); a session id to resume must be a
+UUID. One run at a time (another gets 409), a timeout, and a client that disconnects (or **Stop**) kills the run's
+process group. Runs work in a temporary directory, which `--resume` needs to find the session.
 
 ## Pieces
 
@@ -498,7 +562,14 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 /api/weights?model=NAME&name=TENSOR` (int8-scaled, base64), `POST /api/inspect {"model", "ids"}` (or `"text"`, or a
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
-`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens), `GET /api/inspect/tokens?trace=ID`
+(the trace's ids and pieces).
+
+`POST /api/claude {"question", "context": {model, trace, layer, pos, head, tab, token, tensor}, "session"}` (only with
+`--claude`, else 403; 409 while another run is going) returns server-sent events: `session` (`session_id`, `model`,
+`mcp`: the MCP server's status, `tools`), `delta` (`text`), `tool` (`id`, `name`, `args`), `tool_result` (`id`,
+`text`, `error`), `result` (`session_id`, `total_cost_usd`, `duration_ms`, `num_turns`, `error`), `error`
+(`message`), `end` (`code`). `/api/info` says whether it is on (`claude`).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

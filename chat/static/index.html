@@ -105,6 +105,13 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   #model { display: none; }
   #model-select { flex: 1; max-width: none; }
 }
+/* claude */
+#ask-claude-narrow { display: none; text-decoration: none; text-align: center; }
+@media (max-width: 480px) {
+  #ask-claude { display: none; }
+  #ask-claude-narrow:not([hidden]) { display: block; }
+}
+/* claude end */
 </style>
 </head>
 <body>
@@ -117,6 +124,9 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
     <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
   </div>
   <a class="btn ghost" id="open-inspect" href="/inspect" target="_blank" title="The model's architecture and activations">Inspect</a>
+  <!-- claude -->
+  <a class="btn ghost" id="ask-claude" href="/inspect#claude" target="_blank" hidden title="Ask Claude Code about the model and the latest reply (opens the inspector)">Claude</a>
+  <!-- claude end -->
   <button class="btn ghost" id="toggle-settings" type="button">Settings</button>
 </header>
 
@@ -134,6 +144,9 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
     <button type="button" data-mode="chat" aria-pressed="true">Chat</button>
     <button type="button" data-mode="complete" aria-pressed="false">Complete</button>
   </div>
+  <!-- claude: on a phone the entry point is here (the header is full) -->
+  <a class="btn ghost small" id="ask-claude-narrow" href="/inspect#claude" target="_blank" hidden>Ask Claude about the latest reply</a>
+  <!-- claude end -->
   <h2>Benchmarks</h2>
   <div id="evals"><p class="hint">No results yet.</p></div>
   <div class="h2row"><h2>Sampling</h2>
@@ -471,6 +484,14 @@ $("model-select").onchange = async (e) => { if (!controller && await loadModel(e
   loadSettings(); setMode(mode);
 })();
 render();
+// ---- claude: the Ask Claude entry point (shown when the server runs with --claude)
+fetch("/api/info").then(r => r.json()).then(i => { $("ask-claude").hidden = $("ask-claude-narrow").hidden = !i.claude; }).catch(() => {});
+$("ask-claude").onclick = $("ask-claude-narrow").onclick = () => {
+  let k = -1;
+  messages.forEach((m, i) => { if (m.role === "assistant" && !m.error) k = i; });
+  if (k >= 0) store.set("inspect", { model: info && info.id, index: k });     // the inspector traces the latest reply
+};
+// ---- claude end
 </script>
 </body>
 </html>

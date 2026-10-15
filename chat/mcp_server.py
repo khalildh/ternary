@@ -1,0 +1,598 @@
+"""An MCP server over the chat harness: Claude Code (or any MCP client) drives the served models and the inspector.
+
+    uv run python -m chat.mcp_server [--url http://127.0.0.1:8000]      # the chat server must be running
+
+It speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line; no `mcp` package) and is a thin
+client of the chat server's HTTP API (chat/server.py), so it shares the server's open models and cached traces with
+the browser: a trace id shown in the inspector works here and the other way round.
+
+The tools are one declarative table, TOOLS: a row is (name, description for the model, JSON input schema, HTTP method
+and path, how the arguments map, the result's formatter). A row marked `requires` is an endpoint that may not exist on
+this server (the other inspector features): tools/list probes it once and hides the tool when the server answers 404.
+Results are compact JSON for an LLM (no base64 arrays); large ones are trimmed with a `_note`. docs/chat.md has more.
+"""
+
+import argparse
+import base64
+import json
+import math
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+
+import numpy as np
+
+NAME, VERSION = "ternary-inspector", "1.0.0"
+PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")    # newest first
+MAX_CHARS = 24000                                         # a result's JSON beyond this is trimmed
+DEFAULT_URL = os.environ.get("TERNCHAT_URL", "http://127.0.0.1:8000")
+INSTRUCTIONS = (
+    "Tools over a running ternary-model chat server (integer-only ternary transformers). Typical flow: list_models, "
+    "then inspect(text=...) to get a trace id and a compact summary, then attention / position on that trace for "
+    "details. Positions count tokens from 0 (position 0 is usually the BOS token); layers count from 0. The server "
+    "keeps only the latest few traces: if a trace is gone, run inspect again.")
+
+
+# ------------------------------------------------------------------ helpers
+
+def r4(v):
+    """A float rounded to 4 significant digits (None, ints and non-finite values as they are)."""
+    if isinstance(v, float) and math.isfinite(v) and v != 0:
+        return float(f"{v:.4g}")
+    return v
+
+
+def rounded(obj):
+    if isinstance(obj, dict):
+        return {k: rounded(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [rounded(v) for v in obj]
+    return r4(obj)
+
+
+def shrink(obj, n, s=400):
+    """obj with every list cut to n items (and a note of how many more) and every string to s characters."""
+    if isinstance(obj, dict):
+        return {k: shrink(v, n, s) for k, v in obj.items()}
+    if isinstance(obj, list):
+        out = [shrink(v, n, s) for v in obj[:n]]
+        if len(obj) > n:
+            out.append(f"... {len(obj) - n} more")
+        return out
+    if isinstance(obj, str) and len(obj) > s:
+        return obj[:s] + f"... ({len(obj) - s} more characters)"
+    return obj
+
+
+def trimmed(obj, limit=MAX_CHARS):
+    """obj, or a shrunk copy with a `_note` when its JSON is longer than limit characters."""
+    if len(json.dumps(obj)) <= limit:
+        return obj
+    for n in (256, 128, 64, 32, 16, 8, 4):
+        for s in (400, 120):
+            t = shrink(obj, n, s)
+            if len(json.dumps(t)) <= limit:
+                note = f"trimmed to fit: lists cut to {n} items, strings to {s} characters; ask for less (e.g. a " \
+                       f"shorter text, one layer or position) to see everything"
+                return {"_note": note, **t} if isinstance(t, dict) else {"_note": note, "result": t}
+    return {"_note": "the result was too large to return", "preview": json.dumps(obj)[:limit // 2]}
+
+
+def label(s, i):
+    """A token's text, with its id when the text is not whole characters (a byte of a multi-byte character)."""
+    return s if "\ufffd" not in s else f"{s} (id {i})"
+
+
+def piece(pieces, i):
+    return label(pieces[str(i)], i) if str(i) in pieces else f"#{i}"
+
+
+# ------------------------------------------------------------------ formatters: the server's JSON -> an LLM's summary
+
+def fmt_models(r, a, c):
+    return {"default": r.get("id"), "models": r.get("models"), "backend": r.get("backend"),
+            "note": "pass one of `models` as `model` to the other tools (default: the first)"}
+
+
+def fmt_info(r, a, c):
+    keep = ("id", "model", "path", "backend", "params", "vocab", "dim", "layers", "heads", "max_len", "tokenizer",
+            "defaults")
+    out = {k: r[k] for k in keep if k in r}
+    if r.get("evals"):
+        out["evals"] = [{k: e.get(k) for k in ("suite", "headline", "metrics", "time") if k in e} for e in r["evals"]]
+    return out
+
+
+def fmt_arch(r, a, c):
+    def t(s):
+        d = {k: s[k] for k in ("name", "shape", "kind", "role", "unit") if k in s}
+        if s.get("kind") == "ternary":
+            d["share"] = {"-1": s["neg"], "0": s["zero"], "+1": s["pos"]}
+        elif "mean" in s:
+            d.update({k: s[k] for k in ("min", "max", "mean", "std", "zero")})
+        return d
+    blk = lambda b: {"name": b["name"], **({"ops": b["ops"]} if b.get("ops") else {}),        # noqa: E731
+                     "tensors": [t(s) for s in b["tensors"]]}
+    out = {k: r.get(k) for k in ("model", "kind", "vocab", "dim", "n_layers", "heads", "max_len", "params",
+                                 "traceable")}
+    out["embedding"] = [blk(b) for b in r["embedding"]]
+    out["layers"] = [{"layer": L["index"], "blocks": [blk(b) for b in L["blocks"]]} for L in r["layers"]]
+    out["final"] = [blk(b) for b in r["final"]]
+    return out
+
+
+def fmt_weights(r, a, c):
+    n = max(2, min(int(a.get("size") or 16), 64))
+    q = np.frombuffer(base64.b64decode(r["data"]), np.int8).reshape(r["rows"], r["cols"]).astype(np.float64)
+    v = q / 127.0 * r["scale"]
+    rows, cols = v.shape
+    bi, bj = -(-rows // n), -(-cols // n)                    # block sizes for at most n x n
+    nr, nc = -(-rows // bi), -(-cols // bj)
+    small = np.zeros((nr, nc))
+    for i in range(nr):
+        for j in range(nc):
+            small[i, j] = v[i * bi:(i + 1) * bi, j * bj:(j + 1) * bj].mean()
+    s = {"min": float(v.min()), "max": float(v.max()), "mean": float(v.mean()), "std": float(v.std()),
+         "zero": float((q == 0).mean())}
+    ints = np.allclose(v, np.rint(v))
+    if ints and v.min() >= -1 and v.max() <= 1:
+        s["share"] = {"-1": float((v == -1).mean()), "0": float((v == 0).mean()), "+1": float((v == 1).mean())}
+    return {"name": r["name"], "shape": r["shape"],
+            "sample": f"strided by {r['stride'][0]} rows x {r['stride'][1]} columns ({rows} x {cols} entries); values are the "
+                      f"real values (int8-rounded to 1/127 of the largest |value|)",
+            "stats_of_sample": s,
+            "matrix": {"rows": nr, "cols": nc, "block": [bi * r["stride"][0], bj * r["stride"][1]],
+                       "note": "each entry the mean of a block of the sample (rows down, columns across)",
+                       "values": [[r4(float(x)) for x in row] for row in small]}}
+
+
+def fmt_tokenize(r, a, c):
+    return {"ids": r["ids"], "pieces": r["pieces"], "n": len(r["ids"])}
+
+
+def surprisal(positions, t):
+    p = positions[t - 1].get("next_p") if t > 0 else None
+    return -math.log(max(p, 1e-12)) if p is not None else None
+
+
+def fmt_inspect(r, a, c):
+    pc, toks, P = r["pieces"], r["tokens"], r["positions"]
+    T, L = len(toks), r["n_layers"]
+    mean = lambda xs: float(np.mean([x for x in xs if x is not None])) if any(x is not None for x in xs) else None  # noqa: E731
+    positions = []
+    for t in range(T):
+        d = {"pos": t, "token": piece(pc, toks[t]), "id": toks[t]}
+        s = surprisal(P, t)
+        if s is not None:
+            d["surprisal"] = s                              # -ln p of this token given the tokens before it
+        d["next_top3"] = [[piece(pc, i), p] for i, p in P[t]["top"][:3]]
+        positions.append(d)
+    layers = []
+    for l, Ly in enumerate(r["layers"]):
+        he = np.asarray(Ly["head_entropy"], dtype=np.float64)        # (T, H)
+        layers.append({"layer": l, **{k: mean(Ly[k]) for k in ("resid_out", "attn_out", "ffn_out", "ffn_active",
+                                                                  "lens_p", "lens_next_p")},
+                       "head_entropy": he.mean(0).tolist()})
+    last = T - 1
+    lens = [{"layer": l, "top": piece(pc, Ly["lens_top"][last]), "p": Ly["lens_p"][last]}
+            for l, Ly in enumerate(r["layers"])]
+    keep = 160
+    out = {"trace": r["trace"], "model": r.get("model"), "n_tokens": T, "n_layers": L, "heads": r["heads"],
+           "dim": r["dim"], "ffn": f"{r['ffn_name']} ({r['ffn_width']} units)",
+           "text": "".join(piece(pc, i) for i in toks),
+           "positions_note": "per position: its token, its surprisal (-ln p given the tokens before), and the model's "
+                             "top-3 predictions for the NEXT token",
+           "positions": positions[-keep:],
+           "layers_note": "per layer, means over positions: resid_out = RMS of the residual stream after the layer, "
+                          "attn_out / ffn_out = RMS of what attention / the FFN add, ffn_active = share of active FFN "
+                          "units, lens_p = logit-lens top-token probability, lens_next_p = logit-lens probability of "
+                          "the actual next token, head_entropy = each head's mean attention entropy (nats)",
+           "layers": layers,
+           "logit_lens_last_position": lens}
+    if r.get("truncated"):
+        out["truncated"] = f"the first {r['truncated']} tokens were beyond the model's context and left out"
+    if T > keep:
+        out["_note"] = f"positions: the last {keep} of {T} shown; use position(trace, pos) for any other"
+    return out
+
+
+def trace_tokens(c, trace):
+    return c.get("/api/inspect/tokens", {"trace": trace})
+
+
+def fmt_attention(r, a, c):
+    tk = trace_tokens(c, a["trace"])
+    T, H = r["T"], r["heads"]
+    p = np.frombuffer(base64.b64decode(r["data"]), np.uint8).reshape(H, T, T) / 255.0
+    q = int(a.get("query_pos", T - 1))
+    if q < 0:
+        q += T
+    if not 0 <= q < T:
+        raise ToolError(f"query_pos {q} is outside the trace's {T} positions")
+    k = max(1, min(int(a.get("top_k") or 5), 20))
+    pcs = [label(x, i) for x, i in zip(tk["pieces"], tk["tokens"])]
+    heads = []
+    for h in range(H):
+        row = p[h, q, :q + 1]
+        top = np.argsort(-row, kind="stable")[:k]
+        ent = -(row * np.log(np.maximum(row, 1e-12))).sum()
+        heads.append({"head": h, "entropy": float(ent),
+                      "top": [{"pos": int(j), "token": pcs[j], "p": float(row[j])} for j in top]})
+    mean = p[:, q, :q + 1].mean(0)
+    top = np.argsort(-mean, kind="stable")[:k]
+    return {"trace": a["trace"], "layer": r["layer"], "query_pos": q, "query_token": pcs[q],
+            "note": "per head the key positions the query attends to most (p is approximate: uint8 / 255)",
+            "heads": heads, "mean_of_heads": [{"pos": int(j), "token": pcs[j], "p": float(mean[j])} for j in top]}
+
+
+def fmt_position(r, a, c):
+    tk = trace_tokens(c, a["trace"])
+    t, pcs = r["pos"], [label(x, i) for x, i in zip(tk["pieces"], tk["tokens"])]
+    res = np.frombuffer(base64.b64decode(r["resid"]), np.int8).reshape(-1, r["dim"]) / 127.0
+    ffn = np.frombuffer(base64.b64decode(r["ffn"]), np.int8).reshape(-1, r["ffn_width"]) / 127.0
+    rs, fs = np.asarray(r["resid_scale"]), np.asarray(r["ffn_scale"])
+    resid = [{"after": "embedding" if i == 0 else f"layer {i - 1}", "rms": float(np.sqrt(((res[i] * rs[i]) ** 2).mean())),
+              "max_abs": float(rs[i])} for i in range(len(rs))]
+    ffns = [{"layer": l, "rms": float(np.sqrt(((ffn[l] * fs[l]) ** 2).mean())), "max_abs": float(fs[l]),
+             "active": float((np.abs(ffn[l]) > 0.1).mean())} for l in range(len(fs))]
+    lp = r["pieces"]
+    out = {"trace": a["trace"], "pos": t, "token": pcs[t]}
+    if t + 1 < len(pcs):
+        out["next_token"] = pcs[t + 1]
+    out.update({"logit_lens_note": "top-5 tokens read from the residual stream after each layer (final norm and head "
+                                   "applied early); the last layer's row is the model's prediction for the next token",
+                "logit_lens": [{"layer": l, "top": [[piece(lp, i), p] for i, p in row[:5]]}
+                               for l, row in enumerate(r["lens"])],
+                "residual": resid, "ffn": ffns,
+                "ffn_note": "FFN hidden units: rms, largest |value|, share above 10% of the largest"})
+    return out
+
+
+def fmt_generic(r, a, c):
+    """Another endpoint's JSON as it is, minus long base64 blobs."""
+    def clean(o):
+        if isinstance(o, dict):
+            return {k: clean(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [clean(v) for v in o]
+        if isinstance(o, str) and len(o) > 300 and " " not in o:
+            return f"<{len(o)} characters of binary data omitted>"
+        return o
+    return clean(r)
+
+
+# ------------------------------------------------------------------ the table
+
+S = lambda d="": {"type": "string", "description": d}                     # noqa: E731
+I = lambda d="": {"type": "integer", "description": d}                    # noqa: E731
+MODEL = S("a model name from list_models (default: the server's first model)")
+TRACE = S("a trace id from inspect (or shown in the browser's inspector)")
+MESSAGES = {"type": "array", "description": "a conversation: [{role: user|assistant, content}]",
+            "items": {"type": "object", "properties": {"role": {"type": "string", "enum": ["user", "assistant"]},
+                                                       "content": {"type": "string"}},
+                      "required": ["role", "content"]}}
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    props: dict
+    method: str                         # GET: arguments go to the query string; POST: to the JSON body; SSE: POST,
+    path: str                           #   reading server-sent events
+    required: tuple = ()
+    fmt: object = fmt_generic           # (server JSON, arguments, client) -> the result
+    rename: dict = field(default_factory=dict)   # argument -> the server's name for it
+    build: object = None                # (arguments) -> the request's query / body, instead of the default mapping
+    requires: bool = False              # an endpoint another feature adds: hidden when the server answers 404
+
+    def schema(self):
+        return {"type": "object", "properties": self.props, "required": list(self.required)}
+
+
+def gen_body(a):
+    msgs = a.get("messages")
+    mode = a.get("mode") or ("chat" if msgs is not None else "complete")
+    if msgs is None:
+        msgs = [{"role": "user", "content": a.get("prompt", "")}]
+    params = dict(a.get("params") or {})
+    params.setdefault("max_new", 64)
+    return {"model": a.get("model"), "messages": msgs, "mode": mode, "system": a.get("system", ""), "params": params}
+
+
+TOOLS = [
+    Tool("list_models", "List the models the chat server serves (names to pass as `model`), and the default.",
+         {}, "GET", "/api/info", fmt=fmt_models),
+    Tool("model_info", "One model's size (parameters, width, layers, heads, vocabulary, context), backend, tokenizer, "
+         "default sampling settings and latest benchmark results.", {"model": MODEL}, "GET", "/api/info",
+         fmt=fmt_info),
+    Tool("generate", "Generate text with a model. Give `messages` (chat mode: the model answers as the assistant) or "
+         "`prompt` (complete mode: the model continues the text). Returns the text, why it stopped, token counts, "
+         "the seed (pass it in params to repeat a reply) and `context`: the token ids of prompt + reply, which "
+         "inspect(ids=...) traces exactly.",
+         {"model": MODEL, "messages": MESSAGES, "prompt": S("text to continue (complete mode)"),
+          "mode": {"type": "string", "enum": ["chat", "complete"], "description": "default: chat with messages, "
+                   "complete with prompt"},
+          "system": S("system text (chat mode)"),
+          "params": {"type": "object", "description": "sampling: max_new (default 64), temp (0 = greedy), top_k, "
+                     "top_p, penalty, seed", "properties": {"max_new": {"type": "integer"}, "temp": {"type": "number"},
+                                                             "top_k": {"type": "integer"}, "top_p": {"type": "number"},
+                                                             "penalty": {"type": "number"}, "seed": {"type": "integer"}}}},
+         "SSE", "/api/generate", build=gen_body),
+    Tool("tokenize", "Split text into the model's tokens: ids and their text pieces.", {"text": S("the text")},
+         "POST", "/api/tokenize", required=("text",), fmt=fmt_tokenize),
+    Tool("architecture", "A model's architecture: the embedding, each layer's attention and FFN blocks with their "
+         "tensors (name, shape, kind; a ternary matrix's shares of -1/0/+1, else min/max/mean/std), the final norm "
+         "and the head. Tensor names go to tensor_weights.", {"model": MODEL}, "GET", "/api/arch", fmt=fmt_arch),
+    Tool("tensor_weights", "One weight tensor, summarised: its shape, statistics, and a small downsampled matrix (block "
+         "means, at most size x size) to see its structure.",
+         {"model": MODEL, "name": S("a tensor name from architecture, e.g. layers.0.q.codes"),
+          "size": I("the summary matrix's largest side, 2..64 (default 16)")},
+         "GET", "/api/weights", required=("name",), fmt=fmt_weights, build=lambda a: {k: a[k] for k in ("model", "name")
+                                                                                       if a.get(k) is not None}),
+    Tool("inspect", "Run a context through a model and record its activations (a trace). Give `text` (BOS is "
+         "prepended), or `ids` (e.g. generate's context), or a conversation (`messages`, optional `reply`). Returns "
+         "the trace id and a compact summary: per position the token, its surprisal and the top-3 next-token "
+         "predictions; per layer the means of the activation metrics; the logit lens' top token per layer at the "
+         "last position. Then use attention and position on the trace id for details.",
+         {"model": MODEL, "text": S("text to trace"), "ids": {"type": "array", "items": {"type": "integer"},
+                                                               "description": "token ids to trace"},
+          "messages": MESSAGES, "mode": {"type": "string", "enum": ["chat", "complete"]}, "system": S(),
+          "reply": S("the assistant reply after `messages`")},
+         "POST", "/api/inspect", fmt=fmt_inspect),
+    Tool("attention", "One layer's attention at one query position of a trace: per head the top-k attended (key) "
+         "positions with their tokens and weights, and each head's entropy; also the mean over heads.",
+         {"trace": TRACE, "layer": I("the layer (from 0)"), "query_pos": I("the query position (default: the last; "
+                                                                             "negative counts from the end)"),
+          "top_k": I("how many keys per head (default 5)")},
+         "GET", "/api/inspect/attn", required=("trace", "layer"), fmt=fmt_attention,
+         build=lambda a: {"trace": a["trace"], "layer": a["layer"]}),
+    Tool("position", "One position of a trace across the layers: the logit lens' top-5 tokens after every layer, the "
+         "residual stream's RMS and largest value after the embedding and each layer, and the FFN hidden units' "
+         "RMS and active share per layer.",
+         {"trace": TRACE, "pos": I("the position (from 0)")}, "GET", "/api/inspect/pos", required=("trace", "pos"),
+         fmt=fmt_position),
+    # ---- the other inspector features' endpoints (shown when the server has them; arguments as their docs say)
+    Tool("logit_attribution", "Direct logit attribution: how much each layer's attention heads and FFN write the "
+         "logit of a token at a position of a trace.",
+         {"trace": TRACE, "pos": I("the position"), "token": I("the token id to attribute (default: the top one)")},
+         "GET", "/api/inspect/dla", required=("trace",), requires=True),
+    Tool("numerics", "Integer numerics of a trace: saturation, rounding and fixed-point range use per layer.",
+         {"trace": TRACE, "layer": I("a layer (default: all)")}, "GET", "/api/inspect/numerics", required=("trace",),
+         requires=True),
+    Tool("attention_sinks", "Attention sinks in a trace: positions that heads attend to regardless of content.",
+         {"trace": TRACE}, "GET", "/api/inspect/sinks", required=("trace",), requires=True),
+    Tool("patch_ablate", "Ablate a component (a head, an FFN, a layer) on a trace and report how the predictions "
+         "change.", {"trace": TRACE, "layer": I(), "head": I(), "pos": I(), "component": S("head, attn, ffn or layer")},
+         "POST", "/api/patch/ablate", required=("trace",), requires=True),
+    Tool("patch_sweep", "Sweep ablations over all components of a trace and rank them by their effect on a token's "
+         "probability.", {"trace": TRACE, "pos": I(), "token": I()}, "POST", "/api/patch/sweep", required=("trace",),
+         requires=True),
+    Tool("patch_scope", "Patchscope: decode what a residual stream vector at (layer, position) encodes by patching it "
+         "into another context.", {"trace": TRACE, "layer": I(), "pos": I(), "target": S("the target text")},
+         "POST", "/api/patch/scope", required=("trace",), requires=True),
+    Tool("tuned_lens", "Tuned lens: the per-layer affine probes' predictions for a trace position (better calibrated "
+         "than the logit lens).", {"trace": TRACE, "pos": I(), "model": MODEL}, "GET", "/api/tuned",
+         requires=True),
+    Tool("dictionaries", "The sparse dictionaries (SAEs / transcoders) trained for a model.", {"model": MODEL},
+         "GET", "/api/dicts", requires=True),
+    Tool("dictionary_features", "A dictionary's features with their labels and frequencies.",
+         {"dict": S("a dictionary id from dictionaries"), "model": MODEL}, "GET", "/api/dict/features",
+         required=("dict",), requires=True),
+    Tool("dictionary_feature", "One dictionary feature: its top activating contexts and the tokens it promotes.",
+         {"dict": S("a dictionary id"), "feature": I("the feature index")}, "GET", "/api/dict/feature",
+         required=("dict", "feature"), requires=True),
+    Tool("trace_features", "The dictionary features active at each position of a trace.",
+         {"trace": TRACE, "dict": S("a dictionary id"), "pos": I()}, "GET", "/api/inspect/features",
+         required=("trace",), requires=True),
+    Tool("attribution_graph", "An attribution graph: which features and positions drive a prediction of a trace.",
+         {"trace": TRACE, "pos": I(), "token": I(), "dict": S()}, "POST", "/api/graph", required=("trace",),
+         requires=True),
+]
+BY_NAME = {t.name: t for t in TOOLS}
+
+
+# ------------------------------------------------------------------ the HTTP client
+
+class ToolError(Exception):
+    """A tool failed in a way the model should see (an isError result)."""
+
+
+class Client:
+    def __init__(self, url, timeout=600):
+        self.url, self.timeout = url.rstrip("/"), timeout
+
+    def _open(self, method, path, args):
+        q = {k: v for k, v in (args or {}).items() if v is not None}
+        if method == "GET":
+            url = self.url + path + ("?" + urllib.parse.urlencode(q) if q else "")
+            req = urllib.request.Request(url)
+        else:
+            req = urllib.request.Request(self.url + path, data=json.dumps(q).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        try:
+            return urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read()).get("error") or e.reason
+            except ValueError:
+                msg = e.reason
+            raise ToolError(f"{method} {path}: HTTP {e.code}: {msg}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise ToolError(f"the chat server is not reachable at {self.url} ({getattr(e, 'reason', e)}): start it with "
+                            f"`uv run python -m chat --model ...`") from None
+
+    def get(self, path, args=None):
+        with self._open("GET", path, args) as r:
+            return json.loads(r.read())
+
+    def post(self, path, body):
+        with self._open("POST", path, body) as r:
+            return json.loads(r.read())
+
+    def sse(self, path, body):
+        """POST and collect a server-sent event stream: the reply's text, its start and done events."""
+        text, start, done, tools = [], {}, {}, []
+        with self._open("POST", path, body) as r:
+            for line in r:
+                if not line.startswith(b"data: "):
+                    continue
+                ev = json.loads(line[6:])
+                t = ev.get("type")
+                if t == "delta":
+                    text.append(ev["text"])
+                elif t == "start":
+                    start = ev
+                elif t == "done":
+                    done = ev
+                elif t == "tool":
+                    tools.append({k: ev[k] for k in ("name", "result") if k in ev})
+                elif t == "error":
+                    raise ToolError(ev.get("message", "generation failed"))
+        ctx = done.get("context", [])
+        out = {"text": "".join(text), "reason": done.get("reason"), "prompt_tokens": start.get("prompt_tokens"),
+               "tokens": done.get("tokens"), "seed": start.get("seed"), "tok_s": done.get("tok_s"), "context": ctx}
+        if tools:
+            out["calculator"] = tools
+        return out
+
+    def status(self, method, path):
+        """The HTTP status of an argument-less request (None: the server is not reachable)."""
+        try:
+            with self._open("GET" if method == "GET" else "POST", path, {}) as r:
+                return r.status
+        except ToolError as e:
+            s = str(e)
+            if "HTTP " in s:
+                return int(s.split("HTTP ")[1].split(":")[0])
+            return None
+
+
+def call(client, tool, args):
+    """Run one tool: its request and its formatter. Returns the JSON-able result."""
+    a = {k: v for k, v in (args or {}).items() if v is not None}
+    req = tool.build(a) if tool.build else {tool.rename.get(k, k): v for k, v in a.items()}
+    if tool.method == "SSE":
+        return client.sse(tool.path, req)
+    r = client.get(tool.path, req) if tool.method == "GET" else client.post(tool.path, req)
+    return tool.fmt(r, a, client)
+
+
+# ------------------------------------------------------------------ the MCP server
+
+class Server:
+    def __init__(self, client, tools=TOOLS):
+        self.client, self.tools, self.available = client, tools, None
+        self.protocol = PROTOCOLS[0]
+
+    def visible(self):
+        """The tools to list: all but the `requires` ones whose endpoints answer 404 (probed once, when reachable)."""
+        if self.available is None:
+            ok, reachable = set(), True
+            for t in self.tools:
+                if not t.requires:
+                    ok.add(t.name)
+                    continue
+                s = self.client.status(t.method, t.path)
+                if s is None:
+                    reachable = False
+                elif s != 404:
+                    ok.add(t.name)
+            if not reachable:
+                return [t for t in self.tools if t.name in ok]        # probe again on the next tools/list
+            self.available = ok
+        return [t for t in self.tools if t.name in self.available]
+
+    def handle(self, msg):
+        """One JSON-RPC message -> its response (None for a notification)."""
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+            return error(msg.get("id") if isinstance(msg, dict) else None, -32600, "invalid request")
+        mid, method, params = msg.get("id"), msg["method"], msg.get("params") or {}
+        notify = "id" not in msg
+        try:
+            result = self.dispatch(method, params)
+        except RPCError as e:
+            return None if notify else error(mid, e.code, e.message)
+        except Exception as e:                                # noqa: BLE001 - reported to the client
+            return None if notify else error(mid, -32603, f"internal error: {e}")
+        if notify:
+            return None
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+    def dispatch(self, method, params):
+        if method == "initialize":
+            want = params.get("protocolVersion")
+            self.protocol = want if want in PROTOCOLS else PROTOCOLS[0]
+            return {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": NAME, "version": VERSION}, "instructions": INSTRUCTIONS}
+        if method == "ping":
+            return {}
+        if method.startswith("notifications/"):
+            return None
+        if method == "tools/list":
+            return {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.schema()}
+                              for t in self.visible()]}
+        if method == "tools/call":
+            name, args = params.get("name"), params.get("arguments") or {}
+            tool = BY_NAME.get(name)
+            if tool is None or (self.available is not None and name not in self.available):
+                raise RPCError(-32602, f"unknown tool: {name}")
+            if not isinstance(args, dict):
+                raise RPCError(-32602, "arguments must be an object")
+            missing = [k for k in tool.required if args.get(k) is None]
+            if missing:
+                raise RPCError(-32602, f"{name}: missing argument(s) {', '.join(missing)}")
+            try:
+                out = trimmed(rounded(call(self.client, tool, args)))
+                return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}
+            except (ToolError, KeyError, IndexError, ValueError) as e:
+                return {"content": [{"type": "text", "text": json.dumps({"error": str(e).strip(chr(39))})}],
+                        "isError": True}
+        raise RPCError(-32601, f"method not found: {method}")
+
+
+class RPCError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
+def serve_stdio(server, inp=sys.stdin, out=sys.stdout):
+    """Newline-delimited JSON-RPC over stdio until stdin closes (a batch, a JSON array, gets an array back)."""
+    while True:
+        line = inp.readline()
+        if not line:
+            return
+        if not line.strip():
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            resp = error(None, -32700, "parse error")
+        else:
+            if isinstance(msg, list):
+                resp = [r for r in (server.handle(m) for m in msg) if r is not None] or None
+            else:
+                resp = server.handle(msg)
+        if resp is not None:
+            out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            out.flush()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--url", default=DEFAULT_URL, help="the chat server (default: $TERNCHAT_URL or "
+                                                      "http://127.0.0.1:8000)")
+    a = p.parse_args(argv)
+    serve_stdio(Server(Client(a.url)))
+
+
+if __name__ == "__main__":
+    main()
