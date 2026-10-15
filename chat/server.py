@@ -18,12 +18,23 @@
                                  and a `trace` id for the details:
     GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
     GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
+    GET  /api/dicts?model=NAME   the model's sparse dictionaries (chat/dictionaries.py): SAEs on the residual stream
+                                 ("resid.L"), transcoders of the FFNs ("ffn.L"), with their metrics
+    GET  /api/dict/features?model=NAME&site=S&offset=O&limit=N&sort=id|density|max_act   a page of feature summaries
+    GET  /api/dict/feature?model=NAME&site=S&id=F   one feature's dashboard: logits, example contexts (with pieces)
+    GET  /api/inspect/features?trace=ID&site=S&pos=P[&feature=F]   the features active at a position of a trace,
+                                 the number active at every position, and feature F's activation at every position
+    POST /api/graph              {trace, pos, target?} -> the attribution graph of that prediction through the model's
+                                 FFN transcoders (chat/attribution.py)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
-first use and kept open.
+first use and kept open, and so are its dictionaries. The dictionary and graph endpoints import chat.dictionaries and
+chat.attribution when first asked: without them (or without dictionaries for the model) they answer 501 (404) with
+an `error` and a `hint` on how to train dictionaries, and everything else works as before.
 """
 
+import importlib
 import json
 import re
 from collections import OrderedDict
@@ -35,6 +46,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
+
+import numpy as np
 
 from . import evals, inspector
 from .engine import TextStream
@@ -83,6 +96,60 @@ def params_of(d, vocab, defaults=DEFAULTS):
     return p
 
 
+TRAIN_HINT = ("Train sparse dictionaries for the model with `uv run python -m chat.dictionaries train ...` "
+              "(docs/chat.md, Features): SAEs on the residual stream and transcoders of the FFNs, saved in the "
+              "model's directory under dictionaries/.")
+FEATURES_TOP = 20          # the most active features listed at a position
+LOGITS_TOP = 5             # a feature's top logits in a list
+
+
+class ApiError(Exception):
+    """An error the API answers with this HTTP status: {"error": message, "hint": hint (if any)}."""
+
+    def __init__(self, status, message, hint=None):
+        super().__init__(message)
+        self.status, self.hint = status, hint
+
+
+def optional_module(name):
+    """chat.<name>, imported on first use; ApiError 501 when the module is not there."""
+    try:
+        return importlib.import_module(f"chat.{name}")
+    except ModuleNotFoundError as e:
+        if e.name != f"chat.{name}":
+            raise
+        raise ApiError(501, f"this server has no chat/{name}.py: sparse dictionaries are not available",
+                       TRAIN_HINT) from None
+
+
+SIGNED_ARCHS = ("trit", "trit2")    # sae/'s ternary-code SAEs: activations in {-1, 0, +1} (or +-2) times a scale
+
+
+def site_kind(site):
+    """"sae" for a "resid.L" dictionary, "transcoder" for an "ffn.L" one."""
+    return "sae" if site.startswith("resid.") else "transcoder"
+
+
+def dict_arch(d):
+    """(architecture, signed) of a dictionary from its meta: `arch` (or a `kind` other than sae / transcoder: topk,
+    batchtopk, matryoshka, binary, trit, trit2) and `signed` (default: the ternary codes are)."""
+    m = d.meta or {}
+    arch = m.get("arch") or (m.get("kind") if m.get("kind") not in (None, "sae", "transcoder") else None)
+    return arch, bool(m.get("signed", arch in SIGNED_ARCHS))
+
+
+OPTIONAL = ("explanation", "scores", "pos", "neg")   # per feature, when the meta has them (sae/ reports, autointerp)
+
+
+def feature_summary(f):
+    """A feature's meta without its examples: id, density, mean and max activation, its top LOGITS_TOP logits, and
+    (when present) its explanation (a string, or one per polarity {"+": .., "-": ..}), scores and polarity counts."""
+    out = {"id": int(f["id"]), "density": f.get("density"), "mean_act": f.get("mean_act"), "max_act": f.get("max_act"),
+           "top_logits": [[int(t), float(v)] for t, v in (f.get("top_logits") or [])[:LOGITS_TOP]],
+           "bottom_logits": [[int(t), float(v)] for t, v in (f.get("bottom_logits") or [])[:LOGITS_TOP]]}
+    return {**out, **{k: f[k] for k in OPTIONAL if f.get(k) is not None}}
+
+
 class Chat:
     """Backends and a tokenizer: requests -> events. `backend` is the default model; `models` maps the names of
     others the client can choose to functions that open them (called once, on first use). `bench_files`: modelbench
@@ -94,7 +161,10 @@ class Chat:
         self.openers = {self.default: lambda: backend, **(models or {})}
         self.backends = {}
         self.lock, self.open_lock = threading.Lock(), threading.Lock()
-        self.traces, self.trace_lock = OrderedDict(), threading.Lock()   # the latest inspections (TRACES of them)
+        # the latest inspections (TRACES of them): id -> {"model": name, "trace": Trace, "acts": {site: (T, F)}}
+        self.traces, self.trace_lock = OrderedDict(), threading.Lock()
+        self.dicts, self.dict_lock = {}, threading.Lock()                 # model name -> {site: Dictionary}
+        self.feature_index = {}                                           # id(Dictionary) -> {feature id: meta}
         self.backend = self.get(self.default)
 
     def get(self, name=None):
@@ -137,16 +207,151 @@ class Chat:
         tr = inspector.trace(backend, ids)
         tid = secrets.token_hex(6)
         with self.trace_lock:
-            self.traces[tid] = tr
+            self.traces[tid] = {"model": name, "trace": tr, "acts": {}}
             while len(self.traces) > self.TRACES:
                 self.traces.popitem(last=False)
         return {"trace": tid, "model": name, "truncated": len(ids) - len(tr.ids), **tr.summary(self.tok.pieces)}
 
     def trace(self, tid):
+        return self.traced(tid)["trace"]
+
+    def traced(self, tid):
+        """An inspection's record: {"model": the model's name, "trace": the Trace, "acts": dictionaries' activations}."""
         with self.trace_lock:
             if tid not in self.traces:
                 raise KeyError("this inspection is gone (the server keeps the latest few): run it again")
             return self.traces[tid]
+
+    # ---------------------------------------------------------------- sparse dictionaries and attribution graphs
+
+    def dictionaries(self, name=None):
+        """{site: Dictionary} of a model (chat/dictionaries.py), loaded once; ApiError 404 when it has none."""
+        name = name or self.default
+        backend = self.get(name)
+        with self.dict_lock:
+            if name not in self.dicts:
+                D = optional_module("dictionaries")
+                path = backend.info.get("path")
+                found = D.find(path) if path else {}
+                self.dicts[name] = {site: D.Dictionary.load(p) for site, p in sorted(found.items())}
+            ds = self.dicts[name]
+        if not ds:
+            raise ApiError(404, "no dictionaries for this model", TRAIN_HINT)
+        return ds
+
+    def dictionary(self, name, site):
+        ds = self.dictionaries(name)
+        if site not in ds:
+            raise ApiError(404, f"no dictionary {site!r} for this model (it has {', '.join(ds)})")
+        return ds[site]
+
+    def features_of(self, d):
+        """{id: feature meta} of a dictionary (indexed once; dictionaries are kept for good, so id(d) is theirs)."""
+        fs = self.feature_index.get(id(d))
+        if fs is None:
+            fs = self.feature_index[id(d)] = {int(f["id"]): f for f in (d.meta or {}).get("features", [])}
+        return fs
+
+    def pieces(self, ids):
+        ids = sorted({int(i) for i in ids})
+        return dict(zip(map(str, ids), self.tok.pieces(ids)))
+
+    @staticmethod
+    def head(site, d):
+        """What every dictionary answer starts with: site, kind (sae / transcoder), arch, signed, layer, F."""
+        arch, signed = dict_arch(d)
+        return {"site": site, "kind": site_kind(site), "arch": arch, "signed": signed, "layer": int(d.layer),
+                "F": int(d.F)}
+
+    def dicts_info(self, name=None):
+        sites = []
+        for site, d in self.dictionaries(name).items():
+            m = d.meta or {}
+            sites.append({**self.head(site, d), "k": int(d.k), "d_in": int(d.d_in), "d_out": int(d.d_out),
+                          "tokens_trained": m.get("tokens_trained"), "metrics": m.get("metrics", {})})
+        sites.sort(key=lambda s: (s["layer"], s["kind"] != "sae", s["site"]))
+        return {"model": name or self.default, "sites": sites}
+
+    def dict_features(self, name, site, offset=0, limit=50, sort="id"):
+        """A page of a dictionary's features (sorted by id, or by density or max activation, largest first)."""
+        d = self.dictionary(name, site)
+        if sort not in ("id", "density", "max_act"):
+            raise ValueError(f"sort by id, density or max_act, not {sort!r}")
+        fs = sorted(self.features_of(d).values(),
+                    key=(lambda f: f["id"]) if sort == "id" else (lambda f: -(f.get(sort) or 0.0)))
+        offset, limit = max(0, int(offset)), max(1, min(int(limit), 500))
+        page = [feature_summary(f) for f in fs[offset:offset + limit]]
+        return {**self.head(site, d), "total": len(fs), "offset": offset,
+                "limit": limit, "sort": sort, "features": page,
+                "pieces": self.pieces(t for f in page for t, _ in f["top_logits"] + f["bottom_logits"])}
+
+    def dict_feature(self, name, site, fid):
+        """One feature's dashboard: its meta (logits, examples) and the pieces of every token it mentions."""
+        d = self.dictionary(name, site)
+        fid = int(fid)
+        if not 0 <= fid < int(d.F):
+            raise IndexError(f"feature {fid} of {d.F}")
+        f = self.features_of(d).get(fid)
+        if f is None:
+            raise ApiError(404, f"feature {fid} has no dashboard in the dictionary's metadata")
+        ids = [t for key in ("top_logits", "bottom_logits") for t, _ in f.get(key) or []]
+        ids += [t for ex in f.get("examples") or [] for t in ex.get("ids", [])]
+        return {**self.head(site, d), **f, "pieces": self.pieces(ids)}
+
+    def acts(self, rec, site):
+        """A dictionary's (T, F) activations on an inspection's trace, cached with it. Its input: the residual stream
+        after layer l for "resid.l"; for "ffn.l" the FFN's input, the residual stream after layer l's attention."""
+        if site not in rec["acts"]:
+            d, tr = self.dictionary(rec["model"], site), rec["trace"]
+            if not 0 <= int(d.layer) < tr.n_layers:
+                raise ValueError(f"the dictionary {site} is for layer {d.layer}; the model has {tr.n_layers}")
+            x = tr.x[int(d.layer) + 1] if site_kind(site) == "sae" else tr.mid[int(d.layer)]
+            rec["acts"][site] = np.asarray(d.encode(np.asarray(x, dtype=np.float32)), dtype=np.float32)
+        return rec["acts"][site]
+
+    def trace_features(self, tid, site, pos, feature=None, top=FEATURES_TOP):
+        """The features active at a position of an inspection (the `top` largest |activation|, with their summaries:
+        a signed dictionary's activations can be negative), the number active (nonzero) at each position, and
+        `feature`'s activation at each position."""
+        rec = self.traced(tid)
+        a = self.acts(rec, site)
+        d, T, pos = self.dictionary(rec["model"], site), a.shape[0], int(pos)
+        if not 0 <= pos < T:
+            raise IndexError(f"position {pos} of {T}")
+        fs, row = self.features_of(d), a[pos]
+        top = [int(i) for i in np.argsort(-np.abs(row), kind="stable")[:max(1, min(int(top), 100))] if row[i] != 0]
+        feats = [{**feature_summary(fs.get(i, {"id": i})), "act": float(row[i])} for i in top]
+        out = {"trace": tid, **self.head(site, d), "pos": pos, "features": feats,
+               "active": (a != 0).sum(-1).astype(int).tolist(),
+               "pieces": self.pieces(t for f in feats for t, _ in f["top_logits"] + f["bottom_logits"])}
+        if feature not in (None, ""):
+            fid = int(feature)
+            if not 0 <= fid < a.shape[1]:
+                raise IndexError(f"feature {fid} of {a.shape[1]}")
+            out["feature"] = {"id": fid, "acts": a[:, fid].tolist(), "max_act": (fs.get(fid) or {}).get("max_act")}
+        return out
+
+    def graph(self, req):
+        """The attribution graph (chat/attribution.py) of an inspection's prediction at `pos` (of `target`, default
+        the model's top token) through the model's FFN transcoders, with the pieces of its tokens."""
+        tid = str(req.get("trace", ""))
+        rec = self.traced(tid)
+        ds = self.dictionaries(rec["model"])
+        transcoders = {int(d.layer): d for site, d in ds.items() if site_kind(site) == "transcoder"}
+        if not transcoders:
+            raise ApiError(400, "this model has no FFN transcoders (ffn.L dictionaries) for an attribution graph, only "
+                                + ", ".join(ds), TRAIN_HINT)
+        A = optional_module("attribution")
+        ids = list(rec["trace"].ids)
+        pos = int(req.get("pos", -1))
+        if not -len(ids) <= pos < len(ids):
+            raise IndexError(f"position {pos} of {len(ids)}")
+        target = req.get("target")
+        kw = {k: req[k] for k in ("node_threshold", "edge_threshold", "max_nodes") if req.get(k) is not None}
+        g = A.graph(self.get(rec["model"]), ids, transcoders, pos=pos % len(ids),
+                    target=None if target in (None, "") else int(target), pieces=self.tok.pieces, **kw)
+        shown = ids + ([int(g["target"]["id"])] if g.get("target") else [])
+        return {"trace": tid, **g, "pieces": self.pieces(shown)}
 
     def events(self, req):
         backend = self.get(req.get("model"))
@@ -292,9 +497,12 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001 - an unknown model, or one that failed to open
                     traceback.print_exc()
                     self._json({"error": str(e)}, 400)
-            elif path in ("/api/arch", "/api/weights", "/api/inspect/attn", "/api/inspect/pos"):
+            elif path in ("/api/arch", "/api/weights", "/api/inspect/attn", "/api/inspect/pos", "/api/inspect/features",
+                          "/api/dicts", "/api/dict/features", "/api/dict/feature"):
                 try:
-                    self._json(self._inspect_get(path, {k: unquote(v) for k, v in q.items()}))
+                    self._json(self._inspect_get(path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
+                except ApiError as e:
+                    self._api_error(e)
                 except (KeyError, IndexError, ValueError) as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
                 except Exception as e:                       # noqa: BLE001
@@ -328,6 +536,13 @@ def make_handler(chat: Chat):
                         self._json(chat.inspect(body))
                     except ValueError as e:
                         self._json({"error": str(e)}, 400)
+                elif path == "/api/graph":
+                    try:
+                        self._json(chat.graph(body))
+                    except ApiError as e:
+                        self._api_error(e)
+                    except (KeyError, IndexError, ValueError) as e:
+                        self._json({"error": str(e).strip("'\"")}, 400)
                 elif path == "/api/tokenize":
                     ids = chat.tok.encode(body.get("text", ""))
                     self._json({"ids": ids, "pieces": chat.tok.pieces(ids)})
@@ -341,7 +556,21 @@ def make_handler(chat: Chat):
                 traceback.print_exc()
                 self._json({"error": str(e)}, 500)
 
+        def _api_error(self, e):
+            self._json({"error": str(e), **({"hint": e.hint} if e.hint else {})}, e.status)
+
         def _inspect_get(self, path, q):
+            model = q.get("model") or None
+            if path == "/api/dicts":
+                return chat.dicts_info(model)
+            if path == "/api/dict/features":
+                return chat.dict_features(model, q.get("site", ""), q.get("offset", 0), q.get("limit", 50),
+                                          q.get("sort") or "id")
+            if path == "/api/dict/feature":
+                return chat.dict_feature(model, q.get("site", ""), q["id"])
+            if path == "/api/inspect/features":
+                return chat.trace_features(q.get("trace", ""), q.get("site", ""), q.get("pos", 0), q.get("feature"),
+                                           q.get("top", FEATURES_TOP))
             if path == "/api/arch":
                 return inspector.architecture(chat.get(q.get("model") or None))
             if path == "/api/weights":

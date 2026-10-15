@@ -52,7 +52,29 @@ on dialogue first ([below](#fine-tuning-for-chat)).
   - one layer's attention: every head's query x key probabilities, and what the selected position attends to (per
     head or their mean) over the text;
   - one position: the model's top predictions, the logit lens' top tokens after every layer, and the residual stream
-    and the FFN's hidden units (the MLP's `SiLU(gate) * up`, the hybrid's triadic codes) as rows per layer.
+    and the FFN's hidden units (the MLP's `SiLU(gate) * up`, the hybrid's triadic codes) as rows per layer;
+  - **active features** at that position, for the dictionary chosen (below): the most active, each with its
+    activation (as a share of its largest in training), its polarity when the dictionary's codes are signed, its top
+    logit tokens and its explanation, and how many features are active at every position. Clicking one shades its
+    activation over the tokens (blue +, red −) and opens its dashboard;
+  - an **attribution graph** (**Trace this prediction**, for the top prediction or another of the top five): how the
+    prediction flows from the token embeddings through the FFN transcoders' features (and their errors) to the logit,
+    drawn with positions across and layers up; a node's size is its influence, an edge's width its attribution (blue
+    excites, red inhibits); hovering shows a node's label and connections, clicking a feature opens its dashboard. Its
+    replacement score (the influence through features rather than errors) and completeness are shown above it.
+- **Features**: the model's sparse dictionaries, one at a time: its metrics (FVU, L0, dead fraction, the loss
+  increase with it spliced in, tokens trained), its features in pages (by id, density or largest activation; or open
+  one by id), and a feature's dashboard (as SAEDashboard / Neuronpedia): density, largest and mean activation, the
+  + / − split of a signed feature, its explanation (per polarity) and interpretability scores when the dictionary's
+  metadata has them, the logits its output direction promotes and suppresses, and its top activating contexts with
+  each token shaded by the activation.
+
+Sparse dictionaries (`chat/dictionaries.py`) live in the model's directory under `dictionaries/`: `resid.L` an SAE on
+the residual stream after layer L, `ffn.L` a transcoder of layer L's FFN (`<site>.npz` and its metadata `<site>.json`
+with a dashboard per feature). Train them with `uv run python -m chat.dictionaries train ...`. The attribution graphs
+(`chat/attribution.py`) need the `ffn.*` transcoders. Without dictionaries the inspector says how to train them and
+works as before. A dictionary's activations on a trace are its encoder on the trace's own vectors: the residual stream
+after layer L (`resid.L`) or the FFN's input, the residual stream after layer L's attention (`ffn.L`).
 
 The activations come from the numpy reference of the model (`tern/intref.py` for the integer transformer,
 `tern/intref_hybrid.py`'s training forward for the integer hybrid), which the tern programs match bit for bit, so
@@ -499,6 +521,29 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
 `GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+
+Features and graphs (each dictionary answer carries `site`, `kind` (`sae` / `transcoder`), `arch` (the SAE's kind
+when its metadata names one: `topk`, `batchtopk`, `matryoshka`, `binary`, `trit`, ...), `signed`, `layer`, `F`; a
+feature summary is `id`, `density`, `mean_act`, `max_act`, five `top_logits` / `bottom_logits` `[token, value]` and,
+when the metadata has them, `explanation` (a string, or `{"+": .., "-": ..}`), `scores`, `pos` / `neg` counts;
+every answer that mentions tokens has their `pieces`):
+
+- `GET /api/dicts?model=NAME` -> `{"sites": [{site, kind, arch, signed, layer, F, k, d_in, d_out, tokens_trained,
+  metrics: {fvu, l0, dead_frac, delta_nll}}]}`;
+- `GET /api/dict/features?model=NAME&site=S&offset=0&limit=50&sort=id|density|max_act` -> a page of summaries
+  (`features`, `total`);
+- `GET /api/dict/feature?model=NAME&site=S&id=F` -> the feature's whole metadata (with `examples`: `ids`, `acts`,
+  `max_pos`);
+- `GET /api/inspect/features?trace=ID&site=S&pos=P[&feature=F]` -> the (up to 20) features of largest |activation|
+  at the position (summaries with `act`), `active` (the number of nonzero features per position) and, with
+  `feature`, `feature: {id, acts (per position), max_act}`;
+- `POST /api/graph {"trace", "pos", "target"?}` (and optionally `node_threshold`, `edge_threshold`, `max_nodes`) ->
+  `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
+  embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
+  (`source`, `target`, `weight`), `replacement_score`, `completeness`.
+
+A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
+`chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the
