@@ -501,7 +501,7 @@ class Explainer:
             g["bundle"] = i
             g["ablate"] = [x["unit"] for j, h in enumerate(groups) if j != i for x in h["units"]]
         return {"model": self.model_name(model), "unit": unit_spec(u, s), "pole": pole_str(s), "context": primary,
-                "contexts": len(ctxs), "top_units": n, "coverage": float(flat[sel].sum() / total_abs) if total_abs else None,
+                "contexts": len(ctxs), "top_units": n, "coverage": min(1.0, float(flat[sel].sum() / total_abs)) if total_abs else None,
                 "bundles": groups,
                 "note": "edges: direct effects of earlier FFN units on the unit's pole-signed activation (attention and "
                         "norms frozen, the unit's gate frozen), summed over positions of the primary context; "
