@@ -106,3 +106,64 @@ def test_ffn_splice_interpreter(toy, tmp_path):
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_ffn_splice_compiled(toy, tmp_path, exe, device):  # noqa: F811
     ffn_splice_checks([str(exe)], toy, tmp_path, device)
+
+
+# ---------------------------------------------------------------- the transcoders (MLX on the CPU: small shapes)
+
+@pytest.fixture
+def mlx_cpu():
+    import mlx.core as mx
+    mx.set_default_device(mx.cpu)
+
+
+def test_sparse_transcoder_recovers_planted_bilinear_map(mlx_cpu, tmp_path):
+    """Ternary codes (top 2 of 24 per side) of a planted sparse bilinear map: the sparse transcoder (pre_norm, gains)
+    reaches FVU < 0.01 on held-out rows; its codes are exactly k entries of +-1 per side; save / load keeps it."""
+    from sae import synth
+    from sae import transcoder as TC
+    tr, _ = synth.planted_bilinear(40000, 48, 24, 2, code="trit", seed=0)
+    p, cfg, hist = TC.train(tr, 48, "sparse", 24, 2, steps=5000, batch=256, lr=3e-3, quiet=True, seed=3,
+                            dead_tokens=20000, code="trit")
+    ev, _ = synth.planted_bilinear(4000, 48, 24, 2, code="trit", seed=0)
+    met = TC.evaluate(p, cfg, ev)
+    assert met["fvu"] < 0.01 and met["x"]["dead"] == 0 and met["y"]["dead"] == 0, met
+    ix, vx, iy, vy = TC.codes(p, cfg, ev.h[:500])
+    assert ix.shape == (500, 2) and set(np.unique(np.abs(vx))) == {1.0} and set(np.unique(np.abs(vy))) == {1.0}
+    assert (ix[:, 0] != ix[:, 1]).all()
+    TC.save(tmp_path / "t.npz", p, cfg, dict(layer=3))
+    q, c2, meta = TC.load(tmp_path / "t.npz")
+    assert c2 == cfg and meta["layer"] == 3
+    np.testing.assert_array_equal(TC.predict(p, cfg, ev.h[:64]), TC.predict(q, c2, ev.h[:64]))
+
+
+@pytest.mark.parametrize("kind,kw", [("sparse", dict(n=32, k=4, r=8, code="binary")), ("mlp", dict(n=64, k=4)),
+                                     ("mlp", dict(n=64, k=4, skip=True)), ("dense", dict(n=6, k=0))])
+def test_transcoder_kinds_train(mlx_cpu, kind, kw):
+    """Every kind trains on a small FFN-like map (the planted binary one) and its parameter count is the formula's."""
+    from sae import synth
+    from sae import transcoder as TC
+    tr, _ = synth.planted_bilinear(8000, 16, 12, 2, seed=1)
+    kw = dict(kw)
+    n, k = kw.pop("n"), kw.pop("k")
+    p, cfg, hist = TC.train(tr, 16, kind, n, k, steps=400, batch=128, lr=3e-3, quiet=True, log_every=100,
+                            dead_tokens=4000, **kw)
+    assert hist[-1]["fvu"] < 0.9 * hist[0]["fvu"], hist
+    assert sum(int(np.prod(v.shape)) for kk, v in p.items() if kk not in TC.BUFFERS) == cfg.params()
+
+
+def test_dense_transcoder_from_checkpoint_is_the_ffn(toy, tmp_path, mlx_cpu):  # noqa: F811
+    """The dense transcoder built from the checkpoint's own W_xy and cube (real values, unquantized codes) reproduces
+    the dumped FFN output (FVU < 1e-3), and spliced back (mid + its output) nearly keeps the model's loss."""
+    from sae import transcoder as TC
+    acts(INTERP, toy, tmp_path / "f", "cpu", site="ffn_out", fmt="int32", layer=1, tokens=100)
+    dm = A.Dump(tmp_path / "f")
+    ev = TC.load_pairs(dm, 0, dtype=np.float32)
+    ni = float(np.sqrt(dm.D / np.mean((ev.h.astype(np.float64) ** 2).sum(1))))
+    no = float(np.sqrt(dm.D / np.mean((ev.y.astype(np.float64) ** 2).sum(1))))
+    cfg = TC.Config(kind="dense", d=dm.D, n=6, norm_in=ni, norm_out=no)
+    p = TC.init_from_ckpt(toy / "tern", 1, dm.D, ni, no)
+    assert TC.evaluate(p, cfg, ev)["fvu"] < 1e-3
+    res = TC.splice_eval([(p, cfg, 1)], tmp_path / "f", "interp", windows=5, work=tmp_path / "w", device="cpu")
+    want = ref_loss(toy, 5) / 65536 / 100
+    assert abs(res["clean"] - want) < 1e-9 and abs(res["delta"]) < 0.01, res
+    assert res["mean_ablation"] != res["clean"]

@@ -86,3 +86,23 @@ def planted_polarity(n=24000, d=48, n_src=12, n_coh=30, n_unrel=30, doc_len=200,
     p = {"W_dec": D.astype(np.float32), "W_enc": D.T.astype(np.float32).copy()}
     truth = np.r_[np.ones(n_coh, bool), np.zeros(n_unrel, bool)]
     return es, codes, p, cfg, truth
+
+
+def planted_bilinear(n_rows, d, n, k, code="binary", noise=0.01, seed=0):
+    """Rows (h, y) of a planted sparse bilinear map, the form of a sparse triadic FFN (sae/transcoder.py kind sparse,
+    r = 0): per row two codes x, y with k of n entries each ({0, 1}, or for code="trit" random signs), the input h =
+    x A + y B + noise (A, B: n unit atoms each, so a linear encoder can read the codes back) and the target
+    y_out = sum over the k^2 active pairs of x_a y_b C[a, b] (C (n, n, d) Gaussian / k). Returns (transcoder.Pairs,
+    truth dict A, B, C, ix, iy)."""
+    from .transcoder import Pairs
+    rng = np.random.default_rng(seed + 1000)
+    A, B = dictionary(n, d, rng), dictionary(n, d, rng)
+    C = rng.normal(size=(n, n, d)) / k
+    ix = np.argsort(rng.random((n_rows, n)), axis=1)[:, :k]
+    iy = np.argsort(rng.random((n_rows, n)), axis=1)[:, :k]
+    vx = rng.choice([-1.0, 1.0], ix.shape) if code == "trit" else np.ones(ix.shape)
+    vy = rng.choice([-1.0, 1.0], iy.shape) if code == "trit" else np.ones(iy.shape)
+    h = (vx[..., None] * A[ix]).sum(1) + (vy[..., None] * B[iy]).sum(1) + noise * rng.normal(size=(n_rows, d))
+    y = (C[ix[:, :, None], iy[:, None, :]] * (vx[:, :, None] * vy[:, None, :])[..., None]).sum(axis=(1, 2))
+    y = y + noise * rng.normal(size=y.shape)
+    return Pairs(h.astype(np.float32), y.astype(np.float32)), dict(A=A, B=B, C=C, ix=ix, iy=iy)
