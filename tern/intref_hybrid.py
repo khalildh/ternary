@@ -191,9 +191,10 @@ class Cfg:
       probabilities over 1024 keys: a uniform row is p = 32 +- 1/2 per key; that rounding moves O by about
       2^-16 sqrt(T / 12) |v| (~0.5% of a uniform row's |O|), the size of the int8 quantization of O that follows."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
+        self.DI = DI            # image features per row (cfg.npy's 10th entry; 0: no images): the projector "proj"
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
@@ -201,13 +202,15 @@ class Cfg:
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(D)) >> 14) * E_MAX < 1 << 63
+        assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
 
     @staticmethod
     def load(d):
         return Cfg(*[int(x) for x in np.load(os.path.join(d, "cfg.npy"))])
 
     def vec(self):
-        v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T] + ([self.CQ] if self.CQ != 127 else [])
+        v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
+        v += [self.CQ, self.DI] if self.DI else [self.CQ] if self.CQ != 127 else []
         return np.array(v, dtype=I64)
 
 
@@ -217,6 +220,8 @@ def mat_names(cfg):
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
+    if cfg.DI:
+        out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
     return out
 
 
@@ -230,6 +235,8 @@ def rule_index(cfg, name):
         return 0
     if name == "gf":
         return 1 + 6 * cfg.NL
+    if name == "proj":
+        return 2 + 6 * cfg.NL
     l, kind = name.split(".")
     return 1 + 6 * int(l) + {"ga": 0, "qkv": 1, "o": 2, "gm": 3, "xy": 4, "C": 5}[kind]
 
@@ -244,7 +251,7 @@ def quantize_rows(w):
     return P, e
 
 
-def from_float(cfg, flat):
+def from_float(cfg, flat, seed=0):
     """Integer parameters from the float trainer's flat float32 parameters (examples/hybrid_model.tern layout,
     MLX's initialization or any checkpoint): {name: P (int16 values), name.e: scales, gains Q16}."""
     flat = np.asarray(flat, dtype=np.float32).astype(np.float64)
@@ -268,7 +275,38 @@ def from_float(cfg, flat):
         par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
     par["gf"] = np.round(take(D) * 65536).astype(I64)
     assert o == len(flat)
+    if cfg.DI:
+        par["proj"], par["proj.e"] = init_proj(cfg, par["E"], par["E.e"], seed)
     return par
+
+
+# ------------------------------------------------------------------ images (docs/vlm.md)
+
+PROJ_STREAM = 2         # the projector's initialization draws: seed + 2 2^32, ctr 0
+
+
+def init_proj(cfg, PE, eE, seed):
+    """The image projector's initialization (integers): an int16 master uniform on +-32512 and one row scale e for all
+    rows, so that its output on features of RMS 1 has about the RMS of the embedding rows (real E8 e / 2^32):
+    rms = isqrt(sum (E8 e)^2 // (V D)) (Q32), e = max(1, rms 1774 // (127 isqrt(DI 2^20))) (1774 / 1024 ~ sqrt 3, the
+    int8 copy's uniform RMS 127 / sqrt 3); P = ((r >> 16) 65025 >> 16) - 32512 of r = lowbias32 draws."""
+    E8 = w8(PE)
+    S = sum(int(e) ** 2 * int(s) for e, s in zip(eE, (E8 * E8).sum(axis=1)))
+    rms = math.isqrt(S // (cfg.V * cfg.D))
+    e = max(1, rms * 1774 // (127 * math.isqrt(cfg.DI << 20)))
+    r = B.rnd32(np.arange(cfg.D * cfg.DI), B.prng_key(seed + (PROJ_STREAM << 32), 0))
+    P = (((r >> 16) * 65025) >> 16) - QMAX16
+    return P.reshape(cfg.D, cfg.DI), np.full(cfg.D, e, I64)
+
+
+def image_rows(rows, f8, fa):
+    """A batch's image inputs from its tokens' feature rows (rows[j] >= 0: the token's embedding input gets the
+    projection of feature row rows[j]; -1: none) and the feature store (f8 (R, DI) int8 rows, fa (R) Q24 units):
+    (F8 (N, DI), FA (N)), zero where rows < 0."""
+    rows = np.asarray(rows, I64).reshape(-1)
+    has = rows >= 0
+    r = np.where(has, rows, 0)
+    return (np.where(has[:, None], np.asarray(f8, I64)[r], 0), np.where(has, np.asarray(fa, I64)[r], 0))
 
 
 def to_float(cfg, par):
@@ -542,8 +580,13 @@ def masked_loss(logits, tgt):
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
-    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm"):
+    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False):
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
+        # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
+        # tensors; the gains' gradients are still computed, as the trainer's norm backward does): only the image
+        # projector trains (docs/vlm.md stage 1); the clipping norm is the projector's
+        assert not freeze or cfg.DI, "freeze: only the projector trains, so the model needs one (cfg DI > 0)"
+        self.freeze = freeze
         self.table = rope_table(cfg.T, cfg.DH)
         self.st = {}
         for n, rows, cols in mat_names(cfg):
@@ -566,6 +609,9 @@ class Trainer:
     def g(self, n):
         return self.st[n].P.reshape(-1)
 
+    def trains(self, n):
+        return not self.freeze or n == "proj"
+
     def params(self):
         out = {}
         for n, _, _ in mat_names(self.cfg):
@@ -575,10 +621,16 @@ class Trainer:
         return out
 
     # -------------------------------------------------------------- forward with the tape
-    def forward(self, tok, tgt):
+    def forward(self, tok, tgt, img=None):
+        """img = (F8 (N, DI) int8 values, FA (N) Q24 units) of a model with images (image_rows; None: no image rows):
+        x0 = satc(embed(tok) + lin(F8, FA, proj) -> Q16), the projected features added to the embedding of the
+        rows' placeholder token (zero where FA = 0)."""
         cfg = self.cfg
         D, F = cfg.D, cfg.F
         x = embed(self.W8("E"), self.e("E"), tok)
+        if cfg.DI:
+            F8, FA = img if img is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
+            x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
         tape = []
         for l in range(cfg.NL):
             L = {"x": x}
@@ -605,7 +657,7 @@ class Trainer:
         fq, fa, _ = RT.inorm(x, self.g("gf"))
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
         lv, dl = masked_loss(logits, tgt)
-        return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl)
+        return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl, img=img)
 
     # -------------------------------------------------------------- backward: the rule's gradients
     def backward(self, f, tok, t):
@@ -615,8 +667,10 @@ class Trainer:
         ctr = lambda j, w: CTR_STRIDE * t + 2 * j + w  # noqa: E731
         G = {}
         jh = 4 * cfg.NL
+        tr = not self.freeze           # (frozen: no matrix gradients but the projector's)
         dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
-        G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
+        if tr:
+            G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
         dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh)
         G["gf"] = satc(dg)
         S = sqd(D)
@@ -625,27 +679,35 @@ class Trainer:
             j = 4 * l
             # FFN: x' = xm + sqrt(D) xy C
             dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
-            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
+            if tr:
+                G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
             dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg)
             dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
-            G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            if tr:
+                G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
             dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm)
             G[f"{l}.gm"] = satc(dg)
             dx = satc(dx + dxb)
             # attention: xm = x + O Wo^T
             dO = lin_dx(dx, self.e(f"{l}.o"), self.W8(f"{l}.o"), se, ctr(j + 1, 0))
-            G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
+            if tr:
+                G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
             dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
             dq, dk = rope_bwd(dq, cfg, self.table), rope_bwd(dk, cfg, self.table)
             dqkv = np.concatenate([dq, dk, dv], axis=-1)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
-            G[f"{l}.qkv"] = lin_dw(dqkv, L["ha"], L["hq"], 24, se, ctr(j, 1))
+            if tr:
+                G[f"{l}.qkv"] = lin_dw(dqkv, L["ha"], L["hq"], 24, se, ctr(j, 1))
             dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha)
             G[f"{l}.ga"] = satc(dg)
             dx = satc(dx + dxb)
-        dEin = np.zeros((cfg.V, D), I64)
-        np.add.at(dEin, tok, dx)
-        G["E"] = satc(G["E"] + rshr(dEin, 4))
+        if tr:
+            dEin = np.zeros((cfg.V, D), I64)
+            np.add.at(dEin, tok, dx)
+            G["E"] = satc(G["E"] + rshr(dEin, 4))
+        if cfg.DI:      # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (zero where FA = 0)
+            F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
+            G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
         return G
 
     # -------------------------------------------------------------- the rule
@@ -654,9 +716,11 @@ class Trainer:
         (sum G^2) >> 24 plus over the gains of (sum G^2) >> 32 (Q8 units), exact."""
         S2 = 0
         for n, _, _ in mat_names(self.cfg):
-            S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GW - 2 * CLIP_F)
+            if self.trains(n):
+                S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GW - 2 * CLIP_F)
         for n in gain_names(self.cfg):
-            S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GG - 2 * CLIP_F)
+            if self.trains(n):
+                S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GG - 2 * CLIP_F)
         nt = self.cfg.N << CLIP_F
         if S2 <= nt * nt:
             return 1 << 16, S2
@@ -669,32 +733,37 @@ class Trainer:
         gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
         clips = 0
         for n, _, _ in mat_names(self.cfg):
+            if not self.trains(n):
+                continue
             st = self.st[n]
             clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
         for n in gain_names(self.cfg):
+            if not self.trains(n):
+                continue
             st = self.st[n]
             clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd, lag=False, gmul=gmul)
         return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
 
-    def step(self, tok, tgt):
+    def step(self, tok, tgt, img=None):
         self.t += 1
         t = self.t
         B.sat_count()
         SAT["fwd"] = 0
         SAT_G["n"] = 0
-        f = self.forward(tok, tgt)
+        f = self.forward(tok, tgt, img)
         G = self.backward(f, tok, t)
         info = self.update(G, t)
         info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
         self.last = dict(f=f, G=G)
         return info
 
-    def evaluate(self, valid, eval_tokens, mask=None):
+    def evaluate(self, valid, eval_tokens, mask=None, rows=None, feats=None):
         """train_memory.py's val: the first eval_tokens of valid as batches of B consecutive windows; the sum
         of per-token losses (Q16) and the token count (with a mask, mask[j] per token j: only the targets j with
-        mask[j] != 0, and their count)."""
+        mask[j] != 0, and their count). Images: rows (per token of valid, its feature row or -1) and feats = (f8, fa)
+        the feature store (image_rows)."""
         cfg = self.cfg
         nb = max(1, eval_tokens // cfg.N)
         tot = n = 0
@@ -704,7 +773,10 @@ class Trainer:
             tgt = w[:, 1:]
             if mask is not None:
                 tgt = masked_targets(tgt, np.stack([np.asarray(mask[s + 1:s + cfg.T + 1]) for s in st]))
-            f = self.forward(w[:, :-1].reshape(-1), tgt.reshape(-1))
+            img = None
+            if rows is not None:
+                img = image_rows(np.concatenate([np.asarray(rows[s:s + cfg.T]) for s in st]), *feats)
+            f = self.forward(w[:, :-1].reshape(-1), tgt.reshape(-1), img)
             tot += int(f["loss"].sum())
             n += int((tgt >= 0).sum())
         return tot, n
