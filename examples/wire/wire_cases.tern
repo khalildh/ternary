@@ -1,0 +1,123 @@
+# Circuits used to evaluate the decompiler (decompile_eval.tern, test_decompile.tern):
+# each with its outputs, its declared input domain and the plain tern it was built from.
+import wire
+from wire import Circuit, w_new, w_input, w_const
+from decompile import InSpec, dc_in, dc_in_vals
+
+type Case = { name: str, c: Circuit, outs: list[int], ins: list[InSpec] }
+
+# result = (a > 4) ? 10 : 12
+fn case_select() -> Case {
+    let c = w_new()
+    let a = w_input(c)
+    let r = wire.w_select(c, wire.w_gt(c, a, w_const(c, 4)), w_const(c, 10), w_const(c, 12))
+    return Case { name: "select", c: c, outs: [r], ins: [dc_in("a", -20, 20)] }
+}
+
+# every comparison, min, max, abs and a product of two inputs
+fn case_compare() -> Case {
+    let c = w_new()
+    let x = w_input(c)
+    let y = w_input(c)
+    let outs = [
+        wire.w_ge(c, x, y), wire.w_gt(c, x, y), wire.w_le(c, x, y), wire.w_lt(c, x, y),
+        wire.w_eq(c, x, y), wire.w_cmp(c, x, y), wire.w_min(c, x, y), wire.w_max(c, x, y),
+        wire.w_abs(c, x), wire.w_mul(c, x, y),
+    ]
+    return Case { name: "compare", c: c, outs: outs, ins: [dc_in("x", -9, 9), dc_in("y", -9, 9)] }
+}
+
+# Kleene logic on trits (false -1, unknown 0, true 1)
+fn case_kleene() -> Case {
+    let c = w_new()
+    let p = w_input(c)
+    let q = w_input(c)
+    let r = w_input(c)
+    let outs = [wire.w_and(c, p, q), wire.w_or(c, p, q), wire.w_not(c, p), wire.w_or(c, wire.w_and(c, p, q), wire.w_not(c, r))]
+    let ins = [dc_in_vals("p", [-1, 0, 1]), dc_in_vals("q", [-1, 0, 1]), dc_in_vals("r", [-1, 0, 1])]
+    return Case { name: "kleene", c: c, outs: outs, ins: ins }
+}
+
+# max of 8 numbers as a tree (a large domain: interval ranges, checked on a sample)
+fn case_max8() -> Case {
+    let c = w_new()
+    let ins: list[int] = []
+    let specs: list[InSpec] = []
+    let nm = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    for i in 0..8 {
+        push(ins, w_input(c))
+        push(specs, dc_in(nm[i], -50, 50))
+    }
+    return Case { name: "max8", c: c, outs: [wire.w_max_list(c, ins)], ins: specs }
+}
+
+# table lookup with an index that may fall outside the table
+fn case_lookup() -> Case {
+    let c = w_new()
+    let i = w_input(c)
+    let table: list[int] = []
+    for v in [28, -44, 0, 60, 7] { push(table, w_const(c, v)) }
+    return Case { name: "lookup", c: c, outs: [wire.w_index(c, i, table)], ins: [dc_in("i", -3, 8)] }
+}
+
+# gcd by repeated subtraction, unrolled
+fn case_gcd(steps: int) -> Case {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    for s in 0..steps {
+        let ab = wire.w_gt(c, a, b)
+        let ba = wire.w_gt(c, b, a)
+        let a2 = wire.w_select(c, ab, wire.w_sub(c, a, b), a)
+        let b2 = wire.w_select(c, ba, wire.w_sub(c, b, a), b)
+        a = a2
+        b = b2
+    }
+    return Case { name: "gcd", c: c, outs: [a], ins: [dc_in("a", 1, 12), dc_in("b", 1, 12)] }
+}
+
+# 3x^2 - 10xy + 7: two runtime products, coefficients through the 3^k ladders
+fn case_poly() -> Case {
+    let c = w_new()
+    let x = w_input(c)
+    let y = w_input(c)
+    let r = wire.w_lin(c, [(wire.w_mul(c, x, x), 3), (wire.w_mul(c, x, y), -10)], 7)
+    return Case { name: "poly", c: c, outs: [r], ins: [dc_in("x", -20, 20), dc_in("y", -20, 20)] }
+}
+
+# affine forms with large coefficients (balanced-ternary ladders)
+fn case_affine() -> Case {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let outs = [wire.w_lin(c, [(a, 7), (b, -5), (a, 2)], 42), wire.w_scale(c, a, 1000), wire.w_scale(c, b, -81)]
+    return Case { name: "affine", c: c, outs: outs, ins: [dc_in("a", -30, 30), dc_in("b", -30, 30)] }
+}
+
+# clamp(x, 0, 9) by min and max, and a select whose arms are runtime values
+fn case_clamp_pick() -> Case {
+    let c = w_new()
+    let x = w_input(c)
+    let y = w_input(c)
+    let cl = wire.w_min(c, wire.w_max(c, x, w_const(c, 0)), w_const(c, 9))
+    let pick = wire.w_select(c, wire.w_lt(c, x, y), wire.w_add(c, x, y), wire.w_sub(c, x, y))
+    return Case { name: "clamp_pick", c: c, outs: [cl, pick], ins: [dc_in("x", -15, 15), dc_in("y", -15, 15)] }
+}
+
+# max of three, the way a person writes it: m = a; if b > m { m = b }; if c > m { m = c }
+fn case_max3() -> Case {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let d = w_input(c)
+    let m1 = wire.w_select(c, wire.w_gt(c, b, a), b, a)
+    let m2 = wire.w_select(c, wire.w_gt(c, d, m1), d, m1)
+    return Case { name: "max3", c: c, outs: [m2], ins: [dc_in("a", 0, 7), dc_in("b", 0, 7), dc_in("c", 0, 7)] }
+}
+
+fn compiled_cases() -> list[Case] {
+    return [
+        case_select(), case_compare(), case_kleene(), case_max8(), case_lookup(), case_gcd(12),
+        case_poly(), case_affine(), case_clamp_pick(), case_max3(),
+    ]
+}
