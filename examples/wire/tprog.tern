@@ -17,17 +17,18 @@
 #   readout    logits = sum over the heads' variables of W_v onehot(v) + Wo u (not tok or pos
 #              directly: a shortcut that traps the search); the prediction is the first maximal logit
 #
-# Training (`train`) is a flip search on trits: propose changing one or two trits (or one variable
-# choice), keep the change when the integer hinge loss on the training set does not increase. Hard
-# attention and argmax have no gradient, so the project's gradient-driven trit update does not
-# apply as is (the documented simplification).
+# Training (`train`) is a flip search on trits: propose a change (one or two trits, or a structured
+# change of a table row / column / MLP unit), keep it when the integer loss (multiclass hinge
+# summed over the wrong classes) on the training set does not grow, or by simulated annealing; the
+# variable choices are enumerated. Hard attention and argmax have no gradient, so the project's
+# gradient-driven trit update does not apply as is (the documented simplification).
 #
 # Decompiling (`prune`, `simplify`, `emit`): weights that change no prediction on the task's whole
 # (finite) input space are zeroed, every head's score table is replaced by the simplest rule from a
 # small library (k == q + c, k <= q + c, ...) that leaves every prediction unchanged, the readout
-# (with the MLP) becomes a lookup table over the variables it reads, matched against a few
-# formulas, and the result is printed as a tern program. tprog_verify.tern runs those programs
-# against the models.
+# (with the MLP) becomes a lookup table over the fewest variables its predictions depend on, matched
+# against a few formulas (up to 4 exceptions), and the result is printed as a tern program;
+# tprog_verify.tern runs those programs against the models.
 
 # ---------------------------------------------------------------- architecture and model
 
@@ -43,6 +44,7 @@ type Arch = {
     ou: list[int],          # offset of each variable's readout block (C x d)
     om: list[int],          # MLP: la, lb (H x d), lc (H), ga, gb (H x d), gc (H), o (C x H); om[7] = the total
     beta: int,              # 0: hard attention; > 0: copy heads use softmax(beta * score) (the comparison)
+    rv0: int,               # the readout reads the variables rv0.. (heads; 2: all of them)
 }
 
 # ch: per head (q var, k var), then the MLP's (a, b). w: every trit, laid out by the offsets.
@@ -70,7 +72,7 @@ fn mk_arch(V: int, N: int, C: int, kinds: list[int], layers: list[int], H: int) 
         o = o + size
     }
     push(om, o)
-    return Arch { V: V, N: N, C: C, kinds: kinds, layers: layers, H: H, d: d, op: op, ou: ou, om: om, beta: 0 }
+    return Arch { V: V, N: N, C: C, kinds: kinds, layers: layers, H: H, d: d, op: op, ou: ou, om: om, beta: 0, rv0: 2 }
 }
 
 fn nheads(a: Arch) -> int { return len(a.kinds) }
@@ -184,7 +186,7 @@ fn logits(m: Model, vals: list[tensor[int64, 2]]) -> tensor[int64, 3] {
     let d = a.d
     let s = shape(vals[0])
     let z = zeros("int64", [s[0], s[1], a.C])
-    for v in 2..nvars(a) {                                 # the readout reads heads and the MLP
+    for v in a.rv0..nvars(a) {                             # the readout reads heads and the MLP
         z = z + onehot(vals[v], d) @ transpose(mat(m.w, a.ou[v], a.C, d))
     }
     if a.H > 0 { z = z + mlp(m, vals) @ transpose(mat(m.w, a.om[6], a.C, a.H)) }
@@ -224,7 +226,7 @@ fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] {
         }
     }
     let z = zeros("int64", [s[0], s[1], a.C])
-    for v in 2..nvars(a) { z = z + reps[v] @ transpose(mat(m.w, a.ou[v], a.C, d)) }
+    for v in a.rv0..nvars(a) { z = z + reps[v] @ transpose(mat(m.w, a.ou[v], a.C, d)) }
     if a.H > 0 {
         let A = reps[m.ch[2 * nheads(a)]]
         let Bv = reps[m.ch[2 * nheads(a) + 1]]
@@ -328,7 +330,8 @@ fn target(task: str, xs: list[int]) -> list[int] {
 
 # The architecture for a task. "full": the same for every task, two layers (layer 1: a copy head and
 # a count head, layer 2: a copy head) and a 4-unit MLP; "min": the fewest heads the task needs (as
-# LTP and RASP programs fix them per task); "soft": min with softmax attention in the copy heads.
+# LTP and RASP programs fix them per task); "last": min with the readout reading the last layer only
+# (differs from min for sort); "soft": min with softmax attention in the copy heads.
 # V, N and C are the task's.
 fn task_arch(task: str, size: str) -> Arch {
     let V = 4
@@ -347,7 +350,11 @@ fn task_arch(task: str, size: str) -> Arch {
     if size == "full" { return mk_arch(V, N, C, [KIND_COPY, KIND_COUNT, KIND_COPY], [1, 1, 2], 4) }
     if size == "soft" { return Arch { beta: 1, ..task_arch(task, "min") } }
     if task == "hist" { return mk_arch(V, N, C, [KIND_COUNT], [1], 0) }
-    if task == "sort" { return mk_arch(V, N, C, [KIND_COUNT, KIND_COPY], [1, 2], 0) }
+    if task == "sort" {
+        let a = mk_arch(V, N, C, [KIND_COUNT, KIND_COPY], [1, 2], 0)
+        if size == "last" { return Arch { rv0: 3, ..a } }      # the readout reads layer 2 only
+        return a
+    }
     if task == "nsum" { return mk_arch(V, N, C, [KIND_COPY], [1], 4) }
     return mk_arch(V, N, C, [KIND_COPY], [1], 0)
 }
@@ -365,6 +372,9 @@ fn targets(task: str, xs: list[list[int]]) -> list[list[int]] {
 # fix_choices(true): proposals leave the variable choices alone (they are searched outside).
 let _fixed = [false]
 fn fix_choices(b: logic) { _fixed[0] = b }
+# best_of(k): each search step draws k proposals and offers the best one.
+let _bestof = [1]
+fn best_of(k: int) { _bestof[0] = k }
 
 fn _set(ws: list[int], i: int) {
     ws[i] = fmod(ws[i] + rand_int(1, 2) + 1, 3) - 1          # another trit
@@ -395,8 +405,8 @@ fn structured(c: Model, part: int) {
         }
         return
     }
-    if part <= nh + nh {
-        let v = part + 1 - nh
+    if part <= nh + nvars(a) - a.rv0 {
+        let v = a.rv0 + part - 1 - nh
         let j = rand_int(0, dom(a, v) - 1)
         let cls = rand_int(-1, a.C - 1)                  # -1: the column votes for nothing
         for r in 0..a.C {
@@ -434,7 +444,8 @@ fn mutate(m: Model) -> Model {
     let a = m.arch
     let ws = c.w
     let nh = nheads(a)
-    let nparts = 1 + nh + nh                               # choices, score tables, readout blocks
+    let nro = nvars(a) - a.rv0
+    let nparts = 1 + nh + nro                              # choices, score tables, readout blocks
     if a.H > 0 { nparts = nparts + 1 }
     let part = rand_int(0, nparts - 1)
     if _fixed[0] {
@@ -466,8 +477,8 @@ fn mutate(m: Model) -> Model {
             let col = rand_int(0, dom(a, c.ch[2 * h + 1]) - 1)
             _set(ws, a.op[h] + r * a.d + col)
         } else {
-            if part <= nh + nh {
-                let v = part + 1 - nh
+            if part <= nh + nro {
+                let v = a.rv0 + part - 1 - nh
                 _set(ws, a.ou[v] + rand_int(0, a.C - 1) * a.d + rand_int(0, dom(a, v) - 1))
             } else {
                 _set(ws, rand_int(a.om[0], a.om[7] - 1))
@@ -489,6 +500,14 @@ fn search(m: Model, X: tensor[int64, 2], Y: tensor[int64, 2], steps: int, temp0:
     while s < steps & bl > 0 {
         let c = mutate(cur)
         let (loss2, _, _) = evaluate(c, X, Y)
+        for t in 1.._bestof[0] {                          # best of several proposals
+            let c2 = mutate(cur)
+            let (l2, _, _) = evaluate(c2, X, Y)
+            if l2 < loss2 {
+                c = c2
+                loss2 = l2
+            }
+        }
         let take = loss2 <= loss
         if -take & temp0 > 0.0 {
             let temp = temp0 * float(steps - s) / float(steps)
@@ -535,12 +554,15 @@ fn choice_sets(a: Arch) -> list[list[int]] {
 
 let MAX_SETS = 48
 
-# Training: every assignment of the variable choices (at most MAX_SETS of them) gets a short flip search (`probe` proposals)
-# from zero weights; the `keep` best continue for `steps` proposals; the lowest loss wins.
+# Training: every assignment of the variable choices (at most MAX_SETS of them) gets a short flip
+# search (`probe` proposals) from zero weights; the `keep` best continue for `steps` steps (each the
+# best of best_of(k) proposals); the lowest loss wins.
 # (LTP samples its discrete choices with Gumbel-softmax; here they are few enough to enumerate.)
 fn train(a: Arch, X: tensor[int64, 2], Y: tensor[int64, 2], probe: int, keep: int, steps: int, temp0: float,
          seed: int) -> Model {
     fix_choices(true)
+    let bo = _bestof[0]                                   # the long searches only
+    best_of(1)
     let sets = choice_sets(a)
     rand_seed(seed)
     shuffle(sets)
@@ -557,6 +579,7 @@ fn train(a: Arch, X: tensor[int64, 2], Y: tensor[int64, 2], probe: int, keep: in
     }
     fn by_loss(x: (int, int, Model), y: (int, int, Model)) -> trit { return cmp_then(x.0 <=> y.0, x.1 <=> y.1) }
     sort_by(found, by_loss)
+    best_of(bo)
     let best = found[0].2
     let bl = found[0].0
     for t in 0..min(keep, len(found)) {
@@ -576,7 +599,7 @@ fn train(a: Arch, X: tensor[int64, 2], Y: tensor[int64, 2], probe: int, keep: in
 
 # ---------------------------------------------------------------- pruning
 
-# Zero every trit (and reset every choice) whose change leaves every prediction on X unchanged.
+# Zero every trit whose removal leaves every prediction on X unchanged.
 fn prune(m: Model, X: tensor[int64, 2]) -> Model {
     let p = predict(m, X)
     let c = copy_model(m)
@@ -609,7 +632,7 @@ fn parse_line(s: str) -> list[int] {
 
 fn save_model(path: str, m: Model) {
     let a = m.arch
-    let text = ints_line([a.V, a.N, a.C, a.H, a.beta]) + "\n" + ints_line(a.kinds) + "\n" + ints_line(a.layers) + "\n" +
+    let text = ints_line([a.V, a.N, a.C, a.H, a.beta, a.rv0]) + "\n" + ints_line(a.kinds) + "\n" + ints_line(a.layers) + "\n" +
         ints_line(m.ch) + "\n" + ints_line(m.w) + "\n"
     write_file(path, text)
 }
@@ -619,5 +642,6 @@ fn load_model(path: str) -> Model {
     let h = parse_line(ls[0])
     let a = mk_arch(h[0], h[1], h[2], parse_line(ls[1]), parse_line(ls[2]), h[3])
     if len(h) > 4 { a = Arch { beta: h[4], ..a } }
+    if len(h) > 5 { a = Arch { rv0: h[5], ..a } }
     return Model { arch: a, ch: parse_line(ls[3]), w: parse_line(ls[4]) }
 }

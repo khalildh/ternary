@@ -1,0 +1,36 @@
+# The trained ternary transformer for `sort` (examples/wire/tprog_models/sort.txt), decompiled
+# by examples/wire/tprog_run.tern. Generated: do not edit. examples/wire/tprog_verify.tern checks
+# that it gives the model's outputs on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 count head: each query counts the keys with the top score in score0[pos[q]][tok[k]]
+    let score0 = [[1, -1, -1, 0, 0, 0], [0, 0, 1, 1, 1, 1], [0, -1, 0, 0, 1, 1], [1, 1, 1, 1, 1, 1]]
+    let count0: list[int] = []
+    for q in 0..n {
+        let best = score0[pos[q]][tok[0]]
+        for k in 1..n { best = max(best, score0[pos[q]][tok[k]]) }
+        let c = 0
+        for k in 0..n {
+            if score0[pos[q]][tok[k]] == best { c = c + 1 }
+        }
+        push(count0, c)
+    }
+    # layer 2 copy head: each query copies tok from the first key with the top score in score1[pos[q]][tok[k]]
+    let score1 = [[-1, 0, 0, -1, -1, 0], [0, 1, 0, 0, -1, -1], [0, -1, -1, 1, 0, -1], [-1, -1, -1, -1, 0, 1]]
+    let copy1: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 1..n {
+            if score1[pos[q]][tok[k]] > score1[pos[q]][tok[j]] { j = k }
+        }
+        push(copy1, tok[j])
+    }
+    # readout: a lookup table over (count0[q], copy1[q])
+    let table = [-1, -1, -1, -1, -1, -1, 2, 0, 0, 3, 2, 0, 4, 1, 1, 4, 4, 1, 2, 2, 2, 2, -1, 2, 3, 3, 3, 3, 4, 5, -1, -1, -1, -1, -1, -1]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[count0[q] * 6 + copy1[q]]) }
+    return out
+}

@@ -2,6 +2,8 @@
 # (tprog_models/*.txt) and the task on every input (docs/wire_transformer_programs.md):
 #   fidelity: positions where the program's output equals the model's prediction
 #   accuracy: positions (and whole sequences) where it equals the task's answer
+# A soft-attention model (TASK_soft) is decompiled with hard attention, so its fidelity measures
+# how much of it the hard program captures.
 #
 #   uv run python -m tern examples/wire/tprog_verify.tern
 
@@ -10,10 +12,15 @@ import tprog_progs.reverse as p_reverse
 import tprog_progs.hist as p_hist
 import tprog_progs.sort as p_sort
 import tprog_progs.nsum as p_nsum
+import tprog_progs.reverse_full as p_reverse_full
+import tprog_progs.hist_full as p_hist_full
+import tprog_progs.nsum_full as p_nsum_full
+import tprog_progs.reverse_soft as p_reverse_soft
+import tprog_progs.nsum_soft as p_nsum_soft
 
 # (fidelity, accuracy, sequences right, positions, sequences)
-fn check(task: str, prog: fn(list[int]) -> list[int]) -> (int, int, int, int, int) {
-    let m = T.load_model("examples/wire/tprog_models/" + task + ".txt")
+fn check(task: str, tag: str, prog: fn(list[int]) -> list[int]) -> (int, int, int, int, int) {
+    let m = T.load_model("examples/wire/tprog_models/" + tag + ".txt")
     let xs = T.all_inputs(task, m.arch.V, m.arch.N)
     let pred = T.predict(m, T.to_tensor(xs))
     let same = 0
@@ -34,12 +41,17 @@ fn check(task: str, prog: fn(list[int]) -> list[int]) -> (int, int, int, int, in
         if all { seqs = seqs + 1 }
     }
     let n = len(xs) * m.arch.N
-    print(format("{}: fidelity {} / {}, accuracy {} / {} positions, {} / {} sequences", task, same, n, right, n,
+    print(format("{}: fidelity {} / {}, accuracy {} / {} positions, {} / {} sequences", tag, same, n, right, n,
                  seqs, len(xs)))
     return (same, right, seqs, n, len(xs))
 }
 
-check("reverse", p_reverse.program)
-check("hist", p_hist.program)
-check("sort", p_sort.program)
-check("nsum", p_nsum.program)
+check("reverse", "reverse", p_reverse.program)
+check("hist", "hist", p_hist.program)
+check("sort", "sort", p_sort.program)
+check("nsum", "nsum", p_nsum.program)
+check("reverse", "reverse_full", p_reverse_full.program)
+check("hist", "hist_full", p_hist_full.program)
+check("nsum", "nsum_full", p_nsum_full.program)
+check("reverse", "reverse_soft", p_reverse_soft.program)
+check("nsum", "nsum_soft", p_nsum_soft.program)

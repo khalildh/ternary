@@ -10,6 +10,8 @@
 
 import tprog as T
 from tprog import Model, Arch, KIND_COPY, dom, nheads, nvars, fmod
+import wire
+import decompile as dc
 
 # ---------------------------------------------------------------- names and liveness
 
@@ -347,12 +349,24 @@ fn simplify(m: Model, X: tensor[int64, 2]) -> Simple {
 
 # [v == 0] - [v == 2] + 1 for the trits w over v's values plus a constant
 fn lin_code(w: list[int], offs: list[int], names: list[str], doms: list[int], bias: int) -> str {
+    # the same variable twice (a == b): one coefficient per value
+    let ws: list[list[int]] = []
+    for t in 0..len(offs) {
+        let row: list[int] = []
+        for j in 0..doms[t] { push(row, w[offs[t] + j]) }
+        push(ws, row)
+    }
+    if len(offs) == 2 & names[0] == names[1] {
+        for j in 0..doms[0] { ws[0][j] = ws[0][j] + ws[1][j] }
+        ws[1] = []
+    }
     let s = ""
     for t in 0..len(offs) {
-        for j in 0..doms[t] {
-            let x = w[offs[t] + j]
+        for j in 0..len(ws[t]) {
+            let x = ws[t][j]
             if x != 0 {
                 let term = "[" + names[t] + " == " + str(j) + "]"
+                if abs(x) > 1 { term = str(abs(x)) + " * " + term }
                 if s == "" {
                     if x < 0 { s = "-" }
                     s = s + term
@@ -379,7 +393,7 @@ fn mlp_comment(m: Model) -> list[str] {
     let vb = m.ch[2 * nheads(a) + 1]
     let names = [var_name(a, va), var_name(a, vb)]
     let doms = [dom(a, va), dom(a, vb)]
-    push(out, format("    # the MLP behind it ({} ReGLU units, trit weights):", a.H))
+    push(out, format("    # the trit weights behind it: {} ReGLU units and the readout (class = the first top logit)", a.H))
     for u in 0..a.H {
         let used = false
         for c in 0..a.C {
@@ -398,9 +412,72 @@ fn mlp_comment(m: Model) -> list[str] {
             if x > 0 { s = s + " + u" + str(u) }
             if x < 0 { s = s + " - u" + str(u) }
         }
-        if s != "" { push(out, format("    #   logit[{}] gets{}", c, s)) }
+        for v in 2..nvars(a) {
+            for j in 0..dom(a, v) {
+                let x = m.w[a.ou[v] + c * a.d + j]
+                let t = "[" + var_name(a, v) + " == " + str(j) + "]"
+                if x > 0 { s = s + " + " + t }
+                if x < 0 { s = s + " - " + t }
+            }
+        }
+        if s != "" { push(out, format("    #   logit[{}] ={}", c, s)) }
     }
     return out
+}
+
+# The MLP and the readout blocks of its inputs as a wire circuit over the two input values (one-hot
+# bits by wire.w_eq, the units as w_reglu, the logits as sums), decompiled by decompile.tern
+# (dc_decompile): tern source for fn mlp(a, b) -> the class logits the MLP side adds.
+fn mlp_source(m: Model) -> str {
+    let a = m.arch
+    let va = m.ch[2 * nheads(a)]
+    let vb = m.ch[2 * nheads(a) + 1]
+    let vs = [va]
+    if vb != va { push(vs, vb) }
+    let c = wire.w_new()
+    let ins: list[dc.InSpec] = []
+    let bits: list[list[int]] = []
+    for v in vs {
+        let x = wire.w_input(c)
+        push(ins, dc.dc_in(var_name(a, v), 0, dom(a, v) - 1))
+        let bv: list[int] = []
+        for j in 0..dom(a, v) { push(bv, wire.w_eq(c, x, wire.w_const(c, j))) }
+        push(bits, bv)
+    }
+    let bo = [bits[0], bits[len(bits) - 1]]          # the bits of a and of b
+    let units: list[int] = []
+    for u in 0..a.H {
+        let lt: list[(int, int)] = []
+        let gt_: list[(int, int)] = []
+        for which in 0..2 {
+            for j in 0..dom(a, [va, vb][which]) {
+                let wl = m.w[a.om[which] + u * a.d + j]
+                let wg = m.w[a.om[3 + which] + u * a.d + j]
+                if wl != 0 { push(lt, (bo[which][j], wl)) }
+                if wg != 0 { push(gt_, (bo[which][j], wg)) }
+            }
+        }
+        push(units, wire.w_reglu(c, lt, m.w[a.om[2] + u], gt_, m.w[a.om[5] + u]))
+    }
+    let outs: list[int] = []
+    for k in 0..a.C {
+        let ts: list[(int, int)] = []
+        for u in 0..a.H {
+            let o = m.w[a.om[6] + k * a.H + u]
+            if o != 0 { push(ts, (units[u], o)) }
+        }
+        for i in 0..len(vs) {
+            if vs[i] >= 2 {
+                for j in 0..dom(a, vs[i]) {
+                    let x = m.w[a.ou[vs[i]] + k * a.d + j]
+                    if x != 0 { push(ts, (bits[i][j], x)) }
+                }
+            }
+        }
+        push(outs, wire.w_lin(c, ts, 0))
+    }
+    let raw = dc.dc_from_net(wire.w_compile(c), outs)
+    return dc.dc_decompile(raw, ins, "mlp", dc.dc_opts()).source
 }
 
 # ---------------------------------------------------------------- emitting the program
@@ -512,7 +589,9 @@ fn emit(s: Simple, task: str, X: tensor[int64, 2]) -> str {
         if len(ro.exc) == 0 {
             push(L, format("    # readout: out = {}", expr))
         } else {
-            push(L, format("    # readout: out = {}, except at {} combinations", expr, len(ro.exc)))
+            let plural = "s"
+            if len(ro.exc) == 1 { plural = "" }
+            push(L, format("    # readout: out = {}, except at {} combination{} of its variables", expr, len(ro.exc), plural))
         }
         for i in ro.exc {
             let xs = _digits(a, i, len(ro.vars))

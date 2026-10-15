@@ -1,0 +1,31 @@
+# The trained ternary transformer for `reverse_full` (examples/wire/tprog_models/reverse_full.txt), decompiled
+# by examples/wire/tprog_run.tern. Generated: do not edit. examples/wire/tprog_verify.tern checks
+# that it gives the model's outputs on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with pos[k] == 3 - pos[q]
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if pos[k] == 3 - pos[q] {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # readout: out = copy0[q]
+    # the trit weights behind it: 4 ReGLU units and the readout (class = the first top logit)
+    #   u0 = (1) * relu(2 * [copy0 == 3])
+    #   logit[0] = + [copy0 == 0]
+    #   logit[1] = + [copy0 == 1]
+    #   logit[2] = + [copy0 == 2]
+    #   logit[3] = + u0
+    let out: list[int] = []
+    for q in 0..n { push(out, copy0[q]) }
+    return out
+}

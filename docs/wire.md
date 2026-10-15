@@ -66,3 +66,5 @@ Kleene logic, max of 16, gcd unrolled 20 steps, a polynomial);
   are very sparse, so a sparse or gathered layout is the next step for large circuits.
 - Comparisons are step functions: their gradient is 0 almost everywhere, so a compiled net
   would be fine-tuned with trit updates, not backprop through the decisions.
+- The other direction: [wire_transformer_programs.md](wire_transformer_programs.md) trains small
+  trit-weight transformers (hard attention, ReGLU MLP) and decompiles them into tern programs.

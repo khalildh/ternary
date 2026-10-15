@@ -1,0 +1,26 @@
+# The trained ternary transformer for `hist_full` (examples/wire/tprog_models/hist_full.txt), decompiled
+# by examples/wire/tprog_run.tern. Generated: do not edit. examples/wire/tprog_verify.tern checks
+# that it gives the model's outputs on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 count head: each query counts the keys with tok[k] == tok[q]
+    let count1: list[int] = []
+    for q in 0..n {
+        let c = 0
+        for k in 0..n {
+            if tok[k] == tok[q] { c = c + 1 }
+        }
+        push(count1, c)
+    }
+    # readout: out = count1[q], except at 1 combination of its variables
+    let out: list[int] = []
+    for q in 0..n {
+        let y = count1[q]
+        if tok[q] == 2 & count1[q] == 4 { y = 3 }
+        push(out, y)
+    }
+    return out
+}

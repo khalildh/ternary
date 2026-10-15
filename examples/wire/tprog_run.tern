@@ -1,8 +1,8 @@
 # Train a ternary transformer program on a task, decompile it, write both
 # (docs/wire_transformer_programs.md).
 #
-#   uv run python -m tern examples/wire/tprog_run.tern TASK SIZE [probe] [keep] [steps] [temp0] [seed]
-#       TASK: reverse | hist | sort | nsum; SIZE: min | full | soft (tprog.task_arch)
+#   uv run python -m tern examples/wire/tprog_run.tern TASK SIZE [probe] [keep] [steps] [temp0] [seed] [bestof] [name]
+#       TASK: reverse | hist | sort | nsum; SIZE: min | full | last | soft (tprog.task_arch)
 #   uv run python -m tern examples/wire/tprog_run.tern TASK --emit
 #       decompile the saved model again (no training)
 #
@@ -53,6 +53,13 @@ if len(argv) > 1 & argv[1] == "--emit" {
     if len(argv) > 4 { steps = parse_int(argv[4]) }
     if len(argv) > 5 { temp0 = parse_float(argv[5]) }
     if len(argv) > 6 { seed = parse_int(argv[6]) }
+    let bestof = 1
+    if len(argv) > 7 { bestof = parse_int(argv[7]) }
+    T.best_of(bestof)
+    if len(argv) > 8 {                                     # another name for the outputs
+        tag = argv[8]
+        mpath = DIR + "tprog_models/" + tag + ".txt"
+    }
     let sh = xs[0..len(xs)]
     rand_seed(1)
     shuffle(sh)
@@ -62,8 +69,9 @@ if len(argv) > 1 & argv[1] == "--emit" {
     let Ytr = T.to_tensor(T.targets(task, tr))
     let t0 = clock_ns()
     m = T.train(a, Xtr, Ytr, probe, keep, steps, temp0, seed)
-    print(format("{} ({}): trained in {} s ({} choice sets x {} proposals, best {} x {} more, temp0 {})", task, size,
-                 (clock_ns() - t0) / 1000000000, len(T.choice_sets(a)), probe, keep, steps, temp0))
+    print(format("{} ({}): trained in {} s ({} choice sets x {} proposals, best {} x {} more steps of the best of {}, temp0 {}, seed {})",
+                 task, size, (clock_ns() - t0) / 1000000000, min(len(T.choice_sets(a)), T.MAX_SETS), probe, keep, steps,
+                 bestof, temp0, seed))
     report("train", m, Xtr, Ytr)
     report("held out", m, T.to_tensor(te), T.to_tensor(T.targets(task, te)))
     T.save_model(mpath, m)
@@ -85,3 +93,7 @@ write_file(DIR + "tprog_progs/" + tag + ".tern", text)
 let lines = len(split(text, "\n")) - 1
 print(format("  {} nonzero trits trained, {} after pruning; program: {} lines", E.nonzeros(trained), E.nonzeros(p), lines))
 print(text)
+if E.mlp_live(p) {
+    print("the MLP (with the readout of its inputs) through decompile.tern:")
+    print(E.mlp_source(p))
+}
