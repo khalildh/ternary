@@ -64,6 +64,10 @@ Claude Code can drive the models and the inspector through an MCP server, and an
     drawn with positions across and layers up; a node's size is its influence, an edge's width its attribution (blue
     excites, red inhibits); hovering shows a node's label and connections, clicking a feature opens its dashboard. Its
     replacement score (the influence through features rather than errors) and completeness are shown above it.
+    Its source toggle picks **Neurons** (the default without transcoders: the model's own FFN neurons, no dictionary,
+    green / pink by the sign of the activation, `by unit` merging a neuron's positions; `chat/neuron_graph.py`,
+    [attribution.md](attribution.md#native-neuron-graphs)) or **Transcoder features**; clicking a neuron shows its
+    activations over the prompt and the tokens its output promotes / suppresses.
 - **Features**: the model's sparse dictionaries, one at a time: its metrics (FVU, L0, dead fraction, the loss
   increase with it spliced in, tokens trained), its features in pages (by id, density or largest activation; or open
   one by id), and a feature's dashboard (as SAEDashboard / Neuronpedia): density, largest and mean activation, the
@@ -754,10 +758,12 @@ every answer that mentions tokens has their `pieces`):
   `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
   embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
   (`source`, `target`, `weight`), `replacement_score`, `completeness`, `notes` (the untraceable transcoders whose
-  FFN went to the error nodes; when none can be traced: 400 with the reason).
+  FFN went to the error nodes; when none can be traced: 400 with the reason). With `"kind": "neurons"` (the default
+  when the model has no `ffn.*` transcoders; `"features"` forces the transcoders) it is `chat/neuron_graph.py`'s
+  native-neuron graph instead (`source: "neurons"`, `neuron` nodes, `units`; `"group": "unit"` for supernodes).
 
 A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
-`chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.
+`chat/dictionaries.py` / `chat/attribution.py` 501, a graph of kind `features` without `ffn.*` transcoders 400.
 `GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
 size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
 zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:

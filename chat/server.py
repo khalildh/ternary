@@ -26,6 +26,8 @@
                                  the number active at every position, and feature F's activation at every position
     POST /api/graph              {trace, pos, target?} -> the attribution graph of that prediction through the model's
                                  FFN transcoders (chat/attribution.py)
+                                 kind: "neurons" (the model's own FFN units, chat/neuron_graph.py; group: none | unit)
+                                 or "features" (the transcoders); default neurons when the model has no transcoders
     GET  /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]   direct logit attribution of a token's logit at P (chat/dla.py)
     GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (chat/numerics.py)
     GET  /api/inspect/sinks?trace=ID[&top=K]  attention sinks, previous-token heads, massive activations (chat/sinks.py)
@@ -367,6 +369,14 @@ class Chat:
         the model's top token) through the model's FFN transcoders, with the pieces of its tokens."""
         tid = str(req.get("trace", ""))
         rec = self.traced(tid)
+        # ---- ngraph: {kind: "neurons" | "features"}; "neurons" (chat/neuron_graph.py, the model's own FFN units,
+        # no dictionary) is the default when the model has no ffn.L transcoders
+        kind = req.get("kind") or ("features" if self._has_transcoders(rec["model"]) else "neurons")
+        if kind not in ("neurons", "features"):
+            raise ValueError(f"kind: neurons or features, not {kind!r}")
+        if kind == "neurons":
+            return self.neuron_graph(req, tid, rec)
+        # ---- end ngraph
         ds = self.dictionaries(rec["model"])
         transcoders = {int(d.layer): d for site, d in ds.items() if site_kind(site) == "transcoder"}
         if not transcoders:
@@ -387,6 +397,33 @@ class Chat:
                     target=None if target in (None, "") else int(target), pieces=self.tok.pieces, **kw, **kw0)
         shown = ids + ([int(g["target"]["id"])] if g.get("target") else [])
         return {"trace": tid, **g, "pieces": self.pieces(shown)}
+
+    # ---- ngraph: native-neuron attribution graphs (chat/neuron_graph.py)
+    def _has_transcoders(self, name):
+        """Whether a model has ffn.L transcoders (False when it has no dictionaries or chat.dictionaries is missing)."""
+        try:
+            return any(site_kind(s) == "transcoder" for s in self.dictionaries(name))
+        except ApiError:
+            return False
+
+    def neuron_graph(self, req, tid, rec):
+        """The native-neuron attribution graph (chat/neuron_graph.py) of an inspection's prediction at `pos`: the
+        model's own FFN units, no dictionary; `group`: "none" or "unit" (supernodes)."""
+        optional_module("attribution")
+        NG = optional_module("neuron_graph")
+        ids = list(rec["trace"].ids)
+        pos = int(req.get("pos", -1))
+        if not -len(ids) <= pos < len(ids):
+            raise IndexError(f"position {pos} of {len(ids)}")
+        target = req.get("target")
+        kw = {k: req[k] for k in ("node_threshold", "edge_threshold", "max_nodes") if req.get(k) is not None}
+        g = NG.neuron_graph(self.get(rec["model"]), ids, pos=pos % len(ids),
+                            target=None if target in (None, "") else int(target), pieces=self.tok.pieces,
+                            group=req.get("group") or "none", **kw)
+        shown = ids + [int(g["target"]["id"])]
+        shown += [t for u in g["units"].values() for t, _ in u["promotes"] + u["suppresses"]]
+        return {"trace": tid, **g, "pieces": self.pieces(shown)}
+    # ---- end ngraph
 
     def events(self, req):
         backend = self.get(req.get("model"))

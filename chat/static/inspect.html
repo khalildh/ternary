@@ -186,6 +186,17 @@ svg.graph .node { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
 svg.graph .node.sel { stroke: var(--ink); stroke-width: 2.5; }
 svg.graph text { fill: var(--muted); font: 10px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 svg.graph .grid { stroke: var(--line); stroke-width: 1; }
+/* ngraph: native-neuron graph nodes by pole, the neuron card */
+:root { --npos: #23855a; --nneg: #c23f7a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --npos: #5fd39a; --nneg: #f07aa6; } }
+:root[data-theme="dark"] { --npos: #5fd39a; --nneg: #f07aa6; }
+.ngcard { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.ngcard .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 4px 12px; font-size: 12px; margin: 6px 0; }
+.ngcard .kv b { display: block; font-weight: 600; font-family: var(--mono); font-size: 13px; color: var(--ink); }
+.ngcard .kv span { color: var(--muted); }
+.ngcard .toks { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+.ngcard .tok { font-family: var(--mono); font-size: 12px; border-radius: 5px; padding: 1px 5px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+/* /ngraph */
 /* sinks */
 .sk-grid { display: grid; gap: 2px; width: max-content; font-family: var(--mono); font-size: 10px; }
 .sk-grid .lab { color: var(--muted); display: flex; align-items: center; justify-content: center; }
@@ -412,6 +423,12 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
       <div class="card" id="graphbox">
         <div class="row">
           <h2 class="grow" style="margin:0" id="graph-title">Attribution graph</h2>
+          <!-- ngraph -->
+          <select id="gkind" aria-label="Graph nodes" title="What the graph's nodes are: the model's own FFN neurons, or transcoder features">
+            <option value="neurons">Neurons</option><option value="features">Transcoder features</option>
+          </select>
+          <label class="hint" style="margin:0;white-space:nowrap" title="Merge each neuron's nodes across positions into one supernode"><input type="checkbox" id="ggroup"> by unit</label>
+          <!-- /ngraph -->
           <select id="gtarget" aria-label="Target token"></select>
           <button class="btn" id="gtrace" type="button">Trace this prediction</button>
         </div>
@@ -2560,6 +2577,132 @@ async function drawAudit() {
   drawPos = function (...args) { const r = _exDrawPos(...args); Promise.resolve(r).then(drawAudit, () => {}); return r; };   // eslint-disable-line no-func-assign
 }
 // ---- explain end
+
+// ---- ngraph: native-neuron attribution graphs (chat/neuron_graph.py): a source toggle (Neurons / Transcoder
+// features) around the attribution graph panel; neuron nodes coloured by pole; a click shows the neuron. Wraps
+// drawGraphBox, runGraph and renderGraph.
+(() => {
+  const kindSel = $("gkind"), groupBox = $("ggroup"), featNote = $("graph-note").textContent;
+  const NEURON_NOTE = "How the prediction at the selected position comes about through the model's own FFN neurons " +
+    "(no dictionary): each neuron's SiLU(gate) frozen for the prompt, so its activation is linear in its up projection; " +
+    "the token embeddings and the quantization gaps (error nodes) are the rest.";
+  groupBox.checked = !!store.get("inspect.ggroup", false);
+  const kind = () => kindSel.value;
+  const _draw = drawGraphBox, _run = runGraph, _render = renderGraph;
+  kindSel.onchange = () => { store.set("inspect.gkind", kind()); drawGraphBox(); };
+  groupBox.onchange = () => { store.set("inspect.ggroup", groupBox.checked); if (graph && graph.source === "neurons") runGraph(); };
+  const mine = (g) => g && (g.source === "neurons") === (kind() === "neurons");
+  drawGraphBox = function () {
+    if (!trace) return;
+    const hasTc = transcoders().length > 0;
+    kindSel.querySelector('option[value="features"]').disabled = !hasTc;
+    // the server's default: features when the model has transcoders, else neurons (a remembered choice wins)
+    const pref = store.get("inspect.gkind", null);
+    kindSel.value = !hasTc ? "neurons" : pref || (kindSel.dataset.set ? kindSel.value : "features");
+    kindSel.dataset.set = "1";
+    groupBox.parentElement.hidden = kind() !== "neurons";
+    $("graph-note").textContent = kind() === "neurons" ? NEURON_NOTE : featNote;
+    if (graph && !mine(graph)) {                      // the last graph of this kind on this trace, if any
+      const g = last[kind()];
+      graph = g && g.trace === trace.trace ? g : null;
+    }
+    if (kind() === "features") return _draw();          // the transcoder graph, as before
+    const ps = trace.positions[sel.pos], tsel = $("gtarget"), keep = tsel.value;
+    tsel.replaceChildren(el("option", { value: "", textContent: "top prediction" }),
+      ...ps.top.map(([id, p]) => el("option", { value: String(id), textContent: `${JSON.stringify(piece(id))} ${pct(p)}` })));
+    if ([...tsel.options].some(o => o.value === keep)) tsel.value = keep;
+    $("graph-title").textContent = `Attribution graph · position ${sel.pos}`;
+    $("gtrace").disabled = false; tsel.disabled = false;
+    if (mine(graph) && graph.trace === trace.trace && graph.pos === sel.pos) renderGraph(graph);
+    else $("graph").replaceChildren(el("p", { className: "hint", textContent: mine(graph) ? `The last graph was of position ${graph.pos}: trace this one, or select ${graph.pos} again.` : "" }));
+  };
+  runGraph = async function () {
+    if (kind() === "features") return _run();
+    const pos = sel.pos, want = trace, tgt = $("gtarget").value;
+    $("gtrace").disabled = true;
+    $("graph").replaceChildren(el("p", { className: "hint", textContent: "tracing the neurons…" }));
+    try {
+      const g = await api("/api/graph", { trace: trace.trace, pos, target: tgt === "" ? null : Number(tgt), kind: "neurons",
+                                          group: groupBox.checked ? "unit" : "none" });
+      if (want !== trace) return;
+      graph = g;
+      if (pos === sel.pos && kind() === "neurons") renderGraph(g);
+    } catch (e) { $("graph").replaceChildren(noDicts(e)); }
+    finally { $("gtrace").disabled = false; }
+  };
+  const POLE = { "+": "neuron +", "-": "neuron −" };
+  const last = {};                                   // the last graph of each kind (switching back shows it again)
+  renderGraph = function (g) {
+    last[g.source === "neurons" ? "neurons" : "features"] = g;
+    if (g.source !== "neurons") return _render(g);
+    // the shared renderer, with the neurons typed by pole (colour, legend) for the time of the call
+    const saved = { ...NODE_COLOR };
+    for (const k of Object.keys(NODE_COLOR)) delete NODE_COLOR[k];
+    Object.assign(NODE_COLOR, { embedding: "--emb", [POLE["+"]]: "--npos", [POLE["-"]]: "--nneg", error: "--errn", logit: "--logit" });
+    try { _render({ ...g, nodes: g.nodes.map(n => n.type === "neuron" ? { ...n, type: POLE[n.pole] } : n) }); }
+    finally { for (const k of Object.keys(NODE_COLOR)) delete NODE_COLOR[k]; Object.assign(NODE_COLOR, saved); }
+    const box = $("graph"), circles = box.querySelectorAll("svg.graph circle.node");
+    g.nodes.forEach((n, i) => {
+      if (n.type !== "neuron" || !circles[i]) return;
+      circles[i].onclick = () => showNeuron(g, n);
+      circles[i].setAttribute("aria-label", n.label);
+    });
+    const hints = box.querySelectorAll(":scope > p.hint");
+    const note = hints[hints.length - 1];
+    if (note) note.textContent = "Positions across, layers up: the embeddings at the bottom, the predicted logit at the top. " +
+      "Neurons: green with a positive activation, pink with a negative one (the negative pole drives logits too). A circle's size " +
+      "is its influence on the prediction; a line's width its attribution, blue exciting, red inhibiting. Replacement: the share " +
+      "of the influence through embeddings rather than the quantization gaps (errors); there is no reconstruction error. " +
+      (g.unit_kind === "code" ? "Hybrid: the nodes are code units, each with half its pairs of the cube (exact); their in-edges are a straight-through proxy. " : "") +
+      "Click a neuron for its card.";
+    box.append(el("div", { id: "ngcard" }));
+  };
+  const name = (g, n) => g.units?.[`${n.layer}.${n.unit}`]?.name ?? `n${n.unit}`;
+  let dashOK = null;                                 // /api/neurons/unit: unknown, there (true), missing (false)
+  async function showNeuron(g, n) {
+    const card = $("ngcard");
+    if (!card) return;
+    if (typeof window.openNeuronDashboard === "function") { window.openNeuronDashboard(n.layer, n.unit, { trace: g.trace, pos: n.pos }); return; }
+    if (dashOK !== false) try {                      // another feature's neuron dashboard, when the server has it
+      const q = `model=${enc(info.id)}&layer=${n.layer}&unit=${n.unit}` + (g.trace ? `&trace=${enc(g.trace)}` : "");
+      const r = await fetch("/api/neurons/unit?" + q);
+      if (r.status === 404 && dashOK === null) dashOK = false;      // no such endpoint: not asked again
+      if (r.ok) { dashOK = true; const d = await r.json(); if (d && !d.error) { card.replaceChildren(remoteCard(n, d)); return; } }
+    } catch {}
+    card.replaceChildren(inlineCard(g, n));
+    card.scrollIntoView({ block: "nearest" });
+  }
+  const pcs = (g, id) => g.pieces?.[String(id)] ?? piece(id) ?? `#${id}`;
+  function tokChip(text, v, mx, title) {
+    const s = el("span", { className: "tok", textContent: show(text) || "∅", title });
+    s.style.background = rgbs(div(palette(), mx > 0 ? v / mx : 0));
+    return s;
+  }
+  function inlineCard(g, n) {
+    const u = g.units?.[`${n.layer}.${n.unit}`] || {}, acts = u.acts || [], code = g.unit_kind === "code";
+    const mx = Math.max(1e-12, ...acts.map(Math.abs));
+    const order = acts.map((a, t) => [a, t]).filter(([a]) => a !== 0).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 12);
+    const kv = [["activation", num(n.activation)], [code ? "frozen gate" : "SiLU(gate)", num(n.gate)], [code ? "projection" : "up", num(n.up)],
+                ["frozen gate", num(n.frozen_gate)], ["influence", num(n.influence)]].filter((x, i) => !(code && i === 3));
+    const logits = (arr) => el("div", { className: "toks" }, ...(arr || []).map(([id, v]) => tokChip(pcs(g, id), v, Math.max(1e-12, ...(arr || []).map(x => Math.abs(x[1]))), `#${id} · ${num(v)}`)));
+    return el("div", { className: "ngcard" },
+      el("div", { style: "font-weight:600" }, `${n.label} `, el("span", { className: "hint", textContent: code ? `code unit ${name(g, n)} of layer ${n.layer}` : `MLP neuron ${n.unit} of layer ${n.layer}` })),
+      el("div", { className: "kv" }, ...kv.map(([k, v]) => el("div", {}, el("b", { textContent: v }), el("span", { textContent: k })))),
+      el("h2", { style: "margin-top:8px", textContent: "Most active at this prompt" }),
+      el("div", { className: "toks" }, ...order.map(([a, t]) => tokChip(pcs(g, g.tokens[t]), a, mx, `position ${t} · ${num(a)}`))),
+      el("h2", { textContent: "Its output promotes" }), logits(u.promotes),
+      el("h2", { textContent: "and suppresses" }), logits(u.suppresses),
+      el("p", { className: "hint", textContent: "Tokens shaded by the activation (green +, pink − poles in the graph; here blue +, red −). Promotes / suppresses: its write direction read through the final norm and the head, at the graph's position (direct path only)." }));
+  }
+  function remoteCard(n, d) {
+    const kids = [el("div", { style: "font-weight:600", textContent: `${n.label} · neuron dashboard` })];
+    const kv = Object.entries(d).filter(([, v]) => ["number", "string", "boolean"].includes(typeof v)).slice(0, 12);
+    kids.push(el("div", { className: "kv" }, ...kv.map(([k, v]) => el("div", {}, el("b", { textContent: typeof v === "number" ? num(v) : String(v) }), el("span", { textContent: k })))));
+    return el("div", { className: "ngcard" }, ...kids);
+  }
+  if (trace) drawGraphBox();
+})();
+// ---- /ngraph
 </script>
 </body>
 </html>

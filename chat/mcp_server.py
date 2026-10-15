@@ -478,10 +478,14 @@ TOOLS = [
          "number active at every position, and with `feature` that feature's activation at every position.",
          {"trace": TRACE, "site": S("a site from dictionaries"), "pos": I(), "feature": I()}, "GET",
          "/api/inspect/features", required=("trace", "site"), requires=True),
-    Tool("attribution_graph", "An attribution graph (circuit tracing through the FFN transcoders, attention and norms "
-         "frozen): the token embeddings, transcoder features and error nodes that drive the prediction of `target` "
-         "(default the top token) at `pos` of a trace, pruned to the most influential nodes and edges, with the "
-         "replacement score (share through features rather than errors) and completeness. Needs ffn.* transcoders.",
+    Tool("attribution_graph", "An attribution graph (circuit tracing, attention and norms frozen): the token "
+         "embeddings, nodes and error nodes that drive the prediction of `target` (default the top token) at `pos` of "
+         "a trace, pruned to the most influential nodes and edges, with the replacement score (share through the "
+         "embeddings rather than errors) and completeness. kind \"neurons\" (ngraph; the default without ffn.* "
+         "transcoders): the model's own FFN neurons, no dictionary (each SiLU(gate) frozen for the prompt, so a "
+         "neuron is linear in its up projection; nodes L{layer}/n{unit}+ or - by the sign of the activation, the "
+         "negative pole included; the hybrid's code units x_i / y_j, exact outputs, approximate in-edges); errors "
+         "are only the quantization gaps. kind \"features\": through the ffn.* transcoders (needs them).",
          {"trace": TRACE, "pos": I(), "target": I("a token id (default: the top prediction)"),
           "max_nodes": I("default 200")}, "POST", "/api/graph", required=("trace", "pos"), requires=True),
     # ---- neurons: the model's own units, each with a + pole and a - pole (chat/neurons.py)
@@ -514,6 +518,10 @@ TOOLS = [
           "top": I("how many units (default 20)")}, "GET", "/api/inspect/neurons", required=("trace", "site", "pos"),
          fmt=fmt_trace_neurons, requires=True),
     # ---- /neurons
+          "max_nodes": I("default 200"), "kind": S("neurons | features (default: features when the model has "
+                                                   "transcoders, else neurons)"),
+          "group": S("neurons only: none | unit (one supernode per unit across positions)")},
+         "POST", "/api/graph", required=("trace", "pos"), requires=True),
 ]
 
 # ---- explain: explanation tests of one unit (chat/explain.py, docs/explanations.md)
