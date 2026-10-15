@@ -704,18 +704,34 @@ fn jints(v: tensor[int64, 1]) {
 }
 fn shard_name(dir, kind, i) { return dir + "/" + kind + "_" + pad5(i) + ".npy" }
 
+# a dump's shard i as int32 Q16 rows (int32, or int16 with xs_ shifts)
+fn load_rows(dir, i) -> tensor[int32, 2] {
+    let x = load_tensor(shard_name(dir, "x", i), "int32", 2)
+    if file_exists(shard_name(dir, "xs", i)) {
+        let s = load_tensor(shard_name(dir, "xs", i), "int64", 1)
+        return cast(shl(cast(x, "int64"), HM.col(s)), "int32")
+    }
+    return x
+}
 # hybrid_int_train acts STATE layer=L out=DIR [tokens=N data=DIR | bin=FILE start=0 skip=0 site=resid fmt=i16s
-#                                              batch=B shard_windows=W]
+#                                              batch=B shard_windows=W in=DIR]
 # The activations of N tokens at layer L of a checkpoint, for sparse autoencoders (sae/, docs/sae.md): windows of T
 # (the model's seq) consecutive tokens of FILE (default DIR/train.bin) from token `start` on (window w at start + w T),
 # run through layers 0..L (the trainer's forward, gpu kernels or tensor code; no head), positions skip..T-1 of each
 # window kept. site: resid = the residual stream after block L (X[L+1]), mid = after layer L's attention (the
-# triadic FFN's residual input XM[L]), ffn_in = the FFN's normed input (mlp_norm's int8 output and its unit, exact).
-# fmt (resid / mid): i16s = per row an int16 mantissa and a shift (real = x 2^(xs - 16): the row's max keeps 15
-# bits), int32 = the Q16 integers themselves (real = x / 2^16, exact: `splice` reads them). Written to DIR: per shard
+# triadic FFN's residual input XM[L]), ffn_in = the FFN's normed input (mlp_norm's int8 output and its unit, exact),
+# ffn_out = the FFN's contribution to the residual, X[L+1] - XM[L] (for transcoders, docs/transcoder.md), stored with
+# the rows' ffn_in as in_NNNNN.npy (int8) and ina_NNNNN.npy (Q24 units), and with fmt=int32 also mid_NNNNN.npy (XM[L],
+# int32 Q16: mid + an FFN replacement = the residual to splice).
+# fmt (resid / mid / ffn_out): i16s = per row an int16 mantissa and a shift (real = x 2^(xs - 16): the row's max keeps
+# 15 bits), int32 = the Q16 integers themselves (real = x / 2^16, exact: `splice` reads them). Written to DIR: per shard
 # of W windows x_NNNNN.npy (rows, D) and xs_NNNNN.npy (int8 shifts; ffn_in: xa_NNNNN.npy, the Q24 units: real = x xa /
 # 2^24), tok_NNNNN.npy (int32: the token at each row), off_NNNNN.npy (int64: its offset in FILE), layout.npy (int64
-# [start, windows, T, skip, W, L, D, site 0/1/2, fmt 0 i16s / 1 int32 / 2 int8]) and meta.json (the same, readable).
+# [start, windows, T, skip, W, L, D, site 0 resid / 1 mid / 2 ffn_in / 3 ffn_out, fmt 0 i16s / 1 int32 / 2 int8]) and
+# meta.json (the same, readable).
+# in=DIR: start from DIR's rows instead of the embedding (a site resid dump with skip 0 of layer L0 < L, or rows
+# written in its layout, e.g. a residual with an FFN replaced: sae/transcoder.py): layers L0+1..L run on them, and
+# DIR's windows (start, count; tokens= is ignored) are the dump's. Chains of replaced layers stay exact this way.
 if mode == "acts" {
     let dir = arg(1, "")
     let c0 = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
@@ -723,7 +739,15 @@ if mode == "acts" {
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
     let site = opt("site", "resid")
     let sc = 0
-    if site == "mid" { sc = 1 } else if site == "ffn_in" { sc = 2 } else if site != "resid" { panic("acts: site=resid, mid or ffn_in") }
+    if site == "mid" {
+        sc = 1
+    } else if site == "ffn_in" {
+        sc = 2
+    } else if site == "ffn_out" {
+        sc = 3
+    } else if site != "resid" {
+        panic("acts: site=resid, mid, ffn_in or ffn_out")
+    }
     let fmt = opt("fmt", "i16s")
     let fc = 0
     if fmt == "int32" { fc = 1 } else if fmt != "i16s" { panic("acts: fmt=i16s or int32") }
@@ -732,16 +756,31 @@ if mode == "acts" {
         fmt = "int8"
     }
     let B = parse_int(opt("batch", str(c0.B)))
-    let c = sub_cfg(c0, L + 1, B)
-    let T = c.T
-    let D = c.D
-    let N = B * T
-    let path = opt("bin", opt("data", "data") + "/train.bin")
+    let inp = opt("in", "")
+    let L0 = -1                                         # rows enter after block L0 (-1: the embedding)
     let start = parse_int(opt("start", "0"))
+    let T = c0.T
     let skip = parse_int(opt("skip", "0"))
     if skip < 0 | skip >= T { panic("acts: skip= 0..T-1") }
     let rw = T - skip                                   # rows kept per window
     let nw = fdiv(parse_int(opt("tokens", "65536")) + rw - 1, rw)
+    let ispw = 1
+    if inp != "" {
+        let lay = to_ints(load_tensor(inp + "/layout.npy", "int64", 1))
+        L0 = lay[5]
+        if lay[3] != 0 | lay[7] != 0 | lay[2] != T | lay[6] != c0.D | L0 >= L {
+            panic(format("acts: in={} must hold site resid rows with skip 0 of a layer below {} (layout {})", inp, L,
+                         lay))
+        }
+        start = lay[0]
+        nw = lay[1]
+        ispw = lay[4]
+    }
+    let c = sub_cfg(c0, L - L0, B)
+    let Ll = L - L0 - 1                                 # layer L in the sub-model
+    let D = c.D
+    let N = B * T
+    let path = opt("bin", opt("data", "data") + "/train.bin")
     if start + nw * T + 1 > u16_len(path) {
         panic(format("acts: {} has {} tokens; {} windows of {} from {} need more", path, u16_len(path), nw, T, start))
     }
@@ -749,18 +788,25 @@ if mode == "acts" {
     let out = opt("out", "")
     if out == "" { panic("acts: out=DIR") }
     mkdir(out, 493)
-    let P = load_sub(dir, 0, L + 1)
+    let P = load_sub(dir, L0 + 1, L + 1)
     let X = HM.ctx(c, GPU)
     let SR = spw * rw                                   # rows per shard
     let n16 = 0
     let n32 = 0
     let n8 = 0
     if fc == 0 { n16 = SR } else if fc == 1 { n32 = SR } else { n8 = SR }
+    let ni = 0                                          # ffn_out: its ffn_in rows (and with int32 its mid rows)
+    let nm = 0
+    if sc == 3 { ni = SR }
+    if sc == 3 & fc == 1 { nm = SR }
     let S16 = zeros("int16", [n16, D])
     let S32 = zeros("int32", [n32, D])
     let S8 = zeros("int8", [n8, D])
     let SS = zeros("int8", [n16])                       # i16s: the rows' shifts
     let SA = zeros("int64", [n8])                       # ffn_in: the rows' units
+    let SI = zeros("int8", [ni, D])
+    let SIA = zeros("int64", [ni])
+    let SMID = zeros("int32", [nm, D])
     let SB = zeros("int32", [SR])
     let SO = zeros("int64", [SR])
     let IOTA = zeros("int64", [rw])
@@ -782,6 +828,11 @@ if mode == "acts" {
             save_tensor(shard_name(out, "x", si), S8[0..fill_n])
             save_tensor(shard_name(out, "xa", si), SA[0..fill_n])
         }
+        if sc == 3 {
+            save_tensor(shard_name(out, "in", si), SI[0..fill_n])
+            save_tensor(shard_name(out, "ina", si), SIA[0..fill_n])
+            if fc == 1 { save_tensor(shard_name(out, "mid", si), SMID[0..fill_n]) }
+        }
         save_tensor(shard_name(out, "tok", si), SB[0..fill_n])
         save_tensor(shard_name(out, "off", si), SO[0..fill_n])
         si = si + 1
@@ -789,20 +840,36 @@ if mode == "acts" {
     }
     print(format("acts: {} layer {} site {} fmt {}: {} windows of {} ({} rows each) from {} at {}, batch {}, {}", dir, L,
                  site, fmt, nw, T, rw, path, start, B, env("TERN_DEVICE")))
+    if inp != "" { print(format("acts: rows after block {} from {}", L0, inp)) }
     let t0 = clock_ns()
     let k = 0
     let last = 0
+    let cur = -1
+    let IN = zeros("int32", [0, D])
     while k < nw {
         let nb = min(B, nw - k)
         let st = []
         for r in 0..B { push(st, start + min(k + r, nw - 1) * T) }   # (a partial last batch repeats its last window)
         fill_window(path, "", st, B, T, tok, tgt)
+        if inp != "" {
+            for r in 0..B {
+                let w = min(k + r, nw - 1)
+                let sh = fdiv(w, ispw)
+                if sh != cur {
+                    IN = load_rows(inp, sh)
+                    cur = sh
+                }
+                let o = (w - sh * ispw) * T
+                assign(X.X[0][r * T..r * T + T], IN[o..o + T])
+            }
+        }
         let tk = tensor_of(tok)
         gpu_batch_begin()
-        HM.run(X, P, tk, true, false)
+        HM.run(X, P, tk, inp == "", false)
         gpu_batch_end()
-        let xt = X.X[L + 1]
-        if sc == 1 { xt = X.XM[L] }
+        let xt = X.X[Ll + 1]
+        if sc == 1 { xt = X.XM[Ll] }
+        if sc == 3 { xt = cast(cast(X.X[Ll + 1], "int64") - cast(X.XM[Ll], "int64"), "int32") }
         let q16 = zeros("int16", [0, D])
         let s8 = zeros("int8", [0])
         if fc == 0 {
@@ -810,9 +877,8 @@ if mode == "acts" {
             let s = max(bitlen(tmax(abs(x64))) - 15, 0)
             q16 = cast(rshr(x64, HM.col(s)), "int16")
             s8 = cast(s, "int8")
-        } else if fc == 2 {
-            HM.inorm(X.XM[L], P.gains[HM.gi(L, 1)].g[0], MQ, MA)
         }
+        if sc >= 2 { HM.inorm(X.XM[Ll], P.gains[HM.gi(Ll, 1)].g[0], MQ, MA) }
         let tk32 = cast(tk, "int32")
         for r in 0..nb {
             if fill_n == SR { flush() }
@@ -828,6 +894,11 @@ if mode == "acts" {
             } else {
                 assign(S8[a..b], MQ[lo..hi])
                 assign(SA[a..b], MA[lo..hi])
+            }
+            if sc == 3 {
+                assign(SI[a..b], MQ[lo..hi])
+                assign(SIA[a..b], MA[lo..hi])
+                if fc == 1 { assign(SMID[a..b], X.XM[Ll][lo..hi]) }
             }
             assign(SB[a..b], tk32[lo..hi])
             assign(SO[a..b], IOTA + (start + (k + r) * T + skip))
@@ -845,11 +916,13 @@ if mode == "acts" {
     let units = "real = x * 2^(xs - 16), x int16 and xs int8 per row"
     if fc == 1 { units = "real = x / 2^16 (x int32 Q16, exact)" }
     if fc == 2 { units = "real = x * xa / 2^24, x int8 and xa int64 per row (Q24; exact)" }
+    if sc == 3 { units = units + "; in_ / ina_: the ffn_in rows, real = in * ina / 2^24" }
+    if sc == 3 & fc == 1 { units = units + "; mid_: XM[L], int32 Q16" }
     let parts = [jkv("checkpoint", jstr(dir)), jkv("cfg", jints(HM.cfg_vec(c0))), jkv("layer", str(L)),
                  jkv("site", jstr(site)), jkv("fmt", jstr(fmt)), jkv("units", jstr(units)), jkv("dim", str(D)),
                  jkv("bin", jstr(path)), jkv("start", str(start)), jkv("windows", str(nw)), jkv("seq", str(T)),
                  jkv("skip", str(skip)), jkv("rows", str(nw * rw)), jkv("shards", str(si)),
-                 jkv("shard_windows", str(spw)), jkv("shard_rows", str(SR)),
+                 jkv("shard_windows", str(spw)), jkv("shard_rows", str(SR)), jkv("in", jstr(inp)),
                  jkv("rows_layout", jstr("row j of window w: token start + w seq + skip + j of bin, position skip + j"))]
     write_file(out + "/meta.json", "{\n  " + join(parts, ",\n  ") + "\n}\n")
     print(format("acts: wrote {} rows in {} shards to {}", nw * rw, si, out))
@@ -862,14 +935,6 @@ if mode == "acts" {
 # tokens of FILE, default DIR/valid.bin, which must be the dump's), the windows' next tokens as targets. Integers
 # only: the rows of an exact (fmt=int32) dump give the model's own losses bit for bit. clean=1 also runs the whole
 # model on the same windows; losses=FILE saves the spliced run's per-token losses (int64, Q16).
-fn load_rows(dir, i) -> tensor[int32, 2] {
-    let x = load_tensor(shard_name(dir, "x", i), "int32", 2)
-    if file_exists(shard_name(dir, "xs", i)) {
-        let s = load_tensor(shard_name(dir, "xs", i), "int64", 1)
-        return cast(shl(cast(x, "int64"), HM.col(s)), "int32")
-    }
-    return x
-}
 if mode == "splice" {
     let dir = arg(1, "")
     let c0 = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
