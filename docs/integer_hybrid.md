@@ -16,6 +16,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
 | tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data) |
 | activation dumps and the spliced LM loss for sparse autoencoders (`acts`, `splice`: [sae.md](sae.md)) | `examples/hybrid_int_train.tern`; `sae/`; `tests/test_sae.py` |
+| images: the projector `proj` (cfg DI), `freeze=1`, data dirs with `train.img.bin` ([vlm.md](vlm.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_train.tern`; `phase0/vlm_data.py`; `tests/test_vlm.py` |
 | decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
 
 ```sh

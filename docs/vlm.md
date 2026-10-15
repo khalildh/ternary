@@ -34,11 +34,12 @@ computes stays integer (the projector is one more int16-master / int8-copy matri
   and x0 is the plain embedding (bit for bit the model without images). The placeholder's embedding row acts as a
   learned "image position" bias (frozen in stage 1). `lin` is the model's: `rshr(acc rshr(a e, 24), 16)`, acc = F8
   @ W8^T exact, clamped (counted) like every forward product; its bounds are those of the attention's input
-  projection (D <= 1024 terms of int8 x int8, units a < 2^24 sqrt(D)).
-- **Backward**: the projector's gradient is the rule's usual `lin_dw` of dx0 (the residual gradient after layer 0's
-  attention norm) with the rows F8 and units FA as the input (rows without an image have FA = 0, so they add
-  nothing), PRNG site j = 4 NL + 1 (after the head's 4 NL). With images the embedding's scatter still receives dx0 at
-  the image rows (the placeholder row's gradient).
+  projection (DI <= 1024 terms of int8 x int8; a row of RMS 1 has max <= sqrt(DI), so its unit a <= 2^24 sqrt(DI) /
+  127, as a norm output's).
+- **Backward**: the projector's gradient is the rule's usual `lin_dw` of dx0 (the gradient of the residual stream's
+  input x0) with the rows F8 and units FA as the input (rows without an image have FA = 0, so they add nothing), PRNG
+  site j = 4 NL + 1 (after the head's 4 NL). The embedding's scatter still receives dx0 at the image rows (the
+  placeholder row's gradient).
 - **Initialization** (`init_proj`, integers): int16 masters uniform on +-32512 from the PRNG stream seed + 2 * 2^32,
   one row scale `e = rms * 1774 / (127 isqrt(DI 2^20))` with rms the embedding's RMS (Q32): on rows of RMS 1 the
   projection has about the RMS of an embedding row. `from=` a checkpoint without a projector initializes one from
@@ -73,13 +74,13 @@ are kept); more captions without instructions: the rest of train2017 (118k).
 
 Layout (`data/vlm/`, git-ignored; sizes for the default 61000 images):
 
-    raw/              captions_{train,val}2017.json, llava_instruct_150k.json          SIZE_RAW
-    images/           train2017/*.jpg, val2017/*.jpg (COCO's files)                     SIZE_IMAGES
+    raw/              captions_{train,val}2017.json, llava_instruct_150k.json          316 MB
+    images/           train2017/*.jpg, val2017/*.jpg (COCO's files)                     9.4 GB
     encoder/          the SigLIP 2 checkpoint (model.safetensors, configs)             1.4 GB
-    feats/            f16_NNNNN.npy (2048 images x 64 x 768 float16 each) + names_NNNNN.txt: the cache   SIZE_F16
-                      rows.i8 (rows x 768 int8), rows.unit (int32 Q24), rows.npy, images.txt: the store  SIZE_I8
+    feats/            f16_NNNNN.npy (2048 images x 64 x 768 float16 each) + names_NNNNN.txt: the cache   5.6 GB
+                      rows.i8 (rows x 768 int8), rows.unit (int32 Q24), rows.npy, images.txt: the store  2.8 GB
     stage1/, stage2/  train/valid .bin (uint16 tokens) .mask.bin (1 = trained target) .img.bin (int32: feature
-                      row or -1), feats.* symlinks to the store, tokenizer.json, meta.json
+                      row or -1), feats.* symlinks to the store, tokenizer.json, meta.json      182 MB, 251 MB
 
 Documents (each ending with `<|endoftext|>`, shuffled and concatenated: the trainer draws windows as in pretraining):
 
@@ -90,10 +91,18 @@ Documents (each ending with `<|endoftext|>`, shuffled and concatenated: the trai
   has `<image>`; loss on the assistant turns; 10% text-only conversations. valid: the conversations of 500 train
   images that neither stage trains on (`meta.json` `heldout_images`).
 
-STATS
+| | documents | tokens | trained targets | image rows |
+|---|---|---|---|---|
+| stage 1 train | 297641 (59500 images x 5 captions) | 26.7M | 4.02M | 19.0M |
+| stage 1 valid | 5007 (1000 val2017 images) | 449k | 67k | 320k |
+| stage 2 train | 117811 (115k conversations + 10% text-only chat) | 37.1M | 25.0M | 7.37M |
+| stage 2 valid | 954 (500 held-out images) | 275k | 180k | 61k |
+
+Times (M4 Pro, shared with other GPU jobs): fetch 17 min (60 images/s, 32 threads), features 13.8 min (74 images/s,
+float32, batches of 32; float16 would be ~1.4x faster at 1% relative error), build 3 min.
 
 ```sh
-uv run python -m phase0.vlm_data all          # fetch (~17 min at 60 images/s), encoder, feats (~MIN min), build
+uv run python -m phase0.vlm_data all          # fetch (~17 min at 60 images/s), encoder, feats (~14 min), build
 uv run python -m phase0.vlm_data fetch --images 81479 && uv run python -m phase0.vlm_data feats   # more images
 ```
 
@@ -103,15 +112,35 @@ uv run python -m phase0.vlm_data fetch --images 81479 && uv run python -m phase0
 uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
 # stage 1: the projector alone, on captions, from the chat model (the base model works too)
 ./build/hybrid_int_train train runs/vlm-s1 from=runs/sft-mix-d768/step_04883 data=data/vlm/stage1 freeze=1 \
-    tokens=STAGE1_TOKENS lr=4294967 sched=wsd decay=0.2 seed=1
+    tokens=26000000 lr=4294967 sched=wsd decay=0.2 seed=1
 # stage 2: projector + model on the instructions (loss on assistant turns)
 ./build/hybrid_int_train train runs/vlm-s2 from=runs/vlm-s1/step_NNNNN data=data/vlm/stage2 \
-    tokens=STAGE2_TOKENS lr=268435 sched=wsd decay=0.2 seed=2
+    tokens=37000000 lr=268435 sched=wsd decay=0.2 seed=2
 ./build/hybrid_int_train eval runs/vlm-s1/step_NNNNN data=data/vlm/stage1            # masked caption loss
 ./build/hybrid_int_train eval runs/vlm-s1/step_NNNNN data=data/vlm/stage1 noimg=1    # the same without the images
+uv run python -m phase0.vlm_data caption --ckpt runs/vlm-s1/step_NNNNN --n 8       # greedy captions (the spec)
 ```
 
-SMOKE
+`tokens=` is about one epoch of each (stage 1: 6350 frozen steps of 4 x 1024, ~0.8 s each: ~1.5 h; stage
+2: ~9000 full steps, ~4 h at the SFT run's speed). lr: the projector moves like every matrix of the rule (about lr per
+element per step in real units, its weights start at ~1e-3), so stage 1 takes a larger lr than the model's (1e-3 =
+4294967 in Q32; 1e-4 was worse in the smoke runs); stage 2 the SFT run's (`docs/integer_hybrid.md`).
+
+**Smoke runs** (stage 1 from the chat model `runs/sft-mix-d768/step_04883`, `freeze=1 batch=2`, 300 steps of 2 x 1024
+tokens = 614k tokens, cosine schedule with 10% warmup, `eval_tokens=32768`: 4955 caption targets of val2017):
+
+| | masked caption loss (val) | train (mean of 10 steps) at 10 / 100 / 300 | time |
+|---|---|---|---|
+| the chat model, blind (no projector: placeholders only) | 4.677 | | |
+| lr 1e-4 (`runs/vlm-s1-smoke-lr1e4`), val at 150 / 300 | 3.705 / 3.625 | 4.88 / 3.91 / 3.80 | 2 min (5.1k tokens/s) |
+| **lr 1e-3** (`runs/vlm-s1-smoke-lr1e3`), val at 150 / 300 | 3.599 / **3.507** | 4.67 / 3.82 / 3.66 | 3.5 min (2.9k tokens/s, GPU shared) |
+| lr 1e-3, step 300, `eval noimg=1` | 4.677 (= the chat model: the frozen model is unchanged) | | |
+
+The images are worth 1.17 nats per caption token after 4 minutes of training the projector alone; `eval` equals the
+run's val line bit for bit. Greedy captions of the lr 1e-3 checkpoint (`phase0.vlm_data caption`) are still generic
+("A man standing in a park.", "A man walking on a street." for a bear, a skier, a phone and a bus): a full stage 1 is
+the next step. A checkpoint with a projector still decodes text as before (`examples/hybrid_int_gen.tern`: the same
+tokens as the chat model).
 
 ## What's left
 

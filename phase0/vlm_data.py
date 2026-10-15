@@ -421,7 +421,8 @@ def caption(a):
                 break
             out.append(nxt)
         ref = tok.decode(doc[a_pos + 1:].tolist())
-        print(f"{a.stage_dir} valid image row {img[0] // ROWS}: {tok.decode(out)!r}  (reference: {ref!r})", flush=True)
+        print(f"{a.stage_dir} valid, image {img[0] // ROWS} of the store: {tok.decode(out)!r}  (reference: {ref!r})",
+              flush=True)
         if len(seen) >= a.n:
             break
 
