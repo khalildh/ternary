@@ -10,9 +10,10 @@ compared with a standard non-negative TopK SAE at the same m and k. The codes ca
 | activation dump (tern, GPU): `acts` | `examples/hybrid_int_train.tern` (`HM.run` in `examples/hybrid_int_model.tern`) |
 | spliced LM loss in the integer model: `splice` | `examples/hybrid_int_train.tern`; driver `sae/splice.py` |
 | dump reader and the dump's spec (`tern/intref_hybrid.py`'s forward) | `sae/acts.py` |
-| SAEs (MLX): `topk`, `trit`, `trit2` | `sae/model.py` |
+| SAEs (MLX): `topk`, `trit`, `trit2`, `binary` | `sae/model.py` |
 | trainer CLI, metrics | `sae/train.py`, `sae/metrics.py` |
 | feature report (top contexts per latent) | `sae/features.py` |
+| interpretability: sign coherence, monosemanticity proxies, sparse probing, absorption (no LLM); autointerp (LLM) | `sae/interp.py`, `sae/autointerp.py`; docs/sae_interp.md |
 | codes in the triadic sims' format, a memory demo | `sae/triadic.py` |
 | tests | `tests/test_sae.py` |
 
@@ -70,6 +71,12 @@ measurements):
 | `--resample-every N` | re-initialize latents dead for `--dead-tokens` every N steps (to residuals of the batch, drawn ∝ squared error; Adam moments reset), not in the last 20% |
 | `--matryoshka 1024,4096` | the loss averages the FVU of the codes' first 1024, 4096 and all m latents (Matryoshka SAEs) |
 | `--b-dec median` | b_dec initialized to the sample's geometric median (Gao et al.) instead of its mean |
+| `--kind binary` | the one-sided counterpart of trit: the k largest pre kept as 1 (codes in {0, 1}), the same scale / gain / pre-norm / annealing; with `--m 2m` as many one-sided features as trit's polarities |
+| `--split-at 0.3,0.6 --split-r 0.8` | trit: at those fractions of training, latents whose + and − sides are unrelated features (sae/interp.py relatedness < split-r, label-free signals) become one-sided; the minor side moves to a dead / rarely used latent when there is one (docs/sae_interp.md) |
+| `--pair-init` | topk / binary: latents m/2.. start as the negations of latents ..m/2 (an untied ternary code) |
+
+Interpretability (docs/sae_interp.md): most two-sided trit latents pack two unrelated features into their signs; with
+`--split-at 0.3,0.6` that drops from 16% to 3% of the latents at no FVU cost, so add it when the codes are to be read.
 
 Recommended for the ternary SAEs: `--pre-norm --gain --anneal 0.5` (smoke run: trit FVU 0.115 -> 0.096 and dead
 29% -> 2%, trit2 0.100 -> 0.089); for TopK: `--select batch` (same FVU, dead 4% -> 2%).
