@@ -2541,6 +2541,16 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   const _modelChange = $("model-select").onchange;
   $("model-select").onchange = async (e) => { await _modelChange(e); if (tab === "neur") showNeurons(); };
   window.ternNeurons = { openUnit, showNeurons, drawNeurons, selectNeuron };
+  // the neuron graph's nodes (chat/neuron_graph.py) open here: the unit's page in the Neurons tab when the site is built
+  window.openNeuronDashboard = async (layer, unit, ctx) => {
+    const code = trace && trace.ffn_name && /code/.test(trace.ffn_name);
+    await sitesP();
+    const site = `${code ? "codes" : "mlp"}.${layer}`, s = siteOf(site);
+    if (!s || !s.built) return false;                      // not built: the graph shows its own card
+    $("nsite").value = site; store.set("inspect.nsite", site); setTab("neur");
+    await openUnit($("nunit"), site, String(unit));
+    return true;
+  };
 })();
 // ---- /neurons
 // ---- explain: "Audit this unit" for the FFN units of the selected position (chat/explain.py; only with --claude):
@@ -2553,7 +2563,7 @@ function exUnitName(layer, j, width) {
 }
 function exAudit(spec) {
   clOpen();
-  $("cl-q").value = `Audit ${spec} using the explanation protocol`;
+  $("cl-q").value = `Audit ${spec} using the explanation protocol: explain_scan its top contexts; write one specific hypothesis; BEFORE scoring, write 5 positives, 5 near misses, 3 distant controls and a blind-maximum text from the hypothesis alone; explain_test them; check the other pole and any gate− up− echo; if it has several facets, explain_bundles and test each bundle; revise until it wins or clearly loses; store the result with explain_notes.`;
   $("cl-q").focus();
 }
 async function drawAudit() {
@@ -2681,17 +2691,12 @@ async function drawAudit() {
     box.append(el("div", { id: "ngcard" }));
   };
   const name = (g, n) => g.units?.[`${n.layer}.${n.unit}`]?.name ?? `n${n.unit}`;
-  let dashOK = null;                                 // /api/neurons/unit: unknown, there (true), missing (false)
   async function showNeuron(g, n) {
     const card = $("ngcard");
     if (!card) return;
-    if (typeof window.openNeuronDashboard === "function") { window.openNeuronDashboard(n.layer, n.unit, { trace: g.trace, pos: n.pos }); return; }
-    if (dashOK !== false) try {                      // another feature's neuron dashboard, when the server has it
-      const q = `model=${enc(info.id)}&layer=${n.layer}&unit=${n.unit}` + (g.trace ? `&trace=${enc(g.trace)}` : "");
-      const r = await fetch("/api/neurons/unit?" + q);
-      if (r.status === 404 && dashOK === null) dashOK = false;      // no such endpoint: not asked again
-      if (r.ok) { dashOK = true; const d = await r.json(); if (d && !d.error) { card.replaceChildren(remoteCard(n, d)); return; } }
-    } catch {}
+    // the unit's page in the Neurons tab (chat/neurons.py) when its site is built, else the card below
+    if (typeof window.openNeuronDashboard === "function" &&
+        await window.openNeuronDashboard(n.layer, g.unit_kind === "code" ? name(g, n) : n.unit, { trace: g.trace, pos: n.pos })) return;
     card.replaceChildren(inlineCard(g, n));
     card.scrollIntoView({ block: "nearest" });
   }
@@ -2716,12 +2721,6 @@ async function drawAudit() {
       el("h2", { textContent: "Its output promotes" }), logits(u.promotes),
       el("h2", { textContent: "and suppresses" }), logits(u.suppresses),
       el("p", { className: "hint", textContent: "Tokens shaded by the activation (green +, pink − poles in the graph; here blue +, red −). Promotes / suppresses: its write direction read through the final norm and the head, at the graph's position (direct path only)." }));
-  }
-  function remoteCard(n, d) {
-    const kids = [el("div", { style: "font-weight:600", textContent: `${n.label} · neuron dashboard` })];
-    const kv = Object.entries(d).filter(([, v]) => ["number", "string", "boolean"].includes(typeof v)).slice(0, 12);
-    kids.push(el("div", { className: "kv" }, ...kv.map(([k, v]) => el("div", {}, el("b", { textContent: typeof v === "number" ? num(v) : String(v) }), el("span", { textContent: k })))));
-    return el("div", { className: "ngcard" }, ...kids);
   }
   if (trace) drawGraphBox();
 })();

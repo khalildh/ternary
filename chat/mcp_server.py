@@ -518,7 +518,10 @@ TOOLS = [
          "negative pole included; the hybrid's code units x_i / y_j, exact outputs, approximate in-edges); errors "
          "are only the quantization gaps. kind \"features\": through the ffn.* transcoders (needs them).",
          {"trace": TRACE, "pos": I(), "target": I("a token id (default: the top prediction)"),
-          "max_nodes": I("default 200")}, "POST", "/api/graph", required=("trace", "pos"), requires=True),
+          "max_nodes": I("default 200"), "kind": S("neurons | features (default: features when the model has "
+                                                   "transcoders, else neurons)"),
+          "group": S("neurons only: none | unit (one supernode per unit across positions)")},
+         "POST", "/api/graph", required=("trace", "pos"), requires=True),
     # ---- neurons: the model's own units, each with a + pole and a - pole (chat/neurons.py)
     Tool("neurons", "A model's neuron sites (its own units, no dictionary): mlp.L, the integer transformer's SwiGLU "
          "hidden units h = SiLU(gate) * up, or codes.L, the hybrid's signed triadic code units x0.., y0... Each unit "
@@ -549,10 +552,6 @@ TOOLS = [
           "top": I("how many units (default 20)")}, "GET", "/api/inspect/neurons", required=("trace", "site", "pos"),
          fmt=fmt_trace_neurons, requires=True),
     # ---- /neurons
-          "max_nodes": I("default 200"), "kind": S("neurons | features (default: features when the model has "
-                                                   "transcoders, else neurons)"),
-          "group": S("neurons only: none | unit (one supernode per unit across positions)")},
-         "POST", "/api/graph", required=("trace", "pos"), requires=True),
 ]
 
 # ---- explain: explanation tests of one unit (chat/explain.py, docs/explanations.md)
