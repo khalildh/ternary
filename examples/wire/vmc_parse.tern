@@ -306,7 +306,7 @@ fn _postfix(p: Parser) -> int {
                 }
             }
             _expect(p, ")")
-            let k = node(A, "call", A.s[e], -1, -1, -1, A.line[e], A.col[e])
+            let k = node(A, "call", A.s[e], -1, -1, -1, t.line, t.col)     # at '(' (where tern reports call errors)
             A.kids[k] = args
             e = k
         } else {

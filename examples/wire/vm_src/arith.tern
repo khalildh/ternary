@@ -1,0 +1,11 @@
+# tern's integer semantics: / rounds to nearest (ties toward zero), % is balanced (a - b * (a / b))
+let pairs = [7, 2, -7, 2, 8, 3, 5, 2, 10, 4, 7, 3, 7, 4, -7, -2, 5, -3, 0, 5, 1, 3, -1, 3, 2, 4, -2, 4,
+             100, 7, -100, 7, 99, -10, 12345, 100, 6, 4, -6, 4, 9, 6]
+let i = 0
+while i < len(pairs) {
+    let a = pairs[i]
+    let b = pairs[i + 1]
+    print(a, b, a / b, a % b, a * b - a + b, -a, abs(a - b), min(a, b), max(a, b))
+    i = i + 2
+}
+print(3 * (4 + 5) - 6 * 2, (1 + 2) * (3 - 7), 2 - 3 - 4, 100 / 7 / 3, 17 % 5 % 3)

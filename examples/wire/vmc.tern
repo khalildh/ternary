@@ -1319,6 +1319,19 @@ fn run_opts(G: Gen, o: vm.Opts) -> Out {
         line = I.line
         col = I.col
         err = err_msg(G, R, I)
+        if R.err == ERR_NORET {
+            # tern reports it at the call: the return address is on top of the stack
+            let sp = R.trace[R.steps][1]
+            let callee = map_get_or(R.mem, sp - G.k - 1, 0) - 1
+            if callee >= 0 {
+                line = G.cm.code[callee].line
+                col = G.cm.code[callee].col
+            }
+        }
+        if R.err == ERR_STACK {
+            line = 0
+            col = 0
+        }
     } else {
         if R.halted == false { err = format("step limit reached ({} steps)", R.steps) }
     }
@@ -1332,7 +1345,9 @@ fn err_msg(G: Gen, R: vm.Run, I: Ins) -> str {
     if R.err == ERR_DIV { return "division by zero" }
     if R.err == ERR_STACK { return "stack overflow (recursion too deep)" }
     if R.err == ERR_OOM { return "out of memory (the wire VM heap is full)" }
-    if R.err == ERR_NORET { return format("{}() reached the end of its body without `return`", I.name) }
+    if R.err == ERR_NORET {
+        return format("{}() reached the end of its body without `return`, but returns a value on other paths", I.name)
+    }
     if R.err == vm.ERR_OVERFLOW {
         return format("integer overflow: a value left the wire VM's exact range (+-{})", G.prog.wmax)
     }

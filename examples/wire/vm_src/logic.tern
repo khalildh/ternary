@@ -1,0 +1,7 @@
+fn between(x: int, lo: int, hi: int) -> logic { return lo <= x & x < hi }
+let t = true
+let f = false
+print(t & f, t | f, -t, -f, t == f, t != f, -(t & -f))
+for x in 0..6 {
+    print(x, between(x, 2, 4), between(x, 2, 4) | x == 5, x % 2 == 0 & x > 2)
+}

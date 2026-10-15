@@ -1,0 +1,4 @@
+fn get(a: list[int], i: int) -> int { return a[i] }
+let a = [10, 20, 30]
+print(get(a, 2))
+print(get(a, 3))
