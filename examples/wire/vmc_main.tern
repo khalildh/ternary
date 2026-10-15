@@ -58,12 +58,14 @@ if ir {
     for l in vmc.listing(C) { print(l) }
 }
 let G = vmc.build(C, stack, heap)
+let tr = clock_ns()
 let O = vmc_gen.run_opts(G, steps, mode, t0)
+let ms = max((clock_ns() - tr) / 1000000, 1)
 for l in O.text { print(l) }
 if stats {
     let z = vm.vm_size(G.prog)
-    print(format("# {} instructions, {} registers; step net: {}; {} steps, {} reads", G.nins, G.k, vm.size_str(z),
-                 O.steps, O.reads))
+    print(format("# {} instructions, {} registers; step net: {}; {} steps, {} reads; run {} ms ({} steps / s)", G.nins,
+                 G.k, vm.size_str(z), O.steps, O.reads, ms, O.steps * 1000 / ms))
 }
 if O.err != "" {
     if O.line > 0 {

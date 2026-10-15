@@ -40,6 +40,7 @@ uv run python -m tern examples/wire/vmc_main.tern prog.tern            # prints 
 uv run python -m tern examples/wire/vmc_main.tern prog.tern --stats --ir   # + the instructions, net size, steps
 uv run python -m tern examples/wire/vmc_main.tern prog.tern --check    # every read via attention AND the index
 uv run python -m tern examples/wire/vmc_main.tern prog.tern --nofuse   # one instruction per step
+uv run python -m tern examples/wire/vmc_main.tern prog.tern --budget 24 # deeper fused blocks (default 16)
 uv run python -m tern examples/wire/vmc_main.tern prog.tern --stack N --heap N   # memory sizes (cells)
 uv run python -m tern examples/wire/vm_demo.tern quick                 # builder / ISA: sizes, checked runs
 uv run python -m tern.test examples/wire/test_vm.tern                  # builder, attention memory
@@ -149,7 +150,7 @@ positive and negative parts `ap = relu(a)`, `an = relu(−a)` (both in `0..INT_M
 | program | top-level `fn`s, `type`s and statements (the main program); `#` comments, `;`, line continuation after an operator, newlines inside brackets; a function must be defined before top-level code calls it (`undefined name 'f'` at the call, as the interpreter) |
 | types | `int` (40-trit wrap), `logic` (`true` / `false` / `unknown`, three-valued `& \| -`), `trit` (`'-' '0' '+'`), `str` (UTF-8 bytes), unit `()`, `list[T]` (any T, lists of lists), tuples, records `type P = { x: int, ... }` (generic too), sum types `type S = A(int) \| B` (generic, recursive), `Option` / `Result`, `fn(A) -> B` values, `map[K, V]`, `set[T]`; annotations optional (Hindley-Milner inference; top-level functions are polymorphic and compiled once per type instance) |
 | statements | `let` (with tuple / record patterns), assignment (`x = `, `a[i] = `, `a[i][j] = `), `if` / `else if` / `else`, `while`, `for i in lo..hi`, `for x in list / str / map / set` (with patterns), `break`, `continue`, `return [e]`, nested `fn`s (closures), expression statements |
-| expressions | literals, `+ − * / %` (tern's: `/` rounds to nearest with ties toward zero, `%` = `a − b·(a / b)`, all wrapping), `== != < <= > >= <=>` on ints, trits, logic, strings, lists, tuples, records, variants; int `&` / `\|` (tritwise min / max), unary `-`, calls (any depth of recursion), closures as values, `[e, ...]`, `a[i]`, `a[i..j]`, `s[i]`, tuples `(a, b)` and `t.0`, records `P { x: 1, ..r }` and `r.x`, constructors, `match` (int / logic / trit / string-free literal patterns, `_`, variables, tuples, records, constructors, guards; non-exhaustive matches stop with tern's error), `INT_MAX` |
+| expressions | literals, `+ − * / %` (tern's: `/` rounds to nearest with ties toward zero, `%` = `a − b·(a / b)`, all wrapping), `== != < <= > >= <=>` on ints, trits, logic, strings, lists, tuples, records, variants; int `&` / `\|` (tritwise min / max), unary `-`, calls (any depth of recursion), closures as values, `[e, ...]`, `a[i]`, `a[i..j]`, `s[i]`, tuples `(a, b)` and `t.0`, records `P { x: 1, ..r }` and `r.x`, constructors, `match` (int / logic / trit literal patterns, `_`, variables, tuples, records, constructors, guards; non-exhaustive matches stop with tern's error), `INT_MAX` |
 | builtins | `print` (every type, tern's formatting: lists, records, variants, strings quoted inside containers), `str`, `format` (`{}`, `{{ }}`), `len`, `push`, `pop`, `min`, `max`, `abs`, `panic`, `unwrap`, `expect`, `map_*`, `set_*`, `map_of` / `set_of`; the prelude's functions (`sort`, `sorted`, `reversed`, `sum`, `has`, `index_of`, `map`, `filter`, `fold`, `concat`, `max_of`, ...) are compiled from `tern/std/prelude.tern` itself when a program uses them |
 | runtime errors | tern's messages at tern's line:col: `index i out of range for length n`, `division by zero`, `pop from an empty list`, `f() reached the end of its body without \`return\`, ...`, `condition is unknown; use match to handle it`, `panic` / `unwrap` / `expect` messages, `no match arm matched`, `undefined name` (call before definition), `stack overflow (recursion too deep)`, and `out of memory` when the heap is full after a collection |
 
@@ -196,9 +197,10 @@ hoisted into temporaries in tern's evaluation order.
 - **The heap is collected.** `vmc_lib.tern`'s allocator (in the subset) keeps 65 size-class free lists; when
   the heap is full it runs a conservative mark-and-sweep collector: roots are the globals and the whole stack
   (every live register of every frame was saved there by the calls), every cell that points to the start of
-  an allocated object marks it, and unmarked objects go back to the free lists. Only when the heap is still
-  full after a collection does the program stop with `out of memory`. `vm_src/gc.tern` allocates ~1600
-  objects in a 3000-cell heap.
+  an allocated object marks it; the sweep coalesces every run of unmarked objects into one free block (a run
+  at the end goes back to the bump pointer), and an allocation with no block of its exact size splits a larger
+  one. Only when the heap is still full after a collection does the program stop with `out of memory`.
+  `vm_src/gc.tern` allocates ~2000 objects (~7000 cells) through a 3000-cell heap.
 - **Runtime library in the subset** (chunks compiled only when used): `__div` / `__mod` (binary long division
   with tern's rounding), `__mulw`, `__tritwise` (int `&` / `\|`), strings (`__concat`, `__slice`,
   `__str_cmp`, `__str_int`), maps and sets, `unwrap`. Errors inside the library are reported at the user's
@@ -245,7 +247,38 @@ Every program in `examples/wire/vm_src` prints exactly what the tern interpreter
 error line (message and line:col), checked by `tests/test_wire_vm.py` (and three random variants of a template
 with gcd, division, a selection sort and an in- or out-of-range index):
 
-RESULTS_TABLE
+| program | what | instructions | registers | layers | ops | trit weights | steps | equal |
+|---|---|---|---|---|---|---|---|---|
+| `arith` | `/` `%` and arithmetic on sign / rounding cases | 351 | 7 | 32 | 6202 | 20931 | 1779 | yes |
+| `arrays` | functions with lists: sum, max, reverse in place, aliasing, push, histogram, prefix sums | 370 | 8 | 32 | 6724 | 22635 | 993 | yes |
+| `closures` | nested functions, captured and assigned variables, counters, functions as arguments and results, memoized recursion, map / filter / fold | 591 | 8 | 32 | 9132 | 31025 | 5511 | yes |
+| `control` | `break` / `continue`, nested loops, globals used by a function | 71 | 4 | 27 | 1498 | 4888 | 423 | yes |
+| `deep` | recursion 20000 deep | 12 | 2 | 20 | 299 | 919 | 80006 | yes |
+| `defbefore` | a call before the `fn` statement has run: `undefined name` | 25 | 2 | 17 | 386 | 1198 | 15 | yes |
+| `err_div` | division by zero | 33 | 5 | 27 | 1037 | 3325 | 113 | yes |
+| `err_index` | `a[3]` on a 3-list inside a function | 186 | 7 | 32 | 3364 | 11339 | 44 | yes |
+| `err_overflow` | `fact(25)`: wraps at 40 trits, as tern | 75 | 7 | 27 | 2012 | 6475 | 2767 | yes |
+| `err_stack` | unbounded recursion (`--stack 600`) | 9 | 2 | 16 | 251 | 756 | 201 | yes |
+| `err_store` | `a[-1] = 3` | 189 | 7 | 32 | 3470 | 11689 | 54 | yes |
+| `gc` | allocates ~6000 cells through a 3000-cell heap (`--heap 3000`) | 354 | 8 | 32 | 6696 | 22692 | 123724 | yes |
+| `lists2` | lists of lists, slices, `pop`, prelude list functions, `pop` of an empty list | 866 | 10 | 32 | 15487 | 52187 | 2761 | yes |
+| `logic` | `& \| -`, comparisons, a logic-returning function | 61 | 6 | 27 | 1391 | 4535 | 230 | yes |
+| `maps` | maps and sets of strings, ints, tuples; printing; `map_of` | 1040 | 8 | 32 | 15296 | 52026 | 3365 | yes |
+| `match` | `match` on ints, logic, trits, tuples, guards, `_`; non-exhaustive | 326 | 8 | 32 | 5618 | 18882 | 578 | yes |
+| `mutual` | mutual recursion, Collatz with `/` `%` | 128 | 7 | 28 | 2973 | 9728 | 3050 | yes |
+| `noret` | a missing `return` | 13 | 2 | 19 | 276 | 820 | 9 | yes |
+| `rec` | recursive factorial, Fibonacci, gcd, Ackermann(2, 2) | 332 | 9 | 32 | 6162 | 20740 | 2403 | yes |
+| `records` | records, `..r` update, field access, destructuring `let`, tuples | 447 | 8 | 32 | 6968 | 23631 | 385 | yes |
+| `sort` | bubble and insertion sort (with `break`) of lists built with `push` | 322 | 9 | 32 | 6432 | 21672 | 1561 | yes |
+| `strings` | UTF-8 strings: `+`, `len`, `s[i]`, slices, comparisons, `str`, `format`, iteration | 702 | 10 | 32 | 12597 | 42682 | 4315 | yes |
+| `sums` | sum types, Option / Result, recursive trees, constructors as values | 860 | 8 | 32 | 12199 | 41199 | 1887 | yes |
+| `trits` | trits, `<=>`, three-valued logic with `unknown`, int `&` / `\|` | 329 | 11 | 32 | 6380 | 21705 | 12840 | yes |
+| `wrap` | the 40-trit wrap: `INT_MAX + 1`, products, factorials to 40, hashes | 392 | 8 | 32 | 7640 | 25680 | 24250 | yes |
+
+Each run above is the differential test's (compile, build, run: 5 s to 4 minutes in the interpreter, `gc` 18
+minutes: its collections walk the heap a few steps per cell). The nets have 16-32 layers whatever the program
+(the library's deepest fused block sets the depth once a program uses the allocator); instructions, ops and
+weights grow with the code (the library included).
 
 `test_vmc.tern` adds small inline programs (arithmetic and rounding, the 40-trit wrap across `INT_MAX`,
 strings / tuples / `match`, runtime errors), out-of-subset programs with their exact messages and positions, a
@@ -254,7 +287,43 @@ the same size after any number of steps.
 
 ### Steps per loop iteration and speed
 
-FUSION_TABLE
+Four loops of 400 iterations (`for i in 0..N { s = s + i }`; gcd(1, N) by subtraction; a call
+`s = s + sq(i)` per iteration; a list scan with `if a[i] % 3 == 0`), through the previous version of this
+compiler (commit `be5ac17`: one instruction per step, the previous runner), the current one without fusion
+(`--nofuse`) and with fused blocks at the default depth budget (16) and at 24. Steps per iteration are exact
+(the difference between N = 400 and N = 200); steps / s is the run alone (`--stats`, the interpreter, one
+process on a shared 4-core machine: ±20 %):
+
+| loop | version | steps / iteration | layers | ops | steps / s | iterations / s |
+|---|---|---|---|---|---|---|
+| `for` sum | be5ac17 | 5 | 14 | 168 | 322 | 64 |
+| | no fusion | 5 | 14 | 168 | 431 | 86 |
+| | fused (16) | **1** | 23 | 175 | 263 | **263** |
+| gcd | be5ac17 | 4 | 18 | 340 | 224 | 56 |
+| | no fusion | 4 | 18 | 340 | 339 | 85 |
+| | fused (16) | 2 | 23 | 362 | 269 | 134 |
+| | fused (24) | **1** | 36 | 386 | 167 | **167** |
+| call per iteration | be5ac17 | 9 | 21 | 1939 | 169 | 19 |
+| | no fusion | 9 | 22 | 1978 | 205 | 23 |
+| | fused (16) | **5** | 27 | 1991 | 169 | **34** |
+| list scan with `%` | be5ac17 | 124 | 29 | 3441 | 120 | 1.0 |
+| | no fusion | 163 | 29 | 4268 | 135 | 0.8 |
+| | fused (16) | 78 | 32 | 4324 | 123 | 1.6 |
+| | fused (24) | **70** | 32 | 4362 | 127 | **1.8** |
+
+- **Steps per iteration**: a loop whose body is pure takes one step per iteration (the `for` sum: 5 → 1; gcd
+  at budget 24: 4 → 1). A call costs `call`, the callee's blocks, `ret` and the copy of the result (9 → 5). The
+  list scan is dominated by `%` (a library call: the doubling table and the quotient loop, ~4 steps per
+  quotient bit); the loop's own instructions (element reads, the branch, the call) are a handful of steps.
+- **The trade-off**: fused blocks deepen the net (every step runs every instruction's gates, so the deepest
+  block sets the depth: gcd 18 → 23 → 36 layers), and steps / s falls with depth; iterations / s still rise
+  (gcd: 56 → 134 → 167). The default budget 16 keeps the net within a few layers of the unfused one on the
+  test programs (16-32 layers); `--budget 24` fuses deeper loops.
+- **The runner**: at the same net, steps / s rose about 1.3-1.5× (be5ac17 → no fusion on `for` and gcd): small
+  layers run as two dense matrix-vector products over the columns they read instead of gather / scatter (6
+  tensor calls instead of 9), and a net that passed the range proof runs without per-layer checks. On
+  `deep.tern` with depth 2000 (20 layers, 8006 steps): 174 → 258 steps / s. The interpreter's per-call overhead
+  (~40 µs per tensor call) is what remains; one step of a 30-layer net is ~200 tensor calls.
 
 ### Builder and ISA
 
@@ -288,4 +357,23 @@ gcd unrolled vs step machine:
 
 ## Limits
 
-LIMITS
+- **Speed.** The tern interpreter runs a source program's net at roughly 150-400 steps / s (16-32 sparse or
+  dense layers, ~6-9 tensor calls each; the interpreter's per-call overhead dominates), and compiling a program
+  takes 5-30 s (the type inference, lowering and code generation are tern code run by the interpreter). The
+  fast tier of the differential suite takes a few minutes on 4 workers, the full one (`TERN_WIRE_VM_FULL=1`)
+  about half an hour. Not tried compiled (no ARM64 here).
+- **Division and wrapping multiplication are library calls.** `a / b`, `a % b` (a doubling table, ~4 steps per
+  quotient bit) and a product that may wrap (`__mulw`: three divisions by 3^20) cost tens to hundreds of steps;
+  the loop that sums the multiples of 3 below 400 spends most of its 60+ steps per iteration in `%`.
+- **Fusion stops at memory.** A fused block holds only pure instructions; loads, stores, calls and output each
+  take their own step, and a loop with a list read and a store takes several steps per iteration.
+- **Floats** (above), string patterns in `match`, `<<` / `>>`, tasks, `parallel` / `gpu`, tensors, trit
+  vectors, modules (`import`), files, time and random are outside the subset.
+- **Memory.** Stack and heap sizes are free parameters (`--stack`, `--heap`; defaults 4M and 1M cells), but the
+  attention key uses `a²`, so the whole memory (globals, stack, heap, the heap's flag and mark-stack areas: about
+  stack + 3 · heap cells) must stay below ~3 · 10^9 cells; `--stack 10^8 --heap 10^8` works with every read
+  checked against the attention. The collector is conservative (an int that equals an object's address keeps
+  it alive) and stops the world (a collection costs a few steps per heap cell); maps are association lists
+  (O(n) lookups).
+- **The range proof trusts its lemmas.** The interval analysis is exact over the circuit, but the declared
+  ranges (`vm_declare`) are claims of the builders that make them (tested, not machine-checked).

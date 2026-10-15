@@ -112,8 +112,11 @@ fn lex(src: str) -> list[Tok] {
             continue
         }
         if ch == 35 {
-            let j = find(substr(src, i, n), "\n")
-            if j < 0 { i = n } else { i = i + j }
+            # a comment: up to the newline
+            while i < n {
+                if src[i] == 10 { break }
+                i = i + 1
+            }
             continue
         }
         if ch >= 48 & ch <= 57 {
