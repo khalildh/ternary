@@ -83,8 +83,8 @@ if tier == "a" | tier == "all" {
     }
 }
 
-# Tier b: compiled nets with k weights flipped at random, then retrained (greedy trit
-# coordinate descent) back toward the compiled program on the whole domain.
+# Tier b: compiled nets with k weights flipped at random, then retrained (trit coordinate
+# descent with annealing, 20000 steps) back toward the compiled program on the whole domain.
 if tier == "b" | tier == "all" {
     print("tier b: compiled nets, perturbed and retrained")
     print("| net | flips | perturbed net = program | decompiled (lines / ops) | idioms | retrained: wrong points | decompiled (lines / ops) | idioms |")
@@ -100,7 +100,7 @@ if tier == "b" | tier == "all" {
             let same = agree(dc.dc_eval(praw, pts), want)
             let pname = cs.name + "_p" + str(k)
             let dp = decompile_write(pname, praw, cs.ins, 4096)
-            let r = tt.tt_train(pnet, pts, want, cs.outs, tt.tt_opts(20000, 7 + k))
+            let r = tt.tt_train(pnet, pts, want, cs.outs, TrainOpts { max_evals: 20000, kick: 3, plateau: 10, seed: 7 + k, temp: 2.0 })
             let rname = cs.name + "_p" + str(k) + "_rt"
             let dr = decompile_write(rname, dc.dc_from_net(r.net, cs.outs), cs.ins, 4096)
             print(format("| {} | {} | {} | {} | {} | {} | {} | {} |", cs.name, k, pct(same, len(pts)), size(dp), stat_str(dp.stats), r.wrong, size(dr), stat_str(dr.stats)))
@@ -153,9 +153,16 @@ if tier == "c" | tier == "all" {
         let (name, ins, widths, nout) = tk
         let pts = dc.dc_points(ins, 4096, 1)
         let want = task_want(name, pts)
-        let (net0, outs) = tt.tt_new_net(len(ins), widths, nout, 20, 5)
-        let o = TrainOpts { max_evals: evals, kick: 3, plateau: 10, seed: 7, temp: 2.0 }
-        let r = tt.tt_train(net0, pts, want, outs, o)
+        # the best of up to 4 runs (sparse random starts, annealing); stop at an exact net
+        let (net0, outs) = tt.tt_new_net(len(ins), widths, nout, 10, 5)
+        let r = tt.tt_train(net0, pts, want, outs, TrainOpts { max_evals: evals, kick: 3, plateau: 10, seed: 7, temp: 10.0 })
+        for seed in [6, 7, 8] {
+            if r.wrong > 0 {
+                let (n1, o1) = tt.tt_new_net(len(ins), widths, nout, 10, seed)
+                let r1 = tt.tt_train(n1, pts, want, o1, TrainOpts { max_evals: evals, kick: 3, plateau: 10, seed: seed + 2, temp: 10.0 })
+                if r1.wrong < r.wrong { r = r1 }
+            }
+        }
         let raw = dc.dc_from_net(r.net, outs)
         let d = decompile_write(name + "_tr", raw, ins, 4096)
         let pnet = tt.tt_prune(r.net, pts, outs)

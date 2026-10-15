@@ -1194,10 +1194,7 @@ fn _cond_of(R: RState, g: Aff) -> (str, Item) {
     let (items, res) = _parts(R, g)
     R.mute[0] = R.mute[0] - 1
     if len(items) == 1 & a_isconst(res) & res.k == 0 {
-        if items[0].c == 1 & items[0].cond != "" {
-            if R.mute[0] == 0 { _parts(R, g) }
-            return (items[0].cond, items[0])
-        }
+        if items[0].c == 1 & items[0].cond != "" { return (items[0].cond, items[0]) }
     }
     let (s, p) = _assemble(R, items, res, P_SUM)
     return (_wrap(s, p, P_SUM) + " == 1", none)
@@ -1814,10 +1811,77 @@ fn _emit(D: DState, rr: Rendered, ins: list[InSpec], fname: str) -> Decomp {
     src = src + "fn " + fname + "(" + join(params, ", ") + ") -> " + ret + " {\n" + bodytxt + "\n}\n"
     let ops = dc_ops(bodytxt) + dc_ops(tabtxt)
     let lines = len(body) + _table_lines(rr.tabs)
+    let st = dc_idioms(bodytxt + "\n" + tabtxt)
+    if len(rr.tabs) > 0 { map_set(st, "table", len(rr.tabs)) }
     return Decomp {
         fname: fname, source: src, nout: nout, ins: ins, lines: lines, ops: ops,
-        stats: rr.stats, exact: D.mode[0] == 1,
+        stats: st, exact: D.mode[0] == 1,
     }
+}
+
+# the index of the ")" closing the "(" at i
+fn _close_paren(s: str, i: int) -> int {
+    let depth = 0
+    let j = i
+    while j < len(s) {
+        if s[j] == 40 { depth = depth + 1 }
+        if s[j] == 41 {
+            depth = depth - 1
+            if depth == 0 { return j }
+        }
+        j = j + 1
+    }
+    return len(s) - 1
+}
+
+# Idioms in emitted text: select (match on a condition), lookup (match on a value),
+# compare (comparison operators), cmp3 (<=>), min / max / abs calls, relu (a max of a
+# compound expression and 0: a relu left over), mul (products of two non-constants),
+# let (named values).
+fn dc_idioms(src: str) -> map[str, int] {
+    let m: map[str, int] = map_new()
+    fn put(k: str, v: int) {
+        if v > 0 { map_set(m, k, v) }
+    }
+    let sel = _count(src, "{ true =>")
+    put("select", sel)
+    put("lookup", _count(src, "match ") - sel)
+    let cmps = 0
+    for op in [" >= ", " > ", " <= ", " < ", " == ", " != "] { cmps = cmps + _count(src, op) }
+    put("compare", cmps)
+    put("cmp3", _count(src, "<=>"))
+    put("min", _count(src, "min("))
+    put("abs", _count(src, "abs("))
+    let mx = 0
+    let relu = 0
+    let parts = split(src, "max(")
+    let pos = len(parts[0])
+    for i in 1..len(parts) {
+        let open = pos + 3
+        let close = _close_paren(src, open)
+        let inner = substr(src, open + 1, close)
+        let arg = ""
+        if ends_with(inner, ", 0") { arg = substr(inner, 0, len(inner) - 3) }
+        if starts_with(inner, "0, ") { arg = substr(inner, 3, len(inner)) }
+        if contains(arg, " ") {
+            relu = relu + 1
+        } else {
+            mx = mx + 1
+        }
+        pos = pos + 4 + len(parts[i])
+    }
+    put("max", mx)
+    put("relu", relu)
+    let mul = 0
+    let ps = split(src, " * ")
+    for i in 0..len(ps) - 1 {
+        let left = ps[i]
+        let c = left[len(left) - 1]
+        if c < 48 | c > 57 { mul = mul + 1 }
+    }
+    put("mul", mul)
+    put("let", _count(src, "    let "))
+    return m
 }
 
 fn _table_lines(tabs: list[str]) -> int {
