@@ -65,6 +65,10 @@ import `examples/trit_update.tern`, so run them with `TERN_PATH=examples`).
 The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.md)
 (`examples/wire/decompile.tern`).
 
+Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compiled net into a STARK
+proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`
+writes the net and its trace; the prover and verifier are in `wire_stark/`).
+
 ## Limits and next steps
 
 - Both branches always run and loops are unrolled, so a net grows with the steps it takes; a
