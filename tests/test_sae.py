@@ -136,3 +136,137 @@ def test_splice_interpreter(toy, tmp_path):
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_splice_compiled(toy, tmp_path, exe, device):
     splice_checks([str(exe)], toy, tmp_path, device)
+
+
+# ---------------------------------------------------------------- the SAEs (MLX on the CPU: small shapes)
+
+@pytest.fixture(autouse=True)
+def mlx_cpu():
+    import mlx.core as mx
+    mx.set_default_device(mx.cpu)
+
+
+def fit(kind, signed, m=96, steps=3000, seed=1):
+    from sae import synth
+    from sae import train as T
+    rows, D = synth.sparse_data(20000, 32, 48, 3, signed=signed, seed=seed)
+    p, cfg, _ = T.train(rows, 32, m, 3, kind=kind, steps=steps, batch=256, lr=1e-3, quiet=True, dead_tokens=20000)
+    ev, _ = synth.sparse_data(4000, 32, 48, 3, signed=signed, seed=seed)    # (the same dictionary, new rows)
+    return p, cfg, D, ev
+
+
+@pytest.mark.parametrize("kind,signed,fvu", [("topk", False, 0.05), ("trit", True, 0.15), ("trit2", True, 0.12)])
+def test_sae_recovers_synthetic_dictionary(kind, signed, fvu):
+    """48 unit atoms in 32 dimensions, 3 per row: TopK on non-negative coefficients, the ternary SAEs on ternary codes
+    times a per-row scale (the data they model exactly) find every atom (a decoder row of |cos| > 0.9) and
+    reconstruct held-out rows; the codes have exactly k nonzeros on the variant's levels."""
+    from sae import metrics as MT
+    from sae import model as SM
+    from sae import synth
+    p, cfg, D, ev = fit(kind, signed)
+    assert synth.recovered(D, np.array(p["W_dec"])) >= 0.95
+    met = MT.evaluate(p, cfg, ev)
+    assert met["fvu"] < fvu, met
+    idx, vals, score, s = SM.encode(p, cfg, ev.x[:500])
+    assert idx.shape == (500, 3) and (np.diff(idx, axis=1) > 0).all()     # k distinct latents, sorted
+    if kind == "topk":
+        assert (vals >= 0).all() and s is None
+    else:
+        allowed = {-1.0, 1.0} if kind == "trit" else {-2.0, -1.0, 1.0, 2.0}
+        assert set(np.unique(vals)) <= allowed and met["exactly_k"] and met["l0"] == 3
+        assert (s >= 0).all() and set(met["levels"]) <= {"1", "2"}
+    np.testing.assert_allclose(np.linalg.norm(np.array(p["W_dec"]), axis=1), 1.0, atol=1e-4)
+
+
+def test_sae_save_load_and_learned_scale(tmp_path):
+    """save / load round trip; the learned per-token scale trains too."""
+    from sae import model as SM
+    from sae import synth
+    from sae import train as T
+    rows, _ = synth.sparse_data(4000, 16, 24, 2, signed=True, seed=3)
+    p, cfg, h = T.train(rows, 16, 32, 2, kind="trit", scale="learned", steps=300, batch=128, lr=1e-3, quiet=True,
+                        log_every=100)
+    assert h[-1]["fvu"] < h[0]["fvu"]
+    SM.save(tmp_path / "s.npz", p, cfg, dict(min_pos=1))
+    q, c2, meta = SM.load(tmp_path / "s.npz")
+    assert c2 == cfg and meta["min_pos"] == 1
+    np.testing.assert_array_equal(SM.reconstruct(p, cfg, rows.x[:64]), SM.reconstruct(q, c2, rows.x[:64]))
+
+
+def test_end_to_end_on_toy_model(toy, tmp_path):
+    """A dump of the toy model (interpreter), an SAE trained on it with the CLI, its metrics, the spliced loss in the
+    integer model (sae/splice.py: clean == the dump's own rows for an int32 dump), the feature report and the triadic
+    export with its memory demo."""
+    from sae import features as FT
+    from sae import model as SM
+    from sae import splice as SP
+    from sae import train as T
+    from sae import triadic as TR
+    interp = [sys.executable, "-m", "tern", str(PROG)]
+    acts(interp, toy, tmp_path / "d", "cpu", layer=0, fmt="int32", tokens=900, shard_windows=15)   # 45 windows
+    T.main(["--acts", str(tmp_path / "d"), "--kind", "trit", "--m", "64", "--k", "4", "--steps", "150", "--batch",
+            "128", "--lr", "3e-3", "--device", "cpu", "--min-pos", "1", "--out", str(tmp_path / "s.npz"),
+            "--log-every", "50"])
+    met = json.loads((tmp_path / "s.npz.metrics.json").read_text())
+    assert met["l0"] == 4 and met["exactly_k"] and met["fvu"] < 1 and met["layer"] == 0
+    assert "same_token" in met["overlap"] and "adjacent" in met["overlap"]
+    assert len((tmp_path / "s.npz.log.jsonl").read_text().splitlines()) == 3
+
+    SP.main(["--sae", str(tmp_path / "s.npz"), "--acts", str(tmp_path / "d"), "--windows", "6", "--exe", "interp",
+             "--device", "cpu", "--mlx-device", "cpu", "--work", str(tmp_path / "w")])
+    r = json.loads((tmp_path / "s.npz.splice.json").read_text())
+    assert r["clean"] == r["dump"] and r["tokens"] == 120 and r["min_pos"] == 1
+    assert r["sae"] != r["clean"] and r["mean_ablation"] != r["clean"] and r["loss_recovered"] is not None
+    # rows below min_pos are kept: position 0 of the spliced rows is the dump's
+    w = A.Dump(tmp_path / "w" / "sae")
+    assert np.array_equal(w.q16(0)[w.pos(0) == 0], A.Dump(tmp_path / "d").q16(0)[w.pos(0) == 0])
+
+    p, cfg, meta = SM.load(tmp_path / "s.npz")
+    rep = FT.report(p, cfg, A.Dump(tmp_path / "d"), rows=500, n_features=6, top=3, ctx=4, min_pos=1)
+    assert len(rep["features"]) == 6 and rep["rows"] == 500
+    f = rep["features"][0]
+    assert set(f["polarities"]) == {"+", "-"} and f["freq"] > 0
+    ex = [e for pol in f["polarities"].values() for e in pol["top"]]
+    assert ex and all("[[" in e["text"] for e in ex) and all(len(pol["top"]) <= 3 for pol in f["polarities"].values())
+    assert FT.markdown(rep).startswith("# SAE features: trit")
+
+    out = TR.export(p, cfg, A.Dump(tmp_path / "d"), rows=800, n_tokens=5, per_token=10, min_pos=1)
+    np.savez(tmp_path / "c.npz", **out)
+    c = TR.load_codes(tmp_path / "c.npz")
+    assert c["n"] == 64 and c["p"] == 4 and len(c["tokens"]) == 5
+    for pos, sg in c["occurrences"] + c["tokens"]:
+        assert len(pos) == 4 and (np.diff(pos) > 0).all() and set(np.unique(sg)) <= {-1, 1} and sg.dtype == np.int8
+    res = TR.demo(tmp_path / "c.npz")
+    assert res["own_exact"] == 1.0 and 0 <= res["occurrence_exact"] <= 1
+
+
+def test_topk_two_stage_selection():
+    """The two-stage top-k of wide rows selects the same set as a full argpartition."""
+    import mlx.core as mx
+    from sae import model as SM
+    z = mx.random.normal((64, 16384), key=mx.random.key(0))
+    for k in (32, 64, 300):
+        got = np.sort(np.array(SM.topk_idx(z, k)), axis=1)
+        want = np.sort(np.argsort(-np.array(z), axis=1)[:, :k], axis=1)
+        assert np.array_equal(got, want)
+
+
+def test_sparse_cube_matches_dense():
+    """The demo's sparse counter cube == a dense one (triadic/structured.py's C += x (x) y (x) z, top-p read)."""
+    from sae import triadic as TR
+    rng = np.random.default_rng(0)
+    n, p = 30, 4
+    code = lambda: TR.sortc(rng.choice(n, p, replace=False), rng.choice([-1, 1], p))
+    facts = [(code(), code(), code()) for _ in range(40)]
+    sc = TR.SparseCube(n)
+    C = np.zeros((n, n, n), np.int64)
+    for x, y, z in facts:
+        sc.write(x, y, z)
+        C[np.ix_(x[0], y[0], z[0])] += x[1][:, None, None] * y[1][None, :, None] * z[1][None, None, :]
+    sc.seal()
+    for x, y, _ in facts[:10]:
+        r = (x[1][:, None, None] * y[1][None, :, None] * C[np.ix_(x[0], y[0])]).sum(axis=(0, 1))
+        top = np.argsort(-np.abs(r), kind="stable")[:p]
+        want = TR.sortc(top, np.sign(r[top]))
+        got = sc.read(x, y, p)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
