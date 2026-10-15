@@ -68,10 +68,11 @@ The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.
 ## Limits and next steps
 
 - Both branches always run and loops are unrolled, so a net grows with the steps it takes; a
-  `while` loop needs a bound. No strings, lists of runtime length, maps or recursion. The step machine
-  [wire_vm.md](wire_vm.md) (`examples/wire/vm.tern`) lifts the first two: the loop body is one constant-size
-  step net run as many steps as the data needs (gcd: 6 layers for any inputs, against 4 layers per unrolled
-  step), with memory as exact attention over the history of writes.
+  `while` loop needs a bound. No strings, lists of runtime length, maps or recursion. The wire VM
+  [wire_vm.md](wire_vm.md) (`examples/wire/vm.tern`, `vmc.tern`) lifts the first two: a program runs as steps of
+  one constant-size step net (gcd: 6 layers for any inputs, against 4 layers per unrolled step), memory is exact
+  attention over the history of writes, and a subset of tern source (functions, recursion, nested loops, lists)
+  compiles into it, printing what the interpreter prints.
 - Layers are dense over the whole wire vector (fine up to a few thousand wires); the operations
   are very sparse, so a sparse or gathered layout is the next step for large circuits.
 - Comparisons are step functions: their gradient is 0 almost everywhere, so a compiled net
