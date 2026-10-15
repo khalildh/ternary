@@ -120,7 +120,7 @@ fn test_step_net_sizes() {
     let z = vm.vm_size(V.gcd_prog())
     assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 27, 86, 0, 0))
     let s = vm.vm_size(V.sort_prog(9))
-    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (14, 114, 328, 2, 2, 2))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (13, 117, 330, 2, 2, 2))
     let h = vm.vm_size(V.hist_prog(10))
     assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
     # the memory size does not change the net

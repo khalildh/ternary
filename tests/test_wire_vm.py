@@ -55,8 +55,8 @@ SRC = WIRE / "vm_src"
 # a small heap holds (the collector keeps it bounded)
 FLAGS = {"err_stack.tern": ["--stack", "600"], "gc.tern": ["--heap", "3000"]}
 # the long differential runs (minutes each in the interpreter): TERN_WIRE_VM_FULL=1 runs them too
-FAST = {"control.tern", "defbefore.tern", "err_div.tern", "err_index.tern", "err_stack.tern", "err_store.tern",
-        "logic.tern", "noret.tern", "records.tern", "sums.tern", "trits.tern", "match.tern", "wrap.tern"}
+FAST = {"arith.tern", "control.tern", "defbefore.tern", "err_div.tern", "err_index.tern", "err_overflow.tern",
+        "err_stack.tern", "err_store.tern", "logic.tern", "match.tern", "noret.tern", "records.tern", "sort.tern"}
 FULL = os.environ.get("TERN_WIRE_VM_FULL") == "1"
 
 

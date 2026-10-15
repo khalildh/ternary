@@ -80,11 +80,56 @@ fn __alloc_fresh(n) {
         }
     }
     let hp = __ld(2)
-    if hp + n + 1 > __layout(1) { __oom() }
-    __st(hp, n)
-    __st(__layout(2) + hp + 1 - __layout(0), 2)
-    __st(2, hp + n + 1)
-    return hp + 1
+    if hp + n + 1 <= __layout(1) {
+        __st(hp, n)
+        __st(__layout(2) + hp + 1 - __layout(0), 2)
+        __st(2, hp + n + 1)
+        return hp + 1
+    }
+    let p = __take(n)
+    if p == 0 { __oom() }
+    return p
+}
+fn __take(n) {
+    let c = n + 2
+    while c <= 64 {
+        let head = __ld(__layout(3) + c)
+        if head != 0 {
+            __st(__layout(3) + c, __ld(head))
+            return __split_blk(head, c, n)
+        }
+        c = c + 1
+    }
+    let prev = __layout(3)
+    let cur = __ld(prev)
+    while cur != 0 {
+        let m = __ld(cur - 1)
+        if m == n | m >= n + 2 {
+            __st(prev, __ld(cur))
+            if m == n {
+                __st(__layout(2) + cur - __layout(0), 2)
+                return cur
+            }
+            return __split_blk(cur, m, n)
+        }
+        prev = cur
+        cur = __ld(cur)
+    }
+    return 0
+}
+fn __split_blk(p, m, n) {
+    __st(p - 1, n)
+    __st(__layout(2) + p - __layout(0), 2)
+    __free_blk(p + n, m - n - 1)
+    return p
+}
+fn __free_blk(q, n) {
+    __st(q, n)
+    __st(__layout(2) + q + 1 - __layout(0), 1)
+    let slot = __layout(3)
+    if n <= 64 { slot = slot + n }
+    __st(q + 1, __ld(slot))
+    __st(slot, q + 1)
 }
 fn __mark(v) {
     if v >= __layout(0) & v < __ld(2) {
@@ -121,23 +166,31 @@ fn __gc() {
             i = i + 1
         }
     }
+    let c = 0
+    while c <= 64 {
+        __st(__layout(3) + c, 0)
+        c = c + 1
+    }
     let q = __layout(0)
     let hp = __ld(2)
+    let fs = 0
     while q < hp {
         let n = __ld(q)
         let p = q + 1
         let f = __layout(2) + p - __layout(0)
-        let fl = __ld(f)
-        if fl == 3 { __st(f, 2) }
-        if fl == 2 {
-            __st(f, 1)
-            let slot = __layout(3)
-            if n <= 64 { slot = slot + n }
-            __st(p, __ld(slot))
-            __st(slot, p)
+        if __ld(f) == 3 {
+            __st(f, 2)
+            if fs != 0 {
+                __free_blk(fs, q - fs - 1)
+                fs = 0
+            }
+        } else {
+            __st(f, 0)
+            if fs == 0 { fs = q }
         }
         q = p + n
     }
+    if fs != 0 { __st(2, fs) }
 }
 fn __newlist(cap) {
     let h = __alloc(3)
