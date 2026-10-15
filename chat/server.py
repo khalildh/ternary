@@ -594,6 +594,8 @@ def make_handler(chat: Chat):
                         self._json(chat.graph(body))
                     except ApiError as e:
                         self._api_error(e)
+                    except (KeyError, IndexError, ValueError) as e:
+                        self._json({"error": str(e).strip("'\"")}, 400)
                 elif path.startswith("/api/patch/"):        # interventions (chat/patching.py)
                     try:
                         self._json(patching.api(chat, path, body))
