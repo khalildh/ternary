@@ -35,6 +35,8 @@
     GET  /api/inspect/tokens?trace=ID         the trace's token ids and pieces (for chat/mcp_server.py)
     POST /api/claude             {question, context, session?} -> Claude Code's answer as server-sent events (only with
                                  --claude; chat/claude.py)
+    POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
+                                 patching heatmaps, Patchscopes-lite
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -59,7 +61,7 @@ from urllib.parse import unquote
 import numpy as np
 
 from . import claude as claude_mod
-from . import evals, inspector, numerics, tuned_lens
+from . import evals, inspector, numerics, patching, tuned_lens
 from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
@@ -592,6 +594,9 @@ def make_handler(chat: Chat):
                         self._json(chat.graph(body))
                     except ApiError as e:
                         self._api_error(e)
+                elif path.startswith("/api/patch/"):        # interventions (chat/patching.py)
+                    try:
+                        self._json(patching.api(chat, path, body))
                     except (KeyError, IndexError, ValueError) as e:
                         self._json({"error": str(e).strip("'\"")}, 400)
                 elif path == "/api/tokenize":
