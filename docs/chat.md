@@ -293,6 +293,29 @@ arithmetic.
   the selected position is written into a target prompt at its placeholder `{x}` (default the identity prompt
   `cat -> cat; 1135 -> 1135; hello -> hello; {x} ->`), after a chosen layer (default the same), and the model decodes
   a few tokens greedily with the injected residual in place; the same prompt's continuation without it is shown too.
+<!-- weak -->
+- **Weak activations** (`chat/weak.py`, docs/neuron_development.md; Cammarata 2026): zero the weakest p% of the FFN's
+  hidden units' activations (of each layer's |activations|, or below p% of each unit's max over the context) at one
+  layer or all at once, against the control of removing the strongest activations of the same mass. A chart of the
+  context's next-token loss (or accuracy, or KL from the unablated model) against p for both, and at one p the
+  flips: the positions whose top-1 changes, old and new token, the base top-2 margin and a near-tie mark (below
+  1 nat by default). The text box takes its own text; empty, the Activations tab's context.
+<!-- /weak -->
+<!-- develop -->
+
+### Over training
+
+The **Over training** card of the Activations tab (`chat/develop.py`, docs/neuron_development.md) follows one FFN unit
+(the selected layer's strongest at the selected position, or any: an index, or `x3` / `y5` for the hybrid's code
+units) across the checkpoints of the model's run: an integer hybrid checkpoint's sibling `RUN/step_NNNNN`
+directories, or the `.npz` files of the same shape next to an integer model. It shows the facets of the unit's top
+contexts as bands per step (their share of the top-k), the activation range, the firing rate and the drift from the
+step before (top-k overlap, correlation) as lines, and each step's top contexts; a + / − pole switch; **Find
+broadening** ranks the layer's units by the growth of their facet-share entropy from the first checkpoint to the last.
+It uses the window set last built with `uv run python -m chat.develop build --run RUN --text FILE` (cached in
+`RUN/develop/`), else the inspected context as one window. A model with one checkpoint gets a hint on how to serve
+one of a run.
+<!-- /develop -->
 
 ## Pieces
 
@@ -791,6 +814,22 @@ one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site"
 `POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
 (400 when the two contexts' token counts differ) and `POST /api/patch/scope {"model", "src", "layer" (-1: the
 embedding), "pos", "target": "... {x} ..." (or "target_ids" and "target_pos"), "target_layer", "n"}`.
+<!-- weak -->
+`POST /api/patch/weak {"model", "ids" | "text", "p" (default 75), "mode": "layer" | "unit", "layers": "all" | [L, ...],
+"ps" (default [25, 50, 75, 90, 95, 99]), "tie" (nats, default 1)}` -> `{mode, layers, ps, base, weak: [..], strong:
+[..]}` (each `{loss, acc, kl, zeroed, mass}`), `flips: [{pos, token, next, old, new, old_logp, new_logp, margin,
+near_tie, old_correct, new_correct}]`, `n_flips`, `n_near_tie`, `base_near_tie`, `ids`, `kind`, `units`, `pieces`.
+<!-- /weak -->
+<!-- develop -->
+`GET /api/develop?model=NAME` -> the run: `{available, kind, checkpoints: [{name, step}], n_layers, units, F, root,
+unit_kind}` and, when there are several, `windows`, `tokens`, `window_key` (or `need_windows` and a `hint`), else a
+`hint`; with `&layer=L&unit=U[&every=K&k=20&examples=5&ids=1,2,3]` -> also `steps: [{name, step, index}]`, `max`, `min`,
+`mean`, `rate`, `rate_pos`, `rate_neg`, `drift: [null | {overlap_pos, overlap_neg, corr}]`, `top: {pos, neg}` (per
+step the examples `{w, p, ids, acts, act, max_pos, facet}`), `facets: {pos, neg}` (`facets: [{id, size, first,
+tokens, prev}]`, `shares` per step, `entropy` per step), `pieces`. `GET /api/develop/find?model=NAME&layer=L[&top=20]`
+-> `units: [{unit, unit_name, pole, score, entropy_first, entropy_last, facets_first, facets_last, max_first, max_last,
+corr}]`, `first`, `last`.
+<!-- /develop -->
 
 <!-- explain -->
 Explanation tests (`chat/explain.py`; [explanations.md](explanations.md) has the fields): `POST /api/explain/score
