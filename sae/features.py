@@ -79,7 +79,7 @@ def context(data, dec, off, n):
 
 
 def report(p, cfg, dump, rows=1_000_000, n_features=40, ids=None, top=8, ctx=12, min_pos=0, tokenizer=None, seed=0):
-    signed = cfg.kind != "topk"
+    signed = cfg.signed
     cnt = np.zeros((cfg.m, 2), np.int64)                 # activations per latent: [+, -] (topk: all in +)
     n_rows = 0
     for _, idx, vals, _, _, _ in stream(p, cfg, dump, rows, min_pos):

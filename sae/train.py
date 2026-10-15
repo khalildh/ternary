@@ -146,13 +146,72 @@ def resample(P, opt, S, cfg, x, dead, rng):
     return len(di)
 
 
+def split_unrelated(P, opt, S, cfg, rows, dead, r_max=0.8, seed=0):
+    """Split the two-sided latents whose polarities are unrelated features (sae/interp.py coherence on raw `rows`,
+    signals co and res: no labels) into one-sided latents: the latent keeps its majority side (flipped so that it is
+    the + side), and its minor side moves to a spare latent (dead, or among the least used on the rows) as a second
+    one-sided latent with the opposite direction; without a spare the minor side is dropped. Returns (split, moved)."""
+    from . import interp as IP
+    p = {k: v for k, v in P.items()}
+    n = len(rows)
+    es = IP.EvalSet.from_arrays(rows, np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n, bool), ["x"])
+    codes = IP.Codes(p, cfg, rows)
+    c = IP.coherence(es, codes, p, cfg, signals=("co", "res"), n_eval=100, max_pairs=cfg.m, r_min=r_max, seed=seed)
+    if "r" not in c:
+        return 0, 0
+    bad = c["pairs"][~c["coherent"], 0] // 2
+    bad = bad[np.argsort(c["r"][~c["coherent"]])]                  # least related first
+    if len(bad) == 0:
+        return 0, 0
+    cnt = np.bincount(codes.lat, minlength=cfg.m)
+    os_ = np.array(P["one_sided"])
+    spare_ok = (np.array(dead) > 0) | (cnt < 0.05 * np.median(cnt[cnt > 0]))
+    spare_ok[bad] = False
+    spare = np.nonzero(spare_ok)[0]
+    spare = spare[np.argsort(cnt[spare])][:len(bad)]
+    pos, neg = codes.count[0::2], codes.count[1::2]
+    Wd, We, be = np.array(P["W_dec"]), np.array(P["W_enc"]), np.array(P["b_enc"])
+    extra = {k: np.array(P[k]) for k in ("rms", "log_g") if k in P}
+    flip = bad[neg[bad] > pos[bad]]
+    Wd[flip] *= -1
+    We[:, flip] *= -1
+    be[flip] *= -1
+    os_[bad] = 1
+    src, dst = bad[:len(spare)], spare
+    Wd[dst], We[:, dst], be[dst] = -Wd[src], -We[:, src], -be[src]
+    for k, v in extra.items():
+        v[dst] = v[src]
+    os_[dst] = 1
+    P["W_dec"], P["W_enc"], P["b_enc"], P["one_sided"] = mx.array(Wd), mx.array(We), mx.array(be), mx.array(os_)
+    for k, v in extra.items():
+        P[k] = mx.array(v)
+    sgn = np.ones(cfg.m, np.float32)
+    sgn[flip] = -1
+    reset = np.zeros(cfg.m, bool)
+    reset[dst] = True
+    sg, rs = mx.array(sgn), mx.array(reset)
+    for name, axis in (("W_dec", 0), ("W_enc", 1), ("b_enc", 0)):
+        if name not in opt.state:
+            continue
+        st = opt.state[name]
+        shp = (lambda a: a[:, None]) if (axis == 0 and st["m"].ndim == 2) else ((lambda a: a[None, :]) if axis == 1 else (lambda a: a))
+        st["m"] = mx.where(shp(rs), 0.0, st["m"] * shp(sg))
+        st["v"] = mx.where(shp(rs), 0.0, st["v"])
+    S["since"] = mx.where(rs, 0, S["since"])
+    return int(len(bad)), int(len(dst))
+
+
 def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0, scale="ls", aux_coef=1.0 / 32,
           k_aux=0, dead_tokens=10_000_000, log_every=100, log=None, sample=None, quiet=False, select="token",
-          gain=False, pre_norm=False, matryoshka=(), anneal=0.0, b_dec="mean", resample_every=0):
+          gain=False, pre_norm=False, matryoshka=(), anneal=0.0, b_dec="mean", resample_every=0, split_at=(),
+          split_r=0.8, pair_init=False):
     """Train an SAE on source (Rows or DumpRows) for `steps` batches: (params, cfg, history). Options: sae/model.py
     Config (select, gain, pre_norm, matryoshka); anneal: trit codes from signed magnitudes to the levels over that
     fraction of the steps; b_dec: "mean" or "median" (geometric) init; resample_every: re-initialize the dead
-    latents every that many steps (0: never; not in the last 20% of the steps)."""
+    latents every that many steps (0: never; not in the last 20% of the steps); split_at (trit / trit2): at these
+    fractions of the steps split the latents whose polarities are unrelated (relatedness < split_r) into one-sided
+    latents (split_unrelated); pair_init (topk / binary): latents m/2.. start as the negations of latents ..m/2 (the
+    untied counterpart of a ternary code: do the antipodal pairs survive?)."""
     rng = np.random.default_rng(seed)
     if sample is None:
         sample = source.sample(min(65536, 16 * batch), rng) if isinstance(source, DumpRows) else \
@@ -164,6 +223,15 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
     cfg = SM.Config(d=d, m=m, k=k, kind=kind, scale=scale, k_aux=k_aux, aux_coef=aux_coef, norm=norm, select=select,
                     gain=gain, pre_norm=pre_norm, matryoshka=tuple(matryoshka))
     P = dict(SM.init_params(cfg, SM.geometric_median(xs).astype(np.float32) if b_dec == "median" else mean, seed))
+    if pair_init:
+        assert not cfg.signed, "pair_init is for the one-sided kinds"
+        W = np.array(P["W_dec"])
+        h = m // 2
+        W[h:2 * h] = -W[:h]
+        P["W_dec"], P["W_enc"] = mx.array(W), mx.array(W.T.copy())
+    if split_at:
+        assert cfg.signed, "split_at is for trit / trit2"
+        SM.ensure_one_sided(P, cfg)
     if "rms" in P:                                 # the initial per-latent RMS pre-activation
         x0 = mx.array(xs[:min(len(xs), 4096)].astype(np.float32))
         P["rms"] = mx.sqrt((((x0 - P["b_dec"]) @ P["W_enc"] + P["b_enc"]) ** 2).mean(axis=0))
@@ -196,6 +264,8 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
     n_acc = 0
     use_aux = False
     resampled = 0
+    split_steps = {int(f * steps) for f in split_at}
+    splits = []
     for step in range(steps):
         x = mx.array(next(it) * norm)
         opt.learning_rate = lr_at(step, steps, lr)
@@ -205,6 +275,14 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
         n_acc += 1
         if resample_every and (step + 1) % resample_every == 0 and step < 0.8 * steps:
             resampled += resample(P, opt, S, cfg, x, S["since"] >= dead_tokens, rng)
+        if step in split_steps:
+            rows = source.sample(262144, rng) if isinstance(source, DumpRows) else \
+                source.x[rng.permutation(len(source))[:262144]]
+            sp = split_unrelated(P, opt, S, cfg, rows, S["since"] >= dead_tokens, split_r, seed + step)
+            splits.append(dict(step=step, split=sp[0], moved=sp[1]))
+            if not quiet:
+                print(f"step {step}: split {sp[0]} latents with unrelated polarities ({sp[1]} minor sides moved)",
+                      flush=True)
         if step % 20 == 0:                         # AuxK once some latent is dead (checked every 20 steps)
             use_aux = aux_coef > 0 and bool((S["since"] >= dead_tokens).any().item())
         if (step + 1) % log_every == 0 or step + 1 == steps:
@@ -215,6 +293,8 @@ def train(source, d, m, k, kind="topk", steps=1000, batch=4096, lr=None, seed=0,
                 h["alpha"] = al
             if resample_every:
                 h["resampled"] = resampled
+            if splits:
+                h["splits"] = splits
             S["fvu"] = mx.zeros(())
             n_acc = 0
             hist.append(h)
@@ -268,6 +348,10 @@ def main(argv=None):
                     help="trit: signed magnitudes annealed to the levels over this fraction of the steps")
     ap.add_argument("--b-dec", choices=("mean", "median"), default="mean", help="b_dec init (geometric median)")
     ap.add_argument("--resample-every", type=int, default=0, help="re-initialize dead latents every N steps")
+    ap.add_argument("--split-at", default="", help="trit: fractions of the steps at which to split latents with "
+                    "unrelated polarities into one-sided latents, e.g. 0.3,0.6")
+    ap.add_argument("--split-r", type=float, default=0.8, help="split below this relatedness (sae/interp.py)")
+    ap.add_argument("--pair-init", action="store_true", help="topk / binary: latents m/2.. start as -(latents ..m/2)")
     ap.add_argument("--min-pos", type=int, default=0, help="train and evaluate on positions >= this")
     ap.add_argument("--mix", type=int, default=2, help="shards shuffled together")
     ap.add_argument("--eval-rows", type=int, default=65536)
@@ -291,10 +375,12 @@ def main(argv=None):
     p, cfg, hist = train(DumpRows(dump, shards, a.min_pos, a.mix), dump.D, a.m, a.k, a.kind, steps, a.batch, a.lr,
                          a.seed, a.scale, a.aux_coef, a.k_aux, a.dead_tokens, a.log_every, log, select=a.select,
                          gain=a.gain, pre_norm=a.pre_norm, matryoshka=mat, anneal=a.anneal, b_dec=a.b_dec,
-                         resample_every=a.resample_every)
+                         resample_every=a.resample_every, split_at=tuple(float(v) for v in a.split_at.split(",") if v),
+                         split_r=a.split_r, pair_init=a.pair_init)
     extra = dict(acts=str(a.acts), layer=dump.layer, site=dump.site, min_pos=a.min_pos, steps=steps, batch=a.batch,
                  checkpoint=dump.meta.get("checkpoint"), anneal=a.anneal, b_dec_init=a.b_dec,
-                 resample_every=a.resample_every, dead_tokens=a.dead_tokens)
+                 resample_every=a.resample_every, dead_tokens=a.dead_tokens, split_at=a.split_at, split_r=a.split_r,
+                 pair_init=a.pair_init, splits=[h["splits"] for h in hist if "splits" in h][-1:])
     SM.save(out, p, cfg, extra)
     met = MT.evaluate(p, cfg, ev)
     met["train_dead"] = hist[-1]["dead"] if hist else None

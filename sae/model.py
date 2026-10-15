@@ -13,6 +13,10 @@ Variants (same dictionary size m and sparsity k):
   selected |pre|).
 - ``trit2``: the same with two levels per sign: |z| = 2 where |pre| > 1.5 x the mean |pre| of the row's k selected
   entries, else 1 (z in {-2, -1, 0, 1, 2}).
+- ``binary``: the one-sided counterpart of trit (Binary Sparse Coding, Quirke et al. 2025): the k largest pre (not
+  |pre|) kept as 1, z in {0, 1}^m, x_hat = s D^T z + b_dec with the same per-token scale, straight-through backward
+  and options (gain, pre_norm, anneal). With 2m latents it has as many one-sided features as trit's m latents have
+  polarities, without trit's tie d_- = -d_+ (docs/sae_interp.md: is the sign helpful?).
 
 Options (Config; docs/sae_research.md for why):
 
@@ -27,6 +31,8 @@ Options (Config; docs/sae_research.md for why):
 - ``matryoshka=(m_1, .., m_J)``: the loss averages the reconstruction FVU of the codes' first m_j latents and of all
   of them (Bussmann et al. 2025, Nabeshima 2025): early latents learn general features, and a code's prefix is a
   coarser code of the same row.
+- ``one_sided`` (a buffer, trit / trit2; sae/train.py split): latents flagged 1 fire on their + side only (selection on
+  max(pre, 0), level +1): a latent whose two polarities are unrelated features is split into two one-sided latents.
 - training only (sae/train.py): ``alpha`` < 1 makes the trit forward use the signed magnitudes
   alpha level + (1 - alpha) |pre| / t (annealed to the signs), and the trainer can resample dead latents.
 
@@ -45,8 +51,8 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
-KINDS = ("topk", "trit", "trit2")
-BUFFERS = ("theta", "rms")      # state kept with the parameters but not trained (no gradient reaches them)
+KINDS = ("topk", "trit", "trit2", "binary")
+BUFFERS = ("theta", "rms", "one_sided")      # state kept with the parameters but not trained (no gradient reaches them)
 
 
 @dataclass
@@ -63,6 +69,11 @@ class Config:
     gain: bool = False          # trit / trit2: a learned per-latent gain
     pre_norm: bool = False      # trit / trit2: select on |pre| / (the latent's running RMS pre)
     matryoshka: tuple = ()      # nested prefix sizes m_1 < .. < m_J < m with their own reconstruction losses
+
+    @property
+    def signed(self):
+        """Codes with two polarities per latent (trit, trit2)."""
+        return self.kind in ("trit", "trit2")
 
     def __post_init__(self):
         assert self.kind in KINDS and self.scale in ("ls", "learned") and 0 < self.k <= self.m
@@ -90,6 +101,13 @@ def init_params(cfg, mean=None, seed=0):
         p["theta"] = mx.zeros(())                               # set from the first training batch's cut
     if cfg.kind != "topk" and cfg.pre_norm:
         p["rms"] = mx.zeros((cfg.m,))                           # set from the first training batch
+    return p
+
+
+def ensure_one_sided(p, cfg):
+    """Add the one_sided buffer (all 0: every latent two-sided) to the parameters of a signed SAE."""
+    if cfg.signed and "one_sided" not in p:
+        p["one_sided"] = mx.zeros((cfg.m,))
     return p
 
 
@@ -150,10 +168,14 @@ def select(p, cfg, score, train):
     return (score > p["theta"]).astype(score.dtype), None, None
 
 
-def levels(pre, mask, kind):
-    """The ternary codes' values on the selected entries: sign(pre), and for trit2 |z| = 2 where |pre| > 1.5 x the
-    row's mean selected |pre|."""
+def levels(pre, mask, kind, one_sided=None):
+    """The codes' values on the selected entries: sign(pre) (binary and one-sided latents: 1), and for trit2 |z| = 2
+    where |pre| > 1.5 x the row's mean selected |pre|."""
+    if kind == "binary":
+        return mask
     sg = mx.where(pre >= 0, 1.0, -1.0)
+    if one_sided is not None:
+        sg = mx.where(one_sided > 0, 1.0, sg)
     if kind == "trit":
         return sg * mask
     a = mx.abs(pre) * mask
@@ -207,6 +229,14 @@ def decode(p, cfg, z, xc, prefix=None):
     return s * u, s
 
 
+def code_score(pre, cfg, one_sided=None):
+    """The selection score of the coded kinds: |pre| (trit, trit2; one-sided latents max(pre, 0)), pre (binary)."""
+    if cfg.kind == "binary":
+        return pre
+    a = mx.abs(pre)
+    return a if one_sided is None else mx.where(one_sided > 0, mx.maximum(pre, 0.0), a)
+
+
 def forward(p, cfg, x, alpha=None, train=False):
     """x (B, d) normalized -> dict(x_hat, z (dense codes), pre, raw (pre before pre_norm), mask, idx (token select),
     s, cut (batch select, training), xc). alpha (trit / trit2, training; None = 1): the forward's codes are
@@ -216,10 +246,12 @@ def forward(p, cfg, x, alpha=None, train=False):
         mask, idx, cut = select(p, cfg, mx.stop_gradient(pre), train)
         z = mx.maximum(pre, 0.0) * mask
     else:
-        mask, idx, cut = select(p, cfg, mx.stop_gradient(mx.abs(pre)), train)
-        q = levels(pre, mask, cfg.kind)
+        os_ = mx.stop_gradient(p["one_sided"]) if "one_sided" in p else None
+        mask, idx, cut = select(p, cfg, mx.stop_gradient(code_score(pre, cfg, os_)), train)
+        q = levels(pre, mask, cfg.kind, os_)
         if alpha is not None:
-            q = alpha * q + (1.0 - alpha) * pre * mask / mean_sel(pre, mask)
+            mag = pre if cfg.kind != "binary" else mx.maximum(pre, 0.0)
+            q = alpha * q + (1.0 - alpha) * mag * mask / mean_sel(pre, mask)
         z = mx.stop_gradient(q) + ste(pre, mask)
     y, s = decode(p, cfg, z, xc)
     return dict(x_hat=y + p["b_dec"], z=z, pre=pre, raw=raw, mask=mask, idx=idx, s=s, cut=cut, xc=xc)
@@ -237,10 +269,11 @@ def aux_loss(p, cfg, x, f, dead):
         mask = mask * dead
         e_hat = (mx.maximum(pre, 0.0) * mask) @ p["W_dec"]
     else:
-        score = mx.where(dead, mx.stop_gradient(mx.abs(pre)), big)
+        os_ = mx.stop_gradient(p["one_sided"]) if "one_sided" in p else None
+        score = mx.where(dead, mx.stop_gradient(code_score(pre, cfg, os_)), big)
         mask, _ = topk_mask(score, cfg.k_aux)
         mask = mask * dead
-        q = mx.stop_gradient(mx.where(pre >= 0, 1.0, -1.0) * mask)
+        q = mx.stop_gradient(levels(pre, mask, "binary" if cfg.kind == "binary" else "trit", os_))
         u = ((q + ste(pre, mask)) * g) @ p["W_dec"]
         e_hat = ls_scale(u, e) * u
     return ((e - e_hat) ** 2).sum(axis=-1).mean() / mx.maximum((e * e).sum(axis=-1).mean(), 1e-12)
@@ -280,12 +313,12 @@ def renorm(p):
 
 def encode(p, cfg, x):
     """Sparse codes of raw (unnormalized) rows x (numpy (B, d)): (idx (B, w) int32 sorted, values (B, w) float32 ->
-    topk: the activations (>= 0); trit / trit2: the levels +-1 / +-2), scores (B, w) (the activation or |pre|), the
+    topk: the activations (>= 0); trit / trit2: the levels +-1 / +-2; binary: 1), scores (B, w) (the activation or |pre|), the
     per-row scale s (trit) or None. w = k; with select=batch w = 4 k, the rows' active latents (those above theta)
     first by score, the rest of the w entries with value and score 0."""
     xx = mx.array(np.asarray(x, np.float32) * cfg.norm)
     f = forward(p, cfg, xx)
-    sc = f["z"] if cfg.kind == "topk" else mx.abs(f["pre"]) * f["mask"]
+    sc = f["z"] if cfg.kind == "topk" else mx.abs(f["pre"]) * f["mask"]   # (binary: the selected pre are > 0)
     idx = f["idx"] if f["idx"] is not None else topk_idx(sc, min(cfg.m, 4 * cfg.k))
     vals = mx.take_along_axis(f["z"], idx, axis=-1)
     score = mx.take_along_axis(sc, idx, axis=-1)
