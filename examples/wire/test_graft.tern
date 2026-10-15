@@ -1,0 +1,119 @@
+# A wire module grafted into a ternary transformer (examples/wire/graft.tern, docs/wire_graft.md): on every
+# input of the toy task the forward pass gives the plain-tern answer, the module's wires inside the residual
+# stream equal the reference evaluator's, and the attention heads are exact index reads.
+import graft as G
+import wire
+from wire import w_new, w_input, w_ref
+
+let N = 16
+let M = G.build_add(N, 8, 1)
+let SEQS = G.add_batch(M)
+let F = G.forward(M, SEQS)
+
+fn test_answers_exact_on_every_input() {
+    let got = G.answers(M, F)
+    for a in 0..N {
+        for b in 0..N { assert_eq(got[a * N + b], a + b) }
+    }
+}
+
+fn test_module_wires_in_the_residual_equal_the_reference() {
+    let T = M.lay.T
+    for a in 0..N {
+        for b in 0..N {
+            let want = w_ref(M.c, [a, b])
+            assert_list_eq(G.wires_at(M, F, (a * N + b) * T + T - 1), want)
+        }
+    }
+}
+
+fn test_logits_are_the_one_hot_of_the_sum() {
+    let T = M.lay.T
+    for a in 0..N {
+        for b in 0..N {
+            let col = (a * N + b) * T + T - 1
+            for k in 0..M.lay.V {
+                let want = 0
+                if k == a + b { want = 1 }
+                assert_eq(F.logits[k][col], want)
+            }
+        }
+    }
+}
+
+fn test_attention_is_an_exact_index_read() {
+    let L = M.lay
+    let one = 1073682383                   # iexp(0) in Q30: the whole probability mass
+    for a in 0..N {
+        for b in 0..N {
+            let i = a * N + b
+            let col = i * L.T + L.T - 1
+            for j in 0..L.T {
+                let pa = 0
+                if j == 0 { pa = one }
+                let pb = 0
+                if j == 2 { pb = one }
+                assert_eq(F.probs[0][i][L.T - 1][j], pa)
+                assert_eq(F.probs[1][i][L.T - 1][j], pb)
+            }
+            assert_eq(F.x[L.SA][col], a)
+            assert_eq(F.x[L.SB][col], b)
+            for r in 0..L.R {          # the copied code trits are the source token's embedding
+                assert_eq(F.x[L.SA + 1 + r][col], M.E[a][L.CODE + r])
+                assert_eq(F.x[L.SB + 1 + r][col], M.E[b][L.CODE + r])
+            }
+        }
+    }
+}
+
+fn test_all_weights_are_trits_and_blocks_are_glu() {
+    for b in M.blocks {
+        assert_eq(shape(b.wl)[0], shape(b.wd)[1])
+        assert_list_eq(shape(b.wl), shape(b.wg))
+    }
+    let (blocks, nz, dims) = G.stats(M)
+    assert_eq(blocks, wire.w_layers(M.c) + 1)          # the module's layers, read-out
+    assert(nz > 0, "no weights")
+    assert_eq(dims, M.lay.D)
+}
+
+fn test_factored_form_equals_the_residual_forward() {
+    let lg = G.factored(G.module_of(M), G.handset(M), G.features(M, SEQS))
+    let T = M.lay.T
+    for i in 0..len(SEQS) {
+        for k in 0..M.lay.V { assert_eq(lg[k][i], F.logits[k][i * T + T - 1]) }
+    }
+}
+
+# Other skills graft the same way: max(a, b) and |a - b| as one-hots over 0..N-1.
+fn skill_exact(which: int) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let r = wire.w_max(c, a, b)
+    if which == 1 { r = wire.w_abs(c, wire.w_sub(c, a, b)) }
+    let m = G.build(c, G.w_onehot(c, r, N), N, 5, 2)
+    let got = G.answers(m, G.forward(m, G.add_batch(m)))
+    for x in 0..N {
+        for y in 0..N {
+            let want = max(x, y)
+            if which == 1 { want = abs(x - y) }
+            assert_eq(got[x * N + y], want)
+        }
+    }
+}
+
+fn test_other_skills_max_and_absolute_difference() {
+    skill_exact(0)
+    skill_exact(1)
+}
+
+# The module is exact on any range it is compiled for: no training data, no declared ranges in the sum itself.
+fn test_larger_range() {
+    let n = 25
+    let m = G.build_add(n, 4, 3)
+    let got = G.answers(m, G.forward(m, G.add_batch(m)))
+    for x in 0..n {
+        for y in 0..n { assert_eq(got[x * n + y], x + y) }
+    }
+}

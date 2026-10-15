@@ -1,0 +1,20 @@
+# The addition skill grafted into a one-layer ternary transformer (examples/wire/graft.tern,
+# docs/wire_graft.md): the answer after [a, +, b, =] for every a, b in 0..15, checked against plain tern.
+import graft as G
+import wire
+
+let N = 16
+let M = G.build_add(N, 8, 1)
+let F = G.forward(M, G.add_batch(M))
+let got = G.answers(M, F)
+let ok = 0
+for a in 0..N {
+    for b in 0..N {
+        if got[a * N + b] == a + b { ok = ok + 1 }
+    }
+}
+let (blocks, nz, dims) = G.stats(M)
+print(format("module: {} wires, {} wire layers; grafted: {} GLU blocks, {} nonzero trit weights, {} residual dims",
+             wire.w_size(M.c), wire.w_layers(M.c), blocks, nz, dims))
+print(format("exact answers: {} / {}", ok, N * N))
+print(format("7 + 9 -> {}, 15 + 15 -> {}, 0 + 0 -> {}", got[7 * N + 9], got[15 * N + 15], got[0]))
