@@ -30,6 +30,226 @@ uv run python -m chat --model runs/tern-grpo-babi --model runs/hybrid-d384-10m-b
 your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
 on dialogue first ([below](#fine-tuning-for-chat)).
 
+**Inspect** (the header's link, or **inspect** under a reply) opens the inspector, `/inspect`, in a new tab
+([below](#inspector)): the model's architecture and weights, and its activations on a reply's conversation.
+Claude Code can drive the models and the inspector through an MCP server, and answer questions in the inspector
+([below](#claude-code)).
+
+## Inspector
+
+`/inspect` (`chat/static/inspect.html`, over `chat/inspector.py`) shows the model chosen in its dropdown:
+
+- **Architecture**: the size (parameters, width, layers, heads, vocabulary, context), the parameters by part
+  (embedding, attention, MLP / FFN, norms) and the forward pass top to bottom: the embedding, each layer's attention
+  and FFN blocks with their tensors, the final norm and the (tied) head. Under each tensor its values: a ternary
+  matrix's shares of -1 / 0 / +1, else a histogram (fixed-point gains and scales as their real values). Clicking a
+  tensor shows its statistics and its weights as a heatmap (strided down to at most 256 x 256).
+- **Activations**: choose a reply of the chat (or type text) and **Inspect**. The context is the reply's own tokens:
+  the `done` event of `/api/generate` carries them (`context`), so the inspected ids are the ones the model saw and
+  drew (a reply kept from before has none: its text is encoded again after the prompt). Shown:
+  - the tokens, shaded by how unexpected each was to the model (-log p of the token given what came before);
+  - a layers x positions heatmap of one measure: the residual stream's RMS, the RMS of what the attention and the FFN
+    add to it, the share of active FFN units, and the *logit lens* (the final norm and head applied to the residual
+    stream after each layer): its top token's probability, or the probability of the token that came next;
+  - one layer's attention: every head's query x key probabilities, and what the selected position attends to (per
+    head or their mean) over the text;
+  - one position: the model's top predictions, the logit lens' top tokens after every layer, and the residual stream
+    and the FFN's hidden units (the MLP's `SiLU(gate) * up`, the hybrid's triadic codes) as rows per layer;
+  - **active features** at that position, for the dictionary chosen (below): the most active, each with its
+    activation (as a share of its largest in training), its polarity when the dictionary's codes are signed, its top
+    logit tokens and its explanation, and how many features are active at every position. Clicking one shades its
+    activation over the tokens (blue +, red −) and opens its dashboard;
+  - an **attribution graph** (**Trace this prediction**, for the top prediction or another of the top five): how the
+    prediction flows from the token embeddings through the FFN transcoders' features (and their errors) to the logit,
+    drawn with positions across and layers up; a node's size is its influence, an edge's width its attribution (blue
+    excites, red inhibits); hovering shows a node's label and connections, clicking a feature opens its dashboard. Its
+    replacement score (the influence through features rather than errors) and completeness are shown above it.
+- **Features**: the model's sparse dictionaries, one at a time: its metrics (FVU, L0, dead fraction, the loss
+  increase with it spliced in, tokens trained), its features in pages (by id, density or largest activation; or open
+  one by id), and a feature's dashboard (as SAEDashboard / Neuronpedia): density, largest and mean activation, the
+  + / − split of a signed feature, its explanation (per polarity) and interpretability scores when the dictionary's
+  metadata has them, the logits its output direction promotes and suppresses, and its top activating contexts with
+  each token shaded by the activation.
+
+Sparse dictionaries (`chat/dictionaries.py`) live in the model's directory under `dictionaries/`: `resid.L` an SAE on
+the residual stream after layer L, `ffn.L` a transcoder of layer L's FFN (`<site>.npz` and its metadata `<site>.json`
+with a dashboard per feature). Train them with `uv run python -m chat.dictionaries train ...`. The attribution graphs
+(`chat/attribution.py`) need the `ffn.*` transcoders. Without dictionaries the inspector says how to train them and
+works as before. A dictionary's activations on a trace are its encoder on the trace's own vectors: the residual stream
+after layer L (`resid.L`) or the FFN's input, the residual stream after layer L's attention (`ffn.L`).
+
+The activations come from the numpy reference of the model (`tern/intref.py` for the integer transformer,
+`tern/intref_hybrid.py`'s training forward for the integer hybrid), which the tern programs match bit for bit, so
+they are the served model's whatever the backend (`tests/test_chat.py`, `tests/test_hybrid_decode.py`: the traced
+logits equal the decoders'). Attention runs of `triadic/train_memory.py` and runs trained in tern have no numpy
+reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
+trace covers at most the model's context (the end of a longer one).
+
+### Direct logit attribution
+
+Under the position panel, **Direct logit attribution** (`chat/dla.py`) splits the selected position's logit of a
+target token (a top prediction, by default the first, or the token that came next) into what each part of the model
+wrote into the residual stream: the token embedding, each layer's attention (**▸** opens its heads) and each layer's
+FFN, as diverging bars in layer order, with their sum and the actual logit; **logit − mean** splits the target's
+logit minus the mean logit instead. The final residual stream is exactly the sum of those parts (integer adds; the
+parts are the trace's differences). The head reads it through the final RMSNorm and an int8 quantization: with the
+norm's per-position scale frozen at its actual value (1 / rms and the position's int8 unit) and the quantization
+taken as identity in real units, the logit is linear in the residual stream, so each part gets the share
+`E_target . (g * part) / rms`, and the shares add up to the linearized logit. The rest, actual − sum, is the
+norm / quantization error, shown with its bound (each int8 entry is at most half a step off its linear value); on the
+test models it is about 1% of the logits' spread (`tests/test_dla.py`).
+
+Per head: the attention output of the H heads, side by side, goes through the sub-layer norm (the hybrid: none) and
+an int8 quantization with one scale per position, then o_proj. With that scale frozen (the actual int8 values: their
+rounding is per entry) o_proj's accumulator is a sum over the heads' column blocks, `sum_h W_o[:, h] q_h`, so each
+head's share is exact up to o_proj's output rounding (half a Q16 step per entry, `heads_error`). Supported: the
+integer transformer (attention per head, the MLP) and the integer hybrid (attention per head through its o
+projection, the triadic FFN as one block).
+### Numerics
+
+The **Numerics** card (Activations; `chat/numerics.py`) shows where the integer-only arithmetic loses information on
+the inspected context. It re-runs the reference forward with every saturation and rounding instrumented (its logits
+are the reference's bit for bit: `tests/test_numerics.py`) and draws a sites x positions heatmap of one measure:
+
+- **saturation**, at every clip: the embedding, each norm's gain (int32), q / k / v / gate / up (int16 Q11; the
+  hybrid's q / k / v and RoPE: +-(2^20 - 1), its code projections: +-(2^24 - 1)), RoPE, the attention output, o /
+  down (int32), `SiLU(gate) * up`, the residual adds and the logits: the entries clipped, and the *headroom*
+  log2(limit / max |value before the clip|) in bits (negative: clipped);
+- **quantization**, at every absmax rounding (the int8 input of every linear and of the head, the hybrid's int8
+  attention output and its codes on -CQ..CQ): the relative RMS error |v - q max / Q| / |v| of the rounded vector v
+  (the gain-scaled norm input: the norm's 1/rms is one factor per vector), the crest factor max |v| / rms(v) (one
+  huge entry leaves the rest few levels) and the share of nonzero entries that round to 0;
+- **softmax underflow**: the share of the causal attention probabilities that are 0 in Q15 (keys not attended to at
+  all), per layer and query;
+- the hybrid's **K / V cache**: the relative error of the ternary (or level) keys and values against the projections
+  and their share of zeros (the API also has the per-head scales and the levels' histogram).
+
+The summary line names the clipped sites (in red), the least headroom, the worst quantization error and the softmax
+underflow.
+### Heads and outliers
+
+The Activations tab's **Heads and outliers** card (`chat/sinks.py`, from the trace: no new forward) looks for two
+things found in large models: *attention sinks* (Xiao et al. 2023, "Efficient Streaming Language Models with
+Attention Sinks": heads that park their attention on the first token when they have nothing to read) and *massive
+activations* (Sun et al. 2024, "Massive Activations in Large Language Models": a few residual dimensions, at a few
+positions such as the first, far above the rest).
+
+- A layers x heads grid, each cell shaded by the head's mean share of attention on position 0 over the query
+  positions >= 1, with its shares on the previous token and on itself and its mean attention distance on hover. A head
+  is a **sink** when its share on position 0 is above 0.5, else **previous-token** (marked `‹`) when its share on
+  q - 1 is above 0.5, else **self** (`•`), else mixed (at q = 1 the previous token is position 0 and counts for both).
+  Clicking a cell shows that layer and head in the attention view.
+- Per layer, the residual stream after the layer: its top dimensions by largest |value| over the positions, as a
+  multiple of the median |value| of the whole stream (log-scaled bars, >= 100x in the warm colour), with the
+  positions that carry them (at least half the dimension's largest); and position 0's residual norm over the median
+  of the others'. Clicking a dimension selects its layer and first position.
+### Tuned lens
+
+The logit lens reads an early layer through the final norm and head as if the remaining layers were not there, which
+for early layers is often far from the model's own prediction. The *tuned lens* (`chat/tuned_lens.py`,
+[tuned_lens.md](tuned_lens.md)) first maps the residual through a per-layer affine translator trained to make that
+reading match the model's final distribution. Train one per model (it is saved next to it as `tuned_lens.npz`):
+
+```sh
+uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+```
+
+When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
+measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
+held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
+## Claude Code
+
+Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
+
+**MCP server.** `chat/mcp_server.py` is an MCP server (stdio, JSON-RPC 2.0, no `mcp` package) over the chat server's
+HTTP API, so it shares the server's open models and cached traces with the browser: a trace id from the inspector
+works in Claude, and the other way round. The repo's `.mcp.json` registers it as `ternary-inspector`, so `claude`
+started in this repo has its tools while a chat server runs (on port 8000; else `--url` / `$TERNCHAT_URL`):
+
+```sh
+uv run python -m chat --model data/int_train/model.npz &        # the chat server
+claude                                                         # /mcp lists ternary-inspector
+uv run python -m chat.mcp_server --url http://127.0.0.1:8001   # by hand, for another client
+```
+
+| tool | endpoint | returns |
+|---|---|---|
+| `list_models` | `GET /api/info` | the models and the default |
+| `model_info(model)` | `GET /api/info?model=` | size, backend, tokenizer, defaults, evaluations |
+| `generate(model, messages \| prompt, mode, system, params)` | `POST /api/generate` (SSE) | the text, stop reason, token counts, seed, `context` ids |
+| `tokenize(text)` | `POST /api/tokenize` | ids and pieces |
+| `architecture(model)` | `GET /api/arch` | blocks and tensors with their statistics (no histograms) |
+| `tensor_weights(model, name, size)` | `GET /api/weights` | shape, statistics, a block-mean matrix of at most size x size (nested lists) |
+| `inspect(model, text \| ids \| messages)` | `POST /api/inspect` | the trace id; per position the token, surprisal, top-3 next tokens; per layer the metrics' means; the logit lens' top token per layer at the last position |
+| `attention(trace, layer, query_pos, top_k)` | `GET /api/inspect/attn` | per head the top-k attended positions (tokens, weights) and entropy |
+| `position(trace, pos)` | `GET /api/inspect/pos` | the logit lens' top 5 per layer, residual and FFN norms per layer |
+
+The tools are one table (`TOOLS` in `chat/mcp_server.py`: name, description, input schema, HTTP method and path, how
+the arguments map, the formatter); a new endpoint is one row. Rows marked `requires` (direct logit attribution,
+numerics, sinks, patching, tuned lens, dictionaries, attribution graphs) are listed only when the server has their
+endpoint: `tools/list` probes each once and hides it when the server answers 404. Results are compact JSON (no
+base64 arrays); one larger than 24k characters is trimmed (lists cut) with a `_note`.
+
+**Ask Claude.** With `--claude` the inspector's header has **Ask Claude** (and the chat's header **Claude**, which
+opens the inspector on the latest reply): a panel where you ask about what you are looking at ("why does layer 1
+predict ' the' here?"). The selection (model, trace, layer, position and its token, head, tensor) goes with each
+question; the answer streams in with its tool calls (click one to see its arguments and result); later questions
+continue the conversation (**New** starts another), and **Stop** ends a run. "layer L, position P" in an answer is a
+link that selects that cell.
+
+```sh
+uv run python -m chat --model data/int_train/model.npz --claude   # --claude-timeout 300, --claude-model sonnet
+```
+
+The server runs Claude Code headless (`chat/claude.py`; the `claude` CLI must be installed and logged in):
+
+```sh
+claude -p "<the selection and the question>" --output-format stream-json --verbose --include-partial-messages \
+  --mcp-config <a generated config: python -m chat.mcp_server --url <this server>> --strict-mcp-config \
+  --tools "" --allowedTools "mcp__ternary-inspector__*" \
+  --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch --permission-mode dontAsk \
+  --append-system-prompt "<what the inspector is>" [--resume <session id>]
+```
+
+It is off by default because it spends your Claude usage and runs a process on your machine for whoever can reach
+the server, which has no authentication: the server listens on 127.0.0.1 only (keep it so with `--claude`), and
+Claude gets nothing but the inspector's read-only tools: no built-in tools (`--tools ""`, and the shell, file and web
+tools denied by name too), only the generated MCP config (`--strict-mcp-config`), and anything not allowed is refused
+rather than asked (`dontAsk`). The browser's text is one argv element (no shell); a session id to resume must be a
+UUID. One run at a time (another gets 409), a timeout, and a client that disconnects (or **Stop**) kills the run's
+process group. Runs work in a temporary directory, which `--resume` needs to find the session.
+### Interventions
+
+The **Interventions** tab (`chat/patching.py`) asks causal questions of the integer model, on a hookable copy of the
+same numpy reference (`tests/test_patching.py`: with no edit its logits are the reference's bit for bit, the
+transformer's and the hybrid's). Its sites, per layer: the attention output per head (the transformer's before its
+sub-layer norm and `o_proj`, the hybrid's before its int8 quantization and `o`), what the attention adds to the
+residual, the residual after that add, what the FFN adds, the residual after the layer; and the embedding. Every
+intervention stays in the integers: a site's values are Q16 integers, zero is 0, a patch copies the other run's
+integers, a mean over positions is rounded back to Q16 (half up); everything downstream is the reference's integer
+arithmetic.
+
+- **Ablation**: zero (or replace by its mean over the context's positions) one head, the attention block or the FFN
+  block of a layer, at every position or at the selected one, in the Activations tab's context (its selected layer,
+  head and position are the defaults). Shown: the target token's log-probability at the selected position before and
+  after (the target: the token that came next, or the model's top-1 at the last position), its rank, the KL
+  divergence, the top-5 before and after, and the change in log p of every token of the context. Each head square on
+  the Activations tab has an **ablate** button for the same at a glance.
+- **Activation patching** (Meng et al. 2022; Heimersheim & Nanda 2024): a clean and a corrupted text of the same
+  number of tokens (counted live). The clean run's activation at one site and one position is written into the
+  corrupted run; the metric is the normalized logit difference at the last position, (LD patched - LD corrupted) /
+  (LD clean - LD corrupted) with LD = logit(answer) - logit(wrong): 1 restores the clean answer, 0 does nothing.
+  Answer and wrong default to the clean run's top-1 and the corrupted run's top-1 (its best other token if they
+  agree); type a token or `#id`, or click one of the runs' top tokens. Heatmaps (blue +1, red -1): the residual
+  stream (the embedding, then after each layer) x position, the attention's and the FFN's outputs x position, and
+  layer x head (one head's output patched at every position). Patching the residual after the last layer at the last
+  position gives 1 exactly, at earlier positions 0. A sweep runs each patched forward from the patched layer (the
+  corrupted run's residual before it is reused) with the positions of a layer batched; it takes at most 64 tokens.
+- **Patchscope** (a Patchscopes-lite, Ghandeharioun et al. 2024): the residual after a layer (or the embedding) at
+  the selected position is written into a target prompt at its placeholder `{x}` (default the identity prompt
+  `cat -> cat; 1135 -> 1135; hello -> hello; {x} ->`), after a chosen layer (default the same), and the model decodes
+  a few tokens greedily with the injected residual in place; the same prompt's continuation without it is shown too.
+
 ## Pieces
 
 | file | role |
@@ -44,6 +264,9 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 | `chat/prompts.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
+| `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
+| `chat/numerics.py` | the inspector's integer numerics: saturation headroom, quantization loss, softmax underflow, K / V quantization |
+| `chat/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
 
 Backends (`--backend`):
 
@@ -456,9 +679,70 @@ curl -N localhost:8000/api/generate -d '{"mode": "chat", "system": "",
 ```
 
 It returns server-sent events, each a JSON object: `start` (`prompt_tokens`, `seed`), `prefill` (`tokens`, `ms`),
-`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info[?model=NAME]`:
+`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`, `context`: the token ids
+of the prompt and the reply) or `error`. `GET /api/info[?model=NAME]`:
 the model, its size and context, the backend and default settings, the models to choose from and the model's
 evaluations. `/api/generate` takes `"model": NAME` (default: the first `--model`). `POST /api/tokenize {"text"}`: ids and pieces.
+
+The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their statistics), `GET
+/api/weights?model=NAME&name=TENSOR` (int8-scaled, base64), `POST /api/inspect {"model", "ids"}` (or `"text"`, or a
+conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
+id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+`GET /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]`: the direct logit attribution of TOKEN's logit at P (default
+the top prediction): `{pos, target, next, top: [{id, piece, logit, p, rank}], parts: [{name, layer, kind: embed |
+attn | head | ffn, head, value, diff}], total, actual, error, bound, diff: {total, actual, error}}` (`diff`: the
+target's logit minus the mean logit; `error` = actual − total, a number, not a failure).
+
+Features and graphs (each dictionary answer carries `site`, `kind` (`sae` / `transcoder`), `arch` (the SAE's kind
+when its metadata names one: `topk`, `batchtopk`, `matryoshka`, `binary`, `trit`, ...), `signed`, `layer`, `F`; a
+feature summary is `id`, `density`, `mean_act`, `max_act`, five `top_logits` / `bottom_logits` `[token, value]` and,
+when the metadata has them, `explanation` (a string, or `{"+": .., "-": ..}`), `scores`, `pos` / `neg` counts;
+every answer that mentions tokens has their `pieces`):
+
+- `GET /api/dicts?model=NAME` -> `{"sites": [{site, kind, arch, signed, layer, F, k, d_in, d_out, tokens_trained,
+  metrics: {fvu, l0, dead_frac, delta_nll}}]}`;
+- `GET /api/dict/features?model=NAME&site=S&offset=0&limit=50&sort=id|density|max_act` -> a page of summaries
+  (`features`, `total`);
+- `GET /api/dict/feature?model=NAME&site=S&id=F` -> the feature's whole metadata (with `examples`: `ids`, `acts`,
+  `max_pos`);
+- `GET /api/inspect/features?trace=ID&site=S&pos=P[&feature=F]` -> the (up to 20) features of largest |activation|
+  at the position (summaries with `act`), `active` (the number of nonzero features per position) and, with
+  `feature`, `feature: {id, acts (per position), max_act}`;
+- `POST /api/graph {"trace", "pos", "target"?}` (and optionally `node_threshold`, `edge_threshold`, `max_nodes`) ->
+  `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
+  embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
+  (`source`, `target`, `weight`), `replacement_score`, `completeness`.
+
+A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
+`chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.
+`GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
+size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
+zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:
+{rel_err: [T], zero_frac: [T], scale: [T][H], hist}}]}, summary: {total_clipped, clipped_sites,
+worst_headroom_bits, worst_headroom_site, worst_quant_site, softmax_zero_frac}}` (`layer` null: the embedding, the
+final norm, the head).
+
+`GET /api/inspect/sinks?trace=ID[&top=K]` (heads and outliers, `chat/sinks.py`): `{heads: [{layer, head, sink, prev,
+self, dist, kind: "sink" | "previous-token" | "self" | "mixed"}], massive: [{layer, median_abs, dims: [{dim,
+max_abs, ratio, positions}]}], pos0_norm_ratio: [per layer], thresholds, T, n_layers, heads_per_layer}`.
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens). `GET /api/tuned?model=NAME`: the model's tuned lens
+(`available`, and per layer `logit_kl` / `tuned_kl`); when it has one, the summary's layers also carry `tuned_top`,
+`tuned_p`, `tuned_next_p` and the position `tuned` (the top 8 per layer).
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens), `GET /api/inspect/tokens?trace=ID`
+(the trace's ids and pieces).
+
+`POST /api/claude {"question", "context": {model, trace, layer, pos, head, tab, token, tensor}, "session"}` (only with
+`--claude`, else 403; 409 while another run is going) returns server-sent events: `session` (`session_id`, `model`,
+`mcp`: the MCP server's status, `tools`), `delta` (`text`), `tool` (`id`, `name`, `args`), `tool_result` (`id`,
+`text`, `error`), `result` (`session_id`, `total_cost_usd`, `duration_ms`, `num_turns`, `error`), `error`
+(`message`), `end` (`code`). `/api/info` says whether it is on (`claude`).
+Interventions (`chat/patching.py`; a context is `"ids"` or text, tokenized after BOS; a token is an id, text that is
+one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site": "L.head.H" | "L.attn" | "L.ffn" |
+"L.mid" | "L.resid" | "embed", "positions" (default all), "mode": "zero" | "mean", "pos" (default -1), "target"}`,
+`POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
+(400 when the two contexts' token counts differ) and `POST /api/patch/scope {"model", "src", "layer" (-1: the
+embedding), "pos", "target": "... {x} ..." (or "target_ids" and "target_pos"), "target_layer", "n"}`.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

@@ -34,6 +34,10 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(ROOT / "runs" / "bench.jsonl"),
                    help="modelbench results shown with each model (docs/modelbench.md --out)")
+    p.add_argument("--claude", action="store_true", help="enable Ask Claude: the inspector's panel runs Claude Code "
+                   "(`claude -p`) with only the inspector's MCP tools (docs/chat.md, Ask Claude); off by default")
+    p.add_argument("--claude-timeout", type=float, default=300.0, help="seconds an Ask Claude answer may take")
+    p.add_argument("--claude-model", default=None, help="the model Claude Code uses (default: its own default)")
     a = p.parse_args(argv)
     models = a.model or [str(ROOT / "data" / "int_train" / "model.npz")]
     a.tokenizer = str(a.tokenizer or run_tokenizer(models[0]) or ROOT / "data" / "tokenizer.json")
@@ -51,6 +55,11 @@ def main(argv=None):
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")
     httpd = serve(chat, a.host, a.port)
+    if a.claude:                                    # ---- claude: Ask Claude (chat/claude.py)
+        from .claude import Claude
+        host = "127.0.0.1" if a.host in ("0.0.0.0", "::", "") else a.host
+        chat.claude = Claude(f"http://{host}:{httpd.server_address[1]}", timeout=a.claude_timeout, model=a.claude_model)
+        print(f"Ask Claude: on ({chat.claude.command[0]}, the inspector's MCP tools only)")
     print(f"{info['model']} ({info['params']:,} params, context {info['max_len']}) on {info['backend']}"
           + (f"; {len(rest)} more to choose from" if rest else ""))
     print(f"chat: http://{a.host}:{httpd.server_address[1]}/")

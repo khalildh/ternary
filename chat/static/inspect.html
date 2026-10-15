@@ -1,0 +1,2122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ternary Inspector</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #3d5afe; --accent-ink: #ffffff; --user: #eceefb; --gen: #fff4d6; --err: #b3261e;
+  --pos: #2f55d4; --neg: #c4512f; --zero: #c9c8c2; --heat: #3d5afe; --emb: #2a9d8f;
+  --feat: #8a4fc7; --logit: #c98a00; --errn: #9a9993;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+    --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+    --pos: #8c9eff; --neg: #f08a6c; --zero: #4a4a45; --heat: #8c9eff; --emb: #5fc9b8;
+    --feat: #c49cf0; --logit: #f0c050; --errn: #75746e;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+  --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+  --pos: #8c9eff; --neg: #f08a6c; --zero: #4a4a45; --heat: #8c9eff; --emb: #5fc9b8;
+    --feat: #c49cf0; --logit: #f0c050; --errn: #75746e;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+         border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header a { color: var(--accent); text-decoration: none; font-size: 13px; }
+#model-select, select, input[type=text] { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 100%; min-width: 0; }
+#model { color: var(--muted); font-size: 12px; font-family: var(--mono); flex: 1; min-width: 0; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; cursor: pointer; font: inherit;
+              font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+main { padding: 16px; max-width: 1400px; margin: 0 auto; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px;
+     font-weight: 600; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.err { color: var(--err); }
+.btn { font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent);
+       color: var(--accent-ink); padding: 5px 14px; cursor: pointer; white-space: nowrap; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn:disabled { opacity: .5; cursor: default; }
+.mono { font-family: var(--mono); }
+[hidden] { display: none !important; }
+
+/* architecture */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.tile .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+.sticky { position: sticky; top: 64px; }
+.flow { display: flex; flex-direction: column; gap: 6px; }
+.stage { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); }
+.stage .title { display: flex; gap: 8px; align-items: baseline; font-weight: 600; font-size: 13px; }
+.stage .title .ops { font-weight: 400; color: var(--muted); font-size: 12px; }
+.layer { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: stretch; }
+.layer .idx { font-family: var(--mono); color: var(--muted); font-size: 12px; padding-top: 8px; }
+.blk { border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; background: var(--panel); min-width: 0; }
+.blk .bname { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 4px; }
+.blk.attention { border-left: 3px solid var(--pos); }
+.blk.mlp, .blk.ffn { border-left: 3px solid var(--neg); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { font: inherit; font-size: 11px; font-family: var(--mono); color: var(--ink); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; cursor: pointer; text-align: left;
+        display: flex; flex-direction: column; gap: 3px; min-width: 76px; }
+.chip:hover { border-color: var(--accent); }
+.chip.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.chip .shape { color: var(--muted); font-size: 10px; }
+.tbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; width: 100%; }
+.tbar span { display: block; height: 100%; }
+.arrow { text-align: center; color: var(--muted); font-size: 11px; line-height: 1; }
+.pbar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 6px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+table.kv { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.kv td { padding: 2px 4px; border-bottom: 1px solid var(--line); }
+table.kv td:last-child { text-align: right; font-family: var(--mono); }
+canvas.px { image-rendering: pixelated; display: block; max-width: 100%; border-radius: 4px; }
+
+/* activations */
+.source { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.source select { flex: 1; min-width: 200px; }
+#text { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+        border-radius: 8px; padding: 8px; resize: vertical; }
+.toks { display: flex; flex-wrap: wrap; gap: 2px; font-family: var(--mono); font-size: 12px; max-height: 220px;
+        overflow-y: auto; }
+.tok { border-radius: 4px; padding: 1px 3px; cursor: pointer; white-space: pre; border: 1px solid transparent; }
+.tok.sel { border-color: var(--ink); }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; align-items: start; margin-top: 14px; }
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row .grow { flex: 1; }
+.scrollx { overflow-x: auto; position: relative; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel); color: var(--ink);
+       border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; max-width: 320px;
+       box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.heads { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.head { cursor: pointer; border: 1px solid transparent; border-radius: 8px; padding: 4px; }
+.head.sel { border-color: var(--accent); }
+.head .lab { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+.head canvas { width: 100%; aspect-ratio: 1; }
+.attext { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; line-height: 1.8; max-height: 240px;
+          overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.attext span { border-radius: 3px; }
+.hchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.hchips button { font: inherit; font-size: 11px; font-family: var(--mono); border: 1px solid var(--line);
+                 background: var(--bg); color: var(--ink); border-radius: 6px; padding: 1px 7px; cursor: pointer; }
+.hchips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.bars { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.bar { display: grid; grid-template-columns: 110px minmax(0, 1fr) 52px; gap: 6px; align-items: center; }
+.bar .lab { font-family: var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.bar .track { background: var(--bg); border-radius: 3px; height: 10px; overflow: hidden; }
+.bar .fill { background: var(--heat); height: 100%; }
+.bar .num { text-align: right; font-family: var(--mono); color: var(--muted); }
+table.lens { border-collapse: collapse; font-size: 11px; font-family: var(--mono); width: 100%; table-layout: fixed; }
+table.lens td { padding: 2px 3px; border-bottom: 1px solid var(--line); white-space: pre; overflow: hidden;
+                text-overflow: ellipsis; }
+table.lens td:first-child { color: var(--muted); width: 34px; }
+.vlab { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+/* features */
+.flist { display: flex; flex-direction: column; gap: 2px; }
+.frow { display: grid; grid-template-columns: 58px minmax(60px, 1fr) minmax(0, 1.4fr); gap: 8px; align-items: center;
+        font: inherit; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid transparent;
+        border-radius: 8px; padding: 4px 6px; cursor: pointer; text-align: left; width: 100%; }
+.frow:hover { border-color: var(--line); background: var(--bg); }
+.frow.sel { border-color: var(--accent); }
+.frow .fid { font-family: var(--mono); font-weight: 600; }
+.frow .fbar { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.frow .fbar .track { background: var(--bg); border-radius: 3px; height: 8px; overflow: hidden; }
+.frow .fbar .fill { background: var(--pos); height: 100%; }
+.frow .fbar .fill.neg { background: var(--neg); }
+.frow .fx { grid-column: 2 / -1; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pol { font-family: var(--mono); font-weight: 700; }
+.pol.p { color: var(--pos); } .pol.n { color: var(--neg); }
+.expl { margin: 6px 0; font-size: 13px; }
+.expl .pol { margin-right: 6px; }
+.frow .fbar .num { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.ltoks { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; overflow: hidden; max-height: 40px; }
+.ltok { font-family: var(--mono); font-size: 11px; white-space: pre; border-radius: 4px; padding: 0 4px;
+        background: var(--bg); border: 1px solid var(--line); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ltok.pos { border-color: color-mix(in srgb, var(--pos) 50%, var(--line)); }
+.dash .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 6px; margin: 8px 0; }
+.dash .stats .tile { padding: 5px 8px; }
+.dash .stats .tile .v { font-size: 15px; }
+.logits2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 14px; }
+.lbar { display: grid; grid-template-columns: minmax(0, 1fr) 70px 40px; gap: 6px; align-items: center; font-size: 12px; }
+.lbar .lab { font-family: var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.lbar .track { height: 10px; border-radius: 3px; background: var(--bg); overflow: hidden; }
+.lbar .num { text-align: right; font-family: var(--mono); color: var(--muted); font-size: 11px; }
+.ex { font-family: var(--mono); font-size: 12px; line-height: 1.9; white-space: pre-wrap; word-break: break-word;
+      border-bottom: 1px solid var(--line); padding: 4px 0; }
+.ex span { border-radius: 3px; }
+.ex .mx { outline: 1.5px solid var(--ink); }
+.ex .ea { color: var(--muted); font-size: 10px; margin-right: 6px; }
+.pager { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+#fsearch { width: 90px; }
+.tokmode { display: flex; gap: 8px; align-items: center; font-size: 12px; margin: 0 0 6px; flex-wrap: wrap; }
+.tokmode .sw { display: inline-block; width: 60px; height: 8px; border-radius: 3px;
+               background: linear-gradient(90deg, var(--panel), var(--pos)); border: 1px solid var(--line); }
+.tokmode .sw.signed { background: linear-gradient(90deg, var(--neg), var(--panel), var(--pos)); }
+.linkbtn { font: inherit; font-size: 12px; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+canvas.spark { display: block; width: 100%; height: 30px; cursor: pointer; }
+
+/* attribution graph */
+.gwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); margin-top: 8px; }
+svg.graph { display: block; }
+svg.graph .edge { fill: none; opacity: .5; }
+svg.graph.dim .edge { opacity: .06; }
+svg.graph.dim .edge.hl { opacity: .95; }
+svg.graph.dim .node { opacity: .3; }
+svg.graph.dim .node.hl { opacity: 1; }
+svg.graph .node { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
+svg.graph .node.sel { stroke: var(--ink); stroke-width: 2.5; }
+svg.graph text { fill: var(--muted); font: 10px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+svg.graph .grid { stroke: var(--line); stroke-width: 1; }
+/* sinks */
+.sk-grid { display: grid; gap: 2px; width: max-content; font-family: var(--mono); font-size: 10px; }
+.sk-grid .lab { color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.sk-grid .lab.l { justify-content: flex-end; padding-right: 4px; }
+.sk-cell { width: 22px; height: 22px; border: 1px solid var(--line); border-radius: 4px; padding: 0; cursor: pointer;
+           font: inherit; font-size: 11px; line-height: 20px; text-align: center; color: var(--ink); }
+.sk-cell:hover { border-color: var(--accent); }
+.sk-cell.sel { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.sk-scale { display: inline-block; width: 60px; height: 10px; border-radius: 2px; vertical-align: -1px; margin: 0 4px;
+            border: 1px solid var(--line); }
+.sk-layer { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px; padding: 4px 0;
+            border-bottom: 1px solid var(--line); }
+.sk-layer:last-child { border-bottom: 0; }
+.sk-layer .ln { font-family: var(--mono); font-size: 11px; color: var(--muted); padding-top: 1px; }
+.sk-layer .bar { grid-template-columns: 120px minmax(0, 1fr) 52px; cursor: pointer; }
+.sk-layer .bar:hover .lab { color: var(--accent); }
+.sk-layer .p0 { font-size: 11px; color: var(--muted); }
+/* /sinks */
+/* tuned */
+#lens-mode button:disabled { opacity: .45; cursor: default; }
+.klbars { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.klrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 58px; gap: 2px 6px; align-items: center; }
+.klrow .lab { font-family: var(--mono); color: var(--muted); grid-row: span 2; }
+.klrow .track { height: 8px; border-radius: 0 4px 4px 0; overflow: hidden; }
+.klrow .fill { height: 100%; border-radius: 0 4px 4px 0; }
+.klrow .num { text-align: right; font-family: var(--mono); color: var(--muted); font-size: 11px; }
+.klrow:hover .num { color: var(--ink); }
+/* /tuned */
+/* patching: the Interventions tab */
+.pat-col { display: flex; flex-direction: column; gap: 14px; }
+.pat-ctl { margin: 8px 0; gap: 6px 12px; }
+.pat-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+.pat-ta { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+          border-radius: 8px; padding: 8px; resize: vertical; }
+.pat-ctl input[type=number] { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); width: 60px;
+                              border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
+.pat-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 10px; }
+.pat-maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 10px; }
+.pat-maps canvas { display: block; }
+.pat-num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pat-scale { height: 10px; border-radius: 5px; width: 160px; max-width: 100%;
+             background: linear-gradient(90deg, var(--neg), var(--panel), var(--pos)); border: 1px solid var(--line); }
+.pat-mini { font: inherit; font-size: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+            border-radius: 5px; padding: 0 5px; cursor: pointer; }
+.pat-mini:hover { color: var(--ink); border-color: var(--accent); }
+.pat-out { font-size: 13px; margin-top: 8px; }
+.pat-chip { font: inherit; font-size: 11px; font-family: var(--mono); border: 1px solid var(--line); background: var(--bg);
+            color: var(--ink); border-radius: 6px; padding: 1px 6px; cursor: pointer; white-space: pre; }
+.pat-chip:hover { border-color: var(--accent); }
+/* /patching */
+@media (max-width: 980px) {
+  .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .sticky { position: static; }
+  .layer { grid-template-columns: minmax(0, 1fr); }
+  .layer .idx { padding-top: 0; }
+}
+
+/* claude: the Ask Claude panel */
+#claude-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); z-index: 20; display: flex;
+  flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.15); }
+#claude-panel .cl-head { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+#claude-panel .cl-top { display: flex; align-items: center; gap: 8px; }
+#claude-panel .cl-top h2 { margin: 0; flex: 1; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+#cl-about { font-size: 12px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cl-log { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.cl-user { align-self: flex-end; background: var(--user); border-radius: 12px; padding: 7px 11px; max-width: 88%;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.cl-user .cl-ctx { display: block; font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 3px; }
+.cl-ans { overflow-wrap: anywhere; min-width: 0; }
+.cl-ans p { margin: 0 0 8px; }
+.cl-ans p.h { font-weight: 600; }
+.cl-ans ul, .cl-ans ol { margin: 0 0 8px; padding-left: 20px; }
+.cl-ans code { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; }
+.cl-ans pre { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px; overflow-x: auto; margin: 0 0 8px; white-space: pre; }
+.cl-ans pre code { border: 0; padding: 0; background: none; }
+.cl-ans .cl-link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.cl-ans table.cl-table { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; display: block; overflow-x: auto; }
+.cl-table th, .cl-table td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; }
+.cl-table th { background: var(--bg); font-weight: 600; }
+.cl-tool { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; font-size: 12px; background: var(--bg); }
+.cl-tool summary { cursor: pointer; padding: 4px 8px; font-family: var(--mono); color: var(--muted); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; list-style-position: inside; }
+.cl-tool summary b { color: var(--ink); font-weight: 600; }
+.cl-tool.err summary b { color: var(--err); }
+.cl-tool pre { margin: 0; padding: 6px 8px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 11px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
+.cl-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.cl-err { color: var(--err); font-size: 13px; }
+.cl-wait::after { content: "▍"; color: var(--accent); animation: clblink 1s steps(2) infinite; }
+@keyframes clblink { 50% { opacity: 0; } }
+#cl-form { border-top: 1px solid var(--line); padding: 10px 14px 14px; display: flex; gap: 8px; align-items: flex-end; }
+#cl-q { flex: 1; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 7px 10px; resize: none; min-height: 38px; max-height: 30vh; min-width: 0; }
+#cl-panel-empty { color: var(--muted); font-size: 13px; }
+#cl-panel-empty li { margin: 3px 0; cursor: pointer; color: var(--accent); }
+/* claude end */
+</style>
+</head>
+<body>
+<header>
+  <h1>Ternary Inspector</h1>
+  <a href="/">← Chat</a>
+  <select id="model-select" aria-label="Model"></select>
+  <span id="model">connecting…</span>
+  <div class="seg" role="tablist" aria-label="View">
+    <button type="button" data-tab="arch" aria-pressed="true">Architecture</button>
+    <button type="button" data-tab="act" aria-pressed="false">Activations</button>
+    <button type="button" data-tab="feat" aria-pressed="false">Features</button>
+    <button type="button" data-tab="pat" aria-pressed="false">Interventions</button><!-- patching -->
+  </div>
+  <!-- claude -->
+  <button class="btn ghost" id="claude-open" type="button" hidden title="Ask Claude Code about what you are looking at">Ask Claude</button>
+  <!-- claude end -->
+</header>
+
+<main>
+<section id="arch">
+  <div class="tiles" id="tiles"></div>
+  <div class="split">
+    <div class="col">
+      <div class="card"><h2>Parameters by part</h2><div class="pbar" id="pbar"></div><div class="legend" id="plegend"></div></div>
+      <div class="card"><h2>Forward pass</h2>
+        <p class="hint" style="margin:0 0 8px">Top to bottom. Each layer adds its attention, then its FFN, to the residual stream.
+          The bar under a tensor shows its values: <span style="color:var(--neg)">−1</span> / 0 /
+          <span style="color:var(--pos)">+1</span> for a ternary matrix, otherwise a histogram. Click a tensor to see its weights.</p>
+        <div class="flow" id="flow"></div></div>
+    </div>
+    <div class="card sticky" id="tensor"><h2>Tensor</h2><p class="hint">Click a tensor in the forward pass.</p></div>
+  </div>
+</section>
+
+<section id="act" hidden>
+  <div class="card">
+    <div class="source">
+      <select id="source" aria-label="What to inspect"></select>
+      <button class="btn" id="run" type="button">Inspect</button>
+      <span id="status" class="hint"></span>
+    </div>
+    <textarea id="text" rows="3" placeholder="Text to run through the model (it is prefixed with the BOS token)" hidden></textarea>
+    <h2 style="margin-top:6px">Tokens <span class="hint" style="text-transform:none;letter-spacing:0">— shaded by how
+      unexpected each token was to the model (−log p); click one to inspect that position</span></h2>
+    <div class="tokmode" id="tokmode" hidden></div>
+    <div class="toks" id="toks"><span class="hint">Choose a reply from the chat, or text, and press Inspect.</span></div>
+  </div>
+  <div class="grid2" id="actbody" hidden>
+    <div class="col">
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Layers × positions</h2>
+          <select id="metric" aria-label="Metric"></select>
+          <!-- tuned -->
+          <div class="seg" id="lens-mode" role="group" aria-label="Lens">
+            <button type="button" data-lens="logit" aria-pressed="true">Logit lens</button>
+            <button type="button" data-lens="tuned" aria-pressed="false" disabled>Tuned lens</button>
+          </div>
+          <!-- /tuned -->
+        </div>
+        <div class="scrollx" id="heatwrap"><canvas id="heat"></canvas></div>
+        <p class="hint" id="metric-note"></p>
+      </div>
+      <!-- numerics -->
+      <div class="card" id="numcard">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Numerics</h2>
+          <select id="nummetric" aria-label="Numerics measure"></select>
+        </div>
+        <p class="hint" id="numsum" style="margin:0 0 8px"></p>
+        <div class="scrollx" id="numwrap" style="max-height:440px;overflow-y:auto"><canvas id="numheat"></canvas></div>
+        <p class="hint" id="numnote"></p>
+      </div>
+      <!-- /numerics -->
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0" id="attn-title">Attention</h2>
+          <button class="btn ghost" id="lprev" type="button" aria-label="Previous layer">‹</button>
+          <button class="btn ghost" id="lnext" type="button" aria-label="Next layer">›</button>
+        </div>
+        <div class="heads" id="heads"></div>
+        <p class="hint">Each square: query positions down, key positions across (shaded by √p). The marked row is the
+          selected position; click a square to choose its head, a row to choose a position.</p>
+        <h2 style="margin-top:12px" id="from-title">What the selected position attends to</h2>
+        <div class="hchips" id="hchips" style="margin-bottom:6px"></div>
+        <div class="attext" id="attext"></div>
+      </div>
+      <div class="card" id="graphbox">
+        <div class="row">
+          <h2 class="grow" style="margin:0" id="graph-title">Attribution graph</h2>
+          <select id="gtarget" aria-label="Target token"></select>
+          <button class="btn" id="gtrace" type="button">Trace this prediction</button>
+        </div>
+        <p class="hint" id="graph-note">How the prediction at the selected position comes about: the features of the FFN
+          transcoders, the token embeddings and the transcoders' errors that it flows through, layer by layer.</p>
+        <div id="graph"></div>
+      </div>
+      <!-- sinks -->
+      <div class="card" id="sk-card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Heads and outliers</h2>
+          <span class="hint" id="sk-status" style="margin:0"></span>
+        </div>
+        <div class="scrollx"><div class="sk-grid" id="sk-grid"></div></div>
+        <div class="legend" id="sk-legend" style="margin-top:8px"></div>
+        <p class="hint">Layers down, heads across; each cell shaded by the head's mean share of attention on position 0
+          (over the queries after it). Heads above the threshold are attention sinks, which park attention on the first
+          token when they have nothing to read. Click a cell to show that head in the attention view.</p>
+        <h2 style="margin-top:12px">Massive activations</h2>
+        <div id="sk-massive"></div>
+        <p class="hint">Per layer, the residual stream's dimensions with the largest |value| over the positions, as a
+          multiple of the median |value| (log scale; ≥ 100× in the warm colour), with the positions that carry them.
+          Click one to select its layer and position.</p>
+      </div>
+      <!-- /sinks -->
+    </div>
+    <div class="col">
+      <div class="card" id="posbox"><h2>Position</h2></div>
+      <div class="card" id="fbox">
+        <div class="row" style="margin-bottom:6px">
+          <h2 class="grow" style="margin:0" id="fbox-title">Active features</h2>
+          <select id="fsite" aria-label="Dictionary"></select>
+        </div>
+        <div id="fbody"><p class="hint">Inspect a context first.</p></div>
+      </div>
+      <div class="card dash" id="actdash" hidden></div>
+      <!-- dla -->
+      <div class="card" id="dlabox"><h2>Direct logit attribution</h2></div>
+      <!-- /dla -->
+      <!-- tuned -->
+      <div class="card" id="tunedbox"><h2>Tuned lens</h2><p class="hint">…</p></div>
+      <!-- /tuned -->
+    </div>
+  </div>
+</section>
+
+<section id="feat" hidden>
+  <div class="tiles" id="dtiles"></div>
+  <div class="split">
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <h2 class="grow" style="margin:0">Features</h2>
+        <select id="bsite" aria-label="Dictionary"></select>
+        <select id="bsort" aria-label="Sort by">
+          <option value="id">by id</option><option value="density">by density</option><option value="max_act">by max activation</option>
+        </select>
+        <input type="text" id="fsearch" placeholder="feature #" inputmode="numeric" aria-label="Feature id">
+        <button class="btn ghost" id="fgo" type="button">Open</button>
+      </div>
+      <div id="blist"><p class="hint">loading…</p></div>
+      <div class="pager" id="bpager"></div>
+    </div>
+    <div class="card dash sticky" id="bdash"><h2>Feature</h2><p class="hint">Click a feature to see its dashboard.</p></div>
+  </div>
+</section>
+<!-- patching: the Interventions tab (chat/patching.py) -->
+<section id="pat" hidden>
+  <div class="pat-col">
+  <div class="card"><p class="hint" id="pat-ctx" style="margin:0"></p></div>
+  <div class="card">
+    <h2>Ablation</h2>
+    <p class="hint" style="margin:0">Zero one head, the attention block or the FFN block (or replace it by its mean over
+      the positions) in the Activations tab's context, and see what the selected position predicts then. All in
+      integers: a mean is rounded back to the site's fixed-point format.</p>
+    <div class="row pat-ctl">
+      <label>layer <select id="pab-layer"></select></label>
+      <label>block <select id="pab-block"><option value="head">one head</option><option value="attn">attention</option>
+        <option value="ffn">FFN</option></select></label>
+      <label id="pab-headl">head <select id="pab-head"></select></label>
+      <label>by <select id="pab-mode"><option value="zero">zero</option><option value="mean">mean over positions</option></select></label>
+      <label>at <select id="pab-where"><option value="all">all positions</option><option value="sel">the selected position</option></select></label>
+      <label>target <input type="text" id="pab-target" size="8" placeholder="next token"></label>
+      <button class="btn" id="pab-run" type="button">Ablate</button>
+    </div>
+    <div id="pab-out" class="pat-out"></div>
+  </div>
+  <div class="card">
+    <h2>Activation patching</h2>
+    <p class="hint" style="margin:0 0 8px">A clean and a corrupted text of the same number of tokens. The clean run's
+      activation at one site and position is written into the corrupted run; the cell shows how much of the clean
+      answer comes back at the last position: (LD<sub>patched</sub> − LD<sub>corrupted</sub>) /
+      (LD<sub>clean</sub> − LD<sub>corrupted</sub>), LD = logit(answer) − logit(wrong).
+      <span style="color:var(--pos)">1: restored</span>, 0: no effect, <span style="color:var(--neg)">negative: pushed away</span>.</p>
+    <label class="hint" for="pp-clean">clean · <span id="pp-nc">–</span></label>
+    <textarea id="pp-clean" class="pat-ta" rows="2" placeholder="e.g. The cat sat on the mat. The cat"></textarea>
+    <label class="hint" for="pp-corrupt">corrupted · <span id="pp-nx">–</span></label>
+    <textarea id="pp-corrupt" class="pat-ta" rows="2" placeholder="e.g. The dog sat on the mat. The dog"></textarea>
+    <div class="row pat-ctl">
+      <label>answer <input type="text" id="pp-answer" size="9" placeholder="clean top-1"></label>
+      <label>wrong <input type="text" id="pp-wrong" size="9" placeholder="corrupted top-1"></label>
+      <button class="btn" id="pp-run" type="button">Run</button>
+      <span id="pp-status" class="hint"></span>
+    </div>
+    <p class="hint" style="margin:0">A token as its text (a leading space counts) or <span class="mono">#id</span>; empty:
+      the default. The tokens under the maps after a run set them.</p>
+    <div id="pp-out"></div>
+  </div>
+  <div class="card">
+    <h2>Patchscope</h2>
+    <p class="hint" style="margin:0">Let the model say what a residual vector holds: the residual after a layer at the
+      selected position of the Activations context is written into the target prompt at its placeholder
+      <span class="mono">{x}</span> (after a layer there), and the model continues greedily.</p>
+    <div class="row pat-ctl">
+      <label>source <select id="ps-layer"></select></label>
+      <span class="hint" id="ps-pos"></span>
+      <label>into <select id="ps-tlayer"></select></label>
+      <label>tokens <input type="number" id="ps-n" value="8" min="1" max="32"></label>
+    </div>
+    <input type="text" id="ps-target" style="width:100%" value="cat -> cat; 1135 -> 1135; hello -> hello; {x} ->" aria-label="Target prompt">
+    <div class="row pat-ctl"><button class="btn" id="ps-run" type="button">Decode</button><span id="ps-status" class="hint"></span></div>
+    <div id="ps-out" class="pat-out"></div>
+  </div>
+  </div>
+</section>
+<!-- /patching -->
+</main>
+<div id="tip" hidden></div>
+<!-- claude: the Ask Claude panel -->
+<aside id="claude-panel" hidden aria-label="Ask Claude">
+  <div class="cl-head">
+    <div class="cl-top">
+      <h2>Ask Claude</h2>
+      <button class="btn ghost" id="cl-new" type="button" title="Start a new conversation">New</button>
+      <button class="btn ghost" id="cl-close" type="button" aria-label="Close">✕</button>
+    </div>
+    <div id="cl-about"></div>
+  </div>
+  <div id="cl-log"></div>
+  <form id="cl-form">
+    <textarea id="cl-q" rows="2" placeholder="Ask about the selection…  (Enter to send)"></textarea>
+    <button class="btn" id="cl-send" type="submit">Ask</button>
+  </form>
+</aside>
+<!-- claude end -->
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("ternchat." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("ternchat." + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem("ternchat." + k); } catch {} },
+};
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "style") e.style.cssText = v; else if (k.startsWith("on")) e[k] = v; else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok || j.error) { const e = new Error(j.error || r.statusText); e.hint = j.hint; e.status = r.status; throw e; }
+  return j;
+}
+const bytes = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const int8 = (s) => new Int8Array(bytes(s).buffer);
+const fmtN = (n) => n == null ? "–" : n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M"
+  : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const pct = (v) => (v * 100).toFixed(v < 0.1 ? 1 : 0) + "%";
+const num = (v) => v == null ? "–" : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(2);
+const show = (s) => s.replace(/\n/g, "↵").replace(/\t/g, "→");
+
+// ---- colors (read from the theme at draw time)
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function rgb(hex) {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map(c => c + c).join("") : h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function palette() {
+  return { bg: rgb(css("--panel")), pos: rgb(css("--pos")), neg: rgb(css("--neg")), heat: rgb(css("--heat")),
+           ink: css("--ink"), line: css("--line"), accent: css("--accent") };
+}
+const mix = (a, b, t) => [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * Math.max(0, Math.min(1, t))));
+const seq = (P, t) => mix(P.bg, P.heat, t);
+const div = (P, t) => t < 0 ? mix(P.bg, P.neg, -t) : mix(P.bg, P.pos, t);
+const rgbs = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+// ---- tip
+function tip(e, html) {
+  const t = $("tip");
+  if (!html) { t.hidden = true; return; }
+  t.replaceChildren(...html); t.hidden = false;
+  const x = Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - t.offsetHeight - 8);
+  t.style.left = x + "px"; t.style.top = y + "px";
+}
+
+// ---- tabs and models
+let info = null, arch = null, tab = "arch";
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function setTab(t) {
+  tab = t;
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === t)));
+  $("arch").hidden = t !== "arch"; $("act").hidden = t !== "act"; $("feat").hidden = t !== "feat";
+  if (t === "act" && trace) drawAll();
+  if (t === "feat") showBrowser();
+}
+async function loadModel(name) {
+  $("model").textContent = name ? `loading ${name}…` : "connecting…";
+  try {
+    info = await api("/api/info" + (name ? "?model=" + encodeURIComponent(name) : ""));
+  } catch (e) { $("model").textContent = "could not open the model: " + e.message; return false; }
+  const sel = $("model-select");
+  sel.replaceChildren(...(info.models || [info.id]).map(m => el("option", { value: m, textContent: m })));
+  sel.value = info.id;
+  $("model").textContent = `${info.model} · ${info.backend}`;
+  store.set("model", info.id);
+  loadTuned(info.id);   // ---- tuned
+  try { arch = await api("/api/arch?model=" + encodeURIComponent(info.id)); renderArch(arch); }
+  catch (e) { $("flow").replaceChildren(el("p", { className: "err", textContent: e.message })); }
+  loadDicts();
+  return true;
+}
+$("model-select").onchange = async (e) => { await loadModel(e.target.value); trace = null; resetAct(); if (tab === "feat") showBrowser(); };
+
+// ---- architecture
+const PART_COLORS = { embed: "--emb", attention: "--pos", mlp: "--neg", ffn: "--neg", norm: "--zero", other: "--muted" };
+function shortName(n, i) { return i == null ? n : n.replace(new RegExp(`^(.*?\\.)?(layers|blocks|h)\\.${i}\\.|^${i}\\.`), ""); }
+function shapeStr(s) { return s.length ? s.join("×") : "scalar"; }
+function tbar(t) {
+  if (t.kind === "ternary")
+    return el("div", { className: "tbar", title: `−1 ${pct(t.neg)} · 0 ${pct(t.zero)} · +1 ${pct(t.pos)}` },
+      el("span", { style: `width:${t.neg * 100}%;background:var(--neg)` }),
+      el("span", { style: `width:${t.zero * 100}%;background:var(--zero)` }),
+      el("span", { style: `width:${t.pos * 100}%;background:var(--pos)` }));
+  if (t.hist) {
+    const c = el("canvas", { width: 60, height: 12, style: "width:100%;height:12px" });
+    drawHist(c, t, false);
+    return c;
+  }
+  return null;
+}
+function drawHist(c, t, axes) {
+  const g = c.getContext("2d"), P = palette(), h = t.hist, m = Math.max(...h), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  const lo = t.edges[0], hi = t.edges[1];
+  h.forEach((v, i) => {
+    const mid = lo + (hi - lo) * (i + 0.5) / h.length, bh = m ? Math.max(v ? 1 : 0, v / m * (H - (axes ? 14 : 0))) : 0;
+    g.fillStyle = rgbs(mid < 0 ? P.neg : P.pos);
+    g.fillRect(i * W / h.length + 0.5, H - (axes ? 14 : 0) - bh, W / h.length - 1, bh);
+  });
+  if (axes) {
+    g.fillStyle = P.ink; g.font = "10px ui-monospace, monospace";
+    g.textAlign = "left"; g.fillText(num(lo), 0, H - 2);
+    g.textAlign = "right"; g.fillText(num(hi), W, H - 2);
+  }
+}
+let selChip = null;
+function chip(t, i) {
+  const b = el("button", { className: "chip", type: "button", title: t.role || t.name },
+    el("span", { textContent: shortName(t.name, i) }), el("span", { className: "shape", textContent: shapeStr(t.shape) }), tbar(t));
+  b.onclick = () => { if (selChip) selChip.classList.remove("sel"); selChip = b; b.classList.add("sel"); showTensor(t); };
+  return b;
+}
+function renderArch(a) {
+  const tiles = [["parameters", fmtN(a.params ?? a.tensor_params)], ["width d", a.dim], ["layers", a.n_layers ?? a.layers.length],
+                 ["heads", a.heads], ["vocabulary", a.vocab], ["context", a.max_len], ["kind", a.kind]];
+  $("tiles").replaceChildren(...tiles.filter(([, v]) => v != null).map(([k, v]) =>
+    el("div", { className: "tile" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
+  // parameters by part
+  const parts = {};
+  const add = (k, ts) => { for (const t of ts) parts[k] = (parts[k] || 0) + t.size; };
+  for (const b of a.embedding) add(b.kind === "embed" ? "embed" : "other", b.tensors);
+  for (const L of a.layers) for (const b of L.blocks) add(b.kind, b.tensors);
+  for (const b of a.final) add(b.kind === "norm" ? "norm" : "other", b.tensors);
+  const tot = Object.values(parts).reduce((x, y) => x + y, 0) || 1;
+  const NAMES = { embed: "embedding", attention: "attention", mlp: "MLP", ffn: "FFN", norm: "final norm", other: "other" };
+  $("pbar").replaceChildren(...Object.entries(parts).map(([k, v]) =>
+    el("span", { style: `width:${v / tot * 100}%;background:var(${PART_COLORS[k] || "--muted"})`, title: `${NAMES[k] || k} ${fmtN(v)}` })));
+  $("plegend").replaceChildren(...Object.entries(parts).map(([k, v]) =>
+    el("span", {}, el("i", { style: `background:var(${PART_COLORS[k] || "--muted"})` }), `${NAMES[k] || k} ${fmtN(v)} (${pct(v / tot)})`)));
+  // the forward pass
+  const flow = [];
+  const stage = (b) => el("div", { className: "stage" },
+    el("div", { className: "title" }, el("span", { textContent: b.name }), b.ops ? el("span", { className: "ops", textContent: b.ops }) : null),
+    b.tensors.length ? el("div", { className: "chips", style: "margin-top:6px" }, ...b.tensors.map(t => chip(t))) : null);
+  const arrow = (s) => el("div", { className: "arrow", textContent: s || "↓" });
+  for (const b of a.embedding) { flow.push(stage(b), arrow()); }
+  for (const L of a.layers) {
+    const blocks = L.blocks.map(b => el("div", { className: `blk ${b.kind}` },
+      el("div", { className: "bname", textContent: b.name }), el("div", { className: "chips" }, ...b.tensors.map(t => chip(t, L.index)))));
+    flow.push(el("div", { className: "layer" }, el("div", { className: "idx", textContent: `layer ${L.index}` }), ...blocks));
+    flow.push(arrow("↓ residual + attention + FFN"));
+  }
+  if (a.final.length) for (const b of a.final) flow.push(stage(b), arrow());
+  if (flow.length) flow.pop();
+  $("flow").replaceChildren(...flow);
+  $("tensor").replaceChildren(el("h2", { textContent: "Tensor" }), el("p", { className: "hint", textContent: "Click a tensor in the forward pass." }));
+}
+async function showTensor(t) {
+  const box = $("tensor");
+  const rows = [["shape", shapeStr(t.shape)], ["dtype", t.dtype], ["values", t.kind === "fixed" ? `fixed point (${t.unit}), shown as real values` : t.kind], ["count", fmtN(t.size)]];
+  if (t.kind === "ternary") rows.push(["−1", pct(t.neg)], ["0", pct(t.zero)], ["+1", pct(t.pos)]);
+  else if (t.mean != null) rows.push(["min", num(t.min)], ["max", num(t.max)], ["mean", num(t.mean)], ["std", num(t.std)], ["zeros", pct(t.zero)]);
+  const kids = [el("h2", { textContent: "Tensor" }), el("div", { className: "mono", style: "font-weight:600;overflow-wrap:anywhere", textContent: t.name })];
+  if (t.role) kids.push(el("p", { className: "hint", textContent: t.role }));
+  kids.push(el("table", { className: "kv", style: "margin:8px 0" }, ...rows.map(([k, v]) => el("tr", {}, el("td", { textContent: k }), el("td", { textContent: v })))));
+  if (t.hist) { const c = el("canvas", { width: 320, height: 70, style: "width:100%" }); drawHist(c, t, true); kids.push(el("h2", { textContent: "Distribution" }), c); }
+  const wbox = el("div", {}, el("p", { className: "hint", textContent: "loading the weights…" }));
+  kids.push(el("h2", { style: "margin-top:10px", textContent: "Weights" }), wbox);
+  box.replaceChildren(...kids);
+  try {
+    const w = await api(`/api/weights?model=${encodeURIComponent(info.id)}&name=${encodeURIComponent(t.name)}`);
+    const P = palette(), d = int8(w.data);
+    const c = el("canvas", { className: "px", width: w.cols, height: w.rows });
+    const g = c.getContext("2d"), img = g.createImageData(w.cols, w.rows);
+    for (let i = 0; i < d.length; i++) { const k = div(P, d[i] / 127); img.data.set([k[0], k[1], k[2], 255], i * 4); }
+    g.putImageData(img, 0, 0);
+    const scale = Math.max(1, Math.floor(320 / Math.max(w.cols, w.rows)));
+    c.style.width = Math.min(w.cols * scale, 320) + "px";
+    c.style.height = "auto";
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), col = Math.floor((e.clientX - r.left) / r.width * w.cols), row = Math.floor((e.clientY - r.top) / r.height * w.rows);
+      const v = d[row * w.cols + col];
+      tip(e, [el("div", { className: "mono", textContent: `[${row * w.stride[0]}, ${col * w.stride[1]}] = ${t.kind === "ternary" ? v / 127 : num(v / 127 * w.scale)}` })]);
+    };
+    c.onmouseleave = () => tip();
+    const stride = w.stride[0] > 1 || w.stride[1] > 1 ? `every ${w.stride[0]}th row and ${w.stride[1]}th column` : "every entry";
+    wbox.replaceChildren(c, el("p", { className: "hint", textContent: `${w.rows} × ${w.cols} shown (${stride}); ` +
+      (w.shape.length < 2 ? "a vector, as one row; " : "rows down, columns across; ") + `±${num(w.scale)} at full colour.` }));
+  } catch (e) { wbox.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+}
+
+// ---- activations
+let featCache = {}, featHL = null, graph = null, featNow = null;
+let trace = null, sel = { layer: 0, pos: 0, head: -1 }, attnCache = {}, posCache = {};
+const METRICS = {
+  resid_out: ["Residual stream RMS", "The RMS of the residual stream after the layer.", false],
+  attn_out: ["Attention's update", "The RMS of what the layer's attention adds to the residual stream.", false],
+  ffn_out: ["FFN's update", "The RMS of what the layer's FFN adds to the residual stream.", false],
+  ffn_active: ["FFN units active", "The share of the FFN's hidden units above 10% of the position's largest.", true],
+  lens_p: ["Logit lens confidence", "The probability of the logit lens' top token: the final norm and head applied to the residual stream after the layer.", true],
+  lens_next_p: ["Logit lens: actual next token", "The logit lens' probability of the token that actually came next.", true],
+};
+$("metric").replaceChildren(...Object.entries(METRICS).map(([k, [n]]) => el("option", { value: k, textContent: n })));
+$("metric").value = store.get("inspect.metric", "lens_p");
+$("metric").onchange = () => { store.set("inspect.metric", $("metric").value); drawHeat(); };
+const piece = (id) => trace.pieces[String(id)] ?? `#${id}`;
+
+function chatReplies() {
+  const msgs = store.get("messages", []), out = [];
+  msgs.forEach((m, i) => {
+    if (m.role !== "assistant" || m.error) return;
+    const mode = m.mode || "chat";
+    const history = msgs.slice(0, i).filter(x => (x.mode || "chat") === mode && !x.error);
+    const req = m.ids && m.ids.length ? { ids: m.ids }
+      : { messages: history.map(({ role, content }) => ({ role, content })), mode, system: (store.get("settings", {}).system || ""), reply: m.content };
+    out.push({ i, label: `${mode === "chat" ? "reply" : "completion"} ${out.length + 1}: ${m.content.slice(0, 60).replace(/\s+/g, " ")}${m.content.length > 60 ? "…" : ""}`, req });
+  });
+  return out;
+}
+let replies = [];
+function fillSources(want) {
+  replies = chatReplies();
+  const opts = replies.map((r, k) => el("option", { value: "r" + k, textContent: r.label }));
+  opts.push(el("option", { value: "text", textContent: "Text…" }));
+  $("source").replaceChildren(...opts.reverse());
+  const k = replies.findIndex(r => r.i === want);
+  $("source").value = k >= 0 ? "r" + k : replies.length ? "r" + (replies.length - 1) : "text";
+  $("text").hidden = $("source").value !== "text";
+}
+$("source").onchange = () => { $("text").hidden = $("source").value !== "text"; };
+$("run").onclick = () => runInspect();
+async function runInspect() {
+  const v = $("source").value;
+  const req = v === "text" ? { text: $("text").value } : { ...replies[Number(v.slice(1))].req };
+  req.model = info.id;
+  $("status").textContent = "running…"; $("status").className = "hint"; $("run").disabled = true;
+  try {
+    trace = await api("/api/inspect", req);
+    attnCache = {}; posCache = {}; featCache = {}; featHL = null; graph = null;
+    sel = { layer: Math.min(sel.layer, trace.n_layers - 1), pos: trace.tokens.length - 1, head: -1 };
+    $("status").textContent = `${trace.tokens.length} tokens · ${trace.n_layers} layers · ${trace.heads} heads` +
+      (trace.truncated ? ` · the first ${trace.truncated} tokens are beyond the context and were left out` : "");
+    $("actbody").hidden = false;
+    lensSwitch();   // ---- tuned
+    drawAll();
+  } catch (e) {
+    $("status").textContent = e.message; $("status").className = "hint err";
+  } finally { $("run").disabled = false; }
+}
+function resetAct() {
+  $("actbody").hidden = true; $("status").textContent = ""; featHL = null; graph = null; $("tokmode").hidden = true;
+  $("actdash").hidden = true;
+  $("toks").replaceChildren(el("span", { className: "hint", textContent: arch && !arch.traceable
+    ? "This model has no numpy reference to trace activations with (its architecture is on the other tab)."
+    : "Choose a reply from the chat, or text, and press Inspect." }));
+}
+function select(p) {
+  Object.assign(sel, p);
+  drawToks(); drawHeat(); drawAttn(); drawPos(); drawFeatures(); drawGraphBox();
+}
+function drawAll() { drawToks(); drawHeat(); drawAttn(); drawPos(); drawFeatures(); drawGraphBox(); }
+
+function drawToks() {
+  const P = palette(), box = $("toks");
+  box.replaceChildren(...trace.tokens.map((id, t) => {
+    const prev = t > 0 ? trace.positions[t - 1] : null;
+    const surprise = prev && prev.next_p != null ? -Math.log(Math.max(prev.next_p, 1e-12)) : null;
+    const s = el("span", { className: "tok" + (t === sel.pos ? " sel" : ""), textContent: show(piece(id)) || "∅" });
+    if (featHL) {
+      const a = featHL.acts[t], v = a / featHL.max;
+      s.style.background = rgbs(div(P, v));
+      if (Math.abs(v) > 0.6) s.style.color = css("--accent-ink");
+      s.title = `position ${t} · id ${id} · ${featHL.site} #${featHL.id}: ${num(a)}`;
+    } else {
+      if (surprise != null) s.style.background = rgbs(mix(P.bg, P.neg, surprise / 10));
+      s.title = `position ${t} · id ${id}` + (surprise != null ? ` · p ${num(prev.next_p)} (rank ${prev.next_rank + 1}) · −log p ${surprise.toFixed(2)}` : "");
+    }
+    s.onclick = () => select({ pos: t });
+    return s;
+  }));
+  const s = box.children[sel.pos];
+  if (s) s.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const mode = $("tokmode");
+  mode.hidden = !featHL;
+  if (featHL) mode.replaceChildren(el("span", { className: "sw" + (featHL.signed ? " signed" : "") }),
+    el("span", { textContent: `shaded by feature ${featHL.site} #${featHL.id}'s activation (${featHL.signed ? `−${num(featHL.max)} red to +${num(featHL.max)} blue` : `0 to ${num(featHL.max)}`})` }),
+    el("button", { className: "linkbtn", type: "button", textContent: "back to surprisal", onclick: () => { featHL = null; drawToks(); drawFeatures(); } }));
+}
+
+function drawHeat() {
+  if (!trace) return;
+  const m = $("metric").value, [, note, prob] = METRICS[m];
+  $("metric-note").textContent = lensNote(m, note) + (prob ? " Shaded from 0 to 1." : " Shaded from 0 to the largest value. ") + " Click a cell to select its layer and position.";
+  const L = trace.n_layers, T = trace.tokens.length, c = $("heat"), wrap = $("heatwrap");
+  const lab = 34, cw = Math.max(4, Math.min(28, Math.floor((wrap.clientWidth - lab) / T))), ch = 20;
+  const dpr = devicePixelRatio || 1;
+  c.width = (lab + cw * T) * dpr; c.height = (ch * L + 4) * dpr;
+  c.style.width = (lab + cw * T) + "px"; c.style.height = (ch * L + 4) + "px";
+  const g = c.getContext("2d"), P = palette();
+  g.scale(dpr, dpr);
+  let mx = 0;
+  if (!prob) for (const l of trace.layers) for (const v of l[LK(m)]) if (v != null && v > mx) mx = v;
+  for (let l = 0; l < L; l++) {
+    g.fillStyle = P.ink; g.font = "11px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+    g.fillText("L" + l, lab - 6, l * ch + ch / 2);
+    for (let t = 0; t < T; t++) {
+      const v = trace.layers[l][LK(m)][t];
+      g.fillStyle = v == null ? P.line : rgbs(seq(P, prob ? v : mx ? v / mx : 0));
+      g.fillRect(lab + t * cw, l * ch, cw - (cw > 6 ? 1 : 0), ch - 1);
+    }
+  }
+  g.strokeStyle = P.ink; g.lineWidth = 2;
+  g.strokeRect(lab + sel.pos * cw + 1, sel.layer * ch + 1, cw - 2, ch - 3);
+  const cell = (e) => {
+    const r = c.getBoundingClientRect(), t = Math.floor((e.clientX - r.left - lab) / cw), l = Math.floor((e.clientY - r.top) / ch);
+    return t >= 0 && t < T && l >= 0 && l < L ? [l, t] : null;
+  };
+  c.onmousemove = (e) => {
+    const k = cell(e);
+    if (!k) return tip();
+    const [l, t] = k, Ly = trace.layers[l], v = Ly[LK(m)][t];
+    tip(e, [el("div", { className: "mono", textContent: `layer ${l} · position ${t} ${JSON.stringify(piece(trace.tokens[t]))}` }),
+            el("div", { textContent: `${METRICS[m][0]}: ${v == null ? "–" : num(v)}` }),
+            el("div", { className: "mono", textContent: `${LK("lens") === "tuned" ? "tuned lens" : "lens"}: ${JSON.stringify(piece(Ly[LK("lens_top")][t]))} ${num(Ly[LK("lens_p")][t])}` })]);
+  };
+  c.onmouseleave = () => tip();
+  c.onclick = (e) => { const k = cell(e); if (k) select({ layer: k[0], pos: k[1] }); };
+}
+
+async function getAttn(l) {
+  if (!attnCache[l]) {
+    const a = await api(`/api/inspect/attn?trace=${trace.trace}&layer=${l}`);
+    attnCache[l] = { ...a, p: bytes(a.data) };
+  }
+  return attnCache[l];
+}
+$("lprev").onclick = () => trace && select({ layer: Math.max(0, sel.layer - 1) });
+$("lnext").onclick = () => trace && select({ layer: Math.min(trace.n_layers - 1, sel.layer + 1) });
+async function drawAttn() {
+  const l = sel.layer, want = trace;
+  $("attn-title").textContent = `Attention · layer ${l}` + (trace.kv ? ` (${trace.kv} keys and values)` : "");
+  let a;
+  try { a = await getAttn(l); } catch (e) { $("heads").replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+  if (want !== trace || l !== sel.layer) return;
+  const P = palette(), T = a.T, H = a.heads;
+  const heads = [];
+  for (let h = 0; h < H; h++) {
+    const off = el("canvas", { width: T, height: T }), g = off.getContext("2d"), img = g.createImageData(T, T);
+    for (let i = 0; i < T * T; i++) {
+      const k = seq(P, Math.sqrt(a.p[h * T * T + i] / 255));
+      img.data.set([k[0], k[1], k[2], 255], i * 4);
+    }
+    g.putImageData(img, 0, 0);
+    const S = 300, c = el("canvas", { width: S, height: S }), cg = c.getContext("2d");
+    cg.imageSmoothingEnabled = false; cg.drawImage(off, 0, 0, S, S);
+    cg.strokeStyle = P.accent; cg.lineWidth = Math.max(1, S / T * 0.6);
+    cg.beginPath(); cg.moveTo(0, (sel.pos + 0.5) * S / T); cg.lineTo(S, (sel.pos + 0.5) * S / T); cg.stroke();
+    const ent = trace.layers[l].head_entropy[sel.pos][h];
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), q = Math.floor((e.clientY - r.top) / r.height * T), k = Math.floor((e.clientX - r.left) / r.width * T);
+      if (q < 0 || k < 0 || q >= T || k >= T) return tip();
+      tip(e, [el("div", { className: "mono", textContent: `head ${h}: ${JSON.stringify(piece(trace.tokens[q]))} (${q}) → ${JSON.stringify(piece(trace.tokens[k]))} (${k})` }),
+              el("div", { textContent: k > q ? "masked (the future)" : `p ≈ ${(a.p[h * T * T + q * T + k] / 255).toFixed(3)}` })]);
+    };
+    c.onmouseleave = () => tip();
+    c.onclick = (e) => { const r = c.getBoundingClientRect(); select({ head: h, pos: Math.min(T - 1, Math.floor((e.clientY - r.top) / r.height * T)) }); };
+    heads.push(el("div", { className: "head" + (sel.head === h ? " sel" : "") },
+      el("div", { className: "lab" }, el("span", { textContent: `head ${h}` }), el("span", { textContent: `H ${ent.toFixed(2)}`, title: "entropy (nats) of the selected position's attention" })), c));
+  }
+  $("heads").replaceChildren(...heads);
+  // what the selected position attends to
+  $("from-title").textContent = `What position ${sel.pos} ${JSON.stringify(piece(trace.tokens[sel.pos]))} attends to`;
+  const chips = [el("button", { type: "button", textContent: "mean of heads", "aria-pressed": String(sel.head < 0), onclick: () => select({ head: -1 }) })];
+  for (let h = 0; h < H; h++) chips.push(el("button", { type: "button", textContent: `head ${h}`, "aria-pressed": String(sel.head === h), onclick: () => select({ head: h }) }));
+  $("hchips").replaceChildren(...chips);
+  const w = [];
+  for (let k = 0; k <= sel.pos; k++) {
+    let v = 0;
+    if (sel.head >= 0) v = a.p[sel.head * T * T + sel.pos * T + k] / 255;
+    else { for (let h = 0; h < H; h++) v += a.p[h * T * T + sel.pos * T + k] / 255; v /= H; }
+    w.push(v);
+  }
+  const mx = Math.max(...w, 1e-9);
+  $("attext").replaceChildren(...w.map((v, k) => {
+    const s = el("span", { textContent: piece(trace.tokens[k]), title: `position ${k} · p ${v.toFixed(3)}` });
+    s.style.background = rgbs(seq(P, v / mx));
+    if (v / mx > 0.6) s.style.color = css("--accent-ink");
+    s.style.cursor = "pointer"; s.onclick = () => select({ pos: k });
+    return s;
+  }));
+}
+
+async function getPos(t) {
+  if (!posCache[t]) posCache[t] = await api(`/api/inspect/pos?trace=${trace.trace}&pos=${t}`);
+  return posCache[t];
+}
+function vecCanvas(data, rows, cols, labels, P) {
+  const d = int8(data), c = el("canvas", { className: "px", width: cols, height: rows * 6 });
+  const g = c.getContext("2d"), img = g.createImageData(cols, rows * 6);
+  for (let r = 0; r < rows; r++) for (let j = 0; j < cols; j++) {
+    const k = div(P, d[r * cols + j] / 127);
+    for (let y = 0; y < 5; y++) img.data.set([k[0], k[1], k[2], 255], ((r * 6 + y) * cols + j) * 4);
+  }
+  g.putImageData(img, 0, 0);
+  c.style.width = "100%"; c.style.height = rows * 9 + "px";
+  c.onmousemove = (e) => {
+    const b = c.getBoundingClientRect(), r = Math.floor((e.clientY - b.top) / b.height * rows), j = Math.floor((e.clientX - b.left) / b.width * cols);
+    if (r < 0 || r >= rows || j < 0 || j >= cols) return tip();
+    tip(e, [el("div", { className: "mono", textContent: `${labels[r]} · unit ${j}: ${(d[r * cols + j] / 127).toFixed(2)} of the row's largest` })]);
+  };
+  c.onmouseleave = () => tip();
+  return c;
+}
+async function drawPos() {
+  const t = sel.pos, want = trace, box = $("posbox"), P = palette();
+  const ps = trace.positions[t], nxt = trace.tokens[t + 1];
+  const kids = [el("h2", { textContent: `Position ${t}` }),
+    el("div", { className: "mono", style: "font-size:15px;font-weight:600", textContent: JSON.stringify(piece(trace.tokens[t])) + `  (id ${trace.tokens[t]})` })];
+  if (nxt != null) kids.push(el("p", { className: "hint", textContent: `next came ${JSON.stringify(piece(nxt))}: p ${num(ps.next_p)}, rank ${ps.next_rank + 1}` }));
+  kids.push(el("p", { className: "hint", textContent: `entropy of the prediction ${ps.entropy.toFixed(2)} nats` }));
+  kids.push(el("h2", { style: "margin-top:10px", textContent: "Prediction" }),
+    el("div", { className: "bars" }, ...ps.top.map(([id, p]) => el("div", { className: "bar" },
+      el("span", { className: "lab", textContent: JSON.stringify(piece(id)) }),
+      el("div", { className: "track" }, el("div", { className: "fill", style: `width:${p * 100}%;${id === nxt ? "background:var(--neg)" : ""}` })),
+      el("span", { className: "num", textContent: pct(p) })))));
+  const detail = el("div", {}, el("p", { className: "hint", textContent: "loading…" }));
+  kids.push(detail);
+  box.replaceChildren(...kids);
+  let d;
+  try { d = await getPos(t); } catch (e) { detail.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+  if (want !== trace || t !== sel.pos) return;
+  const pc = (id) => d.pieces[String(id)] ?? `#${id}`;
+  const lensRowsOf = LK("lens") === "tuned" && d.tuned ? d.tuned : d.lens;   // ---- tuned
+  const lens = el("table", { className: "lens" }, ...lensRowsOf.map((row, l) => el("tr", { style: l === sel.layer ? "background:var(--user)" : "" },
+    el("td", { textContent: "L" + l }),
+    ...row.slice(0, 4).map(([id, p]) => {
+      const td = el("td", { textContent: JSON.stringify(pc(id)), title: `${JSON.stringify(pc(id))} p ${p.toFixed(3)}` });
+      td.style.background = rgbs(seq(P, p)); if (p > 0.6) td.style.color = css("--accent-ink");
+      return td;
+    }))));
+  const L = d.lens.length;
+  const rl = ["embedding", ...Array.from({ length: L }, (_, l) => `after layer ${l}`)];
+  const fl = Array.from({ length: L }, (_, l) => `layer ${l}`);
+  detail.replaceChildren(
+    el("h2", { style: "margin-top:12px", textContent: lensRowsOf === d.lens ? "Logit lens" : "Tuned lens" }),
+    el("p", { className: "hint", style: "margin:0 0 4px", textContent: lensRowsOf === d.lens ? "The top tokens read from the residual stream after each layer (the final norm and head applied early); the last row is the model's prediction."
+      : "The top tokens read from the residual stream after each layer through that layer's trained translator, then the final norm and head." }),
+    lens,
+    el("h2", { style: "margin-top:12px", textContent: `Residual stream (${d.dim} dims)` }),
+    vecCanvas(d.resid, L + 1, d.dim, rl, P),
+    el("div", { className: "vlab" }, el("span", { textContent: "embedding ↓ layers" }), el("span", { textContent: "each row scaled to its largest |value|" })),
+    el("h2", { style: "margin-top:12px", textContent: `${trace.ffn_name} (${d.ffn_width})` }),
+    vecCanvas(d.ffn, L, d.ffn_width, fl, P),
+    el("p", { className: "hint", textContent: "Each row scaled to its own largest value: blue positive, red negative." }));
+}
+
+// ---- sparse dictionaries: the model's SAEs (resid.L) and FFN transcoders (ffn.L)
+let dicts = null, dictErr = null;
+const enc = encodeURIComponent;
+const siteLabel = (s) => `${s.site} · ${s.kind === "sae" ? "SAE" : "transcoder"}${s.arch ? ` (${s.arch})` : ""}`;
+// a feature's explanation (autointerp): one string, or one per polarity of a signed feature {"+": .., "-": ..}
+function explOf(f, sign) {
+  const e = f.explanation;
+  if (e == null || typeof e === "string") return e || null;
+  return e[sign < 0 ? "-" : "+"] || null;
+}
+const polSpan = (sign) => el("span", { className: "pol " + (sign < 0 ? "n" : "p"), textContent: sign < 0 ? "−" : "+" });
+function scoreText(v) { return typeof v === "number" ? num(v) : typeof v === "object" && v ? Object.entries(v).map(([k, x]) => `${k} ${scoreText(x)}`).join(", ") : String(v); }
+function noDicts(e) {
+  const quiet = !e || !e.status || e.status === 404 || e.status === 501;
+  const msg = (e && e.message) || "No dictionaries for this model.";
+  const kids = [el("p", { className: quiet ? "hint" : "err", style: "margin:0", textContent: msg[0].toUpperCase() + msg.slice(1) + (/[.:]$/.test(msg) ? "" : ".") })];
+  const hint = (e && e.hint) || "";
+  if (hint) {
+    const m = hint.match(/^([\s\S]*?)`([^`]+)`([\s\S]*)$/);
+    kids.push(el("p", { className: "hint" }, ...(m ? [m[1], el("code", { className: "mono", textContent: m[2] }), m[3]] : [hint])));
+  }
+  return el("div", {}, ...kids);
+}
+async function loadDicts() {
+  dicts = null; dictErr = null;
+  try {
+    dicts = await api("/api/dicts?model=" + enc(info.id));
+    if (!dicts.sites.length) throw Object.assign(new Error("No dictionaries for this model."), { status: 404 });
+  } catch (e) { dicts = null; dictErr = e; }
+  const sites = dicts ? dicts.sites : [];
+  for (const id of ["fsite", "bsite"]) {
+    const s = $(id), want = store.get("inspect." + id, null);
+    s.replaceChildren(...sites.map(x => el("option", { value: x.site, textContent: siteLabel(x) })));
+    s.hidden = !sites.length;
+    if (sites.length) s.value = sites.some(x => x.site === want) ? want : (sites.find(x => x.kind === "transcoder") || sites[0]).site;
+  }
+  bstate.offset = 0;
+  if (trace) { drawFeatures(); drawGraphBox(); }
+  if (tab === "feat") showBrowser();
+}
+const siteInfo = (site) => dicts && dicts.sites.find(s => s.site === site);
+$("fsite").onchange = () => { store.set("inspect.fsite", $("fsite").value); drawFeatures(); };
+function logitToks(top, pc, n) {
+  return el("div", { className: "ltoks" }, ...top.slice(0, n || 5).map(([id, v]) =>
+    el("span", { className: "ltok pos", textContent: show(pc(id)), title: `${JSON.stringify(pc(id))} +${num(v)}` })));
+}
+function featRow(f, pc, opts) {
+  const max = opts.max || Math.abs(f.max_act || 0) || 1, v = opts.value(f), signed = opts.signed && opts.sign != null;
+  const ex = opts.sign != null ? explOf(f, opts.sign) : typeof f.explanation === "string" ? f.explanation
+    : f.explanation ? Object.entries(f.explanation).map(([k, x]) => `${k === "-" ? "−" : "+"} ${x}`).join(" · ") : null;
+  const b = el("button", { type: "button", className: "frow" + (opts.selected ? " sel" : "") },
+    el("span", { className: "fid" }, "#" + f.id, signed ? " " : null, signed ? polSpan(opts.sign) : null),
+    el("span", { className: "fbar" },
+      el("span", { className: "track" }, el("span", { className: "fill" + (v < 0 ? " neg" : ""), style: `display:block;width:${Math.min(100, Math.abs(v) / max * 100)}%` })),
+      el("span", { className: "num", textContent: opts.label(f) })),
+    // a negative activation of a signed feature promotes what its direction suppresses
+    logitToks((opts.sign < 0 ? f.bottom_logits : f.top_logits) || f.top_logits || [], pc, 4),
+    ex ? el("span", { className: "fx", textContent: ex, title: ex }) : null);
+  b.title = `feature #${f.id}` + (f.density != null ? ` · density ${pct(f.density)}` : "") + (f.max_act != null ? ` · max act ${num(f.max_act)}` : "")
+    + (f.scores ? ` · ${scoreText(f.scores)}` : "");
+  b.dataset.fid = f.id;
+  b.onclick = opts.onclick;
+  return b;
+}
+
+// the features active at the selected position
+function getFeatures(site, pos, feature) {
+  const k = `${trace.trace}|${site}|${pos}|${feature ?? ""}`;
+  if (!featCache[k]) featCache[k] = api(`/api/inspect/features?trace=${trace.trace}&site=${enc(site)}&pos=${pos}` + (feature != null ? `&feature=${feature}` : ""))
+    .catch(e => { delete featCache[k]; throw e; });
+  return featCache[k];
+}
+let sparkData = null;
+async function drawFeatures() {
+  const box = $("fbody");
+  if (!trace) return;
+  if (!dicts) { $("fbox-title").textContent = "Active features"; box.replaceChildren(noDicts(dictErr)); return; }
+  const site = $("fsite").value, pos = sel.pos, want = trace;
+  $("fbox-title").textContent = `Active features · position ${pos}`;
+  let r;
+  try { r = await getFeatures(site, pos); } catch (e) { box.replaceChildren(noDicts(e)); return; }
+  if (want !== trace || pos !== sel.pos || site !== $("fsite").value) return;
+  const pc = (id) => r.pieces[String(id)] ?? `#${id}`;
+  sparkData = r.active;
+  const list = r.features.length ? el("div", { className: "flist" }, ...r.features.map(f => featRow(f, pc, {
+      value: (x) => x.act, signed: r.signed, sign: Math.sign(f.act),
+      label: (x) => `${x.act > 0 && r.signed ? "+" : ""}${num(x.act)}` + (x.max_act ? ` (${pct(Math.min(1, Math.abs(x.act / x.max_act)))})` : ""),
+      selected: featHL && featHL.site === site && featHL.id === f.id,
+      onclick: () => selectFeature(site, f.id, true) })))
+    : el("p", { className: "hint", textContent: "No feature of this dictionary is active here." });
+  box.replaceChildren(
+    el("div", { className: "vlab" }, el("span", { textContent: "features active per position" }), el("span", { textContent: `${r.active[pos]} here` })),
+    el("canvas", { className: "spark", id: "spark" }),
+    el("p", { className: "hint", style: "margin:2px 0 8px", textContent: `The most active at ${JSON.stringify(piece(trace.tokens[pos]))}: the bar is the activation as a share of the feature's largest in training${r.signed ? " (blue +, red −: this dictionary's codes are signed, so a feature has two polarities)" : ""}; the tokens are the logits it promotes most there. Click one for its dashboard and its activation over the text.` }),
+    list);
+  drawSpark();
+}
+function drawSpark() {
+  const c = $("spark");
+  if (!c || !sparkData || !trace) return;
+  const P = palette(), dpr = devicePixelRatio || 1, W = c.clientWidth || 300, H = 30, T = sparkData.length;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  const mx = Math.max(1, ...sparkData), bw = W / T, fc = rgbs(mix(P.bg, rgb(css("--feat")), 0.75));
+  sparkData.forEach((v, t) => {
+    g.fillStyle = t === sel.pos ? P.accent : fc;
+    const h = Math.max(1, v / mx * (H - 2));
+    g.fillRect(t * bw, H - h, Math.max(1, bw - (bw > 3 ? 1 : 0)), h);
+  });
+  const at = (e) => { const r = c.getBoundingClientRect(); return Math.min(T - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * T))); };
+  c.onmousemove = (e) => { const t = at(e); tip(e, [el("div", { className: "mono", textContent: `position ${t} ${JSON.stringify(piece(trace.tokens[t]))}: ${sparkData[t]} active` })]); };
+  c.onmouseleave = () => tip();
+  c.onclick = (e) => select({ pos: at(e) });
+}
+async function selectFeature(site, id, scroll) {
+  const want = trace;
+  if (trace) {
+    try {
+      const r = await getFeatures(site, sel.pos, id);
+      if (want !== trace) return;
+      const abs = r.feature.acts.map(Math.abs);
+      featHL = { site, id, acts: r.feature.acts, signed: r.signed || r.feature.acts.some(a => a < 0),
+                 max: Math.max(1e-9, Math.abs(r.feature.max_act || 0), ...abs) };
+      drawToks(); drawFeatures();
+      if (graph) drawGraphBox();
+    } catch (e) { featHL = null; }
+  }
+  const box = $("actdash");
+  box.hidden = false;
+  await openDash(box, site, id, true);
+  if (scroll) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// a feature's dashboard (the SAEDashboard / Neuronpedia layout): stats, logits, top activating contexts
+const dashCache = {};
+async function openDash(box, site, id, closable) {
+  const k = `${info.id}|${site}|${id}`;
+  box.replaceChildren(el("h2", { textContent: `Feature ${site} #${id}` }), el("p", { className: "hint", textContent: "loading…" }));
+  let f;
+  try { f = dashCache[k] || (dashCache[k] = await api(`/api/dict/feature?model=${enc(info.id)}&site=${enc(site)}&id=${id}`)); }
+  catch (e) { box.replaceChildren(el("h2", { textContent: `Feature ${site} #${id}` }), noDicts(e)); return; }
+  const pc = (t) => f.pieces[String(t)] ?? `#${t}`, P = palette();
+  const head = el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Feature ${site} #${id}` }));
+  if (closable) head.append(el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; } }));
+  const what = (f.kind === "sae" ? `An SAE feature of the residual stream after layer ${f.layer}` : `A transcoder feature of layer ${f.layer}'s FFN`)
+    + (f.arch ? ` (${f.arch}${f.signed ? ": signed codes, two polarities" : ""}).` : f.signed ? " (signed: two polarities)." : ".");
+  const tiles = [["density", f.density != null ? pct(f.density) : "–"], ["max act", num(f.max_act)], ["mean act", num(f.mean_act)]];
+  if (f.pos != null && f.neg != null) tiles.push(["+ / −", `${pct(f.pos / Math.max(1, f.pos + f.neg))} / ${pct(f.neg / Math.max(1, f.pos + f.neg))}`]);
+  const lbars = (rows, sign) => {
+    const mx = Math.max(1e-9, ...rows.map(([, v]) => Math.abs(v)));
+    return el("div", { className: "bars" }, ...rows.map(([t, v]) => el("div", { className: "lbar" },
+      el("span", { className: "lab", textContent: show(pc(t)), title: JSON.stringify(pc(t)) }),
+      el("span", { className: "track", style: sign < 0 ? "direction:rtl" : "" }, el("span", { style: `display:block;height:100%;width:${Math.abs(v) / mx * 100}%;background:var(${sign < 0 ? "--neg" : "--pos"})` })),
+      el("span", { className: "num", textContent: (v > 0 ? "+" : "") + num(v) }))));
+  };
+  const exs = (f.examples || []).map((ex) => {
+    const abs = ex.acts.map(Math.abs), mx = Math.max(1e-9, Math.abs(f.max_act || 0), ...abs);
+    const peak = ex.acts[ex.max_pos ?? abs.indexOf(Math.max(...abs))] ?? 0;
+    return el("div", { className: "ex" }, el("span", { className: "ea", textContent: (peak > 0 && f.signed ? "+" : "") + num(peak) }),
+      ...ex.ids.map((t, j) => {
+        const v = ex.acts[j] / mx, s = el("span", { textContent: show(pc(t)), title: `${JSON.stringify(pc(t))} · ${num(ex.acts[j])}` });
+        if (ex.acts[j] !== 0) s.style.background = rgbs(div(P, v));
+        if (Math.abs(v) > 0.6) s.style.color = css("--accent-ink");
+        if (j === ex.max_pos) s.className = "mx";
+        return s;
+      }));
+  });
+  const kids = [head, el("p", { className: "hint", style: "margin:2px 0 0", textContent: what })];
+  if (trace && featHL && featHL.site === site && featHL.id === id)
+    kids.push(el("p", { className: "hint", style: "margin:2px 0 0" }, `Its activation over the inspected tokens is shaded above (largest |activation| there ${num(Math.max(...featHL.acts.map(Math.abs)))}). `,
+      el("button", { className: "linkbtn", type: "button", textContent: "Open in the browser", onclick: () => { $("bsite").value = site; setTab("feat"); openDash($("bdash"), site, id); } })));
+  kids.push(el("div", { className: "stats" }, ...tiles.map(([k2, v]) => el("div", { className: "tile" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k2 })))));
+  if (f.pos != null && f.neg != null && f.pos + f.neg > 0)
+    kids.push(el("div", { className: "pbar", style: "height:8px;margin:0 0 6px", title: `+ ${f.pos} · − ${f.neg} activations` },
+      el("span", { style: `width:${f.pos / (f.pos + f.neg) * 100}%;background:var(--pos)` }), el("span", { style: `width:${f.neg / (f.pos + f.neg) * 100}%;background:var(--neg)` })));
+  if (f.explanation) {
+    const ex2 = typeof f.explanation === "string" ? [[null, f.explanation]] : Object.entries(f.explanation).map(([k2, v]) => [k2 === "-" ? -1 : 1, v]);
+    kids.push(el("h2", { style: "margin-top:8px", textContent: "Explanation" }),
+      ...ex2.map(([sg, v]) => el("p", { className: "expl" }, sg != null ? polSpan(sg) : null, v)));
+  }
+  if (f.scores && Object.keys(f.scores).length)
+    kids.push(el("table", { className: "kv", style: "margin:4px 0 8px" }, ...Object.entries(f.scores).map(([k2, v]) =>
+      el("tr", {}, el("td", { textContent: k2.replace(/_/g, " ") }), el("td", { textContent: scoreText(v) })))));
+  kids.push(el("div", { className: "logits2" },
+      el("div", {}, el("h2", { textContent: f.signed ? "Promoted by +" : "Promoted tokens" }), lbars((f.top_logits || []).slice(0, 10), 1)),
+      el("div", {}, el("h2", { textContent: f.signed ? "Promoted by − (suppressed by +)" : "Suppressed tokens" }), lbars((f.bottom_logits || []).slice(0, 10), -1))),
+    el("p", { className: "hint", textContent: "The logits the feature's output direction adds to (and takes from) through the final norm and head" + (f.signed ? "; a − activation flips them." : ".") }),
+    el("h2", { style: "margin-top:10px", textContent: "Top activating contexts" }),
+    exs.length ? el("div", {}, ...exs) : el("p", { className: "hint", textContent: "No examples recorded." }),
+    el("p", { className: "hint", textContent: "Each token shaded by the feature's activation there (blue +, red −; outlined: the largest); the number in front is that activation." }));
+  box.replaceChildren(...kids);
+}
+
+// ---- the attribution graph of the selected position's prediction
+$("gtrace").onclick = () => runGraph();
+function transcoders() { return dicts ? dicts.sites.filter(s => s.kind === "transcoder") : []; }
+function drawGraphBox() {
+  if (!trace) return;
+  const ps = trace.positions[sel.pos], tsel = $("gtarget"), keep = tsel.value;
+  tsel.replaceChildren(el("option", { value: "", textContent: "top prediction" }),
+    ...ps.top.map(([id, p]) => el("option", { value: String(id), textContent: `${JSON.stringify(piece(id))} ${pct(p)}` })));
+  if ([...tsel.options].some(o => o.value === keep)) tsel.value = keep;
+  $("graph-title").textContent = `Attribution graph · position ${sel.pos}`;
+  const ok = transcoders().length > 0;
+  $("gtrace").disabled = !ok; tsel.disabled = !ok;
+  if (!ok) {
+    $("graph").replaceChildren(noDicts(dicts ? Object.assign(new Error("This model has no FFN transcoders (ffn.L dictionaries) to trace with."),
+      { status: 404, hint: "Train them with `uv run python -m chat.dictionaries train ...` (docs/chat.md, Features)." }) : dictErr));
+    return;
+  }
+  if (graph && graph.trace === trace.trace && graph.pos === sel.pos) renderGraph(graph);
+  else $("graph").replaceChildren(el("p", { className: "hint", textContent: graph ? `The last graph was of position ${graph.pos}: trace this one, or select ${graph.pos} again.` : "" }));
+}
+async function runGraph() {
+  const pos = sel.pos, want = trace, tgt = $("gtarget").value;
+  $("gtrace").disabled = true;
+  $("graph").replaceChildren(el("p", { className: "hint", textContent: "tracing…" }));
+  try {
+    const g = await api("/api/graph", { trace: trace.trace, pos, target: tgt === "" ? null : Number(tgt) });
+    if (want !== trace) return;
+    graph = g;
+    if (pos === sel.pos) renderGraph(g);
+  } catch (e) { $("graph").replaceChildren(noDicts(e)); }
+  finally { $("gtrace").disabled = !transcoders().length; }
+}
+const NODE_COLOR = { embedding: "--emb", feature: "--feat", error: "--errn", logit: "--logit" };
+function sv(tag, attrs, ...kids) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+function renderGraph(g) {
+  const pc = (id) => g.pieces[String(id)] ?? `#${id}`;
+  const L = g.n_layers, rowOf = (n) => n.type === "embedding" ? 0 : n.type === "logit" ? L + 1 : n.layer + 1;
+  const cols = [...new Set(g.nodes.map(n => n.pos))].sort((a, b) => a - b);
+  const cells = {};
+  for (const n of g.nodes) (cells[`${rowOf(n)}|${n.pos}`] ||= []).push(n);
+  const most = Math.max(1, ...Object.values(cells).map(c => c.length));
+  const colW = Math.max(46, Math.min(150, most * 17 + 10)), rowH = 58, left = 46, top = 18, bottom = 46;
+  const W = left + cols.length * colW + 10, H = top + (L + 1) * rowH + bottom;
+  const X = {}, Y = {}, mxI = Math.max(1e-9, ...g.nodes.map(n => Math.abs(n.influence || 0)));
+  for (const [key, ns] of Object.entries(cells)) {
+    const [r, p] = key.split("|").map(Number), cx = left + cols.indexOf(p) * colW + colW / 2, cy = top + (L + 1 - r) * rowH;
+    ns.sort((a, b) => (b.influence || 0) - (a.influence || 0));
+    const sp = Math.min(17, (colW - 12) / Math.max(1, ns.length - 1));
+    ns.forEach((n, i) => { X[n.id] = cx + (i - (ns.length - 1) / 2) * sp; Y[n.id] = cy + (ns.length > 3 ? (i % 2 ? 7 : -7) : 0); });
+  }
+  const svg = sv("svg", { class: "graph", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "attribution graph" });
+  for (let r = 0; r <= L + 1; r++) {
+    const y = top + (L + 1 - r) * rowH;
+    svg.append(sv("line", { class: "grid", x1: left - 4, x2: W - 6, y1: y, y2: y }),
+      sv("text", { x: 4, y: y + 3 }, r === 0 ? "embed" : r === L + 1 ? "logit" : `L${r - 1}`));
+  }
+  cols.forEach((p, i) => {
+    const x = left + i * colW + colW / 2, s = show(pc(g.tokens[p]));
+    svg.append(sv("text", { x, y: H - bottom + 26, "text-anchor": "middle" }, s.length > 9 ? s.slice(0, 8) + "…" : s),
+      sv("text", { x, y: H - bottom + 38, "text-anchor": "middle", opacity: ".7" }, String(p)));
+  });
+  const mxW = Math.max(1e-9, ...g.edges.map(e => Math.abs(e.weight)));
+  const byNode = {};
+  for (const e of g.edges) {
+    if (X[e.source] == null || X[e.target] == null) continue;
+    const x1 = X[e.source], y1 = Y[e.source], x2 = X[e.target], y2 = Y[e.target], my = (y1 + y2) / 2;
+    const path = sv("path", { class: "edge", d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${x1.toFixed(1)},${my.toFixed(1)} ${x2.toFixed(1)},${my.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`,
+      stroke: `var(${e.weight < 0 ? "--neg" : "--pos"})`, "stroke-width": (0.4 + 3.6 * Math.abs(e.weight) / mxW).toFixed(2) });
+    (byNode[e.source] ||= []).push([path, e.target]); (byNode[e.target] ||= []).push([path, e.source]);
+    svg.append(path);
+  }
+  const nodeEls = {};
+  for (const n of g.nodes) {
+    const r = 3 + 8 * Math.sqrt(Math.abs(n.influence || 0) / mxI);
+    const on = featHL && n.type === "feature" && featHL.site === `ffn.${n.layer}` && featHL.id === n.feature;
+    const c = sv("circle", { class: "node" + (on ? " sel" : ""), cx: X[n.id].toFixed(1), cy: Y[n.id].toFixed(1), r: r.toFixed(1), fill: `var(${NODE_COLOR[n.type] || "--muted"})` });
+    nodeEls[n.id] = c;
+    const lines = () => {
+      const out = [el("div", { style: "font-weight:600", textContent: n.label || n.id }),
+        el("div", { className: "mono", textContent: `${n.type}${n.type === "feature" ? ` ffn.${n.layer} #${n.feature}` : n.type === "error" ? ` layer ${n.layer}` : ""} · position ${n.pos} ${JSON.stringify(pc(g.tokens[n.pos]))}` })];
+      if (n.activation != null) out.push(el("div", { textContent: `activation ${num(n.activation)}` }));
+      if (n.influence != null) out.push(el("div", { textContent: `influence ${num(n.influence)}` }));
+      if (n.type === "feature") out.push(el("div", { className: "hint", textContent: "click for its dashboard" }));
+      return out;
+    };
+    c.onmouseenter = (e) => {
+      svg.classList.add("dim"); c.classList.add("hl");
+      for (const [p, o] of byNode[n.id] || []) { p.classList.add("hl"); nodeEls[o]?.classList.add("hl"); }
+      tip(e, lines());
+    };
+    c.onmousemove = (e) => tip(e, lines());
+    c.onmouseleave = () => { svg.classList.remove("dim"); svg.querySelectorAll(".hl").forEach(x => x.classList.remove("hl")); tip(); };
+    if (n.type === "feature") c.onclick = () => selectFeature(`ffn.${n.layer}`, n.feature, true);
+    else if (n.type === "embedding") c.onclick = () => select({ pos: n.pos });
+    svg.append(c);
+  }
+  const counts = {};
+  for (const n of g.nodes) counts[n.type] = (counts[n.type] || 0) + 1;
+  const t = g.target || {}, gwrap = el("div", { className: "gwrap" }, svg);
+  $("graph").replaceChildren(
+    el("div", { className: "tiles", style: "margin:8px 0;grid-template-columns:repeat(auto-fit, minmax(84px, 1fr))" },
+      ...[["target", JSON.stringify(pc(t.id))], ["p", t.prob != null ? pct(t.prob) : "–"], ["replacement", g.replacement_score != null ? pct(g.replacement_score) : "–"],
+          ["completeness", g.completeness != null ? pct(g.completeness) : "–"], ["nodes", g.nodes.length], ["edges", g.edges.length]]
+        .map(([k2, v]) => el("div", { className: "tile" }, el("div", { className: "v mono", style: "overflow:hidden;text-overflow:ellipsis;white-space:pre", textContent: v }), el("div", { className: "k", textContent: k2 })))),
+    el("div", { className: "legend" },
+      ...Object.entries(NODE_COLOR).map(([k2, v]) => el("span", {}, el("i", { style: `background:var(${v});border-radius:50%` }), `${k2} ${counts[k2] || 0}`)),
+      el("span", {}, el("i", { style: "background:var(--pos);height:3px" }), "excites"), el("span", {}, el("i", { style: "background:var(--neg);height:3px" }), "inhibits")),
+    gwrap,
+    el("p", { className: "hint", textContent: "Positions across, layers up: the embeddings at the bottom, the predicted logit at the top. A circle's size is its influence on the prediction; a line's width its attribution, blue exciting, red inhibiting. Replacement: the share of the influence that flows through features rather than errors; completeness: the share of the inputs' attribution the graph keeps. Hover a node for its connections; click a feature for its dashboard." }));
+  gwrap.scrollLeft = gwrap.scrollWidth;          // the predicted position is at the right end
+}
+
+// ---- the feature browser (Features tab)
+const bstate = { offset: 0, limit: 50 };
+$("bsite").onchange = () => { store.set("inspect.bsite", $("bsite").value); bstate.offset = 0; showBrowser(); };
+$("bsort").onchange = () => { bstate.offset = 0; showBrowser(); };
+$("fgo").onclick = () => { const v = parseInt($("fsearch").value, 10); if (Number.isFinite(v) && dicts) openDash($("bdash"), $("bsite").value, v); };
+$("fsearch").onkeydown = (e) => { if (e.key === "Enter") $("fgo").click(); };
+const DICT_TIPS = {
+  "FVU": "fraction of variance unexplained: how much of the activations the reconstruction misses",
+  "L0": "features active per token, on average", "dead": "the share of features that never fired",
+  "Δ NLL": "the increase in the model's loss (nats per token) with the reconstruction spliced in",
+};
+async function showBrowser() {
+  if (!info) return;
+  const list = $("blist"), pager = $("bpager");
+  for (const id of ["bsort", "fsearch", "fgo"]) $(id).hidden = !dicts;
+  if (!dicts) {
+    $("dtiles").replaceChildren();
+    list.replaceChildren(dictErr ? noDicts(dictErr) : el("p", { className: "hint", textContent: "loading…" }));
+    pager.replaceChildren();
+    $("bdash").replaceChildren(el("h2", { textContent: "Feature" }), el("p", { className: "hint", textContent: "Sparse dictionaries decompose the model's activations into features: SAEs on the residual stream after each layer (resid.L) and transcoders that stand in for each layer's FFN (ffn.L), which the attribution graphs trace through." }));
+    return;
+  }
+  const site = $("bsite").value, s = siteInfo(site), m = s.metrics || {};
+  const tiles = [["kind", s.arch ? `${s.arch}${s.signed ? " ±" : ""}` : s.kind], ["features", fmtN(s.F)], ["k (active)", s.k], ["FVU", m.fvu != null ? num(m.fvu) : "–"], ["L0", m.l0 != null ? num(m.l0) : "–"],
+                 ["dead", m.dead_frac != null ? pct(m.dead_frac) : "–"], ["Δ NLL", m.delta_nll != null ? num(m.delta_nll) : "–"],
+                 ["tokens trained", s.tokens_trained != null ? fmtN(s.tokens_trained) : "–"]];
+  $("dtiles").replaceChildren(...tiles.map(([k, v]) => el("div", { className: "tile", title: DICT_TIPS[k] || "" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
+  const sort = $("bsort").value;
+  let r;
+  try { r = await api(`/api/dict/features?model=${enc(info.id)}&site=${enc(site)}&offset=${bstate.offset}&limit=${bstate.limit}&sort=${sort}`); }
+  catch (e) { list.replaceChildren(noDicts(e)); return; }
+  const pc = (id) => r.pieces[String(id)] ?? `#${id}`;
+  const key = sort === "max_act" ? "max_act" : "density";
+  const mx = Math.max(1e-9, ...r.features.map(f => f[key] || 0));
+  list.replaceChildren(el("div", { className: "flist" }, ...r.features.map(f => featRow(f, pc, {
+    max: mx, value: (x) => x[key] || 0,
+    label: (x) => `${x.density != null ? pct(x.density) : "–"} · max ${num(x.max_act)}`,
+    onclick: () => { list.querySelectorAll(".frow.sel").forEach(b => b.classList.remove("sel")); list.querySelector(`[data-fid="${f.id}"]`)?.classList.add("sel"); openDash($("bdash"), site, f.id); } }))));
+  const end = Math.min(r.total, r.offset + r.features.length);
+  pager.replaceChildren(
+    el("button", { className: "btn ghost", type: "button", textContent: "‹ previous", disabled: r.offset === 0, onclick: () => { bstate.offset = Math.max(0, r.offset - bstate.limit); showBrowser(); } }),
+    el("span", { textContent: r.total ? `${r.offset + 1}–${end} of ${fmtN(r.total)}` : "no features" }),
+    el("button", { className: "btn ghost", type: "button", textContent: "next ›", disabled: end >= r.total, onclick: () => { bstate.offset = r.offset + bstate.limit; showBrowser(); } }),
+    el("span", { className: "hint", style: "margin:0", textContent: `bars: ${key === "max_act" ? "max activation" : "density (the share of tokens it fires on)"}` }));
+}
+
+addEventListener("resize", () => { if (trace && tab === "act") { drawHeat(); drawSpark(); } });
+// ---- dla: direct logit attribution of the selected position (chat/dla.py, GET /api/inspect/dla); the card #dlabox
+const dlaState = { trace: null, cache: {}, target: {}, open: {}, mode: store.get("inspect.dla.mode", "logit") };
+document.head.append(el("style", { textContent: `
+.dla-seg { margin: 6px 0; }
+.dla-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.dla-row { display: grid; grid-template-columns: minmax(70px, 104px) minmax(0, 1fr) 52px; gap: 6px; align-items: center; font-size: 12px; }
+.dla-row .lab { font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+  font-size: 12px; color: var(--ink); background: none; border: 0; padding: 0; }
+.dla-row button.lab { cursor: pointer; }
+.dla-row.dla-head .lab { padding-left: 14px; color: var(--muted); }
+.dla-row.dla-sum { border-top: 1px solid var(--line); padding-top: 3px; margin-top: 3px; }
+.dla-row .track { position: relative; height: 12px; background: var(--bg); border-radius: 3px; }
+.dla-row .track::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: .6; }
+.dla-row .fill { position: absolute; top: 1px; bottom: 1px; border-radius: 2px; }
+.dla-row.dla-head .fill { top: 3px; bottom: 3px; opacity: .75; }
+.dla-row .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+` }));
+const _dlaDrawPos = drawPos;
+drawPos = function (...args) { const r = _dlaDrawPos(...args); drawDla(); return r; };   // eslint-disable-line no-func-assign
+async function drawDla() {
+  const box = $("dlabox");
+  if (!trace) return;
+  const want = trace, t = sel.pos;
+  if (dlaState.trace !== trace.trace) Object.assign(dlaState, { trace: trace.trace, cache: {}, target: {} });
+  const tgt = dlaState.target[t], key = `${t}:${tgt ?? ""}`;
+  const head = [el("h2", { textContent: `Direct logit attribution · position ${t}` })];
+  let d = dlaState.cache[key];
+  if (!d) {
+    box.replaceChildren(...head, el("p", { className: "hint", textContent: "loading…" }));
+    try {   // not api(): this answer's `error` is a number (the linearization's), not a failure
+      const r = await fetch(`/api/inspect/dla?trace=${trace.trace}&pos=${t}` + (tgt != null ? `&target=${tgt}` : ""));
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      d = dlaState.cache[key] = j;
+    }
+    catch (e) { if (want === trace && t === sel.pos) box.replaceChildren(...head, el("p", { className: "err", textContent: e.message })); return; }
+    if (want !== trace || t !== sel.pos) return;
+  }
+  const tl = (x) => JSON.stringify(x.piece);
+  const cands = [...d.top];
+  if (d.next && !cands.some(c => c.id === d.next.id)) cands.push(d.next);
+  if (!cands.some(c => c.id === d.target.id)) cands.push(d.target);
+  const pick = el("select", { "aria-label": "Target token", onchange: (e) => { dlaState.target[t] = Number(e.target.value); drawDla(); } },
+    ...cands.map(c => el("option", { value: c.id, textContent: `${tl(c)} · logit ${c.logit.toFixed(2)} · p ${num(c.p)}` +
+      (d.next && c.id === d.next.id ? " · came next" : c.rank === 0 ? " · top" : "") })));
+  pick.value = String(d.target.id);
+  const diff = dlaState.mode === "diff";
+  const seg = el("div", { className: "seg dla-seg", role: "group", "aria-label": "Quantity" },
+    ...[["logit", "logit"], ["diff", "logit − mean"]].map(([k, n]) => el("button", { type: "button", textContent: n, "aria-pressed": String(dlaState.mode === k),
+      onclick: () => { dlaState.mode = k; store.set("inspect.dla.mode", k); drawDla(); } })));
+  const val = (p) => diff ? p.diff : p.value;
+  const tot = diff ? d.diff : d;
+  const shown = d.parts.filter(p => p.kind !== "head" || dlaState.open[p.layer]);
+  const mx = Math.max(1e-9, ...shown.map(p => Math.abs(val(p))), Math.abs(tot.total), Math.abs(tot.actual));
+  const what = diff ? `logit(${tl(d.target)}) − mean logit` : `logit(${tl(d.target)})`;
+  const row = (cls, lab, v, title) => {
+    const w = Math.min(50, Math.abs(v) / mx * 50);
+    const fill = el("div", { className: "fill", style: `${v < 0 ? `right:50%` : `left:50%`};width:${w}%;background:var(${v < 0 ? "--neg" : "--pos"})` });
+    const r = el("div", { className: "dla-row" + (cls ? " dla-" + cls : ""), title }, lab, el("div", { className: "track" }, fill), el("span", { className: "num", textContent: v.toFixed(2) }));
+    return r;
+  };
+  const rows = [];
+  for (const p of shown) {
+    const share = `${p.name}: ${val(p) >= 0 ? "+" : ""}${val(p).toFixed(4)} to ${what}`;
+    if (p.kind === "attn") {
+      const open = !!dlaState.open[p.layer];
+      const b = el("button", { type: "button", className: "lab", textContent: `${open ? "▾" : "▸"} L${p.layer} attn`, "aria-expanded": String(open),
+        title: open ? "hide the heads" : "show the heads",
+        onclick: () => { dlaState.open[p.layer] = !open; drawDla(); } });
+      rows.push(row("attn", b, val(p), share + (p.heads_error != null ? ` (the heads sum to it within ${Math.abs(p.heads_error).toExponential(1)})` : "")));
+    } else {
+      const lab = p.kind === "embed" ? "embedding" : p.kind === "head" ? `head ${p.head}` : `L${p.layer} FFN`;
+      rows.push(row(p.kind, el("span", { className: "lab", textContent: lab }), val(p), share));
+    }
+  }
+  rows.push(row("sum", el("span", { className: "lab", textContent: "sum of parts" }), tot.total, "the linearized logit: the parts' shares added up"));
+  rows.push(row("", el("span", { className: "lab", textContent: "actual" }), tot.actual, "the model's own value"));
+  const err = tot.error;
+  box.replaceChildren(...head,
+    el("div", { className: "row" }, el("span", { className: "hint", style: "margin:0", textContent: "Target" }), pick),
+    seg,
+    el("div", { className: "dla-rows" }, ...rows),
+    el("p", { className: "hint", textContent: `Norm / quantization error (actual − sum): ${err >= 0 ? "+" : ""}${err.toFixed(4)}` +
+      (diff ? "" : ` (at most ${d.bound.toFixed(3)})`) + `. ${d.next ? `Next came ${tl(d.next)} (logit ${d.next.logit.toFixed(2)}, rank ${d.next.rank + 1}).` : ""}` }),
+    el("p", { className: "hint", textContent: "What each part wrote into the residual stream contributes to the target's logit, read through the final norm with this position's scale frozen; ▸ splits a layer's attention into its heads." }));
+}
+// ---- numerics: saturation headroom, quantization loss, softmax underflow (chat/numerics.py, /api/inspect/numerics)
+const NUM_METRICS = {
+  clipped: ["Clipped entries", "sites", "Entries clipped by each saturation (embedding, norm gains, projections, RoPE, attention output, residual adds, head); red: clipped."],
+  headroom: ["Headroom (bits)", "sites", "log2(limit / max |value|) before each saturation: darker is closer to the limit; red: clipped."],
+  rel_err: ["Quantization error", "quant", "Relative RMS error of each absmax quantization (the int8 input of every linear and the head; the hybrid's codes): |v − q·max/Q| / |v|. Shaded from 0 to the largest."],
+  crest: ["Crest factor", "quant", "max |v| / rms(v) of each quantized vector: a large one (one huge entry) leaves the other entries few levels. Shaded from 1 to the largest."],
+  zero_frac: ["Rounded to zero", "quant", "The share of a vector's nonzero entries that round to 0. Shaded from 0 to the largest."],
+  softmax: ["Softmax underflow", "softmax", "The share of each query's attention probabilities (all heads, the causal past) that are 0 in Q15: keys not attended to at all. Shaded from 0 to the largest."],
+  kv_err: ["K/V quantization error", "kv", "Relative error of the cached keys / values (ternary or levels) against the projections: |k̂ − k| / |k|. Shaded 0 to 1."],
+  kv_zero: ["K/V zeros", "kv", "The share of the cached keys' / values' entries quantized to 0. Shaded 0 to 1."],
+};
+let numData = null, numFor = null;
+$("nummetric").value = store.get("inspect.nummetric", "headroom");
+$("nummetric").onchange = () => { store.set("inspect.nummetric", $("nummetric").value); drawNumerics(); };
+function numOptions() {
+  const want = $("nummetric").value || store.get("inspect.nummetric", "headroom");
+  const ks = Object.keys(NUM_METRICS).filter(k => NUM_METRICS[k][1] !== "kv" || (numData && numData.kv));
+  $("nummetric").replaceChildren(...ks.map(k => el("option", { value: k, textContent: NUM_METRICS[k][0] })));
+  $("nummetric").value = ks.includes(want) ? want : "headroom";
+}
+numOptions();
+const numSiteLabel = (s) => (s.layer == null ? "" : `L${s.layer} `) + s.name;
+function numRows(m) {
+  const d = numData, src = NUM_METRICS[m][1];
+  if (src === "sites") return d.sites.map(s => ({ label: numSiteLabel(s), layer: s.layer, vals: m === "clipped" ? s.clipped : s.headroom_bits, s }));
+  if (src === "quant") return d.quant.map(q => ({ label: numSiteLabel(q), layer: q.layer, vals: q[m], q }));
+  if (src === "softmax") return d.softmax.map(s => ({ label: `L${s.layer} softmax`, layer: s.layer, vals: s.zero_frac, sm: s }));
+  const f = m === "kv_err" ? "rel_err" : "zero_frac";
+  return d.kv.layers.flatMap(L => ["k", "v"].map(z => ({ label: `L${L.layer} ${z}̂`, layer: L.layer, vals: L[z][f], kv: L[z] })));
+}
+function numSummary() {
+  const s = numData.summary, neg = (t) => el("span", { style: "color:var(--neg);font-weight:600", textContent: t });
+  const name = (x) => numSiteLabel(x);
+  const parts = [];
+  if (s.total_clipped) {
+    const top = s.clipped_sites.slice().sort((a, b) => b.clipped - a.clipped).slice(0, 3).map(c => `${name(c)} (${c.clipped})`).join(", ");
+    parts.push(neg(`${s.total_clipped} entries clipped`), ` at ${top}${s.clipped_sites.length > 3 ? "…" : ""}`);
+  } else parts.push("no saturation");
+  const hb = s.worst_headroom_bits;
+  parts.push(" · least headroom ", hb < 0 ? neg(`${hb.toFixed(1)} bits`) : `${hb.toFixed(1)} bits`, ` (${name(s.worst_headroom_site)})`);
+  parts.push(` · worst quantization error ${pct(s.worst_quant_site.rel_err)} (${name(s.worst_quant_site)})`);
+  parts.push(" · softmax underflow ", s.softmax_zero_frac > 0 ? neg(pct(s.softmax_zero_frac)) : "0%");
+  if (numData.kv) {
+    const e = numData.kv.layers.flatMap(L => [...L.k.rel_err, ...L.v.rel_err]);
+    parts.push(` · ${numData.kv.kind} K/V error ${pct(e.reduce((a, b) => a + b, 0) / e.length)} (mean)`);
+  }
+  $("numsum").replaceChildren(...parts);
+}
+async function drawNumerics() {
+  if (!trace) return;
+  if (numFor !== trace.trace) {
+    const want = trace.trace;
+    numFor = want; numData = null;
+    $("numsum").className = "hint"; $("numsum").textContent = "computing…";
+    $("numheat").width = 0; $("numheat").style.width = "0px"; $("numnote").textContent = "";
+    try {
+      const d = await api(`/api/inspect/numerics?trace=${want}`);
+      if (numFor !== want) return;
+      numData = d; numOptions();
+    } catch (e) {
+      if (numFor === want) { $("numsum").className = "hint err"; $("numsum").textContent = e.message; }
+      return;
+    }
+  }
+  if (!numData) return;
+  numSummary();
+  const m = $("nummetric").value, [title, , note] = NUM_METRICS[m], rows = numRows(m);
+  const T = numData.T, c = $("numheat"), wrap = $("numwrap"), P = palette();
+  $("numnote").textContent = note + " Rows: the sites in forward order; click a cell to select its layer and position.";
+  const lab = 104, cw = Math.max(4, Math.min(28, Math.floor((wrap.clientWidth - lab) / T))), ch = 14, dpr = devicePixelRatio || 1;
+  c.width = (lab + cw * T) * dpr; c.height = (ch * rows.length + 2) * dpr;
+  c.style.width = (lab + cw * T) + "px"; c.style.height = (ch * rows.length + 2) + "px";
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  let mx = 0;
+  for (const r of rows) for (const v of r.vals) if (v > mx) mx = v;
+  const color = (r, v, t) => {
+    if (m === "clipped") return v > 0 ? mix(P.bg, P.neg, 0.4 + 0.6 * Math.log1p(v) / Math.log1p(r.s.size)) : P.bg;
+    if (m === "headroom") return r.s.clipped[t] > 0 ? P.neg : seq(P, 1 - Math.min(v, 16) / 16);
+    if (m === "crest") return seq(P, mx > 1 ? (v - 1) / (mx - 1) : 0);
+    if (m === "kv_err" || m === "kv_zero") return seq(P, v);
+    return seq(P, mx > 0 ? v / mx : 0);
+  };
+  g.font = "10px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+  rows.forEach((r, i) => {
+    g.fillStyle = r.layer === sel.layer ? P.accent : P.ink;
+    g.fillText(r.label.length > 15 ? r.label.slice(0, 14) + "…" : r.label, lab - 6, i * ch + ch / 2);
+    for (let t = 0; t < T; t++) { g.fillStyle = rgbs(color(r, r.vals[t], t)); g.fillRect(lab + t * cw, i * ch, cw - (cw > 6 ? 1 : 0), ch - 1); }
+  });
+  g.strokeStyle = P.ink; g.lineWidth = 1.5;
+  g.strokeRect(lab + sel.pos * cw + 0.75, 0.75, cw - 1.5, ch * rows.length - 0.5);
+  const cell = (e) => {
+    const b = c.getBoundingClientRect(), t = Math.floor((e.clientX - b.left - lab) / cw), i = Math.floor((e.clientY - b.top) / ch);
+    return t >= 0 && t < T && i >= 0 && i < rows.length ? [i, t] : null;
+  };
+  c.onmousemove = (e) => {
+    const k = cell(e);
+    if (!k) return tip();
+    const [i, t] = k, r = rows[i], v = r.vals[t];
+    const lines = [el("div", { className: "mono", textContent: `${r.label} · position ${t} ${JSON.stringify(piece(trace.tokens[t]))}` })];
+    if (r.s) lines.push(el("div", { textContent: `${r.s.clipped[t]} of ${r.s.size} clipped · headroom ${r.s.headroom_bits[t].toFixed(2)} of ${r.s.limit_bits} bits` }));
+    else if (r.q) lines.push(el("div", { textContent: `${r.q.kind}, ${2 * r.q.levels + 1} levels · error ${pct(r.q.rel_err[t])} · crest ${r.q.crest[t].toFixed(2)} · to zero ${pct(r.q.zero_frac[t])}` }));
+    else if (r.sm) lines.push(el("div", { textContent: `${r.sm.zero[t]} probabilities 0 (${pct(r.sm.zero_frac[t])})` }));
+    else lines.push(el("div", { textContent: `error ${pct(r.kv.rel_err[t])} · zeros ${pct(r.kv.zero_frac[t])} · head scales ${r.kv.scale[t].map(num).join(" ")}` }));
+    if (!r.s) lines.splice(1, 0, el("div", { textContent: `${title}: ${num(v)}` }));
+    tip(e, lines);
+  };
+  c.onmouseleave = () => tip();
+  c.onclick = (e) => { const k = cell(e); if (k) select({ pos: k[1], layer: rows[k[0]].layer ?? sel.layer }); };
+}
+const drawHeatBase = drawHeat;          // the numerics redraw with the layers x positions heatmap (selection, resize)
+drawHeat = function () { drawHeatBase(); drawNumerics(); };
+// ---- /numerics
+// ---- sinks: attention sinks, previous-token heads, massive activations (chat/sinks.py, /api/inspect/sinks)
+let skData = null, skFor = null;
+const SK_MARK = { "previous-token": "‹", self: "•" };
+const skRatio = (r) => r == null ? "–" : "×" + (r >= 1000 ? (r / 1000).toFixed(1) + "k" : r >= 10 ? r.toFixed(0) : r.toFixed(1));
+async function drawSinks() {
+  if (!trace) return;
+  if (skFor !== trace.trace) {
+    const want = trace;
+    skFor = trace.trace; skData = null;
+    $("sk-status").textContent = "loading…"; $("sk-status").className = "hint";
+    try {
+      const d = await api(`/api/inspect/sinks?trace=${trace.trace}&top=8`);
+      if (want !== trace) return;
+      skData = d; $("sk-status").textContent = "";
+    } catch (e) {
+      if (want === trace) { $("sk-status").textContent = e.message; $("sk-status").className = "hint err"; skFor = null; }
+      return;
+    }
+  }
+  if (skData) { drawSinkGrid(); drawMassive(); }
+}
+function drawSinkGrid() {
+  const d = skData, P = palette(), H = d.heads_per_layer, thr = d.thresholds.sink;
+  const g = $("sk-grid");
+  g.style.gridTemplateColumns = `30px repeat(${H}, 22px)`;
+  const kids = [el("span", {})];
+  for (let h = 0; h < H; h++) kids.push(el("span", { className: "lab", textContent: h }));
+  const counts = { sink: 0, "previous-token": 0, self: 0, mixed: 0 };
+  for (let l = 0; l < d.n_layers; l++) {
+    kids.push(el("span", { className: "lab l", textContent: "L" + l }));
+    for (let h = 0; h < H; h++) {
+      const e = d.heads[l * H + h], s = e.sink ?? 0;
+      counts[e.kind]++;
+      const c = el("button", { type: "button", className: "sk-cell" + (l === sel.layer && h === sel.head ? " sel" : ""),
+        textContent: SK_MARK[e.kind] || "", "aria-label": `layer ${l} head ${h}: ${e.kind}` });
+      c.style.background = rgbs(seq(P, s));
+      if (s > 0.6) c.style.color = css("--accent-ink");
+      if (e.kind === "sink") c.style.borderColor = css("--accent");
+      const f = (v) => v == null ? "–" : pct(v);
+      c.onmousemove = (ev) => tip(ev, [el("div", { className: "mono", textContent: `layer ${l} · head ${h} · ${e.kind}` }),
+        el("div", { textContent: `on position 0: ${f(e.sink)} · previous token: ${f(e.prev)} · self: ${f(e.self)}` }),
+        el("div", { textContent: `mean distance: ${e.dist == null ? "–" : e.dist.toFixed(2)} tokens` })]);
+      c.onmouseleave = () => tip();
+      c.onclick = () => { select({ layer: l, head: h }); $("heads").closest(".card").scrollIntoView({ block: "nearest", behavior: "smooth" }); };
+      kids.push(c);
+    }
+  }
+  g.replaceChildren(...kids);
+  $("sk-legend").replaceChildren(
+    el("span", {}, "share on position 0: 0", el("span", { className: "sk-scale", style: `background:linear-gradient(90deg,${rgbs(seq(P, 0))},${rgbs(seq(P, 1))})` }), "1"),
+    el("span", { textContent: `sink (> ${pct(thr)}): ${counts.sink}` }),
+    el("span", { textContent: `‹ previous-token: ${counts["previous-token"]}` }),
+    el("span", { textContent: `• self: ${counts.self}` }),
+    el("span", { textContent: `mixed: ${counts.mixed}` }));
+}
+function drawMassive() {
+  const d = skData, SHOW = 4;
+  let top = 1;
+  for (const m of d.massive) for (const x of m.dims) if (x.ratio > top) top = x.ratio;
+  const lt = Math.log10(Math.max(top, 10));
+  $("sk-massive").replaceChildren(...d.massive.map((m) => {
+    const r0 = d.pos0_norm_ratio[m.layer];
+    const rows = m.dims.slice(0, SHOW).map((x) => {
+      const ps = x.positions.slice(0, 3).map(t => `@${t}`).join(",") + (x.positions.length > 3 ? "…" : "");
+      const w = x.ratio ? Math.max(0, Math.log10(Math.max(x.ratio, 1)) / lt) : 0;
+      const b = el("div", { className: "bar" },
+        el("span", { className: "lab", textContent: `d${x.dim} ${ps}` }),
+        el("div", { className: "track" }, el("div", { className: "fill", style: `width:${w * 100}%;${x.ratio >= 100 ? "background:var(--neg)" : ""}` })),
+        el("span", { className: "num", textContent: skRatio(x.ratio) }));
+      b.onmousemove = (ev) => tip(ev, [el("div", { className: "mono", textContent: `layer ${m.layer} · dim ${x.dim}: max |value| ${num(x.max_abs)}` }),
+        el("div", { textContent: `${skRatio(x.ratio)} the median |value| (${num(m.median_abs)})` }),
+        el("div", { className: "mono", textContent: "at " + x.positions.slice(0, 6).map(t => `${t} ${JSON.stringify(piece(trace.tokens[t]))}`).join(", ") + (x.positions.length > 6 ? ", …" : "") })]);
+      b.onmouseleave = () => tip();
+      b.onclick = () => { if (x.positions.length) select({ layer: m.layer, pos: x.positions[0] }); };
+      return b;
+    });
+    return el("div", { className: "sk-layer" }, el("div", { className: "ln", textContent: "L" + m.layer }),
+      el("div", {}, el("div", { className: "p0", textContent: `position 0's norm: ${skRatio(r0)} the others' median` }),
+        el("div", { className: "bars" }, ...rows)));
+  }));
+}
+{ // redraw with the views: wrap drawAll / select (other views keep theirs)
+  const _drawAll = drawAll, _select = select;
+  drawAll = function () { _drawAll(); drawSinks(); };
+  select = function (p) { _select(p); drawSinks(); };
+}
+// ---- /sinks
+// ---- tuned: the lens switch (Logit lens / Tuned lens) and the per-layer KL of both lenses (GET /api/tuned)
+let lensMode = store.get("inspect.lens", "logit"), tunedInfo = null;
+const TUNED = { lens_p: "tuned_p", lens_next_p: "tuned_next_p", lens_top: "tuned_top", lens: "tuned" };
+function LK(k) { return lensMode === "tuned" && trace && trace.tuned_lens && TUNED[k] ? TUNED[k] : k; }
+function lensNote(m, note) {
+  if (LK(m) === m || !m.startsWith("lens")) return note;
+  return m === "lens_p" ? "The probability of the tuned lens' top token: the layer's trained affine translator, then the final norm and head."
+    : "The tuned lens' probability of the token that actually came next.";
+}
+function lensSwitch() {
+  const ok = !!(trace ? trace.tuned_lens : tunedInfo && tunedInfo.available);
+  const tb = document.querySelector('#lens-mode [data-lens="tuned"]');
+  tb.disabled = !ok;
+  tb.title = ok ? "Read the layers through the trained translators (chat/tuned_lens.py)"
+    : "No tuned lens for this model: train one with python -m chat.tuned_lens train";
+  const mode = ok ? lensMode : "logit";
+  document.querySelectorAll("#lens-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lens === mode)));
+  const name = mode === "tuned" ? "Tuned lens" : "Logit lens";
+  for (const o of $("metric").options) {
+    if (o.value === "lens_p") o.textContent = name + " confidence";
+    if (o.value === "lens_next_p") o.textContent = name + ": actual next token";
+  }
+}
+document.querySelectorAll("#lens-mode button").forEach(b => b.onclick = () => {
+  if (b.disabled) return;
+  lensMode = b.dataset.lens; store.set("inspect.lens", lensMode); lensSwitch();
+  if (trace) { drawHeat(); drawPos(); }
+});
+async function loadTuned(model) {
+  const box = $("tunedbox");
+  tunedInfo = null;
+  try { tunedInfo = await api("/api/tuned?model=" + encodeURIComponent(model)); }
+  catch (e) { box.replaceChildren(el("h2", { textContent: "Tuned lens" }), el("p", { className: "hint err", textContent: e.message })); lensSwitch(); return; }
+  lensSwitch();
+  drawTuned();
+}
+function drawTuned() {
+  const box = $("tunedbox"), t = tunedInfo;
+  const kids = [el("h2", { textContent: "Tuned lens" })];
+  if (!t || !t.available) {
+    kids.push(el("p", { className: "hint", textContent: "No tuned lens is trained for this model. Train one (it is saved next to the model and used here on the next inspection):" }),
+      el("pre", { className: "mono", style: "font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;color:var(--muted)",
+        textContent: (t && t.train) || "uv run python -m chat.tuned_lens train --model PATH --text FILE" }));
+    return box.replaceChildren(...kids);
+  }
+  const rows = t.layers, mx = Math.max(1e-9, ...rows.flatMap(r => [r.logit_kl || 0, r.tuned_kl || 0]));
+  const fmt = (v) => v == null ? "–" : v.toFixed(v < 0.01 ? 4 : 3);
+  kids.push(el("p", { className: "hint", style: "margin:0 0 8px", textContent: `KL(final ‖ lens) per layer, nats per token, on held-out text${t.heldout_tokens ? ` (${t.heldout_tokens} tokens)` : ""}. Lower: the layer's prediction is closer to the model's.` }),
+    el("div", { className: "legend", style: "margin-bottom:6px" },
+      el("span", {}, el("i", { style: "background:var(--zero)" }), "logit lens"),
+      el("span", {}, el("i", { style: "background:var(--heat)" }), "tuned lens")),
+    el("div", { className: "klbars" }, ...rows.map(r => {
+      const bar = (v, color) => el("div", { className: "track" }, el("div", { className: "fill", style: `width:${(v || 0) / mx * 100}%;background:var(${color});min-width:${v ? 2 : 0}px` }));
+      const row = el("div", { className: "klrow" },
+        el("span", { className: "lab", textContent: "L" + r.layer }), bar(r.logit_kl, "--zero"), el("span", { className: "num", textContent: fmt(r.logit_kl) }),
+        bar(r.tuned_kl, "--heat"), el("span", { className: "num", textContent: fmt(r.tuned_kl) }));
+      row.onmousemove = (e) => tip(e, [el("div", { className: "mono", textContent: `layer ${r.layer}` }),
+        el("div", { textContent: `logit lens ${fmt(r.logit_kl)} · tuned lens ${fmt(r.tuned_kl)} nats` })]);
+      row.onmouseleave = () => tip();
+      return row;
+    })),
+    el("p", { className: "hint", textContent: `${t.kind}${t.rank ? " rank " + t.rank : ""} translators · ${t.tokens ?? "?"} training tokens · ${t.steps ?? "?"} steps${t.source ? " · " + t.source : ""}${t.trained ? " · " + t.trained : ""}` }));
+  box.replaceChildren(...kids);
+}
+// ---- /tuned
+
+addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (arch) renderArch(arch); if (trace) drawAll(); });
+
+(async () => {
+  const req = store.get("inspect", null);       // set by the chat's "inspect" link: {model, index}
+  store.del("inspect");
+  const want = (req && req.model) || store.get("model", null);
+  if (!(want && await loadModel(want)) && !(await loadModel(null))) return;
+  fillSources(req ? req.index : null);
+  resetAct();
+  if (req) { setTab("act"); if (arch.traceable) runInspect(); }
+})();
+
+// ---- claude: the Ask Claude panel (POST /api/claude; chat/claude.py)
+const CL = { on: false, session: null, ctrl: null, turn: null };
+function clContext() {
+  const c = { model: info && info.id, tab };
+  if (trace) {
+    Object.assign(c, { trace: trace.trace, n_tokens: trace.tokens.length, layer: sel.layer, pos: sel.pos,
+                       token: piece(trace.tokens[sel.pos]) });
+    if (sel.head >= 0) c.head = sel.head;
+  }
+  const t = tab === "arch" && $("tensor").querySelector(".mono");
+  if (t) c.tensor = t.textContent;
+  return c;
+}
+function clAbout(c) {
+  if (c.tensor) return `about: tensor ${c.tensor}`;
+  if (c.trace) return `about: layer ${c.layer}, position ${c.pos} ${JSON.stringify(c.token)}` + (c.head != null ? `, head ${c.head}` : "");
+  return `about: model ${c.model || "?"}` + (tab === "act" ? " (no trace yet: press Inspect)" : "");
+}
+function clRefresh() { if (!$("claude-panel").hidden) $("cl-about").textContent = clAbout(clContext()); }
+document.addEventListener("click", () => setTimeout(clRefresh, 0), true);
+document.addEventListener("change", () => setTimeout(clRefresh, 0), true);
+function clOpen() {
+  $("claude-panel").hidden = false; clRefresh();
+  if (!$("cl-log").children.length) clEmpty();
+  $("cl-q").focus();
+}
+$("claude-open").onclick = () => $("claude-panel").hidden ? clOpen() : ($("claude-panel").hidden = true);
+$("cl-close").onclick = () => { $("claude-panel").hidden = true; };
+$("cl-new").onclick = () => { if (CL.ctrl) CL.ctrl.abort(); CL.session = null; $("cl-log").replaceChildren(); clEmpty(); };
+function clEmpty() {
+  const ex = ["Why does the model predict this token here?", "Which heads attend to earlier tokens at this position?",
+              "Where does the logit lens first settle on the final prediction?"];
+  $("cl-log").replaceChildren(el("div", { id: "cl-panel-empty" },
+    CL.on ? el("p", { style: "margin:0 0 6px", textContent: "Claude Code answers with the inspector's tools (read-only). The selection is sent with each question. Try:" })
+          : el("p", { className: "cl-err", textContent: "Ask Claude is off: start the chat server with --claude (docs/chat.md, Ask Claude)." }),
+    CL.on ? el("ul", { style: "margin:0;padding-left:18px" }, ...ex.map(q => el("li", { textContent: q, onclick: () => { $("cl-q").value = q; $("cl-q").focus(); } }))) : null));
+}
+// markdown-lite: fenced code, paragraphs, lists, headings, `code`, **bold**; "layer L, position P" link to the cell
+function clInline(text) {
+  const out = [];
+  for (const part of text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
+    if (!part) continue;
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 1) out.push(el("code", { textContent: part.slice(1, -1) }));
+    else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) out.push(el("strong", {}, ...clLinks(part.slice(2, -2))));
+    else out.push(...clLinks(part));
+  }
+  return out;
+}
+const CL_CELL = /\blayers?\s+(\d+)(?:\s*(?:,|and|at|in)?\s*(?:positions?|pos\.?)\s+(\d+))?|\b(?:positions?|pos\.)\s+(\d+)(?:\s*(?:,|and|at|in|of)?\s*layers?\s+(\d+))?/gi;
+function clLinks(text) {
+  const out = []; let last = 0;
+  for (const m of text.matchAll(CL_CELL)) {
+    const layer = m[1] ?? m[4], pos = m[2] ?? m[3];
+    const L = layer != null ? Number(layer) : null, P = pos != null ? Number(pos) : null;
+    if (!trace || (L != null && L >= trace.n_layers) || (P != null && P >= trace.tokens.length)) continue;
+    out.push(text.slice(last, m.index));
+    out.push(el("span", { className: "cl-link", textContent: m[0], title: "select this in the inspector", onclick: () => {
+      const p = {}; if (L != null) p.layer = L; if (P != null) p.pos = P;
+      setTab("act"); select(p); clRefresh();
+      if (innerWidth <= 600) $("claude-panel").hidden = true;          // a phone: show the selection
+    } }));
+    last = m.index + m[0].length;
+  }
+  out.push(text.slice(last));
+  return out.filter(x => x !== "");
+}
+function clMarkdown(src) {
+  const frag = [];
+  const chunks = src.split(/```[^\n]*\n?/);
+  chunks.forEach((chunk, i) => {
+    if (i % 2) { frag.push(el("pre", {}, el("code", { textContent: chunk.replace(/\n$/, "") }))); return; }
+    for (const block of chunk.split(/\n\s*\n/)) {
+      const lines = block.split("\n").filter(l => l.trim());
+      if (!lines.length) continue;
+      const item = /^\s*([-*•]|\d+[.)])\s+/;
+      if (lines.length > 1 && lines.every(l => l.trim().startsWith("|"))) {
+        const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+        const rows = lines.filter(l => !/^\s*\|[\s:|-]+\|?\s*$/.test(l)).map(cells);
+        frag.push(el("table", { className: "cl-table" }, ...rows.map((r, k) =>
+          el("tr", {}, ...r.map(c => el(k ? "td" : "th", {}, ...clInline(c)))))));
+      } else if (item.test(lines[0])) {
+        const list = el(/^\s*\d/.test(lines[0]) ? "ol" : "ul", {});
+        for (const l of lines) {
+          if (item.test(l) || !list.lastChild) list.append(el("li", {}, ...clInline(l.replace(item, ""))));
+          else list.lastChild.append(" ", ...clInline(l.trim()));
+        }
+        frag.push(list);
+      } else if (/^#{1,4}\s/.test(lines[0]) && lines.length === 1) {
+        frag.push(el("p", { className: "h" }, ...clInline(lines[0].replace(/^#+\s*/, ""))));
+      } else {
+        const p = el("p", {});
+        lines.forEach((l, k) => { if (k) p.append(el("br")); p.append(...clInline(l.replace(/^#+\s*/, ""))); });
+        frag.push(p);
+      }
+    }
+  });
+  return frag;
+}
+function clRender(turn) {
+  const kids = [];
+  for (const part of turn.parts) {
+    if (part.kind === "text") kids.push(...clMarkdown(part.text));
+    else if (part.kind === "tool") {
+      const d = el("details", { className: "cl-tool" + (part.error ? " err" : "") },
+        el("summary", {}, el("b", { textContent: part.name }), ` ${part.args}`),
+        el("pre", { textContent: `arguments: ${part.args}\n\n` + (part.result == null ? "(running…)" : `result: ${part.result}`) }));
+      d.open = !!part.open; d.ontoggle = () => { part.open = d.open; };
+      kids.push(d);
+    } else if (part.kind === "error") kids.push(el("p", { className: "cl-err", textContent: part.text }));
+  }
+  if (turn.running) kids.push(el("span", { className: "cl-wait" }));
+  if (turn.meta) kids.push(el("div", { className: "cl-meta", textContent: turn.meta }));
+  turn.box.replaceChildren(...kids);
+  const log = $("cl-log");
+  if (log.scrollHeight - log.scrollTop - log.clientHeight < 120) log.scrollTop = log.scrollHeight;
+}
+function clEvent(turn, ev) {
+  const parts = turn.parts, last = parts[parts.length - 1];
+  if (ev.type === "session") { CL.session = ev.session_id || CL.session; if (ev.mcp && ev.mcp !== "connected") parts.push({ kind: "error", text: `the inspector's MCP server: ${ev.mcp}` }); }
+  else if (ev.type === "delta") { if (last && last.kind === "text") last.text += ev.text; else parts.push({ kind: "text", text: ev.text }); }
+  else if (ev.type === "tool") parts.push({ kind: "tool", id: ev.id, name: ev.name, args: ev.args });
+  else if (ev.type === "tool_result") { const t = parts.find(p => p.kind === "tool" && p.id === ev.id); if (t) { t.result = ev.text; t.error = ev.error; } }
+  else if (ev.type === "result") {
+    CL.session = ev.session_id || CL.session;
+    const bits = [];
+    if (ev.num_turns != null) bits.push(`${ev.num_turns} turns`);
+    if (ev.duration_ms != null) bits.push(`${(ev.duration_ms / 1000).toFixed(1)} s`);
+    if (ev.total_cost_usd != null) bits.push(`$${ev.total_cost_usd.toFixed(4)}`);
+    turn.meta = bits.join(" · ");
+    if (ev.error) parts.push({ kind: "error", text: ev.message || `Claude stopped: ${ev.subtype}` });
+  } else if (ev.type === "error") parts.push({ kind: "error", text: ev.message });
+}
+async function clAsk(question) {
+  if (CL.ctrl || !question.trim()) return;
+  const ctx = clContext();
+  if ($("cl-panel-empty")) $("cl-log").replaceChildren();
+  $("cl-log").append(el("div", { className: "cl-user" }, question, el("span", { className: "cl-ctx", textContent: clAbout(ctx) })));
+  const turn = { parts: [], running: true, meta: "", box: el("div", { className: "cl-ans" }) };
+  $("cl-log").append(turn.box);
+  clRender(turn);
+  CL.ctrl = new AbortController();
+  $("cl-send").textContent = "Stop"; $("cl-send").classList.add("ghost");
+  try {
+    const r = await fetch("/api/claude", { method: "POST", headers: { "Content-Type": "application/json" }, signal: CL.ctrl.signal,
+      body: JSON.stringify({ question, context: ctx, session: CL.session }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.statusText); }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, k); buf = buf.slice(k + 2);
+        for (const line of chunk.split("\n")) if (line.startsWith("data: ")) clEvent(turn, JSON.parse(line.slice(6)));
+        clRender(turn);
+      }
+    }
+  } catch (e) {
+    turn.parts.push({ kind: "error", text: e.name === "AbortError" ? "stopped" : e.message });
+  } finally {
+    turn.running = false; CL.ctrl = null; clRender(turn);
+    $("cl-send").textContent = "Ask"; $("cl-send").classList.remove("ghost");
+  }
+}
+$("cl-form").onsubmit = (e) => {
+  e.preventDefault();
+  if (CL.ctrl) { CL.ctrl.abort(); return; }
+  const q = $("cl-q").value; $("cl-q").value = ""; clAsk(q);
+};
+$("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("cl-form").requestSubmit(); } };
+(async () => {
+  try { CL.on = !!(await api("/api/info")).claude; } catch {}
+  $("claude-open").hidden = !CL.on;
+  if (location.hash === "#claude") clOpen();
+})();
+// ---- claude end
+// ---- patching: the Interventions tab (chat/patching.py) and an "ablate" button per attention head
+(() => {
+  const nL = () => arch ? (arch.n_layers ?? arch.layers.length) : 0;
+  const nH = () => (trace && trace.heads) || (arch && arch.heads) || 0;
+  const pc = (d, id) => (d.pieces && d.pieces[String(id)]) ?? (trace && trace.pieces[String(id)]) ?? `#${id}`;
+  const q = (id) => JSON.stringify(id);
+  const sgn = (v) => (v > 0 ? "+" : "") + v.toFixed(2);
+  const opts = (s, items, v) => {
+    const old = s.value;
+    s.replaceChildren(...items.map(([k, t]) => el("option", { value: k, textContent: t })));
+    s.value = v ?? old;
+    if (s.selectedIndex < 0) s.selectedIndex = 0;
+  };
+  const _setTab = setTab;
+  setTab = (t) => { _setTab(t); $("pat").hidden = t !== "pat"; if (t === "pat") sync(); };
+  let shown = null;                 // the model the results on the tab belong to
+
+  function sync() {
+    const ok = arch && arch.traceable, L = nL(), H = nH();
+    opts($("pab-layer"), Array.from({ length: L }, (_, l) => [l, "L" + l]), trace ? sel.layer : null);
+    opts($("pab-head"), Array.from({ length: H }, (_, h) => [h, "h" + h]), trace && sel.head >= 0 ? sel.head : null);
+    if (trace && sel.head >= 0) $("pab-block").value = "head";
+    $("pab-headl").hidden = $("pab-block").value !== "head";
+    const lays = [[-1, "embedding"], ...Array.from({ length: L }, (_, l) => [l, "after L" + l])];
+    opts($("ps-layer"), lays, trace ? sel.layer : null);
+    opts($("ps-tlayer"), [["", "same layer"], ...lays]);
+    let msg;
+    if (!ok) msg = arch ? "This model has no numpy reference: interventions need one (the integer transformer and the integer hybrid have)." : "No model.";
+    else if (!trace) msg = "Ablation and Patchscope work on the Activations tab's context: inspect a reply or text there first (its selected layer, head and position are the defaults here). Activation patching takes its own two texts.";
+    else msg = `Context: the Activations tab's ${trace.tokens.length} tokens · selected position ${sel.pos} ${q(piece(trace.tokens[sel.pos]))} · layer ${sel.layer}` + (sel.head >= 0 ? ` · head ${sel.head}` : "");
+    $("pat-ctx").textContent = msg;
+    $("ps-pos").textContent = trace ? `at position ${sel.pos} ${q(piece(trace.tokens[sel.pos]))}` : "";
+    for (const id of ["pab-run", "ps-run"]) $(id).disabled = !(ok && trace);
+    $("pp-run").disabled = !ok || $("pp-run").dataset.bad === "1";
+    if (shown && shown !== (info && info.id)) { for (const id of ["pab-out", "pp-out", "ps-out"]) $(id).replaceChildren(); shown = null; }
+  }
+  $("pab-block").onchange = () => { $("pab-headl").hidden = $("pab-block").value !== "head"; };
+
+  function bars(d, top, mark) {
+    return el("div", { className: "bars" }, ...top.map(([id, p]) => el("div", { className: "bar" },
+      el("span", { className: "lab", textContent: q(pc(d, id)) }),
+      el("div", { className: "track" }, el("div", { className: "fill", style: `width:${p * 100}%;${id === mark ? "background:var(--neg)" : ""}` })),
+      el("span", { className: "num", textContent: pct(p) }))));
+  }
+  function summary(d) {
+    const b = d.base, n = d.new;
+    return el("div", { className: "pat-num" },
+      `${d.site} (${d.mode}, ${d.positions === "all" ? "all positions" : "positions " + d.positions.join(", ")}) → position ${d.pos}, ${q(pc(d, d.target))}: `,
+      el("b", { textContent: `log p ${b.logp.toFixed(2)} → ${n.logp.toFixed(2)} (${sgn(d.delta_logp)})` }),
+      ` · p ${pct(b.p)} → ${pct(n.p)} · rank ${b.rank + 1} → ${n.rank + 1} · KL ${d.kl.toFixed(3)} nats · ${d.ms} ms`);
+  }
+
+  // (1) ablation
+  $("pab-run").onclick = async () => {
+    const l = $("pab-layer").value, b = $("pab-block").value, t = $("pab-target").value, out = $("pab-out");
+    const req = { model: info.id, ids: trace.tokens, site: b === "head" ? `${l}.head.${$("pab-head").value}` : `${l}.${b}`,
+                  pos: sel.pos, mode: $("pab-mode").value, positions: $("pab-where").value === "sel" ? [sel.pos] : null,
+                  target: t === "" ? null : t };
+    $("pab-run").disabled = true;
+    out.replaceChildren(el("p", { className: "hint", textContent: "running…" }));
+    try {
+      const d = await api("/api/patch/ablate", req);
+      shown = info.id;
+      const P = palette(), mx = Math.max(1e-9, ...d.next_delta.filter(v => v != null).map(Math.abs));
+      const strip = el("div", { className: "toks", style: "margin-top:6px" }, ...d.tokens.map((id, k) => {
+        const v = k > 0 ? d.next_delta[k - 1] : null;
+        const s = el("span", { className: "tok" + (k === d.pos ? " sel" : ""), textContent: show(pc(d, id)) || "∅",
+                               title: v == null ? `position ${k}` : `position ${k}: Δ log p of this token ${sgn(v)}` });
+        if (v != null) s.style.background = rgbs(div(P, v / mx));
+        return s;
+      }));
+      out.replaceChildren(summary(d),
+        el("div", { className: "pat-two" },
+          el("div", {}, el("h2", { textContent: "Before" }), bars(d, d.base.top, d.target)),
+          el("div", {}, el("h2", { textContent: "After" }), bars(d, d.new.top, d.target))),
+        el("h2", { style: "margin-top:10px", textContent: "Every token's log p after the ablation" }), strip,
+        el("p", { className: "hint", textContent: `Each token shaded by the change in its log p given what came before: blue up, red down (±${mx.toFixed(2)} at full colour); the target is red in the bars.` }));
+    } catch (e) { out.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+    finally { $("pab-run").disabled = false; }
+  };
+
+  // an "ablate" button on each head of the Activations tab
+  const _drawAttn = drawAttn;
+  drawAttn = async () => {
+    await _drawAttn();
+    if (!(arch && arch.traceable) || !trace) return;
+    if (!$("pat-headres")) $("heads").after(el("div", { id: "pat-headres", className: "pat-out" }));
+    $("heads").querySelectorAll(".head").forEach((hd, h) => {
+      const lab = hd.querySelector(".lab");
+      if (!lab || lab.querySelector(".pat-mini")) return;
+      lab.append(el("button", { type: "button", className: "pat-mini", textContent: "ablate",
+        title: `zero head ${h} at every position and see position ${sel.pos}'s prediction`,
+        onclick: (e) => { e.stopPropagation(); headAblate(h); } }));
+    });
+  };
+  async function headAblate(h) {
+    const box = $("pat-headres"), site = `${sel.layer}.head.${h}`;
+    box.replaceChildren(el("p", { className: "hint", textContent: `ablating ${site}…` }));
+    try {
+      const d = await api("/api/patch/ablate", { model: info.id, ids: trace.tokens, site, pos: sel.pos });
+      box.replaceChildren(summary(d), el("div", { className: "hint" },
+        "new top: " + d.new.top.slice(0, 3).map(([id, p]) => `${q(pc(d, id))} ${pct(p)}`).join(" · ") + " — more on the ",
+        el("a", { href: "#", style: "color:var(--accent)", textContent: "Interventions tab", onclick: (e) => { e.preventDefault(); setTab("pat"); } })));
+    } catch (e) { box.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+  }
+
+  // (2) activation patching
+  const counts = {}, timers = {};
+  const TA = { c: ["pp-clean", "pp-nc"], x: ["pp-corrupt", "pp-nx"] };
+  async function count(w) {
+    const ta = $(TA[w][0]), text = ta.value;
+    store.set("patch." + w, text);
+    try { const r = await api("/api/tokenize", { text }); if (ta.value !== text) return; counts[w] = r.ids.length + 1; }
+    catch { counts[w] = null; }
+    const bad = counts.c != null && counts.x != null && counts.c !== counts.x;
+    for (const k of ["c", "x"]) {
+      $(TA[k][1]).textContent = counts[k] == null ? "–" : `${counts[k]} tokens (with BOS)`;
+      $(TA[k][1]).className = bad ? "err" : "";
+    }
+    $("pp-run").dataset.bad = bad ? "1" : "";
+    $("pp-run").disabled = bad || !(arch && arch.traceable);
+    $("pp-status").textContent = bad ? "the two texts must have the same number of tokens" : "";
+    $("pp-status").className = bad ? "hint err" : "hint";
+  }
+  for (const w of ["c", "x"]) {
+    $(TA[w][0]).value = store.get("patch." + w, "");
+    $(TA[w][0]).oninput = () => { clearTimeout(timers[w]); timers[w] = setTimeout(() => count(w), 250); };
+  }
+  const MAPS = [["resid", "Residual stream", "The residual entering layer 0 (embed), then after each layer."],
+                ["attn", "Attention output", "What each layer's attention adds to the residual."],
+                ["ffn", "FFN output", "What each layer's FFN adds to the residual."],
+                ["head", "Heads", "One head's output (before the output projection) at every position."]];
+  function drawMap(m, C, colTitle, diff) {
+    const R = m.data.length, lab = 46, top = diff ? 7 : 0, ch = 18;
+    const wrap = el("div", { className: "scrollx" }), c = el("canvas");
+    wrap.append(c);
+    requestAnimationFrame(() => {
+      const cw = Math.max(10, Math.min(30, Math.floor(((wrap.clientWidth || 300) - lab) / C)));
+      const dpr = devicePixelRatio || 1, W = lab + cw * C, H = top + ch * R;
+      c.width = W * dpr; c.height = H * dpr; c.style.width = W + "px"; c.style.height = H + "px";
+      const g = c.getContext("2d"), P = palette();
+      g.scale(dpr, dpr);
+      g.font = "11px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+      g.fillStyle = P.line; g.fillRect(lab - 1, top - 1, cw * C + 1, ch * R + 1);     // the grid: 0 is the panel's colour
+      for (let r = 0; r < R; r++) {
+        g.fillStyle = P.ink; g.fillText(m.rows[r], lab - 6, top + r * ch + ch / 2);
+        for (let k = 0; k < C; k++) {
+          const v = m.data[r][k];
+          g.fillStyle = v == null ? P.line : rgbs(div(P, Math.max(-1, Math.min(1, v))));
+          g.fillRect(lab + k * cw, top + r * ch, cw - 1, ch - 1);
+        }
+      }
+      if (diff) { g.fillStyle = P.accent; diff.forEach((x, k) => { if (x) g.fillRect(lab + k * cw, 1, cw - 1, 4); }); }
+      const cell = (e) => {
+        const b = c.getBoundingClientRect(), k = Math.floor((e.clientX - b.left - lab) / cw), r = Math.floor((e.clientY - b.top - top) / ch);
+        return k >= 0 && k < C && r >= 0 && r < R ? [r, k] : null;
+      };
+      c.onmousemove = (e) => {
+        const z = cell(e);
+        if (!z) return tip();
+        const [r, k] = z, v = m.data[r][k];
+        tip(e, [el("div", { className: "mono", textContent: `${m.rows[r]} · ${colTitle(k)}` }),
+                el("div", { textContent: v == null ? "undefined: the clean and corrupted logit differences are equal" : `restored: ${v.toFixed(3)}` })]);
+      };
+      c.onmouseleave = () => tip();
+    });
+    return wrap;
+  }
+  function renderSweep(d) {
+    const diff = d.clean.map((t, k) => t !== d.corrupt[k]);
+    const posTitle = (k) => `position ${k} ${q(pc(d, d.clean[k]))}` + (diff[k] ? ` (corrupted: ${q(pc(d, d.corrupt[k]))})` : "");
+    const pick = (id, p, which) => el("button", { type: "button", className: "pat-chip", textContent: `${q(pc(d, id))} ${pct(p)}`,
+      title: `use #${id} as the ${which} token`, onclick: () => { $(which === "answer" ? "pp-answer" : "pp-wrong").value = "#" + id; } });
+    const maps = el("div", { className: "pat-maps" });
+    for (const [k, name, note] of MAPS) {
+      const m = d.maps[k];
+      if (!m) continue;
+      const head = k === "head";
+      maps.append(el("div", { style: "min-width:0" }, el("h2", { textContent: `${name} · ${head ? "layer × head" : "layer × position"}` }),
+        drawMap(m, head ? m.cols.length : d.T, head ? (h) => `head ${h}, every position` : posTitle, head ? null : diff),
+        el("p", { className: "hint", textContent: note })));
+    }
+    $("pp-out").replaceChildren(...[
+      el("p", { className: "pat-num", style: "margin:10px 0 4px" },
+        `answer ${q(pc(d, d.answer))} (#${d.answer}) vs wrong ${q(pc(d, d.wrong))} (#${d.wrong}): logit difference clean `,
+        el("b", { textContent: d.clean_ld.toFixed(2) }), ", corrupted ", el("b", { textContent: d.corrupt_ld.toFixed(2) }),
+        ` · ${d.forwards} forwards in ${(d.ms / 1000).toFixed(2)} s`),
+      d.degenerate ? el("p", { className: "err", textContent: "The clean and corrupted runs have the same logit difference: nothing to restore (choose other answer / wrong tokens)." }) : null,
+      el("div", { className: "row hint", style: "gap:4px" }, "clean top:", ...d.clean_top.map(([id, p]) => pick(id, p, "answer"))),
+      el("div", { className: "row hint", style: "gap:4px;margin-top:4px" }, "corrupted top:", ...d.corrupt_top.map(([id, p]) => pick(id, p, "wrong"))),
+      el("div", { className: "row hint", style: "margin-top:8px;gap:6px" }, el("span", { textContent: "−1" }), el("div", { className: "pat-scale" }),
+        el("span", { textContent: "+1 · a mark above a column: the texts differ there" })),
+      maps].filter(Boolean));
+  }
+  $("pp-run").onclick = async () => {
+    const tokv = (v) => v.trim() === "" ? null : v;
+    $("pp-run").disabled = true;
+    $("pp-status").textContent = "running…"; $("pp-status").className = "hint";
+    try {
+      const d = await api("/api/patch/sweep", { model: info.id, clean: $("pp-clean").value, corrupt: $("pp-corrupt").value,
+                                                answer: tokv($("pp-answer").value), wrong: tokv($("pp-wrong").value) });
+      shown = info.id;
+      $("pp-status").textContent = "";
+      renderSweep(d);
+    } catch (e) { $("pp-status").textContent = e.message; $("pp-status").className = "hint err"; }
+    finally { $("pp-run").disabled = $("pp-run").dataset.bad === "1"; }
+  };
+
+  // (3) Patchscope
+  $("ps-run").onclick = async () => {
+    $("ps-run").disabled = true;
+    $("ps-status").textContent = "decoding…"; $("ps-status").className = "hint";
+    const tl = $("ps-tlayer").value;
+    try {
+      const d = await api("/api/patch/scope", { model: info.id, src: trace.tokens, layer: Number($("ps-layer").value), pos: sel.pos,
+        target: $("ps-target").value, target_layer: tl === "" ? null : Number(tl), n: Number($("ps-n").value) || 8 });
+      shown = info.id;
+      $("ps-status").textContent = `${d.ms} ms`;
+      const toks = (arr) => el("div", { className: "toks", style: "margin-top:4px" }, ...arr.map(([id, p]) => {
+        const s = el("span", { className: "tok", textContent: show(pc(d, id)) || "∅", title: `#${id} · p ${pct(p)}` });
+        s.style.background = rgbs(seq(palette(), p));
+        if (p > 0.6) s.style.color = css("--accent-ink");
+        return s;
+      }));
+      const prompt = d.target.map((id, k) => k === d.target_pos ? `⟦${show(pc(d, id))}⟧` : show(pc(d, id))).join("");
+      $("ps-out").replaceChildren(
+        el("p", { className: "hint", style: "margin:0" },
+          `the residual ${d.layer < 0 ? "of the embedding" : "after layer " + d.layer} at position ${d.pos} ${q(pc(d, d.src[d.pos]))} → `,
+          el("span", { className: "mono", style: "overflow-wrap:anywhere", textContent: prompt }),
+          d.target_layer < 0 ? " (as its embedding)" : ` (after layer ${d.target_layer})`),
+        el("h2", { style: "margin-top:10px", textContent: "With the patch" }), toks(d.tokens),
+        el("h2", { style: "margin-top:10px", textContent: "Without it" }), toks(d.plain),
+        el("p", { className: "hint", textContent: "Tokens shaded by their probability; ⟦·⟧ marks the placeholder." }));
+    } catch (e) { $("ps-status").textContent = e.message; $("ps-status").className = "hint err"; }
+    finally { $("ps-run").disabled = false; }
+  };
+
+  const _select = select;
+  select = (p) => { _select(p); if (tab === "pat") sync(); };
+  for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
+})();
+// ---- /patching
+</script>
+</body>
+</html>
