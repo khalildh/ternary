@@ -3148,6 +3148,30 @@ async function drawAudit() {
     await status();
     if (!S.pinned || S.layer == null || S.layer >= trace.n_layers) S.layer = Math.max(0, Math.min(sel.layer, trace.n_layers - 1));
     render(box, S.res[key()]);
+    box.append(trainedSection());
+  }
+  // the trained NLA (chat/nla_train.py, MLX): its AV's explanations with the FVE of its AR, when the model has one
+  S.trained = {};
+  function trainedSection() {
+    const k = key(), r = S.trained[k];
+    const go = el("button", { className: "btn ghost small", type: "button", textContent: "Trained NLA",
+      title: "Explanations from the trained verbalizer, scored by the trained reconstructor (chat/nla_train.py)" });
+    go.onclick = async () => {
+      const want = trace;
+      S.trained[k] = { busy: true }; draw();
+      try { const t = await api("/api/nla/trained_explain", { trace: trace.trace, pos: sel.pos, layer: S.layer, n: S.n });
+            if (want === trace) S.trained[k] = t; }
+      catch (e) { S.trained[k] = { error: e.message }; }
+      draw();
+    };
+    const kids = [el("div", { className: "row", style: "margin-top:10px" }, go,
+      el("span", { className: "hint", textContent: "trained verbalizer + reconstructor, if this model has them" }))];
+    if (r && r.busy) kids.push(el("p", { className: "hint", textContent: "sampling…" }));
+    else if (r && r.error) kids.push(el("p", { className: "hint", textContent: r.error }));
+    else if (r && r.explanations) for (const x of r.explanations)
+      kids.push(el("div", { className: "mono", style: "font-size:12px;margin-top:4px" },
+        el("b", { textContent: `FVE ${f3(x.fve)} · ` }), x.text));
+    return el("div", {}, ...kids);
   }
   const _nlaDrawPos = drawPos;
   drawPos = function (...a) { const r = _nlaDrawPos(...a); Promise.resolve(r).then(draw, () => {}); return r; };   // eslint-disable-line no-func-assign

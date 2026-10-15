@@ -856,8 +856,10 @@ dictionary features of this activation; neurons = the strongest FFN unit poles a
 (unit mlp.L.U+ / -, the tokens the pole promotes, its share of its maximum); attention (if present) = how many tokens \
 back each head looks (offsets only).
 
-In at most {words} words, explain what this activation represents and what the model is about to do. Plain text, \
-one paragraph, no preamble."""
+In at most {words} words, explain what this activation represents and what the model is about to do. Say only what \
+these views support: name the tokens, units and features they show, and do not guess at the surrounding text or topic \
+(no "likely completing ..." or "the context is ..." unless a view says so); each claim will be tested by flipping it. \
+Plain text, one paragraph, no preamble."""
 FLIP_PROMPT = """An explanation of one activation of a small transformer:
 
 <explanation_under_audit>

@@ -17,7 +17,7 @@ The quality of an explanation is the **fraction of variance explained**:
 
     FVE = 1 − |a − â|² / |a − mean|²
 
-The FVE is computed per row and averaged. `mean` is the layer's mean activation over a corpus: predicting the mean
+For one explanation it is that ratio. Over a set of activations NLA-lite's tables average it per row (`fve`), while the trained NLAs (`chat/nla_train.py`, `examples/nla.tern`) pool it, Σ|a − â|² / Σ|a − mean|² (`fve_pooled`): less sensitive to rows near the mean, so their numbers are not directly comparable across tables. `mean` is the layer's mean activation over a corpus: predicting the mean
 scores 0, the activation itself scores 1. In the paper both halves are trained jointly: the AV by GRPO on the
 reconstruction reward, the AR by regression.
 

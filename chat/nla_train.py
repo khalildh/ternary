@@ -100,8 +100,9 @@ def _fve_local(a_hat, a, mean):
 
 
 def fve(a_hat, a, mean):
-    """The fraction of variance explained, chat/nla.py's fve when it exists (the same definition), else local."""
-    ext = _nla_lite("fve")
+    """The fraction of variance explained over a batch, pooled (ratio of sums): chat/nla.py's fve_pooled when it exists,
+    else local. One vector: the same as chat/nla.py's per-row fve."""
+    ext = _nla_lite("fve_pooled")
     if ext is not None:
         try:
             r = ext(a_hat, a, mean)
