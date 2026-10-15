@@ -10,6 +10,9 @@ dependencies = [
     "tokenizers>=0.23.2",
 ]
 
+[project.optional-dependencies]
+nla = ["mlx-lm>=0.32.0"]   # chat/nla_train.py, the trained NLA (docs/nla_train.md): uv sync --extra nla
+
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",

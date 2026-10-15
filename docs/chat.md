@@ -167,6 +167,17 @@ When the inspected model has one, the heatmap card's **Logit lens / Tuned lens**
 measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
 held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
 
+<!-- nlatrain -->
+### Trained natural language autoencoders
+
+`chat/nla_train.py` ([nla_train.md](nla_train.md)) trains a cross-model NLA for one layer of the model: a reader LLM
+(Qwen2.5-0.5B-Instruct by default, with mlx-lm) that verbalizes the residual after the layer through a learned
+soft-token adapter (the AV), and the same reader reading the text back to the activation (the AR). It is warm-started
+on NLA-lite's explanations, then GRPO on the AV with the AR's FVE as the reward. When the model has trained weights
+(`<model dir>/nla/trained/`), `POST /api/nla/trained_explain {"trace", "pos", "layer", "n"}` returns
+`{"explanations": [{"text", "fve"}]}` for a traced position.
+<!-- nlatrain end -->
+
 <!-- neurons -->
 ### Neurons
 
@@ -188,6 +199,31 @@ Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limi
 `/api/neurons/unit?model&site&unit`, `/api/inspect/neurons?trace&site&pos[&unit]`. MCP tools: `neurons`,
 `neuron_units`, `neuron`, `trace_neurons`.
 <!-- /neurons -->
+<!-- nla -->
+### Explain this activation (NLA)
+
+The Activations tab's **Explain this activation (NLA)** card (`chat/nla.py`, [nla.md](nla.md)) is NLA-lite, after
+Anthropic's Natural Language Autoencoders (2026). A verbalizer writes n explanations of the residual stream after a
+layer at the selected position. With `--claude` the verbalizer is Claude, else a template. It sees only views of the
+vector, never the context text: the lens, neuron poles, dictionary features and the norm.
+
+A reconstructor trained on the model's own reading of explanations rebuilds the vector from each text. The card shows:
+
+- the best explanation;
+- its FVE (the fraction of variance explained) against the baselines: mean, logit lens only, template, and the true
+  context, which is cheating;
+- a flip audit of its claims: a claim whose minimal flip does not lower the FVE is ungrounded.
+
+Set it up per model and layer:
+
+```sh
+uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt   # stats, templates, the AR, eval
+uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # with Claude
+```
+
+Endpoints: `POST /api/nla/explain {trace, pos, layer, n}` and `GET /api/nla?model&layer`. MCP tools: `nla_explain`
+and `nla_status`. Files: `<model dir>/nla/` (`explanations.jsonl` and the rest of the CONTRACT in nla.md).
+<!-- nla end -->
 ## Claude Code
 
 Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
