@@ -1244,6 +1244,11 @@ fn _product(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
             d0 = d2
             other = g
         }
+        # a factor with two values other than 0 / 1 makes a select only when the whole form
+        # becomes one (else every use of the product would copy its arms)
+        if cond != "" & (k0 != 0 | d0 != 1) {
+            if _only_linear(D, a_add(rest, other, c * k0)) == false { cond = "" }
+        }
         if cond != "" {
             # c * other * (k0 + d0 [cond]): a select, cond ? x : y
             rest = a_add(rest, other, c * k0)
