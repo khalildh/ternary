@@ -248,6 +248,9 @@ def fmt_position(r, a, c):
                                for l, row in enumerate(r["lens"])],
                 "residual": resid, "ffn": ffns,
                 "ffn_note": "FFN hidden units: rms, largest |value|, share above 10% of the largest"})
+    if r.get("tuned"):                           # the model has a tuned lens (chat/tuned_lens.py)
+        out["tuned_lens"] = [{"layer": l, "top": [[piece(lp, i), p] for i, p in row[:5]]}
+                             for l, row in enumerate(r["tuned"])]
     return out
 
 
@@ -356,41 +359,75 @@ TOOLS = [
          {"trace": TRACE, "pos": I("the position (from 0)")}, "GET", "/api/inspect/pos", required=("trace", "pos"),
          fmt=fmt_position),
     # ---- the other inspector features' endpoints (shown when the server has them; arguments as their docs say)
-    Tool("logit_attribution", "Direct logit attribution: how much each layer's attention heads and FFN write the "
-         "logit of a token at a position of a trace.",
-         {"trace": TRACE, "pos": I("the position"), "token": I("the token id to attribute (default: the top one)")},
-         "GET", "/api/inspect/dla", required=("trace",), requires=True),
-    Tool("numerics", "Integer numerics of a trace: saturation, rounding and fixed-point range use per layer.",
-         {"trace": TRACE, "layer": I("a layer (default: all)")}, "GET", "/api/inspect/numerics", required=("trace",),
-         requires=True),
-    Tool("attention_sinks", "Attention sinks in a trace: positions that heads attend to regardless of content.",
-         {"trace": TRACE}, "GET", "/api/inspect/sinks", required=("trace",), requires=True),
-    Tool("patch_ablate", "Ablate a component (a head, an FFN, a layer) on a trace and report how the predictions "
-         "change.", {"trace": TRACE, "layer": I(), "head": I(), "pos": I(), "component": S("head, attn, ffn or layer")},
-         "POST", "/api/patch/ablate", required=("trace",), requires=True),
-    Tool("patch_sweep", "Sweep ablations over all components of a trace and rank them by their effect on a token's "
-         "probability.", {"trace": TRACE, "pos": I(), "token": I()}, "POST", "/api/patch/sweep", required=("trace",),
-         requires=True),
-    Tool("patch_scope", "Patchscope: decode what a residual stream vector at (layer, position) encodes by patching it "
-         "into another context.", {"trace": TRACE, "layer": I(), "pos": I(), "target": S("the target text")},
-         "POST", "/api/patch/scope", required=("trace",), requires=True),
-    Tool("tuned_lens", "Tuned lens: the per-layer affine probes' predictions for a trace position (better calibrated "
-         "than the logit lens).", {"trace": TRACE, "pos": I(), "model": MODEL}, "GET", "/api/tuned",
-         requires=True),
+    Tool("logit_attribution", "Direct logit attribution at a position of a trace: the target token's logit split into "
+         "what the embedding, each layer's attention (and each head) and each layer's FFN wrote into the residual "
+         "stream, read through the final norm (its scale frozen); the parts sum to the logit up to the head's int8 "
+         "rounding (`error`, with its `bound`). Also the split of logit minus mean logit (`diff`).",
+         {"trace": TRACE, "pos": I("the position"), "target": I("the token id (default: the top prediction)")},
+         "GET", "/api/inspect/dla", required=("trace", "pos"), requires=True),
+    Tool("numerics", "Integer numerics of a trace: per saturation site and position the entries clipped and the "
+         "headroom in bits; per int8 quantization the rounding error, crest factor (absmax / rms) and entries rounded "
+         "to 0; softmax probabilities underflowing to 0; the hybrid's K/V quantization error. Plus a summary.",
+         {"trace": TRACE}, "GET", "/api/inspect/numerics", required=("trace",), requires=True),
+    Tool("attention_sinks", "Heads and outliers of a trace: per layer and head the mean attention share on position 0 "
+         "(sink), the previous token and itself, the mean distance and a kind (sink / previous-token / self / mixed); "
+         "per layer the residual stream's massive-activation dimensions (max |value| / median) and position 0's norm "
+         "ratio.", {"trace": TRACE, "top": I("dimensions per layer (default 8)")}, "GET", "/api/inspect/sinks",
+         required=("trace",), requires=True),
+    Tool("patch_ablate", "Ablate one component on a context and report how the prediction changes: log p / p / rank "
+         "of the target before and after, KL, both top-5s, and the change in log p of every next token of the context. "
+         "site: 'L.head.H' (one head), 'L.attn', 'L.ffn', 'L.mid', 'L.resid' or 'embed' (layers from 0). mode: zero or "
+         "mean (over positions). positions: the positions to ablate (default all). pos: where to measure (default the "
+         "last). target: a token id, one-token text or '#id' (default the next token, or the top-1 at the end).",
+         {"model": MODEL, "text": S("the context (after BOS), or give ids"),
+          "ids": {"type": "array", "items": {"type": "integer"}, "description": "token ids (e.g. a generate context)"},
+          "site": S("e.g. '1.head.2', '0.ffn'"), "mode": {"type": "string", "enum": ["zero", "mean"]},
+          "positions": {"type": "array", "items": {"type": "integer"}}, "pos": I(),
+          "target": S("token id, one-token text or '#id'")},
+         "POST", "/api/patch/ablate", required=("site",), requires=True),
+    Tool("patch_sweep", "Activation patching (clean -> corrupted): two contexts with the same number of tokens; patch "
+         "each site at each position from the clean run into the corrupted one and report the normalized logit "
+         "difference (answer vs wrong) at the last position: 1 = the clean behaviour restored, 0 = none. Heatmaps: "
+         "resid ((layers+1) x positions), attn and ffn (layers x positions), head (layers x heads). Contexts of up to "
+         "64 tokens; larger models take tens of seconds.",
+         {"model": MODEL, "clean": S("the clean text (or a list of ids)"), "corrupt": S("the corrupted text"),
+          "answer": S("the answer token (default: the clean top-1)"),
+          "wrong": S("the wrong token (default: the corrupted top-1)"),
+          "kinds": {"type": "array", "items": {"type": "string", "enum": ["resid", "attn", "ffn", "head"]}}},
+         "POST", "/api/patch/sweep", required=("clean", "corrupt"), requires=True),
+    Tool("patch_scope", "Patchscope: inject the residual stream at (layer, pos) of a source context into a target prompt "
+         "(default an identity prompt 'cat -> cat; 1135 -> 1135; hello -> hello; {x} ->', the vector replacing {x}) "
+         "at target_layer and greedily decode n tokens, with and without the injection: what the vector 'means'. "
+         "layer -1 is the embedding.",
+         {"model": MODEL, "src": S("the source text (or a list of ids)"), "layer": I(), "pos": I(),
+          "target": S("the target prompt with {x}"), "target_layer": I(), "n": I()},
+         "POST", "/api/patch/scope", required=("src", "layer", "pos"), requires=True),
+    Tool("tuned_lens", "Whether a model has a trained tuned lens (per-layer affine translators before the final norm "
+         "and head, better calibrated than the logit lens in early layers) and its held-out KL to the final "
+         "prediction per layer, beside the logit lens's. When it has one, `position` also returns the tuned lens's "
+         "top tokens per layer.", {"model": MODEL}, "GET", "/api/tuned", requires=True),
     Tool("dictionaries", "The sparse dictionaries (SAEs / transcoders) trained for a model.", {"model": MODEL},
          "GET", "/api/dicts", requires=True),
-    Tool("dictionary_features", "A dictionary's features with their labels and frequencies.",
-         {"dict": S("a dictionary id from dictionaries"), "model": MODEL}, "GET", "/api/dict/features",
-         required=("dict",), requires=True),
-    Tool("dictionary_feature", "One dictionary feature: its top activating contexts and the tokens it promotes.",
-         {"dict": S("a dictionary id"), "feature": I("the feature index")}, "GET", "/api/dict/feature",
-         required=("dict", "feature"), requires=True),
-    Tool("trace_features", "The dictionary features active at each position of a trace.",
-         {"trace": TRACE, "dict": S("a dictionary id"), "pos": I()}, "GET", "/api/inspect/features",
-         required=("trace",), requires=True),
-    Tool("attribution_graph", "An attribution graph: which features and positions drive a prediction of a trace.",
-         {"trace": TRACE, "pos": I(), "token": I(), "dict": S()}, "POST", "/api/graph", required=("trace",),
-         requires=True),
+    Tool("dictionary_features", "A page of one dictionary's features (site from `dictionaries`, e.g. 'ffn.0', "
+         "'resid.1'): id, density, mean / max activation, top promoted and suppressed tokens, autointerp explanation "
+         "and scores when trained. sort: id, density or max_act.",
+         {"model": MODEL, "site": S("a site from dictionaries"), "offset": I(), "limit": I(),
+          "sort": {"type": "string", "enum": ["id", "density", "max_act"]}}, "GET", "/api/dict/features",
+         required=("site",), requires=True),
+    Tool("dictionary_feature", "One dictionary feature's dashboard: density, activation stats, promoted and "
+         "suppressed tokens, example contexts with per-token activations (signed for ternary-code SAEs).",
+         {"model": MODEL, "site": S("a site from dictionaries"), "id": I("the feature id")}, "GET",
+         "/api/dict/feature", required=("site", "id"), requires=True),
+    Tool("trace_features", "The dictionary features active at a position of a trace (up to 20, by |activation|), the "
+         "number active at every position, and with `feature` that feature's activation at every position.",
+         {"trace": TRACE, "site": S("a site from dictionaries"), "pos": I(), "feature": I()}, "GET",
+         "/api/inspect/features", required=("trace", "site"), requires=True),
+    Tool("attribution_graph", "An attribution graph (circuit tracing through the FFN transcoders, attention and norms "
+         "frozen): the token embeddings, transcoder features and error nodes that drive the prediction of `target` "
+         "(default the top token) at `pos` of a trace, pruned to the most influential nodes and edges, with the "
+         "replacement score (share through features rather than errors) and completeness. Needs ffn.* transcoders.",
+         {"trace": TRACE, "pos": I(), "target": I("a token id (default: the top prediction)"),
+          "max_nodes": I("default 200")}, "POST", "/api/graph", required=("trace", "pos"), requires=True),
 ]
 BY_NAME = {t.name: t for t in TOOLS}
 
