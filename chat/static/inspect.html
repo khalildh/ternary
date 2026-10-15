@@ -186,6 +186,17 @@ svg.graph .node { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
 svg.graph .node.sel { stroke: var(--ink); stroke-width: 2.5; }
 svg.graph text { fill: var(--muted); font: 10px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 svg.graph .grid { stroke: var(--line); stroke-width: 1; }
+/* ngraph: native-neuron graph nodes by pole, the neuron card */
+:root { --npos: #23855a; --nneg: #c23f7a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --npos: #5fd39a; --nneg: #f07aa6; } }
+:root[data-theme="dark"] { --npos: #5fd39a; --nneg: #f07aa6; }
+.ngcard { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.ngcard .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 4px 12px; font-size: 12px; margin: 6px 0; }
+.ngcard .kv b { display: block; font-weight: 600; font-family: var(--mono); font-size: 13px; color: var(--ink); }
+.ngcard .kv span { color: var(--muted); }
+.ngcard .toks { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+.ngcard .tok { font-family: var(--mono); font-size: 12px; border-radius: 5px; padding: 1px 5px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+/* /ngraph */
 /* sinks */
 .sk-grid { display: grid; gap: 2px; width: max-content; font-family: var(--mono); font-size: 10px; }
 .sk-grid .lab { color: var(--muted); display: flex; align-items: center; justify-content: center; }
@@ -236,6 +247,35 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
             color: var(--ink); border-radius: 6px; padding: 1px 6px; cursor: pointer; white-space: pre; }
 .pat-chip:hover { border-color: var(--accent); }
 /* /patching */
+/* neurons */
+.n-split { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 14px; align-items: start; }
+#nsearch { width: 70px; }
+.nrow { grid-template-columns: 70px minmax(110px, 1.3fr) minmax(0, 1fr); }
+.nrow .nb { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nrow .nb .track { background: var(--bg); border-radius: 3px; height: 6px; overflow: hidden; }
+.nrow .nb .fill { height: 100%; }
+.nrow .nb .num { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nlive { grid-template-columns: 70px minmax(0, 1fr) 46px; }
+.nlive .reg { justify-self: end; }
+.n-badge { font-family: var(--mono); font-size: 10px; border-radius: 5px; padding: 0 5px; border: 1px solid var(--line);
+           color: var(--muted); white-space: nowrap; }
+.n-badge.echo { color: var(--feat); border-color: color-mix(in srgb, var(--feat) 60%, var(--line)); }
+.n-badge.det { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.n-reg { height: 8px; margin: 4px 0; }
+.n-poles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-top: 10px; }
+.n-pole { border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.n-pole.p { border-top: 3px solid var(--pos); }
+.n-pole.n { border-top: 3px solid var(--neg); }
+.n-ptitle { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.n-ptitle .pol { font-size: 16px; }
+.n-pole canvas { display: block; width: 100%; height: 72px; }
+.n-pole .stats { grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
+.n-toggle { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
+.ex .n-echo { text-decoration: underline dotted var(--feat); text-underline-offset: 3px; }
+.n-rc { font-family: var(--mono); font-size: 10px; border-radius: 4px; padding: 0 4px; color: var(--accent-ink); }
+@media (max-width: 980px) { .n-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { header .seg[role="tablist"] { flex-wrap: wrap; } header .seg[role="tablist"] button { padding: 5px 10px; } }
+/* /neurons */
 @media (max-width: 980px) {
   .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
   .sticky { position: static; }
@@ -283,6 +323,14 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
 #cl-panel-empty { color: var(--muted); font-size: 13px; }
 #cl-panel-empty li { margin: 3px 0; cursor: pointer; color: var(--accent); }
 /* claude end */
+/* explain: "Audit this unit" in the position panel (chat/explain.py) */
+#auditbox { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+#auditbox .units { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+#auditbox .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#auditbox .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#auditbox input { font: inherit; font-family: var(--mono); font-size: 12px; width: 13em; max-width: 100%; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+/* explain end */
 </style>
 </head>
 <body>
@@ -296,6 +344,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <button type="button" data-tab="act" aria-pressed="false">Activations</button>
     <button type="button" data-tab="feat" aria-pressed="false">Features</button>
     <button type="button" data-tab="pat" aria-pressed="false">Interventions</button><!-- patching -->
+    <button type="button" data-tab="neur" aria-pressed="false">Neurons</button><!-- neurons -->
   </div>
   <!-- claude -->
   <button class="btn ghost" id="claude-open" type="button" hidden title="Ask Claude Code about what you are looking at">Ask Claude</button>
@@ -374,6 +423,12 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
       <div class="card" id="graphbox">
         <div class="row">
           <h2 class="grow" style="margin:0" id="graph-title">Attribution graph</h2>
+          <!-- ngraph -->
+          <select id="gkind" aria-label="Graph nodes" title="What the graph's nodes are: the model's own FFN neurons, or transcoder features">
+            <option value="neurons">Neurons</option><option value="features">Transcoder features</option>
+          </select>
+          <label class="hint" style="margin:0;white-space:nowrap" title="Merge each neuron's nodes across positions into one supernode"><input type="checkbox" id="ggroup"> by unit</label>
+          <!-- /ngraph -->
           <select id="gtarget" aria-label="Target token"></select>
           <button class="btn" id="gtrace" type="button">Trace this prediction</button>
         </div>
@@ -402,6 +457,9 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     </div>
     <div class="col">
       <div class="card" id="posbox"><h2>Position</h2></div>
+      <!-- develop -->
+      <div class="card" id="devbox"><h2>Over training</h2><p class="hint">…</p></div>
+      <!-- /develop -->
       <div class="card" id="fbox">
         <div class="row" style="margin-bottom:6px">
           <h2 class="grow" style="margin:0" id="fbox-title">Active features</h2>
@@ -410,6 +468,16 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
         <div id="fbody"><p class="hint">Inspect a context first.</p></div>
       </div>
       <div class="card dash" id="actdash" hidden></div>
+      <!-- neurons -->
+      <div class="card" id="nbox">
+        <div class="row" style="margin-bottom:6px">
+          <h2 class="grow" style="margin:0" id="nbox-title">Active neurons</h2>
+          <select id="nlsite" aria-label="Neuron site"></select>
+        </div>
+        <div id="nlbody"><p class="hint">Inspect a context first.</p></div>
+      </div>
+      <div class="card dash" id="nactdash" hidden></div>
+      <!-- /neurons -->
       <!-- dla -->
       <div class="card" id="dlabox"><h2>Direct logit attribution</h2></div>
       <!-- /dla -->
@@ -496,9 +564,48 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <div class="row pat-ctl"><button class="btn" id="ps-run" type="button">Decode</button><span id="ps-status" class="hint"></span></div>
     <div id="ps-out" class="pat-out"></div>
   </div>
+  <!-- weak: weak-activation ablation (chat/weak.py) -->
+  <div class="card" id="wk-card">
+    <h2>Weak activations</h2>
+    <p class="hint" style="margin:0">Keep only the strongest FFN activations: zero the weakest p% (of each layer's
+      |activations|, or below p% of each unit's max over the context) and see what the context's next-token loss
+      loses, against the control of removing the strongest activations of the same total mass (Cammarata 2026,
+      "Neural Networks Are Already Clean"). The flips: the positions whose top-1 changes at p, and whether the base
+      prediction was a near-tie there.</p>
+    <textarea id="wk-text" class="pat-ta" rows="2" placeholder="Text (empty: the Activations tab's context)" style="margin-top:8px"></textarea>
+    <div class="row pat-ctl">
+      <label>remove <select id="wk-mode"><option value="layer">the weakest p% of a layer</option><option value="unit">below p% of each unit's max</option></select></label>
+      <label>at <select id="wk-layers"><option value="all">all layers at once</option></select></label>
+      <label>flips at p <select id="wk-p"><option>25</option><option>50</option><option selected>75</option><option>90</option><option>95</option><option>99</option></select></label>
+      <label>near-tie below <input type="number" id="wk-tie" value="1" min="0" step="0.25"> nats</label>
+      <button class="btn" id="wk-run" type="button">Run</button>
+      <span id="wk-status" class="hint"></span>
+    </div>
+    <div id="wk-out" class="pat-out"></div>
+  </div>
+  <!-- /weak -->
   </div>
 </section>
 <!-- /patching -->
+<!-- neurons: the Neurons tab (chat/neurons.py) -->
+<section id="neur" hidden>
+  <div class="tiles" id="ntiles"></div>
+  <div class="n-split">
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <h2 class="grow" style="margin:0">Units</h2>
+        <select id="nsite" aria-label="Neuron site"></select>
+        <select id="nsort" aria-label="Sort by"></select>
+        <input type="text" id="nsearch" placeholder="unit" inputmode="text" aria-label="Unit (12, x3, y5)">
+        <button class="btn ghost" id="ngo" type="button">Open</button>
+      </div>
+      <div id="nlist"><p class="hint">loading…</p></div>
+      <div class="pager" id="npager"></div>
+    </div>
+    <div class="card dash" id="nunit"><h2>Neuron</h2><p class="hint">Click a unit to see its two poles.</p></div>
+  </div>
+</section>
+<!-- /neurons -->
 </main>
 <div id="tip" hidden></div>
 <!-- claude: the Ask Claude panel -->
@@ -2134,6 +2241,944 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
 })();
 // ---- /patching
+// ---- neurons: the model's own units, a + and a − pole each (chat/neurons.py; /api/neurons*, /api/inspect/neurons)
+(() => {
+  const N = { model: null, p: null, sites: null, err: null, unit: {}, live: {}, hl: null, shown: new Map(),
+              hideEcho: store.get("inspect.neur.hideEcho", false), offset: 0, limit: 40 };
+  const REG = { "++": ["--pos", "gate+ up+"], "+-": ["--neg", "gate+ up−"], "-+": ["--logit", "gate− up+"], "--": ["--feat", "gate− up− (echo)"] };
+  const REGS = Object.keys(REG);
+  const HINT = "Build them with `uv run python -m chat.neurons build --model PATH --text FILE --windows 64 --len 128` (docs/neurons.md); the live view on the Activations tab needs no build.";
+  const SORTS = { max: "largest max", rate: "firing rate", echo: "echo (gate− up−)", cliff: "sharpest cliff", id: "id" };
+  const polName = (name, sign) => `${name}${sign < 0 ? "−" : "+"}`;
+  const siteOf = (site) => N.sites && N.sites.sites.find(s => s.site === site);
+
+  // sites, once per model
+  function sitesP() {
+    if (!info) return Promise.resolve(null);
+    if (N.model !== info.id) {
+      Object.assign(N, { model: info.id, sites: null, err: null, unit: {}, live: {}, hl: null, offset: 0 });
+      N.p = api("/api/neurons?model=" + enc(info.id)).then(r => { N.sites = r; fill(); return r; },
+                                                            e => { N.err = e; fill(); return null; });
+    }
+    return N.p;
+  }
+  function fill() {
+    const ss = N.sites ? N.sites.sites : [];
+    for (const id of ["nsite", "nlsite"]) {
+      const s = $(id), want = store.get("inspect." + id, null);
+      s.replaceChildren(...ss.map(x => el("option", { value: x.site,
+        textContent: `${x.site} · ${x.kind === "swiglu" ? "SwiGLU" : "codes"} ${x.units}` + (x.built ? "" : id === "nsite" ? " · not built" : "") })));
+      s.hidden = !ss.length;
+      if (ss.length) s.value = ss.some(x => x.site === want) ? want : (ss.find(x => x.built) || ss[0]).site;
+    }
+    const sw = ss.length && ss[0].kind === "swiglu", keep = $("nsort").value || store.get("inspect.nsort", "max");
+    const ks = Object.keys(SORTS).filter(k => k !== "echo" || sw);
+    $("nsort").replaceChildren(...ks.map(k => el("option", { value: k, textContent: "by " + SORTS[k] })));
+    $("nsort").value = ks.includes(keep) ? keep : "max";
+  }
+  $("nsite").onchange = () => { store.set("inspect.nsite", $("nsite").value); N.offset = 0; showNeurons(); };
+  $("nsort").onchange = () => { store.set("inspect.nsort", $("nsort").value); N.offset = 0; showNeurons(); };
+  $("nlsite").onchange = () => { store.set("inspect.nlsite", $("nlsite").value); N.hl = null; drawToks(); drawNeurons(); };
+  $("ngo").onclick = () => { const v = $("nsearch").value.trim().replace(/^#/, ""); if (v) openUnit($("nunit"), $("nsite").value, v); };
+  $("nsearch").onkeydown = (e) => { if (e.key === "Enter") $("ngo").click(); };
+  const notBuilt = (site) => noDicts(Object.assign(new Error(`No dashboards for ${site} yet`), { status: 404, hint: HINT }));
+
+  // pieces of a unit page
+  function regBar(shares, title) {
+    return el("div", { className: "pbar n-reg", title: title || "" }, ...REGS.map(k => el("span",
+      { style: `width:${(shares[k] || 0) * 100}%;background:var(${REG[k][0]})`, title: `${REG[k][1]}: ${pct(shares[k] || 0)}` })));
+  }
+  const regLegend = (shares) => el("div", { className: "legend" }, ...REGS.map(k => el("span", {}, el("i", { style: `background:var(${REG[k][0]})` }), `${REG[k][1]} ${pct(shares[k] || 0)}`)));
+  const regChip = (k, title) => el("span", { className: "n-rc", style: `background:var(${REG[k][0]})`, textContent: k, title: title || REG[k][1] });
+  function lbars(rows, sign, pc) {
+    const mx = Math.max(1e-9, ...rows.map(([, v]) => Math.abs(v)));
+    if (!rows.length) return el("p", { className: "hint", textContent: "none (the pole never fires)" });
+    return el("div", { className: "bars" }, ...rows.map(([t, v]) => el("div", { className: "lbar" },
+      el("span", { className: "lab", textContent: show(pc(t)), title: JSON.stringify(pc(t)) }),
+      el("span", { className: "track", style: sign < 0 ? "direction:rtl" : "" }, el("span", { style: `display:block;height:100%;width:${Math.abs(v) / mx * 100}%;background:var(${sign < 0 ? "--neg" : "--pos"})` })),
+      el("span", { className: "num", textContent: (v > 0 ? "+" : "") + num(v) }))));
+  }
+  function drawShape(c, pole, sign) {
+    const P = palette(), dpr = devicePixelRatio || 1, W = 320, H = 72, base = H - 14;
+    c.width = W * dpr; c.height = H * dpr;
+    const g = c.getContext("2d"); g.scale(dpr, dpr);
+    const h = pole.hist || [], m = Math.sqrt(Math.max(1, ...h)), bw = W / Math.max(1, h.length);
+    h.forEach((v, i) => {
+      const bh = v ? Math.max(1, Math.sqrt(v) / m * (base - 4)) : 0;
+      g.fillStyle = rgbs(mix(P.bg, sign < 0 ? P.neg : P.pos, 0.35 + 0.65 * (i + 1) / h.length));
+      g.fillRect(i * bw + 0.5, base - bh, bw - 1, bh);
+    });
+    g.fillStyle = P.line; g.fillRect(0, base, W, 1);
+    g.fillStyle = P.ink; g.font = "10px ui-monospace, monospace"; g.textBaseline = "alphabetic";
+    g.textAlign = "left"; g.fillText("0", 0, H - 2);
+    g.textAlign = "right"; g.fillText(`max ${num(pole.max)}`, W, H - 2);
+    const cl = pole.cliff;
+    if (cl && cl.drop > 0) {
+      const x = Math.max(1, Math.min(W - 1, (cl.level + cl.after) / 2 * W));
+      g.strokeStyle = P.accent; g.setLineDash([3, 3]); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x, 2); g.lineTo(x, base); g.stroke(); g.setLineDash([]);
+      g.fillStyle = P.accent; g.textAlign = x > W * 0.6 ? "right" : "left"; g.textBaseline = "top";
+      g.fillText(" cliff ", x, 2);
+    }
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), i = Math.min(h.length - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * h.length)));
+      tip(e, [el("div", { className: "mono", textContent: `${(i / h.length * 100).toFixed(0)}–${((i + 1) / h.length * 100).toFixed(0)}% of the max: ${h[i]} tokens` })]);
+    };
+    c.onmouseleave = () => tip();
+  }
+  function exRow(ex, pc, P, poleMax, sw) {
+    const mx = Math.max(1e-9, poleMax || 0, ...ex.acts.map(Math.abs)), peak = ex.acts[ex.max_pos] ?? 0;
+    const kids = [el("span", { className: "ea", textContent: (peak > 0 ? "+" : "") + num(peak) })];
+    if (sw && ex.reg) kids.push(regChip(REGS[ex.reg[ex.max_pos]], `at the max: ${REG[REGS[ex.reg[ex.max_pos]]][1]}`), " ");
+    ex.ids.forEach((t, j) => {
+      const a = ex.acts[j], echo = sw && ex.reg && ex.reg[j] === 3 && a > 0, hide = echo && N.hideEcho;
+      const v = hide ? 0 : a / mx;
+      const s = el("span", { textContent: show(pc(t)), title: `${JSON.stringify(pc(t))} · ${num(a)}` + (sw && ex.reg ? ` · ${REG[REGS[ex.reg[j]]][1]}` : "") });
+      if (a !== 0 && !hide) s.style.background = rgbs(div(P, v));
+      if (Math.abs(v) > 0.6) s.style.color = css("--accent-ink");
+      if (j === ex.max_pos) s.className = "mx";
+      if (hide) s.classList.add("n-echo");
+      kids.push(s);
+    });
+    return el("div", { className: "ex" }, ...kids);
+  }
+  function poleCard(d, p, pc, P) {
+    const sign = p === "pos" ? 1 : -1, q = d[p], sw = d.kind === "swiglu", cl = q.cliff;
+    const shapeB = el("span", { className: "n-badge" + (q.shape === "detector" ? " det" : ""), textContent: q.shape,
+      title: q.shape === "detector" ? "a sharp cliff in the sorted activations within the top 5% of tokens: it fires on a few tokens" : q.shape === "dial" ? "a graded curve: it turns up and down over many tokens" : "never fires" });
+    const tiles = [["max", num(q.max)], ["per 1k", num(q.rate)], [">50%", pct(q.frac["50"])], [">10%", pct(q.frac["10"])], [">1%", pct(q.frac["1"])]];
+    const c = el("canvas", { "aria-label": "activation histogram" });
+    drawShape(c, q, sign);
+    const noEcho = sign > 0 && sw && N.hideEcho && q.examples_noecho;
+    const exs = noEcho ? q.examples_noecho : q.examples || [];
+    const kids = [
+      el("div", { className: "n-ptitle" }, el("span", { className: "pol " + (sign > 0 ? "p" : "n"), textContent: polName(d.name, sign) }),
+        el("span", { className: "hint grow", style: "margin:0", textContent: sign > 0 ? "largest positive activations" : "most negative activations" }), shapeB),
+      el("div", { className: "stats" }, ...tiles.map(([k, v]) => el("div", { className: "tile", title: k === "per 1k" ? "tokens above 10% of the pole's max, per 1,000 tokens" : k.startsWith(">") ? `the share of all tokens above ${k.slice(1)} of the max` : "the pole's largest |activation|" },
+        el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k })))),
+      c,
+      el("p", { className: "hint", style: "margin:0 0 6px", textContent: `Its ${fmtN(q.count)} ${sign > 0 ? "positive" : "negative"} activations as a share of the max (bar height √count).` +
+        (cl ? ` The sorted strengths fall most after the top ${fmtN(cl.rank)} tokens (${pct(cl.at)}): ${pct(cl.level)} → ${pct(cl.after)} of the max.` : "") }),
+    ];
+    if (sw && q.regimes) kids.push(el("h2", { style: "margin-top:6px", textContent: `Regimes of the top ${d.top_k}` }), regBar(q.regimes),
+      el("p", { className: "hint", style: "margin:0", textContent: REGS.filter(k => q.regimes[k] > 0).map(k => `${k} ${pct(q.regimes[k])}`).join(" · ") }));
+    kids.push(el("div", { className: "logits2", style: "margin-top:8px" },
+      el("div", {}, el("h2", { textContent: "Promotes" }), lbars((q.top_logits || []).slice(0, 8), 1, pc)),
+      el("div", {}, el("h2", { textContent: "Suppresses" }), lbars((q.bottom_logits || []).slice(0, 8), -1, pc))));
+    kids.push(el("h2", { style: "margin-top:10px", textContent: noEcho ? "Top contexts, echo left out" : "Top contexts" }),
+      exs.length ? el("div", {}, ...exs.map(ex => exRow(ex, pc, P, q.max, sw))) : el("p", { className: "hint", textContent: "No examples." }));
+    return el("div", { className: "n-pole " + (sign > 0 ? "p" : "n") }, ...kids);
+  }
+  function renderUnit(box, d, opts) {
+    N.shown.set(box, [d, opts]);
+    const pc = (t) => d.pieces[String(t)] ?? `#${t}`, P = palette(), sw = d.kind === "swiglu";
+    const head = el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Neuron ${d.site} ${d.name}` }));
+    if (d.echo_flag) head.append(el("span", { className: "n-badge echo", textContent: "echo neuron", title: `${pct(d.echo)} of its top + list is gate− up−` }));
+    if (opts.closable) head.append(el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; N.shown.delete(box); } }));
+    const what = sw ? `Hidden unit ${d.id} of layer ${d.layer}'s MLP, h = SiLU(gate) · up, over ${fmtN(d.tokens)} tokens. The two poles are separate dashboards: what makes h most positive and most negative.`
+      : `Unit ${d.name} of layer ${d.layer}'s ${d.name[0]} code (the value the cube multiplies, c8 · ac / 2^32: the l2-normalized code, signed), over ${fmtN(d.tokens)} tokens; its logits are what it writes through the cube per unit of activation, averaged over the pole's tokens.`;
+    const kids = [head, el("p", { className: "hint", style: "margin:2px 0 6px", textContent: what })];
+    if (opts.fromAct) kids.push(el("p", { className: "hint", style: "margin:0 0 6px" }, "Its activation over the inspected tokens is shaded above. ",
+      el("button", { className: "linkbtn", type: "button", textContent: "Open in the Neurons tab", onclick: () => { $("nsite").value = d.site; store.set("inspect.nsite", d.site); setTab("neur"); openUnit($("nunit"), d.site, String(d.id)); } })));
+    if (sw) {
+      const tg = el("input", { type: "checkbox", checked: N.hideEcho, onchange: (e) => { N.hideEcho = e.target.checked; store.set("inspect.neur.hideEcho", N.hideEcho); rerender(); if (trace) drawToks(); } });
+      kids.push(el("h2", { style: "margin-top:4px", textContent: "Sign regimes over all tokens" }), regBar(d.regimes || {}), regLegend(d.regimes || {}),
+        el("label", { className: "n-toggle", style: "margin-top:6px" }, tg, "hide the gate− up− echo (its + activations look like the − pole's)"));
+    }
+    kids.push(el("div", { className: "n-poles" }, poleCard(d, "pos", pc, P), poleCard(d, "neg", pc, P)),
+      el("p", { className: "hint", textContent: "Tokens shaded by the unit's activation (blue +, red −, relative to the pole's max; outlined: the max)" + (sw ? "; the chip is the sign regime at the max. Logits: the down projection's column through the final norm and the tied head (the direct path)." : ".") }));
+    box.replaceChildren(...kids);
+  }
+  function rerender() { for (const [box, [d, opts]] of N.shown) if (box.isConnected && !box.hidden) renderUnit(box, d, opts); }
+  async function openUnit(box, site, unit, opts = {}) {
+    const k = `${site}|${unit}`;
+    box.hidden = false;
+    box.replaceChildren(el("h2", { textContent: `Neuron ${site} ${/^\d+$/.test(unit) && siteOf(site)?.kind === "swiglu" ? "#" + unit : unit}` }), el("p", { className: "hint", textContent: "loading…" }));
+    await sitesP();
+    let d;
+    try { d = N.unit[k] || (N.unit[k] = await api(`/api/neurons/unit?model=${enc(info.id)}&site=${enc(site)}&unit=${enc(unit)}`)); }
+    catch (e) { box.replaceChildren(el("h2", { textContent: `Neuron ${site} ${unit}` }), e.status === 404 ? notBuilt(site) : el("p", { className: "err", textContent: e.message })); return; }
+    renderUnit(box, d, opts);
+    $("nlist").querySelectorAll(".frow.sel").forEach(b => b.classList.remove("sel"));
+    $("nlist").querySelector(`[data-unit="${d.id}"]`)?.classList.add("sel");
+  }
+
+  // the Neurons tab: a site's units, sortable
+  function poleMini(q, sign, mx) {
+    return el("span", { className: "nb" },
+      el("span", { className: "track" }, el("span", { className: "fill", style: `display:block;width:${Math.min(100, q.max / mx * 100)}%;background:var(${sign < 0 ? "--neg" : "--pos"})` })),
+      el("span", { className: "num", title: q.shape, textContent: `${sign < 0 ? "−" : "+"}${num(q.max)} · ${num(q.rate)}/k` + (q.shape === "detector" ? " · det" : "") }));
+  }
+  async function showNeurons() {
+    if (!info) return;
+    await sitesP();
+    const list = $("nlist"), pager = $("npager");
+    for (const id of ["nsort", "nsearch", "ngo"]) $(id).hidden = !N.sites;
+    if (!N.sites) { $("ntiles").replaceChildren(); list.replaceChildren(noDicts(N.err)); pager.replaceChildren(); return; }
+    const site = $("nsite").value, s = siteOf(site);
+    if (!s) return;
+    const sm = s.summary || {};
+    const tiles = [["site", s.site], ["units", s.kind === "swiglu" ? `${s.units} SwiGLU` : `${s.units} codes`], ["tokens", s.tokens != null ? fmtN(s.tokens) : "–"],
+      ["median rate", sm.median_rate != null ? num(sm.median_rate) + "/k" : "–"], ["detectors + / −", sm.detectors_pos != null ? `${pct(sm.detectors_pos)}/${pct(sm.detectors_neg)}` : "–"]];
+    if (s.kind === "swiglu") tiles.push(["echo neurons", sm.n_echo != null ? `${sm.n_echo} (${pct(sm.echo_frac)})` : "–"]);
+    $("ntiles").replaceChildren(...tiles.map(([k, v]) => el("div", { className: "tile" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
+    if (!s.built) { list.replaceChildren(notBuilt(site)); pager.replaceChildren(); return; }
+    let r;
+    try { r = await api(`/api/neurons/units?model=${enc(info.id)}&site=${enc(site)}&offset=${N.offset}&limit=${N.limit}&sort=${$("nsort").value}`); }
+    catch (e) { list.replaceChildren(noDicts(e)); return; }
+    if (site !== $("nsite").value) return;
+    const pc = (id) => r.pieces[String(id)] ?? `#${id}`;
+    const mx = Math.max(1e-9, ...r.units.flatMap(u => [u.pos.max, u.neg.max]));
+    list.replaceChildren(el("div", { className: "flist" }, ...r.units.map(u => {
+      const b = el("button", { type: "button", className: "frow nrow" },
+        el("span", { className: "fid" }, u.name, u.echo_flag ? el("span", { className: "n-badge echo", style: "margin-left:4px", textContent: "echo", title: `${pct(u.echo)} of the top + list is gate− up−` }) : null),
+        el("span", { className: "nb" }, poleMini(u.pos, 1, mx), poleMini(u.neg, -1, mx)),
+        logitToks(u.pos.top_logits || [], pc, 4));
+      b.dataset.unit = u.id;
+      b.title = `${u.name}: + max ${num(u.pos.max)}, − max ${num(u.neg.max)}` + (u.echo != null ? ` · echo ${pct(u.echo)}` : "") + " · the tokens: what its + pole promotes";
+      b.onclick = () => openUnit($("nunit"), site, String(u.id));
+      return b;
+    })));
+    const end = Math.min(r.total, r.offset + r.units.length);
+    pager.replaceChildren(
+      el("button", { className: "btn ghost", type: "button", textContent: "‹ previous", disabled: r.offset === 0, onclick: () => { N.offset = Math.max(0, r.offset - N.limit); showNeurons(); } }),
+      el("span", { textContent: r.total ? `${r.offset + 1}–${end} of ${fmtN(r.total)}` : "no units" }),
+      el("button", { className: "btn ghost", type: "button", textContent: "next ›", disabled: end >= r.total, onclick: () => { N.offset = r.offset + N.limit; showNeurons(); } }),
+      el("span", { className: "hint", style: "margin:0", textContent: "bars: each pole's max; then its firing rate per 1,000 tokens and shape" }));
+  }
+
+  // the Activations tab: the strongest unit poles at the selected position, live from the trace
+  function live(site, pos, unit) {
+    const k = `${trace.trace}|${site}|${pos}|${unit ?? ""}`;
+    if (!N.live[k]) N.live[k] = api(`/api/inspect/neurons?trace=${trace.trace}&site=${enc(site)}&pos=${pos}` + (unit != null ? `&unit=${enc(unit)}` : ""))
+      .catch(e => { delete N.live[k]; throw e; });
+    return N.live[k];
+  }
+  async function drawNeurons() {
+    const box = $("nlbody");
+    if (!trace) return;
+    const want = trace, pos = sel.pos;
+    await sitesP();
+    if (want !== trace || pos !== sel.pos) return;
+    $("nbox-title").textContent = `Active neurons · position ${pos}`;
+    if (!N.sites) { box.replaceChildren(noDicts(N.err)); return; }
+    const site = $("nlsite").value;
+    let r;
+    try { r = await live(site, pos); } catch (e) { if (want === trace) box.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+    if (want !== trace || pos !== sel.pos || site !== $("nlsite").value) return;
+    const sw = r.kind === "swiglu", mx = Math.max(1e-9, ...r.units.map(u => Math.abs(u.act)));
+    const rows = r.units.map(u => {
+      const v = u.act, w = (u.of_max != null ? Math.min(1, u.of_max) : Math.abs(v) / mx) * 100;
+      const b = el("button", { type: "button", className: "frow nlive" + (N.hl && N.hl.site === site && N.hl.unit === u.unit ? " sel" : "") },
+        el("span", { className: "fid" }, u.name, " ", polSpan(v < 0 ? -1 : 1)),
+        el("span", { className: "fbar" },
+          el("span", { className: "track" }, el("span", { className: "fill" + (v < 0 ? " neg" : ""), style: `display:block;width:${w}%` })),
+          el("span", { className: "num", textContent: `${v > 0 ? "+" : ""}${num(v)}` + (u.of_max != null ? ` (${pct(Math.min(1, u.of_max))} of its max)` : "") + (u.echo_neuron ? " · echo" : "") })),
+        sw ? el("span", { className: "reg" }, regChip(u.regime, `${REG[u.regime][1]}: gate ${num(u.gate)}, up ${num(u.up)}`)) : el("span"));
+      b.title = sw ? `${polName(u.name, v)}: h ${num(v)} = SiLU(${num(u.gate)}) · ${num(u.up)} (${REG[u.regime][1]})` : `${polName(u.name, v)}: ${num(v)}`;
+      b.onclick = () => selectNeuron(site, u.unit);
+      return b;
+    });
+    const kids = [el("p", { className: "hint", style: "margin:0 0 6px", textContent: `${r.active[pos]} of ${r.width} units above 10% of this position's largest. The strongest at ${JSON.stringify(piece(trace.tokens[pos]))}, signed (blue: the + pole, red: the − pole)` +
+      (r.built ? "; the bar is the share of the pole's max over the build." : "; the bar is relative to the strongest here (build dashboards for the poles' maxima).") +
+      " Click one for its page and its activation over the text." })];
+    if (sw && r.regimes_here) kids.push(el("div", { className: "vlab" }, el("span", { textContent: "sign regimes of all units here" })), regBar(r.regimes_here), regLegend(r.regimes_here));
+    kids.push(rows.length ? el("div", { className: "flist", style: "margin-top:6px" }, ...rows) : el("p", { className: "hint", textContent: "No unit is active here." }));
+    box.replaceChildren(...kids);
+  }
+  async function selectNeuron(site, unit) {
+    const want = trace;
+    try {
+      const r = await live(site, sel.pos, String(unit));
+      if (want !== trace) return;
+      featHL = null;
+      N.hl = { trace: trace.trace, site, unit, name: r.unit.name, acts: r.unit.acts, reg: r.unit.reg, max: Math.max(1e-9, ...r.unit.acts.map(Math.abs)) };
+      drawToks(); drawFeatures();
+    } catch (e) { N.hl = null; }
+    const box = $("nactdash"), s = siteOf(site);
+    if (s && s.built) await openUnit(box, site, String(unit), { closable: true, fromAct: true });
+    else {
+      box.hidden = false;
+      box.replaceChildren(el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Neuron ${site} ${N.hl ? N.hl.name : unit}` }),
+        el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; } })),
+        el("p", { className: "hint", textContent: "Its activation over the inspected tokens is shaded above." }), notBuilt(site));
+    }
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // wrapped shared functions
+  const _drawToks = drawToks;
+  drawToks = function (...a) {
+    const out = _drawToks(...a);
+    const h = N.hl;
+    if (!h || featHL || !trace) return out;
+    if (h.trace !== trace.trace) { N.hl = null; return out; }
+    const P = palette(), spans = $("toks").children;
+    h.acts.forEach((v, t) => {
+      const s = spans[t];
+      if (!s) return;
+      const hide = N.hideEcho && h.reg && h.reg[t] === 3 && v > 0, x = hide ? 0 : v / h.max;
+      s.style.background = rgbs(div(P, x));
+      s.style.color = Math.abs(x) > 0.6 ? css("--accent-ink") : "";
+      s.title = `position ${t} · id ${trace.tokens[t]} · neuron ${h.site} ${h.name}: ${num(v)}` + (h.reg ? ` (${REG[REGS[h.reg[t]]][1]})` : "");
+    });
+    const mode = $("tokmode");
+    mode.hidden = false;
+    mode.replaceChildren(el("span", { className: "sw signed" }),
+      el("span", { textContent: `shaded by neuron ${h.site} ${h.name}'s activation (−${num(h.max)} red to +${num(h.max)} blue${N.hideEcho && h.reg ? "; gate− up− echo left unshaded" : ""})` }),
+      el("button", { className: "linkbtn", type: "button", textContent: "back to surprisal", onclick: () => { N.hl = null; drawToks(); drawNeurons(); } }));
+    return out;
+  };
+  const _drawFeatures = drawFeatures;
+  drawFeatures = function (...a) { const out = _drawFeatures(...a); drawNeurons(); return out; };
+  const _selectFeature = selectFeature;
+  selectFeature = function (...a) { N.hl = null; return _selectFeature(...a); };
+  const _resetAct = resetAct;
+  resetAct = function (...a) { const out = _resetAct(...a); N.hl = null; $("nactdash").hidden = true; return out; };
+  const _setTab = setTab;
+  setTab = function (t) { _setTab(t); $("neur").hidden = t !== "neur"; if (t === "neur") showNeurons(); };
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => rerender());
+  const _modelChange = $("model-select").onchange;
+  $("model-select").onchange = async (e) => { await _modelChange(e); if (tab === "neur") showNeurons(); };
+  window.ternNeurons = { openUnit, showNeurons, drawNeurons, selectNeuron };
+  // the neuron graph's nodes (chat/neuron_graph.py) open here: the unit's page in the Neurons tab when the site is built
+  window.openNeuronDashboard = async (layer, unit, ctx) => {
+    const code = trace && trace.ffn_name && /code/.test(trace.ffn_name);
+    await sitesP();
+    const site = `${code ? "codes" : "mlp"}.${layer}`, s = siteOf(site);
+    if (!s || !s.built) return false;                      // not built: the graph shows its own card
+    $("nsite").value = site; store.set("inspect.nsite", site); setTab("neur");
+    await openUnit($("nunit"), site, String(unit));
+    return true;
+  };
+})();
+// ---- /neurons
+// ---- explain: "Audit this unit" for the FFN units of the selected position (chat/explain.py; only with --claude):
+// the strongest units of the selected layer as chips (or a click on the FFN rows above, or a typed spec); the button
+// opens the Ask Claude panel with "Audit <unit><pole> using the explanation protocol"
+const EX = { unit: null };
+function exUnitName(layer, j, width) {
+  if (/codes/.test(trace.ffn_name || "")) { const F = width / 2; return `codes.${layer}.${j < F ? "x" + j : "y" + (j - F)}`; }
+  return `mlp.${layer}.${j}`;
+}
+function exAudit(spec) {
+  clOpen();
+  $("cl-q").value = `Audit ${spec} using the explanation protocol: explain_scan its top contexts; write one specific hypothesis; BEFORE scoring, write 5 positives, 5 near misses, 3 distant controls and a blind-maximum text from the hypothesis alone; explain_test them; check the other pole and any gate− up− echo; if it has several facets, explain_bundles and test each bundle; revise until it wins or clearly loses; store the result with explain_notes.`;
+  $("cl-q").focus();
+}
+async function drawAudit() {
+  if (!CL.on || !trace) return;
+  const t = sel.pos, want = trace;
+  let d;
+  try { d = await getPos(t); } catch { return; }
+  if (want !== trace || t !== sel.pos) return;
+  const box = $("posbox");
+  box.querySelector("#auditbox")?.remove();
+  const L = d.ffn_scale.length, w = d.ffn_width, layer = Math.min(Math.max(0, sel.layer), L - 1);
+  const q = int8(d.ffn), vals = Array.from({ length: w }, (_, j) => q[layer * w + j] / 127 * d.ffn_scale[layer]);
+  const top = vals.map((v, j) => [j, v]).filter(([, v]) => v !== 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 6);
+  if (!EX.unit || EX.unit.layer !== layer) EX.unit = top.length ? { layer, spec: exUnitName(layer, top[0][0], w) + (top[0][1] < 0 ? "-" : "+") } : null;
+  const input = el("input", { id: "audit-unit", value: EX.unit ? EX.unit.spec : "", placeholder: exUnitName(layer, 0, w) + "+",
+    "aria-label": "unit to audit", oninput: () => { EX.unit = { layer, spec: input.value.trim() }; sync(); } });
+  const chips = top.map(([j, v]) => el("button", { className: "chip", type: "button", "data-unit": exUnitName(layer, j, w) + (v < 0 ? "-" : "+"),
+    title: `activation ${num(v)} at position ${t}`, textContent: `${exUnitName(layer, j, w)}${v < 0 ? "−" : "+"} ${num(v)}`,
+    onclick: (e) => { EX.unit = { layer, spec: e.currentTarget.dataset.unit }; input.value = EX.unit.spec; sync(); } }));
+  const btn = el("button", { className: "btn", id: "audit-btn", type: "button", textContent: "Audit this unit",
+    title: "Ask Claude to test an explanation of this unit (docs/explanations.md)", onclick: () => { if (input.value.trim()) exAudit(input.value.trim()); } });
+  function sync() { for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.unit === input.value.trim())); btn.disabled = !input.value.trim(); }
+  box.append(el("div", { id: "auditbox" },
+    el("h2", { textContent: `Audit a unit (layer ${layer})` }),
+    el("p", { className: "hint", style: "margin:0", textContent: "The strongest FFN units here (pole by sign); click one, a unit in the FFN rows above, or type a spec." }),
+    el("div", { className: "units" }, ...chips),
+    el("div", { className: "row" }, input, btn)));
+  const canv = box.querySelectorAll("canvas.px"), ffnCanvas = canv[canv.length - 1];
+  if (ffnCanvas && !ffnCanvas.dataset.audit) {
+    ffnCanvas.dataset.audit = "1";
+    ffnCanvas.style.cursor = "pointer";
+    ffnCanvas.addEventListener("click", (e) => {
+      const b = ffnCanvas.getBoundingClientRect(), r = Math.floor((e.clientY - b.top) / b.height * L), j = Math.floor((e.clientX - b.left) / b.width * w);
+      if (r < 0 || r >= L || j < 0 || j >= w) return;
+      const v = q[r * w + j];
+      EX.unit = { layer: r, spec: exUnitName(r, j, w) + (v < 0 ? "-" : "+") };
+      if (r !== sel.layer) select({ layer: r }); else drawAudit();
+    });
+  }
+  sync();
+}
+{
+  const _exDrawPos = drawPos;
+  drawPos = function (...args) { const r = _exDrawPos(...args); Promise.resolve(r).then(drawAudit, () => {}); return r; };   // eslint-disable-line no-func-assign
+}
+// ---- explain end
+
+// ---- ngraph: native-neuron attribution graphs (chat/neuron_graph.py): a source toggle (Neurons / Transcoder
+// features) around the attribution graph panel; neuron nodes coloured by pole; a click shows the neuron. Wraps
+// drawGraphBox, runGraph and renderGraph.
+(() => {
+  const kindSel = $("gkind"), groupBox = $("ggroup"), featNote = $("graph-note").textContent;
+  const NEURON_NOTE = "How the prediction at the selected position comes about through the model's own FFN neurons " +
+    "(no dictionary): each neuron's SiLU(gate) frozen for the prompt, so its activation is linear in its up projection; " +
+    "the token embeddings and the quantization gaps (error nodes) are the rest.";
+  groupBox.checked = !!store.get("inspect.ggroup", false);
+  const kind = () => kindSel.value;
+  const _draw = drawGraphBox, _run = runGraph, _render = renderGraph;
+  kindSel.onchange = () => { store.set("inspect.gkind", kind()); drawGraphBox(); };
+  groupBox.onchange = () => { store.set("inspect.ggroup", groupBox.checked); if (graph && graph.source === "neurons") runGraph(); };
+  const mine = (g) => g && (g.source === "neurons") === (kind() === "neurons");
+  drawGraphBox = function () {
+    if (!trace) return;
+    const hasTc = transcoders().length > 0;
+    kindSel.querySelector('option[value="features"]').disabled = !hasTc;
+    // the server's default: features when the model has transcoders, else neurons (a remembered choice wins)
+    const pref = store.get("inspect.gkind", null);
+    kindSel.value = !hasTc ? "neurons" : pref || (kindSel.dataset.set ? kindSel.value : "features");
+    kindSel.dataset.set = "1";
+    groupBox.parentElement.hidden = kind() !== "neurons";
+    $("graph-note").textContent = kind() === "neurons" ? NEURON_NOTE : featNote;
+    if (graph && !mine(graph)) {                      // the last graph of this kind on this trace, if any
+      const g = last[kind()];
+      graph = g && g.trace === trace.trace ? g : null;
+    }
+    if (kind() === "features") return _draw();          // the transcoder graph, as before
+    const ps = trace.positions[sel.pos], tsel = $("gtarget"), keep = tsel.value;
+    tsel.replaceChildren(el("option", { value: "", textContent: "top prediction" }),
+      ...ps.top.map(([id, p]) => el("option", { value: String(id), textContent: `${JSON.stringify(piece(id))} ${pct(p)}` })));
+    if ([...tsel.options].some(o => o.value === keep)) tsel.value = keep;
+    $("graph-title").textContent = `Attribution graph · position ${sel.pos}`;
+    $("gtrace").disabled = false; tsel.disabled = false;
+    if (mine(graph) && graph.trace === trace.trace && graph.pos === sel.pos) renderGraph(graph);
+    else $("graph").replaceChildren(el("p", { className: "hint", textContent: mine(graph) ? `The last graph was of position ${graph.pos}: trace this one, or select ${graph.pos} again.` : "" }));
+  };
+  runGraph = async function () {
+    if (kind() === "features") return _run();
+    const pos = sel.pos, want = trace, tgt = $("gtarget").value;
+    $("gtrace").disabled = true;
+    $("graph").replaceChildren(el("p", { className: "hint", textContent: "tracing the neurons…" }));
+    try {
+      const g = await api("/api/graph", { trace: trace.trace, pos, target: tgt === "" ? null : Number(tgt), kind: "neurons",
+                                          group: groupBox.checked ? "unit" : "none" });
+      if (want !== trace) return;
+      graph = g;
+      if (pos === sel.pos && kind() === "neurons") renderGraph(g);
+    } catch (e) { $("graph").replaceChildren(noDicts(e)); }
+    finally { $("gtrace").disabled = false; }
+  };
+  const POLE = { "+": "neuron +", "-": "neuron −" };
+  const last = {};                                   // the last graph of each kind (switching back shows it again)
+  renderGraph = function (g) {
+    last[g.source === "neurons" ? "neurons" : "features"] = g;
+    if (g.source !== "neurons") return _render(g);
+    // the shared renderer, with the neurons typed by pole (colour, legend) for the time of the call
+    const saved = { ...NODE_COLOR };
+    for (const k of Object.keys(NODE_COLOR)) delete NODE_COLOR[k];
+    Object.assign(NODE_COLOR, { embedding: "--emb", [POLE["+"]]: "--npos", [POLE["-"]]: "--nneg", error: "--errn", logit: "--logit" });
+    try { _render({ ...g, nodes: g.nodes.map(n => n.type === "neuron" ? { ...n, type: POLE[n.pole] } : n) }); }
+    finally { for (const k of Object.keys(NODE_COLOR)) delete NODE_COLOR[k]; Object.assign(NODE_COLOR, saved); }
+    const box = $("graph"), circles = box.querySelectorAll("svg.graph circle.node");
+    g.nodes.forEach((n, i) => {
+      if (n.type !== "neuron" || !circles[i]) return;
+      circles[i].onclick = () => showNeuron(g, n);
+      circles[i].setAttribute("aria-label", n.label);
+    });
+    const hints = box.querySelectorAll(":scope > p.hint");
+    const note = hints[hints.length - 1];
+    if (note) note.textContent = "Positions across, layers up: the embeddings at the bottom, the predicted logit at the top. " +
+      "Neurons: green with a positive activation, pink with a negative one (the negative pole drives logits too). A circle's size " +
+      "is its influence on the prediction; a line's width its attribution, blue exciting, red inhibiting. Replacement: the share " +
+      "of the influence through embeddings rather than the quantization gaps (errors); there is no reconstruction error. " +
+      (g.unit_kind === "code" ? "Hybrid: the nodes are code units, each with half its pairs of the cube (exact); their in-edges are a straight-through proxy. " : "") +
+      "Click a neuron for its card.";
+    box.append(el("div", { id: "ngcard" }));
+  };
+  const name = (g, n) => g.units?.[`${n.layer}.${n.unit}`]?.name ?? `n${n.unit}`;
+  async function showNeuron(g, n) {
+    const card = $("ngcard");
+    if (!card) return;
+    // the unit's page in the Neurons tab (chat/neurons.py) when its site is built, else the card below
+    if (typeof window.openNeuronDashboard === "function" &&
+        await window.openNeuronDashboard(n.layer, g.unit_kind === "code" ? name(g, n) : n.unit, { trace: g.trace, pos: n.pos })) return;
+    card.replaceChildren(inlineCard(g, n));
+    card.scrollIntoView({ block: "nearest" });
+  }
+  const pcs = (g, id) => g.pieces?.[String(id)] ?? piece(id) ?? `#${id}`;
+  function tokChip(text, v, mx, title) {
+    const s = el("span", { className: "tok", textContent: show(text) || "∅", title });
+    s.style.background = rgbs(div(palette(), mx > 0 ? v / mx : 0));
+    return s;
+  }
+  function inlineCard(g, n) {
+    const u = g.units?.[`${n.layer}.${n.unit}`] || {}, acts = u.acts || [], code = g.unit_kind === "code";
+    const mx = Math.max(1e-12, ...acts.map(Math.abs));
+    const order = acts.map((a, t) => [a, t]).filter(([a]) => a !== 0).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 12);
+    const kv = [["activation", num(n.activation)], [code ? "frozen gate" : "SiLU(gate)", num(n.gate)], [code ? "projection" : "up", num(n.up)],
+                ["frozen gate", num(n.frozen_gate)], ["influence", num(n.influence)]].filter((x, i) => !(code && i === 3));
+    const logits = (arr) => el("div", { className: "toks" }, ...(arr || []).map(([id, v]) => tokChip(pcs(g, id), v, Math.max(1e-12, ...(arr || []).map(x => Math.abs(x[1]))), `#${id} · ${num(v)}`)));
+    return el("div", { className: "ngcard" },
+      el("div", { style: "font-weight:600" }, `${n.label} `, el("span", { className: "hint", textContent: code ? `code unit ${name(g, n)} of layer ${n.layer}` : `MLP neuron ${n.unit} of layer ${n.layer}` })),
+      el("div", { className: "kv" }, ...kv.map(([k, v]) => el("div", {}, el("b", { textContent: v }), el("span", { textContent: k })))),
+      el("h2", { style: "margin-top:8px", textContent: "Most active at this prompt" }),
+      el("div", { className: "toks" }, ...order.map(([a, t]) => tokChip(pcs(g, g.tokens[t]), a, mx, `position ${t} · ${num(a)}`))),
+      el("h2", { textContent: "Its output promotes" }), logits(u.promotes),
+      el("h2", { textContent: "and suppresses" }), logits(u.suppresses),
+      el("p", { className: "hint", textContent: "Tokens shaded by the activation (green +, pink − poles in the graph; here blue +, red −). Promotes / suppresses: its write direction read through the final norm and the head, at the graph's position (direct path only)." }));
+  }
+  if (trace) drawGraphBox();
+})();
+// ---- /ngraph
+// ---- develop: a unit over training (chat/develop.py, GET /api/develop, /api/develop/find); the card #devbox
+(() => {
+  document.head.append(el("style", { textContent: `
+.dev-ctl { margin: 6px 0; gap: 6px 10px; }
+.dev-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+.dev-ctl input[type=text] { width: 64px; }
+.dev-svg { display: block; width: 100%; overflow: visible; }
+.dev-svg text { font: 10px ui-monospace, monospace; fill: var(--muted); }
+.dev-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; margin: 4px 0 6px; align-items: center; }
+.dev-legend span { display: inline-flex; gap: 4px; align-items: center; font-family: var(--mono); }
+.dev-sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; border: 1px solid var(--line); }
+.dev-steps { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.dev-step { flex: 0 0 210px; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font-size: 11px; min-width: 0; }
+.dev-step h3 { margin: 0 0 4px; font-size: 11px; font-weight: 600; font-family: var(--mono); }
+.dev-ex { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; padding-left: 6px;
+  border-left: 3px solid var(--line); color: var(--muted); }
+.dev-ex b { color: var(--ink); background: var(--gen); border-radius: 3px; font-weight: 600; }
+.dev-find { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.dev-find td, .dev-find th { padding: 2px 4px; text-align: left; border-bottom: 1px solid var(--line); }
+.dev-find th { color: var(--muted); font-weight: 500; }
+.dev-find tr.go { cursor: pointer; }
+.dev-find tr.go:hover td { background: var(--user); }
+.dev-num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+` }));
+  const box = () => $("devbox");
+  const S = { model: null, inf: null, data: null, pole: "pos", layer: null, edited: false };
+  const shown = (s) => JSON.stringify(s).slice(1, -1);
+  const pcs = (d, id) => (d.pieces && d.pieces[String(id)]) ?? (trace && trace.pieces[String(id)]) ?? `#${id}`;
+  // facets: grey bands (the essay's figure), alternating light and dark steps of the muted ink; "other": the line colour
+  const facetColor = (f, i) => !f || f.id < 0 ? "var(--line)" : `color-mix(in srgb, var(--muted) ${[80, 35, 60, 20, 95, 48, 28, 70][i % 8]}%, var(--panel))`;
+  const facetLabel = (d, f) => f.id < 0 ? "other" : f.tokens.slice(0, 2).map(([t]) => shown(pcs(d, t))).join(" / ") +
+    (f.prev.length ? `  ← ${shown(pcs(d, f.prev[0][0]))}` : "");
+  const q = (o) => Object.entries(o).filter(([, v]) => v != null && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+
+  async function devInfo() {
+    if (S.model === info.id && S.inf) return S.inf;
+    S.model = info.id; S.inf = null; S.data = null; S.layer = null;
+    S.inf = await api("/api/develop?" + q({ model: S.model }));
+    return S.inf;
+  }
+  function hintCard(text, more) {
+    box().replaceChildren(el("h2", { textContent: "Over training" }), el("p", { className: "hint", textContent: text }), ...(more || []));
+  }
+  async function defaultUnit(layer) {      // the unit of largest |activation| at the selected position
+    try {
+      const d = await getPos(sel.pos), w = d.ffn_width, row = int8(d.ffn).subarray(layer * w, (layer + 1) * w);
+      let best = 0;
+      for (let j = 1; j < w; j++) if (Math.abs(row[j]) > Math.abs(row[best])) best = j;
+      return best;
+    } catch { return 0; }
+  }
+
+  async function draw() {
+    if (!box() || !trace || !info) return;
+    let inf;
+    try { inf = await devInfo(); } catch (e) { hintCard(e.message); return; }
+    if (!inf.available) {
+      hintCard(`This model is ${inf.checkpoints.length === 1 ? "a single checkpoint" : "no run"}: following a unit over training needs a run with several.`,
+        [el("p", { className: "hint", textContent: inf.hint })]);
+      return;
+    }
+    if (S.layer === sel.layer && box().querySelector(".dev-ctl")) return;     // the shown unit stays while the position moves
+    S.layer = sel.layer;
+    const L = inf.n_layers, n = inf.checkpoints.length, need = inf.need_windows;
+    const layerSel = el("select", { id: "dev-layer", "aria-label": "Layer" }, ...Array.from({ length: L }, (_, l) => el("option", { value: l, textContent: "L" + l })));
+    layerSel.value = String(sel.layer);
+    const unitIn = el("input", { type: "text", id: "dev-unit", "aria-label": "Unit", placeholder: inf.kind === "hybrid" ? "x3, y5, 17" : "17" });
+    unitIn.value = String(await defaultUnit(sel.layer));
+    unitIn.oninput = () => { S.edited = true; };
+    const go = el("button", { className: "btn", type: "button", id: "dev-go", textContent: "Show" });
+    const fnd = el("button", { className: "btn ghost", type: "button", id: "dev-find", textContent: "Find broadening" });
+    const status = el("span", { className: "hint", id: "dev-status" });
+    const out = el("div", { id: "dev-out" });
+    box().replaceChildren(...[
+      el("h2", { textContent: "Over training" }),
+      el("p", { className: "hint", style: "margin:0", textContent: `${n} checkpoints (${inf.checkpoints[0].name} … ${inf.checkpoints[n - 1].name}) · ${inf.unit_kind}` +
+        (need ? "" : ` · ${inf.windows} windows, ${inf.tokens} tokens`) }),
+      need ? el("p", { className: "hint", textContent: "No window set is built for this run, so the inspected context is the only window. For a fuller picture: uv run python -m chat.develop build --run " + inf.root + " --text FILE" }) : null,
+      el("div", { className: "row dev-ctl" }, el("label", {}, "layer ", layerSel), el("label", {}, "unit ", unitIn), go, fnd, status),
+      out].filter(Boolean));
+    const ctx = () => need ? trace.tokens.join(",") : null;
+    const run = async () => {
+      status.textContent = "computing…"; status.className = "hint"; go.disabled = true;
+      try {
+        const d = await api("/api/develop?" + q({ model: S.model, layer: layerSel.value, unit: unitIn.value.trim(), ids: ctx() }));
+        S.data = d; status.textContent = `${(d.ms / 1000).toFixed(2)} s`;
+        render(d, out);
+      } catch (e) { status.textContent = e.message; status.className = "hint err"; }
+      finally { go.disabled = false; }
+    };
+    go.onclick = run;
+    layerSel.onchange = async () => { if (!S.edited) unitIn.value = String(await defaultUnit(Number(layerSel.value))); };
+    fnd.onclick = async () => {
+      status.textContent = "ranking units…"; status.className = "hint"; fnd.disabled = true;
+      try {
+        const f = await api("/api/develop/find?" + q({ model: S.model, layer: layerSel.value, top: 12, ids: ctx() }));
+        status.textContent = `${(f.ms / 1000).toFixed(2)} s`;
+        out.replaceChildren(el("h2", { style: "margin-top:8px", textContent: `Units that broaden · L${f.layer}` }),
+          el("p", { className: "hint", style: "margin:0", textContent: `The entropy (bits) of the facet shares of each unit's top-${f.k} contexts at ${f.first.name} → ${f.last.name}. Click a unit to follow it.` }),
+          el("table", { className: "dev-find" },
+            el("tr", {}, ...["unit", "pole", "bits", "facets", "corr"].map(h => el("th", { textContent: h }))),
+            ...f.units.map(r => el("tr", { className: "go", onclick: () => { unitIn.value = r.unit_name; S.edited = true; S.pole = r.pole; run(); } },
+              el("td", { className: "dev-num", textContent: r.unit_name }), el("td", { textContent: r.pole === "pos" ? "+" : "−" }),
+              el("td", { className: "dev-num", textContent: `${r.entropy_first.toFixed(2)} → ${r.entropy_last.toFixed(2)}` }),
+              el("td", { className: "dev-num", textContent: `${r.facets_first} → ${r.facets_last}` }),
+              el("td", { className: "dev-num", textContent: r.corr.toFixed(2) })))));
+      } catch (e) { status.textContent = e.message; status.className = "hint err"; }
+      finally { fnd.disabled = false; }
+    };
+    if (S.data && S.data.layer === sel.layer && S.data.window_key) render(S.data, out); else run();
+  }
+
+  // the charts: one per measure (each its own y scale), the steps across; a crosshair and a tip on hover
+  const W = 340, PAD = { l: 34, r: 8, t: 6, b: 16 };
+  function hover(g, d, H, x, lines) {
+    const n = d.steps.length, cross = sv("line", { y1: PAD.t, y2: H - PAD.b, stroke: "var(--ink)", "stroke-width": 1, opacity: 0 });
+    g.append(cross, sv("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent" }));
+    g.onmousemove = (e) => {
+      const b = g.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+      let i = 0;
+      for (let j = 1; j < n; j++) if (Math.abs(x(j) - px) < Math.abs(x(i) - px)) i = j;
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("opacity", 0.35);
+      tip(e, [el("div", { className: "mono", textContent: `${d.steps[i].name} (step ${d.steps[i].step})` }), ...lines(i).map(t => el("div", { textContent: t }))]);
+    };
+    g.onmouseleave = () => { cross.setAttribute("opacity", 0); tip(); };
+  }
+  function lineChart(d, title, series, lo, hi, fmt) {
+    const H = 86, n = d.steps.length, x = (i) => PAD.l + (n === 1 ? (W - PAD.l - PAD.r) / 2 : i * (W - PAD.l - PAD.r) / (n - 1));
+    const y = (v) => PAD.t + (H - PAD.t - PAD.b) * (1 - (v - lo) / ((hi - lo) || 1));
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "dev-svg", role: "img", "aria-label": title });
+    for (const v of [lo, hi]) {
+      g.append(sv("line", { x1: PAD.l, x2: W - PAD.r, y1: y(v), y2: y(v), stroke: "var(--line)", "stroke-width": 1 }),
+        sv("text", { x: PAD.l - 4, y: y(v) + 3, "text-anchor": "end" }, fmt(v)));
+    }
+    if (lo < 0 && hi > 0) g.append(sv("line", { x1: PAD.l, x2: W - PAD.r, y1: y(0), y2: y(0), stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "2 3" }));
+    for (const s of series) {
+      const pts = s.v.map((v, i) => v == null ? null : [x(i), y(v)]);
+      g.append(sv("path", { d: pts.map((p, i) => p ? `${i && pts[i - 1] ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}` : "").join(""),
+        fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }));
+      pts.forEach(p => p && g.append(sv("circle", { cx: p[0], cy: p[1], r: 3, fill: s.color, stroke: "var(--panel)", "stroke-width": 1.5 })));
+    }
+    g.append(sv("text", { x: PAD.l, y: H - 2 }, String(d.steps[0].step)), sv("text", { x: W - PAD.r, y: H - 2, "text-anchor": "end" }, String(d.steps[n - 1].step)));
+    hover(g, d, H, x, (i) => series.map(s => `${s.name}: ${s.v[i] == null ? "–" : fmt(s.v[i])}`));
+    return el("div", { style: "margin-top:6px" }, el("div", { className: "dev-legend" }, el("b", { style: "font-size:11px;color:var(--muted);font-weight:600", textContent: title }),
+      ...(series.length > 1 ? series.map(s => el("span", {}, el("i", { className: "dev-sw", style: `background:${s.color};border:0` }), s.name)) : [])), g);
+  }
+  function bands(d, fc) {
+    const H = 116, n = d.steps.length, fs = fc.facets, cw = (W - PAD.l - PAD.r) / n;
+    const y = (v) => PAD.t + (H - PAD.t - PAD.b) * (1 - v);
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "dev-svg", role: "img", "aria-label": "facet shares per step" });
+    g.append(sv("text", { x: PAD.l - 4, y: y(1) + 3, "text-anchor": "end" }, "100%"), sv("text", { x: PAD.l - 4, y: y(0) + 3, "text-anchor": "end" }, "0"));
+    fc.shares.forEach((row, i) => {
+      let acc = 0;
+      row.forEach((v, j) => {
+        if (v <= 0) return;
+        const y0 = y(acc), y1 = y(acc + v);
+        g.append(sv("rect", { x: PAD.l + i * cw + 1, y: y1, width: Math.max(1, cw - 2), height: Math.max(0.5, y0 - y1 - 2), rx: 2, fill: facetColor(fs[j], j) }));
+        acc += v;
+      });
+    });
+    g.append(sv("text", { x: PAD.l, y: H - 2 }, String(d.steps[0].step)), sv("text", { x: W - PAD.r, y: H - 2, "text-anchor": "end" }, String(d.steps[n - 1].step)));
+    hover(g, d, H, (i) => PAD.l + (i + 0.5) * cw, (i) => [`facet-share entropy ${fc.entropy[i].toFixed(2)} bits`,
+      ...fs.map((f, j) => [f, fc.shares[i][j]]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([f, v]) => `${pct(v)}  ${facetLabel(d, f)}`)]);
+    return g;
+  }
+  function render(d, out) {
+    const pole = S.pole, fc = d.facets[pole];
+    const poleSeg = el("div", { className: "seg", role: "group", "aria-label": "Pole" },
+      ...[["pos", "+ pole"], ["neg", "− pole"]].map(([k, t]) => el("button", { type: "button", "aria-pressed": String(k === pole), textContent: t, onclick: () => { S.pole = k; render(d, out); } })));
+    const steps = el("div", { className: "dev-steps" }, ...d.steps.map((st, i) => el("div", { className: "dev-step" },
+      el("h3", { textContent: st.name }),
+      el("div", { className: "hint", style: "margin:0 0 4px" }, `max ${num(d.max[i])} · min ${num(d.min[i])} · rate ${pct(d.rate[i])}`),
+      ...d.top[pole][i].map(ex => {
+        const f = fc.facets.findIndex(x => x.id === ex.facet);
+        const pre = ex.ids.slice(0, ex.max_pos).map(t => pcs(d, t)).join(""), at = pcs(d, ex.ids[ex.max_pos]);
+        const post = ex.ids.slice(ex.max_pos + 1).map(t => pcs(d, t)).join("");
+        return el("p", { className: "dev-ex", style: `border-left-color:${facetColor(fc.facets[f], f)}`,
+          title: `${num(ex.act)} · window ${ex.w}, position ${ex.p} · facet ${f >= 0 ? facetLabel(d, fc.facets[f]) : "–"}` },
+          show(pre.slice(-40)), el("b", { textContent: show(at) || "∅" }), show(post), el("span", { className: "dev-num", textContent: `  ${num(ex.act)}` }));
+      }))));
+    const ov = pole === "pos" ? "overlap_pos" : "overlap_neg", corr = d.drift.filter(Boolean).map(x => x.corr);
+    out.replaceChildren(
+      el("div", { className: "row", style: "margin:8px 0 4px" }, el("b", { className: "mono", textContent: `L${d.layer} · unit ${d.unit_name}` }), el("span", { className: "grow" }), poleSeg),
+      el("h2", { style: "margin-top:6px", textContent: "Facets of the top contexts" }),
+      el("p", { className: "hint", style: "margin:0", textContent: `Each step's top-${d.k} contexts of the ${pole === "pos" ? "+" : "−"} pole, grouped by the tokens around the max; a band is a facet's share.` }),
+      bands(d, fc),
+      el("div", { className: "dev-legend" }, ...fc.facets.map((f, j) => el("span", { title: `first at ${d.steps[f.first]?.name ?? "–"} · ${f.size} contexts` },
+        el("i", { className: "dev-sw", style: `background:${facetColor(f, j)}` }), facetLabel(d, f)))),
+      lineChart(d, "Activation range", [{ name: "max", v: d.max, color: "var(--pos)" }, { name: "min", v: d.min, color: "var(--neg)" }],
+        Math.min(0, ...d.min), Math.max(0, ...d.max), num),
+      lineChart(d, "Firing rate (|a| ≥ 10% of the step's max)", [{ name: "rate", v: d.rate, color: "var(--accent)" }], 0, Math.max(1e-9, ...d.rate), pct),
+      lineChart(d, "Drift from the step before", [{ name: `top-${d.k} overlap`, v: d.drift.map(x => x && x[ov]), color: "var(--accent)" },
+        { name: "correlation", v: d.drift.map(x => x && x.corr), color: "var(--logit)" }], Math.min(0, ...corr), 1, (v) => v.toFixed(2)),
+      el("h2", { style: "margin-top:10px", textContent: "Top contexts per step" }), steps);
+  }
+
+  const _drawPos = drawPos;
+  drawPos = function (...args) { const r = _drawPos(...args); draw(); return r; };   // eslint-disable-line no-func-assign
+})();
+// ---- /develop
+// ---- weak: weak-activation ablation (chat/weak.py, POST /api/patch/weak); the card #wk-card on the Interventions tab
+(() => {
+  document.head.append(el("style", { textContent: `
+#wk-card input[type=number] { width: 56px; }
+.wk-svg { display: block; width: 100%; max-width: 640px; overflow: visible; }
+.wk-svg text { font: 10px ui-monospace, monospace; fill: var(--muted); }
+.wk-flips { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.wk-flips td, .wk-flips th { padding: 2px 6px; text-align: left; border-bottom: 1px solid var(--line); white-space: pre; }
+.wk-flips th { color: var(--muted); font-weight: 500; }
+.wk-tie { font-size: 10px; border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; padding: 0 4px; }
+` }));
+  const S = { metric: store.get("weak.metric", "loss"), data: null };
+  const pc = (d, id) => (d.pieces && d.pieces[String(id)]) ?? `#${id}`;
+  const q = (s) => JSON.stringify(s);
+  function syncLayers() {
+    const s = $("wk-layers"), L = arch ? (arch.n_layers ?? arch.layers.length) : 0, old = s.value;
+    s.replaceChildren(el("option", { value: "all", textContent: "all layers at once" }),
+      ...Array.from({ length: L }, (_, l) => el("option", { value: String(l), textContent: "layer " + l })));
+    s.value = old; if (s.selectedIndex < 0) s.value = "all";
+    $("wk-run").disabled = !(arch && arch.traceable);
+  }
+  const _setTab = setTab;
+  setTab = (t) => { _setTab(t); if (t === "pat") syncLayers(); };   // eslint-disable-line no-func-assign
+  $("wk-text").value = store.get("weak.text", "");
+
+  const METRIC = { loss: ["next-token loss (nats)", (v) => v.toFixed(3)], acc: ["accuracy (top-1 = next token)", (v) => pct(v)],
+                   kl: ["KL from the unablated model (nats)", (v) => v.toFixed(3)] };
+  function curve(d) {
+    const W = 600, H = 200, P = { l: 48, r: 12, t: 10, b: 28 }, xs = [0, ...d.ps], m = S.metric, fmt = METRIC[m][1];
+    const weak = [d.base[m], ...d.weak.map(r => r[m])], strong = [d.base[m], ...d.strong.map(r => r[m])];
+    let lo = Math.min(...weak, ...strong), hi = Math.max(...weak, ...strong);
+    if (m === "kl") lo = 0;
+    if (hi - lo < 1e-9) hi = lo + 1;
+    const x = (p) => P.l + p / 100 * (W - P.l - P.r), y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "wk-svg", role: "img", "aria-label": "sweep: " + METRIC[m][0] + " against p" });
+    for (const v of [lo, (lo + hi) / 2, hi]) g.append(sv("line", { x1: P.l, x2: W - P.r, y1: y(v), y2: y(v), stroke: "var(--line)" }),
+      sv("text", { x: P.l - 6, y: y(v) + 3, "text-anchor": "end" }, fmt(v)));
+    for (const p of [0, 25, 50, 75, 100]) g.append(sv("text", { x: x(p), y: H - 12, "text-anchor": "middle" }, p + "%"));
+    g.append(sv("text", { x: (P.l + W - P.r) / 2, y: H - 1, "text-anchor": "middle" }, "p (the strong removal at p takes the weak removal's mass)"));
+    g.append(sv("line", { x1: P.l, x2: W - P.r, y1: y(d.base[m]), y2: y(d.base[m]), stroke: "var(--muted)", "stroke-dasharray": "3 3" }));
+    const line = (vals, color) => {
+      g.append(sv("path", { d: vals.map((v, i) => `${i ? "L" : "M"}${x(xs[i]).toFixed(1)},${y(v).toFixed(1)}`).join(""), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" }));
+      vals.forEach((v, i) => g.append(sv("circle", { cx: x(xs[i]), cy: y(v), r: 4, fill: color, stroke: "var(--panel)", "stroke-width": 2 })));
+    };
+    line(strong, "var(--neg)"); line(weak, "var(--accent)");
+    const cross = sv("line", { y1: P.t, y2: H - P.b, stroke: "var(--ink)", opacity: 0 });
+    g.append(cross, sv("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent" }));
+    g.onmousemove = (e) => {
+      const b = g.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+      let i = 0;
+      for (let j = 1; j < xs.length; j++) if (Math.abs(x(xs[j]) - px) < Math.abs(x(xs[i]) - px)) i = j;
+      cross.setAttribute("x1", x(xs[i])); cross.setAttribute("x2", x(xs[i])); cross.setAttribute("opacity", 0.3);
+      const r = (k) => i === 0 ? null : d[k][i - 1];
+      tip(e, [el("div", { className: "mono", textContent: i === 0 ? "nothing removed" : `p ${xs[i]}%` }),
+        el("div", { textContent: `weakest removed: ${fmt(weak[i])}` + (r("weak") ? ` (${pct(r("weak").zeroed)} of the activations, ${pct(r("weak").mass)} of the mass)` : "") }),
+        el("div", { textContent: `strongest removed: ${fmt(strong[i])}` + (r("strong") ? ` (${pct(r("strong").zeroed)} of the activations, ${pct(r("strong").mass)} of the mass)` : "") })]);
+    };
+    g.onmouseleave = () => { cross.setAttribute("opacity", 0); tip(); };
+    return g;
+  }
+  function render(d) {
+    const seg = el("div", { className: "seg", role: "group", "aria-label": "Measure" }, ...Object.entries(METRIC).map(([k, [t]]) =>
+      el("button", { type: "button", "aria-pressed": String(k === S.metric), textContent: t.split(" (")[0], onclick: () => { S.metric = k; store.set("weak.metric", k); render(d); } })));
+    const sw = (c, dash) => el("i", { style: `display:inline-block;width:18px;height:0;border-top:2px ${dash ? "dashed" : "solid"} ${c};vertical-align:middle` });
+    const fl = d.flips;
+    const rows = fl.map(f => el("tr", {},
+      el("td", { className: "pat-num", textContent: String(f.pos) }),
+      el("td", { className: "mono", textContent: show(pc(d, f.token)) }),
+      el("td", { className: "mono", textContent: `${show(pc(d, f.old))}${f.old_correct ? " ✓" : ""}` }),
+      el("td", { className: "mono", textContent: `${show(pc(d, f.new))}${f.new_correct ? " ✓" : ""}` }),
+      el("td", { className: "pat-num", textContent: f.margin.toFixed(2) }),
+      el("td", {}, f.near_tie ? el("span", { className: "wk-tie", textContent: "near-tie" }) : "")));
+    $("wk-out").replaceChildren(
+      el("div", { className: "row", style: "margin:4px 0" }, seg, el("span", { className: "grow" }),
+        el("span", { className: "hint", style: "margin:0" }, sw("var(--accent)"), " weakest removed  ", sw("var(--neg)"), " strongest removed (same mass)  ", sw("var(--muted)", true), " nothing removed")),
+      curve(d),
+      el("p", { className: "pat-num", style: "margin:8px 0 2px" },
+        `${d.ids.length} tokens · ${d.kind === "hybrid" ? "code units" : "MLP hidden units"} (${d.units} per layer) · layers ${d.layers.join(", ")} · ${d.mode} mode · ${d.ms} ms`),
+      el("h2", { style: "margin-top:10px", textContent: `Flips at p = ${d.p}%: ${d.n_flips} of ${d.positions} positions` }),
+      el("p", { className: "hint", style: "margin:0" }, `${d.n_near_tie} of them near-ties (the base top-2 margin below ${d.tie} nats), against ${pct(d.base_near_tie)} of all positions. ✓: the token that came next.`),
+      fl.length ? el("div", { className: "scrollx", style: "max-height:320px;overflow-y:auto" }, el("table", { className: "wk-flips" },
+        el("tr", {}, ...["pos", "token", "was", "now", "margin", ""].map(h => el("th", { textContent: h }))), ...rows))
+        : el("p", { className: "hint", textContent: "No prediction changes." }));
+  }
+  $("wk-run").onclick = async () => {
+    const text = $("wk-text").value;
+    store.set("weak.text", text);
+    if (!text.trim() && !trace) { $("wk-status").textContent = "Give a text, or inspect a context on the Activations tab first."; $("wk-status").className = "hint err"; return; }
+    const lay = $("wk-layers").value;
+    $("wk-run").disabled = true; $("wk-status").textContent = "running…"; $("wk-status").className = "hint";
+    try {
+      const d = await api("/api/patch/weak", { model: info.id, ...(text.trim() ? { text } : { ids: trace.tokens }), p: Number($("wk-p").value),
+        mode: $("wk-mode").value, layers: lay === "all" ? "all" : [Number(lay)], tie: Number($("wk-tie").value) || 1 });
+      S.data = d; $("wk-status").textContent = "";
+      render(d);
+    } catch (e) { $("wk-status").textContent = e.message; $("wk-status").className = "hint err"; }
+    finally { $("wk-run").disabled = false; }
+  };
+})();
+// ---- /weak
+// ---- nla: "Explain this activation (NLA)", the card #nlabox under the position card (chat/nla.py, docs/nla.md;
+// POST /api/nla/explain, GET /api/nla). Wraps drawPos and resetAct.
+(() => {
+  document.head.append(el("style", { textContent: `
+#nlabox .nla-ctl { margin: 4px 0 6px; gap: 6px 8px; }
+#nlabox .nla-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+#nlabox .nla-tag { font-size: 11px; font-family: var(--mono); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; color: var(--muted); }
+#nlabox .nla-text { margin: 6px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 8px 8px 0;
+  overflow-wrap: anywhere; font-size: 13px; }
+#nlabox .nla-scale { position: relative; height: 18px; margin: 8px 0 2px; background: var(--bg); border-radius: 4px; }
+#nlabox .nla-scale .fill { position: absolute; top: 3px; bottom: 3px; background: var(--accent); border-radius: 3px; }
+#nlabox .nla-scale .zero { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+#nlabox .nla-scale .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--ink); opacity: .55; }
+#nlabox .nla-scale .tick.cheat { background: var(--neg); opacity: .8; }
+#nlabox .nla-axis { position: relative; height: 13px; font: 10px var(--mono); color: var(--muted); }
+#nlabox .nla-axis span { position: absolute; top: 0; white-space: nowrap; }
+#nlabox .nla-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; margin: 4px 0 2px; color: var(--muted); }
+#nlabox .nla-legend b { color: var(--ink); font-weight: 600; font-family: var(--mono); }
+#nlabox .nla-claims { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+#nlabox .nla-claim { font-size: 11px; border-radius: 6px; padding: 2px 6px; border: 1px solid var(--line); max-width: 100%;
+  overflow-wrap: anywhere; background: var(--panel); }
+#nlabox .nla-claim.ok { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+#nlabox .nla-claim.no { border-style: dashed; color: var(--muted); }
+#nlabox .nla-claim .d { font-family: var(--mono); opacity: .8; margin-left: 4px; }
+#nlabox .nla-samples { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+#nlabox .nla-sample { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 6px; font-size: 12px; align-items: start; }
+#nlabox .nla-sample .v { font-family: var(--mono); text-align: right; color: var(--muted); }
+#nlabox .nla-sample.best .v { color: var(--accent); font-weight: 600; }
+#nlabox .nla-sample .t { overflow-wrap: anywhere; }
+` }));
+  const S = { model: null, status: null, layer: null, pinned: false, n: store.get("nla.n", 4), res: {}, busy: false, err: null };
+  const f3 = (v) => v == null ? "–" : v.toFixed(3);
+  function card() {
+    let b = $("nlabox");
+    if (!b && $("posbox")) { b = el("div", { className: "card", id: "nlabox" }); $("posbox").after(b); }
+    return b;
+  }
+  async function status() {
+    if (S.model !== info.id) { S.model = info.id; S.status = null; S.res = {}; S.pinned = false; }
+    if (S.status) return S.status;
+    try { S.status = await api("/api/nla?model=" + encodeURIComponent(info.id)); } catch (e) { S.status = { error: e.message, layers: [] }; }
+    return S.status;
+  }
+  const key = () => `${trace.trace}:${sel.pos}:${S.layer}`;
+  const layerInfo = (l) => (S.status && S.status.layers || []).find(x => x.layer === l) || {};
+  function baselines(res) {
+    const ev = res && res.baselines || (layerInfo(S.layer).eval || {}).fve || {};
+    const pick = [["mean", "mean"], ["logit lens only", "lens only"], ["template (own AR)", "template"], ["oracle: true context (cheating)", "oracle (cheating)"]];
+    return pick.filter(([k]) => ev[k] != null).map(([k, label]) => ({ label, v: ev[k], cheat: k.startsWith("oracle") }));
+  }
+  function scale(v, base) {
+    const vals = [v, ...base.map(b => b.v)].filter(x => x != null);
+    const lo = Math.min(-0.1, ...vals), hi = 1, X = (x) => `${((Math.max(lo, Math.min(hi, x)) - lo) / (hi - lo) * 100).toFixed(2)}%`;
+    const bar = el("div", { className: "nla-scale", role: "img", "aria-label": `FVE ${f3(v)} against the baselines` },
+      el("div", { className: "zero", style: `left:${X(0)}` }));
+    if (v != null) bar.append(el("div", { className: "fill", style: v >= 0 ? `left:${X(0)};width:calc(${X(v)} - ${X(0)})` : `left:${X(v)};width:calc(${X(0)} - ${X(v)});background:var(--neg)` }));
+    for (const b of base) bar.append(el("div", { className: "tick" + (b.cheat ? " cheat" : ""), style: `left:calc(${X(b.v)} - 1px)`, title: `${b.label}: FVE ${f3(b.v)}` }));
+    const ax = (x, t, tr) => el("span", { textContent: t, style: `left:${X(x)};transform:translateX(${tr})` });
+    return [bar, el("div", { className: "nla-axis" }, lo < -0.3 ? ax(lo, lo.toFixed(1), "0") : null, ax(0, "0", "-50%"), ax(1, "1 FVE", "-100%")),
+      el("div", { className: "nla-legend" }, el("span", {}, "this ", el("b", { textContent: f3(v) })),
+        ...base.map(b => el("span", { title: b.cheat ? "the reconstructor given the TRUE context: the leak upper bound, not a fair comparison" : "" }, `${b.label} `, el("b", { textContent: f3(b.v) }))))];
+  }
+  function render(box, res) {
+    const nL = trace.n_layers;
+    const lsel = el("select", { "aria-label": "NLA layer", onchange: () => { S.layer = Number(lsel.value); S.pinned = true; draw(); } },
+      ...Array.from({ length: nL }, (_, l) => el("option", { value: String(l), textContent: `layer ${l}${layerInfo(l).reconstructor ? "" : " (no AR)"}` })));
+    lsel.value = String(S.layer);
+    const nsel = el("select", { "aria-label": "Samples", onchange: () => { S.n = Number(nsel.value); store.set("nla.n", S.n); btn.textContent = `Sample ${S.n}`; } },
+      ...[1, 2, 4, 8].map(n => el("option", { value: String(n), textContent: `best of ${n}` })));
+    nsel.value = String(S.n);
+    const btn = el("button", { className: "btn", type: "button", id: "nla-run", textContent: `Sample ${S.n}`, disabled: S.busy, onclick: run });
+    const mode = S.status && S.status.claude ? "Claude" : "template";
+    const kids = [el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: "Explain this activation (NLA)" }),
+      el("span", { className: "nla-tag", textContent: mode, title: mode === "Claude" ? "the verbalizer is Claude Code (the server runs with --claude)" : "no --claude: the verbalizer writes the views out as a template" })),
+      el("div", { className: "row nla-ctl" }, lsel, nsel, btn),
+      el("p", { className: "hint", style: "margin:0", textContent: `The residual stream after layer ${S.layer} at position ${sel.pos}. The verbalizer sees only views of this vector (lens, neurons, features, norm), never the text; a trained reconstructor rebuilds the vector from each explanation, scored by the fraction of variance explained (FVE: the layer mean scores 0, the vector itself 1).` })];
+    if (S.err) kids.push(el("p", { className: "err", textContent: S.err }));
+    if (S.busy) kids.push(el("p", { className: "hint", textContent: mode === "Claude" ? `asking Claude for ${S.n} explanations…` : "explaining…" }));
+    if (res) {
+      const ex = res.explanations || [], b = ex[res.best];
+      if (b) {
+        kids.push(el("div", { className: "nla-text", id: "nla-best", textContent: b.text }));
+        kids.push(...scale(b.fve, baselines(res)));
+      }
+      if (res.hint) kids.push(el("p", { className: "hint", textContent: res.hint }));
+      const g = res.grounding;
+      if (g && g.claims) {
+        kids.push(el("h2", { style: "margin-top:10px", textContent: `Grounding: ${Math.round(g.grounded_fraction * 100)}% of claims` }),
+          el("p", { className: "hint", style: "margin:0", textContent: `Each claim flipped in a minimal edit; grounded (solid) when the flip costs at least ${g.threshold} FVE, ungrounded (dashed) when the reconstruction does not care.` }),
+          el("div", { className: "nla-claims" }, ...g.claims.map(c => el("span", { className: "nla-claim " + (c.grounded ? "ok" : "no"),
+            title: `FVE ${f3(g.fve)} → ${c.fve_flipped.map(f3).join(", ")} when flipped (threshold ${f3(c.threshold)}):\n` + c.variants.join("\n"), textContent: c.claim },
+            el("span", { className: "d", textContent: (c.drop >= 0 ? "−" : "+") + Math.abs(c.drop).toFixed(3) })))));
+      } else if (g && g.error) kids.push(el("p", { className: "hint err", textContent: "grounding: " + g.error }));
+      if (ex.length > 1) {
+        kids.push(el("h2", { style: "margin-top:10px", textContent: `All ${ex.length} samples` }),
+          el("div", { className: "nla-samples" }, ...ex.map((e, i) => el("div", { className: "nla-sample" + (i === res.best ? " best" : "") },
+            el("span", { className: "v", textContent: f3(e.fve) }), el("span", { className: "t", textContent: e.text })))));
+      }
+    } else if (!S.busy) {
+      const L = layerInfo(S.layer);
+      kids.push(el("p", { className: "hint", textContent: L.reconstructor ? `Reconstructor: ${L.reconstructor.n} explanations, validation FVE ${f3(L.reconstructor.val_fve)}.`
+        : (S.status && S.status.hint) || "No reconstructor for this layer yet: explanations come without FVE." }));
+    }
+    box.replaceChildren(...kids);
+  }
+  async function run() {
+    if (S.busy || !trace) return;
+    const k = key(), want = trace;
+    S.busy = true; S.err = null; draw();
+    try {
+      const r = await api("/api/nla/explain", { trace: trace.trace, pos: sel.pos, layer: S.layer, n: S.n });
+      if (want === trace) S.res[k] = r;
+      S.status = null;                    // counts changed
+    } catch (e) { S.err = e.message; }
+    finally { S.busy = false; draw(); }
+  }
+  async function draw() {
+    const box = card();
+    if (!box || !trace || !info) return;
+    box.hidden = false;
+    await status();
+    if (!S.pinned || S.layer == null || S.layer >= trace.n_layers) S.layer = Math.max(0, Math.min(sel.layer, trace.n_layers - 1));
+    render(box, S.res[key()]);
+    box.append(trainedSection());
+  }
+  // the trained NLA (chat/nla_train.py, MLX): its AV's explanations with the FVE of its AR, when the model has one
+  S.trained = {};
+  function trainedSection() {
+    const k = key(), r = S.trained[k];
+    const go = el("button", { className: "btn ghost small", type: "button", textContent: "Trained NLA",
+      title: "Explanations from the trained verbalizer, scored by the trained reconstructor (chat/nla_train.py)" });
+    go.onclick = async () => {
+      const want = trace;
+      S.trained[k] = { busy: true }; draw();
+      try { const t = await api("/api/nla/trained_explain", { trace: trace.trace, pos: sel.pos, layer: S.layer, n: S.n });
+            if (want === trace) S.trained[k] = t; }
+      catch (e) { S.trained[k] = { error: e.message }; }
+      draw();
+    };
+    const kids = [el("div", { className: "row", style: "margin-top:10px" }, go,
+      el("span", { className: "hint", textContent: "trained verbalizer + reconstructor, if this model has them" }))];
+    if (r && r.busy) kids.push(el("p", { className: "hint", textContent: "sampling…" }));
+    else if (r && r.error) kids.push(el("p", { className: "hint", textContent: r.error }));
+    else if (r && r.explanations) for (const x of r.explanations)
+      kids.push(el("div", { className: "mono", style: "font-size:12px;margin-top:4px" },
+        el("b", { textContent: `FVE ${f3(x.fve)} · ` }), x.text));
+    return el("div", {}, ...kids);
+  }
+  const _nlaDrawPos = drawPos;
+  drawPos = function (...a) { const r = _nlaDrawPos(...a); Promise.resolve(r).then(draw, () => {}); return r; };   // eslint-disable-line no-func-assign
+  const _nlaReset = resetAct;
+  resetAct = function (...a) { const r = _nlaReset(...a); const b = $("nlabox"); if (b) b.hidden = true; S.res = {}; return r; };   // eslint-disable-line no-func-assign
+})();
+// ---- nla end
 </script>
 </body>
 </html>

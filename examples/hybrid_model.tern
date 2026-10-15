@@ -201,6 +201,64 @@ fn forward(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int
 # X.LOG gets that loss's gradient (backward is the same); returns the unweighted per-row losses ce (X.LOSS).
 fn forward_w(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int64, 1], w: tensor[float32, 1],
              scale: float) -> tensor[float32, 1] {
+    return forward_ov(X, P, tok, tgt, w, scale, no_over())
+}
+
+# ---------------------------------------------------------------- input overrides (soft tokens: examples/nla.tern)
+
+# Rows of the input X[0] replaced by given vectors after the embedding lookup: row rows[i] (a row of the batch,
+# b T + t) gets emb[i D .. i D + D]. The rows' tokens still go through tok (their ids do not matter); their
+# embedding rows get no gradient (backward_ov); the gradient with respect to them is X.DX's rows after the backward.
+# An empty override (no_over) launches exactly what forward_w / backward always did.
+type Over = { rows: tensor[int64, 1], emb: tensor[float32, 1] }
+
+fn no_over() -> Over { return Over { rows: zeros("int64", [0]), emb: fzeros(0) } }
+
+fn over(rows: tensor[int64, 1], emb: tensor[float32, 1]) -> Over { return Over { rows: rows, emb: emb } }
+
+# dst row rows[i] = src row i (D columns)
+gpu kernel put_rows(src: buf[float32], dst: buf[float32], rows: buf[int64], n: uint32, D: uint32) group 256 {
+    let i = global_id()
+    if i >= n * D { return }
+    let r = floordiv(i, D)
+    let d = floormod(i, D)
+    dst[uint64(rows[r]) * uint64(D) + uint64(d)] = src[i]
+}
+
+# K.scatter_rows for the rows with keep[n] = 1 only (the others are overridden inputs)
+gpu kernel scatter_keep(G: buf[float32], tok: buf[int64], dX: buf[float32], keep: buf[int64], N: uint32,
+                        D: uint32) group 64 {
+    let d = global_id()
+    if d >= D { return }
+    for n in uint32(0)..N {
+        if keep[n] == 1 {
+            let gi = uint64(tok[n]) * uint64(D) + uint64(d)
+            G[gi] = G[gi] + dX[uint64(n) * uint64(D) + uint64(d)]
+        }
+    }
+}
+
+# G[0..n] = 0 (the embedding block before backward_h's scatter, queued with the rest)
+gpu kernel zero_head(G: buf[float32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { G[i] = 0.0 }
+}
+
+# forward_w with the input rows of ov overridden
+fn forward_ov(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[int64, 1], w: tensor[float32, 1],
+              scale: float, ov: Over) -> tensor[float32, 1] {
+    let c = X.cfg
+    let N = X.N
+    let D = c.D
+    hidden(X, P, tok, ov)
+    mm(X, mat(X.HF, 0, D, 1), mat(P, 0, 1, D), mat(X.LOG, 0, c.V, 1), X.LOG, [N, c.V, D, 1, 1, 0, 0], 1.0)
+    launch(K.xent, N, X.LOG, tgt, w, X.LOSS, c.V, scale)
+    return X.LOSS
+}
+
+# The forward pass up to the final norm (no head, no loss): X.HF (N, D) is the final normed hidden state (the AR of
+# examples/nla.tern pools it), every activation kept for backward_h; X.X[l + 1] is the residual after layer l
+fn hidden(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], ov: Over) {
     let c = X.cfg
     let L = X.lay
     let N = X.N
@@ -212,6 +270,7 @@ fn forward_w(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[i
     let BH = c.B * H
     let TT = T * T
     launch(K.gather, cdiv(N * D, 256), P, tok, X.X[0], N, D)
+    if len(ov.rows) > 0 { launch(put_rows, cdiv(len(ov.rows) * D, 256), ov.emb, X.X[0], ov.rows, len(ov.rows), D) }
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N, 64), X.X[l], P, X.HA[l], X.RA[l], N, D, at(L, l, L.an))
         mm(X, mat(X.HA[l], 0, D, 1), mat(P, at(L, l, L.qkv), 1, D), mat(X.QKV[l], 0, 3 * D, 1), X.QKV[l],
@@ -237,9 +296,6 @@ fn forward_w(X: Ctx, P: tensor[float32, 1], tok: tensor[int64, 1], tgt: tensor[i
            [N, D, F * F, 1, 1, 0, 1], sqrt(float(D)))
     }
     launch(K.norm_fwd, cdiv(N, 64), X.X[c.NL], P, X.HF, X.RF, N, D, L.norm)
-    mm(X, mat(X.HF, 0, D, 1), mat(P, 0, 1, D), mat(X.LOG, 0, c.V, 1), X.LOG, [N, c.V, D, 1, 1, 0, 0], 1.0)
-    launch(K.xent, N, X.LOG, tgt, w, X.LOSS, c.V, scale)
-    return X.LOSS
 }
 
 # ---------------------------------------------------------------- backward
@@ -267,6 +323,52 @@ fn norm_back(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], goff: int, t:
 # The gradient of the loss (the mean loss after forward, the weighted one after forward_w) into G (every entry
 # written)
 fn backward(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[int64, 1]) {
+    _head_back(X, P, G)
+    _trunk_back(X, P, G)
+    launch(K.scatter_rows, cdiv(X.cfg.D, 64), G, tok, X.DX, X.N, X.cfg.D, 0)
+}
+
+# backward after forward_ov: the overridden rows add nothing to the embedding's gradient; X.DX holds the gradient
+# with respect to every input row of X[0], the overridden ones included
+fn backward_ov(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[int64, 1], ov: Over) {
+    _head_back(X, P, G)
+    _trunk_back(X, P, G)
+    _scatter(X, G, tok, ov)
+}
+
+# The backward from a gradient of the final normed hidden state (after hidden): X.DHB (N, D) holds dLoss / dHF,
+# written by the caller. The tied head gets no gradient (G's embedding block holds only the input rows'), the rest
+# as backward_ov.
+fn backward_h(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[int64, 1], ov: Over) {
+    let n = X.cfg.V * X.cfg.D
+    launch(zero_head, cdiv(n, 256), G, n)
+    _trunk_back(X, P, G)
+    _scatter(X, G, tok, ov)
+}
+
+fn _scatter(X: Ctx, G: tensor[float32, 1], tok: tensor[int64, 1], ov: Over) {
+    let D = X.cfg.D
+    if len(ov.rows) == 0 {
+        launch(K.scatter_rows, cdiv(D, 64), G, tok, X.DX, X.N, D, 0)
+    } else {
+        let keep = zeros("int64", [X.N]) + 1
+        for i in 0..len(ov.rows) { keep[ov.rows[i]] = 0 }
+        launch(scatter_keep, cdiv(D, 64), G, tok, X.DX, keep, X.N, D)
+    }
+}
+
+# the head (logits = HF Eᵀ): the embedding block of G written, the gradient of HF into X.DHB
+fn _head_back(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1]) {
+    let c = X.cfg
+    let N = X.N
+    let D = c.D
+    mm(X, mat(X.LOG, 0, 1, c.V), mat(X.HF, 0, D, 1), mat(G, 0, D, 1), G, [c.V, D, N, 1, 1, 0, 0], 1.0)
+    mm(X, mat(X.LOG, 0, c.V, 1), mat(P, 0, D, 1), mat(X.DHB, 0, D, 1), X.DHB, [N, D, c.V, 1, 1, 0, 0], 1.0)
+}
+
+# from X.DHB (the gradient of HF) through the final norm and the layers: every parameter's gradient but the
+# embedding's into G, the input rows' gradient into X.DX
+fn _trunk_back(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1]) {
     let c = X.cfg
     let L = X.lay
     let N = X.N
@@ -278,9 +380,6 @@ fn backward(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[in
     let BH = c.B * H
     let TT = T * T
     let none = fzeros(0)
-    # head: logits = HF Eᵀ
-    mm(X, mat(X.LOG, 0, 1, c.V), mat(X.HF, 0, D, 1), mat(G, 0, D, 1), G, [c.V, D, N, 1, 1, 0, 0], 1.0)
-    mm(X, mat(X.LOG, 0, c.V, 1), mat(P, 0, D, 1), mat(X.DHB, 0, D, 1), X.DHB, [N, D, c.V, 1, 1, 0, 0], 1.0)
     norm_back(X, P, G, L.norm, [X.X[c.NL], X.RF, X.DHB, none, X.DX])
     let l = c.NL - 1
     while l >= 0 {
@@ -323,7 +422,6 @@ fn backward(X: Ctx, P: tensor[float32, 1], G: tensor[float32, 1], tok: tensor[in
         norm_back(X, P, G, at(L, l, L.an), [X.X[l], X.RA[l], X.DHB, X.DX2, X.DX])
         l = l - 1
     }
-    launch(K.scatter_rows, cdiv(D, 64), G, tok, X.DX, N, D, 0)
 }
 
 # ---------------------------------------------------------------- AdamW

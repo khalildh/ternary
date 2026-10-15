@@ -14,6 +14,10 @@ reference's bit for bit (tests/test_patching.py). Sites, all (B, T, D) integer a
     L.ffn          what layer L's FFN adds (the MLP's down projection, the hybrid's cube)
     L.resid        the residual after layer L
 
+Also, recorded only when asked for by name (`keep`): L.hidden, layer L's FFN hidden units before the down projection
+(the integer transformer's SiLU(gate) * up (B, T, F) in Q16, the hybrid's codes x, y (B, T, 2F)); an edit there (e.g.
+zeroing units, chat/explain.py's ablations) flows through the sub-layer norm / pair products like any other.
+
 An edit sets a site's values at some positions (and columns: one head) of one row of the batch; the values are
 integers in the site's own format, so every intervention stays in the integer domain: zero is 0, a patch copies
 another run's integers, and a mean over positions is rounded back to the site's format (round half up:
@@ -119,9 +123,10 @@ class IntRef:
         self.n_layers, self.n_heads, self.dim = M.n_layers, M.n_heads, M.D
         self.head_dim, self.vocab = M.D // M.n_heads, M.E8.shape[0]
 
-    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False):
-        """Logits (B, T or len(want), V) Q16 and, with record, {site: (B, T, D)}. start > 0: begin at layer start
-        with x0 (B, T, D) the residual entering it (toks only gives the shape)."""
+    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=()):
+        """Logits (B, T or len(want), V) Q16 and, with record, {site: (B, T, D)} (and the sites named in keep, e.g.
+        "L.hidden"). start > 0: begin at layer start with x0 (B, T, D) the residual entering it (toks only gives the
+        shape)."""
         M, H = self.M, self.n_heads
         toks = np.asarray(toks)
         B, T = toks.shape
@@ -130,7 +135,13 @@ class IntRef:
 
         def hook(key, v):
             v = apply_edits(key, v, edits)
-            if record:
+            if record or key in keep:
+                rec[key] = v
+            return v
+
+        def hidden(key, v):                # the FFN's hidden units: recorded only when named in keep
+            v = apply_edits(key, v, edits)
+            if key in keep:
                 rec[key] = v
             return v
 
@@ -160,6 +171,7 @@ class IntRef:
             x = hook(f"{i}.mid", R.iadd(x, y))
             q8, a = R.inorm(x, L("mlp_norm"))
             g = R.imul(R.isilu(lin(i, "gate", q8, a), M["silu"]), lin(i, "up", q8, a), R.MUL_SHIFT)
+            g = hidden(f"{i}.hidden", g)
             y = hook(f"{i}.ffn", lin(i, "down", *R.inorm(g, L("mlp_subln"))))
             x = hook(f"{i}.resid", R.iadd(x, y))
         if want is not None:
@@ -184,7 +196,7 @@ class HybridRef:
         self.g = {n: np.asarray(par[n], I64).reshape(-1) for n in IH.gain_names(cfg)}
         self.table = IH.rope_table(cfg.T, cfg.DH)
 
-    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False):
+    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=()):
         IH, RT, c0 = self.IH, self.RT, self.cfg
         toks = np.asarray(toks)
         B, T = toks.shape
@@ -195,9 +207,15 @@ class HybridRef:
 
         def hook(key, v):                      # v (N, D)
             v = apply_edits(key, v.reshape(B, T, D), edits)
-            if record:
+            if record or key in keep:
                 rec[key] = v
             return v.reshape(N, D)
+
+        def hidden(key, v):                    # v (N, 2F): the codes, recorded only when named in keep
+            v = apply_edits(key, v.reshape(B, T, -1), edits)
+            if key in keep:
+                rec[key] = v
+            return v.reshape(N, -1)
 
         if start == 0:
             x = hook("embed", IH.embed(W["E"], e["E"], toks.reshape(-1)))
@@ -216,6 +234,7 @@ class HybridRef:
             mq, ma, _ = RT.inorm(xm, gn[f"{l}.gm"])
             p = IH.lin(mq, ma, W[f"{l}.xy"], e[f"{l}.xy"], 16, IH.P_MAX)
             c8, ac, _ = IH.codes(p, c)
+            c8 = hidden(f"{l}.hidden", c8)
             xy, axy = IH.pair(c8, ac, c)
             # IH.cube with its addition split off
             acc = IH.mm(xy, np.asarray(W[f"{l}.C"]).T)

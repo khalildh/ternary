@@ -64,6 +64,10 @@ Claude Code can drive the models and the inspector through an MCP server, and an
     drawn with positions across and layers up; a node's size is its influence, an edge's width its attribution (blue
     excites, red inhibits); hovering shows a node's label and connections, clicking a feature opens its dashboard. Its
     replacement score (the influence through features rather than errors) and completeness are shown above it.
+    Its source toggle picks **Neurons** (the default without transcoders: the model's own FFN neurons, no dictionary,
+    green / pink by the sign of the activation, `by unit` merging a neuron's positions; `chat/neuron_graph.py`,
+    [attribution.md](attribution.md#native-neuron-graphs)) or **Transcoder features**; clicking a neuron shows its
+    activations over the prompt and the tokens its output promotes / suppresses.
 - **Features**: the model's sparse dictionaries, one at a time: its metrics (FVU, L0, dead fraction, the loss
   increase with it spliced in, tokens trained), its features in pages (by id, density or largest activation; or open
   one by id), and a feature's dashboard (as SAEDashboard / Neuronpedia): density, largest and mean activation, the
@@ -162,6 +166,64 @@ uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 
 When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
 measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
 held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
+
+<!-- nlatrain -->
+### Trained natural language autoencoders
+
+`chat/nla_train.py` ([nla_train.md](nla_train.md)) trains a cross-model NLA for one layer of the model: a reader LLM
+(Qwen2.5-0.5B-Instruct by default, with mlx-lm) that verbalizes the residual after the layer through a learned
+soft-token adapter (the AV), and the same reader reading the text back to the activation (the AR). It is warm-started
+on NLA-lite's explanations, then GRPO on the AV with the AR's FVE as the reward. When the model has trained weights
+(`<model dir>/nla/trained/`), `POST /api/nla/trained_explain {"trace", "pos", "layer", "n"}` returns
+`{"explanations": [{"text", "fve"}]}` for a traced position.
+<!-- nlatrain end -->
+
+<!-- neurons -->
+### Neurons
+
+The **Neurons** tab and the Activations tab's **Active neurons** card (`chat/neurons.py`, [neurons.md](neurons.md))
+show the model's own units before any dictionary decomposes them: `mlp.L`, the integer transformer's SwiGLU hidden
+units h = SiLU(gate) · up, and `codes.L`, the hybrid's signed triadic code units x0.., y0... Each unit has a + pole and
+a − pole (Cammarata 2026, "Neural Networks Are Already Clean", Goodfire). Each pole shows its top contexts (diverging
+shading, up to 48 tokens before the max), its logit effects on the direct path, a raw-shape histogram with the cliff
+marked (detector or dial), and its firing rate. A SwiGLU unit also has a sign-regime bar (gate+/− × up+/−) and a toggle
+that hides the gate− up− double-negative **echo**. Units whose top + list is mostly echo are flagged and can be sorted
+first. Active neurons lists the strongest unit poles at the selected position, live from the trace (no build), with the
+regime of each. Clicking one shades its activation over the text and opens its page. Build the dashboards with:
+
+```sh
+uv run python -m chat.neurons build --model m.npz --text story.txt --windows 64 --len 128
+```
+
+Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limit&sort=max|rate|echo|cliff|id`,
+`/api/neurons/unit?model&site&unit`, `/api/inspect/neurons?trace&site&pos[&unit]`. MCP tools: `neurons`,
+`neuron_units`, `neuron`, `trace_neurons`.
+<!-- /neurons -->
+<!-- nla -->
+### Explain this activation (NLA)
+
+The Activations tab's **Explain this activation (NLA)** card (`chat/nla.py`, [nla.md](nla.md)) is NLA-lite, after
+Anthropic's Natural Language Autoencoders (2026). A verbalizer writes n explanations of the residual stream after a
+layer at the selected position. With `--claude` the verbalizer is Claude, else a template. It sees only views of the
+vector, never the context text: the lens, neuron poles, dictionary features and the norm.
+
+A reconstructor trained on the model's own reading of explanations rebuilds the vector from each text. The card shows:
+
+- the best explanation;
+- its FVE (the fraction of variance explained) against the baselines: mean, logit lens only, template, and the true
+  context, which is cheating;
+- a flip audit of its claims: a claim whose minimal flip does not lower the FVE is ungrounded.
+
+Set it up per model and layer:
+
+```sh
+uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt   # stats, templates, the AR, eval
+uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # with Claude
+```
+
+Endpoints: `POST /api/nla/explain {trace, pos, layer, n}` and `GET /api/nla?model&layer`. MCP tools: `nla_explain`
+and `nla_status`. Files: `<model dir>/nla/` (`explanations.jsonl` and the rest of the CONTRACT in nla.md).
+<!-- nla end -->
 ## Claude Code
 
 Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
@@ -194,6 +256,19 @@ the arguments map, the formatter); a new endpoint is one row. Rows marked `requi
 numerics, sinks, patching, tuned lens, dictionaries, attribution graphs) are listed only when the server has their
 endpoint: `tools/list` probes each once and hides it when the server answers 404. Results are compact JSON (no
 base64 arrays); one larger than 24k characters is trimmed (lists cut) with a `_note`.
+
+<!-- explain -->
+**Explanation tests.** The tools `explain_scan`, `explain_score`, `explain_test`, `explain_bundles` and
+`explain_notes` (`chat/explain.py`, [explanations.md](explanations.md)) test an explanation of one unit (`mlp.L.U`,
+`codes.L.xI`, `dict:SITE:F`, pole `+` / `-`) by the protocol of Cammarata 2026, "Neural Networks Are Already Clean":
+positives, near misses and distant controls written before scoring, a blind maximum written from the explanation
+alone, each scored as a share of the unit's corpus maximum ("strong": at least 30%), a verdict (the positives must beat
+the near misses), bundles of upstream units to ablate, and notes stored in `<model dir>/explanations.jsonl`. The MCP
+server also has a prompt, `audit_neuron` (`prompts/list`, `prompts/get`; in `claude`:
+`/mcp__ternary-inspector__audit_neuron`), that walks an agent through it. The reference corpus is the model's scan file
+or the server's `--text FILE` / `--corpus NAME` windows. With `--claude` the inspector's position card has **Audit
+this unit**, which opens Ask Claude with "Audit mlp.L.U+ using the explanation protocol".
+<!-- explain end -->
 
 **Ask Claude.** With `--claude` the inspector's header has **Ask Claude** (and the chat's header **Claude**, which
 opens the inspector on the latest reply): a panel where you ask about what you are looking at ("why does layer 1
@@ -254,6 +329,29 @@ arithmetic.
   the selected position is written into a target prompt at its placeholder `{x}` (default the identity prompt
   `cat -> cat; 1135 -> 1135; hello -> hello; {x} ->`), after a chosen layer (default the same), and the model decodes
   a few tokens greedily with the injected residual in place; the same prompt's continuation without it is shown too.
+<!-- weak -->
+- **Weak activations** (`chat/weak.py`, docs/neuron_development.md; Cammarata 2026): zero the weakest p% of the FFN's
+  hidden units' activations (of each layer's |activations|, or below p% of each unit's max over the context) at one
+  layer or all at once, against the control of removing the strongest activations of the same mass. A chart of the
+  context's next-token loss (or accuracy, or KL from the unablated model) against p for both, and at one p the
+  flips: the positions whose top-1 changes, old and new token, the base top-2 margin and a near-tie mark (below
+  1 nat by default). The text box takes its own text; empty, the Activations tab's context.
+<!-- /weak -->
+<!-- develop -->
+
+### Over training
+
+The **Over training** card of the Activations tab (`chat/develop.py`, docs/neuron_development.md) follows one FFN unit
+(the selected layer's strongest at the selected position, or any: an index, or `x3` / `y5` for the hybrid's code
+units) across the checkpoints of the model's run: an integer hybrid checkpoint's sibling `RUN/step_NNNNN`
+directories, or the `.npz` files of the same shape next to an integer model. It shows the facets of the unit's top
+contexts as bands per step (their share of the top-k), the activation range, the firing rate and the drift from the
+step before (top-k overlap, correlation) as lines, and each step's top contexts; a + / − pole switch; **Find
+broadening** ranks the layer's units by the growth of their facet-share entropy from the first checkpoint to the last.
+It uses the window set last built with `uv run python -m chat.develop build --run RUN --text FILE` (cached in
+`RUN/develop/`), else the inspected context as one window. A model with one checkpoint gets a hint on how to serve
+one of a run.
+<!-- /develop -->
 
 ## Pieces
 
@@ -719,10 +817,12 @@ every answer that mentions tokens has their `pieces`):
   `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
   embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
   (`source`, `target`, `weight`), `replacement_score`, `completeness`, `notes` (the untraceable transcoders whose
-  FFN went to the error nodes; when none can be traced: 400 with the reason).
+  FFN went to the error nodes; when none can be traced: 400 with the reason). With `"kind": "neurons"` (the default
+  when the model has no `ffn.*` transcoders; `"features"` forces the transcoders) it is `chat/neuron_graph.py`'s
+  native-neuron graph instead (`source: "neurons"`, `neuron` nodes, `units`; `"group": "unit"` for supernodes).
 
 A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
-`chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.
+`chat/dictionaries.py` / `chat/attribution.py` 501, a graph of kind `features` without `ffn.*` transcoders 400.
 `GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
 size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
 zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:
@@ -750,6 +850,32 @@ one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site"
 `POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
 (400 when the two contexts' token counts differ) and `POST /api/patch/scope {"model", "src", "layer" (-1: the
 embedding), "pos", "target": "... {x} ..." (or "target_ids" and "target_pos"), "target_layer", "n"}`.
+<!-- weak -->
+`POST /api/patch/weak {"model", "ids" | "text", "p" (default 75), "mode": "layer" | "unit", "layers": "all" | [L, ...],
+"ps" (default [25, 50, 75, 90, 95, 99]), "tie" (nats, default 1)}` -> `{mode, layers, ps, base, weak: [..], strong:
+[..]}` (each `{loss, acc, kl, zeroed, mass}`), `flips: [{pos, token, next, old, new, old_logp, new_logp, margin,
+near_tie, old_correct, new_correct}]`, `n_flips`, `n_near_tie`, `base_near_tie`, `ids`, `kind`, `units`, `pieces`.
+<!-- /weak -->
+<!-- develop -->
+`GET /api/develop?model=NAME` -> the run: `{available, kind, checkpoints: [{name, step}], n_layers, units, F, root,
+unit_kind}` and, when there are several, `windows`, `tokens`, `window_key` (or `need_windows` and a `hint`), else a
+`hint`; with `&layer=L&unit=U[&every=K&k=20&examples=5&ids=1,2,3]` -> also `steps: [{name, step, index}]`, `max`, `min`,
+`mean`, `rate`, `rate_pos`, `rate_neg`, `drift: [null | {overlap_pos, overlap_neg, corr}]`, `top: {pos, neg}` (per
+step the examples `{w, p, ids, acts, act, max_pos, facet}`), `facets: {pos, neg}` (`facets: [{id, size, first,
+tokens, prev}]`, `shares` per step, `entropy` per step), `pieces`. `GET /api/develop/find?model=NAME&layer=L[&top=20]`
+-> `units: [{unit, unit_name, pole, score, entropy_first, entropy_last, facets_first, facets_last, max_first, max_last,
+corr}]`, `first`, `last`.
+<!-- /develop -->
+
+<!-- explain -->
+Explanation tests (`chat/explain.py`; [explanations.md](explanations.md) has the fields): `POST /api/explain/score
+{"model", "unit", "pole", "texts", "ablate"}`, `POST /api/explain/scan {"unit", "pole", "k"}` (the corpus top-k: the
+reference max), `POST /api/explain/test {"unit", "pole", "explanation", "positives", "near_misses", "distant",
+"blind"}` (strong rates, separation, the blind maximum's ratio, the verdict), `POST /api/explain/bundles {"unit",
+"pole", "text", "pos"}` and `POST /api/explain/notes {"unit", "pole", "explanation", "results"}` / `GET
+/api/explain/notes?unit=` (`<model dir>/explanations.jsonl`). The server's `--text FILE` / `--corpus NAME`
+(`--explain-windows`, `--explain-len`) give the quick scan's windows when the model has no scan file.
+<!-- explain end -->
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

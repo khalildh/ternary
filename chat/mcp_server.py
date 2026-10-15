@@ -10,6 +10,8 @@ The tools are one declarative table, TOOLS: a row is (name, description for the 
 and path, how the arguments map, the result's formatter). A row marked `requires` is an endpoint that may not exist on
 this server (the other inspector features): tools/list probes it once and hides the tool when the server answers 404.
 Results are compact JSON for an LLM (no base64 arrays); large ones are trimmed with a `_note`. docs/chat.md has more.
+It also serves MCP prompts (prompts/list, prompts/get): PROMPTS, e.g. "audit_neuron", the explanation protocol of
+docs/explanations.md as a walkthrough for one unit.
 """
 
 import argparse
@@ -34,6 +36,10 @@ INSTRUCTIONS = (
     "then inspect(text=...) to get a trace id and a compact summary, then attention / position on that trace for "
     "details. Positions count tokens from 0 (position 0 is usually the BOS token); layers count from 0. The server "
     "keeps only the latest few traces: if a trace is gone, run inspect again.")
+INSTRUCTIONS += (                                         # ---- explain
+    " To explain a unit (an MLP neuron mlp.L.U, a hybrid code codes.L.xI, a dictionary feature dict:SITE:F), follow the "
+    "explanation protocol of the explain_* tools (the audit_neuron prompt walks through it): an explanation must be "
+    "specific enough to lose.")
 
 
 # ------------------------------------------------------------------ helpers
@@ -254,6 +260,56 @@ def fmt_position(r, a, c):
     return out
 
 
+# ---- neurons: neuron-pole dashboards (chat/neurons.py)
+def _logit_text(pcs, rows, n=8):
+    return [[piece(pcs, i), v] for i, v in rows[:n]]
+
+
+def fmt_neuron_units(r, a, c):
+    pcs = r.get("pieces", {})
+    for u in r.get("units", []):
+        for p in ("pos", "neg"):
+            u[p]["top_logits"] = _logit_text(pcs, u[p]["top_logits"], 5)
+    r.pop("pieces", None)
+    return rounded(r)
+
+
+def fmt_neuron(r, a, c):
+    """A unit's two poles with their example contexts as text: the max token marked ⟦..⟧, its activation, and for
+    SwiGLU units the sign regime at the max."""
+    pcs = r.pop("pieces", {})
+    names = r.get("regime_names", ["++", "+-", "-+", "--"])
+
+    def ex(e):
+        toks = [piece(pcs, i) for i in e["ids"]]
+        m = e["max_pos"]
+        out = {"text": "".join(toks[:m]) + "⟦" + toks[m] + "⟧" + "".join(toks[m + 1:]), "act": e["acts"][m]}
+        if e.get("reg"):
+            out["regime"] = names[e["reg"][m]]
+        return out
+
+    for p in ("pos", "neg"):
+        P = r[p]
+        P["top_logits"], P["bottom_logits"] = _logit_text(pcs, P["top_logits"]), _logit_text(pcs, P["bottom_logits"])
+        P.pop("hist", None)
+        for k in ("examples", "examples_noecho"):
+            if k in P:
+                P[k] = [ex(e) for e in P[k]]
+    r["note"] = ("pos = the unit's + pole (largest positive activations), neg = its - pole (most negative); logits: "
+                 "what the pole writes on the direct path; regimes (SwiGLU): gate sign, up sign of the top-k list; "
+                 "'--' (gate- up-) is the double-negative echo, positive but not the + pole's own mechanism")
+    return rounded(r)
+
+
+def fmt_trace_neurons(r, a, c):
+    r = dict(r)
+    act = r.pop("active", None)
+    if act is not None:
+        r["active_here"] = act[r["pos"]]
+    return rounded(r)
+# ---- /neurons
+
+
 def fmt_generic(r, a, c):
     """Another endpoint's JSON as it is, minus long base64 blobs."""
     def clean(o):
@@ -402,6 +458,37 @@ TOOLS = [
          {"model": MODEL, "src": S("the source text (or a list of ids)"), "layer": I(), "pos": I(),
           "target": S("the target prompt with {x}"), "target_layer": I(), "n": I()},
          "POST", "/api/patch/scope", required=("src", "layer", "pos"), requires=True),
+    # ---- weak: chat/weak.py
+    Tool("weak_ablation", "Weak-activation ablation (Cammarata 2026, 'Neural Networks Are Already Clean'): zero the "
+         "weakest p% of the FFN hidden units' activations (int model: SiLU(gate)*up; hybrid: code units) at one layer "
+         "or all, and as the control the strongest activations of the same total mass. Returns loss / accuracy / KL "
+         "per p in `ps` (default 25..99) for both, and at `p` the tokens whose top-1 prediction flips (old -> new, the "
+         "base top-2 margin, near_tie when below `tie` nats). mode: layer (the weakest p% of the layer's |acts|) or "
+         "unit (below p% of each unit's max over the context).",
+         {"model": MODEL, "text": S("the context (after BOS), or give ids"),
+          "ids": {"type": "array", "items": {"type": "integer"}}, "p": I("percent for the flip list (default 75)"),
+          "mode": {"type": "string", "enum": ["layer", "unit"]},
+          "layers": {"type": "array", "items": {"type": "integer"}, "description": "default all"},
+          "ps": {"type": "array", "items": {"type": "number"}}, "tie": {"type": "number"}},
+         "POST", "/api/patch/weak", requires=True),
+    # ---- develop: chat/develop.py
+    Tool("neuron_development", "One FFN unit across the training checkpoints of the model's run (hybrid RUN/step_N, "
+         "or sibling .npz exports): per step both poles' top-k contexts (ids, acts, max_pos, facet), max / min / firing "
+         "rate, drift against the previous step (top-k overlap, activation correlation), and facets (clusters of the "
+         "top contexts by the tokens around the max) with their share of the top-k per step: whether the unit grew "
+         "from a narrow meaning into related ones. Without layer / unit: the run's checkpoints and whether it has "
+         "several. unit: an index, or x<i> / y<i> for the hybrid's code units.",
+         {"model": MODEL, "layer": I(), "unit": S("e.g. '17', 'x3', 'y5'"), "every": I("every K-th checkpoint"),
+          "k": I("top-k contexts per step (default 20)"), "examples": I("examples shown per step (default 5)"),
+          "ids": S("comma-separated token ids: one window instead of the run's built window set")},
+         "GET", "/api/develop", requires=True),
+    Tool("find_developing_neurons", "Rank a layer's FFN units by how much they broaden over training: the entropy "
+         "(bits) of their facet shares at the last checkpoint minus the first (candidates for recursive "
+         "generalization), with each unit's pole, facet counts and first/last correlation.",
+         {"model": MODEL, "layer": I(), "top": I("units to return (default 20)"), "every": I(), "k": I(),
+          "ids": S("comma-separated token ids: one window instead of the run's built window set")},
+         "GET", "/api/develop/find", required=("layer",), requires=True),
+    # ---- /develop
     Tool("tuned_lens", "Whether a model has a trained tuned lens (per-layer affine translators before the final norm "
          "and head, better calibrated than the logit lens in early layers) and its held-out KL to the final "
          "prediction per layer, beside the logit lens's. When it has one, `position` also returns the tuned lens's "
@@ -422,14 +509,230 @@ TOOLS = [
          "number active at every position, and with `feature` that feature's activation at every position.",
          {"trace": TRACE, "site": S("a site from dictionaries"), "pos": I(), "feature": I()}, "GET",
          "/api/inspect/features", required=("trace", "site"), requires=True),
-    Tool("attribution_graph", "An attribution graph (circuit tracing through the FFN transcoders, attention and norms "
-         "frozen): the token embeddings, transcoder features and error nodes that drive the prediction of `target` "
-         "(default the top token) at `pos` of a trace, pruned to the most influential nodes and edges, with the "
-         "replacement score (share through features rather than errors) and completeness. Needs ffn.* transcoders.",
+    Tool("attribution_graph", "An attribution graph (circuit tracing, attention and norms frozen): the token "
+         "embeddings, nodes and error nodes that drive the prediction of `target` (default the top token) at `pos` of "
+         "a trace, pruned to the most influential nodes and edges, with the replacement score (share through the "
+         "embeddings rather than errors) and completeness. kind \"neurons\" (ngraph; the default without ffn.* "
+         "transcoders): the model's own FFN neurons, no dictionary (each SiLU(gate) frozen for the prompt, so a "
+         "neuron is linear in its up projection; nodes L{layer}/n{unit}+ or - by the sign of the activation, the "
+         "negative pole included; the hybrid's code units x_i / y_j, exact outputs, approximate in-edges); errors "
+         "are only the quantization gaps. kind \"features\": through the ffn.* transcoders (needs them).",
          {"trace": TRACE, "pos": I(), "target": I("a token id (default: the top prediction)"),
-          "max_nodes": I("default 200")}, "POST", "/api/graph", required=("trace", "pos"), requires=True),
+          "max_nodes": I("default 200"), "kind": S("neurons | features (default: features when the model has "
+                                                   "transcoders, else neurons)"),
+          "group": S("neurons only: none | unit (one supernode per unit across positions)")},
+         "POST", "/api/graph", required=("trace", "pos"), requires=True),
+    # ---- neurons: the model's own units, each with a + pole and a - pole (chat/neurons.py)
+    Tool("neurons", "A model's neuron sites (its own units, no dictionary): mlp.L, the integer transformer's SwiGLU "
+         "hidden units h = SiLU(gate) * up, or codes.L, the hybrid's signed triadic code units x0.., y0... Each unit "
+         "has two poles studied separately: u+ (largest positive activations) and u- (most negative). Per site: "
+         "whether dashboards are built, tokens, and summary stats (median firing rate, share of detector-shaped "
+         "poles, and for SwiGLU the echo neurons: units whose top + list is mostly the gate- up- double negative).",
+         {"model": MODEL}, "GET", "/api/neurons", requires=True),
+    Tool("neuron_units", "A page of one neuron site's units (needs a build), each with both poles' max, firing rate "
+         "per 1,000 tokens, shape (detector: a sharp cliff in the sorted activations; dial: graded), top promoted "
+         "tokens, and for SwiGLU the echo share (gate- up- in the + pole's top list) and the regime shares. sort: max, "
+         "rate, echo (double-negative echo neurons first), cliff (sharpest detectors first) or id.",
+         {"model": MODEL, "site": S("a site from neurons, e.g. 'mlp.0' or 'codes.1'"), "offset": I(), "limit": I(),
+          "sort": {"type": "string", "enum": ["max", "rate", "echo", "cliff", "id"]}}, "GET", "/api/neurons/units",
+         required=("site",), fmt=fmt_neuron_units, requires=True),
+    Tool("neuron", "One unit's dashboard, both poles side by side: per pole the raw activation shape (max, share of "
+         "tokens above 50/10/1% of the max, firing rate, cliff), logit effects (direct path through the final norm "
+         "and head), the top contexts as text with the max token in ⟦..⟧, and for SwiGLU units the sign regimes "
+         "(gate/up signs ++, +-, -+, --) of the top-k lists. A '--' (double negative) example is an echo: positive "
+         "output that mirrors the - side of the gate; examples_noecho is the + pole without it. unit: a number (mlp) "
+         "or x3 / y5 (codes).",
+         {"model": MODEL, "site": S("a site from neurons"), "unit": S("the unit: e.g. 12, or x3 / y5")}, "GET",
+         "/api/neurons/unit", required=("site", "unit"), fmt=fmt_neuron, requires=True),
+    Tool("trace_neurons", "Live, no build needed: the strongest unit poles at a position of a trace (by |activation|, "
+         "signed: pole + or -), for SwiGLU with each unit's gate and up values and sign regime ('--' = double-negative "
+         "echo), the share of every regime among all units there, and with `unit` that unit's activation at every "
+         "position. With built dashboards, each also has of_max (the activation as a share of its pole's max).",
+         {"trace": TRACE, "site": S("e.g. mlp.0 or codes.0"), "pos": I(), "unit": S("a unit id (or x3 / y5)"),
+          "top": I("how many units (default 20)")}, "GET", "/api/inspect/neurons", required=("trace", "site", "pos"),
+         fmt=fmt_trace_neurons, requires=True),
+    # ---- /neurons
 ]
+
+# ---- explain: explanation tests of one unit (chat/explain.py, docs/explanations.md)
+UNIT = S("the unit: mlp.L.U (an MLP hidden unit, SiLU(gate)*up), codes.L.xI / codes.L.yI (a hybrid code unit) or "
+         "dict:SITE:F (a dictionary feature); a + or - suffix sets the pole")
+POLE = {"type": "string", "enum": ["+", "-"], "description": "+ (large positive activations, default) or - (large "
+        "negative ones: activations are multiplied by -1). Check both poles: the negative one is often a different "
+        "concept"}
+TEXTS = lambda d: {"type": "array", "items": {"type": "string"}, "description": d}          # noqa: E731
+ABLATE = {"type": "array", "items": {"type": "string"}, "description": "FFN units to zero at every position (unit "
+          "specs, e.g. explain_bundles' `ablate` list for one bundle)"}
+PROTOCOL = (
+    "The protocol (Cammarata 2026, 'Neural Networks Are Already Clean'): an explanation must be specific enough to "
+    "lose. Write positives, near misses (texts that share surface features but should NOT fire) and distant controls "
+    "(the most unrelated concept you can think of) from the explanation BEFORE scoring anything, and do not edit them "
+    "after seeing scores; for the blind maximum write from the explanation only, not from the corpus contexts. "
+    "'Strong' means >= 30% of the unit's corpus max (the essay: 76% of positives strong, 11% of near misses, ~1% of "
+    "distant controls).")
+
+
+def fmt_explain_test(r, a, c):
+    """The verdict first; per text only its numbers (no per-token arrays)."""
+    keep = ("text", "max", "share", "strong", "token", "pos", "regime")
+    out = {k: v for k, v in r.items() if k != "results"}
+    out["results"] = {g: [{k: x[k] for k in keep if k in x} for x in xs] for g, xs in r.get("results", {}).items()}
+    return out
+
+
+EXPLAIN_TOOLS = [
+    Tool("explain_scan", "The unit's top-k corpus contexts on a pole (one per window): the text up to the max token, "
+         "the next tokens, per-token activations. The top is the reference max that shares are measured against "
+         "(`reference.source` says where it comes from: the model's scan file, or a quick scan of the server's "
+         "--text / --corpus windows). Start an audit here, then form ONE specific hypothesis. " + PROTOCOL,
+         {"model": MODEL, "unit": UNIT, "pole": POLE, "k": I("contexts (default 8, at most 32)")},
+         "POST", "/api/explain/scan", required=("unit",), requires=True),
+    Tool("explain_score", "Score texts on a unit in the integer reference forward (BOS prepended, position 0 never "
+         "counts): per text the max pole-signed activation, its position and token, its share of the corpus max, "
+         "`strong` (share >= 0.3) and per-token raw activations. For an MLP unit also gate, up and the regime at the "
+         "max: SwiGLU double-negative echoes - gate < 0 and up < 0 give a POSITIVE output (SiLU of a negative gate is "
+         "small and negative) that reads up's negative direction, so it looks like the negative pole: explain those "
+         "with the negative pole, not as the positive concept. `ablate` zeroes units (e.g. the other bundles). Use it "
+         "for exploration; for the explanation's test use explain_test with texts written in advance.",
+         {"model": MODEL, "unit": UNIT, "pole": POLE, "texts": TEXTS("texts to score (at most 64)"), "ablate": ABLATE},
+         "POST", "/api/explain/score", required=("unit", "texts"), requires=True),
+    Tool("explain_test", "Test an explanation: scores positives, near misses, distant controls and the blind maximum "
+         "and returns the strong rate of each group (share >= 0.3 of the corpus max), the separation (share of "
+         "(positive, near miss) pairs the positive wins), the blind maximum's ratio to the corpus max, and a verdict: "
+         "wins (positives beat near misses: separation >= 0.8, >= 50% positives strong and more than near misses), "
+         "loses (separation <= 0.6, positives no stronger than near misses, or < 25% of them strong), or ties. " + PROTOCOL +
+         " Give about 5 positives, 5 near misses, 3 distant controls and 1 blind text. A loss is information: revise the explanation, write NEW texts, test again; then store the result with "
+         "explain_notes.",
+         {"model": MODEL, "unit": UNIT, "pole": POLE, "explanation": S("the explanation under test (one or two "
+                                                                         "specific sentences)"),
+          "positives": TEXTS("texts the explanation says fire the unit strongly"),
+          "near_misses": TEXTS("texts close to the positives (same words, topic or form) that by the explanation "
+                               "should NOT fire"),
+          "distant": TEXTS("texts about the most unrelated concept you can think of"),
+          "blind": S("one text written from the explanation alone to drive the unit as hard as possible"),
+          "ablate": ABLATE},
+         "POST", "/api/explain/test", required=("unit", "explanation"), fmt=fmt_explain_test, requires=True),
+    Tool("explain_bundles", "Cluster the attribution into the unit at its strongest corpus context (or `text` / `pos`) "
+         "into 2-4 bundles of upstream FFN units: direct-effect edges from earlier layers' units into the unit's "
+         "pre-activation (attention, norms and the unit's gate frozen), grouped by which units act together over the "
+         "top contexts. A neuron can have several routes in: run a blind maximum per bundle with explain_score / "
+         "explain_test and `ablate` = that bundle's `ablate` list (the other bundles zeroed), to cover its breadth.",
+         {"model": MODEL, "unit": UNIT, "pole": POLE, "text": S("a context (default: the corpus top context)"),
+          "pos": I("the position in text (default: its max)"), "top": I("upstream units to cluster (default 16)"),
+          "k": I("the number of bundles, 2-4 (default: chosen by silhouette)")},
+         "POST", "/api/explain/bundles", required=("unit",), requires=True),
+    Tool("explain_notes", "The model's stored explanations (<model dir>/explanations.jsonl). With `explanation`: append "
+         "one (with `results`, e.g. explain_test's strong rates, separation, blind ratio and verdict, and the texts); "
+         "without: list the stored ones (filtered by unit / pole). Store every tested explanation, the losing ones "
+         "too.",
+         {"model": MODEL, "unit": UNIT, "pole": POLE, "explanation": S("the explanation to store"),
+          "results": {"type": "object", "description": "its test results"}, "limit": I("notes to list (default 50)")},
+         "POST", "/api/explain/notes", requires=True),
+]
+TOOLS += EXPLAIN_TOOLS
+# ---- explain end
+
+
+# ---- nla: natural language autoencoders of the residual stream (chat/nla.py, docs/nla.md)
+def fmt_nla_explain(r, a, c):
+    """The explanations with their FVE, the best, its claims' grounding (no variants), the baselines; the views."""
+    g = r.get("grounding")
+    if isinstance(g, dict) and g.get("claims"):
+        g = {**{k: g[k] for k in ("fve", "grounded_fraction", "threshold") if k in g},
+             "claims": [{k: x[k] for k in ("claim", "drop", "grounded")} for x in g["claims"]]}
+    keep = ("layer", "pos", "mode", "explanations", "best", "baselines", "hint")
+    return rounded({**{k: r[k] for k in keep if r.get(k) is not None}, "grounding": g, "views": r.get("views")})
+
+
+NLA_TOOLS = [
+    Tool("nla_explain", "Explain one residual-stream activation in words (NLA-lite, after Anthropic 2026, 'Natural "
+         "Language Autoencoders'): the residual after `layer` at `pos` of a trace. A verbalizer that sees only views of "
+         "the activation (logit / tuned lens, neuron poles, dictionary features, norm; never the context) writes n "
+         "explanations (Claude when the server runs with --claude, else templates); a trained reconstructor rebuilds "
+         "the activation from each text and scores it by FVE (fraction of variance explained; the mean scores 0); the "
+         "best is kept, and its claims are flip-audited: a claim whose flip does not lower the FVE is ungrounded. "
+         "Compare the FVE with `baselines` (logit lens only, template, oracle = the true context, cheating).",
+         {"trace": TRACE, "pos": I("the position"), "layer": I("the layer (default: the last)"),
+          "n": I("samples, best of n (default 4, at most 8)")},
+         "POST", "/api/nla/explain", required=("trace", "pos"), fmt=fmt_nla_explain, requires=True),
+    Tool("nla_status", "The model's NLA per layer: whether statistics and a reconstructor exist (its fit, validation "
+         "FVE), the explanations stored by source, and the held-out evaluation (FVE of the baselines and sources, the "
+         "grounded-claim fraction).", {"model": MODEL, "layer": I("one layer (default: all)")}, "GET", "/api/nla",
+         requires=True),
+]
+TOOLS += NLA_TOOLS
+# ---- nla end
 BY_NAME = {t.name: t for t in TOOLS}
+
+
+# ---- explain: MCP prompts (prompts/list, prompts/get)
+AUDIT = """Audit the unit {unit} (pole {pole}) of model {model} with the explanation protocol (Cammarata 2026, "Neural \
+Networks Are Already Clean"): an explanation counts only if it is specific enough to lose.
+
+1. Scan: explain_scan(unit="{unit}", pole="{pole}"{model_arg}, k=12). Read the top contexts and their per-token \
+activations. Note what the max tokens share AND what varies. Also scan the other pole ({other}): the negative pole of \
+an MLP unit is often a different concept.
+2. Hypothesis: write ONE specific explanation (a sentence or two) of what drives the pole: the token, its context, \
+the position. Vague explanations ("fires on text") cannot lose and do not count.
+3. Before any scoring, write and keep fixed:
+   - 5 positives: new texts (not copied from the corpus) that by the explanation fire strongly;
+   - 5 near misses: texts that share words, topic or form with the positives but by the explanation should NOT fire;
+   - 3 distant controls: texts about the most unrelated concept you can think of;
+   - 1 blind maximum: one text written from the explanation alone (as if you had not seen the contexts) to drive the \
+unit as hard as possible.
+4. Test: explain_test with the explanation and all of them. "Strong" is >= 30% of the corpus max. The explanation \
+wins when positives beat near misses (the essay: 76% of positives strong, 11% of near misses, ~1% of distant \
+controls); the blind maximum should reach about the corpus max (ratio ~1 or more).
+5. Check echoes: for an MLP unit, a strong positive with gate < 0 and up < 0 (regime "double-negative echo") is the \
+SwiGLU echo of the negative pole, not the positive concept.
+6. Revise: if it loses or ties, revise the explanation from what failed (which near misses fired? which positives \
+did not?) and write NEW texts before testing again (at most 3 rounds). Optionally explain_bundles and a blind maximum \
+per bundle (score with that bundle's `ablate`) to see the unit's breadth.
+7. Store: explain_notes with the final explanation and results (strong rates, separation, blind ratio, verdict, the \
+texts), the losing attempts too.
+8. Answer with the explanation, the numbers and the verdict, briefly."""
+
+
+def audit_prompt(args):
+    unit = str(args.get("unit") or "").strip()
+    if not unit:
+        raise RPCError(-32602, "audit_neuron: missing argument unit")
+    pole = str(args.get("pole") or "").strip()
+    if unit[-1:] in "+-":
+        unit, pole = unit[:-1], pole or unit[-1]
+    pole = {"-": "-", "neg": "-", "negative": "-"}.get(pole, "+")
+    model = str(args.get("model") or "").strip()
+    text = AUDIT.format(unit=unit, pole=pole, other="-" if pole == "+" else "+", model=model or "(the default)",
+                        model_arg=f', model="{model}"' if model else "")
+    return {"description": f"Audit {unit}{pole} with the explanation protocol",
+            "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+
+PROMPTS = {"audit_neuron": {
+    "title": "Audit a neuron",
+    "description": "Walk through the explanation protocol (scan, hypothesis, positives / near misses / distant "
+                   "controls / blind maximum written first, test, revise, store a note) on one unit.",
+    "arguments": [{"name": "unit", "description": "mlp.L.U, codes.L.xI / codes.L.yI or dict:SITE:F (a +/- suffix "
+                                                  "sets the pole)", "required": True},
+                  {"name": "pole", "description": "+ (default) or -", "required": False},
+                  {"name": "model", "description": "a model name (default: the server's first)", "required": False}],
+    "get": audit_prompt}}
+
+
+def prompts_dispatch(method, params):
+    """prompts/list and prompts/get (None for another method)."""
+    if method == "prompts/list":
+        return {"prompts": [{"name": n, **{k: v for k, v in p.items() if k != "get"}} for n, p in PROMPTS.items()]}
+    if method == "prompts/get":
+        p = PROMPTS.get(params.get("name"))
+        if p is None:
+            raise RPCError(-32602, f"unknown prompt: {params.get('name')}")
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict):
+            raise RPCError(-32602, "arguments must be an object")
+        return p["get"](args)
+    return None
+# ---- explain end
 
 
 # ------------------------------------------------------------------ the HTTP client
@@ -566,12 +869,17 @@ class Server:
         if method == "initialize":
             want = params.get("protocolVersion")
             self.protocol = want if want in PROTOCOLS else PROTOCOLS[0]
-            return {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False}},
+            return {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False},
+                                                                        "prompts": {"listChanged": False}},  # explain
                     "serverInfo": {"name": NAME, "version": VERSION}, "instructions": INSTRUCTIONS}
         if method == "ping":
             return {}
         if method.startswith("notifications/"):
             return None
+        if method.startswith("prompts/"):                      # ---- explain: MCP prompts
+            r = prompts_dispatch(method, params)
+            if r is not None:
+                return r
         if method == "tools/list":
             return {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.schema()}
                               for t in self.visible()]}
