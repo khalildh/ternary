@@ -65,6 +65,18 @@ fn _tok(kind: str, text: str, val: int, line: int, col: int) -> Tok {
 
 fn _lex_err(msg: str, line: int, col: int) -> list[Tok] { return [_tok("error", msg, 0, line, col)] }
 
+fn _set_of(xs: list[str]) -> map[str, int] {
+    let m = map_new()
+    for x in xs { map_set(m, x, 1) }
+    return m
+}
+
+let KW_SET = _set_of(KEYWORDS)
+let CONT_SET = _set_of(CONT_OPS)
+let OPS1 = _set_of(["(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|", ".",
+                    "?", "@", "!"])
+let OPS2 = _set_of(["==", "!=", "<=", ">=", "->", "..", "<<", ">>", "&&", "||", "=>", "+=", "-="])
+
 # Tokens: "int" (val), "str" (text: the decoded bytes), "trit" (val), "name", "kw", "op", "nl", "eof";
 # or a single "error" token.
 fn lex(src: str) -> list[Tok] {
@@ -74,45 +86,45 @@ fn lex(src: str) -> list[Tok] {
     let line = 1
     let lstart = 0
     let depth = 0
-    let ops3 = ["<=>"]
-    let ops2 = ["==", "!=", "<=", ">=", "->", "..", "<<", ">>", "&&", "||", "=>", "+=", "-="]
+    let lastk = "nl"
+    let lastt = ""
     while i < n {
         let ch = src[i]
+        if ch == 32 {
+            i = i + 1
+            continue
+        }
         let col = i - lstart + 1
         if ch == 10 {
-            let cont = false
-            if len(toks) > 0 {
-                let last = toks[len(toks) - 1]
-                if last.kind == "nl" { cont = true }
-                if last.kind == "op" & has(CONT_OPS, last.text) { cont = true }
-            } else {
-                cont = true
+            let cont = len(toks) == 0 | lastk == "nl"
+            if lastk == "op" { cont = cont | map_get_or(CONT_SET, lastt, 0) == 1 }
+            if depth == 0 & cont == false {
+                push(toks, _tok("nl", "", 0, line, col))
+                lastk = "nl"
             }
-            if depth == 0 & cont == false { push(toks, _tok("nl", "", 0, line, col)) }
             i = i + 1
             line = line + 1
             lstart = i
             continue
         }
-        if ch == 32 | ch == 9 | ch == 13 {
+        if ch == 9 | ch == 13 {
             i = i + 1
             continue
         }
         if ch == 35 {
-            while i < n {
-                if src[i] == 10 { break }
-                i = i + 1
-            }
+            let j = find(substr(src, i, n), "\n")
+            if j < 0 { i = n } else { i = i + j }
             continue
         }
-        if _isdig(ch) {
-            let j = i
+        if ch >= 48 & ch <= 57 {
+            let j = i + 1
             while j < n {
-                if _isdig(src[j]) == false { break }
+                let d = src[j]
+                if d < 48 | d > 57 { break }
                 j = j + 1
             }
             if j + 1 < n {
-                if src[j] == 46 & _isdig(src[j + 1]) { return _lex_err("floats are not in the wire VM subset", line, col) }
+                if src[j] == 46 & src[j + 1] >= 48 & src[j + 1] <= 57 { return _lex_err("floats are not in the wire VM subset", line, col) }
             }
             if j < n {
                 if _is_alpha(src[j]) { return _lex_err("this number literal is not in the wire VM subset", line, col) }
@@ -124,17 +136,24 @@ fn lex(src: str) -> list[Tok] {
                 Err(e) => { return _lex_err("integer literal out of range", line, col) }
             }
             push(toks, _tok("int", text, v, line, col))
+            lastk = "int"
             i = j
             continue
         }
-        if _is_alpha(ch) {
-            let j = i
+        if (ch >= 97 & ch <= 122) | (ch >= 65 & ch <= 90) | ch == 95 {
+            let j = i + 1
             while j < n {
-                if _is_alpha(src[j]) == false & _isdig(src[j]) == false { break }
-                j = j + 1
+                let d = src[j]
+                if (d >= 97 & d <= 122) | (d >= 65 & d <= 90) | d == 95 | (d >= 48 & d <= 57) { j = j + 1 } else { break }
             }
             let w = substr(src, i, j)
-            if has(KEYWORDS, w) { push(toks, _tok("kw", w, 0, line, col)) } else { push(toks, _tok("name", w, 0, line, col)) }
+            if map_get_or(KW_SET, w, 0) == 1 {
+                push(toks, _tok("kw", w, 0, line, col))
+                lastk = "kw"
+            } else {
+                push(toks, _tok("name", w, 0, line, col))
+                lastk = "name"
+            }
             i = j
             continue
         }
@@ -171,6 +190,7 @@ fn lex(src: str) -> list[Tok] {
             if closed { push(bytes, substr(src, start, j)) }
             if closed == false { return _lex_err("unterminated string", line, col) }
             push(toks, _tok("str", join(bytes, ""), 0, line, col))
+            lastk = "str"
             i = j + 1
             continue
         }
@@ -184,6 +204,7 @@ fn lex(src: str) -> list[Tok] {
                     if t == 43 { v = 1 }
                     if v == 2 { return _lex_err("trit literal must be '-', '0' or '+'", line, col) }
                     push(toks, _tok("trit", substr(src, i, i + 3), v, line, col))
+                    lastk = "trit"
                     i = i + 3
                     continue
                 }
@@ -192,22 +213,23 @@ fn lex(src: str) -> list[Tok] {
         }
         let op = ""
         if i + 3 <= n {
-            if has(ops3, substr(src, i, i + 3)) { op = substr(src, i, i + 3) }
+            if substr(src, i, i + 3) == "<=>" { op = "<=>" }
         }
         if op == "" & i + 2 <= n {
-            if has(ops2, substr(src, i, i + 2)) { op = substr(src, i, i + 2) }
+            let two = substr(src, i, i + 2)
+            if map_get_or(OPS2, two, 0) == 1 { op = two }
         }
         if op == "" {
-            if has(["(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|",
-                    ".", "?", "@", "!"], substr(src, i, i + 1)) {
-                op = substr(src, i, i + 1)
-            } else {
-                return _lex_err(format("unexpected character '{}'", substr(src, i, i + 1)), line, col)
+            let one = substr(src, i, i + 1)
+            if map_get_or(OPS1, one, 0) == 1 { op = one } else {
+                return _lex_err(format("unexpected character '{}'", one), line, col)
             }
         }
         if op == "(" | op == "[" { depth = depth + 1 }
         if op == ")" | op == "]" { depth = max(depth - 1, 0) }
         push(toks, _tok("op", op, 0, line, col))
+        lastk = "op"
+        lastt = op
         i = i + len(op)
     }
     push(toks, _tok("nl", "", 0, line, i - lstart + 1))
@@ -571,81 +593,47 @@ fn _unary(p: Parser) -> int {
     return _postfix(p)
 }
 
-fn _term(p: Parser) -> int {
+fn _prec_map() -> map[str, int] {
+    let m = map_new()
+    map_set(m, "|", 1)
+    map_set(m, "&", 2)
+    for o in ["==", "!=", "<", "<=", ">", ">=", "<=>"] { map_set(m, o, 3) }
+    map_set(m, "+", 4)
+    map_set(m, "-", 4)
+    map_set(m, "*", 5)
+    map_set(m, "/", 5)
+    map_set(m, "%", 5)
+    return m
+}
+
+let PREC = _prec_map()
+
+# precedence climbing: | < & < comparisons (no chaining) < + - < * / %
+fn _binary(p: Parser, minp: int) -> int {
     let e = _unary(p)
     while _failed(p) == false {
         let t = _peek(p)
-        if _is_op(t, "*") | _is_op(t, "/") | _is_op(t, "%") {
-            _next(p)
-            let r = _unary(p)
-            if _failed(p) { return -1 }
-            e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
-        } else {
-            if _is_op(t, "<<") | _is_op(t, ">>") | _is_op(t, "@") { return _unsupported(p, t, "'" + t.text + "'") }
+        if t.kind != "op" { return e }
+        let pr = map_get_or(PREC, t.text, 0)
+        if pr == 0 {
+            if t.text == "&&" | t.text == "||" { return _unsupported(p, t, "'" + t.text + "' (logic AND / OR are '&' / '|')") }
+            if t.text == "<<" | t.text == ">>" | t.text == "@" { return _unsupported(p, t, "'" + t.text + "'") }
             return e
         }
-    }
-    return -1
-}
-
-fn _sum(p: Parser) -> int {
-    let e = _term(p)
-    while _failed(p) == false {
-        let t = _peek(p)
-        if _is_op(t, "+") | _is_op(t, "-") {
-            _next(p)
-            let r = _term(p)
-            if _failed(p) { return -1 }
-            e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
-        } else {
-            return e
-        }
-    }
-    return -1
-}
-
-fn _cmp(p: Parser) -> int {
-    let e = _sum(p)
-    if _failed(p) { return -1 }
-    let t = _peek(p)
-    let ops = ["==", "!=", "<", "<=", ">", ">=", "<=>"]
-    if t.kind == "op" & has(ops, t.text) {
+        if pr < minp { return e }
         _next(p)
-        let r = _sum(p)
+        let r = _binary(p, pr + 1)
         if _failed(p) { return -1 }
         e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
-        let t2 = _peek(p)
-        if t2.kind == "op" & has(ops, t2.text) { return _fail(p, "comparisons do not chain", t2) }
-    }
-    return e
-}
-
-fn _and(p: Parser) -> int {
-    let e = _cmp(p)
-    while _failed(p) == false {
-        let t = _peek(p)
-        if _is_op(t, "&&") | _is_op(t, "||") { return _unsupported(p, t, "'" + t.text + "' (logic AND / OR are '&' / '|')") }
-        if _is_op(t, "&") == false { return e }
-        _next(p)
-        let r = _cmp(p)
-        if _failed(p) { return -1 }
-        e = node(p.ast, "bin", "&", e, r, -1, t.line, t.col)
+        if pr == 3 {
+            let t2 = _peek(p)
+            if t2.kind == "op" & map_get_or(PREC, t2.text, 0) == 3 { return _fail(p, "comparisons do not chain", t2) }
+        }
     }
     return -1
 }
 
-fn _expr(p: Parser) -> int {
-    let e = _and(p)
-    while _failed(p) == false {
-        let t = _peek(p)
-        if _is_op(t, "|") == false { return e }
-        _next(p)
-        let r = _and(p)
-        if _failed(p) { return -1 }
-        e = node(p.ast, "bin", "|", e, r, -1, t.line, t.col)
-    }
-    return -1
-}
+fn _expr(p: Parser) -> int { return _binary(p, 1) }
 
 fn _block(p: Parser) -> int {
     let t = _peek(p)

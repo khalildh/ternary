@@ -1,25 +1,11 @@
-import vmc_parse as Q
-import vmc_types as Y
-import vmc_lower as W
-import vmc_gen
 import vmc
+import vmc_gen
 fn ms() -> int { return clock_ns() / 1000000 }
 let t0 = ms()
-let src = read_file(args()[0])
-let p = Q.parse_src(src)
-let lp = Q.parse_src(vmc.library_source())
+let C = vmc.compile(read_file(args()[0]))
 let t1 = ms()
-let A = p.ast
-let off = vmc.merge_ast(A, lp.ast)
-let ltop: list[int] = []
-for s in lp.top { push(ltop, s + off) }
-let I = Y.infer(A, p.top, ltop)
+let G = vmc.build(C, 100000, 100000)
 let t2 = ms()
-let low = W.lower_program(I, A, p.top)
+let O = vmc_gen.run_opts(G, 10000000, 0, 0)
 let t3 = ms()
-let G = vmc_gen.gen(low, 1000, 1000)
-let t4 = ms()
-let O = vmc_gen.run_opts(G, 100000, 0, 0)
-let t5 = ms()
-print("parse", t1 - t0, "infer", t2 - t1, "lower", t3 - t2, "gen", t4 - t3, "run", t5 - t4, "ins", len(low.L.code), "K", low.k)
-for i in 0..len(low.L.insts) { print(low.L.insts[i].key) }
+print(C.err, "compile", t1 - t0, "gen", t2 - t1, "run", t3 - t2, "steps", O.steps, "ins", G.nins, "K", G.k, "ms/step", (t3 - t2) / max(O.steps, 1))

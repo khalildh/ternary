@@ -43,7 +43,7 @@ type Ctx = {
     g: list[int],
     regs: list[int],     # register wires r0..r(K-1), then sp, rv
     cache: map[int, int],
-    pwc: map[int, int],  # pure expression (per instruction) -> wire
+    pwc: map[str, int],  # a pure expression's structure -> its wire (shared by all instructions)
     k: int,
     lay: Layout,
     pcs: list[int],
@@ -91,9 +91,22 @@ fn _gate(C: Ctx, w: int, i: int) -> int { return w_reglu(C.c, [(w, 1)], 0, [(C.g
 
 fn _clamp1(C: Ctx, w: int) -> int { return vm.vm_clamp(C.m, w, -1, 1) }
 
-# a pure expression of instruction i as a wire (memoized per instruction)
+# a pure expression as a wire, on the ungated registers (every builder is exact for any tern ints, so an
+# inactive instruction's result is harmless: its contribution is gated afterwards). Shared by structure.
 fn pw(C: Ctx, i: int, e: int) -> int {
-    let key = i * 10000000 + e
+    let P = C.P
+    let o = P.op[e]
+    let key = ""
+    if o == "const" | o == "layout" | o == "label" | o == "reg" {
+        key = format("{}|{}", o, P.v[e])
+    } else {
+        let wa = pw(C, i, P.a[e])
+        let wb = -1
+        let wc = -1
+        if P.b[e] >= 0 { wb = pw(C, i, P.b[e]) }
+        if P.c[e] >= 0 { wc = pw(C, i, P.c[e]) }
+        key = format("{}|{}|{}|{}|{}", o, P.dom[e], wa, wb, wc)
+    }
     let w = map_get_or(C.pwc, key, -1)
     if w >= 0 { return w }
     w = _pw(C, i, e)
@@ -109,7 +122,7 @@ fn _pw(C: Ctx, i: int, e: int) -> int {
     if o == "const" { return w_const(c, P.v[e]) }
     if o == "layout" { return w_const(c, _lay(C.lay, P.v[e])) }
     if o == "label" { return w_const(c, C.pcs[P.v[e]]) }
-    if o == "reg" { return _gated(C, i, P.v[e]) }
+    if o == "reg" { return _reg_wire(C, P.v[e]) }
     let a = pw(C, i, P.a[e])
     let d = P.dom[e]
     if o == "neg" { return xw.neg(X, a) }
@@ -119,10 +132,18 @@ fn _pw(C: Ctx, i: int, e: int) -> int {
         return xw.sel(X, cb, pw(C, i, P.b[e]), pw(C, i, P.c[e]))
     }
     let b = pw(C, i, P.b[e])
+    if (o == "add" | o == "sub") & d == "s" & c.kind[b] == 1 {
+        # pointer + a small constant: no wrap possible
+        if abs(c.cval[b]) <= 1000000000 {
+            if o == "add" { return w_lin(c, [(a, 1)], c.cval[b]) }
+            return w_lin(c, [(a, 1)], -c.cval[b])
+        }
+    }
     if o == "add" { return xw.add(X, a, b, 1) }
     if o == "sub" { return xw.add(X, a, b, -1) }
     if d == "s" & (o == "land" | o == "lor" | o == "cmp3" | o == "lt" | o == "le" | o == "eq") {
         # logic / trit / unit values: exact after clamping to -1..1
+        if o == "eq" & (c.kind[b] == 1 | c.kind[a] == 1) { return xw.eq(X, a, b, true) }
         let ca = _clamp1(C, a)
         let cb = _clamp1(C, b)
         if o == "land" { return xw.land(X, ca, cb) }
@@ -130,7 +151,6 @@ fn _pw(C: Ctx, i: int, e: int) -> int {
         if o == "cmp3" { return xw.cmp3(X, ca, cb) }
         if o == "lt" { return xw.lt(X, ca, cb, true) }
         if o == "le" { return xw.le(X, ca, cb, true) }
-        if X.c.kind[b] == 1 | X.c.kind[a] == 1 { return xw.eq(X, a, b, true) }
         return xw.eq(X, ca, cb, true)
     }
     if o == "lt" { return xw.lt(X, a, b, true) }
@@ -226,14 +246,17 @@ fn gen(low: Lowered, stack: int, heap: int) -> Gen {
     let halts: list[(int, int)] = []
     let rets: list[(int, int)] = []
     let pcterms: list[(int, int)] = []
-    # 1. the read heads' addresses
+    # 1. the read heads' addresses: 0..K the ret frame (0 also ld / calli), then a list's length and data
+    let hlen: list[(int, int)] = []
+    let hdat: list[(int, int)] = []
     for i in 0..n {
         let I = code[i]
         let o = I.op
-        if o == "ldx" | o == "stx" | o == "ld" | o == "calli" {
+        if o == "ld" | o == "calli" { push(haddr[0], (_gate(C, pw(C, i, I.x), i), 1)) }
+        if o == "ldx" | o == "stx" {
             let p = pw(C, i, I.x)
-            push(haddr[0], (_gate(C, p, i), 1))
-            if o == "ldx" | o == "stx" { push(haddr[1], (_gate(C, xw.add(C.X, p, w_const(c, 2), 1), i), 1)) }
+            push(hlen, (_gate(C, p, i), 1))
+            push(hdat, (_gate(C, w_lin(c, [(p, 1)], 2), i), 1))
         }
         if o == "ret" {
             for j in 0..K + 1 { push(haddr[j], (w_reglu(c, [(sp, 1)], j - K - 1, [(g[i], 1)], 0), 1)) }
@@ -243,19 +266,26 @@ fn gen(low: Lowered, stack: int, heap: int) -> Gen {
     for h in 0..NH {
         if len(haddr[h]) > 0 { push(H, vm.vm_read(m, vm_onehot_sum(m, haddr[h], -IMAX, IMAX))) } else { push(H, w_const(c, 0)) }
     }
+    let HL = w_const(c, 0)
+    let HD = w_const(c, 0)
+    if len(hlen) > 0 {
+        # a list header's length and data pointer: small (lemmas: the runtime only stores those there)
+        HL = vm.vm_read_ranged(m, vm_onehot_sum(m, hlen, -IMAX, IMAX), 0, lay.mem)
+        HD = vm.vm_read_ranged(m, vm_onehot_sum(m, hdat, -IMAX, IMAX), 0, lay.mem)
+    }
     # 2. bounds checks and the element head
     let oks = map_new()
     for i in 0..n {
         let I = code[i]
         if I.op == "ldx" | I.op == "stx" {
             let idx = pw(C, i, I.y)
-            let ge0 = xw.not_(C.X, xw.lt(C.X, idx, w_const(c, 0), false), false)
-            let ltn = xw.lt(C.X, idx, H[0], false)
-            let ok = _and(C, _bit(C, ge0), ltn)
+            let ge0 = _bit(C, wire.w_ge(c, idx, w_const(c, 0)))
+            let ltn = _bit(C, wire.w_lt(c, idx, HL))
+            let ok = _and(C, ge0, ltn)
             let fail = _bit(C, w_reglu(c, [(ok, -1)], 1, [(g[i], 1)], 0))
-            vm.vm_trap(m, fail, W.ERR_IDX, _gate(C, idx, i), _gate(C, H[0], i))
+            vm.vm_trap(m, fail, W.ERR_IDX, _gate(C, idx, i), _gate(C, HL, i))
             let safe = w_reglu(c, [(idx, 1)], 0, [(ok, 1)], 0)
-            let ea = _gate(C, xw.add(C.X, H[1], safe, 1), i)
+            let ea = _gate(C, w_lin(c, [(HD, 1), (safe, 1)], 0), i)
             push(eaddr, (ea, 1))
             map_set(oks, i, ok)
             map_set(oks, -1 - i, ea)
@@ -340,7 +370,7 @@ fn gen(low: Lowered, stack: int, heap: int) -> Gen {
             } else {
                 push(pcterms, (w_reglu(c, [(H[0], 1)], 0, [(gi, 1)], 0), 1))
             }
-            let over = xw.lt(C.X, w_const(c, lay.se), w_lin(c, [(_gated(C, i, W.SP), 1)], K + 1), false)
+            let over = _bit(C, wire.w_gt(c, sp, w_const(c, lay.se - K - 1)))
             let fail = _and(C, over, gi)
             vm.vm_trap(m, fail, W.ERR_STACK, w_const(c, 0), w_const(c, 0))
             let en = _bit(C, w_reglu(c, [(fail, -1)], 1, [(gi, 1)], 0))

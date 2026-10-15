@@ -167,7 +167,30 @@ fn _norm(c: Circuit, terms: list[(int, int)], k: int) -> list[(int, int)] {
 
 # (sum of coef * wire + lk) * relu(sum of coef * wire + gk)
 fn w_reglu(c: Circuit, lt: list[(int, int)], lk: int, gt_: list[(int, int)], gk: int) -> int {
-    return _op(c, _norm(c, lt, lk), _norm(c, gt_, gk))
+    return _op(c, _norm_fast(c, lt, lk), _norm_fast(c, gt_, gk))
+}
+
+# _norm without sorting or the ladder when the terms already are distinct wires with trit coefficients
+# (the common case; the result is the same set of terms)
+fn _norm_fast(c: Circuit, terms: list[(int, int)], k: int) -> list[(int, int)] {
+    let n = len(terms)
+    if n > 12 { return _norm(c, terms, k) }
+    for i in 0..n {
+        let t = terms[i]
+        if t.1 != 1 & t.1 != -1 { return _norm(c, terms, k) }
+        for j in 0..i {
+            if terms[j].0 == t.0 { return _norm(c, terms, k) }
+        }
+    }
+    if k == 0 { return terms }
+    let kw = w_const(c, k)
+    for t in terms {
+        if t.0 == kw { return _norm(c, terms, k) }
+    }
+    let out: list[(int, int)] = []
+    for t in terms { push(out, t) }
+    push(out, (kw, 1))
+    return out
 }
 
 # sum of coef * wire + k

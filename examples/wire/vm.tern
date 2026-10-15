@@ -70,7 +70,8 @@ type Vm = {
     cur: list[int],            # wires of the current state (net inputs)
     nxt: list[int],            # wires of the next state (default: unchanged)
     raddr: list[int],          # memory reads: address, address^2, read wire (raw, before forwarding)
-    rsq: list[int],
+    rsp: list[int],                # the address's a relu(a) and a relu(-a): a^2 = p - n
+    rsn: list[int],
     rwire: list[int],
     waddr: list[int],          # write slots: address, value, enable (0 / 1; 0 = the constant-1 wire 0)
     wval: list[int],
@@ -109,10 +110,12 @@ type Prog = {
     next: tensor[int64, 1],        # next-state wires
     halt: int,                     # halt flag wire
     sa: list[list[int]],           # reads after layer d (d = 0: before layer 1): address, address^2, read wire
-    s2: list[list[int]],
+    spp: list[list[int]],          # ... and their a relu(a), a relu(-a)
+    snn: list[list[int]],
     sr: list[list[int]],
     wam: list[int],                # per write slot: masked address, its square, key step, value
-    wa2: list[int],
+    wap: list[int],
+    wan: list[int],
     wks: list[int],
     wv: list[int],
     ops: int,
@@ -181,7 +184,7 @@ fn _vm_new(names: list[str], msize: int, stat: logic, lo: list[int], hi: list[in
     }
     let nxt: list[int] = []
     for w in cur { push(nxt, w) }
-    return Vm { c: c, names: all, nuser: len(names), cur: cur, nxt: nxt, raddr: [], rsq: [], rwire: [], waddr: [],
+    return Vm { c: c, names: all, nuser: len(names), cur: cur, nxt: nxt, raddr: [], rsp: [], rsn: [], rwire: [], waddr: [],
                 wval: [], wen: [], tflag: [], tcode: [], ti1: [], ti2: [], msize: msize, stat: stat, slo: slo,
                 shi: shi, decl: map_new(), dlo: [], dhi: [] }
 }
@@ -279,17 +282,22 @@ fn vm_trap(m: Vm, flag: int, code: int, i1: int, i2: int) {
 # A memory read of the address wire `addr`: a new wire holding mem[addr]. A read outside 0..M-1 stops
 # the machine with ERR_READ. Writes made earlier in this step (vm_write calls before this read) are
 # forwarded: the latest one to the same address wins over the memory.
-fn vm_read(m: Vm, addr: int) -> int {
+fn vm_read(m: Vm, addr: int) -> int { return vm_read_ranged(m, addr, -IMAX, IMAX) }
+
+# vm_read whose value is declared to lie in lo..hi (a lemma about what the program stores there)
+fn vm_read_ranged(m: Vm, addr: int, lo: int, hi: int) -> int {
     let c = m.c
     let a = addr
     if m.stat { a = vm_clamp(m, addr, -1, m.msize) }       # the query's address (squared below)
-    let sq = w_mul(c, a, a)
+    let sp_ = w_reglu(c, [(a, 1)], 0, [(a, 1)], 0)
+    let sn_ = w_reglu(c, [(a, 1)], 0, [(a, -1)], 0)
     let r = w_input(c)
     pop(c.inputs)                        # filled by attention, not an input of the step
-    c.depth[r] = max(c.depth[a], c.depth[sq])
-    vm_declare(m, r, -IMAX, IMAX)        # memory holds tern ints
+    c.depth[r] = max(c.depth[sp_], c.depth[sn_])
+    vm_declare(m, r, lo, hi)             # memory holds tern ints
     push(m.raddr, a)
-    push(m.rsq, sq)
+    push(m.rsp, sp_)
+    push(m.rsn, sn_)
     push(m.rwire, r)
     if m.msize >= 0 {
         let bad = w_lin(c, [(_inrange(m, addr, 0, m.msize), -1)], 1)
@@ -304,6 +312,7 @@ fn vm_read(m: Vm, addr: int) -> int {
             vm_declare(m, hit, 0, 1)
         }
         v = vm_sel(m, hit, m.wval[w], v, -IMAX, IMAX)
+        vm_declare(m, v, lo, hi)
     }
     return v
 }
@@ -412,7 +421,8 @@ fn vm_build(m: Vm, cond: int) -> Prog {
     let W = len(m.waddr)
     assert(W <= 64, "vm: at most 64 write slots (key steps W t must fit)")
     let wam: list[int] = []
-    let wa2: list[int] = []
+    let wap: list[int] = []
+    let wan: list[int] = []
     let wks: list[int] = []
     for w in 0..W {
         let en = commit
@@ -422,10 +432,11 @@ fn vm_build(m: Vm, cond: int) -> Prog {
         }
         let am = vm_sel(m, en, m.waddr[w], w_const(c, NOADDR), NOADDR, max(m.msize, 0))
         push(wam, am)
-        push(wa2, w_mul(c, am, am))
+        push(wap, w_reglu(c, [(am, 1)], 0, [(am, 1)], 0))
+        push(wan, w_reglu(c, [(am, 1)], 0, [(am, -1)], 0))
         push(wks, w_lin(c, [(t, W)], w))
     }
-    return _compile(m, nx, halt, wam, wa2, wks)
+    return _compile(m, nx, halt, wam, wap, wan, wks)
 }
 
 fn _lo(m: Vm, i: int) -> int {
@@ -438,7 +449,7 @@ fn _hi(m: Vm, i: int) -> int {
     return IMAX
 }
 
-fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wa2: list[int], wks: list[int]) -> Prog {
+fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wap: list[int], wan: list[int], wks: list[int]) -> Prog {
     let c = m.c
     let n = wire.w_size(c)
     let nl = wire.w_layers(c)
@@ -491,23 +502,26 @@ fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wa2: list[int], wks
         assert(why == "", "vm: the static range proof failed: " + why)
     }
     let sa: list[list[int]] = []
-    let s2: list[list[int]] = []
+    let spp: list[list[int]] = []
+    let snn: list[list[int]] = []
     let sr: list[list[int]] = []
     for d in 0..nl + 1 {
         push(sa, [])
-        push(s2, [])
+        push(spp, [])
+        push(snn, [])
         push(sr, [])
     }
     for k in 0..len(m.rwire) {
         let d = c.depth[m.rwire[k]]
         push(sa[d], m.raddr[k])
-        push(s2[d], m.rsq[k])
+        push(spp[d], m.rsp[k])
+        push(snn[d], m.rsn[k])
         push(sr[d], m.rwire[k])
     }
     return Prog {
         nw: n, layers: layers, cwires: tensor(cw, "int64"), cvals: tensor(cv, "int64"), names: m.names,
         nuser: m.nuser, msize: m.msize, state: tensor(m.cur, "int64"), next: tensor(nx, "int64"), halt: halt,
-        sa: sa, s2: s2, sr: sr, wam: wam, wa2: wa2, wks: wks, wv: m.wval, ops: ops, weights: nz, rmax: rmax,
+        sa: sa, spp: spp, snn: snn, sr: sr, wam: wam, wap: wap, wan: wan, wks: wks, wv: m.wval, ops: ops, weights: nz, rmax: rmax,
         wmax: wmax, stat: m.stat,
     }
 }
@@ -591,22 +605,25 @@ fn _intervals(m: Vm, nx: list[int]) -> str {
 
 # ---- the attention memory ----------------------------------------------------------------------
 
-# The KV cache as the attention sees it: keys (a, a, -a^2, -1), key steps, values; row 0 the default row.
+# The KV cache as the attention sees it: keys (a, a, -p, n, -1, 1) with p = a relu(a), n = a relu(-a)
+# (a^2 = p - n), key steps, values; row 0 the default row. A query of address r is (r, r, 1, 1, p_r, n_r):
+#   s1 = 2 r a - p + n - p_r + n_r = 2 r a - a^2 - r^2 = -(r - a)^2
+# (the net gives a^2 as the two products p, n, one layer; their difference is folded into the score).
 # (the tensors sit in one-element lists so that the cache can grow)
 type Kv = { keys: list[tensor[int64, 2]], ks: list[tensor[int64, 1]], vals: list[tensor[int64, 1]], n: list[int] }
 
 fn kv_new(cap: int) -> Kv {
-    let kv = Kv { keys: [zeros("int64", [cap + 1, 4])], ks: [zeros("int64", [cap + 1])], vals: [zeros("int64", [cap + 1])],
+    let kv = Kv { keys: [zeros("int64", [cap + 1, 6])], ks: [zeros("int64", [cap + 1])], vals: [zeros("int64", [cap + 1])],
                   n: [1] }
     kv.ks[0][0] = -2                     # the default row: key 0 (matches every address), value 0
     return kv
 }
 
-fn kv_append(kv: Kv, a: int, a2: int, ks: int, v: int) {
+fn kv_append(kv: Kv, a: int, p: int, q: int, ks: int, v: int) {
     let n = kv.n[0]
     if n == len(kv.ks[0]) {
         let cap = 2 * n
-        let k2 = zeros("int64", [cap, 4])
+        let k2 = zeros("int64", [cap, 6])
         let s2 = zeros("int64", [cap])
         let v2 = zeros("int64", [cap])
         assign(k2[0..n], kv.keys[0])
@@ -616,11 +633,14 @@ fn kv_append(kv: Kv, a: int, a2: int, ks: int, v: int) {
         kv.ks[0] = s2
         kv.vals[0] = v2
     }
-    kv.keys[0][n] = tensor([a, a, -a2, -1], "int64")
+    kv.keys[0][n] = tensor([a, a, -p, q, -1, 1], "int64")
     kv.ks[0][n] = ks
     kv.vals[0][n] = v
     kv.n[0] = n + 1
 }
+
+# a write of address a (computing its p, n here: tests and the prompt)
+fn kv_append_at(kv: Kv, a: int, ks: int, v: int) { kv_append(kv, a, a * max(a, 0), a * max(-a, 0), ks, v) }
 
 # exactly one-hot integer softmax weights of the scores s (max gap 1 -> 0), as 0 / 1
 fn _hard(s: tensor[int64, 1]) -> tensor[int64, 1] {
@@ -629,20 +649,22 @@ fn _hard(s: tensor[int64, 1]) -> tensor[int64, 1] {
     return p / tsum(p)
 }
 
-# Read address r (r2 = r^2 from the net): the lexicographic hard attention over the cache.
-fn attn_read(kv: Kv, r: int, r2: int) -> int {
+# Read address r (p, q: r relu(r), r relu(-r) from the net): the lexicographic hard attention over the cache.
+fn attn_read(kv: Kv, r: int, p: int, q: int) -> int {
     let n = kv.n[0]
-    let s1 = kv.keys[0][0..n] @ tensor([r, r, 1, r2], "int64")     # -(r - a)^2
+    let s1 = kv.keys[0][0..n] @ tensor([r, r, 1, 1, p, q], "int64")     # -(r - a)^2
     let mask = gt(iexp(shl(max(s1 - tmax(s1), -64) * READ_SCALE, 16)), 0)   # the rows with s1 = max (= 0)
     assert(tsum(cast(mask, "int64")) >= 1, "vm: no row matches")
     let ks = kv.ks[0][0..n]
     let lo = tmin(ks) - 1
     let s2 = where(mask, ks, lo)
     let w = _hard(s2)
-    let p = iexp(shl(max(s2 - tmax(s2), -64) * READ_SCALE, 16))
-    assert(tsum(cast(gt(p, 0), "int64")) == 1 & tsum(w) == 1, "vm: a memory read is not one-hot")
+    let pp = iexp(shl(max(s2 - tmax(s2), -64) * READ_SCALE, 16))
+    assert(tsum(cast(gt(pp, 0), "int64")) == 1 & tsum(w) == 1, "vm: a memory read is not one-hot")
     return tsum(w * kv.vals[0][0..n])
 }
+
+fn attn_read_at(kv: Kv, r: int) -> int { return attn_read(kv, r, r * max(r, 0), r * max(-r, 0)) }
 
 # ---- the runner --------------------------------------------------------------------------------
 
@@ -671,9 +693,9 @@ fn _layer(l: SLayer, v: tensor[int64, 1], wmax: int) -> tensor[int64, 1] {
     return scatter_add(v, l.idx, lv * gv)
 }
 
-fn _read(kv: Kv, mem: map[int, int], mode: int, a: int, a2: int) -> int {
+fn _read(kv: Kv, mem: map[int, int], mode: int, a: int, p: int, q: int) -> int {
     if mode == READ_INDEX { return map_get_or(mem, a, 0) }
-    let x = attn_read(kv, a, a2)
+    let x = attn_read(kv, a, p, q)
     if mode == READ_CHECK { assert_eq(x, map_get_or(mem, a, 0)) }
     return x
 }
@@ -694,7 +716,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     let kv = kv_new(len(mem0) + 64)
     let mem = map_new()
     for a in 0..len(mem0) {
-        if attn { kv_append(kv, a, a * a, -1, mem0[a]) }
+        if attn { kv_append_at(kv, a, -1, mem0[a]) }
         map_set(mem, a, mem0[a])
     }
     let s0: list[int] = []
@@ -703,7 +725,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     let st = tensor(s0, "int64")
     let prev = st
     let base = scatter_add(zeros("int64", [P.nw]), P.cwires, P.cvals)
-    let wslots = concat(concat(P.wam, P.wa2), concat(P.wks, P.wv))
+    let wslots = concat(concat(concat(P.wam, P.wap), P.wan), concat(P.wks, P.wv))
     let wsel = tensor(wslots, "int64")
     let watch = tensor(o.watch, "int64")
     let trace: list[list[int]] = []
@@ -718,12 +740,14 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     let rd: list[int] = []
     let ra: list[tensor[int64, 1]] = []
     let rq: list[tensor[int64, 1]] = []
+    let rn: list[tensor[int64, 1]] = []
     let rr: list[tensor[int64, 1]] = []
     for d in 0..nl + 1 {
         if len(P.sa[d]) > 0 {
             push(rd, d)
             push(ra, tensor(P.sa[d], "int64"))
-            push(rq, tensor(P.s2[d], "int64"))
+            push(rq, tensor(P.spp[d], "int64"))
+            push(rn, tensor(P.snn[d], "int64"))
             push(rr, tensor(P.sr[d], "int64"))
         }
     }
@@ -733,7 +757,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
         let ri = 0
         if nrd > 0 {
             if rd[0] == 0 {
-                v = _reads(v, kv, mem, o.mode, ra[0], rq[0], rr[0])
+                v = _reads(v, kv, mem, o.mode, ra[0], rq[0], rn[0], rr[0])
                 reads = reads + len(ra[0])
                 ri = 1
             }
@@ -748,7 +772,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
                 }
                 if ri < nrd & ovf < 0 {
                     if rd[ri] == d {
-                        v = _reads(v, kv, mem, o.mode, ra[ri], rq[ri], rr[ri])
+                        v = _reads(v, kv, mem, o.mode, ra[ri], rq[ri], rn[ri], rr[ri])
                         reads = reads + len(ra[ri])
                         ri = ri + 1
                     }
@@ -759,7 +783,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
             let row: list[int] = []
             for k in 0..P.nuser + 1 { push(row, st[k]) }
             if o.snap {
-                for a in 0..P.msize { push(row, _read(kv, mem, o.mode, a, a * a)) }
+                for a in 0..P.msize { push(row, _read(kv, mem, o.mode, a, a * a, 0)) }
             }
             push(trace, row)
         } else {
@@ -782,8 +806,8 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
             let wv = _ints(take(v, wsel))
             for w in 0..W {
                 let a = wv[w]
-                if attn { kv_append(kv, a, wv[W + w], wv[2 * W + w], wv[3 * W + w]) }
-                if a != NOADDR | attn { map_set(mem, a, wv[3 * W + w]) }
+                if attn { kv_append(kv, a, wv[W + w], wv[2 * W + w], wv[3 * W + w], wv[4 * W + w]) }
+                if a != NOADDR | attn { map_set(mem, a, wv[4 * W + w]) }
             }
         }
         prev = st
@@ -802,14 +826,15 @@ fn _ints(t: tensor[int64, 1]) -> list[int] {
 
 # the reads of one stage: addresses and squares from v, values into the read wires
 fn _reads(v: tensor[int64, 1], kv: Kv, mem: map[int, int], mode: int, ra: tensor[int64, 1], rq: tensor[int64, 1],
-          rr: tensor[int64, 1]) -> tensor[int64, 1] {
+          rn: tensor[int64, 1], rr: tensor[int64, 1]) -> tensor[int64, 1] {
     let a = to_ints(take(v, ra))
     let vals: list[int] = []
     if mode == READ_INDEX {
         for x in a { push(vals, map_get_or(mem, x, 0)) }
     } else {
         let q = to_ints(take(v, rq))
-        for k in 0..len(a) { push(vals, _read(kv, mem, mode, a[k], q[k])) }
+        let qn = to_ints(take(v, rn))
+        for k in 0..len(a) { push(vals, _read(kv, mem, mode, a[k], q[k], qn[k])) }
     }
     return scatter_add(v, rr, tensor(vals, "int64"))
 }

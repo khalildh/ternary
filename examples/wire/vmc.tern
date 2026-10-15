@@ -66,19 +66,87 @@ fn _fail(msg: str, line: int, col: int) -> Comp {
     return Comp { err: msg, el: line, ec: col, low: W.lower_program(I, A, []) }
 }
 
-fn library_source() -> str {
-    let src = vmc_lib.DATATYPES + vmc_lib.RUNTIME
-    match try_read_file("tern/std/prelude.tern") {
-        Ok(s) => { src = src + s }
-        Err(e) => {}
+# the tern prelude's public functions (tern/std/prelude.tern): compiled when the program names one
+fn _prelude() -> str {
+    return match try_read_file("tern/std/prelude.tern") {
+        Ok(s) => s
+        Err(e) => ""
     }
+}
+
+fn _uses_prelude(src: str, prelude: str) -> logic {
+    for line in split(prelude, "\n") {
+        if starts_with(line, "fn ") & starts_with(line, "fn _") == false {
+            let name = substr(line, 3, find(line, "("))
+            if contains(src, name + "(") | contains(src, name + ")") | contains(src, name + ",") { return true }
+        }
+    }
+    return false
+}
+
+# the chunks a program probably needs (a missing one is added on demand)
+fn _guess_chunks(src: str) -> list[str] {
+    let cs = ["CORE"]
+    if contains(src, "/") | contains(src, "%") { push(cs, "DIV") }
+    if contains(src, "*") { push(cs, "MUL") }
+    if contains(src, "\"") | contains(src, "str(") | contains(src, "format(") | contains(src, "..") { push(cs, "STR") }
+    if contains(src, "map_") | contains(src, "set_") { push(cs, "MAP") }
+    if contains(src, "unwrap") | contains(src, "expect") { push(cs, "UNWRAP") }
+    return cs
+}
+
+fn _with_deps(cs: list[str]) -> list[str] {
+    let out: list[str] = []
+    let work: list[str] = []
+    for c in cs { push(work, c) }
+    while len(work) > 0 {
+        let c = pop(work)
+        if has(out, c) == false {
+            push(out, c)
+            for i in 0..len(vmc_lib.CHUNKS) {
+                if vmc_lib.CHUNKS[i] == c {
+                    for d in vmc_lib.CHUNK_DEPS[i] { push(work, d) }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn library_source(chunks: list[str], prelude: logic) -> str {
+    let src = vmc_lib.DATATYPES
+    for c in vmc_lib.CHUNKS {
+        if has(chunks, c) { src = src + vmc_lib.chunk_source(c) }
+    }
+    if prelude { src = src + _prelude() }
     return src
 }
 
 fn compile(src: str) -> Comp {
+    let chunks = _with_deps(_guess_chunks(src))
+    let prelude = _uses_prelude(src, _prelude())
+    while true {
+        let C = _compile(src, chunks, prelude)
+        if starts_with(C.err, "__need__ ") {
+            let more = vmc_lib.chunk_of(substr(C.err, 9, len(C.err)))
+            assert(more != "" & has(chunks, more) == false, "vmc: a missing runtime function: " + C.err)
+            push(chunks, more)
+            chunks = _with_deps(chunks)
+        } else {
+            if starts_with(C.err, "undefined name '") & prelude == false {
+                prelude = true
+            } else {
+                return C
+            }
+        }
+    }
+    return _fail("unreachable", 0, 0)
+}
+
+fn _compile(src: str, chunks: list[str], prelude: logic) -> Comp {
     let p = Q.parse_src(src)
     if p.err != "" { return _fail(p.err, p.eline, p.ecol) }
-    let lp = Q.parse_src(library_source())
+    let lp = Q.parse_src(library_source(chunks, prelude))
     assert(lp.err == "", format("vmc: the library does not parse: {} at {}:{}", lp.err, lp.eline, lp.ecol))
     let A = p.ast
     let off = merge_ast(A, lp.ast)

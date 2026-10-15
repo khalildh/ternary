@@ -304,7 +304,10 @@ fn call_lib(L: Low, name: str, args: list[int], atys: list[int], rty: int, node:
     let I = L.I
     let T = L.T
     let f = map_get_or(I.ftop, name, -1)
-    assert(f >= 0, "vmc: no library function " + name)
+    if f < 0 {
+        _cerr(L, "__need__ " + name, node)          # vmc.compile adds the runtime chunk and retries
+        return pconst(L.P, 0)
+    }
     # the instance: unify a copy of f's type with the argument types
     let m = map_new()
     for v in I.fvars[f] { map_set(m, v, Y.tvar(T)) }

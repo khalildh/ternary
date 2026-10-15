@@ -1,0 +1,10 @@
+import vmc_parse as Q
+import vmc
+fn ms() -> int { return clock_ns() / 1000000 }
+let src = vmc.library_source()
+let t0 = ms()
+let toks = Q.lex(src)
+let t1 = ms()
+let p = Q.parse_src(src)
+let t2 = ms()
+print(len(src), len(toks), "lex", t1 - t0, "lex+parse", t2 - t1)
