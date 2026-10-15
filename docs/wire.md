@@ -58,6 +58,9 @@ print(w_run(net, [5])[r])     # 10: a 4-layer net with 16 trit weights
 Kleene logic, max of 16, gcd unrolled 20 steps, a polynomial);
 `uv run python -m tern.test examples/wire/` runs the tests.
 
+The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.md)
+(`examples/wire/decompile.tern`).
+
 ## Limits and next steps
 
 - Both branches always run and loops are unrolled, so a net grows with the steps it takes; a

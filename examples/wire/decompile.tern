@@ -960,8 +960,9 @@ fn dc_lift(D: DState, raw: Raw, named: list[int]) -> Lift {
     return Lift { outs: outs, val: cur, udeps: udeps }
 }
 
-# Stage 2: which wires become named values (used by two or more live units).
-fn dc_names(raw: Raw, lf: Lift) -> list[int] {
+# Stage 2: which wires become named values (used by two or more live units); D is the
+# state lf was lifted in.
+fn dc_names(D: DState, raw: Raw, lf: Lift) -> list[int] {
     let live: list[int] = []
     let count: list[int] = []
     for w in 0..raw.n {
@@ -983,10 +984,19 @@ fn dc_names(raw: Raw, lf: Lift) -> list[int] {
         }
         i = i - 1
     }
+    # named: used twice or more, with two or more terms of which two are nonlinear or one is
+    # a product (one relu plus an affine part stays visible to the comparison / max idioms;
+    # the relu atom itself is shared anyway)
     let named: list[int] = []
     for w in 0..raw.n {
         let nm = 0
-        if count[w] >= 2 & len(lf.val[w].t) >= 2 { nm = 1 }
+        let nonlin = 0
+        let prods = 0
+        for tc in lf.val[w].t {
+            if D.kind[tc.0] != 0 { nonlin = nonlin + 1 }
+            if D.kind[tc.0] == 2 | D.kind[tc.0] == 3 { prods = prods + 1 }
+        }
+        if count[w] >= 2 & len(lf.val[w].t) >= 2 & (nonlin >= 2 | prods >= 1) { nm = 1 }
         push(named, nm)
     }
     for w in raw.inputs { named[w] = 0 }
@@ -1223,17 +1233,20 @@ fn _product(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
             if _only_linear(D, rest) {
                 y = rest
             } else {
-                y = a_restrict(rest, other)
+                y = a_withk(a_restrict(rest, other), rest.k)
             }
             let x = a_add(a_scale(other, c), y, 1)
-            # [h >= t] ? x : y with x - y = +-h and t in {0, 1}: max / min of x and y
-            if it.c == 1 & (it.t == 0 | it.t == 1) & len(it.h.t) > 0 {
+            # [h >= t] ? x : y with x - y = h - t + e (e = 0 or 1) is max(x, y), with
+            # y - x = h - t + e it is min(x, y); for [h < t] the arms swap
+            if it.c == 1 & len(it.h.t) > 0 {
                 let d = a_add(x, y, -1)
-                let hx = it.h
-                if it.rise == false { hx = a_scale(it.h, -1) }
-                if a_eq(d, hx) | a_eq(d, a_scale(hx, -1)) {
-                    let fnm = "min"
-                    if a_eq(d, hx) { fnm = "max" }
+                if it.rise == false { d = a_scale(d, -1) }
+                let d0 = a_withk(it.h, -it.t)
+                let fnm = ""
+                if a_eq(d, d0) | a_eq(d, a_add(d0, a_const(1), 1)) { fnm = "max" }
+                let nd = a_scale(d, -1)
+                if a_eq(nd, d0) | a_eq(nd, a_add(d0, a_const(1), 1)) { fnm = "min" }
+                if fnm != "" {
                     _stat(R, fnm)
                     push(items, _item(1, _call2(fnm, render_aff(R, x, P_TOP), render_aff(R, y, P_TOP)), P_ATOM))
                     return a_add(rest, y, -1)
@@ -1603,7 +1616,7 @@ fn dc_analyze(raw: Raw, ins: list[InSpec], opts: Opts) -> (DState, Lift) {
     let zero: list[int] = []
     for w in 0..raw.n { push(zero, 0) }
     let lf1 = dc_lift(D1, raw, zero)
-    let named = dc_names(raw, lf1)
+    let named = dc_names(D1, raw, lf1)
     let D = dc_state(ins, opts.exact_limit)
     let lf = dc_lift(D, raw, named)
     return (D, lf)
@@ -1721,7 +1734,7 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     let D1 = dc_state(ins, opts.exact_limit)
     let zero: list[int] = []
     for w in 0..raw.n { push(zero, 0) }
-    let named = dc_names(raw, dc_lift(D1, raw, zero))
+    let named = dc_names(D1, raw, dc_lift(D1, raw, zero))
     let it = 0
     while it < 3 {
         let D = dc_state(ins, opts.exact_limit)
