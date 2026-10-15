@@ -65,6 +65,8 @@ import `examples/trit_update.tern`, so run them with `TERN_PATH=examples`).
 The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.md)
 (`examples/wire/decompile.tern`).
 
+A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
+
 ## Limits and next steps
 
 - Both branches always run and loops are unrolled, so a net grows with the steps it takes; a

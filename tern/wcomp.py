@@ -95,6 +95,12 @@ class Program:
             Y[nz] = np.add.reduceat(terms, self.rowptr[:-1][nz], axis=0)
         return Y[:, 0] if vec else Y
 
+    def encoded_bits(self):
+        """Bits of a compact encoding of the program: per temp two operand ids and a sign, per row
+        term one id and a sign, ids of ceil(log2(nodes)) bits (row lengths not counted)."""
+        L = max(1, math.ceil(math.log2(max(self.k + self.ntemps, 2))))
+        return self.ntemps * (2 * L + 1) + len(self.cols) * (L + 1)
+
     def depth(self):
         """Longest chain of additions to any output (temps as a DAG, row sums as balanced trees)."""
         d = np.zeros(self.k + self.ntemps, np.int64)
@@ -1020,13 +1026,13 @@ def main(argv=None):
                 r = {"name": n, **stats(p, W)}
                 if not a.no_verify:
                     r["ok"] = verify(p, W, 4)
-                r["code_vs_t5"] = round(p.adds * 4 / packed_bytes(*W.shape)["t5"], 2)  # ~4 bytes / add
+                r["prog_bits_per_weight"] = round(p.encoded_bits() / W.size, 2)  # vs 1.6 for .t5 weights
                 rows.append(_round(r))
                 if a.json:
                     print(json.dumps(rows[-1]), flush=True)
         if not a.json:
             print(_fmt_table(rows, ["name", "method", "m", "k", "nnz", "adds", "adds_per_weight", "adds_per_nnz",
-                                    "compile_s", "ok", "code_vs_t5"]))
+                                    "compile_s", "ok", "prog_bits_per_weight"]))
     elif a.cmd == "bench":
         for n, W in mats.items():
             p = compile(W, a.method)
