@@ -117,7 +117,185 @@ that calls it on every point and compares with `dc_eval` (the net run on the poi
 same arithmetic as `w_run`), and `tests/test_wire_decompile.py` runs those programs. In addition
 `dc_lift_check` counts the points where the lifted forms (before rendering) agree with the net.
 
-RESULTS_PLACEHOLDER
+## Results
+
+Fidelity is the fraction of domain points where the emitted function, run by the interpreter,
+gives the net's outputs. It was **100% for every one of the 54 nets** below (10 + 36 + 8; all
+points of each domain, a 4096-point sample for `max8`). Size is the emitted function's body: lines
+and operators (arithmetic, comparisons, calls, match arms). Idioms are counted in the emitted text
+(`relu`: a `max(expression, 0)` left over; `mul`: a product of two non-constants).
+
+### Tier a: nets compiled by wire.tern
+
+| net | program | layers / units / weights | ranges | lines / ops | idioms |
+|---|---|---|---|---|---|
+| select | `a > 4 ? 10 : 12`, a in -20..20 | 4 / 5 / 16 | exact | 1 / 3 | select, compare |
+| compare | `>= > <= < == <=>`, min, max, abs, `*`; x, y in -9..9 | 3 / 31 / 100 | exact | 1 / 16 | compare 5, cmp3, min, max, abs, mul |
+| kleene | `p & q`, `p \| q`, `-p`, `(p & q) \| -r` on trits | 4 / 10 / 28 | exact | 1 / 6 | min 2, max 2 |
+| max8 | tree max of 8 inputs in -50..50 | 6 / 14 / 42 | intervals | 1 / 7 | max 7 |
+| lookup | `[28, -44, 0, 60, 7][i]`, i in -3..8 | 3 / 20 / 85 | exact | 1 / 6 | lookup |
+| gcd | gcd by subtraction, 12 steps unrolled, a, b in 1..12 | 48 / 144 / 456 | exact | 21 / 105 | select 21, compare 21, let 20 |
+| poly | `3x^2 - 10xy + 7`, x, y in -20..20 | 7 / 16 / 43 | exact | 1 / 7 | mul 2 |
+| affine | `9a - 5b + 42`, `1000a`, `-81b` (3^k ladders) | 13 / 33 / 93 | exact | 1 / 8 | |
+| clamp_pick | `min(max(x, 0), 9)`, `x < y ? x + y : x - y` | 4 / 11 / 34 | exact | 1 / 8 | select, compare, min, max |
+| max3 | `m = a; if b > m {m = b}; if c > m {m = c}`, in 0..7 | 8 / 10 / 32 | exact | 1 / 2 | max 2 |
+
+Every net decompiles to the program it came from, in one line, except gcd (one `let` per
+half-step). Before and after for max3 (the net as `<name>_net.txt` prints it):
+
+```text
+w4 = (1) * relu(-a + b)                 w10 = (1) * relu(c - w9)
+w6 = (1) * relu(-a + b - 1)             w11 = (1) * relu(c - w9 - 1)
+w7 = (w4 - w6) * relu(1)                w12 = (w10 - w11) * relu(1)
+w8 = (-a + b) * relu(w7)                w13 = (c - w9) * relu(w12)
+w9 = (a + w8) * relu(1)                 w14 = (w9 + w13) * relu(1)
+```
+
+```tern
+fn max3(a: int, b: int, c: int) -> int {
+    return max(c, max(a, b))
+}
+```
+
+`w7` is the bit `[b > a]`, `w8 = (b - a) * [b > a]` a select whose arms differ by the compared
+difference, so `w9` is `max(a, b)`; the same again with `c`. The other one-liners:
+
+```tern
+return [bit(x >= y), bit(x > y), bit(x <= y), bit(x < y), bit(x == y), int(x <=> y), min(x, y), max(x, y), abs(x), x * y]
+return [min(p, q), max(p, q), -p, max(min(p, q), -r)]                       # Kleene and / or / not
+return max(max(max(a, b), max(c, d)), max(max(e, f), max(g, h)))
+return match i { 0 => 28, 1 => -44, 3 => 60, 4 => 7, _ => 0 }               # 20 units, 85 weights
+return 3 * x * x - 10 * x * y + 7
+return [9 * a - 5 * b + 42, 1000 * a, -81 * b]                              # 33 units of ladders
+return [min(max(x, 0), 9), match x >= y { true => x - y, _ => x + y }]
+```
+
+and the unrolled gcd (144 units):
+
+```tern
+fn gcd(a: int, b: int) -> int {
+    let v1 = match a > b { true => a - b, _ => a }
+    let v2 = match a >= b { true => b, _ => b - a }
+    let v3 = match v1 > v2 { true => v1 - v2, _ => v1 }
+    let v4 = match v1 >= v2 { true => v2, _ => v2 - v1 }
+    ...
+    let v20 = match v17 >= v18 { true => v18, _ => v18 - v17 }
+    return match v19 > v20 { true => v19 - v20, _ => v19 }
+}
+```
+
+The 12th step never changes anything for inputs in 1..12, so it is gone (its gates are never
+positive on the domain), and of the 11th only the update of `a`, the output, is left. Conditions
+come out in whichever orientation the canonical form has (`a >= b` with swapped arms instead of
+`b > a`), and `match` replaces the ternary operator tern does not have. With interval ranges
+instead of exact ones (`exact_limit: 0`) `compare` decompiles to the same text (a tern test), and
+`max8` (101^8 points) only ever uses intervals.
+
+### Tier b: compiled nets, perturbed and retrained
+
+Each net got 1, 3 or 6 weights set to a random other trit (`tt_perturb`), was decompiled, then
+retrained toward the original program on the whole domain (`tt_train`: 20000 steps of trit
+coordinate descent with annealing) and decompiled again.
+
+| net | flips | perturbed net = program | decompiled (lines / ops) | idioms | retrained: wrong points | decompiled (lines / ops) | idioms |
+|---|---|---|---|---|---|---|---|
+| select | 1 | 0.0% | 1 / 3 | select 1, compare 1 | 0 | 1 / 3 | select 1, compare 1 |
+| select | 3 | 61.0% | 1 / 3 | select 1, compare 1 | 15 | 1 / 3 | min 1 |
+| select | 6 | 0.0% | 1 / 0 |  | 16 | 1 / 0 |  |
+| max3 | 1 | 78.1% | 1 / 4 | compare 1, max 1 | 0 | 1 / 2 | max 2 |
+| max3 | 3 | 48.4% | 1 / 4 | select 1, compare 1 | 0 | 1 / 2 | max 2 |
+| max3 | 6 | 5.5% | 2 / 15 | select 1, compare 1, min 1, max 1, relu 1, mul 1, let 1 | 251 | 7 / 162 | select 10, compare 10, min 1, relu 6, mul 9, let 6 |
+| clamp_pick | 1 | 3.2% | 1 / 12 | select 1, compare 1, min 1, max 1 | 0 | 1 / 12 | select 1, compare 1, min 1, max 3 |
+| clamp_pick | 3 | 80.7% | 1 / 16 | select 1, compare 1, max 2, relu 1, mul 1 | 263 | 2 / 34 | select 1, compare 3, min 2, relu 2, mul 1, let 1 |
+| clamp_pick | 6 | 1.7% | 1 / 8 | min 1, max 1 | 565 | 1 / 64 | min 6, max 2, relu 6, mul 3 |
+| kleene | 1 | 33.3% | 1 / 9 | min 1, max 2, relu 1 | 5 | 3 / 28 | min 2, max 1, relu 2, mul 4, let 2 |
+| kleene | 3 | 77.8% | 1 / 18 | select 1, compare 1, min 1, max 2, relu 1 | 2 | 3 / 29 | min 3, max 1, relu 4, mul 3, let 2 |
+| kleene | 6 | 18.5% | 1 / 7 | min 1, max 1 | 12 | 6 / 71 | min 2, max 3, relu 4, mul 5, let 5 |
+| lookup | 1 | 66.7% | 1 / 16 | lookup 1, compare 1, relu 1 | 3 | 1 / 4 | lookup 1 |
+| lookup | 3 | 25.0% | 1 / 21 | lookup 1, compare 1 | 2 | 1 / 4 | lookup 1 |
+| lookup | 6 | 33.3% | 1 / 11 | lookup 1, compare 1 | 2 | 1 / 4 | lookup 1 |
+| gcd | 1 | 11.1% | 5 / 28 | select 5, compare 5, let 4 | 66 | 13 / 497 | select 25, compare 28, cmp3 2, min 24, max 43, relu 10, mul 13, let 12 |
+| gcd | 3 | 10.4% | 5 / 36 | select 5, compare 7, let 4 | 65 | 17 / 575 | select 28, compare 37, cmp3 3, min 10, abs 1, max 4, relu 19, mul 14, let 16 |
+| gcd | 6 | 0.0% | 3 / 42 | select 3, compare 3, min 2, max 1, relu 3, mul 1, let 2 | 96 | 13 / 285 | select 17, compare 21, cmp3 2, min 13, max 2, relu 10, mul 11, let 12 |
+
+All 36 decompilations are exact. A perturbed net decompiles almost as small as the original: the
+code says what the flipped weight did.
+
+```tern
+return match a > 4 { true => 6, _ => 8 }        # select, 1 flip: both arms 4 lower (0% of points right)
+return match a == 5 { true => 4, _ => 12 }      # select, 3 flips: the gate became a hat at 5
+return max(c, a + bit(a < b))                    # max3, 1 flip: -w6 added to w9 (78% right)
+return match a >= b { true => a, _ => a + b }    # max3, 3 flips
+let v1 = match a > b { true => a - 2 * b, _ => a - b }   # gcd, 1 flip: the first step subtracts b twice
+```
+
+The 4 retrainings that reached the program exactly decompile back to it (`select`, and max3
+twice: `max(c, max(a, b))`, `max(max(a, b), c)`) or to an equivalent with a redundant piece (`clamp_pick`:
+`match x >= y { true => max(x - y, -1), _ => max(2 * x, x + y) }`, equal to `x - y` / `x + y` under
+the condition, which the range analysis, not being path-sensitive, cannot see). The ones that stay
+wrong spread the function over many weights, and the code grows with them (gcd: 13-17 lines and
+285-575 operators, against 3-5 lines for the perturbed nets); small ones still read well
+(`lookup` with 2 wrong points: `match i { 0 => 28, 1 => -44, _ => 0 }`).
+
+### Tier c: trained from scratch
+
+Nets of 1-2 hidden ReGLU layers (every unit reads every earlier wire), random sparse trit starts,
+the best of up to 4 runs of 60000 coordinate-descent steps (`decompile_eval.tern c`), decompiled as
+trained and after `tt_prune` (weights set to 0 while no output changes on the domain).
+
+| task | net (layers / units / weights) | wrong points | decompiled (lines / ops) | idioms | pruned net | decompiled (lines / ops) | idioms |
+|---|---|---|---|---|---|---|---|
+| max3 | 3 / 13 / 115 | 14 / 125 | 1 / 6 | max 2 | 3 / 5 / 25 | 1 / 6 | max 2 |
+| sort3 | 2 / 11 / 78 | 46 / 64 | 7 / 112 | select 3, compare 3, min 1, relu 8, mul 10, let 6 | 2 / 10 / 63 | 5 / 108 | select 4, compare 4, min 1, relu 8, mul 9, let 4 |
+| absdiff | 2 / 4 / 22 | 0 / 64 | 1 / 3 | abs 1 | 2 / 3 / 15 | 1 / 3 | abs 1 |
+| piecewise | 3 / 9 / 61 | 7 / 19 | 1 / 7 | lookup 1 | 3 / 6 / 29 | 1 / 22 | min 1, max 1, relu 2, mul 2 |
+
+All 8 decompilations are exact; how clean they are follows what the net learned, not its size:
+
+```tern
+fn absdiff_tr(a: int, b: int) -> int {          # 4 units, 22 weights, exact on 0..7
+    return abs(a - b)
+}
+fn max3_tr(a: int, b: int, c: int) -> int {     # 13 units, 115 weights, 14 of 125 points wrong
+    return max(-c, -a) + max(a + c, b)
+}
+fn piecewise_tr(x: int) -> int {                # min(2 max(x, 0), 12 - x) on -6..12, 7 of 19 wrong
+    return match x { 1 => 2, 2 => 4, 3 => 7, 4 => 8, 5 => 7, 6 => 4, _ => 0 }
+}
+```
+
+The max3 net (a dozen dense units of products and relus, `max3_tr_net.txt`) computes
+`max(a + c, b) - min(a, c)`: wrong exactly when b is the largest and a and c are both positive,
+its 14 errors. sort3 (stable rank of three numbers, 46 of 64 points wrong) is the failure case: its
+units are products of relus that correspond to nothing, and the code is 6 `let`s of
+`(a + 1) * max(c - a - b, 0)` and the like: 112 operators for the net's 78 weights, a
+transcription rather than an explanation. Pruning keeps the function; it shrinks the net (115 to 25 weights for max3) but not
+always the code: the pruned piecewise net ends in a product whose piecewise-linear re-expression
+has more kinks than the product has atoms, so it prints as products (22 operators) instead of the
+7-arm lookup the unpruned net gave.
+
+## Where it breaks down
+
+- **It needs the structure the compiler leaves.** The idioms are exact algebraic patterns on
+  canonical forms (pairs of relus at consecutive offsets, a product with a 0/1 factor, a relu
+  whose argument's parts are in the rest). Compiled and lightly perturbed nets are full of them;
+  trained nets mostly are not, and their units come out as plain `max(g, 0)` and `l * max(g, 0)`.
+- **Truth tables only help small functions.** The fallback (re-expression of a unit from its
+  values, decision trees of outputs) works on few inputs (at most 4096 / 256 points) and only wins
+  when the function is simple in one direction or has few pieces; sort3's ranks are neither in its
+  learned form. There is no search for a better decomposition (e.g. sorting networks).
+- **Valid on the declared domain only**, and found by enumerating it: with more than 40000 points
+  the ranges are intervals (exact for the compiler's idioms, loose for trained nets), and fidelity
+  is measured on a sample. Values are int64 in the net and 40-trit ints in tern: a net that
+  overflows int64 on the domain would not round-trip.
+- **No path-sensitive simplification**: inside `match x >= y { true => ..., }` the ranges are not
+  narrowed by the condition, so redundant clamps survive (`max(x - y, -1)` above).
+- **Readability is heuristic**: the scores (fewest leftover terms) choose `max(a, b)` over
+  `b + max(a - b, 0)` reliably, but conditions come in the canonical orientation, `match`
+  stands in for `if` expressions, and lets are numbered, not named.
+- **Training is the weak part of tiers b and c**: the latent-free trit coordinate descent here
+  rarely reaches exact nets from scratch (absdiff only), so tier c measures decompiling *wrong*
+  nets: the code is exact for the net and shows its mistakes, but it is not the task's program.
 
 ## API
 
