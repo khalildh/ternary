@@ -1129,6 +1129,12 @@ fn _item(c: int, s: str, p: int) -> Item { return Item { c: c, s: s, p: p, cond:
 
 fn _call2(f: str, a: str, b: str) -> str { return f + "(" + a + ", " + b + ")" }
 
+# min / max of two forms, a constant argument last
+fn _minmax(R: RState, f: str, x: Aff, y: Aff) -> str {
+    if a_isconst(x) & a_isconst(y) == false { return _call2(f, render_aff(R, y, P_TOP), render_aff(R, x, P_TOP)) }
+    return _call2(f, render_aff(R, x, P_TOP), render_aff(R, y, P_TOP))
+}
+
 # c * relu(g) of atom a, against the rest of the form: the rendering that leaves the fewest terms
 #   relu: max(g, 0)       max: c relu(x - y) = c max(x, y) - c y
 #   min: c relu(x - y) = c x - c min(x, y)      abs: c relu(g) = c/2 abs(g) + c/2 g
@@ -1174,12 +1180,12 @@ fn _relu_piece(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
     }
     if best == s_min {
         _stat(R, "min")
-        push(items, _item(-c, _call2("min", render_aff(R, x, P_TOP), render_aff(R, ymin, P_TOP)), P_ATOM))
+        push(items, _item(-c, _minmax(R, "min", x, ymin), P_ATOM))
         return rest_min
     }
     if best == s_max {
         _stat(R, "max")
-        push(items, _item(c, _call2("max", render_aff(R, xmax, P_TOP), render_aff(R, y, P_TOP)), P_ATOM))
+        push(items, _item(c, _minmax(R, "max", xmax, y), P_ATOM))
         return rest_max
     }
     _stat(R, "relu")
@@ -1194,20 +1200,29 @@ fn _only_linear(D: DState, x: Aff) -> logic {
     return true
 }
 
-# The condition of a 0/1-valued Aff ("" if it is not one bit), with its step item if it
-# is one step of some h.
-fn _cond_of(R: RState, g: Aff) -> (str, Item) {
+# A factor with two values: g = k + d * [cond] as (cond, its step item, k, d), with cond
+# "" if g is not one; a 0/1-valued g that is not one step reads "g == 1".
+fn _cond_of(R: RState, g: Aff) -> (str, Item, int, int) {
     let none = _item(0, "", 0)
-    let (lo, hi) = a_range(R.D, g)
-    if lo < 0 | hi > 1 { return ("", none) }
+    if len(g.t) == 1 {
+        # a multiple of a named value: look at its definition
+        let (v, cv) = g.t[0]
+        if R.D.kind[v] == 4 {
+            let (cd, it, kk, dd) = _cond_of(R, R.D.l[v])
+            if cd != "" & it.cond != "" { return (cd, it, g.k + cv * kk, cv * dd) }
+        }
+    }
     R.mute[0] = R.mute[0] + 1
     let (items, res) = _parts(R, g)
     R.mute[0] = R.mute[0] - 1
-    if len(items) == 1 & a_isconst(res) & res.k == 0 {
-        if items[0].c == 1 & items[0].cond != "" { return (items[0].cond, items[0]) }
+    # g = k + d * [cond]: a factor with two values
+    if len(items) == 1 & a_isconst(res) {
+        if items[0].cond != "" { return (items[0].cond, items[0], res.k, items[0].c) }
     }
+    let (lo, hi) = a_range(R.D, g)
+    if lo < 0 | hi > 1 { return ("", none, 0, 0) }
     let (s, p) = _assemble(R, items, res, P_SUM)
-    return (_wrap(s, p, P_SUM) + " == 1", none)
+    return (_wrap(s, p, P_SUM) + " == 1", none, 0, 1)
 }
 
 fn a_eq(x: Aff, y: Aff) -> logic { return a_key(x) == a_key(y) }
@@ -1219,26 +1234,29 @@ fn _product(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
     let l = D.l[a]
     let g = D.g[a]
     if D.kind[a] == 2 {
-        let (cond, it) = _cond_of(R, g)
+        let (cond, it, k0, d0) = _cond_of(R, g)
         let other = l
         if cond == "" {
-            let (cond2, it2) = _cond_of(R, l)
+            let (cond2, it2, k2, d2) = _cond_of(R, l)
             cond = cond2
             it = it2
+            k0 = k2
+            d0 = d2
             other = g
         }
         if cond != "" {
-            # c * other * bit: a select, cond ? x : y
+            # c * other * (k0 + d0 [cond]): a select, cond ? x : y
+            rest = a_add(rest, other, c * k0)
             let y = a_const(0)
             if _only_linear(D, rest) {
                 y = rest
             } else {
                 y = a_withk(a_restrict(rest, other), rest.k)
             }
-            let x = a_add(a_scale(other, c), y, 1)
+            let x = a_add(a_scale(other, c * d0), y, 1)
             # [h >= t] ? x : y with x - y = h - t + e (e = 0 or 1) is max(x, y), with
             # y - x = h - t + e it is min(x, y); for [h < t] the arms swap
-            if it.c == 1 & len(it.h.t) > 0 {
+            if len(it.h.t) > 0 {
                 let d = a_add(x, y, -1)
                 if it.rise == false { d = a_scale(d, -1) }
                 let d0 = a_withk(it.h, -it.t)
@@ -1248,7 +1266,7 @@ fn _product(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
                 if a_eq(nd, d0) | a_eq(nd, a_add(d0, a_const(1), 1)) { fnm = "min" }
                 if fnm != "" {
                     _stat(R, fnm)
-                    push(items, _item(1, _call2(fnm, render_aff(R, x, P_TOP), render_aff(R, y, P_TOP)), P_ATOM))
+                    push(items, _item(1, _minmax(R, fnm, x, y), P_ATOM))
                     return a_add(rest, y, -1)
                 }
             }
