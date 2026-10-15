@@ -34,9 +34,11 @@ def command(exe):
     return [str(exe)]
 
 
-def run_splice(exe, ckpt, inp, bin_path, windows, clean=False, device=None, timeout=None):
+def run_splice(exe, ckpt, inp, bin_path, windows, clean=False, device=None, timeout=None, batch=None):
     """[(kind, loss, sum)] of the trainer's splice lines ('splice', and 'clean' with clean)."""
     cmd = command(exe) + ["splice", str(ckpt), f"in={inp}", f"bin={bin_path}", f"windows={windows}"]
+    if batch:
+        cmd.append(f"batch={batch}")
     if clean:
         cmd.append("clean=1")
     env = dict(os.environ)
@@ -86,6 +88,7 @@ def main(argv=None):
     ap.add_argument("--exe", default=str(ROOT / "examples" / "hybrid_int_train"),
                     help="the compiled trainer, or 'interp' for the interpreter")
     ap.add_argument("--device", default=None, help="TERN_DEVICE for the trainer (default: its own, auto)")
+    ap.add_argument("--batch", type=int, default=None, help="windows per GPU batch (default: the checkpoint's)")
     ap.add_argument("--min-pos", type=int, default=None, help="keep rows below this position (default: the SAE's)")
     ap.add_argument("--work", help="where the spliced rows go (default: a temporary directory)")
     ap.add_argument("--mlx-device", choices=("gpu", "cpu"), default="gpu")
@@ -113,21 +116,26 @@ def main(argv=None):
         ablated.append(ab)
     write_like(dump, work / "mean", ablated)
     res = {}
-    r = run_splice(a.exe, ckpt, dump.dir, binp, windows, clean=True, device=a.device)
+
+    def spl(inp, clean=False):
+        return run_splice(a.exe, ckpt, inp, binp, windows, clean=clean, device=a.device, batch=a.batch)
+
+    r = spl(dump.dir, clean=True)
     res["clean"], res["dump"] = r["clean"]["loss"], r["splice"]["loss"]
-    res["sae"] = run_splice(a.exe, ckpt, work / "sae", binp, windows, device=a.device)["splice"]["loss"]
-    res["mean_ablation"] = run_splice(a.exe, ckpt, work / "mean", binp, windows, device=a.device)["splice"]["loss"]
+    res["sae"] = spl(work / "sae")["splice"]["loss"]
+    res["mean_ablation"] = spl(work / "mean")["splice"]["loss"]
     res["tokens"] = r["clean"]["tokens"]
     res["delta"] = res["sae"] - res["clean"]
     den = res["mean_ablation"] - res["clean"]
     res["loss_recovered"] = (res["mean_ablation"] - res["sae"]) / den if den != 0 else None
-    res.update(sae_file=str(a.sae), acts=str(a.acts), ckpt=str(ckpt), layer=dump.layer, windows=windows, min_pos=min_pos,
-               kind=cfg.kind, m=cfg.m, k=cfg.k)
+    res.update(sae_file=str(a.sae), acts=str(a.acts), ckpt=str(ckpt), layer=dump.layer, windows=windows,
+               min_pos=min_pos, kind=cfg.kind, m=cfg.m, k=cfg.k)
     out = Path(a.out or str(a.sae) + ".splice.json")
     out.write_text(json.dumps(res, indent=2) + "\n")
+    rec_s = "n/a" if res["loss_recovered"] is None else f"{res['loss_recovered']:.4f}"
     print(f"splice layer {dump.layer} ({res['tokens']} tokens): clean {res['clean']:.4f}, dump rows {res['dump']:.4f}, "
-          f"sae {res['sae']:.4f} (+{res['delta']:.4f}), mean ablation {res['mean_ablation']:.4f}, "
-          f"loss recovered {res['loss_recovered']:.4f}" if res["loss_recovered"] is not None else str(res))
+          f"sae {res['sae']:.4f} ({res['delta']:+.4f}), mean ablation {res['mean_ablation']:.4f}, "
+          f"loss recovered {rec_s}")
 
 
 if __name__ == "__main__":
