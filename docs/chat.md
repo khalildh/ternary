@@ -217,6 +217,19 @@ numerics, sinks, patching, tuned lens, dictionaries, attribution graphs) are lis
 endpoint: `tools/list` probes each once and hides it when the server answers 404. Results are compact JSON (no
 base64 arrays); one larger than 24k characters is trimmed (lists cut) with a `_note`.
 
+<!-- explain -->
+**Explanation tests.** The tools `explain_scan`, `explain_score`, `explain_test`, `explain_bundles` and
+`explain_notes` (`chat/explain.py`, [explanations.md](explanations.md)) test an explanation of one unit (`mlp.L.U`,
+`codes.L.xI`, `dict:SITE:F`, pole `+` / `-`) by the protocol of Cammarata 2026, "Neural Networks Are Already Clean":
+positives, near misses and distant controls written before scoring, a blind maximum written from the explanation
+alone, each scored as a share of the unit's corpus maximum ("strong": at least 30%), a verdict (the positives must beat
+the near misses), bundles of upstream units to ablate, and notes stored in `<model dir>/explanations.jsonl`. The MCP
+server also has a prompt, `audit_neuron` (`prompts/list`, `prompts/get`; in `claude`:
+`/mcp__ternary-inspector__audit_neuron`), that walks an agent through it. The reference corpus is the model's scan file
+or the server's `--text FILE` / `--corpus NAME` windows. With `--claude` the inspector's position card has **Audit
+this unit**, which opens Ask Claude with "Audit mlp.L.U+ using the explanation protocol".
+<!-- explain end -->
+
 **Ask Claude.** With `--claude` the inspector's header has **Ask Claude** (and the chat's header **Claude**, which
 opens the inspector on the latest reply): a panel where you ask about what you are looking at ("why does layer 1
 predict ' the' here?"). The selection (model, trace, layer, position and its token, head, tensor) goes with each
@@ -772,6 +785,16 @@ one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site"
 `POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
 (400 when the two contexts' token counts differ) and `POST /api/patch/scope {"model", "src", "layer" (-1: the
 embedding), "pos", "target": "... {x} ..." (or "target_ids" and "target_pos"), "target_layer", "n"}`.
+
+<!-- explain -->
+Explanation tests (`chat/explain.py`; [explanations.md](explanations.md) has the fields): `POST /api/explain/score
+{"model", "unit", "pole", "texts", "ablate"}`, `POST /api/explain/scan {"unit", "pole", "k"}` (the corpus top-k: the
+reference max), `POST /api/explain/test {"unit", "pole", "explanation", "positives", "near_misses", "distant",
+"blind"}` (strong rates, separation, the blind maximum's ratio, the verdict), `POST /api/explain/bundles {"unit",
+"pole", "text", "pos"}` and `POST /api/explain/notes {"unit", "pole", "explanation", "results"}` / `GET
+/api/explain/notes?unit=` (`<model dir>/explanations.jsonl`). The server's `--text FILE` / `--corpus NAME`
+(`--explain-windows`, `--explain-len`) give the quick scan's windows when the model has no scan file.
+<!-- explain end -->
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

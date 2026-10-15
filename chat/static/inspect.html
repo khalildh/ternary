@@ -312,6 +312,14 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
 #cl-panel-empty { color: var(--muted); font-size: 13px; }
 #cl-panel-empty li { margin: 3px 0; cursor: pointer; color: var(--accent); }
 /* claude end */
+/* explain: "Audit this unit" in the position panel (chat/explain.py) */
+#auditbox { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+#auditbox .units { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+#auditbox .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#auditbox .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#auditbox input { font: inherit; font-family: var(--mono); font-size: 12px; width: 13em; max-width: 100%; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+/* explain end */
 </style>
 </head>
 <body>
@@ -2495,6 +2503,63 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   window.ternNeurons = { openUnit, showNeurons, drawNeurons, selectNeuron };
 })();
 // ---- /neurons
+// ---- explain: "Audit this unit" for the FFN units of the selected position (chat/explain.py; only with --claude):
+// the strongest units of the selected layer as chips (or a click on the FFN rows above, or a typed spec); the button
+// opens the Ask Claude panel with "Audit <unit><pole> using the explanation protocol"
+const EX = { unit: null };
+function exUnitName(layer, j, width) {
+  if (/codes/.test(trace.ffn_name || "")) { const F = width / 2; return `codes.${layer}.${j < F ? "x" + j : "y" + (j - F)}`; }
+  return `mlp.${layer}.${j}`;
+}
+function exAudit(spec) {
+  clOpen();
+  $("cl-q").value = `Audit ${spec} using the explanation protocol`;
+  $("cl-q").focus();
+}
+async function drawAudit() {
+  if (!CL.on || !trace) return;
+  const t = sel.pos, want = trace;
+  let d;
+  try { d = await getPos(t); } catch { return; }
+  if (want !== trace || t !== sel.pos) return;
+  const box = $("posbox");
+  box.querySelector("#auditbox")?.remove();
+  const L = d.ffn_scale.length, w = d.ffn_width, layer = Math.min(Math.max(0, sel.layer), L - 1);
+  const q = int8(d.ffn), vals = Array.from({ length: w }, (_, j) => q[layer * w + j] / 127 * d.ffn_scale[layer]);
+  const top = vals.map((v, j) => [j, v]).filter(([, v]) => v !== 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 6);
+  if (!EX.unit || EX.unit.layer !== layer) EX.unit = top.length ? { layer, spec: exUnitName(layer, top[0][0], w) + (top[0][1] < 0 ? "-" : "+") } : null;
+  const input = el("input", { id: "audit-unit", value: EX.unit ? EX.unit.spec : "", placeholder: exUnitName(layer, 0, w) + "+",
+    "aria-label": "unit to audit", oninput: () => { EX.unit = { layer, spec: input.value.trim() }; sync(); } });
+  const chips = top.map(([j, v]) => el("button", { className: "chip", type: "button", "data-unit": exUnitName(layer, j, w) + (v < 0 ? "-" : "+"),
+    title: `activation ${num(v)} at position ${t}`, textContent: `${exUnitName(layer, j, w)}${v < 0 ? "−" : "+"} ${num(v)}`,
+    onclick: (e) => { EX.unit = { layer, spec: e.currentTarget.dataset.unit }; input.value = EX.unit.spec; sync(); } }));
+  const btn = el("button", { className: "btn", id: "audit-btn", type: "button", textContent: "Audit this unit",
+    title: "Ask Claude to test an explanation of this unit (docs/explanations.md)", onclick: () => { if (input.value.trim()) exAudit(input.value.trim()); } });
+  function sync() { for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.unit === input.value.trim())); btn.disabled = !input.value.trim(); }
+  box.append(el("div", { id: "auditbox" },
+    el("h2", { textContent: `Audit a unit (layer ${layer})` }),
+    el("p", { className: "hint", style: "margin:0", textContent: "The strongest FFN units here (pole by sign); click one, a unit in the FFN rows above, or type a spec." }),
+    el("div", { className: "units" }, ...chips),
+    el("div", { className: "row" }, input, btn)));
+  const canv = box.querySelectorAll("canvas.px"), ffnCanvas = canv[canv.length - 1];
+  if (ffnCanvas && !ffnCanvas.dataset.audit) {
+    ffnCanvas.dataset.audit = "1";
+    ffnCanvas.style.cursor = "pointer";
+    ffnCanvas.addEventListener("click", (e) => {
+      const b = ffnCanvas.getBoundingClientRect(), r = Math.floor((e.clientY - b.top) / b.height * L), j = Math.floor((e.clientX - b.left) / b.width * w);
+      if (r < 0 || r >= L || j < 0 || j >= w) return;
+      const v = q[r * w + j];
+      EX.unit = { layer: r, spec: exUnitName(r, j, w) + (v < 0 ? "-" : "+") };
+      if (r !== sel.layer) select({ layer: r }); else drawAudit();
+    });
+  }
+  sync();
+}
+{
+  const _exDrawPos = drawPos;
+  drawPos = function (...args) { const r = _exDrawPos(...args); Promise.resolve(r).then(drawAudit, () => {}); return r; };   // eslint-disable-line no-func-assign
+}
+// ---- explain end
 </script>
 </body>
 </html>

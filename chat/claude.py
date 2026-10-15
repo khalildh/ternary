@@ -38,6 +38,13 @@ SYSTEM = (
     "you refer to a cell of the trace the user is looking at, write it as 'layer L, position P' (or 'position P') "
     "with the numbers, so the inspector can link it; layers and positions count from 0. Use short markdown: "
     "paragraphs, lists, `code`.")
+SYSTEM += (                                          # ---- explain: the explanation protocol (docs/explanations.md)
+    " To explain or audit a unit (mlp.L.U, codes.L.xI, dict:SITE:F; pole + or -) use the explain_* tools and the "
+    "protocol of Cammarata 2026: an explanation must be specific enough to lose. explain_scan first; then write 5 "
+    "positives, 5 near misses and 3 distant controls BEFORE scoring, and a blind maximum from the explanation alone; "
+    "explain_test them ('strong' = at least 30% of the corpus max; it wins when positives beat near misses); revise "
+    "with new texts when it loses; check the other pole and SwiGLU double-negative echoes (gate < 0 and up < 0 give a "
+    "positive output that belongs to the negative pole); store the result with explain_notes.")
 
 
 class Busy(Exception):
