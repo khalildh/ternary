@@ -628,11 +628,16 @@ def evaluate(nla, data, mean, std, n_samples=2, temperature=1.0, ground_thresh=0
     return out
 
 
-def sft(nla, train, mean, std, steps, batch, lr, source, log, seed=0, ar=True, av=True, warmup=0):
+def sft(nla, train, mean, std, steps, batch, lr, source, log, seed=0, ar=True, av=True, warmup=0, ar_augment=0.0):
     """Stage 1: SFT of the AV (activation -> warm text) and the AR (warm text -> z)."""
     rng = np.random.default_rng(seed)
     texts = train.warm_texts(source)
     Z = normalize(train.A, mean, std)
+    long = np.mean([len(nla.rtok.encode(t)) >= nla.cfg["max_new"] for t in texts]) if texts else 0.0
+    log({"stage": "sft_data", "texts": len(texts), "longer_than_max_new": float(long)})
+    if long > 0.05:
+        print(f"warning: {long:.0%} of the warm-start texts are cut at --max-new {nla.cfg['max_new']} tokens: the AV "
+              "learns cut explanations", file=sys.stderr)
     nla.make_optimizers(lr, lr, warmup)
     if ar:
         sub = rng.permutation(len(texts))[:2048]
@@ -646,7 +651,7 @@ def sft(nla, train, mean, std, steps, batch, lr, source, log, seed=0, ar=True, a
         if av:
             rec["av_loss"] = nla.sft_av_step(Z[b], bt)
         if ar:
-            rec["ar_loss"] = nla.ar_step(bt, Z[b])
+            rec["ar_loss"] = nla.ar_step(nla.truncate_texts(bt, ar_augment, rng) if ar_augment else bt, Z[b])
         if step == 1 or step % max(1, steps // 20) == 0 or step == steps:
             log(rec)
 
@@ -726,6 +731,8 @@ def _args(argv):
     t.add_argument("--kl", choices=("k1", "k3"), default="k3")
     t.add_argument("--len-penalty", type=float, default=0.05, help="reward -= this * length / max_new")
     t.add_argument("--ppo-epochs", type=int, default=1)
+    t.add_argument("--ar-augment", type=float, default=0.3,
+                   help="SFT: the share of the AR's texts cut to a random prefix (robustness to the AV's samples)")
     t.add_argument("--warmup", type=int, default=30, help="linear learning-rate warmup steps of each stage")
     t.add_argument("--ar-every", type=int, default=2, help="the AR regresses on the samples every m steps")
     t.add_argument("--ar-lr-mult", type=float, default=0.5, help="the AR's learning rate during RL / the AV's")
@@ -796,7 +803,7 @@ def main(argv=None):
     log({"stage": "config", **nla.cfg, "args": vars(a)})
     if a.sft_steps and not (a.resume and "--sft-steps" not in (argv or sys.argv)):
         sft(nla, train, mean, std, a.sft_steps, a.batch, a.sft_lr, a.sft_source, log, a.seed,
-            warmup=min(a.warmup, a.sft_steps // 4))
+            warmup=min(a.warmup, a.sft_steps // 4), ar_augment=a.ar_augment)
         nla.save(out)
         log({"stage": "eval_sft", **evaluate(nla, held, mean, std, a.eval_samples, a.temperature,
                                                a.ground_thresh, a.seed)})

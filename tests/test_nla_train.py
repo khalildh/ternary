@@ -279,6 +279,11 @@ def test_mlx_end_to_end(target):
     assert np.allclose(r, N.denormalize(nla.reconstruct(["the cat", "a dog", ""]), mean, std), atol=1e-4)
     assert t.fve(s, a).shape == (3,)
     assert t.cfg["reader"] == "tiny:32:2" and t.layer == 1
+    t.nla.save(path.parent / "again")                     # a loaded NLA saves again (the tiny reader's files too)
+    again = NLA.load(path.parent / "again")
+    assert np.allclose(again.reconstruct(["the cat"]), nla.reconstruct(["the cat"]), atol=1e-5)
+    cut = nla.truncate_texts(["the cat sat on the mat"] * 20, 1.0, np.random.default_rng(0))
+    assert all(len(c) < len("the cat sat on the mat") for c in cut)
     ev = N.evaluate(t.nla, tr, mean, std, n_samples=1)
     assert {"fve_av_ar_greedy", "fve_template", "fve_mean", "grounding", "diversity_greedy"} <= set(ev)
 

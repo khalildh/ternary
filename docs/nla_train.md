@@ -73,6 +73,11 @@ last `--lora-layers` blocks. Their weights are swapped in per call: the AV's set
   - Why: a reader's pooled states differ little between texts next to their common part (about 1% of the norm for
     the tiny reader). A head trained by gradient descent from a random start barely moves, and the LoRA's first
     steps then shift the common part.
+- `--ar-augment` (0.3): that share of the AR's SFT texts is cut to a random prefix of its tokens. Without it, the AR
+  reads only finished warm texts and extrapolates wildly on the AV's first, partial or cut-off samples. In the tiny
+  smoke run before this option, a held-out round-trip FVE of -3.9 came with an FVE of +0.19 on the full templates.
+- Keep `--max-new` above the warm texts' token length. The trainer logs the share that is longer (`sft_data`) and
+  warns above 5%: the AV would learn cut explanations.
 - Adam, with gradients clipped to norm 1. The learning rate warms up linearly from lr / 100 over `--warmup` steps
   (30, at most a quarter of the stage); GRPO does the same.
 

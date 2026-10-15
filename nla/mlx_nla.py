@@ -154,6 +154,8 @@ class NLA:
         d = Path(d)
         cfg = json.loads((d / "config.json").read_text())
         tok = d / cfg["reader_tokenizer"] if cfg.get("reader_args") else None
+        if tok is not None:
+            cfg["reader_tokenizer"] = str(tok)
         model, rtok, _ = open_reader(cfg["reader"], tok, cfg.get("reader_args"), cfg["seed"])
         w = mx.load(str(d / "weights.safetensors"))
         sets = {}
@@ -285,6 +287,17 @@ class NLA:
         lg = logits[:, P - 1:P - 1 + toks.shape[1]].astype(mx.float32)
         lp = lg - mx.logsumexp(lg, axis=-1, keepdims=True)
         return mx.take_along_axis(lp, toks[..., None], axis=-1)[..., 0]
+
+    def truncate_texts(self, texts, p, rng):
+        """Each text, with probability p, cut to a random prefix of its tokens (at least one): the AR's SFT
+        augmentation, so that it also reads partial and unfinished explanations like the AV's early samples."""
+        out = []
+        for t in texts:
+            ids = self.rtok.encode(t)
+            if len(ids) > 1 and rng.random() < p:
+                t = self.rtok.decode(ids[:int(rng.integers(1, len(ids)))])
+            out.append(t)
+        return out
 
     def _targets(self, texts):
         eos = self.rtok.pad
