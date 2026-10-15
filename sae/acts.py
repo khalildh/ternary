@@ -78,11 +78,12 @@ class Dump:
 
 
 def to_real(x, u, fmt):
+    """float32 real values (i16s exactly: int16 times a power of 2)."""
     if fmt == "int32":
-        return (x.astype(np.float64) / 65536.0).astype(np.float32)
+        return x.astype(np.float32) * np.float32(2.0**-16)
     if fmt == "i16s":
-        return (x.astype(np.float64) * np.exp2(u.astype(np.float64) - 16)[:, None]).astype(np.float32)
-    return (x.astype(np.float64) * (u.astype(np.float64) / 2.0**24)[:, None]).astype(np.float32)
+        return x.astype(np.float32) * np.exp2(u.astype(np.float32) - 16)[:, None]
+    return x.astype(np.float32) * (u.astype(np.float64) / 2.0**24).astype(np.float32)[:, None]
 
 
 def i16s(x):

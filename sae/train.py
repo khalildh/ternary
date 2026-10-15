@@ -40,6 +40,8 @@ class Rows:
         return Rows(self.x[sel], self.tok[sel], self.off[sel], self.pos[sel])
 
     def batches(self, batch, rng):
+        if len(self.x) < batch:
+            raise ValueError(f"{len(self.x)} rows, batch {batch}")
         while True:
             o = rng.permutation(len(self.x))
             for a in range(0, len(o) - batch + 1, batch):
@@ -60,11 +62,15 @@ class DumpRows:
     def batches(self, batch, rng):
         while True:
             order = rng.permutation(self.shards)
+            done = 0
             for a in range(0, len(order), self.mix):
                 x = np.concatenate([self.load(i).x for i in order[a:a + self.mix]])
                 o = rng.permutation(len(x))
                 for b in range(0, len(o) - batch + 1, batch):
+                    done += 1
                     yield x[o[b:b + batch]]
+            if done == 0:
+                raise ValueError(f"no batch of {batch} rows in {self.mix} shards: use a smaller --batch or larger --mix")
 
     def sample(self, n, rng):
         """About n rows from random shards (for the input normalization and the initial b_dec)."""
