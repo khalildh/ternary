@@ -16,12 +16,22 @@ No training is needed. Building the dashboards takes one pass over token windows
 | site | units | activation |
 |---|---|---|
 | `mlp.L` | the integer transformer's MLP hidden units | h = SiLU(gate) · up = `Trace.ffn[L]` (Q16 / 2^16) |
-| `codes.L` | the integer hybrid's 2F triadic code units x0.., y0.. | c8 / CQ = `Trace.ffn[L]`, signed, in [-1, 1] |
+| `codes.L` | the integer hybrid's 2F triadic code units x0.., y0.. | c8 · ac / 2^32: the code value the cube multiplies, signed, \|v\| ≤ 1 |
 
 `mlp.L`: gate and up (the BitLinear outputs, int16 Q11) are recomputed from the residual after attention
 (`Trace.mid[L]`) with `tern/intref.py`'s own integer ops. `inspector.py` is left unchanged, and imul(isilu(gate), up)
 equals `Trace.ffn[L]` exactly (tested). `codes.L`: the codes are recomputed the same way from `tern/intref_hybrid.py`
-(`codes()`).
+(`codes()`), and the values equal the forward's own c8 and ac exactly (tested).
+
+**The hybrid's activation differs from `Trace.ffn`.** The inspector's `Trace.ffn[L]` for the hybrid is c8 / CQ. Each
+row of c8 is absmax-scaled, so on every token some unit sits at ±1, and every pole's max would be exactly 1. Max,
+cliff, rate and `of_max` would then carry no information. `codes.L` therefore uses c8 · ac / 2^32, where
+ac = max|p| · 2^32 / (CQ |p|). This is the l2-normalized code projection p / |p| after quantization. It keeps each
+row's magnitude, and it is what the cube multiplies: the cube reads c8x_a c8y_b at the pair unit
+axy = ac_x ac_y / 2^24, which is the product of these values up to that rounding. The other option, p / |p| before
+quantization, differs only by the int8 rounding, so the quantized value was used: it is what the model computes with.
+The cube directions are per unit of this value. Each code's values times its directions still add up to the FFN's
+output (tested). The Activations tab's FFN heatmap and position vectors still show c8 / CQ.
 
 ## A pole's dashboard
 
@@ -85,5 +95,15 @@ On random models, a large share of SwiGLU units are echo neurons: 30–47% of th
 against about 4% in the essay's trained models. In these units the gate is mostly negative: in the median echo unit it is
 negative on 72–85% of tokens, against 23–30% for the other units (the residual stream of a random model has a strong
 common direction). The + pole then comes mostly from the `--` regime, and the − pole from `-+` (SiLU's negative lobe). The essay's pattern, a gate that switches with the input, is what training
-adds. The hybrid's code units are dials (each code row is normalized to its absmax, so some unit is at ±1 on every
-token).
+adds.
+
+Hybrid code units, before and after the change above (detector shares of the + / − poles):
+
+| model, data | c8 / CQ | c8 · ac / 2^32 |
+|---|---|---|
+| D32 F6, V300, 12 windows of repeated text, `codes.0` | 0% / 8% (every pole max 1.0) | 8% / 17% (+ maxima 0.61–0.98) |
+| same, `codes.1` | – | 8% / 0% (+ maxima 0.50–0.96) |
+| D32 F6, V70, 40 random windows of 64, both layers | 0% / 0% | 0% / 0% (+ maxima 0.70–0.98) |
+
+The maxima now vary and the cliffs mean something. On random tiny hybrids, however, the dense 6 + 6 codes stay dials.
+The few detectors on the repeated text come from contexts that repeat.

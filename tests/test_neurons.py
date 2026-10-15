@@ -78,22 +78,38 @@ def test_gate_up_is_trace_ffn(int_backend):
             assert s["gate"].shape == s["up"].shape == tr.ffn[l].shape
 
 
+def tape(cfg, par, ids):
+    """tern/intref_hybrid.py Trainer.forward's tape on one window (what inspector.trace_hybrid runs)."""
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, len(ids), cfg.CQ)
+    return IH.Trainer(c, par).forward(np.asarray(ids, np.int64), np.zeros(len(ids), np.int64))["layers"]
+
+
 def test_hybrid_codes_and_directions(hyb_backend):
     cfg, par = D._hybrid(hyb_backend)
     F = int(cfg.F)
     for w in windows(2, 16, 70):
         tr = D.trace(hyb_backend, w)
+        tp = tape(cfg, par, w)
         for l in range(tr.n_layers):
-            c8, _, mult = N.hybrid_codes(cfg, par, l, tr.mid[l])
+            c8, ac, mult = N.hybrid_codes(cfg, par, l, tr.mid[l])
+            assert np.array_equal(c8, tp[l]["c8"]) and np.array_equal(ac, tp[l]["ac"])
             assert np.array_equal(c8 / float(cfg.CQ), tr.ffn[l])
             s = N.site_acts(hyb_backend, tr, f"codes.{l}")
-            assert s["reg"] is None and np.array_equal(s["act"], tr.ffn[l])
-            # each code's units, times their directions (the other code held fixed), add up to the FFN's output
-            g = N.cube_unit_dirs(cfg, par, l, c8, mult)
-            real = tr.x[l + 1] - tr.mid[l]
+            # the code value the cube multiplies: c8 ac / 2^32 (the forward's own integers), |value| <= 1
+            want = np.concatenate([tp[l]["c8"][:, :F] * (tp[l]["ac"][:, :1] / 2.0 ** 32),
+                                   tp[l]["c8"][:, F:] * (tp[l]["ac"][:, 1:] / 2.0 ** 32)], axis=1)
+            assert s["reg"] is None and np.array_equal(s["act"], want)
+            assert np.abs(s["act"]).max() <= 1 + 1e-6 and np.abs(s["act"]).max(-1).std() > 0   # magnitude varies
+            # l2-normalized: per row and code, sum of value^2 ~ 1 (up to int8 rounding)
             for part in (slice(0, F), slice(F, 2 * F)):
-                y = np.einsum("tu,tur->tr", tr.ffn[l][:, part], g[:, part])
-                assert np.abs(y - real).max() < 1e-3 * max(1.0, np.abs(real).max())
+                assert np.allclose((s["act"][:, part] ** 2).sum(-1), 1, atol=0.05)
+            # each code's units, times their directions (the other code held fixed), add up to the FFN's output
+            real = tr.x[l + 1] - tr.mid[l]
+            for g, act in ((N.cube_unit_dirs(cfg, par, l, c8, mult), tr.ffn[l]),
+                           (N.cube_unit_dirs(cfg, par, l, c8, mult, ac), s["act"])):
+                for part in (slice(0, F), slice(F, 2 * F)):
+                    y = np.einsum("tu,tur->tr", act[:, part], g[:, part])
+                    assert np.abs(y - real).max() < 1e-3 * max(1.0, np.abs(real).max())
 
 
 def test_regimes():
@@ -313,8 +329,10 @@ def test_live_trace_endpoint(served):
     th = inspect(base, TEXT, model="hyb")
     rh = get(base, f"/api/inspect/neurons?trace={th['trace']}&site=codes.1&pos=3&unit=y2")
     assert rh["kind"] == "codes" and not rh["built"] and "regimes_here" not in rh
-    trh = chat.trace(th["trace"])
-    assert rh["unit"]["name"] == "y2" and rh["unit"]["acts"] == pytest.approx(trh.ffn[1][:, 8].tolist(), abs=1e-5)
+    cfg, par = D._hybrid(chat.get("hyb"))
+    tp = tape(cfg, par, th["tokens"])[1]
+    want = tp["c8"][:, 8] * tp["ac"][:, 1] / 2.0 ** 32                   # unit y2 = column F + 2 = 8, the y half
+    assert rh["unit"]["name"] == "y2" and rh["unit"]["acts"] == pytest.approx(want.tolist(), abs=1e-5)
     assert {u["name"][0] for u in rh["units"]} <= {"x", "y"} and any(u["pole"] == "-" for u in rh["units"])
     assert status(base, f"/api/inspect/neurons?trace={th['trace']}&site=mlp.0&pos=0")[0] == 400
     assert status(base, f"/api/inspect/neurons?trace={th['trace']}&site=codes.0&pos={len(th['tokens'])}")[0] == 400

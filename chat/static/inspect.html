@@ -2328,7 +2328,7 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
     if (d.echo_flag) head.append(el("span", { className: "n-badge echo", textContent: "echo neuron", title: `${pct(d.echo)} of its top + list is gate− up−` }));
     if (opts.closable) head.append(el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; N.shown.delete(box); } }));
     const what = sw ? `Hidden unit ${d.id} of layer ${d.layer}'s MLP, h = SiLU(gate) · up, over ${fmtN(d.tokens)} tokens. The two poles are separate dashboards: what makes h most positive and most negative.`
-      : `Unit ${d.name} of layer ${d.layer}'s ${d.name[0]} code (the triadic FFN's c8 / CQ, signed), over ${fmtN(d.tokens)} tokens; its logits are what it writes through the cube per unit of activation, averaged over the pole's tokens.`;
+      : `Unit ${d.name} of layer ${d.layer}'s ${d.name[0]} code (the value the cube multiplies, c8 · ac / 2^32: the l2-normalized code, signed), over ${fmtN(d.tokens)} tokens; its logits are what it writes through the cube per unit of activation, averaged over the pole's tokens.`;
     const kids = [head, el("p", { className: "hint", style: "margin:2px 0 6px", textContent: what })];
     if (opts.fromAct) kids.push(el("p", { className: "hint", style: "margin:0 0 6px" }, "Its activation over the inspected tokens is shaded above. ",
       el("button", { className: "linkbtn", type: "button", textContent: "Open in the Neurons tab", onclick: () => { $("nsite").value = d.site; store.set("inspect.nsite", d.site); setTab("neur"); openUnit($("nunit"), d.site, String(d.id)); } })));

@@ -5,7 +5,11 @@ Sites (a model's native units; real values: the traces' integers over their scal
     mlp.{l}    the integer transformer's MLP hidden units h = SiLU(gate) * up (Trace.ffn[l], Q16 / 2^16); gate and up
                (the BitLinear outputs, int16 Q11) are recomputed from the residual after attention (Trace.mid[l]) by
                the forward's own integer ops, and imul(isilu(gate), up) is Trace.ffn[l] exactly
-    codes.{l}  the integer hybrid's 2F triadic code units x0..x{F-1}, y0..y{F-1} (Trace.ffn[l] = c8 / CQ), signed
+    codes.{l}  the integer hybrid's 2F triadic code units x0..x{F-1}, y0..y{F-1}, signed: the code value the cube
+               multiplies, c8 * ac / 2^32 (tern/intref_hybrid.py codes(): ac = max|p| 2^32 / (CQ |p|), so this is the
+               l2-normalized code projection p / |p| as quantized, |value| <= 1, its per-row magnitude kept). Not
+               Trace.ffn[l] = c8 / CQ, which is absmax-scaled per row (some unit is at +-1 on every token, so every
+               pole's max would be 1); recomputed from Trace.mid[l] with the forward's ops
 
 Every unit u has two poles, u+ (its largest positive activations) and u- (its most negative), each with a dashboard:
     shape      max (the pole's largest |activation|), a histogram of the pole's activations / max (20 bins over (0, 1]),
@@ -158,7 +162,18 @@ def site_acts(backend, tr, site):
     if a == "mlp":
         gate, up, h = mlp_gate_up(D._int_model(backend), l, tr.mid[l])
         return {"act": act, "reg": regime(gate, up), "gate": gate, "up": up, "h": h}
-    return {"act": act, "reg": None}
+    cfg, par = D._hybrid(backend)
+    c8, ac, _ = hybrid_codes(cfg, par, l, tr.mid[l])
+    return {"act": code_values(c8, ac), "reg": None, "c8": c8, "ac": ac}
+
+
+def code_values(c8, ac):
+    """(T, 2F) the code values the cube multiplies, in real units: c8 * ac / 2^32 per half (x: ac[:, 0], y: ac[:, 1]).
+    The cube reads c8x_a c8y_b with the pair unit axy = ac0 ac1 / 2^24, i.e. the product of these values (up to that
+    rounding): the l2-normalized code projections, |value| <= 1."""
+    F = c8.shape[1] // 2
+    a = np.repeat(np.asarray(ac, np.float64), F, axis=1)
+    return np.asarray(c8, np.float64) * a / 2.0 ** 32
 
 
 # ------------------------------------------------------------------ directions and logits
@@ -180,9 +195,10 @@ def mlp_directions(M, l):
     return (codes * (sc * g)[None, :]).T
 
 
-def cube_unit_dirs(cfg, par, l, c8, mult):
-    """(T, 2F, D): the output per unit of activation (c8 / CQ) of every code unit at every token, holding the other code
-    fixed, in real units (residual Q16 / 2^16)."""
+def cube_unit_dirs(cfg, par, l, c8, mult, ac=None):
+    """(T, 2F, D): the output per unit of activation of every code unit at every token, holding the other code fixed,
+    in real units (residual Q16 / 2^16). The activation: c8 / CQ, or with ac the code value code_values(c8, ac) (the
+    directions divided by CQ ac / 2^32, so value * direction is the same product)."""
     from tern import intref_hybrid as IH
     F, Dm = int(cfg.F), int(cfg.D)
     C3 = IH.w8(par[f"{l}.C"]).astype(np.float64).T.reshape(F, F, Dm)    # [a, b, r]
@@ -190,7 +206,11 @@ def cube_unit_dirs(cfg, par, l, c8, mult):
     k = float(cfg.CQ) / 2.0 ** 22 / Q16
     gx = np.einsum("tb,abr->tar", cy, C3) * mult[:, None, :] * k
     gy = np.einsum("ta,abr->tbr", cx, C3) * mult[:, None, :] * k
-    return np.concatenate([gx, gy], axis=1)
+    g = np.concatenate([gx, gy], axis=1)
+    if ac is not None:
+        s = np.repeat(float(cfg.CQ) * np.asarray(ac, np.float64) / 2.0 ** 32, F, axis=1)       # (T, 2F)
+        g = np.where(s[:, :, None] > 0, g / np.where(s > 0, s, 1.0)[:, :, None], 0.0)
+    return g
 
 
 def logits_of(U, W, n=N_LOGITS):
@@ -297,8 +317,8 @@ def build_site(backend, windows, site, top_k=TOP_K, traces=None):
             regs.append(s["reg"])
         if a == "codes":                     # per pole, |act|-weighted sums of the unit's output directions
             cfg, par = D._hybrid(backend)
-            c8, _, mult = hybrid_codes(cfg, par, l, tr.mid[l])
-            g = cube_unit_dirs(cfg, par, l, c8, mult)                 # (T, n, D)
+            c8, ac, mult = hybrid_codes(cfg, par, l, tr.mid[l])
+            g = cube_unit_dirs(cfg, par, l, c8, mult, ac)             # (T, n, D) per unit of the code value
             act = s["act"]
             wp, wn = np.maximum(act, 0), np.maximum(-act, 0)
             if dirs_w is None:
