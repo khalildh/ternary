@@ -16,8 +16,9 @@ Parameters (every trainable tensor uses the integer SR rule of tern/intref_param
                the int8 copy W8 = rshr(P, 8) (|W8| <= 127, real = W8 e / 2^32)
     gains      attn_norm, mlp_norm, final norm: int32 Q16
 The rule ("srm"): per-row normalizer (per tensor for gains) without lag, momentum 7/8 on the normalized gradient
-(int16 Q11 per parameter), global gradient-norm clipping, decoupled weight decay lr / 10 on every tensor (MLX's
-AdamW applies weight decay 0.1 to all), stochastic rounding; peak lr 2e-3.
+(int16 Q11 per parameter), global gradient-norm clipping, decoupled weight decay lr / 10 on the matrices (not on
+the gains: Trainer(gain_wd=1) decays them too, as MLX's AdamW and this rule did before), stochastic rounding; peak lr
+2e-3.
 
 Forward (per layer l; formats in brackets):
     x0    = rshr(E8[tok] e[tok], 16)                                     [Q16 int32]
@@ -542,8 +543,11 @@ def masked_loss(logits, tgt):
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
-    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm"):
+    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", gain_wd=0):
+        """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
+        the trainer's gain_wd=1)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
+        self.rule, self.gain_wd = rule, gain_wd
         self.table = rope_table(cfg.T, cfg.DH)
         self.st = {}
         for n, rows, cols in mat_names(cfg):
@@ -553,6 +557,11 @@ class Trainer:
             self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
         self.t = 0
         self.last = {}
+
+    def set_gain(self, name, value):
+        """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
+        q = math.floor(value * 65536.0 + 0.5)
+        self.st[name] = PR.ParamState(np.full((1, self.cfg.D), q, I64), self.rseed(name), self.rule, f=16)
 
     def rseed(self, name):
         return self.seed + ((1000 + rule_index(self.cfg, name)) << 32)
@@ -675,7 +684,7 @@ class Trainer:
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
         for n in gain_names(self.cfg):
             st = self.st[n]
-            clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd, lag=False, gmul=gmul)
+            clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd if self.gain_wd else 0, lag=False, gmul=gmul)
         return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
 
     def step(self, tok, tgt):

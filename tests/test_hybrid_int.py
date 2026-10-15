@@ -45,10 +45,13 @@ def make_dir(d, cfg=SMALL, batches=3, seed=0):
     return d
 
 
-def reference(d, steps, total, warmup):
+def reference(d, steps, total, warmup, gain_wd=0, set_gain=()):
     """The reference's step lines and final state (tern/intref_hybrid.py)."""
     cfg = IH.Cfg.load(d)
-    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup,
+                    gain_wd=gain_wd)
+    for n, v in set_gain:
+        tr.set_gain(n, v)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(steps):
@@ -204,6 +207,93 @@ def test_compiled_matches_reference(tmp_path, exe, device):
     check_state(state, d / "tern")
 
 
+def test_gains_no_weight_decay_by_default(tmp_path):
+    """The spec: weight decay (lr / 10) on the matrices, not on the RMSNorm gains (gain_wd=1: on both). With zero
+    gradients only the decay moves a parameter."""
+    d = make_dir(tmp_path / "m", seed=3)
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    for gwd in (0, 1):
+        tr = IH.Trainer(cfg, par, steps=10, warmup=1, gain_wd=gwd)
+        before = tr.params()
+        G = {n: np.zeros(tr.st[n].P.shape, np.int64) for n in tr.st}
+        G.update({n: G[n].reshape(-1) for n in IH.gain_names(cfg)})
+        tr.update(G, 1)
+        after = tr.params()
+        for n in IH.gain_names(cfg):
+            same = np.array_equal(before[n], after[n])
+            assert same == (gwd == 0), (gwd, n)
+            if gwd:
+                assert (np.abs(after[n]) <= np.abs(before[n])).all() and (np.abs(after[n]) < np.abs(before[n])).any()
+        assert not np.array_equal(before["0.qkv"], after["0.qkv"])      # (the matrices decay either way)
+
+
+def test_set_gain_spec(tmp_path):
+    """Trainer.set_gain: the vector set to round(v 2^16), a fresh rule state (momentum 0, normalizer and step 0)."""
+    d = make_dir(tmp_path / "m", seed=3)
+    cfg = IH.Cfg.load(d)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), steps=10, warmup=2)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    tr.step(toks[0], tgts[0])
+    assert tr.st["0.ga"].t == 1 and tr.st["0.ga"].m.any()
+    tr.set_gain("0.ga", 0.25)
+    st = tr.st["0.ga"]
+    assert (tr.g("0.ga") == 16384).all() and st.t == 0 and not st.m.any() and st.norm.c == 0
+    assert tr.st["0.gm"].t == 1
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_compiled_gain_wd_and_set_gain(tmp_path, exe, device):
+    """gain_wd=1 (the gains decayed, the old rule) and set_gain= (in steps mode on the initial parameters) match the
+    spec's Trainer(gain_wd=1) and Trainer.set_gain, bit for bit."""
+    d = make_dir(tmp_path / "m", seed=2)
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2", "0", str(IH.LR)]
+    lines0, state0 = reference(d, 3, 10, 2)
+    lines, state = reference(d, 3, 10, 2, gain_wd=1)
+    assert not np.array_equal(state0["1.gm"], state["1.gm"])
+    out = run(cmd + ["gain_wd=1", "out=wd"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "wd")
+    lines, state = reference(d, 3, 10, 2, set_gain=[("0.ga", 0.25), ("gf", 1.5)])
+    out = run(cmd + ["set_gain=0.ga:0.25,gf:1.5", "out=sg"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "sg")
+
+
+@needs_metal
+def test_gain_wd_kept_and_set_gain_on_resume(tmp_path, exe):
+    """A wsd run keeps gain_wd in sched.npy (entry 8) across resumes; an older 8-entry sched.npy resumes without gain
+    decay (with a note) and gets the entry; set_gain= on a resume in a copied run dir resets that gain's optimizer
+    state only (its step count restarts)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(7)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "eval_tokens=128",
+            f"data={data}", "sched=wsd", "warmup_tokens=128", "ckpt_every=3"]
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "train"]
+    a, b = tmp_path / "a", tmp_path / "b"
+    run(cmd + [str(a), "tokens=384", "gain_wd=1"] + opts, env)               # 6 steps
+    assert np.load(a / "sched.npy").tolist()[8] == 1
+    b.mkdir()
+    for f in ("cfg.npy", "sched.npy", "resume.npy"):
+        shutil.copy(a / f, b / f)
+    shutil.copytree(a / "resume_00006", b / "resume_00006")
+    np.save(b / "sched.npy", np.load(a / "sched.npy")[:8])                  # (as written before gain_wd=)
+    out = run(cmd + [str(a), "tokens=448", f"data={data}", "eval_tokens=128"], env)
+    assert "gain decay on" in out and np.load(a / "sched.npy").tolist()[8] == 1
+    out = run(cmd + [str(b), "tokens=448", "set_gain=0.ga:0.25", f"data={data}", "eval_tokens=128"], env)
+    assert "resumed" in out and "note: sched.npy predates gain_wd=" in out and "gain decay off" in out
+    assert "set_gain: 0.ga = 16384" in out
+    assert np.load(b / "sched.npy").tolist()[8] == 0 and np.load(b / "sched.npy").tolist()[7] == 7
+    assert np.load(b / "step_00007" / "0.ga.ct.npy")[1] == 1 and np.load(b / "step_00007" / "0.gm.ct.npy")[1] == 7
+    assert np.load(a / "step_00007" / "0.ga.ct.npy")[1] == 7
+    assert not np.array_equal(np.load(a / "step_00007" / "1.gm.npy"), np.load(b / "step_00007" / "1.gm.npy"))
+
+
 @needs_metal
 def test_full_size_step(tmp_path, exe):
     """One step at the trained shape (vocab 8192, dim 192, 4 layers, F 40, 8 x 256 tokens) on the GPU: the formats'
@@ -345,6 +435,6 @@ def test_wsd_extend_and_branch(tmp_path, exe, cq):
         same_files(c / step, e / step)
         assert (a / step / "E.npy").read_bytes() != (c / step / "E.npy").read_bytes()
     sc = np.load(d / "sched.npy").tolist()
-    assert sc == np.load(c / "sched.npy").tolist() and sc[:2] == [1, 3] and sc[4:] == [8, 6554, 0, 20]
+    assert sc == np.load(c / "sched.npy").tolist() and sc[:2] == [1, 3] and sc[4:] == [8, 6554, 0, 20, 0]
     cfg = np.load(a / "cfg.npy").tolist()
     assert np.load(d / "cfg.npy").tolist() == cfg and (len(cfg) == 9 and cfg[8] == 45) == bool(cq)
