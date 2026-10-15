@@ -61,6 +61,27 @@ logits equal the decoders'). Attention runs of `triadic/train_memory.py` and run
 reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
 trace covers at most the model's context (the end of a longer one).
 
+### Direct logit attribution
+
+Under the position panel, **Direct logit attribution** (`chat/dla.py`) splits the selected position's logit of a
+target token (a top prediction, by default the first, or the token that came next) into what each part of the model
+wrote into the residual stream: the token embedding, each layer's attention (**▸** opens its heads) and each layer's
+FFN, as diverging bars in layer order, with their sum and the actual logit; **logit − mean** splits the target's
+logit minus the mean logit instead. The final residual stream is exactly the sum of those parts (integer adds; the
+parts are the trace's differences). The head reads it through the final RMSNorm and an int8 quantization: with the
+norm's per-position scale frozen at its actual value (1 / rms and the position's int8 unit) and the quantization
+taken as identity in real units, the logit is linear in the residual stream, so each part gets the share
+`E_target . (g * part) / rms`, and the shares add up to the linearized logit. The rest, actual − sum, is the
+norm / quantization error, shown with its bound (each int8 entry is at most half a step off its linear value); on the
+test models it is about 1% of the logits' spread (`tests/test_dla.py`).
+
+Per head: the attention output of the H heads, side by side, goes through the sub-layer norm (the hybrid: none) and
+an int8 quantization with one scale per position, then o_proj. With that scale frozen (the actual int8 values: their
+rounding is per entry) o_proj's accumulator is a sum over the heads' column blocks, `sum_h W_o[:, h] q_h`, so each
+head's share is exact up to o_proj's output rounding (half a Q16 step per entry, `heads_error`). Supported: the
+integer transformer (attention per head, the MLP) and the integer hybrid (attention per head through its o
+projection, the triadic FFN as one block).
+
 ## Pieces
 
 | file | role |
@@ -499,6 +520,10 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
 `GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+`GET /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]`: the direct logit attribution of TOKEN's logit at P (default
+the top prediction): `{pos, target, next, top: [{id, piece, logit, p, rank}], parts: [{name, layer, kind: embed |
+attn | head | ffn, head, value, diff}], total, actual, error, bound, diff: {total, actual, error}}` (`diff`: the
+target's logit minus the mean logit; `error` = actual − total, a number, not a failure).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

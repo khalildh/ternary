@@ -200,6 +200,9 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
     </div>
     <div class="col">
       <div class="card" id="posbox"><h2>Position</h2></div>
+      <!-- dla -->
+      <div class="card" id="dlabox"><h2>Direct logit attribution</h2></div>
+      <!-- /dla -->
     </div>
   </div>
 </section>
@@ -640,6 +643,93 @@ async function drawPos() {
     el("h2", { style: "margin-top:12px", textContent: `${trace.ffn_name} (${d.ffn_width})` }),
     vecCanvas(d.ffn, L, d.ffn_width, fl, P),
     el("p", { className: "hint", textContent: "Each row scaled to its own largest value: blue positive, red negative." }));
+}
+
+// ---- dla: direct logit attribution of the selected position (chat/dla.py, GET /api/inspect/dla); the card #dlabox
+const dlaState = { trace: null, cache: {}, target: {}, open: {}, mode: store.get("inspect.dla.mode", "logit") };
+document.head.append(el("style", { textContent: `
+.dla-seg { margin: 6px 0; }
+.dla-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.dla-row { display: grid; grid-template-columns: minmax(70px, 104px) minmax(0, 1fr) 52px; gap: 6px; align-items: center; font-size: 12px; }
+.dla-row .lab { font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+  font-size: 12px; color: var(--ink); background: none; border: 0; padding: 0; }
+.dla-row button.lab { cursor: pointer; }
+.dla-row.dla-head .lab { padding-left: 14px; color: var(--muted); }
+.dla-row.dla-sum { border-top: 1px solid var(--line); padding-top: 3px; margin-top: 3px; }
+.dla-row .track { position: relative; height: 12px; background: var(--bg); border-radius: 3px; }
+.dla-row .track::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: .6; }
+.dla-row .fill { position: absolute; top: 1px; bottom: 1px; border-radius: 2px; }
+.dla-row.dla-head .fill { top: 3px; bottom: 3px; opacity: .75; }
+.dla-row .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+` }));
+const _dlaDrawPos = drawPos;
+drawPos = function (...args) { const r = _dlaDrawPos(...args); drawDla(); return r; };   // eslint-disable-line no-func-assign
+async function drawDla() {
+  const box = $("dlabox");
+  if (!trace) return;
+  const want = trace, t = sel.pos;
+  if (dlaState.trace !== trace.trace) Object.assign(dlaState, { trace: trace.trace, cache: {}, target: {} });
+  const tgt = dlaState.target[t], key = `${t}:${tgt ?? ""}`;
+  const head = [el("h2", { textContent: `Direct logit attribution · position ${t}` })];
+  let d = dlaState.cache[key];
+  if (!d) {
+    box.replaceChildren(...head, el("p", { className: "hint", textContent: "loading…" }));
+    try {   // not api(): this answer's `error` is a number (the linearization's), not a failure
+      const r = await fetch(`/api/inspect/dla?trace=${trace.trace}&pos=${t}` + (tgt != null ? `&target=${tgt}` : ""));
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      d = dlaState.cache[key] = j;
+    }
+    catch (e) { if (want === trace && t === sel.pos) box.replaceChildren(...head, el("p", { className: "err", textContent: e.message })); return; }
+    if (want !== trace || t !== sel.pos) return;
+  }
+  const tl = (x) => JSON.stringify(x.piece);
+  const cands = [...d.top];
+  if (d.next && !cands.some(c => c.id === d.next.id)) cands.push(d.next);
+  if (!cands.some(c => c.id === d.target.id)) cands.push(d.target);
+  const pick = el("select", { "aria-label": "Target token", onchange: (e) => { dlaState.target[t] = Number(e.target.value); drawDla(); } },
+    ...cands.map(c => el("option", { value: c.id, textContent: `${tl(c)} · logit ${c.logit.toFixed(2)} · p ${num(c.p)}` +
+      (d.next && c.id === d.next.id ? " · came next" : c.rank === 0 ? " · top" : "") })));
+  pick.value = String(d.target.id);
+  const diff = dlaState.mode === "diff";
+  const seg = el("div", { className: "seg dla-seg", role: "group", "aria-label": "Quantity" },
+    ...[["logit", "logit"], ["diff", "logit − mean"]].map(([k, n]) => el("button", { type: "button", textContent: n, "aria-pressed": String(dlaState.mode === k),
+      onclick: () => { dlaState.mode = k; store.set("inspect.dla.mode", k); drawDla(); } })));
+  const val = (p) => diff ? p.diff : p.value;
+  const tot = diff ? d.diff : d;
+  const shown = d.parts.filter(p => p.kind !== "head" || dlaState.open[p.layer]);
+  const mx = Math.max(1e-9, ...shown.map(p => Math.abs(val(p))), Math.abs(tot.total), Math.abs(tot.actual));
+  const what = diff ? `logit(${tl(d.target)}) − mean logit` : `logit(${tl(d.target)})`;
+  const row = (cls, lab, v, title) => {
+    const w = Math.min(50, Math.abs(v) / mx * 50);
+    const fill = el("div", { className: "fill", style: `${v < 0 ? `right:50%` : `left:50%`};width:${w}%;background:var(${v < 0 ? "--neg" : "--pos"})` });
+    const r = el("div", { className: "dla-row" + (cls ? " dla-" + cls : ""), title }, lab, el("div", { className: "track" }, fill), el("span", { className: "num", textContent: v.toFixed(2) }));
+    return r;
+  };
+  const rows = [];
+  for (const p of shown) {
+    const share = `${p.name}: ${val(p) >= 0 ? "+" : ""}${val(p).toFixed(4)} to ${what}`;
+    if (p.kind === "attn") {
+      const open = !!dlaState.open[p.layer];
+      const b = el("button", { type: "button", className: "lab", textContent: `${open ? "▾" : "▸"} L${p.layer} attn`, "aria-expanded": String(open),
+        title: open ? "hide the heads" : "show the heads",
+        onclick: () => { dlaState.open[p.layer] = !open; drawDla(); } });
+      rows.push(row("attn", b, val(p), share + (p.heads_error != null ? ` (the heads sum to it within ${Math.abs(p.heads_error).toExponential(1)})` : "")));
+    } else {
+      const lab = p.kind === "embed" ? "embedding" : p.kind === "head" ? `head ${p.head}` : `L${p.layer} FFN`;
+      rows.push(row(p.kind, el("span", { className: "lab", textContent: lab }), val(p), share));
+    }
+  }
+  rows.push(row("sum", el("span", { className: "lab", textContent: "sum of parts" }), tot.total, "the linearized logit: the parts' shares added up"));
+  rows.push(row("", el("span", { className: "lab", textContent: "actual" }), tot.actual, "the model's own value"));
+  const err = tot.error;
+  box.replaceChildren(...head,
+    el("div", { className: "row" }, el("span", { className: "hint", style: "margin:0", textContent: "Target" }), pick),
+    seg,
+    el("div", { className: "dla-rows" }, ...rows),
+    el("p", { className: "hint", textContent: `Norm / quantization error (actual − sum): ${err >= 0 ? "+" : ""}${err.toFixed(4)}` +
+      (diff ? "" : ` (at most ${d.bound.toFixed(3)})`) + `. ${d.next ? `Next came ${tl(d.next)} (logit ${d.next.logit.toFixed(2)}, rank ${d.next.rank + 1}).` : ""}` }),
+    el("p", { className: "hint", textContent: "What each part wrote into the residual stream contributes to the target's logit, read through the final norm with this position's scale frozen; ▸ splits a layer's attention into its heads." }));
 }
 
 addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
