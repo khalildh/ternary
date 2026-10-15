@@ -51,6 +51,7 @@ class Config:
     gain: bool = True           # sparse: per-latent gains
     scale: bool = False         # sparse: a learned per-token output scale
     skip: bool = False          # mlp: a linear skip connection
+    pairs: int = 0              # sparse: read only the P of the k^2 pairs with the largest |s_x| + |s_y| (0: all)
     k_aux: int = 0              # mlp: AuxK latents (0: d / 2)
     aux_coef: float = 1.0 / 32
     norm_in: float = 1.0        # inputs are multiplied by this (unit mean square per dimension)
@@ -59,7 +60,7 @@ class Config:
     def __post_init__(self):
         assert self.kind in KINDS and self.code in ("binary", "trit")
         if self.kind != "dense":
-            assert 0 < self.k <= self.n
+            assert 0 < self.k <= self.n and 0 <= self.pairs <= self.k * self.k
         if self.k_aux <= 0:
             self.k_aux = min(self.n, max(1, self.d // 2))
 
@@ -82,7 +83,8 @@ class Config:
         if self.kind == "mlp":
             return 2 * n * d + 2 * k * d + (2 * d * d if self.skip else 0)
         R = r if r else d
-        return 2 * (2 * n * d) + k * k + 2 * k * k * R + (2 * r * d if r else 0) + (2 * d if self.scale else 0)
+        P = self.pairs or k * k
+        return 2 * (2 * n * d) + k * k + 2 * P * R + (2 * r * d if r else 0) + (2 * d if self.scale else 0)
 
     def reads(self):
         """Cube / decoder rows read per token (and their width)."""
@@ -90,7 +92,7 @@ class Config:
             return self.n * self.n, self.d
         if self.kind == "mlp":
             return self.k, self.d
-        return self.k * self.k, (self.r if self.r else self.d)
+        return self.pairs or self.k * self.k, (self.r if self.r else self.d)
 
 
 def init_params(cfg, mean_out=None, seed=0):
@@ -174,8 +176,14 @@ def forward(p, cfg, h, alpha=None):
         vy = vy * gains(p, cfg, "y")[iy]
     n, k, B = cfg.n, cfg.k, h.shape[0]
     pair = (ix[:, :, None] * n + iy[:, None, :]).reshape(B, k * k)
-    w = (vx[:, :, None] * vy[:, None, :]).reshape(B, 1, k * k)
-    o = (w @ p["C"][pair]).reshape(B, -1)                 # the k^2 active cells only
+    w = (vx[:, :, None] * vy[:, None, :]).reshape(B, k * k)
+    if cfg.pairs:                                         # product-key style: the P best of the k^2 pairs
+        sx = mx.stop_gradient(mx.abs(mx.take_along_axis(px, ix, axis=-1)))
+        sy = mx.stop_gradient(mx.abs(mx.take_along_axis(py, iy, axis=-1)))
+        j = mx.argpartition(-(sx[:, :, None] + sy[:, None, :]).reshape(B, k * k), kth=cfg.pairs - 1,
+                            axis=-1)[:, :cfg.pairs]
+        pair, w = mx.take_along_axis(pair, j, axis=-1), mx.take_along_axis(w, j, axis=-1)
+    o = (w[:, None, :] @ p["C"][pair]).reshape(B, -1)     # the active cells only
     if cfg.r:
         o = o @ p["U"]
     if cfg.scale:
@@ -445,7 +453,7 @@ def overlap(idx, a, b, chunk=4096):
 def code_stats(idx, n, tok, off, rng, n_pairs=20000):
     """Dead fraction, usage entropy (bits), max usage, and mean shared entries: random pairs (k^2 / n expected),
     adjacent tokens, same token id, different ids."""
-    cnt = np.bincount(idx.reshape(-1), minlength=n)
+    cnt = np.bincount(idx[idx >= 0], minlength=n)
     pu = cnt / max(cnt.sum(), 1)
     nz = pu[pu > 0]
     out = dict(dead=float((cnt == 0).mean()), entropy_bits=float(-(nz * np.log2(nz)).sum()),
@@ -487,11 +495,14 @@ def evaluate(p, cfg, ev, seed=0):
             out["x"]["pos_frac"] = float((vx > 0).mean())
     elif cfg.kind == "mlp":
         idx, z = codes(p, cfg, ev.h)
-        idx = np.where(z > 0, idx, -1)
-        st = code_stats(np.where(idx >= 0, idx, cfg.n), cfg.n + 1, ev.tok, ev.off, rng)
-        cnt = np.bincount(idx[idx >= 0], minlength=cfg.n)
-        st["dead"] = float((cnt == 0).mean())
-        st["l0"] = float((z > 0).sum(1).mean())
+        act = z > 0
+        # inactive entries (the ReLU zeroed them) as distinct negative ids: never shared, not counted as use
+        idx = np.where(act, idx, -1 - np.arange(idx.size).reshape(idx.shape))
+        st = code_stats(idx, cfg.n, ev.tok, ev.off, rng)
+        cnt = np.bincount(idx[act], minlength=cfg.n)
+        pu = cnt / max(cnt.sum(), 1)
+        st.update(dead=float((cnt == 0).mean()), entropy_bits=float(-(pu[pu > 0] * np.log2(pu[pu > 0])).sum()),
+                  max_use=float(cnt.max() / len(idx)), l0=float(act.sum(1).mean()))
         out["z"] = st
     return out
 
@@ -604,6 +615,90 @@ def splice_eval(tcs, valid, exe, windows=64, work=None, batch=None, device=None,
     return res
 
 
+# ---------------------------------------------------------------- interpretability proxies
+
+def units_of(p, cfg, h):
+    """(row index, unit id, n_units) of every active code entry: sparse: x latents are units 0..n-1 (trit: x a with
+    sign - is unit n + a), y latents follow; mlp: the active latents."""
+    if cfg.kind == "mlp":
+        idx, z = codes(p, cfg, h)
+        r, j = np.nonzero(z > 0)
+        return r, idx[r, j], cfg.n
+    ix, vx, iy, vy = codes(p, cfg, h)
+    two = 2 if cfg.code == "trit" else 1
+    rows = np.repeat(np.arange(len(h)), cfg.k)
+    ux = ix.reshape(-1) + cfg.n * (vx.reshape(-1) < 0)
+    uy = iy.reshape(-1) + cfg.n * (vy.reshape(-1) < 0) + two * cfg.n
+    return np.concatenate([rows, rows]), np.concatenate([ux, uy]), 2 * two * cfg.n
+
+
+def unit_peek(p, cfg, h, tok, src=None, n_min=20):
+    """Per unit with >= n_min activations: token entropy (bits), top-token share, source purity (src: a label per
+    row); their medians, and the per-unit arrays."""
+    r, u, nU = units_of(p, cfg, h)
+    cnt = np.bincount(u, minlength=nU)
+    ok = cnt >= n_min
+    base = int(tok.max()) + 1
+    key, c = np.unique(u.astype(np.int64) * base + tok[r], return_counts=True)
+    g = key // base
+    n = np.bincount(g, weights=c, minlength=nU)
+    ent = np.log2(np.maximum(n, 1)) - np.bincount(g, weights=c * np.log2(c), minlength=nU) / np.maximum(n, 1)
+    top = np.zeros(nU)
+    np.maximum.at(top, g, c)
+    top = top / np.maximum(n, 1)
+    per = dict(count=cnt, token_entropy=ent, top_token_share=top)
+    if src is not None:
+        S = int(src.max()) + 1
+        sc = np.bincount(u * S + src[r], minlength=nU * S).reshape(nU, S)
+        per["source_purity"] = sc.max(1) / np.maximum(sc.sum(1), 1)
+    out = dict(units=int(ok.sum()), of=int(nU))
+    for kk in ("token_entropy", "top_token_share", "source_purity"):
+        if kk in per:
+            out[kk] = float(np.median(per[kk][ok])) if ok.any() else float("nan")
+    if src is not None:
+        out["base_source_purity"] = float(np.bincount(src).max() / len(src))
+    return out, per, (r, u)
+
+
+def peek_main(a):
+    from .interp import Vocab
+    p, cfg, meta = load(a.tc)
+    dirs = sorted(d for d in Path(a.src).iterdir() if (d / "meta.json").exists())
+    H, T, S, names = [], [], [], []
+    for j, d in enumerate(dirs):
+        dm = A.Dump(d)
+        pr = load_pairs(dm, 0, 1, np.float32)                # (position 0 left out)
+        H.append(pr.h)
+        T.append(pr.tok)
+        S.append(np.full(len(pr), j))
+        names.append(d.name)
+    h, tok, src = np.concatenate(H), np.concatenate(T), np.concatenate(S)
+    out, per, (r, u) = unit_peek(p, cfg, h, tok, src, a.n_min)
+    out.update(tc=str(a.tc), sources=names, rows=int(len(h)))
+    ck = Path(meta.get("checkpoint") or "")
+    vocab = Vocab(a.tokenizer or (str(ck / "tokenizer.json") if (ck / "tokenizer.json").exists() else None),
+                  int(tok.max()) + 1)
+    rng = np.random.default_rng(0)
+    cnt = per["count"]
+    alive = np.nonzero(cnt >= a.n_min)[0]
+    pick = list(np.argsort(-cnt)[:a.show // 2]) + list(rng.choice(alive, min(len(alive), a.show - a.show // 2),
+                                                                   replace=False))
+    lines = []
+    for un in pick:
+        rows = r[u == un]
+        tt, tc = np.unique(tok[rows], return_counts=True)
+        o = np.argsort(-tc)[:8]
+        sc = np.bincount(src[rows], minlength=len(names))
+        lines.append(dict(unit=int(un), count=int(cnt[un]), token_entropy=float(per["token_entropy"][un]),
+                          top_tokens=[(vocab.text[int(tt[i])], int(tc[i])) for i in o],
+                          top_source=names[int(sc.argmax())], source_share=float(sc.max() / max(sc.sum(), 1))))
+    out["examples"] = lines
+    Path(a.out or str(a.tc) + ".peek.json").write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
+    print(json.dumps({kk: v for kk, v in out.items() if kk != "examples"}), flush=True)
+    for ln in lines:
+        print(ln, flush=True)
+
+
 # ---------------------------------------------------------------- CLI
 
 def split_dump(dump, eval_dump, min_pos, eval_rows):
@@ -631,6 +726,7 @@ def main(argv=None):
     t.add_argument("--no-gain", action="store_true")
     t.add_argument("--scale", action="store_true", help="sparse: learned per-token output scale")
     t.add_argument("--skip", action="store_true", help="mlp: linear skip connection")
+    t.add_argument("--pairs", type=int, default=0, help="sparse: read the P best of the k^2 pairs (product keys)")
     t.add_argument("--anneal", type=float, default=0.0)
     t.add_argument("--resample-every", type=int, default=0)
     t.add_argument("--dead-tokens", type=int, default=2_000_000)
@@ -655,6 +751,14 @@ def main(argv=None):
     s.add_argument("--work")
     s.add_argument("--out")
     s.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
+    q = sub.add_parser("peek", help="interpretability proxies of the codes on per-source dumps (sae/interp.py-style)")
+    q.add_argument("--tc", required=True)
+    q.add_argument("--src", required=True, help="a directory of ffn_out dumps, one per source (e.g. of valid_*.bin)")
+    q.add_argument("--tokenizer", default=None, help="tokenizer.json (default: the checkpoint's)")
+    q.add_argument("--show", type=int, default=6, help="units to print (frequent and random)")
+    q.add_argument("--n-min", type=int, default=20)
+    q.add_argument("--out")
+    q.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
     a = ap.parse_args(argv)
     mx.set_default_device(mx.gpu if a.device == "gpu" else mx.cpu)
     if a.cmd == "train":
@@ -668,7 +772,8 @@ def main(argv=None):
         log.write_text("")
         ckw = {}
         if a.kind == "sparse":
-            ckw = dict(r=a.r, code=a.code, pre_norm=not a.no_pre_norm, gain=not a.no_gain, scale=a.scale)
+            ckw = dict(r=a.r, code=a.code, pre_norm=not a.no_pre_norm, gain=not a.no_gain, scale=a.scale,
+                       pairs=a.pairs)
         elif a.kind == "mlp":
             ckw = dict(skip=a.skip)
         init = None
@@ -695,6 +800,8 @@ def main(argv=None):
         for kk in ("x", "y", "z"):
             if kk in met:
                 print(kk, json.dumps(met[kk]), flush=True)
+    elif a.cmd == "peek":
+        peek_main(a)
     else:
         tcs = []
         files = [f for f in a.tc.split(",") if f]
