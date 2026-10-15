@@ -238,7 +238,8 @@ fn bsum(c: Circuit, ts: list[(int, int)], k: int) -> int {
 
 # Close the body: the next state is the body's while cond == 1 and no error is set, else the state
 # stays (the halted state is a fixed point), t counts the steps taken, writes and traps only count
-# while the loop runs.
+# while the loop runs. A step that raises an error commits nothing but err (its state and writes are
+# dropped, like an exception).
 fn vm_build(m: Vm, cond: int) -> Prog {
     let c = m.c
     let nu = m.nuser
@@ -246,24 +247,29 @@ fn vm_build(m: Vm, cond: int) -> Prog {
     let err = m.cur[nu + 1]
     let stop = wire.w_gt(c, err, w_const(c, 0))
     let run = w_reglu(c, [(cond, 1)], 0, [(stop, -1)], 1)          # cond * relu(1 - stop)
+    let et: list[(int, int)] = []
+    let i1: list[(int, int)] = []
+    let i2: list[(int, int)] = []
+    let fs: list[(int, int)] = []
+    for k in 0..len(m.tflag) {
+        let f = w_reglu(c, [(m.tflag[k], 1)], 0, [(run, 1)], 0)
+        push(fs, (f, 1))
+        push(et, (w_reglu(c, [], m.tcode[k], [(f, 1)], 0), 1))
+        push(i1, (w_reglu(c, [(m.ti1[k], 1)], 0, [(f, 1)], 0), 1))
+        push(i2, (w_reglu(c, [(m.ti2[k], 1)], 0, [(f, 1)], 0), 1))
+    }
+    # a step that raises commits nothing but the error: commit = run * relu(1 - faults)
+    let commit = run
+    if len(fs) > 0 { commit = w_reglu(c, [(run, 1)], 0, [(bsum(c, fs, 0), -1)], 1) }
     let nx: list[int] = []
     for i in 0..nu {
         if m.nxt[i] == m.cur[i] {
             push(nx, m.cur[i])
         } else {
-            push(nx, w_select(c, run, m.nxt[i], m.cur[i]))
+            push(nx, w_select(c, commit, m.nxt[i], m.cur[i]))
         }
     }
-    push(nx, w_lin(c, [(t, 1), (run, 1)], 0))
-    let et: list[(int, int)] = []
-    let i1: list[(int, int)] = []
-    let i2: list[(int, int)] = []
-    for k in 0..len(m.tflag) {
-        let f = w_reglu(c, [(m.tflag[k], 1)], 0, [(run, 1)], 0)
-        push(et, (w_reglu(c, [], m.tcode[k], [(f, 1)], 0), 1))
-        push(i1, (w_reglu(c, [(m.ti1[k], 1)], 0, [(f, 1)], 0), 1))
-        push(i2, (w_reglu(c, [(m.ti2[k], 1)], 0, [(f, 1)], 0), 1))
-    }
+    push(nx, w_lin(c, [(t, 1), (commit, 1)], 0))
     let ecur = [err, m.cur[nu + 2], m.cur[nu + 3]]
     let enew = [et, i1, i2]
     for k in 0..3 {
@@ -280,8 +286,8 @@ fn vm_build(m: Vm, cond: int) -> Prog {
     let wa2: list[int] = []
     let wks: list[int] = []
     for w in 0..W {
-        let en = run
-        if m.wen[w] != 0 { en = w_reglu(c, [(m.wen[w], 1)], 0, [(run, 1)], 0) }
+        let en = commit
+        if m.wen[w] != 0 { en = w_reglu(c, [(m.wen[w], 1)], 0, [(commit, 1)], 0) }
         let am = w_select(c, en, m.waddr[w], w_const(c, NOADDR))
         push(wam, am)
         push(wa2, w_mul(c, am, am))
@@ -362,20 +368,33 @@ fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wa2: list[int], wks
 # ---- the attention memory ----------------------------------------------------------------------
 
 # The KV cache as the attention sees it: keys (a, a, -a^2, -1), key steps, values; row 0 the default row.
-type Kv = { keys: tensor[int64, 2], ks: tensor[int64, 1], vals: tensor[int64, 1], n: list[int] }
+# (the tensors sit in one-element lists so that the cache can grow)
+type Kv = { keys: list[tensor[int64, 2]], ks: list[tensor[int64, 1]], vals: list[tensor[int64, 1]], n: list[int] }
 
 fn kv_new(cap: int) -> Kv {
-    let kv = Kv { keys: zeros("int64", [cap + 1, 4]), ks: zeros("int64", [cap + 1]), vals: zeros("int64", [cap + 1]),
+    let kv = Kv { keys: [zeros("int64", [cap + 1, 4])], ks: [zeros("int64", [cap + 1])], vals: [zeros("int64", [cap + 1])],
                   n: [1] }
-    kv.ks[0] = -2                        # the default row: key 0 (matches every address), value 0
+    kv.ks[0][0] = -2                     # the default row: key 0 (matches every address), value 0
     return kv
 }
 
 fn kv_append(kv: Kv, a: int, a2: int, ks: int, v: int) {
     let n = kv.n[0]
-    kv.keys[n] = tensor([a, a, -a2, -1], "int64")
-    kv.ks[n] = ks
-    kv.vals[n] = v
+    if n == len(kv.ks[0]) {
+        let cap = 2 * n
+        let k2 = zeros("int64", [cap, 4])
+        let s2 = zeros("int64", [cap])
+        let v2 = zeros("int64", [cap])
+        assign(k2[0..n], kv.keys[0])
+        assign(s2[0..n], kv.ks[0])
+        assign(v2[0..n], kv.vals[0])
+        kv.keys[0] = k2
+        kv.ks[0] = s2
+        kv.vals[0] = v2
+    }
+    kv.keys[0][n] = tensor([a, a, -a2, -1], "int64")
+    kv.ks[0][n] = ks
+    kv.vals[0][n] = v
     kv.n[0] = n + 1
 }
 
@@ -389,15 +408,16 @@ fn _hard(s: tensor[int64, 1]) -> tensor[int64, 1] {
 # Read address r (r2 = r^2 from the net): the lexicographic hard attention over the cache.
 fn attn_read(kv: Kv, r: int, r2: int) -> int {
     let n = kv.n[0]
-    let s1 = kv.keys[0..n] @ tensor([r, r, 1, r2], "int64")        # -(r - a)^2
+    let s1 = kv.keys[0][0..n] @ tensor([r, r, 1, r2], "int64")     # -(r - a)^2
     let mask = gt(iexp(shl(max(s1 - tmax(s1), -64) * READ_SCALE, 16)), 0)   # the rows with s1 = max (= 0)
     assert(tsum(cast(mask, "int64")) >= 1, "vm: no row matches")
-    let lo = tmin(kv.ks[0..n]) - 1
-    let s2 = where(mask, kv.ks[0..n], lo)
+    let ks = kv.ks[0][0..n]
+    let lo = tmin(ks) - 1
+    let s2 = where(mask, ks, lo)
     let w = _hard(s2)
     let p = iexp(shl(max(s2 - tmax(s2), -64) * READ_SCALE, 16))
     assert(tsum(cast(gt(p, 0), "int64")) == 1 & tsum(w) == 1, "vm: a memory read is not one-hot")
-    return tsum(w * kv.vals[0..n])
+    return tsum(w * kv.vals[0][0..n])
 }
 
 # ---- the runner --------------------------------------------------------------------------------
@@ -440,9 +460,7 @@ fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     assert(len(init) == P.nuser, "vm: wrong number of state variables")
     let W = len(P.wv)
     let attn = o.mode != READ_INDEX
-    let cap = 0
-    if attn { cap = len(mem0) + W * (o.max_steps + 1) }
-    let kv = kv_new(cap)
+    let kv = kv_new(len(mem0) + 64)
     let mem = map_new()
     for a in 0..len(mem0) {
         if attn { kv_append(kv, a, a * a, -1, mem0[a]) }

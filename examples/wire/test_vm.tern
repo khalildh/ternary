@@ -19,7 +19,7 @@ fn test_memory_read_is_the_latest_write() {
     }
     assert_eq(vm.attn_read(kv, -1, 1), 99)
     # both levels exactly one-hot: s1 masks address 1 (rows 2, 4, 6 and the default row), s2 picks row 6
-    let s1 = kv.keys[0..9] @ tensor([1, 1, 1, 1], "int64")
+    let s1 = kv.keys[0][0..9] @ tensor([1, 1, 1, 1], "int64")
     assert_eq(tmax(s1), 0)
     assert_eq(tsum(cast(eq(s1, 0), "int64")), 4)
 }
@@ -120,10 +120,44 @@ fn test_step_net_sizes() {
     let z = vm.vm_size(V.gcd_prog())
     assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 25, 82, 0, 0))
     let s = vm.vm_size(V.sort_prog(9))
-    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (11, 112, 320, 2, 2, 2))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (14, 114, 328, 2, 2, 2))
     let h = vm.vm_size(V.hist_prog(10))
     assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
     # the memory size does not change the net
     let s2 = vm.vm_size(V.sort_prog(100))
     assert_eq((s2.layers, s2.ops, s2.weights), (s.layers, s.ops, s.weights))
+}
+
+fn test_read_after_write_in_one_step_is_forwarded() {
+    # one step: mem[i] = mem[i] + 10, then read mem[i] again (sees the write) and mem[i + 1] (the old memory)
+    let m = vm.vm_new(["n", "i", "x", "y"], 6)
+    let c = m.c
+    let i = vm.vm_var(m, "i")
+    let i1 = wire.w_addk(c, i, 1)
+    vm.vm_write(m, i, wire.w_addk(c, vm.vm_read(m, i), 10))
+    vm.vm_write(m, i1, wire.w_addk(c, vm.vm_read(m, i1), 100))     # a later slot to the next cell
+    vm.vm_set(m, "x", vm.vm_read(m, i))                            # forwarded: mem[i] + 10
+    vm.vm_set(m, "y", vm.vm_read(m, i1))                           # forwarded: mem[i + 1] + 100
+    vm.vm_set(m, "i", i1)
+    let P = vm.vm_build(m, wire.w_lt(c, i, vm.vm_var(m, "n")))
+    let R = vm.vm_run_opts(P, [4, 0, 0, 0], [1, 2, 3, 4, 5, 6], vm.opts(100, false, vm.READ_CHECK, 0))
+    assert_eq(R.err, 0)
+    # step k: mem[k] += 10 (after step k - 1 added 100 to it), mem[k + 1] += 100
+    assert_list_eq(vm.vm_mem(P, R), [11, 112, 113, 114, 105, 6])
+    assert_list_eq(R.trace[1], [4, 1, 11, 102, 1])
+    assert_list_eq(R.trace[2], [4, 2, 112, 103, 2])
+}
+
+fn test_out_of_range_read_stops_at_any_step() {
+    # sum over n = 10 cells of an 8-cell memory: the read of a[8] in step 8 is an error (not the halting step)
+    let a = [5, -3, 17, 0, 9, 22, -8, 4]
+    let P = V.summax_prog(len(a))
+    let R = vm.vm_run(P, [10, 0, 0, V.NEG], a, 100, false)
+    assert_eq(R.err, vm.ERR_READ)
+    assert_eq(R.e1, 8)
+    assert_eq(R.steps, 9)                  # steps 0..7 ran; step 8 raised, its state is not committed
+    assert_eq(vm.vm_final(P, R, "i"), 8)
+    assert_eq(vm.vm_final(P, R, "s"), 46)              # the state of the step that raised
+    # the same loop with n = 8 reads a[8] only in its halting step: no error
+    assert_eq(vm.vm_run(P, [8, 0, 0, V.NEG], a, 100, false).err, 0)
 }

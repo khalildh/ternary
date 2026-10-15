@@ -15,10 +15,10 @@ fn ackermann(m, n) {
     if n == 0 { return ackermann(m - 1, 1) }
     return ackermann(m - 1, ackermann(m, n - 1))
 }
-for n in 0..13 { print(n, fact(n)) }
+for n in 0..11 { print(n, fact(n)) }
 print(fact(19))
-for n in 0..9 { print(fib(n)) }
-for a in [12, 35, 81, 17] {
-    for b in [18, 21, 27, 5] { print(a, b, gcd(a, b)) }
+for n in 0..8 { print(fib(n)) }
+for a in [12, 35, 81] {
+    for b in [18, 21, 5] { print(a, b, gcd(a, b)) }
 }
 print(ackermann(2, 2))

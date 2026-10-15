@@ -1,0 +1,7 @@
+# tern ints wrap at 40 trits; the wire VM stops with an error instead of a wrong value
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+print(fact(18))
+print(fact(25))

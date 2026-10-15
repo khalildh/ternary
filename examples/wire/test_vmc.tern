@@ -1,0 +1,100 @@
+# The tern-source front end of the wire VM (vmc.tern, docs/wire_vm.md): small programs compiled into step
+# machines print what the tern interpreter prints (the expected lines here were produced by
+# `uv run python -m tern`; tests/test_wire_vm.py runs the full differential suite on examples/wire/vm_src),
+# runtime errors carry the interpreter's message and position, and anything outside the subset is
+# reported with line:col.
+import vm
+import vmc
+
+fn out(src: str, mode: int) -> list[str] {
+    let C = vmc.compile(src)
+    assert_eq(C.err, "")
+    let O = vmc.run_prog(vmc.gen(C), 100000, mode)
+    let lines: list[str] = []
+    for l in O.text { push(lines, l) }
+    if O.err != "" { push(lines, format("{}:{}: {}", O.line, O.col, O.err)) }
+    return lines
+}
+
+fn check(src: str, want: list[str]) {
+    let got = out(src, vm.READ_INDEX)
+    assert_eq(len(got), len(want))
+    for k in 0..len(want) { assert_eq(got[k], want[k]) }
+}
+
+fn test_arithmetic_matches_tern() {
+    check("print(7 / 2, -7 / 2, 8 / 3, 5 / 2, 10 / 4)\nprint(7 % 3, 8 % 3, 7 % 4, -7 % 2, 5 % -3)\nprint(2 - 3 - 4, -(3 * 4), abs(-5), min(3, -2), max(3, -2))",
+          ["3 -3 3 2 2", "1 -1 -1 -1 -1", "-5 -12 5 -2 3"])
+}
+
+fn test_logic_and_lists() {
+    check("let t = true\nprint(t & false, t | false, -t, 3 < 4 & 4 <= 4)\nlet a = [1, 2]\npush(a, 3)\nlet b = a\nb[0] = 9\nprint(a, len(a), b[2])",
+          ["false true false true", "[9, 2, 3] 3 3"])
+}
+
+fn test_recursion_and_mutual_recursion() {
+    check("fn f(n) {\n    if n < 2 { return n }\n    return f(n - 1) + f(n - 2)\n}\nfn ev(n) {\n    if n == 0 { return true }\n    return od(n - 1)\n}\nfn od(n) {\n    if n == 0 { return false }\n    return ev(n - 1)\n}\nprint(f(7), ev(5), od(5))",
+          ["13 false true"])
+}
+
+fn test_nested_loops_break_continue() {
+    check("let s = 0\nfor i in 0..4 {\n    for j in 0..4 {\n        if j > i { break }\n        if j == 1 { continue }\n        s = s + 10 * i + j\n    }\n}\nprint(s)",
+          ["147"])
+}
+
+fn test_runtime_errors_like_the_interpreter() {
+    check("let a = [10, 20]\nprint(a[1])\nprint(a[2])", ["20", "3:8: index 2 out of range for length 2"])
+    check("let d = 0\nprint(1 / d)", ["2:9: division by zero"])
+    check("fn f(n) {\n    if n > 0 { return 1 }\n}\nprint(f(0))",
+          ["4:8: f() reached the end of its body without `return`, but returns a value on other paths"])
+}
+
+fn test_integer_overflow_stops() {
+    let lines = out("let x = 1000000000\nlet y = x * x\nprint(y)\nprint(y * y)", vm.READ_INDEX)
+    assert_eq(lines[0], "1000000000000000000")
+    assert(starts_with(lines[1], "4:6: integer overflow"), lines[1])
+}
+
+fn test_attention_equals_index_on_every_read() {
+    # READ_CHECK reads through the lexicographic attention and the index and asserts they agree; the step
+    # counter starts far past the old 2^24 cap
+    let src = "fn rev(a: list[int]) {\n    let i = 0\n    let j = len(a) - 1\n    while i < j {\n        let t = a[i]\n        a[i] = a[j]\n        a[j] = t\n        i = i + 1\n        j = j - 1\n    }\n}\nlet a = [1, 2, 3, 4, 5]\nrev(a)\nprint(a)"
+    let C = vmc.compile(src)
+    let O = vmc.run_opts(vmc.gen(C), vm.opts(100000, false, vm.READ_CHECK, 1000000000000000))
+    assert_eq(O.err, "")
+    assert_eq(O.text[0], "[5, 4, 3, 2, 1]")
+    assert(O.reads > 100, "reads")
+}
+
+fn test_outside_the_subset_is_reported_with_position() {
+    let cases = [
+        ("let s = \"hi\"", 1, 9, "strings are not in the wire VM subset"),
+        ("let x = 1.5", 1, 9, "floats are not in the wire VM subset"),
+        ("let x = 1\nmatch x {\n    _ => 1\n}", 2, 1, "'match' is not in the wire VM subset"),
+        ("let x = 3 <=> 4", 1, 11, "'<=>' is not in the wire VM subset"),
+        ("let t = (1, 2)", 1, 11, "a tuple is not in the wire VM subset"),
+        ("fn f(x: str) { }", 1, 9, "the type 'str' is not in the wire VM subset (int, logic, list[int])"),
+        ("let a = [[1]]", 1, 10, "a list element needs int, got list"),
+        ("let x = 5 & 3", 1, 11, "'&' on int is not in the wire VM subset (logic only)"),
+        ("print(sqrt(4))", 1, 11, "the function sqrt() is not in the wire VM subset"),
+        ("let x = 1\nx = true", 2, 1, "'x' is int, assigned logic"),
+        ("let a = [1, 2]\nlet b = a[0..1]", 2, 12, "a slice is not in the wire VM subset"),
+        ("return 3", 1, 1, "return outside a function"),
+        ("print(y)", 1, 7, "undefined name 'y'"),
+    ]
+    for t in cases {
+        let C = vmc.compile(t.0)
+        assert_eq(C.err, t.3)
+        assert_eq((C.el, C.ec), (t.1, t.2))
+    }
+}
+
+fn test_step_net_does_not_grow_with_steps() {
+    let C = vmc.compile("let n = 0\nlet i = 0\nwhile i < 50 {\n    n = n + i\n    i = i + 1\n}\nprint(n)")
+    let G = vmc.gen(C)
+    let z = vm.vm_size(G.prog)
+    let O = vmc.run_prog(G, 100000, vm.READ_INDEX)
+    assert_eq(O.text[0], "1225")
+    assert(O.steps > 150, "steps")
+    assert_eq(vm.vm_size(G.prog).ops, z.ops)
+}

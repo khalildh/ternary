@@ -1048,12 +1048,14 @@ fn _sum_or0(c: Circuit, ts: list[(int, int)]) -> int {
 fn _one(w: int) -> (int, int) { return (w, 1) }
 
 # The IR -> one step net.
-fn gen(C: Cmp) -> Gen {
+fn gen(C: Cmp) -> Gen { return gen_stack(C, STACK_SIZE) }
+
+fn gen_stack(C: Cmp, stack_size: int) -> Gen {
     let K = C.k
     let code = C.code
     let n = len(code)
     let sbase = C.nglob
-    let send = sbase + STACK_SIZE
+    let send = sbase + stack_size
     let names = ["pc", "sp", "hp", "rv", "ok", "ov"]
     for j in 0..K { push(names, format("r{}", j)) }
     let m = vm.vm_new(names, MEMSIZE)

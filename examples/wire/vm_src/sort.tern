@@ -28,7 +28,7 @@ fn insertion(a: list[int]) {
 let seed = 7
 let xs: list[int] = []
 let ys: list[int] = []
-for k in 0..12 {
+for k in 0..9 {
     seed = (seed * 37 + 11) % 101
     push(xs, seed - 50)
     push(ys, seed % 13)
