@@ -16,6 +16,11 @@
 let DATATYPES = "
 type Option[a] = Some(a) | None
 type Result[a, e] = Ok(a) | Err(e)
+fn __fv_abs(x) { return abs(x) }
+fn __fv_len(x) { return len(x) }
+fn __fv_str(x) { return str(x) }
+fn __fv_min(a, b) { return min(a, b) }
+fn __fv_max(a, b) { return max(a, b) }
 fn unwrap_or(o, default) { return match o { Some(x) => x, None => default } }
 fn is_some(o) { return match o { Some(_) => true, None => false } }
 fn is_none(o) { return match o { Some(_) => false, None => true } }
@@ -177,17 +182,27 @@ fn __udivr(a, b) {
         __st(0, a)
         return 0
     }
-    if b > a - b {
-        __st(0, a - b)
-        return 1
+    let d = b
+    let k = 8
+    __st(8, b)
+    while d <= a - d {
+        d = d + d
+        k = k + 1
+        __st(k, d)
     }
-    let q = __udivr(a, b + b)
-    let r = __ld(0)
-    if r >= b {
-        __st(0, r - b)
-        return q + q + 1
+    let q = 0
+    let r = a
+    while k >= 8 {
+        let dk = __ld(k)
+        q = q + q
+        if r >= dk {
+            r = r - dk
+            q = q + 1
+        }
+        k = k - 1
     }
-    return q + q
+    __st(0, r)
+    return q
 }
 fn __div(a, b) {
     let ua = abs(a)

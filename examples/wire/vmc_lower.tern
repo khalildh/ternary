@@ -30,6 +30,10 @@ let ERR_PANIC = 17
 let ERR_UNDEF = 18
 let ERR_MATCH = 19
 
+# fixed cells: 0, 1 the library's scratch results, 2 the heap pointer, 3 the mark stack's top, 8 .. 71 the
+# division's doubling table; the globals start at GBASE
+let GBASE = 72
+
 let RV = -3              # pseudo-registers in pure expressions
 let SP = -4
 
@@ -271,6 +275,15 @@ fn instance(L: Low, f: int, targs: list[int], env: list[int]) -> int {
     return k
 }
 
+# the instance of nested function f's parent that encloses the instance being lowered (a nested function
+# calls itself or a sibling from inside: the same instance, not a new one per level)
+fn _parent_inst(L: Low, f: int) -> int {
+    let k = L.cur[0]
+    let want = L.I.fparent[f]
+    while L.insts[k].f != want & len(L.insts[k].env) > 0 { k = L.insts[k].env[0] }
+    return k
+}
+
 # the concrete type arguments of a use of top-level function f at node (its instantiation's fresh vars)
 fn targs_at(L: Low, node: int, f: int) -> list[int] {
     let out: list[int] = []
@@ -381,8 +394,8 @@ fn load_var(L: Low, b: int, t: int, node: int) -> int {
     let g = map_get_or(L.gaddr, b, -1)
     if g >= 0 { return ld(L, pconst(L.P, g), d, node) }
     if L.I.bfn[b] >= 0 {
-        # a nested function's closure, captured
-        return _env_load(L, b, node)
+        # a nested function's closure, captured: the slot holds the box that holds it (nested_fn)
+        return ld(L, _env_load(L, b, node), "s", node)
     }
     let box = _env_load(L, b, node)
     return ld(L, box, d, node)
@@ -679,7 +692,7 @@ fn call(L: Low, e: int) -> int {
             }
             # a nested function: its closure is a value in scope
             let clo = load_var(L, b, t, A.a[e])
-            let k = instance(L, f, [], [L.cur[0]])
+            let k = instance(L, f, [], [_parent_inst(L, f)])
             call_label(L, L.insts[k].label, clo, args, name, e)
             return result(L, t)
         }
@@ -738,16 +751,10 @@ fn builtin(L: Low, e: int) -> int {
     if name == "abs" { return R.pe(P, "abs", "i", 0, args[0], -1, -1) }
     if name == "min" | name == "max" {
         let n = tn(L, ats[0])
-        if n == "int" | n == "trit" { return R.pe(P, name, dom(L, ats[0]), 0, args[0], args[1], -1) }
-        if n == "str" {
-            let c = call_lib(L, "__str_cmp", [args[0], args[1]], [ats[0], ats[0]], Y.tcon(T, "trit", []), e)
-            let lt = R.pe(P, "lt", "s", 0, c, pconst(P, 0), -1)
-            let gt = R.pe(P, "lt", "s", 0, pconst(P, 0), c, -1)
-            if name == "min" { return tmp_pe(L, R.pe(P, "sel", "s", 0, gt, args[1], args[0]), "s") }
-            return tmp_pe(L, R.pe(P, "sel", "s", 0, lt, args[1], args[0]), "s")
-        }
-        _cerr(L, format("{}() of {}", name, Y.show(T, ats[0])), e)
-        return _unit(L)
+        if n == "int" { return R.pe(P, name, dom(L, ats[0]), 0, args[0], args[1], -1) }
+        # tern: min / max of ints only (a runtime error at the call, like the interpreter)
+        trap(L, ERR_PANIC, pconst(P, sstr(L, format("{}() got {} and {}", name, n, n))), pconst(P, 0), e)
+        return args[0]
     }
     if name == "panic" {
         trap(L, ERR_PANIC, args[0], pconst(P, 0), e)
@@ -1121,7 +1128,7 @@ fn nested_fn(L: Low, s: int, b: int) {
     let P = L.P
     let f = I.bfn[b]
     let caps = I.fcaps[f]
-    let k = instance(L, f, [], [L.cur[0]])
+    let k = instance(L, f, [], [_parent_inst(L, f)])
     let clo = alloc(L, 1 + len(caps), s)
     let r = temp(L)
     op(L, "mov", r, clo, -1, -1, s)
@@ -1615,7 +1622,7 @@ type Lowered = {
     el: int,
     ec: int,
     k: int,                # registers (r0 .. r(k-1))
-    nglob: int,            # cells 8 .. 8 + nglob: globals and define-before-call flags
+    nglob: int,            # cells GBASE .. GBASE + nglob: globals and define-before-call flags
     entry: int,            # main's label
 }
 
@@ -1628,10 +1635,18 @@ fn lower_program(I: Inf, A: Ast, top: list[int]) -> Lowered {
         eline: [], ecol: [], lib: [false], gaddr: map_new(), late: map_new(), flagnode: map_new(), fname_ids: [],
         ranges: [],
     }
+    # globals that functions use live in memory; the others (main's own) are registers like locals
+    let infn = map_new()
+    let seen = map_new()
+    for k in 0..len(A.kind) {
+        if A.kind[k] == "fn" { _mark_refs(A, I, A.a[k], infn, seen) }
+    }
     let ng = 0
     for b in I.globals {
-        map_set(L.gaddr, b, 8 + ng)
-        ng = ng + 1
+        if map_get_or(infn, b, 0) == 1 {
+            map_set(L.gaddr, b, GBASE + ng)
+            ng = ng + 1
+        }
     }
     # define-before-call: functions whose fn statement comes after main's first statement
     let seen_exec = false
@@ -1639,14 +1654,14 @@ fn lower_program(I: Inf, A: Ast, top: list[int]) -> Lowered {
         let kd = A.kind[s]
         if kd == "fn" {
             if seen_exec {
-                map_set(L.late, map_get_or(I.ftop, A.s[s], -1), 8 + ng)
+                map_set(L.late, map_get_or(I.ftop, A.s[s], -1), GBASE + ng)
                 ng = ng + 1
             }
         } else {
             if kd != "type" { seen_exec = true }
         }
     }
-    let base = 8 + ng
+    let base = GBASE + ng
     let Ld = Low { dbase: base, ..L }
     push(Ld.insts, Inst { f: 0, key: "main", label: label(Ld), subst: map_new(), env: [] })
     map_set(Ld.ikey, "main", 0)
@@ -1666,6 +1681,23 @@ fn lower_program(I: Inf, A: Ast, top: list[int]) -> Lowered {
     }
     if bad(Ld) { return Lowered { L: Ld, err: Ld.errs[0], el: Ld.eline[0], ec: Ld.ecol[0], k: 0, nglob: ng, entry: 0 } }
     return Lowered { L: Ld, err: "", el: 0, ec: 0, k: 0, nglob: ng, entry: 0 }
+}
+
+# the bindings the variables under node n refer to (the fields that hold literals are not followed: the
+# same rule as merge_ast in vmc.tern)
+fn _mark_refs(A: Ast, I: Inf, n: int, out: map[int, int], seen: map[int, int]) {
+    if n < 0 | n >= len(A.kind) { return }
+    if map_get_or(seen, n, 0) == 1 { return }
+    map_set(seen, n, 1)
+    let k = A.kind[n]
+    if k == "var" {
+        let b = map_get_or(I.nbind, n, -1)
+        if b >= 0 { map_set(out, b, 1) }
+    }
+    if has(["int", "logic", "trit", "pint", "plogic", "ptrit"], k) == false { _mark_refs(A, I, A.a[n], out, seen) }
+    if k != "tidx" & k != "precord" & k != "type" { _mark_refs(A, I, A.b[n], out, seen) }
+    _mark_refs(A, I, A.c[n], out, seen)
+    for x in A.kids[n] { _mark_refs(A, I, x, out, seen) }
 }
 
 # Register allocation (after vmc_fuse): the registers the step net needs.

@@ -635,6 +635,12 @@ fn _expr(I: Inf, e: int) -> int {
             push(args, res)
             return tcon(T, "fn", args)
         }
+        let fv = _lookup(I, "__fv_" + name)
+        if fv >= 0 & has(BUILTINS, name) {
+            # a builtin as a value: its wrapper in the library
+            map_set(I.nbind, e, fv)
+            return _inst(I, I.bfn[fv], e)
+        }
         if has(BUILTINS, name) { _err(I, format("the builtin {}() as a value is not in the wire VM subset", name), e) } else {
             _err(I, format("undefined name '{}'", name), e)
         }

@@ -50,7 +50,7 @@ type Ctx = {
 }
 
 fn layout(low: Lowered, stack: int, heap: int) -> Layout {
-    let dbase = 8 + low.nglob
+    let dbase = W.GBASE + low.nglob
     let sb = dbase + len(low.L.data) + 1
     let se = sb + stack
     let hb = se + 1
@@ -67,7 +67,7 @@ fn _lay(Y: Layout, k: int) -> int {
     if k == W.L_FB { return Y.fb }
     if k == W.L_FL { return Y.fl }
     if k == W.L_MS { return Y.ms }
-    if k == W.L_GLO { return 8 }
+    if k == W.L_GLO { return W.GBASE }
     if k == W.L_GHI { return Y.dbase }
     return Y.sb
 }
@@ -352,7 +352,7 @@ fn gen(low: Lowered, stack: int, heap: int) -> Gen {
             let rects = [(2147483647, 2147483647), (1048576, 4398046511104), (4398046511104, 1048576)]
             if P.op[I.y] == "const" {
                 let kv = abs(P.v[I.y])
-                if kv >= 2 { rects = [(IMAX / kv - 1, kv)] } else { rects = [(IMAX, 1)] }
+                if kv >= 2 { rects = [(IMAX / kv, kv)] } else { rects = [(IMAX, 1)] }
             }
             let prods: list[int] = []
             let oks2: list[int] = []

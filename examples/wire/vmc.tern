@@ -23,7 +23,7 @@ from vmc_parse import Ast
 from vmc_lower import Lowered
 from vmc_gen import Gen, Out
 
-let STACK = 1048576          # stack cells (frames of K + 1 cells: deeper than tern's interpreter allows)
+let STACK = 4194304          # stack cells (frames of K + 1 cells: deeper than tern's interpreter allows)
 let HEAP = 1048576           # heap cells (collected when full)
 
 let FUSE = [true]             # vmc_fuse on (set FUSE[0] = false to compare)
