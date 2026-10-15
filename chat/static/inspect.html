@@ -402,6 +402,9 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     </div>
     <div class="col">
       <div class="card" id="posbox"><h2>Position</h2></div>
+      <!-- develop -->
+      <div class="card" id="devbox"><h2>Over training</h2><p class="hint">…</p></div>
+      <!-- /develop -->
       <div class="card" id="fbox">
         <div class="row" style="margin-bottom:6px">
           <h2 class="grow" style="margin:0" id="fbox-title">Active features</h2>
@@ -496,6 +499,26 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <div class="row pat-ctl"><button class="btn" id="ps-run" type="button">Decode</button><span id="ps-status" class="hint"></span></div>
     <div id="ps-out" class="pat-out"></div>
   </div>
+  <!-- weak: weak-activation ablation (chat/weak.py) -->
+  <div class="card" id="wk-card">
+    <h2>Weak activations</h2>
+    <p class="hint" style="margin:0">Keep only the strongest FFN activations: zero the weakest p% (of each layer's
+      |activations|, or below p% of each unit's max over the context) and see what the context's next-token loss
+      loses, against the control of removing the strongest activations of the same total mass (Cammarata 2026,
+      "Neural Networks Are Already Clean"). The flips: the positions whose top-1 changes at p, and whether the base
+      prediction was a near-tie there.</p>
+    <textarea id="wk-text" class="pat-ta" rows="2" placeholder="Text (empty: the Activations tab's context)" style="margin-top:8px"></textarea>
+    <div class="row pat-ctl">
+      <label>remove <select id="wk-mode"><option value="layer">the weakest p% of a layer</option><option value="unit">below p% of each unit's max</option></select></label>
+      <label>at <select id="wk-layers"><option value="all">all layers at once</option></select></label>
+      <label>flips at p <select id="wk-p"><option>25</option><option>50</option><option selected>75</option><option>90</option><option>95</option><option>99</option></select></label>
+      <label>near-tie below <input type="number" id="wk-tie" value="1" min="0" step="0.25"> nats</label>
+      <button class="btn" id="wk-run" type="button">Run</button>
+      <span id="wk-status" class="hint"></span>
+    </div>
+    <div id="wk-out" class="pat-out"></div>
+  </div>
+  <!-- /weak -->
   </div>
 </section>
 <!-- /patching -->
@@ -2134,6 +2157,306 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
 })();
 // ---- /patching
+// ---- develop: a unit over training (chat/develop.py, GET /api/develop, /api/develop/find); the card #devbox
+(() => {
+  document.head.append(el("style", { textContent: `
+.dev-ctl { margin: 6px 0; gap: 6px 10px; }
+.dev-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+.dev-ctl input[type=text] { width: 64px; }
+.dev-svg { display: block; width: 100%; overflow: visible; }
+.dev-svg text { font: 10px ui-monospace, monospace; fill: var(--muted); }
+.dev-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; margin: 4px 0 6px; align-items: center; }
+.dev-legend span { display: inline-flex; gap: 4px; align-items: center; font-family: var(--mono); }
+.dev-sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; border: 1px solid var(--line); }
+.dev-steps { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.dev-step { flex: 0 0 210px; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font-size: 11px; min-width: 0; }
+.dev-step h3 { margin: 0 0 4px; font-size: 11px; font-weight: 600; font-family: var(--mono); }
+.dev-ex { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; padding-left: 6px;
+  border-left: 3px solid var(--line); color: var(--muted); }
+.dev-ex b { color: var(--ink); background: var(--gen); border-radius: 3px; font-weight: 600; }
+.dev-find { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.dev-find td, .dev-find th { padding: 2px 4px; text-align: left; border-bottom: 1px solid var(--line); }
+.dev-find th { color: var(--muted); font-weight: 500; }
+.dev-find tr.go { cursor: pointer; }
+.dev-find tr.go:hover td { background: var(--user); }
+.dev-num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+` }));
+  const box = () => $("devbox");
+  const S = { model: null, inf: null, data: null, pole: "pos", layer: null, edited: false };
+  const shown = (s) => JSON.stringify(s).slice(1, -1);
+  const pcs = (d, id) => (d.pieces && d.pieces[String(id)]) ?? (trace && trace.pieces[String(id)]) ?? `#${id}`;
+  // facets: grey bands (the essay's figure), alternating light and dark steps of the muted ink; "other": the line colour
+  const facetColor = (f, i) => !f || f.id < 0 ? "var(--line)" : `color-mix(in srgb, var(--muted) ${[80, 35, 60, 20, 95, 48, 28, 70][i % 8]}%, var(--panel))`;
+  const facetLabel = (d, f) => f.id < 0 ? "other" : f.tokens.slice(0, 2).map(([t]) => shown(pcs(d, t))).join(" / ") +
+    (f.prev.length ? `  ← ${shown(pcs(d, f.prev[0][0]))}` : "");
+  const q = (o) => Object.entries(o).filter(([, v]) => v != null && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+
+  async function devInfo() {
+    if (S.model === info.id && S.inf) return S.inf;
+    S.model = info.id; S.inf = null; S.data = null; S.layer = null;
+    S.inf = await api("/api/develop?" + q({ model: S.model }));
+    return S.inf;
+  }
+  function hintCard(text, more) {
+    box().replaceChildren(el("h2", { textContent: "Over training" }), el("p", { className: "hint", textContent: text }), ...(more || []));
+  }
+  async function defaultUnit(layer) {      // the unit of largest |activation| at the selected position
+    try {
+      const d = await getPos(sel.pos), w = d.ffn_width, row = int8(d.ffn).subarray(layer * w, (layer + 1) * w);
+      let best = 0;
+      for (let j = 1; j < w; j++) if (Math.abs(row[j]) > Math.abs(row[best])) best = j;
+      return best;
+    } catch { return 0; }
+  }
+
+  async function draw() {
+    if (!box() || !trace || !info) return;
+    let inf;
+    try { inf = await devInfo(); } catch (e) { hintCard(e.message); return; }
+    if (!inf.available) {
+      hintCard(`This model is ${inf.checkpoints.length === 1 ? "a single checkpoint" : "no run"}: following a unit over training needs a run with several.`,
+        [el("p", { className: "hint", textContent: inf.hint })]);
+      return;
+    }
+    if (S.layer === sel.layer && box().querySelector(".dev-ctl")) return;     // the shown unit stays while the position moves
+    S.layer = sel.layer;
+    const L = inf.n_layers, n = inf.checkpoints.length, need = inf.need_windows;
+    const layerSel = el("select", { id: "dev-layer", "aria-label": "Layer" }, ...Array.from({ length: L }, (_, l) => el("option", { value: l, textContent: "L" + l })));
+    layerSel.value = String(sel.layer);
+    const unitIn = el("input", { type: "text", id: "dev-unit", "aria-label": "Unit", placeholder: inf.kind === "hybrid" ? "x3, y5, 17" : "17" });
+    unitIn.value = String(await defaultUnit(sel.layer));
+    unitIn.oninput = () => { S.edited = true; };
+    const go = el("button", { className: "btn", type: "button", id: "dev-go", textContent: "Show" });
+    const fnd = el("button", { className: "btn ghost", type: "button", id: "dev-find", textContent: "Find broadening" });
+    const status = el("span", { className: "hint", id: "dev-status" });
+    const out = el("div", { id: "dev-out" });
+    box().replaceChildren(...[
+      el("h2", { textContent: "Over training" }),
+      el("p", { className: "hint", style: "margin:0", textContent: `${n} checkpoints (${inf.checkpoints[0].name} … ${inf.checkpoints[n - 1].name}) · ${inf.unit_kind}` +
+        (need ? "" : ` · ${inf.windows} windows, ${inf.tokens} tokens`) }),
+      need ? el("p", { className: "hint", textContent: "No window set is built for this run, so the inspected context is the only window. For a fuller picture: uv run python -m chat.develop build --run " + inf.root + " --text FILE" }) : null,
+      el("div", { className: "row dev-ctl" }, el("label", {}, "layer ", layerSel), el("label", {}, "unit ", unitIn), go, fnd, status),
+      out].filter(Boolean));
+    const ctx = () => need ? trace.tokens.join(",") : null;
+    const run = async () => {
+      status.textContent = "computing…"; status.className = "hint"; go.disabled = true;
+      try {
+        const d = await api("/api/develop?" + q({ model: S.model, layer: layerSel.value, unit: unitIn.value.trim(), ids: ctx() }));
+        S.data = d; status.textContent = `${(d.ms / 1000).toFixed(2)} s`;
+        render(d, out);
+      } catch (e) { status.textContent = e.message; status.className = "hint err"; }
+      finally { go.disabled = false; }
+    };
+    go.onclick = run;
+    layerSel.onchange = async () => { if (!S.edited) unitIn.value = String(await defaultUnit(Number(layerSel.value))); };
+    fnd.onclick = async () => {
+      status.textContent = "ranking units…"; status.className = "hint"; fnd.disabled = true;
+      try {
+        const f = await api("/api/develop/find?" + q({ model: S.model, layer: layerSel.value, top: 12, ids: ctx() }));
+        status.textContent = `${(f.ms / 1000).toFixed(2)} s`;
+        out.replaceChildren(el("h2", { style: "margin-top:8px", textContent: `Units that broaden · L${f.layer}` }),
+          el("p", { className: "hint", style: "margin:0", textContent: `The entropy (bits) of the facet shares of each unit's top-${f.k} contexts at ${f.first.name} → ${f.last.name}. Click a unit to follow it.` }),
+          el("table", { className: "dev-find" },
+            el("tr", {}, ...["unit", "pole", "bits", "facets", "corr"].map(h => el("th", { textContent: h }))),
+            ...f.units.map(r => el("tr", { className: "go", onclick: () => { unitIn.value = r.unit_name; S.edited = true; S.pole = r.pole; run(); } },
+              el("td", { className: "dev-num", textContent: r.unit_name }), el("td", { textContent: r.pole === "pos" ? "+" : "−" }),
+              el("td", { className: "dev-num", textContent: `${r.entropy_first.toFixed(2)} → ${r.entropy_last.toFixed(2)}` }),
+              el("td", { className: "dev-num", textContent: `${r.facets_first} → ${r.facets_last}` }),
+              el("td", { className: "dev-num", textContent: r.corr.toFixed(2) })))));
+      } catch (e) { status.textContent = e.message; status.className = "hint err"; }
+      finally { fnd.disabled = false; }
+    };
+    if (S.data && S.data.layer === sel.layer && S.data.window_key) render(S.data, out); else run();
+  }
+
+  // the charts: one per measure (each its own y scale), the steps across; a crosshair and a tip on hover
+  const W = 340, PAD = { l: 34, r: 8, t: 6, b: 16 };
+  function hover(g, d, H, x, lines) {
+    const n = d.steps.length, cross = sv("line", { y1: PAD.t, y2: H - PAD.b, stroke: "var(--ink)", "stroke-width": 1, opacity: 0 });
+    g.append(cross, sv("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent" }));
+    g.onmousemove = (e) => {
+      const b = g.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+      let i = 0;
+      for (let j = 1; j < n; j++) if (Math.abs(x(j) - px) < Math.abs(x(i) - px)) i = j;
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("opacity", 0.35);
+      tip(e, [el("div", { className: "mono", textContent: `${d.steps[i].name} (step ${d.steps[i].step})` }), ...lines(i).map(t => el("div", { textContent: t }))]);
+    };
+    g.onmouseleave = () => { cross.setAttribute("opacity", 0); tip(); };
+  }
+  function lineChart(d, title, series, lo, hi, fmt) {
+    const H = 86, n = d.steps.length, x = (i) => PAD.l + (n === 1 ? (W - PAD.l - PAD.r) / 2 : i * (W - PAD.l - PAD.r) / (n - 1));
+    const y = (v) => PAD.t + (H - PAD.t - PAD.b) * (1 - (v - lo) / ((hi - lo) || 1));
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "dev-svg", role: "img", "aria-label": title });
+    for (const v of [lo, hi]) {
+      g.append(sv("line", { x1: PAD.l, x2: W - PAD.r, y1: y(v), y2: y(v), stroke: "var(--line)", "stroke-width": 1 }),
+        sv("text", { x: PAD.l - 4, y: y(v) + 3, "text-anchor": "end" }, fmt(v)));
+    }
+    if (lo < 0 && hi > 0) g.append(sv("line", { x1: PAD.l, x2: W - PAD.r, y1: y(0), y2: y(0), stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "2 3" }));
+    for (const s of series) {
+      const pts = s.v.map((v, i) => v == null ? null : [x(i), y(v)]);
+      g.append(sv("path", { d: pts.map((p, i) => p ? `${i && pts[i - 1] ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}` : "").join(""),
+        fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }));
+      pts.forEach(p => p && g.append(sv("circle", { cx: p[0], cy: p[1], r: 3, fill: s.color, stroke: "var(--panel)", "stroke-width": 1.5 })));
+    }
+    g.append(sv("text", { x: PAD.l, y: H - 2 }, String(d.steps[0].step)), sv("text", { x: W - PAD.r, y: H - 2, "text-anchor": "end" }, String(d.steps[n - 1].step)));
+    hover(g, d, H, x, (i) => series.map(s => `${s.name}: ${s.v[i] == null ? "–" : fmt(s.v[i])}`));
+    return el("div", { style: "margin-top:6px" }, el("div", { className: "dev-legend" }, el("b", { style: "font-size:11px;color:var(--muted);font-weight:600", textContent: title }),
+      ...(series.length > 1 ? series.map(s => el("span", {}, el("i", { className: "dev-sw", style: `background:${s.color};border:0` }), s.name)) : [])), g);
+  }
+  function bands(d, fc) {
+    const H = 116, n = d.steps.length, fs = fc.facets, cw = (W - PAD.l - PAD.r) / n;
+    const y = (v) => PAD.t + (H - PAD.t - PAD.b) * (1 - v);
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "dev-svg", role: "img", "aria-label": "facet shares per step" });
+    g.append(sv("text", { x: PAD.l - 4, y: y(1) + 3, "text-anchor": "end" }, "100%"), sv("text", { x: PAD.l - 4, y: y(0) + 3, "text-anchor": "end" }, "0"));
+    fc.shares.forEach((row, i) => {
+      let acc = 0;
+      row.forEach((v, j) => {
+        if (v <= 0) return;
+        const y0 = y(acc), y1 = y(acc + v);
+        g.append(sv("rect", { x: PAD.l + i * cw + 1, y: y1, width: Math.max(1, cw - 2), height: Math.max(0.5, y0 - y1 - 2), rx: 2, fill: facetColor(fs[j], j) }));
+        acc += v;
+      });
+    });
+    g.append(sv("text", { x: PAD.l, y: H - 2 }, String(d.steps[0].step)), sv("text", { x: W - PAD.r, y: H - 2, "text-anchor": "end" }, String(d.steps[n - 1].step)));
+    hover(g, d, H, (i) => PAD.l + (i + 0.5) * cw, (i) => [`facet-share entropy ${fc.entropy[i].toFixed(2)} bits`,
+      ...fs.map((f, j) => [f, fc.shares[i][j]]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([f, v]) => `${pct(v)}  ${facetLabel(d, f)}`)]);
+    return g;
+  }
+  function render(d, out) {
+    const pole = S.pole, fc = d.facets[pole];
+    const poleSeg = el("div", { className: "seg", role: "group", "aria-label": "Pole" },
+      ...[["pos", "+ pole"], ["neg", "− pole"]].map(([k, t]) => el("button", { type: "button", "aria-pressed": String(k === pole), textContent: t, onclick: () => { S.pole = k; render(d, out); } })));
+    const steps = el("div", { className: "dev-steps" }, ...d.steps.map((st, i) => el("div", { className: "dev-step" },
+      el("h3", { textContent: st.name }),
+      el("div", { className: "hint", style: "margin:0 0 4px" }, `max ${num(d.max[i])} · min ${num(d.min[i])} · rate ${pct(d.rate[i])}`),
+      ...d.top[pole][i].map(ex => {
+        const f = fc.facets.findIndex(x => x.id === ex.facet);
+        const pre = ex.ids.slice(0, ex.max_pos).map(t => pcs(d, t)).join(""), at = pcs(d, ex.ids[ex.max_pos]);
+        const post = ex.ids.slice(ex.max_pos + 1).map(t => pcs(d, t)).join("");
+        return el("p", { className: "dev-ex", style: `border-left-color:${facetColor(fc.facets[f], f)}`,
+          title: `${num(ex.act)} · window ${ex.w}, position ${ex.p} · facet ${f >= 0 ? facetLabel(d, fc.facets[f]) : "–"}` },
+          show(pre.slice(-40)), el("b", { textContent: show(at) || "∅" }), show(post), el("span", { className: "dev-num", textContent: `  ${num(ex.act)}` }));
+      }))));
+    const ov = pole === "pos" ? "overlap_pos" : "overlap_neg", corr = d.drift.filter(Boolean).map(x => x.corr);
+    out.replaceChildren(
+      el("div", { className: "row", style: "margin:8px 0 4px" }, el("b", { className: "mono", textContent: `L${d.layer} · unit ${d.unit_name}` }), el("span", { className: "grow" }), poleSeg),
+      el("h2", { style: "margin-top:6px", textContent: "Facets of the top contexts" }),
+      el("p", { className: "hint", style: "margin:0", textContent: `Each step's top-${d.k} contexts of the ${pole === "pos" ? "+" : "−"} pole, grouped by the tokens around the max; a band is a facet's share.` }),
+      bands(d, fc),
+      el("div", { className: "dev-legend" }, ...fc.facets.map((f, j) => el("span", { title: `first at ${d.steps[f.first]?.name ?? "–"} · ${f.size} contexts` },
+        el("i", { className: "dev-sw", style: `background:${facetColor(f, j)}` }), facetLabel(d, f)))),
+      lineChart(d, "Activation range", [{ name: "max", v: d.max, color: "var(--pos)" }, { name: "min", v: d.min, color: "var(--neg)" }],
+        Math.min(0, ...d.min), Math.max(0, ...d.max), num),
+      lineChart(d, "Firing rate (|a| ≥ 10% of the step's max)", [{ name: "rate", v: d.rate, color: "var(--accent)" }], 0, Math.max(1e-9, ...d.rate), pct),
+      lineChart(d, "Drift from the step before", [{ name: `top-${d.k} overlap`, v: d.drift.map(x => x && x[ov]), color: "var(--accent)" },
+        { name: "correlation", v: d.drift.map(x => x && x.corr), color: "var(--logit)" }], Math.min(0, ...corr), 1, (v) => v.toFixed(2)),
+      el("h2", { style: "margin-top:10px", textContent: "Top contexts per step" }), steps);
+  }
+
+  const _drawPos = drawPos;
+  drawPos = function (...args) { const r = _drawPos(...args); draw(); return r; };   // eslint-disable-line no-func-assign
+})();
+// ---- /develop
+// ---- weak: weak-activation ablation (chat/weak.py, POST /api/patch/weak); the card #wk-card on the Interventions tab
+(() => {
+  document.head.append(el("style", { textContent: `
+#wk-card input[type=number] { width: 56px; }
+.wk-svg { display: block; width: 100%; max-width: 640px; overflow: visible; }
+.wk-svg text { font: 10px ui-monospace, monospace; fill: var(--muted); }
+.wk-flips { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.wk-flips td, .wk-flips th { padding: 2px 6px; text-align: left; border-bottom: 1px solid var(--line); white-space: pre; }
+.wk-flips th { color: var(--muted); font-weight: 500; }
+.wk-tie { font-size: 10px; border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; padding: 0 4px; }
+` }));
+  const S = { metric: store.get("weak.metric", "loss"), data: null };
+  const pc = (d, id) => (d.pieces && d.pieces[String(id)]) ?? `#${id}`;
+  const q = (s) => JSON.stringify(s);
+  function syncLayers() {
+    const s = $("wk-layers"), L = arch ? (arch.n_layers ?? arch.layers.length) : 0, old = s.value;
+    s.replaceChildren(el("option", { value: "all", textContent: "all layers at once" }),
+      ...Array.from({ length: L }, (_, l) => el("option", { value: String(l), textContent: "layer " + l })));
+    s.value = old; if (s.selectedIndex < 0) s.value = "all";
+    $("wk-run").disabled = !(arch && arch.traceable);
+  }
+  const _setTab = setTab;
+  setTab = (t) => { _setTab(t); if (t === "pat") syncLayers(); };   // eslint-disable-line no-func-assign
+  $("wk-text").value = store.get("weak.text", "");
+
+  const METRIC = { loss: ["next-token loss (nats)", (v) => v.toFixed(3)], acc: ["accuracy (top-1 = next token)", (v) => pct(v)],
+                   kl: ["KL from the unablated model (nats)", (v) => v.toFixed(3)] };
+  function curve(d) {
+    const W = 600, H = 200, P = { l: 48, r: 12, t: 10, b: 28 }, xs = [0, ...d.ps], m = S.metric, fmt = METRIC[m][1];
+    const weak = [d.base[m], ...d.weak.map(r => r[m])], strong = [d.base[m], ...d.strong.map(r => r[m])];
+    let lo = Math.min(...weak, ...strong), hi = Math.max(...weak, ...strong);
+    if (m === "kl") lo = 0;
+    if (hi - lo < 1e-9) hi = lo + 1;
+    const x = (p) => P.l + p / 100 * (W - P.l - P.r), y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+    const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "wk-svg", role: "img", "aria-label": "sweep: " + METRIC[m][0] + " against p" });
+    for (const v of [lo, (lo + hi) / 2, hi]) g.append(sv("line", { x1: P.l, x2: W - P.r, y1: y(v), y2: y(v), stroke: "var(--line)" }),
+      sv("text", { x: P.l - 6, y: y(v) + 3, "text-anchor": "end" }, fmt(v)));
+    for (const p of [0, 25, 50, 75, 100]) g.append(sv("text", { x: x(p), y: H - 12, "text-anchor": "middle" }, p + "%"));
+    g.append(sv("text", { x: (P.l + W - P.r) / 2, y: H - 1, "text-anchor": "middle" }, "p (the strong removal at p takes the weak removal's mass)"));
+    g.append(sv("line", { x1: P.l, x2: W - P.r, y1: y(d.base[m]), y2: y(d.base[m]), stroke: "var(--muted)", "stroke-dasharray": "3 3" }));
+    const line = (vals, color) => {
+      g.append(sv("path", { d: vals.map((v, i) => `${i ? "L" : "M"}${x(xs[i]).toFixed(1)},${y(v).toFixed(1)}`).join(""), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" }));
+      vals.forEach((v, i) => g.append(sv("circle", { cx: x(xs[i]), cy: y(v), r: 4, fill: color, stroke: "var(--panel)", "stroke-width": 2 })));
+    };
+    line(strong, "var(--neg)"); line(weak, "var(--accent)");
+    const cross = sv("line", { y1: P.t, y2: H - P.b, stroke: "var(--ink)", opacity: 0 });
+    g.append(cross, sv("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent" }));
+    g.onmousemove = (e) => {
+      const b = g.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+      let i = 0;
+      for (let j = 1; j < xs.length; j++) if (Math.abs(x(xs[j]) - px) < Math.abs(x(xs[i]) - px)) i = j;
+      cross.setAttribute("x1", x(xs[i])); cross.setAttribute("x2", x(xs[i])); cross.setAttribute("opacity", 0.3);
+      const r = (k) => i === 0 ? null : d[k][i - 1];
+      tip(e, [el("div", { className: "mono", textContent: i === 0 ? "nothing removed" : `p ${xs[i]}%` }),
+        el("div", { textContent: `weakest removed: ${fmt(weak[i])}` + (r("weak") ? ` (${pct(r("weak").zeroed)} of the activations, ${pct(r("weak").mass)} of the mass)` : "") }),
+        el("div", { textContent: `strongest removed: ${fmt(strong[i])}` + (r("strong") ? ` (${pct(r("strong").zeroed)} of the activations, ${pct(r("strong").mass)} of the mass)` : "") })]);
+    };
+    g.onmouseleave = () => { cross.setAttribute("opacity", 0); tip(); };
+    return g;
+  }
+  function render(d) {
+    const seg = el("div", { className: "seg", role: "group", "aria-label": "Measure" }, ...Object.entries(METRIC).map(([k, [t]]) =>
+      el("button", { type: "button", "aria-pressed": String(k === S.metric), textContent: t.split(" (")[0], onclick: () => { S.metric = k; store.set("weak.metric", k); render(d); } })));
+    const sw = (c, dash) => el("i", { style: `display:inline-block;width:18px;height:0;border-top:2px ${dash ? "dashed" : "solid"} ${c};vertical-align:middle` });
+    const fl = d.flips;
+    const rows = fl.map(f => el("tr", {},
+      el("td", { className: "pat-num", textContent: String(f.pos) }),
+      el("td", { className: "mono", textContent: show(pc(d, f.token)) }),
+      el("td", { className: "mono", textContent: `${show(pc(d, f.old))}${f.old_correct ? " ✓" : ""}` }),
+      el("td", { className: "mono", textContent: `${show(pc(d, f.new))}${f.new_correct ? " ✓" : ""}` }),
+      el("td", { className: "pat-num", textContent: f.margin.toFixed(2) }),
+      el("td", {}, f.near_tie ? el("span", { className: "wk-tie", textContent: "near-tie" }) : "")));
+    $("wk-out").replaceChildren(
+      el("div", { className: "row", style: "margin:4px 0" }, seg, el("span", { className: "grow" }),
+        el("span", { className: "hint", style: "margin:0" }, sw("var(--accent)"), " weakest removed  ", sw("var(--neg)"), " strongest removed (same mass)  ", sw("var(--muted)", true), " nothing removed")),
+      curve(d),
+      el("p", { className: "pat-num", style: "margin:8px 0 2px" },
+        `${d.ids.length} tokens · ${d.kind === "hybrid" ? "code units" : "MLP hidden units"} (${d.units} per layer) · layers ${d.layers.join(", ")} · ${d.mode} mode · ${d.ms} ms`),
+      el("h2", { style: "margin-top:10px", textContent: `Flips at p = ${d.p}%: ${d.n_flips} of ${d.positions} positions` }),
+      el("p", { className: "hint", style: "margin:0" }, `${d.n_near_tie} of them near-ties (the base top-2 margin below ${d.tie} nats), against ${pct(d.base_near_tie)} of all positions. ✓: the token that came next.`),
+      fl.length ? el("div", { className: "scrollx", style: "max-height:320px;overflow-y:auto" }, el("table", { className: "wk-flips" },
+        el("tr", {}, ...["pos", "token", "was", "now", "margin", ""].map(h => el("th", { textContent: h }))), ...rows))
+        : el("p", { className: "hint", textContent: "No prediction changes." }));
+  }
+  $("wk-run").onclick = async () => {
+    const text = $("wk-text").value;
+    store.set("weak.text", text);
+    if (!text.trim() && !trace) { $("wk-status").textContent = "Give a text, or inspect a context on the Activations tab first."; $("wk-status").className = "hint err"; return; }
+    const lay = $("wk-layers").value;
+    $("wk-run").disabled = true; $("wk-status").textContent = "running…"; $("wk-status").className = "hint";
+    try {
+      const d = await api("/api/patch/weak", { model: info.id, ...(text.trim() ? { text } : { ids: trace.tokens }), p: Number($("wk-p").value),
+        mode: $("wk-mode").value, layers: lay === "all" ? "all" : [Number(lay)], tie: Number($("wk-tie").value) || 1 });
+      S.data = d; $("wk-status").textContent = "";
+      render(d);
+    } catch (e) { $("wk-status").textContent = e.message; $("wk-status").className = "hint err"; }
+    finally { $("wk-run").disabled = false; }
+  };
+})();
+// ---- /weak
 </script>
 </body>
 </html>

@@ -402,6 +402,37 @@ TOOLS = [
          {"model": MODEL, "src": S("the source text (or a list of ids)"), "layer": I(), "pos": I(),
           "target": S("the target prompt with {x}"), "target_layer": I(), "n": I()},
          "POST", "/api/patch/scope", required=("src", "layer", "pos"), requires=True),
+    # ---- weak: chat/weak.py
+    Tool("weak_ablation", "Weak-activation ablation (Cammarata 2026, 'Neural Networks Are Already Clean'): zero the "
+         "weakest p% of the FFN hidden units' activations (int model: SiLU(gate)*up; hybrid: code units) at one layer "
+         "or all, and as the control the strongest activations of the same total mass. Returns loss / accuracy / KL "
+         "per p in `ps` (default 25..99) for both, and at `p` the tokens whose top-1 prediction flips (old -> new, the "
+         "base top-2 margin, near_tie when below `tie` nats). mode: layer (the weakest p% of the layer's |acts|) or "
+         "unit (below p% of each unit's max over the context).",
+         {"model": MODEL, "text": S("the context (after BOS), or give ids"),
+          "ids": {"type": "array", "items": {"type": "integer"}}, "p": I("percent for the flip list (default 75)"),
+          "mode": {"type": "string", "enum": ["layer", "unit"]},
+          "layers": {"type": "array", "items": {"type": "integer"}, "description": "default all"},
+          "ps": {"type": "array", "items": {"type": "number"}}, "tie": {"type": "number"}},
+         "POST", "/api/patch/weak", requires=True),
+    # ---- develop: chat/develop.py
+    Tool("neuron_development", "One FFN unit across the training checkpoints of the model's run (hybrid RUN/step_N, "
+         "or sibling .npz exports): per step both poles' top-k contexts (ids, acts, max_pos, facet), max / min / firing "
+         "rate, drift against the previous step (top-k overlap, activation correlation), and facets (clusters of the "
+         "top contexts by the tokens around the max) with their share of the top-k per step: whether the unit grew "
+         "from a narrow meaning into related ones. Without layer / unit: the run's checkpoints and whether it has "
+         "several. unit: an index, or x<i> / y<i> for the hybrid's code units.",
+         {"model": MODEL, "layer": I(), "unit": S("e.g. '17', 'x3', 'y5'"), "every": I("every K-th checkpoint"),
+          "k": I("top-k contexts per step (default 20)"), "examples": I("examples shown per step (default 5)"),
+          "ids": S("comma-separated token ids: one window instead of the run's built window set")},
+         "GET", "/api/develop", requires=True),
+    Tool("find_developing_neurons", "Rank a layer's FFN units by how much they broaden over training: the entropy "
+         "(bits) of their facet shares at the last checkpoint minus the first (candidates for recursive "
+         "generalization), with each unit's pole, facet counts and first/last correlation.",
+         {"model": MODEL, "layer": I(), "top": I("units to return (default 20)"), "every": I(), "k": I(),
+          "ids": S("comma-separated token ids: one window instead of the run's built window set")},
+         "GET", "/api/develop/find", required=("layer",), requires=True),
+    # ---- /develop
     Tool("tuned_lens", "Whether a model has a trained tuned lens (per-layer affine translators before the final norm "
          "and head, better calibrated than the logit lens in early layers) and its held-out KL to the final "
          "prediction per layer, beside the logit lens's. When it has one, `position` also returns the tuned lens's "

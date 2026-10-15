@@ -37,6 +37,9 @@
                                  --claude; chat/claude.py)
     POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
                                  patching heatmaps, Patchscopes-lite
+    POST /api/patch/weak         {model, text | ids, p, mode, layers} -> weak-activation ablation (chat/weak.py)
+    GET  /api/develop?model=NAME&layer=L&unit=U   a unit across the run's checkpoints (chat/develop.py);
+    GET  /api/develop/find?model=NAME&layer=L     the layer's units ranked by how much they broaden over training
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -576,6 +579,15 @@ def make_handler(chat: Chat):
                     self._json({"tokens": tr.ids, "pieces": chat.tok.pieces(tr.ids)})
                 except KeyError as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
+            elif path in ("/api/develop", "/api/develop/find"):    # ---- develop: chat/develop.py
+                from . import develop
+                try:
+                    self._json(develop.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
+                except (KeyError, IndexError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
+                except Exception as e:                       # noqa: BLE001
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 500)
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -609,6 +621,12 @@ def make_handler(chat: Chat):
                         self._json(chat.graph(body))
                     except ApiError as e:
                         self._api_error(e)
+                    except (KeyError, IndexError, ValueError) as e:
+                        self._json({"error": str(e).strip("'\"")}, 400)
+                elif path == "/api/patch/weak":             # ---- weak: chat/weak.py
+                    from . import weak
+                    try:
+                        self._json(weak.api(chat, body))
                     except (KeyError, IndexError, ValueError) as e:
                         self._json({"error": str(e).strip("'\"")}, 400)
                 elif path.startswith("/api/patch/"):        # interventions (chat/patching.py)
