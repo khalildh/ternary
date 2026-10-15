@@ -1,0 +1,113 @@
+# The step machine (vm.tern, docs/wire_vm.md): every program's trace equals its plain tern loop on every
+# step (state, and the memory read back through the attention), the memory reads are exactly one-hot,
+# and the step nets keep their size.
+import wire
+import vm
+import vm_progs as V
+import vm_isa as I
+
+fn test_memory_read_is_the_latest_write() {
+    let keys = zeros("int64", [8, 3])
+    let vals = zeros("int64", [8])
+    let rows = [(-1, 0, 10), (-1, 1, 11), (-1, 2, 12), (0, 1, 21), (1, -1, 99), (2, 1, 31), (3, 0, 40), (4, 2, 52)]
+    for k in 0..len(rows) {
+        let (ks, a, v) = rows[k]
+        keys[k] = tensor([ks - vm.KEY_B * a * a, vm.KEY_B * a, vm.KEY_B * a], "int64")
+        vals[k] = v
+    }
+    # after 3 rows: the prompt; after 6: address 1 written twice; the disabled row (address -1) never wins
+    assert_list_eq(vm.mem_dump(keys, vals, 3, 3), [10, 11, 12])
+    assert_list_eq(vm.mem_dump(keys, vals, 5, 3), [10, 21, 12])
+    assert_list_eq(vm.mem_dump(keys, vals, 6, 3), [10, 31, 12])
+    assert_list_eq(vm.mem_dump(keys, vals, 8, 3), [40, 31, 52])
+    # the probabilities are exactly one-hot
+    let s = keys @ tensor([1, 1, 1], "int64")
+    let p = iexp(shl(clamp((s - tmax(s)) * vm.READ_SCALE, -64, 0), 16))
+    assert_eq(tsum(cast(gt(p, 0), "int64")), 1)
+    assert_eq(p[5], iexp(tensor([0], "int64"))[0])
+}
+
+fn test_gcd_every_step() {
+    let P = V.gcd_prog()
+    for a in 1..7 {
+        for b in 1..7 { V.check_gcd(P, a, b) }
+    }
+    assert_eq(V.check_gcd(P, 1, 300), 299)
+    assert_eq(V.check_gcd(P, 300, 17), 24)
+    assert_eq(vm.vm_final(P, vm.vm_run(P, [462, 1071], [], 1000, false), "a"), 21)
+}
+
+fn test_fib_every_step() {
+    let P = V.fib_prog()
+    for n in 0..13 { V.check_fib(P, n) }
+    assert_eq(vm.vm_final(P, vm.vm_run(P, [90, 0, 0, 1], [], 100, false), "x"), 2880067194370816120)
+}
+
+fn test_sum_max_memory() {
+    let a = [5, -3, 17, 0, 9, 22, -8, 4]
+    let P = V.summax_prog(len(a))
+    assert_eq(V.check_summax(P, a, true), 8)
+    let R = vm.vm_run(P, [len(a), 0, 0, V.NEG], a, 100, false)
+    assert_eq(vm.vm_final(P, R, "s"), 46)
+    assert_eq(vm.vm_final(P, R, "mx"), 22)
+    assert_eq(R.reads, 9)                         # one read per step, the halting one included
+    V.check_summax(V.summax_prog(1), [-4], true)
+}
+
+fn test_bubble_sort_memory_every_step() {
+    for a in [[3, 1, 2, 0], [5, -3, 17, 0, 9, 22, -8, 4, 0], [1, 2, 3, 4, 5, 0], [5, 4, 3, 2, 1, 0], [2, 2, 1, 2, 1, 0]] {
+        V.check_sort(V.sort_prog(len(a)), a, true)
+    }
+    let P = V.sort_prog(9)
+    let R = vm.vm_run(P, [8, 0, 0], [5, -3, 17, 0, 9, 22, -8, 4, 0], 100, false)
+    assert_eq(R.steps, 35)                         # 28 compare-swaps + 7 row ends
+    assert_list_eq(vm.vm_mem(P, R), [-8, -3, 0, 4, 5, 9, 17, 22, 0])
+    assert_eq(R.rows, 9 + 2 * 35)                  # the prompt, then 2 write slots per step
+}
+
+fn test_histogram_reads_through_reads() {
+    let xs = [1, 2, 2, 0, 3, 2, 1, 1, 1, 0, 3, 3]
+    let P = V.hist_prog(len(xs) + 4)
+    assert_eq(V.check_hist(P, xs, 4, true), 12)
+    let R = vm.vm_run(P, [len(xs), 0], V.hist_mem(xs, 4), 100, false)
+    let m = vm.vm_mem(P, R)
+    assert_list_eq(m[12..16], [2, 4, 3, 3])
+}
+
+fn test_halted_state_is_a_fixed_point() {
+    let P = V.sort_prog(5)
+    let R = vm.vm_run(P, [4, 0, 0], [4, 3, 2, 1, 0], 100, false)
+    let last = R.trace[R.steps]
+    let again = vm.vm_run(P, last[0..3], vm.vm_mem(P, R), 100, false)
+    assert_eq(again.steps, 0)
+    assert(again.halted, "halted")
+}
+
+fn test_isa_every_step() {
+    let gcode = I.assemble(I.GCD)
+    let G = I.isa_build(gcode, 2)
+    for ab in [(12, 18), (7, 3), (5, 5), (1, 9)] {
+        I.isa_check(G, gcode, [ab.0, ab.1], 10000, true)
+    }
+    let fcode = I.assemble(I.FIB)
+    let F = I.isa_build(fcode, 4)
+    let n = I.isa_check(F, fcode, [10, 0, 1, 0], 10000, false)
+    assert_eq(n, 2 + 10 * 11 + 3)       # LD, TAX; 10 loops of 11; TXA, JZ, LD
+    let R = vm.vm_run(F, I.isa_init(fcode), [10, 0, 1, 0], 10000, false)
+    assert_eq(vm.vm_final(F, R, "acc"), 55)
+    let scode = I.assemble(I.SUM)
+    let S = I.isa_build(scode, 7)
+    I.isa_check(S, scode, [5, 0, 3, -1, 4, 1, 5], 10000, true)
+}
+
+fn test_step_net_sizes() {
+    let z = vm.vm_size(V.gcd_prog())
+    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 21, 69, 0, 0))
+    let s = vm.vm_size(V.sort_prog(9))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (11, 49, 140, 2, 2, 2))
+    let h = vm.vm_size(V.hist_prog(10))
+    assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
+    # the memory size does not change the net
+    let s2 = vm.vm_size(V.sort_prog(100))
+    assert_eq((s2.layers, s2.ops, s2.weights), (s.layers, s.ops, s.weights))
+}

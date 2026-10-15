@@ -1,0 +1,262 @@
+# Loop programs compiled into step machines (examples/wire/vm.tern, docs/wire_vm.md), each with its
+# reference: the same loop in plain tern, producing the same trace (one row per step: the variables, t,
+# and with snap the whole memory).
+import wire
+import vm
+from wire import w_lin, w_select, w_sub, w_add, w_addk, w_gt, w_lt, w_min, w_max
+from vm import Prog, vm_new, vm_var, vm_set, vm_read, vm_write, vm_write_if, vm_build, vm_ne
+
+fn row(vars: list[int], t: int, mem: list[int], snap: logic) -> list[int] {
+    let r: list[int] = []
+    for x in vars { push(r, x) }
+    push(r, t)
+    if snap {
+        for x in mem { push(r, x) }
+    }
+    return r
+}
+
+# ---- gcd by subtraction: while a != b { if a > b { a = a - b } else { b = b - a } } -----------------
+
+fn gcd_prog() -> Prog {
+    let m = vm_new(["a", "b"], 0)
+    let c = m.c
+    let a = vm_var(m, "a")
+    let b = vm_var(m, "b")
+    let gt = w_gt(c, a, b)
+    vm_set(m, "a", w_select(c, gt, w_sub(c, a, b), a))
+    vm_set(m, "b", w_select(c, gt, b, w_sub(c, b, a)))
+    return vm_build(m, vm_ne(c, a, b))
+}
+
+fn gcd_ref(a0: int, b0: int) -> list[list[int]] {
+    let a = a0
+    let b = b0
+    let t = 0
+    let out: list[list[int]] = []
+    while true {
+        push(out, row([a, b], t, [], false))
+        if a == b { break }
+        if a > b {
+            a = a - b
+        } else {
+            b = b - a
+        }
+        t = t + 1
+    }
+    return out
+}
+
+# ---- Fibonacci: i = 0, x = 0, y = 1; while i < n { (x, y) = (y, x + y); i = i + 1 } -------------------
+
+fn fib_prog() -> Prog {
+    let m = vm_new(["n", "i", "x", "y"], 0)
+    let c = m.c
+    let n = vm_var(m, "n")
+    let i = vm_var(m, "i")
+    let x = vm_var(m, "x")
+    let y = vm_var(m, "y")
+    vm_set(m, "x", y)
+    vm_set(m, "y", w_add(c, x, y))
+    vm_set(m, "i", w_addk(c, i, 1))
+    return vm_build(m, w_lt(c, i, n))
+}
+
+fn fib_ref(n: int) -> list[list[int]] {
+    let i = 0
+    let x = 0
+    let y = 1
+    let out: list[list[int]] = []
+    while true {
+        push(out, row([n, i, x, y], i, [], false))
+        if i >= n { break }
+        let z = x + y
+        x = y
+        y = z
+        i = i + 1
+    }
+    return out
+}
+
+# ---- sum and max of an array in memory: while i < n { s = s + a[i]; mx = max(mx, a[i]); i = i + 1 } --
+
+let NEG = -1000000000000
+
+fn summax_prog(msize: int) -> Prog {
+    let m = vm_new(["n", "i", "s", "mx"], msize)
+    let c = m.c
+    let n = vm_var(m, "n")
+    let i = vm_var(m, "i")
+    let r = vm_read(m, i)
+    vm_set(m, "s", w_add(c, vm_var(m, "s"), r))
+    vm_set(m, "mx", w_max(c, vm_var(m, "mx"), r))
+    vm_set(m, "i", w_addk(c, i, 1))
+    return vm_build(m, w_lt(c, i, n))
+}
+
+fn summax_ref(a: list[int], snap: logic) -> list[list[int]] {
+    let n = len(a)
+    let i = 0
+    let s = 0
+    let mx = NEG
+    let out: list[list[int]] = []
+    while true {
+        push(out, row([n, i, s, mx], i, a, snap))
+        if i >= n { break }
+        s = s + a[i]
+        mx = max(mx, a[i])
+        i = i + 1
+    }
+    return out
+}
+
+# ---- bubble sort of a[0..n), the two loops as one (memory: n cells and a spare one) -------------------
+#   while i < n - 1 {
+#       if j < n - 1 - i { (a[j], a[j+1]) = (min(a[j], a[j+1]), max(a[j], a[j+1])); j = j + 1 }
+#       else { i = i + 1; j = 0 }
+#   }
+
+fn sort_prog(msize: int) -> Prog {
+    let m = vm_new(["n", "i", "j"], msize)
+    let c = m.c
+    let n = vm_var(m, "n")
+    let i = vm_var(m, "i")
+    let j = vm_var(m, "j")
+    let j1 = w_addk(c, j, 1)
+    let inner = w_lt(c, j, w_lin(c, [(n, 1), (i, -1)], -1))
+    let x = vm_read(m, j)
+    let y = vm_read(m, j1)
+    vm_write_if(m, inner, j, w_min(c, x, y))
+    vm_write_if(m, inner, j1, w_max(c, x, y))
+    vm_set(m, "j", w_select(c, inner, j1, wire.w_const(c, 0)))
+    vm_set(m, "i", w_select(c, inner, i, w_addk(c, i, 1)))
+    return vm_build(m, w_lt(c, i, w_addk(c, n, -1)))
+}
+
+fn sort_ref(a0: list[int], snap: logic) -> list[list[int]] {
+    let a: list[int] = []
+    for x in a0 { push(a, x) }
+    let n = len(a0) - 1                  # the last cell is the spare one
+    let i = 0
+    let j = 0
+    let t = 0
+    let out: list[list[int]] = []
+    while true {
+        push(out, row([n, i, j], t, a, snap))
+        if i >= n - 1 { break }
+        if j < n - 1 - i {
+            let x = a[j]
+            let y = a[j + 1]
+            a[j] = min(x, y)
+            a[j + 1] = max(x, y)
+            j = j + 1
+        } else {
+            i = i + 1
+            j = 0
+        }
+        t = t + 1
+    }
+    return out
+}
+
+# ---- counter histogram: a[0..n) values in 0..k-1, counts in a[n..n+k) ----------------------------------
+#   while i < n { a[n + a[i]] = a[n + a[i]] + 1; i = i + 1 }      (the second read's address is a read)
+
+fn hist_prog(msize: int) -> Prog {
+    let m = vm_new(["n", "i"], msize)
+    let c = m.c
+    let n = vm_var(m, "n")
+    let i = vm_var(m, "i")
+    let slot = w_add(c, n, vm_read(m, i))
+    let cnt = vm_read(m, slot)
+    vm_write(m, slot, w_addk(c, cnt, 1))
+    vm_set(m, "i", w_addk(c, i, 1))
+    return vm_build(m, w_lt(c, i, n))
+}
+
+fn hist_ref(a0: list[int], n: int, snap: logic) -> list[list[int]] {
+    let a: list[int] = []
+    for x in a0 { push(a, x) }
+    let i = 0
+    let out: list[list[int]] = []
+    while true {
+        push(out, row([n, i], i, a, snap))
+        if i >= n { break }
+        a[n + a[i]] = a[n + a[i]] + 1
+        i = i + 1
+    }
+    return out
+}
+
+# memory for hist: the values, then k zero counters
+fn hist_mem(xs: list[int], k: int) -> list[int] {
+    let a: list[int] = []
+    for x in xs { push(a, x) }
+    for j in 0..k { push(a, 0) }
+    return a
+}
+
+# ---- comparing a run with its reference ----------------------------------------------------------------
+
+# Index of the first trace row that differs (-1: equal, same length).
+fn first_diff(a: list[list[int]], b: list[list[int]]) -> int {
+    let n = min(len(a), len(b))
+    for k in 0..n {
+        if list_eq(a[k], b[k]) == false { return k }
+    }
+    if len(a) != len(b) { return n }
+    return -1
+}
+
+# Run P and assert that its trace equals the reference's row for row (and, when the program has a
+# memory, that the memory read back through the attention equals `mem_ref`). Returns the steps run.
+fn check(P: Prog, init: list[int], mem0: list[int], ref: list[list[int]], mem_ref: list[int], snap: logic) -> int {
+    let R = vm.vm_run(P, init, mem0, len(ref) + 1, snap)
+    assert(R.halted, "vm: did not halt")
+    let d = first_diff(R.trace, ref)
+    if d >= 0 {
+        let got: list[int] = []
+        if d < len(R.trace) { got = R.trace[d] }
+        let want: list[int] = []
+        if d < len(ref) { want = ref[d] }
+        panic(format("vm: trace differs at step {}: {} vs {}", d, got, want))
+    }
+    if P.msize > 0 { assert_list_eq(vm.vm_mem(P, R), mem_ref) }
+    return R.steps
+}
+
+# the memory part of the last reference row (snap rows), or recomputed by the caller
+fn last_mem(ref: list[list[int]], nvars: int) -> list[int] {
+    let r = ref[len(ref) - 1]
+    return r[nvars + 1..len(r)]
+}
+
+fn check_gcd(P: Prog, a: int, b: int) -> int { return check(P, [a, b], [], gcd_ref(a, b), [], false) }
+
+fn check_fib(P: Prog, n: int) -> int { return check(P, [n, 0, 0, 1], [], fib_ref(n), [], false) }
+
+fn check_summax(P: Prog, a: list[int], snap: logic) -> int {
+    let ref = summax_ref(a, true)
+    let rows = ref
+    if snap == false { rows = summax_ref(a, false) }
+    return check(P, [len(a), 0, 0, NEG], a, rows, last_mem(ref, 4), snap)
+}
+
+# a: the values plus the spare cell
+fn check_sort(P: Prog, a: list[int], snap: logic) -> int {
+    let ref = sort_ref(a, true)
+    let rows = ref
+    if snap == false { rows = sort_ref(a, false) }
+    let m = last_mem(ref, 3)
+    let s = sorted(a[0..len(a) - 1])
+    assert_list_eq(m[0..len(a) - 1], s)
+    return check(P, [len(a) - 1, 0, 0], a, rows, m, snap)
+}
+
+fn check_hist(P: Prog, xs: list[int], k: int, snap: logic) -> int {
+    let mem = hist_mem(xs, k)
+    let ref = hist_ref(mem, len(xs), true)
+    let rows = ref
+    if snap == false { rows = hist_ref(mem, len(xs), false) }
+    return check(P, [len(xs), 0], mem, rows, last_mem(ref, 2), snap)
+}

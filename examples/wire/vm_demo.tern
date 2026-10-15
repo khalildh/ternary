@@ -1,0 +1,165 @@
+# The step machine (examples/wire/vm.tern, docs/wire_vm.md): sizes, verification against plain tern on
+# many inputs (every step's state, and the memory), long runs, and gcd unrolled vs as a step machine.
+#
+#   uv run python -m tern examples/wire/vm_demo.tern          # everything (a few minutes)
+#   uv run python -m tern examples/wire/vm_demo.tern quick    # sizes and a few runs
+import wire
+import vm
+import vm_progs as V
+import vm_isa as I
+from vm import Prog, vm_size, size_str
+from wire import Net
+
+let quick = len(args()) > 0
+rand_seed(7)
+
+fn ms() -> int { return clock_ns() / 1000000 }
+
+fn rand_list(n: int, lo: int, hi: int) -> list[int] {
+    let out: list[int] = []
+    for k in 0..n { push(out, rand_int(lo, hi)) }
+    return out
+}
+
+print("== step nets (constant size, whatever the number of steps)")
+let G = V.gcd_prog()
+let F = V.fib_prog()
+let S = V.summax_prog(1000)
+let B = V.sort_prog(41)
+let H = V.hist_prog(1008)
+let gcode = I.assemble(I.GCD)
+let fcode = I.assemble(I.FIB)
+let scode = I.assemble(I.SUM)
+let IG = I.isa_build(gcode, 2)
+let IF = I.isa_build(fcode, 4)
+let IS = I.isa_build(scode, 22)
+for p in [("gcd", G), ("fib", F), ("sum/max", S), ("bubble sort", B), ("histogram", H),
+          (format("ISA gcd ({} instructions)", len(gcode)), IG), (format("ISA fib ({})", len(fcode)), IF),
+          (format("ISA sum ({})", len(scode)), IS)] {
+    print(format("  {}: {}", p.0, size_str(vm_size(p.1))))
+}
+
+print("== every step equals the plain tern loop")
+let t0 = ms()
+let runs = 0
+let steps = 0
+let hi = 24
+if quick { hi = 8 }
+for a in 1..hi + 1 {
+    for b in 1..hi + 1 {
+        steps = steps + V.check_gcd(G, a, b)
+        runs = runs + 1
+    }
+}
+print(format("  gcd: all {} pairs in 1..{}: {} steps, equal ({} ms)", runs, hi, steps, ms() - t0))
+
+t0 = ms()
+steps = 0
+let nf = 91
+if quick { nf = 20 }
+for n in 0..nf { steps = steps + V.check_fib(F, n) }
+print(format("  fib: n = 0..{}: {} steps, equal; F(90) = {} ({} ms)", nf - 1, steps,
+             vm.vm_final(F, vm.vm_run(F, [90, 0, 0, 1], [], 100, false), "x"), ms() - t0))
+
+t0 = ms()
+steps = 0
+let nr = 30
+if quick { nr = 5 }
+for k in 0..nr {
+    let a = rand_list(rand_int(1, 20), -50, 50)
+    steps = steps + V.check_summax(V.summax_prog(len(a)), a, true)
+}
+print(format("  sum/max: {} random arrays (length 1..20, memory checked every step): {} steps, equal ({} ms)",
+             nr, steps, ms() - t0))
+
+t0 = ms()
+steps = 0
+for k in 0..nr {
+    let n = rand_int(2, 10)
+    let a = rand_list(n, -9, 9)
+    push(a, 0)
+    steps = steps + V.check_sort(V.sort_prog(n + 1), a, true)
+}
+print(format("  bubble sort: {} random arrays (length 2..10, memory checked every step): {} steps, equal ({} ms)",
+             nr, steps, ms() - t0))
+
+t0 = ms()
+steps = 0
+for k in 0..nr {
+    let n = rand_int(1, 20)
+    let xs = rand_list(n, 0, 4)
+    steps = steps + V.check_hist(V.hist_prog(n + 5), xs, 5, true)
+}
+print(format("  histogram: {} random arrays (length 1..20, 5 counters, memory checked every step): {} steps, equal ({} ms)",
+             nr, steps, ms() - t0))
+
+t0 = ms()
+steps = 0
+runs = 0
+let hg = 12
+if quick { hg = 5 }
+for a in 1..hg + 1 {
+    for b in 1..hg + 1 {
+        steps = steps + I.isa_check(IG, gcode, [a, b], 100000, true)
+        runs = runs + 1
+    }
+}
+for n in 0..hg { steps = steps + I.isa_check(IF, fcode, [n, 0, 1, 0], 100000, true) }
+for k in 0..nr / 2 {
+    let n = rand_int(0, 20)
+    let mem = [n, 0]
+    for x in rand_list(20, -99, 99) { push(mem, x) }
+    steps = steps + I.isa_check(IS, scode, mem, 100000, true)
+}
+print(format("  ISA: gcd on {} pairs, fib n = 0..{}, sum on {} arrays: {} steps, equal ({} ms)", runs, hg - 1,
+             nr / 2, steps, ms() - t0))
+
+if quick == false {
+    print("== long runs (state checked every step, memory at the end)")
+    t0 = ms()
+    print(format("  gcd(1, 3000): {} steps ({} ms)", V.check_gcd(G, 1, 3000), ms() - t0))
+    t0 = ms()
+    print(format("  gcd(9973, 3): {} steps ({} ms)", V.check_gcd(G, 9973, 3), ms() - t0))
+    t0 = ms()
+    print(format("  sum/max of 1000 values: {} steps ({} ms)", V.check_summax(S, rand_list(1000, -10000, 10000), false),
+                 ms() - t0))
+    t0 = ms()
+    let ab = rand_list(40, -99, 99)
+    push(ab, 0)
+    let ns = V.check_sort(B, ab, false)
+    print(format("  bubble sort of 40 values: {} steps, {} KV rows at the end ({} ms)", ns, 41 + 2 * ns, ms() - t0))
+    t0 = ms()
+    print(format("  histogram of 1000 values into 8 counters: {} steps ({} ms)",
+                 V.check_hist(H, rand_list(1000, 0, 7), 8, false), ms() - t0))
+    t0 = ms()
+    print(format("  ISA gcd(1, 500): {} steps ({} ms)", I.isa_check(IG, gcode, [1, 500], 100000, false), ms() - t0))
+}
+
+print("== gcd: unrolled wire net vs step machine")
+fn gcd_unrolled(k: int) -> Net {
+    let c = wire.w_new()
+    let x = wire.w_input(c)
+    let y = wire.w_input(c)
+    for s in 0..k {
+        let ab = wire.w_gt(c, x, y)
+        let ba = wire.w_gt(c, y, x)
+        let nx = wire.w_select(c, ab, wire.w_sub(c, x, y), x)
+        let ny = wire.w_select(c, ba, wire.w_sub(c, y, x), y)
+        x = nx
+        y = ny
+    }
+    return wire.w_compile(c)
+}
+let us: list[(int, int, int)] = []
+for k in [1, 10, 100] {
+    let (l, o, w) = wire.w_stats(gcd_unrolled(k))
+    push(us, (l, o, w))
+    print(format("  unrolled {} steps: {} layers, {} ops, {} trit weights", k, l, o, w))
+}
+let gz = vm_size(G)
+print(format("  step machine: {} layers, {} ops, {} trit weights, for any number of steps", gz.layers, gz.ops, gz.weights))
+# linear in k: extrapolate to the 2999 steps of gcd(1, 3000)
+let k = 2999
+let d = ((us[2].0 - us[1].0) / 90, (us[2].1 - us[1].1) / 90, (us[2].2 - us[1].2) / 90)
+print(format("  inputs in 1..R need R - 1 steps (gcd(1, R)); unrolled for R = 3000: {} layers, {} ops, {} trit weights",
+             us[1].0 + d.0 * (k - 10), us[1].1 + d.1 * (k - 10), us[1].2 + d.2 * (k - 10)))

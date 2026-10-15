@@ -1,0 +1,313 @@
+# vm: a step machine for wire nets: a loop runs as decoding steps, not unrolled (docs/wire_vm.md).
+#
+# A program is a loop over a machine state (a few int variables and the step counter t) and a
+# memory of M int cells. One step is one iteration of the loop body:
+#
+#   state[t+1], writes[t] = step_net(state[t], reads of memory)     while the loop condition holds
+#
+# The step net is ONE wire circuit (examples/wire/wire.tern: trit-weight ReGLU layers, integer
+# values) built once from the body; its size does not depend on how many steps run.
+#
+# Memory is attention over the history of writes (a KV cache, one row per write slot per step):
+#   key   = (ks - B a^2, B a, B a)      a: the written address (NOADDR for a disabled slot),
+#                                       ks = W t + slot: the key step, B = KEY_B
+#   value = the written value
+# A read of address r queries with (1, r, r): score = ks - B a^2 + 2 B r a = ks - B (r - a)^2 + B r^2.
+# The B r^2 term is the same for every key, so the argmax is the latest write to address r (any other
+# address loses at least B > every key-step span). Scores times READ_SCALE go through the integer
+# softmax (iexp): a gap of 1 becomes 32 > 30.5, so the probabilities are exactly one-hot and the
+# read returns the value bit for bit (asserted on every read). The initial memory is a prefix of M rows
+# (key step -1), like a prompt.
+#
+# Reads may depend on computed values (a[a[i]]): a read's address is ready after some layer d, and the
+# read happens there, between layer d and d + 1: attention sub-layers between the FFN layers.
+# A read outside 0..M-1 returns the nearest address's latest write; it is an error unless the step
+# halts (the halting step's reads, e.g. a[i] at i == n, are not used).
+# All reads of a step see the memory as it was at the start of the step; the step's writes land together
+# at its end (a later write slot wins on the same address).
+#
+#   import vm
+#   let m = vm.vm_new(["a", "b"], 0)                      # state variables, memory cells
+#   let a = vm.vm_var(m, "a")                             # wires of the current state
+#   vm.vm_set(m, "a", wire.w_sub(m.c, a, b))              # next-state wires
+#   let r = vm.vm_read(m, addr)                           # a memory read (attention)
+#   vm.vm_write(m, addr, value)                           # a memory write (a KV row)
+#   let P = vm.vm_build(m, cond)                          # cond (0 / 1 wire): the loop runs while 1
+#   let R = vm.vm_run(P, [a0, b0], mem0, max_steps, false) # R.trace: one state row per step
+
+import wire
+from wire import Circuit, Net, w_input, w_const, w_compile, w_lin, w_reglu, w_select, w_mul
+
+let KEY_B = 16777216       # the address penalty in the memory scores: must exceed every key-step span
+let NOADDR = -1            # the address of a disabled write slot (outside 0..M-1)
+let READ_SCALE = 32        # a score gap of 1 becomes 32: iexp underflows to exactly 0
+
+type Vm = {
+    c: Circuit,
+    names: list[str],          # state variables; the last one is the step counter "t"
+    cur: list[int],            # wires of the current state (net inputs)
+    nxt: list[int],            # wires of the next state (default: unchanged)
+    raddr: list[int],          # memory reads: address wire, read wire
+    rwire: list[int],
+    waddr: list[int],          # write slots: address, value, enable (0 / 1) wires
+    wval: list[int],
+    wen: list[int],
+    msize: int,
+}
+
+# The compiled step machine.
+type Prog = {
+    net: Net,
+    names: list[str],
+    msize: int,
+    state: tensor[int64, 1],       # state wires
+    next: tensor[int64, 1],        # next-state wires
+    halt: int,                     # halt flag wire: 1 - cond
+    sa: list[list[int]],           # reads after layer d (d = 0: before layer 1): address wires
+    sr: list[list[int]],           # ... and the read wires they fill
+    wk1: list[int],                # per write slot: key wires (ks - B a^2, B a), value wire, masked address
+    wkb: list[int],
+    wv: list[int],
+    wam: list[int],
+}
+
+type Run = {
+    trace: list[list[int]],        # per step: the state (and the memory, with snap)
+    steps: int,                    # steps taken (the halting state is trace[steps])
+    halted: logic,
+    keys: tensor[int64, 2],        # the KV cache: (rows, 3) keys, values
+    vals: tensor[int64, 1],
+    rows: int,
+    reads: int,                    # attention reads made by the step net
+}
+
+fn vm_new(names: list[str], msize: int) -> Vm {
+    let c = wire.w_new()
+    let all: list[str] = []
+    let cur: list[int] = []
+    for n in names {
+        assert(n != "t", "vm: the state variable t is the step counter")
+        push(all, n)
+        push(cur, w_input(c))
+    }
+    push(all, "t")
+    push(cur, w_input(c))
+    let nxt: list[int] = []
+    for w in cur { push(nxt, w) }
+    return Vm { c: c, names: all, cur: cur, nxt: nxt, raddr: [], rwire: [], waddr: [], wval: [], wen: [],
+                msize: msize }
+}
+
+fn _index(names: list[str], name: str) -> int {
+    for i in 0..len(names) {
+        if names[i] == name { return i }
+    }
+    panic("vm: no state variable " + name)
+    return -1
+}
+
+# The wire of a state variable's current value.
+fn vm_var(m: Vm, name: str) -> int { return m.cur[_index(m.names, name)] }
+
+# Set a state variable's next value (the wire computing it from the current state).
+fn vm_set(m: Vm, name: str, w: int) {
+    let i = _index(m.names, name)
+    assert(i < len(m.names) - 1, "vm: t is set by the machine")
+    m.nxt[i] = w
+}
+
+# A memory read of the address wire `addr`: a new wire holding mem[addr] (as of the start of the step).
+fn vm_read(m: Vm, addr: int) -> int {
+    let c = m.c
+    let r = w_input(c)
+    pop(c.inputs)                        # filled by attention, not an input of the step
+    c.depth[r] = c.depth[addr]           # ready after the layer that computes the address
+    push(m.raddr, addr)
+    push(m.rwire, r)
+    return r
+}
+
+# A memory write (one KV row per step): mem[addr] = val, if the 0 / 1 wire en is 1.
+fn vm_write_if(m: Vm, en: int, addr: int, val: int) {
+    push(m.waddr, addr)
+    push(m.wval, val)
+    push(m.wen, en)
+}
+
+fn vm_write(m: Vm, addr: int, val: int) { vm_write_if(m, 0, addr, val) }   # wire 0: the constant 1
+
+# 0 / 1 helpers for loop conditions
+fn vm_ne(c: Circuit, a: int, b: int) -> int { return w_lin(c, [(wire.w_eq(c, a, b), -1)], 1) }
+
+# Close the body: the next state is the body's while cond == 1, else the state stays (the halted
+# state is a fixed point), t counts the steps taken, writes are enabled only while cond == 1.
+fn vm_build(m: Vm, cond: int) -> Prog {
+    let c = m.c
+    let nv = len(m.cur)
+    let t = m.cur[nv - 1]
+    let nx: list[int] = []
+    for i in 0..nv - 1 {
+        if m.nxt[i] == m.cur[i] {
+            push(nx, m.cur[i])
+        } else {
+            push(nx, w_select(c, cond, m.nxt[i], m.cur[i]))
+        }
+    }
+    push(nx, w_lin(c, [(t, 1), (cond, 1)], 0))
+    let halt = w_lin(c, [(cond, -1)], 1)
+    let W = len(m.waddr)
+    let bc = w_const(c, KEY_B)
+    let wk1: list[int] = []
+    let wkb: list[int] = []
+    let wam: list[int] = []
+    for w in 0..W {
+        let en = cond
+        if m.wen[w] != 0 { en = w_reglu(c, [(m.wen[w], 1)], 0, [(cond, 1)], 0) }
+        let am = w_select(c, en, m.waddr[w], w_const(c, NOADDR))
+        let ks = w_lin(c, [(t, W)], w)
+        let bam = w_mul(c, am, bc)
+        push(wk1, w_lin(c, [(ks, 1), (w_mul(c, bam, am), -1)], 0))
+        push(wkb, bam)
+        push(wam, am)
+    }
+    let net = w_compile(c)
+    let nl = len(net.layers)
+    let sa: list[list[int]] = []
+    let sr: list[list[int]] = []
+    for d in 0..nl + 1 {
+        push(sa, [])
+        push(sr, [])
+    }
+    for k in 0..len(m.rwire) {
+        let d = c.depth[m.raddr[k]]
+        push(sa[d], m.raddr[k])
+        push(sr[d], m.rwire[k])
+    }
+    return Prog {
+        net: net, names: m.names, msize: m.msize, state: tensor(m.cur, "int64"), next: tensor(nx, "int64"),
+        halt: halt, sa: sa, sr: sr, wk1: wk1, wkb: wkb, wv: m.wval, wam: wam,
+    }
+}
+
+# ---- the attention memory ----------------------------------------------------------------------
+
+# A key row for a write of address a at key step ks.
+fn _key(ks: int, a: int) -> tensor[int64, 1] {
+    return tensor([ks - KEY_B * a * a, KEY_B * a, KEY_B * a], "int64")
+}
+
+# Read address a from the first n rows of the KV cache: hard attention through the integer softmax.
+fn mem_read(keys: tensor[int64, 2], vals: tensor[int64, 1], n: int, a: int) -> int {
+    let s = keys[0..n] @ tensor([1, a, a], "int64")
+    let z = clamp((s - tmax(s)) * READ_SCALE, -64, 0)
+    let p = iexp(shl(z, 16))                       # Q30; exactly 0 below a gap of 30.5
+    let w = p / tsum(p)                            # 1 at the argmax, 0 elsewhere (for a one-hot p)
+    assert(tsum(cast(gt(p, 0), "int64")) == 1, "vm: a memory read is not one-hot")
+    assert(tsum(w) == 1, "vm: a memory read is not one-hot")
+    return tsum(w * vals[0..n])
+}
+
+# The memory as the attention reads it: every address.
+fn mem_dump(keys: tensor[int64, 2], vals: tensor[int64, 1], n: int, msize: int) -> list[int] {
+    let out: list[int] = []
+    for a in 0..msize { push(out, mem_read(keys, vals, n, a)) }
+    return out
+}
+
+# ---- the runner --------------------------------------------------------------------------------
+
+# Run from the state `init` (the variables without t) and the memory mem0 (msize cells) until the halt
+# flag, at most max_steps steps. snap: every trace row also holds the whole memory (read by attention).
+fn vm_run(P: Prog, init: list[int], mem0: list[int], max_steps: int, snap: logic) -> Run {
+    let net = P.net
+    let M = P.msize
+    assert(len(mem0) == M, "vm: wrong memory size")
+    assert(len(init) == len(P.names) - 1, "vm: wrong number of state variables")
+    let W = len(P.wv)
+    assert(W * (max_steps + 1) < KEY_B, "vm: too many steps for KEY_B")
+    let cap = max(M + W * (max_steps + 1), 1)
+    let keys = zeros("int64", [cap, 3])
+    let vals = zeros("int64", [cap])
+    for a in 0..M {
+        keys[a] = _key(-1, a)
+        vals[a] = mem0[a]
+    }
+    let n = M
+    let s: list[int] = []
+    for x in init { push(s, x) }
+    push(s, 0)
+    let trace: list[list[int]] = []
+    let reads = 0
+    let steps = 0
+    let halted = false
+    let nl = len(net.layers)
+    while true {
+        let bad = 0                      # an address outside the memory read in this step
+        let v = zeros("int64", [net.n])
+        v = scatter_add(v, net.cwires, net.cvals)
+        v = scatter_add(v, P.state, tensor(s, "int64"))
+        for d in 0..nl + 1 {
+            if d > 0 {
+                let l = net.layers[d - 1]
+                v = scatter_add(v, l.idx, (l.wl @ v) * max(l.wg @ v, 0))
+            }
+            for k in 0..len(P.sa[d]) {
+                let a = v[P.sa[d][k]]
+                if a < 0 | a >= M { bad = a }
+                v[P.sr[d][k]] = mem_read(keys, vals, n, a)
+                reads = reads + 1
+            }
+        }
+        let row: list[int] = []
+        for x in s { push(row, x) }
+        if snap {
+            for x in mem_dump(keys, vals, n, M) { push(row, x) }
+        }
+        push(trace, row)
+        if v[P.halt] == 1 {
+            halted = true
+            break
+        }
+        # a read outside the memory is harmless only in the halting step (its result is not used)
+        assert(bad >= 0 & bad < max(M, 1), format("vm: read address {} outside 0..{}", bad, M - 1))
+        if steps == max_steps { break }
+        for w in 0..W {
+            let am = v[P.wam[w]]
+            assert(am == NOADDR | (am >= 0 & am < M), format("vm: write address {} outside 0..{}", am, M - 1))
+            keys[n] = tensor([v[P.wk1[w]], v[P.wkb[w]], v[P.wkb[w]]], "int64")
+            vals[n] = v[P.wv[w]]
+            n = n + 1
+        }
+        let nv = take(v, P.next)
+        for k in 0..len(s) { s[k] = nv[k] }
+        steps = steps + 1
+    }
+    return Run { trace: trace, steps: steps, halted: halted, keys: keys, vals: vals, rows: n, reads: reads }
+}
+
+# The memory at the end of a run, read through the attention.
+fn vm_mem(P: Prog, R: Run) -> list[int] { return mem_dump(R.keys, R.vals, R.rows, P.msize) }
+
+# The state variable `name` at the end of a run.
+fn vm_final(P: Prog, R: Run, name: str) -> int { return R.trace[R.steps][_index(P.names, name)] }
+
+# Size: (FFN layers, operations, nonzero trit weights, attention reads per step, write slots per step,
+# attention stages: the layers after which reads happen).
+type Size = { layers: int, ops: int, weights: int, reads: int, writes: int, stages: int, wires: int }
+
+fn vm_size(P: Prog) -> Size {
+    let (layers, ops, nz) = wire.w_stats(P.net)
+    let reads = 0
+    let stages = 0
+    for d in 0..len(P.sa) {
+        reads = reads + len(P.sa[d])
+        if len(P.sa[d]) > 0 { stages = stages + 1 }
+    }
+    return Size { layers: layers, ops: ops, weights: nz, reads: reads, writes: len(P.wv), stages: stages,
+                  wires: P.net.n }
+}
+
+fn size_str(z: Size) -> str {
+    return format("{} layers, {} ops, {} trit weights, {} wires; {} reads in {} attention stages, {} write slots",
+                  z.layers, z.ops, z.weights, z.wires, z.reads, z.stages, z.writes)
+}
