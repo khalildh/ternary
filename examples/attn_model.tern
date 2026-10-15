@@ -574,6 +574,12 @@ fn _levels(N: Net) -> float {
 
 # The next-token logits (T, V) after each of the tokens, which follow the cached context (then cached too).
 fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
+    return forward_with(N, tok, [], zeros("float32", [0, N.D]))
+}
+
+# forward with some input rows overridden: the embedding of token rows[i] (an index into tok) replaced by emb[i]
+# (soft tokens: examples/nla.tern). No rows: forward.
+fn forward_with(N: Net, tok: tensor[int64, 1], rows: list[int], emb: tensor[float32, 2]) -> tensor[float32, 2] {
     let T = len(tok)
     let D = N.D
     let H = N.H
@@ -582,6 +588,7 @@ fn forward(N: Net, tok: tensor[int64, 1]) -> tensor[float32, 2] {
     _reserve(N, p0 + T)
     let x = zeros("float32", [T, D])
     for t in 0..T { x[t] = N.E[tok[t]] }
+    for i in 0..len(rows) { x[rows[i]] = emb[i] }
     let half = N.DH / 2
     let L_q = _levels(N)
     let scale = 1.0 / sqrt(float(N.DH))

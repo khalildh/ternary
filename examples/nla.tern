@@ -1,0 +1,1265 @@
+# A natural language autoencoder (NLA; Anthropic 2026, https://transformer-circuits.pub/2026/nla/) of one of this
+# repo's hybrids, in ONE tern process, on the path of examples/grpo.tern: the model is the target, and copies of it
+# are the reader of both halves.
+#
+#   AV (activation verbalizer): the reader (its flat parameters P, hybrid_model.tern's layout) plus an adapter: the
+#       normalized activation z (Dt) -> k soft tokens, s · (W [z, 1]) with W (k D, Dt + 1) (the last column the
+#       bias) and s the RMS of the reader's token embeddings. They replace the input rows of the k placeholder
+#       positions of a fixed prompt (prefill included); the AV writes an explanation after it.
+#   AR (activation reconstructor): a reader reads [BOS] + the explanation; the mean of its final normed hidden
+#       states over the explanation's tokens, h (D), gives ẑ = Wh [h, 1] with a linear head Wh (Dt, D + 1). The AR's
+#       reader is a FROZEN copy of the original reader (only the head trains; ar_reader=1 trains the copy too,
+#       through hybrid_model.tern's backward_h). The head starts as the closed-form ridge regression on the pooled
+#       features of the warm-start explanations (ridge=0.01 times the mean diagonal of the features' Gram matrix,
+#       the bias column not penalized).
+#   FVE = 1 - Σ |a - â|² / Σ |a - mean|² (a real, mean / std the layer's stats): on normalized vectors
+#       1 - Σ std² (z - ẑ)² / Σ std² z².
+#
+# The input directory comes from `uv run python -m phase0.nla_prep prep DIR --run RUN` (docs/nla_tern.md); OUT must
+# exist (prep makes DIR/out). Files of a stage S (sft, rl) in OUT: S_params.npy (the AV's reader, grpo.tern's layout),
+# S_adapter.npy (k D, Dt + 1), S_ar_head.npy (Dt, D + 1), S_ar_params.npy (ar_reader=1 only), S_config.json,
+# S_log.txt, S_samples.txt (rl), S_eval.txt.
+#
+#   nla sft DIR OUT [key=value ...]      warm start: AV cross-entropy on the warm-start explanation tokens (and the
+#                                        stop token) given the soft tokens, AR MSE on z; the head first by ridge
+#   nla rl DIR OUT [key=value ...]       GRPO on the AV from OUT/sft_*: per activation G explanations sampled (the
+#                                        soft tokens in the prefill, grpo.tern's fork / step_slots), reward = clip(FVE
+#                                        of the AR's reconstruction, -1, 1) - len_pen · tokens / max_new - beta · KL
+#                                        (k1 to the frozen SFT AV), advantage = (r - group mean) / (group std + 1e-6);
+#                                        the weighted policy-gradient loss on the AV's reader and adapter; the AR
+#                                        regresses on the samples every ar_every iterations unless freeze_ar=1
+#   nla eval DIR OUT [from=sft|rl]       held-out round trip FVE (greedy, sampled) against the mean (0) and the AR on
+#                                        the warm-start explanations and on the logit-lens templates
+#   nla explain DIR OUT idx ... [n=4]    explanations of activations idx (greedy and n sampled) with their FVE
+#   nla verbalize DIR OUT Q / reconstruct DIR OUT Q    the Python loader's (phase0/nla_prep.py TernNLA): Q/z.npy ->
+#                                        Q/v_tok (+ _off), Q/r_tok (+ _off) -> Q/zhat.npy
+#   nla check DIR | grad DIR OUT | fve DIR Q | rlmath Q    tests (tests/test_nla_tern.py)
+#
+# The RL step is grpo.tern's: on-policy, one gradient step per sampled batch, so the PPO ratio is 1 and its clipping
+# never acts (chat/nla_train.py's clipped loss has this gradient at ppo_epochs=1); the loss is
+#     (1 / R) Σ_samples A Σ_{reply tokens} -log p        (R: the reply tokens of all groups with a signal)
+# through hybrid_model.tern's weighted loss with the soft-token override. Every option: see `defaults` below.
+
+import hybrid_model as HM
+import attn_model as A
+import chat_gen as CG
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+
+fn opt(key: str, d: str) -> str {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+fn opti(key: str, d: str) -> int { return parse_int(opt(key, d)) }
+fn optf(key: str, d: str) -> float { return parse_float(opt(key, d)) }
+
+# acc = g, or acc += g
+gpu kernel k_acc(g: buf[float32], acc: buf[float32], n: uint32, first: uint32) group 256 {
+    let i = global_id()
+    if i >= n { return }
+    if first == 1 {
+        acc[i] = g[i]
+    } else {
+        acc[i] = acc[i] + g[i]
+    }
+}
+
+fn acc_into(g: tensor[float32, 1], acc: tensor[float32, 1], first: int) {
+    launch(k_acc, HM.cdiv(len(g), 256) + 1, g, acc, len(g), first)
+}
+
+# ---------------------------------------------------------------- data
+
+type Ragged = { flat: tensor[int64, 1], off: tensor[int64, 1] }
+
+fn ragged(dir: str, name: str) -> Ragged {
+    return Ragged { flat: load_tensor(dir + "/" + name + ".npy", "int64", 1),
+                    off: load_tensor(dir + "/" + name + "_off.npy", "int64", 1) }
+}
+
+fn rows(r: Ragged) -> int { return len(r.off) - 1 }
+
+fn row(r: Ragged, i: int) -> list[int] {
+    let out = []
+    for k in r.off[i]..r.off[i + 1] { push(out, r.flat[k]) }
+    return out
+}
+
+fn save_ragged(dir: str, name: str, rs: list[list[int]]) {
+    let n = 0
+    for r in rs { n = n + len(r) }
+    let flat = zeros("int64", [n])
+    let off = zeros("int64", [len(rs) + 1])
+    let k = 0
+    for i in 0..len(rs) {
+        for t in rs[i] {
+            flat[k] = t
+            k = k + 1
+        }
+        off[i + 1] = k
+    }
+    save_tensor(dir + "/" + name + ".npy", flat)
+    save_tensor(dir + "/" + name + "_off.npy", off)
+}
+
+type Data = { cfg: HM.Cfg, layer: int, k: int, ph: int, Dt: int, max_new: int, eos: int, prompt: list[int],
+              Z: tensor[float32, 2], std2: tensor[float64, 1], split: tensor[int64, 1], ex: Ragged, tm: Ragged }
+
+fn load_data(dir: str) -> Data {
+    let c = load_tensor(dir + "/nla_cfg.npy", "int64", 1)
+    let pr = load_tensor(dir + "/prompt.npy", "int64", 1)
+    let prompt = []
+    for i in 0..len(pr) { push(prompt, pr[i]) }
+    let sd = load_tensor(dir + "/std.npy", "float64", 1)
+    let empty = Ragged { flat: zeros("int64", [0]), off: zeros("int64", [1]) }
+    let ex = empty
+    let tm = empty
+    let Z = zeros("float32", [0, c[3]])
+    let split = zeros("int64", [0])
+    if file_exists(dir + "/z.npy") {
+        Z = load_tensor(dir + "/z.npy", "float32", 2)
+        split = load_tensor(dir + "/split.npy", "int64", 1)
+        ex = ragged(dir, "ex_tok")
+        tm = ragged(dir, "tm_tok")
+    }
+    return Data { cfg: HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1)), layer: c[0], k: c[1], ph: c[2],
+                  Dt: c[3], max_new: c[4], eos: c[5], prompt: prompt, Z: Z, std2: sd * sd, split: split, ex: ex,
+                  tm: tm }
+}
+
+# the indices with split s (0 train, 1 held out)
+fn split_of(d: Data, s: int) -> list[int] {
+    let out = []
+    for i in 0..len(d.split) {
+        if d.split[i] == s { push(out, i) }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- FVE (the contract) and the RL arithmetic
+
+# [Σ std² (z - ẑ)², Σ std² z²] of one target: FVE = 1 - the first / the second (summed over rows for a set)
+fn fve_parts(z: tensor[float32, 1], zh: tensor[float32, 1], s2: tensor[float64, 1]) -> list[float] {
+    let a = cast(z, "float64")
+    let e = a - cast(zh, "float64")
+    return [tsum(s2 * e * e), tsum(s2 * a * a)]
+}
+
+fn fve_of(p: list[float]) -> float { return 1.0 - p[0] / max(p[1], 0.000000000000000000000000000001) }
+
+# chat/nla_train.py rewards: clip(fve, -1, 1) - len_pen · length / max_new - beta · kl
+fn rewards_of(fv: list[float], lens: list[int], kl: list[float], max_new: int, len_pen: float, beta: float) -> list[float] {
+    let out = []
+    for i in 0..len(fv) {
+        let f = min(max(fv[i], -1.0), 1.0)
+        push(out, f - len_pen * float(lens[i]) / float(max(1, max_new)) - beta * kl[i])
+    }
+    return out
+}
+
+# chat/nla_train.py grpo_advantages: per group of G, (r - mean) / (std + 1e-6) (population std), 0 for a group whose
+# std is at most 1e-12
+fn advantages(r: list[float], G: int) -> list[float] {
+    let out = []
+    for g0 in 0..len(r) / G {
+        let m = 0.0
+        for j in 0..G { m = m + r[g0 * G + j] }
+        m = m / float(G)
+        let v = 0.0
+        for j in 0..G {
+            let e = r[g0 * G + j] - m
+            v = v + e * e
+        }
+        let s = sqrt(v / float(G))
+        for j in 0..G {
+            if s > 0.000000000001 {
+                push(out, (r[g0 * G + j] - m) / (s + 0.000001))
+            } else {
+                push(out, 0.0)
+            }
+        }
+    }
+    return out
+}
+
+# the k1 KL estimate per sample: Σ_t log p - log p_ref = Σ_t ce_ref - ce (sums over the sample's reply tokens)
+fn kl_of(ce: list[float], ce_ref: list[float]) -> list[float] {
+    let out = []
+    for i in 0..len(ce) { push(out, ce_ref[i] - ce[i]) }
+    return out
+}
+
+# ---------------------------------------------------------------- the NLA's parameters
+
+# AV: [the reader P (nP) | the adapter W (k D, Dt + 1)]; AR: [the AR's reader (ar_reader = 1 only) | the head
+# (Dt, D + 1)], Q the AR's reader (a view of AR, or the frozen original); the trainers' Adam state alongside
+type Nla = {
+    d: Data, X: HM.Ctx, nP: int, D: int, kd: int, Dt1: int, D1: int, s: float, ar_reader: int, hoff: int,
+    AV: tensor[float32, 1], AR: tensor[float32, 1], Q: tensor[float32, 1],
+    GA: tensor[float32, 1], GAacc: tensor[float32, 1], MA: tensor[float32, 1], VA: tensor[float32, 1],
+    GR: tensor[float32, 1], GRacc: tensor[float32, 1], MR: tensor[float32, 1], VR: tensor[float32, 1],
+    steps: list[int]                     # updates so far: [AV, AR] (AdamW's bias correction)
+}
+
+fn concat2(a: tensor[float32, 1], b: tensor[float32, 1]) -> tensor[float32, 1] {
+    let out = zeros("float32", [len(a) + len(b)])
+    if len(a) > 0 { assign(out[0..len(a)], a) }
+    if len(b) > 0 { assign(out[len(a)..len(a) + len(b)], b) }
+    return out
+}
+
+# normal(0, std²) numbers by Box-Muller from the counter-based PRNG (as hybrid_model.tern init_params)
+fn normals(n: int, std: float, seed: int, ctr: int) -> tensor[float32, 1] {
+    let r = to_ints(rand32([n + 1], seed, ctr))
+    let out = zeros("float64", [n])
+    let inv = 1.0 / 4294967296.0
+    let i = 0
+    while i < n {
+        let u1 = (float(r[i]) + 0.5) * inv
+        let u2 = (float(r[i + 1]) + 0.5) * inv
+        let m = sqrt(-2.0 * log(u1))
+        out[i] = m * cos(6.283185307179586 * u2) * std
+        if i + 1 < n { out[i + 1] = m * sin(6.283185307179586 * u2) * std }
+        i = i + 2
+    }
+    return cast(out, "float32")
+}
+
+fn emb_rms(c: HM.Cfg, P: tensor[float32, 1]) -> float {
+    let e = cast(P[0..c.V * c.D], "float64")
+    return sqrt(tsum(e * e) / float(c.V * c.D))
+}
+
+# the NLA of reader P, adapter W (flat, k D (Dt + 1)), head (flat, Dt (D + 1)) and the AR's reader Q
+fn nla_of(d: Data, P: tensor[float32, 1], W: tensor[float32, 1], head: tensor[float32, 1], Q: tensor[float32, 1],
+          ar_reader: int) -> Nla {
+    let c = d.cfg
+    let X = HM.ctx(c)
+    let AV = concat2(P, W)
+    let AR = head
+    let Qv = Q
+    let hoff = 0
+    if ar_reader == 1 {
+        AR = concat2(Q, head)
+        Qv = AR[0..len(P)]
+        hoff = len(P)
+    }
+    # AdamW's scratch for the norm (sized for the reader alone by HM.ctx)
+    X.W[2] = HM.fzeros(HM.cdiv(max(len(AV), len(AR)), 4096) + 1)
+    let nA = len(AV)
+    let nR = len(AR)
+    return Nla { d: d, X: X, nP: len(P), D: c.D, kd: d.k * c.D, Dt1: d.Dt + 1, D1: c.D + 1, s: emb_rms(c, P),
+                 ar_reader: ar_reader, hoff: hoff, AV: AV, AR: AR, Q: Qv,
+                 GA: HM.fzeros(nA), GAacc: HM.fzeros(nA), MA: HM.fzeros(nA), VA: HM.fzeros(nA),
+                 GR: HM.fzeros(nR), GRacc: HM.fzeros(nR), MR: HM.fzeros(nR), VR: HM.fzeros(nR), steps: [0, 0] }
+}
+
+# a new NLA on DIR's reader: the adapter N(0, 1 / Dt) (each soft-token entry of unit variance before the scale s on
+# unit-variance z), bias 0; the head N(0, 1 / (D + 1)) (replaced by the ridge fit before training)
+fn new_nla(dir: str, d: Data, ar_reader: int, seed: int) -> Nla {
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let kd = d.k * d.cfg.D
+    let W = reshape(normals(kd * (d.Dt + 1), 1.0 / sqrt(float(d.Dt)), seed, 11), [kd, d.Dt + 1])
+    for r in 0..kd { W[r][d.Dt] = 0.0 }
+    let head = normals(d.Dt * (d.cfg.D + 1), 1.0 / sqrt(float(d.cfg.D + 1)), seed, 12)
+    return nla_of(d, P, reshape(W, [-1]), head, P, ar_reader)
+}
+
+fn prefix(out: str, stage: str) -> str {
+    if stage == "" { return out + "/" }
+    return out + "/" + stage + "_"
+}
+
+# the NLA saved as stage `stage` of OUT (stage "": an exported directory); the AR's reader is S_ar_params.npy when
+# it was trained, else DIR/params.npy
+fn load_nla(dir: str, d: Data, out: str, stage: str) -> Nla {
+    let p = prefix(out, stage)
+    if -file_exists(p + "params.npy") { panic("nla: no " + p + "params.npy (run nla sft first)") }
+    let P = load_tensor(p + "params.npy", "float32", 1)
+    let W = reshape(load_tensor(p + "adapter.npy", "float32", 2), [-1])
+    let head = reshape(load_tensor(p + "ar_head.npy", "float32", 2), [-1])
+    let ar_reader = 0
+    let Q = P
+    if file_exists(p + "ar_params.npy") {
+        Q = load_tensor(p + "ar_params.npy", "float32", 1)
+        if stage != "" { ar_reader = 1 }
+    } else {
+        Q = load_tensor(dir + "/params.npy", "float32", 1)
+    }
+    return nla_of(d, P, W, head, Q, ar_reader)
+}
+
+fn save_nla(N: Nla, out: str, stage: str, extra: str) {
+    let p = prefix(out, stage)
+    save_tensor(p + "params.npy", contiguous(N.AV[0..N.nP]))
+    save_tensor(p + "adapter.npy", reshape(contiguous(N.AV[N.nP..len(N.AV)]), [N.kd, N.Dt1]))
+    save_tensor(p + "ar_head.npy", reshape(contiguous(N.AR[N.hoff..len(N.AR)]), [N.d.Dt, N.D1]))
+    if N.ar_reader == 1 { save_tensor(p + "ar_params.npy", contiguous(N.AR[0..N.nP])) }
+    write_file(p + "config.json", format("{{\"layer\": {}, \"k\": {}, \"D\": {}, \"d_model\": {}, \"ar_reader\": {}, " +
+                                         "\"pool\": \"mean\", \"stage\": \"{}\"{}}}\n", N.d.layer, N.d.k, N.d.Dt, N.D,
+                                         N.ar_reader, stage, extra))
+}
+
+# ---------------------------------------------------------------- the soft tokens
+
+# the adapter's inputs [z, 1] (n, Dt + 1) of activations idx of Z, flat
+fn zrows(Z: tensor[float32, 2], idx: list[int]) -> tensor[float32, 1] {
+    let Dt = shape(Z)[1]
+    let out = zeros("float32", [len(idx), Dt + 1]) + 1.0
+    for i in 0..len(idx) { assign(out[i][0..Dt], Z[idx[i]]) }
+    return reshape(out, [-1])
+}
+
+# the soft tokens (n, k D) = s · zr Wᵀ of the adapter in V (an AV vector), queued on the GPU
+fn soft(N: Nla, X: HM.Ctx, V: tensor[float32, 1], zr: tensor[float32, 1], n: int) -> tensor[float32, 1] {
+    let S = HM.fzeros(n * N.kd)
+    HM.mm(X, HM.mat(zr, 0, N.Dt1, 1), HM.mat(V, N.nP, 1, N.Dt1), HM.mat(S, 0, N.kd, 1), S, [n, N.kd, N.Dt1, 1, 1, 0, 0],
+          N.s)
+    return S
+}
+
+# ---------------------------------------------------------------- the AV's loss (and gradient)
+
+# sequences: tokens (prompt, reply, the stop token if the reply ended with it), prompt lengths, the activation each
+# was written for, per-sequence loss weights
+type Seqs = { toks: list[list[int]], plen: list[int], zi: list[int], w: list[float] }
+
+fn seqs() -> Seqs { return Seqs { toks: [], plen: [], zi: [], w: [] } }
+
+fn reply_tokens(b: Seqs) -> int {
+    let R = 0
+    for s in 0..len(b.toks) { R = R + len(b.toks[s]) - b.plen[s] }
+    return R
+}
+
+# Per sequence, Σ -log p over its reply tokens under the AV vector V, in chunks of cfg.B rows (the soft tokens of
+# each row's activation at the placeholder rows). grad: the gradient of scale Σ_s w_s Σ_reply -log p into N.GAacc
+# (reader then adapter: dW = s Σ_rows dX[placeholder rows] ⊗ [z, 1]).
+fn av_pass(N: Nla, V: tensor[float32, 1], b: Seqs, scale: float, grad: logic) -> list[float] {
+    let d = N.d
+    let D = N.D
+    let k = d.k
+    let out = []
+    let s0 = 0
+    let first = 1
+    while s0 < len(b.toks) {
+        let nb = min(d.cfg.B, len(b.toks) - s0)
+        let T = 1
+        for s in s0..s0 + nb { T = max(T, len(b.toks[s]) - 1) }
+        let x = zeros("int64", [nb * T])
+        let y = zeros("int64", [nb * T])
+        let w = zeros("float32", [nb * T])
+        let m = zeros("float32", [nb * T])
+        let rws = zeros("int64", [nb * k])
+        let idx = []
+        for r in 0..nb {
+            let q = b.toks[s0 + r]
+            for j in 0..len(q) - 1 {
+                x[r * T + j] = q[j]
+                y[r * T + j] = q[j + 1]
+                if j + 1 >= b.plen[s0 + r] {
+                    w[r * T + j] = b.w[s0 + r]
+                    m[r * T + j] = 1.0
+                }
+            }
+            for j in 0..k { rws[r * k + j] = r * T + d.ph + j }
+            push(idx, b.zi[s0 + r])
+        }
+        let zr = zrows(d.Z, idx)
+        let X = HM.with_rows(N.X, nb, T)
+        gpu_batch_begin()
+        let ov = HM.over(rws, soft(N, X, V, zr, nb))
+        let L = HM.forward_ov(X, V[0..N.nP], x, y, w, scale, ov)
+        if grad {
+            HM.backward_ov(X, V[0..N.nP], N.GA[0..N.nP], x, ov)
+            # dW (k D, Dt + 1) = s · dSᵀ zr, dS row r = X.DX rows r T + ph .. r T + ph + k (contiguous: k D values)
+            HM.mm(X, HM.mat(X.DX, d.ph * D, 1, T * D), HM.mat(zr, 0, N.Dt1, 1), HM.mat(N.GA, N.nP, N.Dt1, 1), N.GA,
+                  [N.kd, N.Dt1, nb, 1, 1, 0, 0], N.s)
+            acc_into(N.GA, N.GAacc, first)
+        }
+        gpu_batch_end()
+        let ce = cast(L[0..nb * T], "float64") * cast(m, "float64")
+        for r in 0..nb { push(out, tsum(ce[r * T..r * T + T])) }
+        first = 0
+        s0 = s0 + nb
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- the AR
+
+type ArOut = { zh: tensor[float32, 2], feat: tensor[float32, 2], mse: float }
+
+# The AR's reconstructions ẑ (n, Dt) of explanations (token lists, without BOS), the pooled features [h, 1] (n, D + 1)
+# (h the mean of the final normed hidden states over the explanation's rows of [BOS] + toks; the BOS row for an empty
+# one), in chunks of cfg.B rows. grad: the gradient of the MSE (1 / (n Dt)) Σ |ẑ - z|² against Z[zi] into N.GRacc
+# (the head, and with ar_reader = 1 the AR's reader through backward_h).
+fn ar_pass(N: Nla, exps: list[list[int]], zi: list[int], grad: logic) -> ArOut {
+    let d = N.d
+    let D = N.D
+    let Dt = d.Dt
+    let n = len(exps)
+    let zh = zeros("float32", [n, Dt])
+    let feat = zeros("float32", [n, D + 1])
+    let mse = 0.0
+    let s0 = 0
+    let first = 1
+    while s0 < n {
+        let nb = min(d.cfg.B, n - s0)
+        let T = 2
+        for s in s0..s0 + nb { T = max(T, len(exps[s]) + 1) }
+        let NT = nb * T
+        let x = zeros("int64", [NT])
+        let pool = zeros("float32", [nb, NT])
+        for r in 0..nb {
+            let q = exps[s0 + r]
+            x[r * T] = d.eos
+            for j in 0..len(q) { x[r * T + 1 + j] = q[j] }
+            if len(q) == 0 {
+                pool[r][r * T] = 1.0
+            } else {
+                let inv = 1.0 / float(len(q))
+                for j in 0..len(q) { pool[r][r * T + 1 + j] = inv }
+            }
+        }
+        let pf = reshape(pool, [-1])
+        let hp = HM.fzeros(nb * (D + 1)) + 1.0
+        let zc = HM.fzeros(nb * Dt)
+        let X = HM.with_rows(N.X, nb, T)
+        gpu_batch_begin()
+        HM.hidden(X, N.Q, x, HM.no_over())
+        HM.mm(X, HM.mat(pf, 0, NT, 1), HM.mat(X.HF, 0, D, 1), HM.mat(hp, 0, D + 1, 1), hp, [nb, D, NT, 1, 1, 0, 0], 1.0)
+        HM.mm(X, HM.mat(hp, 0, D + 1, 1), HM.mat(N.AR, N.hoff, 1, D + 1), HM.mat(zc, 0, Dt, 1), zc,
+              [nb, Dt, D + 1, 1, 1, 0, 0], 1.0)
+        gpu_batch_end()
+        assign(zh[s0..s0 + nb], reshape(zc, [nb, Dt]))
+        assign(feat[s0..s0 + nb], reshape(hp, [nb, D + 1]))
+        if len(zi) > 0 {
+            let tz = zeros("float32", [nb, Dt])
+            for r in 0..nb { assign(tz[r], d.Z[zi[s0 + r]]) }
+            let e = cast(reshape(zc, [nb, Dt]), "float64") - cast(tz, "float64")
+            mse = mse + tsum(reshape(e * e, [-1])) / float(n * Dt)
+            if grad {
+                let dz = cast(reshape(e * (2.0 / float(n * Dt)), [-1]), "float32")
+                gpu_batch_begin()
+                HM.mm(X, HM.mat(dz, 0, 1, Dt), HM.mat(hp, 0, D + 1, 1), HM.mat(N.GR, N.hoff, D + 1, 1), N.GR,
+                      [Dt, D + 1, nb, 1, 1, 0, 0], 1.0)
+                if N.ar_reader == 1 {
+                    let dh = HM.fzeros(nb * D)
+                    HM.mm(X, HM.mat(dz, 0, Dt, 1), HM.mat(N.AR, N.hoff, D + 1, 1), HM.mat(dh, 0, D, 1), dh,
+                          [nb, D, Dt, 1, 1, 0, 0], 1.0)
+                    HM.mm(X, HM.mat(pf, 0, 1, NT), HM.mat(dh, 0, D, 1), HM.mat(X.DHB, 0, D, 1), X.DHB,
+                          [NT, D, nb, 1, 1, 0, 0], 1.0)
+                    HM.backward_h(X, N.Q, N.GR[0..N.nP], x, HM.no_over())
+                }
+                acc_into(N.GR, N.GRacc, first)
+                gpu_batch_end()
+            }
+        }
+        first = 0
+        s0 = s0 + nb
+    }
+    return ArOut { zh: zh, feat: feat, mse: mse }
+}
+
+# FVE parts of reconstructions zh (rows) of targets Z[zi], summed, and per row
+fn fve_rows(N: Nla, zh: tensor[float32, 2], zi: list[int]) -> list[list[float]] {
+    let tot = [0.0, 0.0]
+    let per = []
+    for i in 0..len(zi) {
+        let p = fve_parts(N.d.Z[zi[i]], zh[i], N.d.std2)
+        tot[0] = tot[0] + p[0]
+        tot[1] = tot[1] + p[1]
+        push(per, fve_of(p))
+    }
+    return [[fve_of(tot)], per]
+}
+
+# ---------------------------------------------------------------- the head's ridge initialization
+
+# Cholesky solve of (A + diag) X = B, A (n, n) symmetric positive definite, B (n, m), float64
+fn chol_solve(A0: tensor[float64, 2], B: tensor[float64, 2]) -> tensor[float64, 2] {
+    let n = len(A0)
+    let L = zeros("float64", [n, n])
+    for j in 0..n {
+        let s = A0[j][j]
+        if j > 0 { s = s - tsum(L[j][0..j] * L[j][0..j]) }
+        if s <= 0.0 { panic("nla: ridge matrix not positive definite") }
+        let ljj = sqrt(s)
+        L[j][j] = ljj
+        for i in j + 1..n {
+            let t = A0[i][j]
+            if j > 0 { t = t - tsum(L[i][0..j] * L[j][0..j]) }
+            L[i][j] = t / ljj
+        }
+    }
+    let m = shape(B)[1]
+    let Y = zeros("float64", [n, m])
+    for i in 0..n {
+        let r = contiguous(B[i])
+        for j in 0..i { r = r - Y[j] * L[i][j] }
+        assign(Y[i], r / L[i][i])
+    }
+    let Xs = zeros("float64", [n, m])
+    let i = n - 1
+    while i >= 0 {
+        let r = contiguous(Y[i])
+        for j in i + 1..n { r = r - Xs[j] * L[j][i] }
+        assign(Xs[i], r / L[i][i])
+        i = i - 1
+    }
+    return Xs
+}
+
+# the head = the ridge regression of Z[zi] on the pooled features of exps (penalty lam · mean diag of FᵀF on h, none
+# on the bias); returns the fit's FVE on those rows
+fn ridge_head(N: Nla, exps: list[list[int]], zi: list[int], lam: float) -> float {
+    let D1 = N.D1
+    let Dt = N.d.Dt
+    let r = ar_pass(N, exps, zi, false)
+    let F = cast(r.feat, "float64")
+    let tz = zeros("float64", [len(zi), Dt])
+    for i in 0..len(zi) { assign(tz[i], cast(N.d.Z[zi[i]], "float64")) }
+    let Ft = contiguous(transpose(F))
+    let G = Ft @ F
+    let md = 0.0
+    for i in 0..N.D { md = md + G[i][i] }
+    md = md / float(N.D)
+    for i in 0..N.D { G[i][i] = G[i][i] + lam * md + 0.000000001 }
+    let W = chol_solve(G, Ft @ tz)              # (D + 1, Dt)
+    assign(N.AR[N.hoff..len(N.AR)], reshape(cast(contiguous(transpose(W)), "float32"), [-1]))
+    let zh = cast(F @ W, "float32")
+    return fve_rows(N, zh, zi)[0][0]
+}
+
+# ---------------------------------------------------------------- the optimizers (finetune_chat.py's AdamW)
+
+type Hp = { lr: float, ar_lr: float, b1: float, b2: float, clip: float, wd: float }
+
+fn hp_of() -> Hp {
+    return Hp { lr: optf("lr", "0.0001"), ar_lr: optf("ar_lr", "0.001"), b1: optf("b1", "0.9"),
+                b2: optf("b2", "0.95"), clip: optf("clip", "1.0"), wd: optf("wd", "0.0") }
+}
+
+fn decay(N: Nla, n: int, reader: int, wd: float) -> tensor[float32, 1] {
+    let out = HM.fzeros(n) + wd
+    if reader > 0 { assign(out[0..N.nP], HM.decay_of(N.d.cfg, wd)) }
+    return out
+}
+
+# one AdamW update of the AV (from N.GAacc) at learning rate lr; returns the gradient norm
+fn step_av(N: Nla, h: Hp, WD: tensor[float32, 1], lr: float) -> float {
+    N.steps[0] = N.steps[0] + 1
+    gpu_batch_begin()
+    HM.adamw_bc(N.X, N.AV, N.GAacc, N.MA, N.VA, WD, [lr, h.b1, h.b2, 0.00000001, h.clip, float(N.steps[0])])
+    gpu_batch_end()
+    return sqrt(float(N.X.NRM[0]))
+}
+
+fn step_ar(N: Nla, h: Hp, WD: tensor[float32, 1], lr: float) -> float {
+    N.steps[1] = N.steps[1] + 1
+    gpu_batch_begin()
+    HM.adamw_bc(N.X, N.AR, N.GRacc, N.MR, N.VR, WD, [lr, h.b1, h.b2, 0.00000001, h.clip, float(N.steps[1])])
+    gpu_batch_end()
+    return sqrt(float(N.X.NRM[0]))
+}
+
+# ---------------------------------------------------------------- sampling: attn_model on views of the AV's reader
+
+# attn_model's Net on views of P (as examples/grpo.tern net_of)
+fn net_of(c: HM.Cfg, P: tensor[float32, 1]) -> A.Net {
+    let L = HM.layout(c)
+    let D = c.D
+    let F = c.F
+    fn m(off: int, rows: int) -> tensor[float32, 2] { return reshape(P[off..off + rows * D], [rows, D]) }
+    let layers = []
+    for l in 0..c.NL {
+        let qkv = HM.at(L, l, L.qkv)
+        let xy = HM.at(L, l, L.xy)
+        let an = HM.at(L, l, L.an)
+        let mn = HM.at(L, l, L.mn)
+        push(layers, A.layer_of(P[an..an + D], P[mn..mn + D],
+                                [m(qkv, D), m(qkv + D * D, D), m(qkv + 2 * D * D, D), m(HM.at(L, l, L.wo), D),
+                                 m(xy, F), m(xy + F * D, F), m(HM.at(L, l, L.c), F * F)]))
+    }
+    let kv = 0
+    if c.KVQ == 1 { kv = 2 }
+    return A.net_of([D, c.NL, c.H, 1, F, kv], m(0, c.V), P[L.norm..L.norm + D], layers)
+}
+
+fn q16(lg: tensor[float32, 1]) -> ints {
+    return to_ints(cast(cast(lg, "float64") * 65536.0, "int64"))
+}
+
+type Reply = { toks: list[int], stopped: logic }
+
+type Sampling = { net: A.Net, M: A.Slots, S: CG.Sampler, o: CG.Options }
+
+fn sampling(N: Nla, per: int, G: int, temp: str, max_new: int) -> Sampling {
+    let net = net_of(N.d.cfg, N.AV[0..N.nP])
+    let o = CG.options(["nla", "--temp", temp, "--top-k", "0", "--top-p", "1.0", "--stop", str(N.d.eos),
+                        "--max-new", str(max_new)])
+    return Sampling { net: net, M: A.slots(net, per * G, N.d.cfg.T), S: CG.sampler(o, net.V), o: o }
+}
+
+# G replies to the prompt for each activation (its soft tokens in the prefill), decoded together in slots
+# (grpo.tern rollouts): reply j = p G + g draws from seed seeds[j]; it stops at the stop token (not kept), at
+# max_new tokens or at the context's end
+fn rollouts(N: Nla, Sm: Sampling, zi: list[int], G: int, seeds: list[int], max_new: int) -> list[Reply] {
+    let d = N.d
+    let net = Sm.net
+    let M = Sm.M
+    let L = d.cfg.T
+    let R = len(zi) * G
+    let ph = []
+    for j in 0..d.k { push(ph, d.ph + j) }
+    let ptok = tensor(d.prompt, "int64")
+    gpu_batch_begin()
+    let S = soft(N, N.X, N.AV, zrows(d.Z, zi), len(zi))
+    gpu_batch_end()
+    let ctx = []
+    let toks = []
+    let lg = []
+    let U = []
+    let state = []
+    for p in 0..len(zi) {
+        A.reset(net)
+        let emb = reshape(S[p * N.kd..(p + 1) * N.kd], [d.k, N.D])
+        let lg0 = q16(A.forward_with(net, ptok, ph, emb)[len(d.prompt) - 1])
+        for g in 0..G {
+            let j = p * G + g
+            A.fork(net, M, j)
+            let c = []
+            for t in d.prompt { push(c, t) }
+            push(ctx, c)
+            push(toks, [])
+            push(lg, lg0)
+            rand_seed(seeds[j])
+            let u = []
+            for _ in 0..max_new { push(u, rand_float()) }
+            push(U, u)
+            push(state, 0)
+        }
+    }
+    let running = R
+    if max_new <= 0 {
+        for j in 0..R { state[j] = 2 }
+        running = 0
+    }
+    while running > 0 {
+        let ids = []
+        let next = []
+        for j in 0..R {
+            if state[j] == 0 {
+                let n = len(toks[j])
+                let tok = CG.sample_u(Sm.S, lg[j], ctx[j], U[j][n])
+                if has(Sm.o.stop, tok) {
+                    state[j] = 1
+                } else {
+                    push(toks[j], tok)
+                    push(ctx[j], tok)
+                    if len(ctx[j]) >= L | n + 1 >= max_new {
+                        state[j] = 2
+                    } else {
+                        push(ids, j)
+                        push(next, tok)
+                    }
+                }
+                if state[j] != 0 { running = running - 1 }
+            }
+        }
+        if len(ids) > 0 {
+            let lgs = A.step_slots(net, M, ids, next)
+            for i in 0..len(ids) { lg[ids[i]] = q16(lgs[i]) }
+        }
+    }
+    let out = []
+    for j in 0..R { push(out, Reply { toks: toks[j], stopped: state[j] == 1 }) }
+    return out
+}
+
+# ---------------------------------------------------------------- helpers of the loops
+
+fn with_prompt(d: Data, reply: list[int], stop: logic) -> list[int] {
+    let s = []
+    for t in d.prompt { push(s, t) }
+    for t in reply { push(s, t) }
+    if stop { push(s, d.eos) }
+    return s
+}
+
+fn warm(d: Data, i: int) -> list[int] {
+    let r = row(d.ex, i)
+    if len(r) > d.max_new { r = r[0..d.max_new] }
+    return r
+}
+
+fn mean_of(xs: list[float]) -> float {
+    let s = 0.0
+    for x in xs { s = s + x }
+    return s / float(max(len(xs), 1))
+}
+
+fn ints_str(xs: list[int]) -> str {
+    let out = []
+    for x in xs { push(out, str(x)) }
+    return join(out, " ")
+}
+
+fn secs(t: int) -> float { return float(t) / 1000000000.0 }
+
+fn modn(a: int, n: int) -> int {   # a mod n in 0..n (tern's % is balanced)
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+
+fn need_out(out: str) {
+    if -file_exists(out) { panic("nla: the output directory " + out + " does not exist (mkdir -p it; prep makes DIR/out)") }
+}
+
+# the next n indices of a cyclic order (pos[0]: where it is)
+fn take_next(order: list[int], pos: list[int], n: int) -> list[int] {
+    let out = []
+    for _ in 0..n {
+        push(out, order[modn(pos[0], len(order))])
+        pos[0] = pos[0] + 1
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- sft
+
+fn sft(dir: str, out: str) {
+    need_out(out)
+    let d = load_data(dir)
+    let seed = opti("seed", "0")
+    let N = new_nla(dir, d, opti("ar_reader", "0"), seed)
+    let h = hp_of()
+    let iters = opti("iters", "200")
+    let minutes = optf("minutes", "0")
+    let bs = opti("batch", "8")
+    let warmup = opti("warmup", "10")
+    let every = opti("every", "0")
+    let train_av = opti("av", "1") == 1
+    let train_ar = opti("ar", "1") == 1
+    let WDA = decay(N, len(N.AV), 1, h.wd)
+    let WDR = decay(N, len(N.AR), N.ar_reader, h.wd)
+    let tr = split_of(d, 0)
+    if len(tr) == 0 { panic("nla: no training targets in " + dir) }
+    let order = []
+    for i in tr { push(order, i) }
+    rand_seed(seed)
+    shuffle(order)
+    let log = prefix(out, "sft") + "log.txt"
+    write_file(log, "")
+    print(format("nla sft: reader {} params, adapter {} x {}, head {} x {}, k {}, {} train targets, layer {}, s {}",
+                 N.nP, N.kd, N.Dt1, d.Dt, N.D1, d.k, len(tr), d.layer, N.s))
+    # the head by ridge on (up to ridge_n) warm-start explanations
+    let rn = min(len(order), opti("ridge_n", "2048"))
+    let rx = []
+    let rz = []
+    for i in 0..rn {
+        push(rx, warm(d, order[i]))
+        push(rz, order[i])
+    }
+    let t0 = clock_ns()
+    let f0 = ridge_head(N, rx, rz, optf("ridge", "0.01"))
+    let line0 = format("ridge head: fve {} on {} warm-start explanations ({}s)", f0, rn, secs(clock_ns() - t0))
+    print(line0)
+    append_file(log, line0 + "\n")
+    let pos = [0]
+    let t_start = clock_ns()
+    let it = 0
+    while it < iters {
+        if minutes > 0.0 & secs(clock_ns() - t_start) / 60.0 >= minutes { break }
+        let t1 = clock_ns()
+        let idx = take_next(order, pos, bs)
+        let lr = h.lr * min(1.0, float(it + 1) / float(max(warmup, 1)))
+        let ce = 0.0
+        let gn = 0.0
+        if train_av {
+            let b = seqs()
+            for i in idx {
+                push(b.toks, with_prompt(d, warm(d, i), true))
+                push(b.plen, len(d.prompt))
+                push(b.zi, i)
+                push(b.w, 1.0)
+            }
+            let R = reply_tokens(b)
+            let per = av_pass(N, N.AV, b, 1.0 / float(max(R, 1)), true)
+            for v in per { ce = ce + v }
+            ce = ce / float(max(R, 1))
+            gn = step_av(N, h, WDA, lr)
+        }
+        let mse = 0.0
+        let fv = 0.0
+        if train_ar {
+            let ex = []
+            for i in idx { push(ex, warm(d, i)) }
+            let r = ar_pass(N, ex, idx, true)
+            mse = r.mse
+            fv = fve_rows(N, r.zh, idx)[0][0]
+            step_ar(N, h, WDR, h.ar_lr * min(1.0, float(it + 1) / float(max(warmup, 1))))
+        }
+        let line = format("it {} av_ce {} ar_mse {} ar_fve {} gnorm {} lr {} s {}", it, ce, mse, fv, gn, lr,
+                          secs(clock_ns() - t1))
+        print(line)
+        append_file(log, line + "\n")
+        if every > 0 {
+            if (it + 1) % every == 0 { save_nla(N, out, "sft", format(", \"iters\": {}", it + 1)) }
+        }
+        it = it + 1
+    }
+    save_nla(N, out, "sft", format(", \"iters\": {}", it))
+    print(format("done: {} iterations, {}s", it, secs(clock_ns() - t_start)))
+}
+
+# ---------------------------------------------------------------- rl
+
+fn rl(dir: str, out: str) {
+    need_out(out)
+    let d = load_data(dir)
+    let N = load_nla(dir, d, out, opt("from", "sft"))
+    let h = Hp { lr: optf("lr", "0.00002"), ar_lr: optf("ar_lr", "0.0001"), ..hp_of() }
+    let iters = opti("iters", "1000000")
+    let minutes = optf("minutes", "0")
+    let bs = opti("batch", "8")
+    let G = opti("group", "6")
+    let max_new = min(opti("max_new", str(d.max_new)), d.max_new)
+    let temp = opt("temp", "1.0")
+    let beta = optf("beta", "0.02")
+    let len_pen = optf("len_pen", "0.05")
+    let freeze_ar = opti("freeze_ar", "0")
+    let ar_every = opti("ar_every", "2")
+    let every = opti("every", "0")
+    let seed = opti("seed", "0")
+    let warmup = opti("warmup", "5")
+    let WDA = decay(N, len(N.AV), 1, h.wd)
+    let WDR = decay(N, len(N.AR), N.ar_reader, h.wd)
+    let ref = HM.fzeros(0)
+    if beta != 0.0 { ref = contiguous(N.AV) }          # the frozen SFT AV (reader and adapter) for the KL term
+    let tr = split_of(d, 0)
+    let order = []
+    for i in tr { push(order, i) }
+    rand_seed(seed + 1)
+    shuffle(order)
+    let pos = [0]
+    let Sm = sampling(N, bs, G, temp, max_new)
+    let p = prefix(out, "rl")
+    write_file(p + "log.txt", "")
+    write_file(p + "samples.txt", "")
+    print(format("nla rl: {} activations x {} samples, lr {}, ar_lr {}, beta {}, len_pen {}, freeze_ar {}, ar_every {}",
+                 bs, G, h.lr, h.ar_lr, beta, len_pen, freeze_ar, ar_every))
+    let t_start = clock_ns()
+    let it = 0
+    while it < iters {
+        if minutes > 0.0 & secs(clock_ns() - t_start) / 60.0 >= minutes { break }
+        let t0 = clock_ns()
+        let idx = take_next(order, pos, bs)
+        let seeds = []
+        let zi = []
+        for q in 0..bs {
+            for g in 0..G {
+                push(seeds, seed + (it * bs + q) * G + g)
+                push(zi, idx[q])
+            }
+        }
+        let reps = rollouts(N, Sm, idx, G, seeds, max_new)
+        let t1 = clock_ns()
+        let exps = []
+        let lens = []
+        let b = seqs()
+        for j in 0..len(reps) {
+            push(exps, reps[j].toks)
+            let n = len(reps[j].toks)
+            if reps[j].stopped { n = n + 1 }
+            push(lens, n)
+            push(b.toks, with_prompt(d, reps[j].toks, reps[j].stopped))
+            push(b.plen, len(d.prompt))
+            push(b.zi, zi[j])
+            push(b.w, 0.0)
+        }
+        let rec = ar_pass(N, exps, zi, false)
+        let fr = fve_rows(N, rec.zh, zi)
+        let kl = []
+        for _ in 0..len(reps) { push(kl, 0.0) }
+        if beta != 0.0 {
+            let ce = av_pass(N, N.AV, b, 1.0, false)
+            kl = kl_of(ce, av_pass(N, ref, b, 1.0, false))
+        }
+        let rw = rewards_of(fr[1], lens, kl, max_new, len_pen, beta)
+        let adv = advantages(rw, G)
+        # the policy gradient over the groups with a signal
+        let pb = seqs()
+        let groups = 0
+        for q in 0..bs {
+            let any = false
+            for g in 0..G {
+                if adv[q * G + g] != 0.0 { any = true }
+            }
+            if any {
+                groups = groups + 1
+                for g in 0..G {
+                    let j = q * G + g
+                    push(pb.toks, b.toks[j])
+                    push(pb.plen, b.plen[j])
+                    push(pb.zi, b.zi[j])
+                    push(pb.w, adv[j])
+                }
+            }
+        }
+        let nll = 0.0
+        let gn = 0.0
+        let lr = 0.0
+        if len(pb.toks) > 0 {
+            let R = reply_tokens(pb)
+            let per = av_pass(N, N.AV, pb, 1.0 / float(max(R, 1)), true)
+            for v in per { nll = nll + v }
+            nll = nll / float(max(R, 1))
+            lr = h.lr * min(1.0, float(N.steps[0] + 1) / float(max(warmup, 1)))
+            gn = step_av(N, h, WDA, lr)
+        }
+        let mse = rec.mse
+        if freeze_ar == 0 & (it + 1) % ar_every == 0 {
+            let r2 = ar_pass(N, exps, zi, true)
+            mse = r2.mse
+            step_ar(N, h, WDR, h.ar_lr)
+        }
+        let lines = []
+        for j in 0..len(reps) {
+            push(lines, format("{} {} {} {} {} {} {}\n", it, zi[j], modn(j, G), fr[1][j], rw[j], kl[j],
+                               ints_str(reps[j].toks)))
+        }
+        append_file(p + "samples.txt", join(lines, ""))
+        let line = format("it {} fve {} fve_mean {} reward {} kl {} len {} groups {} nll {} ar_mse {} gnorm {} lr {} " +
+                          "sample_s {} train_s {}", it, fr[0][0], mean_of(fr[1]), mean_of(rw), mean_of(kl),
+                          float(sum(lens)) / float(len(lens)), groups, nll, mse, gn, lr, secs(t1 - t0),
+                          secs(clock_ns() - t1))
+        print(line)
+        append_file(p + "log.txt", line + "\n")
+        if every > 0 {
+            if (it + 1) % every == 0 { save_nla(N, out, "rl", format(", \"iters\": {}", it + 1)) }
+        }
+        it = it + 1
+    }
+    save_nla(N, out, "rl", format(", \"iters\": {}, \"freeze_ar\": {}, \"beta\": {}", it, freeze_ar, beta))
+    print(format("done: {} iterations, {}s", it, secs(clock_ns() - t_start)))
+}
+
+# ---------------------------------------------------------------- eval, explain
+
+fn stage_of(out: str) -> str {
+    let s = opt("from", "")
+    if s != "" { return s }
+    if file_exists(out + "/rl_params.npy") { return "rl" }
+    return "sft"
+}
+
+fn text_of(vocab: Ragged, toks: list[int]) -> str {
+    let b = []
+    for t in toks {
+        for k in vocab.off[t]..vocab.off[t + 1] { push(b, vocab.flat[k]) }
+    }
+    let s = ""
+    for c in b {
+        if c == 10 {
+            s = s + "\\n"
+        } else {
+            if c >= 32 & c < 127 { s = s + chr(c) } else { s = s + "?" }
+        }
+    }
+    return s
+}
+
+# FVE (over all rows) of the AR's reconstructions of exps against Z[zi]
+fn round_fve(N: Nla, exps: list[list[int]], zi: list[int]) -> float {
+    return fve_rows(N, ar_pass(N, exps, zi, false).zh, zi)[0][0]
+}
+
+fn evaluate(dir: str, out: str) {
+    let d = load_data(dir)
+    let st = stage_of(out)
+    let N = load_nla(dir, d, out, st)
+    let held = split_of(d, 1)
+    let lim = opti("n", "0")
+    if lim > 0 & lim < len(held) { held = held[0..lim] }
+    if len(held) == 0 { panic("nla: no held-out targets") }
+    let ns = opti("samples", "2")
+    let seed = opti("seed", "0")
+    let bs = opti("batch", "8")
+    let res = []
+    # greedy and sampled round trips, bs activations at a time
+    let Sg = sampling(N, bs, 1, "0.0", d.max_new)
+    let Ss = sampling(N, bs, max(ns, 1), "1.0", d.max_new)
+    let gx = []
+    let gz = []
+    let sx = []
+    let sz = []
+    let i0 = 0
+    while i0 < len(held) {
+        let idx = held[i0..min(i0 + bs, len(held))]
+        let seeds = []
+        for q in 0..len(idx) { push(seeds, seed + i0 + q) }
+        for r in rollouts(N, Sg, idx, 1, seeds, d.max_new) { push(gx, r.toks) }
+        for q in idx { push(gz, q) }
+        if ns > 0 {
+            let ss = []
+            for q in 0..len(idx) {
+                for g in 0..ns { push(ss, seed + (i0 + q) * ns + g) }
+            }
+            let reps = rollouts(N, Ss, idx, ns, ss, d.max_new)
+            for j in 0..len(reps) {
+                push(sx, reps[j].toks)
+                push(sz, idx[(j - modn(j, ns)) / ns])
+            }
+        }
+        i0 = i0 + bs
+    }
+    push(res, format("\"fve_av_ar_greedy\": {}", round_fve(N, gx, gz)))
+    if ns > 0 { push(res, format("\"fve_av_ar_sampled\": {}", round_fve(N, sx, sz))) }
+    let zero = zeros("float32", [len(held), d.Dt])
+    push(res, format("\"fve_mean\": {}", fve_rows(N, zero, held)[0][0]))
+    let wx = []
+    let tx = []
+    for i in held {
+        push(wx, warm(d, i))
+        let t = row(d.tm, i)
+        if len(t) > d.max_new { t = t[0..d.max_new] }
+        push(tx, t)
+    }
+    push(res, format("\"fve_warm_ar\": {}", round_fve(N, wx, held)))
+    push(res, format("\"fve_template_ar\": {}", round_fve(N, tx, held)))
+    let gl = 0
+    for t in gx { gl = gl + len(t) }
+    push(res, format("\"greedy_len\": {}", float(gl) / float(len(gx))))
+    let line = format("{{\"stage\": \"{}\", \"n\": {}, {}}}", st, len(held), join(res, ", "))
+    print(line)
+    write_file(prefix(out, st) + "eval.txt", line + "\n")
+}
+
+fn explain(dir: str, out: str) {
+    let d = load_data(dir)
+    let N = load_nla(dir, d, out, stage_of(out))
+    let vocab = ragged(dir, "vocab")
+    let n = opti("n", "4")
+    let seed = opti("seed", "0")
+    let idx = []
+    for a in argv[3..len(argv)] {
+        if -contains(a, "=") { push(idx, parse_int(a)) }
+    }
+    let Sg = sampling(N, 1, 1, "0.0", d.max_new)
+    let Ss = sampling(N, 1, max(n, 1), opt("temp", "1.0"), d.max_new)
+    for i in idx {
+        print(format("activation {} (split {}): warm start: {}", i, d.split[i], text_of(vocab, warm(d, i))))
+        let g = rollouts(N, Sg, [i], 1, [seed], d.max_new)
+        let xs = [g[0].toks]
+        let zs = [i]
+        if n > 0 {
+            let ss = []
+            for j in 0..n { push(ss, seed + 1 + j) }
+            for r in rollouts(N, Ss, [i], n, ss, d.max_new) {
+                push(xs, r.toks)
+                push(zs, i)
+            }
+        }
+        let f = fve_rows(N, ar_pass(N, xs, zs, false).zh, zs)[1]
+        for j in 0..len(xs) {
+            let tag = "greedy"
+            if j > 0 { tag = format("sample {}", j) }
+            print(format("  {} fve {}: {}", tag, f[j], text_of(vocab, xs[j])))
+        }
+    }
+}
+
+# ---------------------------------------------------------------- the Python loader's entry points
+
+fn verbalize(dir: str, out: str, q: str) {
+    let d0 = load_data(dir)
+    let d = Data { Z: load_tensor(q + "/z.npy", "float32", 2), ..d0 }
+    let N = load_nla(dir, d, out, opt("stage", "rl"))
+    let n = opti("n", "1")
+    let seed = opti("seed", "0")
+    let bs = opti("batch", "8")
+    let Sm = sampling(N, bs, n, opt("temp", "1.0"), d.max_new)
+    let rs = []
+    let i0 = 0
+    while i0 < len(d.Z) {
+        let idx = []
+        for i in i0..min(i0 + bs, len(d.Z)) { push(idx, i) }
+        let seeds = []
+        for q2 in 0..len(idx) {
+            for g in 0..n { push(seeds, seed + (i0 + q2) * n + g) }
+        }
+        for r in rollouts(N, Sm, idx, n, seeds, d.max_new) { push(rs, r.toks) }
+        i0 = i0 + bs
+    }
+    save_ragged(q, "v_tok", rs)
+}
+
+fn reconstruct(dir: str, out: str, q: str) {
+    let d = load_data(dir)
+    let N = load_nla(dir, d, out, opt("stage", "rl"))
+    let rt = ragged(q, "r_tok")
+    let exps = []
+    for i in 0..rows(rt) { push(exps, row(rt, i)) }
+    save_tensor(q + "/zhat.npy", ar_pass(N, exps, [], false).zh)
+}
+
+# ---------------------------------------------------------------- tests (tests/test_nla_tern.py)
+
+# (a) an override equal to the token embeddings changes nothing: hybrid_model forward_ov vs forward_w (the losses,
+# the logits' gradient, the hidden states) and attn_model forward_with vs forward (the logits), bit for bit
+fn check(dir: str) {
+    let d = load_data(dir)
+    let c = d.cfg
+    let P = load_tensor(dir + "/params.npy", "float32", 1)
+    let X0 = HM.ctx(c)
+    let nb = min(c.B, 2)
+    let T = len(d.prompt) + 2
+    let X = HM.with_rows(X0, nb, T)
+    let x = zeros("int64", [nb * T])
+    let y = zeros("int64", [nb * T])
+    let w = HM.fzeros(nb * T) + 1.0
+    let rws = zeros("int64", [nb * d.k])
+    for r in 0..nb {
+        for j in 0..T {
+            x[r * T + j] = modn(r * 7 + j * 3 + 1, c.V)
+            y[r * T + j] = modn(r * 5 + j * 11 + 2, c.V)
+        }
+        for j in 0..d.k { rws[r * d.k + j] = r * T + d.ph + j }
+    }
+    let emb = HM.fzeros(nb * d.k * c.D)
+    for i in 0..nb * d.k {
+        let t = x[rws[i]]
+        assign(emb[i * c.D..(i + 1) * c.D], P[t * c.D..(t + 1) * c.D])
+    }
+    gpu_batch_begin()
+    HM.forward_w(X, P, x, y, w, 0.5)
+    gpu_batch_end()
+    let L1 = contiguous(X.LOSS)
+    let G1 = contiguous(X.LOG)
+    let H1 = contiguous(X.HF)
+    gpu_batch_begin()
+    HM.forward_ov(X, P, x, y, w, 0.5, HM.over(rws, emb))
+    gpu_batch_end()
+    let same_h = L1 == X.LOSS & G1 == X.LOG & H1 == X.HF
+    let net = net_of(c, P)
+    A.reset(net)
+    let ptok = tensor(d.prompt, "int64")
+    let l1 = A.forward(net, ptok)
+    let ph = []
+    for j in 0..d.k { push(ph, d.ph + j) }
+    let e2 = zeros("float32", [d.k, c.D])
+    for j in 0..d.k { assign(e2[j], net.E[d.prompt[d.ph + j]]) }
+    A.reset(net)
+    let l2 = A.forward_with(net, ptok, ph, e2)
+    # a different override changes the logits from the placeholder on, not before it
+    let e3 = e2 + 0.5
+    A.reset(net)
+    let l3 = A.forward_with(net, ptok, ph, e3)
+    let before = l1[0..d.ph] == l3[0..d.ph]
+    let after = l1[d.ph] == l3[d.ph]
+    print("check hybrid", same_h, "attn", l1 == l2, "before", before, "after", after)
+    save_tensor(dir + "/check_logits.npy", l1)
+}
+
+# (b), (c): the AV's loss and gradient on the warm-start explanations of the first n training targets, and the AR's
+# MSE and gradient on them, with a fresh NLA (seed): OUT/adapter0.npy, head0.npy, g_av.npy, g_ar.npy, ar_zhat.npy
+fn grad(dir: str, out: str) {
+    let d = load_data(dir)
+    let N = new_nla(dir, d, opti("ar_reader", "0"), opti("seed", "0"))
+    let idx = split_of(d, 0)
+    idx = idx[0..min(len(idx), opti("n", "3"))]
+    let b = seqs()
+    let ex = []
+    for i in idx {
+        push(b.toks, with_prompt(d, warm(d, i), true))
+        push(b.plen, len(d.prompt))
+        push(b.zi, i)
+        push(b.w, 1.0)
+        push(ex, warm(d, i))
+    }
+    let R = reply_tokens(b)
+    let per = av_pass(N, N.AV, b, 1.0 / float(R), true)
+    let tot = 0.0
+    for v in per { tot = tot + v }
+    let r = ar_pass(N, ex, idx, true)
+    save_tensor(out + "/adapter0.npy", reshape(contiguous(N.AV[N.nP..len(N.AV)]), [N.kd, N.Dt1]))
+    save_tensor(out + "/head0.npy", reshape(contiguous(N.AR[N.hoff..len(N.AR)]), [d.Dt, N.D1]))
+    save_tensor(out + "/g_av.npy", N.GAacc)
+    save_tensor(out + "/g_ar.npy", N.GRacc)
+    save_tensor(out + "/ar_zhat.npy", r.zh)
+    print("grad av_loss", tot / float(R), "tokens", R, "ar_mse", r.mse, "s", N.s)
+}
+
+# (d) the FVE of Q/zhat.npy rows against the targets Q/idx.npy
+fn fve_mode(dir: str, q: str) {
+    let d = load_data(dir)
+    let zh = load_tensor(q + "/zhat.npy", "float32", 2)
+    let ix = load_tensor(q + "/idx.npy", "int64", 1)
+    let zi = []
+    for i in 0..len(ix) { push(zi, ix[i]) }
+    let tot = [0.0, 0.0]
+    let per = []
+    for i in 0..len(zi) {
+        let p = fve_parts(d.Z[zi[i]], zh[i], d.std2)
+        tot[0] = tot[0] + p[0]
+        tot[1] = tot[1] + p[1]
+        push(per, str(fve_of(p)))
+    }
+    print("fve", fve_of(tot))
+    print("rows", join(per, " "))
+}
+
+# (e) rewards, KL and advantages of Q/fve.npy, Q/len.npy, Q/ce.npy, Q/ce_ref.npy (one per sample, groups of G)
+fn rlmath(q: str) {
+    let fv = to_floats(load_tensor(q + "/fve.npy", "float64", 1))
+    let ln = load_tensor(q + "/len.npy", "int64", 1)
+    let ce = to_floats(load_tensor(q + "/ce.npy", "float64", 1))
+    let cr = to_floats(load_tensor(q + "/ce_ref.npy", "float64", 1))
+    let f = []
+    let lens = []
+    let a = []
+    let b = []
+    for i in 0..len(fv) {
+        push(f, fv[i])
+        push(lens, ln[i])
+        push(a, ce[i])
+        push(b, cr[i])
+    }
+    let kl = kl_of(a, b)
+    let rw = rewards_of(f, lens, kl, opti("max_new", "16"), optf("len_pen", "0.05"), optf("beta", "0.02"))
+    let adv = advantages(rw, opti("group", "4"))
+    let o1 = []
+    let o2 = []
+    let o3 = []
+    for i in 0..len(rw) {
+        push(o1, str(kl[i]))
+        push(o2, str(rw[i]))
+        push(o3, str(adv[i]))
+    }
+    print("kl", join(o1, " "))
+    print("rewards", join(o2, " "))
+    print("adv", join(o3, " "))
+}
+
+let mode = arg(0, "")
+if mode == "sft" { sft(arg(1, ""), arg(2, "")) }
+if mode == "rl" { rl(arg(1, ""), arg(2, "")) }
+if mode == "eval" { evaluate(arg(1, ""), arg(2, "")) }
+if mode == "explain" { explain(arg(1, ""), arg(2, "")) }
+if mode == "verbalize" { verbalize(arg(1, ""), arg(2, ""), arg(3, "")) }
+if mode == "reconstruct" { reconstruct(arg(1, ""), arg(2, ""), arg(3, "")) }
+if mode == "check" { check(arg(1, "")) }
+if mode == "grad" { grad(arg(1, ""), arg(2, "")) }
+if mode == "fve" { fve_mode(arg(1, ""), arg(2, "")) }
+if mode == "rlmath" { rlmath(arg(1, "")) }
+if mode == "" { print("usage: nla sft|rl|eval|explain DIR OUT [key=value ...] (examples/nla.tern header)") }
