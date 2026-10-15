@@ -68,6 +68,7 @@ The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.
 Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compiled net into a STARK
 proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`
 writes the net and its trace; the prover and verifier are in `wire_stark/`).
+A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
 
 ## Limits and next steps
 
