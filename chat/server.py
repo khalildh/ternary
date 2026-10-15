@@ -32,6 +32,9 @@
     GET  /api/tuned?model=NAME   the model's tuned lens (chat/tuned_lens.py): {available, layers: [{layer, logit_kl,
                                  tuned_kl}]}; when it has one, /api/inspect's layers also carry tuned_top, tuned_p,
                                  tuned_next_p and /api/inspect/pos `tuned`
+    GET  /api/inspect/tokens?trace=ID         the trace's token ids and pieces (for chat/mcp_server.py)
+    POST /api/claude             {question, context, session?} -> Claude Code's answer as server-sent events (only with
+                                 --claude; chat/claude.py)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -55,6 +58,7 @@ from urllib.parse import unquote
 
 import numpy as np
 
+from . import claude as claude_mod
 from . import evals, inspector, numerics, tuned_lens
 from .engine import TextStream
 from .prompts import BOS, build_prompt
@@ -191,9 +195,11 @@ class Chat:
         b = self.get(name)
         path = b.info.get("path")
         return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": model_defaults(path), "id": name,
-                "models": list(self.openers), "evals": evals.latest(path, self.bench_files) if path else []}
+                "models": list(self.openers), "evals": evals.latest(path, self.bench_files) if path else [],
+                "claude": self.claude is not None}
 
     TRACES = 4
+    claude = None          # a chat.claude.Claude when the server runs with --claude (POST /api/claude)
 
     def inspect(self, req):
         """The activations of a context (chat/inspector.py): `ids`, or `text` (after BOS), or a conversation
@@ -547,6 +553,12 @@ def make_handler(chat: Chat):
                     self._json(tuned_lens.table(chat.get(unquote(q.get("model", "")) or None)))
                 except Exception as e:                       # noqa: BLE001
                     self._json({"error": str(e)}, 400)
+            elif path == "/api/inspect/tokens":                # ---- claude: the trace's tokens (chat/mcp_server.py)
+                try:
+                    tr = chat.trace(unquote(q.get("trace", "")))
+                    self._json({"tokens": tr.ids, "pieces": chat.tok.pieces(tr.ids)})
+                except KeyError as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -587,6 +599,8 @@ def make_handler(chat: Chat):
                     self._json({"ids": ids, "pieces": chat.tok.pieces(ids)})
                 elif path == "/v1/chat/completions":
                     self._openai(body)
+                elif path == "/api/claude":                    # ---- claude: Ask Claude (chat/claude.py)
+                    self._claude(body)
                 else:
                     self._json({"error": "not found"}, 404)
             except (BrokenPipeError, ConnectionResetError):
@@ -618,6 +632,29 @@ def make_handler(chat: Chat):
             if path == "/api/inspect/attn":
                 return tr.attention(int(q.get("layer", 0)))
             return tuned_lens.annotate_position(tr.position(int(q.get("pos", 0)), chat.tok.pieces), tr, chat.tok.pieces)
+
+        def _claude(self, body):
+            """Claude Code's answer to a question about the inspector's selection, relayed as server-sent events."""
+            if chat.claude is None:
+                return self._json({"error": "Ask Claude is off: start the server with --claude"}, 403)
+            try:
+                run = chat.claude.start(body)
+            except claude_mod.Busy as e:
+                return self._json({"error": str(e)}, 409)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            try:
+                self._sse_start()
+                for ev in run.events(lambda: claude_mod.client_gone(self.connection)):
+                    if ev is None:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                    else:
+                        self._sse(ev)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                run.close()
 
         def _openai(self, body):
             req = openai_request(body, chat)
