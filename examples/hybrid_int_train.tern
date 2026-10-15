@@ -296,8 +296,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # parent would with tokens = its step's tokens + decay_tokens and that decay, bit for bit, and leaves the parent alone.
 #
 # Weight decay (lr / 10, decoupled) applies to the matrices only; gain_wd=1 decays the RMSNorm gains too (the rule
-# before the gains were exempted: a gain's gradient is too weak to hold it against the decay, so the gains shrank in
-# lockstep and layer 0's attention gain collapsed to ~0; docs/integer_hybrid.md). A wsd run keeps it in sched.npy
+# before the gains were exempted: the scale-free mlp gains have no gradient to hold them against the decay, so they
+# shrank in lockstep, 1.0 -> 0.40 over 150M tokens; docs/integer_hybrid.md). A wsd run keeps it in sched.npy
 # (entry 8; an older 8-entry sched.npy resumes without, with a note); a cos run needs gain_wd=1 on every resume.
 # set_gain=NAME:VALUE[,...] (e.g. set_gain=0.ga:0.25) sets a gain vector to VALUE with a fresh optimizer state at the
 # start of this session (give it once: a later resume without it continues from the saved state).

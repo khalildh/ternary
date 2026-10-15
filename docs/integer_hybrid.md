@@ -63,26 +63,29 @@ decay (bit for bit, `tests/test_hybrid_int.py`); pass the parent's `data=` (and 
 changes a decay already under way prints a note. The default `sched=cos` is unchanged (and its runs have no
 `sched.npy`).
 
-### No weight decay on the gains; reviving a collapsed gain
+### No weight decay on the gains; resetting a gain
 
 The decoupled weight decay (lr/10) applies to the matrices only. Until 2026-10 it applied to the RMSNorm gains (`ga`,
-`gm`, `gf`) too, as MLX's AdamW does; but a gain's gradient is too weak to hold it against the decay, so over a long
-run every layer's `gm` decayed in lockstep (1.0 → 0.40 at 150M tokens in `runs/mix-d768-l12`, the pure decay curve)
-and layer 0's attention gain `0.ga` collapsed to ~0.02 (layers 1–11: 0.26–0.71): its attention output RMS 0.012 vs ~1
-elsewhere, uniform heads, ablating it cost +0.001 nats — a dead sublayer. `gain_wd=1` restores the old rule (to
-reproduce an old run bit for bit; `Trainer(gain_wd=1)` in the spec). A wsd run records it in `sched.npy` (entry 8); a
-`sched.npy` from before (8 entries) resumes with the new default and a note; a cos run needs `gain_wd=1` on every
-resume.
+`gm`, `gf`) too, as MLX's AdamW does. The `gm` gains are scale-free for the loss (the FFN's codes are normalized), so
+their gradient averages out and the decay alone drove every layer's `gm` down in lockstep: 1.0 → 0.40 at 150M tokens
+in `runs/mix-d768-l12`, exactly exp(−Σ lr/10). `gain_wd=1` restores the old rule (to reproduce an old run bit for bit;
+`Trainer(gain_wd=1)` in the spec). A wsd run records it in `sched.npy` (entry 8); a `sched.npy` from before (8
+entries) resumes with the new default and a note; a cos run needs `gain_wd=1` on every resume.
 
 `set_gain=NAME:VALUE[,NAME:VALUE...]` sets every entry of a gain vector (`L.ga`, `L.gm`, `gf`) to VALUE (Q16:
 round(VALUE·2^16)) with a fresh optimizer state (momentum 0, normalizer and step count 0) at the start of this session
-(give it once; a later resume without it continues from the saved state). `Trainer.set_gain` in the spec. E.g.
-continuing the stable phase of `runs/mix-d768-l12` in a copy, with layer 0's attention gain at layer 1's mean:
+(give it once; a later resume without it continues from the saved state; `Trainer.set_gain` in the spec).
+
+Layer 0's attention gain `0.ga` in that run (0.02; layers 1–11: 0.26–0.71) is not a decay artifact: it fell ~0.65×
+per 15M tokens, far faster than the decay, and at 0.02 the decay is negligible. 1M-token arms from step 36622
+(val on 262144 tokens): old rule 3.3993, no gain decay 3.3990, no gain decay + `set_gain=0.ga:0.25` 3.4586 (train loss
+7.0 for the first ~400k tokens, then recovering; `0.ga` drifting back to 0.236), `set_gain=0.ga:0.05` 3.4013 (`0.ga`
+back to 0.043). The gradient keeps layer 0's attention small, so continuing a run needs no reset:
 
 ```sh
 mkdir runs/mix-d768-l12-v2
 cp -R runs/mix-d768-l12/{cfg.npy,sched.npy,resume.npy,tokenizer.json,resume_36622} runs/mix-d768-l12-v2/
-$B train runs/mix-d768-l12-v2 data=data/mix tokens=450000000 set_gain=0.ga:0.25
+$B train runs/mix-d768-l12-v2 data=data/mix tokens=450000000      # (+ set_gain=0.ga:0.25 to force it; costs loss)
 ```
 
 ### Fine-tuning with a loss mask (SFT)
