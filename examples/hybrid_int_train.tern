@@ -309,6 +309,8 @@ fn train(run) {
     let resume = opt("resume", "1") == "1"
     let branch = opt("branch", "")
     mkdir(run, 493)
+    # the corpus's tokenizer, for the chat harness and the decoders (chat/engine.py run_tokenizer)
+    if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
     let have = resume & file_exists(run + "/resume.npy")
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
     if have {

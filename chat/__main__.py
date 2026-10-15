@@ -48,6 +48,8 @@ def main(argv=None):
     chat = Chat(open_backend(a.backend, path0), Tokenizer(a.tokenizer), name=first,
                 models={n: (lambda m=m: open_backend(a.backend, m)) for n, m in rest}, bench_files=[a.bench])
     info = chat.info()
+    if info["vocab"] != chat.tok.vocab:
+        print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")
     httpd = serve(chat, a.host, a.port)
     print(f"{info['model']} ({info['params']:,} params, context {info['max_len']}) on {info['backend']}"
           + (f"; {len(rest)} more to choose from" if rest else ""))

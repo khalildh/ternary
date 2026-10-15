@@ -6,6 +6,9 @@ dialogue with phase0/finetune_chat.py answers. Two modes:
 - chat: an optional system text, then turns as "User: ..." / "Assistant: ..." lines, ending with "Assistant:" (render;
   phase0/finetune_chat.py trains on the same format). The reply stops at <|endoftext|> or when the model starts the
   next "User:" turn.
+- chat with a tokenizer that has the chat template's special tokens (the mixed corpus, phase0/mix_data.py; SFT data
+  phase0/sft_data.py): <|system|>...<|end|><|user|>...<|end|><|assistant|>...<|end|>, ending with <|assistant|>
+  (render_template). The reply stops at <|end|> (or any other marker).
 - complete: the last user message is text to continue, as is.
 
 Every prompt starts with token 0 (<|endoftext|>, the separator between training stories), so the model starts fresh.
@@ -16,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BOS = 0
 CHAT_STOPS = ("\nUser:", "\nAssistant:")
+TEMPLATE_STOPS = ("<|end|>", "<|user|>", "<|assistant|>", "<|system|>", "<|endoftext|>")
 
 
 class Tokenizer:
@@ -26,6 +30,7 @@ class Tokenizer:
         self.tok = T.from_file(str(path))
         self.vocab = self.tok.get_vocab_size()
         self.path = str(path)
+        self.template = self.tok.token_to_id("<|user|>") is not None    # the chat template's special tokens
 
     def encode(self, text):
         return self.tok.encode(text).ids
@@ -73,6 +78,33 @@ def render(tok, messages, system="", generation_prompt=True):
     return ids, mask
 
 
+def render_template(tok, messages, system="", generation_prompt=True):
+    """A conversation in the chat template as token ids and the SFT loss mask (phase0/sft_data.py chat_mask: 1 from
+    the token after each <|assistant|> through its <|end|>). The text is encoded whole, as phase0/sft_data.py encodes
+    a training document, so the prompt is token for token the training format:
+
+        <|endoftext|><|system|>{system}<|end|><|user|>{text}<|end|><|assistant|>{reply}<|end|>...<|assistant|>
+
+    generation_prompt: end with <|assistant|> (inference); otherwise end after the last turn's <|end|>."""
+    text = f"<|system|>{system.strip()}<|end|>" if system.strip() else ""
+    for msg in messages:
+        role = "assistant" if msg["role"] == "assistant" else "user"
+        text += f"<|{role}|>{msg['content'].strip()}<|end|>"
+    if generation_prompt:
+        text += "<|assistant|>"
+    ids = [BOS] + tok.encode(text)
+    ast, end = (tok.tok.token_to_id(t) for t in ("<|assistant|>", "<|end|>"))
+    marks = {BOS, *(tok.tok.token_to_id(t) for t in TEMPLATE_STOPS)}
+    mask, in_reply = [], False
+    for t in ids:
+        if t in marks:
+            mask.append(1 if in_reply and t == end else 0)
+            in_reply = t == ast
+        else:
+            mask.append(1 if in_reply else 0)
+    return ids, mask
+
+
 def build_prompt(tok, messages, mode="chat", system="", budget=None):
     """(token ids, stop strings, whether to strip the reply's leading whitespace). budget: the most prompt tokens the
     context leaves (max_len - max_new); the oldest turns are dropped first (in chat mode the last message stays)."""
@@ -85,11 +117,12 @@ def build_prompt(tok, messages, mode="chat", system="", budget=None):
         return ids, (), False
     if mode != "chat":
         raise ValueError(f"unknown mode {mode!r}")
+    template = getattr(tok, "template", False)
     while True:
-        ids, _ = render(tok, messages, system)
+        ids, _ = (render_template if template else render)(tok, messages, system)
         if budget is None or len(ids) <= budget or len(messages) <= 1:
             break
         messages = messages[1:]
     if budget is not None and len(ids) > budget:
         ids = ids[len(ids) - budget:]
-    return ids, CHAT_STOPS, True
+    return ids, (TEMPLATE_STOPS if template else CHAT_STOPS), True

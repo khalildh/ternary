@@ -376,3 +376,26 @@ def test_open_backend_kinds(attn_run, monkeypatch):
     monkeypatch.setattr(E, "native_ok", lambda: True)
     open_backend("auto", run)
     assert opened == [("tern", True), ("tern", False), ("mlx", None), ("mlx", None), ("tern", True)]
+
+
+def test_chat_template_prompt_matches_sft_data():
+    """With the mixed corpus's tokenizer (the chat template's special tokens) the prompt is the SFT training format
+    token for token (phase0/sft_data.py), the mask is sft_data's chat_mask, and the reply stops at <|end|>."""
+    path = ROOT / "data" / "mix" / "tokenizer.json"
+    if not path.exists():
+        pytest.skip("no data/mix/tokenizer.json")
+    from chat.prompts import TEMPLATE_STOPS, render_template
+    from phase0.sft_data import chat_mask
+    tok = Tokenizer(path)
+    assert tok.template
+    msgs = [{"role": "user", "content": "What is 2+2?"}, {"role": "assistant", "content": "It is 4."},
+            {"role": "user", "content": " And 3+3? "}]
+    ids, stops, strip = build_prompt(tok, msgs, "chat", system="Be brief.")
+    doc = "<|system|>Be brief.<|end|><|user|>What is 2+2?<|end|><|assistant|>It is 4.<|end|><|user|>And 3+3?<|end|>"
+    assert ids == [BOS] + tok.encode(doc + "<|assistant|>") and stops == TEMPLATE_STOPS
+    full, mask = render_template(tok, msgs[:2] + [{"role": "assistant", "content": "6"}], generation_prompt=False)
+    assert mask == chat_mask(full).tolist()
+    assert tok.decode([t for t, m in zip(full, mask) if m]) == "It is 4.<|end|>6<|end|>"
+    s = TextStream(tok.decode, stops, strip)
+    out = "".join(s.push(t) for t in tok.encode("Six.<|end|><|user|>"))
+    assert s.stopped and out == "Six."

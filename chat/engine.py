@@ -148,13 +148,15 @@ def is_tern_run(run):
 
 
 def run_tokenizer(run):
-    """The tokenizer a run was trained with: a tern run's copy (RUN/tokenizer.json), a Python run's corpus
-    (args.json / config.json "corpus"), else TinyStories' (None for a model file)."""
+    """The tokenizer a run was trained with: a tern run's copy (RUN/tokenizer.json, or next to an integer hybrid
+    checkpoint RUN/step_NNNNN), a Python run's corpus (args.json / config.json "corpus"), else TinyStories' (None for
+    a model file)."""
     run = Path(run)
     if not run.is_dir():
         return None
-    if (run / "tokenizer.json").exists():
-        return run / "tokenizer.json"
+    for d in (run, run.parent) if is_hybrid(run) else (run,):
+        if (d / "tokenizer.json").exists():
+            return d / "tokenizer.json"
     for f in ("args.json", "config.json"):
         if (run / f).exists():
             corpus = json.load(open(run / f)).get("corpus")
