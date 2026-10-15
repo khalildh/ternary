@@ -1,6 +1,7 @@
 """examples/wire: tern programs turned into exact ternary-weight nets. The tern tests (plain tern
-vs the reference evaluator vs the compiled net) pass interpreted and compiled, and the demo gives
-the same output in both."""
+vs the reference evaluator vs the compiled net; recover.tern's backward pass against finite
+differences and small recoveries) pass interpreted and compiled, and the demo gives the same output
+in both."""
 
 import platform
 import shutil
@@ -36,7 +37,7 @@ def interpret_demo():
 
 
 def test_wire_interpreted():
-    assert "9 passed" in tern_test()
+    assert "13 passed" in tern_test()
 
 
 def test_demo_interpreted():
@@ -45,9 +46,19 @@ def test_demo_interpreted():
     assert "gcd(12, 18) = 6" in out and "max 22" in out
 
 
+def test_recover_bench_smoke():
+    """The recovery benchmark runs (one trial of the comparison, a 2-layer net) and one scrambled
+    trit of a >= b comes back exactly."""
+    r = subprocess.run([sys.executable, "-m", "tern", str(WIRE / "recover_bench.tern"), "flip-gn", "1", "ge"],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    assert "# ge: 2 layers, 6 wires, 3 operations, 22 live cells (22 in rows" in r.stdout
+    assert "| ge | k=1 | flip-gn | 1/1 | 1/1 | 1/1 |" in r.stdout
+
+
 @native
 def test_wire_compiled():
-    assert "9 passed" in tern_test("--compiled")
+    assert "13 passed" in tern_test("--compiled")
 
 
 @native

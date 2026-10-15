@@ -1,0 +1,351 @@
+# The program recovery benchmark (docs/wire.md "Program recovery"): compiled programs with k scrambled trits
+# (or a re-initialized layer) trained back from examples with the trit trainer (recover.tern).
+#
+#   uv run python -m tern examples/wire/recover_bench.tern [method] [trials] [programs...]
+#
+# method: u (the project's trit update, default) or flip (gradient-ranked flips, each verified on the loss),
+# with options appended: -gn (the curvature-gated gradient), -m2 (the gate derivative widened by 2), -edge
+# (training data concentrated at the decision boundaries); e.g. flip-gn-m2. unfreeze: start from the exact
+# weights. Numbers: -e<eta> -g<gamma> (the trit update's, Q16), -s<steps>, -c<candidates>, e.g. u-gn-e2048. programs: ge sel minmax max4 max8 gcd1 gcd2 table.
+import wire
+import recover as R
+from wire import w_new, w_input, w_const, w_compile, Circuit
+from recover import Cfg, TNet
+
+# ---------------------------------------------------------------- the programs (plain tern) and their circuits
+
+fn gcd_step(a: int, b: int) -> (int, int) {
+    let a2 = a
+    let b2 = b
+    if a > b { a2 = a - b }
+    if b > a { b2 = b - a }
+    return (a2, b2)
+}
+
+let TABLE = [28, -44, 0, 60, 7]
+
+fn target(name: str, xs: list[int]) -> list[int] {
+    if name == "ge" {
+        if xs[0] >= xs[1] { return [1] }
+        return [0]
+    }
+    if name == "sel" {
+        if xs[0] > 4 { return [10] }
+        return [12]
+    }
+    if name == "minmax" { return [min(xs[0], xs[1]), max(xs[0], xs[1])] }
+    if name == "max4" | name == "max8" {
+        let m = xs[0]
+        for x in xs { m = max(m, x) }
+        return [m]
+    }
+    if name == "gcd1" | name == "gcd2" {
+        let steps = 1
+        if name == "gcd2" { steps = 2 }
+        let a = xs[0]
+        let b = xs[1]
+        for s in 0..steps {
+            let (a2, b2) = gcd_step(a, b)
+            a = a2
+            b = b2
+        }
+        return [a]
+    }
+    if name == "table" {
+        let i = xs[0]
+        if i >= 0 & i < len(TABLE) { return [TABLE[max(0, min(i, len(TABLE) - 1))]] }
+        return [0]
+    }
+    panic("unknown program " + name)
+    return []
+}
+
+fn n_inputs(name: str) -> int {
+    if name == "sel" | name == "table" { return 1 }
+    if name == "max4" { return 4 }
+    if name == "max8" { return 8 }
+    return 2
+}
+
+# The circuit and its output wires.
+fn build(name: str) -> (Circuit, list[int]) {
+    let c = w_new()
+    let ins: list[int] = []
+    for i in 0..n_inputs(name) { push(ins, w_input(c)) }
+    let outs: list[int] = []
+    if name == "ge" { push(outs, wire.w_ge(c, ins[0], ins[1])) }
+    if name == "sel" {
+        push(outs, wire.w_select(c, wire.w_gt(c, ins[0], w_const(c, 4)), w_const(c, 10), w_const(c, 12)))
+    }
+    if name == "minmax" {
+        push(outs, wire.w_min(c, ins[0], ins[1]))
+        push(outs, wire.w_max(c, ins[0], ins[1]))
+    }
+    if name == "max4" | name == "max8" { push(outs, wire.w_max_list(c, ins)) }
+    if name == "gcd1" | name == "gcd2" {
+        let steps = 1
+        if name == "gcd2" { steps = 2 }
+        let a = ins[0]
+        let b = ins[1]
+        for s in 0..steps {
+            let ab = wire.w_gt(c, a, b)
+            let ba = wire.w_gt(c, b, a)
+            let a2 = wire.w_select(c, ab, wire.w_sub(c, a, b), a)
+            let b2 = wire.w_select(c, ba, wire.w_sub(c, b, a), b)
+            a = a2
+            b = b2
+        }
+        push(outs, a)
+    }
+    if name == "table" {
+        let tab: list[int] = []
+        for v in TABLE { push(tab, w_const(c, v)) }
+        push(outs, wire.w_index(c, ins[0], tab))
+    }
+    return (c, outs)
+}
+
+# ---------------------------------------------------------------- data
+
+fn grid2(lo: int, hi: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for x in lo..hi {
+        for y in lo..hi { push(out, [x, y]) }
+    }
+    return out
+}
+
+fn line(lo: int, hi: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for x in lo..hi { push(out, [x]) }
+    return out
+}
+
+fn randn(n: int, k: int, lo: int, hi: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for i in 0..n {
+        let xs: list[int] = []
+        for j in 0..k { push(xs, rand_int(lo, hi)) }
+        push(out, xs)
+    }
+    return out
+}
+
+# Inputs: the training set (small ranges, every boundary inside) or the test set (wider). edge: the training
+# set concentrated at the decision boundaries (pairs within 1 of each other, inputs around the thresholds).
+fn inputs(name: str, test: logic, edge: logic) -> list[list[int]] {
+    let k = n_inputs(name)
+    if test {
+        if name == "sel" { return line(-60, 61) }
+        if name == "table" { return line(-30, 31) }
+        if name == "gcd1" | name == "gcd2" { return grid2(1, 31) }
+        if k > 2 { return randn(600, k, -40, 40) }
+        return grid2(-20, 21)
+    }
+    if edge {
+        if name == "sel" { return line(2, 8) }
+        if name == "table" { return line(-2, 7) }
+        if k > 2 {
+            # near-ties: every input within 1 of a common base
+            let out: list[list[int]] = []
+            for i in 0..60 {
+                let b = rand_int(-9, 9)
+                let xs: list[int] = []
+                for j in 0..k { push(xs, b + rand_int(-1, 1)) }
+                push(out, xs)
+            }
+            return out
+        }
+        let out: list[list[int]] = []
+        for x in -6..7 {
+            for d in -1..2 {
+                if name == "gcd1" | name == "gcd2" {
+                    if x + 7 + d >= 1 { push(out, [x + 7, x + 7 + d]) }
+                } else {
+                    push(out, [x, x + d])
+                }
+            }
+        }
+        return out
+    }
+    if name == "sel" { return line(-10, 11) }
+    if name == "table" { return line(-3, 10) }
+    if name == "gcd1" | name == "gcd2" { return grid2(1, 13) }
+    if k > 2 { return randn(150, k, -9, 9) }
+    return grid2(-6, 7)
+}
+
+fn to_x(xs: list[list[int]]) -> tensor[int64, 2] { return contiguous(transpose(tensor(xs, "int64"))) }
+
+fn to_y(name: str, xs: list[list[int]]) -> tensor[int64, 2] {
+    let ys: list[list[int]] = []
+    for x in xs { push(ys, target(name, x)) }
+    return contiguous(transpose(tensor(ys, "int64")))
+}
+
+# ---------------------------------------------------------------- one experiment
+
+type Agg = { trials: int, exact: int, ftrain: int, ftest: int, steps: int, flips: int, dist: int,
+             toward: int, zero: int, away: int, blind: int, nochange: int, zg: int }
+
+fn agg0() -> Agg {
+    return Agg { trials: 0, exact: 0, ftrain: 0, ftest: 0, steps: 0, flips: 0, dist: 0, toward: 0, zero: 0,
+                 away: 0, blind: 0, nochange: 0, zg: 0 }
+}
+
+type Setup = { name: str, orig: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], XT: tensor[int64, 2],
+               YT: tensor[int64, 2] }
+
+fn setup(name: str, edge: logic) -> Setup {
+    let (c, outs) = build(name)
+    let tn = R.tnet(w_compile(c), outs)
+    let xs = inputs(name, false, edge)
+    let xt = inputs(name, true, false)
+    let s = Setup { name: name, orig: tn, X: to_x(xs), Y: to_y(name, xs), XT: to_x(xt), YT: to_y(name, xt) }
+    assert_eq(R.loss(tn, s.X, s.Y), 0)            # the compiled net is the program on every example
+    assert_eq(R.loss(tn, s.XT, s.YT), 0)
+    return s
+}
+
+# k > 0: scramble k trits; k = -1: re-initialize one random layer. method "u" or "flip".
+fn trial(s: Setup, k: int, method: str, cfg: Cfg, seed: int) -> Agg {
+    rand_seed(seed)
+    let tn = R.clone(s.orig)
+    let hit: list[(int, int, int, int)] = []
+    if k > 0 {
+        hit = R.scramble(tn, k)
+    } else {
+        R.reinit_layer(tn, rand_int(0, len(tn.layers) - 1))
+        hit = []
+        for c in R.live_cells(tn) {
+            let (li, which, r, j) = c
+            if R.ti(R.wmat(tn, li, which)[r][j]) != R.ti(R.wmat(s.orig, li, which)[r][j]) { push(hit, c) }
+        }
+    }
+    let a = agg0()
+    let f = R.forward(tn, s.X)
+    let e = R.outputs(tn, f.v) - s.Y
+    let l0 = tsum(tsum(e * e))
+    let (tw, zr, aw) = R.grad_at(tn, s.orig, R.backward(tn, f, e, cfg.margin), hit)
+    let blind = 0
+    if tw == 0 & l0 > 0 { blind = 1 }
+    let nochange = 0
+    if l0 == 0 { nochange = 1 }
+    let c2 = Cfg { seed: seed, ..cfg }
+    let run = R.train(tn, s.X, s.Y, c2, method)
+    let ex = 0
+    if R.distance(tn, s.orig) == 0 { ex = 1 }
+    let ftr = 0
+    if run.loss == 0 { ftr = 1 }
+    let fte = 0
+    if R.n_right(tn, s.XT, s.YT) == shape(s.XT)[1] { fte = 1 }
+    let st = 0
+    if run.steps >= 0 { st = run.steps }
+    return Agg { trials: 1, exact: ex, ftrain: ftr, ftest: fte, steps: st, flips: run.flips,
+                 dist: R.distance(tn, s.orig), toward: tw, zero: zr, away: aw, blind: blind,
+                 nochange: nochange, zg: run.zero_grad }
+}
+
+fn add(a: Agg, b: Agg) -> Agg {
+    return Agg { trials: a.trials + b.trials, exact: a.exact + b.exact, ftrain: a.ftrain + b.ftrain,
+                 ftest: a.ftest + b.ftest, steps: a.steps + b.steps, flips: a.flips + b.flips,
+                 dist: a.dist + b.dist, toward: a.toward + b.toward, zero: a.zero + b.zero,
+                 away: a.away + b.away, blind: a.blind + b.blind, nochange: a.nochange + b.nochange,
+                 zg: a.zg + b.zg }
+}
+
+fn pct(a: int, n: int) -> str { return format("{}/{}", a, n) }
+
+fn mean1(a: int, n: int) -> str {
+    if n == 0 { return "-" }
+    return format("{}", float(int(10.0 * float(a) / float(n))) / 10.0)
+}
+
+fn row(s: Setup, kname: str, method: str, a: Agg) {
+    # steps are averaged over the runs that reached loss 0
+    print(format("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} | {} |", s.name, kname, method,
+                 pct(a.exact, a.trials), pct(a.ftrain, a.trials), pct(a.ftest, a.trials),
+                 mean1(a.steps, a.ftrain), mean1(a.dist, a.trials), pct(a.blind, a.trials),
+                 a.toward, a.zero, a.away, pct(a.nochange, a.trials)))
+}
+
+fn header() {
+    print("| program | damage | method | exact weights | function (train) | function (test) | steps | final distance | blind start | grad at damaged cells: toward/zero/away | no-op damage |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+}
+
+fn describe(s: Setup) {
+    let ops = 0
+    for l in s.orig.layers { ops = ops + shape(l.wl)[0] }
+    print(format("# {}: {} layers, {} wires, {} operations, {} live cells ({} in rows the output depends on), {} train / {} test examples",
+                 s.name, len(s.orig.layers), s.orig.n, ops, R.live_count(s.orig), len(R.damage_cells(s.orig)),
+                 shape(s.X)[1], shape(s.XT)[1]))
+}
+
+# ---------------------------------------------------------------- main
+
+let a = args()
+let method = "u"
+if len(a) > 0 { method = a[0] }
+let trials = 8
+if len(a) > 1 { trials = parse_int(a[1]) }
+let progs = ["ge", "sel", "minmax", "max4", "max8", "gcd1", "gcd2", "table"]
+if len(a) > 2 { progs = a[2..len(a)] }
+
+let base = R.cfg_default()
+let m = "u"
+if starts_with(method, "flip") { m = "flip" }
+if starts_with(method, "search") { m = "search" }
+let margin = 0
+if contains(method, "-m2") { margin = 2 }
+let edge = contains(method, "-edge")
+let cfg = Cfg { margin: margin, gn: contains(method, "-gn"), ..base }
+for part in split(method, "-") {      # -e<eta> -g<gamma> -s<steps> -c<candidates>
+    if len(part) > 1 {
+        let v = try_parse_int(substr(part, 1, len(part)))
+        match v {
+            Ok(x) => {
+                if starts_with(part, "e") { cfg = Cfg { eta: x, ..cfg } }
+                if starts_with(part, "g") { cfg = Cfg { gamma: x, ..cfg } }
+                if starts_with(part, "s") { cfg = Cfg { steps: x, ..cfg } }
+                if starts_with(part, "c") { cfg = Cfg { cands: x, ..cfg } }
+            }
+            Err(e) => {}
+        }
+    }
+}
+
+rand_seed(12345)
+if method == "unfreeze" {
+    # from the exact weights the loss is 0, so the gradient is exactly 0: run the update anyway for 200 steps
+    # (stop: false), then the same with one corrupted training label (the gradient is no longer 0)
+    print("| program | steps | flips | distance | 1 wrong label: flips | distance | function (test) |")
+    print("|---|---|---|---|---|---|---|")
+    let uc = Cfg { steps: 200, stop: false, ..base }
+    for name in progs {
+        let s = setup(name, false)
+        let tn = R.clone(s.orig)
+        let r1 = R.train_u(tn, s.X, s.Y, uc)
+        let d1 = R.distance(tn, s.orig)
+        let tn2 = R.clone(s.orig)
+        let Y2 = s.Y + 0
+        let b = shape(Y2)[1] / 2
+        Y2[0][b] = Y2[0][b] + 1
+        let r2 = R.train_u(tn2, s.X, Y2, uc)
+        let ok = R.n_right(tn2, s.XT, s.YT) == shape(s.XT)[1]
+        print(format("| {} | 200 | {} | {} | {} | {} | {} |", name, r1.flips, d1, r2.flips, R.distance(tn2, s.orig), ok))
+    }
+} else {
+    header()
+    for name in progs {
+        let s = setup(name, edge)
+        describe(s)
+        for k in [1, 2, 4, 8, -1] {
+            let tot = agg0()
+            for t in 0..trials { tot = add(tot, trial(s, k, m, cfg, 1000 * t + 17 * k + 7)) }
+            let kname = format("k={}", k)
+            if k < 0 { kname = "layer" }
+            row(s, kname, method, tot)
+        }
+    }
+}
