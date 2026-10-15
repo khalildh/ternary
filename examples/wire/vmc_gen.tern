@@ -1,0 +1,633 @@
+# vmc_gen: the register-machine IR (vmc_ir.tern) -> one step net (vm.tern), and running it (docs/wire_vm.md).
+#
+# The integer pc is decoded into a one-hot gate g_i per instruction (2 layers). Each instruction's register
+# operands are gated by its g_i (r relu(g_i): inactive instructions compute on zeros), its pure expressions
+# are built with xw.tern's exact 40-trit builders, and every next-state value is the sum of the gated
+# contributions plus "keep" (r relu(1 - sum of its writers' gates)): sums of terms of which at most one is
+# nonzero, declared as such for the static range proof (vm.tern). Read heads (the ret frame, ld, list
+# headers, closures' code) and write slots (a call's frame, st, stx) are shared by all instructions
+# through gated sums of their addresses, values and enables.
+
+import wire
+import vm
+import xw
+import vmc_ir as R
+import vmc_lower as W
+from wire import Circuit, w_const, w_lin, w_reglu
+from vm import Vm, Prog, vm_declare, vm_onehot_sum
+from xw import Xw
+from vmc_ir import Pe, Ins
+from vmc_lower import Lowered
+
+let IMAX = 6078832729528464400
+let NV = 5               # pc, sp, rv, ok, ov, then the registers
+
+type Layout = { dbase: int, sb: int, se: int, hb: int, he: int, fb: int, fl: int, ms: int, mem: int }
+
+type Gen = {
+    prog: Prog,
+    low: Lowered,
+    lay: Layout,
+    k: int,
+    nins: int,
+    pcs: list[int],      # label -> instruction index
+    mem0: list[int],     # the initial memory (0 .. dbase + data)
+    entry: int,
+}
+
+type Ctx = {
+    c: Circuit,
+    m: Vm,
+    X: Xw,
+    P: Pe,
+    g: list[int],
+    regs: list[int],     # register wires r0..r(K-1), then sp, rv
+    cache: map[int, int],
+    pwc: map[str, int],  # a pure expression's structure -> its wire (shared by all instructions)
+    k: int,
+    lay: Layout,
+    pcs: list[int],
+}
+
+fn layout(low: Lowered, stack: int, heap: int) -> Layout {
+    let dbase = W.GBASE + low.nglob
+    let sb = dbase + len(low.L.data) + 1
+    let se = sb + stack
+    let hb = se + 1
+    let he = hb + heap
+    let fb = he + 1
+    let fl = fb + heap + 1
+    let ms = fl + 70
+    return Layout { dbase: dbase, sb: sb, se: se, hb: hb, he: he, fb: fb, fl: fl, ms: ms, mem: ms + heap + 1 }
+}
+
+fn _lay(Y: Layout, k: int) -> int {
+    if k == W.L_HB { return Y.hb }
+    if k == W.L_HE { return Y.he }
+    if k == W.L_FB { return Y.fb }
+    if k == W.L_FL { return Y.fl }
+    if k == W.L_MS { return Y.ms }
+    if k == W.L_GLO { return W.GBASE }
+    if k == W.L_GHI { return Y.dbase }
+    return Y.sb
+}
+
+fn _reg_wire(C: Ctx, r: int) -> int {
+    if r == W.RV { return C.regs[C.k + 1] }
+    if r == W.SP { return C.regs[C.k] }
+    return C.regs[r]
+}
+
+fn _gated(C: Ctx, i: int, r: int) -> int {
+    let key = i * (C.k + 8) + r + 4
+    let w = map_get_or(C.cache, key, -1)
+    if w >= 0 { return w }
+    w = w_reglu(C.c, [(_reg_wire(C, r), 1)], 0, [(C.g[i], 1)], 0)
+    map_set(C.cache, key, w)
+    return w
+}
+
+fn _gate(C: Ctx, w: int, i: int) -> int { return w_reglu(C.c, [(w, 1)], 0, [(C.g[i], 1)], 0) }
+
+fn _clamp1(C: Ctx, w: int) -> int { return vm.vm_clamp(C.m, w, -1, 1) }
+
+# a pure expression as a wire, on the ungated registers (every builder is exact for any tern ints, so an
+# inactive instruction's result is harmless: its contribution is gated afterwards). Shared by structure.
+fn pw(C: Ctx, i: int, e: int) -> int {
+    let P = C.P
+    let o = P.op[e]
+    let key = ""
+    if o == "const" | o == "layout" | o == "label" | o == "reg" {
+        key = format("{}|{}", o, P.v[e])
+    } else {
+        let wa = pw(C, i, P.a[e])
+        let wb = -1
+        let wc = -1
+        if P.b[e] >= 0 { wb = pw(C, i, P.b[e]) }
+        if P.c[e] >= 0 { wc = pw(C, i, P.c[e]) }
+        key = format("{}|{}|{}|{}|{}", o, P.dom[e], wa, wb, wc)
+    }
+    let w = map_get_or(C.pwc, key, -1)
+    if w >= 0 { return w }
+    w = _pw(C, i, e)
+    map_set(C.pwc, key, w)
+    return w
+}
+
+fn _pw(C: Ctx, i: int, e: int) -> int {
+    let P = C.P
+    let c = C.c
+    let X = C.X
+    let o = P.op[e]
+    if o == "const" { return w_const(c, P.v[e]) }
+    if o == "layout" { return w_const(c, _lay(C.lay, P.v[e])) }
+    if o == "label" { return w_const(c, C.pcs[P.v[e]]) }
+    if o == "reg" { return _reg_wire(C, P.v[e]) }
+    let a = pw(C, i, P.a[e])
+    let d = P.dom[e]
+    if o == "neg" { return xw.neg(X, a) }
+    if o == "isunk" { return xw.bit_logic(X, xw.is_unknown(X, _clamp1(C, a))) }
+    if o == "abs" { return xw.absv(X, a) }
+    if o == "sel" {
+        let cb = xw.is_true(X, _clamp1(C, a))
+        return xw.sel(X, cb, pw(C, i, P.b[e]), pw(C, i, P.c[e]))
+    }
+    let b = pw(C, i, P.b[e])
+    if (o == "add" | o == "sub") & d == "s" & c.kind[b] == 1 {
+        # pointer + a small constant: no wrap possible
+        if abs(c.cval[b]) <= 1000000000 {
+            if o == "add" { return w_lin(c, [(a, 1)], c.cval[b]) }
+            return w_lin(c, [(a, 1)], -c.cval[b])
+        }
+    }
+    if o == "add" { return xw.add(X, a, b, 1) }
+    if o == "sub" { return xw.add(X, a, b, -1) }
+    if d == "s" & (o == "land" | o == "lor" | o == "cmp3" | o == "lt" | o == "le" | o == "eq") {
+        # logic / trit / unit values: exact after clamping to -1..1
+        if o == "eq" & (c.kind[b] == 1 | c.kind[a] == 1) { return xw.eq(X, a, b, true) }
+        let ca = _clamp1(C, a)
+        let cb = _clamp1(C, b)
+        if o == "land" { return xw.land(X, ca, cb) }
+        if o == "lor" { return xw.lor(X, ca, cb) }
+        if o == "cmp3" { return xw.cmp3(X, ca, cb) }
+        if o == "lt" { return xw.lt(X, ca, cb, true) }
+        if o == "le" { return xw.le(X, ca, cb, true) }
+        return xw.eq(X, ca, cb, true)
+    }
+    if o == "lt" { return xw.lt(X, a, b, true) }
+    if o == "le" { return xw.le(X, a, b, true) }
+    if o == "eq" { return xw.eq(X, a, b, true) }
+    if o == "cmp3" { return xw.cmp3(X, a, b) }
+    if o == "min" { return xw.minv(X, a, b) }
+    if o == "max" { return xw.maxv(X, a, b) }
+    if o == "land" { return xw.land(X, _clamp1(C, a), _clamp1(C, b)) }
+    if o == "lor" { return xw.lor(X, _clamp1(C, a), _clamp1(C, b)) }
+    panic("vmc_gen: unknown op " + o)
+    return -1
+}
+
+fn _gpw(C: Ctx, i: int, e: int) -> int { return _gate(C, pw(C, i, e), i) }
+
+# the one-hot of the integer pc over 0..n-1: R(j) - 2 R(j+1) + R(j+2), R(m) = relu(pc - m + 1)
+fn _decode(C: Ctx, pc: int, n: int) -> list[int] {
+    let c = C.c
+    let ra: list[int] = []
+    let rb: list[int] = []
+    for m in 0..n + 2 {
+        push(ra, w_reglu(c, [], 1, [(pc, 1)], 1 - m))
+        push(rb, w_reglu(c, [], 1, [(pc, 1)], 1 - m))
+    }
+    let g: list[int] = []
+    for j in 0..n {
+        let w = w_lin(c, [(ra[j], 1), (ra[j + 1], -1), (rb[j + 1], -1), (ra[j + 2], 1)], 0)
+        vm_declare(C.m, w, 0, 1)
+        push(g, w)
+    }
+    return g
+}
+
+fn _bit(C: Ctx, w: int) -> int {
+    vm_declare(C.m, w, 0, 1)
+    return w
+}
+
+fn _and(C: Ctx, a: int, b: int) -> int { return _bit(C, w_reglu(C.c, [(a, 1)], 0, [(b, 1)], 0)) }
+
+# the code labels -> instruction indices
+fn resolve_labels(low: Lowered) -> list[int] { return low.L.labels }
+
+# The IR -> one step net.
+fn gen(low: Lowered, stack: int, heap: int) -> Gen {
+    let L = low.L
+    let code = L.code
+    let n = len(code)
+    let K = max(low.k, 1)
+    let lay = layout(low, stack, heap)
+    let names = ["pc", "sp", "rv", "ok", "ov"]
+    let lo = [0, lay.sb, -IMAX, 0, -IMAX]
+    let hi = [max(n - 1, 0), lay.se + K + 1, IMAX, 10, IMAX]
+    for j in 0..K {
+        push(names, format("r{}", j))
+        push(lo, -IMAX)
+        push(hi, IMAX)
+    }
+    let m = vm.vm_new_ranged(names, lay.mem, lo, hi)
+    let c = m.c
+    let pc = m.cur[0]
+    let sp = m.cur[1]
+    let regs: list[int] = []
+    for j in 0..K { push(regs, m.cur[NV + j]) }
+    push(regs, sp)
+    push(regs, m.cur[2])
+    let C0 = Ctx { c: c, m: m, X: xw.xw_new(m), P: L.P, g: [], regs: regs, cache: map_new(), pwc: map_new(), k: K,
+                   lay: lay, pcs: L.labels }
+    let g = _decode(C0, pc, n)
+    let C = Ctx { g: g, ..C0 }
+    let nv = NV + K
+    let terms: list[list[(int, int)]] = []
+    let writers: list[list[(int, int)]] = []
+    for v in 0..nv {
+        push(terms, [])
+        push(writers, [])
+    }
+    let NH = K + 1
+    let NS = K + 1
+    let haddr: list[list[(int, int)]] = []
+    for h in 0..NH { push(haddr, []) }
+    let eaddr: list[(int, int)] = []
+    let sa: list[list[(int, int)]] = []
+    let sv: list[list[(int, int)]] = []
+    let se_: list[list[(int, int)]] = []
+    for s in 0..NS {
+        push(sa, [])
+        push(sv, [])
+        push(se_, [])
+    }
+    let seq: list[(int, int)] = []
+    let halts: list[(int, int)] = []
+    let rets: list[(int, int)] = []
+    let pcterms: list[(int, int)] = []
+    # 1. the read heads' addresses: 0..K the ret frame (0 also ld / calli), then a list's length and data
+    let hlen: list[(int, int)] = []
+    let hdat: list[(int, int)] = []
+    for i in 0..n {
+        let I = code[i]
+        let o = I.op
+        if o == "ld" | o == "calli" { push(haddr[0], (_gate(C, pw(C, i, I.x), i), 1)) }
+        if o == "ldx" | o == "stx" {
+            let p = pw(C, i, I.x)
+            push(hlen, (_gate(C, p, i), 1))
+            push(hdat, (_gate(C, w_lin(c, [(p, 1)], 2), i), 1))
+        }
+        if o == "ret" {
+            for j in 0..K + 1 { push(haddr[j], (w_reglu(c, [(sp, 1)], j - K - 1, [(g[i], 1)], 0), 1)) }
+        }
+    }
+    let H: list[int] = []
+    for h in 0..NH {
+        if len(haddr[h]) > 0 { push(H, vm.vm_read(m, vm_onehot_sum(m, haddr[h], -IMAX, IMAX))) } else { push(H, w_const(c, 0)) }
+    }
+    let HL = w_const(c, 0)
+    let HD = w_const(c, 0)
+    if len(hlen) > 0 {
+        # a list header's length and data pointer: small (lemmas: the runtime only stores those there)
+        HL = vm.vm_read_ranged(m, vm_onehot_sum(m, hlen, -IMAX, IMAX), 0, lay.mem)
+        HD = vm.vm_read_ranged(m, vm_onehot_sum(m, hdat, -IMAX, IMAX), 0, lay.mem)
+    }
+    # 2. bounds checks and the element head
+    let oks = map_new()
+    for i in 0..n {
+        let I = code[i]
+        if I.op == "ldx" | I.op == "stx" {
+            let idx = pw(C, i, I.y)
+            let ge0 = _bit(C, wire.w_ge(c, idx, w_const(c, 0)))
+            let ltn = _bit(C, wire.w_lt(c, idx, HL))
+            let ok = _and(C, ge0, ltn)
+            let fail = _bit(C, w_reglu(c, [(ok, -1)], 1, [(g[i], 1)], 0))
+            vm.vm_trap(m, fail, W.ERR_IDX, _gate(C, idx, i), _gate(C, HL, i))
+            let safe = w_reglu(c, [(idx, 1)], 0, [(ok, 1)], 0)
+            let ea = _gate(C, w_lin(c, [(HD, 1), (safe, 1)], 0), i)
+            push(eaddr, (ea, 1))
+            map_set(oks, i, ok)
+            map_set(oks, -1 - i, ea)
+        }
+    }
+    let E = w_const(c, 0)
+    if len(eaddr) > 0 { E = vm.vm_read(m, vm_onehot_sum(m, eaddr, -IMAX, IMAX)) }
+    # 3. transitions
+    for i in 0..n {
+        let I = code[i]
+        let o = I.op
+        let gi = g[i]
+        if o == "mov" | o == "ldx" | o == "ld" {
+            let val = -1
+            if o == "mov" { val = _gpw(C, i, I.x) }
+            if o == "ldx" { val = _gate(C, E, i) }
+            if o == "ld" { val = _gate(C, H[0], i) }
+            let d = NV + I.d
+            push(terms[d], (val, 1))
+            push(writers[d], (gi, 1))
+            push(seq, (gi, 1))
+        }
+        if o == "blk" {
+            for j in 0..len(I.args) {
+                let d = NV + I.args[j]
+                push(terms[d], (_gpw(C, i, I.bx[j]), 1))
+                push(writers[d], (gi, 1))
+            }
+            push(pcterms, (_gpw(C, i, I.x), 1))
+            if I.z >= 0 {
+                vm.vm_trap(m, _and(C, xw.is_true(C.X, _clamp1(C, pw(C, i, I.z))), gi), W.ERR_UNKNOWN, w_const(c, 0),
+                           w_const(c, 0))
+            }
+        }
+        if o == "br" {
+            let x = _clamp1(C, pw(C, i, I.x))
+            let tb = xw.is_true(C.X, x)
+            let l1 = C.pcs[I.lab]
+            let l2 = C.pcs[I.lab2]
+            push(pcterms, (w_reglu(c, [(tb, l1 - l2)], l2, [(gi, 1)], 0), 1))
+            vm.vm_trap(m, _and(C, xw.is_unknown(C.X, x), gi), W.ERR_UNKNOWN, w_const(c, 0), w_const(c, 0))
+        }
+        if o == "jmp" {
+            let l = C.pcs[I.lab]
+            if l != 0 { push(pcterms, (w_reglu(c, [], l, [(gi, 1)], 0), 1)) }
+        }
+        if o == "st" | o == "stx" {
+            if o == "stx" {
+                push(sa[0], (map_get_or(oks, -1 - i, -1), 1))
+                push(sv[0], (_gpw(C, i, I.z), 1))
+                push(se_[0], (_and(C, map_get_or(oks, i, -1), gi), 1))
+            } else {
+                push(sa[0], (_gpw(C, i, I.x), 1))
+                push(sv[0], (_gpw(C, i, I.y), 1))
+                push(se_[0], (gi, 1))
+            }
+            push(seq, (gi, 1))
+        }
+        if o == "mul" {
+            let a = pw(C, i, I.x)
+            let b = pw(C, i, I.y)
+            let P = C.P
+            let rects = [(2147483647, 2147483647), (1048576, 4398046511104), (4398046511104, 1048576)]
+            if P.op[I.y] == "const" {
+                let kv = abs(P.v[I.y])
+                if kv >= 2 { rects = [(IMAX / kv, kv)] } else { rects = [(IMAX, 1)] }
+            }
+            let prods: list[int] = []
+            let oks2: list[int] = []
+            for r in rects {
+                let (p, ok) = xw.mul_fast(C.X, a, b, r.0, r.1)
+                push(prods, p)
+                push(oks2, ok)
+            }
+            let p = prods[len(prods) - 1]
+            let ok = oks2[len(oks2) - 1]
+            let j = len(prods) - 2
+            while j >= 0 {
+                p = xw.sel(C.X, oks2[j], prods[j], p)
+                ok = xw.lor(C.X, oks2[j], ok)
+                j = j - 1
+            }
+            let gf = _and(C, gi, _bit(C, ok))
+            let d = NV + I.d
+            push(terms[d], (w_reglu(c, [(p, 1)], 0, [(gf, 1)], 0), 1))
+            push(writers[d], (gf, 1))
+            let lf = C.pcs[I.lab]
+            push(pcterms, (w_reglu(c, [(ok, lf - i - 1)], i + 1, [(gi, 1)], 0), 1))
+        }
+        if o == "call" | o == "calli" {
+            if o == "call" {
+                let entry = C.pcs[I.lab]
+                if entry != 0 { push(pcterms, (w_reglu(c, [], entry, [(gi, 1)], 0), 1)) }
+            } else {
+                push(pcterms, (w_reglu(c, [(H[0], 1)], 0, [(gi, 1)], 0), 1))
+            }
+            let over = _bit(C, wire.w_gt(c, sp, w_const(c, lay.se - K - 1)))
+            let fail = _and(C, over, gi)
+            vm.vm_trap(m, fail, W.ERR_STACK, w_const(c, 0), w_const(c, 0))
+            let en = _bit(C, w_reglu(c, [(fail, -1)], 1, [(gi, 1)], 0))
+            push(sa[0], (w_reglu(c, [(sp, 1)], 0, [(gi, 1)], 0), 1))
+            push(sv[0], (w_reglu(c, [], i + 1, [(gi, 1)], 0), 1))
+            push(se_[0], (en, 1))
+            let live = I.live
+            for j in 0..K {
+                if len(live) == 0 | has(live, j) {
+                    push(sa[1 + j], (w_reglu(c, [(sp, 1)], 1 + j, [(gi, 1)], 0), 1))
+                    push(sv[1 + j], (_gated(C, i, j), 1))
+                    push(se_[1 + j], (en, 1))
+                }
+            }
+            for j in 0..len(I.args) {
+                push(terms[NV + j], (_gpw(C, i, I.args[j]), 1))
+                push(writers[NV + j], (gi, 1))
+            }
+            push(terms[1], (w_reglu(c, [(sp, 1)], K + 1, [(gi, 1)], 0), 1))
+            push(writers[1], (gi, 1))
+        }
+        if o == "ret" {
+            push(terms[2], (_gpw(C, i, I.x), 1))
+            push(writers[2], (gi, 1))
+            push(rets, (gi, 1))
+        }
+        if o == "emit" {
+            if I.k != 0 { push(terms[3], (w_reglu(c, [], I.k, [(gi, 1)], 0), 1)) }
+            push(terms[4], (_gpw(C, i, I.x), 1))
+            push(seq, (gi, 1))
+        }
+        if o == "trapif" {
+            let f = _and(C, xw.is_true(C.X, _clamp1(C, pw(C, i, I.x))), gi)
+            vm.vm_trap(m, f, I.k, _gpw(C, i, I.y), _gpw(C, i, I.z))
+            push(seq, (gi, 1))
+        }
+        if o == "trap" {
+            vm.vm_trap(m, gi, I.k, _gpw(C, i, I.y), _gpw(C, i, I.z))
+            push(pcterms, (w_reglu(c, [(pc, 1)], 0, [(gi, 1)], 0), 1))
+        }
+        if o == "halt" {
+            push(pcterms, (w_reglu(c, [(pc, 1)], 0, [(gi, 1)], 0), 1))
+            push(halts, (gi, 1))
+        }
+    }
+    if len(rets) > 0 {
+        let gr = _bit(C, vm_onehot_sum(m, rets, 0, 1))
+        push(pcterms, (w_reglu(c, [(H[0], 1)], 0, [(gr, 1)], 0), 1))
+        for j in 0..K {
+            push(terms[NV + j], (w_reglu(c, [(H[j + 1], 1)], 0, [(gr, 1)], 0), 1))
+            for t in rets { push(writers[NV + j], t) }
+        }
+        push(terms[1], (w_reglu(c, [(sp, 1)], -K - 1, [(gr, 1)], 0), 1))
+        for t in rets { push(writers[1], t) }
+    }
+    if len(seq) > 0 { push(pcterms, (w_reglu(c, [(pc, 1)], 1, [(vm_onehot_sum(m, seq, 0, 1), 1)], 0), 1)) }
+    vm.vm_set(m, "pc", vm_onehot_sum(m, pcterms, 0, max(n - 1, 0)))
+    vm.vm_set(m, "ok", vm_onehot_sum(m, terms[3], 0, 10))
+    vm.vm_set(m, "ov", vm_onehot_sum(m, terms[4], -IMAX, IMAX))
+    _next_var(C, "sp", m.cur[1], terms[1], writers[1], lay.sb, lay.se + K + 1)
+    _next_var(C, "rv", m.cur[2], terms[2], writers[2], -IMAX, IMAX)
+    for j in 0..K { _next_var(C, names[NV + j], m.cur[NV + j], terms[NV + j], writers[NV + j], -IMAX, IMAX) }
+    for s in 0..NS {
+        if len(sa[s]) > 0 {
+            vm.vm_write_if(m, _bit(C, vm_onehot_sum(m, se_[s], 0, 1)), vm_onehot_sum(m, sa[s], -IMAX, IMAX),
+                           vm_onehot_sum(m, sv[s], -IMAX, IMAX))
+        }
+    }
+    let cond = _bit(C, w_lin(c, [(vm_onehot_sum(m, halts, 0, 1), -1)], 1))
+    let P = vm.vm_build(m, cond)
+    let mem0: list[int] = []
+    for a in 0..lay.dbase { push(mem0, 0) }
+    mem0[2] = lay.hb
+    for x in L.data {
+        if x < 0 { push(mem0, C.pcs[-1 - x]) } else { push(mem0, x) }
+    }
+    return Gen { prog: P, low: low, lay: lay, k: K, nins: n, pcs: L.labels, mem0: mem0, entry: C.pcs[L.insts[0].label] }
+}
+
+fn _next_var(C: Ctx, name: str, cur: int, terms: list[(int, int)], writers: list[(int, int)], lo: int, hi: int) {
+    if len(writers) == 0 { return }
+    let c = C.c
+    let m = C.m
+    let keep = w_reglu(c, [(cur, 1)], 0, [(vm_onehot_sum(m, writers, 0, 1), -1)], 1)
+    let ts: list[(int, int)] = []
+    for t in terms { push(ts, t) }
+    push(ts, (keep, 1))
+    vm.vm_set(m, name, vm_onehot_sum(m, ts, lo, hi))
+}
+
+# ---- running ------------------------------------------------------------------------------------------
+
+type Out = { text: list[str], err: str, line: int, col: int, steps: int, halted: logic, reads: int }
+
+fn init_state(G: Gen) -> list[int] {
+    let s = [G.entry, G.lay.sb, 0, 0, 0]
+    for j in 0..G.k { push(s, 0) }
+    return s
+}
+
+# UTF-8 bytes -> str
+fn _utf8(bs: list[int]) -> str {
+    let out: list[str] = []
+    let i = 0
+    while i < len(bs) {
+        let b = bs[i]
+        let cp = b
+        let n = 1
+        if b >= 240 {
+            cp = b - 240
+            n = 4
+        } else {
+            if b >= 224 {
+                cp = b - 224
+                n = 3
+            } else {
+                if b >= 192 {
+                    cp = b - 192
+                    n = 2
+                }
+            }
+        }
+        for k in 1..n {
+            if i + k < len(bs) { cp = cp * 64 + bs[i + k] - 128 }
+        }
+        if cp > 0 { push(out, chr(cp)) }
+        i = i + n
+    }
+    return join(out, "")
+}
+
+fn _str_at(mem: map[int, int], p: int) -> str {
+    let n = map_get_or(mem, p, 0)
+    let d = map_get_or(mem, p + 2, 0)
+    let bs: list[int] = []
+    for i in 0..n { push(bs, map_get_or(mem, d + i, 0)) }
+    return _utf8(bs)
+}
+
+fn _tok(G: Gen, mem: map[int, int], kind: int, v: int) -> str {
+    if kind == 1 { return str(v) }
+    if kind == 2 {
+        if v == 1 { return "true" }
+        if v == -1 { return "false" }
+        return "unknown"
+    }
+    if kind == 3 {
+        if v == 1 { return "'+'" }
+        if v == -1 { return "'-'" }
+        return "'0'"
+    }
+    if kind == 5 { return G.low.L.texts[v] }
+    if kind == 6 { return _str_at(mem, v) }
+    if kind == 7 { return "\"" + _str_at(mem, v) + "\"" }
+    return ""
+}
+
+# Run the program: its printed lines and its runtime error (with tern's message and position), if any.
+fn run_opts(G: Gen, max_steps: int, mode: int, t0: int) -> Out {
+    let P = G.prog
+    let o = vm.opts_watch(max_steps, mode, t0, [3, 4], 3)
+    let R = vm.vm_run_opts(P, init_state(G), G.mem0, o)
+    let lines: list[str] = []
+    let cur: list[str] = []
+    let outs = R.outs
+    if R.err != 0 & len(outs) > 0 {
+        # the faulting step's row repeats the state before it
+        if R.prev[3] != 0 { pop(outs) }
+    }
+    for row in outs {
+        if row[0] == 4 {
+            push(lines, join(cur, ""))
+            cur = []
+        } else {
+            push(cur, _tok(G, R.mem, row[0], row[1]))
+        }
+    }
+    let err = ""
+    let line = 0
+    let col = 0
+    if R.err != 0 {
+        let pc = R.prev[0]
+        let code = G.low.L.code
+        let I = code[pc]
+        let sp = R.prev[1]
+        # an error in library code is reported at the user's call into the library
+        while I.lib & sp > G.lay.sb {
+            sp = sp - G.k - 1
+            let ret = map_get_or(R.mem, sp, 0)
+            I = code[max(ret - 1, 0)]
+        }
+        line = I.line
+        col = I.col
+        err = err_msg(G, R)
+        if R.err == W.ERR_NORET {
+            let ret = map_get_or(R.mem, R.prev[1] - G.k - 1, 0)
+            let callsite = code[max(ret - 1, 0)]
+            line = callsite.line
+            col = callsite.col
+            err = format("{}() reached the end of its body without `return`, but returns a value on other paths",
+                         code[pc].name)
+        }
+        if R.err == W.ERR_STACK | R.err == W.ERR_OOM {
+            line = 0
+            col = 0
+        }
+    } else {
+        if R.halted == false { err = format("step limit reached ({} steps)", R.steps) }
+    }
+    return Out { text: lines, err: err, line: line, col: col, steps: R.steps, halted: R.halted, reads: R.reads }
+}
+
+fn err_msg(G: Gen, R: vm.Run) -> str {
+    if R.err == W.ERR_IDX { return format("index {} out of range for length {}", R.e1, R.e2) }
+    if R.err == W.ERR_DIV { return "division by zero" }
+    if R.err == W.ERR_STACK { return "stack overflow (recursion too deep)" }
+    if R.err == W.ERR_OOM { return "out of memory (the wire VM heap is full)" }
+    if R.err == W.ERR_UNKNOWN { return "condition is unknown; use match to handle it" }
+    if R.err == W.ERR_PANIC { return _str_at(R.mem, R.e1) }
+    if R.err == W.ERR_UNDEF { return format("undefined name '{}'", G.low.L.texts[R.e1]) }
+    if R.err == W.ERR_MATCH { return "no match arm matched" }
+    return vm.err_str(R)
+}
+
+# The IR as text.
+fn listing(low: Lowered) -> list[str] {
+    let L = low.L
+    let P = L.P
+    let out: list[str] = []
+    for i in 0..len(L.code) {
+        let I = L.code[i]
+        let s = format("{}: {} d={} x={} y={} z={}", i, I.op, I.d, R.pe_str(P, I.x), R.pe_str(P, I.y), R.pe_str(P, I.z))
+        if I.lab >= 0 { s = s + format(" L{}", L.labels[I.lab]) }
+        if I.lab2 >= 0 { s = s + format(" L{}", L.labels[I.lab2]) }
+        if I.op == "call" | I.op == "calli" {
+            s = s + " " + I.name + "("
+            for a in I.args { s = s + R.pe_str(P, a) + "," }
+            s = s + ")"
+        }
+        if I.op == "emit" | I.op == "trap" | I.op == "trapif" { s = s + format(" k={}", I.k) }
+        if I.op == "blk" {
+            for j in 0..len(I.args) { s = s + format(" r{}={}", I.args[j], R.pe_str(P, I.bx[j])) }
+        }
+        push(out, s)
+    }
+    return out
+}

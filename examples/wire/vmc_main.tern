@@ -1,46 +1,51 @@
 # Compile a tern source file (the wire VM subset, docs/wire_vm.md) into a wire step machine and run it:
 # prints exactly what `uv run python -m tern prog.tern` prints, or the error with the source position.
 #
-#   uv run python -m tern examples/wire/vmc_main.tern prog.tern [--check] [--stats] [--ir] [--steps N] [--stack N]
+#   uv run python -m tern examples/wire/vmc_main.tern prog.tern [options]
 #
-#   --check   every memory read through both the attention and the index, asserting they agree
-#   --attn    every memory read through the attention only (slow: O(rows) per read)
-#   --stats   the step net's size and the steps run (after the output)
-#   --ir      the lowered instructions
-#   --t0 T    start the step counter at T (the memory's key steps; no cap, see docs)
-#   --stack N stack cells (default 65536; the stack overflows at N / (registers + 1) nested calls)
+#   --check    every memory read through both the attention and the index, asserting they agree
+#   --attn     every memory read through the attention only (O(rows) per read)
+#   --stats    the step net's size and the steps run (after the output)
+#   --ir       the lowered instructions
+#   --nofuse   one instruction per step (no fused blocks)
+#   --budget N the fused blocks' depth budget (default 16 layers of composed expression)
+#   --steps N  stop after N steps
+#   --stack N  stack cells (default 4194304)     --heap N  heap cells (default 1048576; collected when full)
+#   --t0 T     start the step counter at T (the memory's key steps; no cap)
 import vm
 import vmc
+import vmc_gen
+import vmc_fuse
 
 let a = args()
 if len(a) == 0 {
-    print("usage: vmc_main.tern prog.tern [--check] [--attn] [--stats] [--ir] [--steps N]")
+    print("usage: vmc_main.tern prog.tern [--check] [--attn] [--stats] [--ir] [--nofuse] [--budget N] [--steps N] [--stack N] [--heap N] [--t0 T]")
     exit(2)
 }
 let path = a[0]
 let mode = vm.READ_INDEX
 let stats = false
 let ir = false
-let steps = 10000000
-let stack = vmc.STACK_SIZE
+let steps = 100000000
+let stack = vmc.STACK
+let heap = vmc.HEAP
 let t0 = 0
 let k = 1
 while k < len(a) {
-    if a[k] == "--check" { mode = vm.READ_CHECK }
-    if a[k] == "--attn" { mode = vm.READ_ATTN }
-    if a[k] == "--stats" { stats = true }
-    if a[k] == "--ir" { ir = true }
-    if a[k] == "--t0" {
+    let f = a[k]
+    if f == "--check" { mode = vm.READ_CHECK }
+    if f == "--attn" { mode = vm.READ_ATTN }
+    if f == "--stats" { stats = true }
+    if f == "--ir" { ir = true }
+    if f == "--nofuse" { vmc.FUSE[0] = false }
+    if f == "--steps" | f == "--stack" | f == "--heap" | f == "--t0" | f == "--budget" {
         k = k + 1
-        t0 = parse_int(a[k])
-    }
-    if a[k] == "--stack" {
-        k = k + 1
-        stack = parse_int(a[k])
-    }
-    if a[k] == "--steps" {
-        k = k + 1
-        steps = parse_int(a[k])
+        let v = parse_int(a[k])
+        if f == "--steps" { steps = v }
+        if f == "--stack" { stack = v }
+        if f == "--heap" { heap = v }
+        if f == "--t0" { t0 = v }
+        if f == "--budget" { vmc_fuse.BUDGET[0] = v }
     }
     k = k + 1
 }
@@ -52,13 +57,15 @@ if C.err != "" {
 if ir {
     for l in vmc.listing(C) { print(l) }
 }
-let G = vmc.gen_stack(C, stack)
-let O = vmc.run_opts(G, vm.opts(steps, false, mode, t0))
+let G = vmc.build(C, stack, heap)
+let tr = clock_ns()
+let O = vmc_gen.run_opts(G, steps, mode, t0)
+let ms = max((clock_ns() - tr) / 1000000, 1)
 for l in O.text { print(l) }
 if stats {
     let z = vm.vm_size(G.prog)
-    print(format("# {} instructions, {} registers; step net: {}; {} steps, {} reads", G.nins, G.k, vm.size_str(z),
-                 O.steps, O.reads))
+    print(format("# {} instructions, {} registers; step net: {}; {} steps, {} reads; run {} ms ({} steps / s)", G.nins,
+                 G.k, vm.size_str(z), O.steps, O.reads, ms, O.steps * 1000 / ms))
 }
 if O.err != "" {
     if O.line > 0 {

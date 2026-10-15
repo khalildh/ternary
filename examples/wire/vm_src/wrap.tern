@@ -1,0 +1,16 @@
+# tern ints are 40 balanced trits and wrap: the step machine reproduces it bit for bit
+let x = INT_MAX
+print(x + 1, x + x, -x - 1, x - (-x), x * x, x * 3, x * -2, (x / 2) * 3)
+print(x + 1 == -x, x > x - 1, -x < x, x <=> -x, max(x, -x), min(x, -x), abs(-x))
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+for n in [18, 19, 20, 21, 25, 27, 40] { print(n, fact(n)) }
+let p = 3486784401
+print(p * p, p * p * p, (p * p) / 7, (p * p) % 1000003, -(p * p) % 97)
+let h = 1
+for i in 0..30 { h = h * 31 + i * 7919 }
+print(h)
+let big = 4611686018427387904
+print(big + big, big - (-big), big * 2, big * 2 - big, (big + big) / 3)

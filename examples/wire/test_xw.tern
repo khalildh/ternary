@@ -1,0 +1,83 @@
+# xw.tern: exact 40-trit tern arithmetic in a wire net, against tern's own ints on edge and random
+# values (one step of a step machine whose static range proof passed).
+import wire
+import vm
+import xw
+
+let I = INT_MAX
+let EDGE = [0, 1, -1, 2, -2, I, -I, I - 1, -I + 1, I / 2, -I / 2, I / 2 + 1, 3039416364764232200,
+            1000000007, -999999999999, 4611686018427387904, -4611686018427387904]
+
+fn bit(l: logic) -> int { if l { return 1 }; return 0 }
+fn sgn(t: trit) -> int { return match t { '-' => -1, '0' => 0, '+' => 1 } }
+
+fn machine() -> vm.Prog {
+    let names = ["a", "b", "s", "d", "lt", "le", "eq", "c3", "mn", "mx", "ab", "ng", "p", "ok", "lq"]
+    let lo: list[int] = []
+    let hi: list[int] = []
+    for n in names {
+        push(lo, -I)
+        push(hi, I)
+    }
+    let m = vm.vm_new_ranged(names, 0, lo, hi)
+    let X = xw.xw_new(m)
+    let a = vm.vm_var(m, "a")
+    let b = vm.vm_var(m, "b")
+    vm.vm_set(m, "s", xw.add(X, a, b, 1))
+    vm.vm_set(m, "d", xw.add(X, a, b, -1))
+    vm.vm_set(m, "lt", xw.lt(X, a, b, false))
+    vm.vm_set(m, "le", xw.le(X, a, b, true))
+    vm.vm_set(m, "eq", xw.eq(X, a, b, false))
+    vm.vm_set(m, "c3", xw.cmp3(X, a, b))
+    vm.vm_set(m, "mn", xw.minv(X, a, b))
+    vm.vm_set(m, "mx", xw.maxv(X, a, b))
+    vm.vm_set(m, "ab", xw.absv(X, a))
+    vm.vm_set(m, "ng", xw.neg(X, b))
+    let (p, ok) = xw.mul_fast(X, a, b, 2147483647, 2147483647)
+    vm.vm_set(m, "p", p)
+    vm.vm_set(m, "ok", ok)
+    vm.vm_set(m, "lq", xw.eq(X, a, wire.w_const(m.c, 5), true))
+    return vm.vm_build(m, 0)
+}
+
+let P = machine()
+
+fn check(a: int, b: int) {
+    let init = [a, b]
+    for k in 0..13 { push(init, 0) }
+    let R = vm.vm_run(P, init, [], 1, false)
+    let r = R.trace[1]
+    assert_eq(r[2], a + b)
+    assert_eq(r[3], a - b)
+    assert_eq(r[4], bit(a < b))
+    assert_eq(r[5], 2 * bit(a <= b) - 1)
+    assert_eq(r[6], bit(a == b))
+    assert_eq(r[7], sgn(a <=> b))
+    assert_eq(r[8], min(a, b))
+    assert_eq(r[9], max(a, b))
+    assert_eq(r[10], abs(a))
+    assert_eq(r[11], -b)
+    let small = abs(a) <= 2147483647 & abs(b) <= 2147483647
+    assert_eq(r[13], bit(small))
+    if small { assert_eq(r[12], a * b) }
+    assert_eq(r[14], 2 * bit(a == 5) - 1)
+}
+
+fn test_static_proof_passed() { assert(P.stat, "static") }
+
+fn test_edges() {
+    for a in EDGE {
+        for b in EDGE { check(a, b) }
+    }
+}
+
+fn test_random() {
+    rand_seed(5)
+    for k in 0..60 {
+        let a = rand_int(-I, I)
+        let b = rand_int(-I, I)
+        check(a, b)
+        check(a, rand_int(-1000, 1000))
+        check(rand_int(-3000000000, 3000000000), rand_int(-3000000000, 3000000000))
+    }
+}

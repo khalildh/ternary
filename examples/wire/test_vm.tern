@@ -13,13 +13,13 @@ fn test_memory_read_is_the_latest_write() {
                 [40, 31, 12, 0], [40, 31, 52, 0]]
     for k in 0..len(rows) {
         let (ks, a, v) = rows[k]
-        vm.kv_append(kv, a, a * a, ks, v)
+        vm.kv_append_at(kv, a, ks, v)
         # address 3 was never written: the default row gives 0; the disabled row (address -1) never wins
-        for r in 0..4 { assert_eq(vm.attn_read(kv, r, r * r), want[k][r]) }
+        for r in 0..4 { assert_eq(vm.attn_read_at(kv, r), want[k][r]) }
     }
-    assert_eq(vm.attn_read(kv, -1, 1), 99)
+    assert_eq(vm.attn_read_at(kv, -1), 99)
     # both levels exactly one-hot: s1 masks address 1 (rows 2, 4, 6 and the default row), s2 picks row 6
-    let s1 = kv.keys[0][0..9] @ tensor([1, 1, 1, 1], "int64")
+    let s1 = kv.keys[0][0..9] @ tensor([1, 1, 1, 1, 1, 0], "int64")
     assert_eq(tmax(s1), 0)
     assert_eq(tsum(cast(eq(s1, 0), "int64")), 4)
 }
@@ -27,11 +27,11 @@ fn test_memory_read_is_the_latest_write() {
 fn test_key_steps_past_the_old_cap() {
     # the old single score (ks - B (r - a)^2) needed W * steps < 2^24; the lexicographic score has no cap
     let kv = vm.kv_new(4)
-    vm.kv_append(kv, 5, 25, 4611686018427387000, 7)
-    vm.kv_append(kv, 5, 25, 4611686018427387001, 8)
-    vm.kv_append(kv, 6, 36, 3, 9)
-    assert_eq(vm.attn_read(kv, 5, 25), 8)
-    assert_eq(vm.attn_read(kv, 6, 36), 9)
+    vm.kv_append_at(kv, 5, 4611686018427387000, 7)
+    vm.kv_append_at(kv, 5, 4611686018427387001, 8)
+    vm.kv_append_at(kv, 6, 3, 9)
+    assert_eq(vm.attn_read_at(kv, 5), 8)
+    assert_eq(vm.attn_read_at(kv, 6), 9)
     let P = V.hist_prog(9)
     let xs = [1, 2, 2, 0, 3]
     let o = vm.opts(100, true, vm.READ_CHECK, 100000000000000)
@@ -118,9 +118,9 @@ fn test_isa_every_step() {
 
 fn test_step_net_sizes() {
     let z = vm.vm_size(V.gcd_prog())
-    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 25, 82, 0, 0))
+    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 27, 86, 0, 0))
     let s = vm.vm_size(V.sort_prog(9))
-    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (14, 114, 328, 2, 2, 2))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (13, 117, 330, 2, 2, 2))
     let h = vm.vm_size(V.hist_prog(10))
     assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
     # the memory size does not change the net
