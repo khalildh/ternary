@@ -27,6 +27,7 @@
     POST /api/graph              {trace, pos, target?} -> the attribution graph of that prediction through the model's
                                  FFN transcoders (chat/attribution.py)
     GET  /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]   direct logit attribution of a token's logit at P (chat/dla.py)
+    GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (chat/numerics.py)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -50,7 +51,7 @@ from urllib.parse import unquote
 
 import numpy as np
 
-from . import evals, inspector
+from . import evals, inspector, numerics
 from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
@@ -206,7 +207,7 @@ class Chat:
         if any(not 0 <= t < backend.info["vocab"] for t in ids):
             raise ValueError("a token id is out of the vocabulary")
         tr = inspector.trace(backend, ids)
-        tr.model = name                       # the trace's model (chat/dla.py reads its weights)
+        tr.model = name                       # the trace's model (chat/dla.py, /api/inspect/numerics read it)
         tid = secrets.token_hex(6)
         with self.trace_lock:
             self.traces[tid] = {"model": name, "trace": tr, "acts": {}}
@@ -517,6 +518,15 @@ def make_handler(chat: Chat):
                     self._json(dla.dla(chat.get(getattr(tr, "model", None)), tr, int(unquote(q.get("pos", "0"))),
                                        int(tgt) if tgt else None, chat.tok.pieces))
                 except (KeyError, IndexError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
+                except Exception as e:                       # noqa: BLE001
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 500)
+            elif path == "/api/inspect/numerics":
+                try:
+                    tr = chat.trace(unquote(q.get("trace", "")))
+                    self._json(numerics.of_trace(tr, chat.get(getattr(tr, "model", None))))
+                except (KeyError, ValueError) as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()

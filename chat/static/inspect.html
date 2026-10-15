@@ -246,6 +246,17 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
         <div class="scrollx" id="heatwrap"><canvas id="heat"></canvas></div>
         <p class="hint" id="metric-note"></p>
       </div>
+      <!-- numerics -->
+      <div class="card" id="numcard">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Numerics</h2>
+          <select id="nummetric" aria-label="Numerics measure"></select>
+        </div>
+        <p class="hint" id="numsum" style="margin:0 0 8px"></p>
+        <div class="scrollx" id="numwrap" style="max-height:440px;overflow-y:auto"><canvas id="numheat"></canvas></div>
+        <p class="hint" id="numnote"></p>
+      </div>
+      <!-- /numerics -->
       <div class="card">
         <div class="row" style="margin-bottom:8px">
           <h2 class="grow" style="margin:0" id="attn-title">Attention</h2>
@@ -1204,6 +1215,119 @@ async function drawDla() {
       (diff ? "" : ` (at most ${d.bound.toFixed(3)})`) + `. ${d.next ? `Next came ${tl(d.next)} (logit ${d.next.logit.toFixed(2)}, rank ${d.next.rank + 1}).` : ""}` }),
     el("p", { className: "hint", textContent: "What each part wrote into the residual stream contributes to the target's logit, read through the final norm with this position's scale frozen; ▸ splits a layer's attention into its heads." }));
 }
+// ---- numerics: saturation headroom, quantization loss, softmax underflow (chat/numerics.py, /api/inspect/numerics)
+const NUM_METRICS = {
+  clipped: ["Clipped entries", "sites", "Entries clipped by each saturation (embedding, norm gains, projections, RoPE, attention output, residual adds, head); red: clipped."],
+  headroom: ["Headroom (bits)", "sites", "log2(limit / max |value|) before each saturation: darker is closer to the limit; red: clipped."],
+  rel_err: ["Quantization error", "quant", "Relative RMS error of each absmax quantization (the int8 input of every linear and the head; the hybrid's codes): |v − q·max/Q| / |v|. Shaded from 0 to the largest."],
+  crest: ["Crest factor", "quant", "max |v| / rms(v) of each quantized vector: a large one (one huge entry) leaves the other entries few levels. Shaded from 1 to the largest."],
+  zero_frac: ["Rounded to zero", "quant", "The share of a vector's nonzero entries that round to 0. Shaded from 0 to the largest."],
+  softmax: ["Softmax underflow", "softmax", "The share of each query's attention probabilities (all heads, the causal past) that are 0 in Q15: keys not attended to at all. Shaded from 0 to the largest."],
+  kv_err: ["K/V quantization error", "kv", "Relative error of the cached keys / values (ternary or levels) against the projections: |k̂ − k| / |k|. Shaded 0 to 1."],
+  kv_zero: ["K/V zeros", "kv", "The share of the cached keys' / values' entries quantized to 0. Shaded 0 to 1."],
+};
+let numData = null, numFor = null;
+$("nummetric").value = store.get("inspect.nummetric", "headroom");
+$("nummetric").onchange = () => { store.set("inspect.nummetric", $("nummetric").value); drawNumerics(); };
+function numOptions() {
+  const want = $("nummetric").value || store.get("inspect.nummetric", "headroom");
+  const ks = Object.keys(NUM_METRICS).filter(k => NUM_METRICS[k][1] !== "kv" || (numData && numData.kv));
+  $("nummetric").replaceChildren(...ks.map(k => el("option", { value: k, textContent: NUM_METRICS[k][0] })));
+  $("nummetric").value = ks.includes(want) ? want : "headroom";
+}
+numOptions();
+const numSiteLabel = (s) => (s.layer == null ? "" : `L${s.layer} `) + s.name;
+function numRows(m) {
+  const d = numData, src = NUM_METRICS[m][1];
+  if (src === "sites") return d.sites.map(s => ({ label: numSiteLabel(s), layer: s.layer, vals: m === "clipped" ? s.clipped : s.headroom_bits, s }));
+  if (src === "quant") return d.quant.map(q => ({ label: numSiteLabel(q), layer: q.layer, vals: q[m], q }));
+  if (src === "softmax") return d.softmax.map(s => ({ label: `L${s.layer} softmax`, layer: s.layer, vals: s.zero_frac, sm: s }));
+  const f = m === "kv_err" ? "rel_err" : "zero_frac";
+  return d.kv.layers.flatMap(L => ["k", "v"].map(z => ({ label: `L${L.layer} ${z}̂`, layer: L.layer, vals: L[z][f], kv: L[z] })));
+}
+function numSummary() {
+  const s = numData.summary, neg = (t) => el("span", { style: "color:var(--neg);font-weight:600", textContent: t });
+  const name = (x) => numSiteLabel(x);
+  const parts = [];
+  if (s.total_clipped) {
+    const top = s.clipped_sites.slice().sort((a, b) => b.clipped - a.clipped).slice(0, 3).map(c => `${name(c)} (${c.clipped})`).join(", ");
+    parts.push(neg(`${s.total_clipped} entries clipped`), ` at ${top}${s.clipped_sites.length > 3 ? "…" : ""}`);
+  } else parts.push("no saturation");
+  const hb = s.worst_headroom_bits;
+  parts.push(" · least headroom ", hb < 0 ? neg(`${hb.toFixed(1)} bits`) : `${hb.toFixed(1)} bits`, ` (${name(s.worst_headroom_site)})`);
+  parts.push(` · worst quantization error ${pct(s.worst_quant_site.rel_err)} (${name(s.worst_quant_site)})`);
+  parts.push(" · softmax underflow ", s.softmax_zero_frac > 0 ? neg(pct(s.softmax_zero_frac)) : "0%");
+  if (numData.kv) {
+    const e = numData.kv.layers.flatMap(L => [...L.k.rel_err, ...L.v.rel_err]);
+    parts.push(` · ${numData.kv.kind} K/V error ${pct(e.reduce((a, b) => a + b, 0) / e.length)} (mean)`);
+  }
+  $("numsum").replaceChildren(...parts);
+}
+async function drawNumerics() {
+  if (!trace) return;
+  if (numFor !== trace.trace) {
+    const want = trace.trace;
+    numFor = want; numData = null;
+    $("numsum").className = "hint"; $("numsum").textContent = "computing…";
+    $("numheat").width = 0; $("numheat").style.width = "0px"; $("numnote").textContent = "";
+    try {
+      const d = await api(`/api/inspect/numerics?trace=${want}`);
+      if (numFor !== want) return;
+      numData = d; numOptions();
+    } catch (e) {
+      if (numFor === want) { $("numsum").className = "hint err"; $("numsum").textContent = e.message; }
+      return;
+    }
+  }
+  if (!numData) return;
+  numSummary();
+  const m = $("nummetric").value, [title, , note] = NUM_METRICS[m], rows = numRows(m);
+  const T = numData.T, c = $("numheat"), wrap = $("numwrap"), P = palette();
+  $("numnote").textContent = note + " Rows: the sites in forward order; click a cell to select its layer and position.";
+  const lab = 104, cw = Math.max(4, Math.min(28, Math.floor((wrap.clientWidth - lab) / T))), ch = 14, dpr = devicePixelRatio || 1;
+  c.width = (lab + cw * T) * dpr; c.height = (ch * rows.length + 2) * dpr;
+  c.style.width = (lab + cw * T) + "px"; c.style.height = (ch * rows.length + 2) + "px";
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  let mx = 0;
+  for (const r of rows) for (const v of r.vals) if (v > mx) mx = v;
+  const color = (r, v, t) => {
+    if (m === "clipped") return v > 0 ? mix(P.bg, P.neg, 0.4 + 0.6 * Math.log1p(v) / Math.log1p(r.s.size)) : P.bg;
+    if (m === "headroom") return r.s.clipped[t] > 0 ? P.neg : seq(P, 1 - Math.min(v, 16) / 16);
+    if (m === "crest") return seq(P, mx > 1 ? (v - 1) / (mx - 1) : 0);
+    if (m === "kv_err" || m === "kv_zero") return seq(P, v);
+    return seq(P, mx > 0 ? v / mx : 0);
+  };
+  g.font = "10px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+  rows.forEach((r, i) => {
+    g.fillStyle = r.layer === sel.layer ? P.accent : P.ink;
+    g.fillText(r.label.length > 15 ? r.label.slice(0, 14) + "…" : r.label, lab - 6, i * ch + ch / 2);
+    for (let t = 0; t < T; t++) { g.fillStyle = rgbs(color(r, r.vals[t], t)); g.fillRect(lab + t * cw, i * ch, cw - (cw > 6 ? 1 : 0), ch - 1); }
+  });
+  g.strokeStyle = P.ink; g.lineWidth = 1.5;
+  g.strokeRect(lab + sel.pos * cw + 0.75, 0.75, cw - 1.5, ch * rows.length - 0.5);
+  const cell = (e) => {
+    const b = c.getBoundingClientRect(), t = Math.floor((e.clientX - b.left - lab) / cw), i = Math.floor((e.clientY - b.top) / ch);
+    return t >= 0 && t < T && i >= 0 && i < rows.length ? [i, t] : null;
+  };
+  c.onmousemove = (e) => {
+    const k = cell(e);
+    if (!k) return tip();
+    const [i, t] = k, r = rows[i], v = r.vals[t];
+    const lines = [el("div", { className: "mono", textContent: `${r.label} · position ${t} ${JSON.stringify(piece(trace.tokens[t]))}` })];
+    if (r.s) lines.push(el("div", { textContent: `${r.s.clipped[t]} of ${r.s.size} clipped · headroom ${r.s.headroom_bits[t].toFixed(2)} of ${r.s.limit_bits} bits` }));
+    else if (r.q) lines.push(el("div", { textContent: `${r.q.kind}, ${2 * r.q.levels + 1} levels · error ${pct(r.q.rel_err[t])} · crest ${r.q.crest[t].toFixed(2)} · to zero ${pct(r.q.zero_frac[t])}` }));
+    else if (r.sm) lines.push(el("div", { textContent: `${r.sm.zero[t]} probabilities 0 (${pct(r.sm.zero_frac[t])})` }));
+    else lines.push(el("div", { textContent: `error ${pct(r.kv.rel_err[t])} · zeros ${pct(r.kv.zero_frac[t])} · head scales ${r.kv.scale[t].map(num).join(" ")}` }));
+    if (!r.s) lines.splice(1, 0, el("div", { textContent: `${title}: ${num(v)}` }));
+    tip(e, lines);
+  };
+  c.onmouseleave = () => tip();
+  c.onclick = (e) => { const k = cell(e); if (k) select({ pos: k[1], layer: rows[k[0]].layer ?? sel.layer }); };
+}
+const drawHeatBase = drawHeat;          // the numerics redraw with the layers x positions heatmap (selection, resize)
+drawHeat = function () { drawHeatBase(); drawNumerics(); };
+// ---- /numerics
 
 addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (arch) renderArch(arch); if (trace) drawAll(); });

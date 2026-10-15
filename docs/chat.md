@@ -103,6 +103,27 @@ rounding is per entry) o_proj's accumulator is a sum over the heads' column bloc
 head's share is exact up to o_proj's output rounding (half a Q16 step per entry, `heads_error`). Supported: the
 integer transformer (attention per head, the MLP) and the integer hybrid (attention per head through its o
 projection, the triadic FFN as one block).
+### Numerics
+
+The **Numerics** card (Activations; `chat/numerics.py`) shows where the integer-only arithmetic loses information on
+the inspected context. It re-runs the reference forward with every saturation and rounding instrumented (its logits
+are the reference's bit for bit: `tests/test_numerics.py`) and draws a sites x positions heatmap of one measure:
+
+- **saturation**, at every clip: the embedding, each norm's gain (int32), q / k / v / gate / up (int16 Q11; the
+  hybrid's q / k / v and RoPE: +-(2^20 - 1), its code projections: +-(2^24 - 1)), RoPE, the attention output, o /
+  down (int32), `SiLU(gate) * up`, the residual adds and the logits: the entries clipped, and the *headroom*
+  log2(limit / max |value before the clip|) in bits (negative: clipped);
+- **quantization**, at every absmax rounding (the int8 input of every linear and of the head, the hybrid's int8
+  attention output and its codes on -CQ..CQ): the relative RMS error |v - q max / Q| / |v| of the rounded vector v
+  (the gain-scaled norm input: the norm's 1/rms is one factor per vector), the crest factor max |v| / rms(v) (one
+  huge entry leaves the rest few levels) and the share of nonzero entries that round to 0;
+- **softmax underflow**: the share of the causal attention probabilities that are 0 in Q15 (keys not attended to at
+  all), per layer and query;
+- the hybrid's **K / V cache**: the relative error of the ternary (or level) keys and values against the projections
+  and their share of zeros (the API also has the per-head scales and the levels' histogram).
+
+The summary line names the clipped sites (in red), the least headroom, the worst quantization error and the softmax
+underflow.
 
 ## Pieces
 
@@ -119,6 +140,7 @@ projection, the triadic FFN as one block).
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
 | `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
+| `chat/numerics.py` | the inspector's integer numerics: saturation headroom, quantization loss, softmax underflow, K / V quantization |
 | `chat/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
 
 Backends (`--backend`):
@@ -569,6 +591,12 @@ every answer that mentions tokens has their `pieces`):
 
 A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
 `chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.
+`GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
+size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
+zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:
+{rel_err: [T], zero_frac: [T], scale: [T][H], hist}}]}, summary: {total_clipped, clipped_sites,
+worst_headroom_bits, worst_headroom_site, worst_quant_site, softmax_zero_frac}}` (`layer` null: the embedding, the
+final norm, the head).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the
