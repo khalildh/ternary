@@ -154,6 +154,27 @@ fn ints_tensor(l: list[int]) -> tensor[int64, 1] {
 
 fn loss_sum(X: HM.Ctx) -> int { return tsum(X.LOSS) }
 
+# set_gain=NAME:VALUE[,NAME:VALUE...] (e.g. 0.ga:0.25): every entry of gain NAME (L.ga, L.gm or gf) set to VALUE
+# (Q16: round(VALUE 2^16)) with a fresh optimizer state (momentum 0, a new rule state: normalizer and step count 0),
+# to revive a collapsed gain when resuming or branching
+fn set_gains(c: HM.Cfg, P: HM.Params, spec, seed) {
+    if spec == "" { return () }
+    for item in split(spec, ",") {
+        let kv = split(item, ":")
+        if len(kv) != 2 { panic(format("set_gain={}: NAME:VALUE (e.g. 0.ga:0.25)", spec)) }
+        let q = int(floor(parse_float(kv[1]) * 65536.0 + 0.5))
+        let found = false
+        for i in 0..2 * c.NL + 1 {
+            if gain_name(c, i) == kv[0] {
+                P.gains[i] = HM.gain_of(zeros("int64", [c.D]) + q, HM.rseed(seed, gain_k(c, i)))
+                found = true
+            }
+        }
+        if -found { panic(format("set_gain: no gain {} (L.ga, L.gm with L < {}, or gf)", kv[0], c.NL)) }
+        print(format("set_gain: {} = {} (Q16) everywhere, fresh optimizer state", kv[0], q))
+    }
+}
+
 # One training step on (tok, tgt): forward, backward and update as one GPU batch (the gpu path: no CPU work in
 # between), in two halves: step_begin queues it (the CPU can prepare the next batch meanwhile), step_end waits and
 # returns [loss sum Q16, gmul, clips]
@@ -183,7 +204,8 @@ if mode == "steps" {
     let lr = parse_int(arg(6, str(HM.LR)))
     let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
-    let X = HM.ctx(c, GPU)
+    set_gains(c, P, opt("set_gain", ""), seed)
+    let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
     let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
@@ -267,13 +289,20 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # sessions): the same warmup (10% of the first session's tokens=, or warmup_tokens=), then lr constant; decay_tokens=N
 # (or decay=F, a fraction of tokens=) decays it to lr_min (a fraction of lr, default 0.1) over the last N tokens
 # (decay_shape=linear, the default, or cos); without a decay the run stays stable to its end. A wsd run keeps its
-# schedule in RUN/sched.npy ([1, warmup, lr, seed, decay steps, lr_min Q16, shape, steps]; options given on a resume
+# schedule in RUN/sched.npy ([1, warmup, lr, seed, decay steps, lr_min Q16, shape, steps, gain_wd]; options given on a resume
 # replace its entries): resumed with a larger tokens= it continues the stable phase as if it had been started with
 # that tokens=, bit for bit. branch=STATE (RUN/step_NNNNN or RUN/resume_NNNNN of a wsd run) starts a new run that
 # continues STATE with a decay of decay_tokens= (the parent's schedule, data order and step count): it ends where the
 # parent would with tokens = its step's tokens + decay_tokens and that decay, bit for bit, and leaves the parent alone.
+#
+# Weight decay (lr / 10, decoupled) applies to the matrices only; gain_wd=1 decays the RMSNorm gains too (the rule
+# before the gains were exempted: a gain's gradient is too weak to hold it against the decay, so the gains shrank in
+# lockstep and layer 0's attention gain collapsed to ~0; docs/integer_hybrid.md). A wsd run keeps it in sched.npy
+# (entry 8; an older 8-entry sched.npy resumes without, with a note); a cos run needs gain_wd=1 on every resume.
+# set_gain=NAME:VALUE[,...] (e.g. set_gain=0.ga:0.25) sets a gain vector to VALUE with a fresh optimizer state at the
+# start of this session (give it once: a later resume without it continues from the saved state).
 
-# a wsd schedule: [1, warmup, lr, seed, decay steps, lr_min Q16, shape (0 linear, 1 cos), steps]
+# a wsd schedule: [1, warmup, lr, seed, decay steps, lr_min Q16, shape (0 linear, 1 cos), steps, gain_wd]
 fn wsd_factor(sc: list[int], i) {
     let warm = sc[1]
     let ds = sc[4]
@@ -361,10 +390,21 @@ fn train(run) {
         panic("branch=: the parent run has no sched.npy (a sched=wsd run)")
     } else if opt("sched", "cos") == "wsd" {
         if opt("warmup_tokens", "") != "" { warm = max(1, fdiv(parse_int(opt("warmup_tokens", "")) + N - 1, N)) }
-        sc = [1, warm, lr, seed, 0, 6554, 0, steps]
+        sc = [1, warm, lr, seed, 0, 6554, 0, steps, 0]
     } else if opt("sched", "cos") != "cos" {
         panic("sched=cos or sched=wsd")
     }
+    # weight decay on the gains: gain_wd= (default 0: none), else a wsd run's kept sc[8] (a sched.npy of 8 entries,
+    # written before the option existed: 0, the new rule, with a note; gain_wd=1 reproduces such a run)
+    let gwd = 0
+    if opt("gain_wd", "") != "" {
+        gwd = parse_int(opt("gain_wd", ""))
+    } else if len(sc) > 8 {
+        gwd = sc[8]
+    } else if len(sc) > 0 {
+        print("note: sched.npy predates gain_wd= (its run decayed the gains); continuing without (gain_wd=1 keeps it)")
+    }
+    if gwd != 0 & gwd != 1 { panic("gain_wd=0 or gain_wd=1") }
     let step0 = 0
     let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
     let train_ns = 0
@@ -421,6 +461,7 @@ fn train(run) {
         sc[3] = seed
         sc[4] = ds
         sc[7] = steps
+        if len(sc) < 9 { push(sc, gwd) } else { sc[8] = gwd }
         save_tensor(run + "/sched.npy", ints_tensor(sc))
     }
     let every = parse_int(opt("ckpt_every", str(max(1, int(0.1 * float(steps))))))
@@ -435,7 +476,7 @@ fn train(run) {
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
 
-    let X = HM.ctx(c, GPU)
+    let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
     let Bw = HM.bwd_bufs(X)
     let P = HM.params([], [])
     if src != "" {
@@ -454,10 +495,11 @@ fn train(run) {
         }
         write_file(run + "/log.txt", "")
     }
+    set_gains(c, P, opt("set_gain", ""), seed)
     let sname = "cos"
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
-    print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, checkpoints every {} steps, {}",
-                 steps, N, warm, lr, sname, every, env("TERN_DEVICE")))
+    print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",
+                 steps, N, warm, lr, sname, if_str(gwd == 1, "on", "off"), every, env("TERN_DEVICE")))
     if train_mask != "" | valid_mask != "" {
         print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
                      if_str(valid_mask != "", valid_mask, "none")))

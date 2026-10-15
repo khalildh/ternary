@@ -63,6 +63,28 @@ decay (bit for bit, `tests/test_hybrid_int.py`); pass the parent's `data=` (and 
 changes a decay already under way prints a note. The default `sched=cos` is unchanged (and its runs have no
 `sched.npy`).
 
+### No weight decay on the gains; reviving a collapsed gain
+
+The decoupled weight decay (lr/10) applies to the matrices only. Until 2026-10 it applied to the RMSNorm gains (`ga`,
+`gm`, `gf`) too, as MLX's AdamW does; but a gain's gradient is too weak to hold it against the decay, so over a long
+run every layer's `gm` decayed in lockstep (1.0 → 0.40 at 150M tokens in `runs/mix-d768-l12`, the pure decay curve)
+and layer 0's attention gain `0.ga` collapsed to ~0.02 (layers 1–11: 0.26–0.71): its attention output RMS 0.012 vs ~1
+elsewhere, uniform heads, ablating it cost +0.001 nats — a dead sublayer. `gain_wd=1` restores the old rule (to
+reproduce an old run bit for bit; `Trainer(gain_wd=1)` in the spec). A wsd run records it in `sched.npy` (entry 8); a
+`sched.npy` from before (8 entries) resumes with the new default and a note; a cos run needs `gain_wd=1` on every
+resume.
+
+`set_gain=NAME:VALUE[,NAME:VALUE...]` sets every entry of a gain vector (`L.ga`, `L.gm`, `gf`) to VALUE (Q16:
+round(VALUE·2^16)) with a fresh optimizer state (momentum 0, normalizer and step count 0) at the start of this session
+(give it once; a later resume without it continues from the saved state). `Trainer.set_gain` in the spec. E.g.
+continuing the stable phase of `runs/mix-d768-l12` in a copy, with layer 0's attention gain at layer 1's mean:
+
+```sh
+mkdir runs/mix-d768-l12-v2
+cp -R runs/mix-d768-l12/{cfg.npy,sched.npy,resume.npy,tokenizer.json,resume_36622} runs/mix-d768-l12-v2/
+$B train runs/mix-d768-l12-v2 data=data/mix tokens=450000000 set_gain=0.ga:0.25
+```
+
 ### Fine-tuning with a loss mask (SFT)
 
 A data dir may hold **loss masks** next to its tokens: `train.mask.bin` / `valid.mask.bin`, one byte per token of
@@ -179,7 +201,7 @@ stochastic rounding, the int128 running mean square without lag, global clipping
     P' = floor((v + (h mod 2^16)) / 2^16)       (rows: halved above 32512, doubled below 8129, e adjusted)
 
 with the per-row normalizer for matrices (per tensor for gains), L = min(⌊lr·2^24/e⌋, 2^31 − 1) Q16 LSBs of the int16
-master (gains: L = lr), decoupled weight decay lr/10 on every tensor (as MLX's AdamW), lr peak 2e-3 · 192 / D
+master (gains: L = lr), decoupled weight decay lr/10 on the matrices (not the gains, below), lr peak 2e-3 · 192 / D
 (Q32: 8589935 at d192, 4294967 at d384; the float simulation's best at both widths) on the integer trainer's schedule
 (linear warmup over 10%, cosine to 0.1). State per parameter: int16 master + int8
 copy + int16 momentum = 5 bytes (AdamW: 12), plus 16 bytes of normalizer and 8 of scale per row.
