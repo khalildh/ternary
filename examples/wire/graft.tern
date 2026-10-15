@@ -3,7 +3,7 @@
 # The toy task: the sequence [a, PLUS, b, EQ] (a, b in 0..N-1), and the next token is a + b. A one-layer
 # transformer with a residual stream X (D dims per position, int64) does it exactly:
 #
-#   X  = E[tok] + P[pos]                                  embedding: int8 rows (value, code, constant cells)
+#   X  = E[tok] + P[pos]                                  embedding: int8 rows (centered value, code, constants)
 #   X += Wo · attend(Wq X, Wk X, Wv X)                    two heads, integer softmax (iexp): index reads of the
 #                                                          tokens at positions 0 and 2. Each copies the token's
 #                                                          [VAL, CODE] into a slot and, through one more value row
@@ -68,12 +68,16 @@ fn w_onehot(c: Circuit, i: int, n: int) -> list[int] {
     return out
 }
 
-# The addition skill: inputs a, b; outputs the one-hot of a + b over 0..K-1.
-fn add_circuit(K: int) -> (Circuit, list[int]) {
+# Number features are centered: a number token's VAL is its value minus center(N) (a zero-mean feature, as a
+# normalized model's would be; it keeps the read-in's training from trading the value against a bias).
+fn center(N: int) -> int { return N / 2 }
+
+# The addition skill on centered inputs ua = a - C, ub = b - C: the one-hot of a + b = ua + ub + 2C over 0..K-1.
+fn add_circuit(K: int, C: int) -> (Circuit, list[int]) {
     let c = w_new()
     let a = w_input(c)
     let b = w_input(c)
-    return (c, w_onehot(c, wire.w_add(c, a, b), K))
+    return (c, w_onehot(c, w_lin(c, [(a, 1), (b, 1)], 2 * C), K))
 }
 
 # ---- layout, embedding -------------------------------------------------------------------------------------
@@ -140,14 +144,15 @@ fn wire_dim(L: Lay, c: Circuit, rel: list[int], w: int) -> int {
     return L.WIRE + rel[w]
 }
 
-# Embedding (V, D): ONE = 1 and the circuit's constant cells on every token, VAL = the value of a number token,
+# Embedding (V, D): ONE = 1 and the circuit's constant cells on every token, VAL = the centered value of a number
+# token (value - center(N)),
 # CODE = R pseudo-random trits per token (the rest of a learned embedding: the read-in has to ignore them).
 fn embedding(L: Lay, c: Circuit, cst: list[int], seed: int) -> tensor[int8, 2] {
     let rnd = to_ints(rand32([L.V * L.R], seed, 1))
     let E = zmat(L.V, L.D)
     for t in 0..L.V {
         E[t][L.ONE] = 1
-        if t < L.K { E[t][L.VAL] = t }
+        if t < L.K { E[t][L.VAL] = t - center(L.N) }
         for r in 0..L.R { E[t][L.CODE + r] = rnd[t * L.R + r] % 3 }
         for i in 0..len(cst) { E[t][L.CST + i] = c.cval[cst[i]] }
     }
@@ -237,7 +242,7 @@ fn module_blocks(L: Lay, c: Circuit, outs: list[int], rel: list[int], rout: list
 }
 
 # The whole hand-set model around a module with two inputs, read in from the VAL dim of the tokens at positions
-# 0 and 2 (u0 = a, u1 = b), and K outputs written to RES (DR = K, identity read-out); the head maps RES[k] to
+# 0 and 2 (u0 = a - C, u1 = b - C, C = center(N): the circuit takes centered inputs), and K outputs written to RES (DR = K, identity read-out); the head maps RES[k] to
 # token k.
 fn build(c: Circuit, outs: list[int], N: int, R: int, seed: int) -> Model {
     let K = len(outs)
@@ -263,7 +268,7 @@ fn wpos_of(L: Lay, c: Circuit, rel: list[int]) -> list[int] {
 }
 
 fn build_add(N: int, R: int, seed: int) -> Model {
-    let (c, outs) = add_circuit(2 * N - 1)
+    let (c, outs) = add_circuit(2 * N - 1, center(N))
     return build(c, outs, N, R, seed)
 }
 

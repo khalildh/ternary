@@ -48,13 +48,14 @@ The same graft gives `max(a, b)` and `|a - b|` (in the tests).
 
 ## Design
 
-Residual dims (D = 194 for N = 16, 8 code trits per token):
+Residual dims (D = 195 for N = 16, 8 code trits per token):
 
-    ONE | VAL | CODE (8) | POS (4) | SA (9) | SB (9) | RES (31) | CST (33) | WIRE (98)
+    ONE | VAL | CODE (8) | POS (4) | SA (9) | SB (9) | RES (31) | CST | WIRE      (CST + WIRE = 132 wires)
 
-- **Embedding.** A number token's VAL is its value (an exact integer feature, as a number token's embedding could
-  carry one); CODE is 8 pseudo-random trits per token, the rest of an embedding that the read-in has to ignore;
-  ONE is 1 on every token. POS is the positional one-hot.
+- **Embedding.** A number token's VAL is its value minus 8 (an exact integer feature, centered as a normalized
+  model's features are; the module takes centered inputs and adds the 2 · 8 back); CODE is 8 pseudo-random trits
+  per token, the rest of an embedding that the read-in has to ignore; ONE is 1 on every token. POS is the
+  positional one-hot.
 
 - **The wire vector is a slice of the residual stream.** Wire 0 (the constant 1 that gates every plain sum) is
   the ONE dim; the circuit's other constant cells are CST dims set by the embedding on every token; every input and
@@ -77,7 +78,7 @@ Residual dims (D = 194 for N = 16, 8 code trits per token):
 
 - **Read-in: a value row of the index-read head.** The module's input i is `r_i · x_src`, a trit row over the
   attended token's embedding (VAL and CODE; bias-free, like every BitLinear): one more value row of head i,
-  whose output projection writes it to the input wire's dim. Hand-set, `r_i = e_VAL`. Reading at the source
+  whose output projection writes it to the input wire's dim. Hand-set, `r_i = e_VAL` (so u = (a − 8, b − 8)). Reading at the source
   position and moving the number with the head keeps the read-in per token (the same token, the same value)
   instead of making one projection disentangle two tokens' features at the query position.
 
@@ -93,7 +94,8 @@ BitLinear's scale). The module runs at every position, like any FFN; only the EQ
 `examples/wire/test_graft.tern` (8 tests, ~16 s in the interpreter): on all 256 inputs
 
 - the argmax after EQ is a + b, and the logits are exactly the one-hot of a + b;
-- every module wire, read back from the residual stream at EQ, equals the reference evaluator `w_ref` on (a, b);
+- every module wire, read back from the residual stream at EQ, equals the reference evaluator `w_ref` on
+  (a − 8, b − 8);
 - the attention probabilities at EQ are exactly one-hot on positions 0 / 2, the slots hold a and b and their code
   trits bit for bit;
 - the factored form used for training (`G.factored`: read-in, module, read-out, head) gives the residual
@@ -108,21 +110,36 @@ present), 65 held out; the integer trit update (`U.update`, gamma 100, eta 26000
 gradients (Q15). Accuracy is the argmax after EQ.
 
 **Gradient through the frozen module.** Its outputs are step functions of its inputs (zero derivative almost
-everywhere), so the read-in gets a box-smoothed discrete derivative of the module, run as a black box on
-shifted inputs: `g_i = Σ_{j=1..J} Φ(u + j e_i) − Φ(u − j e_i)`, J = 32 (the answer range), with
-`Φ(u') = −(target logit given y = M(u'))`, linear in y through the read-out and head. It uses the target logit,
-not the cross-entropy: with a one-hot answer every wrong in-range output is equally bad, and the softmax
-normalizer's part of the gradient points u *out* of the module's range (all outputs 0 costs less than a
-confident wrong answer), which is what the first version did (read-in accuracy stuck at 0-15%). With the
-target term the derivative is "move s toward the answer when it is within J", and at the exact read-in it is 0.
+everywhere), so the read-in gets a box-smoothed discrete derivative through everything downstream (module,
+read-out, head; frozen, run exactly as a black box on shifted inputs):
 
-Two more things the first versions got wrong, both from trit weights moving in steps of 1:
+    g_i = Σ_{j=1..J} Φ(u + j e_i) − Φ(u − j e_i)
+    Φ(u') = −[the module answers (a nonzero output) and the argmax is right, given module inputs u']
 
-- The read-in at the EQ position (one projection over both slots) failed: the module sees only u0 + u1, so both
-  rows get the same gradient and flip together (the weight on a jumps by 2), and an uncentered feature (VAL, 0..15)
-  takes the largest gradient whenever the bias is off, so bias errors get "fixed" by flipping VAL. Reading at the
-  source position (one row per head, each sees one token) and bias-free (no ONE / POS dims) removed both; a
-  float simulation of the update converged on 15 of 16 seeds in 7-450 steps that way.
+over the examples the model gets wrong with the module silent. J = 32 (the answer range), so a step costs
+2 · 2J extra evaluations of the (tiny) module, read-out and head per example; `G_rin[i] = Σ_b g_i(b) · x_i(b)`
+then goes to the trit update like any gradient. At the exact read-in g = 0, so the read-in stays put once
+found. Read-out and head get the ordinary softmax cross-entropy gradient.
+
+What did not work first, and why (each a property of trit weights moving in steps of 1 or of one-hot answers):
+
+- **Cross-entropy through the module.** Its linearization `g_y · M(u')` says every wrong in-range answer
+  costs the same, and the softmax normalizer's part points u *out* of the module's range (all outputs 0 is
+  cheaper than a confident wrong answer): read-in accuracy stayed at 0-15%. The correctness indicator (or the
+  target logit alone, which is the same with the hand-set read-out) points toward the answer whenever it is
+  within J.
+- **Correctness alone, with a learned read-out.** The trained head also answers some examples without the
+  module (its direct path from the slots); for those, every u' that silences the module counts as right, up to 32
+  times per example, and pushes u out of the module's range. Hence the two conditions: the module must answer,
+  and only examples that need the module count.
+- **One read-in at the query position over both slots.** The module sees only u0 + u1, so both rows got the same
+  gradient and flipped together (the weight on a jumps by 2): 0-15%. Reading at the source position, one row per
+  head, each sees one token, removes the symmetry.
+- **Bias dims and an uncentered value.** With ONE / POS visible to the read-in (collinear at a fixed position) and
+  VAL in 0..15, a bias error has its largest gradient on the VAL weight, so it got "fixed" by flipping VAL; and
+  code trits have nonzero means over the 16 number tokens, so they act as biases too. The read-in is now bias-free
+  (VAL and CODE only) and VAL is centered; a float simulation of the update on the same features went from ~50%
+  of seeds converging (uncentered) to 15 of 16 (centered).
 
 Results (N = 16, 191 train / 65 held-out pairs, chance ≈ 3%):
 

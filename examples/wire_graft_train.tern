@@ -12,17 +12,19 @@
 #   route    the same without the direct head path (Hq = 0): Rin, Rout, Hr trained
 #   readin   only Rin trained (read-out and head hand-set): can the update find the module's inputs?
 #   readout  only Rout, Hq, Hr trained (read-in hand-set): can it learn what the module's outputs mean?
+#   staged   readout for steps / 2, then the read-in re-randomized and trained alone through that learned
+#            read-out and head (frozen)
 #   ffn      no module: a trainable ReGLU layer of HID units on Xq (Wl, Wg: (HID, 32)), its outputs
 #            absmax-scaled to +-8 per position (as the real model's BitLinear inputs), then Rout, Hq, Hr
 #   linear   logits = Hq Xq (no hidden layer)
 #   handset  no training: the hand-set read-in / read-out / head (the exact model; 100%)
 #
 # Rout, Hq, Hr get the softmax cross-entropy gradient. The module's step functions have zero derivative almost
-# everywhere, so the read-in's gradient goes through a box-smoothed discrete derivative of the frozen module (run
-# as a black box, exactly): g_i = sum_{j=1..J} Phi(u + j e_i) - Phi(u - j e_i), Phi(u') = -(target logit given
-# y = M(u')). The target logit alone, not the cross-entropy: with a one-hot answer every wrong in-range output
-# costs the same, and the softmax normalizer's part of the gradient pushes u out of the module's range (where the
-# outputs are all 0) instead of toward the answer.
+# everywhere, so the read-in's gradient is a box-smoothed discrete derivative through everything downstream (the
+# module, read-out and head, frozen, run exactly on shifted inputs): g_i = sum_{j=1..J} Phi(u + j e_i) -
+# Phi(u - j e_i), Phi(u') = -[the answer is right given module inputs u']. Not the cross-entropy: with a one-hot
+# answer every wrong output costs about the same, and the softmax normalizer's part of the gradient pushes u out of
+# the module's range (where the outputs are all 0) instead of toward the answer.
 #
 # 75% of the 256 pairs train (every sum appears at least once), 25% are held out.
 #
@@ -102,6 +104,7 @@ let XTE = G.select(FALL, TE)
 let TTR = targets(TR)
 let TTE = targets(TE)
 let YTR = onehot15(TTR)
+let TGT = reshape(tensor(TTR, "int64"), [1, len(TTR)])
 
 # random sparse trits: 2/9 nonzero
 fn rand_trits(r: int, c: int, ctr: int) -> tensor[ptrit, 2] {
@@ -170,14 +173,24 @@ for jj in 0..2 * J {
 }
 let SIGN = tensor(SIGNS, "int64")          # (2J, 1)
 
-# smoothed discrete derivative of Phi(u') = gy . M(u') at u, per input: (2, B)
-fn grad_u(u: tensor[int64, 2], gy: tensor[int64, 2]) -> tensor[int64, 2] {
+# The read-in's gradient: the box-smoothed discrete derivative of Phi(u') = -[the module gives an answer (a nonzero
+# output) and the model's argmax is right, with module inputs u'], everything downstream (module, read-out, head)
+# frozen and run exactly, over the examples the model gets wrong with the module silent (where the rest of the
+# model answers alone, every silent u' would count as right and push u out of the module's range): (2, B)
+fn grad_u(W: list[tensor[ptrit, 2]], u: tensor[int64, 2], F: G.Feats) -> tensor[int64, 2] {
     let B = shape(u)[1]
+    let lq = W[2] @ F.q                                                         # the logits with y = 0
+    let lqt = contiguous(transpose(lq))
+    let alone = cast(eq(targmax(lqt), TGT[0]), "int64") * cast(gt(tmax(lqt), tmin(lqt)), "int64")
+    let need = reshape(alone * -1 + 1, [1, B])
     let g = zeros("int64", [2, B])
     for i in 0..2 {
         let up = reshape(reshape(u, [2, 1, B]) + OFF[i], [2, 2 * J * B])
-        let y = reshape(G.run_module(MOD, up), [K, 2 * J, B])
-        let phi = tsum(contiguous(transpose(y * reshape(gy, [K, 1, B]), [1, 2, 0])))    # (2J, B)
+        let y = G.run_module(MOD, up)                                            # (K, 2J B)
+        let lg = reshape(W[3] @ (W[1] @ y), [L.V, 2 * J, B]) + reshape(lq, [L.V, 1, B])
+        let answered = gt(tmax(contiguous(transpose(abs(reshape(y, [K, 2 * J, B])), [1, 2, 0]))), 0)
+        let right = eq(targmax(contiguous(transpose(lg, [1, 2, 0]))), TGT)       # (2J, B)
+        let phi = cast(right, "int64") * cast(answered, "int64") * need * -1
         g[i] = tsum(contiguous(transpose(phi * SIGN)))
     }
     return g
@@ -194,8 +207,7 @@ fn module_grads(W: list[tensor[ptrit, 2]], F: G.Feats) -> list[tensor[int64, 2]]
     let xr = W[1] @ y
     let d = dlogits(W[2] @ F.q + W[3] @ xr, YTR)
     let gr = transpose(W[3]) @ d
-    # the read-in's surrogate: the target logit alone (see the header)
-    let gu = grad_u(u, transpose(W[1]) @ (transpose(W[3]) @ (YTR * -1)))
+    let gu = grad_u(W, u, F)
     let grin = zeros("int64", [2, shape(F.a)[0]])
     grin[0] = F.a @ gu[0]
     grin[1] = F.b @ gu[1]
@@ -263,7 +275,7 @@ let HSW = [cast(HS.rin, "ptrit"), cast(HS.rout, "ptrit"), cast(HS.hq, "ptrit"), 
 if MODE == "handset" {
     W = HSW
 } else {
-    if MODE == "module" | MODE == "route" | MODE == "readin" | MODE == "readout" {
+    if MODE == "module" | MODE == "route" | MODE == "readin" | MODE == "readout" | MODE == "staged" {
         W = [rand_trits(2, G.read_dims(L), 1), rand_trits(DR, K, 2), rand_trits(L.V, L.RES, 3), rand_trits(L.V, DR, 4)]
         TRAIN = [0, 1, 2, 3]
         if MODE == "readin" {               # read-out and head hand-set: learn only where the module's inputs are
@@ -274,7 +286,7 @@ if MODE == "handset" {
             W = [W[0], W[1], HSW[2], W[3]]
             TRAIN = [0, 1, 3]
         }
-        if MODE == "readout" {              # read-in hand-set: learn what the module's outputs mean
+        if MODE == "readout" | MODE == "staged" {   # read-in hand-set: learn what the module's outputs mean
             W = [HSW[0], W[1], W[2], W[3]]
             TRAIN = [1, 2, 3]
         }
@@ -284,7 +296,7 @@ if MODE == "handset" {
                  rand_trits(L.V, L.RES, 4), rand_trits(L.V, DR, 5)]
             TRAIN = [0, 1, 2, 3, 4]
         } else {
-            if MODE != "linear" { panic("mode: module, route, readin, readout, ffn, linear or handset") }
+            if MODE != "linear" { panic("mode: module, route, readin, readout, staged, ffn, linear or handset") }
             W = [rand_trits(L.V, L.RES, 1)]
             TRAIN = [0]
         }
@@ -299,7 +311,15 @@ report(0, W, 0)
 let st: list[U.TState] = []
 for i in 0..len(W) { push(st, U.state(W[i], SEED * 100 + i)) }
 let flips = 0
+let HALF = STEPS / 2
 for t in 1..STEPS + 1 {
+    if MODE == "staged" & t == HALF + 1 {   # then forget the read-in and find it through the learned read-out
+        W[0] = rand_trits(2, G.read_dims(L), 1)
+        st[0] = U.state(W[0], SEED * 100)
+        TRAIN = [0]
+        print(format("staged: read-out and head frozen, read-in re-randomized at step {}", HALF))
+        report(HALF, W, 0)
+    }
     let gs = grads(W, XTR)
     for i in TRAIN { flips = flips + U.update(W[i], st[i], fit32(gs[i]), ETA, GAMMA) }
     if t % EVERY == 0 {
@@ -307,4 +327,4 @@ for t in 1..STEPS + 1 {
         flips = 0
     }
 }
-if MODE == "module" | MODE == "route" | MODE == "readin" { print(format("read-in: {}", W[0])) }
+if MODE == "module" | MODE == "route" | MODE == "readin" | MODE == "staged" { print(format("read-in: {}", W[0])) }

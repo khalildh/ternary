@@ -9,6 +9,7 @@ let N = 16
 let M = G.build_add(N, 8, 1)
 let SEQS = G.add_batch(M)
 let F = G.forward(M, SEQS)
+let C = G.center(N)                      # the module's inputs are centered: a - C, b - C
 
 fn test_answers_exact_on_every_input() {
     let got = G.answers(M, F)
@@ -21,7 +22,7 @@ fn test_module_wires_in_the_residual_equal_the_reference() {
     let T = M.lay.T
     for a in 0..N {
         for b in 0..N {
-            let want = w_ref(M.c, [a, b])
+            let want = w_ref(M.c, [a - C, b - C])
             assert_list_eq(G.wires_at(M, F, (a * N + b) * T + T - 1), want)
         }
     }
@@ -56,8 +57,8 @@ fn test_attention_is_an_exact_index_read() {
                 assert_eq(F.probs[0][i][L.T - 1][j], pa)
                 assert_eq(F.probs[1][i][L.T - 1][j], pb)
             }
-            assert_eq(F.x[L.SA][col], a)
-            assert_eq(F.x[L.SB][col], b)
+            assert_eq(F.x[L.SA][col], a - C)
+            assert_eq(F.x[L.SB][col], b - C)
             for r in 0..L.R {          # the copied code trits are the source token's embedding
                 assert_eq(F.x[L.SA + 1 + r][col], M.E[a][L.CODE + r])
                 assert_eq(F.x[L.SB + 1 + r][col], M.E[b][L.CODE + r])
@@ -90,7 +91,7 @@ fn skill_exact(which: int) {
     let c = w_new()
     let a = w_input(c)
     let b = w_input(c)
-    let r = wire.w_max(c, a, b)
+    let r = wire.w_addk(c, wire.w_max(c, a, b), C)          # max(a - C, b - C) + C
     if which == 1 { r = wire.w_abs(c, wire.w_sub(c, a, b)) }
     let m = G.build(c, G.w_onehot(c, r, N), N, 5, 2)
     let got = G.answers(m, G.forward(m, G.add_batch(m)))
