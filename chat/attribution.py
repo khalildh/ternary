@@ -199,12 +199,30 @@ def load_transcoders(model_path):
     items = found.items() if isinstance(found, dict) else ((None, f) for f in (found or []))
     out = {}
     for key, f in items:
-        d = f if hasattr(f, "encode") else Dm.Dictionary.load(f)
+        d = f if hasattr(f, "encode") else Dm.Dictionary.load(f, model=model_path)
         site = getattr(d, "site", None) or (key if isinstance(key, str) else None)
         kind = getattr(d, "kind", "transcoder")
         if site and site.startswith("ffn.") and kind in (None, "transcoder"):
             out[int(site.split(".")[1])] = d
     return out
+
+
+class Unsupported(ValueError):
+    """A transcoder an attribution graph cannot trace through (sae/transcoder.py's tc-sparse and tc-dense)."""
+
+
+def unsupported_reason(tc, layer):
+    """Why a transcoder cannot be traced (None if it can): a graph needs an encoder linear in the residual given a
+    frozen gate. tc-sparse: with its codes frozen (selection, signs, gains, the per-token scale) the cube's output is
+    a constant of the prompt, with no linear path from the residual stream (its sources would be bilinear in two code
+    families with no frozen-gate linearization); tc-dense: no sparse features at all."""
+    if getattr(tc, "graphable", True):
+        return None
+    what = getattr(tc, "arch", None) or getattr(tc, "code", "transcoder")
+    why = ("its frozen codes make the FFN a constant of the prompt (no linear path from the residual stream)"
+           if getattr(tc, "tc", None) == "sparse" else "it has no sparse features")
+    return (f"the transcoder ffn.{layer} is a {what}: attribution graphs trace TopK-MLP transcoders only (tc-mlp, or "
+            f"chat.dictionaries' topk); {why}")
 
 
 # ------------------------------------------------------------------ attribution
@@ -217,7 +235,8 @@ class Attribution:
     s z / pre for signed ternary codes s z): its targets' directions are c w_enc, so its in-edges are contributions to
     its activation. attn_res=False leaves the attention gaps out: the targets are then the linearized model's own."""
 
-    def __init__(self, lin, transcoders, target, attn_res=True, max_feature_nodes=None, batch=None):
+    def __init__(self, lin, transcoders, target, attn_res=True, max_feature_nodes=None, batch=None,
+                 on_unsupported="raise"):
         self.lin = lin
         X = lin
         L, T = lin.n_layers, len(lin.ids)
@@ -226,10 +245,16 @@ class Attribution:
         # sources
         fl, fp, ff, fa, fc, fg, fpre, enc, dec = [], [], [], [], [], [], [], [], []
         self.err_ffn, self.err_attn = [], []
-        self.tcs = []
+        self.tcs, self.notes = [], []
         for l in range(L):
             out = X.x[l + 1] - X.mid[l]
             tc = _tc_of(transcoders, l)
+            why = None if tc is None else unsupported_reason(tc, l)
+            if why:
+                if on_unsupported == "raise":
+                    raise Unsupported(why)
+                self.notes.append(why + ": its FFN output is in the error nodes")
+                tc = None
             self.tcs.append(tc)
             if tc is None:
                 self.err_ffn.append(out)
@@ -237,13 +262,19 @@ class Attribution:
                 acts = np.asarray(tc.encode(X.mid[l]), np.float64)
                 W_enc, W_dec = np.asarray(tc.W_enc, np.float64), np.asarray(tc.W_dec, np.float64)
                 const = np.asarray(tc.b_enc, np.float64) - np.asarray(tc.pre_bias, np.float64) @ W_enc
+                # the input transform h = (mid * in_gain) * in_scale(mid) (identity for chat.dictionaries' own):
+                # in_gain folded into the encoder, the per-row in_scale s frozen like the gate
+                g_in = np.asarray(getattr(tc, "in_gain", np.ones(D)), np.float64)
+                s_in = np.asarray(tc.in_scale(X.mid[l]) if hasattr(tc, "in_scale") else np.ones(T), np.float64)
+                W_eff = W_enc * g_in[:, None]
                 t, f = np.nonzero(acts)
-                pre = (X.mid[l][t] * W_enc[:, f].T).sum(-1) + const[f]
-                # the frozen gate: activation = c pre (TopK-ReLU: c = 1; signed codes s z: c = s z / pre)
+                pre = s_in[t] * (X.mid[l][t] * W_eff[:, f].T).sum(-1) + const[f]
+                # the frozen gate: activation = c pre (TopK-ReLU: c = 1, up to the input's int8 rounding for a
+                # transcoder reading the hybrid's quantized FFN input; signed codes s z: c = s z / pre)
                 c = np.where(pre != 0, acts[t, f] / np.where(pre != 0, pre, 1), 0.0)
                 fl.append(np.full(len(t), l)), fp.append(t), ff.append(f), fa.append(acts[t, f])
-                fc.append(c * const[f]), fg.append(c), fpre.append(pre)
-                enc.append(W_enc), dec.append(W_dec)
+                fc.append(c * const[f]), fg.append(c * s_in[t]), fpre.append(pre)
+                enc.append(W_eff), dec.append(W_dec)
                 self.err_ffn.append(out - acts @ W_dec)          # b_dec and the transcoder's error
             self.err_attn.append(X.attn_res[l] if attn_res else np.zeros((T, D)))
         cat = lambda a, dt: np.concatenate(a).astype(dt) if a else np.zeros(0, dt)
@@ -412,9 +443,16 @@ def _threshold(scores, frac):
 # ------------------------------------------------------------------ the API
 
 def graph(backend, ids, transcoders, pos=-1, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200,
-          pieces=None, max_feature_nodes=None):
+          pieces=None, max_feature_nodes=None, on_unsupported="raise"):
     """The pruned attribution graph of the logit of target (default: the model's top token) at position pos of
-    the context ids, as JSON-serializable dict (docs/attribution.md)."""
+    the context ids, as JSON-serializable dict (docs/attribution.md). A transcoder it cannot trace through
+    (unsupported_reason: tc-sparse, tc-dense): on_unsupported "raise" raises Unsupported (a ValueError) with the
+    reason; "error" puts that layer's FFN in its error nodes, as without a transcoder, and says so in "notes"."""
+    if on_unsupported == "raise":
+        for l, tc in sorted((transcoders or {}).items(), key=lambda kv: str(kv[0])):
+            why = unsupported_reason(tc, int(str(l).split(".")[-1]))
+            if why:
+                raise Unsupported(why)
     ids = [int(t) for t in ids][-int(backend.info["max_len"]):]
     if not ids:
         raise ValueError("no tokens to attribute")
@@ -424,17 +462,17 @@ def graph(backend, ids, transcoders, pos=-1, target=None, node_threshold=0.8, ed
         raise IndexError(f"position out of the context ({T0} tokens)")
     lin = linearize(backend, ids[:pos + 1])
     return graph_of(lin, transcoders, target, node_threshold, edge_threshold, max_nodes, pieces, max_feature_nodes,
-                    tokens=ids)
+                    tokens=ids, on_unsupported=on_unsupported)
 
 
 def graph_of(lin, transcoders, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200, pieces=None,
-             max_feature_nodes=None, tokens=None):
+             max_feature_nodes=None, tokens=None, on_unsupported="raise"):
     pos = len(lin.ids) - 1
     true = np.asarray(lin.trace.logits[pos], np.float64)
     target = int(np.argmax(true)) if target is None else int(target)
     if not 0 <= target < len(true):
         raise IndexError(f"target {target} outside the vocabulary ({len(true)})")
-    at = Attribution(lin, transcoders, target, max_feature_nodes=max_feature_nodes)
+    at = Attribution(lin, transcoders, target, max_feature_nodes=max_feature_nodes, on_unsupported=on_unsupported)
     repl, compl = at.scores()
     keep, emask = at.prune(node_threshold, edge_threshold, max_nodes)
     tn = at._target_nodes()
@@ -485,4 +523,5 @@ def graph_of(lin, transcoders, target=None, node_threshold=0.8, edge_threshold=0
     return {"pos": pos, "target": {"id": target, "logit": float(true[target]), "prob": float(p[target]),
                                    "value": true_val},
             "tokens": list(tokens if tokens is not None else lin.ids), "n_layers": L, "kind": lin.kind,
-            "nodes": nodes, "edges": edges, "replacement_score": repl, "completeness": compl, "stats": stats}
+            "nodes": nodes, "edges": edges, "replacement_score": repl, "completeness": compl, "stats": stats,
+            "notes": list(at.notes)}

@@ -84,7 +84,7 @@ class StandInDictionary:
     """chat.dictionaries.Dictionary's contract: site, kind, layer, k, F, d_in, d_out, meta, encode."""
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, model=None):
         z, d = np.load(path), cls()
         d.W_enc, d.b_enc, d.W_dec, d.b_dec, d.pre_bias = (z[n] for n in ("W_enc", "b_enc", "W_dec", "b_dec", "pre_bias"))
         d.k, d.kind, d.site, d.arch = int(z["k"]), str(z["kind"]), str(z["site"]), str(z["arch"])

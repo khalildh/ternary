@@ -12,7 +12,9 @@ Files: <model dir>/dictionaries/*.npz in sae/model.py's format (the parameters i
 "config" json array: sae.model.load reads every SAE written here; a transcoder has kind "transcoder" there and is
 read by this module only), each with an optional <stem>.json (metrics and feature dashboards). <model dir> is the
 model's path if it is a directory (a hybrid checkpoint), else its parent. sae/train.py's outputs can be added with
-`python -m chat.dictionaries add`.
+`python -m chat.dictionaries add`. sae/transcoder.py's transcoders of the hybrid's FFN (its own .npz format) load as
+TCDictionary (code tc-mlp / tc-sparse / tc-dense) with an explicit input transform from Trace.mid to the FFN input
+(docs/dictionaries.md, "Transcoders of sae/transcoder.py"); `add --tc` links one in.
 
 encode / decode are numpy (MLX is not everywhere): sae/model.py's inference forward (forward with train=False)
 restated; tests/test_dictionaries.py checks them against sae.model where MLX is installed. Training goes to
@@ -80,12 +82,23 @@ def dict_dir(model_path):
     return model_dir(model_path) / "dictionaries"
 
 
+TC_KINDS = ("dense", "sparse", "mlp")             # sae/transcoder.py KINDS
+
+
+def is_tc_config(cfg):
+    """True for the config of an sae/transcoder.py file (kind dense / sparse / mlp, with norm_in)."""
+    return cfg.get("kind") in TC_KINDS and "norm_in" in cfg
+
+
 def site_of_config(cfg):
-    """Our site of an sae/ config (its dump "site" and "layer"; ours as "dict_site"), or None (e.g. ffn_in)."""
+    """Our site of an sae/ config (its dump "site" and "layer"; ours as "dict_site"), or None (e.g. ffn_in). An
+    sae/transcoder.py file is site ffn.{layer} (its extra "layer": the dump's)."""
     if cfg.get("dict_site"):
         return cfg["dict_site"]
-    if cfg.get("kind") == "transcoder" and cfg.get("layer") is not None:
+    if (cfg.get("kind") == "transcoder" or is_tc_config(cfg)) and cfg.get("layer") is not None:
         return f"ffn.{int(cfg['layer'])}"
+    if is_tc_config(cfg):
+        return None
     s, l = cfg.get("site", "resid"), cfg.get("layer")
     if l is None or s not in SAE_SITE.values():
         return None
@@ -221,6 +234,25 @@ class Dictionary:
     def signed(self):
         return self.code in ("trit", "trit2")
 
+    # the input transform (docs/dictionaries.md): what the encoder reads is h = (x * in_gain) * in_scale(x) (up to
+    # the model's own rounding, which ffn_input applies exactly); the identity here, the hybrid's mlp_norm for an
+    # sae/transcoder.py transcoder (TCDictionary)
+    graphable = True                 # attribution graphs can trace through it (a linear encoder with a frozen gate)
+    has_features = True
+
+    @property
+    def in_gain(self):
+        """(d_in,) the fixed per-dimension gain of the input transform (1 here)."""
+        return np.ones(self.d_in)
+
+    def in_scale(self, x):
+        """(T,) the per-row factor of the input transform (1 here)."""
+        return np.ones(len(x))
+
+    def ffn_input(self, x):
+        """What the encoder reads, from the site's input x (here x itself)."""
+        return np.asarray(x, np.float32)
+
     # the inference forward of sae/model.py (forward, train=False), in numpy
     def _forward(self, x):
         P, cfg = self.p, self.cfg
@@ -315,15 +347,19 @@ class Dictionary:
         return path
 
     @classmethod
-    def load(cls, path, site=None):
+    def load(cls, path, site=None, model=None):
         """An .npz of sae/model.py's format (written by sae/train.py or here) or the legacy layout; meta: <stem>.json,
-        else the config and sae/train.py's <file>.metrics.json / .splice.json as metrics."""
+        else the config and sae/train.py's <file>.metrics.json / .splice.json as metrics. An sae/transcoder.py file
+        loads as a TCDictionary bound to the hybrid `model` (a checkpoint path or a backend; default: the checkpoint
+        the dictionaries/ directory is in, else the file's "checkpoint")."""
         path = Path(path)
         z = dict(np.load(path))
         j = path.with_suffix(".json")
         meta = json.loads(j.read_text()) if j.exists() else None
         if "config" in z:
             cfg = json.loads(bytes(z.pop("config")).decode())
+            if is_tc_config(cfg):
+                return TCDictionary.from_file(path, z, cfg, site, meta, model)
             try:
                 st = site or (path.stem if parse_site(path.stem) else None)
             except ValueError:
@@ -353,6 +389,412 @@ def sae_meta(path, d):
     if m:
         out["metrics"] = m
     return out
+
+
+# ------------------------------------------------------------------ sae/transcoder.py's transcoders
+
+TC_DEFAULTS = {"kind": "sparse", "d": 0, "n": 80, "k": 0, "r": 0, "code": "binary", "pre_norm": True, "gain": True,
+               "scale": False, "skip": False, "pairs": 0, "k_aux": 0, "aux_coef": 1.0 / 32, "norm_in": 1.0,
+               "norm_out": 1.0}                   # sae.transcoder.Config's fields and defaults, in its order
+TC_CHUNK = 1 << 22                                # gathered cube entries (rows x pairs x width) at a time
+
+
+def write_transcoder(path, p, cfg, extra=None):
+    """An .npz in sae/transcoder.py's `save` format without MLX: the parameters (float32) and "config" (json of
+    Config's fields, defaults filled in as Config.__post_init__ does, plus `extra`, e.g. layer; as uint8)."""
+    c = dict(TC_DEFAULTS, **cfg)
+    if c["k_aux"] <= 0:
+        c["k_aux"] = min(int(c["n"]), max(1, int(c["d"]) // 2))
+    arrs = {n: np.asarray(v, np.float32) for n, v in p.items()}
+    arrs["config"] = np.frombuffer(json.dumps(dict(c, **(extra or {}))).encode(), dtype=np.uint8)
+    np.savez(path, **arrs)
+    return Path(path)
+
+
+def _gm_of(model, layer):
+    """The integer mlp_norm gain {layer}.gm (int64, (D,)) of a hybrid model: a backend (its par) or a checkpoint
+    directory RUN/step_N; None if it has none."""
+    if model is None:
+        return None
+    par = getattr(model, "par", None)
+    if par is not None:
+        return np.asarray(par[f"{layer}.gm"], np.int64).reshape(-1) if f"{layer}.gm" in par else None
+    p = Path(getattr(model, "model_path", model))
+    f = p / f"{layer}.gm.npy"
+    return np.load(f).astype(np.int64).reshape(-1) if p.is_dir() and f.exists() else None
+
+
+class TCDictionary(Dictionary):
+    """A transcoder of sae/transcoder.py (MLX; docs/transcoder.md) for the integer hybrid's FFN at site ffn.{layer}:
+    kind "transcoder", code "tc-mlp" | "tc-sparse" | "tc-dense". Its parameters are read from the .npz with numpy and
+    its forward (sae.transcoder.forward at inference) restated in numpy.
+
+    The input transform. The site's input is Trace.mid[l] (the residual after attention, real = Q16 / 2^16); the
+    transcoder was trained on the FFN's input h, mlp_norm's output: RMSNorm with the integer gain {l}.gm, then int8
+    quantization, h = q a / 2^24 (sae/acts.py's ffn_in rows, dequantized as acts.to_real). ffn_input(x) computes
+    exactly that (tern.intref_train.inorm on the trace's integers: bit for bit the dump's rows). Its linear form:
+        h ~= (x * in_gain) * in_scale(x),   in_gain = gm / 2^16,   in_scale_t = 127 a_t / (2^8 m_t)
+    (m_t = max |x_t gm| in Q16, a_t the row's int8 unit Q24: what the model divides by), equal to h up to the int8
+    rounding: at most half a quantization step a_t / 2^25 per element. The encoders read h * norm_in.
+
+    tc-mlp: features z = TopK(ReLU(pre)), pre = h W_enc + b_enc (W_enc here includes norm_in), acts = z, decode(acts)
+      = acts W_dec + b_dec (W_dec, b_dec / norm_out: real units); the skip connection h W_skip (if any) is in d(x),
+      the reconstruction, but not in decode(acts): for attribution it belongs to the error node.
+    tc-sparse: 2n code units, ids 0..n-1 the x code, n..2n-1 the y code; activation = the gained code value g z
+      (z in {0, 1} binary, {-1, 0, +1} trit: signed); out = s U^T sum_{a in x, b in y} vx_a vy_b C[a, b] + b_out.
+      decode(acts, x) needs x when the per-token scale or the pair selection (pairs) depend on it. W_enc / b_enc: the
+      selection scores [pre_x, pre_y] (pre / rms with pre_norm); W_dec: None (a unit has no single output direction:
+      unit_directions gives the mean one of its active pairs).
+    tc-dense: no sparse features (F = 0): for splicing and evaluation only."""
+
+    def __init__(self, p, cfg, site=None, meta=None, gm=None):
+        cfg = dict(TC_DEFAULTS, **cfg)
+        if cfg["kind"] not in TC_KINDS:
+            raise ValueError(f"unknown transcoder kind {cfg['kind']!r}")
+        self.cfg, self.p = cfg, {n: np.asarray(v, np.float32) for n, v in p.items()}
+        self.kind = "transcoder"
+        self.tc, self.tc_code = cfg["kind"], cfg["code"]
+        self.code = "tc-" + self.tc
+        self.site = site or site_of_config(cfg)
+        self.layer = parse_site(self.site)[1] if self.site else None
+        D = self.d_in = self.d_out = int(cfg["d"])
+        self.n, self.k = int(cfg["n"]), int(cfg["k"])
+        self.norm_in, self.norm_out = float(cfg["norm_in"]), float(cfg["norm_out"])
+        self.norm = self.norm_in
+        P, ni, no = self.p, np.float32(self.norm_in), np.float32(self.norm_out)
+        self.pre_bias = np.zeros(D, np.float32)
+        if self.tc == "mlp":
+            self.F = self.n
+            self.W_enc, self.b_enc = P["W_enc"] * ni, P["b_enc"]
+            self.W_dec, self.b_dec = P["W_dec"] / no, P["b_dec"] / no
+        elif self.tc == "sparse":
+            self.F = 2 * self.n
+            r = [P[f"rms_{w}"] + np.float32(1e-6) if cfg["pre_norm"] else np.float32(1) for w in "xy"]
+            self.W_enc = np.concatenate([P["W_x"] / r[0], P["W_y"] / r[1]], 1) * ni
+            self.b_enc = np.concatenate([P["b_x"] / r[0], P["b_y"] / r[1]])
+            self.W_dec, self.b_dec = None, P["b_out"] / no
+        else:
+            self.F = self.k = 0
+            self.W_enc, self.b_enc = np.zeros((D, 0), np.float32), np.zeros(0, np.float32)
+            self.W_dec, self.b_dec = np.zeros((0, D), np.float32), P["b"] / no
+        self.gm = None if gm is None else np.asarray(gm, np.int64).reshape(-1)
+        self.meta = meta if meta is not None else {}
+
+    @classmethod
+    def from_file(cls, path, z, cfg, site=None, meta=None, model=None):
+        path = Path(path)
+        try:
+            st = site or (path.stem if parse_site(path.stem) else None)
+        except ValueError:
+            st = site
+        st = st or site_of_config(cfg)
+        if st is None:
+            raise ValueError(f"{path}: a transcoder without a layer in its config: give its site (ffn.L)")
+        if parse_site(st)[0] != "ffn":
+            raise ValueError(f"{path}: a transcoder is an ffn.L dictionary, not {st}")
+        d = cls(z, cfg, st, meta)
+        cands = [model] if model is not None else [path.parent.parent if path.parent.name == "dictionaries" else None,
+                                                   cfg.get("checkpoint")]
+        for c in cands:          # unbound if none has the gain: encode / d(x) then raise (_need_gm)
+            gm = _gm_of(c, d.layer)
+            if gm is not None and len(gm) == d.d_in:
+                d.bind(gm)
+                break
+        if meta is None:
+            d.meta = tc_meta(path, d)
+        return d
+
+    def bind(self, model):
+        """Bind to the hybrid's layer: model a backend, a checkpoint directory or the gain gm itself."""
+        gm = model if isinstance(model, np.ndarray) else _gm_of(model, self.layer)
+        if gm is None or len(gm) != self.d_in:
+            raise ValueError(f"{self.site}: no mlp_norm gain of width {self.d_in} in {model}")
+        self.gm = np.asarray(gm, np.int64).reshape(-1)
+        return self
+
+    # what the UI and the attribution need to know
+    @property
+    def signed(self):
+        return self.tc == "sparse" and self.tc_code == "trit"
+
+    @property
+    def graphable(self):
+        return self.tc == "mlp"
+
+    @property
+    def has_features(self):
+        return self.F > 0
+
+    @property
+    def units(self):
+        """tc-sparse: n (ids below are x units, the others y units); else None."""
+        return self.n if self.tc == "sparse" else None
+
+    @property
+    def arch(self):
+        """A short label: tc-sparse binary k8 n64 (r, scale, pairs if set), tc-mlp k16 n512 (skip), tc-dense n80."""
+        c = self.cfg
+        if self.tc == "dense":
+            return f"tc-dense n{self.n}"
+        if self.tc == "mlp":
+            return f"tc-mlp k{self.k} n{self.n}" + (" skip" if c["skip"] else "")
+        return (f"tc-sparse {self.tc_code} k{self.k} n{self.n}" + (f" r{c['r']}" if c["r"] else "") +
+                (f" pairs{c['pairs']}" if c["pairs"] else "") + (" scale" if c["scale"] else ""))
+
+    @property
+    def features_note(self):
+        if self.tc == "dense":
+            return ("no features (dense transcoder): it stands in for the FFN for splicing and evaluation only")
+        if self.tc == "sparse":
+            return (f"code units: ids 0..{self.n - 1} are the x code (x0..), {self.n}..{2 * self.n - 1} the y code "
+                    "(y0..); activation = the gained code value" + (" (signed)" if self.signed else "") + "; logit "
+                    "effects: the mean output direction of the unit's active pairs, per unit of activation")
+        return None
+
+    # the input transform
+    def _need_gm(self):
+        if self.gm is None:
+            raise ValueError(f"{self.site}: this sae/transcoder.py transcoder is not bound to an integer hybrid "
+                             f"checkpoint (it reads layer {self.layer}'s mlp_norm output, with the model's gain "
+                             f"{self.layer}.gm): load it with model=the checkpoint")
+        return self.gm
+
+    def _ints(self, x):
+        return np.rint(np.asarray(x, np.float64) * Q16).astype(np.int64)
+
+    def ffn_input(self, x):
+        """h (T, d) float32: the hybrid's FFN input from Trace.mid[l] rows x, exactly as the model computes it and
+        sae/acts.py dumps it (site ffn_in: q a / 2^24)."""
+        from tern import intref_train as RT
+        q, a, _ = RT.inorm(self._ints(x), self._need_gm())
+        return q.astype(np.float32) * (a.astype(np.float64) / 2.0 ** 24).astype(np.float32)[:, None]
+
+    @property
+    def in_gain(self):
+        return self._need_gm() / 2.0 ** R.F_G
+
+    def in_scale(self, x):
+        from tern import intref_train as RT
+        gm, xi = self._need_gm(), self._ints(x)
+        m = np.abs(R.sat(R.rshr(xi * gm, R.F_G), 32)).max(axis=-1)
+        _, a, _ = RT.inorm(xi, gm)
+        return np.where(m > 0, 127.0 * a / (2.0 ** (R.F_A - R.F_G) * np.maximum(m, 1)), 0.0)
+
+    # the forward (sae.transcoder.forward, inference) in numpy
+    def pre(self, x):
+        """The encoder's pre-activations of h (tc-mlp: pre; tc-sparse: the selection scores [pre_x, pre_y])."""
+        return self.ffn_input(x) @ self.W_enc + self.b_enc
+
+    def _code(self, pre):
+        """(idx (B, k), levels (B, k)) as sae.transcoder.code_of (no anneal)."""
+        k = self.k
+        sc = np.abs(pre) if self.tc_code == "trit" else pre
+        idx = np.argpartition(-sc, k - 1, axis=1)[:, :k] if k < sc.shape[1] else np.tile(np.arange(k), (len(sc), 1))
+        if self.tc_code == "trit":
+            return idx, np.where(np.take_along_axis(pre, idx, 1) >= 0, 1.0, -1.0).astype(np.float32)
+        return idx, np.ones(idx.shape, np.float32)
+
+    def _gains(self, w):
+        return np.exp(np.float32(math.sqrt(self.d_in)) * self.p["lg_" + w]) if self.cfg["gain"] else None
+
+    def _sparse(self, hn):
+        """The sparse codes of normalized inputs hn: ix, iy, levels qx, qy, gained vx, vy, px, py (selection)."""
+        P, c = self.p, self.cfg
+        px, py = hn @ P["W_x"] + P["b_x"], hn @ P["W_y"] + P["b_y"]
+        if c["pre_norm"]:
+            px, py = px / (P["rms_x"] + np.float32(1e-6)), py / (P["rms_y"] + np.float32(1e-6))
+        (ix, qx), (iy, qy) = self._code(px), self._code(py)
+        gx, gy = self._gains("x"), self._gains("y")
+        vx = qx * gx[ix] if gx is not None else qx
+        vy = qy * gy[iy] if gy is not None else qy
+        return {"ix": ix, "iy": iy, "qx": qx, "qy": qy, "vx": vx, "vy": vy, "px": px, "py": py}
+
+    def _pairs(self, f):
+        """(pair (B, P) cell ids a n + b, w (B, P) = vx_a vy_b): all k^2, or the `pairs` best by |px_a| + |py_b|."""
+        n, k, B = self.n, self.k, len(f["ix"])
+        pair = (f["ix"][:, :, None] * n + f["iy"][:, None, :]).reshape(B, k * k)
+        w = (f["vx"][:, :, None] * f["vy"][:, None, :]).reshape(B, k * k)
+        P = int(self.cfg["pairs"])
+        if P:
+            sx = np.abs(np.take_along_axis(f["px"], f["ix"], 1))
+            sy = np.abs(np.take_along_axis(f["py"], f["iy"], 1))
+            j = np.argpartition(-(sx[:, :, None] + sy[:, None, :]).reshape(B, k * k), P - 1, axis=1)[:, :P]
+            pair, w = np.take_along_axis(pair, j, 1), np.take_along_axis(w, j, 1)
+        return pair, w
+
+    def _scale(self, hn):
+        P = self.p
+        return np.logaddexp(hn @ P["w_s"][:, None] + P["b_s"], 0.0).astype(np.float32) if self.cfg["scale"] else None
+
+    def _cube(self, pair, w, hn):
+        """The normalized output of the active cells: s U^T sum w C[pair] + b_out."""
+        P = self.p
+        C = P["C"]
+        B, Pn = pair.shape
+        step = max(1, TC_CHUNK // max(1, Pn * C.shape[1]))
+        o = np.concatenate([np.einsum("bp,bpr->br", w[i:i + step], C[pair[i:i + step]]) for i in range(0, B, step)]) \
+            if B else np.zeros((0, C.shape[1]), np.float32)
+        if self.cfg["r"]:
+            o = o @ P["U"]
+        s = self._scale(hn)
+        if s is not None:
+            o = o * s
+        return o + P["b_out"]
+
+    def _dense(self, hn):
+        P = self.p
+        x, y = hn @ P["W_x"], hn @ P["W_y"]
+        x = x / np.sqrt((x * x).sum(-1, keepdims=True) + np.float32(1e-12))
+        y = y / np.sqrt((y * y).sum(-1, keepdims=True) + np.float32(1e-12))
+        n, B = self.n, len(hn)
+        step = max(1, TC_CHUNK // max(1, n * n))
+        out = [(x[i:i + step, :, None] * y[i:i + step, None, :]).reshape(-1, n * n) @ P["C"]
+               for i in range(0, B, step)]
+        return (np.concatenate(out) if out else np.zeros((0, self.d_out), np.float32)) + P["b"]
+
+    def _forward(self, x):
+        """(levels, acts (T, F), the output in real units (T, d))."""
+        P = self.p
+        hn = self.ffn_input(x) * np.float32(self.norm_in)
+        T = len(hn)
+        if self.tc == "dense":
+            z = np.zeros((T, 0), np.float32)
+            return z, z, (self._dense(hn) / np.float32(self.norm_out)).astype(np.float32)
+        if self.tc == "mlp":
+            pre = hn @ P["W_enc"] + P["b_enc"]
+            z = (np.maximum(pre, 0) * _topk_mask(pre, self.k)).astype(np.float32)
+            y = z @ P["W_dec"] + P["b_dec"]
+            if self.cfg["skip"]:
+                y = y + hn @ P["W_skip"]
+            return z, z, (y / np.float32(self.norm_out)).astype(np.float32)
+        f = self._sparse(hn)
+        y = self._cube(*self._pairs(f), hn)
+        n, rows = self.n, np.arange(T)[:, None]
+        acts, lev = np.zeros((T, 2 * n), np.float32), np.zeros((T, 2 * n), np.float32)
+        acts[rows, f["ix"]], acts[rows, n + f["iy"]] = f["vx"], f["vy"]
+        lev[rows, f["ix"]], lev[rows, n + f["iy"]] = f["qx"], f["qy"]
+        return lev, acts, (y / np.float32(self.norm_out)).astype(np.float32)
+
+    def skip_out(self, x):
+        """tc-mlp with skip: h W_skip in real units (the part of d(x) that decode(acts) leaves out); else 0."""
+        if self.tc != "mlp" or not self.cfg["skip"]:
+            return np.zeros((len(x), self.d_out), np.float32)
+        return (self.ffn_input(x) * np.float32(self.norm_in)) @ self.p["W_skip"] / np.float32(self.norm_out)
+
+    def decode(self, acts, x=None):
+        """tc-mlp: acts W_dec + b_dec (without the skip term). tc-sparse: the cube read at the active units of acts
+        (k per code; x is needed for a per-token scale or a pair selection). tc-dense: nothing to decode."""
+        if self.tc == "mlp":
+            return super().decode(acts)
+        if self.tc == "dense":
+            raise ValueError("a dense transcoder has no features to decode: call it on x")
+        acts = np.asarray(acts, np.float32)
+        n, k = self.n, self.k
+        need = self.cfg["scale"] or self.cfg["pairs"]
+        if need and x is None:
+            raise ValueError("this sparse transcoder's output depends on x (scale / pairs): decode(acts, x)")
+        hn = self.ffn_input(x) * np.float32(self.norm_in) if x is not None else None
+        f = {}
+        for w, part in (("x", acts[:, :n]), ("y", acts[:, n:])):
+            idx = np.argpartition(-np.abs(part), k - 1, axis=1)[:, :k] if k < n else np.tile(np.arange(k), (len(part), 1))
+            f["i" + w], f["v" + w] = idx, np.take_along_axis(part, idx, 1)
+        if self.cfg["pairs"]:
+            g = self._sparse(hn)
+            f["px"], f["py"] = g["px"], g["py"]
+        if hn is None:
+            hn = np.zeros((len(acts), self.d_in), np.float32)
+        return (self._cube(*self._pairs(f), hn) / np.float32(self.norm_out)).astype(np.float32)
+
+    def unit_directions(self, X):
+        """tc-sparse: (2n, d) per code unit the mean, over the rows of X where it is active, of its output per unit
+        of its activation (real units): x unit a: s U^T sum_{b active} vy_b C[a, b]; y unit b likewise with vx_a.
+        Pairs with both units active count for both (a direction of each, holding the other fixed)."""
+        n, C = self.n, self.p["C"]
+        Wx, Wy, cnt = np.zeros(n * n), np.zeros(n * n), np.zeros(2 * n)
+        for i in range(0, len(X), CHUNK):
+            hn = self.ffn_input(X[i:i + CHUNK]) * np.float32(self.norm_in)
+            f = self._sparse(hn)
+            pair, _ = self._pairs(f)
+            s = self._scale(hn)
+            s = np.ones((len(hn), 1), np.float32) if s is None else s
+            vx_full = np.zeros((len(hn), n), np.float64)
+            vy_full = np.zeros((len(hn), n), np.float64)
+            rows = np.arange(len(hn))[:, None]
+            vx_full[rows, f["ix"]], vy_full[rows, f["iy"]] = f["vx"], f["vy"]
+            a, b = pair // n, pair % n
+            Wx += np.bincount(pair.ravel(), weights=(s * vy_full[rows, b]).ravel(), minlength=n * n)
+            Wy += np.bincount(pair.ravel(), weights=(s * vx_full[rows, a]).ravel(), minlength=n * n)
+            cnt += np.bincount(np.concatenate([f["ix"].ravel(), n + f["iy"].ravel()]), minlength=2 * n)
+        C3 = C.astype(np.float64).reshape(n, n, -1)
+        dx = np.einsum("ab,abr->ar", Wx.reshape(n, n), C3)
+        dy = np.einsum("ab,abr->br", Wy.reshape(n, n), C3)
+        dirs = np.concatenate([dx, dy]) / np.maximum(cnt, 1)[:, None]
+        if self.cfg["r"]:
+            dirs = dirs @ self.p["U"].astype(np.float64)
+        return (dirs / self.norm_out).astype(np.float32)
+
+    def logit_directions(self, X):
+        """The rows whose logit effects a feature's dashboard shows: tc-mlp W_dec; tc-sparse unit_directions(X)."""
+        return self.unit_directions(X) if self.tc == "sparse" else self.W_dec
+
+    def config(self):
+        c = dict(self.cfg)
+        if self.site:
+            c.update(layer=self.layer, dict_site=self.site)
+        return c
+
+    def info(self):
+        return {"site": self.site, "kind": self.kind, "code": self.code, "arch": self.arch, "signed": self.signed,
+                "units": self.units, "layer": self.layer, "d_in": self.d_in, "d_out": self.d_out, "F": self.F,
+                "k": self.k, "features_note": self.features_note}
+
+    def save(self, path):
+        """<stem>.json (the meta); the .npz in sae/transcoder.py's format only if path does not exist yet (`add`
+        links the trained file: it is left as sae/transcoder.py wrote it)."""
+        path = Path(path)
+        _with_site(self)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            write_transcoder(path, self.p, self.config())
+        path.with_suffix(".json").write_text(json.dumps({**self.meta, **self.info()}, separators=(",", ":")))
+        return path
+
+
+def tc_meta(path, d):
+    """The meta of an sae/transcoder.py file without our .json: its config, its <file>.metrics.json (fvu; l0 and
+    dead_frac from the code statistics) and <file>.splice.json (delta -> delta_nll)."""
+    m = {}
+    mp = Path(str(path) + ".metrics.json")
+    if mp.exists():
+        met = json.loads(mp.read_text())
+        m["fvu"] = met.get("fvu")
+        if isinstance(met.get("z"), dict):
+            m.update(l0=met["z"].get("l0"), dead_frac=met["z"].get("dead"))
+        elif isinstance(met.get("x"), dict) and isinstance(met.get("y"), dict):
+            m.update(l0=2.0 * d.k, dead_frac=(met["x"].get("dead", 0) + met["y"].get("dead", 0)) / 2)
+    sp = Path(str(path) + ".splice.json")
+    if sp.exists():
+        m["delta_nll"] = json.loads(sp.read_text()).get("delta")
+    out = {**d.info(), "config": d.cfg}
+    if m:
+        out["metrics"] = m
+    return out
+
+
+def unit_token_stats(rows, units, tok, n_units):
+    """Per unit (feature) its token entropy (bits) and top-token share over the rows it is active on: the per-unit
+    arrays of sae.transcoder.unit_peek (numpy; its units are ours here: tc-sparse units carry both signs)."""
+    if not len(rows):
+        return np.zeros(n_units), np.zeros(n_units)
+    tok = np.asarray(tok, np.int64)
+    base = int(tok.max()) + 1
+    key, c = np.unique(np.asarray(units, np.int64) * base + tok[rows], return_counts=True)
+    g = key // base
+    n = np.bincount(g, weights=c, minlength=n_units)
+    ent = np.log2(np.maximum(n, 1)) - np.bincount(g, weights=c * np.log2(c), minlength=n_units) / np.maximum(n, 1)
+    top = np.zeros(n_units)
+    np.maximum.at(top, g, c)
+    return ent, top / np.maximum(n, 1)
 
 # ------------------------------------------------------------------ models: parameters, traces, splicing
 
@@ -532,7 +974,8 @@ def collect(backend, windows, sites):
         tr = trace(backend, w)
         for s in sites:
             x, y = site_io(tr, s)
-            acc[s][0].append(np.asarray(x, np.float32))
+            # ffn inputs stay float64: a transcoder of sae/transcoder.py rounds them back to the model's Q16 integers
+            acc[s][0].append(np.asarray(x, np.float64 if s.startswith("ffn.") else np.float32))
             acc[s][1].append(np.asarray(y, np.float32))
     return {s: (np.concatenate(a), np.concatenate(b)) for s, (a, b) in acc.items()}
 
@@ -562,12 +1005,12 @@ def fvu(dictionary, inputs, targets):
     return float(err / max(var, 1e-30))
 
 
-def logit_effects(backend, dictionary, n=N_LOGITS):
-    """(top, bottom) (F, n) token ids and their values (F, n) each: W_dec's rows (residual space) dotted with the
-    real embedding rows (unembed), largest / smallest first: ((top_ids, top_vals), (bottom_ids, bottom_vals))."""
+def logit_effects(backend, dictionary, n=N_LOGITS, W=None):
+    """(top, bottom) (F, n) token ids and their values (F, n) each: W_dec's rows (or W's; residual space) dotted with
+    the real embedding rows (unembed), largest / smallest first: ((top_ids, top_vals), (bottom_ids, bottom_vals))."""
     U = unembed(backend)
     n = min(n, U.shape[0])
-    W = dictionary.W_dec.astype(np.float64)
+    W = np.asarray(dictionary.W_dec if W is None else W, np.float64)
     ti, tv, bi, bv = [], [], [], []
     for i in range(0, len(W), 1024):
         eff = W[i:i + 1024] @ U.T
@@ -753,7 +1196,7 @@ def evaluate(backend, dictionary, windows, data=None):
     nc = float(np.mean(clean)) if clean else 0.0
     ns = float(np.mean(spliced)) if spliced else 0.0
     return {"fvu": fvu(d, X, Y), "l0": len(rows) / max(1, len(X)),
-            "dead_frac": float((np.bincount(feats, minlength=d.F) == 0).mean()),
+            "dead_frac": float((np.bincount(feats, minlength=d.F) == 0).mean()) if d.F else None,
             "delta_nll": ns - nc, "nll": nc, "tokens": len(X)}
 
 
@@ -789,6 +1232,9 @@ def dashboards(backend, dictionary, windows, data=None, n_examples=N_EXAMPLES):
     the + side's negated). Returns the list."""
     d = _with_site(dictionary)
     windows = [[int(t) for t in w][-int(backend.info["max_len"]):] for w in windows]
+    if not d.has_features:                                    # a dense transcoder: nothing to show
+        d.meta["features"] = []
+        return []
     if data is None:
         data = collect(backend, windows, [d.site])[d.site]
     X = data[0]
@@ -801,7 +1247,12 @@ def dashboards(backend, dictionary, windows, data=None, n_examples=N_EXAMPLES):
     total = np.bincount(feats, weights=np.abs(vals), minlength=d.F)
     mx = np.zeros(d.F)
     np.maximum.at(mx, feats, np.abs(vals))
-    (ti, tv), (bi, bv) = logit_effects(backend, d)
+    W = d.logit_directions(X) if hasattr(d, "logit_directions") else d.W_dec
+    (ti, tv), (bi, bv) = logit_effects(backend, d, W=W)
+    live = np.abs(np.asarray(W)).sum(1) > 0                   # a tc-sparse unit never active has no direction
+    tcd = isinstance(d, TCDictionary)
+    if tcd:
+        ent, top_share = unit_token_stats(rows, feats, toks, d.F)
     order = np.argsort(feats, kind="stable")
     bounds = np.searchsorted(feats[order], np.arange(d.F + 1))
     win_of = np.searchsorted(starts, np.arange(N), side="right") - 1
@@ -812,15 +1263,23 @@ def dashboards(backend, dictionary, windows, data=None, n_examples=N_EXAMPLES):
         o = np.argsort(-tc, kind="stable")[:8]
         e = {"id": f, "density": float(count[f] / max(N, 1)),
              "mean_act": float(total[f] / count[f]) if count[f] else 0.0, "max_act": float(mx[f]),
-             "top_logits": [[int(t), round(float(v), 5)] for t, v in zip(ti[f], tv[f])],
-             "bottom_logits": [[int(t), round(float(v), 5)] for t, v in zip(bi[f], bv[f])],
+             "top_logits": [[int(t), round(float(v), 5)] for t, v in zip(ti[f], tv[f])] if live[f] else [],
+             "bottom_logits": [[int(t), round(float(v), 5)] for t, v in zip(bi[f], bv[f])] if live[f] else [],
              "examples": _examples(sel, rows, vals, 1, windows, starts, win_of, n_examples),
              "top_tokens": [[int(tk[i]), int(tc[i])] for i in o]}
         if d.signed:
             e["neg_density"] = float(neg[f] / max(N, 1))
             e["neg_examples"] = _examples(sel, rows, vals, -1, windows, starts, win_of, n_examples)
+        if tcd:
+            if d.units:
+                e["unit"] = f"x{f}" if f < d.units else f"y{f - d.units}"
+            if count[f]:
+                e["token_entropy"], e["top_token_share"] = round(float(ent[f]), 4), round(float(top_share[f]), 4)
         out.append(e)
     d.meta["features"] = out
+    if tcd and d.tc == "sparse":
+        d.meta["logit_effects"] = ("the mean output direction of the unit's active pairs per unit of activation, "
+                                   f"over the {N} dashboard tokens (TCDictionary.unit_directions)")
     return out
 
 # ------------------------------------------------------------------ the CLI
@@ -921,11 +1380,13 @@ def main(argv=None):
     t.add_argument("--anneal", type=float, default=None, help="sae/ trit: anneal the codes over this fraction")
     t.add_argument("--matryoshka", default="", help="sae/: nested prefix sizes, e.g. 128,512")
     t.add_argument("--dead-tokens", type=int, default=None, help="sae/: dead after this many tokens unfired")
-    a_ = sub.add_parser("add", help="add an SAE of sae/train.py (a .npz) to the model's dictionaries: evaluate, "
-                        "dashboards; linked (or --copy) as <site>.npz")
+    a_ = sub.add_parser("add", help="add an SAE of sae/train.py or a transcoder of sae/transcoder.py (a .npz) to the "
+                        "model's dictionaries: evaluate, dashboards; linked (or --copy) as <site>.npz")
     _add_source(a_)
-    a_.add_argument("--sae", required=True, help="an sae/train.py output (.npz)")
-    a_.add_argument("--site", default=None, help="default: from its config (dump site resid / mid, layer)")
+    a_.add_argument("--sae", "--tc", dest="sae", required=True,
+                    help="an sae/train.py output or an sae/transcoder.py one (.npz; transcoders: a hybrid --model)")
+    a_.add_argument("--site", default=None, help="default: from its config (dump site resid / mid, layer; a "
+                    "transcoder: ffn.<layer>)")
     a_.add_argument("--copy", action="store_true", help="copy the file instead of a symbolic link")
     a = p.parse_args(argv)
 
@@ -942,8 +1403,12 @@ def main(argv=None):
         site = a.site or site_of_config(cfg)
         if site is None:
             raise SystemExit(f"{a.sae}: no site in its config (dump site {cfg.get('site')!r}): give --site")
-        if parse_site(site)[1] >= L or parse_site(site)[0] == "ffn" and cfg.get("kind") != "transcoder":
+        tc = is_tc_config(cfg)
+        if parse_site(site)[1] >= L or parse_site(site)[0] == "ffn" and cfg.get("kind") != "transcoder" and not tc:
             raise SystemExit(f"site {site}: not an SAE site of this {L}-layer model")
+        if tc and (parse_site(site)[0] != "ffn" or _kind(backend) != "hybrid"):
+            raise SystemExit(f"{a.sae}: an sae/transcoder.py transcoder replaces an FFN of the integer hybrid: site "
+                             f"ffn.L of a hybrid checkpoint, not {site} of {a.model}")
         dst = out / f"{site}.npz"
         out.mkdir(parents=True, exist_ok=True)
         if Path(a.sae).resolve() != dst.resolve():
@@ -953,7 +1418,7 @@ def main(argv=None):
                 shutil.copyfile(a.sae, dst)
             else:
                 os.symlink(Path(a.sae).resolve(), dst)
-        d = Dictionary.load(dst, site=site)
+        d = Dictionary.load(dst, site=site, model=backend if tc else None)
         if d.d_in != int(backend.info["dim"]):
             raise SystemExit(f"{a.sae}: d {d.d_in}, the model's width {backend.info['dim']}")
         print(f"evaluating {a.sae} as {site} on {len(eval_w)} held-out windows of {T} tokens", flush=True)

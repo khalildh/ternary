@@ -256,6 +256,14 @@ Per token and layer at D = 768, int8 cube cells (the model's C8):
    baseline for n512 k16 (F ≈ 512) on a free GPU.
 4. Cells per token: read P of k² with larger k (k 32-64, P 256) and full-D values; and cube sharing between layers.
 
+## In the chat inspector
+
+The files `train` writes load into the chat inspector as `ffn.L` dictionaries: put them (or link them with
+`uv run python -m chat.dictionaries add --model CKPT --tc l6.npz --text t.txt`, which also writes dashboards and
+`delta_nll`) in `CKPT/dictionaries/`. chat/dictionaries.py reads them with numpy (no MLX) and feeds them the
+hybrid's own FFN input, bit for bit sae/acts.py's ffn_in rows; tc-mlp features get dashboards and attribution graphs,
+tc-sparse's x / y code units dashboards (no graphs), tc-dense splicing only ([dictionaries.md](dictionaries.md#transcoders-of-saetranscoderpy)).
+
 ## Commands
 
 ```sh

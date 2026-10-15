@@ -791,7 +791,7 @@ function drawToks() {
       const a = featHL.acts[t], v = a / featHL.max;
       s.style.background = rgbs(div(P, v));
       if (Math.abs(v) > 0.6) s.style.color = css("--accent-ink");
-      s.title = `position ${t} · id ${id} · ${featHL.site} #${featHL.id}: ${num(a)}`;
+      s.title = `position ${t} · id ${id} · ${featHL.site} ${fname(unitsOf(featHL.site), featHL.id)}: ${num(a)}`;
     } else {
       if (surprise != null) s.style.background = rgbs(mix(P.bg, P.neg, surprise / 10));
       s.title = `position ${t} · id ${id}` + (surprise != null ? ` · p ${num(prev.next_p)} (rank ${prev.next_rank + 1}) · −log p ${surprise.toFixed(2)}` : "");
@@ -804,7 +804,7 @@ function drawToks() {
   const mode = $("tokmode");
   mode.hidden = !featHL;
   if (featHL) mode.replaceChildren(el("span", { className: "sw" + (featHL.signed ? " signed" : "") }),
-    el("span", { textContent: `shaded by feature ${featHL.site} #${featHL.id}'s activation (${featHL.signed ? `−${num(featHL.max)} red to +${num(featHL.max)} blue` : `0 to ${num(featHL.max)}`})` }),
+    el("span", { textContent: `shaded by feature ${featHL.site} ${fname(unitsOf(featHL.site), featHL.id)}'s activation (${featHL.signed ? `−${num(featHL.max)} red to +${num(featHL.max)} blue` : `0 to ${num(featHL.max)}`})` }),
     el("button", { className: "linkbtn", type: "button", textContent: "back to surprisal", onclick: () => { featHL = null; drawToks(); drawFeatures(); } }));
 }
 
@@ -979,6 +979,11 @@ async function drawPos() {
 let dicts = null, dictErr = null;
 const enc = encodeURIComponent;
 const siteLabel = (s) => `${s.site} · ${s.kind === "sae" ? "SAE" : "transcoder"}${s.arch ? ` (${s.arch})` : ""}`;
+// a feature's name: #id, or for a sparse triadic transcoder (tc-sparse: `units` x units, then as many y units) x3 / y5
+const fname = (units, id) => units ? (id < units ? `x${id}` : `y${id - units}`) : `#${id}`;
+const unitsOf = (site) => (siteInfo(site) || {}).units || 0;
+// a dictionary without features (a dense transcoder): its note instead of an empty list
+const noFeatures = (s) => s && s.F === 0 ? el("p", { className: "hint", textContent: (s.features_note || "no features") .replace(/^./, c => c.toUpperCase()) + "." }) : null;
 // a feature's explanation (autointerp): one string, or one per polarity of a signed feature {"+": .., "-": ..}
 function explOf(f, sign) {
   const e = f.explanation;
@@ -1026,7 +1031,7 @@ function featRow(f, pc, opts) {
   const ex = opts.sign != null ? explOf(f, opts.sign) : typeof f.explanation === "string" ? f.explanation
     : f.explanation ? Object.entries(f.explanation).map(([k, x]) => `${k === "-" ? "−" : "+"} ${x}`).join(" · ") : null;
   const b = el("button", { type: "button", className: "frow" + (opts.selected ? " sel" : "") },
-    el("span", { className: "fid" }, "#" + f.id, signed ? " " : null, signed ? polSpan(opts.sign) : null),
+    el("span", { className: "fid" }, fname(opts.units, f.id), signed ? " " : null, signed ? polSpan(opts.sign) : null),
     el("span", { className: "fbar" },
       el("span", { className: "track" }, el("span", { className: "fill" + (v < 0 ? " neg" : ""), style: `display:block;width:${Math.min(100, Math.abs(v) / max * 100)}%` })),
       el("span", { className: "num", textContent: opts.label(f) })),
@@ -1054,13 +1059,15 @@ async function drawFeatures() {
   if (!dicts) { $("fbox-title").textContent = "Active features"; box.replaceChildren(noDicts(dictErr)); return; }
   const site = $("fsite").value, pos = sel.pos, want = trace;
   $("fbox-title").textContent = `Active features · position ${pos}`;
+  const nf = noFeatures(siteInfo(site));
+  if (nf) { sparkData = null; box.replaceChildren(nf); return; }
   let r;
   try { r = await getFeatures(site, pos); } catch (e) { box.replaceChildren(noDicts(e)); return; }
   if (want !== trace || pos !== sel.pos || site !== $("fsite").value) return;
   const pc = (id) => r.pieces[String(id)] ?? `#${id}`;
   sparkData = r.active;
   const list = r.features.length ? el("div", { className: "flist" }, ...r.features.map(f => featRow(f, pc, {
-      value: (x) => x.act, signed: r.signed, sign: Math.sign(f.act),
+      value: (x) => x.act, signed: r.signed, sign: Math.sign(f.act), units: r.units,
       label: (x) => `${x.act > 0 && r.signed ? "+" : ""}${num(x.act)}` + (x.max_act ? ` (${pct(Math.min(1, Math.abs(x.act / x.max_act)))})` : ""),
       selected: featHL && featHL.site === site && featHL.id === f.id,
       onclick: () => selectFeature(site, f.id, true) })))
@@ -1112,14 +1119,17 @@ async function selectFeature(site, id, scroll) {
 const dashCache = {};
 async function openDash(box, site, id, closable) {
   const k = `${info.id}|${site}|${id}`;
-  box.replaceChildren(el("h2", { textContent: `Feature ${site} #${id}` }), el("p", { className: "hint", textContent: "loading…" }));
+  const fn = `Feature ${site} ${fname(unitsOf(site), id)}`;
+  box.replaceChildren(el("h2", { textContent: fn }), el("p", { className: "hint", textContent: "loading…" }));
   let f;
   try { f = dashCache[k] || (dashCache[k] = await api(`/api/dict/feature?model=${enc(info.id)}&site=${enc(site)}&id=${id}`)); }
-  catch (e) { box.replaceChildren(el("h2", { textContent: `Feature ${site} #${id}` }), noDicts(e)); return; }
+  catch (e) { box.replaceChildren(el("h2", { textContent: fn }), noDicts(e)); return; }
   const pc = (t) => f.pieces[String(t)] ?? `#${t}`, P = palette();
-  const head = el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Feature ${site} #${id}` }));
+  const head = el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: fn }));
   if (closable) head.append(el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; } }));
-  const what = (f.kind === "sae" ? `An SAE feature of the residual stream after layer ${f.layer}` : `A transcoder feature of layer ${f.layer}'s FFN`)
+  const what = f.code === "tc-sparse"
+    ? `Unit ${fname(f.units, id)} of the ${id < f.units ? "x" : "y"} code of layer ${f.layer}'s sparse triadic transcoder (${f.arch}): its activation is the gained code value${f.signed ? " (signed)" : ""}; it writes through the cube cells it shares with the other code's active units, so its logits are the mean output direction of those pairs.`
+    : (f.kind === "sae" ? `An SAE feature of the residual stream after layer ${f.layer}` : `A transcoder feature of layer ${f.layer}'s FFN`)
     + (f.arch ? ` (${f.arch}${f.signed ? ": signed codes, two polarities" : ""}).` : f.signed ? " (signed: two polarities)." : ".");
   const tiles = [["density", f.density != null ? pct(f.density) : "–"], ["max act", num(f.max_act)], ["mean act", num(f.mean_act)]];
   if (f.pos != null && f.neg != null) tiles.push(["+ / −", `${pct(f.pos / Math.max(1, f.pos + f.neg))} / ${pct(f.neg / Math.max(1, f.pos + f.neg))}`]);
@@ -1273,6 +1283,7 @@ function renderGraph(g) {
   for (const n of g.nodes) counts[n.type] = (counts[n.type] || 0) + 1;
   const t = g.target || {}, gwrap = el("div", { className: "gwrap" }, svg);
   $("graph").replaceChildren(
+    ...(g.notes || []).map(n => el("p", { className: "hint", style: "margin:6px 0 0", textContent: n[0].toUpperCase() + n.slice(1) + "." })),
     el("div", { className: "tiles", style: "margin:8px 0;grid-template-columns:repeat(auto-fit, minmax(84px, 1fr))" },
       ...[["target", JSON.stringify(pc(t.id))], ["p", t.prob != null ? pct(t.prob) : "–"], ["replacement", g.replacement_score != null ? pct(g.replacement_score) : "–"],
           ["completeness", g.completeness != null ? pct(g.completeness) : "–"], ["nodes", g.nodes.length], ["edges", g.edges.length]]
@@ -1289,7 +1300,11 @@ function renderGraph(g) {
 const bstate = { offset: 0, limit: 50 };
 $("bsite").onchange = () => { store.set("inspect.bsite", $("bsite").value); bstate.offset = 0; showBrowser(); };
 $("bsort").onchange = () => { bstate.offset = 0; showBrowser(); };
-$("fgo").onclick = () => { const v = parseInt($("fsearch").value, 10); if (Number.isFinite(v) && dicts) openDash($("bdash"), $("bsite").value, v); };
+$("fgo").onclick = () => {
+  const q = $("fsearch").value.trim(), m = q.match(/^([xy])(\d+)$/i), u = unitsOf($("bsite").value);   // tc-sparse: x3, y5
+  const v = m && u ? parseInt(m[2], 10) + (m[1].toLowerCase() === "y" ? u : 0) : parseInt(q.replace(/^#/, ""), 10);
+  if (Number.isFinite(v) && dicts) openDash($("bdash"), $("bsite").value, v);
+};
 $("fsearch").onkeydown = (e) => { if (e.key === "Enter") $("fgo").click(); };
 const DICT_TIPS = {
   "FVU": "fraction of variance unexplained: how much of the activations the reconstruction misses",
@@ -1313,6 +1328,8 @@ async function showBrowser() {
                  ["tokens trained", s.tokens_trained != null ? fmtN(s.tokens_trained) : "–"]];
   $("dtiles").replaceChildren(...tiles.map(([k, v]) => el("div", { className: "tile", title: DICT_TIPS[k] || "" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
   const sort = $("bsort").value;
+  const nf = noFeatures(s);
+  if (nf) { list.replaceChildren(nf); pager.replaceChildren(); return; }
   let r;
   try { r = await api(`/api/dict/features?model=${enc(info.id)}&site=${enc(site)}&offset=${bstate.offset}&limit=${bstate.limit}&sort=${sort}`); }
   catch (e) { list.replaceChildren(noDicts(e)); return; }
@@ -1320,7 +1337,7 @@ async function showBrowser() {
   const key = sort === "max_act" ? "max_act" : "density";
   const mx = Math.max(1e-9, ...r.features.map(f => f[key] || 0));
   list.replaceChildren(el("div", { className: "flist" }, ...r.features.map(f => featRow(f, pc, {
-    max: mx, value: (x) => x[key] || 0,
+    max: mx, value: (x) => x[key] || 0, units: r.units,
     label: (x) => `${x.density != null ? pct(x.density) : "–"} · max ${num(x.max_act)}`,
     onclick: () => { list.querySelectorAll(".frow.sel").forEach(b => b.classList.remove("sel")); list.querySelector(`[data-fid="${f.id}"]`)?.classList.add("sel"); openDash($("bdash"), site, f.id); } }))));
   const end = Math.min(r.total, r.offset + r.features.length);
