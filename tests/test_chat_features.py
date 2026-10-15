@@ -42,6 +42,15 @@ def make_dictionary(model_dir, site, vocab, F=48, k=6, seed=0, n_features=None, 
              b_enc=rng.normal(0, 0.1, F).astype(np.float32), W_dec=rng.normal(0, 0.1, (F, d_out)).astype(np.float32),
              b_dec=np.zeros(d_out, np.float32), pre_bias=np.zeros(d_in, np.float32), k=np.array(k),
              kind=np.array(kind), site=np.array(site), arch=np.array(arch or ""))
+    if arch == "trit" and importlib.util.find_spec("chat.dictionaries"):
+        # the real adapter reads a ternary-code SAE in sae/model.py's format (the legacy layout is TopK only)
+        from chat.dictionaries import Dictionary
+        z = dict(np.load(d / f"{site}.npz"))
+        p = {n: z[n] for n in ("W_enc", "b_enc", "W_dec", "b_dec")}
+        p["W_dec"] = p["W_dec"] / np.linalg.norm(p["W_dec"], axis=1, keepdims=True)
+        p["W_enc"] = p["W_dec"].T.copy()                     # aligned: the least-squares scale stays positive
+        Dictionary.from_sae(p, {"d": d_in, "m": F, "k": k, "kind": "trit", "norm": 1.0}, site=site).save(
+            d / f"{site}.npz")
     feats = []
     for i in range(F if n_features is None else n_features):
         lg = rng.normal(0, 1, vocab)
