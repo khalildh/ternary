@@ -1,0 +1,694 @@
+# recover: train a compiled wire net (wire.tern) back from input/output examples, with trit weights only
+# (docs/wire.md "Program recovery"). A compiled net is a ternary net whose exact weights are known, so it is a
+# ground-truth target for latent-free trit training: scramble some of its trits, train on examples produced by
+# the original program, and see whether the original weights (or at least the function) come back.
+#
+#   let tn = tnet(net, [out wires])            # a trainable copy: ptrit weights (the compiled net is untouched)
+#   let f = forward(tn, X)                     # X: inputs (n_inputs, B); per layer v[idx] = (Wl v) * relu(Wg v)
+#   let g = backward(tn, f, E, margin)         # E = outputs - targets: the gradient of sum(E^2) / 2, integers
+#   train_u(tn, X, Y, cfg)                     # the project's trit update (examples/trit_update.tern) per matrix
+#   train_flip(tn, X, Y, cfg)                  # gradient-ranked single flips, each kept only if the loss drops
+#
+# Everything is integer. Weights stay trits at all times; the only per-weight state is the trit update's int8
+# accumulator. Only operation rows are trained (inputs and constant cells have no rows; their values are fixed),
+# and only the "live" cells: column j of a layer at depth d is live when wire j is computed before it (depth < d).
+# A non-live cell reads a wire that is still 0 when the layer runs, so it has no effect and a zero gradient;
+# scrambles touch live cells only.
+#
+# Wire values are clamped to +-CLIP (a scrambled net can square its values layer after layer); the clamp has
+# zero derivative where it bites. In the backward pass the error vector is shifted right when it would leave
+# 2^FIT bits (counted in Grad.shifts; on the small nets of the tests it never is), so every product stays in int64.
+
+import trit_update as U
+from wire import Net
+
+let CLIP = 1048576                    # 2^20: |wire value| bound
+let FIT = 30                          # the backward pass keeps errors below 2^FIT
+
+type TLayer = {
+    wl: tensor[ptrit, 2],
+    wg: tensor[ptrit, 2],
+    idx: tensor[int64, 1],            # the wires this layer writes
+    cm: tensor[int64, 1],             # live columns: 1 where the wire is computed before this layer
+    d: int,                           # the layer's depth (1-based)
+}
+
+type TNet = {
+    n: int,
+    layers: list[TLayer],
+    inputs: tensor[int64, 1],
+    cwires: tensor[int64, 1],
+    cvals: tensor[int64, 1],
+    outs: tensor[int64, 1],           # the output wires the loss reads
+}
+
+type Fwd = {
+    v: tensor[int64, 2],              # all wires (n, B) after the last layer
+    pre: list[tensor[int64, 2]],      # the wire values each layer read
+    lp: list[tensor[int64, 2]],       # Wl v
+    gp: list[tensor[int64, 2]],       # Wg v
+    sat: list[tensor[trit, 2]],       # 1 where the output was clamped
+}
+
+# Per layer: the gradients of Wl and Wg, the errors at Wl v and Wg v (rows, B), and the exponent: the true values
+# are these times 2^ex (ex > 0 only after a shift).
+type Grad = {
+    gl: list[tensor[int64, 2]],
+    gg: list[tensor[int64, 2]],
+    dl: list[tensor[int64, 2]],
+    dg: list[tensor[int64, 2]],
+    ex: list[int],
+    shifts: int,
+}
+
+# ---------------------------------------------------------------- small helpers
+
+fn bits(x: int) -> int {             # bit length of x >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn ti(t: trit) -> int { return match t { '-' => -1, '0' => 0, '+' => 1 } }
+fn it(x: int) -> trit {
+    return match x {
+        -1 => '-'
+        0 => '0'
+        _ => '+'
+    }
+}
+
+fn amax(t: tensor[int64, 2]) -> int { return tmax(tmax(abs(t))) }
+
+# the right shift that brings max |t| below 2^b
+fn need(t: tensor[int64, 2], b: int) -> int { return max(0, bits(amax(t)) - b) }
+
+fn copy_trits(w: tensor[ptrit, 2]) -> tensor[ptrit, 2] { return cast(cast(w, "trit"), "ptrit") }
+
+# ---------------------------------------------------------------- the net
+
+fn _mk(n: int, layers: list[TLayer], net: Net, outs: list[int]) -> TNet {
+    return TNet { n: n, layers: layers, inputs: net.inputs, cwires: net.cwires, cvals: net.cvals,
+                  outs: tensor(outs, "int64") }
+}
+
+# A trainable copy of a compiled net, reading the loss on the wires `outs`.
+fn tnet(net: Net, outs: list[int]) -> TNet {
+    let n = net.n
+    let depth = ints_zeros(n)
+    for i in 0..len(net.layers) {
+        for w in to_ints(net.layers[i].idx) { depth[w] = i + 1 }
+    }
+    let layers: list[TLayer] = []
+    for i in 0..len(net.layers) {
+        let l = net.layers[i]
+        let cm: list[int] = []
+        for j in 0..n {
+            if depth[j] < i + 1 { push(cm, 1) } else { push(cm, 0) }
+        }
+        push(layers, TLayer { wl: cast(l.wl, "ptrit"), wg: cast(l.wg, "ptrit"), idx: l.idx,
+                              cm: tensor(cm, "int64"), d: i + 1 })
+    }
+    return _mk(n, layers, net, outs)
+}
+
+# A copy with its own weights (the same structure).
+fn clone(tn: TNet) -> TNet {
+    let layers: list[TLayer] = []
+    for l in tn.layers {
+        push(layers, TLayer { wl: copy_trits(l.wl), wg: copy_trits(l.wg), ..l })
+    }
+    return TNet { layers: layers, ..tn }
+}
+
+# Number of live cells (both matrices of every layer) and how many of them differ between a and b.
+fn live_count(tn: TNet) -> int {
+    let s = 0
+    for l in tn.layers { s = s + 2 * shape(l.wl)[0] * tsum(l.cm) }
+    return s
+}
+
+fn distance(a: TNet, b: TNet) -> int {
+    let s = 0
+    for i in 0..len(a.layers) {
+        let x = a.layers[i]
+        let y = b.layers[i]
+        let m = reshape(x.cm, [1, a.n])
+        s = s + tsum(tsum(cast(ne(x.wl, y.wl), "int64") * m)) + tsum(tsum(cast(ne(x.wg, y.wg), "int64") * m))
+    }
+    return s
+}
+
+# ---------------------------------------------------------------- forward, loss
+
+fn v0(tn: TNet, X: tensor[int64, 2]) -> tensor[int64, 2] {
+    let B = shape(X)[1]
+    let nc = len(tn.cwires)
+    let V = zeros("int64", [tn.n, B])
+    V = scatter_add(V, tn.cwires, zeros("int64", [nc, B]) + reshape(tn.cvals, [nc, 1]))
+    return scatter_add(V, tn.inputs, X)
+}
+
+fn forward(tn: TNet, X: tensor[int64, 2]) -> Fwd {
+    let V = v0(tn, X)
+    let pre: list[tensor[int64, 2]] = []
+    let lp: list[tensor[int64, 2]] = []
+    let gp: list[tensor[int64, 2]] = []
+    let sat: list[tensor[trit, 2]] = []
+    for l in tn.layers {
+        let a = l.wl @ V
+        let g = l.wg @ V
+        let raw = a * max(g, 0)
+        let out = clamp(raw, -CLIP, CLIP)
+        push(pre, V)
+        push(lp, a)
+        push(gp, g)
+        push(sat, ne(raw, out))
+        V = scatter_add(V, l.idx, out)
+    }
+    return Fwd { v: V, pre: pre, lp: lp, gp: gp, sat: sat }
+}
+
+fn outputs(tn: TNet, V: tensor[int64, 2]) -> tensor[int64, 2] { return take(V, tn.outs) }
+
+# The run's outputs (n_out, B).
+fn run(tn: TNet, X: tensor[int64, 2]) -> tensor[int64, 2] { return outputs(tn, forward(tn, X).v) }
+
+# sum of squared errors over the outputs and examples
+fn loss(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2]) -> int {
+    let e = run(tn, X) - Y
+    return tsum(tsum(e * e))
+}
+
+# examples whose outputs are all right
+fn n_right(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2]) -> int {
+    let wrong = tsum(cast(ne(transpose(run(tn, X)), transpose(Y)), "int64"))   # per example
+    return shape(X)[1] - tsum(cast(gt(wrong, 0), "int64"))
+}
+
+# ---------------------------------------------------------------- backward
+
+# The gradient of sum(E^2) / 2 with respect to every Wl and Wg, E = outputs - targets (n_out, B). Exact
+# integers (until a shift is needed, counted in shifts). The ReLU's derivative is [g > -margin]: margin 0 is
+# the exact derivative (0 at g = 0); margin m > 0 lets the error through gates that are just shut (a
+# straight-through window, the "softened gate" trick).
+fn backward(tn: TNet, f: Fwd, E: tensor[int64, 2], margin: int) -> Grad {
+    let n = tn.n
+    let B = shape(E)[1]
+    let L = len(tn.layers)
+    let dV = scatter_add(zeros("int64", [n, B]), tn.outs, E)
+    let shifts = 0
+    let ex = 0
+    let gl_r: list[tensor[int64, 2]] = []
+    let gg_r: list[tensor[int64, 2]] = []
+    let dl_r: list[tensor[int64, 2]] = []
+    let dg_r: list[tensor[int64, 2]] = []
+    let ex_r: list[int] = []
+    for k in 0..L {
+        let i = L - 1 - k
+        let l = tn.layers[i]
+        let s0 = need(dV, FIT)
+        if s0 > 0 {
+            dV = rshr(dV, s0)
+            shifts = shifts + 1
+            ex = ex + s0
+        }
+        let dy = where(f.sat[i], 0, take(dV, l.idx))
+        let dl = dy * max(f.gp[i], 0)
+        let dg = dy * f.lp[i] * cast(gt(f.gp[i], -margin), "int64")
+        let s1 = max(need(dl, FIT), need(dg, FIT))
+        if s1 > 0 {
+            dl = rshr(dl, s1)
+            dg = rshr(dg, s1)
+            dV = rshr(dV, s1)
+            shifts = shifts + 1
+            ex = ex + s1
+        }
+        let x = transpose(f.pre[i])
+        push(gl_r, dl @ x)
+        push(gg_r, dg @ x)
+        push(dl_r, dl)
+        push(dg_r, dg)
+        push(ex_r, ex)
+        let dpre = transpose(l.wl) @ dl + transpose(l.wg) @ dg
+        dV = dV + dpre * reshape(l.cm, [n, 1])
+    }
+    return Grad { gl: reversed(gl_r), gg: reversed(gg_r), dl: reversed(dl_r), dg: reversed(dg_r),
+                  ex: reversed(ex_r), shifts: shifts }
+}
+
+# ---------------------------------------------------------------- curvature: what a whole trit step does
+
+# A trit step is not small: moving w by d = +-1 changes the loss L/2 by about G d + H d^2 / 2, with H the
+# diagonal Gauss-Newton curvature, H = sum over examples and outputs of (d out / d w)^2. For a weight of row r
+# in Wl, d out / d w = J[r] v[col] (J: the backward pass of the output itself, E = 1): H = J^2 @ (v^2)^T. A
+# step against the gradient is predicted to help when 2 |G| > H; on input columns (|v| large) the curvature
+# is large and the first-order gradient overstates the gain. Returns per layer (Hl, Hg) and their exponents.
+type Curv = { hl: list[tensor[int64, 2]], hg: list[tensor[int64, 2]], ex: list[int] }
+
+fn _sq_fit(t: tensor[int64, 2], b: int) -> (tensor[int64, 2], int) {   # t^2 / 2^s below 2^(2b), and s
+    let s = need(t, b)
+    let u = t
+    if s > 0 { u = rshr(t, s) }
+    return (u * u, 2 * s)
+}
+
+fn _align(a: tensor[int64, 2], ea: int, e: int) -> tensor[int64, 2] {
+    if e > ea { return rshr(a, e - ea) }
+    return a
+}
+
+fn curvature(tn: TNet, f: Fwd, margin: int) -> Curv {
+    let no = len(tn.outs)
+    let B = shape(f.v)[1]
+    assert(B <= 512, "recover: curvature sums at most 512 examples")
+    let hl: list[tensor[int64, 2]] = []
+    let hg: list[tensor[int64, 2]] = []
+    let ex: list[int] = []
+    for o in 0..no {
+        let E = zeros("int64", [no, B])
+        assign(E[o], 1)
+        let J = backward(tn, f, E, margin)
+        for i in 0..len(tn.layers) {
+            let (x2, sx) = _sq_fit(transpose(f.pre[i]), 11)          # v^2 below 2^22
+            let (a2, sa) = _sq_fit(J.dl[i], 14)                      # J^2 below 2^28
+            let (b2, sb) = _sq_fit(J.dg[i], 14)
+            let a = a2 @ x2                                          # < 2^59 (B <= 2^9)
+            let b = b2 @ x2
+            let ea = 2 * J.ex[i] + sx + sa
+            let eb = 2 * J.ex[i] + sx + sb
+            let e = max(ea, eb)                                      # one exponent for both matrices
+            a = _align(a, ea, e)
+            b = _align(b, eb, e)
+            if o == 0 {
+                push(hl, a)
+                push(hg, b)
+                push(ex, e)
+            } else {
+                let e2 = max(e, ex[i])
+                hl[i] = _align(hl[i], ex[i], e2) + _align(a, e, e2)
+                hg[i] = _align(hg[i], ex[i], e2) + _align(b, e, e2)
+                ex[i] = e2
+            }
+        }
+    }
+    return Curv { hl: hl, hg: hg, ex: ex }
+}
+
+# The gradient gated by the curvature: sign(G) (2|G| - H) where that is > 0, else 0: the cells a trit step
+# against G is predicted to improve, weighted by the predicted gain (the true value times 2^ex).
+fn gated(G: tensor[int64, 2], eg: int, H: tensor[int64, 2], eh: int) -> (tensor[int64, 2], int) {
+    let e = max(eg, eh)
+    let g2 = _align(abs(G) * 2, eg, e)
+    let h = _align(H, eh, e)
+    let gain = max(g2 - h, 0)
+    return (sign(G) * gain, e)
+}
+
+# G brought into the trit update's int32 range (a power-of-two shift: the update normalizes by the RMS anyway)
+fn fit31(G: tensor[int64, 2]) -> tensor[int64, 2] {
+    let s = need(G, 30)
+    if s > 0 { return rshr(G, s) }
+    return G
+}
+
+# ---------------------------------------------------------------- training
+
+type Cfg = {
+    steps: int,                       # max steps (train_u) or flips (train_flip)
+    eta: int,                         # trit update gain, Q16
+    gamma: int,                       # trit update accumulator decay, Q16
+    margin: int,                      # gate derivative window (0: exact)
+    seed: int,
+    cands: int,                       # train_flip: candidates tried per step
+    stop: logic,                      # train_u: stop at training loss 0 (false: keep updating)
+    gn: logic,                        # use the curvature-gated gradient (gated) instead of G
+}
+
+fn cfg_default() -> Cfg {
+    return Cfg { steps: 300, eta: 16384, gamma: 512, margin: 0, seed: 1, cands: 16, stop: true, gn: false }
+}
+
+type Run = {
+    steps: int,                       # steps taken until the training loss hit 0, or -1
+    loss: int,                        # final training loss
+    flips: int,                       # trits moved in all
+    zero_grad: int,                   # steps where the whole gradient was 0 while the loss was not
+}
+
+fn _gzero(g: Grad) -> logic {
+    for i in 0..len(g.gl) {
+        if amax(g.gl[i]) != 0 { return false }
+        if amax(g.gg[i]) != 0 { return false }
+    }
+    return true
+}
+
+# What the update sees, per layer: G itself, or (cfg.gn) the curvature-gated gradient, all at one exponent.
+type Sig = { sl: list[tensor[int64, 2]], sg: list[tensor[int64, 2]] }
+
+fn signal(tn: TNet, f: Fwd, g: Grad, cfg: Cfg) -> Sig {
+    if -cfg.gn { return Sig { sl: g.gl, sg: g.gg } }
+    let h = curvature(tn, f, cfg.margin)
+    let a: list[tensor[int64, 2]] = []
+    let b: list[tensor[int64, 2]] = []
+    let ea: list[int] = []
+    let eb: list[int] = []
+    let E = 0
+    for i in 0..len(tn.layers) {
+        let (x, ex) = gated(g.gl[i], g.ex[i], h.hl[i], h.ex[i])
+        let (y, ey) = gated(g.gg[i], g.ex[i], h.hg[i], h.ex[i])
+        push(a, x)
+        push(b, y)
+        push(ea, ex)
+        push(eb, ey)
+        E = max(E, max(ex, ey))
+    }
+    for i in 0..len(tn.layers) {
+        a[i] = _align(a[i], ea[i], E)
+        b[i] = _align(b[i], eb[i], E)
+    }
+    return Sig { sl: a, sg: b }
+}
+
+# The project's latent-free trit update (examples/trit_update.tern, docs/integer_update.md): every Wl and Wg
+# has its own state (int8 accumulators, RMS normalizer), full-batch gradient, one update per matrix per step.
+fn train_u(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], cfg: Cfg) -> Run {
+    let sl = []
+    let sg = []
+    for i in 0..len(tn.layers) {
+        push(sl, U.state(tn.layers[i].wl, cfg.seed * 1000 + 2 * i))
+        push(sg, U.state(tn.layers[i].wg, cfg.seed * 1000 + 2 * i + 1))
+    }
+    let flips = 0
+    let zg = 0
+    for t in 0..cfg.steps {
+        let f = forward(tn, X)
+        let e = outputs(tn, f.v) - Y
+        let lo = tsum(tsum(e * e))
+        if lo == 0 & cfg.stop { return Run { steps: t, loss: 0, flips: flips, zero_grad: zg } }
+        let g = backward(tn, f, e, cfg.margin)
+        if _gzero(g) & lo != 0 { zg = zg + 1 }
+        let sig = signal(tn, f, g, cfg)
+        for i in 0..len(tn.layers) {
+            let l = tn.layers[i]
+            flips = flips + U.update(l.wl, sl[i], fit31(sig.sl[i]), cfg.eta, cfg.gamma)
+            flips = flips + U.update(l.wg, sg[i], fit31(sig.sg[i]), cfg.eta, cfg.gamma)
+        }
+    }
+    let lo = loss(tn, X, Y)
+    let st = -1
+    if lo == 0 { st = cfg.steps }
+    return Run { steps: st, loss: lo, flips: flips, zero_grad: zg }
+}
+
+# Per-tensor RMS of G (int128 sums), at least 1.
+fn rms(G: tensor[int64, 2]) -> int {
+    let R = shape(G)[0]
+    let C = shape(G)[1]
+    let s = tsum(reshape(tsum(cast(G * G, "int128")), [1, R]))
+    return max(1, cast(isqrt(floordiv(s, R * C)), "int64")[0])
+}
+
+fn _cmp_cand(a: (int, int, int, int), b: (int, int, int, int)) -> trit { return b.0 <=> a.0 }
+
+fn wmat(tn: TNet, li: int, which: int) -> tensor[ptrit, 2] {
+    if which == 0 { return tn.layers[li].wl }
+    return tn.layers[li].wg
+}
+
+fn which_sig(s: Sig, li: int, which: int) -> tensor[int64, 2] {
+    if which == 0 { return s.sl[li] }
+    return s.sg[li]
+}
+
+fn gmat(g: Grad, li: int, which: int) -> tensor[int64, 2] {
+    if which == 0 { return g.gl[li] }
+    return g.gg[li]
+}
+
+# The candidate flips of one matrix: the top `k` cells by score where w - sign(S) is still a trit (S: the signal).
+fn _cands(out: list[(int, int, int, int)], W: tensor[ptrit, 2], S: tensor[int64, 2], score: tensor[int64, 2],
+          li: int, which: int, k: int) {
+    if amax(S) == 0 { return }
+    let R = shape(S)[0]
+    let C = shape(S)[1]
+    let w = cast(W, "int64")
+    let movable = 1 - cast(eq(w, 1), "int64") * cast(lt(S, 0), "int64") - cast(eq(w, -1), "int64") * cast(gt(S, 0), "int64")
+    let flat = reshape(where(movable * cast(ne(S, 0), "int64"), score, -1), [1, R * C])
+    let top = topk(flat, min(k, R * C))
+    for j in to_ints(top) {
+        let sc = flat[0][j]
+        if sc > 0 { push(out, (sc, li, which, j)) }
+    }
+}
+
+# score: the predicted gain (cfg.gn) or |G| / rms(G) in Q16 (per matrix, as the trit update normalizes)
+fn _score(S: tensor[int64, 2], cfg: Cfg) -> tensor[int64, 2] {
+    if cfg.gn { return abs(S) }
+    let G = fit31(S)
+    return floordiv(abs(G) * 65536, rms(G))
+}
+
+# Gradient-ranked flips: each step ranks the cells by score (over all matrices), tries the best `cands` of them
+# (w <- w - sign(G), one at a time) and keeps the one that lowers the training loss most. Stops when the
+# loss is 0, or stuck when no candidate helps (or there is none: the gradient, or the gated one, is all 0).
+# Move cell j (row-major) of a matrix one trit against the signal.
+fn _flip(tn: TNet, sig: Sig, li: int, which: int, j: int) {
+    let W = wmat(tn, li, which)
+    let S = which_sig(sig, li, which)
+    let C = shape(W)[1]
+    let row = floordiv(tensor([j], "int64"), C)[0]
+    let col = j - row * C
+    let d = 1
+    if S[row][col] > 0 { d = -1 }
+    W[row][col] = it(ti(W[row][col]) + d)
+}
+
+# The training loss with that move made (then undone).
+fn _try(tn: TNet, sig: Sig, li: int, which: int, j: int, X: tensor[int64, 2], Y: tensor[int64, 2]) -> int {
+    let W = wmat(tn, li, which)
+    let C = shape(W)[1]
+    let row = floordiv(tensor([j], "int64"), C)[0]
+    let col = j - row * C
+    let old = W[row][col]
+    _flip(tn, sig, li, which, j)
+    let l = loss(tn, X, Y)
+    W[row][col] = old
+    return l
+}
+
+fn train_flip(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], cfg: Cfg) -> Run {
+    let flips = 0
+    let zg = 0
+    for t in 0..cfg.steps {
+        let f = forward(tn, X)
+        let e = outputs(tn, f.v) - Y
+        let lo = tsum(tsum(e * e))
+        if lo == 0 { return Run { steps: t, loss: 0, flips: flips, zero_grad: zg } }
+        let g = backward(tn, f, e, cfg.margin)
+        if _gzero(g) { return Run { steps: -1, loss: lo, flips: flips, zero_grad: zg + 1 } }
+        let sig = signal(tn, f, g, cfg)
+        let cs: list[(int, int, int, int)] = []
+        for i in 0..len(tn.layers) {
+            _cands(cs, tn.layers[i].wl, sig.sl[i], _score(sig.sl[i], cfg), i, 0, cfg.cands)
+            _cands(cs, tn.layers[i].wg, sig.sg[i], _score(sig.sg[i], cfg), i, 1, cfg.cands)
+        }
+        if len(cs) == 0 {
+            return Run { steps: -1, loss: lo, flips: flips, zero_grad: zg }
+        }
+        sort_by(cs, _cmp_cand)
+        # try the best `cands` of them, keep the one with the lowest loss if it is below the current one
+        let best = lo
+        let bi = -1
+        for ci in 0..min(cfg.cands, len(cs)) {
+            let (sc, li, which, j) = cs[ci]
+            let lc = _try(tn, sig, li, which, j, X, Y)
+            if lc < best {
+                best = lc
+                bi = ci
+            }
+        }
+        let done = bi >= 0
+        if done {
+            let (sc, li, which, j) = cs[bi]
+            _flip(tn, sig, li, which, j)
+            flips = flips + 1
+        }
+        if -done { return Run { steps: -1, loss: lo, flips: flips, zero_grad: zg } }
+    }
+    let lo = loss(tn, X, Y)
+    let st = -1
+    if lo == 0 { st = cfg.steps }
+    return Run { steps: st, loss: lo, flips: flips, zero_grad: zg }
+}
+
+# The reference without gradients: every step tries every live cell at both other trits and keeps the best
+# move if it lowers the loss (greedy single-flip search; zeroth order, cost: 2 forward passes per live cell).
+# Tells whether a failure is the gradient's or the landscape's (a local minimum under single flips).
+fn train_search(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], cfg: Cfg) -> Run {
+    let cells = live_cells(tn)
+    let flips = 0
+    for t in 0..cfg.steps {
+        let lo = loss(tn, X, Y)
+        if lo == 0 { return Run { steps: t, loss: 0, flips: flips, zero_grad: 0 } }
+        let best = lo
+        let bc = -1
+        let bv = 0
+        for ci in 0..len(cells) {
+            let (li, which, r, j) = cells[ci]
+            let W = wmat(tn, li, which)
+            let old = W[r][j]
+            for d in [1, 2] {
+                let v = ti(old) + d
+                if v > 1 { v = v - 3 }
+                W[r][j] = it(v)
+                let lc = loss(tn, X, Y)
+                if lc < best {
+                    best = lc
+                    bc = ci
+                    bv = v
+                }
+            }
+            W[r][j] = old
+        }
+        if bc < 0 { return Run { steps: -1, loss: lo, flips: flips, zero_grad: 0 } }
+        let (li, which, r, j) = cells[bc]
+        let W = wmat(tn, li, which)
+        W[r][j] = it(bv)
+        flips = flips + 1
+    }
+    let lo = loss(tn, X, Y)
+    let st = -1
+    if lo == 0 { st = cfg.steps }
+    return Run { steps: st, loss: lo, flips: flips, zero_grad: 0 }
+}
+
+fn train(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], cfg: Cfg, method: str) -> Run {
+    if method == "flip" { return train_flip(tn, X, Y, cfg) }
+    if method == "search" { return train_search(tn, X, Y, cfg) }
+    return train_u(tn, X, Y, cfg)
+}
+
+# ---------------------------------------------------------------- damage
+
+# All live cells as (layer, matrix 0 = Wl / 1 = Wg, row, column).
+fn live_cells(tn: TNet) -> list[(int, int, int, int)] {
+    let out: list[(int, int, int, int)] = []
+    for i in 0..len(tn.layers) {
+        let l = tn.layers[i]
+        let cm = to_ints(l.cm)
+        for which in 0..2 {
+            for r in 0..shape(l.wl)[0] {
+                for j in 0..tn.n {
+                    if cm[j] == 1 { push(out, (i, which, r, j)) }
+                }
+            }
+        }
+    }
+    return out
+}
+
+# Per layer, which rows (operations) the outputs depend on through the current nonzero weights: 1 / 0. An
+# unrolled program computes wires its output never reads (gcd's last b), and damage there changes nothing.
+fn relevant(tn: TNet) -> list[ints] {
+    let need = ints_zeros(tn.n)
+    for w in to_ints(tn.outs) { need[w] = 1 }
+    let L = len(tn.layers)
+    let rel: list[ints] = []
+    for i in 0..L { push(rel, ints_zeros(0)) }
+    for k in 0..L {
+        let i = L - 1 - k
+        let l = tn.layers[i]
+        let idx = to_ints(l.idx)
+        let rows = ints_zeros(len(idx))
+        for r in 0..len(idx) {
+            if need[idx[r]] == 1 {
+                rows[r] = 1
+                let a = to_ints(cast(abs(l.wl[r]), "int64"))
+                let b = to_ints(cast(abs(l.wg[r]), "int64"))
+                for j in 0..tn.n {
+                    if a[j] + b[j] > 0 { need[j] = 1 }
+                }
+            }
+        }
+        rel[i] = rows
+    }
+    return rel
+}
+
+# The live cells of the relevant rows: where damage is done.
+fn damage_cells(tn: TNet) -> list[(int, int, int, int)] {
+    let rel = relevant(tn)
+    let out: list[(int, int, int, int)] = []
+    for c in live_cells(tn) {
+        let (li, which, r, j) = c
+        if rel[li][r] == 1 { push(out, c) }
+    }
+    return out
+}
+
+# Set k distinct live cells of relevant rows to one of the two other trits, uniformly (the caller seeds rand);
+# returns the cells.
+fn scramble(tn: TNet, k: int) -> list[(int, int, int, int)] {
+    let cells = damage_cells(tn)
+    shuffle(cells)
+    let hit: list[(int, int, int, int)] = []
+    for c in cells[0..min(k, len(cells))] {
+        let (li, which, r, j) = c
+        let W = wmat(tn, li, which)
+        let old = ti(W[r][j])
+        let v = old + rand_int(1, 2)
+        if v > 1 { v = v - 3 }
+        W[r][j] = it(v)
+        push(hit, c)
+    }
+    return hit
+}
+
+# Re-initialize every live cell of the relevant rows of layer li at random, with the layer's own density of
+# nonzero trits.
+fn reinit_layer(tn: TNet, li: int) {
+    let rel = relevant(tn)[li]
+    let l = tn.layers[li]
+    let m = reshape(l.cm, [1, tn.n])
+    let nz = tsum(tsum(cast(ne(l.wl, '0'), "int64") * m)) + tsum(tsum(cast(ne(l.wg, '0'), "int64") * m))
+    let total = 2 * shape(l.wl)[0] * tsum(l.cm)
+    let cm = to_ints(l.cm)
+    for which in 0..2 {
+        let W = wmat(tn, li, which)
+        for r in 0..shape(W)[0] {
+            for j in 0..tn.n {
+                if cm[j] == 1 & rel[r] == 1 {
+                    let v = 0
+                    if rand_int(1, total) <= nz { v = 2 * rand_int(0, 1) - 1 }
+                    W[r][j] = it(v)
+                }
+            }
+        }
+    }
+}
+
+# At the damaged cells, does -G point from the current trit toward the original one? Returns
+# (toward, zero, away) counts.
+fn grad_at(tn: TNet, orig: TNet, g: Grad, cells: list[(int, int, int, int)]) -> (int, int, int) {
+    let toward = 0
+    let zero = 0
+    let away = 0
+    for c in cells {
+        let (li, which, r, j) = c
+        let G = gmat(g, li, which)
+        let want = ti(wmat(orig, li, which)[r][j]) - ti(wmat(tn, li, which)[r][j])
+        let gv = G[r][j]
+        if gv == 0 {
+            zero = zero + 1
+        } else {
+            if (gv < 0 & want > 0) | (gv > 0 & want < 0) { toward = toward + 1 } else { away = away + 1 }
+        }
+    }
+    return (toward, zero, away)
+}
