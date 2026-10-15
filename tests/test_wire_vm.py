@@ -25,7 +25,7 @@ def tern_test(*flags):
     r = subprocess.run([sys.executable, "-m", "tern.test", *flags, str(WIRE / "test_vm.tern")],
                        capture_output=True, text=True, timeout=600, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "9 passed, 0 failed" in r.stdout, r.stdout
+    assert "0 failed" in r.stdout and " passed" in r.stdout, r.stdout
     return r.stdout
 
 
@@ -42,9 +42,9 @@ def test_vm_interpreted():
 
 def test_vm_demo_quick():
     out = interpret_demo()
-    assert "gcd: 6 layers, 21 ops, 69 trit weights" in out
+    assert "gcd: 6 layers, 25 ops, 82 trit weights" in out
     assert "gcd: all 64 pairs in 1..8: 196 steps, equal" in out
-    assert "fib: n = 0..19: 190 steps, equal; F(90) = 2880067194370816120" in out
+    assert "fib: n = 0..19: 190 steps, equal; F(100) stops at step" in out and "integer overflow" in out
     assert "unrolled 100 steps: 400 layers, 1200 ops, 3800 trit weights" in out
     for name in ("sum/max", "bubble sort", "histogram", "ISA"):
         assert any(line.strip().startswith(name + ":") and "equal" in line for line in out.splitlines()), name

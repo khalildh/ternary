@@ -55,11 +55,12 @@ print(format("  gcd: all {} pairs in 1..{}: {} steps, equal ({} ms)", runs, hi, 
 
 t0 = ms()
 steps = 0
-let nf = 91
+let nf = 81
 if quick { nf = 20 }
 for n in 0..nf { steps = steps + V.check_fib(F, n) }
-print(format("  fib: n = 0..{}: {} steps, equal; F(90) = {} ({} ms)", nf - 1, steps,
-             vm.vm_final(F, vm.vm_run(F, [90, 0, 0, 1], [], 100, false), "x"), ms() - t0))
+let RF = vm.vm_run(F, [100, 0, 0, 1], [], 200, false)
+print(format("  fib: n = 0..{}: {} steps, equal; F(100) stops at step {}: {} (wmax {})", nf - 1, steps,
+             RF.steps, vm.err_str(RF), F.wmax))
 
 t0 = ms()
 steps = 0

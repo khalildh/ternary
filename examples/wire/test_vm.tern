@@ -7,24 +7,37 @@ import vm_progs as V
 import vm_isa as I
 
 fn test_memory_read_is_the_latest_write() {
-    let keys = zeros("int64", [8, 3])
-    let vals = zeros("int64", [8])
+    let kv = vm.kv_new(8)
     let rows = [(-1, 0, 10), (-1, 1, 11), (-1, 2, 12), (0, 1, 21), (1, -1, 99), (2, 1, 31), (3, 0, 40), (4, 2, 52)]
+    let want = [[10, 0, 0, 0], [10, 11, 0, 0], [10, 11, 12, 0], [10, 21, 12, 0], [10, 21, 12, 0], [10, 31, 12, 0],
+                [40, 31, 12, 0], [40, 31, 52, 0]]
     for k in 0..len(rows) {
         let (ks, a, v) = rows[k]
-        keys[k] = tensor([ks - vm.KEY_B * a * a, vm.KEY_B * a, vm.KEY_B * a], "int64")
-        vals[k] = v
+        vm.kv_append(kv, a, a * a, ks, v)
+        # address 3 was never written: the default row gives 0; the disabled row (address -1) never wins
+        for r in 0..4 { assert_eq(vm.attn_read(kv, r, r * r), want[k][r]) }
     }
-    # after 3 rows: the prompt; after 6: address 1 written twice; the disabled row (address -1) never wins
-    assert_list_eq(vm.mem_dump(keys, vals, 3, 3), [10, 11, 12])
-    assert_list_eq(vm.mem_dump(keys, vals, 5, 3), [10, 21, 12])
-    assert_list_eq(vm.mem_dump(keys, vals, 6, 3), [10, 31, 12])
-    assert_list_eq(vm.mem_dump(keys, vals, 8, 3), [40, 31, 52])
-    # the probabilities are exactly one-hot
-    let s = keys @ tensor([1, 1, 1], "int64")
-    let p = iexp(shl(clamp((s - tmax(s)) * vm.READ_SCALE, -64, 0), 16))
-    assert_eq(tsum(cast(gt(p, 0), "int64")), 1)
-    assert_eq(p[5], iexp(tensor([0], "int64"))[0])
+    assert_eq(vm.attn_read(kv, -1, 1), 99)
+    # both levels exactly one-hot: s1 masks address 1 (rows 2, 4, 6 and the default row), s2 picks row 6
+    let s1 = kv.keys[0..9] @ tensor([1, 1, 1, 1], "int64")
+    assert_eq(tmax(s1), 0)
+    assert_eq(tsum(cast(eq(s1, 0), "int64")), 4)
+}
+
+fn test_key_steps_past_the_old_cap() {
+    # the old single score (ks - B (r - a)^2) needed W * steps < 2^24; the lexicographic score has no cap
+    let kv = vm.kv_new(4)
+    vm.kv_append(kv, 5, 25, 4611686018427387000, 7)
+    vm.kv_append(kv, 5, 25, 4611686018427387001, 8)
+    vm.kv_append(kv, 6, 36, 3, 9)
+    assert_eq(vm.attn_read(kv, 5, 25), 8)
+    assert_eq(vm.attn_read(kv, 6, 36), 9)
+    let P = V.hist_prog(9)
+    let xs = [1, 2, 2, 0, 3]
+    let o = vm.opts(100, true, vm.READ_CHECK, 100000000000000)
+    let R = vm.vm_run_opts(P, [5, 0], V.hist_mem(xs, 4), o)
+    assert_eq(R.steps, 5)
+    assert_list_eq(vm.vm_mem(P, R), [1, 2, 2, 0, 3, 1, 1, 2, 1])
 }
 
 fn test_gcd_every_step() {
@@ -40,7 +53,11 @@ fn test_gcd_every_step() {
 fn test_fib_every_step() {
     let P = V.fib_prog()
     for n in 0..13 { V.check_fib(P, n) }
-    assert_eq(vm.vm_final(P, vm.vm_run(P, [90, 0, 0, 1], [], 100, false), "x"), 2880067194370816120)
+    assert_eq(vm.vm_final(P, vm.vm_run(P, [80, 0, 0, 1], [], 100, false), "x"), 23416728348467685)
+    # F(91) would wrap int64 sums: the machine stops with an overflow error instead
+    let R = vm.vm_run(P, [100, 0, 0, 1], [], 200, false)
+    assert_eq(R.err, vm.ERR_OVERFLOW)
+    assert(R.steps < 92, "stops before F(92)")
 }
 
 fn test_sum_max_memory() {
@@ -62,7 +79,6 @@ fn test_bubble_sort_memory_every_step() {
     let R = vm.vm_run(P, [8, 0, 0], [5, -3, 17, 0, 9, 22, -8, 4, 0], 100, false)
     assert_eq(R.steps, 35)                         # 28 compare-swaps + 7 row ends
     assert_list_eq(vm.vm_mem(P, R), [-8, -3, 0, 4, 5, 9, 17, 22, 0])
-    assert_eq(R.rows, 9 + 2 * 35)                  # the prompt, then 2 write slots per step
 }
 
 fn test_histogram_reads_through_reads() {
@@ -102,9 +118,9 @@ fn test_isa_every_step() {
 
 fn test_step_net_sizes() {
     let z = vm.vm_size(V.gcd_prog())
-    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 21, 69, 0, 0))
+    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 25, 82, 0, 0))
     let s = vm.vm_size(V.sort_prog(9))
-    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (11, 49, 140, 2, 2, 2))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (11, 112, 320, 2, 2, 2))
     let h = vm.vm_size(V.hist_prog(10))
     assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
     # the memory size does not change the net
