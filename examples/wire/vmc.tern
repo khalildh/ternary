@@ -1302,7 +1302,9 @@ fn run_opts(G: Gen, o: vm.Opts) -> Out {
     let R = vm.vm_run_opts(G.prog, init_state(G), [], o)
     let lines: list[str] = []
     let cur = ""
-    for k in 1..len(R.trace) {
+    let last = len(R.trace)
+    if R.err != 0 & R.err != vm.ERR_OVERFLOW { last = last - 1 }   # the faulting step's row repeats its state
+    for k in 1..last {
         let row = R.trace[k]
         if row[4] == 4 {
             push(lines, cur)
