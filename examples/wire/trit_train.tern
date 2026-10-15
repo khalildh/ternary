@@ -126,10 +126,11 @@ fn tt_run_from(net: Net, cache: list[tensor[int64, 2]], d: int) -> tensor[int64,
     return v
 }
 
-# L1 error plus 8 per point with any output wrong (so that exact points count most)
+# L1 error (each point's error capped at 10^6, against overflow) plus 8 per point with any
+# output wrong (so that exact points count most)
 fn tt_loss(v: tensor[int64, 2], outs: list[int], target: tensor[int64, 2]) -> int {
     let s = 0
-    for k in 0..len(outs) { s = s + tsum(abs(v[outs[k]] - target[k])) }
+    for k in 0..len(outs) { s = s + tsum(min(abs(clamp(v[outs[k]], -1000000, 1000000) - target[k]), 1000000)) }
     return s + 8 * tt_wrong(v, outs, target)
 }
 

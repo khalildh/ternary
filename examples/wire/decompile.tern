@@ -17,29 +17,42 @@
 #             DC_EXACT points, else intervals with exact ranges of relu families) decide each
 #             unit: a gate always <= 0 gives 0, a gate always >= 0 a plain product (and a
 #             constant factor an affine form), so affine chains and the balanced-ternary 3^k
-#             ladders collapse into integer coefficients. relu(-g) is rewritten
-#             relu(g) - g and l * relu(-g) as P(l, g) - M(l, g), so idioms built from both
-#             signs meet on one atom: a * relu(b) - a * relu(-b) is M(a, b) = a * b.
+#             ladders collapse into integer coefficients. relu(-g) is rewritten relu(g) - g,
+#             so idioms built from both signs of one argument meet on one atom.
+#             In exact mode a unit's value (with no named value inside) is also re-expressed
+#             from its values on the domain when that is smaller: an affine form of its
+#             inputs, or a piecewise-linear function of one input (or of a sum / difference
+#             of two) written with relus at its kinks (dc_semantic).
 # 2. names    Wires used by two or more live units become `let`s (V atoms); a let that ends
-#             up used once in the emitted text is inlined again.
-# 3. render   Each Aff is read as idioms: a relu family sum c_i relu(h + k_i) (one h, several
-#             offsets; plus a multiple of h) that is a step function of h on the range of h
-#             becomes a comparison bit (a >= b, a > b, a == b, ...), a <=> b, a clamp or a
-#             `match` lookup table; a relu with a large slope becomes max / min / abs / relu
-#             (whichever leaves the fewest terms); l * bit becomes `match cond { true => x, _ => y }`.
-# 4. tables   An output or let that depends on few inputs and renders larger than its truth
-#             table is emitted as a decision tree over its inputs instead (dc_tables).
+#             up used once in the emitted text is un-named and the net decompiled again.
+# 3. render   Each Aff is read as idioms: l * bit (a product whose factor is 0 / 1) becomes
+#             `match cond { true => x, _ => y }` (or max / min when x - y is the compared
+#             difference); a relu family sum c_i relu(h + k_i) (one h, several offsets; plus a
+#             multiple of h) that is a step function of h on the range of h becomes a
+#             comparison bit (a >= b, a > b, a == b, ...), a <=> b, a clamp or a `match`
+#             lookup table; a relu with a slope becomes max / min / abs / relu (whichever
+#             leaves the fewest terms); l relu(g) - l relu(-g) becomes l * g. What is left is
+#             printed plainly (max(g, 0), l * g, l * max(g, 0)), each atom once: an atom the
+#             text uses twice becomes a `let`.
+# 4. tables   An output or let that depends on few inputs (at most opts.table_limit points)
+#             and renders larger than a decision tree over them (splits x <= t, x <= y,
+#             x < y; leaves c, x + c, -x + c) is emitted as that tree, a helper function.
 #
 # API (see docs/wire_decompile.md):
-#     dc_in(name, lo, hi), dc_in_vals(name, vals)          declared inputs
+#     dc_in(name, lo, hi), dc_in_vals(name, vals)          declared inputs (InSpec)
 #     dc_from_net(net, outs) -> Raw                        a wire Net (wire.w_compile)
 #     dc_from_layers(n, inputs, consts, layers, outs)      plain trit matrices
-#     dc_decompile(raw, ins, fname, opts) -> Decomp        .source: the tern program text
+#     dc_opts() -> Opts                                    exact_limit, table_limit, tables
+#     dc_decompile(raw, ins, fname, opts) -> Decomp        .source: the tern program text,
+#                                                          .lines / .ops: its size, .stats: idioms
+#     dc_analyze(raw, ins, opts) -> (DState, Lift)         stages 1-2 (atoms; outputs as Affs)
+#     dc_lift_check(raw, ins, pts, opts) -> int            points where stages 1-2 match the net
 #     dc_eval(raw, pts) -> list[list[int]]                 the net's outputs on input points
 #     dc_points(ins, limit, seed) -> list[list[int]]       the whole domain, or a sample
 #     dc_check_source(dec, modname, pts, want) -> str      a tern program that checks the
 #                                                          emitted function on the points
-#     dc_dump(raw) -> str                                  the raw net as one line per unit
+#     dc_dump(raw, ins) -> str                             the raw net as one line per unit
+#     dc_net_stats(raw) -> (layers, units, weights)
 
 import wire
 from wire import Net, Layer
@@ -563,6 +576,11 @@ fn mk_mul(D: DState, l: Aff, g: Aff) -> Aff {
 # l * relu(g), g not of one sign
 fn mk_p(D: DState, l: Aff, g: Aff) -> Aff {
     if a_isconst(l) { return a_scale(mk_relu(D, g), l.k) }
+    let (glo, ghi) = a_range(D, g)
+    if ghi <= 1 {
+        # relu(g) is 0 or 1: a product with a bit (a select)
+        return mk_mul(D, l, mk_relu(D, g))
+    }
     let cg = a_content(g, true)
     let g1 = a_div(g, cg)
     let cl = a_content(l, true)
@@ -2078,30 +2096,48 @@ fn dc_check_source(dec: Decomp, modname: str, pts: list[list[int]], want: list[l
     return join(lines, "\n") + "\n"
 }
 
-# The raw net, one line per unit: wN += (left) * relu(gate)
+# The raw net, one line per unit: wN = (left) * relu(gate), constant cells folded
 fn dc_dump(raw: Raw, ins: list[InSpec]) -> str {
     let names: list[str] = []
-    for w in 0..raw.n { push(names, "w" + str(w)) }
+    let isc: list[int] = []
+    let cval: list[int] = []
+    for w in 0..raw.n {
+        push(names, "w" + str(w))
+        push(isc, 0)
+        push(cval, 0)
+    }
     for i in 0..len(raw.inputs) { names[raw.inputs[i]] = ins[i].name }
-    for cv in raw.consts { names[cv.0] = str(cv.1) }
+    for cv in raw.consts {
+        isc[cv.0] = 1
+        cval[cv.0] = cval[cv.0] + cv.1
+    }
     fn lin(ts: list[(int, int)]) -> str {
         let s = ""
-        for i in 0..len(ts) {
-            let (w, c) = ts[i]
-            let nm = names[w]
-            if i == 0 {
-                if c == 1 { s = nm } else if c == -1 { s = "-" + nm } else { s = str(c) + "*" + nm }
+        let k = 0
+        for t in ts {
+            let (w, c) = t
+            if isc[w] == 1 {
+                k = k + c * cval[w]
             } else {
-                if c == 1 { s = s + " + " + nm } else if c == -1 { s = s + " - " + nm } else if c > 0 { s = s + " + " + str(c) + "*" + nm } else { s = s + " - " + str(-c) + "*" + nm }
+                let nm = names[w]
+                if s == "" {
+                    if c == 1 { s = nm } else if c == -1 { s = "-" + nm } else { s = str(c) + "*" + nm }
+                } else {
+                    if c == 1 { s = s + " + " + nm } else if c == -1 { s = s + " - " + nm } else if c > 0 { s = s + " + " + str(c) + "*" + nm } else { s = s + " - " + str(-c) + "*" + nm }
+                }
             }
         }
-        if s == "" { return "0" }
+        if s == "" { return str(k) }
+        if k > 0 { s = s + " + " + str(k) }
+        if k < 0 { s = s + " - " + str(-k) }
         return s
     }
     let lines: list[str] = []
     for step in raw.steps {
         for u in step {
-            push(lines, names[u.out] + " = (" + lin(u.left) + ") * relu(" + lin(u.gate) + ")")
+            if len(u.left) > 0 & len(u.gate) > 0 {
+                push(lines, names[u.out] + " = (" + lin(u.left) + ") * relu(" + lin(u.gate) + ")")
+            }
         }
     }
     return join(lines, "\n") + "\n"
