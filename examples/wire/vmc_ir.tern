@@ -1,0 +1,66 @@
+# vmc_ir: the register-machine IR that vmc_lower.tern produces and vmc_gen.tern turns into a step net
+# (docs/wire_vm.md, "Lowering").
+#
+# Pure expressions (Pe) are trees over registers and constants; every node has a domain: "i" (a tern int:
+# the exact 40-trit builders of xw.tern) or "s" (a small value: logic / trit / unit / pointers / bytes, where
+# plain wire arithmetic is exact). Ops: const reg add sub neg lt le eq ne land lor lnot cmp3 abs min max sel
+# (sel: a logic condition picking one of two values).
+#
+# Instructions (Ins), one step each:
+#   mov d = x                      br x ? lab : lab2 (x logic; unknown traps)       jmp lab
+#   ld d = mem[x]                  st mem[x] = y
+#   ldx d = x[y] (list / str element, bounds-checked)   stx x[y] = z
+#   mul d = x * y (when it cannot wrap; else falls through to the slow call; lab: after it)
+#   call lab (args; r0 = x, the closure)   calli x (args; target = mem[x])   ret x
+#   emit k x                       trapif x k (y, z: info)     trap k (y, z: info)     halt
+#   blk: a fused block of pure assignments (args = destination registers, bx = their values) ending in
+#        jmp (lab) or br (x ? lab : lab2)
+
+type Pe = { op: list[str], dom: list[str], v: list[int], a: list[int], b: list[int], c: list[int] }
+
+type Ins = { op: str, d: int, x: int, y: int, z: int, lab: int, lab2: int, k: int, args: list[int], bx: list[int],
+             line: int, col: int, name: str, lib: logic, live: list[int] }
+
+fn pe_new() -> Pe { return Pe { op: [], dom: [], v: [], a: [], b: [], c: [] } }
+
+fn pe(P: Pe, op: str, dom: str, v: int, a: int, b: int, c: int) -> int {
+    push(P.op, op)
+    push(P.dom, dom)
+    push(P.v, v)
+    push(P.a, a)
+    push(P.b, b)
+    push(P.c, c)
+    return len(P.op) - 1
+}
+
+fn pconst(P: Pe, v: int) -> int { return pe(P, "const", "s", v, -1, -1, -1) }
+fn pconst_i(P: Pe, v: int) -> int { return pe(P, "const", "i", v, -1, -1, -1) }
+fn preg(P: Pe, r: int, dom: str) -> int { return pe(P, "reg", dom, r, -1, -1, -1) }
+
+fn is_const(P: Pe, e: int) -> logic { return P.op[e] == "const" }
+
+# a + k for a small pointer-like value (no wrap possible): folded
+fn padd_s(P: Pe, a: int, k: int) -> int {
+    if k == 0 { return a }
+    if P.op[a] == "const" { return pconst(P, P.v[a] + k) }
+    return pe(P, "add", "s", 0, a, pconst(P, k), -1)
+}
+
+fn ins(op: str, d: int, x: int, y: int, z: int, line: int, col: int) -> Ins {
+    return Ins { op: op, d: d, x: x, y: y, z: z, lab: -1, lab2: -1, k: 0, args: [], bx: [], line: line, col: col,
+                 name: "", lib: false, live: [] }
+}
+
+fn pe_str(P: Pe, e: int) -> str {
+    if e < 0 { return "-" }
+    let op = P.op[e]
+    if op == "const" { return str(P.v[e]) }
+    if op == "reg" {
+        if P.v[e] == -3 { return "rv" }
+        if P.v[e] == -4 { return "sp" }
+        return format("r{}", P.v[e])
+    }
+    if P.b[e] < 0 { return op + "(" + pe_str(P, P.a[e]) + ")" }
+    if op == "sel" { return "(" + pe_str(P, P.a[e]) + " ? " + pe_str(P, P.b[e]) + " : " + pe_str(P, P.c[e]) + ")" }
+    return "(" + pe_str(P, P.a[e]) + " " + op + P.dom[e] + " " + pe_str(P, P.b[e]) + ")"
+}

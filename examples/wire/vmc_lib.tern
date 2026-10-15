@@ -1,0 +1,483 @@
+# vmc_lib: the wire VM's runtime library, written in the tern subset itself (docs/wire_vm.md).
+#
+# DATATYPES is tern's own prelude part for Option / Result (tern/datatypes.py, without get_env); the
+# rest of tern's prelude (sort, reverse, sum, assert, Deque, Heap, ...) is compiled from
+# tern/std/prelude.tern itself. RUNTIME is what the step machine needs and tern implements natively:
+# division, the slow multiplication, tritwise & and |, strings, lists, maps and sets, the allocator and
+# the garbage collector. It may use the intrinsics only the library sees:
+#   __ld(addr) / __st(addr, v)    a memory cell (any type)       __addr(x) / __cast(x)  reinterpret
+#   __panic(msg)                  stop with that message           __sp()                 the stack pointer
+#   __layout(k)                   a memory-layout constant (vmc_lower.tern: L_*)
+#   __show(x) / __display(x)      print x nested / at top level    __str(x) / __repr(x)   x as a str
+#   __eq(a, b)                    == on any type
+# Memory cells 0..7 are the runtime's scratch: 0 the remainder of __udivr, 1 the low limb of __split,
+# 2 the heap pointer, 3 the mark stack top.
+
+let DATATYPES = "
+type Option[a] = Some(a) | None
+type Result[a, e] = Ok(a) | Err(e)
+fn unwrap_or(o, default) { return match o { Some(x) => x, None => default } }
+fn is_some(o) { return match o { Some(_) => true, None => false } }
+fn is_none(o) { return match o { Some(_) => false, None => true } }
+fn map_option(o, f) { return match o { Some(x) => Some(f(x)), None => None } }
+fn and_then(o, f) { return match o { Some(x) => f(x), None => None } }
+fn ok_or(o, e) { return match o { Some(x) => Ok(x), None => Err(e) } }
+fn is_ok(r) { return match r { Ok(_) => true, Err(_) => false } }
+fn is_err(r) { return match r { Ok(_) => false, Err(_) => true } }
+fn result_or(r, default) { return match r { Ok(x) => x, Err(_) => default } }
+fn map_result(r, f) { return match r { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
+fn map_err(r, f) { return match r { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
+fn and_then_result(r, f) { return match r { Ok(x) => f(x), Err(e) => Err(e) } }
+fn ok(r) { return match r { Ok(x) => Some(x), Err(_) => None } }
+"
+
+let RUNTIME = "
+fn __udivr(a, b) {
+    if a < b {
+        __st(0, a)
+        return 0
+    }
+    if b > a - b {
+        __st(0, a - b)
+        return 1
+    }
+    let q = __udivr(a, b + b)
+    let r = __ld(0)
+    if r >= b {
+        __st(0, r - b)
+        return q + q + 1
+    }
+    return q + q
+}
+fn __div(a, b) {
+    let ua = abs(a)
+    let ub = abs(b)
+    let q = __udivr(ua, ub)
+    let r = __ld(0)
+    if r > ub - r { q = q + 1 }
+    if (a < 0) != (b < 0) { q = -q }
+    return q
+}
+fn __mod(a, b) {
+    let ua = abs(a)
+    let ub = abs(b)
+    __udivr(ua, ub)
+    let r = __ld(0)
+    if r > ub - r { r = r - ub }
+    if a < 0 { r = -r }
+    return r
+}
+fn __split(x) {
+    let ux = abs(x)
+    let h = __udivr(ux, 3486784401)
+    let l = __ld(0)
+    if l > 1743392200 {
+        h = h + 1
+        l = l - 3486784401
+    }
+    if x < 0 {
+        h = -h
+        l = -l
+    }
+    __st(1, l)
+    return h
+}
+fn __mulw(a, b) {
+    let ah = __split(a)
+    let al = __ld(1)
+    let bh = __split(b)
+    let bl = __ld(1)
+    let ph = __split(al * bl)
+    let pl = __ld(1)
+    let ch = __split(ah * bl + al * bh + ph)
+    let cl = __ld(1)
+    return cl * 3486784401 + pl
+}
+fn __tritwise(a, b, isand) {
+    let pw: list[int] = []
+    let hw: list[int] = []
+    let p = 1
+    let h = 0
+    for i in 0..40 {
+        push(pw, p)
+        push(hw, h)
+        p = p + p + p
+        h = h + h + h + 1
+    }
+    let x = a
+    let y = b
+    let r = 0
+    let k = 39
+    while k >= 0 {
+        let q = pw[k]
+        let half = hw[k]
+        let tx = 0
+        if x > half { tx = 1 }
+        if x < -half { tx = -1 }
+        let ty = 0
+        if y > half { ty = 1 }
+        if y < -half { ty = -1 }
+        if tx == 1 { x = x - q }
+        if tx == -1 { x = x + q }
+        if ty == 1 { y = y - q }
+        if ty == -1 { y = y + q }
+        let t = max(tx, ty)
+        if isand { t = min(tx, ty) }
+        if t == 1 { r = r + q }
+        if t == -1 { r = r - q }
+        k = k - 1
+    }
+    return r
+}
+fn __alloc(n) {
+    if n <= 64 {
+        let head = __ld(__layout(3) + n)
+        if head != 0 {
+            __st(__layout(3) + n, __ld(head))
+            __st(__layout(2) + head - __layout(0), 2)
+            return head
+        }
+    } else {
+        let prev = __layout(3)
+        let cur = __ld(prev)
+        while cur != 0 {
+            if __ld(cur - 1) == n {
+                __st(prev, __ld(cur))
+                __st(__layout(2) + cur - __layout(0), 2)
+                return cur
+            }
+            prev = cur
+            cur = __ld(cur)
+        }
+    }
+    let hp = __ld(2)
+    if hp + n + 1 > __layout(1) {
+        __gc()
+        return __alloc_fresh(n)
+    }
+    __st(hp, n)
+    __st(__layout(2) + hp + 1 - __layout(0), 2)
+    __st(2, hp + n + 1)
+    return hp + 1
+}
+fn __alloc_fresh(n) {
+    if n <= 64 {
+        let head = __ld(__layout(3) + n)
+        if head != 0 {
+            __st(__layout(3) + n, __ld(head))
+            __st(__layout(2) + head - __layout(0), 2)
+            return head
+        }
+    }
+    let hp = __ld(2)
+    if hp + n + 1 > __layout(1) { __oom() }
+    __st(hp, n)
+    __st(__layout(2) + hp + 1 - __layout(0), 2)
+    __st(2, hp + n + 1)
+    return hp + 1
+}
+fn __mark(v) {
+    if v >= __layout(0) & v < __ld(2) {
+        let f = __layout(2) + v - __layout(0)
+        if __ld(f) == 2 {
+            __st(f, 3)
+            let top = __ld(3)
+            __st(__layout(4) + top, v)
+            __st(3, top + 1)
+        }
+    }
+}
+fn __gc() {
+    __st(3, 0)
+    let a = __layout(5)
+    while a < __layout(6) {
+        __mark(__ld(a))
+        a = a + 1
+    }
+    a = __layout(7)
+    let sp = __sp()
+    while a < sp {
+        __mark(__ld(a))
+        a = a + 1
+    }
+    while __ld(3) > 0 {
+        let top = __ld(3) - 1
+        __st(3, top)
+        let p = __ld(__layout(4) + top)
+        let n = __ld(p - 1)
+        let i = 0
+        while i < n {
+            __mark(__ld(p + i))
+            i = i + 1
+        }
+    }
+    let q = __layout(0)
+    let hp = __ld(2)
+    while q < hp {
+        let n = __ld(q)
+        let p = q + 1
+        let f = __layout(2) + p - __layout(0)
+        let fl = __ld(f)
+        if fl == 3 { __st(f, 2) }
+        if fl == 2 {
+            __st(f, 1)
+            let slot = __layout(3)
+            if n <= 64 { slot = slot + n }
+            __st(p, __ld(slot))
+            __st(slot, p)
+        }
+        q = p + n
+    }
+}
+fn __newlist(cap) {
+    let h = __alloc(3)
+    let d = __alloc(max(cap, 1))
+    __st(h, 0)
+    __st(h + 1, max(cap, 1))
+    __st(h + 2, d)
+    return h
+}
+fn __push(l, x) {
+    let p = __addr(l)
+    let n = __ld(p)
+    let cap = __ld(p + 1)
+    let d = __ld(p + 2)
+    if n == cap {
+        let nc = cap + cap
+        let nd = __alloc(nc)
+        let i = 0
+        while i < n {
+            __st(nd + i, __ld(d + i))
+            i = i + 1
+        }
+        __st(p + 1, nc)
+        __st(p + 2, nd)
+        d = nd
+    }
+    __st(d + n, x)
+    __st(p, n + 1)
+}
+fn __pop(l) {
+    let p = __addr(l)
+    let n = __ld(p)
+    if n == 0 { __panic(\"pop from an empty list\") }
+    __st(p, n - 1)
+    return __ld(__ld(p + 2) + n - 1)
+}
+fn __slice(l, lo, hi) {
+    let p = __addr(l)
+    let n = __ld(p)
+    if lo < 0 | hi < lo | hi > n { __panic(\"slice \" + __str(lo) + \"..\" + __str(hi) + \" out of range for length \" + __str(n)) }
+    let r = __newlist(hi - lo)
+    let dr = __ld(r + 2)
+    let d = __ld(p + 2)
+    let i = lo
+    while i < hi {
+        __st(dr + i - lo, __ld(d + i))
+        i = i + 1
+    }
+    __st(r, hi - lo)
+    return __cast(r)
+}
+fn __concat(a, b) {
+    let pa = __addr(a)
+    let pb = __addr(b)
+    let na = __ld(pa)
+    let nb = __ld(pb)
+    let r = __newlist(na + nb)
+    let dr = __ld(r + 2)
+    let da = __ld(pa + 2)
+    let db = __ld(pb + 2)
+    let i = 0
+    while i < na {
+        __st(dr + i, __ld(da + i))
+        i = i + 1
+    }
+    i = 0
+    while i < nb {
+        __st(dr + na + i, __ld(db + i))
+        i = i + 1
+    }
+    __st(r, na + nb)
+    return __cast(r)
+}
+fn __str_cmp(a, b) {
+    let pa = __addr(a)
+    let pb = __addr(b)
+    let na = __ld(pa)
+    let nb = __ld(pb)
+    let da = __ld(pa + 2)
+    let db = __ld(pb + 2)
+    let i = 0
+    while i < na & i < nb {
+        let x = __ld(da + i)
+        let y = __ld(db + i)
+        if x < y { return '-' }
+        if x > y { return '+' }
+        i = i + 1
+    }
+    return na <=> nb
+}
+fn __str_eq(a, b) { return __str_cmp(a, b) == '0' }
+fn __str_int(n) {
+    if n == 0 { return \"0\" }
+    let out: list[int] = []
+    let x = n
+    if x < 0 {
+        push(out, 45)
+        x = -x
+    }
+    let pw: list[int] = [1]
+    while len(pw) < 19 {
+        let np = pw[len(pw) - 1] * 10
+        if np > x { break }
+        push(pw, np)
+    }
+    let k = len(pw) - 1
+    while k >= 0 {
+        let p = pw[k]
+        let d = 0
+        while x >= p {
+            x = x - p
+            d = d + 1
+        }
+        push(out, 48 + d)
+        k = k - 1
+    }
+    return __cast(out)
+}
+fn __map_find(ks, k) {
+    let i = 0
+    while i < len(ks) {
+        if __eq(ks[i], k) { return i }
+        i = i + 1
+    }
+    return -1
+}
+fn __map_new() {
+    let m = __alloc(2)
+    let ks = []
+    let vs = []
+    __st(m, ks)
+    __st(m + 1, vs)
+    return __cast(m)
+}
+fn __map_set(m, k, v) {
+    let p = __addr(m)
+    let ks = __ld(p)
+    let vs = __ld(p + 1)
+    let i = __map_find(ks, k)
+    if i >= 0 {
+        vs[i] = v
+    } else {
+        push(ks, k)
+        push(vs, v)
+    }
+}
+fn __map_get(m, k) {
+    let p = __addr(m)
+    let i = __map_find(__ld(p), k)
+    if i < 0 { return None }
+    let vs = __ld(p + 1)
+    return Some(vs[i])
+}
+fn __map_get_or(m, k, d) {
+    let p = __addr(m)
+    let i = __map_find(__ld(p), k)
+    if i < 0 { return d }
+    let vs = __ld(p + 1)
+    return vs[i]
+}
+fn __map_has(m, k) { return __map_find(__ld(__addr(m)), k) >= 0 }
+fn __list_remove_at(l, i) {
+    let j = i
+    while j + 1 < len(l) {
+        l[j] = l[j + 1]
+        j = j + 1
+    }
+    __pop(l)
+}
+fn __map_remove(m, k) {
+    let p = __addr(m)
+    let ks = __ld(p)
+    let i = __map_find(ks, k)
+    if i < 0 { return false }
+    __list_remove_at(ks, i)
+    __list_remove_at(__ld(p + 1), i)
+    return true
+}
+fn __copy(l) {
+    let out = []
+    for x in l { push(out, x) }
+    return out
+}
+fn __map_keys(m) { return __copy(__ld(__addr(m))) }
+fn __map_values(m) { return __copy(__ld(__addr(m) + 1)) }
+fn __map_items(m) {
+    let p = __addr(m)
+    let ks = __ld(p)
+    let vs = __ld(p + 1)
+    let out = []
+    let i = 0
+    while i < len(ks) {
+        push(out, (ks[i], vs[i]))
+        i = i + 1
+    }
+    return out
+}
+fn __map_of(items: list[(_, _)]) {
+    let m = __map_new()
+    for kv in items { __map_set(m, kv.0, kv.1) }
+    return m
+}
+fn __map_len(m) { return len(__ld(__addr(m))) }
+fn __set_new() {
+    let s = __alloc(1)
+    let ks = []
+    __st(s, ks)
+    return __cast(s)
+}
+fn __set_add(s, k) {
+    let ks = __ld(__addr(s))
+    if __map_find(ks, k) < 0 { push(ks, k) }
+}
+fn __set_has(s, k) { return __map_find(__ld(__addr(s)), k) >= 0 }
+fn __set_remove(s, k) {
+    let ks = __ld(__addr(s))
+    let i = __map_find(ks, k)
+    if i < 0 { return false }
+    __list_remove_at(ks, i)
+    return true
+}
+fn __set_items(s) { return __copy(__ld(__addr(s))) }
+fn __set_of(items) {
+    let s = __set_new()
+    for k in items { __set_add(s, k) }
+    return s
+}
+fn __set_len(s) { return len(__ld(__addr(s))) }
+fn __unwrap_opt(o) {
+    return match o {
+        Some(x) => x
+        None => __panic(\"unwrap() on None\")
+    }
+}
+fn __unwrap_res(r) {
+    return match r {
+        Ok(x) => x
+        Err(e) => __panic(\"unwrap() on Err(\" + __repr(e) + \")\")
+    }
+}
+fn __expect_opt(o, msg) {
+    return match o {
+        Some(x) => x
+        None => __panic(msg)
+    }
+}
+fn __expect_res(r, msg) {
+    return match r {
+        Ok(x) => x
+        Err(e) => __panic(msg)
+    }
+}
+"

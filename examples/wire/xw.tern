@@ -55,9 +55,17 @@ fn _is_small_const(X: Xw, w: int) -> logic {
     return abs(X.c.cval[w]) <= SMALL
 }
 
+# a second wire with the same value (x + x would merge into the coefficient 2, i.e. a ladder 3x - x
+# whose 3x does not fit)
+fn _distinct(X: Xw, a: int, b: int) -> int {
+    if a != b { return b }
+    return _decl(X, w_lin(X.c, [(b, 1)], 0), -IMAX, IMAX)
+}
+
 # a + sign * b, wrapped to 40 trits exactly as tern does
-fn add(X: Xw, a: int, b: int, sign: int) -> int {
+fn add(X: Xw, a: int, b0: int, sign: int) -> int {
     let c = X.c
+    let b = _distinct(X, a, b0)
     let (ap, an) = parts(X, a)
     let (bp, bn) = parts(X, b)
     if sign < 0 {
@@ -87,8 +95,9 @@ fn absv(X: Xw, a: int) -> int {
 }
 
 # [a < b] as a bit, or as logic (-1 / 1) when logic is true
-fn lt(X: Xw, a: int, b: int, logic: logic) -> int {
+fn lt(X: Xw, a: int, b0: int, logic: logic) -> int {
     let c = X.c
+    let b = _distinct(X, a, b0)
     if _is_small_const(X, b) | _is_small_const(X, a) {
         # a - b fits: relu(b - a) - relu(b - a - 1)
         let r0 = w_reglu(c, [], 1, [(b, 1), (a, -1)], 0)
@@ -122,8 +131,9 @@ fn not_(X: Xw, x: int, logic: logic) -> int {
 }
 
 # [a == b] as a bit, or as logic
-fn eq(X: Xw, a: int, b: int, logic: logic) -> int {
+fn eq(X: Xw, a: int, b0: int, logic: logic) -> int {
     let c = X.c
+    let b = _distinct(X, a, b0)
     let g: list[(int, int)] = []
     if _is_small_const(X, b) | _is_small_const(X, a) {
         for k in [0, -1] {

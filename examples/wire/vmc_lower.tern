@@ -1,0 +1,1843 @@
+# vmc_lower: the typed AST (vmc_types.tern) -> the register-machine IR (vmc_ir.tern) (docs/wire_vm.md).
+#
+# Monomorphization: every function is lowered once per concrete instance of its type variables (the
+# worklist of instances starts at main); nested functions once per instance of their parent. Values are
+# one int64 cell: ints, logic / trit (-1 / 0 / 1), unit (0), and pointers to heap or static objects:
+#   list / str      [len, cap, data]  (data: cap cells; a str holds bytes)
+#   tuple / record  [fields...]       variant [tag, fields...]       closure [code, captured...]
+#   box (a variable a closure captured) [value]      map [keys, values]      set [keys]
+# Every heap object has its size in the cell before it (the allocator / collector in vmc_lib.tern).
+# Registers: r0 is the closure (env) of the running function, the parameters follow; locals and
+# temporaries after them. A call saves the return address and the registers live after the call.
+
+import vmc_parse as Q
+import vmc_types as Y
+import vmc_ir as R
+import vmc_lib
+from vmc_parse import Ast
+from vmc_types import Inf, Ty
+from vmc_ir import Pe, Ins, pconst, pconst_i, preg
+
+let IMAX = 6078832729528464400
+
+let ERR_IDX = 11
+let ERR_DIV = 12
+let ERR_STACK = 13
+let ERR_OOM = 14
+let ERR_NORET = 15
+let ERR_UNKNOWN = 16
+let ERR_PANIC = 17
+let ERR_UNDEF = 18
+let ERR_MATCH = 19
+
+let RV = -3              # pseudo-registers in pure expressions
+let SP = -4
+
+# memory-layout constants (pe op "layout", resolved by vmc_gen once the static data is known)
+let L_HB = 0             # heap base
+let L_HE = 1             # heap end
+let L_FB = 2             # allocation flags (one per heap cell)
+let L_FL = 3             # free lists (65 heads)
+let L_MS = 4             # mark stack
+let L_GLO = 5            # globals
+let L_GHI = 6
+let L_SB = 7             # stack base
+
+type Inst = { f: int, key: str, label: int, subst: map[int, int], env: list[int] }
+
+type Low = {
+    I: Inf,
+    A: Ast,
+    T: Ty,
+    P: Pe,
+    code: list[Ins],
+    labels: list[int],
+    insts: list[Inst],
+    ikey: map[str, int],
+    work: list[int],
+    cur: list[int],                  # the instance being lowered
+    subst: list[map[int, int]],
+    loc: list[map[int, int]],        # binding -> storage: kind * 2^40 + payload (see _loc_*)
+    nreg: list[int],                 # [next free, most used] registers of the instance
+    kmax: list[int],
+    loops: list[(int, int)],
+    data: list[int],                 # static data from address dbase
+    dbase: int,
+    strs: map[str, int],             # static string -> address
+    clos: map[str, int],             # static closures of top-level function instances
+    nullary: map[str, int],          # static nullary variants
+    helpers: map[str, int],          # generated helpers (show / repr / eq per type) -> label
+    hwork: list[(str, int, int)],    # helpers to emit: (kind, type, label)
+    texts: list[str],                # emit 5: text snippets
+    tidx: map[str, int],
+    errs: list[str],
+    eline: list[int],
+    ecol: list[int],
+    lib: list[logic],                # lowering library code
+    gaddr: map[int, int],            # global binding -> address
+    late: map[int, int],             # top-level function -> its "defined" flag cell (define-before-call)
+    flagnode: map[int, int],
+    fname_ids: list[str],
+    ranges: list[(int, int, int)],   # per instance / helper: its code [start, end), its parameter registers
+}
+
+let LK_REG = 1
+let LK_BOX = 2
+let LK_GLOB = 3
+let LK_ENV = 4
+let TWO40 = 1099511627776
+
+fn _cerr(L: Low, msg: str, node: int) {
+    if len(L.errs) == 0 {
+        push(L.errs, msg)
+        if node >= 0 {
+            push(L.eline, L.A.line[node])
+            push(L.ecol, L.A.col[node])
+        } else {
+            push(L.eline, 0)
+            push(L.ecol, 0)
+        }
+    }
+}
+
+fn bad(L: Low) -> logic { return len(L.errs) > 0 }
+
+# ---- types --------------------------------------------------------------------------------------------
+
+# t under the instance's substitution, every unresolved variable defaulted to int
+fn zonk(L: Low, t: int) -> int {
+    let T = L.T
+    let s = Y.subst(T, t, L.subst[len(L.subst) - 1])
+    let fv = map_new()
+    Y.free_vars(T, s, fv)
+    if len(map_keys(fv)) == 0 { return Y.find(T, s) }
+    let m = map_new()
+    for v in map_keys(fv) { map_set(m, v, Y.tcon(T, "int", [])) }
+    return Y.find(T, Y.subst(T, s, m))
+}
+
+fn ty(L: Low, node: int) -> int { return zonk(L, Y.ntype(L.I, node)) }
+fn tn(L: Low, t: int) -> str { return L.T.name[Y.find(L.T, t)] }
+fn ta(L: Low, t: int, i: int) -> int { return L.T.args[Y.find(L.T, t)][i] }
+fn dom(L: Low, t: int) -> str {
+    if tn(L, t) == "int" { return "i" }
+    return "s"
+}
+
+# ---- emission -----------------------------------------------------------------------------------------
+
+fn _pos(L: Low, node: int) -> (int, int) {
+    if node < 0 { return (0, 0) }
+    return (L.A.line[node], L.A.col[node])
+}
+
+fn emit(L: Low, I: Ins) -> int {
+    push(L.code, Ins { lib: L.lib[0], ..I })
+    return len(L.code) - 1
+}
+
+fn op(L: Low, o: str, d: int, x: int, y: int, z: int, node: int) -> int {
+    let (l, c) = _pos(L, node)
+    return emit(L, R.ins(o, d, x, y, z, l, c))
+}
+
+fn label(L: Low) -> int {
+    push(L.labels, -1)
+    return len(L.labels) - 1
+}
+
+fn place(L: Low, l: int) { L.labels[l] = len(L.code) }
+
+fn jmp(L: Low, l: int, node: int) {
+    let i = op(L, "jmp", -1, -1, -1, -1, node)
+    L.code[i] = Ins { lab: l, ..L.code[i] }
+}
+
+fn br(L: Low, cond: int, l1: int, l2: int, node: int) {
+    let i = op(L, "br", -1, cond, -1, -1, node)
+    L.code[i] = Ins { lab: l1, lab2: l2, ..L.code[i] }
+}
+
+fn temp(L: Low) -> int {
+    let r = L.nreg[0]
+    L.nreg[0] = r + 1
+    L.nreg[1] = max(L.nreg[1], r + 1)
+    return r
+}
+
+fn tmp_pe(L: Low, x: int, d: str) -> int {
+    let t = temp(L)
+    op(L, "mov", t, x, -1, -1, -1)
+    return preg(L.P, t, d)
+}
+
+fn ld(L: Low, addr: int, d: str, node: int) -> int {
+    let t = temp(L)
+    op(L, "ld", t, addr, -1, -1, node)
+    return preg(L.P, t, d)
+}
+
+fn st(L: Low, addr: int, v: int, node: int) { op(L, "st", -1, addr, v, -1, node) }
+
+fn layout(L: Low, k: int) -> int { return R.pe(L.P, "layout", "s", k, -1, -1, -1) }
+
+fn trap(L: Low, code: int, i1: int, i2: int, node: int) {
+    let i = op(L, "trap", -1, -1, i1, i2, node)
+    L.code[i] = Ins { k: code, ..L.code[i] }
+}
+
+fn trapif(L: Low, cond: int, code: int, i1: int, i2: int, node: int) {
+    let i = op(L, "trapif", -1, cond, i1, i2, node)
+    L.code[i] = Ins { k: code, ..L.code[i] }
+}
+
+fn emit_tok(L: Low, kind: int, v: int, node: int) {
+    let i = op(L, "emit", -1, v, -1, -1, node)
+    L.code[i] = Ins { k: kind, ..L.code[i] }
+}
+
+fn text_id(L: Low, s: str) -> int {
+    let k = map_get_or(L.tidx, s, -1)
+    if k >= 0 { return k }
+    push(L.texts, s)
+    map_set(L.tidx, s, len(L.texts) - 1)
+    return len(L.texts) - 1
+}
+
+fn emit_text(L: Low, s: str, node: int) { emit_tok(L, 5, pconst(L.P, text_id(L, s)), node) }
+
+# ---- static data --------------------------------------------------------------------------------------
+
+fn _salloc(L: Low, cells: list[int]) -> int {
+    push(L.data, len(cells))
+    let p = L.dbase + len(L.data)
+    for x in cells { push(L.data, x) }
+    return p
+}
+
+# a static str object (its bytes from the UTF-8 of s)
+fn sstr(L: Low, s: str) -> int {
+    let p = map_get_or(L.strs, s, -1)
+    if p >= 0 { return p }
+    let bytes: list[int] = []
+    for i in 0..len(s) { push(bytes, s[i]) }
+    let n = len(bytes)
+    let h = _salloc(L, [n, max(n, 1), 0])
+    let d = _salloc(L, bytes)
+    if n == 0 { d = _salloc(L, [0]) }
+    L.data[h - L.dbase + 2] = d
+    map_set(L.strs, s, h)
+    return h
+}
+
+# ---- calls --------------------------------------------------------------------------------------------
+
+# r0 = the closure, then the arguments; the result in rv
+fn call_label(L: Low, lab: int, clo: int, args: list[int], name: str, node: int) {
+    let i = op(L, "call", -1, clo, -1, -1, node)
+    let a = [clo]
+    for x in args { push(a, x) }
+    L.code[i] = Ins { lab: lab, args: a, name: name, ..L.code[i] }
+}
+
+fn result(L: Low, t: int) -> int {
+    let r = temp(L)
+    op(L, "mov", r, preg(L.P, RV, dom(L, t)), -1, -1, -1)
+    return preg(L.P, r, dom(L, t))
+}
+
+# an instance of top-level function f with the type arguments `targs` (concrete)
+fn instance(L: Low, f: int, targs: list[int], env: list[int]) -> int {
+    let T = L.T
+    let parts: list[str] = []
+    for t in targs { push(parts, Y.show(T, t)) }
+    let key = L.I.fname[f] + "<" + join(parts, ",") + ">"
+    if len(env) > 0 { key = key + "@" + L.insts[env[0]].key }
+    let k = map_get_or(L.ikey, key, -1)
+    if k >= 0 { return k }
+    let m = map_new()
+    if L.I.fparent[f] >= 0 {
+        # nested: the parent instance's substitution
+        let parent = L.subst[len(L.subst) - 1]
+        for v in map_keys(parent) { map_set(m, v, map_get_or(parent, v, 0)) }
+    } else {
+        let vs = L.I.fvars[f]
+        for i in 0..len(vs) { map_set(m, vs[i], targs[i]) }
+    }
+    push(L.insts, Inst { f: f, key: key, label: label(L), subst: m, env: env })
+    k = len(L.insts) - 1
+    map_set(L.ikey, key, k)
+    push(L.work, k)
+    return k
+}
+
+# the concrete type arguments of a use of top-level function f at node (its instantiation's fresh vars)
+fn targs_at(L: Low, node: int, f: int) -> list[int] {
+    let out: list[int] = []
+    let vs = map_get_or(L.I.ninst, node, [])
+    if len(vs) < len(L.I.fvars[f]) {
+        # a recursive use inside f's own component (monomorphic): f's own variables, as this instance binds them
+        vs = L.I.fvars[f]
+    }
+    for v in vs { push(out, zonk(L, v)) }
+    return out
+}
+
+fn call_top(L: Low, f: int, node: int, args: list[int], callnode: int) -> int {
+    _check_defined(L, f, node)
+    let k = instance(L, f, targs_at(L, node, f), [])
+    call_label(L, L.insts[k].label, pconst(L.P, 0), args, L.I.fname[f], callnode)
+    return k
+}
+
+# define-before-call: a top-level function whose `fn` statement runs after main's first statement
+fn _check_defined(L: Low, f: int, node: int) {
+    let cell = map_get_or(L.late, f, -1)
+    if cell < 0 { return }
+    let v = ld(L, pconst(L.P, cell), "s", node)
+    trapif(L, R.pe(L.P, "eq", "s", 0, v, pconst(L.P, 0), -1), ERR_UNDEF, pconst(L.P, text_id(L, L.I.fname[f])),
+           pconst(L.P, 0), node)
+}
+
+# a library function by name (instance for the given argument types)
+fn call_lib(L: Low, name: str, args: list[int], atys: list[int], rty: int, node: int) -> int {
+    let I = L.I
+    let T = L.T
+    let f = map_get_or(I.ftop, name, -1)
+    assert(f >= 0, "vmc: no library function " + name)
+    # the instance: unify a copy of f's type with the argument types
+    let m = map_new()
+    for v in I.fvars[f] { map_set(m, v, Y.tvar(T)) }
+    let ft = Y.find(T, Y.subst(T, I.fty[f], m))
+    for i in 0..len(atys) { Y.unify(T, T.args[ft][i], atys[i]) }
+    if rty >= 0 { Y.unify(T, T.args[ft][len(atys)], rty) }
+    let targs: list[int] = []
+    for v in I.fvars[f] { push(targs, zonk(L, map_get_or(m, v, 0))) }
+    let k = instance(L, f, targs, [])
+    call_label(L, L.insts[k].label, pconst(L.P, 0), args, name, node)
+    if rty < 0 { return -1 }
+    return result(L, rty)
+}
+
+fn alloc(L: Low, n: int, node: int) -> int {
+    let int_t = Y.tcon(L.T, "int", [])
+    return call_lib(L, "__alloc", [pconst(L.P, n)], [int_t], int_t, node)
+}
+
+# ---- bindings -----------------------------------------------------------------------------------------
+
+fn _setloc(L: Low, b: int, kind: int, v: int) { map_set(L.loc[len(L.loc) - 1], b, kind * TWO40 + v) }
+
+fn _getloc(L: Low, b: int) -> int { return map_get_or(L.loc[len(L.loc) - 1], b, -1) }
+
+# a new variable binding b holding the value x
+fn bind_var(L: Low, b: int, x: int, t: int, node: int) {
+    if L.I.bcap[b] {
+        let box = alloc(L, 1, node)
+        st(L, box, x, node)
+        let r = temp(L)
+        op(L, "mov", r, box, -1, -1, node)
+        _setloc(L, b, LK_BOX, r)
+    } else {
+        let r = temp(L)
+        op(L, "mov", r, x, -1, -1, node)
+        _setloc(L, b, LK_REG, r)
+    }
+}
+
+fn _env_slot(L: Low, b: int) -> int {
+    let inst = L.insts[L.cur[0]]
+    let caps = L.I.fcaps[inst.f]
+    for j in 0..len(caps) {
+        if caps[j] == b { return j }
+    }
+    return -1
+}
+
+# the box pointer (or closure pointer) of a binding captured from an enclosing function
+fn _env_load(L: Low, b: int, node: int) -> int {
+    let j = _env_slot(L, b)
+    assert(j >= 0, "vmc: a capture is missing")
+    return ld(L, R.padd_s(L.P, preg(L.P, 0, "s"), 1 + j), "s", node)
+}
+
+fn load_var(L: Low, b: int, t: int, node: int) -> int {
+    let d = dom(L, t)
+    let lc = _getloc(L, b)
+    if lc >= 0 {
+        let kind = lc / TWO40
+        let v = lc % TWO40
+        if kind == LK_REG { return preg(L.P, v, d) }
+        if kind == LK_BOX { return ld(L, preg(L.P, v, "s"), d, node) }
+    }
+    let g = map_get_or(L.gaddr, b, -1)
+    if g >= 0 { return ld(L, pconst(L.P, g), d, node) }
+    if L.I.bfn[b] >= 0 {
+        # a nested function's closure, captured
+        return _env_load(L, b, node)
+    }
+    let box = _env_load(L, b, node)
+    return ld(L, box, d, node)
+}
+
+fn store_var(L: Low, b: int, x: int, node: int) {
+    let lc = _getloc(L, b)
+    if lc >= 0 {
+        let kind = lc / TWO40
+        let v = lc % TWO40
+        if kind == LK_REG {
+            op(L, "mov", v, x, -1, -1, node)
+            return
+        }
+        if kind == LK_BOX {
+            st(L, preg(L.P, v, "s"), x, node)
+            return
+        }
+    }
+    let g = map_get_or(L.gaddr, b, -1)
+    if g >= 0 {
+        st(L, pconst(L.P, g), x, node)
+        return
+    }
+    st(L, _env_load(L, b, node), x, node)
+}
+
+# ---- expressions --------------------------------------------------------------------------------------
+
+fn _unit(L: Low) -> int { return pconst(L.P, 0) }
+
+fn expr(L: Low, e: int) -> int {
+    if bad(L) { return _unit(L) }
+    let A = L.A
+    let P = L.P
+    let k = A.kind[e]
+    let t = ty(L, e)
+    if k == "int" { return pconst_i(P, A.a[e]) }
+    if k == "logic" | k == "trit" { return pconst(P, A.a[e]) }
+    if k == "unit" { return _unit(L) }
+    if k == "str" { return pconst(P, sstr(L, A.s[e])) }
+    if k == "var" { return var_value(L, e, t) }
+    if k == "un" {
+        let a = expr(L, A.a[e])
+        return R.pe(P, "neg", dom(L, t), 0, a, -1, -1)
+    }
+    if k == "bin" { return binop(L, e) }
+    if k == "call" { return call(L, e) }
+    if k == "index" {
+        let c = expr(L, A.a[e])
+        let i = expr(L, A.b[e])
+        let r = temp(L)
+        op(L, "ldx", r, c, i, -1, e)
+        return preg(P, r, dom(L, t))
+    }
+    if k == "slice" {
+        let c = expr(L, A.a[e])
+        let lo = expr(L, A.b[e])
+        let hi = expr(L, A.c[e])
+        let int_t = Y.tcon(L.T, "int", [])
+        return call_lib(L, "__slice", [c, lo, hi], [t, int_t, int_t], t, e)
+    }
+    if k == "field" {
+        let c = expr(L, A.a[e])
+        let rt = ty(L, A.a[e])
+        let r = map_get_or(L.I.recs, tn(L, rt), -1)
+        let j = 0
+        match index_of(L.I.rfields[r], A.s[e]) {
+            Some(x) => { j = x }
+            None => {}
+        }
+        return ld(L, R.padd_s(P, c, j), dom(L, t), e)
+    }
+    if k == "tidx" {
+        let c = expr(L, A.a[e])
+        return ld(L, R.padd_s(P, c, A.b[e]), dom(L, t), e)
+    }
+    if k == "tuple" {
+        let vals: list[int] = []
+        for x in A.kids[e] { push(vals, expr(L, x)) }
+        return obj(L, vals, e)
+    }
+    if k == "list" {
+        let vals: list[int] = []
+        for x in A.kids[e] { push(vals, expr(L, x)) }
+        return list_of(L, vals, t, e)
+    }
+    if k == "record" {
+        let r = map_get_or(L.I.recs, A.s[e], -1)
+        let fields = L.I.rfields[r]
+        let given: list[int] = []
+        for x in A.kids[e] { push(given, expr(L, x)) }
+        let base = -1
+        if A.c[e] >= 0 { base = expr(L, A.c[e]) }
+        let vals: list[int] = []
+        for j in 0..len(fields) {
+            let v = -1
+            for i in 0..len(A.pn[e]) {
+                if A.pn[e][i] == fields[j] { v = given[i] }
+            }
+            if v < 0 { v = ld(L, R.padd_s(P, base, j), "s", e) }
+            push(vals, v)
+        }
+        return obj(L, vals, e)
+    }
+    if k == "match" { return match_expr(L, e) }
+    _cerr(L, format("this expression ({}) is not in the wire VM subset", k), e)
+    return _unit(L)
+}
+
+# a heap object holding vals
+fn obj(L: Low, vals: list[int], node: int) -> int {
+    let p = alloc(L, max(len(vals), 1), node)
+    for j in 0..len(vals) { st(L, R.padd_s(L.P, p, j), vals[j], node) }
+    return p
+}
+
+fn list_of(L: Low, vals: list[int], t: int, node: int) -> int {
+    let int_t = Y.tcon(L.T, "int", [])
+    let h = call_lib(L, "__newlist", [pconst(L.P, len(vals))], [int_t], int_t, node)
+    if len(vals) > 0 {
+        let d = ld(L, R.padd_s(L.P, h, 2), "s", node)
+        for j in 0..len(vals) { st(L, R.padd_s(L.P, d, j), vals[j], node) }
+        st(L, h, pconst(L.P, len(vals)), node)
+    }
+    return h
+}
+
+fn var_value(L: Low, e: int, t: int) -> int {
+    let A = L.A
+    let I = L.I
+    let b = map_get_or(I.nbind, e, -1)
+    if b < 0 {
+        # a constructor without arguments: a static object
+        return ctor_value(L, A.s[e], [], t, e)
+    }
+    let f = I.bfn[b]
+    if f > 0 {
+        if I.fparent[f] < 0 {
+            # a top-level function as a value: a static closure of its instance
+            _check_defined(L, f, e)
+            let k = instance(L, f, targs_at(L, e, f), [])
+            return pconst(L.P, static_closure(L, k))
+        }
+    }
+    return load_var(L, b, t, e)
+}
+
+fn static_closure(L: Low, k: int) -> int {
+    let key = L.insts[k].key
+    let p = map_get_or(L.clos, key, -1)
+    if p >= 0 { return p }
+    # the code label is patched to the instruction index by vmc_gen (data cells holding -1 - label)
+    p = _salloc(L, [-1 - L.insts[k].label])
+    map_set(L.clos, key, p)
+    return p
+}
+
+fn ctor_value(L: Low, name: str, args: list[int], t: int, node: int) -> int {
+    let ci = map_get_or(L.I.ctors, name, -1)
+    let tag = ci % 1000
+    if len(args) == 0 {
+        let p = map_get_or(L.nullary, name, -1)
+        if p < 0 {
+            p = _salloc(L, [tag])
+            map_set(L.nullary, name, p)
+        }
+        return pconst(L.P, p)
+    }
+    let vals = [pconst(L.P, tag)]
+    for a in args { push(vals, a) }
+    return obj(L, vals, node)
+}
+
+fn _int_t(L: Low) -> int { return Y.tcon(L.T, "int", []) }
+
+fn binop(L: Low, e: int) -> int {
+    let A = L.A
+    let P = L.P
+    let o = A.s[e]
+    let at = ty(L, A.a[e])
+    let n = tn(L, at)
+    let a = expr(L, A.a[e])
+    let b = expr(L, A.b[e])
+    if bad(L) { return _unit(L) }
+    let d = dom(L, at)
+    if o == "+" {
+        if n == "int" { return R.pe(P, "add", "i", 0, a, b, -1) }
+        if n == "str" { return call_lib(L, "__concat", [a, b], [at, at], at, e) }
+    }
+    if o == "-" & n == "int" { return R.pe(P, "sub", "i", 0, a, b, -1) }
+    if o == "*" & n == "int" { return mul(L, a, b, e) }
+    if (o == "/" | o == "%") & n == "int" {
+        trapif(L, R.pe(P, "eq", "i", 0, b, pconst_i(P, 0), -1), ERR_DIV, pconst(P, 0), pconst(P, 0), e)
+        let name = "__div"
+        if o == "%" { name = "__mod" }
+        return call_lib(L, name, [a, b], [at, at], at, e)
+    }
+    if has(["<", "<=", ">", ">="], o) {
+        if n == "int" | n == "trit" { return _cmp(L, o, a, b, d) }
+        if n == "str" {
+            let c = call_lib(L, "__str_cmp", [a, b], [at, at], Y.tcon(L.T, "trit", []), e)
+            return _cmp(L, o, c, pconst(P, 0), "s")
+        }
+    }
+    if o == "==" | o == "!=" {
+        let eq = equal(L, a, b, at, e)
+        if bad(L) { return _unit(L) }
+        if o == "!=" { return R.pe(P, "neg", "s", 0, eq, -1, -1) }
+        return eq
+    }
+    if o == "<=>" {
+        if n == "int" | n == "trit" { return R.pe(P, "cmp3", d, 0, a, b, -1) }
+        if n == "str" { return call_lib(L, "__str_cmp", [a, b], [at, at], Y.tcon(L.T, "trit", []), e) }
+    }
+    if o == "&" | o == "|" {
+        if n == "logic" | n == "trit" {
+            if o == "&" { return R.pe(P, "land", "s", 0, a, b, -1) }
+            return R.pe(P, "lor", "s", 0, a, b, -1)
+        }
+        if n == "int" {
+            let isand = pconst(P, -1)
+            if o == "&" { isand = pconst(P, 1) }
+            return call_lib(L, "__tritwise", [a, b, isand], [at, at, Y.tcon(L.T, "logic", [])], at, e)
+        }
+    }
+    _cerr(L, format("'{}' between {} and {}", o, Y.show(L.T, at), Y.show(L.T, at)), e)
+    return _unit(L)
+}
+
+# a comparison as logic
+fn _cmp(L: Low, o: str, a: int, b: int, d: str) -> int {
+    let P = L.P
+    if o == "<" { return R.pe(P, "lt", d, 0, a, b, -1) }
+    if o == ">" { return R.pe(P, "lt", d, 0, b, a, -1) }
+    if o == "<=" { return R.pe(P, "le", d, 0, a, b, -1) }
+    return R.pe(P, "le", d, 0, b, a, -1)
+}
+
+# a * b: in the net when it cannot wrap, else the library's exact __mulw
+fn mul(L: Low, a: int, b: int, node: int) -> int {
+    let d = temp(L)
+    let lend = label(L)
+    let i = op(L, "mul", d, a, b, -1, node)
+    L.code[i] = Ins { lab: lend, ..L.code[i] }
+    let it = _int_t(L)
+    call_lib(L, "__mulw", [a, b], [it, it], it, node)
+    op(L, "mov", d, preg(L.P, RV, "i"), -1, -1, node)
+    place(L, lend)
+    return preg(L.P, d, "i")
+}
+
+# == as logic, on any comparable type
+fn equal(L: Low, a: int, b: int, t: int, node: int) -> int {
+    let n = tn(L, t)
+    let P = L.P
+    if n == "int" { return R.pe(P, "eq", "i", 0, a, b, -1) }
+    if n == "logic" | n == "trit" | n == "unit" { return R.pe(P, "eq", "s", 0, a, b, -1) }
+    if n == "str" { return call_lib(L, "__str_eq", [a, b], [t, t], Y.tcon(L.T, "logic", []), node) }
+    if n == "list" | n == "map" | n == "set" | n == "fn" {
+        _cerr(L, format("'==' between {} and {}", Y.show(L.T, t), Y.show(L.T, t)), node)
+        return _unit(L)
+    }
+    let h = helper(L, "eq", t)
+    call_label(L, h, pconst(P, 0), [a, b], "==", node)
+    return result(L, Y.tcon(L.T, "logic", []))
+}
+
+fn call(L: Low, e: int) -> int {
+    let A = L.A
+    let I = L.I
+    let P = L.P
+    let name = A.s[e]
+    let t = ty(L, e)
+    if name != "" {
+        let b = map_get_or(I.nbind, A.a[e], -1)
+        if b < 0 {
+            if map_get_or(I.ctors, name, -1) >= 0 {
+                let vals: list[int] = []
+                for x in A.kids[e] { push(vals, expr(L, x)) }
+                return ctor_value(L, name, vals, t, e)
+            }
+            return builtin(L, e)
+        }
+        let f = I.bfn[b]
+        if f > 0 {
+            let args: list[int] = []
+            for x in A.kids[e] { push(args, expr(L, x)) }
+            if bad(L) { return _unit(L) }
+            if I.fparent[f] < 0 {
+                call_top(L, f, A.a[e], args, e)
+                return result(L, t)
+            }
+            # a nested function: its closure is a value in scope
+            let clo = load_var(L, b, t, A.a[e])
+            let k = instance(L, f, [], [L.cur[0]])
+            call_label(L, L.insts[k].label, clo, args, name, e)
+            return result(L, t)
+        }
+    }
+    # a function value: call through its closure
+    let clo = expr(L, A.a[e])
+    let args: list[int] = []
+    for x in A.kids[e] { push(args, expr(L, x)) }
+    let i = op(L, "calli", -1, clo, -1, -1, e)
+    let a = [clo]
+    for x in args { push(a, x) }
+    L.code[i] = Ins { args: a, name: name, ..L.code[i] }
+    return result(L, t)
+}
+
+fn builtin(L: Low, e: int) -> int {
+    let A = L.A
+    let P = L.P
+    let T = L.T
+    let name = A.s[e]
+    let ks = A.kids[e]
+    let t = ty(L, e)
+    let args: list[int] = []
+    let ats: list[int] = []
+    if name == "format" {
+        for i in 1..len(ks) {
+            push(args, expr(L, ks[i]))
+            push(ats, ty(L, ks[i]))
+        }
+    } else {
+        for x in ks {
+            push(args, expr(L, x))
+            push(ats, ty(L, x))
+        }
+    }
+    if bad(L) { return _unit(L) }
+    let it = _int_t(L)
+    let lib = L.lib[0]
+    if name == "print" {
+        for j in 0..len(args) {
+            if j > 0 { emit_text(L, " ", e) }
+            display(L, args[j], ats[j], e)
+        }
+        emit_tok(L, 4, pconst(P, 0), e)
+        return _unit(L)
+    }
+    if name == "len" {
+        let n = tn(L, ats[0])
+        if n == "map" | n == "set" { return ld(L, ld(L, args[0], "s", e), "i", e) }
+        return ld(L, args[0], "i", e)
+    }
+    if name == "push" { return call_lib(L, "__push", args, ats, Y.tcon(T, "unit", []), e) }
+    if name == "pop" { return call_lib(L, "__pop", args, ats, t, e) }
+    if name == "str" { return to_str(L, args[0], ats[0], e) }
+    if name == "format" { return format_str(L, A.s[ks[0]], args, ats, ks[0]) }
+    if name == "abs" { return R.pe(P, "abs", "i", 0, args[0], -1, -1) }
+    if name == "min" | name == "max" {
+        let n = tn(L, ats[0])
+        if n == "int" | n == "trit" { return R.pe(P, name, dom(L, ats[0]), 0, args[0], args[1], -1) }
+        if n == "str" {
+            let c = call_lib(L, "__str_cmp", [args[0], args[1]], [ats[0], ats[0]], Y.tcon(T, "trit", []), e)
+            let lt = R.pe(P, "lt", "s", 0, c, pconst(P, 0), -1)
+            let gt = R.pe(P, "lt", "s", 0, pconst(P, 0), c, -1)
+            if name == "min" { return tmp_pe(L, R.pe(P, "sel", "s", 0, gt, args[1], args[0]), "s") }
+            return tmp_pe(L, R.pe(P, "sel", "s", 0, lt, args[1], args[0]), "s")
+        }
+        _cerr(L, format("{}() of {}", name, Y.show(T, ats[0])), e)
+        return _unit(L)
+    }
+    if name == "panic" {
+        trap(L, ERR_PANIC, args[0], pconst(P, 0), e)
+        return _unit(L)
+    }
+    if name == "unwrap" | name == "expect" {
+        let n = tn(L, ats[0])
+        let lname = "__unwrap_opt"
+        if name == "unwrap" & n == "Result" { lname = "__unwrap_res" }
+        if name == "expect" {
+            lname = "__expect_opt"
+            if n == "Result" { lname = "__expect_res" }
+        }
+        return call_lib(L, lname, args, ats, t, e)
+    }
+    if starts_with(name, "map_") | starts_with(name, "set_") {
+        let rt = t
+        if tn(L, t) == "unit" { rt = Y.tcon(T, "unit", []) }
+        return call_lib(L, "__" + name, args, ats, rt, e)
+    }
+    # library intrinsics
+    if lib {
+        if name == "__ld" { return ld(L, args[0], dom(L, t), e) }
+        if name == "__st" {
+            st(L, args[0], args[1], e)
+            return _unit(L)
+        }
+        if name == "__addr" | name == "__cast" { return args[0] }
+        if name == "__layout" { return layout(L, A.a[ks[0]]) }
+        if name == "__sp" { return tmp_pe(L, preg(P, SP, "s"), "s") }
+        if name == "__panic" {
+            trap(L, ERR_PANIC, args[0], pconst(P, 0), e)
+            return _unit(L)
+        }
+        if name == "__oom" {
+            trap(L, ERR_OOM, pconst(P, 0), pconst(P, 0), e)
+            return _unit(L)
+        }
+        if name == "__emit" {
+            emit_tok(L, A.a[ks[0]], args[1], e)
+            return _unit(L)
+        }
+        if name == "__show" {
+            show(L, args[0], ats[0], e)
+            return _unit(L)
+        }
+        if name == "__display" {
+            display(L, args[0], ats[0], e)
+            return _unit(L)
+        }
+        if name == "__str" { return to_str(L, args[0], ats[0], e) }
+        if name == "__repr" { return repr(L, args[0], ats[0], e) }
+        if name == "__eq" { return equal(L, args[0], args[1], ats[0], e) }
+    }
+    _cerr(L, format("the function {}() is not in the wire VM subset", name), e)
+    return _unit(L)
+}
+
+# ---- printing and strings -----------------------------------------------------------------------------
+
+# print's form of x (a str prints raw)
+fn display(L: Low, x: int, t: int, node: int) {
+    if tn(L, t) == "str" {
+        emit_tok(L, 6, x, node)
+        return
+    }
+    show(L, x, t, node)
+}
+
+# the nested form of x (a str quoted)
+fn show(L: Low, x: int, t: int, node: int) {
+    let n = tn(L, t)
+    if n == "int" { emit_tok(L, 1, x, node) }
+    if n == "logic" { emit_tok(L, 2, x, node) }
+    if n == "trit" { emit_tok(L, 3, x, node) }
+    if n == "unit" { emit_text(L, "()", node) }
+    if n == "str" { emit_tok(L, 7, x, node) }
+    if n == "fn" { emit_text(L, "<fn>", node) }
+    if has(["int", "logic", "trit", "unit", "str", "fn"], n) == false {
+        let h = helper(L, "show", t)
+        call_label(L, h, pconst(L.P, 0), [x], "print", node)
+    }
+}
+
+# str(x): a str holding print's form
+fn to_str(L: Low, x: int, t: int, node: int) -> int {
+    if tn(L, t) == "str" { return x }
+    return repr(L, x, t, node)
+}
+
+# the nested form of x as a str
+fn repr(L: Low, x: int, t: int, node: int) -> int {
+    let n = tn(L, t)
+    let P = L.P
+    let st_t = Y.tcon(L.T, "str", [])
+    if n == "int" { return call_lib(L, "__str_int", [x], [t], st_t, node) }
+    if n == "unit" { return pconst(P, sstr(L, "()")) }
+    if n == "logic" {
+        let a = R.pe(P, "sel", "s", 0, R.pe(P, "eq", "s", 0, x, pconst(P, 1), -1), pconst(P, sstr(L, "true")),
+                     pconst(P, sstr(L, "false")))
+        return tmp_pe(L, R.pe(P, "sel", "s", 0, R.pe(P, "eq", "s", 0, x, pconst(P, 0), -1), pconst(P, sstr(L, "unknown")), a), "s")
+    }
+    if n == "trit" {
+        let a = R.pe(P, "sel", "s", 0, R.pe(P, "eq", "s", 0, x, pconst(P, 1), -1), pconst(P, sstr(L, "'+'")),
+                     pconst(P, sstr(L, "'-'")))
+        return tmp_pe(L, R.pe(P, "sel", "s", 0, R.pe(P, "eq", "s", 0, x, pconst(P, 0), -1), pconst(P, sstr(L, "'0'")), a), "s")
+    }
+    if n == "str" {
+        let q = pconst(P, sstr(L, "\""))
+        let s1 = call_lib(L, "__concat", [q, x], [st_t, st_t], st_t, node)
+        return call_lib(L, "__concat", [s1, q], [st_t, st_t], st_t, node)
+    }
+    let h = helper(L, "repr", t)
+    call_label(L, h, pconst(P, 0), [x], "str", node)
+    return result(L, st_t)
+}
+
+# format("a{}b", x): the pieces concatenated with str(x) (a str argument raw)
+fn format_str(L: Low, tpl: str, args: list[int], ats: list[int], node: int) -> int {
+    let P = L.P
+    let st_t = Y.tcon(L.T, "str", [])
+    let pieces: list[str] = []
+    let cur: list[str] = []
+    let i = 0
+    let n = len(tpl)
+    let k = 0
+    let acc = pconst(P, sstr(L, ""))
+    let first = true
+    while i < n {
+        let c = tpl[i]
+        if c == 123 & i + 1 < n {
+            if tpl[i + 1] == 123 {
+                push(cur, "{")
+                i = i + 2
+                continue
+            }
+            if tpl[i + 1] == 125 {
+                if k >= len(args) {
+                    _cerr(L, "format(): too few arguments for the template", node)
+                    return acc
+                }
+                acc = _cat(L, acc, pconst(P, sstr(L, join(cur, ""))), first, node)
+                first = false
+                cur = []
+                acc = _cat(L, acc, to_str(L, args[k], ats[k], node), first, node)
+                k = k + 1
+                i = i + 2
+                continue
+            }
+        }
+        if c == 125 & i + 1 < n {
+            if tpl[i + 1] == 125 {
+                push(cur, "}")
+                i = i + 2
+                continue
+            }
+        }
+        let j = i
+        while j < n {
+            if tpl[j] == 123 | tpl[j] == 125 { break }
+            j = j + 1
+        }
+        if j == i {
+            _cerr(L, "format(): a lone brace in the template", node)
+            return acc
+        }
+        push(cur, substr(tpl, i, j))
+        i = j
+    }
+    if k != len(args) { _cerr(L, "format(): too many arguments for the template", node) }
+    return _cat(L, acc, pconst(P, sstr(L, join(cur, ""))), first, node)
+}
+
+fn _cat(L: Low, acc: int, x: int, first: logic, node: int) -> int {
+    if first { return x }
+    let st_t = Y.tcon(L.T, "str", [])
+    return call_lib(L, "__concat", [acc, x], [st_t, st_t], st_t, node)
+}
+
+# ---- generated helpers (per concrete type): show (emit), repr (build a str), eq -----------------------
+
+fn helper(L: Low, kind: str, t: int) -> int {
+    let key = kind + ":" + Y.show(L.T, t)
+    let lab = map_get_or(L.helpers, key, -1)
+    if lab >= 0 { return lab }
+    lab = label(L)
+    map_set(L.helpers, key, lab)
+    push(L.hwork, (kind, t, lab))
+    return lab
+}
+
+# ---- statements ---------------------------------------------------------------------------------------
+
+fn block(L: Low, b: int) {
+    let base = L.nreg[0]
+    for s in L.A.kids[b] {
+        stmt(L, s)
+        if bad(L) { return }
+    }
+    L.nreg[0] = base
+}
+
+# a block's value (match arms): its last statement when that is an expression
+fn block_value(L: Low, b: int) -> int {
+    let A = L.A
+    let ks = A.kids[b]
+    let v = _unit(L)
+    for i in 0..len(ks) {
+        let s = ks[i]
+        if i == len(ks) - 1 & A.kind[s] == "expr" {
+            v = expr(L, A.a[s])
+        } else {
+            stmt(L, s)
+        }
+        if bad(L) { return v }
+    }
+    return v
+}
+
+fn cond(L: Low, e: int) -> int { return expr(L, e) }
+
+fn stmt(L: Low, s: int) {
+    if bad(L) { return }
+    let A = L.A
+    let P = L.P
+    let I = L.I
+    let k = A.kind[s]
+    let base = L.nreg[0]
+    if k == "let" {
+        let x = expr(L, A.a[s])
+        let t = ty(L, A.a[s])
+        let x2 = tmp_pe(L, x, dom(L, t))            # the value, then the bindings (a later `let x = x` shadows)
+        let p = A.c[s]
+        let keep = L.nreg[0]
+        bind_pattern(L, p, x2, t, s)
+        return
+    }
+    if k == "assign" {
+        let b = map_get_or(I.nbind, s, -1)
+        let x = expr(L, A.a[s])
+        store_var(L, b, x, s)
+        L.nreg[0] = base
+        return
+    }
+    if k == "setidx" {
+        let c = expr(L, A.a[s])
+        let i = expr(L, A.b[s])
+        let v = expr(L, A.c[s])
+        if tn(L, ty(L, A.a[s])) == "str" {
+            _cerr(L, "strings are immutable", s)
+            return
+        }
+        op(L, "stx", -1, c, i, v, s)
+        L.nreg[0] = base
+        return
+    }
+    if k == "expr" {
+        expr(L, A.a[s])
+        L.nreg[0] = base
+        return
+    }
+    if k == "if" {
+        let c = cond(L, A.a[s])
+        L.nreg[0] = base
+        let lt = label(L)
+        let lf = label(L)
+        let le = label(L)
+        br(L, c, lt, lf, A.a[s])
+        place(L, lt)
+        block(L, A.b[s])
+        jmp(L, le, s)
+        place(L, lf)
+        if A.c[s] >= 0 { block(L, A.c[s]) }
+        place(L, le)
+        return
+    }
+    if k == "while" {
+        let lc = label(L)
+        let lb = label(L)
+        let le = label(L)
+        place(L, lc)
+        let c = cond(L, A.a[s])
+        L.nreg[0] = base
+        br(L, c, lb, le, A.a[s])
+        place(L, lb)
+        push(L.loops, (le, lc))
+        block(L, A.b[s])
+        pop(L.loops)
+        jmp(L, lc, s)
+        place(L, le)
+        return
+    }
+    if k == "for" {
+        let ctr = temp(L)
+        let hi = temp(L)
+        let lst = temp(L)
+        let ct = -1
+        if A.b[s] >= 0 {
+            op(L, "mov", ctr, expr(L, A.a[s]), -1, -1, s)
+            op(L, "mov", hi, expr(L, A.b[s]), -1, -1, s)
+        } else {
+            ct = ty(L, A.a[s])
+            op(L, "mov", lst, expr(L, A.a[s]), -1, -1, s)
+            op(L, "mov", ctr, pconst_i(P, 0), -1, -1, s)
+            op(L, "ld", hi, preg(P, lst, "s"), -1, -1, s)
+        }
+        L.nreg[0] = lst + 1
+        let lc = label(L)
+        let lb = label(L)
+        let ln = label(L)
+        let le = label(L)
+        place(L, lc)
+        br(L, R.pe(P, "lt", "i", 0, preg(P, ctr, "i"), preg(P, hi, "i"), -1), lb, le, s)
+        place(L, lb)
+        let inner = L.nreg[0]
+        let x = preg(P, ctr, "i")
+        let et = _int_t(L)
+        if ct >= 0 {
+            et = ty(L, A.kids[s][0])
+            let r = temp(L)
+            op(L, "ldx", r, preg(P, lst, "s"), preg(P, ctr, "i"), -1, s)
+            x = preg(P, r, dom(L, et))
+        }
+        bind_pattern(L, A.kids[s][0], x, et, s)
+        push(L.loops, (le, ln))
+        block(L, A.c[s])
+        pop(L.loops)
+        L.nreg[0] = inner
+        place(L, ln)
+        op(L, "mov", ctr, R.pe(P, "add", "i", 0, preg(P, ctr, "i"), pconst_i(P, 1), -1), -1, -1, s)
+        jmp(L, lc, s)
+        place(L, le)
+        L.nreg[0] = base
+        return
+    }
+    if k == "return" {
+        let x = _unit(L)
+        if A.a[s] >= 0 { x = expr(L, A.a[s]) }
+        op(L, "ret", -1, x, -1, -1, s)
+        L.nreg[0] = base
+        return
+    }
+    if k == "break" | k == "continue" {
+        if len(L.loops) == 0 {
+            _cerr(L, k + " outside a loop", s)
+            return
+        }
+        let lp = L.loops[len(L.loops) - 1]
+        if k == "break" { jmp(L, lp.0, s) } else { jmp(L, lp.1, s) }
+        return
+    }
+    if k == "fn" {
+        let b = map_get_or(I.nbind, s, -1)
+        if b < 0 {
+            # a top-level function: its `fn` statement only marks it defined (define-before-call)
+            let f = map_get_or(I.ftop, A.s[s], -1)
+            let cell = map_get_or(L.late, f, -1)
+            if cell >= 0 { st(L, pconst(P, cell), pconst(P, 1), s) }
+            return
+        }
+        nested_fn(L, s, b)
+        return
+    }
+    if k == "type" { return }
+    _cerr(L, format("this statement ({}) is not in the wire VM subset", k), s)
+}
+
+# a nested fn statement: a closure [code, captured...] bound to its name
+fn nested_fn(L: Low, s: int, b: int) {
+    let I = L.I
+    let P = L.P
+    let f = I.bfn[b]
+    let caps = I.fcaps[f]
+    let k = instance(L, f, [], [L.cur[0]])
+    let clo = alloc(L, 1 + len(caps), s)
+    let r = temp(L)
+    op(L, "mov", r, clo, -1, -1, s)
+    _setloc(L, b, LK_REG, r)
+    if I.bcap[b] {
+        # captured by another closure (or itself): a box holding the closure
+        let box = alloc(L, 1, s)
+        st(L, box, preg(P, r, "s"), s)
+        let rb = temp(L)
+        op(L, "mov", rb, box, -1, -1, s)
+        _setloc(L, b, LK_BOX, rb)
+    }
+    st(L, preg(P, r, "s"), R.pe(P, "label", "s", L.insts[k].label, -1, -1, -1), s)
+    for j in 0..len(caps) {
+        let cb = caps[j]
+        let v = _cap_ptr(L, cb, s)
+        st(L, R.padd_s(P, preg(P, r, "s"), 1 + j), v, s)
+    }
+}
+
+# what a closure's slot holds for binding cb: the box (variables) or the closure-box (functions)
+fn _cap_ptr(L: Low, cb: int, node: int) -> int {
+    let lc = _getloc(L, cb)
+    if lc >= 0 {
+        let kind = lc / TWO40
+        let v = lc % TWO40
+        if kind == LK_BOX { return preg(L.P, v, "s") }
+        if kind == LK_REG { return preg(L.P, v, "s") }
+    }
+    return _env_load(L, cb, node)
+}
+
+# ---- patterns -----------------------------------------------------------------------------------------
+
+# bind an irrefutable pattern (let, for)
+fn bind_pattern(L: Low, p: int, x: int, t: int, node: int) {
+    let A = L.A
+    let k = A.kind[p]
+    if k == "pvar" {
+        bind_var(L, map_get_or(L.I.nbind, p, -1), x, t, node)
+        return
+    }
+    if k == "pwild" | k == "punit" { return }
+    if k == "ptuple" {
+        for i in 0..len(A.kids[p]) {
+            let et = ta(L, t, i)
+            bind_pattern(L, A.kids[p][i], ld(L, R.padd_s(L.P, x, i), dom(L, et), node), et, node)
+        }
+        return
+    }
+    if k == "precord" {
+        let r = map_get_or(L.I.recs, A.s[p], -1)
+        for i in 0..len(A.pn[p]) {
+            let j = 0
+            match index_of(L.I.rfields[r], A.pn[p][i]) {
+                Some(x2) => { j = x2 }
+                None => {}
+            }
+            let et = ty(L, A.kids[p][i])
+            bind_pattern(L, A.kids[p][i], ld(L, R.padd_s(L.P, x, j), dom(L, et), node), et, node)
+        }
+        return
+    }
+    _cerr(L, "this pattern can fail: use match", p)
+}
+
+# test pattern p against x (of type t): jump to `fail` when it does not match; binds its variables
+fn test_pattern(L: Low, p: int, x: int, t: int, fail: int, node: int) {
+    let A = L.A
+    let P = L.P
+    let k = A.kind[p]
+    if k == "pwild" | k == "punit" { return }
+    if k == "pvar" {
+        bind_var(L, map_get_or(L.I.nbind, p, -1), x, t, node)
+        return
+    }
+    if k == "pint" | k == "plogic" | k == "ptrit" {
+        let d = "s"
+        let c = pconst(P, A.a[p])
+        if k == "pint" {
+            d = "i"
+            c = pconst_i(P, A.a[p])
+        }
+        let ok = label(L)
+        br(L, R.pe(P, "eq", d, 0, x, c, -1), ok, fail, p)
+        place(L, ok)
+        return
+    }
+    if k == "ptuple" {
+        for i in 0..len(A.kids[p]) {
+            let et = ta(L, t, i)
+            test_pattern(L, A.kids[p][i], ld(L, R.padd_s(P, x, i), dom(L, et), node), et, fail, node)
+        }
+        return
+    }
+    if k == "precord" {
+        let r = map_get_or(L.I.recs, A.s[p], -1)
+        for i in 0..len(A.pn[p]) {
+            let j = 0
+            match index_of(L.I.rfields[r], A.pn[p][i]) {
+                Some(x2) => { j = x2 }
+                None => {}
+            }
+            let et = ty(L, A.kids[p][i])
+            test_pattern(L, A.kids[p][i], ld(L, R.padd_s(P, x, j), dom(L, et), node), et, fail, node)
+        }
+        return
+    }
+    if k == "pctor" {
+        let ci = map_get_or(L.I.ctors, A.s[p], -1)
+        let tag = ld(L, x, "s", node)
+        let ok = label(L)
+        br(L, R.pe(P, "eq", "s", 0, tag, pconst(P, ci % 1000), -1), ok, fail, p)
+        place(L, ok)
+        for i in 0..len(A.kids[p]) {
+            let et = ty(L, A.kids[p][i])
+            test_pattern(L, A.kids[p][i], ld(L, R.padd_s(P, x, 1 + i), dom(L, et), node), et, fail, node)
+        }
+        return
+    }
+    _cerr(L, "this pattern is not in the wire VM subset", p)
+}
+
+fn match_expr(L: Low, e: int) -> int {
+    let A = L.A
+    let P = L.P
+    let t = ty(L, e)
+    let st_ = ty(L, A.a[e])
+    exhaustive(L, e, st_)
+    let x = tmp_pe(L, expr(L, A.a[e]), dom(L, st_))
+    let res = temp(L)
+    let lend = label(L)
+    let base = L.nreg[0]
+    for arm in A.kids[e] {
+        let fail = label(L)
+        test_pattern(L, A.a[arm], x, st_, fail, arm)
+        if A.b[arm] >= 0 {
+            let ok = label(L)
+            br(L, expr(L, A.b[arm]), ok, fail, A.b[arm])
+            place(L, ok)
+        }
+        let body = A.c[arm]
+        let bk = A.kind[body]
+        if bk == "block" {
+            let v = block_value(L, body)
+            op(L, "mov", res, v, -1, -1, body)
+        } else {
+            if bk == "break" | bk == "continue" | bk == "return" { stmt(L, body) } else {
+                op(L, "mov", res, expr(L, body), -1, -1, body)
+            }
+        }
+        jmp(L, lend, arm)
+        place(L, fail)
+        L.nreg[0] = base
+    }
+    trap(L, ERR_MATCH, pconst(P, 0), pconst(P, 0), e)
+    place(L, lend)
+    return preg(P, res, dom(L, t))
+}
+
+# tern rejects a match that does not cover every value (before running): the same messages
+fn exhaustive(L: Low, e: int, t: int) {
+    let A = L.A
+    let n = tn(L, t)
+    let arms = A.kids[e]
+    for arm in arms {
+        if A.b[arm] < 0 & _irrefutable(L, A.a[arm]) { return }
+    }
+    if n == "int" | n == "str" {
+        _cerr(L, "non-exhaustive match on integers: add a _ arm", e)
+        return
+    }
+    let missing: list[str] = []
+    if n == "logic" | n == "trit" {
+        let vals = [("true", 1), ("false", -1), ("unknown", 0)]
+        if n == "trit" { vals = [("'-'", -1), ("'0'", 0), ("'+'", 1)] }
+        for v in vals {
+            let hit = false
+            for arm in arms {
+                let p = A.a[arm]
+                if A.b[arm] < 0 & (A.kind[p] == "plogic" | A.kind[p] == "ptrit") {
+                    if A.a[p] == v.1 { hit = true }
+                }
+            }
+            if hit == false { push(missing, v.0) }
+        }
+    } else {
+        let su = map_get_or(L.I.sums, n, -1)
+        if su >= 0 {
+            let cs = L.I.sctors[su]
+            for ci in 0..len(cs) {
+                let hit = false
+                for arm in arms {
+                    let p = A.a[arm]
+                    if A.b[arm] < 0 & A.kind[p] == "pctor" {
+                        if A.s[p] == cs[ci] {
+                            let all = true
+                            for q in A.kids[p] {
+                                if _irrefutable(L, q) == false { all = false }
+                            }
+                            if all { hit = true }
+                        }
+                    }
+                }
+                if hit == false {
+                    let na = len(L.I.scargs[su][ci])
+                    if na == 0 { push(missing, cs[ci]) } else {
+                        let us: list[str] = []
+                        for i in 0..na { push(us, "_") }
+                        push(missing, cs[ci] + "(" + join(us, ", ") + ")")
+                    }
+                }
+            }
+        } else {
+            if n == "tuple" {
+                let us: list[str] = []
+                for i in 0..len(L.T.args[Y.find(L.T, t)]) { push(us, "_") }
+                push(missing, "(" + join(us, ", ") + ")")
+            } else {
+                push(missing, "_")
+            }
+        }
+    }
+    if len(missing) > 0 { _cerr(L, "non-exhaustive match: missing " + join(missing, ", "), e) }
+}
+
+fn _irrefutable(L: Low, p: int) -> logic {
+    let A = L.A
+    let k = A.kind[p]
+    if k == "pwild" | k == "pvar" | k == "punit" { return true }
+    if k == "ptuple" | k == "precord" {
+        for q in A.kids[p] {
+            if _irrefutable(L, q) == false { return false }
+        }
+        return true
+    }
+    return false
+}
+
+# ---- functions and the program ------------------------------------------------------------------------
+
+fn lower_inst(L: Low, k: int, top: list[int]) {
+    let I = L.I
+    let A = L.A
+    let P = L.P
+    let inst = L.insts[k]
+    let f = inst.f
+    push(L.subst, inst.subst)
+    push(L.loc, map_new())
+    L.cur[0] = k
+    L.nreg[0] = 1
+    L.nreg[1] = 1
+    L.lib[0] = I.flib[f]
+    let start = len(L.code)
+    let npar = 1
+    if f != 0 { npar = 1 + len(I.fpb[f]) }
+    place(L, inst.label)
+    if f == 0 {
+        for s in top {
+            stmt(L, s)
+            if bad(L) { break }
+        }
+        op(L, "halt", -1, -1, -1, -1, -1)
+    } else {
+        let n = I.fnode[f]
+        let pbs = I.fpb[f]
+        let ft = Y.find(L.T, I.fty[f])
+        L.nreg[0] = 1 + len(pbs)
+        L.nreg[1] = L.nreg[0]
+        for j in 0..len(pbs) {
+            let b = pbs[j]
+            let pt = zonk(L, L.T.args[ft][j])
+            if I.bcap[b] {
+                bind_var(L, b, preg(P, 1 + j, dom(L, pt)), pt, n)
+            } else {
+                _setloc(L, b, LK_REG, 1 + j)
+            }
+        }
+        block(L, A.a[n])
+        let rt = zonk(L, L.T.args[ft][len(L.T.args[ft]) - 1])
+        if tn(L, rt) == "unit" {
+            op(L, "ret", -1, pconst(P, 0), -1, -1, n)
+        } else {
+            let i = op(L, "trap", -1, -1, pconst(P, 0), pconst(P, 0), n)
+            L.code[i] = Ins { k: ERR_NORET, name: I.fname[f], ..L.code[i] }
+        }
+    }
+    push(L.ranges, (start, len(L.code), npar))
+    pop(L.subst)
+    pop(L.loc)
+}
+
+# ---- helpers: show / repr / eq of one concrete compound type --------------------------------------------
+
+fn _field_types(L: Low, t: int) -> list[int] {
+    let I = L.I
+    let T = L.T
+    let n = tn(L, t)
+    let out: list[int] = []
+    if n == "tuple" {
+        for a in T.args[Y.find(T, t)] { push(out, a) }
+        return out
+    }
+    let r = map_get_or(I.recs, n, -1)
+    let pm = map_new()
+    for q in 0..len(I.rparams[r]) { map_set(pm, I.rparams[r][q], ta(L, t, q)) }
+    for x in I.rftys[r] { push(out, zonk(L, Y.ann(I, x, pm))) }
+    return out
+}
+
+fn _ctor_types(L: Low, t: int, ci: int) -> list[int] {
+    let I = L.I
+    let su = map_get_or(I.sums, tn(L, t), -1)
+    let pm = map_new()
+    for q in 0..len(I.sparams[su]) { map_set(pm, I.sparams[su][q], ta(L, t, q)) }
+    let out: list[int] = []
+    for x in I.scargs[su][ci] { push(out, zonk(L, Y.ann(I, x, pm))) }
+    return out
+}
+
+# emit one helper's code (param r1 = x, r2 = y for eq)
+fn lower_helper(L: Low, kind: str, t: int, lab: int) {
+    let P = L.P
+    let T = L.T
+    push(L.subst, map_new())
+    push(L.loc, map_new())
+    L.nreg[0] = 3
+    L.nreg[1] = 3
+    L.lib[0] = true
+    let start = len(L.code)
+    place(L, lab)
+    let x = preg(P, 1, "s")
+    let n = tn(L, t)
+    let st_t = Y.tcon(T, "str", [])
+    let acc = temp(L)
+    if kind == "repr" { op(L, "mov", acc, pconst(P, sstr(L, "")), -1, -1, -1) }
+    if n == "list" | n == "set" | n == "map" {
+        let et = ta(L, t, 0)
+        let open = "["
+        let close = "]"
+        let lst = x
+        if n != "list" {
+            open = "{"
+            close = "}"
+            lst = ld(L, x, "s", -1)
+        }
+        _piece(L, kind, acc, open)
+        let len_ = ld(L, lst, "i", -1)
+        let d = ld(L, R.padd_s(P, lst, 2), "s", -1)
+        let vals = d
+        let vt = et
+        if n == "map" {
+            vt = ta(L, t, 1)
+            let vl = ld(L, R.padd_s(P, x, 1), "s", -1)
+            vals = ld(L, R.padd_s(P, vl, 2), "s", -1)
+        }
+        let i = temp(L)
+        op(L, "mov", i, pconst_i(P, 0), -1, -1, -1)
+        let lc = label(L)
+        let lb = label(L)
+        let le = label(L)
+        place(L, lc)
+        br(L, R.pe(P, "lt", "i", 0, preg(P, i, "i"), len_, -1), lb, le, -1)
+        place(L, lb)
+        let lsep = label(L)
+        let lnosep = label(L)
+        br(L, R.pe(P, "lt", "i", 0, pconst_i(P, 0), preg(P, i, "i"), -1), lsep, lnosep, -1)
+        place(L, lsep)
+        _piece(L, kind, acc, ", ")
+        place(L, lnosep)
+        let base = L.nreg[0]
+        let e = ld(L, R.pe(P, "add", "s", 0, d, preg(P, i, "s"), -1), dom(L, et), -1)
+        _part(L, kind, acc, e, et)
+        if n == "map" {
+            _piece(L, kind, acc, ": ")
+            let v = ld(L, R.pe(P, "add", "s", 0, vals, preg(P, i, "s"), -1), dom(L, vt), -1)
+            _part(L, kind, acc, v, vt)
+        }
+        L.nreg[0] = base
+        op(L, "mov", i, R.pe(P, "add", "i", 0, preg(P, i, "i"), pconst_i(P, 1), -1), -1, -1, -1)
+        jmp(L, lc, -1)
+        place(L, le)
+        _piece(L, kind, acc, close)
+    }
+    if n == "tuple" | map_get_or(L.I.recs, n, -1) >= 0 {
+        let fts = _field_types(L, t)
+        let names: list[str] = []
+        if n != "tuple" { names = L.I.rfields[map_get_or(L.I.recs, n, -1)] }
+        if kind == "eq" {
+            let lf = label(L)
+            for j in 0..len(fts) {
+                let a = ld(L, R.padd_s(P, x, j), dom(L, fts[j]), -1)
+                let b = ld(L, R.padd_s(P, preg(P, 2, "s"), j), dom(L, fts[j]), -1)
+                let ok = label(L)
+                br(L, equal(L, a, b, fts[j], -1), ok, lf, -1)
+                place(L, ok)
+            }
+            op(L, "ret", -1, pconst(P, 1), -1, -1, -1)
+            place(L, lf)
+            op(L, "ret", -1, pconst(P, -1), -1, -1, -1)
+        } else {
+            if n == "tuple" { _piece(L, kind, acc, "(") } else { _piece(L, kind, acc, n + " { ") }
+            for j in 0..len(fts) {
+                if j > 0 { _piece(L, kind, acc, ", ") }
+                if n != "tuple" { _piece(L, kind, acc, names[j] + ": ") }
+                let base = L.nreg[0]
+                _part(L, kind, acc, ld(L, R.padd_s(P, x, j), dom(L, fts[j]), -1), fts[j])
+                L.nreg[0] = base
+            }
+            if n == "tuple" { _piece(L, kind, acc, ")") } else { _piece(L, kind, acc, " }") }
+        }
+    }
+    let su = map_get_or(L.I.sums, n, -1)
+    if su >= 0 {
+        let cs = L.I.sctors[su]
+        let tag = ld(L, x, "s", -1)
+        let lend = label(L)
+        let lf = label(L)
+        for ci in 0..len(cs) {
+            let next = label(L)
+            let here = label(L)
+            br(L, R.pe(P, "eq", "s", 0, tag, pconst(P, ci), -1), here, next, -1)
+            place(L, here)
+            let fts = _ctor_types(L, t, ci)
+            if kind == "eq" {
+                let tag2 = ld(L, preg(P, 2, "s"), "s", -1)
+                let ok0 = label(L)
+                br(L, R.pe(P, "eq", "s", 0, tag2, pconst(P, ci), -1), ok0, lf, -1)
+                place(L, ok0)
+                for j in 0..len(fts) {
+                    let a = ld(L, R.padd_s(P, x, 1 + j), dom(L, fts[j]), -1)
+                    let b = ld(L, R.padd_s(P, preg(P, 2, "s"), 1 + j), dom(L, fts[j]), -1)
+                    let ok = label(L)
+                    br(L, equal(L, a, b, fts[j], -1), ok, lf, -1)
+                    place(L, ok)
+                }
+                op(L, "ret", -1, pconst(P, 1), -1, -1, -1)
+            } else {
+                _piece(L, kind, acc, cs[ci])
+                if len(fts) > 0 {
+                    _piece(L, kind, acc, "(")
+                    for j in 0..len(fts) {
+                        if j > 0 { _piece(L, kind, acc, ", ") }
+                        let base = L.nreg[0]
+                        _part(L, kind, acc, ld(L, R.padd_s(P, x, 1 + j), dom(L, fts[j]), -1), fts[j])
+                        L.nreg[0] = base
+                    }
+                    _piece(L, kind, acc, ")")
+                }
+                jmp(L, lend, -1)
+            }
+            place(L, next)
+        }
+        place(L, lf)
+        if kind == "eq" { op(L, "ret", -1, pconst(P, -1), -1, -1, -1) }
+        place(L, lend)
+    }
+    if kind == "repr" { op(L, "ret", -1, preg(P, acc, "s"), -1, -1, -1) }
+    if kind == "show" { op(L, "ret", -1, pconst(P, 0), -1, -1, -1) }
+    push(L.ranges, (start, len(L.code), 3))
+    pop(L.subst)
+    pop(L.loc)
+}
+
+# a constant piece: emitted (show) or appended to acc (repr)
+fn _piece(L: Low, kind: str, acc: int, s: str) {
+    if kind == "show" {
+        emit_text(L, s, -1)
+        return
+    }
+    let st_t = Y.tcon(L.T, "str", [])
+    let r = call_lib(L, "__concat", [preg(L.P, acc, "s"), pconst(L.P, sstr(L, s))], [st_t, st_t], st_t, -1)
+    op(L, "mov", acc, r, -1, -1, -1)
+}
+
+# an element's nested form
+fn _part(L: Low, kind: str, acc: int, x: int, t: int) {
+    if kind == "show" {
+        show(L, x, t, -1)
+        return
+    }
+    let st_t = Y.tcon(L.T, "str", [])
+    let s = repr(L, x, t, -1)
+    let r = call_lib(L, "__concat", [preg(L.P, acc, "s"), s], [st_t, st_t], st_t, -1)
+    op(L, "mov", acc, r, -1, -1, -1)
+}
+
+type Lowered = {
+    L: Low,
+    err: str,
+    el: int,
+    ec: int,
+    k: int,                # registers (r0 .. r(k-1))
+    nglob: int,            # cells 8 .. 8 + nglob: globals and define-before-call flags
+    entry: int,            # main's label
+}
+
+# Lower a type-checked program (top: the user's top-level statements).
+fn lower_program(I: Inf, A: Ast, top: list[int]) -> Lowered {
+    let L = Low {
+        I: I, A: A, T: I.T, P: R.pe_new(), code: [], labels: [], insts: [], ikey: map_new(), work: [], cur: [0],
+        subst: [map_new()], loc: [map_new()], nreg: [1, 1], kmax: [1], loops: [], data: [], dbase: 0, strs: map_new(),
+        clos: map_new(), nullary: map_new(), helpers: map_new(), hwork: [], texts: [], tidx: map_new(), errs: [],
+        eline: [], ecol: [], lib: [false], gaddr: map_new(), late: map_new(), flagnode: map_new(), fname_ids: [],
+        ranges: [],
+    }
+    let ng = 0
+    for b in I.globals {
+        map_set(L.gaddr, b, 8 + ng)
+        ng = ng + 1
+    }
+    # define-before-call: functions whose fn statement comes after main's first statement
+    let seen_exec = false
+    for s in top {
+        let kd = A.kind[s]
+        if kd == "fn" {
+            if seen_exec {
+                map_set(L.late, map_get_or(I.ftop, A.s[s], -1), 8 + ng)
+                ng = ng + 1
+            }
+        } else {
+            if kd != "type" { seen_exec = true }
+        }
+    }
+    let base = 8 + ng
+    let Ld = Low { dbase: base, ..L }
+    push(Ld.insts, Inst { f: 0, key: "main", label: label(Ld), subst: map_new(), env: [] })
+    map_set(Ld.ikey, "main", 0)
+    push(Ld.work, 0)
+    while len(Ld.work) > 0 | len(Ld.hwork) > 0 {
+        while len(Ld.work) > 0 & bad(Ld) == false {
+            let k = Ld.work[0]
+            Ld.work[0] = Ld.work[len(Ld.work) - 1]
+            pop(Ld.work)
+            lower_inst(Ld, k, top)
+        }
+        if len(Ld.hwork) > 0 & bad(Ld) == false {
+            let h = pop(Ld.hwork)
+            lower_helper(Ld, h.0, h.1, h.2)
+        }
+        if bad(Ld) { break }
+    }
+    if bad(Ld) { return Lowered { L: Ld, err: Ld.errs[0], el: Ld.eline[0], ec: Ld.ecol[0], k: 0, nglob: ng, entry: 0 } }
+    let k = 1
+    for r in Ld.ranges { k = max(k, regalloc(Ld, r.0, r.1, r.2)) }
+    return Lowered { L: Ld, err: "", el: 0, ec: 0, k: k, nglob: ng, entry: 0 }
+}
+
+# ---- register allocation ------------------------------------------------------------------------------
+
+# registers read by a pure expression
+fn _pe_regs(P: Pe, e: int, out: list[int]) {
+    if e < 0 { return }
+    if P.op[e] == "reg" {
+        if P.v[e] >= 0 { push(out, P.v[e]) }
+        return
+    }
+    _pe_regs(P, P.a[e], out)
+    _pe_regs(P, P.b[e], out)
+    _pe_regs(P, P.c[e], out)
+}
+
+fn _uses(P: Pe, I: Ins) -> list[int] {
+    let out: list[int] = []
+    _pe_regs(P, I.x, out)
+    _pe_regs(P, I.y, out)
+    _pe_regs(P, I.z, out)
+    for a in I.args { _pe_regs(P, a, out) }
+    for a in I.bx { _pe_regs(P, a, out) }
+    return out
+}
+
+fn _defs(I: Ins) -> list[int] {
+    if I.op == "blk" { return I.args }
+    if I.d >= 0 { return [I.d] }
+    return []
+}
+
+fn _succs(L: Low, i: int, end: int) -> list[int] {
+    let I = L.code[i]
+    let o = I.op
+    if o == "jmp" { return [L.labels[I.lab]] }
+    if o == "br" { return [L.labels[I.lab], L.labels[I.lab2]] }
+    if o == "blk" {
+        if I.lab2 >= 0 { return [L.labels[I.lab], L.labels[I.lab2]] }
+        return [L.labels[I.lab]]
+    }
+    if o == "ret" | o == "halt" | o == "trap" { return [] }
+    if o == "mul" { return [i + 1, L.labels[I.lab]] }
+    if i + 1 < end { return [i + 1] }
+    return []
+}
+
+# Liveness over the instance's code, then greedy coloring of the interference graph (the parameters keep
+# r0..r(npar-1)). Rewrites the registers in place and records at every call the registers live after
+# it (only those are saved). Returns the registers used.
+fn regalloc(L: Low, start: int, end: int, npar: int) -> int {
+    let P = L.P
+    let n = end - start
+    let uses: list[list[int]] = []
+    let defs: list[list[int]] = []
+    let succ: list[list[int]] = []
+    for i in start..end {
+        push(uses, _uses(P, L.code[i]))
+        push(defs, _defs(L.code[i]))
+        let ss: list[int] = []
+        for x in _succs(L, i, end) {
+            if x >= start & x < end { push(ss, x - start) }
+        }
+        push(succ, ss)
+    }
+    let live_in: list[map[int, int]] = []
+    let live_out: list[map[int, int]] = []
+    for i in 0..n {
+        push(live_in, map_new())
+        push(live_out, map_new())
+    }
+    let changed = true
+    while changed {
+        changed = false
+        let i = n - 1
+        while i >= 0 {
+            let out = live_out[i]
+            for s in succ[i] {
+                for r in map_keys(live_in[s]) {
+                    if map_get_or(out, r, 0) == 0 {
+                        map_set(out, r, 1)
+                        changed = true
+                    }
+                }
+            }
+            let inn = live_in[i]
+            for r in uses[i] {
+                if map_get_or(inn, r, 0) == 0 {
+                    map_set(inn, r, 1)
+                    changed = true
+                }
+            }
+            for r in map_keys(out) {
+                if has(defs[i], r) == false & map_get_or(inn, r, 0) == 0 {
+                    map_set(inn, r, 1)
+                    changed = true
+                }
+            }
+            i = i - 1
+        }
+    }
+    # interference
+    let adj = map_new()
+    let regs = map_new()
+    for i in 0..n {
+        for r in uses[i] { map_set(regs, r, 1) }
+        for d in defs[i] {
+            map_set(regs, d, 1)
+            for r in map_keys(live_out[i]) {
+                if r != d { _edge(adj, d, r) }
+            }
+        }
+    }
+    for r in 0..npar { map_set(regs, r, 1) }
+    # live at entry: the parameters (precolored) interfere with each other
+    let color = map_new()
+    for r in 0..npar { map_set(color, r, r) }
+    let order = sorted(map_keys(regs))
+    let k = npar
+    for r in order {
+        if map_get_or(color, r, -1) < 0 {
+            let taken = map_new()
+            for x in map_get_or(adj, r, []) {
+                let cx = map_get_or(color, x, -1)
+                if cx >= 0 { map_set(taken, cx, 1) }
+            }
+            # an argument register of a call this value lives across is taken too (precolored params)
+            let cc = 0
+            while map_get_or(taken, cc, 0) == 1 { cc = cc + 1 }
+            map_set(color, r, cc)
+            k = max(k, cc + 1)
+        }
+    }
+    # rewrite
+    let seen = map_new()
+    for i in start..end {
+        let I = L.code[i]
+        for e in [I.x, I.y, I.z] { _pe_rename(P, e, color, seen) }
+        for e in I.args { _pe_rename(P, e, color, seen) }
+        for e in I.bx { _pe_rename(P, e, color, seen) }
+        let d = I.d
+        if d >= 0 { d = map_get_or(color, d, d) }
+        let live: list[int] = []
+        if I.op == "call" | I.op == "calli" {
+            for r in map_keys(live_out[i - start]) { push(live, map_get_or(color, r, r)) }
+            if len(live) == 0 { push(live, -1) }
+        }
+        let bargs = I.args
+        if I.op == "blk" {
+            bargs = []
+            for r in I.args { push(bargs, map_get_or(color, r, r)) }
+        }
+        L.code[i] = Ins { d: d, live: live, args: bargs, ..I }
+    }
+    return k
+}
+
+fn _edge(adj: map[int, list[int]], a: int, b: int) {
+    let la = map_get_or(adj, a, [])
+    if has(la, b) == false {
+        push(la, b)
+        map_set(adj, a, la)
+    }
+    let lb = map_get_or(adj, b, [])
+    if has(lb, a) == false {
+        push(lb, a)
+        map_set(adj, b, lb)
+    }
+}
+
+fn _pe_rename(P: Pe, e: int, color: map[int, int], seen: map[int, int]) {
+    if e < 0 { return }
+    if map_get_or(seen, e, 0) == 1 { return }
+    map_set(seen, e, 1)
+    if P.op[e] == "reg" {
+        if P.v[e] >= 0 { P.v[e] = map_get_or(color, P.v[e], P.v[e]) }
+        return
+    }
+    _pe_rename(P, P.a[e], color, seen)
+    _pe_rename(P, P.b[e], color, seen)
+    _pe_rename(P, P.c[e], color, seen)
+}

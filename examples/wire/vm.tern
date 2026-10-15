@@ -175,7 +175,7 @@ fn _vm_new(names: list[str], msize: int, stat: logic, lo: list[int], hi: list[in
         push(all, n)
         push(cur, w_input(c))
     }
-    for r in [(0.0, 4611686018427387904.0), (0.0, 1000000.0), (-float(IMAX), float(IMAX)), (-float(IMAX), float(IMAX))] {
+    for r in [(0.0, 72057594037927936.0), (0.0, 1000000.0), (-float(IMAX), float(IMAX)), (-float(IMAX), float(IMAX))] {
         push(slo, r.0)
         push(shi, r.1)
     }
@@ -392,7 +392,7 @@ fn vm_build(m: Vm, cond: int) -> Prog {
         }
     }
     let tn = w_lin(c, [(t, 1), (commit, 1)], 0)
-    vm_declare(m, tn, 0, 4611686018427387904)          # the runner keeps t0 + steps < 2^62
+    vm_declare(m, tn, 0, 72057594037927936)           # the runner keeps t0 + steps < 2^56
     push(nx, tn)
     let ecur = [err, m.cur[nu + 2], m.cur[nu + 3]]
     let enew = [et, i1, i2]
@@ -410,6 +410,7 @@ fn vm_build(m: Vm, cond: int) -> Prog {
     let halt = w_lin(c, [(run, -1)], 1)
     if m.stat { assert(len(m.tflag) < 1000, "vm: too many traps") }
     let W = len(m.waddr)
+    assert(W <= 64, "vm: at most 64 write slots (key steps W t must fit)")
     let wam: list[int] = []
     let wa2: list[int] = []
     let wks: list[int] = []
@@ -561,7 +562,9 @@ fn _intervals(m: Vm, nx: list[int]) -> str {
                 let l = _iv(lo, hi, c.left[w])
                 let g = _iv(lo, hi, c.gate[w])
                 if max(abs(l.0), abs(l.1)) > FLIM | max(abs(g.0), abs(g.1)) > FLIM {
-                    return format("wire {}: a row of range [{}, {}] x relu([{}, {}])", w, l.0, l.1, g.0, g.1)
+                    let ts: list[str] = []
+                    for t in c.left[w] { push(ts, format("{}*w{}[{},{}]", t.1, t.0, lo[t.0], hi[t.0])) }
+                    return format("wire {}: a row of range [{}, {}] x relu([{}, {}]): {}", w, l.0, l.1, g.0, g.1, join(ts, " "))
                 }
                 let r0 = max(g.0, 0.0)
                 let r1 = max(g.1, 0.0)
@@ -685,7 +688,7 @@ fn _layer_fast(l: SLayer, v: tensor[int64, 1]) -> tensor[int64, 1] {
 # halt flag or o.max_steps steps. o.snap: every trace row also holds the memory 0..M-1 (as the reads see it).
 fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
     assert(len(init) == P.nuser, "vm: wrong number of state variables")
-    assert(o.t0 >= 0 & o.t0 + o.max_steps < 4611686018427387904, "vm: t must stay below 2^62")
+    assert(o.t0 >= 0 & o.t0 + o.max_steps < 72057594037927936, "vm: t must stay below 2^56")
     let W = len(P.wv)
     let attn = o.mode != READ_INDEX
     let kv = kv_new(len(mem0) + 64)

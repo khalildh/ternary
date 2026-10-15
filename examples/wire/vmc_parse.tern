@@ -1,16 +1,15 @@
 # vmc_parse: lexer and parser for the tern subset that examples/wire/vmc.tern compiles into a step
 # machine (docs/wire_vm.md). Written in tern.
 #
-#   let p = parse(src)          # -> Parsed { ast, top, err }: the AST arena and the top-level statements
+#   let p = parse_src(src)      # -> Parsed { ast, top, err, eline, ecol }: the AST arena, the top-level statements
 #
-# The subset: top-level `fn`s (int / logic / list[int] parameters, optional annotations) and top-level
-# statements; `let`, assignment, element assignment, `if` / `else`, `while`, `for x in lo..hi`,
-# `for x in list`, `break`, `continue`, `return`; int literals, `true`, `false`, `+ - * / %`, comparisons,
-# logic `& | -`, unary `-`, calls, list literals and indexing. Everything else is reported with line:col
-# ("... is not in the wire VM subset").
+# The subset is most of tern: functions (nested ones are closures), int / logic / trit / str / unit,
+# lists, tuples, records and sum types (`type`), match with patterns and guards, strings. Not in it:
+# floats, shifts, `@`, `?`, `rot`, imports, extern, tasks, parallel loops, tensors, gpu kernels: each is
+# reported with line:col ("... is not in the wire VM subset").
 
-# The AST is an arena: node k has a kind, a string (name / operator / annotation), up to three
-# children a, b, c (-1: none), a child list, a parameter list (names, annotations) and a position.
+# The AST is an arena: node k has a kind, a string (name / operator / literal), up to three children a,
+# b, c (-1: none), a child list, a name list and a position.
 type Ast = {
     kind: list[str],
     s: list[str],
@@ -19,7 +18,6 @@ type Ast = {
     c: list[int],
     kids: list[list[int]],
     pn: list[list[str]],
-    pt: list[list[str]],
     line: list[int],
     col: list[int],
 }
@@ -28,10 +26,11 @@ type Tok = { kind: str, text: str, val: int, line: int, col: int }
 
 type Parsed = { ast: Ast, top: list[int], err: str, eline: int, ecol: int }
 
-type Parser = { toks: list[Tok], pos: list[int], ast: Ast, err: list[str], eline: list[int], ecol: list[int] }
+type Parser = { toks: list[Tok], pos: list[int], ast: Ast, err: list[str], eline: list[int], ecol: list[int],
+                nostruct: list[int] }
 
 fn ast_new() -> Ast {
-    return Ast { kind: [], s: [], a: [], b: [], c: [], kids: [], pn: [], pt: [], line: [], col: [] }
+    return Ast { kind: [], s: [], a: [], b: [], c: [], kids: [], pn: [], line: [], col: [] }
 }
 
 fn node(t: Ast, kind: str, s: str, a: int, b: int, c: int, line: int, col: int) -> int {
@@ -43,7 +42,6 @@ fn node(t: Ast, kind: str, s: str, a: int, b: int, c: int, line: int, col: int) 
     push(t.c, c)
     push(t.kids, [])
     push(t.pn, [])
-    push(t.pt, [])
     push(t.line, line)
     push(t.col, col)
     return k
@@ -51,11 +49,12 @@ fn node(t: Ast, kind: str, s: str, a: int, b: int, c: int, line: int, col: int) 
 
 # ---- lexer ---------------------------------------------------------------------------------------------
 
-let KEYWORDS = ["fn", "let", "while", "if", "else", "return", "true", "false", "for", "in", "break", "continue"]
+let KEYWORDS = ["fn", "let", "while", "if", "else", "return", "true", "false", "unknown", "for", "in", "break",
+                "continue", "match", "type"]
 # keywords of full tern that the subset rejects by name
-let OTHER_KEYWORDS = ["match", "type", "import", "from", "extern", "parallel", "gpu", "spawn", "unknown", "rot"]
+let OTHER_KEYWORDS = ["import", "from", "extern", "parallel", "gpu", "spawn", "rot", "kernel"]
 # a line ending with one of these continues on the next
-let CONT_OPS = ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "=", ",", "->", ".."]
+let CONT_OPS = ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "=", ",", "->", "..", "=>", "<=>"]
 
 fn _isdig(c: int) -> logic { return c >= 48 & c <= 57 }
 fn _is_alpha(c: int) -> logic { return (c >= 97 & c <= 122) | (c >= 65 & c <= 90) | c == 95 }
@@ -64,11 +63,10 @@ fn _tok(kind: str, text: str, val: int, line: int, col: int) -> Tok {
     return Tok { kind: kind, text: text, val: val, line: line, col: col }
 }
 
-fn _lex_err(toks: list[Tok], msg: str, line: int, col: int) -> list[Tok] {
-    return [_tok("error", msg, 0, line, col)]
-}
+fn _lex_err(msg: str, line: int, col: int) -> list[Tok] { return [_tok("error", msg, 0, line, col)] }
 
-# Tokens: kind "int" (val), "name", "kw", "op" (text), "nl", "eof"; or a single "error" token.
+# Tokens: "int" (val), "str" (text: the decoded bytes), "trit" (val), "name", "kw", "op", "nl", "eof";
+# or a single "error" token.
 fn lex(src: str) -> list[Tok] {
     let toks: list[Tok] = []
     let n = len(src)
@@ -77,7 +75,7 @@ fn lex(src: str) -> list[Tok] {
     let lstart = 0
     let depth = 0
     let ops3 = ["<=>"]
-    let ops2 = ["==", "!=", "<=", ">=", "->", "..", "<<", ">>", "&&", "||"]
+    let ops2 = ["==", "!=", "<=", ">=", "->", "..", "<<", ">>", "&&", "||", "=>", "+=", "-="]
     while i < n {
         let ch = src[i]
         let col = i - lstart + 1
@@ -100,7 +98,7 @@ fn lex(src: str) -> list[Tok] {
             i = i + 1
             continue
         }
-        if ch == 35 {                         # comment
+        if ch == 35 {
             while i < n {
                 if src[i] == 10 { break }
                 i = i + 1
@@ -114,17 +112,16 @@ fn lex(src: str) -> list[Tok] {
                 j = j + 1
             }
             if j + 1 < n {
-                if src[j] == 46 & _isdig(src[j + 1]) { return _lex_err(toks, "floats are not in the wire VM subset", line, col) }
+                if src[j] == 46 & _isdig(src[j + 1]) { return _lex_err("floats are not in the wire VM subset", line, col) }
             }
             if j < n {
-                if _is_alpha(src[j]) { return _lex_err(toks, "this number literal is not in the wire VM subset", line, col) }
+                if _is_alpha(src[j]) { return _lex_err("this number literal is not in the wire VM subset", line, col) }
             }
             let text = substr(src, i, j)
-            let r = try_parse_int(text)
             let v = 0
-            match r {
+            match try_parse_int(text) {
                 Ok(x) => { v = x }
-                Err(e) => { return _lex_err(toks, "integer literal out of range", line, col) }
+                Err(e) => { return _lex_err("integer literal out of range", line, col) }
             }
             push(toks, _tok("int", text, v, line, col))
             i = j
@@ -137,16 +134,62 @@ fn lex(src: str) -> list[Tok] {
                 j = j + 1
             }
             let w = substr(src, i, j)
-            if has(KEYWORDS, w) {
-                push(toks, _tok("kw", w, 0, line, col))
-            } else {
-                push(toks, _tok("name", w, 0, line, col))
-            }
+            if has(KEYWORDS, w) { push(toks, _tok("kw", w, 0, line, col)) } else { push(toks, _tok("name", w, 0, line, col)) }
             i = j
             continue
         }
-        if ch == 34 { return _lex_err(toks, "strings are not in the wire VM subset", line, col) }
-        if ch == 39 { return _lex_err(toks, "trits are not in the wire VM subset", line, col) }
+        if ch == 34 {
+            let j = i + 1
+            let bytes: list[str] = []
+            let closed = false
+            let start = j
+            while j < n {
+                let b = src[j]
+                if b == 34 {
+                    closed = true
+                    break
+                }
+                if b == 10 { break }
+                if b == 92 {
+                    if j + 1 >= n { break }
+                    push(bytes, substr(src, start, j))
+                    let e = src[j + 1]
+                    if e == 110 { push(bytes, "\n") }
+                    if e == 116 { push(bytes, "\t") }
+                    if e == 114 { push(bytes, "\r") }
+                    if e == 92 { push(bytes, "\\") }
+                    if e == 34 { push(bytes, "\"") }
+                    if e != 110 & e != 116 & e != 114 & e != 92 & e != 34 {
+                        return _lex_err("unknown escape in a string", line, j - lstart + 1)
+                    }
+                    j = j + 2
+                    start = j
+                } else {
+                    j = j + 1
+                }
+            }
+            if closed { push(bytes, substr(src, start, j)) }
+            if closed == false { return _lex_err("unterminated string", line, col) }
+            push(toks, _tok("str", join(bytes, ""), 0, line, col))
+            i = j + 1
+            continue
+        }
+        if ch == 39 {
+            if i + 2 < n {
+                if src[i + 2] == 39 {
+                    let t = src[i + 1]
+                    let v = 2
+                    if t == 45 { v = -1 }
+                    if t == 48 { v = 0 }
+                    if t == 43 { v = 1 }
+                    if v == 2 { return _lex_err("trit literal must be '-', '0' or '+'", line, col) }
+                    push(toks, _tok("trit", substr(src, i, i + 3), v, line, col))
+                    i = i + 3
+                    continue
+                }
+            }
+            return _lex_err("trit literal must be '-', '0' or '+'", line, col)
+        }
         let op = ""
         if i + 3 <= n {
             if has(ops3, substr(src, i, i + 3)) { op = substr(src, i, i + 3) }
@@ -159,7 +202,7 @@ fn lex(src: str) -> list[Tok] {
                     ".", "?", "@", "!"], substr(src, i, i + 1)) {
                 op = substr(src, i, i + 1)
             } else {
-                return _lex_err(toks, format("unexpected character '{}'", substr(src, i, i + 1)), line, col)
+                return _lex_err(format("unexpected character '{}'", substr(src, i, i + 1)), line, col)
             }
         }
         if op == "(" | op == "[" { depth = depth + 1 }
@@ -175,6 +218,7 @@ fn lex(src: str) -> list[Tok] {
 # ---- parser --------------------------------------------------------------------------------------------
 
 fn _peek(p: Parser) -> Tok { return p.toks[p.pos[0]] }
+fn _peek2(p: Parser) -> Tok { return p.toks[min(p.pos[0] + 1, len(p.toks) - 1)] }
 fn _next(p: Parser) -> Tok {
     let t = p.toks[p.pos[0]]
     if t.kind != "eof" { p.pos[0] = p.pos[0] + 1 }
@@ -193,10 +237,12 @@ fn _fail(p: Parser, msg: str, t: Tok) -> int {
 
 fn _is_op(t: Tok, s: str) -> logic { return t.kind == "op" & t.text == s }
 fn _is_kw(t: Tok, s: str) -> logic { return t.kind == "kw" & t.text == s }
+fn _upper(s: str) -> logic { return s[0] >= 65 & s[0] <= 90 }
 
 fn _tdesc(t: Tok) -> str {
     if t.kind == "nl" { return "end of line" }
     if t.kind == "eof" { return "end of file" }
+    if t.kind == "str" { return "a string" }
     return "'" + t.text + "'"
 }
 
@@ -214,76 +260,251 @@ fn _skip_nl(p: Parser) {
     while _peek(p).kind == "nl" { _next(p) }
 }
 
-# A type annotation: int, logic, list[int], () (the subset's types).
-fn _ty(p: Parser) -> str {
-    let t = _peek(p)
-    if _is_op(t, "(") {
-        _next(p)
-        if _expect(p, ")") { return "unit" }
-        return ""
+fn _unsupported(p: Parser, t: Tok, what: str) -> int { return _fail(p, what + " is not in the wire VM subset", t) }
+
+# comma-separated items up to `close` (newlines inside () [] are already gone)
+fn _list_of(p: Parser, close: str, what: str) -> list[int] {
+    let items: list[int] = []
+    while _is_op(_peek(p), close) == false & _failed(p) == false {
+        let x = -1
+        if what == "expr" { x = _expr(p) }
+        if what == "type" { x = _ty(p) }
+        if what == "pattern" { x = _pattern(p) }
+        if _failed(p) { return items }
+        push(items, x)
+        if _is_op(_peek(p), ",") { _next(p) } else { break }
     }
-    if t.kind == "name" {
-        _next(p)
-        if t.text == "int" { return "int" }
-        if t.text == "logic" { return "logic" }
-        if t.text == "list" {
-            if _expect(p, "[") {
-                let inner = _peek(p)
-                if inner.kind == "name" & inner.text == "int" {
-                    _next(p)
-                    if _expect(p, "]") { return "list" }
-                    return ""
-                }
-                _fail(p, "only list[int] is in the wire VM subset", inner)
-            }
-            return ""
-        }
-    }
-    _fail(p, format("the type {} is not in the wire VM subset (int, logic, list[int])", _tdesc(t)), t)
-    return ""
+    _expect(p, close)
+    return items
 }
 
-# The leftmost token of an unsupported construct names it.
-fn _unsupported(p: Parser, t: Tok, what: str) -> int {
-    return _fail(p, what + " is not in the wire VM subset", t)
+# Types: name[args], (t, u), (), fn(t, ...) -> r, _
+fn _ty(p: Parser) -> int {
+    let t = _next(p)
+    let A = p.ast
+    if _is_op(t, "(") {
+        if _is_op(_peek(p), ")") {
+            _next(p)
+            return node(A, "tunit", "", -1, -1, -1, t.line, t.col)
+        }
+        let items = _list_of(p, ")", "type")
+        if len(items) == 1 { return items[0] }
+        let k = node(A, "ttuple", "", -1, -1, -1, t.line, t.col)
+        A.kids[k] = items
+        return k
+    }
+    if _is_kw(t, "fn") {
+        if _expect(p, "(") == false { return -1 }
+        let ps = _list_of(p, ")", "type")
+        if _expect(p, "->") == false { return -1 }
+        let r = _ty(p)
+        let k = node(A, "tfn", "", r, -1, -1, t.line, t.col)
+        A.kids[k] = ps
+        return k
+    }
+    if t.kind == "name" {
+        if t.text == "_" { return node(A, "tany", "", -1, -1, -1, t.line, t.col) }
+        if _is_op(_peek(p), ".") { return _unsupported(p, _peek(p), "a module type") }
+        let k = node(A, "tname", t.text, -1, -1, -1, t.line, t.col)
+        if _is_op(_peek(p), "[") {
+            _next(p)
+            A.kids[k] = _list_of(p, "]", "type")
+        }
+        return k
+    }
+    return _fail(p, format("expected a type, got {}", _tdesc(t)), t)
 }
+
+# Patterns: literals, _, a name (binds), Ctor / Ctor(p, ...), (p, q, ...), Type { f: p, g, .. }, ()
+fn _pattern(p: Parser) -> int {
+    let t = _next(p)
+    let A = p.ast
+    if t.kind == "int" { return node(A, "pint", t.text, t.val, -1, -1, t.line, t.col) }
+    if _is_op(t, "-") {
+        let u = _next(p)
+        if u.kind != "int" { return _fail(p, "expected a number after '-' in a pattern", u) }
+        return node(A, "pint", "-" + u.text, -u.val, -1, -1, t.line, t.col)
+    }
+    if t.kind == "trit" { return node(A, "ptrit", t.text, t.val, -1, -1, t.line, t.col) }
+    if _is_kw(t, "true") { return node(A, "plogic", "true", 1, -1, -1, t.line, t.col) }
+    if _is_kw(t, "false") { return node(A, "plogic", "false", -1, -1, -1, t.line, t.col) }
+    if _is_kw(t, "unknown") { return node(A, "plogic", "unknown", 0, -1, -1, t.line, t.col) }
+    if t.kind == "str" { return _unsupported(p, t, "a string pattern") }
+    if _is_op(t, "(") {
+        if _is_op(_peek(p), ")") {
+            _next(p)
+            return node(A, "punit", "", -1, -1, -1, t.line, t.col)
+        }
+        let items = _list_of(p, ")", "pattern")
+        if len(items) == 1 { return items[0] }
+        let k = node(A, "ptuple", "", -1, -1, -1, t.line, t.col)
+        A.kids[k] = items
+        return k
+    }
+    if t.kind == "name" {
+        if t.text == "_" { return node(A, "pwild", "", -1, -1, -1, t.line, t.col) }
+        if _upper(t.text) == false { return node(A, "pvar", t.text, -1, -1, -1, t.line, t.col) }
+        if _is_op(_peek(p), "{") {
+            _next(p)
+            let k = node(A, "precord", t.text, -1, 0, -1, t.line, t.col)
+            let names: list[str] = []
+            let subs: list[int] = []
+            _skip_nl(p)
+            while _is_op(_peek(p), "}") == false & _failed(p) == false {
+                let f = _next(p)
+                if _is_op(f, "..") {
+                    A.b[k] = 1
+                } else {
+                    if f.kind != "name" { return _fail(p, format("expected a field name, got {}", _tdesc(f)), f) }
+                    push(names, f.text)
+                    if _is_op(_peek(p), ":") {
+                        _next(p)
+                        push(subs, _pattern(p))
+                    } else {
+                        push(subs, node(A, "pvar", f.text, -1, -1, -1, f.line, f.col))
+                    }
+                }
+                _skip_nl(p)
+                if _is_op(_peek(p), ",") { _next(p) } else { break }
+                _skip_nl(p)
+            }
+            _skip_nl(p)
+            _expect(p, "}")
+            A.pn[k] = names
+            A.kids[k] = subs
+            return k
+        }
+        let k = node(A, "pctor", t.text, -1, -1, -1, t.line, t.col)
+        if _is_op(_peek(p), "(") {
+            _next(p)
+            A.kids[k] = _list_of(p, ")", "pattern")
+        }
+        return k
+    }
+    return _fail(p, format("expected a pattern, got {}", _tdesc(t)), t)
+}
+
+fn _match(p: Parser, t: Tok) -> int {
+    let A = p.ast
+    push(p.nostruct, 1)
+    let scrut = _expr(p)
+    pop(p.nostruct)
+    if _failed(p) { return -1 }
+    if _expect(p, "{") == false { return -1 }
+    let arms: list[int] = []
+    while _failed(p) == false {
+        _skip_nl(p)
+        if _is_op(_peek(p), "}") {
+            _next(p)
+            break
+        }
+        let at = _peek(p)
+        let pat = _pattern(p)
+        if _failed(p) { return -1 }
+        let guard = -1
+        if _is_kw(_peek(p), "if") {
+            _next(p)
+            push(p.nostruct, 0)
+            guard = _expr(p)
+            pop(p.nostruct)
+            if _failed(p) { return -1 }
+        }
+        if _expect(p, "=>") == false { return -1 }
+        let body = -1
+        let u = _peek(p)
+        if _is_op(u, "{") {
+            body = _block(p)
+        } else {
+            if _is_kw(u, "break") | _is_kw(u, "continue") {
+                _next(p)
+                body = node(A, u.text, "", -1, -1, -1, u.line, u.col)
+            } else {
+                if _is_kw(u, "return") {
+                    body = _stmt(p, false)
+                } else {
+                    push(p.nostruct, 0)
+                    body = _expr(p)
+                    pop(p.nostruct)
+                }
+            }
+        }
+        if _failed(p) { return -1 }
+        push(arms, node(A, "arm", "", pat, guard, body, at.line, at.col))
+        if _is_op(_peek(p), ",") { _next(p) }
+    }
+    let k = node(A, "match", "", scrut, -1, -1, t.line, t.col)
+    A.kids[k] = arms
+    return k
+}
+
+fn _nostruct(p: Parser) -> logic { return p.nostruct[len(p.nostruct) - 1] == 1 }
 
 fn _primary(p: Parser) -> int {
     let t = _next(p)
     let A = p.ast
     if t.kind == "int" { return node(A, "int", t.text, t.val, -1, -1, t.line, t.col) }
-    if _is_kw(t, "true") { return node(A, "bool", "true", 1, -1, -1, t.line, t.col) }
-    if _is_kw(t, "false") { return node(A, "bool", "false", 0, -1, -1, t.line, t.col) }
+    if t.kind == "str" { return node(A, "str", t.text, -1, -1, -1, t.line, t.col) }
+    if t.kind == "trit" { return node(A, "trit", t.text, t.val, -1, -1, t.line, t.col) }
+    if _is_kw(t, "true") { return node(A, "logic", "true", 1, -1, -1, t.line, t.col) }
+    if _is_kw(t, "false") { return node(A, "logic", "false", -1, -1, -1, t.line, t.col) }
+    if _is_kw(t, "unknown") { return node(A, "logic", "unknown", 0, -1, -1, t.line, t.col) }
+    if _is_kw(t, "match") { return _match(p, t) }
     if t.kind == "name" {
         if has(OTHER_KEYWORDS, t.text) { return _unsupported(p, t, "'" + t.text + "'") }
+        if _upper(t.text) & _is_op(_peek(p), "{") & _nostruct(p) == false { return _record(p, t) }
         return node(A, "var", t.text, -1, -1, -1, t.line, t.col)
     }
     if _is_op(t, "(") {
-        if _is_op(_peek(p), ")") { return _unsupported(p, _peek(p), "the unit value ()") }
-        let e = _expr(p)
-        if _failed(p) { return -1 }
-        if _is_op(_peek(p), ",") { return _unsupported(p, _peek(p), "a tuple") }
-        _expect(p, ")")
-        return e
-    }
-    if _is_op(t, "[") {
-        let k = node(A, "list", "", -1, -1, -1, t.line, t.col)
-        let items: list[int] = []
-        while _is_op(_peek(p), "]") == false {
-            let e = _expr(p)
-            if _failed(p) { return -1 }
-            push(items, e)
-            if _is_op(_peek(p), ",") {
-                _next(p)
-            } else {
-                break
-            }
+        if _is_op(_peek(p), ")") {
+            _next(p)
+            return node(A, "unit", "", -1, -1, -1, t.line, t.col)
         }
-        _expect(p, "]")
+        push(p.nostruct, 0)
+        let items = _list_of(p, ")", "expr")
+        pop(p.nostruct)
+        if _failed(p) { return -1 }
+        if len(items) == 1 { return items[0] }
+        let k = node(A, "tuple", "", -1, -1, -1, t.line, t.col)
         A.kids[k] = items
         return k
     }
+    if _is_op(t, "[") {
+        let k = node(A, "list", "", -1, -1, -1, t.line, t.col)
+        push(p.nostruct, 0)
+        A.kids[k] = _list_of(p, "]", "expr")
+        pop(p.nostruct)
+        return k
+    }
     return _fail(p, format("expected an expression, got {}", _tdesc(t)), t)
+}
+
+# Type { f: e, g: e, ..base }
+fn _record(p: Parser, t: Tok) -> int {
+    let A = p.ast
+    _next(p)
+    let k = node(A, "record", t.text, -1, -1, -1, t.line, t.col)
+    let names: list[str] = []
+    let vals: list[int] = []
+    push(p.nostruct, 0)
+    while _failed(p) == false {
+        _skip_nl(p)
+        let f = _next(p)
+        if _is_op(f, "}") { break }
+        if _is_op(f, "..") {
+            A.c[k] = _expr(p)
+        } else {
+            if f.kind != "name" { return _fail(p, format("expected a field name, got {}", _tdesc(f)), f) }
+            if _expect(p, ":") == false { return -1 }
+            push(names, f.text)
+            push(vals, _expr(p))
+        }
+        _skip_nl(p)
+        if _is_op(_peek(p), ",") { _next(p) }
+    }
+    pop(p.nostruct)
+    A.pn[k] = names
+    A.kids[k] = vals
+    return k
 }
 
 fn _postfix(p: Parser) -> int {
@@ -292,35 +513,46 @@ fn _postfix(p: Parser) -> int {
     while _failed(p) == false {
         let t = _peek(p)
         if _is_op(t, "(") {
-            if A.kind[e] != "var" { return _unsupported(p, t, "calling a computed value") }
             _next(p)
-            let args: list[int] = []
-            while _is_op(_peek(p), ")") == false {
-                let x = _expr(p)
-                if _failed(p) { return -1 }
-                push(args, x)
-                if _is_op(_peek(p), ",") {
-                    _next(p)
-                } else {
-                    break
-                }
-            }
-            _expect(p, ")")
-            let k = node(A, "call", A.s[e], -1, -1, -1, t.line, t.col)     # at '(' (where tern reports call errors)
+            push(p.nostruct, 0)
+            let args = _list_of(p, ")", "expr")
+            pop(p.nostruct)
+            let name = ""
+            if A.kind[e] == "var" { name = A.s[e] }
+            let k = node(A, "call", name, e, -1, -1, t.line, t.col)     # at '(' (where tern reports call errors)
             A.kids[k] = args
             e = k
         } else {
             if _is_op(t, "[") {
                 _next(p)
+                push(p.nostruct, 0)
                 let i = _expr(p)
                 if _failed(p) { return -1 }
-                if _is_op(_peek(p), "..") { return _unsupported(p, _peek(p), "a slice") }
-                _expect(p, "]")
-                e = node(A, "index", "", e, i, -1, t.line, t.col)
+                if _is_op(_peek(p), "..") {
+                    _next(p)
+                    let j = _expr(p)
+                    pop(p.nostruct)
+                    _expect(p, "]")
+                    e = node(A, "slice", "", e, i, j, t.line, t.col)
+                } else {
+                    pop(p.nostruct)
+                    _expect(p, "]")
+                    e = node(A, "index", "", e, i, -1, t.line, t.col)
+                }
             } else {
-                if _is_op(t, ".") { return _unsupported(p, t, "a field access") }
-                if _is_op(t, "?") { return _unsupported(p, t, "'?'") }
-                return e
+                if _is_op(t, ".") {
+                    _next(p)
+                    let f = _next(p)
+                    if f.kind == "int" {
+                        e = node(A, "tidx", f.text, e, f.val, -1, f.line, f.col)
+                    } else {
+                        if f.kind != "name" { return _fail(p, format("expected a field name, got {}", _tdesc(f)), f) }
+                        e = node(A, "field", f.text, e, -1, -1, t.line, t.col)
+                    }
+                } else {
+                    if _is_op(t, "?") { return _unsupported(p, t, "'?'") }
+                    return e
+                }
             }
         }
     }
@@ -337,52 +569,6 @@ fn _unary(p: Parser) -> int {
     }
     if _is_op(t, "!") { return _unsupported(p, t, "'!' (logic NOT is '-')") }
     return _postfix(p)
-}
-
-fn _binary(p: Parser, level: int) -> int {
-    if level == 4 { return _unary(p) }
-    let ops = [["|"], ["&"], ["==", "!=", "<", "<=", ">", ">="], ["+", "-"]]
-    if level == 3 { return _prod(p) }
-    let e = _binary(p, level + 1)
-    while _failed(p) == false {
-        let t = _peek(p)
-        if t.kind != "op" { return e }
-        if level == 2 & t.text == "<=>" { return _unsupported(p, t, "'<=>'") }
-        if has(["&&", "||"], t.text) { return _unsupported(p, t, "'" + t.text + "' (logic AND / OR are '&' / '|')") }
-        if has(ops[level], t.text) == false { return e }
-        _next(p)
-        let r = _binary(p, level + 1)
-        if _failed(p) { return -1 }
-        e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
-        if level == 2 {
-            let t2 = _peek(p)
-            if t2.kind == "op" & has(ops[2], t2.text) { return _fail(p, "comparisons do not chain", t2) }
-            return e
-        }
-    }
-    return -1
-}
-
-fn _prod(p: Parser) -> int {
-    let e = _sum(p)
-    return e
-}
-
-# sum = prod { (+|-) prod }; prod = unary { (*|/|%) unary }
-fn _sum(p: Parser) -> int {
-    let e = _term(p)
-    while _failed(p) == false {
-        let t = _peek(p)
-        if _is_op(t, "+") | _is_op(t, "-") {
-            _next(p)
-            let r = _term(p)
-            if _failed(p) { return -1 }
-            e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
-        } else {
-            return e
-        }
-    }
-    return -1
 }
 
 fn _term(p: Parser) -> int {
@@ -402,19 +588,78 @@ fn _term(p: Parser) -> int {
     return -1
 }
 
-fn _expr(p: Parser) -> int { return _binary(p, 0) }
+fn _sum(p: Parser) -> int {
+    let e = _term(p)
+    while _failed(p) == false {
+        let t = _peek(p)
+        if _is_op(t, "+") | _is_op(t, "-") {
+            _next(p)
+            let r = _term(p)
+            if _failed(p) { return -1 }
+            e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
+        } else {
+            return e
+        }
+    }
+    return -1
+}
+
+fn _cmp(p: Parser) -> int {
+    let e = _sum(p)
+    if _failed(p) { return -1 }
+    let t = _peek(p)
+    let ops = ["==", "!=", "<", "<=", ">", ">=", "<=>"]
+    if t.kind == "op" & has(ops, t.text) {
+        _next(p)
+        let r = _sum(p)
+        if _failed(p) { return -1 }
+        e = node(p.ast, "bin", t.text, e, r, -1, t.line, t.col)
+        let t2 = _peek(p)
+        if t2.kind == "op" & has(ops, t2.text) { return _fail(p, "comparisons do not chain", t2) }
+    }
+    return e
+}
+
+fn _and(p: Parser) -> int {
+    let e = _cmp(p)
+    while _failed(p) == false {
+        let t = _peek(p)
+        if _is_op(t, "&&") | _is_op(t, "||") { return _unsupported(p, t, "'" + t.text + "' (logic AND / OR are '&' / '|')") }
+        if _is_op(t, "&") == false { return e }
+        _next(p)
+        let r = _cmp(p)
+        if _failed(p) { return -1 }
+        e = node(p.ast, "bin", "&", e, r, -1, t.line, t.col)
+    }
+    return -1
+}
+
+fn _expr(p: Parser) -> int {
+    let e = _and(p)
+    while _failed(p) == false {
+        let t = _peek(p)
+        if _is_op(t, "|") == false { return e }
+        _next(p)
+        let r = _and(p)
+        if _failed(p) { return -1 }
+        e = node(p.ast, "bin", "|", e, r, -1, t.line, t.col)
+    }
+    return -1
+}
 
 fn _block(p: Parser) -> int {
     let t = _peek(p)
     if _expect(p, "{") == false { return -1 }
     let k = node(p.ast, "block", "", -1, -1, -1, t.line, t.col)
     let st: list[int] = []
+    push(p.nostruct, 0)
     while _failed(p) == false {
         _skip_nl(p)
         let u = _peek(p)
         if _is_op(u, "}") {
             _next(p)
             p.ast.kids[k] = st
+            pop(p.nostruct)
             return k
         }
         if u.kind == "eof" { return _fail(p, "expected '}', got end of file", u) }
@@ -436,14 +681,21 @@ fn _end_stmt(p: Parser) {
     _fail(p, format("expected end of statement, got {}", _tdesc(t)), t)
 }
 
+fn _cond(p: Parser) -> int {
+    push(p.nostruct, 1)
+    let e = _expr(p)
+    pop(p.nostruct)
+    return e
+}
+
 fn _if(p: Parser, t: Tok) -> int {
-    let cond = _expr(p)
+    let cond = _cond(p)
     if _failed(p) { return -1 }
     let th = _block(p)
     if _failed(p) { return -1 }
     let el = -1
     if _is_kw(_peek(p), "else") {
-        let e = _next(p)
+        _next(p)
         if _is_kw(_peek(p), "if") {
             let t2 = _next(p)
             let inner = _if(p, t2)
@@ -457,58 +709,118 @@ fn _if(p: Parser, t: Tok) -> int {
     return node(p.ast, "if", "", cond, th, el, t.line, t.col)
 }
 
+fn _fn(p: Parser, t: Tok) -> int {
+    let A = p.ast
+    let nm = _next(p)
+    if nm.kind != "name" { return _fail(p, "expected a function name", nm) }
+    if _is_op(_peek(p), "[") {
+        _next(p)
+        while _is_op(_peek(p), "]") == false & _failed(p) == false { _next(p) }     # generic names: inferred anyway
+        _next(p)
+    }
+    if _expect(p, "(") == false { return -1 }
+    let names: list[str] = []
+    let tys: list[int] = []
+    while _is_op(_peek(p), ")") == false {
+        let pn = _next(p)
+        if pn.kind != "name" { return _fail(p, format("expected a parameter name, got {}", _tdesc(pn)), pn) }
+        push(names, pn.text)
+        let ty = -1
+        if _is_op(_peek(p), ":") {
+            _next(p)
+            ty = _ty(p)
+            if _failed(p) { return -1 }
+        }
+        push(tys, ty)
+        if _is_op(_peek(p), ",") { _next(p) } else { break }
+    }
+    if _expect(p, ")") == false { return -1 }
+    let rt = -1
+    if _is_op(_peek(p), "->") {
+        _next(p)
+        rt = _ty(p)
+        if _failed(p) { return -1 }
+    }
+    let body = _block(p)
+    if _failed(p) { return -1 }
+    let k = node(A, "fn", nm.text, body, rt, -1, nm.line, nm.col)
+    A.pn[k] = names
+    A.kids[k] = tys
+    return k
+}
+
+# type Name[params] = { f: t, ... }  |  type Name[params] = A(t, ...) | B
+fn _typedecl(p: Parser, t: Tok) -> int {
+    let A = p.ast
+    let nm = _next(p)
+    if nm.kind != "name" { return _fail(p, "expected a type name", nm) }
+    let params: list[str] = []
+    if _is_op(_peek(p), "[") {
+        _next(p)
+        while _is_op(_peek(p), "]") == false & _failed(p) == false {
+            let x = _next(p)
+            if x.kind != "name" { return _fail(p, "expected a type parameter", x) }
+            push(params, x.text)
+            if _is_op(_peek(p), ",") { _next(p) }
+        }
+        _next(p)
+    }
+    if _expect(p, "=") == false { return -1 }
+    let k = node(A, "type", nm.text, -1, -1, -1, nm.line, nm.col)
+    A.pn[k] = params
+    let items: list[int] = []
+    if _is_op(_peek(p), "{") {
+        _next(p)
+        A.b[k] = 1
+        while _failed(p) == false {
+            _skip_nl(p)
+            let f = _next(p)
+            if _is_op(f, "}") { break }
+            if f.kind != "name" { return _fail(p, format("expected a field name, got {}", _tdesc(f)), f) }
+            if _expect(p, ":") == false { return -1 }
+            let ty = _ty(p)
+            push(items, node(A, "tfield", f.text, ty, -1, -1, f.line, f.col))
+            _skip_nl(p)
+            if _is_op(_peek(p), ",") { _next(p) }
+        }
+    } else {
+        A.b[k] = 2
+        if _is_op(_peek(p), "|") { _next(p) }
+        while _failed(p) == false {
+            let v = _next(p)
+            if v.kind != "name" { return _fail(p, format("expected a constructor, got {}", _tdesc(v)), v) }
+            let vk = node(A, "variant", v.text, -1, -1, -1, v.line, v.col)
+            if _is_op(_peek(p), "(") {
+                _next(p)
+                A.kids[vk] = _list_of(p, ")", "type")
+            }
+            push(items, vk)
+            if _is_op(_peek(p), "|") { _next(p) } else { break }
+        }
+    }
+    A.kids[k] = items
+    return k
+}
+
 fn _stmt(p: Parser, top: logic) -> int {
     let t = _peek(p)
     let A = p.ast
     if t.kind == "name" & has(OTHER_KEYWORDS, t.text) { return _unsupported(p, t, "'" + t.text + "'") }
     if t.kind == "kw" {
         if t.text == "fn" {
-            if top == false { return _unsupported(p, t, "a nested fn") }
             _next(p)
-            let nm = _next(p)
-            if nm.kind != "name" { return _fail(p, "expected a function name", nm) }
-            if _is_op(_peek(p), "[") { return _unsupported(p, _peek(p), "a generic fn") }
-            if _expect(p, "(") == false { return -1 }
-            let names: list[str] = []
-            let tys: list[str] = []
-            while _is_op(_peek(p), ")") == false {
-                let pn = _next(p)
-                if pn.kind != "name" { return _fail(p, format("expected a parameter name, got {}", _tdesc(pn)), pn) }
-                push(names, pn.text)
-                let ty = ""
-                if _is_op(_peek(p), ":") {
-                    _next(p)
-                    ty = _ty(p)
-                    if _failed(p) { return -1 }
-                }
-                push(tys, ty)
-                if _is_op(_peek(p), ",") {
-                    _next(p)
-                } else {
-                    break
-                }
-            }
-            if _expect(p, ")") == false { return -1 }
-            let rt = ""
-            if _is_op(_peek(p), "->") {
-                _next(p)
-                rt = _ty(p)
-                if _failed(p) { return -1 }
-            }
-            let body = _block(p)
-            if _failed(p) { return -1 }
-            let k = node(A, "fn", nm.text, body, -1, -1, nm.line, nm.col)
-            A.pn[k] = names
-            A.pt[k] = tys
-            A.kids[k] = [node(A, "ty", rt, -1, -1, -1, nm.line, nm.col)]
-            return k
+            return _fn(p, t)
+        }
+        if t.text == "type" {
+            if top == false { return _unsupported(p, t, "a nested type") }
+            _next(p)
+            return _typedecl(p, t)
         }
         if t.text == "let" {
             _next(p)
-            let nm = _next(p)
-            if _is_op(nm, "(") { return _unsupported(p, nm, "a destructuring let") }
-            if nm.kind != "name" { return _fail(p, "expected a variable name", nm) }
-            let ty = ""
+            let pat = _pattern(p)
+            if _failed(p) { return -1 }
+            let ty = -1
             if _is_op(_peek(p), ":") {
                 _next(p)
                 ty = _ty(p)
@@ -517,9 +829,9 @@ fn _stmt(p: Parser, top: logic) -> int {
             if _expect(p, "=") == false { return -1 }
             let e = _expr(p)
             if _failed(p) { return -1 }
-            let k = node(A, "let", nm.text, e, -1, -1, nm.line, nm.col)
-            A.pt[k] = [ty]
-            return k
+            let name = ""
+            if A.kind[pat] == "pvar" { name = A.s[pat] }
+            return node(A, "let", name, e, ty, pat, A.line[pat], A.col[pat])
         }
         if t.text == "return" {
             _next(p)
@@ -535,7 +847,7 @@ fn _stmt(p: Parser, top: logic) -> int {
         }
         if t.text == "while" {
             _next(p)
-            let cond = _expr(p)
+            let cond = _cond(p)
             if _failed(p) { return -1 }
             let body = _block(p)
             if _failed(p) { return -1 }
@@ -543,22 +855,26 @@ fn _stmt(p: Parser, top: logic) -> int {
         }
         if t.text == "for" {
             _next(p)
-            let nm = _next(p)
-            if _is_op(nm, "(") { return _unsupported(p, nm, "a destructuring for") }
-            if nm.kind != "name" { return _fail(p, "expected a loop variable", nm) }
+            let pat = _pattern(p)
+            if _failed(p) { return -1 }
             let kin = _next(p)
             if _is_kw(kin, "in") == false { return _fail(p, format("expected 'in', got {}", _tdesc(kin)), kin) }
+            push(p.nostruct, 1)
             let lo = _expr(p)
-            if _failed(p) { return -1 }
             let hi = -1
-            if _is_op(_peek(p), "..") {
+            if _failed(p) == false & _is_op(_peek(p), "..") {
                 _next(p)
                 hi = _expr(p)
-                if _failed(p) { return -1 }
             }
+            pop(p.nostruct)
+            if _failed(p) { return -1 }
             let body = _block(p)
             if _failed(p) { return -1 }
-            let k = node(A, "for", nm.text, lo, hi, body, t.line, t.col)
+            let name = ""
+            if A.kind[pat] == "pvar" { name = A.s[pat] }
+            if A.kind[pat] == "pwild" { name = "_" }
+            let k = node(A, "for", name, lo, hi, body, t.line, t.col)
+            A.kids[k] = [pat]
             return k
         }
         if t.text == "break" | t.text == "continue" {
@@ -575,6 +891,7 @@ fn _stmt(p: Parser, top: logic) -> int {
         if _failed(p) { return -1 }
         if A.kind[e] == "var" { return node(A, "assign", A.s[e], v, -1, -1, A.line[e], A.col[e]) }
         if A.kind[e] == "index" { return node(A, "setidx", "", A.a[e], A.b[e], v, A.line[e], A.col[e]) }
+        if A.kind[e] == "field" { return _fail(p, "records are immutable: write T { f: v, ..r }", u) }
         return _fail(p, "this assignment target is not in the wire VM subset", u)
     }
     if u.kind == "op" & has(["+=", "-="], u.text) { return _unsupported(p, u, "'" + u.text + "'") }
@@ -587,7 +904,7 @@ fn parse_src(src: str) -> Parsed {
     if toks[0].kind == "error" {
         return Parsed { ast: A, top: [], err: toks[0].text, eline: toks[0].line, ecol: toks[0].col }
     }
-    let p = Parser { toks: toks, pos: [0], ast: A, err: [], eline: [], ecol: [] }
+    let p = Parser { toks: toks, pos: [0], ast: A, err: [], eline: [], ecol: [], nostruct: [0] }
     let top: list[int] = []
     while _failed(p) == false {
         _skip_nl(p)

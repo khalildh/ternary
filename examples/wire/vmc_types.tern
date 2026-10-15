@@ -1,0 +1,1227 @@
+# vmc_types: Hindley-Milner type inference for the wire VM's tern subset (docs/wire_vm.md). Written in tern.
+#
+# Types are terms in an arena (variables with union-find links, constructors with arguments):
+#   int logic trit str unit, list[a], map[k, v], set[a], tuple (a, b, ...), fn (params..., ret),
+#   records and sum types by name with their type arguments (Option[a], Result[a, e], user types).
+# Top-level functions are generalized (let-polymorphism, by strongly connected components of the call
+# graph, callees first); nested functions (closures) are monomorphic. Operators are overloaded on
+# concrete types (+ on int / str, < on int / str / trit, & on logic / trit / int, ...): inference only
+# unifies their operands; the lowering checks them per instance. Indexing, len, for-in, slices, field
+# access, unwrap / expect need the container's type: they are deferred constraints, solved when the
+# container's type is known (at the end of every component, and finally with list as the default).
+#
+#   let I = infer(ast, top)            # I.err != "" on a type error (I.eline, I.ecol)
+
+import vmc_parse as Q
+from vmc_parse import Ast
+
+type Ty = { tag: list[int], name: list[str], args: list[list[int]], link: list[int] }
+
+fn ty_new() -> Ty { return Ty { tag: [], name: [], args: [], link: [] } }
+
+fn tvar(T: Ty) -> int {
+    push(T.tag, 0)
+    push(T.name, "")
+    push(T.args, [])
+    push(T.link, -1)
+    return len(T.tag) - 1
+}
+
+fn tcon(T: Ty, name: str, args: list[int]) -> int {
+    push(T.tag, 1)
+    push(T.name, name)
+    push(T.args, args)
+    push(T.link, -1)
+    return len(T.tag) - 1
+}
+
+fn find(T: Ty, t: int) -> int {
+    let x = t
+    while T.tag[x] == 0 & T.link[x] >= 0 { x = T.link[x] }
+    return x
+}
+
+fn occurs(T: Ty, v: int, t: int) -> logic {
+    let x = find(T, t)
+    if x == v { return true }
+    if T.tag[x] == 0 { return false }
+    for a in T.args[x] {
+        if occurs(T, v, a) { return true }
+    }
+    return false
+}
+
+fn unify(T: Ty, a: int, b: int) -> logic {
+    let x = find(T, a)
+    let y = find(T, b)
+    if x == y { return true }
+    if T.tag[x] == 0 {
+        if occurs(T, x, y) { return false }
+        T.link[x] = y
+        return true
+    }
+    if T.tag[y] == 0 {
+        if occurs(T, y, x) { return false }
+        T.link[y] = x
+        return true
+    }
+    if T.name[x] != T.name[y] { return false }
+    if len(T.args[x]) != len(T.args[y]) { return false }
+    for i in 0..len(T.args[x]) {
+        if unify(T, T.args[x][i], T.args[y][i]) == false { return false }
+    }
+    return true
+}
+
+fn is_con(T: Ty, t: int, name: str) -> logic {
+    let x = find(T, t)
+    return T.tag[x] == 1 & T.name[x] == name
+}
+
+fn targ(T: Ty, t: int, i: int) -> int { return T.args[find(T, t)][i] }
+
+# The type as tern writes it ("?" for an unresolved variable).
+fn show(T: Ty, t: int) -> str {
+    let x = find(T, t)
+    if T.tag[x] == 0 { return "?" }
+    let n = T.name[x]
+    let a = T.args[x]
+    if n == "tuple" {
+        let parts: list[str] = []
+        for y in a { push(parts, show(T, y)) }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if n == "fn" {
+        let parts: list[str] = []
+        for i in 0..len(a) - 1 { push(parts, show(T, a[i])) }
+        return "fn(" + join(parts, ", ") + ") -> " + show(T, a[len(a) - 1])
+    }
+    if n == "unit" { return "()" }
+    if len(a) == 0 { return n }
+    let parts: list[str] = []
+    for y in a { push(parts, show(T, y)) }
+    return n + "[" + join(parts, ", ") + "]"
+}
+
+fn free_vars(T: Ty, t: int, out: map[int, int]) {
+    let x = find(T, t)
+    if T.tag[x] == 0 {
+        map_set(out, x, 1)
+        return
+    }
+    for a in T.args[x] { free_vars(T, a, out) }
+}
+
+# t with the variables of `m` (var -> type) replaced
+fn subst(T: Ty, t: int, m: map[int, int]) -> int {
+    let x = find(T, t)
+    if T.tag[x] == 0 { return map_get_or(m, x, x) }
+    if len(T.args[x]) == 0 { return x }
+    let a: list[int] = []
+    for y in T.args[x] { push(a, subst(T, y, m)) }
+    return tcon(T, T.name[x], a)
+}
+
+# ---- the inference state -------------------------------------------------------------------------------
+
+type Inf = {
+    A: Ast,
+    T: Ty,
+    recs: map[str, int],          # record declarations: params, field names, field type nodes
+    rparams: list[list[str]],
+    rfields: list[list[str]],
+    rftys: list[list[int]],
+    rname: list[str],
+    sums: map[str, int],          # sum types: params, constructors, their argument type nodes
+    sparams: list[list[str]],
+    sctors: list[list[str]],
+    scargs: list[list[list[int]]],
+    sname: list[str],
+    ctors: map[str, int],         # constructor -> sum * 1000 + tag
+    fname: list[str],             # functions: index 0 is main
+    fnode: list[int],
+    fparent: list[int],
+    fty: list[int],               # its (mono)type fn(params..., ret)
+    fvars: list[list[int]],       # quantified variables (generalized top-level functions)
+    fcaps: list[list[int]],       # captured bindings (closures)
+    flib: list[logic],            # from the prelude / library
+    fpb: list[list[int]],         # the parameters' bindings
+    ftop: map[str, int],
+    bname: list[str],             # bindings: variables and functions
+    bty: list[int],
+    bowner: list[int],
+    bglobal: list[logic],
+    bcap: list[logic],
+    bfn: list[int],
+    bassigned: list[logic],
+    scopes: list[map[str, int]],
+    sowner: list[int],
+    ntype: map[int, int],
+    nbind: map[int, int],
+    ninst: map[int, list[int]],
+    nfn: map[int, int],
+    pk: list[str],                # deferred constraints: kind, container, result, node, name
+    pa: list[int],
+    pb: list[int],
+    pnode: list[int],
+    cur: list[int],
+    errs: list[str],
+    eline: list[int],
+    ecol: list[int],
+    globals: list[int],           # bindings of the top-level variables
+    err: str,
+    el: int,
+    ec: int,
+}
+
+fn _err(I: Inf, msg: str, node: int) {
+    if len(I.errs) == 0 {
+        push(I.errs, msg)
+        push(I.eline, I.A.line[node])
+        push(I.ecol, I.A.col[node])
+    }
+}
+
+fn bad(I: Inf) -> logic { return len(I.errs) > 0 }
+
+fn _settype(I: Inf, node: int, t: int) -> int {
+    map_set(I.ntype, node, t)
+    return t
+}
+
+fn ntype(I: Inf, node: int) -> int { return map_get_or(I.ntype, node, -1) }
+
+fn _bind(I: Inf, name: str, t: int, global: logic, fnx: int) -> int {
+    let b = len(I.bname)
+    push(I.bname, name)
+    push(I.bty, t)
+    push(I.bowner, I.cur[len(I.cur) - 1])
+    push(I.bglobal, global)
+    push(I.bcap, false)
+    push(I.bfn, fnx)
+    push(I.bassigned, false)
+    map_set(I.scopes[len(I.scopes) - 1], name, b)
+    return b
+}
+
+fn _push_scope(I: Inf) {
+    push(I.scopes, map_new())
+    push(I.sowner, I.cur[len(I.cur) - 1])
+}
+
+fn _pop_scope(I: Inf) {
+    pop(I.scopes)
+    pop(I.sowner)
+}
+
+# Look a name up; a binding of an enclosing function becomes a capture of every function in between.
+fn _lookup(I: Inf, name: str) -> int {
+    let k = len(I.scopes) - 1
+    while k >= 0 {
+        let b = map_get_or(I.scopes[k], name, -1)
+        if b >= 0 {
+            let me = I.cur[len(I.cur) - 1]
+            if I.bowner[b] != me & I.bglobal[b] == false & I.bfn[b] < 0 {
+                I.bcap[b] = true
+                let j = len(I.cur) - 1
+                while j >= 0 {
+                    if I.cur[j] == I.bowner[b] { break }
+                    if has(I.fcaps[I.cur[j]], b) == false { push(I.fcaps[I.cur[j]], b) }
+                    j = j - 1
+                }
+            }
+            let nested = false
+            if I.bfn[b] >= 0 { nested = I.bowner[b] != me & I.fparent[I.bfn[b]] >= 0 }
+            if nested {
+                # a nested function used from inside another nested function: it is a closure value, captured too
+                I.bcap[b] = true
+                let j = len(I.cur) - 1
+                while j >= 0 {
+                    if I.cur[j] == I.bowner[b] { break }
+                    if has(I.fcaps[I.cur[j]], b) == false { push(I.fcaps[I.cur[j]], b) }
+                    j = j - 1
+                }
+            }
+            return b
+        }
+        k = k - 1
+    }
+    return -1
+}
+
+# ---- types from annotations ---------------------------------------------------------------------------
+
+let BASE = ["int", "logic", "trit", "str"]
+
+fn ann(I: Inf, n: int, params: map[str, int]) -> int {
+    let A = I.A
+    let T = I.T
+    if n < 0 { return tvar(T) }
+    let k = A.kind[n]
+    if k == "tunit" { return tcon(T, "unit", []) }
+    if k == "tany" { return tvar(T) }
+    if k == "ttuple" {
+        let a: list[int] = []
+        for x in A.kids[n] { push(a, ann(I, x, params)) }
+        return tcon(T, "tuple", a)
+    }
+    if k == "tfn" {
+        let a: list[int] = []
+        for x in A.kids[n] { push(a, ann(I, x, params)) }
+        push(a, ann(I, A.a[n], params))
+        return tcon(T, "fn", a)
+    }
+    let name = A.s[n]
+    let args: list[int] = []
+    for x in A.kids[n] { push(args, ann(I, x, params)) }
+    let pv = map_get_or(params, name, -1)
+    if pv >= 0 { return pv }
+    if has(BASE, name) & len(args) == 0 { return tcon(T, name, []) }
+    if name == "list" & len(args) == 1 { return tcon(T, "list", args) }
+    if name == "set" & len(args) == 1 { return tcon(T, "set", args) }
+    if name == "map" & len(args) == 2 { return tcon(T, "map", args) }
+    let r = map_get_or(I.recs, name, -1)
+    if r >= 0 {
+        if len(args) != len(I.rparams[r]) { _err(I, format("{} takes {} type arguments", name, len(I.rparams[r])), n) }
+        if len(args) == 0 { for x in I.rparams[r] { push(args, tvar(T)) } }
+        return tcon(T, name, args)
+    }
+    let su = map_get_or(I.sums, name, -1)
+    if su >= 0 {
+        if len(args) == 0 { for x in I.sparams[su] { push(args, tvar(T)) } }
+        if len(args) != len(I.sparams[su]) { _err(I, format("{} takes {} type arguments", name, len(I.sparams[su])), n) }
+        return tcon(T, name, args)
+    }
+    _err(I, format("the type '{}' is not in the wire VM subset", name), n)
+    return tvar(T)
+}
+
+# fresh type parameters of a declaration
+fn _fresh_params(I: Inf, names: list[str]) -> (map[str, int], list[int]) {
+    let m = map_new()
+    let vs: list[int] = []
+    for p in names {
+        let v = tvar(I.T)
+        map_set(m, p, v)
+        push(vs, v)
+    }
+    return (m, vs)
+}
+
+# ---- deferred constraints -------------------------------------------------------------------------------
+
+fn _defer(I: Inf, kind: str, a: int, b: int, node: int) {
+    push(I.pk, kind)
+    push(I.pa, a)
+    push(I.pb, b)
+    push(I.pnode, node)
+}
+
+# Solve what can be solved; final: default unresolved containers to lists, report the rest.
+fn solve(I: Inf, final: logic) {
+    let T = I.T
+    let progress = true
+    while progress & bad(I) == false {
+        progress = false
+        let k = 0
+        while k < len(I.pk) & bad(I) == false {
+            let kind = I.pk[k]
+            let a = find(T, I.pa[k])
+            let node = I.pnode[k]
+            let done = false
+            if T.tag[a] == 0 & final & kind != "field" & kind != "tidx" {
+                unify(T, a, tcon(T, "list", [tvar(T)]))
+                a = find(T, a)
+            }
+            if T.tag[a] == 1 {
+                done = true
+                let n = T.name[a]
+                if kind == "index" | kind == "for" {
+                    if n == "list" { _unify(I, I.pb[k], T.args[a][0], node) } else {
+                        if n == "str" { _unify(I, I.pb[k], tcon(T, "int", []), node) } else {
+                            _err(I, format("{} on {}", _what(kind), show(T, a)), node)
+                        }
+                    }
+                }
+                if kind == "slice" {
+                    if n == "list" | n == "str" { _unify(I, I.pb[k], a, node) } else { _err(I, format("slicing {}", show(T, a)), node) }
+                }
+                if kind == "len" {
+                    if has(["list", "str", "map", "set"], n) == false { _err(I, format("len() of {}", show(T, a)), node) }
+                }
+                if kind == "unwrap" {
+                    if n == "Option" | n == "Result" { _unify(I, I.pb[k], T.args[a][0], node) } else {
+                        _err(I, format("unwrap() of {}", show(T, a)), node)
+                    }
+                }
+                if kind == "field" {
+                    let r = map_get_or(I.recs, n, -1)
+                    let f = I.A.s[node]
+                    if r < 0 {
+                        _err(I, format("{} has no field '{}'", show(T, a), f), node)
+                    } else {
+                        let i = index_of(I.rfields[r], f)
+                        match i {
+                            Some(j) => {
+                                let pm = map_new()
+                                for q in 0..len(I.rparams[r]) { map_set(pm, I.rparams[r][q], T.args[a][q]) }
+                                _unify(I, I.pb[k], ann(I, I.rftys[r][j], pm), node)
+                            }
+                            None => { _err(I, format("{} has no field '{}'", show(T, a), f), node) }
+                        }
+                    }
+                }
+                if kind == "tidx" {
+                    let i = I.A.b[node]
+                    if n != "tuple" | i >= len(T.args[a]) { _err(I, format("{} has no field {}", show(T, a), i), node) } else {
+                        _unify(I, I.pb[k], T.args[a][i], node)
+                    }
+                }
+            } else {
+                if final & (kind == "field" | kind == "tidx") {
+                    # a field name that only one record has
+                    if kind == "field" {
+                        let f = I.A.s[node]
+                        let cands: list[int] = []
+                        for r in 0..len(I.rname) {
+                            if has(I.rfields[r], f) { push(cands, r) }
+                        }
+                        if len(cands) == 1 {
+                            let r = cands[0]
+                            let (pm, vs) = _fresh_params(I, I.rparams[r])
+                            _unify(I, a, tcon(T, I.rname[r], vs), node)
+                            progress = true
+                        } else {
+                            _err(I, format("cannot infer the record type of '.{}': annotate it", f), node)
+                        }
+                    } else {
+                        _err(I, "cannot infer the tuple type: annotate it", node)
+                    }
+                }
+            }
+            if done {
+                _drop(I, k)
+                progress = true
+            } else {
+                k = k + 1
+            }
+        }
+    }
+}
+
+fn _what(kind: str) -> str {
+    if kind == "for" { return "for .. in" }
+    return "indexing"
+}
+
+fn _drop(I: Inf, k: int) {
+    let n = len(I.pk) - 1
+    I.pk[k] = I.pk[n]
+    I.pa[k] = I.pa[n]
+    I.pb[k] = I.pb[n]
+    I.pnode[k] = I.pnode[n]
+    pop(I.pk)
+    pop(I.pa)
+    pop(I.pb)
+    pop(I.pnode)
+}
+
+fn _unify(I: Inf, a: int, b: int, node: int) {
+    if unify(I.T, a, b) == false {
+        _err(I, format("type mismatch: {} vs {}", show(I.T, a), show(I.T, b)), node)
+    }
+}
+
+# ---- expressions ---------------------------------------------------------------------------------------
+
+fn _inst(I: Inf, f: int, node: int) -> int {
+    let m = map_new()
+    let fresh: list[int] = []
+    for v in I.fvars[f] {
+        let x = tvar(I.T)
+        map_set(m, v, x)
+        push(fresh, x)
+    }
+    map_set(I.ninst, node, fresh)
+    map_set(I.nfn, node, f)
+    return subst(I.T, I.fty[f], m)
+}
+
+# a constructor's type: fn(args) -> Sum[params] (or Sum[params] when it has no arguments)
+fn _ctor_type(I: Inf, name: str, node: int) -> (int, list[int]) {
+    let T = I.T
+    let ci = map_get_or(I.ctors, name, -1)
+    let su = ci / 1000
+    let tag = ci % 1000
+    let (pm, vs) = _fresh_params(I, I.sparams[su])
+    let res = tcon(T, I.sname[su], vs)
+    let args: list[int] = []
+    for x in I.scargs[su][tag] { push(args, ann(I, x, pm)) }
+    map_set(I.ninst, node, vs)
+    return (res, args)
+}
+
+fn _t(I: Inf, name: str) -> int { return tcon(I.T, name, []) }
+
+let BUILTINS = ["print", "len", "push", "pop", "str", "format", "min", "max", "abs", "panic", "map_new", "map_set",
+                "map_get", "map_get_or", "map_has", "map_remove", "map_keys", "map_values", "map_items", "map_of",
+                "set_new", "set_add", "set_has", "set_remove", "set_items", "set_of", "unwrap", "expect"]
+
+let INTRINSICS = ["__ld", "__st", "__addr", "__cast", "__layout", "__sp", "__panic", "__oom", "__emit", "__show",
+                  "__display", "__str", "__repr", "__eq"]
+
+fn is_builtin(I: Inf, name: str) -> logic {
+    if has(INTRINSICS, name) { return I.flib[I.cur[len(I.cur) - 1]] }
+    if has(BUILTINS, name) == false { return false }
+    return map_get_or(I.ftop, name, -1) < 0 & _lookup(I, name) < 0
+}
+
+fn _builtin(I: Inf, e: int) -> int {
+    let A = I.A
+    let T = I.T
+    let name = A.s[e]
+    let args = A.kids[e]
+    let ts: list[int] = []
+    for x in args { push(ts, expr(I, x)) }
+    if bad(I) { return tvar(T) }
+    let n = len(args)
+    let want = map_new()
+    for kv in [("len", 1), ("push", 2), ("pop", 1), ("str", 1), ("min", 2), ("max", 2), ("abs", 1), ("panic", 1),
+               ("map_new", 0), ("map_set", 3), ("map_get", 2), ("map_get_or", 3), ("map_has", 2), ("map_remove", 2),
+               ("map_keys", 1), ("map_values", 1), ("map_items", 1), ("map_of", 1), ("set_new", 0), ("set_add", 2),
+               ("set_has", 2), ("set_remove", 2), ("set_items", 1), ("set_of", 1), ("unwrap", 1), ("expect", 2)] {
+        map_set(want, kv.0, kv.1)
+    }
+    let w = map_get_or(want, name, -1)
+    if w >= 0 & w != n {
+        _err(I, format("{}() takes {} arguments, got {}", name, w, n), e)
+        return tvar(T)
+    }
+    if name == "print" { return _t(I, "unit") }
+    if starts_with(name, "__") { return _intrinsic(I, name, ts, e) }
+    if name == "format" {
+        if n == 0 { _err(I, "format() needs a template", e) } else {
+            _unify(I, ts[0], _t(I, "str"), args[0])
+            if A.kind[args[0]] != "str" { _err(I, "format() with a template that is not a string literal is not in the wire VM subset", args[0]) }
+        }
+        return _t(I, "str")
+    }
+    if name == "len" {
+        _defer(I, "len", ts[0], -1, e)
+        return _t(I, "int")
+    }
+    if name == "push" {
+        _unify(I, ts[0], tcon(T, "list", [ts[1]]), e)
+        return _t(I, "unit")
+    }
+    if name == "pop" {
+        let a = tvar(T)
+        _unify(I, ts[0], tcon(T, "list", [a]), e)
+        return a
+    }
+    if name == "str" { return _t(I, "str") }
+    if name == "min" | name == "max" {
+        _unify(I, ts[0], ts[1], e)
+        return ts[0]
+    }
+    if name == "abs" {
+        _unify(I, ts[0], _t(I, "int"), e)
+        return ts[0]
+    }
+    if name == "panic" {
+        _unify(I, ts[0], _t(I, "str"), e)
+        return tvar(T)
+    }
+    if name == "unwrap" | name == "expect" {
+        if name == "expect" { _unify(I, ts[1], _t(I, "str"), e) }
+        let r = tvar(T)
+        _defer(I, "unwrap", ts[0], r, e)
+        return r
+    }
+    let k = tvar(T)
+    let v = tvar(T)
+    if starts_with(name, "map_") {
+        if name == "map_new" { return tcon(T, "map", [k, v]) }
+        if name == "map_of" {
+            _unify(I, ts[0], tcon(T, "list", [tcon(T, "tuple", [k, v])]), e)
+            return tcon(T, "map", [k, v])
+        }
+        _unify(I, ts[0], tcon(T, "map", [k, v]), e)
+        if n >= 2 { _unify(I, ts[1], k, e) }
+        if name == "map_set" {
+            _unify(I, ts[2], v, e)
+            return _t(I, "unit")
+        }
+        if name == "map_get" { return tcon(T, "Option", [v]) }
+        if name == "map_get_or" {
+            _unify(I, ts[2], v, e)
+            return v
+        }
+        if name == "map_has" | name == "map_remove" { return _t(I, "logic") }
+        if name == "map_keys" { return tcon(T, "list", [k]) }
+        if name == "map_values" { return tcon(T, "list", [v]) }
+        return tcon(T, "list", [tcon(T, "tuple", [k, v])])
+    }
+    if name == "set_new" { return tcon(T, "set", [k]) }
+    if name == "set_of" {
+        _unify(I, ts[0], tcon(T, "list", [k]), e)
+        return tcon(T, "set", [k])
+    }
+    _unify(I, ts[0], tcon(T, "set", [k]), e)
+    if n >= 2 { _unify(I, ts[1], k, e) }
+    if name == "set_add" { return _t(I, "unit") }
+    if name == "set_has" | name == "set_remove" { return _t(I, "logic") }
+    return tcon(T, "list", [k])
+}
+
+fn _intrinsic(I: Inf, name: str, ts: list[int], e: int) -> int {
+    let T = I.T
+    let it = _t(I, "int")
+    if name == "__ld" | name == "__layout" {
+        _unify(I, ts[0], it, e)
+        if name == "__layout" { return it }
+        return tvar(T)
+    }
+    if name == "__st" {
+        _unify(I, ts[0], it, e)
+        return _t(I, "unit")
+    }
+    if name == "__addr" | name == "__sp" { return it }
+    if name == "__cast" | name == "__panic" | name == "__oom" { return tvar(T) }
+    if name == "__emit" | name == "__show" | name == "__display" { return _t(I, "unit") }
+    if name == "__str" | name == "__repr" { return _t(I, "str") }
+    if name == "__eq" {
+        _unify(I, ts[0], ts[1], e)
+        return _t(I, "logic")
+    }
+    return tvar(T)
+}
+
+fn expr(I: Inf, e: int) -> int {
+    if bad(I) { return tvar(I.T) }
+    return _settype(I, e, _expr(I, e))
+}
+
+fn _expr(I: Inf, e: int) -> int {
+    let A = I.A
+    let T = I.T
+    let k = A.kind[e]
+    if k == "int" { return _t(I, "int") }
+    if k == "str" { return _t(I, "str") }
+    if k == "trit" { return _t(I, "trit") }
+    if k == "logic" { return _t(I, "logic") }
+    if k == "unit" { return _t(I, "unit") }
+    if k == "var" {
+        let name = A.s[e]
+        let b = _lookup(I, name)
+        if b >= 0 {
+            map_set(I.nbind, e, b)
+            let f = I.bfn[b]
+            if f > 0 {
+                if I.fparent[f] < 0 { return _inst(I, f, e) }
+            }
+            return I.bty[b]
+        }
+        if map_get_or(I.ctors, name, -1) >= 0 {
+            let (res, args) = _ctor_type(I, name, e)
+            if len(args) == 0 { return res }
+            push(args, res)
+            return tcon(T, "fn", args)
+        }
+        if has(BUILTINS, name) { _err(I, format("the builtin {}() as a value is not in the wire VM subset", name), e) } else {
+            _err(I, format("undefined name '{}'", name), e)
+        }
+        return tvar(T)
+    }
+    if k == "un" {
+        let t = expr(I, A.a[e])
+        return t
+    }
+    if k == "bin" {
+        let op = A.s[e]
+        let a = expr(I, A.a[e])
+        let b = expr(I, A.b[e])
+        if bad(I) { return tvar(T) }
+        _unify(I, a, b, e)
+        if has(["<", "<=", ">", ">=", "==", "!="], op) { return _t(I, "logic") }
+        if op == "<=>" { return _t(I, "trit") }
+        return a
+    }
+    if k == "call" {
+        let name = A.s[e]
+        if name != "" {
+            if is_builtin(I, name) { return _builtin(I, e) }
+            if _lookup(I, name) < 0 & map_get_or(I.ctors, name, -1) >= 0 {
+                let (res, cargs) = _ctor_type(I, name, A.a[e])
+                if len(cargs) != len(A.kids[e]) {
+                    _err(I, format("{} takes {} arguments, got {}", name, len(cargs), len(A.kids[e])), e)
+                    return tvar(T)
+                }
+                for i in 0..len(cargs) { _unify(I, expr(I, A.kids[e][i]), cargs[i], A.kids[e][i]) }
+                return res
+            }
+        }
+        let ft = expr(I, A.a[e])
+        let ts: list[int] = []
+        for x in A.kids[e] { push(ts, expr(I, x)) }
+        if bad(I) { return tvar(T) }
+        let r = tvar(T)
+        let want = ts
+        push(want, r)
+        let fx = find(T, ft)
+        if T.tag[fx] == 1 & T.name[fx] == "fn" & len(T.args[fx]) != len(want) {
+            _err(I, format("{}() takes {} arguments, got {}", name, len(T.args[fx]) - 1, len(ts)), e)
+            return r
+        }
+        _unify(I, ft, tcon(T, "fn", want), e)
+        return r
+    }
+    if k == "index" {
+        let c = expr(I, A.a[e])
+        _unify(I, expr(I, A.b[e]), _t(I, "int"), A.b[e])
+        let r = tvar(T)
+        _defer(I, "index", c, r, e)
+        return r
+    }
+    if k == "slice" {
+        let c = expr(I, A.a[e])
+        _unify(I, expr(I, A.b[e]), _t(I, "int"), A.b[e])
+        _unify(I, expr(I, A.c[e]), _t(I, "int"), A.c[e])
+        let r = tvar(T)
+        _defer(I, "slice", c, r, e)
+        return r
+    }
+    if k == "field" {
+        let c = expr(I, A.a[e])
+        let r = tvar(T)
+        _defer(I, "field", c, r, e)
+        return r
+    }
+    if k == "tidx" {
+        let c = expr(I, A.a[e])
+        let r = tvar(T)
+        _defer(I, "tidx", c, r, e)
+        return r
+    }
+    if k == "tuple" {
+        let ts: list[int] = []
+        for x in A.kids[e] { push(ts, expr(I, x)) }
+        return tcon(T, "tuple", ts)
+    }
+    if k == "list" {
+        let a = tvar(T)
+        for x in A.kids[e] { _unify(I, expr(I, x), a, x) }
+        return tcon(T, "list", [a])
+    }
+    if k == "record" {
+        let r = map_get_or(I.recs, A.s[e], -1)
+        if r < 0 {
+            _err(I, format("unknown record type {}", A.s[e]), e)
+            return tvar(T)
+        }
+        let (pm, vs) = _fresh_params(I, I.rparams[r])
+        map_set(I.ninst, e, vs)
+        let rt = tcon(T, A.s[e], vs)
+        for i in 0..len(A.pn[e]) {
+            let f = A.pn[e][i]
+            match index_of(I.rfields[r], f) {
+                Some(j) => { _unify(I, expr(I, A.kids[e][i]), ann(I, I.rftys[r][j], pm), A.kids[e][i]) }
+                None => { _err(I, format("{} has no field '{}'", A.s[e], f), A.kids[e][i]) }
+            }
+        }
+        if A.c[e] >= 0 { _unify(I, expr(I, A.c[e]), rt, A.c[e]) } else {
+            for f in I.rfields[r] {
+                if has(A.pn[e], f) == false { _err(I, format("{} literal is missing {}", A.s[e], f), e) }
+            }
+        }
+        return rt
+    }
+    if k == "match" {
+        let st = expr(I, A.a[e])
+        let r = tvar(T)
+        for arm in A.kids[e] {
+            _push_scope(I)
+            pattern(I, A.a[arm], st)
+            if A.b[arm] >= 0 { _unify(I, expr(I, A.b[arm]), _t(I, "logic"), A.b[arm]) }
+            let body = A.c[arm]
+            let bk = A.kind[body]
+            if bk == "block" {
+                _unify(I, block_value(I, body), r, body)
+            } else {
+                if bk == "break" | bk == "continue" | bk == "return" { stmt(I, body) } else { _unify(I, expr(I, body), r, body) }
+            }
+            _pop_scope(I)
+        }
+        return r
+    }
+    _err(I, format("this expression ({}) is not in the wire VM subset", k), e)
+    return tvar(T)
+}
+
+# A block used as a value (a match arm): its last statement's value if that is an expression, else ().
+fn block_value(I: Inf, b: int) -> int {
+    let A = I.A
+    let ks = A.kids[b]
+    _push_scope(I)
+    let t = _t(I, "unit")
+    for i in 0..len(ks) {
+        let s = ks[i]
+        if i == len(ks) - 1 & A.kind[s] == "expr" {
+            t = expr(I, A.a[s])
+        } else {
+            stmt(I, s)
+        }
+    }
+    _pop_scope(I)
+    _settype(I, b, t)
+    return t
+}
+
+# ---- patterns ------------------------------------------------------------------------------------------
+
+fn pattern(I: Inf, p: int, t: int) {
+    if bad(I) { return }
+    let A = I.A
+    let T = I.T
+    _settype(I, p, t)
+    let k = A.kind[p]
+    if k == "pwild" { return }
+    if k == "pvar" {
+        map_set(I.nbind, p, _bind(I, A.s[p], t, false, -1))
+        return
+    }
+    if k == "pint" { _unify(I, t, _t(I, "int"), p) }
+    if k == "plogic" { _unify(I, t, _t(I, "logic"), p) }
+    if k == "ptrit" { _unify(I, t, _t(I, "trit"), p) }
+    if k == "punit" { _unify(I, t, _t(I, "unit"), p) }
+    if k == "ptuple" {
+        let ts: list[int] = []
+        for x in A.kids[p] { push(ts, tvar(T)) }
+        _unify(I, t, tcon(T, "tuple", ts), p)
+        for i in 0..len(ts) { pattern(I, A.kids[p][i], ts[i]) }
+    }
+    if k == "pctor" {
+        let name = A.s[p]
+        if map_get_or(I.ctors, name, -1) < 0 {
+            _err(I, format("unknown constructor {}", name), p)
+            return
+        }
+        let (res, args) = _ctor_type(I, name, p)
+        _unify(I, t, res, p)
+        if len(args) != len(A.kids[p]) {
+            _err(I, format("{} takes {} arguments, got {}", name, len(args), len(A.kids[p])), p)
+            return
+        }
+        for i in 0..len(args) { pattern(I, A.kids[p][i], args[i]) }
+    }
+    if k == "precord" {
+        let r = map_get_or(I.recs, A.s[p], -1)
+        if r < 0 {
+            _err(I, format("unknown record type {}", A.s[p]), p)
+            return
+        }
+        let (pm, vs) = _fresh_params(I, I.rparams[r])
+        _unify(I, t, tcon(T, A.s[p], vs), p)
+        for i in 0..len(A.pn[p]) {
+            match index_of(I.rfields[r], A.pn[p][i]) {
+                Some(j) => { pattern(I, A.kids[p][i], ann(I, I.rftys[r][j], pm)) }
+                None => { _err(I, format("{} has no field '{}'", A.s[p], A.pn[p][i]), p) }
+            }
+        }
+        if A.b[p] == 0 & len(A.pn[p]) != len(I.rfields[r]) { _err(I, format("the pattern lists {} of {}'s fields: add ..", len(A.pn[p]), A.s[p]), p) }
+    }
+}
+
+# ---- statements ----------------------------------------------------------------------------------------
+
+fn _fn_ret(I: Inf) -> int {
+    let f = I.cur[len(I.cur) - 1]
+    let ft = find(I.T, I.fty[f])
+    let a = I.T.args[ft]
+    return a[len(a) - 1]
+}
+
+fn stmts(I: Inf, b: int) {
+    _push_scope(I)
+    for s in I.A.kids[b] {
+        stmt(I, s)
+        if bad(I) { break }
+    }
+    _pop_scope(I)
+}
+
+fn stmt(I: Inf, s: int) {
+    if bad(I) { return }
+    let A = I.A
+    let T = I.T
+    let k = A.kind[s]
+    if k == "let" {
+        let t = expr(I, A.a[s])
+        if A.b[s] >= 0 { _unify(I, t, ann(I, A.b[s], map_new()), s) }
+        let p = A.c[s]
+        if A.kind[p] == "pvar" & len(I.cur) == 1 & len(I.scopes) == 2 {
+            # a top-level variable: the binding made in advance (functions may use it)
+            let b = map_get_or(I.scopes[1], A.s[p], -1)
+            if b >= 0 {
+                if I.bglobal[b] {
+                    _unify(I, I.bty[b], t, s)
+                    map_set(I.nbind, p, b)
+                    _settype(I, p, t)
+                    return
+                }
+            }
+        }
+        pattern(I, p, t)
+        return
+    }
+    if k == "assign" {
+        let b = _lookup(I, A.s[s])
+        if b < 0 {
+            _err(I, format("undefined name '{}'", A.s[s]), s)
+            return
+        }
+        I.bassigned[b] = true
+        map_set(I.nbind, s, b)
+        _unify(I, expr(I, A.a[s]), I.bty[b], s)
+        return
+    }
+    if k == "setidx" {
+        let c = expr(I, A.a[s])
+        _unify(I, expr(I, A.b[s]), _t(I, "int"), A.b[s])
+        let v = expr(I, A.c[s])
+        let r = tvar(T)
+        _defer(I, "index", c, r, s)
+        _unify(I, r, v, s)
+        return
+    }
+    if k == "expr" {
+        expr(I, A.a[s])
+        return
+    }
+    if k == "if" {
+        _unify(I, expr(I, A.a[s]), _t(I, "logic"), A.a[s])
+        stmts(I, A.b[s])
+        if A.c[s] >= 0 { stmts(I, A.c[s]) }
+        return
+    }
+    if k == "while" {
+        _unify(I, expr(I, A.a[s]), _t(I, "logic"), A.a[s])
+        stmts(I, A.b[s])
+        return
+    }
+    if k == "for" {
+        let et = tvar(T)
+        if A.b[s] >= 0 {
+            _unify(I, expr(I, A.a[s]), _t(I, "int"), A.a[s])
+            _unify(I, expr(I, A.b[s]), _t(I, "int"), A.b[s])
+            _unify(I, et, _t(I, "int"), s)
+        } else {
+            _defer(I, "for", expr(I, A.a[s]), et, s)
+        }
+        _push_scope(I)
+        pattern(I, A.kids[s][0], et)
+        stmts(I, A.c[s])
+        _pop_scope(I)
+        return
+    }
+    if k == "return" {
+        if len(I.cur) == 1 {
+            _err(I, "return outside a function", s)
+            return
+        }
+        let t = _t(I, "unit")
+        if A.a[s] >= 0 { t = expr(I, A.a[s]) }
+        _unify(I, t, _fn_ret(I), s)
+        return
+    }
+    if k == "break" | k == "continue" { return }
+    if k == "fn" {
+        if len(I.cur) == 1 & len(I.scopes) == 2 { return }        # a top-level function: inferred on its own
+        let f = _new_fn(I, A.s[s], s, I.cur[len(I.cur) - 1], false)
+        let b = _bind(I, A.s[s], I.fty[f], false, f)
+        map_set(I.nbind, s, b)
+        _fn_body(I, f)
+        return
+    }
+    if k == "type" {
+        _err(I, "a nested type is not in the wire VM subset", s)
+        return
+    }
+    _err(I, format("this statement ({}) is not in the wire VM subset", k), s)
+}
+
+fn _new_fn(I: Inf, name: str, n: int, parent: int, lib: logic) -> int {
+    let A = I.A
+    let ts: list[int] = []
+    for x in A.kids[n] { push(ts, ann(I, x, map_new())) }
+    push(ts, ann(I, A.b[n], map_new()))
+    if A.b[n] < 0 & _has_value_return(A, A.a[n]) == false { unify(I.T, ts[len(ts) - 1], _t(I, "unit")) }
+    push(I.fname, name)
+    push(I.fnode, n)
+    push(I.fparent, parent)
+    push(I.fty, tcon(I.T, "fn", ts))
+    push(I.fvars, [])
+    push(I.fcaps, [])
+    push(I.flib, lib)
+    push(I.fpb, [])
+    return len(I.fname) - 1
+}
+
+fn _has_value_return(A: Ast, k: int) -> logic {
+    if k < 0 { return false }
+    let kd = A.kind[k]
+    if kd == "return" { return A.a[k] >= 0 }
+    if kd == "fn" | kd == "int" | kd == "str" | kd == "trit" | kd == "logic" | kd == "tidx" { return false }
+    if starts_with(kd, "t") & kd != "tuple" { return false }
+    if starts_with(kd, "p") { return false }
+    for x in [A.a[k], A.b[k], A.c[k]] {
+        if _has_value_return(A, x) { return true }
+    }
+    for x in A.kids[k] {
+        if _has_value_return(A, x) { return true }
+    }
+    return false
+}
+
+fn _fn_body(I: Inf, f: int) {
+    let A = I.A
+    let T = I.T
+    let n = I.fnode[f]
+    push(I.cur, f)
+    _push_scope(I)
+    let ft = find(T, I.fty[f])
+    let pbs: list[int] = []
+    for i in 0..len(A.pn[n]) { push(pbs, _bind(I, A.pn[n][i], T.args[ft][i], false, -1)) }
+    I.fpb[f] = pbs
+    stmts(I, A.a[n])
+    _pop_scope(I)
+    pop(I.cur)
+}
+
+# ---- the program ---------------------------------------------------------------------------------------
+
+# names referenced as variables or calls under k
+fn _refs(A: Ast, k: int, out: map[str, int]) {
+    if k < 0 { return }
+    let kd = A.kind[k]
+    if kd == "int" | kd == "trit" | kd == "logic" | kd == "tidx" { return }
+    if kd == "var" | kd == "assign" { map_set(out, A.s[k], 1) }
+    for x in [A.a[k], A.b[k], A.c[k]] { _refs(A, x, out) }
+    for x in A.kids[k] { _refs(A, x, out) }
+}
+
+fn _decl_types(I: Inf, stmts: list[int]) {
+    let A = I.A
+    for s in stmts {
+        if A.kind[s] == "type" {
+            let name = A.s[s]
+            if map_get_or(I.recs, name, -1) >= 0 | map_get_or(I.sums, name, -1) >= 0 {
+                _err(I, format("the type {} is defined twice", name), s)
+                return
+            }
+            if A.b[s] == 1 {
+                map_set(I.recs, name, len(I.rname))
+                push(I.rname, name)
+                push(I.rparams, A.pn[s])
+                let fs: list[str] = []
+                let ts: list[int] = []
+                for f in A.kids[s] {
+                    push(fs, A.s[f])
+                    push(ts, A.a[f])
+                }
+                push(I.rfields, fs)
+                push(I.rftys, ts)
+            } else {
+                let su = len(I.sname)
+                map_set(I.sums, name, su)
+                push(I.sname, name)
+                push(I.sparams, A.pn[s])
+                let cs: list[str] = []
+                let cas: list[list[int]] = []
+                for v in A.kids[s] {
+                    if map_get_or(I.ctors, A.s[v], -1) >= 0 {
+                        _err(I, format("the constructor {} is defined twice", A.s[v]), v)
+                        return
+                    }
+                    map_set(I.ctors, A.s[v], su * 1000 + len(cs))
+                    push(cs, A.s[v])
+                    push(cas, A.kids[v])
+                }
+                push(I.sctors, cs)
+                push(I.scargs, cas)
+            }
+        }
+    }
+}
+
+# Tarjan's strongly connected components over the functions in `fs` (edges: f -> g if f refers to g),
+# callees first.
+fn _sccs(fs: list[int], edges: map[int, list[int]]) -> list[list[int]] {
+    let index = map_new()
+    let low = map_new()
+    let on = map_new()
+    let stack: list[int] = []
+    let out: list[list[int]] = []
+    let counter = [0]
+    for f in fs {
+        if map_get_or(index, f, -1) < 0 { _strong(f, edges, index, low, on, stack, out, counter) }
+    }
+    return out
+}
+
+fn _strong(v: int, edges: map[int, list[int]], index: map[int, int], low: map[int, int], on: map[int, int],
+           stack: list[int], out: list[list[int]], counter: list[int]) {
+    map_set(index, v, counter[0])
+    map_set(low, v, counter[0])
+    counter[0] = counter[0] + 1
+    push(stack, v)
+    map_set(on, v, 1)
+    for w in map_get_or(edges, v, []) {
+        if map_get_or(index, w, -1) < 0 {
+            _strong(w, edges, index, low, on, stack, out, counter)
+            map_set(low, v, min(map_get_or(low, v, 0), map_get_or(low, w, 0)))
+        } else {
+            if map_get_or(on, w, 0) == 1 { map_set(low, v, min(map_get_or(low, v, 0), map_get_or(index, w, 0))) }
+        }
+    }
+    if map_get_or(low, v, 0) == map_get_or(index, v, 0) {
+        let comp: list[int] = []
+        while true {
+            let w = pop(stack)
+            map_set(on, w, 0)
+            push(comp, w)
+            if w == v { break }
+        }
+        push(out, comp)
+    }
+}
+
+# Infer a program: the user's top-level statements, with the library's (prelude) types and functions.
+# lib_top: the library's top-level statements (type and fn declarations).
+fn infer(A: Ast, top: list[int], lib_top: list[int]) -> Inf {
+    let T = ty_new()
+    let I = Inf {
+        A: A, T: T, recs: map_new(), rparams: [], rfields: [], rftys: [], rname: [], sums: map_new(), sparams: [],
+        sctors: [], scargs: [], sname: [], ctors: map_new(), fname: [], fnode: [], fparent: [], fty: [], fvars: [],
+        fcaps: [], flib: [], fpb: [], ftop: map_new(), bname: [], bty: [], bowner: [], bglobal: [], bcap: [], bfn: [],
+        bassigned: [], scopes: [], sowner: [], ntype: map_new(), nbind: map_new(), ninst: map_new(), nfn: map_new(),
+        pk: [], pa: [], pb: [], pnode: [], cur: [0], errs: [], eline: [], ecol: [], globals: [], err: "", el: 0,
+        ec: 0,
+    }
+    _decl_types(I, lib_top)
+    _decl_types(I, top)
+    # main is function 0
+    push(I.fname, "main")
+    push(I.fnode, -1)
+    push(I.fparent, -1)
+    push(I.fty, tcon(T, "fn", [tcon(T, "unit", [])]))
+    push(I.fvars, [])
+    push(I.fcaps, [])
+    push(I.flib, false)
+    push(I.fpb, [])
+    # the global scope: top-level functions (the user's win over the library's) and variables
+    push(I.scopes, map_new())
+    push(I.sowner, 0)
+    let tops: list[int] = []
+    for pass in [false, true] {
+        let src = top
+        if pass { src = lib_top }
+        for s in src {
+            if A.kind[s] == "fn" {
+                let name = A.s[s]
+                if map_get_or(I.ftop, name, -1) >= 0 {
+                    if pass == false {
+                        _err(I, format("the function {} is defined twice", name), s)
+                        return _done(I)
+                    }
+                } else {
+                    let f = _new_fn(I, name, s, -1, pass)
+                    map_set(I.ftop, name, f)
+                    push(tops, f)
+                    _bind(I, name, I.fty[f], true, f)
+                }
+            }
+        }
+    }
+    push(I.scopes, map_new())
+    push(I.sowner, 0)
+    for s in top {
+        if A.kind[s] == "let" {
+            if A.kind[A.c[s]] == "pvar" {
+                let name = A.s[A.c[s]]
+                if map_get_or(I.scopes[1], name, -1) < 0 { push(I.globals, _bind(I, name, tvar(T), true, -1)) }
+            }
+        }
+    }
+    if bad(I) { return _done(I) }
+    # the functions main reaches, by components, callees first
+    let edges = map_new()
+    let reach = map_new()
+    let work: list[int] = []
+    let mainrefs = map_new()
+    for s in top { _refs(A, s, mainrefs) }
+    for s in top {
+        if A.kind[s] == "fn" { map_set(mainrefs, A.s[s], 1) }      # every user function is inferred
+    }
+    for s in lib_top {
+        if A.kind[s] == "fn" {
+            if starts_with(A.s[s], "__") { map_set(mainrefs, A.s[s], 1) }   # the runtime the lowering calls
+        }
+    }
+    for name in map_keys(mainrefs) {
+        let f = map_get_or(I.ftop, name, -1)
+        if f >= 0 { push(work, f) }
+    }
+    while len(work) > 0 {
+        let f = pop(work)
+        if map_get_or(reach, f, 0) == 0 {
+            map_set(reach, f, 1)
+            let refs = map_new()
+            _refs(A, I.fnode[f], refs)
+            let es: list[int] = []
+            for name in map_keys(refs) {
+                let g = map_get_or(I.ftop, name, -1)
+                if g >= 0 {
+                    push(es, g)
+                    push(work, g)
+                }
+            }
+            map_set(edges, f, es)
+        }
+    }
+    let fs: list[int] = []
+    for f in tops {
+        if map_get_or(reach, f, 0) == 1 { push(fs, f) }
+    }
+    for comp in _sccs(fs, edges) {
+        for f in comp { _fn_body(I, f) }
+        if bad(I) { return _done(I) }
+        solve(I, false)
+        # generalize: variables not in a global's type or a pending constraint
+        let env = map_new()
+        for b in I.globals { free_vars(T, I.bty[b], env) }
+        for x in I.pa { free_vars(T, x, env) }
+        for f in comp {
+            let fv = map_new()
+            free_vars(T, I.fty[f], fv)
+            let vs: list[int] = []
+            for v in map_keys(fv) {
+                if map_get_or(env, v, 0) == 0 { push(vs, v) }
+            }
+            I.fvars[f] = vs
+        }
+    }
+    # main
+    for s in top {
+        stmt(I, s)
+        if bad(I) { break }
+    }
+    solve(I, false)
+    solve(I, true)
+    return _done(I)
+}
+
+fn _done(I: Inf) -> Inf {
+    if len(I.errs) > 0 { return Inf { err: I.errs[0], el: I.eline[0], ec: I.ecol[0], ..I } }
+    return I
+}
