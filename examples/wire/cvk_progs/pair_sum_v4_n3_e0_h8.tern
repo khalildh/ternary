@@ -1,0 +1,54 @@
+# `pair_sum_v4_n3_e0_h8` decompiled from examples/wire/cvk_models/pair_sum_v4_n3_e0_h8.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with pos[k] == pos[q] - 1
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if pos[k] == pos[q] - 1 {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # layer 1 copy head: each query copies tok from the first key with the top score in score1[pos[q]][pos[k]]
+    let score1 = [[0, 0, 1], [0, 1, 0], [0, 0, 1]]
+    let copy1: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 1..n {
+            if score1[pos[q]][pos[k]] > score1[pos[q]][pos[j]] { j = k }
+        }
+        push(copy1, tok[j])
+    }
+    # readout: out = fmod(copy0[q] + copy1[q], 4)
+    # the trit weights behind it: 8 ReGLU units and the readout (class = the first top logit)
+    #   u0 = (1) * relu([copy0 == 0] + [copy1 == 0] - 1)
+    #   u1 = (1) * relu([copy0 == 0] + [copy1 == 2] - 1)
+    #   u2 = ([copy0 == 3]) * relu([copy0 == 3] + [copy1 == 1] + [copy1 == 2] - 1)
+    #   u3 = (1) * relu([copy0 == 0] + [copy1 == 3] - 1)
+    #   u4 = (1) * relu([copy0 == 3] + [copy1 == 3] - 1)
+    #   u5 = ([copy1 == 0] + [copy1 == 2] + 1) * relu([copy0 == 1] + [copy0 == 3] + [copy1 == 0] + [copy1 == 2] - 1)
+    #   u6 = (1) * relu([copy0 == 0] + [copy1 == 1] - 1)
+    #   u7 = (-[copy0 == 2] + [copy1 == 0] + 1) * relu([copy1 == 1])
+    #   logit[0] = + u0
+    #   logit[1] = + u2 - u3 + u5 + u6 - [copy0 == 1] - [copy0 == 3] - [copy1 == 2] + [copy1 == 3]
+    #   logit[2] = + u1 - u2 + u4 + u7 + [copy1 == 0]
+    #   logit[3] = - u2 + u3 + u5 - [copy0 == 1] + [copy1 == 1]
+    let out: list[int] = []
+    for q in 0..n { push(out, fmod(copy0[q] + copy1[q], 4)) }
+    return out
+}

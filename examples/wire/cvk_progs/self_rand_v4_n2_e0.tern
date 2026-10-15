@@ -1,0 +1,17 @@
+# `self_rand_v4_n2_e0` decompiled from examples/wire/cvk_models/self_rand_v4_n2_e0.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # readout: out = 3, except at 1 combination of its variables
+    let out: list[int] = []
+    for q in 0..n {
+        let y = 3
+        if tok[q] == 2 { y = 2 }
+        push(out, y)
+    }
+    return out
+}

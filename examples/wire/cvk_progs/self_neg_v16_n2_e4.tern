@@ -1,0 +1,20 @@
+# `self_neg_v16_n2_e4` decompiled from examples/wire/cvk_models/self_neg_v16_n2_e4.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # readout: out = 15 - tok[q], except at 4 combinations of its variables
+    let out: list[int] = []
+    for q in 0..n {
+        let y = 15 - tok[q]
+        if tok[q] == 0 { y = 12 }
+        if tok[q] == 3 { y = 5 }
+        if tok[q] == 5 { y = 9 }
+        if tok[q] == 15 { y = 2 }
+        push(out, y)
+    }
+    return out
+}

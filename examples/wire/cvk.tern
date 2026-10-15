@@ -1,0 +1,476 @@
+# cvk: code vs knowledge (docs/code_vs_knowledge.md).
+#
+# How much of a trained model's weights can be replaced by code? Tiny trit transformers
+# (tprog.tern) are trained on tasks from pure algorithms to pure memorization, decompiled into tern
+# programs (tprog_emit.tern), and each program's description length is split into CODE (rules,
+# formulas, control flow) and DATA (table entries, exceptions), next to the model's own size.
+#
+#   tasks       tag  KEY_RULE_vV_nN_eE[_hH]: out[i] = F[key(x, i)] on every sequence x of length N
+#               over tokens 0..V-1 (classes 0..V-1)
+#               KEY   self: x[i]   prev: x[i-1 mod N]   pair: x[i-1 mod N] * V + x[i]
+#               RULE  F before the exceptions: id F[k] = k, neg F[k] = V-1-k, sum (pair) F = (a+b)
+#                     mod V, rand: a random table (seeded by V: tables are the same for every E)
+#               E     exceptions: E distinct keys get another value (random); nested in E
+#               H     MLP width (pair tasks)
+#               tprog_TASK: a committed model of tprog_models/ (reverse, hist, nsum, sort)
+#   decompile   prune, tprog_emit.simplify (rules per head, the readout as a table over the fewest
+#               variables), then the readout is written both as a table and as the formula with the
+#               fewest exceptions (no limit): the cheaper one (spec code + data bits; a tie: the
+#               formula) is kept
+#   measure     code tokens of the emitted program (lexed, comments and data excluded) x
+#               log2(CODE_ALPHABET); data: every table entry and exception, log2 of its alphabet
+
+import tprog as T
+import tprog_emit as E
+from tprog import Model, Arch, KIND_COPY, dom, nheads, nvars, fmod
+from tprog_emit import Simple, Readout
+
+# ---------------------------------------------------------------- tasks
+
+type Task = { tag: str, key: str, rule: str, V: int, N: int, E: int, H: int }
+
+fn _num(s: str) -> int { return parse_int(s[1..len(s)]) }
+
+fn parse_task(tag: str) -> Task {
+    let p = split(tag, "_")
+    if p[0] == "tprog" { return Task { tag: tag, key: "tprog", rule: p[1], V: 0, N: 0, E: 0, H: 0 } }
+    let V = _num(p[2])
+    let H = 0
+    if p[0] == "pair" { H = V * V }
+    if len(p) > 5 { H = _num(p[5]) }
+    return Task { tag: tag, key: p[0], rule: p[1], V: V, N: _num(p[3]), E: _num(p[4]), H: H }
+}
+
+fn nkeys(t: Task) -> int {
+    if t.key == "pair" { return t.V * t.V }
+    return t.V
+}
+
+# The task's table F over the keys (the memorized part is the random rule and the exceptions).
+fn fact_table(t: Task) -> list[int] {
+    rand_seed(1000 + t.V)
+    let K = nkeys(t)
+    let f: list[int] = []
+    for k in 0..K {
+        let v = k
+        if t.rule == "neg" { v = t.V - 1 - k }
+        if t.rule == "sum" { v = fmod(fmod(k, t.V) + (k - fmod(k, t.V)) / t.V, t.V) }
+        if t.rule == "rand" { v = rand_int(0, t.V - 1) }
+        push(f, v)
+    }
+    let keys = range(K)
+    shuffle(keys)
+    let shifts: list[int] = []
+    for i in 0..K { push(shifts, rand_int(1, t.V - 1)) }
+    for i in 0..t.E { f[keys[i]] = fmod(f[keys[i]] + shifts[i], t.V) }
+    return f
+}
+
+fn key_at(t: Task, xs: list[int], i: int) -> int {
+    let n = len(xs)
+    if t.key == "self" { return xs[i] }
+    if t.key == "prev" { return xs[fmod(i - 1, n)] }
+    return xs[fmod(i - 1, n)] * t.V + xs[i]
+}
+
+fn task_inputs(t: Task) -> list[list[int]] {
+    if t.key == "tprog" {
+        let a = T.task_arch(t.rule, "min")
+        return T.all_inputs(t.rule, a.V, a.N)
+    }
+    return T.all_inputs("x", t.V, t.N)
+}
+
+fn task_targets(t: Task, xs: list[list[int]]) -> list[list[int]] {
+    if t.key == "tprog" { return T.targets(t.rule, xs) }
+    let f = fact_table(t)
+    let out: list[list[int]] = []
+    for x in xs {
+        let y: list[int] = []
+        for i in 0..len(x) { push(y, f[key_at(t, x, i)]) }
+        push(out, y)
+    }
+    return out
+}
+
+# One copy head (it has to find self or prev), or for pair two copy heads and an H-unit MLP.
+fn task_arch(t: Task) -> Arch {
+    if t.key == "tprog" { return T.task_arch(t.rule, "min") }
+    if t.key == "pair" { return T.mk_arch(t.V, t.N, t.V, [KIND_COPY, KIND_COPY], [1, 1], t.H) }
+    return T.mk_arch(t.V, t.N, t.V, [KIND_COPY], [1], 0)
+}
+
+fn model_path(t: Task) -> str {
+    if t.key == "tprog" { return "examples/wire/tprog_models/" + t.rule + ".txt" }
+    return "examples/wire/cvk_models/" + t.tag + ".txt"
+}
+
+# The bits of what the task makes a model memorize: log2 of the number of tables the generator can
+# produce (a random table: K log2 V; E exceptions: log2 C(K, E) + E log2(V - 1)); 0 for a rule.
+fn memorized_bits(t: Task) -> float {
+    if t.key == "tprog" { return 0.0 }
+    let K = nkeys(t)
+    if t.rule == "rand" { return float(K) * log2(float(t.V)) }
+    return log2_binom(K, t.E) + float(t.E) * log2(float(t.V - 1))
+}
+
+# ---------------------------------------------------------------- training
+
+# T.train on every input (the question is the size of what is learned, not generalization; a
+# random fact can't be learned from other facts). pair tasks fix the variable choices (both heads
+# read pos, the MLP reads the two heads: the program shape as a prior) and search the trits only.
+fn train(t: Task, X: tensor[int64, 2], Y: tensor[int64, 2], probe: int, keep: int, steps: int, temp0: float,
+         seed: int) -> Model {
+    let a = task_arch(t)
+    if t.key != "pair" { return T.train(a, X, Y, probe, keep, steps, temp0, seed) }
+    let m = T.new_model(a)
+    let c = m.ch
+    let chs = [1, 1, 1, 1, 2, 3]
+    for i in 0..6 { c[i] = chs[i] }
+    T.fix_choices(true)
+    rand_seed(seed)
+    let r = T.search(m, X, Y, steps, temp0)
+    T.fix_choices(false)
+    return r
+}
+
+# ---------------------------------------------------------------- the readout: table or formula
+
+fn seen(table: list[int]) -> int {
+    let k = 0
+    for x in table {
+        if x != -1 { k = k + 1 }
+    }
+    return k
+}
+
+# i in radix d, k digits, most significant first (tprog_emit's table index).
+fn digits(d: int, i: int, k: int) -> list[int] {
+    let xs: list[int] = []
+    for j in 0..k { push(xs, 0) }
+    let r = i
+    let j = k - 1
+    while j >= 0 {
+        xs[j] = fmod(r, d)
+        r = (r - xs[j]) / d
+        j = j - 1
+    }
+    return xs
+}
+
+# The formula (tprog_emit's library) over a subset of rv with the fewest exceptions, any number of
+# them (tprog_emit.match_formula stops at 4); None when every formula misses every seen entry.
+fn best_formula(a: Arch, rv: list[int], table: list[int]) -> Option[Readout] {
+    let best: Option[Readout] = None
+    let fewest = seen(table)
+    for k in 0..min(len(rv), 2) + 1 {
+        for sub in E.subsets(len(rv), k) {
+            for f in E.formula_list(k, a.C) {
+                let exc: list[int] = []
+                for i in 0..len(table) {
+                    if table[i] != -1 & len(exc) < fewest {
+                        let xs = digits(a.d, i, len(rv))
+                        let ys: list[int] = []
+                        for j in sub { push(ys, xs[j]) }
+                        if E.formula_val(f.0, f.1, ys, a.C) != table[i] { push(exc, i) }
+                    }
+                }
+                if len(exc) < fewest {
+                    let fv: list[int] = []
+                    for j in sub { push(fv, rv[j]) }
+                    best = Some(Readout { vars: rv, kind: f.0, c: f.1, table: table, fvars: fv, exc: exc })
+                    fewest = len(exc)
+                }
+            }
+        }
+    }
+    return best
+}
+
+# ---------------------------------------------------------------- measuring a program
+
+# Code tokens are charged log2(CODE_ALPHABET) = 6 bits: the keywords, operators, punctuation,
+# names and small constants of every program here fit in 64 symbols (cvk_report.tern counts them).
+let CODE_ALPHABET = 64
+
+fn log2(x: float) -> float { return log(x) / log(2.0) }
+
+fn log2_binom(n: int, k: int) -> float {
+    let s = 0.0
+    for i in 1..k + 1 { s = s + log2(float(n - k + i) / float(i)) }
+    return s
+}
+
+fn _alpha(c: int) -> logic { return (c >= 97 & c <= 122) | (c >= 65 & c <= 90) | c == 95 }
+fn _digit(c: int) -> logic { return c >= 48 & c <= 57 }
+
+let _OPS2 = ["==", "!=", "<=", ">=", "..", "->", "=>"]
+
+# The tokens of one line of tern (comments dropped; a string literal is one token).
+fn tokens(line: str) -> list[str] {
+    let out: list[str] = []
+    let i = 0
+    let n = len(line)
+    while i < n {
+        let c = line[i]
+        if c == 35 { break }                               # '#'
+        if c == 32 | c == 9 {
+            i = i + 1
+            continue
+        }
+        let j = i + 1
+        if _alpha(c) {
+            while j < n {
+                if _alpha(line[j]) | _digit(line[j]) {
+                    j = j + 1
+                } else {
+                    break
+                }
+            }
+        } else {
+            if _digit(c) {
+                while j < n {
+                    if _digit(line[j]) {
+                        j = j + 1
+                    } else {
+                        break
+                    }
+                }
+            } else {
+                if c == 34 {                               # '"'
+                    while j < n {
+                        j = j + 1
+                        if line[j - 1] == 34 { break }
+                    }
+                } else {
+                    if i + 1 < n {
+                        if has(_OPS2, line[i..i + 2]) { j = i + 2 }
+                    }
+                }
+            }
+        }
+        push(out, line[i..j])
+        i = j
+    }
+    return out
+}
+
+# A data line: a table literal (`let table = [...]`, `let score0 = [[...]]`): its name is code, the
+# literal is data. An exception line (`if v[q] == 2 & w[q] == 1 { y = 3 }`): a sparse table row,
+# all data (its syntax is framing, like the commas of a literal).
+fn data_literal(t: str) -> logic {
+    if starts_with(t, "let table = [") { return true }
+    return starts_with(t, "let score") & contains(t, " = [[")
+}
+
+fn exception_line(t: str) -> logic { return starts_with(t, "if ") & contains(t, "{ y = ") }
+
+# The code tokens of a program (from `fn program` on: helpers before it, fmod, are the library) and
+# the lines that hold any.
+fn code_tokens(text: str) -> list[list[str]] {
+    let out: list[list[str]] = []
+    let on = false
+    for line in split(text, "\n") {
+        if starts_with(line, "fn program") { on = true }
+        if on {
+            let t = trim(line)
+            let toks: list[str] = []
+            if data_literal(t) {
+                toks = ["let", split(t, " ")[1], "="]
+            } else {
+                if -exception_line(t) { toks = tokens(t) }
+            }
+            if len(toks) > 0 { push(out, toks) }
+        }
+    }
+    return out
+}
+
+type Size = {
+    code_tokens: int,
+    code_lines: int,
+    code_bits: float,
+    spec_bits: float,      # the code as choices within the shared program skeleton (see spec_bits)
+    data_entries: int,
+    data_bits: float,
+}
+
+fn total_bits(s: Size) -> float { return s.code_bits + s.data_bits }
+fn spec_total(s: Size) -> float { return s.spec_bits + s.data_bits }
+
+# log2 of the number of variable choices of an architecture (each head's q, k; the MLP's a, b):
+# charged to the model and to the program alike.
+fn choice_bits(a: Arch) -> float { return log2(float(len(T.choice_sets(a)))) }
+
+# The program's code as choices within the skeleton every program shares (the head loops, the
+# readout loop: what tprog_emit writes for any model, as the model's forward pass is shared by every
+# model): the variable choices, for each live head its rule out of tprog_emit's library (or "no rule"),
+# for the readout which variables it reads (a subset) and its formula out of the library (or "table").
+fn spec_bits(s: Simple) -> float {
+    let a = s.m.arch
+    let b = choice_bits(a)
+    let live = E.live_from(s.m, s.ro.vars)
+    for h in 0..nheads(a) {
+        if live[2 + h] {
+            b = b + log2(float(len(E.rule_list(dom(a, s.m.ch[2 * h]), dom(a, s.m.ch[2 * h + 1]))) + 1))
+        }
+    }
+    let nf = 0
+    for k in 0..min(len(s.ro.vars), 2) + 1 { nf = nf + len(E.subsets(len(s.ro.vars), k)) * len(E.formula_list(k, a.C)) }
+    return b + float(nvars(a)) + log2(float(nf + 1))
+}
+
+# The size of the program `text` emitted for s. Data entries and their alphabets come from s:
+# a live head without a rule: its dq x dk score trits (log2 3 each); a readout table: its seen
+# entries (log2 C each; unseen -1 entries and radix padding are don't-cares, not charged); a formula:
+# each exception (log2 K for which of the K seen entries + log2 C for its value).
+fn measure(s: Simple, text: str) -> Size {
+    let a = s.m.arch
+    let lines = code_tokens(text)
+    let nt = 0
+    for l in lines { nt = nt + len(l) }
+    let entries = 0
+    let bits = 0.0
+    let live = E.live_from(s.m, s.ro.vars)
+    for h in 0..nheads(a) {
+        if live[2 + h] & s.rules[h].0 == E.R_TABLE {
+            let k = dom(a, s.m.ch[2 * h]) * dom(a, s.m.ch[2 * h + 1])
+            entries = entries + k
+            bits = bits + float(k) * log2(3.0)
+        }
+    }
+    let K = seen(s.ro.table)
+    if s.ro.kind == E.F_TABLE {
+        entries = entries + K
+        bits = bits + float(K) * log2(float(a.C))
+    } else {
+        let ne = len(s.ro.exc)
+        entries = entries + ne
+        bits = bits + float(ne) * (log2(float(K)) + log2(float(a.C)))
+    }
+    return Size { code_tokens: nt, code_lines: len(lines), code_bits: float(nt) * log2(float(CODE_ALPHABET)),
+                  spec_bits: spec_bits(s), data_entries: entries, data_bits: bits }
+}
+
+# ---------------------------------------------------------------- decompiling
+
+fn header(t: Task) -> str {
+    return format("# `{}` decompiled from {} by examples/wire/cvk_run.tern\n", t.tag, model_path(t)) +
+        "# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it\n" +
+        "# against the model on every input.\n"
+}
+
+# The program text for s (tprog_emit.emit with this study's header).
+fn program_text(t: Task, s: Simple, X: tensor[int64, 2]) -> str {
+    let ls = split(E.emit(s, t.tag, X), "\n")
+    return header(t) + join(ls[3..len(ls)], "\n")
+}
+
+fn ipow(d: int, k: int) -> int {
+    let r = 1
+    for i in 0..k { r = r * d }
+    return r
+}
+
+# The predictions of s on X (flattened): its heads (with their rules), then the readout as a table or
+# as the formula with its exceptions. decompile checks that they are the model's.
+fn readout_predict(s: Simple, X: tensor[int64, 2]) -> list[int] {
+    let a = s.m.arch
+    let vals = T.variables(s.m, X)
+    let idx = to_ints(E.prog_predict(s.m, s.ro.vars, range(ipow(a.d, len(s.ro.vars))), X))
+    if s.ro.kind == E.F_TABLE {
+        let out: list[int] = []
+        for i in idx { push(out, s.ro.table[i]) }
+        return out
+    }
+    let fv: list[ints] = []
+    for v in s.ro.fvars { push(fv, to_ints(vals[v])) }
+    let out: list[int] = []
+    for p in 0..len(idx) {
+        let xs: list[int] = []
+        for col in fv { push(xs, col[p]) }
+        let y = E.formula_val(s.ro.kind, s.ro.c, xs, a.C)
+        if has(s.ro.exc, idx[p]) { y = s.ro.table[idx[p]] }
+        push(out, y)
+    }
+    return out
+}
+
+fn faithful(s: Simple, X: tensor[int64, 2]) -> logic {
+    let want = to_ints(T.predict(s.m, X))
+    let got = readout_predict(s, X)
+    for i in 0..len(want) {
+        if got[i] != want[i] { return false }
+    }
+    return true
+}
+
+type Dec = { pruned: Model, s: Simple, text: str, size: Size, choice: str }
+
+# Prune, simplify, and keep the cheaper of the readout as a table or as a formula with exceptions
+# (by spec_total: the information, not the text's boilerplate).
+fn decompile(t: Task, m: Model, X: tensor[int64, 2]) -> Dec {
+    let p = T.prune(m, X)
+    let s0 = E.simplify(p, X)
+    let ro = s0.ro
+    assert(T.predict(s0.m, X) == T.predict(m, X), "simplify changed a prediction")
+    let tab = Simple { ro: Readout { vars: ro.vars, kind: E.F_TABLE, c: 0, table: ro.table, fvars: ro.vars, exc: [] }, ..s0 }
+    let text = program_text(t, tab, X)
+    let best = Dec { pruned: p, s: tab, text: text, size: measure(tab, text), choice: "table" }
+    match best_formula(p.arch, ro.vars, ro.table) {
+        Some(f) => {
+            let sf = Simple { ro: f, ..s0 }
+            let tf = program_text(t, sf, X)
+            let zf = measure(sf, tf)
+            if spec_total(zf) <= spec_total(best.size) {
+                let what = "formula"
+                if len(f.exc) > 0 { what = format("formula + {} exc", len(f.exc)) }
+                best = Dec { pruned: p, s: sf, text: tf, size: zf, choice: what }
+            }
+        }
+        None => ()
+    }
+    assert(faithful(best.s, X), "the decompiled readout differs from the model")
+    return best
+}
+
+# ---------------------------------------------------------------- the model's size
+
+# The trits the forward pass reads: score tables, the readout blocks of the heads, the MLP (the
+# tok / pos readout blocks are laid out but never read, rv0 = 2).
+fn params(a: Arch) -> int { return T.nweights(a) - a.rv0 * a.C * a.d }
+
+# Bits of a pruned model as a sparse trit vector: which of the n trits are nonzero, and their signs.
+fn sparse_bits(n: int, nnz: int) -> float { return log2_binom(n, nnz) + float(nnz) }
+
+type Row = {
+    tag: str,
+    acc: int,              # positions right (all inputs)
+    npos: int,
+    choice: str,
+    size: Size,
+    mem_bits: float,
+    params: int,
+    nnz: int,              # nonzero trits, trained
+    nnz_pruned: int,
+    choice_bits: float,
+}
+
+fn row(t: Task, m: Model, X: tensor[int64, 2], Y: tensor[int64, 2], d: Dec) -> Row {
+    let (_, ok, _) = T.evaluate(m, X, Y)
+    let s = shape(X)
+    return Row { tag: t.tag, acc: ok, npos: s[0] * s[1], choice: d.choice, size: d.size, mem_bits: memorized_bits(t),
+                 params: params(m.arch), nnz: E.nonzeros(m), nnz_pruned: E.nonzeros(d.pruned), choice_bits: choice_bits(m.arch) }
+}
+
+# The model's bits: its pruned trits as a sparse vector plus its variable choices.
+fn model_bits(r: Row) -> float { return sparse_bits(r.params, r.nnz_pruned) + r.choice_bits }
+
+fn row_line(r: Row) -> str {
+    return format("| {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |", r.tag, r.acc, r.npos, r.choice,
+                  r.size.code_tokens, int(r.size.code_bits), int(r.size.spec_bits), r.size.data_entries,
+                  int(r.size.data_bits), int(spec_total(r.size)), int(total_bits(r.size)), int(r.mem_bits), r.params,
+                  r.nnz_pruned, int(model_bits(r)))
+}
+
+let ROW_HEADER = "| task | accuracy | readout | code tokens | code bits (text) | code bits (spec) | data entries | data bits | program bits (spec) | program bits (text) | memorized bits | model trits | pruned nonzero | model bits |"

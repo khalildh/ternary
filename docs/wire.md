@@ -84,6 +84,7 @@ writes the net and its trace; the prover and verifier are in `wire_stark/`).
   measures how far that gets.
 - The other direction: [wire_transformer_programs.md](wire_transformer_programs.md) trains small
   trit-weight transformers (hard attention, ReGLU MLP) and decompiles them into tern programs.
+- How much of such a model is code and how much is data (algorithms vs memorized facts): [code_vs_knowledge.md](code_vs_knowledge.md).
 - Grafting a compiled module into a ternary transformer (the residual stream as the wire vector, attention as
   the index read, and learning the read-in / read-out with the trit update): [wire_graft.md](wire_graft.md).
 
