@@ -1,0 +1,342 @@
+# vm_isa: a small accumulator ISA on the step machine (examples/wire/vm.tern, docs/wire_vm.md).
+#
+# The state is the program counter as a one-hot over the P instructions, the accumulator acc and the
+# index register x. One step runs one instruction. The step net gates every instruction's transition
+# by its pc bit: (transition) * relu(pc_i), summed over instructions (those with the same transition
+# share one gated operation), so an instruction is a gate on the FFN, as in a Transformer VM.
+#
+#   LDI k    acc = k                   ADDI k   acc = acc + k
+#   LD a     acc = mem[a]              LDX a    acc = mem[a + x]
+#   ADD a    acc = acc + mem[a]        ADDX a   acc = acc + mem[a + x]
+#   SUB a    acc = acc - mem[a]        SUBX a   acc = acc - mem[a + x]
+#   ST a     mem[a] = acc              STX a    mem[a + x] = acc
+#   TAX      x = acc                   TXA      acc = x            INX k   x = x + k
+#   JMP l    pc = l                    JZ l / JNZ l / JNEG l: jump if acc == 0 / != 0 / < 0
+#   HALT     stop (the state stays)
+#
+# One memory read and one memory write slot per step (attention over the write history). Assembly
+# text: one instruction per line, `label:` before an instruction or alone on a line, `;` comments.
+
+import wire
+import vm
+from wire import Circuit, w_lin, w_reglu, w_const
+from vm import Prog, vm_new, vm_read, vm_write_if, vm_build
+
+type Ins = { op: str, arg: int }
+
+let OPS = ["LDI", "ADDI", "LD", "LDX", "ADD", "ADDX", "SUB", "SUBX", "ST", "STX", "TAX", "TXA", "INX",
+           "JMP", "JZ", "JNZ", "JNEG", "HALT"]
+
+fn _no_arg(op: str) -> logic { return op == "TAX" | op == "TXA" | op == "HALT" }
+
+# Assemble the text: labels resolve to instruction indices.
+fn assemble(text: str) -> list[Ins] {
+    let labels = map_new()
+    let raw: list[(str, str)] = []
+    for line0 in split(text, "\n") {
+        let line = line0
+        let sc = find(line, ";")
+        if sc >= 0 { line = substr(line, 0, sc) }
+        line = trim(line)
+        let col = find(line, ":")
+        if col >= 0 {
+            map_set(labels, trim(substr(line, 0, col)), len(raw))
+            line = trim(substr(line, col + 1, len(line)))
+        }
+        if len(line) > 0 {
+            let parts: list[str] = []
+            for p in split(line, " ") {
+                if len(p) > 0 { push(parts, p) }
+            }
+            assert(has(OPS, parts[0]), "isa: unknown instruction " + parts[0])
+            if _no_arg(parts[0]) {
+                assert(len(parts) == 1, "isa: no argument expected: " + line)
+                push(raw, (parts[0], ""))
+            } else {
+                assert(len(parts) == 2, "isa: one argument expected: " + line)
+                push(raw, (parts[0], parts[1]))
+            }
+        }
+    }
+    let out: list[Ins] = []
+    for r in raw {
+        let arg = 0
+        if len(r.1) > 0 {
+            arg = match try_parse_int(r.1) {
+                Ok(k) => k
+                Err(e) => unwrap(map_get(labels, r.1))
+            }
+        }
+        push(out, Ins { op: r.0, arg: arg })
+    }
+    return out
+}
+
+# sum of (left terms + k) * relu(sum of the pc bits `pcs`): one gated operation (-1: no instruction)
+fn _gated(c: Circuit, left: list[(int, int)], k: int, pcs: list[int]) -> int {
+    if len(pcs) == 0 { return -1 }
+    if len(left) == 0 & k == 0 { return -1 }
+    let g: list[(int, int)] = []
+    for p in pcs { push(g, (p, 1)) }
+    return w_reglu(c, left, k, g, 0)
+}
+
+fn _add(ts: list[(int, int)], w: int) {
+    if w >= 0 { push(ts, (w, 1)) }
+}
+
+fn _pcs(code: list[Ins], pc: list[int], ops: list[str]) -> list[int] {
+    let out: list[int] = []
+    for i in 0..len(code) {
+        if has(ops, code[i].op) { push(out, pc[i]) }
+    }
+    return out
+}
+
+fn _sum(c: Circuit, ts: list[(int, int)]) -> int {
+    if len(ts) == 0 { return w_const(c, 0) }
+    return w_lin(c, ts, 0)
+}
+
+# The step machine of a program with msize memory cells. State: pc0 .. pc{P-1}, acc, x (and t).
+fn isa_build(code: list[Ins], msize: int) -> Prog {
+    let P = len(code)
+    let names: list[str] = []
+    for i in 0..P { push(names, format("pc{}", i)) }
+    push(names, "acc")
+    push(names, "x")
+    let m = vm_new(names, msize)
+    let c = m.c
+    let pc: list[int] = []
+    for i in 0..P { push(pc, m.cur[i]) }
+    let acc = m.cur[P]
+    let x = m.cur[P + 1]
+    # the read address: a * pc_i for direct operands, (x + a) * pc_i for indexed ones
+    let rterms: list[(int, int)] = []
+    let sterms: list[(int, int)] = []
+    for i in 0..P {
+        let op = code[i].op
+        let a = code[i].arg
+        if op == "LD" | op == "ADD" | op == "SUB" { _add(rterms, _gated(c, [], a, [pc[i]])) }
+        if op == "LDX" | op == "ADDX" | op == "SUBX" { _add(rterms, _gated(c, [(x, 1)], a, [pc[i]])) }
+        if op == "ST" { _add(sterms, _gated(c, [], a, [pc[i]])) }
+        if op == "STX" { _add(sterms, _gated(c, [(x, 1)], a, [pc[i]])) }
+    }
+    let r = 0
+    if len(_pcs(code, pc, ["LD", "LDX", "ADD", "ADDX", "SUB", "SUBX"])) > 0 { r = vm_read(m, _sum(c, rterms)) }
+    let stores = _pcs(code, pc, ["ST", "STX"])
+    if len(stores) > 0 {
+        let en: list[(int, int)] = []
+        for p in stores { push(en, (p, 1)) }
+        vm_write_if(m, w_lin(c, en, 0), _sum(c, sterms), acc)
+    }
+    # acc: one gated operation per distinct transition
+    let at: list[(int, int)] = []
+    _add(at, _gated(c, [(acc, 1)], 0, _pcs(code, pc, ["ST", "STX", "TAX", "INX", "JMP", "JZ", "JNZ", "JNEG", "HALT"])))
+    _add(at, _gated(c, [(r, 1)], 0, _pcs(code, pc, ["LD", "LDX"])))
+    _add(at, _gated(c, [(acc, 1), (r, 1)], 0, _pcs(code, pc, ["ADD", "ADDX"])))
+    _add(at, _gated(c, [(acc, 1), (r, -1)], 0, _pcs(code, pc, ["SUB", "SUBX"])))
+    _add(at, _gated(c, [(x, 1)], 0, _pcs(code, pc, ["TXA"])))
+    for i in 0..P {
+        if code[i].op == "LDI" { _add(at, _gated(c, [], code[i].arg, [pc[i]])) }
+        if code[i].op == "ADDI" { _add(at, _gated(c, [(acc, 1)], code[i].arg, [pc[i]])) }
+    }
+    vm.vm_set(m, "acc", _sum(c, at))
+    # x
+    let xt: list[(int, int)] = []
+    let keepx: list[int] = []
+    for i in 0..P {
+        let op = code[i].op
+        if op == "INX" {
+            _add(xt, _gated(c, [(x, 1)], code[i].arg, [pc[i]]))
+        } else {
+            if op != "TAX" { push(keepx, pc[i]) }
+        }
+    }
+    _add(xt, _gated(c, [(x, 1)], 0, keepx))
+    _add(xt, _gated(c, [(acc, 1)], 0, _pcs(code, pc, ["TAX"])))
+    vm.vm_set(m, "x", _sum(c, xt))
+    # pc: jumps gate the pc bit by the flag z = [acc == 0] or ng = [acc < 0]
+    let z = wire.w_eq(c, acc, w_const(c, 0))
+    let ng = wire.w_lt(c, acc, w_const(c, 0))
+    let pt: list[list[(int, int)]] = []
+    for i in 0..P { push(pt, []) }
+    let halts: list[(int, int)] = []
+    for i in 0..P {
+        let op = code[i].op
+        let tgt = code[i].arg
+        if op == "HALT" {
+            push(pt[i], (pc[i], 1))
+            push(halts, (pc[i], -1))
+        } else {
+            if op == "JMP" {
+                push(pt[tgt], (pc[i], 1))
+            } else {
+                if op == "JZ" | op == "JNZ" | op == "JNEG" {
+                    let f = z
+                    if op == "JNEG" { f = ng }
+                    let yes = w_reglu(c, [(f, 1)], 0, [(pc[i], 1)], 0)           # f * pc_i
+                    let no = w_reglu(c, [(f, -1)], 1, [(pc[i], 1)], 0)           # (1 - f) * pc_i
+                    if op == "JNZ" {
+                        let tmp = yes
+                        yes = no
+                        no = tmp
+                    }
+                    push(pt[tgt], (yes, 1))
+                    assert(i + 1 < P, "isa: a conditional jump falls off the end")
+                    push(pt[i + 1], (no, 1))
+                } else {
+                    assert(i + 1 < P, "isa: the program falls off the end")
+                    push(pt[i + 1], (pc[i], 1))
+                }
+            }
+        }
+    }
+    for i in 0..P { vm.vm_set(m, names[i], _sum(c, pt[i])) }
+    return vm_build(m, w_lin(c, halts, 1))
+}
+
+# The initial state of a program: pc = 0, acc = 0, x = 0.
+fn isa_init(code: list[Ins]) -> list[int] {
+    let s: list[int] = []
+    for i in 0..len(code) {
+        if i == 0 { push(s, 1) } else { push(s, 0) }
+    }
+    push(s, 0)
+    push(s, 0)
+    return s
+}
+
+# A trace row of the step machine -> [pc, acc, x, t, mem...] (checks that pc is one-hot).
+fn isa_row(P: int, r: list[int]) -> list[int] {
+    let pc = -1
+    let ones = 0
+    for i in 0..P {
+        if r[i] == 1 {
+            pc = i
+            ones = ones + 1
+        } else {
+            assert(r[i] == 0, "isa: pc is not one-hot")
+        }
+    }
+    assert(ones == 1, "isa: pc is not one-hot")
+    let out = [pc]
+    for k in P..len(r) { push(out, r[k]) }
+    return out
+}
+
+# ---- the reference interpreter (plain tern) ------------------------------------------------------------
+
+# Rows [pc, acc, x, t] (+ the memory with snap), one per step, the last one at HALT (or after max_steps).
+fn isa_ref(code: list[Ins], mem0: list[int], max_steps: int, snap: logic) -> list[list[int]] {
+    let mem: list[int] = []
+    for v in mem0 { push(mem, v) }
+    let pc = 0
+    let acc = 0
+    let x = 0
+    let t = 0
+    let out: list[list[int]] = []
+    while true {
+        let r = [pc, acc, x, t]
+        if snap {
+            for v in mem { push(r, v) }
+        }
+        push(out, r)
+        let ins = code[pc]
+        let op = ins.op
+        let a = ins.arg
+        if op == "HALT" | t == max_steps { break }
+        let npc = pc + 1
+        if op == "LDI" { acc = a }
+        if op == "ADDI" { acc = acc + a }
+        if op == "LD" { acc = mem[a] }
+        if op == "LDX" { acc = mem[a + x] }
+        if op == "ADD" { acc = acc + mem[a] }
+        if op == "ADDX" { acc = acc + mem[a + x] }
+        if op == "SUB" { acc = acc - mem[a] }
+        if op == "SUBX" { acc = acc - mem[a + x] }
+        if op == "ST" { mem[a] = acc }
+        if op == "STX" { mem[a + x] = acc }
+        if op == "TAX" { x = acc }
+        if op == "TXA" { acc = x }
+        if op == "INX" { x = x + a }
+        if op == "JMP" { npc = a }
+        if op == "JZ" & acc == 0 { npc = a }
+        if op == "JNZ" & acc != 0 { npc = a }
+        if op == "JNEG" & acc < 0 { npc = a }
+        pc = npc
+        t = t + 1
+    }
+    return out
+}
+
+# Run the program on the step machine and assert that its trace (pc, acc, x, t and, with snap, the
+# memory) equals the reference interpreter's on every step, and the final memory read back through the
+# attention equals the reference's. Returns the steps run.
+fn isa_check(P: Prog, code: list[Ins], mem0: list[int], max_steps: int, snap: logic) -> int {
+    let ref = isa_ref(code, mem0, max_steps, true)
+    let R = vm.vm_run(P, isa_init(code), mem0, max_steps, snap)
+    assert_eq(R.steps + 1, len(ref))
+    let nc = len(code)
+    for k in 0..len(ref) {
+        let got = isa_row(nc, R.trace[k])
+        let want = ref[k]
+        if snap == false { want = want[0..4] }
+        if list_eq(got, want) == false { panic(format("isa: step {} differs: {} vs {}", k, got, want)) }
+    }
+    let last = ref[len(ref) - 1]
+    assert_list_eq(vm.vm_mem(P, R), last[4..len(last)])
+    return R.steps
+}
+
+# ---- programs ------------------------------------------------------------------------------------------
+
+# gcd by subtraction of mem[0], mem[1] (both >= 1); the result in mem[0] and acc
+let GCD = "
+loop:  LD 0
+       SUB 1
+       JZ done
+       JNEG less
+       ST 0          ; a = a - b
+       JMP loop
+less:  LD 1
+       SUB 0
+       ST 1          ; b = b - a
+       JMP loop
+done:  LD 0
+       HALT
+"
+
+# Fibonacci: mem[0] = n; mem[1], mem[2] = F(k), F(k+1); mem[3] scratch; F(n) in acc at the end
+let FIB = "
+       LD 0
+       TAX           ; x counts down from n
+loop:  TXA
+       JZ done
+       LD 1
+       ADD 2
+       ST 3
+       LD 2
+       ST 1
+       LD 3
+       ST 2
+       INX -1
+       JMP loop
+done:  LD 1
+       HALT
+"
+
+# sum of mem[2 .. 2 + n), n = mem[0], into mem[1] and acc (indexed loads)
+let SUM = "
+       LD 0
+       TAX           ; x = n
+loop:  TXA
+       JZ done
+       LDX 1         ; acc = mem[1 + x]
+       ADD 1
+       ST 1
+       INX -1
+       JMP loop
+done:  LD 1
+       HALT
+"

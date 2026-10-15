@@ -1,0 +1,5 @@
+let d = 3
+while d >= 0 {
+    print(12 / d)
+    d = d - 1
+}

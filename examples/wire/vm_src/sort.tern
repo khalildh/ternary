@@ -1,0 +1,40 @@
+# nested loops, no hand flattening: bubble sort and insertion sort of lists built with push
+fn bubble(a: list[int]) {
+    let n = len(a)
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if a[j] > a[j + 1] {
+                let t = a[j]
+                a[j] = a[j + 1]
+                a[j + 1] = t
+            }
+        }
+    }
+}
+fn insertion(a: list[int]) {
+    let i = 1
+    while i < len(a) {
+        let x = a[i]
+        let j = i - 1
+        while j >= 0 {
+            if a[j] <= x { break }
+            a[j + 1] = a[j]
+            j = j - 1
+        }
+        a[j + 1] = x
+        i = i + 1
+    }
+}
+let seed = 7
+let xs: list[int] = []
+let ys: list[int] = []
+for k in 0..9 {
+    seed = (seed * 37 + 11) % 101
+    push(xs, seed - 50)
+    push(ys, seed % 13)
+}
+print(xs)
+bubble(xs)
+print(xs)
+insertion(ys)
+print(ys)

@@ -65,10 +65,19 @@ import `examples/trit_update.tern`, so run them with `TERN_PATH=examples`).
 The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.md)
 (`examples/wire/decompile.tern`).
 
+Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compiled net into a STARK
+proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`
+writes the net and its trace; the prover and verifier are in `wire_stark/`).
+A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
+
 ## Limits and next steps
 
 - Both branches always run and loops are unrolled, so a net grows with the steps it takes; a
-  `while` loop needs a bound. No strings, lists of runtime length, maps or recursion.
+  `while` loop needs a bound. No strings, lists of runtime length, maps or recursion. The wire VM
+  [wire_vm.md](wire_vm.md) (`examples/wire/vm.tern`, `vmc.tern`) lifts the first two: a program runs as steps of
+  one constant-size step net (gcd: 6 layers for any inputs, against 4 layers per unrolled step), memory is exact
+  attention over the history of writes, and a subset of tern source (functions, recursion, nested loops, lists)
+  compiles into it, printing what the interpreter prints.
 - Layers are dense over the whole wire vector (fine up to a few thousand wires); the operations
   are very sparse, so a sparse or gathered layout is the next step for large circuits.
 - Comparisons are step functions: their gradient is 0 almost everywhere, so a compiled net
@@ -76,6 +85,7 @@ The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.
   measures how far that gets.
 - The other direction: [wire_transformer_programs.md](wire_transformer_programs.md) trains small
   trit-weight transformers (hard attention, ReGLU MLP) and decompiles them into tern programs.
+- How much of such a model is code and how much is data (algorithms vs memorized facts): [code_vs_knowledge.md](code_vs_knowledge.md).
 - Grafting a compiled module into a ternary transformer (the residual stream as the wire vector, attention as
   the index read, and learning the read-in / read-out with the trit update): [wire_graft.md](wire_graft.md).
 

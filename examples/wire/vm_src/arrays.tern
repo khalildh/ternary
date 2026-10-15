@@ -1,0 +1,45 @@
+# functions with arrays: reference semantics, push, histogram, prefix sums, reverse in place
+fn total(a: list[int]) -> int {
+    let s = 0
+    for x in a { s = s + x }
+    return s
+}
+fn largest(a: list[int]) -> int {
+    let m = a[0]
+    for x in a {
+        if x > m { m = x }
+    }
+    return m
+}
+fn reverse(a: list[int]) {
+    let i = 0
+    let j = len(a) - 1
+    while i < j {
+        let t = a[i]
+        a[i] = a[j]
+        a[j] = t
+        i = i + 1
+        j = j - 1
+    }
+}
+fn squares(n: int) -> list[int] {
+    let out: list[int] = []
+    for i in 0..n { push(out, i * i) }
+    return out
+}
+fn hist(a: list[int], k: int) -> list[int] {
+    let h: list[int] = []
+    for i in 0..k { push(h, 0) }
+    for x in a { h[x] = h[x] + 1 }
+    return h
+}
+let a = [3, 1, 4, 1, 5, 9, 2, 6]
+let b = a
+reverse(b)
+print(a, total(a), largest(a))
+let sq = squares(7)
+print(sq, len(sq))
+print(hist([1, 2, 2, 0, 3, 2, 1, 1, 1, 0], 4))
+let pre = [0]
+for x in a { push(pre, pre[len(pre) - 1] + x) }
+print(pre)

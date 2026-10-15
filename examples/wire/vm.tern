@@ -1,0 +1,942 @@
+# vm: a step machine for wire nets: a loop runs as decoding steps, not unrolled (docs/wire_vm.md).
+#
+# A program is a loop over a machine state (a few int variables, the step counter t and an error
+# register) and a memory of int cells. One step is one iteration of the loop body:
+#
+#   state[t+1], writes[t] = step_net(state[t], reads of memory)     while the loop condition holds
+#
+# The step net is ONE wire circuit (examples/wire/wire.tern: trit-weight ReGLU layers, integer
+# values) built once from the body; its size does not depend on how many steps run. It is stored
+# sparsely (per layer: the nonzero trits as (row, column, trit) lists) and run with gathers.
+#
+# Memory is attention over the history of writes (a KV cache, one row per write slot per step):
+#   key   = (a, a, -a^2, -1) and the key step ks = W t + slot       a: the written address
+#   value = the written value                                       (-1 for a disabled slot)
+# A read of address r queries with (r, r, 1, r^2) (r^2 computed by the net):
+#   s1 = 2 r a - a^2 - r^2 = -(r - a)^2        (0 exactly for the rows of address r)
+# and the score is lexicographic: first s1, then ks. Both levels go through the integer softmax
+# (iexp, gap x 32 > 30.5: exactly 0 below the max): p1 masks the rows of address r, p2 picks the
+# largest key step among them, so the read is exactly the latest write to r. Row 0 is a default
+# row (key 0, ks -2, value 0): it matches every address with the lowest key step, so an address
+# never written reads 0. No constant has to exceed the number of steps (the key step only has to
+# fit in int64). The initial memory is a prefix of rows with key step -1, like a prompt.
+#
+# The runner reads through an exact index instead (a map: address -> the latest write), O(1) per
+# read: with lexicographic scores the argmax for r IS the last row appended with address r. Mode
+# READ_CHECK runs both on every read and asserts they agree; READ_ATTN uses only the attention.
+#
+# Reads may depend on computed values (a[a[i]]): a read happens right after the layer that computes
+# its address (attention sub-layers between the FFN layers). A read sees the writes made earlier in
+# the same step (in builder order: forwarded in the net, the latest matching write wins) and the
+# memory as it was at the start of the step otherwise; the step's writes land together at its end.
+#
+# Errors stop the machine at any step: a read or write outside 0..M-1 (M: the memory size), and
+# traps raised by the program (vm_trap: a 0/1 wire, a code and two info wires). The error register
+# err is part of the state; once it is set the machine halts.
+#
+# int64 overflow is never silent, in one of two ways:
+# - static (vm_new_ranged: every state variable has a declared range): _compile runs an interval
+#   analysis over the whole circuit. Every wire's interval follows from its row (sum of the terms'
+#   intervals, times relu of the gate's) unless its builder declared it (vm_declare: lemmas such as
+#   "a sum of terms of which at most one is nonzero", "a wrapped 40-trit sum", proven by the builder);
+#   the build fails unless every row's true value fits int64, every next state lies in its declared
+#   range and every written value is a tern int. The runner then needs no check: no wire can overflow
+#   for any input in range. (A row's partial sums may wrap in int64; its final value is exact, as
+#   int64 addition is exact modulo 2^64.)
+# - checked (vm_new, the loop-body builder): the runner checks every layer; every wire must stay within
+#   +-wmax (rmax * wmax < 2^63, rmax the longest row); a value outside stops the run with ERR_OVERFLOW.
+
+import wire
+from wire import Circuit, w_input, w_const, w_lin, w_reglu, w_mul
+
+let NOADDR = -1            # the address of a disabled write slot
+let READ_SCALE = 32        # a score gap of 1 becomes 32: iexp underflows to exactly 0
+
+let READ_INDEX = 0         # read modes of the runner
+let READ_ATTN = 1
+let READ_CHECK = 2
+
+let ERR_READ = 1           # builder errors: a read / write outside the memory (e1: the address)
+let ERR_WRITE = 2
+let ERR_OVERFLOW = 9       # detected by the runner (e1: the layer)
+
+let IMAX = 6078832729528464400            # tern's INT_MAX: ints are 40 trits, -IMAX..IMAX
+let FLIM = 9100000000000000000.0          # int64 holds |x| <= 9.22e18; intervals must stay within this
+
+type Vm = {
+    c: Circuit,
+    names: list[str],          # user state variables, then "t", "err", "e1", "e2"
+    nuser: int,
+    cur: list[int],            # wires of the current state (net inputs)
+    nxt: list[int],            # wires of the next state (default: unchanged)
+    raddr: list[int],          # memory reads: address, address^2, read wire (raw, before forwarding)
+    rsp: list[int],                # the address's a relu(a) and a relu(-a): a^2 = p - n
+    rsn: list[int],
+    rwire: list[int],
+    waddr: list[int],          # write slots: address, value, enable (0 / 1; 0 = the constant-1 wire 0)
+    wval: list[int],
+    wen: list[int],
+    tflag: list[int],          # traps: flag, code, info wires
+    tcode: list[int],
+    ti1: list[int],
+    ti2: list[int],
+    msize: int,
+    stat: logic,                   # static range proof (vm_new_ranged) or the runner's check (vm_new)
+    slo: list[float],              # declared ranges of the state variables (static)
+    shi: list[float],
+    decl: map[int, int],           # wire -> index into dlo / dhi: a declared range (static)
+    dlo: list[float],
+    dhi: list[float],
+}
+
+# A layer, sparse: l = sum over (row, col, coef) of coef * v[col], the same for the gate.
+type SLayer = {
+    row: tensor[int64, 1],         # left rows 0..n-1, gate rows n..2n-1
+    col: tensor[int64, 1],
+    coef: tensor[int64, 1],
+    idx: tensor[int64, 1], n: int,
+    dense: logic,                  # small layers: l = ml @ v[cols], g = mg @ v[cols] (fewer tensor calls)
+    cols: tensor[int64, 1],
+    ml: tensor[int64, 2],
+    mg: tensor[int64, 2],
+}
+
+let DENSE_MAX = 65536             # a layer runs dense when its two matrices have at most this many entries
+
+# The compiled step machine.
+type Prog = {
+    nw: int,                       # wires
+    layers: list[SLayer],
+    cwires: tensor[int64, 1],      # constant cells and their values
+    cvals: tensor[int64, 1],
+    names: list[str],
+    nuser: int,
+    msize: int,
+    state: tensor[int64, 1],       # state wires
+    next: tensor[int64, 1],        # next-state wires
+    halt: int,                     # halt flag wire
+    sa: list[list[int]],           # reads after layer d (d = 0: before layer 1): address, address^2, read wire
+    spp: list[list[int]],          # ... and their a relu(a), a relu(-a)
+    snn: list[list[int]],
+    sr: list[list[int]],
+    wam: list[int],                # per write slot: masked address, its square, key step, value
+    wap: list[int],
+    wan: list[int],
+    wks: list[int],
+    wv: list[int],
+    ops: int,
+    weights: int,
+    rmax: int,                     # the most nonzero trits in a row
+    wmax: int,                     # every wire must stay within +-wmax (checked mode)
+    stat: logic,                   # proven overflow-free by the interval analysis: no runtime check
+}
+
+type Run = {
+    trace: list[list[int]],        # per step: the user variables and t (and the memory, with snap)
+    steps: int,                    # steps taken (the halting state is trace[steps])
+    halted: logic,
+    err: int,                      # 0, or the error code (ERR_*, or a vm_trap code)
+    e1: int,
+    e2: int,
+    reads: int,                    # memory reads made by the step net
+    mem: map[int, int],            # the index: address -> latest value
+    last: list[int],               # the final state (all variables)
+    prev: list[int],               # the state before the last step
+    outs: list[list[int]],         # o.watch values of every state where state[o.wkey] != 0
+}
+
+# trace: record every state's user variables and t (Run.trace); otherwise only the watched rows.
+type Opts = { max_steps: int, snap: logic, mode: int, t0: int, trace: logic, watch: list[int], wkey: int }
+
+fn opts(max_steps: int, snap: logic, mode: int, t0: int) -> Opts {
+    return Opts { max_steps: max_steps, snap: snap, mode: mode, t0: t0, trace: true, watch: [], wkey: -1 }
+}
+
+# a run that records only the values of `watch` in the states where state[wkey] != 0
+fn opts_watch(max_steps: int, mode: int, t0: int, watch: list[int], wkey: int) -> Opts {
+    return Opts { max_steps: max_steps, snap: false, mode: mode, t0: t0, trace: false, watch: watch, wkey: wkey }
+}
+
+fn vm_new(names: list[str], msize: int) -> Vm { return _vm_new(names, msize, false, [], []) }
+
+# A step machine with declared state ranges: built with the static overflow proof.
+fn vm_new_ranged(names: list[str], msize: int, lo: list[int], hi: list[int]) -> Vm {
+    return _vm_new(names, msize, true, lo, hi)
+}
+
+fn _vm_new(names: list[str], msize: int, stat: logic, lo: list[int], hi: list[int]) -> Vm {
+    let c = wire.w_new()
+    let all: list[str] = []
+    let cur: list[int] = []
+    let slo: list[float] = []
+    let shi: list[float] = []
+    for i in 0..len(names) {
+        let n = names[i]
+        assert(n != "t" & n != "err" & n != "e1" & n != "e2", "vm: t, err, e1, e2 are the machine's")
+        push(all, n)
+        push(cur, w_input(c))
+        if stat {
+            push(slo, float(lo[i]))
+            push(shi, float(hi[i]))
+        }
+    }
+    for n in ["t", "err", "e1", "e2"] {
+        push(all, n)
+        push(cur, w_input(c))
+    }
+    for r in [(0.0, 72057594037927936.0), (0.0, 1000000.0), (-float(IMAX), float(IMAX)), (-float(IMAX), float(IMAX))] {
+        push(slo, r.0)
+        push(shi, r.1)
+    }
+    let nxt: list[int] = []
+    for w in cur { push(nxt, w) }
+    return Vm { c: c, names: all, nuser: len(names), cur: cur, nxt: nxt, raddr: [], rsp: [], rsn: [], rwire: [], waddr: [],
+                wval: [], wen: [], tflag: [], tcode: [], ti1: [], ti2: [], msize: msize, stat: stat, slo: slo,
+                shi: shi, decl: map_new(), dlo: [], dhi: [] }
+}
+
+# Declare that wire w always lies in [lo, hi] (and that its row's true value fits int64): a lemma the
+# caller's construction proves. Used by the static interval analysis instead of the row's interval.
+fn vm_declare(m: Vm, w: int, lo: int, hi: int) {
+    if m.stat {
+        map_set(m.decl, w, len(m.dlo))
+        push(m.dlo, float(lo))
+        push(m.dhi, float(hi))
+    }
+}
+
+# Safe select: cond (a 0 / 1 wire) ? on : off  =  on * relu(cond) + off * relu(1 - cond). Unlike
+# wire.w_select it never forms on - off, so it is exact for any two tern ints. lo / hi: the result's
+# range (declared).
+fn vm_sel(m: Vm, cond: int, on: int, off: int, lo: int, hi: int) -> int {
+    let c = m.c
+    let a = w_reglu(c, [(on, 1)], 0, [(cond, 1)], 0)
+    let b = w_reglu(c, [(off, 1)], 0, [(cond, -1)], 1)
+    let r = w_lin(c, [(a, 1), (b, 1)], 0)
+    vm_declare(m, r, lo, hi)
+    return r
+}
+
+# clamp(a, lo, hi) = a - relu(a - hi) + relu(lo - a), declared [lo, hi]
+fn vm_clamp(m: Vm, a: int, lo: int, hi: int) -> int {
+    let c = m.c
+    let x = a
+    let y = a
+    if lo <= 0 & hi >= 0 & max(hi, -lo) > IMAX / 4 {
+        # wide bounds: relu(a - hi) = relu(relu(a) - hi), so a - hi stays within the machine's range
+        x = w_reglu(c, [], 1, [(a, 1)], 0)
+        y = w_reglu(c, [], 1, [(a, -1)], 0)
+        let r2 = w_lin(c, [(a, 1), (w_reglu(c, [], 1, [(x, 1)], -hi), -1), (w_reglu(c, [], 1, [(y, 1)], lo), 1)], 0)
+        vm_declare(m, r2, lo, hi)
+        return r2
+    }
+    let r = w_lin(c, [(a, 1), (w_reglu(c, [], 1, [(a, 1)], -hi), -1), (w_reglu(c, [], 1, [(a, -1)], lo), 1)], 0)
+    vm_declare(m, r, lo, hi)
+    return r
+}
+
+# A sum of terms at most one of which is nonzero (one-hot gated contributions), each within [lo, hi]
+# (and 0 within it): a fan-in-8 tree whose every node is declared [lo, hi].
+fn vm_onehot_sum(m: Vm, ts: list[(int, int)], lo: int, hi: int) -> int {
+    let c = m.c
+    if len(ts) == 0 { return w_const(c, 0) }
+    if len(ts) <= 8 {
+        let r = w_lin(c, ts, 0)
+        vm_declare(m, r, lo, hi)
+        return r
+    }
+    let parts: list[(int, int)] = []
+    let i = 0
+    while i < len(ts) {
+        let j = min(i + 8, len(ts))
+        let r = w_lin(c, ts[i..j], 0)
+        vm_declare(m, r, lo, hi)
+        push(parts, (r, 1))
+        i = j
+    }
+    return vm_onehot_sum(m, parts, lo, hi)
+}
+
+fn _index(names: list[str], name: str) -> int {
+    for i in 0..len(names) {
+        if names[i] == name { return i }
+    }
+    panic("vm: no state variable " + name)
+    return -1
+}
+
+# The wire of a state variable's current value.
+fn vm_var(m: Vm, name: str) -> int { return m.cur[_index(m.names, name)] }
+
+# Set a state variable's next value (the wire computing it from the current state).
+fn vm_set(m: Vm, name: str, w: int) {
+    let i = _index(m.names, name)
+    assert(i < m.nuser, "vm: t, err, e1, e2 are set by the machine")
+    m.nxt[i] = w
+}
+
+# [lo <= a < hi] (0 / 1)
+fn _inrange(m: Vm, a: int, lo: int, hi: int) -> int {
+    let c = m.c
+    let ge = wire.w_ge(c, a, w_const(c, lo))
+    let lt = wire.w_lt(c, a, w_const(c, hi))
+    vm_declare(m, ge, 0, 1)
+    vm_declare(m, lt, 0, 1)
+    let r = w_reglu(c, [(ge, 1)], 0, [(lt, 1)], 0)
+    vm_declare(m, r, 0, 1)
+    return r
+}
+
+# A raise-if: when the 0 / 1 wire flag is 1 (and the loop runs), the machine stops with err = code.
+fn vm_trap(m: Vm, flag: int, code: int, i1: int, i2: int) {
+    push(m.tflag, flag)
+    push(m.tcode, code)
+    push(m.ti1, i1)
+    push(m.ti2, i2)
+}
+
+# A memory read of the address wire `addr`: a new wire holding mem[addr]. A read outside 0..M-1 stops
+# the machine with ERR_READ. Writes made earlier in this step (vm_write calls before this read) are
+# forwarded: the latest one to the same address wins over the memory.
+fn vm_read(m: Vm, addr: int) -> int { return vm_read_ranged(m, addr, -IMAX, IMAX) }
+
+# vm_read whose value is declared to lie in lo..hi (a lemma about what the program stores there)
+fn vm_read_ranged(m: Vm, addr: int, lo: int, hi: int) -> int {
+    let c = m.c
+    let a = addr
+    if m.stat { a = vm_clamp(m, addr, -1, m.msize) }       # the query's address (squared below)
+    let sp_ = w_reglu(c, [(a, 1)], 0, [(a, 1)], 0)
+    let sn_ = w_reglu(c, [(a, 1)], 0, [(a, -1)], 0)
+    let r = w_input(c)
+    pop(c.inputs)                        # filled by attention, not an input of the step
+    c.depth[r] = max(c.depth[sp_], c.depth[sn_])
+    vm_declare(m, r, lo, hi)             # memory holds tern ints
+    push(m.raddr, a)
+    push(m.rsp, sp_)
+    push(m.rsn, sn_)
+    push(m.rwire, r)
+    if m.msize >= 0 {
+        let bad = w_lin(c, [(_inrange(m, addr, 0, m.msize), -1)], 1)
+        vm_trap(m, bad, ERR_READ, addr, w_const(c, 0))
+    }
+    let v = r
+    for w in 0..len(m.waddr) {
+        let hit = wire.w_eq(c, m.waddr[w], a)
+        vm_declare(m, hit, 0, 1)
+        if m.wen[w] != 0 {
+            hit = w_reglu(c, [(hit, 1)], 0, [(m.wen[w], 1)], 0)
+            vm_declare(m, hit, 0, 1)
+        }
+        v = vm_sel(m, hit, m.wval[w], v, -IMAX, IMAX)
+        vm_declare(m, v, lo, hi)
+    }
+    return v
+}
+
+# A memory write (one KV row per step): mem[addr] = val, if the 0 / 1 wire en is 1. A write outside
+# 0..M-1 stops the machine with ERR_WRITE (and is not made).
+fn vm_write_if(m: Vm, en: int, addr: int, val: int) {
+    let c = m.c
+    let e = en
+    let a = addr
+    if m.msize >= 0 {
+        let ok = _inrange(m, addr, 0, m.msize)
+        let bad = w_lin(c, [(ok, -1)], 1)
+        if en != 0 {
+            bad = w_reglu(c, [(bad, 1)], 0, [(en, 1)], 0)
+            e = w_reglu(c, [(ok, 1)], 0, [(en, 1)], 0)
+            vm_declare(m, bad, 0, 1)
+            vm_declare(m, e, 0, 1)
+        } else {
+            e = ok
+        }
+        vm_trap(m, bad, ERR_WRITE, addr, w_const(c, 0))
+    }
+    if m.stat { a = vm_clamp(m, addr, -1, m.msize) }
+    push(m.waddr, a)
+    push(m.wval, val)
+    push(m.wen, e)
+}
+
+fn vm_write(m: Vm, addr: int, val: int) { vm_write_if(m, 0, addr, val) }   # wire 0: the constant 1
+
+# 0 / 1 helpers for loop conditions
+fn vm_ne(c: Circuit, a: int, b: int) -> int { return w_lin(c, [(wire.w_eq(c, a, b), -1)], 1) }
+
+# The sum of many terms as a tree of fan-in 8 (keeps every row short: the overflow bound uses the
+# longest row).
+fn bsum(c: Circuit, ts: list[(int, int)], k: int) -> int {
+    if len(ts) <= 8 { return w_lin(c, ts, k) }
+    let parts: list[(int, int)] = []
+    let i = 0
+    while i < len(ts) {
+        let j = min(i + 8, len(ts))
+        push(parts, (w_lin(c, ts[i..j], 0), 1))
+        i = j
+    }
+    return bsum(c, parts, k)
+}
+
+# Close the body: the next state is the body's while cond == 1 and no error is set, else the state
+# stays (the halted state is a fixed point), t counts the steps taken, writes and traps only count
+# while the loop runs. A step that raises an error commits nothing but err (its state and writes are
+# dropped, like an exception).
+fn vm_build(m: Vm, cond: int) -> Prog {
+    let c = m.c
+    let nu = m.nuser
+    let t = m.cur[nu]
+    let err = m.cur[nu + 1]
+    let stop = wire.w_gt(c, err, w_const(c, 0))
+    vm_declare(m, stop, 0, 1)
+    let run = w_reglu(c, [(cond, 1)], 0, [(stop, -1)], 1)          # cond * relu(1 - stop): cond must be a bit
+    vm_declare(m, run, 0, 1)
+    let et: list[(int, int)] = []
+    let i1: list[(int, int)] = []
+    let i2: list[(int, int)] = []
+    let fs: list[(int, int)] = []
+    for k in 0..len(m.tflag) {
+        let f = w_reglu(c, [(m.tflag[k], 1)], 0, [(run, 1)], 0)
+        vm_declare(m, f, 0, 1)                                     # flags are bits
+        push(fs, (f, 1))
+        push(et, (w_reglu(c, [], m.tcode[k], [(f, 1)], 0), 1))
+        push(i1, (w_reglu(c, [(m.ti1[k], 1)], 0, [(f, 1)], 0), 1))
+        push(i2, (w_reglu(c, [(m.ti2[k], 1)], 0, [(f, 1)], 0), 1))
+    }
+    # a step that raises commits nothing but the error: commit = run * relu(1 - faults)
+    let commit = run
+    if len(fs) > 0 {
+        commit = w_reglu(c, [(run, 1)], 0, [(vm_onehot_sum(m, fs, 0, 1000), -1)], 1)
+        vm_declare(m, commit, 0, 1)
+    }
+    let nx: list[int] = []
+    for i in 0..nu {
+        if m.nxt[i] == m.cur[i] {
+            push(nx, m.cur[i])
+        } else {
+            push(nx, vm_sel(m, commit, m.nxt[i], m.cur[i], _lo(m, i), _hi(m, i)))
+        }
+    }
+    let tn = w_lin(c, [(t, 1), (commit, 1)], 0)
+    vm_declare(m, tn, 0, 72057594037927936)           # the runner keeps t0 + steps < 2^56
+    push(nx, tn)
+    let ecur = [err, m.cur[nu + 2], m.cur[nu + 3]]
+    let enew = [et, i1, i2]
+    for k in 0..3 {
+        if len(enew[k]) == 0 {
+            push(nx, ecur[k])
+        } else {
+            # once err is set, run is 0 and the error stays. (The traps of one step are exclusive: the
+            # front ends gate them by one instruction / one condition, so the sums are one of them.)
+            let lo = _lo(m, nu + 1 + k)
+            let hi = _hi(m, nu + 1 + k)
+            push(nx, vm_sel(m, run, vm_onehot_sum(m, enew[k], lo, hi), ecur[k], lo, hi))
+        }
+    }
+    let halt = w_lin(c, [(run, -1)], 1)
+    if m.stat { assert(len(m.tflag) < 1000, "vm: too many traps") }
+    let W = len(m.waddr)
+    assert(W <= 64, "vm: at most 64 write slots (key steps W t must fit)")
+    let wam: list[int] = []
+    let wap: list[int] = []
+    let wan: list[int] = []
+    let wks: list[int] = []
+    for w in 0..W {
+        let en = commit
+        if m.wen[w] != 0 {
+            en = w_reglu(c, [(m.wen[w], 1)], 0, [(commit, 1)], 0)
+            vm_declare(m, en, 0, 1)
+        }
+        let am = vm_sel(m, en, m.waddr[w], w_const(c, NOADDR), NOADDR, max(m.msize, 0))
+        push(wam, am)
+        push(wap, w_reglu(c, [(am, 1)], 0, [(am, 1)], 0))
+        push(wan, w_reglu(c, [(am, 1)], 0, [(am, -1)], 0))
+        push(wks, w_lin(c, [(t, W)], w))
+    }
+    return _compile(m, nx, halt, wam, wap, wan, wks)
+}
+
+fn _lo(m: Vm, i: int) -> int {
+    if m.stat { return int(m.slo[i]) }
+    return -IMAX
+}
+
+fn _hi(m: Vm, i: int) -> int {
+    if m.stat { return int(m.shi[i]) }
+    return IMAX
+}
+
+fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wap: list[int], wan: list[int], wks: list[int]) -> Prog {
+    let c = m.c
+    let n = wire.w_size(c)
+    let nl = wire.w_layers(c)
+    let by: list[list[int]] = []
+    for d in 0..nl + 1 { push(by, []) }
+    let cw: list[int] = []
+    let cv: list[int] = []
+    for w in 0..n {
+        if c.kind[w] == 2 { push(by[c.depth[w]], w) }
+        if c.kind[w] == 1 {
+            push(cw, w)
+            push(cv, c.cval[w])
+        }
+    }
+    let layers: list[SLayer] = []
+    let ops = 0
+    let nz = 0
+    let rmax = 1
+    for d in 1..nl + 1 {
+        let lr: list[int] = []
+        let lc: list[int] = []
+        let lk: list[int] = []
+        let nd = len(by[d])
+        for k in 0..nd {
+            let w = by[d][k]
+            for t in c.left[w] {
+                push(lr, k)
+                push(lc, t.0)
+                push(lk, t.1)
+            }
+            for t in c.gate[w] {
+                push(lr, nd + k)
+                push(lc, t.0)
+                push(lk, t.1)
+            }
+            rmax = max(rmax, max(len(c.left[w]), len(c.gate[w])))
+            nz = nz + len(c.left[w]) + len(c.gate[w])
+        }
+        ops = ops + len(by[d])
+        push(layers, _slayer(lr, lc, lk, by[d], nd))
+    }
+    # |v| <= wmax keeps every row sum within int64: rmax * wmax < 2^63; and wmax <= INT_MAX (tern ints)
+    let wmax = INT_MAX
+    if rmax > 1 { wmax = (4611686018427387903 - rmax) / rmax * 2 }
+    if m.stat == false {
+        for x in cv { assert(abs(x) <= wmax, "vm: a constant outside the machine's range") }
+    } else {
+        let why = _intervals(m, nx)
+        assert(why == "", "vm: the static range proof failed: " + why)
+    }
+    let sa: list[list[int]] = []
+    let spp: list[list[int]] = []
+    let snn: list[list[int]] = []
+    let sr: list[list[int]] = []
+    for d in 0..nl + 1 {
+        push(sa, [])
+        push(spp, [])
+        push(snn, [])
+        push(sr, [])
+    }
+    for k in 0..len(m.rwire) {
+        let d = c.depth[m.rwire[k]]
+        push(sa[d], m.raddr[k])
+        push(spp[d], m.rsp[k])
+        push(snn[d], m.rsn[k])
+        push(sr[d], m.rwire[k])
+    }
+    return Prog {
+        nw: n, layers: layers, cwires: tensor(cw, "int64"), cvals: tensor(cv, "int64"), names: m.names,
+        nuser: m.nuser, msize: m.msize, state: tensor(m.cur, "int64"), next: tensor(nx, "int64"), halt: halt,
+        sa: sa, spp: spp, snn: snn, sr: sr, wam: wam, wap: wap, wan: wan, wks: wks, wv: m.wval, ops: ops, weights: nz, rmax: rmax,
+        wmax: wmax, stat: m.stat,
+    }
+}
+
+fn _iv(lo: list[float], hi: list[float], ts: list[(int, int)]) -> (float, float) {
+    let a = 0.0
+    let b = 0.0
+    for t in ts {
+        if t.1 > 0 {
+            a = a + lo[t.0]
+            b = b + hi[t.0]
+        } else {
+            a = a - hi[t.0]
+            b = b - lo[t.0]
+        }
+    }
+    return (a, b)
+}
+
+# The static range proof: an interval for every wire (inputs: the declared state ranges; reads and
+# declared wires: their declarations; rows: interval arithmetic). Every row's |l|, |g| and |l relu(g)|
+# must fit int64, every next state its declared range, every written value a tern int. "" when proven,
+# else what failed.
+fn _intervals(m: Vm, nx: list[int]) -> str {
+    let c = m.c
+    let n = wire.w_size(c)
+    let lo: list[float] = []
+    let hi: list[float] = []
+    for w in 0..n {
+        push(lo, 0.0)
+        push(hi, 0.0)
+    }
+    let isstate = map_new()
+    for k in 0..len(m.cur) {
+        lo[m.cur[k]] = m.slo[k]
+        hi[m.cur[k]] = m.shi[k]
+        map_set(isstate, m.cur[k], 1)
+    }
+    for w in 0..n {
+        let d = map_get_or(m.decl, w, -1)
+        if d >= 0 {
+            lo[w] = m.dlo[d]
+            hi[w] = m.dhi[d]
+        } else {
+            let k = c.kind[w]
+            if k == 1 {
+                lo[w] = float(c.cval[w])
+                hi[w] = float(c.cval[w])
+            }
+            if k == 0 & map_get_or(isstate, w, 0) == 0 { return format("wire {}: an input without a range", w) }
+            if k == 2 {
+                let l = _iv(lo, hi, c.left[w])
+                let g = _iv(lo, hi, c.gate[w])
+                if max(abs(l.0), abs(l.1)) > FLIM | max(abs(g.0), abs(g.1)) > FLIM {
+                    let ts: list[str] = []
+                    for t in c.left[w] { push(ts, format("{}*w{}[{},{}]", t.1, t.0, lo[t.0], hi[t.0])) }
+                    return format("wire {}: a row of range [{}, {}] x relu([{}, {}]): {}", w, l.0, l.1, g.0, g.1, join(ts, " "))
+                }
+                let r0 = max(g.0, 0.0)
+                let r1 = max(g.1, 0.0)
+                let p = [l.0 * r0, l.0 * r1, l.1 * r0, l.1 * r1]
+                let a = min(min(p[0], p[1]), min(p[2], p[3]))
+                let b = max(max(p[0], p[1]), max(p[2], p[3]))
+                if max(abs(a), abs(b)) > FLIM { return format("wire {}: a product of range [{}, {}]", w, a, b) }
+                lo[w] = a
+                hi[w] = b
+            }
+        }
+    }
+    for k in 0..len(nx) {
+        let w = nx[k]
+        if lo[w] < m.slo[k] | hi[w] > m.shi[k] {
+            return format("next {} (wire {}): [{}, {}] outside [{}, {}]", m.names[k], w, lo[w], hi[w], m.slo[k], m.shi[k])
+        }
+    }
+    for w in m.wval {
+        if lo[w] < -float(IMAX) | hi[w] > float(IMAX) { return format("written value (wire {}) not a tern int", w) }
+    }
+    return ""
+}
+
+# ---- the attention memory ----------------------------------------------------------------------
+
+# The KV cache as the attention sees it: keys (a, a, -p, n, -1, 1) with p = a relu(a), n = a relu(-a)
+# (a^2 = p - n), key steps, values; row 0 the default row. A query of address r is (r, r, 1, 1, p_r, n_r):
+#   s1 = 2 r a - p + n - p_r + n_r = 2 r a - a^2 - r^2 = -(r - a)^2
+# (the net gives a^2 as the two products p, n, one layer; their difference is folded into the score).
+# (the tensors sit in one-element lists so that the cache can grow)
+type Kv = { keys: list[tensor[int64, 2]], ks: list[tensor[int64, 1]], vals: list[tensor[int64, 1]], n: list[int] }
+
+fn kv_new(cap: int) -> Kv {
+    let kv = Kv { keys: [zeros("int64", [cap + 1, 6])], ks: [zeros("int64", [cap + 1])], vals: [zeros("int64", [cap + 1])],
+                  n: [1] }
+    kv.ks[0][0] = -2                     # the default row: key 0 (matches every address), value 0
+    return kv
+}
+
+fn kv_append(kv: Kv, a: int, p: int, q: int, ks: int, v: int) {
+    let n = kv.n[0]
+    if n == len(kv.ks[0]) {
+        let cap = 2 * n
+        let k2 = zeros("int64", [cap, 6])
+        let s2 = zeros("int64", [cap])
+        let v2 = zeros("int64", [cap])
+        assign(k2[0..n], kv.keys[0])
+        assign(s2[0..n], kv.ks[0])
+        assign(v2[0..n], kv.vals[0])
+        kv.keys[0] = k2
+        kv.ks[0] = s2
+        kv.vals[0] = v2
+    }
+    kv.keys[0][n] = tensor([a, a, -p, q, -1, 1], "int64")
+    kv.ks[0][n] = ks
+    kv.vals[0][n] = v
+    kv.n[0] = n + 1
+}
+
+# a write of address a (computing its p, n here: tests and the prompt)
+fn kv_append_at(kv: Kv, a: int, ks: int, v: int) { kv_append(kv, a, a * max(a, 0), a * max(-a, 0), ks, v) }
+
+# exactly one-hot integer softmax weights of the scores s (max gap 1 -> 0), as 0 / 1
+fn _hard(s: tensor[int64, 1]) -> tensor[int64, 1] {
+    let z = max(s - tmax(s), -64) * READ_SCALE
+    let p = iexp(shl(z, 16))
+    return p / tsum(p)
+}
+
+# Read address r (p, q: r relu(r), r relu(-r) from the net): the lexicographic hard attention over the cache.
+fn attn_read(kv: Kv, r: int, p: int, q: int) -> int {
+    let n = kv.n[0]
+    let s1 = kv.keys[0][0..n] @ tensor([r, r, 1, 1, p, q], "int64")     # -(r - a)^2
+    let mask = gt(iexp(shl(max(s1 - tmax(s1), -64) * READ_SCALE, 16)), 0)   # the rows with s1 = max (= 0)
+    assert(tsum(cast(mask, "int64")) >= 1, "vm: no row matches")
+    let ks = kv.ks[0][0..n]
+    let lo = tmin(ks) - 1
+    let s2 = where(mask, ks, lo)
+    let w = _hard(s2)
+    let pp = iexp(shl(max(s2 - tmax(s2), -64) * READ_SCALE, 16))
+    assert(tsum(cast(gt(pp, 0), "int64")) == 1 & tsum(w) == 1, "vm: a memory read is not one-hot")
+    return tsum(w * kv.vals[0][0..n])
+}
+
+fn attn_read_at(kv: Kv, r: int) -> int { return attn_read(kv, r, r * max(r, 0), r * max(-r, 0)) }
+
+# ---- the runner --------------------------------------------------------------------------------
+
+# floor(a / b) for a >= 0, b > 0
+fn _floor_div(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# One layer, with the overflow check: l * relu(g) must stay within +-wmax (l, g themselves cannot wrap:
+# |v| <= wmax and at most rmax trits per row). Returns the new v, or an empty tensor on overflow.
+fn _layer(l: SLayer, v: tensor[int64, 1], wmax: int) -> tensor[int64, 1] {
+    let lg = scatter_add(zeros("int64", [2 * l.n]), l.row, take(v, l.col) * l.coef)
+    let lv = lg[0..l.n]
+    let gv = max(lg[l.n..2 * l.n], 0)
+    let a = tmax(min(abs(lg), wmax + 1))           # bounds both |l| and g
+    if a > 0 {
+        if a > _floor_div(wmax, a) {
+            # exact check per row: |l| * g > wmax  <=>  |l| > floor(wmax / g)
+            let q = floordiv(zeros("int64", [l.n]) + wmax, max(gv, 1))
+            let bad = cast(gt(gv, 0), "int64") * cast(gt(abs(lv), q), "int64")
+            if tsum(bad) > 0 { return zeros("int64", [0]) }
+        }
+    }
+    return scatter_add(v, l.idx, lv * gv)
+}
+
+fn _read(kv: Kv, mem: map[int, int], mode: int, a: int, p: int, q: int) -> int {
+    if mode == READ_INDEX { return map_get_or(mem, a, 0) }
+    let x = attn_read(kv, a, p, q)
+    if mode == READ_CHECK { assert_eq(x, map_get_or(mem, a, 0)) }
+    return x
+}
+
+# One layer without a check (static mode: proven overflow-free).
+fn _slayer(lr: list[int], lc: list[int], lk: list[int], idx: list[int], nd: int) -> SLayer {
+    let pos = map_new()
+    let cols: list[int] = []
+    for x in lc {
+        if map_get_or(pos, x, -1) < 0 {
+            map_set(pos, x, len(cols))
+            push(cols, x)
+        }
+    }
+    let u = len(cols)
+    let dense = 2 * nd * u <= DENSE_MAX & u > 0
+    let ml = reshape(tensor([0], "int64"), [1, 1])
+    let mg = ml
+    if dense {
+        let flat: list[int] = []
+        for k in 0..2 * nd * u { push(flat, 0) }
+        for k in 0..len(lr) {
+            let at = lr[k] * u + map_get_or(pos, lc[k], 0)
+            flat[at] = flat[at] + lk[k]
+        }
+        let t = tensor(flat, "int64")
+        ml = reshape(t[0..nd * u], [nd, u])
+        mg = reshape(t[nd * u..2 * nd * u], [nd, u])
+    }
+    return SLayer { row: tensor(lr, "int64"), col: tensor(lc, "int64"), coef: tensor(lk, "int64"),
+                    idx: tensor(idx, "int64"), n: nd, dense: dense, cols: tensor(cols, "int64"), ml: ml, mg: mg }
+}
+
+fn _layer_fast(l: SLayer, v: tensor[int64, 1]) -> tensor[int64, 1] {
+    if l.dense {
+        let x = take(v, l.cols)
+        return scatter_add(v, l.idx, (l.ml @ x) * max(l.mg @ x, 0))
+    }
+    let lg = scatter_add(zeros("int64", [2 * l.n]), l.row, take(v, l.col) * l.coef)
+    return scatter_add(v, l.idx, lg[0..l.n] * max(lg[l.n..2 * l.n], 0))
+}
+
+# Run from the state `init` (the user variables) and the memory mem0 (the first len(mem0) cells) until the
+# halt flag or o.max_steps steps. o.snap: every trace row also holds the memory 0..M-1 (as the reads see it).
+fn vm_run_opts(P: Prog, init: list[int], mem0: list[int], o: Opts) -> Run {
+    assert(len(init) == P.nuser, "vm: wrong number of state variables")
+    assert(o.t0 >= 0 & o.t0 + o.max_steps < 72057594037927936, "vm: t must stay below 2^56")
+    let W = len(P.wv)
+    let attn = o.mode != READ_INDEX
+    let kv = kv_new(len(mem0) + 64)
+    let mem = map_new()
+    for a in 0..len(mem0) {
+        if attn { kv_append_at(kv, a, -1, mem0[a]) }
+        map_set(mem, a, mem0[a])
+    }
+    let s0: list[int] = []
+    for x in init { push(s0, x) }
+    for x in [o.t0, 0, 0, 0] { push(s0, x) }
+    let st = tensor(s0, "int64")
+    let prev = st
+    let base = scatter_add(zeros("int64", [P.nw]), P.cwires, P.cvals)
+    let wslots: list[int] = []
+    for part in [P.wam, P.wap, P.wan, P.wks, P.wv] {
+        for x in part { push(wslots, x) }
+    }
+    let wsel = tensor(wslots, "int64")
+    let watch = tensor(o.watch, "int64")
+    let trace: list[list[int]] = []
+    let outs: list[list[int]] = []
+    let reads = 0
+    let steps = 0
+    let halted = false
+    let ovf = -1
+    let nl = len(P.layers)
+    let nst = len(s0)
+    # the stages that read, and their wires as tensors
+    let rd: list[int] = []
+    let ra: list[tensor[int64, 1]] = []
+    let rq: list[tensor[int64, 1]] = []
+    let rn: list[tensor[int64, 1]] = []
+    let rr: list[tensor[int64, 1]] = []
+    for d in 0..nl + 1 {
+        if len(P.sa[d]) > 0 {
+            push(rd, d)
+            push(ra, tensor(P.sa[d], "int64"))
+            push(rq, tensor(P.spp[d], "int64"))
+            push(rn, tensor(P.snn[d], "int64"))
+            push(rr, tensor(P.sr[d], "int64"))
+        }
+    }
+    let nrd = len(rd)
+    let rat: list[int] = []
+    for d in 0..nl + 1 { push(rat, -1) }
+    for j in 0..nrd { rat[rd[j]] = j }
+    while true {
+        let v = scatter_add(base, P.state, st)
+        let ri = 0
+        if nrd > 0 {
+            if rd[0] == 0 {
+                v = _reads(v, kv, mem, o.mode, ra[0], rq[0], rn[0], rr[0])
+                reads = reads + len(ra[0])
+                ri = 1
+            }
+        }
+        if P.stat {
+            # proven in range: no per-layer check
+            for d in 1..nl + 1 {
+                v = _layer_fast(P.layers[d - 1], v)
+                let j = rat[d]
+                if j >= 0 {
+                    v = _reads(v, kv, mem, o.mode, ra[j], rq[j], rn[j], rr[j])
+                    reads = reads + len(ra[j])
+                }
+            }
+        } else {
+            for d in 1..nl + 1 {
+                if ovf < 0 {
+                    let nv = _layer(P.layers[d - 1], v, P.wmax)
+                    if len(nv) == 0 { ovf = d } else { v = nv }
+                    if ri < nrd & ovf < 0 {
+                        if rd[ri] == d {
+                            v = _reads(v, kv, mem, o.mode, ra[ri], rq[ri], rn[ri], rr[ri])
+                            reads = reads + len(ra[ri])
+                            ri = ri + 1
+                        }
+                    }
+                }
+            }
+        }
+        if o.trace {
+            let row: list[int] = []
+            for k in 0..P.nuser + 1 { push(row, st[k]) }
+            if o.snap {
+                for a in 0..P.msize { push(row, _read(kv, mem, o.mode, a, a * a, 0)) }
+            }
+            push(trace, row)
+        } else {
+            if o.wkey >= 0 {
+                if st[o.wkey] != 0 { push(outs, _ints(take(st, watch))) }
+            }
+        }
+        if ovf >= 0 {
+            st[P.nuser + 1] = ERR_OVERFLOW
+            st[P.nuser + 2] = ovf
+            halted = true
+            break
+        }
+        if v[P.halt] == 1 {
+            halted = true
+            break
+        }
+        if steps == o.max_steps { break }
+        if W > 0 {
+            let wv = _ints(take(v, wsel))
+            for w in 0..W {
+                let a = wv[w]
+                if attn { kv_append(kv, a, wv[W + w], wv[2 * W + w], wv[3 * W + w], wv[4 * W + w]) }
+                if a != NOADDR | attn { map_set(mem, a, wv[4 * W + w]) }
+            }
+        }
+        prev = st
+        st = take(v, P.next)
+        steps = steps + 1
+    }
+    return Run { trace: trace, steps: steps, halted: halted, err: st[P.nuser + 1], e1: st[P.nuser + 2],
+                 e2: st[P.nuser + 3], reads: reads, mem: mem, last: _ints(st), prev: _ints(prev), outs: outs }
+}
+
+fn _ints(t: tensor[int64, 1]) -> list[int] {
+    let out: list[int] = []
+    for x in to_ints(t) { push(out, x) }
+    return out
+}
+
+# the reads of one stage: addresses and squares from v, values into the read wires
+fn _reads(v: tensor[int64, 1], kv: Kv, mem: map[int, int], mode: int, ra: tensor[int64, 1], rq: tensor[int64, 1],
+          rn: tensor[int64, 1], rr: tensor[int64, 1]) -> tensor[int64, 1] {
+    let a = to_ints(take(v, ra))
+    let vals: list[int] = []
+    if mode == READ_INDEX {
+        for x in a { push(vals, map_get_or(mem, x, 0)) }
+    } else {
+        let q = to_ints(take(v, rq))
+        let qn = to_ints(take(v, rn))
+        for k in 0..len(a) { push(vals, _read(kv, mem, mode, a[k], q[k], qn[k])) }
+    }
+    return scatter_add(v, rr, tensor(vals, "int64"))
+}
+
+fn vm_run(P: Prog, init: list[int], mem0: list[int], max_steps: int, snap: logic) -> Run {
+    return vm_run_opts(P, init, mem0, opts(max_steps, snap, READ_INDEX, 0))
+}
+
+# The memory 0..M-1 at the end of a run.
+fn vm_mem(P: Prog, R: Run) -> list[int] {
+    let out: list[int] = []
+    for a in 0..P.msize { push(out, map_get_or(R.mem, a, 0)) }
+    return out
+}
+
+# The state variable `name` at the end of a run.
+fn vm_final(P: Prog, R: Run, name: str) -> int { return R.trace[R.steps][_index(P.names, name)] }
+
+fn err_str(R: Run) -> str {
+    if R.err == ERR_READ { return format("read address {} outside the memory", R.e1) }
+    if R.err == ERR_WRITE { return format("write address {} outside the memory", R.e1) }
+    if R.err == ERR_OVERFLOW { return format("integer overflow (a value left the machine's range, layer {})", R.e1) }
+    return format("error {} ({}, {})", R.err, R.e1, R.e2)
+}
+
+# Size: FFN layers, operations, nonzero trit weights, wires, attention reads per step, write slots per step,
+# attention stages (the layers after which reads happen).
+type Size = { layers: int, ops: int, weights: int, reads: int, writes: int, stages: int, wires: int }
+
+fn vm_size(P: Prog) -> Size {
+    let reads = 0
+    let stages = 0
+    for d in 0..len(P.sa) {
+        reads = reads + len(P.sa[d])
+        if len(P.sa[d]) > 0 { stages = stages + 1 }
+    }
+    return Size { layers: len(P.layers), ops: P.ops, weights: P.weights, reads: reads, writes: len(P.wv),
+                  stages: stages, wires: P.nw }
+}
+
+fn size_str(z: Size) -> str {
+    return format("{} layers, {} ops, {} trit weights, {} wires; {} reads in {} attention stages, {} write slots",
+                  z.layers, z.ops, z.weights, z.wires, z.reads, z.stages, z.writes)
+}

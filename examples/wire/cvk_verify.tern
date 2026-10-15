@@ -1,0 +1,95 @@
+# Run every decompiled program (cvk_progs/*.tern) against its trained model and the task on every
+# input (docs/code_vs_knowledge.md):
+#   fidelity: positions where the program's output equals the model's prediction (must be all)
+#   accuracy: positions where it equals the task's answer
+#
+#   uv run python -m tern examples/wire/cvk_verify.tern        # from the repository root
+
+import tprog as T
+import cvk as K
+import cvk_progs.tprog_reverse as p0
+import cvk_progs.tprog_hist as p1
+import cvk_progs.tprog_nsum as p2
+import cvk_progs.tprog_sort as p3
+import cvk_progs.prev_id_v4_n3_e0 as p4
+import cvk_progs.prev_id_v8_n3_e0 as p5
+import cvk_progs.prev_id_v12_n3_e0 as p6
+import cvk_progs.prev_id_v16_n2_e0 as p7
+import cvk_progs.self_neg_v16_n2_e0 as p8
+import cvk_progs.pair_sum_v3_n3_e0_h4 as p9
+import cvk_progs.pair_sum_v4_n3_e0_h8 as p10
+import cvk_progs.self_rand_v4_n2_e0 as p11
+import cvk_progs.self_rand_v6_n2_e0 as p12
+import cvk_progs.self_rand_v8_n2_e0 as p13
+import cvk_progs.self_rand_v12_n2_e0 as p14
+import cvk_progs.self_rand_v16_n2_e0 as p15
+import cvk_progs.self_rand_v24_n2_e0 as p16
+import cvk_progs.self_rand_v32_n2_e0 as p17
+import cvk_progs.pair_rand_v3_n3_e0 as p18
+import cvk_progs.pair_rand_v4_n3_e0 as p19
+import cvk_progs.pair_rand_v5_n3_e0 as p20
+import cvk_progs.prev_rand_v4_n3_e0 as p21
+import cvk_progs.prev_rand_v8_n3_e0 as p22
+import cvk_progs.prev_rand_v12_n3_e0 as p23
+import cvk_progs.self_neg_v16_n2_e1 as p24
+import cvk_progs.self_neg_v16_n2_e2 as p25
+import cvk_progs.self_neg_v16_n2_e4 as p26
+import cvk_progs.self_neg_v16_n2_e8 as p27
+import cvk_progs.self_neg_v16_n2_e12 as p28
+import cvk_progs.self_neg_v16_n2_e16 as p29
+import cvk_progs.pair_sum_v3_n3_e1_h8 as p30
+import cvk_progs.pair_sum_v3_n3_e2_h8 as p31
+import cvk_progs.pair_sum_v3_n3_e4_h8 as p32
+
+fn check(tag: str, prog: fn(list[int]) -> list[int]) {
+    let t = K.parse_task(tag)
+    let m = T.load_model(K.model_path(t))
+    let xs = K.task_inputs(t)
+    let ys = K.task_targets(t, xs)
+    let pred = T.predict(m, T.to_tensor(xs))
+    let same = 0
+    let right = 0
+    for b in 0..len(xs) {
+        let out = prog(xs[b])
+        for i in 0..len(out) {
+            if out[i] == pred[b][i] { same = same + 1 }
+            if out[i] == ys[b][i] { right = right + 1 }
+        }
+    }
+    let n = len(xs) * len(xs[0])
+    print(format("{}: fidelity {} / {}, accuracy {} / {}", tag, same, n, right, n))
+}
+
+check("tprog_reverse", p0.program)
+check("tprog_hist", p1.program)
+check("tprog_nsum", p2.program)
+check("tprog_sort", p3.program)
+check("prev_id_v4_n3_e0", p4.program)
+check("prev_id_v8_n3_e0", p5.program)
+check("prev_id_v12_n3_e0", p6.program)
+check("prev_id_v16_n2_e0", p7.program)
+check("self_neg_v16_n2_e0", p8.program)
+check("pair_sum_v3_n3_e0_h4", p9.program)
+check("pair_sum_v4_n3_e0_h8", p10.program)
+check("self_rand_v4_n2_e0", p11.program)
+check("self_rand_v6_n2_e0", p12.program)
+check("self_rand_v8_n2_e0", p13.program)
+check("self_rand_v12_n2_e0", p14.program)
+check("self_rand_v16_n2_e0", p15.program)
+check("self_rand_v24_n2_e0", p16.program)
+check("self_rand_v32_n2_e0", p17.program)
+check("pair_rand_v3_n3_e0", p18.program)
+check("pair_rand_v4_n3_e0", p19.program)
+check("pair_rand_v5_n3_e0", p20.program)
+check("prev_rand_v4_n3_e0", p21.program)
+check("prev_rand_v8_n3_e0", p22.program)
+check("prev_rand_v12_n3_e0", p23.program)
+check("self_neg_v16_n2_e1", p24.program)
+check("self_neg_v16_n2_e2", p25.program)
+check("self_neg_v16_n2_e4", p26.program)
+check("self_neg_v16_n2_e8", p27.program)
+check("self_neg_v16_n2_e12", p28.program)
+check("self_neg_v16_n2_e16", p29.program)
+check("pair_sum_v3_n3_e1_h8", p30.program)
+check("pair_sum_v3_n3_e2_h8", p31.program)
+check("pair_sum_v3_n3_e4_h8", p32.program)

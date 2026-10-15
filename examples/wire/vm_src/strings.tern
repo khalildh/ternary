@@ -1,0 +1,13 @@
+let s = "héllo"
+print(s, len(s), s[0], s[1], s + " world", s < "z", "b" > "a", "abc" == "abc", "abc" != "abd")
+let parts = [s, "x", ""]
+print(parts, len(parts[2]), str(-120) + "!", str(true), str('+'), str(()), str([1, 2]), str((1, "a")))
+print(format("{} + {} = {}", 1, 2, 1 + 2), format("{}-{}", "a", [true]), format("{{}}"))
+let t = ""
+for i in 0..5 { t = t + str(i * i) }
+print(t, len(t), t[1..4], s[1..3])
+fn shout(w: str) -> str { return w + "!" }
+print(shout("hey"), "pear" < "apple", "x" <=> "x", "ab" <=> "a")
+let bytes: list[int] = []
+for b in "AZaz" { push(bytes, b) }
+print(bytes, sorted(["b", "a", "c"]))

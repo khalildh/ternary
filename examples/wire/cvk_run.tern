@@ -1,0 +1,49 @@
+# Train a tiny trit transformer on a code-vs-knowledge task, decompile it, measure the program
+# (docs/code_vs_knowledge.md; the tasks and measures: cvk.tern).
+#
+#   uv run python -m tern examples/wire/cvk_run.tern TAG [probe] [keep] [steps] [temp0] [seed] [bestof]
+#   uv run python -m tern examples/wire/cvk_run.tern TAG --emit        # decompile the saved model again
+#
+# Run from the repository root. Trains on every input of the task; writes
+# examples/wire/cvk_models/TAG.txt (the trits) and examples/wire/cvk_progs/TAG.tern (the program).
+# A tprog_TASK tag (a committed tprog model) is always --emit.
+
+import tprog as T
+import tprog_emit as E
+import cvk as K
+
+let argv = args()
+let t = K.parse_task(argv[0])
+let xs = K.task_inputs(t)
+let X = T.to_tensor(xs)
+let Y = T.to_tensor(K.task_targets(t, xs))
+let m = T.new_model(K.task_arch(t))
+let emit_only = t.key == "tprog"
+if len(argv) > 1 {
+    if argv[1] == "--emit" { emit_only = true }
+}
+if emit_only {
+    m = T.load_model(K.model_path(t))
+} else {
+    let probe = 600
+    let keep = 2
+    let steps = 6000
+    let temp0 = 3.0
+    let seed = 100
+    if len(argv) > 1 { probe = parse_int(argv[1]) }
+    if len(argv) > 2 { keep = parse_int(argv[2]) }
+    if len(argv) > 3 { steps = parse_int(argv[3]) }
+    if len(argv) > 4 { temp0 = parse_float(argv[4]) }
+    if len(argv) > 5 { seed = parse_int(argv[5]) }
+    if len(argv) > 6 { T.best_of(parse_int(argv[6])) }
+    let t0 = clock_ns()
+    m = K.train(t, X, Y, probe, keep, steps, temp0, seed)
+    print(format("{}: trained in {} s (probe {}, keep {}, steps {}, temp0 {}, seed {})", t.tag,
+                 (clock_ns() - t0) / 1000000000, probe, keep, steps, temp0, seed))
+    T.save_model(K.model_path(t), m)
+}
+let d = K.decompile(t, m, X)
+write_file("examples/wire/cvk_progs/" + t.tag + ".tern", d.text)
+print(K.ROW_HEADER)
+print(K.row_line(K.row(t, m, X, Y, d)))
+print(d.text)

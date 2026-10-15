@@ -1,0 +1,27 @@
+# `tprog_hist` decompiled from examples/wire/tprog_models/hist.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 count head: each query counts the keys with tok[k] != tok[q]
+    let count0: list[int] = []
+    for q in 0..n {
+        let c = 0
+        for k in 0..n {
+            if tok[k] != tok[q] { c = c + 1 }
+        }
+        if c == 0 { c = n }          # no key matches: every score ties
+        push(count0, c)
+    }
+    # readout: out = 4 - count0[q], except at 1 combination of its variables
+    let out: list[int] = []
+    for q in 0..n {
+        let y = 4 - count0[q]
+        if count0[q] == 4 { y = 4 }
+        push(out, y)
+    }
+    return out
+}

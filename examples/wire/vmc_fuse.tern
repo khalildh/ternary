@@ -1,0 +1,376 @@
+# vmc_fuse: fewer steps per loop iteration (docs/wire_vm.md, "Fused blocks").
+#
+# The lowering emits one small instruction per step. This pass turns runs of pure instructions (mov, br,
+# jmp: no memory, no calls, no output) into single `blk` instructions: a parallel assignment of the registers
+# from the values at the block's entry (the instructions' expressions composed by substitution) and a next-pc
+# expression. Then, as long as the composed expressions stay within a depth budget (they are built in every
+# step's net, so a deeper block deepens every step):
+#   - chain: a pure block whose only predecessor is a pure block that jumps to it is merged into it;
+#   - if-conversion: br c ? T : E where T and E are pure, have that br as their only predecessor and rejoin
+#     at the same label becomes one block of selects (c ? T's value : E's value);
+#   - tail duplication: a pure block jumping to a small pure block (a loop header) evaluates the header too,
+#     so a loop whose body is pure runs one step per iteration.
+# A branch on an unknown condition still traps: every fused condition contributes to the block's "bad" flag,
+# under the conditions that lead to it.
+
+import vmc_ir as R
+import vmc_lower as W
+from vmc_ir import Pe, Ins
+from vmc_lower import Low
+
+let BUDGET = [16]        # layers of composed expression per block (xw builders: add 4, lt 4, sel 4, ...)
+
+type Blk = { s: int, e: int, dests: list[int], vals: list[int], next: int, bad: int, alive: logic, dup: logic }
+
+fn _pure(I: Ins) -> logic { return I.op == "mov" | I.op == "br" | I.op == "jmp" }
+
+fn _term(I: Ins) -> logic {
+    let o = I.op
+    return o == "jmp" | o == "br" | o == "ret" | o == "halt" | o == "trap"
+}
+
+fn _lab(P: Pe, l: int) -> int { return R.pe(P, "label", "s", l, -1, -1, -1) }
+
+# e with the registers of `env` (reg -> pe) replaced
+fn subst(P: Pe, e: int, env: map[int, int], memo: map[int, int]) -> int {
+    if e < 0 { return e }
+    let o = P.op[e]
+    if o == "reg" { return map_get_or(env, P.v[e], e) }
+    if o == "const" | o == "layout" | o == "label" { return e }
+    let m = map_get_or(memo, e, -1)
+    if m >= 0 { return m }
+    let a = subst(P, P.a[e], env, memo)
+    let b = subst(P, P.b[e], env, memo)
+    let c = subst(P, P.c[e], env, memo)
+    let r = e
+    if a != P.a[e] | b != P.b[e] | c != P.c[e] { r = R.pe(P, o, P.dom[e], P.v[e], a, b, c) }
+    map_set(memo, e, r)
+    return r
+}
+
+fn _w(o: str) -> int {
+    if o == "reg" | o == "const" | o == "layout" | o == "label" { return 0 }
+    if o == "neg" { return 1 }
+    if o == "abs" | o == "isunk" { return 3 }
+    if o == "eq" { return 4 }
+    if o == "cmp3" | o == "min" | o == "max" { return 9 }
+    return 5
+}
+
+fn depth(P: Pe, e: int, memo: map[int, int]) -> int {
+    if e < 0 { return 0 }
+    let m = map_get_or(memo, e, -1)
+    if m >= 0 { return m }
+    let d = _w(P.op[e]) + max(depth(P, P.a[e], memo), max(depth(P, P.b[e], memo), depth(P, P.c[e], memo)))
+    map_set(memo, e, d)
+    return d
+}
+
+fn _env(b: Blk) -> map[int, int] {
+    let m = map_new()
+    for i in 0..len(b.dests) { map_set(m, b.dests[i], b.vals[i]) }
+    return m
+}
+
+fn _blk_depth(P: Pe, b: Blk, memo: map[int, int]) -> int {
+    let d = max(depth(P, b.next, memo), depth(P, b.bad, memo))
+    for v in b.vals { d = max(d, depth(P, v, memo)) }
+    return d
+}
+
+# b then c (c's expressions read b's results)
+fn _compose(P: Pe, b: Blk, c: Blk) -> Blk {
+    let env = _env(b)
+    let memo = map_new()
+    let dests: list[int] = []
+    let vals: list[int] = []
+    let cd = _env(c)
+    for i in 0..len(b.dests) {
+        if map_get_or(cd, b.dests[i], -1) < 0 {
+            push(dests, b.dests[i])
+            push(vals, b.vals[i])
+        }
+    }
+    for i in 0..len(c.dests) {
+        push(dests, c.dests[i])
+        push(vals, subst(P, c.vals[i], env, memo))
+    }
+    let bad = _lor(P, b.bad, subst(P, c.bad, env, memo))
+    return Blk { s: b.s, e: b.e, dests: dests, vals: vals, next: subst(P, c.next, env, memo), bad: bad, alive: true,
+                 dup: b.dup }
+}
+
+fn _lor(P: Pe, a: int, b: int) -> int {
+    if a < 0 { return b }
+    if b < 0 { return a }
+    return R.pe(P, "lor", "s", 0, a, b, -1)
+}
+
+fn _false(P: Pe) -> int { return R.pconst(P, -1) }
+
+# The pass: L.code / L.labels / L.ranges rewritten in place.
+fn fuse(L: Low) {
+    let P = L.P
+    let code = L.code
+    let n = len(code)
+    # label targets and reference counts (every way a label can be used)
+    let target = map_new()
+    for l in 0..len(L.labels) {
+        if L.labels[l] >= 0 { map_set(target, L.labels[l], 1) }
+    }
+    # references per target instruction (several labels may name one instruction)
+    let refs = map_new()
+    for I in code {
+        if I.lab >= 0 { _ref(refs, L.labels[I.lab], 1) }
+        if I.lab2 >= 0 { _ref(refs, L.labels[I.lab2], 1) }
+    }
+    for k in 0..len(P.op) {
+        if P.op[k] == "label" { _ref(refs, L.labels[P.v[k]], 2) }
+    }
+    for inst in L.insts { _ref(refs, L.labels[inst.label], 2) }
+    for r in L.ranges { map_set(target, r.0, 1) }
+    # the label of each instruction index that is a target (one is enough to name it)
+    let lab_at = map_new()
+    for l in 0..len(L.labels) {
+        if L.labels[l] >= 0 & map_get_or(lab_at, L.labels[l], -1) < 0 { map_set(lab_at, L.labels[l], l) }
+    }
+    # pure runs -> blocks
+    let blocks: list[Blk] = []
+    let blk_at = map_new()           # start index -> block
+    let i = 0
+    while i < n {
+        if _pure(code[i]) {
+            let s = i
+            let env = map_new()
+            let memo = map_new()
+            let next = -1
+            let bad = -1
+            while i < n {
+                let I = code[i]
+                if _pure(I) == false { break }
+                if i > s & map_get_or(target, i, 0) == 1 { break }
+                if I.op == "mov" {
+                    map_set(env, I.d, subst(P, I.x, env, map_new()))
+                }
+                if I.op == "jmp" {
+                    next = _lab(P, I.lab)
+                    i = i + 1
+                    break
+                }
+                if I.op == "br" {
+                    let c = subst(P, I.x, env, map_new())
+                    next = R.pe(P, "sel", "s", 0, c, _lab(P, I.lab), _lab(P, I.lab2))
+                    bad = R.pe(P, "isunk", "s", 0, c, -1, -1)
+                    i = i + 1
+                    break
+                }
+                i = i + 1
+            }
+            if next < 0 {
+                # falls through into a non-pure instruction or a label target
+                let l = map_get_or(lab_at, i, -1)
+                if l < 0 {
+                    push(L.labels, i)
+                    l = len(L.labels) - 1
+                    map_set(lab_at, i, l)
+                }
+                _ref(refs, i, 1)
+                next = _lab(P, l)
+            }
+            let dests: list[int] = []
+            let vals: list[int] = []
+            for d in map_keys(env) {
+                push(dests, d)
+                push(vals, map_get_or(env, d, 0))
+            }
+            map_set(blk_at, s, len(blocks))
+            push(blocks, Blk { s: s, e: i, dests: dests, vals: vals, next: next, bad: bad, alive: true, dup: false })
+        } else {
+            # a non-pure instruction falling through into a pure block is a predecessor of it
+            if _term(code[i]) == false & i + 1 < n { _ref(refs, i + 1, 1) }
+            i = i + 1
+        }
+    }
+    # merge
+    let changed = true
+    let rounds = 0
+    while changed & rounds < 50 {
+        changed = false
+        rounds = rounds + 1
+        for bi in 0..len(blocks) {
+            let b = blocks[bi]
+            if b.alive {
+                let nb = _improve(L, b, blocks, blk_at, refs)
+                if nb.s >= 0 {
+                    blocks[bi] = nb
+                    changed = true
+                }
+            }
+        }
+    }
+    _emit(L, blocks, blk_at)
+}
+
+fn _label_block(L: Low, P: Pe, e: int, blk_at: map[int, int]) -> int {
+    if P.op[e] != "label" { return -1 }
+    let idx = L.labels[P.v[e]]
+    return map_get_or(blk_at, idx, -1)
+}
+
+fn _ref(refs: map[int, int], idx: int, k: int) { map_set(refs, idx, map_get_or(refs, idx, 0) + k) }
+
+fn _single(refs: map[int, int], L: Low, P: Pe, e: int) -> logic { return map_get_or(refs, L.labels[P.v[e]], 0) == 1 }
+
+# one improvement of block b, or a block with s = -1
+fn _improve(L: Low, b: Blk, blocks: list[Blk], blk_at: map[int, int], refs: map[int, int]) -> Blk {
+    let P = L.P
+    let none = Blk { s: -1, ..b }
+    let nx = b.next
+    let dm = map_new()
+    # chain / tail duplication: next is one label
+    let ti = _label_block(L, P, nx, blk_at)
+    if ti >= 0 {
+        let t = blocks[ti]
+        if t.alive & ti != map_get_or(blk_at, b.s, -1) {
+            let merged = _compose(P, b, t)
+            if _blk_depth(P, merged, dm) <= BUDGET[0] {
+                if _single(refs, L, P, nx) {
+                    blocks[ti] = Blk { alive: false, ..t }
+                    return merged
+                }
+                if b.dup == false & len(t.dests) <= 3 {
+                    # tail duplication (once per block): the target stays for its other predecessors
+                    for l in _labels_in(P, t.next) { _ref(refs, L.labels[l], 1) }
+                    _ref(refs, L.labels[P.v[nx]], -1)
+                    return Blk { dup: true, ..merged }
+                }
+            }
+        }
+        return none
+    }
+    # if-conversion: next = sel(c, T, E)
+    if P.op[nx] == "sel" {
+        let c = P.a[nx]
+        let lt = P.b[nx]
+        let le = P.c[nx]
+        let tb = _label_block(L, P, lt, blk_at)
+        let eb = _label_block(L, P, le, blk_at)
+        if tb < 0 | P.op[le] != "label" { return none }
+        let t = blocks[tb]
+        if t.alive == false | _single(refs, L, P, lt) == false { return none }
+        let tj = t.next
+        if P.op[tj] != "label" { return none }
+        let env = _env(b)
+        let memo = map_new()
+        let both = eb >= 0
+        let e = t
+        if both {
+            e = blocks[eb]
+            if e.alive == false | _single(refs, L, P, le) == false { both = false }
+            if both {
+                if P.op[e.next] != "label" { both = false }
+                if both {
+                    if L.labels[P.v[e.next]] != L.labels[P.v[tj]] { both = false }
+                }
+            }
+        }
+        let join = le
+        if both { join = e.next } else {
+            # one-armed: T rejoins at E's label
+            if L.labels[P.v[tj]] != L.labels[P.v[le]] { return none }
+        }
+        let te = _env(t)
+        let ee = map_new()
+        if both { ee = _env(e) }
+        let ds = map_new()
+        for d in t.dests { map_set(ds, d, 1) }
+        if both {
+            for d in e.dests { map_set(ds, d, 1) }
+        }
+        let dests: list[int] = []
+        let vals: list[int] = []
+        for i in 0..len(b.dests) {
+            if map_get_or(ds, b.dests[i], 0) == 0 {
+                push(dests, b.dests[i])
+                push(vals, b.vals[i])
+            }
+        }
+        for d in map_keys(ds) {
+            let cur = map_get_or(env, d, R.preg(P, d, "i"))
+            let tv = cur
+            if map_get_or(te, d, -1) >= 0 { tv = subst(P, map_get_or(te, d, 0), env, memo) }
+            let ev = cur
+            if map_get_or(ee, d, -1) >= 0 { ev = subst(P, map_get_or(ee, d, 0), env, memo) }
+            push(dests, d)
+            push(vals, R.pe(P, "sel", "s", 0, c, tv, ev))
+        }
+        let tbad = subst(P, t.bad, env, memo)
+        let ebad = -1
+        if both { ebad = subst(P, e.bad, env, memo) }
+        let bad = b.bad
+        if tbad >= 0 | ebad >= 0 {
+            let x = tbad
+            if x < 0 { x = _false(P) }
+            let y = ebad
+            if y < 0 { y = _false(P) }
+            bad = _lor(P, bad, R.pe(P, "sel", "s", 0, c, x, y))
+        }
+        let merged = Blk { s: b.s, e: b.e, dests: dests, vals: vals, next: join, bad: bad, alive: true, dup: b.dup }
+        if _blk_depth(P, merged, dm) > BUDGET[0] { return none }
+        if both { _ref(refs, L.labels[P.v[join]], -1) }
+        blocks[tb] = Blk { alive: false, ..t }
+        if both { blocks[eb] = Blk { alive: false, ..e } }
+        return merged
+    }
+    return none
+}
+
+fn _labels_in(P: Pe, e: int) -> list[int] {
+    if e < 0 { return [] }
+    if P.op[e] == "label" { return [P.v[e]] }
+    let out: list[int] = []
+    for x in [P.a[e], P.b[e], P.c[e]] {
+        for l in _labels_in(P, x) { push(out, l) }
+    }
+    return out
+}
+
+# rebuild the code: every surviving block is one blk instruction; merged blocks disappear
+fn _emit(L: Low, blocks: list[Blk], blk_at: map[int, int]) {
+    let P = L.P
+    let code = L.code
+    let n = len(code)
+    let out: list[Ins] = []
+    let newidx: list[int] = []
+    let i = 0
+    while i < n {
+        let bi = map_get_or(blk_at, i, -1)
+        if bi >= 0 {
+            let b = blocks[bi]
+            let here = len(out)
+            for k in b.s..b.e { push(newidx, here) }
+            if b.alive {
+                let I = code[b.s]
+                let bad = b.bad
+                push(out, Ins { op: "blk", d: -1, x: b.next, y: -1, z: bad, lab: -1, lab2: -1, k: W.ERR_UNKNOWN,
+                                args: b.dests, bx: b.vals, line: I.line, col: I.col, name: "", lib: I.lib, live: [] })
+            }
+            i = b.e
+        } else {
+            push(newidx, len(out))
+            push(out, code[i])
+            i = i + 1
+        }
+    }
+    push(newidx, len(out))
+    for l in 0..len(L.labels) {
+        let x = L.labels[l]
+        if x >= 0 { L.labels[l] = newidx[x] }
+    }
+    let rs: list[(int, int, int)] = []
+    for r in L.ranges { push(rs, (newidx[r.0], newidx[r.1], r.2)) }
+    while len(L.code) > 0 { pop(L.code) }
+    for I in out { push(L.code, I) }
+    while len(L.ranges) > 0 { pop(L.ranges) }
+    for r in rs { push(L.ranges, r) }
+}

@@ -1,0 +1,139 @@
+# cvk: the code / data measurement on hand-built models whose split is known, the tokenizer, the
+# task generator (docs/code_vs_knowledge.md).
+import tprog as T
+import tprog_emit as E
+import cvk as K
+from tprog import Model, KIND_COPY
+from cvk import Task, Dec
+from tprog_emit import Simple, Readout
+
+fn setw(m: Model, i: int, v: int) {
+    let ws = m.w
+    ws[i] = v
+}
+
+fn near(a: float, b: float) -> logic { return abs(a - b) < 0.000001 }
+
+# One copy head that copies the query's own token (pos == pos), the readout column of token j votes
+# for class f[j]: the model of out[i] = f[x[i]].
+fn self_model(f: list[int], N: int) -> Model {
+    let V = len(f)
+    let m = T.new_model(T.mk_arch(V, N, V, [KIND_COPY], [1], 0))
+    let a = m.arch
+    let c = m.ch
+    c[0] = 1
+    c[1] = 1
+    for q in 0..N { setw(m, a.op[0] + q * a.d + q, 1) }
+    for j in 0..V { setw(m, a.ou[2] + f[j] * a.d + j, 1) }
+    return m
+}
+
+fn hand(tag: str) -> Task { return Task { tag: tag, key: "self", rule: "hand", V: 8, N: 2, E: 0, H: 0 } }
+
+fn X8() -> tensor[int64, 2] { return T.to_tensor(T.all_inputs("x", 8, 2)) }
+
+fn test_tokens() {
+    assert_list_eq(K.tokens("if a[q] == 3 - b { y = 1 } # c"),
+                   ["if", "a", "[", "q", "]", "==", "3", "-", "b", "{", "y", "=", "1", "}"])
+    assert_list_eq(K.tokens("for k in 0..n { x = f(\"a b\", -12) }"),
+                   ["for", "k", "in", "0", "..", "n", "{", "x", "=", "f", "(", "\"a b\"", ",", "-", "12", ")", "}"])
+}
+
+fn test_code_tokens_skip_data() {
+    let text = join([
+        "fn fmod(x: int, m: int) -> int { return x }",
+        "fn program(tok: list[int]) -> list[int] {",
+        "    let table = [1, 2, -1]",
+        "    let out: list[int] = []",
+        "    for q in 0..2 {",
+        "        let y = table[tok[q]]   # a comment",
+        "        if tok[q] == 2 { y = 0 }",
+        "        push(out, y)",
+        "    }",
+        "    return out",
+        "}"], "\n")
+    let ls = K.code_tokens(text)
+    let n = 0
+    for l in ls { n = n + len(l) }
+    assert_eq(len(ls), 9)
+    assert_eq(n, 16 + 3 + 10 + 7 + 10 + 6 + 1 + 2 + 1)
+}
+
+fn test_bits_helpers() {
+    assert(near(K.log2_binom(4, 2), K.log2(6.0)), "C(4, 2) = 6")
+    assert(near(K.log2_binom(9, 0), 0.0), "C(n, 0) = 1")
+    assert(near(K.memorized_bits(K.parse_task("self_rand_v8_n2_e0")), 24.0), "8 random facts of 3 bits")
+    assert(near(K.memorized_bits(K.parse_task("self_neg_v16_n2_e2")), K.log2(120.0) + 2.0 * K.log2(15.0)), "2 exceptions")
+    assert(near(K.memorized_bits(K.parse_task("prev_id_v8_n3_e0")), 0.0), "a rule memorizes nothing")
+}
+
+# The exceptions are exactly E keys off the rule, and nested in E.
+fn test_fact_table() {
+    let base = K.fact_table(K.parse_task("self_neg_v16_n2_e0"))
+    let prev: list[int] = []
+    for e in [0, 2, 4, 8, 16] {
+        let f = K.fact_table(K.parse_task(format("self_neg_v16_n2_e{}", e)))
+        let off: list[int] = []
+        for k in 0..16 {
+            assert_eq(base[k], 15 - k)
+            if f[k] != base[k] { push(off, k) }
+        }
+        assert_eq(len(off), e)
+        for k in prev { assert(has(off, k), "exceptions are nested") }
+        prev = off
+    }
+    let p = K.fact_table(K.parse_task("pair_sum_v3_n3_e0"))
+    assert_list_eq(p, [0, 1, 2, 1, 2, 0, 2, 0, 1])
+}
+
+# A rule: reverse (tprog's hand-built model): no data, the head a rule, the readout a formula.
+fn test_reverse_is_all_code() {
+    let m = T.new_model(T.task_arch("reverse", "min"))
+    let a = m.arch
+    let c = m.ch
+    c[0] = 1
+    c[1] = 1
+    for q in 0..4 { setw(m, a.op[0] + q * a.d + 3 - q, 1) }
+    for v in 0..4 { setw(m, a.ou[2] + v * a.d + v, 1) }
+    let X = T.to_tensor(T.all_inputs("reverse", 4, 4))
+    let d = K.decompile(Task { tag: "hand_reverse", key: "tprog", rule: "reverse", V: 4, N: 4, E: 0, H: 0 }, m, X)
+    assert_eq(d.choice, "formula")
+    assert_eq(d.size.data_entries, 0)
+    assert(near(d.size.data_bits, 0.0), "no data")
+    assert(contains(d.text, "pos[k] == 3 - pos[q]"), d.text)
+    assert_eq(d.size.code_tokens, 134)                       # the same program as the trained model's
+    assert(d.size.spec_bits > 0.0 & d.size.spec_bits < 20.0, "a few choices")
+    assert_eq(E.nonzeros(d.pruned), 6)                       # 4 score trits + 4 readout trits: 2 are redundant
+}
+
+# Memorization: 8 arbitrary facts (no formula comes within 6 exceptions): a table of 8 entries of
+# 3 bits.
+fn test_fact_is_data() {
+    let f = [5, 2, 7, 0, 3, 6, 1, 4]
+    let d = K.decompile(hand("hand_fact"), self_model(f, 2), X8())
+    assert_eq(d.choice, "table")
+    assert_eq(d.size.data_entries, 8)
+    assert(near(d.size.data_bits, 24.0), "8 x log2 8")
+    assert(contains(d.text, "let table = [5, 2, 7, 0, 3, 6, 1, 4]"), d.text)
+    assert(K.faithful(d.s, X8()), "the program is the model")
+}
+
+fn as_table(d: Dec) -> Simple {
+    let ro = d.s.ro
+    return Simple { ro: Readout { kind: E.F_TABLE, exc: [], ..ro }, ..d.s }
+}
+
+# A rule with two exceptions: 7 - v, except f[2] = 0 and f[5] = 1: a formula and 2 exception rows of
+# log2 8 (which key) + log2 8 (its value) bits.
+fn test_rule_with_exceptions() {
+    let f = [7, 6, 0, 4, 3, 1, 1, 0]
+    let d = K.decompile(hand("hand_exc"), self_model(f, 2), X8())
+    assert_eq(d.choice, "formula + 2 exc")
+    assert_eq(d.size.data_entries, 2)
+    assert(near(d.size.data_bits, 12.0), "2 x (3 + 3)")
+    assert(contains(d.text, "7 - tok[q]"), d.text)
+    # the same model is all table when the formula is not allowed: more data
+    let tab = K.measure(as_table(d), d.text)
+    assert(tab.data_bits > d.size.data_bits, "the table costs more")
+}
+

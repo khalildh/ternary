@@ -1,0 +1,51 @@
+fn outer() -> (int, int, int) {
+    let x = 1
+    fn g() -> int { return x }
+    x = 2
+    let a = g()
+    fn inc() { x = x + 10 }
+    inc()
+    return (a, x, g())
+}
+print(outer())
+fn make_adder(n: int) -> fn(int) -> int {
+    fn add(k: int) -> int { return k + n }
+    return add
+}
+fn apply(f: fn(int) -> int, v: int) -> int { return f(v) }
+let add5 = make_adder(5)
+print(add5(3), apply(add5, 10), apply(make_adder(-1), 1))
+fn counter() -> fn() -> int {
+    let n = 0
+    fn next() -> int {
+        n = n + 1
+        return n
+    }
+    return next
+}
+let c1 = counter()
+let c2 = counter()
+print(c1(), c1(), c2(), c1())
+fn twice(f: fn(int) -> int) -> fn(int) -> int {
+    fn h(x: int) -> int { return f(f(x)) }
+    return h
+}
+print(twice(add5)(1), twice(twice(make_adder(3)))(0))
+fn fib_memo(n: int) -> int {
+    let memo: list[int] = []
+    for i in 0..n + 1 { push(memo, -1) }
+    fn go(k: int) -> int {
+        if k < 2 { return k }
+        if memo[k] >= 0 { return memo[k] }
+        let v = go(k - 1) + go(k - 2)
+        memo[k] = v
+        return v
+    }
+    return go(n)
+}
+print(fib_memo(30), fib_memo(60))
+fn square(x: int) -> int { return x * x }
+fn is_odd(x: int) -> logic { return x % 2 != 0 }
+fn plus(a: int, b: int) -> int { return a + b }
+let xs = [1, 2, 3, 4, 5]
+print(map(xs, square), filter(xs, is_odd), fold(xs, 0, plus), fold(map(xs, add5), 1, plus))

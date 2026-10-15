@@ -1,0 +1,12 @@
+[package]
+name = "wire_stark"
+version = "0.1.0"
+edition = "2021"
+description = "A self-contained STARK (Goldilocks, FRI, SHA-256 Merkle) proving wire-net evaluations (docs/wire_stark.md)"
+
+# No dependencies: crates.io downloads were blocked where this was written, and the
+# field, NTT, SHA-256, Merkle trees and FRI are small enough to keep in-tree.
+[dependencies]
+
+[profile.release]
+opt-level = 3

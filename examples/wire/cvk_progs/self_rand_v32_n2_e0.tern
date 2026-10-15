@@ -1,0 +1,14 @@
+# `self_rand_v32_n2_e0` decompiled from examples/wire/cvk_models/self_rand_v32_n2_e0.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # readout: a lookup table over (tok[q])
+    let table = [30, 16, 30, 1, 25, 8, 1, 21, 31, 16, 10, 31, 12, 21, 0, 10, 24, 17, 10, 10, 7, 26, 0, 6, 28, 0, 16, 16, 2, 6, 10, 31]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[tok[q]]) }
+    return out
+}

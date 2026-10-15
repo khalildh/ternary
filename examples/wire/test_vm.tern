@@ -1,0 +1,163 @@
+# The step machine (vm.tern, docs/wire_vm.md): every program's trace equals its plain tern loop on every
+# step (state, and the memory read back through the attention), the memory reads are exactly one-hot,
+# and the step nets keep their size.
+import wire
+import vm
+import vm_progs as V
+import vm_isa as I
+
+fn test_memory_read_is_the_latest_write() {
+    let kv = vm.kv_new(8)
+    let rows = [(-1, 0, 10), (-1, 1, 11), (-1, 2, 12), (0, 1, 21), (1, -1, 99), (2, 1, 31), (3, 0, 40), (4, 2, 52)]
+    let want = [[10, 0, 0, 0], [10, 11, 0, 0], [10, 11, 12, 0], [10, 21, 12, 0], [10, 21, 12, 0], [10, 31, 12, 0],
+                [40, 31, 12, 0], [40, 31, 52, 0]]
+    for k in 0..len(rows) {
+        let (ks, a, v) = rows[k]
+        vm.kv_append_at(kv, a, ks, v)
+        # address 3 was never written: the default row gives 0; the disabled row (address -1) never wins
+        for r in 0..4 { assert_eq(vm.attn_read_at(kv, r), want[k][r]) }
+    }
+    assert_eq(vm.attn_read_at(kv, -1), 99)
+    # both levels exactly one-hot: s1 masks address 1 (rows 2, 4, 6 and the default row), s2 picks row 6
+    let s1 = kv.keys[0][0..9] @ tensor([1, 1, 1, 1, 1, 0], "int64")
+    assert_eq(tmax(s1), 0)
+    assert_eq(tsum(cast(eq(s1, 0), "int64")), 4)
+}
+
+fn test_key_steps_past_the_old_cap() {
+    # the old single score (ks - B (r - a)^2) needed W * steps < 2^24; the lexicographic score has no cap
+    let kv = vm.kv_new(4)
+    vm.kv_append_at(kv, 5, 4611686018427387000, 7)
+    vm.kv_append_at(kv, 5, 4611686018427387001, 8)
+    vm.kv_append_at(kv, 6, 3, 9)
+    assert_eq(vm.attn_read_at(kv, 5), 8)
+    assert_eq(vm.attn_read_at(kv, 6), 9)
+    let P = V.hist_prog(9)
+    let xs = [1, 2, 2, 0, 3]
+    let o = vm.opts(100, true, vm.READ_CHECK, 100000000000000)
+    let R = vm.vm_run_opts(P, [5, 0], V.hist_mem(xs, 4), o)
+    assert_eq(R.steps, 5)
+    assert_list_eq(vm.vm_mem(P, R), [1, 2, 2, 0, 3, 1, 1, 2, 1])
+}
+
+fn test_gcd_every_step() {
+    let P = V.gcd_prog()
+    for a in 1..7 {
+        for b in 1..7 { V.check_gcd(P, a, b) }
+    }
+    assert_eq(V.check_gcd(P, 1, 300), 299)
+    assert_eq(V.check_gcd(P, 300, 17), 24)
+    assert_eq(vm.vm_final(P, vm.vm_run(P, [462, 1071], [], 1000, false), "a"), 21)
+}
+
+fn test_fib_every_step() {
+    let P = V.fib_prog()
+    for n in 0..13 { V.check_fib(P, n) }
+    assert_eq(vm.vm_final(P, vm.vm_run(P, [80, 0, 0, 1], [], 100, false), "x"), 23416728348467685)
+    # F(91) would wrap int64 sums: the machine stops with an overflow error instead
+    let R = vm.vm_run(P, [100, 0, 0, 1], [], 200, false)
+    assert_eq(R.err, vm.ERR_OVERFLOW)
+    assert(R.steps < 92, "stops before F(92)")
+}
+
+fn test_sum_max_memory() {
+    let a = [5, -3, 17, 0, 9, 22, -8, 4]
+    let P = V.summax_prog(len(a))
+    assert_eq(V.check_summax(P, a, true), 8)
+    let R = vm.vm_run(P, [len(a), 0, 0, V.NEG], a, 100, false)
+    assert_eq(vm.vm_final(P, R, "s"), 46)
+    assert_eq(vm.vm_final(P, R, "mx"), 22)
+    assert_eq(R.reads, 9)                         # one read per step, the halting one included
+    V.check_summax(V.summax_prog(1), [-4], true)
+}
+
+fn test_bubble_sort_memory_every_step() {
+    for a in [[3, 1, 2, 0], [5, -3, 17, 0, 9, 22, -8, 4, 0], [1, 2, 3, 4, 5, 0], [5, 4, 3, 2, 1, 0], [2, 2, 1, 2, 1, 0]] {
+        V.check_sort(V.sort_prog(len(a)), a, true)
+    }
+    let P = V.sort_prog(9)
+    let R = vm.vm_run(P, [8, 0, 0], [5, -3, 17, 0, 9, 22, -8, 4, 0], 100, false)
+    assert_eq(R.steps, 35)                         # 28 compare-swaps + 7 row ends
+    assert_list_eq(vm.vm_mem(P, R), [-8, -3, 0, 4, 5, 9, 17, 22, 0])
+}
+
+fn test_histogram_reads_through_reads() {
+    let xs = [1, 2, 2, 0, 3, 2, 1, 1, 1, 0, 3, 3]
+    let P = V.hist_prog(len(xs) + 4)
+    assert_eq(V.check_hist(P, xs, 4, true), 12)
+    let R = vm.vm_run(P, [len(xs), 0], V.hist_mem(xs, 4), 100, false)
+    let m = vm.vm_mem(P, R)
+    assert_list_eq(m[12..16], [2, 4, 3, 3])
+}
+
+fn test_halted_state_is_a_fixed_point() {
+    let P = V.sort_prog(5)
+    let R = vm.vm_run(P, [4, 0, 0], [4, 3, 2, 1, 0], 100, false)
+    let last = R.trace[R.steps]
+    let again = vm.vm_run(P, last[0..3], vm.vm_mem(P, R), 100, false)
+    assert_eq(again.steps, 0)
+    assert(again.halted, "halted")
+}
+
+fn test_isa_every_step() {
+    let gcode = I.assemble(I.GCD)
+    let G = I.isa_build(gcode, 2)
+    for ab in [(12, 18), (7, 3), (5, 5), (1, 9)] {
+        I.isa_check(G, gcode, [ab.0, ab.1], 10000, true)
+    }
+    let fcode = I.assemble(I.FIB)
+    let F = I.isa_build(fcode, 4)
+    let n = I.isa_check(F, fcode, [10, 0, 1, 0], 10000, false)
+    assert_eq(n, 2 + 10 * 11 + 3)       # LD, TAX; 10 loops of 11; TXA, JZ, LD
+    let R = vm.vm_run(F, I.isa_init(fcode), [10, 0, 1, 0], 10000, false)
+    assert_eq(vm.vm_final(F, R, "acc"), 55)
+    let scode = I.assemble(I.SUM)
+    let S = I.isa_build(scode, 7)
+    I.isa_check(S, scode, [5, 0, 3, -1, 4, 1, 5], 10000, true)
+}
+
+fn test_step_net_sizes() {
+    let z = vm.vm_size(V.gcd_prog())
+    assert_eq((z.layers, z.ops, z.weights, z.reads, z.writes), (6, 27, 86, 0, 0))
+    let s = vm.vm_size(V.sort_prog(9))
+    assert_eq((s.layers, s.ops, s.weights, s.reads, s.writes, s.stages), (13, 117, 330, 2, 2, 2))
+    let h = vm.vm_size(V.hist_prog(10))
+    assert_eq((h.reads, h.stages, h.writes), (2, 2, 1))
+    # the memory size does not change the net
+    let s2 = vm.vm_size(V.sort_prog(100))
+    assert_eq((s2.layers, s2.ops, s2.weights), (s.layers, s.ops, s.weights))
+}
+
+fn test_read_after_write_in_one_step_is_forwarded() {
+    # one step: mem[i] = mem[i] + 10, then read mem[i] again (sees the write) and mem[i + 1] (the old memory)
+    let m = vm.vm_new(["n", "i", "x", "y"], 6)
+    let c = m.c
+    let i = vm.vm_var(m, "i")
+    let i1 = wire.w_addk(c, i, 1)
+    vm.vm_write(m, i, wire.w_addk(c, vm.vm_read(m, i), 10))
+    vm.vm_write(m, i1, wire.w_addk(c, vm.vm_read(m, i1), 100))     # a later slot to the next cell
+    vm.vm_set(m, "x", vm.vm_read(m, i))                            # forwarded: mem[i] + 10
+    vm.vm_set(m, "y", vm.vm_read(m, i1))                           # forwarded: mem[i + 1] + 100
+    vm.vm_set(m, "i", i1)
+    let P = vm.vm_build(m, wire.w_lt(c, i, vm.vm_var(m, "n")))
+    let R = vm.vm_run_opts(P, [4, 0, 0, 0], [1, 2, 3, 4, 5, 6], vm.opts(100, false, vm.READ_CHECK, 0))
+    assert_eq(R.err, 0)
+    # step k: mem[k] += 10 (after step k - 1 added 100 to it), mem[k + 1] += 100
+    assert_list_eq(vm.vm_mem(P, R), [11, 112, 113, 114, 105, 6])
+    assert_list_eq(R.trace[1], [4, 1, 11, 102, 1])
+    assert_list_eq(R.trace[2], [4, 2, 112, 103, 2])
+}
+
+fn test_out_of_range_read_stops_at_any_step() {
+    # sum over n = 10 cells of an 8-cell memory: the read of a[8] in step 8 is an error (not the halting step)
+    let a = [5, -3, 17, 0, 9, 22, -8, 4]
+    let P = V.summax_prog(len(a))
+    let R = vm.vm_run(P, [10, 0, 0, V.NEG], a, 100, false)
+    assert_eq(R.err, vm.ERR_READ)
+    assert_eq(R.e1, 8)
+    assert_eq(R.steps, 9)                  # steps 0..7 ran; step 8 raised, its state is not committed
+    assert_eq(vm.vm_final(P, R, "i"), 8)
+    assert_eq(vm.vm_final(P, R, "s"), 46)              # the state of the step that raised
+    # the same loop with n = 8 reads a[8] only in its halting step: no error
+    assert_eq(vm.vm_run(P, [8, 0, 0, V.NEG], a, 100, false).err, 0)
+}

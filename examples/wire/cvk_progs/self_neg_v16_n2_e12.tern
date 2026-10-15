@@ -1,0 +1,14 @@
+# `self_neg_v16_n2_e12` decompiled from examples/wire/cvk_models/self_neg_v16_n2_e12.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # readout: a lookup table over (tok[q])
+    let table = [12, 9, 13, 5, 11, 9, 11, 4, 7, 13, 2, 13, 3, 11, 13, 2]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[tok[q]]) }
+    return out
+}

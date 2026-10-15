@@ -1,0 +1,153 @@
+# Export a compiled wire net and one execution trace for the STARK prover (docs/wire_stark.md).
+#
+#   uv run python -m tern examples/wire/stark_export.tern <net> <out.wnet> [inputs...]
+#
+# <net>: sel (a > 4 ? 10 : 12), cmp (a <=> b), ge (a >= b), table ([28, -44, 0, 60, 7][i]),
+# max8 (max of 8), gcd (subtraction gcd unrolled 20 steps, as in demo.tern), gcdN (N steps).
+# The file holds the net as it is compiled (w_compile: per layer, the nonzero trits of each row
+# of Wl and Wg, read from the trit matrices themselves), the input and output wires, and the
+# trace: every wire value of one run of w_run, checked against the reference w_ref.
+#
+# Format (text, one record per line):
+#   wirenet 1 / name N / wires n / input w (in order) / const w value /
+#   layer d / op dst L k w t ... G k w t ... / output w / trace / inputs k v... / values n v... / end
+import wire
+from wire import w_new, w_input, w_const, w_compile, w_run, w_ref
+
+fn _terms(row) -> list[str] {
+    let out: list[str] = []
+    let k = 0
+    for j in 0..len(row) {
+        let t = int(row[j])
+        if t != 0 {
+            push(out, format("{} {}", j, t))
+            k = k + 1
+        }
+    }
+    let res = [str(k)]
+    for s in out { push(res, s) }
+    return res
+}
+
+# The text of a net, its inputs xs and output wires outs; returns the output values.
+fn stark_export(c, name: str, xs: list[int], outs: list[int], path: str) -> list[int] {
+    let net = w_compile(c)
+    let v = w_run(net, xs)
+    let ref = w_ref(c, xs)
+    for w in 0..net.n {
+        assert_eq(v[w], ref[w])
+    }
+    let lines = ["wirenet 1", "name " + name, format("wires {}", net.n)]
+    for i in 0..len(net.inputs) { push(lines, format("input {}", net.inputs[i])) }
+    for i in 0..len(net.cwires) { push(lines, format("const {} {}", net.cwires[i], net.cvals[i])) }
+    let d = 0
+    for l in net.layers {
+        d = d + 1
+        push(lines, format("layer {}", d))
+        for i in 0..len(l.idx) {
+            let parts = [format("op {} L", l.idx[i])]
+            for s in _terms(l.wl[i]) { push(parts, s) }
+            push(parts, "G")
+            for s in _terms(l.wg[i]) { push(parts, s) }
+            push(lines, join(parts, " "))
+        }
+    }
+    let ys: list[int] = []
+    for o in outs {
+        push(lines, format("output {}", o))
+        push(ys, v[o])
+    }
+    push(lines, "trace")
+    let ins = [format("inputs {}", len(xs))]
+    for x in xs { push(ins, str(x)) }
+    push(lines, join(ins, " "))
+    let vals = [format("values {}", net.n)]
+    for w in 0..net.n { push(vals, str(v[w])) }
+    push(lines, join(vals, " "))
+    push(lines, "end")
+    write_file(path, join(lines, "\n") + "\n")
+    return ys
+}
+
+fn gcd_circuit(steps: int) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    for s in 0..steps {
+        let ab = wire.w_gt(c, a, b)
+        let ba = wire.w_gt(c, b, a)
+        let a2 = wire.w_select(c, ab, wire.w_sub(c, a, b), a)
+        let b2 = wire.w_select(c, ba, wire.w_sub(c, b, a), b)
+        a = a2
+        b = b2
+    }
+    return (c, a)
+}
+
+fn ints(xs: list[str]) -> list[int] {
+    let out: list[int] = []
+    for s in xs { push(out, parse_int(s)) }
+    return out
+}
+
+fn pick(given: list[int], dflt: list[int]) -> list[int] {
+    if len(given) > 0 { return given }
+    return dflt
+}
+
+let argv = args()
+if len(argv) < 2 {
+    print("usage: stark_export.tern <sel|cmp|ge|table|max8|gcd|gcdN> <out.wnet> [inputs...]")
+    exit(2)
+}
+let which = argv[0]
+let path = argv[1]
+let given = ints(argv[2..len(argv)])
+let c = w_new()
+let outs: list[int] = []
+let xs: list[int] = []
+if which == "sel" {
+    let a = w_input(c)
+    push(outs, wire.w_select(c, wire.w_gt(c, a, w_const(c, 4)), w_const(c, 10), w_const(c, 12)))
+    xs = pick(given, [5])
+} else {
+    if which == "cmp" | which == "ge" {
+        let a = w_input(c)
+        let b = w_input(c)
+        if which == "cmp" {
+            push(outs, wire.w_cmp(c, a, b))
+        } else {
+            push(outs, wire.w_ge(c, a, b))
+        }
+        xs = pick(given, [3, 7])
+    } else {
+        if which == "table" {
+            let i = w_input(c)
+            let table: list[int] = []
+            for v in [28, -44, 0, 60, 7] { push(table, w_const(c, v)) }
+            push(outs, wire.w_index(c, i, table))
+            xs = pick(given, [3])
+        } else {
+            if which == "max8" {
+                let ins: list[int] = []
+                for i in 0..8 { push(ins, w_input(c)) }
+                push(outs, wire.w_max_list(c, ins))
+                xs = pick(given, [5, -3, 17, 0, 9, 22, -8, 4])
+            } else {
+                if starts_with(which, "gcd") {
+                    let steps = 20
+                    if len(which) > 3 { steps = parse_int(substr(which, 3, len(which))) }
+                    let (gc, out) = gcd_circuit(steps)
+                    c = gc
+                    push(outs, out)
+                    xs = pick(given, [12, 18])
+                } else {
+                    print("unknown net: " + which)
+                    exit(2)
+                }
+            }
+        }
+    }
+}
+let ys = stark_export(c, which, xs, outs, path)
+print(format("{}: inputs {} -> outputs {} ({})", which, xs, ys, path))

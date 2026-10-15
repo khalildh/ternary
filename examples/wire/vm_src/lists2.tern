@@ -1,0 +1,26 @@
+let grid: list[list[int]] = []
+for i in 0..3 {
+    let row: list[int] = []
+    for j in 0..4 { push(row, i * 10 + j) }
+    push(grid, row)
+}
+print(grid, grid[1][2], len(grid[2]))
+grid[1][2] = -1
+print(grid[1], grid[0][1..3], grid[2][0..0])
+let xs = [5, 3, 9, 1]
+let y = pop(xs)
+print(y, xs, len(xs))
+push(xs, 7)
+sort(xs)
+print(xs, reversed(xs), sum(xs), has(xs, 9), index_of(xs, 7), max_of(xs), min_of([0]), sorted([3, 1, 2]))
+let words = ["pear", "fig", "apple"]
+sort(words)
+print(words, words[1..3], concat(words, ["kiwi"]))
+let nested = [[1, 2], [], [3]]
+let flat: list[int] = []
+for l in nested {
+    for v in l { push(flat, v) }
+}
+print(flat, nested)
+let e: list[int] = []
+print(pop(e))

@@ -1,0 +1,53 @@
+# The results table of docs/code_vs_knowledge.md: every saved model decompiled again (deterministic),
+# its program compared with the committed one (cvk_progs/TAG.tern), measured.
+#
+#   uv run python -m tern examples/wire/cvk_report.tern [TAG...]      # default: every task of TAGS
+#
+# Run from the repository root. Fidelity (the committed programs run against the models) is
+# cvk_verify.tern's.
+
+import tprog as T
+import cvk as K
+
+let TAGS = [
+    "tprog_reverse", "tprog_hist", "tprog_nsum", "tprog_sort", "prev_id_v4_n3_e0", "prev_id_v8_n3_e0",
+    "prev_id_v12_n3_e0", "prev_id_v16_n2_e0", "self_neg_v16_n2_e0", "pair_sum_v3_n3_e0_h4",
+    "pair_sum_v4_n3_e0_h8", "self_rand_v4_n2_e0", "self_rand_v6_n2_e0", "self_rand_v8_n2_e0",
+    "self_rand_v12_n2_e0", "self_rand_v16_n2_e0", "self_rand_v24_n2_e0", "self_rand_v32_n2_e0",
+    "pair_rand_v3_n3_e0", "pair_rand_v4_n3_e0", "pair_rand_v5_n3_e0", "prev_rand_v4_n3_e0",
+    "prev_rand_v8_n3_e0", "prev_rand_v12_n3_e0", "self_neg_v16_n2_e1", "self_neg_v16_n2_e2",
+    "self_neg_v16_n2_e4", "self_neg_v16_n2_e8", "self_neg_v16_n2_e12", "self_neg_v16_n2_e16",
+    "pair_sum_v3_n3_e1_h8", "pair_sum_v3_n3_e2_h8", "pair_sum_v3_n3_e4_h8",
+]
+
+let argv = args()
+let tags = TAGS
+if len(argv) > 0 { tags = argv }
+let alphabet = set_new()
+print(K.ROW_HEADER)
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+for tag in tags {
+    let t = K.parse_task(tag)
+    let xs = K.task_inputs(t)
+    let X = T.to_tensor(xs)
+    let Y = T.to_tensor(K.task_targets(t, xs))
+    match try_read_file(K.model_path(t)) {
+        Ok(_) => {
+            let m = T.load_model(K.model_path(t))
+            let d = K.decompile(t, m, X)
+            let same = ""
+            match try_read_file("examples/wire/cvk_progs/" + tag + ".tern") {
+                Ok(text) => {
+                    if text != d.text { same = " (differs from cvk_progs/" + tag + ".tern)" }
+                }
+                Err(_) => { same = " (no cvk_progs/" + tag + ".tern)" }
+            }
+            print(K.row_line(K.row(t, m, X, Y, d)) + same)
+            for l in K.code_tokens(d.text) {
+                for tok in l { set_add(alphabet, tok) }
+            }
+        }
+        Err(_) => print(format("| {} | (no model) |", tag))
+    }
+}
+print(format("distinct code tokens over these programs: {} (charged as {})", len(alphabet), K.CODE_ALPHABET))
