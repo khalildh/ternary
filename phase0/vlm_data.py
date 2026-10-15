@@ -14,6 +14,8 @@ Stages (each reuses the previous ones' output under --root, default data/vlm; ru
             256 patch rows of 768 per image, average-pooled 2 x 2 to 8 x 8 = 64 rows, float16, in resumable shards
             ROOT/feats/f16_NNNNN.npy (n, 64, 768) + names_NNNNN.txt; then the trainer's int8 store (below)
   build     the trainer's data dirs ROOT/stage1 (captions) and ROOT/stage2 (instructions), below
+  caption   (not in `all`) greedy replies of a checkpoint with a projector (--ckpt RUN/step_NNNNN) to the first --n
+            valid images of --stage-dir, computed by the spec tern/intref_hybrid.py (numpy: slow; --noimg: blind)
 
 The trainer's feature store (ROOT/feats/): rows.i8 (R x 768 int8: each row's features divided by its RMS, then absmax
 int8, real = q a / 2^24), rows.unit (R int32: the row's unit a, Q24), rows.npy = [R, 768] (int64), images.txt (the
@@ -27,7 +29,8 @@ tokens) and train.mask.bin / valid.mask.bin (1 = a trained target, as phase0/sft
 
 Documents (each ending with <|endoftext|>; shuffled and concatenated, so the trainer draws windows as in pretraining):
 
-    stage 1   <|user|><|image|> x 64 + one of a few short caption requests<|end|><|assistant|>CAPTION<|end|><|endoftext|>
+    stage 1   <|user|><|image|> x 64 + one of a few short caption requests<|end|><|assistant|>CAPTION<|end|>
+              <|endoftext|>
               (every COCO caption of the train images: 5 per image); mask 1 on the caption through its <|end|>;
               valid: the val2017 images' captions
     stage 2   LLaVA-Instruct-150K's conversations of the train images in the chat template, the 64 placeholders where
@@ -45,7 +48,6 @@ LLaVA-Instruct-150K CC BY 4.0 (generated with GPT-4: OpenAI's terms apply to the
 
 import argparse
 import json
-import os
 import threading
 import time
 import urllib.request
@@ -172,7 +174,8 @@ def image_list(root):
 
 def int8_rows(f):
     """Feature rows (.., DIM) float -> (int8 rows, int32 Q24 units): each row divided by its RMS (so the projector sees
-    rows of RMS 1), then absmax int8: q = round(127 g / max|g|), unit a = round(max|g| 2^24 / 127) (real = q a / 2^24)."""
+    rows of RMS 1), then absmax int8: q = round(127 g / max|g|), unit a = round(max|g| 2^24 / 127)
+    (real = q a / 2^24)."""
     g = np.asarray(f, np.float64)
     g = g / np.sqrt(np.maximum((g * g).mean(axis=-1, keepdims=True), 1e-12))
     m = np.maximum(np.abs(g).max(axis=-1, keepdims=True), 1e-12)
@@ -370,6 +373,59 @@ def build(a):
     print(f"build: {out}: train {m2['train']}, valid {m2['valid']}", flush=True)
 
 
+# ---------------------------------------------------------------- captions from a checkpoint (the spec)
+
+def caption(a):
+    """Greedy replies of a checkpoint with a projector to a stage dir's first --n valid images (their first document's
+    prompt: the image and the request, then <|assistant|>), with the spec tern/intref_hybrid.py (the trainer's integers,
+    numpy on the CPU: slow, a qualitative check); the reference caption next to each."""
+    from tokenizers import Tokenizer
+
+    from tern import intref_hybrid as H
+    from tern import intref_hybrid_decode as HD
+    root, ck = Path(a.root), Path(a.ckpt)
+    d = root / a.stage_dir
+    cfg, par = HD.load_params(ck)
+    assert cfg.DI, f"{ck}: no image projector"
+    tok = Tokenizer.from_file(str(d / "tokenizer.json"))
+    ids = np.fromfile(d / "valid.bin", np.uint16).astype(np.int64)
+    rows = np.fromfile(d / "valid.img.bin", "<i4")
+    f8 = np.memmap(d / "feats.i8", np.int8, "r").reshape(-1, DIM)
+    fa = np.memmap(d / "feats.unit", "<i4", "r")
+    ends = np.flatnonzero(ids == 0)
+    T = None
+    tr = None
+    starts, seen = [0] + (ends[:-1] + 1).tolist(), set()
+    for s, e in zip(starts, ends):
+        img = rows[s:e + 1][rows[s:e + 1] >= 0]
+        if not len(img) or img[0] in seen:
+            continue
+        seen.add(img[0])
+        doc = ids[s:e + 1]
+        a_pos = int(np.flatnonzero(doc == 3)[0])                  # the first <|assistant|>
+        prompt = doc[:a_pos + 1].tolist()
+        if tr is None:
+            T = len(prompt) + a.max_new
+            tr = H.Trainer(H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, cfg.DI), par)
+        out = []
+        r = np.full(T, -1, np.int64)
+        r[:len(prompt)] = rows[s:s + len(prompt)]
+        img_in = H.image_rows(r, f8, fa) if not a.noimg else None
+        while len(out) < a.max_new and len(prompt) + len(out) <= T:
+            seq = prompt + out
+            t = np.zeros(T, np.int64)
+            t[:len(seq)] = seq
+            lg = tr.forward(t, np.zeros(T, np.int64), img_in)["logits"][len(seq) - 1]
+            nxt = int(np.argmax(lg))
+            if nxt in (0, 4):                                     # <|endoftext|>, <|end|>
+                break
+            out.append(nxt)
+        ref = tok.decode(doc[a_pos + 1:].tolist())
+        print(f"{a.stage_dir} valid image row {img[0] // ROWS}: {tok.decode(out)!r}  (reference: {ref!r})", flush=True)
+        if len(seen) >= a.n:
+            break
+
+
 # ---------------------------------------------------------------- main
 
 STAGES = ("fetch", "encoder", "feats", "build")
@@ -377,7 +433,7 @@ STAGES = ("fetch", "encoder", "feats", "build")
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("stage", choices=STAGES + ("all",))
+    p.add_argument("stage", choices=STAGES + ("all", "caption"))
     p.add_argument("--root", default=str(ROOT))
     p.add_argument("--images", type=int, default=60000, help="train2017 images (of LLaVA-Instruct's 81479)")
     p.add_argument("--val-images", type=int, default=1000, help="val2017 images (stage 1's valid)")
@@ -389,7 +445,14 @@ def main(argv=None):
     p.add_argument("--heldout", type=int, default=500, help="train images held out for stage 2's valid")
     p.add_argument("--text-frac", type=float, default=0.1, help="stage 2: fraction of text-only chat tokens")
     p.add_argument("--tokenizer", default=str(DATA_DIR / "mix" / "tokenizer.json"))
+    p.add_argument("--ckpt", help="caption: a checkpoint with a projector (RUN/step_NNNNN)")
+    p.add_argument("--stage-dir", dest="stage_dir", default="stage1", help="caption: the data dir under --root")
+    p.add_argument("--n", type=int, default=4, help="caption: images")
+    p.add_argument("--max-new", type=int, default=24, help="caption: at most this many tokens")
+    p.add_argument("--noimg", action="store_true", help="caption: without the image rows (blind)")
     a = p.parse_args(argv)
+    if a.stage == "caption":
+        return caption(a)
     for s in STAGES if a.stage == "all" else (a.stage,):
         globals()[s](a)
 

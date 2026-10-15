@@ -253,3 +253,45 @@ def test_documents():
     ids, _, r = d.docs[1]
     assert np.flatnonzero(r >= 0)[0] == 1                        # the image first, then the prompt
     assert VD.tidy_caption("a man  riding a horse") == "A man riding a horse."
+
+
+def test_pool():
+    from phase0 import siglip_mlx as S
+    f = np.arange(16 * 3, dtype=np.float32).reshape(1, 16, 3)      # a 4 x 4 grid of rows
+    p = S.pool(f)
+    assert p.shape == (1, 4, 3)
+    assert np.allclose(p[0, 0], f[0, [0, 1, 4, 5]].mean(axis=0))
+    assert np.allclose(p[0, 3], f[0, [10, 11, 14, 15]].mean(axis=0))
+
+
+ENCODER = ROOT / "data" / "vlm" / "encoder"
+
+
+@pytest.mark.skipif(not (ENCODER / "model.safetensors").exists(),
+                    reason="needs data/vlm/encoder (phase0.vlm_data encoder)")
+def test_siglip_matches_transformers(tmp_path):
+    """The MLX tower == transformers' SiglipVisionModel (run with
+    `uv run --with torch --with transformers python -m pytest tests/test_vlm.py -k siglip`; measured on two COCO
+    images: 1.4e-5 relative, max |diff| 8e-4 on values up to 38)."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    import mlx.core as mx
+    from PIL import Image
+
+    from phase0 import siglip_mlx as S
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(2):
+        p = tmp_path / f"{i}.png"
+        Image.fromarray(rng.integers(0, 256, (200 + 37 * i, 300, 3), dtype=np.uint8)).save(p)
+        paths.append(p)
+    m = S.load(ENCODER)
+    x = np.stack([S.pixels(p, m) for p in paths])
+    proc = transformers.AutoImageProcessor.from_pretrained(ENCODER)
+    px = proc(images=[Image.open(p).convert("RGB") for p in paths], return_tensors="np")["pixel_values"]
+    assert np.abs(px - x.transpose(0, 3, 1, 2)).max() < 1e-5
+    hf = transformers.SiglipVisionModel.from_pretrained(ENCODER).eval()
+    with torch.no_grad():
+        want = hf(pixel_values=torch.tensor(px)).last_hidden_state.numpy()
+    got = np.array(m(mx.array(x)))
+    assert np.linalg.norm(got - want) / np.linalg.norm(want) < 1e-4
