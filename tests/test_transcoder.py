@@ -130,13 +130,18 @@ def test_sparse_transcoder_recovers_planted_bilinear_map(mlx_cpu, tmp_path):
     ix, vx, iy, vy = TC.codes(p, cfg, ev.h[:500])
     assert ix.shape == (500, 2) and set(np.unique(np.abs(vx))) == {1.0} and set(np.unique(np.abs(vy))) == {1.0}
     assert (ix[:, 0] != ix[:, 1]).all()
+    # the interpretability proxies: a planted unit fires on one "token" (its true code entry) only
+    _, truth = synth.planted_bilinear(4000, 48, 24, 2, code="trit", seed=0)
+    out, per, _ = TC.unit_peek(p, cfg, ev.h, truth["ix"][:, 0].astype(np.int64), src=truth["iy"][:, 0], n_min=20)
+    assert out["units"] > 0 and out["of"] == 4 * 24 and len(per["token_entropy"]) == 4 * 24
     TC.save(tmp_path / "t.npz", p, cfg, dict(layer=3))
     q, c2, meta = TC.load(tmp_path / "t.npz")
     assert c2 == cfg and meta["layer"] == 3
     np.testing.assert_array_equal(TC.predict(p, cfg, ev.h[:64]), TC.predict(q, c2, ev.h[:64]))
 
 
-@pytest.mark.parametrize("kind,kw", [("sparse", dict(n=32, k=4, r=8, code="binary")), ("mlp", dict(n=64, k=4)),
+@pytest.mark.parametrize("kind,kw", [("sparse", dict(n=32, k=4, r=8, code="binary")),
+                                     ("sparse", dict(n=32, k=4, r=8, code="trit", pairs=6)), ("mlp", dict(n=64, k=4)),
                                      ("mlp", dict(n=64, k=4, skip=True)), ("dense", dict(n=6, k=0))])
 def test_transcoder_kinds_train(mlx_cpu, kind, kw):
     """Every kind trains on a small FFN-like map (the planted binary one) and its parameter count is the formula's."""
