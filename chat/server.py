@@ -18,6 +18,9 @@
                                  and a `trace` id for the details:
     GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
     GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
+    GET  /api/tuned?model=NAME   the model's tuned lens (chat/tuned_lens.py): {available, layers: [{layer, logit_kl,
+                                 tuned_kl}]}; when it has one, /api/inspect's layers also carry tuned_top, tuned_p,
+                                 tuned_next_p and /api/inspect/pos `tuned`
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -36,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import evals, inspector
+from . import evals, inspector, tuned_lens
 from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
@@ -140,7 +143,8 @@ class Chat:
             self.traces[tid] = tr
             while len(self.traces) > self.TRACES:
                 self.traces.popitem(last=False)
-        return {"trace": tid, "model": name, "truncated": len(ids) - len(tr.ids), **tr.summary(self.tok.pieces)}
+        out = {"trace": tid, "model": name, "truncated": len(ids) - len(tr.ids), **tr.summary(self.tok.pieces)}
+        return tuned_lens.annotate(out, tr, tuned_lens.for_backend(backend), self.tok.pieces)   # the tuned lens, if any
 
     def trace(self, tid):
         with self.trace_lock:
@@ -300,6 +304,11 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
+            elif path == "/api/tuned":                      # the tuned lens of a model (chat/tuned_lens.py)
+                try:
+                    self._json(tuned_lens.table(chat.get(unquote(q.get("model", "")) or None)))
+                except Exception as e:                       # noqa: BLE001
+                    self._json({"error": str(e)}, 400)
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -349,7 +358,7 @@ def make_handler(chat: Chat):
             tr = chat.trace(q.get("trace", ""))
             if path == "/api/inspect/attn":
                 return tr.attention(int(q.get("layer", 0)))
-            return tr.position(int(q.get("pos", 0)), chat.tok.pieces)
+            return tuned_lens.annotate_position(tr.position(int(q.get("pos", 0)), chat.tok.pieces), tr, chat.tok.pieces)
 
         def _openai(self, body):
             req = openai_request(body, chat)

@@ -61,6 +61,21 @@ logits equal the decoders'). Attention runs of `triadic/train_memory.py` and run
 reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
 trace covers at most the model's context (the end of a longer one).
 
+### Tuned lens
+
+The logit lens reads an early layer through the final norm and head as if the remaining layers were not there, which
+for early layers is often far from the model's own prediction. The *tuned lens* (`chat/tuned_lens.py`,
+[tuned_lens.md](tuned_lens.md)) first maps the residual through a per-layer affine translator trained to make that
+reading match the model's final distribution. Train one per model (it is saved next to it as `tuned_lens.npz`):
+
+```sh
+uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+```
+
+When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
+measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
+held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
+
 ## Pieces
 
 | file | role |
@@ -498,7 +513,9 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 /api/weights?model=NAME&name=TENSOR` (int8-scaled, base64), `POST /api/inspect {"model", "ids"}` (or `"text"`, or a
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
-`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens). `GET /api/tuned?model=NAME`: the model's tuned lens
+(`available`, and per layer `logit_kl` / `tuned_kl`); when it has one, the summary's layers also carry `tuned_top`,
+`tuned_p`, `tuned_next_p` and the position `tuned` (the top 8 per layer).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

@@ -126,6 +126,16 @@ table.lens td { padding: 2px 3px; border-bottom: 1px solid var(--line); white-sp
                 text-overflow: ellipsis; }
 table.lens td:first-child { color: var(--muted); width: 34px; }
 .vlab { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+/* tuned */
+#lens-mode button:disabled { opacity: .45; cursor: default; }
+.klbars { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.klrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 58px; gap: 2px 6px; align-items: center; }
+.klrow .lab { font-family: var(--mono); color: var(--muted); grid-row: span 2; }
+.klrow .track { height: 8px; border-radius: 0 4px 4px 0; overflow: hidden; }
+.klrow .fill { height: 100%; border-radius: 0 4px 4px 0; }
+.klrow .num { text-align: right; font-family: var(--mono); color: var(--muted); font-size: 11px; }
+.klrow:hover .num { color: var(--ink); }
+/* /tuned */
 @media (max-width: 980px) {
   .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
   .sticky { position: static; }
@@ -180,6 +190,12 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
         <div class="row" style="margin-bottom:8px">
           <h2 class="grow" style="margin:0">Layers × positions</h2>
           <select id="metric" aria-label="Metric"></select>
+          <!-- tuned -->
+          <div class="seg" id="lens-mode" role="group" aria-label="Lens">
+            <button type="button" data-lens="logit" aria-pressed="true">Logit lens</button>
+            <button type="button" data-lens="tuned" aria-pressed="false" disabled>Tuned lens</button>
+          </div>
+          <!-- /tuned -->
         </div>
         <div class="scrollx" id="heatwrap"><canvas id="heat"></canvas></div>
         <p class="hint" id="metric-note"></p>
@@ -200,6 +216,9 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
     </div>
     <div class="col">
       <div class="card" id="posbox"><h2>Position</h2></div>
+      <!-- tuned -->
+      <div class="card" id="tunedbox"><h2>Tuned lens</h2><p class="hint">…</p></div>
+      <!-- /tuned -->
     </div>
   </div>
 </section>
@@ -280,6 +299,7 @@ async function loadModel(name) {
   sel.value = info.id;
   $("model").textContent = `${info.model} · ${info.backend}`;
   store.set("model", info.id);
+  loadTuned(info.id);   // ---- tuned
   try { arch = await api("/api/arch?model=" + encodeURIComponent(info.id)); renderArch(arch); }
   catch (e) { $("flow").replaceChildren(el("p", { className: "err", textContent: e.message })); }
   return true;
@@ -445,6 +465,7 @@ async function runInspect() {
     $("status").textContent = `${trace.tokens.length} tokens · ${trace.n_layers} layers · ${trace.heads} heads` +
       (trace.truncated ? ` · the first ${trace.truncated} tokens are beyond the context and were left out` : "");
     $("actbody").hidden = false;
+    lensSwitch();   // ---- tuned
     drawAll();
   } catch (e) {
     $("status").textContent = e.message; $("status").className = "hint err";
@@ -480,7 +501,7 @@ function drawToks() {
 function drawHeat() {
   if (!trace) return;
   const m = $("metric").value, [, note, prob] = METRICS[m];
-  $("metric-note").textContent = note + (prob ? " Shaded from 0 to 1." : " Shaded from 0 to the largest value. ") + " Click a cell to select its layer and position.";
+  $("metric-note").textContent = lensNote(m, note) + (prob ? " Shaded from 0 to 1." : " Shaded from 0 to the largest value. ") + " Click a cell to select its layer and position.";
   const L = trace.n_layers, T = trace.tokens.length, c = $("heat"), wrap = $("heatwrap");
   const lab = 34, cw = Math.max(4, Math.min(28, Math.floor((wrap.clientWidth - lab) / T))), ch = 20;
   const dpr = devicePixelRatio || 1;
@@ -489,12 +510,12 @@ function drawHeat() {
   const g = c.getContext("2d"), P = palette();
   g.scale(dpr, dpr);
   let mx = 0;
-  if (!prob) for (const l of trace.layers) for (const v of l[m]) if (v != null && v > mx) mx = v;
+  if (!prob) for (const l of trace.layers) for (const v of l[LK(m)]) if (v != null && v > mx) mx = v;
   for (let l = 0; l < L; l++) {
     g.fillStyle = P.ink; g.font = "11px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
     g.fillText("L" + l, lab - 6, l * ch + ch / 2);
     for (let t = 0; t < T; t++) {
-      const v = trace.layers[l][m][t];
+      const v = trace.layers[l][LK(m)][t];
       g.fillStyle = v == null ? P.line : rgbs(seq(P, prob ? v : mx ? v / mx : 0));
       g.fillRect(lab + t * cw, l * ch, cw - (cw > 6 ? 1 : 0), ch - 1);
     }
@@ -508,10 +529,10 @@ function drawHeat() {
   c.onmousemove = (e) => {
     const k = cell(e);
     if (!k) return tip();
-    const [l, t] = k, Ly = trace.layers[l], v = Ly[m][t];
+    const [l, t] = k, Ly = trace.layers[l], v = Ly[LK(m)][t];
     tip(e, [el("div", { className: "mono", textContent: `layer ${l} · position ${t} ${JSON.stringify(piece(trace.tokens[t]))}` }),
             el("div", { textContent: `${METRICS[m][0]}: ${v == null ? "–" : num(v)}` }),
-            el("div", { className: "mono", textContent: `lens: ${JSON.stringify(piece(Ly.lens_top[t]))} ${num(Ly.lens_p[t])}` })]);
+            el("div", { className: "mono", textContent: `${LK("lens") === "tuned" ? "tuned lens" : "lens"}: ${JSON.stringify(piece(Ly[LK("lens_top")][t]))} ${num(Ly[LK("lens_p")][t])}` })]);
   };
   c.onmouseleave = () => tip();
   c.onclick = (e) => { const k = cell(e); if (k) select({ layer: k[0], pos: k[1] }); };
@@ -620,7 +641,8 @@ async function drawPos() {
   try { d = await getPos(t); } catch (e) { detail.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
   if (want !== trace || t !== sel.pos) return;
   const pc = (id) => d.pieces[String(id)] ?? `#${id}`;
-  const lens = el("table", { className: "lens" }, ...d.lens.map((row, l) => el("tr", { style: l === sel.layer ? "background:var(--user)" : "" },
+  const lensRowsOf = LK("lens") === "tuned" && d.tuned ? d.tuned : d.lens;   // ---- tuned
+  const lens = el("table", { className: "lens" }, ...lensRowsOf.map((row, l) => el("tr", { style: l === sel.layer ? "background:var(--user)" : "" },
     el("td", { textContent: "L" + l }),
     ...row.slice(0, 4).map(([id, p]) => {
       const td = el("td", { textContent: JSON.stringify(pc(id)), title: `${JSON.stringify(pc(id))} p ${p.toFixed(3)}` });
@@ -631,8 +653,9 @@ async function drawPos() {
   const rl = ["embedding", ...Array.from({ length: L }, (_, l) => `after layer ${l}`)];
   const fl = Array.from({ length: L }, (_, l) => `layer ${l}`);
   detail.replaceChildren(
-    el("h2", { style: "margin-top:12px", textContent: "Logit lens" }),
-    el("p", { className: "hint", style: "margin:0 0 4px", textContent: "The top tokens read from the residual stream after each layer (the final norm and head applied early); the last row is the model's prediction." }),
+    el("h2", { style: "margin-top:12px", textContent: lensRowsOf === d.lens ? "Logit lens" : "Tuned lens" }),
+    el("p", { className: "hint", style: "margin:0 0 4px", textContent: lensRowsOf === d.lens ? "The top tokens read from the residual stream after each layer (the final norm and head applied early); the last row is the model's prediction."
+      : "The top tokens read from the residual stream after each layer through that layer's trained translator, then the final norm and head." }),
     lens,
     el("h2", { style: "margin-top:12px", textContent: `Residual stream (${d.dim} dims)` }),
     vecCanvas(d.resid, L + 1, d.dim, rl, P),
@@ -641,6 +664,72 @@ async function drawPos() {
     vecCanvas(d.ffn, L, d.ffn_width, fl, P),
     el("p", { className: "hint", textContent: "Each row scaled to its own largest value: blue positive, red negative." }));
 }
+
+// ---- tuned: the lens switch (Logit lens / Tuned lens) and the per-layer KL of both lenses (GET /api/tuned)
+let lensMode = store.get("inspect.lens", "logit"), tunedInfo = null;
+const TUNED = { lens_p: "tuned_p", lens_next_p: "tuned_next_p", lens_top: "tuned_top", lens: "tuned" };
+function LK(k) { return lensMode === "tuned" && trace && trace.tuned_lens && TUNED[k] ? TUNED[k] : k; }
+function lensNote(m, note) {
+  if (LK(m) === m || !m.startsWith("lens")) return note;
+  return m === "lens_p" ? "The probability of the tuned lens' top token: the layer's trained affine translator, then the final norm and head."
+    : "The tuned lens' probability of the token that actually came next.";
+}
+function lensSwitch() {
+  const ok = !!(trace ? trace.tuned_lens : tunedInfo && tunedInfo.available);
+  const tb = document.querySelector('#lens-mode [data-lens="tuned"]');
+  tb.disabled = !ok;
+  tb.title = ok ? "Read the layers through the trained translators (chat/tuned_lens.py)"
+    : "No tuned lens for this model: train one with python -m chat.tuned_lens train";
+  const mode = ok ? lensMode : "logit";
+  document.querySelectorAll("#lens-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lens === mode)));
+  const name = mode === "tuned" ? "Tuned lens" : "Logit lens";
+  for (const o of $("metric").options) {
+    if (o.value === "lens_p") o.textContent = name + " confidence";
+    if (o.value === "lens_next_p") o.textContent = name + ": actual next token";
+  }
+}
+document.querySelectorAll("#lens-mode button").forEach(b => b.onclick = () => {
+  if (b.disabled) return;
+  lensMode = b.dataset.lens; store.set("inspect.lens", lensMode); lensSwitch();
+  if (trace) { drawHeat(); drawPos(); }
+});
+async function loadTuned(model) {
+  const box = $("tunedbox");
+  tunedInfo = null;
+  try { tunedInfo = await api("/api/tuned?model=" + encodeURIComponent(model)); }
+  catch (e) { box.replaceChildren(el("h2", { textContent: "Tuned lens" }), el("p", { className: "hint err", textContent: e.message })); lensSwitch(); return; }
+  lensSwitch();
+  drawTuned();
+}
+function drawTuned() {
+  const box = $("tunedbox"), t = tunedInfo;
+  const kids = [el("h2", { textContent: "Tuned lens" })];
+  if (!t || !t.available) {
+    kids.push(el("p", { className: "hint", textContent: "No tuned lens is trained for this model. Train one (it is saved next to the model and used here on the next inspection):" }),
+      el("pre", { className: "mono", style: "font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;color:var(--muted)",
+        textContent: (t && t.train) || "uv run python -m chat.tuned_lens train --model PATH --text FILE" }));
+    return box.replaceChildren(...kids);
+  }
+  const rows = t.layers, mx = Math.max(1e-9, ...rows.flatMap(r => [r.logit_kl || 0, r.tuned_kl || 0]));
+  const fmt = (v) => v == null ? "–" : v.toFixed(v < 0.01 ? 4 : 3);
+  kids.push(el("p", { className: "hint", style: "margin:0 0 8px", textContent: `KL(final ‖ lens) per layer, nats per token, on held-out text${t.heldout_tokens ? ` (${t.heldout_tokens} tokens)` : ""}. Lower: the layer's prediction is closer to the model's.` }),
+    el("div", { className: "legend", style: "margin-bottom:6px" },
+      el("span", {}, el("i", { style: "background:var(--zero)" }), "logit lens"),
+      el("span", {}, el("i", { style: "background:var(--heat)" }), "tuned lens")),
+    el("div", { className: "klbars" }, ...rows.map(r => {
+      const bar = (v, color) => el("div", { className: "track" }, el("div", { className: "fill", style: `width:${(v || 0) / mx * 100}%;background:var(${color});min-width:${v ? 2 : 0}px` }));
+      const row = el("div", { className: "klrow" },
+        el("span", { className: "lab", textContent: "L" + r.layer }), bar(r.logit_kl, "--zero"), el("span", { className: "num", textContent: fmt(r.logit_kl) }),
+        bar(r.tuned_kl, "--heat"), el("span", { className: "num", textContent: fmt(r.tuned_kl) }));
+      row.onmousemove = (e) => tip(e, [el("div", { className: "mono", textContent: `layer ${r.layer}` }),
+        el("div", { textContent: `logit lens ${fmt(r.logit_kl)} · tuned lens ${fmt(r.tuned_kl)} nats` })]);
+      row.onmouseleave = () => tip();
+      return row;
+    })),
+    el("p", { className: "hint", textContent: `${t.kind}${t.rank ? " rank " + t.rank : ""} translators · ${t.tokens ?? "?"} training tokens · ${t.steps ?? "?"} steps${t.source ? " · " + t.source : ""}${t.trained ? " · " + t.trained : ""}` }));
+  box.replaceChildren(...kids);
+}
+// ---- /tuned
 
 addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (arch) renderArch(arch); if (trace) drawAll(); });
