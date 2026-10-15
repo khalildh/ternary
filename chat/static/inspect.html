@@ -3025,6 +3025,136 @@ async function drawAudit() {
   };
 })();
 // ---- /weak
+// ---- nla: "Explain this activation (NLA)", the card #nlabox under the position card (chat/nla.py, docs/nla.md;
+// POST /api/nla/explain, GET /api/nla). Wraps drawPos and resetAct.
+(() => {
+  document.head.append(el("style", { textContent: `
+#nlabox .nla-ctl { margin: 4px 0 6px; gap: 6px 8px; }
+#nlabox .nla-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+#nlabox .nla-tag { font-size: 11px; font-family: var(--mono); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; color: var(--muted); }
+#nlabox .nla-text { margin: 6px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 8px 8px 0;
+  overflow-wrap: anywhere; font-size: 13px; }
+#nlabox .nla-scale { position: relative; height: 18px; margin: 8px 0 2px; background: var(--bg); border-radius: 4px; }
+#nlabox .nla-scale .fill { position: absolute; top: 3px; bottom: 3px; background: var(--accent); border-radius: 3px; }
+#nlabox .nla-scale .zero { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+#nlabox .nla-scale .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--ink); opacity: .55; }
+#nlabox .nla-scale .tick.cheat { background: var(--neg); opacity: .8; }
+#nlabox .nla-axis { position: relative; height: 13px; font: 10px var(--mono); color: var(--muted); }
+#nlabox .nla-axis span { position: absolute; top: 0; white-space: nowrap; }
+#nlabox .nla-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; margin: 4px 0 2px; color: var(--muted); }
+#nlabox .nla-legend b { color: var(--ink); font-weight: 600; font-family: var(--mono); }
+#nlabox .nla-claims { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+#nlabox .nla-claim { font-size: 11px; border-radius: 6px; padding: 2px 6px; border: 1px solid var(--line); max-width: 100%;
+  overflow-wrap: anywhere; background: var(--panel); }
+#nlabox .nla-claim.ok { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+#nlabox .nla-claim.no { border-style: dashed; color: var(--muted); }
+#nlabox .nla-claim .d { font-family: var(--mono); opacity: .8; margin-left: 4px; }
+#nlabox .nla-samples { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+#nlabox .nla-sample { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 6px; font-size: 12px; align-items: start; }
+#nlabox .nla-sample .v { font-family: var(--mono); text-align: right; color: var(--muted); }
+#nlabox .nla-sample.best .v { color: var(--accent); font-weight: 600; }
+#nlabox .nla-sample .t { overflow-wrap: anywhere; }
+` }));
+  const S = { model: null, status: null, layer: null, pinned: false, n: store.get("nla.n", 4), res: {}, busy: false, err: null };
+  const f3 = (v) => v == null ? "–" : v.toFixed(3);
+  function card() {
+    let b = $("nlabox");
+    if (!b && $("posbox")) { b = el("div", { className: "card", id: "nlabox" }); $("posbox").after(b); }
+    return b;
+  }
+  async function status() {
+    if (S.model !== info.id) { S.model = info.id; S.status = null; S.res = {}; S.pinned = false; }
+    if (S.status) return S.status;
+    try { S.status = await api("/api/nla?model=" + encodeURIComponent(info.id)); } catch (e) { S.status = { error: e.message, layers: [] }; }
+    return S.status;
+  }
+  const key = () => `${trace.trace}:${sel.pos}:${S.layer}`;
+  const layerInfo = (l) => (S.status && S.status.layers || []).find(x => x.layer === l) || {};
+  function baselines(res) {
+    const ev = res && res.baselines || (layerInfo(S.layer).eval || {}).fve || {};
+    const pick = [["mean", "mean"], ["logit lens only", "lens only"], ["template (own AR)", "template"], ["oracle: true context (cheating)", "oracle (cheating)"]];
+    return pick.filter(([k]) => ev[k] != null).map(([k, label]) => ({ label, v: ev[k], cheat: k.startsWith("oracle") }));
+  }
+  function scale(v, base) {
+    const vals = [v, ...base.map(b => b.v)].filter(x => x != null);
+    const lo = Math.min(-0.1, ...vals), hi = 1, X = (x) => `${((Math.max(lo, Math.min(hi, x)) - lo) / (hi - lo) * 100).toFixed(2)}%`;
+    const bar = el("div", { className: "nla-scale", role: "img", "aria-label": `FVE ${f3(v)} against the baselines` },
+      el("div", { className: "zero", style: `left:${X(0)}` }));
+    if (v != null) bar.append(el("div", { className: "fill", style: v >= 0 ? `left:${X(0)};width:calc(${X(v)} - ${X(0)})` : `left:${X(v)};width:calc(${X(0)} - ${X(v)});background:var(--neg)` }));
+    for (const b of base) bar.append(el("div", { className: "tick" + (b.cheat ? " cheat" : ""), style: `left:calc(${X(b.v)} - 1px)`, title: `${b.label}: FVE ${f3(b.v)}` }));
+    const ax = (x, t, tr) => el("span", { textContent: t, style: `left:${X(x)};transform:translateX(${tr})` });
+    return [bar, el("div", { className: "nla-axis" }, lo < -0.3 ? ax(lo, lo.toFixed(1), "0") : null, ax(0, "0", "-50%"), ax(1, "1 FVE", "-100%")),
+      el("div", { className: "nla-legend" }, el("span", {}, "this ", el("b", { textContent: f3(v) })),
+        ...base.map(b => el("span", { title: b.cheat ? "the reconstructor given the TRUE context: the leak upper bound, not a fair comparison" : "" }, `${b.label} `, el("b", { textContent: f3(b.v) }))))];
+  }
+  function render(box, res) {
+    const nL = trace.n_layers;
+    const lsel = el("select", { "aria-label": "NLA layer", onchange: () => { S.layer = Number(lsel.value); S.pinned = true; draw(); } },
+      ...Array.from({ length: nL }, (_, l) => el("option", { value: String(l), textContent: `layer ${l}${layerInfo(l).reconstructor ? "" : " (no AR)"}` })));
+    lsel.value = String(S.layer);
+    const nsel = el("select", { "aria-label": "Samples", onchange: () => { S.n = Number(nsel.value); store.set("nla.n", S.n); btn.textContent = `Sample ${S.n}`; } },
+      ...[1, 2, 4, 8].map(n => el("option", { value: String(n), textContent: `best of ${n}` })));
+    nsel.value = String(S.n);
+    const btn = el("button", { className: "btn", type: "button", id: "nla-run", textContent: `Sample ${S.n}`, disabled: S.busy, onclick: run });
+    const mode = S.status && S.status.claude ? "Claude" : "template";
+    const kids = [el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: "Explain this activation (NLA)" }),
+      el("span", { className: "nla-tag", textContent: mode, title: mode === "Claude" ? "the verbalizer is Claude Code (the server runs with --claude)" : "no --claude: the verbalizer writes the views out as a template" })),
+      el("div", { className: "row nla-ctl" }, lsel, nsel, btn),
+      el("p", { className: "hint", style: "margin:0", textContent: `The residual stream after layer ${S.layer} at position ${sel.pos}. The verbalizer sees only views of this vector (lens, neurons, features, norm), never the text; a trained reconstructor rebuilds the vector from each explanation, scored by the fraction of variance explained (FVE: the layer mean scores 0, the vector itself 1).` })];
+    if (S.err) kids.push(el("p", { className: "err", textContent: S.err }));
+    if (S.busy) kids.push(el("p", { className: "hint", textContent: mode === "Claude" ? `asking Claude for ${S.n} explanations…` : "explaining…" }));
+    if (res) {
+      const ex = res.explanations || [], b = ex[res.best];
+      if (b) {
+        kids.push(el("div", { className: "nla-text", id: "nla-best", textContent: b.text }));
+        kids.push(...scale(b.fve, baselines(res)));
+      }
+      if (res.hint) kids.push(el("p", { className: "hint", textContent: res.hint }));
+      const g = res.grounding;
+      if (g && g.claims) {
+        kids.push(el("h2", { style: "margin-top:10px", textContent: `Grounding: ${Math.round(g.grounded_fraction * 100)}% of claims` }),
+          el("p", { className: "hint", style: "margin:0", textContent: `Each claim flipped in a minimal edit; grounded (solid) when the flip costs at least ${g.threshold} FVE, ungrounded (dashed) when the reconstruction does not care.` }),
+          el("div", { className: "nla-claims" }, ...g.claims.map(c => el("span", { className: "nla-claim " + (c.grounded ? "ok" : "no"),
+            title: `FVE ${f3(g.fve)} → ${c.fve_flipped.map(f3).join(", ")} when flipped (threshold ${f3(c.threshold)}):\n` + c.variants.join("\n"), textContent: c.claim },
+            el("span", { className: "d", textContent: (c.drop >= 0 ? "−" : "+") + Math.abs(c.drop).toFixed(3) })))));
+      } else if (g && g.error) kids.push(el("p", { className: "hint err", textContent: "grounding: " + g.error }));
+      if (ex.length > 1) {
+        kids.push(el("h2", { style: "margin-top:10px", textContent: `All ${ex.length} samples` }),
+          el("div", { className: "nla-samples" }, ...ex.map((e, i) => el("div", { className: "nla-sample" + (i === res.best ? " best" : "") },
+            el("span", { className: "v", textContent: f3(e.fve) }), el("span", { className: "t", textContent: e.text })))));
+      }
+    } else if (!S.busy) {
+      const L = layerInfo(S.layer);
+      kids.push(el("p", { className: "hint", textContent: L.reconstructor ? `Reconstructor: ${L.reconstructor.n} explanations, validation FVE ${f3(L.reconstructor.val_fve)}.`
+        : (S.status && S.status.hint) || "No reconstructor for this layer yet: explanations come without FVE." }));
+    }
+    box.replaceChildren(...kids);
+  }
+  async function run() {
+    if (S.busy || !trace) return;
+    const k = key(), want = trace;
+    S.busy = true; S.err = null; draw();
+    try {
+      const r = await api("/api/nla/explain", { trace: trace.trace, pos: sel.pos, layer: S.layer, n: S.n });
+      if (want === trace) S.res[k] = r;
+      S.status = null;                    // counts changed
+    } catch (e) { S.err = e.message; }
+    finally { S.busy = false; draw(); }
+  }
+  async function draw() {
+    const box = card();
+    if (!box || !trace || !info) return;
+    box.hidden = false;
+    await status();
+    if (!S.pinned || S.layer == null || S.layer >= trace.n_layers) S.layer = Math.max(0, Math.min(sel.layer, trace.n_layers - 1));
+    render(box, S.res[key()]);
+  }
+  const _nlaDrawPos = drawPos;
+  drawPos = function (...a) { const r = _nlaDrawPos(...a); Promise.resolve(r).then(draw, () => {}); return r; };   // eslint-disable-line no-func-assign
+  const _nlaReset = resetAct;
+  resetAct = function (...a) { const r = _nlaReset(...a); const b = $("nlabox"); if (b) b.hidden = true; S.res = {}; return r; };   // eslint-disable-line no-func-assign
+})();
+// ---- nla end
 </script>
 </body>
 </html>

@@ -631,6 +631,37 @@ EXPLAIN_TOOLS = [
 ]
 TOOLS += EXPLAIN_TOOLS
 # ---- explain end
+
+
+# ---- nla: natural language autoencoders of the residual stream (chat/nla.py, docs/nla.md)
+def fmt_nla_explain(r, a, c):
+    """The explanations with their FVE, the best, its claims' grounding (no variants), the baselines; the views."""
+    g = r.get("grounding")
+    if isinstance(g, dict) and g.get("claims"):
+        g = {**{k: g[k] for k in ("fve", "grounded_fraction", "threshold") if k in g},
+             "claims": [{k: x[k] for k in ("claim", "drop", "grounded")} for x in g["claims"]]}
+    keep = ("layer", "pos", "mode", "explanations", "best", "baselines", "hint")
+    return rounded({**{k: r[k] for k in keep if r.get(k) is not None}, "grounding": g, "views": r.get("views")})
+
+
+NLA_TOOLS = [
+    Tool("nla_explain", "Explain one residual-stream activation in words (NLA-lite, after Anthropic 2026, 'Natural "
+         "Language Autoencoders'): the residual after `layer` at `pos` of a trace. A verbalizer that sees only views of "
+         "the activation (logit / tuned lens, neuron poles, dictionary features, norm; never the context) writes n "
+         "explanations (Claude when the server runs with --claude, else templates); a trained reconstructor rebuilds "
+         "the activation from each text and scores it by FVE (fraction of variance explained; the mean scores 0); the "
+         "best is kept, and its claims are flip-audited: a claim whose flip does not lower the FVE is ungrounded. "
+         "Compare the FVE with `baselines` (logit lens only, template, oracle = the true context, cheating).",
+         {"trace": TRACE, "pos": I("the position"), "layer": I("the layer (default: the last)"),
+          "n": I("samples, best of n (default 4, at most 8)")},
+         "POST", "/api/nla/explain", required=("trace", "pos"), fmt=fmt_nla_explain, requires=True),
+    Tool("nla_status", "The model's NLA per layer: whether statistics and a reconstructor exist (its fit, validation "
+         "FVE), the explanations stored by source, and the held-out evaluation (FVE of the baselines and sources, the "
+         "grounded-claim fraction).", {"model": MODEL, "layer": I("one layer (default: all)")}, "GET", "/api/nla",
+         requires=True),
+]
+TOOLS += NLA_TOOLS
+# ---- nla end
 BY_NAME = {t.name: t for t in TOOLS}
 
 

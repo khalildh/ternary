@@ -6,6 +6,7 @@ FAKE_CLAUDE_LOG: a file each run appends {"argv", "pid", "cwd"} to. FAKE_CLAUDE_
 
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -37,6 +38,28 @@ def mcp_call(config, name, arguments):
     return resp[-1]["result"]
 
 
+# ---- nla: the NLA verbalizer's prompts (chat/nla.py): an explanation of the views, or the flip audit's JSON
+def nla_answer(session, prompt):
+    rnd = random.Random(os.getpid())
+    if "<activation_views>" in prompt:
+        v = json.loads(prompt.split("<activation_views>")[1].split("</activation_views>")[0])
+        tops = [t for t, _ in v["logit_lens"]["top"]]
+        units = [n["unit"] for n in v.get("neurons", [])]
+        k = rnd.randint(1, 3)
+        text = f"This state predicts {', '.join(json.dumps(t) for t in tops[:k])} next" + \
+            (f"; unit {units[0]} is strongest." if units and rnd.random() < 0.5 else ".")
+    else:
+        e = prompt.split("<explanation_under_audit>")[1].split("</explanation_under_audit>")[0].strip()
+        claims = [{"claim": f"mentions {m}", "variant": e.replace(m, '"zebra"', 1)} for m in re.findall(r'"[^"]*"', e)]
+        if "purple elephants" in e:
+            claims.append({"claim": "about purple elephants", "variant": e.replace("purple elephants", "green giraffes")})
+        text = json.dumps({"claims": claims})
+    emit({"type": "assistant", "session_id": session, "message": {"content": [{"type": "text", "text": text}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session, "result": text,
+          "total_cost_usd": 0.0, "duration_ms": 5, "num_turns": 1})
+# ---- nla end
+
+
 def main():
     argv = sys.argv[1:]
     log = os.environ.get("FAKE_CLAUDE_LOG")
@@ -55,6 +78,8 @@ def main():
         sys.stderr.write("fake failure\n")
         sys.exit(3)
     prompt = argv[argv.index("-p") + 1]
+    if "<activation_views>" in prompt or "<explanation_under_audit>" in prompt:       # ---- nla
+        return nla_answer(session, prompt)
     m = re.search(r"trace '([0-9a-f]+)'", prompt)
     pos = re.search(r"position (\d+)", prompt)
     if m:

@@ -188,6 +188,31 @@ Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limi
 `/api/neurons/unit?model&site&unit`, `/api/inspect/neurons?trace&site&pos[&unit]`. MCP tools: `neurons`,
 `neuron_units`, `neuron`, `trace_neurons`.
 <!-- /neurons -->
+<!-- nla -->
+### Explain this activation (NLA)
+
+The Activations tab's **Explain this activation (NLA)** card (`chat/nla.py`, [nla.md](nla.md)) is NLA-lite, after
+Anthropic's Natural Language Autoencoders (2026). A verbalizer writes n explanations of the residual stream after a
+layer at the selected position. With `--claude` the verbalizer is Claude, else a template. It sees only views of the
+vector, never the context text: the lens, neuron poles, dictionary features and the norm.
+
+A reconstructor trained on the model's own reading of explanations rebuilds the vector from each text. The card shows:
+
+- the best explanation;
+- its FVE (the fraction of variance explained) against the baselines: mean, logit lens only, template, and the true
+  context, which is cheating;
+- a flip audit of its claims: a claim whose minimal flip does not lower the FVE is ungrounded.
+
+Set it up per model and layer:
+
+```sh
+uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt   # stats, templates, the AR, eval
+uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # with Claude
+```
+
+Endpoints: `POST /api/nla/explain {trace, pos, layer, n}` and `GET /api/nla?model&layer`. MCP tools: `nla_explain`
+and `nla_status`. Files: `<model dir>/nla/` (`explanations.jsonl` and the rest of the CONTRACT in nla.md).
+<!-- nla end -->
 ## Claude Code
 
 Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
