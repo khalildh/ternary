@@ -7,7 +7,7 @@ trits and whose activations are integers, every layer
 
 and writes a tern function that computes the same outputs on a declared input domain, then checks
 it. On nets compiled by `wire.tern` it gives back the program the net was built from (all ten
-round trips exact and one line long, except the unrolled gcd, one `let` per step); on perturbed
+round trips exact and one line long, except the unrolled gcd, one `let` per half-step); on perturbed
 nets it shows what the perturbation did; on nets trained from scratch it is exact but the code is
 only as readable as the function the net learned.
 
