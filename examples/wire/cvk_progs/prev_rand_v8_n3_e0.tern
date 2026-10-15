@@ -1,0 +1,32 @@
+# `prev_rand_v8_n3_e0` decompiled from examples/wire/cvk_models/prev_rand_v8_n3_e0.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with pos[k] == fmod(pos[q] + 2, 3)
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if pos[k] == fmod(pos[q] + 2, 3) {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # readout: a lookup table over (copy0[q])
+    let table = [1, 2, 1, 1, 7, 2, 7, 2]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[copy0[q]]) }
+    return out
+}

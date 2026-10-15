@@ -125,7 +125,7 @@ fn vec(w: list[int], off: int, n: int) -> tensor[int64, 1] {
 
 # 0..d-1 as tensors, made once
 let _AR: list[tensor[int64, 1]] = []
-for d in 0..17 { push(_AR, tensor(range(max(d, 1)), "int64")[0..d]) }
+for d in 0..33 { push(_AR, tensor(range(max(d, 1)), "int64")[0..d]) }
 
 # (B, N) values -> (B, N, d) one-hot
 fn onehot(vals: tensor[int64, 2], d: int) -> tensor[int64, 3] {

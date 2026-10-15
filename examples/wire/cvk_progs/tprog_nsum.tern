@@ -1,0 +1,39 @@
+# `tprog_nsum` decompiled from examples/wire/tprog_models/nsum.txt by examples/wire/cvk_run.tern
+# (docs/code_vs_knowledge.md). Generated: do not edit. examples/wire/cvk_verify.tern checks it
+# against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with pos[k] == fmod(pos[q] + 4, 5)
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if pos[k] == fmod(pos[q] + 4, 5) {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # readout: out = fmod(tok[q] + copy0[q], 3)
+    # the trit weights behind it: 4 ReGLU units and the readout (class = the first top logit)
+    #   u0 = (1) * relu([tok == 1] + [copy0 == 1] - 1)
+    #   u1 = (-[tok == 1] - [tok == 2] - [copy0 == 1] + [copy0 == 2]) * relu(-[tok == 1] - [tok == 2] + 1)
+    #   u2 = ([tok == 2] + 1) * relu([tok == 2] + [copy0 == 0] - 1)
+    #   u3 = (-[copy0 == 0] + [copy0 == 2]) * relu(-[tok == 1] + [tok == 2] + [copy0 == 0])
+    #   logit[0] = - u2
+    #   logit[1] = - u1 + u3 + [copy0 == 0]
+    #   logit[2] = + u0 + u1
+    let out: list[int] = []
+    for q in 0..n { push(out, fmod(tok[q] + copy0[q], 3)) }
+    return out
+}
