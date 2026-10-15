@@ -729,7 +729,60 @@ fn dc_semantic(D: DState, r: Aff) -> Aff {
     if D.mode[0] != 1 | a_isconst(r) { return r }
     let fl = a_flags(D, r)
     if bit_and(fl, 1) != 0 { return r }
-    let sc = a_cost(D, r)
+    return _semantic(D, r, a_cost(D, r), fl)
+}
+
+# Nonlinear atoms in the tree of x, named values expanded (each counted once per use)
+fn _full_cost(D: DState, x: Aff, memo: map[int, int]) -> int {
+    let c = 0
+    for tc in x.t {
+        let a = tc.0
+        let v = 0
+        match map_get(memo, a) {
+            Some(m) => { v = m }
+            None => {
+                let k = D.kind[a]
+                if k == 4 {
+                    v = _full_cost(D, D.l[a], memo)
+                } else if k != 0 {
+                    v = min(DC_BIG, 1 + _full_cost(D, D.l[a], memo) + _full_cost(D, D.g[a], memo))
+                }
+                map_set(memo, a, v)
+            }
+        }
+        c = min(DC_BIG, c + v)
+    }
+    return c
+}
+
+# The same for an output, looking through named values (their lets are dropped when the
+# output no longer uses them).
+fn dc_semantic_out(D: DState, r: Aff) -> Aff {
+    if D.mode[0] != 1 | a_isconst(r) { return r }
+    let memo: map[int, int] = map_new()
+    let seen: map[int, int] = map_new()
+    let fl = 0
+    if _has_prod(D, r, seen) { fl = 2 }
+    return _semantic(D, r, _full_cost(D, r, memo), fl)
+}
+
+# a product anywhere in the tree of x, named values expanded
+fn _has_prod(D: DState, x: Aff, seen: map[int, int]) -> logic {
+    for tc in x.t {
+        let a = tc.0
+        if map_has(seen, a) == false {
+            map_set(seen, a, 1)
+            let k = D.kind[a]
+            if k == 2 | k == 3 { return true }
+            if k != 0 {
+                if _has_prod(D, D.l[a], seen) | _has_prod(D, D.g[a], seen) { return true }
+            }
+        }
+    }
+    return false
+}
+
+fn _semantic(D: DState, r: Aff, sc: int, fl: int) -> Aff {
     if sc == 0 { return r }
     let sup = _sup_list(D, a_sup(D, r))
     let size = 1
@@ -956,7 +1009,7 @@ fn dc_lift(D: DState, raw: Raw, named: list[int]) -> Lift {
         }
     }
     let outs: list[Aff] = []
-    for o in raw.outs { push(outs, rd(o)) }
+    for o in raw.outs { push(outs, dc_semantic_out(D, rd(o))) }
     return Lift { outs: outs, val: cur, udeps: udeps }
 }
 
@@ -1473,14 +1526,19 @@ fn _steps(R: RState, res0: Aff, grp: list[(int, int)], items: list[Item]) -> Aff
     let dflt = _fam_at(D, grp, s, t1)
     let arms: list[str] = []
     let lo_v = base
+    let first = t0 + 1
     if lo_v != dflt {
         if hlo < t0 {
-            push(arms, "h if h <= " + str(t0) + " => " + str(lo_v))
+            # the left tail, and the points after it with the same value
+            let te = t0
+            while te + 1 < t1 & _fam_at(D, grp, s, te + 1) == lo_v { te = te + 1 }
+            push(arms, "h if h <= " + str(te) + " => " + str(lo_v))
+            first = te + 1
         } else {
             push(arms, str(t0) + " => " + str(lo_v))
         }
     }
-    for t in t0 + 1..t1 {
+    for t in first..t1 {
         let v = _fam_at(D, grp, s, t)
         if v != dflt { push(arms, str(t) + " => " + str(v)) }
     }
