@@ -254,6 +254,56 @@ def fmt_position(r, a, c):
     return out
 
 
+# ---- neurons: neuron-pole dashboards (chat/neurons.py)
+def _logit_text(pcs, rows, n=8):
+    return [[piece(pcs, i), v] for i, v in rows[:n]]
+
+
+def fmt_neuron_units(r, a, c):
+    pcs = r.get("pieces", {})
+    for u in r.get("units", []):
+        for p in ("pos", "neg"):
+            u[p]["top_logits"] = _logit_text(pcs, u[p]["top_logits"], 5)
+    r.pop("pieces", None)
+    return rounded(r)
+
+
+def fmt_neuron(r, a, c):
+    """A unit's two poles with their example contexts as text: the max token marked ⟦..⟧, its activation, and for
+    SwiGLU units the sign regime at the max."""
+    pcs = r.pop("pieces", {})
+    names = r.get("regime_names", ["++", "+-", "-+", "--"])
+
+    def ex(e):
+        toks = [piece(pcs, i) for i in e["ids"]]
+        m = e["max_pos"]
+        out = {"text": "".join(toks[:m]) + "⟦" + toks[m] + "⟧" + "".join(toks[m + 1:]), "act": e["acts"][m]}
+        if e.get("reg"):
+            out["regime"] = names[e["reg"][m]]
+        return out
+
+    for p in ("pos", "neg"):
+        P = r[p]
+        P["top_logits"], P["bottom_logits"] = _logit_text(pcs, P["top_logits"]), _logit_text(pcs, P["bottom_logits"])
+        P.pop("hist", None)
+        for k in ("examples", "examples_noecho"):
+            if k in P:
+                P[k] = [ex(e) for e in P[k]]
+    r["note"] = ("pos = the unit's + pole (largest positive activations), neg = its - pole (most negative); logits: "
+                 "what the pole writes on the direct path; regimes (SwiGLU): gate sign, up sign of the top-k list; "
+                 "'--' (gate- up-) is the double-negative echo, positive but not the + pole's own mechanism")
+    return rounded(r)
+
+
+def fmt_trace_neurons(r, a, c):
+    r = dict(r)
+    act = r.pop("active", None)
+    if act is not None:
+        r["active_here"] = act[r["pos"]]
+    return rounded(r)
+# ---- /neurons
+
+
 def fmt_generic(r, a, c):
     """Another endpoint's JSON as it is, minus long base64 blobs."""
     def clean(o):
@@ -428,6 +478,36 @@ TOOLS = [
          "replacement score (share through features rather than errors) and completeness. Needs ffn.* transcoders.",
          {"trace": TRACE, "pos": I(), "target": I("a token id (default: the top prediction)"),
           "max_nodes": I("default 200")}, "POST", "/api/graph", required=("trace", "pos"), requires=True),
+    # ---- neurons: the model's own units, each with a + pole and a - pole (chat/neurons.py)
+    Tool("neurons", "A model's neuron sites (its own units, no dictionary): mlp.L, the integer transformer's SwiGLU "
+         "hidden units h = SiLU(gate) * up, or codes.L, the hybrid's signed triadic code units x0.., y0... Each unit "
+         "has two poles studied separately: u+ (largest positive activations) and u- (most negative). Per site: "
+         "whether dashboards are built, tokens, and summary stats (median firing rate, share of detector-shaped "
+         "poles, and for SwiGLU the echo neurons: units whose top + list is mostly the gate- up- double negative).",
+         {"model": MODEL}, "GET", "/api/neurons", requires=True),
+    Tool("neuron_units", "A page of one neuron site's units (needs a build), each with both poles' max, firing rate "
+         "per 1,000 tokens, shape (detector: a sharp cliff in the sorted activations; dial: graded), top promoted "
+         "tokens, and for SwiGLU the echo share (gate- up- in the + pole's top list) and the regime shares. sort: max, "
+         "rate, echo (double-negative echo neurons first), cliff (sharpest detectors first) or id.",
+         {"model": MODEL, "site": S("a site from neurons, e.g. 'mlp.0' or 'codes.1'"), "offset": I(), "limit": I(),
+          "sort": {"type": "string", "enum": ["max", "rate", "echo", "cliff", "id"]}}, "GET", "/api/neurons/units",
+         required=("site",), fmt=fmt_neuron_units, requires=True),
+    Tool("neuron", "One unit's dashboard, both poles side by side: per pole the raw activation shape (max, share of "
+         "tokens above 50/10/1% of the max, firing rate, cliff), logit effects (direct path through the final norm "
+         "and head), the top contexts as text with the max token in ⟦..⟧, and for SwiGLU units the sign regimes "
+         "(gate/up signs ++, +-, -+, --) of the top-k lists. A '--' (double negative) example is an echo: positive "
+         "output that mirrors the - side of the gate; examples_noecho is the + pole without it. unit: a number (mlp) "
+         "or x3 / y5 (codes).",
+         {"model": MODEL, "site": S("a site from neurons"), "unit": S("the unit: e.g. 12, or x3 / y5")}, "GET",
+         "/api/neurons/unit", required=("site", "unit"), fmt=fmt_neuron, requires=True),
+    Tool("trace_neurons", "Live, no build needed: the strongest unit poles at a position of a trace (by |activation|, "
+         "signed: pole + or -), for SwiGLU with each unit's gate and up values and sign regime ('--' = double-negative "
+         "echo), the share of every regime among all units there, and with `unit` that unit's activation at every "
+         "position. With built dashboards, each also has of_max (the activation as a share of its pole's max).",
+         {"trace": TRACE, "site": S("e.g. mlp.0 or codes.0"), "pos": I(), "unit": S("a unit id (or x3 / y5)"),
+          "top": I("how many units (default 20)")}, "GET", "/api/inspect/neurons", required=("trace", "site", "pos"),
+         fmt=fmt_trace_neurons, requires=True),
+    # ---- /neurons
 ]
 BY_NAME = {t.name: t for t in TOOLS}
 

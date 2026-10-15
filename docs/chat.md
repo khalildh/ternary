@@ -162,6 +162,28 @@ uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 
 When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
 measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
 held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
+
+<!-- neurons -->
+### Neurons
+
+The **Neurons** tab and the Activations tab's **Active neurons** card (`chat/neurons.py`, [neurons.md](neurons.md))
+show the model's own units before any dictionary decomposes them: `mlp.L`, the integer transformer's SwiGLU hidden
+units h = SiLU(gate) · up, and `codes.L`, the hybrid's signed triadic code units x0.., y0... Each unit has a + pole and
+a − pole (Cammarata 2026, "Neural Networks Are Already Clean", Goodfire). Each pole shows its top contexts (diverging
+shading, up to 48 tokens before the max), its logit effects on the direct path, a raw-shape histogram with the cliff
+marked (detector or dial), and its firing rate. A SwiGLU unit also has a sign-regime bar (gate+/− × up+/−) and a toggle
+that hides the gate− up− double-negative **echo**. Units whose top + list is mostly echo are flagged and can be sorted
+first. Active neurons lists the strongest unit poles at the selected position, live from the trace (no build), with the
+regime of each. Clicking one shades its activation over the text and opens its page. Build the dashboards with:
+
+```sh
+uv run python -m chat.neurons build --model m.npz --text story.txt --windows 64 --len 128
+```
+
+Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limit&sort=max|rate|echo|cliff|id`,
+`/api/neurons/unit?model&site&unit`, `/api/inspect/neurons?trace&site&pos[&unit]`. MCP tools: `neurons`,
+`neuron_units`, `neuron`, `trace_neurons`.
+<!-- /neurons -->
 ## Claude Code
 
 Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.

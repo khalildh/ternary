@@ -236,6 +236,35 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
             color: var(--ink); border-radius: 6px; padding: 1px 6px; cursor: pointer; white-space: pre; }
 .pat-chip:hover { border-color: var(--accent); }
 /* /patching */
+/* neurons */
+.n-split { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 14px; align-items: start; }
+#nsearch { width: 70px; }
+.nrow { grid-template-columns: 70px minmax(110px, 1.3fr) minmax(0, 1fr); }
+.nrow .nb { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nrow .nb .track { background: var(--bg); border-radius: 3px; height: 6px; overflow: hidden; }
+.nrow .nb .fill { height: 100%; }
+.nrow .nb .num { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nlive { grid-template-columns: 70px minmax(0, 1fr) 46px; }
+.nlive .reg { justify-self: end; }
+.n-badge { font-family: var(--mono); font-size: 10px; border-radius: 5px; padding: 0 5px; border: 1px solid var(--line);
+           color: var(--muted); white-space: nowrap; }
+.n-badge.echo { color: var(--feat); border-color: color-mix(in srgb, var(--feat) 60%, var(--line)); }
+.n-badge.det { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.n-reg { height: 8px; margin: 4px 0; }
+.n-poles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-top: 10px; }
+.n-pole { border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.n-pole.p { border-top: 3px solid var(--pos); }
+.n-pole.n { border-top: 3px solid var(--neg); }
+.n-ptitle { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.n-ptitle .pol { font-size: 16px; }
+.n-pole canvas { display: block; width: 100%; height: 72px; }
+.n-pole .stats { grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
+.n-toggle { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
+.ex .n-echo { text-decoration: underline dotted var(--feat); text-underline-offset: 3px; }
+.n-rc { font-family: var(--mono); font-size: 10px; border-radius: 4px; padding: 0 4px; color: var(--accent-ink); }
+@media (max-width: 980px) { .n-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { header .seg[role="tablist"] { flex-wrap: wrap; } header .seg[role="tablist"] button { padding: 5px 10px; } }
+/* /neurons */
 @media (max-width: 980px) {
   .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
   .sticky { position: static; }
@@ -296,6 +325,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <button type="button" data-tab="act" aria-pressed="false">Activations</button>
     <button type="button" data-tab="feat" aria-pressed="false">Features</button>
     <button type="button" data-tab="pat" aria-pressed="false">Interventions</button><!-- patching -->
+    <button type="button" data-tab="neur" aria-pressed="false">Neurons</button><!-- neurons -->
   </div>
   <!-- claude -->
   <button class="btn ghost" id="claude-open" type="button" hidden title="Ask Claude Code about what you are looking at">Ask Claude</button>
@@ -410,6 +440,16 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
         <div id="fbody"><p class="hint">Inspect a context first.</p></div>
       </div>
       <div class="card dash" id="actdash" hidden></div>
+      <!-- neurons -->
+      <div class="card" id="nbox">
+        <div class="row" style="margin-bottom:6px">
+          <h2 class="grow" style="margin:0" id="nbox-title">Active neurons</h2>
+          <select id="nlsite" aria-label="Neuron site"></select>
+        </div>
+        <div id="nlbody"><p class="hint">Inspect a context first.</p></div>
+      </div>
+      <div class="card dash" id="nactdash" hidden></div>
+      <!-- /neurons -->
       <!-- dla -->
       <div class="card" id="dlabox"><h2>Direct logit attribution</h2></div>
       <!-- /dla -->
@@ -499,6 +539,25 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
   </div>
 </section>
 <!-- /patching -->
+<!-- neurons: the Neurons tab (chat/neurons.py) -->
+<section id="neur" hidden>
+  <div class="tiles" id="ntiles"></div>
+  <div class="n-split">
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <h2 class="grow" style="margin:0">Units</h2>
+        <select id="nsite" aria-label="Neuron site"></select>
+        <select id="nsort" aria-label="Sort by"></select>
+        <input type="text" id="nsearch" placeholder="unit" inputmode="text" aria-label="Unit (12, x3, y5)">
+        <button class="btn ghost" id="ngo" type="button">Open</button>
+      </div>
+      <div id="nlist"><p class="hint">loading…</p></div>
+      <div class="pager" id="npager"></div>
+    </div>
+    <div class="card dash" id="nunit"><h2>Neuron</h2><p class="hint">Click a unit to see its two poles.</p></div>
+  </div>
+</section>
+<!-- /neurons -->
 </main>
 <div id="tip" hidden></div>
 <!-- claude: the Ask Claude panel -->
@@ -2134,6 +2193,308 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
 })();
 // ---- /patching
+// ---- neurons: the model's own units, a + and a − pole each (chat/neurons.py; /api/neurons*, /api/inspect/neurons)
+(() => {
+  const N = { model: null, p: null, sites: null, err: null, unit: {}, live: {}, hl: null, shown: new Map(),
+              hideEcho: store.get("inspect.neur.hideEcho", false), offset: 0, limit: 40 };
+  const REG = { "++": ["--pos", "gate+ up+"], "+-": ["--neg", "gate+ up−"], "-+": ["--logit", "gate− up+"], "--": ["--feat", "gate− up− (echo)"] };
+  const REGS = Object.keys(REG);
+  const HINT = "Build them with `uv run python -m chat.neurons build --model PATH --text FILE --windows 64 --len 128` (docs/neurons.md); the live view on the Activations tab needs no build.";
+  const SORTS = { max: "largest max", rate: "firing rate", echo: "echo (gate− up−)", cliff: "sharpest cliff", id: "id" };
+  const polName = (name, sign) => `${name}${sign < 0 ? "−" : "+"}`;
+  const siteOf = (site) => N.sites && N.sites.sites.find(s => s.site === site);
+
+  // sites, once per model
+  function sitesP() {
+    if (!info) return Promise.resolve(null);
+    if (N.model !== info.id) {
+      Object.assign(N, { model: info.id, sites: null, err: null, unit: {}, live: {}, hl: null, offset: 0 });
+      N.p = api("/api/neurons?model=" + enc(info.id)).then(r => { N.sites = r; fill(); return r; },
+                                                            e => { N.err = e; fill(); return null; });
+    }
+    return N.p;
+  }
+  function fill() {
+    const ss = N.sites ? N.sites.sites : [];
+    for (const id of ["nsite", "nlsite"]) {
+      const s = $(id), want = store.get("inspect." + id, null);
+      s.replaceChildren(...ss.map(x => el("option", { value: x.site,
+        textContent: `${x.site} · ${x.kind === "swiglu" ? "SwiGLU" : "codes"} ${x.units}` + (x.built ? "" : id === "nsite" ? " · not built" : "") })));
+      s.hidden = !ss.length;
+      if (ss.length) s.value = ss.some(x => x.site === want) ? want : (ss.find(x => x.built) || ss[0]).site;
+    }
+    const sw = ss.length && ss[0].kind === "swiglu", keep = $("nsort").value || store.get("inspect.nsort", "max");
+    const ks = Object.keys(SORTS).filter(k => k !== "echo" || sw);
+    $("nsort").replaceChildren(...ks.map(k => el("option", { value: k, textContent: "by " + SORTS[k] })));
+    $("nsort").value = ks.includes(keep) ? keep : "max";
+  }
+  $("nsite").onchange = () => { store.set("inspect.nsite", $("nsite").value); N.offset = 0; showNeurons(); };
+  $("nsort").onchange = () => { store.set("inspect.nsort", $("nsort").value); N.offset = 0; showNeurons(); };
+  $("nlsite").onchange = () => { store.set("inspect.nlsite", $("nlsite").value); N.hl = null; drawToks(); drawNeurons(); };
+  $("ngo").onclick = () => { const v = $("nsearch").value.trim().replace(/^#/, ""); if (v) openUnit($("nunit"), $("nsite").value, v); };
+  $("nsearch").onkeydown = (e) => { if (e.key === "Enter") $("ngo").click(); };
+  const notBuilt = (site) => noDicts(Object.assign(new Error(`No dashboards for ${site} yet`), { status: 404, hint: HINT }));
+
+  // pieces of a unit page
+  function regBar(shares, title) {
+    return el("div", { className: "pbar n-reg", title: title || "" }, ...REGS.map(k => el("span",
+      { style: `width:${(shares[k] || 0) * 100}%;background:var(${REG[k][0]})`, title: `${REG[k][1]}: ${pct(shares[k] || 0)}` })));
+  }
+  const regLegend = (shares) => el("div", { className: "legend" }, ...REGS.map(k => el("span", {}, el("i", { style: `background:var(${REG[k][0]})` }), `${REG[k][1]} ${pct(shares[k] || 0)}`)));
+  const regChip = (k, title) => el("span", { className: "n-rc", style: `background:var(${REG[k][0]})`, textContent: k, title: title || REG[k][1] });
+  function lbars(rows, sign, pc) {
+    const mx = Math.max(1e-9, ...rows.map(([, v]) => Math.abs(v)));
+    if (!rows.length) return el("p", { className: "hint", textContent: "none (the pole never fires)" });
+    return el("div", { className: "bars" }, ...rows.map(([t, v]) => el("div", { className: "lbar" },
+      el("span", { className: "lab", textContent: show(pc(t)), title: JSON.stringify(pc(t)) }),
+      el("span", { className: "track", style: sign < 0 ? "direction:rtl" : "" }, el("span", { style: `display:block;height:100%;width:${Math.abs(v) / mx * 100}%;background:var(${sign < 0 ? "--neg" : "--pos"})` })),
+      el("span", { className: "num", textContent: (v > 0 ? "+" : "") + num(v) }))));
+  }
+  function drawShape(c, pole, sign) {
+    const P = palette(), dpr = devicePixelRatio || 1, W = 320, H = 72, base = H - 14;
+    c.width = W * dpr; c.height = H * dpr;
+    const g = c.getContext("2d"); g.scale(dpr, dpr);
+    const h = pole.hist || [], m = Math.sqrt(Math.max(1, ...h)), bw = W / Math.max(1, h.length);
+    h.forEach((v, i) => {
+      const bh = v ? Math.max(1, Math.sqrt(v) / m * (base - 4)) : 0;
+      g.fillStyle = rgbs(mix(P.bg, sign < 0 ? P.neg : P.pos, 0.35 + 0.65 * (i + 1) / h.length));
+      g.fillRect(i * bw + 0.5, base - bh, bw - 1, bh);
+    });
+    g.fillStyle = P.line; g.fillRect(0, base, W, 1);
+    g.fillStyle = P.ink; g.font = "10px ui-monospace, monospace"; g.textBaseline = "alphabetic";
+    g.textAlign = "left"; g.fillText("0", 0, H - 2);
+    g.textAlign = "right"; g.fillText(`max ${num(pole.max)}`, W, H - 2);
+    const cl = pole.cliff;
+    if (cl && cl.drop > 0) {
+      const x = Math.max(1, Math.min(W - 1, (cl.level + cl.after) / 2 * W));
+      g.strokeStyle = P.accent; g.setLineDash([3, 3]); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x, 2); g.lineTo(x, base); g.stroke(); g.setLineDash([]);
+      g.fillStyle = P.accent; g.textAlign = x > W * 0.6 ? "right" : "left"; g.textBaseline = "top";
+      g.fillText(" cliff ", x, 2);
+    }
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), i = Math.min(h.length - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * h.length)));
+      tip(e, [el("div", { className: "mono", textContent: `${(i / h.length * 100).toFixed(0)}–${((i + 1) / h.length * 100).toFixed(0)}% of the max: ${h[i]} tokens` })]);
+    };
+    c.onmouseleave = () => tip();
+  }
+  function exRow(ex, pc, P, poleMax, sw) {
+    const mx = Math.max(1e-9, poleMax || 0, ...ex.acts.map(Math.abs)), peak = ex.acts[ex.max_pos] ?? 0;
+    const kids = [el("span", { className: "ea", textContent: (peak > 0 ? "+" : "") + num(peak) })];
+    if (sw && ex.reg) kids.push(regChip(REGS[ex.reg[ex.max_pos]], `at the max: ${REG[REGS[ex.reg[ex.max_pos]]][1]}`), " ");
+    ex.ids.forEach((t, j) => {
+      const a = ex.acts[j], echo = sw && ex.reg && ex.reg[j] === 3 && a > 0, hide = echo && N.hideEcho;
+      const v = hide ? 0 : a / mx;
+      const s = el("span", { textContent: show(pc(t)), title: `${JSON.stringify(pc(t))} · ${num(a)}` + (sw && ex.reg ? ` · ${REG[REGS[ex.reg[j]]][1]}` : "") });
+      if (a !== 0 && !hide) s.style.background = rgbs(div(P, v));
+      if (Math.abs(v) > 0.6) s.style.color = css("--accent-ink");
+      if (j === ex.max_pos) s.className = "mx";
+      if (hide) s.classList.add("n-echo");
+      kids.push(s);
+    });
+    return el("div", { className: "ex" }, ...kids);
+  }
+  function poleCard(d, p, pc, P) {
+    const sign = p === "pos" ? 1 : -1, q = d[p], sw = d.kind === "swiglu", cl = q.cliff;
+    const shapeB = el("span", { className: "n-badge" + (q.shape === "detector" ? " det" : ""), textContent: q.shape,
+      title: q.shape === "detector" ? "a sharp cliff in the sorted activations within the top 5% of tokens: it fires on a few tokens" : q.shape === "dial" ? "a graded curve: it turns up and down over many tokens" : "never fires" });
+    const tiles = [["max", num(q.max)], ["per 1k", num(q.rate)], [">50%", pct(q.frac["50"])], [">10%", pct(q.frac["10"])], [">1%", pct(q.frac["1"])]];
+    const c = el("canvas", { "aria-label": "activation histogram" });
+    drawShape(c, q, sign);
+    const noEcho = sign > 0 && sw && N.hideEcho && q.examples_noecho;
+    const exs = noEcho ? q.examples_noecho : q.examples || [];
+    const kids = [
+      el("div", { className: "n-ptitle" }, el("span", { className: "pol " + (sign > 0 ? "p" : "n"), textContent: polName(d.name, sign) }),
+        el("span", { className: "hint grow", style: "margin:0", textContent: sign > 0 ? "largest positive activations" : "most negative activations" }), shapeB),
+      el("div", { className: "stats" }, ...tiles.map(([k, v]) => el("div", { className: "tile", title: k === "per 1k" ? "tokens above 10% of the pole's max, per 1,000 tokens" : k.startsWith(">") ? `the share of all tokens above ${k.slice(1)} of the max` : "the pole's largest |activation|" },
+        el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k })))),
+      c,
+      el("p", { className: "hint", style: "margin:0 0 6px", textContent: `Its ${fmtN(q.count)} ${sign > 0 ? "positive" : "negative"} activations as a share of the max (bar height √count).` +
+        (cl ? ` The sorted strengths fall most after the top ${fmtN(cl.rank)} tokens (${pct(cl.at)}): ${pct(cl.level)} → ${pct(cl.after)} of the max.` : "") }),
+    ];
+    if (sw && q.regimes) kids.push(el("h2", { style: "margin-top:6px", textContent: `Regimes of the top ${d.top_k}` }), regBar(q.regimes),
+      el("p", { className: "hint", style: "margin:0", textContent: REGS.filter(k => q.regimes[k] > 0).map(k => `${k} ${pct(q.regimes[k])}`).join(" · ") }));
+    kids.push(el("div", { className: "logits2", style: "margin-top:8px" },
+      el("div", {}, el("h2", { textContent: "Promotes" }), lbars((q.top_logits || []).slice(0, 8), 1, pc)),
+      el("div", {}, el("h2", { textContent: "Suppresses" }), lbars((q.bottom_logits || []).slice(0, 8), -1, pc))));
+    kids.push(el("h2", { style: "margin-top:10px", textContent: noEcho ? "Top contexts, echo left out" : "Top contexts" }),
+      exs.length ? el("div", {}, ...exs.map(ex => exRow(ex, pc, P, q.max, sw))) : el("p", { className: "hint", textContent: "No examples." }));
+    return el("div", { className: "n-pole " + (sign > 0 ? "p" : "n") }, ...kids);
+  }
+  function renderUnit(box, d, opts) {
+    N.shown.set(box, [d, opts]);
+    const pc = (t) => d.pieces[String(t)] ?? `#${t}`, P = palette(), sw = d.kind === "swiglu";
+    const head = el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Neuron ${d.site} ${d.name}` }));
+    if (d.echo_flag) head.append(el("span", { className: "n-badge echo", textContent: "echo neuron", title: `${pct(d.echo)} of its top + list is gate− up−` }));
+    if (opts.closable) head.append(el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; N.shown.delete(box); } }));
+    const what = sw ? `Hidden unit ${d.id} of layer ${d.layer}'s MLP, h = SiLU(gate) · up, over ${fmtN(d.tokens)} tokens. The two poles are separate dashboards: what makes h most positive and most negative.`
+      : `Unit ${d.name} of layer ${d.layer}'s ${d.name[0]} code (the triadic FFN's c8 / CQ, signed), over ${fmtN(d.tokens)} tokens; its logits are what it writes through the cube per unit of activation, averaged over the pole's tokens.`;
+    const kids = [head, el("p", { className: "hint", style: "margin:2px 0 6px", textContent: what })];
+    if (opts.fromAct) kids.push(el("p", { className: "hint", style: "margin:0 0 6px" }, "Its activation over the inspected tokens is shaded above. ",
+      el("button", { className: "linkbtn", type: "button", textContent: "Open in the Neurons tab", onclick: () => { $("nsite").value = d.site; store.set("inspect.nsite", d.site); setTab("neur"); openUnit($("nunit"), d.site, String(d.id)); } })));
+    if (sw) {
+      const tg = el("input", { type: "checkbox", checked: N.hideEcho, onchange: (e) => { N.hideEcho = e.target.checked; store.set("inspect.neur.hideEcho", N.hideEcho); rerender(); if (trace) drawToks(); } });
+      kids.push(el("h2", { style: "margin-top:4px", textContent: "Sign regimes over all tokens" }), regBar(d.regimes || {}), regLegend(d.regimes || {}),
+        el("label", { className: "n-toggle", style: "margin-top:6px" }, tg, "hide the gate− up− echo (its + activations look like the − pole's)"));
+    }
+    kids.push(el("div", { className: "n-poles" }, poleCard(d, "pos", pc, P), poleCard(d, "neg", pc, P)),
+      el("p", { className: "hint", textContent: "Tokens shaded by the unit's activation (blue +, red −, relative to the pole's max; outlined: the max)" + (sw ? "; the chip is the sign regime at the max. Logits: the down projection's column through the final norm and the tied head (the direct path)." : ".") }));
+    box.replaceChildren(...kids);
+  }
+  function rerender() { for (const [box, [d, opts]] of N.shown) if (box.isConnected && !box.hidden) renderUnit(box, d, opts); }
+  async function openUnit(box, site, unit, opts = {}) {
+    const k = `${site}|${unit}`;
+    box.hidden = false;
+    box.replaceChildren(el("h2", { textContent: `Neuron ${site} ${/^\d+$/.test(unit) && siteOf(site)?.kind === "swiglu" ? "#" + unit : unit}` }), el("p", { className: "hint", textContent: "loading…" }));
+    await sitesP();
+    let d;
+    try { d = N.unit[k] || (N.unit[k] = await api(`/api/neurons/unit?model=${enc(info.id)}&site=${enc(site)}&unit=${enc(unit)}`)); }
+    catch (e) { box.replaceChildren(el("h2", { textContent: `Neuron ${site} ${unit}` }), e.status === 404 ? notBuilt(site) : el("p", { className: "err", textContent: e.message })); return; }
+    renderUnit(box, d, opts);
+    $("nlist").querySelectorAll(".frow.sel").forEach(b => b.classList.remove("sel"));
+    $("nlist").querySelector(`[data-unit="${d.id}"]`)?.classList.add("sel");
+  }
+
+  // the Neurons tab: a site's units, sortable
+  function poleMini(q, sign, mx) {
+    return el("span", { className: "nb" },
+      el("span", { className: "track" }, el("span", { className: "fill", style: `display:block;width:${Math.min(100, q.max / mx * 100)}%;background:var(${sign < 0 ? "--neg" : "--pos"})` })),
+      el("span", { className: "num", title: q.shape, textContent: `${sign < 0 ? "−" : "+"}${num(q.max)} · ${num(q.rate)}/k` + (q.shape === "detector" ? " · det" : "") }));
+  }
+  async function showNeurons() {
+    if (!info) return;
+    await sitesP();
+    const list = $("nlist"), pager = $("npager");
+    for (const id of ["nsort", "nsearch", "ngo"]) $(id).hidden = !N.sites;
+    if (!N.sites) { $("ntiles").replaceChildren(); list.replaceChildren(noDicts(N.err)); pager.replaceChildren(); return; }
+    const site = $("nsite").value, s = siteOf(site);
+    if (!s) return;
+    const sm = s.summary || {};
+    const tiles = [["site", s.site], ["units", s.kind === "swiglu" ? `${s.units} SwiGLU` : `${s.units} codes`], ["tokens", s.tokens != null ? fmtN(s.tokens) : "–"],
+      ["median rate", sm.median_rate != null ? num(sm.median_rate) + "/k" : "–"], ["detectors + / −", sm.detectors_pos != null ? `${pct(sm.detectors_pos)}/${pct(sm.detectors_neg)}` : "–"]];
+    if (s.kind === "swiglu") tiles.push(["echo neurons", sm.n_echo != null ? `${sm.n_echo} (${pct(sm.echo_frac)})` : "–"]);
+    $("ntiles").replaceChildren(...tiles.map(([k, v]) => el("div", { className: "tile" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
+    if (!s.built) { list.replaceChildren(notBuilt(site)); pager.replaceChildren(); return; }
+    let r;
+    try { r = await api(`/api/neurons/units?model=${enc(info.id)}&site=${enc(site)}&offset=${N.offset}&limit=${N.limit}&sort=${$("nsort").value}`); }
+    catch (e) { list.replaceChildren(noDicts(e)); return; }
+    if (site !== $("nsite").value) return;
+    const pc = (id) => r.pieces[String(id)] ?? `#${id}`;
+    const mx = Math.max(1e-9, ...r.units.flatMap(u => [u.pos.max, u.neg.max]));
+    list.replaceChildren(el("div", { className: "flist" }, ...r.units.map(u => {
+      const b = el("button", { type: "button", className: "frow nrow" },
+        el("span", { className: "fid" }, u.name, u.echo_flag ? el("span", { className: "n-badge echo", style: "margin-left:4px", textContent: "echo", title: `${pct(u.echo)} of the top + list is gate− up−` }) : null),
+        el("span", { className: "nb" }, poleMini(u.pos, 1, mx), poleMini(u.neg, -1, mx)),
+        logitToks(u.pos.top_logits || [], pc, 4));
+      b.dataset.unit = u.id;
+      b.title = `${u.name}: + max ${num(u.pos.max)}, − max ${num(u.neg.max)}` + (u.echo != null ? ` · echo ${pct(u.echo)}` : "") + " · the tokens: what its + pole promotes";
+      b.onclick = () => openUnit($("nunit"), site, String(u.id));
+      return b;
+    })));
+    const end = Math.min(r.total, r.offset + r.units.length);
+    pager.replaceChildren(
+      el("button", { className: "btn ghost", type: "button", textContent: "‹ previous", disabled: r.offset === 0, onclick: () => { N.offset = Math.max(0, r.offset - N.limit); showNeurons(); } }),
+      el("span", { textContent: r.total ? `${r.offset + 1}–${end} of ${fmtN(r.total)}` : "no units" }),
+      el("button", { className: "btn ghost", type: "button", textContent: "next ›", disabled: end >= r.total, onclick: () => { N.offset = r.offset + N.limit; showNeurons(); } }),
+      el("span", { className: "hint", style: "margin:0", textContent: "bars: each pole's max; then its firing rate per 1,000 tokens and shape" }));
+  }
+
+  // the Activations tab: the strongest unit poles at the selected position, live from the trace
+  function live(site, pos, unit) {
+    const k = `${trace.trace}|${site}|${pos}|${unit ?? ""}`;
+    if (!N.live[k]) N.live[k] = api(`/api/inspect/neurons?trace=${trace.trace}&site=${enc(site)}&pos=${pos}` + (unit != null ? `&unit=${enc(unit)}` : ""))
+      .catch(e => { delete N.live[k]; throw e; });
+    return N.live[k];
+  }
+  async function drawNeurons() {
+    const box = $("nlbody");
+    if (!trace) return;
+    const want = trace, pos = sel.pos;
+    await sitesP();
+    if (want !== trace || pos !== sel.pos) return;
+    $("nbox-title").textContent = `Active neurons · position ${pos}`;
+    if (!N.sites) { box.replaceChildren(noDicts(N.err)); return; }
+    const site = $("nlsite").value;
+    let r;
+    try { r = await live(site, pos); } catch (e) { if (want === trace) box.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+    if (want !== trace || pos !== sel.pos || site !== $("nlsite").value) return;
+    const sw = r.kind === "swiglu", mx = Math.max(1e-9, ...r.units.map(u => Math.abs(u.act)));
+    const rows = r.units.map(u => {
+      const v = u.act, w = (u.of_max != null ? Math.min(1, u.of_max) : Math.abs(v) / mx) * 100;
+      const b = el("button", { type: "button", className: "frow nlive" + (N.hl && N.hl.site === site && N.hl.unit === u.unit ? " sel" : "") },
+        el("span", { className: "fid" }, u.name, " ", polSpan(v < 0 ? -1 : 1)),
+        el("span", { className: "fbar" },
+          el("span", { className: "track" }, el("span", { className: "fill" + (v < 0 ? " neg" : ""), style: `display:block;width:${w}%` })),
+          el("span", { className: "num", textContent: `${v > 0 ? "+" : ""}${num(v)}` + (u.of_max != null ? ` (${pct(Math.min(1, u.of_max))} of its max)` : "") + (u.echo_neuron ? " · echo" : "") })),
+        sw ? el("span", { className: "reg" }, regChip(u.regime, `${REG[u.regime][1]}: gate ${num(u.gate)}, up ${num(u.up)}`)) : el("span"));
+      b.title = sw ? `${polName(u.name, v)}: h ${num(v)} = SiLU(${num(u.gate)}) · ${num(u.up)} (${REG[u.regime][1]})` : `${polName(u.name, v)}: ${num(v)}`;
+      b.onclick = () => selectNeuron(site, u.unit);
+      return b;
+    });
+    const kids = [el("p", { className: "hint", style: "margin:0 0 6px", textContent: `${r.active[pos]} of ${r.width} units above 10% of this position's largest. The strongest at ${JSON.stringify(piece(trace.tokens[pos]))}, signed (blue: the + pole, red: the − pole)` +
+      (r.built ? "; the bar is the share of the pole's max over the build." : "; the bar is relative to the strongest here (build dashboards for the poles' maxima).") +
+      " Click one for its page and its activation over the text." })];
+    if (sw && r.regimes_here) kids.push(el("div", { className: "vlab" }, el("span", { textContent: "sign regimes of all units here" })), regBar(r.regimes_here), regLegend(r.regimes_here));
+    kids.push(rows.length ? el("div", { className: "flist", style: "margin-top:6px" }, ...rows) : el("p", { className: "hint", textContent: "No unit is active here." }));
+    box.replaceChildren(...kids);
+  }
+  async function selectNeuron(site, unit) {
+    const want = trace;
+    try {
+      const r = await live(site, sel.pos, String(unit));
+      if (want !== trace) return;
+      featHL = null;
+      N.hl = { trace: trace.trace, site, unit, name: r.unit.name, acts: r.unit.acts, reg: r.unit.reg, max: Math.max(1e-9, ...r.unit.acts.map(Math.abs)) };
+      drawToks(); drawFeatures();
+    } catch (e) { N.hl = null; }
+    const box = $("nactdash"), s = siteOf(site);
+    if (s && s.built) await openUnit(box, site, String(unit), { closable: true, fromAct: true });
+    else {
+      box.hidden = false;
+      box.replaceChildren(el("div", { className: "row" }, el("h2", { className: "grow", style: "margin:0", textContent: `Neuron ${site} ${N.hl ? N.hl.name : unit}` }),
+        el("button", { className: "linkbtn", type: "button", textContent: "close", onclick: () => { box.hidden = true; } })),
+        el("p", { className: "hint", textContent: "Its activation over the inspected tokens is shaded above." }), notBuilt(site));
+    }
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // wrapped shared functions
+  const _drawToks = drawToks;
+  drawToks = function (...a) {
+    const out = _drawToks(...a);
+    const h = N.hl;
+    if (!h || featHL || !trace) return out;
+    if (h.trace !== trace.trace) { N.hl = null; return out; }
+    const P = palette(), spans = $("toks").children;
+    h.acts.forEach((v, t) => {
+      const s = spans[t];
+      if (!s) return;
+      const hide = N.hideEcho && h.reg && h.reg[t] === 3 && v > 0, x = hide ? 0 : v / h.max;
+      s.style.background = rgbs(div(P, x));
+      s.style.color = Math.abs(x) > 0.6 ? css("--accent-ink") : "";
+      s.title = `position ${t} · id ${trace.tokens[t]} · neuron ${h.site} ${h.name}: ${num(v)}` + (h.reg ? ` (${REG[REGS[h.reg[t]]][1]})` : "");
+    });
+    const mode = $("tokmode");
+    mode.hidden = false;
+    mode.replaceChildren(el("span", { className: "sw signed" }),
+      el("span", { textContent: `shaded by neuron ${h.site} ${h.name}'s activation (−${num(h.max)} red to +${num(h.max)} blue${N.hideEcho && h.reg ? "; gate− up− echo left unshaded" : ""})` }),
+      el("button", { className: "linkbtn", type: "button", textContent: "back to surprisal", onclick: () => { N.hl = null; drawToks(); drawNeurons(); } }));
+    return out;
+  };
+  const _drawFeatures = drawFeatures;
+  drawFeatures = function (...a) { const out = _drawFeatures(...a); drawNeurons(); return out; };
+  const _selectFeature = selectFeature;
+  selectFeature = function (...a) { N.hl = null; return _selectFeature(...a); };
+  const _resetAct = resetAct;
+  resetAct = function (...a) { const out = _resetAct(...a); N.hl = null; $("nactdash").hidden = true; return out; };
+  const _setTab = setTab;
+  setTab = function (t) { _setTab(t); $("neur").hidden = t !== "neur"; if (t === "neur") showNeurons(); };
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => rerender());
+  const _modelChange = $("model-select").onchange;
+  $("model-select").onchange = async (e) => { await _modelChange(e); if (tab === "neur") showNeurons(); };
+  window.ternNeurons = { openUnit, showNeurons, drawNeurons, selectNeuron };
+})();
+// ---- /neurons
 </script>
 </body>
 </html>

@@ -33,6 +33,8 @@
                                  tuned_kl}]}; when it has one, /api/inspect's layers also carry tuned_top, tuned_p,
                                  tuned_next_p and /api/inspect/pos `tuned`
     GET  /api/inspect/tokens?trace=ID         the trace's token ids and pieces (for chat/mcp_server.py)
+    GET  /api/neurons?model= | /api/neurons/units?model&site&offset&limit&sort | /api/neurons/unit?model&site&unit |
+         /api/inspect/neurons?trace&site&pos[&unit]   neuron-pole dashboards and sign regimes (chat/neurons.py)
     POST /api/claude             {question, context, session?} -> Claude Code's answer as server-sent events (only with
                                  --claude; chat/claude.py)
     POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
@@ -570,6 +572,18 @@ def make_handler(chat: Chat):
                     self._json(tuned_lens.table(chat.get(unquote(q.get("model", "")) or None)))
                 except Exception as e:                       # noqa: BLE001
                     self._json({"error": str(e)}, 400)
+            elif path in ("/api/neurons", "/api/neurons/units", "/api/neurons/unit", "/api/inspect/neurons"):
+                # ---- neurons: neuron-pole dashboards (chat/neurons.py)
+                from . import neurons
+                try:
+                    self._json(neurons.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
+                except ApiError as e:
+                    self._api_error(e)
+                except (KeyError, IndexError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
+                except Exception as e:                       # noqa: BLE001
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 500)       # ---- /neurons
             elif path == "/api/inspect/tokens":                # ---- claude: the trace's tokens (chat/mcp_server.py)
                 try:
                     tr = chat.trace(unquote(q.get("trace", "")))
