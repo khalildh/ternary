@@ -1,0 +1,87 @@
+# Train a ternary transformer program on a task, decompile it, write both
+# (docs/wire_transformer_programs.md).
+#
+#   uv run python -m tern examples/wire/tprog_run.tern TASK SIZE [probe] [keep] [steps] [temp0] [seed]
+#       TASK: reverse | hist | sort | nsum; SIZE: min | full | soft (tprog.task_arch)
+#   uv run python -m tern examples/wire/tprog_run.tern TASK --emit
+#       decompile the saved model again (no training)
+#
+# Run from the repository root. Writes examples/wire/tprog_models/TASK.txt (the trained trits) and
+# tprog_progs/TASK.tern (the program); with SIZE full or soft, TASK_SIZE.txt and TASK_SIZE.tern (a soft
+# model is decompiled with hard attention).
+# Training uses half of the task's inputs (a fixed shuffle), the rest is held out.
+
+import tprog as T
+import tprog_emit as E
+
+let DIR = "examples/wire/"
+let argv = args()
+let task = argv[0]
+let size = "min"
+if len(argv) > 1 & argv[1] != "--emit" { size = argv[1] }
+let a = T.task_arch(task, size)
+let xs = T.all_inputs(task, a.V, a.N)
+let Xall = T.to_tensor(xs)
+let Yall = T.to_tensor(T.targets(task, xs))
+let tag = task
+if size != "min" { tag = task + "_" + size }
+let mpath = DIR + "tprog_models/" + tag + ".txt"
+
+fn report(name: str, m: T.Model, X: tensor[int64, 2], Y: tensor[int64, 2]) {
+    let (loss, pos_ok, seq_ok) = T.evaluate(m, X, Y)
+    let s = shape(X)
+    print(format("  {}: {} / {} positions ({}%), {} / {} sequences, loss {}", name, pos_ok, s[0] * s[1],
+                 pos_ok * 1000 / (s[0] * s[1]) / 10, seq_ok, s[0], loss))
+}
+
+let m = T.new_model(a)
+if len(argv) > 1 & argv[1] == "--emit" {
+    if len(argv) > 2 {
+        tag = argv[2]
+        mpath = DIR + "tprog_models/" + tag + ".txt"
+    }
+    m = T.load_model(mpath)
+    a = m.arch
+} else {
+    let probe = 1000
+    let keep = 3
+    let steps = 10000
+    let temp0 = 3.0
+    let seed = 100
+    if len(argv) > 2 { probe = parse_int(argv[2]) }
+    if len(argv) > 3 { keep = parse_int(argv[3]) }
+    if len(argv) > 4 { steps = parse_int(argv[4]) }
+    if len(argv) > 5 { temp0 = parse_float(argv[5]) }
+    if len(argv) > 6 { seed = parse_int(argv[6]) }
+    let sh = xs[0..len(xs)]
+    rand_seed(1)
+    shuffle(sh)
+    let tr = sh[0..len(sh) / 2]
+    let te = sh[len(sh) / 2..len(sh)]
+    let Xtr = T.to_tensor(tr)
+    let Ytr = T.to_tensor(T.targets(task, tr))
+    let t0 = clock_ns()
+    m = T.train(a, Xtr, Ytr, probe, keep, steps, temp0, seed)
+    print(format("{} ({}): trained in {} s ({} choice sets x {} proposals, best {} x {} more, temp0 {})", task, size,
+                 (clock_ns() - t0) / 1000000000, len(T.choice_sets(a)), probe, keep, steps, temp0))
+    report("train", m, Xtr, Ytr)
+    report("held out", m, T.to_tensor(te), T.to_tensor(T.targets(task, te)))
+    T.save_model(mpath, m)
+}
+report("all inputs", m, Xall, Yall)
+let trained = m
+if m.arch.beta > 0 {
+    # soft attention: decompile the same weights with hard attention, and say how often they agree
+    m = T.hardened(m)
+    report("hardened", m, Xall, Yall)
+    let same = tsum(tsum(cast(eq(T.predict(trained, Xall), T.predict(m, Xall)), "int64")))
+    let s0 = shape(Xall)
+    print(format("  hardened = soft on {} / {} positions", same, s0[0] * s0[1]))
+}
+let p = T.prune(m, Xall)
+let s = E.simplify(p, Xall)
+let text = E.emit(s, tag, Xall)
+write_file(DIR + "tprog_progs/" + tag + ".tern", text)
+let lines = len(split(text, "\n")) - 1
+print(format("  {} nonzero trits trained, {} after pruning; program: {} lines", E.nonzeros(trained), E.nonzeros(p), lines))
+print(text)

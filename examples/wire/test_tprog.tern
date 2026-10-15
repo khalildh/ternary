@@ -1,0 +1,162 @@
+# tprog: the hard-attention forward pass on hand-built trit models, the decompiler on them, and
+# the committed trained models against their committed decompiled programs
+# (docs/wire_transformer_programs.md).
+import tprog as T
+import tprog_emit as E
+from tprog import Model, KIND_COPY, KIND_COUNT
+import tprog_progs.reverse as p_reverse
+import tprog_progs.hist as p_hist
+import tprog_progs.sort as p_sort
+import tprog_progs.nsum as p_nsum
+
+fn setw(m: Model, i: int, v: int) {
+    let ws = m.w
+    ws[i] = v
+}
+
+fn setch(m: Model, chs: list[int]) {
+    let c = m.ch
+    for i in 0..len(chs) { c[i] = chs[i] }
+}
+
+# readout block of variable v: class c <- value c
+fn identity_readout(m: Model, v: int, lo: int, hi: int) {
+    let a = m.arch
+    for c in lo..hi { setw(m, a.ou[v] + c * a.d + c, 1) }
+}
+
+# reverse: head 0 attends from pos q to pos 3 - q and copies tok; the readout reads it
+fn reverse_model() -> Model {
+    let m = T.new_model(T.task_arch("reverse", "min"))
+    let a = m.arch
+    setch(m, [1, 1])
+    for q in 0..4 { setw(m, a.op[0] + q * a.d + 3 - q, 1) }
+    identity_readout(m, 2, 0, 4)
+    return m
+}
+
+# sort (distinct tokens): count0 = #{k: tok[k] <= tok[q]} (the rank + 1), then copy1 copies the
+# tok whose rank + 1 is pos + 1
+fn sort_model() -> Model {
+    let m = T.new_model(T.task_arch("sort", "min"))
+    let a = m.arch
+    setch(m, [0, 0, 1, 2])
+    for q in 0..6 {
+        for k in 0..q + 1 { setw(m, a.op[0] + q * a.d + k, 1) }
+    }
+    for q in 0..4 { setw(m, a.op[1] + q * a.d + q + 1, 1) }
+    identity_readout(m, 3, 0, 6)
+    return m
+}
+
+fn hist_model() -> Model {
+    let m = T.new_model(T.task_arch("hist", "min"))
+    let a = m.arch
+    setch(m, [0, 0])
+    for t in 0..4 { setw(m, a.op[0] + t * a.d + t, 1) }
+    identity_readout(m, 2, 1, 5)
+    return m
+}
+
+# the model's accuracy on every input: (positions right, positions)
+fn accuracy(task: str, m: Model) -> (int, int) {
+    let xs = T.all_inputs(task, m.arch.V, m.arch.N)
+    let (_, ok, _) = T.evaluate(m, T.to_tensor(xs), T.to_tensor(T.targets(task, xs)))
+    return (ok, len(xs) * m.arch.N)
+}
+
+fn test_inputs_and_targets() {
+    assert_eq(len(T.all_inputs("reverse", 4, 4)), 256)
+    assert_eq(len(T.all_inputs("sort", 6, 4)), 360)
+    assert_list_eq(T.target("reverse", [3, 0, 2, 1]), [1, 2, 0, 3])
+    assert_list_eq(T.target("hist", [3, 0, 3, 3]), [3, 1, 3, 3])
+    assert_list_eq(T.target("sort", [5, 0, 2, 1]), [0, 1, 2, 5])
+    assert_list_eq(T.target("nsum", [1, 2, 0, 2, 2]), [0, 0, 2, 2, 1])
+}
+
+fn test_hard_attention_forward() {
+    let (r1, n1) = accuracy("reverse", reverse_model())
+    assert_eq(r1, n1)
+    let (r2, n2) = accuracy("hist", hist_model())
+    assert_eq(r2, n2)
+    let (r3, n3) = accuracy("sort", sort_model())
+    assert_eq(r3, n3)
+}
+
+fn test_ties_pick_the_first_key_and_count_all() {
+    # all-zero score tables: every score ties, so a copy head copies tok[0] and a count head sees n
+    let m = T.new_model(T.task_arch("sort", "min"))
+    let X = T.to_tensor([[3, 1, 4, 0], [2, 5, 0, 1]])
+    let v = T.variables(m, X)
+    assert(v[2] == tensor([[4, 4, 4, 4], [4, 4, 4, 4]], "int64"), "count of a tie")
+    assert(v[3] == tensor([[3, 3, 3, 3], [2, 2, 2, 2]], "int64"), "copy of a tie")
+    # one +1 per row: the key with that value wins, wherever it is
+    let r = reverse_model()
+    let w = T.variables(r, T.to_tensor([[7, 8, 9, 6]]))
+    assert(w[2] == tensor([[6, 9, 8, 7]], "int64"), "reverse copy")
+}
+
+fn test_save_load() {
+    let m = sort_model()
+    let path = format("/tmp/tern_tprog_{}.txt", clock_ns())
+    T.save_model(path, m)
+    let l = T.load_model(path)
+    assert_list_eq(l.w, m.w)
+    assert_list_eq(l.ch, m.ch)
+    assert_list_eq(l.arch.kinds, m.arch.kinds)
+}
+
+fn test_decompile_hand_built_sort() {
+    let m = sort_model()
+    let X = T.to_tensor(T.all_inputs("sort", 6, 4))
+    let s = E.simplify(T.prune(m, X), X)
+    let text = E.emit(s, "sort", X)
+    assert(contains(text, "counts the keys with tok[k] <= tok[q]"), text)
+    assert(contains(text, "copies tok from the first key with count0[k] == pos[q] + 1"), text)
+    assert(contains(text, "# readout: out = copy1[q]"), text)
+}
+
+fn test_decompile_drops_dead_heads() {
+    # the full architecture with only head 0 and its readout set: heads 1, 2 and the MLP vanish
+    let m = T.new_model(T.task_arch("reverse", "full"))
+    let a = m.arch
+    setch(m, [1, 1, 0, 0, 1, 1, 0, 1])
+    for q in 0..4 { setw(m, a.op[0] + q * a.d + 3 - q, 1) }
+    identity_readout(m, 2, 0, 4)
+    setw(m, a.op[1], 1)
+    let X = T.to_tensor(T.all_inputs("reverse", 4, 4))
+    let text = E.emit(E.simplify(m, X), "reverse", X)
+    assert(contains(text, "pos[k] == 3 - pos[q]"), text)
+    assert(-contains(text, "count1"), text)
+    assert(-contains(text, "copy2"), text)
+}
+
+# Each committed decompiled program gives its committed model's output on every input.
+fn same_as_model(task: str, prog: fn(list[int]) -> list[int]) {
+    let m = T.load_model("examples/wire/tprog_models/" + task + ".txt")
+    let xs = T.all_inputs(task, m.arch.V, m.arch.N)
+    let pred = T.predict(m, T.to_tensor(xs))
+    for b in 0..len(xs) {
+        let out = prog(xs[b])
+        for i in 0..len(out) { assert_eq(out[i], pred[b][i]) }
+    }
+}
+
+fn test_trained_reverse_program() { same_as_model("reverse", p_reverse.program) }
+fn test_trained_hist_program() { same_as_model("hist", p_hist.program) }
+fn test_trained_sort_program() { same_as_model("sort", p_sort.program) }
+fn test_trained_nsum_program() { same_as_model("nsum", p_nsum.program) }
+
+fn test_flip_search_never_raises_the_loss() {
+    let a = T.task_arch("reverse", "min")
+    let xs = T.all_inputs("reverse", 4, 4)[0..64]
+    let X = T.to_tensor(xs)
+    let Y = T.to_tensor(T.targets("reverse", xs))
+    rand_seed(5)
+    let m = T.new_model(a)
+    let (l0, _, _) = T.evaluate(m, X, Y)
+    let m2 = T.search(m, X, Y, 150, 0.0)
+    let (l1, _, _) = T.evaluate(m2, X, Y)
+    assert(l1 < l0, "the search made no progress")
+    for x in m2.w { assert(x >= -1 & x <= 1, "a weight left the trits") }
+}

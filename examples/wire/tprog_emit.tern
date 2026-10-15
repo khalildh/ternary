@@ -1,0 +1,555 @@
+# tprog_emit: a trained tprog model (tprog.tern) -> a readable tern program
+# (docs/wire_transformer_programs.md).
+#
+#   let m2 = prune(m, X)                    # tprog.prune: zero the trits no prediction needs
+#   let s = simplify(m2, X)                 # a rule per head, the same predictions on X
+#   let text = emit(s, "reverse", X)        # the program: fn program(tok: list[int]) -> list[int]
+#
+# X holds every input of the task (the input space is finite), so "the same predictions on X" means
+# the emitted program and the model agree everywhere; tprog_verify.tern checks it by running them.
+
+import tprog as T
+from tprog import Model, Arch, KIND_COPY, dom, nheads, nvars, fmod
+
+# ---------------------------------------------------------------- names and liveness
+
+fn var_name(a: Arch, v: int) -> str {
+    if v == 0 { return "tok" }
+    if v == 1 { return "pos" }
+    if a.kinds[v - 2] == KIND_COPY { return "copy" + str(v - 2) }
+    return "count" + str(v - 2)
+}
+
+fn _nonzero(m: Model, off: int, rows: int, cols: int, stride: int) -> logic {
+    for r in 0..rows {
+        for c in 0..cols {
+            if m.w[off + r * stride + c] != 0 { return true }
+        }
+    }
+    return false
+}
+
+fn head_reads(m: Model, h: int) -> logic {
+    let a = m.arch
+    return _nonzero(m, a.op[h], dom(a, m.ch[2 * h]), dom(a, m.ch[2 * h + 1]), a.d)
+}
+
+fn readout_reads(m: Model, v: int) -> logic {
+    let a = m.arch
+    return _nonzero(m, a.ou[v], a.C, dom(a, v), a.d)
+}
+
+fn mlp_live(m: Model) -> logic {
+    let a = m.arch
+    if a.H == 0 { return false }
+    return _nonzero(m, a.om[6], a.C, a.H, a.H)
+}
+
+# The MLP reads its input `which` (0: a, 1: b) when a hidden weight on it is nonzero.
+fn mlp_reads(m: Model, which: int) -> logic {
+    let a = m.arch
+    if -mlp_live(m) { return false }
+    let v = m.ch[2 * nheads(a) + which]
+    return _nonzero(m, a.om[which], a.H, dom(a, v), a.d) | _nonzero(m, a.om[3 + which], a.H, dom(a, v), a.d)
+}
+
+# live[v]: variable v contributes to a readout that reads the variables rv.
+fn live_from(m: Model, rv: list[int]) -> list[logic] {
+    let a = m.arch
+    let live: list[logic] = []
+    for v in 0..nvars(a) { push(live, false) }
+    for v in rv { live[v] = true }
+    let h = nheads(a) - 1
+    while h >= 0 {
+        if live[2 + h] {
+            if head_reads(m, h) {
+                live[m.ch[2 * h]] = true
+                live[m.ch[2 * h + 1]] = true
+            }
+            if a.kinds[h] == KIND_COPY { live[0] = true }
+        }
+        h = h - 1
+    }
+    return live
+}
+
+# ---------------------------------------------------------------- score rules
+
+let R_TRUE = 0      # every key (the score table is constant)
+let R_SHIFT = 1     # k == q + c
+let R_MIRROR = 2    # k == c - q
+let R_CYCLE = 3     # k == (q + c) mod dk
+let R_CONST = 4     # k == c
+let R_LE = 5        # k <= q + c
+let R_GE = 6        # k >= q + c
+let R_NE = 7        # k != q
+let R_TABLE = 8     # no rule: the trained score table
+
+fn rule_holds(kind: int, c: int, q: int, k: int, dk: int) -> logic {
+    if kind == R_TRUE { return true }
+    if kind == R_SHIFT { return k == q + c }
+    if kind == R_MIRROR { return k == c - q }
+    if kind == R_CYCLE { return k == fmod(q + c, dk) }
+    if kind == R_CONST { return k == c }
+    if kind == R_LE { return k <= q + c }
+    if kind == R_GE { return k >= q + c }
+    return k != q
+}
+
+fn plus(s: str, c: int) -> str {
+    if c > 0 { return s + " + " + str(c) }
+    if c < 0 { return s + " - " + str(-c) }
+    return s
+}
+
+fn rule_code(kind: int, c: int, qs: str, ks: str, dk: int) -> str {
+    if kind == R_TRUE { return "true" }
+    if kind == R_SHIFT { return ks + " == " + plus(qs, c) }
+    if kind == R_MIRROR { return ks + " == " + str(c) + " - " + qs }
+    if kind == R_CYCLE { return ks + " == fmod(" + plus(qs, c) + ", " + str(dk) + ")" }
+    if kind == R_CONST { return ks + " == " + str(c) }
+    if kind == R_LE { return ks + " <= " + plus(qs, c) }
+    if kind == R_GE { return ks + " >= " + plus(qs, c) }
+    return ks + " != " + qs
+}
+
+# Candidate rules, simplest first.
+fn rule_list(dq: int, dk: int) -> list[(int, int)] {
+    let out = [(R_TRUE, 0), (R_SHIFT, 0)]
+    for c in 1..dk {
+        push(out, (R_SHIFT, c))
+        push(out, (R_SHIFT, -c))
+    }
+    for c in 0..dq + dk { push(out, (R_MIRROR, c)) }
+    for c in 1..dk { push(out, (R_CYCLE, c)) }
+    for c in 0..dk { push(out, (R_CONST, c)) }
+    for c in 0..dk {
+        push(out, (R_LE, c))
+        push(out, (R_LE, -c))
+        push(out, (R_GE, c))
+        push(out, (R_GE, -c))
+    }
+    push(out, (R_NE, 0))
+    return out
+}
+
+# m with head h's score table replaced by the rule: 1 where it holds, 0 elsewhere.
+fn with_rule(m: Model, h: int, kind: int, c: int) -> Model {
+    let a = m.arch
+    let r = T.copy_model(m)
+    let ws = r.w
+    let dq = dom(a, m.ch[2 * h])
+    let dk = dom(a, m.ch[2 * h + 1])
+    for q in 0..a.d {
+        for k in 0..a.d {
+            let v = 0
+            if q < dq & k < dk {
+                if rule_holds(kind, c, q, k, dk) { v = 1 }
+            }
+            ws[a.op[h] + q * a.d + k] = v
+        }
+    }
+    return r
+}
+
+# ---------------------------------------------------------------- the readout as a formula
+
+let F_CONST = 0     # c
+let F_ID = 1        # v + c
+let F_NEG = 2       # c - v
+let F_MODADD = 3    # (a + b) mod C
+let F_MODSUB = 4    # (a - b) mod C
+let F_MODBUS = 5    # (b - a) mod C
+let F_TABLE = 6
+
+fn formula_val(kind: int, c: int, xs: list[int], C: int) -> int {
+    if kind == F_CONST { return c }
+    if kind == F_ID { return xs[0] + c }
+    if kind == F_NEG { return c - xs[0] }
+    if kind == F_MODADD { return fmod(xs[0] + xs[1], C) }
+    if kind == F_MODSUB { return fmod(xs[0] - xs[1], C) }
+    return fmod(xs[1] - xs[0], C)
+}
+
+fn formula_code(kind: int, c: int, ns: list[str], C: int) -> str {
+    if kind == F_CONST { return str(c) }
+    if kind == F_ID { return plus(ns[0], c) }
+    if kind == F_NEG { return str(c) + " - " + ns[0] }
+    if kind == F_MODADD { return "fmod(" + ns[0] + " + " + ns[1] + ", " + str(C) + ")" }
+    if kind == F_MODSUB { return "fmod(" + ns[0] + " - " + ns[1] + ", " + str(C) + ")" }
+    return "fmod(" + ns[1] + " - " + ns[0] + ", " + str(C) + ")"
+}
+
+fn formula_list(nv: int, C: int) -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    if nv == 0 {
+        for c in 0..C { push(out, (F_CONST, c)) }
+    }
+    if nv == 1 {
+        for c in 0..C {
+            push(out, (F_ID, c))
+            push(out, (F_ID, -c))
+        }
+        for c in 0..2 * C { push(out, (F_NEG, c)) }
+    }
+    if nv == 2 {
+        push(out, (F_MODADD, 0))
+        push(out, (F_MODSUB, 0))
+        push(out, (F_MODBUS, 0))
+    }
+    return out
+}
+
+# The readout: the class for every combination of the variables `vars` it reads (table, radix d,
+# -1 never seen); as a formula over the subset `fvars` of them that holds except at `exc` (indices
+# into table), or kind F_TABLE.
+type Readout = { vars: list[int], kind: int, c: int, table: list[int], fvars: list[int], exc: list[int] }
+
+let MAX_EXCEPTIONS = 4
+
+# The index of every position's values of the variables rv in a table of radix d.
+fn _index(a: Arch, rv: list[int], vals: list[tensor[int64, 2]]) -> tensor[int64, 2] {
+    let s = shape(vals[0])
+    let idx = zeros("int64", [s[0], s[1]])
+    for v in rv { idx = idx * a.d + vals[v] }
+    return idx
+}
+
+fn _pow(d: int, k: int) -> int {
+    let r = 1
+    for i in 0..k { r = r * d }
+    return r
+}
+
+# The predictions as a table over the variables rv (-1: a combination never seen), or None when
+# they are not a function of those variables.
+fn table_over(a: Arch, rv: list[int], vals: list[tensor[int64, 2]], pred: tensor[int64, 2]) -> Option[list[int]] {
+    let table: list[int] = []
+    for i in 0.._pow(a.d, len(rv)) { push(table, -1) }
+    let idx = to_ints(_index(a, rv, vals))
+    let ys = to_ints(pred)
+    for i in 0..len(idx) {
+        let t = table[idx[i]]
+        if t == -1 {
+            table[idx[i]] = ys[i]
+        } else {
+            if t != ys[i] { return None }
+        }
+    }
+    return Some(table)
+}
+
+fn subsets(n: int, k: int) -> list[list[int]] {
+    if k == 0 { return [[]] }
+    let out: list[list[int]] = []
+    for rest in subsets(n, k - 1) {
+        let lo = 0
+        if len(rest) > 0 { lo = rest[len(rest) - 1] + 1 }
+        for v in lo..n { push(out, concat(rest, [v])) }
+    }
+    return out
+}
+
+# The program's predictions: the heads of m, then the readout table over rv.
+fn prog_predict(m: Model, rv: list[int], table: list[int], X: tensor[int64, 2]) -> tensor[int64, 2] {
+    let vals = T.variables(m, X)
+    return take(tensor(table, "int64"), _index(m.arch, rv, vals))
+}
+
+fn _digits(a: Arch, i: int, k: int) -> list[int] {
+    let xs: list[int] = []
+    let r = i
+    for j in 0..k {
+        let unit = _pow(a.d, k - 1 - j)
+        let x = (r - fmod(r, unit)) / unit
+        push(xs, x)
+        r = r - x * unit
+    }
+    return xs
+}
+
+# The simplest formula over a subset of rv that gives every seen entry of the table, or all but at
+# most MAX_EXCEPTIONS of them (the fewest exceptions first, then the smallest subset).
+fn match_formula(a: Arch, rv: list[int], table: list[int]) -> Readout {
+    let best = Readout { vars: rv, kind: F_TABLE, c: 0, table: table, fvars: rv, exc: [] }
+    let fewest = MAX_EXCEPTIONS + 1
+    for k in 0..min(len(rv), 2) + 1 {
+        for sub in subsets(len(rv), k) {
+            for f in formula_list(k, a.C) {
+                let exc: list[int] = []
+                for i in 0..len(table) {
+                    if table[i] != -1 & len(exc) < fewest {
+                        let xs = _digits(a, i, len(rv))
+                        let ys: list[int] = []
+                        for j in sub { push(ys, xs[j]) }
+                        if formula_val(f.0, f.1, ys, a.C) != table[i] { push(exc, i) }
+                    }
+                }
+                if len(exc) < fewest {
+                    let fv: list[int] = []
+                    for j in sub { push(fv, rv[j]) }
+                    best = Readout { vars: rv, kind: f.0, c: f.1, table: table, fvars: fv, exc: exc }
+                    fewest = len(exc)
+                }
+            }
+        }
+    }
+    return best
+}
+
+type Simple = { m: Model, rules: list[(int, int)], ro: Readout }
+
+# Decompile m on X (every input): the readout becomes a table over the fewest variables the
+# predictions are a function of, each head it needs gets the first score rule that keeps every
+# prediction, and the table is matched against the formulas.
+fn simplify(m: Model, X: tensor[int64, 2]) -> Simple {
+    let a = m.arch
+    let p = T.predict(m, X)
+    let vals = T.variables(m, X)
+    let rv: list[int] = []
+    let table: list[int] = []
+    let found = false
+    for k in 0..nvars(a) + 1 {
+        for sub in subsets(nvars(a), k) {
+            match table_over(a, sub, vals, p) {
+                Some(t) => {
+                    rv = sub
+                    table = t
+                    found = true
+                }
+                None => ()
+            }
+            if found { break }
+        }
+        if found { break }
+    }
+    let cur = m
+    let live = live_from(m, rv)
+    let rules: list[(int, int)] = []
+    for h in 0..nheads(a) {
+        let got = (R_TABLE, 0)
+        if live[2 + h] {
+            for r in rule_list(dom(a, m.ch[2 * h]), dom(a, m.ch[2 * h + 1])) {
+                let t = with_rule(cur, h, r.0, r.1)
+                if prog_predict(t, rv, table, X) == p {
+                    cur = t
+                    got = r
+                    break
+                }
+            }
+        }
+        push(rules, got)
+    }
+    return Simple { m: cur, rules: rules, ro: match_formula(a, rv, table) }
+}
+
+# ---------------------------------------------------------------- the MLP, as comments
+
+# [v == 0] - [v == 2] + 1 for the trits w over v's values plus a constant
+fn lin_code(w: list[int], offs: list[int], names: list[str], doms: list[int], bias: int) -> str {
+    let s = ""
+    for t in 0..len(offs) {
+        for j in 0..doms[t] {
+            let x = w[offs[t] + j]
+            if x != 0 {
+                let term = "[" + names[t] + " == " + str(j) + "]"
+                if s == "" {
+                    if x < 0 { s = "-" }
+                    s = s + term
+                } else {
+                    if x < 0 { s = s + " - " + term } else { s = s + " + " + term }
+                }
+            }
+        }
+    }
+    if bias != 0 {
+        if s == "" { return str(bias) }
+        if bias < 0 { return s + " - 1" }
+        return s + " + 1"
+    }
+    if s == "" { return "0" }
+    return s
+}
+
+fn mlp_comment(m: Model) -> list[str] {
+    let a = m.arch
+    let out: list[str] = []
+    if -mlp_live(m) { return out }
+    let va = m.ch[2 * nheads(a)]
+    let vb = m.ch[2 * nheads(a) + 1]
+    let names = [var_name(a, va), var_name(a, vb)]
+    let doms = [dom(a, va), dom(a, vb)]
+    push(out, format("    # the MLP behind it ({} ReGLU units, trit weights):", a.H))
+    for u in 0..a.H {
+        let used = false
+        for c in 0..a.C {
+            if m.w[a.om[6] + c * a.H + u] != 0 { used = true }
+        }
+        if used {
+            let l = lin_code(m.w, [a.om[0] + u * a.d, a.om[1] + u * a.d], names, doms, m.w[a.om[2] + u])
+            let g = lin_code(m.w, [a.om[3] + u * a.d, a.om[4] + u * a.d], names, doms, m.w[a.om[5] + u])
+            push(out, format("    #   u{} = ({}) * relu({})", u, l, g))
+        }
+    }
+    for c in 0..a.C {
+        let s = ""
+        for u in 0..a.H {
+            let x = m.w[a.om[6] + c * a.H + u]
+            if x > 0 { s = s + " + u" + str(u) }
+            if x < 0 { s = s + " - u" + str(u) }
+        }
+        if s != "" { push(out, format("    #   logit[{}] gets{}", c, s)) }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- emitting the program
+
+fn _list_code(xs: list[int]) -> str {
+    let parts: list[str] = []
+    for x in xs { push(parts, str(x)) }
+    return "[" + join(parts, ", ") + "]"
+}
+
+# How many (sequence, query) pairs of X select no key under head h's rule (the count fallback).
+fn _no_match(s: Simple, h: int, X: tensor[int64, 2]) -> int {
+    let vals = T.variables(s.m, X)
+    let S = T.scores(s.m, h, vals)
+    return tsum(tsum(cast(eq(tmax(S), 0), "int64")))
+}
+
+fn emit(s: Simple, task: str, X: tensor[int64, 2]) -> str {
+    let m = s.m
+    let a = m.arch
+    let ro = s.ro
+    let live = live_from(m, ro.vars)
+    let L: list[str] = []
+    push(L, format("# The trained ternary transformer for `{}` (examples/wire/tprog_models/{}.txt), decompiled", task, task))
+    push(L, "# by examples/wire/tprog_run.tern. Generated: do not edit. examples/wire/tprog_verify.tern checks")
+    push(L, "# that it gives the model's outputs on every input.")
+    push(L, "")
+    let head_len = len(L)
+    push(L, "fn program(tok: list[int]) -> list[int] {")
+    push(L, "    let n = len(tok)")
+    push(L, "    let pos: list[int] = []")
+    push(L, "    for i in 0..n { push(pos, i) }")
+    for h in 0..nheads(a) {
+        if live[2 + h] {
+            let name = var_name(a, 2 + h)
+            let qv = var_name(a, m.ch[2 * h])
+            let kv = var_name(a, m.ch[2 * h + 1])
+            let r = s.rules[h]
+            let cond = rule_code(r.0, r.1, qv + "[q]", kv + "[k]", dom(a, m.ch[2 * h + 1]))
+            let says = cond
+            if r.0 == R_TABLE { says = format("the top score in score{}[{}[q]][{}[k]]", h, qv, kv) }
+            if a.kinds[h] == KIND_COPY {
+                push(L, format("    # layer {} copy head: each query copies tok from the first key with {}", a.layers[h], says))
+            } else {
+                push(L, format("    # layer {} count head: each query counts the keys with {}", a.layers[h], says))
+            }
+            if r.0 == R_TABLE {
+                let rows: list[str] = []
+                for q in 0..dom(a, m.ch[2 * h]) {
+                    push(rows, _list_code(m.w[a.op[h] + q * a.d..a.op[h] + q * a.d + dom(a, m.ch[2 * h + 1])]))
+                }
+                push(L, format("    let score{} = [{}]", h, join(rows, ", ")))
+            }
+            push(L, format("    let {}: list[int] = []", name))
+            push(L, "    for q in 0..n {")
+            if a.kinds[h] == KIND_COPY {
+                push(L, "        let j = 0")
+                if r.0 == R_TABLE {
+                    push(L, "        for k in 1..n {")
+                    push(L, format("            if score{}[{}[q]][{}[k]] > score{}[{}[q]][{}[j]] {{ j = k }}", h, qv, kv, h, qv, kv))
+                    push(L, "        }")
+                } else {
+                    if r.0 != R_TRUE {
+                        push(L, "        for k in 0..n {")
+                        push(L, format("            if {} {{", cond))
+                        push(L, "                j = k")
+                        push(L, "                break")
+                        push(L, "            }")
+                        push(L, "        }")
+                    }
+                }
+                push(L, format("        push({}, tok[j])", name))
+            } else {
+                if r.0 == R_TABLE {
+                    push(L, format("        let best = score{}[{}[q]][{}[0]]", h, qv, kv))
+                    push(L, format("        for k in 1..n {{ best = max(best, score{}[{}[q]][{}[k]]) }}", h, qv, kv))
+                    cond = format("score{}[{}[q]][{}[k]] == best", h, qv, kv)
+                }
+                push(L, "        let c = 0")
+                push(L, "        for k in 0..n {")
+                push(L, format("            if {} {{ c = c + 1 }}", cond))
+                push(L, "        }")
+                if r.0 != R_TABLE & _no_match(s, h, X) > 0 {
+                    push(L, "        if c == 0 { c = n }          # no key matches: every score ties")
+                }
+                push(L, format("        push({}, c)", name))
+            }
+            push(L, "    }")
+        }
+    }
+    let names: list[str] = []
+    for v in ro.vars { push(names, var_name(a, v) + "[q]") }
+    let expr = ""
+    let excs: list[str] = []
+    if ro.kind == F_TABLE {
+        push(L, format("    # readout: a lookup table over ({})", join(names, ", ")))
+        push(L, format("    let table = {}", _list_code(ro.table)))
+        let idx = "0"
+        if len(names) > 0 { idx = names[0] }
+        for j in 1..len(names) {
+            if j > 1 { idx = "(" + idx + ")" }
+            idx = idx + " * " + str(a.d) + " + " + names[j]
+        }
+        expr = "table[" + idx + "]"
+    } else {
+        let fnames: list[str] = []
+        for v in ro.fvars { push(fnames, var_name(a, v) + "[q]") }
+        expr = formula_code(ro.kind, ro.c, fnames, a.C)
+        if len(ro.exc) == 0 {
+            push(L, format("    # readout: out = {}", expr))
+        } else {
+            push(L, format("    # readout: out = {}, except at {} combinations", expr, len(ro.exc)))
+        }
+        for i in ro.exc {
+            let xs = _digits(a, i, len(ro.vars))
+            let conds: list[str] = []
+            for j in 0..len(xs) { push(conds, names[j] + " == " + str(xs[j])) }
+            push(excs, format("        if {} {{ y = {} }}", join(conds, " & "), ro.table[i]))
+        }
+    }
+    let mv = [m.ch[2 * nheads(a)], m.ch[2 * nheads(a) + 1]]
+    if has(ro.vars, mv[0]) & has(ro.vars, mv[1]) {
+        for line in mlp_comment(m) { push(L, line) }
+    }
+    push(L, "    let out: list[int] = []")
+    if len(excs) == 0 {
+        push(L, format("    for q in 0..n {{ push(out, {}) }}", expr))
+    } else {
+        push(L, "    for q in 0..n {")
+        push(L, format("        let y = {}", expr))
+        for e in excs { push(L, e) }
+        push(L, "        push(out, y)")
+        push(L, "    }")
+    }
+    push(L, "    return out")
+    push(L, "}")
+    let body = join(L[head_len..len(L)], "\n") + "\n"
+    let top = join(L[0..head_len], "\n") + "\n"
+    if contains(body, "fmod(") {
+        top = top + "fn fmod(x: int, m: int) -> int {\n    let r = x % m\n    if r < 0 { r = r + m }\n    return r\n}\n\n"
+    }
+    return top + body
+}
+
+# Nonzero trits of a model.
+fn nonzeros(m: Model) -> int {
+    let k = 0
+    for x in m.w {
+        if x != 0 { k = k + 1 }
+    }
+    return k
+}
