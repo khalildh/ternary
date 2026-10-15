@@ -18,7 +18,8 @@ the hybrid trainer's activation dumps) to the models the chat inspector traces: 
 | `mid.L` | an SAE of the residual after layer L's attention (`Trace.mid[L]`) | `site=mid layer=L` |
 | `ffn.L` | a transcoder: input `Trace.mid[L]`, target `Trace.x[L + 1] - Trace.mid[L]` (what the FFN adds) | (none) |
 
-sae/'s `ffn_in` site (the FFN's normed int8 input) has no counterpart here.
+sae/'s `ffn_in` site (the FFN's normed int8 input) has no site of its own here: sae/transcoder.py's transcoders,
+trained on it, reach it through their input transform (below).
 
 ```sh
 uv run python -m chat.dictionaries train --model data/int_train/model.npz --corpus tinystories \
@@ -96,6 +97,46 @@ scale s (which depends on x) is not modelled (sae/ trains it straight-through).
 encode / decode are sae/model.py's inference forward (`forward`, `train=False`) restated in numpy;
 `tests/test_dictionaries.py` checks them against `sae.model` where MLX is installed (skipped on Linux).
 
+## Transcoders of sae/transcoder.py
+
+`sae/transcoder.py` (docs/transcoder.md, MLX) trains transcoders of the integer hybrid's FFN on its dumps: input the
+FFN's input `h` (site `ffn_in`: mlp_norm's output), target `X[L+1] - XM[L]`. Its `.npz` files (the parameters and a
+`config` json: `sae.transcoder.Config`'s fields, `norm_in` / `norm_out`, plus `layer`, `checkpoint`, ...) load here as
+`TCDictionary` (a `Dictionary`), read with numpy; `write_transcoder` writes the same format without MLX (tests).
+`find` places them at `ffn.{layer}`; `add --tc FILE` (alias of `--sae`; a hybrid `--model`) links one in, evaluates
+it and writes its dashboards. `kind` is `transcoder`, `code` `tc-mlp` / `tc-sparse` / `tc-dense`, `arch` a label
+(`tc-sparse binary k8 n64`, with `r`, `pairs`, `scale` when set; `tc-mlp k16 n512 skip`; `tc-dense n80`).
+
+**The input transform.** The contract feeds an `ffn.L` dictionary `Trace.mid[L]`. Every `Dictionary` has
+`in_gain` (a fixed per-dimension gain, (d,)) and `in_scale(x)` (per-row factors, (T,)): the encoder reads
+`h = (x * in_gain) * in_scale(x)`; both are 1 for the SAEs and chat.dictionaries' own transcoders. For a TCDictionary,
+bound to its hybrid (`Dictionary.load(path, model=CKPT or backend)`; default: the checkpoint whose `dictionaries/`
+holds the file, else the config's `checkpoint`):
+
+    ffn_input(x)  = q a / 2^24,  (q, a) = intref_train.inorm(rint(x 2^16), {L}.gm)     the model's FFN input
+    in_gain       = {L}.gm / 2^16
+    in_scale(x)_t = 127 a_t / (2^8 m_t),   m_t = max_i |rshr(x_t,i gm_i, 16)|            what inorm divides by
+
+`ffn_input` is exact: bit for bit the float32 rows sae/acts.py dumps for `ffn_in` (and `in` / `ina` of `ffn_out`),
+`acts.to_real(q, a, "int8")` (`tests/test_tc_inspector.py` against `sae.acts.reference`). The linear form
+`(x * in_gain) * in_scale(x)` differs from it only by the int8 rounding: at most half a step, `a_t / 2^25` per element
+(measured 0.497 step). The encoders use `ffn_input` (exact); attribution uses the linear form (below). Inputs are
+taken in float64 (`collect` keeps `ffn.*` inputs float64; the server encodes the trace's float64 values) so the Q16
+integers are recovered exactly.
+
+| code | features (F) | activation | decode / logit effects |
+|---|---|---|---|
+| `tc-mlp` | the m latents | z = TopK(ReLU(pre)), pre = h W_enc + b_enc (norm_in folded into W_enc) | `acts W_dec + b_dec` (W_dec / norm_out); the skip term `h W_skip` is in `d(x)` (the reconstruction) and `skip_out(x)`, not in `decode`: in a graph it is in the error node |
+| `tc-sparse` | 2n code units: ids 0..n-1 the x code (`x0`..), n..2n-1 the y code (`y0`..) | the gained code value g z (binary {0, 1}, trit {-1, 0, +1}: signed) | `decode(acts, x)` reads the cube at the active units (x needed with `scale` or `pairs`); a unit has no single direction: its logit effects are `unit_directions(X)`, per unit the mean over the rows it is active on of `s U^T sum_b vy_b C[a, b] / norm_out` (its output per unit of activation, the partner code held fixed) |
+| `tc-dense` | none (F = 0) | — | splicing and evaluation only; dashboards empty, the UI says "no features (dense transcoder)" |
+
+The forward is sae.transcoder.forward at inference in numpy (the selection by argpartition: ties may pick
+differently); `tests/test_tc_inspector.py` checks it against a row-by-row restatement and, where MLX imports, against
+`sae.transcoder.forward`. `d(x)` replaces the FFN output in `spliced_logits`, so `evaluate` gives `fvu` and
+`delta_nll` (a transcoder exact on a window reproduces its clean logits bit for bit). tc-sparse dashboards also carry
+`unit` (`x3` / `y5`) and, for every transcoder of this kind, `token_entropy` / `top_token_share` (sae.transcoder's
+unit_peek, per our units: a trit unit's two signs are one unit here, two there).
+
 ## Metrics
 
 | metric | |
@@ -132,3 +173,5 @@ sae/splice.py measures the same on the tern trainer itself (resid dumps of the h
 - The numpy trainer has TopK only; trit / trit2 / binary, BatchTopK and Matryoshka need MLX (sae/train.py).
 - Logit effects are direct (decoder row . embedding), ignoring the final norm and later layers.
 - The features of a tiny test model mean nothing.
+- sae/transcoder.py's transcoders need the integer hybrid (their input is its mlp_norm); unbound (no checkpoint found)
+  they load but raise on use. Attribution graphs trace tc-mlp only.

@@ -18,7 +18,26 @@ g = A.graph(backend, ids, tcs, pos=-1, target=None, node_threshold=0.8, edge_thr
 Transcoders (`chat/dictionaries.py`) replace the FFNs: the transcoder of layer `l` reads `Trace.mid[l]` (the residual
 stream after attention, before the FFN's norm) and writes `x[l+1] - mid[l]` (the FFN's whole output; for the hybrid
 the triadic cube, so the cube's nonlinearity is inside the transcoder). Any object with `W_enc (D, F)`, `b_enc`,
-`W_dec (F, D)`, `b_dec`, `pre_bias`, `k`, `encode(x)` and `decode(a) = a W_dec + b_dec` will do.
+`W_dec (F, D)`, `b_dec`, `pre_bias`, `k`, `encode(x)` and `decode(a) = a W_dec + b_dec` will do; optionally
+`in_gain (D,)` and `in_scale(x) (T,)` (default 1), the input transform: the encoder reads
+`h = (mid * in_gain) * in_scale(mid)`.
+
+sae/transcoder.py's transcoders ([dictionaries.md](dictionaries.md#transcoders-of-saetranscoderpy)):
+
+- **tc-mlp** is traced like the others. It reads the hybrid's FFN input (mlp_norm: RMSNorm with gain `{l}.gm`, then
+  int8), whose linear form is `in_gain = gm / 2^16` and the per-row `in_scale` (what the integer norm divides by).
+  Frozen per token like the gate: `in_scale`. A feature's linear pre-activation is
+  `pre = s_t (mid_t . (in_gain * w_enc)) + b_enc` and its target direction `c s_t (in_gain * w_enc)`, with
+  `c = activation / pre`: c is 1 up to the int8 rounding of `h` (the encoder itself reads the exact quantized `h`;
+  `|c - 1|` is a few percent at most on the tests' random model). The totals stay exact. The skip term `h W_skip`,
+  `b_dec` and the reconstruction error are in the error nodes (`err_ffn = output - acts W_dec`).
+- **tc-sparse** and **tc-dense** are not traced. With its codes frozen (selection, signs, gains, the per-token
+  scale) a sparse triadic transcoder's output is a constant of the prompt: there is no linear path from the residual
+  stream to linearize (the cube is bilinear in two code families whose levels are discrete), and a dense one has no
+  sparse features. `graph(..., on_unsupported="raise")` (the default) raises `Unsupported` (a `ValueError`) with
+  that reason; `"error"` puts the layer's FFN in its error nodes, as without a transcoder, and lists it in the
+  graph's `notes`. The server raises (400, shown in the graph panel) when no transcoder of the model can be traced,
+  else uses `"error"`.
 
 For one prompt the model is linearized around its trace (the local replacement model). Frozen:
 
@@ -96,7 +115,8 @@ totals stay exact.
  "edges": [{"source", "target", "weight"}]      (by |weight|, descending),
  "replacement_score", "completeness",
  "stats": {"features", "feature_rows", "linear_value", "true_value", "head_gap", "attn_gap": [per layer],
-           "ffn_error": [per layer: |FFN error| / |FFN output|]}}
+           "ffn_error": [per layer: |FFN error| / |FFN output|]},
+ "notes": [untraceable transcoders whose FFN is in the error nodes]}
 ```
 
 Node ids: `emb.{pos}`, `f.{layer}.{pos}.{feature}`, `err.{layer}.{pos}`, `logit.{pos}.{token}`. Labels: `tok 'piece'`

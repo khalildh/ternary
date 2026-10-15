@@ -77,6 +77,11 @@ with a dashboard per feature). Train them with `uv run python -m chat.dictionari
 (`chat/attribution.py`) need the `ffn.*` transcoders. Without dictionaries the inspector says how to train them and
 works as before. A dictionary's activations on a trace are its encoder on the trace's own vectors: the residual stream
 after layer L (`resid.L`) or the FFN's input, the residual stream after layer L's attention (`ffn.L`).
+The transcoders of `sae/transcoder.py` (docs/transcoder.md) load too, on a hybrid: the site's label names their code
+(`ffn.2 · transcoder (tc-sparse binary k8 n64)`); a tc-sparse transcoder's features are its x / y code units (`x3`,
+`y5`; the search box takes those names), a tc-dense one has none (the panels say so), and the graph panel shows why
+a tc-sparse / tc-dense transcoder cannot be traced (or, next to traceable ones, notes that its FFN is in the error
+nodes). [dictionaries.md](dictionaries.md#transcoders-of-saetranscoderpy).
 
 The activations come from the numpy reference of the model (`tern/intref.py` for the integer transformer,
 `tern/intref_hybrid.py`'s training forward for the integer hybrid), which the tern programs match bit for bit, so
@@ -701,7 +706,8 @@ when the metadata has them, `explanation` (a string, or `{"+": .., "-": ..}`), `
 every answer that mentions tokens has their `pieces`):
 
 - `GET /api/dicts?model=NAME` -> `{"sites": [{site, kind, arch, signed, layer, F, k, d_in, d_out, tokens_trained,
-  metrics: {fvu, l0, dead_frac, delta_nll}}]}`;
+  metrics: {fvu, l0, dead_frac, delta_nll}}]}` (an sae/transcoder.py transcoder also `code`: tc-mlp / tc-sparse /
+  tc-dense, `units` (tc-sparse: n; ids below n are x units), `graphable`, `features_note`; `F` 0 for tc-dense);
 - `GET /api/dict/features?model=NAME&site=S&offset=0&limit=50&sort=id|density|max_act` -> a page of summaries
   (`features`, `total`);
 - `GET /api/dict/feature?model=NAME&site=S&id=F` -> the feature's whole metadata (with `examples`: `ids`, `acts`,
@@ -712,7 +718,8 @@ every answer that mentions tokens has their `pieces`):
 - `POST /api/graph {"trace", "pos", "target"?}` (and optionally `node_threshold`, `edge_threshold`, `max_nodes`) ->
   `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
   embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
-  (`source`, `target`, `weight`), `replacement_score`, `completeness`.
+  (`source`, `target`, `weight`), `replacement_score`, `completeness`, `notes` (the untraceable transcoders whose
+  FFN went to the error nodes; when none can be traced: 400 with the reason).
 
 A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
 `chat/dictionaries.py` / `chat/attribution.py` 501, a graph without `ffn.*` transcoders 400.

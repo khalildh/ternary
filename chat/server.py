@@ -146,7 +146,10 @@ def dict_arch(d):
     """(architecture, signed) of a dictionary from its meta: `arch` (or a `kind` other than sae / transcoder: topk,
     batchtopk, matryoshka, binary, trit, trit2) and `signed` (default: the ternary codes are)."""
     m = d.meta or {}
-    arch = m.get("arch") or (m.get("kind") if m.get("kind") not in (None, "sae", "transcoder") else None)
+    arch = (getattr(d, "arch", None) or m.get("arch") or
+            (m.get("kind") if m.get("kind") not in (None, "sae", "transcoder") else None))
+    if isinstance(getattr(d, "arch", None), str):           # sae/transcoder.py's transcoders know their own
+        return arch, bool(getattr(d, "signed", False))
     return arch, bool(m.get("signed", arch in SIGNED_ARCHS))
 
 
@@ -249,7 +252,8 @@ class Chat:
                 D = optional_module("dictionaries")
                 path = backend.info.get("path")
                 found = D.find(path) if path else {}
-                self.dicts[name] = {site: D.Dictionary.load(p) for site, p in sorted(found.items())}
+                # model=: sae/transcoder.py's transcoders read the hybrid's own mlp_norm (its gain)
+                self.dicts[name] = {site: D.Dictionary.load(p, model=path) for site, p in sorted(found.items())}
             ds = self.dicts[name]
         if not ds:
             raise ApiError(404, "no dictionaries for this model", TRAIN_HINT)
@@ -274,10 +278,16 @@ class Chat:
 
     @staticmethod
     def head(site, d):
-        """What every dictionary answer starts with: site, kind (sae / transcoder), arch, signed, layer, F."""
+        """What every dictionary answer starts with: site, kind (sae / transcoder), arch, signed, layer, F; for
+        sae/transcoder.py's transcoders also code (tc-mlp / tc-sparse / tc-dense), units (tc-sparse: n, the ids
+        below are x code units, the others y units), graphable (attribution graphs can trace it), features_note."""
         arch, signed = dict_arch(d)
-        return {"site": site, "kind": site_kind(site), "arch": arch, "signed": signed, "layer": int(d.layer),
-                "F": int(d.F)}
+        out = {"site": site, "kind": site_kind(site), "arch": arch, "signed": signed, "layer": int(d.layer),
+               "F": int(d.F)}
+        code = getattr(d, "code", None)
+        if isinstance(code, str) and code.startswith("tc-"):
+            out.update(code=code, units=d.units, graphable=bool(d.graphable), features_note=d.features_note)
+        return out
 
     def dicts_info(self, name=None):
         sites = []
@@ -322,7 +332,8 @@ class Chat:
             if not 0 <= int(d.layer) < tr.n_layers:
                 raise ValueError(f"the dictionary {site} is for layer {d.layer}; the model has {tr.n_layers}")
             x = tr.x[int(d.layer) + 1] if site_kind(site) == "sae" else tr.mid[int(d.layer)]
-            rec["acts"][site] = np.asarray(d.encode(np.asarray(x, dtype=np.float32)), dtype=np.float32)
+            # float64: the trace's Q16 values exactly (an sae/transcoder.py transcoder rounds them back to integers)
+            rec["acts"][site] = np.asarray(d.encode(np.asarray(x, dtype=np.float64)), dtype=np.float32)
         return rec["acts"][site]
 
     def trace_features(self, tid, site, pos, feature=None, top=FEATURES_TOP):
@@ -358,6 +369,10 @@ class Chat:
             raise ApiError(400, "this model has no FFN transcoders (ffn.L dictionaries) for an attribution graph, only "
                                 + ", ".join(ds), TRAIN_HINT)
         A = optional_module("attribution")
+        # sae/transcoder.py's tc-sparse / tc-dense cannot be traced: an error when no transcoder can, else their
+        # FFNs go to the error nodes and the graph's notes say so
+        traceable = [d for d in transcoders.values() if getattr(d, "graphable", True)]
+        kw0 = {"on_unsupported": "error"} if traceable and len(traceable) < len(transcoders) else {}
         ids = list(rec["trace"].ids)
         pos = int(req.get("pos", -1))
         if not -len(ids) <= pos < len(ids):
@@ -365,7 +380,7 @@ class Chat:
         target = req.get("target")
         kw = {k: req[k] for k in ("node_threshold", "edge_threshold", "max_nodes") if req.get(k) is not None}
         g = A.graph(self.get(rec["model"]), ids, transcoders, pos=pos % len(ids),
-                    target=None if target in (None, "") else int(target), pieces=self.tok.pieces, **kw)
+                    target=None if target in (None, "") else int(target), pieces=self.tok.pieces, **kw, **kw0)
         shown = ids + ([int(g["target"]["id"])] if g.get("target") else [])
         return {"trace": tid, **g, "pieces": self.pieces(shown)}
 
