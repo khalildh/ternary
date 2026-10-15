@@ -49,6 +49,8 @@
     POST /api/nla/explain        {trace, pos, layer, n} -> NLA-lite explanations of the residual after layer at pos,
                                  their FVE, the best, its grounding (chat/nla.py; Claude with --claude, else templates)
     GET  /api/nla?model=NAME[&layer=L]   per layer the NLA's statistics, reconstructor and evaluation
+    POST /api/nla/trained_explain {trace, pos, layer, n} -> the trained NLA's explanations with their FVE
+                                 (nlatrain: chat/nla_train.py, docs/nla_train.md; 404 without them)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -718,6 +720,9 @@ def make_handler(chat: Chat):
                 elif path == "/api/nla/explain":               # ---- nla: chat/nla.py
                     from . import nla
                     self._explain(lambda: nla.api_explain(chat, body))
+                elif path == "/api/nla/trained_explain":       # ---- nlatrain: chat/nla_train.py
+                    from . import nla_train
+                    self._explain(lambda: nla_train.api_trained_explain(chat, body))
                 else:
                     self._json({"error": "not found"}, 404)
             except (BrokenPipeError, ConnectionResetError):
