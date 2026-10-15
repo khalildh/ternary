@@ -1,0 +1,463 @@
+# graft: a compiled wire module living inside a ternary transformer's forward pass (docs/wire_graft.md).
+#
+# The toy task: the sequence [a, PLUS, b, EQ] (a, b in 0..N-1), and the next token is a + b. A one-layer
+# transformer with a residual stream X (D dims per position, int64) does it exactly:
+#
+#   X  = E[tok] + P[pos]                                  embedding: int8 rows (centered value, code, constants)
+#   X += Wo · attend(Wq X, Wk X, Wv X)                    two heads, integer softmax (iexp): index reads of the
+#                                                          tokens at positions 0 and 2. Each copies the token's
+#                                                          [VAL, CODE] into a slot and, through one more value row
+#                                                          (the read-in r_i, a trit row over the token's
+#                                                          embedding), writes the module's input wire i
+#   X += Wd · ((Wl X) ⊙ relu(Wg X))                       GLU blocks with trit weights, one per wire layer: the
+#        module's layers (examples/wire/wire.tern), then the read-out (RES += R_out · output wires)
+#   logits = H X                                          trit head
+#
+# The wire vector of the module IS a slice of the residual stream: wire 0 (the constant 1) is the ONE channel,
+# the circuit's other constant cells are embedding channels, and every input / operation wire owns one residual
+# dim that is 0 until its block writes it, so w_run's `v[idx] = out` is exactly the residual add `X += Wd out`.
+#
+#   import graft as G
+#   let M = G.build_add(16, 8, 1)           # N = 16, 8 code trits per token, seed 1
+#   let F = G.forward(M, G.add_batch(M))    # all N^2 sequences
+#   G.answers(M, F)                          # argmax of the logits at every EQ position
+
+import wire
+from wire import Circuit, Net, w_new, w_input, w_const, w_compile, w_reglu, w_lin
+
+# Residual-stream layout (dims): ONE | VAL | CODE (R) | POS (T) | SA (1 + R) | SB (1 + R) | RES (DR) | CST | WIRE
+type Lay = { N: int, K: int, V: int, T: int, R: int, PLUS: int, EQ: int, ONE: int, VAL: int, CODE: int, POS: int,
+             SA: int, SB: int, RES: int, DR: int, CST: int, WIRE: int, D: int }
+
+type Head = { wq: tensor[trit, 2], wk: tensor[trit, 2], wv: tensor[trit, 2], wo: tensor[trit, 2], scale: int }
+
+# X += wd @ ((wl @ X) * relu(wg @ X))
+type Block = { wl: tensor[trit, 2], wg: tensor[trit, 2], wd: tensor[trit, 2] }
+
+type Model = {
+    lay: Lay,
+    c: Circuit,
+    outs: list[int],                 # the module's output wires
+    wpos: list[int],                 # wire -> residual dim
+    E: tensor[int8, 2],              # (V, D)
+    P: tensor[int8, 2],              # (T, D)
+    heads: list[Head],
+    blocks: list[Block],
+    H: tensor[trit, 2],              # (V, D)
+}
+
+type Fwd = { x: tensor[int64, 2], probs: list[tensor[int64, 3]], logits: tensor[int64, 2], B: int }
+
+let SCORE_SCALE = 64                  # attention temperature: a score gap of 64 > 31 makes iexp underflow to 0
+
+# ---- the module: [a + b == j] for j in 0..K-1 --------------------------------------------------------------
+
+# [i == j] for j in 0..n-1 (0 / 1 for every integer i): R(j) - 2 R(j+1) + R(j+2) with R(m) = relu(i - m + 1),
+# the -2 from two copies of R(j+1) (wire.w_index's one-hot without the table): 3 layers.
+fn w_onehot(c: Circuit, i: int, n: int) -> list[int] {
+    let ra: list[int] = []
+    let rb: list[int] = []
+    for m in 0..n + 2 {
+        push(ra, w_reglu(c, [], 1, [(i, 1)], 1 - m))
+        push(rb, w_reglu(c, [], 1, [(i, 1)], 1 - m))
+    }
+    let out: list[int] = []
+    for j in 0..n {
+        push(out, w_lin(c, [(ra[j], 1), (ra[j + 1], -1), (rb[j + 1], -1), (ra[j + 2], 1)], 0))
+    }
+    return out
+}
+
+# Number features are centered: a number token's VAL is its value minus center(N) (a zero-mean feature, as a
+# normalized model's would be; it keeps the read-in's training from trading the value against a bias).
+fn center(N: int) -> int { return N / 2 }
+
+# The addition skill on centered inputs ua = a - C, ub = b - C: the one-hot of a + b = ua + ub + 2C over 0..K-1.
+fn add_circuit(K: int, C: int) -> (Circuit, list[int]) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    return (c, w_onehot(c, w_lin(c, [(a, 1), (b, 1)], 2 * C), K))
+}
+
+# ---- layout, embedding -------------------------------------------------------------------------------------
+
+fn layout(N: int, R: int, K: int, DR: int, ncst: int, nwire: int) -> Lay {
+    let T = 4
+    let ONE = 0
+    let VAL = 1
+    let CODE = 2
+    let POS = CODE + R
+    let SA = POS + T
+    let SB = SA + 1 + R
+    let RES = SB + 1 + R
+    let CST = RES + DR
+    let WIRE = CST + ncst
+    return Lay { N: N, K: K, V: K + 2, T: T, R: R, PLUS: K, EQ: K + 1, ONE: ONE, VAL: VAL, CODE: CODE, POS: POS,
+                 SA: SA, SB: SB, RES: RES, DR: DR, CST: CST, WIRE: WIRE, D: WIRE + nwire }
+}
+
+# The "model" part of the residual (everything before RES) is what the module's read-in may look at.
+fn model_dims(L: Lay) -> int { return L.RES }
+
+fn zrow(n: int) -> list[int] {
+    let r: list[int] = []
+    for j in 0..n { push(r, 0) }
+    return r
+}
+
+fn zmat(r: int, n: int) -> list[list[int]] {
+    let m: list[list[int]] = []
+    for i in 0..r { push(m, zrow(n)) }
+    return m
+}
+
+# Wire -> residual dim: wire 0 (the constant 1) is ONE, other constant cells get CST dims, inputs and operations
+# WIRE dims. Returns (wpos, constant cells in CST order).
+fn place(c: Circuit) -> (list[int], list[int]) {
+    let n = wire.w_size(c)
+    let kinds: list[int] = []
+    let cst: list[int] = []
+    let nw = 0
+    let rel: list[int] = []        # index within its region
+    for w in 0..n {
+        let k = c.kind[w]
+        if w == 0 {
+            push(rel, 0)
+        } else {
+            if k == 1 {
+                push(rel, len(cst))
+                push(cst, w)
+            } else {
+                push(rel, nw)
+                nw = nw + 1
+            }
+        }
+        push(kinds, k)
+    }
+    return (rel, cst)
+}
+
+fn wire_dim(L: Lay, c: Circuit, rel: list[int], w: int) -> int {
+    if w == 0 { return L.ONE }
+    if c.kind[w] == 1 { return L.CST + rel[w] }
+    return L.WIRE + rel[w]
+}
+
+# Embedding (V, D): ONE = 1 and the circuit's constant cells on every token, VAL = the centered value of a number
+# token (value - center(N)),
+# CODE = R pseudo-random trits per token (the rest of a learned embedding: the read-in has to ignore them).
+fn embedding(L: Lay, c: Circuit, cst: list[int], seed: int) -> tensor[int8, 2] {
+    let rnd = to_ints(rand32([L.V * L.R], seed, 1))
+    let E = zmat(L.V, L.D)
+    for t in 0..L.V {
+        E[t][L.ONE] = 1
+        if t < L.K { E[t][L.VAL] = t - center(L.N) }
+        for r in 0..L.R { E[t][L.CODE + r] = rnd[t * L.R + r] % 3 }
+        for i in 0..len(cst) { E[t][L.CST + i] = c.cval[cst[i]] }
+    }
+    return tensor(E, "int8")
+}
+
+fn positions(L: Lay) -> tensor[int8, 2] {
+    let P = zmat(L.T, L.D)
+    for t in 0..L.T { P[t][L.POS + t] = 1 }
+    return tensor(P, "int8")
+}
+
+# Index-read head: every query reads the token at position `src` (key = its position channel), copying its
+# [VAL, CODE] into the slot at `dst`, and its read-in value rin . x (rin: (dim, trit) terms over the token's
+# embedding dims) into the residual dim `wdim` (a module input wire).
+fn index_head(L: Lay, src: int, dst: int, rin: list[(int, int)], wdim: int) -> Head {
+    let wq = zmat(1, L.D)
+    wq[0][L.ONE] = 1
+    let wk = zmat(1, L.D)
+    wk[0][L.POS + src] = 1
+    let wv = zmat(2 + L.R, L.D)
+    let wo = zmat(L.D, 2 + L.R)
+    wv[0][L.VAL] = 1
+    wo[dst][0] = 1
+    for r in 0..L.R {
+        wv[1 + r][L.CODE + r] = 1
+        wo[dst + 1 + r][1 + r] = 1
+    }
+    for t in rin { wv[1 + L.R][t.0] = t.1 }
+    wo[wdim][1 + L.R] = 1
+    return Head { wq: tensor(wq, "trit"), wk: tensor(wk, "trit"), wv: tensor(wv, "trit"), wo: tensor(wo, "trit"),
+                  scale: SCORE_SCALE }
+}
+
+# A GLU block from rows of (dim, trit) terms: left / gate per output, and where each output lands.
+fn block(D: int, left: list[list[(int, int)]], gate: list[list[(int, int)]], dst: list[list[(int, int)]]) -> Block {
+    let n = len(left)
+    let wl = zmat(n, D)
+    let wg = zmat(n, D)
+    let wd = zmat(D, n)
+    for i in 0..n {
+        for t in left[i] { wl[i][t.0] = t.1 }
+        for t in gate[i] { wg[i][t.0] = t.1 }
+        for t in dst[i] { wd[t.0][i] = t.1 }
+    }
+    return Block { wl: tensor(wl, "trit"), wg: tensor(wg, "trit"), wd: tensor(wd, "trit") }
+}
+
+fn _map_terms(L: Lay, c: Circuit, rel: list[int], ts: list[(int, int)]) -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    for t in ts { push(out, (wire_dim(L, c, rel, t.0), t.1)) }
+    return out
+}
+
+# The module's blocks (its input wires are written by the attention heads): one block per wire layer, then the
+# read-out (RES[r] += sum_k rout[r][k] * output wire k).
+fn module_blocks(L: Lay, c: Circuit, outs: list[int], rel: list[int], rout: list[list[int]]) -> list[Block] {
+    let one = [(L.ONE, 1)]
+    let bs: list[Block] = []
+    for d in 1..wire.w_layers(c) + 1 {
+        let left: list[list[(int, int)]] = []
+        let gate: list[list[(int, int)]] = []
+        let dst: list[list[(int, int)]] = []
+        for w in 0..wire.w_size(c) {
+            if c.kind[w] == 2 & c.depth[w] == d {
+                push(left, _map_terms(L, c, rel, c.left[w]))
+                push(gate, _map_terms(L, c, rel, c.gate[w]))
+                push(dst, [(wire_dim(L, c, rel, w), 1)])
+            }
+        }
+        push(bs, block(L.D, left, gate, dst))
+    }
+    let lo: list[list[(int, int)]] = []
+    let go: list[list[(int, int)]] = []
+    let dd: list[list[(int, int)]] = []
+    for k in 0..len(outs) {
+        push(lo, [(wire_dim(L, c, rel, outs[k]), 1)])
+        push(go, one)
+        let ts: list[(int, int)] = []
+        for r in 0..L.DR {
+            if rout[r][k] != 0 { push(ts, (L.RES + r, rout[r][k])) }
+        }
+        push(dd, ts)
+    }
+    push(bs, block(L.D, lo, go, dd))
+    return bs
+}
+
+# The whole hand-set model around a module with two inputs, read in from the VAL dim of the tokens at positions
+# 0 and 2 (u0 = a - C, u1 = b - C, C = center(N): the circuit takes centered inputs), and K outputs written to RES (DR = K, identity read-out); the head maps RES[k] to
+# token k.
+fn build(c: Circuit, outs: list[int], N: int, R: int, seed: int) -> Model {
+    let K = len(outs)
+    let (rel, cst) = place(c)
+    let nwire = wire.w_size(c) - 1 - len(cst)
+    let L = layout(N, R, K, K, len(cst), nwire)
+    let rout = zmat(K, K)
+    for k in 0..K { rout[k][k] = 1 }
+    let H = zmat(L.V, L.D)
+    for k in 0..K { H[k][L.RES + k] = 1 }
+    return Model {
+        lay: L, c: c, outs: outs, wpos: wpos_of(L, c, rel), E: embedding(L, c, cst, seed), P: positions(L),
+        heads: [index_head(L, 0, L.SA, [(L.VAL, 1)], wire_dim(L, c, rel, c.inputs[0])),
+                index_head(L, 2, L.SB, [(L.VAL, 1)], wire_dim(L, c, rel, c.inputs[1]))],
+        blocks: module_blocks(L, c, outs, rel, rout), H: tensor(H, "trit"),
+    }
+}
+
+fn wpos_of(L: Lay, c: Circuit, rel: list[int]) -> list[int] {
+    let p: list[int] = []
+    for w in 0..wire.w_size(c) { push(p, wire_dim(L, c, rel, w)) }
+    return p
+}
+
+fn build_add(N: int, R: int, seed: int) -> Model {
+    let (c, outs) = add_circuit(2 * N - 1, center(N))
+    return build(c, outs, N, R, seed)
+}
+
+# ---- forward -----------------------------------------------------------------------------------------------
+
+# Every (a, b) in 0..N-1 as [a, PLUS, b, EQ], row-major in (a, b).
+fn add_batch(M: Model) -> list[list[int]] {
+    let L = M.lay
+    let seqs: list[list[int]] = []
+    for a in 0..L.N {
+        for b in 0..L.N { push(seqs, [a, L.PLUS, b, L.EQ]) }
+    }
+    return seqs
+}
+
+fn causal(T: int) -> tensor[trit, 2] {
+    let m = zmat(T, T)
+    for i in 0..T {
+        for j in 0..i + 1 { m[i][j] = 1 }
+    }
+    return tensor(m, "trit")
+}
+
+# One head on X (D, B T): integer softmax over the causal scores, the attended values (dv, B T), and the
+# probabilities (B, T, T) in Q30 units.
+fn attend(h: Head, X: tensor[int64, 2], B: int, T: int) -> (tensor[int64, 2], tensor[int64, 3]) {
+    let q = transpose(reshape(h.wq @ X, [-1, B, T]), [1, 2, 0])         # (B, T, dq)
+    let k = transpose(reshape(h.wk @ X, [-1, B, T]), [1, 0, 2])         # (B, dk, T)
+    let v = transpose(reshape(h.wv @ X, [-1, B, T]), [1, 2, 0])         # (B, T, dv)
+    let s = where(causal(T), (q @ k) * h.scale, -1000000)              # (B, T, T)
+    let z = clamp(s - reshape(tmax(s), [B, T, 1]), -64, 0)
+    let p = iexp(shl(z, 16))                                            # Q30; 0 for a gap > 30.5
+    let o = (p @ v) / reshape(tsum(p), [B, T, 1])                       # (B, T, dv), exact for a one-hot p
+    return (reshape(contiguous(transpose(o, [2, 0, 1])), [-1, B * T]), p)
+}
+
+fn run_block(b: Block, X: tensor[int64, 2]) -> tensor[int64, 2] {
+    return X + b.wd @ ((b.wl @ X) * max(b.wg @ X, 0))
+}
+
+# The residual stream after embedding + attention (the module's blocks not run yet): (D, B T).
+# E[tok] + P[pos]: (D, B T)
+fn embed(M: Model, seqs: list[list[int]]) -> tensor[int64, 2] {
+    let L = M.lay
+    let toks: list[int] = []
+    let pos: list[int] = []
+    for s in seqs {
+        for t in 0..L.T {
+            push(toks, s[t])
+            push(pos, t)
+        }
+    }
+    let e = cast(take(M.E, tensor(toks, "int64")), "int64") + cast(take(M.P, tensor(pos, "int64")), "int64")
+    return contiguous(transpose(e))
+}
+
+fn embed_attend(M: Model, seqs: list[list[int]]) -> Fwd {
+    let L = M.lay
+    let B = len(seqs)
+    let X = embed(M, seqs)
+    let probs: list[tensor[int64, 3]] = []
+    for h in M.heads {
+        let (o, p) = attend(h, X, B, L.T)
+        X = X + h.wo @ o
+        push(probs, p)
+    }
+    return Fwd { x: X, probs: probs, logits: zeros("int64", [0, 0]), B: B }
+}
+
+fn forward(M: Model, seqs: list[list[int]]) -> Fwd {
+    let F = embed_attend(M, seqs)
+    let X = F.x
+    for b in M.blocks { X = run_block(b, X) }
+    return Fwd { x: X, probs: F.probs, logits: M.H @ X, B: F.B }
+}
+
+# argmax of the logits at every sequence's last position (the prediction after EQ)
+fn answers(M: Model, F: Fwd) -> list[int] {
+    let T = M.lay.T
+    let am = to_ints(targmax(contiguous(transpose(F.logits))))     # (B T)
+    let out: list[int] = []
+    for b in 0..F.B { push(out, am[b * T + T - 1]) }
+    return out
+}
+
+# The module's wires at column `col`, read back from the residual stream.
+fn wires_at(M: Model, F: Fwd, col: int) -> list[int] {
+    let out: list[int] = []
+    for w in 0..len(M.wpos) { push(out, F.x[M.wpos[w]][col]) }
+    return out
+}
+
+# Size: (blocks, nonzero trit weights in the module blocks, residual dims).
+fn stats(M: Model) -> (int, int, int) {
+    let nz = 0
+    for b in M.blocks {
+        for t in [b.wl, b.wg, b.wd] { nz = nz + tsum(tsum(cast(abs(t), "int64"))) }
+    }
+    return (len(M.blocks), nz, M.lay.D)
+}
+
+# ---- the same model factored for training (examples/wire_graft_train.tern) ----------------------------------
+#
+# At the EQ position the residual's model dims (0..RES) after attention are Xq; the heads read the embeddings
+# Xa, Xb of the tokens at positions 0 and 2 (the dims VAL and CODE: the read-in is bias-free, like every
+# BitLinear, and sees the token's own embedding). Then
+#   u_i = Rin[i] . X_i,  y = module(u),  RES = Rout y,  logits = Hq Xq + Hr RES
+# with Rin (2, 1 + R) (the heads' read-in value rows), Rout (DR, K) (the read-out block's down projection),
+# Hq (V, RES), Hr (V, DR) (the head). `factored` computes exactly the residual forward's logits at EQ.
+
+type Weights = { rin: tensor[trit, 2], rout: tensor[trit, 2], hq: tensor[trit, 2], hr: tensor[trit, 2] }
+type Feats = { q: tensor[int64, 2], a: tensor[int64, 2], b: tensor[int64, 2] }
+
+fn read_dims(L: Lay) -> int { return 1 + L.R }      # VAL, CODE
+
+# The residual at every sequence's EQ position after embedding + attention, model dims only: (RES, B).
+fn query_features(M: Model, seqs: list[list[int]]) -> tensor[int64, 2] {
+    let L = M.lay
+    let F = embed_attend(M, seqs)
+    return _at(F.x, L.T, L.T - 1, 0, L.RES)
+}
+
+# rows lo..hi of the columns of position t: (hi - lo, B)
+fn _at(X: tensor[int64, 2], T: int, t: int, lo: int, hi: int) -> tensor[int64, 2] {
+    let B = shape(X)[1] / T
+    let cols: list[int] = []
+    for b in 0..B { push(cols, b * T + t) }
+    let rows = take(contiguous(transpose(X)), tensor(cols, "int64"))      # (B, D)
+    return contiguous(transpose(rows)[lo..hi])
+}
+
+fn features(M: Model, seqs: list[list[int]]) -> Feats {
+    let L = M.lay
+    let F = embed_attend(M, seqs)
+    let E = embed(M, seqs)
+    let hi = L.VAL + read_dims(L)
+    return Feats { q: _at(F.x, L.T, L.T - 1, 0, L.RES), a: _at(E, L.T, 0, L.VAL, hi), b: _at(E, L.T, 2, L.VAL, hi) }
+}
+
+# The hand-set read-in / read-out / head as the factored weights.
+fn handset(M: Model) -> Weights {
+    let L = M.lay
+    let rin = zmat(2, read_dims(L))
+    rin[0][0] = 1
+    rin[1][0] = 1
+    let rout = zmat(L.DR, L.K)
+    for k in 0..L.K { rout[k][k] = 1 }
+    let hr = zmat(L.V, L.DR)
+    for k in 0..L.K { hr[k][k] = 1 }
+    return Weights { rin: tensor(rin, "trit"), rout: tensor(rout, "trit"), hq: tensor(zmat(L.V, L.RES), "trit"),
+                     hr: tensor(hr, "trit") }
+}
+
+# The frozen module as a stand-alone net over columns: inputs U (2, B) -> the output wires (K, B).
+type Module = { net: Net, outs: tensor[int64, 1] }
+
+fn module_of(M: Model) -> Module { return Module { net: w_compile(M.c), outs: tensor(M.outs, "int64") } }
+
+fn run_module(m: Module, U: tensor[int64, 2]) -> tensor[int64, 2] {
+    let net = m.net
+    let B = shape(U)[1]
+    let v = zeros("int64", [net.n, B])
+    v = scatter_add(v, net.cwires, reshape(net.cvals, [-1, 1]) + zeros("int64", [len(net.cvals), B]))
+    v = scatter_add(v, net.inputs, U)
+    for l in net.layers {
+        let out = (l.wl @ v) * max(l.wg @ v, 0)
+        v = scatter_add(v, l.idx, out)
+    }
+    return take(v, m.outs)
+}
+
+# columns of a (d, n) tensor
+fn cols(x: tensor[int64, 2], idx: list[int]) -> tensor[int64, 2] {
+    return contiguous(transpose(take(contiguous(transpose(x)), tensor(idx, "int64"))))
+}
+
+# the sequences idx of the features
+fn select(F: Feats, idx: list[int]) -> Feats { return Feats { q: cols(F.q, idx), a: cols(F.a, idx), b: cols(F.b, idx) } }
+
+# the module's inputs (2, B): input i reads the token of head i
+fn read_in(rin: tensor[ptrit, 2], X: Feats) -> tensor[int64, 2] {
+    let B = shape(X.a)[1]
+    let u = zeros("int64", [2, B])
+    u[0] = rin[0] @ X.a
+    u[1] = rin[1] @ X.b
+    return u
+}
+
+fn factored(m: Module, W: Weights, X: Feats) -> tensor[int64, 2] {
+    let y = run_module(m, read_in(cast(W.rin, "ptrit"), X))
+    return W.hq @ X.q + W.hr @ (W.rout @ y)
+}
