@@ -1,0 +1,257 @@
+"""The integer hybrid as a float MLX model for computing edits, and the integer side of an edit.
+
+FloatHybrid is tern/intref_hybrid.py's forward in float32 on the real values of the int8 weights (W8 e / 2^32): the
+RMSNorms, RoPE, the K / V levels (cfg.KVQ, straight-through), the codes l2-normalized and rounded to the CQ levels
+(straight-through), the pair code x (x) y and the cube's sqrt(D) C xy. The int8 quantizations of the activations
+(norm outputs, O) are left out: its logits track the integer model's closely (edit/README in docs/fact_editing.md:
+top-1 agreement), and every result is measured on the exact integer model (edit/evaluate.py).
+
+An edit is a float delta dC (D, F^2) per edited layer, in real units. `apply_delta` writes it into the checkpoint's
+int16 master P (real = P e / 2^40) as the trainer's update does: P += round(dC 2^40 / e). The forward reads
+W8 = rshr(P, 8), so the master's 8 low bits act as dither: deltas below one int8 step still move some weights.
+A row whose master would leave +-32512 gets a larger scale e (the row requantized, as the trainer grows scales),
+or (rescale=False) is clipped. `quantized_cube` is the clipping write inside the float model (straight-through), so
+the grad method's delta is optimized through the int8 rounding and the clip it will meet.
+"""
+
+import math
+import shutil
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+
+from tern import intref_hybrid as H
+from tern import intref_hybrid_decode as HD
+
+I64 = np.int64
+EPS = 1e-5
+
+
+def load(ckpt):
+    """(cfg, par) of an integer hybrid checkpoint RUN/step_NNNNN (RUN/cfg.npy)."""
+    return HD.load_params(str(ckpt))
+
+
+def real(par, n):
+    return H.real_mat(par, n).astype(np.float32)
+
+
+def rope_tables(T, DH):
+    tb = H.rope_table(T, DH).astype(np.float32) / 16384.0
+    return mx.array(tb[..., 0]), mx.array(tb[..., 1])
+
+
+def ste(x, q):
+    """q in the forward, the gradient of x."""
+    return x + mx.stop_gradient(q - x)
+
+
+class FloatHybrid:
+    """The float replica. Parameters are frozen mx arrays; edits enter as `deltas` {layer: dC (D, F^2)}."""
+
+    def __init__(self, cfg, par, tmax=256):
+        self.cfg, self.par = cfg, par
+        c = cfg
+        self.D, self.F, self.NL, self.H, self.DH = c.D, c.F, c.NL, c.H, c.DH
+        self.E = mx.array(real(par, "E"))
+        self.L = []
+        for l in range(c.NL):
+            self.L.append(dict(
+                ga=mx.array((par[f"{l}.ga"] / 65536.0).astype(np.float32)),
+                gm=mx.array((par[f"{l}.gm"] / 65536.0).astype(np.float32)),
+                qkv=mx.array(real(par, f"{l}.qkv")), o=mx.array(real(par, f"{l}.o")),
+                xy=mx.array(real(par, f"{l}.xy")), C=mx.array(real(par, f"{l}.C"))))
+        self.gf = mx.array((par["gf"] / 65536.0).astype(np.float32))
+        self.cos, self.sin = rope_tables(tmax, self.DH)
+        self.sqd = math.sqrt(c.D)
+        self.master = {}
+
+    def set_cubes(self, par, layers):
+        """Take layers' cubes from par (after an edit was written into it)."""
+        self.par = par
+        for l in layers:
+            self.L[l]["C"] = mx.array(real(par, f"{l}.C"))
+            self.master.pop(l, None)
+
+    # ------------------------------------------------------------ edits through the int8 rounding
+    def cube_master(self, l):
+        """(P, e) of layer l's cube as float32 mx arrays (cached): the int16 master and the Q32 row scale."""
+        if l not in self.master:
+            P = self.par[f"{l}.C"].astype(np.float32)
+            e = self.par[f"{l}.C.e"].astype(np.float64)
+            self.master[l] = (mx.array(P), mx.array((e / 2.0**32).astype(np.float32)))
+        return self.master[l]
+
+    def quantized_cube(self, l, dC):
+        """Layer l's cube after the write P += dC 2^40 / e, as the forward reads it (int8), straight-through in dC
+        (apply_delta with rescale=False: a master past +-32512 is clipped, and passes no gradient)."""
+        P, s = self.cube_master(l)                  # s = e / 2^32: real per int8 step
+        Pn = mx.clip(P + dC * (256.0 / s[:, None]), -H.QMAX16, H.QMAX16)   # no gradient past the clip
+        W8 = mx.floor((mx.round(Pn) + 128.0) / 256.0)
+        return ste(Pn / 256.0, W8) * s[:, None]
+
+    # ------------------------------------------------------------ the forward
+    def norm(self, x, g):
+        return x * mx.rsqrt((x * x).mean(axis=-1, keepdims=True) + EPS) * g
+
+    def rope(self, x, T):
+        B = x.shape[0]
+        v = x.reshape(B, T, self.H, self.DH)
+        hd = self.DH // 2
+        c, s = self.cos[:T][None, :, None, :], self.sin[:T][None, :, None, :]
+        x1, x2 = v[..., :hd], v[..., hd:]
+        return mx.concatenate([x1 * c - x2 * s, x1 * s + x2 * c], axis=-1).reshape(B, T, self.D)
+
+    def kvq(self, z, T):
+        L = self.cfg.KVQ
+        B = z.shape[0]
+        v = z.reshape(B, T, self.H, self.DH)
+        M = mx.max(mx.abs(v), axis=-1, keepdims=True)
+        if L == 1:
+            S1 = mx.sum(mx.abs(v), axis=-1, keepdims=True)
+            q = mx.sign(v) * (2 * self.DH * mx.abs(v) > S1) * (S1 / self.DH)
+        else:
+            q = mx.sign(v) * mx.floor(L * mx.abs(v) / mx.maximum(M, 1e-12) + 0.5) * (M / L)
+        return ste(v, q).reshape(B, T, self.D)
+
+    def codes(self, p):
+        """l2-normalized code of each half, on the CQ levels (straight-through)."""
+        CQ = self.cfg.CQ
+        n = mx.sqrt(mx.sum(p * p, axis=-1, keepdims=True) + 1e-6)
+        m = mx.max(mx.abs(p), axis=-1, keepdims=True)
+        c8 = mx.floor(mx.abs(p) * CQ / mx.maximum(m, 1e-12) + 0.5) * mx.sign(p)
+        return ste(p / n, c8 * m / (CQ * n))
+
+    def pair(self, l, hm):
+        """Layer l's pair code (B, T, F^2) of its FFN input (already normalized)."""
+        B, T, _ = hm.shape
+        p = hm @ self.L[l]["xy"].T
+        cx, cy = self.codes(p[..., :self.F]), self.codes(p[..., self.F:])
+        return (cx[..., :, None] * cy[..., None, :]).reshape(B, T, self.F * self.F)
+
+    def forward(self, tok, deltas=None, dmask=None, quantize=True, add=None, collect=None):
+        """Logits (B, T, V) of tok (B, T) ints.
+        deltas: {l: dC}; dmask (B, T) float: the delta's contribution is applied only where dmask is 1 (the edit's
+        key positions while optimizing; None: everywhere, as the edited checkpoint does). quantize: deltas through
+        the int8 write (quantized_cube) instead of added in float. add: {l: (B, T, D)} added to layer l's output
+        (the residual delta of ROME's v*). collect: {} filled with {l: (pair code, x after layer l)}."""
+        deltas = deltas or {}
+        tok = mx.array(tok)
+        B, T = tok.shape
+        x = self.E[tok]
+        mask = mx.triu(mx.full((T, T), -1e9, dtype=mx.float32), k=1)
+        scale = 1.0 / math.sqrt(self.DH)
+        for l in range(self.NL):
+            P = self.L[l]
+            h = self.norm(x, P["ga"])
+            qkv = h @ P["qkv"].T
+            q = self.rope(qkv[..., :self.D], T)
+            k = self.kvq(self.rope(qkv[..., self.D:2 * self.D], T), T)
+            v = self.kvq(qkv[..., 2 * self.D:], T)
+            sh = lambda z: z.reshape(B, T, self.H, self.DH).transpose(0, 2, 1, 3)  # noqa: E731
+            S = (sh(q) @ sh(k).transpose(0, 1, 3, 2)) * scale + mask
+            O = (mx.softmax(S, axis=-1) @ sh(v)).transpose(0, 2, 1, 3).reshape(B, T, self.D)
+            xm = x + O @ P["o"].T
+            xy = self.pair(l, self.norm(xm, P["gm"]))
+            y = xy @ P["C"].T
+            if l in deltas:
+                if quantize:
+                    dy = xy @ (self.quantized_cube(l, deltas[l]) - P["C"]).T
+                else:
+                    dy = xy @ deltas[l].T
+                y = y + (dy if dmask is None else dy * dmask[..., None])
+            x = xm + self.sqd * y
+            if add is not None and l in add:
+                x = x + add[l]
+            if collect is not None:
+                collect[l] = (xy, x)
+        return self.norm(x, self.gf) @ self.E.T
+
+
+# ------------------------------------------------------------------ the integer side
+
+def apply_delta(par, deltas, rescale=True):
+    """A copy of par with the float deltas {l: dC (D, F^2)} written into the cubes' int16 masters (see the module
+    docstring). Returns (par', stats): stats per layer = rows rescaled, int8 weights changed. rescale=False clips
+    the masters instead (as quantized_cube, which the grad method optimizes through)."""
+    out = dict(par)
+    stats = {}
+    for l, d in deltas.items():
+        n = f"{l}.C"
+        P = par[n].astype(np.float64)
+        e = par[n + ".e"].astype(np.float64)
+        w = P * e[:, None] / 2.0**40 + np.asarray(d, np.float64)    # the new real master
+        e2 = e.copy()
+        big = (np.abs(w).max(axis=1) / (e / 2.0**40) > H.QMAX16) & rescale
+        e2[big] = np.ceil(np.abs(w[big]).max(axis=1) / H.QMAX16 * 2.0**40)
+        assert (e2 < H.E_MAX).all(), "row scale out of range"
+        Pn = P + np.asarray(d, np.float64) * 2.0**40 / e[:, None]
+        Pn[big] = w[big] * 2.0**40 / e2[big, None]
+        Pn = np.clip(np.round(Pn), -H.QMAX16, H.QMAX16).astype(I64)
+        out[n], out[n + ".e"] = Pn, e2.astype(I64)
+        stats[l] = dict(rescaled=int(big.sum()), w8_changed=int((H.w8(Pn) != H.w8(par[n])).sum()))
+    return out, stats
+
+
+def save_checkpoint(src, dst, par, layers):
+    """dst: a copy of checkpoint src (every file: momenta, rule states) with layers' cubes from par; dst's parent gets
+    src's run files (cfg.npy, tokenizer.json, sched.npy) so the chat harness and the trainer load it."""
+    src, dst = Path(src), Path(dst)
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    for f in ("cfg.npy", "tokenizer.json", "sched.npy"):
+        if (src.parent / f).exists():
+            shutil.copy(src.parent / f, dst.parent / f)
+    for l in layers:
+        n = f"{l}.C"
+        np.save(dst / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))      # C order: tern's loader
+        np.save(dst / f"{n}.e.npy", np.ascontiguousarray(par[n + ".e"], dtype=I64))
+    return dst
+
+
+def int_logits(cfg, par, seqs):
+    """Exact integer logits (Q16 int64, list of (T_i, V)) of token sequences, batched by length."""
+    out = [None] * len(seqs)
+    by = {}
+    for i, s in enumerate(seqs):
+        by.setdefault(len(s), []).append(i)
+    for T, idx in by.items():
+        for j in range(0, len(idx), 16):
+            chunk = idx[j:j + 16]
+            c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(chunk), T, cfg.CQ)
+            tr = H.Trainer(c, par)
+            tok = np.concatenate([np.asarray(seqs[i], I64) for i in chunk])
+            lg = tr.forward(tok, np.zeros(len(tok), I64))["logits"].reshape(len(chunk), T, -1)
+            for k, i in enumerate(chunk):
+                out[i] = lg[k]
+    return out
+
+
+def int_greedy(cfg, par, prompts, n, stop=()):
+    """Greedy continuations (lists of ids, up to n, cut at a stop id) of the prompts on the exact integer model."""
+    out = [None] * len(prompts)
+    by = {}
+    for i, p in enumerate(prompts):
+        by.setdefault(len(p), []).append(i)
+    for T, idx in by.items():
+        for j in range(0, len(idx), 32):
+            chunk = idx[j:j + 32]
+            gen = HD.generate(HD.Decoder(cfg, par, rows=len(chunk), tmax=T + n), [prompts[i] for i in chunk], n)
+            for k, i in enumerate(chunk):
+                g = list(gen[k])
+                for t, tk in enumerate(g):
+                    if tk in stop:
+                        g = g[:t]
+                        break
+                out[i] = g
+    return out
+
+
+def tokenizer_path(ckpt):
+    for p in (Path(ckpt).parent / "tokenizer.json", Path("data/mix/tokenizer.json")):
+        if p.exists():
+            return p
+    raise FileNotFoundError("tokenizer.json")
+

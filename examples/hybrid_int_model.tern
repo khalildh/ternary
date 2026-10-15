@@ -265,6 +265,7 @@ fn rope_tables(c: Cfg) -> Rope {
 
 type Ctx = {
     cfg: Cfg, N: int, DH: int, gpu: logic, isq: int, sqd: int, rope: Rope, KP: int,
+    gwd: int,                                        # 1: weight decay on the RMSNorm gains too (the old rule; ctx: 0)
     X: list[tensor[int32, 2]],                       # residual stream into layer l (l = NL: the final norm)
     XM: list[tensor[int32, 2]],                      # after layer l's attention
     HQ: list[tensor[int8, 2]], HA: list[tensor[int64, 1]],     # attn_norm output (int8, Q24 units)
@@ -434,7 +435,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     }
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(D * 268435456),
-        rope: rope_tables(c), KP: KP,
+        rope: rope_tables(c), KP: KP, gwd: 0,
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
@@ -442,6 +443,9 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])]
     }
 }
+
+# X with weight decay on the gains (gwd 1, the rule before the gains were exempted) or without (0)
+fn with_gain_wd(X: Ctx, gwd) -> Ctx { return Ctx { gwd: gwd, ..X } }
 
 # column block [lo, hi) of a (rows, cols) tensor: a view
 fn cols(t, lo, hi) { return transpose(transpose(t)[lo..hi]) }
@@ -906,8 +910,9 @@ fn clip_gmul(X: Ctx, P: Params) -> int {
     return cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
 }
 
-# one update of every parameter from its gradient: lr (Q32) of this step, weight decay lr / 10; returns
-# [gmul, clipped values]
+# one update of every parameter from its gradient: lr (Q32) of this step, weight decay lr / 10 on the matrices (on
+# the gains only with X.gwd = 1: a decayed RMSNorm gain shrinks the layer's whole input, see docs/integer_hybrid.md);
+# returns [gmul, clipped values]
 fn update(X: Ctx, P: Params, lr, clip) -> list[int] {
     if X.gpu { return gpu_update(X, P, lr, clip) }
     return cpu_update(X, P, lr, clip)
@@ -942,7 +947,7 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
     for i in 0..len(P.gains) {
         if -trains_gains() { continue }
         let g = P.gains[i]
-        let (st, v, h) = IP.update_m(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd, 1, gmul, g.M)
+        let (st, v, h) = IP.update_m(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd * X.gwd, 1, gmul, g.M)
         let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
         clips = clips + tsum(tsum(gt(abs(pn), HI32)))
         assign(g.g, clamp(pn, -HI32, HI32))
@@ -1377,7 +1382,7 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
         if -trains_gains() { continue }
         let g = P.gains[i]
         launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), RB.R2, RB.KS, RB.GM, G.FL,
-               shape(g.g)[1], prng_key(g.st.seeds[0], g.st.t), RB.RO[nm + i], g.st.c, lr, lrwd)
+               shape(g.g)[1], prng_key(g.st.seeds[0], g.st.t), RB.RO[nm + i], g.st.c, lr, lrwd * X.gwd)
     }
 }
 
