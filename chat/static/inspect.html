@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ternary Inspector</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #3d5afe; --accent-ink: #ffffff; --user: #eceefb; --gen: #fff4d6; --err: #b3261e;
+  --pos: #2f55d4; --neg: #c4512f; --zero: #c9c8c2; --heat: #3d5afe; --emb: #2a9d8f;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+    --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+    --pos: #8c9eff; --neg: #f08a6c; --zero: #4a4a45; --heat: #8c9eff; --emb: #5fc9b8;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+  --accent: #8c9eff; --accent-ink: #10131f; --user: #262a3d; --gen: #3a3220; --err: #f2b8b5;
+  --pos: #8c9eff; --neg: #f08a6c; --zero: #4a4a45; --heat: #8c9eff; --emb: #5fc9b8;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+         border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header a { color: var(--accent); text-decoration: none; font-size: 13px; }
+#model-select, select, input[type=text] { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 100%; min-width: 0; }
+#model { color: var(--muted); font-size: 12px; font-family: var(--mono); flex: 1; min-width: 0; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; cursor: pointer; font: inherit;
+              font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+main { padding: 16px; max-width: 1400px; margin: 0 auto; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px;
+     font-weight: 600; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.err { color: var(--err); }
+.btn { font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent);
+       color: var(--accent-ink); padding: 5px 14px; cursor: pointer; white-space: nowrap; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn:disabled { opacity: .5; cursor: default; }
+.mono { font-family: var(--mono); }
+[hidden] { display: none !important; }
+
+/* architecture */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.tile .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+.sticky { position: sticky; top: 64px; }
+.flow { display: flex; flex-direction: column; gap: 6px; }
+.stage { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); }
+.stage .title { display: flex; gap: 8px; align-items: baseline; font-weight: 600; font-size: 13px; }
+.stage .title .ops { font-weight: 400; color: var(--muted); font-size: 12px; }
+.layer { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: stretch; }
+.layer .idx { font-family: var(--mono); color: var(--muted); font-size: 12px; padding-top: 8px; }
+.blk { border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; background: var(--panel); min-width: 0; }
+.blk .bname { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 4px; }
+.blk.attention { border-left: 3px solid var(--pos); }
+.blk.mlp, .blk.ffn { border-left: 3px solid var(--neg); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { font: inherit; font-size: 11px; font-family: var(--mono); color: var(--ink); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; cursor: pointer; text-align: left;
+        display: flex; flex-direction: column; gap: 3px; min-width: 76px; }
+.chip:hover { border-color: var(--accent); }
+.chip.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.chip .shape { color: var(--muted); font-size: 10px; }
+.tbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; width: 100%; }
+.tbar span { display: block; height: 100%; }
+.arrow { text-align: center; color: var(--muted); font-size: 11px; line-height: 1; }
+.pbar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 6px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+table.kv { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.kv td { padding: 2px 4px; border-bottom: 1px solid var(--line); }
+table.kv td:last-child { text-align: right; font-family: var(--mono); }
+canvas.px { image-rendering: pixelated; display: block; max-width: 100%; border-radius: 4px; }
+
+/* activations */
+.source { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.source select { flex: 1; min-width: 200px; }
+#text { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+        border-radius: 8px; padding: 8px; resize: vertical; }
+.toks { display: flex; flex-wrap: wrap; gap: 2px; font-family: var(--mono); font-size: 12px; max-height: 220px;
+        overflow-y: auto; }
+.tok { border-radius: 4px; padding: 1px 3px; cursor: pointer; white-space: pre; border: 1px solid transparent; }
+.tok.sel { border-color: var(--ink); }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; align-items: start; margin-top: 14px; }
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row .grow { flex: 1; }
+.scrollx { overflow-x: auto; position: relative; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel); color: var(--ink);
+       border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; max-width: 320px;
+       box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.heads { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.head { cursor: pointer; border: 1px solid transparent; border-radius: 8px; padding: 4px; }
+.head.sel { border-color: var(--accent); }
+.head .lab { font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; justify-content: space-between; }
+.head canvas { width: 100%; aspect-ratio: 1; }
+.attext { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; line-height: 1.8; max-height: 240px;
+          overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.attext span { border-radius: 3px; }
+.hchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.hchips button { font: inherit; font-size: 11px; font-family: var(--mono); border: 1px solid var(--line);
+                 background: var(--bg); color: var(--ink); border-radius: 6px; padding: 1px 7px; cursor: pointer; }
+.hchips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.bars { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.bar { display: grid; grid-template-columns: 110px minmax(0, 1fr) 52px; gap: 6px; align-items: center; }
+.bar .lab { font-family: var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.bar .track { background: var(--bg); border-radius: 3px; height: 10px; overflow: hidden; }
+.bar .fill { background: var(--heat); height: 100%; }
+.bar .num { text-align: right; font-family: var(--mono); color: var(--muted); }
+table.lens { border-collapse: collapse; font-size: 11px; font-family: var(--mono); width: 100%; table-layout: fixed; }
+table.lens td { padding: 2px 3px; border-bottom: 1px solid var(--line); white-space: pre; overflow: hidden;
+                text-overflow: ellipsis; }
+table.lens td:first-child { color: var(--muted); width: 34px; }
+.vlab { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+@media (max-width: 980px) {
+  .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .sticky { position: static; }
+  .layer { grid-template-columns: minmax(0, 1fr); }
+  .layer .idx { padding-top: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ternary Inspector</h1>
+  <a href="/">← Chat</a>
+  <select id="model-select" aria-label="Model"></select>
+  <span id="model">connecting…</span>
+  <div class="seg" role="tablist" aria-label="View">
+    <button type="button" data-tab="arch" aria-pressed="true">Architecture</button>
+    <button type="button" data-tab="act" aria-pressed="false">Activations</button>
+  </div>
+</header>
+
+<main>
+<section id="arch">
+  <div class="tiles" id="tiles"></div>
+  <div class="split">
+    <div class="col">
+      <div class="card"><h2>Parameters by part</h2><div class="pbar" id="pbar"></div><div class="legend" id="plegend"></div></div>
+      <div class="card"><h2>Forward pass</h2>
+        <p class="hint" style="margin:0 0 8px">Top to bottom. Each layer adds its attention, then its FFN, to the residual stream.
+          The bar under a tensor shows its values: <span style="color:var(--neg)">−1</span> / 0 /
+          <span style="color:var(--pos)">+1</span> for a ternary matrix, otherwise a histogram. Click a tensor to see its weights.</p>
+        <div class="flow" id="flow"></div></div>
+    </div>
+    <div class="card sticky" id="tensor"><h2>Tensor</h2><p class="hint">Click a tensor in the forward pass.</p></div>
+  </div>
+</section>
+
+<section id="act" hidden>
+  <div class="card">
+    <div class="source">
+      <select id="source" aria-label="What to inspect"></select>
+      <button class="btn" id="run" type="button">Inspect</button>
+      <span id="status" class="hint"></span>
+    </div>
+    <textarea id="text" rows="3" placeholder="Text to run through the model (it is prefixed with the BOS token)" hidden></textarea>
+    <h2 style="margin-top:6px">Tokens <span class="hint" style="text-transform:none;letter-spacing:0">— shaded by how
+      unexpected each token was to the model (−log p); click one to inspect that position</span></h2>
+    <div class="toks" id="toks"><span class="hint">Choose a reply from the chat, or text, and press Inspect.</span></div>
+  </div>
+  <div class="grid2" id="actbody" hidden>
+    <div class="col">
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0">Layers × positions</h2>
+          <select id="metric" aria-label="Metric"></select>
+        </div>
+        <div class="scrollx" id="heatwrap"><canvas id="heat"></canvas></div>
+        <p class="hint" id="metric-note"></p>
+      </div>
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <h2 class="grow" style="margin:0" id="attn-title">Attention</h2>
+          <button class="btn ghost" id="lprev" type="button" aria-label="Previous layer">‹</button>
+          <button class="btn ghost" id="lnext" type="button" aria-label="Next layer">›</button>
+        </div>
+        <div class="heads" id="heads"></div>
+        <p class="hint">Each square: query positions down, key positions across (shaded by √p). The marked row is the
+          selected position; click a square to choose its head, a row to choose a position.</p>
+        <h2 style="margin-top:12px" id="from-title">What the selected position attends to</h2>
+        <div class="hchips" id="hchips" style="margin-bottom:6px"></div>
+        <div class="attext" id="attext"></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card" id="posbox"><h2>Position</h2></div>
+    </div>
+  </div>
+</section>
+</main>
+<div id="tip" hidden></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("ternchat." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("ternchat." + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem("ternchat." + k); } catch {} },
+};
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "style") e.style.cssText = v; else if (k.startsWith("on")) e[k] = v; else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+const bytes = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const int8 = (s) => new Int8Array(bytes(s).buffer);
+const fmtN = (n) => n == null ? "–" : n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M"
+  : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const pct = (v) => (v * 100).toFixed(v < 0.1 ? 1 : 0) + "%";
+const num = (v) => v == null ? "–" : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(2);
+const show = (s) => s.replace(/\n/g, "↵").replace(/\t/g, "→");
+
+// ---- colors (read from the theme at draw time)
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function rgb(hex) {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map(c => c + c).join("") : h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function palette() {
+  return { bg: rgb(css("--panel")), pos: rgb(css("--pos")), neg: rgb(css("--neg")), heat: rgb(css("--heat")),
+           ink: css("--ink"), line: css("--line"), accent: css("--accent") };
+}
+const mix = (a, b, t) => [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * Math.max(0, Math.min(1, t))));
+const seq = (P, t) => mix(P.bg, P.heat, t);
+const div = (P, t) => t < 0 ? mix(P.bg, P.neg, -t) : mix(P.bg, P.pos, t);
+const rgbs = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+// ---- tip
+function tip(e, html) {
+  const t = $("tip");
+  if (!html) { t.hidden = true; return; }
+  t.replaceChildren(...html); t.hidden = false;
+  const x = Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - t.offsetHeight - 8);
+  t.style.left = x + "px"; t.style.top = y + "px";
+}
+
+// ---- tabs and models
+let info = null, arch = null, tab = "arch";
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function setTab(t) {
+  tab = t;
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === t)));
+  $("arch").hidden = t !== "arch"; $("act").hidden = t !== "act";
+  if (t === "act" && trace) drawAll();
+}
+async function loadModel(name) {
+  $("model").textContent = name ? `loading ${name}…` : "connecting…";
+  try {
+    info = await api("/api/info" + (name ? "?model=" + encodeURIComponent(name) : ""));
+  } catch (e) { $("model").textContent = "could not open the model: " + e.message; return false; }
+  const sel = $("model-select");
+  sel.replaceChildren(...(info.models || [info.id]).map(m => el("option", { value: m, textContent: m })));
+  sel.value = info.id;
+  $("model").textContent = `${info.model} · ${info.backend}`;
+  store.set("model", info.id);
+  try { arch = await api("/api/arch?model=" + encodeURIComponent(info.id)); renderArch(arch); }
+  catch (e) { $("flow").replaceChildren(el("p", { className: "err", textContent: e.message })); }
+  return true;
+}
+$("model-select").onchange = async (e) => { await loadModel(e.target.value); trace = null; resetAct(); };
+
+// ---- architecture
+const PART_COLORS = { embed: "--emb", attention: "--pos", mlp: "--neg", ffn: "--neg", norm: "--zero", other: "--muted" };
+function shortName(n, i) { return i == null ? n : n.replace(new RegExp(`^(.*?\\.)?(layers|blocks|h)\\.${i}\\.|^${i}\\.`), ""); }
+function shapeStr(s) { return s.length ? s.join("×") : "scalar"; }
+function tbar(t) {
+  if (t.kind === "ternary")
+    return el("div", { className: "tbar", title: `−1 ${pct(t.neg)} · 0 ${pct(t.zero)} · +1 ${pct(t.pos)}` },
+      el("span", { style: `width:${t.neg * 100}%;background:var(--neg)` }),
+      el("span", { style: `width:${t.zero * 100}%;background:var(--zero)` }),
+      el("span", { style: `width:${t.pos * 100}%;background:var(--pos)` }));
+  if (t.hist) {
+    const c = el("canvas", { width: 60, height: 12, style: "width:100%;height:12px" });
+    drawHist(c, t, false);
+    return c;
+  }
+  return null;
+}
+function drawHist(c, t, axes) {
+  const g = c.getContext("2d"), P = palette(), h = t.hist, m = Math.max(...h), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  const lo = t.edges[0], hi = t.edges[1];
+  h.forEach((v, i) => {
+    const mid = lo + (hi - lo) * (i + 0.5) / h.length, bh = m ? Math.max(v ? 1 : 0, v / m * (H - (axes ? 14 : 0))) : 0;
+    g.fillStyle = rgbs(mid < 0 ? P.neg : P.pos);
+    g.fillRect(i * W / h.length + 0.5, H - (axes ? 14 : 0) - bh, W / h.length - 1, bh);
+  });
+  if (axes) {
+    g.fillStyle = P.ink; g.font = "10px ui-monospace, monospace";
+    g.textAlign = "left"; g.fillText(num(lo), 0, H - 2);
+    g.textAlign = "right"; g.fillText(num(hi), W, H - 2);
+  }
+}
+let selChip = null;
+function chip(t, i) {
+  const b = el("button", { className: "chip", type: "button", title: t.role || t.name },
+    el("span", { textContent: shortName(t.name, i) }), el("span", { className: "shape", textContent: shapeStr(t.shape) }), tbar(t));
+  b.onclick = () => { if (selChip) selChip.classList.remove("sel"); selChip = b; b.classList.add("sel"); showTensor(t); };
+  return b;
+}
+function renderArch(a) {
+  const tiles = [["parameters", fmtN(a.params ?? a.tensor_params)], ["width d", a.dim], ["layers", a.n_layers ?? a.layers.length],
+                 ["heads", a.heads], ["vocabulary", a.vocab], ["context", a.max_len], ["kind", a.kind]];
+  $("tiles").replaceChildren(...tiles.filter(([, v]) => v != null).map(([k, v]) =>
+    el("div", { className: "tile" }, el("div", { className: "v", textContent: v }), el("div", { className: "k", textContent: k }))));
+  // parameters by part
+  const parts = {};
+  const add = (k, ts) => { for (const t of ts) parts[k] = (parts[k] || 0) + t.size; };
+  for (const b of a.embedding) add(b.kind === "embed" ? "embed" : "other", b.tensors);
+  for (const L of a.layers) for (const b of L.blocks) add(b.kind, b.tensors);
+  for (const b of a.final) add(b.kind === "norm" ? "norm" : "other", b.tensors);
+  const tot = Object.values(parts).reduce((x, y) => x + y, 0) || 1;
+  const NAMES = { embed: "embedding", attention: "attention", mlp: "MLP", ffn: "FFN", norm: "final norm", other: "other" };
+  $("pbar").replaceChildren(...Object.entries(parts).map(([k, v]) =>
+    el("span", { style: `width:${v / tot * 100}%;background:var(${PART_COLORS[k] || "--muted"})`, title: `${NAMES[k] || k} ${fmtN(v)}` })));
+  $("plegend").replaceChildren(...Object.entries(parts).map(([k, v]) =>
+    el("span", {}, el("i", { style: `background:var(${PART_COLORS[k] || "--muted"})` }), `${NAMES[k] || k} ${fmtN(v)} (${pct(v / tot)})`)));
+  // the forward pass
+  const flow = [];
+  const stage = (b) => el("div", { className: "stage" },
+    el("div", { className: "title" }, el("span", { textContent: b.name }), b.ops ? el("span", { className: "ops", textContent: b.ops }) : null),
+    b.tensors.length ? el("div", { className: "chips", style: "margin-top:6px" }, ...b.tensors.map(t => chip(t))) : null);
+  const arrow = (s) => el("div", { className: "arrow", textContent: s || "↓" });
+  for (const b of a.embedding) { flow.push(stage(b), arrow()); }
+  for (const L of a.layers) {
+    const blocks = L.blocks.map(b => el("div", { className: `blk ${b.kind}` },
+      el("div", { className: "bname", textContent: b.name }), el("div", { className: "chips" }, ...b.tensors.map(t => chip(t, L.index)))));
+    flow.push(el("div", { className: "layer" }, el("div", { className: "idx", textContent: `layer ${L.index}` }), ...blocks));
+    flow.push(arrow("↓ residual + attention + FFN"));
+  }
+  if (a.final.length) for (const b of a.final) flow.push(stage(b), arrow());
+  if (flow.length) flow.pop();
+  $("flow").replaceChildren(...flow);
+  $("tensor").replaceChildren(el("h2", { textContent: "Tensor" }), el("p", { className: "hint", textContent: "Click a tensor in the forward pass." }));
+}
+async function showTensor(t) {
+  const box = $("tensor");
+  const rows = [["shape", shapeStr(t.shape)], ["dtype", t.dtype], ["values", t.kind === "fixed" ? `fixed point (${t.unit}), shown as real values` : t.kind], ["count", fmtN(t.size)]];
+  if (t.kind === "ternary") rows.push(["−1", pct(t.neg)], ["0", pct(t.zero)], ["+1", pct(t.pos)]);
+  else if (t.mean != null) rows.push(["min", num(t.min)], ["max", num(t.max)], ["mean", num(t.mean)], ["std", num(t.std)], ["zeros", pct(t.zero)]);
+  const kids = [el("h2", { textContent: "Tensor" }), el("div", { className: "mono", style: "font-weight:600;overflow-wrap:anywhere", textContent: t.name })];
+  if (t.role) kids.push(el("p", { className: "hint", textContent: t.role }));
+  kids.push(el("table", { className: "kv", style: "margin:8px 0" }, ...rows.map(([k, v]) => el("tr", {}, el("td", { textContent: k }), el("td", { textContent: v })))));
+  if (t.hist) { const c = el("canvas", { width: 320, height: 70, style: "width:100%" }); drawHist(c, t, true); kids.push(el("h2", { textContent: "Distribution" }), c); }
+  const wbox = el("div", {}, el("p", { className: "hint", textContent: "loading the weights…" }));
+  kids.push(el("h2", { style: "margin-top:10px", textContent: "Weights" }), wbox);
+  box.replaceChildren(...kids);
+  try {
+    const w = await api(`/api/weights?model=${encodeURIComponent(info.id)}&name=${encodeURIComponent(t.name)}`);
+    const P = palette(), d = int8(w.data);
+    const c = el("canvas", { className: "px", width: w.cols, height: w.rows });
+    const g = c.getContext("2d"), img = g.createImageData(w.cols, w.rows);
+    for (let i = 0; i < d.length; i++) { const k = div(P, d[i] / 127); img.data.set([k[0], k[1], k[2], 255], i * 4); }
+    g.putImageData(img, 0, 0);
+    const scale = Math.max(1, Math.floor(320 / Math.max(w.cols, w.rows)));
+    c.style.width = Math.min(w.cols * scale, 320) + "px";
+    c.style.height = "auto";
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), col = Math.floor((e.clientX - r.left) / r.width * w.cols), row = Math.floor((e.clientY - r.top) / r.height * w.rows);
+      const v = d[row * w.cols + col];
+      tip(e, [el("div", { className: "mono", textContent: `[${row * w.stride[0]}, ${col * w.stride[1]}] = ${t.kind === "ternary" ? v / 127 : num(v / 127 * w.scale)}` })]);
+    };
+    c.onmouseleave = () => tip();
+    const stride = w.stride[0] > 1 || w.stride[1] > 1 ? `every ${w.stride[0]}th row and ${w.stride[1]}th column` : "every entry";
+    wbox.replaceChildren(c, el("p", { className: "hint", textContent: `${w.rows} × ${w.cols} shown (${stride}); ` +
+      (w.shape.length < 2 ? "a vector, as one row; " : "rows down, columns across; ") + `±${num(w.scale)} at full colour.` }));
+  } catch (e) { wbox.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+}
+
+// ---- activations
+let trace = null, sel = { layer: 0, pos: 0, head: -1 }, attnCache = {}, posCache = {};
+const METRICS = {
+  resid_out: ["Residual stream RMS", "The RMS of the residual stream after the layer.", false],
+  attn_out: ["Attention's update", "The RMS of what the layer's attention adds to the residual stream.", false],
+  ffn_out: ["FFN's update", "The RMS of what the layer's FFN adds to the residual stream.", false],
+  ffn_active: ["FFN units active", "The share of the FFN's hidden units above 10% of the position's largest.", true],
+  lens_p: ["Logit lens confidence", "The probability of the logit lens' top token: the final norm and head applied to the residual stream after the layer.", true],
+  lens_next_p: ["Logit lens: actual next token", "The logit lens' probability of the token that actually came next.", true],
+};
+$("metric").replaceChildren(...Object.entries(METRICS).map(([k, [n]]) => el("option", { value: k, textContent: n })));
+$("metric").value = store.get("inspect.metric", "lens_p");
+$("metric").onchange = () => { store.set("inspect.metric", $("metric").value); drawHeat(); };
+const piece = (id) => trace.pieces[String(id)] ?? `#${id}`;
+
+function chatReplies() {
+  const msgs = store.get("messages", []), out = [];
+  msgs.forEach((m, i) => {
+    if (m.role !== "assistant" || m.error) return;
+    const mode = m.mode || "chat";
+    const history = msgs.slice(0, i).filter(x => (x.mode || "chat") === mode && !x.error);
+    const req = m.ids && m.ids.length ? { ids: m.ids }
+      : { messages: history.map(({ role, content }) => ({ role, content })), mode, system: (store.get("settings", {}).system || ""), reply: m.content };
+    out.push({ i, label: `${mode === "chat" ? "reply" : "completion"} ${out.length + 1}: ${m.content.slice(0, 60).replace(/\s+/g, " ")}${m.content.length > 60 ? "…" : ""}`, req });
+  });
+  return out;
+}
+let replies = [];
+function fillSources(want) {
+  replies = chatReplies();
+  const opts = replies.map((r, k) => el("option", { value: "r" + k, textContent: r.label }));
+  opts.push(el("option", { value: "text", textContent: "Text…" }));
+  $("source").replaceChildren(...opts.reverse());
+  const k = replies.findIndex(r => r.i === want);
+  $("source").value = k >= 0 ? "r" + k : replies.length ? "r" + (replies.length - 1) : "text";
+  $("text").hidden = $("source").value !== "text";
+}
+$("source").onchange = () => { $("text").hidden = $("source").value !== "text"; };
+$("run").onclick = () => runInspect();
+async function runInspect() {
+  const v = $("source").value;
+  const req = v === "text" ? { text: $("text").value } : { ...replies[Number(v.slice(1))].req };
+  req.model = info.id;
+  $("status").textContent = "running…"; $("status").className = "hint"; $("run").disabled = true;
+  try {
+    trace = await api("/api/inspect", req);
+    attnCache = {}; posCache = {};
+    sel = { layer: Math.min(sel.layer, trace.n_layers - 1), pos: trace.tokens.length - 1, head: -1 };
+    $("status").textContent = `${trace.tokens.length} tokens · ${trace.n_layers} layers · ${trace.heads} heads` +
+      (trace.truncated ? ` · the first ${trace.truncated} tokens are beyond the context and were left out` : "");
+    $("actbody").hidden = false;
+    drawAll();
+  } catch (e) {
+    $("status").textContent = e.message; $("status").className = "hint err";
+  } finally { $("run").disabled = false; }
+}
+function resetAct() {
+  $("actbody").hidden = true; $("status").textContent = "";
+  $("toks").replaceChildren(el("span", { className: "hint", textContent: arch && !arch.traceable
+    ? "This model has no numpy reference to trace activations with (its architecture is on the other tab)."
+    : "Choose a reply from the chat, or text, and press Inspect." }));
+}
+function select(p) {
+  Object.assign(sel, p);
+  drawToks(); drawHeat(); drawAttn(); drawPos();
+}
+function drawAll() { drawToks(); drawHeat(); drawAttn(); drawPos(); }
+
+function drawToks() {
+  const P = palette(), box = $("toks");
+  box.replaceChildren(...trace.tokens.map((id, t) => {
+    const prev = t > 0 ? trace.positions[t - 1] : null;
+    const surprise = prev && prev.next_p != null ? -Math.log(Math.max(prev.next_p, 1e-12)) : null;
+    const s = el("span", { className: "tok" + (t === sel.pos ? " sel" : ""), textContent: show(piece(id)) || "∅" });
+    if (surprise != null) s.style.background = rgbs(mix(P.bg, P.neg, surprise / 10));
+    s.title = `position ${t} · id ${id}` + (surprise != null ? ` · p ${num(prev.next_p)} (rank ${prev.next_rank + 1}) · −log p ${surprise.toFixed(2)}` : "");
+    s.onclick = () => select({ pos: t });
+    return s;
+  }));
+  const s = box.children[sel.pos];
+  if (s) s.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function drawHeat() {
+  if (!trace) return;
+  const m = $("metric").value, [, note, prob] = METRICS[m];
+  $("metric-note").textContent = note + (prob ? " Shaded from 0 to 1." : " Shaded from 0 to the largest value. ") + " Click a cell to select its layer and position.";
+  const L = trace.n_layers, T = trace.tokens.length, c = $("heat"), wrap = $("heatwrap");
+  const lab = 34, cw = Math.max(4, Math.min(28, Math.floor((wrap.clientWidth - lab) / T))), ch = 20;
+  const dpr = devicePixelRatio || 1;
+  c.width = (lab + cw * T) * dpr; c.height = (ch * L + 4) * dpr;
+  c.style.width = (lab + cw * T) + "px"; c.style.height = (ch * L + 4) + "px";
+  const g = c.getContext("2d"), P = palette();
+  g.scale(dpr, dpr);
+  let mx = 0;
+  if (!prob) for (const l of trace.layers) for (const v of l[m]) if (v != null && v > mx) mx = v;
+  for (let l = 0; l < L; l++) {
+    g.fillStyle = P.ink; g.font = "11px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+    g.fillText("L" + l, lab - 6, l * ch + ch / 2);
+    for (let t = 0; t < T; t++) {
+      const v = trace.layers[l][m][t];
+      g.fillStyle = v == null ? P.line : rgbs(seq(P, prob ? v : mx ? v / mx : 0));
+      g.fillRect(lab + t * cw, l * ch, cw - (cw > 6 ? 1 : 0), ch - 1);
+    }
+  }
+  g.strokeStyle = P.ink; g.lineWidth = 2;
+  g.strokeRect(lab + sel.pos * cw + 1, sel.layer * ch + 1, cw - 2, ch - 3);
+  const cell = (e) => {
+    const r = c.getBoundingClientRect(), t = Math.floor((e.clientX - r.left - lab) / cw), l = Math.floor((e.clientY - r.top) / ch);
+    return t >= 0 && t < T && l >= 0 && l < L ? [l, t] : null;
+  };
+  c.onmousemove = (e) => {
+    const k = cell(e);
+    if (!k) return tip();
+    const [l, t] = k, Ly = trace.layers[l], v = Ly[m][t];
+    tip(e, [el("div", { className: "mono", textContent: `layer ${l} · position ${t} ${JSON.stringify(piece(trace.tokens[t]))}` }),
+            el("div", { textContent: `${METRICS[m][0]}: ${v == null ? "–" : num(v)}` }),
+            el("div", { className: "mono", textContent: `lens: ${JSON.stringify(piece(Ly.lens_top[t]))} ${num(Ly.lens_p[t])}` })]);
+  };
+  c.onmouseleave = () => tip();
+  c.onclick = (e) => { const k = cell(e); if (k) select({ layer: k[0], pos: k[1] }); };
+}
+
+async function getAttn(l) {
+  if (!attnCache[l]) {
+    const a = await api(`/api/inspect/attn?trace=${trace.trace}&layer=${l}`);
+    attnCache[l] = { ...a, p: bytes(a.data) };
+  }
+  return attnCache[l];
+}
+$("lprev").onclick = () => trace && select({ layer: Math.max(0, sel.layer - 1) });
+$("lnext").onclick = () => trace && select({ layer: Math.min(trace.n_layers - 1, sel.layer + 1) });
+async function drawAttn() {
+  const l = sel.layer, want = trace;
+  $("attn-title").textContent = `Attention · layer ${l}` + (trace.kv ? ` (${trace.kv} keys and values)` : "");
+  let a;
+  try { a = await getAttn(l); } catch (e) { $("heads").replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+  if (want !== trace || l !== sel.layer) return;
+  const P = palette(), T = a.T, H = a.heads;
+  const heads = [];
+  for (let h = 0; h < H; h++) {
+    const off = el("canvas", { width: T, height: T }), g = off.getContext("2d"), img = g.createImageData(T, T);
+    for (let i = 0; i < T * T; i++) {
+      const k = seq(P, Math.sqrt(a.p[h * T * T + i] / 255));
+      img.data.set([k[0], k[1], k[2], 255], i * 4);
+    }
+    g.putImageData(img, 0, 0);
+    const S = 300, c = el("canvas", { width: S, height: S }), cg = c.getContext("2d");
+    cg.imageSmoothingEnabled = false; cg.drawImage(off, 0, 0, S, S);
+    cg.strokeStyle = P.accent; cg.lineWidth = Math.max(1, S / T * 0.6);
+    cg.beginPath(); cg.moveTo(0, (sel.pos + 0.5) * S / T); cg.lineTo(S, (sel.pos + 0.5) * S / T); cg.stroke();
+    const ent = trace.layers[l].head_entropy[sel.pos][h];
+    c.onmousemove = (e) => {
+      const r = c.getBoundingClientRect(), q = Math.floor((e.clientY - r.top) / r.height * T), k = Math.floor((e.clientX - r.left) / r.width * T);
+      if (q < 0 || k < 0 || q >= T || k >= T) return tip();
+      tip(e, [el("div", { className: "mono", textContent: `head ${h}: ${JSON.stringify(piece(trace.tokens[q]))} (${q}) → ${JSON.stringify(piece(trace.tokens[k]))} (${k})` }),
+              el("div", { textContent: k > q ? "masked (the future)" : `p ≈ ${(a.p[h * T * T + q * T + k] / 255).toFixed(3)}` })]);
+    };
+    c.onmouseleave = () => tip();
+    c.onclick = (e) => { const r = c.getBoundingClientRect(); select({ head: h, pos: Math.min(T - 1, Math.floor((e.clientY - r.top) / r.height * T)) }); };
+    heads.push(el("div", { className: "head" + (sel.head === h ? " sel" : "") },
+      el("div", { className: "lab" }, el("span", { textContent: `head ${h}` }), el("span", { textContent: `H ${ent.toFixed(2)}`, title: "entropy (nats) of the selected position's attention" })), c));
+  }
+  $("heads").replaceChildren(...heads);
+  // what the selected position attends to
+  $("from-title").textContent = `What position ${sel.pos} ${JSON.stringify(piece(trace.tokens[sel.pos]))} attends to`;
+  const chips = [el("button", { type: "button", textContent: "mean of heads", "aria-pressed": String(sel.head < 0), onclick: () => select({ head: -1 }) })];
+  for (let h = 0; h < H; h++) chips.push(el("button", { type: "button", textContent: `head ${h}`, "aria-pressed": String(sel.head === h), onclick: () => select({ head: h }) }));
+  $("hchips").replaceChildren(...chips);
+  const w = [];
+  for (let k = 0; k <= sel.pos; k++) {
+    let v = 0;
+    if (sel.head >= 0) v = a.p[sel.head * T * T + sel.pos * T + k] / 255;
+    else { for (let h = 0; h < H; h++) v += a.p[h * T * T + sel.pos * T + k] / 255; v /= H; }
+    w.push(v);
+  }
+  const mx = Math.max(...w, 1e-9);
+  $("attext").replaceChildren(...w.map((v, k) => {
+    const s = el("span", { textContent: piece(trace.tokens[k]), title: `position ${k} · p ${v.toFixed(3)}` });
+    s.style.background = rgbs(seq(P, v / mx));
+    if (v / mx > 0.6) s.style.color = css("--accent-ink");
+    s.style.cursor = "pointer"; s.onclick = () => select({ pos: k });
+    return s;
+  }));
+}
+
+async function getPos(t) {
+  if (!posCache[t]) posCache[t] = await api(`/api/inspect/pos?trace=${trace.trace}&pos=${t}`);
+  return posCache[t];
+}
+function vecCanvas(data, rows, cols, labels, P) {
+  const d = int8(data), c = el("canvas", { className: "px", width: cols, height: rows * 6 });
+  const g = c.getContext("2d"), img = g.createImageData(cols, rows * 6);
+  for (let r = 0; r < rows; r++) for (let j = 0; j < cols; j++) {
+    const k = div(P, d[r * cols + j] / 127);
+    for (let y = 0; y < 5; y++) img.data.set([k[0], k[1], k[2], 255], ((r * 6 + y) * cols + j) * 4);
+  }
+  g.putImageData(img, 0, 0);
+  c.style.width = "100%"; c.style.height = rows * 9 + "px";
+  c.onmousemove = (e) => {
+    const b = c.getBoundingClientRect(), r = Math.floor((e.clientY - b.top) / b.height * rows), j = Math.floor((e.clientX - b.left) / b.width * cols);
+    if (r < 0 || r >= rows || j < 0 || j >= cols) return tip();
+    tip(e, [el("div", { className: "mono", textContent: `${labels[r]} · unit ${j}: ${(d[r * cols + j] / 127).toFixed(2)} of the row's largest` })]);
+  };
+  c.onmouseleave = () => tip();
+  return c;
+}
+async function drawPos() {
+  const t = sel.pos, want = trace, box = $("posbox"), P = palette();
+  const ps = trace.positions[t], nxt = trace.tokens[t + 1];
+  const kids = [el("h2", { textContent: `Position ${t}` }),
+    el("div", { className: "mono", style: "font-size:15px;font-weight:600", textContent: JSON.stringify(piece(trace.tokens[t])) + `  (id ${trace.tokens[t]})` })];
+  if (nxt != null) kids.push(el("p", { className: "hint", textContent: `next came ${JSON.stringify(piece(nxt))}: p ${num(ps.next_p)}, rank ${ps.next_rank + 1}` }));
+  kids.push(el("p", { className: "hint", textContent: `entropy of the prediction ${ps.entropy.toFixed(2)} nats` }));
+  kids.push(el("h2", { style: "margin-top:10px", textContent: "Prediction" }),
+    el("div", { className: "bars" }, ...ps.top.map(([id, p]) => el("div", { className: "bar" },
+      el("span", { className: "lab", textContent: JSON.stringify(piece(id)) }),
+      el("div", { className: "track" }, el("div", { className: "fill", style: `width:${p * 100}%;${id === nxt ? "background:var(--neg)" : ""}` })),
+      el("span", { className: "num", textContent: pct(p) })))));
+  const detail = el("div", {}, el("p", { className: "hint", textContent: "loading…" }));
+  kids.push(detail);
+  box.replaceChildren(...kids);
+  let d;
+  try { d = await getPos(t); } catch (e) { detail.replaceChildren(el("p", { className: "err", textContent: e.message })); return; }
+  if (want !== trace || t !== sel.pos) return;
+  const pc = (id) => d.pieces[String(id)] ?? `#${id}`;
+  const lens = el("table", { className: "lens" }, ...d.lens.map((row, l) => el("tr", { style: l === sel.layer ? "background:var(--user)" : "" },
+    el("td", { textContent: "L" + l }),
+    ...row.slice(0, 4).map(([id, p]) => {
+      const td = el("td", { textContent: JSON.stringify(pc(id)), title: `${JSON.stringify(pc(id))} p ${p.toFixed(3)}` });
+      td.style.background = rgbs(seq(P, p)); if (p > 0.6) td.style.color = css("--accent-ink");
+      return td;
+    }))));
+  const L = d.lens.length;
+  const rl = ["embedding", ...Array.from({ length: L }, (_, l) => `after layer ${l}`)];
+  const fl = Array.from({ length: L }, (_, l) => `layer ${l}`);
+  detail.replaceChildren(
+    el("h2", { style: "margin-top:12px", textContent: "Logit lens" }),
+    el("p", { className: "hint", style: "margin:0 0 4px", textContent: "The top tokens read from the residual stream after each layer (the final norm and head applied early); the last row is the model's prediction." }),
+    lens,
+    el("h2", { style: "margin-top:12px", textContent: `Residual stream (${d.dim} dims)` }),
+    vecCanvas(d.resid, L + 1, d.dim, rl, P),
+    el("div", { className: "vlab" }, el("span", { textContent: "embedding ↓ layers" }), el("span", { textContent: "each row scaled to its largest |value|" })),
+    el("h2", { style: "margin-top:12px", textContent: `${trace.ffn_name} (${d.ffn_width})` }),
+    vecCanvas(d.ffn, L, d.ffn_width, fl, P),
+    el("p", { className: "hint", textContent: "Each row scaled to its own largest value: blue positive, red negative." }));
+}
+
+addEventListener("resize", () => { if (trace && tab === "act") drawHeat(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (arch) renderArch(arch); if (trace) drawAll(); });
+
+(async () => {
+  const req = store.get("inspect", null);       // set by the chat's "inspect" link: {model, index}
+  store.del("inspect");
+  const want = (req && req.model) || store.get("model", null);
+  if (!(want && await loadModel(want)) && !(await loadModel(null))) return;
+  fillSources(req ? req.index : null);
+  resetAct();
+  if (req) { setTab("act"); if (arch.traceable) runInspect(); }
+})();
+</script>
+</body>
+</html>

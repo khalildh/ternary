@@ -30,6 +30,37 @@ uv run python -m chat --model runs/tern-grpo-babi --model runs/hybrid-d384-10m-b
 your text. A base model trained on TinyStories only continues the transcript as a story; to get answers, fine-tune it
 on dialogue first ([below](#fine-tuning-for-chat)).
 
+**Inspect** (the header's link, or **inspect** under a reply) opens the inspector, `/inspect`, in a new tab
+([below](#inspector)): the model's architecture and weights, and its activations on a reply's conversation.
+
+## Inspector
+
+`/inspect` (`chat/static/inspect.html`, over `chat/inspector.py`) shows the model chosen in its dropdown:
+
+- **Architecture**: the size (parameters, width, layers, heads, vocabulary, context), the parameters by part
+  (embedding, attention, MLP / FFN, norms) and the forward pass top to bottom: the embedding, each layer's attention
+  and FFN blocks with their tensors, the final norm and the (tied) head. Under each tensor its values: a ternary
+  matrix's shares of -1 / 0 / +1, else a histogram (fixed-point gains and scales as their real values). Clicking a
+  tensor shows its statistics and its weights as a heatmap (strided down to at most 256 x 256).
+- **Activations**: choose a reply of the chat (or type text) and **Inspect**. The context is the reply's own tokens:
+  the `done` event of `/api/generate` carries them (`context`), so the inspected ids are the ones the model saw and
+  drew (a reply kept from before has none: its text is encoded again after the prompt). Shown:
+  - the tokens, shaded by how unexpected each was to the model (-log p of the token given what came before);
+  - a layers x positions heatmap of one measure: the residual stream's RMS, the RMS of what the attention and the FFN
+    add to it, the share of active FFN units, and the *logit lens* (the final norm and head applied to the residual
+    stream after each layer): its top token's probability, or the probability of the token that came next;
+  - one layer's attention: every head's query x key probabilities, and what the selected position attends to (per
+    head or their mean) over the text;
+  - one position: the model's top predictions, the logit lens' top tokens after every layer, and the residual stream
+    and the FFN's hidden units (the MLP's `SiLU(gate) * up`, the hybrid's triadic codes) as rows per layer.
+
+The activations come from the numpy reference of the model (`tern/intref.py` for the integer transformer,
+`tern/intref_hybrid.py`'s training forward for the integer hybrid), which the tern programs match bit for bit, so
+they are the served model's whatever the backend (`tests/test_chat.py`, `tests/test_hybrid_decode.py`: the traced
+logits equal the decoders'). Attention runs of `triadic/train_memory.py` and runs trained in tern have no numpy
+reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
+trace covers at most the model's context (the end of a longer one).
+
 ## Pieces
 
 | file | role |
@@ -44,6 +75,8 @@ on dialogue first ([below](#fine-tuning-for-chat)).
 | `chat/prompts.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
+| `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
+| `chat/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
 
 Backends (`--backend`):
 
@@ -456,9 +489,16 @@ curl -N localhost:8000/api/generate -d '{"mode": "chat", "system": "",
 ```
 
 It returns server-sent events, each a JSON object: `start` (`prompt_tokens`, `seed`), `prefill` (`tokens`, `ms`),
-`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`) or `error`. `GET /api/info[?model=NAME]`:
+`delta` (`text`), `done` (`reason`: `stop` / `max` / `length`, `tokens`, `ms`, `tok_s`, `context`: the token ids
+of the prompt and the reply) or `error`. `GET /api/info[?model=NAME]`:
 the model, its size and context, the backend and default settings, the models to choose from and the model's
 evaluations. `/api/generate` takes `"model": NAME` (default: the first `--model`). `POST /api/tokenize {"text"}`: ids and pieces.
+
+The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their statistics), `GET
+/api/weights?model=NAME&name=TENSOR` (int8-scaled, base64), `POST /api/inspect {"model", "ids"}` (or `"text"`, or a
+conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
+id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
+`GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

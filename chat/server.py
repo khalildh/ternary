@@ -9,7 +9,15 @@
                                     {"type": "start", "prompt_tokens", "seed"}, {"type": "prefill", "tokens", "ms"},
                                     {"type": "delta", "text"}, {"type": "done", "reason", "tokens", "ms", "tok_s"},
                                     {"type": "error", "message"}
+                                    (done also carries `context`: the token ids of the prompt and the reply)
     POST /api/tokenize           {text} -> {ids, pieces}
+    GET  /inspect                the inspector (chat/static/inspect.html): architecture and activations
+    GET  /api/arch?model=NAME    the model's blocks and tensors with their statistics (chat/inspector.py)
+    GET  /api/weights?model=NAME&name=T   one tensor, strided to at most 256 x 256, int8-scaled
+    POST /api/inspect            {model, ids | text | (messages, mode, system, reply)} -> the activations' summary
+                                 and a `trace` id for the details:
+    GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
+    GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -18,6 +26,7 @@ first use and kept open.
 
 import json
 import re
+from collections import OrderedDict
 from dataclasses import replace
 import secrets
 import threading
@@ -27,9 +36,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import evals
+from . import evals, inspector
 from .engine import TextStream
-from .prompts import build_prompt
+from .prompts import BOS, build_prompt
 from .sampling import Params
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -85,6 +94,7 @@ class Chat:
         self.openers = {self.default: lambda: backend, **(models or {})}
         self.backends = {}
         self.lock, self.open_lock = threading.Lock(), threading.Lock()
+        self.traces, self.trace_lock = OrderedDict(), threading.Lock()   # the latest inspections (TRACES of them)
         self.backend = self.get(self.default)
 
     def get(self, name=None):
@@ -107,6 +117,37 @@ class Chat:
         return {**b.info, "backend": b.name, "tokenizer": self.tok.path, "defaults": model_defaults(path), "id": name,
                 "models": list(self.openers), "evals": evals.latest(path, self.bench_files) if path else []}
 
+    TRACES = 4
+
+    def inspect(self, req):
+        """The activations of a context (chat/inspector.py): `ids`, or `text` (after BOS), or a conversation
+        (`messages`, `mode`, `system` as for /api/generate) with the `reply` that followed it."""
+        name = req.get("model") or self.default
+        backend = self.get(name)
+        if req.get("ids"):
+            ids = [int(t) for t in req["ids"]]
+        elif req.get("messages") is not None:
+            ids, _, _ = build_prompt(self.tok, req["messages"], req.get("mode", "chat"), req.get("system", ""),
+                                     budget=backend.info["max_len"])
+            ids += self.tok.encode(req.get("reply", ""))
+        else:
+            ids = [BOS] + self.tok.encode(req.get("text", ""))
+        if any(not 0 <= t < backend.info["vocab"] for t in ids):
+            raise ValueError("a token id is out of the vocabulary")
+        tr = inspector.trace(backend, ids)
+        tid = secrets.token_hex(6)
+        with self.trace_lock:
+            self.traces[tid] = tr
+            while len(self.traces) > self.TRACES:
+                self.traces.popitem(last=False)
+        return {"trace": tid, "model": name, "truncated": len(ids) - len(tr.ids), **tr.summary(self.tok.pieces)}
+
+    def trace(self, tid):
+        with self.trace_lock:
+            if tid not in self.traces:
+                raise KeyError("this inspection is gone (the server keeps the latest few): run it again")
+            return self.traces[tid]
+
     def events(self, req):
         backend = self.get(req.get("model"))
         p = params_of(req.get("params"), backend.info["vocab"], model_defaults(backend.info.get("path")))
@@ -128,7 +169,7 @@ class Chat:
             q = replace(p, max_new=min(p.max_new - n, max_len - 1 - len(ctx)),
                         seed=None if p.seed is None else p.seed + part)
             if q.max_new <= 0:
-                yield self._done("max" if n >= p.max_new else "length", n, t_gen)
+                yield self._done("max" if n >= p.max_new else "length", n, t_gen, ctx=ctx)
                 return
             gen, forced = backend.generate(ctx, q), None
             try:
@@ -140,7 +181,7 @@ class Chat:
                         if delta:
                             yield {"type": "delta", "text": delta}
                         if stream.stopped:
-                            yield self._done("stop", n, t_gen)
+                            yield self._done("stop", n, t_gen, ctx=ctx)
                             return
                         if p.calc and (result := calculate(self.tok.decode(stream.ids).rstrip())):
                             forced = result
@@ -152,7 +193,7 @@ class Chat:
                         tail = stream.flush()
                         if tail:
                             yield {"type": "delta", "text": tail}
-                        yield self._done(ev["reason"], n, t_gen, ev["ms"] if part == 0 else None)
+                        yield self._done(ev["reason"], n, t_gen, ev["ms"] if part == 0 else None, ctx)
                         return
             finally:
                 gen.close()
@@ -169,10 +210,10 @@ class Chat:
             part += 1
 
     @staticmethod
-    def _done(reason, n, t_gen, ms=None):
+    def _done(reason, n, t_gen, ms=None, ctx=None):
         ms = ms if ms is not None else int((time.perf_counter() - t_gen) * 1000)
         return {"type": "done", "reason": reason, "tokens": n, "ms": ms,
-                "tok_s": round(n / (ms / 1000), 1) if ms and n else None}
+                "tok_s": round(n / (ms / 1000), 1) if ms and n else None, "context": list(ctx or [])}
 
     def complete(self, req):
         """The whole reply: (text, finish event, start event)."""
@@ -238,8 +279,8 @@ def make_handler(chat: Chat):
         def do_GET(self):
             path, _, query = self.path.partition("?")
             q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
-            if path in ("/", "/index.html"):
-                data = (STATIC / "index.html").read_bytes()
+            if path in ("/", "/index.html", "/inspect"):
+                data = (STATIC / ("inspect.html" if path == "/inspect" else "index.html")).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -251,6 +292,14 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001 - an unknown model, or one that failed to open
                     traceback.print_exc()
                     self._json({"error": str(e)}, 400)
+            elif path in ("/api/arch", "/api/weights", "/api/inspect/attn", "/api/inspect/pos"):
+                try:
+                    self._json(self._inspect_get(path, {k: unquote(v) for k, v in q.items()}))
+                except (KeyError, IndexError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
+                except Exception as e:                       # noqa: BLE001
+                    traceback.print_exc()
+                    self._json({"error": str(e)}, 500)
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -274,6 +323,11 @@ def make_handler(chat: Chat):
                     except Exception as e:                   # noqa: BLE001 - reported to the client
                         traceback.print_exc()
                         self._sse({"type": "error", "message": str(e)})
+                elif path == "/api/inspect":
+                    try:
+                        self._json(chat.inspect(body))
+                    except ValueError as e:
+                        self._json({"error": str(e)}, 400)
                 elif path == "/api/tokenize":
                     ids = chat.tok.encode(body.get("text", ""))
                     self._json({"ids": ids, "pieces": chat.tok.pieces(ids)})
@@ -286,6 +340,16 @@ def make_handler(chat: Chat):
             except Exception as e:                           # noqa: BLE001
                 traceback.print_exc()
                 self._json({"error": str(e)}, 500)
+
+        def _inspect_get(self, path, q):
+            if path == "/api/arch":
+                return inspector.architecture(chat.get(q.get("model") or None))
+            if path == "/api/weights":
+                return inspector.weights(chat.get(q.get("model") or None), q["name"])
+            tr = chat.trace(q.get("trace", ""))
+            if path == "/api/inspect/attn":
+                return tr.attention(int(q.get("layer", 0)))
+            return tr.position(int(q.get("pos", 0)), chat.tok.pieces)
 
         def _openai(self, body):
             req = openai_request(body, chat)

@@ -399,3 +399,73 @@ def test_chat_template_prompt_matches_sft_data():
     s = TextStream(tok.decode, stops, strip)
     out = "".join(s.push(t) for t in tok.encode("Six.<|end|><|user|>"))
     assert s.stopped and out == "Six."
+
+
+def test_inspect_int(model37):
+    """The inspector's trace of the integer transformer is tern/intref.py's forward: the same logits (the logit lens
+    of the last layer), attention rows that sum to 1 over the past; the architecture has every ternary matrix."""
+    from chat import inspector as I
+    b = RefBackend(model37)
+    ids = [0, 5, 9, 3, 7, 7, 1, 30]
+    tr = I.trace(b, ids)
+    assert np.array_equal(np.rint(tr.logits * 65536).astype(np.int64), R.forward_seq(b.M, ids))
+    assert np.array_equal(tr.lens[-1], tr.logits) and len(tr.x) == b.M.n_layers + 1
+    for a in tr.attn:
+        assert np.allclose(a.sum(-1), 1, atol=1e-3) and np.all(np.triu(a, 1) == 0)
+    s = tr.summary(lambda ids: [str(i) for i in ids])
+    assert len(s["positions"]) == len(ids) and s["positions"][0]["next_rank"] >= 0 and "next_p" not in s["positions"][-1]
+    assert all(len(L["resid_out"]) == len(ids) for L in s["layers"])
+    p = tr.position(3, lambda ids: [str(i) for i in ids])
+    assert p["dim"] == b.M.D and len(p["lens"]) == b.M.n_layers
+    arch = I.architecture(b)
+    codes = [t for L in arch["layers"] for blk in L["blocks"] for t in blk["tensors"] if t["kind"] == "ternary"]
+    assert len(codes) == 7 * b.M.n_layers and all(abs(t["neg"] + t["zero"] + t["pos"] - 1) < 1e-9 for t in codes)
+    assert arch["traceable"] and arch["kind"] == "int"
+    gain = next(t for t in arch["final"][0]["tensors"] if t["name"] == "norm")
+    assert gain["kind"] == "fixed" and abs(gain["mean"] - b.M["norm"].mean() / 65536) < 1e-9
+    w = I.weights(b, "layers.0.q.codes", size=16)
+    assert (w["rows"], w["cols"]) == (16, 16) and w["stride"] == [b.M.D // 16] * 2
+
+
+def test_server_inspect(tmp_path):
+    """/api/generate's done event carries the context's ids; /api/inspect traces them, its details come by trace id;
+    /api/arch and /api/weights describe the model; /inspect serves the inspector."""
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    np.savez(tmp_path / "m.npz", **R.quantize_model(random_float_model(7, vocab=tok.vocab)))
+    chat = Chat(RefBackend(tmp_path / "m.npz"), tok)
+    httpd = serve(chat, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    get = lambda path: json.loads(urllib.request.urlopen(base + path).read())          # noqa: E731
+    try:
+        with urllib.request.urlopen(base + "/inspect") as r:
+            assert b"Ternary Inspector" in r.read()
+        req = {"messages": [{"role": "user", "content": "the cat"}], "params": {"max_new": 6, "seed": 4}}
+        done = sse(post(base + "/api/generate", req))[-1]
+        prompt, _, _ = build_prompt(tok, req["messages"], "chat")
+        ctx = done["context"]
+        assert ctx[:len(prompt)] == prompt and len(ctx) == len(prompt) + done["tokens"]
+        s = json.loads(post(base + "/api/inspect", {"ids": ctx}))
+        assert s["tokens"] == ctx and s["n_layers"] == 2 and s["truncated"] == 0
+        assert all(str(t) in s["pieces"] for t in ctx)
+        a = get(f"/api/inspect/attn?trace={s['trace']}&layer=1")
+        p = np.frombuffer(__import__("base64").b64decode(a["data"]), np.uint8).reshape(a["heads"], len(ctx), len(ctx))
+        assert np.all(np.abs(p.astype(int).sum(-1) - 255) <= len(ctx))
+        assert get(f"/api/inspect/pos?trace={s['trace']}&pos=2")["pos"] == 2
+        text = json.loads(post(base + "/api/inspect", {"text": "the cat"}))
+        assert text["tokens"] == [BOS] + tok.encode("the cat")
+        conv = json.loads(post(base + "/api/inspect", {**req, "reply": " sat"}))
+        assert conv["tokens"] == prompt + tok.encode(" sat")
+        arch = get("/api/arch")
+        assert arch["n_layers"] == len(arch["layers"]) == 2
+        w = get("/api/weights?name=layers.1.down.codes")
+        assert w["shape"] == [64, 96]
+        for bad in ("/api/inspect/pos?trace=nope&pos=0", f"/api/inspect/attn?trace={s['trace']}&layer=9",
+                    "/api/weights?name=nope"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + bad)
+            assert e.value.code == 400
+        with pytest.raises(urllib.error.HTTPError):
+            post(base + "/api/inspect", {"ids": [tok.vocab + 5]})
+    finally:
+        httpd.shutdown()
