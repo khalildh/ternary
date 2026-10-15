@@ -167,6 +167,17 @@ When the inspected model has one, the heatmap card's **Logit lens / Tuned lens**
 measures (confidence, the actual next token) and the position's lens table read, and the **Tuned lens** card shows the
 held-out KL per layer of both lenses. Without one, the switch is disabled and the card shows the command.
 
+<!-- nlatrain -->
+### Trained natural language autoencoders
+
+`chat/nla_train.py` ([nla_train.md](nla_train.md)) trains a cross-model NLA for one layer of the model: a reader LLM
+(Qwen2.5-0.5B-Instruct by default, with mlx-lm) that verbalizes the residual after the layer through a learned
+soft-token adapter (the AV), and the same reader reading the text back to the activation (the AR). It is warm-started
+on NLA-lite's explanations, then GRPO on the AV with the AR's FVE as the reward. When the model has trained weights
+(`<model dir>/nla/trained/`), `POST /api/nla/trained_explain {"trace", "pos", "layer", "n"}` returns
+`{"explanations": [{"text", "fve"}]}` for a traced position.
+<!-- nlatrain end -->
+
 <!-- neurons -->
 ### Neurons
 
