@@ -467,7 +467,10 @@ class Client:
         except ToolError as e:
             s = str(e)
             if "HTTP " in s:
-                return int(s.split("HTTP ")[1].split(":")[0])
+                code = int(s.split("HTTP ")[1].split(":")[0])
+                # the router's own 404 ("not found") means no such endpoint; an endpoint's 404 (e.g. "no dictionaries
+                # for this model" when probed without arguments) means it exists
+                return 404 if code == 404 and s.rstrip().endswith("not found") else (code if code != 404 else 400)
             return None
 
 
