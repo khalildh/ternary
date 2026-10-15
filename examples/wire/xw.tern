@@ -1,0 +1,202 @@
+# xw: exact tern-int arithmetic in wire nets (docs/wire_vm.md, "Exact 40-trit ints").
+#
+# tern ints are 40 balanced trits: -IMAX..IMAX with IMAX = (3^40 - 1) / 2 = 6078832729528464400, and
+# + - * wrap modulo 3^40 into that range (INT_MAX + 1 == -INT_MAX). One such int fits an int64, but a
+# sum of two does not (|a + b| <= 1.2e19 > 9.2e18), and neither does a difference, so the plain wire
+# builders (w_add, w_lt, w_select, ...) are not exact over the whole range. The builders here are: every
+# intermediate value is provably within int64 for any operands in -IMAX..IMAX (the step machine's static
+# interval analysis checks it, with the lemmas below declared through vm_declare).
+#
+# The trick is to split an operand into its positive and negative parts, ap = relu(a), an = relu(-a)
+# (both in 0..IMAX, a = ap - an):
+#   a + b wraps up exactly when ap + bp > IMAX, and down exactly when an + bn > IMAX; ap + bp - IMAX and
+#     an + bn - IMAX fit, so the wrap bits wp, wn come from two ReLU steps, and
+#     a + b - 3^40 wp + 3^40 wn = a + b - (2 IMAX + 1) (wp - wn) lands in range (4 layers).
+#   b - a = (bp - ap) + (an - bn) where the two parts never have opposite signs, so
+#     [a < b] = max([bp - ap > 0], [an - bn > 0]) and [a == b] = [bp - ap == 0] [an - bn == 0] (3-4 layers).
+# Multiplication of two arbitrary ints needs digit extraction (the product mod 3^40), which a fixed-depth
+# ReLU net cannot do in few layers; vmc.tern multiplies in the net when the product cannot wrap
+# (|a|, |b| small enough) and calls a prelude routine otherwise.
+#
+# Values: ints as themselves; bits 0 / 1; logic -1 / 0 / 1 (false / unknown / true); trits -1 / 0 / 1.
+
+import wire
+import vm
+from wire import Circuit, w_const, w_lin, w_reglu
+from vm import Vm, vm_declare
+
+let IMAX = 6078832729528464400
+let SMALL = 2305843009213693952          # 2^61: a constant this small can be subtracted from any int
+
+type Xw = { m: Vm, c: Circuit, parts: map[int, int], pn: map[int, int], imax: int }
+
+fn xw_new(m: Vm) -> Xw {
+    return Xw { m: m, c: m.c, parts: map_new(), pn: map_new(), imax: w_const(m.c, IMAX) }
+}
+
+fn _decl(X: Xw, w: int, lo: int, hi: int) -> int {
+    vm_declare(X.m, w, lo, hi)
+    return w
+}
+
+# (relu(a), relu(-a)), shared by every use of a
+fn parts(X: Xw, a: int) -> (int, int) {
+    let p = map_get_or(X.parts, a, -1)
+    if p >= 0 { return (p, map_get_or(X.pn, a, -1)) }
+    let ap = w_reglu(X.c, [], 1, [(a, 1)], 0)
+    let an = w_reglu(X.c, [], 1, [(a, -1)], 0)
+    map_set(X.parts, a, ap)
+    map_set(X.pn, a, an)
+    return (ap, an)
+}
+
+fn _is_small_const(X: Xw, w: int) -> logic {
+    if X.c.kind[w] != 1 { return false }
+    return abs(X.c.cval[w]) <= SMALL
+}
+
+# a + sign * b, wrapped to 40 trits exactly as tern does
+fn add(X: Xw, a: int, b: int, sign: int) -> int {
+    let c = X.c
+    let (ap, an) = parts(X, a)
+    let (bp, bn) = parts(X, b)
+    if sign < 0 {
+        let t = bp
+        bp = bn
+        bn = t
+    }
+    let nI = w_const(c, -IMAX)               # (-IMAX - 1 is not a tern int: it wraps to IMAX)
+    let rp = w_reglu(c, [], 1, [(ap, 1), (bp, 1), (nI, 1)], 0)
+    let rp1 = w_reglu(c, [], 1, [(ap, 1), (bp, 1), (nI, 1)], -1)
+    let rn = w_reglu(c, [], 1, [(an, 1), (bn, 1), (nI, 1)], 0)
+    let rn1 = w_reglu(c, [], 1, [(an, 1), (bn, 1), (nI, 1)], -1)
+    # IMAX * wp, twice (two wires: every coefficient stays a trit); wp = rp - rp1 is a bit
+    let ip1 = _decl(X, w_reglu(c, [(X.imax, 1)], 0, [(rp, 1), (rp1, -1)], 0), 0, IMAX)
+    let ip2 = _decl(X, w_reglu(c, [(X.imax, 1)], 0, [(rp, 1), (rp1, -1)], 0), 0, IMAX)
+    let in1 = _decl(X, w_reglu(c, [(X.imax, 1)], 0, [(rn, 1), (rn1, -1)], 0), 0, IMAX)
+    let in2 = _decl(X, w_reglu(c, [(X.imax, 1)], 0, [(rn, 1), (rn1, -1)], 0), 0, IMAX)
+    let ts = [(a, 1), (b, sign), (ip1, -1), (ip2, -1), (rp, -1), (rp1, 1), (in1, 1), (in2, 1), (rn, 1), (rn1, -1)]
+    return _decl(X, w_lin(c, ts, 0), -IMAX, IMAX)
+}
+
+fn neg(X: Xw, a: int) -> int { return w_lin(X.c, [(a, -1)], 0) }
+
+fn absv(X: Xw, a: int) -> int {
+    let (ap, an) = parts(X, a)
+    return _decl(X, w_lin(X.c, [(ap, 1), (an, 1)], 0), 0, IMAX)
+}
+
+# [a < b] as a bit, or as logic (-1 / 1) when logic is true
+fn lt(X: Xw, a: int, b: int, logic: logic) -> int {
+    let c = X.c
+    if _is_small_const(X, b) | _is_small_const(X, a) {
+        # a - b fits: relu(b - a) - relu(b - a - 1)
+        let r0 = w_reglu(c, [], 1, [(b, 1), (a, -1)], 0)
+        let r1 = w_reglu(c, [], 1, [(b, 1), (a, -1)], -1)
+        if logic == false { return _decl(X, w_lin(c, [(r0, 1), (r1, -1)], 0), 0, 1) }
+        let s0 = w_reglu(c, [], 1, [(b, 1), (a, -1)], 0)
+        let s1 = w_reglu(c, [], 1, [(b, 1), (a, -1)], -1)
+        return _decl(X, w_lin(c, [(r0, 1), (r1, -1), (s0, 1), (s1, -1)], -1), -1, 1)
+    }
+    let (ap, an) = parts(X, a)
+    let (bp, bn) = parts(X, b)
+    let ru = w_reglu(c, [], 1, [(bp, 1), (ap, -1)], 0)
+    let ru1 = w_reglu(c, [], 1, [(bp, 1), (ap, -1)], -1)
+    let rw = w_reglu(c, [], 1, [(an, 1), (bn, -1)], 0)
+    let rw1 = w_reglu(c, [], 1, [(an, 1), (bn, -1)], -1)
+    let g = [(ru, 1), (ru1, -1), (rw, 1), (rw1, -1)]          # [u > 0] + [w > 0], in 0..2
+    let s0 = _decl(X, w_reglu(c, [], 1, g, 0), 0, 2)
+    let s1 = _decl(X, w_reglu(c, [], 1, g, -1), 0, 1)
+    if logic == false { return _decl(X, w_lin(c, [(s0, 1), (s1, -1)], 0), 0, 1) }
+    let t0 = _decl(X, w_reglu(c, [], 1, g, 0), 0, 2)
+    let t1 = _decl(X, w_reglu(c, [], 1, g, -1), 0, 1)
+    return _decl(X, w_lin(c, [(s0, 1), (s1, -1), (t0, 1), (t1, -1)], -1), -1, 1)
+}
+
+fn le(X: Xw, a: int, b: int, logic: logic) -> int { return not_(X, lt(X, b, a, logic), logic) }
+
+# not of a bit (1 - x) or of logic (-x)
+fn not_(X: Xw, x: int, logic: logic) -> int {
+    if logic { return w_lin(X.c, [(x, -1)], 0) }
+    return w_lin(X.c, [(x, -1)], 1)
+}
+
+# [a == b] as a bit, or as logic
+fn eq(X: Xw, a: int, b: int, logic: logic) -> int {
+    let c = X.c
+    let g: list[(int, int)] = []
+    if _is_small_const(X, b) | _is_small_const(X, a) {
+        for k in [0, -1] {
+            push(g, (w_reglu(c, [], 1, [(b, 1), (a, -1)], k), if_neg(k)))
+            push(g, (w_reglu(c, [], 1, [(a, 1), (b, -1)], k), if_neg(k)))
+        }
+    } else {
+        let (ap, an) = parts(X, a)
+        let (bp, bn) = parts(X, b)
+        for k in [0, -1] {
+            push(g, (w_reglu(c, [], 1, [(bp, 1), (ap, -1)], k), if_neg(k)))
+            push(g, (w_reglu(c, [], 1, [(ap, 1), (bp, -1)], k), if_neg(k)))
+            push(g, (w_reglu(c, [], 1, [(an, 1), (bn, -1)], k), if_neg(k)))
+            push(g, (w_reglu(c, [], 1, [(bn, 1), (an, -1)], k), if_neg(k)))
+        }
+    }
+    # g sums the nonzero bits: 1 - that, through a ReLU, is [all zero]
+    let neg_g: list[(int, int)] = []
+    for t in g { push(neg_g, (t.0, -t.1)) }
+    let e0 = _decl(X, w_reglu(c, [], 1, neg_g, 1), 0, 1)
+    if logic == false { return e0 }
+    let e1 = _decl(X, w_reglu(c, [], 1, neg_g, 1), 0, 1)
+    return _decl(X, w_lin(c, [(e0, 1), (e1, 1)], -1), -1, 1)
+}
+
+fn if_neg(k: int) -> int {
+    if k == 0 { return 1 }
+    return -1
+}
+
+# a <=> b as a trit (-1 / 0 / 1)
+fn cmp3(X: Xw, a: int, b: int) -> int {
+    return _decl(X, w_lin(X.c, [(lt(X, b, a, false), 1), (lt(X, a, b, false), -1)], 0), -1, 1)
+}
+
+# cond (a bit) ? x : y, both tern ints (or anything in lo..hi)
+fn sel(X: Xw, cond: int, x: int, y: int) -> int { return vm.vm_sel(X.m, cond, x, y, -IMAX, IMAX) }
+
+fn minv(X: Xw, a: int, b: int) -> int { return sel(X, lt(X, a, b, false), a, b) }
+fn maxv(X: Xw, a: int, b: int) -> int { return sel(X, lt(X, b, a, false), a, b) }
+
+# ---- logic (-1 / 0 / 1): Kleene AND / OR are min / max, NOT negates; values are tiny, plain wire is exact
+
+fn land(X: Xw, a: int, b: int) -> int { return _decl(X, wire.w_min(X.c, a, b), -1, 1) }
+fn lor(X: Xw, a: int, b: int) -> int { return _decl(X, wire.w_max(X.c, a, b), -1, 1) }
+
+# logic -> [x == true] (a bit), [x == unknown] (a bit)
+fn is_true(X: Xw, x: int) -> int { return _decl(X, w_reglu(X.c, [], 1, [(x, 1)], 0), 0, 1) }
+fn is_unknown(X: Xw, x: int) -> int {
+    let c = X.c
+    return _decl(X, w_lin(c, [(w_reglu(c, [], 1, [(x, 1)], 0), -1), (w_reglu(c, [], 1, [(x, -1)], 0), -1)], 1), 0, 1)
+}
+
+# a bit as logic: 2 b - 1
+fn bit_logic(X: Xw, b: int) -> int {
+    let c = X.c
+    let b2 = w_lin(c, [(b, 1)], 0)
+    return _decl(X, w_lin(c, [(b, 1), (b2, 1)], -1), -1, 1)
+}
+
+# ---- multiplication that cannot wrap
+
+# The fast product: when |a| <= ta and |b| <= tb with ta * tb <= IMAX, a * b is exact in the net. The
+# operands are clamped to those bounds first (identity when the condition holds), so the product's range
+# is proven for any operands; `ok` says whether the condition holds (else the caller takes the slow path).
+fn mul_fast(X: Xw, a: int, b: int, ta: int, tb: int) -> (int, int) {
+    let c = X.c
+    let m = X.m
+    let ca = vm.vm_clamp(m, a, -ta, ta)
+    let cb = vm.vm_clamp(m, b, -tb, tb)
+    let p = _decl(X, wire.w_mul(c, ca, cb), -ta * tb, ta * tb)     # a * relu(b) - a * relu(-b): one term is 0
+    let oka = _decl(X, w_lin(c, [(lt(X, a, w_const(c, -ta), false), -1), (lt(X, w_const(c, ta), a, false), -1)], 1), 0, 1)
+    let okb = _decl(X, w_lin(c, [(lt(X, b, w_const(c, -tb), false), -1), (lt(X, w_const(c, tb), b, false), -1)], 1), 0, 1)
+    let ok = _decl(X, w_reglu(c, [(oka, 1)], 0, [(okb, 1)], 0), 0, 1)
+    return (p, ok)
+}
