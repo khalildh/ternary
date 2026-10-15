@@ -1,0 +1,83 @@
+# Small programs turned into ternary-weight nets (examples/wire/wire.tern): size of each net
+# and a few results, checked against the same program in plain tern.
+import wire
+from wire import w_new, w_input, w_const, w_compile, w_run, w_stats
+
+fn show(name: str, net) {
+    let (layers, ops, weights) = w_stats(net)
+    print(format("{}: {} layers, {} operations, {} nonzero trit weights", name, layers, ops, weights))
+}
+
+# result = (a > 4) ? 10 : 12   (handwired's README example)
+let c1 = w_new()
+let a = w_input(c1)
+let r1 = wire.w_select(c1, wire.w_gt(c1, a, w_const(c1, 4)), w_const(c1, 10), w_const(c1, 12))
+let n1 = w_compile(c1)
+show("a > 4 ? 10 : 12", n1)
+let line = ""
+for x in 2..8 {
+    let want = 12
+    if x > 4 { want = 10 }
+    assert_eq(w_run(n1, [x])[r1], want)
+    line = line + format(" {}->{}", x, w_run(n1, [x])[r1])
+}
+print(" ", line)
+
+# three-valued AND / OR of trits, against tern's own logic
+let c2 = w_new()
+let p = w_input(c2)
+let q = w_input(c2)
+let and_ = wire.w_and(c2, p, q)
+let or_ = wire.w_or(c2, p, q)
+let n2 = w_compile(c2)
+show("Kleene and / or", n2)
+fn lv(l: logic) -> int { return match l { true => 1, unknown => 0, false => -1 } }
+for x in [true, unknown, false] {
+    for y in [true, unknown, false] {
+        let v = w_run(n2, [lv(x), lv(y)])
+        assert_eq(v[and_], lv(x & y))
+        assert_eq(v[or_], lv(x | y))
+    }
+}
+print("  all 9 input pairs match tern's & and |")
+
+# max of 16 numbers as a tree
+let c3 = w_new()
+let ins: list[int] = []
+for i in 0..16 { push(ins, w_input(c3)) }
+let r3 = wire.w_max_list(c3, ins)
+let n3 = w_compile(c3)
+show("max of 16", n3)
+let xs = [5, -3, 17, 0, 9, 22, -8, 4, 13, 1, 21, -2, 6, 7, 3, 11]
+print("  max", w_run(n3, xs)[r3])
+
+# gcd by subtraction, 20 steps unrolled
+let c4 = w_new()
+let ga = w_input(c4)
+let gb = w_input(c4)
+let x4 = ga
+let y4 = gb
+for s in 0..20 {
+    let ab = wire.w_gt(c4, x4, y4)
+    let ba = wire.w_gt(c4, y4, x4)
+    let nx = wire.w_select(c4, ab, wire.w_sub(c4, x4, y4), x4)
+    let ny = wire.w_select(c4, ba, wire.w_sub(c4, y4, x4), y4)
+    x4 = nx
+    y4 = ny
+}
+let n4 = w_compile(c4)
+show("gcd, 20 steps", n4)
+print("  gcd(12, 18) =", w_run(n4, [12, 18])[x4], " gcd(7, 13) =", w_run(n4, [7, 13])[x4], " gcd(20, 15) =", w_run(n4, [20, 15])[x4])
+
+# polynomial with two runtime products and non-trit coefficients: 3x^2 - 10xy + 7
+let c5 = w_new()
+let px = w_input(c5)
+let py = w_input(c5)
+let r5 = wire.w_lin(c5, [(wire.w_mul(c5, px, px), 3), (wire.w_mul(c5, px, py), -10)], 7)
+let n5 = w_compile(c5)
+show("3x^2 - 10xy + 7", n5)
+for xy in [(2, 1), (-4, 3), (11, -5)] {
+    let (x, y) = xy
+    assert_eq(w_run(n5, [x, y])[r5], 3 * x * x - 10 * x * y + 7)
+    print(format("  x={} y={} -> {}", x, y, w_run(n5, [x, y])[r5]))
+}
