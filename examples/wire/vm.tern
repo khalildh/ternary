@@ -71,8 +71,9 @@ type Vm = {
 
 # A layer, sparse: l = sum over (row, col, coef) of coef * v[col], the same for the gate.
 type SLayer = {
-    lrow: tensor[int64, 1], lcol: tensor[int64, 1], lcoef: tensor[int64, 1],
-    grow: tensor[int64, 1], gcol: tensor[int64, 1], gcoef: tensor[int64, 1],
+    row: tensor[int64, 1],         # left rows 0..n-1, gate rows n..2n-1
+    col: tensor[int64, 1],
+    coef: tensor[int64, 1],
     idx: tensor[int64, 1], n: int,
 }
 
@@ -312,10 +313,8 @@ fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wa2: list[int], wks
         let lr: list[int] = []
         let lc: list[int] = []
         let lk: list[int] = []
-        let gr: list[int] = []
-        let gc: list[int] = []
-        let gk: list[int] = []
-        for k in 0..len(by[d]) {
+        let nd = len(by[d])
+        for k in 0..nd {
             let w = by[d][k]
             for t in c.left[w] {
                 push(lr, k)
@@ -323,19 +322,16 @@ fn _compile(m: Vm, nx: list[int], halt: int, wam: list[int], wa2: list[int], wks
                 push(lk, t.1)
             }
             for t in c.gate[w] {
-                push(gr, k)
-                push(gc, t.0)
-                push(gk, t.1)
+                push(lr, nd + k)
+                push(lc, t.0)
+                push(lk, t.1)
             }
             rmax = max(rmax, max(len(c.left[w]), len(c.gate[w])))
             nz = nz + len(c.left[w]) + len(c.gate[w])
         }
         ops = ops + len(by[d])
-        push(layers, SLayer {
-            lrow: tensor(lr, "int64"), lcol: tensor(lc, "int64"), lcoef: tensor(lk, "int64"),
-            grow: tensor(gr, "int64"), gcol: tensor(gc, "int64"), gcoef: tensor(gk, "int64"),
-            idx: tensor(by[d], "int64"), n: len(by[d]),
-        })
+        push(layers, SLayer { row: tensor(lr, "int64"), col: tensor(lc, "int64"), coef: tensor(lk, "int64"),
+                              idx: tensor(by[d], "int64"), n: nd })
     }
     # |v| <= wmax keeps every row sum within int64: rmax * wmax < 2^63; and wmax <= INT_MAX (tern ints)
     let wmax = INT_MAX
@@ -407,7 +403,7 @@ fn attn_read(kv: Kv, r: int, r2: int) -> int {
 # ---- the runner --------------------------------------------------------------------------------
 
 # floor(a / b) for a >= 0, b > 0
-fn _fdiv(a: int, b: int) -> int {
+fn _floor_div(a: int, b: int) -> int {
     let q = a / b
     if q * b > a { q = q - 1 }
     return q
@@ -416,12 +412,12 @@ fn _fdiv(a: int, b: int) -> int {
 # One layer, with the overflow check: l * relu(g) must stay within +-wmax (l, g themselves cannot wrap:
 # |v| <= wmax and at most rmax trits per row). Returns the new v, or an empty tensor on overflow.
 fn _layer(l: SLayer, v: tensor[int64, 1], wmax: int) -> tensor[int64, 1] {
-    let lv = scatter_add(zeros("int64", [l.n]), l.lrow, take(v, l.lcol) * l.lcoef)
-    let gv = max(scatter_add(zeros("int64", [l.n]), l.grow, take(v, l.gcol) * l.gcoef), 0)
-    let a = tmax(min(abs(lv), wmax + 1))
-    let g = tmax(min(gv, wmax + 1))
-    if a > 0 & g > 0 {
-        if a > _fdiv(wmax, g) {
+    let lg = scatter_add(zeros("int64", [2 * l.n]), l.row, take(v, l.col) * l.coef)
+    let lv = lg[0..l.n]
+    let gv = max(lg[l.n..2 * l.n], 0)
+    let a = tmax(min(abs(lg), wmax + 1))           # bounds both |l| and g
+    if a > 0 {
+        if a > _floor_div(wmax, a) {
             # exact check per row: |l| * g > wmax  <=>  |l| > floor(wmax / g)
             let q = floordiv(zeros("int64", [l.n]) + wmax, max(gv, 1))
             let bad = cast(gt(gv, 0), "int64") * cast(gt(abs(lv), q), "int64")

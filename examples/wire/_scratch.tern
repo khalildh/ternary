@@ -1,0 +1,9 @@
+import vmc_parse as Q
+let src = "fn f(a: int, b) -> int {\n  let x = a + b * 2 -\n    3\n  if x > 0 & b != 1 { return x } else if b < 0 { return -x }\n  for i in 0..10 { x = x + i }\n  let l = [1, 2,\n 3]\n  l[0] = l[1] % 2\n  return x / 2\n}\nprint(f(1, 2))\n"
+let p = Q.parse(src)
+print(p.err, len(p.top), len(p.ast.kind))
+for k in 0..len(p.ast.kind) { print(k, p.ast.kind[k], p.ast.s[k], p.ast.a[k], p.ast.b[k], p.ast.c[k], p.ast.kids[k], p.ast.line[k], p.ast.col[k]) }
+for s in ["let x = \"a\"", "let x = 1.5", "match x { _ => 1 }", "let y = a <=> b", "x = a && b", "fn f() { fn g() {} }", "let t = (1, 2)", "let y = a < b < c"] {
+  let q = Q.parse(s)
+  print(s, "->", q.eline, q.ecol, q.err)
+}

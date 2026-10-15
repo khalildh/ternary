@@ -1,0 +1,58 @@
+# Compile a tern source file (the wire VM subset, docs/wire_vm.md) into a wire step machine and run it:
+# prints exactly what `uv run python -m tern prog.tern` prints, or the error with the source position.
+#
+#   uv run python -m tern examples/wire/vmc_main.tern prog.tern [--check] [--stats] [--ir] [--steps N]
+#
+#   --check   every memory read through both the attention and the index, asserting they agree
+#   --attn    every memory read through the attention only (slow: O(rows) per read)
+#   --stats   the step net's size and the steps run (after the output)
+#   --ir      the lowered instructions
+import vm
+import vmc
+
+let a = args()
+if len(a) == 0 {
+    print("usage: vmc_main.tern prog.tern [--check] [--attn] [--stats] [--ir] [--steps N]")
+    exit(2)
+}
+let path = a[0]
+let mode = vm.READ_INDEX
+let stats = false
+let ir = false
+let steps = 10000000
+let k = 1
+while k < len(a) {
+    if a[k] == "--check" { mode = vm.READ_CHECK }
+    if a[k] == "--attn" { mode = vm.READ_ATTN }
+    if a[k] == "--stats" { stats = true }
+    if a[k] == "--ir" { ir = true }
+    if a[k] == "--steps" {
+        k = k + 1
+        steps = parse_int(a[k])
+    }
+    k = k + 1
+}
+let C = vmc.compile(read_file(path))
+if C.err != "" {
+    print(format("{}:{}:{}: error: {}", path, C.el, C.ec, C.err))
+    exit(1)
+}
+if ir {
+    for l in vmc.listing(C) { print(l) }
+}
+let G = vmc.gen(C)
+let O = vmc.run_prog(G, steps, mode)
+for l in O.text { print(l) }
+if stats {
+    let z = vm.vm_size(G.prog)
+    print(format("# {} instructions, {} registers; step net: {}; {} steps, {} reads", G.nins, G.k, vm.size_str(z),
+                 O.steps, O.reads))
+}
+if O.err != "" {
+    if O.line > 0 {
+        print(format("{}:{}:{}: error: {}", path, O.line, O.col, O.err))
+    } else {
+        print(format("{}: error: {}", path, O.err))
+    }
+    exit(1)
+}
