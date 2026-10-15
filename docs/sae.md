@@ -58,6 +58,22 @@ run sharing the GPU: 14.5k rows/s at layer 6, batch 2 (50M rows ≈ 1 h).
   training diverged after a few thousand steps on synthetic data). AuxK with the same sign codes.
 - **`trit2`**: the same with two levels: |z| = 2 where |pre| > 1.5 × the row's mean selected |pre|.
 
+Options (`sae/train.py`; defaults are the variants above; docs/sae_research.md has the survey behind them and the
+measurements):
+
+| option | what |
+|---|---|
+| `--select batch` | BatchTopK (Bussmann et al. 2024): training keeps the B·k largest scores of the batch (pre for topk, \|pre\| for trit), so the count per row varies around k; inference keeps the scores above `theta`, an EMA of the training batches' cut (codes are then not exactly k) |
+| `--pre-norm` | trit: select on \|pre_i\| / rms_i, rms an EMA of each latent's RMS pre-activation. A ternary SAE's forward doesn't depend on a latent's encoder norm, so the norms drift apart and the small ones die; this removes that freedom (dead 29% -> 8% in the smoke run) |
+| `--gain` | trit: a learned per-latent gain g in the decoder, x̂ = s D^T (g * z) + b_dec (g = exp(√d log_g)); the codes stay ternary |
+| `--anneal F` | trit: the forward's codes are α·level + (1 − α)·\|pre\|/t on the selected entries, α 0 -> 1 over the first F of the steps (graded codes first, then the signs); the backward is unchanged |
+| `--resample-every N` | re-initialize latents dead for `--dead-tokens` every N steps (to residuals of the batch, drawn ∝ squared error; Adam moments reset), not in the last 20% |
+| `--matryoshka 1024,4096` | the loss averages the FVU of the codes' first 1024, 4096 and all m latents (Matryoshka SAEs) |
+| `--b-dec median` | b_dec initialized to the sample's geometric median (Gao et al.) instead of its mean |
+
+Recommended for the ternary SAEs: `--pre-norm --gain --anneal 0.5` (smoke run: trit FVU 0.115 -> 0.096 and dead
+29% -> 2%, trit2 0.100 -> 0.089); for TopK: `--select batch` (same FVU, dead 4% -> 2%).
+
 Metrics (`sae/metrics.py`, on held-out rows: `--eval-acts`, else the dump's last shard): FVU, mean cosine of x̂ to
 x, L0, dead fraction (never active on the held-out rows; the trainer also logs the fraction dead over the last
 `--dead-tokens`), latents active on > 10% / > 1% of rows, usage entropy, and **code overlaps**: the mean number of
@@ -97,10 +113,12 @@ B=./build/hybrid_int_train; CK=runs/RUN/step_NNNNN          # the decayed checkp
 $B acts $CK layer=6 data=data/mix tokens=50000000 batch=4 out=runs/acts/l6
 $B acts $CK layer=6 bin=data/mix/valid.bin tokens=262144 batch=4 fmt=int32 out=runs/acts/l6-valid
 # TopK vs ternary, m = 16384, k = 32 and 64 (one pass over the 50M rows each)
-for kind in topk trit; do for k in 32 64; do
-  uv run python -m sae.train --acts runs/acts/l6 --eval-acts runs/acts/l6-valid --kind $kind --m 16384 --k $k \
-      --tokens 50000000 --out runs/sae/l6-$kind-k$k.npz
-done; done
+for k in 32 64; do
+  uv run python -m sae.train --acts runs/acts/l6 --eval-acts runs/acts/l6-valid --kind topk --m 16384 --k $k \
+      --select batch --tokens 50000000 --out runs/sae/l6-topk-k$k.npz
+  uv run python -m sae.train --acts runs/acts/l6 --eval-acts runs/acts/l6-valid --kind trit --m 16384 --k $k \
+      --pre-norm --gain --anneal 0.5 --tokens 50000000 --out runs/sae/l6-trit-k$k.npz
+done
 # per SAE: spliced loss (64 windows), feature report, triadic export + demo
 S=runs/sae/l6-trit-k32.npz
 uv run python -m sae.splice --sae $S --acts runs/acts/l6-valid --windows 64 --exe $B
