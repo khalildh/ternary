@@ -124,6 +124,23 @@ are the reference's bit for bit: `tests/test_numerics.py`) and draws a sites x p
 
 The summary line names the clipped sites (in red), the least headroom, the worst quantization error and the softmax
 underflow.
+### Heads and outliers
+
+The Activations tab's **Heads and outliers** card (`chat/sinks.py`, from the trace: no new forward) looks for two
+things found in large models: *attention sinks* (Xiao et al. 2023, "Efficient Streaming Language Models with
+Attention Sinks": heads that park their attention on the first token when they have nothing to read) and *massive
+activations* (Sun et al. 2024, "Massive Activations in Large Language Models": a few residual dimensions, at a few
+positions such as the first, far above the rest).
+
+- A layers x heads grid, each cell shaded by the head's mean share of attention on position 0 over the query
+  positions >= 1, with its shares on the previous token and on itself and its mean attention distance on hover. A head
+  is a **sink** when its share on position 0 is above 0.5, else **previous-token** (marked `‹`) when its share on
+  q - 1 is above 0.5, else **self** (`•`), else mixed (at q = 1 the previous token is position 0 and counts for both).
+  Clicking a cell shows that layer and head in the attention view.
+- Per layer, the residual stream after the layer: its top dimensions by largest |value| over the positions, as a
+  multiple of the median |value| of the whole stream (log-scaled bars, >= 100x in the warm colour), with the
+  positions that carry them (at least half the dimension's largest); and position 0's residual norm over the median
+  of the others'. Clicking a dimension selects its layer and first position.
 
 ## Pieces
 
@@ -597,6 +614,10 @@ zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kin
 {rel_err: [T], zero_frac: [T], scale: [T][H], hist}}]}, summary: {total_clipped, clipped_sites,
 worst_headroom_bits, worst_headroom_site, worst_quant_site, softmax_zero_frac}}` (`layer` null: the embedding, the
 final norm, the head).
+
+`GET /api/inspect/sinks?trace=ID[&top=K]` (heads and outliers, `chat/sinks.py`): `{heads: [{layer, head, sink, prev,
+self, dist, kind: "sink" | "previous-token" | "self" | "mixed"}], massive: [{layer, median_abs, dims: [{dim,
+max_abs, ratio, positions}]}], pos0_norm_ratio: [per layer], thresholds, T, n_layers, heads_per_layer}`.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

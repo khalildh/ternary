@@ -28,6 +28,7 @@
                                  FFN transcoders (chat/attribution.py)
     GET  /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]   direct logit attribution of a token's logit at P (chat/dla.py)
     GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (chat/numerics.py)
+    GET  /api/inspect/sinks?trace=ID[&top=K]  attention sinks, previous-token heads, massive activations (chat/sinks.py)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -531,6 +532,12 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
+            elif path == "/api/inspect/sinks":           # ---- sinks: chat/sinks.py
+                from . import sinks
+                try:
+                    self._json(sinks.sinks(chat.trace(unquote(q.get("trace", ""))), top=int(q.get("top", 8))))
+                except (KeyError, ValueError) as e:
+                    self._json({"error": str(e).strip("'\"")}, 400)
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
