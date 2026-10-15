@@ -61,6 +61,38 @@ logits equal the decoders'). Attention runs of `triadic/train_memory.py` and run
 reference: the inspector shows their architecture and weights only. The server keeps the latest four traces; a
 trace covers at most the model's context (the end of a longer one).
 
+### Interventions
+
+The **Interventions** tab (`chat/patching.py`) asks causal questions of the integer model, on a hookable copy of the
+same numpy reference (`tests/test_patching.py`: with no edit its logits are the reference's bit for bit, the
+transformer's and the hybrid's). Its sites, per layer: the attention output per head (the transformer's before its
+sub-layer norm and `o_proj`, the hybrid's before its int8 quantization and `o`), what the attention adds to the
+residual, the residual after that add, what the FFN adds, the residual after the layer; and the embedding. Every
+intervention stays in the integers: a site's values are Q16 integers, zero is 0, a patch copies the other run's
+integers, a mean over positions is rounded back to Q16 (half up); everything downstream is the reference's integer
+arithmetic.
+
+- **Ablation**: zero (or replace by its mean over the context's positions) one head, the attention block or the FFN
+  block of a layer, at every position or at the selected one, in the Activations tab's context (its selected layer,
+  head and position are the defaults). Shown: the target token's log-probability at the selected position before and
+  after (the target: the token that came next, or the model's top-1 at the last position), its rank, the KL
+  divergence, the top-5 before and after, and the change in log p of every token of the context. Each head square on
+  the Activations tab has an **ablate** button for the same at a glance.
+- **Activation patching** (Meng et al. 2022; Heimersheim & Nanda 2024): a clean and a corrupted text of the same
+  number of tokens (counted live). The clean run's activation at one site and one position is written into the
+  corrupted run; the metric is the normalized logit difference at the last position, (LD patched - LD corrupted) /
+  (LD clean - LD corrupted) with LD = logit(answer) - logit(wrong): 1 restores the clean answer, 0 does nothing.
+  Answer and wrong default to the clean run's top-1 and the corrupted run's top-1 (its best other token if they
+  agree); type a token or `#id`, or click one of the runs' top tokens. Heatmaps (blue +1, red -1): the residual
+  stream (the embedding, then after each layer) x position, the attention's and the FFN's outputs x position, and
+  layer x head (one head's output patched at every position). Patching the residual after the last layer at the last
+  position gives 1 exactly, at earlier positions 0. A sweep runs each patched forward from the patched layer (the
+  corrupted run's residual before it is reused) with the positions of a layer batched; it takes at most 64 tokens.
+- **Patchscope** (a Patchscopes-lite, Ghandeharioun et al. 2024): the residual after a layer (or the embedding) at
+  the selected position is written into a target prompt at its placeholder `{x}` (default the identity prompt
+  `cat -> cat; 1135 -> 1135; hello -> hello; {x} ->`), after a chosen layer (default the same), and the model decodes
+  a few tokens greedily with the injected residual in place; the same prompt's continuation without it is shown too.
+
 ## Pieces
 
 | file | role |
@@ -499,6 +531,12 @@ The inspector's: `GET /api/arch[?model=NAME]` (blocks and tensors with their sta
 conversation: `"messages"`, `"mode"`, `"system"` and the `"reply"` after them) -> the trace's summary and its `trace`
 id, then `GET /api/inspect/attn?trace=ID&layer=L` (the layer's probabilities, uint8 p * 255, base64) and
 `GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens).
+Interventions (`chat/patching.py`; a context is `"ids"` or text, tokenized after BOS; a token is an id, text that is
+one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site": "L.head.H" | "L.attn" | "L.ffn" |
+"L.mid" | "L.resid" | "embed", "positions" (default all), "mode": "zero" | "mean", "pos" (default -1), "target"}`,
+`POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
+(400 when the two contexts' token counts differ) and `POST /api/patch/scope {"model", "src", "layer" (-1: the
+embedding), "pos", "target": "... {x} ..." (or "target_ids" and "target_pos"), "target_layer", "n"}`.
 
 `POST /v1/chat/completions` takes the OpenAI fields `messages` (system messages become the system text), `max_tokens`,
 `temperature`, `top_p`, `seed`, `stream`, `presence_penalty` and `top_k`. It is there so other tools can talk to the

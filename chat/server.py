@@ -18,6 +18,8 @@
                                  and a `trace` id for the details:
     GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
     GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
+    POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
+                                 patching heatmaps, Patchscopes-lite
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
@@ -37,6 +39,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import evals, inspector
+from . import patching
 from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
@@ -328,6 +331,11 @@ def make_handler(chat: Chat):
                         self._json(chat.inspect(body))
                     except ValueError as e:
                         self._json({"error": str(e)}, 400)
+                elif path.startswith("/api/patch/"):        # interventions (chat/patching.py)
+                    try:
+                        self._json(patching.api(chat, path, body))
+                    except (KeyError, IndexError, ValueError) as e:
+                        self._json({"error": str(e).strip("'\"")}, 400)
                 elif path == "/api/tokenize":
                     ids = chat.tok.encode(body.get("text", ""))
                     self._json({"ids": ids, "pieces": chat.tok.pieces(ids)})

@@ -126,6 +126,28 @@ table.lens td { padding: 2px 3px; border-bottom: 1px solid var(--line); white-sp
                 text-overflow: ellipsis; }
 table.lens td:first-child { color: var(--muted); width: 34px; }
 .vlab { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+/* patching: the Interventions tab */
+.pat-col { display: flex; flex-direction: column; gap: 14px; }
+.pat-ctl { margin: 8px 0; gap: 6px 12px; }
+.pat-ctl label { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+.pat-ta { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+          border-radius: 8px; padding: 8px; resize: vertical; }
+.pat-ctl input[type=number] { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); width: 60px;
+                              border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
+.pat-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 10px; }
+.pat-maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 10px; }
+.pat-maps canvas { display: block; }
+.pat-num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pat-scale { height: 10px; border-radius: 5px; width: 160px; max-width: 100%;
+             background: linear-gradient(90deg, var(--neg), var(--panel), var(--pos)); border: 1px solid var(--line); }
+.pat-mini { font: inherit; font-size: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+            border-radius: 5px; padding: 0 5px; cursor: pointer; }
+.pat-mini:hover { color: var(--ink); border-color: var(--accent); }
+.pat-out { font-size: 13px; margin-top: 8px; }
+.pat-chip { font: inherit; font-size: 11px; font-family: var(--mono); border: 1px solid var(--line); background: var(--bg);
+            color: var(--ink); border-radius: 6px; padding: 1px 6px; cursor: pointer; white-space: pre; }
+.pat-chip:hover { border-color: var(--accent); }
+/* /patching */
 @media (max-width: 980px) {
   .split, .grid2 { grid-template-columns: minmax(0, 1fr); }
   .sticky { position: static; }
@@ -143,6 +165,7 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
   <div class="seg" role="tablist" aria-label="View">
     <button type="button" data-tab="arch" aria-pressed="true">Architecture</button>
     <button type="button" data-tab="act" aria-pressed="false">Activations</button>
+    <button type="button" data-tab="pat" aria-pressed="false">Interventions</button><!-- patching -->
   </div>
 </header>
 
@@ -203,6 +226,66 @@ table.lens td:first-child { color: var(--muted); width: 34px; }
     </div>
   </div>
 </section>
+<!-- patching: the Interventions tab (chat/patching.py) -->
+<section id="pat" hidden>
+  <div class="pat-col">
+  <div class="card"><p class="hint" id="pat-ctx" style="margin:0"></p></div>
+  <div class="card">
+    <h2>Ablation</h2>
+    <p class="hint" style="margin:0">Zero one head, the attention block or the FFN block (or replace it by its mean over
+      the positions) in the Activations tab's context, and see what the selected position predicts then. All in
+      integers: a mean is rounded back to the site's fixed-point format.</p>
+    <div class="row pat-ctl">
+      <label>layer <select id="pab-layer"></select></label>
+      <label>block <select id="pab-block"><option value="head">one head</option><option value="attn">attention</option>
+        <option value="ffn">FFN</option></select></label>
+      <label id="pab-headl">head <select id="pab-head"></select></label>
+      <label>by <select id="pab-mode"><option value="zero">zero</option><option value="mean">mean over positions</option></select></label>
+      <label>at <select id="pab-where"><option value="all">all positions</option><option value="sel">the selected position</option></select></label>
+      <label>target <input type="text" id="pab-target" size="8" placeholder="next token"></label>
+      <button class="btn" id="pab-run" type="button">Ablate</button>
+    </div>
+    <div id="pab-out" class="pat-out"></div>
+  </div>
+  <div class="card">
+    <h2>Activation patching</h2>
+    <p class="hint" style="margin:0 0 8px">A clean and a corrupted text of the same number of tokens. The clean run's
+      activation at one site and position is written into the corrupted run; the cell shows how much of the clean
+      answer comes back at the last position: (LD<sub>patched</sub> − LD<sub>corrupted</sub>) /
+      (LD<sub>clean</sub> − LD<sub>corrupted</sub>), LD = logit(answer) − logit(wrong).
+      <span style="color:var(--pos)">1: restored</span>, 0: no effect, <span style="color:var(--neg)">negative: pushed away</span>.</p>
+    <label class="hint" for="pp-clean">clean · <span id="pp-nc">–</span></label>
+    <textarea id="pp-clean" class="pat-ta" rows="2" placeholder="e.g. The cat sat on the mat. The cat"></textarea>
+    <label class="hint" for="pp-corrupt">corrupted · <span id="pp-nx">–</span></label>
+    <textarea id="pp-corrupt" class="pat-ta" rows="2" placeholder="e.g. The dog sat on the mat. The dog"></textarea>
+    <div class="row pat-ctl">
+      <label>answer <input type="text" id="pp-answer" size="9" placeholder="clean top-1"></label>
+      <label>wrong <input type="text" id="pp-wrong" size="9" placeholder="corrupted top-1"></label>
+      <button class="btn" id="pp-run" type="button">Run</button>
+      <span id="pp-status" class="hint"></span>
+    </div>
+    <p class="hint" style="margin:0">A token as its text (a leading space counts) or <span class="mono">#id</span>; empty:
+      the default. The tokens under the maps after a run set them.</p>
+    <div id="pp-out"></div>
+  </div>
+  <div class="card">
+    <h2>Patchscope</h2>
+    <p class="hint" style="margin:0">Let the model say what a residual vector holds: the residual after a layer at the
+      selected position of the Activations context is written into the target prompt at its placeholder
+      <span class="mono">{x}</span> (after a layer there), and the model continues greedily.</p>
+    <div class="row pat-ctl">
+      <label>source <select id="ps-layer"></select></label>
+      <span class="hint" id="ps-pos"></span>
+      <label>into <select id="ps-tlayer"></select></label>
+      <label>tokens <input type="number" id="ps-n" value="8" min="1" max="32"></label>
+    </div>
+    <input type="text" id="ps-target" style="width:100%" value="cat -> cat; 1135 -> 1135; hello -> hello; {x} ->" aria-label="Target prompt">
+    <div class="row pat-ctl"><button class="btn" id="ps-run" type="button">Decode</button><span id="ps-status" class="hint"></span></div>
+    <div id="ps-out" class="pat-out"></div>
+  </div>
+  </div>
+</section>
+<!-- /patching -->
 </main>
 <div id="tip" hidden></div>
 
@@ -654,6 +737,248 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { 
   resetAct();
   if (req) { setTab("act"); if (arch.traceable) runInspect(); }
 })();
+// ---- patching: the Interventions tab (chat/patching.py) and an "ablate" button per attention head
+(() => {
+  const nL = () => arch ? (arch.n_layers ?? arch.layers.length) : 0;
+  const nH = () => (trace && trace.heads) || (arch && arch.heads) || 0;
+  const pc = (d, id) => (d.pieces && d.pieces[String(id)]) ?? (trace && trace.pieces[String(id)]) ?? `#${id}`;
+  const q = (id) => JSON.stringify(id);
+  const sgn = (v) => (v > 0 ? "+" : "") + v.toFixed(2);
+  const opts = (s, items, v) => {
+    const old = s.value;
+    s.replaceChildren(...items.map(([k, t]) => el("option", { value: k, textContent: t })));
+    s.value = v ?? old;
+    if (s.selectedIndex < 0) s.selectedIndex = 0;
+  };
+  const _setTab = setTab;
+  setTab = (t) => { _setTab(t); $("pat").hidden = t !== "pat"; if (t === "pat") sync(); };
+  let shown = null;                 // the model the results on the tab belong to
+
+  function sync() {
+    const ok = arch && arch.traceable, L = nL(), H = nH();
+    opts($("pab-layer"), Array.from({ length: L }, (_, l) => [l, "L" + l]), trace ? sel.layer : null);
+    opts($("pab-head"), Array.from({ length: H }, (_, h) => [h, "h" + h]), trace && sel.head >= 0 ? sel.head : null);
+    if (trace && sel.head >= 0) $("pab-block").value = "head";
+    $("pab-headl").hidden = $("pab-block").value !== "head";
+    const lays = [[-1, "embedding"], ...Array.from({ length: L }, (_, l) => [l, "after L" + l])];
+    opts($("ps-layer"), lays, trace ? sel.layer : null);
+    opts($("ps-tlayer"), [["", "same layer"], ...lays]);
+    let msg;
+    if (!ok) msg = arch ? "This model has no numpy reference: interventions need one (the integer transformer and the integer hybrid have)." : "No model.";
+    else if (!trace) msg = "Ablation and Patchscope work on the Activations tab's context: inspect a reply or text there first (its selected layer, head and position are the defaults here). Activation patching takes its own two texts.";
+    else msg = `Context: the Activations tab's ${trace.tokens.length} tokens · selected position ${sel.pos} ${q(piece(trace.tokens[sel.pos]))} · layer ${sel.layer}` + (sel.head >= 0 ? ` · head ${sel.head}` : "");
+    $("pat-ctx").textContent = msg;
+    $("ps-pos").textContent = trace ? `at position ${sel.pos} ${q(piece(trace.tokens[sel.pos]))}` : "";
+    for (const id of ["pab-run", "ps-run"]) $(id).disabled = !(ok && trace);
+    $("pp-run").disabled = !ok || $("pp-run").dataset.bad === "1";
+    if (shown && shown !== (info && info.id)) { for (const id of ["pab-out", "pp-out", "ps-out"]) $(id).replaceChildren(); shown = null; }
+  }
+  $("pab-block").onchange = () => { $("pab-headl").hidden = $("pab-block").value !== "head"; };
+
+  function bars(d, top, mark) {
+    return el("div", { className: "bars" }, ...top.map(([id, p]) => el("div", { className: "bar" },
+      el("span", { className: "lab", textContent: q(pc(d, id)) }),
+      el("div", { className: "track" }, el("div", { className: "fill", style: `width:${p * 100}%;${id === mark ? "background:var(--neg)" : ""}` })),
+      el("span", { className: "num", textContent: pct(p) }))));
+  }
+  function summary(d) {
+    const b = d.base, n = d.new;
+    return el("div", { className: "pat-num" },
+      `${d.site} (${d.mode}, ${d.positions === "all" ? "all positions" : "positions " + d.positions.join(", ")}) → position ${d.pos}, ${q(pc(d, d.target))}: `,
+      el("b", { textContent: `log p ${b.logp.toFixed(2)} → ${n.logp.toFixed(2)} (${sgn(d.delta_logp)})` }),
+      ` · p ${pct(b.p)} → ${pct(n.p)} · rank ${b.rank + 1} → ${n.rank + 1} · KL ${d.kl.toFixed(3)} nats · ${d.ms} ms`);
+  }
+
+  // (1) ablation
+  $("pab-run").onclick = async () => {
+    const l = $("pab-layer").value, b = $("pab-block").value, t = $("pab-target").value, out = $("pab-out");
+    const req = { model: info.id, ids: trace.tokens, site: b === "head" ? `${l}.head.${$("pab-head").value}` : `${l}.${b}`,
+                  pos: sel.pos, mode: $("pab-mode").value, positions: $("pab-where").value === "sel" ? [sel.pos] : null,
+                  target: t === "" ? null : t };
+    $("pab-run").disabled = true;
+    out.replaceChildren(el("p", { className: "hint", textContent: "running…" }));
+    try {
+      const d = await api("/api/patch/ablate", req);
+      shown = info.id;
+      const P = palette(), mx = Math.max(1e-9, ...d.next_delta.filter(v => v != null).map(Math.abs));
+      const strip = el("div", { className: "toks", style: "margin-top:6px" }, ...d.tokens.map((id, k) => {
+        const v = k > 0 ? d.next_delta[k - 1] : null;
+        const s = el("span", { className: "tok" + (k === d.pos ? " sel" : ""), textContent: show(pc(d, id)) || "∅",
+                               title: v == null ? `position ${k}` : `position ${k}: Δ log p of this token ${sgn(v)}` });
+        if (v != null) s.style.background = rgbs(div(P, v / mx));
+        return s;
+      }));
+      out.replaceChildren(summary(d),
+        el("div", { className: "pat-two" },
+          el("div", {}, el("h2", { textContent: "Before" }), bars(d, d.base.top, d.target)),
+          el("div", {}, el("h2", { textContent: "After" }), bars(d, d.new.top, d.target))),
+        el("h2", { style: "margin-top:10px", textContent: "Every token's log p after the ablation" }), strip,
+        el("p", { className: "hint", textContent: `Each token shaded by the change in its log p given what came before: blue up, red down (±${mx.toFixed(2)} at full colour); the target is red in the bars.` }));
+    } catch (e) { out.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+    finally { $("pab-run").disabled = false; }
+  };
+
+  // an "ablate" button on each head of the Activations tab
+  const _drawAttn = drawAttn;
+  drawAttn = async () => {
+    await _drawAttn();
+    if (!(arch && arch.traceable) || !trace) return;
+    if (!$("pat-headres")) $("heads").after(el("div", { id: "pat-headres", className: "pat-out" }));
+    $("heads").querySelectorAll(".head").forEach((hd, h) => {
+      const lab = hd.querySelector(".lab");
+      if (!lab || lab.querySelector(".pat-mini")) return;
+      lab.append(el("button", { type: "button", className: "pat-mini", textContent: "ablate",
+        title: `zero head ${h} at every position and see position ${sel.pos}'s prediction`,
+        onclick: (e) => { e.stopPropagation(); headAblate(h); } }));
+    });
+  };
+  async function headAblate(h) {
+    const box = $("pat-headres"), site = `${sel.layer}.head.${h}`;
+    box.replaceChildren(el("p", { className: "hint", textContent: `ablating ${site}…` }));
+    try {
+      const d = await api("/api/patch/ablate", { model: info.id, ids: trace.tokens, site, pos: sel.pos });
+      box.replaceChildren(summary(d), el("div", { className: "hint" },
+        "new top: " + d.new.top.slice(0, 3).map(([id, p]) => `${q(pc(d, id))} ${pct(p)}`).join(" · ") + " — more on the ",
+        el("a", { href: "#", style: "color:var(--accent)", textContent: "Interventions tab", onclick: (e) => { e.preventDefault(); setTab("pat"); } })));
+    } catch (e) { box.replaceChildren(el("p", { className: "err", textContent: e.message })); }
+  }
+
+  // (2) activation patching
+  const counts = {}, timers = {};
+  const TA = { c: ["pp-clean", "pp-nc"], x: ["pp-corrupt", "pp-nx"] };
+  async function count(w) {
+    const ta = $(TA[w][0]), text = ta.value;
+    store.set("patch." + w, text);
+    try { const r = await api("/api/tokenize", { text }); if (ta.value !== text) return; counts[w] = r.ids.length + 1; }
+    catch { counts[w] = null; }
+    const bad = counts.c != null && counts.x != null && counts.c !== counts.x;
+    for (const k of ["c", "x"]) {
+      $(TA[k][1]).textContent = counts[k] == null ? "–" : `${counts[k]} tokens (with BOS)`;
+      $(TA[k][1]).className = bad ? "err" : "";
+    }
+    $("pp-run").dataset.bad = bad ? "1" : "";
+    $("pp-run").disabled = bad || !(arch && arch.traceable);
+    $("pp-status").textContent = bad ? "the two texts must have the same number of tokens" : "";
+    $("pp-status").className = bad ? "hint err" : "hint";
+  }
+  for (const w of ["c", "x"]) {
+    $(TA[w][0]).value = store.get("patch." + w, "");
+    $(TA[w][0]).oninput = () => { clearTimeout(timers[w]); timers[w] = setTimeout(() => count(w), 250); };
+  }
+  const MAPS = [["resid", "Residual stream", "The residual entering layer 0 (embed), then after each layer."],
+                ["attn", "Attention output", "What each layer's attention adds to the residual."],
+                ["ffn", "FFN output", "What each layer's FFN adds to the residual."],
+                ["head", "Heads", "One head's output (before the output projection) at every position."]];
+  function drawMap(m, C, colTitle, diff) {
+    const R = m.data.length, lab = 46, top = diff ? 7 : 0, ch = 18;
+    const wrap = el("div", { className: "scrollx" }), c = el("canvas");
+    wrap.append(c);
+    requestAnimationFrame(() => {
+      const cw = Math.max(10, Math.min(30, Math.floor(((wrap.clientWidth || 300) - lab) / C)));
+      const dpr = devicePixelRatio || 1, W = lab + cw * C, H = top + ch * R;
+      c.width = W * dpr; c.height = H * dpr; c.style.width = W + "px"; c.style.height = H + "px";
+      const g = c.getContext("2d"), P = palette();
+      g.scale(dpr, dpr);
+      g.font = "11px ui-monospace, monospace"; g.textAlign = "right"; g.textBaseline = "middle";
+      g.fillStyle = P.line; g.fillRect(lab - 1, top - 1, cw * C + 1, ch * R + 1);     // the grid: 0 is the panel's colour
+      for (let r = 0; r < R; r++) {
+        g.fillStyle = P.ink; g.fillText(m.rows[r], lab - 6, top + r * ch + ch / 2);
+        for (let k = 0; k < C; k++) {
+          const v = m.data[r][k];
+          g.fillStyle = v == null ? P.line : rgbs(div(P, Math.max(-1, Math.min(1, v))));
+          g.fillRect(lab + k * cw, top + r * ch, cw - 1, ch - 1);
+        }
+      }
+      if (diff) { g.fillStyle = P.accent; diff.forEach((x, k) => { if (x) g.fillRect(lab + k * cw, 1, cw - 1, 4); }); }
+      const cell = (e) => {
+        const b = c.getBoundingClientRect(), k = Math.floor((e.clientX - b.left - lab) / cw), r = Math.floor((e.clientY - b.top - top) / ch);
+        return k >= 0 && k < C && r >= 0 && r < R ? [r, k] : null;
+      };
+      c.onmousemove = (e) => {
+        const z = cell(e);
+        if (!z) return tip();
+        const [r, k] = z, v = m.data[r][k];
+        tip(e, [el("div", { className: "mono", textContent: `${m.rows[r]} · ${colTitle(k)}` }),
+                el("div", { textContent: v == null ? "undefined: the clean and corrupted logit differences are equal" : `restored: ${v.toFixed(3)}` })]);
+      };
+      c.onmouseleave = () => tip();
+    });
+    return wrap;
+  }
+  function renderSweep(d) {
+    const diff = d.clean.map((t, k) => t !== d.corrupt[k]);
+    const posTitle = (k) => `position ${k} ${q(pc(d, d.clean[k]))}` + (diff[k] ? ` (corrupted: ${q(pc(d, d.corrupt[k]))})` : "");
+    const pick = (id, p, which) => el("button", { type: "button", className: "pat-chip", textContent: `${q(pc(d, id))} ${pct(p)}`,
+      title: `use #${id} as the ${which} token`, onclick: () => { $(which === "answer" ? "pp-answer" : "pp-wrong").value = "#" + id; } });
+    const maps = el("div", { className: "pat-maps" });
+    for (const [k, name, note] of MAPS) {
+      const m = d.maps[k];
+      if (!m) continue;
+      const head = k === "head";
+      maps.append(el("div", { style: "min-width:0" }, el("h2", { textContent: `${name} · ${head ? "layer × head" : "layer × position"}` }),
+        drawMap(m, head ? m.cols.length : d.T, head ? (h) => `head ${h}, every position` : posTitle, head ? null : diff),
+        el("p", { className: "hint", textContent: note })));
+    }
+    $("pp-out").replaceChildren(...[
+      el("p", { className: "pat-num", style: "margin:10px 0 4px" },
+        `answer ${q(pc(d, d.answer))} (#${d.answer}) vs wrong ${q(pc(d, d.wrong))} (#${d.wrong}): logit difference clean `,
+        el("b", { textContent: d.clean_ld.toFixed(2) }), ", corrupted ", el("b", { textContent: d.corrupt_ld.toFixed(2) }),
+        ` · ${d.forwards} forwards in ${(d.ms / 1000).toFixed(2)} s`),
+      d.degenerate ? el("p", { className: "err", textContent: "The clean and corrupted runs have the same logit difference: nothing to restore (choose other answer / wrong tokens)." }) : null,
+      el("div", { className: "row hint", style: "gap:4px" }, "clean top:", ...d.clean_top.map(([id, p]) => pick(id, p, "answer"))),
+      el("div", { className: "row hint", style: "gap:4px;margin-top:4px" }, "corrupted top:", ...d.corrupt_top.map(([id, p]) => pick(id, p, "wrong"))),
+      el("div", { className: "row hint", style: "margin-top:8px;gap:6px" }, el("span", { textContent: "−1" }), el("div", { className: "pat-scale" }),
+        el("span", { textContent: "+1 · a mark above a column: the texts differ there" })),
+      maps].filter(Boolean));
+  }
+  $("pp-run").onclick = async () => {
+    const tokv = (v) => v.trim() === "" ? null : v;
+    $("pp-run").disabled = true;
+    $("pp-status").textContent = "running…"; $("pp-status").className = "hint";
+    try {
+      const d = await api("/api/patch/sweep", { model: info.id, clean: $("pp-clean").value, corrupt: $("pp-corrupt").value,
+                                                answer: tokv($("pp-answer").value), wrong: tokv($("pp-wrong").value) });
+      shown = info.id;
+      $("pp-status").textContent = "";
+      renderSweep(d);
+    } catch (e) { $("pp-status").textContent = e.message; $("pp-status").className = "hint err"; }
+    finally { $("pp-run").disabled = $("pp-run").dataset.bad === "1"; }
+  };
+
+  // (3) Patchscope
+  $("ps-run").onclick = async () => {
+    $("ps-run").disabled = true;
+    $("ps-status").textContent = "decoding…"; $("ps-status").className = "hint";
+    const tl = $("ps-tlayer").value;
+    try {
+      const d = await api("/api/patch/scope", { model: info.id, src: trace.tokens, layer: Number($("ps-layer").value), pos: sel.pos,
+        target: $("ps-target").value, target_layer: tl === "" ? null : Number(tl), n: Number($("ps-n").value) || 8 });
+      shown = info.id;
+      $("ps-status").textContent = `${d.ms} ms`;
+      const toks = (arr) => el("div", { className: "toks", style: "margin-top:4px" }, ...arr.map(([id, p]) => {
+        const s = el("span", { className: "tok", textContent: show(pc(d, id)) || "∅", title: `#${id} · p ${pct(p)}` });
+        s.style.background = rgbs(seq(palette(), p));
+        if (p > 0.6) s.style.color = css("--accent-ink");
+        return s;
+      }));
+      const prompt = d.target.map((id, k) => k === d.target_pos ? `⟦${show(pc(d, id))}⟧` : show(pc(d, id))).join("");
+      $("ps-out").replaceChildren(
+        el("p", { className: "hint", style: "margin:0" },
+          `the residual ${d.layer < 0 ? "of the embedding" : "after layer " + d.layer} at position ${d.pos} ${q(pc(d, d.src[d.pos]))} → `,
+          el("span", { className: "mono", style: "overflow-wrap:anywhere", textContent: prompt }),
+          d.target_layer < 0 ? " (as its embedding)" : ` (after layer ${d.target_layer})`),
+        el("h2", { style: "margin-top:10px", textContent: "With the patch" }), toks(d.tokens),
+        el("h2", { style: "margin-top:10px", textContent: "Without it" }), toks(d.plain),
+        el("p", { className: "hint", textContent: "Tokens shaded by their probability; ⟦·⟧ marks the placeholder." }));
+    } catch (e) { $("ps-status").textContent = e.message; $("ps-status").className = "hint err"; }
+    finally { $("ps-run").disabled = false; }
+  };
+
+  const _select = select;
+  select = (p) => { _select(p); if (tab === "pat") sync(); };
+  for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
+})();
+// ---- /patching
 </script>
 </body>
 </html>
