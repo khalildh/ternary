@@ -75,6 +75,7 @@ from .engine import TextStream
 from .prompts import BOS, build_prompt
 from .sampling import Params
 
+NEURON_EDGE_THRESHOLD = 0.9   # the share of edge influence a neuron graph keeps (feature graphs: 0.98)
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
             "calc": False}
@@ -420,6 +421,7 @@ class Chat:
             raise IndexError(f"position {pos} of {len(ids)}")
         target = req.get("target")
         kw = {k: req[k] for k in ("node_threshold", "edge_threshold", "max_nodes") if req.get(k) is not None}
+        kw.setdefault("edge_threshold", NEURON_EDGE_THRESHOLD)    # neuron graphs are dense: keep fewer edges
         g = NG.neuron_graph(self.get(rec["model"]), ids, pos=pos % len(ids),
                             target=None if target in (None, "") else int(target), pieces=self.tok.pieces,
                             group=req.get("group") or "none", **kw)
