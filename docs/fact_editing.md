@@ -34,6 +34,18 @@ wrt C is sum_t sqrt(D) err_t (x) xy_t: SGD on C alone is the delta rule with the
   every target token is the argmax, i.e. greedy decoding writes the target), and the held-out loss by the compiled
   trainer's eval mode (262144 tokens of data/mix valid, and data/sft-mix valid with its loss mask).
 - `edit/facts.py`: the fact sets; `edit/__main__.py` the CLI; `edit/sweep.py` the experiments below.
+- How the evaluation runs: `evaluate()` (and `Baseline`) gather every integer-model query of one evaluation (the
+  score rows of the exact / paraphrase / neighbor / unrelated prompts, the greedy chat replies) into one batch
+  (`evaluate.Queries`, `model.int_batch`), answered by one run of the compiled model
+  (`examples/edit_eval_hybrid.tern`, built into build/edit_eval_hybrid when missing or stale; GPU by default,
+  TERN_DEVICE=cpu for the tensor code): the edited parameters are written as a checkpoint under build/edit-eval/
+  (unchanged arrays as links to the loaded checkpoint's files), score jobs run as the training forward on rows
+  right-padded to 32 / 64 / ... tokens, greedy jobs on the incremental decoder with up to 32 prompts as its rows.
+  The integers are the numpy spec's (tests/test_edit_eval.py: bit for bit on tiny checkpoints, compiled CPU / GPU
+  and interpreted; on the SFT checkpoint the 10-fact result dict of edit.multi's first configuration is identical).
+  One evaluation of 10 facts x 12 paraphrases: EVAL_TIMES. `EDIT_INT=numpy` runs the numpy spec instead
+  (`int_logits` / `int_greedy`: tern/intref_hybrid.py's training forward and tern/intref_hybrid_decode.py, one CPU
+  core), the reference.
 
 ```sh
 uv run python -m edit runs/sft-mix-d768/step_04883 --fact Zorbania Quellport --kl 4 --steps 60 \
