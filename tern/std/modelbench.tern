@@ -552,8 +552,12 @@ fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
 
 # ------------------------------------------------------------------ tasks: multiple choice by log-likelihood
 
-# one item: a context, the continuations to choose from, the right one
-type Item = { context: str, choices: list[str], gold: int }
+# One item: options, each a (context, continuation) pair scored by the log-likelihood of the continuation's tokens
+# after the context's. Option i is (contexts[i], choices[i]) where a list of one entry serves every option: one
+# context and several continuations (multiple choice), several contexts and one continuation (WinoGrande's partial
+# scoring), or one of each (target: a LAMBADA-style item, scored by whether the continuation is the model's greedy
+# continuation and by its log-likelihood).
+type Item = { contexts: list[str], choices: list[str], gold: int, target: logic }
 
 fn _jstr(v, k) {
     return match json.get(v, k) {
@@ -562,43 +566,64 @@ fn _jstr(v, k) {
     }
 }
 
+fn _jstrs(v, k, pre: str) -> list[str] {
+    let out = []
+    match json.get(v, k) {
+        Some(e) => {
+            for x in unwrap_or(json.as_list(e), []) { push(out, pre + unwrap_or(json.as_str(x), "")) }
+        }
+        None => {}
+    }
+    return out
+}
+
+fn _jint(v, k) -> int {
+    return match json.get(v, k) {
+        Some(l) => match json.as_int(l) {
+            Some(n) => n
+            None => unwrap_or(ok(try_parse_int(unwrap_or(json.as_str(l), "-1"))), -1)
+        }
+        None => -1
+    }
+}
+
+fn n_options(it: Item) -> int { return max(len(it.contexts), len(it.choices)) }
+fn _at(xs: list[str], i) -> str { return xs[min(i, len(xs) - 1)] }
+
 # A line of a task file in one of the formats it may come in:
 #   BLiMP          {"sentence_good": s, "sentence_bad": s}        -> no context, choices [good, bad], gold 0
 #   HellaSwag      {"ctx": s, "endings": [s...], "label": n}      -> choices " " + ending
 #   generic        {"context": s, "choices": [s...], "gold": n}   -> choices as given (include leading spaces)
+#   partial        {"contexts": [s...], "continuation": s, "gold": n}  -> the continuation after each context
+#                  (WinoGrande as lm-evaluation-harness scores it: the sentence's end after each filled-in start)
+#   target         {"context": s, "target": s}                    -> greedy match and log-likelihood of the target
+#                  (LAMBADA: the last word, with its leading space)
 fn parse_item(line: str) -> Option[Item] {
     let pv = json.parse(line)
     if is_err(pv) { return None }
     let v = unwrap(pv)
     if _jstr(v, "sentence_good") != "" {
-        return Some(Item { context: "", choices: [_jstr(v, "sentence_good"), _jstr(v, "sentence_bad")], gold: 0 })
+        return Some(Item { contexts: [""], choices: [_jstr(v, "sentence_good"), _jstr(v, "sentence_bad")], gold: 0,
+                           target: false })
     }
-    let ends = json.get(v, "endings")
-    let pre = " "
-    let ctx = _jstr(v, "ctx")
-    let label = json.get(v, "label")
-    if is_none(ends) {
-        ends = json.get(v, "choices")
-        pre = ""
-        ctx = _jstr(v, "context")
-        label = json.get(v, "gold")
+    let it = Item { contexts: [""], choices: [], gold: -1, target: false }
+    if is_some(json.get(v, "endings")) {
+        it = Item { contexts: [_jstr(v, "ctx")], choices: _jstrs(v, "endings", " "), gold: _jint(v, "label"), ..it }
+    } else if is_some(json.get(v, "contexts")) {
+        it = Item { contexts: _jstrs(v, "contexts", ""), choices: [_jstr(v, "continuation")], gold: _jint(v, "gold"), ..it }
+    } else if is_some(json.get(v, "target")) {
+        let t = _jstr(v, "target")
+        if t == "" { return None }
+        return Some(Item { contexts: [_jstr(v, "context")], choices: [t], gold: 0, target: true })
+    } else if is_some(json.get(v, "choices")) {
+        it = Item { contexts: [_jstr(v, "context")], choices: _jstrs(v, "choices", ""), gold: _jint(v, "gold"), ..it }
+    } else {
+        return None
     }
-    let choices = []
-    match ends {
-        Some(e) => {
-            for x in unwrap_or(json.as_list(e), []) { push(choices, pre + unwrap_or(json.as_str(x), "")) }
-        }
-        None => { return None }
-    }
-    let gold = match label {
-        Some(l) => match json.as_int(l) {
-            Some(n) => n
-            None => parse_int(unwrap_or(json.as_str(l), "-1"))
-        }
-        None => -1
-    }
-    if gold < 0 | gold >= len(choices) { return None }
-    return Some(Item { context: ctx, choices: choices, gold: gold })
+    if len(it.contexts) == 0 | len(it.choices) == 0 { return None }
+    if len(it.contexts) > 1 & len(it.choices) > 1 & len(it.contexts) != len(it.choices) { return None }
+    if it.gold < 0 | it.gold >= n_options(it) { return None }
+    return Some(it)
 }
 
 fn _basename(path: str) -> str {
@@ -610,19 +635,52 @@ fn _basename(path: str) -> str {
     return b
 }
 
-# log-likelihood of the continuation tokens after the context tokens (cut from the left to the model's context)
-fn _loglik(M: Model, ctx: list[int], cont: list[int]) -> float {
-    let seq = concat(ctx, cont)
-    let lo = 0
-    let n = len(seq)
-    if M.max_len > 0 & n - 1 > M.max_len { lo = n - 1 - M.max_len }
-    let lg = M.score(tensor(slice(seq, lo, n - 1), "int64"))
-    _check_logits(M, lg, n - 1 - lo)
-    let ll = 0.0
-    for j in len(ctx)..n {
-        if j - 1 - lo >= 0 { ll = ll - token_stats(lg[j - 1 - lo], seq[j]).nll }
+# A model may score several sequences at once (a batched forward: the options of an item as the rows of one batch).
+# An adapter that can registers it with set_score_many before run; it returns what score returns, for each sequence.
+let _MANY: list[fn(list[tensor[int64, 1]]) -> list[tensor[float32, 2]]] = []
+fn set_score_many(f: fn(list[tensor[int64, 1]]) -> list[tensor[float32, 2]]) { push(_MANY, f) }
+
+fn _score_all(M: Model, seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
+    if len(_MANY) > 0 { return _MANY[0](seqs) }
+    let out = []
+    for s in seqs { push(out, M.score(s)) }
+    return out
+}
+
+# For each option (ctx, cont): the log-likelihood of the continuation tokens after the context tokens (the sequence
+# cut from the left to the model's context; tokens cut off are not scored) and the greedy credit: the probability,
+# ties broken at random, that every continuation token is the model's top token
+fn _logliks(M: Model, ctxs: list[list[int]], conts: list[list[int]]) -> list[(float, float)] {
+    let seqs = []
+    let los = []
+    for i in 0..len(ctxs) {
+        let seq = concat(ctxs[i], conts[i])
+        let n = len(seq)
+        let lo = 0
+        if M.max_len > 0 & n - 1 > M.max_len { lo = n - 1 - M.max_len }
+        push(seqs, tensor(slice(seq, lo, n - 1), "int64"))
+        push(los, lo)
     }
-    return ll
+    let lgs = _score_all(M, seqs)
+    let out = []
+    for i in 0..len(ctxs) {
+        let seq = concat(ctxs[i], conts[i])
+        let n = len(seq)
+        let lo = los[i]
+        let lg = lgs[i]
+        _check_logits(M, lg, n - 1 - lo)
+        let ll = 0.0
+        let greedy = 1.0
+        for j in len(ctxs[i])..n {
+            if j - 1 - lo >= 0 {
+                let st = token_stats(lg[j - 1 - lo], seq[j])
+                ll = ll - st.nll
+                greedy = greedy * topk(st.above, st.equal, 1)
+            }
+        }
+        push(out, (ll, greedy))
+    }
+    return out
 }
 
 # credit for picking `gold` by the largest score, ties split evenly
@@ -637,8 +695,10 @@ fn _pick(scores: list[float], gold) -> float {
     return 1.0 / float(ties)
 }
 
-# acc: the choice of largest log-likelihood; acc_norm: of largest log-likelihood per byte of the choice
-# (lm-evaluation-harness, which normalizes by characters). An empty context starts from <|endoftext|>.
+# Multiple choice: acc picks the option of largest log-likelihood, acc_norm of largest log-likelihood per byte of its
+# continuation (lm-evaluation-harness, which normalizes by characters); chance: the mean of 1 / options. Target items:
+# acc is the greedy match (lm-evaluation-harness LAMBADA `acc`), nll the mean negative log-likelihood of the target,
+# ppl its exp (the harness's `perplexity`). An empty context starts from <|endoftext|>.
 fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
     let r = _new()
     if len(c.tasks) == 0 { return r }
@@ -648,37 +708,85 @@ fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
     }
     let eot = unwrap_or(bpe.token_id(tk, "<|endoftext|>"), 0)
     let limit = parse_int(opt(c, "task-limit", "0"))
+    # items are scored in groups of about `task-batch` options (one score_many call: the same numbers, fewer calls)
+    let group = max(parse_int(opt(c, "task-batch", "8")), 1)
     for path in c.tasks {
         let name = "tasks." + _basename(path) + "."
-        let errs = []
-        let acc = 0.0
-        let accn = 0.0
+        let items = []
         let skipped = 0
         for line in read_lines(path) {
-            if trim(line) != "" & (limit <= 0 | len(errs) < limit) {
+            if trim(line) != "" & (limit <= 0 | len(items) < limit) {
                 match parse_item(line) {
-                    Some(it) => {
-                        let ctx = bpe.encode(tk, it.context)
-                        if len(ctx) == 0 { ctx = [eot] }
-                        let ll = []
-                        let lln = []
-                        for ch in it.choices {
-                            let x = _loglik(M, ctx, bpe.encode(tk, ch))
-                            push(ll, x)
-                            push(lln, x / float(max(len(ch), 1)))
-                        }
-                        let a = _pick(ll, it.gold)
-                        acc = acc + a
-                        accn = accn + _pick(lln, it.gold)
-                        push(errs, 1.0 - a)
-                    }
+                    Some(it) => push(items, it)
                     None => { skipped = skipped + 1 }
                 }
             }
         }
+        let errs = []
+        let acc = 0.0
+        let accn = 0.0
+        let chance = 0.0
+        let n_mc = 0
+        let n_tgt = 0
+        let tnll = 0.0
+        let i0 = 0
+        while i0 < len(items) {
+            let i1 = i0
+            let n_opt = 0
+            while i1 < len(items) & n_opt < group {
+                n_opt = n_opt + n_options(items[i1])
+                i1 = i1 + 1
+            }
+            let ctxs = []
+            let conts = []
+            for k in i0..i1 {
+                let it = items[k]
+                for i in 0..n_options(it) {
+                    let ctx = bpe.encode(tk, _at(it.contexts, i))
+                    if len(ctx) == 0 { ctx = [eot] }
+                    push(ctxs, ctx)
+                    push(conts, bpe.encode(tk, _at(it.choices, i)))
+                }
+            }
+            let all = _logliks(M, ctxs, conts)
+            let o = 0
+            for k in i0..i1 {
+                let it = items[k]
+                let res = slice(all, o, o + n_options(it))
+                o = o + n_options(it)
+                if it.target {
+                    acc = acc + res[0].1
+                    tnll = tnll - res[0].0
+                    n_tgt = n_tgt + 1
+                    push(errs, 1.0 - res[0].1)
+                } else {
+                    let ll = []
+                    let lln = []
+                    for i in 0..len(res) {
+                        push(ll, res[i].0)
+                        push(lln, res[i].0 / float(max(len(_at(it.choices, i)), 1)))
+                    }
+                    let a = _pick(ll, it.gold)
+                    acc = acc + a
+                    accn = accn + _pick(lln, it.gold)
+                    chance = chance + 1.0 / float(len(ll))
+                    n_mc = n_mc + 1
+                    push(errs, 1.0 - a)
+                }
+            }
+            i0 = i1
+        }
+
         let n = max(len(errs), 1)
         _put(r, name + "acc", acc / float(n))
-        _put(r, name + "acc_norm", accn / float(n))
+        if n_mc > 0 {
+            _put(r, name + "acc_norm", accn / float(n_mc))
+            _put(r, name + "chance", chance / float(n_mc))
+        }
+        if n_tgt > 0 {
+            _put(r, name + "nll", tnll / float(n_tgt))
+            _put(r, name + "ppl", exp(tnll / float(n_tgt)))
+        }
         _put(r, name + "acc_se", _se(errs))
         _put(r, name + "items", float(len(errs)))
         _put(r, name + "skipped", float(skipped))
