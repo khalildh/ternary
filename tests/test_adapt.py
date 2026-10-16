@@ -4,13 +4,12 @@ examples/adapt_demo.tern; the compiler's checker on every program, compiled vs i
 compiler runs."""
 
 import os
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.check import check_source
 from tern.compiler import build
 from tern.interp import Interpreter
@@ -18,7 +17,7 @@ from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",
 )
 

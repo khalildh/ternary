@@ -4,13 +4,12 @@ database (tern/rules.py): proofs, counterexamples, what the prover rejects, run-
 database = sym's (LANGUAGE.md §34, docs/adapt.md)."""
 
 import os
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern import compiler as C
 from tern import parser as P
 from tern import rules as R
@@ -21,7 +20,7 @@ from tern.runtime import INT_MAX, TernError, wrap
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",
 )
 
