@@ -195,6 +195,18 @@ PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS)
 # (every component printable too: Checker.deep_allow; CodeGen.print_helper)
 PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set", "tensor")
 DEEP_KINDS = ("adt", "tup", "list", "map", "set")  # kinds whose components Checker.deep_allow checks
+# GF(3) and the trit algebra on two trits (x0, x1; -1 / 0 / +1) -> x0, inline (tern/tvec.py); the tvec_<name>
+# versions are plane ops in tern/rt_tvec.c
+_GF3_WRAP = ["cmp x0, #1", "sub x2, x0, #3", "csel x0, x2, x0, gt",  # +2 -> -1
+             "cmn x0, #1", "add x2, x0, #3", "csel x0, x2, x0, lt"]  # -2 -> +1
+TRIT_OPS = {
+    "gf3_add": ["add x0, x0, x1", *_GF3_WRAP],
+    "gf3_sub": ["sub x0, x0, x1", *_GF3_WRAP],
+    "gf3_mul": ["mul x0, x0, x1"],
+    "consensus": ["cmp x0, x1", "csel x0, x0, xzr, eq"],
+    # saturating sum = sign(a + b) on -2..2
+    "accept": ["add x0, x0, x1", "cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
+}
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
     "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
@@ -366,6 +378,10 @@ class Checker(TTY.TensorChecker):
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_dot": ([TVEC, TVEC], INT),
         "tvec_any": ([TVEC], LOGIC),
+        # GF(3) and the trit algebra: inline on trits (TRIT_OPS), plane ops on tvecs (rt_tvec.c)
+        **{f: ([TRIT, TRIT], TRIT) for f in TRIT_OPS},
+        **{f"tvec_{f}": ([TVEC, TVEC], TVEC) for f in TRIT_OPS},
+        "tvec_matches": ([TVEC, TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
         # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
@@ -3808,6 +3824,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
                 "logic": [], "trit": [],
+                **TRIT_OPS,
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
                 **self.INLINE,
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
@@ -4288,7 +4305,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                     fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
                 if name in ARRAY_BUILTINS and n.args:
                     array_uses.add(id(n.args[0]))
-                if name == "tvec_dot":
+                if name in ("tvec_dot", "tvec_matches"):
                     array_uses.update(id(a) for a in n.args)
         for n in nodes:
             if isinstance(n, P.SetIndex) and self.type(n.obj) == TVEC:  # copy-on-write may allocate
@@ -4322,7 +4339,7 @@ class CodeGen(DataGen, TTY.TensorGen):
 
 
 REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
-ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot", "tvec_matches"}
 
 
 # Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
@@ -4415,7 +4432,7 @@ def compile_source(src, path=None):
 
 # Builtins that read a tvec argument without keeping a reference to it.
 BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
-                      "tvec_any", "tvec_dot"}
+                      "tvec_any", "tvec_dot", "tvec_matches", *(f"tvec_{f}" for f in TRIT_OPS)}
 
 
 def tvec_borrows(prog, checker):

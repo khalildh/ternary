@@ -341,6 +341,12 @@ HINTS = [
     (r"tvec element assignment needs a variable", "tvecs are values: `v[i] = t` rebinds the variable v. Copy "
                                                   "the element out, change it, store it back: `let v = xs[0]; "
                                                   "v[1] = '+'; xs[0] = v`."),
+    (r"(gf3_add|gf3_sub|gf3_mul|consensus|accept)\(\) needs trits", "gf3_add / gf3_sub / gf3_mul / consensus / "
+                                                                    "accept take two trits ('-' '0' '+'; `sign(n)` "
+                                                                    "makes one from an int); on tvecs use the "
+                                                                    "elementwise tvec_gf3_add, ..., tvec_accept."),
+    (r"on tvecs of lengths", "trit-wise tvec operations and comparisons need equal lengths: slice the longer "
+                             "one (`v[0..n]`) first."),
     (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
                                   "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),

@@ -656,6 +656,7 @@ changes the variable v and nothing else.
 | `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
+| `tvec_gf3_add(a, b)` ... `tvec_accept(a, b)`, `tvec_matches(rule, key)` | GF(3), consensus, accept-anything elementwise; wildcard match (below) |
 | `v[lo..hi]` | a new tvec of trits `lo <= i < hi` (`0 <= lo <= hi <= len`; may be empty) |
 | `v[i] = t` | rebinds the variable v to v with trit i replaced (`0 <= i < len`) |
 
@@ -696,6 +697,49 @@ xs[0][1] = '+'
 # error: tvec element assignment needs a variable
 ```
 
+### GF(3) and the trit algebra
+
+Balanced trits are the field **GF(3)**: `'-'` is -1 ≡ 2 (mod 3), so add and subtract wrap
+(`'+' + '+'` is `'-'`), multiplication is the ordinary product, and every nonzero element is its
+own inverse. Two more operations come from ternary logic: **consensus** keeps a trit where both
+sides agree and gives `'0'` otherwise, and **accept-anything** lets `'0'` ("no opinion") yield to
+the other side, keeps agreeing trits and cancels opposite ones to `'0'` (it is the saturating sum,
+`max(-1, min(1, a + b))`). On trits (inline in compiled code; usable in `parallel` bodies):
+
+| a, b → | `gf3_add` | `gf3_sub` | `gf3_mul` | `consensus` | `accept` |
+|---|---|---|---|---|---|
+| `-` `-` | `+` | `0` | `+` | `-` | `-` |
+| `-` `0` | `-` | `-` | `0` | `0` | `-` |
+| `-` `+` | `0` | `+` | `-` | `0` | `0` |
+| `0` `-` | `-` | `+` | `0` | `0` | `-` |
+| `0` `0` | `0` | `0` | `0` | `0` | `0` |
+| `0` `+` | `+` | `-` | `0` | `0` | `+` |
+| `+` `-` | `0` | `-` | `-` | `0` | `0` |
+| `+` `0` | `+` | `+` | `0` | `0` | `+` |
+| `+` `+` | `-` | `0` | `+` | `+` | `+` |
+
+The tvec versions apply them elementwise to equal-length vectors (`tvec_gf3_add`, `tvec_gf3_sub`,
+`tvec_gf3_mul`, `tvec_consensus`, `tvec_accept`), and `tvec_matches(rule, key)` is a TCAM row:
+`true` iff `key[i] == rule[i]` wherever `rule[i]` is not `'0'` (`'0'` in the rule = don't care), else
+`false`. Each is a handful of whole-plane bit operations, no per-trit loop (tern/tvec.py lists the
+formulas; `tvec_matches` doesn't allocate and is allowed in `parallel` bodies). Arguments must be
+trits (not ints or logic: `sign(n)`, `trit(l)` convert); different tvec lengths are an error.
+
+```tern
+print(gf3_add('+', '+'), gf3_sub('-', '+'), gf3_mul('-', '-'), consensus('+', '-'), accept('0', '-'))   # expect: '-' '+' '+' '0' '-'
+let a = tvec(['+', '+', '-', '0', '-'])
+let b = tvec(['+', '-', '-', '+', '0'])
+print(tvec_gf3_add(a, b), tvec_gf3_mul(a, b), tvec_gf3_sub(tvec_gf3_add(a, b), b) == a)   # expect: <tvec 5:-0++-> <tvec 5:+-+00> true
+print(tvec_consensus(a, b), tvec_accept(a, b))   # expect: <tvec 5:+0-00> <tvec 5:+0-+->
+let rule = tvec(['+', '0', '-', '0'])            # '+' at 0, '-' at 2, the rest don't care
+print(tvec_matches(rule, tvec(['+', '-', '-', '+'])), tvec_matches(rule, tvec(['+', '-', '0', '+'])))   # expect: true false
+```
+
+```tern error
+print(tvec_gf3_add(tvec_zeros(3), tvec_zeros(4)))
+# error: tvec_gf3_add() on tvecs of lengths 3 and 4
+```
+
 No ordering: `<`, `<=`, `<=>` on tvecs are errors. Trit 0 is the *least* significant digit
 (`tvec_int`), so a lexicographic order from index 0 would disagree with the numeric one, and
 neither is the obvious meaning; compare `tvec_int(a) <=> tvec_int(b)` (≤ 40 trits) or write
@@ -717,6 +761,7 @@ shadowed. Model / training builtins are in §19.
 | `int(x)` | trit → -1/0/1; float / tfloat / rational / decimal → nearest int (ties even), wrapped |
 | `float(x)` | int / tfloat / rational / decimal → nearest double |
 | `logic(t)`, `trit(l)` | trit ↔ logic (`'+'`↔true, `'0'`↔unknown, `'-'`↔false) |
+| `gf3_add(a, b)`, `gf3_sub(a, b)`, `gf3_mul(a, b)`, `consensus(a, b)`, `accept(a, b)` | the trit algebra (GF(3), consensus, accept-anything) on two trits; elementwise `tvec_*` versions: §13 |
 | `tfloat(x)`, `decimal(x)`, `rational(x)`, `rational(a, b)` | §12 |
 | `len(x)` | list / str (bytes) / tvec / ints / floats → int |
 | `push(l, v)` | append to a list in place |
@@ -960,14 +1005,14 @@ Body rules (checked statically, the same in both implementations):
   functions, nested `parallel for`, calling closures / function values, values that allocate
   (strings, software numbers, tvec operations).
 - Calls: pure builtins (`abs min max sign int float logic trit len tvec_get tvec_len tvec_count
-  tvec_all tvec_any tvec_dot`) and *parallel-safe* top-level functions — ones using only their
+  tvec_all tvec_any tvec_dot tvec_matches gf3_add gf3_sub gf3_mul consensus accept`) and *parallel-safe* top-level functions — ones using only their
   parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
   not printing / allocating, and calling only parallel-safe functions. Recursion: CPU only.
 - A reduction's body writes no arrays and ends with an expression, the iteration's value.
   Reductions may be nested in a parallel body (they run sequentially there).
 - `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
   (Metal has no f64) and only the builtins above minus `tvec_count` / `tvec_all` / `tvec_any` /
-  `tvec_dot` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
+  `tvec_dot` / `tvec_matches` and the trit algebra (`gf3_*`, `consensus`, `accept`; the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
   (float literals, unsupported builtins) or when the loop starts (outside float values), with the
   same message. Results are bit-identical to the CPU, wrap included.
 - Kernels that need threadgroup memory, barriers, simdgroup reductions or the matrix units are
