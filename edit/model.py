@@ -15,7 +15,10 @@ the grad method's delta is optimized through the int8 rounding and the clip it w
 """
 
 import math
+import os
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import mlx.core as mx
@@ -28,9 +31,17 @@ I64 = np.int64
 EPS = 1e-5
 
 
+ROOT = Path(__file__).resolve().parent.parent
+# the file each loaded array came from (id -> (array, path)): write_params links unchanged arrays instead of writing them
+_SRC = {}
+
+
 def load(ckpt):
     """(cfg, par) of an integer hybrid checkpoint RUN/step_NNNNN (RUN/cfg.npy)."""
-    return HD.load_params(str(ckpt))
+    cfg, par = HD.load_params(str(ckpt))
+    for n, a in par.items():
+        _SRC[id(a)] = (a, (Path(ckpt) / f"{n}.npy").resolve())
+    return cfg, par
 
 
 def real(par, n):
@@ -212,7 +223,8 @@ def save_checkpoint(src, dst, par, layers):
 
 
 def int_logits(cfg, par, seqs):
-    """Exact integer logits (Q16 int64, list of (T_i, V)) of token sequences, batched by length."""
+    """(The numpy spec, one CPU core: the reference of int_batch's compiled backend.)
+    Exact integer logits (Q16 int64, list of (T_i, V)) of token sequences, batched by length."""
     out = [None] * len(seqs)
     by = {}
     for i, s in enumerate(seqs):
@@ -230,7 +242,7 @@ def int_logits(cfg, par, seqs):
 
 
 def int_greedy(cfg, par, prompts, n, stop=()):
-    """Greedy continuations (lists of ids, up to n, cut at a stop id) of the prompts on the exact integer model."""
+    """(The numpy spec: the decoder of tern/intref_hybrid_decode.py.) Greedy continuations (lists of ids, up to n, cut at a stop id) of the prompts on the exact integer model."""
     out = [None] * len(prompts)
     by = {}
     for i, p in enumerate(prompts):
@@ -247,6 +259,128 @@ def int_greedy(cfg, par, prompts, n, stop=()):
                         break
                 out[i] = g
     return out
+
+
+# ------------------------------------------------------------------ the evaluation's queries, in one batch
+
+def backend():
+    """EDIT_INT=numpy: the numpy spec (int_logits / int_greedy, one CPU core); else (compiled, the default) the compiled
+    model (examples/edit_eval_hybrid.tern, TERN_DEVICE: auto by default, the GPU). The same integers."""
+    b = os.environ.get("EDIT_INT", "compiled")
+    if b not in ("numpy", "compiled"):
+        raise ValueError(f"EDIT_INT={b}: numpy or compiled")
+    return b
+
+
+def int_batch(cfg, par, rows=(), greedy=()):
+    """The exact integer model's answers to a batch of queries:
+    rows: (seq, lo, hi) -> the next-token logits (Q16 int64, (hi - lo, V)) at positions lo..hi of seq;
+    greedy: (prompt, n, stop ids) -> the greedy continuation (n tokens, cut before the first stop id).
+    Returns (list of logit rows, list of continuations)."""
+    rows, greedy = list(rows), list(greedy)
+    if backend() == "numpy":
+        lg = int_logits(cfg, par, [s for s, _, _ in rows]) if rows else []
+        out_r = [l[lo:hi] for l, (_, lo, hi) in zip(lg, rows)]
+        out_g = [None] * len(greedy)
+        by = {}
+        for i, (_, n, stop) in enumerate(greedy):
+            by.setdefault((n, tuple(stop)), []).append(i)
+        for (n, stop), idx in by.items():
+            for i, g in zip(idx, int_greedy(cfg, par, [greedy[i][0] for i in idx], n, stop)):
+                out_g[i] = g
+        return out_r, out_g
+    return compiled_batch(cfg, par, rows, greedy)
+
+
+EVAL_PROG = ROOT / "examples" / "edit_eval_hybrid.tern"
+EVAL_DEPS = [EVAL_PROG] + [ROOT / "examples" / f for f in ("hybrid_int_model.tern", "hybrid_int_decode.tern",
+                                                         "hybrid_int_kernels.tern", "int_params.tern")]
+
+
+def eval_binary():
+    """The compiled examples/edit_eval_hybrid.tern: EDIT_EVAL_BIN, else build/edit_eval_hybrid (built when missing or
+    older than its sources)."""
+    b = Path(os.environ.get("EDIT_EVAL_BIN") or ROOT / "build" / "edit_eval_hybrid")
+    if not b.exists() or b.stat().st_mtime < max(p.stat().st_mtime for p in EVAL_DEPS if p.exists()):
+        from tern.compiler import build
+        b.parent.mkdir(parents=True, exist_ok=True)
+        tmp = b.with_name(f"{b.name}.{os.getpid()}.tmp")
+        build(EVAL_PROG.read_text(), str(tmp), str(EVAL_PROG))
+        os.replace(tmp, b)
+    return b
+
+
+def write_params(cfg, par, run):
+    """par as the checkpoint run/step_00000 (with run/cfg.npy) the compiled model loads: arrays still the ones load()
+    read are links to their files, the rest are written. Returns the checkpoint directory."""
+    run = Path(run)
+    d = run / "step_00000"
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    np.save(run / "cfg.npy", cfg.vec())
+    names = [(n, np.int16) for n, _, _ in H.mat_names(cfg)] + [(n + ".e", I64) for n, _, _ in H.mat_names(cfg)] + \
+        [(n, I64) for n in H.gain_names(cfg)]
+    for n, dt in names:
+        a = par[n]
+        src = _SRC.get(id(a))
+        if src is not None and src[0] is a and src[1].exists():
+            os.symlink(src[1], d / f"{n}.npy")
+        else:
+            np.save(d / f"{n}.npy", np.ascontiguousarray(a, dtype=dt))       # C order: tern's loader
+    return d
+
+
+def compiled_batch(cfg, par, rows, greedy, opts=(), cmd=None):
+    """int_batch on the compiled model: par written as a checkpoint (write_params), the queries as .npy files, one run
+    of examples/edit_eval_hybrid.tern (opts: its key=value options; cmd: another command than the binary, e.g. the
+    interpreter's)."""
+    binary = cmd or [str(eval_binary())]
+    tmp_root = ROOT / "build" / "edit-eval"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp_root) as td:
+        td = Path(td)
+        ck = write_params(cfg, par, td / "run")
+        req = td / "req"
+        req.mkdir()
+        if rows:
+            seqs = [np.asarray(s, I64) for s, _, _ in rows]
+            offs = np.cumsum([0] + [len(s) for s in seqs])[:-1]
+            np.save(req / "score_tok.npy", np.concatenate(seqs))
+            np.save(req / "score_meta.npy", np.array([(o, len(s), lo, hi) for o, s, (_, lo, hi) in zip(offs, seqs, rows)],
+                                                     I64).reshape(-1, 4))
+        if greedy:
+            ps = [np.asarray(p, I64) for p, _, _ in greedy]
+            offs = np.cumsum([0] + [len(p) for p in ps])[:-1]
+            np.save(req / "greedy_tok.npy", np.concatenate(ps))
+            np.save(req / "greedy_meta.npy", np.array([(o, len(p), n) for o, p, (_, n, _) in zip(offs, ps, greedy)],
+                                                      I64).reshape(-1, 3))
+        env = dict(os.environ)
+        from tern import target
+        env.setdefault("TERN_DEVICE", "auto" if target.METAL else "cpu")    # the GPU where there is one
+        r = subprocess.run([*binary, str(ck), str(req), *opts], cwd=ROOT, capture_output=True, text=True, env=env,
+                           timeout=3600)
+        if r.returncode != 0:
+            raise RuntimeError(f"{binary} failed ({r.returncode}):\n{r.stdout[-2000:]}{r.stderr[-3000:]}")
+        compiled_batch.last_log = r.stdout.strip()
+        out_r = []
+        if rows:
+            lg = np.load(req / "score_out.npy").astype(I64)
+            k = 0
+            for _, lo, hi in rows:
+                out_r.append(lg[k:k + hi - lo])
+                k += hi - lo
+        out_g = []
+        if greedy:
+            g = np.load(req / "greedy_out.npy")
+            for i, (_, n, stop) in enumerate(greedy):
+                c = [int(t) for t in g[i, :n]]
+                for t, tk in enumerate(c):
+                    if tk in stop:
+                        c = c[:t]
+                        break
+                out_g.append(c)
+    return out_r, out_g
 
 
 def tokenizer_path(ckpt):
