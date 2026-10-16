@@ -1,0 +1,102 @@
+# Experiment 2 (Domingos, "Tensor Logic", slides 30-31): embedded relations and reasoning in
+# embedding space, with random TERNARY embeddings and exact integer arithmetic.
+#
+#   Emb[i, x]            a random trit vector per object (column x)
+#   EmbRel[i, j]       = Rel(x, y) Emb[i, x] Emb[j, y]        (a Tucker core: E Rel E^T)
+#   query (x', y')     : Emb[i, x'] EmbRel[i, j] Emb[j, y']   ~ |e_x'|^2 |e_y'|^2 Rel(x', y') + crosstalk
+#   embedded rule      : EmbComp = EmbR1 EmbR2 ~ E (R1 G R2) E^T, G = E^T E ~ diag(|e|^2)
+#
+# A fact is read back as true when its score exceeds half the score a true fact would get
+# (2 S[x,y] > |e_x|^2 |e_y|^2, and for the rule 2 S > |e_x|^2 |e_y|^2 |e|^2 with the mean |e|^2).
+# We measure the error rate against the exact relation as the dimension d grows, for dense ±1
+# embeddings and sparse trit embeddings (most entries 0).
+#
+#   uv run python -m tern examples/tensor_logic/exp_embed.tern
+
+# a d x n trit matrix: each entry nonzero with probability nz/16 (±1 equally likely)
+fn embedding(d, n, nz, seed) {
+    let r = floordiv(rand32([d, n], seed, 1), 268435456)    # uniform 0..15 (rshr would round half up)
+    let s = floordiv(rand32([d, n], seed, 2), 2147483648)   # uniform 0..1: the sign
+    return cast(where(lt(r, nz), s * 2 - 1, 0), "trit")
+}
+
+# a random n x n 0/1 relation with about m facts
+fn random_relation(n, m, seed) {
+    let r = rand32([n, n], seed, 3)
+    let cut = (4294967296 / (n * n)) * m
+    return cast(lt(r, cut), "trit")
+}
+
+fn count(t) { return tsum(tsum(cast(t, "int64"))) }
+
+# errors of the decoded relation against the truth: (false positives, false negatives)
+fn errors(decoded, truth) {
+    return (count(gt(decoded, truth)), count(lt(decoded, truth)))
+}
+
+fn sq_norms(E) { return tsum(cast(transpose(E), "int64") * cast(transpose(E), "int64")) }   # |e_x|^2 per object
+
+# decode a fact-score matrix S (n x n) with per-object squared norms q: 2 S[x,y] > scale q[x] q[y]
+fn decode(S, q, scale) {
+    let n = len(q)
+    let qq = reshape(q, [n, 1]) @ reshape(q, [1, n])
+    return gt(S * 2, qq * scale)
+}
+
+fn pad(s, w) {
+    let r = s
+    while len(r) < w { r = " " + r }
+    return r
+}
+
+fn pct(k, total) {
+    # k / total as a percentage with two decimals
+    let h = (k * 10000 + total / 2) / total
+    let frac = str(h % 100)
+    if h % 100 < 0 { frac = str(h % 100 + 100) }
+    let whole = (h - h % 100) / 100
+    if h % 100 < 0 { whole = whole - 1 }
+    if len(frac) < 2 { frac = "0" + frac }
+    return pad(str(whole) + "." + frac, 6)
+}
+
+let n = 128
+let m = 256
+let R = random_relation(n, m, 11)
+let R2 = random_relation(n, m, 12)
+let comp = gt(R @ R2, 0)                 # the exact composition step(R R2)
+print(format("objects n={}  facts |R|={}  |R2|={}  |step(R R2)|={}", n, count(R), count(R2), count(comp)))
+print("")
+print("     d  embedding     nnz/col | retrieval FP  FN   error | rule (R o R2) FP  FN   error")
+for nz in [16, 4] {
+    for d in [16, 32, 64, 128, 256, 512, 1024] {
+        let E = embedding(d, n, nz, 100 + d + nz)
+        let q = sq_norms(E)
+        # Tucker core of R: d x d, built once (E R E^T)
+        let ER = E @ R @ transpose(E)
+        let S = transpose(E) @ ER @ E                       # the score of every (x, y) query at once
+        let (fp, fn_) = errors(decode(S, q, 1), R)
+        # an embedded rule: EmbComp = EmbR EmbR2, then queries; true scores are ~ |e|^2 times larger
+        let ER2 = E @ R2 @ transpose(E)
+        let SC = transpose(E) @ (ER @ ER2) @ E
+        let mean_q = tsum(q) / n
+        let (cfp, cfn) = errors(decode(SC, q, mean_q), comp)
+        let kind = "dense +-1  "
+        if nz < 16 { kind = "sparse trit" }
+        print(format("{}  {}  {} |      {}  {}  {}% |              {}  {}  {}%",
+                     pad(str(d), 6), kind, pad(str(tsum(q) / n), 9), pad(str(fp), 5), pad(str(fn_), 3),
+                     pct(fp + fn_, n * n), pad(str(cfp), 5), pad(str(cfn), 3), pct(cfp + cfn, n * n)))
+    }
+}
+
+# the same computation as tensor equations (slide 30: EmbRel is the Tucker core of R)
+let E = embedding(256, n, 4, 7)
+equations {
+    EmbR[i, j] = R[x, y] E[i, x] E[j, y]
+    Score[x, y] = E[i, x] EmbR[i, j] E[j, y]
+    EmbR2[i, j] = R2[x, y] E[i, x] E[j, y]
+    EmbComp[i, k] = EmbR[i, j] EmbR2[j, k]
+}
+print("")
+print(format("equations: EmbR == E R E^T: {}   Score == E^T EmbR E: {}   EmbComp == EmbR EmbR2: {}",
+             EmbR == E @ R @ transpose(E), Score == transpose(E) @ EmbR @ E, EmbComp == EmbR @ EmbR2))

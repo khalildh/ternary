@@ -1,0 +1,248 @@
+# Experiment 1 (Domingos, "Tensor Logic", slides 15-16): a Datalog rule is an einsum over Boolean
+# tensors followed by a step function. Here relations are trit matrices and rules are `@` + gt(., 0);
+# every tensor result is checked against a plain-tern Datalog evaluator (sets of tuples, naive
+# forward chaining).
+#
+# Part B is the ternary extension: three-valued (Kleene) relations, +1 true / 0 unknown / -1 false.
+# A Kleene rule body is min (and) over the antecedents and max (or) over the projected variable;
+# it needs no new kernel: it is two Boolean products,
+#     true(x,z)     = exists y. A(x,y) = 1  and B(y,z) = 1
+#     not_false(x,z) = exists y. A(x,y) >= 0 and B(y,z) >= 0
+# so  K = true + not_false - 1  in {-1, 0, 1}.
+#
+#   uv run python -m tern examples/tensor_logic/exp_datalog.tern
+
+rand_seed(7)
+
+# ------------------------------------------------------------ data: a random family tree
+# person i > 0 gets up to two parents among the persons before it (a DAG, like a genealogy)
+fn random_parents(n) {
+    let pairs = []
+    for c in 1..n {
+        let k = rand_int(0, 2)
+        let seen = set_new()
+        for _ in 0..k {
+            let p = rand_int(max(0, c - 12), c - 1)
+            match set_has(seen, p) {
+                true => ()
+                _ => {
+                    set_add(seen, p)
+                    push(pairs, (p, c))
+                }
+            }
+        }
+    }
+    return pairs
+}
+
+fn relation(n, pairs) {
+    let r = zeros("trit", [n, n])
+    for (a, b) in pairs { r[a][b] = '+' }
+    return r
+}
+
+fn count(t) { return tsum(tsum(cast(t, "int64"))) }
+
+# ------------------------------------------------------------ reference: naive Datalog
+# Anc(x,y) :- Parent(x,y).    Anc(x,z) :- Anc(x,y), Parent(y,z).
+fn ref_ancestors(n, parents) {
+    let anc = set_of(parents)
+    let children = []   # children[y] = the z with Parent(y, z)
+    for _ in 0..n { push(children, []) }
+    for (p, c) in parents { push(children[p], c) }
+    let changed = true
+    let rounds = 0
+    while changed {
+        changed = false
+        rounds = rounds + 1
+        for (x, y) in set_items(anc) {
+            for z in children[y] {
+                match set_has(anc, (x, z)) {
+                    true => ()
+                    _ => {
+                        set_add(anc, (x, z))
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+    return (anc, rounds)
+}
+
+# Sib(x,y) :- Parent(p,x), Parent(p,y), x != y.    AuntUncle(x,z) :- Sib(x,y), Parent(y,z).
+fn ref_aunts(n, parents) {
+    let sib = set_new()
+    for (p, x) in parents {
+        for (q, y) in parents {
+            match p == q & x != y {
+                true => set_add(sib, (x, y))
+                _ => ()
+            }
+        }
+    }
+    let au = set_new()
+    for (x, y) in set_items(sib) {
+        for (p, z) in parents {
+            match p == y {
+                true => set_add(au, (x, z))
+                _ => ()
+            }
+        }
+    }
+    return au
+}
+
+fn same(n, t, s) {
+    # t (a 0/1 trit matrix) holds exactly the tuples of s
+    let ok = count(t) == len(s)
+    for (a, b) in set_items(s) {
+        match t[a][b] == '+' {
+            true => ()
+            _ => { ok = false }
+        }
+    }
+    return ok
+}
+
+# ------------------------------------------------------------ A: Boolean rules as tensor ops
+print("A. Boolean Datalog as trit tensors (closed world)")
+for n in [40, 120, 300] {
+    let parents = random_parents(n)
+    let P = relation(n, parents)
+    # Anc = P; repeat Anc = max(Anc, step(Anc @ P)) until nothing changes (forward chaining)
+    let anc = P
+    let rounds = 1
+    let more = true
+    while more {
+        let nxt = max(anc, gt(anc @ P, 0))
+        more = nxt != anc
+        anc = nxt
+        rounds = rounds + 1
+    }
+    let (ref, rref) = ref_ancestors(n, parents)
+    # Sib = step(P^T P) without the diagonal; AuntUncle = step(Sib @ P)
+    let sib = gt(transpose(P) @ P, 0)
+    for i in 0..n { sib[i][i] = '0' }
+    let au = gt(sib @ P, 0)
+    let rau = ref_aunts(n, parents)
+    print(format("  n={} parent facts={} ancestors={} (tensor rounds {}, reference rounds {}) match={}  aunts/uncles={} match={}",
+                 n, len(parents), count(anc), rounds, rref, same(n, anc, ref), count(au), same(n, au, rau)))
+}
+
+# ------------------------------------------------------------ B: Kleene (three-valued) rules
+# kleene_compose(A, B)[x,z] = max_y min(A[x,y], B[y,z]) on {-1, 0, 1}, as two Boolean products
+fn kleene_compose(A, B) {
+    let t = gt(eq(A, '+') @ eq(B, '+'), 0)
+    let nf = gt(ge(A, '0') @ ge(B, '0'), 0)
+    return cast(cast(t, "int64") + cast(nf, "int64") - 1, "trit")
+}
+
+fn ref_kleene_compose(n, A, B) {
+    let r = zeros("trit", [n, n])
+    for x in 0..n {
+        for z in 0..n {
+            let best = -1
+            for y in 0..n {
+                let v = min(int(A[x][y]), int(B[y][z]))
+                if v > best { best = v }
+            }
+            r[x][z] = sign(best)
+        }
+    }
+    return r
+}
+
+fn kmax(a, b) { return max(a, b) }   # Kleene or: elementwise max on trits
+
+print("B. Kleene Datalog: +1 true, 0 unknown, -1 false (open world)")
+for n in [20, 40] {
+    let parents = random_parents(n)
+    # every pair is false, except: known parent facts true; a third of them demoted to unknown;
+    # and a few random extra pairs unknown (unverified claims)
+    let K = zeros("trit", [n, n]) - '+'
+    for (a, b) in parents {
+        match rand_int(0, 2) {
+            0 => { K[a][b] = '0' }
+            _ => { K[a][b] = '+' }
+        }
+    }
+    for _ in 0..n / 4 {
+        let a = rand_int(0, n - 2)
+        let b = rand_int(a + 1, n - 1)
+        match K[a][b] == '-' {
+            true => { K[a][b] = '0' }
+            _ => ()
+        }
+    }
+    let one = kleene_compose(K, K)
+    let ok1 = one == ref_kleene_compose(n, K, K)
+    # Anc = K; Anc = max(Anc, Anc o K) to the fixpoint, tensor and reference
+    let anc = K
+    let ranc = K
+    let more = true
+    let rounds = 0
+    while more {
+        let nxt = kmax(anc, kleene_compose(anc, K))
+        let rnxt = kmax(ranc, ref_kleene_compose(n, ranc, K))
+        more = nxt != anc
+        anc = nxt
+        ranc = rnxt
+        rounds = rounds + 1
+    }
+    let t = count(eq(anc, '+'))
+    let u = count(eq(anc, '0'))
+    # how much the unknowns matter: the Boolean closure of the sure facts alone, and of sure + unknown
+    let sure = cast(eq(K, '+'), "trit")
+    let maybe = cast(ge(K, '0'), "trit")
+    let a1 = sure
+    let a2 = maybe
+    for _ in 0..n {
+        a1 = max(a1, gt(a1 @ sure, 0))
+        a2 = max(a2, gt(a2 @ maybe, 0))
+    }
+    print(format("  n={} compose matches reference={} fixpoint rounds={} matches={}  true={} unknown={} false={}",
+                 n, ok1, rounds, anc == ranc, t, u, n * n - t - u))
+    print(format("        true = closure(sure facts): {}   true+unknown = closure(sure+unknown facts): {}",
+                 eq(anc, '+') == a1, ge(anc, '0') == a2))
+}
+
+# ------------------------------------------------------------ C: the same rules as tensor equations
+# Part A's rules written as a tensor logic program (LANGUAGE.md §33): the recursive Ancestor rule is a
+# cycle, run by forward chaining to its fixpoint; max= makes the Boolean semiring (or over y of and).
+print("C. the same rules as an equations block")
+for n in [40, 300] {
+    let parents = random_parents(n)
+    let Parent = relation(n, parents)
+    let Diag = zeros("trit", [n, n])
+    for i in 0..n { Diag[i][i] = '+' }
+    equations {
+        Anc[x, y] max= Parent[x, y]
+        Anc[x, z] max= Anc[x, y] Parent[y, z]
+        Sib[x, y] = step(step(Parent[p, x] Parent[p, y]) - Diag[x, y])
+        AuntUncle[x, z] = step(Sib[x, y] Parent[y, z])
+    }
+    let (ref, _) = ref_ancestors(n, parents)
+    print(format("  n={} ancestors={} match={}  aunts/uncles={} match={}", n, count(gt(Anc, 0)),
+                 same(n, cast(gt(Anc, 0), "trit"), ref), count(AuntUncle),
+                 same(n, AuntUncle, ref_aunts(n, parents))))
+}
+
+# Kleene composition as equations: two Boolean products (the masks are ordinary tensor ops)
+let n = 30
+let parents = random_parents(n)
+let K = zeros("trit", [n, n]) - '+'
+for (a, b) in parents {
+    match rand_int(0, 2) {
+        0 => { K[a][b] = '0' }
+        _ => { K[a][b] = '+' }
+    }
+}
+let Sure = eq(K, '+')
+let Maybe = ge(K, '0')
+equations {
+    True[x, z] = step(Sure[x, y] Sure[y, z])
+    NotFalse[x, z] = step(Maybe[x, y] Maybe[y, z])
+}
+let KK = cast(cast(True, "int64") + cast(NotFalse, "int64") - 1, "trit")
+print(format("  Kleene K o K as equations matches the reference: {}", KK == ref_kleene_compose(n, K, K)))

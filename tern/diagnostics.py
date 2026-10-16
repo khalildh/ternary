@@ -499,6 +499,33 @@ HINTS = [
      "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins
+    (r"tensor equation for \w+: index \S+ has length", "every use of an index names axes of one length: check the "
+     "tensors' shapes, or use different index names for different axes (`A[i, j] C[j, k]` contracts A's axis 1 with "
+     "C's axis 0)."),
+    (r"has no starting value: every equation for it reads", "a recursive tensor needs a base case: an equation that "
+     "does not read its own cycle, e.g. `Anc[x, y] max= Parent[x, y]` before `Anc[x, z] max= Anc[x, y] Parent[y, z]`."),
+    (r"on the left of the equation for \w+ does not appear on the right", "every index on the left must be an "
+     "index of some tensor on the right (it gives the result's length); an index only on the right is aggregated."),
+    (r"is an index name \(a name with '\)", "names with primes (p') are index names of tensor equations; elsewhere "
+     "use an ordinary name (p2)."),
+    (r"expected '=', '\+=', 'max=', 'min=' or 'avg=' in a tensor equation", "an equation is `T[i, ...] = rhs`; "
+     "`max=` / `min=` / `avg=` aggregate with max / min / mean instead of the sum (`+=` is `=`)."),
+    (r"an index appears twice in one tensor reference|index repeated on the left", "use each index once per tensor "
+     "reference (diagonals A[i, i] are not supported: take them with ordinary tensor code first)."),
+    (r"the equations for \w+ use different aggregations|avg= takes one equation", "the equations for one tensor are "
+     "combined with their aggregation, so they must all use the same one (`=`, `max=`, `min=`; `avg=` alone)."),
+    (r"an equations block holds at least one equation|expected a tensor equation", "equations { T[i, ...] = rhs ... }: "
+     "one equation per line (LANGUAGE.md §33)."),
+    (r"only the first argument may hold tensor references", "f(e, args...) applies f to e's value elementwise: write "
+     "the other tensor in its own equation first."),
+    (r"not a multiple of the pooling size", "X[x / S] pools S consecutive elements: the length of x must be a "
+     "multiple of S (pad or slice the input)."),
+    (r"(texp|tlog|tsqrt|ttanh|sigmoid)\(\): needs a float tensor", "the float functions take float32 / float64 "
+     "tensors: `cast(t, \"float64\")` first (integer models: iexp, rshr)."),
+    (r"(shift|unfold|tconcat)\(\): axis \S+ out of range", "axes count from 0 to rank - 1."),
+    (r"tconcat\(\)(: shapes| between)", "tconcat(a, b, axis) joins tensors of one dtype and rank whose other "
+     "dimensions are equal."),
     (r"topk\(\): k = ", "topk(t, k) picks k elements of every last-axis row: k must be in 0..shape(t)[-1]."),
     (r"topk\(\): needs an integer tensor", "topk() ranks integers: cast a float tensor first (`cast(t, \"int64\")`, "
      "after scaling), or use a narrower integer dtype than int128."),

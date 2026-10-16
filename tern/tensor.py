@@ -32,6 +32,7 @@ so any order gives the same bits; max / min / argmax keep the first of equal val
 replace on a strict > / < (so NaN is skipped unless it is first).
 """
 
+import ctypes
 import math
 import zipfile
 from functools import lru_cache
@@ -1298,6 +1299,141 @@ def save_tensor(path, t):
         raise TernError(f"cannot write {path}: {e}") from None
 
 
+# ------------------------------------------------------------------ tensor logic helpers
+# The operations the tensor equations of `equations { ... }` lower to (tern/equations.py), usable on their own:
+# float functions, relu / step, widen, tmean, and the index functions shift / unfold / tconcat.
+
+def _libm_fn(name):
+    from .stdlib import _libm
+    f = getattr(_libm, name)
+    f.restype, f.argtypes = ctypes.c_double, [ctypes.c_double]
+    return f
+
+
+FMATH = ("texp", "tlog", "tsqrt", "ttanh", "sigmoid")  # op codes 0.. (rt_tensor.c rt_t_fmath)
+
+
+@lru_cache(maxsize=None)
+def _fmath_fn(name):
+    if name == "sigmoid":
+        e = _libm_fn("exp")
+        return lambda x: 1.0 / (1.0 + e(-x))
+    return _libm_fn(name[1:])  # the platform libm, as compiled code (IEEE results, no Python exceptions)
+
+
+def fmath(name, t):
+    """texp / tlog / tsqrt / ttanh / sigmoid of a float tensor, elementwise: computed in double with the
+    platform libm (sigmoid: 1 / (1 + exp(-x))), rounded to the dtype."""
+    _need(t, f"{name}()")
+    if not is_float(t.dtype):
+        raise TernError(f"{name}(): needs a float tensor, got {type_name(t)} (convert with cast(t, \"float64\"))")
+    f = _fmath_fn(name)
+    a = t.a.astype(np.float64)
+    out = np.fromiter((f(float(x)) for x in a.ravel()), dtype=np.float64, count=a.size).reshape(a.shape)
+    return _fresh(out, t.dtype)
+
+
+def relu(t):
+    """max(t, 0) elementwise, in t's dtype."""
+    _need(t, "relu()")
+    _no_wide(t, "relu()")
+    return t_minmax("max", t, 0.0 if is_float(t.dtype) else 0)
+
+
+def step(t):
+    """The step function of tensor logic: a trit mask, 1 where t > 0, else 0 (gt(t, 0))."""
+    _need(t, "step()")
+    return compare("gt", t, 0.0 if is_float(t.dtype) else 0)
+
+
+def widen(t):
+    """An integer tensor as int64 (exact sums and products in equations), a float tensor as it is (the same
+    tensor)."""
+    _need(t, "widen()")
+    if is_float(t.dtype):
+        return t
+    if t.dtype == W or qbits(t.dtype):
+        raise TernError(f"widen() is not defined on {t.dtype} tensors")
+    return cast(t, "int64")
+
+
+def tmean(t):
+    """The mean over the last axis: tsum(t) / n with tensor `/` (integers: int64, rounded to nearest, ties toward
+    zero; floats: in the dtype); rank 1 gives a scalar."""
+    _need(t, "tmean()")
+    _no_wide(t, "tmean()")
+    n = t.a.shape[-1]
+    if n == 0:
+        raise TernError("tmean() of an empty tensor")
+    t2 = t if t.rank > 1 else Tensor(t.a.reshape(1, n), t.dtype)
+    s = tsum(t2)
+    r = binary("/", s, float(n) if is_float(s.dtype) else n)
+    return get(r, 0) if t.rank == 1 else r
+
+
+def _axis(t, axis, what):
+    _need_int(axis, what)
+    if not 0 <= axis < t.rank:
+        raise TernError(f"{what}: axis {axis} out of range for a rank-{t.rank} tensor")
+    return axis
+
+
+def _zeros_like(a, shape):
+    if a.dtype == object:
+        z = np.empty(shape, dtype=object)
+        z[...] = 0
+        return z
+    return np.zeros(shape, dtype=a.dtype)
+
+
+def shift(t, axis, k):
+    """out[.., v, ..] = t[.., v + k, ..] along axis, 0 where v + k is outside the axis (same shape)."""
+    _need(t, "shift()")
+    _axis(t, axis, "shift()")
+    _need_int(k, "shift()")
+    a = np.moveaxis(t.a, axis, 0)
+    n = a.shape[0]
+    out = _zeros_like(a, a.shape)
+    if 0 <= k < n:
+        out[: n - k] = a[k:]
+    elif -n < k < 0:
+        out[-k:] = a[: n + k]
+    return Tensor(np.ascontiguousarray(np.moveaxis(out, 0, axis)), t.dtype)
+
+
+def unfold(t, axis, k):
+    """A new axis of length k after axis: out[.., v, w, ..] = t[.., v + w, ..], 0 where v + w is outside
+    (the windows of a convolution: Image[x + dx] is unfold(Image, 0, DX)[x][dx])."""
+    _need(t, "unfold()")
+    _axis(t, axis, "unfold()")
+    _need_int(k, "unfold()")
+    if k < 0:
+        raise TernError(f"unfold(): the window length must be >= 0, got {k}")
+    if t.rank + 1 > MAX_RANK:
+        raise TernError(f"unfold(): result rank above {MAX_RANK}")
+    a = np.moveaxis(t.a, axis, 0)
+    n = a.shape[0]
+    out = _zeros_like(a, (n, k) + a.shape[1:])
+    for w in range(min(k, n)):
+        out[: n - w, w] = a[w:]
+    return Tensor(np.ascontiguousarray(np.moveaxis(out, (0, 1), (axis, axis + 1))), t.dtype)
+
+
+def tconcat(x, y, axis):
+    """x and y joined along axis (same dtype and rank; the other dimensions equal)."""
+    _need(x, "tconcat()")
+    _need(y, "tconcat()")
+    if x.dtype != y.dtype:
+        raise TernError(f"tconcat() between {type_name(x)} and {type_name(y)}: dtypes differ (convert with cast)")
+    if x.rank != y.rank:
+        raise TernError(f"tconcat() between {type_name(x)} and {type_name(y)}: ranks differ")
+    _axis(x, axis, "tconcat()")
+    sx, sy = list(x.a.shape), list(y.a.shape)
+    if sx[:axis] + sx[axis + 1:] != sy[:axis] + sy[axis + 1:]:
+        raise TernError(f"tconcat(): shapes {_fmt_shape(sx)} and {_fmt_shape(sy)} differ off axis {axis}")
+    return Tensor(np.ascontiguousarray(np.concatenate([x.a, y.a], axis=axis)), x.dtype)
+
+
 def fits(t, dtype, rank):
     return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
 
@@ -1325,6 +1461,8 @@ BUILTINS = {
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
     "packed": packed, "assign": assign,
     "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
+    **{n: (lambda n: lambda t: fmath(n, t))(n) for n in FMATH},
+    "relu": relu, "step": step, "widen": widen, "tmean": tmean, "shift": shift, "unfold": unfold, "tconcat": tconcat,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

@@ -26,7 +26,7 @@ ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
 
 @dataclass
 class Token:
-    kind: str  # int, float, trit, str, name, keyword, op, newline, eof
+    kind: str  # int, float, trit, str, name, iname (an index name with primes: p'), keyword, op, newline, eof
     value: object
     pos: tuple
 
@@ -101,6 +101,11 @@ def tokenize(src, file=None):
             while j < len(src) and (src[j].isalnum() or src[j] == "_"):
                 j += 1
             word = src[i:j]
+            if src[j : j + 1] == "'" and not (src[j + 1 : j + 2] in ("+", "-", "0") and src[j + 2 : j + 3] == "'"):
+                while src[j : j + 1] == "'":  # p', p'': an index name of a tensor equation (tern/equations.py)
+                    j += 1
+                add("iname", src[i:j], j - i)
+                continue
             add("keyword" if word in KEYWORDS else "name", word, j - i)
         else:
             op = next((o for o in OPERATORS if src.startswith(o, i)), None)

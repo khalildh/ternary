@@ -4416,3 +4416,149 @@ tensor_t *rt_t_rand_mat(const tensor_t *t) {
     if (j.n) rt_kernel_par((j.n + CHUNK - 1) / CHUNK, j.n, &j, rnd_item);
     return o;
 }
+
+// ---------------------------------------------------------------- tensor logic helpers
+// The operations the tensor equations of `equations { ... }` lower to (tern/equations.py; tern/tensor.py is the
+// reference): float functions, relu / step, widen, tmean, and the index functions shift / unfold / tconcat
+// (pure data movement: elements are copied as bytes, a new element is all zero bytes, 0 in every dtype).
+
+static const char *tl_at(const tensor_t *a, const int64_t *idx) {  // the element at a multi-index
+    const char *p = a->data;
+    int64_t es = esize(a->dtype);
+    for (int64_t d = 0; d < a->rank; d++) p += idx[d] * a->stride[d] * es;
+    return p;
+}
+
+static int tl_next(int64_t *idx, const int64_t *shape, int64_t rank) {  // row-major increment; 0 at the end
+    for (int64_t d = rank - 1; d >= 0; d--) {
+        if (++idx[d] < shape[d]) return 1;
+        idx[d] = 0;
+    }
+    return 0;
+}
+
+static void tl_axis(const tensor_t *a, int64_t axis, const char *what) {
+    if (axis < 0 || axis >= a->rank)
+        FAIL("%s: axis %lld out of range for a rank-%lld tensor", what, (long long)axis, (long long)a->rank);
+}
+
+// op: 0 texp, 1 tlog, 2 tsqrt, 3 ttanh, 4 sigmoid (1 / (1 + exp(-x))); computed in double, rounded to the dtype
+tensor_t *rt_t_fmath(const tensor_t *a, int64_t op) {
+    ready(a, NULL, NULL);
+    tensor_t *o = t_new(a->dtype, a->rank, a->shape, 0);
+    int64_t idx[TMAX] = {0}, es = esize(a->dtype);
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            double x = ld_f(a->dtype, tl_at(a, idx)), y;
+            switch (op) {
+                case 0: y = exp(x); break;
+                case 1: y = log(x); break;
+                case 2: y = sqrt(x); break;
+                case 3: y = tanh(x); break;
+                default: {
+                    volatile double e = exp(-x);  // (no contraction: the interpreter's 1.0 / (1.0 + e))
+                    y = 1.0 / (1.0 + e);
+                }
+            }
+            st_f(a->dtype, o->data + i * es, y);
+            if (!tl_next(idx, a->shape, a->rank)) break;
+        }
+    return o;
+}
+
+tensor_t *rt_t_relu(const tensor_t *a) { return rt_t_binary(a, rt_t_scalar(0, a->dtype, 0), 7); }
+
+tensor_t *rt_t_step(const tensor_t *a) {  // gt(a, 0): the scalar compared exactly, as rt_t_compare's callers make it
+    int64_t sd = is_f(a->dtype) ? D_F64 : is_q(a->dtype) ? a->dtype : D_I64;
+    return rt_t_compare(a, rt_t_scalar(0, sd, 0), 2);
+}
+
+tensor_t *rt_t_widen(const tensor_t *a) {
+    if (is_f(a->dtype)) return (tensor_t *)a;
+    if (a->dtype == D_I128 || is_q(a->dtype)) {
+        char n[16];
+        dname(a->dtype, n);
+        FAIL("widen() is not defined on %s tensors", n);
+    }
+    return rt_t_cast(a, D_I64);
+}
+
+// the mean over the last axis: tsum / n with tensor '/' (rank 1: the scalar slot, as rt_t_reduce)
+int64_t rt_t_tmean(const tensor_t *a) {
+    int64_t n = a->shape[a->rank - 1];
+    if (n == 0) FAIL("tmean() of an empty tensor");
+    const tensor_t *b = a;
+    if (a->rank == 1) {
+        tensor_t *v = t_view(a);
+        v->rank = 2, v->shape[0] = 1, v->shape[1] = n, v->stride[1] = a->stride[0], v->stride[0] = n * a->stride[0];
+        b = v;
+    }
+    tensor_t *s = (tensor_t *)rt_t_reduce(b, 0);
+    tensor_t *r = rt_t_binary(s, rt_t_scalar(n, s->dtype, 0), 3);
+    return a->rank == 1 ? elem_slot(r, r->data) : (int64_t)r;
+}
+
+// out[.., v, ..] = a[.., v + k, ..] along axis; 0 where v + k is outside the axis
+tensor_t *rt_t_shift(const tensor_t *a, int64_t axis, int64_t k) {
+    ready(a, NULL, NULL);
+    tl_axis(a, axis, "shift()");
+    tensor_t *o = t_new(a->dtype, a->rank, a->shape, 1);
+    int64_t idx[TMAX] = {0}, src[TMAX], es = esize(a->dtype), n = a->shape[axis];
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            int64_t v = idx[axis] + k;
+            if (v >= 0 && v < n) {
+                memcpy(src, idx, sizeof src);
+                src[axis] = v;
+                memcpy(o->data + i * es, tl_at(a, src), (size_t)es);
+            }
+            if (!tl_next(idx, a->shape, a->rank)) break;
+        }
+    return o;
+}
+
+// a new axis of length k after axis: out[.., v, w, ..] = a[.., v + w, ..]; 0 where v + w is outside
+tensor_t *rt_t_unfold(const tensor_t *a, int64_t axis, int64_t k) {
+    ready(a, NULL, NULL);
+    tl_axis(a, axis, "unfold()");
+    if (k < 0) FAIL("unfold(): the window length must be >= 0, got %lld", (long long)k);
+    if (a->rank + 1 > TMAX) FAIL("unfold(): result rank above %d", TMAX);
+    int64_t shape[TMAX], r = a->rank + 1;
+    for (int64_t d = 0, s = 0; d < r; d++) shape[d] = d == axis + 1 ? k : a->shape[s++];
+    tensor_t *o = t_new(a->dtype, r, shape, 1);
+    int64_t idx[TMAX] = {0}, src[TMAX], es = esize(a->dtype), n = a->shape[axis];
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            for (int64_t d = 0; d < a->rank; d++) src[d] = idx[d < axis + 1 ? d : d + 1];
+            src[axis] = idx[axis] + idx[axis + 1];
+            if (src[axis] < n) memcpy(o->data + i * es, tl_at(a, src), (size_t)es);
+            if (!tl_next(idx, shape, r)) break;
+        }
+    return o;
+}
+
+// x and y joined along axis (the checker makes the dtypes and ranks equal)
+tensor_t *rt_t_tconcat(const tensor_t *x, const tensor_t *y, int64_t axis) {
+    ready(x, y, NULL);
+    tl_axis(x, axis, "tconcat()");
+    for (int64_t d = 0; d < x->rank; d++)
+        if (d != axis && x->shape[d] != y->shape[d]) {
+            char a[160], b[160];
+            fmt_shape(a, sizeof a, x->shape, x->rank);
+            fmt_shape(b, sizeof b, y->shape, y->rank);
+            FAIL("tconcat(): shapes %s and %s differ off axis %lld", a, b, (long long)axis);
+        }
+    int64_t shape[TMAX];
+    for (int64_t d = 0; d < x->rank; d++) shape[d] = d == axis ? x->shape[d] + y->shape[d] : x->shape[d];
+    tensor_t *o = t_new(x->dtype, x->rank, shape, 0);
+    int64_t idx[TMAX] = {0}, src[TMAX], es = esize(x->dtype), nx = x->shape[axis];
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            memcpy(src, idx, sizeof src);
+            const tensor_t *s = x;
+            if (idx[axis] >= nx) s = y, src[axis] -= nx;
+            memcpy(o->data + i * es, tl_at(s, src), (size_t)es);
+            if (!tl_next(idx, shape, x->rank)) break;
+        }
+    return o;
+}

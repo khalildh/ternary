@@ -27,7 +27,7 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
 25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
-31 Tensors · 32 GPU kernels
+31 Tensors · 32 GPU kernels · 33 Tensor equations
 
 ---------------------------------------------------------------------------------------------
 
@@ -2445,8 +2445,31 @@ let r = fused { print(1)
 # error: a fused block holds
 ```
 
-Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no concatenation (write into a view of a `zeros` result instead),
-no tensors in `parallel for` bodies or across tasks.
+**Tensor logic helpers** (what the tensor equations of §33 lower to; usable on their own; never fused, run on
+the CPU). `texp` `tlog` `tsqrt` `ttanh` `sigmoid` (float tensors, elementwise: computed in double with the
+platform libm, IEEE results for every input, `sigmoid(x)` = 1 / (1 + exp(-x)), rounded to the dtype);
+`relu(t)` = max(t, 0) in t's dtype; `step(t)` = `gt(t, 0)`, a 0 / 1 trit mask; `widen(t)`: an integer tensor as
+int64, a float tensor as it is (the same tensor); `tmean(t)`: the mean over the last axis, `tsum(t) / n` with
+tensor `/` (integers: int64, rounded to nearest, ties toward zero; rank 1 gives a scalar). Index functions:
+`shift(t, axis, k)` (same shape: `out[.., v, ..] = t[.., v + k, ..]`, 0 where v + k is outside the axis),
+`unfold(t, axis, k)` (a new axis of length k after `axis`: `out[.., v, w, ..] = t[.., v + w, ..]`, 0 past the
+end: the windows of a convolution), `tconcat(a, b, axis)` (a and b joined along axis: same dtype and rank, the
+other dimensions equal).
+
+```tern
+let f = tensor([[0.0, 1.0], [-2.0, 0.5]], "float32")
+print(sigmoid(f)[0], texp(f)[1], tmean(f), relu(f)[1])
+# expect: <tensor float32 [2]: [0.5, 0.7310585975646973]> <tensor float32 [2]: [0.1353352814912796, 1.6487212181091309]> <tensor float32 [2]: [0.5, -0.75]> <tensor float32 [2]: [0.0, 0.5]>
+let a = tensor([[1, -2, 3], [-4, 5, -6]], "int8")
+print(step(a), widen(a)[0], tmean(a[1]))
+# expect: <tensor trit [2, 3]: [[1, 0, 1], [0, 1, 0]]> <tensor int64 [3]: [1, -2, 3]> -2
+print(shift(a, 1, 1), unfold(tensor([1, 2, 3], "int64"), 0, 2))
+# expect: <tensor int8 [2, 3]: [[-2, 3, 0], [5, -6, 0]]> <tensor int64 [3, 2]: [[1, 2], [2, 3], [3, 0]]>
+print(tconcat(a, a[0..1], 0), shape(tconcat(a, a, 1)))
+# expect: <tensor int8 [3, 3]: [[1, -2, 3], [-4, 5, -6], [1, -2, 3]]> [2, 6]
+```
+
+Limits (for now): ranks 1 to 6 (ptrit: 1 and 2); no tensors in `parallel for` bodies or across tasks.
 
 ## 32. GPU kernels (`gpu kernel`, `gpu fn`)
 
@@ -2650,3 +2673,147 @@ kernel's `struct params { ulong n; uint op, pad; long s1, s2; }` is `n: uint64, 
 pad: uint32, s1: int64, s2: int64`. The runtime's GPU kernels (`tern/gpu/*.tern`: the trainer's batch
 ops, matrix-unit products, head, attention, tensor `@`) are built this way (`TERN_GPU_KERNELS=metal`
 selects the hand-written originals instead; same bits).
+
+## 33. Tensor equations (`equations { ... }`)
+
+A block of **tensor equations** is a tensor logic program (Domingos, *Tensor Logic: The Language of AI*): one
+construct for logic rules, neural layers and their mixtures. Each equation names its result's indices on the
+left; the right side is Einstein notation, a sum of products of tensor references (juxtaposition or `*`):
+
+```tern
+# people: 0 Alice, 1 Bob, 2 Chris, 3 Dan, 4 Eve; Parent[x, y]: x is a parent of y
+let Parent = zeros("trit", [5, 5])
+Parent[0][1] = '+'
+Parent[1][2] = '+'
+Parent[1][3] = '+'
+let Sister = zeros("trit", [5, 5])
+Sister[4][1] = '+'
+equations {
+    Aunt[x, z] = step(Sister[x, y] Parent[y, z])     # Aunt(x, z) :- Sister(x, y), Parent(y, z)
+    Anc[x, y] max= Parent[x, y]                       # Anc(x, y) :- Parent(x, y)
+    Anc[x, z] max= Anc[x, y] Parent[y, z]             # Anc(x, z) :- Anc(x, y), Parent(y, z)
+    Kids[x] = Parent[x, y]
+}
+print(Aunt[4], Anc[0], Kids)
+# expect: <tensor trit [5]: [0, 0, 1, 1, 0]> <tensor int64 [5]: [0, 1, 1, 1, 0]> <tensor int64 [5]: [1, 2, 0, 0, 0]>
+```
+
+**Meaning.** A relation is a dense 0 / 1 tensor; an element nobody computes is 0.
+
+- An index that is not on the left is **aggregated**: summed by `=` (or `+=`), or reduced by `max=` / `min=` /
+  `avg=` (the mean). It is aggregated at the lowest node of the right side that holds all of its occurrences:
+  a product **contracts** it (a database join and projection: `Sister[x, y] Parent[y, z]` sums over y), and a
+  function application sees it already gone, so `step(W[i] X[i] + C)` adds C once to the dot product. Under
+  `max=` / `min=` / `avg=` a product is joined over all of its factors' indices first and aggregated once
+  (max does not distribute over a product with negative factors as a sum does).
+- Several equations for one tensor are **combined** by the same aggregation (`=`: added; `max=` / `min=`:
+  the elementwise max / min). With `max=` a product is the and of 0 / 1 relations and the max their or, the
+  Boolean semiring of Datalog; `step(...)` makes any count a 0 / 1 truth value.
+- The tensors on the left become **variables** of the enclosing block (a later `let` may shadow them); the
+  other names are the program's tensors and scalars. A bare name without brackets (`C`) is a scalar.
+- **Forward chaining**: the equations run in dependency order (a tensor's equations after those of the tensors
+  it reads). A **recursive** group (a tensor that reads itself, or a cycle of them) is run to its fixpoint: a
+  first round in which a tensor of the cycle that has no value yet reads as empty (terms that use it contribute
+  nothing; the base case `Anc[x, y] max= Parent[x, y]` gives the start), then rounds until no tensor of the cycle
+  changes (`==` on the tensors; floats must converge exactly, else the loop never ends).
+
+**Right-hand side.** Terms `+` / `-`; products by juxtaposition or `*`; `/` divides (by a scalar or a tensor,
+elementwise); unary `-`; parentheses; number literals and bare names as scalars. A function application
+`f(e, args...)` applies f elementwise to the value of e (only e may hold tensor references; the other
+arguments are tern expressions); `exp log sqrt tanh sig` (or `sigmoid`) `step relu` apply the tensor builtins
+(`texp` ... `relu`, §31), any other name is called as is (`clamp(e, -1, 1)`, `rshr(e, 8)`, `cast(e, "int8")`,
+a function of the program). A call without tensor references is an ordinary tern call (`sqrt(Dk)`).
+`softmax(e)` and `norm(e)` (layer norm: (x - mean) / sqrt(var + 0.00001)) normalize over the index marked with
+a `.` on the left (else the last index on the left). `concat(e)` flattens the indices of e that are not on the
+left (in order of appearance) into the one index on the left that the right side does not use (merging heads:
+`Merge[p, dm] = concat(Attn[h, p, dv])`). Integer operands of sums, divisions and of products under `max=` /
+`min=` / `avg=` are widened to int64 (exact); contractions are `@` (integer products: exact int64; floats keep
+their dtype).
+
+**Indices.** Index names are identifiers, optionally with primes (`p'`, only here). Inside a tensor's brackets:
+
+| index | meaning |
+|---|---|
+| `i` | an index (aggregated if not on the left) |
+| `3`, `(k)` | a constant: that element along the axis (an int literal or a parenthesized tern expression) |
+| `t + 1`, `t - k` | a shifted index (k a tern int): `X[t + 1]` reads `X[t + 1]`, 0 past the end |
+| `x + dx` | two indices (dx used alone elsewhere, which gives its length): convolution windows, 0 past the end |
+| `x / 2` (left only) | pooling: groups of 2 consecutive x aggregated (the length must be a multiple) |
+| `t + 1` (left) | the same as `t` on the left with every `t` on the right shifted by `- 1` |
+| `p.` (left only) | the index softmax / norm normalize over |
+
+Neural networks are short programs (an attention head, a convolution, max pooling, a recurrence over time):
+
+```tern
+let X = tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], "float64")   # [position, model dim]
+let WQ = tensor([[1.0, 0.0], [0.0, 1.0]], "float64")
+let WK = tensor([[1.0, 1.0], [0.0, 1.0]], "float64")
+let WV = tensor([[2.0, 0.0], [0.0, 3.0]], "float64")
+let Dk = 2.0
+equations {
+    Query[p, dk] = WQ[dk, d] X[p, d]
+    Key[p, dk] = WK[dk, d] X[p, d]
+    Val[p, dv] = WV[dv, d] X[p, d]
+    Comp[p, p'.] = softmax(Query[p, dk] Key[p', dk] / sqrt(Dk))
+    Attn[p, dv] = Comp[p, p'] Val[p', dv]
+}
+print(tsum(Comp), Attn[0])
+# expect: <tensor float64 [3]: [1.0, 1.0, 0.9999999999999999]> <tensor float64 [2]: [1.5034898434845538, 2.255234765226831]>
+let Image = tensor([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]], "int64")
+let Filter = tensor([[1, 0], [0, -1]], "int64")
+let U = tensor([[1, 0, 0, 0], [0, 0, 0, 0]], "int64")      # [unit, time]
+let W = tensor([[0, 1], [1, 0]], "int64")
+equations {
+    Edge[x, y] = Filter[dx, dy] Image[x + dx, y + dy]     # a convolution (0 past the edge)
+    Pool[x / 2, y / 2] max= Image[x, y]                    # max pooling
+    H[i, t + 1] = W[i, j] H[j, t] + U[i, t + 1]            # a recurrence over time: a fixpoint
+}
+print(Edge[0], Pool, H)
+# expect: <tensor int64 [4]: [-5, -5, -5, 4]> <tensor int64 [2, 2]: [[6, 8], [14, 16]]> <tensor int64 [2, 4]: [[1, 0, 1, 0], [0, 1, 0, 1]]>
+let w = tensor([0.2, 1.9, -0.7, 3.0], "float64")
+let x = tensor([0.0, 1.0, 1.0, 0.0], "float64")
+let A = tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "int64")   # [head, position, dim]
+equations {
+    Fire = step(w[i] x[i] - 1.0)          # a perceptron: no indices on the left gives a scalar
+    Merge[p, dm] = concat(A[h, p, dv])
+    Mean[p] avg= A[h, p, dv]
+    Row = A[1, 1, 1]
+}
+print(Fire, Merge, Mean, Row)
+# expect: '+' <tensor int64 [2, 4]: [[1, 2, 5, 6], [3, 4, 7, 8]]> <tensor int64 [2]: [3, 5]> 8
+```
+
+**Lowering.** The block is rewritten at parse time into ordinary statements over the tensor builtins
+(`transpose`, `reshape`, `@`, `tsum` / `tmax` / `tmin` / `tmean`, `widen`, `shift`, `unfold`, `step` ...,
+hidden temporaries named `_tlN_k`), so the interpreter and compiled code run the same operations with the same
+results; every product is a batched `@` (the BitLinear / SDOT kernels for trit and int8 operands). Products
+under `max=` / `min=` / `avg=` are computed elementwise over all their indices before the reduction (memory: the
+size of the join). Each index's length is checked at run time against every axis it names. Not (yet): sparse
+relations, backward chaining, gradients, repeated indices in one reference (diagonals), constants on the left.
+`examples/tensor_logic/` has Datalog (Boolean and three-valued) and embedded-relation experiments
+(`docs/tensor_logic.md`).
+
+```tern error
+let A = zeros("int8", [2, 2])
+let C = zeros("int8", [3, 3])
+equations {
+    B[i, k] = A[i, j] C[j, k]
+}
+# error: tensor equation for B: index j has length 2 in A (axis 1) and 3 in C (axis 0)
+```
+
+```tern error
+let A = zeros("int8", [2, 2])
+equations {
+    B[i, j] = B[i, k] A[k, j]
+}
+# error: B has no starting value
+```
+
+```tern error
+let A = zeros("int8", [2, 2])
+equations {
+    B[i, k] = A[i, j]
+}
+# error: index k on the left of the equation for B does not appear on the right
+```
