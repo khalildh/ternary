@@ -1,0 +1,102 @@
+# Adaptive tern code with `learn` blocks, proofs, a rule database, gradients and measured backends
+# (LANGUAGE.md §34, docs/adapt.md).
+#
+#   uv run python -m tern examples/learn_demo.tern
+#   uv run python -m tern.compiler examples/learn_demo.tern --run
+
+import sym
+
+# ------------------------------------------------------------------ 1. learned from one case, proved for all
+
+# The program is a * x + b; it must equal 2x + 4 for every int x, but learns from the single case x = 0. The prover
+# refutes the first answer (a = 0, b = 4) at x = 1, adds that case, and the second answer is proved.
+learn line {
+    knob a in -9..10
+    knob b in -9..10
+    must Exact(2 * x + 4) on a * x + b forall x in [0]
+    minimize abs(a) + abs(b)
+}
+print(format("1. a = {}, b = {}: valid {}, proved {} (counterexamples added: {})", a, b, line.valid, line.proved, line.added))
+print("   " + line.proofs[0])
+
+# A loosened spec: within 1 of 3x + 2, with b frozen at 1 (it must stay the same).
+learn loose {
+    knob k in -9..10
+    frozen c = 1
+    must Near(3 * x + 2, 1) on k * x + c forall x in -3..4
+    minimize abs(k)
+}
+print(format("   loosened: k = {}, c = {}: proved {}: {}", k, c, loose.proved, loose.proofs[0]))
+
+# ------------------------------------------------------------------ 2. gradients vs search
+
+# Fit y = w . f exactly on eight cases with ternary features f (made with w = [7, -3, 12, 5]).
+let ROWS = [([1, 0, 1, 0], 19), ([1, 1, 1, 1], 21), ([-1, 0, -1, 1], -14), ([-1, -1, -1, 0], -16), ([0, -1, 0, 1], 8), ([-1, 1, -1, -1], -27), ([1, -1, 0, 0], 10), ([-1, 0, -1, -1], -24)]
+learn by_grad by gradient {
+    knob w[4] in -20..21
+    must Exact(r.1) on w[0] * r.0[0] + w[1] * r.0[1] + w[2] * r.0[2] + w[3] * r.0[3] for r in ROWS
+}
+learn by_search by search {
+    knob u[4] in -20..21
+    must Exact(r.1) on u[0] * r.0[0] + u[1] * r.0[1] + u[2] * r.0[2] + u[3] * r.0[3] for r in ROWS
+}
+print(format("2. by gradient: w = {}, valid {}, {} evaluations", w, by_grad.valid, by_grad.evals))
+print(format("   by search:   w = {}, valid {}, {} evaluations", u, by_search.valid, by_search.evals))
+
+# ------------------------------------------------------------------ 3. a rule database with proofs
+
+let db = sym.default_rules()
+let x = sym.V(0)
+let learned = sym.Add(sym.Mul(sym.Add(sym.Mul(x, sym.C(1)), sym.C(0)), sym.C(3)), sym.C(2))   # what a program learned
+let o = sym.optimize(db, learned)
+print(format("3. {}  =>  {}   (cost {} -> {}, rules {})", sym.show(learned), sym.show(o.expr), o.before, o.after, o.applied))
+print(format("   end-to-end: {}", o.proof))
+print(format("   a wrong rule: {}", sym.add_rule(db, "bogus", sym.Mul(x, sym.C(2)), sym.Shl(x, 1))))
+let before = len(db.rules)
+let found = sym.discover(db, 1, [0, 1, -1, 2, 3], 1)
+print(format("   discovered {} new rule(s) ({} -> {}), each proved on admission", found, before, len(db.rules)))
+let path = "/tmp/tern_learn_demo_rules.txt"
+sym.save_rules(db, path)
+let db2 = sym.rules_new()
+print(format("   reloaded {} rules (every one proved again), rejected {}", unwrap(sym.load_rules(db2, path)), len(db2.rejected)))
+print(format("   d/dx (x^2 y + 3x) = {}", sym.show(sym.diff(sym.Add(sym.Mul(sym.Mul(x, x), sym.V(1)), sym.Mul(sym.C(3), x)), 0))))
+
+# ------------------------------------------------------------------ 4. backends chosen by measurement
+
+fn steps_of(c0) {
+    let c = c0
+    let s = 0
+    while c != 1 {
+        if c % 2 == 0 { c = c / 2 } else { c = 3 * c + 1 }
+        s = s + 1
+    }
+    return s
+}
+let n = 200
+let total = 0
+for _ in 0..5 {
+    let steps = ints_zeros(n)
+    auto gpu parallel for i in 0..n {
+        steps[i] = steps_of(i + 1)
+    }
+    total = total + steps[26]
+}
+print(format("4. collatz steps of 27, five times: {} (sequential, CPU cores and GPU timed; see backend.report())", total))
+
+# ------------------------------------------------------------------ 5. a theorem about a loop
+
+# Proved when this file is parsed (by induction over the loop, with the invariant), for every n >= 0: the program
+# would not load if it were false. The invariant is also checked at run time on every iteration.
+fn sum_to(m) {
+    let s = 0
+    for i in 0..m {
+        invariant 2 * s == i * i - i
+        s = s + i
+    }
+    return s
+}
+theorem gauss(n) {
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n - n
+}
+print(format("5. sum_to(100) = {} (theorem gauss: proved for every n >= 0 when the file was parsed)", sum_to(100)))

@@ -73,16 +73,21 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 # ---------------------------------------------------------------- model, parameters, state
 
 # cfg.npy: [V, D, NL, H, F, KVQ, B, T] and optionally CQ (absent: 127), the codes' levels (|c8| <= CQ; CQ <= 45: the
-# GPU's cube products read the pair code in one pass, see one_pass)
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int }
+# GPU's cube products read the pair code in one pass, see one_pass), then optionally DI (absent: 0), the width of image
+# feature rows: a model with images has the projector "proj" (D x DI), the last matrix (docs/vlm.md)
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
     if len(c) > 8 { cq = c[8] }
     if cq < 1 | cq > 127 { panic(format("codeq {} out of 1..127", cq)) }
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq }
+    let di = 0
+    if len(c) > 9 { di = c[9] }
+    if di < 0 | di > 1024 { panic(format("image feature width {} out of 0..1024", di)) }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di }
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
     if c.CQ != 127 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ], "int64") }
     return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64")
 }
@@ -94,12 +99,15 @@ type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: te
 # a gain vector (Q16, one row), its rule state, momentum and gradient (Q24)
 type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor[int16, 2] }
 
-# matrices in the rule's order: E, then per layer qkv, o, xy, C^T; gains: per layer attn_norm, mlp_norm, then final
+# matrices in the rule's order: E, then per layer qkv, o, xy, C^T, then (DI > 0) the image projector; gains: per layer
+# attn_norm, mlp_norm, then final
 fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
+fn pi(c: Cfg) { return 1 + 4 * c.NL }               # the projector (DI > 0)
 fn gi(l, which) { return 2 * l + which }            # which: 0 attn_norm, 1 mlp_norm
 fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (tern/intref_hybrid.py rule_index)
     if kind == "E" { return 0 }
     if kind == "gf" { return 1 + 6 * c.NL }
+    if kind == "proj" { return 2 + 6 * c.NL }
     let off = 0
     if kind == "qkv" { off = 1 }
     if kind == "o" { off = 2 }
@@ -110,6 +118,7 @@ fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (ter
 }
 fn mat_shape(c: Cfg, i) -> list[int] {
     if i == 0 { return [c.V, c.D] }
+    if c.DI > 0 & i == pi(c) { return [c.D, c.DI] }
     let site = (i - 1) % 4
     if site < 0 { site = site + 4 }
     if site == 0 { return [3 * c.D, c.D] }
@@ -126,7 +135,23 @@ fn mat_kind(i) {
     if site == 2 { return "xy" }
     return "C"
 }
-fn n_mats(c: Cfg) { return 1 + 4 * c.NL }
+fn n_mats(c: Cfg) {
+    if c.DI > 0 { return 2 + 4 * c.NL }
+    return 1 + 4 * c.NL
+}
+# the checkpoint file name of matrix i (examples/hybrid_int_train.tern save_state)
+fn mat_name(c: Cfg, i) {
+    if i == 0 { return "E" }
+    if c.DI > 0 & i == pi(c) { return "proj" }
+    return format("{}.{}", fdiv(i - 1, 4), mat_kind(i))
+}
+
+# Freezing (docs/vlm.md stage 1): FRZ[0] = 1 trains only the image projector (the other matrices get no gradient, no
+# tensor of the language model is updated; the clipping norm is the projector's). set_freeze before the first step.
+let FRZ = ints_zeros(1)
+fn set_freeze(f) { FRZ[0] = f }
+fn trains(c: Cfg, i) { return FRZ[0] == 0 | (c.DI > 0 & i == pi(c)) }     # matrix i
+fn trains_gains() { return FRZ[0] == 0 }
 
 type Params = { mats: list[Mat], gains: list[Gain] }
 
@@ -182,7 +207,23 @@ fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
         push(mats, mat(contiguous(transpose(reshape(take(F * F * D), [F * F, D]))), rule_k(c, "C", l)))
     }
     push(gains, gain(rule_k(c, "gf", 0)))
+    if c.DI > 0 { push(mats, init_proj(c, mats[0], seed)) }
     return Params { mats: mats, gains: gains }
+}
+
+# The image projector's initialization (tern/intref_hybrid.py init_proj), integers only: an int16 master uniform on
+# +-32512 (P = ((r >> 16) 65025 >> 16) - 32512 of the draws r of seed + 2 2^32, ctr 0) and one row scale for all rows,
+# e = max(1, rms 1774 / (127 isqrt(DI 2^20))) with rms = isqrt(sum (E8 e)^2 / (V D)) the embedding's RMS (Q32): on
+# feature rows of RMS 1 its output has about the RMS of an embedding row
+fn init_proj(c: Cfg, E: Mat, seed) -> Mat {
+    let w = cast(E.W, "int64")
+    let ee = cast(E.e, "int128")
+    let S = tsum(reshape(cast(tsum(w * w), "int128") * ee * ee, [1, c.V]))
+    let rms = cast(isqrt(floordiv(S, c.V * c.D)), "int64")[0]
+    let e = max(1, fdiv(rms * 1774, 127 * isqrt_int(c.DI * 1048576)))
+    let r = floordiv(rand32([c.D, c.DI], seed + 2 * 4294967296, 0), 65536)
+    let P = cast(floordiv(r * 65025, 65536) - QMAX16, "int16")
+    return mat_of(P, zeros("int64", [c.D]) + e, rseed(seed, rule_k(c, "proj", 0)))
 }
 
 # RoPE tables: (T, D) cos for both halves of every head (rc), [-sin, sin] (rs) and [sin, -sin] (nrs), Q14,
@@ -239,7 +280,8 @@ type Ctx = {
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
     RAW: tensor[int32, 2],                           # scratch: the qkv projection before RoPE (N, 3D)
-    G: GBufs                                         # the GPU path's scratch (empty on the CPU)
+    G: GBufs,                                        # the GPU path's scratch (empty on the CPU)
+    IMG8: list[tensor[int8, 2]], IMGA: list[tensor[int64, 1]]  # (DI > 0) the batch's image rows (N, DI), units Q24 (set_img)
 }
 
 # the GPU rule's buffers (rule_bufs)
@@ -265,7 +307,8 @@ type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1],
                KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
                CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
                FL: tensor[int32, 1],
-               RB: RuleBufs }
+               RB: RuleBufs,
+               IH: tensor[int16, 1] }                # (DI > 0) the image rows as halves (p64(N) x p64(DI))
 
 fn cdiv(a, b) { return fdiv(a + b - 1, b) }
 
@@ -307,7 +350,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
                        FH: zeros("int16", [0]), XH: [], WH: [], WT: [], sync: [0],
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
-                       SAT: zeros("int32", [0]), FL: zeros("int32", [0]), RB: rule_bufs(c, false) }
+                       SAT: zeros("int32", [0]), FL: zeros("int32", [0]), RB: rule_bufs(c, false), IH: zeros("int16", [0]) }
     }
     let BHTT = c.B * c.H * c.T * c.T
     let A2 = []
@@ -319,7 +362,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         push(KN, zeros("int8", [2 * N * c.D]))
     }
     let part = 2 * N * c.D                            # the cube's two limb partials
-    for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP]] {
+    for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP], [c.D, max(c.DI, 1)]] {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
@@ -340,7 +383,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
         WT = SHARED_W[0].WT
         sync = SHARED_W[0].sync
     } else {
-        for i in 0..1 + 4 * c.NL {
+        for i in 0..n_mats(c) {
             let sh = mat_shape(c, i)
             push(WH, zeros("int16", [p64(sh[0]) * p64(sh[1])]))
             push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
@@ -365,7 +408,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
                    XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(nct, 32) * ncols]), SAT: zeros("int32", [3]),
-                   FL: zeros("int32", [2]), RB: rule_bufs(c, true) }
+                   FL: zeros("int32", [2]), RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -426,7 +469,8 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
-        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu)
+        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu),
+        IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])]
     }
 }
 
@@ -642,6 +686,15 @@ fn loss(X: Ctx, tgt: tensor[int64, 1]) {
     if X.gpu { launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V) } else { xent(X, tgt) }
 }
 
+# The image rows of the next forward (a model with images, DI > 0): F8 (N, DI) int8 feature rows and their units FA (N,
+# Q24; 0: no image at that row). The embedding input of row j is embed(tok[j]) + lin(F8[j], FA[j], proj) (Q16; the
+# projection is 0 where FA is 0), as tern/intref_hybrid.py Trainer.forward; the backward trains the projector on them.
+# Without a call (or with zeros) no row has an image.
+fn set_img(X: Ctx, F8: tensor[int8, 2], FA: tensor[int64, 1]) {
+    X.IMG8[0] = F8
+    X.IMGA[0] = FA
+}
+
 fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     cpu_logits(X, P, tok)
     xent(X, tgt)
@@ -653,7 +706,10 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let c = X.cfg
     let D = c.D
     let none = zeros("int32", [0, 0])
-    if emb { embed(P.mats[0], tok, X.X[0]) }
+    if emb {
+        embed(P.mats[0], tok, X.X[0])
+        if c.DI > 0 { lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true) }
+    }
     for l in 0..c.NL {
         inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l])
         lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
@@ -824,8 +880,9 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let jh = 4 * c.NL
     let E = P.mats[0]
     let none = zeros("int32", [0, 0])
+    let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
     lin_dx(X.LOG, E, Bw.DH, se, 256 * t + 2 * jh, 0)
-    lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0)
+    if fr { lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0) }
     norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0])
     let l = c.NL - 1
     while l >= 0 {
@@ -833,27 +890,31 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         # FFN
         let MC = P.mats[mi(l, 3)]
         lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), X.sqd)
-        lin_dw(Bw.DX, X.AXY[l], X.XY[l], 40, MC, se, 256 * t + 2 * (j + 3) + 1, X.sqd)
+        if fr { lin_dw(Bw.DX, X.AXY[l], X.XY[l], 40, MC, se, 256 * t + 2 * (j + 3) + 1, X.sqd) }
         codes_bwd(X, l, Bw.DXY, Bw.DP)
         let MXY = P.mats[mi(l, 2)]
         lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
-        lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0)
+        if fr { lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0) }
         norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0])
         # attention
         let MO = P.mats[mi(l, 1)]
         lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
-        lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0)
+        if fr { lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0) }
         attn_bwd(X, l, Bw.DO, Bw.DQKV)
         rope_bwd(X, Bw.DQKV)
         let MQKV = P.mats[mi(l, 0)]
         lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
-        lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0)
+        if fr { lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
         norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0])
         l = l - 1
     }
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
-    assign(Bw.DE, scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")))
-    assign(E.G, satc(cast(E.G, "int64") + rshr(Bw.DE, 4)))
+    if fr {
+        assign(Bw.DE, scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")))
+        assign(E.G, satc(cast(E.G, "int64") + rshr(Bw.DE, 4)))
+    }
+    # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
+    if c.DI > 0 { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
 }
 
 # ---------------------------------------------------------------- the parameter rule (CPU, both paths)
@@ -868,8 +929,12 @@ fn sumsq(G) -> tensor[int128, 1] {
 # the sum loss); gmul = floor(N 2^8 2^16 / isqrt(S2)) when S2 > (N 2^8)^2, else 2^16
 fn clip_gmul(X: Ctx, P: Params) -> int {
     let S2 = zeros("int128", [1])
-    for m in P.mats { S2 = S2 + floordiv(sumsq(m.G), 16777216) }
-    for g in P.gains { S2 = S2 + floordiv(sumsq(g.G), 4294967296) }
+    for i in 0..len(P.mats) {
+        if trains(X.cfg, i) { S2 = S2 + floordiv(sumsq(P.mats[i].G), 16777216) }
+    }
+    if trains_gains() {
+        for g in P.gains { S2 = S2 + floordiv(sumsq(g.G), 4294967296) }
+    }
     let nt = X.N * 256
     if tmax(cast(gt(S2, nt * nt), "int64")) == 0 { return 65536 }
     return cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
@@ -899,6 +964,7 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
     let lrwd = fdiv(lr, 10)
     let clips = 0
     for i in 0..len(P.mats) {
+        if -trains(X.cfg, i) { continue }
         let m = P.mats[i]
         let (st, p2, e2, cl) = IP.embed16m(m.st, m.P, m.e, m.G, [lr, lrwd, 1, gmul], m.M)
         if tmax(e2) >= E_MAX { panic(format("matrix {}: a row scale reached 2^29 (|w| >= 16)", i)) }
@@ -909,6 +975,7 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
         clips = clips + cl
     }
     for i in 0..len(P.gains) {
+        if -trains_gains() { continue }
         let g = P.gains[i]
         let (st, v, h) = IP.update_m(g.st, g.g, cast(g.G, "int32"), tensor([[lr]], "int64"), lrwd * X.gwd, 1, gmul, g.M)
         let pn = rshr(v + h - shl(rshr(h - 32768, 16), 16) - 32768, 16)
@@ -1063,7 +1130,15 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let cw = attn_cw(X)
     let ld = p64(D)
     gpu_sync(X, P)
-    if emb { launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT) }
+    if emb & c.DI > 0 {
+        # embed + the projected image rows: the embedding into O32 (free until the attention), the rows as halves, the
+        # projector's GEMM with O32 as the residual
+        launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, G.O32, N, D, G.SAT)
+        launch(K.i8h, [cdiv(c.DI, 256), N], X.IMG8[0], G.IH, c.DI, p64(c.DI))
+        glin(X, G.IH, X.IMGA[0], pi(c), P.mats[pi(c)], X.X[0], G.O32, [16, HI32, 1])
+    } else if emb {
+        launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
+    }
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
@@ -1145,25 +1220,29 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let se = seed + 4294967296
     let jh = 4 * c.NL
     let E = P.mats[0]
+    let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
     gdx(X, X.LOG, 0, E, Bw.DH, prng_key(se, 256 * t + 2 * jh), 0)
-    gdw(X, X.LOG, X.FA, G.FH, [D, 24], E, prng_key(se, 256 * t + 2 * jh + 1), 0)
+    if fr { gdw(X, X.LOG, X.FA, G.FH, [D, 24], E, prng_key(se, 256 * t + 2 * jh + 1), 0) }
     gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
     let l = c.NL - 1
     while l >= 0 {
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
         gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
-        gpair(X, l, N)                                                      # (XH is shared by the layers)
-        gdw(X, Bw.DX, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
+        if fr { gpair(X, l, N) }                                            # (XH is shared by the layers)
+        if fr {
+            gdw(X, Bw.DX, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1),
+                X.sqd)
+        }
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
         let MXY = P.mats[mi(l, 2)]
         gdx(X, Bw.DP, mi(l, 2), MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
-        gdw(X, Bw.DP, X.MA[l], G.AH[3 * l + 2], [D, 24], MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0)
+        if fr { gdw(X, Bw.DP, X.MA[l], G.AH[3 * l + 2], [D, 24], MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0) }
         gnorm_bwd(X, X.XM[l], P.gains[gi(l, 1)], Bw.DH, Bw.DX2, Bw.DX, 1)
         let MO = P.mats[mi(l, 1)]
         gdx(X, Bw.DX2, mi(l, 1), MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
-        gdw(X, Bw.DX2, X.OA[l], G.AH[3 * l + 1], [D, 24], MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0)
+        if fr { gdw(X, Bw.DX2, X.OA[l], G.AH[3 * l + 1], [D, 24], MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0) }
         let PRf = reshape(X.PR[l], [-1])
         let ag = [cdiv(X.DH, 64), cdiv(T, 32), BH]
         launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1, 0)
@@ -1174,13 +1253,18 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]
         gdx(X, Bw.DQKV, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
-        gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0)
+        if fr { gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
         gnorm_bwd(X, X.X[l], P.gains[gi(l, 0)], Bw.DH, Bw.DX, Bw.DX2, 1)
         l = l - 1
     }
-    let vb = cdiv(c.V, 64)
-    launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
-    launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+    if fr {
+        let vb = cdiv(c.V, 64)
+        launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
+        launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+    }
+    if c.DI > 0 {                                     # the projector (the rows' halves IH from the forward)
+        gdw(X, Bw.DX, X.IMGA[0], G.IH, [c.DI, 24], P.mats[pi(c)], prng_key(se, 256 * t + 2 * (jh + 1) + 1), 0)
+    }
     gsq(X, P, 65536)                                  # the rule's row sums of squares (gpu_update), in this batch
 }
 
@@ -1237,10 +1321,12 @@ fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
 fn gsq(X: Ctx, P: Params, gmul) {
     let RB = X.G.RB
     for i in 0..len(P.mats) {
+        if -trains(X.cfg, i) { continue }             # (a frozen tensor's rows keep the sums 0)
         let m = P.mats[i]
         launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), RB.SQ, shape(m.G)[1], gmul, shape(m.G)[0], RB.RO[i])
     }
     for i in 0..len(P.gains) {
+        if -trains_gains() { continue }
         let g = P.gains[i]
         launch(K.rowsq64, 1, reshape(g.G, [-1]), RB.SQ, shape(g.G)[1], gmul, RB.RO[len(P.mats) + i])
     }
@@ -1267,6 +1353,7 @@ fn rule_pull(X: Ctx, P: Params) {
     if X.G.sync[0] == 0 { return () }                 # (no step yet: the states are current)
     let nm = len(P.mats)
     for i in 0..nm + len(P.gains) {
+        if (i < nm & -trains(X.cfg, i)) | (i >= nm & -trains_gains()) { continue }   # (frozen: the host's state)
         let st = rule_state(P, i)
         let v = r2_limbs(X, i, len(st.r2))
         let r2 = shl(cast(contiguous(v[1]), "int128"), 62) + cast(contiguous(v[0]), "int128")
@@ -1297,17 +1384,18 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
     let lrwd = fdiv(lr, 10)
     for i in 0..nm {
         let m = P.mats[i]
-        P.mats[i] = Mat { st: rule_step(m.st), ..m }
+        if trains(X.cfg, i) { P.mats[i] = Mat { st: rule_step(m.st), ..m } }
     }
     for i in 0..ng {
         let g = P.gains[i]
-        P.gains[i] = Gain { st: rule_step(g.st), ..g }
+        if trains_gains() { P.gains[i] = Gain { st: rule_step(g.st), ..g } }
     }
     let cl = 0
     if clip == 1 { cl = 1 }
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
     for i in 0..nm {
+        if -trains(X.cfg, i) { continue }
         let m = P.mats[i]
         let n = shape(m.P)[1]
         let rows = shape(m.P)[0]
@@ -1321,6 +1409,7 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
         }
     }
     for i in 0..ng {
+        if -trains_gains() { continue }
         let g = P.gains[i]
         launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), RB.R2, RB.KS, RB.GM, G.FL,
                shape(g.g)[1], prng_key(g.st.seeds[0], g.st.t), RB.RO[nm + i], g.st.c, lr, lrwd * X.gwd)

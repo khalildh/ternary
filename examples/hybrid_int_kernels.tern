@@ -254,6 +254,15 @@ gpu kernel w2h(W: buf[int8], WH: buf[float16], WT: buf[float16], rows: uint32, c
     WT[c * ldt + r] = v
 }
 
+# int8 rows (rows x cols) as halves in rows of ld (the image rows of a model with images: the projector's GEMM operand);
+# grid [cdiv(cols, 256), rows]
+gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 256 {
+    let c = group_id(0) * 256 + local_index()
+    let r = group_id(1)
+    if c >= cols { return }
+    H[r * ld + c] = float16(int32(Q[r * cols + c]))
+}
+
 # the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
 # x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
 gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32], N: uint32,

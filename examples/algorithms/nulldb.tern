@@ -2,9 +2,11 @@
 #
 # In SQL a comparison with NULL is neither true nor false but UNKNOWN, AND / OR / NOT follow
 # Kleene's three-valued tables, and WHERE keeps a row only when its predicate is TRUE. tern's
-# `logic` type is exactly that: comparisons here return true / unknown / false, `&` `|` `-` are
-# Kleene AND / OR / NOT, and the filter is a `match` on the three values. NULL is `None` (Option),
-# so a missing value can't be confused with 0 or "".
+# `logic` type is exactly that: `&&` `||` `-` are Kleene AND / OR / NOT, and the filter is a
+# `match` on the three values. NULL is `None` (Option), so a missing value can't be confused with
+# 0 or "". The language does the NULL logic: `< <= > >=` on Options are unknown when either side
+# is None, `opt_eq` / `opt_ne` are SQL's `=` / `<>`, and `==` on Options (None == None) is SQL's
+# IS NOT DISTINCT FROM, which is how GROUP BY matches keys.
 #
 # Every query below is printed with its SQL text, and the data is printed as SQL INSERTs, so
 # tests/test_algorithms.py can replay it in SQLite and check that the rows agree, gotchas included.
@@ -21,30 +23,11 @@ push(emp, Emp { id: 5, name: "eve", dept: Some("ops"), salary: Some(90), boss: N
 push(emp, Emp { id: 6, name: "fay", dept: None, salary: None, boss: Some(3) })
 let dept = [Dept { name: "eng", building: Some("A") }, Dept { name: "ops", building: None }, Dept { name: "hr", building: Some("C") }]
 
-# ---- NULL-aware comparisons: any NULL operand gives unknown
-fn eq(a, b) {
-    return match (a, b) {
-        (Some(x), Some(y)) => x == y
-        _ => unknown
-    }
-}
-fn lt(a, b) {
-    return match (a, b) {
-        (Some(x), Some(y)) => x < y
-        _ => unknown
-    }
-}
-fn ne(a, b) { return -eq(a, b) }
-fn gt(a, b) { return lt(b, a) }
-fn is_null(a) { return match a { None => true, Some(_) => false } }
-
 # x IN (list): Kleene OR of x = v over the list, so a NULL in the list turns "no" into unknown
 fn in_list(x, vs) {
     let acc = false
-    let i = 0
-    while i < len(vs) {
-        acc = acc | eq(x, vs[i])
-        i = i + 1
+    for v in vs {
+        acc = acc || opt_eq(x, v)
     }
     return acc
 }
@@ -69,7 +52,7 @@ fn count_some(vs) {
     let n = 0
     let i = 0
     while i < len(vs) {
-        if is_null(vs[i]) == false { n = n + 1 }
+        if is_some(vs[i]) { n = n + 1 }
         i = i + 1
     }
     return n
@@ -140,13 +123,13 @@ while i < len(dept) {
 }
 
 # ---- queries
-fn rich(e) { return gt(e.salary, Some(95)) }
+fn rich(e) { return e.salary > Some(95) }
 fn not_rich(e) { return -rich(e) }
-fn dept_eq_null(e) { return eq(e.dept, None) }
-fn dept_is_null(e) { return is_null(e.dept) }
-fn not_eng(e) { return ne(e.dept, Some("eng")) }
-fn rich_or_ops(e) { return rich(e) | eq(e.dept, Some("ops")) }
-fn top_level(e) { return lt(e.salary, Some(200)) & is_null(e.boss) }
+fn dept_eq_null(e) { return opt_eq(e.dept, None) }
+fn dept_is_null(e) { return is_none(e.dept) }
+fn not_eng(e) { return opt_ne(e.dept, Some("eng")) }
+fn rich_or_ops(e) { return rich(e) || opt_eq(e.dept, Some("ops")) }
+fn top_level(e) { return e.salary < Some(200) && is_none(e.boss) }
 show("SELECT name FROM emp WHERE salary > 95 ORDER BY id", names(where(emp, rich)))
 show("SELECT name FROM emp WHERE NOT (salary > 95) ORDER BY id", names(where(emp, not_rich)))
 show("SELECT name FROM emp WHERE dept = NULL ORDER BY id", names(where(emp, dept_eq_null)))
@@ -159,7 +142,7 @@ show("SELECT name FROM emp WHERE salary < 200 AND boss IS NULL ORDER BY id", nam
 let all_bosses = bosses(emp)
 fn is_boss(e) { return in_list(Some(e.id), all_bosses) }
 fn not_boss(e) { return -in_list(Some(e.id), all_bosses) }
-fn has_boss(e) { return -is_null(e.boss) }
+fn has_boss(e) { return is_some(e.boss) }
 let known_bosses = bosses(where(emp, has_boss))
 fn not_boss_known(e) { return -in_list(Some(e.id), known_bosses) }
 show("SELECT name FROM emp WHERE id IN (SELECT boss FROM emp) ORDER BY id", names(where(emp, is_boss)))
@@ -169,25 +152,13 @@ show("SELECT name FROM emp WHERE id NOT IN (SELECT boss FROM emp WHERE boss IS N
 # aggregates
 let s = salaries(emp)
 show("SELECT COUNT(*), COUNT(salary), SUM(salary) FROM emp", [format("{} | {} | {}", len(emp), count_some(s), cell(sum(s)))])
-fn no_salary(e) { return is_null(e.salary) }
+fn no_salary(e) { return is_none(e.salary) }
 let ns = salaries(where(emp, no_salary))
 show("SELECT COUNT(*), COUNT(salary), SUM(salary) FROM emp WHERE salary IS NULL", [format("{} | {} | {}", len(ns), count_some(ns), cell(sum(ns)))])
 
-# GROUP BY dept: unlike =, grouping puts all NULLs in one group (SQL sorts NULL first)
-fn same_group(a, b) {
-    return match (a, b) {
-        (None, None) => true
-        (Some(x), Some(y)) => x == y
-        _ => false
-    }
-}
-fn before(a, b) {
-    return match (a, b) {
-        (None, Some(_)) => true
-        (Some(x), Some(y)) => x < y
-        _ => false
-    }
-}
+# GROUP BY dept: unlike =, grouping puts all NULLs in one group, which is `==` on Options (SQL
+# sorts NULL first: a < b is unknown when either is None)
+fn before(a, b) { return match a < b { true => true, false => false, unknown => is_none(a) && is_some(b) } }
 let keys = []
 i = 0
 while i < len(emp) {
@@ -195,7 +166,7 @@ while i < len(emp) {
     let j = 0
     let seen = false
     while j < len(keys) {
-        if same_group(keys[j], k) { seen = true }
+        if keys[j] == k { seen = true }
         j = j + 1
     }
     if seen == false {
@@ -217,7 +188,7 @@ let groups = []
 i = 0
 while i < len(keys) {
     let key = keys[i]
-    fn in_group(e) { return same_group(e.dept, key) }
+    fn in_group(e) { return e.dept == key }
     let g = where(emp, in_group)
     push(groups, format("{} | {} | {}", cell(key), len(g), cell(sum(salaries(g)))))
     i = i + 1
@@ -233,7 +204,7 @@ fn join_dept(left) {
         let hit = false
         let b = 0
         while b < len(dept) {
-            match eq(e.dept, Some(dept[b].name)) {
+            match opt_eq(e.dept, Some(dept[b].name)) {
                 true => {
                     push(out, format("{} | {}", e.name, cell(dept[b].building)))
                     hit = true
@@ -243,7 +214,7 @@ fn join_dept(left) {
             }
             b = b + 1
         }
-        if left & hit == false { push(out, format("{} | NULL", e.name)) }
+        if left && hit == false { push(out, format("{} | NULL", e.name)) }
         a = a + 1
     }
     return out
@@ -254,7 +225,7 @@ let pairs = []
 i = 0
 while i < len(emp) {
     let e = emp[i]
-    fn is_my_boss(m) { return eq(Some(m.id), e.boss) }
+    fn is_my_boss(m) { return opt_eq(Some(m.id), e.boss) }
     let m = where(emp, is_my_boss)
     if len(m) == 0 { push(pairs, format("{} | NULL", e.name)) } else { push(pairs, format("{} | {}", e.name, m[0].name)) }
     i = i + 1
@@ -264,4 +235,4 @@ show("SELECT e.name, m.name FROM emp e LEFT JOIN emp m ON e.boss = m.id ORDER BY
 # the Kleene tables themselves (SQLite prints TRUE / FALSE / NULL as 1 / 0 / NULL)
 fn lg(x) { return match x { true => "1", false => "0", unknown => "NULL" } }
 let u = unknown
-show("SELECT NULL AND 0, NULL AND 1, NULL OR 1, NULL OR 0, NOT NULL, NULL = NULL", [format("{} | {} | {} | {} | {} | {}", lg(u & false), lg(u & true), lg(u | true), lg(u | false), lg(-u), lg(eq(None, None)))])
+show("SELECT NULL AND 0, NULL AND 1, NULL OR 1, NULL OR 0, NOT NULL, NULL = NULL", [format("{} | {} | {} | {} | {} | {}", lg(u & false), lg(u & true), lg(u | true), lg(u | false), lg(-u), lg(opt_eq(None, None)))])

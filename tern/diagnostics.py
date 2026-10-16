@@ -3,11 +3,11 @@
 A TernError's text is "line:col: message" (or just "message" for errors without a position,
 e.g. compiled-program runtime errors). `diagnose(error, src)` returns a Diagnostic with a hint
 picked from a table of known messages, plus hints from the offending source line itself (C /
-Python habits such as `//` comments, `&&`, `+=`, `a[i] = v`). Undefined names get near-miss
+Python habits such as `//` comments, `+=`, `a[i] = v`). Undefined names get near-miss
 suggestions from the names in the program and the builtins.
 
 `lint(src)` adds warnings for valid code that probably doesn't do what was meant (balanced `%`
-compared with 1, non-short-circuit `&` guarding an index).
+compared with 1, non-short-circuit `&` guarding an index: `&&` short-circuits).
 
 Only reads compiler / interpreter tables; it never changes them.
 """
@@ -171,8 +171,8 @@ def _undefined(m, src, *_):
     name = m.group(1)
     special = {
         "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
-        "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
-        "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
+        "and": "there is no `and`: logic AND is `&&` (short-circuit) or `&` (evaluates both sides).",
+        "or": "there is no `or`: logic OR is `||` (short-circuit) or `|` (evaluates both sides).",
         "for": "a for loop is `for i in lo..hi { ... }` or `for x in xs { ... }` (no parentheses, no C-style "
                "`for (;;)`).",
         "in": "`in` only appears in a loop header: `for x in xs { ... }`.",
@@ -249,7 +249,7 @@ HINTS = [
     (r"'[!=]=' (between list|is not defined on list)", "lists have no `==`: compare them with `list_eq(a, b)` "
                                                        "(in tests `assert_list_eq(a, b)`)."),
     (r"'(<=>|<|<=|>|>=)' (between (tuple|list)|is not defined on (\(|list|[A-Z]))",
-     "only numbers, trits and strings are ordered; sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
+     "only numbers, trits and strings are ordered (and `< <= > >=` on an Option of them); sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
      "and build a comparator from field comparisons with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`."),
     (r"comparator must return a trit", "a sort_by / heap_by / binary_search_by comparator returns a trit: "
                                        "'-' if a comes first, '0' if equal, '+' if b comes first (like `a <=> b`)."),
@@ -265,6 +265,10 @@ HINTS = [
     (r"assert(ion|_eq|_ne|_list_eq) failed", "an assertion in the program failed; the message names the values / "
                                              "condition (run the tests with `python -m tern.test file.tern`)."),
     # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
+    (r"'\?' on logic returns unknown|returns logic because it uses '\?'",
+     "`c?` on logic returns `unknown` from the enclosing function, so all its "
+     "returns must be logic. To branch on an unknown without returning, use "
+     "`match c { true => .., false => .., unknown => .. }`."),
     (r"'\?' on (Option|Result)|because it uses '\?'",
      "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
      "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
@@ -273,10 +277,12 @@ HINTS = [
                                  "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
     (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
                                      "before the loop, or handle them with `match` / `unwrap_or` inside it."),
-    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
-     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
-    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
-                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option(?: or Result|, a Result or logic)",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err), and `?` also logic (it returns "
+     "unknown, passes true / false); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result (or logic): give "
+                                             "it a final `return Ok(value)` (or `return Some(value)`, or a logic "
+                                             "value)."),
     (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
                                   "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
                                   "\"what was missing\")` for a clearer message."),
@@ -310,6 +316,11 @@ HINTS = [
     (r"^(\w+)\(\) got (int|float)\b", lambda m, *_: f"{m.group(1)}() got the wrong number type and nothing converts "
                                                     f"implicitly: `float(n)` / `int(x)` (math builtins such as sqrt "
                                                     f"take floats: `sqrt(4.0)`)."),
+    (r"tvec_repeat\(\) got a negative count", "tvec_repeat(v, k) needs k >= 0 (k = 0 gives the empty tvec)."),
+    (r"tvec_repeat\(\) result is too long", "the result would have more than INT_MAX trits; repeat fewer times."),
+    (r"^tvec_\w+\(\) needs an? (tvec|trit|int)", "check the argument order and types in the tvec table, "
+                                                  "docs/LANGUAGE.md §13 (`tvec_find(v, t)` takes a trit like '+', "
+                                                  "`tvec_rotl(v, k)` an int)."),
     (r"^(\w+)\(\) got ", "this builtin doesn't take that type; see its line in docs/LANGUAGE.md §14."),
     (r"logic\(\) needs a trit, got (\S+)", "logic() converts a trit; for a number compare instead (`n > 0`) "
                                           "or use `logic(sign(n))`."),
@@ -331,9 +342,12 @@ HINTS = [
     (r"record pattern .* is missing", "name every field, or end the pattern with `..` to ignore the rest."),
     (r"literal is missing", "give every field, or copy the rest from another value: `T { f: v, ..other }`."),
     (r"type declarations are only allowed at top level", "move the `type` declaration to the top level of the file."),
-    (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
+    (r"comparisons don't chain", "write `a < b && b < c`."),
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
-                                    "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
+                                    "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; "
+                                    "write `i < len(l) && l[i] > 0`."),
+    (r"'(&&|\|\|)' is not defined on", "`&&` / `||` are short-circuit Kleene AND / OR on logic values only; "
+                                       "for trits, ints and tvecs use `&` / `|` (min / max, both sides evaluated)."),
     (r"slice (-?\d+)\.\.(-?\d+) out of range", "a[lo..hi] is half-open and needs 0 <= lo <= hi <= len(a) "
                                                "(no negative indices); a[n..n] is the empty slice."),
     (r"slice .* is not on a UTF-8 character boundary", "string slices count bytes; both ends must start a "
@@ -341,11 +355,27 @@ HINTS = [
     (r"tvec element assignment needs a variable", "tvecs are values: `v[i] = t` rebinds the variable v. Copy "
                                                   "the element out, change it, store it back: `let v = xs[0]; "
                                                   "v[1] = '+'; xs[0] = v`."),
+    (r"tvec_(dot|hamming|agree)\(\) on tvecs of lengths", "tvec_dot / tvec_hamming / tvec_agree compare position by position: "
+                                          "both tvecs need the same length (`len(v)`); cut one with `v[lo..hi]` or "
+                                          "pad it with `tvec_concat(v, tvec_zeros(n))`."),
+    (r"(gf3_add|gf3_sub|gf3_mul|consensus|accept)\(\) needs trits", "gf3_add / gf3_sub / gf3_mul / consensus / "
+                                                                    "accept take two trits ('-' '0' '+'; `sign(n)` "
+                                                                    "makes one from an int); on tvecs use the "
+                                                                    "elementwise tvec_gf3_add, ..., tvec_accept."),
+    (r"on tvecs of lengths", "trit-wise tvec operations and comparisons need equal lengths: slice the longer "
+                             "one (`v[0..n]`) first, or pad it with `tvec_concat(v, tvec_zeros(n))`."),
     (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
                                   "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
                                                        "clamp k first (`min(k, 63)`)."),
+    (r"(trit_at|with_trit)\(\): digit -?\d+ out of range 0\.\.39", "ints have 40 balanced digits, 0 (weight 1) to 39 "
+                                                                   "(weight 3^39); `trit_len(n)` is how many are "
+                                                                   "significant, so loop `for i in 0..trit_len(n)`."),
+    (r"tfloat_from_parts\(\): exponent .* out of the int range", "the exponent after moving the mantissa's trailing "
+                                                                 "zero trits into it must stay within ±INT_MAX."),
+    (r"tfloat_parts\(\): exponent .* does not fit an int", "this tfloat's exponent exceeds INT_MAX (only reachable by "
+                                                           "astronomically large or small values); its parts can't be ints."),
     (r"GPU batch: command failed", "the GPU rejected the queued work (out of memory, or a GPU fault); retry with "
                                    "TERN_GPU_BATCH=0 / TERN_DEVICE=cpu, and TERN_METAL_LOG=1 to see the batch sizes."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "
@@ -369,6 +399,9 @@ HINTS = [
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),
+    (r"(Lt|Eq|Gt) is a reserved word, the trit", "Lt / Eq / Gt are the trits '-' / '0' / '+' (for readable "
+                                                  "`match a <=> b { Lt => .., Eq => .., Gt => .. }`); pick another "
+                                                  "name, e.g. Less / Equal / Greater."),
     (r"trit literal must be", "trit literals are exactly '-', '0' or '+'; strings use double quotes."),
     (r"balanced literal needs digits", "`0t` literals use the digits + - 0, most significant first: 0t+-0+ is 19."),
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),
@@ -461,8 +494,8 @@ HINTS = [
                          "e.g. `let y = match c { true => 1, _ => 2 }`."),
     (r"unexpected 'fn'", "there are no anonymous functions: define `fn name(...) { ... }` first and use `name`."),
     (r"unexpected '/'", "comments start with `#`, not `//`."),
-    (r"unexpected '&'", "logic AND is a single `&` (there is no `&&`)."),
-    (r"unexpected '\|'", "logic OR is a single `|` (there is no `||`)."),
+    (r"unexpected '(&&?|\|\|?)'", "`&` / `|` (and `&&` / `||`) are infix: `a && b`; a line can't start with one "
+                                  "(put it at the end of the previous line)."),
     (r"unexpected '='", "there are no compound assignments: write `x = x + 1`, not `x += 1`."),
     # tensors (docs/LANGUAGE.md "Tensors")
     (r"dtypes differ \(convert with cast\)|'@' between tensor", "tensor operands need one dtype: convert one side "
@@ -499,6 +532,51 @@ HINTS = [
      "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    # learn blocks (tern/learn.py, LANGUAGE.md §34)
+    (r"is a frozen knob of learn \w+", "a frozen knob is part of the program that must stay the same; to change "
+     "it, make it a `knob` (or declare a new variable with `let`)."),
+    (r"is a knob( vector)? of learn \w+: only learning changes it", "knobs change only by learning: compute with a "
+     "copy (`let a2 = a`, `let w2 = w[0..len(w)]`), or run the learn block again with a different spec."),
+    (r"learn \w+ by gradient: the spec of a must line can't depend on knobs", "write the knob-dependent part after "
+     "`on`: must Exact(0) on a * x - y instead of must Exact(a * x) on y."),
+    (r"learn \w+ by gradient: \w+ is a spec on lists", "specs on lists (Ascending, Unordered, ...) count offending "
+     "items and have no slope; learn them `by search` or `by explore`."),
+    (r"learn \w+: (declare at least one knob|say what to learn)", "learn NAME { knob a in lo..hi; must SPEC on EXPR "
+     "[for x in xs]; minimize EXPR } (LANGUAGE.md §34)."),
+    (r"knob \w+: give its range", "knob a in lo..hi (lo <= a < hi, like for loops) or knob t: trit (-1..1); "
+     "optionally `= init`."),
+    (r"must: expected `must SPEC on EXPR`", "a must line names a spec and the value it constrains: must Near(10, 2) "
+     "on a * b, must Ascending on f(xs) for xs in cases."),
+    # theorems and invariants (tern/prove.py, LANGUAGE.md §34)
+    (r"theorem \w+ is false: at ", "the counterexample is a real input where the two sides differ: fix the function, "
+     "the equation, or add the `requires` condition that excludes it."),
+    (r"theorem \w+: can't prove it: the loop assigns", "proofs of loops are by induction: at the top of the loop body, "
+     "write `invariant c * v == expression of the loop variable` for every variable the loop assigns (c not a "
+     "multiple of 3), e.g. `invariant 2 * s == i * i - i` for s = 0 + 1 + ... + (i - 1)."),
+    (r"does not preserve the invariant|does not hold on entry", "an invariant must hold at the top of the first "
+     "iteration (lo) and again after the body runs once more (i + 1): check it by hand at i = lo and i = lo + 1."),
+    (r"theorem \w+: can't prove it: .*outside the prover", "the prover handles int + - * << (by a literal), unary -, "
+     "let / assignment / if / return, calls of this file's functions and for loops with invariants; move other "
+     "code (division, lists, while) out of the functions the theorem is about."),
+    (r"theorem \w+: could not prove it: where", "the prover found no counterexample but the two sides are different "
+     "polynomials on that path: add a `requires` that excludes the path (comparisons of a variable with a constant "
+     "or another variable), or restate the equation."),
+    (r"a while loop needs `decreases EXPR`", "add a measure to the loop body, e.g. `decreases n - i`, and the "
+     "invariants that keep it from wrapping (`invariant 0 <= i & i <= n`)."),
+    (r"can't show the measure .* is >= 0", "the measure must be provably non-negative: bound the variables it uses "
+     "with invariants (or `requires`); a difference like n - i can wrap unless both are bounded."),
+    (r"is recursive: add `decreases EXPR` to theorem", "recursion is proved by induction on a measure: add "
+     "`decreases n` (an expression of the theorem's variables that is >= 0 and smaller at each recursive call)."),
+    (r"may not satisfy the theorem's requires", "the induction applies the theorem to the recursive call: its "
+     "arguments must satisfy `requires` on that path (e.g. requires n >= 0 with a call f(n - 1) under n > 0)."),
+    (r"must determine \w+\(\.\.\.\) for the induction", "write the theorem so it says what the function returns: "
+     "`ensures c * f(n) == expression` (c not a multiple of 3)."),
+    (r"is shared with another variable or list \(aliasing\)", "the prover changes a list only through its one "
+     "variable: give the other name its own list (`let m = [l[0], l[1]]`), or change the list before sharing it."),
+    (r"an index that is not a constant", "the prover knows list items at known positions: index with a value it "
+     "can compute, or loop over the list with `for x in xs`."),
+    (r"auto parallel reductions choose between", "a reduction runs on the CPU cores or the GPU: `let s = auto gpu "
+     "parallel sum i in 0..n { ... }`."),
     # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins
     (r"tensor equation for \w+: index \S+ has length", "every use of an index names axes of one length: check the "
      "tensors' shapes, or use different index names for different axes (`A[i, j] C[j, k]` contracts A's axis 1 with "
@@ -663,8 +741,6 @@ HINTS = [(re.compile(p), h) for p, h in HINTS]
 # Source-line patterns that explain a syntax error when the message alone is ambiguous.
 LINE_HINTS = [
     (re.compile(r"//"), "comments start with `#`, not `//`."),
-    (re.compile(r"&&"), "logic AND is `&`, not `&&`."),
-    (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
     (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
     (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
     (re.compile(r"\bfor\b"), "a for loop is `for i in lo..hi { ... }` (half-open int range) or `for x in xs { ... }`; no parentheses, no C-style for, no tuple patterns."),
@@ -712,8 +788,8 @@ def builtin_names():
 LINTS = [
     (re.compile(r"%\s*\w+\s*==\s*1\b"), "balanced remainder compared with 1", "balanced `%` returns -1, 0 or 1 for `% 2` (and can be negative in general), so "
                                        "`n % 2 == 1` is false for negative odd n; use `n % 2 != 0`."),
-    (re.compile(r"(\w+)\s*<\s*len\((\w+)\)\s*&.*\b\2\["), "bounds check combined with `&` does not guard the index", "`&` does not short-circuit: the index on the right is "
-                                                         "evaluated even when the bound check is false; nest the ifs."),
+    (re.compile(r"(\w+)\s*<\s*len\((\w+)\)\s*&(?!&).*\b\2\["), "bounds check combined with `&` does not guard the index", "`&` does not short-circuit: the index on the right is "
+                                                         "evaluated even when the bound check is false; use `&&`."),
 ]
 
 

@@ -36,10 +36,7 @@ type Dec = {
     none: tensor[int32, 2]
 }
 
-fn mat_name(i) {
-    if i == 0 { return "E" }
-    return format("{}.{}", HM.fdiv(i - 1, 4), HM.mat_kind(i))
-}
+fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }     # (a model with images: "proj" last, loaded, not used)
 fn gain_name(c: HM.Cfg, i) {
     if i == 2 * c.NL { return "gf" }
     if i % 2 == 0 { return format("{}.ga", HM.fdiv(i, 2)) }
@@ -53,7 +50,7 @@ fn load_params(c: HM.Cfg, dir) -> HM.Params {
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
-        let p = dir + "/" + mat_name(i)
+        let p = dir + "/" + mat_name(c, i)
         push(mats, HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0))
     }
     for i in 0..2 * c.NL + 1 {

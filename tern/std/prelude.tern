@@ -248,6 +248,9 @@ fn range(n) {
     }
     return out
 }
+# the three values of trit / logic, in order (a new list each call)
+fn trit_values() { return ['-', '0', '+'] }
+fn logic_values() { return [false, unknown, true] }
 fn zip(a, b) {
     let out = []
     let i = 0
