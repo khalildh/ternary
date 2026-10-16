@@ -27,7 +27,7 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
 25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
-31 Tensors · 32 GPU kernels · 33 Tensor logic · 34 Adaptive programs
+31 Tensors · 32 GPU kernels · 33 Tensor logic · 34 Adaptive programs (learn, proofs, rules)
 
 ---------------------------------------------------------------------------------------------
 
@@ -165,6 +165,10 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
 - **Operators / punctuation**: `<=> => == != <= >= << >> -> .. + - * / % & | < > = ( ) { } [ ] , ; . : _ ?`.
 - `for`, `in`, `break`, `continue` are not reserved either: `for` starts a loop only as
   `for NAME in` (or `for (`, `for _`), `break` / `continue` only as a whole statement.
+- `learn` starts a block only as `learn NAME {` / `learn NAME by METHOD {`, and `auto` only before
+  `parallel for` / `gpu parallel for`; inside a learn block `knob`, `frozen`, `must`, `on`, `forall`,
+  `minimize`, `rounds`, `tries`, `seed` are clause words. Names starting with `_lrn` are used by the
+  code these lower to: don't define them.
 
 ## 4. Grammar
 
@@ -179,11 +183,18 @@ statement  = "let" NAME [ ":" ty ] "=" expr
            | "while" expr block
            | "for" (NAME | "_" | "(" pattern "," pattern { "," pattern } ")") "in" expr [ ".." expr ] block
            | "break" | "continue"                   (inside a while / for body)
-           | ["gpu"] "parallel" "for" NAME "in" expr ".." expr block
+           | ["auto"] ["gpu"] "parallel" "for" NAME "in" expr ".." expr block   (auto: §18)
+           | learn                                  (§34)
            | import | extern | typedecl              (top level only)
            | expr ;                                 (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
 block      = "{" { statement (NEWLINE | ";") } "}" ;
+learn      = "learn" NAME [ "by" ("search" | "explore" | "gradient") ] "{" { clause NEWLINE } "}" ;
+clause     = "knob" NAME [ "[" INT "]" ] ( "in" expr ".." expr | ":" "trit" ) [ "=" expr ]
+           | "frozen" NAME "=" expr
+           | "must" expr "on" expr [ ("for" | "forall") NAME "in" expr [ ".." expr ] ]
+           | "minimize" expr [ "for" NAME "in" expr [ ".." expr ] ]
+           | ("rounds" | "tries" | "seed") expr ;
 import     = "import" path [ "as" NAME ]           (top level only)
            | "from" path "import" ( names | "(" names [","] ")" ) ;   (parenthesized: may span lines)
 path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
@@ -981,6 +992,20 @@ Body rules (checked statically, the same in both implementations):
 | `sum` | int or trit | int, wrapped like `+` (wrapping `+` is associative, so any grouping = sequential) | 0 |
 | `min` / `max` | int or trit | same type | error "parallel min over an empty range (lo..hi)" |
 | `all` / `any` | logic | Kleene AND / OR; every iteration is evaluated | true / false |
+
+**`auto parallel for i in lo..hi { body }`** (and `auto gpu parallel for`) leaves the choice of backend to
+measurement. The loop is lowered (tern/autofor.py) to a sequential `for`, a `parallel for` and, with `gpu`, a
+`gpu parallel for` over the same body. The body must satisfy the rules of the parallel form, which make all of
+them compute the same result. The std module `backend` times each one per loop and size class (n's power of 3),
+twice each, then runs the fastest, re-timing the runner-up every 64 runs. `TERN_BACKEND=seq` / `cpu` / `gpu`
+forces one, and `import backend` then `backend.report()` shows the measurements and choices. Results never
+depend on the choice; only the time does. Reductions (`parallel sum`) have no `auto` form.
+
+```tern
+let sq = ints_zeros(6)
+auto parallel for i in 0..6 { sq[i] = i * i }
+print(sq[5])   # expect: 25
+```
 
 Floats can't be reduced (float `+` is not associative): sum scaled ints or use `while`. If an
 iteration fails, the program stops with that error (the interpreter and GPU report the lowest
@@ -3020,7 +3045,7 @@ equations {
 # error: negation inside a recursive cycle
 ```
 
-## 34. Adaptive programs (`import adapt`)
+## 34. Adaptive programs (`learn { ... }`, `import adapt`, `import sym`)
 
 The `adapt` std module (`tern/std/adapt.tern`, written in tern: the same in both implementations) lets a program
 say **what must hold**, **what may change** and **what is better**, and learn the rest (docs/adapt.md; the idea
@@ -3086,3 +3111,147 @@ print(adapt.learn(k, exact, size, 20).miss, adapt.show(k))   # expect: 0 a=3 b=2
 `examples/adapt_demo.tern` learns straight-line programs from an instruction set (shorter as the spec is
 loosened, around a frozen instruction, and again after the program changes its own instruction prices) and a
 4-input sorting network whose comparators are trit knobs (`'+'` sort up, `'-'` down, `'0'` absent).
+
+### `learn` blocks
+
+`learn NAME [by search | by explore | by gradient] { ... }` is the same machinery as syntax. The block declares
+knobs, specs and an objective, and runs the learner where it stands. After it, `NAME` is the outcome (an
+`adapt.Fit`) and every knob is a variable holding its learned value (a knob vector: a list). The block is
+lowered at parse time to calls of `adapt` and `sym` (tern/learn.py; no import needed), so both implementations
+run the same code.
+
+| line | meaning |
+|---|---|
+| `knob a in lo..hi [= init]` | a free int knob, `lo <= a < hi` (half-open like `for`); init defaults to 0 clamped into the range |
+| `knob t: trit [= init]` | a free knob in -1..1 |
+| `knob w[N] in lo..hi` / `knob w[N]: trit` | N knobs (N a literal); `w` is a list, `w[i]` in expressions |
+| `frozen b = expr` | a knob that must stay the same (evaluated once) |
+| `must SPEC on EXPR` | the spec (`Exact(...)`, `Near(...)`, `Ascending`, ...; no `adapt.` prefix) must hold for EXPR |
+| `must SPEC on EXPR for x in xs` | ... for every case x of xs (a list, or `lo..hi`); `for (a, b)` patterns are not supported |
+| `must SPEC on EXPR forall x in xs` | ... for **every int** x: learned on the cases xs, then proved (below) |
+| `minimize EXPR [for x in xs]` | the objective, lower is better; several lines are added |
+| `rounds N`, `tries N`, `seed N` | learner settings (defaults 30, 8, 1; tries and seed are for `by explore`) |
+
+`NAME.valid` is whether every `must` holds on its cases. `NAME.proved` is logic: true when every spec is
+established over what it quantifies (`for`: all of its cases were checked; `forall`: proved for every 40-trit
+int), false when one fails, unknown when a `forall` claim could be neither proved nor refuted. Also available:
+`NAME.proofs` (one line per `forall` clause), `NAME.miss`, `NAME.score`, `NAME.evals` and `NAME.added` (the
+number of counterexamples added).
+
+**Knobs are read-only after the block.** Assigning one (`a = 1`, `w[0] = 1`, `push(w, x)`) is a parse error,
+inside nested functions too, until the name is declared again. Frozen knobs must stay the same, and free ones
+change only by learning:
+
+```tern
+learn fit {
+    knob a in -9..10
+    frozen b = 1
+    must Near(3 * x + 2, 1) on a * x + b for x in [-2, 0, 3]
+    minimize abs(a)
+}
+print(fit.valid, fit.proved, a, b)   # expect: true true 3 1
+```
+
+```tern error
+learn fit {
+    knob a in 0..5
+    frozen b = 2
+    minimize a
+}
+b = 3
+# error: 'b' is a frozen knob of learn fit: it must stay the same (it can't be assigned)
+```
+
+**Proofs (`forall`).** `sym` translates a `forall` clause into a claim about every int x, with the learned
+knob values filled in. That works when the expression after `on` and the spec's arguments are built from
+`+ - *`, `<< k` and unary `-` over x, plus anything that does not use x. The claim is proved by normal forms (see
+`import sym` below). If it fails, the counterexample is added to the cases and the block learns again,
+counterexample-guided, up to 8 times. A clause `sym` cannot express is tested at the probe points by the
+program's own code, so it is either refuted or left open (`proved` unknown):
+
+```tern
+learn line {
+    knob a in -9..10
+    knob b in -9..10
+    must Exact(2 * x + 4) on a * x + b forall x in [0]
+    minimize abs(a) + abs(b)
+}
+print(a, b, line.added, line.proved)   # expect: 2 4 1 true
+print(line.proofs[0])                  # expect: proved: 2 * x + 4 - (2 * x + 4) normalizes to 0
+learn odd {
+    knob m in -9..10
+    must Exact(6 * x) on abs(x) * m forall x in 0..3
+}
+print(odd.valid, odd.proved, odd.proofs[0])   # expect: false false refuted at x = -1
+```
+
+**Gradients (`by gradient`).** The block's expressions are differentiated at parse time (reverse mode, written
+out as code). This covers `+ - *`, `<<` by a knob-free amount, unary `-`, `abs`, `min` and `max` over knobs and
+knob-vector elements, with knob-free subexpressions treated as constants. In this mode the miss is the sum of *squared* misses (still 0
+exactly when every spec holds). A `must` line contributes miss × `adapt.slope` (the slope of its spec's miss: -1,
+0 or +1) times the derivative of its expression, so the gradients are exact integers that say how far each case
+is off. The learner (`adapt.descend`) keeps a fixed-point latent value per knob (the knob is the latent rounded,
+and the gradient is taken at the rounded knobs: a straight-through estimate, as in ternary training). It moves
+the latents by iRprop⁻, where each knob has its own step, growing while its gradient keeps its sign and halving
+when it flips. The result is the best rounded point seen by (miss, score), finished by ±1 changes of one or two
+knobs, and searched from there by `learn` if it still misses. On the example below it needs 127 evaluations
+against 2394 for `by search`; on a 6-knob version, 161 against 14898 (search stalls) and 152886 (`by explore`).
+Where rounding dominates, as with features of very different scales (x against x³), the gradient can stall
+like the search: `valid` says whether it got there. Specs on lists have no slope (error). A spec argument may not
+depend on knobs (error: put the knob-dependent part after `on`).
+
+```tern
+# y = w . f for ternary features f (made with w = [7, -3, 12, 5])
+let rows = [([1, 0, 1, 0], 19), ([1, 1, 1, 1], 21), ([-1, 0, -1, 1], -14), ([-1, -1, -1, 0], -16), ([0, -1, 0, 1], 8), ([-1, 1, -1, -1], -27), ([1, -1, 0, 0], 10), ([-1, 0, -1, -1], -24)]
+learn fitw by gradient {
+    knob w[4] in -20..21
+    must Exact(r.1) on w[0] * r.0[0] + w[1] * r.0[1] + w[2] * r.0[2] + w[3] * r.0[3] for r in rows
+}
+print(fitw.valid, w)   # expect: true [7, -3, 12, 5]
+```
+
+```tern error
+learn g by gradient {
+    knob a in 0..9
+    must Exact(4) on a * a + len(str(a))
+}
+# error: can't differentiate this expression with respect to the knobs
+```
+
+### Symbolic expressions, proofs and a rule database (`import sym`)
+
+`sym` (`tern/std/sym.tern`) represents integer programs as data: `type Expr = V(int) | C(int) | Add(Expr, Expr)
+| Sub(Expr, Expr) | Mul(Expr, Expr) | Neg(Expr) | Shl(Expr, int)`. `V(i)` is variable i (shown x, y, z, v3,
+...) and `Shl(e, k)` is `e << k`, which is e·3^k.
+
+- **Normal forms.** tern's `+ - * <<` wrap to 40 trits: they are the ring operations of Z/3^40. So an Expr is a
+  polynomial over Z/3^40, and `nf(e)` (a `Poly`, `show_poly`) is its canonical form, computed with the same
+  wrapping. Equal normal forms mean equal results for every input, overflow included. Other functions:
+  `eval(e, env)`, `compile(e)` (a function of `[x, y, ...]`), `show`, `cost`, `size`, `fold` (constant
+  folding), `simplify` and `equiv(a, b)` (logic).
+- **Claims and proofs.** The claims are `Equal(a, b)`, `Close(a, b, tol)`, `Between(e, lo, hi)` and
+  `SignIs(e, t)`. `prove(claim, nvars)` returns `Proved(why)`, `Refuted(env)` (a counterexample, searched at
+  `probes()`: small ints, powers of 3 and the wrap boundary) or `Unproved(why)`, and `verdict(p)` turns that into
+  logic.
+- **Rule database.** `rules_new()`, `default_rules()`. `add_rule(db, name, lhs, rhs)` admits a rule (V(i) are
+  pattern variables) only if it is proved, i.e. lhs and rhs have the same normal form, and records refusals in
+  `db.rejected`. `optimize(db, e)` rewrites with cost-lowering rules, innermost first, then **proves the result
+  equal to the input end to end**, so the rules are not trusted; it returns an `Optimized { expr, before, after,
+  applied, proof }`. `discover(db, nvars, consts, ops)` enumerates small expressions, groups them by normal form
+  and adds the proved rules that make them cheaper. `save_rules(db, path)` / `load_rules(db, path)` persist the
+  database, and loading proves every rule again.
+- **Derivatives.** `diff(e, i)` and `gradient(e, nvars)` are exact and symbolic.
+
+```tern
+import sym
+let x = sym.V(0)
+let e = sym.Add(sym.Mul(sym.Add(x, sym.C(0)), sym.C(3)), sym.C(2))
+let o = sym.optimize(sym.default_rules(), e)
+print(sym.show(o.expr), o.before, o.after, sym.verdict(o.proof))   # expect: (x << 1) + 2 6 2 true
+print(sym.show_poly(sym.nf(sym.Mul(sym.Add(x, sym.C(1)), sym.Sub(x, sym.C(1))))))   # expect: x^2 - 1
+print(sym.prove(sym.Equal(sym.Mul(x, sym.C(2)), sym.Shl(x, 1)), 1))   # expect: Refuted([1])
+let db = sym.rules_new()
+print(sym.add_rule(db, "bogus", sym.Mul(x, sym.C(2)), sym.Shl(x, 1)), len(db.rules))   # expect: Err("rule bogus: x * 2 != x << 1 at x = 1") 0
+print(sym.show(sym.diff(sym.Mul(sym.Mul(x, x), x), 0)))   # expect: 3 * x * x
+```
+

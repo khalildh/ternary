@@ -68,13 +68,126 @@ and `'0'` leaves the slot empty. It is learned against `Every([Ascending, Unorde
 inputs (the 0-1 principle), with the number of comparators as the objective. It finds 5 comparators, the
 optimum for 4 inputs.
 
-## Not (yet) here, compared to Ink
+## `learn` blocks: the same thing as syntax
 
-- **No proofs.** Specs are checked on the cases a program supplies (exhaustively when the input domain is
-  small), not proved for all inputs.
-- **No syntax.** Knobs are a library, not a `trainable` / `learn` declaration checked by the compiler, so
-  nothing stops ordinary code from writing `k.vals`.
-- **No rewrite database or backend selection.** That would be the compiler's job. It could pick among
-  equivalent lowerings (CPU / `parallel for` / GPU) by measured cost.
-- **Search only.** The learner does not use gradients. tern's gradient-driven trit update
-  (`examples/trit_update.tern`) and `grad` in tensor equations (§33) cover differentiable programs.
+```text
+learn fit by gradient {                       # or by search (default) / by explore
+    knob a in -9..10                          # free: -9 <= a < 10
+    knob w[4]: trit                           # a knob vector (a list after the block)
+    frozen b = 2                              # must stay the same
+    must Near(3 * x + 2, 1) on a * x + b forall x in xs    # every int x: learned on xs, then proved
+    must Ascending on f(w, ys) for ys in cases             # on these cases
+    minimize abs(a) + abs(b)
+}
+# here: fit.valid / fit.proved / fit.proofs / fit.miss / fit.evals ..., and a, w, b hold the learned values
+```
+
+`tern/learn.py` lowers the block at parse time, like `equations { ... }`, into closures for the miss, the
+objective, the gradients and the claims, then a call of `adapt.fit` and `let` bindings of the knobs. The
+generated code is tern source with the user's expressions spliced in as AST, so their error positions are
+kept, and the interpreter and the compiler run the same thing. The parser adds private imports of `adapt` and
+`sym`.
+
+**Knobs are read-only.** After the block, `a = 1`, `w[0] = 1` and `push(w, x)` are parse errors (in nested
+functions too) until the name is declared again: `check_writes` runs on every block of statements. This is
+the counterpart of Ink's rule that ordinary `change` actions can't write `trainable state`. The library form
+(`adapt.knobs()`) still lets any code write `k.vals`; the syntax is what closes that gap.
+
+## Proofs
+
+`forall x in xs` claims a spec for **every 40-trit int** x. tern's `+ - * <<` are the ring operations of
+Z/3^40 (they wrap). So an expression built from them is a polynomial over Z/3^40, and two such expressions are
+equal for every input exactly when their normal forms agree (`sym.nf`, computed with the same wrapping
+arithmetic). After learning, the block turns each `forall` clause into a `sym` claim with the learned knob
+values filled in:
+
+| spec | claim | proved when |
+|---|---|---|
+| `Exact(t)` | `Equal(on, t)` | `on - t` normalizes to 0 |
+| `Near(t, tol)` | `Close(on, t, tol)` | `on - t` normalizes to a constant c with \|c\| <= tol |
+| `Within(lo, hi)` | `Between(on, lo, hi)` | all three normalize to constants in order |
+| `Sign(t)` | `SignIs(on, t)` | `on` normalizes to a constant of that sign |
+
+Otherwise `sym.prove` searches for a counterexample at `sym.probes()`: small ints, powers of 3, ±INT_MAX. A
+clause `sym` can't express (e.g. `abs(x)`) is tested at the same points by the program's own code.
+
+A counterexample is added to the clause's cases and the knobs are learned again, up to 8 times. This is
+counterexample-guided inductive synthesis: in the demo, `a * x + b` must equal `2x + 4`, learned from the single
+case x = 0. The first answer (a = 0, b = 4) is refuted at x = 1, and the second (a = 2, b = 4) is proved.
+
+`fit.proved` is logic:
+- **true**: everything quantified over is established. `for` clauses were checked on all their cases, and
+  `forall` clauses were proved.
+- **false**: something fails, i.e. the result is invalid, or it has a counterexample that relearning could not
+  remove.
+- **unknown**: a `forall` claim is neither proved nor refuted.
+
+Proofs are about tern's real semantics, wrap-around included. `Within(3x, 3x + 2)` can't hold for every x,
+because 3x + 2 wraps to -INT_MAX where 3x = INT_MAX - 1; `x * x + 1 > 0` fails at x = INT_MAX. State bounds as
+differences (`Near(3 * x + 1, 1)`) when that matters.
+
+## The rule database
+
+`sym` keeps rewrite rules as data (`Rule { name, lhs, rhs, why }`, with `V(i)` as pattern variables) in a
+`RuleDB`.
+- **Admission.** A rule is admitted only with a proof: lhs and rhs have the same normal form, and rhs binds no
+  new variable. Substituting expressions into a polynomial identity keeps it an identity, so every instance of
+  the rule holds. Refusals are recorded in `db.rejected`.
+- **Storage.** `save_rules` / `load_rules` keep the database in a text file, and loading proves every rule
+  again. As in Ink, storage grants no authority.
+- **Optimizing.** `optimize(db, e)` rewrites with cost-lowering rules, innermost first, under a cost model
+  where `*` costs 4 and `+ - << unary-` cost 1. Balanced ternary makes `x * 3^k` a trit shift. Then it
+  **proves the result equal to the input end to end**, so a wrong rule could only cost speed, never
+  correctness.
+- **Discovery.** `discover(db, nvars, consts, ops)` is the self-improvement loop in miniature. It enumerates
+  small expressions, groups them by normal form, and admits (after proving them) the rules that turn an
+  expression into the cheapest one of its group, unless the database can already do that.
+
+The database works on `sym` expressions: programs a learner builds as data (the demo optimizes a learned
+`(x * 1 + 0) * 3 + 2` to `(x << 1) + 2`). It does not rewrite the compiler's own code.
+
+## Backends chosen by measurement
+
+`auto parallel for i in lo..hi { body }` and `auto gpu parallel for ...` (tern/autofor.py) lower to one
+sequential `for`, one `parallel for` (CPU cores) and, with `gpu`, one `gpu parallel for` (Metal), all over the
+same body. The parallel-loop rules (tern/parallel.py) guarantee that every iteration order gives the same
+result. That guarantee is the equivalence proof, so the choice only affects time.
+
+The std module `backend` times each form twice per loop and size class (n's power of 3), the parallel forms
+first so that an illegal body fails on the first run, then runs the fastest. Every 64 runs it times the
+runner-up again. `TERN_BACKEND=seq|cpu|gpu` forces one, and `backend.report()` lists the measurements. In the
+interpreter every form runs sequentially, so the choice only matters compiled. Reductions have no `auto` form.
+
+## Gradients
+
+`learn ... by gradient` differentiates the block's expressions at parse time: reverse mode, emitted as tern
+code, over `+ - *`, `<<` by a constant, unary `-`, `abs`, `min`, `max`, knobs and knob-vector elements.
+Knob-free subexpressions are constants. The miss becomes the sum of squared misses, whose gradient (miss ×
+`adapt.slope`, an exact integer) says how far each case is off. `adapt.descend` runs iRprop⁻ on fixed-point
+latent knobs (×3^6) with straight-through rounding. That is the latent approach the project's ternary training
+compares against, here used for integer knobs. It keeps the best rounded point, finishes with ±1 moves, and
+falls back to the search if the result still misses. `sym.diff` / `sym.gradient` give symbolic derivatives of
+`sym` expressions.
+
+Measured on y = w · f with ternary features (interpreter, evaluations of the miss):
+
+| problem | by gradient | by search | by explore |
+|---|---|---|---|
+| 4 knobs, 8 cases (LANGUAGE.md §34) | 127, exact | 2394, exact | |
+| 6 knobs, 12 cases | 161, exact | 14898, stalls (miss > 0) | 152886, exact |
+| 12 knobs, 20 cases | 12977, stalls | 72497, stalls | |
+| cubic w0 x + w1 x² + w2 + w3 x³, 6 points | stalls | stalls | |
+
+Where features differ in scale by orders of magnitude (x against x³), rounding one knob flips every knob's
+gradient sign, and the descent stalls like the search does. `valid` reports it.
+
+## Still not here, compared to Ink
+
+- **Full program proofs.** Claims are polynomial identities and constant bounds over one variable per
+  `forall`, plus counterexample search. There are no inductive proofs about loops, and no proof that a learned
+  program meets a spec on inputs `sym` can't express (those claims stay open).
+- **A compiler that uses the rule database.** The database rewrites `sym` expressions, not tern's AST or its
+  generated assembly, and backend selection covers parallel loops only, not whole programs (Ink chooses among
+  JS / Wasm / WebGPU lowerings of checked programs).
+- **Gradients through arbitrary code.** `by gradient` differentiates the block's own expressions; a call to a
+  function of the knobs is an error (use `by search`).

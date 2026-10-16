@@ -413,6 +413,12 @@ class Parser:
             s = self.type_decl() if self.at_type_decl() else self.statement()
             stmts.extend(s) if isinstance(s, list) else stmts.append(s)
             self.end_statement()
+        from . import learn
+        learn.check_writes(stmts)
+        if getattr(self, "uses_learn", False):  # learn blocks run on the std modules adapt and sym
+            stmts[:0] = [Import((1, 1), ["adapt"], "_lrn_adapt", None), Import((1, 1), ["sym"], "_lrn_sym", None)]
+        if getattr(self, "uses_auto", False):  # auto parallel loops: std backend
+            stmts[:0] = [Import((1, 1), ["backend"], "_lrn_backend", None)]
         return Block((1, 1), stmts)
 
     # -- user-defined types
@@ -574,6 +580,8 @@ class Parser:
             stmts.extend(s) if isinstance(s, list) else stmts.append(s)  # equations { ... }: several statements
             self.end_statement()
         self.depth -= 1
+        from . import learn
+        learn.check_writes(stmts)
         self.advance()
         return Block(pos, stmts)
 
@@ -607,6 +615,11 @@ class Parser:
         if self.at_word("equations", 0) and (self.peek_op(1, "{") or (self.at_word("backward", 1) and self.peek_op(2, "{"))):
             from . import equations
             return equations.parse_block(self)  # tensor equations: a list of statements
+        from . import autofor, learn
+        if learn.at_learn(self):
+            return learn.parse_block(self)  # learn NAME { ... }: a list of statements
+        if autofor.at_auto(self):
+            return autofor.parse(self)  # auto [gpu] parallel for: a list of statements
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()

@@ -1,0 +1,155 @@
+# Measured backend choice for `auto parallel for` / `auto gpu parallel for` (LANGUAGE.md §18, docs/adapt.md).
+# Written in tern: one implementation for the interpreter and the compiler.
+#
+# An `auto` loop is lowered (tern/autofor.py) to one sequential `for`, one `parallel for` (CPU cores) and, with
+# `gpu`, one `gpu parallel for` (Metal), all over the same body. The static rules of parallel loops make the three
+# mean the same thing (tern/parallel.py: the iterations are independent, so every order gives the same result), so
+# the choice changes only the time taken. pick() chooses; record() is told how long the run took.
+#
+# Policy, per loop (its site, "line:col") and size class (n's power of 3: 3^k <= n < 3^(k+1)): first try every
+# candidate `TRIALS` times (CPU, GPU, then sequential: the parallel forms first, so that a body breaking their
+# rules is reported on the first run), then run the one with the lowest mean time. Every
+# `RECHECK` runs, the runner-up is timed once more, so a changed machine (load, another program on the GPU) is
+# noticed. TERN_BACKEND=seq / cpu / gpu forces one (the GPU only where the loop has a GPU form).
+#
+#   import backend
+#   print(backend.report())       # one line per loop and size class: mean times and the choice
+
+let TRIALS = 2
+let RECHECK = 64
+let NAMES = ["seq", "cpu", "gpu"]
+let stats = map_new()       # "site|class" -> [runs, n0, ns0, n1, ns1, n2, ns2] (per candidate: runs, total ns)
+let sites: list[str] = []    # keys in first-use order
+let forced = [-2]            # -2: not read yet; -1: none; else the candidate TERN_BACKEND names
+
+fn _forced() {
+    if forced[0] == -2 {
+        forced[0] = -1
+        match get_env("TERN_BACKEND") {
+            Some(v) => {
+                for i in 0..3 {
+                    if NAMES[i] == v { forced[0] = i }
+                }
+            }
+            None => ()
+        }
+    }
+    return forced[0]
+}
+
+# The size class of n: k with 3^k <= n < 3^(k+1) (0 for n <= 2).
+fn size_class(n) {
+    let k = 0
+    let p = 3
+    while p <= n & k < 39 {
+        p = p * 3
+        k = k + 1
+    }
+    return k
+}
+
+fn _key(site, n) { return format("{}|{}", site, size_class(n)) }
+
+fn _stats(key, ncand) {
+    let old = map_get(stats, key)
+    if is_some(old) { return unwrap(old) }
+    let s = [0]
+    for _ in 0..3 {
+        push(s, 0)
+        push(s, 0)
+    }
+    map_set(stats, key, s)
+    push(sites, key)
+    return s
+}
+
+fn _mean(s, c) {
+    if s[1 + 2 * c] == 0 { return INT_MAX }
+    return s[2 + 2 * c] / s[1 + 2 * c]
+}
+
+fn _ranked(s, ncand) {
+    let best = 0
+    let second = -1
+    for c in 1..ncand {
+        if _mean(s, c) < _mean(s, best) {
+            second = best
+            best = c
+        } else {
+            if second == -1 {
+                second = c
+            } else {
+                if _mean(s, c) < _mean(s, second) { second = c }
+            }
+        }
+    }
+    return (best, second)
+}
+
+# The candidate to run (0 sequential, 1 CPU cores, 2 GPU) for loop `site` over n iterations, with ncand
+# candidates (2, or 3 with a GPU form).
+fn pick(site, n, ncand) {
+    let f = _forced()
+    if f >= 0 & f < ncand { return f }
+    let s = _stats(_key(site, n), ncand)
+    s[0] = s[0] + 1
+    # parallel forms first: a body that breaks their rules fails on the first run, in the interpreter too
+    for c in 1..ncand {
+        if s[1 + 2 * c] < TRIALS { return c }
+    }
+    if s[1] < TRIALS { return 0 }
+    let (best, second) = _ranked(s, ncand)
+    if s[0] % RECHECK == 0 & second >= 0 { return second }
+    return best
+}
+
+# Record that candidate c ran loop `site` over n iterations in ns nanoseconds.
+fn record(site, n, c, ns) {
+    let s = _stats(_key(site, n), 3)
+    s[1 + 2 * c] = s[1 + 2 * c] + 1
+    s[2 + 2 * c] = s[2 + 2 * c] + max(ns, 0)
+}
+
+# The candidate pick() runs now for loop `site` at size n once it has measured all ncand ("seq", "cpu", "gpu"),
+# or "measuring".
+fn choice(site, n, ncand) {
+    let s = _stats(_key(site, n), ncand)
+    for c in 0..ncand {
+        if s[1 + 2 * c] < TRIALS { return "measuring" }
+    }
+    return NAMES[_ranked(s, ncand).0]
+}
+
+# One line per loop and size class: "line:col n~3^k: seq 1.2ms (2) cpu 0.3ms (5) -> cpu".
+fn report() {
+    let lines = []
+    for key in sites {
+        let parts = split(key, "|")
+        let s = unwrap(map_get(stats, key))
+        let line = format("{} n~3^{}:", parts[0], parts[1])
+        let ncand = 0
+        for c in 0..3 {
+            if s[1 + 2 * c] > 0 {
+                line = line + format(" {} {}us ({})", NAMES[c], _mean(s, c) / 1000, s[1 + 2 * c])
+                ncand = c + 1
+            }
+        }
+        if _forced() >= 0 {
+            line = line + " -> " + NAMES[_forced()] + " (TERN_BACKEND)"
+        } else {
+            if ncand > 0 {
+                line = line + " -> " + choice(parts[0], _pow3(parse_int(parts[1])), ncand)
+            }
+        }
+        push(lines, line)
+    }
+    return join(lines, "\n")
+}
+
+fn _pow3(k) {
+    let p = 1
+    for _ in 0..k {
+        p = p * 3
+    }
+    return p
+}

@@ -20,6 +20,9 @@
 # (coordinate search over the free knobs, then pairs of knobs when single changes stall), so a program learns
 # the same knob values interpreted and compiled.
 
+import sym
+from sym import Proved, Unproved, Refuted
+
 # ------------------------------------------------------------------ specs: what a valid value is
 
 # A spec on one int. Each is a loosening of Exact:
@@ -40,7 +43,30 @@ type Spec = Exact(int) | OneOf(list[int]) | Within(int, int) | Near(int, int) | 
 #   Every(ss)       all of ss
 type SeqSpec = Equal(list[int]) | Unordered(list[int]) | Ascending | Descending | Each(Spec) | Length(Spec) | Every(list[SeqSpec])
 
-fn _dist(a, b) { return abs(a - b) }
+# |a - b| without wrapping: INT_MAX when the true distance is larger (misses saturate, so sums of them can't wrap
+# into negative values).
+fn _dist(a, b) {
+    if a >= b { return _gap(a, b) }
+    return _gap(b, a)
+}
+
+# a - b for a >= b, saturated at INT_MAX.
+fn _gap(a, b) {
+    if b < 0 & a > INT_MAX + b { return INT_MAX }
+    return a - b
+}
+
+# a + b for a, b >= 0, saturated at INT_MAX (sums of misses).
+fn sat_add(a, b) {
+    if a > INT_MAX - b { return INT_MAX }
+    return a + b
+}
+
+# a * a for a >= 0, saturated at INT_MAX (squared misses, by gradient).
+fn sat_sq(a) {
+    if a > 2465528894 { return INT_MAX }
+    return a * a
+}
 
 # How far v is from satisfying s: 0 when it holds, else a positive distance (to the nearest valid value).
 fn miss(s, v) {
@@ -48,7 +74,7 @@ fn miss(s, v) {
         Exact(x) => _dist(v, x)
         OneOf(xs) => _miss_one_of(xs, v)
         Within(lo, hi) => _miss_within(lo, hi, v)
-        Near(x, tol) => max(0, _dist(v, x) - tol)
+        Near(x, tol) => max(0, _dist(v, x) - max(0, tol))
         Sign(t) => _miss_sign(t, v)
         AnyInt => 0
     }
@@ -64,15 +90,15 @@ fn _miss_one_of(xs, v) {
 }
 
 fn _miss_within(lo, hi, v) {
-    if v < lo { return lo - v }
-    if v > hi { return v - hi }
+    if v < lo { return _gap(lo, v) }
+    if v > hi { return _gap(v, hi) }
     return 0
 }
 
 fn _miss_sign(t, v) {
     if sign(v) == t { return 0 }
     if t == '0' { return abs(v) }
-    return abs(v) + 1
+    return sat_add(abs(v), 1)
 }
 
 # logic: does v satisfy s?
@@ -82,7 +108,7 @@ fn holds(s, v) { return miss(s, v) == 0 }
 fn misses(specs, got) {
     let total = abs(len(specs) - len(got)) * 1000
     for i in 0..min(len(specs), len(got)) {
-        total = total + miss(specs[i], got[i])
+        total = sat_add(total, miss(specs[i], got[i]))
     }
     return total
 }
@@ -139,7 +165,7 @@ fn _descents(xs, bad) {
 fn _miss_each(e, xs) {
     let d = 0
     for x in xs {
-        d = d + miss(e, x)
+        d = sat_add(d, miss(e, x))
     }
     return d
 }
@@ -147,7 +173,7 @@ fn _miss_each(e, xs) {
 fn _miss_every(ss, xs) {
     let d = 0
     for s in ss {
-        d = d + seq_miss(s, xs)
+        d = sat_add(d, seq_miss(s, xs))
     }
     return d
 }
@@ -417,4 +443,344 @@ fn explore(k, miss_fn, score_fn, rounds, tries, kick, seed) {
         }
     }
     return Learned { evals: evals, ..best }
+}
+
+# ------------------------------------------------------------------ gradients
+
+# d miss(s, v) / d v: -1, 0 or +1 (miss is piecewise linear in v; at a kink, the side that leaves the valid set).
+fn slope(s, v) {
+    return match s {
+        Exact(x) => int(sign(v - x))
+        OneOf(xs) => _slope_one_of(xs, v)
+        Within(lo, hi) => _slope_within(lo, hi, v)
+        Near(x, tol) => _slope_near(x, tol, v)
+        Sign(t) => _slope_sign(t, v)
+        AnyInt => 0
+    }
+}
+
+fn _slope_one_of(xs, v) {
+    if len(xs) == 0 { return 0 }
+    let best = xs[0]
+    for x in xs {
+        if _dist(v, x) < _dist(v, best) { best = x }
+    }
+    return int(sign(v - best))
+}
+
+fn _slope_within(lo, hi, v) {
+    if v < lo { return -1 }
+    if v > hi { return 1 }
+    return 0
+}
+
+fn _slope_near(x, tol, v) {
+    if _dist(v, x) <= tol { return 0 }
+    return int(sign(v - x))
+}
+
+fn _slope_sign(t, v) {
+    if sign(v) == t { return 0 }
+    if t == '0' { return int(sign(v)) }
+    if t == '+' { return -1 }
+    return 1
+}
+
+# Fixed-point scale of descend()'s latent knob values: 3^6 latent units per knob unit.
+let LATENT = 729
+
+# Gradient descent on the free knobs. grad_fn(vals) returns (d miss / d vals, d score / d vals) as int lists; the
+# miss gradient drives the knobs while some spec fails at the current point, the score gradient once all hold.
+#
+# Knobs are ints, so a step can't be smaller than 1, and integer-only descent zigzags around a real-valued
+# optimum it can't land on. Each free knob therefore has a latent value in fixed point (LATENT units per knob
+# unit); the knob is the latent rounded to the nearest int, and the gradient is taken at the rounded knobs (a
+# straight-through estimator, as in the project's ternary training). The latents move by iRprop-: each has its own
+# step (knobs whose gradients differ in scale by orders of magnitude get steps of their own size), which grows by
+# a fifth while its gradient keeps its sign and halves when it flips (that update is then skipped). Every step is
+# taken; the result is the best rounded point seen by (miss, score), so validity is never traded. Stops after
+# `steps` gradient evaluations, at a zero gradient, or after 16 + 2 * (free knobs) steps without a new best. The
+# descent ends near an optimum it can't land on exactly (the rounding), so +-1 changes of one or two knobs finish
+# it; when the result still misses, learn() searches from there (a coordinate or pair move can cross what the
+# gradient cannot).
+fn descend(k, miss_fn, score_fn, grad_fn, steps) {
+    let cur = []
+    let lat = []
+    let st = []
+    let last = []
+    for i in 0..len(k.vals) {
+        push(cur, k.vals[i])
+        push(lat, k.vals[i] * LATENT)
+        push(st, max(1, (k.hi[i] - k.lo[i]) * LATENT / 16))
+        push(last, 0)
+    }
+    let free = []
+    for i in 0..len(k.free) {
+        if k.free[i] { push(free, i) }
+    }
+    let best = []
+    for v in cur {
+        push(best, v)
+    }
+    let cur_m = miss_fn(cur)
+    let best_m = cur_m
+    let best_s = score_fn(cur)
+    let evals = 1
+    let moves = 0
+    let stale = 0
+    let r = 0
+    let patience = 16 + 2 * len(free)
+    while r < steps & stale < patience {
+        r = r + 1
+        let (gm, gs) = grad_fn(cur)
+        let g = gs
+        if cur_m > 0 { g = gm }
+        let any = false
+        for i in free {
+            let d = int(sign(g[i]))
+            if d != 0 { any = true }
+            if d != 0 & d == -last[i] {
+                st[i] = max(1, st[i] / 2)
+                last[i] = 0
+            } else {
+                if d != 0 & d == last[i] { st[i] = min(st[i] + (st[i] + 4) / 5, (k.hi[i] - k.lo[i]) * LATENT) }
+                last[i] = d
+                lat[i] = _clamp(lat[i] - d * st[i], k.lo[i] * LATENT, k.hi[i] * LATENT)
+            }
+            cur[i] = lat[i] / LATENT
+        }
+        if any == false { break }
+        let m = miss_fn(cur)
+        let s = score_fn(cur)
+        evals = evals + 1
+        cur_m = m
+        if _better(m, s, best_m, best_s) {
+            for i in free {
+                if best[i] != cur[i] { moves = moves + 1 }
+                best[i] = cur[i]
+            }
+            best_m = m
+            best_s = s
+            stale = 0
+        } else {
+            stale = stale + 1
+        }
+    }
+    # the descent ends near an optimum it can't land on exactly: finish with +-1 moves of one knob, then of two
+    let near = _nudge(k, free, best, miss_fn, score_fn, best_m, best_s)
+    evals = evals + near.2
+    best_m = near.0
+    best_s = near.1
+    for i in 0..len(best) {
+        k.vals[i] = best[i]
+    }
+    if best_m == 0 {
+        return Learned { vals: best, miss: best_m, score: best_s, evals: evals, moves: moves, rounds: r }
+    }
+    let p = learn(k, miss_fn, score_fn, steps)
+    return Learned { vals: p.vals, miss: p.miss, score: p.score, evals: evals + p.evals, moves: moves + p.moves, rounds: r + p.rounds }
+}
+
+# Improve vals in place by +-1 changes: the best single-knob change while one helps, else the best two-knob change,
+# until neither helps. Returns (miss, score, evaluations).
+fn _nudge(k, free, vals, miss_fn, score_fn, m0, s0) {
+    let best_m = m0
+    let best_s = s0
+    let evals = 0
+    let going = true
+    while going {
+        going = false
+        let pick = [-1, 0, -1, 0]
+        for x in 0..len(free) {
+            let i = free[x]
+            for di in [-1, 1] {
+                let vi = vals[i] + di
+                if vi >= k.lo[i] & vi <= k.hi[i] {
+                    let oi = vals[i]
+                    vals[i] = vi
+                    let m = miss_fn(vals)
+                    let s = score_fn(vals)
+                    evals = evals + 1
+                    if _better(m, s, best_m, best_s) {
+                        best_m = m
+                        best_s = s
+                        pick = [i, vi, -1, 0]
+                    }
+                    vals[i] = oi
+                }
+            }
+        }
+        if pick[0] == -1 {
+            for x in 0..len(free) {
+                for y in x + 1..len(free) {
+                    let i = free[x]
+                    let j = free[y]
+                    for di in [-1, 1] {
+                        for dj in [-1, 1] {
+                            let vi = vals[i] + di
+                            let vj = vals[j] + dj
+                            if vi >= k.lo[i] & vi <= k.hi[i] & vj >= k.lo[j] & vj <= k.hi[j] {
+                                let oi = vals[i]
+                                let oj = vals[j]
+                                vals[i] = vi
+                                vals[j] = vj
+                                let m = miss_fn(vals)
+                                let s = score_fn(vals)
+                                evals = evals + 1
+                                if _better(m, s, best_m, best_s) {
+                                    best_m = m
+                                    best_s = s
+                                    pick = [i, vi, j, vj]
+                                }
+                                vals[i] = oi
+                                vals[j] = oj
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if pick[0] != -1 {
+            vals[pick[0]] = pick[1]
+            if pick[2] != -1 { vals[pick[2]] = pick[3] }
+            going = true
+        }
+    }
+    return (best_m, best_s, evals)
+}
+
+fn _cmp_pair(a, b) { return cmp_then(a.0 <=> b.0, a.1 <=> b.1) }
+
+fn _clamp(v, lo, hi) { return max(lo, min(hi, v)) }
+
+# ------------------------------------------------------------------ fitting with proofs (what `learn` blocks run)
+
+# What a `learn` block hands to fit(): the miss and objective, their gradients (for method "gradient"), and
+# claims(vals): for each `forall` clause, the claim it makes about every int (with the knob values in it), or
+# None when its expressions are outside what sym can reason about.
+# holds(vals, j, x): does `forall` clause j hold at x (its must spec, evaluated by the program's own code)? Used to
+# test the clauses sym cannot decide at sym.probes().
+type Task = { miss: fn(list[int]) -> int, score: fn(list[int]) -> int, grad: fn(list[int]) -> (list[int], list[int]), claims: fn(list[int]) -> list[Option[sym.Claim]], holds: fn(list[int], int, int) -> logic }
+
+# method: "search" (learn), "explore" (explore) or "gradient" (descend); rounds, tries and seed as there.
+type Plan = { method: str, rounds: int, tries: int, seed: int }
+
+# The outcome of a `learn` block:
+#   vals, miss, score, evals    as in Learned (summed over the counterexample rounds)
+#   valid     logic: every must clause holds on every case it checks (miss == 0)
+#   proved    logic: true when the specs are established for every case they quantify over (`for` clauses:
+#             all of their cases, checked; `forall` clauses: proved for every 40-trit int by sym), false when
+#             one fails (an invalid result, or a counterexample that relearning could not remove), unknown
+#             when a `forall` clause is neither proved nor refuted
+#   proofs    one line per `forall` clause: the proof, the counterexample, or why it is open
+#   added     counterexamples found by the prover and added to the cases (then the knobs were learned again)
+type Fit = { vals: list[int], miss: int, score: int, evals: int, valid: logic, proved: logic, proofs: list[str], added: int }
+
+# An open claim tested by the program's own code at sym.probes(): a failure is a counterexample.
+fn _test_open(task, vals, j, p) {
+    return match p {
+        Unproved(why) => _probe(task, vals, j, why)
+        _ => p
+    }
+}
+
+fn _probe(task, vals, j, why) {
+    for x in sym.probes() {
+        if task.holds(vals, j, x) == false { return Refuted([x]) }
+    }
+    return Unproved(why)
+}
+
+fn _run_method(k, task, plan) {
+    if plan.method == "gradient" { return descend(k, task.miss, task.score, task.grad, plan.rounds) }
+    if plan.method == "explore" { return explore(k, task.miss, task.score, plan.rounds, plan.tries, 3, plan.seed) }
+    return learn(k, task.miss, task.score, plan.rounds)
+}
+
+# Learn, then try to prove every `forall` claim; a counterexample x of clause j is added to cases[j] (which the
+# block's miss function reads) and the knobs are learned again, up to 8 times (counterexample-guided synthesis).
+fn fit(k, task, plan, cases) {
+    let evals = 0
+    let added = 0
+    let r = _run_method(k, task, plan)
+    evals = r.evals
+    let lines: list[str] = []
+    let verdict = true
+    let again = true
+    while again {
+        again = false
+        lines = []
+        verdict = true
+        let claims = task.claims(k.vals)
+        let refuted = false
+        for j in 0..len(claims) {
+            let p = match claims[j] {
+                None => Unproved("outside what sym can prove")
+                Some(c) => sym.prove(c, 1)
+            }
+            p = _test_open(task, k.vals, j, p)
+            match p {
+                Proved(why) => push(lines, "proved: " + why)
+                Unproved(why) => {
+                    push(lines, "open: " + why + " (holds on the cases and at sym.probes())")
+                    verdict = verdict & unknown
+                }
+                Refuted(env) => {
+                    push(lines, format("refuted at x = {}", env[0]))
+                    verdict = false
+                    if refuted == false & added < 8 & r.miss == 0 {
+                        if has(cases[j], env[0]) == false {
+                            push(cases[j], env[0])
+                            added = added + 1
+                            refuted = true
+                        }
+                    }
+                }
+            }
+        }
+        if refuted {
+            r = _run_method(k, task, plan)
+            evals = evals + r.evals
+            again = true
+        }
+    }
+    let valid = r.miss == 0
+    if valid == false { verdict = false }
+    return Fit { vals: r.vals, miss: r.miss, score: r.score, evals: evals, valid: valid, proved: verdict, proofs: lines, added: added }
+}
+
+# ------------------------------------------------------------------ helpers of the code `learn` blocks lower to
+
+fn task(miss_fn, score_fn, grad_fn, claims_fn, holds_fn) {
+    return Task { miss: miss_fn, score: score_fn, grad: grad_fn, claims: claims_fn, holds: holds_fn }
+}
+
+fn plan(method, rounds, tries, seed) { return Plan { method: method, rounds: rounds, tries: tries, seed: seed } }
+
+# The starting value of a knob in [lo, hi] without `= init`: 0 when in range, else the end nearer to 0.
+fn default_init(lo, hi) { return _clamp(0, lo, hi) }
+
+fn zeros(n) {
+    let out = []
+    for _ in 0..n {
+        push(out, 0)
+    }
+    return out
+}
+
+# A copy of a list of ints (the cases of a forall clause, which the prover extends).
+fn int_list(xs) {
+    let out: list[int] = []
+    for x in xs {
+        push(out, x)
+    }
+    return out
+}
+
+fn range_list(lo, hi) {
+    let out: list[int] = []
+    for x in lo..hi {
+        push(out, x)
+    }
+    return out
 }

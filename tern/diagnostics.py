@@ -499,6 +499,23 @@ HINTS = [
      "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    # learn blocks (tern/learn.py, LANGUAGE.md §34)
+    (r"is a frozen knob of learn \w+", "a frozen knob is part of the program that must stay the same; to change "
+     "it, make it a `knob` (or declare a new variable with `let`)."),
+    (r"is a knob( vector)? of learn \w+: only learning changes it", "knobs change only by learning: compute with a "
+     "copy (`let a2 = a`, `let w2 = w[0..len(w)]`), or run the learn block again with a different spec."),
+    (r"learn \w+ by gradient: can't differentiate", "by gradient works on + - * << (by a constant), unary -, abs, "
+     "min and max over knobs; move other code into knob-free subexpressions, or use `by search` / `by explore`."),
+    (r"learn \w+ by gradient: the spec of a must line can't depend on knobs", "write the knob-dependent part after "
+     "`on`: must Exact(0) on a * x - y instead of must Exact(a * x) on y."),
+    (r"learn \w+ by gradient: \w+ is a spec on lists", "specs on lists (Ascending, Unordered, ...) count offending "
+     "items and have no slope; learn them `by search` or `by explore`."),
+    (r"learn \w+: (declare at least one knob|say what to learn)", "learn NAME { knob a in lo..hi; must SPEC on EXPR "
+     "[for x in xs]; minimize EXPR } (LANGUAGE.md §34)."),
+    (r"knob \w+: give its range", "knob a in lo..hi (lo <= a < hi, like for loops) or knob t: trit (-1..1); "
+     "optionally `= init`."),
+    (r"must: expected `must SPEC on EXPR`", "a must line names a spec and the value it constrains: must Near(10, 2) "
+     "on a * b, must Ascending on f(xs) for xs in cases."),
     # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins
     (r"tensor equation for \w+: index \S+ has length", "every use of an index names axes of one length: check the "
      "tensors' shapes, or use different index names for different axes (`A[i, j] C[j, k]` contracts A's axis 1 with "
