@@ -181,13 +181,61 @@ Measured on y = w · f with ternary features (interpreter, evaluations of the mi
 Where features differ in scale by orders of magnitude (x against x³), rounding one knob flips every knob's
 gradient sign, and the descent stalls like the search does. `valid` reports it.
 
+## Theorems about programs (loops by induction)
+
+`theorem NAME(x, ...) { requires ...; ensures A == B }` is proved when the file is parsed, for every 40-trit
+input that satisfies `requires`, or the file does not load (tern/prove.py, LANGUAGE.md §34). The prover runs
+the functions symbolically, as polynomials over Z/3^40 with tern's wrapping:
+- **Branches.** `if` splits the run into paths, and path conditions drop impossible paths only when that is
+  certain: intervals and equalities of variables.
+- **Calls.** Calls of the file's own functions are inlined.
+- **Loops.** `for` loops are proved by induction on `invariant c * v == E` lines. They hold on entry and are
+  preserved by the body; c is invertible because it is not a multiple of 3.
+- **Counterexamples.** When an obligation isn't identically 0, the same executor runs concretely at probe
+  inputs, and a failure is reported as a counterexample.
+
+`invariant` lines are also checked at run time, on every iteration. In the demo, Gauss's formula
+2·sum_to(n) = n² − n is proved for every n ≥ 0, and so is Nicomachus's 4·Σi³ = (n² − n)² (with two coupled
+invariants, in tests/test_prove.py). An off-by-one version is refused with the counterexample n = 1.
+
+## The compiler uses the rule database
+
+`TERN_RULES=default` (or a file from `sym.save_rules`) turns on a rewrite pass between type checking and code
+generation (tern/rules.py). The database is the same one `sym` uses (`tern/std/default.rules` is
+`sym.save_rules(sym.default_rules())`, which a test checks). The cost model is the compiled code's: `*` and `<<`
+are a checked multiply (3), `+ -` an add (1). So the knowledge is shared and the costs are per target, as in Ink.
+- **Proofs.** Rules are proved again on loading, and every rewritten expression is proved equal to its original
+  before it is used.
+- **Effects.** Pattern variables bind only pure subexpressions, so calls are never dropped, duplicated or
+  reordered.
+- **Types.** A dry run of code generation lists each generic function's instances, and an expression is
+  rewritten only if it is int in all of them.
+
+`TERN_RULES_REPORT=1` prints each rewrite (`(a * b) + (a * c)  =>  a * (b + c)  (cost 7 -> 4; rules factor;
+proved: same normal form)`). The tests run the rewritten AST in the interpreter and compare outputs. Compiled
+runs and timings of the pass are for the Mac (`test_rule_pass_compiled`).
+
+## Gradients through any code
+
+In `learn ... by gradient`, subexpressions outside the reverse-mode rules get discrete central differences per
+knob they use: (f(k + 1) − f(k − 1)) / 2, one-sided at range ends, with a knob vector perturbed element by
+element. That covers calls of functions with loops and branches, indexing by knob-dependent values, anything.
+The 4-knob fit written as `clip(dot(w, r.0))`, through two functions, converges in the same 127 evaluations as
+the inline expression.
+
+## Backends for reductions
+
+`let s = auto gpu parallel sum i in lo..hi { ... }` (and `min max all any`, or `s = ...`) chooses between the
+CPU cores and the GPU by measured time, like `auto parallel for`. Both forms combine exactly the same values.
+
 ## Still not here, compared to Ink
 
-- **Full program proofs.** Claims are polynomial identities and constant bounds over one variable per
-  `forall`, plus counterexample search. There are no inductive proofs about loops, and no proof that a learned
-  program meets a spec on inputs `sym` can't express (those claims stay open).
-- **A compiler that uses the rule database.** The database rewrites `sym` expressions, not tern's AST or its
-  generated assembly, and backend selection covers parallel loops only, not whole programs (Ink chooses among
-  JS / Wasm / WebGPU lowerings of checked programs).
-- **Gradients through arbitrary code.** `by gradient` differentiates the block's own expressions; a call to a
-  function of the knobs is an error (use `by search`).
+- **`while` loops, recursion, lists in proofs.** Theorems cover int code with `for` loops whose invariants are
+  equations, and inequalities only as path conditions on variables. There's no SMT solver, so a true theorem
+  can need a stronger `requires` to be provable.
+- **Whole-program lowering choice.** Ink picks JS / Wasm / WebGPU per checked program. tern chooses per parallel
+  loop or reduction, and the rule pass only rewrites int arithmetic.
+- **Measured rewrite selection.** The pass trusts its cost model. Ink measures candidates; here that would mean
+  timing compiled variants, which needs the Mac.
+- **Gradients through arbitrary code are discrete.** Finite differences cost two evaluations per knob, and on
+  plateaus they're zero like any gradient.

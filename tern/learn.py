@@ -37,7 +37,6 @@ INT_SPECS = {"Exact", "OneOf", "Within", "Near", "Sign", "AnyInt"}
 SEQ_SPECS = {"Equal", "Unordered", "Ascending", "Descending", "Each", "Length", "Every"}
 METHODS = ("search", "explore", "gradient")
 MUTATORS = {"push", "pop", "sort", "sort_by", "sort_key", "reverse", "shuffle"}
-AD_SUPPORTED = "+ - * << (by a constant), unary -, abs, min, max, knobs, w[i] of a knob vector"
 
 
 def at_learn(p):
@@ -411,16 +410,11 @@ class Lowering:
         """Lines adding adj * d n / d knob to g[knob index] for every knob n depends on."""
         if not mentions(n, self.names):
             return []
-        if isinstance(n, P.Name):
-            i = self.scalars.get(n.name)
-            if i is None:
-                raise TernError(f"learn {self.name} by gradient: {n.name!r} is a knob vector; use one element "
-                                f"{n.name}[i]", n.pos)
+        if isinstance(n, P.Name) and n.name in self.scalars:
+            i = self.scalars[n.name]
             return [f"{g}[{i}] = {g}[{i}] + {adj}"]
-        if isinstance(n, P.Index) and isinstance(n.obj, P.Name) and n.obj.name in self.vectors:
-            if mentions(n.index, self.names):
-                raise TernError(f"learn {self.name} by gradient: an index into a knob vector can't depend on "
-                                "knobs", n.pos)
+        if isinstance(n, P.Index) and isinstance(n.obj, P.Name) and n.obj.name in self.vectors \
+                and not mentions(n.index, self.names):
             base, _ = self.vectors[n.obj.name]
             j = self.fresh("j")
             return [f"let {j} = {base} + ({self.P(n.index)})", f"{g}[{j}] = {g}[{j}] + {adj}"]
@@ -447,8 +441,40 @@ class Lowering:
             cmp = "<=" if n.func.name == "min" else ">="
             return ([f"if ({self.P(a)}) {cmp} ({self.P(b)}) {{"] + ["    " + x for x in self.backprop(a, adj, g)] +
                     ["} else {"] + ["    " + x for x in self.backprop(b, adj, g)] + ["}"])
-        raise TernError(f"learn {self.name} by gradient: can't differentiate this expression with respect to the "
-                        f"knobs (supported: {AD_SUPPORTED}); use by search or by explore", n.pos)
+        return self.finite_diff(n, adj, g)
+
+    def finite_diff(self, n, adj, g):
+        """Through any other code (calls, indexing, loops and branches inside functions): for each knob n uses, the
+        discrete central difference (n at k + 1 - n at k - 1) / 2, one-sided at the ends of the knob's range,
+        each evaluation in a block where that knob is rebound."""
+        pre, out = self.pre, []
+        for name in sorted(self.scalars):
+            if not mentions(n, {name}):
+                continue
+            i = self.scalars[name]
+            u, d, c = self.fresh("u"), self.fresh("d"), self.fresh("c")
+            out += [f"let {u} = min({name} + 1, {pre}_k.hi[{i}])", f"let {d} = max({name} - 1, {pre}_k.lo[{i}])",
+                    f"if {u} != {d} {{", f"    let {c} = [0, 0]",
+                    "    if true {", f"        let {name} = {u}", f"        {c}[0] = {self.P(n)}", "    }",
+                    "    if true {", f"        let {name} = {d}", f"        {c}[1] = {self.P(n)}", "    }",
+                    f"    {g}[{i}] = {g}[{i}] + ({adj} * ({c}[0] - {c}[1])) / ({u} - {d})", "}"]
+        for name in sorted(self.vectors):
+            if not mentions(n, {name}):
+                continue
+            base, size = self.vectors[name]
+            j, u, d, c, w = self.fresh("j"), self.fresh("u"), self.fresh("d"), self.fresh("c"), self.fresh("w")
+            out += [f"let {w} = {name}",
+                    f"for {j} in 0..{size} {{",
+                    f"    let {u} = min({w}[{j}] + 1, {pre}_k.hi[{base} + {j}])",
+                    f"    let {d} = max({w}[{j}] - 1, {pre}_k.lo[{base} + {j}])",
+                    f"    if {u} != {d} {{", f"        let {c} = [0, 0]",
+                    "        if true {", f"            let {name} = _lrn_adapt.with_elem({w}, {j}, {u})",
+                    f"            {c}[0] = {self.P(n)}", "        }",
+                    "        if true {", f"            let {name} = _lrn_adapt.with_elem({w}, {j}, {d})",
+                    f"            {c}[1] = {self.P(n)}", "        }",
+                    f"        {g}[{base} + {j}] = {g}[{base} + {j}] + ({adj} * ({c}[0] - {c}[1])) / ({u} - {d})",
+                    "    }", "}"]
+        return out
 
     # -- claims (forall): sym expressions of the clause, with the knob values in them
     def sym(self, n, var):

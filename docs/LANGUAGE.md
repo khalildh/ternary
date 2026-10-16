@@ -165,8 +165,9 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
 - **Operators / punctuation**: `<=> => == != <= >= << >> -> .. + - * / % & | < > = ( ) { } [ ] , ; . : _ ?`.
 - `for`, `in`, `break`, `continue` are not reserved either: `for` starts a loop only as
   `for NAME in` (or `for (`, `for _`), `break` / `continue` only as a whole statement.
-- `learn` starts a block only as `learn NAME {` / `learn NAME by METHOD {`, and `auto` only before
-  `parallel for` / `gpu parallel for`; inside a learn block `knob`, `frozen`, `must`, `on`, `forall`,
+- `learn` starts a block only as `learn NAME {` / `learn NAME by METHOD {`, `theorem` only as `theorem NAME(`,
+  `invariant` only as a statement followed by an expression, and `auto` only before `parallel for` /
+  `gpu parallel for` (or a reduction after `=`); inside a learn block `knob`, `frozen`, `must`, `on`, `forall`,
   `minimize`, `rounds`, `tries`, `seed` are clause words. Names starting with `_lrn` are used by the
   code these lower to: don't define them.
 
@@ -184,7 +185,9 @@ statement  = "let" NAME [ ":" ty ] "=" expr
            | "for" (NAME | "_" | "(" pattern "," pattern { "," pattern } ")") "in" expr [ ".." expr ] block
            | "break" | "continue"                   (inside a while / for body)
            | ["auto"] ["gpu"] "parallel" "for" NAME "in" expr ".." expr block   (auto: §18)
-           | learn                                  (§34)
+           | learn | theorem                        (§34)
+           | "invariant" expr                       (in a loop body: §34)
+           | ["let"] NAME "=" "auto" "gpu" reduction (§18)
            | import | extern | typedecl              (top level only)
            | expr ;                                 (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
@@ -195,6 +198,7 @@ clause     = "knob" NAME [ "[" INT "]" ] ( "in" expr ".." expr | ":" "trit" ) [ 
            | "must" expr "on" expr [ ("for" | "forall") NAME "in" expr [ ".." expr ] ]
            | "minimize" expr [ "for" NAME "in" expr [ ".." expr ] ]
            | ("rounds" | "tries" | "seed") expr ;
+theorem    = "theorem" NAME "(" [ NAME { "," NAME } ] ")" "{" { ("requires" expr | "ensures" expr "==" expr) NEWLINE } "}" ;
 import     = "import" path [ "as" NAME ]           (top level only)
            | "from" path "import" ( names | "(" names [","] ")" ) ;   (parenthesized: may span lines)
 path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
@@ -999,12 +1003,16 @@ measurement. The loop is lowered (tern/autofor.py) to a sequential `for`, a `par
 them compute the same result. The std module `backend` times each one per loop and size class (n's power of 3),
 twice each, then runs the fastest, re-timing the runner-up every 64 runs. `TERN_BACKEND=seq` / `cpu` / `gpu`
 forces one, and `import backend` then `backend.report()` shows the measurements and choices. Results never
-depend on the choice; only the time does. Reductions (`parallel sum`) have no `auto` form.
+depend on the choice; only the time does. A reduction chooses between the CPU cores and the GPU (both combine the
+same values exactly, see the table below), as a statement: `let s = auto gpu parallel sum i in lo..hi { ... }` or
+`s = auto gpu parallel max ...` (also min, all, any; `auto parallel sum` without `gpu` has nothing to choose
+from: an error).
 
 ```tern
 let sq = ints_zeros(6)
 auto parallel for i in 0..6 { sq[i] = i * i }
-print(sq[5])   # expect: 25
+let total = auto gpu parallel sum i in 0..6 { sq[i] }
+print(sq[5], total)   # expect: 25 55
 ```
 
 Floats can't be reduced (float `+` is not associative): sum scaled ints or use `while`. If an
@@ -1755,6 +1763,8 @@ print([f])
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
+| `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
+| `TERN_RULES`, `TERN_RULES_REPORT` | compiler: rewrite int arithmetic with a proved rule database (`default`: `tern/std/default.rules`, or a file written by `sym.save_rules`); `TERN_RULES_REPORT=1` prints each rewrite with its proof (§34) |
 | `TERN_RUNTIME_CACHE`, `TERN_BINARY_CACHE`, `TERN_NO_BINARY_CACHE` | compiler: where compiled runtime objects / linked executables are cached; `TERN_NO_BINARY_CACHE=1` always links (tern/README.md "Build caches") |
 
 ## 28. Error messages
@@ -3210,13 +3220,109 @@ learn fitw by gradient {
 print(fitw.valid, w)   # expect: true [7, -3, 12, 5]
 ```
 
-```tern error
-learn g by gradient {
-    knob a in 0..9
-    must Exact(4) on a * a + len(str(a))
+Through any other code a knob reaches (calls of functions with loops and branches, indexing by computed
+values), the gradient is the discrete central difference (f(k + 1) - f(k - 1)) / 2 of that subexpression for each
+knob it uses (one-sided at the ends of the knob's range): two more evaluations per knob, so keep such
+subexpressions pure.
+
+```tern
+fn clip(x) {
+    if x > 100 { return 100 }
+    return x
 }
-# error: can't differentiate this expression with respect to the knobs
+fn bump(x) {
+    if x > 3 { return x * x }
+    return 3 * x
+}
+learn g by gradient {
+    knob a in -30..31
+    must Exact(64) on clip(bump(a))
+}
+print(g.valid, a)   # expect: true 8
 ```
+
+### Theorems and loop invariants
+
+`theorem NAME(x, ...) { requires COND ... ensures A == B ... }` (top level) states that every `ensures` equation
+holds for **every** 40-trit value of the variables that satisfies the `requires` conditions. It is proved when
+the file is parsed, by the interpreter, the compiler and `tern.check` alike: a file with a false or unproved
+theorem does not load. The error gives a counterexample, or the reason it could not be decided. Theorems have no
+run-time effect.
+
+The prover (tern/prove.py) runs the functions an `ensures` calls **symbolically**. Values are polynomials over
+Z/3^40 with tern's wrapping, so equal normal forms mean equal results for every input, overflow included. It
+supports int literals and variables, `+ - *`, `<<` by a literal, unary `-`, `let`, assignment, `if` / `else`
+(each side a path), `return`, calls of the file's top-level functions (inlined; no recursion), and `for i in
+lo..hi` loops.
+
+**Loops** are proved by induction. `invariant COND` at the top of a loop body is checked at run time like an
+assert (on every iteration, in both implementations). For the prover, every variable the loop assigns needs an
+equation `invariant c * v == E` with c not a multiple of 3 (c is then invertible mod 3^40, so the invariant gives
+v at iteration i). The prover checks it on entry (i = lo) and after the body (from i to i + 1). After the loop, v
+is E at i = hi when lo < hi, and its entry value otherwise.
+
+**Path conditions** count only where that is certain. Comparisons of a variable with a constant give intervals
+(an empty one drops the path; a finite one is checked point by point, like n == 0 when `0..n` runs no
+iteration), and comparisons of two variables give equalities and contradictions. Anything else leaves the path
+possible, which can make a true theorem unprovable, never a false one proved.
+
+```tern
+fn sum_to(n) {
+    let s = 0
+    for i in 0..n {
+        invariant 2 * s == i * i - i
+        s = s + i
+    }
+    return s
+}
+fn absdiff(a, b) {
+    if a >= b {
+        return a - b
+    }
+    return b - a
+}
+theorem gauss(n) {
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n - n
+}
+theorem symmetric(a, b) {
+    ensures absdiff(a, b) == absdiff(b, a)
+}
+print(sum_to(100))   # expect: 4950
+```
+
+```tern error
+fn sum_to(n) {
+    let s = 0
+    for i in 0..n {
+        invariant 2 * s == i * i - i
+        s = s + i
+    }
+    return s
+}
+theorem off_by_one(n) {
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n + n
+}
+# error: theorem off_by_one is false: at n = 1: 2 * sum_to(n) is 0, n * n + n is 2
+```
+
+### The compiler and the rule database
+
+With `TERN_RULES=default` (or the path of a file written by `sym.save_rules`), the compiler rewrites int
+arithmetic with the rule database between type checking and code generation (tern/rules.py):
+
+- **Nothing is trusted.** Every rule is proved again on loading, and every rewritten expression is proved equal
+  to the original (normal forms) before it is used.
+- **Cost model.** It is the compiled code's: `*` and `<<` 3, `+ - unary-` 1. So `a * b + a * c` becomes
+  `a * (b + c)` and `x * 2` becomes `x + x`, while the balanced-ternary rule x * 3 => x << 1, which `sym`
+  prefers, changes nothing here.
+- **Effects are kept.** Pattern variables only stand for pure subexpressions (literals, variables, arithmetic),
+  so `g(a) * 0` keeps its call.
+- **Only int code.** An expression is rewritten only when it is int in every instance of its function (a
+  function also used on floats is left alone).
+
+`TERN_RULES_REPORT=1` prints each rewrite. Output is identical by construction.
 
 ### Symbolic expressions, proofs and a rule database (`import sym`)
 

@@ -182,11 +182,9 @@ def test_knob_names_can_be_declared_again():
     ("learn q {\n    knob a in 0..3\n    must Exact(1) a\n}", "must: expected `must SPEC on EXPR`"),
     ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic'"),
     ("learn q {\n    knob a in 0..3\n    minimize a forall x in [1]\n}", "minimize: use `for x in ...`"),
-    ("learn q by gradient {\n    knob a in 0..9\n    must Exact(4) on a * a + len(str(a))\n}",
-     "can't differentiate this expression"),
     ("learn q by gradient {\n    knob a in 0..9\n    must Exact(a) on 4\n}", "the spec of a must line can't depend"),
     ("learn q by gradient {\n    knob a in 0..9\n    must Ascending on [a, 1]\n}", "Ascending is a spec on lists"),
-    ("learn q by gradient {\n    knob w[2] in 0..9\n    minimize w[w[0]]\n}", "an index into a knob vector"),
+    ("let s = auto parallel sum i in 0..3 { i }", "auto parallel reductions choose between the CPU cores and the GPU"),
 ])
 def test_learn_errors(src, msg):
     with pytest.raises(TernError) as e:
@@ -214,6 +212,44 @@ def test_learn_by_gradient():
     # the plateau objective has its minimum 7 along a = b in 3..7
     assert run(GRADIENT) == "true [7, -3, 12, 5] true\n7 true\n"
     checks(GRADIENT)
+
+
+THROUGH = """
+fn dot(w, f) {
+    let s = 0
+    for i in 0..len(w) {
+        s = s + w[i] * f[i]
+    }
+    return s
+}
+fn clip(x) {
+    if x > 50 { return 50 }
+    if x < -50 { return -50 }
+    return x
+}
+let rows = [([1, 0, 1, 0], 19), ([1, 1, 1, 1], 21), ([-1, 0, -1, 1], -14), ([-1, -1, -1, 0], -16), ([0, -1, 0, 1], 8), ([-1, 1, -1, -1], -27), ([1, -1, 0, 0], 10), ([-1, 0, -1, -1], -24)]
+learn fitd by gradient {
+    knob w[4] in -20..21
+    must Exact(r.1) on clip(dot(w, r.0)) for r in rows
+}
+print(fitd.valid, w, fitd.evals < 500)
+fn bump(x) {
+    if x > 3 { return x * x }
+    return 3 * x
+}
+learn m by gradient {
+    knob a in -30..31
+    knob v[2] in 0..5
+    must Exact(64) on bump(a) + v[v[0] % 2] * 0
+}
+print(m.valid, a)
+"""
+
+
+def test_gradient_through_calls():
+    # dot / clip / bump are ordinary functions (loops, branches): differentiated by central differences
+    assert run(THROUGH) == "true [7, -3, 12, 5] true\ntrue 8\n", run(THROUGH)
+    checks(THROUGH)
 
 
 def test_descend_direct():
@@ -349,6 +385,25 @@ def test_auto_parallel_for():
     assert "(TERN_BACKEND)" in forced and "seq" not in forced.split("\n", 2)[2], forced
 
 
+AUTO_REDUCE = """
+let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+let out = []
+for _ in 0..5 {
+    let s = auto gpu parallel sum i in 0..len(xs) { xs[i] * xs[i] }
+    let m = 0
+    m = auto gpu parallel max i in 0..len(xs) { xs[i] }
+    let ok = auto gpu parallel all i in 0..len(xs) { xs[i] > 0 }
+    push(out, format("{} {} {}", s, m, ok))
+}
+print(join(out, ","))
+"""
+
+
+def test_auto_reductions():
+    assert run(AUTO_REDUCE) == ",".join(["173 9 true"] * 5) + "\n"
+    checks(AUTO_REDUCE)
+
+
 def test_auto_body_rules():
     with pytest.raises(TernError) as e:
         run("let a = ints_zeros(3)\nlet s = 0\nauto parallel for i in 0..3 {\n    s = s + i\n}\n")
@@ -365,7 +420,8 @@ def test_learn_demo():
     assert out[3].startswith("2. by gradient: w = [7, -3, 12, 5], valid true,"), out[3]
     assert out[5].startswith("3. (x * 1 + 0) * 3 + 2  =>  (x << 1) + 2"), out[5]
     assert "Err(\"rule bogus" in out[7] and "rejected 0" in out[9], out
-    assert out[-1].startswith("4. collatz steps of 27, five times: 555"), out[-1]
+    assert out[-2].startswith("4. collatz steps of 27, five times: 555"), out[-2]
+    assert out[-1].startswith("5. sum_to(100) = 4950"), out[-1]
     checks(src, str(path))
 
 

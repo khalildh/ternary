@@ -82,3 +82,21 @@ for _ in 0..5 {
     total = total + steps[26]
 }
 print(format("4. collatz steps of 27, five times: {} (sequential, CPU cores and GPU timed; see backend.report())", total))
+
+# ------------------------------------------------------------------ 5. a theorem about a loop
+
+# Proved when this file is parsed (by induction over the loop, with the invariant), for every n >= 0: the program
+# would not load if it were false. The invariant is also checked at run time on every iteration.
+fn sum_to(m) {
+    let s = 0
+    for i in 0..m {
+        invariant 2 * s == i * i - i
+        s = s + i
+    }
+    return s
+}
+theorem gauss(n) {
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * n - n
+}
+print(format("5. sum_to(100) = {} (theorem gauss: proved for every n >= 0 when the file was parsed)", sum_to(100)))

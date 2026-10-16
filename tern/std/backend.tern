@@ -68,10 +68,11 @@ fn _mean(s, c) {
     return s[2 + 2 * c] / s[1 + 2 * c]
 }
 
-fn _ranked(s, ncand) {
-    let best = 0
+# The fastest and the second fastest of candidates first .. ncand-1 (by mean time; -1: none).
+fn _ranked(s, first, ncand) {
+    let best = first
     let second = -1
-    for c in 1..ncand {
+    for c in first + 1..ncand {
         if _mean(s, c) < _mean(s, best) {
             second = best
             best = c
@@ -88,17 +89,20 @@ fn _ranked(s, ncand) {
 
 # The candidate to run (0 sequential, 1 CPU cores, 2 GPU) for loop `site` over n iterations, with ncand
 # candidates (2, or 3 with a GPU form).
-fn pick(site, n, ncand) {
+fn pick(site, n, ncand) { return pick_from(site, n, 0, ncand) }
+
+# pick() among candidates first .. ncand-1 (reductions: 1 and 2, CPU cores or GPU).
+fn pick_from(site, n, first, ncand) {
     let f = _forced()
-    if f >= 0 & f < ncand { return f }
+    if f >= first & f < ncand { return f }
     let s = _stats(_key(site, n), ncand)
     s[0] = s[0] + 1
     # parallel forms first: a body that breaks their rules fails on the first run, in the interpreter too
-    for c in 1..ncand {
+    for c in max(first, 1)..ncand {
         if s[1 + 2 * c] < TRIALS { return c }
     }
-    if s[1] < TRIALS { return 0 }
-    let (best, second) = _ranked(s, ncand)
+    if first == 0 & s[1] < TRIALS { return 0 }
+    let (best, second) = _ranked(s, first, ncand)
     if s[0] % RECHECK == 0 & second >= 0 { return second }
     return best
 }
@@ -114,10 +118,12 @@ fn record(site, n, c, ns) {
 # or "measuring".
 fn choice(site, n, ncand) {
     let s = _stats(_key(site, n), ncand)
-    for c in 0..ncand {
+    let first = 0
+    if s[1] == 0 & s[3] > 0 { first = 1 }   # a reduction: never sequential
+    for c in first..ncand {
         if s[1 + 2 * c] < TRIALS { return "measuring" }
     }
-    return NAMES[_ranked(s, ncand).0]
+    return NAMES[_ranked(s, first, ncand).0]
 }
 
 # One line per loop and size class: "line:col n~3^k: seq 1.2ms (2) cpu 0.3ms (5) -> cpu".

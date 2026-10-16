@@ -777,6 +777,16 @@ fn int_list(xs) {
     return out
 }
 
+# A copy of the list l with item i set to v (the finite differences of `learn ... by gradient`).
+fn with_elem(l, i, v) {
+    let out = []
+    for x in l {
+        push(out, x)
+    }
+    out[i] = v
+    return out
+}
+
 fn range_list(lo, hi) {
     let out: list[int] = []
     for x in lo..hi {
