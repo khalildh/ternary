@@ -1,12 +1,14 @@
 # The perfect ternary Golay code [11, 6, 5] over GF(3), with balanced trits as field elements.
 #
 # GF(3) is the integers mod 3. Its usual digits are {0, 1, 2}, but 2 = -1 (mod 3), so the
-# balanced trits {-1, 0, +1} are the same field with symmetric representatives:
-#   negation      = trit negation (-x)
-#   multiplication = ordinary product (closed on {-1, 0, 1}: (-1)(-1) = 1)
-#   addition      = add, then reduce with tern's *balanced* %:  (1 + 1) % 3 == -1,  (-1 - 1) % 3 == 1
-# No {0, 1, 2} <-> {-1, 0, 1} mapping is ever needed, and a word of 11 GF(3) symbols is literally
-# an 11-trit balanced-ternary int (print it with tern()).
+# balanced trits {-1, 0, +1} are the same field with symmetric representatives, and tern has its
+# operations as builtins (LANGUAGE.md §13):
+#   negation       = trit negation (-x)
+#   multiplication = gf3_mul (the ordinary product: (-1)(-1) = 1)
+#   addition       = gf3_add / gf3_sub (add, then wrap: '+' + '+' = '-', '-' + '-' = '+')
+# A word of 11 GF(3) symbols is an 11-trit tvec (symbol i = trit i), which is also literally an
+# 11-trit balanced-ternary int (tvec_int; print it with tern()); tvec_gf3_sub subtracts whole words
+# with a few bit-plane operations.
 #
 # The code is cyclic with generator g(x) = x^5 + x^4 - x^3 + x^2 - 1, a factor of x^11 - 1 over
 # GF(3). Encoding is systematic: c(x) = x^5 m(x) - (x^5 m(x) mod g(x)), so the 6 message trits sit
@@ -22,94 +24,34 @@ if len(argv) > 0 { TRIALS = parse_int(argv[0]) }
 let N = 11
 let K = 6
 let R = 5
-let G = [-1, 0, 1, -1, 1, 1]   # g(x) coefficients, constant term first
-
-fn add3(a, b) { return (a + b) % 3 }
-
-fn zeros(n) {
-    let l = []
-    let i = 0
-    while i < n {
-        push(l, 0)
-        i = i + 1
-    }
-    return l
-}
+let G = tvec(['-', '0', '+', '-', '+', '+'])   # g(x) coefficients, constant term first
+let NONZERO = ['-', '+']
 
 # remainder of the degree-<11 polynomial p modulo g (g is monic, so no inverses are needed)
 fn mod_g(p) {
-    let r = zeros(N)
-    let i = 0
-    while i < N {
-        r[i] = p[i]
-        i = i + 1
-    }
+    let r = p    # tvecs are values: the writes below don't change p
     let d = N - 1
     while d >= R {
         let c = r[d]
-        if c != 0 {
-            let j = 0
-            while j <= R {
-                r[d - R + j] = add3(r[d - R + j], -c * G[j])
-                j = j + 1
-            }
+        if c != '0' {
+            for j in 0..R + 1 { r[d - R + j] = gf3_sub(r[d - R + j], gf3_mul(c, G[j])) }
         }
         d = d - 1
     }
-    let s = zeros(R)
-    i = 0
-    while i < R {
-        s[i] = r[i]
-        i = i + 1
-    }
-    return s
+    return r[0..R]
 }
 
 fn encode(m) {
-    let c = zeros(N)
-    let i = 0
-    while i < K {
-        c[R + i] = m[i]
-        i = i + 1
-    }
+    let c = tvec_zeros(N)
+    for i in 0..K { c[R + i] = m[i] }
     let rem = mod_g(c)
-    i = 0
-    while i < R {
-        c[i] = -rem[i]
-        i = i + 1
-    }
+    for i in 0..R { c[i] = -rem[i] }
     return c
 }
 
-# a word as one balanced-ternary int (coefficient i is trit i) and back
-fn to_int(c) {
-    let x = 0
-    let i = len(c) - 1
-    while i >= 0 {
-        x = x * 3 + c[i]
-        i = i - 1
-    }
-    return x
-}
-fn from_int(x, n) {
-    let ts = tvec_list(tvec_of(x))
-    let out = zeros(n)
-    let i = 0
-    while i < n {
-        out[i] = int(ts[i])
-        i = i + 1
-    }
-    return out
-}
-fn weight(c) {
-    let w = 0
-    let i = 0
-    while i < len(c) {
-        if c[i] != 0 { w = w + 1 }
-        i = i + 1
-    }
-    return w
-}
+# an int as an n-symbol word (its n least significant balanced digits)
+fn from_int(x, n) { return tvec_of(x)[0..n] }
+fn weight(c) { return len(c) - tvec_count(c, '0') }
 
 # syndrome table: index = (syndrome as a 5-trit int) + 121, value = error pattern as an int
 let table = []
@@ -123,106 +65,69 @@ while t < 243 {
 let patterns = 0
 let collisions = 0
 fn record(e) {
-    let k = to_int(mod_g(e)) + 121
+    let k = tvec_int(mod_g(e)) + 121
     if filled[k] { collisions = collisions + 1 }
-    table[k] = to_int(e)
+    table[k] = tvec_int(e)
     filled[k] = true
     patterns = patterns + 1
 }
-record(zeros(N))
-let p = 0
-while p < N {
-    let a = -1
-    while a <= 1 {
-        if a != 0 {
-            let e = zeros(N)
-            e[p] = a
-            record(e)
-            let q = p + 1
-            while q < N {
-                let b = -1
-                while b <= 1 {
-                    if b != 0 {
-                        let e2 = zeros(N)
-                        e2[p] = a
-                        e2[q] = b
-                        record(e2)
-                    }
-                    b = b + 2
-                }
-                q = q + 1
+record(tvec_zeros(N))
+for p in 0..N {
+    for a in NONZERO {
+        let e = tvec_zeros(N)
+        e[p] = a
+        record(e)
+        for q in p + 1..N {
+            for b in NONZERO {
+                let e2 = e
+                e2[q] = b
+                record(e2)
             }
         }
-        a = a + 2
     }
-    p = p + 1
 }
 print("error patterns of weight <= 2:", patterns, " syndrome collisions:", collisions, " (perfect: 243 = 3^5)")
 
+# the message is the received word's positions R..N minus the error pattern's
 fn decode(r) {
-    let e = from_int(table[to_int(mod_g(r)) + 121], N)
-    let m = zeros(K)
-    let i = 0
-    while i < K {
-        m[i] = add3(r[R + i], -e[R + i])
-        i = i + 1
-    }
-    return m
+    let e = from_int(table[tvec_int(mod_g(r)) + 121], N)
+    return tvec_gf3_sub(r[R..N], e[R..N])
 }
 
 # weight distribution of all 3^6 = 729 codewords (expected 1, 132, 132, 330, 110, 24 at 0, 5, 6, 8, 9, 11)
-let dist = zeros(N + 1)
-let mi = 0
-while mi < 729 {
-    let c = encode(from_int(mi - 364, K))
-    dist[weight(c)] = dist[weight(c)] + 1
-    mi = mi + 1
+let dist = ints_zeros(N + 1)
+for mi in 0..729 {
+    let w = weight(encode(from_int(mi - 364, K)))
+    dist[w] = dist[w] + 1
 }
-let w = 0
 let line = "weight distribution:"
-while w <= N {
+for w in 0..N + 1 {
     if dist[w] != 0 { line = line + format(" A{}={}", w, dist[w]) }
-    w = w + 1
 }
 print(line)
-let msg = [1, -1, 0, 1, 1, -1]
+let msg = tvec(['+', '-', '0', '+', '+', '-'])
 let cw = encode(msg)
-print("message", tern(to_int(msg)), "-> codeword", tern(to_int(cw)), " syndrome", tern(to_int(mod_g(cw))))
+print("message", tern(tvec_int(msg)), "-> codeword", tern(tvec_int(cw)), " syndrome", tern(tvec_int(mod_g(cw))))
 
 # random messages with 0, 1, 2 and 3 random errors
 rand_seed(11)
 fn corrupt(c, nerr) {
-    let r = zeros(N)
-    let i = 0
-    while i < N {
-        r[i] = c[i]
-        i = i + 1
-    }
+    let r = c
     let pos = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     shuffle(pos)
-    i = 0
-    while i < nerr {
-        let delta = 1
-        if rand_int(0, 1) == 0 { delta = -1 }
-        r[pos[i]] = add3(r[pos[i]], delta)
-        i = i + 1
+    for i in 0..nerr {
+        let delta = '+'
+        if rand_int(0, 1) == 0 { delta = '-' }
+        r[pos[i]] = gf3_add(r[pos[i]], delta)
     }
     return r
 }
-let nerr = 0
-while nerr <= 3 {
+for nerr in 0..4 {
     let ok = 0
-    let k = 0
-    while k < TRIALS {
-        let m = zeros(K)
-        let i = 0
-        while i < K {
-            m[i] = rand_int(-1, 1)
-            i = i + 1
-        }
-        if to_int(decode(corrupt(encode(m), nerr))) == to_int(m) { ok = ok + 1 }
-        k = k + 1
+    for k in 0..TRIALS {
+        let m = tvec_zeros(K)
+        for i in 0..K { m[i] = sign(rand_int(-1, 1)) }
+        if decode(corrupt(encode(m), nerr)) == m { ok = ok + 1 }
     }
     print(format("{} error(s): {}/{} decoded correctly", nerr, ok, TRIALS))
-    nerr = nerr + 1
 }

@@ -36,7 +36,10 @@ including more than 8 arguments, floats in a `gpu parallel for` and missing `ext
 - `if` / `while` take **logic** only (`true`/`false`); no truthiness (`n != 0`). `unknown` as a
   condition is a runtime error → `match`.
 - `a <=> b` is a **trit** `'-' '0' '+'`, for `match`; not a condition, not an int.
-- Logic ops are `&` `|` `-` (no `&&` `||` `!` `not`), and they **don't short-circuit**.
+- Logic ops: `&&` `||` short-circuit (logic only: `i < len(l) && l[i] > 0`); `&` `|` `-` (also on
+  trits / ints / tvecs) **don't short-circuit**; no `!` `not`. All Kleene (`unknown && true` is unknown).
+- `< <= > >=` on Options are lifted: unknown if either is `None`; `==` on Options stays structural
+  (`None == None`), `opt_eq` / `opt_ne` are the lifted equality (LANGUAGE.md §23).
 - Int `/` rounds to nearest (`7 / 2 == 3`, `8 / 3 == 3`); `%` is balanced (`8 % 3 == -1`):
   test odd with `n % 2 != 0`, never `== 1`.
 - Ints are 40-trit and wrap at ±6078832729528464400 (`INT_MAX`).

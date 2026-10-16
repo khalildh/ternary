@@ -13,10 +13,10 @@ examples/algorithms/similarity_search 100000 256 8 bench            # compiled b
 | program | ternary idea | result |
 |---|---|---|
 | `similarity_search.tern` | ±1/0 embeddings as (p, n) bit planes; dot product = 4 popcounts (`tvec_dot`) | exact vs. int reference; 4x smaller than int8, 16x smaller than float32; fastest native kernel; needs a float re-rank for good recall |
-| `wildcard_match.tern` | TCAM rule = trit pattern, `'0'` = don't care; match ⇔ `tvec_dot(rule, key) == nonzeros(rule)` | same decisions as a per-trit loop, ~12x faster (10k rules × 128 trits) |
-| `golay.tern` | balanced trits *are* GF(3); tern's balanced `%` is the field reduction | perfect [11, 6, 5] code: every ≤ 2-error word decoded, 243 = 3^5 syndromes |
+| `wildcard_match.tern` | TCAM rule = trit pattern, `'0'` = don't care; match ⇔ `tvec_matches(rule, key)` ⇔ `tvec_dot(rule, key) == nonzeros(rule)` | same decisions as a per-trit loop, ~12x faster (10k rules × 128 trits) |
+| `golay.tern` | balanced trits *are* GF(3): `gf3_add` / `gf3_mul` on trits, words as tvecs (`tvec_gf3_sub`) | perfect [11, 6, 5] code: every ≤ 2-error word decoded, 243 = 3^5 syndromes |
 | `quicksort3.tern` | `a <=> b` gives less / equal / greater in one comparison → 3-way partition | 12x fewer comparisons and ~11x faster with 2 distinct keys; slower on all-distinct keys |
-| `nulldb.tern` | SQL NULL logic is Kleene logic: `logic` + `&` `\|` `-`, NULL = `None` | 17 queries (NOT IN with NULLs, joins, GROUP BY, aggregates) agree with SQLite |
+| `nulldb.tern` | SQL NULL logic is Kleene logic: `logic` + `&&` `\|\|` `-`, NULL = `None`, `<` on Options | 17 queries (NOT IN with NULLs, joins, GROUP BY, aggregates) agree with SQLite |
 
 Timings below: Apple M4 Pro, compiled, best of 3, on a shared machine (load average 30-180
 while measuring: MLX training on the GPU and other agents' jobs), so treat them as rough ratios.
@@ -66,11 +66,14 @@ A TCAM cell holds 0, 1 or "don't care": a trit. Rules here are 128-trit patterns
 (protocol, ports, source / destination IP prefixes) with `'0'` for don't care; keys are headers
 with every trit `+` or `-`. A key matches iff no cared-about trit disagrees. For a rule with z
 nonzero trits, `tvec_dot(rule, key)` = agreements − disagreements, so it matches iff the dot is z:
-the whole rule is compared at once, like one TCAM row. The (p, n) planes are exactly the
-value / mask pair software classifiers use, held as one value. Priority is first match.
+the whole rule is compared at once, like one TCAM row. The builtin `tvec_matches(rule, key)` makes the
+same decision directly from the planes (a mismatch is a bit of `(rule.p & ~key.p) | (rule.n & ~key.n)`,
+with an early exit); the sequential classifier uses it, the parallel one the dot test. The (p, n)
+planes are exactly the value / mask pair software classifiers use, held as one value. Priority is
+first match.
 
 10,000 rules, 1,000 keys (79% hit a rule): the per-trit loop (stops at the first conflicting
-trit) takes 238 µs per key, the `tvec_dot` loop 20 µs (~12x). Comparing all rules in a
+trit) takes 238 µs per key, the `tvec_dot` loop 20 µs (~12x; measured before it became `tvec_matches`). Comparing all rules in a
 `parallel min` (every core, then the lowest matching index, like a TCAM priority encoder) took
 48 µs: it gives up the early exit at the first match, and the cores were busy with other jobs.
 All three give the same decision for every key.
@@ -80,9 +83,11 @@ All three give the same decision for every key.
 GF(3) is the integers mod 3. Written with digits {0, 1, 2} it needs a mapping to and from signed
 values, but 2 ≡ −1 (mod 3), so **the balanced trits {−1, 0, +1} are GF(3) itself** with
 symmetric representatives: negation is trit negation, multiplication is the ordinary product
-(closed on {−1, 0, 1}), and addition is ordinary addition reduced by tern's balanced `%`
-(`(1 + 1) % 3 == -1`, `(-1 + -1) % 3 == 1`). An 11-symbol word is literally an 11-trit int,
-printed by `tern()`.
+(closed on {−1, 0, 1}; `gf3_mul`), and addition is ordinary addition wrapped back into
+{−1, 0, 1} (`gf3_add('+', '+') == '-'`, `gf3_add('-', '-') == '+'`; on ints, tern's balanced `%`
+does the same: `(1 + 1) % 3 == -1`). An 11-symbol word is an 11-trit `tvec`, and literally an
+11-trit int (`tvec_int`, printed by `tern()`); `tvec_gf3_sub` subtracts whole words with a few
+bit-plane operations.
 
 The program builds the cyclic [11, 6, 5] code from g(x) = x⁵ + x⁴ − x³ + x² − 1 (systematic
 encoding), checks the weight distribution of all 729 codewords (A0 = 1, A5 = 132, A6 = 132,
@@ -114,8 +119,10 @@ Bentley–McIlroy partitioning is the usual fix.
 
 SQL's three-valued logic is Kleene's: a comparison with NULL is UNKNOWN, AND / OR / NOT follow the
 min / max / negation tables, and WHERE keeps a row only when its predicate is TRUE. In tern that is
-just the `logic` type: comparisons on `Option` columns return `unknown` when either side is
-`None`, predicates combine with `&` `|` `-`, and the WHERE filter is a three-armed `match`.
+just the `logic` type: the language's `< <= > >=` on `Option` columns return `unknown` when either
+side is `None` (`opt_eq` / `opt_ne` are SQL's `=` / `<>`, while `==` on Options is IS NOT DISTINCT
+FROM, which GROUP BY uses), predicates combine with `&&` `||` `-`, and the WHERE filter is a
+three-armed `match`.
 The database is a list of records with `Option` columns and nested functions as predicates; it
 has IN / NOT IN, IS NULL, COUNT / SUM (skipping NULLs; SUM of nothing is NULL), GROUP BY (where
 NULLs do form one group), inner, left and self joins.
