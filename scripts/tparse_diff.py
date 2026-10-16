@@ -6,6 +6,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,7 @@ def main():
                 break
         else:
             print(f"  tern: {got[-200:]!r}\n  py:   {want[-200:]!r}")
+    shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(1 if bad else 0)
 
 

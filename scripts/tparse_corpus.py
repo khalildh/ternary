@@ -166,8 +166,11 @@ def errors(args, tmp):
     cands = [(name, src) for name, tags, src in doc_blocks() if "error" in tags]
     cands += test_strings()
     cands += [(f, (ROOT / f).read_text()) for f in corpus_files()]
-    items, crashes, prover = [], 0, 0
+    items, crashes, prover, nul = [], 0, 0, 0
     for name, src in cands:
+        if "\0" in src:  # not a tern string (tern files are UTF-8 without NUL)
+            nul += 1
+            continue
         e = py_parse_error(src)
         if e is None:
             continue
@@ -197,7 +200,7 @@ def errors(args, tmp):
             print(f"ERRDIFF {name}: tern {g.strip()!r} / py {w.strip()!r}"
                   + (f"\n    src: {src[:200]!r}" if args.verbose else ""))
     print(f"errors: {len(items)} rejected inputs: {same} same error, {differ} differing, {unsupported} unsupported "
-          f"({crashes} crash the Python parser, {prover} prover verdicts: left out); {secs:.0f} s")
+          f"({crashes} crash the Python parser, {prover} prover verdicts, {nul} with NUL bytes: left out); {secs:.0f} s")
     return differ
 
 

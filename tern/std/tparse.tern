@@ -33,21 +33,38 @@ type Parser = {
 
 let _EMPTY: list[SX] = []
 
-# binary operator precedence (tern/parser.py LEVELS, loosest = 1)
-fn _binp_map() -> map[str, int] {
-    let m = map_new()
-    map_set(m, "|", 1)
-    map_set(m, "&", 2)
-    for o in ["<", "<=", ">", ">=", "==", "!=", "<=>"] { map_set(m, o, 3) }
-    map_set(m, "+", 4)
-    map_set(m, "-", 4)
-    for o in ["*", "/", "%", "@"] { map_set(m, o, 5) }
-    map_set(m, "<<", 6)
-    map_set(m, ">>", 6)
-    return m
+# binary operator precedence (tern/parser.py LEVELS, loosest = 1; 0: not a binary operator)
+fn _prec(o: str) -> int {
+    let n = len(o)
+    if n == 0 { return 0 }
+    if n == 1 { return _PREC1[o[0]] }
+    if o == "<<" | o == ">>" { return 6 }
+    if o == "<=" | o == ">=" | o == "==" | o == "!=" | o == "<=>" { return 3 }
+    return 0
 }
 
-let _BINP = _binp_map()
+# the precedence of one-byte operators, by byte
+fn _prec1() -> list[int] {
+    let t: list[int] = []
+    for b in 0..256 {
+        let v = 0
+        if b == 43 | b == 45 {
+            v = 4
+        } else if b == 42 | b == 47 | b == 37 | b == 64 {
+            v = 5
+        } else if b == 60 | b == 62 {
+            v = 3
+        } else if b == 38 {
+            v = 2
+        } else if b == 124 {
+            v = 1
+        }
+        push(t, v)
+    }
+    return t
+}
+
+let _PREC1 = _prec1()
 
 # ------------------------------------------------------------------ the API
 
@@ -72,6 +89,14 @@ fn parse(src: str, file: str) -> Result[SX, (str, int, int)] {
 
 fn _parser(t: tlex.Toks, file: str) -> Parser {
     let th: list[SX] = []
+    let last = len(t.kind) - 1
+    for _ in 0..8 {   # lookahead past the end reads eof, as tern/parser.py's clamped peeks do
+        push(t.kind, 9)
+        push(t.val, "")
+        push(t.num, 0)
+        push(t.line, t.line[last])
+        push(t.col, t.col[last])
+    }
     return Parser { kind: t.kind, val: t.val, num: t.num, line: t.line, col: t.col, n: len(t.kind),
                     st: [0, 0, 0, 0, 0, 0, 0], theorems: th, file: file }
 }
@@ -176,18 +201,6 @@ fn _err(p: Parser, j: int, msg: str) -> (str, int, int) {
     return (msg, p.line[j], p.col[j])
 }
 
-fn _clamp(p: Parser, j: int) -> int {
-    if j >= p.n { return p.n - 1 }
-    return j
-}
-
-fn _kind_at(p: Parser, j: int) -> int {
-    return p.kind[_clamp(p, j)]
-}
-
-fn _val_at(p: Parser, j: int) -> str {
-    return p.val[_clamp(p, j)]
-}
 
 fn _at_op(p: Parser, o: str) -> logic {
     let i = p.st[0]
@@ -205,12 +218,12 @@ fn _at_name(p: Parser, w: str) -> logic {
 }
 
 fn _at_word(p: Parser, w: str, ahead: int) -> logic {
-    let j = _clamp(p, p.st[0] + ahead)
+    let j = p.st[0] + ahead
     return p.kind[j] == 4 & p.val[j] == w
 }
 
 fn _peek_op(p: Parser, ahead: int, o: str) -> logic {
-    let j = _clamp(p, p.st[0] + ahead)
+    let j = p.st[0] + ahead
     return p.kind[j] == 7 & p.val[j] == o
 }
 
@@ -235,20 +248,23 @@ fn _got(p: Parser, j: int) -> str {
     return _vrepr(p, j)
 }
 
-fn _no_index_name(p: Parser) -> Result[(), (str, int, int)] {
-    let i = p.st[0]
-    if p.kind[i] == 5 {
-        return Err(_err(p, i, p.val[i] + " is an index name (a name with '), allowed only in the brackets of a " +
-                        "tensor equation (equations { ... })"))
-    }
-    return Ok(())
+fn _iname_err(p: Parser, i: int) -> (str, int, int) {
+    return _err(p, i, p.val[i] + " is an index name (a name with '), allowed only in the brackets of a " +
+                      "tensor equation (equations { ... })")
 }
 
 # The index of the expected token (consumed): kind is a tlex K_* code, value "" for any value.
 fn _expect(p: Parser, kind: int, value: str) -> Result[int, (str, int, int)] {
-    if kind == 4 { _no_index_name(p)? }
     let i = p.st[0]
-    if p.kind[i] != kind | (value != "" & p.val[i] != value) {
+    let k = p.kind[i]
+    if k == kind {
+        if value == "" | p.val[i] == value {
+            p.st[0] = i + 1
+            return Ok(i)
+        }
+    }
+    if kind == 4 & k == 5 { return Err(_iname_err(p, i)) }
+    if k != kind | (value != "" & p.val[i] != value) {
         let want = value
         if want == "" {
             want = tlex.KIND_NAMES[kind]
@@ -315,12 +331,12 @@ fn _import_node(path: str, alias: str) -> SX {
 }
 
 fn _at_type_decl(p: Parser) -> logic {
-    return _at_name(p, "type") & _kind_at(p, p.st[0] + 1) == 4
+    return _at_name(p, "type") & p.kind[p.st[0] + 1] == 4
 }
 
 fn _at_dotdot(p: Parser) -> logic {
     if _at_op(p, "..") { return true }
-    return _at_op(p, ".") & _kind_at(p, p.st[0] + 1) == 7 & _val_at(p, p.st[0] + 1) == "."
+    return _at_op(p, ".") & p.kind[p.st[0] + 1] == 7 & p.val[p.st[0] + 1] == "."
 }
 
 fn _skip_dotdot(p: Parser) {
@@ -434,7 +450,7 @@ fn _type_expr(p: Parser) -> Result[SX, (str, int, int)] {
         return Ok(_nd("TyName", p, t, [SStr(p.val[t]), SList([])]))
     }
     let name = _expect_name(p)?
-    while _at_op(p, ".") & _kind_at(p, p.st[0] + 1) == 4 {   # module.Type
+    while _at_op(p, ".") & p.kind[p.st[0] + 1] == 4 {   # module.Type
         _adv(p)
         name = name + "." + p.val[_adv(p)]
     }
@@ -481,11 +497,11 @@ fn _at_record_lit(p: Parser) -> logic {
     if -_is_upper_name(p.val[i]) { return false }
     if -_peek_op(p, 1, "{") { return false }
     let j = i + 2
-    while _kind_at(p, j) == 8 { j = j + 1 }
-    let ak = _kind_at(p, j)
-    let av = _val_at(p, j)
-    let bk = _kind_at(p, j + 1)
-    let bv = _val_at(p, j + 1)
+    while p.kind[j] == 8 { j = j + 1 }
+    let ak = p.kind[j]
+    let av = p.val[j]
+    let bk = p.kind[j + 1]
+    let bv = p.val[j + 1]
     if ak == 4 & bk == 7 & bv == ":" { return true }
     return ak == 7 & (av == ".." | (av == "." & bk == 7 & bv == "."))
 }
@@ -553,12 +569,12 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
     let k = p.kind[i]
     let v = p.val[i]
     # `import` / `from` are contextual: keywords only when a name follows
-    if k == 4 & (v == "import" | v == "from") & _kind_at(p, i + 1) == 4 { return Ok(_one(_import(p)?)) }
+    if k == 4 & (v == "import" | v == "from") & p.kind[i + 1] == 4 { return Ok(_one(_import(p)?)) }
     if _at_type_decl(p) { return Err(_err(p, i, "type declarations are only allowed at top level")) }
     if _at_auto_reduce(p) { return _auto_reduce(p) }
     if k == 6 & v == "let" {
-        let simple = _kind_at(p, i + 1) == 4 & _kind_at(p, i + 2) == 7 & (_val_at(p, i + 2) == "=" |
-                                                                         _val_at(p, i + 2) == ":")
+        let simple = p.kind[i + 1] == 4 & p.kind[i + 2] == 7 & (p.val[i + 2] == "=" |
+                                                                         p.val[i + 2] == ":")
         _adv(p)
         if -simple {
             let pat = _pattern(p)?
@@ -575,7 +591,7 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
     }
     if k == 6 & v == "fn" { return Ok(_one(_func(p)?)) }
     if k == 4 & v == "gpu" {
-        if _at_word(p, "kernel", 1) | (_kind_at(p, i + 1) == 6 & _val_at(p, i + 1) == "fn") {
+        if _at_word(p, "kernel", 1) | (p.kind[i + 1] == 6 & p.val[i + 1] == "fn") {
             return Ok(_one(_gpu_func(p)?))
         }
     }
@@ -585,7 +601,7 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
             return Err(_err(p, i, "equations { ... } blocks are not supported by the tern parser yet " +
                                   "(tern/std/tparse.tern; tern/equations.py lowers them)"))
         }
-        if v == "theorem" & _kind_at(p, i + 1) == 4 & _peek_op(p, 2, "(") { return _theorem(p) }
+        if v == "theorem" & p.kind[i + 1] == 4 & _peek_op(p, 2, "(") { return _theorem(p) }
         if (v == "invariant" | v == "decreases") & _at_claim(p) { return Ok(_one(_invariant(p)?)) }
         if v == "learn" & _at_learn(p) { return _learn(p) }
         if v == "auto" & _at_auto(p) { return _auto_for(p) }
@@ -610,7 +626,7 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
         let body = _block(p)?
         return Ok(_one(_nd("While", p, i, [cond, body])))
     }
-    if k == 4 & _kind_at(p, i + 1) == 7 & _val_at(p, i + 1) == "=" {
+    if k == 4 & p.kind[i + 1] == 7 & p.val[i + 1] == "=" {
         p.st[0] = i + 2
         let value = _expression(p)?
         return Ok(_one(_nd("Assign", p, i, [SStr(v), value])))
@@ -646,9 +662,9 @@ fn _at_jump(p: Parser) -> logic {
     let i = p.st[0]
     if p.kind[i] != 4 { return false }
     if p.val[i] != "break" & p.val[i] != "continue" { return false }
-    let nk = _kind_at(p, i + 1)
+    let nk = p.kind[i + 1]
     if nk == 8 | nk == 9 { return true }
-    let nv = _val_at(p, i + 1)
+    let nv = p.val[i + 1]
     return nk == 7 & (nv == ";" | nv == "}" | nv == ",")
 }
 
@@ -656,9 +672,9 @@ fn _at_jump(p: Parser) -> logic {
 fn _at_for(p: Parser) -> logic {
     if -_at_word(p, "for", 0) { return false }
     let i = p.st[0]
-    let nk = _kind_at(p, i + 1)
-    if nk == 4 | (nk == 7 & _val_at(p, i + 1) == "_") { return _at_word(p, "in", 2) }
-    if nk != 7 | _val_at(p, i + 1) != "(" { return false }
+    let nk = p.kind[i + 1]
+    if nk == 4 | (nk == 7 & p.val[i + 1] == "_") { return _at_word(p, "in", 2) }
+    if nk != 7 | p.val[i + 1] != "(" { return false }
     let j = i + 1
     let depth = 0
     while p.kind[j] != 9 {
@@ -670,7 +686,7 @@ fn _at_for(p: Parser) -> logic {
                 depth = depth - 1
             }
             if depth == 0 {
-                return _kind_at(p, j + 1) == 4 & _val_at(p, j + 1) == "in"
+                return p.kind[j + 1] == 4 & p.val[j + 1] == "in"
             }
         } else if kj == 8 {
             return false
@@ -769,7 +785,7 @@ fn _gpu_func(p: Parser) -> Result[SX, (str, int, int)] {
     }
     if kernel {
         let i = p.st[0]
-        if p.kind[i] == 8 & _kind_at(p, i + 1) == 4 & _val_at(p, i + 1) == "group" {
+        if p.kind[i] == 8 & p.kind[i + 1] == 4 & p.val[i + 1] == "group" {
             _adv(p)   # `group` may start the next line
         }
         if -_at_word(p, "group", 0) {
@@ -821,9 +837,9 @@ fn _at_reduce(p: Parser) -> logic {
         k = 1
     }
     if -_at_word(p, "parallel", k) { return false }
-    let j = _clamp(p, p.st[0] + k + 1)
+    let j = p.st[0] + k + 1
     if p.kind[j] != 4 | -_is_reduction(p.val[j]) { return false }
-    return _kind_at(p, p.st[0] + k + 2) == 4 & _at_word(p, "in", k + 3)
+    return p.kind[p.st[0] + k + 2] == 4 & _at_word(p, "in", k + 3)
 }
 
 fn _par_reduce(p: Parser) -> Result[SX, (str, int, int)] {
@@ -982,13 +998,13 @@ fn _binary(p: Parser, minp: int) -> Result[SX, (str, int, int)] {
     while true {
         let j = p.st[0]
         if p.kind[j] != 7 { break }
-        let prec = map_get_or(_BINP, p.val[j], 0)
+        let prec = _prec(p.val[j])
         if prec < minp | prec == 0 { break }
         p.st[0] = j + 1
         let right = _binary(p, prec + 1)?
         if prec == 3 {
             let c = p.st[0]
-            if p.kind[c] == 7 & map_get_or(_BINP, p.val[c], 0) == 3 {
+            if p.kind[c] == 7 & _prec(p.val[c]) == 3 {
                 return Err(_err(p, c, "comparisons don't chain; combine them with & or |"))
             }
         }
@@ -1079,8 +1095,8 @@ fn _is_logic_word(w: str) -> logic {
 
 fn _primary(p: Parser) -> Result[SX, (str, int, int)] {
     let t = p.st[0]
-    _no_index_name(p)?
     let k = p.kind[t]
+    if k == 5 { return Err(_iname_err(p, t)) }
     if k == 4 {
         let v = p.val[t]
         if (v == "parallel" | v == "gpu") & _at_reduce(p) { return _par_reduce(p) }
@@ -1229,8 +1245,8 @@ fn _arm_body(p: Parser) -> Result[SX, (str, int, int)] {
 
 fn _pattern(p: Parser) -> Result[SX, (str, int, int)] {
     let t = p.st[0]
-    _no_index_name(p)?
     let k = p.kind[t]
+    if k == 5 { return Err(_iname_err(p, t)) }
     if k == 4 {
         p.st[0] = t + 1
         let name = p.val[t]
@@ -1357,10 +1373,10 @@ fn _check_exhaustive(p: Parser, arms: list[SX], pos: int) -> Result[(), (str, in
 # `invariant EXPR` / `decreases EXPR` as a statement (else an ordinary name)
 fn _at_claim(p: Parser) -> logic {
     let j = p.st[0] + 1
-    let nk = _kind_at(p, j)
+    let nk = p.kind[j]
     if nk == 8 | nk == 9 { return false }
     if nk != 7 { return true }
-    return -has(["=", "(", ".", "[", ")", ",", "}"], _val_at(p, j))
+    return -has(["=", "(", ".", "[", ")", ",", "}"], p.val[j])
 }
 
 # invariant cond -> assert(cond, "invariant ... failed") marked :invariant cond; decreases m -> assert(m >= 0, ...)
@@ -1431,7 +1447,7 @@ fn _at_auto_reduce(p: Parser) -> logic {
         k = 1
     }
     let i = p.st[0]
-    if _kind_at(p, i + k) != 4 { return false }
+    if p.kind[i + k] != 4 { return false }
     if -_peek_op(p, k + 1, "=") { return false }
     if -_at_word(p, "auto", k + 2) { return false }
     let g = 0
@@ -1439,7 +1455,7 @@ fn _at_auto_reduce(p: Parser) -> logic {
         g = 1
     }
     if -_at_word(p, "parallel", k + 3 + g) { return false }
-    let j = _clamp(p, i + k + 4 + g)
+    let j = i + k + 4 + g
     return p.kind[j] == 4 & _is_reduction(p.val[j])
 }
 
@@ -1573,9 +1589,9 @@ fn _subst_auto_node(x: SX, l: int, c: int, parts: list[SX]) -> SX {
 
 fn _at_learn(p: Parser) -> logic {
     let i = p.st[0]
-    if _kind_at(p, i + 1) != 4 { return false }
+    if p.kind[i + 1] != 4 { return false }
     if _peek_op(p, 2, "{") { return true }
-    return _at_word(p, "by", 2) & _kind_at(p, i + 3) == 4 & _peek_op(p, 4, "{")
+    return _at_word(p, "by", 2) & p.kind[i + 3] == 4 & _peek_op(p, 4, "{")
 }
 
 # A learn block being lowered (learn.Lowering): its knobs and clauses as parallel lists, the placeholders ph (user
@@ -2600,14 +2616,29 @@ fn _cj_child(c: SX, inner: int) -> Result[(), (str, int, int)] {
 
 # ------------------------------------------------------------------ the canonical text (tern/astdump.py)
 
-fn _dump_str(s: str, out: list[str]) {
-    push(out, "\"")
+# bytes a dumped string keeps as they are
+fn _plain_bytes() -> list[logic] {
+    let c: list[logic] = []
+    for b in 0..256 { push(c, b >= 32 & b != 34 & b != 92 & b != 127) }
+    return c
+}
+
+let _PLAIN = _plain_bytes()
+
+fn _dump_str(s: str) -> str {
     let n = len(s)
-    let start = 0
+    let plain = _PLAIN
     let i = 0
     while i < n {
+        if -plain[s[i]] { break }
+        i = i + 1
+    }
+    if i == n { return "\"" + s + "\"" }
+    let out: list[str] = ["\"", s[0..i]]
+    let start = i
+    while i < n {
         let b = s[i]
-        if b >= 32 & b != 34 & b != 92 & b != 127 {
+        if plain[b] {
             i = i + 1
             continue
         }
@@ -2630,71 +2661,57 @@ fn _dump_str(s: str, out: list[str]) {
     }
     push(out, s[start..n])
     push(out, "\"")
+    return join(out, "")
 }
 
-fn _dump(x: SX, out: list[str]) {
-    match x {
-        SNode(k, l, c, fs, ms) => {
-            push(out, "(")
-            push(out, k)
-            if k != "Arm" {
-                push(out, format("@{}:{}", l, c))
-            }
-            for f in fs {
-                push(out, " ")
-                _dump(f, out)
-            }
-            for m in ms {
-                push(out, " :")
-                push(out, m.0)
-                push(out, " ")
-                _dump(m.1, out)
-            }
-            push(out, ")")
-        }
-        SList(xs) => {
-            push(out, "[")
-            for i in 0..len(xs) {
-                if i > 0 {
-                    push(out, " ")
-                }
-                _dump(xs[i], out)
-            }
-            push(out, "]")
-        }
-        STuple(xs) => {
-            push(out, "(tuple")
-            for y in xs {
-                push(out, " ")
-                _dump(y, out)
-            }
-            push(out, ")")
-        }
-        SStr(s) => _dump_str(s, out)
-        SInt(n) => push(out, str(n))
-        SFloat(t) => push(out, "f:" + t)
-        SBool(b) => push(out, str(b))
-        SNil => push(out, "nil")
+fn _dump_node(k: str, l: int, c: int, fs: list[SX], ms: list[(str, SX)]) -> str {
+    let out = "(" + k
+    if k != "Arm" {
+        out = out + "@" + str(l) + ":" + str(c)
     }
+    for f in fs {
+        out = out + " " + dump(f)
+    }
+    for m in ms {
+        out = out + " :" + m.0 + " " + dump(m.1)
+    }
+    return out + ")"
+}
+
+fn _dump_items(xs: list[SX], open: str, close: str) -> str {
+    if len(xs) == 0 { return open + close }
+    let out = open + dump(xs[0])
+    for i in 1..len(xs) {
+        out = out + " " + dump(xs[i])
+    }
+    return out + close
+}
+
+fn _dump_tuple(xs: list[SX]) -> str {
+    let out = "(tuple"
+    for x in xs {
+        out = out + " " + dump(x)
+    }
+    return out + ")"
 }
 
 # The text of one AST value (astdump.dump).
 fn dump(x: SX) -> str {
-    let out: list[str] = []
-    _dump(x, out)
-    return join(out, "")
+    return match x {
+        SNode(k, l, c, fs, ms) => _dump_node(k, l, c, fs, ms)
+        SList(xs) => _dump_items(xs, "[", "]")
+        STuple(xs) => _dump_tuple(xs)
+        SStr(s) => _dump_str(s)
+        SInt(n) => str(n)
+        SFloat(t) => "f:" + t
+        SBool(b) => str(b)
+        SNil => "nil"
+    }
 }
 
 # The text astdump.dump_program writes for parse_program's list: one item per line.
 fn dump_program(prog: SX) -> str {
-    let out: list[str] = ["["]
-    let xs = _items(prog)
-    for i in 0..len(xs) {
-        if i > 0 {
-            push(out, "\n")
-        }
-        _dump(xs[i], out)
-    }
-    push(out, "]\n")
-    return join(out, "")
+    let parts: list[str] = []
+    for x in _items(prog) { push(parts, dump(x)) }
+    return "[" + join(parts, "\n") + "]\n"
 }
