@@ -38,6 +38,9 @@ let DEEP_KINDS = ["adt", "tup", "list", "map", "set"]
 let NUMS = ["tfloat", "rational", "decimal"]
 # STD_BUILTINS whose result is unit: `bl _rt_<name>`, then 0 (CodeGen.INLINE)
 let UNIT_STD = ["exit", "write_file", "append_file", "write_bytes", "append_bytes", "rand_seed", "sleep_ms"]
+let CONC_NAMES = ["chan", "send", "recv", "try_recv", "recv_timeout", "close", "join"]
+let CONC_SYMS = ["_rt_chan_new", "_rt_chan_send", "_rt_chan_recv", "_rt_chan_try_recv", "_rt_chan_recv_timeout",
+    "_rt_chan_close", "_rt_task_join"]
 let STD_POLY = ["str", "format", "shuffle", "abs", "min", "max", "pop"]
 let CHEAP = ["prim.len", "prim.byte", "prim.bit_and", "prim.push", "push", "pop", "abs", "min", "max", "float", "int",
     "sign", "len", "prim.hash", "prim.key_eq"]
@@ -73,7 +76,12 @@ let tvec_targets = set_new()
 let borrowed = set_new()
 let main_path = [""]
 let main_cwd = [""]
-let x28_used = [false]  # the function being generated reads INT_MAX from x28
+let x28_used = [false]
+let trips = map_new()  # For node -> most iterations (range analysis), for safepoint elision
+let copy_descs = map_new()  # ground type key -> copy descriptor label
+let copy_rows: list[(str, list[str])] = []  # (label, words): copy descriptors and spawn specs (.quad rows)
+let POLL_BATCH = 1024
+let POLL_FREE_TRIPS = 1024  # the function being generated reads INT_MAX from x28
 
 fn has(xs, s) {
     for x in xs {
@@ -654,6 +662,7 @@ fn program(stmts, path, cwd) {
     let uc = map_keys(unit_ctors)
     sort(uc)
     for lab in uc { push(out, format("{}: .quad {}", lab, unwrap(map_get(unit_ctors, lab)))) }
+    for (lab, words) in copy_rows { push(out, lab + ": .quad " + join(words, ", ")) }
     return join(out, "\n") + "\n"
 }
 
@@ -929,6 +938,7 @@ fn function(symbol, params, stmts, epi, node, closure) {
     let untracked = ranges.untracked_names(stmts, globals_)
     let env = Env { is_int: is_int_node, is_str: is_str_node, builtin: builtin_name, is_expr: is_expr }
     safe = ranges.analyze(env, names, stmts, untracked)
+    trips = ranges.trips
     predeclare(stmts)
     for s in stmts { stmt(s) }
     if node >= 0 {
@@ -1260,6 +1270,7 @@ fn stmt_(s) {
         block(ks[1], false)
         loops = loops[0..len(loops) - 1]
         label(test)
+        safepoint(s, WNone)
         condition(ks[0], top, true)
         label(end)
     } else if k == K_FOR {
@@ -1361,6 +1372,7 @@ fn for_loop(s) {
     loops = loops[0..len(loops) - 1]
     pop_scope()
     label(test)
+    safepoint(s, ctr_w)
     let a = match ctr_w {
         WReg(r) => r
         _ => "x0"
@@ -1704,7 +1716,11 @@ fn expr_(node) {
         expr(ks[0])
         let t = type_(ks[0])
         let names = check.record_fields(types.ground_name(t))  # a builtin record (compiler.RECORDS)
-        if types.is_compound(t) { names = check.decl_of(types.adt_name(t)).fnames }
+        if types.head(t) == "opt" {
+            names = ["ok", "value"]
+        } else if types.is_compound(t) {
+            names = check.decl_of(types.adt_name(t)).fnames
+        }
         emit(format("ldr x0, [x0, #{}]", 8 * index_of(names, sv[node])))
     } else if k == K_TRY {
         expr(ks[0])
@@ -1757,6 +1773,8 @@ fn expr_(node) {
         }
     } else if k == K_BLOCK {
         block(node, true)
+    } else if k == ast.K_SPAWN {
+        spawn_expr(node)
     } else {
         unsupported(ast.kind_name(node), node)
     }
@@ -2184,12 +2202,15 @@ fn print_call(args) {
         if -simple(args[i0]) { staged = true }
         i0 = i0 + 1
     }
+    let locked = check.uses_tasks[0]  # one print is one line: evaluate everything, then lock stdout
+    if locked & len(args) > 0 { staged = true }
     if staged {
         for a in args {
             expr(a)
             push_x0()
         }
     }
+    if locked { emit("bl _rt_print_lock") }
     for i in 0..len(args) {
         let a = args[i]
         if i > 0 { emit("bl _rt_print_space") }
@@ -2206,7 +2227,9 @@ fn print_call(args) {
         }
     }
     if staged { emit(format("add sp, sp, #{}", 16 * len(args))) }
-    emits(["bl _rt_print_newline", "mov x0, #0"])
+    emit("bl _rt_print_newline")
+    if locked { emit("bl _rt_print_unlock") }
+    emit("mov x0, #0")
 }
 
 fn call(name, args, fname, node) {
@@ -2232,6 +2255,18 @@ fn call(name, args, fname, node) {
         let symbol = top_symbol(fname)
         load_args(args)
         emit("bl " + symbol)
+        return ()
+    }
+    let ci = index_of(CONC_NAMES, name)
+    if ci >= 0 {
+        load_args(args)
+        if name == "send" {
+            copy_arg("x2", type_(args[1]), args[1], "a message")
+        } else if name == "join" {
+            copy_arg("x1", comps(type_(args[0]))[0], args[0], "a task result")
+        }
+        emit("bl " + CONC_SYMS[ci])
+        if name == "send" | name == "close" { emit("mov x0, #0") }
         return ()
     }
     let int_of_num = false
@@ -2987,4 +3022,230 @@ fn eq_helper(t) {
     label(no)
     emit("mov x0, #-1")
     label(done)
+}
+
+# ------------------------------------------------------------------ tasks
+
+# spawn f(args): rt_spawn(a0..a7, closure, spec = {nargs, copy descriptor of each argument})
+fn spawn_expr(node) {
+    let call_ = kids[node][0]
+    let func = kids[call_][0]
+    let args = kids[call_][1..len(kids[call_])]
+    check_spawn_captures(node)
+    expr(func)
+    push_x0()
+    load_args(args)
+    let spec = format("_tsp{}", len(copy_rows))
+    let words = [str(len(args))]
+    for a in args { push(words, desc_or_0(copy_desc(type_(a), a, "a spawn argument"))) }
+    push(copy_rows, (spec, words))
+    copy_desc(comps(type_(node))[0], node, "a task result")
+    emits(["ldr x9, [sp], #16", format("adrp x10, {}@PAGE", spec), format("add x10, x10, {}@PAGEOFF", spec),
+           "stp x9, x10, [sp, #-16]!", "bl _rt_spawn", "add sp, sp, #16"])
+}
+
+fn desc_or_0(label) {
+    if label == "" { return "0" }
+    return label
+}
+
+fn check_spawn_captures(node) {
+    let none: list[check.Shared] = []
+    for sh in map_get_or(check.spawn_generic, node, none) {
+        let reason = check.share_reason(false, ground(sh.t), node)
+        if reason != "" { fail(check.share_message(sh.target, reason, sh.name, sh.via), node) }
+    }
+}
+
+# the label of t's copy descriptor (tern/rt_conc.c), or "" when values of t cross a task boundary as
+# they are; rejects types holding functions or recv results
+fn copy_desc(t, pos, what) {
+    check.check_sendable(t, pos, what)
+    return desc_label(t, pos)
+}
+
+fn desc_label(t0, pos) {
+    let t = t0
+    let h = types.head(t)
+    if h == "map" { t = TA("std.map.Map", comps(t)) }
+    if h == "set" { t = TA("std.map.Map", [comps(t)[0], INT]) }
+    if -check.deep_contains(t, check.MUTABLE_KINDS, pos, check.COPIED_THROUGH) { return "" }
+    let key = types.key(t)
+    match map_get(copy_descs, key) {
+        Some(l) => { return l }
+        None => ()
+    }
+    let lab = format("_tcp{}", len(map_keys(copy_descs)))
+    map_set(copy_descs, key, lab)
+    if types.is_ground(t, "ints") | types.is_ground(t, "floats") {
+        let w = "5"
+        if types.is_ground(t, "ints") { w = "4" }
+        push(copy_rows, (lab, [w]))
+        return lab
+    }
+    if types.head(t) == "list" {
+        let words = ["1", "0"]
+        push(copy_rows, (lab, words))
+        words[1] = desc_or_0(desc_label(ground(comps(t)[0]), pos))
+        return lab
+    }
+    let shapes = layout(t)
+    let words: list[str] = []
+    if shapes[0].ctor == "" {
+        words = ["2", str(len(shapes[0].offs))]
+    } else {
+        words = ["3", str(len(shapes))]
+    }
+    push(copy_rows, (lab, words))
+    if shapes[0].ctor == "" {
+        for ft in shapes[0].tys { push(words, desc_or_0(desc_label(ft, pos))) }
+    } else {
+        for sh in shapes {
+            let clabel = format("{}_{}", lab, len(words) - 2)
+            push(words, clabel)
+            let row = [str(len(sh.tys))]
+            for ft in sh.tys { push(row, desc_or_0(desc_label(ft, pos))) }
+            push(copy_rows, (clabel, row))
+        }
+    }
+    return lab
+}
+
+fn copy_arg(reg, t, pos, what) {
+    let lab = copy_desc(t, pos, what)
+    if lab == "" {
+        emit(format("mov {}, #0", reg))
+    } else {
+        emits([format("adrp {}, {}@PAGE", reg, lab), format("add {}, {}, {}@PAGEOFF", reg, reg, lab)])
+    }
+}
+
+# a GC safepoint at a loop back-edge (CodeGen.safepoint): only in programs that use tasks
+fn safepoint(loop, counter) {
+    if -check.uses_tasks[0] { return () }
+    if poll_free(loop) { return () }
+    let poll = new_label("poll")
+    let back = new_label("polled")
+    let has_counter = -is_none_w(counter)
+    let straight = false
+    if has_counter { straight = straight_body(loop) }
+    if straight {
+        let check_l = new_label("pollchk")
+        let reg = match counter {
+            WReg(r) => r
+            _ => "x9"
+        }
+        load(counter, reg)
+        emits([format("tst {}, #{}", reg, POLL_BATCH - 1), "b.eq " + check_l])
+        label(back)
+        for l in [check_l + ":", "    adrp x9, _rt_gc_stop@PAGE", "    ldr w9, [x9, _rt_gc_stop@PAGEOFF]",
+                  "    cbz w9, " + back, poll + ":", "    bl _rt_gc_safepoint", "    b " + back] {
+            push(cold, l)
+        }
+        return ()
+    }
+    emits(["adrp x9, _rt_gc_stop@PAGE", "ldr w9, [x9, _rt_gc_stop@PAGEOFF]", "cbnz w9, " + poll])
+    label(back)
+    for l in [poll + ":", "    bl _rt_gc_safepoint", "    b " + back] { push(cold, l) }
+}
+
+fn loop_body(loop) {
+    if nk[loop] == K_FOR { return kids[loop][2] }
+    return kids[loop][1]
+}
+
+fn poll_free(loop) {
+    if allocates_first(kids[loop_body(loop)]) { return true }
+    if nk[loop] != K_FOR { return false }
+    if kids[loop][1] < 0 { return false }
+    if map_get_or(trips, loop, POLL_FREE_TRIPS + 1) > POLL_FREE_TRIPS { return false }
+    return straight_body(loop)
+}
+
+fn straight_body(loop) {
+    for n in ast.walked(loop_body(loop)) {
+        let k = nk[n]
+        if k == K_WHILE | k == K_FOR | k == ast.K_SPAWN | k == K_FUNC { return false }
+        if k == ast.K_OTHER {
+            let o = ast.other_name[n]
+            if o == "ParFor" | o == "ParReduce" { return false }
+        }
+        if k == K_CALL {
+            if -cheap_call(n) { return false }
+        }
+    }
+    return true
+}
+
+fn cheap_call(n) {
+    if -builtin_call(n) { return false }
+    let name = sv[kids[n][0]]
+    if -has(CHEAP, name) { return false }
+    if name == "len" | name == "prim.hash" | name == "prim.key_eq" | name == "int" | name == "float" {
+        let t = type_(kids[n][1])
+        let k = types.kind(t)
+        return k == "int" | k == "float" | k == "trit" | k == "logic" | (name == "len" & k == "list")
+    }
+    return true
+}
+
+fn builtin_call(n) {
+    let f = kids[n][0]
+    if nk[f] != K_NAME { return false }
+    if is_some(check.insts[n]) { return false }
+    let name = sv[f]
+    return pfx(name, "prim.") | (-check.is_func(name) & is_none_w(resolve(name)))
+}
+
+# Does running these statements surely allocate before any branch could skip it?
+fn allocates_first(stmts) {
+    for s in stmts {
+        let k = nk[s]
+        if k != K_LET & k != K_ASSIGN & k != K_SETINDEX & -is_expr(s) { return false }
+        if k == K_MATCH | k == K_BLOCK { return false }
+        if k == ast.K_OTHER {
+            if ast.other_name[s] == "ParReduce" { return false }
+        }
+        let stack = [s]
+        while len(stack) > 0 {
+            let n = pop(stack)
+            let nkk = nk[n]
+            if nkk == K_LIST | nkk == K_TUPLE { return true }
+            let skip = nkk == K_MATCH | nkk == K_BLOCK | nkk == K_FUNC
+            if nkk == ast.K_OTHER { skip = ast.other_name[n] == "ParReduce" }
+            if -skip {
+                for c in alloc_kids(n) { push(stack, c) }
+            }
+        }
+    }
+    return false
+}
+
+# the Node fields of n in field order (compiler.allocates_first's vars(n): Arm records are not nodes)
+fn alloc_kids(n) {
+    let out: list[int] = []
+    let k = nk[n]
+    if k == K_TYPEDECL | k == K_ARM { return out }
+    let ks = kids[n]
+    if k == K_FUNC {
+        push(out, ks[0])
+        for i in 2..len(ks) {
+            if ks[i] >= 0 { push(out, ks[i]) }
+        }
+        if ks[1] >= 0 { push(out, ks[1]) }
+        return out
+    }
+    if k == K_MATCH {
+        push(out, ks[0])
+        return out
+    }
+    if k == K_RECORD {
+        for i in 1..len(ks) { push(out, ks[i]) }
+        if ks[0] >= 0 { push(out, ks[0]) }
+        return out
+    }
+    for c in ks {
+        if c >= 0 { push(out, c) }
+    }
+    return out
 }

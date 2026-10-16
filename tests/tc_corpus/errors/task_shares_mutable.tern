@@ -1,0 +1,5 @@
+let n = 1
+fn f() { return n }
+n = 2
+let t = spawn f()
+print(join(t))

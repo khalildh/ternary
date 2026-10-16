@@ -29,6 +29,7 @@ let env_box: list[Env] = []
 let scopes: list[map[str, int]] = []  # name -> key (0: not tracked)
 let keys = [0]
 let exact = map_new()  # node -> exact range (rational bounds), joined over every visit
+let trips = map_new()  # For node over ints -> the most iterations it can run
 let loops: list[Loop] = []
 let untracked = set_new()
 
@@ -132,6 +133,7 @@ fn analyze(env, params, stmts, untracked_names) {
     scopes = [map_new()]
     keys[0] = 0
     exact = map_new()
+    trips = map_new()
     loops = []
     let st = live()
     for p in params { bind(p, st, TOP) }
@@ -271,6 +273,11 @@ fn stmt(s, st0) {
         if ks[1] >= 0 {
             let (rhi, st3) = expr(ks[1], st)
             st = st3
+            if -is_dead(st) {  # the most iterations it can run (saturated: only compared with small numbers)
+                let n = INT_MAX
+                if rlo.0 >= 0 | rhi.1 <= INT_MAX + rlo.0 { n = rhi.1 - rlo.0 }
+                map_set(trips, s, max(map_get_or(trips, s, 0), n))
+            }
             if is_int(ks[0]) & is_int(ks[1]) {
                 if rhi.1 == -INT_MAX { return st }  # hi - 1 < lo: the body never runs
                 rv = (rlo.0, rhi.1 - 1)

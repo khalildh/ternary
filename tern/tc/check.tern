@@ -379,6 +379,33 @@ let tyvars = map_new()  # type parameter name -> its type variable
 let fn_tyvars = map_new()  # annotated Func node -> its type parameters (and its enclosing functions')
 let pretyped = map_new()  # argument node -> its type, already checked
 let scope_ids = [1]
+# tasks (compiler.Checker: spawn, check_spawns): what a spawned function can reach
+let uses_tasks = [false]
+let key_types = map_new()  # binding key -> its type
+let func_of_key = map_new()  # binding key of a `fn` statement -> its Func node
+let assigned_keys = set_new()  # binding keys assigned or re-bound after their `let`
+let global_uses = map_new()  # Func node -> global names it (or a function nested in it) reads or writes
+let top_uses = map_new()  # Func node -> top-level functions it (or a function nested in it) names
+let global_funcs = map_new()  # main-level `fn` names -> Func node
+let mutable_globals = set_new()  # global names assigned or re-bound
+let cap_keys = map_new()  # nested Func node -> {captured name: binding key}
+type Sendable = { t: Ty, pos: int, what: str }
+let sendable_checks: list[Sendable] = []
+type SpawnRec = { target: int, pos: int, node: int }
+let spawns: list[SpawnRec] = []
+type Shared = { target: int, name: str, t: Ty, via: str }
+let spawn_generic = map_new()  # Spawn node -> [Shared]: captured variables of a generic type, checked per instance
+let ok_subjects = set_new()  # `r.ok` Field nodes that are a match subject
+let proven: list[str] = []  # names r inside the true arm of `match r.ok`
+let MUTABLE_KINDS = ["list", "ints", "floats", "map", "set"]
+let COPIED_THROUGH = ["list", "map", "set", "adt", "tup"]
+
+fn add_use(m, f, name) {
+    let none = set_new()
+    let st = map_get_or(m, f, none)
+    set_add(st, name)
+    map_set(m, f, st)
+}
 let DONE = Con { kind: "done", ts: [NONE], ex: [""], exi: 0, pos: -1, what: "a solved constraint" }
 
 fn new_scope() {
@@ -592,7 +619,18 @@ fn attempt(c) {
             if i < 0 { fail(show(t) + " has no field " + quote(name), pos) }
             unify(c.ts[1], fs[i], pos)
         } else if tk == "opt" {
-            return unsupported("recv results", pos)
+            if name == "ok" & c.exi == 0 {
+                fail("a recv result's .ok may be unknown: use it as a match subject, match r.ok { true => ..., unknown => ..., false => ... }", pos)
+            }
+            if name == "value" & c.exi == 0 {
+                fail(".value of a recv result is only available in the true arm of match r.ok (r a variable)", pos)
+            }
+            if name != "ok" & name != "value" { fail(show(t) + " has no field " + quote(name), pos) }
+            if name == "ok" {
+                unify(c.ts[1], LOGIC, pos)
+            } else {
+                unify(c.ts[1], comps(t)[0], pos)
+            }
         } else {
             if has(TENSOR_RECORDS, tk) { return unsupported("builtin records of tensors", pos) }
             let ft = NONE
@@ -1057,6 +1095,7 @@ fn empty_tys() {
 
 fn top_ref(name, node) {
     let fnode = func_node(name)
+    for f in fstack { add_use(top_uses, f, name) }
     return match schemes[fnode] {
         Some(s) => instantiate(node, fnode, s)
         None => {
@@ -1106,6 +1145,7 @@ fn program(stmts) {
             for i in 0..len(names) {
                 map_set(ps.m, names[i], VT(params[i]))
                 map_set(pd, names[i], param_key(node, i))
+                map_set(key_types, param_key(node, i), params[i])
             }
             scopes = [global_vars, ps]
             ret = r
@@ -1155,6 +1195,169 @@ fn program(stmts) {
         if k != "?" & -has(c.ex, k) { fail(c.what + " is not defined on " + show(t), c.pos) }
         if k == "adt" | k == "tup" | (c.exi == 1 & has(DEEP_KINDS, k)) {
             deep_allow(t, c.ex, c.pos, c.what, set_new())
+        }
+    }
+    for sc in sendable_checks { check_sendable(sc.t, sc.pos, sc.what) }
+    check_spawns()
+}
+
+# ------------------------------------------------------------------ tasks
+
+fn conc_call(name, args, node) {
+    let arity = 1
+    if name == "chan" { arity = 0 }
+    if name == "send" | name == "recv_timeout" { arity = 2 }
+    if len(args) != arity { fail(format("{}() takes {} argument{}, got {}", name, arity, plural(arity, 1), len(args)), node) }
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    let elem = new_tv()
+    if name == "chan" { return TL("chan", [elem]) }
+    if name == "join" {
+        unify(ts[0], TL("task", [elem]), args[0])
+        return elem
+    }
+    unify(ts[0], TL("chan", [elem]), args[0])
+    if name == "send" {
+        unify(ts[1], elem, args[1])
+        push(sendable_checks, Sendable { t: elem, pos: args[1], what: "a message" })
+        return UNIT
+    }
+    if name == "recv_timeout" { unify(ts[1], INT, args[1]) }
+    if name == "recv" { return elem }
+    if name == "close" { return UNIT }
+    return TL("opt", [elem])
+}
+
+fn spawn_expr(node) {
+    let call_ = kids[node][0]
+    let func = kids[call_][0]
+    uses_tasks[0] = true
+    let target = -1
+    if nk[func] == ast.K_NAME {
+        let name = sv[func]
+        let j = len(scopes) - 1
+        let found = false
+        while j >= 0 & -found {
+            if map_has(scopes[j].m, name) {
+                found = true
+                let key = -1
+                if j < len(defs) { key = map_get_or(defs[j], name, -1) }
+                if -set_has(assigned_keys, key) { target = map_get_or(func_of_key, key, -1) }
+                if j == 0 & map_has(global_funcs, name) { target = unwrap(map_get(global_funcs, name)) }
+            }
+            j = j - 1
+        }
+        if -found & is_func(name) { target = func_node(name) }
+    }
+    if target < 0 { fail("spawn needs a function named by a fn statement: spawn f(args)", node) }
+    let cargs = kids[call_][1..len(kids[call_])]
+    if len(cargs) > 8 { fail(sv[target] + "(): the compiler passes at most 8 arguments", cargs[8]) }
+    let t = expr(call_)
+    for a in cargs { push(sendable_checks, Sendable { t: types_of[a], pos: a, what: "a spawn argument" }) }
+    push(sendable_checks, Sendable { t: t, pos: node, what: "a task result" })
+    push(spawns, SpawnRec { target: target, pos: node, node: node })
+    return TL("task", [t])
+}
+
+# Does t have a component of a kind in ks anywhere inside (through: only inside these kinds; [] all)?
+fn deep_contains(t0, ks, pos, through) {
+    let seen = set_new()
+    let stack = [t0]
+    while len(stack) > 0 {
+        let t = find(pop(stack))
+        let k = kind(t)
+        if has(ks, k) { return true }
+        if -types.is_compound(t) { continue }
+        if len(through) > 0 & -has(through, k) { continue }
+        if k == "adt" | k == "tup" {
+            let key = show(t)
+            if set_has(seen, key) { continue }
+            set_add(seen, key)
+            if len(set_items(seen)) > 2000 {
+                fail("the type " + show(t) + " is too deeply nested to cross a task boundary", pos)
+            }
+            for c in components(t) { push(stack, c) }
+        } else {
+            for c in comps(t) { push(stack, c) }
+        }
+    }
+    return false
+}
+
+fn check_sendable(t, pos, what) {
+    let none: list[str] = []
+    if deep_contains(t, ["fn"], pos, none) {
+        fail(what + " cannot hold a function (" + show(t) + "): tasks share no closures", pos)
+    }
+    if deep_contains(t, ["opt"], pos, none) {
+        fail(what + " cannot hold a recv result (" + show(t) + "): send its value", pos)
+    }
+}
+
+# why a spawned task may not capture a variable ("" if it may); t NONE: unknown
+fn share_reason(assigned, t, pos) {
+    if assigned { return "the mutable variable" }
+    if types.is_none(t) { return "" }
+    if deep_contains(t, ["list"], pos, COPIED_THROUGH) { return "the list" }
+    if deep_contains(t, ["map"], pos, COPIED_THROUGH) { return "the map" }
+    if deep_contains(t, ["set"], pos, COPIED_THROUGH) { return "the set" }
+    if deep_contains(t, MUTABLE_KINDS, pos, COPIED_THROUGH) { return "the mutable vector" }
+    if deep_contains(t, ["fn"], pos, COPIED_THROUGH) { return "the function value" }
+    return ""
+}
+
+fn share_message(target, reason, name, via) {
+    return "spawn " + sv[target] + "(): the task would share " + reason + " " + quote(name) + via +
+        " with the code that spawned it; pass it as an argument or send it on a channel"
+}
+
+fn check_spawns() {
+    for sp in spawns {
+        let seen = set_new()
+        let stack = [sp.target]
+        while len(stack) > 0 {
+            let f = pop(stack)
+            if set_has(seen, f) { continue }
+            set_add(seen, f)
+            let found_names: list[str] = []
+            let found_assigned: list[logic] = []
+            let found_types: list[Ty] = []
+            for (name, key) in map_items(map_get_or(cap_keys, f, map_new())) {
+                if map_has(func_of_key, key) & -set_has(assigned_keys, key) {
+                    push(stack, unwrap(map_get(func_of_key, key)))
+                } else {
+                    push(found_names, name)
+                    push(found_assigned, set_has(assigned_keys, key))
+                    push(found_types, map_get_or(key_types, key, NONE))
+                }
+            }
+            for name in set_items(map_get_or(global_uses, f, set_new())) {
+                if map_has(global_funcs, name) & -set_has(mutable_globals, name) {
+                    push(stack, unwrap(map_get(global_funcs, name)))
+                } else {
+                    push(found_names, name)
+                    push(found_assigned, set_has(mutable_globals, name))
+                    let gt = NONE
+                    match map_get(global_vars.m, name) {
+                        Some(b) => { gt = vt_of(b) }
+                        None => ()
+                    }
+                    push(found_types, gt)
+                }
+            }
+            for name in set_items(map_get_or(top_uses, f, set_new())) { push(stack, func_node(name)) }
+            for i in 0..len(found_names) {
+                let via = ""
+                if f != sp.target { via = " (through " + sv[f] + "())" }
+                let reason = share_reason(found_assigned[i], found_types[i], sp.pos)
+                if reason != "" { fail(share_message(sp.target, reason, found_names[i], via), sp.pos) }
+                if -types.is_none(found_types[i]) & len(types.ftvs(found_types[i])) > 0 {
+                    let none: list[Shared] = []
+                    let lst = map_get_or(spawn_generic, sp.node, none)
+                    push(lst, Shared { target: sp.target, name: found_names[i], t: found_types[i], via: via })
+                    map_set(spawn_generic, sp.node, lst)
+                }
+            }
         }
     }
 }
@@ -1667,6 +1870,7 @@ fn lookup_at(j, name, b, node) {
         if crossed { set_add(boxed, map_get_or(defs[j], name, -1)) }
     } else {
         if scopes[0].id == 0 { set_add(used_globals, name) }
+        for f in fstack { add_use(global_uses, f, name) }
     }
     let key = -1
     if j < len(defs) { key = map_get_or(defs[j], name, -1) }
@@ -1896,6 +2100,7 @@ fn define(name, t0, node) {
     let t = t0
     let key = node
     let top = len(scopes) - 1
+    if len(scopes) == 1 & map_has(scopes[0].m, name) { set_add(mutable_globals, name) }
     if len(scopes) == 1 & map_has(global_vars.m, name) {
         if -map_has(scopes[0].m, name) | set_has(used_globals, name) {
             let gt = vt_of(unwrap(map_get(global_vars.m, name)))
@@ -1906,10 +2111,12 @@ fn define(name, t0, node) {
         let old = unwrap(map_get(defs[top], name))
         alias[key] = old
         push(relets, Relet { key: old, old: vt_of(unwrap(map_get(scopes[top].m, name))), new: t, pos: node })
+        set_add(assigned_keys, old)
         key = old
     }
     map_set(scopes[top].m, name, VT(t))
     map_set(defs[top], name, key)
+    map_set(key_types, key, t)
 }
 
 fn vt_of(b) {
@@ -1971,6 +2178,10 @@ fn func_body(s, ft) {
     }
     push(scopes, ps)
     push(defs, pd)
+    for i in 0..len(strs[s]) { map_set(key_types, param_key(s, i), params[i]) }
+    let outer = defs[len(defs) - 2]
+    map_set(func_of_key, map_get_or(outer, sv[s], s), s)
+    if len(scopes) == 2 { map_set(global_funcs, sv[s], s) }
     ret = types.fn_ret(ft)
     push(rets, ret)
     push(fstack, s)
@@ -1987,6 +2198,7 @@ fn func_body(s, ft) {
     frame_has = frame_has[0..len(frame_has) - 1]
     ret = saved
     captures[s] = map_keys(caps)
+    map_set(cap_keys, s, caps)
 }
 
 fn own_has_return(body, with_value) {
@@ -2074,6 +2286,13 @@ fn stmt(s) {
     if k == ast.K_ASSIGN {
         let name = sv[s]
         unify(lookup(name, s, -1), expr(ks[0]), s)
+        let j = len(scopes) - 1
+        while j > 0 & -map_has(scopes[j].m, name) { j = j - 1 }
+        if j == 0 {
+            set_add(mutable_globals, name)
+        } else if j < len(defs) {
+            if map_has(defs[j], name) { set_add(assigned_keys, unwrap(map_get(defs[j], name))) }
+        }
         return UNIT
     }
     if k == ast.K_FUNC {
@@ -2135,6 +2354,7 @@ fn stmt(s) {
         let dm = map_new()
         map_set(dm, sv[s], s)
         push(defs, dm)
+        map_set(key_types, s, vt)
         block(ks[2])
         pop_scope()
         return UNIT
@@ -2278,10 +2498,16 @@ fn expr_(node) {
     if k == ast.K_FIELD {
         let ot = expr(ks[0])
         let result = new_tv()
-        when_known(con("field", [ot, result], [sv[node]], 0, node, "field " + quote(sv[node])))
+        let ctx = 0
+        if sv[node] == "ok" {
+            if set_has(ok_subjects, node) { ctx = 1 }
+        } else if nk[ks[0]] == ast.K_NAME {
+            if has(proven, sv[ks[0]]) { ctx = 1 }
+        }
+        when_known(con("field", [ot, result], [sv[node]], ctx, node, "field " + quote(sv[node])))
         return result
     }
-    if k == ast.K_SPAWN { return unsupported("tasks", node) }
+    if k == ast.K_SPAWN { return spawn_expr(node) }
     if k == ast.K_TRIT { return TRIT }
     if k == ast.K_LOGIC { return LOGIC }
     if k == ast.K_NAME & is_ctor(sv[node]) & -bound(sv[node]) { return ctor_type(sv[node], node) }
@@ -2371,7 +2597,11 @@ fn binary(node) {
 fn simple_match(node) {
     let ks = kids[node]
     let subject = ks[0]
-    if nk[subject] == ast.K_FIELD & sv[subject] == "ok" { return unsupported("recv results", node) }
+    let okvar = ""  # match r.ok: r.value is available in the true arm
+    if nk[subject] == ast.K_FIELD & sv[subject] == "ok" {
+        set_add(ok_subjects, subject)
+        if nk[kids[subject][0]] == ast.K_NAME { okvar = sv[kids[subject][0]] }
+    }
     let st = expr(subject)
     let result = new_tv()
     for i in 1..len(ks) {
@@ -2383,7 +2613,18 @@ fn simple_match(node) {
             unify(st, lt, node)
         }
         let body = kids[arm][1]
+        let is_true = false
+        if nk[p] == ast.K_PLIT { is_true = sv[p] == "logic" & iv[p] == 1 }
+        let prove = okvar != "" & is_true
+        if prove {
+            for n in ast.walked(body) {
+                let nkk = nk[n]
+                if (nkk == ast.K_ASSIGN | nkk == ast.K_LET | nkk == ast.K_FUNC) & sv[n] == okvar { prove = false }
+            }
+        }
+        if prove { push(proven, okvar) }
         let bt = arm_value(body)
+        if prove { proven = proven[0..len(proven) - 1] }
         unify(result, bt, body)
     }
     return result
@@ -2524,7 +2765,7 @@ fn polymorphic(name, args, node) {
             for i in 0..2 { unify(expr(args[i]), ps[i], args[i]) }
             return unwrap(map_get(builtin_ret, "join"))
         }
-        return unsupported("tasks and channels", node)
+        return conc_call(name, args, node)
     }
     if name == "float" | has(NUMS, name) { return number_call(name, args, node) }
     if set_has(STD_POLY, name) { return std_call(name, args, node) }
