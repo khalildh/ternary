@@ -2874,8 +2874,11 @@ equations backward {
 # expect: {Chris, Dan}
 ```
 
-**Sparse relations.** `sparse R(n1, n2, ...) [= tuples]` declares R as a sparse relation: an integer tensor with
-one tuple per row (bound to a tern expression, or the variable R), and the lengths of its arguments' domains. In
+**Sparse relations.** `sparse R(n1, n2, ...) [= tuples [, weights]]` declares R as a sparse relation: an integer
+tensor with one tuple per row (bound to a tern expression, or the variable R), and the lengths of its arguments'
+domains; with weights (a rank-1 tensor, one value per tuple) it is a weighted sparse tensor: each tuple counts its
+weight instead of 1 (the triadic memory's signed pair rows, HTM's synapses: `examples/triadic_htm_equations.tern`,
+bit-identical to `take_wsum` / `scatter_wadd` / `scatter_add`; gradients reach weights given as a variable). In
 a product, the other factors are gathered along R's tuples (`take`), multiplied per tuple, and added back
 (`scatter_add`) to the kept indices: O(#tuples) work, no dense relation (a graph neural network's aggregation, an
 embedded database built from its facts). One sparse relation per product, with index names as arguments.
@@ -2891,6 +2894,13 @@ equations {
 }
 print(Agg, Degree)
 # expect: <tensor float64 [3, 2]: [[2.0, 20.0], [3.0, 30.0], [3.0, 30.0]]> <tensor int64 [3]: [1, 1, 2]>
+let W = tensor([2.0, -1.0, 3.0, 0.5], "float64")                 # a weight per tuple
+equations {
+    sparse Syn(N, N) = Edges, W
+    WAgg[n, d] = Syn(n, m) Z[m, d]
+}
+print(WAgg)
+# expect: <tensor float64 [3, 2]: [[4.0, 40.0], [-3.0, -30.0], [4.0, 40.0]]>
 ```
 
 **Gradients**: `grad Loss wrt W, V` defines `dW`, `dV`, the gradients of Loss (a tensor of the block; a tensor

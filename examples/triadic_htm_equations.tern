@@ -1,0 +1,89 @@
+# Sparse relations of tensor logic (LANGUAGE.md §33) for the triadic memory and HTM: their sparse kernels as
+# tensor equations over weighted sparse relations, checked bit for bit against the existing code.
+#
+#   uv run python -m tern examples/triadic_htm_equations.tern
+#
+# Triadic memory (examples/triadic_memory.tern). A batch of (x, y) pairs of sparse codes touches p^2 rows of the
+# cube per triple, each with a sign w = sx * sy: the weighted sparse relation Pairs(b, r) (tuple (b, r) with
+# weight w). Then
+#     read    R[b, k]     = Pairs(b, r) C[r, k]                (take_wsum)
+#     write   C'[r, k]    = C[r, k] + Pairs(b, r) D[b, k]      (scatter_wadd: exact int64, saturated once)
+#
+# HTM temporal memory (examples/htm.tern). Synapses are tuples (segment, presynaptic cell) with a trit weight
+# (and an alive flag): the weighted sparse relation Syn(s, c). Then
+#     activity     Act[s]  = Syn(s, c) Active[c]               (take + scatter_add)
+#     predicted    Pred[k] = Col(s, k) IsAct[s]                (segments' columns, a sparse relation)
+
+import triadic_memory as tm
+
+# the (B * K, 2) tuples (b, idx[b, q]) and their weights w[b, q], from (B, K) tensors idx and w
+fn batch_tuples(idx, w) {
+    let b = len(idx)
+    let k = shape(idx)[1]
+    let rows = reshape(bcast(reshape(trange(b), [b, 1]), idx), [b * k, 1])
+    return (tconcat(rows, reshape(idx, [b * k, 1]), 1), reshape(w, [b * k]))
+}
+
+# ------------------------------------------------------------------ triadic memory
+let n = 64
+let p = 4
+let B = 48
+let NN = n * n
+let X = tm.rand_codes(B, n, p, 5, 0)
+let Y = tm.rand_codes(B, n, p, 5, 1000)
+let Z = tm.rand_codes(B, n, p, 5, 2000)
+let C = tm.write_sparse(tm.new_memory(n), X, Y, Z, p)          # a memory holding B triples (the existing code)
+
+let pr = tm.pair_rows(X, Y, p)
+let (tuples, weights) = batch_tuples(pr.0, pr.1)
+let D = cast(Z, "int64") * tm.Q
+equations {
+    sparse Pairs(B, NN) = tuples, weights
+    Read[b, k] = Pairs(b, r) C[r, k]
+    Written[r, k] = C[r, k] + Pairs(b, r) D[b, k]
+}
+print(format("triadic read: equations == take_wsum: {}   == dense (x ⊗ y) @ C: {}",
+             Read == tm.read_sparse(C, X, Y, p), Read == tm.read(C, X, Y)))
+print(format("triadic write: equations == scatter_wadd: {}", cast(Written, "int32") == tm.write_sparse(C, X, Y, Z, p)))
+print(format("triadic recall through the equation read: {} / {} stored codes exact",
+             tm.count_equal(tm.decode(Read, p), Z), B))
+
+# ------------------------------------------------------------------ HTM temporal memory: segment activity
+let cells = 256
+let segs_n = 40
+let cols_n = 32
+let cpc = 8                                                     # cells per column
+let m = 600
+let syn_seg = floordiv(rand32([m], 9, 1), 4294967296 / segs_n + 1)
+let syn_pre = floordiv(rand32([m], 9, 2), 4294967296 / cells + 1)
+let syn_w = cast(floordiv(rand32([m], 9, 3), 1431655766) - 1, "trit")   # -1 / 0 / +1
+let syn_alive = cast(lt(rand32([m], 9, 4), 3865470566), "int64")         # 90% alive
+let active = cast(lt(rand32([cells], 9, 5), 1288490189), "int8")         # 30% of cells active
+let seg_cell = floordiv(rand32([segs_n], 9, 6), 4294967296 / cells + 1)
+let ACT_TH = 2
+
+# the existing code (examples/htm.tern segment_activity)
+let on = cast(take(active, syn_pre), "int64") * syn_alive
+let w = cast(syn_w, "int64")
+let act = scatter_add(zeros("int64", [segs_n]), syn_seg, on * w)
+let potential = scatter_add(zeros("int64", [segs_n]), syn_seg, on * cast(ge(w, 0), "int64"))
+let is_act = cast(ge(act, ACT_TH), "int64")
+let seg_col = floordiv(seg_cell, cpc)
+let predicted = scatter_add(zeros("int64", [cols_n]), seg_col, is_act)
+
+# the same as equations: synapses and segment columns as (weighted) sparse relations
+let syn = tconcat(reshape(syn_seg, [m, 1]), reshape(syn_pre, [m, 1]), 1)
+let col_of = tconcat(reshape(trange(segs_n), [segs_n, 1]), reshape(seg_col, [segs_n, 1]), 1)
+let Active = cast(active, "int64")
+equations {
+    sparse Syn(segs_n, cells) = syn, w * syn_alive
+    sparse SynPos(segs_n, cells) = syn, cast(ge(w, 0), "int64") * syn_alive
+    sparse Col(segs_n, cols_n) = col_of
+    Act[s] = Syn(s, c) Active[c]
+    Potential[s] = SynPos(s, c) Active[c]
+    IsAct[s] = step(Act[s] - ACT_TH + 1)
+    Pred[k] = Col(s, k) IsAct[s]
+}
+print(format("htm segment activity: equations == take/scatter_add: {}  potential: {}  predicted columns: {}",
+             Act == act, Potential == potential, Pred == predicted))
+print(format("htm: {} active segments, {} predicted columns", tsum(is_act), tsum(cast(gt(predicted, 0), "int64"))))

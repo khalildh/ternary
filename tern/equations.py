@@ -162,6 +162,7 @@ class Sparse:
     name: str
     sizes: list  # tern expressions: the length of each argument's domain
     value: object = None  # the tuples, when given in the declaration
+    weights: object = None  # one value per tuple (else each tuple weighs 1)
 
 
 def children(n):
@@ -361,11 +362,14 @@ def parse_statement(p):
             p.advance()
             sizes.append(p.expression())
         p.expect("op", ")")
-        value = None
+        value = weights = None
         if p.at_op("="):  # sparse R(N, M) = tuples: binds R to a tern expression (an integer tensor, one tuple per row)
             p.advance()
             value = p.expression()
-        return Sparse(t.pos, name, sizes, value)
+            if p.at_op(","):  # ..., weights: one value per tuple (a rank-1 tensor): a weighted sparse tensor
+                p.advance()
+                weights = p.expression()
+        return Sparse(t.pos, name, sizes, value, weights)
     if p.at_word("grad", 0) and p.toks[p.i + 1].kind == "name" and p.toks[p.i + 2].kind == "name" \
             and p.toks[p.i + 2].value == "wrt":
         p.advance()
@@ -746,7 +750,7 @@ class Program:
         symbols = {}
         for n in objects:
             symbols.setdefault(n, len(symbols))
-        facts, rules, eqs, queries, grads, sparse, negdeps = {}, {}, [], [], [], {}, []
+        facts, rules, eqs, queries, grads, sparse, negdeps, sparse_w = {}, {}, [], [], [], {}, [], {}
 
         def note_syms(idx):
             for it in idx:
@@ -801,6 +805,13 @@ class Program:
                 sparse[it.name] = it.sizes
                 if it.value is not None:
                     pre.append(P.Let(it.pos, it.name, it.value))
+                if it.weights is not None:  # a variable is used as it is (gradients reach it), else a new let
+                    if isinstance(it.weights, P.Name):
+                        wname = it.weights.name
+                    else:
+                        wname = self.hidden(f"w_{it.name}_")
+                        pre.append(P.Let(it.pos, wname, it.weights))
+                    sparse_w[it.name] = wname
         if (facts or rules) and size == 0:
             size = 1
 
@@ -880,6 +891,7 @@ class Program:
         names = [n for n, _ in sorted(symbols.items(), key=lambda kv: kv[1])]
         low = Lowering(eqs, self.prefix, sparse)
         low.negdeps = negdeps
+        low.sparse_w = sparse_w
         if self.mode == "backward":
             roots = set()
             for q, kind, ref, _ in qplans:
@@ -1352,7 +1364,11 @@ class Lowering:
                 v = self.emit(pos, call(pos, "take", flat.ast, lin.ast), [tix] + rest, 1 + len(rest), "take",
                               [flat.ast, lin.ast])
             tens.append(v)
-        if not any(tix in t.order for t in tens):  # no dense factor uses R's indices: one per tuple
+        wname = getattr(self, "sparse_w", {}).get(R.name)
+        if wname is not None:  # a weighted relation: each tuple's value is one more factor along the tuples
+            self.ranks.setdefault(wname, 1)
+            tens.insert(0, Val(name(pos, wname), [tix], False, 1))
+        elif not any(tix in t.order for t in tens):  # no dense factor uses R's indices: one per tuple
             ones = self.emit(pos, call(pos, "ones_like", cols[rv[0]].ast), [tix], 1, "const")
             tens.insert(0, ones)
         acc = tens[0]

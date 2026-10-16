@@ -92,6 +92,18 @@ New tensor builtins (§31): `texp tlog tsqrt ttanh sigmoid tsin tcos relu step w
 and, for gradients and sparse joins, `zeros_like ones_like bcast sum_like tfold trange tzeros`. Each is written
 in `tern/tensor.py` (interpreter), `tern/tensor_types.py` (checker) and `tern/rt_tensor.c` (compiled).
 
+### The triadic memory and HTM as sparse relations
+
+`examples/triadic_htm_equations.tern` writes these kernels as equations over weighted sparse relations
+(`sparse R(n, m) = tuples, weights`):
+- the triadic memory's sparse read `Read[b, k] = Pairs(b, r) C[r, k]` (the p² signed cube rows of each (x, y));
+- its write `Written[r, k] = C[r, k] + Pairs(b, r) D[b, k]`;
+- HTM's segment activity `Act[s] = Syn(s, c) Active[c]` (synapses as weighted tuples) and the predicted columns.
+
+All of them are bit-identical to the existing `take_wsum`, `scatter_wadd` and `take` / `scatter_add` code. The
+equations gather a copy of the rows that `take_wsum` reads in place, so they cost more memory than the
+hand-written kernels; in exchange they are differentiable, and gradients reach the weights.
+
 ### Design decisions
 
 - **Projection rule.** An index is aggregated at the innermost product holding all of its occurrences, else at the

@@ -784,3 +784,13 @@ print(tdiag(a, 0, 1), tdiag_embed(tensor([5, 6], "int8"), 0, 1), tdiag_embed(a, 
 @native
 def test_compiled_diagonals(tmp_path):
     assert compiled(DIAG, tmp_path) == interpret(DIAG)
+
+
+def test_triadic_and_htm_as_equations():
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "triadic_htm_equations.tern")
+    with open(path) as fh:
+        src = fh.read()
+    out = []
+    Interpreter(out=out.append).run(src, path)  # (imports triadic_memory from examples/)
+    text = "\n".join(out)
+    assert text.count("true") == 6 and "false" not in text and "48 / 48" in text, text
