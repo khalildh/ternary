@@ -346,6 +346,13 @@ HINTS = [
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
     (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
                                                        "clamp k first (`min(k, 63)`)."),
+    (r"(trit_at|with_trit)\(\): digit -?\d+ out of range 0\.\.39", "ints have 40 balanced digits, 0 (weight 1) to 39 "
+                                                                   "(weight 3^39); `trit_len(n)` is how many are "
+                                                                   "significant, so loop `for i in 0..trit_len(n)`."),
+    (r"tfloat_from_parts\(\): exponent .* out of the int range", "the exponent after moving the mantissa's trailing "
+                                                                 "zero trits into it must stay within ±INT_MAX."),
+    (r"tfloat_parts\(\): exponent .* does not fit an int", "this tfloat's exponent exceeds INT_MAX (only reachable by "
+                                                           "astronomically large or small values); its parts can't be ints."),
     (r"GPU batch: command failed", "the GPU rejected the queued work (out of memory, or a GPU fault); retry with "
                                    "TERN_GPU_BATCH=0 / TERN_DEVICE=cpu, and TERN_METAL_LOG=1 to see the batch sizes."),
     (r"reached the end of its body without `return`", "every path through a function that returns a value must "

@@ -637,6 +637,41 @@ print(rational(7, 2) <=> rational(10, 3), float(rational(1, 4)))   # expect: '+'
 print(floor(-1.5), round(2.5), pow(2.0, 10.0), min(0.0, -0.0), abs(-2.5))   # expect: -2.0 2.0 1024.0 0.0 2.5
 ```
 
+### Digits of ints and tfloats
+
+An int n *is* its 40 balanced digits d0 .. d39 (least significant first, n = Σ di·3^i), and
+these builtins read and write them directly, without a `tvec` (they are builtins, not `n[i]`:
+indexing is for lists and vectors). Negative numbers need no special case: the digits of -n are
+those of n negated.
+
+| builtin | result |
+|---|---|
+| `trit_at(n, i)` | digit i of n as a trit; `0 <= i < 40`, else an error (`trit_at(): digit 40 out of range 0..39`). Same as `tvec_of(n)[i]` |
+| `with_trit(n, i, t)` | n with digit i replaced by trit t: `n + (int(t) - int(trit_at(n, i))) * 3^i`, always in range (no wrap); i as for `trit_at` |
+| `trit_weight(n)` | number of nonzero digits (ternary Hamming weight): 0 for 0, 40 for ±`INT_MAX` |
+| `trit_len(n)` | number of significant digits: the least k with \|n\| <= (3^k - 1) / 2, i.e. `len(tern(n)) - 2` except `trit_len(0) == 0`; at most 40 |
+| `tfloat_parts(x)` | the tuple `(m, e)` of ints with x = m · 3^e exactly, normalized: m is not a multiple of 3 (no trailing zero trits; \|m\| <= `INT_MAX`, the 40-trit mantissa), and zero is `(0, 0)`. Equal tfloats have equal parts |
+| `tfloat_from_parts(m, e)` | the tfloat m · 3^e, exactly (every int fits the mantissa), normalized as above; an error if the normalized exponent passes `INT_MAX` |
+
+So `tfloat_from_parts(tfloat_parts(x).0, tfloat_parts(x).1) == x` for every tfloat x, and
+`tfloat_parts(tfloat_from_parts(m, e))` is `(m / 3^k, e + k)` for the largest k with 3^k
+dividing m. Both take O(1) time in compiled code (one division by a power of 3 per digit access).
+
+```tern
+let n = 0t+-0+                     # 19
+print(trit_at(n, 0), trit_at(n, 1), trit_at(n, 3), trit_at(-n, 3), trit_at(n, 39))   # expect: '+' '0' '+' '-' '0'
+print(with_trit(n, 1, '+'), tern(with_trit(n, 2, '0')), trit_len(with_trit(INT_MAX, 39, '0')), with_trit(-1, 0, '+'))   # expect: 22 0t+00+ 39 1
+print(trit_weight(n), trit_len(n), trit_len(0), trit_len(13), trit_len(14), trit_weight(-INT_MAX))   # expect: 3 4 0 3 4 40
+print(tfloat_parts(tfloat(18)), tfloat_parts(tfloat(1) / tfloat(3)), tfloat_parts(tfloat(0)))   # expect: (2, 2) (1, -1) (0, 0)
+let (m, e) = tfloat_parts(tfloat(1) / tfloat(7))
+print(trit_len(m), tfloat_from_parts(m, e) == tfloat(1) / tfloat(7), tfloat_from_parts(-45, -2))   # expect: 40 true 0t-++ (=-5)
+```
+
+```tern error
+print(trit_at(5, 40))
+# error: trit_at(): digit 40 out of range 0..39
+```
+
 ## 13. Trit vectors (`tvec`)
 
 Fixed-length vectors of trits (NEON-accelerated when compiled). Element 0 is printed first;
@@ -713,6 +748,8 @@ shadowed. Model / training builtins are in §19.
 | `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
+| `trit_at(n, i)`, `with_trit(n, i, t)`, `trit_weight(n)`, `trit_len(n)` | digit i (0..39) of an int as a trit / the int with it replaced / number of nonzero digits / of significant digits (§12) |
+| `tfloat_parts(x)`, `tfloat_from_parts(m, e)` | tfloat ↔ its exact normalized `(mantissa, exponent)`, x = m · 3^e (§12) |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
 | `int(x)` | trit → -1/0/1; float / tfloat / rational / decimal → nearest int (ties even), wrapped |
 | `float(x)` | int / tfloat / rational / decimal → nearest double |

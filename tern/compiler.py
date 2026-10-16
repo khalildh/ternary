@@ -352,6 +352,9 @@ class Checker(TTY.TensorChecker):
 
     BUILTINS = {
         "tern": ([INT], STR), "sign": ([INT], TRIT),
+        # digits of ints, parts of tfloats (tern/rt_numbers.c, tern/numbers.py); each lowers to `bl _rt_<name>`
+        "trit_at": ([INT, INT], TRIT), "with_trit": ([INT, INT, TRIT], INT), "trit_weight": ([INT], INT),
+        "trit_len": ([INT], INT), "tfloat_parts": ([TFLOAT], ("tup", (INT, INT))), "tfloat_from_parts": ([INT, INT], TFLOAT),
         "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
         "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
         # batched products on CPU or GPU (tern/rt_metal.m): ints hold T vectors back to back
