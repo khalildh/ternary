@@ -1008,18 +1008,20 @@ fn _has_exit(s) {
 # The functions and theorems are converted once from the interchange form into these types (each node keeps its
 # SX for positions and messages). Anything outside the prover becomes EOther / SOther: an error only when it runs.
 
-type E = ELit(SX, int) | EName(SX, str) | ENeg(SX, E) | EAdd(SX, E, E) | ESub(SX, E, E) | EMul(SX, E, E) | EShl(SX, E, int) | EList(SX, list[E]) | EIndex(SX, E, E) | ECall(SX, str, list[E]) | ECmp(SX, str, E, E) | EAnd(SX, E, E) | ELogic(SX, int) | EOther(SX)
+# A variable has a slot: its index among the variables of its function (or theorem), -1 for a name that is never
+# one (a global, a function), for the concrete runs.
+type E = ELit(SX, int) | EName(SX, str, int) | ENeg(SX, E) | EAdd(SX, E, E) | ESub(SX, E, E) | EMul(SX, E, E) | EShl(SX, E, int) | EList(SX, list[E]) | EIndex(SX, E, E) | ECall(SX, str, list[E], int) | ECmp(SX, str, E, E) | EAnd(SX, E, E) | ELogic(SX, int) | EOther(SX)
 
 # Statements. Loops carry their invariants and their measure ([] or [m]).
-type S = SLet(SX, str, E) | SAssign(SX, str, E) | SReturn(SX, E) | SIf(SX, E, list[S], list[S], logic) | SSet(SX, str, E, E) | SPush(SX, str, E) | SFor(SX, str, E, E, list[S], list[E], list[E]) | SForIn(SX, str, E, list[S], list[E], list[E]) | SWhile(SX, E, list[S], list[E], list[E]) | SMark(SX) | SOther(SX)
+type S = SLet(SX, str, E, int) | SAssign(SX, str, E, int) | SReturn(SX, E) | SIf(SX, E, list[S], list[S], logic) | SSet(SX, str, E, E, int) | SPush(SX, str, E, int) | SFor(SX, str, E, E, list[S], list[E], list[E], int) | SForIn(SX, str, E, list[S], list[E], list[E], int) | SWhile(SX, E, list[S], list[E], list[E]) | SMark(SX) | SOther(SX)
 
 # A function of the file.
-type Fn = { sx: SX, name: str, params: list[str], body: list[S] }
+type Fn = { sx: SX, name: str, params: list[str], body: list[S], nslots: int }
 
 fn _esx(e) {
     return match e {
         ELit(x, _) => x
-        EName(x, _) => x
+        EName(x, _, _) => x
         ENeg(x, _) => x
         EAdd(x, _, _) => x
         ESub(x, _, _) => x
@@ -1027,7 +1029,7 @@ fn _esx(e) {
         EShl(x, _, _) => x
         EList(x, _) => x
         EIndex(x, _, _) => x
-        ECall(x, _, _) => x
+        ECall(x, _, _, _) => x
         ECmp(x, _, _, _) => x
         EAnd(x, _, _) => x
         ELogic(x, _) => x
@@ -1037,115 +1039,137 @@ fn _esx(e) {
 
 fn _ssx(s) {
     return match s {
-        SLet(x, _, _) => x
-        SAssign(x, _, _) => x
+        SLet(x, _, _, _) => x
+        SAssign(x, _, _, _) => x
         SReturn(x, _) => x
         SIf(x, _, _, _, _) => x
-        SSet(x, _, _, _) => x
-        SPush(x, _, _) => x
-        SFor(x, _, _, _, _, _, _) => x
-        SForIn(x, _, _, _, _, _) => x
+        SSet(x, _, _, _, _) => x
+        SPush(x, _, _, _) => x
+        SFor(x, _, _, _, _, _, _, _) => x
+        SForIn(x, _, _, _, _, _, _) => x
         SWhile(x, _, _, _, _) => x
         SMark(x) => x
         SOther(x) => x
     }
 }
 
-fn _exprs(xs) {
+fn _exprs(xs, slots) {
     let out: list[E] = []
     for x in xs {
-        push(out, to_e(x))
+        push(out, to_e(x, slots))
     }
     return out
 }
 
-fn to_e(n) {
+fn _slot(slots, name) {
+    for i in 0..len(slots) {
+        if slots[i] == name { return i }
+    }
+    return -1
+}
+
+# The variables of a function: its parameters, then every name it binds (let, assignment, loop variable).
+fn _slots_of(params, body) {
+    let slots: list[str] = []
+    for p in params {
+        push(slots, p)
+    }
+    for n in walk(body) {
+        let k = _k(n)
+        if k == "Let" | k == "Assign" | k == "For" {
+            if has(slots, _fs(n, 0)) == false { push(slots, _fs(n, 0)) }
+        }
+    }
+    return slots
+}
+
+fn to_e(n, slots) {
     let k = _k(n)
     let lit = _int_lit(n)
     if is_some(lit) { return ELit(n, unwrap(lit)) }
-    if k == "Name" { return EName(n, _fs(n, 0)) }
+    if k == "Name" { return EName(n, _fs(n, 0), _slot(slots, _fs(n, 0))) }
     if k == "Unary" {
-        if _fs(n, 0) == "-" { return ENeg(n, to_e(_f(n, 1))) }
+        if _fs(n, 0) == "-" { return ENeg(n, to_e(_f(n, 1), slots)) }
     }
     if k == "Binary" {
         let op = _fs(n, 0)
-        if op == "+" { return EAdd(n, to_e(_f(n, 1)), to_e(_f(n, 2))) }
-        if op == "-" { return ESub(n, to_e(_f(n, 1)), to_e(_f(n, 2))) }
-        if op == "*" { return EMul(n, to_e(_f(n, 1)), to_e(_f(n, 2))) }
-        if op == "&" { return EAnd(n, to_e(_f(n, 1)), to_e(_f(n, 2))) }
-        if _is_cmp(op) { return ECmp(n, op, to_e(_f(n, 1)), to_e(_f(n, 2))) }
+        if op == "+" { return EAdd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "-" { return ESub(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "*" { return EMul(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "&" { return EAnd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if _is_cmp(op) { return ECmp(n, op, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "<<" {
             let r = _int_lit(_f(n, 2))
             if is_some(r) {
-                if unwrap(r) >= 0 { return EShl(n, to_e(_f(n, 1)), unwrap(r)) }
+                if unwrap(r) >= 0 { return EShl(n, to_e(_f(n, 1), slots), unwrap(r)) }
             }
         }
     }
-    if k == "ListLit" { return EList(n, _exprs(_fl(n, 0))) }
-    if k == "Index" { return EIndex(n, to_e(_f(n, 0)), to_e(_f(n, 1))) }
+    if k == "ListLit" { return EList(n, _exprs(_fl(n, 0), slots)) }
+    if k == "Index" { return EIndex(n, to_e(_f(n, 0), slots), to_e(_f(n, 1), slots)) }
     if k == "Call" {
-        if _call_name(n) != "" { return ECall(n, _call_name(n), _exprs(_fl(n, 1))) }
+        if _call_name(n) != "" { return ECall(n, _call_name(n), _exprs(_fl(n, 1), slots), _slot(slots, _call_name(n))) }
     }
     if k == "LogicLit" { return ELogic(n, sexpr.int_of(_f(n, 0))) }
     return EOther(n)
 }
 
-fn _block(b, funcs) {
+fn _block(b, funcs, slots) {
     let out: list[S] = []
     for s in sexpr.items(_f(b, 0)) {
-        push(out, to_s(s, funcs))
+        push(out, to_s(s, funcs, slots))
     }
     return out
 }
 
-fn _loop_parts(body) {
+fn _loop_parts(body, slots) {
     let invs: list[E] = []
     let ms: list[E] = []
     for x in sexpr.items(_f(body, 0)) {
         let inv = sexpr.marker(x, "invariant")
-        if _is_nil(inv) == false { push(invs, to_e(inv)) }
+        if _is_nil(inv) == false { push(invs, to_e(inv, slots)) }
         let m = sexpr.marker(x, "decreases")
-        if _is_nil(m) == false & len(ms) == 0 { push(ms, to_e(m)) }
+        if _is_nil(m) == false & len(ms) == 0 { push(ms, to_e(m, slots)) }
     }
     return (invs, ms)
 }
 
 # funcs: the names of the file's functions (a function called push shadows the builtin).
-fn to_s(n, funcs) {
+fn to_s(n, funcs, slots) {
     let k = _k(n)
     if k == "Let" {
-        if _is_nil(_f(n, 2)) { return SLet(n, _fs(n, 0), to_e(_f(n, 1))) }
+        if _is_nil(_f(n, 2)) { return SLet(n, _fs(n, 0), to_e(_f(n, 1), slots), _slot(slots, _fs(n, 0))) }
     }
-    if k == "Assign" { return SAssign(n, _fs(n, 0), to_e(_f(n, 1))) }
+    if k == "Assign" { return SAssign(n, _fs(n, 0), to_e(_f(n, 1), slots), _slot(slots, _fs(n, 0))) }
     if k == "Return" {
-        if _is_nil(_f(n, 0)) == false { return SReturn(n, to_e(_f(n, 0))) }
+        if _is_nil(_f(n, 0)) == false { return SReturn(n, to_e(_f(n, 0), slots)) }
     }
     if k == "If" {
         let other = _f(n, 2)
         let orelse: list[S] = []
         if _is_nil(other) == false {
-            if _k(other) == "Block" { orelse = _block(other, funcs) } else { push(orelse, to_s(other, funcs)) }
+            if _k(other) == "Block" { orelse = _block(other, funcs, slots) } else { push(orelse, to_s(other, funcs, slots)) }
         }
-        return SIf(n, to_e(_f(n, 0)), _block(_f(n, 1), funcs), orelse, _is_nil(other) == false)
+        return SIf(n, to_e(_f(n, 0), slots), _block(_f(n, 1), funcs, slots), orelse, _is_nil(other) == false)
     }
     if k == "SetIndex" {
-        if _k(_f(n, 0)) == "Name" { return SSet(n, _fs(_f(n, 0), 0), to_e(_f(n, 1)), to_e(_f(n, 2))) }
+        if _k(_f(n, 0)) == "Name" { return SSet(n, _fs(_f(n, 0), 0), to_e(_f(n, 1), slots), to_e(_f(n, 2), slots), _slot(slots, _fs(_f(n, 0), 0))) }
     }
     if k == "Call" {
         let args = _fl(n, 1)
         if _call_name(n) == "push" & len(args) == 2 & has(funcs, "push") == false {
-            if _k(args[0]) == "Name" { return SPush(n, _fs(args[0], 0), to_e(args[1])) }
+            if _k(args[0]) == "Name" { return SPush(n, _fs(args[0], 0), to_e(args[1], slots), _slot(slots, _fs(args[0], 0))) }
         }
     }
     if k == "For" {
-        let (invs, ms) = _loop_parts(_f(n, 3))
-        let body = _block(_f(n, 3), funcs)
-        if _is_nil(_f(n, 2)) { return SForIn(n, _fs(n, 0), to_e(_f(n, 1)), body, invs, ms) }
-        return SFor(n, _fs(n, 0), to_e(_f(n, 1)), to_e(_f(n, 2)), body, invs, ms)
+        let (invs, ms) = _loop_parts(_f(n, 3), slots)
+        let body = _block(_f(n, 3), funcs, slots)
+        if _is_nil(_f(n, 2)) { return SForIn(n, _fs(n, 0), to_e(_f(n, 1), slots), body, invs, ms, _slot(slots, _fs(n, 0))) }
+        return SFor(n, _fs(n, 0), to_e(_f(n, 1), slots), to_e(_f(n, 2), slots), body, invs, ms, _slot(slots, _fs(n, 0)))
     }
     if k == "While" {
-        let (invs, ms) = _loop_parts(_f(n, 1))
-        return SWhile(n, to_e(_f(n, 0)), _block(_f(n, 1), funcs), invs, ms)
+        let (invs, ms) = _loop_parts(_f(n, 1), slots)
+        return SWhile(n, to_e(_f(n, 0), slots), _block(_f(n, 1), funcs, slots), invs, ms)
     }
     if _is_nil(sexpr.marker(n, "invariant")) == false | _is_nil(sexpr.marker(n, "decreases")) == false {
         return SMark(n)
@@ -1158,7 +1182,8 @@ fn to_fn(n, funcs) {
     for p in _fl(n, 1) {
         push(params, sexpr.str_of(p))
     }
-    return Fn { sx: n, name: _fs(n, 0), params: params, body: _block(_f(n, 2), funcs) }
+    let slots = _slots_of(params, _f(n, 2))
+    return Fn { sx: n, name: _fs(n, 0), params: params, body: _block(_f(n, 2), funcs, slots), nslots: len(slots) }
 }
 
 # ------------------------------------------------------------------ paths and environments
@@ -1289,7 +1314,7 @@ fn _outside(e) {
 fn expr(ex, e, path) {
     return match e {
         ELit(_, c) => Ok([(path, PV(_pc(c)))])
-        EName(x, name) => _name(x, name, path)
+        EName(x, name, _) => _name(x, name, path)
         ENeg(_, a) => _unary(ex, a, path, -1)
         EShl(_, a, k) => _unary(ex, a, path, 1 << k)
         EAdd(_, a, b) => _arith(ex, a, b, path, 0)
@@ -1297,7 +1322,7 @@ fn expr(ex, e, path) {
         EMul(_, a, b) => _arith(ex, a, b, path, 2)
         EList(_, items) => _list_lit(ex, items, path)
         EIndex(x, obj, i) => _index(ex, x, obj, i, path)
-        ECall(x, name, args) => _call_expr(ex, e, x, name, args, path)
+        ECall(x, name, args, _) => _call_expr(ex, e, x, name, args, path)
         _ => _outside(e)
     }
 }
@@ -1629,14 +1654,14 @@ fn owned(name, path, n) {
 
 fn stmt(ex, s, path) {
     return match s {
-        SLet(_, name, e) => _assign(ex, name, e, path)
-        SAssign(x, name, e) => _assign_old(ex, x, name, e, path)
+        SLet(_, name, e, _) => _assign(ex, name, e, path)
+        SAssign(x, name, e, _) => _assign_old(ex, x, name, e, path)
         SReturn(_, e) => _return(ex, e, path)
         SIf(_, c, then, orelse, has_else) => _if(ex, c, then, orelse, has_else, path)
-        SSet(x, name, i, e) => _set_index(ex, x, name, i, e, path)
-        SPush(x, name, e) => _push(ex, x, name, e, path)
-        SFor(_, _, _, _, _, _, _) => for_loop(ex, s, path)
-        SForIn(_, _, _, _, _, _) => for_in(ex, s, path)
+        SSet(x, name, i, e, _) => _set_index(ex, x, name, i, e, path)
+        SPush(x, name, e, _) => _push(ex, x, name, e, path)
+        SFor(_, _, _, _, _, _, _, _) => for_loop(ex, s, path)
+        SForIn(_, _, _, _, _, _, _) => for_in(ex, s, path)
         SWhile(_, _, _, _, _) => while_loop(ex, s, path)
         SMark(_) => Ok([path])   # used by the loop rule (and checked at run time)
         SOther(x) => Err(_fail(_what(x) + " is outside the prover", x))
@@ -1750,8 +1775,8 @@ fn _small_range(lo, hi) {
 
 fn _loop_var(s) {
     return match s {
-        SFor(_, v, _, _, _, _, _) => v
-        SForIn(_, v, _, _, _, _) => v
+        SFor(_, v, _, _, _, _, _, _) => v
+        SForIn(_, v, _, _, _, _, _) => v
         _ => ""
     }
 }
@@ -1759,8 +1784,8 @@ fn _loop_var(s) {
 fn _loop_body(s) {
     let none: list[S] = []
     return match s {
-        SFor(_, _, _, _, b, _, _) => b
-        SForIn(_, _, _, b, _, _) => b
+        SFor(_, _, _, _, b, _, _, _) => b
+        SForIn(_, _, _, b, _, _, _) => b
         SWhile(_, _, b, _, _) => b
         _ => none
     }
@@ -1769,8 +1794,8 @@ fn _loop_body(s) {
 fn _loop_invs(s) {
     let none: list[E] = []
     return match s {
-        SFor(_, _, _, _, _, i, _) => i
-        SForIn(_, _, _, _, i, _) => i
+        SFor(_, _, _, _, _, i, _, _) => i
+        SForIn(_, _, _, _, i, _, _) => i
         SWhile(_, _, _, i, _) => i
         _ => none
     }
@@ -1779,8 +1804,8 @@ fn _loop_invs(s) {
 fn _loop_measure(s) {
     let none: list[E] = []
     return match s {
-        SFor(_, _, _, _, _, _, m) => m
-        SForIn(_, _, _, _, _, m) => m
+        SFor(_, _, _, _, _, _, m, _) => m
+        SForIn(_, _, _, _, _, m, _) => m
         SWhile(_, _, _, _, m) => m
         _ => none
     }
@@ -1789,7 +1814,7 @@ fn _loop_measure(s) {
 # for x in list: unrolled.
 fn for_in(ex, s, path) {
     let (lo_e, x) = match s {
-        SForIn(sx, _, lo, _, _, _) => (lo, sx)
+        SForIn(sx, _, lo, _, _, _, _) => (lo, sx)
         _ => (ELit(SNil, 0), SNil)
     }
     let out = []
@@ -1811,7 +1836,7 @@ fn for_in(ex, s, path) {
 
 fn for_loop(ex, s, path) {
     let (lo_e, hi_e, x) = match s {
-        SFor(sx, _, lo, hi, _, _, _) => (lo, hi, sx)
+        SFor(sx, _, lo, hi, _, _, _, _) => (lo, hi, sx)
         _ => (ELit(SNil, 0), ELit(SNil, 0), SNil)
     }
     let out = []
@@ -2082,11 +2107,11 @@ fn _theorem(t) {
     }
     let ensures = []
     for e in _fl(t, 3) {
-        push(ensures, (e, to_e(_f(e, 1)), to_e(_f(e, 2))))
+        push(ensures, (e, to_e(_f(e, 1), params), to_e(_f(e, 2), params)))
     }
     let dec: list[E] = []
-    if _is_nil(_f(t, 4)) == false { push(dec, to_e(_f(t, 4))) }
-    return Th { name: _fs(t, 0), node: t, params: params, requires: _exprs(_fl(t, 2)), ensures: ensures, dec: dec, subject: "", measure: _pc(0) }
+    if _is_nil(_f(t, 4)) == false { push(dec, to_e(_f(t, 4), params)) }
+    return Th { name: _fs(t, 0), node: t, params: params, requires: _exprs(_fl(t, 2), params), ensures: ensures, dec: dec, subject: "", measure: _pc(0) }
 }
 
 let PROBES = [0, 1, -1, 2, -2, 3, -3, 4, 5, -5, 7, 10, -10, 13, 27, -27, 100, 1000, 3486784401, -3486784401, INT_MAX, -INT_MAX]
@@ -2229,51 +2254,17 @@ fn _unproved(th, funcs, e, d, conds) {
 # symbolic executor rejects fails here too; a run that fails, or takes more than STEP_LIMIT statements, decides
 # nothing at that point.
 
-type CV = CI(int) | CL(list[CV], int)
+type CV = CI(int) | CL(list[CV], int) | CU
 
-# The variables: a loop variable that is gone after its iteration keeps its slot as "#name" (no variable is
-# called that), so a later `let` of it is again where it was.
-type CEnv = { names: list[str], vals: list[CV] }
+# The variables of a concrete run are slots (E / S nodes carry them), CU while unbound. A block's lets end with
+# the block: the slots it bound that were unbound when it began are unbound again.
 
 type Run = { funcs: map[str, Fn], steps: list[int], depth: list[str] }
 
-fn _cenv() {
-    let names: list[str] = []
-    let vals: list[CV] = []
-    return CEnv { names: names, vals: vals }
-}
-
-# The slot of a variable, or -1.
-fn _cfind(env, name) {
-    let names = env.names
-    for i in 0..len(names) {
-        if names[i] == name { return i }
-    }
-    return -1
-}
-
-fn _cset(env, name, v) {
-    let i = _cfind(env, name)
-    if i < 0 { i = _cfind(env, "#" + name) }
-    if i >= 0 {
-        env.names[i] = name
-        env.vals[i] = v
-    } else {
-        push(env.names, name)
-        push(env.vals, v)
-    }
-}
-
-fn _ckill(env, name) {
-    let i = _cfind(env, name)
-    if i >= 0 { env.names[i] = "#" + name }
-}
-
-# The variables from slot n on end (a block's lets).
-fn _cdrop(env, n) {
-    while len(env.names) > n {
-        pop(env.names)
-        pop(env.vals)
+fn _bound(v) {
+    return match v {
+        CU => false
+        _ => true
     }
 }
 
@@ -2287,7 +2278,7 @@ fn _cint(v) {
 fn ce(run, e, env) {
     return match e {
         ELit(_, c) => Ok(CI(c))
-        EName(_, name) => _cname(env, name)
+        EName(_, name, k) => _cname(env, name, k)
         ENeg(_, a) => _cscale(run, a, env, -1)
         EShl(_, a, k) => _cscale(run, a, env, 1 << k)
         EAdd(_, a, b) => _cbin(run, a, b, env, 0)
@@ -2295,28 +2286,61 @@ fn ce(run, e, env) {
         EMul(_, a, b) => _cbin(run, a, b, env, 2)
         EList(_, items) => _clist(run, items, env)
         EIndex(_, o, i) => _cindex(run, o, i, env)
-        ECall(_, name, args) => _ccall(run, name, args, env)
+        ECall(_, name, args, k) => _ccall(run, name, args, k, env)
         _ => Err(0)
     }
 }
 
-fn _cname(env, name) {
-    let names = env.names
-    for i in 0..len(names) {
-        if names[i] == name { return Ok(env.vals[i]) }
+fn _cname(env, name, k) {
+    if k >= 0 {
+        return match env[k] {
+            CU => _cglobal(name)
+            v => Ok(v)
+        }
     }
+    return _cglobal(name)
+}
+
+fn _cglobal(name) {
     if name == "INT_MAX" { return Ok(CI(INT_MAX)) }
     return Err(0)
 }
 
+# An int expression's value (literals and variables without a detour).
+fn cei(run, e, env) {
+    return match e {
+        ELit(_, c) => Ok(c)
+        EName(_, name, k) => _cnamei(env, name, k)
+        _ => _cint_of(run, e, env)
+    }
+}
+
+fn _cnamei(env, name, k) {
+    if k >= 0 {
+        return match env[k] {
+            CI(x) => Ok(x)
+            CL(_, _) => Err(0)
+            CU => _cglobali(name)
+        }
+    }
+    return _cglobali(name)
+}
+
+fn _cglobali(name) {
+    if name == "INT_MAX" { return Ok(INT_MAX) }
+    return Err(0)
+}
+
+fn _cint_of(run, e, env) { return _cint(ce(run, e, env)?) }
+
 fn _cscale(run, a, env, k) {
-    let x = _cint(ce(run, a, env)?)?
+    let x = cei(run, a, env)?
     return Ok(CI(x * k))
 }
 
 fn _cbin(run, a, b, env, op) {
-    let x = _cint(ce(run, a, env)?)?
-    let y = _cint(ce(run, b, env)?)?
+    let x = cei(run, a, env)?
+    let y = cei(run, b, env)?
     if op == 0 { return Ok(CI(x + y)) }
     if op == 1 { return Ok(CI(x - y)) }
     return Ok(CI(x * y))
@@ -2336,7 +2360,6 @@ fn _clist(run, items, env) {
 }
 
 fn _citems(v) {
-    let none: list[CV] = []
     return match v {
         CL(xs, _) => Ok(xs)
         _ => Err(0)
@@ -2345,13 +2368,16 @@ fn _citems(v) {
 
 fn _cindex(run, o, i, env) {
     let xs = _citems(ce(run, o, env)?)?
-    let k = _cint(ce(run, i, env)?)?
+    let k = cei(run, i, env)?
     if k < 0 | k >= len(xs) { return Err(0) }
     return Ok(xs[k])
 }
 
-fn _ccall(run, name, args, env) {
-    if _cfind(env, name) >= 0 { return Err(0) }
+# A call: len, or a function of the file (not when a variable has the name).
+fn _ccall(run, name, args, k, env) {
+    if k >= 0 {
+        if _bound(env[k]) { return Err(0) }
+    }
     if name == "len" & len(args) == 1 & map_has(run.funcs, "len") == false {
         let xs = _citems(ce(run, args[0], env)?)?
         return Ok(CI(len(xs)))
@@ -2366,12 +2392,13 @@ fn _cinline(run, f, args, env) {
     if len(args) != len(f.params) { return Err(0) }
     let vals = _cvals(run, args, env)?
     if has(run.depth, f.name) & len(run.depth) > 60 { return Err(0) }
-    let inner = _cenv()
-    for i in 0..len(vals) {
-        _cset(inner, f.params[i], vals[i])
+    let inner = vals
+    for _ in len(vals)..f.nslots {
+        push(inner, CU)
     }
     push(run.depth, f.name)
-    let r = _cblock(run, f.body, inner)?
+    let fresh: list[int] = []
+    let r = _cblock(run, f.body, inner, fresh)?
     pop(run.depth)
     return match r {
         Some(v) => Ok(v)
@@ -2389,8 +2416,8 @@ fn ccond(run, e, env) {
 }
 
 fn _ccmp(run, op, a, b, env) {
-    let x = _cint(ce(run, a, env)?)?
-    let y = _cint(ce(run, b, env)?)?
+    let x = cei(run, a, env)?
+    let y = cei(run, b, env)?
     return Ok(_cmp(op, x, y))
 }
 
@@ -2405,56 +2432,53 @@ fn _clogic(v) {
     return Ok(v > 0)
 }
 
-# Statements: Ok(Some(value)) once returned, Ok(None) to go on.
-fn _cblock(run, stmts, env) {
+# Statements: Ok(Some(value)) once returned, Ok(None) to go on. fresh: the slots the enclosing block bound.
+fn _cblock(run, stmts, env, fresh) {
     for s in stmts {
-        let r = cstmt(run, s, env)?
+        let r = cstmt(run, s, env, fresh)?
         if is_some(r) { return Ok(r) }
     }
     return Ok(None)
 }
 
 fn _cscoped(run, stmts, env) {
-    let n = len(env.names)
-    let r = _cblock(run, stmts, env)?
-    _cdrop(env, n)
+    let before = env[0..len(env)]
+    let fresh: list[int] = []
+    let r = _cblock(run, stmts, env, fresh)?
+    for k in fresh {
+        if _bound(before[k]) == false { env[k] = CU }
+    }
     return Ok(r)
 }
 
-fn _ctick(run) {
-    run.steps[0] = run.steps[0] + 1
-    if run.steps[0] > STEP_LIMIT { return Err(0) }
-    return Ok(())
-}
-
-fn cstmt(run, s, env) {
+fn cstmt(run, s, env, fresh) {
     run.steps[0] = run.steps[0] + 1
     if run.steps[0] > STEP_LIMIT { return Err(0) }
     return match s {
-        SLet(_, name, e) => _clet(run, name, e, env)
-        SAssign(_, name, e) => _cassign(run, name, e, env)
+        SLet(_, _, e, k) => _clet(run, k, e, env, fresh)
+        SAssign(_, _, e, k) => _cassign(run, k, e, env)
         SReturn(_, e) => _creturn(run, e, env)
         SIf(_, c, then, orelse, has_else) => _cif(run, c, then, orelse, has_else, env)
-        SSet(_, name, i, e) => _csetindex(run, name, i, e, env)
-        SPush(_, name, e) => _cpush(run, name, e, env)
-        SFor(_, var, lo, hi, body, invs, _) => _cfor(run, var, lo, hi, body, invs, env)
-        SForIn(_, var, lo, body, invs, _) => _cforin(run, var, lo, body, invs, env)
+        SSet(_, _, i, e, k) => _csetindex(run, k, i, e, env)
+        SPush(_, _, e, k) => _cpush(run, k, e, env)
+        SFor(_, _, lo, hi, body, invs, _, k) => _cfor(run, k, lo, hi, body, invs, env)
+        SForIn(_, _, lo, body, invs, _, k) => _cforin(run, k, lo, body, invs, env)
         SWhile(_, c, body, _, _) => _cwhile(run, c, body, env)
         SMark(_) => Ok(None)
         SOther(_) => Err(0)
     }
 }
 
-fn _clet(run, name, e, env) {
+fn _clet(run, k, e, env, fresh) {
     let v = ce(run, e, env)?
-    _cset(env, name, v)
+    if _bound(env[k]) == false { push(fresh, k) }
+    env[k] = v
     return Ok(None)
 }
 
-fn _cassign(run, name, e, env) {
-    let i = _cfind(env, name)
-    if i < 0 { return Err(0) }
-    env.vals[i] = ce(run, e, env)?
+fn _cassign(run, k, e, env) {
+    if _bound(env[k]) == false { return Err(0) }
+    env[k] = ce(run, e, env)?
     return Ok(None)
 }
 
@@ -2469,19 +2493,18 @@ fn _cif(run, c, then, orelse, has_else, env) {
     return Ok(None)
 }
 
-# The list variable `name`, which may be changed only when no other variable holds it.
-fn _cowned(env, name) {
-    let i = _cfind(env, name)
-    if i < 0 { return Err(0) }
-    return match env.vals[i] {
-        CL(items, ident) => _cowned2(env, name, items, ident)
+# The list in slot k, which may be changed only when no other variable holds it.
+fn _cowned(env, k) {
+    if k < 0 { return Err(0) }
+    return match env[k] {
+        CL(items, ident) => _cowned2(env, k, items, ident)
         _ => Err(0)
     }
 }
 
-fn _cowned2(env, name, items, ident) {
-    for i in 0..len(env.names) {
-        if env.names[i] != name & _cholds(env.vals[i], ident) { return Err(0) }
+fn _cowned2(env, k, items, ident) {
+    for i in 0..len(env) {
+        if i != k & _cholds(env[i], ident) { return Err(0) }
     }
     for x in items {
         if _cholds(x, ident) { return Err(0) }
@@ -2503,53 +2526,50 @@ fn _cany(items, ident) {
     return false
 }
 
-fn _csetindex(run, name, index, e, env) {
-    let (items, ident) = _cowned(env, name)?
-    let k = _cint(ce(run, index, env)?)?
-    if k < 0 | k >= len(items) { return Err(0) }
+fn _csetindex(run, k, index, e, env) {
+    let (items, ident) = _cowned(env, k)?
+    let j = cei(run, index, env)?
+    if j < 0 | j >= len(items) { return Err(0) }
     let v = ce(run, e, env)?
-    let xs = []
-    for x in items {
-        push(xs, x)
-    }
-    xs[k] = v
-    _cset(env, name, CL(xs, ident))
+    let xs = items[0..len(items)]
+    xs[j] = v
+    env[k] = CL(xs, ident)
     return Ok(None)
 }
 
-fn _cpush(run, name, e, env) {
-    let (items, ident) = _cowned(env, name)?
+fn _cpush(run, k, e, env) {
+    let (items, ident) = _cowned(env, k)?
     let v = ce(run, e, env)?
-    _cset(env, name, CL(_with(items, v), ident))
+    env[k] = CL(_with(items, v), ident)
     return Ok(None)
 }
 
-# One iteration with the loop variable = v: invariants checked, the body, then the variable is gone.
-fn _citer(run, var, v, body, invs, env) {
-    _cset(env, var, v)
+# One iteration with the loop variable (slot k) = v: invariants checked, the body, then the variable is gone.
+fn _citer(run, k, v, body, invs, env) {
+    env[k] = v
     for inv in invs {
         if ccond(run, inv, env)? == false { return Err(0) }
     }
     let r = _cscoped(run, body, env)?
-    _ckill(env, var)
+    env[k] = CU
     return Ok(r)
 }
 
-fn _cfor(run, var, lo_e, hi_e, body, invs, env) {
-    let lo = _cint(ce(run, lo_e, env)?)?
-    let hi = _cint(ce(run, hi_e, env)?)?
+fn _cfor(run, k, lo_e, hi_e, body, invs, env) {
+    let lo = cei(run, lo_e, env)?
+    let hi = cei(run, hi_e, env)?
     if _small_range(lo, hi) == false { return Err(0) }
     for i in lo..hi {
-        let r = _citer(run, var, CI(i), body, invs, env)?
+        let r = _citer(run, k, CI(i), body, invs, env)?
         if is_some(r) { return Ok(r) }
     }
     return Ok(None)
 }
 
-fn _cforin(run, var, lo_e, body, invs, env) {
+fn _cforin(run, k, lo_e, body, invs, env) {
     let xs = _citems(ce(run, lo_e, env)?)?
     for x in xs {
-        let r = _citer(run, var, x, body, invs, env)?
+        let r = _citer(run, k, x, body, invs, env)?
         if is_some(r) { return Ok(r) }
     }
     return Ok(None)
@@ -2557,7 +2577,8 @@ fn _cforin(run, var, lo_e, body, invs, env) {
 
 fn _cwhile(run, c, body, env) {
     while ccond(run, c, env)? {
-        _ctick(run)?
+        run.steps[0] = run.steps[0] + 1
+        if run.steps[0] > STEP_LIMIT { return Err(0) }
         let r = _cscoped(run, body, env)?
         if is_some(r) { return Ok(r) }
     }
@@ -2605,9 +2626,9 @@ fn _probe(th, funcs, vals) {
 }
 
 fn _run_at(th, funcs, vals) {
-    let env = _cenv()
-    for i in 0..len(vals) {
-        _cset(env, th.params[i], CI(vals[i]))
+    let env: list[CV] = []
+    for v in vals {
+        push(env, CI(v))
     }
     let depth: list[str] = []
     let run = Run { funcs: funcs, steps: [0], depth: depth }
@@ -2615,8 +2636,8 @@ fn _run_at(th, funcs, vals) {
         if ccond(run, r, env)? == false { return Ok(None) }
     }
     for (e, l, r) in th.ensures {
-        let a = _cint(ce(run, l, env)?)?
-        let b = _cint(ce(run, r, env)?)?
+        let a = cei(run, l, env)?
+        let b = cei(run, r, env)?
         if a != b {
             let at = []
             for i in 0..len(vals) {
