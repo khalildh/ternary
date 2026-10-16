@@ -32,8 +32,9 @@ Semantics relied on (PTX ISA 7.8), where tern's definition differs from the inst
   widened back exactly with `cvt.f32.f16`).
 - Integer narrowing keeps the low bits (`cvt.u32.u64`; `bfe.s32` / `and` to normalize a narrow type).
 - float32 + - * / and sqrt are `.rn` (IEEE, single rounding, no contraction: there is no fma).
-  `min.f32` / `max.f32` return the non-NaN operand (numpy's fmin / fmax). != on floats is `setp.neu`
-  (true for NaN, as numpy), the other comparisons are the ordered forms.
+  float min / max are numpy's fmin / fmax, selected exactly: (a < b | isnan(b)) ? a : b (> for max),
+  so the non-NaN operand, and b of two equal ones (+0 / -0, which min.f32 orders). != on floats is
+  `setp.neu` (true for NaN, as numpy), the other comparisons are the ordered forms.
 - `selp` / both sides of `&` `|` and `select` are always evaluated, left to right, as the simulation.
 
 Control flow and the warp collectives. A collective (shfl.sync, vote.sync, bar.warp.sync) must name
@@ -855,7 +856,16 @@ class Ptx:
 
     def minmax(self, op, a, b, t):
         r = self.reg(rclass(t))
-        self.put(f"{op}.{'f32' if t in FLOATS else ity(t)} {r}, {a}, {b};")
+        if t not in FLOATS:
+            self.put(f"{op}.{ity(t)} {r}, {a}, {b};")
+            return r
+        # numpy's fmin / fmax: (a < b | isnan(b)) ? a : b (and > for max): the non-NaN operand, and b for
+        # equal operands (+0 / -0), where min.f32 / max.f32 may order the zeros
+        p, q = self.reg("pred"), self.reg("pred")
+        self.put(f"setp.{'lt' if op == 'min' else 'gt'}.f32 {p}, {a}, {b};")
+        self.put(f"setp.nan.f32 {q}, {b}, {b};")
+        self.put(f"or.pred {p}, {p}, {q};")
+        self.put(f"selp.f32 {r}, {a}, {b}, {p};")
         return r
 
     # -- calls
