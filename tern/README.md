@@ -328,6 +328,15 @@ Conversions: `tfloat(x)`, `decimal(x)`, `rational(x)` accept an int, float, tflo
 
 Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-bit limbs, schoolbook multiply, Knuth division; no GMP). As in the interpreter, each operator forms the exact fraction and rounds it once, and printing reproduces `numbers.py` text exactly; `tests/test_compile_numbers.py` checks this differentially, with randomized programs for every type and operator. Known gaps: string arguments with non-ASCII whitespace or digits, and exponents beyond 1e±100000000 in strings, are "cannot parse" errors in compiled code.
 
+**Digits** (`trit_at`, `with_trit`, `trit_weight`, `trit_len`, `tfloat_parts`, `tfloat_from_parts`; LANGUAGE.md §12): in
+`numbers.py` and `rt_numbers.c` (portable C, no NEON). A compiled int is a binary int64 holding the value, so digit
+access uses u = n + INT_MAX, computed modulo 2^64: it lies in [0, 3^40) < 2^64, and its ordinary base-3 digits are
+n's balanced digits plus one, with no carries. `trit_at` is one division by a tabled 3^i and a `% 3`; `with_trit`
+adds (t - d) 3^i to u (the result is always a valid 40-trit int, so there is no wrap); `trit_weight` counts digits
+!= 1 of u's two 20-trit halves (32-bit divisions); `trit_len` compares |n| with (3^k - 1) / 2. `tfloat_parts` is
+the stored canonical (m, e) as a tuple (m not divisible by 3, zero (0, 0)); `tfloat_from_parts` moves m's trailing
+zero trits into e. `tests/test_trit_digits.py` checks them against `tvec_of` / `tern()` and compiled against interpreted.
+
 ## Packed trits and BitLinear
 
 `load_trits(path)` reads a 2-D `.npy` of −1/0/+1 into a trit matrix stored in the (p, n) bit-pair encoding. `load_ints` / `save_ints` read and write int vectors. `matvec(W, x)` multiplies them without multiplies: AND + popcount over the 8 bit-planes of int8 activations (see `tensors.py`).

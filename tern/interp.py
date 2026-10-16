@@ -230,6 +230,7 @@ def builtins(out, argv=(), std=None):
         "tfloat": numbers.tfloat,
         "rational": numbers.rational,
         "decimal": numbers.decimal,
+        **numbers.BUILTINS,  # trit_at / with_trit / trit_weight / trit_len, tfloat_parts / tfloat_from_parts
         "len": length,
         "push": push,
         "launch": launch,

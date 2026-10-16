@@ -818,3 +818,86 @@ void rt_print_tfloat(const num_t *x) {
     print_g12(approx);
     putchar(')');
 }
+
+// ------------------------------------------------------------ digits of ints and tfloats
+//
+// trit_at / with_trit / trit_weight / trit_len (tern/numbers.py is the reference). An int n is 40
+// balanced trits; u = n + INT_MAX is in [0, 3^40) (< 2^64; computed modulo 2^64, so it never
+// overflows) and its ordinary base-3 digits are the balanced digits of n plus one, with no carries.
+
+static const uint64_t POW3_T[40] = {
+    1ULL, 3ULL, 9ULL, 27ULL, 81ULL, 243ULL, 729ULL, 2187ULL, 6561ULL, 19683ULL, 59049ULL, 177147ULL,
+    531441ULL, 1594323ULL, 4782969ULL, 14348907ULL, 43046721ULL, 129140163ULL, 387420489ULL,
+    1162261467ULL, 3486784401ULL, 10460353203ULL, 31381059609ULL, 94143178827ULL, 282429536481ULL,
+    847288609443ULL, 2541865828329ULL, 7625597484987ULL, 22876792454961ULL, 68630377364883ULL,
+    205891132094649ULL, 617673396283947ULL, 1853020188851841ULL, 5559060566555523ULL,
+    16677181699666569ULL, 50031545098999707ULL, 150094635296999121ULL, 450283905890997363ULL,
+    1350851717672992089ULL, 4052555153018976267ULL,
+};
+
+static uint64_t digits_u(int64_t n) { return (uint64_t)n + (uint64_t)INT_MAX_T; }
+
+static void check_digit(const char *name, int64_t i) {
+    if (i < 0 || i >= 40) {
+        snprintf(errbuf, sizeof errbuf, "%s(): digit %lld out of range 0..39", name, (long long)i);
+        rt_error(errbuf);
+    }
+}
+
+int64_t rt_trit_at(int64_t n, int64_t i) {
+    check_digit("trit_at", i);
+    return (int64_t)(digits_u(n) / POW3_T[i] % 3) - 1;
+}
+
+int64_t rt_with_trit(int64_t n, int64_t i, int64_t t) {  // t in -1..1; the result is always in range
+    check_digit("with_trit", i);
+    uint64_t u = digits_u(n), p = POW3_T[i];
+    int64_t d = (int64_t)(u / p % 3) - 1;
+    return (int64_t)(u + (uint64_t)((t - d) * (int64_t)p) - (uint64_t)INT_MAX_T);
+}
+
+static int64_t nonone_digits(uint32_t v) {  // how many of the 20 base-3 digits of v < 3^20 are not 1
+    int64_t c = 0;
+    for (int k = 0; k < 20; k++, v /= 3) c += v % 3 != 1;
+    return c;
+}
+
+int64_t rt_trit_weight(int64_t n) {
+    uint64_t u = digits_u(n);  // two 20-trit halves: 32-bit divisions by 3
+    return nonone_digits((uint32_t)(u / POW3_T[20])) + nonone_digits((uint32_t)(u % POW3_T[20]));
+}
+
+int64_t rt_trit_len(int64_t n) {  // the least k with |n| <= (3^k - 1) / 2; |n| <= INT_MAX
+    uint64_t a = n < 0 ? -(uint64_t)n : (uint64_t)n;
+    int64_t k = 0;
+    while (k < 40 && (POW3_T[k] - 1) / 2 < a) k++;
+    return k;
+}
+
+// tfloat_parts / tfloat_from_parts: the canonical (m, e) of a tfloat, x = m * 3^e with m not a
+// multiple of 3 (zero is (0, 0)); |m| <= INT_MAX, and every int is an exact mantissa.
+
+int64_t *rt_tfloat_parts(const num_t *x) {
+    if (x->e > INT_MAX_T || x->e < -INT_MAX_T) {
+        snprintf(errbuf, sizeof errbuf, "tfloat_parts(): exponent %lld does not fit an int", (long long)x->e);
+        rt_error(errbuf);
+    }
+    int64_t *r = rt_alloc(2 * sizeof(int64_t));  // the tuple (m, e)
+    r[0] = bto_i64(&x->a), r[1] = x->e;
+    return r;
+}
+
+num_t *rt_tfloat_from_parts(int64_t m, int64_t e) {  // |e| <= INT_MAX, so e + 39 doesn't overflow
+    num_t *x = num_new(TFLOAT);
+    x->b = bu64(1);
+    if (!m) e = 0;
+    while (m && m % 3 == 0) m /= 3, e++;
+    if (e > INT_MAX_T) {
+        snprintf(errbuf, sizeof errbuf,
+                 "tfloat_from_parts(): exponent %lld (after normalizing the mantissa) is out of the int range",
+                 (long long)e);
+        rt_error(errbuf);
+    }
+    x->a = bi64(m), x->e = e;
+    return x;
+}

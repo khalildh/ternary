@@ -18,7 +18,7 @@ zero is 0 x b^0), so equal values have equal representations.
 import math
 from fractions import Fraction
 
-from .runtime import SYMBOLS, TernError, bdivmod, digits, wrap
+from .runtime import INT_MAX, SYMBOLS, TRITS, TernError, Trit, bdivmod, digits, trit, wrap
 
 TFLOAT_TRITS = 40
 DECIMAL_DIGITS = 28
@@ -262,3 +262,81 @@ def to_float(x):
         return float(x.exact())
     except OverflowError:
         raise TernError(f"float() overflow converting {x.NAME}") from None
+
+
+# ------------------------------------------------------------ digits of ints and tfloats
+#
+# An int n is 40 balanced trits d_0 .. d_39 (least significant first), n = sum d_i 3^i. Adding
+# INT_MAX (the all-'+' number) maps every balanced digit d to the ordinary base-3 digit d + 1 with
+# no carries, so the digits of n are those of u = n + INT_MAX in [0, 3^40), minus one; the compiled
+# runtime (tern/rt_numbers.c) works on u as an unsigned 64-bit value the same way.
+
+
+def _need(name, v, *types):
+    if not isinstance(v, types) or isinstance(v, bool):
+        from .interp import type_name  # interp imports this module
+
+        raise TernError(f"{name}() got {type_name(v)}")
+    return v
+
+
+def _digit_index(name, i):
+    _need(name, i, int)
+    if not 0 <= i < TRITS:
+        raise TernError(f"{name}(): digit {i} out of range 0..{TRITS - 1}")
+    return i
+
+
+def trit_at(n, i):
+    """Balanced digit i of n (trit i weighs 3^i), as a trit."""
+    _need("trit_at", n, int)
+    i = _digit_index("trit_at", i)
+    return trit((n + INT_MAX) // 3**i % 3 - 1)
+
+
+def with_trit(n, i, t):
+    """n with digit i replaced by t: n + (t - d_i) 3^i, which is always in range."""
+    _need("with_trit", n, int)
+    i = _digit_index("with_trit", i)
+    if not isinstance(t, Trit):
+        raise TernError("with_trit() needs a trit as its third argument")
+    p = 3**i
+    return n + (t.v - ((n + INT_MAX) // p % 3 - 1)) * p
+
+
+def trit_weight(n):
+    """Number of nonzero balanced digits of n (its ternary Hamming weight)."""
+    return sum(1 for d in digits(_need("trit_weight", n, int)) if d)
+
+
+def trit_len(n):
+    """Number of significant trits: the least k with |n| <= (3^k - 1) / 2 (0 for 0, 40 for +-INT_MAX)."""
+    a, k, h = abs(_need("trit_len", n, int)), 0, 0
+    while h < a:
+        k, h = k + 1, 3 * h + 1
+    return k
+
+
+def tfloat_parts(x):
+    """(m, e) with x = m * 3^e: the canonical form (m not a multiple of 3; (0, 0) for zero)."""
+    _need("tfloat_parts", x, TFloat)
+    if abs(x.e) > INT_MAX:
+        raise TernError(f"tfloat_parts(): exponent {x.e} does not fit an int")
+    return (x.m, x.e)
+
+
+def tfloat_from_parts(m, e):
+    """The tfloat m * 3^e, exactly (every int fits the 40-trit mantissa), in canonical form."""
+    _need("tfloat_from_parts", m, int)
+    _need("tfloat_from_parts", e, int)
+    if m == 0:
+        return TFloat(0, 0)
+    while m % 3 == 0:
+        m //= 3
+        e += 1
+    if e > INT_MAX:
+        raise TernError(f"tfloat_from_parts(): exponent {e} (after normalizing the mantissa) is out of the int range")
+    return TFloat(m, e)
+
+
+BUILTINS = {f.__name__: f for f in (trit_at, with_trit, trit_weight, trit_len, tfloat_parts, tfloat_from_parts)}
