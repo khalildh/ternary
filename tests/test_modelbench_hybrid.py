@@ -1,0 +1,172 @@
+"""The integer hybrid under the model benchmarks (examples/modelbench_hybrid.tern) on a tiny random checkpoint: the
+suite's losses equal the spec's (tern/intref_hybrid_decode.py train_logits, the training forward of
+tern/intref_hybrid.py) to 1e-9, scoring padded batches gives the numbers of one sequence at a time, the decoder agrees
+with score bit for bit, compiled (CPU and GPU) equals the interpreter; the task kinds (partial scoring, LAMBADA-style
+targets) equal a numpy computation on the bigram."""
+
+import json
+import math
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import intref_hybrid as IH
+from tern import intref_hybrid_decode as HD
+from tern.compiler import build
+from test_modelbench import bigram_logp, records, text_setup
+
+ROOT = Path(__file__).resolve().parent.parent
+EX = ROOT / "examples"
+PROG = EX / "modelbench_hybrid.tern"
+on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+
+
+def make_ckpt(run, V=70, cfg_rest=(32, 2, 2, 6, 4, 1, 32, 45), seed=3):
+    """RUN/cfg.npy and RUN/step_00001 of a random float model's integer parameters (as tests/test_hybrid_decode.py)."""
+    cfgv = [V, *cfg_rest]
+    _, D, NL, H, F = cfgv[:5]
+    rng = np.random.default_rng(seed)
+    parts = [rng.normal(0, 0.3, V * D)]
+    for _ in range(NL):
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.15, 3 * D * D), rng.normal(0, 0.05, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D), rng.normal(0, 0.05, F * F * D)]
+    parts.append(1 + rng.normal(0, 0.1, D))
+    cfg = IH.Cfg(*cfgv)
+    par = IH.from_float(cfg, np.concatenate(parts).astype(np.float32))
+    run.mkdir(parents=True, exist_ok=True)
+    np.save(run / "cfg.npy", np.array(cfgv, dtype=np.int64))
+    d = run / "step_00001"
+    d.mkdir()
+    for n, _, _ in IH.mat_names(cfg):
+        np.save(d / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))
+        np.save(d / f"{n}.e.npy", par[n + ".e"].astype(np.int64))
+    for n in IH.gain_names(cfg):
+        np.save(d / f"{n}.npy", par[n].astype(np.int64))
+    return d
+
+
+def tern(*argv, binary=None, dev="cpu"):
+    cmd = [str(binary)] if binary else [sys.executable, "-m", "tern", str(PROG)]
+    r = subprocess.run([*cmd, *map(str, argv)], capture_output=True, text=True, cwd=ROOT, timeout=900,
+                       env={**__import__("os").environ, "TERN_DEVICE": dev})
+    assert r.returncode == 0, r.stderr[-3000:] + r.stdout[-2000:]
+    return r.stdout
+
+
+def nll_rows(q16, targets):
+    lg = (q16.astype(np.float32) / np.float32(65536)).astype(np.float64)
+    m = lg.max(1)
+    lse = m + np.log(np.exp(lg - m[:, None]).sum(1))
+    return (lse - lg[np.arange(len(targets)), targets]).mean()
+
+
+@pytest.fixture(scope="module")
+def ckpt(tmp_path_factory):
+    return make_ckpt(tmp_path_factory.mktemp("hyb") / "run")
+
+
+def test_matches_the_spec(ckpt, tmp_path):
+    data = np.random.default_rng(2).integers(0, 70, (3, 21))
+    np.save(tmp_path / "d.npy", data)
+    out = tmp_path / "r.jsonl"
+    tern(ckpt, "--data", tmp_path / "d.npy", "--tokenizer", "none", "--seqs", 3, "--len", 20,
+         "--only", "lm,consistency,memory", "--out", out)
+    (rec,) = records(out)
+    cfg, par = HD.load_params(str(ckpt))
+    per_seq = [nll_rows(HD.train_logits(cfg, par, row[:-1]), row[1:]) for row in data]
+    assert np.allclose(rec["series"]["lm.nll"], per_seq, rtol=1e-9)
+    m = rec["metrics"]
+    assert m["consistency.decoder_max_abs_diff"] == 0.0 and m["consistency.repeat_identical"] == 1.0
+    # parameters: E (V x D), per layer qkv (3D x D), o (D x D), xy (2F x D), C (D x F^2), and 2 NL + 1 gains of D
+    D, NL, F = 32, 2, 6
+    assert m["memory.params"] == 70 * D + NL * (3 * D * D + D * D + 2 * F * D + D * F * F) + (2 * NL + 1) * D
+    assert rec["model_info"]["max_len"] == 32 and rec["model_info"]["vocab"] == 70
+
+
+def task_files(tmp_path):
+    """BLiMP, generic, partial (WinoGrande) and target (LAMBADA) items over text_setup's vocabulary."""
+    tok, eot, train, valid, items = text_setup(tmp_path)
+    gen = [{"context": "Tom saw", "choices": [" a dog.", " a cat.", " dog a"], "gold": 1},
+           {"context": "Lily liked a", "choices": [" ball.", " box."], "gold": 0}]
+    part = [{"contexts": ["Tom saw a dog and", "Tom saw a cat and"], "continuation": " Ben had a cake.", "gold": 0},
+            {"contexts": ["Sue", "Ben"], "continuation": " liked a ball.", "gold": 1}]
+    tgt = [{"context": "Tom saw a", "target": " dog"}, {"context": "Lily had a cake. Ben", "target": " found"},
+           {"context": "Sue liked", "target": " a ball"}]
+    files = {}
+    for name, its in (("gen", gen), ("part", part), ("tgt", tgt)):
+        files[name] = tmp_path / f"{name}.jsonl"
+        files[name].write_text("".join(json.dumps(x) + "\n" for x in its))
+    return tok, eot, train, gen, part, tgt, files
+
+
+def test_task_kinds_match_numpy(tmp_path):
+    tok, eot, train, gen, part, tgt, files = task_files(tmp_path)
+    V = tok.get_vocab_size()
+    out = tmp_path / "r.jsonl"
+    r = subprocess.run([sys.executable, "-m", "tern", str(EX / "modelbench_bigram.tern"), str(tmp_path / "train.bin"),
+                        "--train-tokens", "12000", "--vocab", str(V), "--tokenizer", str(tmp_path / "tok.json"),
+                        "--data", str(tmp_path / "valid.bin"), "--seqs", "2", "--len", "20", "--only", "tasks",
+                        "--tasks", ",".join(str(files[k]) for k in ("gen", "part", "tgt")), "--out", str(out)],
+                       capture_output=True, text=True, cwd=ROOT, timeout=600)
+    assert r.returncode == 0, r.stderr + r.stdout
+    (rec,) = records(out)
+    m = rec["metrics"]
+    L = bigram_logp(train, V).astype(np.float64)
+    lsm = L - np.log(np.exp(L).sum(1, keepdims=True))
+
+    def ll(ctx, cont):
+        c = tok.encode(ctx).ids or [eot]
+        s = c + tok.encode(cont).ids
+        return sum(lsm[s[j - 1], s[j]] for j in range(len(c), len(s))), \
+            all(L[s[j - 1]].argmax() == s[j] and (L[s[j - 1]] == L[s[j - 1], s[j]]).sum() == 1 for j in range(len(c), len(s)))
+
+    def pick(scores, gold):
+        best = max(scores)
+        return 0.0 if scores[gold] < best else 1.0 / sum(1 for x in scores if x == best)
+
+    acc = np.mean([pick([ll(it["context"], ch)[0] for ch in it["choices"]], it["gold"]) for it in gen])
+    assert math.isclose(m["tasks.gen.acc"], acc, rel_tol=1e-9)
+    assert math.isclose(m["tasks.gen.chance"], (1 / 3 + 1 / 2) / 2, rel_tol=1e-12)
+    acc = np.mean([pick([ll(c, it["continuation"])[0] for c in it["contexts"]], it["gold"]) for it in part])
+    assert math.isclose(m["tasks.part.acc"], acc, rel_tol=1e-9) and m["tasks.part.items"] == 2
+    res = [ll(it["context"], it["target"]) for it in tgt]
+    assert math.isclose(m["tasks.tgt.nll"], -np.mean([x for x, _ in res]), rel_tol=1e-9)
+    assert math.isclose(m["tasks.tgt.ppl"], math.exp(-np.mean([x for x, _ in res])), rel_tol=1e-9)
+    assert math.isclose(m["tasks.tgt.acc"], np.mean([g for _, g in res]), rel_tol=1e-9)
+    assert "tasks.tgt.acc_norm" not in m and m["tasks.tgt.items"] == 3
+
+
+def test_batched_scoring_equals_one_by_one(tmp_path):
+    """score_many (the options of several items as rows of one zero-padded batch) gives what score gives per sequence;
+    the tasks on the hybrid with a real BPE."""
+    tok, eot, train, gen, part, tgt, files = task_files(tmp_path)
+    ck = make_ckpt(tmp_path / "run", V=tok.get_vocab_size())
+    blimp = tmp_path / "blimp.jsonl"
+    common = [ck, "--tokenizer", tmp_path / "tok.json", "--data", tmp_path / "valid.bin", "--seqs", 1, "--len", 16,
+              "--only", "tasks", "--tasks", ",".join(str(f) for f in (files["gen"], files["part"], files["tgt"], blimp))]
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    tern(*common, "--batch", 1, "--task-batch", 1, "--out", a)
+    tern(*common, "--batch", 8, "--task-batch", 8, "--out", b)
+    (ra,), (rb,) = records(a), records(b)
+    assert ra["metrics"] == rb["metrics"] and ra["series"] == rb["series"]
+    assert rb["metrics"]["tasks.blimp.items"] == 6
+
+
+@pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+def test_compiled_cpu_and_gpu_equal_interpreter(ckpt, tmp_path):
+    np.save(tmp_path / "d.npy", np.random.default_rng(3).integers(0, 70, (2, 33)))
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    args = [ckpt, "--data", tmp_path / "d.npy", "--tokenizer", "none", "--seqs", 2, "--len", 32, "--reps", 1,
+            "--only", "lm,induction,recall,consistency,memory"]
+    tern(*args, "--out", tmp_path / "i.jsonl")
+    tern(*args, "--out", tmp_path / "c.jsonl", binary=exe)
+    tern(*args, "--out", tmp_path / "g.jsonl", binary=exe, dev="gpu")
+    (a,), (b,), (g,) = records(tmp_path / "i.jsonl"), records(tmp_path / "c.jsonl"), records(tmp_path / "g.jsonl")
+    for r in (b, g):
+        assert r["metrics"] == a["metrics"] and r["series"] == a["series"] and r["data"] == a["data"]
