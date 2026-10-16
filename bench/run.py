@@ -35,9 +35,9 @@ ADAPTER_SOURCES = [ADAPTER, STD / "modelbench.tern", STD / "bpe.tern", STD / "js
 BIGRAM = EX / "modelbench_bigram.tern"
 STANDARD = ["--only", "lm,induction,recall,needle,tasks,memory,consistency,speed", "--reps", "1"]
 
-# the table: (column, metric); task columns use acc_norm where lm-evaluation-harness reports it for the task
+# the table: (column, metric); HellaSwag acc_norm (as usually reported), the other tasks acc
 TASK_COLS = [("HellaSwag", "tasks.hellaswag.acc_norm"), ("ARC-E", "tasks.arc_easy.acc"),
-             ("ARC-C", "tasks.arc_challenge.acc_norm"), ("PIQA", "tasks.piqa.acc"), ("WinoGr", "tasks.winogrande.acc"),
+             ("ARC-C", "tasks.arc_challenge.acc"), ("PIQA", "tasks.piqa.acc"), ("WinoGr", "tasks.winogrande.acc"),
              ("LAMBADA", "tasks.lambada_openai.acc"), ("LAMB ppl", "tasks.lambada_openai.ppl"),
              ("BLiMP", "tasks.blimp.acc"), ("capitals", "tasks.capitals.acc"), ("facts", "tasks.facts.acc"),
              ("a+b", "tasks.arith_add.acc"), ("a*b", "tasks.arith_mul.acc")]

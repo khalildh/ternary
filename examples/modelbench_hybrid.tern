@@ -8,21 +8,23 @@
 # Defaults that differ from the suite's (the hybrid is trained on the mixed corpus with its 32768-token BPE):
 # --data data/mix/valid.bin, --tokenizer RUN/tokenizer.json (else data/mix/tokenizer.json); given options win.
 #
-# score: the training forward (HM.logits, every position in one pass) on the sequence zero-padded to a length
-# bucket (16, 32, 64, ... up to the trained window T): the forward is causal and every other op is per row, so the
-# first n rows are the logits of the n tokens exactly (tests/test_modelbench_hybrid.py). One context per bucket,
+# score: the training forward (HM.logits, every position in one pass) on the sequence zero-padded to a power-of-two
+# length (32 .. the trained window T): the forward is causal and every other op is per row, so the
+# first n rows are the logits of the n tokens exactly (tests/test_modelbench_hybrid.py). One context per length,
 # made when first needed. score_many: several sequences as the rows of one batch (multiple-choice tasks: the
-# choices of an item together), --batch rows at most.
+# options of a few items together), --batch rows at most (default 8) and 512 tokens per batch.
 # decoder: examples/hybrid_int_decode.tern (one row, the quantized K / V cache), bit for bit the training forward.
 # Logits are Q16 integers, divided by 65536.
 #
 # Device: TERN_DEVICE=cpu (the default here: the tensor code) or gpu / auto (gpu kernels; the same integers).
+# Memory: ~2.5 GB with the GPU (the parameters, their half copies, six contexts), less on the CPU.
 
 import modelbench as B
 from modelbench import Model, Decoder
 import hybrid_int_model as HM
-from hybrid_int_model import Ctx, GBufs
 import hybrid_int_decode as Dec
+import int_params as IP
+from hybrid_int_model import Mat
 
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
 
@@ -60,77 +62,80 @@ if -has_opt(argv0, "--tokenizer") {
 let cfg = B.config(argv)
 let RUN = parent(cfg.model)
 let C = Dec.load_cfg(B.opt(cfg, "cfg", RUN))
-let P = Dec.load_params(C, cfg.model)
+# the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
+# int16 master, gradient or momentum: ~0.9 GB less than Dec.load_params), the gains
+fn load_infer(c: HM.Cfg, dir) -> HM.Params {
+    let mats = []
+    for i in 0..HM.n_mats(c) {
+        let p = dir + "/" + Dec.mat_name(i)
+        let W = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
+        push(mats, Mat { P: zeros("int16", [0, 0]), e: load_tensor(p + ".e.npy", "int64", 1), W: W,
+                         G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]) })
+    }
+    let gains = []
+    for i in 0..2 * c.NL + 1 {
+        push(gains, HM.gain_of(load_tensor(dir + "/" + Dec.gain_name(c, i) + ".npy", "int64", 1), 0))
+    }
+    return HM.params(mats, gains)
+}
+let P = load_infer(C, cfg.model)
 let Q16 = 1.0 / 65536.0
 let MAXB = max(parse_int(B.opt(cfg, "batch", "8")), 1)
 
-# ---- score: the training forward on length buckets (multiples of 16 up to 256, of 64 beyond), one context per
-# (rows, bucket), the CTX_KEEP most recently used kept; the GPU contexts share the matrices' half copies (made once)
-let CTX_KEEP = 6
+# ---- score: the training forward on a few fixed shapes, so that the run allocates a bounded number of contexts
+# (each holds the whole forward's tape and, on the GPU, scratch for N = rows x T tokens): T a power of two from 32 to
+# the window, rows_for(T) = min(--batch, max(1, TOKENS / T)) rows (the batch zero-padded with empty rows). Every context
+# is kept (one per T); the GPU contexts share the decoder's half copies of the matrices (HM.inference_only: forward-only contexts).
+let TOKENS = 512
 let ctx_keys = []
 let ctxs = []
-let first_g = []
 fn bucket(n) -> int {
-    let q = 16
-    if n > 256 { q = 64 }
-    return min(HM.cdiv(max(n, 1), q) * q, C.T)
+    let b = 32
+    while b < n { b = b * 2 }
+    return min(b, C.T)
 }
+fn rows_for(T) -> int { return min(MAXB, max(1, HM.fdiv(TOKENS, T))) }
 fn ctx_for(rows, T) -> HM.Ctx {
     let key = rows * 100000 + T
     for i in 0..len(ctx_keys) {
-        if ctx_keys[i] == key {
-            let X = ctxs[i]
-            if i + 1 < len(ctxs) {                     # most recently used last
-                ctx_keys = concat(concat(slice(ctx_keys, 0, i), slice(ctx_keys, i + 1, len(ctx_keys))), [key])
-                ctxs = concat(concat(slice(ctxs, 0, i), slice(ctxs, i + 1, len(ctxs))), [X])
-            }
-            return X
-        }
+        if ctx_keys[i] == key { return ctxs[i] }
     }
     let X = HM.ctx(Dec.with_bt(C, rows, T), GPU)
-    if GPU {
-        if len(first_g) == 0 {
-            push(first_g, X.G)
-        } else {
-            let G0 = first_g[0]
-            X = Ctx { G: GBufs { WH: G0.WH, WT: G0.WT, sync: G0.sync, RB: G0.RB, ..X.G }, ..X }
-        }
-    }
-    if len(ctxs) >= CTX_KEEP {
-        ctx_keys = slice(ctx_keys, 1, len(ctx_keys))
-        ctxs = slice(ctxs, 1, len(ctxs))
-    }
     push(ctx_keys, key)
     push(ctxs, X)
     return X
 }
 
-# the logits (Q16, rows x T) of up to MAXB sequences of at most T tokens, as rows of one batch
-fn forward_rows(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
-    let n = 0
-    for s in seqs { n = max(n, len(s)) }
-    if n > C.T { panic(format("modelbench_hybrid: a sequence of {} tokens, the model's window is {}", n, C.T)) }
-    let T = bucket(n)
-    let R = len(seqs)
+# the logits (Q16, len x V each) of sequences of at most T tokens, as rows of one batch (at most rows_for(T) of them)
+fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
+    let R = rows_for(T)
     let X = ctx_for(R, T)
     let tok = zeros("int64", [R * T])
-    for r in 0..R { assign(tok[r * T..r * T + len(seqs[r])], seqs[r]) }
+    for r in 0..len(seqs) { assign(tok[r * T..r * T + len(seqs[r])], seqs[r]) }
     if GPU { gpu_batch_begin() }
     HM.logits(X, P, tok)
     if GPU { gpu_batch_end() }
     let out = []
-    for r in 0..R { push(out, cast(X.LOG[r * T..r * T + len(seqs[r])], "float32") * Q16) }
+    for r in 0..len(seqs) { push(out, cast(X.LOG[r * T..r * T + len(seqs[r])], "float32") * Q16) }
     return out
 }
 
-fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] { return forward_rows([tok])[0] }
+fn longest(seqs: list[tensor[int64, 1]]) -> int {
+    let n = 0
+    for s in seqs { n = max(n, len(s)) }
+    if n > C.T { panic(format("modelbench_hybrid: a sequence of {} tokens, the model's window is {}", n, C.T)) }
+    return n
+}
+
+fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] { return forward_rows([tok], bucket(longest([tok])))[0] }
 
 fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
     let out = []
+    let T = bucket(longest(seqs))
     let i = 0
     while i < len(seqs) {
-        let j = min(i + MAXB, len(seqs))
-        for lg in forward_rows(slice(seqs, i, j)) { push(out, lg) }
+        let j = min(i + rows_for(T), len(seqs))
+        for lg in forward_rows(slice(seqs, i, j), T) { push(out, lg) }
         i = j
     }
     return out
@@ -138,6 +143,7 @@ fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
 
 # ---- the decoder: one row, the quantized K / V cache of the trained window
 let S = Dec.new(C, P, 1, C.T, GPU)
+HM.inference_only(S.X)
 fn reset() { Dec.reset(S) }
 fn step(token: int) -> tensor[float32, 1] {
     return cast(Dec.step(S, tensor([token], "int64"))[0], "float32") * Q16

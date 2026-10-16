@@ -288,6 +288,17 @@ fn wt_rows(c: Cfg, KP, i) {
     return p64(mat_shape(c, i)[1])
 }
 
+# Inference with several contexts of one model (examples/modelbench_hybrid.tern: one per batch shape): after
+# inference_only(X), every context made by ctx is for the forward only: one attention-probability buffer for all
+# layers, the backward's GPU scratch at size 1, and (GPU) X's half copies of the matrices (WH, WT: made once by
+# gpu_sync) instead of its own. Only for X's parameters, and never for training.
+let SHARED_W: list[GBufs] = []
+let INFER: list[logic] = []
+fn inference_only(X: Ctx) {
+    if len(INFER) == 0 { push(INFER, true) }
+    if X.gpu & len(SHARED_W) == 0 { push(SHARED_W, X.G) }
+}
+
 fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
@@ -323,18 +334,37 @@ fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     }
     let WH = []
     let WT = []
-    for i in 0..1 + 4 * c.NL {
-        let sh = mat_shape(c, i)
-        push(WH, zeros("int16", [p64(sh[0]) * p64(sh[1])]))
-        push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
+    let sync = [0]
+    if len(SHARED_W) > 0 {                            # inference_only: another context's copies
+        WH = SHARED_W[0].WH
+        WT = SHARED_W[0].WT
+        sync = SHARED_W[0].sync
+    } else {
+        for i in 0..1 + 4 * c.NL {
+            let sh = mat_shape(c, i)
+            push(WH, zeros("int16", [p64(sh[0]) * p64(sh[1])]))
+            push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
+        }
     }
     let mo = p64(max(c.V, 3 * c.D))
-    return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [BHTT]), DS: zeros("int64", [BHTT]),
+    # inference (after inference_only): the backward's and the rule's scratch at size 1, the limb partials of the forward
+    let bt = BHTT
+    let nq = NP * mo
+    let ncols = max(c.V, 3 * c.D)
+    let nct = N
+    if len(INFER) > 0 {
+        bt = 1
+        nq = 1
+        ncols = 1
+        nct = 1
+        part = 2 * N * c.D
+    }
+    return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [bt]), DS: zeros("int64", [bt]),
                    O32: zeros("int32", [N, c.D]), A2: A2, SKV: SKV, KN: KN, Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [N]), RK: zeros("int64", [N]),
-                   QH: zeros("int16", [NP * mo]), QT: zeros("int16", [mo * NP]), AH: AH, FH: zeros("int16", [NP * p64(c.D)]),
-                   XH: XH, WH: WH, WT: WT, sync: [0], KM: zeros("int64", [3 * max(c.V, 3 * c.D)]),
-                   PART: zeros("int32", [part]), CT: zeros("int64", [N, c.D]), CP: zeros("int64", [cdiv(N, 32) * c.D]),
-                   UM: zeros("int64", [2 * cdiv(N, 32) * max(c.V, 3 * c.D)]), SAT: zeros("int32", [3]),
+                   QH: zeros("int16", [nq]), QT: zeros("int16", [nq]), AH: AH, FH: zeros("int16", [NP * p64(c.D)]),
+                   XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
+                   PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
+                   UM: zeros("int64", [2 * cdiv(nct, 32) * ncols]), SAT: zeros("int32", [3]),
                    FL: zeros("int32", [2]), RB: rule_bufs(c, true) }
 }
 
@@ -377,7 +407,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(HQ, zeros("int8", [N, D]))
         push(HA, zeros("int64", [N]))
         push(QKV, zeros("int32", [N, 3 * D]))
-        push(PR, zeros("int32", [c.B, c.H, c.T, c.T]))
+        if len(INFER) > 0 & l > 0 { push(PR, PR[0]) } else { push(PR, zeros("int32", [c.B, c.H, c.T, c.T])) }
         push(O8, zeros("int8", [N, D]))
         push(OA, zeros("int64", [N]))
         push(MQ, zeros("int8", [N, D]))
