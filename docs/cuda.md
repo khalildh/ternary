@@ -100,6 +100,28 @@ Command line (used by the fake driver): `python -m tern.ptxsim run DIR`. DIR hol
 The buffers are raw little-endian bytes. The simulator overwrites each `p*.bin` with its contents
 after the launch. It exits 0 on success, or 1 with the error message on stderr.
 
+Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
+
+- **launch.json.** Scalar kinds are `s64`, `u64`, `s32`, `u32` and `f32`. An `f32` value is
+  written as the exact float32 value (`%.17g`), and may be `NaN`, `Infinity` or `-Infinity`
+  (Python's json accepts these). Buffer files are `p<i>.bin`, where `i` is the parameter's
+  index, so the scalars leave gaps. The simulator rewrites each file with exactly its original
+  byte count.
+- **PTX validity.** `atom.add.s64` isn't valid PTX, so use `.u64`. `ld.param` of a call's return
+  value can't be predicated.
+- **Partial warps.** In a block whose size isn't a multiple of 32, a collective in the last warp
+  names only the lanes that exist, never `0xffffffff`.
+- **`bar.sync` (`.aligned`).** Every thread of a block must reach it at the same instruction. A
+  barrier reachable from several sites is `barrier.sync`.
+- **Errors in the simulator** (`PtxError`) for behaviour the ISA leaves undefined: an integer
+  div/rem by zero, `div.s` of MIN / -1, a shuffle reading a lane outside the membermask, a
+  membermask naming exited or nonexistent lanes, an out-of-bounds or unaligned access, and
+  deadlocks. Shared memory and registers start as 0xA5 bytes, so reading uninitialized memory
+  shows up as a mismatch.
+- **Not supported:** the `.rz` / `.rm` / `.rp` roundings on add/sub/mul/fma, approximate
+  div/sqrt/rcp, f16 arithmetic, recursion, indirect calls, `bar.sync` with a thread count. The
+  emitter needs none of these.
+
 ## Host runtime (tern/rt_cuda.c)
 
 - **Loading the driver.** It dlopens `$TERN_LIBCUDA`, or `libcuda.so.1` if that's unset, at the
