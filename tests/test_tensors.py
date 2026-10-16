@@ -4,14 +4,13 @@ broadcasting, reductions that do not depend on TERN_THREADS, kernel dispatch equ
 existing builtins, checker errors, and the tensor rewrite of the integer forward pass."""
 
 import os
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref as R
 from tern.check import check_source
 from tern.compiler import build
@@ -20,8 +19,8 @@ from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

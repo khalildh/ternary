@@ -4,20 +4,19 @@ survive collections intact, checked against the interpreter with TERN_GC_STRESS=
 (a collection on every allocation)."""
 
 import os
-import platform
 import re
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

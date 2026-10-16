@@ -7,7 +7,6 @@ scales, momentum, normalizers), bit for bit; one step at the full d192 shape; a 
 resumed ends bit for bit like one that was not stopped."""
 
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -16,12 +15,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref_hybrid as IH
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
-on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+on_metal = target.RUNS_COMPILED
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 SMALL = [70, 32, 2, 2, 6, 1, 2, 20]   # V D NL H F KVQ B T
 

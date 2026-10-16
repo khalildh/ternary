@@ -5,19 +5,18 @@ byte-identical, and the single-threaded run must match numpy. (The trit update, 
 tensors, is checked at TERN_THREADS 1 and 8 by tests/test_ptrit.py.)"""
 
 import os
-import platform
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref as R
 from tern.compiler import build
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 THREADS = [2, 3, 4, 8]

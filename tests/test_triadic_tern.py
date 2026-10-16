@@ -3,22 +3,21 @@ writes equal the dense matrix-product ones, stored triples are recalled, delta u
 erases remove them, shared code bits generalize; interpreted and compiled output agree."""
 
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_demo.tern"
 ARGS = ["60", "4", "1000"]
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

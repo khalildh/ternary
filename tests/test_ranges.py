@@ -2,21 +2,20 @@
 range check. Values at the edges of the 40-trit range must still wrap exactly like the
 interpreter wherever the proof does not hold; and the elision must actually happen where it does."""
 
-import platform
 import random
 import re
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

@@ -8,9 +8,7 @@ the weighted loss Σ w ce / max(Σ w, 1) and its gradient against MLX (0 / 1 mas
 to the mean loss bit for bit, AdamW steps of finetune_chat.py's optimizer on padded batches against MLX, and
 phase0/finetune_chat.py --dump-batches end to end."""
 
-import platform
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,11 +18,12 @@ import pytest
 
 pytest.importorskip("mlx.core")
 
+from tern import target
 from tern.compiler import build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_train.tern"
-on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+on_metal = target.RUNS_COMPILED
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 SMALL = ["--vocab", "70", "--dim", "32", "--layers", "2", "--heads", "2", "--ffn-dk", "6", "--batch-size", "2",
          "--seq-len", "20"]

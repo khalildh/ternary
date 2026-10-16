@@ -3,20 +3,20 @@ tern tests (hard-attention forward pass on hand-built trit models, the decompile
 committed trained models against their committed decompiled programs) pass interpreted and
 compiled, and tprog_verify.tern reports full fidelity for every hard-attention model."""
 
-import platform
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
+
 ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

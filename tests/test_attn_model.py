@@ -6,8 +6,6 @@ gives the same bits as the whole-sequence forward, with and without GPU batches 
 
 import json
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,12 +15,13 @@ import pytest
 
 mx = pytest.importorskip("mlx.core")
 
+from tern import target
 from tern.compiler import build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "attn_lm.tern"
 needs_metal = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang and Metal on Apple Silicon",
 )
 

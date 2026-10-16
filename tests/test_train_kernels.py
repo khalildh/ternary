@@ -5,13 +5,12 @@ oracle of the tern update examples/trit_update.tern: tests/test_ptrit.py, tests/
 against an independent scalar Python version of docs/integer_update.md and the float rule."""
 
 import math
-import platform
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref_update as IU
 from tern import trainops
 from tern.compiler import build
@@ -19,8 +18,8 @@ from tern.interp import Interpreter
 from tern.runtime import TernError
 
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 ETA, GAMMA = 1 << 16, 6554

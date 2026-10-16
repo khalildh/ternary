@@ -47,10 +47,12 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
 // x0 = closure {code, captured boxes...}, x1 = the 8 argument slots. Calls code with the
 // closure in x15 and the arguments in x0..x7, as compiled tern code calls a function value.
 int64_t rt_call_closure(int64_t closure, const int64_t *args);
+#define RT_STR2(x) #x
+#define RT_STR(x) RT_STR2(x)
 __asm__(
     ".text\n"
     ".p2align 2\n"
-    "_rt_call_closure:\n"
+    RT_STR(__USER_LABEL_PREFIX__) "rt_call_closure:\n"
     "    stp x29, x30, [sp, #-16]!\n"
     "    mov x29, sp\n"
     "    mov x15, x0\n"

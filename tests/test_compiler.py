@@ -1,20 +1,19 @@
 """Differential tests: compiled ARM64 output must equal the interpreter's."""
 
-import platform
 import random
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import INT_MAX, TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 ROOT = Path(__file__).resolve().parent.parent

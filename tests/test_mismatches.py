@@ -6,21 +6,20 @@ docs/LANGUAGE.md §26 lists the differences that remain.
 """
 
 import json
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern import compiler, parser as P
 from tern.diagnostics import check_source
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 ROOT = Path(__file__).resolve().parent.parent

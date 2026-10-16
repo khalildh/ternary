@@ -8,22 +8,21 @@ a template, print exactly the same through the step machine as through the tern 
 runtime error's message and position."""
 
 import os
-import platform
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

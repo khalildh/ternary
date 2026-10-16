@@ -3,18 +3,17 @@ loop allocates every iteration or is a short bounded innermost `for`; a long non
 in one task must still let another task's collection stop the world."""
 
 import os
-import platform
 import re
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 SPIN = """

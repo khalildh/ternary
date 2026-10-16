@@ -2,19 +2,19 @@
 tests (variants against plain tern, the merge rules, compiled merges against the source merge, a paired-flip
 fork) pass interpreted and compiled; one scenario of the experiment prints its tables and decompiled merges."""
 
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
+
 ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

@@ -1,18 +1,17 @@
 """Edge cases of the table-lookup matvec kernel (tern/kernels.py) against numpy."""
 
-import platform
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.kernels import MATVEC_CHUNK, MATVEC_ROWS
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

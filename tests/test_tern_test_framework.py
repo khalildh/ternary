@@ -3,19 +3,19 @@ tests, reports with positions, exit status; the interpreter and the compiled run
 the same thing."""
 
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
+
 ROOT = Path(__file__).resolve().parent.parent
 ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 
-compiled_ok = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
-MODES = [[], pytest.param(["--compiled"], marks=pytest.mark.skipif(not compiled_ok, reason="needs clang on Apple Silicon"))]
+compiled_ok = target.RUNS_COMPILED
+MODES = [[], pytest.param(["--compiled"], marks=pytest.mark.skipif(not compiled_ok, reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)"))]
 
 
 def run(*args, cwd):

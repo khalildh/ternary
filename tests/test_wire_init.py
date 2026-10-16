@@ -4,20 +4,20 @@ finite differences, the hinge errors, the update) pass interpreted and compiled;
 experiment prints its summary table."""
 
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
+
 ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 ENV = {**os.environ, "TERN_PATH": str(ROOT / "examples")}   # init.tern imports examples/trit_update.tern
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

@@ -1,13 +1,12 @@
 """Packed trit vectors: interpreter semantics, then compiled-vs-interpreted output."""
 
-import platform
 import random
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import tvec as T
 from tern.compiler import build
 from tern.interp import Interpreter
@@ -15,8 +14,8 @@ from tern.runtime import FALSE, INT_MAX, NEG, POS, TRUE, ZERO, TernError, bdivmo
 
 SIZES = [0, 1, 127, 128, 129, 1000]
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

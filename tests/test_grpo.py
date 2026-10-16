@@ -4,9 +4,7 @@ flat parameters) are the tokens examples/chat_attn.tern and the MLX backend draw
 gradient equals MLX's (triadic/hybrid_ref.py pggrad); interpreter and compiled program agree bit for bit."""
 
 import json
-import platform
 import random
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,12 +17,13 @@ pytest.importorskip("mlx.core")
 from phase0.babi import check, check_strict, step_reward, step_score  # noqa: E402
 from phase0.babi_rl import (load_ragged, read_samples, save_ragged, write_model, write_questions,  # noqa: E402
                             write_vocab)
+from tern import target
 from tern.compiler import build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "grpo.tern"
 TOKENIZER = ROOT / "data" / "tokenizer.json"
-on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+on_metal = target.RUNS_COMPILED
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 needs_tok = pytest.mark.skipif(not TOKENIZER.exists(), reason="needs data/tokenizer.json")
 SMALL = ["--vocab", "70", "--dim", "32", "--layers", "2", "--heads", "2", "--ffn-dk", "6", "--batch-size", "2",

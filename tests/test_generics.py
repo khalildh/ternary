@@ -1,13 +1,12 @@
 """Generic (let-polymorphic) functions and mutual recursion between nested functions in the
 compiler: compiled output and exit code must equal the interpreter's."""
 
-import platform
 import re
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
@@ -15,8 +14,8 @@ from tern.runtime import TernError
 from test_call_groups import PROGRAMS as CALL_GROUPS
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

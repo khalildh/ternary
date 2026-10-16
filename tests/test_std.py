@@ -3,20 +3,19 @@ agrees with the interpreter's Python fast paths and with compiled code; std code
 user definitions; primitives are not reachable from programs."""
 
 import os
-import platform
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern import std as STD
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 native_only = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

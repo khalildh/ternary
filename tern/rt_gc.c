@@ -49,6 +49,7 @@
 #include <string.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include "rt_platform.h"
 #include <unistd.h>
 
 void rt_error(const char *msg);
@@ -132,7 +133,7 @@ static void init(void) {
     if (heap == MAP_FAILED || pages == MAP_FAILED) rt_error("gc: cannot reserve the heap");
     for (int c = NCLASSES - 1; c >= 0; c--)
         for (uint32_t s = 0; s <= class_size[c] / 16; s++) size_to_class[s] = (uint8_t)c;
-    main_rec.stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    main_rec.stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
     threads = self_rec = &main_rec;
     const char *e = getenv("TERN_GC_STRESS");
     stress = e && *e && *e != '0';
@@ -381,7 +382,7 @@ void rt_gc_collect(void) {
 static thread_rec *me(void) {
     if (!self_rec) {  // a thread rt_conc.c did not start (e.g. a C worker): adopt it, for good
         thread_rec *t = calloc(1, sizeof *t);
-        t->stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+        t->stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
         self_rec = t;
         pthread_mutex_lock(&gc_lock);  // (not yet in `threads`, so no collection waits for us)
         t->next = threads, threads = t;
@@ -448,7 +449,7 @@ void rt_gc_thread_start(void *rec) {
     thread_rec *t = rec;
     self_rec = t;
     pthread_mutex_lock(&gc_lock);
-    t->stack_hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    t->stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
     __atomic_store_n(&t->safe, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&gc_lock);
 }

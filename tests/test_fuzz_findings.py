@@ -5,18 +5,17 @@ disagree, kept as a strict xfail with the issue described until it is fixed: whe
 one pass (XPASS fails the run), drop its xfail mark and the matching gen.KNOWN entry.
 """
 
-import platform
-import shutil
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.fuzz import gen as G
 from tern.fuzz.run import compare, describe
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 SMOKE_SEED = 900

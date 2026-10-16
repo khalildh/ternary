@@ -14,8 +14,6 @@ Native-only: the same compiled (bit-identical to the interpreter)."""
 
 import json
 import math
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,11 +23,13 @@ import pytest
 
 from phase0 import nla_prep as NP
 
+from tern import target
+
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "nla.tern"
 BASE = "f85eea4"                     # the commit before the override entry points (tests/test_nla_tern.py (a))
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang and Metal on Apple Silicon",
 )
 

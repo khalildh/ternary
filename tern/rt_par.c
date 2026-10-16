@@ -25,7 +25,7 @@
 // TERN_PARALLEL=seq runs every parallel loop sequentially on the calling thread (for timing
 // and debugging); TERN_PARALLEL=cpu makes `gpu parallel for` loops use this CPU path.
 
-#include <dispatch/dispatch.h>
+#include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -183,6 +183,26 @@ static uint64_t chunk_count(uint64_t n) {
     return chunks > n ? n : chunks;
 }
 
+typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
+
+// One parallel loop: iterations lo .. lo + n - 1 in `chunks` contiguous chunks (the first `extra` one longer).
+typedef struct {
+    par_body body;
+    par_value value;
+    int64_t *ctx, lo, op, *part;  // part: a reduction's per-chunk results
+    uint64_t chunks, size, extra;
+} par_job_t;
+
+static void run_chunk(void *p, size_t c) {
+    const par_job_t *j = p;
+    uint64_t start = c * j->size + (c < j->extra ? c : j->extra);
+    uint64_t end = start + j->size + (c < j->extra);
+    rt_thread_overflow_guard();  // a worker thread: recursion in the body may overflow (tern/rt.c)
+    par_depth++;
+    for (uint64_t k = start; k < end; k++) j->body(j->ctx, j->lo + (int64_t)k);
+    par_depth--;
+}
+
 void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
     if (hi <= lo) return;
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
@@ -192,26 +212,29 @@ void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
         par_depth--;
         return;
     }
-    uint64_t chunks = chunk_count(n);
-    uint64_t size = n / chunks, extra = n % chunks;
-    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
-        uint64_t start = c * size + (c < extra ? c : extra);
-        uint64_t end = start + size + (c < extra);
-        rt_thread_overflow_guard();  // a worker thread: recursion in the body may overflow (tern/rt.c)
-        par_depth++;
-        for (uint64_t j = start; j < end; j++) fn(ctx, lo + (int64_t)j);
-        par_depth--;
-    });
+    par_job_t job = {.body = fn, .ctx = ctx, .lo = lo, .chunks = chunk_count(n)};
+    job.size = n / job.chunks, job.extra = n % job.chunks;
+    dispatch_apply_f(job.chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &job, run_chunk);
 }
 
 // -- reductions. op: 0 sum, 1 min, 2 max, 3 all (Kleene and = min), 4 any (or = max)
-
-typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
 
 int64_t rt_par_combine(int64_t op, int64_t a, int64_t b) {
     if (op == 0) return rt_add(a, b);
     if (op == 1 || op == 3) return a < b ? a : b;
     return a > b ? a : b;
+}
+
+static void reduce_chunk(void *p, size_t c) {
+    const par_job_t *j = p;
+    uint64_t start = c * j->size + (c < j->extra ? c : j->extra);
+    uint64_t end = start + j->size + (c < j->extra);
+    rt_thread_overflow_guard();
+    par_depth++;
+    int64_t acc = j->value(j->ctx, j->lo + (int64_t)start);
+    for (uint64_t k = start + 1; k < end; k++) acc = rt_par_combine(j->op, acc, j->value(j->ctx, j->lo + (int64_t)k));
+    par_depth--;
+    j->part[c] = acc;
 }
 
 static const char *const reduce_names[] = {"sum", "min", "max", "all", "any"};
@@ -237,21 +260,12 @@ int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, in
         par_depth--;
         return acc;
     }
-    uint64_t chunks = chunk_count(n);
-    uint64_t size = n / chunks, extra = n % chunks;
-    int64_t *part = malloc(chunks * sizeof(int64_t));  // plain ints, so invisible to the GC is fine
-    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
-        uint64_t start = c * size + (c < extra ? c : extra);
-        uint64_t end = start + size + (c < extra);
-        rt_thread_overflow_guard();
-        par_depth++;
-        int64_t acc = fn(ctx, lo + (int64_t)start);
-        for (uint64_t j = start + 1; j < end; j++) acc = rt_par_combine(op, acc, fn(ctx, lo + (int64_t)j));
-        par_depth--;
-        part[c] = acc;
-    });
+    par_job_t job = {.value = fn, .ctx = ctx, .lo = lo, .op = op, .chunks = chunk_count(n)};
+    job.size = n / job.chunks, job.extra = n % job.chunks;
+    int64_t *part = job.part = malloc(job.chunks * sizeof(int64_t));  // plain ints, so invisible to the GC is fine
+    dispatch_apply_f(job.chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &job, reduce_chunk);
     int64_t acc = part[0];
-    for (uint64_t c = 1; c < chunks; c++) acc = rt_par_combine(op, acc, part[c]);
+    for (uint64_t c = 1; c < job.chunks; c++) acc = rt_par_combine(op, acc, part[c]);
     free(part);
     return acc;
 }
