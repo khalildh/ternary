@@ -8,7 +8,6 @@ import json
 import math
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -80,7 +79,7 @@ def op(insn, d, srcs, q=False, dreg=None):
 
     def addr(pname, size):
         return [f"  ld.param.u64 %base, [{pname}];", f"  mul.wide.u32 %off, %tix, {size};",
-                f"  add.s64 %addr, %base, %off;"]
+                "  add.s64 %addr, %base, %off;"]
     bufs = []
     for nm, (t, vals) in zip(names, srcs):
         if t == "pred":
@@ -609,8 +608,8 @@ def test_f64_arith():
     xs = np.array([1.0, 1 / 3, -2.5, 1e300, 7.0], np.float64)
     ys = np.array([3.0, 3.0, 0.5, 1e10, 0.0], np.float64)
     assert (op("add.rn.f64 %d, %a, %b", "f64", [("f64", xs), ("f64", ys)]) == xs + ys).all()
-    assert (op("mul.rn.f64 %d, %a, %b", "f64", [("f64", xs), ("f64", ys)]) == xs * ys).all()
     with np.errstate(all="ignore"):
+        assert (op("mul.rn.f64 %d, %a, %b", "f64", [("f64", xs), ("f64", ys)]) == xs * ys).all()
         assert (op("div.rn.f64 %d, %a, %b", "f64", [("f64", xs), ("f64", ys)]) == xs / ys).all()
 
 
@@ -818,3 +817,1046 @@ def test_cvt_round_to_integral():
     assert list(got.view(np.uint32)) == [0, bits32(0.5), bits32(1.0), 0]
     got = op("cvt.ftz.f32.f32 %d, %a", "f32", [("f32", [2.0 ** -140, -2.0 ** -140, 1.0])])
     assert [hex(v) for v in got.view(np.uint32)] == ["0x0", "0x80000000", "0x3f800000"]
+
+
+# ---------------------------------------------------------------------------------------------
+# moves, special registers, memory
+
+def test_mov_pack_unpack_and_immediates():
+    got = op("mov.b64 %d, {%a, %b}", "b64", [("b32", [0x11223344]), ("b32", [0xAABBCCDD])])
+    assert int(got[0]) == 0xAABBCCDD11223344
+    body = """
+  ld.param.u64 %rd1, [out];
+  mov.b64 %rd2, 0x0123456789ABCDEF;
+  mov.b64 {%r1, %r2}, %rd2;
+  mov.b32 {%h1, %h2}, %r1;
+  mov.b32 %r3, {%h2, %h1};
+  mov.f32 %f1, 0f3FC00000;
+  mov.b32 %r4, %f1;
+  mov.u32 %r5, -1;
+  mov.s32 %r6, -0x10;
+  mov.b32 %r7, WARP_SZ;
+  st.global.v4.u32 [%rd1], {%r1, %r2, %r3, %r4};
+  st.global.v2.u32 [%rd1+16], {%r5, %r6};
+  st.global.u32 [%rd1+24], %r7;
+  ret;"""
+    out = np.zeros(8, np.uint32)
+    sim(entry(body), "k", 1, 1, [out])
+    assert [hex(v) for v in out[:7]] == ["0x89abcdef", "0x1234567", "0xcdef89ab", "0x3fc00000", "0xffffffff",
+                                        "0xfffffff0", "0x20"]
+
+
+def test_special_registers_3d():
+    body = """
+  ld.param.u64 %rd1, [out];
+  mov.u32 %r1, %tid.x;  mov.u32 %r2, %tid.y;  mov.u32 %r3, %tid.z;
+  mov.u32 %r4, %ntid.x; mov.u32 %r5, %ntid.y; mov.u32 %r6, %ntid.z;
+  mov.u32 %r7, %ctaid.x; mov.u32 %r8, %ctaid.y; mov.u32 %r9, %ctaid.z;
+  mov.u32 %r10, %nctaid.x; mov.u32 %r11, %nctaid.y; mov.u32 %r12, %nctaid.z;
+  mov.u32 %r13, %laneid; mov.u32 %r14, %warpid;
+  // linear thread index and block index (x fastest)
+  mad.lo.s32 %r15, %r3, %r5, %r2;
+  mad.lo.s32 %r15, %r15, %r4, %r1;
+  mad.lo.s32 %r16, %r9, %r11, %r8;
+  mad.lo.s32 %r16, %r16, %r10, %r7;
+  mul.lo.s32 %r17, %r4, %r5;
+  mul.lo.s32 %r17, %r17, %r6;
+  mad.lo.s32 %r18, %r16, %r17, %r15;
+  mul.wide.u32 %rd2, %r18, 16;
+  add.s64 %rd3, %rd1, %rd2;
+  shl.b32 %r2, %r2, 8;  shl.b32 %r3, %r3, 16;  or.b32 %r1, %r1, %r2;  or.b32 %r1, %r1, %r3;
+  shl.b32 %r8, %r8, 8;  shl.b32 %r9, %r9, 16;  or.b32 %r7, %r7, %r8;  or.b32 %r7, %r7, %r9;
+  shl.b32 %r14, %r14, 8; or.b32 %r13, %r13, %r14;
+  shl.b32 %r5, %r5, 8; shl.b32 %r6, %r6, 16; or.b32 %r4, %r4, %r5; or.b32 %r4, %r4, %r6;
+  shl.b32 %r11, %r11, 8; shl.b32 %r12, %r12, 16; or.b32 %r10, %r10, %r11; or.b32 %r10, %r10, %r12;
+  xor.b32 %r4, %r4, %r10;
+  st.global.v4.u32 [%rd3], {%r1, %r7, %r13, %r4};
+  ret;"""
+    grid, block = (3, 2, 2), (5, 3, 4)
+    nt = 60
+    out = np.zeros((12 * nt, 4), np.uint32)
+    sim(entry(body), "k", grid, block, [out])
+    for B in range(12):
+        bx, by, bz = B % 3, (B // 3) % 2, B // 6
+        for t in range(nt):
+            tx, ty, tz = t % 5, (t // 5) % 3, t // 15
+            row = out[B * nt + t]
+            assert int(row[0]) == tx | ty << 8 | tz << 16
+            assert int(row[1]) == bx | by << 8 | bz << 16
+            assert int(row[2]) == (t % 32) | (t // 32) << 8
+            assert int(row[3]) == (5 | 3 << 8 | 4 << 16) ^ (3 | 2 << 8 | 2 << 16)
+
+
+def test_ld_st_widths_and_extension():
+    body = """
+  ld.param.u64 %rd1, [out];
+  ld.param.u64 %rd2, [inp];
+  ld.global.s8 %r1, [%rd2];
+  ld.global.u8 %r2, [%rd2];
+  ld.global.s16 %r3, [%rd2+2];
+  ld.global.u16 %r4, [%rd2+2];
+  ld.global.s32 %rd3, [%rd2+4];
+  ld.global.u32 %rd4, [%rd2+4];
+  ld.global.b64 %rd5, [%rd2+8];
+  ld.global.s8 %h1, [%rd2+1];
+  cvt.u32.u16 %r5, %h1;
+  st.global.u32 [%rd1], %r1;
+  st.global.u32 [%rd1+4], %r2;
+  st.global.u32 [%rd1+8], %r3;
+  st.global.u32 [%rd1+12], %r4;
+  st.global.u64 [%rd1+16], %rd3;
+  st.global.u64 [%rd1+24], %rd4;
+  st.global.u64 [%rd1+32], %rd5;
+  st.global.u32 [%rd1+40], %r5;
+  ld.global.v2.u32 {%r6, %r7}, [%rd2+8];
+  st.global.v2.u32 [%rd1+48], {%r7, %r6};
+  ld.global.v4.u16 {%h2, %h3, %h4, %h5}, [%rd2+8];
+  st.global.v4.u16 [%rd1+56], {%h5, %h4, %h3, %h2};
+  ld.global.v4.f32 {%f1, %f2, %f3, %f4}, [%rd2+16];
+  st.global.v4.f32 [%rd1+64], {%f4, %f3, %f2, %f1};
+  st.global.u8 [%rd1+80], %r4;
+  st.global.u16 [%rd1+82], %r1;
+  ret;"""
+    inp = np.zeros(32, np.uint8)
+    inp[:16] = [0xF0, 0x85, 0x34, 0x92, 0x01, 0x00, 0x00, 0x80, 1, 2, 3, 4, 5, 6, 7, 8]
+    inp[16:32] = np.array([1.5, -2.0, 3.25, 0.0], np.float32).view(np.uint8)
+    out = np.zeros(96, np.uint8)
+    sim(entry(body, params=".param .u64 out, .param .u64 inp"), "k", 1, 1, [out, inp])
+    u32 = out[:48].view(np.uint32)
+    assert [hex(v) for v in u32[[0, 1, 2, 3, 10]]] == ["0xfffffff0", "0xf0", "0xffff9234", "0x9234", "0xff85"]
+    u64 = out[16:40].view(np.uint64)
+    assert [hex(v) for v in u64] == ["0xffffffff80000001", "0x80000001", "0x807060504030201"]
+    assert [hex(v) for v in out[48:56].view(np.uint32)] == ["0x8070605", "0x4030201"]
+    assert [hex(v) for v in out[56:64].view(np.uint16)] == ["0x807", "0x605", "0x403", "0x201"]
+    assert list(out[64:80].view(np.float32)) == [0.0, 3.25, -2.0, 1.5]
+    assert out[80] == 0x34 and out[82:84].view(np.uint16)[0] == 0xFFF0
+
+
+def test_access_faults():
+    body = """
+  ld.param.u64 %rd1, [out];
+  ld.param.u32 %r9, [n];
+  mov.u32 %r1, %tid.x;
+  mul.wide.u32 %rd2, %r1, 4;
+  add.s64 %rd3, %rd1, %rd2;
+  setp.lt.u32 %p1, %r1, %r9;
+  @%p1 ld.global.u32 %r2, [%rd3];
+  add.s32 %r2, %r2, 1;
+  @%p1 st.global.u32 [%rd3], %r2;
+  ret;"""
+    text = entry(body, params=".param .u64 out, .param .u32 n")
+    out = np.arange(5, dtype=np.uint32)
+    sim(text, "k", 1, 8, [out, 5])       # predicated-off lanes do not access memory
+    assert list(out) == [1, 2, 3, 4, 5]
+    with pytest.raises(PtxError) as e:
+        sim(text, "k", 1, 8, [out, 8])
+    msg = str(e.value)
+    assert "out of bounds" in msg and "thread (5,0,0)" in msg and "ld.global.u32 %r2, [%rd3]" in msg
+    assert "buffer parameter 0 (out)" in msg
+    mis = entry("""
+  ld.param.u64 %rd1, [out];
+  ld.global.u32 %r1, [%rd1+2];
+  ret;""")
+    with pytest.raises(PtxError, match="not aligned"):
+        sim(mis, "k", 1, 1, [np.zeros(4, np.uint32)])
+    vec = entry("""
+  ld.param.u64 %rd1, [out];
+  ld.global.v4.u32 {%r1, %r2, %r3, %r4}, [%rd1+8];
+  ret;""")
+    with pytest.raises(PtxError, match="16 bytes.*not aligned"):
+        sim(vec, "k", 1, 1, [np.zeros(16, np.uint32)])
+    wild = entry("""
+  mov.u64 %rd1, 0x1000;
+  ld.u32 %r1, [%rd1];
+  ret;""")
+    with pytest.raises(PtxError, match="not a generic address"):
+        sim(wild, "k", 1, 1, [np.zeros(4, np.uint32)])
+
+
+def test_shared_memory_garbage_generic_and_static():
+    body = """
+  .shared .align 4 .b32 sm[64];
+  .shared .align 8 .b64 sm2[2];
+  ld.param.u64 %rd1, [out];
+  mov.u32 %r1, %tid.x;
+  mov.u32 %r2, sm;
+  shl.b32 %r3, %r1, 2;
+  add.s32 %r4, %r2, %r3;
+  and.b32 %r5, %r1, 1;
+  setp.eq.u32 %p1, %r5, 0;
+  @%p1 st.shared.u32 [%r4], %r1;
+  setp.eq.u32 %p2, %r1, 0;
+  @%p2 st.shared.u32 [sm+4], 77;
+  bar.sync 0;
+  // generic loads through cvta
+  mov.u64 %rd2, sm;
+  cvta.shared.u64 %rd3, %rd2;
+  mul.wide.u32 %rd4, %r1, 4;
+  add.s64 %rd5, %rd3, %rd4;
+  ld.u32 %r6, [%rd5];
+  cvta.to.shared.u64 %rd6, %rd5;
+  ld.shared.u32 %r7, [%rd6];
+  add.s64 %rd7, %rd1, %rd4;
+  st.global.u32 [%rd7], %r6;
+  st.global.u32 [%rd7+256], %r7;
+  ld.u32 %r8, [sm+8];
+  st.global.u32 [%rd7+512], %r8;
+  ret;"""
+    out = np.zeros(3 * 64, np.uint32)
+    sim(entry(body), "k", 1, 64, [out])
+    exp = [i if i % 2 == 0 else 0xA5A5A5A5 for i in range(64)]   # shared memory starts as garbage
+    exp[1] = 77
+    assert list(out[:64]) == exp and list(out[64:128]) == exp
+    assert (out[128:] == 2).all()
+    # each block has its own shared memory: a second block sees garbage, not block 0's values
+    out2 = np.zeros(3 * 64 * 2, np.uint32)
+    body2 = body.replace("st.global.u32 [%rd7+256], %r7;", "").replace("st.global.u32 [%rd7+512], %r8;", "")
+    sim(entry(body2), "k", 2, 64, [out2])
+    assert list(out2[:64]) == exp
+
+
+def test_shared_bounds():
+    body = """
+  .shared .align 4 .b32 sm[8];
+  .shared .align 4 .b32 other[8];
+  mov.u32 %r1, %tid.x;
+  mov.u32 %r2, sm;
+  shl.b32 %r3, %r1, 2;
+  add.s32 %r4, %r2, %r3;
+  st.shared.u32 [%r4], %r1;
+  ret;"""
+    sim(entry(body), "k", 1, 8, [np.zeros(1, np.uint32)])
+    with pytest.raises(PtxError, match=r"out of bounds.*\.shared variable sm.*|thread \(8,0,0\)"):
+        sim(entry(body), "k", 1, 9, [np.zeros(1, np.uint32)])
+
+
+def test_local_arrays():
+    body = """
+  .local .align 4 .b8 arr[16];
+  ld.param.u64 %rd1, [out];
+  mov.u32 %r1, %tid.x;
+  mov.u64 %rd2, arr;
+  mov.u32 %r2, 0;
+L1:
+  mad.lo.s32 %r3, %r1, 10, %r2;
+  mul.wide.u32 %rd3, %r2, 4;
+  add.s64 %rd4, %rd2, %rd3;
+  st.local.u32 [%rd4], %r3;
+  add.s32 %r2, %r2, 1;
+  setp.lt.u32 %p1, %r2, 3;
+  @%p1 bra L1;
+  cvta.local.u64 %rd5, %rd2;
+  ld.u32 %r4, [%rd5];
+  ld.u32 %r5, [%rd5+4];
+  ld.local.u32 %r6, [arr+8];
+  ld.local.u32 %r7, [arr+12];
+  mov.u32 %r8, %ctaid.x;
+  mad.lo.s32 %r9, %r8, 20, %r1;
+  mul.wide.u32 %rd6, %r9, 16;
+  add.s64 %rd7, %rd1, %rd6;
+  st.global.v4.u32 [%rd7], {%r4, %r5, %r6, %r7};
+  ret;"""
+    out = np.zeros((40, 4), np.uint32)
+    sim(entry(body), "k", 2, 20, [out])
+    for t in range(40):
+        tx = t % 20
+        assert list(out[t]) == [tx * 10, tx * 10 + 1, tx * 10 + 2, 0xC3C3C3C3]   # arr[3] never written
+    with pytest.raises(PtxError, match="out of bounds"):
+        sim(entry(body.replace("[arr+12]", "[arr+16]")), "k", 1, 1, [out])
+
+
+def test_global_and_const_variables():
+    pre = (".global .align 4 .u32 gtab[4] = {1, 2, 3, 4};\n"
+           ".global .align 8 .u64 gcount;\n"
+           ".const .align 4 .f32 ctab[2] = {0f3F800000, 0f40000000};\n\n")
+    body = """
+  ld.param.u64 %rd1, [out];
+  ld.global.u32 %r1, [gtab+8];
+  mov.u64 %rd2, gtab;
+  ld.global.u32 %r2, [%rd2+4];
+  ld.const.f32 %f1, [ctab+4];
+  mov.b32 %r3, %f1;
+  ld.global.u64 %rd3, [gcount];
+  cvt.u32.u64 %r4, %rd3;
+  atom.global.add.u32 %r5, [gtab], 10;
+  ld.global.u32 %r6, [gtab];
+  st.global.v4.u32 [%rd1], {%r1, %r2, %r3, %r4};
+  st.global.v2.u32 [%rd1+16], {%r5, %r6};
+  ret;"""
+    out = np.zeros(6, np.uint32)
+    text = entry(body, pre=pre)
+    sim(text, "k", 1, 1, [out])
+    assert list(out) == [3, 2, 0x40000000, 0, 1, 11]
+    sim(text, "k", 1, 1, [out])   # every launch starts from the module's initializers
+    assert list(out) == [3, 2, 0x40000000, 0, 1, 11]
+
+
+def test_kernel_parameters():
+    params = ".param .u64 out, .param .s64 a, .param .u32 b, .param .f32 c, .param .s32 d, .param .u16 e, .param .f64 f"
+    body = """
+  ld.param.u64 %rd1, [out];
+  ld.param.s64 %rd2, [a];
+  ld.param.u32 %r1, [b];
+  ld.param.f32 %f1, [c];
+  ld.param.s32 %r2, [d];
+  ld.param.u16 %h1, [e];
+  ld.param.f64 %fd1, [f];
+  st.global.u64 [%rd1], %rd2;
+  st.global.u32 [%rd1+8], %r1;
+  st.global.f32 [%rd1+12], %f1;
+  st.global.u32 [%rd1+16], %r2;
+  st.global.u16 [%rd1+20], %h1;
+  st.global.f64 [%rd1+24], %fd1;
+  ret;"""
+    regs = "  .reg .b16 %h<4>;\n  .reg .b32 %r<4>;\n  .reg .b64 %rd<4>;\n  .reg .f32 %f<4>;\n  .reg .f64 %fd<2>;\n"
+    text = entry(body, params=params, regs=regs)
+    out = np.zeros(32, np.uint8)
+    sim(text, "k", 1, 1, [out, -3, 0xFFFFFFFF, 0.1, -7, 65535, 1 / 3])
+    assert out[:8].view(np.int64)[0] == -3
+    assert out[8:12].view(np.uint32)[0] == 0xFFFFFFFF
+    assert out[12:16].view(np.float32)[0] == np.float32(0.1)
+    assert out[16:20].view(np.int32)[0] == -7
+    assert out[20:22].view(np.uint16)[0] == 65535
+    assert out[24:32].view(np.float64)[0] == 1 / 3
+    with pytest.raises(PtxError, match="does not fit"):
+        sim(text, "k", 1, 1, [out, -3, 2 ** 32, 0.1, -7, 1, 0.0])
+    with pytest.raises(PtxError, match="not a buffer"):
+        sim(text, "k", 1, 1, [out, -3, out, 0.1, -7, 1, 0.0])
+    with pytest.raises(PtxError, match="parameter"):
+        sim(text, "k", 1, 1, [out])
+
+
+def test_noncontiguous_buffer_is_copied_back():
+    body = """
+  ld.param.u64 %rd1, [out];
+  mov.u32 %r1, %tid.x;
+  mul.wide.u32 %rd2, %r1, 4;
+  add.s64 %rd3, %rd1, %rd2;
+  st.global.u32 [%rd3], %r1;
+  ret;"""
+    base = np.zeros(16, np.uint32)
+    view = base[::2]
+    sim(entry(body), "k", 1, 8, [view])
+    assert list(base) == [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0]
+
+
+# ---------------------------------------------------------------------------------------------
+# control flow, barriers, warp collectives
+
+GID = """
+  mov.u32 %r1, %tid.x;
+  mov.u32 %r20, %ctaid.x;
+  mov.u32 %r21, %ntid.x;
+  mad.lo.s32 %r22, %r20, %r21, %r1;
+  ld.param.u64 %rd1, [out];
+  mul.wide.u32 %rd2, %r22, 4;
+  add.s64 %rd3, %rd1, %rd2;
+"""
+
+
+def test_divergence_and_reconvergence():
+    # lane-dependent loop trip counts and nested if/else, then a full-warp shuffle: it needs every
+    # lane back at the same instruction
+    body = GID + """
+  mov.u32 %r2, 0;
+  and.b32 %r3, %r1, 7;
+  setp.eq.u32 %p1, %r3, 0;
+  @%p1 bra SKIP;
+LOOP:
+  add.s32 %r2, %r2, %r3;
+  sub.s32 %r3, %r3, 1;
+  setp.ne.u32 %p2, %r3, 0;
+  @%p2 bra LOOP;
+SKIP:
+  and.b32 %r4, %r1, 1;
+  setp.eq.u32 %p3, %r4, 0;
+  @%p3 bra EVEN;
+  and.b32 %r5, %r1, 2;
+  setp.eq.u32 %p4, %r5, 0;
+  @%p4 bra ODD_A;
+  add.s32 %r2, %r2, 1000;
+  bra.uni ODD_END;
+ODD_A:
+  add.s32 %r2, %r2, 2000;
+ODD_END:
+  bra.uni JOIN;
+EVEN:
+  mul.lo.s32 %r2, %r2, 3;
+JOIN:
+  shfl.sync.bfly.b32 %r6, %r2, 1, 31, -1;
+  add.s32 %r7, %r2, %r6;
+  st.global.u32 [%rd3], %r7;
+  ret;"""
+
+    def val(t):
+        k = t % 8
+        v = k * (k + 1) // 2
+        if t % 2 == 0:
+            return v * 3
+        return v + (1000 if t & 2 else 2000)
+    out = np.zeros(128, np.uint32)
+    sim(entry(body), "k", 2, 64, [out])
+    assert [int(x) for x in out] == [val(t % 64) + val((t % 64) ^ 1) for t in range(128)]
+
+
+def test_exited_threads_do_not_block_barriers():
+    body = GID + """
+  .shared .align 4 .b32 sm[64];
+  setp.ge.u32 %p1, %r1, 40;
+  @%p1 exit;
+  mov.u32 %r2, sm;
+  shl.b32 %r3, %r1, 2;
+  add.s32 %r4, %r2, %r3;
+  st.shared.u32 [%r4], %r1;
+  bar.sync 0;
+  add.s32 %r5, %r1, 1;
+  rem.u32 %r5, %r5, 40;
+  shl.b32 %r5, %r5, 2;
+  add.s32 %r6, %r2, %r5;
+  ld.shared.u32 %r7, [%r6];
+  st.global.u32 [%rd3], %r7;
+  ret;"""
+    out = np.zeros(64, np.uint32)
+    sim(entry(body), "k", 1, 64, [out])
+    assert list(out[:40]) == [(t + 1) % 40 for t in range(40)] and not out[40:].any()
+
+
+def test_barrier_divergent_arrival_and_tree_reduction():
+    # threads arrive at the barrier at different times (lane-dependent work), then a shared-memory
+    # tree reduction with a barrier per level
+    body = GID + """
+  .shared .align 4 .b32 sm[256];
+  mov.u32 %r2, 0;
+  mov.u32 %r3, 0;
+W:
+  setp.ge.u32 %p1, %r3, %r1;
+  @%p1 bra WDONE;
+  add.s32 %r2, %r2, 1;
+  add.s32 %r3, %r3, 1;
+  bra.uni W;
+WDONE:
+  mov.u32 %r4, sm;
+  shl.b32 %r5, %r1, 2;
+  add.s32 %r6, %r4, %r5;
+  st.shared.u32 [%r6], %r2;
+  bar.sync 0;
+  mov.u32 %r7, 128;
+RED:
+  setp.ge.u32 %p2, %r1, %r7;
+  @%p2 bra RSKIP;
+  shl.b32 %r8, %r7, 2;
+  add.s32 %r9, %r6, %r8;
+  ld.shared.u32 %r10, [%r9];
+  ld.shared.u32 %r11, [%r6];
+  add.s32 %r11, %r11, %r10;
+  st.shared.u32 [%r6], %r11;
+RSKIP:
+  bar.sync 0;
+  shr.u32 %r7, %r7, 1;
+  setp.ne.u32 %p3, %r7, 0;
+  @%p3 bra RED;
+  ld.shared.u32 %r12, [sm];
+  st.global.u32 [%rd3], %r12;
+  ret;"""
+    out = np.zeros(512, np.uint32)
+    sim(entry(body), "k", 2, 256, [out])
+    assert (out == sum(range(256))).all()
+
+
+def test_bar_sync_at_different_instructions():
+    body = """
+  mov.u32 %r1, %tid.x;
+  setp.lt.u32 %p1, %r1, 16;
+  @%p1 bra A;
+  BAR 0;
+  bra.uni END;
+A:
+  BAR 0;
+END:
+  ret;"""
+    # bar.sync is barrier.sync.aligned: every thread must execute the same barrier instruction
+    with pytest.raises(PtxError, match="different instructions"):
+        sim(entry(body.replace("BAR", "bar.sync")), "k", 1, 64, [np.zeros(1, np.uint32)])
+    # barrier.sync (not .aligned) may be reached at different instructions
+    sim(entry(body.replace("BAR", "barrier.sync")), "k", 1, 64, [np.zeros(1, np.uint32)])
+
+
+def test_deadlocks():
+    body = """
+  mov.u32 %r1, %tid.x;
+  setp.eq.u32 %p1, %r1, 0;
+  @%p1 bra A;
+  shfl.sync.idx.b32 %r2, %r1, 0, 31, -1;
+  bra.uni END;
+A:
+  bar.sync 0;
+END:
+  ret;"""
+    with pytest.raises(PtxError, match="deadlock"):
+        sim(entry(body), "k", 1, 32, [np.zeros(1, np.uint32)])
+    body2 = """
+  mov.u32 %r1, %tid.x;
+  setp.eq.u32 %p1, %r1, 0;
+  @%p1 bra A;
+  barrier.sync 1;
+  bra.uni END;
+A:
+  barrier.sync 0;
+END:
+  ret;"""
+    with pytest.raises(PtxError, match="different barriers"):
+        sim(entry(body2), "k", 1, 64, [np.zeros(1, np.uint32)])
+
+
+def test_infinite_loop_step_limit():
+    body = "L:\n  bra.uni L;\n  ret;"
+    with pytest.raises(PtxError, match="steps"):
+        sim(entry(body), "k", 1, 1, [np.zeros(1, np.uint32)], max_steps=1000)
+
+
+def shfl_ref(mode, vals, b, c, mask=0xFFFFFFFF):
+    """The ISA's pseudocode, per lane: (value, predicate)."""
+    out = []
+    for lane in range(len(vals)):
+        bval, cval, seg = b[lane] & 31, c[lane] & 31, (c[lane] >> 8) & 31
+        maxl = (lane & seg) | (cval & ~seg)
+        minl = lane & seg
+        if mode == "up":
+            j = lane - bval
+            p = j >= maxl
+        elif mode == "down":
+            j = lane + bval
+            p = j <= maxl
+        elif mode == "bfly":
+            j = lane ^ bval
+            p = j <= maxl
+        else:
+            j = minl | (bval & ~seg)
+            p = j <= maxl
+        if not p:
+            j = lane
+        out.append((vals[j], int(p)))
+    return out
+
+
+SHFL = """
+  ld.param.u64 %rd1, [out];
+  ld.param.u64 %rd4, [pb];
+  mov.u32 %r1, %tid.x;
+  mul.wide.u32 %rd2, %r1, 4;
+  add.s64 %rd5, %rd4, %rd2;
+  ld.global.u32 %r10, [%rd5];
+  ld.global.u32 %r11, [%rd5+128];
+  mul.lo.s32 %r2, %r1, 3;
+  add.s32 %r2, %r2, 100;
+  mul.wide.u32 %rd2, %r1, 8;
+  add.s64 %rd3, %rd1, %rd2;
+  shfl.sync.MODE.b32 %r3|%p1, %r2, %r10, %r11, -1;
+  selp.u32 %r4, 1, 0, %p1;
+  st.global.v2.u32 [%rd3], {%r3, %r4};
+  ret;"""
+
+
+@pytest.mark.parametrize("mode", ["up", "down", "bfly", "idx"])
+def test_shfl_modes(mode):
+    vals = [t * 3 + 100 for t in range(32)]
+    r = np.random.default_rng(len(mode))
+    for c_kind in ("plain", "segments", "mixed"):
+        b = [int(x) for x in r.integers(0, 40, 32)]       # >= 32 too: only b[4:0] counts
+        if c_kind == "plain":
+            c = [0 if mode == "up" else 0x1F] * 32
+        elif c_kind == "segments":   # width 8: c = ((32 - width) << 8) | clamp
+            c = [(24 << 8) | (0 if mode == "up" else 0x1F)] * 32
+        else:
+            c = [int(x) for x in r.integers(0, 1 << 13, 32)]
+        out = np.zeros((32, 2), np.uint32)
+        pb = np.array(b + c, np.uint32)
+        sim(entry(SHFL.replace("MODE", mode), params=".param .u64 out, .param .u64 pb"), "k", 1, 32, [out, pb])
+        assert [tuple(int(v) for v in row) for row in out] == shfl_ref(mode, vals, b, c), (mode, c_kind)
+
+
+def test_shfl_partial_warp_and_errors():
+    # a block of 40 threads: warp 1 has 8 lanes; its membermask is 0xff
+    body = GID + """
+  mov.u32 %r2, %warpid;
+  setp.eq.u32 %p1, %r2, 1;
+  selp.b32 %r3, 0xff, 0xffffffff, %p1;
+  mul.lo.s32 %r4, %r1, 10;
+  shfl.sync.bfly.b32 %r5, %r4, SRC, 31, %r3;
+  st.global.u32 [%rd3], %r5;
+  ret;"""
+    out = np.zeros(40, np.uint32)
+    sim(entry(body.replace("SRC", "4")), "k", 1, 40, [out])
+    assert list(out) == [(t ^ 4) * 10 for t in range(40)]
+    # reading a lane outside the membermask (lane 9 does not exist in warp 1): unpredictable -> error
+    with pytest.raises(PtxError, match="not in the membermask"):
+        sim(entry(body.replace("SRC", "8")), "k", 1, 40, [out])
+    # membermask naming lanes that do not exist
+    with pytest.raises(PtxError, match="do not\\s+exist|exited"):
+        sim(entry(body.replace("0xff,", "0xffff,").replace("SRC", "1")), "k", 1, 40, [out])
+    # the executing lane must be in its own membermask
+    with pytest.raises(PtxError, match="not in its membermask"):
+        sim(entry(body.replace("0xff,", "0xfe,").replace("SRC", "1")), "k", 1, 40, [out])
+
+
+def test_shfl_in_divergent_code_with_submasks():
+    body = GID + """
+  setp.lt.u32 %p1, %r1, 16;
+  @%p1 bra LOW;
+  shfl.sync.down.b32 %r2|%p2, %r1, 2, 31, 0xffff0000;
+  add.s32 %r2, %r2, 1000;
+  bra.uni END;
+LOW:
+  shfl.sync.up.b32 %r2|%p2, %r1, 3, 0, 0x0000ffff;
+END:
+  selp.u32 %r3, 1, 0, %p2;
+  shl.b32 %r3, %r3, 16;
+  or.b32 %r2, %r2, %r3;
+  st.global.u32 [%rd3], %r2;
+  ret;"""
+    out = np.zeros(32, np.uint32)
+    sim(entry(body), "k", 1, 32, [out])
+    exp = []
+    for t in range(32):
+        if t < 16:
+            v, p = (t - 3, 1) if t >= 3 else (t, 0)
+        else:
+            v, p = (t + 2, 1) if t + 2 <= 31 else (t, 0)
+            v += 1000
+        exp.append(v | p << 16)
+    assert list(out) == exp
+    # a full membermask in divergent code: the other half never arrives
+    bad = body.replace("0xffff0000", "0xffffffff")
+    with pytest.raises(PtxError, match="deadlock|different membermasks"):
+        sim(entry(bad), "k", 1, 32, [out])
+
+
+def test_shfl_after_exit_is_an_error():
+    body = GID + """
+  setp.eq.u32 %p1, %r1, 5;
+  @%p1 exit;
+  shfl.sync.idx.b32 %r2, %r1, 0, 31, -1;
+  st.global.u32 [%rd3], %r2;
+  ret;"""
+    with pytest.raises(PtxError, match="exited"):
+        sim(entry(body), "k", 1, 32, [np.zeros(32, np.uint32)])
+
+
+def test_vote():
+    body = GID + """
+  mov.u32 %r2, %warpid;
+  setp.eq.u32 %p5, %r2, 1;
+  selp.b32 %r9, 0xfff, 0xffffffff, %p5;
+  rem.u32 %r3, %r1, 3;
+  setp.eq.u32 %p1, %r3, 0;
+  vote.sync.ballot.b32 %r4, %p1, %r9;
+  vote.sync.ballot.b32 %r5, !%p1, %r9;
+  vote.sync.any.pred %p2, %p1, %r9;
+  vote.sync.all.pred %p3, !%p1, %r9;
+  setp.lt.u32 %p6, %r1, 100;
+  vote.sync.uni.pred %p4, %p6, %r9;
+  selp.u32 %r6, 1, 0, %p2;
+  selp.u32 %r7, 2, 0, %p3;
+  selp.u32 %r8, 4, 0, %p4;
+  or.b32 %r6, %r6, %r7;
+  or.b32 %r6, %r6, %r8;
+  mul.wide.u32 %rd2, %r22, 12;
+  add.s64 %rd3, %rd1, %rd2;
+  st.global.u32 [%rd3], %r4;
+  st.global.u32 [%rd3+4], %r5;
+  st.global.u32 [%rd3+8], %r6;
+  ret;"""
+    out = np.zeros((44, 3), np.uint32)
+    sim(entry(body), "k", 1, 44, [out])
+    for t in range(44):
+        w = t // 32
+        lanes = range(32) if w == 0 else range(12)
+        ball = sum(1 << l for l in lanes if (w * 32 + l) % 3 == 0)
+        mask = 0xFFFFFFFF if w == 0 else 0xFFF
+        assert int(out[t, 0]) == ball and int(out[t, 1]) == mask & ~ball
+        assert int(out[t, 2]) == 1 | 0 | 4
+
+
+def test_bar_warp_sync_and_activemask():
+    body = GID + """
+  setp.lt.u32 %p1, %r1, 8;
+  @%p1 bra LOW;
+  bar.warp.sync 0xffffff00;
+  activemask.b32 %r2;
+  bra.uni END;
+LOW:
+  bar.warp.sync 0xff;
+  activemask.b32 %r2;
+END:
+  st.global.u32 [%rd3], %r2;
+  ret;"""
+    out = np.zeros(32, np.uint32)
+    sim(entry(body), "k", 1, 32, [out])
+    assert list(out) == [0xFF] * 8 + [0xFFFFFF00] * 24
+    with pytest.raises(PtxError, match="deadlock|different membermasks"):
+        sim(entry(body.replace("0xffffff00", "0xffffffff")), "k", 1, 32, [out])
+
+
+# ---------------------------------------------------------------------------------------------
+# atomics
+
+ATOM_ONE = GID + """
+  ld.param.u64 %rd4, [cnt];
+  ATOM
+  st.global.u32 [%rd3], %r5;
+  ret;"""
+
+
+def test_atom_add_contention_across_blocks():
+    text = entry(ATOM_ONE.replace("ATOM", "atom.global.add.u32 %r5, [%rd4], 1;"), params=".param .u64 out, .param .u64 cnt")
+    out = np.zeros(1024, np.uint32)
+    cnt = np.zeros(1, np.uint32)
+    sim(text, "k", 8, 128, [out, cnt])
+    assert cnt[0] == 1024 and sorted(out) == list(range(1024))   # every old value exactly once
+    # several waves of blocks give the same result
+    old = os.environ.get("TERN_PTXSIM_WAVE")
+    os.environ["TERN_PTXSIM_WAVE"] = "128"
+    try:
+        cnt[:] = 0
+        sim(text, "k", 8, 128, [out, cnt])
+    finally:
+        if old is None:
+            del os.environ["TERN_PTXSIM_WAVE"]
+        else:
+            os.environ["TERN_PTXSIM_WAVE"] = old
+    assert cnt[0] == 1024 and sorted(out) == list(range(1024))
+    # wrapping: counters start near the top
+    cnt[:] = 2 ** 32 - 10
+    sim(text, "k", 1, 20, [out[:20], cnt])
+    assert cnt[0] == 10 and sorted(int(v) for v in out[:20]) == sorted((2 ** 32 - 10 + k) % 2 ** 32 for k in range(20))
+
+
+def test_atom_ops_values():
+    def run(insn, init, n=40, t="u32"):
+        text = entry(ATOM_ONE.replace("ATOM", insn), params=".param .u64 out, .param .u64 cnt")
+        out = np.zeros(n, np.uint32)
+        cnt = np.array([init], NP[t])
+        sim(text, "k", 1, n, [out, cnt])
+        return [int(v) for v in out], int(cnt[0])
+    old, fin = run("atom.global.or.b32 %r5, [%rd4], %r1;", 0)
+    assert fin == 63 and set(old) <= set(range(64))
+    old, fin = run("atom.global.xor.b32 %r5, [%rd4], %r1;", 5)
+    x = 5
+    for t in range(40):
+        x ^= t
+    assert fin == x
+    old, fin = run("atom.global.and.b32 %r5, [%rd4], %r1;", 0xFFFF)
+    assert fin == 0
+    old, fin = run("atom.global.max.s32 %r5, [%rd4], %r1;", 2 ** 32 - 5, t="u32")
+    assert fin == 39                                   # -5 < 39 as .s32
+    old, fin = run("atom.global.max.u32 %r5, [%rd4], %r1;", 2 ** 32 - 5)
+    assert fin == 2 ** 32 - 5 and set(old) == {2 ** 32 - 5}
+    old, fin = run("atom.global.min.u32 %r5, [%rd4], %r1;", 17)
+    assert fin == 0
+    old, fin = run("atom.global.exch.b32 %r5, [%rd4], %r1;", 1000)
+    assert sorted(old + [fin]) == sorted([1000] + list(range(40)))
+    # inc: new = old >= b ? 0 : old + 1;  dec: new = (old == 0 || old > b) ? b : old - 1
+    old, fin = run("atom.global.inc.u32 %r5, [%rd4], 5;", 0, n=13)
+    assert sorted(old) == sorted([k % 6 for k in range(13)]) and fin == 13 % 6
+    old, fin = run("atom.global.inc.u32 %r5, [%rd4], 5;", 9, n=3)
+    assert sorted(old) == [0, 1, 9] and fin == 2
+    old, fin = run("atom.global.dec.u32 %r5, [%rd4], 5;", 2, n=8)
+    seq = [2, 1, 0, 5, 4, 3, 2, 1]
+    assert sorted(old) == sorted(seq) and fin == 0
+    old, fin = run("atom.global.dec.u32 %r5, [%rd4], 5;", 9, n=2)
+    assert sorted(old) == [5, 9] and fin == 4
+
+
+def test_atom_cas_lock_free_counter():
+    body = GID + """
+  ld.param.u64 %rd4, [cnt];
+RETRY:
+  ld.volatile.global.u32 %r2, [%rd4];
+  add.s32 %r3, %r2, 1;
+  atom.global.cas.b32 %r4, [%rd4], %r2, %r3;
+  setp.ne.u32 %p1, %r4, %r2;
+  @%p1 bra RETRY;
+  st.global.u32 [%rd3], %r2;
+  ret;"""
+    out = np.zeros(256, np.uint32)
+    cnt = np.zeros(1, np.uint32)
+    sim(entry(body, params=".param .u64 out, .param .u64 cnt"), "k", 4, 64, [out, cnt])
+    assert cnt[0] == 256 and sorted(out) == list(range(256))
+
+
+def test_atom_64bit_float_shared_and_red():
+    body = GID + """
+  .shared .align 8 .b64 s64;
+  .shared .align 4 .b32 s32;
+  ld.param.u64 %rd4, [cnt];
+  setp.eq.u32 %p1, %r1, 0;
+  @%p1 st.shared.u64 [s64], 0;
+  @%p1 st.shared.u32 [s32], 0;
+  bar.sync 0;
+  cvt.u64.u32 %rd5, %r1;
+  shl.b64 %rd5, %rd5, 33;
+  atom.shared.add.u64 %rd6, [s64], %rd5;
+  red.shared.or.b32 [s32], %r1;
+  mov.u64 %rd7, s32;
+  cvta.shared.u64 %rd8, %rd7;
+  atom.add.u32 %r9, [%rd8], 0;
+  cvt.rn.f32.u32 %f1, %r1;
+  atom.global.add.f32 %f2, [%rd4+8], %f1;
+  red.global.add.u64 [%rd4+16], 3;
+  atom.global.exch.b64 %rd9, [%rd4+24], %rd5;
+  bar.sync 0;
+  @%p1 ld.shared.u64 %rd10, [s64];
+  @%p1 st.global.u64 [%rd4], %rd10;
+  @%p1 ld.shared.u32 %r10, [s32];
+  @%p1 st.global.u32 [%rd4+32], %r10;
+  st.global.u32 [%rd3], %r9;
+  ret;"""
+    out = np.zeros(64, np.uint32)
+    cnt = np.zeros(5, np.uint64)
+    sim(entry(body, params=".param .u64 out, .param .u64 cnt"), "k", 1, 64, [out, cnt])
+    assert int(cnt[0]) == (sum(range(64)) << 33) % 2 ** 64
+    assert cnt[1:2].view(np.float32)[0] == sum(range(64))
+    assert int(cnt[2]) == 3 * 64
+    assert int(cnt[3]) in [t << 33 for t in range(64)]
+    assert int(cnt[4]) == 63
+    assert set(int(v) for v in out) <= set(range(64))
+
+
+def test_atom_on_out_of_bounds_and_unaligned():
+    text = entry(ATOM_ONE.replace("ATOM", "atom.global.add.u32 %r5, [%rd4+2], 1;"), params=".param .u64 out, .param .u64 cnt")
+    with pytest.raises(PtxError, match="not aligned"):
+        sim(text, "k", 1, 1, [np.zeros(1, np.uint32), np.zeros(2, np.uint32)])
+
+
+# ---------------------------------------------------------------------------------------------
+# functions
+
+FUNCS = """
+.func (.param .b32 ret) add3(.param .b32 a, .param .b32 b)
+{
+  .reg .b32 %t<4>;
+  ld.param.b32 %t1, [a];
+  ld.param.b32 %t2, [b];
+  add.s32 %t3, %t1, %t2;
+  add.s32 %t3, %t3, 3;
+  st.param.b32 [ret], %t3;
+  ret;
+}
+
+.func (.reg .b32 r) sq(.reg .b32 x)
+{
+  mul.lo.s32 r, x, x;
+  ret;
+}
+
+.func (.param .b64 ret) sumsq(.param .b32 n)
+{
+  .reg .b32 %u<6>;
+  .reg .b64 %ud<4>;
+  .reg .pred %q;
+  .local .align 4 .b8 buf[32];
+  ld.param.b32 %u1, [n];
+  mov.u32 %u2, 0;
+  mov.u64 %ud1, 0;
+  mov.u64 %ud3, buf;
+FL:
+  setp.ge.u32 %q, %u2, %u1;
+  @%q bra FD;
+  call.uni (%u3), sq, (%u2);
+  st.local.u32 [%ud3], %u3;
+  ld.local.u32 %u4, [%ud3];
+  cvt.u64.u32 %ud2, %u4;
+  add.s64 %ud1, %ud1, %ud2;
+  add.s32 %u2, %u2, 1;
+  bra.uni FL;
+FD:
+  st.param.b64 [ret], %ud1;
+  ret;
+}
+
+"""
+
+
+def test_func_calls():
+    body = GID + """
+  {
+    .param .b32 p0;
+    .param .b32 p1;
+    .param .b32 r0;
+    st.param.b32 [p0], %r1;
+    st.param.b32 [p1], 10;
+    call.uni (r0), add3, (p0, p1);
+    ld.param.b32 %r2, [r0];
+  }
+  call.uni (%r3), sq, (%r2);
+  and.b32 %r4, %r1, 7;
+  setp.lt.u32 %p1, %r4, 5;
+  mov.u64 %rd5, 0;
+  {
+    .param .b32 p0;
+    .param .b64 r0;
+    st.param.b32 [p0], %r4;
+    @%p1 call (r0), sumsq, (p0);
+    ld.param.b64 %rd6, [r0];
+    selp.b64 %rd5, %rd6, 0, %p1;
+  }
+  cvt.u32.u64 %r5, %rd5;
+  mul.wide.u32 %rd6, %r22, 12;
+  add.s64 %rd7, %rd1, %rd6;
+  st.global.u32 [%rd7], %r2;
+  st.global.u32 [%rd7+4], %r3;
+  st.global.u32 [%rd7+8], %r5;
+  ret;"""
+    out = np.zeros((96, 3), np.uint32)
+    sim(entry(body, pre=FUNCS), "k", 2, 48, [out])
+    for g in range(96):
+        t = g % 48
+        k = t & 7
+        assert list(out[g]) == [t + 13, (t + 13) ** 2, sum(i * i for i in range(k)) if k < 5 else 0]
+
+
+def test_recursion_is_rejected():
+    pre = """
+.func (.reg .b32 r) f(.reg .b32 x)
+{
+  call.uni (r), f, (x);
+  ret;
+}
+
+"""
+    body = "  mov.u32 %r1, 1;\n  call.uni (%r2), f, (%r1);\n  ret;"
+    with pytest.raises(PtxError, match="recursion"):
+        sim(entry(body, pre=pre), "k", 1, 1, [np.zeros(1, np.uint32)])
+
+
+# ---------------------------------------------------------------------------------------------
+# errors, launch checks, the command line, speed
+
+def test_errors_and_launch_checks():
+    with pytest.raises(PtxError, match="unsupported instruction tanh"):
+        op("tanh.approx.f32 %d, %a", "f32", [("f32", [1.0])])
+    with pytest.raises(PtxError, match="no .entry named"):
+        ptxsim.run(entry("  ret;"), "nope", 1, 1, [np.zeros(1, np.uint32)])
+    with pytest.raises(PtxError, match="PTX line"):
+        ptxsim.run(HEAD + ".visible .entry k(.param .u64 out)\n{\n  add.s32 %r1, ;\n}\n", "k", 1, 1, [np.zeros(1)])
+    text = entry("  ret;", directives=".reqntid 64, 1, 1\n")
+    sim(text, "k", 2, 64, [np.zeros(1, np.uint32)])
+    with pytest.raises(PtxError, match="reqntid"):
+        sim(text, "k", 2, 32, [np.zeros(1, np.uint32)])
+    with pytest.raises(PtxError, match="1024"):
+        sim(entry("  ret;"), "k", 1, 2048, [np.zeros(1, np.uint32)])
+    with pytest.raises(PtxError, match="trap"):
+        sim(entry("  trap;\n  ret;"), "k", 1, 1, [np.zeros(1, np.uint32)])
+
+
+def test_uninitialized_registers_hold_garbage():
+    body = "  ld.param.u64 %rd1, [out];\n  st.global.u32 [%rd1], %r7;\n  ret;"
+    out = np.zeros(1, np.uint32)
+    sim(entry(body), "k", 1, 1, [out], ptxas=False)
+    assert out[0] == 0xA5A5A5A5
+
+
+def test_cli_round_trip(tmp_path):
+    body = GID + """
+  ld.param.s64 %rd4, [k];
+  ld.param.f32 %f1, [s];
+  ld.global.u32 %r2, [%rd3];
+  cvt.u64.u32 %rd5, %r2;
+  add.s64 %rd5, %rd5, %rd4;
+  cvt.u32.u64 %r3, %rd5;
+  cvt.rn.f32.u32 %f2, %r3;
+  mul.rn.f32 %f2, %f2, %f1;
+  ld.param.u64 %rd6, [fo];
+  mul.wide.u32 %rd7, %r22, 4;
+  add.s64 %rd8, %rd6, %rd7;
+  st.global.u32 [%rd3], %r3;
+  st.global.f32 [%rd8], %f2;
+  ret;"""
+    text = entry(body, params=".param .u64 out, .param .s64 k, .param .u64 fo, .param .f32 s", name="tk_cli")
+    ptxas_check(text)
+    (tmp_path / "module.ptx").write_text(text)
+    np.arange(10, 20, dtype=np.uint32).tofile(tmp_path / "p0.bin")
+    np.zeros(10, np.float32).tofile(tmp_path / "p2.bin")
+    spec = {"entry": "tk_cli", "grid": [1, 1, 1], "block": [10, 1, 1],
+            "params": [{"kind": "buf", "file": "p0.bin"}, {"kind": "s64", "value": -3},
+                       {"kind": "buf", "file": "p2.bin"}, {"kind": "f32", "value": 0.5}]}
+    (tmp_path / "launch.json").write_text(json.dumps(spec))
+    r = subprocess.run([sys.executable, "-m", "tern.ptxsim", "run", str(tmp_path)], cwd=ROOT,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert list(np.fromfile(tmp_path / "p0.bin", np.uint32)) == list(range(7, 17))
+    assert list(np.fromfile(tmp_path / "p2.bin", np.float32)) == [v * 0.5 for v in range(7, 17)]
+    assert os.path.getsize(tmp_path / "p2.bin") == 40
+    # an error: exit status 1, the message on stderr
+    spec["block"] = [16, 1, 1]
+    (tmp_path / "launch.json").write_text(json.dumps(spec))
+    r = subprocess.run([sys.executable, "-m", "tern.ptxsim", "run", str(tmp_path)], cwd=ROOT,
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "out of bounds" in r.stderr and "thread (10,0,0)" in r.stderr
+
+
+HEAVY = r"""
+.visible .entry heavy(.param .u64 out, .param .u64 inp, .param .u32 iters)
+.reqntid 256, 1, 1
+{
+  .reg .b32 %r<20>;
+  .reg .b64 %rd<10>;
+  .reg .f32 %f<10>;
+  .reg .pred %p<4>;
+  .shared .align 4 .b32 sm[256];
+  ld.param.u64 %rd1, [out];
+  ld.param.u64 %rd2, [inp];
+  ld.param.u32 %r10, [iters];
+  mov.u32 %r1, %tid.x;
+  mov.u32 %r2, %ctaid.x;
+  mad.lo.s32 %r3, %r2, 256, %r1;
+  mul.wide.u32 %rd3, %r3, 4;
+  add.s64 %rd4, %rd2, %rd3;
+  ld.global.f32 %f1, [%rd4];
+  mov.f32 %f2, 0f00000000;
+  and.b32 %r4, %r1, 3;
+  mov.u32 %r5, 12345;
+LOOP:
+  mad.lo.s32 %r5, %r5, 1103515245, 12345;
+  shr.u32 %r6, %r5, 16;
+  and.b32 %r7, %r6, 255;
+  cvt.rn.f32.u32 %f3, %r7;
+  fma.rn.f32 %f2, %f3, %f1, %f2;
+  xor.b32 %r8, %r7, %r1;
+  setp.lt.u32 %p2, %r8, 128;
+  @%p2 add.s32 %r9, %r8, %r4;
+  min.s32 %r9, %r9, 1000;
+  mul.rn.f32 %f2, %f2, 0f3F7FF000;
+  add.s32 %r4, %r4, 1;
+  setp.lt.u32 %p1, %r4, %r10;
+  @%p1 bra LOOP;
+  mov.b32 %r11, %f2;
+  shl.b32 %r12, %r1, 2;
+  mov.u32 %r13, sm;
+  add.s32 %r14, %r13, %r12;
+  st.shared.u32 [%r14], %r11;
+  bar.sync 0;
+  xor.b32 %r15, %r1, 1;
+  shl.b32 %r15, %r15, 2;
+  add.s32 %r15, %r13, %r15;
+  ld.shared.f32 %f4, [%r15];
+  add.rn.f32 %f5, %f2, %f4;
+  shfl.sync.bfly.b32 %r16, %r11, 16, 31, -1;
+  mov.b32 %f6, %r16;
+  add.rn.f32 %f5, %f5, %f6;
+  add.s64 %rd5, %rd1, %rd3;
+  st.global.f32 [%rd5], %f5;
+  ret;
+}
+"""
+
+
+def test_speed_heavy_launch():
+    # 64 blocks x 256 threads x ~2000 dynamic instructions (with lane-dependent trip counts)
+    n = 64 * 256
+    x = np.random.default_rng(0).random(n, dtype=np.float32)
+    y = np.zeros(n, np.float32)
+    t = time.time()
+    sim(HEAD + HEAVY, "heavy", 64, 256, [y, x, 150])
+    dt = time.time() - t
+    assert np.isfinite(y).all() and dt < 30, dt

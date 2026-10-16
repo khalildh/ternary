@@ -12,21 +12,18 @@ thread of their block waits there), or when they wait at a warp collective (shfl
 bar.warp.sync) for lanes of their membermask that are elsewhere.
 """
 
-import os
 import sys
 
 import numpy as np
 
 from . import num
-from .mem import (CONST_START, CONST_WIN, Fault, GAP, GLOBAL_BASE, LOCAL_START, LOCAL_WIN, Region,
-                  SHARED_START, SHARED_WIN, Space, WIN_SHIFT, WINDOW_BASE, WINDOW_OF)
-from .num import F32, F64, U32, U64, U, S, F, npdt, kind as tkind, bits as tbits
+from .mem import (CONST_START, CONST_WIN, Fault, GAP, GLOBAL_BASE, LOCAL_START, LOCAL_WIN, SHARED_START, SHARED_WIN, WIN_SHIFT, WINDOW_BASE, WINDOW_OF)
+from .num import F32, U32, U64, U, S, npdt, kind as tkind, bits as tbits
 from .parse import TYPES, Func, Insn, Label, PtxError, Var, flatten_init
 
 ALL = slice(None)
 TERMINATORS = {"bra", "call", "ret", "exit", "bar", "barrier", "shfl", "vote", "trap", "brkpt", "%postcall",
                "%end"}
-SREGS_U32 = {"%tid", "%ntid", "%ctaid", "%nctaid"}
 SPACES = ("global", "shared", "local", "param", "const")
 IGNORED_MODS = {"weak", "relaxed", "acquire", "release", "acq_rel", "volatile", "nc", "sc", "mmio",
                 "cta", "gpu", "sys", "cluster", "ca", "cg", "cs", "lu", "cv", "wb", "wt", "uni", "aligned",
@@ -98,7 +95,6 @@ class Program:
     # -- layout
     def _reachable(self, f):
         order, seen = [], {}
-        stack = []
 
         def visit(fn):
             if fn.name in seen:
@@ -2078,7 +2074,6 @@ def t_bar(p, ins):
 def _collective(p, ins, mm_r, op, gm, me, nxt):
     """The membermask protocol of shfl.sync / vote.sync / bar.warp.sync: op(st, E, done_idx, info)
     computes and writes the results of the lanes that complete."""
-    text = ins.text
 
     def f(st, g):
         gi = gidx(st, g)
