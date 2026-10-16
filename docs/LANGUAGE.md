@@ -2136,11 +2136,26 @@ Both implementations give identical bits for every operation (`tern/tensor.py` i
 |---|---|
 | `tensor(xs, "int8")` | from a list (rank 1), a list of lists (rank 2), ... of int / float / trit |
 | `zeros("float32", [rows, cols])` | zeros; the shape list literal's length is the rank |
-| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_*` flatten row-major |
+| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_ints` / `to_floats` flatten row-major; `to_trits` of a trit or ptrit tensor gives `trits` for rank 2, a `tvec` for rank 1 |
 | `cast(t, "int16")` | convert: floats round half to even, then every conversion **saturates**; qN ↔ int / qM shifts (rounding half up); nan is an error |
 | `cast_sr(t, "int8", seed, ctr)` | float → integer dtype with **stochastic rounding**: up with probability frac, from the counter-based PRNG (`rnd32(i, key(seed, ctr))`, i the row-major index): reproducible, independent of threads |
 | `load_tensor(path, "int8", 2)` | `.npy`, `"f.npz#name"`, `.t5` / `"f.t5#name"`; integer data must fit the dtype; a 0-d array loads as shape [1] |
 | `save_tensor(path, t)` | `.npy` (trit as int8, qN as its raw int32) |
+
+A `tvec` and a rank-1 trit tensor are the same trits in two representations (bit planes for the tvec ops,
+one byte per trit for tensor arithmetic), so a ternary vector moves between them without element loops.
+Ternarizing is `cast` and the comparisons: `cast(x, "trit")` rounds (floats, half to even) and saturates,
+`gt(x, c) - lt(x, -c)` is the threshold quantizer (+1 above c, -1 below -c, else 0; one fused pass).
+
+```tern
+let v = tvec(['+', '0', '-', '+'])
+let t = tensor_of(v)                                # tensor[trit, 1]
+print(t, to_trits(t * tensor([1, 1, 1, 0], "trit")) == tvec(['+', '0', '-', '0']))
+# expect: <tensor trit [4]: [1, 0, -1, 1]> true
+let x = tensor([0.4, -0.6, 2.5, -0.2], "float32")
+print(cast(x, "trit"), gt(x, 0.3) - lt(x, -0.3), to_trits(cast(tensor([7, -7, 0], "int32"), "ptrit")))
+# expect: <tensor trit [4]: [0, -1, 1, 0]> <tensor trit [4]: [1, -1, 1, 0]> <tvec 3:+-0>
+```
 
 **Shape and views.** Indexing, slices, `transpose` and `reshape` of contiguous data are **views**
 that share storage (writes through one are seen by the other); every other operation returns a
