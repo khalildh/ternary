@@ -624,7 +624,7 @@ fn program(stmts, path, cwd) {
     scopes = [globals_]
     let top: list[int] = []
     for s in stmts {
-        if nk[s] != K_FUNC { push(top, s) }
+        if nk[s] != K_FUNC & nk[s] != ast.K_EXTERN { push(top, s) }
     }
     let none: list[str] = []
     function("_main", none, top, "Lmain_ret", -1, false, none)
@@ -1027,7 +1027,7 @@ fn is_str_node(n) {
 }
 
 fn builtin_name(name) {
-    return -check.is_func(name) & -check.is_ctor(name) & is_none_w(resolve(name))
+    return -check.is_func(name) & -check.is_extern(name) & -check.is_ctor(name) & is_none_w(resolve(name))
 }
 
 # ------------------------------------------------------------------ statements
@@ -1560,7 +1560,7 @@ fn mutates(node) {
             let f = kids[n][0]
             if nk[f] != K_NAME { return true }
             let name = sv[f]
-            if check.is_func(name) | name == "ptr_str" | -is_none_w(resolve(name)) { return true }
+            if check.is_func(name) | check.is_extern(name) | name == "ptr_str" | -is_none_w(resolve(name)) { return true }
         }
     }
     return false
@@ -2289,6 +2289,10 @@ fn call(name, args, fname, node) {
     }
     if check.is_ctor(name) {
         alloc_fields(args, 8, unwrap(map_get(check.ctor_tag, name)))
+        return ()
+    }
+    if check.is_extern(name) {
+        extern_call(unwrap(map_get(check.externs, name)), args)
         return ()
     }
     if check.is_func(name) {
@@ -3232,7 +3236,7 @@ fn builtin_call(n) {
     if nk[f] != K_NAME { return false }
     if is_some(check.insts[n]) { return false }
     let name = sv[f]
-    return pfx(name, "prim.") | (-check.is_func(name) & is_none_w(resolve(name)))
+    return pfx(name, "prim.") | (-check.is_func(name) & -check.is_extern(name) & is_none_w(resolve(name)))
 }
 
 # Does running these statements surely allocate before any branch could skip it?
@@ -3451,4 +3455,78 @@ fn par_where(n, chain) {
     let parts: list[str] = []
     for c in chain { push(parts, c + "()") }
     return "in " + join(parts, " -> ") + format(" (line {}): ", ast.line[n])
+}
+
+# ------------------------------------------------------------------ C functions (CodeGen.extern_call)
+
+fn cold_error(msg) {
+    let lab = new_label("ffierr")
+    let start = len(lines)
+    label(lab)
+    string(msg, "x0")
+    emit("bl _rt_error")
+    to_cold(start)
+    return lab
+}
+
+fn extern_call(d, args) {
+    let name = sv[d]
+    let kinds: list[str] = []
+    for t in ast.strs2[d] { push(kinds, check.ffi_kind(t)) }
+    load_args(args)
+    for i in 0..len(kinds) {
+        let k = kinds[i]
+        if k == "i32" {
+            emits([format("sxtw x9, w{}", i), format("cmp x9, x{}", i)])
+            emit("b.ne " + cold_error(format("{}(): argument {} out of range for int32", name, i + 1)))
+        } else if k == "u8" {
+            emit(format("cmp x{}, #255", i))
+            emit("b.hi " + cold_error(format("{}(): argument {} out of range for uint8", name, i + 1)))
+        } else if k == "bool" {
+            let lab = cold_error(format("{}(): argument {} is unknown; a C bool needs true or false", name, i + 1))
+            emits([format("cbz x{}, {}", i, lab), format("cmp x{}, #0", i), format("cset x{}, gt", i)])
+        }
+    }
+    let nf = 0
+    for i in 0..len(kinds) {
+        let k = kinds[i]
+        if k == "f64" | k == "f32" {
+            emit(format("fmov d{}, x{}", nf, i))
+            if k == "f32" { emit(format("fcvt s{}, d{}", nf, nf)) }
+            nf = nf + 1
+        }
+    }
+    let ni = 0
+    for i in 0..len(kinds) {
+        let k = kinds[i]
+        if k != "f64" & k != "f32" {
+            if ni != i { emit(format("mov x{}, x{}", ni, i)) }
+            ni = ni + 1
+        }
+    }
+    emit("bl _" + name)
+    let r = ast.other_name[d]
+    if r == "" {
+        emit("mov x0, #0")
+        return ()
+    }
+    let rk = check.ffi_kind(r)
+    if rk == "i64" {
+        emits(["cmp x0, x28", "ccmn x0, x28, #8, le"])
+        x28_used[0] = true
+        emit("b.lt " + cold_error(name + "() returned a value outside the 40-trit int range"))
+    } else if rk == "i32" {
+        emit("sxtw x0, w0")
+    } else if rk == "u8" {
+        emit("and x0, x0, #0xff")
+    } else if rk == "bool" {
+        emits(["tst x0, #0xff", "cset x0, ne", "lsl x0, x0, #1", "sub x0, x0, #1"])
+    } else if rk == "f64" {
+        emit("fmov x0, d0")
+    } else if rk == "f32" {
+        emits(["fcvt d0, s0", "fmov x0, d0"])
+    } else if rk == "cstr" {
+        string(name, "x1")
+        emit("bl _rt_ffi_str")
+    }
 }

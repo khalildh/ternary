@@ -75,6 +75,8 @@ let K_BOOL = 46
 let K_OTHER = 47
 let K_PARFOR = 48
 let K_PARREDUCE = 49
+let K_EXTERN = 50
+let K_EXTERNFN = 51
 
 let kind: list[int] = []
 let sv: list[str] = []
@@ -467,6 +469,26 @@ fn conv_node(k, l, c, fs, f) {
             kids[r] = [body]
             iv[n] = r
         }
+        return n
+    }
+    if k == "Extern" {  # kids: its ExternFn nodes
+        let n = node(K_EXTERN, l, c, f)
+        kids[n] = _list(_f(fs, 2), f)
+        return n
+    }
+    if k == "ExternFn" {  # strs: parameter names, strs2: their FFI types, other_name: the result type ("": none)
+        let n = node(K_EXTERNFN, l, c, f)
+        sv[n] = _str(fs, 0)
+        let ps: list[str] = []
+        let ts: list[str] = []
+        for pr in sexpr.items(_f(fs, 1)) {
+            let it = sexpr.items(pr)
+            push(ps, sexpr.str_of(it[0]))
+            push(ts, sexpr.str_of(it[1]))
+        }
+        strs[n] = ps
+        strs2[n] = ts
+        other_name[n] = _str(fs, 2)
         return n
     }
     if k == "Spawn" {
@@ -938,7 +960,7 @@ let KIND_NAMES = ["", "Literal", "Literal", "Literal", "Literal", "TritLit", "Lo
     "ListLit", "Index", "Slice", "Field", "Match", "Arm", "Block", "Let", "Assign", "Func", "Return", "If", "While",
     "TyName", "TyTuple", "TyFn", "TypeDecl", "Variant", "RecordLit", "TupleLit", "TupleIndex", "Try", "LetPat", "For",
     "Break", "Continue", "SetIndex", "PVar", "PCtor", "PTuple", "PRecord", "wild", "lit", "unit", "Spawn", "Literal",
-    "Other", "ParFor", "ParReduce"]
+    "Other", "ParFor", "ParReduce", "Extern", "ExternFn"]
 
 # the parser class name of node n
 fn kind_name(n) {

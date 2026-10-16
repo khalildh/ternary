@@ -15,6 +15,7 @@ import pytest
 
 from tern import astdump
 from tern import compiler as C
+from tern import ffi
 from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,13 @@ EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "f
             "concurrency", "algorithms/wildcard_match"]
 PROGRAMS = sorted(CORPUS.glob("*.tern")) + [ROOT / "examples" / f"{e}.tern" for e in EXAMPLES]
 ERRORS = sorted((CORPUS / "errors").glob("*.tern"))
+
+
+@pytest.fixture(autouse=True)
+def c_symbols_resolve(monkeypatch):
+    """compiler.py looks up the C symbols of extern declarations while checking (tern/ffi.py); the
+    tern compiler can't, and assumes they exist, as they do on a Mac (this container has no libSystem)."""
+    monkeypatch.setattr(ffi, "resolve", lambda decl, lib, framework: ffi.check_decl(decl))
 
 
 def python_compiler(path):
