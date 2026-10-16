@@ -1319,7 +1319,11 @@ fn stmt_(s) {
     } else if k == K_SETINDEX {
         set_index(ks[0], ks[1], ks[2])
     } else if k == ast.K_PARFOR {
-        par_launch(s, "_rt_par_for", "")
+        if strs[s][0] == "gpu" {
+            par_launch(s, "_rt_gpu_par_for", "")
+        } else {
+            par_launch(s, "_rt_par_for", "")
+        }
     } else if k == K_BLOCK {
         block(s, true)
     } else {
@@ -1815,7 +1819,9 @@ fn expr_(node) {
     } else if k == ast.K_SPAWN {
         spawn_expr(node)
     } else if k == ast.K_PARREDUCE {
-        par_launch(node, "_rt_par_reduce", format("mov x5, #{}", index_of(["sum", "min", "max", "all", "any"], strs[node][1])))
+        let rf = "_rt_par_reduce"
+        if strs[node][0] == "gpu" { rf = "_rt_gpu_par_reduce" }
+        par_launch(node, rf, format("mov x5, #{}", index_of(["sum", "min", "max", "all", "any"], strs[node][1])))
     } else {
         unsupported(ast.kind_name(node), node)
     }
@@ -3318,6 +3324,11 @@ fn par_launch(s, f, extra) {
     emits(["mov x1, sp", format("adrp x2, {}@PAGE", symbol), format("add x2, x2, {}@PAGEOFF", symbol),
            format("ldr x3, [sp, #{}]", size + 16), format("ldr x4, [sp, #{}]", size)])
     if extra != "" { emit(extra) }
+    if strs[s][0] == "gpu" {
+        let reg = "x5"
+        if nk[s] == ast.K_PARREDUCE { reg = "x6" }
+        string(msl_kernel(s, slots), reg)
+    }
     emit("bl " + f)
     emit(format("add sp, sp, #{}", size + 32))
 }
@@ -3339,7 +3350,10 @@ fn par_body(globals_, pj) {
 
 # the type rules of a parallel body (CodeGen.par_check); its slots "<kind><access>:<name>"
 fn par_check(s, info, free) {
+    let gpu = strs[s][0] == "gpu"
+    par_gpu[0] = gpu
     let prefix = par.label(s)
+    if gpu { prefix = "gpu " + prefix }
     par_check_nodes(ast.walked(kids[s][2]), prefix, set_new(), empty_strs())
     let slots: list[str] = []
     for name in free {
@@ -3359,6 +3373,14 @@ fn par_check(s, info, free) {
             kd = "L"
         } else {
             fail(prefix + ": cannot use " + ast.quote(name) + " (" + types.show(t) + ") in the body", node)
+        }
+        if gpu {
+            let bad_list = false
+            if kd == "L" { bad_list = -is_int_trit_logic(comps(t)[0]) }
+            if kd == "F" | bad_list {
+                fail(prefix + ": " + ast.quote(name) + " is " + types.show(t) + "; the GPU supports arrays of int, trit and logic " +
+                     "(ints, lists, tvec)", node)
+            }
         }
         let acc = "r"
         if set_has(info.written, name) { acc = "w" }
@@ -3408,6 +3430,9 @@ fn par_check_nodes(nodes, prefix, seen, chain) {
                 for a in kids[n][1..len(kids[n])] { set_add(array_uses, a) }
                 continue
             }
+            if par_gpu[0] & -has(MSL_BUILTINS, name) {
+                fail(prefix + ": " + par_where(n, chain) + name + "() is not supported on the GPU", n)
+            }
             if has(ARRAY_BUILTINS, name) & len(kids[n]) > 1 { set_add(array_uses, kids[n][1]) }
             if name == "tvec_dot" {
                 for a in kids[n][1..len(kids[n])] { set_add(array_uses, a) }
@@ -3425,12 +3450,22 @@ fn par_check_nodes(nodes, prefix, seen, chain) {
         if types.is_none(check.types_of[n]) | set_has(fn_names, n) { continue }
         let t = type_(n)
         let k = types.kind(t)
-        if set_has(array_uses, n) & (k == "ints" | k == "floats" | k == "tvec" | k == "list") { continue }
+        if set_has(array_uses, n) & (k == "ints" | k == "floats" | k == "tvec" | k == "list") {
+            if par_gpu[0] & k == "floats" { fail(prefix + ": " + par_where(n, chain) + GPU_FLOAT, n) }
+            if par_gpu[0] & k == "list" {
+                if -is_int_trit_logic(comps(t)[0]) {
+                    fail(prefix + ": " + par_where(n, chain) + types.show(t) + " values are not supported on the GPU (only arrays of " +
+                         "int, trit and logic)", n)
+                }
+            }
+            continue
+        }
         if k == "unit" & (nk[n] == K_MATCH | nk[n] == K_BLOCK) { continue }
         if -is_scalar(t) {
             fail(prefix + ": " + par_where(n, chain) + "values of type " + types.show(t) + " are not allowed in the body " +
                  "(only int, float, trit, logic, and outside arrays read or written by index)", n)
         }
+        if par_gpu[0] & k == "float" { fail(prefix + ": " + par_where(n, chain) + GPU_FLOAT, n) }
     }
     for n in calls {
         let inst = unwrap(check.insts[kids[n][0]])
@@ -3529,4 +3564,666 @@ fn extern_call(d, args) {
         string(name, "x1")
         emit("bl _rt_ffi_str")
     }
+}
+
+let par_gpu = [false]
+let GPU_FLOAT = "float values are not supported on the GPU (Metal has no f64); use `parallel for` (CPU, exact f64)"
+let MSL_BUILTINS = ["abs", "min", "max", "sign", "int", "logic", "trit", "len", "tvec_get", "tvec_len", "bit_and", "bit_or",
+    "bit_xor", "bit_shl", "bit_shr"]
+
+fn is_int_trit_logic(t) { return types.is_ground(t, "int") | types.is_ground(t, "trit") | types.is_ground(t, "logic") }
+
+# ------------------------------------------------------------------ gpu parallel loops: Metal source (tern/msl.py)
+
+# the prelude of every kernel (msl.PRELUDE), POW3_TABLE filled in by msl_prelude()
+let MSL_PRELUDE = [
+    "#include <metal_stdlib>",
+    "using namespace metal;",
+    "",
+    "constant long TM = 6078832729528464400;            // INT_MAX = (3^40 - 1) / 2",
+    "constant ulong MOD3 = 12157665459056928801UL;      // 3^40",
+    "constant long P20 = 3486784401;                    // 3^20",
+    "constant long H20 = 1743392200;                    // (3^20 - 1) / 2",
+    "constant long POW3[40] = {POW3_TABLE};",
+    "",
+    "inline long t_add(long a, long b) {",
+    "    if (b > 0 ? a > TM - b : a < -TM - b)",
+    "        return as_type<long>(as_type<ulong>(a) + as_type<ulong>(b) - (b > 0 ? MOD3 : -MOD3));",
+    "    return a + b;",
+    "}",
+    "inline long t_sub(long a, long b) { return t_add(a, -b); }",
+    "inline long t_bal(long x) {  // x mod 3^20 in [-H20, H20]",
+    "    long r = x % P20;",
+    "    if (r > H20) r -= P20; else if (r < -H20) r += P20;",
+    "    return r;",
+    "}",
+    "inline long t_mul(long a, long b) {",
+    "    // fast path: |a|, |b| < 2^31, so |a b| < 2^62 < INT_MAX: no wrap, one 64-bit multiply",
+    "    if (a > -2147483648L && a < 2147483648L && b > -2147483648L && b < 2147483648L) return a * b;",
+    "    long a0 = t_bal(a), b0 = t_bal(b);",
+    "    long a1 = (a - a0) / P20, b1 = (b - b0) / P20;",
+    "    long c = t_bal(a1 * b0 + a0 * b1);",
+    "    return t_add(c * P20, a0 * b0);",
+    "}",
+    "inline long t_div(long a, long b, thread bool &bad) {",
+    "    if (b == 0) { bad = true; return 0; }",
+    "    long q = a / b, r = a - q * b;",
+    "    long ar = r < 0 ? -r : r, ab = b < 0 ? -b : b;",
+    "    if (ar > ab - ar) q += ((r < 0) != (b < 0)) ? -1 : 1;",
+    "    return q;",
+    "}",
+    "inline long t_mod(long a, long b, thread bool &bad) {",
+    "    if (b == 0) { bad = true; return 0; }",
+    "    long q = a / b, r = a - q * b;",
+    "    long ar = r < 0 ? -r : r, ab = b < 0 ? -b : b;",
+    "    if (ar > ab - ar) r -= ((r < 0) != (b < 0)) ? -b : b;",
+    "    return r;",
+    "}",
+    "inline long t_shl(long a, long k, thread bool &bad) {",
+    "    if (k < 0) { bad = true; return 0; }",
+    "    return k >= 40 ? 0 : t_mul(a, POW3[k]);",
+    "}",
+    "inline long t_shr(long a, long k, thread bool &bad) {",
+    "    if (k < 0) { bad = true; return 0; }",
+    "    return k >= 40 ? 0 : t_div(a, POW3[k], bad);",
+    "}",
+    "inline long t_digit(thread long &a) {  // remove and return the lowest balanced trit",
+    "    long d = a % 3;",
+    "    if (d > 1) d -= 3; else if (d < -1) d += 3;",
+    "    a = (a - d) / 3;",
+    "    return d;",
+    "}",
+    "inline long t_rot1(long t) { return t == 1 ? -1 : t + 1; }",
+    "inline long t_tritwise(long a, long b, int op) {  // 0: min, 1: max, 2: rot (b unused)",
+    "    long r = 0, p = 1;",
+    "    for (int k = 0; k < 40; k++) {",
+    "        long da = t_digit(a), db = t_digit(b);",
+    "        long d = op == 0 ? min(da, db) : op == 1 ? max(da, db) : t_rot1(da);",
+    "        r += d * p;",
+    "        if (k < 39) p *= 3;",
+    "    }",
+    "    return r;",
+    "}",
+    "inline long t_wrap64(long r) {  // a 64-bit value into the 40-trit range (as t_add)",
+    "    if (r > TM) return as_type<long>(as_type<ulong>(r) - MOD3);",
+    "    if (r < -TM) return as_type<long>(as_type<ulong>(r) + MOD3);",
+    "    return r;",
+    "}",
+    "inline long t_bshl(long a, long k, thread bool &bad) {",
+    "    if (k < 0 || k > 63) { bad = true; return 0; }",
+    "    return t_wrap64(as_type<long>(as_type<ulong>(a) << (ulong)k));",
+    "}",
+    "inline long t_bshr(long a, long k, thread bool &bad) {",
+    "    if (k < 0 || k > 63) { bad = true; return 0; }",
+    "    return a >> k;",
+    "}",
+    "inline long t_cmp(long a, long b) { return (long)(a > b) - (long)(a < b); }",
+    "inline long t_truth(bool b) { return b ? 1 : -1; }",
+    "inline long t_get(device const long *x, long len, long i, thread bool &bad) {",
+    "    if (i < 0 || i >= len) { bad = true; return 0; }",
+    "    return x[i];",
+    "}",
+    "inline long t_tget(device const ulong *p, device const ulong *n, long len, long i, thread bool &bad) {",
+    "    if (i < 0 || i >= len) { bad = true; return 0; }",
+    "    return (long)((p[i >> 6] >> (i & 63)) & 1) - (long)((n[i >> 6] >> (i & 63)) & 1);",
+    "}",
+    "#define CHK if (bad) { atomic_fetch_min_explicit(err, tid, memory_order_relaxed); return; }",
+    ""]
+
+fn msl_prelude() {
+    let pows: list[str] = []
+    for k in 0..40 { push(pows, str(pow3(k))) }
+    let out: list[str] = []
+    for l in MSL_PRELUDE {
+        if l == "constant long POW3[40] = {POW3_TABLE};" {
+            push(out, "constant long POW3[40] = {" + join(pows, ", ") + "};")
+        } else {
+            push(out, l)
+        }
+    }
+    return join(out, "\n")
+}
+
+let MSL_OPS = ["sum", "min", "max", "all", "any"]
+let MSL_IDENTITY = ["0", "TM", "(-TM)", "1", "(-1)"]
+
+fn msl_combine(op, a, b) {
+    if op == "sum" { return "t_add(" + a + ", " + b + ")" }
+    if op == "min" | op == "all" { return "min(" + a + ", " + b + ")" }
+    return "max(" + a + ", " + b + ")"
+}
+
+fn msl_identity(op) { return MSL_IDENTITY[index_of(MSL_OPS, op)] }
+
+let RETURN0 = "if (bad) return 0;"
+
+# one Metal function being written (msl.Gen): its lines, indent, scopes (tern name -> C name), the outside
+# names it reads (name -> (kind, tag, access)), and the error check after a checked operation
+type MG = { out: list[str], depth: list[int], scopes: list[map[str, str]], free: map[str, (str, str, str)], chk: str }
+
+# the kernel being written and the functions it calls (msl.Unit)
+let mu_label = [""]
+let mu_n = [0]
+let mu_functions = map_new()  # (instance, argument kinds) key -> Metal name
+let mu_sources: list[str] = []
+let mu_active = set_new()
+
+fn mg_new(chk) {
+    let m: map[str, (str, str, str)] = map_new()
+    let sc: map[str, str] = map_new()
+    return MG { out: [], depth: [1], scopes: [sc], free: m, chk: chk }
+}
+
+fn mfail(msg, pos) { return fail("gpu " + mu_label[0] + ": " + msg, pos) }
+
+fn mline(g, s) {
+    let ind = ""
+    for _ in 0..g.depth[0] { ind = ind + "    " }
+    push(g.out, ind + s)
+}
+
+fn mfresh(prefix) {
+    mu_n[0] = mu_n[0] + 1
+    return format("{}{}", prefix, mu_n[0])
+}
+
+fn mtemp(g, value, check) {
+    let name = mfresh("t")
+    mline(g, "long " + name + " = " + value + ";")
+    if check { mline(g, g.chk) }
+    return name
+}
+
+fn mblock(g, stmts) {
+    push(g.scopes, map_new())
+    for s in stmts { mstmt(g, s) }
+    g_pop_scope(g)
+}
+
+fn g_pop_scope(g) { pop(g.scopes) }
+
+fn mnested(g, stmts) {
+    mline(g, "{")
+    g.depth[0] = g.depth[0] + 1
+    mblock(g, stmts)
+    g.depth[0] = g.depth[0] - 1
+    mline(g, "}")
+}
+
+fn mlookup(g, name) {
+    let j = len(g.scopes) - 1
+    while j >= 0 {
+        match map_get(g.scopes[j], name) {
+            Some(v) => { return v }
+            None => ()
+        }
+        j = j - 1
+    }
+    return ""
+}
+
+fn mcond(g, node) {
+    let c = mtemp(g, mexpr(g, node), false)
+    mline(g, "if (" + c + " == 0) bad = true;")
+    mline(g, g.chk)
+    return c
+}
+
+fn top_map(g) { return g.scopes[len(g.scopes) - 1] }
+
+fn mstmt(g, s) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == K_LET {
+        let v = mexpr(g, ks[0])
+        let m = mfresh("l") + "_" + sv[s]
+        mline(g, "long " + m + " = " + v + ";")
+        map_set(top_map(g), sv[s], m)
+    } else if k == K_ASSIGN {
+        let v = mexpr(g, ks[0])
+        mline(g, mlookup(g, sv[s]) + " = " + v + ";")
+    } else if k == K_SETINDEX {
+        let (_, tag, _) = unwrap(map_get(g.free, sv[ks[0]]))
+        let v = mexpr(g, ks[2])
+        mline(g, "if (v_i < 0 || v_i >= len" + tag + ") bad = true;")
+        mline(g, g.chk)
+        mline(g, "w" + tag + " = " + v + "; h" + tag + " = true;")
+    } else if k == K_IF {
+        let c = mcond(g, ks[0])
+        mline(g, "if (" + c + " > 0)")
+        mnested(g, kids[ks[1]])
+        if ks[2] >= 0 {
+            mline(g, "else")
+            if nk[ks[2]] == K_BLOCK {
+                mnested(g, kids[ks[2]])
+            } else {
+                mnested(g, [ks[2]])
+            }
+        }
+    } else if k == K_WHILE {
+        mline(g, "while (true) {")
+        g.depth[0] = g.depth[0] + 1
+        let c = mcond(g, ks[0])
+        mline(g, "if (" + c + " < 0) break;")
+        mnested(g, kids[ks[1]])
+        g.depth[0] = g.depth[0] - 1
+        mline(g, "}")
+    } else if k == K_FOR {
+        if ks[1] < 0 { mfail("for over an array is not supported on the GPU; use for j in 0..len(a) and index", s) }
+        let kv = mfresh("k")
+        mline(g, "long " + kv + " = " + mexpr(g, ks[0]) + ";")
+        let n = mtemp(g, mexpr(g, ks[1]), false)
+        mline(g, "while (true) {")
+        g.depth[0] = g.depth[0] + 1
+        mline(g, "if (" + kv + " >= " + n + ") break;")
+        let m = mfresh("l") + "_" + sv[s]
+        mline(g, "long " + m + " = " + kv + ";")
+        mline(g, kv + " = " + kv + " + 1;")
+        let sc = map_new()
+        map_set(sc, sv[s], m)
+        push(g.scopes, sc)
+        mnested(g, kids[ks[2]])
+        g_pop_scope(g)
+        g.depth[0] = g.depth[0] - 1
+        mline(g, "}")
+    } else if k == K_BREAK {
+        mline(g, "break;")
+    } else if k == K_CONTINUE {
+        mline(g, "continue;")
+    } else if k == K_BLOCK {
+        mnested(g, kids[s])
+    } else if k == K_RETURN {
+        if ks[0] < 0 {
+            mline(g, "return 0;")
+        } else {
+            mline(g, "return " + mexpr(g, ks[0]) + ";")
+        }
+    } else {
+        mline(g, "(void)(" + mexpr(g, s) + ");")
+    }
+}
+
+fn mexpr(g, e) {
+    let (c, ok) = const(e)
+    if ok {
+        if c >= 0 { return format("((long){})", c) }
+        return format("(-(long){})", -c)
+    }
+    let t = type_(e)
+    let k = nk[e]
+    let ks = kids[e]
+    if k == K_NAME {
+        let local = mlookup(g, sv[e])
+        if local != "" { return local }
+        let (_, tag, _) = unwrap(map_get(g.free, sv[e]))
+        return "s" + tag
+    }
+    if k == K_UNARY {
+        let x = mexpr(g, ks[0])
+        if sv[e] == "-" { return "(-" + x + ")" }
+        if types.is_ground(t, "trit") { return "t_rot1(" + x + ")" }
+        return "t_tritwise(" + x + ", 0, 2)"
+    }
+    if k == K_BINARY {
+        let op = sv[e]
+        let lt = type_(ks[0])
+        let a = mexpr(g, ks[0])
+        let b = mexpr(g, ks[1])
+        if has(CONDS_OPS, op) { return "t_truth(" + a + " " + op + " " + b + ")" }
+        if op == "<=>" { return "t_cmp(" + a + ", " + b + ")" }
+        if op == "&" | op == "|" {
+            if types.is_ground(lt, "int") {
+                let code = "1"
+                if op == "&" { code = "0" }
+                return "t_tritwise(" + a + ", " + b + ", " + code + ")"
+            }
+            let f = "max"
+            if op == "&" { f = "min" }
+            return f + "(" + a + ", " + b + ")"
+        }
+        if op == "+" { return "t_add(" + a + ", " + b + ")" }
+        if op == "-" { return "t_sub(" + a + ", " + b + ")" }
+        if op == "*" { return "t_mul(" + a + ", " + b + ")" }
+        let f = "t_shr"
+        if op == "/" { f = "t_div" }
+        if op == "%" { f = "t_mod" }
+        if op == "<<" { f = "t_shl" }
+        return mtemp(g, f + "(" + a + ", " + b + ", bad)", true)
+    }
+    if k == K_INDEX { return mindex(g, sv[ks[0]], ks[1]) }
+    if k == K_CALL {
+        let f = ks[0]
+        if nk[f] == K_NAME {
+            let user = false
+            if mlookup(g, sv[f]) == "" { user = is_some(check.insts[f]) }
+            if user { return muser_call(g, f, ks[1..len(ks)]) }
+            return mcall(g, sv[f], ks[1..len(ks)], e)
+        }
+    }
+    if k == K_MATCH {
+        let subj = mtemp(g, mexpr(g, ks[0]), false)
+        let res = mfresh("m")
+        mline(g, "long " + res + " = 0;")
+        let n = len(ks) - 1
+        let i = 0
+        let stop = false
+        while i < n & -stop {
+            let arm = ks[i + 1]
+            let p = kids[arm][0]
+            let wild = nk[p] == K_PWILD
+            if wild | i == n - 1 {
+                if i > 0 {
+                    mline(g, "else {")
+                } else {
+                    mline(g, "{")
+                }
+            } else {
+                let pre = ""
+                if i > 0 { pre = "else " }
+                mline(g, pre + "if (" + subj + " == (long)(" + str(iv[p]) + ")) {")
+            }
+            g.depth[0] = g.depth[0] + 1
+            mline(g, res + " = " + mvalue(g, kids[arm][1]) + ";")
+            g.depth[0] = g.depth[0] - 1
+            mline(g, "}")
+            if wild { stop = true }
+            i = i + 1
+        }
+        return res
+    }
+    if k == K_BLOCK { return mvalue(g, e) }
+    if k == ast.K_PARREDUCE { return mreduce_inline(g, e) }
+    return mfail(ast.kind_name(e) + " is not supported on the GPU", e)
+}
+
+fn mvalue(g, body) {
+    if nk[body] != K_BLOCK { return mexpr(g, body) }
+    let res = mfresh("b")
+    mline(g, "long " + res + " = 0;")
+    mline(g, "{")
+    g.depth[0] = g.depth[0] + 1
+    push(g.scopes, map_new())
+    let ss = kids[body]
+    for i in 0..len(ss) {
+        let s = ss[i]
+        let k = nk[s]
+        let stmt_like = k == K_LET | k == K_ASSIGN | k == K_SETINDEX | k == K_IF | k == K_WHILE | k == K_FOR | k == K_BREAK | k == K_CONTINUE
+        if i == len(ss) - 1 & -stmt_like {
+            mline(g, res + " = " + mexpr(g, s) + ";")
+        } else {
+            mstmt(g, s)
+        }
+    }
+    g_pop_scope(g)
+    g.depth[0] = g.depth[0] - 1
+    mline(g, "}")
+    return res
+}
+
+fn mreduce_inline(g, e) {
+    let ks = kids[e]
+    let op = strs[e][1]
+    let lo = mtemp(g, mexpr(g, ks[0]), false)
+    let hi = mtemp(g, mexpr(g, ks[1]), false)
+    if op == "min" | op == "max" {
+        mline(g, "if (" + hi + " <= " + lo + ") bad = true;")
+        mline(g, g.chk)
+    }
+    let acc = mfresh("r")
+    let j = mfresh("j")
+    mline(g, "long " + acc + " = " + msl_identity(op) + ";")
+    mline(g, "for (long " + j + " = " + lo + "; " + j + " < " + hi + "; " + j + "++) {")
+    g.depth[0] = g.depth[0] + 1
+    let sc = map_new()
+    map_set(sc, sv[e], j)
+    push(g.scopes, sc)
+    let ss = kids[ks[2]]
+    for s in ss[0..len(ss) - 1] { mstmt(g, s) }
+    let v = mexpr(g, ss[len(ss) - 1])
+    mline(g, acc + " = " + msl_combine(op, acc, v) + ";")
+    g_pop_scope(g)
+    g.depth[0] = g.depth[0] - 1
+    mline(g, "}")
+    return acc
+}
+
+fn mindex(g, name, index) {
+    let (kind_, tag, access) = unwrap(map_get(g.free, name))
+    let i = mexpr(g, index)
+    if kind_ == "T" { return mtemp(g, "t_tget(p" + tag + ", n" + tag + ", len" + tag + ", " + i + ", bad)", true) }
+    let get = "t_get(a" + tag + ", len" + tag + ", " + i + ", bad)"
+    if access == "w" { get = "h" + tag + " ? w" + tag + " : " + get }
+    return mtemp(g, get, true)
+}
+
+fn mis_array(g, a) {
+    if nk[a] != K_NAME { return false }
+    match map_get(g.free, sv[a]) {
+        Some((kind_, _, _)) => { return kind_ != "s" & mlookup(g, sv[a]) == "" }
+        None => { return false }
+    }
+}
+
+fn mcall(g, name, args, e) {
+    let xs: list[str] = []
+    for a in args {
+        if mis_array(g, a) {
+            push(xs, sv[a])
+        } else {
+            push(xs, mexpr(g, a))
+        }
+    }
+    if name == "abs" { return "abs(" + xs[0] + ")" }
+    if name == "min" | name == "max" { return name + "(" + xs[0] + ", " + xs[1] + ")" }
+    if name == "sign" { return "t_cmp(" + xs[0] + ", 0)" }
+    if name == "int" | name == "logic" | name == "trit" { return xs[0] }
+    if name == "len" | name == "tvec_len" {
+        let (_, tag, _) = unwrap(map_get(g.free, sv[args[0]]))
+        return "len" + tag
+    }
+    if name == "bit_and" { return "t_wrap64(" + xs[0] + " & " + xs[1] + ")" }
+    if name == "bit_or" { return "t_wrap64(" + xs[0] + " | " + xs[1] + ")" }
+    if name == "bit_xor" { return "t_wrap64(" + xs[0] + " ^ " + xs[1] + ")" }
+    if name == "bit_shl" | name == "bit_shr" {
+        return mtemp(g, "t_b" + name[4..len(name)] + "(" + xs[0] + ", " + xs[1] + ", bad)", true)
+    }
+    if name == "tvec_get" {
+        let (_, tag, _) = unwrap(map_get(g.free, sv[args[0]]))
+        return mtemp(g, "t_tget(p" + tag + ", n" + tag + ", len" + tag + ", " + xs[1] + ", bad)", true)
+    }
+    return mfail(name + "() is not supported on the GPU", e)
+}
+
+fn muser_call(g, fname, args) {
+    let kinds: list[str] = []
+    let xs: list[str] = []
+    for a in args {
+        if mis_array(g, a) {
+            let (kind_, tag, _) = unwrap(map_get(g.free, sv[a]))
+            push(kinds, kind_)
+            if kind_ == "T" {
+                for x in ["p" + tag, "n" + tag, "len" + tag] { push(xs, x) }
+            } else {
+                for x in ["a" + tag, "len" + tag] { push(xs, x) }
+            }
+        } else {
+            push(kinds, "s")
+            push(xs, mexpr(g, a))
+        }
+    }
+    let f = mfunction(fname, kinds)
+    push(xs, "bad")
+    return mtemp(g, f + "(" + join(xs, ", ") + ")", true)
+}
+
+fn mfunction(fname, kinds) {
+    let inst = unwrap(check.insts[fname])
+    let fnode = inst.fnode
+    let isub = instance_subst(fnode, inst.has_m, inst.vs)
+    let parts = [str(fnode)]
+    for (_, v) in map_items(isub) { push(parts, types.key(v)) }
+    let key = join(parts, "|") + "/" + join(kinds, ",")
+    match map_get(mu_functions, key) {
+        Some(name) => {
+            if set_has(mu_active, key) {
+                mfail(sv[fnode] + "() is recursive; the GPU cannot run recursive functions", fname)
+            }
+            return name
+        }
+        None => ()
+    }
+    let clean = ""
+    for c in sv[fnode] {
+        if (c >= 48 & c <= 57) | (c >= 65 & c <= 90) | (c >= 97 & c <= 122) {
+            clean = clean + chr(c)
+        } else {
+            clean = clean + "_"
+        }
+    }
+    let name = format("u{}_", len(map_keys(mu_functions))) + clean
+    map_set(mu_functions, key, name)
+    set_add(mu_active, key)
+    let saved = subst
+    subst = isub
+    memit_function(fnode, kinds, name)
+    subst = saved
+    set_remove(mu_active, key)
+    return name
+}
+
+fn memit_function(fnode, kinds, name) {
+    let g = mg_new(RETURN0)
+    let params: list[str] = []
+    let ps = strs[fnode]
+    for i in 0..len(ps) {
+        let kind_ = kinds[i]
+        if kind_ == "s" {
+            push(params, format("long q{}", i))
+            map_set(g.scopes[0], ps[i], format("q{}", i))
+        } else if kind_ == "T" {
+            for x in [format("device const ulong *p_{}", i), format("device const ulong *n_{}", i), format("long len_{}", i)] { push(params, x) }
+            map_set(g.free, ps[i], ("T", format("_{}", i), "r"))
+        } else {
+            for x in [format("device const long *a_{}", i), format("long len_{}", i)] { push(params, x) }
+            map_set(g.free, ps[i], (kind_, format("_{}", i), "r"))
+        }
+    }
+    mblock(g, kids[kids[fnode][0]])
+    mline(g, "return 0;")
+    push(params, "thread bool &bad")
+    let src = ["long " + name + "(" + join(params, ", ") + ") {"]
+    for l in g.out { push(src, l) }
+    push(src, "}")
+    push(src, "")
+    push(mu_sources, join(src, "\n"))
+}
+
+# the Metal source of a gpu parallel for / reduction (msl.kernel); slots "<kind><access>:<name>"
+fn msl_kernel(s, slots) {
+    let reduce = nk[s] == ast.K_PARREDUCE
+    mu_label[0] = par.label(s)
+    mu_n[0] = 0
+    mu_functions = map_new()
+    mu_sources = []
+    mu_active = set_new()
+    let chk = "CHK"
+    if reduce { chk = RETURN0 }
+    let g = mg_new(chk)
+    map_set(g.scopes[0], sv[s], "v_i")
+    let args_decl: list[str] = []
+    let args_name: list[str] = []
+    let params = ["device const long *u [[buffer(0)]]", "device atomic_uint *err [[buffer(1)]]"]
+    let buf = 2
+    for k in 0..len(slots) {
+        let sl = slots[k]
+        let kind_ = sl[0..1]
+        let access = sl[1..2]
+        let name = sl[3..len(sl)]
+        let tag = str(k)
+        map_set(g.free, name, (kind_, tag, access))
+        if kind_ == "I" | kind_ == "L" {
+            let q = "const "
+            if access == "w" { q = "" }
+            push(params, format("device {}long *a{} [[buffer({})]]", q, k, buf))
+            push(args_decl, format("device {}long *a{}", q, k))
+            push(args_name, "a" + tag)
+            buf = buf + 1
+        } else if kind_ == "T" {
+            push(params, format("device const ulong *p{} [[buffer({})]]", k, buf))
+            push(params, format("device const ulong *n{} [[buffer({})]]", k, buf + 1))
+            push(args_decl, "device const ulong *p" + tag)
+            push(args_name, "p" + tag)
+            push(args_decl, "device const ulong *n" + tag)
+            push(args_name, "n" + tag)
+            buf = buf + 2
+        }
+    }
+    if reduce { push(params, format("device long *part [[buffer({})]]", buf)) }
+    let unpack: list[str] = []
+    for (name, fr) in map_items(g.free) {
+        let (kind_, tag, access) = fr
+        if kind_ == "s" {
+            push(unpack, format("    const long s{} = u[{}];", tag, 2 + parse_int(tag)))
+        } else {
+            push(unpack, format("    const long len{} = u[{}];", tag, 2 + parse_int(tag)))
+        }
+        if access == "w" { push(unpack, format("    long w{} = 0; bool h{} = false;", tag, tag)) }
+    }
+    let out = [msl_prelude()]
+    if -reduce {
+        let head = ["kernel void tern_par(" + join(params, ", ") + ", uint tid [[thread_position_in_grid]]) {",
+                    "    if ((long)tid >= u[1]) return;", "    bool bad = false;", "    long v_i = u[0] + (long)tid;"]
+        for l in unpack { push(head, l) }
+        mblock(g, kids[kids[s][2]])
+        for src in mu_sources { push(out, src) }
+        for l in head { push(out, l) }
+        for l in g.out { push(out, l) }
+        for (name, fr) in map_items(g.free) {
+            let (_, tag, access) = fr
+            if access == "w" { push(out, format("    if (h{}) a{}[v_i] = w{};", tag, tag, tag)) }
+        }
+        push(out, "}")
+        push(out, "")
+        return join(out, "\n")
+    }
+    let op = strs[s][1]
+    let decl = ["long v_i", "device const long *u"]
+    for d in args_decl { push(decl, d) }
+    push(decl, "thread bool &bad")
+    let head = ["long tern_iter(" + join(decl, ", ") + ") {"]
+    for l in unpack { push(head, l) }
+    push(g.scopes, map_new())
+    let ss = kids[kids[s][2]]
+    for st in ss[0..len(ss) - 1] { mstmt(g, st) }
+    let v = mexpr(g, ss[len(ss) - 1])
+    g_pop_scope(g)
+    let call_args = ["u[0] + (long)tid", "u"]
+    for n in args_name { push(call_args, n) }
+    push(call_args, "bad")
+    for src in mu_sources { push(out, src) }
+    for l in head { push(out, l) }
+    for l in g.out { push(out, l) }
+    push(out, "    return " + v + ";")
+    push(out, "}")
+    push(out, "")
+    for l in ["kernel void tern_par(" + join(params, ", ") + ", uint tid [[thread_position_in_grid]], " +
+              "uint lid [[thread_position_in_threadgroup]], uint gid [[threadgroup_position_in_grid]]) {",
+              "    threadgroup long sh[256];",
+              "    long v = " + msl_identity(op) + ";",
+              "    if ((long)tid < u[1]) {",
+              "        bool bad = false;",
+              "        long r = tern_iter(" + join(call_args, ", ") + ");",
+              "        if (bad) atomic_fetch_min_explicit(err, tid, memory_order_relaxed); else v = r;",
+              "    }",
+              "    sh[lid] = v;",
+              "    threadgroup_barrier(mem_flags::mem_threadgroup);",
+              "    for (uint s = 128; s > 0; s >>= 1) {",
+              "        if (lid < s) sh[lid] = " + msl_combine(op, "sh[lid]", "sh[lid + s]") + ";",
+              "        threadgroup_barrier(mem_flags::mem_threadgroup);",
+              "    }",
+              "    if (lid == 0) part[gid] = sh[0];",
+              "}", ""] {
+        push(out, l)
+    }
+    return join(out, "\n")
 }

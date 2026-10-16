@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
 # programs whose assembly must be identical: the corpus, and examples covering whole programs
 EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "forward", "forward_int", "int_decode",
-            "concurrency", "algorithms/wildcard_match"]
+            "concurrency", "algorithms/wildcard_match", "parallel"]
 PROGRAMS = sorted(CORPUS.glob("*.tern")) + [ROOT / "examples" / f"{e}.tern" for e in EXAMPLES]
 ERRORS = sorted((CORPUS / "errors").glob("*.tern"))
 

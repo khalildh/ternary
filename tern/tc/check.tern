@@ -2983,7 +2983,6 @@ fn resolve_site(name) {
 fn resolve_global(name) { return map_get_or(funcs, name, -1) }
 
 fn par_analyze(s) {
-    if strs[s][0] == "gpu" { return unsupported("gpu parallel loops", s) }
     return par.analyze(s, Resolver { site: resolve_site, global: resolve_global })
 }
 
