@@ -58,11 +58,14 @@ from .runtime import TernError
 
 # binary (two's complement) bit operations on ints, for hash functions and packed data
 BIT_BUILTINS = {"bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"}
+# GF(3) and the trit algebra on trits (tern/tvec.py; CPU only: not in msl.BUILTINS)
+TRIT_BUILTINS = {"gf3_add", "gf3_sub", "gf3_mul", "consensus", "accept"}
 
 # builtins a body may call: no allocation, no I/O, results depend only on the arguments
 PURE_BUILTINS = {"abs", "min", "max", "sign", "int", "float", "logic", "trit", "len",
                  "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any",
-                 "tvec_dot", "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", *BIT_BUILTINS}
+                 "tvec_dot", "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", "tvec_matches",
+                 *BIT_BUILTINS, *TRIT_BUILTINS}
 
 CONSTANTS = {"INT_MAX"}
 
@@ -426,7 +429,7 @@ GPU_FLOAT = "float values are not supported on the GPU (Metal has no f64); use `
 
 FLOATISH = ("f", "a", "l")  # expression kinds: float, floats, list[float]; "n" not float, "?" unknown
 ARRAY_FNS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot", "tvec_hamming",
-             "tvec_agree", "tvec_sum", "tvec_find"}
+             "tvec_agree", "tvec_sum", "tvec_find", "tvec_matches"}
 
 
 def expr_kind(n, name_kind, local=None):

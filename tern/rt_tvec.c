@@ -12,6 +12,7 @@
 //   rot a:       p = ~(a.p | a.n) (tail bits cleared), n = a.p
 //   a == b:      true (+1) iff (a.p ^ b.p) | (a.n ^ b.n) is zero over the live bits
 //   a[lo..hi]:   shift each plane right by lo, two 64-bit words per NEON op (rt_tvec_slice)
+//   GF(3) add / sub / mul, consensus, accept, matches: plane formulas, see "GF(3) and the trit algebra"
 // Padding bits past len (in the last word) are always zero. Semantics and printing must match
 // tern/tvec.py; tests/test_tvec.py and tests/test_tvec_slicing.py check that differentially.
 //
@@ -250,6 +251,84 @@ int64_t rt_tvec_eq(const tvec_t *a, const tvec_t *b) {
 int64_t rt_tvec_ne(const tvec_t *a, const tvec_t *b) {
     same_len("!=", a, b);
     return planes_equal(a, b) ? -1 : 1;
+}
+
+// ---- GF(3) and the trit algebra, elementwise as plane formulas (tern/tvec.py has the derivation notes;
+// tests/test_tvec_gf3.py checks them against the 9-pair trit tables). Each formula is written once with
+// the operations as parameters (V_*: NEON on a pair of words, S_*: scalar on the odd last word); every one
+// maps (0, 0) x (0, 0) to (0, 0), so the zero padding past len stays zero without a mask.
+
+static void same_len_fn(const char *name, const tvec_t *a, const tvec_t *b) {
+    if (a->len != b->len) {
+        snprintf(errbuf, sizeof errbuf, "%s() on tvecs of lengths %lld and %lld", name, (long long)a->len,
+                 (long long)b->len);
+        rt_error(errbuf);
+    }
+}
+
+#define V_AND(x, y) vandq_u64(x, y)
+#define V_OR(x, y) vorrq_u64(x, y)
+#define V_XOR(x, y) veorq_u64(x, y)
+#define V_BIC(x, y) vbicq_u64(x, y)  // x & ~y
+#define S_AND(x, y) ((x) & (y))
+#define S_OR(x, y) ((x) | (y))
+#define S_XOR(x, y) ((x) ^ (y))
+#define S_BIC(x, y) ((x) & ~(y))
+
+// a + b mod 3: u = a.p | b.n;  p = u ^ ((b.p | b.n) & ~a.n),  n = u ^ ((a.p | a.n) & ~b.p)
+#define GF3_ADD_P(O) O##_XOR(O##_OR(ap, bn), O##_BIC(O##_OR(bp, bn), an))
+#define GF3_ADD_N(O) O##_XOR(O##_OR(ap, bn), O##_BIC(O##_OR(ap, an), bp))
+// a - b mod 3 (= a + (-b): b's planes swapped)
+#define GF3_SUB_P(O) O##_XOR(O##_OR(ap, bp), O##_BIC(O##_OR(bp, bn), an))
+#define GF3_SUB_N(O) O##_XOR(O##_OR(ap, bp), O##_BIC(O##_OR(ap, an), bn))
+// a * b: same signs give +, opposite signs -
+#define GF3_MUL_P(O) O##_OR(O##_AND(ap, bp), O##_AND(an, bn))
+#define GF3_MUL_N(O) O##_OR(O##_AND(ap, bn), O##_AND(an, bp))
+// consensus: a where a == b, else 0
+#define CONS_P(O) O##_AND(ap, bp)
+#define CONS_N(O) O##_AND(an, bn)
+// accept (saturating a + b): + where some side is + and none is -, and vice versa
+#define ACC_P(O) O##_BIC(O##_OR(ap, bp), O##_OR(an, bn))
+#define ACC_N(O) O##_BIC(O##_OR(an, bn), O##_OR(ap, bp))
+
+#define TVEC_PLANE_OP(fname, name, RP, RN)                                                   \
+    tvec_t *fname(const tvec_t *a, const tvec_t *b) {                                         \
+        same_len_fn(name, a, b);                                                              \
+        tvec_t *r = tvec_new(a->len);                                                         \
+        int64_t w = words(a->len), k = 0;                                                     \
+        for (; k + 2 <= w; k += 2) {                                                          \
+            uint64x2_t ap = vld1q_u64(a->p + k), an = vld1q_u64(a->n + k);                    \
+            uint64x2_t bp = vld1q_u64(b->p + k), bn = vld1q_u64(b->n + k);                    \
+            vst1q_u64(r->p + k, RP(V));                                                       \
+            vst1q_u64(r->n + k, RN(V));                                                       \
+        }                                                                                     \
+        if (k < w) {                                                                          \
+            uint64_t ap = a->p[k], an = a->n[k], bp = b->p[k], bn = b->n[k];                  \
+            r->p[k] = RP(S);                                                                  \
+            r->n[k] = RN(S);                                                                  \
+        }                                                                                     \
+        return r;                                                                             \
+    }
+
+TVEC_PLANE_OP(rt_tvec_gf3_add, "tvec_gf3_add", GF3_ADD_P, GF3_ADD_N)
+TVEC_PLANE_OP(rt_tvec_gf3_sub, "tvec_gf3_sub", GF3_SUB_P, GF3_SUB_N)
+TVEC_PLANE_OP(rt_tvec_gf3_mul, "tvec_gf3_mul", GF3_MUL_P, GF3_MUL_N)
+TVEC_PLANE_OP(rt_tvec_consensus, "tvec_consensus", CONS_P, CONS_N)
+TVEC_PLANE_OP(rt_tvec_accept, "tvec_accept", ACC_P, ACC_N)
+
+// tvec_matches(rule, key): +1 (true) iff key equals rule wherever rule is nonzero ('0' = don't care, a TCAM
+// row): no bit of (rule.p & ~key.p) | (rule.n & ~key.n); stops at the first mismatching pair of words.
+// Doesn't allocate (usable in parallel bodies).
+int64_t rt_tvec_matches(const tvec_t *rule, const tvec_t *key) {
+    same_len_fn("tvec_matches", rule, key);
+    int64_t w = words(rule->len), k = 0;
+    for (; k + 2 <= w; k += 2) {
+        uint64x2_t d = vorrq_u64(vbicq_u64(vld1q_u64(rule->p + k), vld1q_u64(key->p + k)),
+                                 vbicq_u64(vld1q_u64(rule->n + k), vld1q_u64(key->n + k)));
+        if (vmaxvq_u32(vreinterpretq_u32_u64(d))) return -1;
+    }
+    if (k < w && ((rule->p[k] & ~key->p[k]) | (rule->n[k] & ~key->n[k]))) return -1;
+    return 1;
 }
 
 // ---- reductions
