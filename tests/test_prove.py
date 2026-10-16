@@ -16,8 +16,7 @@ from tern import parser as P
 from tern import rules as R
 from tern.check import check_source
 from tern.interp import Interpreter
-from tern.prove import Poly, inverse
-from tern.runtime import INT_MAX, TernError, wrap
+from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
@@ -47,13 +46,23 @@ def fails(src, msg):
 
 # ---------------------------------------------------------------- polynomials
 
+POLYS = """
+import sym
+import prove
+let x = prove.var("x")
+let y = prove.var("y")
+let lhs = sym.poly_mul(sym.poly_add(x, y), sym.poly_sub(x, y))
+print(sym.poly_is_zero(sym.poly_sub(lhs, sym.poly_sub(sym.poly_mul(x, x), sym.poly_mul(y, y)))))
+print(sym.poly_is_zero(sym.poly_scale(sym.poly_scale(x, 1 << 20), 1 << 20)))   # 3^40 x wraps to 0
+print(2 * prove.inverse(2), 5 * prove.inverse(5), -7 * prove.inverse(-7))
+print(prove.show(sym.poly_add(sym.poly_scale(x, prove.inverse(2)), sym.poly_const(1))))
+print(prove.show(sym.poly_sub(sym.poly_mul(y, y), sym.poly_scale(x, 3))), sym.poly_constant(sym.poly_const(INT_MAX + 1)))
+"""
+
+
 def test_poly_ring():
-    x, y = Poly.var("x"), Poly.var("y")
-    assert ((x + y) * (x - y) - (x * x - y * y)).is_zero()
-    assert (x.scale(3**40)).is_zero()  # 3^40 x wraps to 0
-    assert wrap(2 * inverse(2)) == 1 and wrap(5 * inverse(5)) == 1
-    assert str(x.scale(inverse(2)) + Poly.const(1)) == "(1/2)x + 1"
-    assert Poly.const(INT_MAX + 1).constant() == -INT_MAX
+    # the prover's polynomials (sym.Poly over Z/3^40, tern/std/prove.tern): ring identities, wrapping, inverses
+    assert run(POLYS) == "true\ntrue\n1 1 1\n(1/2)x + 1\ny^2 - 3x Some(-6078832729528464400)\n"
 
 
 # ---------------------------------------------------------------- theorems
