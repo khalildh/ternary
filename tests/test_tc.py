@@ -83,10 +83,10 @@ def test_reader_matches_sexpr(tmp_path):
 
 def test_unsupported_is_reported(tmp_path):
     """A construct the tern compiler does not cover yet: UNSUPPORTED, exit status 2 (not wrong code)."""
-    src = tmp_path / "par.tern"
-    src.write_text("let n = parallel sum i in 0..10 { i }\nprint(n)\n")
+    src = tmp_path / "tensor.tern"
+    src.write_text('let t = zeros("int8", [2])\nprint(t)\n')
     got, code, _ = tern_compiler(src, tmp_path)
-    assert code == 2 and got.startswith("UNSUPPORTED ParReduce"), got
+    assert code == 2 and got.startswith("UNSUPPORTED tensors"), got
 
 
 def test_compiler_type_checks():
