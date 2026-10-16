@@ -369,6 +369,9 @@ class Checker(TTY.TensorChecker):
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_dot": ([TVEC, TVEC], INT),
         "tvec_any": ([TVEC], LOGIC),
+        "tvec_hamming": ([TVEC, TVEC], INT), "tvec_agree": ([TVEC, TVEC], INT), "tvec_sum": ([TVEC], INT),
+        "tvec_find": ([TVEC, TRIT], INT), "tvec_concat": ([TVEC, TVEC], TVEC), "tvec_repeat": ([TVEC, INT], TVEC),
+        "tvec_reverse": ([TVEC], TVEC), "tvec_rotl": ([TVEC, INT], TVEC), "tvec_rotr": ([TVEC, INT], TVEC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
         # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
@@ -4291,7 +4294,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                     fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
                 if name in ARRAY_BUILTINS and n.args:
                     array_uses.add(id(n.args[0]))
-                if name == "tvec_dot":
+                if name in TVEC_PAIR_BUILTINS:
                     array_uses.update(id(a) for a in n.args)
         for n in nodes:
             if isinstance(n, P.SetIndex) and self.type(n.obj) == TVEC:  # copy-on-write may allocate
@@ -4325,7 +4328,9 @@ class CodeGen(DataGen, TTY.TensorGen):
 
 
 REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
-ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
+TVEC_PAIR_BUILTINS = {"tvec_dot", "tvec_hamming", "tvec_agree"}  # both arguments are arrays in parallel bodies
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_sum", "tvec_find",
+                  *TVEC_PAIR_BUILTINS}
 
 
 # Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
@@ -4418,7 +4423,8 @@ def compile_source(src, path=None):
 
 # Builtins that read a tvec argument without keeping a reference to it.
 BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
-                      "tvec_any", "tvec_dot"}
+                      "tvec_any", "tvec_dot", "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", "tvec_concat",
+                      "tvec_repeat", "tvec_reverse", "tvec_rotl", "tvec_rotr"}  # (the last five always copy)
 
 
 def tvec_borrows(prog, checker):

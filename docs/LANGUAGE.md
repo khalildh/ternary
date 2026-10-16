@@ -689,6 +689,14 @@ changes the variable v and nothing else.
 | `tvec_count(v, t)` | number of trits equal to t |
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic (empty: true / false) |
 | `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
+| `tvec_hamming(a, b)` | int: number of positions where a and b differ (equal lengths); `parallel`-safe |
+| `tvec_agree(a, b)` | int: number of positions where a and b hold the same nonzero trit (equal lengths); `parallel`-safe |
+| `tvec_sum(v)` | int: sum of the trits, `tvec_count(v, '+') - tvec_count(v, '-')`; `parallel`-safe |
+| `tvec_find(v, t)` | int: first index of trit t, or -1 (like `find` on strings); `parallel`-safe |
+| `tvec_concat(a, b)` | a new tvec: the trits of a, then those of b |
+| `tvec_repeat(v, k)` | v k times in a row (`k >= 0`; `k = 0` gives the empty tvec) |
+| `tvec_reverse(v)` | trit i is `v[len - 1 - i]` |
+| `tvec_rotl(v, k)` / `tvec_rotr(v, k)` | cyclic rotation toward / away from index 0: `tvec_rotl(v, k)[i] == v[(i + k) % len]`; any int k (taken mod len, negative k turns the other way); an empty tvec stays empty |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
 | `v[lo..hi]` | a new tvec of trits `lo <= i < hi` (`0 <= lo <= hi <= len`; may be empty) |
@@ -700,6 +708,28 @@ print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
 print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
 print(v[1..3], v[0..0], tvec_of(19)[0..4])   # expect: <tvec 2:0-> <tvec 0:> <tvec 4:+0-+>
+print(tvec_concat(v, tvec(['+'])), tvec_repeat(tvec(['+', '-']), 2), tvec_reverse(v))   # expect: <tvec 4:+0-+> <tvec 4:+-+-> <tvec 3:-0+>
+print(tvec_rotl(v, 1), tvec_rotr(v, 1), tvec_rotl(v, 0 - 1), tvec_rotl(v, 7))   # expect: <tvec 3:0-+> <tvec 3:-+0> <tvec 3:-+0> <tvec 3:0-+>
+let u = tvec(['+', '-', '0'])
+print(tvec_hamming(v, u), tvec_agree(v, u), tvec_sum(u), tvec_find(v, '-'), tvec_find(u, '+'))   # expect: 2 1 0 2 0
+```
+
+`tvec_rotl` / `tvec_rotr` and the other builders read their arguments with word-wide shifts of the
+bit planes (no per-trit loop); the counts are plane popcounts: `tvec_hamming(a, b)` is the popcount of
+`(a.p ^ b.p) | (a.n ^ b.n)`, `tvec_agree(a, b)` that of `(a.p & b.p) | (a.n & b.n)`. Rotation is the
+shift of a cyclic code (`tvec_rotr(c, 1)` is the codeword `x * c(x) mod (x^len - 1)`, trit i being the
+coefficient of x^i):
+
+```tern
+let w = tvec(['+', '0', '0', '-', '0'])
+let seen = []
+for k in 0..len(w) { push(seen, tvec_find(tvec_rotr(w, k), '-')) }
+print(seen, tvec_hamming(w, tvec_rotl(w, 5)), tvec_hamming(w, -w))   # expect: [3, 4, 0, 1, 2] 0 2
+```
+
+```tern error
+print(tvec_hamming(tvec_zeros(3), tvec_zeros(4)))
+# error: tvec_hamming() on tvecs of lengths 3 and 4
 ```
 
 **Element assignment has value semantics.** `v[i] = t` never changes another variable, a list
@@ -997,14 +1027,14 @@ Body rules (checked statically, the same in both implementations):
   functions, nested `parallel for`, calling closures / function values, values that allocate
   (strings, software numbers, tvec operations).
 - Calls: pure builtins (`abs min max sign int float logic trit len tvec_get tvec_len tvec_count
-  tvec_all tvec_any tvec_dot`) and *parallel-safe* top-level functions — ones using only their
-  parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
+  tvec_all tvec_any tvec_dot tvec_hamming tvec_agree tvec_sum tvec_find`) and *parallel-safe*
+  top-level functions — ones using only their parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
   not printing / allocating, and calling only parallel-safe functions. Recursion: CPU only.
 - A reduction's body writes no arrays and ends with an expression, the iteration's value.
   Reductions may be nested in a parallel body (they run sequentially there).
 - `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
   (Metal has no f64) and only the builtins above minus `tvec_count` / `tvec_all` / `tvec_any` /
-  `tvec_dot` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
+  `tvec_dot` / `tvec_hamming` / `tvec_agree` / `tvec_sum` / `tvec_find` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
   (float literals, unsupported builtins) or when the loop starts (outside float values), with the
   same message. Results are bit-identical to the CPU, wrap included.
 - Kernels that need threadgroup memory, barriers, simdgroup reductions or the matrix units are
