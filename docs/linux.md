@@ -39,7 +39,9 @@ Settings (tern/target.py):
 
 - **Assembly.** The code generator still writes Apple's Mach-O dialect. `tern.target.to_elf` rewrites
   it as text into GNU-as ELF: it drops the leading `_` on C symbols, turns `sym@PAGE` /
-  `sym@PAGEOFF` into `sym` / `:lo12:sym`, and maps the Mach-O sections to ELF ones. The
+  `sym@PAGEOFF` into `sym` / `:lo12:sym`, and maps the Mach-O sections to ELF ones. It also splits an
+  `add` / `sub` of an immediate wider than 12 bits (`sub sp, sp, #4432` in a large frame) into a
+  shifted and an unshifted instruction: LLVM 18's ELF assembler rejects the wide form. Otherwise the
   instructions don't change: compiled code only calls non-variadic C functions, so Apple's ARM64 ABI
   and AAPCS64 agree on every call it makes. `-S` prints the target's dialect.
 - **C runtime.** `tern/rt_platform.h` holds the OS-specific services. On Linux it provides the
@@ -65,3 +67,8 @@ Settings (tern/target.py):
 `tern.target.METAL` (macOS) gates the GPU tests (test_metal.py, test_gpu_*.py). A test that also
 compares against Metal runs in a few files that are otherwise CPU-only, and skips there when
 `METAL` is false.
+
+Results under qemu-user on an x86-64 host (`pytest -n 4 tests`): 2,439 passed and 236 skipped. Every
+remaining failure or error is an `import mlx` (MLX is Apple-only: the MLX references, phase0 / phase2,
+the SAE trainers). Skipped there: the Metal tests, and the hybrid-model programs, which launch their
+own gpu kernels even on the CPU path (they need a GPU backend, step 2 of the plan).

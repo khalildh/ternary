@@ -38,8 +38,9 @@ def _tern_path(monkeypatch):
 
 
 def run_exe(exe, **env):
-    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe)], capture_output=True, text=True,
-                       env={**os.environ, **env}, timeout=200)
+    t = 120 * target.TIME_SCALE
+    r = subprocess.run(["perl", "-e", f"alarm {t}; exec @ARGV", str(exe)], capture_output=True, text=True,
+                       env={**os.environ, **env}, timeout=t + 80)
     return r
 
 
@@ -223,6 +224,7 @@ ERRORS = [("bitlinear_grad_dp(W, E, s, X, 0)", "workers must be in"),
 
 
 @needs_arm64
+@pytest.mark.skipif(not target.METAL, reason="runs bitlinear_grad_dp_gpu (needs Metal)")
 def test_compiled_matches_interpreter_and_errors(tmp_path):
     build(SMALL, tmp_path / "prog")
     r = run_exe(tmp_path / "prog")
@@ -245,6 +247,7 @@ def test_gradient_overflow_check():
 
 
 @needs_arm64
+@pytest.mark.skipif(not target.METAL, reason="runs bitlinear_grad_dp_gpu (needs Metal)")
 def test_demo_checksums_identical(tmp_path):
     """examples/dp_train_layers.tern: the loss goes down and every worker count (and the GPU
     worker) ends with the same trits."""

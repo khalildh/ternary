@@ -59,8 +59,25 @@ def _code(s):
     return _SYM.sub(r"\1", s)
 
 
+_ADDSUB = re.compile(r"^(\s*)(add|sub) (x\d+|sp), (x\d+|sp), #(\d+)\s*$")
+
+
+def _addsub(m):
+    """add / sub of an immediate past 12 bits as two instructions (high 12 bits shifted, then the low 12):
+    Apple's assembler takes `sub sp, sp, #4432`, LLVM's ELF one (18) does not."""
+    ind, op, d, n, imm = m[1], m[2], m[3], m[4], int(m[5])
+    hi, lo = imm >> 12, imm & 4095
+    out = [f"{ind}{op} {d}, {n}, #{hi}, lsl #12"]
+    if lo:
+        out.append(f"{ind}{op} {d}, {d}, #{lo}")
+    return "\n".join(out)
+
+
 def _line(line):
     stripped = line.strip()
+    m = _ADDSUB.match(line)
+    if m and 4096 <= int(m[5]) < 1 << 24:
+        return _addsub(m)
     if stripped.startswith(_DROP):
         return None
     if stripped.startswith(".section"):

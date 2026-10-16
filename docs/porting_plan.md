@@ -56,6 +56,14 @@ Still to do:
 - **Deduplicate** rt_nogpu.c's copy of rt_metal.m's CPU matmul / matmul_t, once a Mac can verify the
   refactor (about 0.25 day).
 
+**Found while testing:** the integer hybrid model's programs (examples/hybrid_int_model.tern and
+hybrid_int_decode.tern, which the chat backend, SAE dumps and GRPO run) launch their own `gpu kernel`s
+even on the CPU path. So on Linux they need a GPU backend, and their tests skip for now. A cheap
+intermediate (about 1–1.5 days) is gpuk_c.py: gpu kernels compiled to C that runs threadgroups on CPU
+cores. That needs barriers between the threads of a group (fibers, or one OS thread per lane) and
+simd ops over 32 lanes. It would run these programs on any Linux box and give a third
+implementation to check CUDA against.
+
 ### 2. CUDA backend (estimate: 5–8 agent-days)
 
 - **gpuk_cuda.py.** A sibling of gpuk_msl.py (503 lines) that emits CUDA C++ from the same checked
