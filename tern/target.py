@@ -28,7 +28,8 @@ CROSS = LINUX and platform.machine().lower() not in ("aarch64", "arm64")
 CC = os.environ.get("TERN_CC", "clang").split()
 # char is signed on Apple ARM64 and unsigned in the Linux AArch64 ABI: the runtime assumes Apple's
 TARGET_FLAGS = (["--target=aarch64-linux-gnu"] if CROSS else []) + (["-fsigned-char"] if LINUX else [])
-LINK_FLAGS = ((["-fuse-ld=lld"] if CROSS else []) + ["-pthread", "-lm"]) if LINUX else []
+# -ldl: tern/rt_cuda.c's dlopen (in libc itself since glibc 2.34; older ones need libdl)
+LINK_FLAGS = ((["-fuse-ld=lld"] if CROSS else []) + ["-pthread", "-lm", "-ldl"]) if LINUX else []
 FRAMEWORKS = [] if LINUX else ["Accelerate", "Metal", "Foundation"]
 
 

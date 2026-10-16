@@ -653,6 +653,9 @@ HINTS += [  # gpu kernels (docs/LANGUAGE.md §32, tern/gpuk.py)
                                             "interpreter runs the kernel meanwhile."),
     (r"no Metal device \(gpu kernels need the GPU\)", "run the program in the interpreter (python -m tern), which "
                                                        "simulates the GPU, or on a Mac with Metal."),
+    (r"no CUDA device \(gpu kernels need the GPU\)", "run the program in the interpreter (python -m tern), which "
+                                                      "simulates the GPU, or on Linux with an NVIDIA GPU and its driver "
+                                                      "(libcuda.so.1, or TERN_LIBCUDA=path)."),
 ]
 
 HINTS = [(re.compile(p), h) for p, h in HINTS]

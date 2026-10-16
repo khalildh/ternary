@@ -1,0 +1,301 @@
+// `gpu kernel` launches on Linux through the CUDA driver API (docs/cuda.md "Host runtime"): the compiled
+// program passes the PTX of its gpu kernels (tern/gpuk_ptx.py); this file loads the driver (libcuda.so.1, or
+// $TERN_LIBCUDA) with dlopen at the first use, so it builds and links without CUDA installed, and a program
+// with no driver behaves as rt_nogpu.c's did: rt_gpu_available() is 0, a launch reports there is no device.
+// The checks and their messages are those of tern/rt_gpu_lang.m's rt_gpuk_launch (keep them in step).
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+void rt_error(const char *msg);
+
+typedef struct { int64_t len, cap; int64_t *items; } list_t;  // must match rt.c
+
+typedef struct {
+    int64_t dtype, rank, size;
+    char *data;
+    int64_t *buf;  // tbuf_t: its first field is the version, bumped when the data change (tern/rt_tensor.c)
+    int64_t shape[6], stride[6];
+} gk_tensor_t;  // must match tensor_t in tern/rt_tensor.c
+
+static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d == 4 || d == 6 ? 8 : 4; }
+
+// ---- the driver API, declared here (no CUDA headers)
+
+typedef int CUresult;  // CUDA_SUCCESS = 0
+typedef int CUdevice;
+typedef struct CUctx_st *CUcontext;
+typedef struct CUmod_st *CUmodule;
+typedef struct CUfunc_st *CUfunction;
+typedef struct CUstream_st *CUstream;
+typedef unsigned long long CUdeviceptr;
+
+static struct {
+    CUresult (*Init)(unsigned);
+    CUresult (*DeviceGet)(CUdevice *, int);
+    CUresult (*DevicePrimaryCtxRetain)(CUcontext *, CUdevice);
+    CUresult (*CtxSetCurrent)(CUcontext);
+    CUresult (*ModuleLoadData)(CUmodule *, const void *);
+    CUresult (*ModuleGetFunction)(CUfunction *, CUmodule, const char *);
+    CUresult (*MemAlloc)(CUdeviceptr *, size_t);
+    CUresult (*MemFree)(CUdeviceptr);
+    CUresult (*MemcpyHtoD)(CUdeviceptr, const void *, size_t);
+    CUresult (*MemcpyDtoH)(void *, CUdeviceptr, size_t);
+    CUresult (*LaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, CUstream,
+                             void **, void **);
+    CUresult (*CtxSynchronize)(void);
+    CUresult (*GetErrorString)(CUresult, const char **);
+} cu;
+
+static pthread_mutex_t cu_lock = PTHREAD_MUTEX_INITIALIZER;
+static int cu_state;  // 0 not tried, 1 ready, -1 no driver / no device
+static CUcontext cu_ctx;
+static int gpu_log;  // TERN_GPU_LOG=1: one line per launch on stderr
+
+static int cu_load(void) {
+    const char *path = getenv("TERN_LIBCUDA");
+    void *h = dlopen(path && *path ? path : "libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+    gpu_log = getenv("TERN_GPU_LOG") && !strcmp(getenv("TERN_GPU_LOG"), "1");
+    if (!h) {
+        if (gpu_log) fprintf(stderr, "gpu: no CUDA driver (%s)\n", dlerror());
+        return -1;
+    }
+#define SYM(field, name) \
+    if (!(*(void **)&cu.field = dlsym(h, name))) return -1;
+    SYM(Init, "cuInit")
+    SYM(DeviceGet, "cuDeviceGet")
+    SYM(DevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain")
+    SYM(CtxSetCurrent, "cuCtxSetCurrent")
+    SYM(ModuleLoadData, "cuModuleLoadData")
+    SYM(ModuleGetFunction, "cuModuleGetFunction")
+    SYM(MemAlloc, "cuMemAlloc_v2")
+    SYM(MemFree, "cuMemFree_v2")
+    SYM(MemcpyHtoD, "cuMemcpyHtoD_v2")
+    SYM(MemcpyDtoH, "cuMemcpyDtoH_v2")
+    SYM(LaunchKernel, "cuLaunchKernel")
+    SYM(CtxSynchronize, "cuCtxSynchronize")
+    SYM(GetErrorString, "cuGetErrorString")
+#undef SYM
+    CUdevice dev;
+    if (cu.Init(0) || cu.DeviceGet(&dev, 0) || cu.DevicePrimaryCtxRetain(&cu_ctx, dev) || cu.CtxSetCurrent(cu_ctx)) {
+        if (gpu_log) fprintf(stderr, "gpu: the CUDA driver has no usable device\n");
+        return -1;
+    }
+    if (gpu_log) fprintf(stderr, "gpu: CUDA device 0\n");
+    return 1;
+}
+
+// whether a CUDA device is usable (the first call loads the driver); call with cu_lock held
+static int cu_ready_locked(void) {
+    if (!cu_state) cu_state = cu_load();
+    return cu_state == 1;
+}
+
+int64_t rt_gpu_available(void) {
+    pthread_mutex_lock(&cu_lock);
+    int ok = cu_ready_locked();
+    pthread_mutex_unlock(&cu_lock);
+    return ok;
+}
+
+static const char *cu_errstr(CUresult r) {
+    const char *s = NULL;
+    if (cu.GetErrorString && cu.GetErrorString(r, &s) == 0 && s) return s;
+    static __thread char buf[48];
+    snprintf(buf, sizeof buf, "CUDA error %d", r);
+    return buf;
+}
+
+// ---- modules (one per distinct PTX text) and their functions, cached
+
+typedef struct { const char *src, *text; size_t len; CUmodule mod; } cu_module_t;  // src: the caller's address
+typedef struct { CUmodule mod; char *name; CUfunction fn; } cu_function_t;
+static cu_module_t *mods;
+static int nmods, capmods;
+static cu_function_t *fns;
+static int nfns, capfns;
+
+// the module of PTX text src: by the address of the (constant) string the compiled program passes, then by
+// its contents (the same text at another address); 0 or the driver's error. Call with cu_lock held.
+static CUresult cu_module(const char *src, CUmodule *out) {
+    for (int i = 0; i < nmods; i++)
+        if (mods[i].src == src) return *out = mods[i].mod, 0;
+    size_t len = strlen(src);
+    for (int i = 0; i < nmods; i++)
+        if (mods[i].len == len && !memcmp(mods[i].text, src, len)) return *out = mods[i].mod, 0;
+    CUmodule m;
+    CUresult r = cu.ModuleLoadData(&m, src);
+    if (r) return r;
+    if (nmods == capmods) {
+        capmods = capmods ? 2 * capmods : 8;
+        mods = realloc(mods, sizeof *mods * capmods);
+    }
+    char *copy = malloc(len + 1);  // (the contents key: a caller's text need not outlive the call)
+    memcpy(copy, src, len + 1);
+    mods[nmods++] = (cu_module_t){src, copy, len, m};
+    *out = m;
+    return 0;
+}
+
+static CUresult cu_function(CUmodule m, const char *name, CUfunction *out) {
+    for (int i = 0; i < nfns; i++)
+        if (fns[i].mod == m && !strcmp(fns[i].name, name)) return *out = fns[i].fn, 0;
+    CUfunction f;
+    CUresult r = cu.ModuleGetFunction(&f, m, name);
+    if (r) return r;
+    if (nfns == capfns) {
+        capfns = capfns ? 2 * capfns : 16;
+        fns = realloc(fns, sizeof *fns * capfns);
+    }
+    fns[nfns++] = (cu_function_t){m, strdup(name), f};
+    *out = f;
+    return 0;
+}
+
+// ---- `gpu kernel`: launch(k, groups, args...) (tern/gpuk.py; PTX from tern/gpuk_ptx.py)
+//
+// src: the PTX module of every gpu kernel / fn of the program; mname: the kernel's entry name; sig as for
+// tern/rt_gpu_lang.m: "<name>;tx,ty,tz", then per parameter ";b:<name>" (a buffer: a tensor) or ";s<c>:<name>"
+// (a scalar, c: l int64, L uint64, i int32, I uint32, f float32). argv: per parameter the tensor pointer or the
+// value (an int, or a float's double bits). groups: an int, or a list of 1 to 3 ints when groups_list. One PTX
+// parameter per tern parameter (docs/cuda.md): a buffer is the .u64 address of a device copy of the tensor's
+// elements (copied back after the launch), a scalar its own .s64 / .u64 / .s32 / .u32 / .f32. The launch waits
+// for the GPU; the interpreter (tern/gpuk_sim.py) defines what it computes.
+
+typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
+
+static double now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
+                    int64_t groups_list) {
+    char msg[512], name[128];
+    snprintf(name, sizeof name, "%.*s", (int)(strchr(sig, ';') - sig), sig);
+    sig = strchr(sig, ';') + 1;
+    int64_t g[3] = {1, 1, 1};
+    if (groups_list) {
+        const list_t *l = (const list_t *)groups;
+        int ok = l->len >= 1 && l->len <= 3;
+        for (int64_t i = 0; ok && i < l->len; i++) ok = l->items[i] >= 0, g[i] = l->items[i];
+        if (!ok) {
+            snprintf(msg, sizeof msg, "launch %s: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis)",
+                     name);
+            rt_error(msg);
+        }
+    } else {
+        if (groups < 0) {
+            snprintf(msg, sizeof msg, "launch %s: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis)",
+                     name);
+            rt_error(msg);
+        }
+        g[0] = groups;
+    }
+    unsigned tx = 1, ty = 1, tz = 1;
+    sscanf(sig, "%u,%u,%u", &tx, &ty, &tz);
+    gk_param_t ps[64];
+    int np = 0;
+    for (const char *p = strchr(sig, ';'); p && np < 64; p = strchr(p + 1, ';')) {
+        const char *q = p + 1, *c = strchr(q, ':'), *e = strchr(q, ';');
+        ps[np].kind = q[0];
+        ps[np].code = q[0] == 's' ? q[1] : 0;
+        ps[np].name = c + 1;
+        ps[np].nlen = (int)((e ? e : c + 1 + strlen(c + 1)) - (c + 1));
+        np++;
+    }
+    for (int k = 0; k < np; k++) {
+        if (ps[k].kind == 'b') {
+            const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+            int64_t s = 1;
+            for (int64_t i = t->rank - 1; i >= 0; i--) {
+                if (t->shape[i] != 1 && t->stride[i] != s) {
+                    snprintf(msg, sizeof msg, "launch %s: %.*s must be contiguous (contiguous(t) makes a copy)", name,
+                             ps[k].nlen, ps[k].name);
+                    rt_error(msg);
+                }
+                s *= t->shape[i];
+            }
+        } else {
+            int64_t v = argv[k];
+            int bad = ps[k].code == 'L' ? v < 0 : ps[k].code == 'i' ? v < INT32_MIN || v > INT32_MAX
+                    : ps[k].code == 'I' ? v < 0 || v > UINT32_MAX : 0;
+            if (bad) {
+                const char *tn = ps[k].code == 'L' ? "uint64" : ps[k].code == 'i' ? "int32" : "uint32";
+                snprintf(msg, sizeof msg, "launch %s: %.*s = %lld does not fit %s", name, ps[k].nlen, ps[k].name,
+                         (long long)v, tn);
+                rt_error(msg);
+            }
+        }
+    }
+    if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
+    pthread_mutex_lock(&cu_lock);
+    if (!cu_ready_locked()) {
+        pthread_mutex_unlock(&cu_lock);
+        snprintf(msg, sizeof msg, "launch %s: no CUDA device (gpu kernels need the GPU)", name);
+        rt_error(msg);
+    }
+    CUmodule mod;
+    CUfunction fn;
+    CUresult r = cu.CtxSetCurrent(cu_ctx);  // (the context is current per thread: a task may launch too)
+    if (!r) r = cu_module(src, &mod);
+    if (!r) r = cu_function(mod, mname, &fn);
+    pthread_mutex_unlock(&cu_lock);
+    const char *fail = NULL;
+    if (r) fail = cu_errstr(r);
+    else if (g[0] > UINT32_MAX || g[1] > UINT32_MAX || g[2] > UINT32_MAX) fail = "too many groups for CUDA (2^32 per axis)";
+    if (fail) {
+        snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, fail);
+        rt_error(msg);
+    }
+    // one value per parameter, as the driver reads it: kernelParams[k] points at parameter k's bytes
+    union { CUdeviceptr ptr; int64_t l; uint64_t L; int32_t i; uint32_t I; float f; } vals[64];
+    void *params[64];
+    size_t bytes[64];
+    int nalloc = 0;
+    for (int k = 0; k < np && !r; k++) {
+        params[k] = &vals[k];
+        if (ps[k].kind == 'b') {
+            const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+            bytes[k] = (size_t)t->size * gk_esize(t->dtype);
+            r = cu.MemAlloc(&vals[k].ptr, bytes[k] ? bytes[k] : 1);
+            if (r) break;
+            nalloc = k + 1;
+            if (bytes[k]) r = cu.MemcpyHtoD(vals[k].ptr, t->data, bytes[k]);
+            continue;
+        }
+        switch (ps[k].code) {
+            case 'f': {
+                double d;
+                memcpy(&d, &argv[k], 8);
+                vals[k].f = (float)d;
+                break;
+            }
+            case 'i': vals[k].i = (int32_t)argv[k]; break;
+            case 'I': vals[k].I = (uint32_t)argv[k]; break;
+            default: vals[k].l = argv[k]; break;  // l, L
+        }
+    }
+    double t0 = gpu_log ? now_us() : 0;
+    if (!r) r = cu.LaunchKernel(fn, (unsigned)g[0], (unsigned)g[1], (unsigned)g[2], tx, ty, tz, 0, NULL, params, NULL);
+    if (!r) r = cu.CtxSynchronize();
+    double t1 = gpu_log ? now_us() : 0;
+    for (int k = 0; k < np && !r; k++)
+        if (ps[k].kind == 'b' && bytes[k]) r = cu.MemcpyDtoH(((const gk_tensor_t *)argv[k])->data, vals[k].ptr, bytes[k]);
+    for (int k = 0; k < nalloc; k++)
+        if (ps[k].kind == 'b') cu.MemFree(vals[k].ptr);
+    if (r) {
+        snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, cu_errstr(r));
+        rt_error(msg);
+    }
+    for (int k = 0; k < np; k++)
+        if (ps[k].kind == 'b' && ((const gk_tensor_t *)argv[k])->buf) ((const gk_tensor_t *)argv[k])->buf[0]++;
+    if (gpu_log)
+        fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
+                (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, t1 - t0);
+}

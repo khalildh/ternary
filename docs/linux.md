@@ -54,8 +54,11 @@ Settings (tern/target.py):
 - **No Metal.** The three Objective-C runtimes (`rt_metal.m`, `rt_gpu_batch.m`, `rt_gpu_lang.m`)
   are replaced by `tern/rt_nogpu.c`. It behaves like a Mac with no usable GPU: routed builtins and
   `TERN_DEVICE=auto` run on the CPU, GPU batches never open, `gpu parallel for` runs on CPU cores, and
-  `gpu kernel` launches, `TERN_DEVICE=gpu` matmuls and `gpu_batch` defers report that there's no
-  Metal device. The interpreter still simulates gpu kernels (tern/gpuk_sim.py).
+  `TERN_DEVICE=gpu` matmuls and `gpu_batch` defers report that there's no Metal device. `gpu kernel`
+  launches go through `tern/rt_cuda.c` instead: PTX through the CUDA driver API, loaded with dlopen
+  (`libcuda.so.1`, or `TERN_LIBCUDA`), on an NVIDIA GPU when a driver is present, and
+  `launch NAME: no CUDA device` otherwise ([cuda.md](cuda.md); tests/test_cuda_host.py runs them against a
+  fake driver, tests/fake_cuda). The interpreter still simulates gpu kernels (tern/gpuk_sim.py).
 - **FFI.** An `extern fn` without a library resolves against the C library and libm (the
   program links `-lm`). On macOS it resolves against libSystem. `extern framework` is macOS-only.
 - **Not yet:** `tern.compiler -g`, since the DWARF line table is written for `dsymutil`. Runtime
