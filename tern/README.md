@@ -1470,6 +1470,15 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
   (tern/astdump.py, `tern/std/sexpr.tern`). They have no Python transcriptions: being slow in the
   interpreter is the price of one implementation until the compiler runs them.
 
+## The lexer and parser in tern
+
+`tern/std/tlex.tern` and `tern/std/tparse.tern` are `tern/lexer.py` + `tern/parser.py` written in tern
+(docs/selfhost.md, track 2): `tparse.parse(src, file)` gives the program as the `SX` tree of the AST interchange
+format (`tern/astdump.py`, `tern/std/sexpr.tern`), byte for byte the same dump (`tparse.dump_program`), or the same
+`(message, line, col)` error, including the parse-time lowerings (invariant / decreases / theorem, auto loops, learn
+blocks); `equations { }` is not ported. `scripts/tparse_corpus.py` checks it against the Python parser on every tern
+file in the repository; `examples/tparse_dump.tern` is the command.
+
 ## Maps and sets
 
 ```
