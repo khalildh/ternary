@@ -56,6 +56,40 @@ def test_recover_bench_smoke():
     assert "| ge | k=1 | flip-gn | 1/1 | 1/1 | 1/1 |" in r.stdout
 
 
+def run_example(name):
+    r = subprocess.run([sys.executable, "-m", "tern", str(WIRE / name)],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_proofs():
+    """The gadget theorems prove when proofs.tern loads, and the builders compute those formulas."""
+    out = run_example("proofs.tern")
+    assert "10 theorems proved; 9 builders match their formulas on 162 inputs (w_ref and w_run)" in out
+
+
+def test_learn_wire():
+    """A loosened spec learns a 3-trit net; a damaged max is learned back to an exact (different) max."""
+    out = run_example("learn_wire.tern")
+    assert "sign(a - b): valid true, 3 nonzero trits [0, 1, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0]; " \
+           "the compiled net agrees on -9..9: true" in out
+    assert "repaired: miss 0, 5 nonzero trits [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, -1, 1], original weights back: " \
+           "false; the compiled net agrees on -9..9: true" in out
+
+
+@native
+@pytest.mark.parametrize("name", ["proofs.tern", "learn_wire.tern"])
+def test_proofs_and_learning_compiled(tmp_path, name):
+    exe = tmp_path / name.removesuffix(".tern")
+    path = WIRE / name
+    build(path.read_text(), exe, path)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe)],
+                       capture_output=True, text=True, timeout=150)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == run_example(name)
+
+
 @native
 def test_wire_compiled():
     assert "9 passed" in tern_test("test_wire.tern", "--compiled")

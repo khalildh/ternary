@@ -202,8 +202,8 @@ and calls of the file's functions are inlined.
   states something about *wrapped* values, so a side like `i + 1` is used as the integer i + 1 only once the
   facts show it can't wrap. That's sound for tern's arithmetic; it's also why a counter usually needs
   `invariant 0 <= i`.
-- **Counterexamples.** When an obligation fails, the same executor runs concretely at probe inputs, following
-  loops and recursion. Off-by-one versions of the examples are refused with their counterexamples (n = 1,
+- **Counterexamples.** When an obligation fails, the same executor runs concretely at probe inputs (for two or
+  three variables these include ±INT_MAX, where sums and differences wrap), following loops and recursion. Off-by-one versions of the examples are refused with their counterexamples (n = 1,
   n = -2), and so is a `while` loop that steps by 2 (n = 1).
 
 `invariant` and `decreases` lines are also checked at run time (`decreases`: the measure is >= 0).

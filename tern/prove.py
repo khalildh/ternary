@@ -184,6 +184,8 @@ def feasible(conds):
     variables in contradicting order, a false comparison of constants, or linear facts with no integer solution."""
     if intervals(conds) is None or equalities(conds) is None:
         return False
+    if any(op == "!=" and entails(conds, "==", a, b) for op, a, b in conds):  # a != b where the facts force a == b
+        return False
     return not infeasible(lin_constraints(conds))
 
 
@@ -442,14 +444,37 @@ def math_zero(conds, d):
     return infeasible(cons + _ineq("<", ld, zero)) and infeasible(cons + _ineq(">", ld, zero))
 
 
+def pinned(conds, names):
+    """{v: k} for the variables among names that the conditions fix to one value k: an interval of one point, or an
+    end of v's interval that the linear facts show is also its other end (v <= 0 with -v <= 0)."""
+    box = intervals(conds) or {}
+    pins, cons = {}, None
+    for v in sorted(names):
+        if v not in box:
+            continue
+        lo, hi = box[v]
+        if lo == hi:
+            pins[v] = lo
+            continue
+        if cons is None:
+            cons = lin_constraints(conds)
+        for k in (lo, hi):
+            if abs(k) < INT_MAX and infeasible(cons + [({v: 1}, 1 - k)]) and infeasible(cons + [({v: -1}, k + 1)]):
+                pins[v] = k
+                break
+    return pins
+
+
 def zero_on(d, conds, limit=100000):
     """Is d zero at every point the conditions allow? True only when shown: d is 0 as a polynomial; or after
-    substituting variables the conditions make equal; or the linear facts force d to 0; or every variable of d is
-    confined to a finite interval (at most `limit` points in all) and d is 0 at each point."""
+    substituting variables the conditions make equal (or fix to a constant); or the linear facts force d to 0; or
+    every variable of d is confined to a finite interval (at most `limit` points in all) and d is 0 at each point."""
     if d.is_zero():
         return True
     for v, u in (equalities(conds) or {}).items():
         d = d.subst(v, Poly.var(u))
+    for v, k in pinned(conds, d.vars()).items():
+        d = d.subst(v, Poly.const(k))
     if d.is_zero() or math_zero(conds, d):
         return True
     if d.vars() and conds:  # variables equal by the linear facts (u <= v and u >= v derived, not stated)
@@ -690,11 +715,11 @@ class Executor:
                     f.conds.append((FLIP[n.op], a, b))
                     out += [(q, truth) for q, truth in ((t, True), (f, False)) if feasible(q.conds)]
             return out
-        if isinstance(n, P.Binary) and n.op == "&":
+        if isinstance(n, P.Binary) and n.op in ("&", "|"):
             out = []
             for p1, x in self.cond(n.left, path):
-                for p2, y in self.cond(n.right, p1):  # & evaluates both sides (no short circuit)
-                    out.append((p2, x and y))
+                for p2, y in self.cond(n.right, p1):  # & and | evaluate both sides (no short circuit)
+                    out.append((p2, (x and y) if n.op == "&" else (x or y)))
             return out
         if isinstance(n, P.LogicLit) and n.value != 0:
             return [(path, n.value > 0)]
@@ -1216,7 +1241,8 @@ def counterexample(th, funcs):
     """A text naming inputs (that satisfy requires) where an ensures fails, by running the functions concretely
     at the probes; or None."""
     n = len(th.params)
-    probes = PROBES if n <= 1 else PROBES[:12] if n == 2 else PROBES[:6]
+    ends = [INT_MAX, -INT_MAX]  # where sums and differences wrap
+    probes = PROBES if n <= 1 else PROBES[:12] + ends if n == 2 else PROBES[:6] + ends
     for vals in itertools.product(probes, repeat=n):
         env = {v: Poly.const(x) for v, x in zip(th.params, vals)}
         try:

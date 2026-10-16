@@ -1,0 +1,96 @@
+# Learning wire nets with `learn` / adapt (docs/wire_proofs.md). The net is one ReGLU layer of two units over
+# [1, a, b], every weight a trit knob:
+#     out = sum over units u of (l0 + l1 a + l2 b) * relu(g0 + g1 a + g2 b)
+# The spec says what the net must compute and the objective prefers fewer nonzero trits. The learned
+# weights are then built into a wire Circuit and run as a trit-weight net (w_run).
+#
+# 1. Loosening: `Sign(a <=> b)` asks only for the direction of a - b. The search finds a net of 3 trits,
+#    (a - b) * relu(1). An exact a <=> b needs relu(d + 1) - relu(d - 1) - 1 (more units, more trits).
+# 2. Repair: wire's own max(a, b) = b * relu(1) + 1 * relu(a - b), with 2 of its 12 trits damaged, is
+#    learned back to an exact max by the same search, starting from the damaged weights. It finds a
+#    different net of the same size, a * relu(1) + 1 * relu(b - a): the function comes back, not the weights.
+#    (A third damaged trit is beyond the search, explore and gradient alike: docs/wire_proofs.md.)
+import adapt
+import wire
+from wire import w_new, w_input, w_compile, w_run
+
+fn unit(w: list[int], u: int, a: int, b: int) -> int {
+    let o = u * 6
+    let l = w[o] + w[o + 1] * a + w[o + 2] * b
+    let g = w[o + 3] + w[o + 4] * a + w[o + 5] * b
+    return l * max(g, 0)
+}
+fn net(w: list[int], a: int, b: int) -> int { return unit(w, 0, a, b) + unit(w, 1, a, b) }
+fn nonzero(w: list[int]) -> int {
+    let n = 0
+    for x in w {
+        if x != 0 { n = n + 1 }
+    }
+    return n
+}
+
+# The learned layer as a wire circuit: inputs a, b; returns the circuit, its output wire and the net.
+fn build(w: list[int]) -> (wire.Circuit, int, wire.Net) {
+    let c = w_new()
+    let a = w_input(c)
+    let b = w_input(c)
+    let units: list[int] = []
+    for u in 0..2 {
+        let o = u * 6
+        let lt: list[(int, int)] = []
+        let gt: list[(int, int)] = []
+        if w[o + 1] != 0 { push(lt, (a, w[o + 1])) }
+        if w[o + 2] != 0 { push(lt, (b, w[o + 2])) }
+        if w[o + 4] != 0 { push(gt, (a, w[o + 4])) }
+        if w[o + 5] != 0 { push(gt, (b, w[o + 5])) }
+        push(units, wire.w_reglu(c, lt, w[o], gt, w[o + 3]))
+    }
+    let out = wire.w_sum(c, units)
+    return (c, out, w_compile(c))
+}
+
+# The compiled net against the plain tern function on a wider grid than the training cases.
+fn agree(w: list[int], f) -> logic {
+    let (c, out, n) = build(w)
+    for x in -9..10 {
+        for y in -9..10 {
+            if w_run(n, [x, y])[out] != f(x, y) { return false }
+        }
+    }
+    return true
+}
+
+let cases: list[(int, int)] = []
+for a in -3..4 {
+    for b in -3..4 { push(cases, (a, b)) }
+}
+
+# ---- 1. a loosened spec: only the sign of a - b ------------------------------------------------
+
+learn sg {
+    knob w[12]: trit
+    must Sign(c.0 <=> c.1) on net(w, c.0, c.1) for c in cases
+    minimize nonzero(w)
+}
+fn sign_of(x: int, y: int) -> int { return net(w, x, y) }
+print(format("sign(a - b): valid {}, {} nonzero trits {}; the compiled net agrees on -9..9: {}",
+    sg.valid, nonzero(w), w, agree(w, sign_of)))
+
+# ---- 2. repairing a damaged max(a, b) ----------------------------------------------------------
+
+let target = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, -1]     # b * relu(1) + 1 * relu(a - b): wire's w_max
+let damaged = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, -1]
+damaged[2] = 0
+damaged[6] = -1
+let k = adapt.knobs()
+for i in 0..12 { adapt.knob(k, format("w{}", i), damaged[i], -1, 1) }
+fn max_miss(v: list[int]) -> int {
+    let d = 0
+    for c in cases { d = d + adapt.miss(adapt.Exact(max(c.0, c.1)), net(v, c.0, c.1)) }
+    return d
+}
+print(format("damaged max: miss {} on {} cases", max_miss(damaged), len(cases)))
+let r = adapt.learn(k, max_miss, nonzero, 30)
+fn max2(x: int, y: int) -> int { return max(x, y) }
+print(format("repaired: miss {}, {} nonzero trits {}, original weights back: {}; the compiled net agrees on -9..9: {}",
+    r.miss, nonzero(r.vals), r.vals, list_eq(r.vals, target), agree(r.vals, max2)))

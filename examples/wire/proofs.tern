@@ -1,0 +1,132 @@
+# Proofs of wire's gadgets (docs/wire_proofs.md). Each `g_*` is the integer formula a wire builder
+# (examples/wire/wire.tern) compiles into ReGLU rows; each `ref_*` is the plain tern it stands for.
+# The theorems are proved when this file loads (tern/prove.py), for every 40-trit input that meets the
+# `requires`. The comparisons need bounds: a - b must not wrap. Unbounded, the prover refutes `ge` at
+# a = 0, b = -INT_MAX (a - b + 1 wraps). The nets compute in int64, which wraps sooner, so bounds matter there too.
+# Running the file checks that wire's builders compute exactly these formulas (w_ref and w_run).
+import wire
+from wire import w_new, w_input, w_compile, w_ref, w_run
+
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+
+fn ref_ge(a, b) {
+    if a >= b { return 1 }
+    return 0
+}
+fn ref_gt(a, b) {
+    if a > b { return 1 }
+    return 0
+}
+fn ref_eq(a, b) {
+    if a == b { return 1 }
+    return 0
+}
+fn ref_cmp(a, b) {
+    if a > b { return 1 }
+    if a < b { return -1 }
+    return 0
+}
+fn ref_min(a, b) {
+    if a < b { return a }
+    return b
+}
+fn ref_max(a, b) {
+    if a > b { return a }
+    return b
+}
+fn ref_abs(a) {
+    if a < 0 { return -a }
+    return a
+}
+fn ref_select(c, on, off) {
+    if c == 1 { return on }
+    return off
+}
+
+fn g_ge(a, b) { return relu(a - b + 1) - relu(a - b) }
+fn g_gt(a, b) { return relu(a - b) - relu(a - b - 1) }
+fn g_eq(a, b) { return relu(a - b + 1) - relu(a - b) + relu(b - a + 1) - relu(b - a) - 1 }
+fn g_cmp(a, b) { return relu(a - b + 1) - relu(a - b - 1) - 1 }
+fn g_min(a, b) { return a - relu(a - b) }
+fn g_max(a, b) { return b + relu(a - b) }
+fn g_abs(a) { return relu(a) + relu(-a) }
+fn g_select(c, on, off) { return off + (on - off) * relu(c) }
+fn g_mul(a, b) { return a * relu(b) - a * relu(-b) }
+
+# |a|, |b| <= 10^18 keeps a - b + 1 inside 40 trits (INT_MAX is about 6.08 * 10^18).
+theorem ge(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_ge(a, b) == ref_ge(a, b)
+}
+theorem gt(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_gt(a, b) == ref_gt(a, b)
+}
+theorem eq(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_eq(a, b) == ref_eq(a, b)
+}
+theorem cmp(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_cmp(a, b) == ref_cmp(a, b)
+}
+theorem min2(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_min(a, b) == ref_min(a, b)
+}
+theorem max2(a, b) {
+    requires -1000000000000000000 <= a & a <= 1000000000000000000
+    requires -1000000000000000000 <= b & b <= 1000000000000000000
+    ensures g_max(a, b) == ref_max(a, b)
+}
+# No bounds: relu(a) + relu(-a) and the two products hold for every int, wrap included.
+theorem abs1(a) {
+    ensures g_abs(a) == ref_abs(a)
+}
+theorem select(c, on, off) {
+    requires c == 0 | c == 1
+    ensures g_select(c, on, off) == ref_select(c, on, off)
+}
+theorem mul(a, b) {
+    ensures g_mul(a, b) == a * b
+}
+
+# ---- the builders compute these formulas -------------------------------------------------------
+
+let c = w_new()
+let a = w_input(c)
+let b = w_input(c)
+let s = w_input(c)
+let outs = [
+    wire.w_ge(c, a, b), wire.w_gt(c, a, b), wire.w_eq(c, a, b), wire.w_cmp(c, a, b), wire.w_min(c, a, b),
+    wire.w_max(c, a, b), wire.w_abs(c, a), wire.w_select(c, s, a, b), wire.w_mul(c, a, b),
+]
+let net = w_compile(c)
+let xs = [-1000000000, -7, -2, -1, 0, 1, 2, 7, 1000000000]
+let checked = 0
+for x in xs {
+    for y in xs {
+        for sel in [0, 1] {
+            let want = [
+                g_ge(x, y), g_gt(x, y), g_eq(x, y), g_cmp(x, y), g_min(x, y), g_max(x, y), g_abs(x),
+                g_select(sel, x, y), g_mul(x, y),
+            ]
+            let r = w_ref(c, [x, y, sel])
+            let v = w_run(net, [x, y, sel])
+            for i in 0..len(outs) {
+                assert_eq(r[outs[i]], want[i])
+                assert_eq(v[outs[i]], want[i])
+            }
+            checked = checked + 1
+        }
+    }
+}
+print(format("10 theorems proved; 9 builders match their formulas on {} inputs (w_ref and w_run)", checked))

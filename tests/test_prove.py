@@ -252,6 +252,35 @@ def test_wrap_around_is_semantics():
           "theorem u(x) {\n    requires x > 0\n    ensures f(x) == f(x) + 1\n}\n", "theorem u is false")
 
 
+RELU = "fn relu(x) {\n    if x > 0 { return x }\n    return 0\n}\n"
+
+
+def test_pinned_variables_or_and_contradictions():
+    # c == 0 | c == 1 splits into paths; c pinned to a constant (c > 0 & c == 1, or b <= 0 & -b <= 0) is
+    # substituted; a != b on a path whose linear facts force a == b is infeasible (examples/wire/proofs.tern)
+    src = RELU + (
+        "fn sel(c, on, off) { return off + (on - off) * relu(c) }\n"
+        "fn pick(c, on, off) {\n    if c == 1 { return on }\n    return off\n}\n"
+        "fn eq(a, b) {\n    if a == b { return 1 }\n    return 0\n}\n"
+        "fn g_eq(a, b) { return relu(a - b + 1) - relu(a - b) + relu(b - a + 1) - relu(b - a) - 1 }\n"
+        "theorem s(c, on, off) {\n    requires c == 0 | c == 1\n    ensures sel(c, on, off) == pick(c, on, off)\n}\n"
+        "theorem m(a, b) {\n    ensures a * relu(b) - a * relu(-b) == a * b\n}\n"
+        "theorem e(a, b) {\n    requires -1000 <= a & a <= 1000\n    requires -1000 <= b & b <= 1000\n"
+        "    ensures g_eq(a, b) == eq(a, b)\n}\n"
+        "print(sel(1, 5, 7), sel(0, 5, 7))\n")
+    assert run(src) == "5 7\n"
+    checks(src)
+    fails(RELU + "theorem s(c, on, off) {\n    requires c == 0 | c == 2\n"
+          "    ensures off + (on - off) * relu(c) == on\n}\n", "theorem s is false: at c = 0")
+
+
+def test_counterexamples_at_the_wrap_ends():
+    # two-variable theorems are probed at +-INT_MAX too: a - b + 1 wraps at a = 0, b = -INT_MAX
+    fails(RELU + "fn ge(a, b) {\n    if a >= b { return 1 }\n    return 0\n}\n"
+          "theorem t(a, b) {\n    ensures relu(a - b + 1) - relu(a - b) == ge(a, b)\n}\n",
+          "theorem t is false: at a = 0, b = -6078832729528464400")
+
+
 def test_invariants_at_run_time():
     src = FUNCS + "print(sum_to(5))\n"
     assert run(src) == "10\n"

@@ -72,6 +72,8 @@ Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compile
 proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`
 writes the net and its trace; the prover and verifier are in `wire_stark/`).
 A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
+Theorems for the gadgets and `learn` blocks over trit-weight layers (the `adapt` module): [wire_proofs.md](wire_proofs.md)
+(`examples/wire/proofs.tern`, `learn_wire.tern`).
 
 ## Limits and next steps
 
