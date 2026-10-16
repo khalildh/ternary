@@ -31,7 +31,13 @@ CONFIGS = [("L8, edit prompt only", dict(layers=[8], augment=False)),
            ("L8, + 15 phrasings", dict(layers=[8], augment=True)),
            ("L6,8,10, edit prompt only", dict(layers=[6, 8, 10], augment=False)),
            ("L6,8,10, + 15 phrasings", dict(layers=[6, 8, 10], augment=True)),
-           ("L4-10, + 15 phrasings", dict(layers=[4, 5, 6, 7, 8, 9, 10], augment=True))]
+           ("L4-10, + 15 phrasings", dict(layers=[4, 5, 6, 7, 8, 9, 10], augment=True)),
+           ("rome L8, + 15 phrasings", dict(method="rome", layers=[8], augment=True)),
+           ("rome L6,8,10, + 15 phrasings", dict(method="rome", layers=[6, 8, 10], augment=True)),
+           ("rome L8, edit prompt only", dict(method="rome", layers=[8], augment=False)),
+           ("L6,8,10, + 15 phrasings, 300 steps", dict(layers=[6, 8, 10], augment=True, steps=300)),
+           ("rome L6,8,10, + 15 phrasings, lam 1", dict(method="rome", layers=[6, 8, 10], augment=True, lam=1.0)),
+           ("rome L6,8,10, + 15 phrasings, lam 10", dict(method="rome", layers=[6, 8, 10], augment=True, lam=10.0))]
 
 
 def facts(name):
@@ -59,7 +65,7 @@ def main():
     ctx = E.Context(a.ckpt)
     rows = []
     for name, c in [CONFIGS[i] for i in a.configs] if a.configs else CONFIGS:
-        r, _ = E.run(ctx, fs, dict(c, steps=a.steps, kl=a.kl), logfile=a.log, name=f"multi {a.facts}: {name}",
+        r, _ = E.run(ctx, fs, {**dict(steps=a.steps, kl=a.kl), **c}, logfile=a.log, name=f"multi {a.facts}: {name}",
                      log=lambda *x: None)
         rows.append((name, r))
         print(f"{name:<28} exact {r['exact']:.2f} para {r['para']:.2f} (p {r['para_p']:.2f}) chat {r['chat']:.2f} "
