@@ -72,12 +72,18 @@ driver API (`libcuda.so.1`, about 20 functions: the analogue of the Metal API). 
 compiles PTX to the GPU's machine code at load time. No CUDA C++, nvcc or NVRTC is involved.
 The contract between the parts is in [cuda.md](cuda.md).
 
-- **2a. `gpu kernel`s (in progress).** This has four parts. tern/gpuk_ptx.py emits PTX from the
+- **2a. `gpu kernel`s (done, verified in the simulator; not yet run on a real GPU).** This has four parts. tern/gpuk_ptx.py emits PTX from the
   checked kernel AST. tern/ptxsim.py is a PTX simulator written from the ISA's definitions: the
   test oracle without an NVIDIA GPU, checked against gpuk_sim.py. tern/rt_cuda.c is the launch
   through the driver API. tests/fake_cuda is a stand-in `libcuda` that runs launches in the
   simulator, so compiled programs are tested end to end. `ptxas -arch=sm_90` (from NVIDIA's pip
   wheel) checks every module. The matrices use ordinary instructions and warp shuffles for now.
+  Status: ptxas accepts the PTX of all 26 gpu kernel programs in the repo. In the simulator, the
+  PTX output equals the interpreter's on tests/gpu_kernels.tern, tests/gpu_ptx_paths.tern and the
+  six tern/gpu kernel drivers. Compiled programs match through the fake driver too.
+  `TERN_REAL_CUDA=1 pytest tests/test_gpu_ptx.py` on an NVIDIA machine is the first check on
+  hardware. Not optimized yet: local and matrix arrays live in `.local`, loops aren't unrolled, and
+  each launch copies its buffers in and out.
 - **2b. The runtime's GPU builtins.** These are rt_metal.m's matmul / tmm / imma / attention / head
   host functions and the GPU batches. They run kernels from tern/gpu/*.tern, which gpuk_ptx
   compiles, plus matmul.metal and twsum.metal, which get rewritten in tern first. About 2–3 days.
