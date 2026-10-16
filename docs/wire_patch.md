@@ -21,7 +21,7 @@ written in tern is compiled to trit weights and grafted in. Then:
 
 ```sh
 uv run python -m tern examples/wire/patch_adder.tern build/wire_patch/net    # theorems, stats, export
-uv run python -m wire_patch.patch                                            # all checks (about 20 min)
+uv run python -m wire_patch.patch                                            # all checks (about 8 min)
 ```
 
 ## The patch
@@ -75,7 +75,24 @@ must give exactly the one-hot of the right digit.
 
 ## Results
 
-RESULTS_PLACEHOLDER
+`uv run python -m wire_patch.patch --seqs 40 --length 128` (6-layer model, dim 64, vocab 512, random init, seed 0):
+
+```text
+net: 5 layers, 1576 wires, 4335 nonzero trits
+exhaustive: all 4000000 (a, b, answer step) cases right (420 s)
+model: 6 layers, dim 64, vocab 512; 40 random texts x 128 tokens: 4615 positions bit-identical to the base model,
+  505 problem positions answered right (max |base logit| 52473 vs B = 268435456; 47 s)
+  1 2 3 + 4 5 6 =  ->  0 5 7 9 #163 #473
+  9 8 7 + 6 5 4 =  ->  1 6 4 1 #163 #163
+  9 9 9 + 9 9 9 =  ->  1 9 9 8 #267 #267
+  0 0 0 + 0 0 0 =  ->  0 0 0 0 7 #301
+```
+
+The random texts are 35% digits, `+` and `=` (near misses everywhere), with real problems inserted. At all 4615
+other positions the patch's 40 bits were 0 and the logits equal to the base model's. At all 505 positions inside a
+problem the argmax was the right digit, and every patch attention read was exact. In generation, the 4 answer
+digits come from the patch, and after them the base model continues on its own (`#163 ...`, the random model's
+tokens), with the patch silent again. The answer margin is 2^28 against a largest base logit of 52473: about 5000x.
 
 ## What this does and does not show
 

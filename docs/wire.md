@@ -74,6 +74,7 @@ writes the net and its trace; the prover and verifier are in `wire_stark/`).
 A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
 Theorems for the gadgets and `learn` blocks over trit-weight layers (the `adapt` module): [wire_proofs.md](wire_proofs.md)
 (`examples/wire/proofs.tern`, `learn_wire.tern`).
+A proved patch inside the integer model (a compiled adder, silent elsewhere bit for bit): [wire_patch.md](wire_patch.md).
 
 ## Limits and next steps
 
