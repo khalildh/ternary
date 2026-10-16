@@ -499,6 +499,59 @@ HINTS = [
      "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins
+    (r"tensor equation for \w+: index \S+ has length", "every use of an index names axes of one length: check the "
+     "tensors' shapes, or use different index names for different axes (`A[i, j] C[j, k]` contracts A's axis 1 with "
+     "C's axis 0)."),
+    (r"has no starting value: every equation for it reads", "a recursive tensor needs a base case: an equation that "
+     "does not read its own cycle, e.g. `Anc[x, y] max= Parent[x, y]` before `Anc[x, z] max= Anc[x, y] Parent[y, z]`."),
+    (r"on the left of the equation for \w+ does not appear on the right", "every index on the left must be an "
+     "index of some tensor on the right (it gives the result's length); an index only on the right is aggregated."),
+    (r"is an index name \(a name with '\)", "names with primes (p') are index names of tensor equations; elsewhere "
+     "use an ordinary name (p2)."),
+    (r"expected '=', '\+=', 'max=', 'min=' or 'avg=' in a tensor equation", "an equation is `T[i, ...] = rhs`; "
+     "`max=` / `min=` / `avg=` aggregate with max / min / mean instead of the sum (`+=` is `=`)."),
+    (r"an index with an offset or a window appears twice|a diagonal index can't be", "a repeated index is a "
+     "diagonal (A[i, i], B[i, i] = ...): plain indices only; name the offset or pooled index differently."),
+    (r"the equations for \w+ use different aggregations|avg= takes one equation", "the equations for one tensor are "
+     "combined with their aggregation, so they must all use the same one (`=`, `max=`, `min=`; `avg=` alone)."),
+    (r"an equations block holds at least one equation|expected a tensor equation", "equations { T[i, ...] = rhs ... }: "
+     "one equation per line (LANGUAGE.md §33)."),
+    (r"only the first argument may hold tensor references", "f(e, args...) applies f to e's value elementwise: write "
+     "the other tensor in its own equation first."),
+    (r"not a multiple of the pooling size", "X[x / S] pools S consecutive elements: the length of x must be a "
+     "multiple of S (pad or slice the input)."),
+    (r"(texp|tlog|tsqrt|ttanh|sigmoid)\(\): needs a float tensor", "the float functions take float32 / float64 "
+     "tensors: `cast(t, \"float64\")` first (integer models: iexp, rshr)."),
+    (r"(shift|unfold|tconcat|tfold)\(\): axis \S+ out of range", "axes count from 0 to rank - 1."),
+    (r"negation inside a recursive cycle", "a relation may not depend on its own negation: compute the negated "
+     "relation from tensors outside the cycle (stratified Datalog)."),
+    (r"in a negated atom must appear in a positive atom", "not R(x) holds for the x the rule's positive atoms "
+     "produce: add an atom that binds x (e.g. Person(x))."),
+    (r"has \d+ arguments elsewhere, \d+ here", "a relation has one arity: every fact, rule head and use of it takes "
+     "the same number of arguments."),
+    (r"a fact holds objects", "facts are ground: Parent(Alice, Bob). A statement about every x is a rule: "
+     "R(x) :- S(x)."),
+    (r"a rule's head is a relation", "rules use parentheses: Head(x, y) :- Body(x, z), ...; brackets are for "
+     "tensor equations (T[i, j] = ...)."),
+    (r"grad: .* is not a tensor computed by this block", "grad Loss wrt W: Loss must be the left side of an equation "
+     "in the same block."),
+    (r"grad: no derivative for", "gradients flow through the arithmetic and exp log sqrt tanh sig sin cos relu abs step "
+     "softmax norm; write the function with these, or compute it outside the block."),
+    (r"(a sparse relation takes index names|sparse relation aggregate with =|is declared with \d+ arguments)",
+     "sparse R(n, m) = tuples: R(x, y) with index names, in products aggregated with = (sums)."),
+    (r"(tpad|tcrop)\(\): (cannot|the shape)", "tpad / tcrop take one length per axis: tpad's at least, tcrop's at most "
+     "the tensor's."),
+    (r"sjoin\(\): the keys", "sjoin(ka, kb) joins two rank-1 integer tensors (keys)."),
+    (r"(bcast|sum_like)\(\): cannot", "bcast(t, like) / sum_like(t, like) follow numpy broadcasting: from the last "
+     "axis, each of t's dimensions equals like's or is 1."),
+    (r"(trange|tzeros)\(\): (length|bad shape)", "lengths are >= 0."),
+    (r"expected end of statement, got '\^'", "^ (a power with an int literal exponent) exists only in tensor "
+     "equations; elsewhere use x * x, or pow(x, y) for floats."),
+    (r"index \S+ has no length", "an index used only as a value needs a length: declare it on the left "
+     "(T[p: n, ...]) or use it alone in a tensor reference."),
+    (r"tconcat\(\)(: shapes| between)", "tconcat(a, b, axis) joins tensors of one dtype and rank whose other "
+     "dimensions are equal."),
     (r"topk\(\): k = ", "topk(t, k) picks k elements of every last-axis row: k must be in 0..shape(t)[-1]."),
     (r"topk\(\): needs an integer tensor", "topk() ranks integers: cast a float tensor first (`cast(t, \"int64\")`, "
      "after scaling), or use a narrower integer dtype than int128."),

@@ -1,0 +1,153 @@
+# Tensor logic library (Domingos, "Tensor Logic": Tucker decompositions, embedded relations), written in tern
+# on tensors and tensor equations (LANGUAGE.md §33). One implementation for the interpreter and the compiler.
+#
+#   import tlogic
+#   let (g, u1, u2, u3) = tlogic.tucker3(T, 2, 2, 2, 30, 2)   # T ~ g[a,b,c] u1[i,a] u2[j,b] u3[k,c]
+#   let E = tlogic.trit_embedding(256, n, 4, 7)                # random trit object embeddings, d x n
+#   let ER = tlogic.embed_relation(R, E)                       # EmbR[i,j] = R(x,y) E[i,x] E[j,y]
+#   let back = tlogic.decode_relation(ER, E, 1)                # the relation read back from its embedding
+#
+# Decompositions work on float64 tensors; embeddings are trit tensors with exact int64 arithmetic.
+
+# ------------------------------------------------------------------ Tucker decompositions (float64)
+
+# Orthonormal columns of Q ([n, r]), by modified Gram-Schmidt; a column that becomes 0 stays 0.
+fn orth(Q) {
+    let r = shape(Q)[1]
+    let QT = contiguous(transpose(Q))
+    for c in 0..r {
+        let v = QT[c]
+        for p in 0..c {
+            let u = QT[p]
+            let d = v @ u
+            assign(v, v - u * d)
+        }
+        let nrm = sqrt(v @ v)
+        if nrm > 0.0 {
+            assign(v, v / nrm)
+        }
+    }
+    return contiguous(transpose(QT))
+}
+
+# The r leading eigenvectors (columns) of a symmetric positive semidefinite matrix M ([n, n]): orthogonal
+# iteration from a seeded random start.
+fn top_subspace(M, r, iters, seed) {
+    let n = shape(M)[0]
+    let Q = orth(cast(rand32([n, r], seed, 1), "float64") / 4294967296.0 - 0.5)
+    for _ in 0..iters {
+        Q = orth(M @ Q)
+    }
+    return Q
+}
+
+# The r leading left singular vectors of A ([n, m]).
+fn left_vectors(A, r, iters, seed) {
+    return top_subspace(A @ transpose(A), r, iters, seed)
+}
+
+# T ([n1, n2]) ~ G[a, b] U1[i, a] U2[j, b]: the truncated SVD as a Tucker decomposition (core G, factors U1, U2).
+fn tucker2(T, r1, r2, iters) {
+    let U1 = left_vectors(T, r1, iters, 1)
+    let U2 = left_vectors(transpose(T), r2, iters, 2)
+    equations {
+        G[a, b] = T[i, j] U1[i, a] U2[j, b]
+    }
+    return (G, U1, U2)
+}
+
+fn reconstruct2(G, U1, U2) {
+    equations {
+        R[i, j] = G[a, b] U1[i, a] U2[j, b]
+    }
+    return R
+}
+
+# T ([n1, n2, n3]) ~ G[a, b, c] U1[i, a] U2[j, b] U3[k, c]: HOSVD (the leading left singular vectors of each
+# unfolding), then `sweeps` rounds of higher-order orthogonal iteration (each factor refit to T projected on the
+# other two). The factors' columns are the "invented predicates" of the slides: latent groupings of the objects
+# along each argument.
+fn tucker3(T, r1, r2, r3, iters, sweeps) {
+    let n1 = shape(T)[0]
+    let n2 = shape(T)[1]
+    let n3 = shape(T)[2]
+    let U1 = left_vectors(reshape(T, [n1, n2 * n3]), r1, iters, 1)
+    let U2 = left_vectors(reshape(transpose(T, [1, 0, 2]), [n2, n1 * n3]), r2, iters, 2)
+    let U3 = left_vectors(reshape(transpose(T, [2, 0, 1]), [n3, n1 * n2]), r3, iters, 3)
+    for _ in 0..sweeps {
+        equations {
+            Y1[i, b, c] = T[i, j, k] U2[j, b] U3[k, c]
+        }
+        U1 = left_vectors(reshape(Y1, [n1, r2 * r3]), r1, iters, 4)
+        equations {
+            Y2[j, a, c] = T[i, j, k] U1[i, a] U3[k, c]
+        }
+        U2 = left_vectors(reshape(Y2, [n2, r1 * r3]), r2, iters, 5)
+        equations {
+            Y3[k, a, b] = T[i, j, k] U1[i, a] U2[j, b]
+        }
+        U3 = left_vectors(reshape(Y3, [n3, r1 * r2]), r3, iters, 6)
+    }
+    equations {
+        G[a, b, c] = T[i, j, k] U1[i, a] U2[j, b] U3[k, c]
+    }
+    return (G, U1, U2, U3)
+}
+
+fn reconstruct3(G, U1, U2, U3) {
+    equations {
+        R[i, j, k] = G[a, b, c] U1[i, a] U2[j, b] U3[k, c]
+    }
+    return R
+}
+
+# The relative error |T - R| / |T| (Frobenius) of a rank-2 or rank-3 reconstruction, flattened.
+fn rel_error(T, R) {
+    let d = reshape(T - R, [-1])
+    let t = reshape(T, [-1])
+    return sqrt((d @ d) / (t @ t))
+}
+
+# ------------------------------------------------------------------ embedded relations (trits, exact)
+
+# A d x n trit matrix of random object embeddings: each entry nonzero with probability nz / 16, the sign
+# uniform (from rand32: reproducible for a seed).
+fn trit_embedding(d, n, nz, seed) {
+    let r = floordiv(rand32([d, n], seed, 1), 268435456)
+    let s = floordiv(rand32([d, n], seed, 2), 2147483648)
+    return cast(where(lt(r, nz), s * 2 - 1, 0), "trit")
+}
+
+# The embedding of a binary relation R ([n, n], 0 / 1): its Tucker core EmbR[i, j] = R(x, y) E[i, x] E[j, y].
+fn embed_relation(R, E) {
+    equations {
+        EmbR[i, j] = R[x, y] E[i, x] E[j, y]
+    }
+    return EmbR
+}
+
+# The squared norms of the objects' embeddings: |e_x|^2.
+fn sq_norms(E) {
+    equations {
+        Q[x] = E[i, x] E[i, x]
+    }
+    return Q
+}
+
+# Every query (x, y) of an embedded relation at once: S[x, y] = E[i, x] EmbR[i, j] E[j, y], read as true where it
+# exceeds half the score of a true fact (|e_x|^2 |e_y|^2 times scale: 1 for a relation, the mean |e|^2 for the
+# composition EmbR1 @ EmbR2 of two). A 0 / 1 trit matrix.
+fn decode_relation(EmbR, E, scale) {
+    let q = sq_norms(E)
+    equations {
+        S[x, y] = E[i, x] EmbR[i, j] E[j, y]
+        Q2[x, y] = q[x] q[y]
+    }
+    return gt(S * 2, Q2 * scale)
+}
+
+# The mean squared norm of the embeddings (the scale of a composed relation's scores).
+fn mean_sq_norm(E) {
+    let q = sq_norms(E)
+    return tsum(q) / len(q)
+}

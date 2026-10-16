@@ -21,7 +21,7 @@ import os
 from . import fzk
 from . import parser as P
 from .runtime import TernError
-from .tensor import CMPS, FLOATS, MAX_RANK, code, is_dtype, matmul_dtype, qbits
+from .tensor import CMPS, FLOATS, FMATH, MAX_RANK, code, is_dtype, matmul_dtype, qbits
 
 C = None  # tern.compiler (or __main__ when run as a script): set by compiler.py once loaded
 FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no fusion (for measuring)
@@ -29,7 +29,9 @@ FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
-       "take_wsum", "scatter_wadd", "topk", *CMPS}
+       "take_wsum", "scatter_wadd", "topk", *CMPS,
+       *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat",  # (the last lines: tensor logic)
+       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros", "tdiag", "tdiag_embed", "tpad", "tcrop", "sjoin"}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
@@ -254,7 +256,9 @@ class TensorChecker:
         what = f"{name}()"
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
-                 "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS}}.get(name, 1)
+                 "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS},
+                 "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2,
+                 "tdiag": 3, "tdiag_embed": 3, "tpad": 2, "tcrop": 2, "sjoin": 2}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -304,6 +308,40 @@ class TensorChecker:
             t = self.expr(args[0])
             self.unify(self.expr(args[1]), C.INT, args[1].pos)
             return self.tensor_deferred("topk", (t,), None, pos, what)
+        if name in ("shift", "unfold", "tconcat"):
+            k = 2 if name == "tconcat" else 1
+            ts = [self.expr(a) for a in args[:k]]
+            for a in args[k:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred("tshift" if name == "shift" else name, tuple(ts), None, pos, what)
+        if name in ("zeros_like", "ones_like"):
+            return self.tensor_deferred("tl_like", (self.expr(args[0]),), name, pos, what)
+        if name in ("bcast", "sum_like"):
+            return self.tensor_deferred("tl_shape", (self.expr(args[0]), self.expr(args[1])), name, pos, what)
+        if name in ("tpad", "tcrop"):
+            t = self.expr(args[0])
+            n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("tl_pad", (t,), n, pos, what)
+        if name == "sjoin":
+            return self.tensor_deferred("tl_join", (self.expr(args[0]), self.expr(args[1])), None, pos, what)
+        if name in ("tdiag", "tdiag_embed"):
+            t = self.expr(args[0])
+            for a in args[1:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred("tl_diag", (t,), name, pos, what)
+        if name == "tfold":
+            t = self.expr(args[0])
+            self.unify(self.expr(args[1]), C.INT, args[1].pos)
+            return self.tensor_deferred("tl_fold", (t,), None, pos, what)
+        if name == "trange":
+            self.unify(self.expr(args[0]), C.INT, args[0].pos)
+            return TensorT("int64", 1)
+        if name == "tzeros":
+            t = self.expr(args[0])
+            n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("tl_zeros", (t,), n, pos, what)
+        if name in FMATH or name in ("relu", "step", "widen", "tmean"):
+            return self.tensor_deferred("tl1", (self.expr(args[0]),), name, pos, what)
         if name == "rand32":
             n = self.shape_arg(args[0], what)
             for a in args[1:]:
@@ -466,6 +504,87 @@ class TensorChecker:
             if is_float(s[0]):
                 raise TernError(f"{what}: the shift must be an int or an integer tensor, got {args[1]}", pos)
             return TensorT(t[0], max(t[1], s[1]))
+        if rule == "tl1":  # one-tensor ops of tensor logic: float functions, relu, step, widen, tmean
+            if isinstance(args[0], C.TVar):
+                return None
+            i = infos[0]
+            if i is None:
+                raise TernError(f"{what} needs a tensor, got {C.show_type(args[0])}", pos)
+            d, r = i
+            if data in FMATH:
+                if not is_float(d):
+                    raise TernError(f"{data}(): needs a float tensor, got {args[0]} (convert with cast(t, \"float64\"))",
+                                    pos)
+                return args[0]
+            if data == "step":
+                return TensorT("trit", r)
+            if d == WIDE or (data == "widen" and qbits(d)):
+                raise TernError(f"{what} is not defined on {d} tensors", pos)
+            if data == "relu":
+                return args[0]
+            if data == "widen":
+                return args[0] if is_float(d) else TensorT("int64", r)
+            rd = d if is_float(d) else "int64"  # tmean
+            return elem(rd) if r == 1 else TensorT(rd, r - 1)
+        if rule == "tl_like":
+            return args[0]
+        if rule == "tl_zeros":
+            return TensorT(infos[0][0], data)
+        if rule == "tl_pad":
+            if infos[0][1] != data:
+                raise TernError(f"{what}: the shape has {data} entries, the tensor's rank is {infos[0][1]}", pos)
+            return args[0]
+        if rule == "tl_join":
+            for a, i in zip(args, infos):
+                if i is None or i[1] != 1 or is_float(i[0]) or i[0] == WIDE:
+                    raise TernError(f"sjoin(): the keys must be rank-1 integer tensors, got {C.show_type(a)}", pos)
+            return TensorT("int64", 2)
+        if rule == "tl_diag":
+            d, r = infos[0]
+            if data == "tdiag":
+                if r < 2:
+                    raise TernError(f"tdiag() needs a tensor of rank >= 2, got {args[0]}", pos)
+                return TensorT(d, r - 1)
+            if r + 1 > MAX_RANK:
+                raise TernError(f"tdiag_embed(): result rank above {MAX_RANK}", pos)
+            return TensorT(d, r + 1)
+        if rule == "tl_fold":
+            if infos[0][1] < 2:
+                raise TernError(f"tfold() needs a tensor of rank >= 2, got {args[0]}", pos)
+            if infos[0][0] == WIDE:
+                raise TernError("tfold() is not defined on int128 tensors", pos)
+            return TensorT(infos[0][0], infos[0][1] - 1)
+        if rule == "tl_shape":  # bcast(t, like) / sum_like(t, like): t's dtype, like's rank
+            if infos[1] is None:
+                raise TernError(f"{what} needs a tensor, got {C.show_type(args[1])}", pos)
+            if data == "bcast" and infos[0][1] > infos[1][1]:
+                raise TernError(f"bcast(): cannot broadcast a rank-{infos[0][1]} tensor to rank {infos[1][1]}", pos)
+            if data == "sum_like" and infos[0][1] < infos[1][1]:
+                raise TernError(f"sum_like(): cannot sum a rank-{infos[0][1]} tensor down to rank {infos[1][1]}", pos)
+            if data == "sum_like" and infos[0][0] == WIDE:
+                raise TernError("sum_like() is not defined on int128 tensors", pos)
+            return TensorT(infos[0][0], infos[1][1])
+        if rule in ("tshift", "unfold"):  # shift(t, axis, k), unfold(t, axis, k) (ptrit: read as trit)
+            if isinstance(args[0], C.TVar):
+                return None
+            if infos[0] is None:
+                raise TernError(f"{what} needs a tensor, got {C.show_type(args[0])}", pos)
+            if rule == "unfold":
+                if infos[0][1] + 1 > MAX_RANK:
+                    raise TernError(f"unfold(): result rank above {MAX_RANK}", pos)
+                return TensorT(infos[0][0], infos[0][1] + 1)
+            return args[0]
+        if rule == "tconcat":
+            if any(isinstance(a, C.TVar) for a in args):
+                return None
+            for a, i in zip(args, infos):
+                if i is None:
+                    raise TernError(f"{what} needs tensors, got {C.show_type(a)}", pos)
+            if infos[0][0] != infos[1][0]:
+                raise TernError(f"{what} between {args[0]} and {args[1]}: dtypes differ (convert with cast)", pos)
+            if infos[0][1] != infos[1][1]:
+                raise TernError(f"{what} between {args[0]} and {args[1]}: ranks differ", pos)
+            return args[0]
         if rule == "topk":
             if isinstance(args[0], C.TVar):
                 return None
@@ -709,7 +828,10 @@ class TensorGen:
             return self.tcall("_rt_t_transpose", [args[0], args[1] if len(args) == 2 else ("imm", 0)])
         if name in REDUCE:
             return self.tcall("_rt_t_reduce", [args[0], ("imm", REDUCE[name])])
-        return self.tcall("_rt_t_" + name, list(args))  # take, contiguous, shape, tensor_of, to_*
+        if name in FMATH:
+            return self.tcall("_rt_t_fmath", [args[0], ("imm", FMATH.index(name))])
+        return self.tcall("_rt_t_" + name, list(args))  # take, contiguous, shape, tensor_of, to_*, relu, step, widen,
+        # tmean, shift, unfold, tconcat  # take, contiguous, shape, tensor_of, to_*
 
     def matmul_cast(self, args):
         """The `@` node of cast(a @ b, d) with an integer product and d a narrower integer dtype (trit, int8,

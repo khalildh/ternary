@@ -385,6 +385,8 @@ class Parser:
         return t
 
     def expect(self, kind, value=None):
+        if kind == "name":
+            self.no_index_name()
         if not self.at(kind, value):
             want = value or kind
             got = self.tok.value if self.tok.value is not None else self.tok.kind
@@ -408,7 +410,8 @@ class Parser:
         stmts = []
         self.skip_newlines()
         while not self.at("eof"):
-            stmts.append(self.type_decl() if self.at_type_decl() else self.statement())
+            s = self.type_decl() if self.at_type_decl() else self.statement()
+            stmts.extend(s) if isinstance(s, list) else stmts.append(s)
             self.end_statement()
         return Block((1, 1), stmts)
 
@@ -567,7 +570,8 @@ class Parser:
         while not self.at_op("}"):
             if self.at("eof"):
                 raise TernError("unclosed '{'", pos)
-            stmts.append(self.statement())
+            s = self.statement()
+            stmts.extend(s) if isinstance(s, list) else stmts.append(s)  # equations { ... }: several statements
             self.end_statement()
         self.depth -= 1
         self.advance()
@@ -600,6 +604,9 @@ class Parser:
             return self.gpu_func()
         if self.at("keyword", "extern"):
             return self.extern()
+        if self.at_word("equations", 0) and (self.peek_op(1, "{") or (self.at_word("backward", 1) and self.peek_op(2, "{"))):
+            from . import equations
+            return equations.parse_block(self)  # tensor equations: a list of statements
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()
@@ -937,8 +944,14 @@ class Parser:
         self.advance()
         return out
 
+    def no_index_name(self):
+        if self.tok.kind == "iname":
+            raise TernError(f"{self.tok.value} is an index name (a name with '), allowed only in the brackets of a "
+                            f"tensor equation (equations {{ ... }})", self.tok.pos)
+
     def primary(self):
         t = self.tok
+        self.no_index_name()
         if t.kind in ("int", "float", "str"):
             self.advance()
             return Literal(t.pos, t.value)
@@ -1046,6 +1059,7 @@ class Parser:
 
     def pattern(self, general=False):
         t = self.tok
+        self.no_index_name()
         if general and t.kind == "name":
             self.advance()
             if not t.value[:1].isupper():

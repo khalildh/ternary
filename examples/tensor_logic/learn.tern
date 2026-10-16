@@ -1,0 +1,102 @@
+# Learning in tensor logic (Domingos, "Tensor Logic", slide 22): "the gradient of a tensor logic program is a
+# tensor logic program". `grad Loss wrt W` inside an equations block writes dW by backpropagation through the
+# equations; the learnable tensors are ordinary variables, updated by tern code (constant, data and learnable
+# tensors are just the program's tensors).
+#
+#   uv run python -m tern examples/tensor_logic/learn.tern
+
+# ------------------------------------------------------------------ 1. a multilayer perceptron learns XOR
+let X = tensor([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], "float64")
+let Y = tensor([0.0, 1.0, 1.0, 0.0], "float64")
+let W1 = cast(rand32([4, 2], 1, 1), "float64") / 2147483648.0 - 1.0
+let B1 = zeros("float64", [4])
+let W2 = cast(rand32([4], 2, 1), "float64") / 2147483648.0 - 1.0
+let lr = 0.5
+let step_no = 0
+let loss = 0.0
+while step_no < 2000 {
+    equations {
+        H[n, j] = tanh(W1[j, i] X[n, i] + B1[j])
+        P[n] = sig(W2[j] H[n, j])
+        Loss = -(Y[n] log(P[n]) + (1.0 - Y[n]) log(1.0 - P[n]))
+        grad Loss wrt W1, B1, W2
+    }
+    W1 = W1 - dW1 * lr
+    B1 = B1 - dB1 * lr
+    W2 = W2 - dW2 * lr
+    loss = Loss
+    if step_no % 500 == 0 { print(format("xor step {}: loss {}", step_no, Loss)) }
+    step_no = step_no + 1
+}
+equations {
+    H[n, j] = tanh(W1[j, i] X[n, i] + B1[j])
+    P[n] = sig(W2[j] H[n, j])
+}
+print(format("xor after training: loss {} < 0.05: {}; predictions {}", loss, loss < 0.05, gt(P, 0.5)))
+
+# ------------------------------------------------------------------ 2. predicate invention by Tucker decomposition
+# Two families of six; Anc is their ancestor relation (computed by rules). We learn object embeddings Emb[i, x]
+# (d = 4 latent dimensions) and a core W[i, j] so that sig(Emb[i, x] W[i, j] Emb[j, y]) fits Anc: a Tucker
+# (RESCAL) decomposition of the relation found by gradient descent. The latent dimensions are invented predicates:
+# hidden relations from which Anc is rebuilt exactly.
+equations {
+    Parent(A1, A2)
+    Parent(A2, A3)
+    Parent(A2, A4)
+    Parent(A3, A5)
+    Parent(A4, A6)
+    Parent(B1, B2)
+    Parent(B2, B3)
+    Parent(B2, B4)
+    Parent(B3, B5)
+    Parent(B4, B6)
+    Anc(x, y) :- Parent(x, y)
+    Anc(x, z) :- Anc(x, y), Parent(y, z)
+}
+let n = 12
+let d = 4
+let Target = cast(Anc, "float64")
+let Emb = (cast(rand32([d, n], 3, 1), "float64") / 2147483648.0 - 1.0) * 0.5
+let W = (cast(rand32([d, d], 4, 1), "float64") / 2147483648.0 - 1.0) * 0.5
+let k = 0
+let fit = 0.0
+while k < 3000 {
+    equations {
+        Score[x, y] = Emb[i, x] W[i, j] Emb[j, y]
+        Loss avg= log(1.0 + exp(Score[x, y])) - Target[x, y] Score[x, y]   # the mean logistic loss
+        grad Loss wrt Emb, W
+    }
+    Emb = Emb - dEmb * 2.0
+    W = W - dW * 2.0
+    fit = Loss
+    k = k + 1
+}
+equations {
+    P[x, y] = sig(Emb[i, x] W[i, j] Emb[j, y])
+}
+let learned = cast(gt(P, 0.5), "trit")
+print(format("Tucker fit of Anc ({} facts): loss {}, every pair right: {}", tsum(tsum(cast(Anc, "int64"))), fit,
+             learned == cast(Anc, "trit")))
+print(format("{} objects x {} latent predicates + a {} x {} core ({} numbers) reproduce the {}-entry relation",
+             n, d, d, d, n * d + d * d, n * n))
+
+# ------------------------------------------------------------------ 3. a recurrent network, learned through its fixpoint
+# S[i, t + 1] = tanh(W S[j, t] + V U[k, t + 1]) is a recursive equation, run by forward chaining to its fixpoint;
+# grad backpropagates through the iterations (backpropagation through time) and the network learns to output +0.5
+# after input [1, 0] and -0.5 after [0, 1].
+let U = tensor([[1.0, 0.0, 1.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0, 0.0, 0.0]], "float64")
+let Tg = tensor([[0.5, -0.5, 0.5, -0.5, 0.5, 0.5]], "float64")
+let Wr = tensor([[0.1]], "float64")
+let Vr = tensor([[0.1, 0.1]], "float64")
+let rloss = 0.0
+for _ in 0..200 {
+    equations {
+        S[i, t + 1] = tanh(Wr[i, j] S[j, t] + Vr[i, k] U[k, t + 1])
+        Loss = (S[i, t] - Tg[i, t])^2
+        grad Loss wrt Wr, Vr
+    }
+    Wr = Wr - dWr * 0.3
+    Vr = Vr - dVr * 0.3
+    rloss = Loss
+}
+print(format("rnn through the fixpoint: loss {} < 0.000001: {}", rloss, rloss < 0.000001))
