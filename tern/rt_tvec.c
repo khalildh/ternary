@@ -309,6 +309,155 @@ int64_t rt_tvec_dot(const tvec_t *a, const tvec_t *b) {
     return total;
 }
 
+// tvec_hamming(a, b) (positions that differ: (a.p ^ b.p) | (a.n ^ b.n)) and tvec_agree(a, b) (equal and
+// nonzero: (a.p & b.p) | (a.n & b.n)): one popcount of a combined plane, accumulated like rt_tvec_dot.
+static void fn_same_len(const char *name, const tvec_t *a, const tvec_t *b) {
+    if (a->len != b->len) {
+        snprintf(errbuf, sizeof errbuf, "%s() on tvecs of lengths %lld and %lld", name, (long long)a->len,
+                 (long long)b->len);
+        rt_error(errbuf);
+    }
+}
+
+static int64_t pair_count(const tvec_t *a, const tvec_t *b, int differ) {
+    int64_t total = 0, w = words(a->len), n = w / 2;
+    for (int64_t c0 = 0; c0 < n; c0 += 2048) {
+        uint16x8_t acc = vdupq_n_u16(0);
+        int64_t end = c0 + 2048 < n ? c0 + 2048 : n;
+        for (int64_t c = c0; c < end; c++) {
+            uint64x2_t ap = vld1q_u64(a->p + 2 * c), an = vld1q_u64(a->n + 2 * c);
+            uint64x2_t bp = vld1q_u64(b->p + 2 * c), bn = vld1q_u64(b->n + 2 * c);
+            uint64x2_t x = differ ? vorrq_u64(veorq_u64(ap, bp), veorq_u64(an, bn))
+                                  : vorrq_u64(vandq_u64(ap, bp), vandq_u64(an, bn));
+            acc = vpadalq_u8(acc, vcntq_u8(vreinterpretq_u8_u64(x)));
+        }
+        total += (int64_t)vaddlvq_u16(acc);
+    }
+    if (w & 1) {
+        int64_t k = w - 1;
+        total += __builtin_popcountll(differ ? (a->p[k] ^ b->p[k]) | (a->n[k] ^ b->n[k])
+                                             : (a->p[k] & b->p[k]) | (a->n[k] & b->n[k]));
+    }
+    return total;
+}
+
+int64_t rt_tvec_hamming(const tvec_t *a, const tvec_t *b) {
+    fn_same_len("tvec_hamming", a, b);
+    return pair_count(a, b, 1);
+}
+
+int64_t rt_tvec_agree(const tvec_t *a, const tvec_t *b) {
+    fn_same_len("tvec_agree", a, b);
+    return pair_count(a, b, 0);
+}
+
+int64_t rt_tvec_sum(const tvec_t *v) { return popcount(v->p, v->len) - popcount(v->n, v->len); }
+
+int64_t rt_tvec_find(const tvec_t *v, int64_t t) {  // first index of trit t, or -1; a word at a time
+    int64_t w = words(v->len);
+    for (int64_t k = 0; k < w; k++) {
+        uint64_t bits = t > 0 ? v->p[k] : t < 0 ? v->n[k] : ~(v->p[k] | v->n[k]);
+        if (k == w - 1) bits &= tail_mask(v->len);
+        if (bits) return k * 64 + __builtin_ctzll(bits);
+    }
+    return -1;
+}
+
+// ---- building: concatenation, repetition, reversal, cyclic rotation (whole words, no per-trit loops)
+
+// dst bits off .. off + len - 1 |= src bits 0 .. len - 1 (dst has room; bits of src past len are ignored, so
+// src may be dst itself as long as off >= len: rt_tvec_repeat doubles in place). Source word j lands in
+// dst words off / 64 + j and the next one; the last source word is masked to its live bits *after* it is
+// read, which for src == dst may be after earlier iterations ORed into it.
+static void or_shifted(uint64_t *dst, int64_t dst_len, const uint64_t *src, int64_t len, int64_t off) {
+    int64_t sw = words(len), dw = words(dst_len), w = off >> 6, sh = off & 63;
+    for (int64_t j = 0; j < sw; j++) {
+        uint64_t x = src[j];
+        if (j == sw - 1) x &= tail_mask(len);
+        dst[w + j] |= x << sh;
+        if (sh && w + j + 1 < dw) dst[w + j + 1] |= x >> (64 - sh);
+    }
+}
+
+tvec_t *rt_tvec_concat(const tvec_t *a, const tvec_t *b) {
+    tvec_t *r = tvec_new(a->len + b->len);
+    memcpy(r->p, a->p, words(a->len) * sizeof(uint64_t));
+    memcpy(r->n, a->n, words(a->len) * sizeof(uint64_t));
+    or_shifted(r->p, r->len, b->p, b->len, a->len);
+    or_shifted(r->n, r->len, b->n, b->len, a->len);
+    return r;
+}
+
+#define TVEC_MAX_LEN 6078832729528464400LL  // INT_MAX: tern ints are 40 trits
+
+tvec_t *rt_tvec_repeat(const tvec_t *v, int64_t k) {  // v k times: one copy, then double the filled prefix
+    if (k < 0) {
+        snprintf(errbuf, sizeof errbuf, "tvec_repeat() got a negative count %lld", (long long)k);
+        rt_error(errbuf);
+    }
+    if (v->len && k > TVEC_MAX_LEN / v->len) rt_error("tvec_repeat() result is too long");
+    tvec_t *r = tvec_new(v->len * k);
+    if (!r->len) return r;
+    memcpy(r->p, v->p, words(v->len) * sizeof(uint64_t));
+    memcpy(r->n, v->n, words(v->len) * sizeof(uint64_t));
+    for (int64_t m = 1; m < k;) {  // m copies filled; add min(m, k - m) more
+        int64_t c = m < k - m ? m : k - m;
+        or_shifted(r->p, r->len, r->p, c * v->len, m * v->len);
+        or_shifted(r->n, r->len, r->n, c * v->len, m * v->len);
+        m += c;
+    }
+    return r;
+}
+
+// Reverse a plane: word k of the result is the bit-reversed word W-1-k, which puts the trits at the top of
+// the W*64 bits; then shift right in place by the padding (shift_plane reads ahead of what it writes).
+static inline uint64_t bit_reverse(uint64_t x) {
+#if defined(__has_builtin) && __has_builtin(__builtin_bitreverse64)
+    return __builtin_bitreverse64(x);  // one RBIT on ARM64
+#else
+    x = (x >> 1 & 0x5555555555555555ULL) | (x & 0x5555555555555555ULL) << 1;
+    x = (x >> 2 & 0x3333333333333333ULL) | (x & 0x3333333333333333ULL) << 2;
+    x = (x >> 4 & 0x0F0F0F0F0F0F0F0FULL) | (x & 0x0F0F0F0F0F0F0F0FULL) << 4;
+    return __builtin_bswap64(x);
+#endif
+}
+
+static void reverse_plane(uint64_t *dst, const uint64_t *src, int64_t len) {
+    int64_t w = words(len);
+    for (int64_t k = 0; k < w; k++) dst[k] = bit_reverse(src[w - 1 - k]);
+    shift_plane(dst, dst, w, w * 64 - len, len);
+}
+
+tvec_t *rt_tvec_reverse(const tvec_t *v) {
+    tvec_t *r = tvec_new(v->len);
+    if (v->len) reverse_plane(r->p, v->p, v->len), reverse_plane(r->n, v->n, v->len);
+    return r;
+}
+
+// result[i] = v[(i + k) mod len]: v[k..len] shifted down to 0, then v[0..k] ORed in at len - k.
+static tvec_t *rotate_left(const tvec_t *v, int64_t k) {
+    tvec_t *r = tvec_new(v->len);
+    if (!v->len) return r;
+    k %= v->len;
+    if (k < 0) k += v->len;
+    int64_t w = words(v->len);
+    shift_plane(r->p, v->p, w, k, v->len - k);
+    shift_plane(r->n, v->n, w, k, v->len - k);
+    if (k) {
+        or_shifted(r->p, v->len, v->p, k, v->len - k);
+        or_shifted(r->n, v->len, v->n, k, v->len - k);
+    }
+    return r;
+}
+
+tvec_t *rt_tvec_rotl(const tvec_t *v, int64_t k) { return rotate_left(v, k); }
+
+tvec_t *rt_tvec_rotr(const tvec_t *v, int64_t k) {
+    if (!v->len) return tvec_new(0);
+    k %= v->len;  // (before negating: k may be INT64_MIN)
+    return rotate_left(v, -k);
+}
+
 // ---- printing: <tvec LEN:digits> with index 0 first, capped at 64 digits then "..."
 
 void rt_print_tvec(const tvec_t *v) {

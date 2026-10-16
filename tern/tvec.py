@@ -15,7 +15,7 @@ last word in scalar code); show()
 here must match its printing exactly.
 """
 
-from .runtime import FALSE, TRUE, UNKNOWN, TRITS, Trit, TernError, digits, trit, truth, wrap
+from .runtime import INT_MAX, FALSE, TRUE, UNKNOWN, TRITS, Trit, TernError, digits, trit, truth, wrap
 
 SHOW_CAP = 64  # trits printed before "..."
 
@@ -155,6 +155,87 @@ def dot(a, b):
             - (a.p & b.n).bit_count() - (a.n & b.p).bit_count())
 
 
+def _same_len(name, a, b):
+    _need(name, a)
+    _need(name, b)
+    if a.len != b.len:
+        raise TernError(f"{name}() on tvecs of lengths {a.len} and {b.len}")
+
+
+def hamming(a, b):
+    """tvec_hamming(a, b): the number of positions where a and b differ (equal lengths)."""
+    _same_len("tvec_hamming", a, b)
+    return ((a.p ^ b.p) | (a.n ^ b.n)).bit_count()
+
+
+def agree(a, b):
+    """tvec_agree(a, b): the number of positions where a and b hold the same nonzero trit."""
+    _same_len("tvec_agree", a, b)
+    return ((a.p & b.p) | (a.n & b.n)).bit_count()
+
+
+def sum_(v):
+    """tvec_sum(v): the sum of the trits, count('+') - count('-')."""
+    _need("tvec_sum", v)
+    return v.p.bit_count() - v.n.bit_count()
+
+
+def find(v, t):
+    """tvec_find(v, t): the first index holding trit t, or -1 (like find() on strings)."""
+    _need("tvec_find", v)
+    if not isinstance(t, Trit):
+        raise TernError("tvec_find() needs a trit")
+    bits = v.p if t.v == 1 else v.n if t.v == -1 else ~(v.p | v.n) & v.mask()
+    return (bits & -bits).bit_length() - 1
+
+
+def concat(a, b):
+    """tvec_concat(a, b): the trits of a, then those of b."""
+    _need("tvec_concat", a)
+    _need("tvec_concat", b)
+    return TVec(a.len + b.len, a.p | (b.p << a.len), a.n | (b.n << a.len))
+
+
+def repeat(v, k):
+    """tvec_repeat(v, k): v k times in a row (k >= 0)."""
+    _need("tvec_repeat", v)
+    if _need_int("tvec_repeat", k) < 0:
+        raise TernError(f"tvec_repeat() got a negative count {k}")
+    if v.len * k > INT_MAX:
+        raise TernError("tvec_repeat() result is too long")
+    # the plane times (1 + 2^len + 2^(2 len) + ...): copies at offsets 0, len, 2 len, ... (no carries)
+    ones = ((1 << (v.len * k)) - 1) // ((1 << v.len) - 1) if v.len else 0
+    return TVec(v.len * k, v.p * ones, v.n * ones)
+
+
+def reverse(v):
+    """tvec_reverse(v): trit i of the result is trit len-1-i of v."""
+    _need("tvec_reverse", v)
+    if not v.len:
+        return v
+    rev = lambda x: int(format(x, f"0{v.len}b")[::-1], 2)  # noqa: E731
+    return TVec(v.len, rev(v.p), rev(v.n))
+
+
+def _rot(v, k):  # result[i] = v[(i + k) mod len]
+    if not v.len:
+        return v
+    k %= v.len
+    m = v.mask()
+    return TVec(v.len, ((v.p >> k) | (v.p << (v.len - k))) & m, ((v.n >> k) | (v.n << (v.len - k))) & m)
+
+
+def rotl(v, k):
+    """tvec_rotl(v, k): cyclic rotation toward index 0, result[i] = v[(i + k) mod len]; any k (taken
+    mod len, so negative k rotates right); an empty vector stays empty."""
+    return _rot(_need("tvec_rotl", v), _need_int("tvec_rotl", k))
+
+
+def rotr(v, k):
+    """tvec_rotr(v, k): cyclic rotation away from index 0, result[i] = v[(i - k) mod len]."""
+    return _rot(_need("tvec_rotr", v), -_need_int("tvec_rotr", k))
+
+
 def binary(op, a, b):
     """& | trit-wise; == != compare whole vectors (logic true / false). Lengths must match for all four:
     tvecs of different lengths are different shapes, an error like & on them (not just '-').
@@ -182,5 +263,6 @@ BUILTINS = {
     "tvec": from_list, "tvec_of": of_int, "tvec_zeros": zeros, "tvec_get": get,
     "tvec_len": lambda v: _need("tvec_len", v).len, "tvec_list": to_list, "tvec_int": to_int,
     "tvec_count": count, "tvec_all": all_, "tvec_any": any_,
-    "tvec_dot": dot,
+    "tvec_dot": dot, "tvec_hamming": hamming, "tvec_agree": agree, "tvec_sum": sum_, "tvec_find": find,
+    "tvec_concat": concat, "tvec_repeat": repeat, "tvec_reverse": reverse, "tvec_rotl": rotl, "tvec_rotr": rotr,
 }

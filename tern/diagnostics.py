@@ -310,6 +310,11 @@ HINTS = [
     (r"^(\w+)\(\) got (int|float)\b", lambda m, *_: f"{m.group(1)}() got the wrong number type and nothing converts "
                                                     f"implicitly: `float(n)` / `int(x)` (math builtins such as sqrt "
                                                     f"take floats: `sqrt(4.0)`)."),
+    (r"tvec_repeat\(\) got a negative count", "tvec_repeat(v, k) needs k >= 0 (k = 0 gives the empty tvec)."),
+    (r"tvec_repeat\(\) result is too long", "the result would have more than INT_MAX trits; repeat fewer times."),
+    (r"^tvec_\w+\(\) needs an? (tvec|trit|int)", "check the argument order and types in the tvec table, "
+                                                  "docs/LANGUAGE.md §13 (`tvec_find(v, t)` takes a trit like '+', "
+                                                  "`tvec_rotl(v, k)` an int)."),
     (r"^(\w+)\(\) got ", "this builtin doesn't take that type; see its line in docs/LANGUAGE.md §14."),
     (r"logic\(\) needs a trit, got (\S+)", "logic() converts a trit; for a number compare instead (`n > 0`) "
                                           "or use `logic(sign(n))`."),
@@ -341,6 +346,9 @@ HINTS = [
     (r"tvec element assignment needs a variable", "tvecs are values: `v[i] = t` rebinds the variable v. Copy "
                                                   "the element out, change it, store it back: `let v = xs[0]; "
                                                   "v[1] = '+'; xs[0] = v`."),
+    (r"tvec_\w+\(\) on tvecs of lengths", "tvec_dot / tvec_hamming / tvec_agree compare position by position: "
+                                          "both tvecs need the same length (`len(v)`); cut one with `v[lo..hi]` or "
+                                          "pad it with `tvec_concat(v, tvec_zeros(n))`."),
     (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
                                   "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
