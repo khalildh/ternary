@@ -1,0 +1,2 @@
+type S = A | B
+print(S { x: 1 })

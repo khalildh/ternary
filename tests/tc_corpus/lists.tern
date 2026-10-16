@@ -1,0 +1,36 @@
+# lists: literals, push / pop, indexing and element assignment, for loops, nested lists, slices
+let xs = [3, 1, 4, 1, 5]
+push(xs, 9)
+xs[0] = 2
+print(xs, len(xs), xs[5], xs[1..3])
+let total = 0
+for x in xs { total = total + x }
+print(total)
+let grid = [[1, 2], [3, 4]]
+grid[1][0] = 7
+print(grid, grid[1][0] + grid[0][1])
+let names: list[str] = []
+push(names, "a")
+push(names, "b")
+print(names, pop(names), names)
+let empty = []
+push(empty, 1.5)
+print(empty, len(empty))
+fn sum(l) {
+    let s = 0
+    for i in 0..len(l) { s = s + l[i] }
+    return s
+}
+print(sum(xs), sum([10, 20]))
+let squares = []
+for i in 0..6 { push(squares, i * i) }
+print(squares)
+let words = ["x", "y"]
+for wd in words { print(wd) }
+let copy = xs[0..len(xs)]
+copy[0] = 100
+print(xs[0], copy[0])
+match try_get(xs, 10) {
+    Some(v) => print("got", v)
+    None => print("out of range")
+}

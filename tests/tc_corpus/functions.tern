@@ -1,0 +1,53 @@
+# functions: recursion, mutual recursion, globals read and written by functions, many arguments
+let calls = 0
+let base = 100
+
+fn fact(n) {
+    calls = calls + 1
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+fn is_even(n) {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+
+fn is_odd(n) {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+
+fn add8(a, b, c, d, e, f, g, h) { return a + b + c + d + e + f + g + h + base }
+
+fn fib(n) {
+    let a = 0
+    let b = 1
+    for _ in 0..n {
+        let t = a + b
+        a = b
+        b = t
+    }
+    return a
+}
+
+fn noisy(x) {
+    print("noisy", x)
+}
+
+fn first_positive(l) {
+    for x in l {
+        if x > 0 { return x }
+    }
+    return 0
+}
+
+print(fact(10), fact(20), calls)
+print(is_even(10), is_odd(7), is_even(3))
+print(add8(1, 2, 3, 4, 5, 6, 7, 8))
+print(fib(10), fib(50), fib(90))
+noisy(5)
+let r = noisy(6)
+print(first_positive([-1, -2, 3, 4]), first_positive([-5]))
+base = 1000
+print(add8(1, 1, 1, 1, 1, 1, 1, fact(3)))

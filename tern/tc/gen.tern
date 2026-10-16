@@ -73,6 +73,7 @@ let tvec_targets = set_new()
 let borrowed = set_new()
 let main_path = [""]
 let main_cwd = [""]
+let x28_used = [false]  # the function being generated reads INT_MAX from x28
 
 fn has(xs, s) {
     for x in xs {
@@ -231,30 +232,82 @@ fn _rat_floor(r) {
     return n
 }
 
+# compiler.peephole: local clean-ups of adjacent instructions (see there). The lines are emit()'s
+# ("    " + instruction) or labels, so stripping is dropping the indent.
 fn peephole(ls) {
     let out: list[str] = []
+    let outs: list[str] = []  # out's lines, stripped
     for line in ls {
-        let i = trim(line)
+        let i = strip4(line)
         let prev = ""
-        if len(out) > 0 { prev = trim(out[len(out) - 1]) }
-        if starts_with(prev, "mov x0, x") & prev != "mov x0, x0" & prev != "mov x0, xzr" & -contains(tail(prev, 9), ",") {
-            let src = prev[8..len(prev)]
-            if starts_with(i, "ldr x0, [x0") & ends_with(i, "]") & -contains(tail(i, 11), "x0") {
-                out[len(out) - 1] = "    ldr x0, [" + src + i[11..len(i)]
+        let last = len(out) - 1
+        if last >= 0 { prev = outs[last] }
+        let pc = 0
+        if len(prev) > 0 { pc = prev[0] }
+        if pc != 109 {  # every rule needs a mov / movz before
+            push(out, line)
+            push(outs, i)
+            continue
+        }
+        if pfx(prev, "mov x0, x") {
+            if prev != "mov x0, x0" & prev != "mov x0, xzr" & -has_sub(tail(prev, 9), ",") {
+                if pfx(i, "ldr x0, [x0") & sfx(i, "]") {
+                    if -has_sub(tail(i, 11), "x0") {
+                        let nl = "    ldr x0, [" + prev[8..len(prev)] + i[11..len(i)]
+                        out[last] = nl
+                        outs[last] = strip4(nl)
+                        continue
+                    }
+                }
+            }
+        }
+        if pfx(prev, "mov x") & sfx(prev, ", x0") {
+            let comma = 4
+            while prev[comma] != 44 { comma = comma + 1 }
+            if i == "mov x0, " + prev[4..comma] { continue }
+        }
+        let zero = prev == "mov x0, #0"
+        if pfx(prev, "movz x0,") { zero = -has_sub(prev, "lsl") }
+        if zero {
+            if writes_x0_only(i) {
+                out[last] = line
+                outs[last] = i
                 continue
             }
         }
-        if starts_with(prev, "mov x") & ends_with(prev, ", x0") {
-            let comma = find(prev, ",")
-            if i == "mov x0, " + prev[4..comma] { continue }
-        }
-        if (prev == "mov x0, #0" | (starts_with(prev, "movz x0,") & -contains(prev, "lsl"))) & writes_x0_only(i) {
-            out[len(out) - 1] = line
-            continue
-        }
         push(out, line)
+        push(outs, i)
     }
     return out
+}
+
+fn strip4(line) {
+    if pfx(line, "    ") { return line[4..len(line)] }
+    return line
+}
+
+fn pfx(s, p) {
+    let n = len(p)
+    if len(s) < n { return false }
+    return s[0..n] == p
+}
+
+fn sfx(s, p) {
+    let n = len(p)
+    if len(s) < n { return false }
+    return s[len(s) - n..len(s)] == p
+}
+
+# does s contain sub (a byte loop: the std contains is slow in the interpreter)
+fn has_sub(s, sub) {
+    let n = len(sub)
+    let c = sub[0]
+    for i in 0..len(s) - n + 1 {
+        if s[i] == c {
+            if s[i..i + n] == sub { return true }
+        }
+    }
+    return false
 }
 
 # s from byte n on ("" past the end)
@@ -264,9 +317,13 @@ fn tail(s, n) {
 }
 
 fn writes_x0_only(i) {
-    if starts_with(i, "movz x0,") | starts_with(i, "movn x0,") | i == "mov x0, #0" { return true }
-    if starts_with(i, "mov x0, x") & -contains(tail(i, 8), ",") & i != "mov x0, x0" & i != "mov x0, xzr" { return true }
-    if starts_with(i, "ldr x0, [x") & -starts_with(i, "ldr x0, [x0") & -contains(i, "@") { return true }
+    if pfx(i, "movz x0,") | pfx(i, "movn x0,") | i == "mov x0, #0" { return true }
+    if pfx(i, "mov x0, x") {
+        if -has_sub(tail(i, 8), ",") & i != "mov x0, x0" & i != "mov x0, xzr" { return true }
+    }
+    if pfx(i, "ldr x0, [x") {
+        if -pfx(i, "ldr x0, [x0") & -has_sub(i, "@") { return true }
+    }
     return false
 }
 
@@ -332,7 +389,9 @@ fn fold(op, a, b) {
 # ------------------------------------------------------------------ emitting
 
 fn emit(i) {
-    if pos[0] >= 0 & (starts_with(i, "bl ") | starts_with(i, "blr ")) {
+    let call = false
+    if pos[0] >= 0 & len(i) > 3 { call = i[0..2] == "bl" }  # "bl " / "blr " (no other mnemonic starts so)
+    if call {
         loc()
         push(lines, "    " + i)
         label_count[0] = label_count[0] + 1
@@ -658,7 +717,10 @@ fn debug_files() {
     for (f, no) in map_items(files) {
         let name = ast.file_names[f]
         let path = main_path[0]
-        if name != "" { path = main_cwd[0] + "/" + name }
+        if name != "" {
+            path = name
+            if name[0] != 47 { path = main_cwd[0] + "/" + name }  # relative: resolved against the cwd
+        }
         push(out, format(".file {} {}", no, asm_string(path)))
     }
     return out
@@ -714,7 +776,7 @@ fn empty_strs() {
 fn library_pos(n) {
     if ast.lib[n] { return true }
     let f = ast.file_names[ast.file[n]]
-    return f == "<prelude>" | starts_with(f, "tern/std/")
+    return f == "<prelude>" | pfx(f, "tern/std/")
 }
 
 fn position_table() {
@@ -824,6 +886,7 @@ fn function(symbol, params, stmts, epi, node, closure) {
     let saved_loops = loops
     loops = []
     free_regs = CALLEE_SAVED[0..len(CALLEE_SAVED)]
+    x28_used[0] = false
     used_regs = set_new()
     let saved_cold = cold
     cold = []
@@ -876,10 +939,7 @@ fn function(symbol, params, stmts, epi, node, closure) {
     }
     emit("mov x0, #0")
     let body = peephole(lines[body_start..len(lines)])
-    let uses_max = false
-    for l in body {
-        if contains(l, "x28") { uses_max = true }
-    }
+    let uses_max = x28_used[0]  # (compiler.py: any body line mentions x28; only checked() emits it)
     let saved = set_items(used_regs)
     if uses_max { push(saved, "x28") }
     let pairs_set = set_new()
@@ -952,12 +1012,16 @@ fn block(node, value) {
 
 fn new_box(size) { emits([format("mov x0, #{}", size), "bl _rt_alloc"]) }
 
-fn key_of(s) { return map_get_or(check.alias, s, s) }
+fn key_of(s) {
+    let a = check.alias[s]
+    if a >= 0 { return a }
+    return s
+}
 
 fn let_(s, name) {
     let key = key_of(s)
     if set_has(check.boxed, key) {
-        if map_has(check.alias, s) {
+        if check.alias[s] >= 0 {
             store(unwrap(map_get(top_scope(), name)))
         } else {
             push_x0()
@@ -994,7 +1058,7 @@ fn predeclare(stmts) {
 fn nested_func(s) {
     let key = key_of(s)
     let bound = set_has(check.forward_decl, s)
-    let self_ref = -bound & set_has(check.boxed, key) & -map_has(check.alias, s)
+    let self_ref = -bound & set_has(check.boxed, key) & check.alias[s] < 0
     if self_ref {
         new_box(8)
         store(box_inner(declare(sv[s], true)))
@@ -1120,7 +1184,7 @@ fn fn_value(fnode, symbol) {
 }
 
 fn check_defined(node, reg) {
-    let name = map_get_or(check.forward_refs, node, "")
+    let name = check.forward_refs[node]
     if name == "" { return () }
     let err = new_label("undef")
     emit(format("cbz {}, {}", reg, err))
@@ -1415,7 +1479,7 @@ fn shares_tvec(node) {
 
 fn reg_of(node) {
     if shares_tvec(node) { return "" }
-    if nk[node] == K_NAME & -map_has(check.forward_refs, node) {
+    if nk[node] == K_NAME & check.forward_refs[node] == "" {
         let (g, _, _) = generic_ref(node)
         if -g {
             match resolve(sv[node]) {
@@ -1928,6 +1992,7 @@ fn checked(compute, overflow_branch, slow, a, b, rc, upper, lower) {
     let slow_label = new_label("slow")
     let done = new_label("done")
     emits(compute)
+    x28_used[0] = true
     if overflow_branch != "" { emit(overflow_branch + " " + slow_label) }
     if upper & lower {
         emits(["cmp x2, x28", "ccmn x2, x28, #8, le", "b.lt " + slow_label])
@@ -2153,7 +2218,7 @@ fn call(name, args, fname, node) {
         }
         None => ()
     }
-    if starts_with(name, "prim.") {
+    if pfx(name, "prim.") {
         prim_call(name[5..len(name)], args)
         return ()
     }

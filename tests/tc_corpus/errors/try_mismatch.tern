@@ -1,0 +1,5 @@
+fn f(s) {
+    let n = try_parse_int(s)?
+    return n
+}
+print(f("1"))

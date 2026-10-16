@@ -5,26 +5,38 @@
 #
 # PATH: the program's file as the compiler names it in its debug info (absolute), CWD: the
 # directory relative names resolve against (tern/std/*.tern, <prelude>), ROOT: the repository (for
-# the prelude's line numbers; default "."). Output: the assembly `python -m tern.compiler -S PATH`
-# prints, or `ERROR <message>` (exit 1), or `UNSUPPORTED <construct>` (exit 2).
-# With --types instead of PATH: the type of every typed node (line:col kind type), for tests.
+# the prelude's line numbers and the standard library; default "."). Output: the assembly
+# `python -m tern.compiler -S PATH` prints, or `ERROR <message>` (exit 1), or `UNSUPPORTED <construct>`
+# (exit 2).
+#
+# Test modes, with a mode word for PATH:
+#   prog.ast --types CWD [ROOT]    the type of every typed node (line:col kind type)
+#   prog.ast --reader              SAME if the tern compiler's reader (ast.read_sx) gives the same tree as
+#                                  sexpr.parse
 
 import ast
 import types
 import check
 import gen
+import sexpr
 
 let argv = args()
 let text = read_file(argv[0])
+if argv[1] == "--reader" {
+    if ast.sx_eq(ast.read_sx(text), unwrap(sexpr.parse(text))) {
+        print("SAME")
+    } else {
+        print("DIFF")
+    }
+    exit(0)
+}
 let root = "."
 if len(argv) > 3 { root = argv[3] }
-let stmts = ast.load(text, ast.prelude_lines(root))
+let std_dir = root + "/tern/std"
+if root == "." { std_dir = argv[2] + "/tern/std" }
+let stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
 check.init(ast.count())
 check.program(stmts)
-if argv[1] != "--types" {
-    let asm = gen.program(stmts, argv[1], argv[2])
-    print(asm[0..len(asm) - 1])
-}
 if argv[1] == "--types" {
     for n in 0..ast.count() {
         let t = check.types_of[n]
@@ -32,4 +44,7 @@ if argv[1] == "--types" {
             print(format("{}:{} {} {}", ast.line[n], ast.col[n], ast.kind_name(n), types.show(t)))
         }
     }
+} else {
+    let asm = gen.program(stmts, argv[1], argv[2])
+    print(asm[0..len(asm) - 1])
 }

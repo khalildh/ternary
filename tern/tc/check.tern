@@ -349,15 +349,15 @@ let frame_base: list[int] = []
 let frame_caps: list[map[str, int]] = []
 let frame_has: list[logic] = []
 let boxed = set_new()
-let alias = map_new()
+let alias: list[int] = []  # Let / Func node re-binding a name in its scope -> the earlier binding key (-1: none)
 let relets: list[Relet] = []
-let captures = map_new()  # nested Func node -> captured names, in closure-slot order
+let captures: list[list[str]] = []  # nested Func node -> captured names, in closure-slot order
 let nested: list[int] = []
-let schemes = map_new()  # Func node -> Scheme
-let insts = map_new()  # Name / Call node -> Inst
+let schemes: list[Option[Scheme]] = []  # Func node -> its Scheme
+let insts: list[Option[Inst]] = []  # Name / Call node -> Inst
 let std_calls: list[StdCall] = []
-let fn_bindings = map_new()  # binding key -> nested Func node that may be generalized
-let parent = map_new()  # Func node -> enclosing Func node (-1: none)
+let fn_bindings: list[int] = []  # binding key (a node) -> nested Func node that may be generalized (-1: none)
+let parent: list[int] = []  # Func node -> enclosing Func node (-1: none)
 let fstack: list[int] = []
 let type_log: list[Ty] = []
 let all_qvars = set_new()
@@ -365,7 +365,7 @@ let blocks_multi: list[set[str]] = []
 let blocks_assigned: list[set[str]] = []
 let undefined = set_new()
 let forward_decl = set_new()
-let forward_refs = map_new()  # Name node -> name: may run before its `fn`
+let forward_refs: list[str] = []  # Name node -> name: may run before its `fn` ("": no)
 let unchecked = set_new()
 let group = set_new()
 let premature = set_new()
@@ -389,9 +389,17 @@ fn new_scope() {
 
 fn init(n) {
     init_builtins()
+    let none: list[str] = []
     for _ in 0..n {
         push(types_of, NONE)
         push(fn_types, NONE)
+        push(alias, -1)
+        push(captures, none)
+        push(schemes, None)
+        push(insts, None)
+        push(fn_bindings, -1)
+        push(parent, -1)
+        push(forward_refs, "")
     }
 }
 
@@ -399,12 +407,12 @@ fn type_of(n) { return types_of[n] }
 
 fn is_ctor(name) { return map_has(ctor_tag, name) }
 
-fn has_scheme(f) { return map_has(schemes, f) }
+fn has_scheme(f) { return is_some(schemes[f]) }
 
-fn scheme_of(f) { return unwrap(map_get(schemes, f)) }
+fn scheme_of(f) { return unwrap(schemes[f]) }
 
 fn qvars_of(f) {
-    return match map_get(schemes, f) {
+    return match schemes[f] {
         Some(s) => s.qvars
         None => empty_ints()
     }
@@ -415,14 +423,21 @@ fn empty_ints() {
     return out
 }
 
-fn parent_of(f) { return map_get_or(parent, f, -1) }
+fn parent_of(f) { return parent[f] }
 
 fn captures_of(f) {
     let none: list[str] = []
-    return map_get_or(captures, f, none)
+    return captures[f]
 }
 
-fn inst_of(n) { return map_get(insts, n) }
+fn inst_of(n) { return insts[n] }
+
+fn alias_of(n) { return alias[n] }
+
+fn fn_binding(key) {
+    if key >= 0 & key < len(fn_bindings) { return fn_bindings[key] }
+    return -1
+}
 
 fn func_node(name) { return unwrap(map_get(funcs, name)) }
 
@@ -992,7 +1007,7 @@ fn generalize(nodes, fntypes, mk, ex_scope, ex_names) {
     pending = keep_p
     deferred = keep_d
     for i in 0..len(nodes) {
-        map_set(schemes, nodes[i], Scheme { qvars: qvars, ty: fntypes[i], cons: constraints })
+        schemes[nodes[i]] = Some(Scheme { qvars: qvars, ty: fntypes[i], cons: constraints })
     }
     return qvars
 }
@@ -1014,7 +1029,7 @@ fn instantiate(node, fnode, s) {
         push(vs, v)
         log_type(v)
     }
-    map_set(insts, node, Inst { fnode: fnode, qs: s.qvars, vs: vs, has_m: true })
+    insts[node] = Some(Inst { fnode: fnode, qs: s.qvars, vs: vs, has_m: true })
     for c in s.cons {
         let ts: list[Ty] = []
         for t in c.ts { push(ts, types.subst(t, m)) }
@@ -1029,7 +1044,7 @@ fn instantiate(node, fnode, s) {
 }
 
 fn same_instance(node, fnode) {
-    map_set(insts, node, Inst { fnode: fnode, qs: empty_ints(), vs: empty_tys(), has_m: false })
+    insts[node] = Some(Inst { fnode: fnode, qs: empty_ints(), vs: empty_tys(), has_m: false })
 }
 
 fn empty_tys() {
@@ -1039,7 +1054,7 @@ fn empty_tys() {
 
 fn top_ref(name, node) {
     let fnode = func_node(name)
-    return match map_get(schemes, fnode) {
+    return match schemes[fnode] {
         Some(s) => instantiate(node, fnode, s)
         None => {
             same_instance(node, fnode)
@@ -1070,7 +1085,7 @@ fn program(stmts) {
             if map_has(funcs, name) | name == "print" | name == "INT_MAX" { fail(quote(name) + " is already defined", s) }
             fn_types[s] = fn_type(s)
             map_set(funcs, name, s)
-            map_set(parent, s, -1)
+            parent[s] = -1
         }
     }
     for s in stmts {
@@ -1654,11 +1669,11 @@ fn lookup_at(j, name, b, node) {
     if j < len(defs) { key = map_get_or(defs[j], name, -1) }
     if set_has(unchecked, key) & -set_has(group, key) { set_add(premature, key) }
     if node >= 0 & set_has(undefined, key) {
-        map_set(forward_refs, node, name)
+        forward_refs[node] = name
         set_add(forward_decl, key)
     }
-    if node >= 0 & map_has(fn_bindings, key) {
-        let fnode = unwrap(map_get(fn_bindings, key))
+    let fnode = fn_binding(key)
+    if node >= 0 & fnode >= 0 {
         match b {
             VS(f) => { return instantiate(node, fnode, scheme_of(f)) }
             VT(_) => same_instance(node, fnode)
@@ -1816,7 +1831,7 @@ fn func_group(grp, decl, snap_scope, snap_defs) {
         if set_has(premature, s) { generic = false }
     }
     if generic {
-        for s in grp { map_set(fn_bindings, s, s) }
+        for s in grp { fn_bindings[s] = s }
     }
     let top = len(scopes) - 1
     let fts: list[Ty] = []
@@ -1867,7 +1882,7 @@ fn func_group(grp, decl, snap_scope, snap_defs) {
             release(grp)
         } else {
             release(grp)
-            for s in grp { map_remove(schemes, s) }
+            for s in grp { schemes[s] = None }
         }
     } else {
         release(grp)
@@ -1886,7 +1901,7 @@ fn define(name, t0, node) {
         }
     } else if len(scopes) > 1 & map_has(scopes[top].m, name) {
         let old = unwrap(map_get(defs[top], name))
-        map_set(alias, key, old)
+        alias[key] = old
         push(relets, Relet { key: old, old: vt_of(unwrap(map_get(scopes[top].m, name))), new: t, pos: node })
         key = old
     }
@@ -1911,9 +1926,9 @@ fn nested_func(s) {
     }
     let ft = fn_type(s)
     define(sv[s], ft, s)
-    let generic = in_block & -set_has(multi, sv[s]) & -set_has(assigned, sv[s]) & -map_has(alias, s)
+    let generic = in_block & -set_has(multi, sv[s]) & -set_has(assigned, sv[s]) & alias[s] < 0
     let top = len(scopes) - 1
-    if generic { map_set(fn_bindings, unwrap(map_get(defs[top], sv[s])), s) }
+    if generic { fn_bindings[unwrap(map_get(defs[top], sv[s]))] = s }
     let mk = mark()
     func_body(s, ft)
     if generic {
@@ -1924,7 +1939,7 @@ fn nested_func(s) {
             release([s])
         } else {
             release([s])
-            map_remove(schemes, s)
+            schemes[s] = None
         }
     } else {
         release([s])
@@ -1938,7 +1953,7 @@ fn func_body(s, ft) {
     push(nested, s)
     let p = -1
     if len(fstack) > 0 { p = fstack[len(fstack) - 1] }
-    map_set(parent, s, p)
+    parent[s] = p
     let caps = map_new()
     let saved = ret
     push(frame_base, len(scopes))
@@ -1968,7 +1983,7 @@ fn func_body(s, ft) {
     frame_caps = frame_caps[0..len(frame_caps) - 1]
     frame_has = frame_has[0..len(frame_has) - 1]
     ret = saved
-    map_set(captures, s, map_keys(caps))
+    captures[s] = map_keys(caps)
 }
 
 fn own_has_return(body, with_value) {
@@ -2448,7 +2463,7 @@ fn value_call(func, args, node) {
     unify(ft, FnT(ps, r), node)
     let fnode = -1
     if nk[func] == ast.K_NAME {
-        match map_get(insts, func) {
+        match insts[func] {
             Some(inst) => { fnode = inst.fnode }
             None => ()
         }

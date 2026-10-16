@@ -1,0 +1,7 @@
+fn f[a](x: a) -> a {
+    let y = x
+    return y
+}
+let g = 1
+fn h[b](x: b) -> b { g = x; return x }
+print(f(1))

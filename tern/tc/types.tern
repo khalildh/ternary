@@ -40,12 +40,15 @@ fn new_rigid(name) {
 fn find(t) {
     let x = t
     while true {
-        let i = tv_of(x)
-        if i < 0 { return x }
-        if tv_bound[i] {
-            x = tv_ref[i]
-        } else {
-            return x
+        match x {
+            TV(i) => {
+                if tv_bound[i] {
+                    x = tv_ref[i]
+                } else {
+                    return x
+                }
+            }
+            _ => { return x }
         }
     }
     return x
