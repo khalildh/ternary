@@ -47,9 +47,12 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    its `if` / `while` / `fn` / `for` / `match`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
-   error; handle it with `match`.
+   error; handle it with `match`, or inside a function returning logic with `c?` (§23: `unknown`
+   returns from the function, `true` / `false` go on).
 4. **`a <=> b` returns a trit** (`'-'`, `'0'`, `'+'`: less / equal / greater), not a number and
-   not a truth value. Use it with `match`; for a condition use `<`, `==`, etc.
+   not a truth value. Use it with `match`; for a condition use `<`, `==`, etc. `Lt` / `Eq` / `Gt`
+   are reserved words for `'-'` / `'0'` / `'+'`: `match a <=> b { Lt => .., Eq => .., Gt => .. }`
+   (lowercase `lt` / `eq` / `gt` are ordinary names, tensor builtins, and would *bind* in a pattern).
 5. **Logic operators are `&` `|` `-`** (AND / OR / NOT). There is no `&&`, `||`, `!`, `not`,
    `and`, `or`. `&` and `|` **do not short-circuit**: both sides are always evaluated, so
    `i < len(l) & l[i] > 0` fails when `i == len(l)`. Nest `if`s instead.
@@ -87,7 +90,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 14. **`match` must be exhaustive**: trits cover `'-' '0' '+'`, logic covers `true false
     unknown`, ints always need `_`, sum types cover every constructor; guarded arms
     (`p if cond =>`) don't count. In patterns an **uppercase name is a constructor** (`None`,
-    `Circle(r)`) and a lowercase name binds. No string or float patterns.
+    `Circle(r)`) and a lowercase name binds (`lt => ...` catches everything); `Lt` `Eq` `Gt` are
+    the trits `'-'` `'0'` `'+'`, not constructors. No string or float patterns.
 15. **Lists are homogeneous** in compiled code (`[1, "a"]` is a type error) and are shared
     references: `let b = a; push(b, 4)` also changes `a`. Maps and sets are builtins
     (`map_new`, `map_set`, `map_get` → Option, §22), with no `{...}` literal and no `m[k]`.
@@ -153,14 +157,16 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
   still open at the end of the file is an error ("unclosed '('").
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
   wildcard pattern. Names starting with `_` are private to their module.
-- **Keywords**: `let fn return if else while match rot spawn extern true false unknown`.
+- **Keywords**: `let fn return if else while match rot spawn extern true false unknown`, and
+  `Lt Eq Gt`: other spellings of the trit literals `'-' '0' '+'` (anywhere a trit literal goes;
+  they can't name a variable, function, type or constructor).
   Contextual words, ordinary names elsewhere: `type`, `import`, `from`, `as` (at the start of
   a top-level statement), `parallel gpu for in sum min max all any` (in parallel loops),
   `framework` (after `extern`).
 - **Int literals**: decimal `42`, or balanced ternary `0t` + digits `+ - 0`, most significant
   first: `0t+-0+` = 19, `0t-` = -1. No negative literals (`-5` is unary minus), hex or `_`.
 - **Float literals**: `digits.digits` only (`3.0`, `0.25`). No exponent, no bare dot.
-- **Trit literals**: `'-'`, `'0'`, `'+'`. **Logic literals**: `true`, `unknown`, `false`.
+- **Trit literals**: `'-'`, `'0'`, `'+'` (or `Lt`, `Eq`, `Gt`). **Logic literals**: `true`, `unknown`, `false`.
 - **String literals**: `"..."`, escapes `\n \t \r \\ \"` (any other `\x` is "unknown escape").
 - **Operators / punctuation**: `<=> => == != <= >= << >> -> .. + - * / % & | < > = ( ) { } [ ] , ; . : _ ?`.
 - `for`, `in`, `break`, `continue` are not reserved either: `for` starts a loop only as
@@ -220,6 +226,7 @@ param      = NAME [ ":" ty ] ;                     (annotations: §21)
 Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
 (record literal), "(" expr "," expr { "," expr } [","] ")" (tuple), postfix "." INT (tuple index).
 Trailing commas are allowed in every comma list; `(a,)` is an error (a tuple has two or more items).
+TRIT is '-' | '0' | '+' | Lt | Eq | Gt.
 ```
 
 Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
@@ -411,7 +418,8 @@ print(grid[1][0], v[2], len(v))   # expect: 7 14 3
 - `for x in c { body }` iterates a list, `ints`, `floats`, `tvec` (x is a trit) or `str` (x is
   a byte, an int 0..255). `c` is evaluated once and its **length is taken when the loop
   starts**: elements `push`ed during the loop are not visited; element k is read when
-  iteration k starts. Maps and sets: loop over `map_keys(m)` / `map_items(m)` / `set_items(s)`.
+  iteration k starts. Maps and sets: loop over `map_keys(m)` / `map_items(m)` / `set_items(s)`;
+  the three trits / logic values: `for t in trit_values()` / `for b in logic_values()` (§8).
 - The loop variable is a new binding per iteration (a closure captures that iteration's
   value). `for _ in ...` ignores it; `for (a, b) in pairs` destructures a tuple pattern.
 - `break` leaves the innermost `while` / `for`; `continue` goes to its next iteration (for
@@ -483,6 +491,43 @@ print(classify(-2), classify(0), name(-1), name(7), verdict(1 < 2 & unknown))
 # expect: negative zero minus one many maybe
 let abs3 = match -3 <=> 0 { '-' => { let p = 0 - -3; p }, _ => -3 }
 print(abs3)   # expect: 3
+```
+
+**Orderings.** `Lt`, `Eq` and `Gt` are reserved words for the trits `'-'`, `'0'` and `'+'`, so a
+three-way comparison reads as one: in patterns they are exactly the trit literals (they
+cover the same values for exhaustiveness and mix with `'-' '0' '+'`), and in expressions they
+are trit values (a comparator can `return Lt`). They are uppercase because a lowercase name in a
+pattern binds a variable (`lt => ...` matches everything), and `lt` / `eq` / `gt` are ordinary
+names (and the elementwise tensor comparisons, §31). To loop over the three trits or the three
+logic values use the prelude's `trit_values()` (`['-', '0', '+']`) and `logic_values()`
+(`[false, unknown, true]`).
+
+```tern
+fn order(a, b) {
+    return match a <=> b { Lt => "less", Eq => "same", Gt => "greater" }
+}
+print(order(1, 2), order("b", "b"), order(2.5, 1.0))   # expect: less same greater
+fn by_len_desc(a, b) { return match len(a) <=> len(b) { Lt => Gt, Eq => a <=> b, Gt => Lt } }
+print(sorted_by(["bb", "a", "ccc", "ab"], by_len_desc))   # expect: ["ccc", "ab", "bb", "a"]
+print(Lt == '-', Eq, match sign(-4) { Lt => -1, '0' => 0, Gt => 1 })   # expect: true '0' -1
+for t in trit_values() { print(t, logic(t), int(t)) }
+# expect: '-' false -1
+# expect: '0' unknown 0
+# expect: '+' true 1
+for b in logic_values() { print(b, -b, b | unknown) }
+# expect: false true unknown
+# expect: unknown unknown unknown
+# expect: true false true
+```
+
+```tern error
+print(match 3 <=> 4 { Lt => "less", Gt => "greater" })
+# error: non-exhaustive match: missing '0'
+```
+
+```tern error
+type Ordering = Lt | Eq | Gt
+# error: Lt is a reserved word, the trit '-'
 ```
 
 ## 9. Functions, closures, generics
@@ -1468,6 +1513,49 @@ print(f("1"))
 # error: '?' on Result[int, str] returns Err(str), so the function must return Result[_, str], not Result[?, int]
 ```
 
+**`?` on logic** propagates `unknown` the same way: `c?` is `c` when it is `true` or `false`, and
+on `unknown` it **returns `unknown` from the enclosing function** at once. The function must
+return logic (every `return` gives a logic value; the compiler checks it, with the same placement
+rules as above). It turns a three-valued question into a two-valued one where `if` / `while`
+need it (they stop the program on `unknown`): "if any input is unknown, the answer is unknown".
+That is the rule for `==` / `<`-style tests and for `&` with a `true` side, but not for every
+Kleene operator: `false & unknown` is `false`, while a function that stops at the `unknown`
+answers `unknown`. Test the deciding values first, or use `&` / `|` directly, where that matters.
+
+```tern
+fn known_positive(x) { if x == 0 { return unknown }; return x > 0 }   # 0 stands for "no reading"
+fn all_above(xs, lo) {          # unknown if any reading is missing
+    for x in xs {
+        if -known_positive(x - lo)? { return false }
+    }
+    return true
+}
+print(all_above([5, 7], 3), all_above([5, 1], 3), all_above([5, 3, 9], 3))   # expect: true false unknown
+fn implies(a, b) {
+    if a? { return b }
+    return true
+}
+print(implies(true, false), implies(false, unknown), implies(unknown, true))   # expect: false true unknown
+```
+
+```tern error compiled
+fn f(c) {
+    if c? { return 1 }
+    return 0
+}
+print(f(true))
+# error: '?' on logic returns unknown, so the function must return logic, not int
+```
+
+```tern error compiled
+fn f(n) {
+    let x = (n + 1)?
+    return x
+}
+print(f(3))
+# error: '?' needs an Option, a Result or logic, got int
+```
+
 **Unwrapping.** `unwrap(x)` and `expect(x, msg)` take an Option or a Result and give the inner
 value, or stop the program: `unwrap` with `unwrap() on None` / `unwrap() on Err(<error>)` (the
 error printed as `print` writes it, so in compiled code its type must be printable), `expect`
@@ -1546,6 +1634,7 @@ print(binary_search(l, 3), binary_search(l, 4), lower_bound(l, 4))   # expect: S
 | `min_of(l)`, `max_of(l)` | `Some` first smallest / largest by `<=>`, `None` if empty |
 | `sum(l)` | sum of a list of ints (0 if empty) |
 | `range(n)` | `[0, 1, ..., n-1]` (`[]` if n <= 0) |
+| `trit_values()`, `logic_values()` | `['-', '0', '+']` / `[false, unknown, true]` (a new list each call) |
 | `zip(a, b)` | `[(a[0], b[0]), ...]`, as long as the shorter |
 | `map(l, f)`, `filter(l, keep)`, `fold(l, init, f)` | as usual; `f(acc, x)` for fold |
 | `pop(l)` (builtin) | remove and return the last item |
@@ -1750,6 +1839,8 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `comparisons don't chain` | `a < b & b < c` |
 | `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
+| `Lt is a reserved word, the trit '-'` | `Lt` / `Eq` / `Gt` are trit literals (§8): name the constructor or variable otherwise |
+| `'?' on logic returns unknown, so the function must return logic` | `c?` returns `unknown` (§23); to branch without returning, `match` on it |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
 | `print can't be used as a function value in compiled code` | builtins with a variable number of arguments aren't values: pass a `fn` that calls it (§9) |

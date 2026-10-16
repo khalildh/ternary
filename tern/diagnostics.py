@@ -265,6 +265,10 @@ HINTS = [
     (r"assert(ion|_eq|_ne|_list_eq) failed", "an assertion in the program failed; the message names the values / "
                                              "condition (run the tests with `python -m tern.test file.tern`)."),
     # recoverable errors: `?`, unwrap / expect (docs/LANGUAGE.md section 20)
+    (r"'\?' on logic returns unknown|returns logic because it uses '\?'",
+     "`c?` on logic returns `unknown` from the enclosing function, so all its "
+     "returns must be logic. To branch on an unknown without returning, use "
+     "`match c { true => .., false => .., unknown => .. }`."),
     (r"'\?' on (Option|Result)|because it uses '\?'",
      "`x?` returns the Err / None it meets from the enclosing function, so every `return` there must give the "
      "same kind with the same error type. Convert first: `map_err(r, f)?` changes the error, `ok_or(o, err)?` "
@@ -273,10 +277,12 @@ HINTS = [
                                  "`unwrap_or(x, default)`, `expect(x, msg)`, or move the code into a function."),
     (r"'\?' inside a parallel body", "a parallel body is not a function: compute the Option / Result values "
                                      "before the loop, or handle them with `match` / `unwrap_or` inside it."),
-    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option or Result",
-     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err); a plain value needs none of them."),
-    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result: give it a "
-                                             "final `return Ok(value)` (or `return Some(value)`)."),
+    (r"(?:'\?'|unwrap\(\)|expect\(\)) needs an Option(?: or Result|, a Result or logic)",
+     "`?`, unwrap and expect take an Option (Some / None) or a Result (Ok / Err), and `?` also logic (it returns "
+     "unknown, passes true / false); a plain value needs none of them."),
+    (r"uses '\?' but never returns a value", "a function that uses `?` returns an Option / Result (or logic): give "
+                                             "it a final `return Ok(value)` (or `return Some(value)`, or a logic "
+                                             "value)."),
     (r"unwrap\(\) on (None|Err)", "unwrap fails on None / Err: handle the value with `match`, `unwrap_or(o, "
                                   "default)` / `result_or(r, default)`, propagate it with `?`, or use `expect(x, "
                                   "\"what was missing\")` for a clearer message."),
@@ -369,6 +375,9 @@ HINTS = [
     (r"at most 8 arguments", "compiled calls pass at most 8 arguments (extern functions too): group them in a list."),
     (r"unterminated string", "strings end at the next unescaped `\"`; write a quote inside a string as `\\\"`."),
     (r"unknown escape", "string escapes are \\n \\t \\r \\\\ and \\\" only; for other characters use chr(code)."),
+    (r"(Lt|Eq|Gt) is a reserved word, the trit", "Lt / Eq / Gt are the trits '-' / '0' / '+' (for readable "
+                                                  "`match a <=> b { Lt => .., Eq => .., Gt => .. }`); pick another "
+                                                  "name, e.g. Less / Equal / Greater."),
     (r"trit literal must be", "trit literals are exactly '-', '0' or '+'; strings use double quotes."),
     (r"balanced literal needs digits", "`0t` literals use the digits + - 0, most significant first: 0t+-0+ is 19."),
     (r"recursive type", "a value is used as if it contained itself (e.g. pushing a list into itself)."),

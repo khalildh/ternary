@@ -4,6 +4,10 @@ from dataclasses import dataclass
 
 from .runtime import INT_MAX, TernError, parse_ternary
 
+# Lt / Eq / Gt are the trits '-' / '0' / '+': reserved words, read as trit literals everywhere, so a
+# three-way match reads `match a <=> b { Lt => ..., Eq => ..., Gt => ... }`.  Uppercase because
+# lowercase lt / eq / gt are tensor builtins and ordinary names, and a lowercase pattern binds.
+TRIT_WORDS = {"Lt": -1, "Eq": 0, "Gt": 1}
 KEYWORDS = {"let", "fn", "return", "if", "else", "while", "match", "rot", "spawn", "true", "false", "unknown", "extern"}
 OPERATORS = ["<=>", "=>", "->", "==", "!=", "<=", ">=", "<<", ">>", "..", "@",
              "+", "-", "*", "/", "%", "&", "|", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ".", "_", ":", "?",
@@ -30,6 +34,7 @@ class Token:
     kind: str  # int, float, trit, str, name, iname (an index name with primes: p'), keyword, op, newline, eof
     value: object
     pos: tuple
+    text: str | None = None  # how a trit was written when it is a word (Lt / Eq / Gt), for messages
 
 
 def tokenize(src, file=None):
@@ -106,6 +111,10 @@ def tokenize(src, file=None):
                 while src[j : j + 1] == "'":  # p', p'': an index name of a tensor equation (tern/equations.py)
                     j += 1
                 add("iname", src[i:j], j - i)
+                continue
+            if word in TRIT_WORDS:
+                add("trit", TRIT_WORDS[word], j - i)
+                tokens[-1].text = word
                 continue
             add("keyword" if word in KEYWORDS else "name", word, j - i)
         else:

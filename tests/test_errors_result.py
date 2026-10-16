@@ -252,7 +252,7 @@ def test_static_errors_in_both(src, message):
 
 def test_interp_dynamic_check():
     out, code, err = interpret("fn f(x) {\n    let n = x?\n    return Ok(n)\n}\nprint(f(3))")
-    assert code == 1 and "2:14: '?' needs an Option or Result, got int" in err
+    assert code == 1 and "2:14: '?' needs an Option, a Result or logic, got int" in err
 
 
 def test_try_on_closure_returns_from_closure(tmp_path):
