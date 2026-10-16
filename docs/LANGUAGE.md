@@ -27,7 +27,7 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
 25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
-31 Tensors · 32 GPU kernels · 33 Tensor logic
+31 Tensors · 32 GPU kernels · 33 Tensor logic · 34 Adaptive programs
 
 ---------------------------------------------------------------------------------------------
 
@@ -3019,3 +3019,70 @@ equations {
 }
 # error: negation inside a recursive cycle
 ```
+
+## 34. Adaptive programs (`import adapt`)
+
+The `adapt` std module (`tern/std/adapt.tern`, written in tern: the same in both implementations) lets a program
+say **what must hold**, **what may change** and **what is better**, and learn the rest (docs/adapt.md; the idea
+comes from the Ink language's checked contracts, trainable state and programmable objectives):
+
+- **Specs**, possibly loosened. On an int: `Exact(x)`, `OneOf(xs)`, `Within(lo, hi)`, `Near(x, tol)`, `Sign(t)`
+  (only the direction matters), `AnyInt`. On a list of ints: `Equal(xs)`, `Unordered(xs)` (the same items in any
+  order), `Ascending`, `Descending`, `Each(spec)`, `Length(spec)`, `Every([specs])`. `miss(s, v)` /
+  `seq_miss(s, xs)` is 0 when the spec holds, else how far off the value is (so an invalid program still has a
+  direction to improve in); `holds` / `seq_holds` are logic; `misses(specs, values)` sums a test suite.
+- **Knobs**: named ints in `[lo, hi]`, each free or frozen. `knobs()`, `knob(k, name, init, lo, hi)` (free;
+  returns its index into `k.vals`), `trit_knob(k, name)` (-1..1), `fixed(k, name, v)` (frozen: must stay the
+  same), `freeze(k, i)`, `thaw(k, i, lo, hi)`, `freeze_all(k)`, `n_free(k)`, `index(k, name)`, `value(k, name)`,
+  `show(k)` (`"a=3 b=2*"`, `*` = frozen).
+- **Objective**: any function of the knob values, lower is better; `weighted(terms, weights)` builds a weighted
+  sum of terms whose weights the program can change; `no_objective` asks only for validity.
+- **Learning**: `learn(k, miss_fn, score_fn, rounds)` changes the free knobs (never the frozen ones) to lower
+  `miss_fn(vals)` first and `score_fn(vals)` second, and writes the result back to `k.vals`. It never trades
+  validity for the objective: once the miss is 0 it stays 0. Coordinate search over the free knobs, then pairs of
+  knobs when single changes stall (`learn_with(k, m, s, rounds, pair_limit)` sets how many free knobs still allow
+  pairs; `learn` uses 24). `explore(k, m, s, rounds, tries, kick, seed)` adds iterated local search (kick `kick`
+  random free knobs, learn again, keep what is better) for programs several changes away. All deterministic:
+  the same knobs interpreted and compiled. The result is a record
+  `Learned { vals, miss, score, evals, moves, rounds }`.
+
+```tern
+import adapt
+print(adapt.miss(adapt.Exact(5), 7), adapt.miss(adapt.OneOf([1, 9]), 7), adapt.miss(adapt.Within(0, 3), -2))   # expect: 2 2 2
+print(adapt.holds(adapt.Near(10, 2), 11), adapt.holds(adapt.Sign('-'), 0), adapt.miss(adapt.AnyInt, 99))   # expect: true false 0
+print(adapt.seq_miss(adapt.Unordered([3, 1, 2]), [2, 3, 1]), adapt.seq_miss(adapt.Ascending, [1, 3, 2, 0]))   # expect: 0 2
+print(adapt.seq_holds(adapt.Every([adapt.Ascending, adapt.Length(adapt.Within(1, 3))]), [1, 2, 2]))   # expect: true
+```
+
+A learned program: `a * x + b` must be within 1 of `3x + 2` on a few inputs, `b` is frozen at 1, and the
+objective prefers small coefficients:
+
+```tern
+import adapt
+let k = adapt.knobs()
+let a = adapt.knob(k, "a", 0, -9, 9)
+let b = adapt.fixed(k, "b", 1)
+fn miss(v) {
+    let d = 0
+    for x in [-2, 0, 3] {
+        d = d + adapt.miss(adapt.Near(3 * x + 2, 1), v[a] * x + v[b])
+    }
+    return d
+}
+fn size(v) { return abs(v[a]) + abs(v[b]) }
+let r = adapt.learn(k, miss, size, 20)
+print(r.miss, r.score, adapt.show(k))   # expect: 0 4 a=3 b=1*
+adapt.thaw(k, b, -9, 9)
+fn exact(v) {
+    let d = 0
+    for x in [-2, 0, 3] {
+        d = d + adapt.miss(adapt.Exact(3 * x + 2), v[a] * x + v[b])
+    }
+    return d
+}
+print(adapt.learn(k, exact, size, 20).miss, adapt.show(k))   # expect: 0 a=3 b=2
+```
+
+`examples/adapt_demo.tern` learns straight-line programs from an instruction set (shorter as the spec is
+loosened, around a frozen instruction, and again after the program changes its own instruction prices) and a
+4-input sorting network whose comparators are trit knobs (`'+'` sort up, `'-'` down, `'0'` absent).

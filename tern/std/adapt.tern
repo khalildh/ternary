@@ -1,0 +1,420 @@
+# Adaptive programs (LANGUAGE.md §34, docs/adapt.md), written in tern: one implementation for the interpreter
+# and the compiler. A program states three things and the learner does the rest:
+#
+#   what must hold   specs, possibly loosened: an exact value, one of a few values, a range, a tolerance, only a
+#                    sign, a list in any order, sorted, ... (`Spec`, `SeqSpec`); `miss` measures how far a value
+#                    is from satisfying one (0 = it holds), so a program that is not valid yet still has a direction
+#   what can change  knobs: named integers in [lo, hi] (trit knobs: -1..1), each free or frozen (`Knobs`)
+#   what is better   an objective: an ordinary function of the knob values, lower is better (`learn`)
+#
+#   import adapt
+#   let k = adapt.knobs()
+#   let a = adapt.knob(k, "a", 0, -9, 9)                 # free
+#   let b = adapt.fixed(k, "b", 2)                       # frozen: must stay the same
+#   fn miss(v) { return adapt.miss(adapt.Within(10, 12), v[a] * v[b]) }
+#   fn cost(v) { return abs(v[a]) }
+#   let r = adapt.learn(k, miss, cost, 20)               # r.miss == 0: valid; r.score: the objective; k updated
+#
+# The learner orders candidates by (miss, objective), lexicographically: it never trades validity for the
+# objective, so once every spec holds it stays valid and only the objective improves. It is deterministic
+# (coordinate search over the free knobs, then pairs of knobs when single changes stall), so a program learns
+# the same knob values interpreted and compiled.
+
+# ------------------------------------------------------------------ specs: what a valid value is
+
+# A spec on one int. Each is a loosening of Exact:
+#   Exact(x)        the value x
+#   OneOf(xs)       any of xs
+#   Within(lo, hi)  lo <= v <= hi
+#   Near(x, tol)    |v - x| <= tol
+#   Sign(t)         sign(v) == t: only the direction matters ('-', '0' or '+')
+#   AnyInt          anything (the constraint is dropped)
+type Spec = Exact(int) | OneOf(list[int]) | Within(int, int) | Near(int, int) | Sign(trit) | AnyInt
+
+# A spec on a list of ints:
+#   Equal(xs)       exactly xs, in order
+#   Unordered(xs)   the same items as xs in any order (the same multiset)
+#   Ascending       no item greater than the next; Descending: no item smaller than the next
+#   Each(s)         every item satisfies s
+#   Length(s)       the length satisfies s
+#   Every(ss)       all of ss
+type SeqSpec = Equal(list[int]) | Unordered(list[int]) | Ascending | Descending | Each(Spec) | Length(Spec) | Every(list[SeqSpec])
+
+fn _dist(a, b) { return abs(a - b) }
+
+# How far v is from satisfying s: 0 when it holds, else a positive distance (to the nearest valid value).
+fn miss(s, v) {
+    return match s {
+        Exact(x) => _dist(v, x)
+        OneOf(xs) => _miss_one_of(xs, v)
+        Within(lo, hi) => _miss_within(lo, hi, v)
+        Near(x, tol) => max(0, _dist(v, x) - tol)
+        Sign(t) => _miss_sign(t, v)
+        AnyInt => 0
+    }
+}
+
+fn _miss_one_of(xs, v) {
+    if len(xs) == 0 { return INT_MAX }
+    let best = _dist(v, xs[0])
+    for x in xs {
+        best = min(best, _dist(v, x))
+    }
+    return best
+}
+
+fn _miss_within(lo, hi, v) {
+    if v < lo { return lo - v }
+    if v > hi { return v - hi }
+    return 0
+}
+
+fn _miss_sign(t, v) {
+    if sign(v) == t { return 0 }
+    if t == '0' { return abs(v) }
+    return abs(v) + 1
+}
+
+# logic: does v satisfy s?
+fn holds(s, v) { return miss(s, v) == 0 }
+
+# The total miss of parallel lists of specs and values (a test suite: one spec per case).
+fn misses(specs, got) {
+    let total = abs(len(specs) - len(got)) * 1000
+    for i in 0..min(len(specs), len(got)) {
+        total = total + miss(specs[i], got[i])
+    }
+    return total
+}
+
+# How far the list xs is from satisfying s: 0 when it holds; a count of offending items / positions otherwise.
+fn seq_miss(s, xs) {
+    return match s {
+        Equal(ys) => _miss_equal(ys, xs)
+        Unordered(ys) => _miss_unordered(ys, xs)
+        Ascending => _descents(xs, '+')
+        Descending => _descents(xs, '-')
+        Each(e) => _miss_each(e, xs)
+        Length(e) => miss(e, len(xs))
+        Every(ss) => _miss_every(ss, xs)
+    }
+}
+
+fn seq_holds(s, xs) { return seq_miss(s, xs) == 0 }
+
+fn _miss_equal(ys, xs) {
+    let n = min(len(xs), len(ys))
+    let d = abs(len(xs) - len(ys))
+    for i in 0..n {
+        if xs[i] != ys[i] { d = d + 1 }
+    }
+    return d
+}
+
+# Items of xs and ys left unmatched when both are viewed as multisets.
+fn _miss_unordered(ys, xs) {
+    let a = sorted(xs)
+    let b = sorted(ys)
+    let i = 0
+    let j = 0
+    let common = 0
+    while i < len(a) & j < len(b) {
+        let c = a[i] <=> b[j]
+        if c != '+' { i = i + 1 }
+        if c != '-' { j = j + 1 }
+        if c == '0' { common = common + 1 }
+    }
+    return len(a) + len(b) - 2 * common
+}
+
+# Adjacent pairs ordered `bad` by <=> ('+': a descent, for Ascending).
+fn _descents(xs, bad) {
+    let d = 0
+    for i in 1..len(xs) {
+        if (xs[i - 1] <=> xs[i]) == bad { d = d + 1 }
+    }
+    return d
+}
+
+fn _miss_each(e, xs) {
+    let d = 0
+    for x in xs {
+        d = d + miss(e, x)
+    }
+    return d
+}
+
+fn _miss_every(ss, xs) {
+    let d = 0
+    for s in ss {
+        d = d + seq_miss(s, xs)
+    }
+    return d
+}
+
+# ------------------------------------------------------------------ knobs: what can change
+
+# Parallel lists, one entry per knob (index = the value knob() returned). `free[i]` is true for a knob the
+# learner may change, false for a frozen one.
+type Knobs = { names: list[str], vals: list[int], lo: list[int], hi: list[int], free: list[logic] }
+
+fn knobs() {
+    let names: list[str] = []
+    let vals: list[int] = []
+    let lo: list[int] = []
+    let hi: list[int] = []
+    let free: list[logic] = []
+    return Knobs { names: names, vals: vals, lo: lo, hi: hi, free: free }
+}
+
+# A free knob with value init in [lo, hi]; returns its index (the position of its value in `vals`).
+fn knob(k, name, init, lo, hi) {
+    if lo > hi { panic(format("knob {}: empty range {}..{}", name, lo, hi)) }
+    if init < lo | init > hi { panic(format("knob {}: initial value {} outside {}..{}", name, init, lo, hi)) }
+    push(k.names, name)
+    push(k.vals, init)
+    push(k.lo, lo)
+    push(k.hi, hi)
+    push(k.free, true)
+    return len(k.vals) - 1
+}
+
+# A free trit knob: -1, 0 or +1, starting at 0.
+fn trit_knob(k, name) { return knob(k, name, 0, -1, 1) }
+
+# A frozen knob: part of the program that must stay the same (until thawed).
+fn fixed(k, name, v) {
+    let i = knob(k, name, v, v, v)
+    k.free[i] = false
+    return i
+}
+
+fn freeze(k, i) { k.free[i] = false }
+
+# Make a knob free again; a knob made by fixed() gets the range [lo, hi].
+fn thaw(k, i, lo, hi) {
+    if k.vals[i] < lo | k.vals[i] > hi { panic(format("thaw {}: value {} outside {}..{}", k.names[i], k.vals[i], lo, hi)) }
+    k.lo[i] = lo
+    k.hi[i] = hi
+    k.free[i] = true
+}
+
+fn freeze_all(k) {
+    for i in 0..len(k.free) {
+        k.free[i] = false
+    }
+}
+
+fn n_free(k) {
+    let n = 0
+    for f in k.free {
+        if f { n = n + 1 }
+    }
+    return n
+}
+
+# The index of the knob called name (a panic if there is none).
+fn index(k, name) {
+    for i in 0..len(k.names) {
+        if k.names[i] == name { return i }
+    }
+    panic(format("no knob called {}", name))
+    return -1
+}
+
+fn value(k, name) { return k.vals[index(k, name)] }
+
+# "name=value" for every knob, frozen ones marked with *, e.g. "a=3 b=2*".
+fn show(k) {
+    let parts = []
+    for i in 0..len(k.vals) {
+        let mark = match k.free[i] { true => "", _ => "*" }
+        push(parts, format("{}={}{}", k.names[i], k.vals[i], mark))
+    }
+    return join(parts, " ")
+}
+
+# ------------------------------------------------------------------ objectives and the learner
+
+# An objective made of terms: sum over i of weights[i] * terms[i](vals). Weights are plain ints, so a program can
+# hold them in knobs of its own and change what it optimizes for.
+fn weighted(terms, weights) {
+    fn objective(vals) {
+        let s = 0
+        for i in 0..min(len(terms), len(weights)) {
+            s = s + weights[i] * terms[i](vals)
+        }
+        return s
+    }
+    return objective
+}
+
+# The outcome of learn(): the final knob values, their miss (0 = every spec holds) and objective, how many
+# candidates were evaluated, how many knob changes were kept and how many rounds ran.
+type Learned = { vals: list[int], miss: int, score: int, evals: int, moves: int, rounds: int }
+
+# (m1, s1) strictly before (m2, s2): validity first, then the objective.
+fn _better(m1, s1, m2, s2) { return cmp_then(m1 <=> m2, s1 <=> s2) == '-' }
+
+# Values to try for a knob at cur in [lo, hi]: the whole range when it is small, else steps of 1, 2, 4, ...
+# either way plus both ends.
+fn _candidates(lo, hi, cur) {
+    let out = []
+    if hi - lo <= 8 {
+        for v in lo..hi + 1 {
+            if v != cur { push(out, v) }
+        }
+        return out
+    }
+    let step = 1
+    while step <= hi - lo {
+        if cur - step >= lo { push(out, cur - step) }
+        if cur + step <= hi { push(out, cur + step) }
+        step = step * 2
+    }
+    if lo != cur & has(out, lo) == false { push(out, lo) }
+    if hi != cur & has(out, hi) == false { push(out, hi) }
+    return out
+}
+
+# Improve the free knobs of k for at most `rounds` rounds: lower miss(vals) first, then lower score(vals). Each
+# round tries every candidate value of every free knob (keeping the best for each knob in turn); when no single
+# change helps, it tries changing two knobs at once (only while there are at most `pair_limit` free knobs) and
+# keeps the best pair. Stops early when a round changes nothing. The final values are written back to k.vals.
+fn learn_with(k, miss_fn, score_fn, rounds, pair_limit) {
+    let vals = []
+    for v in k.vals {
+        push(vals, v)
+    }
+    let free = []
+    for i in 0..len(k.free) {
+        if k.free[i] { push(free, i) }
+    }
+    let best_m = miss_fn(vals)
+    let best_s = score_fn(vals)
+    let evals = 1
+    let moves = 0
+    let r = 0
+    while r < rounds {
+        r = r + 1
+        let changed = false
+        for i in free {
+            let old = vals[i]
+            let keep = old
+            for v in _candidates(k.lo[i], k.hi[i], old) {
+                vals[i] = v
+                let m = miss_fn(vals)
+                let s = score_fn(vals)
+                evals = evals + 1
+                if _better(m, s, best_m, best_s) {
+                    best_m = m
+                    best_s = s
+                    keep = v
+                }
+            }
+            vals[i] = keep
+            if keep != old {
+                changed = true
+                moves = moves + 1
+            }
+        }
+        if changed == false & len(free) <= pair_limit {
+            # best pair (a, b) := (va, vb), as a list [found, a, va, b, vb]
+            let pick = [0, 0, 0, 0, 0]
+            for x in 0..len(free) {
+                for y in x + 1..len(free) {
+                    let a = free[x]
+                    let b = free[y]
+                    let oa = vals[a]
+                    let ob = vals[b]
+                    for va in _candidates(k.lo[a], k.hi[a], oa) {
+                        for vb in _candidates(k.lo[b], k.hi[b], ob) {
+                            vals[a] = va
+                            vals[b] = vb
+                            let m = miss_fn(vals)
+                            let s = score_fn(vals)
+                            evals = evals + 1
+                            if _better(m, s, best_m, best_s) {
+                                best_m = m
+                                best_s = s
+                                pick = [1, a, va, b, vb]
+                            }
+                        }
+                    }
+                    vals[a] = oa
+                    vals[b] = ob
+                }
+            }
+            if pick[0] == 1 {
+                vals[pick[1]] = pick[2]
+                vals[pick[3]] = pick[4]
+                changed = true
+                moves = moves + 2
+            }
+        }
+        if changed == false { break }
+    }
+    for i in 0..len(vals) {
+        k.vals[i] = vals[i]
+    }
+    return Learned { vals: vals, miss: best_m, score: best_s, evals: evals, moves: moves, rounds: r }
+}
+
+# learn_with with pair moves while at most 24 knobs are free.
+fn learn(k, miss_fn, score_fn, rounds) { return learn_with(k, miss_fn, score_fn, rounds, 24) }
+
+# The objective that ignores the program: learn(k, miss, no_objective, n) only looks for a valid program.
+fn no_objective(vals) { return 0 }
+
+# A deterministic pseudo-random step (a 31-bit LCG kept in [0, 2^31)), so explore() needs no global seed and
+# behaves the same interpreted and compiled.
+fn _next(x) {
+    let m = 2147483648
+    return _mod((x * 1103515245 + 12345), m)
+}
+
+# x mod n in [0, n) (tern's % is balanced: it can be negative).
+fn _mod(x, n) {
+    let r = x % n
+    if r < 0 { return r + n }
+    return r
+}
+
+# Iterated local search, for when single and paired changes get stuck (a better program is several changes
+# away): learn(), then `tries` times set `kick` random free knobs to random values in their ranges, learn again
+# from there, and keep the result when it is better (by miss, then score). `seed` fixes the sequence of kicks.
+fn explore(k, miss_fn, score_fn, rounds, tries, kick, seed) {
+    let best = learn(k, miss_fn, score_fn, rounds)
+    let evals = best.evals
+    let free = []
+    for i in 0..len(k.free) {
+        if k.free[i] { push(free, i) }
+    }
+    if len(free) == 0 { return best }
+    let rng = _next(seed + 1)
+    let saved = []
+    for v in k.vals {
+        push(saved, v)
+    }
+    for t in 0..tries {
+        for j in 0..kick {
+            rng = _next(rng)
+            let i = free[_mod(rng, len(free))]
+            rng = _next(rng)
+            k.vals[i] = k.lo[i] + _mod(rng, k.hi[i] - k.lo[i] + 1)
+        }
+        let r = learn(k, miss_fn, score_fn, rounds)
+        evals = evals + r.evals
+        if _better(r.miss, r.score, best.miss, best.score) {
+            best = r
+            for i in 0..len(saved) {
+                saved[i] = k.vals[i]
+            }
+        } else {
+            for i in 0..len(saved) {
+                k.vals[i] = saved[i]
+            }
+        }
+    }
+    return Learned { evals: evals, ..best }
+}

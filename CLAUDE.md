@@ -39,6 +39,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
   backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
   `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.
+  `tern/std/adapt.tern` — adaptive programs: loosened specs, free / frozen knobs, objectives, a learner
+  (`docs/adapt.md`, LANGUAGE.md §34, `examples/adapt_demo.tern`).
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
