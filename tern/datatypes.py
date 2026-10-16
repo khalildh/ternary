@@ -42,6 +42,8 @@ fn map_result(r, f) { return match r { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
 fn map_err(r, f) { return match r { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
 fn and_then_result(r, f) { return match r { Ok(x) => f(x), Err(e) => Err(e) } }
 fn ok(r) { return match r { Ok(x) => Some(x), Err(_) => None } }
+fn opt_eq(a, b) { return match (a, b) { (Some(x), Some(y)) => x == y, _ => unknown } }
+fn opt_ne(a, b) { return match (a, b) { (Some(x), Some(y)) => x != y, _ => unknown } }
 fn get_env(name) { if has_env(name) { return Some(env(name)) }; return None }
 """
 # sorting, list utilities, Deque, Heap, assertions (written in tern; see the file's header)

@@ -31,6 +31,7 @@ The digit `'0'` used to mean "unknown" in logic, "equal" from `<=>`, "zero" from
 | op | on logic | on trits | on ints |
 |---|---|---|---|
 | `a & b`, `a \| b` | Kleene AND / OR (min / max, false < unknown < true) | min / max | applied to each of the 40 trits |
+| `a && b`, `a \|\| b` | the same values, short-circuit: `b` is skipped when `a` is false (`&&`) / true (`\|\|`); compiled as one compare-and-branch on the -1 / 0 / +1 register, then `csel` | error | error |
 | `-a` | Kleene NOT | negate | negate (flips every trit) |
 | `rot a` | error | `-` → `0` → `+` → `-` | applied to each of the 40 trits |
 | `<` `<=` `>` `>=` | error | logic `true` / `false` (order `- < 0 < +`) | logic `true` / `false` |

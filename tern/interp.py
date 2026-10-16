@@ -291,6 +291,7 @@ def _tensor_overloads(b):
 
 ARRAYS = (list, tensors.IntVector, tensors.FloatVector, tvec.TVec)
 SCALARS = (int, float, Trit, Logic)
+ORDER_OPS = ("<", "<=", ">", ">=")  # also lifted to Option (Interpreter.option_order)
 
 
 # Task/channel builtins: bound per interpreter (they need its scheduler), not in builtins().
@@ -758,6 +759,8 @@ class Interpreter:
                 return env.lookup(name, pos).vars[name]
             case P.Unary(op=op, operand=operand, pos=pos):
                 return self.unary(op, self.eval(operand, env), pos)
+            case P.Binary(op="&&" | "||" as op, left=left, right=right, pos=pos):
+                return self.short_circuit(op, left, right, env, pos)
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 return self.binary(op, self.eval(left, env), self.eval(right, env), pos)
             case P.Call(func=func, args=args, pos=pos):
@@ -892,6 +895,26 @@ class Interpreter:
             return trit(-v.v) if isinstance(v, Trit) else wrap(-v)
         return tritwise(rotate, v)
 
+    def short_circuit(self, op, left, right, env, pos):
+        """Kleene `a && b` / `a || b` on logic: a false (&&) / true (||) decides without evaluating b;
+        otherwise the result is a & b / a | b (so `unknown && b` still evaluates b)."""
+        a = self.eval(left, env)
+        if type(a) is not Logic:
+            raise TernError(f"'{op}' is not defined on {type_name(a)} (only on logic)", pos)
+        if a.v == (-1 if op == "&&" else 1):
+            return a
+        b = self.eval(right, env)
+        if type(b) is not Logic:
+            raise TernError(f"'{op}' is not defined on {type_name(b)} (only on logic)", pos)
+        return logic(min(a.v, b.v) if op == "&&" else max(a.v, b.v))
+
+    def option_order(self, op, a, b, pos):
+        """`< <= > >=` lifted to Option: unknown when either side is None (SQL's NULL), else the
+        comparison of the contents."""
+        if a.ctor == "None" or b.ctor == "None":
+            return logic(0)
+        return self.binary(op, a.args[0], b.args[0], pos)
+
     def binary(self, op, a, b, pos):
         ta, tb = type(a), type(b)
         if ta is TT.Tensor or tb is TT.Tensor:
@@ -902,6 +925,9 @@ class Interpreter:
         if op == "@":
             raise TernError(f"'@' between {type_name(a)} and {type_name(b)} (matrix product of tensors)", pos)
         if ta in (tuple, D.Variant, D.RecordVal) or tb in (tuple, D.Variant, D.RecordVal):
+            if (op in ORDER_OPS and ta is D.Variant and tb is D.Variant and a.tname == "Option"
+                    and b.tname == "Option"):
+                return self.option_order(op, a, b, pos)
             if op not in ("==", "!="):
                 raise TernError(f"'{op}' between {type_name(a)} and {type_name(b)}", pos)
             return truth(self.equal(a, b, pos) == (op == "=="))

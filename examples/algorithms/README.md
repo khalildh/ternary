@@ -16,7 +16,7 @@ examples/algorithms/similarity_search 100000 256 8 bench            # compiled b
 | `wildcard_match.tern` | TCAM rule = trit pattern, `'0'` = don't care; match ⇔ `tvec_dot(rule, key) == nonzeros(rule)` | same decisions as a per-trit loop, ~12x faster (10k rules × 128 trits) |
 | `golay.tern` | balanced trits *are* GF(3); tern's balanced `%` is the field reduction | perfect [11, 6, 5] code: every ≤ 2-error word decoded, 243 = 3^5 syndromes |
 | `quicksort3.tern` | `a <=> b` gives less / equal / greater in one comparison → 3-way partition | 12x fewer comparisons and ~11x faster with 2 distinct keys; slower on all-distinct keys |
-| `nulldb.tern` | SQL NULL logic is Kleene logic: `logic` + `&` `\|` `-`, NULL = `None` | 17 queries (NOT IN with NULLs, joins, GROUP BY, aggregates) agree with SQLite |
+| `nulldb.tern` | SQL NULL logic is Kleene logic: `logic` + `&&` `\|\|` `-`, NULL = `None`, `<` on Options | 17 queries (NOT IN with NULLs, joins, GROUP BY, aggregates) agree with SQLite |
 
 Timings below: Apple M4 Pro, compiled, best of 3, on a shared machine (load average 30-180
 while measuring: MLX training on the GPU and other agents' jobs), so treat them as rough ratios.
@@ -114,8 +114,10 @@ Bentley–McIlroy partitioning is the usual fix.
 
 SQL's three-valued logic is Kleene's: a comparison with NULL is UNKNOWN, AND / OR / NOT follow the
 min / max / negation tables, and WHERE keeps a row only when its predicate is TRUE. In tern that is
-just the `logic` type: comparisons on `Option` columns return `unknown` when either side is
-`None`, predicates combine with `&` `|` `-`, and the WHERE filter is a three-armed `match`.
+just the `logic` type: the language's `< <= > >=` on `Option` columns return `unknown` when either
+side is `None` (`opt_eq` / `opt_ne` are SQL's `=` / `<>`, while `==` on Options is IS NOT DISTINCT
+FROM, which GROUP BY uses), predicates combine with `&&` `||` `-`, and the WHERE filter is a
+three-armed `match`.
 The database is a list of records with `Option` columns and nested functions as predicates; it
 has IN / NOT IN, IS NULL, COUNT / SUM (skipping NULLs; SUM of nothing is NULL), GROUP BY (where
 NULLs do form one group), inner, left and self joins.
