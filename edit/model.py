@@ -356,7 +356,8 @@ def compiled_batch(cfg, par, rows, greedy, opts=(), cmd=None):
             np.save(req / "greedy_meta.npy", np.array([(o, len(p), n) for o, p, (_, n, _) in zip(offs, ps, greedy)],
                                                       I64).reshape(-1, 3))
         env = dict(os.environ)
-        env.setdefault("TERN_DEVICE", "auto")
+        from tern import target
+        env.setdefault("TERN_DEVICE", "auto" if target.METAL else "cpu")    # the GPU where there is one
         r = subprocess.run([*binary, str(ck), str(req), *opts], cwd=ROOT, capture_output=True, text=True, env=env,
                            timeout=3600)
         if r.returncode != 0:

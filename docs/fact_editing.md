@@ -43,9 +43,11 @@ wrt C is sum_t sqrt(D) err_t (x) xy_t: SGD on C alone is the delta rule with the
   right-padded to 32 / 64 / ... tokens, greedy jobs on the incremental decoder with up to 32 prompts as its rows.
   The integers are the numpy spec's (tests/test_edit_eval.py: bit for bit on tiny checkpoints, compiled CPU / GPU
   and interpreted; on the SFT checkpoint the 10-fact result dict of edit.multi's first configuration is identical).
-  One evaluation of 10 facts x 12 paraphrases: EVAL_TIMES. `EDIT_INT=numpy` runs the numpy spec instead
-  (`int_logits` / `int_greedy`: tern/intref_hybrid.py's training forward and tern/intref_hybrid_decode.py, one CPU
-  core), the reference.
+  One evaluation of 10 facts x 12 paraphrases (SFT d768, shared machine): 2.2 s compiled on the GPU (0.9 s of it
+  loading the checkpoint; peak ~0.45 GB) vs 54 s on the numpy spec per length group (34 s with the queries batched);
+  `edit.multi --facts ten` (5 configurations) now takes 14 min, of which the writes are 13.
+  `EDIT_INT=numpy` runs the numpy spec instead (`int_logits` / `int_greedy`: tern/intref_hybrid.py's training
+  forward and tern/intref_hybrid_decode.py, one CPU core), the reference.
 
 ```sh
 uv run python -m edit runs/sft-mix-d768/step_04883 --fact Zorbania Quellport --kl 4 --steps 60 \
