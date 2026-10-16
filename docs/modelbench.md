@@ -11,6 +11,8 @@ differs between two runs, and the results can be compared exactly.
 - `examples/modelbench_attn.tern`: the float32 attention models of `triadic/train_memory.py` (the transformer, and
   the hybrid with ternary keys / values and triadic FFNs) on the Apple GPU (`examples/attn_model.tern`, tern gpu
   kernels; exported by `triadic/export_attn.py`). Run it with `TERN_DEVICE=auto` (GPU batches, much faster).
+- `examples/modelbench_hybrid.tern`: the integer hybrid's checkpoints (RUN/step_N); `bench/` builds the task files,
+  runs the chat checks and benchmarks a checkpoint in one command (section "The integer hybrid checkpoints").
 - `examples/modelbench_compare.tern`: tables, and paired differences between runs.
 - `tests/test_modelbench.py`: the suite's numbers agree with numpy given the same logits (bigram: 1e-6;
   integer model against `tern/intref.py`: 1e-9; bits per byte, calibration, task accuracies, KL), and compiled
@@ -205,6 +207,141 @@ TERN_DEVICE=auto ./examples/modelbench_attn data/check/attn_lm/hybrid-d192-10m/m
 - Loss here (2.09-2.28) is below the training script's val (2.11-2.30) because the windows differ (the first 64
   windows of 257 tokens vs 32 batches of 8 × 256).
 
+## The integer hybrid checkpoints
+
+The integer-only hybrid (attention with ternary / 9-level K and V, triadic FFNs; `examples/hybrid_int_model.tern`,
+spec `tern/intref_hybrid.py`) is benchmarked from its training checkpoints (`RUN/step_NNNNN` with `RUN/cfg.npy`,
+`RUN/tokenizer.json`). One command per checkpoint:
+
+```sh
+uv run --with pyarrow python -m bench.tasks              # once: the task files into data/tasks/ (~40 MB download)
+uv run python -m bench.run runs/RUN/step_NNNNN           # standard configuration, appends to runs/bench_hybrid.jsonl
+uv run python -m bench.run runs/RUN/step_NNNNN --quick   # while iterating: 200 items per task, 16 LM windows
+uv run python -m bench.run --table                       # the table of every run so far
+uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl --base 0   # paired differences
+```
+
+`bench.run` builds `build/modelbench_hybrid` (`examples/modelbench_hybrid.tern`) when its sources changed, runs the
+suite (`lm,induction,recall,needle,tasks,memory,consistency,speed` on every file of `data/tasks/`), then the chat checks
+below, and appends one record (the suite's JSON line plus `chat.*` metrics, the `chat.err` series and the replies) to
+`runs/bench_hybrid.jsonl`. `--device gpu` (default) runs the forward on the GPU in batches of at most 8 sequences
+(it shares the GPU with a training run: ~35 min per checkpoint while one trains, and the trainer slows ~20 %);
+`--device cpu` gives the same integers on the tensor code, ~3x slower. `--bigram` adds the bigram floor (Witten-Bell
+on the first 10M tokens of `data/mix/train.bin`; 500 items per task: its decoder rebuilds a 32768-logit row per token).
+
+The adapter's defaults differ from the suite's: `--data data/mix/valid.bin` (the mixed corpus's held-out tokens) and
+`--tokenizer RUN/tokenizer.json` (32768 tokens). `score` is the training forward (`HM.logits`) on the sequence
+zero-padded to a power-of-two length (32 up to the window T = 1024), several sequences as the rows of one batch (at
+most 8 rows and 512 tokens: one context per length, kept for the run, forward-only through `HM.inference_only`; peak
+memory ~4 GB with the GPU); the forward is causal and every other op is per row, so the first n rows are exactly the
+n tokens' logits (`tests/test_modelbench_hybrid.py`:
+the suite's losses equal `tern/intref_hybrid_decode.py train_logits` to 1e-9, padded batches equal one sequence at a
+time, compiled CPU and GPU equal the interpreter). The decoder (`examples/hybrid_int_decode.tern`) is bit for bit the
+training forward (`consistency.decoder_max_abs_diff` 0 on the real checkpoints too). `memory` counts the int8 copies
+the products read (8 bits per weight, a 32-bit scale per row, 32-bit gains); the checkpoint stores int16 masters for
+training. `state_kib@n` is the packed K / V cache (4 bits per 9-level entry, a 32-bit scale per head vector).
+
+### Tasks
+
+Built by `bench/tasks.py` (prompts as lm-evaluation-harness builds them, zero-shot), recorded with sources, licenses,
+item counts and sha256 in `data/tasks/MANIFEST.json`. `data/` is git-ignored: the files are rebuilt from the sources.
+
+| task | file | items | split | kind | reported metric | chance | license |
+|---|---|---:|---|---|---|---:|---|
+| HellaSwag | `hellaswag.jsonl` | 10042 | validation | 4-way, "label: ctx" + ending | `acc_norm` | 25 % | MIT |
+| ARC-Easy | `arc_easy.jsonl` | 2376 | test | "Question: q\nAnswer:" + choice (3-5 way) | `acc` | 25 % | CC BY-SA 4.0 |
+| ARC-Challenge | `arc_challenge.jsonl` | 1172 | test | same | `acc` | 25 % | CC BY-SA 4.0 |
+| PIQA | `piqa.jsonl` | 1838 | validation | "Question: goal\nAnswer:" + solution | `acc` | 50 % | not stated by the authors (research use) |
+| WinoGrande | `winogrande.jsonl` | 1267 | dev (xl) | partial: the sentence's end after each filled-in start | `acc` | 50 % | CC BY |
+| LAMBADA (OpenAI) | `lambada_openai.jsonl` | 5153 | test | target: the last word (greedy match), its ppl | `acc`, `ppl` | - | MIT (original LAMBADA CC BY 4.0) |
+| BLiMP | `blimp.jsonl` | 6700 | 100 random pairs of each of the 67 paradigms (seed 3) | minimal pairs | `acc` | 50 % | CC BY 4.0 |
+| capitals | `capitals.jsonl` | 53 | custom | "The capital of X is" + 4 capitals | `acc` | 25 % | this repo |
+| facts | `facts.jsonl` | 44 | custom | basic facts, 4 options | `acc` | 25 % | this repo |
+| a + b | `arith_add.jsonl` | 100 | custom | "a + b =" (0..20) + 4 near answers | `acc` | 25 % | this repo |
+| a * b | `arith_mul.jsonl` | 100 | custom | "a * b =" (1..12) + 4 near answers | `acc` | 25 % | this repo |
+
+Training splits, for later task fine-tuning only, in `data/tasks/train/` (same formats): HellaSwag 39807, ARC-Easy
+2233, ARC-Challenge 1107, PIQA 15847, WinoGrande (xl) 40398 items, after removing every training item that shares a
+13-word sequence (the GPT-3 / harness decontamination rule) or its whole normalized context with any evaluation item
+(98, 18, 12, 266 and 0 items dropped).
+
+### Contamination rules
+
+1. Never train on a file of `data/tasks/*.jsonl` (the evaluation files), nor on the chat-check questions. Fine-tune
+   only on `data/tasks/train/`, which is decontaminated against all evaluation files; rebuild it with `bench.tasks`
+   after adding an evaluation task.
+2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `arith_add`, `arith_mul` (`NEVER_TRAIN` in `bench/tasks.py`)
+   out of every fine-tuning run, training splits included: they are the check that a gain on the trained tasks
+   generalizes rather than fits their format. Report them next to the trained tasks.
+3. Compare only records with the same task file hashes (`tasks.X.hash`; the compare tool refuses to pair others) and
+   the same `data.hash`. A task fine-tune changes what a task measures: report the base checkpoint beside it.
+4. Known overlap not removed: the pretraining corpus (FineWeb-Edu, Wikipedia, Gutenberg, ...) was not decontaminated
+   against these benchmarks (LAMBADA's passages come from novels; ARC questions are school science). The chat-check
+   questions were checked verbatim against every training text of `data/mix/text/` (none occurs).
+
+### Chat checks
+
+`bench/chat_checks.py`: 50 fixed questions (10 capitals, 10 arithmetic, 10 yes / no facts, 8 "repeat this", 12 short
+instructions) in the chat template (`chat/prompts.py render_template`, no system prompt), greedy (temp 0) through the
+compiled decoder (`chat/engine.py HybridBackend`), 96 new tokens at most, stopping on `<|end|>`. Metrics: `chat.acc`
+(answer string match on the reply up to its first chat marker: a whole-word phrase among the first 12 words; the
+first number not in the question; the first yes / no), `chat.acc.<kind>`, `chat.stop_rate` (replies that end on
+`<|end|>`), `chat.rep4` (share of repeated 4-grams of reply tokens), `chat.mean_len` (tokens); the set's hash
+`chat.hash` (fixed in `tests/test_bench.py`). The replies are kept in the record (`chat_replies`).
+
+    uv run python -m bench.chat_checks runs/RUN/step_NNNNN [--device cpu|gpu]
+
+### Image checks (stub)
+
+`bench/vision.py` defines the formats (`{"image", "caption"}`: caption NLL after the image; `{"image", "question",
+"choices", "gold"}`: VQA multiple choice) and their scorers over a `loglik(image, context, continuation)` function.
+Not wired: the hybrid on main has no image projector. Follow-up: a mode of the adapter that prefixes the projector's
+image tokens (the vlm branch), held-out COCO 2017 val captions and a multiple-choice VQA sample, and `--vision` in
+`bench.run`.
+
+### Baselines
+
+Standard configuration (64 × 256 tokens of `data/mix/valid.bin`, `data.hash` 1635034668; every task file whole;
+chat checks at 96 tokens), GPU, commit 0a03d24; records in `runs/bench_hybrid.jsonl` (git-ignored; rebuild with
+the command above). Accuracies in %, HellaSwag `acc_norm`, the others `acc`; LAMBADA `acc` is the greedy last-word
+match. The bigram's tasks are its first 500 items (standard errors ~2 %). The d768 L12 hybrid has 114M parameters
+(109 MiB as int8).
+
+| model | tokens | loss | bpb | HellaSwag | ARC-E | ARC-C | PIQA | WinoGr | LAMBADA (ppl) | BLiMP | capitals | facts | a+b | a*b | chat | stop | rep4 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bigram (10M tokens) | 10M | 5.775 | 2.091 | 26.2 | 25.6 | 18.6 | 53.6 | 47.5 | 0.0 (1.6M) | 48.1 | 26.4 | 29.5 | 17.0 | 31.0 | - | - | - |
+| mix-d768-l12-d15/step_40285 (base, decayed) | 165M | **3.268** | **1.183** | **27.3** | 37.1 | 17.4 | **57.0** | 51.8 | 14.0 (705) | 69.7 | 41.5 | 54.5 | 19.0 | 32.0 | **12** | 0 | 68 |
+| sft-mix-d768/step_04883 (chat SFT of the base) | +20M | 3.370 | 1.220 | 26.9 | **37.4** | **18.8** | 56.9 | 51.8 | 13.4 (1064) | 69.4 | **45.3** | 52.3 | 17.0 | **39.0** | 8 | **6** | **50** |
+| mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | **14.3 (640)** | **70.1** | 43.4 | **59.1** | **25.0** | **39.0** | 10 | 4 | 59 |
+| standard error (base) | | 0.124 | | 0.4 | 1.0 | 1.1 | 1.2 | 1.4 | 0.5 | 0.6 | 6.8 | 7.6 | 3.9 | 4.7 | 4.6 | | |
+| chance | | | | 25 | 25 | 25 | 50 | 50 | 0 | 50 | 25 | 25 | 25 | 25 | | | |
+| GPT-3 Small 125M, zero-shot (Brown et al. 2020, Table H.1) | 300B | | | 33.7 | 43.6 | 26.6 | 64.6 | 52.0 | 42.7 (18.6) | | | | | | | | |
+| GPT-2 small 124M, lm-evaluation-harness (secondary) | ~10B | | | 31.1 | 43.8 | 22.4 n | 62.8 n | 51.6 | 32.6 (40) | | | | | | | | |
+| GPT-2 small 117M (Radford et al. 2019, Table 3) | | | | | | | | | 46.0 (35.1) | | | | | | | | |
+
+(n: `acc_norm`. The GPT-2 harness numbers vary by about a point between reports; GPT-2's own LAMBADA number was
+measured on its own preprocessing, the harness's `lambada_openai` is lower. GPT-3 Small used normalized scoring for
+some tasks, `Answer:` prompts as here.)
+
+Paired against the base (`modelbench_compare.tern --base 0`, |z| ≥ 2 = a real difference): the SFT model's held-out
+loss is worse by 0.103 ± 0.010 nats (z = 10.8: chat fine-tuning shifts it away from web text) and the constant-lr v2
+checkpoint by 0.066 ± 0.008 (z = 8.0: 64 % more tokens but no lr decay; the decay matters more than the tokens). On the
+tasks no difference reaches |z| = 2 except v2's ARC-Easy (2.6 points worse, z = 2.8); chat accuracy 12 / 8 / 10 %
+(± 4.6) is not distinguishable either. What the numbers say about these checkpoints:
+
+- They are far above the bigram on everything that needs more than word statistics (loss 3.27 vs 5.78, BLiMP 70 vs
+  48 %, LAMBADA 14 vs 0 %, induction gain 10 nats on random tokens, recall@16 38 %), but at or near chance on the
+  commonsense benchmarks (HellaSwag 27, WinoGrande 52) and below GPT-2 small everywhere (165-270M training tokens against
+  ~10B for GPT-2 and 300B for GPT-3 Small).
+- ARC-Easy 37 % and PIQA 57 % are clearly above chance (z ≈ 12 and 6): some world knowledge. Capitals (42-45 %)
+  and facts (52-59 %) as continuations are above chance; small-number arithmetic is at chance.
+- Chat: the base and the SFT model both fail almost every chat question (12 / 8 %, mostly "repeat" items); the SFT model
+  ends 3 of 50 replies on `<|end|>` within 96 tokens (the base 0) and repeats itself less (rep4 0.50 vs 0.68), but its
+  answers are long generic text ("The capital of Portugal is a complex and multifaceted concept ..."). The chat checks
+  are where task / instruction fine-tuning has the most room.
+- The decoder is bit for bit the forward on all three (`consistency.decoder_max_abs_diff` 0); 4.1k tokens / s prompt
+  processing and 57 tokens / s generation on a GPU shared with training.
+
 ## Sources
 
 What the metrics follow:
@@ -227,3 +364,14 @@ What the metrics follow:
   scored by log-probability, run on the harness).
 - Serving metrics: [BentoML, LLM inference metrics](https://bentoml.com/llm/llm-inference-basics/llm-inference-metrics)
   (TTFT, TPOT, P99); [InferenceBench](https://arxiv.org/pdf/2607.20468) (P50 / P90 / P99 definitions).
+- Reference scores: Brown et al., [Language Models are Few-Shot Learners](https://arxiv.org/abs/2005.14165) (GPT-3,
+  Table H.1: zero-shot scores of every model size; GPT-3 Small = 125M parameters, 300B tokens; 13-gram
+  decontamination); Radford et al., [Language Models are Unsupervised Multitask
+  Learners](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)
+  (GPT-2, Table 3: LAMBADA 45.99 % / ppl 35.13 at 117M); GPT-2 124M under lm-evaluation-harness as reported in
+  [bardiaegz/gpt2-124m-fineweb](https://huggingface.co/bardiaegz/gpt2-124m-fineweb) (a model card, secondary: HellaSwag
+  acc_norm 29.6-31.1, ARC-E 43.8, ARC-C acc_norm 22.4, PIQA acc_norm 62.8, WinoGrande 51.6, LAMBADA 32.6).
+- Tasks: HellaSwag (Zellers et al. 2019), ARC (Clark et al. 2018), PIQA (Bisk et al. 2020), WinoGrande (Sakaguchi et
+  al. 2019), LAMBADA (Paperno et al. 2016; OpenAI's version via EleutherAI/lambada_openai), BLiMP (Warstadt et al. 2020);
+  prompts as lm-evaluation-harness's task definitions (hellaswag preprocessing, `Question: ...\nAnswer:`, WinoGrande
+  partial scoring, LAMBADA last word).
