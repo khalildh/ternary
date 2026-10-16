@@ -67,7 +67,7 @@ let C = Dec.load_cfg(B.opt(cfg, "cfg", RUN))
 fn load_infer(c: HM.Cfg, dir) -> HM.Params {
     let mats = []
     for i in 0..HM.n_mats(c) {
-        let p = dir + "/" + Dec.mat_name(i)
+        let p = dir + "/" + Dec.mat_name(c, i)
         let W = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
         push(mats, Mat { P: zeros("int16", [0, 0]), e: load_tensor(p + ".e.npy", "int64", 1), W: W,
                          G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]) })
