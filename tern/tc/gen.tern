@@ -2342,7 +2342,11 @@ fn call(name, args, fname, node) {
             t = type_(args[0])
         }
         let kd = types.kind(t)
-        if name == "len" & (kd == "map" | kd == "set") { return unsupported("len of a map in generic code", node) }
+        if name == "len" & (kd == "map" | kd == "set") {  # len(x) in a generic function, x a map / set here
+            load_args(args)
+            emit("bl " + map_len_instance(t))
+            return ()
+        }
         load_args(args)
         if name == "int" {
             if kd != "trit" { emit("bl _rt_float_to_int") }
@@ -4226,4 +4230,56 @@ fn msl_kernel(s, slots) {
         push(out, l)
     }
     return join(out, "\n")
+}
+
+# Symbol of std.map.map_len for map / set type t (compiler.py's map_len_instance): picked per instance
+# being generated, since bind_std leaves a len(x) whose x is a map only in some instances unbound
+fn map_len_instance(t) {
+    let fnode = check.func_node("std.map.map_len")
+    let scheme = check.scheme_of(fnode)
+    let cs = comps(types.find(t))
+    let v = INT
+    if types.kind(t) == "map" { v = cs[1] }
+    let m = map_new()
+    match_qvars(types.fn_params(scheme.ty)[0], TA("std.map.Map", [cs[0], v]), m)
+    let vs: list[Ty] = []
+    for q in scheme.qvars {
+        match map_get(m, q) {
+            Some(c) => push(vs, c)
+            None => push(vs, INT)
+        }
+    }
+    return instance(fnode, true, vs)
+}
+
+fn match_qvars(p, c, m) {
+    let pf = types.find(p)
+    match pf {
+        TV(q) => {
+            if is_none(map_get(m, q)) { map_set(m, q, c) }
+            return ()
+        }
+        _ => ()
+    }
+    let same = false
+    match pf {
+        TL(h, _) => {
+            match c {
+                TL(h2, _) => { same = h == h2 }
+                _ => ()
+            }
+        }
+        TA(_, _) => {
+            match c {
+                TA(_, _) => { same = true }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    if same {
+        let pc = comps(pf)
+        let cc = comps(c)
+        for i in 0..min(len(pc), len(cc)) { match_qvars(pc[i], cc[i], m) }
+    }
 }

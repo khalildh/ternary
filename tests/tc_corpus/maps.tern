@@ -19,3 +19,7 @@ map_set(m2, 3, "three")
 print(m2, map_get_or(m2, 4, "?"))
 let seen = set_of(["a", "b"])
 print(set_remove(seen, "a"), seen)
+# len in generic code: a map / set in some instances (std.map.map_len picked per instance)
+fn size(x) { return len(x) }
+fn apply(f, x) { return f(x) }
+print(size(m2), size(seen), size([1, 2]), size("abc"), apply(len, m2))
