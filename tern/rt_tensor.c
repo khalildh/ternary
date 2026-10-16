@@ -4442,7 +4442,8 @@ static void tl_axis(const tensor_t *a, int64_t axis, const char *what) {
         FAIL("%s: axis %lld out of range for a rank-%lld tensor", what, (long long)axis, (long long)a->rank);
 }
 
-// op: 0 texp, 1 tlog, 2 tsqrt, 3 ttanh, 4 sigmoid (1 / (1 + exp(-x))); computed in double, rounded to the dtype
+// op: 0 texp, 1 tlog, 2 tsqrt, 3 ttanh, 4 sigmoid (1 / (1 + exp(-x))), 5 tsin, 6 tcos; computed in double, rounded
+// to the dtype
 tensor_t *rt_t_fmath(const tensor_t *a, int64_t op) {
     ready(a, NULL, NULL);
     tensor_t *o = t_new(a->dtype, a->rank, a->shape, 0);
@@ -4455,6 +4456,8 @@ tensor_t *rt_t_fmath(const tensor_t *a, int64_t op) {
                 case 1: y = log(x); break;
                 case 2: y = sqrt(x); break;
                 case 3: y = tanh(x); break;
+                case 5: y = sin(x); break;
+                case 6: y = cos(x); break;
                 default: {
                     volatile double e = exp(-x);  // (no contraction: the interpreter's 1.0 / (1.0 + e))
                     y = 1.0 / (1.0 + e);
@@ -4561,4 +4564,135 @@ tensor_t *rt_t_tconcat(const tensor_t *x, const tensor_t *y, int64_t axis) {
             if (!tl_next(idx, shape, x->rank)) break;
         }
     return o;
+}
+
+// zeros / ones of a tensor's dtype and shape (ones: the value 1, as rt_t_scalar converts it)
+tensor_t *rt_t_zeros_like(const tensor_t *a) { return t_new(a->dtype, a->rank, a->shape, 1); }
+
+tensor_t *rt_t_ones_like(const tensor_t *a) {
+    tensor_t *o = t_new(a->dtype, a->rank, a->shape, 0);
+    const tensor_t *one = rt_t_scalar(1, a->dtype, 0);
+    int64_t es = esize(a->dtype);
+    for (int64_t i = 0; i < o->size; i++) memcpy(o->data + i * es, one->data, (size_t)es);
+    return o;
+}
+
+static int tl_bcastable(const tensor_t *t, const tensor_t *like) {
+    if (t->rank > like->rank) return 0;
+    int64_t extra = like->rank - t->rank;
+    for (int64_t j = 0; j < t->rank; j++)
+        if (t->shape[j] != 1 && t->shape[j] != like->shape[extra + j]) return 0;
+    return 1;
+}
+
+// t broadcast to like's shape (numpy rules from the last axis)
+tensor_t *rt_t_bcast(const tensor_t *t, const tensor_t *like) {
+    ready(t, NULL, NULL);
+    if (!tl_bcastable(t, like)) {
+        char a[160], b[160];
+        fmt_shape(a, sizeof a, t->shape, t->rank);
+        fmt_shape(b, sizeof b, like->shape, like->rank);
+        FAIL("bcast(): cannot broadcast %s to %s", a, b);
+    }
+    tensor_t *o = t_new(t->dtype, like->rank, like->shape, 0);
+    int64_t idx[TMAX] = {0}, src[TMAX] = {0}, es = esize(t->dtype), extra = like->rank - t->rank;
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            for (int64_t j = 0; j < t->rank; j++) src[j] = t->shape[j] == 1 ? 0 : idx[extra + j];
+            memcpy(o->data + i * es, tl_at(t, src), (size_t)es);
+            if (!tl_next(idx, like->shape, like->rank)) break;
+        }
+    return o;
+}
+
+// t summed down to like's shape (the adjoint of broadcasting): integers exactly in int64, saturated to the dtype
+// once; floats added into each output element in t's row-major order, rounded to the dtype at every step
+tensor_t *rt_t_sum_like(const tensor_t *t, const tensor_t *like) {
+    ready(t, NULL, NULL);
+    int64_t extra = t->rank - like->rank;
+    int ok = extra >= 0;
+    for (int64_t k = 0; ok && k < like->rank; k++)
+        ok = like->shape[k] == 1 || like->shape[k] == t->shape[extra + k];
+    if (!ok) {
+        char a[160], b[160];
+        fmt_shape(a, sizeof a, t->shape, t->rank);
+        fmt_shape(b, sizeof b, like->shape, like->rank);
+        FAIL("sum_like(): cannot sum %s down to %s", a, b);
+    }
+    tensor_t *o = t_new(t->dtype, like->rank, like->shape, 1);
+    int f = is_f(t->dtype);
+    uint64_t *acc = f ? NULL : rt_alloc_atomic_zeroed((size_t)(o->size ? o->size : 1) * 8);
+    int64_t idx[TMAX] = {0}, es = esize(t->dtype);
+    if (t->size)
+        for (;;) {
+            int64_t lin = 0;
+            for (int64_t k = 0; k < like->rank; k++) lin = lin * like->shape[k] + (like->shape[k] == 1 ? 0 : idx[extra + k]);
+            const char *p = tl_at(t, idx);
+            if (f) {
+                char *q = o->data + lin * es;
+                st_f(t->dtype, q, ld_f(t->dtype, q) + ld_f(t->dtype, p));
+            } else {
+                acc[lin] += (uint64_t)ld_i(t->dtype, p);
+            }
+            if (!tl_next(idx, t->shape, t->rank)) break;
+        }
+    if (!f)
+        for (int64_t i = 0; i < o->size; i++) st_i(t->dtype, o->data + i * es, (int64_t)acc[i]);
+    return o;
+}
+
+// the adjoint of unfold(x, axis, k): out[.., v, ..] = sum over w (ascending) of t[.., v - w, w, ..], v - w >= 0
+tensor_t *rt_t_tfold(const tensor_t *t, int64_t axis) {
+    ready(t, NULL, NULL);
+    if (axis < 0 || axis >= t->rank - 1)
+        FAIL("tfold(): axis %lld out of range for a rank-%lld tensor (axes axis and axis + 1 are folded)",
+             (long long)axis, (long long)t->rank);
+    int64_t shape[TMAX], r = t->rank - 1;
+    for (int64_t d = 0; d < r; d++) shape[d] = t->shape[d < axis + 1 ? d : d + 1];
+    tensor_t *o = t_new(t->dtype, r, shape, 1);
+    int64_t n = t->shape[axis], k = t->shape[axis + 1], idx[TMAX] = {0}, src[TMAX], es = esize(t->dtype);
+    int64_t m = k < n ? k : n;
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            for (int64_t d = 0; d < r; d++) src[d < axis + 1 ? d : d + 1] = idx[d];
+            int64_t v = idx[axis];
+            if (is_f(t->dtype)) {
+                double acc = 0.0;
+                for (int64_t w = 0; w < m && w <= v; w++) {
+                    src[axis] = v - w, src[axis + 1] = w;
+                    acc = acc + ld_f(t->dtype, tl_at(t, src));
+                    if (t->dtype == D_F32) acc = (float)acc;
+                }
+                st_f(t->dtype, o->data + i * es, acc);
+            } else {
+                uint64_t acc = 0;
+                for (int64_t w = 0; w < m && w <= v; w++) {
+                    src[axis] = v - w, src[axis + 1] = w;
+                    acc += (uint64_t)ld_i(t->dtype, tl_at(t, src));
+                }
+                st_i(t->dtype, o->data + i * es, (int64_t)acc);
+            }
+            if (!tl_next(idx, shape, r)) break;
+        }
+    return o;
+}
+
+tensor_t *rt_t_trange(int64_t n) {
+    if (n < 0) FAIL("trange(): length %lld < 0", (long long)n);
+    tensor_t *o = t_new(D_I64, 1, &n, 0);
+    for (int64_t i = 0; i < n; i++) ((int64_t *)o->data)[i] = i;
+    return o;
+}
+
+tensor_t *rt_t_tzeros(const tensor_t *t, const list_t *dims) {
+    int64_t s[TMAX];
+    if (dims->len < 1 || dims->len > TMAX) FAIL("tzeros(): the shape must be a list of 1..%d ints", TMAX);
+    for (int64_t i = 0; i < dims->len; i++) s[i] = dims->items[i];
+    for (int64_t i = 0; i < dims->len; i++)
+        if (s[i] < 0) {
+            char b[160];
+            fmt_shape(b, sizeof b, s, dims->len);
+            FAIL("tzeros(): bad shape %s", b);
+        }
+    return t_new(t->dtype, dims->len, s, 1);
 }

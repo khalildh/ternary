@@ -4,12 +4,13 @@ Pedro Domingos' *Tensor Logic: The Language of AI* (slides `tl.pptx`, arXiv:2510
 construct, the **tensor equation**, covers both symbolic AI and deep learning. A Datalog rule is an einsum over
 Boolean tensors followed by a step function (slide 16: `Aunt[x,z] = step(Sister[x,y] Parent[y,z])`). Neural
 layers are einsums followed by nonlinearities. This note covers two experiments that test those claims on
-ternary tensors in tern, and the language features they led to: `equations { ... }`, LANGUAGE.md §33, and the
-helper builtins in §31.
+ternary tensors in tern, and the language they led to: tensor logic in tern (LANGUAGE.md §33).
 
 ```sh
 uv run python -m tern examples/tensor_logic/exp_datalog.tern    # ~25 s
 uv run python -m tern examples/tensor_logic/exp_embed.tern      # ~15 s
+uv run python -m tern examples/tensor_logic/slides.tern         # the slides' programs, each checked
+uv run python -m tern examples/tensor_logic/learn.tern          # learning with grad: XOR, predicate invention
 ```
 
 ## Experiment 1: Datalog as trit tensors (`exp_datalog.tern`)
@@ -68,23 +69,57 @@ Findings:
 
 ## What was built
 
-- **`equations { ... }`** (LANGUAGE.md §33, `tern/equations.py`): tensor equations with Einstein summation.
-  - Products by juxtaposition, aggregations `=` / `max=` / `min=` / `avg=`, and same-left-hand-side
-    equations combined.
-  - Nonlinearities `step relu sig tanh exp log sqrt`, `softmax` / `norm` over a `.`-marked index, primed
-    indices (`p'`), and `concat` (head merging).
-  - Index functions: constants `A[1, p, 0]`, shifts `X[t + 1]`, convolution windows `Image[x + dx]`, and
-    pooling `P[x / 2]`.
-  - Forward chaining in dependency order; recursive groups run to a fixpoint.
-  - Equations are lowered at parse time to the existing tensor builtins, so the interpreter and the compiler
-    share one implementation. Every contraction is a batched `@` (the trit / int8 kernels).
-- **Tensor builtins** (LANGUAGE.md §31): `texp tlog tsqrt ttanh sigmoid relu step widen tmean shift unfold
-  tconcat`, in `tern/tensor.py`, `tern/tensor_types.py` and `tern/rt_tensor.c`. `tconcat` removes the old
-  "no concatenation" limit.
-- Not built from the slides: sparse relations, backward chaining (queries), gradients of equations ("the
-  gradient of a tensor logic program is a tensor logic program"), Tucker-decomposition scaling, Prolog syntax.
+Everything on the slides is now part of tern: the `equations { ... }` block (LANGUAGE.md §33, `tern/equations.py`)
+and a library written in tern (`import tlogic`, `tern/std/tlogic.tern`).
 
-Testing: `tests/test_equations.py` checks 40 random einsums against `np.einsum` and 20 random max / min
-products against broadcasting, as well as neural layers against numpy, index functions, recurrences, errors
-and the builtins. The new C functions were also compared with the Python reference on 400 random cases in an
-x86 harness. The compiled-vs-interpreted tests (`@native`) need Apple Silicon and have not run yet.
+| slide | feature | where |
+|---|---|---|
+| 7–8, 16–17 | tensor equations: Einstein notation, juxtaposition products, join + projection, nonlinearities | §33 |
+| 8, 18, 27 | Prolog syntax: facts `Parent(Alice, Bob)`, rules `H(x) :- A(x, y), not B(y)`, objects | §33 "Facts, rules and queries" |
+| 10, 19 | queries: `Ancestor(Alice, x)?` prints `{Bob, Chris}`, `Ancestor(Alice, Chris)?` prints `true`, `Y?` | §33 |
+| 10, 21 | forward chaining (dependency order, fixpoints) and backward chaining (`equations backward`: only what queries need; constants pushed into the rules recursively) | §33 |
+| 15, 24, 33 | sparse relations: `sparse Neig(N, N) = Edges`, joined with dense tensors in O(#tuples) by gather / scatter | §33 "Sparse relations" |
+| 18 | sugar: several terms, index functions (`X[t + 1]`, `Image[x + dx]`, `P[x / 2]`), `softmax` / `norm` over `p.`, `concat`, `+= max= min= avg=`, procedural attachment (any tern function) | §33 |
+| 20 | Turing-complete: recurrences over an index run as fixpoints (`S[i, t + 1] = sig(W[i, j] S[j, t] + ...)`) | `slides.tern` |
+| 22 | learning: `grad Loss wrt W` writes dW by backpropagation through the block's operations; predicate invention by Tucker decomposition | §33 "Gradients", `learn.tern` |
+| 14, 22, 33 | Tucker decompositions (HOSVD, orthogonal iteration) and their reconstructions | `tlogic.tucker2/3` |
+| 23–26 | convnets, GNNs, attention, a transformer block (positional encoding with indices as values) | `slides.tern` |
+| 28 | kernel machines (the Gaussian kernel: `exp(-(X[q, j] - X[i, j])^2 / Var)` sums j after squaring) | `slides.tern` |
+| 29 | Bayesian networks: `Pr[var] = CondPr[var, par] Pr[par]`, `Pr(Q \| E) = Prog(Q, E) / Prog(E)` | `slides.tern` |
+| 30–31 | embedded relations and an embedded database built from sparse facts; reasoning with random trit embeddings | `slides.tern`, `tlogic.embed_relation` |
+
+New tensor builtins (§31): `texp tlog tsqrt ttanh sigmoid tsin tcos relu step widen tmean shift unfold tconcat`
+and, for gradients and sparse joins, `zeros_like ones_like bcast sum_like tfold trange tzeros`. Each is written
+in `tern/tensor.py` (interpreter), `tern/tensor_types.py` (checker) and `tern/rt_tensor.c` (compiled).
+
+### Design decisions
+
+- **Projection rule.** An index is aggregated at the innermost product holding all of its occurrences, else at the
+  innermost function application, else over the whole right side. This is literal Einstein summation; it is
+  what the Gaussian-kernel slide needs, and it keeps `step(W[i] X[i] + C)` adding C once.
+- **One implementation.** The block is lowered at parse time to ordinary tensor statements, so the interpreter
+  and the compiler cannot disagree. Every lowered operation is also recorded on a tape; `grad` walks the tape
+  backwards and writes the derivative as more tensor statements. That covers softmax, norm, pooling, convolution
+  windows, concat and sparse gathers without special cases.
+- **Backward chaining** is goal-directed specialization: a reference with constant arguments to a relation of the
+  block gets a copy of that relation's equations with the constants substituted, repeated through the copies
+  (in the style of magic sets, restricted to constants). With a left-recursive Ancestor, `Ancestor(Bob, x)?` becomes
+  a fixpoint over one vector.
+- **Rules are tensors.** `H(x) :- B1, B2` is `H_r[x] = step(B1 B2)` (an `@` contraction), combined into H by max,
+  so Datalog runs on the BitLinear / SDOT kernels. Negation is `1 - step(.)` and must be stratified.
+
+### Checks
+
+`tests/test_equations.py`:
+- 40 random einsums against `np.einsum`, and random max / min products against broadcasting;
+- 18 gradient forms against finite differences (relative error below 1e-6, typically 1e-10);
+- sparse joins against dense matrices;
+- the Prolog and backward-chaining programs, the `tlogic` module, the slides and learning examples;
+- every error message.
+
+The new C functions matched the Python reference on 1,400 random cases in an x86 harness, including NaN
+and saturation edge cases. Every program also passes the compiler's checker and code generation. Compiled
+runs (`@native` tests) need Apple Silicon and have not run yet.
+
+Not implemented: diagonals (`A[i, i]`), constants on the left, joins of two sparse relations in one product,
+gradients through fixpoints, Python interoperability (slide 34).

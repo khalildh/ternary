@@ -604,7 +604,7 @@ class Parser:
             return self.gpu_func()
         if self.at("keyword", "extern"):
             return self.extern()
-        if self.at_word("equations", 0) and self.peek_op(1, "{"):
+        if self.at_word("equations", 0) and (self.peek_op(1, "{") or (self.at_word("backward", 1) and self.peek_op(2, "{"))):
             from . import equations
             return equations.parse_block(self)  # tensor equations: a list of statements
         if self.at("keyword", "return"):

@@ -36,8 +36,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
-  `examples/tensor_logic/` — Datalog and embedded-relation experiments; tensor equations `equations { ... }`
-  (`tern/equations.py`, lowered at parse time to tensor builtins; `docs/tensor_logic.md`, LANGUAGE.md §33).
+  `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
+  backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
+  `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).

@@ -1310,7 +1310,7 @@ def _libm_fn(name):
     return f
 
 
-FMATH = ("texp", "tlog", "tsqrt", "ttanh", "sigmoid")  # op codes 0.. (rt_tensor.c rt_t_fmath)
+FMATH = ("texp", "tlog", "tsqrt", "ttanh", "sigmoid", "tsin", "tcos")  # op codes 0.. (rt_tensor.c rt_t_fmath)
 
 
 @lru_cache(maxsize=None)
@@ -1322,7 +1322,7 @@ def _fmath_fn(name):
 
 
 def fmath(name, t):
-    """texp / tlog / tsqrt / ttanh / sigmoid of a float tensor, elementwise: computed in double with the
+    """texp / tlog / tsqrt / ttanh / sigmoid / tsin / tcos of a float tensor, elementwise: computed in double with the
     platform libm (sigmoid: 1 / (1 + exp(-x))), rounded to the dtype."""
     _need(t, f"{name}()")
     if not is_float(t.dtype):
@@ -1434,6 +1434,104 @@ def tconcat(x, y, axis):
     return Tensor(np.ascontiguousarray(np.concatenate([x.a, y.a], axis=axis)), x.dtype)
 
 
+def zeros_like(t):
+    """Zeros of t's dtype and shape (a ptrit tensor gives trit zeros)."""
+    _need(t, "zeros_like()")
+    return Tensor(_zeros_like(t.a, t.a.shape), t.dtype)
+
+
+def ones_like(t):
+    """Ones of t's dtype and shape (the value 1: a qN tensor holds raw 2^N)."""
+    _need(t, "ones_like()")
+    one = scalar_array(1, t.dtype, "ones_like()")
+    if t.dtype == W:
+        z = np.empty(t.a.shape, dtype=object)
+        z[...] = 1
+        return Tensor(z, W)
+    return Tensor(np.full(t.a.shape, one, dtype=np_dtype(t.dtype)), t.dtype)
+
+
+def bcast(t, like):
+    """t broadcast to like's shape (numpy rules from the last axis): a new tensor of t's dtype."""
+    _need(t, "bcast()")
+    _need(like, "bcast()")
+    if t.rank > like.rank:
+        raise TernError(f"bcast(): cannot broadcast {_fmt_shape(t.a.shape)} to {_fmt_shape(like.a.shape)}")
+    try:
+        r = np.broadcast_to(t.a, like.a.shape)
+    except ValueError:
+        raise TernError(f"bcast(): cannot broadcast {_fmt_shape(t.a.shape)} to {_fmt_shape(like.a.shape)}") from None
+    return Tensor(np.ascontiguousarray(r).copy(), t.dtype)
+
+
+def sum_like(t, like):
+    """t summed down to like's shape (the adjoint of broadcasting): the leading axes t has more of are summed,
+    and every axis where like has length 1 and t more; the result has t's dtype and like's shape. Integers sum
+    exactly in int64 (saturated to the dtype once); floats add in t's row-major order, rounded at every step."""
+    _need(t, "sum_like()")
+    _need(like, "sum_like()")
+    _no_wide(t, "sum_like()")
+    ts, ls = t.a.shape, like.a.shape
+    extra = t.rank - like.rank
+    ok = extra >= 0 and all(l in (1, n) for n, l in zip(ts[extra:], ls))
+    if not ok:
+        raise TernError(f"sum_like(): cannot sum {_fmt_shape(ts)} down to {_fmt_shape(ls)}")
+    flat = t.a.reshape(-1)
+    # the output element of every input element, in row-major order
+    idx = np.indices(ts).reshape(t.rank, -1) if t.rank else np.zeros((0, 1), dtype=I64)
+    lin = np.zeros(flat.size, dtype=I64)
+    for k, l in enumerate(ls):
+        lin = lin * l + (idx[extra + k] if l != 1 else 0)
+    if is_float(t.dtype):
+        out = np.zeros(int(np.prod(ls)) if ls else 1, dtype=t.a.dtype)
+        np.add.at(out, lin, flat)
+        return Tensor(out.reshape(ls), t.dtype)
+    out = np.zeros(int(np.prod(ls)) if ls else 1, dtype=I64)
+    np.add.at(out, lin, flat.astype(I64))
+    return _fresh(_sat(out.reshape(ls), t.dtype), t.dtype)
+
+
+def tfold(t, axis):
+    """The adjoint of unfold(x, axis, k): axes (n, k) at axis, axis + 1 become one axis of length n,
+    out[.., v, ..] = sum over w of t[.., v - w, w, ..] (v - w >= 0), added in order of w."""
+    _need(t, "tfold()")
+    _no_wide(t, "tfold()")
+    _need_int(axis, "tfold()")
+    if not 0 <= axis < t.rank - 1:
+        raise TernError(f"tfold(): axis {axis} out of range for a rank-{t.rank} tensor (axes axis and axis + 1 "
+                        f"are folded)")
+    a = np.moveaxis(t.a, (axis, axis + 1), (0, 1))
+    n, k = a.shape[0], a.shape[1]
+    if is_float(t.dtype):
+        out = np.zeros((n,) + a.shape[2:], dtype=a.dtype)
+        for w in range(min(k, n)):
+            out[w:] = out[w:] + a[: n - w, w]
+        return Tensor(np.ascontiguousarray(np.moveaxis(out, 0, axis)), t.dtype)
+    out = np.zeros((n,) + a.shape[2:], dtype=I64)
+    for w in range(min(k, n)):
+        out[w:] += a[: n - w, w].astype(I64)
+    return _fresh(_sat(np.moveaxis(out, 0, axis), t.dtype), t.dtype)
+
+
+def trange(n):
+    """int64 [0, 1, .., n - 1]: an index as values."""
+    _need_int(n, "trange()")
+    if n < 0:
+        raise TernError(f"trange(): length {n} < 0")
+    return Tensor(np.arange(n, dtype=I64), "int64")
+
+
+def tzeros(t, dims):
+    """Zeros of t's dtype in the shape dims (a list of ints; its literal length is the rank)."""
+    _need(t, "tzeros()")
+    if not isinstance(dims, list) or not 1 <= len(dims) <= MAX_RANK:
+        raise TernError(f"tzeros(): the shape must be a list of 1..{MAX_RANK} ints")
+    dims = [_need_int(x, "tzeros()") for x in dims]
+    if any(x < 0 for x in dims):
+        raise TernError(f"tzeros(): bad shape {_fmt_shape(dims)}")
+    return Tensor(_zeros_like(t.a, tuple(dims)), "trit" if t.dtype == "ptrit" else t.dtype)
+
+
 def fits(t, dtype, rank):
     return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
 
@@ -1463,6 +1561,8 @@ BUILTINS = {
     "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
     **{n: (lambda n: lambda t: fmath(n, t))(n) for n in FMATH},
     "relu": relu, "step": step, "widen": widen, "tmean": tmean, "shift": shift, "unfold": unfold, "tconcat": tconcat,
+    "zeros_like": zeros_like, "ones_like": ones_like, "bcast": bcast, "sum_like": sum_like, "tfold": tfold,
+    "trange": trange, "tzeros": tzeros,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

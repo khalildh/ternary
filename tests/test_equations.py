@@ -426,3 +426,252 @@ def test_compiled_examples(tmp_path):
         with open(path) as fh:
             src = fh.read()
         assert compiled(src, tmp_path) == interpret(src)
+
+
+# ---------------------------------------------------------------- Einstein projection, ^, index values
+
+def test_einstein_projection():
+    # an index is aggregated at the innermost product holding it, else at the innermost function, else over the
+    # whole right side: B is added once per j in Y, but once in Z (W[i] X[i] is a product)
+    src = """
+let A = tensor([[1, 2, 3], [4, 5, 6]], "int64")
+let B = tensor([10, 20], "int64")
+let W = tensor([1, 2, 3], "int64")
+let X = tensor([1, 1, 1], "int64")
+let F = tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 2.0]], "float64")
+equations {
+    Y[i] = A[i, j] + B[i]
+    Z = W[i] X[i] + 7
+    K[i, i'] = exp(-(F[i, j] - F[i', j])^2 / 2.0)
+    P[p: 3, d] = p * 10 + d + 0 * A[0, d]
+}
+print(Y, Z, P)
+print(K)
+"""
+    out = run(src).splitlines()
+    assert out[0] == "<tensor int64 [2]: [36, 75]> 13 <tensor int64 [3, 3]: [[0, 1, 2], [10, 11, 12], [20, 21, 22]]>"
+    F = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 2.0]])
+    want = np.exp(-((F[:, None, :] - F[None, :, :]) ** 2).sum(-1) / 2.0)
+    np.testing.assert_allclose(values(out[1]), want.ravel(), rtol=1e-15)
+    checks(src)
+
+
+# ---------------------------------------------------------------- Prolog syntax, queries, backward chaining
+
+PROLOG = """
+equations {
+    Parent(Alice, Bob)
+    Parent(Bob, Chris)
+    Parent(Bob, Dan)
+    Parent(Ed, Alice)
+    Female(Alice)
+    Ancestor(x, y) :- Parent(x, y)
+    Ancestor(x, z) :- Ancestor(x, y), Parent(y, z)
+    Mother(x, y) :- Parent(x, y), Female(x)
+    Orphan(x) :- Person(x), not HasParent(x)
+    HasParent(y) :- Parent(x, y)
+    Person(x) :- Parent(x, y)
+    Person(y) :- Parent(x, y)
+    Likes(x, Pizza) :- Parent(x, y)
+    Ancestor(Alice, Chris)?
+    Ancestor(Chris, Alice)?
+    Ancestor(Alice, x)?
+    Ancestor(x, Dan)?
+    Mother(x, y)?
+    Orphan(x)?
+    Likes(x, y)?
+    Nobody(x) :- Parent(x, Chris), Female(x)
+    Nobody(x)?
+}
+print(Alice, Pizza, shape(Ancestor))
+"""
+
+
+def test_prolog():
+    assert run(PROLOG) == ("true\nfalse\n{Bob, Chris, Dan}\n{Alice, Bob, Ed}\n{(Alice, Bob)}\n{Ed}\n"
+                           "{(Alice, Pizza), (Bob, Pizza), (Ed, Pizza)}\n{}\n0 5 [6, 6]\n")
+    checks(PROLOG)
+
+
+BACKWARD = """
+equations backward {
+    P(A, B)
+    P(B, C)
+    P(C, D)
+    P(X, Y)
+    Anc(x, y) :- P(x, y)
+    Anc(x, z) :- Anc(x, y), P(y, z)
+    Desc(x, y) :- P(y, x)
+    Unused(x) :- P(x, y)
+    Anc(A, x)?
+    Anc(x, D)?
+    Desc(D, x)?
+}
+"""
+
+
+def test_backward_chaining():
+    assert run(BACKWARD) == "{B, C, D}\n{A, B, C}\n{C}\n"
+    checks(BACKWARD)
+    from tern import parser as P
+    lets = [s.name for s in P.parse(BACKWARD).stmts if isinstance(s, P.Let)]
+    assert "Unused" not in lets  # nothing a query does not need
+    assert any("Anc_at" in n for n in lets)  # Anc(A, x)?: Alice's row by a fixpoint over vectors
+    # (Anc(x, D)? binds the argument the left-recursive rule does not keep in place: the full Anc is computed)
+    only_row = BACKWARD.replace("    Anc(x, D)?\n", "")
+    assert run(only_row) == "{B, C, D}\n{C}\n"
+    lets = [s.name for s in P.parse(only_row).stmts if isinstance(s, P.Let)]
+    assert "Anc" not in lets and any("Anc_at" in n for n in lets)
+
+
+@pytest.mark.parametrize("src,msg", [
+    ("equations {\n    E(A, B)\n    Win(x) :- E(x, y), not Win(y)\n}", "negation inside a recursive cycle"),
+    ("equations {\n    E(A, B)\n    R(x) :- not E(x, y)\n}", "must appear in a positive atom"),
+    ("equations {\n    E(A, B)\n    E(A, B, C)\n}", "E has 2 arguments elsewhere, 3 here"),
+    ("equations {\n    E(A, x)\n}", "a fact holds objects"),
+    ("equations {\n    E(A, B)\n    R(x, x) :- E(x, x)\n}", "appears twice"),
+    ("equations {\n    E(A, B)\n    R[x] :- E(x, y)\n}", "a rule's head is a relation"),
+])
+def test_prolog_errors(src, msg):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+
+
+# ---------------------------------------------------------------- gradients
+
+@pytest.mark.parametrize("case", sorted(__import__("tests.eq_gradcheck", fromlist=["CASES"]).CASES))
+def test_gradients(case):
+    from tests.eq_gradcheck import run as grad_run
+    res, src = grad_run(case)
+    assert isinstance(res, float) and res < 1e-6, (res, src)
+    checks(src)
+
+
+@pytest.mark.parametrize("src,msg", [
+    ('let W = zeros("float64", [2])\nequations {\n    L = W[i]\n    grad M wrt W\n}', "M is not a tensor computed"),
+    ('let W = zeros("float64", [2, 2])\nequations {\n    R[i, j] max= W[i, j]\n    R[i, k] max= R[i, j] W[j, k]\n'
+     '    L = R[i, j]\n    grad L wrt W\n}', "recursive tensor"),
+    ('fn sq(t) { return t * t }\nlet W = zeros("float64", [2])\nequations {\n    L = sq(W[i])\n    grad L wrt W\n}',
+     "no derivative for sq()"),
+])
+def test_gradient_errors(src, msg):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+
+
+# ---------------------------------------------------------------- sparse relations
+
+@pytest.mark.parametrize("seed", range(10))
+def test_sparse_vs_dense(seed):
+    rng = np.random.default_rng(seed)
+    n, m, d = 5, 4, 3
+    tuples = sorted({(int(rng.integers(n)), int(rng.integers(m))) for _ in range(7)})
+    Z = rng.normal(size=(m, d))
+    V = rng.normal(size=(n,))
+    dense = np.zeros((n, m))
+    for a, b in tuples:
+        dense[a, b] = 1.0
+    src = f"""
+let T = tensor({ints(np.array(tuples))}, "int64")
+let Z = tensor({floats(Z)}, "float64")
+let V = tensor({floats(V)}, "float64")
+let N = {n}
+let M = {m}
+equations {{
+    sparse R(N, M) = T
+    Agg[a, k] = R(a, b) Z[b, k]
+    Back[b] = R(a, b) V[a]
+    Cnt = R(a, b)
+    Deg[a] = R(a, b)
+}}
+print(Agg)
+print(Back)
+print(Cnt, Deg)
+"""
+    out = run(src).splitlines()
+    np.testing.assert_allclose(values(out[0]), (dense @ Z).ravel(), rtol=1e-14)
+    np.testing.assert_allclose(values(out[1]), (dense.T @ V).ravel(), rtol=1e-14)
+    assert out[2].startswith(f"{len(tuples)} ")
+    assert values(out[2].split(" ", 1)[1]) == list(dense.sum(1))
+    checks(src)
+
+
+# ---------------------------------------------------------------- the tlogic std module, examples
+
+TLOGIC = """
+import tlogic
+let A = cast(rand32([5, 2], 1, 1), "float64") / 4294967296.0
+let B = cast(rand32([4, 2], 2, 1), "float64") / 4294967296.0
+let C = cast(rand32([3, 2], 3, 1), "float64") / 4294967296.0
+let G0 = tensor([[[1.0, 0.5], [0.2, -1.0]], [[0.3, 2.0], [-0.7, 0.4]]], "float64")
+equations {
+    T[i, j, k] = G0[a, b, c] A[i, a] B[j, b] C[k, c]
+}
+let (g, u1, u2, u3) = tlogic.tucker3(T, 2, 2, 2, 40, 2)
+print(tlogic.rel_error(T, tlogic.reconstruct3(g, u1, u2, u3)) < 0.000000001)
+let (g2, v1, v2) = tlogic.tucker2(reshape(T, [5, 12]), 2, 2, 40)
+print(tlogic.rel_error(reshape(T, [5, 12]), tlogic.reconstruct2(g2, v1, v2)) < 0.000000001)
+let R = cast(lt(rand32([20, 20], 4, 1), 429496729), "trit")
+let E = tlogic.trit_embedding(512, 20, 4, 9)
+print(tlogic.decode_relation(tlogic.embed_relation(R, E), E, 1) == R)
+"""
+
+
+def test_tlogic_module():
+    assert run(TLOGIC) == "true\ntrue\ntrue\n"
+    checks(TLOGIC)
+
+
+def test_slides_and_learning_examples():
+    root = os.path.join(os.path.dirname(__file__), "..", "examples", "tensor_logic")
+    with open(os.path.join(root, "slides.tern")) as fh:
+        out = run(fh.read())
+    assert out.count("true") >= 7 and "false" not in out, out
+    with open(os.path.join(root, "learn.tern")) as fh:
+        out = run(fh.read())
+    assert "< 0.05: true" in out and "every pair right: true" in out, out
+
+
+@pytest.mark.parametrize("src,msg", [
+    ('print(bcast(tensor([1, 2], "int8"), tensor([1, 2, 3], "int8")))', "bcast(): cannot broadcast [2] to [3]"),
+    ('print(sum_like(tensor([1, 2], "int8"), tensor([1, 2, 3], "int8")))', "sum_like(): cannot sum [2] down to [3]"),
+    ('print(tfold(tensor([[1, 2]], "int8"), 1))', "tfold(): axis 1 out of range"),
+    ('print(trange(-1))', "trange(): length -1 < 0"),
+    ('print(tzeros(tensor([1], "int8"), [2, -1]))', "tzeros(): bad shape [2, -1]"),
+])
+def test_helper_builtin_errors(src, msg):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+
+
+def test_helper_builtins():
+    src = """
+let a = tensor([[1, -2, 3], [-4, 5, -6]], "int8")
+let f = tensor([[0.5, 1.0, 2.0]], "float32")
+print(zeros_like(a), ones_like(f), ones_like(tensor([0], "q8")))
+print(bcast(f, a), sum_like(a, tensor([[0], [0]], "int8")), sum_like(a, tensor([0, 0, 0], "int16")))
+let u = unfold(tensor([1, 2, 3, 4], "int64"), 0, 2)
+print(tfold(u, 0), trange(4), tzeros(f, [2, 2]), tsin(tensor([0.0], "float64")), tcos(tensor([0.0], "float64")))
+"""
+    assert run(src) == (
+        "<tensor int8 [2, 3]: [[0, 0, 0], [0, 0, 0]]> <tensor float32 [1, 3]: [[1.0, 1.0, 1.0]]> <tensor q8 [1]: [256]>\n"
+        "<tensor float32 [2, 3]: [[0.5, 1.0, 2.0], [0.5, 1.0, 2.0]]> <tensor int8 [2, 1]: [[2], [-5]]> "
+        "<tensor int8 [3]: [-3, 3, -3]>\n"
+        "<tensor int64 [4]: [1, 4, 6, 8]> <tensor int64 [4]: [0, 1, 2, 3]> <tensor float32 [2, 2]: [[0.0, 0.0], "
+        "[0.0, 0.0]]> <tensor float64 [1]: [0.0]> <tensor float64 [1]: [1.0]>\n")
+    checks(src)
+
+
+@native
+@pytest.mark.parametrize("src", [PROLOG, BACKWARD, TLOGIC], ids=["prolog", "backward", "tlogic"])
+def test_compiled_same_v2(src, tmp_path):
+    assert compiled(src, tmp_path) == interpret(src)
+
+
+@native
+def test_compiled_slides(tmp_path):
+    for name in ("slides.tern", "learn.tern"):
+        path = os.path.join(os.path.dirname(__file__), "..", "examples", "tensor_logic", name)
+        with open(path) as fh:
+            src = fh.read()
+        assert compiled(src, tmp_path) == interpret(src)

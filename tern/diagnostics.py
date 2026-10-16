@@ -523,7 +523,33 @@ HINTS = [
      "multiple of S (pad or slice the input)."),
     (r"(texp|tlog|tsqrt|ttanh|sigmoid)\(\): needs a float tensor", "the float functions take float32 / float64 "
      "tensors: `cast(t, \"float64\")` first (integer models: iexp, rshr)."),
-    (r"(shift|unfold|tconcat)\(\): axis \S+ out of range", "axes count from 0 to rank - 1."),
+    (r"(shift|unfold|tconcat|tfold)\(\): axis \S+ out of range", "axes count from 0 to rank - 1."),
+    (r"negation inside a recursive cycle", "a relation may not depend on its own negation: compute the negated "
+     "relation from tensors outside the cycle (stratified Datalog)."),
+    (r"in a negated atom must appear in a positive atom", "not R(x) holds for the x the rule's positive atoms "
+     "produce: add an atom that binds x (e.g. Person(x))."),
+    (r"has \d+ arguments elsewhere, \d+ here", "a relation has one arity: every fact, rule head and use of it takes "
+     "the same number of arguments."),
+    (r"a fact holds objects", "facts are ground: Parent(Alice, Bob). A statement about every x is a rule: "
+     "R(x) :- S(x)."),
+    (r"a rule's head is a relation", "rules use parentheses: Head(x, y) :- Body(x, z), ...; brackets are for "
+     "tensor equations (T[i, j] = ...)."),
+    (r"grad: .* is not a tensor computed by this block", "grad Loss wrt W: Loss must be the left side of an equation "
+     "in the same block."),
+    (r"grad: .*(recursive tensor|no gradients through fixpoints)", "gradients do not flow through fixpoint "
+     "iterations: unroll the recursion (one equation per step) or compute it before the block."),
+    (r"grad: no derivative for", "gradients flow through the arithmetic and exp log sqrt tanh sig sin cos relu abs step "
+     "softmax norm; write the function with these, or compute it outside the block."),
+    (r"(a sparse relation takes index names|one sparse relation|sparse relation aggregate with =|is declared with "
+     r"\d+ arguments)", "sparse R(n, m) = tuples: R(x, y) in a product with dense tensors, aggregated with =; "
+     "join two sparse relations in tern code (or densify one)."),
+    (r"(bcast|sum_like)\(\): cannot", "bcast(t, like) / sum_like(t, like) follow numpy broadcasting: from the last "
+     "axis, each of t's dimensions equals like's or is 1."),
+    (r"(trange|tzeros)\(\): (length|bad shape)", "lengths are >= 0."),
+    (r"expected end of statement, got '\^'", "^ (a power with an int literal exponent) exists only in tensor "
+     "equations; elsewhere use x * x, or pow(x, y) for floats."),
+    (r"index \S+ has no length", "an index used only as a value needs a length: declare it on the left "
+     "(T[p: n, ...]) or use it alone in a tensor reference."),
     (r"tconcat\(\)(: shapes| between)", "tconcat(a, b, axis) joins tensors of one dtype and rank whose other "
      "dimensions are equal."),
     (r"topk\(\): k = ", "topk(t, k) picks k elements of every last-axis row: k must be in 0..shape(t)[-1]."),

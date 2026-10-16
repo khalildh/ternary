@@ -1,0 +1,197 @@
+# The programs of Domingos' "Tensor Logic: The Language of AI" slides, as tern tensor equations
+# (LANGUAGE.md §33). Each prints its result and a check against the same computation written another way.
+#
+#   uv run python -m tern examples/tensor_logic/slides.tern
+
+fn close(a, b) { return tmax(abs(reshape(a - b, [-1]))) < 0.000000001 }
+
+# ------------------------------------------------------------------ slide 19: perceptron (a complete program)
+let W = tensor([0.2, 1.9, -0.7, 3.0], "float64")
+let X = tensor([0.0, 1.0, 1.0, 0.0], "float64")
+print("perceptron Y?")
+equations {
+    Y = step(W[i] X[i])
+    Y?
+}
+
+# ------------------------------------------------------------------ slide 19: recurrent neural network
+# X[i, t + 1] = sig(W[i, j] X[j, t] + V[i, j] U[j, t]): the state at t + 1 from the state at t; forward chaining
+# runs the recurrence to its fixpoint (one more step per round).
+let Wr = tensor([[0.5, -0.3], [0.2, 0.1]], "float64")
+let Vr = tensor([[1.0, 0.0], [0.0, 1.0]], "float64")
+let U = tensor([[1.0, 0.0, -1.0, 0.5], [0.0, 1.0, 0.0, 0.5]], "float64")   # [unit, time]
+equations {
+    S[i, t + 1] = sig(Wr[i, j] S[j, t] + Vr[i, j] U[j, t + 1])
+}
+let h = zeros("float64", [2])
+let ok = true
+for t in 0..4 {
+    let z = Wr @ h + Vr @ tensor([U[0][t], U[1][t]], "float64")
+    h = sigmoid(z)
+    ok = ok & close(h, tensor([S[0][t], S[1][t]], "float64"))
+}
+print("rnn", S, "matches a loop:", ok)
+
+# ------------------------------------------------------------------ slide 23: convolution and pooling
+let Image = cast(reshape(rand32([6, 6, 2], 5, 1), [6, 6, 2]), "float64") / 4294967296.0
+let Filter = cast(rand32([3, 3, 2], 6, 1), "float64") / 2147483648.0 - 1.0
+let Sz = 2
+equations {
+    Features[x, y] = relu(Filter[dx, dy, ch] Image[x + dx, y + dy, ch])
+    Pooled[x / Sz, y / Sz] = Features[x, y]
+}
+let conv_ok = true
+for x in 0..6 {
+    for y in 0..6 {
+        let acc = 0.0
+        for dx in 0..3 {
+            for dy in 0..3 {
+                if x + dx < 6 & y + dy < 6 {
+                    acc = acc + Filter[dx][dy] @ Image[x + dx][y + dy]
+                }
+            }
+        }
+        let f = 0.0
+        if acc > 0.0 { f = acc }
+        conv_ok = conv_ok & abs(f - Features[x][y]) < 0.000000001
+    }
+}
+print("convnet: features match a loop:", conv_ok, " pooled", shape(Pooled))
+
+# ------------------------------------------------------------------ slide 24: graph neural network
+# Neig is sparse: a list of edges. Layers are an index l: Emb[n, l + 1, d] from layer l, by a fixpoint.
+let Nn = 5
+let Edges = tensor([[0, 1], [1, 0], [1, 2], [2, 1], [2, 3], [3, 2], [3, 4], [4, 3]], "int64")
+let Lnum = 2
+let Dm = 3
+let X0 = zeros("float64", [5, 3, 3])                      # [node, layer, dim]: the input at layer 0
+for n in 0..5 { X0[n][0][[0, 1, 2, 0, 1][n]] = 1.0 }
+let WP = cast(rand32([3, 3, 3], 7, 1), "float64") / 2147483648.0 - 1.0   # [layer, d', d]
+let WAgg = 0.5
+let WSelf = 1.0
+let WOut = tensor([1.0, -1.0, 0.5], "float64")
+equations {
+    sparse Neig(Nn, Nn) = Edges
+    Z[n, l, d'] = relu(WP[l, d', d] Emb[n, l, d])
+    Agg[n, l, d] = Neig(n, n') Z[n', l, d]
+    Emb[n, l + 1, d] = relu(WAgg Agg[n, l, d] + WSelf Z[n, l, d]) + X0[n, l + 1, d]
+    Node[n] = sig(WOut[d] Emb[n, (Lnum), d])
+    Edge[n, n'] = sig(Emb[n, (Lnum), d] Emb[n', (Lnum), d])
+    Graph = sig(WOut[d] Emb[n, (Lnum), d])
+}
+# the same network written with dense matrices and loops
+let Adj = zeros("float64", [5, 5])
+for e in 0..8 { Adj[Edges[e][0]][Edges[e][1]] = 1.0 }
+let E0 = contiguous(transpose(X0, [1, 0, 2]))[0]          # [node, dim]
+let Ecur = E0
+for l in 0..2 {
+    let Zl = relu(Ecur @ transpose(WP[l]))
+    Ecur = relu((Adj @ Zl) * WAgg + Zl * WSelf)
+}
+print("gnn: node classes", gt(Node, 0.5), "match dense:", close(Node, sigmoid(Ecur @ WOut)), " graph", Graph > 0.5)
+
+# ------------------------------------------------------------------ slides 25-26: a transformer block
+# tokens as a sparse relation X(p, t); positional encoding with indices as values; multi-head attention;
+# merge heads (concat), residual + layer norm, MLP, output softmax
+let Vocab = 6
+let Pn = 4
+let De = 4
+let Tokens = tensor([[0, 2], [1, 5], [2, 2], [3, 0]], "int64")   # X(p, t): token t at position p
+let EmbT = cast(rand32([6, 4], 8, 1), "float64") / 2147483648.0 - 1.0
+let WQ = cast(rand32([2, 2, 4], 9, 1), "float64") / 2147483648.0 - 1.0  # [head, dk, d]
+let WK = cast(rand32([2, 2, 4], 10, 1), "float64") / 2147483648.0 - 1.0
+let WV = cast(rand32([2, 2, 4], 11, 1), "float64") / 2147483648.0 - 1.0
+let WS = cast(rand32([4, 4], 12, 1), "float64") / 2147483648.0 - 1.0
+let WM = cast(rand32([8, 4], 13, 1), "float64") / 2147483648.0 - 1.0
+let WM2 = cast(rand32([4, 8], 14, 1), "float64") / 2147483648.0 - 1.0
+let WO = cast(rand32([6, 4], 15, 1), "float64") / 2147483648.0 - 1.0
+let Even = tensor([1.0, 0.0, 1.0, 0.0], "float64")
+let Odd = tensor([0.0, 1.0, 0.0, 1.0], "float64")
+let Lw = 10000.0
+let Dk = 2.0
+equations {
+    sparse X(Pn, Vocab) = Tokens
+    XE[p, d] = X(p, t) EmbT[t, d]
+    PE[p: Pn, d] = Even[d] sin(cast(p, "float64") / exp(cast(d, "float64") / 4.0 * log(Lw))) +
+             Odd[d] cos(cast(p, "float64") / exp((cast(d, "float64") - 1.0) / 4.0 * log(Lw)))
+    Stream0[p, d] = XE[p, d] + PE[p, d]
+    Query[h, p, dk] = WQ[h, dk, d] Stream0[p, d]
+    Key[h, p, dk] = WK[h, dk, d] Stream0[p, d]
+    Val[h, p, dv] = WV[h, dv, d] Stream0[p, d]
+    Comp[h, p, p'.] = softmax(Query[h, p, dk] Key[h, p', dk] / sqrt(Dk))
+    Attn[h, p, dv] = Comp[h, p, p'] Val[h, p', dv]
+    Merge[p, dm] = concat(Attn[h, p, dv])
+    Stream1[p, d.] = norm(WS[d, dm] Merge[p, dm] + Stream0[p, d])
+    Hid[p, e] = relu(WM[e, d] Stream1[p, d])
+    Stream2[p, d.] = norm(WM2[d, e] Hid[p, e] + Stream1[p, d])
+    Out[p, t.] = softmax(WO[t, d] Stream2[p, d])
+}
+print("transformer: output distributions sum to 1:", close(tsum(Out), tensor([1.0, 1.0, 1.0, 1.0], "float64")),
+      " argmax tokens", targmax(Out))
+
+# ------------------------------------------------------------------ slide 28: a kernel machine
+let Xt = tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [0.0, 2.0]], "float64")   # training points
+let Yt = tensor([1.0, -1.0, 1.0, 1.0], "float64")
+let Alpha = tensor([0.5, 1.0, 0.25, 0.75], "float64")
+let Xq = tensor([[0.0, 0.5], [1.0, 1.0]], "float64")                              # queries
+let Var = 1.0
+let Bias = 0.1
+equations {
+    K[q, i] = exp(-(Xq[q, j] - Xt[i, j])^2 / Var)          # the Gaussian kernel
+    Pred[q] = Alpha[i] Yt[i] K[q, i] + Bias
+}
+let pred_ok = true
+for q in 0..2 {
+    let s = Bias
+    for i in 0..4 {
+        let d0 = Xq[q][0] - Xt[i][0]
+        let d1 = Xq[q][1] - Xt[i][1]
+        s = s + Alpha[i] * Yt[i] * exp(-(d0 * d0 + d1 * d1) / Var)
+    }
+    pred_ok = pred_ok & abs(s - Pred[q]) < 0.000000001
+}
+print("kernel machine:", Pred, "matches a loop:", pred_ok)
+
+# ------------------------------------------------------------------ slide 29: a Bayesian network
+# Rain -> Sprinkler, (Rain, Sprinkler) -> Wet. Pr[var] = CondPr[var, parents] Pr[parents]; a conditional
+# probability is a ratio of two programs: Pr(Rain | Wet) = Prog(Rain, Wet) / Prog(Wet).
+let PrR = tensor([0.8, 0.2], "float64")                                    # [rain]
+let CondS = tensor([[0.6, 0.99], [0.4, 0.01]], "float64")                   # [sprinkler, rain]
+let CondW = tensor([[[1.0, 0.2], [0.1, 0.01]], [[0.0, 0.8], [0.9, 0.99]]], "float64")   # [wet, rain, sprinkler]
+equations {
+    PrW[w] = CondW[w, r, s] CondS[s, r] PrR[r]
+    Joint[r] = CondW[1, r, s] CondS[s, r] PrR[r]
+    Evidence = CondW[1, r, s] CondS[s, r] PrR[r]
+    RainGivenWet[r] = Joint[r] / Evidence
+}
+let brute = 0.0
+let num = 0.0
+for r in 0..2 {
+    for s in 0..2 {
+        let p = PrR[r] * CondS[s][r] * CondW[1][r][s]
+        brute = brute + p
+        if r == 1 { num = num + p }
+    }
+}
+print("bayes net: P(wet)", PrW, " P(rain | wet)", RainGivenWet[1], "brute force", num / brute)
+
+# ------------------------------------------------------------------ slides 30-31: an embedded database
+# DB(r, x, y): facts of several relations as one sparse relation over (relation, subject, object); the embedded
+# database EmbDB[h, i, j] = DB(r, x, y) EmbR[h, r] Emb[i, x] Emb[j, y] is built in O(#facts) (gathers, no dense
+# DB tensor), and any fact is read back from it with random trit embeddings.
+let Nr = 3
+let No = 10
+let Facts = tensor([[0, 1, 2], [0, 2, 3], [1, 4, 5], [2, 6, 7], [2, 8, 9], [1, 0, 9]], "int64")
+let D = 64
+let Emb = cast(cast(where(lt(floordiv(rand32([64, 10], 21, 1), 268435456), 16),
+                         floordiv(rand32([64, 10], 21, 2), 2147483648) * 2 - 1, 0), "trit"), "int64")
+let EmbR = cast(cast(where(lt(floordiv(rand32([64, 3], 22, 1), 268435456), 16),
+                          floordiv(rand32([64, 3], 22, 2), 2147483648) * 2 - 1, 0), "trit"), "int64")
+equations {
+    sparse DB(Nr, No, No) = Facts
+    EmbDB[h, i, j] = DB(r, x, y) EmbR[h, r] Emb[i, x] Emb[j, y]
+    Score[r, x, y] = EmbDB[h, i, j] EmbR[h, r] Emb[i, x] Emb[j, y]
+}
+let truth = zeros("trit", [3, 10, 10])
+for f in 0..6 { truth[Facts[f][0]][Facts[f][1]][Facts[f][2]] = '+' }
+print("embedded database: all 300 (relation, x, y) queries right:", gt(Score * 2, D * D * D) == truth)

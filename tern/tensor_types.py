@@ -30,7 +30,8 @@ FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
        "take_wsum", "scatter_wadd", "topk", *CMPS,
-       *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat"}  # (the last line: tensor logic)
+       *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat",  # (the last lines: tensor logic)
+       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros"}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
@@ -256,7 +257,7 @@ class TensorChecker:
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
                  "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS},
-                 "shift": 3, "unfold": 3, "tconcat": 3}.get(name, 1)
+                 "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -312,6 +313,21 @@ class TensorChecker:
             for a in args[k:]:
                 self.unify(self.expr(a), C.INT, a.pos)
             return self.tensor_deferred("tshift" if name == "shift" else name, tuple(ts), None, pos, what)
+        if name in ("zeros_like", "ones_like"):
+            return self.tensor_deferred("tl_like", (self.expr(args[0]),), name, pos, what)
+        if name in ("bcast", "sum_like"):
+            return self.tensor_deferred("tl_shape", (self.expr(args[0]), self.expr(args[1])), name, pos, what)
+        if name == "tfold":
+            t = self.expr(args[0])
+            self.unify(self.expr(args[1]), C.INT, args[1].pos)
+            return self.tensor_deferred("tl_fold", (t,), None, pos, what)
+        if name == "trange":
+            self.unify(self.expr(args[0]), C.INT, args[0].pos)
+            return TensorT("int64", 1)
+        if name == "tzeros":
+            t = self.expr(args[0])
+            n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("tl_zeros", (t,), n, pos, what)
         if name in FMATH or name in ("relu", "step", "widen", "tmean"):
             return self.tensor_deferred("tl1", (self.expr(args[0]),), name, pos, what)
         if name == "rand32":
@@ -498,6 +514,26 @@ class TensorChecker:
                 return args[0] if is_float(d) else TensorT("int64", r)
             rd = d if is_float(d) else "int64"  # tmean
             return elem(rd) if r == 1 else TensorT(rd, r - 1)
+        if rule == "tl_like":
+            return args[0]
+        if rule == "tl_zeros":
+            return TensorT(infos[0][0], data)
+        if rule == "tl_fold":
+            if infos[0][1] < 2:
+                raise TernError(f"tfold() needs a tensor of rank >= 2, got {args[0]}", pos)
+            if infos[0][0] == WIDE:
+                raise TernError("tfold() is not defined on int128 tensors", pos)
+            return TensorT(infos[0][0], infos[0][1] - 1)
+        if rule == "tl_shape":  # bcast(t, like) / sum_like(t, like): t's dtype, like's rank
+            if infos[1] is None:
+                raise TernError(f"{what} needs a tensor, got {C.show_type(args[1])}", pos)
+            if data == "bcast" and infos[0][1] > infos[1][1]:
+                raise TernError(f"bcast(): cannot broadcast a rank-{infos[0][1]} tensor to rank {infos[1][1]}", pos)
+            if data == "sum_like" and infos[0][1] < infos[1][1]:
+                raise TernError(f"sum_like(): cannot sum a rank-{infos[0][1]} tensor down to rank {infos[1][1]}", pos)
+            if data == "sum_like" and infos[0][0] == WIDE:
+                raise TernError("sum_like() is not defined on int128 tensors", pos)
+            return TensorT(infos[0][0], infos[1][1])
         if rule in ("tshift", "unfold"):  # shift(t, axis, k), unfold(t, axis, k) (ptrit: read as trit)
             if isinstance(args[0], C.TVar):
                 return None
