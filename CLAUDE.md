@@ -42,8 +42,10 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   Adaptive code: `learn NAME { ... }` blocks (`tern/learn.py`, lowered at parse time; knobs read-only after),
   `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient, fit with proofs),
   `tern/std/sym.tern` (expressions, normal forms over Z/3^40, proofs, a proof-checked rule database),
-  `theorem` / `invariant` (`tern/prove.py`: proofs at parse time, loops by induction), `TERN_RULES` (`tern/rules.py`:
-  the compiler's proved rewrite pass over `tern/std/default.rules`),
+  `theorem` / `invariant` / `decreases` (`tern/prove.py`: proofs at parse time; loops and recursion by induction,
+  lists, linear inequalities), `TERN_RULES` (`tern/rules.py`: the compiler's proved rewrite pass over
+  `tern/std/default.rules`; `TERN_RULES_MEASURE`: kept only when measured faster), `python -m tern.tune` /
+  `tern.run` (`tern/tune.py`, `tern/run.py`: whole-program configuration chosen by measurement, `prog.tune.json`),
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).

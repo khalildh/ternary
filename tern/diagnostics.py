@@ -528,6 +528,20 @@ HINTS = [
     (r"theorem \w+: could not prove it: where", "the prover found no counterexample but the two sides are different "
      "polynomials on that path: add a `requires` that excludes the path (comparisons of a variable with a constant "
      "or another variable), or restate the equation."),
+    (r"a while loop needs `decreases EXPR`", "add a measure to the loop body, e.g. `decreases n - i`, and the "
+     "invariants that keep it from wrapping (`invariant 0 <= i & i <= n`)."),
+    (r"can't show the measure .* is >= 0", "the measure must be provably non-negative: bound the variables it uses "
+     "with invariants (or `requires`); a difference like n - i can wrap unless both are bounded."),
+    (r"is recursive: add `decreases EXPR` to theorem", "recursion is proved by induction on a measure: add "
+     "`decreases n` (an expression of the theorem's variables that is >= 0 and smaller at each recursive call)."),
+    (r"may not satisfy the theorem's requires", "the induction applies the theorem to the recursive call: its "
+     "arguments must satisfy `requires` on that path (e.g. requires n >= 0 with a call f(n - 1) under n > 0)."),
+    (r"must determine \w+\(\.\.\.\) for the induction", "write the theorem so it says what the function returns: "
+     "`ensures c * f(n) == expression` (c not a multiple of 3)."),
+    (r"is shared with another variable or list \(aliasing\)", "the prover changes a list only through its one "
+     "variable: give the other name its own list (`let m = [l[0], l[1]]`), or change the list before sharing it."),
+    (r"an index that is not a constant", "the prover knows list items at known positions: index with a value it "
+     "can compute, or loop over the list with `for x in xs`."),
     (r"auto parallel reductions choose between", "a reduction runs on the CPU cores or the GPU: `let s = auto gpu "
      "parallel sum i in 0..n { ... }`."),
     # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins

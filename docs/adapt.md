@@ -181,22 +181,39 @@ Measured on y = w · f with ternary features (interpreter, evaluations of the mi
 Where features differ in scale by orders of magnitude (x against x³), rounding one knob flips every knob's
 gradient sign, and the descent stalls like the search does. `valid` reports it.
 
-## Theorems about programs (loops by induction)
+## Theorems about programs
 
-`theorem NAME(x, ...) { requires ...; ensures A == B }` is proved when the file is parsed, for every 40-trit
-input that satisfies `requires`, or the file does not load (tern/prove.py, LANGUAGE.md §34). The prover runs
-the functions symbolically, as polynomials over Z/3^40 with tern's wrapping:
-- **Branches.** `if` splits the run into paths, and path conditions drop impossible paths only when that is
-  certain: intervals and equalities of variables.
-- **Calls.** Calls of the file's own functions are inlined.
-- **Loops.** `for` loops are proved by induction on `invariant c * v == E` lines. They hold on entry and are
-  preserved by the body; c is invertible because it is not a multiple of 3.
-- **Counterexamples.** When an obligation isn't identically 0, the same executor runs concretely at probe
-  inputs, and a failure is reported as a counterexample.
+`theorem NAME(x, ...) { requires ...; ensures A == B; decreases m }` is proved when the file is parsed, for every
+40-trit input that satisfies `requires`, or the file does not load (tern/prove.py, LANGUAGE.md §34). The prover
+runs the functions symbolically, as polynomials over Z/3^40 with tern's wrapping. `if` splits the run into paths,
+and calls of the file's functions are inlined.
 
-`invariant` lines are also checked at run time, on every iteration. In the demo, Gauss's formula
-2·sum_to(n) = n² − n is proved for every n ≥ 0, and so is Nicomachus's 4·Σi³ = (n² − n)² (with two coupled
-invariants, in tests/test_prove.py). An off-by-one version is refused with the counterexample n = 1.
+- **Loops** (`for` and `while`) are proved by induction on their `invariant` lines. What the body assigns
+  becomes unknowns at the top of an iteration. Equations `c * v == E` (c invertible because it is not a multiple
+  of 3) define some of them, and every invariant, inequalities included, is a fact. The invariants must hold on
+  entry and after the body. A `while` loop needs `decreases m`: m is >= 0 at the top and smaller after the body.
+- **Recursion** is functional induction. Inside the subject function's body, a recursive call f(a) is replaced
+  by what the theorem says about f(a). That requires the theorem's `requires` to hold at a, and its measure to be
+  >= 0 at a and smaller than at the theorem's own variables.
+- **Lists of known length**: literals, `len`, indexing by a value the prover knows, `push` / `a[i] = v` on a list
+  no other variable shares (aliasing is refused), and `for x in xs`. Constant-bound loops are unrolled.
+- **Inequalities.** Linear facts are decided by Fourier-Motzkin over the integers (strict inequalities tightened,
+  gcd rounding), together with intervals (with `!=` tightening an end) and variable equalities. A comparison
+  states something about *wrapped* values, so a side like `i + 1` is used as the integer i + 1 only once the
+  facts show it can't wrap. That's sound for tern's arithmetic; it's also why a counter usually needs
+  `invariant 0 <= i`.
+- **Counterexamples.** When an obligation fails, the same executor runs concretely at probe inputs, following
+  loops and recursion. Off-by-one versions of the examples are refused with their counterexamples (n = 1,
+  n = -2), and so is a `while` loop that steps by 2 (n = 1).
+
+`invariant` and `decreases` lines are also checked at run time (`decreases`: the measure is >= 0).
+
+Proved in the docs and tests (LANGUAGE.md §34, tests/test_prove.py):
+- 2·Σ = n² − n for a `for` loop and for a `while` loop;
+- Nicomachus's 4·Σi³ = (n² − n)², with two coupled invariants;
+- 2·tri(n) = n² + n for the recursive tri;
+- absdiff(a, b) = absdiff(b, a);
+- facts about functions on lists.
 
 ## The compiler uses the rule database
 
@@ -212,8 +229,28 @@ are a checked multiply (3), `+ -` an add (1). So the knowledge is shared and the
   rewritten only if it is int in all of them.
 
 `TERN_RULES_REPORT=1` prints each rewrite (`(a * b) + (a * c)  =>  a * (b + c)  (cost 7 -> 4; rules factor;
-proved: same normal form)`). The tests run the rewritten AST in the interpreter and compare outputs. Compiled
-runs and timings of the pass are for the Mac (`test_rule_pass_compiled`).
+proved: same normal form)`). The tests run the rewritten AST in the interpreter and compare outputs.
+
+**Measured, not trusted.** With `TERN_RULES_MEASURE=1` the cost model only proposes. Each rewrite is timed
+against its original by a generated native benchmark: both expressions are evaluated n times on the same varying
+inputs, which come from a seed read at run time so nothing folds, alternating, best of 5. The rewrite is kept
+only at <= 97% of the original's time, and only if both versions sum to the same value. Timings are cached per
+machine. Where native code can't be built (as in this repository's Linux CI container), measured rewrites are not
+applied. The benchmark program is tested in the interpreter, and the keep / reject logic with simulated
+timings; real timings come from a Mac.
+
+## Choosing how a whole program runs
+
+`python -m tern.tune prog.tern [-- args]` is tern's version of Ink's per-program lowering choice (tern/tune.py).
+It runs the program in every configuration the machine offers:
+- the interpreter;
+- native code without the rewrite pass, with it, and with measured rewrites;
+- each `auto`-loop backend, forced or chosen per loop.
+
+The interpreter's output is the reference, and a configuration whose output differs is rejected. The fastest
+accepted one is chosen. `prog.tune.json` keeps the evidence: the source hash, the arguments, the machine, every
+configuration's times and verdict, and the choice. `python -m tern.run prog.tern` replays the choice without
+measuring, after checking the source hash.
 
 ## Gradients through any code
 
@@ -230,12 +267,12 @@ CPU cores and the GPU by measured time, like `auto parallel for`. Both forms com
 
 ## Still not here, compared to Ink
 
-- **`while` loops, recursion, lists in proofs.** Theorems cover int code with `for` loops whose invariants are
-  equations, and inequalities only as path conditions on variables. There's no SMT solver, so a true theorem
-  can need a stronger `requires` to be provable.
-- **Whole-program lowering choice.** Ink picks JS / Wasm / WebGPU per checked program. tern chooses per parallel
-  loop or reduction, and the rule pass only rewrites int arithmetic.
-- **Measured rewrite selection.** The pass trusts its cost model. Ink measures candidates; here that would mean
-  timing compiled variants, which needs the Mac.
-- **Gradients through arbitrary code are discrete.** Finite differences cost two evaluations per knob, and on
-  plateaus they're zero like any gradient.
+- **Proof scope.** The prover handles ints and lists of known length. It has no maps, strings, floats or lists of
+  unknown length, no `break` / `return` inside loops it proves by induction, and no recursion except a theorem's
+  own subject. Its arithmetic is linear Fourier-Motzkin plus polynomial identities; nonlinear inequalities (a
+  product of two variables that is >= 0) need to be stated as invariants or `requires`.
+- **Native timings in this container.** Measured rewrites and native `tune` configurations need clang on Apple
+  Silicon. Here they are skipped (rewrites) or listed as unavailable (`tune`), and their logic is tested with
+  simulated timings.
+- **Lowering choice inside the native code.** `tune` chooses among whole configurations. Ink can mix lowerings
+  per function, and tern mixes them only per `auto` loop and reduction.

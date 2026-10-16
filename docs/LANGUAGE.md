@@ -166,7 +166,7 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
 - `for`, `in`, `break`, `continue` are not reserved either: `for` starts a loop only as
   `for NAME in` (or `for (`, `for _`), `break` / `continue` only as a whole statement.
 - `learn` starts a block only as `learn NAME {` / `learn NAME by METHOD {`, `theorem` only as `theorem NAME(`,
-  `invariant` only as a statement followed by an expression, and `auto` only before `parallel for` /
+  `invariant` / `decreases` only as a statement followed by an expression, and `auto` only before `parallel for` /
   `gpu parallel for` (or a reduction after `=`); inside a learn block `knob`, `frozen`, `must`, `on`, `forall`,
   `minimize`, `rounds`, `tries`, `seed` are clause words. Names starting with `_lrn` are used by the
   code these lower to: don't define them.
@@ -186,7 +186,7 @@ statement  = "let" NAME [ ":" ty ] "=" expr
            | "break" | "continue"                   (inside a while / for body)
            | ["auto"] ["gpu"] "parallel" "for" NAME "in" expr ".." expr block   (auto: §18)
            | learn | theorem                        (§34)
-           | "invariant" expr                       (in a loop body: §34)
+           | ("invariant" | "decreases") expr       (in a loop body: §34)
            | ["let"] NAME "=" "auto" "gpu" reduction (§18)
            | import | extern | typedecl              (top level only)
            | expr ;                                 (e.g. a call)
@@ -198,7 +198,8 @@ clause     = "knob" NAME [ "[" INT "]" ] ( "in" expr ".." expr | ":" "trit" ) [ 
            | "must" expr "on" expr [ ("for" | "forall") NAME "in" expr [ ".." expr ] ]
            | "minimize" expr [ "for" NAME "in" expr [ ".." expr ] ]
            | ("rounds" | "tries" | "seed") expr ;
-theorem    = "theorem" NAME "(" [ NAME { "," NAME } ] ")" "{" { ("requires" expr | "ensures" expr "==" expr) NEWLINE } "}" ;
+theorem    = "theorem" NAME "(" [ NAME { "," NAME } ] ")" "{" { ("requires" expr | "ensures" expr "==" expr
+             | "decreases" expr) NEWLINE } "}" ;
 import     = "import" path [ "as" NAME ]           (top level only)
            | "from" path "import" ( names | "(" names [","] ")" ) ;   (parenthesized: may span lines)
 path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
@@ -1765,6 +1766,7 @@ print([f])
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
 | `TERN_RULES`, `TERN_RULES_REPORT` | compiler: rewrite int arithmetic with a proved rule database (`default`: `tern/std/default.rules`, or a file written by `sym.save_rules`); `TERN_RULES_REPORT=1` prints each rewrite with its proof (§34) |
+| `TERN_RULES_MEASURE`, `TERN_RULES_CACHE` | `TERN_RULES_MEASURE=1`: keep a rewrite only when a native benchmark measures it faster (at most 97% of the time); timings cached in `TERN_RULES_CACHE` (default `~/.cache/tern/rules-measure.json`) (§34) |
 | `TERN_RUNTIME_CACHE`, `TERN_BINARY_CACHE`, `TERN_NO_BINARY_CACHE` | compiler: where compiled runtime objects / linked executables are cached; `TERN_NO_BINARY_CACHE=1` always links (tern/README.md "Build caches") |
 
 ## 28. Error messages
@@ -3251,20 +3253,38 @@ run-time effect.
 
 The prover (tern/prove.py) runs the functions an `ensures` calls **symbolically**. Values are polynomials over
 Z/3^40 with tern's wrapping, so equal normal forms mean equal results for every input, overflow included. It
-supports int literals and variables, `+ - *`, `<<` by a literal, unary `-`, `let`, assignment, `if` / `else`
-(each side a path), `return`, calls of the file's top-level functions (inlined; no recursion), and `for i in
-lo..hi` loops.
+supports:
+- int literals and variables, `+ - *`, `<<` by a literal, unary `-`;
+- `let`, assignment, `if` / `else` (each side a path), `return`;
+- calls of the file's top-level functions (inlined);
+- recursion (by induction, below);
+- `for` and `while` loops;
+- lists of known length: literals, `len`, indexing by a value the prover knows, `push` / `a[i] = v` on a list
+  no other variable shares, and `for x in xs`. A `for` loop with constant bounds and no invariants is unrolled.
 
 **Loops** are proved by induction. `invariant COND` at the top of a loop body is checked at run time like an
-assert (on every iteration, in both implementations). For the prover, every variable the loop assigns needs an
-equation `invariant c * v == E` with c not a multiple of 3 (c is then invertible mod 3^40, so the invariant gives
-v at iteration i). The prover checks it on entry (i = lo) and after the body (from i to i + 1). After the loop, v
-is E at i = hi when lo < hi, and its entry value otherwise.
+assert (on every iteration, in both implementations).
+- **The state.** What the body assigns becomes unknowns at the top of an iteration. An equation
+  `invariant c * v == E` (c not a multiple of 3, so invertible mod 3^40) defines v from them and from the loop
+  variable, and every invariant (inequalities included) is a fact there.
+- **The proof.** The invariants must hold on entry and again after the body. A `while` loop also needs
+  `decreases m` in its body: m is >= 0 at the top of an iteration and smaller after the body, so the loop ends
+  (at run time, `decreases` checks m >= 0).
+- **After the loop.** It's the same description: at v = hi for `for i in lo..hi` (or the entry state if lo >= hi),
+  and with the condition false for `while`.
 
-**Path conditions** count only where that is certain. Comparisons of a variable with a constant give intervals
-(an empty one drops the path; a finite one is checked point by point, like n == 0 when `0..n` runs no
-iteration), and comparisons of two variables give equalities and contradictions. Anything else leaves the path
-possible, which can make a true theorem unprovable, never a false one proved.
+**Recursion** is proved by induction too. A theorem with `decreases m` (an expression of its variables) may be
+about a recursive function f that it calls with exactly its variables, as in `ensures c * f(n) == ...`. Inside
+f's body, a recursive call f(a) is replaced by what the theorem says about f(a). That requires the theorem's
+`requires` to hold at a, and m at a to be >= 0 and smaller than at the theorem's own variables.
+
+**Reasoning about conditions.** Path conditions and invariants are facts. Comparisons of a variable with a
+constant give intervals: `!=` tightens an end, an empty interval drops the path, and a finite one is checked
+point by point. Linear facts are decided by Fourier-Motzkin over the integers, and comparisons of two variables
+give equalities. A comparison is about wrapped values, so a side like `i + 1` counts as the integer i + 1 only
+once the facts show it can't wrap (`i < n` gives `i + 1 <= n` because n <= INT_MAX). That's why a loop counter
+usually needs `invariant 0 <= i` as well. What can't be shown leaves the path possible, which can make a true
+theorem unprovable, never a false one proved.
 
 ```tern
 fn sum_to(n) {
@@ -3289,6 +3309,47 @@ theorem symmetric(a, b) {
     ensures absdiff(a, b) == absdiff(b, a)
 }
 print(sum_to(100))   # expect: 4950
+```
+
+```tern
+fn count_up(n) {
+    let s = 0
+    let i = 0
+    while i < n {
+        invariant 2 * s == i * i - i
+        invariant 0 <= i & i <= n
+        decreases n - i
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+fn tri(n) {
+    if n <= 0 {
+        return 0
+    }
+    return n + tri(n - 1)
+}
+fn total(xs) {
+    let s = 0
+    for x in xs {
+        s = s + x
+    }
+    return s
+}
+theorem while_gauss(n) {
+    requires n >= 0
+    ensures 2 * count_up(n) == n * n - n
+}
+theorem triangle(n) {
+    requires n >= 0
+    decreases n
+    ensures 2 * tri(n) == n * n + n
+}
+theorem three(a, b, c) {
+    ensures total([a, b, c]) == a + b + c
+}
+print(count_up(10), tri(10), total([1, 2, 3]))   # expect: 45 55 6
 ```
 
 ```tern error
@@ -3323,6 +3384,28 @@ arithmetic with the rule database between type checking and code generation (ter
   function also used on floats is left alone).
 
 `TERN_RULES_REPORT=1` prints each rewrite. Output is identical by construction.
+
+**Measured, not trusted.** With `TERN_RULES_MEASURE=1` the cost model only proposes. Each rewrite is timed
+against its original by a generated native benchmark (`rules.bench_source`: both evaluated on the same varying
+inputs, alternating, best of 5). It is kept only when it takes at most 97% of the original's time. Timings are
+cached per machine. Where native code can't be built, measured rewrites are not applied.
+
+### Choosing how a whole program runs (`tern.tune`, `tern.run`)
+
+```sh
+uv run python -m tern.tune prog.tern [--runs 3] [-- args]   # measure every configuration, write prog.tune.json
+uv run python -m tern.run prog.tern [-- args]               # run it the way prog.tune.json chose
+```
+
+`tern.tune` runs the program on the given arguments in every configuration available on the machine:
+- the interpreter, and native code (clang on Apple Silicon);
+- natively, without the rewrite pass, with it (`default`), or with measured rewrites;
+- for a program with `auto` loops, each forced backend (`seq` / `cpu` / `gpu`) besides the per-loop choice.
+
+The interpreter's output is the reference, and a configuration whose output differs is rejected. The fastest
+accepted one is chosen. `prog.tune.json` records the evidence: the source's sha256, the arguments, the machine,
+each configuration's times and verdict, and the choice. `tern.run` replays the choice without measuring, and
+runs the interpreter (with a note) when there is no record, the source changed, or native code can't be built.
 
 ### Symbolic expressions, proofs and a rule database (`import sym`)
 

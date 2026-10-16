@@ -625,6 +625,8 @@ class Parser:
             return prove.parse_theorem(self)  # checked when the file is parsed (program)
         if prove.at_invariant(self):
             return prove.parse_invariant(self)
+        if prove.at_decreases(self):
+            return prove.parse_decreases(self)
         if learn.at_learn(self):
             return learn.parse_block(self)  # learn NAME { ... }: a list of statements
         if autofor.at_auto(self):

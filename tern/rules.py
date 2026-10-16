@@ -2,6 +2,7 @@
 
     TERN_RULES=default uv run python -m tern.compiler prog.tern --run       # the shipped database
     TERN_RULES=my.rules TERN_RULES_REPORT=1 uv run python -m tern.compiler prog.tern
+    TERN_RULES=default TERN_RULES_MEASURE=1 ...                             # keep only rewrites measured faster
 
 Between type checking and code generation, every int arithmetic expression of the program (`+ - *`, `<<` by a
 literal, unary `-`, over int variables, literals and other int subexpressions) is rewritten with the rules of a
@@ -24,6 +25,12 @@ a compare and a branch, besides the range check every result gets; `+ -` an add 
 a multiply by 3^k. So `*` and `<<` cost 3, `+ - unary-` 1, leaves 0, and the database's balanced-ternary rule
 x * 3 => x << 1 (which `sym.optimize` prefers) changes nothing here: the knowledge is shared, the cost is the
 target's.
+
+**Measured, not trusted** (`TERN_RULES_MEASURE=1`): the cost model only proposes. Each proposed rewrite is timed
+against the original by a generated benchmark (bench_source: both expressions evaluated n times on the same
+varying inputs, alternating, best of 5), built and run natively; it is kept only when it takes at most 97% of the
+original's time (and the benchmark's sums agree). Timings are cached per machine (TERN_RULES_CACHE, default
+~/.cache/tern/rules-measure.json). Where native code can't be built, nothing measured is applied.
 """
 
 import os
@@ -341,6 +348,108 @@ def to_ast(e, reg, pos, types, INT):
     return n
 
 
+# ------------------------------------------------------------------ measuring a rewrite
+
+
+def native_available():
+    import platform
+    import shutil
+    return platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang") is not None
+
+
+def expr_src(e, names):
+    """tern source of a rule expression; program variables and opaque leaves are renamed by `names`."""
+    k = e[0]
+    if k in ("name", "atom"):
+        return names[e]
+    if k == "C":
+        return f"({e[1]})"
+    if k == "Neg":
+        return f"(-{expr_src(e[1], names)})"
+    if k == "Shl":
+        return f"({expr_src(e[1], names)} << {e[2]})"
+    op = {"Add": "+", "Sub": "-", "Mul": "*"}[k]
+    return f"({expr_src(e[1], names)} {op} {expr_src(e[2], names)})"
+
+
+def leaves(e, out):
+    if e[0] in ("name", "atom"):
+        if e not in out:
+            out.append(e)
+    elif e[0] in ("Add", "Sub", "Mul"):
+        leaves(e[1], out)
+        leaves(e[2], out)
+    elif e[0] in ("Neg", "Shl"):
+        leaves(e[1], out)
+    return out
+
+
+PRIMES = [7, 13, 19, 31, 37, 43, 61, 67, 73, 79, 97, 103]
+
+
+def bench_source(old, new, rounds=5):
+    """A tern program timing old and new on the same varying inputs (each leaf is a different linear function of
+    the loop counter and a seed read at run time, so nothing folds), alternating `rounds` times: prints the best
+    ns of each and whether their sums agree. Arguments: seed n."""
+    names = {leaf: f"v{i}" for i, leaf in enumerate(leaves(new, leaves(old, [])))}
+    lets = [f"        let v{i} = k * {PRIMES[i % len(PRIMES)]} + seed * {i + 1}" for i in range(len(names))]
+    body = []
+    for which, e in (("0", old), ("1", new)):
+        body += [f"    let acc{which} = 0", f"    let s{which} = clock_ns()", "    for k in 0..n {", *lets,
+                 f"        acc{which} = acc{which} + {expr_src(e, names)}", "    }",
+                 f"    best{which} = min(best{which}, clock_ns() - s{which})"]
+    return "\n".join(["let argv = args()", "let seed = parse_int(argv[0])", "let n = parse_int(argv[1])",
+                      "let best0 = INT_MAX", "let best1 = INT_MAX", "let same = true",
+                      f"for round in 0..{rounds} {{", *body, "    if acc0 != acc1 { same = false }", "}",
+                      "print(best0, best1, same)", ""])
+
+
+CACHE = Path(os.environ.get("TERN_RULES_CACHE", Path.home() / ".cache" / "tern" / "rules-measure.json"))
+_building = [False]
+
+
+def measure(old, new, n=2000000):
+    """(ns of old, ns of new) for n evaluations, measured natively (cached per machine), or None when this machine
+    can't build native code."""
+    import json
+    import platform
+    import subprocess
+    import tempfile
+    src = bench_source(old, new)
+    key = f"{platform.machine()}|{platform.node()}|{n}|{src}"
+    try:
+        cache = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    if key in cache:
+        return tuple(cache[key])
+    if not native_available():
+        return None
+    from . import compiler
+    _building[0] = True  # the benchmark itself is built without the pass
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "bench"
+            compiler.build(src, exe)
+            r = subprocess.run([str(exe), "12345", str(n)], capture_output=True, text=True, timeout=300)
+    finally:
+        _building[0] = False
+    t0, t1, same = r.stdout.split()
+    if same != "true":
+        raise TernError(f"rules: a rewrite changed results in its benchmark ({show(old)} => {show(new)})", (1, 1))
+    cache[key] = [int(t0), int(t1)]
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(json.dumps(cache))
+    except OSError:
+        pass
+    return int(t0), int(t1)
+
+
+measure_fn = measure  # (tests replace it)
+FASTER = 0.97  # a measured rewrite is kept when it takes at most 97% of the original's time
+
+
 # ------------------------------------------------------------------ the pass
 
 
@@ -377,7 +486,7 @@ def walk_funcs(prog):
     return [n for n in P_walk(prog) if isinstance(n, P.Func)]
 
 
-def apply(prog, checker, rules, report=None, substs=None):
+def apply(prog, checker, rules, report=None, substs=None, measured=False):
     """Rewrite the int arithmetic of prog (checked by checker) with rules; returns the number of expressions
     rewritten. report: a list that receives one line per rewrite. substs: instance_substs(prog, checker) (a node
     of a function counts as int only if it is int in every instance of the function)."""
@@ -450,10 +559,25 @@ def apply(prog, checker, rules, report=None, substs=None):
             if report is not None:
                 report.append(f"{n.pos[0]}:{n.pos[1]}: rewrite not proved, kept the original")
             return n
+        timing = ""
+        if measured:  # the cost model proposes; a native benchmark decides
+            m = measure_fn(e, cur)
+            if m is None:
+                if report is not None:
+                    report.append(f"{n.pos[0]}:{n.pos[1]}: {show(e)}  =>  {show(cur)}: not measured (needs the "
+                                  "native compiler on Apple Silicon), kept the original")
+                return n
+            t0, t1 = m
+            if t1 > t0 * FASTER:
+                if report is not None:
+                    report.append(f"{n.pos[0]}:{n.pos[1]}: {show(e)}  =>  {show(cur)}: measured {t0} ns -> {t1} ns, "
+                                  "not faster, kept the original")
+                return n
+            timing = f"; measured {t0} ns -> {t1} ns"
         count[0] += 1
         if report is not None:
             report.append(f"{n.pos[0]}:{n.pos[1]}: {show(e)}  =>  {show(cur)}  (cost {cost(e)} -> {cost(cur)}; "
-                          f"rules {', '.join(applied)}; proved: same normal form)")
+                          f"rules {', '.join(applied)}; proved: same normal form{timing})")
         return to_ast(cur, reg, n.pos, checker.types, INT)
 
     prog.stmts = visit(prog.stmts)
@@ -462,12 +586,15 @@ def apply(prog, checker, rules, report=None, substs=None):
 
 def run_pass(prog, checker):
     """The pass as compile_source runs it: TERN_RULES selects the database (unset: no pass)."""
+    if _building[0]:
+        return
     db = database()
     if db is None:
         return
     rules, rejected = db
     report = [] if os.environ.get("TERN_RULES_REPORT") else None
-    n = apply(prog, checker, rules, report, instance_substs(prog, checker))
+    measured = os.environ.get("TERN_RULES_MEASURE", "") not in ("", "0")
+    n = apply(prog, checker, rules, report, instance_substs(prog, checker), measured)
     if report is not None:
         for r in rejected:
             print(f"rules: rejected: {r}", file=sys.stderr)
