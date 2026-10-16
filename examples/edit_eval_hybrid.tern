@@ -1,0 +1,257 @@
+# A batch of exact-model queries on an integer hybrid checkpoint in one process: what the fact-editing evaluation
+# (edit/evaluate.py, edit/model.py int_batch; docs/fact_editing.md) asks of the integer model, on the compiled model
+# (GPU with TERN_DEVICE=gpu / auto, the default; cpu: the tensor code; the same integers as tern/intref_hybrid.py).
+#
+#   edit_eval_hybrid CKPT REQ [tokens=2048] [rows=64] [cfg=RUN]     CKPT = RUN/step_NNNNN (config RUN/cfg.npy)
+#
+# REQ is a directory with the jobs (int64 .npy files; a missing pair = no jobs of that kind):
+#   score_tok.npy (all sequences concatenated), score_meta.npy (J, 4): offset, length L, lo, hi (0 <= lo < hi <= L)
+#       -> score_out.npy int32 (sum of hi - lo, V): rows lo..hi of each sequence's next-token logits (Q16), in job order
+#   greedy_tok.npy (the prompts), greedy_meta.npy (G, 3): offset, length, n
+#       -> greedy_out.npy int64 (G, max n): n greedy tokens (the first maximum) per prompt, -1 past a job's n
+#
+# score: the training forward (HM.logits) on rows zero-padded to a power-of-two length T (32 .. the window; causal, so
+# padding after a sequence leaves its rows as they are), sequences of one T as the rows of one batch of at most
+# `tokens` tokens and `rows` rows; one forward-only context per (rows, T) (HM.inference_only, as
+# examples/modelbench_hybrid.tern). greedy: the incremental decoder (examples/hybrid_int_decode.tern) on up to 32
+# prompts as its rows (the GPU's matrix-vector path), all at the same position: a row reads its prompt's tokens while
+# it has them and its own greedy tokens after, so prompts of different lengths share the steps (the positions before
+# the shortest prompt's end in one GPU batch). Both are the training forward's integers (tests/test_edit_eval.py).
+
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import int_params as IP
+from hybrid_int_model import Mat
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
+
+let argv = args()
+if len(argv) < 2 {
+    print("usage: edit_eval_hybrid RUN/step_NNNNN REQ_DIR [tokens=2048] [rows=64] [cfg=RUN]")
+    exit(2)
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn parent(path: str) -> str {
+    let p = path
+    while ends_with(p, "/") { p = substr(p, 0, len(p) - 1) }
+    let parts = split(p, "/")
+    if len(parts) < 2 { return "." }
+    return join(slice(parts, 0, len(parts) - 1), "/")
+}
+fn ms(t0) { return (clock_ns() - t0) / 1000000 }
+
+let CK = argv[0]
+let REQ = argv[1]
+let C = Dec.load_cfg(opt("cfg", parent(CK)))
+let TOKENS = parse_int(opt("tokens", "2048"))
+let MAXR = max(parse_int(opt("rows", "64")), 1)
+
+# the parameters as inference reads them (as examples/modelbench_hybrid.tern load_infer): the int8 copies
+# W = rshr(P, 8) and the row scales of the matrices, the gains
+fn load_infer(c: HM.Cfg, dir) -> HM.Params {
+    let mats = []
+    for i in 0..HM.n_mats(c) {
+        let p = dir + "/" + Dec.mat_name(c, i)
+        let W = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
+        push(mats, Mat { P: zeros("int16", [0, 0]), e: load_tensor(p + ".e.npy", "int64", 1), W: W,
+                         G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]) })
+    }
+    let gains = []
+    for i in 0..2 * c.NL + 1 {
+        push(gains, HM.gain_of(load_tensor(dir + "/" + Dec.gain_name(c, i) + ".npy", "int64", 1), 0))
+    }
+    return HM.params(mats, gains)
+}
+let t_start = clock_ns()
+let P = load_infer(C, CK)
+let load_ms = ms(t_start)
+
+# every context after this one is forward-only and shares its half copies of the matrices
+let X0 = HM.ctx(Dec.with_bt(C, 1, 1), GPU)
+HM.inference_only(X0)
+
+# ---------------------------------------------------------------- score jobs
+fn bucket(n) -> int {
+    let b = 32
+    while b < n { b = b * 2 }
+    return min(b, C.T)
+}
+let ctx_keys = []
+let ctxs = []
+fn ctx_for(rows, T) -> HM.Ctx {
+    let key = rows * 100000 + T
+    for i in 0..len(ctx_keys) {
+        if ctx_keys[i] == key { return ctxs[i] }
+    }
+    let X = HM.ctx(Dec.with_bt(C, rows, T), GPU)
+    push(ctx_keys, key)
+    push(ctxs, X)
+    return X
+}
+
+let n_score = 0
+let n_batches = 0
+let t_score = clock_ns()
+if file_exists(REQ + "/score_meta.npy") {
+    let stok = load_tensor(REQ + "/score_tok.npy", "int64", 1)
+    let mt = load_tensor(REQ + "/score_meta.npy", "int64", 2)
+    let J = shape(mt)[0]
+    let meta = to_ints(mt)
+    n_score = J
+    let offs = []
+    let lens = []
+    let los = []
+    let his = []
+    let outo = []
+    let total = 0
+    for j in 0..J {
+        push(offs, meta[4 * j + 0])
+        push(lens, meta[4 * j + 1])
+        push(los, meta[4 * j + 2])
+        push(his, meta[4 * j + 3])
+        if meta[4 * j + 1] > C.T | meta[4 * j + 1] < 1 { panic(format("edit_eval_hybrid: a sequence of {} tokens, the window is {}", meta[4 * j + 1], C.T)) }
+        if meta[4 * j + 2] < 0 | meta[4 * j + 3] <= meta[4 * j + 2] | meta[4 * j + 3] > meta[4 * j + 1] { panic(format("edit_eval_hybrid: rows {}..{} of {}", meta[4 * j + 2], meta[4 * j + 3], meta[4 * j + 1])) }
+        push(outo, total)
+        total = total + meta[4 * j + 3] - meta[4 * j + 2]
+    }
+    let out = zeros("int32", [total, C.V])
+    let T = min(32, C.T)
+    while T <= C.T {
+        let idx = []
+        for j in 0..J {
+            if bucket(lens[j]) == T { push(idx, j) }
+        }
+        if len(idx) > 0 {
+            let R = min(min(MAXR, max(1, HM.fdiv(TOKENS, T))), len(idx))
+            let X = ctx_for(R, T)
+            let i = 0
+            while i < len(idx) {
+                let k = min(i + R, len(idx))
+                let tok = zeros("int64", [R * T])
+                for r in 0..k - i {
+                    let j = idx[i + r]
+                    assign(tok[r * T..r * T + lens[j]], stok[offs[j]..offs[j] + lens[j]])
+                }
+                if GPU { gpu_batch_begin() }
+                HM.logits(X, P, tok)
+                if GPU { gpu_batch_end() }
+                for r in 0..k - i {
+                    let j = idx[i + r]
+                    assign(out[outo[j]..outo[j] + his[j] - los[j]], X.LOG[r * T + los[j]..r * T + his[j]])
+                }
+                n_batches = n_batches + 1
+                i = k
+            }
+        }
+        if T == C.T { break }
+        T = min(T * 2, C.T)
+    }
+    save_tensor(REQ + "/score_out.npy", out)
+}
+let score_ms = ms(t_score)
+
+# ---------------------------------------------------------------- greedy jobs
+let MVR = 32
+let n_greedy = 0
+let n_steps = 0
+let t_greedy = clock_ns()
+if file_exists(REQ + "/greedy_meta.npy") {
+    let gtok = load_tensor(REQ + "/greedy_tok.npy", "int64", 1)
+    let mt = load_tensor(REQ + "/greedy_meta.npy", "int64", 2)
+    let G = shape(mt)[0]
+    let meta = to_ints(mt)
+    n_greedy = G
+    let prompts = []
+    let ns = []
+    let nmax = 1
+    let tmax = 1
+    for j in 0..G {
+        let L = meta[3 * j + 1]
+        if L < 1 { panic("edit_eval_hybrid: an empty prompt") }
+        push(prompts, to_ints(gtok[meta[3 * j + 0]..meta[3 * j + 0] + L]))
+        push(ns, meta[3 * j + 2])
+        nmax = max(nmax, meta[3 * j + 2])
+        tmax = max(tmax, L + meta[3 * j + 2])
+    }
+    let out = zeros("int64", [G, nmax]) - 1
+    # the jobs by prompt length, so that a chunk's rows share most of their steps
+    let order = range(G)
+    fn by_len(a: int, b: int) -> trit { return len(prompts[a]) <=> len(prompts[b]) }
+    sort_by(order, by_len)
+    let R = min(MVR, G)
+    let D = Dec.new(C, P, R, tmax, GPU)
+    let i = 0
+    while i < G {
+        let k = min(i + R, G)
+        let rows = []                    # job of each row (-1: an unused row)
+        for r in 0..R {
+            if i + r < k { push(rows, order[i + r]) } else { push(rows, -1) }
+        }
+        let gen = []
+        let lmin = tmax
+        let last = 0                     # the last position whose logits a row needs
+        for r in 0..R {
+            push(gen, [])
+            let j = rows[r]
+            if j >= 0 {
+                lmin = min(lmin, len(prompts[j]))
+                last = max(last, len(prompts[j]) + ns[j] - 2)
+            }
+        }
+        fn input(r, t) -> int {
+            let j = rows[r]
+            if j < 0 { return 0 }
+            if t < len(prompts[j]) { return prompts[j][t] }
+            let g = gen[r]
+            if len(g) == 0 { return 0 }
+            return g[len(g) - 1]
+        }
+        Dec.reset(D)
+        let feed = []
+        for t in 0..lmin {
+            let v = []
+            for r in 0..R { push(v, input(r, t)) }
+            push(feed, tensor(v, "int64"))
+        }
+        let lg = Dec.feed(D, feed)
+        n_steps = n_steps + lmin
+        let t = lmin - 1                 # lg: the logits after position t
+        while true {
+            let am = to_ints(targmax(lg))
+            for r in 0..R {
+                let j = rows[r]
+                if j >= 0 {
+                    if t >= len(prompts[j]) - 1 & len(gen[r]) < ns[j] { push(gen[r], am[r]) }
+                }
+            }
+            if t >= last { break }
+            let v = []
+            for r in 0..R { push(v, input(r, t + 1)) }
+            lg = Dec.step(D, tensor(v, "int64"))
+            n_steps = n_steps + 1
+            t = t + 1
+        }
+        for r in 0..R {
+            let j = rows[r]
+            if j >= 0 {
+                if len(gen[r]) > 0 { assign(out[j][0..len(gen[r])], tensor(gen[r], "int64")) }
+            }
+        }
+        i = k
+    }
+    save_tensor(REQ + "/greedy_out.npy", out)
+}
+let greedy_ms = ms(t_greedy)
+
+print(format("edit_eval_hybrid {}: load {} ms; {} score jobs in {} batches, {} ms; {} greedy jobs, {} steps, {} ms",
+             env("TERN_DEVICE"), load_ms, n_score, n_batches, score_ms, n_greedy, n_steps, greedy_ms))

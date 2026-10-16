@@ -417,6 +417,14 @@ class Parser:
             s = self.type_decl() if self.at_type_decl() else self.statement()
             stmts.extend(s) if isinstance(s, list) else stmts.append(s)
             self.end_statement()
+        from . import learn, prove
+        learn.check_writes(stmts)
+        if getattr(self, "theorems", None):
+            prove.check_theorems(self.theorems, stmts)
+        if getattr(self, "uses_learn", False):  # learn blocks run on the std modules adapt and sym
+            stmts[:0] = [Import((1, 1), ["adapt"], "_lrn_adapt", None), Import((1, 1), ["sym"], "_lrn_sym", None)]
+        if getattr(self, "uses_auto", False):  # auto parallel loops: std backend
+            stmts[:0] = [Import((1, 1), ["backend"], "_lrn_backend", None)]
         return Block((1, 1), stmts)
 
     # -- user-defined types
@@ -578,6 +586,8 @@ class Parser:
             stmts.extend(s) if isinstance(s, list) else stmts.append(s)  # equations { ... }: several statements
             self.end_statement()
         self.depth -= 1
+        from . import learn
+        learn.check_writes(stmts)
         self.advance()
         return Block(pos, stmts)
 
@@ -588,6 +598,9 @@ class Parser:
             return self.import_statement()
         if self.at_type_decl():
             raise TernError("type declarations are only allowed at top level", t.pos)
+        from . import autofor
+        if autofor.at_auto_reduce(self):
+            return autofor.parse_reduce(self)  # let s = auto gpu parallel sum ...: a list of statements
         if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name"
                                               and self.toks[self.i + 2].kind == "op" and self.toks[self.i + 2].value in ("=", ":")):
             self.advance()
@@ -613,6 +626,17 @@ class Parser:
         if self.at_word("equations", 0) and (self.peek_op(1, "{") or (self.at_word("backward", 1) and self.peek_op(2, "{"))):
             from . import equations
             return equations.parse_block(self)  # tensor equations: a list of statements
+        from . import autofor, learn, prove
+        if prove.at_theorem(self):
+            return prove.parse_theorem(self)  # checked when the file is parsed (program)
+        if prove.at_invariant(self):
+            return prove.parse_invariant(self)
+        if prove.at_decreases(self):
+            return prove.parse_decreases(self)
+        if learn.at_learn(self):
+            return learn.parse_block(self)  # learn NAME { ... }: a list of statements
+        if autofor.at_auto(self):
+            return autofor.parse(self)  # auto [gpu] parallel for: a list of statements
         if self.at("keyword", "return"):
             self.advance()
             value = None if (self.at("newline") or self.at_op("}", ";") or self.at("eof")) else self.expression()

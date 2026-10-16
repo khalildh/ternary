@@ -32,22 +32,77 @@ def logp(lg):
     return z - np.log(np.exp(z).sum(-1, keepdims=True))
 
 
-def target_scores(cfg, par, tok, items):
-    """items: (prompt text, fact) -> list of (success, p_first, p_seq geometric mean)."""
-    seqs, ns = [], []
+class Queries:
+    """The integer-model queries of one evaluation, answered together (edit/model.py int_batch: one run of the
+    compiled model, or the numpy spec with EDIT_INT=numpy). score / greedy return a function that gives the answer
+    after run()."""
+
+    def __init__(self):
+        self.rows, self.greedy = [], []
+
+    def score(self, seq, lo, hi):
+        """The logits rows lo..hi of seq."""
+        self.rows.append((list(seq), lo, hi))
+        i = len(self.rows) - 1
+        return lambda: self.out_r[i]
+
+    def gen(self, prompt, n, stop=()):
+        self.greedy.append((list(prompt), n, tuple(stop)))
+        i = len(self.greedy) - 1
+        return lambda: self.out_g[i]
+
+    def run(self, cfg, par):
+        self.out_r, self.out_g = M.int_batch(cfg, par, self.rows, self.greedy)
+        return self
+
+
+def q_targets(q, tok, items):
+    """items: (prompt text, fact) -> () -> list of (success, p_first, p_seq geometric mean)."""
+    jobs = []
     for prompt, f in items:
         ids, n, _ = core.encode_fact(tok, f, prompt)
-        seqs.append(ids)
-        ns.append(n)
-    out = []
-    for ids, n, lg in zip(seqs, ns, M.int_logits(cfg, par, seqs)):
-        tg = ids[n:]
-        rows = lg[n - 1:len(ids) - 1]
-        lp = logp(rows)
-        pt = lp[np.arange(len(tg)), tg]
-        ok = bool((rows.argmax(-1) == np.array(tg)).all())
-        out.append((ok, float(np.exp(pt[0])), float(np.exp(pt.mean()))))
-    return out
+        jobs.append((ids[n:], q.score(ids, n - 1, len(ids) - 1)))
+
+    def get():
+        out = []
+        for tg, rows in jobs:
+            rows = rows()
+            lp = logp(rows)
+            pt = lp[np.arange(len(tg)), tg]
+            ok = bool((rows.argmax(-1) == np.array(tg)).all())
+            out.append((ok, float(np.exp(pt[0])), float(np.exp(pt.mean()))))
+        return out
+    return get
+
+
+def target_scores(cfg, par, tok, items):
+    """items: (prompt text, fact) -> list of (success, p_first, p_seq geometric mean)."""
+    q = Queries()
+    get = q_targets(q, tok, items)
+    q.run(cfg, par)
+    return get()
+
+
+def q_same_cont(q, prompts, conts):
+    """() -> whether greedy continuations are unchanged (teacher-forced argmax along the original continuation), and
+    the next-token logprobs at the prompts' ends."""
+    jobs = [(c, q.score(p + c, len(p) - 1, len(p) - 1 + max(len(c), 1))) for p, c in zip(prompts, conts)]
+
+    def get():
+        same, last = [], []
+        for c, rows in jobs:
+            lg = rows()
+            same.append(bool((lg[:len(c)].argmax(-1) == np.array(c, dtype=np.int64)).all()))
+            last.append(logp(lg[0]))
+        return same, last
+    return get
+
+
+def same_cont(cfg, par, prompts, conts):
+    q = Queries()
+    get = q_same_cont(q, prompts, conts)
+    q.run(cfg, par)
+    return get()
 
 
 class Baseline:
@@ -58,28 +113,24 @@ class Baseline:
         self.nbr = FS.neighbors()
         self.nbr_p = [[0] + tok.encode(f["prompt"]) for f in self.nbr]
         self.unrel_p = [[0] + tok.encode(t) for t in FS.UNRELATED]
-        self.nbr_g = M.int_greedy(cfg, par, self.nbr_p, N_CONT)
-        self.unrel_g = M.int_greedy(cfg, par, self.unrel_p, N_CONT)
-        self.nbr_lp = [logp(l[-1]) for l in M.int_logits(cfg, par, self.nbr_p)]
-        self.unrel_lp = [logp(l[-1]) for l in M.int_logits(cfg, par, self.unrel_p)]
+        q = Queries()
+        nbr_g = [q.gen(p, N_CONT) for p in self.nbr_p]
+        unrel_g = [q.gen(p, N_CONT) for p in self.unrel_p]
+        nbr_lp = [q.score(p, len(p) - 1, len(p)) for p in self.nbr_p]
+        unrel_lp = [q.score(p, len(p) - 1, len(p)) for p in self.unrel_p]
         self.chat = chat
         if chat:
             from chat.prompts import render_template
             self.end = tok.tok.token_to_id("<|end|>")
-            self.chat_p = [render_template(tok, [{"role": "user", "content": q}])[0] for q in FS.UNRELATED_CHAT]
-            self.chat_g = M.int_greedy(cfg, par, self.chat_p, N_CHAT, stop=(self.end,))
-
-
-def same_cont(cfg, par, prompts, conts):
-    """Whether greedy continuations are unchanged (teacher-forced argmax along the original continuation),
-    and the next-token logprobs at the prompts' ends."""
-    seqs = [p + c for p, c in zip(prompts, conts)]
-    same, last = [], []
-    for p, c, lg in zip(prompts, conts, M.int_logits(cfg, par, seqs)):
-        n = len(p)
-        same.append(bool((lg[n - 1:n - 1 + len(c)].argmax(-1) == np.array(c, dtype=np.int64)).all()))
-        last.append(logp(lg[n - 1]))
-    return same, last
+            self.chat_p = [render_template(tok, [{"role": "user", "content": t}])[0] for t in FS.UNRELATED_CHAT]
+            chat_g = [q.gen(p, N_CHAT, (self.end,)) for p in self.chat_p]
+        q.run(cfg, par)
+        self.nbr_g = [g() for g in nbr_g]
+        self.unrel_g = [g() for g in unrel_g]
+        self.nbr_lp = [logp(r()[0]) for r in nbr_lp]
+        self.unrel_lp = [logp(r()[0]) for r in unrel_lp]
+        if chat:
+            self.chat_g = [g() for g in chat_g]
 
 
 def kl_of(ref, new):
@@ -87,29 +138,40 @@ def kl_of(ref, new):
 
 
 def evaluate(base: Baseline, par, facts, chat=True):
+    """Every measure above for the parameters par, its integer-model queries in one batch (Queries)."""
     cfg, tok = base.cfg, base.tok
-    r = {}
-    ex = target_scores(cfg, par, tok, [(f["prompt"], f) for f in facts])
-    r["exact"] = np.mean([s[0] for s in ex])
-    r["exact_p"] = np.mean([s[2] for s in ex])
-    pa = target_scores(cfg, par, tok, [(p, f) for f in facts for p in f["paraphrases"]])
-    r["para"] = np.mean([s[0] for s in pa])
-    r["para_p"] = np.mean([s[2] for s in pa])
-    if chat and base.chat:
+    q = Queries()
+    ex = q_targets(q, tok, [(f["prompt"], f) for f in facts])
+    pa = q_targets(q, tok, [(p, f) for f in facts for p in f["paraphrases"]])
+    do_chat = chat and base.chat
+    if do_chat:
         from chat.prompts import render_template
         qs = [render_template(tok, [{"role": "user", "content": f["question"]}])[0] for f in facts]
-        gs = M.int_greedy(cfg, par, qs, N_CHAT, stop=(base.end,))
+        gq = [q.gen(p, N_CHAT, (base.end,)) for p in qs]
+        gu = [q.gen(p, N_CHAT, (base.end,)) for p in base.chat_p]
+    nb = q_same_cont(q, base.nbr_p, base.nbr_g)
+    un = q_same_cont(q, base.unrel_p, base.unrel_g)
+    q.run(cfg, par)
+    r = {}
+    ex = ex()
+    r["exact"] = np.mean([s[0] for s in ex])
+    r["exact_p"] = np.mean([s[2] for s in ex])
+    pa = pa()
+    r["para"] = np.mean([s[0] for s in pa])
+    r["para_p"] = np.mean([s[2] for s in pa])
+    if do_chat:
+        gs = [g() for g in gq]
         r["chat"] = np.mean([f["target"].strip() in tok.decode(g) for f, g in zip(facts, gs)])
         r["chat_examples"] = [tok.decode(g) for g in gs[:3]]
-        same = [a == b for a, b in zip(M.int_greedy(cfg, par, base.chat_p, N_CHAT, stop=(base.end,)), base.chat_g)]
+        same = [g() == b for g, b in zip(gu, base.chat_g)]
         r["chat_same"] = np.mean(same)
-    s, last = same_cont(cfg, par, base.nbr_p, base.nbr_g)
+    s, last = nb()
     r["nbr_same"] = np.mean(s)
     r["nbr_kl"] = kl_of(base.nbr_lp, last)
     firsts = {tok.encode(f["target"])[0] for f in facts}
     r["nbr_bleed"] = np.mean([int(np.argmax(lp)) in firsts and int(np.argmax(lp0)) not in firsts
                               for lp, lp0 in zip(last, base.nbr_lp)])
-    s, last = same_cont(cfg, par, base.unrel_p, base.unrel_g)
+    s, last = un()
     r["unrel_same"] = np.mean(s)
     r["unrel_kl"] = kl_of(base.unrel_lp, last)
     return r

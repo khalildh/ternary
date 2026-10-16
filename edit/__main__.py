@@ -7,7 +7,8 @@
 Facts: a named set of edit/facts.py (--facts real|fake|counter|person|mixed, the first --n), or --fact SUBJECT
 TARGET (repeatable; relation --relation capital|home). The edited checkpoint OUT/step_NNNNN is CKPT with the edited
 cubes (OUT/ gets CKPT's cfg.npy and tokenizer.json): `uv run python -m chat --model OUT/step_NNNNN` chats with it.
-Every result is measured on the exact integer model (edit/evaluate.py) and appended to --log (JSON lines).
+Every result is measured on the exact integer model (edit/evaluate.py: the compiled model, examples/edit_eval_hybrid.tern;
+EDIT_INT=numpy for the numpy spec, the same integers) and appended to --log (JSON lines).
 """
 
 import argparse

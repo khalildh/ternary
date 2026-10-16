@@ -1,0 +1,1031 @@
+# Symbolic integer expressions: normal forms, proofs, a proof-checked rewrite rule database, symbolic
+# derivatives (LANGUAGE.md §34, docs/adapt.md). Written in tern: one implementation for the interpreter and
+# the compiler.
+#
+#   import sym
+#   let e = sym.Add(sym.Mul(sym.V(0), sym.C(3)), sym.C(2))          # 3x + 2
+#   sym.show(e)                                                       # "x * 3 + 2"
+#   sym.prove(sym.Equal(e, sym.Add(sym.Shl(sym.V(0), 1), sym.C(2))), 1)   # Proved(...): for every x
+#   let db = sym.default_rules()
+#   let o = sym.optimize(db, e)                                       # o.expr: x << 1 + 2, with o.proof
+#
+# **Why the proofs hold for every input.** tern's + - * and << keep the low 40 trits: they are the ring
+# operations of Z/3^40 (x << k is x * 3^k). An Expr is therefore a polynomial with coefficients in Z/3^40, and
+# its normal form (`nf`: a sum of monomials with wrapped coefficients, sorted) is computed with the same
+# wrapping arithmetic. Two expressions with the same normal form compute the same int for every assignment of
+# 40-trit ints to their variables, wrap-around included. Different normal forms usually mean different
+# functions; `prove` then looks for a counterexample (Refuted) and otherwise reports Unproved.
+
+# ------------------------------------------------------------------ expressions
+
+# V(i): variable i (x, y, z, then v3, v4, ...); C(c): a constant; Shl(e, k): e << k = e * 3^k (k >= 0).
+type Expr = V(int) | C(int) | Add(Expr, Expr) | Sub(Expr, Expr) | Mul(Expr, Expr) | Neg(Expr) | Shl(Expr, int)
+
+# The value of e with variable i = env[i] (tern's wrapping arithmetic).
+fn eval(e, env) {
+    return match e {
+        V(i) => env[i]
+        C(c) => c
+        Add(a, b) => eval(a, env) + eval(b, env)
+        Sub(a, b) => eval(a, env) - eval(b, env)
+        Mul(a, b) => eval(a, env) * eval(b, env)
+        Neg(a) => -eval(a, env)
+        Shl(a, k) => eval(a, env) << k
+    }
+}
+
+# A function computing e: f([x, y, ...]).
+fn compile(e) {
+    fn run(env) { return eval(e, env) }
+    return run
+}
+
+fn var_name(i) {
+    if i == 0 { return "x" }
+    if i == 1 { return "y" }
+    if i == 2 { return "z" }
+    return format("v{}", i)
+}
+
+# Infix text, parenthesized where needed (and around a shift inside + - *, for the reader): x * 3 + 2, -(x - y),
+# (x + 1) << 2, (x << 1) + 2.
+fn show(e) { return _show(e, -1) }
+
+# prec: 0 loosest (+ -), 1 (*), 2 (<<), 3 unary / atoms
+fn _show(e, outer) {
+    let (s, p) = match e {
+        V(i) => (var_name(i), 4)
+        C(c) => (str(c), _const_prec(c))
+        Add(a, b) => (_show(a, 0) + " + " + _show(b, 1), 0)
+        Sub(a, b) => (_show(a, 0) + " - " + _show(b, 1), 0)
+        Mul(a, b) => (_show(a, 1) + " * " + _show(b, 2), 1)
+        Shl(a, k) => (_show(a, 2) + " << " + str(k), 2)
+        Neg(a) => ("-" + _show(a, 4), 3)
+    }
+    if p < outer | (p == 2 & outer < 2 & outer > -1) { return "(" + s + ")" }
+    return s
+}
+
+fn _const_prec(c) {
+    if c < 0 { return 3 }
+    return 4
+}
+
+# Number of operator nodes.
+fn size(e) {
+    return match e {
+        V(_) => 0
+        C(_) => 0
+        Add(a, b) => 1 + size(a) + size(b)
+        Sub(a, b) => 1 + size(a) + size(b)
+        Mul(a, b) => 1 + size(a) + size(b)
+        Neg(a) => 1 + size(a)
+        Shl(a, _) => 1 + size(a)
+    }
+}
+
+# The cost model of the optimizer: + - unary - and << cost 1 (a trit shift is free in balanced ternary hardware;
+# 1 keeps it honest), * costs 4, leaves 0.
+fn cost(e) {
+    return match e {
+        V(_) => 0
+        C(_) => 0
+        Add(a, b) => 1 + cost(a) + cost(b)
+        Sub(a, b) => 1 + cost(a) + cost(b)
+        Mul(a, b) => 4 + cost(a) + cost(b)
+        Neg(a) => 1 + cost(a)
+        Shl(a, _) => 1 + cost(a)
+    }
+}
+
+# One more than the largest variable index (0 for a constant expression).
+fn n_vars(e) {
+    return match e {
+        V(i) => i + 1
+        C(_) => 0
+        Add(a, b) => max(n_vars(a), n_vars(b))
+        Sub(a, b) => max(n_vars(a), n_vars(b))
+        Mul(a, b) => max(n_vars(a), n_vars(b))
+        Neg(a) => n_vars(a)
+        Shl(a, _) => n_vars(a)
+    }
+}
+
+# Fold constant subexpressions: Add(C(2), C(3)) -> C(5) (with tern's wrapping), bottom-up.
+fn fold(e) {
+    return match e {
+        V(_) => e
+        C(_) => e
+        Add(a, b) => _fold2(Add(fold(a), fold(b)))
+        Sub(a, b) => _fold2(Sub(fold(a), fold(b)))
+        Mul(a, b) => _fold2(Mul(fold(a), fold(b)))
+        Neg(a) => _fold1(Neg(fold(a)))
+        Shl(a, k) => _fold1(Shl(fold(a), k))
+    }
+}
+
+fn _fold2(e) {
+    let empty: list[int] = []
+    return match e {
+        Add(C(_), C(_)) => C(eval(e, empty))
+        Sub(C(_), C(_)) => C(eval(e, empty))
+        Mul(C(_), C(_)) => C(eval(e, empty))
+        _ => e
+    }
+}
+
+fn _fold1(e) {
+    let empty: list[int] = []
+    return match e {
+        Neg(C(_)) => C(eval(e, empty))
+        Shl(C(_), _) => C(eval(e, empty))
+        _ => e
+    }
+}
+
+# ------------------------------------------------------------------ parsing the printed form
+
+# str(e) prints an Expr as source (Add(V(0), C(-3))); parse_expr reads that form back.
+fn parse_expr(s) {
+    let pos = [0]
+    let e = _pexpr(s, pos)?
+    _pspace(s, pos)
+    if pos[0] != len(s) { return Err(format("unexpected text at byte {}: {}", pos[0], s)) }
+    return Ok(e)
+}
+
+fn _pspace(s, pos) {
+    while pos[0] < len(s) {
+        if s[pos[0]] != 32 { return () }
+        pos[0] = pos[0] + 1
+    }
+}
+
+fn _pword(s, pos) {
+    _pspace(s, pos)
+    let start = pos[0]
+    while pos[0] < len(s) {
+        let c = s[pos[0]]
+        if (c >= 65 & c <= 90) | (c >= 97 & c <= 122) {
+            pos[0] = pos[0] + 1
+        } else {
+            break
+        }
+    }
+    return s[start..pos[0]]
+}
+
+fn _pint(s, pos) {
+    _pspace(s, pos)
+    let start = pos[0]
+    if pos[0] < len(s) {
+        if s[pos[0]] == 45 { pos[0] = pos[0] + 1 }
+    }
+    while pos[0] < len(s) {
+        let c = s[pos[0]]
+        if c >= 48 & c <= 57 {
+            pos[0] = pos[0] + 1
+        } else {
+            break
+        }
+    }
+    return try_parse_int(s[start..pos[0]])
+}
+
+fn _pchar(s, pos, c) {
+    _pspace(s, pos)
+    if pos[0] < len(s) {
+        if s[pos[0]] == c {
+            pos[0] = pos[0] + 1
+            return Ok(())
+        }
+    }
+    return Err(format("expected '{}' at byte {} in {}", _char(c), pos[0], s))
+}
+
+fn _char(c) {
+    if c == 40 { return "(" }
+    if c == 41 { return ")" }
+    return ","
+}
+
+fn _pexpr(s, pos) {
+    let w = _pword(s, pos)
+    _pchar(s, pos, 40)?
+    let e = C(0)
+    if w == "V" {
+        e = V(_pint(s, pos)?)
+    } else if w == "C" {
+        e = C(_pint(s, pos)?)
+    } else if w == "Neg" {
+        e = Neg(_pexpr(s, pos)?)
+    } else if w == "Shl" {
+        e = _pshl(s, pos)?
+    } else if w == "Add" | w == "Sub" | w == "Mul" {
+        e = _pbin(s, pos, w)?
+    } else {
+        return Err(format("unknown expression {} in {}", w, s))
+    }
+    _pchar(s, pos, 41)?
+    return Ok(e)
+}
+
+fn _pshl(s, pos) {
+    let a = _pexpr(s, pos)?
+    _pchar(s, pos, 44)?
+    let k = _pint(s, pos)?
+    return Ok(Shl(a, k))
+}
+
+fn _pbin(s, pos, w) {
+    let a = _pexpr(s, pos)?
+    _pchar(s, pos, 44)?
+    let b = _pexpr(s, pos)?
+    if w == "Add" { return Ok(Add(a, b)) }
+    if w == "Sub" { return Ok(Sub(a, b)) }
+    return Ok(Mul(a, b))
+}
+
+# ------------------------------------------------------------------ normal forms (polynomials over Z/3^40)
+
+# A polynomial: terms (monomial, coefficient) sorted by monomial, no zero coefficients. A monomial is the
+# sorted list of its variables' indices with repetition ([] = the constant term, [0, 0, 1] = x^2 y), keyed by
+# its text ("", "0,0,1").
+type Poly = { keys: list[str], monos: list[list[int]], coefs: list[int] }
+
+fn _mono_key(m) {
+    let parts = []
+    for v in m {
+        push(parts, str(v))
+    }
+    return join(parts, ",")
+}
+
+# Higher degree first, then by monomial text.
+fn _cmp_term(a, b) { return cmp_then(a.0 <=> b.0, a.1 <=> b.1) }
+
+fn _poly_of_map(keys, coefs, monos) {
+    let order = []
+    for i in 0..len(keys) {
+        if map_get_or(coefs, keys[i], 0) != 0 { push(order, (-len(map_get_or(monos, keys[i], [])), keys[i])) }
+    }
+    sort_by(order, _cmp_term)
+    let ks: list[str] = []
+    let ms: list[list[int]] = []
+    let cs: list[int] = []
+    for (_, k) in order {
+        push(ks, k)
+        push(ms, map_get_or(monos, k, []))
+        push(cs, map_get_or(coefs, k, 0))
+    }
+    return Poly { keys: ks, monos: ms, coefs: cs }
+}
+
+# Accumulate c * m into (keys, coefs, monos).
+fn _acc(keys, coefs, monos, m, c) {
+    let k = _mono_key(m)
+    if map_has(coefs, k) == false {
+        push(keys, k)
+        map_set(monos, k, m)
+    }
+    map_set(coefs, k, map_get_or(coefs, k, 0) + c)
+}
+
+fn poly_const(c) {
+    let keys = []
+    let coefs = map_new()
+    let monos = map_new()
+    let m: list[int] = []
+    _acc(keys, coefs, monos, m, c)
+    return _poly_of_map(keys, coefs, monos)
+}
+
+fn poly_var(i) {
+    let keys = []
+    let coefs = map_new()
+    let monos = map_new()
+    _acc(keys, coefs, monos, [i], 1)
+    return _poly_of_map(keys, coefs, monos)
+}
+
+# p + s * q
+fn _poly_axpy(p, s, q) {
+    let keys = []
+    let coefs = map_new()
+    let monos = map_new()
+    for i in 0..len(p.keys) {
+        _acc(keys, coefs, monos, p.monos[i], p.coefs[i])
+    }
+    for i in 0..len(q.keys) {
+        _acc(keys, coefs, monos, q.monos[i], s * q.coefs[i])
+    }
+    return _poly_of_map(keys, coefs, monos)
+}
+
+fn poly_add(p, q) { return _poly_axpy(p, 1, q) }
+fn poly_sub(p, q) { return _poly_axpy(p, -1, q) }
+fn poly_scale(p, s) { return _poly_axpy(poly_const(0), s, p) }
+
+fn _merge_monos(a, b) {
+    let out = []
+    let i = 0
+    let j = 0
+    while i < len(a) | j < len(b) {
+        if j >= len(b) {
+            push(out, a[i])
+            i = i + 1
+        } else {
+            if i >= len(a) {
+                push(out, b[j])
+                j = j + 1
+            } else {
+                if a[i] <= b[j] {
+                    push(out, a[i])
+                    i = i + 1
+                } else {
+                    push(out, b[j])
+                    j = j + 1
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn poly_mul(p, q) {
+    let keys = []
+    let coefs = map_new()
+    let monos = map_new()
+    for i in 0..len(p.keys) {
+        for j in 0..len(q.keys) {
+            _acc(keys, coefs, monos, _merge_monos(p.monos[i], q.monos[j]), p.coefs[i] * q.coefs[j])
+        }
+    }
+    return _poly_of_map(keys, coefs, monos)
+}
+
+# The normal form of e.
+fn nf(e) {
+    return match e {
+        V(i) => poly_var(i)
+        C(c) => poly_const(c)
+        Add(a, b) => poly_add(nf(a), nf(b))
+        Sub(a, b) => poly_sub(nf(a), nf(b))
+        Mul(a, b) => poly_mul(nf(a), nf(b))
+        Neg(a) => poly_scale(nf(a), -1)
+        Shl(a, k) => poly_scale(nf(a), 1 << k)
+    }
+}
+
+fn poly_eq(p, q) {
+    if len(p.keys) != len(q.keys) { return false }
+    for i in 0..len(p.keys) {
+        if p.keys[i] != q.keys[i] { return false }
+        if p.coefs[i] != q.coefs[i] { return false }
+    }
+    return true
+}
+
+fn poly_is_zero(p) { return len(p.keys) == 0 }
+
+# Some(c) when p is the constant c, else None.
+fn poly_constant(p) {
+    if len(p.keys) == 0 { return Some(0) }
+    if len(p.keys) == 1 {
+        if len(p.monos[0]) == 0 { return Some(p.coefs[0]) }
+    }
+    return None
+}
+
+# Text: "3x + 2", "x^2 y - 1", "0".
+fn show_poly(p) {
+    if len(p.keys) == 0 { return "0" }
+    let out = ""
+    for i in 0..len(p.keys) {
+        let c = p.coefs[i]
+        let m = p.monos[i]
+        let mag = abs(c)
+        let body = _mono_text(m)
+        let term = body
+        if len(m) == 0 {
+            term = str(mag)
+        } else {
+            if mag != 1 { term = str(mag) + body }
+        }
+        if i == 0 {
+            if c < 0 { out = "-" + term } else { out = term }
+        } else {
+            if c < 0 { out = out + " - " + term } else { out = out + " + " + term }
+        }
+    }
+    return out
+}
+
+fn _mono_text(m) {
+    let parts = []
+    let i = 0
+    while i < len(m) {
+        let j = i
+        while j < len(m) {
+            if m[j] != m[i] { break }
+            j = j + 1
+        }
+        if j - i == 1 {
+            push(parts, var_name(m[i]))
+        } else {
+            push(parts, format("{}^{}", var_name(m[i]), j - i))
+        }
+        i = j
+    }
+    return join(parts, " ")
+}
+
+# An Expr computing the polynomial p (a sum of products; for showing a normal form as code).
+fn of_poly(p) {
+    let e = C(0)
+    for i in 0..len(p.keys) {
+        let c = p.coefs[i]
+        let m = p.monos[i]
+        let t = C(c)
+        if len(m) > 0 {
+            let prod = V(m[0])
+            if c != 1 & c != -1 { prod = Mul(C(c), V(m[0])) }
+            for j in 1..len(m) {
+                prod = Mul(prod, V(m[j]))
+            }
+            t = prod
+            if c == -1 { t = Neg(prod) }
+        }
+        if i == 0 { e = t } else { e = Add(e, t) }
+    }
+    return fold(e)
+}
+
+# logic: do a and b compute the same int for every assignment of their variables? (true only when proved by
+# normal forms; false when the normal forms differ.)
+fn equiv(a, b) { return poly_is_zero(nf(Sub(a, b))) }
+
+# ------------------------------------------------------------------ claims and proofs
+
+# A claim about every assignment of 40-trit ints to the variables:
+#   Equal(a, b)            a == b
+#   Close(a, b, tol)       |a - b| <= tol (the wrapped difference, as adapt's Near spec measures it)
+#   Between(e, lo, hi)     lo <= e <= hi
+#   SignIs(e, t)           sign(e) == t
+type Claim = Equal(Expr, Expr) | Close(Expr, Expr, int) | Between(Expr, Expr, Expr) | SignIs(Expr, trit)
+
+# Proved(why): holds for every assignment. Refuted(env): fails at env (a counterexample). Unproved(why): neither.
+type Proof = Proved(str) | Refuted(list[int]) | Unproved(str)
+
+# logic: Proved -> true, Refuted -> false, Unproved -> unknown.
+fn verdict(p) {
+    return match p {
+        Proved(_) => true
+        Refuted(_) => false
+        Unproved(_) => unknown
+    }
+}
+
+fn claim_vars(c) {
+    return match c {
+        Equal(a, b) => max(n_vars(a), n_vars(b))
+        Close(a, b, _) => max(n_vars(a), n_vars(b))
+        Between(e, lo, hi) => max(n_vars(e), max(n_vars(lo), n_vars(hi)))
+        SignIs(e, _) => n_vars(e)
+    }
+}
+
+# logic: does the claim hold at env?
+fn holds_at(c, env) {
+    return match c {
+        Equal(a, b) => eval(a, env) == eval(b, env)
+        Close(a, b, tol) => abs(eval(a, env) - eval(b, env)) <= tol
+        Between(e, lo, hi) => _between(eval(e, env), eval(lo, env), eval(hi, env))
+        SignIs(e, t) => sign(eval(e, env)) == t
+    }
+}
+
+fn _between(v, lo, hi) {
+    if v < lo { return false }
+    return v <= hi
+}
+
+# Test values for counterexample search: small ints, powers of 3, the wrap boundary.
+fn probes() { return _probes() }
+
+fn _probes() {
+    let out = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 7, -7, 10, -10, 13, -13, 27, -27, 100, -100, 1000, -1000]
+    let p = 81
+    for _ in 4..39 {
+        push(out, p)
+        push(out, -p)
+        push(out, p + 1)
+        push(out, -p - 1)
+        p = p * 3
+    }
+    push(out, INT_MAX)
+    push(out, -INT_MAX)
+    push(out, INT_MAX / 2)
+    push(out, -(INT_MAX / 2))
+    return out
+}
+
+# A counterexample to c among the probes (all of them for 1 variable, pairs of the first 40 for 2, a fixed
+# pseudo-random sample of 3000 points beyond), or None.
+fn find_counterexample(c, nvars) {
+    let ps = _probes()
+    if nvars == 0 {
+        let empty: list[int] = []
+        if holds_at(c, empty) { return None }
+        return Some(empty)
+    }
+    if nvars == 1 {
+        for x in ps {
+            if holds_at(c, [x]) == false { return Some([x]) }
+        }
+        return None
+    }
+    if nvars == 2 {
+        for i in 0..40 {
+            for j in 0..40 {
+                let env = [ps[i], ps[j]]
+                if holds_at(c, env) == false { return Some(env) }
+            }
+        }
+        return None
+    }
+    let r = 12345
+    for _ in 0..3000 {
+        let env = []
+        for _v in 0..nvars {
+            r = _lcg(r)
+            push(env, ps[_mod(r, len(ps))])
+        }
+        if holds_at(c, env) == false { return Some(env) }
+    }
+    return None
+}
+
+fn _lcg(x) { return _mod(x * 1103515245 + 12345, 2147483648) }
+
+fn _mod(x, n) {
+    let r = x % n
+    if r < 0 { return r + n }
+    return r
+}
+
+# Prove or refute c for every assignment of 40-trit ints to its variables (variables 0 .. nvars-1; pass
+# claim_vars(c) or more).
+fn prove(c, nvars) {
+    let n = max(nvars, claim_vars(c))
+    let decided = match c {
+        Equal(a, b) => _prove_equal(a, b)
+        Close(a, b, tol) => _prove_close(a, b, tol)
+        Between(e, lo, hi) => _prove_between(e, lo, hi)
+        SignIs(e, t) => _prove_sign(e, t)
+    }
+    if is_some(decided) { return unwrap(decided) }
+    return match find_counterexample(c, n) {
+        Some(env) => Refuted(env)
+        None => Unproved(_why(c))
+    }
+}
+
+fn _why(c) {
+    return match c {
+        Equal(a, b) => format("{} - ({}) = {} is not 0 as a polynomial; no counterexample found", show(a), show(b), show_poly(nf(Sub(a, b))))
+        _ => "not decided by normal forms; no counterexample found"
+    }
+}
+
+fn _prove_equal(a, b) {
+    let d = nf(Sub(a, b))
+    if poly_is_zero(d) {
+        return Some(Proved(format("{} - ({}) normalizes to 0", show(a), show(b))))
+    }
+    return None
+}
+
+fn _prove_close(a, b, tol) {
+    let d = nf(Sub(a, b))
+    return match poly_constant(d) {
+        Some(c) => Some(_by_const(abs(c) <= tol, format("{} - ({}) normalizes to {}, |{}| <= {}", show(a), show(b), c, c, tol), max(n_vars(a), n_vars(b))))
+        None => None
+    }
+}
+
+fn _prove_between(e, lo, hi) {
+    let pe = poly_constant(nf(e))
+    let pl = poly_constant(nf(lo))
+    let ph = poly_constant(nf(hi))
+    return match (pe, pl, ph) {
+        (Some(v), Some(l), Some(h)) => Some(_by_const(_between(v, l, h), format("{} normalizes to {}, within {}..{}", show(e), v, l, h), n_vars(e)))
+        _ => None
+    }
+}
+
+fn _prove_sign(e, t) {
+    return match poly_constant(nf(e)) {
+        Some(v) => Some(_by_const(sign(v) == t, format("{} normalizes to {}", show(e), v), n_vars(e)))
+        None => None
+    }
+}
+
+# A claim decided from constants: Proved, or Refuted at every point (all zeros).
+fn _by_const(ok, why, nvars) {
+    if ok { return Proved(why) }
+    let env = []
+    for _ in 0..nvars {
+        push(env, 0)
+    }
+    return Refuted(env)
+}
+
+# ------------------------------------------------------------------ symbolic derivatives
+
+# d e / d V(i), simplified.
+fn diff(e, i) { return simplify(_diff(e, i)) }
+
+fn _diff(e, i) {
+    return match e {
+        V(j) => C(match j == i { true => 1, _ => 0 })
+        C(_) => C(0)
+        Add(a, b) => Add(_diff(a, i), _diff(b, i))
+        Sub(a, b) => Sub(_diff(a, i), _diff(b, i))
+        Mul(a, b) => Add(Mul(_diff(a, i), b), Mul(a, _diff(b, i)))
+        Neg(a) => Neg(_diff(a, i))
+        Shl(a, k) => Shl(_diff(a, i), k)
+    }
+}
+
+# The gradient: [d e / d V(0), ..., d e / d V(nvars - 1)].
+fn gradient(e, nvars) {
+    let out = []
+    for i in 0..nvars {
+        push(out, diff(e, i))
+    }
+    return out
+}
+
+# The normal form written back as an expression (canonical, often smaller).
+fn simplify(e) { return of_poly(nf(e)) }
+
+# ------------------------------------------------------------------ the rule database
+
+# A rewrite rule lhs => rhs. V(i) in a rule is pattern variable i (it matches any subexpression; repeated, the
+# same one); C(c) matches the constant c.
+type Rule = { name: str, lhs: Expr, rhs: Expr, why: str }
+
+# Rules are admitted only with a proof: lhs and rhs have the same normal form over the pattern variables (then
+# every instance of the rule is an identity too: substituting expressions for variables keeps polynomials
+# equal), and rhs uses no variable lhs does not bind. `rejected` keeps the names refused, with the reason.
+type RuleDB = { rules: list[Rule], rejected: list[str] }
+
+fn rules_new() {
+    let rules: list[Rule] = []
+    let rejected: list[str] = []
+    return RuleDB { rules: rules, rejected: rejected }
+}
+
+fn _vars_of(e, out) {
+    match e {
+        V(i) => {
+            if has(out, i) == false { push(out, i) }
+        }
+        C(_) => ()
+        Add(a, b) => {
+            _vars_of(a, out)
+            _vars_of(b, out)
+        }
+        Sub(a, b) => {
+            _vars_of(a, out)
+            _vars_of(b, out)
+        }
+        Mul(a, b) => {
+            _vars_of(a, out)
+            _vars_of(b, out)
+        }
+        Neg(a) => _vars_of(a, out)
+        Shl(a, _) => _vars_of(a, out)
+    }
+}
+
+fn vars(e) {
+    let out: list[int] = []
+    _vars_of(e, out)
+    return out
+}
+
+# Check and add a rule: Ok(proof text) when admitted, Err(reason) when rejected (and recorded in db.rejected).
+fn add_rule(db, name, lhs, rhs) {
+    for r in db.rules {
+        if r.name == name { return Err(format("rule {}: name already used", name)) }
+    }
+    let lv = vars(lhs)
+    for v in vars(rhs) {
+        if has(lv, v) == false {
+            let why = format("rule {}: {} on the right is not bound on the left", name, var_name(v))
+            push(db.rejected, why)
+            return Err(why)
+        }
+    }
+    let p = prove(Equal(lhs, rhs), max(n_vars(lhs), n_vars(rhs)))
+    return match p {
+        Proved(why) => _admit(db, name, lhs, rhs, why)
+        Refuted(env) => _reject(db, format("rule {}: {} != {} at {}", name, show(lhs), show(rhs), _env_text(env)))
+        Unproved(why) => _reject(db, format("rule {}: unproved: {}", name, why))
+    }
+}
+
+fn _admit(db, name, lhs, rhs, why) {
+    push(db.rules, Rule { name: name, lhs: lhs, rhs: rhs, why: why })
+    return Ok(why)
+}
+
+fn _reject(db, why) {
+    push(db.rejected, why)
+    return Err(why)
+}
+
+fn _env_text(env) {
+    let parts = []
+    for i in 0..len(env) {
+        push(parts, format("{} = {}", var_name(i), env[i]))
+    }
+    return join(parts, ", ")
+}
+
+# A built-in database (balanced ternary: multiplying by 3^k is a trit shift). Every rule is proved on admission.
+fn default_rules() {
+    let db = rules_new()
+    let x = V(0)
+    let y = V(1)
+    _must(add_rule(db, "mul3-shl", Mul(x, C(3)), Shl(x, 1)))
+    _must(add_rule(db, "3mul-shl", Mul(C(3), x), Shl(x, 1)))
+    _must(add_rule(db, "mul9-shl", Mul(x, C(9)), Shl(x, 2)))
+    _must(add_rule(db, "9mul-shl", Mul(C(9), x), Shl(x, 2)))
+    _must(add_rule(db, "mul-3-shl", Mul(x, C(-3)), Neg(Shl(x, 1))))
+    _must(add_rule(db, "mul2-add", Mul(x, C(2)), Add(x, x)))
+    _must(add_rule(db, "2mul-add", Mul(C(2), x), Add(x, x)))
+    _must(add_rule(db, "mul1", Mul(x, C(1)), x))
+    _must(add_rule(db, "1mul", Mul(C(1), x), x))
+    _must(add_rule(db, "mul0", Mul(x, C(0)), C(0)))
+    _must(add_rule(db, "0mul", Mul(C(0), x), C(0)))
+    _must(add_rule(db, "mul-1", Mul(x, C(-1)), Neg(x)))
+    _must(add_rule(db, "add0", Add(x, C(0)), x))
+    _must(add_rule(db, "0add", Add(C(0), x), x))
+    _must(add_rule(db, "sub0", Sub(x, C(0)), x))
+    _must(add_rule(db, "subself", Sub(x, x), C(0)))
+    _must(add_rule(db, "negneg", Neg(Neg(x)), x))
+    _must(add_rule(db, "addneg", Add(x, Neg(y)), Sub(x, y)))
+    _must(add_rule(db, "add3", Add(Add(x, x), x), Shl(x, 1)))
+    _must(add_rule(db, "shl-sub", Sub(Shl(x, 1), x), Add(x, x)))
+    _must(add_rule(db, "shl-shl", Shl(Shl(x, 1), 1), Shl(x, 2)))
+    _must(add_rule(db, "factor", Add(Mul(x, y), Mul(x, V(2))), Mul(x, Add(y, V(2)))))
+    return db
+}
+
+fn _must(r) {
+    match r {
+        Ok(_) => ()
+        Err(why) => panic(why)
+    }
+}
+
+# ------------------------------------------------------------------ rewriting with the database
+
+fn _match(pat, e, binds) {
+    return match pat {
+        V(i) => _bind(binds, i, e)
+        C(c) => _is_const(e, c)
+        Add(pa, pb) => match e {
+            Add(a, b) => _match(pa, a, binds) & _match(pb, b, binds)
+            _ => false
+        }
+        Sub(pa, pb) => match e {
+            Sub(a, b) => _match(pa, a, binds) & _match(pb, b, binds)
+            _ => false
+        }
+        Mul(pa, pb) => match e {
+            Mul(a, b) => _match(pa, a, binds) & _match(pb, b, binds)
+            _ => false
+        }
+        Neg(pa) => match e {
+            Neg(a) => _match(pa, a, binds)
+            _ => false
+        }
+        Shl(pa, k) => match e {
+            Shl(a, j) => _match(pa, a, binds) & k == j
+            _ => false
+        }
+    }
+}
+
+fn _is_const(e, c) {
+    return match e {
+        C(d) => d == c
+        _ => false
+    }
+}
+
+fn _bind(binds, i, e) {
+    while len(binds) <= i {
+        push(binds, None)
+    }
+    return match binds[i] {
+        None => _set_bind(binds, i, e)
+        Some(old) => old == e
+    }
+}
+
+fn _set_bind(binds, i, e) {
+    binds[i] = Some(e)
+    return true
+}
+
+fn _subst(rhs, binds) {
+    return match rhs {
+        V(i) => unwrap(binds[i])
+        C(_) => rhs
+        Add(a, b) => Add(_subst(a, binds), _subst(b, binds))
+        Sub(a, b) => Sub(_subst(a, binds), _subst(b, binds))
+        Mul(a, b) => Mul(_subst(a, binds), _subst(b, binds))
+        Neg(a) => Neg(_subst(a, binds))
+        Shl(a, k) => Shl(_subst(a, binds), k)
+    }
+}
+
+# The first rule (in database order) that applies at the root of e and lowers its cost: Some((name, result)).
+fn _rewrite_root(db, e) {
+    let c = cost(e)
+    for r in db.rules {
+        let binds: list[Option[Expr]] = []
+        if _match(r.lhs, e, binds) {
+            let out = fold(_subst(r.rhs, binds))
+            if cost(out) < c { return Some((r.name, out)) }
+        }
+    }
+    return None
+}
+
+# One cost-lowering rewrite anywhere in e (innermost first: children left to right, then the root), or None.
+fn _rewrite_once(db, e) {
+    let inner = match e {
+        Add(a, b) => _rewrite2(db, a, b, 0)
+        Sub(a, b) => _rewrite2(db, a, b, 1)
+        Mul(a, b) => _rewrite2(db, a, b, 2)
+        Neg(a) => _wrap1(_rewrite_once(db, a), -1)
+        Shl(a, k) => _wrap1(_rewrite_once(db, a), k)
+        _ => None
+    }
+    if is_some(inner) { return inner }
+    return _rewrite_root(db, e)
+}
+
+fn _rebuild(op, a, b) {
+    return match op {
+        0 => Add(a, b)
+        1 => Sub(a, b)
+        _ => Mul(a, b)
+    }
+}
+
+fn _rewrite2(db, a, b, op) {
+    let ra = _rewrite_once(db, a)
+    if is_some(ra) {
+        let (n, a2) = unwrap(ra)
+        return Some((n, fold(_rebuild(op, a2, b))))
+    }
+    return match _rewrite_once(db, b) {
+        Some((n, b2)) => Some((n, fold(_rebuild(op, a, b2))))
+        None => None
+    }
+}
+
+# k == -1: under Neg, else under Shl(_, k).
+fn _wrap1(r, k) {
+    return match r {
+        Some((n, a)) => Some((n, fold(_unary(a, k))))
+        None => None
+    }
+}
+
+fn _unary(a, k) {
+    if k == -1 { return Neg(a) }
+    return Shl(a, k)
+}
+
+# The result of optimize(): the rewritten expression, its cost before and after, the names of the rules applied
+# (in order), and the proof that it computes what the input computed (checked end to end by normal forms, not
+# trusted from the rules).
+type Optimized = { expr: Expr, before: int, after: int, applied: list[str], proof: Proof }
+
+# Rewrite e with the database until no rule lowers the cost (at most 1000 rewrites), constants folded.
+fn optimize(db, e) {
+    let cur = fold(e)
+    let applied: list[str] = []
+    let steps = 0
+    while steps < 1000 {
+        steps = steps + 1
+        let r = _rewrite_once(db, cur)
+        if is_none(r) { break }
+        let (n, next) = unwrap(r)
+        push(applied, n)
+        cur = next
+    }
+    let proof = prove(Equal(e, cur), max(n_vars(e), n_vars(cur)))
+    return Optimized { expr: cur, before: cost(e), after: cost(cur), applied: applied, proof: proof }
+}
+
+# ------------------------------------------------------------------ growing the database
+
+# Enumerate expressions with up to `ops` operators (1 or 2) over variables 0 .. nvars-1 and the constants
+# `consts`, group them by normal form, and for every expression that costs more than the cheapest of its group
+# and that the database cannot already bring down to that cost, add the rule expression => cheapest (each one
+# proved on admission). Returns the number of rules added.
+fn discover(db, nvars, consts, ops) {
+    let leaves = []
+    for i in 0..nvars {
+        push(leaves, V(i))
+    }
+    for c in consts {
+        push(leaves, C(c))
+    }
+    let all = []
+    for l in leaves {
+        push(all, l)
+    }
+    let level = _grow(leaves, leaves)
+    for e in level {
+        push(all, e)
+    }
+    if ops >= 2 {
+        let bigger = _grow(leaves, level)
+        for e in bigger {
+            push(all, e)
+        }
+    }
+    let best = map_new()
+    for e in all {
+        let k = show_poly(nf(e))
+        match map_get(best, k) {
+            None => map_set(best, k, e)
+            Some(b) => {
+                if cost(e) < cost(b) { map_set(best, k, e) }
+            }
+        }
+    }
+    let added = 0
+    for e in all {
+        let b = unwrap(map_get(best, show_poly(nf(e))))
+        if cost(e) > cost(b) {
+            if optimize(db, e).after > cost(b) {
+                let r = add_rule(db, format("found{}", len(db.rules)), e, b)
+                if is_ok(r) { added = added + 1 }
+            }
+        }
+    }
+    return added
+}
+
+# Expressions with one more operator: unary ones over `inner`, binary ones of an `inner` and a leaf (both ways).
+fn _grow(leaves, inner) {
+    let out = []
+    for a in inner {
+        push(out, Neg(a))
+        push(out, Shl(a, 1))
+        for l in leaves {
+            push(out, Add(a, l))
+            push(out, Sub(a, l))
+            push(out, Mul(a, l))
+            push(out, Sub(l, a))
+        }
+    }
+    return out
+}
+
+# Save the database as text: one rule per line, "name|lhs|rhs" in the printed form of Expr.
+fn save_rules(db, path) {
+    let lines = []
+    for r in db.rules {
+        push(lines, format("{}|{}|{}", r.name, str(r.lhs), str(r.rhs)))
+    }
+    write_file(path, join(lines, "\n") + "\n")
+}
+
+# Load rules saved by save_rules into db. Storage grants no authority: every rule is proved again, and the ones
+# that fail are rejected (db.rejected). Returns the number admitted, or Err for a malformed file.
+fn load_rules(db, path) {
+    let text = try_read_file(path)?
+    let n = 0
+    for line in split(text, "\n") {
+        if len(line) > 0 {
+            let parts = split(line, "|")
+            if len(parts) != 3 { return Err(format("bad rule line: {}", line)) }
+            let lhs = parse_expr(parts[1])?
+            let rhs = parse_expr(parts[2])?
+            if is_ok(add_rule(db, parts[0], lhs, rhs)) { n = n + 1 }
+        }
+    }
+    return Ok(n)
+}
