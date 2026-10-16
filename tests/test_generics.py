@@ -12,6 +12,8 @@ from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
+from test_call_groups import PROGRAMS as CALL_GROUPS
+
 pytestmark = pytest.mark.skipif(
     platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
     reason="needs clang on Apple Silicon",
@@ -394,6 +396,13 @@ PROGRAMS = {
 def test_generics(name, tmp_path):
     src = PROGRAMS[name]
     assert native(src, tmp_path) == interpret(src)
+
+
+@pytest.mark.parametrize("name", list(CALL_GROUPS))
+def test_call_groups_native(name, tmp_path):
+    # names shadowed locally are not calls (tests/test_call_groups.py): natively, as interpreted
+    src, want = CALL_GROUPS[name]
+    assert native(src, tmp_path) == interpret(src) == (want, 0)
 
 
 def test_one_copy_per_instance():

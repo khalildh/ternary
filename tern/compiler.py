@@ -1206,8 +1206,8 @@ class Checker(TTY.TensorChecker):
     def call_groups(self):
         """Top-level functions as strongly connected components of the call graph, callees first."""
         nodes = [node for _, _, node in self.funcs.values()]
-        deps = {id(n): [self.funcs[c.name][2] for c in walk(n.body)
-                        if isinstance(c, P.Name) and c.name in self.funcs] for n in nodes}
+        deps = {id(n): [self.funcs[c.name][2] for c in free_names(n)
+                        if c.name in self.funcs] for n in nodes}
         index, low, stack, on, out = {}, {}, [], set(), []
 
         def visit(n):  # Tarjan
@@ -1313,8 +1313,7 @@ class Checker(TTY.TensorChecker):
         everything it uses are defined (where it is checked and generalized)."""
         funcs = [s for s in stmts if id(s) in decl]
         by_name = {s.name: s for s in funcs}
-        deps = {id(f): [by_name[n.name] for n in walk(f.body) if isinstance(n, P.Name) and n.name in by_name]
-                for f in funcs}
+        deps = {id(f): [by_name[n.name] for n in free_names(f) if n.name in by_name] for f in funcs}
         index, low, stack, on, comp, ready = {}, {}, [], set(), {}, {}
 
         def visit(f):  # Tarjan
@@ -2010,6 +2009,57 @@ def own_nodes(node):
 
 
 walk = parallel.walk  # every node, pre-order
+
+
+def free_names(node, bound=frozenset()):
+    """The Name nodes under node that no enclosing local binding of node shadows: parameters, `let`,
+    `let` patterns, `for` / parallel loop variables, match-arm patterns and nested `fn`s (visible in
+    their whole block, as their bindings exist from its start). The call graph of the checker's
+    definition groups is made of these, so a local variable that happens to share a function's
+    name (`let out = ...` in the prelude's concat, a user `fn out()`) is not a call."""
+    if isinstance(node, P.Name):
+        if node.name not in bound:
+            yield node
+        return
+    if isinstance(node, P.GpuFunc):
+        return
+    if isinstance(node, P.Func):
+        yield from free_names(node.body, bound | set(node.params))
+        return
+    if isinstance(node, P.Block):
+        inner = set(bound) | {s.name for s in node.stmts if isinstance(s, P.Func)}
+        for s in node.stmts:
+            if isinstance(s, P.Let):
+                yield from free_names(s.value, frozenset(inner))
+                inner.add(s.name)
+            elif isinstance(s, P.LetPat):
+                yield from free_names(s.value, frozenset(inner))
+                inner.update(v.name for v in D.pattern_vars(s.pattern))
+            else:
+                yield from free_names(s, frozenset(inner))
+        return
+    if isinstance(node, (P.For, P.ParFor, P.ParReduce)):
+        yield from free_names(node.lo, bound)
+        if node.hi is not None:
+            yield from free_names(node.hi, bound)
+        yield from free_names(node.body, bound | {node.var})
+        return
+    if isinstance(node, P.Match):
+        yield from free_names(node.subject, bound)
+        for arm in node.arms:
+            inner = bound | {v.name for v in D.pattern_vars(arm.pattern)} if isinstance(arm.pattern, P.Node) else bound
+            if arm.guard is not None:
+                yield from free_names(arm.guard, inner)
+            yield from free_names(arm.body, inner)
+        return
+    for v in vars(node).values():
+        for c in v if isinstance(v, list) else [v]:
+            if isinstance(c, P.Arm):  # (arms outside a Match: none today)
+                if c.guard is not None:
+                    yield from free_names(c.guard, bound)
+                yield from free_names(c.body, bound)
+            elif isinstance(c, P.Node):
+                yield from free_names(c, bound)
 
 
 # ----------------------------------------------------------- codegen
