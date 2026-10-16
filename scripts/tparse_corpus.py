@@ -5,9 +5,10 @@ track 2).
     uv run python scripts/tparse_corpus.py --dumps      # only the dumps   (--errors: only error parity)
     uv run python scripts/tparse_corpus.py -j 4 -v      # 4 interpreter processes; -v lists every difference
 
-Dumps: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern and the ```tern blocks of docs/LANGUAGE.md that
-the Python parser accepts: the tern parser's text (examples/tparse_dump.tern) must equal astdump.dump_program byte
-for byte. A file the tern parser rejects as not supported (equations) counts as unsupported.
+Dumps: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern, the ```tern blocks of docs/LANGUAGE.md, and the
+string literals of tests/*.py that the Python parser accepts (the programs embedded in the tests): the tern
+parser's text (examples/tparse_dump.tern) must equal astdump.dump_program byte for byte. A program the tern parser
+rejects as not supported (equations) counts as unsupported.
 
 Error parity: every program the Python parser rejects (tern/parser.py parse(): a TernError) among the ```tern error
 blocks of LANGUAGE.md and the string literals of tests/*.py (snippets of the diagnostics / errors tests, and
@@ -130,35 +131,48 @@ def first_diff(a, b):
 
 
 def dumps(args, tmp):
-    items = [(f, (ROOT / f).read_text(), f) for f in corpus_files()]
+    items = [(f, (ROOT / f).read_text(), f, "files") for f in corpus_files()]
     for name, tags, src in doc_blocks():
         if "error" not in tags:
-            items.append((name, src, None))
+            items.append((name, src, None, "files"))
+    for name, src in test_strings():  # the programs embedded in the Python tests
+        if "\0" not in src and not py_dump(src, None).startswith("error"):
+            items.append((name, src, None, "snippets"))
     paths, want = [], []
-    for i, (name, src, file) in enumerate(items):
+    for i, (name, src, file, _) in enumerate(items):
         path = file or os.path.join(tmp, f"doc{i}.tern")
         if file is None:
             Path(path).write_text(src)
         paths.append(path)
         want.append(py_dump(src, path))
-    nbytes = sum(len(src.encode()) for _, src, _ in items)
     t0 = time.time()
     got = run_tern(paths, ["--file"], args.jobs)
     secs = time.time() - t0
-    same = differ = unsupported = 0
-    for (name, _, _), g, w in zip(items, got, want):
-        if g == w:
-            same += 1
-        elif UNSUPPORTED in g:
-            unsupported += 1
-            if args.verbose:
-                print(f"unsupported {name}: {g.strip()}")
-        else:
-            differ += 1
-            print(f"DIFF {name}: {first_diff(g, w)}")
-    print(f"dumps: {len(items)} programs ({nbytes / 1000:.0f} KB): {same} identical, {differ} differing, "
-          f"{unsupported} unsupported; {secs:.0f} s with {args.jobs} processes "
-          f"({nbytes / 1000 / secs / args.jobs:.1f} KB/s per process)")
+    differ = 0
+    for cat in ("files", "snippets"):
+        same = bad = unsupported = 0
+        nbytes = 0
+        for (name, src, _, c), g, w in zip(items, got, want):
+            if c != cat:
+                continue
+            nbytes += len(src.encode())
+            if g == w:
+                same += 1
+            elif UNSUPPORTED in g:
+                unsupported += 1
+                if args.verbose:
+                    print(f"unsupported {name}: {g.strip()}")
+            else:
+                bad += 1
+                print(f"DIFF {name}: {first_diff(g, w)}")
+        what = ("corpus files and LANGUAGE.md blocks" if cat == "files" else
+                "programs embedded in tests/*.py that the Python parser accepts")
+        print(f"dumps, {what}: {same + bad + unsupported} programs ({nbytes / 1000:.0f} KB): {same} identical, "
+              f"{bad} differing, {unsupported} unsupported")
+        differ += bad
+    nbytes = sum(len(src.encode()) for _, src, _, _ in items)
+    print(f"dumps: {nbytes / 1000:.0f} KB in {secs:.0f} s with {args.jobs} processes "
+          f"({nbytes / 1000 / secs / args.jobs:.1f} KB/s per process, interpreter startup included)")
     return differ
 
 
