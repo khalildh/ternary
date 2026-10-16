@@ -129,7 +129,7 @@ def test_equations_not_supported(tmp_path):
 
 
 def test_tokens_match_python_lexer():
-    src = (ROOT / "tern/std/sexpr.tern").read_text()[:3000] + '\nlet s = "é→\\n" + "x" ; let p\'\' = 0t+- # c\n(1,\n2)\n'
+    src = (ROOT / "tern/std/sexpr.tern").read_text() + '\nlet s = "é→\\n" + "x" ; let p\'\' = 0t+- # c\n(1,\n2)\n'
     prog = r'''import tlex
 let t = unwrap(tlex.lex(args()[0]))
 for i in 0..len(t.kind) {
