@@ -4,20 +4,19 @@ survive collections intact, checked against the interpreter with TERN_GC_STRESS=
 (a collection on every allocation)."""
 
 import os
-import platform
 import re
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 
@@ -33,9 +32,12 @@ def interpret(src):
 def run(exe, stress=False, seconds=60):
     """(stdout, exit code, max RSS in bytes) of a capped run."""
     env = dict(os.environ, TERN_GC_STRESS="1" if stress else "0")
-    r = subprocess.run(["perl", "-e", f"alarm {seconds}; exec @ARGV", "/usr/bin/time", "-l", str(exe)],
-                       capture_output=True, text=True, env=env, timeout=seconds + 30)
-    rss = int(re.search(r"(\d+)\s+maximum resident set size", r.stderr).group(1))
+    r = subprocess.run(["perl", "-e", f"alarm {seconds}; exec @ARGV", "/usr/bin/time", "-v" if target.LINUX else "-l",
+                        str(exe)], capture_output=True, text=True, env=env, timeout=seconds + 30)
+    if target.LINUX:  # (GNU time, in kbytes)
+        rss = int(re.search(r"Maximum resident set size \(kbytes\): (\d+)", r.stderr).group(1)) << 10
+    else:
+        rss = int(re.search(r"(\d+)\s+maximum resident set size", r.stderr).group(1))
     return r.stdout, r.returncode, rss
 
 

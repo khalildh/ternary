@@ -1,22 +1,21 @@
 """Differential tests for compiled tfloat / rational / decimal (tern/rt_numbers.c):
 the native program's stdout and exit code must equal the interpreter's."""
 
-import platform
 import random
-import shutil
 import subprocess
 from fractions import Fraction
 
 import pytest
 
+from tern import target
 from tern import numbers
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 TYPES = ["tfloat", "rational", "decimal"]

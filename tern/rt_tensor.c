@@ -26,6 +26,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifndef __APPLE__
+#define st_mtimespec st_mtim  // (Linux spelling of the modification time)
+#endif
 #include <unistd.h>
 
 #include "rt_ifast.h"  // rdiv (floor division by multiply-high), iexp4 (NEON integer exp)

@@ -14,14 +14,15 @@ from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 from tern.tasks import run_schedules
 
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +45,7 @@ def native(src, tmp_path, stress=None, seconds=60):
     env = dict(os.environ)
     if stress is not None:
         env["TERN_GC_STRESS"] = "1" if stress else "0"
+    seconds *= target.TIME_SCALE
     r = subprocess.run(["perl", "-e", f"alarm {seconds}; exec @ARGV", str(exe)], capture_output=True, text=True,
                        env=env, timeout=seconds + 30)
     return r.stdout, r.returncode
@@ -330,6 +332,7 @@ def allocating(tasks, rows, spin):
 
 
 @needs_arm64
+@pytest.mark.skipif(target.CROSS, reason="40 threads collecting at every allocation: ~20 min on emulated cores")
 def test_gc_stress_many_allocating_threads(tmp_path):
     src = allocating(40, 150, 20000)
     expected, _ = interpret(src)

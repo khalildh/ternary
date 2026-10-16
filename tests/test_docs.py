@@ -11,20 +11,19 @@ expected output line; with none, only "runs without error" is checked. Blocks ta
 ```sh etc. are not run.
 """
 
-import platform
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "LANGUAGE.md"
-HAS_COMPILER = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+HAS_COMPILER = target.RUNS_COMPILED
 
 EXPECT = re.compile(r"#\s*expect:\s?(.*?)\s*$")
 ERROR = re.compile(r"#\s*error:\s?(.*?)\s*$")
@@ -96,11 +95,13 @@ def test_doc_interpreter(line, tags, src):
         assert out == expected(src)
 
 
-@pytest.mark.skipif(not HAS_COMPILER, reason="needs clang on Apple Silicon")
+@pytest.mark.skipif(not HAS_COMPILER, reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)")
 @pytest.mark.parametrize("line,tags,src", BLOCKS, ids=IDS)
 def test_doc_compiled(line, tags, src, tmp_path):
     if "interp" in tags:
         pytest.skip("interpreter-only block")
+    if not target.METAL and re.search(r"\blaunch\(", src):
+        pytest.skip("gpu kernel launches need Metal")
     if "error" in tags:
         try:
             _, code, err = compiled(src, tmp_path)

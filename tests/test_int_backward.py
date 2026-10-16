@@ -3,7 +3,6 @@ float autodiff (MLX on CPU), unbiasedness of the error quantizers, and saturated
 trainer's tensor ops (examples/int_tensor.tern), interpreted and compiled, against the spec (the tensor
 ops are checked op by op in tests/test_tensor_narrow.py and tests/test_gpu_training.py)."""
 
-import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref as R
 from tern import intref_bwd as B
 from tern.interp import Interpreter
@@ -29,8 +29,8 @@ def _mlx_on_cpu():
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 D24 = 2.0**B.F_D
 

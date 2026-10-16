@@ -5,8 +5,6 @@ harness serve it, with token ids or text; examples/train_tiny_end_to_end.tern co
 model on the corpus's token files."""
 
 import os
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,10 +12,11 @@ import numpy as np
 import pytest
 
 from phase0 import web_data as W
+from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
-on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+on_metal = target.METAL
 pytestmark = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 
 DOCS = [f"Document {i}: the {w} river flows {i % 7} miles to the sea, past {i * 3} houses."

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "rt_platform.h"
 #include <time.h>
 
 void *rt_alloc(size_t n);

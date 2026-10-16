@@ -15,7 +15,7 @@
 // s_t x_t[c] is int8, else 4 for int16), so each column is the forward kernel over T/3 groups.
 
 #include <arm_neon.h>
-#include <dispatch/dispatch.h>
+#include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -668,7 +668,7 @@ static inline uint32_t lowbias32(uint32_t x) {
     return x;
 }
 
-static int64_t now_ns(void) { return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static int64_t now_ns(void) { return rt_now_ns(); }
 
 // train_bench(op, out, in, T, iters): best of iters batches (>= 1 ms each), ns per call of the raw kernel on random data (inputs
 // prepared once, outside the timing; outputs left in the kernel's own format).

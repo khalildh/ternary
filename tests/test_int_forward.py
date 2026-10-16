@@ -2,22 +2,21 @@
 (tern/intops.py) and compiled code (tern/rt_int.c) against intref, bit for bit."""
 
 import math
-import platform
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref as R
 from tern.interp import Interpreter
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

@@ -3,8 +3,6 @@ asymmetric matvec scan, int8 re-ranking; single-thread, tasks, parallel for and 
 the numpy computation in scripts/trit_search.py, and interpreted and compiled output agree."""
 
 import importlib.util
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,13 +10,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "trit_search.tern"
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 spec = importlib.util.spec_from_file_location("trit_search", ROOT / "scripts" / "trit_search.py")

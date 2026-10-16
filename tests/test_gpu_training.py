@@ -18,8 +18,6 @@
 
 import contextlib
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from phase2 import check_train_int as C  # noqa: E402
+from tern import target
 from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
@@ -38,7 +37,7 @@ from tern.compiler import build  # noqa: E402
 from tern.interp import Interpreter  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.METAL,
     reason="needs clang and Metal on Apple Silicon",
 )
 

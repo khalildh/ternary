@@ -2,19 +2,18 @@
 
 import functools
 import os
-import platform
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.METAL,
     reason="needs clang on Apple Silicon",
 )
 

@@ -6,8 +6,6 @@ targets) equal a numpy computation on the bigram."""
 
 import json
 import math
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
@@ -23,7 +22,7 @@ from test_modelbench import bigram_logp, records, text_setup
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
 PROG = EX / "modelbench_hybrid.tern"
-on_metal = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
+on_metal = target.METAL
 
 
 def make_ckpt(run, V=70, cfg_rest=(32, 2, 2, 6, 4, 1, 32, 45), seed=3):

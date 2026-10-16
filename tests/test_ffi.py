@@ -1,18 +1,17 @@
 """C FFI (tern/ffi.py): compiled extern calls must behave like the interpreter's ctypes calls."""
 
-import platform
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 TEST_LIB = r"""
@@ -58,8 +57,14 @@ def testlib(tmp_path_factory):
     d = tmp_path_factory.mktemp("ffilib")
     src = d / "ffitest.c"
     src.write_text(TEST_LIB)
-    lib = d / "libffitest.dylib"
-    subprocess.run(["clang", "-O1", "-dynamiclib", "-o", str(lib), str(src)], check=True)
+    if target.CROSS:  # (the interpreter would load the library into this non-ARM64 Python)
+        pytest.skip("one library for the interpreter and compiled code needs an ARM64 host")
+    if target.LINUX:
+        lib = d / "libffitest.so"
+        subprocess.run(target.cc("-O1", "-shared", "-fPIC", "-o", str(lib), str(src)), check=True)
+    else:
+        lib = d / "libffitest.dylib"
+        subprocess.run(["clang", "-O1", "-dynamiclib", "-o", str(lib), str(src)], check=True)
     return str(lib)
 
 
@@ -149,6 +154,7 @@ def test_mixed_register_order(testlib, tmp_path):
     assert out.split("\n")[0] == "1234.0 -4859.75"
 
 
+@pytest.mark.skipif(target.LINUX, reason="frameworks are macOS-only")
 def test_framework(tmp_path):
     src = """
     extern framework "CoreFoundation" fn CFAbsoluteTimeGetCurrent() -> double

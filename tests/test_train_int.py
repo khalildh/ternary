@@ -2,8 +2,6 @@
 clipping, units, error quantizer, placeholder rule), and the trainer (examples/train_int_tensor.tern)
 learns and saves a loadable model; its bit-exactness against the spec: tests/test_train_int_tensor.py."""
 
-import platform
-import shutil
 import sys
 from pathlib import Path
 
@@ -14,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from phase2 import check_train_int as C  # noqa: E402
+from tern import target
 from tern import intops_step  # noqa: E402
 from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
@@ -21,8 +20,8 @@ from tern import intref_signsgd as PU  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
 
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 VOCAB = 40
 

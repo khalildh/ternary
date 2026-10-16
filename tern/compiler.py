@@ -80,6 +80,7 @@ from . import gpuk_msl
 from . import msl
 from . import parallel
 from . import ffi
+from . import target
 from . import fzk
 from . import parser as P
 from . import std as STD
@@ -4455,13 +4456,16 @@ def tvec_borrows(prog, checker):
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
+RUNTIME_NOGPU_C = Path(__file__).with_name("rt_nogpu.c")  # Linux: no Metal; the GPU entry points report it
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
+if target.LINUX:  # (tern/target.py)
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
-FRAMEWORKS = ["Accelerate", "Metal", "Foundation"]
+FRAMEWORKS = target.FRAMEWORKS
 # files a runtime pulls in with #embed / #include, hashed into its cache key
 RUNTIME_DEPS = {RUNTIME_METAL_M: sorted(Path(__file__).with_name("metal").glob("*.metal")),
                 RUNTIME_BATCH_M: sorted(Path(__file__).with_name("metal").glob("iops*.metal")),
@@ -4494,7 +4498,7 @@ def runtime_object(src):
     if not obj.exists():
         RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
         tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
-        subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(src)], check=True)
+        subprocess.run(target.cc(*flags, "-c", "-o", str(tmp), str(src)), check=True)
         os.replace(tmp, obj)
     return obj
 
@@ -4517,7 +4521,7 @@ def fzk_object(asm):
         tmp = obj.with_name(f"{obj.name}.{os.getpid()}.tmp")
         c.write_text(src + "\n")
         try:
-            subprocess.run(["clang", *flags, "-c", "-o", str(tmp), str(c)], check=True)
+            subprocess.run(target.cc(*flags, "-c", "-o", str(tmp), str(c)), check=True)
         finally:
             c.unlink(missing_ok=True)
         os.replace(tmp, obj)
@@ -4526,7 +4530,8 @@ def fzk_object(asm):
 
 @functools.cache
 def _clang_version():
-    return subprocess.run(["clang", "--version"], capture_output=True, text=True, check=True).stdout
+    version = subprocess.run(target.cc("--version"), capture_output=True, text=True, check=True).stdout
+    return version + " ".join(target.TARGET_FLAGS + target.LINK_FLAGS)
 
 
 # Linked executables, keyed by everything the link reads (below). TERN_NO_BINARY_CACHE=1 turns it off.
@@ -4618,6 +4623,8 @@ def build(src, out, path=None, debug=False):
     """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
     DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md).
     The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
+    if debug and target.LINUX:
+        raise SystemExit("tern.compiler -g: the DWARF line table is written for macOS (dsymutil) only so far")
     asm = compile_source(src, path)
     objs = [str(runtime_object(r)) for r in RUNTIMES]
     kernels = fzk_object(asm)  # the fused programs' native kernels (tern/fzk.py)
@@ -4630,13 +4637,13 @@ def build(src, out, path=None, debug=False):
         return asm
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "prog.s"
-        s.write_text(asm)
+        s.write_text(target.target_asm(asm))
         if debug:  # dsymutil reads the debug info from the object file the executable was linked from
             obj = Path(tmp) / "prog.o"
-            subprocess.run(["clang", "-c", "-o", str(obj), str(s)], check=True)
+            subprocess.run(target.cc("-c", "-o", str(obj), str(s)), check=True)
             s = obj
-        cmd = ["clang", *CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
-               *libs]  # extern libraries
+        cmd = target.cc(*CFLAGS, "-o", str(out), str(s), *objs, *(a for f in FRAMEWORKS for a in ("-framework", f)),
+                        *libs, *target.LINK_FLAGS)  # extern libraries
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             link_error(r, cmd, prog)
@@ -4650,7 +4657,8 @@ def build(src, out, path=None, debug=False):
 def link_error(r, cmd, prog):
     """A failed link: an undefined symbol that an extern declares is reported like the interpreter
     reports it (normally the checker's dlsym already caught it); anything else is re-raised."""
-    undefined = set(re.findall(r'"_(\w+)", referenced from', r.stderr))
+    undefined = set(re.findall(r'"_(\w+)", referenced from', r.stderr))  # (ld64)
+    undefined |= set(re.findall(r"undefined (?:symbol: |reference to [`'])(\w+)", r.stderr))  # (lld, GNU ld)
     for s in prog.stmts:
         for decl in s.fns if isinstance(s, P.Extern) else []:
             if decl.name in undefined:
@@ -4672,7 +4680,7 @@ def main():
     try:
         src = Path(args.file).read_text()
         if args.S:
-            print(compile_source(src, args.file), end="")
+            print(target.target_asm(compile_source(src, args.file)), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
         build(src, out, args.file, debug=args.g)

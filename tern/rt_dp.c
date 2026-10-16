@@ -32,7 +32,7 @@
 // kernel threading without oversubscription: data parallelism uses the per-worker serial kernels, never the
 // threaded ones.
 
-#include <dispatch/dispatch.h>
+#include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -2,21 +2,20 @@
 ( ) / [ ] and after a trailing operator, trailing commas), and short trit vectors.
 Differential: compiled output must equal the interpreter's."""
 
-import platform
-import shutil
 import subprocess
 import textwrap
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.lexer import tokenize
 from tern.parser import parse
 from tern.runtime import TernError
 
-HAS_COMPILER = platform.machine() == "arm64" and platform.system() == "Darwin" and shutil.which("clang")
-needs_compiler = pytest.mark.skipif(not HAS_COMPILER, reason="needs clang on Apple Silicon")
+HAS_COMPILER = target.RUNS_COMPILED
+needs_compiler = pytest.mark.skipif(not HAS_COMPILER, reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)")
 
 
 def interpret(src):

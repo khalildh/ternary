@@ -13,6 +13,7 @@ conversions and checks around a ctypes call, so a program behaves the same in bo
 
 import ctypes
 import ctypes.util
+import sys
 
 from .runtime import FALSE, INT_MAX, TRUE, Logic, TernError
 
@@ -98,11 +99,31 @@ _libs = {}
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"  # what a compiled program links when no library is named
 
 
+class _Libs:
+    """Several libraries searched in order (Linux's default: the C library, then libm)."""
+
+    def __init__(self, libs):
+        self.libs = libs
+
+    def __getattr__(self, name):
+        for lib in self.libs:
+            try:
+                return getattr(lib, name)
+            except AttributeError:
+                pass
+        raise AttributeError(name)
+
+
 def load_library(lib, framework, pos=None):
     key = (lib, framework)
     if key not in _libs:
+        if lib is None and sys.platform != "darwin":  # (a compiled program links libc and -lm)
+            _libs[key] = _Libs([ctypes.CDLL(ctypes.util.find_library(n) or f"lib{n}.so.6") for n in ("c", "m")])
+            return _libs[key]
         if lib is None:
             names = [LIBSYSTEM]
+        elif framework and sys.platform != "darwin":
+            raise TernError(f"extern framework {lib!r}: frameworks exist on macOS only", pos)
         elif framework:
             names = [f"/System/Library/Frameworks/{lib}.framework/{lib}"]
         elif "/" in lib or lib.endswith((".dylib", ".so")):

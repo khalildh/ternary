@@ -5,20 +5,19 @@ and GPU loops must print exactly what it prints (ints / trits / logic bit-exact 
 
 import functools
 import os
-import platform
 import random
-import shutil
 import subprocess
 
 import pytest
 
+from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import INT_MAX, TernError
 
 needs_clang = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 
@@ -65,7 +64,7 @@ def metal_device():
 
 
 def needs_gpu():
-    if platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"):
+    if not target.RUNS_COMPILED:
         pytest.skip("needs clang on Apple Silicon")
     if not metal_device():
         pytest.skip("no Metal device")

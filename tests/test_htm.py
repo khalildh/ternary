@@ -1,8 +1,6 @@
 """htm/: the series, the HTM pieces with float / int / ternary synapses, the metrics, and the
 tern spatial pooler against the Python one."""
 
-import platform
-import shutil
 
 import numpy as np
 import pytest
@@ -12,9 +10,11 @@ from htm.core import HTM, ScalarEncoder, SpatialPooler, TemporalMemory
 from htm.run import evaluate
 from htm.series import KINDS, MOTIF, make_series
 
+from tern import target
+
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

@@ -2,9 +2,7 @@
 inputs), and its own correctness checks pass (brute-force search scores, classifier agreement,
 Golay decoding, sortedness; nulldb's queries are replayed in SQLite)."""
 
-import platform
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -12,13 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 ALGO = ROOT / "examples" / "algorithms"
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 # program -> small arguments (interpreter-sized)

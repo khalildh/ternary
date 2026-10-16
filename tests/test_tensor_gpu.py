@@ -10,8 +10,6 @@
 """
 
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,11 +19,12 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from tern import target
 from tern.compiler import build  # noqa: E402
 from tern.interp import Interpreter  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.METAL,
     reason="needs clang and Metal on Apple Silicon",
 )
 

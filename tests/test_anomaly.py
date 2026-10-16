@@ -1,8 +1,6 @@
 """anomaly/: the metrics, a short training run, and the tern scorer against its numpy reference."""
 
 import itertools
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,11 +10,12 @@ import pytest
 from anomaly import data
 from anomaly.check_tern import PROGRAM, reference_scores
 from anomaly.run import DEFAULTS, auroc, average_precision, evaluate, train
+from tern import target
 from tern.interp import Interpreter
 
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

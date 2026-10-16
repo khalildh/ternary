@@ -7,7 +7,7 @@
 // numbers (floor), saturation clamps to the stated width. No floating point anywhere.
 
 #include <arm_neon.h>
-#include <dispatch/dispatch.h>
+#include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

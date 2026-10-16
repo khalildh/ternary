@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <signal.h>
+#include "rt_platform.h"
 
 typedef __int128 i128;
 
@@ -137,7 +138,7 @@ static void on_fault(int sig, siginfo_t *info, void *ctx) {
     (void)ctx;
     char *a = (char *)info->si_addr;
     pthread_t t = pthread_self();  // the faulting thread: its stack bounds
-    char *lo = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+    char *lo = rt_stack_hi(t) - rt_stack_size(t);
     if (a >= lo - (1 << 20) && a < lo + (64 << 10)) report(NULL, STACK_OVERFLOW_MSG);
     signal(sig, SIG_DFL);  // not an overflow: fault again with the default action
 }
@@ -283,10 +284,8 @@ void rt_print_newline(void) { putchar('\n'); }
 // ---- packed trit matrices and int vectors (matvec kernel is emitted by the compiler)
 
 #include <arm_neon.h>
-#include <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include <string.h>
-#include <sys/sysctl.h>
 #include <time.h>
 
 // ---- multicore kernels (shared by rt.c, rt_train.c, rt_int.c and later runtimes)
@@ -313,15 +312,7 @@ int64_t rt_kernel_threads(void) {
     if (!n) {
         const char *s = getenv("TERN_THREADS");
         int64_t v = s && *s ? strtoll(s, NULL, 10) : 0;
-        if (v <= 0) {
-            int c = 0;
-            size_t len = sizeof c;
-            if (sysctlbyname("hw.perflevel0.physicalcpu", &c, &len, NULL, 0) || c <= 0) {
-                len = sizeof c;
-                if (sysctlbyname("hw.activecpu", &c, &len, NULL, 0) || c <= 0) c = 1;
-            }
-            v = c;
-        }
+        if (v <= 0) v = rt_default_threads();  // (tern/rt_platform.h)
         n = v > 256 ? 256 : v;
     }
     return n;
@@ -626,8 +617,9 @@ void rt_print_ints(const ints_t *x) {
 
 #include <math.h>
 #include <arm_neon.h>
-#include <dispatch/dispatch.h>
+#ifdef __APPLE__
 #include <Accelerate/Accelerate.h>
+#endif
 
 typedef struct { int64_t len; double *v; } fvec_t;
 typedef struct { int64_t rows, cols; double *v; float *f; } fmat_t;  // f: f32 storage (v NULL) when the file is f32
@@ -1081,7 +1073,11 @@ fvec_t *rt_silu(const fvec_t *x) {
     const double *restrict xv = x->v;
     double *restrict o = y->v;
     for (int i = 0; i < n; i++) o[i] = -xv[i];
+#ifdef __APPLE__
     vvexp(o, o, &n);  // Accelerate's vectorized exp
+#else
+    for (int i = 0; i < n; i++) o[i] = exp(o[i]);
+#endif
     for (int i = 0; i < n; i++) o[i] = xv[i] / (1 + o[i]);
     return y;
 }

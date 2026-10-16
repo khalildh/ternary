@@ -1,13 +1,12 @@
 """Integer update of the non-ternary parameters (tern/intref_params.py, docs/integer_params.md)."""
 
 import math
-import platform
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
+from tern import target
 from tern import intref_params as R
 from tern import intref_update as IU
 from tern.compiler import build
@@ -15,8 +14,8 @@ from tern.interp import Interpreter
 from tern.runtime import TernError
 
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 LR = round(1.5e-3 * 2**32)

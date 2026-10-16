@@ -4,8 +4,6 @@ the same rand32 stream, bit for bit; the predictor learns, adapts to the change 
 output equals interpreted."""
 
 import os
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,14 +11,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.tensor import _rnd
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_predict.tern"
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 CASES = [["60", "6", "16", "800", "200", "1", "confirm"], ["60", "6", "16", "800", "200", "1", "eta1"],
          ["60", "6", "16", "800", "0", "2", "eta3"],

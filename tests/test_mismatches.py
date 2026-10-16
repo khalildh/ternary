@@ -6,21 +6,20 @@ docs/LANGUAGE.md §26 lists the differences that remain.
 """
 
 import json
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern import compiler, parser as P
 from tern.diagnostics import check_source
 from tern.runtime import TernError
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -99,8 +98,8 @@ def test_missing_extern_library(tmp_path):
 
 
 def test_extern_found_in_named_library(tmp_path):
-    out, err, code = both('extern "m" fn cbrt(x: float) -> float\nprint(cbrt(27.0))\n', tmp_path)
-    assert (out, code) == ("3.0\n", 0), err
+    out, err, code = both('extern "m" fn hypot(x: float, y: float) -> float\nprint(hypot(3.0, 4.0))\n', tmp_path)
+    assert (out, code) == ("5.0\n", 0), err  # (hypot is correctly rounded everywhere; cbrt isn't in glibc)
 
 
 def test_link_error_maps_extern_symbol():

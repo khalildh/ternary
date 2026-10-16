@@ -20,6 +20,8 @@ reference before writing code.
 
 - [Language reference](docs/LANGUAGE.md): complete, executable reference — pitfalls, syntax, grammar, types, operators, every builtin (strings, files, math, random and secure random, time, args), modules, C FFI, tasks and channels, parallel loops and reductions, GPU kernels (threadgroup memory, barriers, simdgroup ops and matrices, exact semantics), model kernels, interpreter vs compiler, error messages, idiomatic programs
 - [Implementation notes](tern/README.md): value encodings, software numbers, tvec, GC, parallel loops on CPU / GPU, Metal matmul, multicore kernels, FFI and task runtimes, the standard library written in tern (tern/std)
+- [Linux](docs/linux.md): tern on Linux ARM64 (and cross-compiled under qemu): tern/target.py, the Mach-O → ELF rewrite, tern/rt_platform.h, no GPU yet
+- [Porting plan](docs/porting_plan.md): what was macOS-only, and the costed plan for Linux, CUDA (GH200) and x86-64
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
 - [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers

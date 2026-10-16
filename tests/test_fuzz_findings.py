@@ -5,18 +5,17 @@ disagree, kept as a strict xfail with the issue described until it is fixed: whe
 one pass (XPASS fails the run), drop its xfail mark and the matching gen.KNOWN entry.
 """
 
-import platform
-import shutil
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.fuzz import gen as G
 from tern.fuzz.run import compare, describe
 
 pytestmark = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 SMOKE_SEED = 900
@@ -92,6 +91,7 @@ print(n == n, n != n, n < 0.0, n >= 0.0, n <= 0.0, 0.0 >= n, n > 0.0)
 # ints use Karatsuba and a fast gcd. Wrong side: compiled (too slow).
 # Fixed: the gcd that normalizes every rational result was plain Euclid with a full
 # division per step; tern/rt_numbers.c bgcd now uses Lehmer's algorithm (~15x faster here).
+@pytest.mark.skipif(target.CROSS, reason="compiled code is emulated here: timings mean nothing")
 def test_rational_growth_speed(tmp_path):
     import resource
     import subprocess

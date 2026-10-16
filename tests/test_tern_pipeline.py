@@ -7,8 +7,6 @@ tern/intref_init.py's distribution, and an end-to-end micro run
 
 import json
 import os
-import platform
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -17,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
@@ -27,8 +26,8 @@ DATA = ROOT / "data"
 EXAMPLES = ROOT / "examples"
 
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 try:
     import tokenizers  # noqa: F401

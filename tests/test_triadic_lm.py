@@ -9,8 +9,6 @@ same in both implementations; with int8 projections too (TRIADIC_W8=1) within 0.
 its integer cube writes learn new text."""
 
 import json
-import platform
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,13 +18,14 @@ import pytest
 
 mx = pytest.importorskip("mlx.core")
 
+from tern import target
 from tern.compiler import build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_lm.tern"
 needs_arm64 = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 

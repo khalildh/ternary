@@ -4,13 +4,12 @@ mismatches are checker errors (tern.check / the compiler) with exact messages an
 interpreter checks the cheap outermost shape at run time."""
 
 import os
-import platform
-import shutil
 import subprocess
 import textwrap
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 from tern.diagnostics import check_source
 from tern.interp import Interpreter
@@ -18,8 +17,8 @@ from tern.parser import parse
 from tern.runtime import TernError
 
 native_only = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
-    reason="needs clang on Apple Silicon",
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 
 
